@@ -128,7 +128,7 @@ map-only rule beside a list rule would be two producers of one fact.
   and `tests/cases/lists/`.
 - `compiler/ir_verify.vl:irVerify`: rep agreement on every element read and write, and a bounds
   check before every element access (`compiler/ir_verify_bounds.vl`).
-- `scripts/rep-fuzz-check.sh` (a gate row): rep-composition fuzz over list and map shapes.
+- `scripts/rep-fuzz-check.vl` (a gate row): rep-composition fuzz over list and map shapes.
 - Not checked mechanically yet: that every cursor-invalidating operation switches the resync on.
 
 ## Prevents by construction

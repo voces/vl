@@ -176,7 +176,7 @@ member, and the union then never holds a value.
 - `compiler/ir_verify.vl:irVerify`: closed reps and rep agreement on every definition, so a boxed
   value and its narrowed read must agree on the union's rep; a break is an internal error at the
   unit.
-- `scripts/rep-fuzz-check.sh` (a gate row): rep-composition fuzz over union shapes, with only loud
+- `scripts/rep-fuzz-check.vl` (a gate row): rep-composition fuzz over union shapes, with only loud
   refusals baselineable.
 - The union capability matrices under `scripts/capability-probes/matrix/`, and the pinned programs
   in `tests/cases/unions/` and `tests/cases/literal-unions/`.

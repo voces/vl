@@ -168,7 +168,7 @@ seed (`cmp`). A site whose bytes change has found a render/parse disagreement: f
 rather than merging it.
 
 **Proof for stages 2–3.** Byte-identical seed per domain-keeping conversion;
-`scripts/rep-fuzz-check.sh` (mandatory: rep layer and interner); `regress.py`;
+`scripts/rep-fuzz-check.vl` (mandatory: rep layer and interner); `regress.py`;
 `scripts/capability-matrix.vl` on the matrices for the touched reps.
 
 **Dependencies.** Stage 3 for literal unions and nullable reps needs the two open rulings

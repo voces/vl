@@ -1020,7 +1020,7 @@ the struct — it is Step 3's, because it must move atomically with byte-level e
 
 Gates for step 2 are the full ladder, non-negotiable: `deno task test`, the native
 align suites, `scripts/native-fixpoint.sh` (byte-exact), `scripts/lint-self.sh`, and
-**`scripts/rep-fuzz-check.sh`** — mandatory, since this is a representation change and
+**`scripts/rep-fuzz-check.vl`** — mandatory, since this is a representation change and
 the corpus, the suites, and the fixpoint are all blind to REJECT→MISMATCH.
 
 Note the fixpoint is a genuinely load-bearing instrument here: the compiler's **97

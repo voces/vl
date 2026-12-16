@@ -241,7 +241,7 @@ nullable that mints no row). Under the two keys above, every multi-atom pin with
 Each step names its witnesses, its gate and the rows it closes. A step whose gate is "identity"
 must leave every built module byte-identical:
 
-- `scripts/rep-fuzz-check.sh` exact;
+- `scripts/rep-fuzz-check.vl` exact;
 - difftree `--identity` at 0 differ;
 - the fixpoint reproducing.
 
