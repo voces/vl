@@ -24,7 +24,13 @@ import {
 import { nodeTyIxOf } from "./check_node_tys"
 import { parenPeelIx } from "./check_places"
 import { bindOf } from "./check_leaf_steps"
-import { elabHoleDeclOf } from "./check_elab_cap"
+import {
+  elabEnclOf,
+  elabHoleDeclOf,
+  elabHoleRowDecl,
+  elabHoleRowN,
+  elabHoleRowT,
+} from "./check_elab_cap"
 import {
   instCopyEntryOf,
   instCopySiteOf,
@@ -36,14 +42,25 @@ import {
   copyTableNamed,
   instCopiesBindHook,
   instCopyBindHook,
+  instCopyRows,
+  instCopyRowsReplayHook,
 } from "./inst_copy_table"
-import { ekDecl, ekParent, elabCallKeyAt, elabSrcDecl } from "./emit_elab"
+import {
+  ekDecl,
+  ekParent,
+  elabCallKeyAt,
+  elabEnqueue,
+  elabReachNote,
+  elabSettle,
+  elabSrcDecl,
+} from "./emit_elab"
 import { i32ListHas, strListHas } from "./listutil"
 
 // Installs the readers into the elaboration; the driver's credit install calls it before each run.
 export function instCopyReadsInstall() {
   instCopyBindHook = instCopyBindAt
   instCopiesBindHook = instCopiesBind
+  instCopyRowsReplayHook = instCopyRowsReplay
   return 0
 }
 
@@ -128,5 +145,34 @@ function instCopiesBindIn(t: i32, names: string[], tys: i32[], seen: i32[]) {
     }
     TyPrim | TyErr | TyLit | TyNeg => {}
   }
+  return 0
+}
+
+// Each copy row's pins, read as the holes they copy, under each instance of the lambda's encloser
+// that holds no instance of it once every demand has run, as a template row is under each.
+function instCopyRowsReplay(): i32 {
+  const n0 = ekDecl.length
+  for r in instCopyRows {
+    const d = elabHoleRowDecl[r]
+    const e = elabEnclOf(d)
+    const hn: string[] = []
+    instCopyBindHook(d, elabHoleRowN[r], -1, hn)
+    const held: {[i32]: boolean} = Map()
+    for kd, kk in ekDecl {
+      if elabSrcDecl(kd) == elabSrcDecl(d) && kk < ekParent.length {
+        held[ekParent[kk]] = true
+      }
+    }
+    for bd, b in ekDecl {
+      if bd == e && !(held[b] ?? false) {
+        elabReachNote(
+          b,
+          elabEnqueue(d, hn, elabHoleRowT[r], b, elabHoleRowT[r]),
+          -1,
+        )
+      }
+    }
+  }
+  if ekDecl.length > n0 { elabSettle(n0) }
   return 0
 }
