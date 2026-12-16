@@ -509,4 +509,7 @@ seed, then `scripts/perf/profile-phases.vl -- p.json --fuel <n> --weighted`: 170
   stay. The profile was taken on the unoptimized `--names` seed, so the next reading is the same
   profile on an `-O` seed (`refresh-compiler.sh --optimized`), where the accessor can inline,
   before any change to the check.
+  `__grow_1__`, the `i32[]` grow, is no cut: its callers are small temporary lists, 55% out-params
+  and fields, 30% `[]` grown once to 4, 13% a literal then pushes (a literal presize reaches about
+  0.1% of the run), arena pushes under 4%, no site over 0.5% of the run.
 
