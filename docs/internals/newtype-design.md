@@ -526,7 +526,7 @@ ignored NAME SET diffed against master's and identical, both sides non-empty.
 
 Compiler size: 1,054,554 → 1,058,013 bytes (**+3,459**).
 
-One method note worth keeping, because it cost a run: `scripts/fuzz-vl.sh` reads
+One method note worth keeping, because it cost a run: `scripts/fuzz-vl.vl` reads
 `build/vl-compiler.wasm`, so a fuzz A/B **swaps that file while it runs**. A
 `refresh-compiler.sh` issued concurrently silently contaminates the side that is
 mid-flight — half the batch is measured against the other compiler, and the

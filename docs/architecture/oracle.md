@@ -49,7 +49,7 @@ filed wrong value stays visible without hiding a new one. A failing typed cell i
   (`scripts/oracle/oracle.ts:interpret`).
 - **Readers** (consume it): `scripts/oracle/oracle.ts:judge`; the gate rows in
   `scripts/gate.sh` (`typed generator`, `fnval generator`, `inst generator`, `rep-fuzz`,
-  `oracle cases`) and their CI twins; the nightly sweep `scripts/fuzz-sweep.sh`.
+  `oracle cases`) and their CI twins; the nightly sweep `scripts/fuzz-sweep.vl`.
 
 ## Entry points
 
@@ -70,7 +70,7 @@ filed wrong value stays visible without hiding a new one. A failing typed cell i
   corpus oracle (`scripts/lib/corpus-oracle.vl`), case by case, in the compile it already does.
   `rep-fuzz-check.vl` refuses any
   baseline line that is not a refusal before it runs.
-- `.github/workflows/fuzz-nightly.yml` runs `scripts/fuzz-sweep.sh` on fresh seeds over every
+- `.github/workflows/fuzz-nightly.yml` runs `scripts/fuzz-sweep.vl` on fresh seeds over every
   leg, the arithmetic and data generators included, and fails on an unsound finding no open row
   files.
 - `node scripts/oracle/oracle.ts cases` grades the corpus's own pinned output against the

@@ -1,0 +1,412 @@
+// The full fuzz sweep the fuzz-nightly workflow runs: scripts/fuzz-nightly.sh once per rep leg
+// (each fans its seeds over the cores), then scripts/oracle/fuzz.sh, then a row draft per unsound
+// finding (scripts/fuzz-draft-rows.vl). Legs run in turn; each lands under one out dir as
+// `<leg>/seed_*.tsv`, `<leg>/keep_*` and `<leg>/summary.md`, the layout the artifact uploads.
+// Kind: fuzzer
+// Siblings: scripts/rep-fuzz-check.vl is the pinned-seed gate; this samples fresh seeds.
+//
+//   vl run scripts/fuzz-sweep.vl -- [--seeds N] [--count M] [--depths "4 5 6"] [--jobs J]
+//       [--out-dir DIR] [--legs "plain branching multiobs declared oracle"] [--no-drafts]
+//       [--filed FILE] [--gate-all]
+//
+// Legs: `plain` (pinned grammar) and `oracle` (compiled against the independent oracle) gate;
+// `branching`, `multiobs` and `declared` widen the generator and only report unless `--gate-all`.
+// `--filed FILE` lists unsound findings an open row already files. Exit 0 clean, 1 a gating leg
+// found an unfiled unsound case, 2 bad arguments. Each leg's output is printed when it ends (D19668).
+
+import { programArgs } from "std:args"
+import { stderr, stdout, write, writeLine } from "std:io"
+import {
+  IoError,
+  appendTextFile,
+  ensureDir,
+  listDir,
+  readFile,
+  writeFile,
+  writeTextFile,
+} from "std:fs"
+import { ProcessOutput, exit, runProgramWith } from "std:process"
+import { decodeUtf8Unchecked } from "std:bytes"
+import { join, split, startsWith } from "std:str"
+import { sort } from "std:array"
+import { envOr, isFile, mktempDirArgs } from "./lib/common"
+
+// The checkout every relative path is read from, as the shell's `cd` to its root made it.
+let root = "."
+
+function text(b: u8[]): string { return decodeUtf8Unchecked(b, 0, b.length) }
+
+// A shell `$(...)`: the text with every trailing newline removed.
+function subst(s: string): string {
+  let n = s.length
+  while n > 0 && s[n - 1] == 10 { n = n - 1 }
+  return s.slice(0, n)
+}
+
+function at(path: string): string {
+  if startsWith(path, "/") { return path }
+  return root + "/" + path
+}
+
+function spawn(cmd: string, args: string[]): ProcessOutput {
+  const r = runProgramWith(cmd, args, { cwd: root, stdin: null, env: null })
+  if r is IoError {
+    stderr.writeLine("fuzz-sweep: could not start " + cmd + ": " + r.msg)
+    return { code: 127, stdout: [], stderr: [], cpuMicros: null }
+  }
+  return r
+}
+
+// A child whose two streams belong to this run's: each is passed on whole once it exits (D19668).
+function passOn(r: ProcessOutput): i32 {
+  stdout.write(text(r.stdout))
+  stderr.write(text(r.stderr))
+  return r.code
+}
+
+function isSpace(b: i32): boolean { return b == 32 || b == 9 || b == 10 }
+
+// The shell's word splitting of an unquoted `$var`.
+function words(s: string): string[] {
+  const out: string[] = []
+  let i = 0
+  while i < s.length {
+    while i < s.length && isSpace(s[i]) { i = i + 1 }
+    const a = i
+    while i < s.length && !isSpace(s[i]) { i = i + 1 }
+    if i > a { out.push(s.slice(a, i)) }
+  }
+  return out
+}
+
+// The lines grep reads: a last line with no newline counts, an empty tail does not.
+function linesOf(t: string): string[] {
+  const ls = split(t, "\n")
+  if ls.length > 0 && ls[ls.length - 1] == "" { ls.pop() }
+  return ls
+}
+
+function readOr(path: string): string {
+  const b = readFile(path)
+  if b is IoError { return "" }
+  return text(b)
+}
+
+function isUpperOrDash(b: i32): boolean {
+  return (b >= 65 && b <= 90) || b == 45
+}
+
+// `sed -E 's/.*"cell":"([^"]*)".*"verdict":"([A-Z-]+)".*/\1 \2/'`: the last cell, and the last
+// verdict after it, as the greedy match takes them; a line it does not match comes back whole.
+function cellVerdict(l: string): string {
+  const ck = "\"cell\":\""
+  const vk = "\"verdict\":\""
+  let c = l.lastIndexOf(ck)
+  while c >= 0 {
+    const vs = c + ck.length
+    let ve = vs
+    while ve < l.length && l[ve] != 34 { ve = ve + 1 }
+    if ve < l.length {
+      let v = l.lastIndexOf(vk)
+      while v > ve {
+        const s = v + vk.length
+        let e = s
+        while e < l.length && isUpperOrDash(l[e]) { e = e + 1 }
+        if e > s && e < l.length && l[e] == 34 {
+          return l.slice(vs, ve) + " " + l.slice(s, e)
+        }
+        v = l.slice(0, v).lastIndexOf(vk)
+      }
+    }
+    if c == 0 { return l }
+    c = l.slice(0, c).lastIndexOf(ck)
+  }
+  return l
+}
+
+// `sed -E 's/^[a-z]+_s([0-9]+)_.*/\1/'`.
+function seedOf(cell: string): string {
+  let i = 0
+  while i < cell.length && cell[i] >= 97 && cell[i] <= 122 { i = i + 1 }
+  if i == 0 || !startsWith(cell.slice(i, cell.length), "_s") { return cell }
+  const a = i + 2
+  let j = a
+  while j < cell.length && cell[j] >= 48 && cell[j] <= 57 { j = j + 1 }
+  if j == a || j >= cell.length || cell[j] != 95 { return cell }
+  return cell.slice(a, j)
+}
+
+// The lines of scripts/oracle/known/*.txt with comments and trailing whitespace removed.
+function knownCells(): string[] {
+  const out: string[] = []
+  const dir = root + "/scripts/oracle/known"
+  const ls = listDir(dir)
+  if ls is IoError { return out }
+  const names: string[] = []
+  for n in ls {
+    if n.length > 4 && n.slice(n.length - 4, n.length) == ".txt" {
+      names.push(n)
+    }
+  }
+  sort(names, (a: string, b: string) => a < b)
+  for n in names {
+    for l in linesOf(readOr(dir + "/" + n)) {
+      let s = l
+      const h = s.indexOf("#")
+      if h >= 0 { s = s.slice(0, h) }
+      let e = s.length
+      while e > 0
+        && (isSpace(s[e - 1]) || s[e - 1] == 13 || s[e - 1] == 11 || s[e - 1] == 12) {
+        e = e - 1
+      }
+      out.push(s.slice(0, e))
+    }
+  }
+  return out
+}
+
+// The oracle leg's new DISAGREE, UNSOUND and COMPILED-BAD cells (not in scripts/oracle/known/):
+// each case copied to <dir>/keep_new/ (the artifact uploads it) with the commands that regenerate
+// and re-judge it. Answers the lines printed.
+function oracleNewCells(dir: string, count: string): string[] {
+  const out: string[] = []
+  ensureDir(at(dir) + "/keep_new")
+  out.push("")
+  out.push("oracle: new cells (case files in the artifact's oracle/keep_new/):")
+  const known = knownCells()
+  for l in linesOf(readOr(at(dir) + "/verdicts.jsonl")) {
+    if !(l.includes("\"verdict\":\"DISAGREE\"")
+        || l.includes("\"verdict\":\"UNSOUND\"")
+        || l.includes("\"verdict\":\"COMPILED-BAD\"")) {
+      continue
+    }
+    const ws = words(cellVerdict(l))
+    let cell = ""
+    let verdict = ""
+    if ws.length > 0 { cell = ws[0] }
+    if ws.length > 1 { verdict = join(ws.slice(1, ws.length), " ") }
+    if known.some((k) => k == cell) { continue }
+    const cb = readFile(at(dir) + "/cases/" + cell + ".vl")
+    if !(cb is IoError) { writeFile(at(dir) + "/keep_new/" + cell + ".vl", cb) }
+    const seed = seedOf(cell)
+    let path = "/tmp/oc/" + cell + ".vl"
+    let gen = ""
+    if startsWith(cell, "ar_") {
+      gen = "node scripts/oracle/gen.ts /tmp/oc --seed \{seed} --count \{count}"
+    } else if startsWith(cell, "da_") {
+      gen = "node scripts/oracle/gen_data.ts /tmp/oc --seed \{seed} --count \{count}"
+    } else {
+      gen = "scripts/oracle/fuzz.sh --seeds \{seed} --count \{count} --gen rep --keep /tmp/oc"
+      path = "/tmp/oc/cases/" + cell + ".vl"
+    }
+    out.push("✗ \{verdict} \{cell}")
+    out.push("    regenerate: mkdir -p /tmp/oc && \{gen}")
+    out.push(
+      "    compare:    scripts/vl-host/target/release/vl run \{path}; node scripts/oracle/oracle.ts run \{path}",
+    )
+  }
+  return out
+}
+
+function main(args: string[]): i32 {
+  const top = runProgramWith(
+    "git",
+    ["rev-parse", "--show-toplevel"],
+    { cwd: null, stdin: null, env: null },
+  )
+  if !(top is IoError) && top.code == 0 { root = subst(text(top.stdout)) }
+  let seeds = "10"
+  let count = "200"
+  let depths = "4 5 6"
+  let jobs = ""
+  let out = ""
+  let legs = "plain branching multiobs declared oracle"
+  let drafts = true
+  let filed = ""
+  let gateAll = false
+  let i = 0
+  while i < args.length {
+    const a = args[i]
+    let v = ""
+    const valued = a == "--seeds"
+      || a == "--count"
+      || a == "--depths"
+      || a == "--jobs"
+      || a == "--out-dir"
+      || a == "--legs"
+      || a == "--filed"
+    if valued {
+      if i + 1 >= args.length {
+        print("missing value for \{a}")
+        return 2
+      }
+      v = args[i + 1]
+      i = i + 2
+    } else {
+      i = i + 1
+    }
+    match a {
+      "--seeds" => {
+        seeds = v
+      }
+      "--count" => {
+        count = v
+      }
+      "--depths" => {
+        depths = v
+      }
+      "--jobs" => {
+        jobs = v
+      }
+      "--out-dir" => {
+        out = v
+      }
+      "--legs" => {
+        legs = v
+      }
+      "--filed" => {
+        filed = v
+      }
+      "--no-drafts" => {
+        drafts = false
+      }
+      "--gate-all" => {
+        gateAll = true
+      }
+      _ => {
+        print("unknown arg: " + a)
+        return 2
+      }
+    }
+  }
+
+  if out == "" {
+    const mk = spawn("mktemp", mktempDirArgs("fuzz-sweep."))
+    stderr.write(text(mk.stderr))
+    out = subst(text(mk.stdout))
+  }
+  ensureDir(at(out))
+  print(
+    "fuzz-sweep: out-dir=\{out}  seeds=\{seeds} count=\{count} depths=\"\{depths}\" legs=\"\{legs}\"",
+  )
+
+  let fail = false
+  for leg in words(legs) {
+    let extra: string[] = []
+    match leg {
+      "plain" => {}
+      "oracle" => {}
+      "branching" => {
+        extra = ["--branching"]
+      }
+      "multiobs" => {
+        extra = ["--branching", "--multiobs"]
+      }
+      "declared" => {
+        extra = ["--branching", "--multiobs", "--declared"]
+      }
+      _ => {
+        print("unknown leg: " + leg)
+        return 2
+      }
+    }
+    // A report leg passes --experimental unless --gate-all asks every leg to gate.
+    if leg != "plain" && !gateAll { extra.push("--experimental") }
+    print("")
+    print("==== leg: \{leg} ====")
+    if leg == "oracle" {
+      const dir = out + "/oracle"
+      ensureDir(at(dir))
+      // Every generator gates.
+      const r = spawn(
+        "./scripts/oracle/fuzz.sh",
+        [
+          "--seeds",
+          seeds,
+          "--count",
+          count,
+          "--gen",
+          "all",
+          "--keep",
+          dir,
+        ],
+      )
+      const so = text(r.stdout)
+      writeTextFile(at(dir) + "/summary.md", so)
+      stdout.write(so)
+      stderr.write(text(r.stderr))
+      if r.code != 0 { fail = true }
+      const nc = join(oracleNewCells(dir, count), "\n") + "\n"
+      appendTextFile(at(dir) + "/summary.md", nc)
+      stdout.write(nc)
+      const gs = envOr("GITHUB_STEP_SUMMARY", "")
+      if gs != "" {
+        const ls = ["### oracle leg", "", "```"]
+        for l in linesOf(readOr(at(dir) + "/summary.md")) {
+          if startsWith(l, "oracle:")
+            || startsWith(l, "✗")
+            || startsWith(l, "    regenerate:")
+            || startsWith(l, "    compare:") {
+            ls.push(l)
+          }
+        }
+        ls.push("```")
+        appendTextFile(gs, join(ls, "\n") + "\n")
+      }
+      continue
+    }
+    const argv = ["--seeds", seeds, "--count", count, "--depths", depths]
+    if jobs != "" {
+      argv.push("--jobs")
+      argv.push(jobs)
+    }
+    argv.push("--baseline")
+    argv.push("scripts/rep-fuzz-baseline.txt")
+    if filed != "" {
+      argv.push("--filed")
+      argv.push(filed)
+    }
+    argv.push("--out-dir")
+    argv.push(out + "/" + leg)
+    for x in extra { argv.push(x) }
+    if passOn(spawn("./scripts/fuzz-nightly.sh", argv)) != 0 { fail = true }
+  }
+
+  print("")
+  print("==== fuzz-sweep: combined summary ====")
+  for leg in words(legs) {
+    const sm = at(out) + "/" + leg + "/summary.md"
+    if isFile(sm) {
+      print("-- \{leg} --")
+      stdout.write(readOr(sm))
+      print("")
+    }
+  }
+
+  if drafts {
+    print("")
+    print("==== fuzz-sweep: row drafts ====")
+    passOn(
+      spawn(
+        envOr("VL", "scripts/vl-host/target/release/vl"),
+        ["run", "scripts/fuzz-draft-rows.vl", "--", out],
+      ),
+    )
+  }
+
+  if fail {
+    print(
+      "fuzz-sweep: GATING LEG FAILED (unfiled unsound findings above; keep dirs in \{out})",
+    )
+    return 1
+  }
+  if gateAll {
+    print("fuzz-sweep: OK (no leg found an unfiled unsound finding)")
+  } else {
+    print("fuzz-sweep: OK (gating leg clean; report legs are survey-only)")
+  }
+  return 0
+}
+
+const argv = programArgs()
+if argv is string[] { exit(main(argv)) } else { exit(2) }

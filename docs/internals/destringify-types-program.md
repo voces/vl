@@ -1356,7 +1356,7 @@ grep -nE '\b(sNames|rlElemName|mvValName|unNames|uVariants)\[[^]]*\] *(==|!=)' c
 `refresh-compiler.sh` (check RC explicitly) · `rep-fuzz-check.vl` · `native-fixpoint.sh` ·
 `lint-self.sh` · `SELFHOST_NATIVE_ALIGN=1 deno task test` · corpus **run**-diff (status +
 stdout; a check-only diff cannot see "checks clean, emits invalid wasm") · fuzz A/B ≥20k
-programs/side · `fuzz-sweep.sh` gating leg.
+programs/side · `fuzz-sweep.vl` gating leg.
 
 ## Scorecard (measured at master 6bbd579, after D0–D4)
 
