@@ -730,6 +730,16 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   keyed by the elaboration's routine (`elabCanon`), place-sig's by INST's
   (`compiler/check_inst_keys.vl:ikKeyIn`), and a value handed to a callee that writes into it is
   not followed back. Removed by FNREP R3-3, when the composition reads place-sig's classes.
+- The composition keys an instance with the elaboration's called-member entries
+  (`compiler/elab_fn_id.vl:idCalledEntries`), but at check time and at no enclosing instance: an
+  argument that is the encloser's own parameter gets no `~f.<i>` (the elaboration reads the
+  enclosing key's), and no key is yet delivered (`callBindAdoptReps` runs after the composition).
+  Removed when `idCalledArgSet` takes the enclosing binding instead of an instance index.
+- The composition binds a hole function handed to a parameter at the argument's own set, where the
+  elaboration binds it at the call's closed signature carrying that set
+  (`compiler/fn_param_key.vl:elabSetBindSolvedTy`), which it mints only for a tagged set: the key
+  reads the tag decision, which runs after the composition and reads it. Removed by FNREP R4-4,
+  when the key carries no storage.
 - Legacy: the decision is switched by `compiler/emit_state.vl:fnrepSwitchOn`; removed by FNREP R4-5a.
   R4-5 is split by when a reader runs: R4-5a moves every reader after the decision onto the decided
   tables (the id leaf, the decided type's set rep `fnrepTyIsId`, `fnrepCallStorage`) and fixes a set's storage at its mint;
