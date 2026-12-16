@@ -206,13 +206,17 @@ sources (`compiler/`, `std/`) are not listed: they report nothing on other progr
 | `dead-optional-chain` | warning | `x?.f` or `x?.f(…)` where `x` is only `null`; the expression is always `null` |
 | `dead-non-null-assertion` | warning | `x!` where `x` cannot hold `null` ([expressions.md §E8.8](expressions.md#e8-8)) |
 | `dead-null-test` | warning | `x == null` or `x != null` where `x` cannot hold `null`; the compare answers its constant |
+| `same-type-members` | warning | a union two of whose members are the same type, so it holds them as one member |
+| `test-cannot-tell` | warning | `x is T` where `T` is the same type as another member of `x`'s union, so the test cannot tell them apart |
+| `deep-record-compare` | warning | `==` or `!=` between records holding a list, which compares every element |
+| `non-home-to-string` | warning | a `toString(self: T)` outside `T`'s home module in a file that interpolates a `T`, whose holes call the home module's `toString` |
 | `prefer-const` | info | a `let` never reassigned |
 | `prefer-interpolation` | info | a string built with `+` from three or more pieces that are string literals |
 | `map-has-guard-reread` | info | a `has` test guarding a read of the same key, `m[k]` or `m[k] as!` |
 | `union-let-no-melt` | info | a union-typed `let` written on more than one path inside a loop |
 | `contained-arm-is-test` | hint | `x is T` where `T` is contained in another of `x`'s arms, so the test tests the value |
 | `redundant-type` | hint | a `let` or `const` annotation equal to what the checker infers ([D3.3](#d3-3)) |
-| `prefer-match` | hint | an `if`/`else if` chain of three or more arms, each comparing one name with an integer or string literal by `==`; `match` names the subject once and checks that no constant repeats ([statements.md §S7.7](statements.md#s7-7)) |
+| `prefer-match` | hint | an `if`/`else if` chain of three or more arms, each comparing one name by `==` with a literal a `match` over the name's checked type admits as a pattern (an integer literal over an integer type or an integer-literal set, a string literal over a string or a string-literal set); `match` names the subject once and checks that no constant repeats ([statements.md §S7.7](statements.md#s7-7)) |
 | `prefer-filled` | hint | an unannotated binding to `[]` filled by `for _ in 0 until k`, `k` an integer literal, whose body only pushes one literal value other than `null`: `filled(k, v)` from `std:array` builds the same list in one call |
 | `identity-null-test` | hint | `x === null` or `x !== null`, a null test that `==` spells |
 | `float-list-as-vector` | hint | a 2-to-4-element float list used only at fixed indexes |

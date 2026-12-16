@@ -2,7 +2,10 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `findings`
 
-**Status:** planned.
+**Status:** planned. Built: the severity table (`compiler/finding_sev.vl:findingSeverity`), read
+by the CLI's row for the checker's table and by the LSP through the driver's `finding*` accessors;
+`prefer-match` in the checker (`compiler/check_match.vl:preferMatchJudge`). The other tables and
+rules under "How it would be built" are not folded.
 
 **Spec it would change:** [diagnostics.md D3.1](../../spec/diagnostics.md#d3-1)'s code table gains
 `same-type-members`, `test-cannot-tell`, `deep-record-compare`, `non-home-to-string` and
