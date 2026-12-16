@@ -867,14 +867,17 @@ A map `.delete` anywhere in compiler/*.vl reserves the map delete family for eve
   run each): compile 1.39 s vs 1.25 s and `-O` 0.54 s vs 0.55 s wall, CPU 3.50 s vs 3.46 s,
   peak RSS 296.5 vs 296.7 MB, and a guest profile of 22% check / 78% `emitProgram` against
   662's 26% / 74%. Its one 8,000-line body is what makes it see D2309, which 662 barely
-  does (+2% compile on 662, +34% on `chunk_466`, +31% here). Three readings:
+  does (+2% compile on 662, +34% on `chunk_466`, +31% here). It grades fuel, live at compile end
+  and CPU, and prints peak live and peak RSS beside them as readings
+  (coordinator ruling, 2026-12-16; why: under "Live at compile end"):
   * **Guest fuel, +5%.** `$VL_FUEL=1` makes the host meter the compiler with wasmtime fuel and
     print `[fuel] guest: <n>` — a count of guest instructions, identical run to run (checked
     across repeated runs, unit paths, `VL_STD` locations and box loads). It is what makes a tight
     bar possible on a shared box. The fuel engine has its own `.cwasm` sidecar: ~12 s wall and
     ~24 s CPU the first time a new seed is metered.
-  * **Peak RSS, +10%.** The build's largest process, read off the same metered build as the
-    fuel and the rung facts (real `wasm-opt` included). The fuel engine maps 4–7 MB more than
+  * **Peak RSS, a reading.** The build's largest process, read off the same metered build as the
+    fuel and the rung facts (real `wasm-opt` included), printed against the baseline's `rss_mb`
+    and never graded: it steps with the heap the compile's collections grow. The fuel engine maps 4–7 MB more than
     a plain build of the same seed (301 vs 297 MB, 316 vs 309 MB on two seeds). The
     control's own builds run first under both engines, so a cold sidecar's in-process JIT
     (~1 GB) is never a measured build's. The metered build runs with
@@ -884,8 +887,7 @@ A map `.delete` anywhere in compiler/*.vl reserves the map delete family for eve
     and box to box. With it off the heap grows only when wasmtime's own predicate says so, and
     RSS depends on the program alone: six `--check` runs on one box read main 319.5–320.1 MB
     and tail 317.3–317.8 MB, the same collection count each time, the same fuel as with it on.
-    The gate therefore prices the compiler's memory, not the grow policy: RSS under the
-    shipped policy is not graded here
+    RSS under the shipped policy is not read here
     ([`docs/internals/refactor-notes/2026-11-11-ci-cost-rss-gc-growth.md`](https://github.com/voces/vl/blob/b343c1a01a1f743e62cbb6814ac0d8251d13394d/docs/internals/refactor-notes/2026-11-11-ci-cost-rss-gc-growth.md)).
   * **Live at compile end, +5%.** Under `VL_GC_STATS=1`, `vl build` forces one collection of
     the compiler's store once the compile returns and prints the live set it left (`live at
@@ -893,8 +895,11 @@ A map `.delete` anywhere in compiler/*.vl reserves the map delete family for eve
     with when the compile's own collections fire: the main unit read 143,195 KiB at every first
     heap from 32M to 2G, where `peak live after a collection` read 135,439–142,830 KiB (52, 6
     and 1 collections). On these units the live set peaks at the end of emit, so this is also
-    the peak; the script prints peak live ungraded beside it, and says so when peak live exceeds
-    end live by over 3%, which would mean the peak came earlier.
+    the peak; the script prints peak live as a reading beside it, and says so when peak live
+    exceeds end live by over 3%, which would mean the peak came earlier. This is the memory
+    grade, not peak live or RSS: across 724b1548c7..d1768ab17e peak live rose +12.1% main and
+    +9.3% tail purely through GC timing (6→8 collections) while end live moved +0.5% / +0.35%
+    and RSS was flat.
   * **CPU, +15% compile / +25% `wasm-opt`.** The least of three runs, graded only on the
     baseline's machine and only from runs whose control read within 15% of its
     baseline. Under `--check` a timed build runs only after a quiet control, and none runs
@@ -902,7 +907,7 @@ A map `.delete` anywhere in compiler/*.vl reserves the map delete family for eve
     runs of the same build, compile CPU read 1.37–1.42 s at load 3 and 1.8–3.3 s (1.3–2.3x)
     at system busy 51–99%, and the control inflated 1.6–3.5x without tracking it closely
     enough to divide out (±10% residual). Inside the gate's fan-out the CPU half is therefore
-    usually "not graded"; fuel carries the compile side and RSS the memory side there.
+    usually "not graded"; fuel carries the compile side and end live the memory side there.
 
   Measured red on 2026-09-24 against seeds built in scratch (same host):
 

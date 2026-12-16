@@ -295,9 +295,9 @@ run "no-python"                "$VL" run scripts/no-python.vl
 # No `emitter state` row: lane L7's invariant (`emitter-state-audit.vl --check`, 0 never-cleared)
 # is held by ci.yml's `checks` step running --check on the tree, and by
 # tests/vl-instruments/emitter_state_audit.test.vl, which reds when one reset's clears are ignored.
-# THE COST OF GENERATED CODE: guest fuel and peak RSS of one `-O` build of each of two 2 MB
+# THE COST OF GENERATED CODE: guest fuel and live at compile end of one `-O` build of each of two 2 MB
 # plumb-shaped units (a median one, and a one-function tail one), against a committed
-# baseline, plus two exact facts about the rung input. Fuel, RSS and the facts come from one
+# baseline, plus two exact facts about the rung input. Fuel, live set and the facts come from one
 # metered build per unit; fuel is a count, so the fan-out's contention cannot move it. CPU
 # is graded only from runs a control says were quiet, which inside this fan-out is usually
 # none, and a build after a loud control is not run at all: ~11 s and ~10 CPU-s busy, ~30

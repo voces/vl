@@ -13,8 +13,10 @@ each rule is in [`working-rules-evidence.md`](working-rules-evidence.md), under 
   small compiler is wanted, but not at the cost of progress or a sound, performant architecture, so
   size is read beside what the change bought.
 * **Generated-code cost is gated:** `vl run scripts/plumb-shape-cost.vl -- --check` — guest FUEL
-  **+5%**, peak RSS **+10%**; `-- --write-baseline` on a quiet box
-  (profiling-the-compiler.md §Guards).
+  **+5%**, live at compile end **+5%**; peak live after a collection and peak RSS are printed
+  readings, not graded; `-- --write-baseline` on a quiet box (profiling-the-compiler.md §Guards).
+  Why (coordinator ruling, 2026-12-16): across 724b1548c7..d1768ab17e peak live rose +12.1% main
+  and +9.3% tail through GC timing alone (6→8 collections) while end live moved +0.5% / +0.35%.
 * **Self-compile fuel is gated per PR:** `scripts/self-compile-time.sh` reds on an L2 rise past
   **+1% of the base master's own L2** (merge-base with `origin/master`, measured from its fixpoint
   and cached; coordinator ruling 2026-11-21), and past 1.5× `scripts/self-compile-baseline.json`.
