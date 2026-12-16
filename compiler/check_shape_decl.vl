@@ -467,9 +467,14 @@ function shapeHasNestedFn(ix: i32): boolean {
   return false
 }
 
+// Marks every node under `ix`, a match's patterns included, which are not among its children.
 function shapeSubtreeMark(ix: i32, seen: {[i32]: boolean}): i32 {
   if ix < 0 || ix >= P.nodes.length { return 0 }
   seen[ix] = true
+  const n = nodeAt(ix)
+  if n is MatchExpr {
+    for p in n.matchPats { shapeSubtreeMark(p, seen) }
+  }
   for k in nodeChildren(ix) { shapeSubtreeMark(k, seen) }
   return 0
 }
@@ -702,24 +707,41 @@ function isObjOf(ix: i32): i32 {
 // The `infer` names the arms being visited bind, outermost first.
 let shapeInferScope: string[] = []
 
-// Refuses each `infer` name pattern `pat` binds that names a type parameter of the function the
-// pattern is in or of one enclosing it, or an `infer` name an enclosing arm binds (T9.11), then
-// adds them to the scope; answers the scope's length before, for `shapeInferScopeTrim`.
+// Refuses each `infer` name pattern `pat` binds twice, or that reuses a type parameter of the
+// function the pattern is in or of one enclosing it, or an enclosing arm's `infer` name (T9.11),
+// then adds them to the scope; answers the scope's length before, for `shapeInferScopeTrim`.
 function shapeInferShadow(pat: i32): i32 {
   const was = shapeInferScope.length
   const fnIx = if shapeFnStack.length > 0 { shapeFnStack[shapeFnStack.length - 1] } else { -1 }
+  const own: string[] = []
   for r in shapeInferRows(pat) {
     const nm = shapeRowTy[r]
-    if strListHas(shapeInferScope, nm) || shapeTyParamInScope(fnIx, nm) {
+    const owner = shapeTyParamOwner(fnIx, nm)
+    if strListHas(own, nm) {
+      shapeErr("`" + nm + "` is bound twice in this pattern", pat)
+    } else if owner != "" {
       shapeErr(
         "`infer "
           + nm
-          + "` names a type already in scope here; give the `infer` name its own name",
+          + "` reuses the type parameter `"
+          + nm
+          + "` of "
+          + owner
+          + "; give the `infer` name its own name",
+        pat,
+      )
+    } else if strListHas(shapeInferScope, nm) {
+      shapeErr(
+        "`infer "
+          + nm
+          + "` reuses the `infer` name an enclosing arm binds"
+          + "; give the `infer` name its own name",
         pat,
       )
     }
-    shapeInferScope.push(nm)
+    own.push(nm)
   }
+  for nm in own { shapeInferScope.push(nm) }
   return was
 }
 
@@ -728,17 +750,20 @@ function shapeInferScopeTrim(len: i32) {
   return 0
 }
 
-// Whether `nm` is a type parameter of function `fnIx` or of a function enclosing it.
-function shapeTyParamInScope(fnIx: i32, nm: string): boolean {
+// The function, `` `name` `` or "this function", whose type parameter `nm` is: `fnIx` or one
+// enclosing it; "" for none.
+function shapeTyParamOwner(fnIx: i32, nm: string): string {
   const seen: i32[] = []
   let f = fnIx
   while f >= 0 && f < P.nodes.length && !i32ListHas(seen, f) {
     seen.push(f)
     const fd = nodeAt(f)
-    if fd is FuncDecl && strListHas(fd.fnTyParams, nm) { return true }
+    if fd is FuncDecl && strListHas(fd.fnTyParams, nm) {
+      return if fd.fnName != "" { "`" + fd.fnName + "`" } else { "this function" }
+    }
     f = cwEnclosingFnOf(f)
   }
-  return false
+  return ""
 }
 
 // In a built `(infer U) | null` arm `body` of pattern `pat`, refuses a call that writes `U` as a
@@ -759,7 +784,7 @@ function shapeInferTyArgs(pat: i32, body: i32): i32 {
     const tested = if xn is IsExpr { strListHas(names, xn.isVariant) || tsNamesAny(annTsOf(x), names, []) } else if xn is AsExpr { strListHas(names, xn.asTy) || tsNamesAny(annTsOf(x), names, []) } else { false }
     if tested {
       shapeErr(
-        "a value test against an `infer` name is not built yet (D19688)",
+        "a type test or cast against an `infer` name is not built yet (D19688)",
         x,
       )
     }

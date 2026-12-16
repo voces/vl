@@ -287,7 +287,11 @@ construct it cannot build, and each goes with the slice named:
   arm) is refused at the declaration (`compiler/check_shape_decl.vl:shapeInferTyArgs`): an
   `infer` name binds in `inst`'s substitution reader, which INST I3 builds, and the monomorphizer
   substitutes a key's own bindings only. The same call without type arguments runs. Removed with
-  I3.
+  I3. A type test or cast whose written type names an `infer` name is refused beside it: the
+  discharge records no test-at-key fact for it yet.
+- **One fit per `infer` pattern.** The discharge's fit (`fits`) and the bindings a taken arm makes
+  (`armStep`) both read `nullInferU`, the one built pattern's; the slice that builds a second
+  pattern makes them one function returning the fit and its bindings.
 - **The "not built yet" refusals**, removed by 1c-2, the T9.13 PR and the value slice: each
   reference to a shape function whose body is detached, and a detached one nothing references; a
   shape function or passer that holds a lambda or nested function
