@@ -269,7 +269,8 @@ Complete programs, their output, the refusals and what each call compiles to:
     `f.index` as literals. A read is shared unless it names a binding the copy declared, and a
     literal whose type names a type variable is each copy's own. Each copied node records its copy
     (`compiler/symbols.vl:nodeCopyKeyNote`), a later copy of it inherits that (`nodeSrcNote`),
-    and mono walks it at the copy's key. So after mono no node stands for two copies, and every
+    mono walks it at the copy's key, and the emitter reads the elaboration at that key
+    (`compiler/emit_elab.vl:elabFrameKeyOf`). So after mono no node stands for two copies, and every
     fact keyed by node and frame is a per-copy fact.
   - T9.12 refuses a lambda and a nested function in a walk body, so no emitted function needs a
     key per entry.
