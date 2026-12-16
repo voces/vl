@@ -41,6 +41,11 @@ refusal names the parameter and the body site that demanded it, as `line:col` in
 the site is what a reader needs to act on, and text keeps every consumer working until a structured
 related location exists.
 
+**What a note suggests.** A note naming what the author likely meant never changes what is
+refused (diagnostics.md D2.7). The head for a type read as a value is one sentence,
+`compiler/check_diag_text.vl:typeNotValueText`, which the undeclared-name note, `typeof` and a
+member read on a type all read.
+
 **The emitter does not halt.** `compiler/emit_bytes.vl:emitFail` records the first failure,
 resets the current output buffer and returns `-1`; emission continues. So every reader of a table
 a failed step would have filled bound-checks its index, `compiler/emit_sections.vl:emitProgram`
@@ -110,6 +115,7 @@ the contract (annotate the binding).
 - `compiler/check_types.vl:TyErr`: the error type a failed judgement leaves.
 - `compiler/check_mismatch.vl:explainMismatch`: the one type-mismatch sentence, at every position a value meets a typed slot.
 - `compiler/check_mismatch.vl:explainKind`: the same sentence where the position takes a category of type.
+- `compiler/check_diag_text.vl:typeNotValueText`: the head of every refusal of a type read as a value.
 - `compiler/emit_bytes.vl:emitFail`: the emitter's non-halting floor.
 - `compiler/ir_build.vl:irBMiss`: the IR builder's decline.
 - `compiler/emit_sections.vl:emitProgram`: fails the compile if any refusal was recorded.

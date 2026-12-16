@@ -7,7 +7,7 @@ import { objSigSame } from "./check_union_arm_msgs"
 import { rowParamIsSlot, rowParamRecordOf } from "./check_row_param"
 import { wsSlotSpelling } from "./check_width"
 import { identTyOf } from "./check_nar_store"
-import { strListIndexOf } from "./listutil"
+import { strListHas, strListIndexOf } from "./listutil"
 import { mkUnionTy } from "./check_union_mint"
 import {
   FieldDef,
@@ -75,7 +75,7 @@ import {
   tpEnvTyOfName,
 } from "./check_cursor"
 import { matchPatNamesType, tsMapKeyNodeOf } from "./check_decl_scan"
-import { flatWhyNot } from "./check_diag_text"
+import { flatWhyNot, typeNotValueText } from "./check_diag_text"
 import {
   FL_INVALID,
   FL_UNRESOLVED,
@@ -384,6 +384,65 @@ function flatStageDecl(d: i32, sd: TypeDecl) {
   return 0
 }
 
+// The refusal of `T.m` for type `T` (`ut`) that is no record: a type has no members to read. Over
+// a union of string literals it names the literal `m` spells, whatever its case (`FileKind.Dir`
+// for `"dir"`), else the literals; an enum's member is its literal in VL.
+function typeMemberMsg(nm: string, prop: string, ut: i32): string {
+  const head = typeNotValueText(nm)
+    + ", so `"
+    + nm
+    + "."
+    + prop
+    + "` reads nothing"
+  const t = tyAt(ut)
+  if !(t is TyUnion) { return head }
+  const lits: string[] = []
+  for m in t.uMembers {
+    const mt = tyAt(m)
+    if mt is TyLit && mt.litKind == "str" { lits.push(mt.litText) }
+  }
+  if lits.length == 0 { return head }
+  for l in lits {
+    if asciiFoldEq(l, prop) {
+      return head
+        + " — a member of a union of literals is written as the literal: `\""
+        + l
+        + "\"`"
+    }
+  }
+  let shown = ""
+  let i = 0
+  while i < lits.length && i < 4 {
+    if i > 0 { shown = shown + ", " }
+    shown = shown + "`\"" + lits[i] + "\"`"
+    i = i + 1
+  }
+  return head + " — its values are written as literals: " + shown
+}
+
+// Whether `T.prop` on user type `ut` reads like a layout constant: `.size`, or a field of a record,
+// whose offset a `flat` declaration would give.
+function layoutReadOf(ut: i32, prop: string): boolean {
+  if prop == "size" { return true }
+  const t = tyAt(ut)
+  return t is TyObj && strListHas(t.objFieldNames, prop)
+}
+
+// Whether `a` and `b` are equal but for ASCII letter case.
+function asciiFoldEq(a: string, b: string): boolean {
+  if a.length != b.length { return false }
+  let i = 0
+  while i < a.length {
+    let x = a[i]
+    let y = b[i]
+    if x >= 'A' && x <= 'Z' { x = x + 32 }
+    if y >= 'A' && y <= 'Z' { y = y + 32 }
+    if x != y { return false }
+    i = i + 1
+  }
+  return true
+}
+
 // The `N.size`/`N.field` interception at the top of `checkMemberNode`, the only place the
 // layout sidecar is read. Answers 0 for an ordinary field access, 1 when folded to its
 // constant, 2 when it reported an error, 3 when the receiver is a live type parameter whose
@@ -403,7 +462,12 @@ export function flatMemberFold(n: Member, ix: i32) {
     }
     const d = flatIndexOf(nm)
     if d < 0 {
-      if (cUserTypes[nm] ?? -1) >= 0 {
+      const ut = cUserTypes[nm] ?? -1
+      if ut >= 0 && !layoutReadOf(ut, n.memProp) {
+        tErr(typeMemberMsg(nm, n.memProp, ut), ix)
+        return 2
+      }
+      if ut >= 0 {
         tErr(
           "`"
             + nm

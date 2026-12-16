@@ -126,6 +126,32 @@ const x = g(1) // refused: `g(…)` returns no value (`void`), so it cannot init
 > one mistake is the missing `return`; a reader who sees only the first error must be told where
 > it is.
 
+<a id="d2-7"></a>**D2.7** A name of a type read where a value is wanted is told that it names a type, not a
+value; the note never changes what is refused. A member read `T.m` on a type that is not `flat`
+says so, unless `m` is `size` or a field of the record `T`, where the note is that only a `flat`
+type has a layout; over a union of string literals, it names the literal `m` spells, ignoring ASCII
+case, or else lists its first four literals. An undeclared name the compiler knows as another language's
+spelling of something VL spells otherwise (among them `Math`, `round`, `String`, `fromCharCode`) is
+told VL's spelling.
+
+```vl
+type FileKind = "file" | "dir"
+const k: FileKind = FileKind.Dir // refused: `FileKind` names a type, not a value, so `FileKind.Dir` reads nothing
+```
+
+```vl
+print(fromCharCode(72)) // refused: undeclared identifier 'fromCharCode' — VL builds a string from code points with `fromCodePoint(c)`
+```
+
+```vl
+flat type P = { x: i32 }
+print(P.size)
+```
+
+> Why: A reader arriving from another language writes its spelling first (an enum's member,
+> `Math.round`, `String.fromCharCode`), and the error is where it learns VL's: the member of a
+> union of literals is the literal itself, and a foreign name's note names the VL spelling.
+
 ## <a id="d3"></a>D3. Findings
 
 <a id="d3-1"></a>**D3.1** A warning, info or hint is a finding. Every finding carries a `code`: a stable
