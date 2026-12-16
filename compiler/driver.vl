@@ -1150,6 +1150,18 @@ function vcEpPointsPast(n: i32): boolean {
 // renamed to `name$m0` by `ambientRenameSingle`.
 let ambTopRenamed: string[] = []
 
+// Whether the single-source program reads a numeric intrinsic's plain name, which its rewrite
+// renames apart where nothing binds it (`modIntrUnboundRenamed`).
+function progReadsNumIntrinsic(): boolean {
+  let i = 0
+  while i < P.nodes.length {
+    const n = nodeAt(i)
+    if n is Ident && isNumIntrinsicName(n.identName) { return true }
+    i = i + 1
+  }
+  return false
+}
+
 // Whether any node of the program binds an ambient function's name.
 function progBindsAmbientName(): boolean {
   let i = 0
@@ -1202,7 +1214,12 @@ function ambientRenameSingle(root: i32): i32 {
   modAmbTyTargets = []
   modAmbValTargets = []
   const ovSets = singleMintedSets(root)
-  if !progBindsAmbientName() && !progDeclaresAmbientTy(root) && !ovSets {
+  if (
+    !progBindsAmbientName()
+    && !progDeclaresAmbientTy(root)
+    && !ovSets
+    && !progReadsNumIntrinsic()
+  ) {
     return singleOpSetCheck(root)
   }
   modRenameClear()
@@ -1214,6 +1231,8 @@ function ambientRenameSingle(root: i32): i32 {
       let nm = ""
       if st is FuncDecl { nm = st.fnName }
       if st is LetDecl { nm = st.letName }
+      // A top-level declaration of an intrinsic's plain name binds it, as a merged module's does.
+      if nm != "" && isNumIntrinsicName(nm) { modRenamePush(nm, nm) }
       if nm != "" && isAmbientFnName(nm) && !strListHas(ambTopRenamed, nm) {
         ambTopRenamed.push(nm)
         modRenamePush(nm, nm + modSuffixOf(0))
@@ -5227,7 +5246,7 @@ export function stdExportsText(): string {
           if (
             !(n.length >= 2 && n.slice(0, 2) == "__")
             && !strListHas(seen, n)
-            && vals.has(t)
+            && (vals.has(t) || isNumIntrinsicName(t))
           ) {
             seen.push(n)
             exps = exps + "exp\t" + spec + "\t" + n + "\n"
@@ -9465,6 +9484,16 @@ function modRenamed(name: string): string {
   }
   return to
 }
+// A read of a numeric intrinsic's plain name that nothing in this module binds, no import and no
+// declaration, renamed apart so it reads as the undeclared name it is (spec M5.3: `std:math` is
+// its home); any other name is returned as it is.
+function modIntrUnboundRenamed(name: string): string {
+  if !isNumIntrinsicName(name) { return name }
+  if sidArrGet(modRenameFirstBySid, sidLookup(name)) >= 0 { return name }
+  if strListHas(modShadow, name) { return name }
+  return name + modSuffixOf(modAmbMod)
+}
+
 // Whether a program binding named `name` is renamed apart from the builtin it would shadow: an
 // ambient function's, or an intrinsic an import binds this compile (`modIntrPlains`).
 function modNameRenamedApart(name: string): boolean {
@@ -9887,7 +9916,8 @@ function modRwExpr(ix: i32): i32 {
   match n {
     Ident => {
       if modRwCalleeIx != ix { modOvNoteUse(ix, -1, n.identName) }
-      n.identName = modRenamed(n.identName)
+      const to = modRenamed(n.identName)
+      n.identName = if to == n.identName { modIntrUnboundRenamed(to) } else { to }
       // R4: the in-place name write the self-compile exercises hardest — the merge
       // renames every colliding top-level reference in every compiler module. The checker,
       // which runs after the merge, resolves the read.
