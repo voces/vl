@@ -94,10 +94,6 @@ Every `tests/*_test.ts` is `Deno.test`. A file goes where its subject is:
   - std has no wasm embedding and the host-only `args` entry is unreachable from VL, so the parsed
     record and `--extern` defines stay in `tests/node/cli_args_entry.ts` (its refusals and help are
     `tests/vl/cli_args_entry.test.vl`). No host flag is added to expose them.
-- `tests/vl_module_gate_test.ts` stays in Deno for now (coordinator, 2026-12-04): its rows are
-  `tests/support/moduleGateCases.ts`, the table `tests/node/meta/module_gate_agreement.ts` and the
-  LSP's `tests/node/lsp_wasm_checker.ts` also grade, and moving that shared table to a format VL
-  reads is a decision of its own. It comes back when the rest of the native Deno suite is gone.
 - **Repo-meta readers: node now, `.vl` after `vl test` CI wiring** (coordinator, 2026-12-03): the
   prerequisite (a `vl test` step and a seed in the seedless jobs) is infrastructure a per-file port
   would rebuild many times.
@@ -253,7 +249,7 @@ is host glue, the editor's contract or the independent oracle.
 
 Of the 86 test files 81 call `Deno.`; the 5 that do not (`cases_wasm_0` to `_3`, the view-bounds
 shape file) still run under `deno test`. The `cases_wasm_*` four wait on the directive-corpus
-runner (J2), and `vl_module_gate_test.ts` comes last among the tests.
+runner (J2).
 
 Deno leaves CI in the same PRs as its last user (J6): a gate row that runs `deno test` is deleted
 with the file it ran, and `setup-deno` goes from a workflow when no step left in it calls Deno.

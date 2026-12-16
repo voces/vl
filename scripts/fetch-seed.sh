@@ -16,7 +16,9 @@ cd "$(dirname "$0")/.."
 
 REPO="${VL_SEED_REPO:-voces/vl}"
 TAG="${VL_SEED_TAG:-seed-latest}"
-ASSET="vl-compiler.wasm"
+# `$VL_SEED_ASSET` names another asset of the release: the release workflow fetches
+# `vl-compiler.native.wasm`, the native form its binary embeds, into the `$SEED` it names.
+ASSET="${VL_SEED_ASSET:-vl-compiler.wasm}"
 OUT="${SEED:-build/vl-compiler.wasm}"
 
 mkdir -p "$(dirname "$OUT")"

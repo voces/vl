@@ -3,17 +3,14 @@
 // A test that loads the compiled seed (`build/vl-compiler.wasm`) self-ignores
 // when the seed is absent — the convention that lets the whole suite run on a
 // fresh clone. The `ci` job runs `deno task test` but never builds a seed, so
-// every such test SKIPS there; only the `ci-native` job builds a seed. Therefore
-// a seed-backed test runs in CI iff `ci-native` runs it — either by the
-// auto-discovered globs (`selfhost_native_*_test.ts` / `vl_*_test.ts`) or by
-// being named explicitly in a `ci-native` step.
+// every such test SKIPS there; it runs in CI only where a seed-backed step names it
+// (ci-native runs `vl test` alone, so no Deno file is picked up by a glob).
 //
-// Nothing structural ties the two together, so a seed-backed test whose name
-// matches no glob and appears in no step executes NOWHERE in CI and silently
-// rots (it passes `deno task test` by self-ignoring). This guard closes that
-// hole: it fails — in the `ci` job, no seed needed (a pure file scan) — the
-// moment such a test exists. Wire a new seed-backed test into `ci-native`
-// (preferably via the `vl_*`/`selfhost_native_*` naming) and this goes green.
+// Nothing structural ties the two together, so a seed-backed test that appears in
+// no step executes NOWHERE in CI and silently rots (it passes `deno task test` by
+// self-ignoring). This guard closes that hole: it fails — in the `ci` job, no seed
+// needed (a pure file scan) — the moment such a test exists. Name a new seed-backed
+// Deno test in a seed-backed ci.yml step and this goes green.
 
 import { readFileSync, readdirSync } from "node:fs";
 import { test } from "node:test";
@@ -69,11 +66,7 @@ const seedBackedSupport = (): RegExp[] => {
   return out;
 };
 
-// The two auto-discovery globs `ci-native` runs (see ci.yml's native-suites step).
-const coveredByGlob = (name: string): boolean =>
-  /^selfhost_native_.*_test\.ts$/.test(name) || /^vl_.*_test\.ts$/.test(name);
-
-test("ci-seed-coverage: every seed-backed test runs in ci-native (glob or explicit)", () => {
+test("ci-seed-coverage: every seed-backed test is named in a seed-backed ci.yml step", () => {
   const ci = readFileSync(CI_YML, "utf8");
 
   const support = seedBackedSupport();
@@ -108,17 +101,15 @@ test("ci-seed-coverage: every seed-backed test runs in ci-native (glob or explic
   }
 
   const uncovered = seedBacked.filter(
-    (name) => !coveredByGlob(name) && !ci.includes(name),
+    (name) => !ci.includes(name),
   );
 
   if (uncovered.length > 0) {
     throw new Error(
       `these seed-backed tests run NOWHERE in CI (they self-ignore in the \`ci\` ` +
-        `job for want of a seed, and ci-native runs neither glob nor an explicit ` +
-        `mention of them):\n  ${uncovered.join("\n  ")}\n\n` +
-        `Wire each into the ci-native job (.github/workflows/ci.yml) — give it a ` +
-        `\`vl_*\`/\`selfhost_native_*\` name to be auto-discovered, or add it to a ` +
-        `seed-backed step explicitly.`,
+        `job for want of a seed, and no ci.yml step names them):\n  ` +
+        `${uncovered.join("\n  ")}\n\nName each in a seed-backed step of ` +
+        `.github/workflows/ci.yml, or port it to \`vl test\`.`,
     );
   }
 });

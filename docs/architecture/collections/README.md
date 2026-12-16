@@ -51,9 +51,14 @@ map-only rule beside a list rule would be two producers of one fact.
 1. The key type picks the struct (`mapKeyKindOfTy`): string, `i32`, `i64` or `f64` keys each have
    their own map struct (`mapTy`, `mapI32Ty`, `mapI64Ty`, `mapF64Ty`), with one value row per
    value storage. A set is the map layout with its values never written.
-2. A map holds its keys and values as parallel lists in insertion order, plus a hash index: a
-   string-keyed map probes an entry-number index over cached hashes, an `i32`-keyed map probes
-   `(key, entry)` pairs. Iteration walks the entry lists, so order is insertion order whatever the
+2. A map holds its keys and values as parallel lists in insertion order, plus a hash index that is
+   either empty or placed. An empty index (small mode, the shared empty array) means every probe
+   scans entries `[0, count)`; a placed one holds every live entry at under 1/2 occupancy. The one
+   transition, empty to placed, is the append's resize once `count` passes `SMALL_MAP` (8):
+   allocation dominates a small map's cost (on JSC it is priced per byte), and an 8-entry scan
+   costs no more than a probe. A string-keyed placed index holds entry numbers, and a string
+   entry's hash is its key header's memo (`strings.md`, `irStrHashFnCode`), never a second copy;
+   an `i32`-keyed one holds `(key, entry)` pairs. Iteration walks the entry lists, so order is insertion order whatever the
    index does. An integer key is hashed with an integer mix, not formatted as a string (formatting
    is the cost an integer-keyed table exists to avoid) and not by identity (keys that share their
    high bytes, such as fourCCs, would cluster an open-addressing table). An `i64` key is placed
@@ -87,7 +92,11 @@ map-only rule beside a list rule would be two producers of one fact.
   `compiler/emit_plan_map.vl:mapShapeAt` (a node's map shape, off its checked type) and
   `compiler/emit_plan_map.vl:mapShapeOfMapAt` (the same read, refusing a node whose type names no
   map).
+- `compiler/ir_helper.vl:irStrHashFnCode` produces the string hash memo a string-keyed map reads.
 - **Readers** (consume it): the runtime helpers in `compiler/ir_helper.vl`
+  (`compiler/ir_helper.vl:probeStr`, `compiler/ir_helper.vl:probeI32`, the small-mode scan
+  `compiler/ir_helper.vl:scanBegin`, `compiler/ir_helper.vl:irMapResizeFnCode`,
+  `compiler/ir_helper.vl:irMapResizeIntFnCode`),
   (`compiler/ir_helper.vl:irMapGetFnCode`, `compiler/ir_helper.vl:irMapCompactFnCode`,
   `compiler/ir_helper.vl:irMapResyncFnCode`, `compiler/ir_helper.vl:irListGrowFnCode`,
   `compiler/ir_helper.vl:irListCopyFnCode`), and the

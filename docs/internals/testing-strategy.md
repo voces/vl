@@ -465,8 +465,6 @@ clears it in passing (coordinator ruling, 2026-12-01).
   load each number was taken at.
 * **Measure `vl` spawns with `RUST_BACKTRACE=0`**, as `scripts/vl-test.sh` does: set to 1, every
   erroring spawn captures a backtrace, and a port of a spawn-heavy suite reads about 2× too high.
-* **CI per-file weights** come from CI logs, as `scripts/ci-shard.sh` says. Deno rounds at
-  one second, so they are good for balancing shards and nothing finer.
 
 ## 4 · Plain waste comes before redundancy
 
