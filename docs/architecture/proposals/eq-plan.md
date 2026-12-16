@@ -31,6 +31,10 @@ element, another at a record field and a third at a union member: one relation,
   `compiler/check_operators.vl:checkEqualityBinNode`), the emitter at the instance's
   (`compiler/emit_plan_null.vl:nulNameSide`, read by `deadNullTestOperand`). A dead one runs both
   sides in written order and answers its constant (`compiler/ir_build.vl:deadNulTest`).
+- **Numeric pair type:** each member pair of a numeric-union dispatch compares at
+  `compiler/check_num_adopt.vl:numPairOpTy` over its two sides' members, an integer member of a
+  literal-bearing side at `i64` and a float member at its own type
+  (`compiler/wasmEmit.vl:njPairSideTy`).
 
 ## Built (the pair relation)
 
@@ -224,6 +228,12 @@ case is one `$eq` per interned rep pair over the two held operands.
 - The atom-string `$eq` tests each interned id in turn, so its cost grows with the program's atom
   count; a jump table over the ids is its O(1) form, which step 3's atom-by-id cut brings with the
   atom operands it moves onto this `$eq`.
+- The checker admits a compare over a literal-bearing union without the per-pair `numPairOpTy`
+  the dispatch runs (`compiler/check_operators.vl:checkEqualityBinNode`'s literal-bearing arm), so a
+  pair the emitter cannot type reaches it; removed when that arm reads `numPairOpTy` over
+  `njPairSideTy`'s sides.
+- `compiler/ir_build.vl:litSetNeg` converts a literal set's box to `i64` whatever its members;
+  removed when it negates per member as the dispatch's negation does.
 - `compiler/ir_eq.vl:eqRepNullSentinel` restates the boolean and atom niches' null values (2,
   -1), as `compiler/ir_build.vl:nulSentinelStore` does; the rep layer declares none.
 
