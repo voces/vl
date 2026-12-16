@@ -823,7 +823,7 @@ import {
   mimpNoteMiss,
   mimpSpecsFor,
 } from "./missing_import"
-import { identDeclOf } from "./symbols"
+import { identDeclOf, memberDeclOf } from "./symbols"
 import { opIdxParamTy, opIdxRetTy } from "./check_call_resolve"
 import { homeModuleOf } from "./check_getter_effects"
 import {
@@ -6175,8 +6175,7 @@ export function voidValueErr(msg: string, exprIx: i32, at: i32) {
 export function voidCalleeNote(exprIx: i32): string {
   const tl = voidCalleeTail(exprIx)
   if tl < 0 { return "" }
-  const fd = nodeAt(voidCalleeDecl(exprIx))
-  const name = if fd is FuncDecl { fd.fnName } else { "" }
+  const name = voidCalleeName(exprIx)
   const what = if nodeAt(parenPeelIx(tl)) is Call { "a call" } else { "a value" }
   return "`"
     + name
@@ -6205,7 +6204,8 @@ export function blockTailIsValue(tl: i32): boolean {
   return !isStmtNode(tl)
 }
 
-// The declaration of the un-annotated named function the call `exprIx` names, or -1.
+// The declaration of the un-annotated function the call `exprIx` names, a generic one or a lambda a
+// `const` holds included, or -1.
 function voidCalleeDecl(exprIx: i32): i32 {
   const e = if exprIx >= 0 && exprIx < P.nodes.length { nodeAt(parenPeelIx(exprIx)) } else { null }
   // A `??` over a `void` call is that call's value, its default never read.
@@ -6213,11 +6213,34 @@ function voidCalleeDecl(exprIx: i32): i32 {
   const c = e
   if !(c is Call) || c.callFn < 0 { return -1 }
   const f = nodeAt(c.callFn)
+  // A method call names the declaration the checker bound it to.
+  if f is Member {
+    const md = memberDeclOf(parenPeelIx(exprIx))
+    const mfd = if md >= 0 && md < P.nodes.length { nodeAt(md) } else { null }
+    return if mfd is FuncDecl && mfd.fnRet < 0 { md } else { -1 }
+  }
   if !(f is Ident) { return -1 }
   let d = identFnDeclOf(c.callFn)
   if d < 0 { d = fnDeclIx[f.identName] ?? -1 }
+  // A `const` bound to a lambda names that lambda.
+  if d < 0 {
+    const b = identDeclOf(c.callFn)
+    const bn = if b >= 0 && b < P.nodes.length { nodeAt(b) } else { null }
+    if bn is LetDecl && bn.letKw == "const" && bn.letInit >= 0 {
+      d = bn.letInit
+    }
+  }
   const fd = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
-  return if (fd is FuncDecl && fd.fnName != "" && fd.fnRet < 0 && fd.fnTyParams.length == 0) { d } else { -1 }
+  return if (fd is FuncDecl && fd.fnRet < 0) { d } else { -1 }
+}
+
+// The name the call `exprIx` (a `??` over one included) spells its callee with, or "".
+function voidCalleeName(exprIx: i32): string {
+  const e = if exprIx >= 0 && exprIx < P.nodes.length { nodeAt(parenPeelIx(exprIx)) } else { null }
+  if e is BinExpr && e.binOp == "??" { return voidCalleeName(e.binLeft) }
+  if !(e is Call) || e.callFn < 0 { return "" }
+  const f = nodeAt(e.callFn)
+  return if f is Ident { f.identName } else if f is Member { f.memProp } else { "" }
 }
 
 // The last statement of the callee `voidCalleeDecl` names when it is a value its block body discards
