@@ -167,7 +167,7 @@ import { programArgs } from "std:args"
 const a = programArgs()
 if a is string[] { print(a[0] + a[1]) }
 `);
-  await refused("the floor without a host", () => load(bytes, { print: () => {} }), "`__args_count__`");
+  await refused("the floor without a host", () => load(bytes, { print: () => {} }), "`std:args`");
   const lines: string[] = [];
   await load(bytes, {
     print: (l) => lines.push(l),

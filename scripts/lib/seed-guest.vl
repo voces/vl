@@ -1,0 +1,290 @@
+// Driving the compiler seed as a `std:wasm` guest, for the instruments that arm one of its probes:
+// a fresh instance per program, the entry staged through the seed's own module gate, its strings
+// read back, and the walk, shard and JSON text the census scripts print with. A script that cannot
+// load the seed, or a seed missing an export it calls, stops naming it.
+// Kind: lib
+// Siblings: scripts/lib/common.vl and corpus.vl spawn `vl` and read files; this drives the seed as
+// an in-process `std:wasm` guest, which neither does.
+
+import {
+  WasmError,
+  WasmInstance,
+  WasmModule,
+  callWasm,
+  compileWasm,
+  instantiateWasm,
+  pushWasmCodePoints,
+  readWasmBytes,
+} from "std:wasm"
+import { IoError, listDir, pathKind, readFile } from "std:fs"
+import { decodeUtf8Lossy } from "std:utf8"
+import { endsWith, startsWith } from "std:str"
+import { parseI32 } from "std:fmt"
+import { die, stripWs } from "./common"
+import { sortStrings, spawn } from "./corpus"
+
+// The seed at `path`, compiled once for the script's run.
+export function loadSeed(path: string): WasmModule {
+  const b = readFile(path)
+  if b is IoError { die("cannot read the seed " + path + ": " + b.msg, 1) }
+  const m = compileWasm(b)
+  if m is WasmError { die("cannot compile the seed " + path + ": " + m.msg, 1) }
+  return m
+}
+
+// A fresh instance of `seed`, with no imports.
+export function freshSeed(seed: WasmModule): WasmInstance {
+  const i = seed.instantiateWasm("none")
+  if i is WasmError { die("cannot instantiate the seed: " + i.msg, 1) }
+  return i
+}
+
+// Export `name` of `i` called with `args`; a missing export or a trap stops the script.
+export function seedCall(
+  i: WasmInstance,
+  name: string,
+  args: readonly i32[],
+): i32 {
+  const r = i.callWasm(name, args)
+  if r is WasmError { die("the seed's `\{name}`: \{r.kind}: \{r.msg}", 1) }
+  return r
+}
+
+// The string a `<len>(...args)`/`<at>(...args, j)` pair hands out, decoded as UTF-8 lossily.
+export function seedStr(
+  i: WasmInstance,
+  len: string,
+  at: string,
+  args: readonly i32[],
+): string {
+  const r = i.readWasmBytes(len, at, args)
+  if r is WasmError { die("the seed's `\{len}`: \{r.kind}: \{r.msg}", 1) }
+  return decodeUtf8Lossy(r)
+}
+
+// `text` to export `name`, one code point per call.
+export function seedPush(i: WasmInstance, name: string, text: string) {
+  const r = i.pushWasmCodePoints(name, text)
+  if r is WasmError { die("the seed's `\{name}`: \{r.kind}: \{r.msg}", 1) }
+}
+
+// What a compile left: its rc, or `trap <message>` when the compiler trapped.
+export type Compiled = { rc: i32 | string }
+
+// The file at `path` as text, decoded lossily, or null when it cannot be read.
+function readLossy(path: string): string | null {
+  const b = readFile(path)
+  if b is IoError { return null }
+  return decodeUtf8Lossy(b)
+}
+
+// Module key `key`'s source: `std:x` from `stdDir`, anything else as a path.
+function moduleSource(key: string, stdDir: string): string | null {
+  if startsWith(key, "std:") {
+    return readLossy(stdDir + key.slice(4, key.length) + ".vl")
+  }
+  return readLossy(key)
+}
+
+// Stage `key` and its source (none for a module that cannot be read) in the seed's module table.
+function commit(i: WasmInstance, key: string, src: string | null) {
+  seedPush(i, "modKeyPush", key)
+  let has = 0
+  if src is string {
+    seedPush(i, "modSrcPush", src)
+    has = 1
+  }
+  const _ = seedCall(i, "modCommit", [has])
+}
+
+// Compile entry `path` (source `src`) on `i`, armed already: the entry is staged and the seed's
+// gate asked; when it needs modules they are staged until none is pending, then `compileSrc` runs.
+export function compileEntry(
+  i: WasmInstance,
+  path: string,
+  src: string,
+  stdDir: string,
+): Compiled {
+  const _r = seedCall(i, "modReset", [])
+  const _s = seedCall(i, "srcReset", [])
+  seedPush(i, "srcPush", src)
+  if seedCall(i, "srcNeedsModules", []) != 0 {
+    commit(i, path, src)
+    while true {
+      const n = seedCall(i, "modPendingCount", [])
+      if n == 0 { break }
+      const keys: string[] = []
+      let k = 0
+      while k < n {
+        keys.push(seedStr(i, "modPendingLen", "modPendingAt", [k]))
+        k = k + 1
+      }
+      for key in keys { commit(i, key, moduleSource(key, stdDir)) }
+    }
+  }
+  const rc = i.callWasm("compileSrc", [])
+  if rc is WasmError {
+    if rc.kind == "trap" { return { rc: "trap " + rc.msg } }
+    die("the seed's `compileSrc`: " + rc.kind + ": " + rc.msg, 1)
+  }
+  return { rc: rc }
+}
+
+// The text of the file at `path`, decoded lossily; stops the script when it cannot be read.
+export function readSource(path: string): string {
+  const s = readLossy(path)
+  if s is string { return s }
+  die("cannot read " + path, 1)
+}
+
+// Every `.vl` file under each of `roots` (a root resolved through links), each directory's entries
+// in byte order.
+export function vlFilesUnder(roots: readonly string[]): string[] {
+  const out: string[] = []
+  for r in roots {
+    const p = spawn("realpath", [r])
+    if p.code != 0 { die("cannot resolve " + r + ": " + p.err, 1) }
+    walk(stripWs(p.out), out)
+  }
+  return out
+}
+
+function walk(p: string, out: string[]) {
+  const k = pathKind(p)
+  if k is IoError { die("cannot stat " + p + ": " + k.msg, 1) }
+  if k == "file" {
+    if endsWith(p, ".vl") { out.push(p) }
+    return
+  }
+  const names = listDir(p)
+  if names is IoError { die("cannot list " + p + ": " + names.msg, 1) }
+  for n in sortStrings(names) { walk(p + "/" + n, out) }
+}
+
+// The files of shard `k` of `n`: every `n`th from the `k`th.
+export function shardOf(files: readonly string[], k: i32, n: i32): string[] {
+  const out: string[] = []
+  let j = 0
+  for f in files {
+    if j % n == k { out.push(f) }
+    j = j + 1
+  }
+  return out
+}
+
+// `s` as a JSON string, escaped as JavaScript's `JSON.stringify` escapes one: `"`, `\\` and the
+// control characters; every other byte is kept.
+export function jsJson(s: string): string {
+  let out = "\""
+  let from = 0
+  let i = 0
+  while i < s.length {
+    const b = s[i]
+    if b == 34 || b == 92 || b < 32 {
+      out = out + s.slice(from, i) + jsEscape(b)
+      from = i + 1
+    }
+    i = i + 1
+  }
+  return out + s.slice(from, s.length) + "\""
+}
+
+function jsEscape(b: i32): string {
+  if b == 34 { return "\\\"" }
+  if b == 92 { return "\\\\" }
+  if b == 8 { return "\\b" }
+  if b == 12 { return "\\f" }
+  if b == 10 { return "\\n" }
+  if b == 13 { return "\\r" }
+  if b == 9 { return "\\t" }
+  const d = "0123456789abcdef"
+  return "\\u00" + d.slice(b >> 4, (b >> 4) + 1) + d.slice(b & 15, (b & 15) + 1)
+}
+
+// One census row: how many runs or writes, in how many programs, and the first program.
+export type CensusRow = { runs: i32, programs: i32, example: string }
+
+// Row `k` of `rows`, which the caller made.
+export function rowAt(rows: Map<string, CensusRow>, k: string): CensusRow {
+  const r = rows[k]
+  if r == null { die("census: no row " + k, 1) }
+  return r
+}
+
+// The census rows as `JSON.stringify` prints the object of them, keys in the order given.
+export function rowsJson(
+  keys: readonly string[],
+  rows: Map<string, CensusRow>,
+): string {
+  let out = "{"
+  let first = true
+  for k in keys {
+    const r = rowAt(rows, k)
+    if !first { out = out + "," }
+    first = false
+    out = out
+      + "\{jsJson(k)}:{\"runs\":\{r.runs},\"programs\":\{r.programs},\"example\":\{jsJson(r.example)}}"
+  }
+  return out + "}"
+}
+
+// A census's command line: the flags it knows that were given, `--seed` (default the working
+// seed), `--shard k/n` (default 0/1), and every other argument as a root.
+export type CensusArgs = {
+  flags: string[],
+  seed: string,
+  shardK: i32,
+  shardN: i32,
+  roots: string[],
+}
+
+// `args` read as a census reads them, `known` being its boolean flags.
+export function censusArgs(
+  args: readonly string[],
+  known: readonly string[],
+): CensusArgs {
+  const out: CensusArgs = {
+    flags: [],
+    seed: "build/vl-compiler.wasm",
+    shardK: 0,
+    shardN: 1,
+    roots: [],
+  }
+  let i = 0
+  while i < args.length {
+    const a = args[i]
+    let isFlag = false
+    for f in known {
+      if a == f { isFlag = true }
+    }
+    if isFlag {
+      out.flags.push(a)
+    } else if (a == "--seed" || a == "--shard") && i + 1 < args.length {
+      i = i + 1
+      if a == "--seed" { out.seed = args[i] } else { shard(out, args[i]) }
+    } else {
+      out.roots.push(a)
+    }
+    i = i + 1
+  }
+  return out
+}
+
+function shard(out: CensusArgs, spec: string) {
+  const at = spec.indexOf("/")
+  const k = parseI32(spec.slice(0, at))
+  const n = parseI32(spec.slice(at + 1, spec.length))
+  if at < 0 || k == null || n == null || n <= 0 || k < 0 {
+    die("--shard takes k/n, got " + spec, 2)
+  }
+  out.shardK = k
+  out.shardN = n
+}
+
+// Whether `flag` was given.
+export function hasCensusFlag(a: CensusArgs, flag: string): boolean {
+  for f in a.flags {
+    if f == flag { return true }
+  }
+  return false
+}

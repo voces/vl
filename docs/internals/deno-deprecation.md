@@ -82,15 +82,14 @@ must load a wasm module in-process and call its exports or read its globals, whi
 ([D19612](inventory/D19612.md)); it is deleted when nothing runs it and no doc names it as a current
 tool. Node means Node 24, the one version CI pins (#12050).
 
-The five that remain all load the seed in-process, all are live, and each ports to VL when D19612
-closes (survey of 2026-12-16):
+The three that remain all load the seed in-process, all are live, and each ports to VL with the
+`std:wasm` step that serves it (`docs/architecture/proposals/wasm-embed.md`; D19612). The pin-guard
+and probe-rollback censuses are VL (`std:wasm` step 1).
 
 | Script | Runs it | Needs from the module |
 |---|---|---|
 | `scripts/alloc-census.ts` | `self-compile-time.sh` (CI L2 tripwire), `bench-fuel.vl` (the `bench fuel` row) | the `__ac_*` counter globals after a run (coordinator ruling, 2026-12-06: a print import would move the counted function indices) |
 | `scripts/fn-coverage.ts` | by hand; `profiling-the-compiler.md` | the `--log-execution` import, supplied by the host |
-| `scripts/pin-guard-census.ts` | by hand; the L2 S3.2 corpus run (`refactor-notes/2026-11-16-l2-s3-plan.md`) | the `pinGuardArm` export and its row reads |
-| `scripts/probe-rollback-census.ts` | by hand; D18231's instrument | the `probeRollbackArm` export and its row reads |
 | `scripts/shared-instance-diff.ts` | `sweep.yml` | one JS instance reused across compiles, the LSP's and playground's contract |
 
 Shell scripts follow the same rule ("all code that can be VL is VL"). Two kinds wait:

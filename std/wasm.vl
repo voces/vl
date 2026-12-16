@@ -1,0 +1,134 @@
+// `std:wasm` — loading a WebAssembly module into this program and calling its exports.
+//
+//     import { WasmError, callWasm, compileWasm, dropWasm, instantiateWasm } from "std:wasm"
+//
+// Needs the native vl host: vl run and vl test provide it; vl run --engine=node|bun|deno and the
+// JavaScript loader refuse the program at load. A call takes and answers `i32`s; text goes in one
+// code point per call, bytes come out one per call. Handles are plain numbers, so a forged one can
+// reach another live instance of this program; a dropped or unknown one traps. Not here: other
+// value types, a guest's memory or tables, listing exports, imports written in VL, threads.
+
+// A compiled module. Only `compileWasm` makes a live one; a value forged with `as` names no
+// module, or a module this program compiled. A module is never freed: it lives until the program
+// ends; `dropWasm` frees instances only.
+export type WasmModule = new i32
+
+// One instance of a module, with its own state. Only `instantiateWasm` makes a live one; a
+// forged value names none, or a live instance this program made.
+export type WasmInstance = new i32
+
+// How an instance's imports are bound. "none": the module imports nothing; a module that imports
+// anything answers `link`, naming the import.
+export type WasmImportKind = "none"
+
+// Why a call failed: the bytes are not a module, an import is not bound, the guest trapped, the
+// export is missing or not of the shape asked, or a value does not fit.
+export type WasmErrorKind = "compile" | "link" | "trap" | "export" | "value"
+
+// A failed `std:wasm` call: its `kind`, and a sentence naming the export, import or trap.
+export type WasmError = { kind: WasmErrorKind, msg: string }
+
+// The last `__wasm_*__` call's error cell: null on success, else its WasmError; a misuse traps.
+function lastError(): WasmError | null {
+  const c = __wasm_error__()
+  if c.length == 0 { return null }
+  const msg = __str_from_bytes__(c, 1, c.length - 1)
+  const k = c[0]
+  if k == 1 { return { kind: "compile", msg: msg } }
+  if k == 2 { return { kind: "link", msg: msg } }
+  if k == 3 { return { kind: "trap", msg: msg } }
+  if k == 4 { return { kind: "export", msg: msg } }
+  if k == 5 { return { kind: "value", msg: msg } }
+  __trap__(msg)
+}
+
+// `args` as little-endian `i32`s, the floor's argument block.
+function argBlock(args: readonly i32[]): u8[] {
+  const out: u8[] = []
+  for a in args {
+    out.push((a & 255) as u8)
+    out.push(((a >> 8) & 255) as u8)
+    out.push(((a >> 16) & 255) as u8)
+    out.push(((a >> 24) & 255) as u8)
+  }
+  return out
+}
+
+// `self` validated and compiled, or `compile` with the validator's reason. Compiling the same
+// bytes twice makes two modules that behave the same.
+export function compileWasm(self: u8[]): WasmModule | WasmError {
+  const h = __wasm_compile__(self)
+  const e = lastError()
+  if e is WasmError { return e }
+  return h as WasmModule
+}
+
+// A new instance of `self`, with its imports bound as `imports` says and its start function run.
+// `link` names an import the kind does not bind. `trap` is a trap in the start function: no
+// instance is made.
+export function instantiateWasm(
+  self: WasmModule,
+  imports: WasmImportKind,
+): WasmInstance | WasmError {
+  const _ = imports
+  const h = __wasm_instantiate__(self as i32, 0)
+  const e = lastError()
+  if e is WasmError { return e }
+  return h as WasmInstance
+}
+
+// Export `name` called with `args`, answering its one `i32`. An export that takes other than
+// `args.length` `i32`s, or answers other than one `i32`, answers `export`. A trap answers `trap`
+// and leaves the instance usable, in the state the trap left it.
+export function callWasm(
+  self: WasmInstance,
+  name: string,
+  args: readonly i32[],
+): i32 | WasmError {
+  const r = __wasm_call__(self as i32, name.bytes(), argBlock(args), 1)
+  const e = lastError()
+  if e is WasmError { return e }
+  return r
+}
+
+// `callWasm` for an export that answers nothing; `export` if it answers anything.
+export function callWasmVoid(
+  self: WasmInstance,
+  name: string,
+  args: readonly i32[],
+): WasmError | null {
+  const _ = __wasm_call__(self as i32, name.bytes(), argBlock(args), 0)
+  return lastError()
+}
+
+// Export `name`, which takes one `i32` and answers nothing or one `i32` (ignored), called once
+// per code point of `text`, in order. On a trap, the code points before it were delivered.
+// A `text` that is not UTF-8 answers `value` before any call.
+export function pushWasmCodePoints(
+  self: WasmInstance,
+  name: string,
+  text: string,
+): WasmError | null {
+  const _ = __wasm_push__(self as i32, name.bytes(), text.bytes())
+  return lastError()
+}
+
+// `len(...args)` called once, then `at(...args, j)` for each `j` below it, as bytes. A length
+// that is negative or above 2^30, or a byte outside 0 to 255, answers `value`.
+export function readWasmBytes(
+  self: WasmInstance,
+  len: string,
+  at: string,
+  args: readonly i32[],
+): u8[] | WasmError {
+  const b = __wasm_read__(self as i32, len.bytes(), at.bytes(), argBlock(args))
+  const e = lastError()
+  if e is WasmError { return e }
+  return b
+}
+
+// Frees `self` and its state. Using it afterwards traps, and so does dropping it again.
+export function dropWasm(self: WasmInstance) {
+  const _ = __wasm_drop__(self as i32)
+  const _e = lastError()
+}

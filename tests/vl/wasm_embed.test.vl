@@ -1,0 +1,449 @@
+// `std:wasm` on the native host (docs/architecture/proposals/wasm-embed.md, STD3.8): each export over
+// hand-encoded modules, each `WasmError` kind, a call after a trap, a trap partway through a push,
+// the read bounds, deep recursion trapping in this `vl test` worker and under `vl run`, and the
+// traps for a dropped, twice-dropped, forged and wrong-kind handle. The `--engine` refusal is
+// pinned in engine.test.vl, beside the engines it needs.
+
+import { fail, it } from "std:test"
+import {
+  WasmError,
+  WasmErrorKind,
+  WasmInstance,
+  callWasm,
+  callWasmVoid,
+  compileWasm,
+  dropWasm,
+  instantiateWasm,
+  pushWasmCodePoints,
+  readWasmBytes,
+} from "std:wasm"
+import { decodeUtf8Unchecked } from "std:bytes"
+import { decodeUtf8Lossy } from "std:utf8"
+import { join } from "std:str"
+import { IoError, readFile } from "std:fs"
+import { runProgramWith } from "std:process"
+import { env, scratchDir, vlEnv, writeIn } from "./support/harness"
+
+// Module A, assembled by binaryen's `wasm-as` from:
+//   (module
+//     (global $n (mut i32) (i32.const 0))
+//     (global (export "g") i32 (i32.const 7))
+//     (func (export "answer") (result i32) (i32.const 42))
+//     (func (export "add") (param i32 i32) (result i32) (i32.add (local.get 0) (local.get 1)))
+//     (func (export "boom") (result i32) (unreachable))
+//     (func (export "inc") (global.set $n (i32.add (global.get $n) (i32.const 1))))
+//     (func (export "count") (result i32) (global.get $n))
+//     (func $deep (export "deep") (param i32) (result i32)
+//       (i32.add (call $deep (i32.add (local.get 0) (i32.const 1))) (i32.const 1)))
+//     (func (export "sink") (param i32)
+//       (if (i32.eq (local.get 0) (i32.const 33)) (then (unreachable)))
+//       (global.set $n (i32.add (global.get $n) (local.get 0))))
+//     (func (export "len") (param i32) (result i32) (local.get 0))
+//     (func (export "at") (param i32 i32) (result i32)
+//       (if (result i32) (i32.eq (local.get 0) (i32.const 99))
+//         (then (i32.const 256))
+//         (else (i32.add (i32.const 97) (local.get 1)))))
+//     (func (export "len0") (result i32) (i32.const 3))
+//     (func (export "at0") (param i32) (result i32) (i32.add (i32.const 65) (local.get 0)))
+//     (func (export "len2") (param i32 i32) (result i32) (i32.add (local.get 0) (local.get 1)))
+//     (func (export "at2") (param i32 i32 i32) (result i32) (i32.add (i32.const 48) (local.get 2)))
+//   )
+const A: u8[] = [
+  0, 97, 115, 109, 1, 0, 0, 0, 1, 30, 6, 96, 0, 1, 127, 96, 2, 127, 127, 1, 127,
+  96, 1, 127, 1, 127, 96, 0, 0, 96, 1, 127, 0, 96, 3, 127, 127, 127, 1, 127, 3,
+  14, 13, 0, 1, 0, 3, 0, 2, 4, 2, 1, 0, 2, 1, 5, 6, 11, 2, 127, 1, 65, 0, 11,
+  127, 0, 65, 7, 11, 7, 92, 14, 1, 103, 3, 1, 6, 97, 110, 115, 119, 101, 114, 0,
+  0, 3, 97, 100, 100, 0, 1, 4, 98, 111, 111, 109, 0, 2, 3, 105, 110, 99, 0, 3,
+  5, 99, 111, 117, 110, 116, 0, 4, 4, 100, 101, 101, 112, 0, 5, 4, 115, 105,
+  110, 107, 0, 6, 3, 108, 101, 110, 0, 7, 2, 97, 116, 0, 8, 4, 108, 101, 110,
+  48, 0, 9, 3, 97, 116, 48, 0, 10, 4, 108, 101, 110, 50, 0, 11, 3, 97, 116, 50,
+  0, 12, 10, 122, 13, 4, 0, 65, 42, 11, 7, 0, 32, 0, 32, 1, 106, 11, 3, 0, 0,
+  11, 9, 0, 35, 0, 65, 1, 106, 36, 0, 11, 4, 0, 35, 0, 11, 12, 0, 32, 0, 65, 1,
+  106, 16, 5, 65, 1, 106, 11, 18, 0, 32, 0, 65, 33, 70, 4, 64, 0, 11, 35, 0, 32,
+  0, 106, 36, 0, 11, 4, 0, 32, 0, 11, 21, 0, 32, 0, 65, 227, 0, 70, 4, 127, 65,
+  128, 2, 5, 65, 225, 0, 32, 1, 106, 11, 11, 4, 0, 65, 3, 11, 8, 0, 65, 193, 0,
+  32, 0, 106, 11, 7, 0, 32, 0, 32, 1, 106, 11, 7, 0, 65, 48, 32, 2, 106, 11,
+]
+
+// (module (import "env" "f" (func)) (func (export "answer") (result i32) (i32.const 1)))
+const B: u8[] = [
+  0, 97, 115, 109, 1, 0, 0, 0, 1, 8, 2, 96, 0, 0, 96, 0, 1, 127, 2, 9, 1, 3,
+  101, 110, 118, 1, 102, 0, 0, 3, 2, 1, 1, 7, 10, 1, 6, 97, 110, 115, 119, 101,
+  114, 0, 1, 10, 6, 1, 4, 0, 65, 1, 11,
+]
+
+// (module (func $s (unreachable)) (start $s))
+const C: u8[] = [
+  0, 97, 115, 109, 1, 0, 0, 0, 1, 4, 1, 96, 0, 0, 3, 2, 1, 0, 8, 1, 0, 10, 5, 1,
+  3, 0, 0, 11,
+]
+
+function text<T>(v: T): string { return "\{v}" }
+
+function expectEq<T>(what: string, got: T, want: T) {
+  if got != want { fail(what + ": want " + text(want) + ", got " + text(got)) }
+}
+
+function expectErr(
+  what: string,
+  got: i32 | WasmError | null,
+  kind: WasmErrorKind,
+  part: string,
+) {
+  if !(got is WasmError) {
+    fail(what + ": want a `" + kind + "` WasmError, got none")
+  }
+  if got.kind != kind {
+    fail(what + ": want `" + kind + "`, got `" + got.kind + "`: " + got.msg)
+  }
+  if got.msg.indexOf(part) < 0 {
+    fail(what + ": want a message containing `" + part + "`, got: " + got.msg)
+  }
+}
+
+// A fresh instance of `bytes`; fails the test when it cannot be made.
+function fresh(bytes: u8[]): WasmInstance {
+  const m = compileWasm(bytes)
+  if m is WasmError { fail("compile: " + m.msg) }
+  const i = m.instantiateWasm("none")
+  if i is WasmError { fail("instantiate: " + i.msg) }
+  return i
+}
+
+function expectOk(what: string, got: WasmError | null) {
+  if got is WasmError { fail(what + ": " + got.kind + ": " + got.msg) }
+}
+
+function num(r: i32 | WasmError): i32 {
+  if r is WasmError { fail(r.kind + ": " + r.msg) }
+  return r
+}
+
+function bytesOf(r: u8[] | WasmError): string {
+  if r is WasmError { fail(r.kind + ": " + r.msg) }
+  return decodeUtf8Lossy(r)
+}
+
+function readErr(r: u8[] | WasmError): i32 | WasmError | null {
+  if r is WasmError { return r }
+  return null
+}
+
+it("std:wasm: a call answers the export's i32", () => {
+  const i = fresh(A)
+  expectEq("answer()", num(i.callWasm("answer", [])), 42)
+  expectEq("add(40, 2)", num(i.callWasm("add", [40, 2])), 42)
+  expectEq("add(-1, -2)", num(i.callWasm("add", [-1, -2])), -3)
+  i.dropWasm()
+})
+
+it("std:wasm: bytes that are not a module answer compile", () => {
+  const m = compileWasm([0, 97, 115, 109])
+  if m is WasmError {
+    expectErr("compile", m, "compile", "WebAssembly")
+  } else {
+    fail("want compile, got a module")
+  }
+})
+
+it(
+  "std:wasm: an import the none kind does not bind answers link, naming it",
+  () => {
+    const m = compileWasm(B)
+    if m is WasmError { fail(m.msg) }
+    const i = m.instantiateWasm("none")
+    if i is WasmError {
+      expectErr("instantiate", i, "link", "env.f")
+    } else {
+      fail("want link, got an instance")
+    }
+  },
+)
+
+it(
+  "std:wasm: a trap in the start function answers trap and makes no instance",
+  () => {
+    const m = compileWasm(C)
+    if m is WasmError { fail(m.msg) }
+    const i = m.instantiateWasm("none")
+    if i is WasmError {
+      expectErr("instantiate", i, "trap", "unreachable")
+    } else {
+      fail("want trap, got an instance")
+    }
+  },
+)
+
+it(
+  "std:wasm: a trap answers trap and leaves the instance usable, in the state it left",
+  () => {
+    const i = fresh(A)
+    expectOk("inc", i.callWasmVoid("inc", []))
+    expectOk("inc", i.callWasmVoid("inc", []))
+    expectErr("boom()", i.callWasm("boom", []), "trap", "unreachable")
+    expectEq("answer() after the trap", num(i.callWasm("answer", [])), 42)
+    expectEq("count() after the trap", num(i.callWasm("count", [])), 2)
+    i.dropWasm()
+  },
+)
+
+it(
+  "std:wasm: a missing export, a wrong shape or a non-function answers export",
+  () => {
+    const i = fresh(A)
+    expectErr("question()", i.callWasm("question", []), "export", "question")
+    expectErr("inc() for an i32", i.callWasm("inc", []), "export", "inc")
+    expectErr(
+      "answer() for nothing",
+      i.callWasmVoid("answer", []),
+      "export",
+      "answer",
+    )
+    expectErr("add(1)", i.callWasm("add", [1]), "export", "add")
+    expectErr("the global g", i.callWasm("g", []), "export", "not a function")
+    expectErr("push to add", i.pushWasmCodePoints("add", "x"), "export", "add")
+    expectErr(
+      "read through at0",
+      readErr(i.readWasmBytes("len0", "add", [])),
+      "export",
+      "add",
+    )
+    i.dropWasm()
+  },
+)
+
+it(
+  "std:wasm: a push delivers each code point in order, and those before a trap",
+  () => {
+    const i = fresh(A)
+    expectOk("push", i.pushWasmCodePoints("sink", "ab\u{1F600}"))
+    expectEq("count", num(i.callWasm("count", [])), 97 + 98 + 128512)
+    const j = fresh(A)
+    expectErr(
+      "push through !",
+      j.pushWasmCodePoints("sink", "ab!cd"),
+      "trap",
+      "unreachable",
+    )
+    expectEq("count after the trap", num(j.callWasm("count", [])), 97 + 98)
+    expectErr(
+      "push of text that is not UTF-8",
+      j.pushWasmCodePoints("sink", decodeUtf8Unchecked([97, 255], 0, 2)),
+      "value",
+      "UTF-8",
+    )
+    expectEq(
+      "count after the refused push",
+      num(j.callWasm("count", [])),
+      97 + 98,
+    )
+    i.dropWasm()
+    j.dropWasm()
+  },
+)
+
+it(
+  "std:wasm: a read collects the bytes at each arity, and refuses what does not fit",
+  () => {
+    const i = fresh(A)
+    expectEq("len0/at0", bytesOf(i.readWasmBytes("len0", "at0", [])), "ABC")
+    expectEq("len/at", bytesOf(i.readWasmBytes("len", "at", [4])), "abcd")
+    expectEq("len/at, none", bytesOf(i.readWasmBytes("len", "at", [0])), "")
+    expectEq("len2/at2", bytesOf(i.readWasmBytes("len2", "at2", [1, 2])), "012")
+    expectErr(
+      "a negative length",
+      readErr(i.readWasmBytes("len", "at", [-1])),
+      "value",
+      "-1",
+    )
+    expectErr(
+      "a length past 2^30",
+      readErr(i.readWasmBytes("len", "at", [1073741825])),
+      "value",
+      "1073741825",
+    )
+    expectErr(
+      "a byte past 255",
+      readErr(i.readWasmBytes("len", "at", [99])),
+      "value",
+      "256",
+    )
+    i.dropWasm()
+  },
+)
+
+it("std:wasm: deep recursion in a guest traps in a vl test worker", () => {
+  const i = fresh(A)
+  expectErr("deep(0)", i.callWasm("deep", [0]), "trap", "call stack exhausted")
+  expectEq("answer() after the overflow", num(i.callWasm("answer", [])), 42)
+  i.dropWasm()
+})
+
+// A program that makes an instance of A and then runs `body`, as source text.
+function program(body: string): string {
+  const bs: string[] = []
+  for b in A { bs.push(text(b)) }
+  return "import { WasmError, WasmInstance, WasmModule, callWasm, compileWasm, dropWasm, "
+    + "instantiateWasm } from \"std:wasm\"\n"
+    + "const m = compileWasm(["
+    + join(bs, ", ")
+    + "]) as! WasmModule\n"
+    + "const i = m.instantiateWasm(\"none\") as! WasmInstance\n"
+    + body
+}
+
+type Ran = { code: i32, out: string, err: string }
+
+function runProgramText(name: string, body: string): Ran {
+  const dir = scratchDir("wasm-embed-" + name)
+  const path = writeIn(dir, "p.vl", program(body))
+  const r = vlEnv(
+    ["run", path, "--compiler", env("VL_COMPILER_WASM")],
+    [
+      { name: "NO_COLOR", value: "1" },
+      { name: "RUST_BACKTRACE", value: "0" },
+    ],
+  )
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout),
+    err: decodeUtf8Lossy(r.stderr),
+  }
+}
+
+function expectTrap(name: string, body: string, part: string) {
+  const r = runProgramText(name, body)
+  if r.code == 0 { fail(name + ": want a trap, got exit 0 and: " + r.out) }
+  if r.err.indexOf(part) < 0 {
+    fail(name + ": want stderr containing `" + part + "`, got:\n" + r.err)
+  }
+}
+
+it(
+  "std:wasm: deep recursion in a guest traps under vl run, and the program goes on",
+  () => {
+    const r = runProgramText(
+      "deep",
+      "const d = i.callWasm(\"deep\", [0])\nif d is WasmError { print(d.kind) }\nprint(\"after\")\n",
+    )
+    expectEq("exit code (stderr: " + r.err + ")", r.code, 0)
+    expectEq("stdout", r.out, "trap\nafter\n")
+  },
+)
+
+it("std:wasm: using a dropped handle traps, naming the drop", () => {
+  expectTrap(
+    "dropped",
+    "i.dropWasm()\nconst _ = i.callWasm(\"answer\", [])\n",
+    "instance 2 was dropped",
+  )
+  expectTrap(
+    "dropped-twice",
+    "i.dropWasm()\ni.dropWasm()\n",
+    "instance 2 was dropped",
+  )
+})
+
+it("std:wasm: a forged or wrong-kind handle traps, naming it", () => {
+  expectTrap(
+    "forged",
+    "const f = 7 as WasmInstance\nconst _ = f.callWasm(\"answer\", [])\n",
+    "handle 7 names no instance",
+  )
+  expectTrap(
+    "module-as-instance",
+    "const f = (m as i32) as WasmInstance\nconst _ = f.callWasm(\"answer\", [])\n",
+    "handle 1 is a module, not an instance",
+  )
+  expectTrap(
+    "instance-as-module",
+    "const f = (i as i32) as WasmModule\nconst _ = f.instantiateWasm(\"none\")\n",
+    "handle 2 is an instance, not a module",
+  )
+})
+
+// Two programs in one `vl test` run: each program's guests run on a thread of their own, so a guest
+// that never returns in one test file does not hold up another file's `std:wasm` call. The looping
+// file writes `spinning.txt` just before its guest spins, and the other waits for it before its
+// first `std:wasm` call, so that call always comes while the guest loops. The run is bounded by
+// `timeout`, since the looping file never ends; the other file's `ok.txt` proves it ran.
+it(
+  "std:wasm: a looping guest in one test file does not block another file's guest",
+  () => {
+    const dir = scratchDir("wasm-embed-two-programs")
+    const marker = dir + "/ok.txt"
+    const spinning = dir + "/spinning.txt"
+    const head = "import { it } from \"std:test\"\n"
+      + "import { WasmError, callWasm, callWasmVoid, compileWasm, instantiateWasm } from \"std:wasm\"\n"
+      + "import { IoError, readFile, writeTextFile } from \"std:fs\"\n"
+      + "import { toString } from \"std:fmt\"\n"
+    // (module (func (export "spin") (loop $l (br $l))))
+    const _s = writeIn(
+      dir,
+      "a_spin.test.vl",
+      head
+        + "it(\"spin\", () => {\n"
+        + "  const m = compileWasm([0, 97, 115, 109, 1, 0, 0, 0, 1, 4, 1, 96, 0, 0, 3, 2, 1, 0, 7, 8, 1, 4, "
+        + "115, 112, 105, 110, 0, 0, 10, 10, 1, 8, 0, 3, 64, 12, 0, 11, 0, 11])\n"
+        + "  if m is WasmError { return }\n"
+        + "  const i = m.instantiateWasm(\"none\")\n"
+        + "  if i is WasmError { return }\n"
+        + "  const _w = writeTextFile(\""
+        + spinning
+        + "\", \"1\")\n"
+        + "  const _ = i.callWasmVoid(\"spin\", [])\n"
+        + "})\n",
+    )
+    const bs: string[] = []
+    for b in A { bs.push(text(b)) }
+    const _o = writeIn(
+      dir,
+      "b_ok.test.vl",
+      head
+        + "it(\"ok\", () => {\n"
+        + "  while readFile(\""
+        + spinning
+        + "\") is IoError {}\n"
+        + "  const m = compileWasm(["
+        + join(bs, ", ")
+        + "])\n"
+        + "  if m is WasmError { return }\n"
+        + "  const i = m.instantiateWasm(\"none\")\n"
+        + "  if i is WasmError { return }\n"
+        + "  const r = i.callWasm(\"answer\", [])\n"
+        + "  if r is i32 { const _ = writeTextFile(\""
+        + marker
+        + "\", toString(r)) }\n"
+        + "})\n",
+    )
+    const r = runProgramWith(
+      "timeout",
+      [
+        "15",
+        env("VL_BIN"),
+        "test",
+        dir,
+        "--compiler",
+        env("VL_COMPILER_WASM"),
+      ],
+      {
+        cwd: null,
+        stdin: null,
+        env: [
+          { name: "VL_JOBS", value: "2" },
+          { name: "NO_COLOR", value: "1" },
+        ],
+      },
+    )
+    if r is IoError { fail("could not start timeout: " + r.msg) }
+    expectEq("exit code (the looping file never ends)", r.code, 124)
+    const got = readFile(marker)
+    if got is IoError {
+      fail(
+        "the other file's guest never answered while one looped: "
+          + decodeUtf8Lossy(r.stdout),
+      )
+    }
+    expectEq("the other file's answer", decodeUtf8Lossy(got), "42")
+  },
+)

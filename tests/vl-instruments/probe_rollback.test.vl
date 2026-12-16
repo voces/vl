@@ -1,0 +1,191 @@
+// THE QUIET PROBES' ROLLBACK ASSERTION (`probeRollbackArm`, compiler/typecheck.vl; L4 in
+// docs/internals/code-quality-2026-10.md).
+//
+// Armed, each quiet probe in the checker marks every rolled-back table's length on entry and
+// counts, on leaving, each table whose length moved. `scripts/probe-rollback-census.vl` runs it
+// over a corpus. This suite keeps that instrument from going blind:
+//
+//   fires    — `probeRollbackSkipSet(1)` makes `inferReturnsPrePass` keep its quiet
+//              diagnostics, and the assertion must name exactly that table at that probe.
+//   clean    — the same program with the rollback intact moves no table there.
+//   disarmed — no rows at all.
+//   leaks    — programs that each showed one site leaving rows behind now move nothing.
+//
+// The keyed-map classification is tests/vl-scripts/probe_map_classes.test.vl, which needs no seed.
+//
+// Drives the seed under test (`$VL_COMPILER_WASM`) as a `std:wasm` guest.
+
+import { fail, it } from "std:test"
+import {
+  WasmError,
+  WasmInstance,
+  WasmModule,
+  callWasm,
+  compileWasm,
+  dropWasm,
+  instantiateWasm,
+  pushWasmCodePoints,
+  readWasmBytes,
+} from "std:wasm"
+import { IoError, readFile } from "std:fs"
+import { decodeUtf8Lossy } from "std:utf8"
+import { dirname } from "std:path"
+import { endsWith, join } from "std:str"
+import { env, readOrFail } from "../vl/support/harness"
+import { sortStrings } from "../../scripts/lib/corpus"
+
+// The checkout root: the parent of `$VL_STD`.
+function root(): string { return dirname(env("VL_STD")) }
+
+let seedModule: WasmModule | null = null
+
+// The seed under test, compiled once for the file.
+function seed(): WasmModule {
+  const have = seedModule
+  if have is WasmModule { return have }
+  const path = env("VL_COMPILER_WASM")
+  const b = readFile(path)
+  if b is IoError { fail("cannot read the seed " + path + ": " + b.msg) }
+  const m = compileWasm(b)
+  if m is WasmError { fail("cannot compile the seed: " + m.msg) }
+  seedModule = m
+  return m
+}
+
+function call(i: WasmInstance, name: string, args: i32[]): i32 {
+  const r = i.callWasm(name, args)
+  if r is WasmError { fail("`\{name}`: \{r.kind}: \{r.msg}") }
+  return r
+}
+
+// An un-annotated return in a recursion group puts `f` through `inferReturnsPrePass`, whose
+// quiet check of the body records the mismatch and then drops it.
+const ERR_IN_INFERRED = "function f(x: i32) {\n  const s: string = x\n  if x > 0 { return g(x - 1) }\n"
+  + "  return 1\n}\nfunction g(x: i32) { return f(x) }\nprint(f(1))\n"
+
+// One assertion row: the probe and table it names, and its count.
+type Row = { key: string, n: i32 }
+
+// Check (or, with `build`, compile) `src` on a fresh instance; the rows the assertion counted.
+function rows(src: string, arm: i32, skip: i32, build: boolean): Row[] {
+  const i = seed().instantiateWasm("none")
+  if i is WasmError { fail("instantiate: " + i.msg) }
+  const _a = call(i, "probeRollbackArm", [arm])
+  const _k = call(i, "probeRollbackSkipSet", [skip])
+  const _m = call(i, "modReset", [])
+  const _s = call(i, "srcReset", [])
+  const p = i.pushWasmCodePoints("srcPush", src)
+  if p is WasmError { fail("srcPush: " + p.msg) }
+  if build {
+    const _c = call(i, "compileSrc", [])
+  } else {
+    const _c = call(i, "checkSrc", [])
+  }
+  const out: Row[] = []
+  const n = call(i, "probeRollbackRowCount", [])
+  let k = 0
+  while k < n {
+    const b = i.readWasmBytes("probeRollbackRowLen", "probeRollbackRowAt", [k])
+    if b is WasmError { fail("probeRollbackRowLen: " + b.msg) }
+    out.push({ key: decodeUtf8Lossy(b), n: call(i, "probeRollbackRowN", [k]) })
+    k = k + 1
+  }
+  i.dropWasm()
+  return out
+}
+
+// The rows as `key=n`, sorted, joined with `; `.
+function show(rs: Row[]): string {
+  const parts: string[] = []
+  for r in rs { parts.push("\{r.key}=\{r.n}") }
+  return join(sortStrings(parts), "; ")
+}
+
+function caseSource(rel: string): string {
+  return readOrFail(root() + "/tests/cases/" + rel)
+}
+
+it("probe rollback: a skipped rollback is named at its probe", () => {
+  const got = show(rows(ERR_IN_INFERRED, 1, 1, false))
+  const want = "inferReturnsPrePass | T.diags | +=1; inferReturnsPrePass | ran=1"
+  if got != want { fail("want: \{want}\n  got:  \{got}") }
+})
+
+it("probe rollback: with the rollback intact the probe moves nothing", () => {
+  const got = show(rows(ERR_IN_INFERRED, 1, 0, false))
+  const want = "inferReturnsPrePass | ran=1"
+  if got != want { fail("want: \{want}\n  got:  \{got}") }
+})
+
+// Programs that each showed one site leaving rows behind before its set was widened; on the
+// census every one of them now moves no table at any probe.
+const LEAKED_BEFORE: string[] = [
+  "generics/declared-record-arg-to-record-pattern.vl", // monoRecheck: let
+  "generics/narrowed-nullable-at-pin.vl", // monoRecheck: mem
+  "generics/error-hole-field-write-lands-at-pin.vl", // solveUnannotParams: holes, is
+  "closures/captured-cell-alias-in-list-called-same-type.vl", // inferReturnsPrePass: print
+  "numerics/literal-binding-infers-from-uses.vl", // inferReturnsPrePass: nln notes
+  "inference/glean-vl005-inferred-union-return-hole-arm.vl", // globalInitPrePass: bin
+]
+
+// A program whose probes grew the keyed map beside the join rows before it joined the rollback
+// (`check_map_undo`); the census counts a map by its key count.
+const KEYED_LEAKED_BEFORE: string[] = [
+  // cstrProbeBefore, inferReturnsPrePass: dJoinRelayed
+  "numerics/recursive-generic-joins-runtime-numbers-apart.vl",
+]
+const KEYED_MAPS: string[] = ["dJoinRelayed"]
+
+it("probe rollback: no probe leaves a keyed join map grown", () => {
+  const bad: string[] = []
+  for f in KEYED_LEAKED_BEFORE {
+    const moved: Row[] = []
+    for r in rows(caseSource(f), 1, 0, true) {
+      for m in KEYED_MAPS {
+        if r.key.indexOf("| \{m} |") >= 0 { moved.push(r) }
+      }
+    }
+    if moved.length > 0 { bad.push("\{f}: \{show(moved)}") }
+  }
+  if bad.length > 0 {
+    fail("want no keyed map moved, got:\n  " + join(bad, "\n  "))
+  }
+})
+
+// The rows of `rel`'s compile other than the probes' `ran` counts.
+function movedTables(rel: string): Row[] {
+  const moved: Row[] = []
+  for r in rows(caseSource(rel), 1, 0, true) {
+    if !endsWith(r.key, "| ran") { moved.push(r) }
+  }
+  return moved
+}
+
+it("probe rollback: the sites that leaked leave no table behind", () => {
+  const bad: string[] = []
+  for f in LEAKED_BEFORE {
+    const moved = movedTables(f)
+    if moved.length > 0 { bad.push("\{f}: \{show(moved)}") }
+  }
+  if bad.length > 0 {
+    fail("want no table moved, got:\n  " + join(bad, "\n  "))
+  }
+})
+
+// A re-ask nested in `assignableExpr` during an instance's elaboration re-check is a quiet probe of
+// its own: it bumps `quietDepth`, so `stampsStand()` refuses it and no rep stamp leaks from it.
+// With the bump removed this program sends the compiler into unbounded recursion.
+const NESTED_REASK = "generics/generic-complement-list-union-positions.vl"
+
+it(
+  "probe rollback: a re-ask inside an instance's re-check stamps nothing",
+  () => {
+    const moved = movedTables(NESTED_REASK)
+    if moved.length > 0 { fail("want no table moved, got: " + show(moved)) }
+  },
+)
+
+it("probe rollback: disarmed, it records no row", () => {
+  const got = show(rows(ERR_IN_INFERRED, 0, 1, false))
+  if got != "" { fail("want no rows disarmed, got: " + got) }
+})
