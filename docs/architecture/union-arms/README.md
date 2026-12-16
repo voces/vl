@@ -167,7 +167,8 @@ member, and the union then never holds a value.
   `i32` being a 64-bit place: `radixLitAdoptDst` pins it there before the join reads its arms
   (`rootWantPinned`), and `litTyOfExpr` reads the pinned width (`litWide64Of`), so `0xFFFFFFFF`
   is the member `4294967295`. A `match` pattern is pinned in the scrutinee's context the same way
-  (`compiler/check_match.vl:checkIntSetArmLit`, `compiler/check_match.vl:matchValPatCover`).
+  (`compiler/check_match.vl:checkIntSetArmLit`, `compiler/check_match.vl:matchValPatCover`), and
+  names the member of the value it is pinned as (`compiler/check_match.vl:matchIntPatKey`).
 - **Retag producer**: `compiler/ir_union.vl:unionRetagOf`, the retag a box owes between two union
   types. Reader: `compiler/ir_build.vl:unionRetagged`, which builds `compiler/ir.vl:RBoxRetag`;
   writer: `compiler/wasmEmit.vl:boxRetagPairs`, shared with a `readonly` list's element retag.
@@ -232,11 +233,6 @@ the rep, and several conversions between disciplines are missing.
   destination's literal member is read, and takes no number from a nullable typed element
   (`compiler/check_container_lits.vl:adoptElemLits`). Removed when that join reads the
   destination as a join's arms do.
-- A radix `match` pattern names its member by the value its digits spell
-  (`compiler/check_leaf_steps.vl:matchIntPatValue`) while its compare reads the scrutinee's
-  context (`radixLitAdoptDst`), so over a union with an `i32` member beside a wider literal member
-  the arm claims and narrows to the literal member it does not test. Removed when the member is
-  keyed from the pinned value (`litWide64Of`).
 - A bare radix literal element or field is pinned at its destination's width only where that
   destination is a union (`compiler/check_fit_rules.vl:unionPlace`); elsewhere the element-wise
   delivery pins it, and pinning it here too refuses `tests/cases/std/array-sorted.vl` at emit.

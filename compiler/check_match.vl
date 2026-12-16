@@ -270,7 +270,10 @@ function checkIntSetArmLit(
   claimed: {[string]: boolean},
   setKeys: string[],
 ) {
-  const key = matchIntPatValue(numIx, neg)
+  // A radix pattern is read in the scrutinee's context (T2.3), as a value written there is, and
+  // names the member that value is.
+  radixLitAdoptDst(patIx, st)
+  const key = matchIntPatKey(numIx, neg)
   if key.length != 2 { return true }
   const k = i32ToStr(key[0]) + ":" + i32ToStr(key[1])
   const label = matchPatLabel(patIx, matchIntPatLexeme(numIx, neg))
@@ -281,8 +284,6 @@ function checkIntSetArmLit(
     )
     return false
   }
-  // A radix pattern is read in the scrutinee's context (T2.3), as a value written there is.
-  radixLitAdoptDst(patIx, st)
   if claimed.has(k) {
     matchRedundantWarn(
       "redundant match arm: `" + label + " is already covered",
@@ -1015,7 +1016,7 @@ function matchValPatMember(patIx: i32, uMems: i32[]): i32 {
   }
   const numIx = matchPatIntNumOf(valIx)
   if numIx < 0 { return -2 }
-  const key = matchIntPatValue(numIx, numIx != valIx)
+  const key = matchIntPatKey(numIx, numIx != valIx)
   if key.length != 2 { return -2 }
   while mi < uMems.length {
     const v = matchIntLitTyValue(uMems[mi])
@@ -1043,9 +1044,12 @@ function matchValPatCover(
   valMem: {[i32]: i32},
 ): boolean {
   checkNodeHook(patIx)
-  const mi = matchValPatMember(patIx, uMems)
   const valIx = matchPatValNode(patIx)
   const pv = nodeAt(valIx)
+  // A radix pattern is read in the scrutinee's context (T2.3), as a value written there is, and
+  // names the member that value is.
+  if !(pv is StrLit) { radixLitAdoptDst(valIx, st) }
+  const mi = matchValPatMember(patIx, uMems)
   let label = ""
   if pv is StrLit {
     label = matchStrPatLabel(patIx, matchStrPatInner(pv))
@@ -1057,8 +1061,6 @@ function matchValPatCover(
     tErr("match pattern " + label + " is not a member of " + tyToStr(st), patIx)
     return true
   }
-  // A radix pattern is read in the scrutinee's context (T2.3), as a value written there is.
-  if !(pv is StrLit) { radixLitAdoptDst(valIx, st) }
   if covered[mi] == 1 {
     matchRedundantWarn(
       "redundant match arm: " + label + " is already covered",
@@ -1427,6 +1429,13 @@ function matchPatTyOf(patIx: i32): i32 {
     return isTypeTy(pn.isVariant, patIx)
   }
   return matchValPatTyOf(matchPatValNode(patIx))
+}
+
+// The `hi:lo` value of integer pattern `numIx`, negated when `neg`: a bare one at the literal type
+// it reads as once pinned (`litTyOfExpr`), so a radix pattern keys at its width's value.
+function matchIntPatKey(numIx: i32, neg: boolean): i32[] {
+  const v = if neg { [] } else { matchIntLitTyValue(litTyOfExpr(numIx)) }
+  return if v.length == 2 { v } else { matchIntPatValue(numIx, neg) }
 }
 
 // The literal type of literal pattern node `valIx`, through a leading `-`; or -1.
