@@ -31,6 +31,7 @@ import {
   SS_IS,
   SS_UFCS,
   SolveAt,
+  genValueDstTy,
   ifaceSolveAt,
 } from "./check_assignable"
 import {
@@ -41,13 +42,20 @@ import {
 } from "./check_bind_rows"
 import { quietEnter, quietLeave } from "./check_cursor"
 import { callPinsNone } from "./check_demands"
+import {
+  elabCbRootD,
+  elabCbRootN,
+  elabCbRootT,
+  elabCbRootX,
+} from "./check_elab_cap"
 import { ikKeyIn } from "./check_inst_keys"
 import { cwEnclosingFnOf, cwIxBuild } from "./check_write_scan"
 import { decodeStr, strToCps } from "./emit_base"
-import { i32ListHas } from "./listutil"
+import { i32ListHas, strListHas } from "./listutil"
 import { cpAccNew, cpAccPush, cpAccString } from "./strutil"
 import {
   TT_COVERED,
+  bindGenWalk,
   substTyDeep,
   tErr,
   tErrReraise,
@@ -77,7 +85,7 @@ import {
   shapeRefusedReset,
 } from "./check_shape_record"
 import { shapeMatchJoinRelease } from "./check_match"
-import { nodeTyRecord } from "./check_node_tys"
+import { nodeTyOf, nodeTyRecord } from "./check_node_tys"
 import { desugarMatchAt } from "./check_match_desugar"
 import { nodePos } from "./fmt_util"
 import { topFnOwnerOf } from "./check_subst"
@@ -99,11 +107,12 @@ import {
   TyVar,
   nomNameOfTy,
   tyAt,
+  tyHasHole,
   tyToStrUser,
 } from "./check_types"
 import { tyCanonBranded } from "./emit_ty_seal"
 import { identDeclOf } from "./symbols"
-import { unMemPeelAliasWrapper } from "./tyquery"
+import { tyHasTyVar, unMemPeelAliasWrapper } from "./tyquery"
 
 // Discharges every outermost closed call to a shape function, once at the end of the settled
 // pass. A call is closed by `inst`'s own closure of its vector (`check_inst_keys.vl:ikKeyIn`); one
@@ -131,23 +140,25 @@ export function shapeDischargeRun() {
         const ix = instVecIxAt(r)
         const done = doneAt[ix] ?? Map()
         doneAt[ix] = done
-        dischargeKey(
-          shapeKeyOf(d, ns, ts),
-          ix,
-          ix,
-          [],
-          0,
-          done,
-          ix < 0 || ix >= P.nodes.length || !(nodeAt(ix) is Call),
-        )
+        dischargeKey(shapeKeyOf(d, ns, ts), ix, ix, [], 0, done)
       }
     }
     r = r + 1
   }
-  // A shape function is a value where its expected type fixes its vector (T9.11); a value
-  // reference with no vector of its own, at the function it names, is not built yet.
+  // A shape function is a value where its expected type fixes its vector (T9.11). A reference
+  // no row keys, outside a shape function's body, is discharged at the vector its delivery binds.
   for x in shapeValueRefsAll() {
-    if !shapeValueRowed(x) { tErr(shapeValueMsg(identDeclOf(x), x), x) }
+    if !shapeValueRowed(x) && !i32ListHas(fns, cwEnclosingFnOf(x)) {
+      const ns: string[] = []
+      const ts: i32[] = []
+      if shapeValueBind(x, [], [], ns, ts) {
+        const done = doneAt[x] ?? Map()
+        doneAt[x] = done
+        dischargeKey(shapeKeyOf(identDeclOf(x), ns, ts), x, x, [], 0, done)
+      } else {
+        tErr(shapeValueMsg(identDeclOf(x), x), x)
+      }
+    }
   }
   shapeMatchesLower()
   return 0
@@ -161,6 +172,48 @@ function shapeValueRowed(x: i32): boolean {
     if instVecCalleeAt(r) == d && shapeDischargeable(d) { return true }
   }
   return false
+}
+
+// Binds into `ns`/`ts` the vector value reference `x` delivers its shape function at, inside an
+// instance bound at `en`/`et`, as the instance readers type the value (`inst_ty.vl:tyAt`): its
+// delivery's type, else its own, else its list-method callback row (`elabCbNote`). False if open.
+function shapeValueBind(
+  x: i32,
+  en: string[],
+  et: i32[],
+  ns: string[],
+  ts: i32[],
+): boolean {
+  const d = identDeclOf(x)
+  const fd = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  if !(fd is FuncDecl) { return false }
+  let t = genValueDstTy.get(x) ?? nodeTyOf(x)
+  if en.length > 0 { t = substTyDeep(t, en, et) }
+  if t >= 0 && !tyHasTyVar(t) && !tyHasHole(t) {
+    bindGenWalk(nodeTyOf(d), t, ns, ts)
+  } else if en.length == 0 {
+    let i = 0
+    while i < elabCbRootX.length && ns.length == 0 {
+      if elabCbRootX[i] == x
+        && elabCbRootD[i] == d
+        && tysClosedAll(elabCbRootT[i]) {
+        for nm in elabCbRootN[i] { ns.push(nm) }
+        for ty in elabCbRootT[i] { ts.push(ty) }
+      }
+      i = i + 1
+    }
+  }
+  for tp in fd.fnTyParams {
+    if !strListHas(ns, tp) { return false }
+  }
+  return true
+}
+
+function tysClosedAll(tys: i32[]): boolean {
+  for t in tys {
+    if t < 0 || tyHasTyVar(t) || tyHasHole(t) { return false }
+  }
+  return true
 }
 
 // Lowers each type match to the if/else chain a value match lowers to (`desugarMatchAt`), in
@@ -203,7 +256,6 @@ function dischargeKey(
   chain: i32[],
   depth: i32,
   done: {[i32]: boolean},
-  viaValue: boolean,
 ) {
   if done[k] ?? false { return 0 }
   done[k] = true
@@ -220,7 +272,6 @@ function dischargeKey(
     chain: here,
     depth: depth,
     done: done,
-    viaValue: viaValue,
   }
   walk(fd.fnBody, at)
   recordRest(fd.fnBody, k)
@@ -256,8 +307,6 @@ type Step = {
   chain: i32[],
   depth: i32,
   done: {[i32]: boolean},
-  // Whether a value, not a call, entered this key or one on its chain.
-  viaValue: boolean,
 }
 
 // Walks node `ix` of the body at step `at` as its instance runs it; whether control never passes
@@ -476,18 +525,27 @@ function askRows(arm: i32, at: Step) {
   return 0
 }
 
-// Follows each call to a shape function at node `ix` of the body at step `at`, at the key `inst`'s
-// closure gives it inside that instance.
+// Follows each call to, or value of, a shape function at node `ix` of the body at step `at`, at
+// the key `inst`'s closure gives it inside that instance.
 function childCalls(ix: i32, at: Step) {
   const k = at.k
   const d = shapeKeyDecl(k)
+  // A value no row keys is discharged at the vector its delivery binds in this instance.
+  if i32ListHas(shapeValueRefsAll(), ix) && !shapeValueRowed(ix) {
+    const vn: string[] = []
+    const vt: i32[] = []
+    if shapeValueBind(ix, shapeKeyNames(k), shapeKeyTys(k), vn, vt) {
+      const vk = shapeKeyOf(identDeclOf(ix), vn, vt)
+      if !i32ListHas(at.chain, vk) {
+        dischargeKey(vk, at.call, ix, at.chain, at.depth + 1, at.done)
+      }
+    } else {
+      refuseAt(NOT_BUILT_MSG, at)
+    }
+  }
   for r in instVecRowsOf(ix) {
     const cd = instVecCalleeAt(r)
-    // An instance a value entered keys its children through `inst`'s own closure, which the
-    // discharge does not seed yet, so a value whose body reaches another shape key is not built.
-    if shapeDischargeable(cd) && at.viaValue {
-      refuseAt(NOT_BUILT_MSG, at)
-    } else if shapeDischargeable(cd) {
+    if shapeDischargeable(cd) {
       const ns: string[] = []
       const ts: i32[] = []
       const ky = ikKeyIn(
@@ -505,15 +563,7 @@ function childCalls(ix: i32, at: Step) {
       if ky != "" && ky[0] != '?' {
         const ck = shapeKeyOf(cd, ns, ts)
         if !i32ListHas(at.chain, ck) {
-          dischargeKey(
-            ck,
-            at.call,
-            ix,
-            at.chain,
-            at.depth + 1,
-            at.done,
-            at.viaValue || !(nodeAt(ix) is Call),
-          )
+          dischargeKey(ck, at.call, ix, at.chain, at.depth + 1, at.done)
         }
       }
     }
