@@ -45,19 +45,9 @@ import {
   instStampAtHook,
 } from "./inst_built_row_state"
 import { tyOfMembers } from "./check_union_mint"
-import {
-  shapeDefaultInstanced,
-  shapeDischargeable,
-  shapeSubjDeclOf,
-} from "./check_shape_decl"
-import {
-  shapeElabKeyFnSet,
-  shapeInferName,
-  shapeKeyOf,
-  shapeWalkCopyFnsSet,
-  shapeWalkNamesAt,
-  shapeWalkTysAt,
-} from "./check_shape_record"
+import { shapeDefaultInstanced } from "./check_shape_decl"
+import { instWalkPendingTake } from "./inst_walk_state"
+import { elabWalkKeysReset, elabWalkTop } from "./elab_walk_keys"
 import { brandKeyMark } from "./check_call_brands"
 import {
   elabArgSetTy,
@@ -153,15 +143,12 @@ import {
   fnTagHoldsTy,
 } from "./check_elab_cap"
 import {
-  ElabCapSaved,
   elabCallDemandFn,
   elabCallDemandOff,
   elabCallOpenEntries,
-  elabCapNest,
   elabCapPop,
   elabCapPush,
-  elabCapPut,
-  elabCapUnnest,
+  elabCapRestore,
   elabKeyOpenSet,
   openArgEntries,
   openArgEntryName,
@@ -221,12 +208,8 @@ import {
   Paren,
   Program,
   RetStmt,
-  SHAPE_MATCH,
-  SHAPE_TEST,
-  SHAPE_WALK,
   Spread,
   TypeRef,
-  WALK_FIELD_PREFIX,
   WhileStmt,
   annTsOf,
   callTyArgsOf,
@@ -243,11 +226,7 @@ import {
   nodeContains,
   nodeSpineChildren,
   ovPickFns,
-  shapeRowNode,
-  shapeRowOf,
-  shapeRowTy,
   tsMentionsAnyName,
-  walkFieldRowOf,
 } from "./ast"
 import {
   elabRelayWrittenSigOf,
@@ -635,8 +614,6 @@ import {
   memberDeclOf,
   methodFnOfDecl,
   mintDeclAnchorOf,
-  nodeCopyKeyNote,
-  nodeCopyKeyOf,
   nodeSrcOf,
   nodeSrcOr,
 } from "./symbols"
@@ -917,7 +894,7 @@ export function elabIsRowEntry(nm: string): boolean {
 // parameter `i` at: exactly that call's key, never another instance's (D17816); -1 else.
 export function elabCallStorageAt(call: i32, i: i32): i32 {
   if call < 0 { return -1 }
-  const top = if elabWalkKeys.length > 0 { elabWalkKeys[elabWalkKeys.length - 1] } else { -1 }
+  const top = elabWalkTop()
   return elabKeyStorageAt(elabCallInstFrom(call, top), i)
 }
 
@@ -2772,9 +2749,7 @@ export function elabSlotRefusedKey(pos: i32): i32 {
 }
 
 // Whether each instance's body has been checked.
-let ekDone: boolean[] = []
-// The instances whose bodies the monomorphizer is walking, innermost last.
-let elabWalkKeys: i32[] = []
+export let ekDone: boolean[] = []
 
 // Appends to `names`/`tys` the pins of lambda `d`'s one key under the instance being walked, the
 // key `elabReturnCredits` or an instance's own call minted for it there; false when it has none.
@@ -2783,7 +2758,7 @@ export function elabLamPinsUnderWalk(
   names: string[],
   tys: i32[],
 ): boolean {
-  const top = if elabWalkKeys.length > 0 { elabWalkKeys[elabWalkKeys.length - 1] } else { -1 }
+  const top = elabWalkTop()
   if top < 0 || d < 0 { return false }
   const kids = ekKids[i32ToStr(top) + "^" + i32ToStr(d)] ?? []
   if kids.length != 1 { return false }
@@ -2795,21 +2770,6 @@ export function elabLamPinsUnderWalk(
     i = i + 1
   }
   return true
-}
-
-// The instance being walked, the key a nested lambda's instances are indexed under; -1 outside one.
-export function elabWalkTop(): i32 {
-  return if elabWalkKeys.length > 0 { elabWalkKeys[elabWalkKeys.length - 1] } else { -1 }
-}
-
-export function elabWalkPush(k: i32) {
-  elabWalkKeys.push(k)
-  return 0
-}
-
-export function elabWalkPop() {
-  elabWalkKeys.pop()
-  return 0
 }
 
 // By `instance|binding`, the type of the value its keying call handed that binding, where that type
@@ -3172,21 +3132,21 @@ export function elabPerEnclHas(d: i32): boolean {
 // The set call `ix` goes through at the instance being walked, as the mint facts noted it; -1 for
 // none.
 export function elabCallSetIn(ix: i32): i32 {
-  const top = if elabWalkKeys.length > 0 { elabWalkKeys[elabWalkKeys.length - 1] } else { -1 }
+  const top = elabWalkTop()
   if top < 0 || ix < 0 { return -1 }
   return elabCallInstSets[i32ToStr(top) + "|" + i32ToStr(ix)] ?? -1
 }
 
 // Node `ix`'s closed type at the instance being walked, or -1 outside one or where it stays open.
 export function elabWalkTy(ix: i32): i32 {
-  const top = if elabWalkKeys.length > 0 { elabWalkKeys[elabWalkKeys.length - 1] } else { -1 }
+  const top = elabWalkTop()
   if top < 0 || ix < 0 { return -1 }
   return elabEmitNodeTy(ix, top)
 }
 
 // The read `ix`'s type at the instance being walked where that instance narrows it, else -1.
 export function elabWalkNarrowedTy(ix: i32): i32 {
-  const top = if elabWalkKeys.length > 0 { elabWalkKeys[elabWalkKeys.length - 1] } else { -1 }
+  const top = elabWalkTop()
   if top < 0 || ix < 0 || elabNarrowTermIn(parenPeelIx(ix), top) < 0 {
     return -1
   }
@@ -3213,7 +3173,7 @@ export function elabKidsAt(d: i32, k: i32): i32[] {
 // The result nested declaration `d`'s instances under the instance being walked agree on; -1
 // when it has none, they disagree, or one stays open.
 export function elabWalkKidRet(d: i32): i32 {
-  const top = if elabWalkKeys.length > 0 { elabWalkKeys[elabWalkKeys.length - 1] } else { -1 }
+  const top = elabWalkTop()
   if top < 0 || d < 0 { return -1 }
   let r = -1
   for kd in elabKidsAt(d, top) {
@@ -3335,7 +3295,7 @@ export function elabDemand(
   call: i32,
   slotRet: i32,
 ): i32 {
-  const top = if elabWalkKeys.length > 0 { elabWalkKeys[elabWalkKeys.length - 1] } else { -1 }
+  const top = elabWalkTop()
   if top < -1 { return -1 }
   const k0 = elabDemandFrom(decl0, names0, tys0, pTys, top, call)
   const w = instAdoptCallHook(call, top, k0, slotRet)
@@ -4332,7 +4292,7 @@ function elabKeyRowAt(k: i32, i: i32): i32 {
 
 // The record the instance call `ix` reaches delivers its parameter `i` at, or -1 (D15173).
 export function elabCallParamRowTy(ix: i32, i: i32): i32 {
-  const from = if elabWalkKeys.length > 0 { elabWalkKeys[elabWalkKeys.length - 1] } else { -1 }
+  const from = elabWalkTop()
   return elabKeyRowAt(elabCallInstFrom(ix, from), i)
 }
 
@@ -5029,10 +4989,8 @@ function elabOneAt(k: i32) {
   T.curRet = savedRet
   elabBankCap(k, decl, false)
   // Each field walk copy the re-check recorded, under its own key (T9.12).
-  const copies = elabCopyPending
-  elabCopyPending = []
-  for cp in copies {
-    elabCapPut(cp.cap)
+  for cp in instWalkPendingTake() {
+    elabCapRestore(cp.cap)
     elabBankCap(cp.k, decl, true)
   }
   return 0
@@ -6125,7 +6083,7 @@ function elabSeedBindName(fn: FuncDecl, decl: i32, j: i32): string {
 // being walked, binds type parameter `tp` to, where that is the type of the parameter
 // `elabTyParamSeedParam` infers `tp` from; -1 when the instance does not bind it so.
 export function elabCallSeedBind(decl0: i32, call: i32, tp: string): i32 {
-  const top = if elabWalkKeys.length > 0 { elabWalkKeys[elabWalkKeys.length - 1] } else { -1 }
+  const top = elabWalkTop()
   const decl = elabSrcDecl(decl0)
   if call < 0 || decl < 0 || decl >= P.nodes.length { return -1 }
   const fn = nodeAt(decl)
@@ -8541,7 +8499,7 @@ let elabArgRecs: {[i32]: i32[]} = Map()
 // The record signatures call `ix`'s argument `i` delivers whole under the instance being
 // walked; none where it delivers no record.
 export function elabCallArgRecordSigs(ix: i32, i: i32): i32[] {
-  const from = if elabWalkKeys.length > 0 { elabWalkKeys[elabWalkKeys.length - 1] } else { -1 }
+  const from = elabWalkTop()
   const at = if i >= 0 && i < 64 { elabPairUnder(elabArgRecs, ix * 64 + i, from) } else { -1 }
   return if at >= 0 && at < elabRecTable.length { elabRecTable[at] } else { [] }
 }
@@ -9474,14 +9432,14 @@ export function elabCallHandOwner(ix: i32, i: i32): i32 {
 // The key the instance being walked passes to call `ix`'s argument `i` as the callee's
 // parameter, or -1.
 export function elabCallParamKey(ix: i32, i: i32): i32 {
-  const from = if elabWalkKeys.length > 0 { elabWalkKeys[elabWalkKeys.length - 1] } else { -1 }
+  const from = elabWalkTop()
   const k = elabCallInstFrom(ix, from)
   return if k < 0 || i < 0 || i >= 64 { -1 } else { elabBundleKey(k, i) }
 }
 
 // The value `row`'s triple for the instance being walked and argument `i` holds, else `none`.
 function elabTripleUnderWalk(row: i32[], i: i32, none: i32): i32 {
-  const from = if elabWalkKeys.length > 0 { elabWalkKeys[elabWalkKeys.length - 1] } else { -1 }
+  const from = elabWalkTop()
   let j = 0
   while j + 2 < row.length {
     if row[j] == from && row[j + 1] == i { return row[j + 2] }
@@ -10164,7 +10122,7 @@ function elabMemberKeyUnderWalk(d: i32, pTys: i32[]): i32 {
   if sig < 0 || sig >= T.tys.length { return -1 }
   const f = tyAt(sig)
   if !(f is TyFunc) || f.fnParamTypes.length != pTys.length { return -1 }
-  const top = if elabWalkKeys.length > 0 { elabWalkKeys[elabWalkKeys.length - 1] } else { -1 }
+  const top = elabWalkTop()
   if top < 0 { return -1 }
   for k in elabKidsAt(d, top) {
     if elabKeyTakesTys(k, f, pTys) { return k }
@@ -10445,161 +10403,9 @@ function elabArmHandsSet(a: i32, ad: i32): boolean {
   return false
 }
 
-// A field walk's copies (T9.12): per instance key, walk block and copy, the copy's key. It
-// binds the instance's names, the walk's `F` at the field's type and its `$walk.<row>` entry,
-// and is never an instance: the worklist (`ekDone`), `ekIndex`, `ekKids` and `ekByDecl` do not
-// hold it, and `ekCopyWalk` names it. Its recording is banked after its instance's.
-let ekWalkCopy: {[string]: i32} = Map()
-export let ekCopyWalk: {[i32]: i32} = Map()
-export let ekCopyAt: {[i32]: i32} = Map()
-type CopyCap = { k: i32, cap: ElabCapSaved }
-let elabCopyPending: CopyCap[] = []
-
-// The key of copy `i` of walk block `walk` in instance `k`, whose field type is `ft`.
-function elabWalkCopyKey(k: i32, walk: i32, i: i32, ft: i32): i32 {
-  const tag = i32ToStr(k) + "^" + i32ToStr(walk) + "^" + i32ToStr(i)
-  const was = ekWalkCopy[tag] ?? -1
-  if was >= 0 { return was }
-  const r = shapeRowOf(walk, SHAPE_WALK)
-  if r < 0
-    || r >= shapeRowTy.length
-    || k < 0
-    || k >= ekNames.length
-    || k >= ekTys.length {
-    return -1
-  }
-  const names = ekNames[k].slice(0)
-  const tys = ekTys[k].slice(0)
-  names.push(shapeRowTy[r])
-  tys.push(ft)
-  names.push(shapeInferName(r))
-  tys.push(ft)
-  names.push(WALK_FIELD_PREFIX + i32ToStr(r))
-  tys.push(TY_I32)
-  const c = ekDecl.length
-  ekWalkCopy[tag] = c
-  ekCopyWalk[c] = walk
-  ekCopyAt[c] = i
-  ekDecl.push(walk)
-  ekNames.push(names)
-  ekTys.push(tys)
-  ekParent.push(k)
-  ekDone.push(true)
-  ekReach.push([])
-  return c
-}
-
-// The copy of walk block `walk` that key `k` reads under: `k` or its nearest encloser that is a
-// copy of it, -1 for none.
-function elabWalkCopyOf(walk: i32, k0: i32): i32 {
-  let k = k0
-  while k >= 0 && k < ekDecl.length && (ekCopyWalk[k] ?? -1) != walk {
-    k = ekParent[k]
-  }
-  return if k >= 0 && k < ekDecl.length { k } else { -1 }
-}
-
-// The keys of walk block `walk`'s copies in instance `k`, in the walk's order; null where the
-// discharge recorded no field list there, a compiler fault the caller reports.
-export function elabWalkCopiesAt(walk: i32, k: i32): i32[] | null {
-  const out: i32[] = []
-  const sk = elabWalkShapeKey(k, walk)
-  if shapeWalkNamesAt(walk, sk) == null { return null }
-  const tys = shapeWalkTysAt(walk, sk)
-  let i = 0
-  while i < tys.length {
-    out.push(elabWalkCopyKey(k, walk, i, tys[i]))
-    i = i + 1
-  }
-  return out
-}
-
-// The one producer of the field a walk's `x.[f]` at member node `ix` reads under key `k`: its
-// copy's field name, "" where `k` is under no copy of its walk.
-export function elabWalkFieldAt(ix: i32, k: i32): string {
-  const n = nodeAt(ix)
-  if !(n is Member) { return "" }
-  const r = walkFieldRowOf(n.memProp)
-  if r < 0 { return "" }
-  const walk = shapeRowNode[r]
-  const c = elabWalkCopyOf(walk, k)
-  if c < 0 { return "" }
-  const names = shapeWalkNamesAt(walk, elabWalkShapeKey(ekParent[c], walk))
-    ?? []
-  const i = ekCopyAt[c] ?? -1
-  return if i >= 0 && i < names.length { names[i] } else { "" }
-}
-
-// The literal loop variable `lv` of a walk (its `f.name`, slot 0, or `f.index`, slot 1) is under
-// key `k`: the copy's index in decimal, or its field name quoted; "" under no copy.
-export function elabWalkVarText(lv: i32, k: i32): string {
-  const d = nodeAt(lv)
-  if !(d is LoopVar) { return "" }
-  const c = elabWalkCopyOf(d.lvLoop, k)
-  if c < 0 { return "" }
-  const i = ekCopyAt[c] ?? -1
-  if d.lvSlot == 1 { return i32ToStr(i) }
-  const names = shapeWalkNamesAt(
-    d.lvLoop,
-    elabWalkShapeKey(ekParent[c], d.lvLoop),
-  )
-    ?? []
-  return if i >= 0 && i < names.length { "\"" + names[i] + "\"" } else { "" }
-}
-
-// A node of a field walk's copy is read at the copy's key, whatever frame reads it: the unroll
-// (`monoWalkUnroll`) notes each node it copies, and a later copy inherits it (`nodeSrcNote`).
-export function elabNodeCopyNote(ix: i32, c: i32) {
-  return nodeCopyKeyNote(ix, c)
-}
-
-export function elabNodeCopyKeyOf(ix: i32): i32 { return nodeCopyKeyOf(ix) }
-
-// The shape key of instance `k`'s declaration whose type parameter walk block `walk` walks.
-function elabWalkShapeKey(k0: i32, walk: i32): i32 {
-  const subj = shapeSubjDeclOf(shapeRowOf(walk, SHAPE_WALK))
-  if subj < 0 || !shapeDischargeable(subj) { return -1 }
-  let k = k0
-  while k >= 0 && k < ekDecl.length && ekDecl[k] != subj { k = ekParent[k] }
-  if k < 0 || k >= ekDecl.length { return -1 }
-  return shapeKeyOf(ekDecl[k], ekNames[k], ekTys[k])
-}
-
-function elabWalkCopyCount(walk: i32): i32 {
-  const names = shapeWalkNamesAt(walk, elabWalkShapeKey(elabCapKey, walk))
-  return if names == null { -1 } else { names.length }
-}
-
-function elabWalkCopyEnter(walk: i32, i: i32): i32 {
-  const ft = shapeWalkTysAt(walk, elabWalkShapeKey(elabCapKey, walk))[i]
-  elabCapNest(elabWalkCopyKey(elabCapKey, walk, i, ft))
-  return ft
-}
-
-function elabWalkCopyLeave(_walk: i32, _i: i32): i32 {
-  const k = elabCapKey
-  elabCopyPending.push({ k: k, cap: elabCapUnnest() })
-  return 0
-}
-
-// The discharge's key at instance `k` for type match or test `test`: that of the key, `k` or its
-// nearest enclosing one, that instances the declaration the test's subject resolves to.
-function elabShapeKey(k0: i32, test: i32): i32 {
-  let r = shapeRowOf(test, SHAPE_TEST)
-  if r < 0 { r = shapeRowOf(test, SHAPE_MATCH) }
-  const subj = shapeSubjDeclOf(r)
-  if subj < 0 || !shapeDischargeable(subj) { return -1 }
-  let k = k0
-  while k >= 0 && k < ekDecl.length && ekDecl[k] != subj { k = ekParent[k] }
-  if k < 0 || k >= ekDecl.length { return -1 }
-  return shapeKeyOf(ekDecl[k], ekNames[k], ekTys[k])
-}
-
 // Runs the worklist from the generic pass's closed calls.
 export function elabRun() {
   elabCallDemandFn = elabCallDemand
-  shapeElabKeyFnSet(elabShapeKey)
-  shapeWalkCopyFnsSet(elabWalkCopyCount, elabWalkCopyEnter, elabWalkCopyLeave)
   elabDemanded = Map()
   elabDemandChain = []
   elabDemandInProgress = 0
@@ -10638,10 +10444,6 @@ export function elabRun() {
   elabListSigTys = []
   elabListSigReps = []
   ekDecl = []
-  ekWalkCopy = Map()
-  ekCopyWalk = Map()
-  ekCopyAt = Map()
-  elabCopyPending = []
   ekStable = Map()
   elabSetMintSets = []
   elabSetMintTagged = []
@@ -10705,7 +10507,7 @@ export function elabRun() {
   elabHoleDeferredAt = []
   elabHoleDeferredOwn = []
   ekDone = []
-  elabWalkKeys = []
+  elabWalkKeysReset()
   elabSlotKeys = Map()
   elabNodeTys = Map()
   instSrcReset()
@@ -19341,7 +19143,7 @@ export function elabNestedCopyOnChain(decl: i32, fnIx: i32): i32 {
 }
 
 // The instances each instance's body reached, by its calls and its hole pins.
-let ekReach: i32[][] = []
+export let ekReach: i32[][] = []
 
 // The instances instance `k`'s body reached (`ekReach`); none for a bad key.
 export function elabKeyReachOf(k: i32): i32[] {
@@ -19385,7 +19187,7 @@ export function elabValueKeyNote(x: i32, from: i32, k: i32) {
 // noted for that value; -1 for none. Read by the instance-key shadow (architecture-target §3.4).
 export function elabWalkKeyOf(x: i32, isCall: boolean, decl: i32): i32 {
   if x < 0 { return -1 }
-  const top = if elabWalkKeys.length > 0 { elabWalkKeys[elabWalkKeys.length - 1] } else { -1 }
+  const top = elabWalkTop()
   const d = elabSrcDecl(decl)
   if isCall {
     const k = elabCallInstFrom(x, top)
@@ -19503,7 +19305,7 @@ export function elabValueKeyFrom(x: i32, from: i32, decl: i32): i32 {
 // `pTys`. -1 for none.
 export function elabValueKeyAt(x: i32, decl: i32, pTys: i32[]): i32 {
   if x < 0 { return -1 }
-  const top = if elabWalkKeys.length > 0 { elabWalkKeys[elabWalkKeys.length - 1] } else { -1 }
+  const top = elabWalkTop()
   const d = elabSrcDecl(decl)
   const sig = if d >= 0 && d < P.nodes.length { nodeTyIxOf(d) } else { -1 }
   const f = if sig >= 0 && sig < T.tys.length { tyAt(sig) } else { tyAt(0) }
@@ -20637,7 +20439,7 @@ export function elabCallParamTy(ix: i32, i: i32): i32 {
 
 // `elabCallParamTy`, its function values taking the instances parameter `i` itself carries.
 export function elabCallParamTyOwn(ix: i32, i: i32): i32 {
-  const from = if elabWalkKeys.length > 0 { elabWalkKeys[elabWalkKeys.length - 1] } else { -1 }
+  const from = elabWalkTop()
   return elabParamTyOwnAt(elabCallInstFrom(ix, from), i)
 }
 
@@ -20732,7 +20534,7 @@ function elabParamTyOf(k: i32, i: i32, dflt: boolean): i32 {
 // the call reaches, else, for a call through a function value, the instance of member `d` it ran;
 // -1 where neither is (D15260).
 export function elabCallParamBoundTy(ix: i32, d: i32, i: i32): i32 {
-  const from = if elabWalkKeys.length > 0 { elabWalkKeys[elabWalkKeys.length - 1] } else { -1 }
+  const from = elabWalkTop()
   const sd = elabSrcDecl(d)
   let k = -1
   for r in elabCallReachHook(ix, from) {
@@ -20825,7 +20627,7 @@ function elabPinsRefine(ck: i32, sig: i32, pTys: i32[]): boolean {
 // The closed type call `call` binds type parameter `tp` to under the instance being walked: its
 // checker instance's binding, else at the root its bind row's; -1 for none (D2459).
 export function elabCallBindTy(call: i32, tp: string): i32 {
-  const top = if elabWalkKeys.length > 0 { elabWalkKeys[elabWalkKeys.length - 1] } else { -1 }
+  const top = elabWalkTop()
   const ck = elabCallInstFrom(call, top)
   const t = if ck >= 0 { bindOf(ekNames[ck], ekTys[ck], tp) } else if top < 0 { callBindTyOf(call, tp) } else { -1 }
   return if t >= 0 && elabTyClosed(t) { t } else { -1 }

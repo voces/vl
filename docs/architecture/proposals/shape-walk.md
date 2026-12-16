@@ -254,12 +254,12 @@ Complete programs, their output, the refusals and what each call compiles to:
     whose recorded path always exits (`shapeChainExits`), never through mono's static guard.
   - A walk copy is a key of the check: the instance's binding with `F` at the field's type and a
     `$walk.<n>=<i>` entry, minted from the discharge's field list
-    (`compiler/emit_elab.vl:elabWalkCopyKey`). It is never an instance: the worklist, `ekIndex`,
+    (`compiler/inst_shape_keys.vl:elabWalkCopyKey`). It is never an instance: the worklist, `ekIndex`,
     `ekKids` and `ekByDecl` do not hold it, so it does not split the declaration's instance. The
     instance's re-check checks the walk body once per copy at its key (`elabCapNest`) and banks
     the copy's node types and call rows there (`elabBankCap`).
   - From mono on, a copy is its own nodes. Mono's per-key clone unrolls the walk into one block
-    per field (`compiler/emit_mono.vl:monoWalkUnroll`), cloned at the copy's key, with `x.[f]`
+    per field (`compiler/mono_walk.vl:monoWalkUnroll`), cloned at the copy's key, with `x.[f]`
     read by name and `f.name` and `f.index` as literals. Each copied node records its copy
     (`compiler/symbols.vl:nodeCopyKeyNote`), a later copy of it inherits that (`nodeSrcNote`),
     and mono walks it at the copy's key. So after mono no node stands for two copies, and every
@@ -348,7 +348,7 @@ construct it cannot build, and each goes with the slice named:
     `finish` and `refuse` outside a detached body, which the check types.
 - **Walk copies through the elaboration's re-check and mono's clone**, removed when the instance
   carries the copy (INST, R4-6 consumer): the copy keys' re-check banks
-  (`compiler/emit_elab.vl:elabCapNest`, `elabBankCap`) and mono's unroll (`monoWalkUnroll`) are
+  (`compiler/check_elab_cap.vl:elabCapNest`, `compiler/emit_elab.vl:elabBankCap`) and mono's unroll (`monoWalkUnroll`) are
   that consumer's to replace. A walk body holding a loop over a collection or a value match is
   not unrolled yet, a loud emit refusal.
 - **A type test or cast whose written type names an `infer` name** is refused at the

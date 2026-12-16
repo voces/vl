@@ -1,4 +1,11 @@
+import { elabWalkPop, elabWalkPush, elabWalkTop } from "./elab_walk_keys"
 import { elabShapeDeadInFn } from "./inst_live"
+import {
+  monoAtCopy,
+  monoWalkOpsSet,
+  monoWalkSplice,
+  walkLeadAt,
+} from "./mono_walk"
 import { monoListLitPinnedAt, monoSlotLoopsRetype } from "./mono_slot_loops"
 import { elabFactSoleSet } from "./elab_facts"
 import { elabBindingCalls } from "./check_write_scan"
@@ -140,7 +147,6 @@ import {
   elabValueSlotReset,
   elabValueSlotUncalled,
   elabWalkKeyOf,
-  elabWalkTop,
   elabWideTwinOf,
   elabWrittenValueTy,
   eplSigConflicts,
@@ -389,7 +395,6 @@ import {
   markArithRegion,
   mkArrayLit,
   mkAsExpr,
-  mkBareBlockIf,
   mkBinary,
   mkBlock,
   mkBool,
@@ -407,7 +412,6 @@ import {
   mkIsExprNeg,
   mkLet,
   mkMember,
-  mkNum,
   mkObjLit,
   mkOptMember,
   mkParam,
@@ -415,7 +419,6 @@ import {
   mkPreIncr,
   mkReturn,
   mkSpread,
-  mkStr,
   mkTplHole,
   mkUnary,
   mkWhileAs,
@@ -436,8 +439,6 @@ import {
   tsMentionsAnyName,
   ufcsAliasAtSite,
   ufcsSiteCarry,
-  walkFieldRowOf,
-  walkLoopVars,
 } from "./ast"
 // Monomorphization rewrites a call's callee name on a node the arena already holds;
 // `compiler/symbols.vl` is the discipline that in-place write follows.
@@ -449,7 +450,6 @@ import {
   identDeclOf,
   identFrom,
   identFromDecl,
-  identSet,
   instTemplateNote,
   memberIsTypeBound,
   memberMethodOf,
@@ -786,8 +786,6 @@ import {
   elabMakerTwinHeld,
   elabMemberKeyAt,
   elabMemberKeyAtTys,
-  elabNodeCopyKeyOf,
-  elabNodeCopyNote,
   elabNodeRepAt,
   elabNodeTyAgreed,
   elabNodeTyAt,
@@ -823,14 +821,9 @@ import {
   elabTyParamReachesSpelling,
   elabTyParamSeedParam,
   elabUnboundTpTy,
-  elabWalkCopiesAt,
-  elabWalkFieldAt,
   elabWalkKidRet,
   elabWalkNarrowedTy,
-  elabWalkPop,
-  elabWalkPush,
   elabWalkTy,
-  elabWalkVarText,
   elabWidenedRet,
   elabWrittenSlotTy,
   litRepTyAt,
@@ -3385,159 +3378,6 @@ function monoTyAllStringy(u: i32): boolean {
   return true
 }
 
-// Field walk `walk`'s statements `stmts` (functions.md T9.12) unrolled in the instance being cloned:
-// one `true` branch per field, a deep copy at the copy's key reading `x.[f]` by name, with literal
-// `f.name` and `f.index`. Each copied node records its copy (`elabNodeCopyNote`), so no node stands
-// for two copies; `outer` maps the bindings an enclosing copy declared to their copies.
-function monoWalkUnroll(
-  walk: i32,
-  stmts: i32[],
-  typarams: string[],
-  bN: string[],
-  bT: i32[],
-  pos: i32,
-  outer: {[i32]: i32},
-): i32[] {
-  const blocks: i32[] = []
-  const cs = elabWalkCopiesAt(walk, elabWalkTop())
-  if cs == null {
-    emitFail(
-      "emitProgram: internal: a field walk with no field list at this instance",
-    )
-    return blocks
-  }
-  for c in cs {
-    elabWalkPush(c)
-    const decls: {[i32]: i32} = Map()
-    for d in outer.keys() { decls[d] = outer[d] ?? -1 }
-    const body: i32[] = []
-    for st in stmts { body.push(monoWalkCopy(st, c, typarams, bN, bT, decls)) }
-    elabWalkPop()
-    const blk = mkBlock(body, pos)
-    elabNodeCopyNote(blk, c)
-    // A bare block is a `true` branch from the dispatch rewrite on, which every pass descends.
-    blocks.push(mkBareBlockIf(blk, pos))
-  }
-  return blocks
-}
-
-// Node `ix` of a walk body copied for copy `c`; `decls` maps each binding the copy declares so
-// far to its copy, which the copy's reads name.
-function monoWalkCopy(
-  ix: i32,
-  c: i32,
-  typarams: string[],
-  bN: string[],
-  bT: i32[],
-  decls: {[i32]: i32},
-): i32 {
-  if ix < 0 || ix >= P.nodes.length { return ix }
-  const nx = monoWalkCopyGo(ix, c, typarams, bN, bT, decls)
-  if nx != ix && nx >= 0 {
-    elabNodeCopyNote(nx, c)
-    if nodeTyIxOf(nx) < 0 { monoPinRecordTy(nx, monoPinnedTyOf(ix, bN, bT)) }
-  }
-  return nx
-}
-
-function monoWalkCopyGo(
-  ix: i32,
-  c: i32,
-  typarams: string[],
-  bN: string[],
-  bT: i32[],
-  decls: {[i32]: i32},
-): i32 {
-  const n = nodeAt(ix)
-  if n is Ident {
-    const d = identDeclOf(ix)
-    const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
-    if dn is LoopVar && walkLoopVars.has(dn.lvLoop) {
-      const text = elabWalkVarText(d, c)
-      const lit = if dn.lvSlot == 1 { mkNum(text, n.pos) } else { mkStr(text, n.pos) }
-      nodeTyRecord(lit, if dn.lvSlot == 1 { TY_I32 } else { TY_STR })
-      return lit
-    }
-    const ni = monoCopyOf(ix, mkIdent(n.identName, n.pos))
-    const md = decls[d] ?? -1
-    if md >= 0 { identSet(ni, md) }
-    return ni
-  }
-  if n is Member && walkFieldRowOf(n.memProp) >= 0 {
-    const o = monoWalkCopy(n.memObj, c, typarams, bN, bT, decls)
-    const nm = mkMember(o, elabWalkFieldAt(ix, c), n.pos)
-    nodeSrcNote(nm, ix)
-    return nm
-  }
-  if n is NumLit {
-    const nn = monoCopyOf(ix, mkNum(n.numText, n.pos))
-    nodeTyRecord(nn, nodeTyIxOf(ix))
-    return nn
-  }
-  if n is Block {
-    const out: i32[] = []
-    let i = 0
-    while i < n.blkStmts.length {
-      // A walk inside the copy unrolls at the copy's key.
-      const lv = nodeAt(n.blkStmts[i])
-      if lv is LoopVar && lv.lvSlot == 0 && walkLoopVars.has(lv.lvLoop) {
-        for u in monoWalkUnroll(
-          lv.lvLoop,
-          n.blkStmts.slice(i + 2),
-          typarams,
-          bN,
-          bT,
-          n.pos,
-          decls,
-        ) {
-          out.push(u)
-        }
-        return mkBlock(out, n.pos)
-      }
-      out.push(monoWalkCopy(n.blkStmts[i], c, typarams, bN, bT, decls))
-      i = i + 1
-    }
-    return mkBlock(out, n.pos)
-  }
-  if n is LetDecl {
-    const init = monoWalkCopy(n.letInit, c, typarams, bN, bT, decls)
-    const nt = monoSubstLetType(ix, n.letType, typarams, bN, bT)
-    // The copy is a binding of its own, the root its later copies name, not the template's.
-    const nl = mkLet(n.letKw, n.letName, nt, init, n.pos)
-    nodeSrcNote(nl, ix)
-    decls[ix] = nl
-    return nl
-  }
-  if n is IfStmt {
-    const cond = monoWalkCopy(n.ifCond, c, typarams, bN, bT, decls)
-    const th = monoWalkCopy(n.ifThen, c, typarams, bN, bT, decls)
-    const el = monoWalkCopy(n.ifElse, c, typarams, bN, bT, decls)
-    return monoCopyOf(ix, mkIf(cond, th, el, n.pos))
-  }
-  if n is WhileStmt {
-    const cond = monoWalkCopy(n.whileCond, c, typarams, bN, bT, decls)
-    return mkWhileAs(
-      n,
-      cond,
-      monoWalkCopy(n.whileBody, c, typarams, bN, bT, decls),
-    )
-  }
-  if n is RetStmt {
-    return mkReturn(monoWalkCopy(n.retArg, c, typarams, bN, bT, decls), n.pos)
-  }
-  if n is ForIn || n is ForRange || n is MatchExpr || n is FuncDecl {
-    emitFail(
-      "emitProgram: a field walk's body holding a loop over a collection, a value match or a function is not unrolled yet",
-    )
-    return ix
-  }
-  const kids: i32[] = []
-  for k in monoExprKids(ix) {
-    kids.push(monoWalkCopy(k, c, typarams, bN, bT, decls))
-  }
-  return if kids.length > 0 { monoExprRemake(ix, kids) } else { ix }
-}
-
 function monoCloneBodyRaw(
   ix: i32,
   typarams: string[],
@@ -3555,20 +3395,8 @@ function monoCloneBodyRaw(
       let i = 0
       while i < n.blkStmts.length {
         // A field walk's statements, from its leading loop variables on, unroll into its copies.
-        const lv = nodeAt(n.blkStmts[i])
-        if lv is LoopVar && lv.lvSlot == 0 && walkLoopVars.has(lv.lvLoop) {
-          for u in monoWalkUnroll(
-            lv.lvLoop,
-            n.blkStmts.slice(i + 2),
-            typarams,
-            bN,
-            bT,
-            n.pos,
-            Map(),
-          ) {
-            ns.push(u)
-          }
-          return mkBlock(ns, n.pos)
+        if walkLeadAt(n.blkStmts[i]) >= 0 {
+          return monoWalkSplice(ns, ix, i, typarams, bN, bT)
         }
         const cs = monoCloneBody(n.blkStmts[i], typarams, tvN, tvV, bN, bT)
         ns.push(cs)
@@ -23991,16 +23819,8 @@ function monoCoerceIfArms(n: IfStmt, ix: i32, ctx: i32): i32 {
 // instantiate every direct call to a generic function. Arguments are walked before their
 // call is classified, so an inner generic call's instance — and its now-concrete return
 // kind — is in place when the outer call's argument types are read.
-function monoWalk(ix: i32, ctx: i32) {
-  // A node of a field walk's copy is walked at the copy's key, so its calls instance at the copy.
-  const ck = elabNodeCopyKeyOf(ix)
-  if ck >= 0 && ck != elabWalkTop() {
-    elabWalkPush(ck)
-    const r = monoWalkGo(ix, ctx)
-    elabWalkPop()
-    return r
-  }
-  return monoWalkGo(ix, ctx)
+function monoWalk(ix: i32, ctx: i32): i32 {
+  return monoAtCopy(ix, ctx, monoWalkGo)
 }
 
 function monoWalkGo(ix: i32, ctx: i32) {
@@ -27248,6 +27068,7 @@ function monoCloCoerceBuild(): i32 {
 // bodies are walked as they are created. Usage-gated: a program with no generic
 // declaration and no concrete higher-order function returns immediately.
 export function monomorphize(stmts: i32[]) {
+  monoWalkOpsSet(monoExprKids, monoExprRemake, monoPinnedTyOf, monoSubstLetType)
   monoTopStmts = stmts
   monoFnValReads = Map()
   monoFnValReadsBuilt = false
