@@ -6,7 +6,8 @@
 
 The text below stays here until [`io`](io.md)'s step 2 adds it to the chapters. That PR also
 deletes it from this page, turns the links into the chapters' own anchors, rewrites every spec
-example that prints to `stdout.writeLine` with `import { stdout } from "std:io"` (each keeps its
+example that prints, and the graded fences in `docs/spec/README.md`, `docs/guide/` and the root
+`README.md`, to `stdout.writeLine` with `import { stdout } from "std:io"` (each keeps its
 `// prints` marker), and carries the spec-reviewer pass for this text. Step 1 changes no rule but
 the sending points, which it brings here first.
 
@@ -135,9 +136,9 @@ import (the ambient set, [modules.md §M5.3](../../spec/modules.md#m5-3)) are no
 > > function take its destination, as Rust's `Write` and Go's `io.Writer` do. A program writes to
 > > a stream and nowhere else, so output has one spelling and a value one text, the hole's: a
 > > `new` type writes through its `toString`, and `null` is refused, as Rust's `{}` refuses an
-> > `Option`, where Kotlin and Swift print `null`. `print` was removed by the owner's ruling
-> > rather than kept as a short form, the choice Rust (`println!`), Kotlin, Swift and OCaml make:
-> > a short form is a second name for one write, with a fixed destination a function cannot take.
+> > `Option`, where Kotlin and Swift print `null`. `print` is removed rather than kept as the
+> > short form Rust (`println!`), Kotlin, Swift and OCaml keep: a short form is a second name for
+> > one write, with a fixed destination a function cannot take.
 > > Output is held by default because one host call per line is the cost of opt-in buffering,
 > > Rust's `BufWriter` and Go's `bufio.Writer`: measured, a held write is about seven times faster
 > > per line. Unlike Rust's `Stdout`, a `LineWriter` even into a pipe, VL holds a pipe's output
@@ -181,7 +182,8 @@ change this report ([std.md §STD3.6](../../spec/std.md#std3-6))."
 ## `docs/spec/functions.md`
 
 The two examples refused with `print expects a value` write `stdout.writeLine(k(3))` and read
-`refused: an interpolation hole is \`string\`, … — this one is void`, the hole's message.
+`refused: an interpolation hole is \`string\`, … — this one is void | i32`, the hole's message
+as the current seed gives it.
 
 ## `docs/spec/modules.md`
 
