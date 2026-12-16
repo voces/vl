@@ -947,10 +947,13 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   from, not from the marks its lowering makes (`thunkMembersTaken`). A conversion thunk
   (member-at-signature) is covered only because its target is a closure thunk's target, or held
   when it carries the env. A member with no instance at the closure's signature
-  (`tagCloMemberFe` -1) fails the compile loudly at the conversion. A converting thunk's lowering
-  is built once before the tail rows are written (`compiler/ir_build.vl:irThunkDemands`), so a
-  helper it demands is declared and written with them; its members are not. Removed when thunks
-  are collected after their bodies.
+  (`tagCloMemberFe` -1) fails the compile loudly at the conversion. Removed when thunks are
+  collected after their bodies.
+- A converting closure thunk's lowering is built once before the tail rows are written
+  (`compiler/ir_build.vl:irThunkDemands`), so a tail helper it demands is declared and written
+  with them. Conversion thunks, and closure thunks the second collect adds, are not pre-built; a
+  tail helper either demands is declared with no body. Removed when tail helpers are written last
+  in index space, until no demand is left.
 - A key under an instance other than the lambda's direct encloser's is not demanded, nor a
   capturing lambda's key whose env layout has no key, nor a key no call made (a place's call outside
   a maker that wrote and called it inside), and a member with no unit at a call's signature
