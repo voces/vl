@@ -147,7 +147,12 @@ case is one `$eq` per interned rep pair over the two held operands.
 - **Atom by id:** an atom side's payload is its interned id; two ids compare as i32s, and an id
   beside a string calls the atom-string `$eq` (`compiler/ir_helper.vl:eqAtomStrFnCode`, the rep
   pair of an atom and a string), one arm per interned id comparing the string's bytes with that
-  id's text (`compiler/emit_lit_atoms.vl:litAtomTextOf`).
+  id's text (`compiler/emit_lit_atoms.vl:litAtomTextOf`). The interner is closed before the
+  atom-string `$eq` is written (`compiler/ir_helper.vl:irAtomReadersRewrite`, from `dfeFlush`,
+  after every thunk). It is a second id-to-text decode beside the literal union's
+  (`atomStrPlanOf`) because an `RAtom` rep carries no member set, so the pair's `$eq` decodes over
+  every interned id; both read the one producer, `litAtomTextOf`. A rep that carries its member
+  texts lets the two share one chain.
 - **Readers:** `compiler/ir_build.vl:heldValEq` builds `RValEq` from the operands' checked types,
   each operand built and held in written order; `compiler/ir_lower_ref.vl:lowerValEqWrite` calls
   the pair's `$eq`; `compiler/ir_helper.vl:eqUnionFnCode` writes one arm per meeting member pair,
@@ -206,9 +211,9 @@ case is one `$eq` per interned rep pair over the two held operands.
   type has a home below the IR build.
 - A fresh literal delivered to a narrower record type is built at the destination's row, so its
   extra fields are gone before the compare (the records mechanism's delivery, not this plan's).
-
 - The atom-string `$eq` tests each interned id in turn, so its cost grows with the program's atom
-  count; a jump table over the ids is its O(1) form.
+  count; a jump table over the ids is its O(1) form, which step 3's atom-by-id cut brings with the
+  atom operands it moves onto this `$eq`.
 - `compiler/ir_eq.vl:eqRepNullSentinel` restates the boolean and atom niches' null values (2,
   -1), as `compiler/ir_build.vl:nulSentinelStore` does; the rep layer declares none.
 
