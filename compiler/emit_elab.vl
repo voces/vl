@@ -5724,6 +5724,9 @@ function elabDeliverParams(v: i32, pts: i32[], seen: i32[]) {
   const p = parenPeelIx(v)
   if p < 0 || p >= P.nodes.length { return 0 }
   const pn = nodeAt(p)
+  // A value a call handed back binds through its own signature, which names that call's copies of
+  // its member's holes, so the instance is the one that call's instance built (`elabHoleCopyBind`).
+  if pn is Call && elabDeliverCopied(p, pts) { return 0 }
   if pn is Call {
     const d = identDeclOf(parenPeelIx(pn.callFn))
     const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { pn }
@@ -5745,6 +5748,32 @@ function elabDeliverParams(v: i32, pts: i32[], seen: i32[]) {
     return 0
   }
   return elabValueRowsAtParams(p, pts, -1)
+}
+
+// Instances the value call `p` hands back at parameter types `pts`, bound through the value's own
+// type where it names a call's copy of its member's holes; false where it names none.
+function elabDeliverCopied(p: i32, pts: i32[]): boolean {
+  const t = nodeTyIxOf(p)
+  const f = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+  if !(f is TyFunc) || f.fnParamTypes.length != pts.length { return false }
+  let m = -1
+  for q in f.fnParamTypes {
+    const nm = instCopyEntryOf(q)
+    if nm != "" { m = elabHoleDeclOf(nm) }
+  }
+  if m < 0 || !elabValueCopiesOf(f, m) { return false }
+  const mn: string[] = []
+  const mt: i32[] = []
+  let j = 0
+  while j < pts.length {
+    bindGenWalk(f.fnParamTypes[j], pts[j], mn, mt)
+    j = j + 1
+  }
+  if mn.length == 0 { return false }
+  const vk = elabEnqueue(m, mn, mt, -1, mt)
+  elabValueKeyNote(p, -1, vk)
+  elabReachNote(-1, vk, -1)
+  return true
 }
 
 // The argument of `call` that `fd`'s returned value `r` is when `r` names one of its parameters
