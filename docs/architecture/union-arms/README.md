@@ -54,8 +54,14 @@ monomorphization. No reader re-derives it from a spelling.
    holds a scalar wherever a reference must (`compiler/emit_rep.vl:vbHeapIdxOfKind`), `boolean`
    on its own: its id is its kind's fixed tag, the tag every boxing site pushes ahead of the value
    (`compiler/wasmEmit.vl:atomArmBoxTail`), so a number or `boolean` in a mixed union is one
-   allocation. Every other arm (a string, a list, a map, a closure, a `v128`) sits in `$uBoxP`,
-   `(sub $uBox (struct i32 anyref))`.
+   allocation. And, where a box of the module holds a value under the string kind's tag, the
+   string heap: its id is that tag, written by `fbStructNewHead` ahead of every string build
+   (`rawOp`'s `struct.new` included), so every string of such a program carries it, a field
+   write per string bought back at each boxing. A boxing site asks one question of an arm,
+   whether its value is a reference already built at a heap that carries the arm's tag
+   (`boxPlanSelf`): a record arm or a string arm, which then takes no tag and no box; a value box
+   is built at the site with its tag. Every other arm (a list, a map, a closure, a `v128`) sits
+   in `$uBoxP`, `(sub $uBox (struct i32 anyref))`.
    Every box heap is immutable, so a box of constants is one module constant
    ([`ir-closed`](../ir-closed/README.md)).
 6. **`is` reads the tag.** A box test reads field 0 and compares it to the arm's tag (the IR's
@@ -106,8 +112,8 @@ member, and the union then never holds a value.
 
 - **Producers** (write the fact): `compiler/emit_rep.vl:unionRepClassOfTy` (the layout class),
   `compiler/emit_bytes.vl:vidHeapSet` (a heap that carries its tag) and
-  `compiler/emit_bytes.vl:fbStructNewHead` (the writer of a record heap's id; a value box's id is
-  the kind tag its boxing site pushes, `scalarTagOfKind`),
+  `compiler/emit_bytes.vl:fbStructNewHead` (the writer of a record heap's and the string heap's
+  id; a value box's id is the kind tag its boxing site pushes, `scalarTagOfKind`),
   `compiler/emit_rep.vl:rtOfUnion` (the rep node), `compiler/check_ty_rep.vl:nulDisciplineOfTy`
   (niches), `compiler/emit_lit_atoms.vl:internAtom` (atom ids),
   `compiler/emit_collect.vl:assignTags` (variant tags), `compiler/emit_rep.vl:scalarTagOfKind`
@@ -159,17 +165,21 @@ member, and the union then never holds a value.
 - `compiler/check_ty_rep.vl:nulDisciplineOfTy`: the niche discipline of a nullable, exhaustive over types.
 - `compiler/emit_collect.vl:assignTags`: the module-wide tag of every record variant.
 - `compiler/emit_rep.vl:scalarTagOfKind`: the one home of the atom-kind to tag table.
-- `compiler/emit_bytes.vl:vidHeapSet`: an arm heap that carries its tag, a record's or a value
-  box's, and so is its own box; `fbStructNewHead` writes a record heap's id, and a value box's is
-  the kind tag its boxing site pushes.
+- `compiler/emit_bytes.vl:vidHeapSet`: an arm heap that carries its tag, a record's, a value
+  box's or the string heap's, and so is its own box; `fbStructNewHead` writes a record heap's and
+  the string heap's id, and a value box's is the kind tag its boxing site pushes. A `struct.new`
+  of an id-carrying heap with no head before it is an internal error, not a module.
 - `compiler/ir.vl:RTest`: the IR node that compares a box's tag.
 - `compiler/ir_union.vl:unionRetagOf`: the retag between two union types, from the type pair.
 
 ## How it is checked
 
 - `scripts/box-direct-check.vl` (an instrument): run over a built module, it traps where a direct
-  `$uBoxP` wrap holds a payload that is its own box, a value box included. A boxing site whose tag
+  `$uBoxP` wrap holds a payload that is its own box, a value box or a string included. A boxing site whose tag
   and value-box kind differ is not checked; it fails as a cast trap at the first narrowed read.
+- `compiler/emit_bytes.vl:fbStructNew`: a `struct.new` of an id-carrying heap with no open head
+  is an internal error, the heads balanced per function body; a value box is exempt, its id being
+  its boxing site's tag (`vidBuiltAtBox`).
 - `compiler/ir_verify.vl:irVerify`: closed reps and rep agreement on every definition, so a boxed
   value and its narrowed read must agree on the union's rep; a break is an internal error at the
   unit.
@@ -183,7 +193,7 @@ member, and the union then never holds a value.
 ## Prevents by construction
 
 Two sites disagreeing on how a value of one union type is laid out, or on which tag one arm carries,
-or a value box whose id disagrees with the tag it is read under; and a delivery
+or an arm heap whose id disagrees with the tag it is read under; and a delivery
 between two union types that one owner of the retag covers and another misses, so the box keeps a
 tag the destination reads as a different member; and a union whose members share one representation
 held by a binding or a tag read the checker admits; and a box of numbers delivered at a number that
@@ -204,6 +214,15 @@ the rep, and several conversions between disciplines are missing.
 - A list-union walk's element box (`compiler/wasmEmit.vl:armRowBoxClose`) builds its value box
   itself, its tag and box read by two classifiers that agree; removed by its row carrying the
   element's kind to `atomArmBoxTail`.
+- A list or map arm stays in `$uBoxP`: one list or map heap can hold several arms' values (a ref
+  list per element row is shared across element types), so its id is not one tag. Removed by
+  keying a list or map heap by the arm's tag where a union holds it, a value of it delivered at
+  another arm's tag wrapped as a wider record keeps its own id.
+- A string boxing site `boxPlanSelf` does not reach still wraps the string in `$uBoxP`
+  (`boxNewDirect`) or hands it to `__box_new__`, so the string heap is marked split
+  (`compiler/emit_bytes.vl:vidHeapUnstatic`) and every string-arm read goes through
+  `__box_payload__`; removed when every string boxing site asks `boxPlanSelf`, and then
+  `vidHeapUnstatic(sTy())` is deleted.
 - A `v128` arm stays in `$uBoxP` around its value box; removed by giving its value box its tag
   as the other scalar kinds have.
 - A module-scope union constant a const expression wraps sets `vidConstBoxed`, which turns static
