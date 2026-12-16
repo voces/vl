@@ -363,16 +363,20 @@ it("std:wasm: a forged or wrong-kind handle traps, naming it", () => {
 })
 
 // Two programs in one `vl test` run: each program's guests run on a thread of their own, so a guest
-// that never returns in one test file does not hold up another file's `std:wasm` call. The run is
-// bounded by `timeout`, since the looping file never ends; the other file's marker proves it ran.
+// that never returns in one test file does not hold up another file's `std:wasm` call. The looping
+// file writes `spinning.txt` just before its guest spins, and the other waits for it before its
+// first `std:wasm` call, so that call always comes while the guest loops. The run is bounded by
+// `timeout`, since the looping file never ends; the other file's `ok.txt` proves it ran.
 it(
   "std:wasm: a looping guest in one test file does not block another file's guest",
   () => {
     const dir = scratchDir("wasm-embed-two-programs")
     const marker = dir + "/ok.txt"
+    const spinning = dir + "/spinning.txt"
     const head = "import { it } from \"std:test\"\n"
       + "import { WasmError, callWasm, callWasmVoid, compileWasm, instantiateWasm } from \"std:wasm\"\n"
-      + "import { writeTextFile } from \"std:fs\"\nimport { toString } from \"std:fmt\"\n"
+      + "import { IoError, readFile, writeTextFile } from \"std:fs\"\n"
+      + "import { toString } from \"std:fmt\"\n"
     // (module (func (export "spin") (loop $l (br $l))))
     const _s = writeIn(
       dir,
@@ -384,6 +388,9 @@ it(
         + "  if m is WasmError { return }\n"
         + "  const i = m.instantiateWasm(\"none\")\n"
         + "  if i is WasmError { return }\n"
+        + "  const _w = writeTextFile(\""
+        + spinning
+        + "\", \"1\")\n"
         + "  const _ = i.callWasmVoid(\"spin\", [])\n"
         + "})\n",
     )
@@ -394,6 +401,9 @@ it(
       "b_ok.test.vl",
       head
         + "it(\"ok\", () => {\n"
+        + "  while readFile(\""
+        + spinning
+        + "\") is IoError {}\n"
         + "  const m = compileWasm(["
         + join(bs, ", ")
         + "])\n"
@@ -409,7 +419,7 @@ it(
     const r = runProgramWith(
       "timeout",
       [
-        "8",
+        "15",
         env("VL_BIN"),
         "test",
         dir,

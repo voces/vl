@@ -195,7 +195,9 @@ cached in memory per process, behind a lock that no compile holds, keyed by the 
 a module's code outlives the program that compiled it until the process ends. Only the resolved
 seed's bytes also use the disk `.cwasm` cache, as one more engine configuration in that seed's
 sidecar group (`seed-<key>-<tag>.cwasm`), which the seed cache's pruning bounds, so a census that
-compiles one instrumented module per program never grows the disk cache. A trap keeps no wasm
+compiles one instrumented module per program never grows the disk cache. Its compile takes the seed cache's lock, so a seed compile that waits on
+another in the same process may print `vl: waiting for another vl to finish compiling the
+compiler` to the program's standard error. A trap keeps no wasm
 backtrace, so a trap at the stack cap walks no frames. A call is `Func::call`, checked against
 the export's own `FuncType`. A trap returns as `Err`; the embed thread renders its first line into
 the cell and the row returns `Ok`, so the program never unwinds. The host's own two failures, an

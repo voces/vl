@@ -233,8 +233,8 @@ if v is IoError {
 check, and errors are not ([diagnostics.md §D4.2](diagnostics.md#d4-2)).
 
 <a id="std2-7"></a>**STD2.7** A std module that reaches the host beyond `std:io` needs a host that provides it.
-`vl run` and `vl test` provide every std module, and `vl run --engine=node|bun|deno` every one
-but `std:wasm` ([STD3.8](#std3-8)). The JavaScript loader provides `std:io`, `std:time` and `std:random`, and
+`vl run` and `vl test` provide every std module, and `vl run --engine=node|bun|deno` (or `js`)
+every one but `std:wasm` ([STD3.8](#std3-8)). The JavaScript loader provides `std:io`, `std:time` and `std:random`, and
 refuses `std:fs`, `std:process`, `std:env`, `std:args` and `std:wasm`. A host refuses a program
 that imports a module it does not provide when the program loads, naming the module: loaded by the
 JavaScript loader, a program that imports `std:fs` is refused, naming `std:fs`.
@@ -533,8 +533,8 @@ reads an `i32` or `i64` exported global. A guest's failure is a `WasmError` whos
 which: `compile`, `link`, `trap`, `export` or `value` ([STD2.4](#std2-4)). A guest's trap is not a
 trap of the program ([diagnostics.md §D6.1](diagnostics.md#d6-1)), and the instance stays usable
 after it. `dropWasm(i)` frees an instance. Using a dropped or unknown handle is a bug in the
-program and traps. `vl run` and `vl test` provide the module, and `vl run --engine=node|bun|deno`
-and the JavaScript loader refuse a program that imports it ([STD2.7](#std2-7)). **[planned]** A `WasmModule` or
+program and traps. `vl run` and `vl test` provide the module, and `vl run --engine=node|bun|deno` (or
+`js`) and the JavaScript loader refuse a program that imports it ([STD2.7](#std2-7)). **[planned]** A `WasmModule` or
 `WasmInstance` is made only by `std:wasm`, and `7 as WasmInstance` outside it is refused.
 
 ```vl
