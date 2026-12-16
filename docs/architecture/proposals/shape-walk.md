@@ -110,6 +110,16 @@ Complete programs, their output, the refusals and what each call compiles to:
     (`compiler/check_relate_core.vl:argCstrsHold`): a value at a fixed type takes one arm. That
     reader asks every other row by type parameter name; asking only the value's own function's
     rows (`bndOwnRows`) is the general rule, owed.
+  - A type match's value has as its type a **match-value name**: a type variable of the function,
+    one per type match in value position, as an `infer` name is one per arm row. The template
+    joins no arms. Each arm's value type, in terms of the type parameters and the arm's `infer`
+    names, is banked at the arm. A deferred row recorded outside every arm whose types hold a
+    match-value name is owned by that match, the producer of a row's owner deciding it by the
+    row's types (`compiler/check_iface.vl:bndPush`), so no call re-asks it by its callee, as
+    none re-asks an arm's. The discharge binds the name at each key to the taken arm's banked
+    type under the key's and the arm's bindings, records it at the match node
+    (`shapeInferSet`), and asks the match's rows with that binding, as it asks a taken arm's.
+    The re-check reads the recorded binding; a miss is a compiler fault.
   - A bounded match or chain ([T9.13](../../spec/functions.md#t9-13)) is decided here completely,
     once per member, so it records no obligation.
   - A record under construction is a `let` with an assigned set per field, kept by the definite
@@ -333,7 +343,7 @@ construct it cannot build, and each goes with the slice named:
   or walk name) still detaches. A type match's
   value delivered other than as a returned value (an annotated `let`, an argument, an operand)
   reads the match's template type, the join of every arm, so a call that takes another arm can
-  be refused; removed by 1c-2's typing of the match node at the arm its instance takes. A pattern whose type does not resolve fits no instance, and its
+  be refused; removed by the match-value name (Check, at the declaration). A pattern whose type does not resolve fits no instance, and its
   undeclared name (`if T is Nope`) is reported nowhere.
 - **What the discharge does not seed yet.** The rows' rules run with no hole arguments of the
   reaching call.
