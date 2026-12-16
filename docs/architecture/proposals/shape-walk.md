@@ -298,6 +298,10 @@ construct it cannot build, and each goes with the slice named:
   list-method callback row (`elabCbNote`) binds, at the encloser's key. Removed by writing the
   value's `instVec` row in the check where the delivery and the callback note close it, so the
   discharge seeds from rows alone.
+- **The arrow seed's own walk**: the discharge walks the arrow rule's rows at closed arguments
+  itself, with `ikKeyAtArgs`, beside `check_inst_keys.vl:instKeysBuild`'s same walk, and discharges
+  a row whose hole call sits in an arm at top level, not under that arm. Removed by the discharge
+  reading the closure's key list, each key at the arm that reached it.
 - **An untaken arm's contents are still met by whole-body emit passes.** The IR builder builds
   only the recorded arm, but the record-shape interning reads every arm, so a record literal of
   the subject in an arm no instance takes (`string => …, _ => { b: x.a }` at `string`) is a loud
