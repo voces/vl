@@ -56,8 +56,12 @@ moves to or from, decided by the early decision like any other place.
   producer does not know) leaves the decision's sight. Every function slot of a container it is
   handed is external, through unions too, and so is a slot read handed to it; its receiver's
   slots are external unless the method is a `write_sites.vl` kind. A spread of an untracked list,
-  a function slot whose set the elaboration does not know, and a slot no move writes (the
-  decision's rule) are external.
+  a function slot whose set the elaboration does not know or that holds a union with a function
+  member, and a slot no move writes (the decision's rule) are external.
+- **Gap, closed by the reader step.** Rows are joined only by sharing a key, so a container seen
+  at two set types would be decided as two rows. A list type is invariant in its element set, so
+  the check types one container at one set; the reader step adds the probe that holds this (a
+  literal at a narrower set than its binding, a container handed to a parameter at a wider set).
 - **Reader.** Nothing reads a slot's rep yet. The reader lands with R4-6 step 2, when the
   container's build reads the class's storage; until then this step changes which places are
   composed, not which storage any container is built at.
