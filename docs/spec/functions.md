@@ -686,6 +686,8 @@ its type parameters and a value in scope is refused where a match or test reads 
   - `Set<infer E>`: `E` is the element type ([records.md §T7.2](records.md#t7-2)).
   - `(infer U) | null`: fits when `T` admits `null` and something else, and `U` is `T` without
     `null`.
+  An `infer` name is a new name: one that a type parameter of the function, or of a function
+  enclosing it, already names, or that an enclosing arm's `infer` pattern binds, is refused.
 - **Bounded.** When the scrutinee or the tested name has a union bound ([T9.13](#t9-13)), the match
   or chain is checked once, at the declaration.
   - A match's arms must cover every member, and neither a match nor a chain may `refuse`: a member
@@ -844,6 +846,15 @@ print(f(null)) // prints none
 ```
 
 ```vl
+function pick<T, U>(x: T, d: U): string {
+  return match T {
+    (infer U) | null => "nullable" // refused: `infer U` names a type already in scope here; give the `infer` name its own name
+    _ => "plain"
+  }
+}
+```
+
+```vl
 // diverges: D18835
 function name<T>(x: T): string {
   return match T {
@@ -877,7 +888,8 @@ print(g<Meters>(1.0) == null) // prints true
 
 > Status: partly built (D18835). A type match or type test over an unbounded type parameter is
 > built, with `refuse`, at a call and through a generic that passes its type parameter on. Not built:
-> an `infer` pattern, a bounded subject ([T9.13](#t9-13)), a shape function or a passer that holds a
+> an `infer` pattern other than a match's `(infer U) | null` (whose `U` is not yet a written type
+> argument, D19684, or a value test's type, D19688), a bounded subject ([T9.13](#t9-13)), a shape function or a passer that holds a
 > lambda or nested function, a call whose vector a hole parameter or a hole-typed lambda leaves
 > open, and a shape function as a value at a reference where the check records no vector for it
 > (among them an open use, a callback whose result type is the callee's own type parameter,
@@ -910,6 +922,11 @@ print(g<Meters>(1.0) == null) // prints true
 > treats it as its base. `record` and a list, map or set pattern promise a walk or an element
 > type, which a union of them does not have. `{}` is refused as a pattern because it would be a
 > second spelling of `record` that also fits a union of records.
+>
+> An `infer` name may not shadow a name in scope: an arm's body would read one spelling as two
+> types, the function's and the pattern's, and a reader could not tell which. Renaming the `infer`
+> name always works, so the refusal costs nothing; TypeScript allows the shadowing, and its
+> `infer U` silently hides an outer `U`. (Coordinator ruling, 2026-12-16.)
 >
 > An unbounded match ends with `_`, and an unbounded chain with `else`, because the set of
 > primitive types and kinds can grow: `u32` and `u64` are ruled and not built
