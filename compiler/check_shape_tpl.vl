@@ -8,6 +8,7 @@ import {
   P,
   nodeAt,
   nodeChildren,
+  shapeRowNode,
   shapeTyTestAt,
   unwrapParen,
 } from "./ast"
@@ -54,11 +55,50 @@ export function shapeArmLeave(entered: boolean) {
   return 0
 }
 
-// The type arms enclosing node `leaf` under `root`, outermost first, as (test, body) pairs: the
-// arms a value `leaf` delivers is an obligation of, as a statement inside them is.
-export function shapeArmsAbove(root: i32, leaf: i32): i32[] {
+// The parent of each node under `root`, or an empty map when no type match or type test lies
+// under it, which is every value but a shape function's. One walk, without recursion.
+export function shapeArmParents(root: i32): {[i32]: i32} {
+  const par: {[i32]: i32} = Map()
+  if shapeRowNode.length == 0 { return par }
+  let any = false
+  const todo: i32[] = [root]
+  while todo.length > 0 {
+    const ix = todo.pop() ?? -1
+    if ix >= 0 && ix < P.nodes.length {
+      if shapeTyTestAt(ix) { any = true }
+      for c in nodeChildren(ix) {
+        par[c] = ix
+        todo.push(c)
+      }
+    }
+  }
+  if any { return par }
+  const none: {[i32]: i32} = Map()
+  return none
+}
+
+// The type arms enclosing node `leaf`, read up `par` (`shapeArmParents`), outermost first, as
+// (test, body) pairs: the arms a value `leaf` delivers is an obligation of.
+export function shapeArmsAbove(par: {[i32]: i32}, leaf: i32): i32[] {
   const rev: i32[] = []
-  armsAboveGo(root, leaf, rev)
+  let c = leaf
+  let ix = par[c] ?? -1
+  while ix >= 0 {
+    const n = nodeAt(ix)
+    if n is IfStmt
+      && (c == n.ifThen || c == n.ifElse)
+      && shapeTyTestAt(unwrapParen(n.ifCond)) {
+      rev.push(n.ifCond)
+      rev.push(c)
+    } else if n is MatchExpr
+      && shapeTyTestAt(ix)
+      && i32ListHas(n.matchBodies, c) {
+      rev.push(ix)
+      rev.push(c)
+    }
+    c = ix
+    ix = par[c] ?? -1
+  }
   const out: i32[] = []
   let i = rev.length - 2
   while i >= 0 {
@@ -67,30 +107,6 @@ export function shapeArmsAbove(root: i32, leaf: i32): i32[] {
     i = i - 2
   }
   return out
-}
-
-// Whether `leaf` is `ix` or under it; appends the type arms between them, innermost first.
-function armsAboveGo(ix: i32, leaf: i32, rev: i32[]): boolean {
-  if ix == leaf { return true }
-  if ix < 0 || ix >= P.nodes.length { return false }
-  const n = nodeAt(ix)
-  for c in nodeChildren(ix) {
-    if armsAboveGo(c, leaf, rev) {
-      if n is IfStmt
-        && (c == n.ifThen || c == n.ifElse)
-        && shapeTyTestAt(unwrapParen(n.ifCond)) {
-        rev.push(n.ifCond)
-        rev.push(c)
-      } else if n is MatchExpr
-        && shapeTyTestAt(ix)
-        && i32ListHas(n.matchBodies, c) {
-        rev.push(ix)
-        rev.push(c)
-      }
-      return true
-    }
-  }
-  return false
 }
 
 // Enters each arm of `path` (`shapeArmsAbove`), outermost first; `shapeArmsLeaveAll` takes the
