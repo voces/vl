@@ -178,7 +178,8 @@ print(size()) // prints 6
 <a id="m3-3"></a>**M3.3** A specifier is one of:
 
 - a relative path starting `./` or `../`, resolved against the importing file's directory;
-- `std:` followed by a standard-library module name, such as `std:str`.
+- `std:` followed by a standard-library module name, such as `std:str`;
+- `vl:intrinsics`, the compiler's module of intrinsics ([M5.3](#m5-3)). No other `vl:` name resolves.
 
 A relative specifier omits the `.vl` extension, and names a file, never a directory.
 An absolute path and a bare name are refused.
@@ -209,6 +210,16 @@ import { f } from "x" // refused: an import names a relative path ("./x") or a s
 
 ```vl
 import { f } from "/abs/x" // refused: an absolute path is not an import specifier; write the path relative to this file
+```
+
+```vl
+import { __sqrt__ } from "vl:intrinsics"
+
+print(__sqrt__(9.0)) // prints 3
+```
+
+```vl
+import { f } from "vl:io" // refused: Unsupported import specifier "vl:io" — the one `vl:` module is "vl:intrinsics"
 ```
 
 > Why: A `scheme:` names where a module comes from, as Node's `node:` and Deno's `npm:` do, while
@@ -506,7 +517,10 @@ print(trim(" a ")) // prints a
 > dispatch; tooling carries the typing cost instead, adding the import. Every intrinsic is to have one home and one spelling, `vl:intrinsics` and `__x__`, so a
 > later std-only restriction has one surface to close.
 
-> Status: none of the planned moves is built; every name in the table is ambient today.
+> Status: the numeric half is built. `vl:intrinsics` exports each of the 24 numeric names as
+> `__name__`, and `std:math` re-exports each under its plain name; an import of either binds the
+> intrinsic itself. The 24 names are still ambient as well, until the move. The compiler
+> intrinsics are not in `vl:intrinsics` yet, and the other moves are not built.
 
 > Why: The four bit casts are ambient beside the other numeric intrinsics; moving one into std
 > refuses every program that calls it without the import, a cost the planned moves take once for

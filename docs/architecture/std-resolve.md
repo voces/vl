@@ -15,6 +15,14 @@ key, returned verbatim by `modResolveSpecifier`. A std module may import another
 never a relative path, since it has no directory. Every module key the compiler needs goes to
 the host as one read request, so the host is the only party that maps a key to bytes.
 
+**`vl:intrinsics` is the compiler's own.** The one other scheme a specifier may name is the
+reserved module of the numeric intrinsics. `modResolveSpecifier` returns it verbatim, and the
+loader commits it itself, with no source, so no host reads it. Its exports are each numeric
+intrinsic spelled `__name__` (`compiler/driver.vl:intrOfExport`), and an import of one binds the
+ambient intrinsic itself: the merge target is the plain name (`modImportTargets`), so the checker
+sees the same call it sees with no import, and an alias renames it. `std:math` re-exports them under
+their plain names.
+
 **The native host picks the root once per process.** `std_source` decides on first use and
 caches the answer:
 
@@ -58,7 +66,9 @@ check of each std module (`stdExportsText`), so its types are resolved, not spel
 - `scripts/vl-host/src/main.rs:dev_tree`: the development checkout the executable sits in, if any.
 - `scripts/vl-host/src/main.rs:read_module_key`: the single host reply to every module read.
 - `scripts/vl-host/src/main.rs:read_std_module`: a `std:` key to source, with the miss explanation.
-- `compiler/driver.vl:modResolveSpecifier`: a specifier to a module key; `std:` keys pass verbatim.
+- `compiler/driver.vl:modResolveSpecifier`: a specifier to a module key; `std:` keys and
+  `vl:intrinsics` pass verbatim.
+- `compiler/driver.vl:intrOfExport`: the intrinsic a `vl:intrinsics` export binds.
 - `compiler/driver.vl:stdExportsText`: the std export table the generator reads back.
 - `scripts/gen-std.vl:collectStdSources`: the walk every embedded copy is written from.
 
@@ -74,7 +84,8 @@ check of each std module (`stdExportsText`), so its types are resolved, not spel
 ## Prevents by construction
 
 A compilation that reads two different std trees, or a released binary that compiles against
-std sources its seed never saw.
+std sources its seed never saw. An imported intrinsic that computes otherwise than the ambient
+one: the import binds that intrinsic, not a wrapper of it.
 
 ## Status and gaps
 
