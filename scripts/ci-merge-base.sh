@@ -5,11 +5,11 @@
 #
 #     scripts/ci-merge-base.sh [<ref>]
 #
-# In a shallow checkout where the merge base does not resolve yet, it first fetches the ref and
-# deepens HEAD's own history, narrowly: a bare `git fetch --deepen` fetches every branch (83 s
-# against 2.5 s, #11851). Locally a stale origin/<ref> is still a valid base, only an older one:
-# `git fetch origin <ref>` first for today's. A fetch is retried once; a failure prints the command
-# and git's stderr, so an empty base is explained.
+# In a shallow checkout that needs it (below), it first fetches the ref and deepens HEAD's own
+# history, narrowly: a bare `git fetch --deepen` fetches every branch (83 s against 2.5 s, #11851).
+# Locally a stale origin/<ref> is still a valid base, only an older one: `git fetch origin <ref>`
+# first for today's. A fetch is retried once; a failure prints the command and git's stderr, so an
+# empty base is explained.
 # Kind: ci
 set -uo pipefail
 REF="${1:-master}"
@@ -20,12 +20,21 @@ fetch() {
   err=$(git fetch "$@" 2>&1 >/dev/null) && return 0
   printf 'ci-merge-base: `git fetch %s` failed twice: %s\n' "$*" "$err" >&2
 }
-# A shallow checkout whose merge base already resolves fetches nothing: each gate in a run would
-# otherwise wait on the network again for the base the first one fetched.
-if [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = true ] \
-  && ! git merge-base HEAD "origin/$REF" > /dev/null 2>&1; then
+# A shallow checkout skips the fetch when the local base is already the right one: the merge base
+# resolves, and either origin/<ref>'s tip is not in HEAD (then no newer tip can move the merge base,
+# since HEAD holds no later commit of <ref>) or this HEAD already fetched that tip (the marker).
+# Otherwise a stale origin/<ref> that HEAD has merged past would charge <ref>'s later commits here.
+MARK="$(git rev-parse --git-dir 2>/dev/null)/ci-merge-base.$(printf '%s' "$REF" | tr '/' '_')"
+need_fetch() {
+  git merge-base HEAD "origin/$REF" > /dev/null 2>&1 || return 0
+  git merge-base --is-ancestor "origin/$REF" HEAD 2>/dev/null || return 1
+  [ "$(cat "$MARK" 2>/dev/null)" = "$(git rev-parse HEAD "origin/$REF" 2>/dev/null | paste -sd' ')" ] && return 1
+  return 0
+}
+if [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = true ] && need_fetch; then
   fetch --no-tags --depth=100 origin "+$REF:refs/remotes/origin/$REF"
   fetch --no-tags --deepen=100 origin "+$(git rev-parse HEAD):refs/remotes/ci/head"
+  git rev-parse HEAD "origin/$REF" 2>/dev/null | paste -sd' ' > "$MARK" 2>/dev/null || true
 fi
 if ! out=$(git merge-base HEAD "origin/$REF" 2>&1); then
   [ -z "$out" ] || printf 'ci-merge-base: `git merge-base HEAD origin/%s` failed: %s\n' "$REF" "$out" >&2
