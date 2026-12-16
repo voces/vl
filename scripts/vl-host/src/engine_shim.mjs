@@ -26,7 +26,15 @@ function flushOut() {
   outBuf = [];
   outLen = 0;
   let off = 0;
-  while (off < all.length) off += fs.writeSync(1, all, off);
+  try {
+    while (off < all.length) off += fs.writeSync(1, all, off);
+  } catch (e) {
+    // STD3.6: a stdout whose reader has gone ends the program quietly with 141 (128 + SIGPIPE);
+    // any other stdout failure ends it with the reason and 1, as the native host does.
+    if (e && (e.code === "EPIPE" || e.name === "BrokenPipe")) process.exit(141);
+    process.stderr.write("vl: cannot write the program's standard output: " + (e && e.message) + "\n");
+    process.exit(1);
+  }
 }
 function line(s) {
   outBuf.push(s + "\n");

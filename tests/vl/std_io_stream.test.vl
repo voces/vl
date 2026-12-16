@@ -109,6 +109,28 @@ function joined(prog: string, flags: string[]): string {
   return decodeUtf8Lossy(r.stdout)
 }
 
+// A producer that never stops: only its stdout closing can end it.
+const ENDLESS = "import { stdout, write } from \"std:io\"
+let i = 0
+while true {
+  print(i)
+  stdout.write(\"x\")
+  i = i + 1
+}
+"
+
+const ONE_LINE = "import { stdout, writeLine } from \"std:io\"\nstdout.writeLine(\"a\")\n"
+
+// `vl run <flags> <prog>` under bash with `shell` around it; answers what bash printed and its stderr.
+function under(prog: string, flags: string[], shell: string): ProcessOutput {
+  const args = ["-c", shell, env("VL_BIN")]
+  for f in flags { args.push(f) }
+  args.push(prog)
+  const r = runProgram("bash", args)
+  if r is IoError { fail("could not start bash: " + r.msg) }
+  return r
+}
+
 for built in [false, true] {
   for engine in ["", "--engine=node"] {
     let name = "std-io-stream"
@@ -155,6 +177,37 @@ for built in [false, true] {
           "ok\n",
           "",
         )
+      },
+    )
+    it(
+      "std:io: a closed stdout reader ends the program quietly with 141, under "
+        + what,
+      () => {
+        const r = under(
+          target(name + "-endless", ENDLESS, built),
+          flags,
+          "\"$0\" run \"$@\" 2>/dev/null | head -c 1 > /dev/null; echo ${PIPESTATUS[0]}",
+        )
+        const o = decodeUtf8Lossy(r.stdout)
+        if o != "141\n" {
+          fail("\{what}: want exit 141 after head closed; got " + o)
+        }
+      },
+    )
+    it(
+      "std:io: a stdout that cannot be written ends the program with its reason and 1, under "
+        + what,
+      () => {
+        const r = under(
+          target(name + "-full", ONE_LINE, built),
+          flags,
+          "exec \"$0\" run \"$@\" > /dev/full",
+        )
+        const e = decodeUtf8Lossy(r.stderr)
+        if r.code != 1
+          || !e.includes("cannot write the program's standard output") {
+          fail("\{what}: want rc 1 naming stdout; got rc \{r.code}: " + e)
+        }
       },
     )
     it(
