@@ -47,21 +47,19 @@ define an instance.
   (`compiler/emit_elab.vl:elabCanon`): its base's binding decides it, so a binding that repeats
   such a hole keys the same instance. A derived hole's name determines its derivation from its
   base's name, so the hole the name minted last stands for it.
-- **Arm names.** A type match's arm binds names the frame's body reads (T9.11): each `infer` name
-  its pattern binds, and the match's own value. Each is a name of the frame, so the key binds it as
-  an entry, beside its type parameters, and substitution reads it as it reads a type variable's
-  binding: the template types an `infer` name `U` as the frame's type variable `U`
-  (`compiler/check_shape_tpl.vl:inferVarOf`), and a match's value as the frame's type variable
-  `$mv.<match>`, whose bound is the join of its arms. The entry's type is the discharge's record
-  at the key (`compiler/check_shape_record.vl:shapeInferAt`, and the taken arm's leaf type for a
-  match value), read where the key binds its frame's allocations
-  (`compiler/inst_built_row.vl:instKeyAllocs`), the one producer of a key's derived entries. A
-  name is derived from the key's type parameters, so it splits no instance. One mechanism serves
-  every reader of the instance: a written type argument (`label<U>(x)`, which mono clones at the
-  key's bindings), a local typed by the name (`const y: U | null`), and a match value delivered
-  anywhere (`const r: T = match T { … }`, `id(r)`, `() => r`). Where a taken arm leaves the name
-  unbound (an arm whose pattern binds none), the key carries no entry and the template's bound
-  stands.
+- **Arm names.** A type match's arm binds `infer` names the frame's body reads (T9.11). The
+  template types an `infer` name `U` as the frame's type variable `U`
+  (`compiler/check_shape_tpl.vl:inferVarOf`), so the key binds it as an entry beside the type
+  parameters and every reader substitutes it as one: a written type argument (`label<U>(x)`,
+  which mono clones at the key's bindings) and a local typed by it (`const y: U | null`). The
+  entry is canon's (`compiler/emit_elab.vl:elabCanon`, through
+  `compiler/inst_arm_names.vl:keyDerivedEntries`), the one place every key string passes through,
+  and its type is the discharge's record at the key's shape key
+  (`compiler/check_shape_record.vl:shapeEveryInferAt`): the taken arm's names first, then each
+  untaken arm's own record, which closes a dead arm's clone. A name is derived from the key's type
+  parameters and is no member of the shape key (`nameIsOwn`), so it splits no instance; canon
+  runs after the discharge has recorded the key. A match's own value as a name of the frame is the
+  shape-walk match-value step's.
 - **Allocations.** An empty `[]`, `Map()` or `Set()` the frame allocates with its element still
   open is a new value per call, so each call solves it apart: the call's vector binds it as an
   entry `$al.<node>` to a copy only that call's deliveries pin

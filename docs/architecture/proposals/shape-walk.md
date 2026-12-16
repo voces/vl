@@ -292,12 +292,10 @@ construct it cannot build, and each goes with the slice named:
     after it;
   - every `ShapeForm`, detached or not, is lowered to a recovery leaf once checked, except
     `finish` and `refuse` outside a detached body, which the check types.
-- **A written type argument naming an `infer` name** (`label<U>(x)` in the `(infer U) | null`
-  arm) is refused at the declaration (`compiler/check_shape_decl.vl:shapeInferTyArgs`): an
-  `infer` name binds in `inst`'s substitution reader, which INST I3 builds, and the monomorphizer
-  substitutes a key's own bindings only. The same call without type arguments runs. Removed with
-  I3. A type test or cast whose written type names an `infer` name is refused beside it: the
-  discharge records no test-at-key fact for it yet.
+- **A type test or cast whose written type names an `infer` name** is refused at the
+  declaration (`compiler/check_shape_decl.vl:shapeInferTyArgs`): the discharge records no
+  test-at-key fact for it yet. A written type argument naming one runs: the key binds
+  the name (inst page, Arm names).
 - **One fit per `infer` pattern.** The discharge's fit (`fits`) and the bindings a taken arm makes
   (`armStep`) both read `nullInferU`, the one built pattern's; the slice that builds a second
   pattern makes them one function returning the fit and its bindings.
