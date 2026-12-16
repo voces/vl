@@ -486,6 +486,7 @@ import {
   noteNestView,
   noteScalarView,
   noteWidthView,
+  recordTestWarning,
   scalarViewPairs,
   scalarViewRoots,
 } from "./check_side_rows"
@@ -689,6 +690,7 @@ import {
 } from "./check_write_scan"
 import {
   Cex,
+  cexDecText,
   cexDiv,
   cexLexeme,
   cexNeg,
@@ -988,37 +990,52 @@ export function cexTryFoldBin(e: BinExpr, ix: i32): i32 {
   return cexFoldAt(ix)
 }
 
-// Refuses the integer `/` or `%` `e`, of type `ty`, whose divisor is a constant equal to 0, whatever
-// the dividend (diagnostics.md D6.4): the zero is the one `cexDiv` and `cexRem` refuse a constant
-// dividend's fold by. True when refused.
-export function cexZeroDivisorRefused(e: BinExpr, ty: i32): boolean {
-  if e.binOp != "/" && e.binOp != "%" { return false }
+// Judges the `/` or `%` `e`, of type `ty`, by its divisor (diagnostics.md D6.3, D6.4): an integer
+// divisor that is a constant equal to 0 is refused whatever the dividend, by the zero `cexDiv` and
+// `cexRem` refuse a constant dividend's fold by; a float one written as a zero literal warns.
+export function cexZeroDivisorCheck(e: BinExpr, ty: i32) {
+  if e.binOp != "/" && e.binOp != "%" { return 0 }
   const p = tyScalarBasePrim(ty)
-  if p == null || !cexIntPrim(p) { return false }
+  if p == "f32" || p == "f64" { return cexFloatZeroDivisorWarn(e) }
+  if p != "i32" && p != "i64" { return 0 }
   const d = cexEvalAt(e.binRight, 0)
-  if !cexOk(d) || d.cxFloat { return false }
+  if !cexOk(d) || d.cxFloat { return 0 }
   const one = cexOfLexeme("1")
   const r = if e.binOp == "/" { cexDiv(one, d) } else { cexRem(one, d) }
-  if r.cxErr == "" { return false }
+  if r.cxErr == "" { return 0 }
   tErr(
     "integer division by zero: the divisor of `"
       + e.binOp
       + "` is a constant equal to 0",
     e.binRight,
   )
-  return true
+  return 0
 }
 
-// Whether `p` names an integer scalar.
-function cexIntPrim(p: string): boolean {
-  return p == "i8"
-    || p == "u8"
-    || p == "i16"
-    || p == "u16"
-    || p == "i32"
-    || p == "u32"
-    || p == "i64"
-    || p == "u64"
+// Warns a float `/` or `%` whose divisor is a zero literal under parentheses and minus signs, as
+// written: a named or computed divisor may be zero on purpose (D6.3).
+function cexFloatZeroDivisorWarn(e: BinExpr) {
+  let k = parenPeelIx(e.binRight)
+  while k >= 0 && k < P.nodes.length {
+    const n = nodeAt(k)
+    if !(n is Unary) { break }
+    if n.unOp != "-" { return 0 }
+    k = parenPeelIx(n.unArg)
+  }
+  if k < 0 || k >= P.nodes.length || !(nodeAt(k) is NumLit) { return 0 }
+  // A tree or a `const` read the fold rewrote to its literal is not a literal as written.
+  const tk = findingStartTok(k)
+  if tk < 0 || P.toks[tk].kind != "NUMBER" || cexFoldedFrom(k) != "" {
+    return 0
+  }
+  const d = cexEvalAt(k, 0)
+  if !cexOk(d) || cexDecText(d) != "0" { return 0 }
+  recordTestWarning(
+    e.binRight,
+    "divide-by-zero",
+    "dividing by `0.0` gives Infinity or NaN",
+  )
+  return 0
 }
 
 // Fold the tree at `ix`, whose shape is a constant tree's.
