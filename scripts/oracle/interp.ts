@@ -2621,11 +2621,16 @@ export class Interp {
   litMemberOf(v: Lit, t: Ty, env: Env): bigint | null {
     const r = this.resolve(t, env);
     if ((r.k !== "union" && r.k !== "lit") || v.i === null) return null;
-    for (const a of r.k === "lit" ? [r] : this.unionArms(r, env)) {
-      const x = this.resolve(a, env);
+    const arms = (r.k === "lit" ? [r] : this.unionArms(r, env)).map((a) => this.resolve(a, env));
+    // T2.3: a union with an `i32` member and no `i64` one is an `i32` context for a radix pattern.
+    const has = (n: string) => arms.some((a) => a.k === "name" && a.name === n);
+    const i32Ctx = has("i32") && !has("i64");
+    const pat = typeof v.radix === "number" && v.radix > 0 && v.radix <= 32 && !v.derived;
+    const own = pat && i32Ctx ? BigInt.asIntN(32, v.i) : v.i;
+    for (const x of arms) {
       if (x.k !== "lit" || typeof x.v !== "bigint") continue;
-      if (x.v === v.i) return x.v;
-      const narrow = typeof v.radix === "number" && v.radix > 0 && v.radix <= 32 && !v.derived;
+      if (x.v === own) return x.v;
+      const narrow = typeof v.radix === "number" && v.radix > 0 && v.radix <= 32 && !v.derived && !i32Ctx;
       const inI32 = x.v >= BigInt(I32_MIN) && x.v <= BigInt(I32_MAX);
       if (narrow && (inI32 ? BigInt.asIntN(32, v.i) : BigInt.asUintN(32, v.i)) === x.v) return x.v;
     }
