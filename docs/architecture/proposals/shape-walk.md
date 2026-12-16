@@ -185,14 +185,14 @@ Complete programs, their output, the refusals and what each call compiles to:
   calls through `ikKeyIn` as a call-entered one does. A value handed to a hole parameter is
   instanced at each call through it: the arrow rule's row at the outer call, each member of the
   set at that call's argument types (`ikKeyAtArgs`), as `inst`'s closure keys it; inside a shape
-  function's body, a call through its own hole parameter is followed under the arm that reaches
-  it, at the parameter's set and the arguments' types at the key. The discharge then runs there as at a
+  function's body, a call through a function value whose type at the key holds a set is followed
+  under the arm that reaches it, at the set and the arguments' types at the key. The discharge then runs there as at a
   call, and the value is that instance's function. Only a use that leaves a type parameter open
   is refused (T9.11).
 - **Instances.** A call to a shape function is an `inst` instance keyed by its solved vector, as
   any generic call is (`compiler/emit_elab.vl:elabRun`). The instance's key reaches the re-check and the IR
   builder through `compiler/check_shape_record.vl:shapeElabKeyFn`, which `elabRun` installs as
-  `elabShapeKey`: `shapeKeyOf` of the key (its type and hole parameters, no per-call copy), the
+  `elabShapeKey`: `shapeKeyOf` of the key (the declaration's own type and hole parameters), the
   instance's own or its nearest enclosing one, whose declaration is the one the test's subject
   resolves to (`shapeSubjDeclOf`). Each reads
   `shapeArmAt(test, key)` and decides none of it; a miss is a compiler fault, never a fallback.
