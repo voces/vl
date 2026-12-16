@@ -169,7 +169,9 @@ member, and the union then never holds a value.
   is the member `4294967295`. A `match` pattern is pinned in the scrutinee's context the same way
   (`compiler/check_match.vl:checkIntSetArmLit`, `compiler/check_match.vl:matchValPatCover`), and
   names the member of its digits read at `dstIntWidth` of the scrutinee
-  (`compiler/check_match.vl:matchIntPatKey`), a function of the two alone.
+  (`compiler/check_match.vl:matchIntPatKey`), a function of the two alone. A `const` number pattern
+  holds its own copy of its literal (`compiler/check_match_desugar.vl:matchConstPatWhy`), which the
+  key, the pin and the desugared compare all read, so it never reads the binding's initializer.
 - **Retag producer**: `compiler/ir_union.vl:unionRetagOf`, the retag a box owes between two union
   types. Reader: `compiler/ir_build.vl:unionRetagged`, which builds `compiler/ir.vl:RBoxRetag`;
   writer: `compiler/wasmEmit.vl:boxRetagPairs`, shared with a `readonly` list's element retag.
@@ -245,9 +247,6 @@ the rep, and several conversions between disciplines are missing.
   default is built there, and a list literal with a spread is typed before its destination is
   read. Removed when the `??` is delivered arm by arm and `listElemsTakeWant` reaches the spread
   list.
-- A `const` radix pattern names its member at the scrutinee's width while its compare reads the
-  binding, whose initializer was read where it was declared, so the two widths can differ. Removed
-  when S7.6 states which width a `const` radix pattern reads and its key and compare read that one.
 - The plain-integer arm check and the prefer-match hint key a radix pattern by its digits' value
   (`compiler/check_match.vl:checkIntArmLit`, `compiler/check_match.vl:matchLitPatAdmits`), so over
   `i32` the redundancy warning misses `0xFFFFFFFF` after `-1`. Removed when both read

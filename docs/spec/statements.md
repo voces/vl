@@ -996,7 +996,9 @@ function f(n: i32): i32 {
 > through. Float scrutinees are not admitted, because dispatching on float equality is a trap.
 
 <a id="s7-6"></a>**S7.6** A `const` whose initialiser is a literal is a pattern, and matches its value. Any
-other bare name that is not a type is refused.
+other bare name that is not a type is refused. Such a `const` reads as its literal wherever it is
+used, so as a pattern it is read in the scrutinee's context exactly as the literal written there is
+([T2.3](types.md#t2-3)), and is refused where that literal would be ([S7.4](#s7-4)).
 
 ```vl
 const MAGIC = 7
@@ -1012,6 +1014,15 @@ print(f(9)) // prints root
 ```
 
 ```vl
+const W = 0xFFFFFFFF
+function g(h: 4294967295 | "s"): string {
+  return match h { W => "wide", "s" => "s" } // W is 4294967295 here, as `0xFFFFFFFF` is
+}
+print(g(4294967295)) // prints wide
+print(W) // prints -1
+```
+
+```vl
 function f(n: i32): string {
   return match n {
     MAGICK => "magic" // refused: unknown name `MAGICK` in match pattern
@@ -1022,7 +1033,10 @@ function f(n: i32): string {
 
 > Why: VL has no binding patterns, so a bare name in a pattern has no meaning other than a type or a
 > constant. Refusing any other name closes Rust's hazard where renaming a constant silently turns
-> its arm into a catch-all binding.
+> its arm into a catch-all binding. A literal `const` reads as its literal in a pattern as it does
+> at a typed destination (`const z: i64 = W` is 4294967295), so naming a literal never changes what
+> it matches; Go's untyped constants read the same way. With no context, `print(W)`, it keeps its
+> default width.
 
 <a id="s7-7"></a>**S7.7** An arm that earlier arms already cover (a type arm by the members that fit its type, so a
 record arm after the arm of a record type it is assignable to; a literal arm by its value, so

@@ -54,7 +54,9 @@ import {
   mkCall,
   mkIdent,
   mkIf,
+  mkNum,
   mkParen,
+  mkUnary,
   nodeAt,
   unwrapParen,
 } from "./ast"
@@ -414,7 +416,7 @@ function matchArmCond(
     if pn is IsExpr {
       term = pat
     } else {
-      term = mkBinary("==", scrut, pat, pos)
+      term = mkBinary("==", scrut, matchPatValNode(pat), pos)
     }
     if cond < 0 { cond = term } else { cond = mkBinary("||", cond, term, pos) }
   }
@@ -601,6 +603,19 @@ export function matchPatValNode(patIx: i32) {
   return patIx
 }
 
+// The literal `lit` a `const` pattern at `patIx` reads, as a node of the pattern's own: a number
+// literal is read in the scrutinee's context as a bare pattern is (S7.6), so it is never the
+// binding's shared initializer; a string is its value wherever it is read.
+function matchConstLitCopy(lit: i32, patIx: i32): i32 {
+  const n = nodeAt(lit)
+  const pos = nodeAt(patIx).pos
+  if n is NumLit { return mkNum(n.numText, pos) }
+  const num = matchNegPatNum(lit)
+  const nn = if num >= 0 { nodeAt(num) } else { null }
+  if nn is NumLit { return mkUnary("-", mkNum(nn.numText, pos), pos) }
+  return lit
+}
+
 // The literal a constant's initializer `init` is, through parentheses: a number, `-` over one,
 // or a string. -1 for anything else, which is computed rather than written.
 function matchConstLitOf(init: i32) {
@@ -649,7 +664,9 @@ export function matchConstPatWhy(nm: string, patIx: i32) {
       return lead
         + "has no literal value — declare it with a number or string literal, or test it with `==`"
     }
-    matchConstPatLit[patIx] = lit
+    if (matchConstPatLit[patIx] ?? -1) < 0 {
+      matchConstPatLit[patIx] = matchConstLitCopy(lit, patIx)
+    }
     return ""
   }
   return lead + "is not a `const`"
