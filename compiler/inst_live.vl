@@ -15,7 +15,9 @@ import {
   Unary,
   nodeAt,
   nodeChildrenPush,
+  shapeTyTestAt,
   stmtAlwaysExits,
+  unwrapParen,
 } from "./ast"
 
 // Test `ix`'s verdict at key `k`, which `instIsInstall` sets to `instTestVerdictAt`.
@@ -26,10 +28,14 @@ function liveVerdictNone(_ix: i32, _k: i32): i32 { return TEST_MAYBE }
 // Per key, the nodes of the subtrees that never run there. A node outside the declaration's tree
 // (minted at the key) is not in one.
 let liveDeadNodes: {[i32]: {[i32]: boolean}} = Map()
+// Per key, the nodes of the subtrees a type test or type match alone never runs there (T9.11),
+// which the IR builds no code for: what the instance mints nothing in.
+let liveShapeDeadNodes: {[i32]: {[i32]: boolean}} = Map()
 
 // Forgets every key's dead nodes, at the start of an elaboration.
 export function instLiveReset() {
   liveDeadNodes = Map()
+  liveShapeDeadNodes = Map()
   return 0
 }
 
@@ -44,7 +50,16 @@ export function elabDeadAt(ix: i32, k: i32): boolean {
 export function instLiveBank(k: i32, decl: i32) {
   const dead = liveDeadOf(decl, k, LIVE_AT_KEY)
   if dead.keys().length > 0 { liveDeadNodes[k] = dead }
+  const shapeDead = liveDeadOf(decl, k, LIVE_SHAPE)
+  if shapeDead.keys().length > 0 { liveShapeDeadNodes[k] = shapeDead }
   return 0
+}
+
+// Whether node `ix` sits, at instance `k`, in an arm a type test or type match never takes there.
+export function elabShapeDeadAt(ix: i32, k: i32): boolean {
+  const d = liveShapeDeadNodes.get(k)
+  if d == null { return false }
+  return d[ix] ?? false
 }
 
 // The nodes under `root` that never run when each test's verdict is the one rule `rule` names at
@@ -67,6 +82,8 @@ export function liveDeadOf(root: i32, k: i32, rule: i32): {[i32]: boolean} {
 // term's pin (`livePinVerdictFn`). A rule is named, not passed, so the walk takes no function value.
 export const LIVE_AT_KEY = 0
 export const LIVE_AT_PIN = 1
+// Only a type test or type match decides, each by its verdict at the key.
+export const LIVE_SHAPE = 2
 
 // Test `ix`'s verdict at a join term's pin, which the pin sets around its walk.
 export let livePinVerdictFn: (ix: i32, k: i32) => i32 = liveVerdictNone
@@ -146,6 +163,10 @@ function liveChain(
 // Condition `c`'s verdict at the key: its own test's, else folded over `!`, `&&`, `||` and
 // parentheses; `TEST_MAYBE` where nothing decides it.
 function liveVerdict(c: i32, k: i32, rule: i32): i32 {
+  if rule == LIVE_SHAPE {
+    const u = unwrapParen(c)
+    return if shapeTyTestAt(u) { instLiveVerdictFn(u, k) } else { TEST_MAYBE }
+  }
   const own = if rule == LIVE_AT_PIN { livePinVerdictFn(c, k) } else { instLiveVerdictFn(c, k) }
   if own != TEST_MAYBE { return own }
   const n = nodeAt(c)
