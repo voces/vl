@@ -105,14 +105,15 @@ import {
 import { builtinSigOf } from "./check_builtin_methods"
 import { builtinMethodRunsArgs } from "./check_callee"
 import { identFnDeclOf } from "./check_scopes"
-import { parenPeelIx } from "./check_places"
+import { keyHasPrefix, parenPeelIx } from "./check_places"
+import { tyToStr } from "./check_types"
 import { identDeclOf } from "./symbols"
 import {
   elabCanon,
   elabCanonStr,
   elabHandBackDefaultTys,
-  elabKeyOf,
   elabKeyStrFor,
+  elabNameOrder,
 } from "./emit_elab"
 import { elabParamTyVarName } from "./fn_param_key"
 
@@ -502,6 +503,30 @@ function acPlSigNote(q: i32, i: i32, args: i32[], ret: i32) {
   return 0
 }
 
+// Instance `decl` at `names`/`tys` keyed with storage erased at every depth: each type-parameter
+// binding holding no function by its type's spelling, which names no set or member; a function
+// binding, the result, `~`, `$rep.` and row entries are left out, since this composition binds a
+// function at its open signature. The elaboration's and this composition's instances meet on it.
+export function acStorageFreeKey(
+  decl: i32,
+  names: string[],
+  tys: i32[],
+): string {
+  let k = i32ToStr(decl) + "|"
+  for o in elabNameOrder(names) {
+    const nm = names[o]
+    const skip = keyHasPrefix(nm, "?ret@")
+      || keyHasPrefix(nm, "~")
+      || keyHasPrefix(nm, "$rep.")
+      || keyHasPrefix(nm, "#r.")
+    const t = if o < tys.length { nonNullTy(tys[o]) } else { -1 }
+    if t >= 0 && !skip && !(tyAt(t) is TyFunc) {
+      k = k + nm + "=" + tyToStr(tys[o]) + ";"
+    }
+  }
+  return k
+}
+
 // Each composed parameter place for FNREP's early decision (`fnrep_early.vl`): its instance's
 // elaboration key and index, its storage class's root, and how many signatures are called
 // through it, tab-separated.
@@ -510,7 +535,7 @@ export function arrowComposedParamPlaces(): string[] {
   let q = 0
   while q < acDecl.length {
     const f = if acDecl[q] >= 0 { nodeAt(acDecl[q]) } else { null }
-    const k = if f is FuncDecl { elabKeyOf(acDecl[q], acNames[q], acTys[q]) } else { "" }
+    const k = if f is FuncDecl { acStorageFreeKey(acDecl[q], acNames[q], acTys[q]) } else { "" }
     let i = 0
     while f is FuncDecl && i < f.fnParams.length {
       const pk = acPlaceKey(q, i)
