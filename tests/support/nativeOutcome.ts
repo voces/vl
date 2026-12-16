@@ -1,10 +1,12 @@
 // The outcome of running an emitted module on the native host (`vl run <file>.wasm`, wasmtime),
-// classified from the exit status and streams: the half of `nativeRun` both test runners share
-// (`tests/support/nativeRun.ts` for Deno, `tests/node/support/nativeRun.ts` for Node).
+// classified from the exit status and streams: the half of `nativeRun` that
+// `tests/node/support/nativeRun.ts` uses; the VL corpus oracle reads the same reason table.
 //
 // A trap's reason is the harness vocabulary the corpus's `@trap` texts are written in, mapped from
 // wasmtime's trap message by `TRAP_REASONS`. The map is closed: a trap message it does not name
 // throws, so a new trap kind is classified on purpose rather than passed through as raw text.
+
+import { readFileSync } from "node:fs";
 
 export type NativeOutcome =
   /** The module ran to completion; `logs` is its stdout, one entry per line. */
@@ -14,37 +16,15 @@ export type NativeOutcome =
   /** The engine refused the module, or the host failed before it ran; `message` is its text. */
   | { kind: "refused"; message: string };
 
-/**
- * wasmtime's trap message → the reason the oracle reports. The out-of-bounds rows share one
- * reason because the emitter's own bounds check lowers to `unreachable`, so a guest index past the
- * end reaches the engine as either. `atomic wait` keeps the spec's wording for the refusal.
- */
-const TRAP_REASONS: ReadonlyArray<readonly [string, string]> = [
-  ["wasm `unreachable` instruction executed", "array index out of bounds"],
-  ["out of bounds array access", "array index out of bounds"],
-  ["out of bounds table access", "array index out of bounds"],
-  ["out of bounds memory access", "memory access out of bounds"],
-  ["integer divide by zero", "division by zero"],
-  // wasmtime raises this for an out-of-range float-to-int truncation and for `MIN / -1` alike.
-  [
-    "integer overflow",
-    "integer overflow: float unrepresentable in integer range, or a signed division result",
-  ],
-  ["invalid conversion to integer", "float unrepresentable in integer range"],
-  ["null reference", "null dereference"],
-  ["null i31 reference", "null dereference"],
-  ["uninitialized element", "null dereference"],
-  ["indirect call type mismatch", "indirect call signature mismatch"],
-  ["cast failure", "illegal cast"],
-  ["call stack exhausted", "call stack exhausted"],
-  ["unaligned atomic", "unaligned atomic access"],
-  [
-    "atomic wait on non-shared memory",
-    "atomic wait cannot be called in this context: the memory is not shared",
-  ],
-  ["allocation size too large", "allocation size too large"],
-  ["GC heap out of memory", "GC heap out of memory"],
-];
+/** wasmtime's trap message → the reason the oracle reports, from `tests/fixtures/trap-reasons.tsv`,
+ * which the VL corpus oracle (`scripts/lib/corpus-oracle.vl`) reads too. */
+const TRAP_REASONS: ReadonlyArray<readonly [string, string]> = readFileSync(
+  new URL("../fixtures/trap-reasons.tsv", import.meta.url),
+  "utf8",
+).split("\n").filter((l) => l !== "" && !l.startsWith("#")).map((l) => {
+  const t = l.indexOf("\t");
+  return [l.slice(0, t), l.slice(t + 1)] as const;
+});
 
 const reasonOf = (trap: string): string => {
   for (const [msg, reason] of TRAP_REASONS) if (trap === msg) return reason;

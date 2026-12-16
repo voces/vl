@@ -172,7 +172,7 @@ redundant. The cheap wins it found were tooling and plain waste (§4).
 hint from a program the checker accepts. It did that by walking all of `tests/cases` and
 running a `check` and an `inlayHintsAt` on every file. The `check` half was the corpus
 oracle's own walk done again: 10.7 s of the sweep's 24.5 s, measured over 6,417 files. The
-assertion now lives in the oracle's walk (`hintsOfCase` in `tests/support/casesWasmOracle.ts`):
+assertion now lives in the oracle's walk (the inlay probe in `tests/vl-oracle/support/shard.vl`):
 
 * every case the checker accepts gets a symbol check of a fresh staging;
 * its entry-module hints are held to the editor's own `isDisplayableType`;
@@ -417,7 +417,7 @@ pristine run (a stale `value-call` baseline) and is left out of every catcher li
 
 | check | sole catches |
 | --- | --- |
-| corpus oracle (`tests/cases_wasm_*`) | 6: `adopt-report-flip`, `f64nearest`, `inlaynullerr`, `shleq`, `rep-key-void`, revert `212b3359a1` |
+| corpus oracle (`tests/vl-oracle`) | 6: `adopt-report-flip`, `f64nearest`, `inlaynullerr`, `shleq`, `rep-key-void`, revert `212b3359a1` |
 | `vl opt tests` | 4: `escinline`, `escrecord`, `opt-compwrite`, `opt-ident` |
 | `vl tests` | 2: `emitanchor-cursor`, `whilecond` |
 | `arch ratchets`, `kind-ladder sets` | 1 each: `arch-holefn`, `ladder-newset` |
@@ -579,8 +579,6 @@ Three local-only rows stay local:
 * **`plumb-shape cost` under binaryen.** CI grades its fuel and RSS. The binaryen half adds two rung
   facts (D2335, D2336) and CPU rows that read "not graded" on CI runners. No mutant has been aimed
   at those facts.
-* **The seed-dependent part of `deno task test`.** It is already covered:
-  `tests/node/meta/ci_seed_coverage.ts` fails any seed-backed test that CI runs nowhere.
 
 A new check is held to §1 from the day it lands: say which breakage it catches that nothing else does.
 

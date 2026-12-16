@@ -35,7 +35,7 @@ host.
 - `scripts/vl-host/` — the native Rust host that embeds the wasm seed and exposes the `vl` CLI.
 - `lsp/` — VS Code extension + LSP server over the seed (`lsp/src/server.ts`).
 - `tests/` — the `.vl` corpus (`tests/cases/**`) and its harnesses (Deno `tests/*_test.ts`, and
-  `node --test` files under `tests/node/`; the corpus oracle is `tests/cases_wasm_*_test.ts` over `tests/support/casesWasmOracle.ts`).
+  `node --test` files under `tests/node/`; the corpus oracle is `vl test` over `tests/vl-oracle` on `scripts/lib/corpus-oracle.vl`).
 - `docs/`.
 
 The parser is **hand-written** (`compiler/lexer.vl` + `compiler/parser.vl`) — no antlr, no grammar

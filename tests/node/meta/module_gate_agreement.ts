@@ -67,7 +67,7 @@ const CLI_UTIL = "compiler/cli_util.vl";
 const MAIN_RS = "scripts/vl-host/src/main.rs";
 const GATE_TS = "compiler/moduleGate.ts";
 const LSP_CHECKER = "lsp/src/wasmChecker.ts";
-const CORPUS_ORACLE = "tests/support/casesWasmOracle.ts";
+const CORPUS_ORACLE = "scripts/lib/corpus-oracle.vl";
 
 const sorted = (xs: Iterable<string>): string[] => [...new Set(xs)].sort();
 

@@ -61,8 +61,8 @@ wasmtime) is the only CLI. Only the dependency-free type leaves `coreTypes.ts` a
 remain, and `deno check`/`deno lint` cover them and the JS-side tooling.
 
 ### J1 — the V8 wasm executor — DONE
-No test executes emitted wasm on Deno: the corpus oracle (`cases_wasm_*_test.ts` over
-`tests/support/casesWasmOracle.ts`) runs each module on native `vl run` and takes every verdict and
+No test executes emitted wasm on Deno: the corpus oracle (`vl test` over `tests/vl-oracle`, on
+`scripts/lib/corpus-oracle.vl`) runs each module on native `vl run` and takes every verdict and
 diagnostic from `vl check --batch --json`; `runWasm.ts` is deleted.
 - One `vl run` per oracle case, not `vl run --batch` (coordinator ruling, 2026-12-03): the oracle
   compiles a case and reads its lint, hint and claim streams inside that case's own test.
@@ -97,9 +97,9 @@ Every `tests/*_test.ts` is `Deno.test`. A file goes where its subject is:
 - **Repo-meta readers: node now, `.vl` after `vl test` CI wiring** (coordinator, 2026-12-03): the
   prerequisite (a `vl test` step and a seed in the seedless jobs) is infrastructure a per-file port
   would rebuild many times.
-- **The corpus oracle** (`cases_wasm_*`) is the sole behavioural corpus oracle and its
-  `EXPECTED_DIVERGENCES` list is load-bearing, so its move is a re-host, not a delete. It waits on
-  the directive-corpus runner.
+- **The corpus oracle** is the sole behavioural corpus oracle: `vl test` over `tests/vl-oracle` on
+  `scripts/lib/directives.vl` and `scripts/lib/corpus-oracle.vl`, whose `EXPECTED_DIVERGENCES` list
+  is load-bearing.
 - **Roots and charters** (coordinator, 2026-12-04): `tests/vl` takes no `-O` build; `tests/vl-opt`
   takes `-O` builds and costly per-PR files (`$VL_REP_SHADOW` sweeps included); `tests/vl-heavy`
   runs in sweep.yml's fnrep-shadow job and nightly; `tests/vl-instruments` holds
@@ -246,10 +246,6 @@ and must not import a Node API.
 The Node-migration queue is therefore the 33 Node-only files plus the 19 "both" files; the J3 `tsc`
 row checks them with `@types/node` Node 24, and no file in either list is ported to VL because each
 is host glue, the editor's contract or the independent oracle.
-
-Of the 86 test files 81 call `Deno.`; the 5 that do not (`cases_wasm_0` to `_3`, the view-bounds
-shape file) still run under `deno test`. The `cases_wasm_*` four wait on the directive-corpus
-runner (J2).
 
 Deno leaves CI in the same PRs as its last user (J6): a gate row that runs `deno test` is deleted
 with the file it ran, and `setup-deno` goes from a workflow when no step left in it calls Deno.

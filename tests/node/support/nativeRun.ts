@@ -1,5 +1,5 @@
 // Run an emitted module on the native host — `vl run <file>.wasm`, wasmtime — and classify the
-// outcome (`tests/support/nativeOutcome.ts`): `tests/support/nativeRun.ts` for `node --test`.
+// outcome (`tests/support/nativeOutcome.ts`): the executor `node --test` suites share.
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
