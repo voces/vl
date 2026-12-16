@@ -7,10 +7,11 @@
 **Spec:** none new. A chunked loop computes the same values in the same order, with the same
 traps; only which wasm function runs each trip changes.
 
-**Invariant.** Every loop of the input module that lies in run-once code runs in a chunk whose
-first `CHUNK_CALLS` calls from its driver run a copy of the loop whose every trip passes one
-counter at the loop head, which returns at `CHUNK_TRIPS`; later calls run a copy with no counter,
-and every chunk carries a `--no-inline` mark.
+**Invariant.** Every loop of the input module that lies in run-once code, other than those
+"Chunked loops" leaves in place, runs in a chunk whose first `CHUNK_CALLS` calls from its driver
+run a copy of the loop whose every trip passes one counter at the loop head, which returns at
+`CHUNK_TRIPS`; later calls run a copy with no counter, and every chunk carries a `--no-inline`
+mark.
 
 **Class.** A loop's speed does not depend on whether the function holding it is entered once. V8
 compiles a wasm function first with its baseline compiler and swaps in optimised code only for
@@ -123,6 +124,8 @@ chunk adds a function and carried values by design.
   unit emitted at every rung, and this step is deleted.
 - `O_ENGINE_WASMTIME` is deleted when engine choice is the seed's own policy (thin-host's
   `CMD_RUN_MODULE` engine argument), since the seed then reads its own choice.
+- A loop with an exact-reference slot, more values than V8 allows, or in a function with a
+  legacy `try` stays in place with its nest, at baseline.
 - A long loop in a function the program calls a few times, from a loop, is not covered: its first
   call runs at baseline. Widening the predicate to every loop would cost every engine the counter.
 
