@@ -690,7 +690,6 @@ import {
 } from "./check_write_scan"
 import {
   Cex,
-  cexDecText,
   cexDiv,
   cexLexeme,
   cexNeg,
@@ -996,8 +995,9 @@ export function cexTryFoldBin(e: BinExpr, ix: i32): i32 {
 export function cexZeroDivisorCheck(e: BinExpr, ty: i32) {
   if e.binOp != "/" && e.binOp != "%" { return 0 }
   const p = tyScalarBasePrim(ty)
-  if p == "f32" || p == "f64" { return cexFloatZeroDivisorWarn(e) }
-  if p != "i32" && p != "i64" { return 0 }
+  if p != "i32" && p != "i64" {
+    return cexFloatZeroDivisorWarn(e, p == "f32" || p == "f64")
+  }
   const d = cexEvalAt(e.binRight, 0)
   if !cexOk(d) || d.cxFloat { return 0 }
   const one = cexOfLexeme("1")
@@ -1012,9 +1012,10 @@ export function cexZeroDivisorCheck(e: BinExpr, ty: i32) {
   return 0
 }
 
-// Warns a float `/` or `%` whose divisor is a zero literal under parentheses and minus signs, as
-// written: a named or computed divisor may be zero on purpose (D6.3).
-function cexFloatZeroDivisorWarn(e: BinExpr) {
+// Warns a `/` or `%` whose divisor is written as a zero literal under parentheses and minus signs
+// (D6.3): a float spelling makes it a float division whatever the operand's type, an integer one
+// only at a float operator (`atFloat`). A named or computed divisor may be zero on purpose.
+function cexFloatZeroDivisorWarn(e: BinExpr, atFloat: boolean) {
   let k = parenPeelIx(e.binRight)
   while k >= 0 && k < P.nodes.length {
     const n = nodeAt(k)
@@ -1022,20 +1023,51 @@ function cexFloatZeroDivisorWarn(e: BinExpr) {
     if n.unOp != "-" { return 0 }
     k = parenPeelIx(n.unArg)
   }
-  if k < 0 || k >= P.nodes.length || !(nodeAt(k) is NumLit) { return 0 }
+  if k < 0 || k >= P.nodes.length { return 0 }
+  const lit = nodeAt(k)
+  if !(lit is NumLit) { return 0 }
   // A tree or a `const` read the fold rewrote to its literal is not a literal as written.
   const tk = findingStartTok(k)
   if tk < 0 || P.toks[tk].kind != "NUMBER" || cexFoldedFrom(k) != "" {
     return 0
   }
-  const d = cexEvalAt(k, 0)
-  if !cexOk(d) || cexDecText(d) != "0" { return 0 }
+  const z = cexZeroLexKind(lit.numText)
+  if z == 0 || z == 1 && !atFloat { return 0 }
   recordTestWarning(
     e.binRight,
     "divide-by-zero",
     "dividing by `0.0` gives Infinity or NaN",
   )
   return 0
+}
+
+// 2 when the lexeme `t` writes zero as a float (`0.0`, `0e5`, `0f`), 1 as an integer (`0`, `0x0`),
+// else 0: its digits decide, so a literal that only rounds to zero (`1e-400`) is not one.
+function cexZeroLexKind(t: string): i32 {
+  let i = 0
+  let radix = false
+  if t.length > 2 && t[0] == '0' {
+    const c = t[1]
+    radix = c == 'x' || c == 'X' || c == 'b' || c == 'B' || c == 'o' || c == 'O'
+    if radix { i = 2 }
+  }
+  let float = false
+  let zero = false
+  while i < t.length {
+    const c = t[i]
+    if !radix && (c == 'e' || c == 'E') { return if zero { 2 } else { 0 } }
+    if c == '0' {
+      zero = true
+    } else if !radix
+      && (c == '.' || c == 'f' || c == 'F' || c == 'd' || c == 'D') {
+      float = true
+    } else if c != '_' {
+      return 0
+    }
+    i = i + 1
+  }
+  if !zero { return 0 }
+  return if float { 2 } else { 1 }
 }
 
 // Fold the tree at `ix`, whose shape is a constant tree's.

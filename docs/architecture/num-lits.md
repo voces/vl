@@ -34,8 +34,8 @@ or reports the check error the value carries (overflow, division by zero, a non-
 an integer). An integer `/` or `%` whose divisor alone is a constant tree is judged once the
 operator is typed (`cexZeroDivisorCheck`), with the same `cexDiv`/`cexRem` zero test, so the fold
 and the operator refuse one zero set between them: a constant dividend is the fold's, any other the
-operator's; at a float operator a divisor written as a zero literal is the `divide-by-zero`
-warning instead. A tree the fold cannot decide without a width (radix bit patterns, `~`, a
+operator's. A divisor written as a zero literal is the `divide-by-zero` warning instead where the
+division is a float one: by its spelling (`0.0`), or by the operator's type for an integer `0`. A tree the fold cannot decide without a width (radix bit patterns, `~`, a
 width-dependent shift, a float past the double range) is kept whole (`cexKeepWhole`) and computed
 at the width it is read at. A read of an un-annotated `const` holding a kept tree is a copy of that
 tree (`lbiInlineTree`), so it computes at the read's width as the tree written there does. The IR
@@ -129,6 +129,8 @@ the wrong width, and one store does not join the width solve.
   [`inst`](inst/README.md)).
 - The record- and list-copy fit rule (`compiler/check_fit_rules.vl:recNumWidens`) keeps its own
   widening edge list instead of reading `numWidensName`, so the lattice has two producers.
+- A float division whose divisor is written `0` under a type parameter or a hole is not warned:
+  its kind is known only at the instance, and a finding raised there does not reach the report.
 
 ## Detail
 
