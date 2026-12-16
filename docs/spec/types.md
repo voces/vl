@@ -692,11 +692,13 @@ to it: `i32` beside `2.5` is `f64`, and beside `3000000000` is `i64`. Where no s
 exists, the two types are members of the join: `i64` beside `2.5` is `i64 | f64`. At a destination
 each arm is delivered to it ([expressions.md §E13.2](expressions.md#e13-2)), so these join types
 apply where there is none. The door is one-way: a member join would change what `k` below prints.
-At a destination an integer literal arm is delivered alone only onto a member that holds the
-literal itself ([T3.1](#t3-1)); beside a typed arm it otherwise takes the join's number, as the
-same join bound to a `const` first does, while a typed arm is delivered at its own member. An
-`else if` link, and a value `if` or `match` that is an arm's value, is a join of its own: it has
-the type it would have bound to a `const` first, and that value is delivered as one.
+At a destination an integer literal arm is delivered alone only onto a member that is its literal
+type (a literal member, [T3.1](#t3-1)); otherwise it takes the join's number, as the same join
+bound to a `const` first does, while a typed arm is delivered at the member its own type selects
+([T3.1](#t3-1)). A numeric `else if` link, and a numeric value `if` or `match` that is an arm's
+value, is a join of its own: it has the type it would have bound to a `const` first, and that
+value is delivered as one. This door is one-way: landing a literal arm at its own number would
+change what `y is f64` prints below.
 The rule is the same in every join form. A numeric union is delivered to one numeric type only when
 the conversion is exact for every member. Arithmetic on a numeric union is specified in
 [expressions.md](expressions.md).
@@ -705,6 +707,8 @@ the conversion is exact for every member. Arithmetic on a numeric union is speci
 > `if c { x } else { 1e40 }` with `x: f32` is `f32 | f64`, not `f64` (D18742). A join of `f32` and `f64` arms
 > is not delivered arm by arm (D19720), a `match` of them takes the first arm's float (D19721),
 > and a list literal's integer element beside a typed float lands on its own number member (D19722).
+> An all-literal join (`if c { 1 } else { 2.5 }`) delivered to `i32 | f64` lands its integer literal
+> at `i32`, not the join's `f64` (D19723).
 
 ```vl
 function run(r: f64 | null, k: i32) {
