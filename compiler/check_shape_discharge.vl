@@ -4,12 +4,14 @@
 // `shapeKeyOf`, is the one producer of these facts; the per-instance readers read it.
 import {
   Block,
+  Call,
   FuncDecl,
   Ident,
   IfStmt,
   IsExpr,
   MatchExpr,
   P,
+  Param,
   SHAPE_MATCH,
   SHAPE_REFUSE,
   SHAPE_TEST,
@@ -46,15 +48,21 @@ import {
   elabCbRootN,
   elabCbRootT,
   elabCbRootX,
+  elabFnSetOf,
   fnTagMembers,
   ikClosed,
 } from "./check_elab_cap"
 import { ikKeyAtArgs, ikKeyIn } from "./check_inst_keys"
 import { arrowArgsOf, arrowCount, arrowOuterOf } from "./check_arrow"
-import { arrowSetsOf } from "./check_arrow_facts"
+import { arrowHolePrefix, arrowSetsOf } from "./check_arrow_facts"
 import { cwEnclosingFnOf, cwIxBuild } from "./check_write_scan"
 import { decodeStr, strToCps } from "./emit_base"
-import { i32ListHas, strListHas } from "./listutil"
+import {
+  i32ListHas,
+  i32ListIndexOf,
+  strListHas,
+  strListIndexOf,
+} from "./listutil"
 import { cpAccNew, cpAccPush, cpAccString } from "./strutil"
 import {
   TT_COVERED,
@@ -566,6 +574,7 @@ function childCalls(ix: i32, at: Step) {
       refuseAt(NOT_BUILT_MSG, at)
     }
   }
+  holeParamCalls(ix, at)
   for r in instVecRowsOf(ix) {
     const cd = instVecCalleeAt(r)
     if shapeDischargeable(cd) {
@@ -589,6 +598,41 @@ function childCalls(ix: i32, at: Step) {
           dischargeKey(ck, at.call, ix, at.chain, at.depth + 1, at.done)
         }
       }
+    }
+  }
+  return 0
+}
+
+// Follows a call at node `ix` through a hole parameter of the key's declaration: each shape
+// function the parameter's set holds at the key, at the call's argument types there, as `inst`'s
+// closure keys a call through a function value (`ikKeyAtArgs`).
+function holeParamCalls(ix: i32, at: Step) {
+  const k = at.k
+  const cn = nodeAt(ix)
+  const fd = nodeAt(shapeKeyDecl(k))
+  if !(cn is Call) || !(fd is FuncDecl) { return 0 }
+  const pi = i32ListIndexOf(fd.fnParams, identDeclOf(unwrapParen(cn.callFn)))
+  const pn = if pi >= 0 { nodeAt(fd.fnParams[pi]) } else { null }
+  if !(pn is Param) || pn.parType >= 0 { return 0 }
+  const hole = arrowHolePrefix(fd, shapeKeyDecl(k)) + i32ToStr(pi)
+  const j = strListIndexOf(shapeKeyNames(k), hole)
+  if j < 0 { return 0 }
+  const args: i32[] = []
+  for x in cn.callArgs {
+    args.push(substTyDeep(nodeTyOf(x), shapeKeyNames(k), shapeKeyTys(k)))
+  }
+  if !ikClosed(args) { return 0 }
+  for m in elabFnSetOf(shapeKeyTys(k)[j]) {
+    const ns: string[] = []
+    const ts: i32[] = []
+    const ky = if shapeDischargeable(m) { ikKeyAtArgs(m, args, at.depth, ns, ts, []) } else { "" }
+    if ky != "" && ky[0] != '?' {
+      const ck = shapeKeyOf(m, ns, ts)
+      if !i32ListHas(at.chain, ck) {
+        dischargeKey(ck, at.call, ix, at.chain, at.depth + 1, at.done)
+      }
+    } else if ky != "" {
+      refuseAt(NOT_BUILT_MSG, at)
     }
   }
   return 0
