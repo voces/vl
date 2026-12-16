@@ -506,7 +506,7 @@ print(f()) // prints 5
 it, imports it, or it is one of the ambient names. Every standard-library name is imported
 from its `std:` module, except through a method call: a named type's declaring module is
 searched ([M5.4](#m5-4)), so `b.loadI8(0)` on a `Buf` from `std:buffer` needs no import; and,
-a list's or a string's std home module is searched too. The ambient names are:
+a list's, a string's or a number's std home module is searched too. The ambient names are:
 
 | kind | names |
 | --- | --- |
@@ -635,9 +635,9 @@ function that admits `x` takes the call over `x`'s built-in method of that name.
 other function the module has not imported: not one a third module declares for the type (an
 orphan method). A named type is one `x`'s type was written with, through a `type` declaration's
 name; a structurally equal value typed without that name is not named, and finds only what is in
-scope ([functions.md §T10.1](functions.md#t10-1)). A built-in type has no declaring module. A list
-and a string have a std home module instead, searched the same way
-([expressions.md §E11.4](expressions.md#e11-4)); numbers, booleans, maps and sets have none, so
+scope ([functions.md §T10.1](functions.md#t10-1)). A built-in type has no declaring module. A list,
+a string and a number have a std home module instead, searched the same way
+([expressions.md §E11.4](expressions.md#e11-4)); booleans, maps and sets have none, so
 their std methods need their import.
 
 It exists so that a value's methods come with its type, with exactly one module to look in. The

@@ -6,10 +6,10 @@
 //     vl run scripts/bookkeeping-preflight.vl [-- --compiler <seed>]
 //
 // Rows: lint-self and fmt, the arch ratchets against the base (a rise prints its ledger line), the
-// dead-export budget, the repo-meta tests, new cases' lints, the inventory-rows, doc-script-paths,
-// checker-state, probe-map-class and tool-index tests and the emitter-state audit. A red one prints
-// its output. Exits 1 when any is red. Run from the checkout root after
-// `scripts/refresh-compiler.sh`; the seed defaults to its output.
+// dead-export budget, the repo-meta tests, new cases' lints, the probe-map-class test, the
+// emitter-state audit, and every suite tagged `// Preflight: yes` (scripts/lib/preflight-suites.vl
+// has the rule). A red one prints its output. Exits 1 when any is red. Run from the checkout root
+// after `scripts/refresh-compiler.sh`; the seed defaults to its output.
 
 import { exit } from "std:process"
 import { programArgs } from "std:args"
@@ -18,6 +18,7 @@ import { toString } from "std:fmt"
 import { monotonicNanos } from "std:time"
 import { join } from "std:str"
 import { makeTempDir, spawn } from "./lib/corpus"
+import { preflightSuites } from "./lib/preflight-suites"
 
 const VL = "scripts/vl-host/target/release/vl"
 
@@ -38,6 +39,44 @@ const CASE_LINT = join(
   ],
   " ",
 )
+
+// The tagged suites (scripts/lib/preflight-suites.vl), the `.test.vl` ones in one `vl test` run
+// under vl-test.sh's environment, the node ones in one `node --test` run. An empty selection is red.
+function suiteRows(seed: string): Row[] {
+  const s = preflightSuites(".")
+  if s.vl.length == 0 {
+    return [
+      {
+        name: "tagged suites",
+        cmd: "sh",
+        args: ["-c", "echo 'no tagged suite found'; exit 1"],
+      },
+    ]
+  }
+  const vlArgs = ["scripts/vl-test.sh", VL, seed]
+  for f in s.vl { vlArgs.push(f) }
+  const out: Row[] = [
+    {
+      name: "tagged vl suites (" + toString(s.vl.length) + ")",
+      cmd: "bash",
+      args: vlArgs,
+    },
+  ]
+  if s.node.length > 0 {
+    const nodeArgs = [
+      "--disable-warning=MODULE_TYPELESS_PACKAGE_JSON", "--test",
+    ]
+    for f in s.node { nodeArgs.push(f) }
+    out.push(
+      {
+        name: "tagged node suites (" + toString(s.node.length) + ")",
+        cmd: "node",
+        args: nodeArgs,
+      },
+    )
+  }
+  return out
+}
 
 function rows(seed: string, tmp: string): Row[] {
   const findings = tmp + "/dead-exports.json"
@@ -81,33 +120,6 @@ function rows(seed: string, tmp: string): Row[] {
       args: ["-c", CASE_LINT, "sh", VL, seed],
     },
     {
-      name: "inventory rows",
-      cmd: VL,
-      args: ["test", "tests/vl-scripts/inventory_rows.test.vl", "--compiler", seed],
-    },
-    {
-      name: "doc script paths",
-      // The suite finds the checkout through `$VL_STD`, which `vl-test.sh` sets and a bare run lacks.
-      cmd: "sh",
-      args: [
-        "-c",
-        "VL_STD=\"$PWD/std\" exec \"$0\" test tests/vl-scripts/doc_script_paths.test.vl --compiler \"$1\"",
-        VL,
-        seed,
-      ],
-    },
-    {
-      name: "checker-state ratchet",
-      cmd: "sh",
-      args: [
-        "-c",
-        "VL_STD=\"$PWD/std\" VL_BIN=\"$0\" VL_COMPILER_WASM=\"$1\" VL_TEST_TMP=\"$2\" exec \"$0\" test tests/vl-scripts/checker_state_ratchet.test.vl --compiler \"$1\"",
-        VL,
-        seed,
-        tmp,
-      ],
-    },
-    {
       name: "probe map classes",
       cmd: "node",
       args: [
@@ -115,17 +127,6 @@ function rows(seed: string, tmp: string): Row[] {
         "--test",
         "--test-name-pattern=every map a probe reaches is classified",
         "tests/node/probe_rollback.ts",
-      ],
-    },
-    {
-      name: "tool index",
-      cmd: "sh",
-      args: [
-        "-c",
-        "case \"$1\" in /*) c=\"$1\" ;; *) c=\"$PWD/$1\" ;; esac; VL_STD=\"$PWD/std\" VL_BIN=\"$PWD/$0\" VL_COMPILER_WASM=\"$c\" VL_TEST_TMP=\"$2\" exec \"$0\" test tests/vl-scripts/tool_index.test.vl --compiler \"$c\"",
-        VL,
-        seed,
-        tmp,
       ],
     },
     {
@@ -156,7 +157,9 @@ function main(args: string[]): i32 {
   const tmp = makeTempDir()
   let red = 0
   const t0 = monotonicNanos()
-  for r in rows(seed, tmp) {
+  const all = rows(seed, tmp)
+  for r in suiteRows(seed) { all.push(r) }
+  for r in all {
     const t = monotonicNanos()
     const p = spawn(r.cmd, r.args)
     const secs = toString((monotonicNanos() - t) / 1000000000)
