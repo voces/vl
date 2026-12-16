@@ -496,8 +496,10 @@ seed, then `scripts/perf/profile-phases.vl -- p.json --fuel <n> --weighted`: 170
   (`tyMutEpoch`), and `tyHasTyVar` already memoizes its free answers per epoch.
 - `buildCodePayload`, 58.9G (36%), almost all the IR prebuild (`irPrebuildFn` 25% inclusive; the
   claim lowers the kept build, 5.6%): `exprAtPre` 12.1%, `deliver` 9.2%, `scopeTyAt` 3.6%. Cut: a
-  per-unit node-to-type cache over `scopeTyAt`, guarded by a check that the decided tables do not
-  move within the unit's build.
+  per-unit node-to-type cache over `scopeTyAt` (about 1.9% inclusive under the builders), guarded
+  by a check that the decided tables do not move within the unit's build. The legacy classifier
+  reads the builders make (`readRepOf`, `structIndexOfExpr`, `exprUnion`, `exprIsNulNone`,
+  `binNulNameTestOf`), about 3% together, are credited to the legacy emitter's deletion, not cached.
 - `runEmitPasses` 14.6G and `elabPrepare` 11.2G: the check's tag decision (`fnTagDecide` 3.4%
   inclusive, `ftDecideByRule` 2.8%) is about 3 to 4% of the run, which FNREP R4-6 deletes.
 - Primitives, by self time: `nodeAt` 6.8%, `__grow_1__` 3.9%, `tyAt` 3.8%, the map helpers about 8%.
