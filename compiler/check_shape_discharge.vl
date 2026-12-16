@@ -76,6 +76,7 @@ import {
 import {
   shapeArmAt,
   shapeArmSet,
+  shapeInferAt,
   shapeInferSet,
   shapeKeyDecl,
   shapeKeyNames,
@@ -254,8 +255,22 @@ function recordRest(ix: i32, k: i32) {
   const mr = shapeRowOf(ix, SHAPE_MATCH)
   if n is MatchExpr && mr >= 0 && shapeSubjDeclOf(mr) == d {
     armDecided(ix, k, matchTaken(n, ix, k))
+    untakenInferSet(n, ix, k)
   }
   for c in nodeChildren(ix) { recordRest(c, k) }
+  return 0
+}
+
+// Records, at key `k`, the `U` of each `(infer U) | null` arm of match `n` the key's walk did not
+// bind: the subject without `null`, so the arm is checked at the key as every arm is.
+function untakenInferSet(n: MatchExpr, ix: i32, k: i32) {
+  const t = subjTy(ix, SHAPE_MATCH, k)
+  if t < 0 { return 0 }
+  for p in n.matchPats {
+    if shapeNullInferPat(p) && shapeInferAt(p, k).length == 0 {
+      shapeInferSet(p, k, [nonNullTy(t)])
+    }
+  }
   return 0
 }
 
@@ -328,12 +343,21 @@ function walk(ix: i32, at: Step): boolean {
   return stmtAlwaysExits(ix)
 }
 
+// The `U` that `(infer U) | null` binds at subject type `t` when it fits: `t` admits `null` and
+// something else, and is no `new` type, which fits only `_` and a pattern naming it (T9.11); -1
+// when it does not fit.
+function nullInferU(t: i32): i32 {
+  if t < 0 || nomNameOfTy(t) != "" || !tyHasNullMember(t) { return -1 }
+  const u = nonNullTy(t)
+  return if u != t { u } else { -1 }
+}
+
 // Step `at` inside the arm whose pattern is `pat`, over subject type `t`: the names the pattern
 // binds with `infer` added to its bindings, each recorded at the key for the instance's readers.
 function armStep(pat: i32, t: i32, at: Step): Step {
   const rows = shapeInferRows(pat)
-  if rows.length == 0 || !shapeNullInferPat(pat) { return at }
-  const u = nonNullTy(t)
+  const u = nullInferU(t)
+  if rows.length == 0 || !shapeNullInferPat(pat) || u < 0 { return at }
   shapeInferSet(pat, at.k, [u])
   const bn: string[] = []
   const bt: i32[] = []
@@ -441,9 +465,8 @@ function matchTaken(n: MatchExpr, ix: i32, k: i32): i32 {
 // `new` type fits only `_` and a pattern naming it (it, or a union with it as a member), `record`, `function` and a list or map pattern
 // fit one such type and no union of them, and `never` fits nothing.
 function fits(t: i32, pat: i32, k: i32): boolean {
-  if t == TY_NEVER { return false }
-  // `(infer U) | null` fits a type that admits `null` and something else.
-  if shapeNullInferPat(pat) { return tyHasNullMember(t) && nonNullTy(t) != t }
+  if t == TY_NEVER || pat < 0 || pat >= P.nodes.length { return false }
+  if shapeNullInferPat(pat) { return nullInferU(t) >= 0 }
   const pn = nodeAt(pat)
   if pn is Ident { return pn.identName == "_" }
   if !(pn is IsExpr) { return false }

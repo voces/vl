@@ -7,6 +7,7 @@ import {
   MatchExpr,
   P,
   SHAPE_MATCH,
+  SHAPE_TEST,
   nodeAt,
   nodeChildren,
   shapeInferRows,
@@ -33,14 +34,14 @@ import { i32ListHas } from "./listutil"
 import { tErr } from "./check_relate_core"
 import {
   shapeArmAt,
+  shapeArmFramePop,
+  shapeArmFramePush,
   shapeElabKeyFn,
   shapeInferAt,
   shapeInferVarAt,
   shapeInferVarSet,
   shapeLinkMatchOf,
   shapeLinkPatOf,
-  shapeNullArmPop,
-  shapeNullArmPush,
 } from "./check_shape_record"
 import { TY_BOOL } from "./check_types"
 
@@ -73,43 +74,47 @@ export function shapeArmNow(test: i32): i32 {
 export function shapeArmEnter(test: i32, body: i32, isThen: boolean): boolean {
   if test < 0 || body < 0 || !shapeTyTestAt(unwrapParen(test)) { return false }
   bndArmPush(body, cstrOwnerTop())
-  armTpMarks.push(tpEnvNames.length)
+  const mark = tpEnvNames.length
   const pat = if isThen { armPatOf(unwrapParen(test), body) } else { -1 }
   if pat >= 0 { shapeInferPush(pat, unwrapParen(test)) }
-  armNullPush(pat, unwrapParen(test))
+  armFramePush(mark, pat, unwrapParen(test))
   return true
 }
 
-// Under an `(infer U) | null` arm at the template, notes the subject's type variable and `U`; a
-// mark either way, so `shapeArmLeave` pops one entry per arm.
-function armNullPush(pat: i32, test: i32) {
+// Opens the arm's frame at type-name scope mark `mark`: under an `(infer U) | null` arm, with the
+// subject's type and `U`, the template's variable or the type the discharge recorded at the
+// instance's key.
+function armFramePush(mark: i32, pat: i32, test: i32) {
   let subj = -1
   let u = -1
-  if pat >= 0 && !elabCapLive() && shapeNullInferPat(pat) {
-    const sr = shapeRowOf(test, SHAPE_MATCH)
+  if pat >= 0 && shapeNullInferPat(pat) {
+    const mr = shapeRowOf(test, SHAPE_MATCH)
+    const sr = if mr >= 0 { mr } else { shapeRowOf(test, SHAPE_TEST) }
     subj = if sr >= 0 { tpEnvTyOfName(shapeRowSubj[sr]) } else { -1 }
     const rows = shapeInferRows(pat)
-    u = if rows.length == 1 { shapeInferVarAt(rows[0]) } else { -1 }
+    if elabCapLive() {
+      const got = shapeInferAt(pat, shapeElabKeyFn(elabCapKey, test))
+      u = if got.length == 1 { got[0] } else { -1 }
+    } else {
+      u = if rows.length == 1 { shapeInferVarAt(rows[0]) } else { -1 }
+    }
   }
-  return shapeNullArmPush(subj, u)
+  return shapeArmFramePush(mark, subj, u)
 }
 
 export function shapeArmLeave(entered: boolean) {
   if entered {
     bndArmPop()
-    tpEnvTruncate(armTpMarks.pop() ?? tpEnvNames.length)
-    shapeNullArmPop()
+    tpEnvTruncate(shapeArmFramePop(tpEnvNames.length))
   }
   return 0
 }
-
-// Per arm entered, the type-name scope to trim back to on leaving it.
-let armTpMarks: i32[] = []
 
 // The pattern of arm `body` of type match `t`, of the arm a lowered match's link `t` tests, or
 // type test `t` itself.
 function armPatOf(t: i32, body: i32): i32 {
   if shapeLinkMatchOf(t) >= 0 { return shapeLinkPatOf(t) }
+  if t < 0 || t >= P.nodes.length { return -1 }
   const m = nodeAt(t)
   if !(m is MatchExpr) { return t }
   let a = 0
@@ -128,12 +133,17 @@ export function shapeInferPush(pat: i32, test: i32) {
   if rows.length == 0 { return 0 }
   const live = elabCapLive()
   const tys = if live { shapeInferAt(pat, shapeElabKeyFn(elabCapKey, test)) } else { [] }
+  // The discharge binds every arm's names at every key it reaches, taken or not.
+  if live && tys.length != rows.length {
+    tErr(
+      "internal: the discharge recorded no `infer` binding for this arm at this instance",
+      test,
+    )
+  }
   let i = 0
   while i < rows.length {
     const r = rows[i]
-    // An arm the instance does not take is still checked, with its names left opaque.
-    const got = if i < tys.length { tys[i] } else { -1 }
-    const t = if got >= 0 { got } else { inferVarOf(r, test) }
+    const t = if live { if i < tys.length { tys[i] } else { -1 } } else { inferVarOf(r, test) }
     if t >= 0 { tpEnvPush(shapeRowTy[r], t, -1) }
     i = i + 1
   }

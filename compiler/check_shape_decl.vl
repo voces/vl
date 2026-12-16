@@ -53,13 +53,13 @@ import {
   nodeAt,
   nodeChildren,
   nodeToks,
+  shapeInferRows,
   shapeNullInferPat,
   shapeRowAdd,
   shapeRowKind,
   shapeRowNode,
   shapeRowOf,
   shapeRowSubj,
-  shapeInferRows,
   shapeRowTy,
   tsKidCount,
   tsKidStart,
@@ -692,10 +692,12 @@ function isObjOf(ix: i32): i32 {
   return -1
 }
 
-// Refuses each call in arm `body` that writes an `infer` name pattern `pat` binds as a type
-// argument: the instance's substitution does not bind it yet (D19684), while the same call
-// without type arguments infers it.
+// In a built `(infer U) | null` arm `body` of pattern `pat`, refuses a call that writes `U` as a
+// type argument, which the instance's substitution does not bind yet (D19684), and a value test
+// against `U`, whose fact at a key the discharge does not record yet (D19688).
 function shapeInferTyArgs(pat: i32, body: i32): i32 {
+  if !shapeNullInferPat(pat) || body < 0 { return 0 }
+  if body < shapeDetached.length && shapeDetached[body] { return 0 }
   const names: string[] = []
   for r in shapeInferRows(pat) { names.push(shapeRowTy[r]) }
   if names.length == 0 { return 0 }
@@ -703,7 +705,14 @@ function shapeInferTyArgs(pat: i32, body: i32): i32 {
   while todo.length > 0 {
     const x = todo.pop() ?? -1
     if x < 0 || x >= P.nodes.length { continue }
-    if nodeAt(x) is Call {
+    const xn = nodeAt(x)
+    if xn is IsExpr && strListHas(names, xn.isVariant) {
+      shapeErr(
+        "a value test against an `infer` name is not built yet (D19688)",
+        x,
+      )
+    }
+    if xn is Call {
       for ta in callTyArgsOf(x) {
         if tsNamesAny(annTsOf(ta), names, []) {
           shapeErr(

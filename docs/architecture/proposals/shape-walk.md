@@ -6,8 +6,9 @@
 formats, and a shape function is found and its declaration checked. The record under
 construction over a closed record type is checked (slice 1b) and lowered by the IR builder (slice
 1b-2). A shape function whose own constructs are type matches and type tests over an unbounded
-type parameter is checked at its template, discharged at each closed call, and built per
-instance, the re-check and the IR builder reading the arm the discharge records (slice 1c-1).
+type parameter, a match's arms including `(infer U) | null`, is checked at its template,
+discharged at each closed call, and built per instance, the re-check and the IR builder reading
+the arm, and the `infer` binding, the discharge records (slice 1c-1).
 Such a function named as a value, whose body calls no other shape function, is discharged at the
 vector the check records for the reference, as a call is. The rest is refused as not built yet. The staging paths, and the slice that
 removes each, are under [Staging](#staging).
@@ -251,7 +252,13 @@ Complete programs, their output, the refusals and what each call compiles to:
 - `compiler/check_shape_discharge.vl:shapeDischargeRun`: the discharge, once at `checkProgram`'s
   one exit; `compiler/check_shape_record.vl:shapeKeyOf` is its key, the one either side computes.
 - `compiler/check_shape_record.vl:shapeArmAt`: the arm a type match or test takes at a key, the
-  fact the per-instance readers read; a link of a lowered match answers from its match's.
+  fact the per-instance readers read; a link of a lowered match answers from its match's, and
+  keeps its arm's pattern (`shapeLinkPatOf`), since lowering rewrites the match in place.
+- `compiler/check_shape_record.vl:shapeInferAt`: the types an arm's `infer` names bind at a key,
+  every arm of a match the key's walk reaches, taken or not, written by the discharge
+  (`shapeInferSet`) and read by the re-check (`compiler/check_shape_tpl.vl:shapeInferPush`, the
+  arm's type-name scope) and by the arm's null narrowing
+  (`compiler/check_type_shape.vl:nonNullNarrowTy`); a miss at an instance is a compiler fault.
 - `compiler/check_shape_discharge.vl:shapeMatchesLower`: each type match lowered to a chain of
   type tests, once, after the discharge.
 - `compiler/check_rec_cons.vl:recConsDeclare`: a record under construction, at its `let`; its
@@ -316,7 +323,10 @@ construct it cannot build, and each goes with the slice named:
   delivery, are not reported until 1c-2 checks the template.
 - **No arm bound yet.** Inside an arm a tested `T` stays unbounded, so a member or operator
   on `x: T` there is a hole demand the arm owns, an obligation, rather than resolved through the
-  pattern as T9.11's upper bound; the discharge asks it at the arm a call takes. A type match's
+  pattern as T9.11's upper bound; the discharge asks it at the arm a call takes. The
+  `(infer U) | null` arm is the exception T9.11 states: a value of `T` a test against `null`
+  narrows is a `U`. A match or test whose subject is no type parameter of the function (an `infer`
+  or walk name) still detaches. A type match's
   value delivered other than as a returned value (an annotated `let`, an argument, an operand)
   reads the match's template type, the join of every arm, so a call that takes another arm can
   be refused; removed by 1c-2's typing of the match node at the arm its instance takes. A pattern whose type does not resolve fits no instance, and its
