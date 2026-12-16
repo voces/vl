@@ -20,7 +20,7 @@ the list the emitter collects from, so the global section, the start function an
 init windows never see them.
 
 **A global joins the reach as a function does.** A `let` or `const` is filed by name, not rooted,
-when `rfDroppableGlobal` holds: its initialiser is pure (`rfPureInit`: a literal, or a list,
+when `compiler/global_reach.vl:rfDeclName` files it: its initialiser is pure (`rfPureInit`: a literal, or a list,
 record, sign, parenthesis or operator over literals, so building it runs nothing and fails
 nothing), and its type is a scalar or a list of scalars. A global at any other type is a root,
 since its declared type can shape a record's or a union's layout that reached code reads (an
@@ -31,7 +31,7 @@ read through any spelling of its name keeps it, a stem collision included, which
 ## Interface
 
 - **Producer:** `compiler/emit_reach_first.vl:reachFirstCompute` (the reach), over
-  `compiler/emit_reach_first.vl:rfDroppableGlobal` and `rfPureInit` (which globals join it).
+  `compiler/global_reach.vl:rfDeclName` and `rfPureInit` (which globals join it).
 - **Readers:** `compiler/emit_reach_first.vl:reachFirstLive` (the kept top level, which
   `compiler/emit_collect.vl:collectFns` collects from), `reachFirstDeadAt` (an arena scan's
   dead-code filter).
@@ -39,7 +39,7 @@ read through any spelling of its name keeps it, a stem collision included, which
 ## Entry points
 
 - `compiler/emit_reach_first.vl:reachFirstCompute`: the reach over the top level.
-- `compiler/emit_reach_first.vl:rfDroppableGlobal`: whether a global joins the reach.
+- `compiler/global_reach.vl:rfDeclName`: the name a declaration joins the reach under, "" for a root.
 - `compiler/emit_reach_first.vl:reachFirstLive`: the top level without the dead declarations.
 
 ## How it is checked
