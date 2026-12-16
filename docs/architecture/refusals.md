@@ -58,8 +58,8 @@ name it imports, `compiler/missing_import.vl:mimpImportsLocal`) is told that nam
 their import answer it (`compiler/missing_import.vl:mimpStemNote`), and an import's partners in the
 module answer an import (`compiler/missing_import.vl:mimpNearMisses`), each ahead of an
 edit-distance guess.
-A cast of a literal is one note, `compiler/check_operators.vl:litCastHint`, which both cast
-refusals read: it fires where every value the operand yields is a fresh literal
+A cast of a literal is one note, `compiler/check_operators.vl:litCastHint`, which every cast
+refusal reads (the numeric-only, the armless-target and the union-member one): it fires where every value the operand yields is a fresh literal
 (`compiler/check_fit_rules.vl:freshLitValue`) and the delivery relation takes it at the target as
 written (`compiler/check_assignable.vl:fitsExprAsWritten`), so its advice to drop the cast holds.
 
