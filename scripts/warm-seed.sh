@@ -5,9 +5,11 @@
 #
 #   scripts/warm-seed.sh [--copying | --fuel | --fuel-only] [--stash <dir>] [<seed>]     default seed: build/vl-compiler.wasm
 #
-# Three tags unless `--fuel-only`: the null-collector compile (`$VL_COMPILE_GC=null`), the copying seed
-# engine that `vl build`/`vl run` and the `check`/`fmt`/`test` pump share, and `std:wasm`'s guest
-# engine, written by the host's own guest path: a program that hands the seed to `compileWasm`
+# Two tags unless `--fuel-only`: the null-collector compile (`$VL_COMPILE_GC=null`), and the copying seed
+# engine that `vl build`/`vl run` and the `check`/`fmt`/`test` pump share; a third, `std:wasm`'s guest
+# engine, only for the working seed build/vl-compiler.wasm, the one std:wasm callers load (the
+# `$VL_COMPILER_WASM` of vl-test.sh's suites and the census scripts' seed), never a fixpoint or rung.
+# The host's own guest path writes it: a program hands the seed to `compileWasm`
 # (docs/architecture/proposals/wasm-embed.md, "Native host"). `--fuel` adds the two
 # `$VL_FUEL=1` tags the cost rows compile under; `--fuel-only` warms just those two (for
 # refresh-compiler.sh `--fuel-stash`). The self-compile's own tag (scripts/self-compile-gc.sh)
@@ -91,7 +93,11 @@ warm_fuel() {
 
 if [ "$FUEL" != 2 ]; then
   [ "$COPYING" = 1 ] || warm_null &
-  if [ "$COPYING" = 1 ]; then warm_copying & else { warm_copying; warm_guest; } & fi
+  if [ "$COPYING" = 0 ] && [ "$(realpath "$SEED")" = "$(realpath build/vl-compiler.wasm 2>/dev/null)" ]; then
+    { warm_copying; warm_guest; } &
+  else
+    warm_copying &
+  fi
 fi
 if [ "$FUEL" != 0 ]; then warm_fuel copying & warm_fuel null & fi
 wait

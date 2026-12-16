@@ -195,7 +195,7 @@ cached in memory per process, behind a lock that no compile holds, keyed by the 
 a module's code outlives the program that compiled it until the process ends. Only the resolved
 seed's bytes also use the disk `.cwasm` cache, as one more engine configuration in that seed's
 sidecar group (`seed-<key>-<tag>.cwasm`), which the seed cache's pruning bounds, so a census that
-compiles one instrumented module per program never grows the disk cache. `scripts/warm-seed.sh` writes that form with the seed's other tags, by running a program that hands the seed to `compileWasm`, so the one producer of its name and engine is this path. Its compile takes the seed cache's lock, so a seed compile that waits on
+compiles one instrumented module per program never grows the disk cache. `scripts/warm-seed.sh` writes that form with the seed's other tags, by running a program that hands the seed to `compileWasm`, so the one producer of its name and engine is this path. The seed's compile takes the seed cache's lock, so a seed compile that waits on
 another in the same process may print `vl: waiting for another vl to finish compiling the
 compiler` to the program's standard error. A trap keeps no wasm
 backtrace, so a trap at the stack cap walks no frames. A call is `Func::call`, checked against

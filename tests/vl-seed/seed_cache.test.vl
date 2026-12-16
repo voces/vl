@@ -277,37 +277,56 @@ const GUEST = "import { programArgs } from \"std:args\"\n"
   + "  else { print(\"guest\") }\n"
   + "}\n"
 
+// Links into `<dir>/cache` the user cache's forms that warm-seed.sh's null and copying warms load,
+// found one at a time from each run's trace line; a run is killed at that line, before it compiles.
+// A run that compiles nothing ends the search for its tag. Prints `missing <form>` and stops when
+// the user cache lacks one.
+const LINK_FORMS = "d=$1; vl=$2; seed=$3; u=$4; p=\"$d/cache\"\n"
+  + "for gc in null copying; do\n"
+  + "  if [ $gc = null ]; then set -- run \"$d/hello.vl\"; else set -- build \"$d/hello.vl\" -o \"$d/h.wasm\"; fi\n"
+  + "  for _ in 1 2 3 4; do\n"
+  + "    rm -f \"$d/fifo\"; mkfifo \"$d/fifo\"\n"
+  + "    env VL_NO_CACHE=1 VL_NO_COMPILE_CACHE=1 VL_CACHE_TRACE=1 VL_SEED_CACHE_DIR=\"$p\" VL_COMPILE_GC=$gc \\\n"
+  + "      VL_COMPILE_GC_HEAP= \"$vl\" \"$@\" --compiler \"$seed\" 2> \"$d/fifo\" > /dev/null & pid=$!\n"
+  + "    line=$(grep -m1 '^vl: seed cache compile: ' < \"$d/fifo\")\n"
+  + "    f=${line##*/}\n"
+  + "    if [ -z \"$line\" ]; then wait $pid; break; fi\n"
+  + "    kill $pid; wait $pid\n"
+  + "    if [ ! -e \"$u/$f\" ]; then echo \"missing $f\"; exit 0; fi\n"
+  + "    ln -s \"$u/$f\" \"$p/$f\"\n"
+  + "  done\n"
+  + "done\n"
+
 it(
-  "seed cache: after warm-seed.sh, a std:wasm compile of the seed compiles nothing",
+  "seed cache: warm-seed.sh writes the std:wasm guest form, and a guest compile then loads it",
   () => {
     const dir = scratchDir("seed-cache-guest")
     const cache = dir + "/cache"
+    const seed = env("VL_COMPILER_WASM")
     must(dir, ["mkdir", "-m", "700", cache])
-    // The user cache's forms of this seed, linked in, so warm-seed.sh writes only a missing one.
-    const listed = sh(
+    writeIn(dir, "hello.vl", "print(6 * 7)\n")
+    // Only the forms warm-seed.sh's two program-engine warms load go in, so the guest form is
+    // absent whatever the user cache holds, and warm-seed.sh pays one seed compile: the guest's.
+    const userCache = trim(sh(dir, [env("VL_BIN"), "seed", "--cache-dir"]).out)
+    const linked = sh(
       dir,
       [
+        "bash",
+        "-c",
+        LINK_FORMS,
+        "bash",
+        dir,
         env("VL_BIN"),
-        "seed",
-        "--cache-files",
-        "--compiler",
-        env("VL_COMPILER_WASM"),
+        seed,
+        userCache,
       ],
     )
-    for l in split(listed.out, "\n") {
-      const path = trim(l)
-      if path != "" {
-        must(
-          dir,
-          [
-            "ln",
-            "-s",
-            path,
-            cache + "/" + path.slice(lastIndexOf(path, "/") + 1, path.length),
-          ],
-        )
-      }
-    }
+    want(
+      linked.code == 0 && linked.out == "",
+      "1: the user cache holds this seed's null and copying forms (run scripts/warm-seed.sh)",
+      linked,
+    )
+    const forms = ls(cache)
     const std = env("VL_STD")
     const warm = sh(
       dir,
@@ -317,14 +336,26 @@ it(
         "VL=" + env("VL_BIN"),
         "bash",
         std.slice(0, std.length - 4) + "/scripts/warm-seed.sh",
-        env("VL_COMPILER_WASM"),
+        seed,
       ],
     )
     want(
       warm.code == 0 && !warm.err.includes("could not warm"),
-      "1: warm-seed.sh warms every tag",
+      "2: warm-seed.sh warms every tag",
       warm,
     )
+    const added: string[] = []
+    for n in split(ls(cache), ", ") {
+      if endsWith(n, ".cwasm") && !split(forms, ", ").includes(n) {
+        added.push(n)
+      }
+    }
+    if added.length != 1 {
+      fail(
+        "3: want warm-seed.sh to add one form, the guest's; got "
+          + join(added, ", "),
+      )
+    }
     writeIn(dir, "guest.vl", GUEST)
     const argv = [
       "env",
@@ -333,19 +364,13 @@ it(
       env("VL_BIN"),
       "run",
     ]
-    for a in [
-      "--compiler",
-      env("VL_COMPILER_WASM"),
-      dir + "/guest.vl",
-      "--",
-      env("VL_COMPILER_WASM"),
-    ] {
+    for a in ["--compiler", seed, dir + "/guest.vl", "--", seed] {
       argv.push(a)
     }
     const r = sh(dir, argv)
     want(
       r.code == 0 && r.out == "guest\n" && count(r.err).compiles == 0,
-      "2: want \"guest\" and no seed compile",
+      "4: want \"guest\" and no seed compile",
       r,
     )
   },
