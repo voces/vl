@@ -16,7 +16,7 @@ case "${1:-}" in
   --families) printf '%s\n' $FAMILIES; exit 0 ;;
   --suite)
     case "${2:-}" in
-      parse-image) echo tests/vl-instruments/parse_image_stable.test.vl ;;
+      parse-image) echo tests/node/parse_image_stable.ts ;;
       inst-census) echo tests/vl/inst_ty_census_frame.test.vl ;;
     esac
     exit 0 ;;
@@ -42,7 +42,7 @@ case "$family" in
     files='compiler/ir_fnrep[^/]*\.vl|compiler/fnrep_shadow\.vl|compiler/inst_shadow\.vl|compiler/check_fn_tag\.vl|compiler/emit_elab\.vl|compiler/emit_mono\.vl|compiler/ir_build\.vl|scripts/fnrep-shadow[^/]*|scripts/fnrep-shadow/.*|scripts/lib/(common|corpus)\.vl|scripts/vl-test\.sh|tests/vl-heavy/.*|tests/vl/support/harness\.vl' ;;
   # The parse: what writes the arenas a parse image prints, the driver's parse loop, and the image.
   parse-image)
-    files='compiler/(lexer|parser|ast|parse_bank|parse_image|parse_image_hook|driver)\.vl|compiler/parse_[^/]*\.vl|tests/vl-instruments/parse_image_stable\.test\.vl' ;;
+    files='compiler/(lexer|parser|ast|parse_bank|parse_image|parse_image_hook|driver)\.vl|compiler/parse_[^/]*\.vl|tests/node/parse_image_stable\.ts' ;;
   # INST's substitution census reads the elaboration's record and mono's clone of each instance.
   inst-census)
     files='compiler/inst_[^/]*\.vl|compiler/check_inst_keys\.vl|compiler/emit_inst_key\.vl|compiler/emit_elab\.vl|compiler/emit_mono\.vl|tests/vl/inst_ty_census_frame\.test\.vl' ;;
