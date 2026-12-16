@@ -17,11 +17,12 @@ const dec = new TextDecoder();
 const enc = new TextEncoder();
 
 // Output is buffered and written synchronously, so `__proc_exit__` and a trap lose no line.
+// A chunk is a printed line or a `std:io` write's bytes, which need not end a line.
 let outBuf = [];
 let outLen = 0;
 function flushOut() {
   if (outLen === 0) return;
-  const all = Buffer.concat(outBuf.map((s) => Buffer.from(s, "utf8")));
+  const all = Buffer.concat(outBuf.map((s) => (typeof s === "string" ? Buffer.from(s, "utf8") : s)));
   outBuf = [];
   outLen = 0;
   let off = 0;
@@ -490,16 +491,28 @@ const floor = {
     flushOut();
     process.exit(code);
   },
-  // A line on stderr after the stdout printed before it, as the native host writes it.
-  __proc_eprint__: (b) => {
+  // `std:io`'s write, as the native host makes it: fd 1 joins print's buffer, fd 2 is written
+  // after that buffer is flushed, and any other fd writes nothing and answers -EBADF.
+  __io_write__: (fd, b, nl) => {
+    if (fd !== 1 && fd !== 2) {
+      errno = WASI.EBADF;
+      return -errno;
+    }
+    const all = Buffer.concat([Buffer.from(bytesOf(b)), Buffer.from(nl === 1 ? "\n" : "")]);
+    if (fd === 1) {
+      outBuf.push(all);
+      outLen += all.length;
+      if (outLen > 1 << 16) flushOut();
+      errno = 0;
+      return 0;
+    }
     flushOut();
-    const all = Buffer.concat([Buffer.from(bytesOf(b)), Buffer.from("\n")]);
     try {
       let off = 0;
       while (off < all.length) off += fs.writeSync(2, all, off);
       errno = 0;
     } catch (e) {
-      errno = errnoOf("__proc_eprint__", e);
+      errno = errnoOf("__io_write__", e);
     }
     return -errno;
   },

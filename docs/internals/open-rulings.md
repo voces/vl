@@ -682,17 +682,20 @@ question it does not actually answer. (d) is the honest interim and should be WR
 the ported script's header either way — a ruling for (c) does not make (d) wrong, it makes it
 temporary.
 
-### script-stderr — how does a VL program say something that is not its output? — RULED (a), coordinator 2026-12-16
+### script-stderr — how does a VL program say something that is not its output? — RULED, coordinator 2026-12-16
 
-Ruled by the coordinator (the owner may overrule): option (a), `eprint`, the twin of `print`, with
-one change. It is a std export (`std:io` `eprint(msg: string)`), not an ambient builtin, so
-the ambient set shrinks as M5.3 wants rather than grows. It is one host-floor import,
-`__proc_eprint__`, declared by a program that imports `std:io`, so a program that never calls it
-pays nothing and the ABI does not double. Its module is a new small `std:io`, not `std:process`,
-because the use scan declares a std module's floor rows per imported module and `std:process`'s
-include spawning, which the plain JS loader cannot serve. An explicit writer in `std:io` stays the
-end state when it is scheduled. The contract is [std.md STD3.6](../spec/std.md#std3-6). The full open entry, with
-the options weighed: [open-rulings.md at `867f3fb978dd`, line 685](https://github.com/voces/vl/blob/867f3fb978dd690ad7a212bd3cd1d15aa6f0c40b/docs/internals/open-rulings.md?plain=1#L685).
+Ruled by the coordinator (the owner may overrule): the stream form. `std:io` exports
+`type Stream = new i32` with the values `stdout` and `stderr`, and `write<T>(self: Stream, v: T)`
+and `writeLine<T>(self: Stream, v: T)`, called as `stderr.writeLine(x)`; the API's names were
+chosen by the coordinator under the owner's delegation. It replaces the line-only `eprint`. A
+value is rendered as an interpolation hole renders it, so there is no second formatting rule. It
+is a std export, not an ambient builtin, so the ambient set shrinks as M5.3 wants. It is one
+host-floor import, `__io_write__(fd, bytes, newline)`, declared by a program that imports
+`std:io`, so a program that never writes pays nothing. Its module is `std:io`, not
+`std:process`, because the use scan declares a std module's floor rows per imported module and
+`std:process`'s include spawning, which the plain JS loader cannot serve. The contract is
+[std.md STD3.6](../spec/std.md#std3-6). The full open entry, with the options weighed:
+[open-rulings.md at `867f3fb978dd`, line 685](https://github.com/voces/vl/blob/867f3fb978dd690ad7a212bd3cd1d15aa6f0c40b/docs/internals/open-rulings.md?plain=1#L685).
 
 ### fs-directory-mutation — may a VL program make, empty or remove a directory? — CLOSED as shipped, coordinator 2026-12-04
 
