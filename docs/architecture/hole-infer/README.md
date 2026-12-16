@@ -354,6 +354,9 @@ still answer part of a hole's type.
   `fnInferKey`; a UFCS call to a nested `self` function shadowing a top-level name is refused at
   emit meanwhile.
 - `HD_BINOP`'s arm re-mints its own operand in place, beside the shared rule (L2 S5).
+- `min`/`max`/`abs` over a hole are judged at the pin by `compiler/check_leaf_steps.vl:minMaxPinOk`,
+  a rule of their own beside the direct spelling's assignability; removed when they share the
+  float-only intrinsics' judge (`floatIntrPinOk` over `floatIntrWidth`/`intIntrWidth`).
 - The arrow solve (`compiler/check_arrow_shapes.vl:arrowSiteOf`) reads a call's argument arrow at
   the template's shape, so a closure returned two calls deep has its parameter demands read at one
   shape for every binding; removed when the arrow solve reads the row moved under the binding
