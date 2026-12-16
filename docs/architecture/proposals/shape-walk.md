@@ -448,6 +448,35 @@ Such a function would compare through the static view `T`, where `==` compares t
 record underneath (T4.3), so it would be a second equality, and a hash built on it would break
 the contract a keyed container relies on.
 
+## Binary formats: what the walk would need
+
+Nothing below is built. It records what a binary codec written as a shape function needs beyond
+the JSON codec, so the first slices close no door it would use.
+- **Context passed down.** A shape function is an ordinary function, so a format version or a
+  byte order is a parameter (`fromBytes<T>(r, ctx)`) each recursive call passes on. Nothing new.
+- **Per-field codecs.** A field's encoding is its type: a wrapper or a `new` type whose module
+  declares its codec (the Overrides bullet above), and a bit width is a type with a literal
+  argument (`Bits<3>`). There is no attribute syntax, so the walk reads nothing it does not
+  already read.
+- **Conditional fields.** A field present under a context value is a field type the codec's match
+  arms on, read under that parameter: expressible today. A field present according to an earlier
+  field (`version >= 8`) is not: T9.12 reads `x.[f]` only at the walk name, so one field cannot
+  name another. It would need a field-name literal type argument (`Since<"version", 8, i32>`) and
+  `r.[K]`, with `K` a string-literal type naming a field of `T`, checked at the instance and read
+  on a record under construction once definite assignment (S2.3) says the field is set.
+- **Counted lists.** The same addition: `CountedBy<"n", T[]>` reads `r.["n"]` while decoding, and
+  the writer computes the count field from `x.[K].length`, so a count field is a type
+  (`CountOf<"items">`) the writer fills and the reader checks. A field annotation carries only
+  what a type argument can, literals and field names, so every annotation stays invertible for
+  writing; arbitrary expressions over earlier fields stay out.
+- **Field order.** A binary format writes fields in declaration order, and T9.12 walks a flat
+  record in declaration order but a non-flat one in ascending byte order of names. Changing that
+  order later changes the order `toJson` writes fields in. So either a binary codec walks only
+  flat records (T4.8), or the order is decided before the first codec ships.
+- **`f.offset`.** For a flat `T` (T4.8), a field's byte offset as an `i32` literal beside
+  `f.index`, read through `std:buffer`'s typed accessors chosen by `match F`. It is a small
+  addition: flat layout is a fact the check already has, and nothing here forecloses it.
+
 ## Open questions
 
 - A declared bound for a shape function's callers, as the alternative to transitive shape-ness. The
