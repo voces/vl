@@ -1,0 +1,344 @@
+// The native self-hosting fixpoint: stage3 == stage4 with no TS, deno or V8 in the loop.
+// Kind: harness
+// Siblings: scripts/self-compile-pair.vl builds the pair --pair grades; this grades it.
+//
+//   vl run scripts/native-fixpoint.vl                    # stage3 = the seed's build, stage4 = stage3's
+//   vl run scripts/native-fixpoint.vl -- --pair <dir>    # grade a pair scripts/self-compile-pair.vl built
+//
+// Asserts stage3 == stage4 byte for byte and that stage3 runs a program. Needs the seed
+// (build/vl-compiler.wasm: scripts/fetch-seed.sh or scripts/refresh-compiler.sh) and the vl binary
+// (cargo build --release in scripts/vl-host). A fixpoint is an observed compile, never a cached one,
+// and every self-compile runs under scripts/self-compile-gc.sh's collector.
+
+import { programArgs } from "std:args"
+import { stderr, stdout, write, writeLine } from "std:io"
+import {
+  IoError,
+  fileSize,
+  readFile,
+  removeTree,
+  stat,
+  writeTextFile,
+} from "std:fs"
+import { EnvOverride, ProcessOutput, exit, runProgramWith } from "std:process"
+import { decodeUtf8Unchecked } from "std:bytes"
+import { split, startsWith } from "std:str"
+import {
+  envOr,
+  isFile,
+  mktempDirArgs,
+  pyFixed,
+  selfCompileGcEnv,
+} from "./lib/common"
+
+// The scratch directory this run made, removed on every way out: VL has no exit trap (D19614).
+let own = ""
+let root = "."
+let childEnv: EnvOverride[] = []
+
+function quit(code: i32): never {
+  if own != "" { removeTree(own) }
+  exit(code)
+}
+
+function text(b: u8[]): string { return decodeUtf8Unchecked(b, 0, b.length) }
+
+// A shell `$(...)`: the text with every trailing newline removed.
+function subst(s: string): string {
+  let n = s.length
+  while n > 0 && s[n - 1] == 10 { n = n - 1 }
+  return s.slice(0, n)
+}
+
+// `cmd args` from the checkout root under `extra` on top of the run's environment; one that cannot
+// start answers 127, as the shell's does.
+function spawnWith(
+  cmd: string,
+  args: string[],
+  extra: EnvOverride[],
+): ProcessOutput {
+  const env: EnvOverride[] = []
+  for e in childEnv { env.push(e) }
+  for e in extra { env.push(e) }
+  const r = runProgramWith(cmd, args, { cwd: root, stdin: null, env: env })
+  if r is IoError {
+    stderr.writeLine("native-fixpoint: " + cmd + ": " + r.msg)
+    return { code: 127, stdout: [], stderr: [], cpuMicros: null }
+  }
+  return r
+}
+
+function spawn(cmd: string, args: string[]): ProcessOutput {
+  return spawnWith(cmd, args, [])
+}
+
+// A child whose two streams belong to this run's: each is passed on whole once it exits (D19668).
+function passOn(r: ProcessOutput): i32 {
+  stdout.write(text(r.stdout))
+  stderr.write(text(r.stderr))
+  return r.code
+}
+
+// `set -e`: a step that fails ends the run with its code.
+function must(cmd: string, args: string[]) {
+  const rc = passOn(spawn(cmd, args))
+  if rc != 0 { quit(rc) }
+}
+
+function fromRoot(path: string): string {
+  if startsWith(path, "/") { return path }
+  return root + "/" + path
+}
+
+function size(path: string): i64 {
+  const n = fileSize(fromRoot(path))
+  if n is IoError { return 0 }
+  return n
+}
+
+// `vl build compiler/entry.vl -o out --compiler with`.
+function build(out: string, with: string): ProcessOutput {
+  return spawn(
+    vl,
+    ["build", "compiler/entry.vl", "-o", out, "--compiler", with],
+  )
+}
+
+// The names of the custom sections `b` holds from byte `from` on, each after a space, or why the
+// bytes there are not a whole run of non-empty custom sections (`ok` false).
+type Tail = { ok: boolean, said: string }
+
+function tailSections(b: u8[], from: i32): Tail {
+  let names = ""
+  let i = from
+  while i < b.length {
+    if b[i] != 0 {
+      return {
+        ok: false,
+        said: "a non-custom section (id \{b[i]}) at tail byte \{i - from}",
+      }
+    }
+    i = i + 1
+    let sz: i64 = 0
+    let sh: i64 = 1
+    let more = true
+    while more {
+      if i >= b.length {
+        return { ok: false, said: "a truncated section at the end" }
+      }
+      sz = sz + ((b[i] & 127) as i64) * sh
+      sh = sh * 128
+      more = b[i] >= 128
+      i = i + 1
+    }
+    if sz == 0 { return { ok: false, said: "an empty custom section" } }
+    const end = (i as i64) + sz
+    let nl: i64 = 0
+    let nsh: i64 = 1
+    more = true
+    while more {
+      if (i as i64) >= end {
+        return { ok: false, said: "a truncated custom section name" }
+      }
+      if i >= b.length {
+        return { ok: false, said: "a truncated section at the end" }
+      }
+      nl = nl + ((b[i] & 127) as i64) * nsh
+      nsh = nsh * 128
+      more = b[i] >= 128
+      i = i + 1
+    }
+    if (i as i64) + nl > end {
+      if end > (b.length as i64) {
+        return { ok: false, said: "a truncated section at the end" }
+      }
+      return { ok: false, said: "a truncated custom section name" }
+    }
+    if end > (b.length as i64) {
+      return { ok: false, said: "a truncated section at the end" }
+    }
+    names = names + " " + decodeUtf8Unchecked(b, i, nl as! i32)
+    i = end as! i32
+  }
+  return { ok: true, said: names }
+}
+
+// The sanity program stage 3 must compile and run.
+function hello(work: string): string {
+  const p = work + "/hello.vl"
+  writeTextFile(p, "print(6 * 7)\nprint(1 + 2)\n")
+  return p
+}
+
+// `names` is the seed's `--names` build and `stage4` what `names` compiled. A `--names` build is the
+// plain build with custom sections appended, so the fixpoint is `stage4` == the first bytes of
+// `names`, and the rest of `names` must be nothing but its `name` and `vl-src` sections.
+function gradePair(d: string, work: string) {
+  if !isFile(fromRoot(d + "/names.wasm"))
+    || !isFile(fromRoot(d + "/stage4.wasm")) {
+    print("missing \{d}/names.wasm or \{d}/stage4.wasm")
+    quit(1)
+  }
+  const s4 = size(d + "/stage4.wasm")
+  if passOn(spawn("cmp", ["-n", "\{s4}", d + "/names.wasm", d + "/stage4.wasm"]))
+    != 0 {
+    // Tell a broken fixpoint from a `--names` build that stopped being an append.
+    print(
+      "== stage4 differs from names' plain bytes; building plain stage3 to say which ==",
+    )
+    must(
+      vl,
+      [
+        "build",
+        "compiler/entry.vl",
+        "-o",
+        work + "/stage3.wasm",
+        "--compiler",
+        seed,
+      ],
+    )
+    if passOn(spawn("cmp", [work + "/stage3.wasm", d + "/stage4.wasm"])) == 0 {
+      print(
+        "the fixpoint holds, but a --names build no longer starts with the plain build's bytes",
+      )
+    } else {
+      print("NATIVE FIXPOINT FAILED: stage4 differs from stage3")
+    }
+    quit(1)
+  }
+  const bytes = readFile(fromRoot(d + "/names.wasm"))
+  if bytes is IoError {
+    print("native-fixpoint: cannot read \{d}/names.wasm: \{bytes.msg}")
+    quit(1)
+  }
+  const tail = tailSections(bytes, s4 as! i32)
+  if !tail.ok {
+    print(
+      "names.wasm past stage4's \{s4} bytes is not custom sections: \{tail.said}",
+    )
+    quit(1)
+  }
+  if tail.said == "" {
+    print("names.wasm carries no custom sections past its plain bytes")
+    quit(1)
+  }
+  for nm in split(tail.said, " ") {
+    if nm != "" && nm != "name" && nm != "vl-src" {
+      print(
+        "names.wasm carries an unexpected section '\{nm}' past its plain bytes",
+      )
+      quit(1)
+    }
+  }
+  // The sanity program runs on `names`, which is stage 3 as the standalone mode's is, under the
+  // engine configuration stage 4 already compiled it for, so it reuses that `.cwasm` sidecar.
+  print("== stage3 sanity: compiles + runs a program ==")
+  const r = spawnWith(
+    vl,
+    ["run", hello(work), "--compiler", d + "/names.wasm"],
+    [
+      { name: "VL_FUEL", value: "1" },
+      { name: "VL_PROFILE_GUEST", value: work + "/hello.json" },
+    ],
+  )
+  const out = subst(text(r.stdout))
+  if out != "42\n3" {
+    print("stage3 misbehaves: \{out}")
+    stdout.write(text(r.stderr))
+    quit(1)
+  }
+  print(
+    "NATIVE FIXPOINT HOLDS: stage4 == names' plain bytes (\{s4} bytes; tail:\{tail.said})",
+  )
+  quit(0)
+}
+
+if isFile("scripts/native-fixpoint.vl") {
+  root = "."
+} else {
+  const top = runProgramWith(
+    "git",
+    ["rev-parse", "--show-toplevel"],
+    { cwd: null, stdin: null, env: null },
+  )
+  if top is ProcessOutput && top.code == 0 { root = subst(text(top.stdout)) }
+}
+childEnv = selfCompileGcEnv(root)
+childEnv.push({ name: "VL_NO_COMPILE_CACHE", value: "1" })
+const vl = envOr("VL", "scripts/vl-host/target/release/vl")
+let seed = envOr("SEED", "")
+if seed == "" {
+  const fx = spawn("scripts/fixpoint-seed.sh", ["build/vl-compiler.wasm"])
+  stderr.write(text(fx.stderr))
+  if fx.code != 0 { exit(fx.code) }
+  seed = subst(text(fx.stdout))
+}
+const mk = spawn("mktemp", mktempDirArgs("tmp."))
+if mk.code != 0 { exit(passOn(mk)) }
+own = subst(text(mk.stdout))
+const work = own
+
+const vs = stat(fromRoot(vl))
+if vs is IoError || vs.kind != "file" || (vs.mode & 73) == 0 {
+  print(
+    "missing vl binary: \{vl} (cd scripts/vl-host && cargo build --release)",
+  )
+  quit(1)
+}
+if !isFile(fromRoot(seed)) {
+  print(
+    "missing seed: \{seed} (scripts/fetch-seed.sh, or scripts/refresh-compiler.sh)",
+  )
+  quit(1)
+}
+
+const got = programArgs()
+let args: string[] = []
+if got is string[] { args = got }
+if args.length > 0 && args[0] == "--pair" {
+  if args.length < 2 || args[1] == "" {
+    stderr.writeLine("usage: scripts/native-fixpoint.vl -- [--pair <dir>]")
+    quit(1)
+  }
+  gradePair(args[1], work)
+}
+
+print("== stage3: seed compiles the compiler ==")
+const s3 = passOn(build(work + "/stage3.wasm", seed))
+if s3 != 0 { quit(s3) }
+
+print("== stage3 sanity: compiles + runs a program ==")
+const sane = spawn(
+  vl,
+  ["run", hello(work), "--compiler", work + "/stage3.wasm"],
+)
+stderr.write(text(sane.stderr))
+if sane.code != 0 { quit(sane.code) }
+const said = subst(text(sane.stdout))
+if said != "42\n3" {
+  print("stage3 misbehaves: \{said}")
+  quit(1)
+}
+
+// Stage 4 is where a cost regression first shows (stage 3 runs the old compiler; D1090), so its CPU
+// is reported, not wall; its stderr shows only on failure, as the shell's `time` file did.
+print("== stage4: stage3 compiles the compiler ==")
+const s4 = build(work + "/stage4.wasm", work + "/stage3.wasm")
+stdout.write(text(s4.stdout))
+if s4.code != 0 {
+  stdout.write(text(s4.stderr))
+  quit(1)
+}
+
+const same = passOn(
+  spawn("cmp", [work + "/stage3.wasm", work + "/stage4.wasm"]),
+)
+if same != 0 { quit(same) }
+print(
+  "NATIVE FIXPOINT HOLDS: stage3 == stage4 byte-for-byte (\{size(work + "/stage3.wasm")} bytes)",
+)
+const micros = s4.cpuMicros ?? 0
+const cpu = pyFixed((micros as f64) / 1000000.0, 2)
+print("stage4 self-compile CPU \{cpu}s")
+print("SELF_COMPILE_USER_SECONDS=\{cpu}")
+quit(0)

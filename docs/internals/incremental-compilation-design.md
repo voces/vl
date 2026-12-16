@@ -847,7 +847,7 @@ and the unclassified-channel guard.
 - `VL_COMPILE_CACHE_TRACE=log` appends the trace to `<cache dir>/compile/trace.log` instead of
   stderr, and `scripts/compile-cache-stats.vl` counts it: the savings gate's "hit and miss counts
   on one agent day's harness compiles". `.claude/settings.json` sets it for agent sessions.
-- Gate 4: `gate.sh`, `native-fixpoint.sh`, `refresh-compiler.sh --prove-fixpoint` and every
+- Gate 4: `gate.sh`, `native-fixpoint.vl`, `refresh-compiler.sh --prove-fixpoint` and every
   workflow's `env:` set `VL_NO_COMPILE_CACHE=1`, and `nativeEnv` (`tests/support/tree.ts` and
   its Node twin) does for every test spawn. The cache's own tests set it to `0`. The merge
   queue and PR CI therefore prove every compile cold; there is no CI cache.

@@ -56,7 +56,7 @@ the CLI disagree.
 
 **The seed/fixpoint flow std must not break.** ~~The seed is assembled by
 concatenating `compiler/*.vl` + the driver with import lines range-blanked
-(refresh-compiler.sh, native-fixpoint.sh);~~ **STALE AS WRITTEN — corrected
+(refresh-compiler.sh, native-fixpoint.vl);~~ **STALE AS WRITTEN — corrected
 2026-08-23, see the note under D1's Contract.** The seed is now built as a REAL
 module graph (`vl build compiler/entry.vl --compiler $SEED`); `refresh-compiler.sh`
 says so in as many words — *"The compiler is built from REAL `import`/`export`
@@ -176,7 +176,7 @@ compiler-uses-std harder later.
 > document predicts, on the seed that ROADMAP:393 records as UNOPTIMISED.
 >
 > **What is still NOT measured, and is the reason this is a note and not a
-> proposal:** whether `scripts/native-fixpoint.sh` still converges with std in the
+> proposal:** whether `scripts/native-fixpoint.vl` still converges with std in the
 > graph. That is the other half of the price named above ("std sources join the
 > seed assembly + the fixpoint surface — every std edit perturbs the seed"), and
 > it is the part that would actually hurt: a std edit would then perturb the seed
@@ -397,7 +397,7 @@ parallelism, and output capture live). The maintainer's direction: jest-shaped
 ## Slice plan (each slice = corpus cases + native align entries + gates)
 
 Standing gates per slice: `deno task test` green; native sweep no bucket
-regressions; `refresh-compiler.sh` + `native-fixpoint.sh` whenever
+regressions; `refresh-compiler.sh` + `native-fixpoint.vl` whenever
 `compiler/*.vl`/the driver changed; full fixpoint on typecheck/wasmEmit
 slices.
 
