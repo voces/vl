@@ -303,7 +303,7 @@ construct it cannot build, and each goes with the slice named:
   pattern as T9.11's upper bound; the discharge asks it at the arm a call takes. A type match's
   value delivered other than as a returned value (an annotated `let`, an argument, an operand)
   reads the match's template type, the join of every arm, so a call that takes another arm can
-  be refused (D19647). A pattern whose type does not resolve fits no instance, and its
+  be refused. A pattern whose type does not resolve fits no instance, and its
   undeclared name (`if T is Nope`) is reported nowhere.
 - **What the discharge does not seed yet.** The rows' rules run with no hole arguments of the
   reaching call.
