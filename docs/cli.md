@@ -138,12 +138,19 @@ per-user.
 `vl-profile.json` (`--profile=<path>` names another file). Open it at
 [profiler.firefox.com](https://profiler.firefox.com) for a call tree and a flame graph. Frames
 carry your function names and source lines. On stderr it prints the compile time and the run
-time separately, and the program's GC collections and peak live set:
+time separately, the program's GC collections and peak live set, and the ten functions with the
+most samples as the leaf (`self%`), each with the share of samples it is anywhere on the stack
+(`incl%`, a recursive function counted once per sample):
 
 ```
 $ vl run game.vl --profile
 vl: profile: compile 0.130 s, run 5.930 s; 27 GC collections, peak live 131072 KiB
 vl: profile: wrote vl-profile.json (open it at https://profiler.firefox.com)
+vl: profile: 5930 samples; the top 10 by self time:
+    self%   incl%  function
+    61.20   61.20  stepBodies@212
+    18.04   79.24  tick@388
+    ...
 ```
 
 The profile covers the program only, never the compiler. A prebuilt `.wasm` shows names when it

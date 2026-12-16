@@ -2299,11 +2299,24 @@ export function callIsRestPacked(nodeIx: i32) {
 // Parallel to `P.nodes` on `tplHole`'s contract. `1` marks a `Call` whose type is `never` — it
 // cannot return, so `stmtAlwaysExits` ends a path at it (D1972). The checker marks from the call's
 // type; a lint run on a bare parse marks by declaration instead (`markNeverCallsByDecl`).
-export let callNever: SparseTable = sparseNew(0)
+let callNever: SparseTable = sparseNew(0)
+
+// How many times `callNever` has changed: an `exitsMemo` entry read before a change retires.
+let callNeverWrites = 0
 
 export function markCallNever(nodeIx: i32) {
-  if nodeIx < 0 { return 0 }
+  if nodeIx < 0 || callIsNever(nodeIx) { return 0 }
   sparseSet(callNever, nodeIx, 1)
+  callNeverWrites = callNeverWrites + 1
+  return 0
+}
+
+// Empties `callNever` and the exit answers read from it, for a re-parse or a lint that marks by
+// declaration instead.
+export function callNeverReset() {
+  callNever = sparseNew(0)
+  callNeverWrites = callNeverWrites + 1
+  exitsMemo = Map()
   return 0
 }
 
@@ -2570,18 +2583,20 @@ export function memberCallRungOf(callIx: i32) {
   if at != callIx && at >= 0 { return sparseGet(memberCallRung, at) }
   return 0
 }
-// The module table indices of a list's and a string's std home modules (`std:array`, `std:str`)
-// in this program, -1 when the merge left one out (E11.4 step 3).
-export let ufcsHomeArr = -1
-export let ufcsHomeStr = -1
-// Set when a method call on a list or a string found no callee while its home module, held out of
+// The module table index of each std home module (`HOME_SPECS`, in its order) in this program,
+// -1 for one the merge left out (E11.4 step 3).
+let ufcsHomes: i32[] = []
+// Set when a method call on a built-in head found no callee while its home module, held out of
 // this merge, exports the name: the driver then compiles again with the home module merged.
 export let ufcsHomeMissed = false
-export function ufcsHomeSet(arr: i32, str: i32) {
-  ufcsHomeArr = arr
-  ufcsHomeStr = str
+export function ufcsHomeSet(ixs: i32[]) {
+  ufcsHomes = ixs
   ufcsHomeMissed = false
   return 0
+}
+// The module table index of the `k`th home module (`HOME_SPECS`), or -1.
+export function ufcsHomeAt(k: i32): i32 {
+  return if k >= 0 && k < ufcsHomes.length { ufcsHomes[k] } else { -1 }
 }
 export function ufcsHomeMissNote() {
   ufcsHomeMissed = true
@@ -2589,8 +2604,7 @@ export function ufcsHomeMissNote() {
 }
 export function ufcsAliasReset() {
   memberCallRung = sparseNew(0)
-  ufcsHomeArr = -1
-  ufcsHomeStr = -1
+  ufcsHomes = []
   ufcsHomeMissed = false
   ufcsSiteTo = []
   ufcsSiteFrom = []
@@ -4124,7 +4138,46 @@ export function stmtAlwaysExits(ix: i32): boolean {
       i = i + 1
     }
     return false
-  } else if s is IfStmt {
+  } else if s is IfStmt || s is MatchExpr {
+    return joinExitsKept(ix)
+  }
+  return false
+}
+
+// Each `if` and `match` statement's `stmtAlwaysExits`, for the tree as `exitsMemoFresh` stamped
+// it: an enclosing statement reads an inner one's answer in place of walking it again.
+let exitsMemo: {[i32]: boolean} = Map()
+let exitsEpoch = -1
+let exitsNodeN = -1
+let exitsNeverN = -1
+
+// Empties `exitsMemo` when a slot rewrite, an appended node or a `callNever` mark came after it.
+function exitsMemoFresh() {
+  if exitsEpoch == arenaEpoch
+    && exitsNodeN == P.nodes.length
+    && exitsNeverN == callNeverWrites {
+    return 0
+  }
+  exitsMemo = Map()
+  exitsEpoch = arenaEpoch
+  exitsNodeN = P.nodes.length
+  exitsNeverN = callNeverWrites
+  return 0
+}
+
+// `stmtAlwaysExits` of the `if` or `match` at `ix`, kept in `exitsMemo`.
+function joinExitsKept(ix: i32): boolean {
+  exitsMemoFresh()
+  const kept = exitsMemo.get(ix)
+  if kept != null { return kept }
+  const r = joinAlwaysExits(ix)
+  exitsMemo[ix] = r
+  return r
+}
+
+function joinAlwaysExits(ix: i32): boolean {
+  const s = nodeAt(ix)
+  if s is IfStmt {
     // The emitter's lowered bare block runs its arm unconditionally, so it answers as its
     // block does, or the passes on either side of that rewrite would disagree.
     if isBareBlockIf(ix) { return stmtAlwaysExits(s.ifThen) }

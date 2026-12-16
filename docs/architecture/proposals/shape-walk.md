@@ -50,6 +50,10 @@ Complete programs, their output, the refusals and what each call compiles to:
   (`compiler/check_shape_tpl.vl:shapeArmsAbove`), and a reader of the body at a call's bindings
   skips the function's own type arms (`compiler/check_relate_core.vl:ownTypeArms`), so no
   relation at an instance reads a returned value's join over arms that instance does not take.
+- **An `infer` binding read as the outer name it hides.** Each binding is named by identity
+  (`shapeInferName`), which its type variable, the key and each substitution read. The spelling
+  the discharge's step also carries reaches the environment a written name resolves in, innermost
+  first; a by-name reader of the step's bindings takes the first entry, which is the encloser's.
 - **A read inside an arm typed differently from the instance's read of it.** The arm's receiver
   is read as `readonly E[]` or `string`, a supertype of every `T` that takes the arm, so a read is
   the instance's read with the `infer` names bound (a sub-word element is refused), and no write
@@ -63,6 +67,11 @@ Complete programs, their output, the refusals and what each call compiles to:
     first, to the declaring function and type parameter index, or to the pattern or walk that
     binds an `infer` or walk name (`compiler/check_shape_decl.vl:shapeResolve`). Every reader of a
     subject reads that resolution.
+  - An `infer` binding's name: `compiler/check_shape_record.vl:shapeInferName`, its row's spelling
+    made unique. Its type variable, the discharge's bindings (`armStep`), the key's substitution and
+    the re-check's environment read that name; only a reader of written text (an annotation, a
+    pattern, a subject) reads the spelling, innermost first. A name the pattern writes again fits
+    only the type its `infer` bound (`inferShapeBind`).
   - The node representation: the field walk, the record walk, `x.[f]`, `refuse` and `finish` are
     each a `compiler/ast.vl:ShapeForm`, a node variant every exhaustive match over `Node` names. A
     type match stays a `MatchExpr` and a type test an `IsExpr`, each marked by its row, because
@@ -183,6 +192,32 @@ Complete programs, their output, the refusals and what each call compiles to:
     (the arm taken, the field walked).
   - The discharge is a closure over the parts of the call's types (T9.11). Parts are finite, so it
     ends.
+- **A match's value (design, parked against R4-6's delivery enumeration).** Invariant: a match value's type at a
+  key is the taken arm's leaf type there. A type match, or the type-test chain it lowers to, whose
+  value is read other than as a returned value (an annotated `let`, an argument, an operand, a
+  binding later read) takes a name: a gradual type variable of the frame made as an `infer`
+  variable is (`tyIsGradualParam` holds), named for its binding site, the match node. It takes none when its arms' types after `valueJoinArmTys`, with
+  `never`-typed arms dropped, are one type: that join stands, as for uniform `string` arms, and a literal arm
+  taking a sibling's width.
+  - At the template a named match's value is delivered once, as the name, a deferred row on the
+    existing gradual path (`const r: T = y` with `y: V` passes and defers today); leaf-by-leaf
+    delivery stays only for a returned match. A row holding a match-value name is owned by that
+    match (`bndOwnerNow`, the match registered in `bndArmFn`), so the existing
+    `bndArmFnOf(fn) >= 0` skips in `argCstrsHold` and `bndNextRow` leave it to the discharge,
+    which asks it at a key with that key's match-value bindings beside its type parameters.
+    `bndPush` faults on a row holding a match-value name whose owner is no match.
+  - The discharge records the name at each key: the taken arm's leaves (`valueTailLeaves`) at
+    the key's recorded bindings (the arm's `infer` names, and each inner match's name, recorded
+    first, after the arm's walk), joined over that arm only. A match the walk does not reach
+    (`recordRest`) records its arm's type the same way, taken arm first, then each inner match
+    under an untaken arm, as `shapeEveryInferAt` orders `infer` names.
+  - The key binds the name as an entry from that record (inst page, Arm names), so every reader
+    of the instance substitutes it; a container or record over the name (`{ v: match … }`) is
+    substituted through it and has no row of its own. A `??` over the name joins as one over a
+    declared type parameter does (`coalParamDefault`).
+  - An instance's re-check types a decided type test's chain at its taken branch
+    (`check_node_rules.vl:checkIfTail`), so the match node itself agrees with the entry.
+  - A returned match keeps its per-leaf delivery, each closed leaf checked under its arm.
 - **A shape function as a value.** Where the expected type or explicit type arguments fix every
   type parameter (`xs.map(label)` with `xs: string[]`), the name is the instance at that vector.
   The vector is solved by the producer that already instances a generic named as a value at a
@@ -261,6 +296,7 @@ Complete programs, their output, the refusals and what each call compiles to:
 - `compiler/check_shape_tpl.vl`: a type match and a type test checked at the template
   (`checkShapeTest`), and each arm entered as the owner of its obligations
   (`shapeArmEnter`); the arm loop itself is the match's own (`check_match.vl:checkShapeMatchArms`).
+- `compiler/check_shape_record.vl:shapeInferName`: the name an `infer` binding is read by.
 - `compiler/check_shape_record.vl:shapeArmViewOf`: the type a receiver of an arm's subject is
   read as, which `compiler/check_cstr_rows.vl:tpGradualRecv` answers for a bare type-variable
   receiver.
@@ -301,12 +337,10 @@ construct it cannot build, and each goes with the slice named:
     after it;
   - every `ShapeForm`, detached or not, is lowered to a recovery leaf once checked, except
     `finish` and `refuse` outside a detached body, which the check types.
-- **A written type argument naming an `infer` name** (`label<U>(x)` in the `(infer U) | null`
-  arm) is refused at the declaration (`compiler/check_shape_decl.vl:shapeInferTyArgs`): an
-  `infer` name binds in `inst`'s substitution reader, which INST I3 builds, and the monomorphizer
-  substitutes a key's own bindings only. The same call without type arguments runs. Removed with
-  I3. A type test or cast whose written type names an `infer` name is refused beside it: the
-  discharge records no test-at-key fact for it yet.
+- **A type test or cast whose written type names an `infer` name** is refused at the
+  declaration (`compiler/check_shape_decl.vl:shapeInferTyArgs`): the discharge records no
+  test-at-key fact for it yet. A written type argument naming one runs: the key binds
+  the name (inst page, Arm names).
 - **The "not built yet" refusals**, removed by 1c-2, the T9.13 PR and the value slice: each
   reference to a shape function whose body is detached, and a detached one nothing references; a
   shape function or passer that holds a lambda or nested function
@@ -359,10 +393,10 @@ construct it cannot build, and each goes with the slice named:
   place, are refused until they ask `tpGradualRecv`. The
   `(infer U) | null` arm is the exception T9.11 states: a value of `T` a test against `null`
   narrows is a `U`. A match or test whose subject is no type parameter of the function (an `infer`
-  or walk name) still detaches. A type match's
-  value delivered other than as a returned value (an annotated `let`, an argument, an operand)
-  reads the match's template type, the join of every arm, so a call that takes another arm can
-  be refused; removed by 1c-2's typing of the match node at the arm its instance takes. A pattern whose type does not resolve fits no instance, and its
+  or walk name) still detaches.  A type match's
+  value delivered other than as a returned value reads the match's template type, the join of
+  every arm, so a call that takes another arm can be refused; removed by the match-value name
+  (A match's value, above), once R4-6's delivery enumeration gives its rows one owner. A pattern whose type does not resolve fits no instance, and its
   undeclared name (`if T is Nope`) is reported nowhere.
 - **What the discharge does not seed yet.** The rows' rules run with no hole arguments of the
   reaching call.
@@ -406,9 +440,10 @@ construct it cannot build, and each goes with the slice named:
   - *Sub-word elements.* `(infer E)[]` at `u8[]` binds `E` to the element type while the instance
     reads an `i32`, so the discharge refuses a call that binds an `infer` name to a sub-word
     integer, by that contract (`compiler/check_shape_discharge.vl:subWordRefuse`).
-  - *Instances.* The re-check at each key substitutes `T` and each `infer` name
-    (`shapeInferPush`); emit substitutes a key's own bindings only, so a narrowed local typed by
-    an `infer` name waits for INST I3.
+  - *Instances.* The re-check at each key substitutes `T`, and each `infer` binding under its
+    identity name and its spelling (`shapeInferPush`). An annotation in the arm body resolves a
+    declared type of the `infer` name's spelling before the arm's binding (gap; the step resolves
+    the arm body's annotations in the arm's scope).
   - *Patterns.* The discharge's fit and its bindings are one function over the pattern's banked
     type (`compiler/check_shape_discharge.vl:inferPatBind`), read by `fits`, `armStep` and
     `untakenInferSet`. A pattern holding an `infer` name that is not one of T9.11's four (a
@@ -976,10 +1011,13 @@ for what it rules (its `Why:` lines); this record keeps the alternatives.
 44. **May an `infer` name reuse a name in scope?** Raised by: the infer sub-slice's architecture
     review (a reused `U` collided with the function's own in the discharge's key).
     - Options: hide the outer name, as S3.3 does for ordinary bindings; refuse it.
-    - Decision: refused, as is a name bound twice in one pattern: an exception to S3.3 for `infer`
-      names, chosen by the coordinator. The owner may overrule.
-    - Reason: a name already in scope, written in a pattern, could mean a new binding or a match
-      against the outer type, and languages disagree; refusing chooses neither, and a rename always
-      works. It narrows nothing S3.3 permits for ordinary bindings.
-    - Open: whether a walk name joins the rule, decided with the walk; a declared type of the
-      same name stays hidden, as S3.3 says.
+    - Decision: hidden until the arm ends, as S3.3 says; a name bound twice in one pattern is
+      refused, S3.3's own one-binding-per-scope rule. Owner's ruling.
+    - Decision: a name written again anywhere in its pattern, before or after its `infer`, names
+      that binding, and the binder checks both places agree (`inferShapeBind`). Coordinator's
+      ruling.
+    - Reason: the `infer` keyword marks a new binding, so a pattern never reads the name as the
+      outer type. The binding is named by identity (`compiler/check_shape_record.vl:shapeInferName`),
+      the row's spelling made unique, in its type variable, the discharge's key and each
+      substitution, so a hidden name never meets the one it hides.
+    - Open: whether a walk name joins the rule, decided with the walk.
