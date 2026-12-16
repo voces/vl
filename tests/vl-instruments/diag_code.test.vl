@@ -1,0 +1,953 @@
+// The diagnostic category-code ABI (`diagCodeLen`/`diagCodeByte`, review N24) and its data twin
+// (`diagDataLen`/`diagDataByte`). An emitter-capability rejection, a program the type system
+// accepts but codegen cannot lower, is raised on a distinct channel with the stable
+// `unsupported-lowering` code, so tooling can tell codegen maturity from a soundness verdict; both
+// are errors (`checkSrc` rc 2). A code is a bare category: what a category must say rides the
+// payload, netstring encoded (`typecheck.diagDataField`), read here by `decodeDiagData`, which
+// pins the format's edge cases too. A diagnostic without data answers a zero-length payload.
+
+import { fail, it } from "std:test"
+import { WasmInstance, dropWasm } from "std:wasm"
+import { sort } from "std:array"
+import { endsWith, join, startsWith } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import {
+  Mod,
+  bytes,
+  call,
+  caseText,
+  freshSeed,
+  loadGraph,
+  modSrc,
+  push,
+  str,
+} from "../vl/support/seed"
+
+// A decoded payload: each key with its values in wire order, keys in first-appearance order.
+type Field = { key: string, vals: string[] }
+
+// `bytes` as netstrings read as alternating key and value; a repeated key is a list. A malformed
+// payload (no terminator, an empty or non-digit length, a length past the end, an odd field
+// count) decodes to no field at all: half an answer is worse than none.
+function decodeDiagData(b: u8[]): Field[] {
+  const fields: string[] = []
+  let i = 0
+  while i < b.length {
+    let colon = i
+    while colon < b.length && b[colon] != 58 { colon = colon + 1 }
+    if colon == i || colon == b.length { return [] }
+    let len = 0
+    let d = i
+    while d < colon {
+      const digit = (b[d] as i32) - 48
+      if digit < 0 || digit > 9 { return [] }
+      len = len * 10 + digit
+      d = d + 1
+    }
+    const start = colon + 1
+    const end = start + len
+    if end >= b.length || b[end] != 44 { return [] }
+    const v: u8[] = []
+    let j = start
+    while j < end {
+      v.push(b[j])
+      j = j + 1
+    }
+    fields.push(decodeUtf8Lossy(v))
+    i = end + 1
+  }
+  if fields.length % 2 != 0 { return [] }
+  const out: Field[] = []
+  let k = 0
+  while k < fields.length {
+    let hit = false
+    for f in out {
+      if f.key == fields[k] {
+        f.vals.push(fields[k + 1])
+        hit = true
+      }
+    }
+    if !hit { out.push({ key: fields[k], vals: [fields[k + 1]] }) }
+    k = k + 2
+  }
+  return out
+}
+
+function quote(s: string): string {
+  let out = "\""
+  for cp in s {
+    if cp == 34 { out = out + "\\\"" }
+    else if cp == 92 { out = out + "\\\\" }
+    else { out = out + fromCodePoint(cp) }
+  }
+  return out + "\""
+}
+
+// `d` as JSON, keys in the order given.
+function render(d: Field[]): string {
+  const parts: string[] = []
+  for f in d {
+    const vs: string[] = []
+    for v in f.vals { vs.push(quote(v)) }
+    parts.push(quote(f.key) + ":[" + join(vs, ",") + "]")
+  }
+  return "{" + join(parts, ",") + "}"
+}
+
+// `d` with its keys sorted, the order-free form two payloads compare by.
+function norm(d: Field[]): string {
+  const s: Field[] = []
+  for f in d { s.push(f) }
+  sort(s, (a: Field, b: Field): boolean => a.key < b.key)
+  return render(s)
+}
+
+// One diagnostic's three channels: sentence, category code, decoded payload; `raw` is the
+// payload undecoded, so a format change shows in the failure message.
+type Diag = { message: string, code: string, data: Field[], raw: string }
+
+function show(d: Diag): string {
+  return "{\"message\":"
+    + quote(d.message)
+    + ",\"code\":"
+    + quote(d.code)
+    + ",\"data\":"
+    + render(d.data)
+    + ",\"raw\":"
+    + quote(d.raw)
+    + "}"
+}
+
+function showAll(ds: Diag[]): string {
+  const parts: string[] = []
+  for d in ds { parts.push(show(d)) }
+  return "[" + join(parts, ",") + "]"
+}
+
+function diagAt(i: WasmInstance, k: i32): Diag {
+  const data = bytes(i, "diagDataLen", "diagDataByte", [k])
+  return {
+    message: str(i, "diagMsgLen", "diagMsgAt", [k]),
+    code: str(i, "diagCodeLen", "diagCodeByte", [k]),
+    data: decodeDiagData(data),
+    raw: decodeUtf8Lossy(data),
+  }
+}
+
+type Checked = { rc: i32, diags: Diag[] }
+
+function diagsAfter(i: WasmInstance, rc: i32): Checked {
+  const diags: Diag[] = []
+  if rc != 0 {
+    const n = call(i, "diagCount", [])
+    let k = 0
+    while k < n {
+      diags.push(diagAt(i, k))
+      k = k + 1
+    }
+  }
+  return { rc: rc, diags: diags }
+}
+
+// Check `src` on `i`; each diagnostic's three channels.
+function check(i: WasmInstance, src: string): Checked {
+  const _m = call(i, "modReset", [])
+  const _s = call(i, "srcReset", [])
+  push(i, "srcPush", src)
+  return diagsAfter(i, call(i, "checkSrc", []))
+}
+
+// Check `entrySrc` with `mods` served to the module fetch loop (a key it lacks is committed
+// absent); each diagnostic's three channels.
+function checkGraph(
+  i: WasmInstance,
+  entryKey: string,
+  entrySrc: string,
+  mods: Mod[],
+): Checked {
+  const _k = loadGraph(i, entryKey, entrySrc, (k) => modSrc(mods, k))
+  return diagsAfter(i, call(i, "checkSrc", []))
+}
+
+// Fail unless `got` equals `want`, both read order-free.
+function sameData(got: Field[], want: Field[], where: string) {
+  if norm(got) != norm(want) {
+    fail(where + ": expected data " + render(want) + ", got " + render(got))
+  }
+}
+
+function wantRc(c: Checked, rc: i32, stage: string) {
+  if c.rc != rc { fail("expected rc \{rc} (" + stage + "), got \{c.rc}") }
+}
+
+// The one diagnostic of a type-stage rejection.
+function one(c: Checked): Diag {
+  wantRc(c, 2, "type stage")
+  if c.diags.length != 1 {
+    fail("expected 1 diagnostic, got: " + showAll(c.diags))
+  }
+  return c.diags[0]
+}
+
+function fresh(): WasmInstance { return freshSeed() }
+
+it(
+  "diag-code: an emitter-capability rejection carries `unsupported-lowering`",
+  () => {
+    const i = fresh()
+    // A test-only capability refusal (`setTestUnsupported`, unreachable from a user program): what
+    // this pins is the channel, that a capability admission carries a stable code.
+    const _t = call(i, "setTestUnsupported", [1])
+    const d = one(
+      check(
+        i,
+        "function go() {\n  __vl_test_unsupported__()\n}\ngo()\n",
+      ),
+    )
+    i.dropWasm()
+    if d.code != "unsupported-lowering" {
+      fail("expected code \"unsupported-lowering\", got: " + show(d))
+    }
+  },
+)
+
+it("diag-code: a type-soundness rejection carries no code", () => {
+  const i = fresh()
+  const d = one(check(i, "const x: i32 = \"nope\"\nprint(x)\n"))
+  i.dropWasm()
+  if d.code != "" { fail("expected an empty code, got: " + show(d)) }
+})
+
+it("diag-code: a parse diagnostic carries no code", () => {
+  const i = fresh()
+  const c = check(i, "let = 1\n")
+  i.dropWasm()
+  wantRc(c, 1, "parse stage")
+  if c.diags.length == 0 { fail("expected a parse diagnostic") }
+  for d in c.diags {
+    if d.code != "" { fail("expected an empty code, got: " + show(d)) }
+  }
+})
+
+// Whether `msg` concedes the program is buildable.
+function concedes(msg: string): boolean {
+  return msg.includes("not yet supported by codegen")
+    || msg.includes("no lowering")
+}
+
+// The print domain is a rule: a container is outside `print`'s domain, refused as a plain type
+// error with no category code (D711); the refusal must not drift onto the capability channel.
+it(
+  "diag-code: print of a CONTAINER is a domain error, carrying no code",
+  () => {
+    const i = fresh()
+    const d = one(check(i, "const xs = [1, 2, 3]\nprint(xs)\n"))
+    i.dropWasm()
+    if d.code != "" {
+      fail(
+        "expected an empty code (a domain error, not a capability admission), got: "
+          + show(d),
+      )
+    }
+    if !d.message.includes("print expects one scalar or string value") {
+      fail("expected the domain sentence, got: " + show(d))
+    }
+    if concedes(d.message) {
+      fail(
+        "a domain rejection must not concede the program is buildable: " + show(d),
+      )
+    }
+  },
+)
+
+// Map equality is the same split (D754): a map's entries are insertion-ordered, so `==` is a
+// language decision, not a missing core, and stays off the capability channel.
+it("diag-code: `==` over a MAP is a domain error, carrying no code", () => {
+  const i = fresh()
+  const d = one(
+    check(
+      i,
+      "const a: {[string]: i32} = Map()\nconst b: {[string]: i32} = Map()\nprint(a == b)\n",
+    ),
+  )
+  i.dropWasm()
+  if d.code != "" {
+    fail(
+      "expected an empty code (a domain error, not a capability admission), got: "
+        + show(d),
+    )
+  }
+  if !d.message.includes("a map has no defined value equality") {
+    fail("expected the domain sentence, got: " + show(d))
+  }
+  if concedes(d.message) {
+    fail(
+      "a domain rejection must not concede the program is buildable: " + show(d),
+    )
+  }
+})
+
+// D1230: `ufcs-not-imported` carries an answer (which name, from which modules, on what
+// receiver) so a quick-fix can write the import; the code stays a bare category and the answer
+// rides `data`, where a repeated key is a list.
+
+const LIB_SRC = "export type Box = { v: i32 }\nexport function box(v: i32): Box { return { v: v } }\n"
+
+// `area` lives outside Box's home module, an orphan extension a type-bound call does not reach;
+// `extMark` and `other` only pull the module into the graph.
+const EXT_SRC = "import { Box } from \"./lib\"\n"
+  + "export function area(self: Box): i32 { return self.v * self.v }\n"
+  + "export function extMark(): i32 { return 0 }\n"
+
+const MORE_SRC = "import { Box } from \"./lib\"\n"
+  + "export function area(self: Box): i32 { return self.v + self.v }\n"
+  + "export function other(): i32 { return 1 }\n"
+
+const UFCS_ENTRY = "import { box } from \"./lib\"\nimport { extMark } from \"./ext\"\n"
+  + "print(extMark())\nprint(box(5).area())\n"
+
+it(
+  "diag-code: an un-imported UFCS method carries `ufcs-not-imported` + payload",
+  () => {
+    const i = fresh()
+    const d = one(
+      checkGraph(
+        i,
+        "/w/entry.vl",
+        UFCS_ENTRY,
+        [
+          { key: "/w/lib.vl", src: LIB_SRC },
+          { key: "/w/ext.vl", src: EXT_SRC },
+        ],
+      ),
+    )
+    i.dropWasm()
+    if d.code != "ufcs-not-imported" {
+      fail("expected the bare category, got: " + show(d))
+    }
+    sameData(
+      d.data,
+      [
+        { key: "member", vals: ["area"] },
+        { key: "modules", vals: ["./ext"] },
+        { key: "recv", vals: ["Box"] },
+      ],
+      "one candidate module",
+    )
+    // The wire bytes, exactly: a netstring per field, key then value.
+    const wantRaw = "6:member,4:area,7:modules,5:./ext,4:recv,3:Box,"
+    if d.raw != wantRaw {
+      fail("expected payload bytes " + quote(wantRaw) + ", got " + quote(d.raw))
+    }
+    // The module specifier is the file's own import text, not the resolved key.
+    if d.raw.includes("/w/ext.vl") {
+      fail(
+        "the payload must carry the SPECIFIER, not the resolved key: " + show(d),
+      )
+    }
+  },
+)
+
+it(
+  "diag-code: TWO candidate modules ride ONE diagnostic, one field each",
+  () => {
+    const i = fresh()
+    // Two orphan modules export an `area(self: Box)`; a quick-fix offers one action per listed
+    // module, so the candidates are a field of one diagnostic.
+    const c = checkGraph(
+      i,
+      "/w/entry.vl",
+      "import { box } from \"./lib\"\n"
+        + "import { extMark } from \"./ext\"\n"
+        + "import { other } from \"./more\"\n"
+        + "print(extMark())\n"
+        + "print(other())\n"
+        + "print(box(5).area())\n",
+      [
+        { key: "/w/lib.vl", src: LIB_SRC },
+        { key: "/w/ext.vl", src: EXT_SRC },
+        { key: "/w/more.vl", src: MORE_SRC },
+      ],
+    )
+    i.dropWasm()
+    wantRc(c, 2, "type stage")
+    if c.diags.length != 1 {
+      fail(
+        "expected exactly 1 diagnostic for 2 candidates, got: " + showAll(c.diags),
+      )
+    }
+    const d = c.diags[0]
+    if d.code != "ufcs-not-imported" {
+      fail("expected the bare category, got: " + show(d))
+    }
+    sameData(
+      d.data,
+      [
+        { key: "member", vals: ["area"] },
+        { key: "modules", vals: ["./ext", "./more"] },
+        { key: "recv", vals: ["Box"] },
+      ],
+      "two candidate modules",
+    )
+  },
+)
+
+it(
+  "diag-code: a member with no self-function anywhere keeps the plain sentence",
+  () => {
+    const i = fresh()
+    // The control, in the same graph shape: a code here would mean the enrichment fired on every
+    // unresolved member.
+    const d = one(
+      checkGraph(
+        i,
+        "/w/entry.vl",
+        "import { box } from \"./lib\"\nprint(box(5).nosuch())\n",
+        [{ key: "/w/lib.vl", src: LIB_SRC }],
+      ),
+    )
+    i.dropWasm()
+    if d.code != "" { fail("expected an empty code, got: " + show(d)) }
+    sameData(d.data, [], "an uncoded diagnostic")
+    if !d.message.includes("no field 'nosuch' on Box") {
+      fail("expected the plain member sentence, got: " + show(d))
+    }
+  },
+)
+
+// The round-trip is why the channel is length-prefixed: the receiver holds every separator the
+// old packed code used, `=`, `"` and `|`, and two non-ASCII characters, so a byte length and a
+// character count disagree by two.
+it(
+  "diag-code: a payload holding `;` `,` `|` `\"` and non-ASCII round-trips exactly",
+  () => {
+    const i = fresh()
+    const recv = "{a: i32, tag: \"a;b,c|d\" | \"éè\"}"
+    const d = one(
+      checkGraph(
+        i,
+        "/w/entry.vl",
+        "import { mk } from \"./n\"\nprint(mk().toEqual())\n",
+        [
+          {
+            key: "/w/n.vl",
+            src: "export function mk(): "
+              + recv
+              + " { return { a: 1, tag: \"éè\" } }\n"
+              + "export function toEqual(self: "
+              + recv
+              + "): i32 { return 1 }\n",
+          },
+        ],
+      ),
+    )
+    i.dropWasm()
+    sameData(
+      d.data,
+      [
+        { key: "member", vals: ["toEqual"] },
+        { key: "modules", vals: ["./n"] },
+        { key: "recv", vals: [recv] },
+      ],
+      "a receiver full of separators",
+    )
+    // The length is a UTF-8 byte count: 31 characters, 33 bytes.
+    if !d.raw.includes("33:" + recv + ",") {
+      fail("expected a 33-byte netstring for the receiver, got " + quote(d.raw))
+    }
+  },
+)
+
+// D1570: `ufcs-not-method`, the near miss: the name is in scope and the UFCS rule turned it down
+// (a first parameter not named `self`, an arity outside the range, a `self` of another type).
+// `reason` is what a quick-fix dispatches on; `declLine`/`declCol` are where a rename lands.
+
+function ufcsData(
+  member: string,
+  recv: string,
+  reason: string,
+  param: string,
+  line: string,
+  col: string,
+): Field[] {
+  return [
+    { key: "member", vals: [member] },
+    { key: "recv", vals: [recv] },
+    { key: "reason", vals: [reason] },
+    { key: "param", vals: [param] },
+    { key: "declLine", vals: [line] },
+    { key: "declCol", vals: [col] },
+  ]
+}
+
+it(
+  "diag-code: a non-`self` first parameter carries `ufcs-not-method` + payload",
+  () => {
+    const i = fresh()
+    const d = one(
+      check(
+        i,
+        "type Cursor = { pos: i32 }\n"
+          + "function skipTags(c: Cursor): i32 { return c.pos + 1 }\n"
+          + "const cur: Cursor = { pos: 3 }\n"
+          + "print(cur.skipTags())\n",
+      ),
+    )
+    i.dropWasm()
+    if d.code != "ufcs-not-method" {
+      fail("expected the bare category, got: " + show(d))
+    }
+    // `declLine` is 1-based and `declCol` 0-based, the front end's convention; it points at the
+    // parameter, which is what a rename edits.
+    sameData(
+      d.data,
+      ufcsData("skipTags", "Cursor", "self-name", "c", "2", "18"),
+      "the `self`-name gate",
+    )
+    if !d.message.includes("its first parameter is named `c`, not `self`") {
+      fail("expected the rule in the sentence, got: " + show(d))
+    }
+  },
+)
+
+// D1654: the same sentence under a merge, where it went missing: a file that imported anything
+// got `no field 'skipTags' on Cursor` and lost the payload. Both faces: the declaration in the
+// entry, and in the dependency, whose position names the other file.
+
+it(
+  "diag-code: the `self`-name payload survives a merge (declaration in the entry)",
+  () => {
+    const i = fresh()
+    const d = one(
+      checkGraph(
+        i,
+        "/w/entry.vl",
+        "import { bump } from \"./lib2\"\n"
+          + "type Cursor = { pos: i32 }\n"
+          + "function skipTags(c: Cursor): i32 { return c.pos + bump(1) }\n"
+          + "const cur: Cursor = { pos: 3 }\n"
+          + "print(cur.skipTags())\n",
+        [
+          {
+            key: "/w/lib2.vl",
+            src: "export function bump(a: i32): i32 { return a + 1 }\n",
+          },
+        ],
+      ),
+    )
+    i.dropWasm()
+    if d.code != "ufcs-not-method" {
+      fail("the merge lost the category: " + show(d))
+    }
+    // Counted in the entry: `function ` is 9 characters, `skipTags` 8 more, then `(`, so `c` is
+    // column 18 of line 3.
+    sameData(
+      d.data,
+      ufcsData("skipTags", "Cursor", "self-name", "c", "3", "18"),
+      "the `self`-name gate under a merge",
+    )
+  },
+)
+
+it(
+  "diag-code: the `self`-name payload points into the DEPENDENCY that declares it",
+  () => {
+    const i = fresh()
+    const c = checkGraph(
+      i,
+      "/w/entry.vl",
+      "import { Cursor, skipTags } from \"./lib2\"\n"
+        + "const cur: Cursor = { pos: 3 }\n"
+        + "print(cur.skipTags())\n",
+      [
+        {
+          key: "/w/lib2.vl",
+          src: "export type Cursor = { pos: i32 }\n"
+            + "export function skipTags(c: Cursor): i32 { return c.pos + 1 }\n",
+        },
+      ],
+    )
+    i.dropWasm()
+    wantRc(c, 2, "type stage")
+    if c.diags.length == 0 || c.diags[0].code != "ufcs-not-method" {
+      fail("the merge lost the category: " + showAll(c.diags))
+    }
+    // Counted in lib2.vl: `export ` 7 characters, `function ` 9, `skipTags` 8, then `(`, so `c` is
+    // column 25 of line 2.
+    sameData(
+      c.diags[0].data,
+      ufcsData("skipTags", "Cursor", "self-name", "c", "2", "25"),
+      "the `self`-name gate across a module boundary",
+    )
+  },
+)
+
+it(
+  "diag-code: a `self` of another type reports `receiver`, not a missing field",
+  () => {
+    const i = fresh()
+    const d = one(
+      check(
+        i,
+        "type Cursor = { pos: i32 }\n"
+          + "type Span = { lo: i32, hi: i32 }\n"
+          + "function widen(self: Span): i32 { return self.hi - self.lo }\n"
+          + "const cur: Cursor = { pos: 3 }\n"
+          + "print(cur.widen())\n",
+      ),
+    )
+    i.dropWasm()
+    if d.code != "ufcs-not-method" {
+      fail("expected the bare category, got: " + show(d))
+    }
+    // `param` is `self` here and the rename is not the fix; `reason` is what says so.
+    sameData(
+      d.data,
+      ufcsData("widen", "Cursor", "receiver", "self", "3", "15"),
+      "the receiver gate",
+    )
+  },
+)
+
+it(
+  "diag-code: an unresolved member with no function of that name keeps the plain sentence",
+  () => {
+    const i = fresh()
+    // The control for D1570: `nowhere` is neither a field nor a function.
+    const d = one(
+      check(
+        i,
+        "type Cursor = { pos: i32 }\nconst cur: Cursor = { pos: 3 }\nprint(cur.nowhere())\n",
+      ),
+    )
+    i.dropWasm()
+    if d.code != "" { fail("expected an empty code, got: " + show(d)) }
+    sameData(d.data, [], "an uncoded diagnostic")
+    if !d.message.includes("no field 'nowhere' on Cursor") {
+      fail("expected the plain member sentence, got: " + show(d))
+    }
+  },
+)
+
+it(
+  "diag-code: `ufcs-not-imported` still wins when the name is not in scope",
+  () => {
+    const i = fresh()
+    // Precedence: D1230's answer is the actionable one when the name can be imported, so it is
+    // asked first.
+    const d = one(
+      checkGraph(
+        i,
+        "/w/entry.vl",
+        UFCS_ENTRY,
+        [
+          { key: "/w/lib.vl", src: LIB_SRC },
+          { key: "/w/ext.vl", src: EXT_SRC },
+        ],
+      ),
+    )
+    i.dropWasm()
+    if d.code != "ufcs-not-imported" {
+      fail("D1230 must keep winning, got: " + show(d))
+    }
+  },
+)
+
+// D1588: `range-never-runs`. A constant range whose direction contradicts its step never runs;
+// the folded numbers ride `data`. `step` is `1` for a defaulted step: the payload spells what the
+// loop would do, the message what the author wrote.
+
+it(
+  "diag-code: a never-running constant range carries `range-never-runs` + from/to/step",
+  () => {
+    const i = fresh()
+    const d = one(
+      check(i, "let n = 0\nfor i in 3 to 0 { n = n + i }\nprint(n)\n"),
+    )
+    i.dropWasm()
+    if d.code != "range-never-runs" {
+      fail("expected the D1588 category, got: " + show(d))
+    }
+    sameData(
+      d.data,
+      [
+        { key: "from", vals: ["3"] },
+        { key: "to", vals: ["0"] },
+        { key: "step", vals: ["1"] },
+      ],
+      "defaulted step",
+    )
+    if !startsWith(
+        d.message,
+        "this range never runs: `3 to 0` counts up (step 1)",
+      ) {
+      fail("unexpected sentence: " + show(d))
+    }
+  },
+)
+
+// `step 0` never advances: the same category, with non-constant bounds, so `step` alone.
+it("diag-code: `step 0` carries the same category with `step` alone", () => {
+  const i = fresh()
+  const d = one(
+    check(
+      i,
+      "let lo = 0\nlet hi = 9\nfor i in lo to hi step 0 { print(i) }\n",
+    ),
+  )
+  i.dropWasm()
+  if d.code != "range-never-runs" {
+    fail("expected the D1588 category, got: " + show(d))
+  }
+  sameData(d.data, [{ key: "step", vals: ["0"] }], "non-constant bounds")
+  if d.message != "a range with `step 0` never advances" {
+    fail("unexpected sentence: " + show(d))
+  }
+})
+
+// The runtime contract: a non-constant wrong-order range raises nothing and runs zero times.
+it("diag-code: a non-constant wrong-order range raises no diagnostic", () => {
+  const i = fresh()
+  const c = check(
+    i,
+    "let lo = 3\nlet hi = 0\nlet n = 0\nfor i in lo to hi { n = n + 1 }\nprint(n)\n",
+  )
+  i.dropWasm()
+  if c.rc != 0 { fail("expected rc 0, got \{c.rc}: " + showAll(c.diags)) }
+})
+
+// The decoder itself, with no seed.
+
+it("diag-data: an empty payload decodes to an empty record", () => {
+  const got = decodeDiagData([])
+  if got.length != 0 { fail("expected {}, got " + render(got)) }
+})
+
+it("diag-data: a value may hold the framing characters", () => {
+  // `3:,` would be a field whose entire value is a comma; `1::` one that is a colon.
+  const got = decodeDiagData("1:a,3:x,y,1:b,1::,".bytes())
+  if render(got) != "{\"a\":[\"x,y\"],\"b\":[\":\"]}" {
+    fail("expected the literal values back, got " + render(got))
+  }
+})
+
+it("diag-data: a repeated key is a list, in wire order", () => {
+  const got = decodeDiagData("1:m,1:b,1:m,1:a,".bytes())
+  if render(got) != "{\"m\":[\"b\",\"a\"]}" {
+    fail("expected wire order, got " + render(got))
+  }
+})
+
+// A malformed payload means the seed and the reader disagree; a quick-fix acting on the readable
+// prefix would write an import from a module the compiler never named. Each yields `{}`.
+it("diag-data: a malformed payload decodes to nothing at all", () => {
+  const bad = [
+    "6:member", // no terminator
+    "6:member,4:area", // unterminated final field
+    "6:member,4:area,4:recv,", // odd field count: a key with no value
+    ":x,", // empty length
+    "x:1,", // non-digit length
+    "9:short,", // length past the end
+    "3:abcX", // wrong terminator
+  ]
+  for b in bad {
+    const got = decodeDiagData(b.bytes())
+    if got.length != 0 {
+      fail(quote(b) + " must decode to {}, got " + render(got))
+    }
+  }
+})
+
+it(
+  "diag-code: a read a call un-narrowed carries `narrowing-ended-by-call` (D2390)",
+  () => {
+    // Two faces of one code: a type error in a later statement gains a note naming the call, and a
+    // read inside a block the call's own statement holds is refused outright. Neither has a payload.
+    const i = fresh()
+    const cases = [
+      {
+        src: "function f(): f64 {\n"
+          + "  let v: boolean | f64 = 1.5\n"
+          + "  const k = () => { return v = true }\n"
+          + "  if v is f64 {\n"
+          + "    k()\n"
+          + "    return v * 2.0\n"
+          + "  }\n"
+          + "  return 0.0\n"
+          + "}\n"
+          + "print(f())\n",
+        want: "the call to 'k' on line 5 may reassign it",
+      },
+      {
+        src: "function f(): f64 {\n"
+          + "  let v: boolean | f64 = 1.5\n"
+          + "  const k = (): boolean => {\n"
+          + "    v = true\n"
+          + "    return true\n"
+          + "  }\n"
+          + "  if v is f64 {\n"
+          + "    if k() { return v * 2.0 }\n"
+          + "  }\n"
+          + "  return 0.0\n"
+          + "}\n"
+          + "print(f())\n",
+        want: "in the statement that holds this one, may reassign it",
+      },
+    ]
+    for c in cases {
+      const d = one(check(i, c.src))
+      if d.code != "narrowing-ended-by-call" {
+        fail("expected code \"narrowing-ended-by-call\", got: " + show(d))
+      }
+      if !d.message.includes(c.want) {
+        fail("want a message holding " + quote(c.want) + ", got: " + d.message)
+      }
+      if d.raw != "" { fail("expected no payload, got: " + quote(d.raw)) }
+    }
+    i.dropWasm()
+  },
+)
+
+it(
+  "diag-code: a `self`-function a field shadows carries `self-fn-shadowed` (D2475)",
+  () => {
+    // `rung` says which member owns the name, so a quick-fix reads it from the payload.
+    const i = fresh()
+    const src = "type P = {x: i32}\nfunction x(self: P): i32 { return self.x }\n"
+    const d = one(check(i, src))
+    i.dropWasm()
+    if d.code != "self-fn-shadowed" {
+      fail("expected code \"self-fn-shadowed\", got: " + show(d))
+    }
+    if !d.message.includes("would never call this function — rename it") {
+      fail("unexpected message: " + d.message)
+    }
+    sameData(
+      d.data,
+      [
+        { key: "member", vals: ["x"] },
+        { key: "recv", vals: ["P"] },
+        { key: "rung", vals: ["field"] },
+      ],
+      src,
+    )
+  },
+)
+
+type Contradicted = { src: string, says: string, want: Field[] }
+
+function editData(col: string, endCol: string, text: string): Field[] {
+  return [
+    { key: "line", vals: ["1"] },
+    { key: "col", vals: [col] },
+    { key: "endLine", vals: ["1"] },
+    { key: "endCol", vals: [endCol] },
+    { key: "text", vals: [text] },
+  ]
+}
+
+it(
+  "diag-code: a store contradicting an empty container's inferred type carries `empty-container-contradicted`",
+  () => {
+    // The sentence names the first use and the written type that holds both; the payload is the
+    // one edit that writes it.
+    const i = fresh()
+    const cases: Contradicted[] = [
+      {
+        src: "const m = Map()\nm[\"k\"] = 1\nm[\"j\"] = \"x\"\n",
+        says: "the map's value type was inferred as i32 from its first use, at 2:1; to hold both, write `Map<string, i32 | string>()`",
+        want: editData(
+          "10",
+          "15",
+          "Map<string, i32 | string>()",
+        ),
+      },
+      {
+        src: "const xs = []\nxs.push(1)\nxs.push(null)\n",
+        says: "the list's element type was inferred as i32 from its first use, at 2:1; to hold both, annotate it: `const xs: (i32 | null)[] = []`",
+        want: editData("8", "8", ": (i32 | null)[]"),
+      },
+      {
+        // A key is never a union, so the sentence names the use and offers no edit.
+        src: "const m = Map()\nm.set(\"k\", 1)\nm.set(2, 3)\n",
+        says: "the map's key type was inferred as string from its first use, at 2:1",
+        want: [],
+      },
+    ]
+    for c in cases {
+      const d = one(check(i, c.src))
+      if d.code != "empty-container-contradicted" {
+        fail("want code \"empty-container-contradicted\", got: " + show(d))
+      }
+      if !endsWith(d.message, c.says) {
+        fail("want a message ending " + quote(c.says) + ", got: " + d.message)
+      }
+      sameData(d.data, c.want, c.src)
+    }
+    // A written type keeps the plain sentence and no code.
+    const w = check(
+      i,
+      "const m: {[string]: i32} = Map()\nm[\"k\"] = 1\nm[\"j\"] = \"x\"\n",
+    )
+    i.dropWasm()
+    if w.diags.length != 1
+      || w.diags[0].code != ""
+      || w.diags[0].message != "`m[\"j\"]`: expected i32, got \"x\"" {
+      fail("want the plain sentence, got: " + showAll(w.diags))
+    }
+  },
+)
+
+// The name a `redundant type annotation: `<name>`` hint names, else the whole hint.
+function hintName(h: string): string {
+  const head = "redundant type annotation: `"
+  if !startsWith(h, head) { return h }
+  let j = head.length
+  let name = ""
+  while j < h.length {
+    const c = h[j]
+    const word = (c >= 48 && c <= 57)
+      || (c >= 65 && c <= 90)
+      || (c >= 97 && c <= 122)
+      || c == 95
+    if !word { break }
+    name = name + h.slice(j, j + 1)
+    j = j + 1
+  }
+  if name == "" || j >= h.length || h[j] != 96 { return h }
+  return name
+}
+
+it(
+  "redundant-type: an empty container's annotation is hinted only where its stores infer it",
+  () => {
+    // The two corpus witnesses, read through the redundant-annotation stream itself: a corpus
+    // `@hint` pins what fires, and only this pins what must not.
+    const i = fresh()
+    const hints = (rel: string): string[] => {
+      const c = check(i, caseText(rel))
+      if c.rc != 0 {
+        fail(rel + ": want rc 0, got \{c.rc}: " + showAll(c.diags))
+      }
+      const out: string[] = []
+      const n = call(i, "redunCount", [])
+      let k = 0
+      while k < n {
+        out.push(str(i, "redunMsgLen", "redunMsgByte", [k]))
+        k = k + 1
+      }
+      return out
+    }
+    const yes = hints(
+      "inference/empty-container-redundant-annotation-hinted.vl",
+    )
+    const named: string[] = []
+    for h in yes { named.push(hintName(h)) }
+    if join(named, "\u{0}") != join(["m", "l", "s", "c"], "\u{0}") {
+      fail("want hints for [\"m\",\"l\",\"s\",\"c\"], got " + join(yes, " | "))
+    }
+    const no = hints("inference/empty-container-owed-annotation-not-hinted.vl")
+    i.dropWasm()
+    if no.length != 0 { fail("want no hint, got " + join(no, " | ")) }
+  },
+)

@@ -1,6 +1,7 @@
 // The seed's compiled form lives only in the private seed cache (`$VL_SEED_CACHE_DIR`), read
 // and written only when that directory passes the module cache's check; and concurrent cold
-// runs compile the seed once, under the cache's `seed-compile.lock` (#11489).
+// runs compile the seed once, under the cache's `seed-compile.lock` (#11489); after
+// scripts/warm-seed.sh, `std:wasm`'s compile of the seed loads its form from that cache too.
 //
 // Every directory here is inside the harness's scratch dir, and the four concurrent runs are
 // the test's own `bash -c '… & … & wait'`, each child writing its output to files of its own
@@ -264,3 +265,113 @@ it("seed cache: concurrent cold runs compile the seed once", () => {
     warm,
   )
 })
+
+// A program that hands the seed at its first argument to `std:wasm`'s `compileWasm`.
+const GUEST = "import { programArgs } from \"std:args\"\n"
+  + "import { IoError, readFile } from \"std:fs\"\n"
+  + "import { WasmError, compileWasm } from \"std:wasm\"\n"
+  + "const a = programArgs()\n"
+  + "if a is string[] {\n"
+  + "  const b = readFile(a[0])\n"
+  + "  if b is IoError { print(b.msg) } else if compileWasm(b) is WasmError { print(\"no\") }\n"
+  + "  else { print(\"guest\") }\n"
+  + "}\n"
+
+// Links into `<dir>/cache` the user cache's forms that warm-seed.sh's null and copying warms load,
+// found one at a time from each run's trace line; a run is killed at that line, before it compiles.
+// A run that compiles nothing ends the search for its tag. Prints `missing <form>` and stops when
+// the user cache lacks one.
+const LINK_FORMS = "d=$1; vl=$2; seed=$3; u=$4; p=\"$d/cache\"\n"
+  + "for gc in null copying; do\n"
+  + "  if [ $gc = null ]; then set -- run \"$d/hello.vl\"; else set -- build \"$d/hello.vl\" -o \"$d/h.wasm\"; fi\n"
+  + "  for _ in 1 2 3 4; do\n"
+  + "    rm -f \"$d/fifo\"; mkfifo \"$d/fifo\"\n"
+  + "    env VL_NO_CACHE=1 VL_NO_COMPILE_CACHE=1 VL_CACHE_TRACE=1 VL_SEED_CACHE_DIR=\"$p\" VL_COMPILE_GC=$gc \\\n"
+  + "      VL_COMPILE_GC_HEAP= \"$vl\" \"$@\" --compiler \"$seed\" 2> \"$d/fifo\" > /dev/null & pid=$!\n"
+  + "    line=$(grep -m1 '^vl: seed cache compile: ' < \"$d/fifo\")\n"
+  + "    f=${line##*/}\n"
+  + "    if [ -z \"$line\" ]; then wait $pid; break; fi\n"
+  + "    kill $pid; wait $pid\n"
+  + "    if [ ! -e \"$u/$f\" ]; then echo \"missing $f\"; exit 0; fi\n"
+  + "    ln -s \"$u/$f\" \"$p/$f\"\n"
+  + "  done\n"
+  + "done\n"
+
+it(
+  "seed cache: warm-seed.sh writes the std:wasm guest form, and a guest compile then loads it",
+  () => {
+    const dir = scratchDir("seed-cache-guest")
+    const cache = dir + "/cache"
+    const seed = env("VL_COMPILER_WASM")
+    must(dir, ["mkdir", "-m", "700", cache])
+    writeIn(dir, "hello.vl", "print(6 * 7)\n")
+    // Only the forms warm-seed.sh's two program-engine warms load go in, so the guest form is
+    // absent whatever the user cache holds, and warm-seed.sh pays one seed compile: the guest's.
+    const userCache = trim(sh(dir, [env("VL_BIN"), "seed", "--cache-dir"]).out)
+    const linked = sh(
+      dir,
+      [
+        "bash",
+        "-c",
+        LINK_FORMS,
+        "bash",
+        dir,
+        env("VL_BIN"),
+        seed,
+        userCache,
+      ],
+    )
+    want(
+      linked.code == 0 && linked.out == "",
+      "1: the user cache holds this seed's null and copying forms (run scripts/warm-seed.sh)",
+      linked,
+    )
+    const forms = ls(cache)
+    const std = env("VL_STD")
+    const warm = sh(
+      dir,
+      [
+        "env",
+        "VL_SEED_CACHE_DIR=" + cache,
+        "VL=" + env("VL_BIN"),
+        "bash",
+        std.slice(0, std.length - 4) + "/scripts/warm-seed.sh",
+        seed,
+      ],
+    )
+    want(
+      warm.code == 0 && !warm.err.includes("could not warm"),
+      "2: warm-seed.sh warms every tag",
+      warm,
+    )
+    const added: string[] = []
+    for n in split(ls(cache), ", ") {
+      if endsWith(n, ".cwasm") && !split(forms, ", ").includes(n) {
+        added.push(n)
+      }
+    }
+    if added.length != 1 {
+      fail(
+        "3: want warm-seed.sh to add one form, the guest's; got "
+          + join(added, ", "),
+      )
+    }
+    writeIn(dir, "guest.vl", GUEST)
+    const argv = [
+      "env",
+      "VL_CACHE_TRACE=1",
+      "VL_SEED_CACHE_DIR=" + cache,
+      env("VL_BIN"),
+      "run",
+    ]
+    for a in ["--compiler", seed, dir + "/guest.vl", "--", seed] {
+      argv.push(a)
+    }
+    const r = sh(dir, argv)
+    want(
+      r.code == 0 && r.out == "guest\n" && count(r.err).compiles == 0,
+      "4: want \"guest\" and no seed compile",
+      r,
+    )
+  },
+)

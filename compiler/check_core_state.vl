@@ -1283,6 +1283,9 @@ function declareMemoryIntrinsics() {
   declareAmbient("__heap_limit__", mkFuncTy(noParams, TY_I32))
   // Whether the build declared its memory shared (`--shared-memory`), a build-time constant.
   declareAmbient("__memory_shared__", mkFuncTy(noParams, TY_BOOL))
+  declareAmbient("__io_window_set__", mkFuncTy([TY_I32], TY_VOID))
+  declareAmbient("__io_window__", mkFuncTy(noParams, TY_I32))
+  declareAmbient("__io_window_bytes__", mkFuncTy(noParams, TY_I32))
   declareAmbient("__memory_copy__", mkFuncTy([TY_I32, TY_I32, TY_I32], TY_VOID))
   declareAmbient("__memory_fill__", mkFuncTy([TY_I32, TY_I32, TY_I32], TY_VOID))
   // The load-width matrix (`buffer-design.md` §C2). Each VL signature is the wasm instruction's
@@ -1600,34 +1603,40 @@ export function nodeRepTyIxOf(ix: i32) {
   return nodeTyIxOf(ix)
 }
 
+// Whether a delivery built node `ix` at its destination, its join terms folded first: a call's
+// build is one of a term's delivery steps (join-tail).
+function builtAtDst(ix: i32): boolean {
+  jtSettle(ix)
+  return nodeBuiltAtDst[ix] ?? false
+}
+
 // Whether a producer stamped node `ix` with the type it is built at, even its own type; the
 // unstamped answer is what `nodeRepTyIxOf` falls back from.
 export function nodeRepStamped(ix: i32): boolean {
   if ix < 0 { return false }
-  return ix < nodeRepTyIx.length && nodeRepTyIx[ix] >= 0
-    || (nodeBuiltAtDst[ix] ?? false)
+  return builtAtDst(ix) || ix < nodeRepTyIx.length && nodeRepTyIx[ix] >= 0
 }
 
 // The type node `ix` is stamped built at: its stamp, or its own type where a delivery built it at
 // that (`nodeBuiltAtDst`); -1 for neither. The template's answer, whatever instance is emitting.
 export function nodeStampTy(ix: i32): i32 {
   if ix < 0 { return -1 }
+  const built = builtAtDst(ix)
   if ix < nodeRepTyIx.length && nodeRepTyIx[ix] >= 0 { return nodeRepTyIx[ix] }
-  return if nodeBuiltAtDst[ix] ?? false { nodeBuiltTy[ix] ?? nodeTyOf(ix) } else { -1 }
+  return if built { nodeBuiltTy[ix] ?? nodeTyOf(ix) } else { -1 }
 }
 
 // The type node `ix` holds: where a delivery built it at its destination, the type it is stamped
 // built at (`nodeStampTy`, a stamp ahead of the build), else its own.
 export function nodeBuiltTyOr(ix: i32): i32 {
-  if ix >= 0 && (nodeBuiltAtDst[ix] ?? false) { return nodeStampTy(ix) }
+  if ix >= 0 && builtAtDst(ix) { return nodeStampTy(ix) }
   return nodeTyIxOf(ix)
 }
 
 // Whether node `ix` is built apart from its own type: built at its destination, or stamped at
 // another type.
 export function nodeBuiltApart(ix: i32): boolean {
-  return ix >= 0 && (nodeBuiltAtDst[ix] ?? false)
-    || adoptedTyAt(ix, -1) != nodeTyIxOf(ix)
+  return ix >= 0 && builtAtDst(ix) || adoptedTyAt(ix, -1) != nodeTyIxOf(ix)
 }
 
 // Writes each built node's type to its node type, once, after the check's last round.
@@ -1640,7 +1649,7 @@ export function nodeBuiltCommit() {
 // a delivery wrote one (`nodeStampTy`, the one order), else its own type.
 export function adoptedTyAt(ix: i32, _k: i32): i32 {
   if ix < 0 { return -1 }
-  if nodeBuiltAtDst[ix] ?? false { return nodeStampTy(ix) }
+  if builtAtDst(ix) { return nodeStampTy(ix) }
   return nodeRepTyIxOf(ix)
 }
 

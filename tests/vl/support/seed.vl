@@ -1,0 +1,192 @@
+// The seed under test (`$VL_COMPILER_WASM`) as a `std:wasm` guest, for the files that grade its
+// exports in-process: the module compiled once per file, a fresh instance per program, and the
+// staging, calls and string reads each driver repeats. Every failure fails the test.
+
+import { fail } from "std:test"
+import {
+  WasmError,
+  WasmInstance,
+  WasmModule,
+  callWasm,
+  compileWasm,
+  instantiateWasm,
+  pushWasmCodePoints,
+  readWasmBytes,
+} from "std:wasm"
+import { IoError, readFile, readTextFile } from "std:fs"
+import { decodeUtf8Lossy } from "std:utf8"
+import { env } from "./harness"
+
+let compiled: WasmModule | null = null
+
+// The seed under test, compiled on the first call.
+export function seedModule(): WasmModule {
+  const have = compiled
+  if have is WasmModule { return have }
+  const path = env("VL_COMPILER_WASM")
+  const b = readFile(path)
+  if b is IoError { fail("cannot read the seed " + path + ": " + b.msg) }
+  const m = compileWasm(b)
+  if m is WasmError { fail("cannot compile the seed: " + m.msg) }
+  compiled = m
+  return m
+}
+
+// A fresh instance of the seed, with no imports.
+export function freshSeed(): WasmInstance {
+  const i = seedModule().instantiateWasm("none")
+  if i is WasmError { fail("cannot instantiate the seed: " + i.msg) }
+  return i
+}
+
+// Export `name` of `i` called with `args`; its answer.
+export function call(i: WasmInstance, name: string, args: i32[]): i32 {
+  const r = i.callWasm(name, args)
+  if r is WasmError { fail("the seed's `\{name}`: \{r.kind}: \{r.msg}") }
+  return r
+}
+
+// `text` to export `name`, one code point per call.
+export function push(i: WasmInstance, name: string, text: string) {
+  const r = i.pushWasmCodePoints(name, text)
+  if r is WasmError { fail("the seed's `\{name}`: \{r.kind}: \{r.msg}") }
+}
+
+// The bytes a `<len>(...args)`/`<at>(...args, j)` pair hands out.
+export function bytes(
+  i: WasmInstance,
+  len: string,
+  at: string,
+  args: i32[],
+): u8[] {
+  const r = i.readWasmBytes(len, at, args)
+  if r is WasmError { fail("the seed's `\{len}`: \{r.kind}: \{r.msg}") }
+  return r
+}
+
+// The same pair's bytes decoded as UTF-8, lossily.
+export function str(
+  i: WasmInstance,
+  len: string,
+  at: string,
+  args: i32[],
+): string {
+  return decodeUtf8Lossy(bytes(i, len, at, args))
+}
+
+// `src` staged as the entry, as every driver stages it: `modReset`, `srcReset`, then `srcPush`.
+export function stage(i: WasmInstance, src: string) {
+  const _m = call(i, "modReset", [])
+  const _s = call(i, "srcReset", [])
+  push(i, "srcPush", src)
+}
+
+// The text of `tests/cases/<rel>` in the checkout under test.
+export function caseText(rel: string): string {
+  const s = env("VL_STD")
+  const path = s.slice(0, s.length - 4) + "/tests/cases/" + rel
+  const t = readTextFile(path)
+  if t is IoError { fail("could not read " + path + ": " + t.msg) }
+  return t
+}
+
+// The wasm at `path` compiled, for a file that grades a compiler other than the seed under test.
+export function moduleAt(path: string): WasmModule {
+  const b = readFile(path)
+  if b is IoError { fail("cannot read " + path + ": " + b.msg) }
+  const m = compileWasm(b)
+  if m is WasmError { fail("cannot compile " + path + ": " + m.msg) }
+  return m
+}
+
+// A fresh instance of `m`, with no imports.
+export function freshOf(m: WasmModule): WasmInstance {
+  const i = m.instantiateWasm("none")
+  if i is WasmError { fail("cannot instantiate: " + i.msg) }
+  return i
+}
+
+// The text of `$VL_STD/<name>.vl`, the source a host serves for `std:<name>`.
+export function stdText(name: string): string {
+  const path = env("VL_STD") + "/" + name + ".vl"
+  const t = readTextFile(path)
+  if t is IoError { fail("could not read " + path + ": " + t.msg) }
+  return t
+}
+
+// The checkout under test: `$VL_STD` without its `/std`.
+export function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+// Stages a module graph as the hosts' fetch loop does: `modReset`, then `entryKey` committed,
+// then each pending import committed from `dep` (1 with its source, 0 when `dep` answers null)
+// until none is pending, then the entry staged as the source. The keys in commit order.
+export function loadGraph(
+  i: WasmInstance,
+  entryKey: string,
+  entrySrc: string,
+  dep: (string) => string | null,
+): string[] {
+  const _m = call(i, "modReset", [])
+  const keys: string[] = []
+  commitMod(i, keys, entryKey, entrySrc)
+  while true {
+    const n = call(i, "modPendingCount", [])
+    if n == 0 { break }
+    const pend: string[] = []
+    let p = 0
+    while p < n {
+      pend.push(str(i, "modPendingLen", "modPendingAt", [p]))
+      p = p + 1
+    }
+    for k in pend { commitMod(i, keys, k, dep(k)) }
+  }
+  const _s = call(i, "srcReset", [])
+  push(i, "srcPush", entrySrc)
+  return keys
+}
+
+function commitMod(
+  i: WasmInstance,
+  keys: string[],
+  key: string,
+  src: string | null,
+) {
+  keys.push(key)
+  push(i, "modKeyPush", key)
+  if src is string {
+    push(i, "modSrcPush", src)
+    const _c = call(i, "modCommit", [1])
+  } else {
+    const _c = call(i, "modCommit", [0])
+  }
+}
+
+// One module of a fixture graph: its key and its source.
+export type Mod = { key: string, src: string }
+
+// The source `mods` holds under `key`, or null.
+export function modSrc(mods: Mod[], key: string): string | null {
+  for m in mods {
+    if m.key == key { return m.src }
+  }
+  return null
+}
+
+// `mods` with `key` holding `src`: in its place when present, else appended.
+export function withMod(mods: Mod[], key: string, src: string): Mod[] {
+  const out: Mod[] = []
+  let seen = false
+  for m in mods {
+    if m.key == key {
+      out.push({ key: key, src: src })
+      seen = true
+    } else {
+      out.push(m)
+    }
+  }
+  if !seen { out.push({ key: key, src: src }) }
+  return out
+}

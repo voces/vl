@@ -3129,14 +3129,30 @@ export class Interp {
           if (Array.isArray(xa) && Array.isArray(xb)) return this.settleLits(this.concatLists(xa, xb), true);
         }
         const out: Val[] = [];
+        // T3.6: a literal element beside a typed number takes that number at a union element type,
+        // unless the union holds the literal itself (T3.1); an all-literal list keeps each its own.
+        const elU = el ? this.resolve(el, env) : null;
+        // The list's own element join is that number only when every typed element has one type.
+        let typedK: string | null = null;
+        if (elU && elU.k === "union") {
+          const ks = new Set<string>();
+          for (const it of e.items) {
+            if (it.k === "spread" || isConstTree(it)) continue;
+            try { const st = this.staticTy(it, env); const k = st ? this.resolve(st, env) : null; ks.add(k && k.k === "name" && NUMERIC.has(k.name) ? k.name : "?"); } catch { ks.add("?"); }
+          }
+          if (ks.size === 1 && !ks.has("?")) typedK = [...ks][0];
+        }
         for (const it of e.items) {
           if (it.k === "spread") {
             // A spread generic call delivers at the list being built (D3539).
             const xs = this.eval(it.e, env, el && it.e.k === "call" ? { k: "list", el } : null);
             if (!Array.isArray(xs)) throw new TypeFault("spread of " + show(xs));
-            out.push(...xs);
+            // A spread source is a typed list: its elements are values of its element type, not
+            // constants a join adopts (E15.2).
+            out.push(...xs.map((x) => x instanceof Lit && !el ? litDefault(x) : x));
           } else {
-            const v = this.litSetAtFloat(this.eval(it, env, el), it, el, env);
+            let v = this.litSetAtFloat(this.eval(it, env, el), it, el, env);
+            if (typedK && v instanceof Lit && v.i !== null && elU && this.litMemberOf(v, elU, env) === null) { try { v = litTo(v, typedK); } catch { /* keeps its own */ } }
             out.push(el ? this.convert(v, el, env) : v);
           }
         }
@@ -3637,6 +3653,8 @@ export class Interp {
       }
       if (!litR) return this.eval(e.r, env, exp);
       const lit = this.eval(e.r, env, null) as Lit;
+      // T3.1: a default the destination holds as a literal member is delivered there alone (T3.6).
+      if (exp && !(exp.k === "name" && exp.name === "any") && this.litMemberOf(lit, exp, env) !== null) return lit;
       const dl = this.declTy(e.l, env);
       const t = dl ? this.numTarget(lit, dl, env) : null;
       if (t && joinFits(lit, t)) { try { return litTo(lit, t); } catch { /* the join widens */ } }
