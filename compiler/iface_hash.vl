@@ -1,11 +1,12 @@
 // A module's interface hash: what its dependents can observe of it, so a module whose hash and
-// whose imports' hashes are unchanged leaves every dependent's check and emit unchanged (S5 in
-// incremental-compilation-design.md, steps 4 and 5). A declaration is exposed when a dependent
-// can reach it: an export, a top-level `let` or statement (the entry's start runs them), or a
-// name an exposed declaration's tokens or checked type spell. An exposed declaration gives its
-// tokens, with every body cut that no caller checks, and its checked type; a function reached
-// only by a call from a cut body gives just the names its body mentions and how. Armed only by
-// a test or a probe; the build never reads it.
+// whose imports' hashes are unchanged leaves every dependent's check unchanged, and with its
+// unfolding reading (9: the bodies `bodyUnfolds` admits, deep over imports) unchanged too, every
+// dependent's emit (S5 in incremental-compilation-design.md, steps 4 and 5). A declaration is
+// exposed when a dependent can reach it: an export, a top-level `let` or statement (the entry's
+// start runs them), or a name an exposed declaration's tokens or checked type spell. An exposed
+// declaration gives its tokens, with every body cut that no caller checks, and its checked type;
+// a function reached only by a call from a cut body gives just the names its body mentions and
+// how. Armed only by a test or a probe; the build never reads it.
 import { inferRetWritten } from "./check_infer_ret"
 import { bodyUnfolds } from "./unfold"
 import { declTyOf } from "./check_nar_store"
@@ -88,6 +89,7 @@ const IH_NO_AMB_GENERIC = 8388608
 const IH_NO_REACH_TOKENS = 16777216
 const IH_NO_AMB_ARENA = 33554432
 const IH_NO_AMB_SHADOW = 67108864
+const IH_NO_UNFOLD = 134217728
 
 // Statement kinds.
 const IH_ST_ROOT = 0
@@ -187,6 +189,9 @@ let ihImpOName: string[] = []
 let ihAmb: i32[] = []
 let ihDecor: i32[] = []
 let ihImpMap: i32[] = []
+// Each module's unfolding bodies, its own and then deep over its imports (reading 9).
+let ihUnfOwn: i32[] = []
+let ihUnf: i32[] = []
 // From the last `ihFinish`: each statement's rendered type, and statements by module and name.
 let ihShown: string[] = []
 let ihByName: {[string]: i32[]} = Map()
@@ -304,6 +309,8 @@ export function ihBegin(keys: string[]): i32 {
   ihAmb = []
   ihDecor = []
   ihImpMap = []
+  ihUnfOwn = []
+  ihUnf = []
   ihShown = []
   ihByName = Map()
   ihByAny = Map()
@@ -322,6 +329,8 @@ export function ihBegin(keys: string[]): i32 {
     ihAmb.push(IH_SEED)
     ihDecor.push(IH_SEED)
     ihImpMap.push(IH_SEED)
+    ihUnfOwn.push(IH_SEED)
+    ihUnf.push(IH_SEED)
     i = i + 1
   }
   return 0
@@ -1987,7 +1996,14 @@ export function ihModule(
               pi = pi + 1
             }
             men = ihMentions(open + 1, close, seen, ps)
-            if !ihBodyVisible(st) && !bodyUnfolds(sx) {
+            // An unfolding body is copied into an importer's emit, not its check: reading 9 only.
+            if bodyUnfolds(sx) {
+              ihUnfOwn[m] = ihMixInt(
+                ihMixStr(ihUnfOwn[m], merged),
+                ihTokHash(open + 1, close),
+              )
+            }
+            if !ihBodyVisible(st) {
               cutLo = open + 1
               cutHi = close
               cutRet = st.fnRet < 0 || inferRetWritten(sx)
@@ -2196,15 +2212,40 @@ export function ihFinish(): i32 {
     ihOwn[d] = ihMixInt(ihOwn[d], men[d])
     done.push(false)
     ihDeepOf[d] = ihOwn[d]
+    ihUnf[d] = if ihOn(IH_NO_UNFOLD) { IH_SEED } else { ihUnfOwn[d] }
     d = d + 1
   }
   if ihOn(IH_NO_DEEP) { return 0 }
+  const unfDone: boolean[] = []
   let m = 0
   while m < ihOwn.length {
     ihDeepVisit(m, done)
+    unfDone.push(false)
+    m = m + 1
+  }
+  if ihOn(IH_NO_UNFOLD) { return 0 }
+  m = 0
+  while m < ihOwn.length {
+    ihUnfVisit(m, unfDone)
     m = m + 1
   }
   return 0
+}
+
+// Module `m`'s unfolding bodies with its imports' (reading 9), as `ihDeepVisit` folds reading 1.
+function ihUnfVisit(m: i32, done: boolean[]): i32 {
+  if done[m] { return ihUnf[m] }
+  done[m] = true
+  let sum = 0
+  let e = 0
+  while e < ihEdgeFrom.length {
+    if ihEdgeFrom[e] == m && ihEdgeTo[e] != m {
+      sum = sum + ihMixInt(IH_SEED, ihUnfVisit(ihEdgeTo[e], done))
+    }
+    e = e + 1
+  }
+  ihUnf[m] = ihMixInt(ihUnfOwn[m], sum)
+  return ihUnf[m]
 }
 
 function ihDeepVisit(m: i32, done: boolean[]): i32 {
@@ -2823,7 +2864,8 @@ export function ifaceHashKeyAt(i: i32, j: i32): i32 {
 
 // `which` 0 the module's own hash, 1 its deep hash over its imports, 2 its declaration
 // positions, 3 its count of cut bodies, 4 its count of top-level functions, 5 of exposed ones,
-// 6 its ambient statements, 7 every statement's kind, name and tokens, 8 where its imports resolve.
+// 6 its ambient statements, 7 every statement's kind, name and tokens, 8 where its imports resolve,
+// 9 its unfolding bodies deep over its imports.
 export function ifaceHashOf(i: i32, which: i32): i32 {
   if i < 0 || i >= ihOwn.length { return 0 }
   if which == 0 { return ihOwn[i] }
@@ -2835,6 +2877,7 @@ export function ifaceHashOf(i: i32, which: i32): i32 {
   if which == 6 { return ihAmb[i] }
   if which == 7 { return ihDecor[i] }
   if which == 8 { return ihImpMap[i] }
+  if which == 9 { return ihUnf[i] }
   return 0
 }
 
@@ -2853,9 +2896,9 @@ export function ihPosHash(a: i32, b: i32): i32 {
 // The mask the current hashes are folded under, so a skipped check compares like with like.
 export function ihMask(): i32 { return ihDrop }
 
-// Module `m`'s nine readings, served from a check that did not re-check it (`checkSkipArm`).
+// Module `m`'s ten readings, served from a check that did not re-check it (`checkSkipArm`).
 export function ihCarry(m: i32, vals: i32[]): i32 {
-  if m < 0 || m >= ihOwn.length || vals.length < 9 { return 0 }
+  if m < 0 || m >= ihOwn.length || vals.length < 10 { return 0 }
   ihOwn[m] = vals[0]
   ihDeepOf[m] = vals[1]
   ihSpan[m] = vals[2]
@@ -2865,5 +2908,6 @@ export function ihCarry(m: i32, vals: i32[]): i32 {
   ihAmb[m] = vals[6]
   ihDecor[m] = vals[7]
   ihImpMap[m] = vals[8]
+  ihUnf[m] = vals[9]
   return 0
 }

@@ -3,8 +3,9 @@
 //
 // Each case is a module graph and one edit to a single module, `lib.vl`. The suite compiles
 // both sides on one instance with the hash armed and grades the edit three ways:
-//   * SOUND: when lib's hash is unchanged, every other module's diagnostics and wasm functions
-//     are the same on both sides (wasm compared up to index assignment, which is S6's: type,
+//   * SOUND: when lib's hash is unchanged, every other module's diagnostics are the same on
+//     both sides, and when its unfolding reading (9) is unchanged too, its wasm functions
+//     (compared up to index assignment, which is S6's: type,
 //     global and function indices are named by what they define, and `@file:line` is dropped).
 //     When lib's declaration positions are unchanged too, the line numbers diagnostics cite
 //     must agree as well. Generic instances and std helpers carry no file tag and are not
@@ -83,7 +84,9 @@ const instance = (): Exports => {
   return exp;
 };
 
-type Hash = { own: number; deep: number; span: number };
+// `unf` is reading 9, the unfolding bodies deep over imports: an emit is unchanged only when it
+// holds as well as `own` and `deep`.
+type Hash = { own: number; deep: number; span: number; unf: number };
 type Result = {
   rc: number;
   hash: Map<string, Hash>;
@@ -190,6 +193,7 @@ const hashesOf = (exp: Exports, name: (key: string) => string) => {
       own: exp.ifaceHashOf(i, 0),
       deep: exp.ifaceHashOf(i, 1),
       span: exp.ifaceHashOf(i, 2),
+      unf: exp.ifaceHashOf(i, 9),
     });
   }
   return { hash, keyOf };
@@ -883,7 +887,14 @@ const normLines = (ds: string[]) =>
   ds.map((d) => d.replace(/line \d+/g, "line N").replace(/\.vl:\d+/g, ".vl:N"));
 
 // How module `k` differs across the edit, or [] when it does not.
-const differs = (k: string, a: Result, b: Result, exact: boolean): string[] => {
+// Module `k`'s diagnostics, and under `wasm` its functions, on the two sides.
+const differs = (
+  k: string,
+  a: Result,
+  b: Result,
+  exact: boolean,
+  wasm: boolean,
+): string[] => {
   const out: string[] = [];
   const da = a.diags.get(k) ?? [];
   const db = b.diags.get(k) ?? [];
@@ -892,7 +903,7 @@ const differs = (k: string, a: Result, b: Result, exact: boolean): string[] => {
   if (sa.join("\n") !== sb.join("\n")) {
     out.push(`${k} diagnostics: [${da.join(" | ")}] → [${db.join(" | ")}]`);
   }
-  if (a.rc === 0 && b.rc === 0) {
+  if (wasm && a.rc === 0 && b.rc === 0) {
     const fa = a.fns.get(k) ?? [];
     const fb = b.fns.get(k) ?? [];
     if (fa.join("\n") !== fb.join("\n")) {
@@ -945,11 +956,12 @@ const grade = (exp: Exports, mask: number, c: Case): Verdict => {
     if (!deps.every((d) => a.hash.get(d)?.deep === b.hash.get(d)?.deep)) {
       continue;
     }
+    const wasm = deps.every((d) => a.hash.get(d)?.unf === b.hash.get(d)?.unf);
     const exact = deps.every((d) =>
       a.hash.get(d)?.span === b.hash.get(d)?.span
     );
     compared++;
-    unsound.push(...differs(k, a, b, exact));
+    unsound.push(...differs(k, a, b, exact, wasm));
   }
   return { hit: ha.own === hb.own, unsound, compared };
 };
@@ -1016,9 +1028,12 @@ test("iface-hash: an unchanged interface hash leaves every dependent unchanged",
   });
 
 // Each ingredient is load-bearing: dropping it turns its witness case unsound, and the witness
-// is sound with nothing dropped. Top-level lets as exposed (1024) has no witness here: each
+// is sound with nothing dropped. Every other ingredient is graded with the unfolding reading
+// dropped on both sides, as for a body too large to unfold, where reading 0 alone keeps the wasm. Top-level lets as exposed (1024) has no witness here: each
 // module's top level is its own init function, so no dependent's code holds a private let's
 // initialiser; the hash keeps it for a program that falls back to one start (s5 doc §21).
+// `IH_NO_UNFOLD` in `compiler/iface_hash.vl`.
+const NO_UNFOLD = 134217728;
 const INGREDIENTS: {
   what: string;
   mask: number;
@@ -1074,6 +1089,11 @@ const INGREDIENTS: {
     mask: 32,
     witness: "re-export: lib signature edit",
   },
+  {
+    what: "unfolding bodies",
+    mask: NO_UNFOLD,
+    witness: "chain: lib body edit",
+  },
 ];
 
 const gradeOne = (exp: Exports, mask: number, c: Case): Verdict => {
@@ -1091,10 +1111,11 @@ test("iface-hash: dropping any one ingredient makes its witness edit unsound", {
     for (const { what, mask, witness } of INGREDIENTS) {
       const c = CASES.find((k) => k.name === witness);
       if (!c) throw new Error(`no case ${witness}`);
-      if (gradeOne(exp, 0, c).unsound.length > 0) {
+      const held = mask === NO_UNFOLD ? 0 : NO_UNFOLD;
+      if (gradeOne(exp, held, c).unsound.length > 0) {
         fails.push(`CONTROL — ${witness} is unsound before ${what} is dropped`);
       }
-      if (gradeOne(exp, mask, c).unsound.length === 0) {
+      if (gradeOne(exp, held | mask, c).unsound.length === 0) {
         fails.push(`MUTANT SURVIVED — without ${what}, ${witness} stays sound`);
       }
     }
@@ -1378,8 +1399,9 @@ test("iface-hash: the hit rate over single-function edits from a program's histo
             if (!deps.every((d) => fa[i].get(d)?.deep === fb[i].get(d)?.deep)) {
               continue;
             }
+            const wasm = deps.every((d) => fa[i].get(d)?.unf === fb[i].get(d)?.unf);
             unsound[i].push(
-              ...differs(k, a, b, false).map((d) => `${e.fn}: ${d}`),
+              ...differs(k, a, b, false, wasm).map((d) => `${e.fn}: ${d}`),
             );
           }
           return `${name} hit`;
