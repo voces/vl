@@ -52,7 +52,8 @@ element, another at a record field and a third at a union member: one relation,
 
 - **Producer:** `compiler/ir_eq.vl:eqPairPlan` (`eqRepClaimed`), a pure recursion on the two operands' `RepNode`s
   (two lists whose element pair is numbers at one kind or a lossless widening, strings, or lists
-  whose own pair is claimed; a packed width (`u8` to `i16`) is a number read as its `i32`,
+  whose own pair is claimed, or records or union boxes held at a ref slot whose backing holds the
+  reference their pair's `$eq` takes; a packed width (`u8` to `i16`) is a number read as its `i32`,
   [types.md §T1.3](../../spec/types.md#t1-3)), and `compiler/ir_eq.vl:helpEqRepFn`, one `$eq` per interned rep pair,
   reserved before its body.
 - **Readers:** `compiler/ir_lower_ref.vl:lowerValEqWrite` lowers `RValEq`;
@@ -160,15 +161,15 @@ case is one `$eq` per interned rep pair over the two held operands.
 - The compare's operand boxes are interned for every `==`/`!=` operand of a value union or
   numeric nullable type (`compiler/emit_collect.vl:collectU`), not only for two map reads.
 - Not yet claimed, so still on the legacy routes below: map and closure members; `v128`
-  lists; lists of records, of unions, or of boxed nullable numbers (`(i32 | null)[]`); a box whose
+  lists; a list of records or boxes whose ref slot holds another reference than the pair's `$eq` takes; a box whose
   list members share a tag but read their elements differently; a box whose union holds a record
   arm no member names (a shape keeping its own tag, arm-lead step 4).
 
 ## Gaps
 
 - `compiler/wasmEmit.vl:emitListEqGCore`, `compiler/wasmEmit.vl:listEqTail` and
-  `compiler/wasmEmit.vl:listEqXTail` still compare the pairs `$eq` does not claim (lists of records
-  or union boxes): steps 2 and 3 delete them.
+  `compiler/wasmEmit.vl:listEqXTail` still compare the pairs `$eq` does not claim: steps 2 and 3
+  delete them.
 - `compiler/ir_eq.vl:eqRepOfStorage` re-derives a rep from legacy storage `(kind, slot)`, reading
   an atom list as the `i32[]` it is stored as. It goes when legacy's compare callers do (steps 2
   and 3).
