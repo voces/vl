@@ -72,6 +72,7 @@ import {
   Paren,
   Program,
   RetStmt,
+  SHAPE_MATCH,
   ShapeForm,
   Spread,
   StrLit,
@@ -98,8 +99,10 @@ import {
   mkNum,
   mkWhile,
   nodeAt,
+  shapeRowOf,
   stmtAlwaysExits,
   tailValueLeaves,
+  unwrapParen,
   valueIfAdd,
 } from "./ast"
 import {
@@ -2699,7 +2702,7 @@ export function checkRetStmtNode(n: RetStmt, ix: i32) {
       want,
       mismatchData(want),
     )
-  } else if want >= 0 {
+  } else if want >= 0 && !retTypeMatchArms(n.retArg, want) {
     // The check above is vacuous whenever a side is a hole — record the pair for the pin to
     // re-ask under substitution, only on the passing side (D551 body / D561 declared side).
     noteRetCstr(fvaDeliveredTy(got, want), want, n.retArg)
@@ -3243,4 +3246,27 @@ function tyUnscopedFirst(tys: i32[], seen: {[i32]: boolean}): string {
     if n != "" { return n }
   }
   return ""
+}
+
+// A returned type match (T9.11) is a return of the arm each instance takes, so each arm's value
+// is recorded against `want` as an obligation its arm owns, not the join of every arm; false when
+// `ix` is no type match.
+function retTypeMatchArms(ix: i32, want: i32): boolean {
+  const mx = unwrapParen(ix)
+  if mx < 0 || mx >= P.nodes.length || shapeRowOf(mx, SHAPE_MATCH) < 0 {
+    return false
+  }
+  const m = nodeAt(mx)
+  if !(m is MatchExpr) { return false }
+  for body in m.matchBodies {
+    const arm = shapeArmEnter(mx, body)
+    if !retTypeMatchArms(body, want) {
+      const t = nodeTyOf(body)
+      if t >= 0 && t != TY_NEVER {
+        noteRetCstr(fvaDeliveredTy(t, want), want, body)
+      }
+    }
+    shapeArmLeave(arm)
+  }
+  return true
 }
