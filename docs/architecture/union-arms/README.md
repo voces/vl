@@ -234,8 +234,10 @@ the rep, and several conversions between disciplines are missing.
 - A list literal's own element join reads its destination only when its typed elements do not
   part (`compiler/check_fit_rules.vl:listJoinApart`) and before no type-parameter join
   (`numLitListParamJoin`); its per-element delivery takes the join's number only when the join is
-  one number (`litArmTakesNumber`), so not beside a non-number element nor a nullable one. Removed
-  when the destination read precedes every own-join step.
+  one number (`litArmTakesNumber`), so not beside a non-number element nor a nullable one, and
+  under per-arm delivery (a list or an `if` an arm of which lands alone) a literal that is no
+  literal member takes no join's number. Removed when the destination read precedes every own-join
+  step and per-arm delivery reads the join's number from before the destination took over.
 - A radix `match` pattern names its member by the value its digits spell
   (`compiler/check_leaf_steps.vl:matchIntPatValue`) while its compare reads the scrutinee's
   context (`radixLitAdoptDst`), so over a union with an `i32` member beside a wider literal member

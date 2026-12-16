@@ -4794,7 +4794,8 @@ export class Interp {
     const kOther = ok && ok.k === "expr" ? this.staticKind(ok.e, env) : null;
     // 4.3 with Q9: a float constant arm that adopts an `f32` arm folds in f32 arithmetic, as
     // at run time; a constant tree is pure, so the taken arm is evaluated again.
-    if (v instanceof Lit && v.f !== null && kOther === "f32" && !f32Fold && tk && tk.k === "expr" && isConstTree(tk.e)) {
+    // A literal f32 cannot hold keeps its default (T3.6), so only one that fits folds at f32.
+    if (v instanceof Lit && v.f !== null && kOther === "f32" && Number.isFinite(Math.fround(v.f)) && !f32Fold && tk && tk.k === "expr" && isConstTree(tk.e)) {
       f32Fold = true;
       let r: Val;
       try { r = this.eval(tk.e, env, null); } finally { f32Fold = false; }
