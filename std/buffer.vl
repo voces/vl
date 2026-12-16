@@ -56,7 +56,7 @@ const HEAP_LIMIT_MAX = 2147483640
 // Trap naming `Buffer(byteLength)` and the limit that refused it; keep two or more callers.
 function refuse(byteLength: i32): never {
   if byteLength < 0 {
-    __trap__("std:buffer.Buffer: a length cannot be negative (\{byteLength})")
+    stop("std:buffer.Buffer: a length cannot be negative (\{byteLength})")
   }
   // A shared memory's pointer sits in the heap's first 8 bytes, so its `Buf`s start past them.
   const base = bufferMark()
@@ -74,10 +74,26 @@ function refuse(byteLength: i32): never {
     remedy = ", or raise --max-memory"
     if __memory_shared__() { remedy = ", or raise --shared-memory=<pages>" }
   }
-  __trap__(
+  stop(
     "std:buffer.Buffer: cannot allocate \{byteLength} bytes (\{inUse} in use): \{limit}; release scratch with bufferMark/bufferRelease\{remedy}",
   )
 }
+
+// Traps naming view `fn` and the `count` elements at byte `off` not inside a `Buf` of `length`.
+function rangeRefuse(fn: string, off: i32, count: i32, length: i32): never {
+  stop(
+    "std:buffer.\{fn}: \{count} elements at byte \{off} are not inside a buffer of \{length} bytes",
+  )
+}
+
+// Traps naming the `mark` `bufferRelease` refuses: not one `bufferMark` returned.
+function markRefuse(mark: i32): never {
+  stop("std:buffer.bufferRelease: \{mark} is not a mark `bufferMark` returned")
+}
+
+// Traps with `msg`. Every refusal here goes through it, so it keeps two or more callers and stays
+// out of line: inlined, its print loop would sit in the caller's loop nest.
+function stop(msg: string): never { __trap__(msg) }
 
 // Reserve `n` zero-filled bytes and describe them; a byte reclaimed by `bufferRelease` holds what
 // was written there. Traps naming the length, and the limit that refused it, on a negative length
@@ -160,8 +176,8 @@ export function bufferRelease(mark: i32) {
   const heap = __heap_base__()
   if __memory_shared__() {
     const first = heap + 8
-    if mark < first { __trap__() }
-    if (mark & 7) != 0 { __trap__() }
+    if mark < first { markRefuse(mark) }
+    if (mark & 7) != 0 { markRefuse(mark) }
     const page = heap >> PAGE_SHIFT
     if page >= __memory_size__() && page >= __memory_grow__(0) { return }
     while true {
@@ -180,9 +196,9 @@ export function bufferRelease(mark: i32) {
       }
     }
   }
-  if mark < heap { __trap__() }
-  if mark > heap + bumpOff { __trap__() }
-  if (mark & 7) != 0 { __trap__() }
+  if mark < heap { markRefuse(mark) }
+  if mark > heap + bumpOff { markRefuse(mark) }
+  if (mark & 7) != 0 { markRefuse(mark) }
   // Unshared, the pointer falls only here, so its peak is taken here and not in `Buffer`.
   if heap + bumpOff > bumpPeak { bumpPeak = heap + bumpOff }
   bumpOff = mark - heap
@@ -395,53 +411,59 @@ export type U16Base = new i32
 // Check that `count` 4-byte elements starting at BYTE offset `off` lie inside
 // `self`, and answer their address. Taken once per view, which is what lets
 // each access check only `0 <= i < length`. An empty view is in range.
-function view4Base(self: Buf, off: i32, count: i32): i32 {
-  if off < 0 { __trap__() }
-  if count < 0 { __trap__() }
-  if count > MAX_COUNT_4 { __trap__() }
+function view4Base(self: Buf, off: i32, count: i32, fn: string): i32 {
+  if off < 0 { rangeRefuse(fn, off, count, self.length) }
+  if count < 0 { rangeRefuse(fn, off, count, self.length) }
+  if count > MAX_COUNT_4 { rangeRefuse(fn, off, count, self.length) }
   const bytes = count << 2
   const end = off + bytes
-  if end < off { __trap__() }
-  if end > self.length { __trap__() }
+  if end < off { rangeRefuse(fn, off, count, self.length) }
+  if end > self.length { rangeRefuse(fn, off, count, self.length) }
   return self.base + off
 }
 
 // `view4Base` for an element of `1 << shift` bytes, `shift` being 0 or 1.
-function viewNarrowBase(self: Buf, off: i32, count: i32, shift: i32): i32 {
-  if off < 0 { __trap__() }
-  if count < 0 { __trap__() }
-  if count > (2147483647 >> shift) { __trap__() }
+function viewNarrowBase(
+  self: Buf,
+  off: i32,
+  count: i32,
+  shift: i32,
+  fn: string,
+): i32 {
+  if off < 0 { rangeRefuse(fn, off, count, self.length) }
+  if count < 0 { rangeRefuse(fn, off, count, self.length) }
+  if count > (2147483647 >> shift) { rangeRefuse(fn, off, count, self.length) }
   const end = off + (count << shift)
-  if end < off { __trap__() }
-  if end > self.length { __trap__() }
+  if end < off { rangeRefuse(fn, off, count, self.length) }
+  if end > self.length { rangeRefuse(fn, off, count, self.length) }
   return self.base + off
 }
 
 // `count` f32 elements starting at byte `off`. Traps unless the whole range
 // lies inside `self`. A `count` of 0 is in range and satisfies no index.
 export function f32view(self: Buf, off: i32, count: i32): F32View {
-  const b = view4Base(self, off, count)
+  const b = view4Base(self, off, count, "f32view")
   return { base: b, length: count }
 }
 
 // `count` i32 elements starting at byte `off`. Traps unless the whole range
 // lies inside `self`. A `count` of 0 is in range and satisfies no index.
 export function i32view(self: Buf, off: i32, count: i32): I32View {
-  const b = view4Base(self, off, count)
+  const b = view4Base(self, off, count, "i32view")
   return { base: b, length: count }
 }
 
 // `count` bytes starting at byte `off`. Traps unless the whole range lies
 // inside `self`. A `count` of 0 is in range and satisfies no index.
 export function u8view(self: Buf, off: i32, count: i32): U8View {
-  const b = viewNarrowBase(self, off, count, 0)
+  const b = viewNarrowBase(self, off, count, 0, "u8view")
   return { base: b, length: count }
 }
 
 // `count` halfwords starting at byte `off`. Traps unless all `2*count` bytes
 // lie inside `self`; an odd `off` works here but cannot back a host `Uint16Array`.
 export function u16view(self: Buf, off: i32, count: i32): U16View {
-  const b = viewNarrowBase(self, off, count, 1)
+  const b = viewNarrowBase(self, off, count, 1, "u16view")
   return { base: b, length: count }
 }
 

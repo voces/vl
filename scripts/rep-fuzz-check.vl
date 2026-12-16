@@ -1,4 +1,4 @@
-// The exact rep-composition fuzz check: 16 pinned `scripts/fuzz-vl.sh` seeds, whose failing
+// The exact rep-composition fuzz check: 16 pinned `scripts/fuzz-vl.vl` seeds, whose failing
 // `CLASS<TAB>SHAPE` set must equal scripts/rep-fuzz-baseline.txt. A failure not in the baseline
 // (new, or a known shape gone worse) and a baseline line that no longer fails (graduate it with a
 // tests/cases/ pin) both fail, and the deltas printed are the edit to apply. Only REJECT may be
@@ -120,6 +120,16 @@ function printHead(path: string) {
   }
 }
 
+// Whether a fuzz-vl.vl log reached its `done.` summary line.
+function finished(path: string): boolean {
+  const b = readFile(path)
+  if b is IoError { return false }
+  for l in split(text(b), "\n") {
+    if startsWith(l, "done. ") { return true }
+  }
+  return false
+}
+
 // `grep`'s complaint about a file it cannot read.
 function grepError(path: string, e: IoError): string {
   let why = e.msg
@@ -177,14 +187,14 @@ function main() {
     i = i + 1
   }
   writeTextFile(work + "/jobs", join(idx, "\n") + "\n")
-  const one = "d=$0; set -- $1; ./scripts/fuzz-vl.sh --seed \"$2\" --count \"$3\" --depth \"$4\" --quiet --shapes-out \"$d/s$1.tsv\" >\"$d/o$1.txt\" 2>&1; echo $? >\"$d/rc$1\""
+  const one = "d=$0; set -- $1; \"${VL:-scripts/vl-host/target/release/vl}\" run scripts/fuzz-vl.vl -- --seed \"$2\" --count \"$3\" --depth \"$4\" --quiet --shapes-out \"$d/s$1.tsv\" >\"$d/o$1.txt\" 2>&1; echo $? >\"$d/rc$1\""
   spawn(
     "sh",
     fanOutArgv(work + "/jobs", envOr("JOBS", "16"), ["sh", "-c", one, work]),
   )
 
-  // fuzz-vl.sh exits 1 on findings, graded below; above 1 it never fuzzed, and its empty failure
-  // set would read as exact.
+  // fuzz-vl.vl exits 1 on findings, graded below; above 1, or 1 with no `done.` line (a `vl run`
+  // that did not compile or trapped), it never fuzzed, and its empty failure set would read as exact.
   let setup = 0
   i = 0
   while i < SEEDS.length {
@@ -194,9 +204,9 @@ function main() {
       const n = parseI32(subst(text(r)))
       if !(n is null) { rc = n }
     }
-    if rc > 1 {
+    if rc > 1 || (rc == 1 && !finished(work + "/o\{i}.txt")) {
       print(
-        "rep-fuzz-check: seed \{SEEDS[i]} did not run (fuzz-vl.sh rc=\{rc}):",
+        "rep-fuzz-check: seed \{SEEDS[i]} did not run (fuzz-vl.vl rc=\{rc}):",
       )
       printHead(work + "/o\{i}.txt")
       setup = 1

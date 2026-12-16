@@ -230,7 +230,7 @@ and D17948.
 Being built in steps (coordinator ruling, 2026-12-05, S3). The aim is to run Sweep once per train
 of READY pull requests instead of once per PR. `scripts/sweep-train.sh` is the decider, tested by
 `tests/vl-scripts/sweep_train.test.vl`. **In shadow:** `.github/workflows/sweep-train.yml` runs
-`scripts/sweep-train-run.sh`, which builds each train as branch `vl-train/<run id>` (a half adds
+`scripts/sweep-train-run.vl`, which builds each train as branch `vl-train/<run id>` (a half adds
 `-a` or `-b`), dispatches the Sweep on it graded as a pull request (`train` input), and posts the
 `sweep-train (shadow)` status on each member head. Nothing requires that status yet. The shadow
 forms at most one train every 30 minutes, for about 24 hours of comparison data (coordinator

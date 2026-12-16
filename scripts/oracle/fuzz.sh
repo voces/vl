@@ -8,7 +8,7 @@
 #
 # `arith` is scripts/oracle/gen.ts (arithmetic, widths, casts, evaluation order); `data` is
 # scripts/oracle/gen_data.ts (records, lists, maps, closures, loops, strings, evaluation order);
-# `rep` is scripts/fuzzgen.vl's batch (the rep-composition programs fuzz-vl.sh runs); `both` is
+# `rep` is scripts/fuzzgen.vl's batch (the rep-composition programs fuzz-vl.vl runs); `both` is
 # arith and rep, `all` all three. Generics and function values are gen_typed.ts's, run by
 # scripts/oracle/typed-check.sh and gated by family in the nightly. Exit 1 on a new DISAGREE or UNSOUND verdict, a COMPILED-BAD
 # one (scripts/oracle/known/ lists the filed cells, and the filed refusals by row), or a

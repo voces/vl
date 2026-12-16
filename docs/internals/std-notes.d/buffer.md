@@ -133,3 +133,22 @@
 - Running out of memory traps rather than returning `Buf | E`: an allocator whose every call the
   caller must narrow is a tax on every use, and a program that has exhausted its memory has no
   useful recovery at the call site.
+
+## Refusals name themselves; a per-access index check does not (D18727, 2026-12-16)
+
+- A view's extent check and `bufferRelease`'s mark check trap through `rangeRefuse(fn, off, count,
+  length)` and `markRefuse(mark)`, so the message is `std:buffer.<fn>: <value> …` like `Buffer`'s.
+  The function name rides as an argument, so the message text is linked once per module.
+- Every message, `Buffer`'s included, is written by one `stop(msg)`. A program that builds a view
+  also calls `Buffer`, so `stop` keeps two callers and binaryen keeps it out of line. Inlined, its
+  print loop lands in the function that builds the view, which `tests/vl-opt/view_bounds_shape`
+  counts as a loop call: the `hoist` rows stop being bare at `-O3`.
+- A per-access index check (`getF32`, `setU8`, the `*At` forms) keeps its bare `__trap__()`. Any
+  message there is a call in the kernel loop: measured, the VL inliner stops unfolding the
+  accessors at `none`, and at `-O` `reduce-view` reloads the descriptor per element again (7
+  `struct.get`s in the loop, from 0), the reload `buffer-design.md` §M4 prices at 3.0x. The trap's
+  source frames still name the accessor and the caller's line.
+- Cost: a program that uses views grows by about 0.6 KB at `-O` (3182 to 3820 bytes for `axpy-at`);
+  the `tests/vl-opt` loop shapes are unchanged at every rung.
+- `std:test`'s `vltAbort` keeps a bare `__trap__()`: the runner reads the recorded message back
+  after the trap and reports it, so a reason on the print sinks would print it twice.
