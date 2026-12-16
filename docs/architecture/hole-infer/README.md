@@ -217,11 +217,11 @@ of its holes.
 
 7. **Null bindings.** An un-annotated binding initialised by a `null`-typed value is an
    A-infer-null hole, a nullable whose inner a later write fills. Its type is decided at one point:
-   a binding no write can reach, a `const` whose initializer is no read narrowed from an open hole
+   a binding no write can reach, a `const` whose initializer is no narrowed read
    (`compiler/check_fit_rules.vl:constBindsNull`), is `null` where it is declared and closed there
    (`compiler/check_null_holes.vl:noteNullConst`), at the module hoist and in the body alike; any
-   other closes at scope end, at its fill or at `null`. A `const` cannot be assigned, so only a
-   link from a narrowed hole read could fill its hole.
+   other closes at scope end, at its fill or at `null`. A `const` cannot be assigned; a narrowed
+   read keeps the storage it was narrowed out of, an open hole a later write fills or a nullable.
 
 A hole function parameter's **type** (its arrow bounds and the solved instantiation) is this
 mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
