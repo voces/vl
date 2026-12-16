@@ -1,6 +1,7 @@
 // The seed's compiled form lives only in the private seed cache (`$VL_SEED_CACHE_DIR`), read
 // and written only when that directory passes the module cache's check; and concurrent cold
-// runs compile the seed once, under the cache's `seed-compile.lock` (#11489).
+// runs compile the seed once, under the cache's `seed-compile.lock` (#11489); after
+// scripts/warm-seed.sh, `std:wasm`'s compile of the seed loads its form from that cache too.
 //
 // Every directory here is inside the harness's scratch dir, and the four concurrent runs are
 // the test's own `bash -c '… & … & wait'`, each child writing its output to files of its own
@@ -264,3 +265,88 @@ it("seed cache: concurrent cold runs compile the seed once", () => {
     warm,
   )
 })
+
+// A program that hands the seed at its first argument to `std:wasm`'s `compileWasm`.
+const GUEST = "import { programArgs } from \"std:args\"\n"
+  + "import { IoError, readFile } from \"std:fs\"\n"
+  + "import { WasmError, compileWasm } from \"std:wasm\"\n"
+  + "const a = programArgs()\n"
+  + "if a is string[] {\n"
+  + "  const b = readFile(a[0])\n"
+  + "  if b is IoError { print(b.msg) } else if compileWasm(b) is WasmError { print(\"no\") }\n"
+  + "  else { print(\"guest\") }\n"
+  + "}\n"
+
+it(
+  "seed cache: after warm-seed.sh, a std:wasm compile of the seed compiles nothing",
+  () => {
+    const dir = scratchDir("seed-cache-guest")
+    const cache = dir + "/cache"
+    must(dir, ["mkdir", "-m", "700", cache])
+    // The user cache's forms of this seed, linked in, so warm-seed.sh writes only a missing one.
+    const listed = sh(
+      dir,
+      [
+        env("VL_BIN"),
+        "seed",
+        "--cache-files",
+        "--compiler",
+        env("VL_COMPILER_WASM"),
+      ],
+    )
+    for l in split(listed.out, "\n") {
+      const path = trim(l)
+      if path != "" {
+        must(
+          dir,
+          [
+            "ln",
+            "-s",
+            path,
+            cache + "/" + path.slice(lastIndexOf(path, "/") + 1, path.length),
+          ],
+        )
+      }
+    }
+    const std = env("VL_STD")
+    const warm = sh(
+      dir,
+      [
+        "env",
+        "VL_SEED_CACHE_DIR=" + cache,
+        "VL=" + env("VL_BIN"),
+        "bash",
+        std.slice(0, std.length - 4) + "/scripts/warm-seed.sh",
+        env("VL_COMPILER_WASM"),
+      ],
+    )
+    want(
+      warm.code == 0 && !warm.err.includes("could not warm"),
+      "1: warm-seed.sh warms every tag",
+      warm,
+    )
+    writeIn(dir, "guest.vl", GUEST)
+    const argv = [
+      "env",
+      "VL_CACHE_TRACE=1",
+      "VL_SEED_CACHE_DIR=" + cache,
+      env("VL_BIN"),
+      "run",
+    ]
+    for a in [
+      "--compiler",
+      env("VL_COMPILER_WASM"),
+      dir + "/guest.vl",
+      "--",
+      env("VL_COMPILER_WASM"),
+    ] {
+      argv.push(a)
+    }
+    const r = sh(dir, argv)
+    want(
+      r.code == 0 && r.out == "guest\n" && count(r.err).compiles == 0,
+      "2: want \"guest\" and no seed compile",
+      r,
+    )
+  },
+)
