@@ -22,22 +22,29 @@ moves to or from, decided by the early decision like any other place.
 - **Classes are `place_class.vl`'s.** The early decision's union is a
   `compiler/place_class.vl:PlaceClasses`. A slot is `pcKid(pc, root, step)`, with one step per
   kid (`e` for an element, `m` for a map value, `f:<name>` for a field), so a nested slot has one
-  name. `pcJoin` merges two classes' slots pairwise at equal steps (Steensgaard's heap), as it
+  name. `place_class.vl`'s step names govern; the elaboration's place layer spells them
+  differently and goes in step 3. `pcJoin` merges two classes' slots pairwise at equal steps (Steensgaard's heap), as it
   already does for the IR's walk and the check's composition. This step adds no union of its own.
-- **Moves are the write-site enumeration's.** A value moves into a slot at each write site, and out
-  of a slot at each carrier, that `compiler/check_write_scan.vl` enumerates (`cwWriteSiteList`,
-  `cwCarriers`). Those are the same sites the elaboration's place layer reads; no reader keeps a
-  list of method spellings. A built-in callback method moves the receiver's element slot into the
-  callback's first parameter.
+- **Moves are the carrier index's.** A value moves into or out of a slot at each node
+  `compiler/check_write_scan.vl:cwIxBuild` indexes by its consuming position (`cwIxUp`,
+  `cwIxUpKind`: an element, a field, an object, a spread, an iteration, an assignment's left
+  side). An assignment's target shape is `compiler/check_write_effects.vl:weTargetShape`'s. These
+  are the sites the elaboration's place layer reads; no reader keeps a list of method spellings.
+- **Callbacks.** A built-in callback method moves the receiver's element slot into the callback's
+  first parameter. Which built-ins run their arguments as callbacks is one table, in
+  `compiler/write_sites.vl` beside the write kinds. `compiler/check_callee.vl:builtinMethodRunsArgs`
+  and the elaboration's `eplCbMethod` disagree today; both read that table, and step 3 removes the
+  second.
 - **The hook.** The early decision's walk asks `fnrepSlotPlaceOf(pc, x, k)` for a node `x` in
   frame `k` before treating it as an unlisted move. The hook returns the slot place `x` reads or
   writes, or -1, in which case the walk's existing rule applies (the destination is external).
 - **Container places.** A place is tracked when its type holds a function at itself or at any
   slot. A container local, parameter or result is then a place, and it joins classes by the
-  moves the walk already draws.
+  moves the walk already draws. A container place is a new kind beside a function place: it has
+  no rep of its own, and the census does not count it as composed; only its slots are decided.
 - **Instances.** A container place in an instance's frame is keyed by that instance, as a
-  function place is. A generic maker instanced at two sets therefore keeps two classes.
-  Allocation sites do not join instances.
+  function place is. Its slots still join the row slot below, so two instances' containers of one
+  slot shape are one class.
 - **External.** A container class reaching a place the decision does not choose is external, and
   so are its slots. Such places include a host call, a spread into an unknown arity, and a slot of
   a type the walk does not track. A function written into an untracked container makes the
@@ -46,13 +53,20 @@ moves to or from, decided by the early decision like any other place.
   class's storage (`compiler/ir_fnrep.vl`'s slot leaf, at the decided rep). Before that reader
   lands, this step changes which places are composed, not which storage any container is built
   at. The reader and the external rule's removal land together.
-- **Granularity.** Containers are stored in rows keyed by rep (fnrep/README.md), so the IR stores
-  every container of one rep type in one row. The early decision matches that: a container class's
-  slot is also united with its row's slot place, keyed by the container's rep type. Two unlinked
-  containers of one element type are then one early class, so the early decision never splits what
-  the IR stores in one row, and the IR's no-re-decision error cannot fire on such a split. This is
-  coarser than per allocation site. Splitting per allocation site would key container rows by site,
-  which is a change to the container representation and is not this step.
+- **Granularity.** Each slot also joins a row slot, keyed by where the IR stores it, so the early
+  decision never splits what the IR stores in one row:
+  - a list element or map value by the container's shape: its sealed type with `| null` stripped
+    and every function leaf reduced to its signature, with no member set or storage. This key
+    reads no decision, so it is not circular, and it is at least as coarse as any rep the IR
+    interns, which depends on the decided storage;
+  - a record field by the record row the IR stores the record in (`compiler/record_rows.vl`, whose
+    rows are final before the elaboration runs) and the field's name, since one row may hold
+    several record types;
+  - a container held in a union by that union's arm row.
+- **Chosen cost.** Every container of one slot shape in the program is one class, so one capturing
+  member makes all of them closures. This is the IR's granularity today, so it is no regression.
+  Splitting per allocation site would key container rows by site, a change to the container
+  representation, and is not this step.
 
 ## Legacy co-producers
 
@@ -66,3 +80,8 @@ moves to or from, decided by the early decision like any other place.
   not rise.
 - r4-6.md's disjoint-set cells written to a list element, held in indexed list literals and held
   in a record field are composed, and no slot place is external for want of a slot.
+- Once the reader lands, these run: two record types sharing one row with a function field, one
+  holding a capturing lambda; `F[] | null` beside `F[]`, and an `F[] | string` arm; a generic
+  `mk<T>(f: T) { return [f] }` at two sets of one signature; a `forEach`, `find`, `some` or
+  `reduce` callback over a list of functions; a function written through `r.f = v` or
+  `m.set(k, v)`; and `for f of fs`.
