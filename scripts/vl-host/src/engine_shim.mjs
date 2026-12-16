@@ -21,7 +21,8 @@ const enc = new TextEncoder();
 // A chunk is a printed line or a `std:io` write's bytes, which need not end a line.
 let outBuf = [];
 let outLen = 0;
-function flushOut() {
+// `quiet`: the send before a trap's report, whose failure is dropped so the trap is still reported.
+function flushOut(quiet = false) {
   if (outLen === 0) return;
   const all = Buffer.concat(outBuf.map((s) => (typeof s === "string" ? Buffer.from(s, "utf8") : s)));
   outBuf = [];
@@ -30,6 +31,7 @@ function flushOut() {
   try {
     while (off < all.length) off += fs.writeSync(1, all, off);
   } catch (e) {
+    if (quiet) return;
     // STD3.6: a stdout whose reader has gone ends the program quietly with 141 (128 + SIGPIPE);
     // any other stdout failure ends it with the reason and 1, as the native host does.
     if (e && (e.code === "EPIPE" || e.name === "BrokenPipe")) process.exit(141);
@@ -506,7 +508,7 @@ const floor = {
   // `std:io`'s write, as the native host makes it: the bytes at `[addr, addr + len)` of the
   // module's memory, on fd 1 after print's buffer so the two keep order, or on fd 2; any other fd
   // writes nothing and answers -EBADF.
-  __io_write__: (fd, addr, len) => {
+  __io_write__: (fd, addr, len, quiet) => {
     if (fd !== 1 && fd !== 2) {
       errno = WASI.EBADF;
       return -errno;
@@ -516,7 +518,7 @@ const floor = {
       // Out now: the window already batched it, and a host action may follow.
       outBuf.push(all);
       outLen += all.length;
-      flushOut();
+      flushOut(quiet === 1);
       errno = 0;
       return 0;
     }
@@ -591,7 +593,7 @@ function engineVersion() {
   return `node ${process.version}`;
 }
 function reportTrap(e) {
-  flushOut();
+  flushOut(true);
   const msg = String(e && e.message !== undefined ? e.message : e);
   const frames = [];
   for (const l of String(e && e.stack ? e.stack : "").split("\n")) {
@@ -634,7 +636,7 @@ try {
     print: line,
     // A trap's reason goes to stderr after the stdout printed before it, as the native host's does.
     trap: (reason) => {
-      flushOut();
+      flushOut(true);
       process.stderr.write(reason + "\n");
     },
     externs: ext,

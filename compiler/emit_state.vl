@@ -293,13 +293,21 @@ export let gHeapGlobalIdx = -1
 // `std:io` sets once and a host reads to drain; it exists only when `gIoUsed`.
 export let gIoUsed = false
 export let gIoGlobalIdx = -1
-// The IO window's bytes: an 8-byte header (fill, stream), 64 KiB of output, 64 KiB of input. An
-// unshared memory reserves it at the heap base, before `std:buffer`'s arena, so no release reaches
-// it; a shared one leaves the window to each instance's own `Buffer`.
-export const IO_WINDOW_BYTES = 131080
+// The IO window's bytes, its one producer: an 8-byte header (fill, stream), 32 KiB of output and
+// 16 KiB of input read-ahead, so the default heap base and one page hold it.
+export const IO_WINDOW_BYTES = 49160
 
-// Whether the window is reserved at the heap base: IO in use, in an unshared memory.
-export function ioWindowReserved(): boolean { return gIoUsed && gSharedMemPages == 0 }
+// The pages that hold the window at the heap base.
+export function ioWindowPages(): i32 { return (gHeapBase + IO_WINDOW_BYTES + 65535) / 65536 }
+
+// Whether the window is reserved at the heap base, below `std:buffer`'s arena: IO in use, in an
+// unshared memory whose heap limit and max hold it. Otherwise `std:io` takes it from `Buffer`.
+export function ioWindowReserved(): boolean {
+  return gIoUsed
+    && gSharedMemPages == 0
+    && gHeapBase + IO_WINDOW_BYTES <= gHeapLimit
+    && (gMaxMemPages == 0 || ioWindowPages() <= gMaxMemPages)
+}
 // The read-before-init guard (D2652). `gInitGuard[gi]` is 1 when some code reachable before
 // global `gi`'s initializer runs names it (reads and writes guarded), 2 when that code assigns a
 // folded `let` (writes only, D2654); `gInitFnReach[p]` is the top-level position at which

@@ -5041,6 +5041,10 @@ fn run_program(engine: &Engine, bytes: &[u8], palette: Palette) -> Result<()> {
 /// `EXIT_STDOUT_CLOSED` when its reader has gone, else with the reason and `EXIT_FAILED`.
 fn stdout_or_stop(r: std::io::Result<()>) {
     let Err(e) = r else { return };
+    // The send before a trap's report: its failure is dropped so the trap is still reported.
+    if QUIET_OUT.with(std::cell::Cell::get) {
+        return;
+    }
     if e.kind() == std::io::ErrorKind::BrokenPipe {
         std::process::exit(EXIT_STDOUT_CLOSED);
     }
@@ -5772,9 +5776,11 @@ fn register_fs_imports(
         let drains = name != "__io_write__";
         linker.func_new("imports", name, ft.clone(), move |mut c, args, results| {
             // The window is empty whenever the host has control (`io`): what it holds goes first.
-            io_win_capture(&mut c);
             if drains {
-                io_win_drain(&mut c);
+                io_drain_caller(&mut c, &*f.out);
+            }
+            if name == "__proc_exit__" {
+                io_out_finish(&*f.out);
             }
             handler(&f, &mut c, args, results)
         })?;
@@ -6080,62 +6086,119 @@ fn floor_proc_exit(
     std::process::exit(code);
 }
 
-/// The program's IO window (`io`): its memory and the `__vl_io_window__` global, captured at the
-/// first host call that can see them, with the sink stdout goes to, so the host drains the window
-/// on entering any other import, when a guest call returns, and after a trap.
-struct IoWin {
-    handles: Option<(Memory, Global)>,
-    out: Option<Arc<dyn Fn(&str) + Send + Sync>>,
-}
+/// A program's IO window (`io`): its memory and its `__vl_io_window__` global, read from the
+/// instance being served at each drain.
+type IoWin = (GuestMem, Global);
 
 thread_local! {
-    static IO_WIN: std::cell::RefCell<IoWin> =
-        const { std::cell::RefCell::new(IoWin { handles: None, out: None }) };
+    /// The window of the instance whose start function is running on this thread, taken at its
+    /// first host call: after a trap in the start function there is no `Instance` to read it from.
+    static START_WIN: std::cell::RefCell<Option<IoWin>> = const { std::cell::RefCell::new(None) };
 }
 
-/// A new program's window state on this thread: nothing captured yet, stdout to `out`.
-fn io_win_reset(out: Arc<dyn Fn(&str) + Send + Sync>) {
+/// A program's linear memory, unshared or shared (`--shared-memory`), read and written in place.
+#[derive(Clone)]
+enum GuestMem {
+    Plain(Memory),
+    Shared(SharedMemory),
+}
+
+impl GuestMem {
+    fn of(e: Option<Extern>) -> Option<GuestMem> {
+        match e {
+            Some(Extern::Memory(m)) => Some(GuestMem::Plain(m)),
+            Some(Extern::SharedMemory(m)) => Some(GuestMem::Shared(m)),
+            _ => None,
+        }
+    }
+
+    /// `[a, a + n)`, or `None` when it is out of range.
+    fn read(&self, cx: impl AsContext, a: usize, n: usize) -> Option<Vec<u8>> {
+        match self {
+            GuestMem::Plain(m) => m.data(&cx).get(a..a + n).map(<[u8]>::to_vec),
+            // SAFETY: a shared memory's bytes may change under another thread; each is read once.
+            GuestMem::Shared(m) => m
+                .data()
+                .get(a..a + n)
+                .map(|cells| cells.iter().map(|c| unsafe { *c.get() }).collect()),
+        }
+    }
+
+    /// `b` at `a`; false when it does not fit.
+    fn write(&self, mut cx: impl AsContextMut, a: usize, b: &[u8]) -> bool {
+        match self {
+            GuestMem::Plain(m) => match m.data_mut(&mut cx).get_mut(a..a + b.len()) {
+                Some(dst) => {
+                    dst.copy_from_slice(b);
+                    true
+                }
+                None => false,
+            },
+            GuestMem::Shared(m) => match m.data().get(a..a + b.len()) {
+                Some(cells) => {
+                    // SAFETY: as `read`: each byte is written once, through its own cell.
+                    for (c, v) in cells.iter().zip(b) {
+                        unsafe { *c.get() = *v };
+                    }
+                    true
+                }
+                None => false,
+            },
+        }
+    }
+}
+
+/// A new start function on this thread: nothing taken yet, and no carried stdout bytes.
+fn io_start_reset() {
     OUT_CARRY.with(|c| c.borrow_mut().clear());
-    IO_WIN.with(|w| *w.borrow_mut() = IoWin { handles: None, out: Some(out) });
+    START_WIN.with(|w| *w.borrow_mut() = None);
 }
 
-/// Records the window's handles from a call's `Caller`, once.
-fn io_win_capture(c: &mut Caller<'_, ()>) {
-    if IO_WIN.with(|w| w.borrow().handles.is_some()) {
-        return;
-    }
-    if let (Some(Extern::Memory(m)), Some(Extern::Global(g))) =
-        (c.get_export("memory"), c.get_export("__vl_io_window__"))
-    {
-        IO_WIN.with(|w| w.borrow_mut().handles = Some((m, g)));
+/// The window of the instance a host call came from, also kept as the running start's.
+fn io_win_of_caller(c: &mut Caller<'_, ()>) -> Option<IoWin> {
+    let (Some(m), Some(Extern::Global(g))) =
+        (GuestMem::of(c.get_export("memory")), c.get_export("__vl_io_window__"))
+    else {
+        return None;
+    };
+    START_WIN.with(|w| *w.borrow_mut() = Some((m.clone(), g)));
+    Some((m, g))
+}
+
+/// The window of `inst`.
+fn io_win_of_instance(store: &mut Store<()>, inst: &Instance) -> Option<IoWin> {
+    let m = GuestMem::of(inst.get_export(&mut *store, "memory"))?;
+    let Some(Extern::Global(g)) = inst.get_export(&mut *store, "__vl_io_window__") else {
+        return None;
+    };
+    Some((m, g))
+}
+
+/// What the window of the calling instance holds, sent to `out`.
+fn io_drain_caller(c: &mut Caller<'_, ()>, out: &dyn Fn(&str)) {
+    if let Some(w) = io_win_of_caller(c) {
+        io_drain(c, &w, out);
     }
 }
 
-/// Sends what the window holds (header: fill, then stream; bytes from offset 8) and clears its
-/// fill. A window not yet captured, or a global still 0, holds nothing.
-fn io_win_drain(mut cx: impl AsContextMut) {
-    let (handles, out) = IO_WIN.with(|w| {
-        let w = w.borrow();
-        (w.handles, w.out.clone())
-    });
-    let (Some((m, g)), Some(out)) = (handles, out) else { return };
+/// Sends what window `w` holds (header: fill, then stream; bytes from offset 8) and clears its
+/// fill. A global still 0 holds nothing.
+fn io_drain(mut cx: impl AsContextMut, w: &IoWin, out: &dyn Fn(&str)) {
+    let (m, g) = w;
     let Val::I32(base) = g.get(&mut cx) else { return };
     if base <= 0 {
         return;
     }
     let b = base as usize;
-    let data = m.data(&cx);
-    if b + 8 > data.len() {
+    let Some(head) = m.read(&cx, b, 8) else { return };
+    let n = i32::from_le_bytes(head[0..4].try_into().unwrap());
+    let stream = i32::from_le_bytes(head[4..8].try_into().unwrap());
+    if n <= 0 {
         return;
     }
-    let n = i32::from_le_bytes(data[b..b + 4].try_into().unwrap());
-    let stream = i32::from_le_bytes(data[b + 4..b + 8].try_into().unwrap());
-    if n <= 0 || b + 8 + n as usize > data.len() {
-        return;
-    }
-    let bytes = data[b + 8..b + 8 + n as usize].to_vec();
-    m.data_mut(&mut cx)[b..b + 4].copy_from_slice(&0i32.to_le_bytes());
-    let _ = io_send(stream, &bytes, &*out);
+    let Some(bytes) = m.read(&cx, b + 8, n as usize) else { return };
+    m.write(&mut cx, b, &0i32.to_le_bytes());
+    let _ = io_send(stream, &bytes, out);
 }
 
 /// `bytes` on standard stream `stream`: stdout through the program's sink, stderr after stdout
@@ -6172,6 +6235,7 @@ fn io_send(stream: i32, bytes: &[u8], out: &dyn Fn(&str)) -> Option<std::io::Res
 }
 
 thread_local! {
+    static QUIET_OUT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static OUT_CARRY: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
@@ -6196,6 +6260,15 @@ fn utf8_incomplete_tail(b: &[u8]) -> usize {
     if have < want { have } else { 0 }
 }
 
+/// `f` with a failed stdout send dropped: the send before a trap's report (STD3.6).
+fn io_quiet<R>(f: impl FnOnce() -> R) -> R {
+    QUIET_OUT.with(|q| q.set(true));
+    let r = f();
+    let _ = std::io::Write::flush(&mut std::io::stdout());
+    QUIET_OUT.with(|q| q.set(false));
+    r
+}
+
 /// What the program's stdout carried short of a whole character, sent lossily at its end.
 fn io_out_finish(out: &dyn Fn(&str)) {
     let rest = OUT_CARRY.with(|c| std::mem::take(&mut *c.borrow_mut()));
@@ -6206,10 +6279,8 @@ fn io_out_finish(out: &dyn Fn(&str)) {
 
 /// The linear-memory range `[addr, addr + len)` as bytes; an empty slice when it is out of range.
 fn io_range(c: &mut Caller<'_, ()>, addr: i32, len: i32) -> Vec<u8> {
-    let Some(Extern::Memory(m)) = c.get_export("memory") else { return Vec::new() };
-    let data = m.data(&*c);
-    let (a, n) = (addr.max(0) as usize, len.max(0) as usize);
-    data.get(a..a + n).map(<[u8]>::to_vec).unwrap_or_default()
+    let Some(m) = GuestMem::of(c.get_export("memory")) else { return Vec::new() };
+    m.read(&*c, addr.max(0) as usize, len.max(0) as usize).unwrap_or_default()
 }
 
 /// `__io_write__(fd, addr, len)` — the bytes at `[addr, addr + len)` on fd 1 (through the sink
@@ -6266,11 +6337,8 @@ fn floor_io_read(
         0
     };
     if !got.is_empty() {
-        if let Some(Extern::Memory(m)) = c.get_export("memory") {
-            let a = (*addr).max(0) as usize;
-            if let Some(dst) = m.data_mut(&mut *c).get_mut(a..a + got.len()) {
-                dst.copy_from_slice(&got);
-            }
+        if let Some(m) = GuestMem::of(c.get_export("memory")) {
+            m.write(&mut *c, (*addr).max(0) as usize, &got);
         }
     }
     f.set_errno(code);
@@ -6287,7 +6355,7 @@ fn floor_io_terminal(
     results: &mut [Val],
 ) -> Result<()> {
     use std::io::IsTerminal;
-    io_win_capture(c);
+    let _ = io_win_of_caller(c);
     let Val::I32(fd) = args[0] else { bail!("__io_terminal__: expected (i32)") };
     let run = PROGRAM_STDIN.load(std::sync::atomic::Ordering::Relaxed);
     let t = run
@@ -7511,26 +7579,26 @@ fn instantiate_program(
 
     let s = sink.clone();
     linker.func_wrap("imports", "__print_i32__", move |mut c: Caller<'_, ()>, v: i32| {
-        io_win_drain(&mut c);
+        io_drain_caller(&mut c, &s);
         palette.emit(&s, &v.to_string())
     })?;
     let s = sink.clone();
     linker.func_wrap("imports", "__print_i64__", move |mut c: Caller<'_, ()>, v: i64| {
-        io_win_drain(&mut c);
+        io_drain_caller(&mut c, &s);
         palette.emit(&s, &v.to_string())
     })?;
     // f64: rendered through `js_number_to_string`, which is JS `String(v)`: the JS hosts sink
     // through `String(v)`, so a corpus `@log` line reads the same under either.
     let s = sink.clone();
     linker.func_wrap("imports", "__print_f64__", move |mut c: Caller<'_, ()>, v: f64| {
-        io_win_drain(&mut c);
+        io_drain_caller(&mut c, &s);
         palette.emit(&s, &js_number_to_string(v))
     })?;
     // f32: the same rule at the f32's own width (D18496); the JS hosts render it alike
     // (`runtime/loader.js`, `renderF32`).
     let s = sink.clone();
     linker.func_wrap("imports", "__print_f32__", move |mut c: Caller<'_, ()>, v: f32| {
-        io_win_drain(&mut c);
+        io_drain_caller(&mut c, &s);
         palette.emit(&s, &js_f32_to_string(v))
     })?;
     // Node colours `true`/`false` with the SAME yellow it gives numbers
@@ -7538,7 +7606,7 @@ fn instantiate_program(
     // rather than inventing a second entry.
     let s = sink.clone();
     linker.func_wrap("imports", "__print_bool__", move |mut c: Caller<'_, ()>, v: i32| {
-        io_win_drain(&mut c);
+        io_drain_caller(&mut c, &s);
         palette.emit(&s, if v != 0 { "true" } else { "false" })
     })?;
     // NO PALETTE BELOW THIS LINE. `__print_char__`/`__print_str_flush__` carry a
@@ -7556,7 +7624,7 @@ fn instantiate_program(
     let c = chars.clone();
     let s = sink.clone();
     linker.func_wrap("imports", "__print_str_flush__", move |mut cx: Caller<'_, ()>| {
-        io_win_drain(&mut cx);
+        io_drain_caller(&mut cx, &s);
         let mut buf = c.lock().unwrap();
         // Lossy, per §Validity: a string sliced off a character boundary is a legal VL
         // value and must print as U+FFFD rather than killing the program.
@@ -7569,8 +7637,9 @@ fn instantiate_program(
     // trap the guest raises next, after any stdout the program printed.
     // Under `vl test` the reason is kept for the failing test's report instead.
     let c = chars.clone();
+    let s = sink.clone();
     linker.func_wrap("imports", "__trap_flush__", move |mut cx: Caller<'_, ()>| {
-        io_win_drain(&mut cx);
+        io_quiet(|| io_drain_caller(&mut cx, &s));
         let mut buf = c.lock().unwrap();
         let line = String::from_utf8_lossy(&buf).into_owned();
         buf.clear();
@@ -7585,7 +7654,7 @@ fn instantiate_program(
     // The FILESYSTEM floor, registered only for the imports this module declares — so a
     // program that touches no file pays nothing and instantiates exactly as before.
     let fs_errno: Arc<Mutex<i32>> = Arc::new(Mutex::new(0));
-    io_win_reset(Arc::new(sink.clone()));
+    io_start_reset();
     register_fs_imports(&mut linker, module, &fs_errno, Arc::new(sink.clone()))?;
 
     // The USER externs, from the module's own import section. An unprovided one fails HERE,
@@ -7602,9 +7671,22 @@ fn instantiate_program(
     // handle (measured: `instance` is `undefined` for every import call made
     // from a VL top level), and V8 gives JS no way to build a WasmGC object regardless.
     let ran = linker.instantiate(&mut store, module);
-    // The start function returned or trapped: the window's bytes go out before any report.
-    io_win_drain(&mut store);
-    io_out_finish(&sink);
+    // The start function returned or trapped: the window's bytes go out before any report, and
+    // before a trap's a failure to send them is dropped.
+    match &ran {
+        Ok(inst) => {
+            if let Some(w) = io_win_of_instance(&mut store, inst) {
+                io_drain(&mut store, &w, &sink);
+            }
+            io_out_finish(&sink);
+        }
+        Err(_) => io_quiet(|| {
+            if let Some(w) = START_WIN.with(|w| w.borrow_mut().take()) {
+                io_drain(&mut store, &w, &sink);
+            }
+            io_out_finish(&sink);
+        }),
+    }
     let instance = from_user(ran)?;
     Ok((store, instance))
 }
@@ -9025,7 +9107,10 @@ fn run_test_file(
             }
         };
         let result = run.call(&mut *store, local);
-        io_win_drain(&mut *store);
+        if let Some(w) = io_win_of_instance(&mut *store, inst) {
+            io_drain(&mut *store, &w, &sink);
+        }
+        io_out_finish(&sink);
         let text = captured.lock().unwrap().clone();
         match result {
             Ok(1) => out.push((

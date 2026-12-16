@@ -465,7 +465,7 @@ export async function load(source, options = {}) {
   /** @param {number} fd @param {number} addr @param {number} len */
   const ioWrite = (fd, addr, len) => {
     if (fd !== 1 && fd !== 2) return -8; // EBADF: nothing written
-    const bytes = new Uint8Array(/** @type {WebAssembly.Memory} */ (rawNow().memory).buffer, addr, len);
+    const bytes = new Uint8Array(ioMem().buffer, addr, len);
     const lines = (pend[fd - 1] + decoders[fd - 1].decode(bytes, { stream: true })).split("\n");
     pend[fd - 1] = /** @type {string} */ (lines.pop());
     for (const l of lines) {
@@ -482,29 +482,32 @@ export async function load(source, options = {}) {
   const ioRead = (fd, addr, cap) => {
     if (fd !== 0) return 0;
     const out = input.subarray(inputAt, Math.min(input.length, inputAt + cap));
-    new Uint8Array(/** @type {WebAssembly.Memory} */ (rawNow().memory).buffer, addr, out.length).set(out);
+    new Uint8Array(ioMem().buffer, addr, out.length).set(out);
     inputAt += out.length;
     return out.length;
   };
   /** @type {Record<string, any> | null} */
   let rawExports = null;
-  const rawNow = () => {
-    if (!rawExports) throw new VlLoadError("the module is not instantiated yet");
-    return rawExports;
+  // The module's one memory: its export, or the `memory` option it imports.
+  const ioMem = () => {
+    const m = rawExports?.memory instanceof WebAssembly.Memory ? rawExports.memory : options.memory;
+    if (!m) throw new VlLoadError("the module has no memory to write from");
+    return m;
   };
-  /** @type {(fd: number, addr: number, len: number) => number} */
+  /** @type {(fd: number, addr: number, len: number, quiet?: number) => number} */
   let ioWriteBound = ioWrite;
   // The IO window (`io`) is empty whenever the host has control: what it holds goes, through the
   // module's own `__io_write__`, before any import runs and when a call into the module returns.
-  const drain = () => {
+  // `quiet` before a trap's report: a host that would end the program on a failed send drops it.
+  const drain = (quiet = 0) => {
     const g = rawExports?.__vl_io_window__;
-    if (!(g instanceof WebAssembly.Global) || !(rawExports?.memory instanceof WebAssembly.Memory)) return;
+    if (!(g instanceof WebAssembly.Global)) return;
     const base = g.value;
     if (!base) return;
-    const dv = new DataView(rawExports.memory.buffer);
+    const dv = new DataView(ioMem().buffer);
     const n = dv.getInt32(base, true);
     if (n <= 0) return;
-    ioWriteBound(dv.getInt32(base + 4, true), base + 8, n);
+    ioWriteBound(dv.getInt32(base + 4, true), base + 8, n, quiet);
     dv.setInt32(base, 0, true);
   };
   /** @type {MemoryView | null} */
@@ -582,8 +585,11 @@ export async function load(source, options = {}) {
         ioWriteBound = f;
         continue;
       }
+      // A trap's reason streams through `__print_char__` before `__trap_flush__`; a print's line
+      // follows its characters, so a failure dropped here meets the next send instead.
+      const quiet = name === "__trap_flush__" || name === "__print_char__" ? 1 : 0;
       mod[name] = (/** @type {unknown[]} */ ...a) => {
-        drain();
+        drain(quiet);
         return f(...a);
       };
     }
@@ -656,6 +662,7 @@ export async function load(source, options = {}) {
     try {
       raw[startExport]();
     } catch (e) {
+      drain(1);
       // A trap's stack offsets are into the rewritten bytes; `codeOffsetDelta` maps them back.
       if (e && typeof e === "object") Object.assign(e, { codeOffsetDelta: delta });
       throw e;

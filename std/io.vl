@@ -1,12 +1,13 @@
 // `std:io` — this program's standard input, output and error as values you read and write.
 //
-//     import { readLine, stderr, stdin, stdout } from "std:io"
+//     import { flush, readLine, stderr, stdin, stdout, write, writeLine } from "std:io"
 //
-// A `Stream` is a value a function takes as its destination; its operations are its methods.
-// Writes are held and sent in call order across both streams: before the program hands control
-// to its host, at `flush`, at a write to the other stream, after each write to `stderr`, and at
-// each line while standard output is a terminal. A read keeps the input's bytes as given. Raw
-// bytes, when they come, are `readAllBytes`; a read with a limit and file handles are not here.
+// `stdout.writeLine(x)` overlaps `print(x)` on purpose: a `Stream` is a value a function takes as
+// its destination. Writes are held and sent in call order across both streams: before the program
+// hands control to its host, at `flush`, at a write to the other stream, after each write to
+// `stderr`, and at each line on a terminal. Where no window is reserved (`--shared-memory`, a tight
+// heap), a `bufferMark` taken before this module starts must not be released. A read keeps the
+// input's bytes as given; raw bytes, a read with a limit and file handles are not here.
 
 import { Buf, Buffer, loadI32, loadU8, store8, storeI32 } from "std:buffer"
 import { toStringI64Into } from "std:fmt"
@@ -25,22 +26,24 @@ export const stdout: Stream = 1
 // Text written to `stdout` before a write here comes out first.
 export const stderr: Stream = 2
 
+// The window: an 8-byte header (fill, stream), output, then 16 KiB of input read-ahead. Its size
+// is the compiler's; it is reserved below the heap when the build allows, else the next `Buf`.
 const HEAD = 8
-const OUT = 65536
-const IN = 65536
+const IN = 16384
 const win: Buf = ioWindow()
+const OUT = win.length - HEAD - IN
 
-// The window: reserved below the heap in an unshared memory; under a shared one, each instance
-// takes its own from `Buffer` and records it for the host.
 function ioWindow(): Buf {
-  if __memory_shared__() {
-    const b = Buffer(HEAD + OUT + IN)
+  const at = __io_window__()
+  if at == 0 {
+    const b = Buffer(__io_window_bytes__())
     __io_window_set__(b.base)
     return b
   }
-  const w: Buf = { base: __io_window__(), length: HEAD + OUT + IN }
+  const w: Buf = { base: at, length: __io_window_bytes__() }
   return w
 }
+
 // Asked once, at start: a host call that also lets the host find the window before any trap.
 const terminal = __io_terminal__(1)
 
@@ -131,7 +134,7 @@ export function write<T>(self: Stream, v: T) {
   const s = self as i32
   if s != 1 && s != 2 { return }
   putText(s, v)
-  if s == 2 { drain() }
+  if s == 2 || terminal == 1 { drain() }
 }
 
 // `write`, then a newline. For a string, a number or a `boolean`, `stdout.writeLine(v)` prints
@@ -144,9 +147,11 @@ export function writeLine<T>(self: Stream, v: T) {
   if s == 2 || terminal == 1 { drain() }
 }
 
-// Sends what this program holds of its writes now. It answers nothing, and does nothing more on
+// Sends what this program holds of its writes now. It answers nothing, and does nothing on
 // `stdin` or a forged stream.
 export function flush(self: Stream) {
+  const s = self as i32
+  if s != 1 && s != 2 { return }
   drain()
 }
 

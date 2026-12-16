@@ -2,7 +2,7 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `io`
 
-**Status:** partial; step 1 (the window, its rows and the hosts' drain) is built. Children: [spec text](io-spec.md),
+**Status:** partial; step 1 (the window, its rows and the hosts' drain) is built; steps 2 to 4 are planned. Children: [spec text](io-spec.md),
 [prior art](io-prior-art.md). Measurements: [io-baseline-2026-12](../../internals/io-baseline-2026-12.md).
 
 **Invariant.** Every byte a program writes to or reads from a host stream passes through its one
@@ -16,16 +16,16 @@ in call order and none is left behind by a return or a trap.
 - **One `write(2)` per line.** A write is stores into the window; the host is called when it drains.
 - **Two streams out of call order.** The window holds one stream's bytes at a time, so a write to
   another stream sends the first stream's bytes before its own.
-- **Output lost or reordered at a host boundary.** The guest drains before every host import call
-  and extern call, and the host drains whenever a guest call returns to it, a trap included. So a
-  `std:fs` write to `/dev/stdout`, an extern that logs, a spawn, a passing test's export returning
-  to `vl test`, or an engine trap each see every earlier write already sent. This is one rule at
-  the boundary, not a list of the operations that cross it.
+- **Output lost or reordered at a host boundary.** The host drains the window whenever it gains
+  control: on entering any import, the externs included, and when a guest call returns or traps.
+  So a `std:fs` write to `/dev/stdout`, an extern that logs, a spawn, a test's export returning to
+  `vl test`, or an engine trap each see every earlier write already sent. This is one rule at the
+  boundary, not a list of the operations that cross it.
 - **Text that differs by host.** Every write renders by the string hole's rule
   ([lexical.md §L7.3a](../../spec/lexical.md#l7-3a)), in VL; no host renders a value
   ([L7.3b](../../spec/lexical.md#l7-3b) makes the text one-way, so it has one producer).
-- **An IO buffer freed by `bufferRelease`.** The window is allocated at start, before any mark a
-  program can take.
+- **An IO buffer freed by `bufferRelease`.** Where the build allows, the window is reserved below
+  `std:buffer`'s arena, where no release reaches.
 
 ## The problem
 
@@ -48,26 +48,29 @@ every host; and a host colours its numbers on a terminal, so a program's bytes d
 
 ## Interface
 
-- **Producer: the emitter.** In a module that does stream IO it reserves the window at the heap
-  base of an unshared memory, moves the base `std:buffer`'s arena starts from past it, raises the
-  memory's initial pages to hold it, and exports a mutable global, `__vl_io_window__`, holding its
-  address (`compiler/emit_sections.vl:emitGlobalSection`, `ioWindowReserved`). A module that does
-  no stream IO declares none.
-- **Layout.** An 8-byte header, the output fill count then the stream its bytes belong to, and
-  64 KiB of output after it; then 64 KiB of input read-ahead, whose cursor `std:io` keeps itself
-  because no host reads it. `std:io` and each host read the header at offsets 0 and 4 and the
-  output at 8; `tests/vl/std_io_window.test.vl` drains through every host, so a host that read
-  another layout fails it.
-- **Readers.** `std:io`, through the intrinsic `__io_window__()`, as `std:buffer` reaches the heap
-  through `__heap_base__()`; the native host, the engine shim and the JS loader, through the
-  exported global.
+- **Producer: the emitter.** In a module that does stream IO it exports a mutable global,
+  `__vl_io_window__`, holding the window's address, and is the one producer of the window's size
+  (`compiler/emit_state.vl:ioWindowReserved`, `IO_WINDOW_BYTES`). Where the memory is unshared and
+  its heap limit and max hold it, the window is reserved at the heap base: the base `std:buffer`'s
+  arena starts from moves past it, the memory's initial pages cover it, and the global starts at
+  its address. Elsewhere (`--shared-memory`, a heap too tight) `std:io` takes it from `Buffer` when
+  it starts and records it with `__io_window_set__`; `__io_window__()` is a build-time constant, so
+  `-O3` drops whichever path a build does not take. A module that does no stream IO declares none.
+- **Layout.** An 8-byte header, the output fill count then the stream its bytes belong to, the
+  output, then 16 KiB of input read-ahead whose cursor `std:io` keeps itself because no host reads
+  it. `std:io` and each host read the header at offsets 0 and 4 and the output at 8;
+  `tests/vl/std_io_window.test.vl` drains through every host, so a host that read another layout
+  fails it.
+- **Readers.** `std:io`, through `__io_window__()` and `__io_window_bytes__()`; each host, through
+  the instance's exported global and memory, read from the instance it is serving at each drain.
+  After a trap in the start function, when there is no instance yet, the native host uses those it
+  took from that start's first host call (`START_WIN`), which `std:io` makes at start by asking
+  `__io_terminal__`.
 - **Ordering inside the window.** `std:io` stores a write's bytes before it advances the fill
   count, so a trap in the middle of an append never sends bytes not yet written. A host that reads
   0 from the global skips its drain.
-- **Per instance.** Under `--shared-memory` instances share one memory, so `std:io` takes each
-  instance's window from its own `Buffer` and records it with `__io_window_set__`; the branch is
-  on a build-time constant, so an unshared build carries none of it at `-O3`. A module importing
-  its memory (`--import-memory`) relies on the host's memory holding the window's pages.
+- **A window taken from `Buffer`** is the next `Buf` when `std:io` starts, so a `bufferMark` a
+  module took at its top level before then must not be released; `std/io.vl`'s header says so.
 
 ## How it works
 
@@ -242,8 +245,9 @@ Each step is one PR with `Spec:` and `Architecture:` lines.
 1. **The window and the rows** (built). The emitter's reserved window, its global and two
    intrinsics; `std:io`'s held `write`, `writeLine`, `readAll`, `readLine` and `s.flush()`; the
    hosts' rows and their drain on every entry, return and trap, with decoding across drains.
-   `print` keeps its rows until step 2. Measured: two million lines in 178 ms on wasmtime and 205
-   ms on node, against the prototype's 239 and 161, byte-identical to `print`'s output.
+   `print` keeps its rows until step 2. Measured: two million lines in 196 ms on wasmtime and 195
+   ms on node, against the prototype's 239 and 161, byte-identical to `print`'s output, with a
+   32 KiB output half so that a one-page memory holds the window.
 2. **`print` is removed.** A call of `print` is refused, naming
    `stdout.writeLine` and its import ([STD2.3](../../spec/std.md#std2-3)); the print rows, their
    emitter paths and their host handlers are deleted. `scripts/migrate-print.vl` rewrites every
@@ -268,7 +272,8 @@ Each step is one PR with `Spec:` and `Architecture:` lines.
 
 - `compiler/check_intrinsics.vl:fsIntrinsicSlot`: the floor table.
 - `compiler/wasmEmit.vl:printStrTail`: a print path step 2 deletes.
-- `compiler/driver.vl:emitAbiSection`: beside which the window global is exported.
+- `compiler/emit_sections.vl:emitExportSection` and `emitGlobalSection`: the window global.
+- `compiler/emit_state.vl:ioWindowReserved`: whether the build reserves the window.
 - `scripts/vl-host/src/main.rs:floor_io_write`, `floor_io_read`, `instantiate_program`: the rows
   and the host's drain.
 - `runtime/loader.js:printImports`: the print sinks step 2 deletes.
@@ -292,7 +297,7 @@ Each step is one PR with `Spec:` and `Architecture:` lines.
 - **Size:** VL renders what a host rendered; the cost is one-time, not per site (below). A host
   row rendering floats would win the float renderer back as a second producer of one-way text; not
   taken.
-- **Memory:** about 128 KiB from the heap of a module that does stream IO.
+- **Memory:** 48 KiB from the heap of a module that does stream IO.
 - **Per site:** a former `print` site is a call of the one out-of-line `writeLine` instance for its
   value's type, so its marginal cost at `-O3` matches `print`'s for a number (about 7 bytes for an
   `i32`, 14 for an `f64`) and is a tenth of it for a string, which `print` streams inline byte by

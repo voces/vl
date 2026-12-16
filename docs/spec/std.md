@@ -408,8 +408,10 @@ it next hands control to its host for anything else: a `print`, a call into `std
 return of a call the host made into the program, the end of the program, and a trap, before the
 trap's reason ([diagnostics.md §D6.1](diagnostics.md#d6-1)). It also sends them at `s.flush()`, at
 a write to the other stream, at the return of each write to `stderr`, and, while standard output
-is a terminal, at the end of each line written to it. `s.flush()` answers nothing, and does nothing
-on `stdin` or a forged stream. `print` is unchanged, and `stdout.writeLine` is a second spelling of it for a string, a number or
+is a terminal, at the end of each line written to it. `stdout.flush()` and `stderr.flush()` each
+send everything held, of both streams; `s.flush()` answers nothing, and does nothing on `stdin` or
+a forged stream. The bytes are sent as written: a string sliced off a character boundary reaches
+the host as its bytes. `print` is unchanged, and `stdout.writeLine` is a second spelling of it for a string, a number or
 a `boolean`, chosen so that a function can take its destination as a value; `print` stays the
 ambient one-line form. A write to `stderr` that cannot be made is dropped: it never traps and
 answers nothing; so is a write to `stdin` ([STD3.7](#std3-7)) or to a forged stream. When a write to `stdout` fails, by `print` or a `stdout` write, the program
@@ -451,6 +453,12 @@ import { flush, stdout, write } from "std:io"
 
 stdout.write("starting")
 stdout.flush() // prints starting
+```
+
+```vl
+import { flush, stdout } from "std:io"
+
+const r = stdout.flush() // refused: `.flush(…)` returns no value (`void`), so it cannot initialize `r`
 ```
 
 ```vl
