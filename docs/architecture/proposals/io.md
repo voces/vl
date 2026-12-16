@@ -142,27 +142,38 @@ lowering, owned by [`strings`](../strings.md) as its in-place accumulator is, ma
 interpolation consumed only by a write into the window part by part; it changes no output and is
 taken when measured (an interpolation costs about a twentieth of today's write).
 
-### `print`
+### `print` is removed
 
-`print(v)` becomes `std:io`'s export, `stdout.writeLine(v)`: one text, one buffer, one failure
-rule. It is imported, as M5.3 plans. It keeps a one-word form, as Rust's `println!`, OCaml's
-`print_string`, Swift's and Python's `print` do; a form that fixes an argument of another is not a
-second name ([io-spec](io-spec.md) amends STD3.2 to say so). Its parameter is `v`, not `self`, so
-`x.print()` is unspellable, and its open first parameter means no other std module can export a
-`print` ([STD3.1](../../spec/std.md#std3-1)).
+`print` is deleted, not moved: a program writes to a stream. The one form for a line of output is
+`stdout.writeLine(v)`, which needs `import { stdout } from "std:io"` alone, since `writeLine` is
+found as a method through `Stream`'s module ([modules.md §M5.4](../../spec/modules.md#m5-4)).
+There is no short form, so a value has one text and output one spelling.
 
-What changes for a program that prints:
+A former `print` site renders through `writeLine`'s one rule, the hole's, with nothing hidden:
+no ambient formatter, no overloads of `writeLine` per type, no format call. Where the hole does
+not take the value as `print` did, the site says what it wants, and the rewrite keeps its bytes:
 
-- a value the hole refuses is refused: a nullable (write `v ?? "null"`) and a `new` type or a union
-  with one whose module declares no `toString` (write `v as <base>`, or declare the renderer);
-- a number on a terminal is not coloured;
-- output into a pipe or a file is held until a drain, as in C; `stdout.flush()` sends it sooner.
+| `print(e)` where `e` is | becomes | prints |
+|---|---|---|
+| a string, number or `boolean` | `stdout.writeLine(e)` | the same text ([L7.3b](../../spec/lexical.md#l7-3b) is one rule for both today) |
+| a union of those | `stdout.writeLine(e)` | the member's text, by [L7.3a](../../spec/lexical.md#l7-3a) |
+| nullable | `stdout.writeLine(e ?? "null")` | `null` for a null, as `print` did |
+| `null` | `stdout.writeLine("null")` | `null` |
+| a `new` type | `stdout.writeLine(e as <base>)` | its base value, as `print` did |
+
+The union row rests on L7.3a, but today a hole inside a generic instance refuses a union that a
+direct hole renders (`"\{w}"` with `w: i32 | string` runs, `stdout.writeLine(w)` is refused), so
+that instance defect is a prerequisite of step 2; the nullable row's `e ?? "null"` is such a union
+too when `e` is not a string. Until it is fixed, the rewrite writes `stdout.writeLine("\{e}")` and
+`stdout.writeLine("\{e ?? "null"}")` for those rows.
+
+What else changes for a program that wrote with `print`: a number on a terminal is not coloured,
+and output into a pipe or a file is held until a drain, as in C; `stdout.flush()` sends it sooner.
 
 ### What std's comments say
 
-`std/io.vl`'s header states the held output and the drain points in one sentence, and that
-`print` is `stdout.writeLine`. The window's layout, the rows and the measurements go to
-`docs/internals/std-notes.d/io.md`. `s.flush()` answers nothing, permanently: a later `IoResult`
+`std/io.vl`'s header states the held output and the drain points in one sentence. The window's
+layout, the rows and the measurements go to `docs/internals/std-notes.d/io.md`. `s.flush()` answers nothing, permanently: a later `IoResult`
 would be dropped silently by every statement call. On `stdin` or a forged stream it does nothing.
 
 ### Files and processes
@@ -224,19 +235,18 @@ Each step is one PR with `Spec:` and `Architecture:` lines.
 1. **The window and the rows.** The emitter's global, allocation, guest-side drains and two
    intrinsics; `std:io`'s buffered `write`, `writeLine`, `readAll`, `readLine` and `s.flush()`; the
    hosts' row handlers, the drain on every return and trap, the streaming decoders; the reason
-   stream. `print` is untouched. Target: `stdout.writeLine` within 1.5× of the prototype.
-2. **`print` is `std:io`'s.** The export; an unimported `print` refused naming the import
-   ([STD2.3](../../spec/std.md#std2-3)); the print rows and paths deleted. `scripts/migrate-print.vl`
-   adds `import { print } from "std:io"` to every file whose `print` resolves to the ambient one (a
-   file declaring its own, as `compiler/opt_pipe.vl` does, is left alone), runs `vl check`, and
-   rewrites each refused site as above; the silent sweep's generator emits the import. In the
-   files that declare a `new` type it also rewrites a print of one with a `toString` to
-   `print(v as <base>)`, found with `vl type --at`, so that site prints its base as today. Every
-   rewrite prints what the site printed (`v ?? "null"` prints `null` for a null), so the corpus
-   oracle's pinned outputs prove the migration byte-identical with no baseline written; the
-   PR body names any pinned change as expected (none is, once each `new`-type print is cast). Its cost is
-   one text pass and one `vl check` of each printing file, about 6 ms of CPU a file measured over
-   400 corpus files, so a few CPU-minutes for the whole tree. Spec: [io-spec](io-spec.md).
+   stream. `print` keeps its rows until step 2. Target: `stdout.writeLine` within 1.5× of the prototype.
+2. **`print` is removed.** A call of `print` is refused, naming
+   `stdout.writeLine` and its import ([STD2.3](../../spec/std.md#std2-3)); the print rows, their
+   emitter paths and their host handlers are deleted. `scripts/migrate-print.vl` rewrites every
+   call of the ambient `print` by the table above (a file declaring its own `print`, as
+   `compiler/opt_pipe.vl` does, is left alone), adds or merges `import { stdout } from "std:io"`,
+   and picks each site's row from its argument's type with `vl type --at`; the silent sweep's
+   generator emits the new form. Every row prints what the site printed, so the corpus oracle's
+   pinned outputs prove the migration byte-identical with no baseline written. Cost: one text
+   pass, one `vl type` per site whose argument is not a plain string, number or `boolean`, and
+   one `vl check` of each rewritten file, about 6 ms of CPU a file measured over 400 corpus files,
+   so a few CPU-minutes for the tree. Spec: [io-spec](io-spec.md).
 3. **With a consumer each:** `writeBytes(self, data: u8[] | Buf)`, `readAllBytes(self): u8[]`
    (`readAll`'s bytes) and `readInto(self, dst: Buf, dstOff: i32): i32 | IoError`, shaped as
    `std:fs`'s `readFileInto` from the start, so the file step changes no signature; `openFile`/`closeFile`; the interpolation lowering.
@@ -271,13 +281,18 @@ Each step is one PR with `Spec:` and `Architecture:` lines.
   interpolates a float already carries. A host row rendering floats would win it back as a second
   producer of one-way text; not taken.
 - **Memory:** about 128 KiB from the heap of a module that does stream IO.
-- **Migration:** one generated import per printing file, and a rewrite of each refused site.
+- **Per site:** a former `print` site costs the same time as any write, an append, and about 38
+  bytes at `-O3` against `print`'s 4 (11 sites against 1: 1,320 against 937 bytes); a later
+  lowering of `writeLine` straight into the window would shrink it.
+- **Migration:** one generated import per printing file, and one rewrite per call.
 
 ## Alternatives considered
 
-- **Remove `print`; keep only `stdout.writeLine`.** No short form, every printing site longer;
-  open question 1.
+- **`print` moved into `std:io` as `stdout.writeLine(v)`.** A short form for the commonest write,
+  as Rust, Kotlin, Swift and OCaml keep one; set aside for one spelling per operation.
 - **Keep `print` ambient and make it fast.** Leaves two texts per value and the ambient name.
+- **Overloads of `writeLine` per type, or a format call at each site.** A second dispatch beside
+  the hole's rule, or a call that says what the hole already says.
 - **Buffer in each host.** One crossing per write call still (about 0.3 µs a line measured), a trap
   drain in each host's own code, and the JS loader a buffer of its own.
 - **A writer interface** (Rust's `Write`, Go's `io.Writer`, Zig's vtable). VL has no interfaces; a
@@ -293,8 +308,6 @@ Each step is one PR with `Spec:` and `Architecture:` lines.
 
 ## Open questions
 
-1. **`print`'s fate.** Recommended: moved into `std:io` as `stdout.writeLine(v)`, imported.
-   Alternative: removed.
-2. **Spec examples.** Recommended: each example that prints imports `print`, so every example is a
-   program a reader can run; the alternative, examples with `print` in scope by convention, is a
-   prelude for one chapter.
+None. `print`'s fate is ruled (removed), spec examples write `stdout.writeLine` with its import
+and keep the `// prints` marker, and the terminal rule is ruled; [io-spec](io-spec.md) records
+who ruled each.

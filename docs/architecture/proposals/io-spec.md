@@ -5,30 +5,29 @@
 **Status:** planned
 
 The text below stays here until [`io`](io.md)'s step 2 adds it to the chapters. That PR also
-deletes it from this page, turns the links into the chapters' own anchors, adds the import of
-`print` to every spec example that prints (open question 3 on the design page), and carries the
-spec-reviewer pass for this text. Step 1 changes no rule but the sending points, which it brings
-here first.
+deletes it from this page, turns the links into the chapters' own anchors, rewrites every spec
+example that prints to `stdout.writeLine` with `import { stdout } from "std:io"` (each keeps its
+`// prints` marker), and carries the spec-reviewer pass for this text. Step 1 changes no rule but
+the sending points, which it brings here first.
 
-The rules changed and who set them, so the step-2 PR states what replaces each: M5.3's retirement
-bullet and STD1.3 are the owner's; STD3.2 came in an owner and coordinator batch with no
-attribution of its own; STD1.4, STD3.6 and STD3.6's exit codes are the coordinator's.
-M5.3 says `print` "is retired once a std io module exists"; this text reads that as the name
-leaving the ambient set for std, as `toString` left it for `std:fmt`
-([STD2.3](../../spec/std.md#std2-3)), and the coordinator confirms that reading or asks the owner. The terminal rule, a line at a time
-while standard output is a terminal and block-buffered otherwise, is the coordinator's ruling: it
-keeps an interactive program's output visible without a `flush` after every prompt.
+The rulings this text records, so the step-2 PR states what replaces each:
+
+- `print` is removed: the owner's ruling ("Just kill print"). M5.3's owner-set bullet, "`print` …
+  is retired once a std io module exists", is in force and means removed. STD1.3 (owner) loses
+  its mention of `print`; STD1.4 (coordinator) is deleted.
+- The terminal rule, a line at a time while standard output is a terminal and block-buffered
+  otherwise, is the coordinator's ruling: it keeps an interactive program's output visible
+  without a `flush` after every prompt.
+- STD3.6 and its exit codes are the coordinator's; the sending points and their codes below
+  extend them.
 
 ## `docs/spec/std.md`
 
 **STD1.3.** Its first sentence names the ambient set without `print`: "The names that need no
 import (the ambient set, [modules.md §M5.3](../../spec/modules.md#m5-3)) are not std, …".
 
-**STD1.4** is deleted. Which values `print` takes is the string hole's rule, stated once in
+**STD1.4** is deleted. What a write takes is the string hole's rule, stated once in
 [lexical.md §L7.3a](../../spec/lexical.md#l7-3a) and applied by STD3.6.
-
-**STD3.2** gains, after "A same-name re-export stays.": "A second spelling that a rule chooses and
-states is kept, as `print` beside `stdout.writeLine` ([STD3.6](../../spec/std.md#std3-6))."
 
 **STD3.6** reads:
 
@@ -36,12 +35,11 @@ states is kept, as `print` beside `stdout.writeLine` ([STD3.6](../../spec/std.md
 > `new i32` ([functions.md §T10.2](../../spec/functions.md#t10-2)): `stdout`, the program's output,
 > and `stderr`, for what is not the program's output (a diagnostic, a refusal or progress).
 > `s.write(v)` writes `v`'s text and nothing after it; `s.writeLine(v)` writes the text and a
-> newline; `print(v)` is `stdout.writeLine(v)`, a second spelling chosen as the short form
-> ([STD3.2](../../spec/std.md#std3-2)). The
-> text is what the hole in `"\{v}"` renders ([lexical.md §L7.3a](../../spec/lexical.md#l7-3a)), so
-> `v` is any value a hole takes and nothing else: a value of a declared type, a `new` type
-> included, renders through its module's `toString(self: T)` and is refused without one, and a
-> value whose type admits `null` is refused.
+> newline. They are the only way a program writes to its output; there is no `print`. The text is
+> what the hole in `"\{v}"` renders ([lexical.md §L7.3a](../../spec/lexical.md#l7-3a)), so `v` is
+> any value a hole takes and nothing else: a value of a declared type, a `new` type included,
+> renders through its module's `toString(self: T)` and is refused without one, and a value whose
+> type admits `null` is refused.
 >
 > Writes reach the program's host in the order they were made, across both streams, partial lines
 > included, so on one terminal the streams interleave in call order. The program may hold a
@@ -51,8 +49,8 @@ states is kept, as `print` beside `stdout.writeLine` ([STD3.6](../../spec/std.md
 > and a trap, before the trap's reason ([diagnostics.md §D6.1](../../spec/diagnostics.md#d6-1)).
 > It also sends them at `s.flush()`, at a write to the other stream, at the return of each write
 > to `stderr`, and, while standard output is a terminal, at the end of each line written to it.
-> `s.flush()` answers nothing, and does nothing on `stdin` or a forged stream. The bytes are sent as written: a string
-> sliced off a character boundary reaches the host as its bytes.
+> `s.flush()` answers nothing, and does nothing on `stdin` or a forged stream. The bytes are sent
+> as written: a string sliced off a character boundary reaches the host as its bytes.
 >
 > A write to `stderr` that cannot be made is dropped: it never traps and answers nothing; so is a
 > write to `stdin` or to a forged stream. When standard output cannot be written, the program
@@ -66,66 +64,65 @@ states is kept, as `print` beside `stdout.writeLine` ([STD3.6](../../spec/std.md
 > **[planned]** A `Stream` is made only by `std:io`; `7 as Stream` outside it is refused.
 >
 > ```vl
-> import { print, stderr, stdout, write, writeLine } from "std:io"
+> import { stderr, stdout } from "std:io"
 >
 > type Meters = new f64
 > function toString(self: Meters): string { return "\{self as f64} m" }
 > const m: Meters = 2.5
 > stdout.write("length: ")
 > stdout.writeLine(m) // prints length: 2.5 m
-> print(m) // prints 2.5 m
 > stderr.writeLine("used the default unit") // to standard error, not the output
 > ```
 >
 > ```vl
-> import { print } from "std:io"
+> import { stdout } from "std:io"
 >
 > type Feet = new f64
 > const f: Feet = 3.0
-> print(f) // refused: an interpolation hole is `string`, … — this one is Feet
+> stdout.writeLine(f) // refused: an interpolation hole is `string`, … — this one is Feet
 > ```
 >
 > ```vl
-> import { print } from "std:io"
+> import { stdout } from "std:io"
 >
 > type Feet = new f64
 > const f: Feet = 3.0
-> print(f as f64) // prints 3
+> stdout.writeLine(f as f64) // prints 3
 > ```
 >
 > ```vl
-> import { print } from "std:io"
+> import { stdout } from "std:io"
 >
 > const k = 1
-> const v: i32 | null = if k > 0 { 4 } else { null }
-> print(v) // refused: an interpolation hole is `string`, … — this one is i32 | null
+> const v: string | null = if k > 0 { "four" } else { null }
+> stdout.writeLine(v) // refused: an interpolation hole is `string`, … — this one is string | null
 > ```
 >
 > ```vl
-> import { print } from "std:io"
+> import { stdout } from "std:io"
 >
 > const k = 1
-> const v: i32 | null = if k > 0 { 4 } else { null }
-> print(v ?? "null") // prints 4
+> const v: string | null = if k > 0 { "four" } else { null }
+> stdout.writeLine(v ?? "null") // prints four
 > ```
 >
 > ```vl
-> print(1) // refused: undeclared identifier 'print' — `print` is exported by "std:io"; add `import { print } from "std:io"`
+> print(1) // refused: undeclared identifier 'print' — `print` is removed; write `stdout.writeLine(…)` with `import { stdout } from "std:io"`
 > ```
 >
 > ```vl
-> import { print, stdout } from "std:io"
+> import { stdout } from "std:io"
 >
-> print("starting")
+> stdout.writeLine("starting")
 > stdout.flush() // `starting` is out now, even into a pipe
 > ```
 >
 > ```vl
-> import { print } from "std:io"
+> import { stdout } from "std:io"
 >
 > let i = 0
 > while i < 1000000 {
->   print(i)
+>   stdout.writeLine(i)
 >   i = i + 1
 > }
 > ```
@@ -135,40 +132,42 @@ states is kept, as `print` beside `stdout.writeLine` ([STD3.6](../../spec/std.md
 > exits 1.
 >
 > > Why: A script whose output is consumed needs a second stream, and a stream as a value lets a
-> > function take its destination, as Rust's `Write` and Go's `io.Writer` do. `print` is the short
-> > form that Rust (`println!` beside `writeln!`), Kotlin (`println`), Swift (`print`) and OCaml
-> > (`print_endline` beside `output_string stdout`) keep for the commonest write, defined by
-> > `writeLine` so that a value has one text, the hole's: a `new` type prints through its
-> > `toString`, and `null` is refused, as Rust's `{}` refuses an `Option`, where Kotlin and Swift
-> > print `null`. Output is held by default because one host call per line is the cost of opt-in
-> > buffering, Rust's `BufWriter` and Go's `bufio.Writer`: measured, a held write is about seven
-> > times faster per line. Unlike Rust's `Stdout`, a `LineWriter` even into a pipe, VL holds a
-> > pipe's output until a send, as Python's block-buffered `stdout` does, and sends a terminal's at
-> > each line, as Python does. Sending before every other hand-off to the host keeps everything
-> > the host does in the program's order, an extern's own logging and a file write to
-> > `/dev/stdout` included; one held run for both streams keeps the interleaving an unbuffered pair
-> > would give. A write to `stderr` never traps or answers an error, because a failed report must
-> > not become a failure of its own (Zig's `std.debug.print`, not Rust's panicking `eprintln!`).
-> > A producer whose reader has gone stops, as Go's SIGPIPE exit gives, with 141, the code a shell
-> > reports for that signal, on every engine; that code outranks `exit`'s because the program
-> > would have stopped at the write had the bytes not been held, and a trap's report outranks it
-> > because a bug must not be hidden. The sending points, the order, the codes and the stop are
-> > one-way: a program that calls `exit` after a write, or relies on `| head` ending it, depends
-> > on them. So are the two changes to `print` for a program that compiles today: a `new` type
-> > with a `toString` prints through it, not as its base, and one without is refused.
+> > function take its destination, as Rust's `Write` and Go's `io.Writer` do. A program writes to
+> > a stream and nowhere else, so output has one spelling and a value one text, the hole's: a
+> > `new` type writes through its `toString`, and `null` is refused, as Rust's `{}` refuses an
+> > `Option`, where Kotlin and Swift print `null`. `print` was removed by the owner's ruling
+> > rather than kept as a short form, the choice Rust (`println!`), Kotlin, Swift and OCaml make:
+> > a short form is a second name for one write, with a fixed destination a function cannot take.
+> > Output is held by default because one host call per line is the cost of opt-in buffering,
+> > Rust's `BufWriter` and Go's `bufio.Writer`: measured, a held write is about seven times faster
+> > per line. Unlike Rust's `Stdout`, a `LineWriter` even into a pipe, VL holds a pipe's output
+> > until a send, as Python's block-buffered `stdout` does, and sends a terminal's at each line, as
+> > Python does. Sending before every other hand-off to the host keeps everything the host does in
+> > the program's order, an extern's own logging and a file write to `/dev/stdout` included; one
+> > held run for both streams keeps the interleaving an unbuffered pair would give. A write to
+> > `stderr` never traps or answers an error, because a failed report must not become a failure of
+> > its own (Zig's `std.debug.print`, not Rust's panicking `eprintln!`). A producer whose reader
+> > has gone stops, as Go's SIGPIPE exit gives, with 141, the code a shell reports for that signal,
+> > on every engine; that code outranks `exit`'s because the program would have stopped at the
+> > write had the bytes not been held, and a trap's report outranks it because a bug must not be
+> > hidden. The sending points, the order, the codes and the stop are one-way: a program that calls
+> > `exit` after a write, or relies on `| head` ending it, depends on them. So is the removal: a
+> > program that calls `print` is refused.
 >
 > > Status: not built ([`io`](io.md)). Today `print` is ambient, prints `null`, a nullable union and
 > > a `new` type's base value, crosses one byte per host call, and each write reaches the OS at
-> > once. A forged `Stream` is admitted today, and a write to it is dropped (the row the chapter cites today). The plain JS
-> > loader's sinks take lines, so it ends a partial line when `stderr` is written or the program
-> > ends (the row the chapter cites today).
+> > once. A forged `Stream` is admitted today, and a write to it is dropped (the row the chapter
+> > cites today). The plain JS loader's sinks take lines, so it ends a partial line when `stderr`
+> > is written or the program ends (the row the chapter cites today). A hole inside a generic
+> > instance refuses a union that a direct hole renders, so `stdout.writeLine(w)` with
+> > `w: i32 | string` is refused today against L7.3a.
 
 **STD3.7** adds one sentence after "both read from one position, …": "A read of `stdin` first
 sends what the program holds of its writes ([STD3.6](../../spec/std.md#std3-6)), so a prompt is
 visible before the program waits."
 
 **STD3** table row for `std:io`: `Stream` *(type)*; `stdin`, `stdout`, `stderr`, `write`,
-`writeLine`, `print`, `flush`, `readAll`, `readLine`.
+`writeLine`, `flush`, `readAll`, `readLine`.
 
 ## `docs/spec/diagnostics.md`
 
@@ -181,16 +180,17 @@ change this report ([std.md §STD3.6](../../spec/std.md#std3-6))."
 
 ## `docs/spec/functions.md`
 
-The two examples refused with `print expects a value` read `refused: an interpolation hole is
-\`string\`, … — this one is void`, the hole's message.
+The two examples refused with `print expects a value` write `stdout.writeLine(k(3))` and read
+`refused: an interpolation hole is \`string\`, … — this one is void`, the hole's message.
 
 ## `docs/spec/modules.md`
 
-**M5.3.** The ambient functions are `fromCodePoint`, `fromCodePoints`, `Map` and `Set`; `print` is
-`std:io`'s. The **[planned]** bullet "`print` stays as the bootstrap output, and is retired once a
-std io module exists" is deleted: it is in force.
+**M5.3.** The ambient functions are `fromCodePoint`, `fromCodePoints`, `Map` and `Set`. The
+**[planned]** bullet "`print` stays as the bootstrap output, and is retired once a std io module
+exists" is deleted: it is in force, and `print` is removed (the owner's ruling), with the refusal
+[STD3.6](../../spec/std.md#std3-6) shows.
 
 ## `docs/spec/lexical.md`
 
 **L7.3b** reads "A float renders, in a hole and so in every write
-([std.md §STD3.6](../../spec/std.md#std3-6)), as …": a write has no rendering of its own to name.
+([std.md §STD3.6](../../spec/std.md#std3-6)), as …": there is no `print` to name.
