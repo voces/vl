@@ -193,10 +193,14 @@ keeps, so `__wasm_error__` is answered on the program's thread with no hop. A pr
 ends, and its tables are freed, with its store. Each instance owns a `Store` whose data holds its
 recorder set and output buffer (steps 3 and 4), so a drop frees all three. **Compiled code** is
 cached in memory per process, behind a lock that no compile holds, keyed by the bytes' SHA-256, so
-a module's code outlives the program that compiled it until the process ends. Only the resolved
-seed's bytes also use the disk `.cwasm` cache, as one more engine configuration in that seed's
-sidecar group (`seed-<key>-<tag>.cwasm`), which the seed cache's pruning bounds, so a census that
-compiles one instrumented module per program never grows the disk cache. `scripts/warm-seed.sh` writes that form with the seed's other tags, by running a program that hands the seed to `compileWasm`, so the one producer of its name and engine is this path. The seed's compile takes the seed cache's lock, so a seed compile that waits on
+a module's code outlives the program that compiled it until the process ends. On disk, the
+resolved seed's bytes use the seed cache, as one more engine configuration in that seed's sidecar
+group (`seed-<key>-<tag>.cwasm`), which the seed cache's pruning bounds; every other module uses
+the user-module cache that `vl run` already uses, keyed by its SHA-256 and the guest engine's tag,
+loaded only after the stored digest matches, and bounded in bytes, so a census that compiles one
+instrumented module per program evicts the cache's least-recently-used entries, `vl run`'s
+included, under a soft byte bound instead of growing the disk. `scripts/warm-seed.sh` writes the
+seed's form with the seed's other tags, by running a program that hands the seed to `compileWasm`, so the one producer of its name and engine is this path. The seed's compile takes the seed cache's lock, so a seed compile that waits on
 another in the same process may print `vl: waiting for another vl to finish compiling the
 compiler` to the program's standard error. A trap keeps no wasm
 backtrace, so a trap at the stack cap walks no frames. A call is `Func::call`, checked against
@@ -221,6 +225,7 @@ keeps its one meaning.
 - `scripts/vl-host/src/main.rs:register_fs_imports`: links the floor rows a module declares.
 - `scripts/vl-host/src/main.rs:instantiate_program`: the print and `std:io` handlers "program" reuses.
 - `scripts/vl-host/src/main.rs:cached_module`: the disk cache the resolved seed's guest module shares.
+- `scripts/vl-host/src/main.rs:cached_user_module`: the disk cache every other guest module uses.
 - `scripts/vl-host/src/wasm_embed.rs`: the guest engine, its thread and the per-program tables.
 
 ## How it is checked

@@ -2222,18 +2222,28 @@ fn by_module_size<R: Send>(len: usize, f: impl FnOnce() -> R + Send) -> R {
 /// available. A module the engine refuses returns `Module::new`'s own error, exactly
 /// as uncached; every cache failure is silent and falls back to compiling.
 fn user_module(engine: &Engine, bytes: &[u8]) -> Result<Module> {
+    cached_user_module(engine, bytes, || Module::new(engine, bytes))
+}
+
+/// `user_module`'s cache around `compile`, which builds the module from `bytes`: a
+/// `std:wasm` guest passes `Module::from_binary`, which takes no text.
+fn cached_user_module(
+    engine: &Engine,
+    bytes: &[u8],
+    compile: impl Fn() -> Result<Module> + Sync,
+) -> Result<Module> {
     if module_cache_disabled() {
         module_cache_trace("off", None);
-        return by_module_size(bytes.len(), || Module::new(engine, bytes));
+        return by_module_size(bytes.len(), || compile());
     }
     let Some(root) = user_cache_root() else {
-        return by_module_size(bytes.len(), || Module::new(engine, bytes));
+        return by_module_size(bytes.len(), || compile());
     };
     // Both levels: files live in `modules/`, and whoever controls `root` can swap it.
     let dir = root.join("modules");
     if private_cache_dir(&root).is_err() || private_cache_dir(&dir).is_err() {
         module_cache_trace("rejected (unsafe dir)", Some(&dir));
-        return by_module_size(bytes.len(), || Module::new(engine, bytes));
+        return by_module_size(bytes.len(), || compile());
     }
     let wasm_hash = sha256(bytes);
     let tag = engine_cache_tag(engine);
@@ -2246,7 +2256,7 @@ fn user_module(engine: &Engine, bytes: &[u8]) -> Result<Module> {
         Err(Some(why)) => module_cache_trace(&format!("rejected ({why})"), Some(&path)),
         Err(None) => module_cache_trace("miss", Some(&path)),
     }
-    let module = by_module_size(bytes.len(), || Module::new(engine, bytes))?;
+    let module = by_module_size(bytes.len(), || compile())?;
     if let Ok(artifact) = module.serialize() {
         write_module_cache(&path, &wasm_hash, &tag, &artifact);
         prune_cache_dir(&dir, &path, &[".cwasm"], module_cache_max_bytes());
