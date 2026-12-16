@@ -1,6 +1,6 @@
 import { strContains } from "./strutil"
 import { LIVE_AT_PIN, liveDeadOf, livePinVerdictFn } from "./inst_live"
-import { TEST_MAYBE, elabFnSetTyMintSet } from "./check_elab_cap"
+import { TEST_MAYBE } from "./check_elab_cap"
 import { elabFnSetTy } from "./check_fn_tag_facts"
 import {
   RB_ALL,
@@ -14584,6 +14584,14 @@ export function instAllocIsCopy(t: i32): boolean { return instCopySite.has(t) }
 // The call or read that minted copy `c`, or -1 for none.
 export function instCopySiteOf(c: i32): i32 { return instCopySite.get(c) ?? -1 }
 
+// Whether binding `bTys` binds a hole to a call's copy of a built value's hole (`instHoleCopyOf`).
+function substBindsCopy(bTys: i32[]): boolean {
+  for t in bTys {
+    if instCopyEntry.has(t) && (instCopyEntry.get(t) ?? "").slice(0, 1) == "?" { return true }
+  }
+  return false
+}
+
 // The entry copy `c` was minted for (`instCopySiteNote`), "" for none.
 export function instCopyEntryOf(c: i32): string { return instCopyEntry.get(c) ?? "" }
 
@@ -14919,6 +14927,7 @@ export function substTyDeep(tyIx: i32, bNames: string[], bTys: i32[]) {
     return tyIx
   }
   stSeenStackPush(tyIx)
+  const stLen0 = T.tys.length
   let res = tyIx
   if t is TyArray {
     const e2 = substTyDeep(tyElemOf(t), bNames, bTys)
@@ -14943,10 +14952,13 @@ export function substTyDeep(tyIx: i32, bNames: string[], bTys: i32[]) {
     if g2 != t.negTy { res = mkNegTy(g2) }
   }
   stSeenStackPop()
-  // A substitution changes a function value's signature, never which function it is: its set.
-  if res != tyIx && t is TyFunc {
+  // A call handing back a value at its own hole copies changes the value's signature, never which
+  // function it is: the type it mints here carries the source's set.
+  if res != tyIx && res >= stLen0 && t is TyFunc {
     const fs = elabFnSetTy[tyIx] ?? -1
-    if fs >= 0 && (elabFnSetTy[res] ?? -1) != fs { res = elabFnSetTyMintSet(res, fs) }
+    if fs >= 0 && (elabFnSetTy[res] ?? -1) < 0 && substBindsCopy(bTys) {
+      elabFnSetTy[res] = fs
+    }
   }
   // Carries the application provenance across substitution (D949): the rebuilt type is a
   // fresh arena index the provenance bank does not know about unless re-banked here, or the same type renders under two different names depending which door it came through.
