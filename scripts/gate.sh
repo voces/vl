@@ -372,7 +372,7 @@ run "oracle cases"             node scripts/oracle/oracle.ts cases
 run "typed generator"          bash scripts/oracle/typed-check.sh --gate
 # Each tooling family's suite (`scripts/tooling-surface.sh --suite`) on the tooling compiler, which
 # alone carries the tool: the parse image (S5) and INST's substitution census. A row runs when the
-# diff touches its family's surface; one literal row each, so tests/node/meta/ci_proof.ts sees them.
+# diff touches its family's surface; one literal row each, so tests/vl-scripts/ci_proof.test.vl sees them.
 tooling_skip() { echo "gate.sh: $1 skipped (no $1 surface change)"; SKIPPED+=("$1 (no $1 surface change)"); }
 tooling_suite() { env VL_TOOLING_COMPILER="$TOOLING" bash scripts/tooling-surface.sh --run "$1"; }
 if tooling_touched parse-image; then

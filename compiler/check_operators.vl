@@ -145,6 +145,7 @@ import {
 } from "./check_elab_cap"
 import {
   declareAmbient,
+  identConstDeclOf,
   identFnDeclOf,
   identIsConst,
   identSlotOf,
@@ -448,6 +449,7 @@ import {
   binIntOnlyOp,
   cexFitsAt,
   cexLitPeel,
+  cexRoundFirst,
   cmpF32LitAdopts,
   intLitLexemeOf,
   intLitMisfitAtFloat,
@@ -525,6 +527,7 @@ import {
   recordDeadTest,
   recordDeepRecordEq,
   recordNullCoalesceLeft,
+  recordTestWarning,
   stubValueAt,
 } from "./check_side_rows"
 import { noteArrayWriteDemand } from "./check_subst"
@@ -3648,7 +3651,10 @@ function checkCastScalar(n: AsExpr, ix: i32, arg: i32, target: i32): i32 {
   if numCastCanFail(primNameStr(primNameOf(arg)), castDom) {
     // `as!` traps on a miss, so nothing is propagated and the enclosing return is not
     // consulted — the same reading as the union arm's trap mode.
-    if n.asMode == "trap" { return target }
+    if n.asMode == "trap" {
+      fractionExactCastNote(n, ix, arg, castDom)
+      return target
+    }
     // `as?` re-wraps to `T | null` and the null stays local to the expression.
     if n.asMode == "null" { return mkNullableTy(target) }
     // A bare `as` propagates `null`, so the enclosing return must carry it. A refused one
@@ -5109,3 +5115,48 @@ function shiftFitNote(n: BinExpr, ix: i32, lt: i32) {
   const text = if neg { "-" + lex } else { lex }
   return noteBinCstrAt(lt, OP_SHIFTFIT, mkLitTy("int", text), ix, -1)
 }
+
+// The `fraction-exact-cast` warning on `q as! T` (diagnostics.md D3.1): `q` a float whose
+// arithmetic tree holds a `/` or `%`, which make a fraction from whole operands, and `T` (`dom`)
+// an integer type, so the exact cast traps on most values; it names the explicit rounding.
+function fractionExactCastNote(n: AsExpr, ix: i32, arg: i32, dom: string) {
+  const src = primNameStr(primNameOf(arg))
+  if elabCapLive() || (src != "f64" && src != "f32") { return 0 }
+  const seen: i32[] = []
+  if !floatTreeMayFraction(n.asObj, seen) { return 0 }
+  return recordTestWarning(
+    ix,
+    "fraction-exact-cast",
+    "a float quotient is whole only by chance, so `as! "
+      + dom
+      + "` traps on most values"
+      + cexRoundFirst(dom),
+  )
+}
+
+// Whether the arithmetic tree at `ix` holds a `/` or `%`: through parens, negation, `+`, `-` and
+// `*`, and a `const`'s initializer (`seen` holds the names read, so a cycle ends).
+function floatTreeMayFraction(ix: i32, seen: i32[]): boolean {
+  if ix < 0 || ix >= P.nodes.length { return false }
+  const e = nodeAt(parenPeelIx(ix))
+  if e is BinExpr {
+    if e.binOp == "/" || e.binOp == "%" { return true }
+    if e.binOp != "+" && e.binOp != "-" && e.binOp != "*" { return false }
+    return floatTreeMayFraction(e.binLeft, seen)
+      || floatTreeMayFraction(e.binRight, seen)
+  }
+  if e is Unary { return e.unOp == "-" && floatTreeMayFraction(e.unArg, seen) }
+  if e is Ident {
+    const r = parenPeelIx(ix)
+    if i32ListHas(seen, r) { return false }
+    seen.push(r)
+    const d = identConstDeclOf(r)
+    const dn = if d >= 0 { nodeAt(d) } else { null }
+    return dn is LetDecl && floatTreeMayFraction(dn.letInit, seen)
+  }
+  return floatTreeLeaf()
+}
+
+// Every other node is a leaf the walk does not look inside: a call, a field read, a literal or any
+// non-arithmetic expression carries no quotient fact (D19621).
+function floatTreeLeaf(): boolean { return false }

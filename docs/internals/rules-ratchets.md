@@ -193,6 +193,10 @@ baseline, which was already about 3% under master; attribution in PR #12795.
 plumb-shape drift refresh, coordinator ruled 2026-12-15, +0.85% main / +0.82% tail since #12589's
 baseline, attribution in PR #12952 (#12637's and #12657's gates cut there; #12655 accepted).
 
+plumb-shape RSS refresh, coordinator ruled 2026-12-16: wasmtime 52 (#13032) grows the seed's heap
+at each collection, so peak RSS reads 718 MB main / 587 MB tail (+22% / +29% on the 587.5 / 455.4
+MB baseline) and repeats to 0.1 MB; fuel -1.0% main / -1.0% tail, not a drift.
+
 The coordinator rules on a refresh of `scripts/self-compile-baseline.json` that names no single
 mechanism. Its `scripts/self-compile-ledger.txt` line gives the PR range and the cumulative rise
 since the last attributed baseline. Under +3% cumulative the refresh is routine. Past +3% it first
