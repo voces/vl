@@ -915,3 +915,11 @@ for what it rules (its `Why:` lines); this record keeps the alternatives.
     - Out of scope: a flat field is fixed-width (T4.8), so conditional fields, counted lists and
       strings wait on a declared record kind whose fields are not all fixed-width, or a widening of
       T4.8.
+44. **May an `infer` name reuse a name in scope?** Raised by: the infer sub-slice's architecture
+    review (a reused `U` collided with the function's own in the discharge's key).
+    - Options: hide the outer name, as S3.3 does for ordinary bindings; refuse it.
+    - Decision: refused, as is a name bound twice in one pattern: an exception to S3.3 for `infer`
+      names, chosen by the coordinator. The owner may overrule.
+    - Reason: a name already in scope, written in a pattern, could mean a new binding or a match
+      against the outer type, and languages disagree; refusing chooses neither, and a rename always
+      works. It narrows nothing S3.3 permits for ordinary bindings.
