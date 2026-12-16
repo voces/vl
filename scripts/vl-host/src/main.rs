@@ -10846,8 +10846,9 @@ const EXIT_USAGE: i32 = 2;
 /// Record the file whose compile is under way, for `report`'s banner.
 fn note_compiling(path: &str) {
     // The walk refuses a root-marking `vl.json` with content, so every compile reads the marker,
-    // a program with no imports too (modules.md M3.7).
-    let _ = module_root_of(path);
+    // a program with no imports too (modules.md M3.7). Asked as a recorded read, so a cache hit
+    // replays the walk.
+    let _ = read_module_key(&format!("{ROOT_QUERY}{path}"));
     if let Ok(mut slot) = COMPILING.lock() {
         *slot = Some(path.to_string());
     }

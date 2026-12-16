@@ -5,9 +5,17 @@
 
 import { IoError, readTextFile } from "std:fs"
 import { split, startsWith, trim } from "std:str"
+import { EnvOverride } from "std:process"
 import { fail, it } from "std:test"
 import { decodeUtf8Lossy } from "std:utf8"
-import { env, makeDir, scratchDir, vlIn, writeIn } from "./support/harness"
+import {
+  env,
+  makeDir,
+  scratchDir,
+  vlEnv,
+  vlIn,
+  writeIn,
+} from "./support/harness"
 
 type Ran = { code: i32, out: string, err: string }
 
@@ -189,6 +197,32 @@ it("root: refusals name the rule and the fix", () => {
     if r.code != 1 {
       fail("a non-empty vl.json under \{cmd}: exit \{r.code}, want 1")
     }
+  }
+})
+
+it("a warm compile cache still refuses a vl.json that gained content", () => {
+  const top = scratchDir("root-cache")
+  const proj = project(top, "vl.json")
+  writeIn(proj, "plain.vl", "print(11)\n")
+  const edits: EnvOverride[] = [
+    { name: "VL_COMPILE_CACHE", value: "1" },
+    { name: "VL_CACHE_DIR", value: top + "/cache" },
+  ]
+  const args = [
+    "run",
+    proj + "/plain.vl",
+    "--compiler",
+    env("VL_COMPILER_WASM"),
+  ]
+  for _ in 0 until 2 {
+    const warm = vlEnv(args, edits)
+    if warm.code != 0 { fail("warming: exit \{warm.code}") }
+  }
+  writeIn(proj, "vl.json", "{}\n")
+  const r = vlEnv(args, edits)
+  const err = decodeUtf8Lossy(r.stderr)
+  if r.code != 1 || !err.includes("marks a project root and must be empty") {
+    fail("a cached run of a refused marker: exit \{r.code}\n  stderr: \{err}")
   }
 })
 

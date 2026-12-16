@@ -40,8 +40,8 @@ holding a `vl.json` file or a `.git` entry ([modules.md M3.7](../spec/modules.md
 owns the walk, as it owns every read: `scripts/vl-host/src/main.rs:module_root_of` answers a root
 query, and with no marker above the file it answers `--root`, which the host reads from its own
 command line once (`root_flag`); `vl run -e` and standard input start from `--root` alone. Every
-compile reads its entry's root (`note_compiling`), so a `vl.json` holding more than whitespace
-stops every compiling command with exit 1. The answer is staged beside the module's source
+compile asks its entry's root as a recorded read (`note_compiling`), which a cache hit replays, so a
+`vl.json` holding more than whitespace stops every compiling command with exit 1. The answer is staged beside the module's source
 (`RootIn`, `modRootCommit`, keyed by `modAbsKey`) and recorded by the compile cache with every
 other read, so a cached build keys on the root it saw. The same root keys the module's stable id
 (`modIdKeyOf`) and resolves its `root:` imports (`modResolve`), so a file has one root for both. A
@@ -135,8 +135,8 @@ check of each std module (`stdExportsText`), so its types are resolved, not spel
 - `tests/vl/module_key_canonical.test.vl` pins one module per file across climbing and entry
   spellings.
 - `tests/vl/root_imports.test.vl` pins `root:` from a `vl.json` and a `.git` root, `--root` on
-  each compiling command and for `-e`, one module reached both ways, each refusal, and the host's
-  and the LSP's marker lists equal; `tests/node/lsp_rename_wasm.ts` holds the LSP's
+  each compiling command and for `-e`, one module reached both ways, each refusal (a warm compile
+  cache included), and the host's and the LSP's marker lists equal; `tests/node/lsp_rename_wasm.ts` holds the LSP's
   `resolveSpecifier` to the keys `moduleSurface` reads back.
 - `tests/vl/std_cmd.test.vl` compares the host's std digest with an independent one computed by
   `scripts/gen-std.vl`.
