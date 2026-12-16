@@ -31,6 +31,7 @@ import {
   IsExpr,
   LetDecl,
   MatchExpr,
+  NumLit,
   P,
   Param,
   StrLit,
@@ -164,7 +165,8 @@ import { oerArmTail } from "./check_asg_rows"
 import { checkMatchBindNames, refuseNestedExitFirst } from "./check_node_rules"
 import { nodeTyIx, nodeTyOf, nodeTyRecord, nodeTySet } from "./check_node_tys"
 import { litArmJoinHole, numLitAdoptDst } from "./check_num_adopt"
-import { matchPatIntNumOf } from "./check_num_lits"
+import { dstIntWidth, matchPatIntNumOf } from "./check_num_lits"
+import { numLexRadixBits } from "./emit_bignum"
 import {
   TT_COVERED,
   TT_PARTLY,
@@ -270,10 +272,9 @@ function checkIntSetArmLit(
   claimed: {[string]: boolean},
   setKeys: string[],
 ) {
-  // A radix pattern is read in the scrutinee's context (T2.3), as a value written there is, and
-  // names the member that value is.
+  // A radix pattern is read in the scrutinee's context (T2.3), as a value written there is.
   radixLitAdoptDst(patIx, st)
-  const key = matchIntPatKey(numIx, neg)
+  const key = matchIntPatKey(numIx, neg, st)
   if key.length != 2 { return true }
   const k = i32ToStr(key[0]) + ":" + i32ToStr(key[1])
   const label = matchPatLabel(patIx, matchIntPatLexeme(numIx, neg))
@@ -718,7 +719,7 @@ function matchPatScan(
         // A pattern a narrowing excluded never runs (`matchPatExcluded`).
       } else if pn is IsExpr {
         if matchTypePatCover(patIx, pn, st, uMems, covered) { sawBadPat = true }
-      } else if litMems && matchValPatMember(patIx, uMems) != -2 {
+      } else if litMems && matchValPatMember(patIx, uMems, st) != -2 {
         if matchValPatCover(patIx, st, uMems, covered, valMem) {
           sawBadPat = true
         }
@@ -998,7 +999,7 @@ function matchPatCover(
 
 // The index in `uMems` of the literal member value pattern `patIx` names: a string or integer
 // literal, or a constant holding one. -1 when no member is that literal, -2 for no such pattern.
-function matchValPatMember(patIx: i32, uMems: i32[]): i32 {
+function matchValPatMember(patIx: i32, uMems: i32[], st: i32): i32 {
   const valIx = matchPatValNode(patIx)
   if valIx < 0 || valIx >= P.nodes.length { return -2 }
   const pv = nodeAt(valIx)
@@ -1016,7 +1017,7 @@ function matchValPatMember(patIx: i32, uMems: i32[]): i32 {
   }
   const numIx = matchPatIntNumOf(valIx)
   if numIx < 0 { return -2 }
-  const key = matchIntPatKey(numIx, numIx != valIx)
+  const key = matchIntPatKey(numIx, numIx != valIx, st)
   if key.length != 2 { return -2 }
   while mi < uMems.length {
     const v = matchIntLitTyValue(uMems[mi])
@@ -1046,10 +1047,10 @@ function matchValPatCover(
   checkNodeHook(patIx)
   const valIx = matchPatValNode(patIx)
   const pv = nodeAt(valIx)
-  // A radix pattern is read in the scrutinee's context (T2.3), as a value written there is, and
-  // names the member that value is.
-  if !(pv is StrLit) { radixLitAdoptDst(valIx, st) }
-  const mi = matchValPatMember(patIx, uMems)
+  // A radix pattern is read in the scrutinee's context (T2.3), as a value written there is; a
+  // `const` pattern's initializer is its binding's, never pinned here.
+  if !(pv is StrLit) && valIx == patIx { radixLitAdoptDst(valIx, st) }
+  const mi = matchValPatMember(patIx, uMems, st)
   let label = ""
   if pv is StrLit {
     label = matchStrPatLabel(patIx, matchStrPatInner(pv))
@@ -1431,11 +1432,16 @@ function matchPatTyOf(patIx: i32): i32 {
   return matchValPatTyOf(matchPatValNode(patIx))
 }
 
-// The `hi:lo` value of integer pattern `numIx`, negated when `neg`: a bare one at the literal type
-// it reads as once pinned (`litTyOfExpr`), so a radix pattern keys at its width's value.
-function matchIntPatKey(numIx: i32, neg: boolean): i32[] {
-  const v = if neg { [] } else { matchIntLitTyValue(litTyOfExpr(numIx)) }
-  return if v.length == 2 { v } else { matchIntPatValue(numIx, neg) }
+// The `hi:lo` value of integer pattern `numIx`, negated when `neg`, over scrutinee `st`: a radix
+// pattern is read at the width `dstIntWidth` gives `st` (T2.3), wrapped to `i32` below 64 bits.
+function matchIntPatKey(numIx: i32, neg: boolean, st: i32): i32[] {
+  const v = matchIntPatValue(numIx, false)
+  const nn = nodeAt(numIx)
+  if v.length != 2 || !(nn is NumLit) { return v }
+  const wraps = numLexRadixBits(nn.numText) >= 0 && dstIntWidth(st, 3) != 64
+  const hi = if wraps { if v[1] < 0 { -1 } else { 0 } } else { v[0] }
+  if !neg { return [hi, v[1]] }
+  return [if v[1] == 0 { ~hi + 1 } else { ~hi }, ~v[1] + 1]
 }
 
 // The literal type of literal pattern node `valIx`, through a leading `-`; or -1.

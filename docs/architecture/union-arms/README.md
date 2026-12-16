@@ -168,7 +168,8 @@ member, and the union then never holds a value.
   (`rootWantPinned`), and `litTyOfExpr` reads the pinned width (`litWide64Of`), so `0xFFFFFFFF`
   is the member `4294967295`. A `match` pattern is pinned in the scrutinee's context the same way
   (`compiler/check_match.vl:checkIntSetArmLit`, `compiler/check_match.vl:matchValPatCover`), and
-  names the member of the value it is pinned as (`compiler/check_match.vl:matchIntPatKey`).
+  names the member of its digits read at `dstIntWidth` of the scrutinee
+  (`compiler/check_match.vl:matchIntPatKey`), a function of the two alone.
 - **Retag producer**: `compiler/ir_union.vl:unionRetagOf`, the retag a box owes between two union
   types. Reader: `compiler/ir_build.vl:unionRetagged`, which builds `compiler/ir.vl:RBoxRetag`;
   writer: `compiler/wasmEmit.vl:boxRetagPairs`, shared with a `readonly` list's element retag.
@@ -244,6 +245,9 @@ the rep, and several conversions between disciplines are missing.
   default is built there, and a list literal with a spread is typed before its destination is
   read. Removed when the `??` is delivered arm by arm and `listElemsTakeWant` reaches the spread
   list.
+- A `const` radix pattern names its member at the scrutinee's width while its compare reads the
+  binding, whose initializer was read where it was declared, so the two widths can differ. Removed
+  when a `const` pattern's compare reads its digits in the scrutinee's context, as a bare one does.
 - The scalar store reads `writeMemberTy` only where it names a number member; a retag between
   union types and a hole's box re-derive the member (`compiler/emit_rep.vl:boxWidenAtomFor`,
   `compiler/ir_build.vl:boxWidenPlanOfRep`, `numNearestOf`), and an integer literal widened to its
