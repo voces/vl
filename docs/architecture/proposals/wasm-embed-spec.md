@@ -13,7 +13,7 @@ table is: `std:wasm` | a WebAssembly module loaded into this program (STD3.8) | 
 
 > **STD2.7** A std module that reaches the host beyond `std:io` needs a host that provides it.
 > `vl run` provides every std module, and `vl run --engine` every one but `std:wasm`
-> ([STD3.8](../../spec/std.md#std3-8)). The JavaScript loader provides `std:io`, `std:time` and
+> (STD3.8, below). The JavaScript loader provides `std:io`, `std:time` and
 > `std:random`, and refuses `std:fs`, `std:process`, `std:env`, `std:args` and `std:wasm`. A host
 > refuses a program that imports a module it does not provide when the program loads, naming the
 > module: loaded by the JavaScript loader, a program that imports `std:fs` is refused, naming
