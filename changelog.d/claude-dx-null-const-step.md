@@ -1,3 +1,3 @@
 ## Type system (Track A)
 
-- An un-annotated `const` no write can reach has the type `null` when its initializer is `null`-typed (`null`, `(null)`, a copy of such a `const`, a call returning only `null`), as `const x: null = null` does, instead of an inference hole: `x!` is refused, a compare with a literal warns `dead-null-test`, and a `??` on it warns that it always takes its default (D18724, D19706). A `null`-typed name written into a union box, a `string | null`, a literal union's or a `boolean | null`'s position takes that destination's null, so a value-`if` arm of it now runs, where it was refused at emit (D18799 also runs now).
+- An un-annotated `const` holding only `null` has the type `null`, as `const x: null = null` does: `x!` is refused and its dead tests warn (D18724, D19706); a `null`-typed name written into a union or `string | null` position takes that destination's null.
