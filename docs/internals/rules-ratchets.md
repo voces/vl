@@ -43,7 +43,7 @@ each rule is in [`working-rules-evidence.md`](working-rules-evidence.md), under 
   does not own) accepts no entry: new semantics go in `ir_*.vl`. There is no committed baseline and
   no `--write-baseline`: the conflict source was one shared committed line every compiler PR
   rewrote, and measuring the base removes it by construction (coordinator ruling, 2026-12-05;
-  `scripts/compiler-lines-ledger.txt` is the folded archive, `scripts/ratchet-ledger-fold.sh` the
+  `scripts/compiler-lines-ledger.txt` is the folded archive, `scripts/ratchet-ledger-fold.vl` the
   orchestrator's fold).
 * **The FNREP holds measure the base too** (`scripts/fnrep-holds-check.vl`, CI's fnrep-shadow job on
   a pull request touching the FNREP surface): a rise is named as row `fnrep-holds:<reason>` in the
