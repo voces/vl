@@ -691,14 +691,32 @@ value's type when it fits: an integer literal when the type holds it exactly, a 
 to it: `i32` beside `2.5` is `f64`, and beside `3000000000` is `i64`. Where no such conversion
 exists, the two types are members of the join: `i64` beside `2.5` is `i64 | f64`. At a destination
 each arm is delivered to it ([expressions.md §E13.2](expressions.md#e13-2)), so these join types
-apply where there is none. An `else if` link and a value `if` or `match` inside an arm are nested
-joins: each is delivered as the value its hoisted twin has, so inlining a join never changes it. The door is one-way: a member join would change what `k` below prints.
+apply where there is none. The door is one-way: a member join would change what `k` below prints.
+At a destination an integer literal arm is delivered alone only onto a member that holds the
+literal itself ([T3.1](#t3-1)); beside a typed arm it otherwise takes the join's number, as the
+same join bound to a `const` first does, while a typed arm is delivered at its own member. An
+`else if` link, and a value `if` or `match` that is an arm's value, is a join of its own: it has
+the type it would have bound to a `const` first, and that value is delivered as one.
 The rule is the same in every join form. A numeric union is delivered to one numeric type only when
 the conversion is exact for every member. Arithmetic on a numeric union is specified in
 [expressions.md](expressions.md).
 
 > Status: an `f32` beside a float literal `f32` cannot hold keeps `f32` as a member:
-> `if c { x } else { 1e40 }` with `x: f32` is `f32 | f64`, not `f64` (D18742).
+> `if c { x } else { 1e40 }` with `x: f32` is `f32 | f64`, not `f64` (D18742). A join of `f32` and `f64` arms
+> is not delivered arm by arm (D19720), a `match` of them takes the first arm's float (D19721),
+> and a list literal's integer element beside a typed float lands on its own number member (D19722).
+
+```vl
+function run(r: f64 | null, k: i32) {
+  const x: 1 | 2 | f64 = if r != null { r } else { 1 } // 1 is a member: it lands there
+  print(x is 1) // prints true
+  const y: i32 | f64 = if r != null { r } else { 7 } // 7 takes the join's f64
+  print(y is f64) // prints true
+  const z: i64 | f64 = if r != null { r } else { k } // a typed arm lands at its own member
+  print(z is i64) // prints true
+}
+run(null, 3)
+```
 
 ```vl
 function f(c: boolean, x: f32): f32 {

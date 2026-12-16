@@ -220,6 +220,13 @@ the rep, and several conversions between disciplines are missing.
   `4294967295 | f64` lands at the `f64` member, since its literal type is its `i32` reading.
   Removed when the width is decided once by `compiler/check_fit_rules.vl:radixLitAdoptDst`, an
   `i64` literal member counting as a 64-bit destination, and the literal type reads that width.
+- A root join whose arms join to a numeric union (`f32` beside `f64`) is not delivered arm by arm,
+  since `joinWidensAMember` compares arms with the join only where the join is one number; and the
+  float join's number is taken from a typed float tail before the join is typed
+  (`joinArmsDeliveredAlone`). Removed when every root join delivers per arm whatever its type.
+- A list literal at a destination places each element at its own nearest member
+  (`listLitNearestArm`), so an integer element beside a typed float lands where a join's literal
+  arm would not. Removed when the list's elements are judged as a join's arms are.
 - A `??` delivered to a union is lowered as one value at its left side's number, so a literal
   default is built there, and a list literal with a spread is typed before its destination is
   read. Removed when the `??` is delivered arm by arm and `listElemsTakeWant` reaches the spread
