@@ -501,6 +501,7 @@ const unf = (name: string, lib: string, from: string, to: string): Case => ({
   to,
 });
 const SUM60 = Array.from({ length: 60 }, (_, i) => i + 1).join(" + ");
+const BIG_NAMES = Array.from({ length: 400 }, (_, i) => `f${i}`);
 const SUM49 = Array.from({ length: 49 }, (_, i) => i + 1).join(" + ");
 
 const CASES: Case[] = [
@@ -518,6 +519,24 @@ const CASES: Case[] = [
     "return n * 2",
     "return n * 3",
   ),
+  // A copy's origins are declaration indices: in a graph whose function table is longer than
+  // lib's declaration index, a misread origin would admit the private helper's copy.
+  {
+    name: "unfold: a private helper copy in a large program",
+    want: "hit",
+    entry: `import { area } from "./lib"\nimport { ${BIG_NAMES.join(", ")} } from "./big"\n` +
+      "export function scaled(n: i32): i32 { return area(n) + 1 }\nprint(scaled(2))\nlet t = 0\n" +
+      BIG_NAMES.map((f) => `t = t + ${f}(t)\n`).join("") + "print(t)\n",
+    mods: {
+      "lib.vl":
+        "function sc(n: i32): i32 {\n  return n * 2\n}\nexport function area(n: i32): i32 {\n  return sc(n) + 3\n}\n",
+      "big.vl": BIG_NAMES.map((f, i) =>
+        `export function ${f}(n: i32): i32 {\n  return n + ${i}\n}\n`
+      ).join(""),
+    },
+    from: "return n * 2",
+    to: "return n * 3",
+  },
   unf(
     "unfold: an exported helper too large to unfold",
     `export function sc(n: i32): i32 {\n  const a = n + ${SUM49}\n  return a * 2\n}\nexport function area(n: i32): i32 {\n  return sc(n)\n}\n`,

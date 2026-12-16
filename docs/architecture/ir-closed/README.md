@@ -128,6 +128,7 @@ over the rep kind in the same form, so a new rep breaks the self-compile the sam
 - `compiler/ir_build.vl:irBMiss`: the builder's named miss for a unit.
 - `compiler/ir_lower.vl:irLowerClaim`: lower a kept unit to its code entry.
 - `compiler/ir_lower.vl:rhs`: the op dispatch, a `match` over `Rhs` with no `_` arm.
+- `compiler/unfold.vl:bodyUnfolds`: whether a declaration's body is copied across modules.
 
 ## How it is checked
 
@@ -144,7 +145,7 @@ different case, or surfacing as a capability refusal after `vl check` accepted t
 value's type read back from its rep, which names whichever type laid out alike first. A block
 copy that writes other elements than its loop, or skips a trap its loop would hit: the copy runs
 only when one checked helper proves the loop's ranges and order, and otherwise the loop runs as
-written.
+written. An importer's emit depending on a body no reading of its interface hash covers.
 
 ## Status and gaps
 
