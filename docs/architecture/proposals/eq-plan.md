@@ -161,9 +161,8 @@ case is one `$eq` per interned rep pair over the two held operands.
 - The compare's operand boxes are interned for every `==`/`!=` operand of a value union or
   numeric nullable type (`compiler/emit_collect.vl:collectU`), not only for two map reads.
 - Not yet claimed, so still on the legacy routes below: map and closure members; `v128`
-  lists; a list of records or boxes whose ref slot holds another reference than the pair's `$eq` takes; a box whose
-  list members share a tag but read their elements differently; a box whose union holds a record
-  arm no member names (a shape keeping its own tag, arm-lead step 4).
+  lists; a box whose list members share a tag but read their elements differently; a box whose
+  union holds a record arm no member names (a shape keeping its own tag, arm-lead step 4).
 
 ## Gaps
 
