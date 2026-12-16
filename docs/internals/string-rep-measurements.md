@@ -1309,10 +1309,10 @@ wasm at every string index in the program.
 
 The gates for Step 2 are already non-negotiable in `strings-design.md`
 (`deno task test`, the native align suites, `scripts/native-fixpoint.sh`,
-`scripts/lint-self.sh`, `scripts/rep-fuzz-check.sh`). Three additions this map
+`scripts/lint-self.sh`, `scripts/rep-fuzz-check.vl`). Three additions this map
 implies:
 
-1. **`scripts/rep-fuzz-check.sh` is the only gate that can see a
+1. **`scripts/rep-fuzz-check.vl` is the only gate that can see a
    REJECT→MISMATCH**, and its header says soundness is never baselineable. It is
    the gate for L1/L2/L4/L7 — every one of which fails *check-clean*.
 2. **The fixture blast radius is not zero (§2.0).** `tests/cases/std/utf8-lossy.vl`

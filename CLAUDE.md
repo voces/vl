@@ -169,10 +169,10 @@ The parts:
 2. The corpus alignment: `vl test tests/vl-align` (gate.sh's `ci-native` row; CI: the `ci-native`
    shards plus `ci-release-shape`). The seed-backed LSP and playground
    suites are `node --test` files under `tests/node/` (gate.sh's `node tests` row).
-3. `scripts/self-compile-pair.sh` (the fixpoint) and `scripts/lint-self.sh`, plus gate.sh's `tsc`
+3. `scripts/self-compile-pair.vl` (the fixpoint) and `scripts/lint-self.sh`, plus gate.sh's `tsc`
    row (`tsc --noEmit` over `tsconfig.json` and `lsp/tsconfig.json`) when a `.ts` file changes. **No test under `tests/` imports an assertion library**; failures
    `throw new Error` with want/got.
-4. `scripts/rep-fuzz-check.sh` — **mandatory** for anything touching the rep layer or the interner.
+4. `scripts/rep-fuzz-check.vl` — **mandatory** for anything touching the rep layer or the interner.
 5. **`scripts/silent-sweep/distilled/regress.vl`**: `cells/` (derived, one per behavioural class)
    plus `named/` (curated cells a regression named). It exits non-zero when a `runs` cell stops
    running, when a floor-set cell goes silent, when the baseline records a clause-1 outcome, and

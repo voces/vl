@@ -1720,10 +1720,19 @@ function unionMemberOfWrite(dcl: i32, ms: i32[], rt: i32): i32 {
     if one >= 0 { return one }
     return dcl
   }
-  const w = widenLitTy(rt)
+  // An integer literal lands on the member holding it, before any widening (spec T3.1); else its
+  // own type is its base (T2.1).
+  let own = rt
+  if rT is TyLit && rT.litKind != "str" {
+    for m in ms {
+      if !isNullTy(m) && memberHoldsTy(m, rt, true) { return m }
+    }
+    own = litPeekBaseTy(rt)
+  }
+  const w = widenLitTy(own)
   let i = 0
   while i < ms.length {
-    if !isNullTy(ms[i]) && tySame(w, ms[i]) { return ms[i] }
+    if !isNullTy(ms[i]) && memberHoldsTy(ms[i], w, false) { return ms[i] }
     i = i + 1
   }
   const nb = litPeekBaseTy(w)
@@ -1760,6 +1769,20 @@ function unionMemberOfWrite(dcl: i32, ms: i32[], rt: i32): i32 {
   // A value typed at a type parameter no member names lands on itself; its instance decides.
   if tyIsDeclaredParam(rt) || tyIsParamHole(rt) { return rt }
   return dcl
+}
+
+// Whether member `m` is `t` or, as a nested union, holds it as one of its members; an integer
+// literal `t` (`lit`) is held by a literal union it is a value of.
+function memberHoldsTy(m: i32, t: i32, lit: boolean): boolean {
+  if tySame(m, t) { return true }
+  const mt = tyAt(m)
+  if !(mt is TyUnion) { return false }
+  const vs: i32[] = []
+  flattenVariantsInto(m, vs)
+  for v in vs {
+    if tySame(v, t) { return true }
+  }
+  return lit && tyIsLitUnion(m) && assignable(t, m)
 }
 
 // Two arena types denoting the same variant (mutually assignable). A generic
@@ -1869,7 +1892,9 @@ function sameVariantGo(a: i32, b: i32): boolean {
 
 // Whether `x == lit` narrows a value of type `base`: `base` is made only of literals, or `lit` is a
 // member no other member admits (`"a"` in `"a" | i32`, not in `"a" | string`), and is no wide join.
+// An infer-null hole's absent inner (-1) has no member to narrow to.
 export function litEqNarrows(base: i32, lit: i32): boolean {
+  if base < 0 || base >= T.tys.length || lit < 0 { return false }
   return (allLitMembers(base) || litSoleHolderIn(base, lit))
     && !isWideLitJoin(base)
 }

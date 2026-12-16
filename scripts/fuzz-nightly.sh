@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # Nightly randomized-seed fuzz sweep (Phase 0 item 3, docs/internals/codebase-audit-2026-07.md):
-# scripts/rep-fuzz-check.sh gates 16 FROZEN seeds only — proven three times now to under-sample
+# scripts/rep-fuzz-check.vl gates 16 FROZEN seeds only — proven three times now to under-sample
 # the ~10^5-shape space (fresh seeds keep finding unsound output at roughly 1 per ~200 programs).
 # This script runs a FRESH batch of random seeds each invocation, so coverage grows over time
 # instead of staying pinned to the same net. Driven nightly by .github/workflows/fuzz-nightly.yml;
 # fully runnable locally for triage.
 # Kind: fuzzer
 #
-# Same baseline contract as scripts/fuzz-vl.sh / rep-fuzz-check.sh: a `CLASS<TAB>SHAPE` line
+# Same baseline contract as scripts/fuzz-vl.sh / rep-fuzz-check.vl: a `CLASS<TAB>SHAPE` line
 # present in the baseline is a committed known issue, suppressed. What's DIFFERENT from
-# rep-fuzz-check.sh's exact bidirectional check: this script never asks for the baseline to be
+# rep-fuzz-check.vl's exact bidirectional check: this script never asks for the baseline to be
 # reconciled (STALE lines are not this script's concern — that's the pinned-seed job's invariant).
 # Instead it classifies non-baselined findings by SOUNDNESS:
 #   - any non-baselined INVALID-WASM / TRAP / MISMATCH -> exit 1 (a fresh soundness hole: never OK)
@@ -93,7 +93,7 @@ echo "fuzz-nightly: out-dir=$OUT_DIR"
 
 # Fresh, unpinned seeds every run: bash's $RANDOM twice (15 bits each) composed so a rerun samples
 # a different corner of the shape space than the last nightly, and never collides with the 16
-# seeds frozen in rep-fuzz-check.sh. Printed up front so ANY run (CI or local) is reproducible from
+# seeds frozen in rep-fuzz-check.vl. Printed up front so ANY run (CI or local) is reproducible from
 # the log alone, even before results land.
 read -ra depth_arr <<< "$DEPTHS"
 declare -a seeds=()
@@ -141,7 +141,7 @@ else
 fi
 
 # Aggregate: the complete non-baselined failure set across all seeds this run, class-tagged
-# `CLASS<TAB>SHAPE` — same exact-line suppression logic as rep-fuzz-check.sh (a baseline line only
+# `CLASS<TAB>SHAPE` — same exact-line suppression logic as rep-fuzz-check.vl (a baseline line only
 # suppresses the IDENTICAL class+shape; a shape that got WORSE, e.g. REJECT -> INVALID-WASM, is a
 # new line and surfaces).
 cat "$OUT_DIR"/seed_*.tsv 2>/dev/null | sort -u > "$OUT_DIR/cur.txt" || : > "$OUT_DIR/cur.txt"

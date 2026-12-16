@@ -495,7 +495,7 @@ refusal is a clause-2 debt, recorded as such, and is not to be left as a silent 
    `0xFFFFFFFF / 2` → 2147483647 rather than 0. It must also cover both the annotated and the
    un-annotated spelling, as `CLAUDE.md`'s fixture rules require.
 2. **The tag ABI.** New atom codes move `uAtomBandTop`. The union member-set ABI rule (never
-   dedupe a member set; tags are positional) applies, and `scripts/rep-fuzz-check.sh` is
+   dedupe a member set; tags are positional) applies, and `scripts/rep-fuzz-check.vl` is
    mandatory for phase 2.
 3. **Seed size and self-compile cost.** The new twins and pair arms add emitter bytes. The seed
    size ratchet (+3%) and `scripts/self-compile-time.sh` gate it. The compiler itself would not

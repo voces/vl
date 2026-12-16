@@ -627,7 +627,7 @@ tried. Measured on the same instrumented self-compile as §4.2b.
   `emitFail`-class trap — a silent wrong answer, not a crash.
 - **Do not schedule it as "the litunion follow-on".** It shares only its discovery with
   §4.2b. It is a memoisation, its risk is correctness rather than effort, and it wants the
-  rep-fuzz gate (`scripts/rep-fuzz-check.sh`) more than any item here.
+  rep-fuzz gate (`scripts/rep-fuzz-check.vl`) more than any item here.
 
 ### Below the line, with their reasons
 
@@ -924,7 +924,7 @@ anything in the `nodeTyIs*` / rep / classify / section families is emit-path and
 
 Candidates 1, 4 and 5 change how the compiler *decides*, not what it emits, so the primary
 correctness gate is byte-identity of the self-compile plus `scripts/native-fixpoint.sh`.
-Candidate 2 touches the rep layer, which makes `scripts/rep-fuzz-check.sh` **mandatory** —
+Candidate 2 touches the rep layer, which makes `scripts/rep-fuzz-check.vl` **mandatory** —
 the corpus, the suites and the fixpoint are all blind to REJECT→MISMATCH.
 
 ---

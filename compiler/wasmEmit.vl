@@ -812,6 +812,7 @@ import {
   fbSelect,
   fbSelectRef,
   fbStrBack,
+  fbStrHead,
   fbStrLen,
   fbStrNew,
   fbStrStart,
@@ -1181,7 +1182,6 @@ import {
   repOfFnSlot,
 } from "./emit_local_scope"
 import {
-  atomListArmTag,
   boolLeafListDepthOfTy,
   mapArmTagOfTy,
   mapSlotTag,
@@ -7972,7 +7972,12 @@ function mapBoxTag(sh: i32): i32 {
 // The tag the map value `exprIx` of shape `sh` boxes under in `unionName`. Where two map types
 // of the module's unions share that struct (D2493), each owns a tag, so the member is chosen by
 // TYPE: the union's one arm of the shape, else the arm the value's static type is.
-function mapBoxTagOf(sh: i32, unionTy: i32, exprIx: i32, fnIx: i32): i32 {
+export function mapBoxTagOf(
+  sh: i32,
+  unionTy: i32,
+  exprIx: i32,
+  fnIx: i32,
+): i32 {
   const s = mapShapeFoldSet(sh)
   if !mapShapeTwinned(s) { return mapBoxTag(s) }
   const vt = mapValueTyOf(exprIx, fnIx)
@@ -8010,7 +8015,7 @@ function mapBoxTagOf(sh: i32, unionTy: i32, exprIx: i32, fnIx: i32): i32 {
 
 // The head of closure `exprIx` boxed into union `unionTy`: its closure arm's tag, by the closure's
 // own function type where it names one. The closure and the `struct.new` follow.
-function cloArmBoxHead(unionTy: i32, exprIx: i32, fnIx: i32): i32 {
+export function cloArmBoxHead(unionTy: i32, exprIx: i32, fnIx: i32): i32 {
   const own = cloBoxOwnFnTy(exprIx, fnIx)
   const arm = if own >= 0 { own } else { unionClosureArmTyOfTy(unionTy) }
   return fbI32Const(cloArmTagOfTy(arm))
@@ -8019,7 +8024,12 @@ function cloArmBoxHead(unionTy: i32, exprIx: i32, fnIx: i32): i32 {
 // The head of map `exprIx` boxed into union `unionTy` under its map arm's tag: the tag, or -1
 // where the arm names none. The shape is member type `memTy`'s where a plan names one (else -1, the
 // node's). The value and the `struct.new` follow (`emitHoleBox`'s `map`).
-function mapArmBoxHead(unionTy: i32, memTy: i32, exprIx: i32, fnIx: i32): i32 {
+export function mapArmBoxHead(
+  unionTy: i32,
+  memTy: i32,
+  exprIx: i32,
+  fnIx: i32,
+): i32 {
   const sh = if memTy >= 0 { mapShapeOfTyPeeled(memTy) } else { mapShapeAt(exprIx, fnIx) }
   const tag = mapBoxTagOf(sh, unionTy, exprIx, fnIx)
   if tag < 0 { return -1 }
@@ -8028,7 +8038,7 @@ function mapArmBoxHead(unionTy: i32, memTy: i32, exprIx: i32, fnIx: i32): i32 {
 
 // Ahead of a `M | null` value boxed under map arm tag `tag`: the box's block, and the tag's, which
 // the value's null branch carries out (`emitNulMapArmBox`).
-function nulMapArmBoxHead(tag: i32): i32 {
+export function nulMapArmBoxHead(tag: i32): i32 {
   if tag < 0 {
     return emitFail("emitProgram: a nullable map's union names no map arm tag")
   }
@@ -8054,7 +8064,7 @@ function nulMapArmBoxNull() {
 }
 
 // `emitNulMapArmBox`'s tail past its value, the null path the null box.
-function nulMapArmBoxTail(): i32 {
+export function nulMapArmBoxTail(): i32 {
   nulMapArmBoxPresent()
   nulMapArmBoxNull()
   fbEnd()
@@ -8063,7 +8073,7 @@ function nulMapArmBoxTail(): i32 {
 
 // After a `K | null` atom's id: the null tag if the id is -1, else its member string among
 // `nlTexts` under the string tag, boxed.
-function atomNulStrTail(nlTexts: string[]): i32 {
+export function atomNulStrTail(nlTexts: string[]): i32 {
   setStrScrI(0)
   fbI32Const(nullBoxTag())
   fbI32Const(scalarTagOfKind(2))
@@ -8085,7 +8095,7 @@ function atomNulStrTail(nlTexts: string[]): i32 {
 
 // After a value-atom box's tag and payload of kind `cak`: a scalar wraps in its value box (a
 // string or list rides the anyref as itself), then the box.
-function atomBoxTail(cak: i32): i32 { return atomArmBoxTail(cak, true) }
+export function atomBoxTail(cak: i32): i32 { return atomArmBoxTail(cak, true) }
 
 // A value-atom payload of kind `cak` as the box's `anyref` holds it: a scalar wrapped in its value
 // box, a string or list as itself.
@@ -8221,27 +8231,10 @@ export function armSelfAtHeap(vi: i32, heap: i32): boolean {
   return armSelfBoxed(vi) && heap >= 0 && heap == variantHeap(vi)
 }
 
-// Whether plan `p` boxing `exprIx` builds nothing: a record arm that is its own box
-// (`armSelfBoxed`) given a record built at the arm's own heap. A wider record under the arm, or a
-// narrowed box's payload, keeps its own id and so is boxed under the arm's tag.
-export function boxPlanSelf(p: HoleBox, exprIx: i32, fnIx: i32): boolean {
-  return match p.hbArm {
-    "recCopy" => armSelfAtHeap(p.hbKind, variantHeap(p.hbKind))
-    "rec" | "obj" => {
-      if p.hbSrc >= 0 { return armSelfAtHeap(p.hbKind, p.hbSrc) }
-      // A value typed at an arm some row subtypes may be that row's record (D17977).
-      if vidHeapHasSub(variantHeap(p.hbKind)) { return false }
-      const si = boxPayloadRowOf(exprIx, fnIx)
-      si >= 0 && si < sHeapIdx.length && armSelfAtHeap(p.hbKind, sHeapIdx[si])
-    }
-    "null" | "pass" | "memberBox" | "atom" | "atomList" | "lit" | "atomStr" | "atomAsStr" | "nulNiche" | "nulBool" | "refList" | "armLit" | "mapScalar" | "mapBox" | "map" | "nulMap" | "clo" | "recRep" | "ladder" => false
-  }
-}
-
 // The struct row a record payload `exprIx` is built at: the expression's own, else its checked
 // type's. A record no prefix subtype of a union arm can be built (D17977), so the type names the
 // value's own row.
-function boxPayloadRowOf(exprIx: i32, fnIx: i32): i32 {
+export function boxPayloadRowOf(exprIx: i32, fnIx: i32): i32 {
   const si = structIndexOfExpr(exprIx, fnIx)
   if si >= 0 { return si }
   // At module scope a node's type is the one it is delivered at, not the value's own.
@@ -8377,44 +8370,6 @@ export function boxNullNew(): i32 {
   fbI32Const(nullBoxTag())
   fbRefNullNone()
   return boxNewDirect()
-}
-
-// What plan `p` writes ahead of its value; a `lit` plan writes its literal too.
-export function holeBoxHead(p: HoleBox, exprIx: i32, fnIx: i32): i32 {
-  return match p.hbArm {
-    "null" => 0
-    "atom" | "atomAsStr" => fbI32Const(scalarTagOfKind(p.hbKind))
-    "atomList" => fbI32Const(atomListArmTag())
-    "rec" | "obj" | "recCopy" => boxHead(p.hbKind, boxPlanSelf(p, exprIx, fnIx))
-    "refList" | "armLit" => fbI32Const(p.hbKind)
-    "map" => mapArmBoxHead(p.hbKind, p.hbSrc, exprIx, fnIx)
-    "nulMap" => nulMapArmBoxHead(mapBoxTagOf(mapShapeAt(exprIx, fnIx), p.hbKind, exprIx, fnIx))
-    "clo" => cloArmBoxHead(p.hbKind, exprIx, fnIx)
-    "lit" => {
-      fbI32Const(scalarTagOfKind(p.hbKind))
-      widenLitAt(exprIx, p.hbKind, fnIx)
-    }
-    // The niche's stash slot is taken ahead of its value, as legacy's rung takes it.
-    "nulNiche" => if nulNicheBoxSlot() < 0 { -1 } else { 0 }
-    "nulBool" => if nulBoolBoxSlot() < 0 { -1 } else { 0 }
-    "pass" | "memberBox" | "atomStr" | "mapScalar" | "mapBox" => 0
-    "ladder" | "recRep" => emitFail("emitProgram: a box plan with no arm was written")
-  }
-}
-
-// What plan `p` for `exprIx` writes after its value (an `atom` plan's widening already applied).
-export function holeBoxTail(p: HoleBox, exprIx: i32, fnIx: i32): i32 {
-  return match p.hbArm {
-    "rec" | "obj" | "recCopy" => recBoxNew(p.hbKind, boxPlanSelf(p, exprIx, fnIx))
-    "null" => boxNullNew()
-    "refList" | "armLit" | "map" | "clo" | "atomAsStr" => boxNewDirect()
-    "atom" | "atomList" | "lit" => atomBoxTail(p.hbKind)
-    "atomStr" => atomNulStrTail(nulAtomWidenTexts(exprIx, fnIx))
-    "nulNiche" => nulNicheBoxTail(nulNicheBoxTagOf(p.hbKind, exprIx, fnIx))
-    "nulBool" => nulBoolBoxTail()
-    "nulMap" => nulMapArmBoxTail()
-    "pass" | "memberBox" | "mapScalar" | "mapBox" | "ladder" | "recRep" => 0
-  }
 }
 
 // Whether `emitUnionBoxArg` into `unionTy` under hole box plan `hp` takes no value by the plan and
@@ -10990,6 +10945,8 @@ export function emitStr(strIx: i32, _fnIx: i32) {
       fbGlobalGet(externGlobalCount() + pi)
       return 0
     }
+    // Every build below is a header, so its head goes first.
+    fbStrHead()
     // A literal past the cap reads its data segment: a few code bytes whatever its length.
     const di = if gStrDataLen.length > 0 { gStrDataIx[s.strText] ?? -1 } else { -1 }
     if di >= 0 {
@@ -19519,7 +19476,7 @@ function emitClampIdx(idxSlot: i32, lenSlot: i32) {
 // backing over the clamped range, with no copy: its backing, start and len, which the caller
 // builds into a header (`fbStrNew`) or holds in locals. A receiver in view locals `hv` pushed
 // nothing.
-export function strSliceTail(hv: i32[]) {
+export function strSliceTail(hv: i32[], head: boolean) {
   setStrScrI(1)                                  // raw end → I1
   setStrScrI(0)                                  // raw start → I0
   if hv.length != 3 { fbLocalSet(strScr() + 0) } // local.set strScrA (receiver)
@@ -19544,7 +19501,9 @@ export function strSliceTail(hv: i32[]) {
   fbSelect()
   setStrScrI(3)
   // The VIEW: same backing, start biased by the receiver's own start, len = I3. This is
-  // the whole lowering now — no allocation of elements, no copy.
+  // the whole lowering now — no allocation of elements, no copy. A header built here takes its
+  // head first (`head`); one held in locals takes none.
+  if head { fbStrHead() }
   strScrField(hv, strScr() + 0, 0) // field 0: the SHARED backing
   strScrField(hv, strScr() + 0, 1) // field 1: the receiver's own start …
   pushStrScrI(0)
@@ -20214,7 +20173,7 @@ export function numWidenTail(src: i32, dst: i32, exprIx: i32, fnIx: i32): i32 {
 }
 
 // The literal `ix` written at number kind `dst` (3 i64, 4 f64, 5 f32).
-function widenLitAt(ix: i32, dst: i32, _fnIx: i32): i32 {
+export function widenLitAt(ix: i32, dst: i32, _fnIx: i32): i32 {
   const w = if dst == 3 { "i64" } else if dst == 4 { "f64" } else { "f32" }
   return emitSignedNumLitAt(unwrapParen(ix), w)
 }

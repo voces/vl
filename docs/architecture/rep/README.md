@@ -83,7 +83,7 @@ and read everywhere a value is built, moved or declared.
   types that share a node and are stored on two heaps, outside the function-storage class, fail
   the compile as an internal error. It fires only where a program shares such a node, not when a
   heap-fact arm is added, and it does not look inside a record that holds a function.
-- `scripts/rep-fuzz-check.sh` (a gate row): rep-composition fuzz, with only loud refusals
+- `scripts/rep-fuzz-check.vl` (a gate row): rep-composition fuzz, with only loud refusals
   baselineable.
 
 ## Prevents by construction

@@ -58,17 +58,17 @@ filed wrong value stays visible without hiding a new one. A failing typed cell i
 - `scripts/oracle/oracle.ts:judge`: one verdict from the oracle's outcome and the compiled run.
 - `scripts/oracle/typed-check.sh`: the typed generator's gate over its pinned set.
 - `scripts/oracle/minimise_typed.ts`: reduces a failing cell, ablates it, and gates the nightly by family.
-- `scripts/rep-fuzz-check.sh`: the rep-composition gate over pinned seeds.
+- `scripts/rep-fuzz-check.vl`: the rep-composition gate over pinned seeds.
 - `scripts/oracle/gen.ts`: the arithmetic and width generator.
 - `scripts/oracle/fuzz.sh`: generate, compile, interpret and report for any generator.
 
 ## How it is checked
 
-- `scripts/gate.sh` runs `typed-check.sh --gate` (the typed generator), `rep-fuzz-check.sh`, and
+- `scripts/gate.sh` runs `typed-check.sh --gate` (the typed generator), `rep-fuzz-check.vl`, and
   `oracle.ts cases`, which holds the interpreter to each `@run` case's pin. The two
   checker-sourced facts (`adoptions.txt`, `fntys.txt`) are held fresh against the compiler by the
   corpus oracle (`scripts/lib/corpus-oracle.vl`), case by case, in the compile it already does.
-  `rep-fuzz-check.sh` refuses any
+  `rep-fuzz-check.vl` refuses any
   baseline line that is not a refusal before it runs.
 - `.github/workflows/fuzz-nightly.yml` runs `scripts/fuzz-sweep.sh` on fresh seeds over every
   leg, the arithmetic and data generators included, and fails on an unsound finding no open row
