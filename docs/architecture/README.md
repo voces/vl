@@ -205,7 +205,7 @@ program compiled by the previous seed.
   invariant; it links up to it.
 - **What a page holds:** the invariant, how it works, its interface (producers and readers of the
   fact), entry points (`path:function`, checked to exist by
-  `tests/node/meta/architecture_pages.ts`), how it is checked, the class of defect it prevents by
+  `tests/vl-scripts/architecture_pages.test.vl`), how it is checked, the class of defect it prevents by
   construction, and its status. **Never** row ids, counts, owners, dates or history.
 - **No addenda.** A design change edits its page in place, reason included; history is git.
 - **Proposals.** A planned mechanism is a page in [`proposals/`](proposals/README.md) and a row
