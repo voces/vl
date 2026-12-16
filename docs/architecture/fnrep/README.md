@@ -511,13 +511,13 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
 - `compiler/fnrep_early.vl:fnrepDecideEarly` and `fnrepEarlyCensus` (under `$VL_FNREP_SHADOW`,
   rows under `$VL_IR_SHADOW`): FNREP R4-6's early decision in shadow. Beside the IR's decision
   (`compiler/ir_build.vl:irFnrepDecideOnce`), from the elaboration's instance table and nothing the
-  IR built and before mono (`compiler/emit_sections.vl:elabPrepare`), it decides each instance's function-typed parameter classes from the composition's
-  parameter places (`compiler/arrow_compose.vl:arrowComposedParamPlaces`), keyed by the instance
-  key without set entries. It uses the IR decision's own rule (`compiler/fnrep_state.vl:fnrepRepOf`)
-  and reads capture from the declaration's body (`check_capture_widen.vl:crBodyReads`). After the
-  IR decision it counts, per decided parameter, whether the two agree on id or closure storage. It
-  also counts the places the composition did not compose and the keys two slots share, the switch's
-  preconditions, and, per instance slot, whether its rep agrees with the type mono pinned the
+  IR built and before mono (`compiler/emit_sections.vl:elabPrepare`), it decides each instance's
+  function-typed parameter classes over the elaboration's own instances, uniting the places a call
+  hands on whole with each instance it reaches (`compiler/inst_call_reach.vl:instCallReachAt`). It
+  uses the IR decision's own rule (`compiler/fnrep_state.vl:fnrepRepOf`) and reads capture from the
+  declaration's body (`check_capture_widen.vl:crBodyReads`). After the IR decision it counts, per
+  decided parameter, whether the two agree on id or closure storage; each place it made external,
+  by reason; and, per instance slot, whether its rep agrees with the type mono pinned the
   parameter at ([`r4-6`](r4-6.md)). Removed when R4-6's switch makes
   it the producer.
 - `compiler/ir_verify.vl:irVerifyFlips` (verifier rule 11): each dispatch over a decided Tag class
@@ -725,7 +725,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   mono on the check-time classes: it deletes whole mono's pin storage half (`monoPinRepTyOf` and
   `monoMakeInstanceParams`' tagged arms), the check's leaf as `fnrepLeafIdAt`'s fallback
   (`fnTagLeafId`), mono's `fnTagTyIsTagged` reads, and the hold, whose position test is a second
-  statement of the composition's move relation (`arrowComposedParamPlaces`).
+  statement of the early decision's move relation (`compiler/fnrep_early.vl:fnrepDecideEarly`).
 - The composition's per-instance join (`compiler/arrow_compose.vl:acHeldJoin`) is a co-producer of
   the member sets place-sig computes (`compiler/check_place_sig.vl:psBuild`): its instances are
   keyed by the elaboration's routine (`elabCanon`), place-sig's by INST's
