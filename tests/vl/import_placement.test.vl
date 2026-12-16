@@ -1,0 +1,41 @@
+// An import after a top-level statement is refused (modules.md M3.4), since imports run before the
+// module's own code, and `vl fmt` is the fix: it hoists the import, after which the module checks.
+// The files are written here, since a committed late import is one `vl fmt` would rewrite.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { env, scratchDir, vlIn, writeIn } from "./support/harness"
+
+it("an import after a statement is refused, and vl fmt moves it above", () => {
+  const dir = scratchDir("import-placement")
+  writeIn(
+    dir,
+    "b.vl",
+    "print(\"b top\")\nexport function g(): i32 { return 7 }\n",
+  )
+  writeIn(
+    dir,
+    "main.vl",
+    "print(\"main start\")\nimport { g } from \"./b\"\nprint(g())\n",
+  )
+  const c = env("VL_COMPILER_WASM")
+  const r = vlIn(dir, ["check", "main.vl", "--compiler", c])
+  const out = decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr)
+  if r.code != 1 || !out.includes("main.vl:2:1") {
+    fail("want the refusal at main.vl:2:1, exit 1; got exit \{r.code}:\n\{out}")
+  }
+  if !out.includes(
+      "imports run before the module's code: move this import above the first statement",
+    ) {
+    fail("want the placement refusal; got:\n\{out}")
+  }
+  const f = vlIn(dir, ["fmt", "-w", "main.vl", "--compiler", c])
+  if f.code != 0 {
+    fail("vl fmt -w: exit \{f.code}\n\{decodeUtf8Lossy(f.stderr)}")
+  }
+  const run = vlIn(dir, ["run", "main.vl", "--compiler", c])
+  const got = decodeUtf8Lossy(run.stdout)
+  if run.code != 0 || got != "b top\nmain start\n7\n" {
+    fail("after vl fmt: exit \{run.code}, stdout:\n\{got}")
+  }
+})

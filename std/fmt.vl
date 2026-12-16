@@ -24,15 +24,14 @@ import {
 // implementation.
 export { join, repeat, split } from "std:str"
 
-// Scratch for `i64Digits`: twenty bytes hold any i64, sign included.
+// Scratch for the integer renderers: twenty bytes hold any i64, sign included.
 const digitBuf: u8[] = [
   0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 ]
 
 // Writes any i64's digits, i64 min included, at the end of `digitBuf`; answers their start.
+// The callers route a value above i32 min that fits 32 bits to `i32Into`.
 function i64Digits(n: i64): i32 {
-  // A value that fits 32 bits divides in 32 bits, the cheaper division.
-  if n >= I32_MIN_WIDE && n <= I32_MAX_WIDE { return i32Digits(n as% i32) }
   // The accumulator works in the NEGATIVE range, the half wide enough to hold i64 min.
   const zero: i64 = 0
   let m = n
@@ -54,27 +53,17 @@ function i64Digits(n: i64): i32 {
   return p
 }
 
-// `i64Digits` over an i32, i32 min included.
-function i32Digits(n: i32): i32 {
-  let m = if n > 0 { 0 - n } else { n }
-  let p = 20
-  while m < 0 {
-    p = p - 1
-    digitBuf[p] = 48 - (m % 10)
-    m = m / 10
-  }
-  if n == 0 {
-    p = 19
-    digitBuf[p] = 48
-  }
-  if n < 0 {
-    p = p - 1
-    digitBuf[p] = 45
-  }
-  return p
-}
-
 function renderI64(n: i64) {
+  // A value that fits 32 bits divides in 32 bits, the cheaper division.
+  if n > I32_MIN_WIDE && n <= I32_MAX_WIDE {
+    const m = n as% i32
+    let p = digitsBack(if m < 0 { 0 - m } else { m }, digitBuf, 20)
+    if m < 0 {
+      p = p - 1
+      digitBuf[p] = 45
+    }
+    return decodeUtf8Unchecked(digitBuf, p, 20 - p)
+  }
   const p = i64Digits(n)
   // ASCII digits and `-` only.
   return decodeUtf8Unchecked(digitBuf, p, 20 - p)
@@ -84,6 +73,9 @@ function renderI64(n: i64) {
 // the END offset. An `i32` widens. The text is at most 20 bytes; a negative `dstOff`, or a range
 // past `dst`'s end, traps.
 export function toStringI64Into(self: i64, dst: u8[], dstOff: i32): i32 {
+  if self > I32_MIN_WIDE && self <= I32_MAX_WIDE {
+    return i32Into(self as% i32, dst, dstOff)
+  }
   const s = i64Digits(self)
   let i = s
   let q = dstOff
@@ -93,6 +85,56 @@ export function toStringI64Into(self: i64, dst: u8[], dstOff: i32): i32 {
     i = i + 1
   }
   return q
+}
+
+// `n`'s digits written straight into `dst[p]`; `n` is above i32 min. Answers the end.
+function i32Into(n: i32, dst: u8[], p: i32): i32 {
+  if n < 0 {
+    dst[p] = 45
+    const end = p + 1 + decLen(0 - n)
+    digitsBack(0 - n, dst, end)
+    return end
+  }
+  const end = p + decLen(n)
+  digitsBack(n, dst, end)
+  return end
+}
+
+// A non-negative `m0`'s digits, two per division, ending just before `dst[end]`; answers their start.
+function digitsBack(m0: i32, dst: u8[], end: i32): i32 {
+  let m = m0
+  let k = end
+  while m >= 100 {
+    const q = m / 100
+    const r = m - q * 100
+    const hi = r / 10
+    m = q
+    k = k - 2
+    dst[k] = 48 + hi
+    dst[k + 1] = 48 + (r - hi * 10)
+  }
+  if m >= 10 {
+    const hi = m / 10
+    dst[k - 2] = 48 + hi
+    dst[k - 1] = 48 + (m - hi * 10)
+    return k - 2
+  }
+  dst[k - 1] = 48 + m
+  return k - 1
+}
+
+// How many decimal digits a non-negative `m` has.
+function decLen(m: i32): i32 {
+  if m < 10 { return 1 }
+  if m < 100 { return 2 }
+  if m < 1000 { return 3 }
+  if m < 10000 { return 4 }
+  if m < 100000 { return 5 }
+  if m < 1000000 { return 6 }
+  if m < 10000000 { return 7 }
+  if m < 100000000 { return 8 }
+  if m < 1000000000 { return 9 }
+  return 10
 }
 
 // The ASCII `s` written at `dst[p]`; answers the position after it.
