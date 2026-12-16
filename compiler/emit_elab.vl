@@ -20503,9 +20503,57 @@ function elabOutTyVia(t: i32, k: i32, via: i32, dflt: boolean): i32 {
   for n, ri in names {
     if retJoin >= 0 && strListHas(retNames, n) { tys[ri] = retJoin }
   }
-  const s = substTyDeep(t, names, tys)
+  let s = substTyDeep(t, names, tys)
+  if s >= 0 && s < T.tys.length && tyHasTyVar(s) {
+    elabFnPartsBind(t, names, tys, [])
+    s = substTyDeep(t, names, tys)
+  }
   if s < 0 || s >= T.tys.length || tyHasTyVar(s) { return -1 }
   return s
+}
+
+// Onto `names`/`tys`, each variable of a function part of `t` still open under them, bound by
+// shape to the first member of its set whose signature they close: a value a call handed back
+// names that call's copies of its member's holes (`instFreshOf`), not the member's own.
+function elabFnPartsBind(t: i32, names: string[], tys: i32[], seen: i32[]) {
+  if t < 0 || t >= T.tys.length || i32ListHas(seen, t) { return 0 }
+  seen.push(t)
+  const x = tyAt(t)
+  if x is TyFunc && elabFnSetOf(t).length > 0 {
+    if !tyHasTyVar(substTyDeep(t, names, tys)) { return 0 }
+    for m in elabFnSetOf(t) {
+      const mt = substTyDeep(nodeTyIxOf(m), names, tys)
+      if mt >= 0 && mt < T.tys.length && !tyHasTyVar(mt) {
+        bindGenWalk(t, mt, names, tys)
+        return 0
+      }
+    }
+    return 0
+  }
+  match x {
+    TyArray => {
+      elabFnPartsBind(tyElemOf(x), names, tys, seen)
+    }
+    TyNullable => {
+      elabFnPartsBind(x.nInner, names, tys, seen)
+    }
+    TyMap => {
+      elabFnPartsBind(tyKeyOf(x), names, tys, seen)
+      elabFnPartsBind(tyValOf(x), names, tys, seen)
+    }
+    TyObj => {
+      for ft in x.objFieldTypes { elabFnPartsBind(ft, names, tys, seen) }
+    }
+    TyFunc => {
+      for pt in x.fnParamTypes { elabFnPartsBind(pt, names, tys, seen) }
+      elabFnPartsBind(x.fnRet, names, tys, seen)
+    }
+    TyUnion => {
+      for m in x.uMembers { elabFnPartsBind(m, names, tys, seen) }
+    }
+    TyPrim | TyErr | TyVar | TyLit | TyNeg => {}
+  }
+  return 0
 }
 
 // The closed type every instance the elaboration made gives node `a`, when they agree; -1 when
