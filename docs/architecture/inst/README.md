@@ -757,6 +757,10 @@ Partial.
   first copy (`instValueHoleCopy`). A copy row whose minting call is not keyed yet is demanded
   under the instance its row names (`instCopyBindAt` answers -1). One lambda slot called at two signatures takes the
   default (`fn_ret_shadow.vl:frsHoleLambdaRet`), each call reaching its own keyed instance. A
+  copy row's pins are replayed, read as the holes they copy, under each encloser instance that holds
+  no instance of the lambda once every demand has run (`compiler/inst_copy_reads.vl:instCopyRowsReplay`):
+  a legacy filler that keys an unreached instance's lambda at a sibling's pins, the first row
+  first, where its own default row should. A
   maker's per-call copy types share one set, whose rep FNREP decides as a closure where the template
   type's was an id. The set carry is narrowed to results that still name a copy: an unconditional
   carry lays record fields holding such values out as set reps. The emitter's read (`elabNodeTyAt`) answers from substitution, except where the
