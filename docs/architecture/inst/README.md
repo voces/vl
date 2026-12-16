@@ -48,8 +48,10 @@ define an instance.
   such a hole keys the same instance. A derived hole's name determines its derivation from its
   base's name, so the hole the name minted last stands for it.
 - **Arm names.** A type match's arm binds `infer` names the frame's body reads (T9.11). The
-  template types an `infer` name `U` as the frame's type variable `U`
-  (`compiler/check_shape_tpl.vl:inferVarOf`), so the key binds it as an entry beside the type
+  template types an `infer` name `U` as a type variable of the frame named for its pattern row
+  (`compiler/check_shape_record.vl:shapeInferName`, `U` with a `$b` suffix messages strip), so
+  two matches naming `U` over different subjects bind two names; the arm's own scope binds the
+  spelling `U` to it. The key binds that name as an entry beside the type
   parameters and every reader substitutes it as one: a written type argument (`label<U>(x)`,
   which mono clones at the key's bindings) and a local typed by it (`const y: U | null`). The
   entry is canon's (`compiler/emit_elab.vl:elabCanon`, through
@@ -57,8 +59,10 @@ define an instance.
   and its type is the discharge's record at the key's shape key
   (`compiler/check_shape_record.vl:shapeEveryInferAt`): the taken arm's names first, then each
   untaken arm's own record, which closes a dead arm's clone. A name is derived from the key's type
-  parameters and is no member of the shape key (`nameIsOwn`), so it splits no instance; canon
-  runs after the discharge has recorded the key. A match's own value as a name of the frame is the
+  parameters and is no member of the shape key (`nameIsOwn`), so it splits no instance. A key
+  string the discharge mints for itself (`ikKeyFor`, before it records the key) carries no arm
+  entry; the discharge reads such a string only for whether the key is open, never comparing it
+  with a later one. A match's own value as a name of the frame is the
   shape-walk match-value step's.
 - **Allocations.** An empty `[]`, `Map()` or `Set()` the frame allocates with its element still
   open is a new value per call, so each call solves it apart: the call's vector binds it as an
