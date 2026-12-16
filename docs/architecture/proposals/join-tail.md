@@ -38,10 +38,11 @@ is recorded once per join, at that join's own type, and is read through the chai
 deliver the leaf. No leaf keeps its own copy of a fact a join recorded.
 
 - **`joinTail(j)`**: `j`'s direct tail, computed when `j` is first walked and ungated: its leaves,
-  its inner joins (`if`, `match`), and the other links a value passes through: an `else if` link,
-  a loop's `break` values (`lpExitsOf`), a `??` left operand that folds to the left
-  (`coalFoldsToLeft`), and an optional read's parts (`optReadParts`). The links between a leaf and
-  its joins are structural; no gate decides them.
+  its inner joins (`if`, `match`) and its `else if` links, through blocks and parens. The links
+  between a leaf and its joins are structural; no gate decides them. The other links a value passes
+  through, a loop's `break` values (`lpExitsOf`), a `??` left operand that folds to the left
+  (`coalFoldsToLeft`) and an optional read's parts (`optReadParts`), are added by `jtLink` and
+  `compiler/check_unconsumed.vl:joinBankTail` today, not by `joinTail` (step 7).
 - **Join terms**: each join records one term per fact at its own type, under the gates today's
   stamp applies (`litPinN`, `stampsStand`, `templateMuted`, `elabCapLive`, `stampsHeld`). A link
   with no recorded term is skipped by readers. An `else if` link records its own type, which
@@ -59,12 +60,18 @@ deliver the leaf. No leaf keeps its own copy of a fact a join recorded.
   join at `t`, stored only on a join whose tail is linked (`jtLinkedJoin`), and read by an enclosing
   join's `numLitAdoptJoin` in place of `j`'s tail; `vloJoin[j]`, `valueLitState` of a join or
   `else if` link, read by an enclosing join and by each link of a chain in place of its tail.
+  `valueLitState` also reads the binding in scope for a name leaf (`lbiBindTop`), the module scan
+  and a call's operator row. The epoch is the whole key on the condition that each is fixed for a
+  node within a round: a caller asks about a join only from the walk that holds the join's scope.
 - **The type-write hook** (`nodeTyWriteHookInstall`, `compiler/check_node_tys.vl`): before a column
   write changes node `x`'s type, `x` folds its pending terms at the old type and every join it is
   linked under drops its `numAdoptSum`. It walks `x`'s links to the outermost join, O(depth).
-- **Links and the arena**: links and terms are per check round (`jtReset`), and a rewrite of the
-  arena (`arenaEpochNow` moved) folds every linked node and drops the links (`jtSync`), since a
-  rewrite may move a node out of its join's tail; the next delivery links again.
+- **Links and the arena**: links, terms and `numAdoptSum` are per check round (`jtReset`). After
+  a rewrite of the arena (`arenaEpochNow` moved), the next delivery or read folds every linked
+  node and drops the links (`jtSync`), since a rewrite may move a node out of its join's tail; the
+  next delivery links again, and a candidate read of a join whose link was dropped reads its own
+  tail (`jtCandsInto`). A fold after the rewrite re-stamps the atom source from the node now in
+  the slot, which is the node emit reads.
 - **Entry points**: `compiler/check_fit_rules.vl:recordLeafCtxTy` links a join's tail and records
   the term (`joinTermAt`) where `jtTermOk`; `compiler/check_join_tail.vl:jtTermWrite` is the
   per-term step, and `jtTermOk` is exactly its domain, which `ctxTyStampOne` writes through too;
@@ -132,7 +139,12 @@ earlier stamp, as a later delivery today would.
    and `compiler/check_relate_core.vl:cexJoinMisfit`, `joinLitsFitAt` and `holeRetLeaves` walk the
    tail with `tailPushIfArms`, `tailPushMatchArms` and `tailPushBlockTail`; each composes
    `joinTail` or reads a summary. `adoptWalk`'s join arm walks the flat tail at each join it adopts,
-   and `stmtAlwaysExits` and `armStrLitTexts` walk a nested `if` once per enclosing one (D19709).
+   and `stmtAlwaysExits` and `armStrLitTexts` walk a nested `if` once per enclosing one. Emit's
+   `compiler/emit_join_records.vl:initJoinsWiderRecord` walks each inner join again at a record
+   destination, which dominates a nest of records at build.
+7. **Every link in `joinTail`.** `joinTail` takes in a loop's `break` values, a `??` left
+   operand that folds to the left and an optional read's parts, which `jtLink` and
+   `joinBankTail` add by hand today.
 
 ## Summary contents
 
