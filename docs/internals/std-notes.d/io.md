@@ -49,7 +49,8 @@
   is harmless while only 1 and 2 write; making it opaque before file handles become Streams is
   D19671.
 - **It writes the shared errno cell.** The native host and the engine shim set `__fs_errno__`
-  on every write and read (0, or `EBADF` for a read of any fd but 0); the JS loader sets nothing. No caller observes this today, because `std:fs`,
+  on every write and read (0, or `EBADF` for a read of any fd but 0); the JS loader sets nothing.
+  No caller observes this today, because `std:fs`,
   `std:env` and `std:process` read the cell immediately after their own host call. A module that
   reads it later would see a write between them.
 - **The JS loader's sinks take lines.** It holds text short of a newline per stream and emits it
