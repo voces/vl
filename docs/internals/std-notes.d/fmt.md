@@ -104,3 +104,15 @@
   A growable-list form (`push`) was not taken because `std:json` stores by index into a
   reserved buffer. The 25-byte bound is
   `-0.0000012345678901234567`: a sign, `0.`, five zeros and seventeen digits.
+
+- `toStringI64Into(self: i64, dst, dstOff)` (perf lane, #11303) is `toStringInto`'s integer path
+  exported on its own. The compiler renders a string chain's integer `toString` part with it, in
+  place, so a template hole `"\{i}"` allocates no string (`compiler/tpl_hole.vl`). `toStringInto`
+  was tried first and not kept: its union parameter boxes the argument and dispatches per call,
+  and binding it pulls the float formatters into every module with an integer hole. On the
+  #11303 text build it measured no faster than `toString` on node and added about 7.5 KB per
+  module; the `i64` entry measured node -O 71 → 57 µs and Bun 382 → 240 µs (medians), +80 bytes.
+  The name follows `parseI64` and `encodeHexI64` (verb, width, then `Into`), because `i64` beside
+  a buffer and offset reads as an 8-byte store in std (`std:bytes`' `i64le`, `std:buffer`'s
+  `storeI64`). `toStringInto`'s comment says "writing in place", not "allocating nothing": its
+  union argument is boxed at each call.

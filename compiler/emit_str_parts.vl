@@ -1,0 +1,343 @@
+// Joining a string chain's parts (docs/architecture/strings.md, "Building is chosen at emit, per
+// site"): the n-ary concat, the site-cached append and the in-place accumulator all take their
+// parts through one pop prologue (`strPartsPop`) and read each part's backing, start and length
+// through one accessor (`strPartField`), so a part held as a view in locals, or a template hole's
+// integer rendered into the format scratch (`tpl_hole.vl`), is one rule for all three.
+import {
+  fbArrayCopy,
+  fbArrayLen,
+  fbArrayNewDefault,
+  fbCall,
+  fbEnd,
+  fbGlobalGet,
+  fbGlobalSet,
+  fbI32Bin,
+  fbI32Const,
+  fbI32Eqz,
+  fbIf,
+  fbLocalGet,
+  fbLocalSet,
+  fbLocalTee,
+  fbRefEq,
+  fbSelect,
+  fbStrBack,
+  fbStrLen,
+  fbStrNew,
+  fbStrStart,
+  fbStructGet,
+} from "./emit_bytes"
+import {
+  ba8Ty,
+  bl8Ty,
+  fnIdx,
+  helpStrConcatFn,
+  sBackTy,
+  synthFmtScratchIdx,
+  synthSitePairIdx,
+} from "./emit_state"
+import { SCRATCH_BY_KEY, scratchSlot, strScr } from "./emit_union_casts"
+import { tplIntoSlot } from "./tpl_hole"
+import { strCatSlot, strSiteIsGlobal, strSiteSlot } from "./wasmEmit"
+
+// Pops the `n` parts on the stack into their slots, last first (a view part, `views[i]`, pushed
+// nothing); once all are popped, renders each integer part (`holes[i]`, an `i64`) by
+// `toStringI64Into` into the format scratch, left to right. Answers each part's view: an integer
+// part's is its digits in the scratch (`HOLE_BACK`).
+export function strPartsPop(n: i32, views: i32[][], holes: boolean[]): i32[][] {
+  let j = n - 1
+  while j >= 0 {
+    if isHole(holes, j) { fbLocalSet(holeValSlot(j)) }
+    else if !partIsView(views, j) { fbLocalSet(strCatSlot(j)) }
+    j = j - 1
+  }
+  let k = 0
+  let count = 0
+  while k < n {
+    if isHole(holes, k) { count = count + 1 }
+    k = k + 1
+  }
+  if count == 0 { return views }
+  const g = synthFmtScratchIdx(HOLE_BYTES * count)
+  const off = holeI32Slot(HOLE_OFF)
+  fbI32Const(0)
+  fbLocalSet(off)
+  const out: i32[][] = []
+  let i = 0
+  while i < n {
+    if isHole(holes, i) {
+      const start = holeI32Slot(2 * i)
+      const len = holeI32Slot(2 * i + 1)
+      fbLocalGet(off)
+      fbLocalSet(start)
+      fbLocalGet(holeValSlot(i))
+      fbGlobalGet(g)
+      fbLocalGet(off)
+      fbCall(fnIdx(tplIntoSlot()))
+      fbLocalTee(off)
+      fbLocalGet(start)
+      fbI32Bin(107) // i32.sub
+      fbLocalSet(len)
+      out.push([HOLE_BACK, start, len])
+    } else {
+      out.push(if partIsView(views, i) { views[i] } else { [] })
+    }
+    i = i + 1
+  }
+  return out
+}
+
+// A view's backing that is the format scratch's bytes, not a local.
+const HOLE_BACK = -1
+// The running offset's key among the integer parts' `i32` locals.
+const HOLE_OFF = -1
+
+// Integer part `key`'s `i32` local (code 59): `2 * i` its start, `2 * i + 1` its length.
+function holeI32Slot(key: i32): i32 {
+  return scratchSlot(59, "list", key, SCRATCH_BY_KEY)
+}
+
+// Integer part `i`'s `i64` local, held until it is rendered (code 60).
+function holeValSlot(i: i32): i32 {
+  return scratchSlot(60, "list", i, SCRATCH_BY_KEY)
+}
+
+// The bytes one integer part renders to at most: `toStringI64Into`'s text is at most 20.
+const HOLE_BYTES = 32
+
+function isHole(holes: boolean[], i: i32): boolean {
+  return i < holes.length && holes[i]
+}
+
+// The array type part `i`'s backing is: the format scratch's byte array for a hole, else a
+// string's.
+export function strPartSrcTy(views: i32[][], i: i32): i32 {
+  return if partIsView(views, i) && views[i][0] == HOLE_BACK { ba8Ty() } else { sBackTy() }
+}
+
+// Whether part `i` is held in three view locals rather than a slot.
+function partIsView(views: i32[][], i: i32): boolean {
+  return i < views.length && views[i].length == 3
+}
+
+// Header field `f` (0 backing, 1 start, 2 length) of part `i`: its view local, or its slot's.
+export function strPartField(views: i32[][], i: i32, f: i32) {
+  if partIsView(views, i) {
+    if f == 0 && views[i][0] == HOLE_BACK {
+      fbGlobalGet(synthFmtScratchIdx(0))
+      fbStructGet(bl8Ty(), 0)
+      return 0
+    }
+    fbLocalGet(views[i][f])
+    return 0
+  }
+  fbLocalGet(strCatSlot(i))
+  if f == 0 { fbStrBack() } else if f == 1 { fbStrStart() } else { fbStrLen() }
+  return 0
+}
+
+// Copies part `i` into the backing in `dst` at the offset in `at`.
+export function strPartCopy(views: i32[][], i: i32, dst: i32, at: i32) {
+  fbLocalGet(dst)
+  fbLocalGet(at)
+  strPartField(views, i, 0)
+  strPartField(views, i, 1)
+  strPartField(views, i, 2)
+  fbArrayCopy(sBackTy(), strPartSrcTy(views, i))
+  return 0
+}
+
+// Joins the `n` string parts on the stack: one is the value, two go through the shared
+// `__str_concat__` helper, more through one sized copy (`strCatN`).
+export function strCatTail(n: i32, holes: boolean[]) {
+  const none: i32[][] = []
+  if holes.length > 0 || n > 2 {
+    return strCatN(n, strPartsPop(n, none, holes))
+  }
+  if n == 2 { fbCall(helpStrConcatFn()) }
+  return 0
+}
+
+// An n-part (n >= 3) string chain, its parts evaluated left to right (each exactly once, in source
+// order): sum their lengths, allocate one exact-fit backing, copy each part in at a running offset,
+// and wrap one header. Every part reaches the stack before any slot is written (§G6).
+function strCatN(n: i32, views: i32[][]) {
+  strPartField(views, 0, 2)
+  let k = 1
+  while k < n {
+    strPartField(views, k, 2)
+    fbI32Bin(106) // i32.add
+    k = k + 1
+  }
+  fbLocalTee(strScr() + 3) // strScrI0 = the total length
+  fbArrayNewDefault(sBackTy())
+  fbLocalSet(strScr() + 2) // strScrOut = the one exact-fit backing
+  fbI32Const(0)
+  fbLocalSet(strScr() + 4) // strScrI1 = the running destination offset
+  let m = 0
+  while m < n {
+    strPartCopy(views, m, strScr() + 2, strScr() + 4)
+    if m + 1 < n {
+      fbLocalGet(strScr() + 4)
+      strPartField(views, m, 2)
+      fbI32Bin(106) // i32.add
+      fbLocalSet(strScr() + 4)
+    }
+    m = m + 1
+  }
+  fbLocalGet(strScr() + 2)
+  fbI32Const(0)
+  fbLocalGet(strScr() + 3)
+  fbStrNew()
+  return 0
+}
+
+// A site's buffer or frontier read and write: a local, or the module global of a site outside a loop.
+function siteGet(i: i32, glob: boolean) {
+  if glob { fbGlobalGet(i) } else { fbLocalGet(i) }
+  return 0
+}
+function siteSet(i: i32, glob: boolean) {
+  if glob { fbGlobalSet(i) } else { fbLocalSet(i) }
+  return 0
+}
+
+// Joins the `n` string parts on the stack into site `binIx`'s buffer under `mode`.
+export function strSiteCatTail(
+  n: i32,
+  mode: i32,
+  binIx: i32,
+  holes: boolean[],
+) {
+  const none: i32[][] = []
+  const views = strPartsPop(n, none, holes)
+  const glob = strSiteIsGlobal(binIx)
+  const sb = if glob { synthSitePairIdx(binIx) } else { strSiteSlot(binIx) }
+  const se = sb + 1
+  let acc = 0
+  if mode == 2 { acc = n - 1 }
+  // I0 = the added length: every part but the accumulator.
+  fbI32Const(0)
+  let k = 0
+  while k < n {
+    if k != acc {
+      strPartField(views, k, 2)
+      fbI32Bin(106) // i32.add
+    }
+    k = k + 1
+  }
+  fbLocalSet(strScr() + 3)
+  strPartField(views, acc, 2)
+  fbLocalSet(strScr() + 4) // I1 = the accumulator's length
+  strPartField(views, acc, 1)
+  fbLocalSet(strScr() + 6) // I3 = its start
+  strPartField(views, acc, 0)
+  fbLocalSet(strScr() + 2) // OUT = its backing
+  // I2 = ours: this site's buffer, and a view whose edge is the frontier.
+  fbLocalGet(strScr() + 2)
+  siteGet(sb, glob)
+  fbRefEq()
+  fbLocalGet(strScr() + 6)
+  if mode == 1 {
+    fbLocalGet(strScr() + 4)
+    fbI32Bin(106)
+  }
+  siteGet(se, glob)
+  fbI32Bin(70)  // i32.eq
+  fbI32Bin(113) // i32.and
+  fbLocalSet(strScr() + 5)
+  // Grow unless ours and the slack on the growing side holds the parts.
+  fbLocalGet(strScr() + 5)
+  if mode == 1 {
+    fbLocalGet(strScr() + 6)
+    fbLocalGet(strScr() + 4)
+    fbI32Bin(106)
+    fbLocalGet(strScr() + 3)
+    fbI32Bin(106)
+    fbLocalGet(strScr() + 2)
+    fbArrayLen()
+    fbI32Bin(76) // i32.le_s
+  } else {
+    fbLocalGet(strScr() + 6)
+    fbLocalGet(strScr() + 3)
+    fbI32Bin(78) // i32.ge_s
+  }
+  fbI32Bin(113)
+  fbI32Eqz()
+  fbIf(64) // void
+  fbLocalGet(strScr() + 2)
+  fbLocalSet(strScr() + 7) // ABK = the old backing
+  fbLocalGet(strScr() + 4)
+  fbLocalGet(strScr() + 3)
+  fbI32Bin(106)
+  fbI32Const(1)
+  fbI32Bin(116)
+  fbI32Const(16)
+  fbI32Bin(106) // 2 * (len + added) + 16: a full hit doubles
+  fbLocalGet(strScr() + 4)
+  fbLocalGet(strScr() + 3)
+  fbI32Bin(106) // len + added: a miss is exact-fit
+  fbLocalGet(strScr() + 5)
+  fbSelect()
+  fbArrayNewDefault(sBackTy())
+  fbLocalTee(strScr() + 2)
+  siteSet(sb, glob)
+  if mode == 2 {
+    // A prepend buffer keeps its value at the END, its slack in front.
+    fbLocalGet(strScr() + 2)
+    fbArrayLen()
+    fbLocalGet(strScr() + 4)
+    fbI32Bin(107) // i32.sub
+    fbLocalSet(strScr() + 5)
+  } else {
+    fbI32Const(0)
+    fbLocalSet(strScr() + 5)
+  }
+  fbLocalGet(strScr() + 2)
+  fbLocalGet(strScr() + 5)
+  fbLocalGet(strScr() + 7)
+  fbLocalGet(strScr() + 6)
+  fbLocalGet(strScr() + 4)
+  fbArrayCopy(sBackTy(), sBackTy())
+  fbLocalGet(strScr() + 5)
+  fbLocalSet(strScr() + 6)
+  fbEnd()
+  // I3 becomes the result's start and I2 the first write offset; SE the new frontier.
+  if mode == 1 {
+    fbLocalGet(strScr() + 6)
+    fbLocalGet(strScr() + 4)
+    fbI32Bin(106)
+    fbLocalTee(strScr() + 5)
+    fbLocalGet(strScr() + 3)
+    fbI32Bin(106)
+    siteSet(se, glob)
+  } else {
+    fbLocalGet(strScr() + 6)
+    fbLocalGet(strScr() + 3)
+    fbI32Bin(107)
+    fbLocalTee(strScr() + 6)
+    fbLocalTee(strScr() + 5)
+    siteSet(se, glob)
+  }
+  let m = 0
+  let left = n - 1
+  while m < n {
+    if m != acc {
+      strPartCopy(views, m, strScr() + 2, strScr() + 5)
+      left = left - 1
+      if left > 0 {
+        fbLocalGet(strScr() + 5)
+        strPartField(views, m, 2)
+        fbI32Bin(106)
+        fbLocalSet(strScr() + 5)
+      }
+    }
+    m = m + 1
+  }
+  fbLocalGet(strScr() + 2)
+  fbLocalGet(strScr() + 6)
+  fbLocalGet(strScr() + 4)
+  fbLocalGet(strScr() + 3)
+  fbI32Bin(106)
+  fbStrNew()
+  return 0
+}
