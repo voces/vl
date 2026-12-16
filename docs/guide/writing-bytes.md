@@ -14,6 +14,8 @@ the sign bit (see [operators](operators.md#unsigned-shift--logical-shift-right-)
 
 ```vl
 // Little-endian words and floats: the byte order of glTF and most GPU formats.
+import { f32bits } from "std:math"
+
 function put32le(out: u8[], v: i32) {
   out.push(v as% u8)
   out.push((v >>> 8) as% u8)

@@ -95,6 +95,7 @@ There is no `f32le` or `f64le`. Read the bits as an integer, then turn them into
 `f32fromBits` or `f64fromBits` (built in, no import):
 
 ```vl
+import { f32fromBits, f64fromBits } from "std:math"
 import { i32le, i64le } from "std:bytes"
 
 const b: u8[] = [

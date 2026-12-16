@@ -19,7 +19,8 @@ position in the table is not part of any emitted module. `build.rs` reads the sa
 **The readers.** `HOST_FLOOR` in `scripts/vl-host/src/main.rs` (name, handler), the shim's
 `floor` object and `NEEDS` in `scripts/vl-host/src/engine_shim.mjs`, and `deno_permissions` in
 `js_engine.rs`. `floor_drift` and the engine test refuse a name only one side holds. The plain JS
-loader (`runtime/loader.js`) serves one row, `__io_write__`, on its line sinks.
+loader (`runtime/loader.js`) serves the two `std:io` rows: `__io_write__` on its line sinks and
+`__io_read__` from its `stdin` option.
 
 **One errno, one capture.** `__fs_errno__` reads the last failure. A wasm import answers one
 value, so a call with several results answers one and leaves the rest in a per-instance cell read
