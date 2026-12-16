@@ -24,7 +24,6 @@ ROWS=(
   "dead-export budget"
   "render-parse budget"
   "scaling shape"
-  "deno lint"
   "node tests"
   "node meta tests"
   "vl tests"

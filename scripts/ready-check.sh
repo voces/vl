@@ -47,7 +47,7 @@ step() {
   echo "$name: exit $rc ($(( SECONDS - t0 )) s)"
   LINES+=("$name: exit $rc ($(( SECONDS - t0 )) s)")
 }
-export JOBS="${JOBS:-6}" DENO_JOBS="${DENO_JOBS:-4}"
+export JOBS="${JOBS:-6}"
 step "refresh-compiler" scripts/refresh-compiler.sh
 step "corpus oracle" env VL_WASM_TOOLS= bash scripts/vl-test.sh "$VL" "$SEED" tests/vl-oracle
 step "regress.vl" "$VL" run scripts/silent-sweep/distilled/regress.vl --compiler "$SEED" -- "$SEED"

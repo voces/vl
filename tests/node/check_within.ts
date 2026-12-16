@@ -20,7 +20,6 @@ import { COMPILER, exists, STD } from "./support/tree.ts";
 const ENABLED = exists(COMPILER);
 if (!ENABLED) console.warn("[check-within] skipped — missing the seed");
 
-// deno-lint-ignore no-explicit-any
 type Exports = any;
 
 const MODULE = ENABLED

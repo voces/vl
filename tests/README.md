@@ -1,16 +1,16 @@
 # tests/ — what each kind of test is for and how to run it
 
-Everything directly under `tests/` is a Deno test file named `<family>_<topic>_test.ts`. **The
-prefix is load-bearing**: `gate.sh` and `ci.yml` select suites by glob on it. The JS-side tests
-that outlive Deno are `tests/node/<topic>.ts`, run by `npm run test:node` (`node --test`;
-gate.sh's `node tests` row, ci.yml's "JS-side tests" step in `ci-release-shape`): the editor
-features (`node/lsp_*.ts`), the playground's runtime and LSP, and the JS-embedder claims
+Each test root is a directory under `tests/`: the `vl test` roots (`vl/`, `vl-scripts/`, `vl-opt/`,
+`vl-instruments/`, `vl-seed/`, `vl-heavy/`, `vl-align/`, `vl-oracle/`, `vl-scaling/`), each a gate.sh
+row and a CI step, and `tests/node/<topic>.ts`, the JS-side tests run by `npm run test:node`
+(`node --test`; gate.sh's `node tests` row, ci.yml's "JS-side tests" step in `ci-release-shape`):
+the editor features (`node/lsp_*.ts`), the playground's runtime and LSP, and the JS-embedder claims
 (`deno-deprecation.md` J1, J2). Their shared harness is `tests/node/support/`. **No test here imports
-an assertion library**; they all `throw new Error` with want/got in the message.
+an assertion library**; a failure is `fail` (VL) or a `throw new Error` (TS) with want/got.
 
-Run one file: `deno test -A --no-check tests/<file>`. A file that drives the native binary
-needs `SELFHOST_NATIVE_ALIGN=1` (its negative gates are skipped without it) and a seed:
-`scripts/refresh-compiler.sh`. The whole ladder is `scripts/gate.sh`.
+Run one root: `bash scripts/vl-test.sh "" "" tests/<root>` (it needs a seed:
+`scripts/refresh-compiler.sh`), or one node file: `node --test tests/node/<file>`. The whole ladder
+is `scripts/gate.sh`.
 `tests/README.md` is held to the tree by `tests/node/meta/tests_readme.ts`.
 
 ## Families
@@ -59,7 +59,7 @@ pull requests in `ci-cost`.
 The authoritative list and rules are the headers of `scripts/lib/corpus-oracle.vl` and
 `tests/vl-align/native_align.test.vl`.
 
-## Other instruments, not Deno suites
+## Other instruments, not test roots
 
 | What | Where | How to run | `gate.sh` row | `ci.yml` |
 | --- | --- | --- | --- | --- |

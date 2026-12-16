@@ -152,13 +152,13 @@ const createClient = (
   return client;
 };
 
-// Walks up from `startDir` to the nearest ancestor holding a `deno.json` (the
-// compiler project root, which defines the `run` task + binaryen import map).
+// Walks up from `startDir` to the nearest ancestor holding `compiler/entry.vl` (the
+// compiler repo's root, where `vl` defaults its seed to <cwd>/build/).
 // Returns undefined if none is found before the filesystem root.
 const findProjectRoot = (startDir: string): string | undefined => {
   let dir = startDir;
   for (;;) {
-    if (existsSync(path.join(dir, "deno.json"))) return dir;
+    if (existsSync(path.join(dir, "compiler", "entry.vl"))) return dir;
     const parent = path.dirname(dir);
     if (parent === dir) return undefined;
     dir = parent;
@@ -173,15 +173,15 @@ interface VlInvocation {
   bin: string;
   /** The setting as written, empty when unset — the wording of an error. */
   configured: string;
-  /** Working directory: deno.json root → workspace folder → file's dir → $HOME. */
+  /** Working directory: compiler repo root → workspace folder → file's dir → $HOME. */
   cwd: string;
   /** `vl.compilerWasm`, empty when unset — threads through as `--compiler`. */
   compilerWasm: string;
 }
 
 // Resolve the terminal's/child's cwd from the document's real location *before*
-// any temp mirroring (a temp file under os.tmpdir() has no deno.json above it).
-// A `deno.json` ancestor (the compiler repo's own dev loop, where `vl` defaults
+// any temp mirroring (a temp file under os.tmpdir() has no compiler repo above it).
+// A compiler-repo ancestor (the compiler repo's own dev loop, where `vl` defaults
 // its seed to <cwd>/build/) wins; every other project runs from its WORKSPACE
 // FOLDER, then from the file's own directory, then $HOME. NEVER the extension
 // install path: the old last rung was `dirname(context.extensionPath)`, written

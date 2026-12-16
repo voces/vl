@@ -65,7 +65,7 @@ vl run scripts/kill-matrix/report.vl -- [DIR]
 
 1. applies it to `compiler/`;
 2. builds the seed off the pristine one with `refresh-compiler.sh`;
-3. runs every `gate.sh` row, with each `deno test` row writing junit;
+3. runs every `gate.sh` row and keeps its log;
 4. restores `compiler/` and the pristine seed.
 
 It first runs `pristine`, the unmutated tree, which gives every check's cost. It refuses
@@ -75,7 +75,7 @@ registers as ignored and passes, so every mutant only that suite can see would r
 escape-inlining mutant graded as surviving. `report.vl`
 prints three things: the checks that caught each mutant, the catches no other check made,
 and a greedy list of checks that can be dropped, most expensive first, while every caught
-mutant keeps a catcher. A `deno test` or `vl test` row is split into its test files, so a suite is weighed
+mutant keeps a catcher. A `vl test` row is split into its test files, so a suite is weighed
 file by file.
 
 The mutants live in `scripts/kill-matrix/mutants/`, and they are of two kinds:
@@ -302,11 +302,42 @@ what these rows guard, so the matrix neither keeps nor drops them. They stand.
 | row | guards |
 | --- | --- |
 | `tsc` | types in the repo's TypeScript and `lsp/`, which Node and esbuild strip unchecked |
-| `deno lint` | the repo's TypeScript, including the import rules |
 | `no-python` | no tracked `.py` file and no python invocation in a script |
 | `conflict markers` | no merge-conflict marker left in a tracked file |
 | `splice scan` | no inventory row spliced into another row's text |
 | `inventory refs` | every cited `D<id>` still has a row |
+
+**deno lint removed (coordinator ruling 2026-12-16).** With the last Deno test file ported, the
+`deno lint` row and CI step were deleted with Deno itself (J6). The evidence was each recommended
+rule injected into a scratch file under `tsconfig.json`:
+* tsc already errors on 23 of them (`constructor-super`, `getter-return`, `no-const-assign`,
+  `no-dupe-args`, `no-dupe-class-members`, `no-dupe-keys`, `no-func-assign`, `no-obj-calls`,
+  `no-redeclare`, `no-setter-return`, `no-this-before-super`, `valid-typeof`, `use-isnan`,
+  `no-unsafe-negation`, `no-new-symbol`, `no-await-in-sync-fn`, `no-octal`, `no-with`,
+  `no-delete-var`, `no-invalid-regexp`, `no-import-assign`, `no-class-assign`, `no-global-assign`);
+* `noUnusedLocals`/`noUnusedParameters`, `noFallthroughCasesInSwitch` and `erasableSyntaxOnly`
+  cover `no-unused-vars`, `no-fallthrough`, `no-namespace` and `prefer-namespace-keyword`;
+* two flags set in that PR, `allowUnreachableCode: false` and `allowUnusedLabels: false` (both
+  configs), take over `no-unreachable` and `no-unused-labels`;
+* `no-import-prefix` and `no-unversioned-import` guard `npm:`/`jsr:`/`https:` specifiers, none of
+  which exists in the tree, and tsc refuses one (TS2307); the Deno-API, `deno-lint-ignore` and jsx
+  rules are dead off Deno.
+
+No tsc flag covers these rules: `no-ex-assign`, `for-direction`, `no-duplicate-case`,
+`no-self-assign`, `no-compare-neg-zero`, `no-unsafe-finally`, `no-cond-assign`, `no-dupe-else-if`,
+`no-empty-character-class`, `no-misused-new`, `no-async-promise-executor` and `require-yield`. The
+stylistic rest (`no-explicit-any`, `prefer-const`, `no-empty`, `ban-ts-comment` and the like) go
+too. `no-control-regex` is stylistic: both of its firings (`lsp/src/utf16Columns.ts`, an ASCII-range
+class, and a `"\u0000"` placeholder in `tests/node/meta/tests_readme.ts`) were deliberate visible
+escapes, and the real class, an invisible raw control byte, has no instance in any tracked `.ts`
+or `.js`.
+
+Why (coordinator's reasoning): (1) the kill-matrix test is "catches a breakage nothing else catches"
+on this tree; none of the uncovered rules fires today, and each guards a bug class (self-assign,
+duplicate case, wrong loop direction) that the TS tests and behaviour pins would catch on any path
+they exercise. (2) The `.ts` surface is shrinking under "all code that can be VL is VL", so the
+cost/benefit only worsens. (3) Keeping a lint on Node adds a dependency and a lint config to keep
+alive, against velocity ("no new gate"), for rules with no recorded hit.
 
 **B — shape and size ratchets.** These stand. Each has its own mutant, which it must
 catch:
@@ -484,18 +515,10 @@ on separate runners, a stale shard table. Fix these first, because they cost no 
   `ci-native` 328, `filed witnesses` 205 and `distilled corpus` 96 CPU-s at the top.
 * **CI: the critical path behind `seed`.** After #5253 that is about 78 s, on the native
   shard that holds the GC headroom test.
-* **A Deno port moves cost; it is judged by the net.** Ruling (coordinator, 2026-12-04): a PR
-  that ports Deno files reports the `ci-native` row's fall, the receiving `vl` row's rise and
-  the net, five-run medians with file counts checked, and the net stays within +0.5 CPU-s per
-  batch. The two sides are measured directly, not by re-running the whole `ci-native` row: the
-  fall is the batch's deleted Deno files run as one invocation from the base tree under that
-  row's environment, and the rise is the receiving root standalone, base against head
-  (coordinator ruling; batch 32 cross-checked it once against the full row). It also shows the
-  native shard weights falling and the `vl test` step's CI wall, so the queue box's budget is
-  tracked. The `tests/vl` 55 and `tests/vl-opt` 70 CPU-s lines are
-  split triggers, not caps: past one (or a standalone wall past ~60 s on the 4-core box) the
-  root splits by subject into another root and `checks` step, in a PR of its own
-  (`docs/internals/deno-deprecation.md`, "VL first").
+* **A `vl test` root splits past its line (coordinator ruling, 2026-12-04).** The `tests/vl` 55 and
+  `tests/vl-opt` 70 CPU-s lines are split triggers, not caps: past one (or a standalone wall past
+  ~60 s on the 4-core box) the root splits by subject into another root and `checks` step, in a PR
+  of its own.
 * **The repo's own scripts and ratchets are `tests/vl-scripts` (coordinator ruled, 2026-12-04).**
   `tests/vl` passed its 55 CPU-s line on a quiet reading, so it split by subject: the suites of
   `scripts/` tools and ratchets (the Python ports, the lint and phase-state ratchets, the queue,
@@ -529,7 +552,7 @@ their own parallelism at 4, so these approximate their floors on the 24-thread b
 | phase or row | alone | what bounds it |
 | --- | ---: | --- |
 | the seed build, before any row | 45–75 s | one self-compile (~27 s), the sidecar warm (~14 s) and the seed's JIT, all serial |
-| `ci-native` | 84 s (276 CPU-s) | `DENO_JOBS=4`; its longest file is the 32 s headroom test |
+| `ci-native` | 84 s (276 CPU-s) | measured on the Deno suite; now `vl test` over `tests/vl-align` |
 | `filed witnesses` | 65 s (hints kept, outcomes cold) | two chunks: a trap row compiled twice, and five `@@repeat` rows side by side |
 | `self-compile pair` | 60 s | two self-compiles in series |
 | `scaling shape` | 37 s | |
@@ -546,11 +569,6 @@ The wall is the build plus the slowest row, about 130–160 s here. The owner's 
 
   The result is 65 → 45 s, with verdicts identical over both inventories (4,083 of 4,083) and
   details identical apart from the temp-directory path.
-* **Proposal A, the owner's to decide.** Let `gate.sh` default `DENO_JOBS` to `max(4, nproc / 3)`,
-  which is unchanged on boxes of 12 or fewer threads. `ci-native` is bounded by its 4 workers,
-  not by the box, so on 24 threads this should bring it toward its ~35–45 s file floor. It is
-  not measurable on a 4-core box. CLAUDE.md keeps agents at `DENO_JOBS=4`, so it is resource
-  policy, not a lane change.
 * **B, done.** The gate's build phase is now the self-compile pair, built from the seed on
   disk. When `stage4` equals `names`' plain bytes, `stage4` ships as the seed and the
   `self-compile pair` row grades that pair (`SELF_COMPILE_PAIR`) rather than building its own.

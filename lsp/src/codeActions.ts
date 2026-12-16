@@ -4,7 +4,7 @@
 // derived from a lint diagnostic's stable `code` plus its precise `range`
 // (identifier span) and the document text, producing plain `{ range, newText }`
 // text edits. `server.ts` wraps these in `CodeAction`/`WorkspaceEdit` envelopes;
-// keeping the edit math here makes it Deno-checkable and unit-testable without
+// keeping the edit math here makes it type-checked and unit-testable without
 // standing up an LSP connection.
 //
 // LSP ranges are 0-based line / 0-based character (the shape the lint pass

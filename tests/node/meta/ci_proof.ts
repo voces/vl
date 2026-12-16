@@ -3,7 +3,7 @@
 // `ci-proof.sh rows` lists the gate.sh rows a pull request's CI runs with the same command on
 // the same seed, so a lane does not re-run them (lane-brief.md). This holds that list to ci.yml:
 // every gate.sh row is either covered or named local here, every covered row's command is one
-// ci.yml runs, and every setup-deno reads .dvmrc. No assertion library, per CLAUDE.md.
+// ci.yml runs, and the one setup-deno (the engine suite's) pins an exact version. No assertion library, per CLAUDE.md.
 
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -82,7 +82,6 @@ const CI_RUNS: Record<string, string[]> = {
   "scaling shape": [
     "run: VL_WASM_TOOLS= VL_BINARYEN=unused bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm tests/vl-scaling",
   ],
-  "deno lint": ["run: deno lint\n"],
   "node tests": ["- name: JS-side tests (node --test)", "run: npm run test:node"],
   "node meta tests": ["- name: Repo-meta tests (node --test)", "run: npm run test:meta"],
   "vl tests": [
@@ -199,19 +198,15 @@ test("ci-proof: each covered row's command is one ci.yml runs on the restored se
   }
 });
 
-test("ci-proof: every setup-deno in ci.yml reads .dvmrc", () => {
+test("ci-proof: the engine suite's setup-deno pins one exact deno, and its npm fallback the same", () => {
   const setups = [
-    ...ci.matchAll(/uses: denoland\/setup-deno@v2\n\s+with:\n\s+(.*)\n/g),
+    ...ci.matchAll(/uses: denoland\/setup-deno@v2\n\s+with:\n\s+deno-version: (.*)\n/g),
   ].map((m) => m[1]);
-  if (
-    setups.length === 0 || setups.some((s) => s !== "deno-version-file: .dvmrc")
-  ) {
-    throw new Error(
-      `want every setup-deno to read .dvmrc, got ${setups.join(" | ")}`,
-    );
+  const fallbacks = [...ci.matchAll(/npm i -g deno@(\S+)/g)].map((m) => m[1]);
+  if (setups.length === 0 || setups.some((v) => !/^\d+\.\d+\.\d+$/.test(v))) {
+    throw new Error(`want every setup-deno to pin an exact version, got ${setups.join(" | ")}`);
   }
-  const v = readFileSync(`${ROOT}/.dvmrc`, "utf8").trim();
-  if (!/^\d+\.\d+\.\d+$/.test(v)) {
-    throw new Error(`want .dvmrc to name one exact deno, got "${v}"`);
+  if (fallbacks.some((v) => !setups.includes(v))) {
+    throw new Error(`want each npm fallback to install a pinned version, got ${fallbacks.join(" | ")}`);
   }
 });
