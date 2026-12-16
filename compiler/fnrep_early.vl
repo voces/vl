@@ -9,7 +9,9 @@ import { arrowComposedParamPlaces } from "./arrow_compose"
 import { elabFnSetOf } from "./check_elab_cap"
 import { substTyDeep } from "./check_relate_core"
 import { nodeTyIxOf } from "./check_node_tys"
-import { ekDecl, ekNames, ekTys, elabKeyOf } from "./emit_elab"
+import { fnStmts } from "./emit_state"
+import { nonNullTy } from "./tyquery"
+import { ekDecl, ekNames, ekTys, elabKeyAtPos, elabKeyOf } from "./emit_elab"
 import { crBodyReads } from "./check_capture_widen"
 import { cwEnclosingFnOf } from "./check_write_scan"
 import { identDeclOf } from "./symbols"
@@ -29,8 +31,6 @@ let feTwoCalled: string[] = []
 let feComposed = 0
 let feUncomposed = 0
 // Per instance parameter the decision walked: its place and whether the check's mark tags it.
-let feMarkPk: string[] = []
-let feMarkTag: boolean[] = []
 
 // Clears the early decision, once per program.
 export function fnrepEarlyReset() {
@@ -38,8 +38,6 @@ export function fnrepEarlyReset() {
   feTwoCalled = []
   feComposed = 0
   feUncomposed = 0
-  feMarkPk = []
-  feMarkTag = []
   return 0
 }
 
@@ -90,9 +88,6 @@ export function fnrepDecideEarly(): i32 {
       const ms = elabFnSetOf(pt)
       if ms.length > 0 {
         const pk = key + "|" + i32ToStr(i)
-        // The check's mark mono reads for this parameter's storage, beside the early rep.
-        feMarkPk.push(pk)
-        feMarkTag.push(fnTagTyIsTagged(pt))
         const composed = rootOf.has(pk)
         if composed {
           feComposed = feComposed + 1
@@ -133,18 +128,30 @@ export function fnrepDecideEarly(): i32 {
 export function fnrepEarlyCensus(): string[] {
   const out: string[] = []
   if gFnrepShadow != 1 { return out }
-  // Per instance parameter: whether the early rep and the check's mark mono reads agree on an id.
-  let mi = 0
-  while mi < feMarkPk.length {
-    const rep = feRep[feMarkPk[mi]] ?? ""
-    const ids = rep == "direct" || rep == "tag"
-    out.push(
-      if ids == feMarkTag[mi] { "fnrep early mark agrees" } else { "fnrep early mark differs early="
-        + rep
-        + " mark="
-        + (if feMarkTag[mi] { "tag" } else { "closure" }) },
-    )
-    mi = mi + 1
+  // Per mono instance and function-typed parameter: whether the early rep and the type mono
+  // pinned the parameter at agree on an id; an instance the early decision never saw (one mono
+  // mints after the elaboration, a twin or a spec) is counted apart.
+  let ci = 0
+  while ci < fnStmts.length {
+    const k = elabKeyAtPos(ci)
+    const fd = if k >= 0 { nodeAt(fnStmts[ci]) } else { null }
+    let i = 0
+    while fd is FuncDecl && i < fd.fnParams.length {
+      const pt = nonNullTy(nodeTyIxOf(fd.fnParams[i]))
+      const rep = feRep[earlyKeyOf(k) + "|" + i32ToStr(i)] ?? ""
+      if rep != "" || pt >= 0 && elabFnSetOf(pt).length > 0 {
+        const tag = pt >= 0 && (fnTagTyIsTagged(pt) || fnrepTyIsId(pt))
+        const ids = rep == "direct" || rep == "tag"
+        out.push(
+          if rep == "" { "fnrep early mono unseen" } else if ids == tag { "fnrep early mono agrees" } else { "fnrep early mono differs early="
+            + rep
+            + " mono="
+            + (if tag { "tag" } else { "closure" }) },
+        )
+      }
+      i = i + 1
+    }
+    ci = ci + 1
   }
   let n = 0
   while n < feComposed {
