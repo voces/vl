@@ -250,6 +250,7 @@ marked *(type)* is a type; *(re)* means the module re-exports it from the module
 | `std:fmt` | numbers as text, and parsing them back | `toString`, `toStringInto`, `padLeft`, `parseI64`, `parseI32`, `toFixed`, `parseF64`; `join`, `repeat`, `split` *(re, std:str)* |
 | `std:fs` | files and directories | `IoError`, `IoResult`, `FileKind`, `FileStat` *(types)*; `EACCES`, `EILSEQ`, `EINVAL`, `EIO`, `EISDIR`, `ENOENT`, `ENOSPC`, `ENOTDIR`, `EPERM`; `errnoName`, `readFile`, `readTextFile`, `readFileRange`, `fileSize`, `readFileInto`, `readFileRangeInto`, `writeFile`, `writeFileRange`, `appendFile`, `writeTextFile`, `appendTextFile`, `listDir`, `pathKind`, `pathExists`, `stat`; `Buf` *(re, std:buffer)*, `Instant` *(re, std:date)* |
 | `std:hash` | SHA-256, HMAC-SHA-256, a fast non-cryptographic 64-bit hash, constant-time comparison | `Sha256` *(type and constructor)*, `update`, `digest`, `sha256`, `hmacSha256`, `constantTimeEquals`, `xxh64` |
+| `std:io` | this program's standard streams beyond `print`'s output ([STD3.6](#std3-6)) | `eprint` |
 | `std:json` | RFC 8259 JSON as a VL value tree | `Json`, `JsonError` *(types)*, `toJson`, `parseJson` |
 | `std:map` | updating a map entry in place | `update` |
 | `std:math` | deterministic trig, length, exp, log and pow, equal on every host | `PI`, `PI_F32`, `INFINITY`, `INFINITY_F32`, `NAN`, `NAN_F32`; `hypot`, `atan2`, `atan`, `asin`, `acos`, `sin`, `cos`, `sinPi`, `cosPi`, `exp`, `log`, `pow`, `clamp`, `mix`, `smoothstep`, each generic over `f64` and `f32` |
@@ -379,3 +380,27 @@ if bad is IoError { print(errnoName(bad.code)) } // prints EINVAL (invalid argum
 > are all visible at the call: an ordered edit list rather than a map (the caller owns the order,
 > and a map would be a second type for one use), bytes rather than a string so input need not be
 > UTF-8, and `null` rather than `0` for an unmeasured time so it cannot be mistaken for a fast one.
+
+<a id="std3-6"></a>**STD3.6** `eprint(msg)` writes the string `msg` and a newline to the program's standard
+error, the stream for what is not its output: a diagnostic, a refusal or progress. It is a
+`std:io` export, not an ambient name ([STD1.3](#std1-3)), and it takes a `string` only; a
+caller formats any other value first. Everything `print` wrote before the call is written before
+`msg`, so on a terminal the two streams interleave in call order. A host that cannot write the
+error stream drops the line; `eprint` never traps and answers nothing.
+
+```vl
+import { eprint } from "std:io"
+
+print("result 42") // prints result 42
+eprint("used the default config") // writes the line to standard error, not to the output
+```
+
+> Why: A script whose output is consumed (a pipe, `$(...)`, a `--json` mode) needs a second
+> stream to report a problem without corrupting its answer, and every peer gives one: Rust's
+> `eprintln!`, JS's `console.error`, Python's `print(..., file=sys.stderr)`, Go's
+> `fmt.Fprintln(os.Stderr, …)`. It is a std export rather than an ambient twin of `print` so the
+> ambient set stays small ([modules.md §M5.3](modules.md#m5-3)). It is `std:io`'s, not
+> `std:process`'s, because a program declares the host imports of each std module it imports, and
+> `std:process`'s include spawning: in `std:io` a `string` parameter keeps it one host import, so
+> a host serving nothing else runs it. A writer type in `std:io` is the general end state;
+> `eprint` is the line-oriented case of it.

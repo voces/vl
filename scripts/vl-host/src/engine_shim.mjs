@@ -474,6 +474,19 @@ const floor = {
     flushOut();
     process.exit(code);
   },
+  // A line on stderr after the stdout printed before it, as the native host writes it.
+  __proc_eprint__: (b) => {
+    flushOut();
+    const all = Buffer.concat([Buffer.from(bytesOf(b)), Buffer.from("\n")]);
+    try {
+      let off = 0;
+      while (off < all.length) off += fs.writeSync(2, all, off);
+      errno = 0;
+    } catch (e) {
+      errno = errnoOf("__proc_eprint__", e);
+    }
+    return -errno;
+  },
 };
 
 function engineVersion() {
