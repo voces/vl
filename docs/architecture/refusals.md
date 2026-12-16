@@ -49,7 +49,10 @@ member read on a type all read. Another language's spelling is one table,
 undeclared name, or a member read on a char literal through un-annotated `const`s); the
 undeclared-name read and the member floor (`compiler/check_demands.vl:memberFloorErr`) read it.
 A string, list or map method misspelt is `compiler/check_suggest.vl`'s method tables: a type kind
-gets a rename, a literal's provenance gets a note.
+gets a rename, a literal's provenance gets a note. A name that differs from a std export by a width suffix, either way
+(`store` for `storeF64`, `sinF64` for `sin`), is answered with those exports and the import ahead
+of an edit-distance guess, by one rule: `compiler/missing_import.vl:mimpStemNote` for an undeclared
+name and `compiler/missing_import.vl:mimpNearMisses` for an import.
 
 **The emitter does not halt.** `compiler/emit_bytes.vl:emitFail` records the first failure,
 resets the current output buffer and returns `-1`; emission continues. So every reader of a table
