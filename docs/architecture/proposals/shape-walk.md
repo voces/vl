@@ -339,7 +339,8 @@ construct it cannot build, and each goes with the slice named:
   delivery, are not reported until 1c-2 checks the template.
 - **No arm bound yet.** Inside an arm a tested `T` stays unbounded, so a member or operator
   on `x: T` there is a hole demand the arm owns, an obligation, rather than resolved through the
-  pattern as T9.11's upper bound; the discharge asks it at the arm a call takes. The
+  pattern as T9.11's upper bound; the discharge asks it at the arm a call takes. Removed by the
+  arm bound (How it would be built). The
   `(infer U) | null` arm is the exception T9.11 states: a value of `T` a test against `null`
   narrows is a `U`. A match or test whose subject is no type parameter of the function (an `infer`
   or walk name) still detaches. A type match's
@@ -371,6 +372,35 @@ construct it cannot build, and each goes with the slice named:
   adds none of its own, unlike `compiler/check_pins.vl:pinDeepIs`, which costs a whole re-check.
   A type argument solved from the result needs the `tyArg` pin round that solving it already
   costs.
+- **The arm bound (the next slice, design).** T9.11 gives `T` the upper bound `X` inside an arm
+  or branch "as through a T9.2 bound"; it is built as exactly that bound, with one producer and
+  one reader.
+  - *Producer.* Entering an arm or a branch whose test holds, the check pushes `(T, X)` on the
+    bound stack T9.2 already uses (`compiler/check_tp_bound.vl:tpBoundNamesPush`,
+    `tpBoundAnnsPush`), and pops it on leaving. An `infer` name in `X` is a type variable of the
+    arm, opaque as T9.11 says: it may be delivered, returned or compared with `null`.
+  - *Reader.* One function, `compiler/check_tp_bound.vl:boundReadTy`, answers the type a read
+    of `x: T` sees: the live bound when it is a type rather than a member-only record bound, else
+    -1. The receiver's type-variable arm of each read asks it, and then dispatches the read on
+    that type as it would for a declared receiver of it. These reads are an index
+    (`checkIndexHole`), iteration (`forInBindTy`), a built-in member such as `.length` or
+    `.get(k)` (`holeMemberTy`), and the narrowing place (`holePlaceElemTy`). The record member
+    read keeps `boundMemberTy`, which is the same rule for a record bound. A bounded generic's
+    T9.2 or T9.13 bound and an arm's pattern meet the same reader, so "any bound" is one path.
+  - *Writes.* A write through a receiver `boundReadTy` answers for (an element, entry or field
+    store, or a writing member such as `push`) is refused with T9.11's read-only rule. A record
+    under construction is not such a receiver.
+  - *Instances.* An instance builds only its arm, with `T` and each `infer` name substituted, so
+    a read through the bound is the concrete read at that instance. The discharge's fit and
+    bindings for `(infer E)[]`, `{[infer K]: infer V}` and `Set<infer E>` (D19693) are one
+    function per pattern, which `fits`, `armStep` and `untakenInferSet` read. Then
+    `shapeTplChecked` keeps such a function.
+  - *Prevents.* A read in an arm typed differently from what the instance reads: `X` is a
+    supertype of every `T` that takes the arm, and a read of a supertype's element, entry or
+    length is the instance's read widened to `X`'s. Writes, the only operations that are not
+    covariant, are refused.
+  - *Deletes.* The arm's hole-demand obligation for a read `boundReadTy` answers, so the
+    discharge asks fewer rows at the arm a call takes.
 - **Emit side.** It reads the discharge's record in `elabRun` and in the IR builder, and adds the
   `$walk` entry with the slot and call-row keying inside a walk body.
 - **Size.** About 800 to 1,400 lines specific to this design: the discharge and its record 300
