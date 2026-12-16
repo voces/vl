@@ -4,7 +4,10 @@
 
 **Status:** partial. Built for a delivery at a closed type that is no union
 (`compiler/check_join_tail.vl`, state in `compiler/check_jt_state.vl`) and for the literal walkers'
-summaries; the steps left are under [How it would be built](#how-it-would-be-built).
+summaries; the steps left are under [How it would be built](#how-it-would-be-built). One reader
+is not settled yet: a literal a call builds in its callee (`callBuildsRetLits`) is stamped at the
+call's fold, and a check-time reader of that literal settles the literal, not the call; it is
+settled by the check's end (`jtDone`).
 
 **Spec:** none new. The delivered value is unchanged; this is the checker's cost and the shape of
 the facts it records about a join's leaves.
