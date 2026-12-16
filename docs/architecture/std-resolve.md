@@ -48,7 +48,9 @@ check of each std module (`stdExportsText`), so its types are resolved, not spel
 - **Readers** (consume it): `scripts/vl-host/src/main.rs:read_module_key` and
   `scripts/vl-host/src/main.rs:read_std_module` on the native host; the compiler's module loader
   through `compiler/driver.vl:modResolveSpecifier`; `vl std` and `vl --version` through
-  `scripts/vl-host/src/main.rs:resolved_std_modules`.
+  `scripts/vl-host/src/main.rs:resolved_std_modules`; the missing-import hint's receiver fit,
+  `compiler/check_demands.vl:stdRecvFits`, over the generated table's spelling (builtin leaves,
+  type parameters, `[]`, `{[K]:V}`, a leading `readonly`, `|`).
 
 ## Entry points
 
@@ -83,6 +85,9 @@ Built: every host serves one std root per compilation, chosen by a fixed ladder.
   another tree's std unless `$VL_STD` pins it.
 - The Deno runners resolve std from the checkout independently of the native host, so the two
   host families agree only while both run from one tree.
+- The hint's receiver fit re-derives admission from the table's spelling instead of `assignable`;
+  the two agree only while the spelling's grammar mirrors assignability (exact list elements and
+  map keys and values, as both are invariant).
 
 ## Detail
 

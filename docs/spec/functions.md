@@ -885,7 +885,7 @@ print(g<Meters>(1.0) == null) // prints true
 > Cost: an untaken arm is not built, so a match costs nothing at run time. In an arm with several
 > members (`i32 | f64 => x * 2`), an operator on a value of the scrutinee's type resolves through
 > the union at every instance, so it computes at the union even where `T` is `i32`; one arm per
-> type computes at that type. Once built, `tests/vl_scaling_shape_test.ts` case "type match: an
+> type computes at that type. Once built, `tests/vl-scaling/scaling_shape.test.vl` case "type match: an
 > untaken arm emits nothing" holds it.
 
 > Why: Each instance is compiled separately ([T9.1](#t9-1)), so the arm an instance takes is a
@@ -1064,7 +1064,7 @@ print(fill(7, { a: 0, b: 0 }).b) // prints 7
 > record under construction is one local and one assigned bit per field until it is finished,
 > and `finish r` tests the bits and builds the record once. The code grows with the fields walked,
 > at each instance. A walk over a walk name is refused, so nesting goes through a call, which the
-> instances share. Once built, `tests/vl_scaling_shape_test.ts`
+> instances share. Once built, `tests/vl-scaling/scaling_shape.test.vl`
 > case "field walk: code linear in fields" holds it.
 
 > Why: Two spellings of a record with the fields in another order are one type

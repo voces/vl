@@ -2330,8 +2330,9 @@ export function keyedCallSpelling(
 }
 
 // D1230 at member node `memIx`, else D1570 at call node `ix`, for `recv.prop(argc args)`; false
-// when neither applies. For the string and array arms, which answer before the general one, so
-// `memberFloorErr` never sees their calls. D1230 spans the property, as the quick-fix reads it.
+// when neither applies. For the array, map and string arms, which answer before the general
+// one, so `memberFloorErr` never sees their calls. D1230 spans the property, as the quick-fix
+// reads it.
 export function ufcsMissRaise(
   prop: string,
   recvTy: i32,
@@ -4154,8 +4155,8 @@ function stdRecvSpecsInto(
 
 // Whether a value of type `ty` is assignable to a catalog `self` annotation `spell`, whose
 // type parameters are the `,`-joined `tparams`. The spelling holds only builtin leaves, those
-// parameters, `[]`, a leading `readonly` and `|` (the generator's filter); a union annotation
-// fits when every member of `ty` fits one of its members.
+// parameters, `[]`, `{[K]:V}`, a leading `readonly` and `|` (the generator's filter); a union
+// annotation fits when every member of `ty` fits one of its members.
 function stdRecvFits(spell: string, tparams: string, ty: i32) {
   let body = spell
   let ro = false
@@ -4185,7 +4186,8 @@ function stdRecvFitsSome(alts: string[], tps: string[], ty: i32, ro: boolean) {
 
 // Whether `ty` fits one annotation member `sp`: a type parameter anything but the storage type
 // `u8`, which it never binds; `X[]` an array whose element is exactly `X` (a growable one unless
-// `ro`); and a builtin leaf by `assignable`.
+// `ro`); `{[K]:V}` a map whose key and value are exactly `K` and `V`; a builtin leaf by
+// `assignable`.
 function stdRecvFitsOne(
   sp: string,
   tps: string[],
@@ -4198,25 +4200,61 @@ function stdRecvFitsOne(
     const t = tyAt(ty)
     if t is TyArray {
       if !ro && t.aRead != 0 { return false }
-      const inner = sp.slice(0, sp.length - 2)
-      if strListHas(tps, inner) {
-        return !primIsSubWord(primNameOf(tyElemOf(t)))
-      }
-      if tyElemOpen(t) { return false }
-      return stdRecvFitsOne(inner, tps, tyElemOf(t), false)
-        && stdRecvLeafExact(inner, tyElemOf(t))
+      return stdRecvPartFits(
+        sp.slice(0, sp.length - 2),
+        tps,
+        tyElemOf(t),
+        tyElemOpen(t),
+      )
     }
     return false
+  }
+  const colon = stdRecvMapColon(sp)
+  if colon >= 0 {
+    const t = tyAt(ty)
+    if !(t is TyMap) || t.mSet != 0 { return false }
+    return stdRecvPartFits(sp.slice(2, colon), tps, tyKeyOf(t), tyKeyOpen(t))
+      && stdRecvPartFits(
+      sp.slice(colon + 2, sp.length - 1),
+      tps,
+      tyValOf(t),
+      tyValOpen(t),
+    )
   }
   const lt = stdRecvLeafTy(sp)
   if lt < 0 { return false }
   return assignable(ty, lt)
 }
 
-// An array element is invariant: `X[]` takes an element type `X` accepts and that accepts `X`.
-// A nested `X[][]` element is decided by the recursion, so only a leaf is compared here.
+// Whether a list's element or a map's key or value `part`, `open` when nothing has pinned it,
+// is exactly annotation member `inner`: a type parameter takes any but `u8`; else invariant.
+function stdRecvPartFits(
+  inner: string,
+  tps: string[],
+  part: i32,
+  open: boolean,
+): boolean {
+  if strListHas(tps, inner) { return !primIsSubWord(primNameOf(part)) }
+  if open { return false }
+  return stdRecvFitsOne(inner, tps, part, false)
+    && stdRecvLeafExact(inner, part)
+}
+
+// Where `]:` splits map spelling `sp`, `{[K]:V}`, between its key and value; -1 for any other.
+function stdRecvMapColon(sp: string): i32 {
+  if sp.length < 6
+    || sp.slice(0, 2) != "{["
+    || sp.slice(sp.length - 1, sp.length) != "}" {
+    return -1
+  }
+  return sp.indexOf("]:")
+}
+
+// A list element and a map key or value are invariant: `X[]` takes an element type `X` accepts
+// and that accepts `X`. A nested list or map is decided by the recursion, so only a leaf is
+// compared here.
 function stdRecvLeafExact(sp: string, ty: i32): boolean {
-  if stdRecvIsList(sp) { return true }
+  if stdRecvIsList(sp) || stdRecvMapColon(sp) >= 0 { return true }
   const lt = stdRecvLeafTy(sp)
   return lt >= 0 && assignable(lt, ty)
 }

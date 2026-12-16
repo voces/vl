@@ -781,7 +781,7 @@ fixed arrays, scalarises it at `-O`/`-O3`:
   carries a `k * 4 + r` row.
 * **The growth bound must be per function.** Today a module over 4,096 twins or 64 KiB plus
   half its code section gets no step at all; one heavy matrix function could switch #3372 off
-  for every record in sunpa's module. `vl_scaling_shape_test.ts` gains a writes × N axis.
+  for every record in sunpa's module. `tests/vl-scaling/scaling_shape.test.vl` gains a writes × N axis.
 * **Binaryen already removes intra-function rebuilds.** Probed by the panel: two chained
   rebuilds of an immutable `(array f64)` with constant indices lose every array op under
   `wasm-opt -O3` (Heap2Local); a dynamic index keeps three. So at `-O` the step's real new work
@@ -887,7 +887,7 @@ in every template.
 
 Compile-time and seed-size: the compiler itself uses no `T[N]`, so the seed grows by the new
 code only. The seed-size red line is +3% (about 121 KB on today's 4,035,184-byte baseline);
-S0a and S0b each read `seed-size.vl --check` and rebaseline in the same PR if needed. Unrolling at 64 trips grows user modules; `tests/vl_scaling_shape_test.ts` gains an
+S0a and S0b each read `seed-size.vl --check` and rebaseline in the same PR if needed. Unrolling at 64 trips grows user modules; `tests/vl-scaling/scaling_shape.test.vl` gains an
 N axis, and the cap is re-measured on the guest-fuel instrument before S1 lands.
 
 ---

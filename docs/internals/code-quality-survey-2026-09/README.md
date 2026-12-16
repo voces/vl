@@ -219,7 +219,7 @@ Measure:
 Measure:
 
     kind: none
-    why: the row's own proof is tests/vl_scaling_shape_test.ts, a gate row that names the axis when it moves
+    why: the row's own proof is tests/vl-scaling/scaling_shape.test.vl, a gate row that names the axis when it moves
 
 ### row 12 — the seven-classifier ladder re-run
 

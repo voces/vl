@@ -62,7 +62,7 @@ one that is not fooled by a gate that passes for another reason.
 * `docs/internals/profiling-the-compiler.md` — the two landed instances of the whole-arena-scan
   class (#2419, D1514) and the three guards. §5.1 and §5.2 are the same class, third and
   fourth instance, and neither guard fires on them: `arena-scan-outside-pass` already carries
-  `letRefListDestSlotK` in its baseline, and `vl_scaling_shape_test.ts` has no axis that varies
+  `letRefListDestSlotK` in its baseline, and `tests/vl-scaling/scaling_shape.test.vl` has no axis that varies
   the count of un-annotated list-literal bindings.
 * `docs/internals/emitter-module-state.md` — the 445/80/four table. Re-run today it is
   **532 mutables · 162 prologue · 153 pass · 44 frame · 78 inner · 95 never**, and its
