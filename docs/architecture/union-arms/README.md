@@ -141,8 +141,11 @@ member, and the union then never holds a value.
   before a further one and an integer before a float. `listLitUnionArm` and
   `compiler/check_assignable.vl`'s `assignableArrLitUnion` and `listArmOfUnionFit` all read it.
   For any other written value it is `compiler/check_relate_core.vl:writeMemberTy`, which the
-  [narrow](../proposals/narrow.md) write producer reads. The scalar store does not yet read a
-  recorded member: `compiler/emit_rep.vl:boxWidenAtomFor` and
+  [narrow](../proposals/narrow.md) write producer reads. A scalar whose own kind is no plain
+  member takes it (`compiler/emit_plan_union.vl:writtenNumMemberKind`), an integer literal that is
+  itself a member staying that member, and the narrowing after such a write keeps the declared type
+  past its null (`compiler/check_narrow_flow.vl:writtenValueNarrowTy`), as it does after a join
+  whose arms land apart. Elsewhere `compiler/emit_rep.vl:boxWidenAtomFor` and
   `compiler/ir_build.vl:boxWidenPlanOfRep` re-derive it by the same order (`numNearestOf`).
 - **Retag producer**: `compiler/ir_union.vl:unionRetagOf`, the retag a box owes between two union
   types. Reader: `compiler/ir_build.vl:unionRetagged`, which builds `compiler/ir.vl:RBoxRetag`;

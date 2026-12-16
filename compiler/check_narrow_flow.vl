@@ -1,5 +1,5 @@
 import { mkTvElseRemTy } from "./check_tp_join"
-import { tyLitWidthFace } from "./check_num_adopt"
+import { tyLitWidthFace, valueTailLeaves } from "./check_num_adopt"
 import {
   MW_APPENDS,
   methodWriteKind,
@@ -379,6 +379,7 @@ import {
   cmpLitTyOf,
   litCmpPlace,
   litCmpTy,
+  litTyOfExpr,
   loopWritePeekTy,
 } from "./check_match_desugar"
 import { CODE_NARROWING_ENDED_BY_CALL } from "./check_messages"
@@ -733,6 +734,7 @@ import {
   flattenVariantsInto,
   isLitBearing,
   isNullTy,
+  isNumericPrimTy,
   litPeekBaseTy,
   litSetBaseTy,
   nhOpen,
@@ -3167,6 +3169,50 @@ function listLitWrittenTy(tgtIx: i32, rt: i32, atIx: i32): i32 {
 
 // The type the write target `tgtIx` stores: a name's declaration, as its write narrowing reads
 // it, else the place's storage.
+// The type a write at `atIx` (an assignment or a declaration) of a value typed `rt` re-narrows
+// `dcl` by (`writtenValueNarrowTy` over the value written).
+export function litMemberWriteTy(atIx: i32, dcl: i32, rt: i32): i32 {
+  const an = if atIx >= 0 { nodeAt(atIx) } else { null }
+  const v = if an is BinExpr && an.binOp == "=" { an.binRight } else if an is LetDecl { an.letInit } else { -1 }
+  return writtenValueNarrowTy(v, dcl, rt)
+}
+
+// The type value `v`, typed `rt`, written into union `dcl` re-narrows it by: `dcl` past its null
+// where `v` is an integer literal member beside a number member, which it is stored at and not the
+// wider one (spec T3.1); `dcl` where `v` is a join whose arms land on different members; else `rt`.
+function writtenValueNarrowTy(v: i32, dcl: i32, rt: i32): i32 {
+  const d = if dcl >= 0 { tyAt(nonNullTy(dcl)) } else { null }
+  if v < 0 || !(d is TyUnion) { return rt }
+  const lt = litTyOfExpr(v)
+  if lt >= 0 {
+    if !(nodeAt(unwrapParen(v)) is NumLit) || !numMemberBeside(d.uMembers) {
+      return rt
+    }
+    for m in d.uMembers {
+      if tySame(m, lt) { return nonNullTy(dcl) }
+    }
+    return rt
+  }
+  const u = unwrapParen(v)
+  if u < 0 || !(nodeAt(u) is IfStmt || nodeAt(u) is MatchExpr) { return rt }
+  let one = -1
+  for lf in valueTailLeaves(u) {
+    const m = writeMemberTy(dcl, writtenValueNarrowTy(lf, dcl, nodeTyIxOf(lf)))
+    if m == dcl || one >= 0 && !tySame(m, one) { return dcl }
+    one = m
+  }
+  return rt
+}
+
+// Whether members `ms` hold a number member that is not a literal, which an integer literal
+// member's value would otherwise widen to.
+function numMemberBeside(ms: i32[]): boolean {
+  for m in ms {
+    if isNumericPrimTy(m) { return true }
+  }
+  return false
+}
+
 function writeTargetStoreTy(tgtIx: i32): i32 {
   const tn = nodeAt(tgtIx)
   if !(tn is Ident) { return placeStoreTy(tgtIx) }
@@ -3186,7 +3232,11 @@ export function retireNarrowingsForWrite(
   atIx: i32,
   preAsgTy: i32,
 ) {
-  let rt = listLitWrittenTy(tgtIx, rt0, atIx)
+  let rt = litMemberWriteTy(
+    atIx,
+    writeTargetStoreTy(tgtIx),
+    listLitWrittenTy(tgtIx, rt0, atIx),
+  )
   const tgtKey = placeKeyOf(tgtIx)
   // Found, not made: most writes are to places no narrowing names, and a push below makes it.
   let tgtPlace = placeAtKey(tgtIx, tgtKey)
