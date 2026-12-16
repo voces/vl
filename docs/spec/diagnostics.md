@@ -140,6 +140,9 @@ literal, or a value `if`, `match` or block that yields only such literals), whos
 it delivered as written, is told that the literal takes its type from where it is delivered, since
 a cast gives its operand no context ([expressions.md §E8.1](expressions.md#e8-1)).
 
+> Status: a record literal that omits a nullable field its target declares (`{ x: 1 } as R`, `R`
+> with `y: i32 | null`) gets no note today (D19626).
+
 ```vl
 type FileKind = "file" | "dir"
 const k: FileKind = FileKind.Dir // refused: `FileKind` names a type, not a value, so `FileKind.Dir` reads nothing
