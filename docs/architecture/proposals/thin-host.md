@@ -12,7 +12,8 @@ seed's exports, and the host owns exit 70 and `claims_taken` and chooses which c
 site prints (`invalid_claims`' mode) until step 3 moves the build and run drivers; the hosts still
 read wasm frame offsets off a JavaScript engine's stack (`engine_shim.mjs`, `compiler/trapHost.ts`)
 until step 2 stages the raw stack, and `trapHeadOf` copies wasmtime's trap text for the engines
-that have none
+that have none; the JS hosts read the seed's module gate (`srcNeedsModules`) and the native host
+keeps its mirror until step 5
 
 **Invariant.** Every decision of `vl` that no seed-free path also needs is made in the seed; the
 host answers each `CMD_*` with an effect or a fact and decides nothing.
@@ -203,11 +204,18 @@ older host refuses by name.
 4. **`vl seed` and `vl std` reports**, with the `seed:` and `std:` facts and `CMD_WRITE_SEED`: the flag
    dispatch and report text move; the precompile, cache-file and dump writes stay as handlers.
 5. **`vl run` onto the pump**, with `CMD_RUN_MODULE`: the run driver, the `--batch` loop,
-   `--extern` parsing. This deletes `stage_program`, `has_template_hole`, `LinkOpts` and
-   `CommandLine`, whose last readers go here. The PR quotes the cached `vl run` timing before
+   `--extern` parsing. This deletes `stage_program` with the module gate inside it,
+   `has_template_hole`, `has_home_method` and `std_embedded::HOME_METHODS`, `LinkOpts` and
+   `CommandLine`, whose last readers go here; `tests/vl/module_gate.test.vl` grades that mirror
+   by behaviour through `vl run` until then. The PR quotes the cached `vl run` timing before
    and after.
 
 
 ## Open questions
 
 None.
+
+**Known gap.** Every copy of the module gate is a text scan, a superset of the driver's token
+scan (`compiler/driver.vl:modScan`): a spelling the text scan sees and the token scan does not
+(`.includes(` inside a comment) arms a fetch loop that fetches nothing. It costs a loop, never
+an answer; the gap closes when the gate reads the driver's scan.

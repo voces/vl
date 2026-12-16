@@ -1,20 +1,23 @@
-// The module-arming gate, graded natively over the shared table
-// `tests/fixtures/module-gate-cases.tsv`. `vl check <entry>` runs two of the gate's four copies in
-// series: the Rust host's (`stage_program`, scripts/vl-host/src/main.rs) arms the module fetch
-// loop, and the compiler's `cliNeedsModules` (compiler/cli_util.vl) picks the module pipeline.
-// A gate that fails to arm does not error, it skips the pipeline, so an `unresolved` row names a
-// module that does not exist and requires the error; a broken gate makes it go silent.
-// tests/node/meta/module_gate_agreement.ts grades the TS copy against the same rows.
+// The module-arming gate, graded over the shared table `tests/fixtures/module-gate-cases.tsv`.
+// It exists twice: the compiler's `cliNeedsModules` (compiler/cli_util.vl), which the JS hosts
+// read through the seed's `srcNeedsModules` export, and the Rust host's mirror (`stage_program`,
+// scripts/vl-host/src/main.rs). A gate that fails to arm does not error, it skips the module
+// pipeline, so an `unresolved` row names a module that does not exist and requires the error.
+// `vl check` runs both copies in series and `vl run` the host's alone; the two copies' arm sets
+// and hole scans are compared structurally. tests/node/module_gate_seed.ts grades the seed
+// export, row by row, against the table's `arms` column.
 
 import { fail, it } from "std:test"
 import { decodeUtf8Lossy } from "std:utf8"
 import { IoError } from "std:fs"
 import { runProgramWith } from "std:process"
-import { join, split, startsWith } from "std:str"
+import { endsWith, indexOfFrom, join, split, startsWith } from "std:str"
+import { listDir, pathKind } from "std:fs"
+import { sorted } from "std:array"
 import { env, readOrFail, scratchDir, writeIn } from "./support/harness"
 
 type Run = { code: i32, out: string }
-// A row as the native gate reads it; `arms` is the TS gate's column (module_gate_agreement.ts).
+// A row of the shared table as the CLI grades it: `native` is what `vl check` must show.
 type GateCase = { name: string, native: string, source: string }
 
 function root(): string {
@@ -24,15 +27,17 @@ function root(): string {
 
 // `vl check <target> --concise` from `cwd`, both streams.
 function check(target: string, cwd: string): Run {
+  return vlIn(
+    ["check", target, "--concise", "--compiler", env("VL_COMPILER_WASM")],
+    cwd,
+  )
+}
+
+// `vl <args>` from `cwd`, both streams.
+function vlIn(args: string[], cwd: string): Run {
   const r = runProgramWith(
     env("VL_BIN"),
-    [
-      "check",
-      target,
-      "--concise",
-      "--compiler",
-      env("VL_COMPILER_WASM"),
-    ],
+    args,
     {
       cwd: cwd,
       stdin: null,
@@ -145,6 +150,206 @@ it(
       fail(
         "expected `Cannot resolve import \"./nope\"`, got rc=\{r.code}:\n" + shown,
       )
+    }
+  },
+)
+
+// The Rust host's mirror, by behaviour: `vl run` stages through `stage_program` alone, so an
+// `unresolved` row must still report its missing module and a `clean` row must not.
+it("vl-module-gate: the host's gate (vl run) answers every native row", () => {
+  const dir = scratchDir("module-gate-run")
+  const failures: string[] = []
+  for c in gateCases() {
+    if c.native == "skip" { continue }
+    writeIn(dir, "entry.vl", c.source)
+    const r = vlIn(
+      ["run", "entry.vl", "--compiler", env("VL_COMPILER_WASM")],
+      dir,
+    )
+    const saw = r.out.includes("Cannot resolve import")
+    if c.native == "unresolved" && !saw {
+      failures.push(
+        "\""
+          + c.name
+          + "\": vl run did not arm the fetch loop, rc=\{r.code}:\n"
+          + r.out,
+      )
+    }
+    if c.native == "clean" && saw {
+      failures.push(
+        "\"" + c.name + "\": vl run reported an unresolved import:\n" + r.out,
+      )
+    }
+  }
+  if failures.length > 0 {
+    fail(
+      "the host's gate (scripts/vl-host/src/main.rs) disagrees:\n\n"
+        + join(failures, "\n\n"),
+    )
+  }
+})
+
+// The text of the declaration starting at `header`, up to the next top-level declaration.
+function declText(src: string, header: string, rel: string): string {
+  const at = indexOfFrom(src, header, 0)
+  if at < 0 {
+    fail(
+      rel + ": could not find `" + header + "`; this guard's extraction is stale",
+    )
+  }
+  const rest = src.slice(at + header.length, src.length)
+  let end = rest.length
+  for m in ["\nexport function ", "\nfunction ", "\nfn ", "\npub fn ", "\n/// "] {
+    const k = indexOfFrom(rest, m, 0)
+    if k >= 0 && k < end { end = k }
+  }
+  return rest.slice(0, end)
+}
+
+// Every quoted word following `open` in `text`, sorted and distinct.
+function quotedAfter(text: string, open: string): string[] {
+  const out: string[] = []
+  let at = indexOfFrom(text, open, 0)
+  while at >= 0 {
+    const from = at + open.length
+    const q = indexOfFrom(text, "\"", from)
+    if q < 0 { break }
+    const w = text.slice(from, q)
+    if !out.includes(w) { out.push(w) }
+    at = indexOfFrom(text, open, q)
+  }
+  return sorted(out, (a, b) => a < b)
+}
+
+it(
+  "vl-module-gate: the host's gate arms exactly the compiler's line keywords",
+  () => {
+    const vlSrc = readOrFail(root() + "/compiler/cli_util.vl")
+    const rs = readOrFail(root() + "/scripts/vl-host/src/main.rs")
+    const vlArms = quotedAfter(
+      declText(
+        vlSrc,
+        "export function cliLineIsImport(",
+        "cli_util.vl",
+      ),
+      "cliLineStartsKwBrace(line, \"",
+    )
+    const at = indexOfFrom(rs, "let has_imports = source.lines().any(", 0)
+    if at < 0 {
+      fail(
+        "main.rs: could not find the `has_imports` gate; extraction is stale",
+      )
+    }
+    const rsArms = quotedAfter(
+      rs.slice(
+        at,
+        indexOfFrom(rs, "has_template_hole(source)", at),
+      ),
+      "strip_prefix(\"",
+    )
+    if vlArms.length == 0 || rsArms.length == 0 {
+      fail("extracted no arms; the guard's pattern is stale, not the source")
+    }
+    if join(vlArms, ",") != join(rsArms, ",") {
+      const r = join(rsArms, ",")
+      const v = join(vlArms, ",")
+      fail(
+        "main.rs arms [\{r}] != cli_util.vl arms [\{v}]: a missing arm is silent",
+      )
+    }
+    if !rs.includes("|| has_home_method(source)") {
+      fail("main.rs: the gate lacks has_home_method")
+    }
+    if !vlSrc.includes("return cliHasHomeMethod(s)") {
+      fail("cli_util.vl: cliNeedsModules lacks cliHasHomeMethod")
+    }
+  },
+)
+
+// The hole half is a real scan over both quoted forms in both copies, not `contains("`")`: a
+// backtick in a `//` comment must not arm module mode, while `print("v=\{x}")` must.
+it(
+  "vl-module-gate: both hole scans skip comments and scan both literal forms",
+  () => {
+    const vlBody = declText(
+      readOrFail(root() + "/compiler/cli_util.vl"),
+      "export function cliHasTplHole(",
+      "cli_util.vl",
+    )
+    const rsBody = declText(
+      readOrFail(root() + "/scripts/vl-host/src/main.rs"),
+      "fn has_template_hole(",
+      "main.rs",
+    )
+    const vlNeed = [
+      "s[i + 1] == '/'",
+      "c == '\"'",
+      "c == '\\''",
+      "const holes = c == '\"'",
+      "if holes && i + 1 < n && s[i + 1] == '{'",
+      "if i + 1 < n && s[i + 1] == '{'",
+      "if s[i] == '\\\\'",
+    ]
+    const rsNeed = [
+      "b[i + 1] == b'/'",
+      "q @ (b'\"' | b'\\'')",
+      "let holes = q == b'\"'",
+      "if holes && i + 1 < n && b[i + 1] == b'{'",
+      "if i + 1 < n && b[i + 1] == b'{'",
+      "if b[i] == b'\\\\'",
+    ]
+    for n in vlNeed {
+      if !vlBody.includes(n) {
+        fail("cli_util.vl cliHasTplHole lost the anchor " + n)
+      }
+    }
+    for n in rsNeed {
+      if !rsBody.includes(n) {
+        fail("main.rs has_template_hole lost the anchor " + n)
+      }
+    }
+  },
+)
+
+// The `.ts` files under `dir`, recursively, as checkout-relative paths.
+function tsUnder(dir: string, out: string[]) {
+  const names = listDir(root() + "/" + dir)
+  if names is IoError { return }
+  for n in names {
+    const rel = dir + "/" + n
+    const k = pathKind(root() + "/" + rel)
+    if k == "dir" && n != "node_modules" { tsUnder(rel, out) }
+    else if k == "file" && endsWith(n, ".ts") { out.push(rel) }
+  }
+}
+
+// The JS hosts read the seed's gate: each stages the entry, then calls `srcNeedsModules`; no
+// `.ts` file defines a gate of its own again.
+it(
+  "vl-module-gate: the JS hosts call the seed's gate and define no copy",
+  () => {
+    for rel in [
+      "lsp/src/wasmChecker.ts",
+      "scripts/pin-guard-census.ts",
+      "scripts/probe-rollback-census.ts",
+    ] {
+      const src = readOrFail(root() + "/" + rel)
+      const gate = indexOfFrom(src, "srcNeedsModules()", 0)
+      if gate < 0 { fail(rel + " must call the seed's `srcNeedsModules`") }
+      // The last `modReset()` before the gate opens the staging this gate reads.
+      let open = -1
+      let k = indexOfFrom(src, "modReset()", 0)
+      while k >= 0 && k < gate {
+        open = k
+        k = indexOfFrom(src, "modReset()", k + 1)
+      }
+      const staged = indexOfFrom(src, "exp.srcPush", open)
+      if open < 0 || staged < 0 || staged > gate {
+        fail(
+          rel
+            + " must stage the entry (srcPush) after modReset and before the gate",
+        )
+      }
     }
   },
 )
