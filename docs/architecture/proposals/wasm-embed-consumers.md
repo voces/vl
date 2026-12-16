@@ -17,14 +17,16 @@ calls takes only `i32`s and answers one `i32` or nothing.
 | `scripts/alloc-census.ts:compileWith` (`--self`) | fresh, no imports | none | as the census | as the census | `rbyteLen()`/`rbyteAt(i)` | the `__ac_*` `i64` counters, after the compile |
 | `scripts/alloc-census.ts:runWasm` (a program, or `--wasm`) | one per module, through `runtime/loader.js` `load` | print, `std:io` and the default externs, output kept as lines | none: the start function is the program | none | none | the `__ac_*` `i64` counters, after the run |
 | `rows` in `tests/vl-instruments/pin_guard.test.vl` and `probe_rollback.test.vl` (step 1) | fresh per case | none | as their census | `srcPush` | the row reads | none |
-| `pump` in `tests/node/cli_args_entry.ts` | fresh per argv | none | `cliArgReset`, `cliArgCommit`, `cliNext`, `cliExitCode`, `cliFileCommit`, `cliDirCommit` | `cliArgPush` | `cliCmdDataLen()`/`cliCmdDataAt(i)` | none |
+| `pump` in `tests/vl-instruments/cli_args_pump.test.vl` (step 1) | fresh per argv | none | `cliArgReset`, `cliArgCommit`, `cliNext`, `cliExitCode`, `cliFileCommit`, `cliDirCommit` | `cliArgPush` | `cliCmdDataLen()`/`cliCmdDataAt(i)` | none |
 
 The other suites that drive only the seed's exports, on a fresh instance with no imports, use the
-same operations: `check_skip`, `check_within`, `checker_program_isolation`, `diag_code`,
-`elab_arg_rep`, `elab_rets_reach`, `hole_row_binding`, `iface_hash`, `ident_audit`,
-`lint_parse_bank`, `mint_facts`, `module_gate_seed`, `opt_inline_const`, `parse_image_stable`,
-`parse_replay` (which also validates bytes: `compileWasm` answering `compile`), `shared_instance`,
-`shared_instance_check_state` and `union_inst_renote`.
+same operations. Ported in step 1, under `tests/vl-instruments/` through
+`tests/vl/support/seed.vl`: `checker_program_isolation`, `elab_arg_rep`, `elab_rets_reach`,
+`hole_row_binding`, `mint_facts`, `module_gate_seed`, `shared_instance`,
+`shared_instance_check_state` and `union_inst_renote`. Still TypeScript: `check_skip`,
+`check_within`, `diag_code`, `iface_hash`, `ident_audit`, `lint_parse_bank`, `opt_inline_const`,
+`parse_image_stable` and `parse_replay` (which also validates bytes: `compileWasm` answering
+`compile`).
 
 A suite that tests a JavaScript host stays TypeScript and is not a consumer. That covers the LSP
 and playground suites; the loader's memory, extern and `.d.ts` suites (`exported_memory`,

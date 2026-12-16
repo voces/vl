@@ -48,10 +48,8 @@ Every `tests/*_test.ts` is `Deno.test`. A file goes where its subject is:
   files through `std:fs`. `tests/node` takes a file only when it tests the JS-hosted surface, or
   hits a NAMED VL gap, recorded in the PR body and under ROADMAP J2. A doc reader on
   `.github/docs-checks.txt` is a `.test.vl` too: the docs-only step runs it on the published host
-  and seed. Gaps named so far:
-  - std has no wasm embedding and the host-only `args` entry is unreachable from VL, so the parsed
-    record and `--extern` defines stay in `tests/node/cli_args_entry.ts` (its refusals and help are
-    `tests/vl/cli_args_entry.test.vl`). No host flag is added to expose them.
+  and seed. A suite that drives the seed's exports in-process does so through `std:wasm`
+  (`wasm-embed`), on the kinds its port plan has built.
 - **Repo-meta readers: node now, `.vl` after `vl test` CI wiring** (coordinator, 2026-12-03): the
   prerequisite (a `vl test` step and a seed in the seedless jobs) is infrastructure a per-file port
   would rebuild many times.

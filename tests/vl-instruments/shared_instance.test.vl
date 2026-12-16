@@ -1,0 +1,101 @@
+// Per-instance compiler state, graded: a case driver that shares one seed instance across programs
+// and resets it between them (`modReset`, `srcReset`) lets anything those resets miss survive into
+// the next program, so a pair can fail in company while both members pass alone, and a CLI check,
+// which gives every program a fresh instance, is blind to the class (D1380; D986 and D1003 are the
+// same shape). Two arms over the same programs: each on its own instance, then all of them through
+// one shared instance in order; a pair where the arms disagree is a leak.
+
+import { fail, it } from "std:test"
+import { WasmInstance, dropWasm } from "std:wasm"
+import { call, caseText, freshSeed, push, stage } from "../vl/support/seed"
+
+// The rc of one program on `i`, after the resets a case driver performs.
+function drive(i: WasmInstance, src: string): i32 {
+  stage(i, src)
+  return call(i, "compileSrc", [])
+}
+
+function alone(src: string): i32 {
+  const i = freshSeed()
+  const rc = drive(i, src)
+  i.dropWasm()
+  return rc
+}
+
+// The rc of each program driven through one instance, in order.
+function shared(srcs: string[]): i32[] {
+  const i = freshSeed()
+  const out: i32[] = []
+  for s in srcs { out.push(drive(i, s)) }
+  i.dropWasm()
+  return out
+}
+
+// D1380's minimal poisoner: a declared union and a nullable module global. Neither half does it:
+// the types alone are clean, the global without the union is clean, and the same nullable as a
+// function return is clean.
+const POISONER = "type Circle = { kind: \"circle\", r: f64 }\n"
+  + "type Rect   = { kind: \"rect\", w: f64 }\n"
+  + "type Shape  = Circle | Rect\n"
+  + "const gn: Circle | null = null\n"
+
+it(
+  "shared-instance: D1380's pair no longer leaks — the poisoner's variant seed is cleared",
+  () => {
+    const victim = caseText("unions/paren-narrowed-receiver-read.vl")
+    if alone(POISONER) != 0 { fail("the poisoner must compile clean alone") }
+    if alone(victim) != 0 { fail("the victim must compile clean alone") }
+    const rcs = shared([POISONER, victim])
+    if rcs[0] != 0 {
+      fail("poisoner rc \{rcs[0]} on the shared instance, want 0")
+    }
+    // Closed by D1563: the poisoner's `nulvariant` global seeded `pendingVariantIdx`, module-level
+    // emit state `modReset` does not reach, and the next program's object literal built that arm.
+    if rcs[1] != 0 {
+      fail(
+        "D1380 REGRESSED: victim rc \{rcs[1]} after the poisoner on one instance, want 0. "
+          + "Some boundary is arming an emit seed it does not clear (see D1563).",
+      )
+    }
+  },
+)
+
+it(
+  "shared-instance: the CONTROL pair agrees across arms, so a green above means something",
+  () => {
+    // Without this, the leak test could pass on an instance that fails everything. The reversed
+    // order is the control D1380's ablation already measured as clean.
+    const rcs = shared(
+      [caseText("unions/paren-narrowed-receiver-read.vl"), POISONER],
+    )
+    if rcs[0] != 0 || rcs[1] != 0 {
+      fail(
+        "reversed order must be clean, got victim rc \{rcs[0]}, poisoner rc \{rcs[1]}",
+      )
+    }
+  },
+)
+
+// FNREP's start prebuild keeps the start's string-accumulator scan (`strAccStartKeep`); a kept
+// scan with no rows shared the live row map, and the per-compile reset left the live rows standing,
+// so the next program's scan indexed a row map longer than its row lists.
+it(
+  "shared-instance: a kept start scan leaves no string-accumulator rows to the next program",
+  () => {
+    const first = caseText("conditionals/tail-if-value-less-arm.vl")
+    const second = caseText("eval-order/binary-operands.vl")
+    if alone(second) != 0 {
+      fail("the second program must compile clean alone")
+    }
+    // The override on (fault 1), which runs the start prebuild that keeps the scan.
+    const i = freshSeed()
+    push(i, "testFaultByte", "fnrep=1")
+    const _z = call(i, "testFaultByte", [0])
+    const a = drive(i, first)
+    const b = drive(i, second)
+    if a != 0 || b != 0 {
+      fail("want rc 0 for both on one instance, got \{a} then \{b}")
+    }
+    i.dropWasm()
+  },
+)

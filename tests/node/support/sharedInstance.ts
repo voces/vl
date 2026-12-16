@@ -1,4 +1,4 @@
-// One seed, many instances — the support half of `tests/node/shared_instance.ts`.
+// One seed, many instances, for the suites that compare a fresh instance against a reused one.
 //
 // Every caller gets a FRESH `WebAssembly.Instance` over the same compiled `Module`, because
 // the point of the suite is to compare a fresh instance against a reused one. Compiling the
