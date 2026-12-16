@@ -2536,29 +2536,15 @@ function elabEnqueueOne(
   ekDone.push(false)
   ekReach.push([])
   elabEnqueueSets(decl, k, names0, setSrc)
-  // Instances of one declaration agree on what a binding taken from the parent holds.
-  elabKidSetsCopy(parent, k)
   return k
 }
 
-// Copies every set instance `k` states to `k2`: a twin minted beside `elabEnqueue` at `k`'s binding,
-// or a nested lambda's per-encloser key (`elabNestedPerEncl`).
+// Copies every set instance `k` states to `k2`, a twin minted beside `elabEnqueue` at `k`'s binding.
 function elabKeySetsCopy(k: i32, k2: i32) {
   if k < 0 || k >= ekNames.length { return 0 }
   for nm in ekNames[k] {
     const t = elabBindSetOf(k, nm)
     if t != -1 { elabBindSetNote(k2, nm, t) }
-  }
-  return 0
-}
-
-// Joins into new child `c` of `parent` each set `parent` states for a binding `c` inherits
-// (`elabInheritsBind`), the test `elabKidSetsNote` applies when the parent's set changes later.
-function elabKidSetsCopy(parent: i32, c: i32) {
-  if parent < 0 || parent >= ekNames.length { return 0 }
-  for nm in ekNames[parent] {
-    const t = elabBindSetOf(parent, nm)
-    if t != -1 && elabInheritsBind(c, nm) { elabBindSetNote(c, nm, t) }
   }
   return 0
 }
@@ -2801,40 +2787,22 @@ let ekBindSetTy: {[string]: i32} = Map()
 // Records `t` as the type naming a function set that instance `k`'s binding `name` holds: the
 // writer every producer calls, the keying call here and the canonicalizer that erases a set.
 export function elabBindSetNote(k: i32, name: string, t: i32) {
+  if k < 0 || name == "" || (t != -2 && !elabTyNamesSet(t)) { return 0 }
   const at = i32ToStr(k) + "|" + name
-  if k >= 0 && name != "" && t == -2 {
-    ekBindSetTy[at] = -2
-    return elabKidSetsNote(k, name, -2)
-  }
-  if k < 0 || name == "" || !elabTyNamesSet(t) { return 0 }
-  // Two producers naming nested sets for one key's binding leave the larger, which every value it
-  // holds is a member of; two sets neither holds leave it ambiguous (-2), as naming one would guess.
-  const was = ekBindSetTy[at] ?? -1
-  if was == -2 { return 0 }
-  if was >= 0 {
-    const ws = elabTySetIn(was, [])
-    const ns = elabTySetIn(t, [])
-    if ws == ns || elabSetWithin(ns, ws) { return 0 }
-    if !elabSetWithin(ws, ns) {
-      ekBindSetTy[at] = -2
-      return elabKidSetsNote(k, name, -2)
-    }
-  }
-  ekBindSetTy[at] = t
-  return elabKidSetsNote(k, name, t)
+  ekBindSetTy[at] = elabSetJoin(ekBindSetTy[at] ?? -1, t)
+  return 0
 }
 
-// Joins into each existing child of instance `k` that takes binding `name` from it (not one its own
-// declaration declares) the set or -2 `k` now states, as a child minted after copies it.
-function elabKidSetsNote(k: i32, name: string, t: i32) {
-  let c = k + 1
-  while c < ekParent.length {
-    if ekParent[c] == k && elabInheritsBind(c, name) {
-      elabBindSetNote(c, name, t)
-    }
-    c = c + 1
-  }
-  return 0
+// Two producers naming nested sets for one binding leave the larger, which every value it holds is
+// a member of; two sets neither holds leave it ambiguous (-2), as naming one would guess.
+function elabSetJoin(was: i32, t: i32): i32 {
+  if was == -2 || t == -2 { return -2 }
+  if was < 0 { return t }
+  if t < 0 { return was }
+  const ws = elabTySetIn(was, [])
+  const ns = elabTySetIn(t, [])
+  if ws == ns || elabSetWithin(ns, ws) { return was }
+  return if elabSetWithin(ws, ns) { t } else { -2 }
 }
 
 // Whether instance `c` takes binding `nm` from its parent: it binds `nm`, its declaration does not.
@@ -2851,10 +2819,18 @@ export function elabSetWithin(a: i32, b: i32): boolean {
   return true
 }
 
-// The set type a producer stated for binding `name` of instance `k` (`elabEnqueue`'s `setSrc`): -2
-// where producers named two sets neither holds, -1 where none stated one.
+// The set type producers stated for binding `name` of instance `k` (`elabEnqueue`'s `setSrc`),
+// joined with its parent's where `k` inherits the binding, up to the declaring instance: -2 where
+// two sets neither holds meet, -1 where none stated one.
 export function elabBindSetOf(k: i32, name: string): i32 {
-  return ekBindSetTy[i32ToStr(k) + "|" + name] ?? -1
+  let out = -1
+  let c = k
+  while c >= 0 && c < ekNames.length {
+    out = elabSetJoin(out, ekBindSetTy[i32ToStr(c) + "|" + name] ?? -1)
+    if out == -2 || !elabInheritsBind(c, name) || ekParent[c] >= c { return out }
+    c = ekParent[c]
+  }
+  return out
 }
 
 // Whether type `t` names a function set: itself, or past a null, a list's element, a union's member
@@ -3914,9 +3890,7 @@ function elabNestedPerEncl() {
       const n = ekDecl.length
       while a < n {
         if ekDecl[a] == e && tysClosed(ekTys[a]) {
-          // The nested key holds the sets its encloser's key states, at the same bindings.
           const pk = elabEnqueue(d, ekNames[a], ekTys[a], a, ekTys[a])
-          elabKeySetsCopy(a, pk)
           elabReachNote(a, pk, -1)
         }
         a = a + 1
@@ -3938,7 +3912,6 @@ function elabNestedPerEncl() {
         if ekDecl[a] == e && tysClosed(ekTys[a]) {
           const nk = elabEnqueue(d, ekNames[a], ekTys[a], a, ekTys[a])
           if nk >= 0 {
-            elabKeySetsCopy(a, nk)
             elabPerEnclDecls[d] = true
             elabReachNote(a, nk, -1)
           }
