@@ -1,0 +1,436 @@
+// scripts/self-compile-time.sh grades the per-PR tier against the base master, and the ledgered
+// baseline only cumulatively. Each case grades a canned stage 4 (`--pair`) with no build: the
+// fuel, the base fuel and the baseline are given, so only the grading is under test.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { IoError, listDir } from "std:fs"
+import { EnvOverride, runProgramWith } from "std:process"
+import { join } from "std:str"
+import {
+  env,
+  makeDir,
+  scratchDir,
+  writeIn,
+  writeOrFail,
+} from "../vl/support/harness"
+
+type Res = { code: i32, out: string }
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+// A child's env merges with this process's, so a caller's base (the queue exports all three) would
+// reach the script: each case sets them, empty where it means none.
+function baseUnset(): EnvOverride[] {
+  return [
+    { name: "SELF_COMPILE_BASE", value: "" },
+    { name: "SELF_COMPILE_BASE_SEED", value: "" },
+    { name: "SELF_COMPILE_BASE_FUEL", value: "" },
+    { name: "SELF_COMPILE_BASE_LIVE_KIB", value: "" },
+    { name: "SELF_COMPILE_BASE_ALLOCS", value: "" },
+    { name: "SELF_COMPILE_BASE_ALLOC_BYTES", value: "" },
+  ]
+}
+
+// A stand-in for the allocation census: prints one row of $FAKE_ALLOCS allocations and
+// $FAKE_ALLOC_BYTES bytes, whatever it is asked.
+const FAKE_CENSUS = "#!/bin/sh\nprintf '{\"total_count\":%s,\"total_bytes\":%s}\\n' \"${FAKE_ALLOCS:-100}\" \"${FAKE_ALLOC_BYTES:-1000}\"\n"
+
+function fakeCensus(dir: string): string {
+  writeIn(dir, "census.sh", FAKE_CENSUS)
+  return "sh " + dir + "/census.sh"
+}
+
+// The host's own `$VL_GC_STATS=1` line, as the copying collector prints it.
+function gcLine(live: i64): string {
+  return "vl: compile gc collections: 0, peak live after a collection: \{live} KiB, live at compile end: \{live} KiB, forced collections: 300"
+}
+
+// `-1` is "not given" for the optional fields.
+type Case = {
+  fuel: i64,
+  base: string,
+  baseline: i64,
+  live: i64,
+  baseLive: i64,
+  allocs: i64,
+  allocBytes: i64,
+  baseAllocs: i64,
+  baseAllocBytes: i64,
+}
+
+function at(fuel: i64, base: string, baseline: i64): Case {
+  return {
+    fuel: fuel,
+    base: base,
+    baseline: baseline,
+    live: -1,
+    baseLive: -1,
+    allocs: -1,
+    allocBytes: -1,
+    baseAllocs: -1,
+    baseAllocBytes: -1,
+  }
+}
+
+function orDefault(v: i64, d: i64): i64 {
+  if v < 0 { return d }
+  return v
+}
+
+function run(
+  cmd: string,
+  args: string[],
+  edits: EnvOverride[],
+  cwd: string | null,
+): Res {
+  const r = runProgramWith(cmd, args, { cwd: cwd, stdin: null, env: edits })
+  if r is IoError { fail("could not start " + cmd + ": " + r.msg) }
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr),
+  }
+}
+
+let gradeN = 0
+
+function grade(c: Case): Res {
+  gradeN = gradeN + 1
+  const dir = scratchDir("fuel-grade-\{gradeN}")
+  writeIn(
+    dir,
+    "stage4.time",
+    "[fuel] guest: \{c.fuel}\n"
+      + gcLine(orDefault(c.live, 1048576))
+      + "\nuser 40.0\nsys 1.0\n",
+  )
+  writeIn(
+    dir,
+    "baseline.json",
+    "{\n\"fuel\": \{c.baseline},\n\"factor\": 1.5,\n\"tier\": 0.01,\n\"commit\": \"x\"\n}\n",
+  )
+  writeIn(dir, "ledger.txt", "\{c.baseline}\tx\t#1\ttest baseline\n")
+  writeIn(dir, "seed.wasm", "")
+  const edits: EnvOverride[] = [
+    { name: "VL", value: "/bin/true" },
+    { name: "SEED", value: dir + "/seed.wasm" },
+    {
+      name: "BASELINE",
+      value: dir + "/baseline.json",
+    },
+    { name: "LEDGER", value: dir + "/ledger.txt" },
+  ]
+  for e in baseUnset() { edits.push(e) }
+  edits.push({ name: "ALLOC_CENSUS", value: fakeCensus(dir) })
+  edits.push({ name: "FAKE_ALLOCS", value: "\{orDefault(c.allocs, 100)}" })
+  edits.push(
+    { name: "FAKE_ALLOC_BYTES", value: "\{orDefault(c.allocBytes, 1000)}" },
+  )
+  if c.baseAllocs >= 0 {
+    edits.push({ name: "SELF_COMPILE_BASE_ALLOCS", value: "\{c.baseAllocs}" })
+  }
+  if c.baseAllocBytes >= 0 {
+    edits.push(
+      { name: "SELF_COMPILE_BASE_ALLOC_BYTES", value: "\{c.baseAllocBytes}" },
+    )
+  }
+  if c.base == "none" {
+    edits.push({ name: "SELF_COMPILE_BASE", value: "none" })
+  } else {
+    edits.push({ name: "SELF_COMPILE_BASE_FUEL", value: c.base })
+  }
+  if c.baseLive >= 0 {
+    edits.push({ name: "SELF_COMPILE_BASE_LIVE_KIB", value: "\{c.baseLive}" })
+  }
+  return run(
+    "bash",
+    [root() + "/scripts/self-compile-time.sh", "--pair", dir],
+    edits,
+    null,
+  )
+}
+
+function expect(name: string, got: Res, code: i32, says: string) {
+  if got.code != code || !got.out.includes(says) {
+    fail(
+      name
+        + ": want exit \{code} and \""
+        + says
+        + "\", got exit \{got.code}:\n"
+        + got.out,
+    )
+  }
+}
+
+const G: i64 = 100000000000
+
+it(
+  "fuel grade: a batch under the tier on its base passes, whatever master's drift",
+  () => {
+    const r = grade(at(G + G / 200, "\{G}", G - G / 20))
+    expect("drift", r, 0, "self-compile time ok")
+    expect("drift is reported", r, 0, "CUMULATIVE DRIFT past +3%")
+    expect("per-PR line", r, 0, "+0.50% on 100000000000 (base fuel given)")
+  },
+)
+
+it("fuel grade: a batch past the tier on its base reds", () => {
+  const r = grade(at(G + G / 50, "\{G}", G))
+  expect("rise", r, 1, "SELF-COMPILE FUEL ROSE +2.00% on its base")
+})
+
+it("fuel grade: past 1.5x the ledgered baseline still reds", () => {
+  const r = grade(at(G + G / 10 * 6, "\{G + G / 10 * 6}", G))
+  expect("factor", r, 1, "SELF-COMPILE COST TRIPWIRE")
+})
+
+it(
+  "fuel grade: with no base, the per-PR tier falls back to the ledgered baseline",
+  () => {
+    expect(
+      "fallback ok",
+      grade(at(G + G / 200, "none", G)),
+      0,
+      "ledgered baseline (no base master to measure)",
+    )
+    expect(
+      "fallback red",
+      grade(at(G + G / 50, "none", G)),
+      1,
+      "SELF-COMPILE FUEL ROSE",
+    )
+  },
+)
+
+// MEMORY, on the same base as fuel: peak live past +3%.
+it("fuel grade: peak live is graded on the base", () => {
+  const a = at(G, "\{G}", G)
+  a.baseLive = 1000000
+  a.live = 1020000
+  expect("live +2%", grade(a), 0, "self-compile time ok")
+  a.live = 1040000
+  expect("live +4%", grade(a), 1, "SELF-COMPILE PEAK LIVE ROSE")
+})
+
+// ALLOCATION, on the same base: the count and the field bytes, each past +1%.
+it("fuel grade: allocations and allocated bytes are graded on the base", () => {
+  const a = at(G, "\{G}", G)
+  a.baseAllocs = 1000000
+  a.baseAllocBytes = 50000000
+  a.allocs = 1009000
+  a.allocBytes = 50400000
+  expect("under the tier", grade(a), 0, "allocations per PR: +0.90%")
+  a.allocs = 1011000
+  a.allocBytes = 50000000
+  expect(
+    "count past the tier",
+    grade(a),
+    1,
+    "SELF-COMPILE allocations ROSE +1.10%",
+  )
+  a.allocs = 1000000
+  a.allocBytes = 50600000
+  expect(
+    "bytes past the tier",
+    grade(a),
+    1,
+    "SELF-COMPILE allocated bytes ROSE +1.20%",
+  )
+  expect(
+    "no base reading",
+    grade(at(G, "\{G}", G)),
+    0,
+    "no base reading, not graded",
+  )
+})
+
+// THE BASE CACHE. A throwaway checkout (the script and the file it sources, then two commits of
+// compiler/) and a stand-in host whose every build writes $FAKE_SEED and, fueled, prints
+// $FAKE_FUEL, so the base's L2 is measured and cached with no real build.
+const FAKE_VL = "#!/bin/sh\nout=\"\"\nwhile [ $# -gt 0 ]; do [ \"$1\" = -o ] && out=\"$2\"; shift; done\n[ -n \"$out\" ] && printf '%s' \"$FAKE_SEED\" > \"$out\"\n[ \"$VL_FUEL\" = 1 ] && echo \"[fuel] guest: $FAKE_FUEL\" >&2\n[ \"$VL_GC_STATS\" = 1 ] && echo \"vl: compile gc collections: 0, peak live after a collection: 1048576 KiB, live at compile end: 1048576 KiB, forced collections: 300\" >&2\nexit 0\n"
+
+function git(cwd: string, args: string[]) {
+  const r = run("git", args, [], cwd)
+  if r.code != 0 { fail("git " + join(args, " ") + ": " + r.out) }
+}
+
+function commitArgs(flag: string, msg: string): string[] {
+  return ["-c", "user.name=t", "-c", "user.email=t@t", "commit", flag, msg]
+}
+
+// `cp`, not a read and write: the copy keeps the file's mode, which std:fs cannot set (D19608).
+function copy(from: string, to: string) {
+  const r = run("cp", [from, to], [], null)
+  if r.code != 0 { fail("cp " + from + ": " + r.out) }
+}
+
+let coN = 0
+
+// A checkout whose HEAD edits compiler/ past its first commit, the base.
+function checkout(): string {
+  coN = coN + 1
+  const dir = scratchDir("fuel-base-\{coN}")
+  makeDir(dir + "/scripts")
+  makeDir(dir + "/compiler")
+  for f in ["self-compile-time.sh", "self-compile-gc.sh", "ci-merge-base.sh"] {
+    copy(root() + "/scripts/" + f, dir + "/scripts/" + f)
+  }
+  writeIn(dir, "package.json", "{}\n")
+  writeIn(dir, "compiler/entry.vl", "print(1)\n")
+  git(dir, ["init", "-q"])
+  git(dir, ["add", "-A"])
+  git(dir, commitArgs("-qm", "base"))
+  writeIn(dir, "compiler/entry.vl", "print(2)\n")
+  git(dir, commitArgs("-qam", "candidate"))
+  writeIn(dir, "vl", FAKE_VL)
+  // std:fs sets no mode (D19608).
+  const m = run("chmod", ["755", dir + "/vl"], [], null)
+  if m.code != 0 { fail("chmod: " + m.out) }
+  return dir
+}
+
+let onBaseN = 0
+
+// Grades a canned stage 4 of fuel `G` against the base the stand-in host measures.
+function gradeOnBase(
+  co: string,
+  seed: string,
+  fuel: i64,
+  explicit: boolean,
+  extra: EnvOverride[],
+): Res {
+  onBaseN = onBaseN + 1
+  const dir = scratchDir("fuel-grade-base-\{onBaseN}")
+  writeIn(
+    dir,
+    "stage4.time",
+    "[fuel] guest: \{G}\n" + gcLine(1048576) + "\nuser 40.0\nsys 1.0\n",
+  )
+  writeIn(
+    dir,
+    "baseline.json",
+    "{\n\"fuel\": \{G},\n\"factor\": 1.5,\n\"tier\": 0.01,\n\"commit\": \"x\"\n}\n",
+  )
+  writeIn(dir, "ledger.txt", "\{G}\tx\t#1\ttest baseline\n")
+  writeIn(dir, "seed.wasm", "candidate seed")
+  const edits: EnvOverride[] = [
+    { name: "VL", value: co + "/vl" },
+    { name: "SEED", value: dir + "/seed.wasm" },
+    {
+      name: "BASELINE",
+      value: dir + "/baseline.json",
+    },
+    { name: "LEDGER", value: dir + "/ledger.txt" },
+  ]
+  for e in baseUnset() { edits.push(e) }
+  if explicit { edits.push({ name: "SELF_COMPILE_BASE", value: "HEAD~1" }) }
+  edits.push({ name: "XDG_CACHE_HOME", value: co + "/cache" })
+  edits.push({ name: "FAKE_SEED", value: seed })
+  edits.push({ name: "FAKE_FUEL", value: "\{fuel}" })
+  edits.push({ name: "ALLOC_CENSUS", value: fakeCensus(dir) })
+  for e in extra { edits.push(e) }
+  return run(
+    "bash",
+    [co + "/scripts/self-compile-time.sh", "--pair", dir],
+    edits,
+    null,
+  )
+}
+
+// The one cached entry's stored seed.
+function cachedSeed(co: string): string {
+  const r = co + "/cache/vl/base-fuel-seed"
+  const names = listDir(r)
+  if names is IoError { fail("no cache entry under " + r) }
+  if names.length == 0 { fail("no cache entry under " + r) }
+  return r + "/" + names[0] + "/seed.wasm"
+}
+
+// `G * 1.004` as the TS spelled it: the product is an exact integer.
+const G1004: i64 = 100400000000
+
+it(
+  "fuel grade: the base's L2 is cached by its fixpoint seed and read back",
+  () => {
+    const co = checkout()
+    expect(
+      "measured",
+      gradeOnBase(co, "fix-a", G, true, []),
+      0,
+      "+0.00% on \{G} (base ",
+    )
+    // The same fixpoint reads the cached fuel, whatever a new measurement would say.
+    expect(
+      "cached",
+      gradeOnBase(co, "fix-a", G * 2, true, []),
+      0,
+      "+0.00% on \{G} (base ",
+    )
+  },
+)
+
+it("fuel grade: a stale base cache entry is refused, not read", () => {
+  const co = checkout()
+  expect("measured", gradeOnBase(co, "fix-a", G1004, true, []), 0, "(base ")
+  // The entry's stored seed no longer matches the fixpoint: its fuel is not trusted.
+  writeOrFail(cachedSeed(co), "another lineage's fixpoint")
+  const r = gradeOnBase(co, "fix-a", G, true, [])
+  expect("refused", r, 0, "holds another seed; measured again")
+  expect("measured again", r, 0, "+0.00% on \{G} (base ")
+})
+
+it("fuel grade: another fixpoint of the same tree gets its own entry", () => {
+  const co = checkout()
+  expect("first", gradeOnBase(co, "fix-a", G1004, true, []), 0, "-0.40% on ")
+  expect(
+    "second",
+    gradeOnBase(co, "fix-b", G, true, []),
+    0,
+    "+0.00% on \{G} (base ",
+  )
+})
+
+it(
+  "fuel grade: under TRUST_CACHE the base's cached fixpoint and readings are read, not rebuilt",
+  () => {
+    // ci.yml restores only the entry the base commit's own master push wrote, so the cached
+    // fixpoint stands for the base: the rungs that would build fix-b do not run.
+    const co = checkout()
+    expect("first", gradeOnBase(co, "fix-a", G1004, true, []), 0, "-0.40% on ")
+    const trust: EnvOverride[] = [
+      {
+        name: "SELF_COMPILE_BASE_TRUST_CACHE",
+        value: "1",
+      },
+    ]
+    const r = gradeOnBase(co, "fix-b", G, true, trust)
+    expect("served", r, 0, "its fixpoint and readings from cache entry")
+    expect("its readings", r, 0, "-0.40% on ")
+  },
+)
+
+it(
+  "fuel grade: a default base behind origin/master's tip is warned, naming the lag",
+  () => {
+    const co = checkout()
+    // origin/master moved two merges past the base this branch was built on.
+    git(co, ["checkout", "-q", "-b", "tip", "HEAD~1"])
+    for n in [3, 4] {
+      writeIn(co, "compiler/entry.vl", "print(\{n})\n")
+      git(co, commitArgs("-qam", "master \{n}"))
+    }
+    git(co, ["update-ref", "refs/remotes/origin/master", "tip"])
+    git(co, ["checkout", "-q", "-"])
+    const r = gradeOnBase(co, "fix-a", G, false, [])
+    expect("warned", r, 0, "WARNING: graded against a base 2 merges old")
+    expect("still graded on that base", r, 0, "+0.00% on \{G} (base ")
+    // An explicit base is the caller's choice: no warning.
+    const e = gradeOnBase(co, "fix-a", G, true, [])
+    if e.out.includes("WARNING: graded against") {
+      fail("explicit base: want no warning, got:\n" + e.out)
+    }
+  },
+)

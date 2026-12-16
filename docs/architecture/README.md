@@ -146,6 +146,7 @@ line says how much.
 | [`narrow`](proposals/narrow.md) | every read of a place reads the one narrowing fact a test or a write produced; coverage reads it too | planned |
 | [`arm-lead`](proposals/arm-lead.md) | a record's row leads with every arm it is delivered at, boxed or bare | planned |
 | [`is-width`](proposals/is-width.md) | record `is` holds of every arm assignable to the pattern, one set every reader asks | planned |
+| [`join-tail`](proposals/join-tail.md) | a join's tail is delivered through the join, once: one tail traversal, logs at one term per join | planned |
 | [`value-join`](proposals/value-join.md) | one join for every joining construct; one contextual rule for a literal against a union | planned |
 | [`scope`](proposals/scope.md) | every name use resolves to one binding from the scope chain, the ambient names outermost | planned |
 | [`fn-param-key`](proposals/fn-param-key.md) | a key entry a function value binds is its solved type; its member set is one separate entry | planned |
@@ -204,7 +205,7 @@ program compiled by the previous seed.
   invariant; it links up to it.
 - **What a page holds:** the invariant, how it works, its interface (producers and readers of the
   fact), entry points (`path:function`, checked to exist by
-  `tests/node/meta/architecture_pages.ts`), how it is checked, the class of defect it prevents by
+  `tests/vl-scripts/architecture_pages.test.vl`), how it is checked, the class of defect it prevents by
   construction, and its status. **Never** row ids, counts, owners, dates or history.
 - **No addenda.** A design change edits its page in place, reason included; history is git.
 - **Proposals.** A planned mechanism is a page in [`proposals/`](proposals/README.md) and a row

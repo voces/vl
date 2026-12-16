@@ -112,7 +112,9 @@ member, and the union then never holds a value.
   `compiler/check_call_brands.vl:joinBrandUnionsJudge` from `compiler/check_pins.vl:checkProgram`,
   which reports only a clash no other site reported.
 - **Readers** (consume it): `compiler/emit_rep.vl:boxTagOfTy` (the tag a value boxes under),
-  `compiler/ir_union.vl:unionArmOf` (one member's tag and payload rep, for a compare's `$eq`),
+  `compiler/ir_union.vl:unionArmOf` (one member's tag, payload rep and payload read, a record
+  member's through `injectRecArm`, for a compare's `$eq`) and `unionRecArmsNamed` (whether a
+  member names every record arm),
   `compiler/wasmEmit.vl:armSelfBoxed` (whether an arm is its own box),
   `compiler/wasmEmit.vl:armElemRowOf` (the arm a per-arm read's element enters, through
   `compiler/ir_union.vl:injectRecArm` for a record),
@@ -171,6 +173,10 @@ of numbers delivered at a number that one delivery site converts and another ref
 Partial: the layout is a function of the type, but how a site reads it is not yet a function of
 the rep, and several conversions between disciplines are missing.
 
+- A record arm's payload read is decided twice: `compiler/wasmEmit.vl:boxPayloadAs` (with the
+  `vidHeapStatic` fast path) and `compiler/ir_union.vl:unionArmOf`'s `uaRead`, both from
+  `vidHeapIs`; they agree because the run-time payload test answers wherever a static read would.
+  Removed by one `recArmPayloadRead(h)` both read.
 - A union an instance mints where no key judgement closes its parameters reaches the emitter (the
   [`inst`](../inst/README.md) gaps); removed with them. A union one instance's key binds and another
   instance's template spells is reported at both calls; removed when the call-time and key-time

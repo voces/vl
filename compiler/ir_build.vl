@@ -1,5 +1,6 @@
 import { gTrapFlushIdx } from "./trap_flush"
 import { genericAliasFeOf, genericAliasReset } from "./generic_alias"
+import { tplIntHoleArg, tplIntoSlot } from "./tpl_hole"
 import { oiOf, ovOf } from "./ir"
 import { retStorageMismatch } from "./ret_storage"
 import { fnrepDecideEarly, fnrepEarlyCensus } from "./fnrep_early"
@@ -11142,7 +11143,7 @@ function fromCpRhs(b: i32[], c: Call, f: Ident, ix: i32): Rhs {
     return missRhs("code point operand coercion")
   }
   const op: StrOp = if many { "fromcps" } else { "fromcp" }
-  const r: Rhs = { soOp: op, soArgs: [a], soAt: ix }
+  const r: Rhs = { soOp: op, soArgs: [a], soAt: ix, soHoles: [] }
   return r
 }
 
@@ -11305,7 +11306,7 @@ function strFromBytesRhs(b: i32[], c: Call, ix: i32): Rhs {
   ) {
     return missRhs("byte string operand coercion")
   }
-  const r: Rhs = { soOp: "frombytes", soArgs: args, soAt: ix }
+  const r: Rhs = { soOp: "frombytes", soArgs: args, soAt: ix, soHoles: [] }
   return r
 }
 
@@ -11724,7 +11725,7 @@ function methodRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
     }
     i = i + 1
   }
-  const r: Rhs = { soOp: op, soArgs: args, soAt: ix }
+  const r: Rhs = { soOp: op, soArgs: args, soAt: ix, soHoles: [] }
   return r
 }
 
@@ -13574,6 +13575,39 @@ function atomToStr(b: i32[], v: Opnd, ix: i32, dst: i32): Opnd {
 // The value of `ix` delivered at a plain string: an atom decodes to its member string.
 export function deliverStr(b: i32[], ix: i32): Opnd {
   return deliver(b, ix, repNodeOfTy(TY_STR), TY_STR)
+}
+
+// A string chain's part `p`, its kind appended to `holes`: an integer `toString` part is its
+// integer as an `i64`, which the lowering renders in place once every part is built
+// (`tpl_hole.vl`); any other part is a string (`strPartAt`).
+export function strChainPartAt(b: i32[], p: i32, holes: boolean[]): Opnd {
+  const u = unwrapParen(p)
+  const h = if ibHeaderKey < 0 && tplStrHoleOfNode(u) < 0 { tplIntHoleArg(u) } else { -1 }
+  if h >= 0 && tplIntoSlot() >= 0 {
+    const r64 = repNodeOfTy(TY_I64)
+    const a = deliver(b, h, r64, TY_I64)
+    if ibMiss != "" { return a }
+    const w = if convertKindOf(a, r64, TY_I64, h) >= 0 { irConvert(b, a, r64, TY_I64, h) } else { a }
+    holes.push(true)
+    return w
+  }
+  holes.push(false)
+  return strPartAt(b, p)
+}
+
+// `holes`, or [] when no part is a hole, as `RStrOp.soHoles` keeps it.
+export function holesOrNone(holes: boolean[]): boolean[] {
+  for h in holes {
+    if h { return holes }
+  }
+  const none: boolean[] = []
+  return none
+}
+
+// The hole a render call `u` pins to a string or atom at this instance, or -1.
+function tplStrHoleOfNode(u: i32): i32 {
+  const c = if u >= 0 && u < P.nodes.length { nodeAt(u) } else { null }
+  return if c is Call { tplStrHoleOf(c, ibFnIx) } else { -1 }
 }
 
 // String operand `p` as legacy's `emitStrValue` writes it: a literal-union part decodes to its
@@ -21329,21 +21363,29 @@ function accAppend(b: i32[], n: BinExpr, ix: i32) {
   const args: Opnd[] = []
   const starts: i32[] = []
   const ixs: i32[] = []
+  const holes: boolean[] = []
   let i = 1
   while i < parts.length {
     const from = b.length
-    const a = strPartAt(b, parts[i])
+    const a = strChainPartAt(b, parts[i], holes)
     if ibMiss != "" { return 0 }
     if args.length > 0 && !irBStageLeads(b, from, starts, args, ixs) {
       return 0
     }
     starts.push(from)
     ixs.push(parts[i])
-    if repPrim(irBOpRep(a)) != "str" { return skip("string operand coercion") }
+    if !holes[holes.length - 1] && repPrim(irBOpRep(a)) != "str" {
+      return skip("string operand coercion")
+    }
     args.push(a)
     i = i + 1
   }
-  const r: Rhs = { soOp: "acc", soArgs: args, soAt: ix }
+  const r: Rhs = {
+    soOp: "acc",
+    soArgs: args,
+    soAt: ix,
+    soHoles: holesOrNone(holes),
+  }
   irBNode(b, { efRhs: r }, -1, ibNoValue, ix)
   return 0
 }

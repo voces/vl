@@ -9,7 +9,7 @@ A PR never edits `CHANGELOG.md`. It adds ONE new file here, `changelog.d/<branch
 ```
 
 The first line is a `CHANGELOG.md` section heading, copied exactly; the rest is ONE `- ` bullet
-line of at most 300 characters (the fold and `tests/node/meta/changelog_d.ts` refuse more; detail
+line of at most 300 characters (the fold and `tests/vl-scripts/changelog_d.test.vl` refuse more; detail
 goes in the PR body). A new file per PR means concurrent PRs never conflict on GitHub.
 
 The orchestrator folds the queue in a docs PR: `vl run scripts/changelog-fold.vl` (from the

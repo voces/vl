@@ -1,3 +1,4 @@
+import { floatOnlyIntr } from "./check_union_mint"
 import { demangleName } from "./check_suggest"
 import {
   optLinkLowers,
@@ -216,6 +217,8 @@ import {
 import { builtinMethodNamesOf } from "./check_callee"
 import {
   hdFldName,
+  litOpHole,
+  mkBinOpHole,
   mkDerivedHole,
   noteCastArgDest,
   optHoleCalled,
@@ -347,6 +350,7 @@ import {
   dstArgTyOf,
   hdLinkSet,
   hdRootTy,
+  hdSiteNote,
   holePinHeld,
   isLitArgJoin,
   tyArithMeetsParam,
@@ -384,9 +388,9 @@ import {
   intIntrWidth,
   intMinMaxOperands,
   listTagApart,
-  minMaxHoleOperand,
   namesAllHoles,
   noteOptCallRet,
+  numIntrHoleOperand,
   omGuardSet,
   omGuardTyAt,
   omRecvTy,
@@ -562,6 +566,7 @@ import {
   T,
   TY_BOOL,
   TY_ERR,
+  TY_F64,
   TY_I32,
   TY_NEVER,
   TY_NULL,
@@ -753,9 +758,13 @@ function numIntrCallTy(name: string, n: Call, ix: i32) {
     if isCmp { return TY_BOOL }
     return TY_ERR
   }
-  const holeTy = minMaxHoleOperand(name, argTys)
+  const holeTy = numIntrHoleOperand(name, argTys)
   if holeTy >= 0 {
-    if argTys.length == args.length {
+    const whole = argTys.length == args.length
+    if floatOnlyIntr(name) {
+      return floatIntrHoleTy(name, holeTy, liveIxs, argTys, whole, ix)
+    }
+    if whole {
       noteBinCstrAt(argTys[0], name, argTys[argTys.length - 1], ix, -1)
     }
     return holeTy
@@ -779,6 +788,36 @@ function numIntrCallTy(name: string, n: Call, ix: i32) {
   lbiNoDest = savedNoDest
   if isCmp { return TY_BOOL }
   return width
+}
+
+// The result of float-only intrinsic `name` over operands `argTys` (nodes `argIxs`), one the hole
+// `hole`: a derived hole the pin resolves to the direct spelling's width (`binArithPinTy`). The
+// other operand is its `alt`, a number literal at the width it takes beside the pin; the pin's
+// judge reads the same pair when every operand is live (`whole`).
+function floatIntrHoleTy(
+  name: string,
+  hole: i32,
+  argIxs: i32[],
+  argTys: i32[],
+  whole: boolean,
+  ix: i32,
+): i32 {
+  let alt = -1
+  let j = 0
+  while j < argTys.length {
+    if argTys[j] != hole {
+      const lh = litOpHole(argIxs[j], hole)
+      alt = if lh >= 0 { lh } else { argTys[j] }
+    }
+    j = j + 1
+  }
+  if whole {
+    noteBinCstrAt(hole, name, if alt >= 0 { alt } else { hole }, ix, -1)
+  }
+  const d = mkBinOpHole(name, hole, alt, hole)
+  if d < 0 { return TY_F64 }
+  hdSiteNote(d, ix)
+  return d
 }
 
 // A memory intrinsic called with one argument more than it declares: the offset form, whose
