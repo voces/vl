@@ -9,6 +9,9 @@ import {
   fnrepIdAt,
   fnrepLeafIdAt,
   fnrepParamIdAt,
+  fnrepParamStoredTy,
+  fnrepStoredTyAt,
+  fnrepTyIsId,
 } from "./fnrep_decided"
 import { reachFirstDeadAt } from "./emit_reach_first"
 import { memberCallTakesBuiltin } from "./ir_member_rung"
@@ -1051,11 +1054,7 @@ export function fnSigKeyOf(fe: i32) {
   if !(fn is FuncDecl) { return "" }
   let key = ""
   for p in fn.fnParams {
-    const tn = parTyNode(p)
-    const tok = fnSigTokOfTy(
-      nodeTyIxOf(if tn >= 0 { tn } else { fnParamSrc(p) }),
-      fx,
-    )
+    const tok = fnSigTokOfTy(fnSigParamTy(p, fe), fx)
     if tok == "" { return "" }
     key = key + tok
   }
@@ -1073,6 +1072,14 @@ export function fnSigKeyOf(fe: i32) {
   return ""
 }
 
+// The type parameter `p` of lifted function `fe` is keyed at: its decided storage, else its
+// annotation's (or its source's) recorded type.
+function fnSigParamTy(p: i32, fe: i32): i32 {
+  const tn = parTyNode(p)
+  const own = nodeTyIxOf(if tn >= 0 { tn } else { fnParamSrc(p) })
+  return fnrepParamStoredTy(p, fe, own)
+}
+
 // Whether a parameter of lifted function `fe` has a type that no instance closes there, so its
 // `$fnsig` token would be a default and not the value it is called with; one at a frame allocation
 // is each instance's, so the template's signature is none's.
@@ -1082,8 +1089,7 @@ export function fnSigParamOpen(fe: i32): boolean {
   const fn = nodeAt(fx)
   if !(fn is FuncDecl) { return false }
   for p in fn.fnParams {
-    const tn = parTyNode(p)
-    const pt = nodeTyIxOf(if tn >= 0 { tn } else { fnParamSrc(p) })
+    const pt = fnSigParamTy(p, fe)
     if fnSigTokOfTy(pt, fx) == "" || tyHoldsAllocName(pt) { return true }
   }
   return false
@@ -1438,7 +1444,7 @@ export function cloSigKeyExt(fe: i32) {
     let key = ""
     let pi = 0
     while pi < params.length {
-      const tok = cloParamTok(params[pi])
+      const tok = cloParamTok(fe, pi, params[pi])
       if tok == "" { return "" }
       key = key + tok
       pi = pi + 1
@@ -2580,7 +2586,7 @@ function letHeldTyOf(letIx: i32, init: i32, fnIx: i32): i32 {
     return -1
   }
   // A function value whose own type's set is tagged is held as that set's id (D15039).
-  if fnTagTyIsTagged(own) { return own }
+  if fnrepTyIsId(own) { return own }
   // An un-annotated holder of open functions delivered whole at a closed type holds its slot
   // fact there, as an annotation of that type would (D17729, D17756).
   const sf = letDeliveredSlotTy(letIx, own, fnIx)
@@ -5023,7 +5029,7 @@ function objLitTaggedFieldRow(objIx: i32, fnIx: i32): i32 {
     const ft = ot.objFieldTypes[i]
     const fv = objFieldVal(objIx, ot.objFieldNames[i])
     const vt = if fv >= 0 { nodeTyAt(fv, fnIx) } else { -1 }
-    const tagged = vt >= 0 && (fnTagTyIsTagged(vt) || fnTagHoldsTy(vt))
+    const tagged = vt >= 0 && (fnrepTyIsId(vt) || fnTagHoldsTy(vt))
     if tagged && vt != ft {
       tys.push(vt)
       moved = true
@@ -11908,7 +11914,7 @@ function unionNameOfExprGo(exprIx: i32, fnIx: i32) {
 // A tagged set's `F | null` is stored as its nullable id, `i32 | null`; any other type is itself.
 export function nulTagIdRepTy(t: i32): i32 {
   const n = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
-  return if n is TyNullable && !nhInnerOpen(n.nInner) && fnTagTyIsTagged(n.nInner) { mkNullableTy(TY_I32) } else { t }
+  return if n is TyNullable && !nhInnerOpen(n.nInner) && fnrepTyIsId(n.nInner) { mkNullableTy(TY_I32) } else { t }
 }
 
 // The union name a call `e` returns: a declared callee's annotated or inferred return, then the
@@ -11936,7 +11942,7 @@ function unionNameOfCall(e: Call, exprIx: i32, fnIx: i32): string {
         if arw >= 0 {
           // The call's own type, or its literal leaves widened, stands for the annotation's row
           // where the two fold to one row; a literal-union annotation folds to its base's.
-          const cty = nulTagIdRepTy(nodeTyIxOf(unwrapParen(exprIx)))
+          const cty = nulTagIdRepTy(fnrepStoredTyAt(unwrapParen(exprIx), fnIx))
           if unRowOfTyKey(cty) == arw || unRowOfTyKey(widenLitTy(cty)) == arw {
             unNameRowLast = arw
             return tyNameOf(fn.fnRet)
@@ -12107,7 +12113,7 @@ export function nicheReadRefOf(ix: i32, fnIx: i32): string {
   if inner < 0 || inner >= T.tys.length { return "" }
   return match tyAt(inner) {
     TyArray => "list"
-    TyFunc => if fnTagTyIsTagged(inner) { "" } else { "closure" }
+    TyFunc => if fnrepTyIsId(inner) { "" } else { "closure" }
     TyMap => "map"
     TyPrim | TyErr | TyObj | TyUnion | TyNullable | TyVar | TyLit | TyNeg => ""
   }
@@ -14793,10 +14799,10 @@ function identIsBoundClosureGo(readIx: i32, fnIx: i32): boolean {
   return false
 }
 
-// Whether expression `exprIx` of frame `fnIx` is a member id: the storage FNREP decided there,
-// else its type's set is tagged.
+// Whether expression `exprIx` of frame `fnIx` is a member id, at its type there (FNREP's decided
+// type first).
 export function exprTypedTagId(exprIx: i32, fnIx: i32): boolean {
-  return exprIx >= 0 && fnrepIdAt(exprIx, fnIx, nodeTyAt(exprIx, fnIx))
+  return exprIx >= 0 && fnrepTyIsId(nodeTyAt(exprIx, fnIx))
 }
 
 // True if the expression at `exprIx` evaluates to a function value (a closure

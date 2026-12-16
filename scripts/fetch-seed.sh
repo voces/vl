@@ -16,7 +16,9 @@ cd "$(dirname "$0")/.."
 
 REPO="${VL_SEED_REPO:-voces/vl}"
 TAG="${VL_SEED_TAG:-seed-latest}"
-ASSET="vl-compiler.wasm"
+# `$VL_SEED_ASSET` names another asset of the release: the release workflow fetches
+# `vl-compiler.native.wasm`, the native form its binary embeds, into the `$SEED` it names.
+ASSET="${VL_SEED_ASSET:-vl-compiler.wasm}"
 OUT="${SEED:-build/vl-compiler.wasm}"
 
 mkdir -p "$(dirname "$OUT")"
@@ -24,7 +26,7 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
 # `$VL_SEED_BASE` (a URL prefix, `file://` included) replaces the release download, for
-# a mirror and for tests/fetch_seed_test.ts. The checksum rules below apply to it too.
+# a mirror and for tests/vl-scripts/fetch_seed.test.vl. The checksum rules below apply to it too.
 fetch() {
   if [ -n "${VL_SEED_BASE:-}" ]; then
     curl -fsSL "$VL_SEED_BASE/$1" -o "$WORK/$1"

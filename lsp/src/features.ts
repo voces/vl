@@ -38,7 +38,6 @@ import { callSiteAt, repairedSource, signatureLabel } from "./signatureHelp.ts";
 import {
   builtinCompletionsFromWasm,
   type Completion,
-  displayableType,
   type DocRefResolver,
   docMarkdown,
   type DocumentHighlightSpan,
@@ -48,7 +47,6 @@ import {
   flatDocumentSymbols,
   importInsertionEdit,
   inlayHintsFromWasm,
-  isDisplayableType,
   keywordCompletions,
   type LspRange,
   memberCompletionsFromWasm,
@@ -440,9 +438,8 @@ type AtQuery<T> = (
 ) => Promise<T | undefined>;
 
 /**
- * Hover markdown for the word at `pos`. The ladder: an exact constant, a value
- * binding, a member access, a user `type` name, a builtin. A rung whose rendering
- * is not displayable VL falls through to the next.
+ * Hover markdown for the word at `pos`: an exact constant, else the seed's type
+ * ladder (`hoverTypeAt`: a binding, a member, a `type` name or a builtin).
  */
 export const hoverAt = async (
   text: string,
@@ -471,16 +468,10 @@ export const hoverAt = async (
     const { code, note } = exactConstHover(word, exact);
     return hoverMarkdown(code, doc, note);
   }
-  const effects = () => ask("effectsAt", checker.effectsAt);
-  const t = displayableType(await ask("hoverTypeAt", checker.hoverTypeAt));
-  if (t) return hoverMarkdown(`${word}: ${t}`, doc, await effects());
-  const mt = displayableType(await ask("memberTypeAt", checker.memberTypeAt));
-  if (mt) return hoverMarkdown(`${word}: ${mt}`, doc, await effects());
-  const at = displayableType(await ask("typeAliasAt", checker.typeAliasAt));
-  if (at) return hoverMarkdown(`${word}: ${at}`, doc);
-  // A builtin has no declaration, so no `///` block.
-  const b = checker.builtinCompletions?.().find((x) => x.name === word);
-  if (b && isDisplayableType(b.detail)) return hoverMarkdown(`${word}: ${b.detail}`);
+  // The seed's whole type ladder (`symHoverTypeAt`: binding, member, type name, already
+  // filtered), printed as given: `vl type` prints the same answer.
+  const t = await ask("hoverTypeAt", checker.hoverTypeAt);
+  if (t) return hoverMarkdown(`${word}: ${t}`, doc, await ask("effectsAt", checker.effectsAt));
   return null;
 };
 

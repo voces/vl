@@ -51,7 +51,7 @@ on:
         default: false
 
 # A bisect run's title names its commit and its red push; ci-bisect.yml reads it back. An hourly
-# master grade is titled `CI master grade`, which publish-seed.yml reads.
+# master grade is titled `CI master grade`; master-grade.yml and ci-bisect.sh read it.
 run-name: ${{ inputs.sha && format('CI bisect {0} for {1}', inputs.sha, inputs.bisect) || inputs.grade && 'CI master grade' || '' }}
 
 # Compile the seed for a FIXED x86 feature level, not the runner's CPU: a `.cwasm` sidecar's
@@ -134,7 +134,6 @@ jobs:
       - name: Doc checks (docs-only change)
         if: steps.docs_check.outputs.docs_only == 'true'
         run: |
-          deno test --preload tests/support/signal_guard.ts -A --no-check --parallel $(grep -v '^#' .github/docs-checks.txt | grep -v '^tests/node/' | grep -v '\.test\.vl$')
           node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test $(grep '^tests/node/' .github/docs-checks.txt)
           vl=$(grep -v '^#' .github/docs-checks.txt | grep '\.test\.vl$' || true)
           if [ -n "$vl" ]; then
@@ -524,7 +523,7 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
-      # The handoff to publish-seed.yml: a master push's proven fixpoint and the working seed
+      # The handoff to publish-seed.yml: a master grade's proven fixpoint and the working seed
       # derived from it, which this run's suites grade, so the publish of this commit reuses them
       # rather than rebuilding them (scripts/ci-published-seed.sh). A missing artifact costs the
       # publish its full path, never the proof.
@@ -1829,10 +1828,37 @@ jobs:
             echo "a released vl took a seed from the current directory: $where"
             exit 1
           fi
-          bytes="$(cd "$stale" && "$vl" seed | wc -c)"
-          embedded_bytes="$("$vl" seed | wc -c)"
-          if [ "$bytes" != "$embedded_bytes" ]; then
-            echo "the resolved seed changed with the current directory: $bytes vs $embedded_bytes"
+          # The seed's identity, from `--version`: a released `vl seed` refuses to emit the
+          # embedded native form, which only a native engine runs.
+          seen="$(cd "$stale" && "$vl" --version | grep '^seed:')"
+          home_seen="$("$vl" --version | grep '^seed:')"
+          if [ "$seen" != "$home_seen" ]; then
+            echo "the resolved seed changed with the current directory: $seen vs $home_seen"
+            exit 1
+          fi
+          if (cd "$stale" && "$vl" seed > /dev/null 2>&1); then
+            echo "a released vl seed wrote its embedded seed, which only its native engine runs"
             exit 1
           fi
           echo "a released vl: std out of the binary from $probe, dump round-trips, CWD ignored"
+
+  # A green master grade publishes its commit's seed: this job dispatches publish-seed.yml with the
+  # sha and this run, whose `seed` job uploaded the proven seed. A dispatch, not publish-seed's own
+  # `workflow_run` trigger: master-grade.yml starts the grade with GITHUB_TOKEN, and GitHub starts
+  # no `workflow_run` for a run that token triggered. Green is the run's own `success`: no needed
+  # job failed or was cancelled (a skipped one is a row this tier does not run).
+  publish-seed:
+    needs: [ci, seed, seed-fixpoint, ci-native, checks, vl-seed, checks-suites, ci-release-shape, ci-cost, ci-embed-seed]
+    if: always() && github.event_name == 'workflow_dispatch' && inputs.grade && github.ref == 'refs/heads/master' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: write
+    steps:
+      - name: Dispatch publish-seed for this commit
+        run: gh api -X POST "repos/$REPO/actions/workflows/publish-seed.yml/dispatches" -f ref=master -f "inputs[sha]=$SHA" -f "inputs[ci_run]=$RUN"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ inputs.sha || github.sha }}
+          RUN: ${{ github.run_id }}

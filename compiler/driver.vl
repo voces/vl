@@ -427,7 +427,6 @@ import { isAmbientTyName, tErr } from "./check_relate_core"
 import { jwSiteNode } from "./check_side_rows"
 import { declIsExportedFn } from "./check_exp_obs"
 import { ovHoleSites } from "./check_call_resolve"
-import { printDomainStr } from "./check_diag_text"
 import { canonRestoreSpellings } from "./check_canon_raw"
 import {
   discLeafCollect,
@@ -436,11 +435,6 @@ import {
 } from "./check_discarded"
 import { isBuiltinCallName } from "./check_getter_effects"
 import { T, TDiag, demangleMsg, nearNamesRead, tyIsPrimIx } from "./check_types"
-import {
-  fsIntrinsicCount,
-  fsIntrinsicNameAt,
-  fsIntrinsicSig,
-} from "./check_intrinsics"
 import {
   expInfCount,
   expInfMsgAt,
@@ -460,6 +454,7 @@ import {
   symConstAt,
   symDefAt,
   symDocAt,
+  symHoverTypeAt,
   symInlayColAt,
   symInlayCount,
   symInlayKindAt,
@@ -523,7 +518,6 @@ import {
   symTypeScanDocLen,
   symTypeScanNameCharAt,
   symTypeScanNameLen,
-  symTypeStrAt,
   symUfcsScanAt,
   symUfcsScanCount,
   symUfcsScanDetailCharAt,
@@ -2340,15 +2334,18 @@ export function checkSrcSym(): i32 {
   plusLinksClear()
   symSetEnabled(1)
   pipelineReset()
+  symCheckedRootIx = -1
   if modKeys.length > 0 {
     // The symbol tables need every module checked, so a symbol check never serves one.
     skMute = true
     const mrc = modCompile(0)
     skMute = false
+    symCheckedRootIx = modLastMerged
     return mrc
   }
   vcLoadToksEntry(vcSource())
   const root = parseProgram()
+  symCheckedRootIx = root
   if vcParseBlocked() { return 1 }
   // Banked for the lint that pairs with this check; a compile has no lint to serve.
   vcEpBank(vcSource(), root)
@@ -2613,20 +2610,18 @@ export function refAt(line: i32, col: i32, k: i32): i32 {
   return symRefAt(line, col, k)
 }
 
-// Hover-types: the rendered type string of the binding at (line, col), exposed
-// per-codepoint (the `rbyte*` idiom). `typeStrAt` computes the string and returns
-// its length; `typeStrCharAt(j)` reads code point `j` of it. A cursor off any
-// tracked binding yields a zero-length string.
-let symTyBuf: string = ""
-export function typeStrAt(line: i32, col: i32): i32 {
-  symTyBuf = symTypeStrAt(line, col)
-  return symTyBuf.length
+// Hover-types (`symHoverTypeAt`): the binding, member and type-name rungs in hover's order,
+// exposed per-codepoint (the `rbyte*` idiom): `hoverTypeStrAt` computes the string and returns
+// its length, `hoverTypeStrCharAt(j)` reads code point `j`. Zero length when no rung answers.
+let hoverTyBuf: string = ""
+export function hoverTypeStrAt(line: i32, col: i32): i32 {
+  hoverTyBuf = symHoverTypeAt(line, col)
+  return hoverTyBuf.length
 }
-export function typeStrLen(): i32 { return symTyBuf.length }
-export function typeStrCharAt(j: i32): i32 { return symTyBuf[j] }
+export function hoverTypeStrCharAt(j: i32): i32 { return hoverTyBuf[j] }
 
 // Exact-constant hover: the `symConstAt` lines for the name at (line, col), exposed
-// per-codepoint like `typeStrAt`; 0 length off an un-annotated literal `const`.
+// per-codepoint like `hoverTypeStrAt`; 0 length off an un-annotated literal `const`.
 let constBuf: string = ""
 export function constAt(line: i32, col: i32): i32 {
   constBuf = symConstAt(line, col)
@@ -2635,7 +2630,7 @@ export function constAt(line: i32, col: i32): i32 {
 export function constCharAt(j: i32): i32 { return constBuf[j] }
 
 // Doc hover: the `///` block above the declaration the name at (line, col) resolves to,
-// exposed per-codepoint like `typeStrAt`. "" when the declaration carries none, which is
+// exposed per-codepoint like `hoverTypeStrAt`. "" when the declaration carries none, which is
 // also what a `//` comment and a block separated by a blank line produce.
 let docBuf: string = ""
 export function docAt(line: i32, col: i32): i32 {
@@ -2646,7 +2641,7 @@ export function docCharAt(j: i32): i32 { return docBuf[j] }
 
 // Effects hover: the summary of the function the name at (line, col) resolves to — what it
 // writes, whether it allocates, its cost in steps and its host calls — exposed per-codepoint
-// like `typeStrAt`. "" when the name is not a declared function (function-effects-design §D).
+// like `hoverTypeStrAt`. "" when the name is not a declared function (function-effects-design §D).
 let effectsBuf: string = ""
 export function effectsAt(line: i32, col: i32): i32 {
   effectsBuf = ""
@@ -2667,7 +2662,7 @@ export function effectsDumpCharAt(j: i32): i32 { return effectsDumpBuf[j] }
 
 // Type-alias hover: the rendered type of the user `type` NAME (struct/union alias)
 // under (line, col) — its decl name or a use in an annotation — exposed
-// per-codepoint like `typeStrAt`. "" when the cursor is off a known user type.
+// per-codepoint like `hoverTypeStrAt`. "" when the cursor is off a known user type.
 let typeAliasBuf: string = ""
 export function typeAliasAt(line: i32, col: i32): i32 {
   typeAliasBuf = symTypeAliasAt(line, col)
@@ -2752,7 +2747,7 @@ export function expInfMsgLen(i: i32): i32 { return expInfMsgAt(i).length }
 export function expInfMsgByte(i: i32, j: i32): i32 { return expInfMsgAt(i)[j] }
 
 // Member hover: the rendered type string of the member access whose property name
-// is at (line, col) — `o.x`/`o?.y` — exposed per-codepoint like `typeStrAt`. A
+// is at (line, col) — `o.x`/`o?.y` — exposed per-codepoint like `hoverTypeStrAt`. A
 // cursor off any recorded member access yields a zero-length string.
 let memTyBuf: string = ""
 export function memberTypeStrAt(line: i32, col: i32): i32 {
@@ -2934,89 +2929,6 @@ export function ufcsScanDocLen(i: i32): i32 { return symUfcsScanDocLen(i) }
 export function ufcsScanDocCharAt(i: i32, j: i32): i32 {
   return symUfcsScanDocCharAt(i, j)
 }
-
-// Builtin completions: the compiler's builtin surface — type names, builtin
-// functions, and linear-memory intrinsics — kept here beside the compiler that owns
-// it. Static: `builtinScan` fills the table, accessors read each entry's name, kind
-// and detail type. Hand-listed since these are special-cased call arms with no scope entry.
-let blName: string[] = []
-let blKind: i32[] = []
-let blType: string[] = []
-function blPush(n: string, k: i32, t: string) {
-  blName.push(n)
-  blKind.push(k)
-  blType.push(t)
-}
-export function builtinScan(): i32 {
-  // Every type string below is read by a person as the completion `detail`, so it is
-  // spelled the way VL source spells a type, `(params) => ret`. Hand-written rather
-  // than rendered, which is the shape that can drift from `tyToStr`'s own answer.
-  blName = []
-  blKind = []
-  blType = []
-  blPush("i32", 0, "i32")
-  blPush("i64", 0, "i64")
-  blPush("f32", 0, "f32")
-  blPush("f64", 0, "f64")
-  blPush("boolean", 0, "boolean")
-  blPush("string", 0, "string")
-  // `print` is an overload set, not a polymorphic function, so the accepted set
-  // renders as a union of the reps that actually print. Advertised and enforced
-  // domain are literally one `printDomainStr()` (also `tyPrintsAsRef`'s refusal
-  // string), so they cannot drift. `toString` lives in `std:fmt` instead (spec STD2.3).
-  blPush("print", 1, "(" + printDomainStr() + ") => void")
-  blPush("fromCodePoint", 1, "(i32) => string")
-  blPush("fromCodePoints", 1, "(i32[]) => string")
-  // D1582 — the DETAIL names the type a completion produces, and `Map`/`Set` are
-  // not type names: the index signature is. Naming them here handed the one reader
-  // who could still be told the spelling a type that does not resolve.
-  blPush("Map", 1, "() => {[K]: V}")
-  blPush("Set", 1, "() => {[K]: boolean}")
-  // The linear-memory intrinsics that actually lower — only completed so a name that
-  // passes `vl check` cannot then fail at emit. The addresses are byte offsets and
-  // the ops match the wasm instructions' signatures exactly: `__load_i8__` sign-
-  // extends into the i32 result, `__load_u8__` zero-extends; stores are sign-agnostic.
-  blPush("__store_i32__", 1, "(i32, i32) => void")
-  blPush("__store_i64__", 1, "(i32, i64) => void")
-  blPush("__store_f32__", 1, "(i32, f32) => void")
-  blPush("__store_f64__", 1, "(i32, f64) => void")
-  blPush("__load_i32__", 1, "(i32) => i32")
-  blPush("__load_i8__", 1, "(i32) => i32")
-  blPush("__load_u8__", 1, "(i32) => i32")
-  blPush("__load_i16__", 1, "(i32) => i32")
-  blPush("__load_u16__", 1, "(i32) => i32")
-  blPush("__load_i64__", 1, "(i32) => i64")
-  blPush("__load_f32__", 1, "(i32) => f32")
-  blPush("__load_f64__", 1, "(i32) => f64")
-  blPush("__load_u8_i64__", 1, "(i32) => i64")
-  blPush("__load_u16_i64__", 1, "(i32) => i64")
-  blPush("__load_u32_i64__", 1, "(i32) => i64")
-  // `memory.size` is the CURRENT size in 64 KiB pages; `memory.grow` returns the
-  // size BEFORE the growth, or -1 if it failed.
-  blPush("__memory_size__", 1, "() => i32")
-  blPush("__memory_grow__", 1, "(i32) => i32")
-  // The build's `std:buffer` heap window: the first address it may hand out, and one past
-  // the last. `vl build --heap-base=/--heap-limit=` set them; 1024 and 2^31-8 otherwise.
-  blPush("__heap_base__", 1, "() => i32")
-  blPush("__heap_limit__", 1, "() => i32")
-  // std-internal: whether `vl build --shared-memory` declared the memory shared (no guarantee).
-  blPush("__memory_shared__", 1, "() => boolean")
-  // The host floor beneath `std:fs`, `std:args`, `std:process` and `std:env`, one row per
-  // slot of its table — the only host-imported intrinsics spellable in VL source. Not the
-  // surface an author reaches for, but a host embedder implementing the ABI needs them.
-  let fk = 0
-  while fk < fsIntrinsicCount() {
-    blPush(fsIntrinsicNameAt(fk), 1, fsIntrinsicSig(fk))
-    fk = fk + 1
-  }
-  return blName.length
-}
-export function builtinCount(): i32 { return blName.length }
-export function builtinNameLen(i: i32): i32 { return blName[i].length }
-export function builtinNameCharAt(i: i32, j: i32): i32 { return blName[i][j] }
-export function builtinKindAt(i: i32): i32 { return blKind[i] }
-export function builtinTypeLen(i: i32): i32 { return blType[i].length }
-export function builtinTypeCharAt(i: i32, j: i32): i32 { return blType[i][j] }
 
 // ── LSP lexical semantic tokens: keywords / operators / literals / comments ────
 // Needs no typecheck: `lexScan()` tokenizes the staged source and records, per
@@ -5076,6 +4988,9 @@ function modMintCollect(roots: i32[]): i32 {
 // The declaring module and source name behind module `m`'s public `name`, by the same chase.
 // The merged program root of the last module-mode check, for `stdExportsText`; -1 before one.
 let modLastMerged = -1
+// The program root the last `checkSrcSym` checked (the merged one in module mode), or -1.
+let symCheckedRootIx = -1
+export function symCheckedRoot(): i32 { return symCheckedRootIx }
 
 // `vl check --std-exports`: after a check of a graph that loads std's modules, one line per
 // value std declares for export (`exp <spec> <name>`, source order, `__` names left out),

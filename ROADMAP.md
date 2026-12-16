@@ -105,7 +105,7 @@ Owners and parkings are a coordinator ruling (2026-12-04).
 | `stackify` | STACK-1 | K1 strict ANF behind a flag, K2 the stackify pass |
 | `oracle` | ORACLE-1 | the function-value and instance generator in a gate |
 | `list-elem-fact` | ISSUES-7, with FNREP-9 | built as the second client of FNREP's class analysis. Acceptance: D18423, D18425, D18428, D18434, D18451, D18452, D18729 |
-| `op-admission` | ISSUES-9 | the string-literal-union Rule A is its first row; ISSUES-8's `isEquatable` and UNION-1's U7b consume it. Acceptance: D18054, D18147, D18179, D18214, D18484, D18486 |
+| `op-admission` | ISSUES-9 | the string-literal-union Rule A is its first row; ISSUES-8's `isEquatable` and UNION-1's U7b consume it. Acceptance: D18147, D18179, D18214, D18484, D18486 |
 | `eq-plan` | ISSUES-8 | the equality plan as ruled (`docs/architecture/proposals/eq-plan.md`). Acceptance: D18436, D18461, D18480, D18481, D18482 |
 | `views` | UNION-1, after U7 | Acceptance: D12454, D16331, D16706, D16786, D17003, D17004, D18106 |
 | `place-sig` | ruling pending a design note from FNREP-9 (check-time `placeSig` against emit-only FNREP) | Acceptance: D2101, D3470, D5018, D16095, D16453, D16836, D16860, D18300, D18328, D18353 |
@@ -247,7 +247,7 @@ Each consumer keeps its own list. Re-run an ask before scheduling it.
 - Completion and hover for the members a bound grants on `x: T` (`<T: Showable>`).
 - UFCS completion offers a workspace `f(self: T, ...)` only from a module already in the graph.
 - **Lossless recovery, stage 2.** Convert the remaining lossy skip sites one at a time. Each one makes
-  the recovery faithful and deletes its pin from `tests/vl_lossless_recovery_test.ts` (`docs/spec/diagnostics.md#d2-2`).
+  the recovery faithful and deletes its pin from `tests/vl/lossless_recovery.test.vl` (`docs/spec/diagnostics.md#d2-2`).
 - Hover for `Map`/`Set` members is unverified.
 - **Formatter.** `type` alias bodies are printed verbatim from the source span. Method-shorthand and
   the index and operator call desugars are not probed.

@@ -160,8 +160,8 @@ test(`deep nesting (native): ${FMT_N} levels, every ordered pair, formats`, { sk
 test("deep nesting (native): the small-stack fallback still exits 70, not an abort", { skip: !NATIVE }, async () => {
   await withFile(gen(levels(SHAPES[3][1], 3_000)), async (file) => {
     const run = await vl(["run", file, "--compiler", COMPILER], { VL_SEED_STACK: "default" });
-    if (run.code !== 70 || !run.err.includes("call stack")) {
-      throw new Error(`fallback vl run: want rc 70 and a call-stack report, got ${run.code}\n${run.err.slice(0, 600)}`);
+    if (run.code !== 70 || !run.err.includes("call stack") || !run.err.includes("small compiler stack")) {
+      throw new Error(`fallback vl run: want rc 70, a call-stack report and the small-stack note, got ${run.code}\n${run.err.slice(0, 600)}`);
     }
   });
 });

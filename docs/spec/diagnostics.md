@@ -82,7 +82,7 @@ rule of the language: either the program is legal and must build, or it is illeg
 
 <a id="d2-5"></a>**D2.5** `vl build`, `vl run` and `vl test` report a refused program's errors in `vl check`'s
 form: each error as `vl check` prints it, naming its severity, file, line and column, in `vl check`'s
-order, then `Found N errors.` with the stage that failed, `(parse error)`, `(type error)`, or
+order ([D4.6](#d4-6)), then `Found N errors.` with the stage that failed, `(parse error)`, `(type error)`, or
 `(emit error)` for a refusal after `vl check` accepted the program ([D2.4](#d2-4)). They report no
 findings ([D4.3](#d4-3)). `--concise` gives each the one-line form it gives `vl check`. `vl test`
 prints the report indented under the file's compile failure. `vl fmt` is outside this rule: it
@@ -98,6 +98,59 @@ line `<file>: error [1:16]` with that message, then `Found 1 error. (type error)
 
 > Why: A script or reader that matches one command's report must match every command's, and a
 > second format is a second contract to keep in step. A script matches the `--concise` form.
+
+<a id="d2-6"></a>**D2.6** An error about a `void` value that a call to an unannotated function produced,
+where that function's block body ends in a value it discards, a call's included ([expressions.md
+§E13.1](expressions.md#e13-1)), names the function and says to write `return` before its last
+expression, wherever the value is read. A function whose body ends in a statement has no value to
+name, and its callers' errors carry no note.
+
+> Status: the note is missing today where the value is indexed or interpolated, and where the
+> callee is generic, a lambda or a method (D19618).
+
+```vl
+function make(a: i32) {
+  const r = { v: a }
+  r // warns: this value is discarded; did you mean `return …`?
+}
+const m = make(1) // refused: `make(…)` returns no value (`void`), so it cannot initialize `m` — `make` ends in a value with no `return`
+print(make(2).v) // refused: member access '.v' on non-object void — `make` ends in a value with no `return`
+```
+
+```vl
+function g(a: i32) { print(a) }
+const x = g(1) // refused: `g(…)` returns no value (`void`), so it cannot initialize `x`
+```
+
+> Why: The errors fall at the callers, often many of them and far from the function, while the
+> one mistake is the missing `return`; a reader who sees only the first error must be told where
+> it is.
+
+<a id="d2-7"></a>**D2.7** A name of a type read where a value is wanted is told that it names a type, not a
+value; the note never changes what is refused. A member read `T.m` on a type that is not `flat`
+says so, unless `m` is `size` or a field of the record `T`, where the note is that only a `flat`
+type has a layout; over a union of string literals, it names the literal `m` spells, ignoring ASCII
+case, or else lists its first four literals. An undeclared name the compiler knows as another language's
+spelling of something VL spells otherwise (among them `Math`, `round`, `String`, `fromCharCode`) is
+told VL's spelling.
+
+```vl
+type FileKind = "file" | "dir"
+const k: FileKind = FileKind.Dir // refused: `FileKind` names a type, not a value, so `FileKind.Dir` reads nothing
+```
+
+```vl
+print(fromCharCode(72)) // refused: undeclared identifier 'fromCharCode' — VL builds a string from code points with `fromCodePoint(c)`
+```
+
+```vl
+flat type P = { x: i32 }
+print(P.size)
+```
+
+> Why: A reader arriving from another language writes its spelling first (an enum's member,
+> `Math.round`, `String.fromCharCode`), and the error is where it learns VL's: the member of a
+> union of literals is the literal itself, and a foreign name's note names the VL spelling.
 
 ## <a id="d3"></a>D3. Findings
 
@@ -265,6 +318,27 @@ removing a redundant annotation, removing an unused import (a whole import only 
 modules export the name, it adds the one whose export accepts the receiver's type, so
 `xs.lastIndexOf(1)` on a list gets `std:array`'s and on a string `std:str`'s. It compiles the file before keeping each edit, and declines an
 edit that would stop the file building.
+
+<a id="d4-6"></a>**D4.6** A text report, plain or `--concise`, lists the findings first and the errors last,
+each group in the order of the files the run checked, then line and column, so the errors stand
+just above the `Found …` summary and its notes ([D4.2](#d4-2)). A shown finding that explains an
+error (today only the discarded value of [D2.6](#d2-6)) prints immediately before the first error
+it explains, when the run reports both. `--json` keeps file, line and column order. `vl build`,
+`vl run` and `vl test` print no findings ([D4.3](#d4-3)), so their report is the errors alone.
+
+```vl
+const unused = 1
+const a: i32 = "x" // refused: `a`: expected i32, got "x"
+print(a)
+```
+
+`vl check --concise` on this program prints the warning for `unused`, then the error, then
+`Found 1 error, 1 warning. (type error)`.
+
+> Why: A reader often sees only the end of a report (a terminal's last screen, a tool that keeps
+> the last lines), and the errors are what it must act on; a warning that explains an error is
+> read with it. `--json` is read by a tool, which sorts or filters it itself, so it
+> keeps position order.
 
 ## <a id="d5"></a>D5. Exit codes
 

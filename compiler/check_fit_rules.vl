@@ -455,6 +455,7 @@ import {
   tsToTy,
   tyReadViewMeet,
   tyReadViewOf,
+  tyRecOrRecList,
   tySubstOpen,
   tyTestIsMember,
   tyTestMemberFit,
@@ -1574,8 +1575,8 @@ export function recIsFitsAcrossTags(cur: i32, chk: i32): boolean {
   return false
 }
 
-// Whether records `a` and `b` declare one set of field names: the reach of the field test the
-// emitter lowers over a lone record today (is-width step 3 widens it).
+// Whether records `a` and `b` declare one set of field names: a record of another set is laid
+// out under its own row, so it sits apart from `a`'s tag.
 function recSameFieldNames(a: i32, b: i32): boolean {
   const at = tyAt(a)
   const bt = tyAt(b)
@@ -12524,34 +12525,53 @@ export function isTestMeetOf(objTy: i32, chkTy: i32, variant: string): i32 {
   return if meet == -1 { tyTestMeet(objTy, chkTy) } else { meet }
 }
 
-// What a test of `chk` over `obj` tests: for a record, where every member is in or out of `chk`'s
-// arm set (`isArmSetFit`), the members in it, so `b is A` over `A | B | D` with every `B` an `A`
-// tests `A | B` (D4062, D4085, D18523); for any pattern, a read-only view of it is kept as itself.
-// -1 where some member only partly fits, or `chk` alone is in.
+// What a test of `chk` over `obj` tests, where every member is covered by `chk` or out of it: the
+// covered members, each a member `chk` does not deliver to (a wider record, a list of them, a
+// read-only view) kept as itself (D4062, D18523, T6.2). -1 where some member only partly fits,
+// or `chk` alone is in. A pattern of other kinds keeps only a read-only view.
 export function tyTestMeet(obj: i32, chk: i32): i32 {
   if chk < 0 { return -1 }
-  // Any other pattern meets only a read-only view of itself, which it narrows to (T6.2).
-  if !(tyAt(chk) is TyObj) { return tyReadViewMeet(obj, chk) }
+  // A pattern with no record or list of records among its members meets only a read-only view
+  // of itself, which it narrows to (T6.2).
+  if !tyHasRecMember(chk) { return tyReadViewMeet(obj, chk) }
+  const cms = tyTestMembers(chk)
   const keep: i32[] = []
-  let self = false
+  let selves = 0
   for m in tyTestMembers(obj) {
     const f = tyTestMemberFit(m, chk)
     if f == TT_PARTLY { return -1 }
     if f == TT_COVERED { keep.push(m) }
-    // A member each of whose values is a `chk` and the reverse is `chk` itself to the test.
-    // A read-only view of `chk` keeps its marks: the test narrows to it, never to `chk`.
-    if (
-      !tyReadViewOf(m, chk)
-      && (tyTestIsMember(m, chk)
-        || tySame(m, chk)
-        || f == TT_COVERED && assignable(chk, m))
-    ) {
-      self = true
+    // A member each of whose values is a member `c` of `chk` and the reverse is `c` itself to the
+    // test. A read-only view keeps its marks: the test narrows to it, never to `chk`.
+    let own = false
+    for c in cms {
+      own = own
+        || !tyReadViewOf(m, c)
+        && (tyTestIsMember(m, c)
+        || tySame(m, c)
+        || f == TT_COVERED && assignable(c, m))
     }
+    if own { selves = selves + 1 }
   }
-  if keep.length == 0 || (self && keep.length == 1) { return -1 }
+  // Every kept member the pattern's own: the test narrows to the pattern itself.
+  if keep.length == 0 || selves == keep.length { return -1 }
   if keep.length == 1 { return keep[0] }
   return mkUnionTy(keep)
+}
+
+// Whether `t`, a union or nullable read member-wise, has a record or list of records among its
+// members (`tyRecOrRecList`).
+function tyHasRecMember(t: i32): boolean {
+  if t < 0 { return false }
+  const a = tyAt(t)
+  if a is TyNullable { return tyHasRecMember(a.nInner) }
+  if a is TyUnion {
+    for m in a.uMembers {
+      if tyHasRecMember(m) { return true }
+    }
+    return false
+  }
+  return tyRecOrRecList(t)
 }
 
 // Whether narrowing a record `cur` to `chk` keeps its storage: a field narrowed to a string
@@ -12560,7 +12580,11 @@ export function tyTestMeet(obj: i32, chk: i32): i32 {
 export function recFitNarrowKeepsRep(cur: i32, chk: i32): boolean {
   const names: string[] = []
   const sets: i32[] = []
-  if recFitNarrowedFields(cur, chk, names, sets) != 1 { return true }
+  const shape = recFitNarrowedFields(cur, chk, names, sets)
+  // A `chk` the base does not deliver to (fewer fields, or a set reaching outside the base's)
+  // holds none of the base's other values.
+  if shape >= 0 && !assignable(chk, recFitBaseOf(cur)) { return false }
+  if shape != 1 { return true }
   for st in sets {
     for lex in tyLitSetMemberLexes(st) {
       if nameIsQuotedLeaf(lex) { return false }
@@ -12569,8 +12593,14 @@ export function recFitNarrowKeepsRep(cur: i32, chk: i32): boolean {
   return true
 }
 
-// For `r is B` over a single record `r: A` (or `A | null`) where every `B` is an `A` but not
-// the reverse, the fields `B` narrows and the type each must hold (D4058). -1 when the test is
+// `cur`, a record or a nullable one, without its `null`.
+function recFitBaseOf(cur: i32): i32 {
+  const t = tyAt(cur)
+  return if t is TyNullable { t.nInner } else { cur }
+}
+
+// For `r is B` over a single record `r: A` (or `A | null`) in `B`'s arm set by a field test, at
+// any width, the fields `B` narrows and the type each must hold (D4058). -1 when the test is
 // not that shape, 0 when a narrowed field is not a literal set over `A`'s (every narrowed field
 // still listed), else 1.
 export function recFitNarrowedFields(
@@ -12587,17 +12617,13 @@ export function recFitNarrowedFields(
   if ot is TyNullable { base = ot.nInner }
   if base < 0 { return -1 }
   const bt = tyAt(base)
-  // The field test is lowered over one field-name set, for a `chk` contained in the record;
-  // a wider record is is-width step 3's.
-  if !(bt is TyObj) || !objSigSame(ct, bt) || !recArmContains(base, chk) {
-    return -1
-  }
+  // The field test reads the fields `chk` names, at any width: `base` is in `chk`'s set by them.
+  if !(bt is TyObj) || isArmSetFit(chk, base) != TT_PARTLY { return -1 }
   let shape = 1
   let i = 0
   while i < ct.objFieldNames.length {
     const fb = ct.objFieldTypes[i]
     const at = strListIndexOf(bt.objFieldNames, ct.objFieldNames[i])
-    if at < 0 { return 0 }
     const fa = bt.objFieldTypes[at]
     if !assignable(fa, fb) {
       if tyLitSetMemberLexes(fb).length == 0 { shape = 0 }

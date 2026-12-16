@@ -128,6 +128,7 @@ line says how much.
 | [`std-resolve`](std-resolve.md) | `std:` resolves from exactly one root per compilation | built |
 | [`host-floor`](host-floor.md) | every host-floor import is one `FS_FLOOR` row; each host provides exactly the rows' names, with their signatures, and nothing else | partial |
 | [`fmt`](fmt.md) | `vl fmt` changes layout only: the output keeps the input's tokens and every comment's anchor, and is its own fixed point | partial |
+| [`type-query`](type-query.md) | hover and `vl type` answer a name's type with one ladder over one symbol check, so they print the same text | partial |
 | [`oracle`](oracle.md) | generated well-typed programs that check must build and match the oracle | built |
 | [`gen-erase`](gen-erase.md) | the typed generator erases an annotation only where inference yields the type it intended | partial |
 | [`typeof`](typeof.md) | every `typeof x` in the standing check pass resolves to the binding type that pass gives `x`'s declaration | partial |
@@ -155,6 +156,10 @@ line says how much.
 | [`phase-life`](proposals/phase-life.md) | every compiler table is released at the entry of the phase after its last reading phase, through the per-compile reset's registry; a read after release traps | planned |
 | [`write-sites`](proposals/write-sites.md) | every write to a place reaches every analysis that reads writes, through one enumeration of write sites and carriers | planned |
 | [`shape-walk`](proposals/shape-walk.md) | a shape function compiles to ordinary `inst` instances: its type match is decided at the key, an untaken arm is dead there, and a field walk is one sub-key per field | planned |
+| [`home-methods`](proposals/home-methods.md) | a built-in head's home module is its STD1 module, so a list's or a string's method call nothing in scope takes finds its std export with no import | planned |
+| [`field-defaults`](proposals/field-defaults.md) | a field's default is part of the record type's structure, read only by an object literal | deferred |
+| [`trig-names`](proposals/trig-names.md) | an undeclared stem of width-suffixed std exports is answered with those exports and the import | planned |
+| [`for-patterns`](proposals/for-patterns.md) | a pattern is a spelling of field reads of one value: each name bound as its plain spelling would be | planned |
 
 ## 6. Bootstrap and the seed
 
@@ -174,6 +179,19 @@ program compiled by the previous seed.
   (`scripts/optimize-seed.sh`), and it ships only when it compiles the compiler back to the
   fixpoint. Inlining stays off because an inlined seed needs about twice the V8 stack. Every
   ratchet reads the plain fixpoint (`scripts/fixpoint-seed.sh`), so no baseline moves with the optimizer.
+- **Native form.** Where a plain working seed exists, the host compiles with a native form only
+  when its name carries the SHA-256 of the working seed it replaces, on the large seed stack, in
+  an unmetered run; this prevents a native form derived from one seed running in place of
+  another, and an inlined seed reaching a small stack or a graded cost reading. A release binary
+  has only the native form (`vl-compiler.native.wasm`, published beside the plain seed and
+  fingerprinted with it): it runs it on any stack and in any run, a chosen deviation, so a compile
+  that overflows the small stack names that cause, and a release's cost readings are not the
+  graded ones. `refresh-compiler.sh --native` and the publish derive the form from the fixpoint
+  through `wasm-opt -O3`, inlining on, refused unless it compiles the compiler back to that
+  fixpoint (`--prove-fixpoint` after a codegen change). `vl seed` writes no embedded seed, so V8
+  consumers take the published `vl-compiler.wasm`. No release target (x86_64 and aarch64 Linux
+  and macOS, x86_64 Windows) is known to refuse the large stack's reservation; a host with a hard
+  stack limit or a 32-bit address space would.
 
 ## 7. How this directory works
 

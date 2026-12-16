@@ -36,11 +36,14 @@ import {
   pcPteeSet,
 } from "./place_class"
 import {
+  PLAN_BUNDLE,
+  PLAN_CLOSURE,
+  PLAN_TAG,
   fnrepBundleSet,
   fnrepBundleTy,
   fnrepBundleTySet,
-  fnrepCallFieldSet,
-  fnrepCallStorageSet,
+  fnrepCallPlanSet,
+  fnrepCallPlansClear,
   fnrepCallsReset,
   fnrepConvSet,
   fnrepConvsReset,
@@ -262,7 +265,7 @@ import { fvaIsMaker } from "./check_assignable"
 import { callKeyedOwn, callOwnSigTy } from "./fnrep_call_key"
 import { globalIndexOfSid } from "./emit_fn_ret_kinds"
 import { globalIsNonConst } from "./emit_query"
-import { monoGenericAliasFe } from "./emit_mono"
+import { genericAliasFeOf } from "./generic_alias"
 import {
   elabFnSetTyMintSet,
   fnSetDecidedTag,
@@ -283,7 +286,12 @@ import { fnTagLateMove } from "./check_fn_tag_facts"
 import { gckDrop } from "./emit_nullable_rets"
 import { rlSlotOfTyOrTwin, structRowOfRecordTy } from "./emit_shape_rows"
 import { irTyOpen } from "./ir_verify"
-import { cloSigKeyExt, envSlotShift, readRepMemoAdvance } from "./emit_classify"
+import {
+  captureNamesOf,
+  cloSigKeyExt,
+  envSlotShift,
+  readRepMemoAdvance,
+} from "./emit_classify"
 import { cloSigPosOfKey, cloSigTypeIdxAt } from "./emit_fn_ret_kinds"
 import { sigKeyOfTy } from "./emit_sig_tokens"
 import { bundleSigsOfParam } from "./emit_bundle"
@@ -324,7 +332,7 @@ import {
   elabMemberKeyAt,
   elabSrcDecl,
 } from "./emit_elab"
-import { nodeTyAt, scopeTyAt } from "./emit_capture_frames"
+import { fnEnvIdxOf, nodeTyAt, scopeTyAt } from "./emit_capture_frames"
 import { unRowOfTyKey } from "./emit_union_tykey_text"
 import { assignable, widenLitTy } from "./check_relate_core"
 import { tySameSealed } from "./emit_ty_seal"
@@ -531,6 +539,10 @@ export let crDecl: i32[] = []
 export let crSlot: i32[] = []
 // The source node of each closure creation (`RMakeClo`'s `mcAt`), -1 for any other creation.
 let crMcAt: i32[] = []
+// The capture-free member closures a set id's conversion takes (`tagCloCreations`): place, slot, node.
+let tcCrPlace: i32[] = []
+let tcCrFe: i32[] = []
+let tcCrAt: i32[] = []
 // The first creation at each creation site (`convKey` of its slot and source node).
 let crSiteFirst: {[i64]: i32} = Map()
 // Container slots at a rep that is not a closure (a tagged id's bare `i32`): every list, map or
@@ -662,6 +674,9 @@ export function irFnrepReset() {
   crDecl = []
   crSlot = []
   crMcAt = []
+  tcCrPlace = []
+  tcCrFe = []
+  tcCrAt = []
   crSiteFirst = Map()
   sharedSlot = Map()
   instOrigOf = Map()
@@ -708,6 +723,11 @@ export function irFnrepReset() {
   fnrepLocalsReset()
   fnrepLeavesReset()
   fnrepCallsReset()
+  vcStorage = Map()
+  vcSet = Map()
+  vcField = Map()
+  vcFieldK = Map()
+  vcFieldSig = Map()
   unitArity = Map()
   unitParTys = Map()
   dvPlace = []
@@ -1979,6 +1999,31 @@ function mapFilterMoves(
   return 0
 }
 
+// A set id converted to a closure moves within one class; each member closure the conversion takes
+// at its own slot capturing nothing is a closure made at the conversion's node (`tcCrFe`), which
+// the class's Bundle serves as it serves its creations (`irFnrepConvNote`).
+function tagCloCreations(fnPos: i32, f: IrFn, dst: i32, r: RTagClo) {
+  flowVO(fnPos, f, dst, r.tcV)
+  const dP = varPlace(fnPos, f, dst)
+  let i = 0
+  while i < r.tcFes.length {
+    const fe = r.tcFes[i]
+    const j = if i < r.tcConv.length { r.tcConv[i] } else { -1 }
+    if dP >= 0
+      && r.tcAt >= 0
+      && fe >= 0
+      && j < 0
+      && captureNamesOf(fe).length == 0
+      && fnEnvIdxOf(fe) < 0 {
+      tcCrPlace.push(dP)
+      tcCrFe.push(fe)
+      tcCrAt.push(r.tcAt)
+    }
+    i = i + 1
+  }
+  return 0
+}
+
 // The closure of slot `fe` created into place `dP` from captures `env` at node `at` (-1: none
 // records the creation's node), each capture written into its env slot.
 function cloCreation(
@@ -2310,7 +2355,7 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
     RRecover => flowVO(fnPos, f, dst, r.rcV)
     RRetag => flowVO(fnPos, f, dst, r.rgV)
     RStage => flowVO(fnPos, f, dst, r.sgV)
-    RTagClo => flowVO(fnPos, f, dst, r.tcV)
+    RTagClo => tagCloCreations(fnPos, f, dst, r)
     RToBox => flowVO(fnPos, f, dst, r.bxV)
     RBoxRetag => flowVO(fnPos, f, dst, r.brV)
     RUnionStage => flowVO(fnPos, f, dst, r.usV)
@@ -2889,7 +2934,7 @@ export function irFnrepParamHolds(): i32 {
 function parHoldsApply(): i32 {
   let j = 0
   while j + 2 < parHolds.length {
-    fnrepParamSet(parHolds[j], parHolds[j + 1], parHolds[j + 2], 1)
+    fnrepParamSet(parHolds[j], parHolds[j + 1], parHolds[j + 2])
     j = j + 3
   }
   return 0
@@ -2926,12 +2971,12 @@ function parHoldRestore(u: i32, i: i32) {
   let j = 0
   while j + 2 < parHolds.length {
     if parHolds[j] == u && parHolds[j + 1] == i {
-      fnrepParamSet(u, i, parHolds[j + 2], 1)
+      fnrepParamSet(u, i, parHolds[j + 2])
       return 0
     }
     j = j + 3
   }
-  fnrepParamSet(u, i, -1, -1)
+  fnrepParamSet(u, i, -1)
   return 0
 }
 
@@ -3256,19 +3301,26 @@ function memberFitsAt(c: i32, fe: i32, v: i32): i32 {
   return if sigRefuses(own, sg) { 0 } else { 1 }
 }
 
-// The unit creation `c` (slot `fe`, own type `own`) is called through at closed key type `t`, as a
-// conversion entry: its own where it fits at a key other than its own (`ownKey`), else, for a
-// member with no environment, its declaration's unit keyed at `t` (`memberUnitAtTy`); -1 for its
-// own entry, or none.
-function keyUnitOf(c: i32, fe: i32, own: i32, t: i32, ownKey: boolean): i32 {
+// The unit a creation of member declaration `d` (-1 none; slot `fe`, own type `own`) is called
+// through at closed key type `t`, as a conversion entry: its own where it fits at a key other than
+// its own (`ownKey`), else, for a member with no environment, its declaration's unit keyed at `t`
+// (`memberUnitAtTy`); -1 for its own entry, or none.
+function keyUnitIn(
+  d: i32,
+  capturing: boolean,
+  fe: i32,
+  own: i32,
+  t: i32,
+  ownKey: boolean,
+): i32 {
   if ownFits(own, t) == 1 { return if ownKey { -1 } else { fe } }
-  if c < 0 || c >= crDecl.length { return -1 }
-  const u = memberUnitAtTyIn(crDecl[c], t, frameOf(fe))
+  if d < 0 { return -1 }
+  const u = memberUnitAtTyIn(d, t, frameOf(fe))
   if u < 0 || u == fe { return -1 }
-  if plainMember(c) {
+  if !capturing && nodeAt(d) is FuncDecl {
     return if envSlotShift(fnStmts[u]) == 0 { u } else { -1 }
   }
-  return if crCapturing[c] && sharesEnv(u, fe) { u } else { -1 }
+  return if capturing && sharesEnv(u, fe) { u } else { -1 }
 }
 
 // Whether a value of function type `own` fits a call at closed type `t`: 1 assignable, 0 not, -1
@@ -3292,13 +3344,15 @@ function closedFn(t: i32): boolean {
 // The type creation `c` has as a value of slot `fe`: that instance's own signature where its key
 // names it (`slotOwnTy`), else its declaration's type in the frame of the unit it is created in.
 function memberOwnTy(c: i32, fe: i32): i32 {
-  const inst = slotOwnTy(fe, crDecl[c])
+  return memberOwnTyIn(crDecl[c], crPlace[c], fe)
+}
+
+// `memberOwnTy` for a creation of member declaration `d` into place `p`.
+function memberOwnTyIn(d: i32, p: i32, fe: i32): i32 {
+  const inst = slotOwnTy(fe, d)
   if inst >= 0 { return inst }
-  const u = if crPlace[c] >= 0 && crPlace[c] < placeUnit.length { placeUnit[crPlace[c]] } else { -2 }
-  return nodeTyAt(
-    crDecl[c],
-    if u >= 0 && u < fnStmts.length { fnStmts[u] } else { -1 },
-  )
+  const u = if p >= 0 && p < placeUnit.length { placeUnit[p] } else { -2 }
+  return nodeTyAt(d, if u >= 0 && u < fnStmts.length { fnStmts[u] } else { -1 })
 }
 
 // The function type value call `v` is made at: its own signature where the builder keyed it there,
@@ -4079,7 +4133,8 @@ export function irFnrepRetype(): i32 {
   fnrepParamsReset()
   fnrepLocalsReset()
   fnrepLeavesReset()
-  fnrepCallsReset()
+  vcStorage = Map()
+  vcSet = Map()
   // Today's storage, which the decision overwrites where it decides a class.
   parHoldsApply()
   decRetypedResult = 0
@@ -4237,7 +4292,7 @@ export function irFnrepRetype(): i32 {
   for r9, i9 in decRoot {
     setKeyOf[r9] = membersKey(decMembers[i9]) + "|" + (unitsOfRoot[r9] ?? "")
   }
-  // Each place type's places, so a set's carriers are found from its types (`setHeldApart`).
+  // Each place type's places, so a set's carriers are found from its types.
   const tyPlaces: {[i32]: i32[]} = Map()
   let tq = 0
   while tq < placeTy.length {
@@ -4247,17 +4302,6 @@ export function irFnrepRetype(): i32 {
       tyPlaces[placeTy[tq]] = l
     }
     tq = tq + 1
-  }
-  // The set keys of the decided classes whose slots each container class holds.
-  const boxKeys: {[i32]: string[]} = Map()
-  for q0, cr0 in kidHome {
-    const di0 = decRoot[find(q0)] ?? -1
-    if di0 >= 0 && decKind[di0] != "closure" {
-      const ks0 = boxKeys[cr0] ?? []
-      const k0 = setKeyOf[find(q0)] ?? ""
-      if !strListHas(ks0, k0) { ks0.push(k0) }
-      boxKeys[cr0] = ks0
-    }
   }
   boxesMemo = Map()
   const allOf: {[i32]: i32[]} = Map()
@@ -4283,6 +4327,8 @@ export function irFnrepRetype(): i32 {
   const rtMoved: boolean[] = []
   const agreeing: {[i32]: boolean} = Map()
   const rtLeaves: i32[][] = []
+  // Per re-typed class, whether the check tags its members' set (`s0`): the storage an undo restores.
+  const rtTag0: boolean[] = []
   const rtCalls: i32[][] = []
   const rtArms: i32[][][] = []
   const rtResU: i32[][] = []
@@ -4411,7 +4457,7 @@ export function irFnrepRetype(): i32 {
         flipArms[flipCallKey(calls[ci])] = callArms[ci]
         ci = ci + 1
       }
-      for v in calls { callStorageNote(v, 1) }
+      for v in calls { callStorageNote(v, 1, fnTagSetOfMembers(sortedI32(ms))) }
       for q in ps {
         const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
         if u >= 0 { units[u] = true }
@@ -4451,7 +4497,7 @@ export function irFnrepRetype(): i32 {
     let genericAlias = false
     for q in ps {
       const gd = if placeKind[q] == "g" { placeNodeOf(q) } else { -1 }
-      if gd >= 0 && monoGenericAliasFe(gd) >= 0 { genericAlias = true }
+      if gd >= 0 && genericAliasFeOf(gd) >= 0 { genericAlias = true }
     }
     if genericAlias {
       decHeldGenericAlias = decHeldGenericAlias + 1
@@ -4610,15 +4656,16 @@ export function irFnrepRetype(): i32 {
     // A set's storage is fixed when it is minted: a Tag class whose members' set is not tagged
     // takes the set its siblings share, tagged at its mint (`fnSetDecidedTag`).
     const s0 = if kind == "closure" { -1 } else { fnTagSetOfMembers(sorted) }
-    // A set a type outside this class and its containers carries keeps that storage there, and
-    // no conversion makes a closure-held value of it an id: such a class keeps today's storage.
+    // A class with no re-typed container, or one held in a keyed container, whose members' set has
+    // a type keeps today's storage: its instances are keyed by that type's storage (R4-4). So does
+    // one whose set a place of no decided class carries: a flow the walk did not follow.
     if (
       s0 >= 0
       && !fnTagSetIsTagged(s0)
       && fnTagSetTy(s0) >= 0
       && (recN.length == 0
         || keyedContainer(recN)
-        || setHeldApart(s0, r, recN, setKeyOf[r] ?? "", boxKeys, setKeyOf, tyPlaces))
+        || setCarriedUndecided(s0, r, recN, tyPlaces))
     ) {
       decHeldSharedSet = decHeldSharedSet + 1
       decWhy[r] = "held-shared-set"
@@ -4787,12 +4834,12 @@ export function irFnrepRetype(): i32 {
       }
       r2 = r2 + 2
     }
-    // A keyed unit's parameter is typed by its key's signature, which no node re-type reaches: the
-    // builder reads the decided storage of its parameter place instead (`fnrepParamTyOf`).
+    // Every unit's parameter is stored at the decided storage of its parameter place, by slot
+    // (`fnrepParamTyOf`): a keyed unit's is typed by its key's signature, which no re-type reaches.
     const parQ: i32[] = []
     for q in ps {
       const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
-      const tabled = u >= 0 && (elabKeyAtPos(u) >= 0 || paramUntyped(u, q))
+      const tabled = u >= 0
       const qt = if placeKind[q] == "p" && tabled { keyedParTy(ps, u, q) } else { -1 }
       if qt >= 0 {
         parQ.push(q)
@@ -4800,7 +4847,7 @@ export function irFnrepRetype(): i32 {
         const pi = (placeParSlot[q] ?? -1) - envSlotShift(fnStmts[u])
         const was = fnOwnParamKind(u, pi)
         if pt != qt || was != (repSigKindOfTy(pt) ?? was) { moved = true }
-        fnrepParamSet(u, pi, pt, leafTagFlag(pt, s))
+        fnrepParamSet(u, pi, pt)
       }
     }
     // A container a result or tabled parameter carries takes its slot's storage there.
@@ -4837,12 +4884,7 @@ export function irFnrepRetype(): i32 {
         fnrepResultSet(u, ct)
       } else {
         parQ.push(q)
-        fnrepParamSet(
-          u,
-          (placeParSlot[q] ?? -1) - envSlotShift(fnStmts[u]),
-          ct,
-          -1,
-        )
+        fnrepParamSet(u, (placeParSlot[q] ?? -1) - envSlotShift(fnStmts[u]), ct)
       }
     }
     let ru = 0
@@ -4866,6 +4908,7 @@ export function irFnrepRetype(): i32 {
       if namesMember(crNode[c2]) {
         leaves.push(crUnit[c2])
         leaves.push(idCanon(crNode[c2]))
+        leaves.push(crDecl[c2])
         if (if s >= 0 { crDecl[c2] } else { -1 }) != fnTagLeafId(crNode[c2]) {
           moved = true
         }
@@ -4880,7 +4923,14 @@ export function irFnrepRetype(): i32 {
     // node's, parameter's, result's or leaf's answer) keeps today's storage, unwritten: nothing
     // is rebuilt for it, so its tables answer only where they equal the built code.
     if !differs && moved {
-      undoRetype(nodes, olds, recN, recOlds, leaves)
+      undoRetype(
+        nodes,
+        olds,
+        recN,
+        recOlds,
+        leaves,
+        s0 >= 0 && fnTagSetIsTagged(s0),
+      )
       keyedTablesClear(parQ)
       for u1 in resU { fnrepResultSet(u1, -1) }
       decHeldAgreesMoved = decHeldAgreesMoved + 1
@@ -4905,7 +4955,14 @@ export function irFnrepRetype(): i32 {
     if rowless || !readers {
       for u0 in resU { fnrepResultSet(u0, -1) }
       keyedTablesClear(parQ)
-      undoRetype(nodes, olds, recN, recOlds, leaves)
+      undoRetype(
+        nodes,
+        olds,
+        recN,
+        recOlds,
+        leaves,
+        s0 >= 0 && fnTagSetIsTagged(s0),
+      )
       undone = undone + 1
       if rowless {
         decHeldRecordRow = decHeldRecordRow + 1
@@ -4934,6 +4991,7 @@ export function irFnrepRetype(): i32 {
     rtDecided.push(s != s0)
     rtMoved.push(moved)
     rtLeaves.push(leaves)
+    rtTag0.push(s0 >= 0 && fnTagSetIsTagged(s0))
     rtCalls.push(calls)
     rtArms.push(callArms)
     rtResU.push(resU)
@@ -5027,6 +5085,7 @@ export function irFnrepRetype(): i32 {
         rtRecN[k2],
         rtRecOlds[k2],
         rtLeaves[k2],
+        rtTag0[k2],
       )
       if rtMoved[k2] { decRetyped = decRetyped - 1 }
       if rtMoved[k2] && rtRecN[k2].length > 0 {
@@ -5054,7 +5113,9 @@ export function irFnrepRetype(): i32 {
     }
     const calls = rtCalls[k3]
     const arms = rtArms[k3]
-    for v in calls { callStorageNote(v, if rtS[k3] >= 0 { 1 } else { 0 }) }
+    for v in calls {
+      callStorageNote(v, if rtS[k3] >= 0 { 1 } else { 0 }, rtS[k3])
+    }
     let ci2 = 0
     while ci2 < arms.length {
       flipArms[flipCallKey(calls[ci2])] = arms[ci2]
@@ -5278,57 +5339,26 @@ function recordInList(nm: string[]): boolean {
   return false
 }
 
-// Whether a place outside class `r`, and not on one of its re-typed containers `recN` (node,
-// frame pairs), holds a type carrying set `s`: marking `s` tagged would move that place's storage
-// too, and nothing re-types it. A class of the same members `key`, or a container holding one
-// (`boxKeys`), decides the same set with it, undone with it where one of them is held (`heldSets`).
-function setHeldApart(
-  s: i32,
-  r: i32,
-  recN: i32[],
-  key: string,
-  boxKeys: {[i32]: string[]},
-  setKeyOf: {[i32]: string},
-  tyPlaces: {[i32]: i32[]},
-): boolean {
-  const boxes: {[i32]: boolean} = Map()
-  let i = 0
-  while i < recN.length {
-    boxes[recN[i]] = true
-    i = i + 2
-  }
-  const same: {[i32]: boolean} = Map()
-  for t in tysCarryingSet(s) {
-    for q in tyPlaces[t] ?? [] {
-      const rq = find(q)
-      if rq == r || (boxes[placeNodeOf(q)] ?? false) { continue }
-      if !same.has(rq) {
-        const di = decRoot[rq] ?? -1
-        same[rq] = di >= 0
-          && decKind[di] != "closure"
-          && (setKeyOf[rq] ?? "") == key
-          || strListHas(boxKeys[rq] ?? [], key)
-      }
-      if !(same[rq] ?? false) { return true }
-    }
-  }
-  return false
-}
-
 // Restores the types a class's re-type gave its nodes `nodes` and containers `recN` (node, frame
-// pairs) from `olds`/`recOlds` (their types), and clears the decided leaves `leaves` (unit,
-// source pairs). A set's storage is fixed when it is minted, so no undo touches it.
+// pairs) from `olds`/`recOlds` (their types), and its leaves `leaves` (unit, source, member) to
+// the restored storage: the member's id where the check tags its set (`tag0`), else none. A set's
+// storage is fixed when it is minted, so no undo touches it.
 function undoRetype(
   nodes: i32[],
   olds: i32[],
   recN: i32[],
   recOlds: i32[],
   leaves: i32[],
+  tag0: boolean,
 ) {
   let l3 = 0
   while l3 < leaves.length {
-    fnrepLeafSet(leaves[l3], leaves[l3 + 1], -1)
-    l3 = l3 + 2
+    fnrepLeafSet(
+      leaves[l3],
+      leaves[l3 + 1],
+      if tag0 { leaves[l3 + 2] } else { -2 },
+    )
+    l3 = l3 + 3
   }
   let i3 = 0
   while i3 < nodes.length {
@@ -5439,10 +5469,49 @@ function flipArmsOf(v: i32, crs: i32[]): i32[] {
   return arms
 }
 
-// Records value call `v`'s decided storage at its unit and source, the key `flipCallKey` takes.
-function callStorageNote(v: i32, tagged: i32) {
-  const u = vcUnit[v]
-  return if u == -2 { 0 } else { fnrepCallStorageSet(u, idCanon(vcAt[v]), tagged) }
+// By value call: the storage the decision gave it (1 a tag, 0 a closure), and the bundle field its
+// class's conversion note gave it, with that bundle's key count and `$fnsig` type.
+let vcStorage: {[i32]: i32} = Map()
+let vcSet: {[i32]: i32} = Map()
+let vcField: {[i32]: i32} = Map()
+let vcFieldK: {[i32]: i32} = Map()
+let vcFieldSig: {[i32]: i32} = Map()
+
+// Notes value call `v`'s decided storage, for its plan (`irFnrepCallPlans`).
+function callStorageNote(v: i32, tagged: i32, set: i32) {
+  vcStorage[v] = tagged
+  vcSet[v] = set
+  return 0
+}
+
+// The one producer of call plans: each value call the decision kept, written once at its unit and
+// source, the key `flipCallKey` takes. A call its class's conversion note gave a field reads it.
+export function irFnrepCallPlans() {
+  fnrepCallPlansClear()
+  let v = 0
+  while v < vcUnit.length {
+    const u = vcUnit[v]
+    const tagged = vcStorage[v] ?? -1
+    const f = vcField[v] ?? -1
+    const kind = if tagged == 1 { PLAN_TAG } else if f >= 0 { PLAN_BUNDLE } else { PLAN_CLOSURE }
+    if u != -2 && (tagged >= 0 || f >= 0) {
+      // One plan per call: a tag beside a bundle field, or a second plan, is the decision's fault.
+      if tagged == 1 && f >= 0
+        || !fnrepCallPlanSet(
+          u,
+          idCanon(vcAt[v]),
+          kind,
+          vcFieldK[v] ?? 0,
+          f,
+          vcFieldSig[v] ?? -1,
+          if tagged == 1 { vcSet[v] ?? -1 } else { -1 },
+        ) {
+        emitFail("internal compiler error: a value call takes two call plans")
+      }
+    }
+    v = v + 1
+  }
+  return 0
 }
 
 function flipCallKey(v: i32): i64 {
@@ -5867,8 +5936,8 @@ function containerSigPlaces(
   return true
 }
 
-// Whether each place of `qs` is a result of a unit, or a parameter the builder reads from the
-// decided table (a keyed unit's, or one its frame leaves untyped), and has a type.
+// Whether each place of `qs` is a result of a unit, or a parameter whose container the builder
+// reads from the decided table (a keyed unit's, or one its frame leaves untyped), and has a type.
 function sigTabled(qs: i32[]): boolean {
   for q in qs {
     const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
@@ -6146,6 +6215,8 @@ function unionsHaveRows(t: i32, nm: string): boolean {
     const o = if cur >= 0 && cur < T.tys.length { tyAt(cur) } else { null }
     const u = if o is TyNullable { o.nInner } else { cur }
     if u >= 0 && u < T.tys.length && tyAt(u) is TyUnion {
+      // A union admitting `null` has no twin row holding the moved record (D19601).
+      if o is TyNullable || unionAdmitsNull(u) { return false }
       const ur = unRowOfTyKey(u)
       if ur < 0 || !fnrepTwinUnionUsable(ur) { return false }
       // Only a record member has a twin under its origin's box tag; another moved member would
@@ -6157,6 +6228,16 @@ function unionsHaveRows(t: i32, nm: string): boolean {
     if cur < 0 { return true }
   }
   return true
+}
+
+// Whether union `t` has a `null` member.
+function unionAdmitsNull(t: i32): boolean {
+  const o = tyAt(t)
+  if !(o is TyUnion) { return false }
+  for m in o.uMembers {
+    if m < 0 || isNullTy(m) { return true }
+  }
+  return false
 }
 
 // The one member of union type `t` that has slot `nm`, or -1 when none or several do.
@@ -6244,8 +6325,8 @@ function paramTabled(ps: i32[], pn: i32): boolean {
   return false
 }
 
-// The function type the decided-parameter table records for parameter place `q` of unit `u`, keyed
-// or leaving it untyped (`fnrepParamSet`, by its wasm slot), or -1 where the builder does not read the table there: a
+// The function type the decided-parameter table records for parameter place `q` of unit `u`
+// (`fnrepParamSet`, by its wasm slot), or -1 where the builder does not read the table there: a
 // capture, a bundle parameter, or a type that is not one function type. An open one is served: a
 // call through it at a signature a member's unit does not take is a trap stub (`armUnitAt`).
 function keyedParTy(ps: i32[], u: i32, q: i32): i32 {
@@ -6302,6 +6383,34 @@ function capturePar(u: i32, q: i32): boolean {
   return fd is FuncDecl && sl >= 0 && (i < 0 || i >= fd.fnParams.length)
 }
 
+// Whether a place outside class `r` and its re-typed containers `recN` (node, frame pairs), in no
+// class the decision decides, holds a type carrying set `s`: a flow into the class the walk did
+// not follow, which a set minted for the class would not reach.
+function setCarriedUndecided(
+  s: i32,
+  r: i32,
+  recN: i32[],
+  tyPlaces: {[i32]: i32[]},
+): boolean {
+  const boxes: {[i32]: boolean} = Map()
+  let i = 0
+  while i < recN.length {
+    boxes[recN[i]] = true
+    i = i + 2
+  }
+  for t in tysCarryingSet(s) {
+    for q in tyPlaces[t] ?? [] {
+      const rq = find(q)
+      if rq != r
+        && !(boxes[placeNodeOf(q)] ?? false)
+        && (decRoot[rq] ?? -1) < 0 {
+        return true
+      }
+    }
+  }
+  return false
+}
+
 // The keyed unit whose frame is `fx`, or -1: a generic instance, built from a copy of its template.
 // Whether a container of `recN` (node, frame pairs) sits in a keyed unit, whose literal builds at
 // the rep stamped before this decision: such a class keeps a set it shares held.
@@ -6335,21 +6444,14 @@ function builtTyIn(n: i32, fx: i32): i32 {
 
 // Re-types node `n` of frame `fx` to `t` for set `s` (-1 a closure); `s` -2 restores `t`, the type
 // read before. The node is written to the decided-node table by its unit's slot (-1 the module) and
-// its source; the table's tag flag is a function-typed node's kind, the one the locals layout reads
-// (`fnOwnLetKind`). An unkeyed frame's node is also written to its column, past the check's set pin.
+// its source; an unkeyed frame's node is also written to its column, past the check's set pin.
 function retypeNodeAt(n: i32, fx: i32, t: i32, s: i32) {
   const u = if fx >= 0 { fnStmtsPosOf(fx) } else { -1 }
   if fx < 0 || u >= 0 {
     if s == -2 {
-      fnrepLocalSet(u, idCanon(n), -1, -1)
+      fnrepLocalSet(u, idCanon(n), -1)
     } else {
-      const fn = t >= 0 && t < T.tys.length && tyAt(t) is TyFunc
-      fnrepLocalSet(
-        u,
-        idCanon(n),
-        t,
-        if !fn { -1 } else if s >= 0 { 1 } else { 0 },
-      )
+      fnrepLocalSet(u, idCanon(n), t)
     }
   }
   if keyedPos(fx) < 0 { nodeTyRecordDecided(fx, n, t) }
@@ -7568,12 +7670,52 @@ function keyIndexOf(ks: string[], ts: i32[], key: string, t: i32): i32 {
   return -1
 }
 
+// A class's Bundle layout as text: each key with its sealed type, in field order.
+function layoutText(ks: string[], ts: i32[]): string {
+  let lay = ""
+  let li = 0
+  for t in ts {
+    lay = lay + ks[li] + "=" + i32ToStr(t) + ";"
+    li = li + 1
+  }
+  return lay
+}
+
+// A creation's entries at keys `ks` of sealed types `ts`: at each, its member's unit there as a
+// conversion entry (`fnrepConvSet`), else -1 for its own slot.
+function bundleRow(
+  d: i32,
+  capturing: boolean,
+  fe: i32,
+  own: i32,
+  ks: string[],
+  ts: i32[],
+): i32[] {
+  const sigOk = cloSigKeyExt(fe) != "" && !cloLifted(fe)
+  const js: i32[] = []
+  let i = 0
+  while i < ks.length {
+    const ft = tyAt(ts[i])
+    const at = cloSigTypeIdxAt(cloSigPosOfKey(ks[i]))
+    const ownKey = at == cloSigTypeIdxAt(cloSigPosOfKey(cloSigKeyExt(fe)))
+    const u = if !sigOk || !(ft is TyFunc) { -1 } else { keyUnitIn(d, capturing, fe, own, ts[i], ownKey) }
+    js.push(
+      if u >= 0 && ft is TyFunc { fnrepConvSet(u, ks[i], ft.fnParamTypes, ft.fnRet) } else { -1 },
+    )
+    i = i + 1
+  }
+  return js
+}
+
 // member-at-signature: a class stored as closures whose calls the walk all recorded, one type per
 // `$fnsig` key, none at another class's call node, gives each recorded
 // creation one entry per key (`fnrepBundleSet`): its slot's own at its own key, else a conversion
 // entry of the member's unit at the key (`keyUnitOf`), else its own.
 export function irFnrepConvNote() {
   fnrepConvsReset()
+  vcField = Map()
+  vcFieldK = Map()
+  vcFieldSig = Map()
   const unseen = unseenCallClasses()
   // The decision ran before the walk's last joins: its outcomes by today's root, none where two
   // outcomes have since met.
@@ -7667,12 +7809,7 @@ export function irFnrepConvNote() {
   const siteOf: {[i64]: i32} = Map()
   const siteKeys: {[i64]: string} = Map()
   for r, ks in keysOf {
-    let lay = ""
-    let li = 0
-    for t in tysOf[r] ?? [] {
-      lay = lay + ks[li] + "=" + i32ToStr(t) + ";"
-      li = li + 1
-    }
+    const lay = layoutText(ks, tysOf[r] ?? [])
     for cs in byClass[r] ?? [] {
       const site = convKey(crSlot[cs], crMcAt[cs])
       const o = siteOf[site] ?? r
@@ -7684,6 +7821,21 @@ export function irFnrepConvNote() {
       siteKeys[site] = lay
     }
   }
+  // A crossing's site is served only where every class reaching it, none of them a creation's, has
+  // one layout: a site's entries are read at its own layout's fields.
+  const tcLay: {[i64]: string} = Map()
+  const tcSplit: {[i64]: boolean} = Map()
+  let ts0 = 0
+  while ts0 < tcCrPlace.length {
+    const site = convKey(tcCrFe[ts0], tcCrAt[ts0])
+    const rr = find(tcCrPlace[ts0])
+    const lay = layoutText(keysOf[rr] ?? [], tysOf[rr] ?? [])
+    if siteOf.has(site) || tcLay.has(site) && tcLay[site] != lay {
+      tcSplit[site] = true
+    }
+    tcLay[site] = lay
+    ts0 = ts0 + 1
+  }
   for r, ks in keysOf {
     if bad[r] ?? false { continue }
     const ts = tysOf[r] ?? []
@@ -7691,21 +7843,19 @@ export function irFnrepConvNote() {
     let any = false
     for c2 in byClass[r] ?? [] {
       const fe = crSlot[c2]
-      const own = memberOwnTy(c2, fe)
-      const sigOk = cloSigKeyExt(fe) != "" && !cloLifted(fe)
-      const js: i32[] = []
+      const js = bundleRow(
+        crDecl[c2],
+        crCapturing[c2],
+        fe,
+        memberOwnTy(c2, fe),
+        ks,
+        ts,
+      )
       let i = 0
-      while i < ks.length {
-        const ft = tyAt(ts[i])
-        const at = cloSigTypeIdxAt(cloSigPosOfKey(ks[i]))
-        const ownKey = at == cloSigTypeIdxAt(cloSigPosOfKey(cloSigKeyExt(fe)))
-        const u = if !sigOk || !(ft is TyFunc) { -1 } else { keyUnitOf(c2, fe, own, ts[i], ownKey) }
-        if u >= 0 && ft is TyFunc {
-          js.push(fnrepConvSet(u, ks[i], ft.fnParamTypes, ft.fnRet))
-          conv[convKey(c2, at)] = true
+      while i < js.length {
+        if js[i] >= 0 {
+          conv[convKey(c2, cloSigTypeIdxAt(cloSigPosOfKey(ks[i])))] = true
           any = true
-        } else {
-          js.push(-1)
         }
         i = i + 1
       }
@@ -7748,6 +7898,19 @@ export function irFnrepConvNote() {
       fnrepBundleSet(crSlot[c3], crMcAt[c3], rows[ci])
       ci = ci + 1
     }
+    // A member closure a set id's conversion takes into the class is built with the class's
+    // fields, as its creations are; a conversion site another class already serves is left as is.
+    let tc = 0
+    while tc < tcCrPlace.length {
+      const fe = tcCrFe[tc]
+      const site = convKey(fe, tcCrAt[tc])
+      if find(tcCrPlace[tc]) == r && !(tcSplit[site] ?? false) {
+        const d = memberOfSlot(fe)
+        const own = memberOwnTyIn(d, tcCrPlace[tc], fe)
+        fnrepBundleSet(fe, tcCrAt[tc], bundleRow(d, false, fe, own, ks, ts))
+      }
+      tc = tc + 1
+    }
     let w = 0
     while w < vcPlace.length {
       const q = vcPlace[w]
@@ -7758,13 +7921,9 @@ export function irFnrepConvNote() {
           keyAt[vcFnsig[w]] ?? "",
           sealedCallTy(w),
         )
-        fnrepCallFieldSet(
-          placeUnit[q],
-          idCanon(vcAt[w]),
-          i2,
-          ks.length,
-          vcFnsig[w],
-        )
+        vcField[w] = i2
+        vcFieldK[w] = ks.length
+        vcFieldSig[w] = vcFnsig[w]
       }
       w = w + 1
     }
@@ -7986,11 +8145,4 @@ function fnLeafTy(t: i32): boolean {
   const o = tyAt(t)
   if o is TyNullable && o.nJoin == 0 { return fnLeafTy(o.nInner) }
   return o is TyFunc
-}
-
-// A decided parameter's tag flag at storage `t` of set `s`: a function type's id (1) or closure
-// (0); a nullable one takes none, its readers reading the type.
-function leafTagFlag(t: i32, s: i32): i32 {
-  if !(tyAt(t) is TyFunc) { return -1 }
-  return if s >= 0 { 1 } else { 0 }
 }

@@ -61,7 +61,7 @@ signature to borrow: written at one member's, it reaches the others at their own
   key, else a conversion entry (`fnrepConvSet`) where its own type is assignable to `sᵢ`'s (T8.3),
   else, for a member whose declaration has no environment, a conversion entry to its unit at `sᵢ`,
   or, for a capturing member, to its lambda's unit at `sᵢ` that shares the creation's environment
-  (`compiler/ir_fnrep.vl:keyUnitOf`, `memberUnitAtTy`, `sharesEnv`), else its own. A conversion entry whose unit returns a tagged set's id converts it to the
+  (`compiler/ir_fnrep.vl:keyUnitIn`, `memberUnitAtTy`, `sharesEnv`), else its own. A conversion entry whose unit returns a tagged set's id converts it to the
   closure of the member's unit at the entry's result: a generic member's is the unit keyed at
   that result's parameters (`compiler/ir_fnrep.vl:memberUnitAtTy`, through `instOf`'s key lookup),
   which mono builds for each maker the check notes converted there (`fnTagConvNote`). The decision reads a class's outcome through its live root, since the walk joins
@@ -72,10 +72,10 @@ signature to borrow: written at one member's, it reaches the others at their own
   subtype of `$closure` (declared open only then), one heap type per `k` minted by the decision.
   Every place keeps `(ref $closure)` storage, so a move is the identity and a union box, a cell, a
   container row and `==` (`env`, `decl`) are unchanged. A call through the class reads its key's
-  field (`fnrepCallField`, keyed by the call's unit and source node and read at lowering, since a
-  unit's IR is built before the decision, and only where the key it records has the `$fnsig` type
-  the call was built at, since the builder derives a call's key on more paths than the decision;
-  a list method's loop, `compiler/wasmEmit.vl:mfLoopTail`, reads it the same way):
+  field (its call plan, `fnrepCallPlan`, whose id the call takes when it is built and whose
+  contents the decision writes after, since a unit's IR is built before the decision; a plan whose
+  key is not at the `$fnsig` type the call was built at is an internal error; a list method's
+  loop, `compiler/wasmEmit.vl:mfLoopTail`, reads it the same way):
   `compiler/fnrep_conv.vl:callRefBundleTail` tests the
   closure for `$closure_k` and reads entry `i`, else its `id`. A value no recorded creation made
   (a cell's, legacy's `emitClosureValueCore`, a named function's id) is the plain `$closure`, so

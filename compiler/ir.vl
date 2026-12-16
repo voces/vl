@@ -53,6 +53,40 @@ export type OImm = { oiRep: i32, oiBits: i64 }
 export type OStr = { osAt: i32, osRep: i32 }
 export type Opnd = OVar | OImm | OStr
 
+// The operand reading variable `v`. An operand is a value no pass writes, so every read of index
+// `v` in any unit holds this one, and a kept unit costs no object per read.
+const ovShared: OVar[] = []
+export function ovOf(v: i32): OVar {
+  if v < 0 {
+    const o: OVar = { ov: v }
+    return o
+  }
+  while ovShared.length <= v {
+    const o: OVar = { ov: ovShared.length }
+    ovShared.push(o)
+  }
+  return ovShared[v]
+}
+
+// The immediate of bits `b` at rep `rep`, shared as `ovOf` shares a variable's for the small
+// values most immediates hold; any other is its own.
+const oiShared: OImm[] = []
+export function oiOf(rep: i32, b: i64): OImm {
+  if rep < 0 || b < 0 as i64 || b > 3 as i64 {
+    const o: OImm = { oiRep: rep, oiBits: b }
+    return o
+  }
+  const k = rep * 4 + (b as% i32)
+  while oiShared.length <= k {
+    const o: OImm = {
+      oiRep: oiShared.length / 4,
+      oiBits: (oiShared.length % 4) as i64,
+    }
+    oiShared.push(o)
+  }
+  return oiShared[k]
+}
+
 // The primitive operations, per `PrimRep`; the verifier gives each its operand signature.
 // Signedness lives on the op: `u32`/`u64` share i32's and i64's reps, so the unsigned forms
 // (`divu` … `geu`, `shru`) are chosen from the operand's type.
@@ -114,8 +148,7 @@ export type RCallRef = {
   crDrop: boolean,
   crNever: boolean,
   crHead: boolean,
-  crPos: i32, // the call's unit and source node (-1: none), keying the Bundle field it reads
-  crSrc: i32,
+  crPlan: i32, // the call's plan (`fnrepCallPlan`), -1 for none
 }
 // Closure `chFn`'s call head (`callRefStash`, `callRefEnvOpen`), staged ahead of an argument that
 // writes a statement, as legacy writes the head before its arguments. Read once, by its `RCallRef`.
@@ -532,16 +565,15 @@ function mapFilterOpnds(r: RMapFilter): Opnd[] {
 
 // A `.map` or `.filter` of list `hfV` at call `hfAt` by callback `hfC`: a function-typed value, or
 // the `null` immediate for a function built at the loop, from its captures `hfEnv` when it has any.
-// `hfSig`: the loop's `$fnsig` type for the callback's call (-1: no plan); `hfPos`, `hfSrc`: the
-// call's unit and source node, keying the Bundle field the loop reads, as `RCallRef`'s do.
+// `hfSig`: the loop's `$fnsig` type for the callback's call (-1: no plan); `hfPlan`: the call's
+// plan (`fnrepCallPlan`), as `RCallRef`'s.
 export type RMapFilter = {
   hfV: Opnd,
   hfC: Opnd,
   hfEnv: Opnd[],
   hfAt: i32,
   hfSig: i32,
-  hfPos: i32,
-  hfSrc: i32,
+  hfPlan: i32,
   // The callback's slot in the unit's frame (`mfCallbackFe`), -1 for none.
   hfFe: i32,
   // A `.map`, not a `.filter`.
@@ -755,15 +787,15 @@ export type REqHelp = { ehL: Opnd, ehR: Opnd, ehRow: i32 }
 export type RStrOp = { soOp: StrOp, soArgs: Opnd[], soAt: i32 }
 export type RMakeClo = { mcFn: i32, mcEnv: Opnd[], mcAt: i32 }
 export type RFnId = { fiMember: i32 }
-// Tagged function set id `tcV`, held in a variable, as the closure of the member it names (`tcFns`,
-// the set type `tcTy`'s members in id order); with `tcBox`, `tcV` is the id's `i32 | null` box.
-// `tcFes` is the slot each member's closure is taken at (`tagCloMemberFe`); `tcConv` the
-// conversion entry its closure calls it through, -1 for none (`tagCloMemberConv`).
+// Set id `tcV` (its `i32 | null` box with `tcBox`) as the closure of the member it names (`tcFns`,
+// `tcTy`'s members in id order), taken at slot `tcFes` (`tagCloMemberFe`) or through conversion
+// entry `tcConv` (-1 none); `tcAt` is the node, which keys the member's entries (`fnrepBundleAt`).
 export type RTagClo = {
   tcV: Opnd,
   tcFns: i32[],
   tcFes: i32[],
   tcConv: i32[],
+  tcAt: i32,
   tcTy: i32,
   tcBox: boolean,
 }

@@ -15,8 +15,8 @@
 // The CLI had already solved this. `scripts/vl-host/src/main.rs` resolves
 // `--compiler → $VL_COMPILER_WASM → ./build/vl-compiler.wasm → embedded`, the last
 // rung being a seed baked into a release binary so a distributed `vl` runs
-// anywhere. This mirrors that ladder and adds the two rungs an editor needs:
-// asking an installed `vl` for its seed, and a copy shipped inside the extension.
+// anywhere. This mirrors that ladder and adds the rung an editor needs: a copy shipped inside
+// the extension.
 //
 // Order is deliberate — most specific first, most portable last:
 //
@@ -24,30 +24,11 @@
 //   2. `$VL_COMPILER_WASM`           same variable the CLI reads
 //   3. <workspace>/build/…           the compiler repo's own dev loop
 //   4. the extension's bundled copy  built from the SAME tree as this server
-//   5. `vl seed`                     an installed CLI's seed — the fallback for
-//                                    a bundle shipped without one
 //
-// Rungs 4 and 5 swapped on 2026-08-31, from a live failure: an installed CLI's
-// embedded seed was ABI-compatible but BEHAVIORALLY stale (pre-scopeAt-filter),
-// `speaksAbi` rightly accepted it — it answers "can I decode you", not "are you
-// current" — and completion silently regressed in every non-checkout workspace.
-// What decides the order is that the two failure modes are ASYMMETRIC IN
-// VISIBILITY: `vl seed` first fails SILENTLY (new server, old compiler — a
-// feature just doesn't happen, nothing reports), while bundled-first fails
-// VISIBLY (old compiler against a newer project toolchain — diagnostics
-// disagree with the user's own `vl`, odd enough to get reported). With no
-// stamp to compare, prefer the seed PAIRED with this server binary: that
-// pairing is the one the code actually assumes, and the build step is the only
-// thing that guarantees it. Rung 5 is consequently RARE rather than routine —
-// `scripts/build.ts` writes a seed on every build that can reach one, so the CLI
-// rung fires only for a bundle built where neither a checkout seed nor `vl`
-// existed. The real resolution is a BUILD-IDENTITY stamp the seed exports and
-// the server compares to its own baked-in value (equal → use; different → say
-// which is newer) — an ABI version is too coarse, pre- and post-filter seeds
-// share one. Until that exists, rung order stops standing in for freshness
-// only by keeping the paired artifact first.
+// An installed CLI is no rung: a released `vl` embeds the native compiler form, which V8
+// cannot run, and `vl seed` refuses to emit it (docs/architecture/README.md §6). The bundled
+// copy is the one paired with this server, the pairing its features assume.
 
-import { execFileSync } from "node:child_process";
 import { Buffer } from "node:buffer";
 import { readFileSync, statSync } from "node:fs";
 import type { ModuleReader } from "../../compiler/coreTypes.ts";
@@ -59,14 +40,13 @@ export * from "./wasmChecker.ts";
 
 /**
  * One rung. `path` reads a file (and re-reads it when its mtime moves, so a dev
- * `refresh-compiler.sh` mid-session is picked up without an editor reload);
- * `exec` runs a command whose stdout IS the seed. `explicit` marks a rung the
+ * `refresh-compiler.sh` mid-session is picked up without an editor reload).
+ * `explicit` marks a rung the
  * user asked for by name: those fail loudly rather than falling through, the
  * same rule `resolve_compiler` applies to `--compiler`/`$VL_COMPILER_WASM`.
  */
 export type SeedSource =
-  | { kind: "path"; label: string; path: string; explicit?: boolean }
-  | { kind: "exec"; label: string; cmd: string; args: string[] };
+  { kind: "path"; label: string; path: string; explicit?: boolean };
 
 /** Where the loaded seed came from, for the log line and the degraded-state UI. */
 export type SeedOrigin = { label: string; detail: string; bytes: number };
@@ -75,39 +55,21 @@ const readSource = (
   src: SeedSource,
   log: (msg: string) => void,
 ): { bytes: Uint8Array; detail: string; mtime: number } | undefined => {
-  if (src.kind === "path") {
-    let mtime: number;
-    try {
-      mtime = statSync(src.path).mtimeMs;
-    } catch {
-      // An EXPLICIT request that is absent is an error worth saying out loud —
-      // silently using a different seed than the one asked for is how a stale
-      // artifact gets mistaken for a compiler bug.
-      if (src.explicit) log(`[wasm-checker] ${src.label}: not found at ${src.path}`);
-      return undefined;
-    }
-    try {
-      return { bytes: new Uint8Array(readFileSync(src.path)), detail: src.path, mtime };
-    } catch (err) {
-      log(`[wasm-checker] ${src.label}: unreadable at ${src.path}: ${err}`);
-      return undefined;
-    }
+  let mtime: number;
+  try {
+    mtime = statSync(src.path).mtimeMs;
+  } catch {
+    // An EXPLICIT request that is absent is an error worth saying out loud —
+    // silently using a different seed than the one asked for is how a stale
+    // artifact gets mistaken for a compiler bug.
+    if (src.explicit) log(`[wasm-checker] ${src.label}: not found at ${src.path}`);
+    return undefined;
   }
   try {
-    // 8 MiB ceiling: the seed is ~1.6 MiB and this guards a command that is not
-    // the CLI we expect. One spawn per session, at startup — never per keystroke.
-    const out = execFileSync(src.cmd, src.args, {
-      maxBuffer: 8 * 1024 * 1024,
-      windowsHide: true,
-    });
-    if (out.length === 0) return undefined;
-    return {
-      bytes: new Uint8Array(out),
-      detail: `${src.cmd} ${src.args.join(" ")}`,
-      mtime: -1,
-    };
-  } catch {
-    return undefined; // no `vl` on PATH, or a build too old to know `seed`
+    return { bytes: new Uint8Array(readFileSync(src.path)), detail: src.path, mtime };
+  } catch (err) {
+    log(`[wasm-checker] ${src.label}: unreadable at ${src.path}: ${err}`);
+    return undefined;
   }
 };
 
@@ -130,7 +92,7 @@ export const seedModule = (bytes: Uint8Array): WebAssembly.Module => {
  * so the caller can surface the degraded state instead of returning empty
  * results forever.
  *
- * A `path` rung is re-read when its mtime changes; an `exec` rung is loaded once.
+ * A rung is re-read when its mtime changes.
  * `checkSkip` arms the module-check skip on every instance (`createWasmChecker`);
  * `testUnsupported` is a test harness's opt-in only (`createWasmChecker`).
  */
@@ -156,22 +118,20 @@ export const loadWasmChecker = (
   let loadedMtime = -1;
 
   const instantiate = (): Exports | undefined => {
-    // Fast path: the winning rung was a file and it has not changed.
-    if (exports !== undefined && loadedFrom?.kind === "path") {
+    // Fast path: the winning rung's file has not changed.
+    if (exports !== undefined && loadedFrom !== undefined) {
       try {
         if (statSync(loadedFrom.path).mtimeMs === loadedMtime) return exports;
       } catch {
         // fall through and re-resolve: the file went away
       }
-    } else if (exports !== undefined) {
-      return exports;
     }
 
     const tried: string[] = [];
     for (const src of ladder) {
       const got = readSource(src, log);
       if (got === undefined) {
-        tried.push(src.kind === "path" ? `${src.label}(${src.path})` : src.label);
+        tried.push(`${src.label}(${src.path})`);
         continue;
       }
       try {
@@ -193,7 +153,7 @@ export const loadWasmChecker = (
     // whether the others had even been considered.
     log(
       `[wasm-checker] no compiler seed — tried: ${tried.join(", ")}. ` +
-        `Set \`vl.compilerWasm\`, or put \`vl\` on PATH.`,
+        `Set \`vl.compilerWasm\` to a seed (the published \`vl-compiler.wasm\`).`,
     );
     exports = undefined;
     loadedFrom = undefined;

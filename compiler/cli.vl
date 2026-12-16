@@ -18,6 +18,15 @@ import {
 } from "./listutil"
 import { helpCommand, helpIsCommand, helpStyled, helpSuggest } from "./cli_help"
 import {
+  typeAt,
+  typeByNames,
+  typeListing,
+  typeListingOf,
+  typeRecJson,
+  typeRecText,
+  typeUnmatched,
+} from "./cli_type"
+import {
   A2L_READ_BYTES,
   A2L_READ_STDIN,
   A2L_READ_TEXT,
@@ -85,6 +94,7 @@ import {
   checkEntryPathSet,
   checkGen,
   checkSrc,
+  checkSrcSym,
   compileSrc,
   diagCol,
   diagCount,
@@ -127,6 +137,7 @@ import {
   srcReset,
   srcSetStr,
   stdExportsText,
+  symCheckedRoot,
   vcDiagCode,
   vcDiagData,
   vcDiagMsg,
@@ -246,6 +257,8 @@ const CMD_READ_FILE_BYTES = 16  // read file `cliCmdPath` into `cliBytesIn`; com
 const CMD_REALPATH = 17         // resolve `cliCmdPath` to its real path; commit it as a file read
 const CMD_READ_STDIN_BYTES = 18 // read stdin into `cliBytesIn`; commit found
 const CMD_DEFINE = 19           // `vl test`: `cliCmdData` is one `--extern NAME=VALUE` spec
+const CMD_CACHE_GET = 20        // look up the cache entry `cliCmdPath` (kind) + `cliCmdData` (key)
+const CMD_CACHE_PUT = 21        // store `cliCmdData` under the lookup a miss left open
 
 // The process exit codes (`docs/internals/cli-design.md` §Exit codes). The host reports
 // the same table, and `tests/node/meta/cli_host_tables.ts` holds the two equal.
@@ -290,6 +303,8 @@ const ST_WI_READ = 29         // got a root's source, read for its imports befor
 const ST_A2L = 30             // got the answer to a `vl addr2line` request (`addr2line.vl`)
 const ST_ARGS = 31            // got the answer to a command-line request (`cli_args.vl`)
 const ST_DEFINE = 32          // the host took one `--extern`; hand it the next
+const ST_TYPE_CACHED = 33     // got `vl type`'s cache lookup for its file's listing
+const ST_TYPE_STORED = 34     // the host took the listing a cold `vl type` computed
 
 // ── protocol state ────────────────────────────────────────────────────────────
 let cliArgs: string[] = []      // committed argv (cliArgs[0] = the subcommand)
@@ -317,10 +332,13 @@ let cliFileInvalid = 0
 let cliFile = ""
 let cliConcise = 0
 let cliCodegen = 0
-let cliNoValidate = 0          // --no-validate: emit under --codegen, skip the engine check
-let cliTestEmitRefusal = 0     // --test-emit-refusal: the harness's emit-refusal hook (tests only)
-let cliValidateMsg = ""        // the engine's rejection for the current file ("" = valid)
+let cliNoValidate = 0      // --no-validate: emit under --codegen, skip the engine check
+let cliTestEmitRefusal = 0 // --test-emit-refusal: the harness's emit-refusal hook (tests only)
+let cliValidateMsg = ""    // the engine's rejection for the current file ("" = valid)
 let cliJson = 0
+// `vl type`: the `--at` positions as written (`L:C`), in order, and the file's listing.
+let cliTypeAts: string[] = []
+let cliTypeListingText = ""
 let cliColor = 0
 let cliSeverity = "error"
 let cliSeverityGiven = 0
@@ -544,6 +562,9 @@ let cliRepKey: string[] = []
 let cliRepSev: string[] = []
 let cliRepGate: i32[] = []
 let cliRepIx: i32[] = []
+// By rep, the key of the error the diagnostic explains (`dgCause`), or "": the report prints it just
+// before the first kept entry of that error (diagnostics.md D4.6).
+let cliRepLeads: string[] = []
 // When this instance checks every root itself, the walk index of each root in the queue
 // order it checks them in, and per checked root the report lengths it started at.
 let cliSelfPerm: i32[] = []
@@ -620,6 +641,9 @@ let dgCode: string[] = []
 // It is what classifies a refusal, since the summary's `(type error)` note is per FILE.
 // The set and each value's meaning: `docs/internals/cli-design.md`.
 let dgStage: string[] = []
+// The finding that explains each error (parallel), as `<code>@<mod>:<line>:<col>` from its data's
+// `causeCode` and `cause`, or "": its warning prints just before the error (diagnostics.md D4.6).
+let dgCause: string[] = []
 // The committed modules' keys and sources, in commit order, so the index matches the
 // driver's module-table index (what `diagModule` / `modOfTok` return) — the per-module
 // file label and caret-context source for a graph-compile diagnostic. Reset and filled
@@ -682,6 +706,8 @@ export function cliArgReset() {
   cliTestEmitRefusal = 0
   cliValidateMsg = ""
   cliJson = 0
+  cliTypeAts = []
+  cliTypeListingText = ""
   cliColor = 0
   cliDefines = []
   cliDefineIdx = 0
@@ -701,6 +727,7 @@ export function cliArgReset() {
   cliRepSev = []
   cliRepGate = []
   cliRepIx = []
+  cliRepLeads = []
   cliJsonOut = ""
   cliStdExports = ""
   cliStdExportsText = ""
@@ -1003,6 +1030,7 @@ function cliAddDiagSpan(
   dgMod.push(mod)
   dgCode.push(code)
   dgStage.push(stage)
+  dgCause.push("")
   return 0
 }
 // The redundant-annotation hint's exclusive end column, on `redunELineAt(ri)`: `redunS`..
@@ -1027,6 +1055,7 @@ function cliClearDiags() {
   dgMod = []
   dgCode = []
   dgStage = []
+  dgCause = []
   return 0
 }
 // Concise one-liner: `<file>: <severity> [<line>:<col>] <message>` (1-based L:C).
@@ -1243,14 +1272,41 @@ function cliFmtPretty(d: i32) {
   return out
 }
 
-// Stable insertion sort of a diagnostic-index array: errors first, so a lint tier
-// cannot bury one, then by module, line and col. Ties keep insertion order.
+// Stable insertion sort of a diagnostic-index array: in a text report findings before errors
+// (D4.6), then by module, line and col. Ties keep insertion order.
 function cliDiagLess(a: i32, b: i32) {
+  // A text report lists findings before errors (D4.6); `--json` keeps position order.
   const ea = dgSev[a] == "error"
-  if ea != (dgSev[b] == "error") { return ea }
+  if cliJson == 0 && ea != (dgSev[b] == "error") { return !ea }
   if dgMod[a] != dgMod[b] { return dgMod[a] < dgMod[b] }
   if dgLine[a] != dgLine[b] { return dgLine[a] < dgLine[b] }
   return dgCol[a] < dgCol[b]
+}
+// By error, the shown finding at the place its `dgCause` names, for the first error that names
+// it; a finding explains one error.
+function cliExplainers(order: i32[]): {[i32]: i32} {
+  const at: {[string]: i32} = Map()
+  for d in order {
+    if dgSev[d] != "error" {
+      at[dgCode[d]
+        + "@"
+        + i32ToStr(dgMod[d])
+        + ":"
+        + i32ToStr(dgLine[d])
+        + ":"
+        + i32ToStr(dgCol[d])] = d
+    }
+  }
+  const out: {[i32]: i32} = Map()
+  const used: {[i32]: boolean} = Map()
+  for d in order {
+    const f = if dgSev[d] == "error" && dgCause[d] != "" { at[dgCause[d]] ?? -1 } else { -1 }
+    if f >= 0 && !used.has(f) {
+      out[d] = f
+      used[f] = true
+    }
+  }
+  return out
 }
 function cliStableSort(order: i32[]) {
   let i = 1
@@ -1344,6 +1400,7 @@ function cliParseArgs() {
   let sub = "check"
   if cliArgs.length > 0 && cliArgs[0] == "fmt" { sub = "fmt" }
   if cliArgs.length > 0 && cliArgs[0] == "test" { sub = "test" }
+  if cliArgs.length > 0 && cliArgs[0] == "type" { sub = "type" }
   // `--batch` decides how the POSITIONALS parse, so it is read before the loop rather
   // than in it: a flag has to mean the same thing wherever on the line it is written,
   // and `vl check a.vl b.vl --batch` would otherwise fail on `b.vl` first.
@@ -1372,8 +1429,15 @@ function cliParseArgs() {
     } else if sub == "check" && a == "--test-emit-refusal" {
       // Harness-only: a call to `__vl_test_emit_refusal__` is refused at emit (emit_state).
       cliTestEmitRefusal = 1
-    } else if sub == "check" && a == "--json" {
+    } else if (sub == "check" || sub == "type") && a == "--json" {
       cliJson = 1
+    } else if sub == "type" && a == "--at" {
+      if cliTakeValue(i, "type: --at requires a position, LINE:COL") {
+        i = i + 1
+        cliTypeAts.push(cliArgs[i])
+      }
+    } else if sub == "type" && cliHasPrefixValue(a, "--at=") {
+      cliTypeAts.push(cliPrefixValue(a, "--at="))
     } else if sub == "check" && a == "--batch" {
       cliBatch = 1
     } else if sub == "check" && a == "--include-std" {
@@ -1615,6 +1679,7 @@ function cliIngestEntries(base: string, relBase: string) {
 // built once at the end (`cliFinishSummary`).
 function cliCheckCurFile() {
   if cliModMode == 0 { cliStageEntry() }
+  if cliCmd == 3 { return cliTypeAnswer() }
   cliFileInvalid = 0
   let rc = 0
   // A `--fix` verify pass compiles rather than checks: an annotation the hint calls
@@ -1827,14 +1892,23 @@ function cliCheckCurFileRest() {
   cliStableSort(order)
   let os = 0
   while os < order.length {
-    const ri = repOf[order[os]]
+    const d = order[os]
+    const ri = repOf[d]
     if ri >= 0 {
       cliRepIx[ri] = if cliJson != 0 { cliJsonItems.length } else { cliOut.length }
     }
-    if cliJson != 0 { cliJsonItems.push(cliFmtJson(order[os])) }
-    else if cliConcise != 0 { cliOut.push(cliFmtConcise(order[os])) }
-    else { cliOut.push(cliFmtPretty(order[os])) }
+    if cliJson != 0 { cliJsonItems.push(cliFmtJson(d)) }
+    else if cliConcise != 0 { cliOut.push(cliFmtConcise(d)) }
+    else { cliOut.push(cliFmtPretty(d)) }
     os = os + 1
+  }
+  // Each finding that explains an error keys the error's rep, which the report places it before.
+  const lead = cliExplainers(order)
+  for e in lead.keys() {
+    const f = lead[e] ?? -1
+    if f >= 0 && repOf[f] >= 0 && repOf[e] >= 0 {
+      cliRepLeads[repOf[f]] = cliRepKey[repOf[e]]
+    }
   }
   // `--batch --json`: this file's own verdict, sliced out of what it just appended.
   if cliBatch != 0 && cliJson != 0 {
@@ -1851,6 +1925,16 @@ function cliCheckCurFileRest() {
 // Driver diagnostic `i` as an `error`. Read before `lintSrc` resets `P.toks` / `nodeToks`,
 // which `diagModule` and `diagStage` resolve through; single-file mode is module 0.
 function cliAddDriverDiag(i: i32) {
+  cliAddDriverDiagAt(i)
+  // Any diagnostic whose data names a `cause` place and that finding's code is explained by it.
+  const cv = cliDataVals(vcDiagData(i), "cause")
+  const kv = cliDataVals(vcDiagData(i), "causeCode")
+  if cv.length == 1 && kv.length == 1 {
+    dgCause[dgCause.length - 1] = kv[0] + "@" + cv[0]
+  }
+  return 0
+}
+function cliAddDriverDiagAt(i: i32) {
   return cliAddDiagSpan(
     "error",
     diagStage(i),
@@ -2253,6 +2337,7 @@ function cliRepNote(d: i32, gates: boolean): i32 {
   cliRepSev.push(dgSev[d])
   cliRepGate.push(if gates { 1 } else { 0 })
   cliRepIx.push(-1)
+  cliRepLeads.push("")
   return cliRepKey.length - 1
 }
 
@@ -2274,16 +2359,69 @@ function cliRepDedupe() {
     }
     i = i + 1
   }
-  if drop.length == 0 { return 0 }
-  const xs = if cliJson != 0 { cliJsonItems } else { cliOut }
+  if cliJson != 0 {
+    cliJsonItems = cliKeptRows(cliJsonItems, drop)
+    return 0
+  }
+  cliOut = cliErrorsLast(drop)
+  return 0
+}
+
+// `xs` without the rows `drop` names.
+function cliKeptRows(xs: string[], drop: {[i32]: boolean}): string[] {
   const kept: string[] = []
   let j = 0
   while j < xs.length {
     if !drop.has(j) { kept.push(xs[j]) }
     j = j + 1
   }
-  if cliJson != 0 { cliJsonItems = kept } else { cliOut = kept }
-  return 0
+  return kept
+}
+
+// The text report's kept rows, findings and other lines first and errors last, each in order;
+// a finding that explains an error goes just before the first kept row of that error
+// (diagnostics.md D4.6). Severity and pairing are read from the rep table, never the text.
+function cliErrorsLast(drop: {[i32]: boolean}): string[] {
+  const errRow: {[i32]: string} = Map()
+  const leadRow: {[i32]: string} = Map()
+  let i = 0
+  while i < cliRepKey.length {
+    const r = cliRepIx[i]
+    if r >= 0 && !drop.has(r) {
+      if cliRepSev[i] == "error" { errRow[r] = cliRepKey[i] }
+      if cliRepLeads[i] != "" { leadRow[r] = cliRepLeads[i] }
+    }
+    i = i + 1
+  }
+  const errKeys: {[string]: boolean} = Map()
+  for r in errRow.keys() { errKeys[errRow[r] ?? ""] = true }
+  const before: {[string]: string[]} = Map()
+  const out: string[] = []
+  let j = 0
+  while j < cliOut.length {
+    const k = leadRow[j] ?? ""
+    if !drop.has(j) && !errRow.has(j) {
+      if k != "" && errKeys.has(k) {
+        const xs = before[k] ?? []
+        xs.push(cliOut[j])
+        before[k] = xs
+      } else {
+        out.push(cliOut[j])
+      }
+    }
+    j = j + 1
+  }
+  j = 0
+  while j < cliOut.length {
+    const k = errRow[j] ?? ""
+    if k != "" {
+      for x in before[k] ?? [] { out.push(x) }
+      before[k] = []
+      out.push(cliOut[j])
+    }
+    j = j + 1
+  }
+  return out
 }
 
 // The aggregate summary line, once every file is checked. A single-file target keeps
@@ -2776,6 +2914,7 @@ function cliPwPayload() {
     cliPwStr(buf, cliRepKey[ri])
     cliPwStr(buf, cliRepSev[ri])
     cliPwInt(buf, cliRepGate[ri])
+    cliPwStr(buf, cliRepLeads[ri])
     // Relative to the root's first line, which the parent re-bases on its own report.
     const lb = if cliJson != 0 { cliPwBase[1] } else { cliPwBase[0] }
     cliPwInt(buf, if cliRepIx[ri] < 0 { -1 } else { cliRepIx[ri] - lb })
@@ -2876,6 +3015,7 @@ function cliPoolApply(f: i32) {
     cliRepKey.push(cliPpStr())
     cliRepSev.push(cliPpStr())
     cliRepGate.push(cliPpInt())
+    cliRepLeads.push(cliPpStr())
     const at = cliPpInt()
     cliRepIx.push(if at < 0 { -1 } else { lineBase + at })
     n = n - 1
@@ -3374,11 +3514,13 @@ function cliSelfOrderEnd() {
   const key: string[] = []
   const sev: string[] = []
   const gate: i32[] = []
+  const leads: string[] = []
   const ix: i32[] = []
   for r in reps {
     key.push(cliRepKey[r])
     sev.push(cliRepSev[r])
     gate.push(cliRepGate[r])
+    leads.push(cliRepLeads[r])
     ix.push(
       if cliRepIx[r] >= 0 && cliRepIx[r] < rowTo.length { rowTo[cliRepIx[r]] } else { -1 },
     )
@@ -3386,6 +3528,7 @@ function cliSelfOrderEnd() {
   cliRepKey = key
   cliRepSev = sev
   cliRepGate = gate
+  cliRepLeads = leads
   cliRepIx = ix
   cliOut = cliSelfRestore(cliOut, at, 0)
   cliJsonItems = cliSelfRestore(cliJsonItems, at, 1)
@@ -5129,9 +5272,11 @@ function cliStepStart() {
     cliCmd = 0
   } else if sub == "test" {
     cliCmd = 2
+  } else if sub == "type" {
+    cliCmd = 3
   } else {
     return cliUsageStop(
-      "vl: this build's pump implements `check`, `fmt` and `test`",
+      "vl: this build's pump implements `check`, `fmt`, `test` and `type`",
     )
   }
   cliOut = []
@@ -5167,7 +5312,121 @@ function cliStepStart() {
     cliState = ST_BUDGET_READ
     return CMD_READ_FILE
   }
+  if cliCmd == 3 { return cliTypeBegin() }
   return cliBeginTargets()
+}
+
+// ── vl type ──────────────────────────────────────────────────────────────────
+// `vl type <file> [name]... [--at L:C]... [--json]`: every query filters the file's listing
+// (`cli_type.vl`), asked of the host's cache first; a miss checks the file as `vl check` checks a
+// named one, symbol tables on and no emit, and hands the listing back.
+function cliTypeBegin() {
+  if cliTargets.length == 0 {
+    return cliUsageStop(
+      "type: name the file to read, `vl type <file> [name]...`",
+    )
+  }
+  for at in cliTypeAts {
+    if cliTypePos(at).length != 2 {
+      return cliUsageStop(
+        "type: --at " + at + " is not a position, LINE:COL (1-based)",
+      )
+    }
+  }
+  cliFiles = [cliTargets[0]]
+  cliFileFromDir = [0]
+  cliFileIdx = 0
+  cliCurFile = cliTargets[0]
+  cliCmdPath = "type"
+  cliCmdData = "listing\n" + cliTargets[0]
+  cliState = ST_TYPE_CACHED
+  return CMD_CACHE_GET
+}
+
+// ST_TYPE_CACHED: serve a cached listing, or check the file for a fresh one.
+function cliStepTypeCached() {
+  if cliFileFound != 0 && typeListingOf(cliFileSrc) != null {
+    cliTypeListingText = cliFileSrc
+    return cliTypeServe()
+  }
+  return cliStartFile()
+}
+
+// `L:C` as its two positive numbers, or empty when it is not that shape.
+function cliTypePos(at: string): i32[] {
+  let colon = -1
+  let i = 0
+  while i < at.length {
+    if at[i] == ':' { colon = i }
+    i = i + 1
+  }
+  if colon <= 0 || colon == at.length - 1 { return [] }
+  const line = cliTypeNat(at.slice(0, colon))
+  const col = cliTypeNat(at.slice(colon + 1, at.length))
+  if line <= 0 || col <= 0 { return [] }
+  return [line, col]
+}
+
+// The decimal `s` as a number, or -1 when it is not all digits.
+function cliTypeNat(s: string): i32 {
+  if s.length == 0 || s.length > 9 { return -1 }
+  let v = 0
+  for c in s {
+    if c < '0' || c > '9' { return -1 }
+    v = v * 10 + (c - '0')
+  }
+  return v
+}
+
+// Run the symbol check over the staged file, write its listing and hand it to the host to keep.
+function cliTypeAnswer() {
+  const rc = checkSrcSym()
+  cliTypeListingText = typeListing(rc, symCheckedRoot())
+  cliCmdData = cliTypeListingText
+  cliState = ST_TYPE_STORED
+  return CMD_CACHE_PUT
+}
+
+// Print each query's records from the listing: the names' first, then each `--at`'s; with
+// neither, every declaration. A query nothing answers is named on stderr and makes the exit 1.
+function cliTypeServe() {
+  const l = typeListingOf(cliTypeListingText)
+  cliOut = []
+  cliExit = EXIT_OK
+  if l == null {
+    return cliUsageStop("type: the listing of " + cliCurFile + " is malformed")
+  }
+  const names = cliTargets.slice(1, cliTargets.length)
+  const lines: string[] = []
+  if l.rc == 1 {
+    cliOut.push(
+      "type: " + cliCurFile + " has a parse error; the answers cover what parsed",
+    )
+  }
+  if names.length > 0 || cliTypeAts.length == 0 {
+    const recs = typeByNames(l, names)
+    for r in recs {
+      lines.push(if cliJson != 0 { typeRecJson(r) } else { typeRecText(r) })
+    }
+    for q in typeUnmatched(names, recs) {
+      cliOut.push("type: no declaration named `" + q + "` in " + cliCurFile)
+      cliExit = EXIT_FAILED
+    }
+  }
+  for at in cliTypeAts {
+    const pos = cliTypePos(at)
+    const r = typeAt(l, pos[0], pos[1])
+    if r == null {
+      cliOut.push("type: no name at " + cliCurFile + ":" + at)
+      cliExit = EXIT_FAILED
+    } else {
+      lines.push(if cliJson != 0 { typeRecJson(r) } else { typeRecText(r) })
+    }
+  }
+  let text = ""
+  for line in lines { text = text + line + "\n" }
+  cliJsonOut = text
+  return cliBeginPrint()
 }
 
 // ST_BUDGET_READ: load the budget baseline, then start the targets.
@@ -5469,7 +5728,8 @@ export function cliNext() {
       // record of its own, so the caller's file list and the records line up.
       if cliBatch != 0 { return cliBatchUnreadable() }
       if cliDirMode == 0 {
-        return cliUsageStop("check: cannot read " + cliCurFile)
+        const verb = if cliCmd == 3 { "type" } else { "check" }
+        return cliUsageStop(verb + ": cannot read " + cliCurFile)
       }
       cliFileIdx = cliFileIdx + 1
       return cliStartFile()
@@ -5560,5 +5820,7 @@ export function cliNext() {
   }
   if st == ST_ARGS { return cliArgsServe(argsResume(cliFileFound, cliBytesIn)) }
   if st == ST_DEFINE { return cliStepDefine() }
+  if st == ST_TYPE_CACHED { return cliStepTypeCached() }
+  if st == ST_TYPE_STORED { return cliTypeServe() }
   return CMD_DONE
 }

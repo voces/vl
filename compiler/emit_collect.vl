@@ -81,7 +81,6 @@ import {
   fnTagArmCalls,
   fnTagHeldRepOf,
   fnTagHoldsTy,
-  fnTagSetIsTagged,
   fnTagSetOfTy,
 } from "./check_elab_cap"
 import {
@@ -404,7 +403,9 @@ import {
   fnPosNoteSlotWrite,
   fnStmts,
   fnValUsed,
+  fnrepOriginOf,
   fnrepSwitchOn,
+  fnrepTwinOriginNote,
   fnrepTwinRowNote,
   fnrepTwinUnionUnusable,
   gCellIdx,
@@ -588,14 +589,14 @@ import { tyRegNoteWrite, uFieldReLayNote } from "./memo"
 import {
   emitFail,
   emitFailAt,
-  mapKeysWrapTyOfKey,
+  mapKeysBackTyOfKey,
   mapStructTyOfKey,
-  mvValsWrapOf,
+  mvValsBackOf,
   packedFieldSet,
   packedFieldsReset,
   pkWrapAt,
 } from "./emit_bytes"
-import { fnTagTyIsTagged } from "./check_fn_tag_facts"
+import { fnrepTyIsId } from "./fnrep_decided"
 import {
   anonRowOwnTyIx,
   anonRowStoreTyIx,
@@ -4215,25 +4216,25 @@ function mvMapsLate(n: i32): i32 {
         || k6 == MVK_REF
         || k6 == MVK_CLOSURE
       ) {
-        // A slot with no vals wrapper yet (one minted at an open type parameter) has none to
+        // A slot with no vals backing yet (one minted at an open type parameter) has none to
         // disagree with its twin's.
         const ws = mvValRep[mvi].mrSlot
         const wr = mvValRep[mvRep].mrSlot
         if (
           ws >= 0
           && wr >= 0
-          && ws < rlWrapIdx.length
-          && wr < rlWrapIdx.length
-          && rlWrapIdx[ws] != rlWrapIdx[wr]
+          && ws < rlBackIdx.length
+          && wr < rlBackIdx.length
+          && rlBackIdx[ws] != rlBackIdx[wr]
         ) {
           return emitFail(
-            "emitProgram: map-value layout twins resolved different vals wrappers",
+            "emitProgram: map-value layout twins resolved different vals backings",
           )
         }
       }
       mvMapTypeIdx[mvi] = mvMapTypeIdx[mvRep]
     } else {
-      if mvWrapsAtMint { mvMapFieldWraps(mvi) }
+      if mvWrapsAtMint { mvMapFieldBacks(mvi) }
       mvMapTypeIdx[mvi] = mAllocType(TSK_MV_MAP, mvi)
     }
   }
@@ -4244,10 +4245,10 @@ function mvMapsLate(n: i32): i32 {
 // name must mint with it rather than at the type section's write, past the functype base.
 let mvWrapsAtMint = false
 
-// The keys and vals list wrappers map value slot `mvi`'s struct names in fields 0 and 1, each
-// minted on first ask: the one answer `tsMvMap` writes and a late mint reserves.
-export function mvMapFieldWraps(mvi: i32): i32[] {
-  return [mapKeysWrapTyOfKey(mvSlotKeyKind(mvi)), mvValsWrapOf(mvi)]
+// The keys and values backings map value slot `mvi`'s struct names in `MF_KEYS` and `MF_VALS`,
+// each minted on first ask: the one answer `tsMvMap` writes and a late mint reserves.
+export function mvMapFieldBacks(mvi: i32): i32[] {
+  return [mapKeysBackTyOfKey(mvSlotKeyKind(mvi)), mvValsBackOf(mvi)]
 }
 
 // Reserve the backing and wrapper heap types list type `kTy` needs, read off its arena element:
@@ -5249,7 +5250,7 @@ function twinRows() {
         ft >= 0
         && ft < T.tys.length
         && tyAt(ft) is TyFunc
-        && !fnTagTyIsTagged(ft)
+        && !fnrepTyIsId(ft)
       ) {
         fs.push(k)
       }
@@ -5340,7 +5341,11 @@ function twinUnionAt(stmts: i32[], t: i32, tu: TyUnion, i: i32, m: i32): i32 {
     ms.push(if j == i { m } else { tu.uMembers[j] })
     j = j + 1
   }
-  const tw = mkUnionRow(ms, tu.uJoin, tu.uHole)
+  // A fresh entry per origin: two origins with one twin member list are two rows, each under its
+  // origin's tags (`utkOriginSuffix`).
+  T.tys.push(tyAt(mkUnionRow(ms, tu.uJoin, tu.uHole)))
+  const tw = T.tys.length - 1
+  fnrepTwinOriginNote(tw, fnrepOriginOf(t))
   if collectTyReachRegister(stmts, tw, false) < 0 { return -1 }
   const tr = unRowOfTyKey(tw)
   const tv = rowVariantOf(tr, m)
@@ -5376,52 +5381,14 @@ let twinTagPairs: i32[] = []
 
 // Gives each twin variant its origin's box tag: a re-typed union holds its origin's members under
 // its origin's tags, only a function field's storage moved, so every tag read off the checker's
-// types (a box, a test, a retag) is the twin's too. A record row carries its tag, so a twin whose
-// row another variant holds under another tag keeps its own, and its union is not used.
+// types (a box, a test, a retag) is the twin's too. Each twin union is its origin's alone, so its
+// variant carries exactly one tag; a record heap two origins share is split, boxed per value.
 function twinTagsShare() {
-  const own: i32[] = []
   let i = 0
   while i + 2 < twinTagPairs.length {
     const tv = twinTagPairs[i]
     const ov = twinTagPairs[i + 1]
-    own.push(if tv < uTags.length { uTags[tv] } else { -1 })
     if tv < uTags.length && ov < uTags.length { uTags[tv] = uTags[ov] }
-    i = i + 3
-  }
-  const tagAt: {[i32]: i32} = Map()
-  const clash: {[i32]: boolean} = Map()
-  // One twin variant two origins share is held under one tag only where those agree.
-  const twinTag: {[i32]: i32} = Map()
-  i = 0
-  while i + 2 < twinTagPairs.length {
-    const tv = twinTagPairs[i]
-    const ov = twinTagPairs[i + 1]
-    const want = if ov < uTags.length { uTags[ov] } else { -1 }
-    const had = twinTag[tv] ?? -1
-    if had >= 0 && had != want && tv < uVarTyIx.length {
-      clash[repRowId(uVarTyIx[tv])] = true
-    }
-    if had < 0 { twinTag[tv] = want }
-    i = i + 3
-  }
-  let v = 0
-  while v < uVarTyIx.length && v < uTags.length {
-    const ty = uVarTyIx[v]
-    if ty >= 0 && ty < T.tys.length && tyAt(ty) is TyObj {
-      const k = repRowId(ty)
-      const t0 = tagAt[k] ?? -1
-      if t0 >= 0 && t0 != uTags[v] { clash[k] = true }
-      if t0 < 0 { tagAt[k] = uTags[v] }
-    }
-    v = v + 1
-  }
-  i = 0
-  while i + 2 < twinTagPairs.length {
-    const tv = twinTagPairs[i]
-    if tv < uVarTyIx.length && (clash[repRowId(uVarTyIx[tv])] ?? false) {
-      uTags[tv] = own[i / 3]
-      fnrepTwinUnionUnusable(twinTagPairs[i + 2])
-    }
     i = i + 3
   }
   return 0
@@ -5451,7 +5418,7 @@ function fnLeafTwin(t: i32, depth: i32): i32 {
   const o = tyAt(t)
   match o {
     TyFunc => {
-      return if fnTagTyIsTagged(t) || tyHasTyVar(t) { t } else { TY_I32 }
+      return if fnrepTyIsId(t) || tyHasTyVar(t) { t } else { TY_I32 }
     }
     TyArray => {
       const e = fnLeafTwin(tyElemOf(o), depth + 1)
@@ -5478,10 +5445,7 @@ function untaggedFnFields(tt: TyObj): i32[] {
   let k = 0
   while k < tt.objFieldTypes.length {
     const ft = tt.objFieldTypes[k]
-    if ft >= 0
-      && ft < T.tys.length
-      && tyAt(ft) is TyFunc
-      && !fnTagTyIsTagged(ft) {
+    if ft >= 0 && ft < T.tys.length && tyAt(ft) is TyFunc && !fnrepTyIsId(ft) {
       fs.push(k)
     }
     k = k + 1
@@ -6559,7 +6523,7 @@ function anonMintRowFor(objIx: i32, fnIx: i32) {
         if (
           code < 0
           && fnIx >= 0
-          && fnTagTyIsTagged(elabNodeTyAt(f.fiValue, fnIx))
+          && fnrepTyIsId(elabNodeTyAt(f.fiValue, fnIx))
         ) {
           code = FC_I32
         }
@@ -9966,7 +9930,7 @@ function exprIsFnTagMap(ix: i32): boolean {
   const t = nodeTyIxOf(r)
   if t < 0 || t >= T.tys.length { return false }
   const m = tyAt(t)
-  return m is TyMap && fnTagSetIsTagged(fnTagSetOfTy(tyValOf(m)))
+  return m is TyMap && fnrepTyIsId(tyValOf(m))
 }
 
 // Whether annotation `nodeIx`'s declared or recorded type mentions a generic alias's type

@@ -87,6 +87,7 @@ import {
   sigRet,
   symBindKind,
   symBindNode,
+  symBindRow,
   symBindType,
   symEnabled,
   symMemCol,
@@ -95,6 +96,7 @@ import {
   symMemGetterDecl,
   symMemLine,
   symMemNode,
+  symMemRowOfTok,
   symMemTy,
   symOccDecl,
   symOccIsDecl,
@@ -134,6 +136,7 @@ import { inlayHole } from "./check_redundant_annot"
 import { lbiConstUseTy, lbiExactConstLit } from "./check_num_lit_state"
 import {
   TyFunc,
+  TyLit,
   TyNullable,
   TyObj,
   TyPrim,
@@ -141,21 +144,26 @@ import {
   cUserTypes,
   strLitRecvTy,
   tyAt,
+  tyReaderBegin,
+  tyReaderEnd,
   tyToStrUser,
   tyToStructStrUser,
 } from "./check_types"
 import { demangleName } from "./check_suggest"
-import { SCOPE_EOF, symDeclTok } from "./check_sym_occ"
+import { strContains } from "./strutil"
+import { builtinDetailOf } from "./builtin_table"
+import {
+  SCOPE_EOF,
+  jwTokIsGenerated,
+  symDeclTok,
+  symOccOfTok,
+} from "./check_sym_occ"
 
 // The kind (0=variable 1=parameter 2=function) of the binding `declNode`
 // resolves to, or -1 when it is not a recorded binding — semantic-token coloring.
 export function symBindKindOf(declNode: i32) {
-  let i = 0
-  while i < symBindNode.length {
-    if symBindNode[i] == declNode { return symBindKind[i] }
-    i = i + 1
-  }
-  return -1
+  const row = symBindRow[declNode] ?? -1
+  return if row >= 0 { symBindKind[row] } else { -1 }
 }
 // ── symbol-table query API (consumed by the driver's exports) ────────────────
 // Turn the LSP symbol machinery on or off. The driver flips it on before a
@@ -243,25 +251,11 @@ export function symOccCovers(i: i32, line: i32, col: i32) {
   const ec = symOccEndCol(i)
   return col >= sc && col <= ec
 }
-// The entry module's occurrence index covering (line, col), tightest span winning (a
-// name nested in a larger construct beats an outer one); -1 if the cursor is off any
-// identifier occurrence. An imported module's occurrence at the same coordinates is
-// another file's, never the cursor's (D3476).
+// The entry module's occurrence recorded at the word token covering (line, col), or -1. Keyed by
+// the token, as hover's ladder is, so every position query picks the same occurrence; an
+// imported module's occurrence at the same coordinates is another file's (D3476).
 export function symOccAt(line: i32, col: i32) {
-  let best = -1
-  let bestWidth = 0
-  let i = 0
-  while i < symOccTok.length {
-    if symOccCovers(i, line, col) && srcmapModOfTok(symOccTokOf(i)) == 0 {
-      const w = symOccEndCol(i) - symOccStartCol(i)
-      if best < 0 || w < bestWidth {
-        best = i
-        bestWidth = w
-      }
-    }
-    i = i + 1
-  }
-  return best
+  return symOccOfTok(symWordTokAt(line, col))
 }
 // The declaration occurrence index for the binding under (line, col), or -1. Drives
 // go-to-definition: jump to this occurrence's span.
@@ -327,7 +321,7 @@ function symRefFillAt(line: i32, col: i32) {
 }
 // Whether occurrence `i` is in the entry document: a position query's line and column are the
 // entry's, and another module's occurrence at the same coordinates is a different name (D3324).
-function symOccInEntry(i: i32) {
+export function symOccInEntry(i: i32) {
   const tk = symOccTokOf(i)
   return tk >= 0 && srcmapModOfTok(tk) == 0
 }
@@ -345,12 +339,8 @@ export function symRefAt(line: i32, col: i32, k: i32) {
 }
 // The retained type-arena index of binding `binding`, or -1 when it kept none.
 function bindTypeOf(binding: i32) {
-  let i = 0
-  while i < symBindNode.length {
-    if symBindNode[i] == binding { return symBindType[i] }
-    i = i + 1
-  }
-  return -1
+  const row = symBindRow[binding] ?? -1
+  return if row >= 0 { symBindType[row] } else { -1 }
 }
 // ── named function signature (hover) ─────────────────────────────────────────
 
@@ -362,9 +352,59 @@ function fnSigStr(declNode: i32, ty: i32) {
   if ty < 0 { return "" }
   const t = tyAt(ty)
   if !(t is TyFunc) { return "" }
-  const names = declParamNames(declNode, t.fnParamTypes.length)
-  if names.length == 0 && !declIsFunc(declNode) { return "" }
-  return namedFnStr(names, ty)
+  // A lambda-bound value reads with its lambda's parameter names.
+  const fn = declFuncOf(declNode)
+  const names = declParamNames(
+    if fn >= 0 { fn } else { declNode },
+    t.fnParamTypes.length,
+  )
+  if names.length == 0 && fn < 0 { return "" }
+  if fn < 0 { return namedFnStr(names, ty) }
+  // A declared function also names its generics (the ones a person wrote) and its callback
+  // parameters' parameters.
+  const nd = nodeAt(fn)
+  const written: string[] = []
+  if nd is FuncDecl {
+    for tp in nd.fnTyParams {
+      if !(tp.length > 1 && tp[0] == '_' && tp[1] == '_') {
+        written.push(demangleName(tp))
+      }
+    }
+  }
+  const tps = if written.length > 0 { "<" + strJoinComma(written) + ">" } else { "" }
+  let s = tps + "("
+  let i = 0
+  while i < names.length {
+    if i > 0 { s = s + ", " }
+    if names[i] != "" { s = s + names[i] + ": " }
+    const pt = t.fnParamTypes[i]
+    let ps = ""
+    if nd is FuncDecl && i < nd.fnParams.length {
+      ps = fnSigStr(nd.fnParams[i], pt)
+    }
+    s = s + (if ps != "" { ps } else { tyToStrUser(pt) })
+    i = i + 1
+  }
+  return s + ") => " + tyToStrUser(t.fnRet)
+}
+// The function `declNode` declares: itself when a `FuncDecl`, the lambda an un-annotated
+// binding is initialised with, else -1.
+function declFuncOf(declNode: i32): i32 {
+  if declNode < 0 || declNode >= P.nodes.length { return -1 }
+  const nd = nodeAt(declNode)
+  if nd is FuncDecl { return declNode }
+  if nd is LetDecl
+    && nd.letType < 0
+    && nd.letInit >= 0
+    && nodeAt(nd.letInit) is FuncDecl {
+    return nd.letInit
+  }
+  return -1
+}
+function strJoinComma(xs: string[]): string {
+  let s = ""
+  for x in xs { s = if s == "" { x } else { s + ", " + x } }
+  return s
 }
 // Function type `ty` rendered with `names` beside its parameters, or "" when `ty` is not a
 // function or the two disagree on arity.
@@ -382,10 +422,6 @@ function namedFnStr(names: string[], ty: i32) {
     i = i + 1
   }
   return s + ") => " + tyToStrUser(t.fnRet)
-}
-function declIsFunc(declNode: i32) {
-  if declNode < 0 || declNode >= P.nodes.length { return false }
-  return nodeAt(declNode) is FuncDecl
 }
 // The parameter names of the callable `declNode` declares, when it takes exactly `arity`:
 // a `FuncDecl`'s own, or those a binding's function-type annotation wrote (`const g: (fn:
@@ -415,7 +451,10 @@ function declParamNames(declNode: i32, arity: i32): string[] {
 // renders as its named signature (`fnSigStr`); a use under a flow narrowing renders
 // the narrowed type bare, since `fnSigStr` would zip names against a type not in force.
 export function symTypeStrAt(line: i32, col: i32) {
-  const occ = symOccAt(line, col)
+  return symTypeStrOfOcc(symOccAt(line, col))
+}
+// Occurrence `occ`'s rendered type, as `symTypeStrAt` describes; "" for -1.
+function symTypeStrOfOcc(occ: i32) {
   if occ < 0 { return "" }
   const ty = symOccQueryTy(occ)
   if ty < 0 { return "" }
@@ -425,8 +464,112 @@ export function symTypeStrAt(line: i32, col: i32) {
     // A binding annotated with `typeof` shows that spelling and what it resolves to (spec T11).
     const tt = tsTypeofText(annTsWrittenOf(bindAnnAt(symOccDecl[occ])))
     if tt != "" { return tt + " = " + tyToStrUser(ty) }
+    // An un-annotated string `const` reads as `string`; its value is the exact-constant line's.
+    const d = nodeAt(symOccDecl[occ])
+    const lt = tyAt(ty)
+    if d is LetDecl
+      && d.letKw == "const"
+      && d.letType < 0
+      && lt is TyLit
+      && lt.litKind == "str" {
+      return "string"
+    }
   }
   return tyToStrUser(ty)
+}
+
+// The type text hover shows for the name at (line, col), rendered for a reader
+// (`tyReaderBegin`), and the rung that gave it: `symHoverAnswerAtTok` of the entry word token
+// covering the position. Hover and `vl type` both answer with this, so they cannot disagree.
+export function symHoverAnswerAt(line: i32, col: i32): HoverAnswer {
+  return symHoverAnswerAtTok(symWordTokAt(line, col))
+}
+// The ladder for entry token `tk`: its occurrence's binding type, else the member access it names,
+// else the user `type` it spells, else the builtin it names; `HOVER_NONE` and "" when no rung
+// renders a writable type. Every rung keys on the token, never on a column inside it.
+export function symHoverAnswerAtTok(tk: i32): HoverAnswer {
+  if tk < 0 { return { rung: HOVER_NONE, text: "" } }
+  tyReaderBegin()
+  const ans = symHoverRungOfTok(tk)
+  tyReaderEnd()
+  return { rung: ans.rung, text: cqBreakLong(ans.text) }
+}
+function symHoverRungOfTok(tk: i32): HoverAnswer {
+  const b = symTypeStrOfOcc(symOccOfTok(tk))
+  if cqDisplayable(b) { return { rung: HOVER_BINDING, text: b } }
+  const m = symMemTypeStrOfRow(symMemOfTok(tk))
+  if cqDisplayable(m) { return { rung: HOVER_MEMBER, text: m } }
+  const a = symTypeAliasOfTok(tk)
+  if cqDisplayable(a) { return { rung: HOVER_TYPE_NAME, text: a } }
+  const bl = builtinDetailOf(P.toks[tk].text)
+  if cqDisplayable(bl) { return { rung: HOVER_BUILTIN, text: bl } }
+  return { rung: HOVER_NONE, text: "" }
+}
+// The entry module's word token (an identifier or a keyword's spelling) covering (line, col),
+// end-inclusive like every position query here, or -1. Two words never touch, so one at most
+// covers; an imported module's token, or one the compiler spliced in, is not the cursor's.
+export function symWordTokAt(line: i32, col: i32): i32 {
+  let i = 0
+  while i < P.toks.length {
+    const t = P.toks[i]
+    if t.line == line
+      && col >= t.col
+      && col <= t.col + t.text.length
+      && symIsWordTok(i) {
+      return i
+    }
+    i = i + 1
+  }
+  return -1
+}
+// Whether token `i` is one a position query can land on: a word of the entry module the author
+// wrote (an identifier or a keyword's spelling), not one an import or the compiler supplied.
+export function symIsWordTok(i: i32): boolean {
+  const t = P.toks[i]
+  return t.text.length > 0
+    && cqWordStart(t.text[0])
+    && srcmapModOfTok(i) == 0
+    && !jwTokIsGenerated(i)
+}
+function cqWordStart(c: i32) {
+  return c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+}
+// A rendering longer than 100 characters breaks before its outermost `=>`, so a long
+// signature's return type starts a line of its own.
+function cqBreakLong(s: string): string {
+  if s.length <= 100 { return s }
+  let depth = 0
+  let i = 0
+  while i + 3 < s.length {
+    const c = s[i]
+    if c == '(' || c == '{' || c == '[' || c == '<' { depth = depth + 1 }
+    if c == ')' || c == '}' || c == ']' || c == '>' && s[i - 1] != '=' {
+      depth = depth - 1
+    }
+    if depth == 0
+      && c == ' '
+      && s[i + 1] == '='
+      && s[i + 2] == '>'
+      && s[i + 3] == ' ' {
+      return s.slice(0, i) + "\n  " + s.slice(i + 1, s.length)
+    }
+    i = i + 1
+  }
+  return s
+}
+export type HoverAnswer = { rung: i32, text: string }
+export const HOVER_NONE = 0
+export const HOVER_BINDING = 1
+export const HOVER_MEMBER = 2
+export const HOVER_TYPE_NAME = 3
+export const HOVER_BUILTIN = 4
+// The text of `symHoverAnswerAt`.
+export function symHoverTypeAt(line: i32, col: i32) {
+  return symHoverAnswerAt(line, col).text
+}
+// Whether `s` is a rendering free of `tyToStr`'s no-type sentinels (`<error>`, `<?>`).
+function cqDisplayable(s: string) {
+  return s.length > 0 && !strContains(s, "<error>") && !strContains(s, "<?>")
 }
 
 // Exact-constant hover: "" off an un-annotated literal `const`; else `decl` or `use`, the type
@@ -848,63 +991,45 @@ function aliasHoverStr(key: string, ty: i32) {
 // type name is not a value-binding occurrence, so this scans the token stream and
 // resolves through `cUserTypes`. Builtins are the host's list; containment is end-inclusive.
 export function symTypeAliasAt(line: i32, col: i32) {
-  let i = 0
-  while i < P.toks.length {
-    const t = P.toks[i]
-    if (
-      t.kind == "IDENT"
-      && t.line == line
-      && col >= t.col
-      && col <= t.col + t.text.length
-    ) {
-      // A multi-module merge renames the entry's own type decls (`W` → `W$m0`), so the
-      // map's key is mangled while the token still reads `W`. -1 is a clean miss.
-      let ty = cUserTypes[t.text] ?? (-1)
-      let key = t.text
-      if ty < 0 {
-        key = t.text + modSuffixOf(0)
-        ty = cUserTypes[key] ?? (-1)
-      }
-      if ty >= 0 { return aliasHoverStr(key, ty) }
-    }
-    i = i + 1
+  return symTypeAliasOfTok(symWordTokAt(line, col))
+}
+// The rendered user `type` identifier token `tk` spells, or "".
+function symTypeAliasOfTok(tk: i32) {
+  if tk < 0 || tk >= P.toks.length || P.toks[tk].kind != "IDENT" { return "" }
+  const t = P.toks[tk]
+  // A multi-module merge renames the entry's own type decls (`W` → `W$m0`), so the
+  // map's key is mangled while the token still reads `W`. -1 is a clean miss.
+  let ty = cUserTypes[t.text] ?? (-1)
+  let key = t.text
+  if ty < 0 {
+    key = t.text + modSuffixOf(0)
+    ty = cUserTypes[key] ?? (-1)
   }
+  if ty >= 0 { return aliasHoverStr(key, ty) }
   return ""
 }
 // The rendered type string of the member access whose property name covers (line,
 // col) — member hover (`o.x` / `o?.y`). The narrowest covering span wins, and "" means
 // the cursor is off any recorded member. End-inclusive, like every position query here.
 export function symMemTypeStrAt(line: i32, col: i32) {
-  const best = symMemIxAt(line, col)
-  if best < 0 { return "" }
-  const ty = symMemTy[best]
+  return symMemTypeStrOfRow(symMemIxAt(line, col))
+}
+function symMemTypeStrOfRow(row: i32) {
+  if row < 0 { return "" }
+  const ty = symMemTy[row]
   if ty < 0 { return "" }
   return tyToStrUser(ty)
 }
-// The recorded member access whose property name covers (line, col), narrowest span
-// first, or -1. One home for the walk, because signature help asks the same question
-// of the same table, and two copies of a containment rule is how two surfaces come to
-// disagree about which member a cursor is on.
+// The member access whose property name is token `tk`, or -1.
+function symMemOfTok(tk: i32): i32 {
+  if tk < 0 { return -1 }
+  return symMemRowOfTok[tk] ?? -1
+}
+// The recorded member access whose property name is the word token covering (line, col), or -1.
+// Signature help and hover ask this one question by the token, so they cannot pick different
+// members for one cursor.
 function symMemIxAt(line: i32, col: i32) {
-  let best = -1
-  let bestW = 0
-  let i = 0
-  while i < symMemNode.length {
-    if (
-      symMemLine[i] == line
-      && col >= symMemCol[i]
-      && col <= symMemEndCol[i]
-      && symMemInEntry(i)
-    ) {
-      const w = symMemEndCol[i] - symMemCol[i]
-      if best < 0 || w < bestW {
-        best = i
-        bestW = w
-      }
-    }
-    i = i + 1
-  }
-  return best
+  return symMemOfTok(symWordTokAt(line, col))
 }
 // Whether member access `i` is in the entry document, whose coordinates a position query
 // names; an imported module's access at the same line and column is another file's (D3324).
@@ -951,16 +1076,9 @@ export function symMemberIsGetter(i: i32) {
 // user-facing render — its one consumer is the completion detail `symScopeAt` fills —
 // so it goes through the user pathway.
 export function symBindTypeStr(declNode: i32) {
-  let i = 0
-  while i < symBindNode.length {
-    if symBindNode[i] == declNode {
-      const ty = symBindType[i]
-      if ty < 0 { return "" }
-      return tyToStrUser(ty)
-    }
-    i = i + 1
-  }
-  return ""
+  const ty = bindTypeOf(declNode)
+  if ty < 0 { return "" }
+  return tyToStrUser(ty)
 }
 // Whether visibility entry `i`'s scope span contains (line, col) — `start`
 // inclusive, `stop` inclusive (a cursor at a scope's last column still counts).
@@ -1337,7 +1455,8 @@ function ufcRecvTyAt(line: i32, col: i32) {
       // The member node's `nodeToks` entry is the property token — the anchor `symMem`
       // spans, plus the unresolved members it never records, which a missing import makes.
       const tk = nodeToks[i]
-      if tk >= 0 && tk < P.toks.length {
+      // The cursor is in the entry module: another module's member on the same line is not it.
+      if tk >= 0 && tk < P.toks.length && srcmapModOfTok(tk) == 0 {
         const t = P.toks[tk]
         if t.line == line && col >= t.col && col <= t.col + pl {
           const rt = nodeTyIxOf(obj)

@@ -28,10 +28,12 @@ import {
 } from "./emit_bytes"
 import { cpsToUtf8, decodeStr, strToCps, unwrapParen } from "./emit_base"
 import {
+  PLAN_BUNDLE,
   fnrepBundleTy,
-  fnrepCallField,
-  fnrepCallK,
-  fnrepCallSig,
+  fnrepPlanField,
+  fnrepPlanK,
+  fnrepPlanKind,
+  fnrepPlanSig,
 } from "./fnrep_state"
 import {
   BinExpr,
@@ -83,12 +85,15 @@ import {
 } from "./ir_eq"
 import {
   LoopOpened,
+  callPlanFault,
   irGetIdxBegin,
   irGetIdxEnd,
   irLAt,
   irLEqEnter,
   irLEqLeave,
   irLFn,
+  irLHeldHdr,
+  irLHeldRow,
   irLIndexFrom,
   irLIndexRow,
   irLMakeClo,
@@ -311,7 +316,7 @@ function lowerGet(r: RListGet): i32 {
   if arm == "string" {
     // A receiver held as a header in locals is read there, its index alone on the stack.
     const hv = if r.lgAgain { [] } else { irLViewOf(r.lgV) }
-    const hdr = if hv.length == 3 { hv } else { rawStrHoistOf(nd.idxArr) }
+    const hdr = if hv.length == 3 { hv } else { irLHeldHdr(r.lgV, rawStrHoistOf(nd.idxArr)) }
     if hv.length != 3 {
       irLRecvOpnd(r.lgV, nd.idxArr, hdr.length == 3, r.lgAgain)
     }
@@ -329,7 +334,7 @@ function lowerGet(r: RListGet): i32 {
   }
   // A `(string | null)` element is recovered non-null only where the checker types it so.
   if arm == "str" || arm == "nulstr" {
-    const lz = strListHoistOf(nd)
+    const lz = irLHeldRow(r.lgV, strListHoistOf(nd))
     irLRecvOpnd(r.lgV, nd.idxArr, lz >= 0, r.lgAgain)
     irLRecvOpnd(r.lgIx, nd.idxIndex, false, r.lgAgain)
     provenArm(r)
@@ -337,7 +342,7 @@ function lowerGet(r: RListGet): i32 {
   }
   if arm == "ref" {
     const rslot = lwRowRefListSlot(nd.idxArr, fnIx, r.lgV)
-    const rz = refListHoistOf(nd, rslot)
+    const rz = irLHeldRow(r.lgV, refListHoistOf(nd, rslot))
     irLRecvOpnd(r.lgV, nd.idxArr, rz >= 0, r.lgAgain)
     irLRecvOpnd(r.lgIx, nd.idxIndex, false, r.lgAgain)
     provenArm(r)
@@ -345,7 +350,7 @@ function lowerGet(r: RListGet): i32 {
   }
   const ek = scalarListElemKind(nd.idxArr, fnIx)
   if ek == null { return irLMiss("list read element") }
-  const hz = scalarListHoistOf(nd, ek, fnIx)
+  const hz = irLHeldRow(r.lgV, scalarListHoistOf(nd, ek, fnIx))
   irLRecvOpnd(r.lgV, nd.idxArr, hz >= 0, r.lgAgain)
   irLRecvOpnd(r.lgIx, nd.idxIndex, false, r.lgAgain)
   provenArm(r)
@@ -446,7 +451,7 @@ export function irLowerRefListSet(n: SListSet, at: i32): i32 {
   if !(t is Index) { return irLMiss("store target") }
   const st = lwRowStorePlan(t, irLFn().irAt, n.lsV)
   if st == null { return irLMiss("store plan") }
-  const hz = idxStoreHoistOf(t, st)
+  const hz = irLHeldRow(n.lsV, idxStoreHoistOf(t, st))
   if hz >= 0 { irLSkip(n.lsV) } else { irLOpnd(n.lsV) }
   irLOpnd(n.lsIx)
   irLOpnd(n.lsSrc)
@@ -618,12 +623,11 @@ function lowerMapFilter(r: RMapFilter): i32 {
   }
   fbLocalSet(cL)
   mfRecvTail(p, fnIx)
-  // The decision's field is read only where its key's `$fnsig` type is the loop's.
-  const at = r.hfSrc >= 0
-    && p.mfSig >= 0
-    && fnrepCallSig(r.hfPos, r.hfSrc) == p.mfSig
-  const bf = if at { fnrepCallField(r.hfPos, r.hfSrc) } else { -1 }
-  const bun = if bf >= 0 { fnrepBundleTy(fnrepCallK(r.hfPos, r.hfSrc)) } else { -1 }
+  // A bundle plan's key is the loop's `$fnsig` type; another is a broken plan.
+  const bundle = fnrepPlanKind(r.hfPlan) == PLAN_BUNDLE
+  if bundle && fnrepPlanSig(r.hfPlan) != p.mfSig { return callPlanFault() }
+  const bf = if bundle { fnrepPlanField(r.hfPlan) } else { -1 }
+  const bun = if bundle { fnrepBundleTy(fnrepPlanK(r.hfPlan)) } else { -1 }
   return mfLoopTail(p, cL, bun, bf)
 }
 
@@ -910,7 +914,7 @@ function lowerStr(r: RStrOp): i32 {
       // A receiver a live loop hoist holds is consumed without being written, as `s[i]`'s is.
       // A receiver held as a header in locals is read there, as `s[i]`'s is.
       const hv = irLViewOf(r.soArgs[0])
-      const hz = if hv.length == 3 { hv } else if e is Call { strCallHoistOf(e) } else { [] }
+      const hz = if hv.length == 3 { hv } else if e is Call { irLHeldHdr(r.soArgs[0], strCallHoistOf(e)) } else { [] }
       if hv.length != 3 {
         if hz.length == 3 { irLSkip(r.soArgs[0]) } else { irLOpnd(r.soArgs[0]) }
       }
@@ -1005,7 +1009,7 @@ function lowerLen(r: RListLen): i32 {
 
 // The receiver's own `.length`: a live hoist's, or the receiver and legacy's tail.
 function lowerLenOf(r: RListLen, m: Member): i32 {
-  const hz = arrLenHoistOf(m, irLFn().irAt)
+  const hz = irLHeldRow(r.llV, arrLenHoistOf(m, irLFn().irAt))
   if hz >= 0 {
     irLSkip(r.llV)
     return emitArrLenHeld(hz)

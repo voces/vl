@@ -47,6 +47,7 @@ Rolling pre-release, tag **`seed-latest`** (continuously re-pointed):
 | --- | --- |
 | `vl-compiler.wasm` | the seed; overwritten each master push (the "latest" pointer). It is the proven fixpoint through binaryen `-O` without inlining (`scripts/optimize-seed.sh`), and compiles the compiler back to that fixpoint byte for byte |
 | `vl-compiler.wasm.sha256` | checksum sidecar; `fetch-seed.sh` fails closed on mismatch |
+| `vl-compiler.native.wasm` (+ `.sha256`) | the same fixpoint through binaryen `-O3` with inlining (`optimize-seed.sh --native`), proven the same way; the release binary embeds it, and no V8 consumer reads it |
 | `seed-fingerprint.txt` | `sha256` over `compiler/*.vl` + `compiler/driver.vl`, the `sha256` of the unoptimized fixpoint, and the producing commit SHA (provenance) |
 
 A second immutable tagged release **`seed-v0`** preserves the auditable genesis
