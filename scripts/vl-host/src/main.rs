@@ -10663,7 +10663,7 @@ const EXIT_COMPILER_BUG: i32 = 70;
 /// The program, its check or a gate failed (`cli.vl`'s `EXIT_FAILED`).
 const EXIT_FAILED: i32 = 1;
 /// `vl run` when the program's stdout was closed by its reader: 128 + SIGPIPE, what a shell
-/// reports for a process that signal ends (Q27's ruling, STD3.6).
+/// reports for a process that signal ends (STD3.6).
 const EXIT_STDOUT_CLOSED: i32 = 141;
 /// An unusable command line or an unreadable input (`cli.vl`'s `EXIT_USAGE`).
 const EXIT_USAGE: i32 = 2;

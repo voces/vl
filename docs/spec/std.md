@@ -394,7 +394,7 @@ made to it, and everything written to `stdout`, by `print` too, is out before an
 `print` is unchanged, and `stdout.writeLine` is a second spelling of it for a string, a number or
 a `boolean`, chosen so that a function can take its destination as a value; `print` stays the
 ambient one-line form. A write to `stderr` that cannot be made is dropped: it never traps and
-answers nothing. When `stdout` cannot be written, by `print` or a `stdout` write, the program
+answers nothing. When a write to `stdout` fails, by `print` or a `stdout` write, the program
 ends: quietly with exit 141 when its reader has gone (a closed pipe), and otherwise (a full
 device) with the reason on standard error and exit 1 ([diagnostics.md §D5.1](diagnostics.md#d5-1)).
 **[planned]** A `Stream` is made only by `std:io`; `7 as Stream` outside it is refused.
@@ -424,6 +424,18 @@ import { stderr, writeLine } from "std:io"
 stderr.writeLine([1]) // refused: an interpolation hole is `string`, … — this one is i32[]
 ```
 
+```vl
+let i = 0
+while i < 1000000 {
+  print(i)
+  i = i + 1
+}
+```
+
+`vl run` on this program, piped to `head -1`, prints `0` and exits 141; with its output sent to
+`/dev/full` it writes `vl: cannot write the program's standard output: …` to standard error and
+exits 1.
+
 > Status: a forged `Stream` is admitted today, and a write to it is dropped (D19671). The plain JS
 > loader's sinks take lines, so it ends a partial line when `stderr` is written or the program ends
 > (D19676).
@@ -435,4 +447,7 @@ stderr.writeLine([1]) // refused: an interpolation hole is `string`, … — thi
 > error, because a failed report must not become a failure of its own (Zig's `std.debug.print`, not
 > Rust's panicking `eprintln!`), and that meaning is one-way. A producer whose reader has gone
 > stops, as Go's SIGPIPE exit gives, so `vl run gen.vl | head` ends; 141 is the code a shell
-> reports for a process that signal ends.
+> reports for a process that signal ends, and `vl run` exits with it rather than dying of the
+> signal so every engine, a JS one included, reports one code. The code and the stop are one-way: a
+> script that reads 141 from `$?` or `PIPESTATUS`, or relies on `| head` ending the producer,
+> depends on them.
