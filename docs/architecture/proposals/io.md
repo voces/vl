@@ -50,7 +50,7 @@ every host; and a host colours its numbers on a terminal, so a program's bytes d
 
 - **Producer: the emitter.** In a module that does stream IO it exports a mutable global,
   `__vl_io_window__`, holding the window's address, and is the one producer of the window's size
-  (`compiler/emit_state.vl:ioWindowReserved`, `IO_WINDOW_BYTES`). Where the memory is unshared and
+  (`compiler/mem_layout.vl`, `IO_WINDOW_BYTES`). Where the memory is unshared and
   its heap limit and max hold it, the window is reserved at the heap base: the base `std:buffer`'s
   arena starts from moves past it, the memory's initial pages cover it, and the global starts at
   its address. Elsewhere (`--shared-memory`, a heap too tight) `std:io` takes it from `Buffer` when
@@ -272,8 +272,8 @@ Each step is one PR with `Spec:` and `Architecture:` lines.
 
 - `compiler/check_intrinsics.vl:fsIntrinsicSlot`: the floor table.
 - `compiler/wasmEmit.vl:printStrTail`: a print path step 2 deletes.
-- `compiler/emit_sections.vl:emitExportSection` and `emitGlobalSection`: the window global.
-- `compiler/emit_state.vl:ioWindowReserved`: whether the build reserves the window.
+- `compiler/mem_layout.vl:writeMemLayoutGlobals`: the window global, its reservation and its
+  export (`writeMemLayoutExports`), beside the heap pair.
 - `scripts/vl-host/src/main.rs:floor_io_write`, `floor_io_read`, `instantiate_program`: the rows
   and the host's drain.
 - `runtime/loader.js:printImports`: the print sinks step 2 deletes.
