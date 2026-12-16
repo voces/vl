@@ -3132,12 +3132,15 @@ export class Interp {
         // T3.6: a literal element beside a typed number takes that number at a union element type,
         // unless the union holds the literal itself (T3.1); an all-literal list keeps each its own.
         const elU = el ? this.resolve(el, env) : null;
+        // The list's own element join is that number only when every typed element has one type.
         let typedK: string | null = null;
         if (elU && elU.k === "union") {
+          const ks = new Set<string>();
           for (const it of e.items) {
             if (it.k === "spread" || isConstTree(it)) continue;
-            try { const st = this.staticTy(it, env); const k = st ? this.resolve(st, env) : null; if (k && k.k === "name" && NUMERIC.has(k.name)) { typedK = k.name; break; } } catch { /* untyped */ }
+            try { const st = this.staticTy(it, env); const k = st ? this.resolve(st, env) : null; ks.add(k && k.k === "name" && NUMERIC.has(k.name) ? k.name : "?"); } catch { ks.add("?"); }
           }
+          if (ks.size === 1 && !ks.has("?")) typedK = [...ks][0];
         }
         for (const it of e.items) {
           if (it.k === "spread") {
