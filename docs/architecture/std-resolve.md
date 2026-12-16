@@ -21,12 +21,16 @@ the host as one read request, so the host is the only party that maps a key to b
 reserved module of the numeric intrinsics. `modResolveSpecifier` returns it verbatim, and the
 loader commits it itself, with no source, so no host reads it. Its exports are each numeric
 intrinsic spelled `__name__` (`compiler/driver.vl:intrOfExport`). An import's merge target is the
-intrinsic's plain name (`modIntrTarget`), so the checker and the emitter see the call they see with
-no import, and an alias renames it: the emitter's intrinsic route (`numIntrCallReached`) resolves by
+intrinsic's plain name (`modIntrTarget`), so the checker and the emitter see the intrinsic itself,
+and an alias renames it: the emitter's intrinsic route (`numIntrCallReached`) resolves by
 that name, and the binder writes no node. `modIntrPlains` is complete before any rewrite, since
 every module's rename map is built (`modCollectSelfFns`) before the first statement is rewritten. The merge's rewrite renames a program binding of that plain
 name apart (`modShadowBind`), the rule an ambient function has, so no binding captures the import.
-`std:math` re-exports them under their plain names.
+`std:math` re-exports them under their plain names. A plain name is bound only by an import or a
+declaration: a read that no rename row and no shadow binds is renamed apart to a spelling nothing
+declares (`compiler/driver.vl:modIntrUnboundRenamed`; the single-source rewrite adds a row for a
+top-level declaration), so it is the undeclared name, which `undeclaredImportRaise` refuses naming
+`std:math`, the plain names' one home, whichever other module exports a same-named function.
 
 **The native host picks the root once per process.** `std_source` decides on first use and
 caches the answer:
@@ -92,8 +96,9 @@ check of each std module (`stdExportsText`), so its types are resolved, not spel
 ## Prevents by construction
 
 A compilation that reads two different std trees, or a released binary that compiles against
-std sources its seed never saw. An imported intrinsic that computes otherwise than the ambient
-one: the import binds that intrinsic, not a wrapper of it.
+std sources its seed never saw. An imported intrinsic that computes otherwise than the intrinsic:
+the import binds that intrinsic, not a wrapper of it. A plain intrinsic name a module reads without
+binding it.
 
 ## Status and gaps
 
@@ -107,9 +112,12 @@ Partial: every host serves one std root per compilation, chosen by a fixed ladde
   host families agree only while both run from one tree.
 - The skeleton check and check-within's `wiPrep` compose a target as `name + modSuffixOf`, which
   for `vl:intrinsics` names nothing declared; both fall back to a whole check.
-- Go-to-definition, hover and references through an intrinsic's import find nothing, as for the
-  ambient intrinsic; the re-export line in `std:math` is not reached.
-- An import from `std:math` builds its lookup tables at start, whatever it reaches.
+- Go-to-definition, hover and references through an intrinsic's import find nothing; the
+  re-export line in `std:math` is not reached.
+- An import from `std:math` costs the module about 130 bytes over the same intrinsic imported from
+  `vl:intrinsics`, whatever it reaches.
+- The numeric-method hint (`x.sqrt()`) and the near-name suggestion still offer a plain intrinsic
+  name with no import named.
 - The hint's receiver fit re-derives admission from the table's spelling instead of `assignable`;
   the two agree only while the spelling's grammar mirrors assignability (exact list elements and
   map keys and values, as both are invariant).

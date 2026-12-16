@@ -479,7 +479,8 @@ integer ones `clz`, `ctz`, `popcnt`, `rotl`, `rotr`, `divU`, `remU`, `ltU`, `leU
 and the bit casts `f32bits`, `f32fromBits`, `f64bits`, `f64fromBits`, a float's bits as the
 integer of its width and back. `abs`, `min` and `max` also take integers
 ([expressions.md §E2.7](expressions.md#e2-7)). A read of one of these names that no import or
-declaration of the module binds is refused, naming `std:math`.
+declaration of the module binds is refused, naming `std:math`, the plain names' home, even where
+another std module exports a same-named function over its own types.
 
 The compiler intrinsics are the floor std is written on. They are visible to every program, and
 std is the supported way to reach what they do.
@@ -528,10 +529,8 @@ print(trim(" a ")) // prints a
 > Status: the numeric half is built. `vl:intrinsics` exports each of the 24 numeric names as
 > `__name__`, `std:math` re-exports each under its plain name, and an import of either binds the
 > intrinsic itself; none of the 24 is ambient. The compiler intrinsics are not in `vl:intrinsics`
-> yet, and the other moves are not built.
-
-> Why: the bit casts live beside the other numeric intrinsics, in `std:math`. Go keeps them in
-> package `math` and Zig spells them `@bitCast`.
+> yet, and the other moves are not built. An import from `std:math` costs a module about 130 bytes
+> over the same intrinsic imported from `vl:intrinsics`.
 
 The ambient names, values and types alike, form the outermost scope, outside every module's
 top level. A binding at any scope (a declaration, a parameter or an import), a module's top level
