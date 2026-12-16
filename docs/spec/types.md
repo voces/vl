@@ -240,10 +240,21 @@ print(x as f64) // prints 1.0000001192092896
 <a id="t2-3"></a>**T2.3** A hex, binary or octal literal is a bit pattern. In an `i32` context, a pattern
 of 32 bits or fewer is the `i32` with those bits. In an `i64` context it is the
 zero-extended value. A wider pattern is `i64`. A radix literal in a float context is the
-value its digits spell. At a float destination or beside a float the float must hold that
+value its digits spell. A union with an `i32` member and no `i64` member is an `i32` context,
+even beside a literal member wider than `i32`; one with no `i32` member and an `i64` member or an
+integer literal member wider than `i32` is an `i64` context; one with both an `i32` and an `i64`
+member reads the value its digits spell, which lands at `i64` ([T3.1](#t3-1)). The door is one-way: reading
+`0xFFFFFFFF` at the literal member would change what `print(a)` prints below. At a float destination or beside a float the float must hold that
 value exactly, as it must a decimal integer literal; only `as f32` / `as f64` rounds it. A
 radix constant tree read at an `f64` computes at 64 bits, with integer division, and then
 converts.
+
+```vl
+const a: 4294967295 | i32 = 0xFFFFFFFF
+print(a) // prints -1
+const b: 4294967295 | f64 = 0xFFFFFFFF
+print(b) // prints 4294967295
+```
 
 ```vl
 print(0xFFFFFFFF) // prints -1
@@ -267,7 +278,10 @@ const k: i32 = 3000000000 // refused: constant 3000000000 overflows i32 — writ
 
 > Why: A radix literal is where a programmer writes bits, so it is read as a pattern at its
 > destination's width, as in Java, and `const k: i32 = 0xb81a1aaa` needs no cast; a decimal
-> literal states a value and must fit the range. Hex is used for integer bits, not float
+> literal states a value and must fit the range. A union holding both a 32-bit integer and a
+> wider literal reads the pattern at `i32`, as the integer member the programmer named, since a
+> literal member is a value the programmer may also have meant as the bits; no reference
+> language has such a union. Hex is used for integer bits, not float
 > arithmetic, so a float context reads the value its digits spell, as C, Go and JavaScript do.
 
 > Status: where the float does not hold the digits' value exactly, the compiler reads the
@@ -446,8 +460,8 @@ print(y is i32) // prints true
 
 A value that fits more than one member of a union lands in the member its own type selects:
 its own type, else its nearest lossless widening ([T2.6](#t2-6)), `i64` before `f64`. An integer
-literal (a negated one included) whose literal type is a member of the union, its value read at
-that member's integer type ([T2.3](#t2-3)), lands in that member, before any widening. A list
+literal (a negated one included) whose literal type is a member of the union, its value read in
+the union's context ([T2.3](#t2-3)), lands in that member, before any widening. A list
 lands where its element would, and a function that fits several function members only through
 its `?` tail lands in the member of its full arity ([T8.3](functions.md#t8-3)). A value whose type selects
 none is refused: an empty list literal
@@ -493,9 +507,7 @@ const v: i32[] | string[] = [] // refused: an empty list delivered to `i32[] | s
 > value, chose it ([T3.6](#t3-6)). TypeScript narrows an assigned `1` to `1` in `1 | 2 | bigint`;
 > it reduces `1 | 2 | number` to `number`, as VL absorbs `1 | 2 | i32` into `i32`.
 
-> Status: a radix literal whose value depends on its width is not read at a literal member's
-> width: `0xFFFFFFFF` into `4294967295 | f64` lands at the `f64` member (D19707). A `??` default and a
-> list element beside a spread land at the number member (D19718).
+> Status: a `??` default and a list element beside a spread land at the number member (D19718).
 
 <a id="t3-2"></a>**T3.2** A string literal, an integer literal (a negated one included), `true` and `false`
 are also types, each with the one value it spells. A union of literal types is VL's enumeration. There is no separate `enum`.
@@ -693,9 +705,11 @@ exists, the two types are members of the join: `i64` beside `2.5` is `i64 | f64`
 each arm is delivered to it ([expressions.md §E13.2](expressions.md#e13-2)), so these join types
 apply where there is none. The door is one-way: a member join would change what `k` below prints.
 At a destination an integer literal arm is delivered alone only onto a member that is its literal
-type (a literal member, [T3.1](#t3-1)); otherwise it takes the join's number, as the same join
-bound to a `const` first does, while a typed arm is delivered at the member its own type selects
-([T3.1](#t3-1)). A numeric `else if` link, and a numeric value `if` or `match` that is an arm's
+type (a literal member, [T3.1](#t3-1)); beside a typed arm it otherwise takes the join's number,
+as the same join bound to a `const` first does. A typed arm, and an arm of a join whose arms are
+all literals, is delivered at the member its own type selects ([T3.1](#t3-1)): `if c { 3 } else
+{ 2.5 }` into `i32 | f64` lands `3` at `i32`, and landing it at the join's `f64` would change what
+`w is i32` prints below. A numeric `else if` link, and a numeric value `if` or `match` that is an arm's
 value, is a join of its own: it has the type it would have bound to a `const` first, and that
 value is delivered as one. This door is one-way: landing a literal arm at its own number would
 change what `y is f64` prints below.
@@ -707,8 +721,7 @@ the conversion is exact for every member. Arithmetic on a numeric union is speci
 > `if c { x } else { 1e40 }` with `x: f32` is `f32 | f64`, not `f64` (D18742). A join of `f32` and `f64` arms
 > is not delivered arm by arm (D19720), a `match` of them takes the first arm's float (D19721),
 > and a list literal's integer element beside a typed float lands on its own number member (D19722).
-> An all-literal join (`if c { 1 } else { 2.5 }`) delivered to `i32 | f64` lands its integer literal
-> at `i32`, not the join's `f64` (D19723).
+> A literal arm beside a typed `i64` arm, delivered to `i32 | i64`, lands at `i32` (D19732).
 
 ```vl
 function run(r: f64 | null, k: i32) {
@@ -718,6 +731,8 @@ function run(r: f64 | null, k: i32) {
   print(y is f64) // prints true
   const z: i64 | f64 = if r != null { r } else { k } // a typed arm lands at its own member
   print(z is i64) // prints true
+  const w: i32 | f64 = if r == null { 3 } else { 2.5 } // literal arms alone: each at its member
+  print(w is i32) // prints true
 }
 run(null, 3)
 ```
@@ -814,7 +829,10 @@ the first `g` above prints.
 > an annotation chose; a literal that does not fit chose only its kind, so the join meets it where
 > [expressions.md §E2.2](expressions.md#e2-2) meets two operands, and `x ?? 0.5` divides as
 > `x + 0.5` does. Operators compute at each member's own type, as Julia dispatches, so `i64 | f64`
-> stays exact and `is` still answers after arithmetic. Every join form follows one rule, so
+> stays exact and `is` still answers after arithmetic. With no typed arm a literal adopts nothing,
+> so each arm of an all-literal join keeps its own type and lands at its member; only a literal
+> that adopted a typed arm's number is its hoisted twin. Swift instead infers `Double` for `3`
+> beside `0.14159`. Every join form follows one rule, so
 > rewriting `??` or a list literal as the `if` it spells never changes what a program prints.
 > Prior art: a literal adopting the other value's type is Go's untyped constants (with the same
 > representability test, though Go refuses a misfit) and Swift's literal typing; Rust adopts a float
