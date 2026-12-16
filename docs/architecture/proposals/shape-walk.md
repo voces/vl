@@ -41,6 +41,11 @@ Complete programs, their output, the refusals and what each call compiles to:
   producer, its substitution reader and its dead-arm facts. Nothing is cloned or copied, and no
   declaration is added to the program, so no reader keyed by node or by name has to learn a
   copy.
+- **An untaken arm's value reaching a call's result.** A returned type match or type test is
+  delivered leaf by leaf, each leaf an obligation of the arms above it
+  (`compiler/check_shape_tpl.vl:shapeArmsAbove`), and a reader of the body at a call's bindings
+  skips the function's own type arms (`compiler/check_relate_core.vl:ownTypeArms`), so no
+  relation at an instance reads a join over arms that instance does not take.
 
 ## Interface
 
@@ -233,6 +238,8 @@ Complete programs, their output, the refusals and what each call compiles to:
 - `compiler/check_shape_tpl.vl`: a type match and a type test checked at the template
   (`checkShapeTest`), and each arm entered as the owner of its obligations
   (`shapeArmEnter`); the arm loop itself is the match's own (`check_match.vl:checkShapeMatchArms`).
+- `compiler/check_shape_tpl.vl:shapeArmsAbove`: the type arms above a value leaf, which a
+  returned value's per-leaf delivery enters (`shapeArmsEnterAll`).
 - `compiler/check_cstr_rows.vl:bndOwnerNow`: the owner of a deferred row, a function or an arm.
 - `compiler/check_shape_discharge.vl:shapeDischargeRun`: the discharge, once at `checkProgram`'s
   one exit; `compiler/check_shape_record.vl:shapeKeyOf` is its key, the one either side computes.
@@ -293,11 +300,10 @@ construct it cannot build, and each goes with the slice named:
   delivery, are not reported until 1c-2 checks the template.
 - **No arm bound yet.** Inside an arm a tested `T` stays unbounded, so a member or operator
   on `x: T` there is a hole demand the arm owns, an obligation, rather than resolved through the
-  pattern as T9.11's upper bound; the discharge asks it at the arm a call takes. A value of `T`
-  returned from an arm keeps `T`, so a match's join over a `string` arm and a `T` arm is not
-  `string` at the call, and a call that takes another arm can be refused by a function-owned row
-  that the untaken arm's value reached (`return match T { string => x * 2, _ => 0 }` at
-  `boolean`). A pattern whose type does not resolve fits no instance, and its
+  pattern as T9.11's upper bound; the discharge asks it at the arm a call takes. A type match's
+  value delivered other than as a returned value (an annotated `let`, an argument, an operand)
+  reads the match's template type, the join of every arm, so a call that takes another arm can
+  be refused (D19647). A pattern whose type does not resolve fits no instance, and its
   undeclared name (`if T is Nope`) is reported nowhere.
 - **What the discharge does not seed yet.** The rows' rules run with no hole arguments of the
   reaching call.

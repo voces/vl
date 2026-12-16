@@ -897,14 +897,11 @@ import {
   tyJoinsVoidAt,
   tyMapValOf,
   tyStoresVoid,
-  unMemPeelAliasWrapper,
   unionArmSubsumedIn,
   unionCarriedArms,
   unionDropSubsumedArms,
 } from "./tyquery"
-import { shapeSubjDeclOf, shapeSubjSlotOf } from "./check_shape_decl"
-import { shapePatTyOf } from "./check_shape_record"
-import { tyCanonBranded } from "./emit_ty_seal"
+import { shapeSubjDeclOf } from "./check_shape_decl"
 
 // Re-derive every pending `??` over the hole `ty`, now that its inner is known. Runs at the fill,
 // the first moment the answer exists, and validates as much as it re-banks: the read is already
@@ -11502,12 +11499,8 @@ function bodyRetTyAt(calleeFn: i32, vNames: string[], vTys: i32[]): i32 {
         if !holeRetLeaves(n.retArg, calleeFn, vNames, vTys, ts, lits) {
           return -1
         }
-      } else if n is IfStmt
-        && typeTestTakenAt(n.ifCond, calleeFn, vNames, vTys) >= 0 {
-        // A type test's untaken branch is not part of the body at these bindings (T9.11).
-        const tk = typeTestTakenAt(n.ifCond, calleeFn, vNames, vTys)
-        const body = if tk == 0 { n.ifThen } else { n.ifElse }
-        if body >= 0 { todo.push(body) }
+      } else if ownTypeArms(ix, calleeFn) {
+        // Each arm's returns are its own obligations, asked where an instance takes it.
       } else if (
         n is IfStmt
         && holeGuardDeadAt(n.ifCond, f, calleeFn, vNames, vTys)
@@ -11528,137 +11521,13 @@ function bodyRetTyAt(calleeFn: i32, vNames: string[], vTys: i32[]): i32 {
   return holeRetJoin(ts, lits)
 }
 
-// The body a type test `if` or type match at `ix` takes at bindings `names`/`tys` of function
-// `decl`'s type parameters (T9.11), or -1 when `ix` is neither or its arm is not decided there.
-function typeArmTakenAt(ix: i32, decl: i32, names: string[], tys: i32[]): i32 {
+// Whether `ix` is a type test `if` or a type match on a type parameter of function `decl`: its arms
+// are obligations each arm owns, asked at the arm an instance takes (`check_shape_tpl.vl`), so a
+// reader of `decl`'s body at a call's bindings reads none of them (T9.11).
+function ownTypeArms(ix: i32, decl: i32): boolean {
   const n = nodeAt(ix)
-  if n is IfStmt {
-    const tk = typeTestTakenAt(n.ifCond, decl, names, tys)
-    return if tk == 0 { n.ifThen } else if tk == 1 { n.ifElse } else { -1 }
-  }
-  if n is MatchExpr {
-    const a = typeMatchTakenAt(n, ix, decl, names, tys)
-    return if a >= 0 { n.matchBodies[a] } else { -1 }
-  }
-  return -1
-}
-
-// The type its subject names at bindings `names`/`tys` for the type test or match `ix` (shape row
-// kind `kind`) of function `decl`, or -1 when it names no type parameter of `decl`.
-export function typeSubjTyAt(
-  ix: i32,
-  kind: i32,
-  decl: i32,
-  names: string[],
-  tys: i32[],
-): i32 {
-  const r = shapeRowOf(ix, kind)
-  if r < 0 || shapeSubjDeclOf(r) != decl { return -1 }
-  const fd = nodeAt(decl)
-  if !(fd is FuncDecl) { return -1 }
-  const slot = shapeSubjSlotOf(r)
-  if slot < 0 || slot >= fd.fnTyParams.length { return -1 }
-  const nm = fd.fnTyParams[slot]
-  let i = 0
-  while i < names.length && i < tys.length {
-    if names[i] == nm { return if tyHasTyVar(tys[i]) { -1 } else { tys[i] } }
-    i = i + 1
-  }
-  return -1
-}
-
-// A type test's branch at bindings `names`/`tys` of `decl`: 0 when its type fits the pattern,
-// else 1; -1 when `cond` is no type test of `decl` or its subject is not bound.
-export function typeTestTakenAt(
-  cond: i32,
-  decl: i32,
-  names: string[],
-  tys: i32[],
-): i32 {
-  const c = unwrapParen(cond)
-  if c < 0 || c >= P.nodes.length { return -1 }
-  const t = typeSubjTyAt(c, SHAPE_TEST, decl, names, tys)
-  if t < 0 { return -1 }
-  return if typeArmFits(t, c, names, tys) { 0 } else { 1 }
-}
-
-// The first arm of type match `n` at `ix` whose pattern its subject's type at `names`/`tys`
-// fits, else -1.
-export function typeMatchTakenAt(
-  n: MatchExpr,
-  ix: i32,
-  decl: i32,
-  names: string[],
-  tys: i32[],
-): i32 {
-  const t = typeSubjTyAt(ix, SHAPE_MATCH, decl, names, tys)
-  if t < 0 { return -1 }
-  let a = 0
-  while a < n.matchArmStart.length {
-    let p = n.matchArmStart[a]
-    while p < n.matchArmStart[a] + n.matchArmCount[a] {
-      if typeArmFits(t, n.matchPats[p], names, tys) { return a }
-      p = p + 1
-    }
-    a = a + 1
-  }
-  return -1
-}
-
-// Whether type `t` fits pattern node `pat` under `names`/`tys` (T9.11): `x is X` holds for every
-// `x` of `t`, by the one member rule `is`, `as` and `match` share (`tyTestMemberFit`), except that
-// a `new` type fits only `_` and a pattern naming it, `record`, `function` and a list or map
-// pattern fit one such type and no union of them, and `never` fits nothing.
-export function typeArmFits(
-  t: i32,
-  pat: i32,
-  names: string[],
-  tys: i32[],
-): boolean {
-  if t == TY_NEVER { return false }
-  const pn = nodeAt(pat)
-  if pn is Ident { return pn.identName == "_" }
-  if !(pn is IsExpr) { return false }
-  const brand = nomNameOfTy(t) != ""
-  const ms = tyTestMembers(unMemPeelAliasWrapper(t))
-  const one = soleKind(ms)
-  if pn.isVariant == "record" { return !brand && one == SK_RECORD }
-  if pn.isVariant == "function" { return !brand && one == SK_FUNCTION }
-  const p0 = shapePatTyOf(pat)
-  if p0 < 0 { return false }
-  const x = substTyDeep(p0, names, tys)
-  if brand {
-    const id = tyCanonBranded(t)
-    for xm in tyTestMembers(x) {
-      if tyCanonBranded(xm) == id { return true }
-    }
-    return false
-  }
-  const xt = tyAt(unMemPeelAliasWrapper(x))
-  if (xt is TyArray || xt is TyMap) && one != SK_COLLECTION { return false }
-  if ms.length == 0 { return false }
-  for m in ms {
-    if tyTestMemberFit(m, x) != TT_COVERED { return false }
-  }
-  return true
-}
-
-const SK_NONE = 0
-const SK_RECORD = 1
-const SK_FUNCTION = 2
-const SK_COLLECTION = 3
-
-// The kind of the one member `ms` holds, for the patterns that fit one type of a kind; `SK_NONE`
-// for a union or any other kind.
-function soleKind(ms: i32[]): i32 {
-  if ms.length != 1 { return SK_NONE }
-  const t = tyAt(unMemPeelAliasWrapper(ms[0]))
-  return match t {
-    TyObj => SK_RECORD
-    TyFunc => SK_FUNCTION
-    TyArray | TyMap => SK_COLLECTION
-    TyPrim | TyErr | TyUnion | TyNullable | TyVar | TyLit | TyNeg => SK_NONE
-  }
+  const r = if n is IfStmt { shapeRowOf(unwrapParen(n.ifCond), SHAPE_TEST) } else if n is MatchExpr { shapeRowOf(ix, SHAPE_MATCH) } else { -1 }
+  return r >= 0 && shapeSubjDeclOf(r) == decl
 }
 
 // Appends to `ts`/`lits`, in source order, the type and literal flag of each value `start` can
@@ -11680,11 +11549,7 @@ function holeRetLeaves(
     const at = parenPeelIx(tw.pop() ?? -1)
     if at < 0 || at >= P.nodes.length { return false }
     const an = nodeAt(at)
-    const tk = typeArmTakenAt(at, calleeFn, vNames, vTys)
-    if tk >= 0 {
-      tw.push(tk)
-      continue
-    }
+    if ownTypeArms(at, calleeFn) { continue }
     if an is IfStmt && an.ifElse < 0 { return false }
     if (
       !tailPushIfArms(at, tw)

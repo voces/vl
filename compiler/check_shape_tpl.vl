@@ -2,10 +2,19 @@
 // once at the declaration, its subject read as the type it names, never as a value. Each arm is
 // entered as the owner of the deferred rows recorded in it, its obligations. Which arm an
 // instance takes is decided at its call by the discharge, never here.
-import { shapeTyTestAt, unwrapParen } from "./ast"
+import {
+  IfStmt,
+  MatchExpr,
+  P,
+  nodeAt,
+  nodeChildren,
+  shapeTyTestAt,
+  unwrapParen,
+} from "./ast"
 import { cstrOwnerTop } from "./check_cstr_rows"
 import { bndArmPop, bndArmPush } from "./check_iface"
 import { elabCapKey, elabCapLive } from "./check_elab_cap"
+import { i32ListHas } from "./listutil"
 import { tErr } from "./check_relate_core"
 import { shapeArmAt, shapeElabKeyFn } from "./check_shape_record"
 import { TY_BOOL } from "./check_types"
@@ -42,5 +51,65 @@ export function shapeArmEnter(test: i32, body: i32): boolean {
 
 export function shapeArmLeave(entered: boolean) {
   if entered { bndArmPop() }
+  return 0
+}
+
+// The type arms enclosing node `leaf` under `root`, outermost first, as (test, body) pairs: the
+// arms a value `leaf` delivers is an obligation of, as a statement inside them is.
+export function shapeArmsAbove(root: i32, leaf: i32): i32[] {
+  const rev: i32[] = []
+  armsAboveGo(root, leaf, rev)
+  const out: i32[] = []
+  let i = rev.length - 2
+  while i >= 0 {
+    out.push(rev[i])
+    out.push(rev[i + 1])
+    i = i - 2
+  }
+  return out
+}
+
+// Whether `leaf` is `ix` or under it; appends the type arms between them, innermost first.
+function armsAboveGo(ix: i32, leaf: i32, rev: i32[]): boolean {
+  if ix == leaf { return true }
+  if ix < 0 || ix >= P.nodes.length { return false }
+  const n = nodeAt(ix)
+  for c in nodeChildren(ix) {
+    if armsAboveGo(c, leaf, rev) {
+      if n is IfStmt
+        && (c == n.ifThen || c == n.ifElse)
+        && shapeTyTestAt(unwrapParen(n.ifCond)) {
+        rev.push(n.ifCond)
+        rev.push(c)
+      } else if n is MatchExpr
+        && shapeTyTestAt(ix)
+        && i32ListHas(n.matchBodies, c) {
+        rev.push(ix)
+        rev.push(c)
+      }
+      return true
+    }
+  }
+  return false
+}
+
+// Enters each arm of `path` (`shapeArmsAbove`), outermost first; `shapeArmsLeaveAll` takes the
+// answer.
+export function shapeArmsEnterAll(path: i32[]): i32 {
+  let n = 0
+  let i = 0
+  while i + 1 < path.length {
+    if shapeArmEnter(path[i], path[i + 1]) { n = n + 1 }
+    i = i + 2
+  }
+  return n
+}
+
+export function shapeArmsLeaveAll(n: i32) {
+  let i = 0
+  while i < n {
+    shapeArmLeave(true)
+    i = i + 1
+  }
   return 0
 }

@@ -5,6 +5,7 @@
 import {
   Block,
   FuncDecl,
+  Ident,
   IfStmt,
   IsExpr,
   MatchExpr,
@@ -44,11 +45,12 @@ import { decodeStr, strToCps } from "./emit_base"
 import { i32ListHas } from "./listutil"
 import { cpAccNew, cpAccPush, cpAccString } from "./strutil"
 import {
+  TT_COVERED,
+  substTyDeep,
   tErr,
   tErrReraise,
-  typeMatchTakenAt,
-  typeSubjTyAt,
-  typeTestTakenAt,
+  tyTestMemberFit,
+  tyTestMembers,
 } from "./check_relate_core"
 import {
   NOT_BUILT_MSG,
@@ -56,6 +58,7 @@ import {
   shapeFnsAll,
   shapeRowLike,
   shapeSubjDeclOf,
+  shapeSubjSlotOf,
 } from "./check_shape_decl"
 import {
   shapeArmAt,
@@ -65,13 +68,35 @@ import {
   shapeKeyOf,
   shapeKeyTys,
   shapeLinkSet,
+  shapePatTyOf,
 } from "./check_shape_record"
 import { shapeMatchJoinRelease } from "./check_match"
 import { nodeTyRecord } from "./check_node_tys"
 import { desugarMatchAt } from "./check_match_desugar"
 import { nodePos } from "./fmt_util"
 import { topFnOwnerOf } from "./check_subst"
-import { T, TDiag, TY_BOOL, TY_NEVER, tyToStrUser } from "./check_types"
+import {
+  T,
+  TDiag,
+  TY_BOOL,
+  TY_NEVER,
+  TyArray,
+  TyErr,
+  TyFunc,
+  TyLit,
+  TyMap,
+  TyNeg,
+  TyNullable,
+  TyObj,
+  TyPrim,
+  TyUnion,
+  TyVar,
+  nomNameOfTy,
+  tyAt,
+  tyToStrUser,
+} from "./check_types"
+import { tyCanonBranded } from "./emit_ty_seal"
+import { unMemPeelAliasWrapper } from "./tyquery"
 
 // Discharges every outermost closed call to a shape function, once at the end of the settled
 // pass. A call is closed by `inst`'s own closure of its vector (`check_inst_keys.vl:ikKeyIn`); one
@@ -281,34 +306,94 @@ function refuseText(ix: i32): string {
 // The subject's type at key `k` for the type test or match `ix` (row kind `kind`), or -1 when it
 // names no type parameter of the key's declaration.
 function subjTy(ix: i32, kind: i32, k: i32): i32 {
-  return typeSubjTyAt(
-    ix,
-    kind,
-    shapeKeyDecl(k),
-    shapeKeyNames(k),
-    shapeKeyTys(k),
-  )
+  const r = shapeRowOf(ix, kind)
+  if r < 0 || shapeSubjDeclOf(r) != shapeKeyDecl(k) { return -1 }
+  const fd = nodeAt(shapeKeyDecl(k))
+  if !(fd is FuncDecl) { return -1 }
+  const slot = shapeSubjSlotOf(r)
+  if slot < 0 || slot >= fd.fnTyParams.length { return -1 }
+  const nm = fd.fnTyParams[slot]
+  let i = 0
+  while i < shapeKeyNames(k).length {
+    if shapeKeyNames(k)[i] == nm { return shapeKeyTys(k)[i] }
+    i = i + 1
+  }
+  return -1
 }
 
-// A type test's branch at key `k` (`typeTestTakenAt`).
+// A type test's branch at key `k`: 0 when its type fits the pattern, else 1; -1, recording no
+// arm, when its subject is no type parameter of the key's declaration.
 function testTaken(test: i32, k: i32): i32 {
-  return typeTestTakenAt(
-    test,
-    shapeKeyDecl(k),
-    shapeKeyNames(k),
-    shapeKeyTys(k),
-  )
+  const t = subjTy(test, SHAPE_TEST, k)
+  if t < 0 { return -1 }
+  return if fits(t, test, k) { 0 } else { 1 }
 }
 
-// The arm of type match `n` the key `k` takes (`typeMatchTakenAt`), else -1.
+// The first arm of type match `n` whose pattern the subject's type at key `k` fits, else -1.
 function matchTaken(n: MatchExpr, ix: i32, k: i32): i32 {
-  return typeMatchTakenAt(
-    n,
-    ix,
-    shapeKeyDecl(k),
-    shapeKeyNames(k),
-    shapeKeyTys(k),
-  )
+  const t = subjTy(ix, SHAPE_MATCH, k)
+  if t < 0 { return -1 }
+  let a = 0
+  while a < n.matchArmStart.length {
+    let p = n.matchArmStart[a]
+    while p < n.matchArmStart[a] + n.matchArmCount[a] {
+      if fits(t, n.matchPats[p], k) { return a }
+      p = p + 1
+    }
+    a = a + 1
+  }
+  return -1
+}
+
+// Whether type `t` fits pattern node `pat` at key `k` (T9.11): `x is X` holds for every `x` of
+// `t`, by the one member rule `is`, `as` and `match` share (`tyTestMemberFit`), except that a
+// `new` type fits only `_` and a pattern naming it (it, or a union with it as a member), `record`, `function` and a list or map pattern
+// fit one such type and no union of them, and `never` fits nothing.
+function fits(t: i32, pat: i32, k: i32): boolean {
+  if t == TY_NEVER { return false }
+  const pn = nodeAt(pat)
+  if pn is Ident { return pn.identName == "_" }
+  if !(pn is IsExpr) { return false }
+  const brand = nomNameOfTy(t) != ""
+  const ms = tyTestMembers(unMemPeelAliasWrapper(t))
+  const one = soleKind(ms)
+  if pn.isVariant == "record" { return !brand && one == SK_RECORD }
+  if pn.isVariant == "function" { return !brand && one == SK_FUNCTION }
+  const p0 = shapePatTyOf(pat)
+  if p0 < 0 { return false }
+  const x = substTyDeep(p0, shapeKeyNames(k), shapeKeyTys(k))
+  if brand {
+    const id = tyCanonBranded(t)
+    for xm in tyTestMembers(x) {
+      if tyCanonBranded(xm) == id { return true }
+    }
+    return false
+  }
+  const xt = tyAt(unMemPeelAliasWrapper(x))
+  if (xt is TyArray || xt is TyMap) && one != SK_COLLECTION { return false }
+  if ms.length == 0 { return false }
+  for m in ms {
+    if tyTestMemberFit(m, x) != TT_COVERED { return false }
+  }
+  return true
+}
+
+const SK_NONE = 0
+const SK_RECORD = 1
+const SK_FUNCTION = 2
+const SK_COLLECTION = 3
+
+// The kind of the one member `ms` holds, for the patterns that fit one type of a kind; `SK_NONE`
+// for a union or any other kind.
+function soleKind(ms: i32[]): i32 {
+  if ms.length != 1 { return SK_NONE }
+  const t = tyAt(unMemPeelAliasWrapper(ms[0]))
+  return match t {
+    TyObj => SK_RECORD
+    TyFunc => SK_FUNCTION
+    TyArray | TyMap => SK_COLLECTION
+    TyPrim | TyErr | TyUnion | TyNullable | TyVar | TyLit | TyNeg => SK_NONE
+  }
 }
 
 // Asks the rows arm `arm` owns at step `at`, for their refusals only, through the call solve's own
