@@ -135,7 +135,9 @@ spelling of something VL spells otherwise (among them `Math`, `round`, `String`,
 told VL's spelling, and so is a string method another language has on a one-character string
 (`toString`, `charCodeAt`) read on a char literal, or on an un-annotated `const` initialised by
 one, whose value is its code point ([lexical.md §L6.1](lexical.md#l6-1)), when no function of
-that name is in scope.
+that name is in scope. An `as` cast of a record literal to a type with a record member, or of an
+empty array literal to an array type, is told that the literal takes its type from where it is
+bound.
 
 ```vl
 type FileKind = "file" | "dir"
@@ -151,13 +153,19 @@ print('a'.toString()) // refused: `.toString` is read on a char literal — a ch
 ```
 
 ```vl
+type P = { x: i32, y: i32 }
+const p = { x: 1, y: 2, z: 3 } as P // refused: `as` supports numeric conversions only; a record literal takes its type from its destination
+```
+
+```vl
 flat type P = { x: i32 }
 print(P.size)
 ```
 
 > Why: A reader arriving from another language writes its spelling first (an enum's member,
-> `Math.round`, `String.fromCharCode`, `'a'.toString()`), and the error is where it learns VL's: the member of a
-> union of literals is the literal itself, and a foreign name's note names the VL spelling.
+> `Math.round`, `String.fromCharCode`, `'a'.toString()`, `{ … } as T`), and the error is where it
+> learns VL's: the member of a union of literals is the literal itself, a foreign name's note names
+> the VL spelling, and a literal's type is written where it is bound.
 
 ## <a id="d3"></a>D3. Findings
 
