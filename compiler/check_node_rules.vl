@@ -5,7 +5,7 @@
 import { rtpFnHeldParams, rtpFnOpenParams } from "./check_rtp_hold"
 import { explainArgMismatch, mismatchErrAt } from "./check_mismatch"
 import { elabFnSetOf } from "./check_elab_cap"
-import { tyElemOf, tyMayHoldFn } from "./check_types"
+import { admits, tyElemOf, tyMayHoldFn } from "./check_types"
 import { recInferRetPend } from "./check_rec_rows"
 import {
   identDepthOf,
@@ -106,7 +106,11 @@ import {
   daSplitDelta,
   daTouchedSince,
 } from "./check_definite"
-import { boundText, rangeNeverRunsMsg } from "./check_diag_text"
+import {
+  boundText,
+  rangeNeverRunsMsg,
+  typeNotValueText,
+} from "./check_diag_text"
 import {
   adoptJoinArmAt,
   boundMemberList,
@@ -237,7 +241,6 @@ import {
 import { inDeadArm } from "./check_side_rows"
 import { joinClashMsg, joinClashMsgSet } from "./check_subst"
 import { tpBoundOfName } from "./check_tp_bound"
-import { mapKeyTySupported } from "./check_ty_rep"
 import {
   T,
   TY_ERR,
@@ -250,7 +253,6 @@ import {
   TyNullable,
   TyObj,
   TyPrim,
-  TyVar,
   cUserTypes,
   demangleMsg,
   mkNullableTy,
@@ -269,6 +271,7 @@ import {
   mimpExportedByNote,
   mimpNoteMiss,
   mimpSpecsFor,
+  mimpStemNote,
 } from "./missing_import"
 import {
   isLitBearing,
@@ -556,10 +559,7 @@ export function checkSelfFnReachable(name: string, selfTy: i32, fnIx: i32) {
 // in codegen instead. A hole key is still unsolved and left to call-site re-validation.
 export function checkInferredMapKey(k: i32, isSet: i32, at: i32) {
   if k < 0 { return 0 }
-  if mapKeyTySupported(k) { return 0 }
-  const kt = tyAt(k)
-  if kt is TyVar { return 0 }
-  if kt is TyErr { return 0 }
+  if admits(k, "key") { return 0 }
   let ctor = "Map"
   if isSet == 1 { ctor = "Set" }
   mapKeyUnsupportedErr(tyToStr(k), ctor, at)
@@ -588,7 +588,12 @@ export function undeclaredImportRaise(name: string, ix: i32): boolean {
   const specs = mimpSpecsFor(name, from, -1)
   // No program module answered: a file the program does not import yet may, beside std.
   if !mimpAnyProgramSpec(specs) { mimpNoteMiss(name) }
-  if specs.length == 0 { return false }
+  if specs.length == 0 {
+    const stem = mimpStemNote(name, from)
+    if stem == "" { return false }
+    tErr("undeclared identifier '" + name + "'" + stem, ix)
+    return true
+  }
   let data = diagDataField("member", name)
   for s in specs { data = data + diagDataField("modules", s) }
   tErrCodedData(
@@ -605,9 +610,7 @@ export function undeclaredImportRaise(name: string, ix: i32): boolean {
 // only: the read stays an error, and no fix applies it. "" when nothing is near enough.
 export function undeclaredNearNote(name: string, ix: i32): string {
   if name.length < 2 || !nameIsBareIdent(name) { return "" }
-  if (cUserTypes[name] ?? -1) >= 0 {
-    return " — `" + name + "` names a type, not a value"
-  }
+  if (cUserTypes[name] ?? -1) >= 0 { return " — " + typeNotValueText(name) }
   const budget = tySuggestBudget(name.length)
   let best = ""
   let bestD = budget + 1

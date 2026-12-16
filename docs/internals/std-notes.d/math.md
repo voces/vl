@@ -226,3 +226,17 @@ only cross-host variance is IEEE-754 itself.
 
   The f64 arc functions pay 1.5–4× fdlibm for their double-double, which is what holds them
   to ~0.65 ulp at every graded argument. fdlibm's own bound was not measured here.
+
+### `sinPiF64`/`cosPiF64`/`sinPiF32`/`cosPiF32`
+
+- **Why.** A procedural tool rotating by quarter turns wrote `cosF64(PI / 2.0)` and got
+  `6.1e-17`, not `0`: `PI` is not π. sin(πx) and cos(πx) are exact at every multiple of 1/2,
+  because the reduction to `x - n/2` is exact (Sterbenz, and an `x` past 2^52 is an integer).
+  The name follows IEEE 754-2019's `sinPi`/`cosPi`, C23's `sinpi` and Julia's `sinpi`.
+- **Signs of zeros.** IEEE 754-2019 §9.2.1: `sinPi(+n)` is +0 and `sinPi(-n)` is -0 for an integer
+  n, and `cosPi(n + 1/2)` is +0.
+- **Accuracy.** `r·π` is a double-double (Dekker split of π's head plus its tail), fed to the
+  `sinF64`/`cosF64` kernels. Graded against a 50-digit reference over 3,000 points (|x| up to
+  4e6, and down to 4e-9): max 0.683 ulp (sin), 0.606 ulp (cos). The f32 pair rounds the f64
+  result once, so within 1 f32 ulp; it does not use the f32 kernels, which would need an f32
+  reduction of their own for no measured gain.

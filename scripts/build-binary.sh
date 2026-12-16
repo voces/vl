@@ -40,7 +40,10 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 MANIFEST="$ROOT/scripts/vl-host/Cargo.toml"
 TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/scripts/vl-host/target}"
 GLIBC_FLOOR=2.17
-SEED="$ROOT/build/vl-compiler.wasm"
+# `$VL_EMBED_SEED` names the seed to embed: the release workflow passes the native form
+# (`vl-compiler.native.wasm`), which it fetched beside the published one.
+SEED="${VL_EMBED_SEED:-$ROOT/build/vl-compiler.wasm}"
+export VL_EMBED_SEED="$SEED"
 OUT="$ROOT/dist"
 
 TARGETS=(

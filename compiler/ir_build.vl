@@ -1,3 +1,4 @@
+import { genericAliasFeOf, genericAliasReset } from "./generic_alias"
 import { oiOf, ovOf } from "./ir"
 import { retStorageMismatch } from "./ret_storage"
 import { fnrepDecideEarly, fnrepEarlyCensus } from "./fnrep_early"
@@ -37,6 +38,7 @@ import {
   unionBankRetagOf,
 } from "./ir_union"
 import {
+  PLAN_BUNDLE,
   fnrepCallPlan,
   fnrepConvFe,
   fnrepConvN,
@@ -46,6 +48,7 @@ import {
   fnrepDecidedSome,
   fnrepLocalAny,
   fnrepLocalTyOf,
+  fnrepPlanKind,
   fnrepResultTyOf,
   unitParamsReset,
   unitParamsSet,
@@ -202,7 +205,6 @@ import {
   monoBundleFe,
   monoBundleReadFe,
   monoFnBuiltRetLitTy,
-  monoGenericAliasFe,
   monoLamRowFe,
 } from "./emit_mono"
 import {
@@ -524,6 +526,7 @@ import {
   callRefArmUnboxPlan,
   callRefBundleArgOf,
   callRefPlainKey,
+  callRefPlainTail,
   callRefPlainVoid,
   callRefSplitKind,
   callStmtDispatches,
@@ -1443,6 +1446,7 @@ type PreDecline = {
 }
 
 export function irPrebuildReset() {
+  genericAliasReset()
   ibRc = Map()
   ibRcN = 0
   preKept = Map()
@@ -10044,19 +10048,17 @@ function capturedCallRhs(b: i32[], c: Call, ix: i32, pos: i32): Rhs {
     // A widening is delivered at its parameter's number (`emitWidened`), and a box at the
     // parameter's union (`emitDelivered`, `emitUnionBoxOwed`).
     const arm = capturedArgArmOf(c.callArgs[i], i, pos, ibFnIx)
-    const pty = scopeTyAt(callee.fnParams[i], fnStmts[pos])
+    const pty = calleeParamTy(callee.fnParams[i], fnStmts[pos], pos)
     const dst = repNodeOfTy(pty)
     const delivers = capturedArgDelivers(arm)
-    if arm != "plain" && !delivers {
-      return missRhs("captured call argument " + arm)
-    }
+    if !delivers { return missRhs("captured call argument " + arm) }
     starts.push(b.length)
     ixs.push(c.callArgs[i])
-    const a = if delivers { deliver(b, c.callArgs[i], dst, pty) } else { irBExpr(b, c.callArgs[i]) }
+    const a = deliver(b, c.callArgs[i], dst, pty)
     if ibMiss != "" { return missRhsKept() }
     if irBOpRep(a) != dst { return missRhs("captured call argument rep") }
     // The instance's own parameter is the storage the argument must arrive at.
-    const ptok = cloParamTok(callee.fnParams[i])
+    const ptok = cloParamTok(pos, i, callee.fnParams[i])
     const atok = repSigTokOfTy(repTyOf(dst))
     if ptok != "" && atok != "" && ptok != atok {
       return missRhs("captured call argument rep")
@@ -10087,8 +10089,8 @@ function capturedCallRhs(b: i32[], c: Call, ix: i32, pos: i32): Rhs {
 // IR builds, or a box; `widenF32`, a literal union, an atom and an unbox are legacy's alone.
 function capturedArgDelivers(arm: CapturedArgArm): boolean {
   return match arm {
-    "widenI64" | "widenF64" | "boxTable" | "boxFloor" => true
-    "widenF32" | "lit" | "atomStr" | "unbox" | "plain" => false
+    "widenI64" | "widenF64" | "boxTable" | "boxFloor" | "plain" => true
+    "widenF32" | "lit" | "atomStr" | "unbox" => false
   }
 }
 
@@ -10107,8 +10109,19 @@ function callSplitRefuse(c: Call, ix: i32) {
 
 // A call `ix` through a closure binding that legacy writes plainly (`callRefPlainKey`): the
 // closure, then each argument at its parameter's scalar, string or record rep.
+// The key of a call the decision planned through a bundle: its own (`callRefPlainTail`), since the
+// plan, not legacy's held-record head, says how it is called; "" for any other call.
+function plannedBundleKey(c: Call, ix: i32): string {
+  const p = fnrepCallPlan(
+    if ibFnIx >= 0 { ibFnPos } else { startPos },
+    idCanon(unwrapParen(ix)),
+  )
+  return if fnrepPlanKind(p) == PLAN_BUNDLE { callRefPlainTail(ix, c, ibFnIx) } else { "" }
+}
+
 function closureCallRhs(b: i32[], c: Call, ix: i32): Rhs {
-  const key = callRefPlainKey(ix, ibFnIx)
+  const key0 = plannedBundleKey(c, ix)
+  const key = if key0 != "" { key0 } else { callRefPlainKey(ix, ibFnIx) }
   const tfe = if key == "" { topLambdaRecordFe(unwrapParen(c.callFn)) } else { -1 }
   if tfe >= 0 { return lambdaRecordCall(b, c, ix, tfe) }
   if key == "" { callSplitRefuse(c, ix) }
@@ -11707,7 +11720,9 @@ function methodRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
 // instance's receiver takes. Any other is a miss that names it.
 function nonBuiltinMethodRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
   // A function-valued field of a record, called through its closure as legacy's `emitCallRef`.
-  if callRefPlainKey(ix, ibFnIx) != "" { return closureCallRhs(b, c, ix) }
+  if plannedBundleKey(c, ix) != "" || callRefPlainKey(ix, ibFnIx) != "" {
+    return closureCallRhs(b, c, ix)
+  }
   // A field holding a returned record whole, which `emitCallCore` sends to `emitCallRef`, is
   // called at its member, as `emitHolderCall` reads it.
   if holderCallSigs(ix, ibFnIx).length > 0 && fieldCallRoutesRef(c, ix) {
@@ -25885,7 +25900,7 @@ function globalInit(b: i32[], gi: i32, gst: i32) {
 // Global statement `gst`'s alias of a generic function used only as a direct callee: the
 // capture-free closure core, as legacy's `emitClosureValueCore` writes it at a start's alias arm.
 function globalAliasCore(b: i32[], gst: i32, rep: i32): Opnd {
-  const fe = monoGenericAliasFe(gst)
+  const fe = genericAliasFeOf(gst)
   if fe < 0 || fnEnvIdxOf(fe) >= 0 {
     return irBMiss("global initializer alias env")
   }
@@ -26741,11 +26756,11 @@ function recFreshConvert(
   return recFreshConvertAt(b, v, dst, srcTy, dt, at)
 }
 
-// `recFreshConvert`'s field-by-field copy of record `v`, whose fields are typed at record `srcTy`'s
-// (the type carrying the sets its ids name) and delivered at record `dstTy`'s, or the rep's where
-// that is -1: a field record of another rep is copied in its turn.
 // Whether the conversion being built is a record literal's field's, whose value node it is at.
 let recLitFieldConv = false
+
+// A set id variable and the set type its ids name, where its own type is its id's (`tagCloTy`).
+let idSetOf: i32[] = []
 
 // The value node of field `nm` where `at` is a record literal holding it, else `at`.
 function recLitFieldAt(at: i32, nm: string): i32 {
@@ -26759,6 +26774,9 @@ function recLitFieldAt(at: i32, nm: string): i32 {
   return at
 }
 
+// `recFreshConvert`'s field-by-field copy of record `v`, whose fields are typed at record `srcTy`'s
+// (the type carrying the sets its ids name) and delivered at record `dstTy`'s, or the rep's where
+// that is -1: a field record of another rep is copied in its turn.
 function recFreshConvertAt(
   b: i32[],
   v: Opnd,
@@ -26810,11 +26828,11 @@ function recFreshConvertAt(
     const sfi = if ri >= 0 && ri < sHeapIdx.length { sFieldIndex(ri, nm) } else { -1 }
     if sfi < 0 || sFieldIsUnionBox(ri, sfi) { return null }
     const g: Rhs = { rmbV: o, rmbHeap: sHeapIdx[ri], rmbField: sfi }
-    // The field is typed at the source's field type, which carries the set its ids name, where
-    // that type is stored at the field's rep: a tagged set's at its id.
+    // The field is typed at the source's field type where that type is stored at the field's rep;
+    // an id of a set whose type is held as a closure is typed at its id, its set handed on.
     const fs = recFieldTyOf(srcTy, nm)
-    const ft0 = if fs >= 0
-      && (repNodeOfTy(fs) == fr || tagSetTyPast(fs, false) >= 0 && repPrim(fr) == "i32") { fs } else { -1 }
+    const ft0 = if fs >= 0 && repNodeOfTy(fs) == fr { fs } else { -1 }
+    const idSet = if ft0 < 0 && fs >= 0 && repPrim(fr) == "i32" { tagSetTyPast(fs, false) } else { -1 }
     const fv = irBLetTempTy(
       b,
       g,
@@ -26831,8 +26849,11 @@ function recFreshConvertAt(
     const fat = recLitFieldAt(at, nm)
     const wasField = recLitFieldConv
     recLitFieldConv = fat != at
+    const wasSet = idSetOf
+    idSetOf = if idSet >= 0 && fv is OVar { [fv.ov, idSet] } else { [] }
     const cv = if fr == dfr { fv } else if nested { recFreshConvertAt(b, fv, dfr, fs, dft, fat) } else { irConvert(b, fv, dfr, if dft >= 0 { dft } else { repTyOf(dfr) }, fat) }
     recLitFieldConv = wasField
+    idSetOf = wasSet
     if cv == null { return null }
     if ibMiss != "" { return cv }
     fields[dk] = cv
@@ -27051,9 +27072,13 @@ function tagCloMembers(v: Opnd, at: i32): i32[] {
   return tagSetMembersOfTy(tagCloTy(v, at))
 }
 
-// Value `v`'s type past its null that carries a tagged set: its variable's, its node's, or for an
-// index read its container's element (a read's own type is a fresh one).
+// Value `v`'s type past its null that carries a tagged set: the one handed with it (`idSetOf`), its
+// variable's, its node's, or for an index read its container's element (a read's own type is a
+// fresh one).
 function tagCloTy(v: Opnd, at: i32): i32 {
+  if v is OVar && idSetOf.length == 2 && v.ov == idSetOf[0] {
+    return idSetOf[1]
+  }
   const vt = if v is OVar && v.ov >= 0 && v.ov < ib.irVars.length { tagSetTyPast(ib.irVars[v.ov].vTy, false) } else { -1 }
   if vt >= 0 { return vt }
   const u = if at >= 0 { unwrapParen(at) } else { -1 }
@@ -27087,7 +27112,7 @@ function tagCrossInto(b: i32[], v0: Opnd, dst: i32, dstTy: i32, at: i32): Opnd {
     fes.push(if j >= 0 { fnStmtsPosOf(d) } else { fe })
     convs.push(j)
   }
-  const r: Rhs = if toClo { { tcV: o, tcFns: ms, tcFes: fes, tcConv: convs, tcTy: st, tcBox: nul } } else { { ckV: o, ckFns: ms, ckTy: st, ckNul: nul, ckBox: k != TAG_CROSS_TO_ID } }
+  const r: Rhs = if toClo { { tcV: o, tcFns: ms, tcFes: fes, tcConv: convs, tcAt: at, tcTy: st, tcBox: nul } } else { { ckV: o, ckFns: ms, ckTy: st, ckNul: nul, ckBox: k != TAG_CROSS_TO_ID } }
   return irBLetTempTy(
     b,
     r,

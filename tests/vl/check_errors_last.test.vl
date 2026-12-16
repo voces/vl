@@ -1,0 +1,128 @@
+// A text report lists the findings first and the errors last, just above the summary, in one file
+// and across a directory's files, in both styles (diagnostics.md D4.6).
+
+import { fail, it } from "std:test"
+import { join, split } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import { env, runIn, scratchDir, writeIn } from "./support/harness"
+
+// `vl check <target> [--concise]` in `dir`: the report's non-empty lines.
+function report(dir: string, target: string, concise: boolean): string[] {
+  const argv = [
+    env("VL_BIN"),
+    "check",
+    target,
+    "--compiler",
+    env("VL_COMPILER_WASM"),
+  ]
+  if concise { argv.push("--concise") }
+  const r = runIn(dir, argv)
+  const out: string[] = []
+  for l in split(decodeUtf8Lossy(r.stderr) + decodeUtf8Lossy(r.stdout), "\n") {
+    if l != "" { out.push(l) }
+  }
+  return out
+}
+
+// The index of the first line holding `needle`, failing when none does.
+function at(lines: string[], needle: string): i32 {
+  let i = 0
+  while i < lines.length {
+    if lines[i].includes(needle) { return i }
+    i = i + 1
+  }
+  return fail("no line holds `" + needle + "` in:\n" + lines.join("\n"))
+}
+
+it(
+  "check --concise: one file's warning prints before its error, which stands above the summary",
+  () => {
+    const dir = scratchDir("check-errors-last-one")
+    writeIn(dir, "a.vl", "const unused = 1\nconst a: i32 = \"x\"\nprint(a)\n")
+    const lines = report(dir, "a.vl", true)
+    const w = at(lines, ": warning [1:7]")
+    const e = at(lines, ": error [2:16]")
+    const s = at(lines, "Found 1 error, 1 warning.")
+    if !(w < e && e == lines.length - 2 && s == lines.length - 1) {
+      fail("want warning, error, summary in that order:\n" + lines.join("\n"))
+    }
+  },
+)
+
+it(
+  "check: a directory's errors stand last, below every file's findings",
+  () => {
+    const dir = scratchDir("check-errors-last-dir")
+    writeIn(dir, "a.vl", "const bad: i32 = \"s\"\nprint(bad)\n")
+    writeIn(dir, "b.vl", "const unused = 1\nprint(2)\n")
+    for concise in [true, false] {
+      const lines = report(dir, ".", concise)
+      const e = at(lines, if concise { ": error [1:18]" } else { "[ERROR]" })
+      const w = at(lines, if concise { ": warning [1:7]" } else { "[WARNING]" })
+      if !(w < e) {
+        fail("want b.vl's warning above a.vl's error:\n" + lines.join("\n"))
+      }
+      if !lines[lines.length - 1].includes("Found 1 error, 1 warning.") {
+        fail("want the summary last:\n" + lines.join("\n"))
+      }
+    }
+  },
+)
+
+it(
+  "check --concise: the warning that explains an error moves to just before that error",
+  () => {
+    const dir = scratchDir("check-errors-last-explains")
+    writeIn(
+      dir,
+      "a.vl",
+      "function make(a: i32) {\n  const r = { v: a }\n  r\n}\nconst zzz = 1\nconst m = make(1)\nprint(m)\n",
+    )
+    const lines = report(dir, "a.vl", true)
+    const w = at(lines, ": warning [3:3] this value is discarded")
+    const e = at(lines, ": error [6:7]")
+    const z = at(lines, ": warning [5:7]")
+    if !(z < w && w == e - 1) {
+      fail(
+        "want the discarded-value warning right before the error it explains:\n"
+          + lines.join("\n"),
+      )
+    }
+  },
+)
+
+it(
+  "check --concise: an explained error reached from two roots lists its warning once, counted once",
+  () => {
+    const dir = scratchDir("check-errors-last-two-roots")
+    writeIn(
+      dir,
+      "lib.vl",
+      "export function make(a: i32) {\n  const r = { v: a }\n  r\n}\nexport const m = make(1)\n",
+    )
+    writeIn(dir, "a.vl", "import { m } from \"./lib\"\nprint(m)\n")
+    const argv = [
+      env("VL_BIN"),
+      "check",
+      "a.vl",
+      "lib.vl",
+      "--compiler",
+      env("VL_COMPILER_WASM"),
+      "--concise",
+    ]
+    const r = runIn(dir, argv)
+    const lines: string[] = []
+    for l in split(decodeUtf8Lossy(r.stderr) + decodeUtf8Lossy(r.stdout), "\n") {
+      if l != "" { lines.push(l) }
+    }
+    const w = at(lines, "lib.vl: warning [3:3] this value is discarded")
+    const e = at(lines, "lib.vl: error [5:14]")
+    const s = at(lines, "Found 1 error, 1 warning.")
+    if !(w == e - 1 && s == lines.length - 1 && lines.length == 3) {
+      fail(
+        "want the warning, its error and the summary, once each:\n"
+          + lines.join("\n"),
+      )
+    }
+  },
+)
