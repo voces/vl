@@ -16,6 +16,8 @@ import {
   FuncDecl,
   Ident,
   IfStmt,
+  JT_JOIN,
+  JT_LINK,
   MatchExpr,
   Member,
   NullLit,
@@ -30,11 +32,9 @@ import {
   WhileStmt,
   brkValSeen,
   declExported,
+  joinTail,
   nodeAt,
   nodeChildren,
-  tailPushBlockTail,
-  tailPushIfArms,
-  tailPushMatchArms,
 } from "./ast"
 import { parenPeelIx } from "./check_places"
 
@@ -445,37 +445,41 @@ export function breakValueAt(stmts: i32[], i: i32): boolean {
 // and `??` defaults: the walk that banks a destination. `tailValueLeaves` stops at a `??`.
 export function joinLeavesOf(ix: i32): i32[] {
   const out: i32[] = []
-  const todo: i32[] = [ix]
-  let guard = 0
-  while todo.length > 0 && guard < 64 {
-    guard = guard + 1
-    const at = parenPeelIx(todo.pop() ?? -1)
-    if at >= 0 && at < P.nodes.length {
-      const an = nodeAt(at)
-      if (
-        an is IfStmt
-        || an is MatchExpr
-        || an is WhileStmt
-        || an is ForRange
-        || an is ForIn
-      ) {
-        out.push(at)
-      }
-      // A `??` is a join of its left's value and its default, so the default is a tail too.
-      if an is BinExpr {
-        if an.binOp == "??" {
-          out.push(at)
-          todo.push(an.binRight)
-        }
-      }
-      // A labelled block's tail is its value too.
-      if an is WhileStmt {
-        if an.whileBlk == 1 { todo.push(an.whileBody) }
-      }
-      if !tailPushIfArms(at, todo) && !tailPushMatchArms(at, todo) {
-        tailPushBlockTail(at, todo)
-      }
-    }
-  }
+  const budget: i32[] = [64]
+  joinBankTail(ix, out, budget)
   return out
+}
+
+// `joinLeavesOf` from `ix`, composed from `joinTail`, while `budget` lasts.
+function joinBankTail(ix: i32, out: i32[], budget: i32[]) {
+  const root = parenPeelIx(ix)
+  if root < 0 || root >= P.nodes.length { return 0 }
+  const rn = nodeAt(root)
+  if rn is IfStmt || rn is MatchExpr { out.push(root) }
+  const ents: i32[] = []
+  const kinds: i32[] = []
+  joinTail(root, false, ents, kinds, null)
+  let i = 0
+  while i < ents.length && budget[0] > 0 {
+    budget[0] = budget[0] - 1
+    const at = ents[i]
+    const an = nodeAt(at)
+    if kinds[i] == JT_JOIN {
+      joinBankTail(at, out, budget)
+    } else if kinds[i] == JT_LINK {
+      out.push(at)
+    } else if an is WhileStmt || an is ForRange || an is ForIn {
+      out.push(at)
+      // A labelled block's tail is its value too.
+      if an is WhileStmt && an.whileBlk == 1 {
+        joinBankTail(an.whileBody, out, budget)
+      }
+    } else if an is BinExpr && an.binOp == "??" {
+      // A `??` is a join of its left's value and its default, so the default is a tail too.
+      out.push(at)
+      joinBankTail(an.binRight, out, budget)
+    }
+    i = i + 1
+  }
+  return 0
 }

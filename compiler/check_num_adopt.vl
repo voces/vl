@@ -20,6 +20,9 @@ import {
   Block,
   FieldInit,
   IfStmt,
+  JT_JOIN,
+  JT_LEAF,
+  JT_LINK,
   MatchExpr,
   NumLit,
   ObjLit,
@@ -27,10 +30,11 @@ import {
   Paren,
   Spread,
   Unary,
+  arenaEpochNow,
+  joinTailFlat,
+  joinTailP,
+  joinTailParens,
   nodeAt,
-  tailPushBlockTail,
-  tailPushIfArms,
-  tailPushMatchArms,
 } from "./ast"
 import { inferQuiet } from "./check_cursor"
 import { tpGradualMember, tyDeliveryHole } from "./check_tp_join"
@@ -104,6 +108,12 @@ import {
 } from "./check_types"
 import { mkUnionTy } from "./check_union_mint"
 import { cwPeel } from "./check_write_scan"
+import {
+  jtLinkFn,
+  jtLinkedJoin,
+  numAdoptSum,
+  numAdoptSumReset,
+} from "./check_jt_state"
 import { i32ListHas } from "./listutil"
 
 // The type an integer literal of an operator tree adopted from its destination or a wide peer
@@ -207,18 +217,7 @@ export function coalUnionHolds(ct: i32, dstTy: i32): boolean {
 // Splits the value `if`, `match` or block at `ix` into `spine`, its `if` and `match` nodes, and
 // `leaves`, the tail values they yield.
 export function valueTailSplit(ix: i32, spine: i32[], leaves: i32[]) {
-  const todo: i32[] = [ix]
-  while todo.length > 0 {
-    const at = cwPeel(todo.pop() ?? -1)
-    if at >= 0 && at < P.nodes.length {
-      if tailPushIfArms(at, todo) || tailPushMatchArms(at, todo) {
-        spine.push(at)
-      } else if !tailPushBlockTail(at, todo) {
-        leaves.push(at)
-      }
-    }
-  }
-  return 0
+  return joinTailFlat(ix, spine, leaves, false)
 }
 
 // Types each parenthesis the value `if`, `match` or block at `ix` yields a tail through as the
@@ -226,23 +225,20 @@ export function valueTailSplit(ix: i32, spine: i32[], leaves: i32[]) {
 // An instance's re-check notes each at the type its node has in that instance.
 export function tailParensSync(ix: i32) {
   if adoptUnrecorded() { return 0 }
-  const todo: i32[] = [ix]
-  while todo.length > 0 {
-    const at = todo.pop() ?? -1
-    const an = if at >= 0 && at < P.nodes.length { nodeAt(at) } else { null }
-    if an is Paren {
-      todo.push(an.parInner)
-      if inferQuiet {
-        const ct = elabLiveTyOf(cwPeel(at))
-        if ct >= 0 { elabCapNote(at, ct) }
-      } else {
-        const it = nodeTyOf(cwPeel(at))
-        if it >= 0 && at < nodeTyIx.length { adoptTyNote(at, it) }
-      }
-    } else if at >= 0 && at < P.nodes.length {
-      if !tailPushIfArms(at, todo) && !tailPushMatchArms(at, todo) {
-        tailPushBlockTail(at, todo)
-      }
+  const parens: i32[] = []
+  joinTailParens(ix, parens)
+  return tailParensNote(parens)
+}
+
+// `tailParensSync`'s note of each of `parens`.
+function tailParensNote(parens: i32[]) {
+  for at in parens {
+    if inferQuiet {
+      const ct = elabLiveTyOf(cwPeel(at))
+      if ct >= 0 { elabCapNote(at, ct) }
+    } else {
+      const it = nodeTyOf(cwPeel(at))
+      if it >= 0 && at < nodeTyIx.length { adoptTyNote(at, it) }
     }
   }
   return 0
@@ -600,19 +596,39 @@ function nodeIsValueJoin(ix: i32): boolean {
 }
 
 // A list literal's elements and a value `if` or `match`'s tails take the type `t` they join to,
-// so `[1, 2.5]` holds an f64 `1`. Only a type holding a number other than `i32` moves one.
+// so `[1, 2.5]` holds an f64 `1`. Only a type holding a number other than `i32` moves one. An
+// inner join whose summary says its tail already sits at `t` is passed over whole (join-tail).
 export function numLitAdoptJoin(ix: i32, t: i32): i32 {
   if ix < 0 || t < 0 || !stampsStand() || !tyHoldsNonI32Num(t) { return 0 }
   if nodeAt(ix) is ArrayLit { return numLitAdoptBody(ix, t) }
-  const held = numLitJoinHeldLeaves(ix, t)
-  for lf in valueTailLeaves(ix) {
-    if !i32ListHas(held, lf) {
-      numLitAdoptPart(lf, t)
-      joinTreeTailAdopt(lf, t)
-    }
+  const sum = !elabCapLive() && !adoptUnrecorded()
+  const root = cwPeel(ix)
+  const rn = if root >= 0 && root < P.nodes.length { nodeAt(root) } else { null }
+  if sum && (rn is IfStmt || rn is MatchExpr) && !jtLinkedJoin(root) {
+    jtLinkFn(root)
   }
-  numLitJoinSpineSync(ix, t)
-  tailParensSync(ix)
+  const nodes: i32[] = []
+  const ends: i32[] = []
+  const kind: i32[] = []
+  const parens: i32[] = []
+  numJoinTree(ix, t, sum, nodes, ends, kind, parens)
+  const keeps = numJoinFold(nodes, ends, kind, true, t)
+  let heldTo = 0
+  let k = 1
+  while k < nodes.length {
+    if kind[k] != NJ_LEAF && keeps[k] && ends[k] > heldTo { heldTo = ends[k] }
+    if kind[k] == NJ_LEAF && k >= heldTo {
+      numLitAdoptPart(nodes[k], t)
+      joinTreeTailAdopt(nodes[k], t)
+    }
+    k = k + 1
+  }
+  numLitJoinSpineSync(nodes, ends, kind, t)
+  if !adoptUnrecorded() { tailParensNote(parens) }
+  // A summary stands only where the type-write hook can drop it: on a join its tail is linked to.
+  if sum && jtLinkedJoin(root) && numJoinFold(nodes, ends, kind, false, t)[0] {
+    numAdoptSum[root] = [t, arenaEpochNow()]
+  }
   return 0
 }
 
@@ -623,53 +639,118 @@ function joinTreeTailAdopt(lf: i32, t: i32) {
   return litTreeAdoptDst(lf, t)
 }
 
-// The tails of the joins nested in `ix` that keep their own type: one of their tails is typed
-// other than `t` and is no literal, so the nested join is built at its type and is converted to
-// `t` whole. Its literals stay at its width (D16496).
-function numLitJoinHeldLeaves(ix: i32, t: i32): i32[] {
-  const spine: i32[] = []
-  const leaves: i32[] = []
-  valueTailSplit(ix, spine, leaves)
-  const held: i32[] = []
-  for sp in spine {
-    if sp != cwPeel(ix) && numLitJoinKeepsTy(sp, t) {
-      for lf in valueTailLeaves(sp) { held.push(lf) }
+// The kinds of a `numJoinTree` node: a value, an `if` or `match` walked, or an inner join whose
+// summary holds its tail at the type, passed over.
+const NJ_LEAF = 0
+const NJ_JOIN = 1
+const NJ_HELD = 2
+
+// Appends join `x`'s tail to `nodes` in preorder, `x` first, from `joinTail`: each node's kind and
+// the index past its own; an inner join with a summary at `t` stands alone where `sum`. Each
+// parenthesis the walked tails pass through goes into `parens`.
+function numJoinTree(
+  x: i32,
+  t: i32,
+  sum: boolean,
+  nodes: i32[],
+  ends: i32[],
+  kind: i32[],
+  parens: i32[],
+) {
+  const me = nodes.length
+  nodes.push(x)
+  kind.push(NJ_JOIN)
+  ends.push(0)
+  const ents: i32[] = []
+  const kinds: i32[] = []
+  const xe: i32[] = []
+  joinTailP(x, ents, kinds, xe, parens)
+  const loc: i32[] = []
+  let i = 0
+  while i < ents.length {
+    const e = ents[i]
+    loc.push(nodes.length)
+    const s = numAdoptSum.get(e) ?? null
+    if kinds[i] == JT_JOIN
+      && !(sum && s != null && s[0] == t && s[1] == arenaEpochNow()) {
+      numJoinTree(e, t, sum, nodes, ends, kind, parens)
+    } else {
+      nodes.push(e)
+      kind.push(
+        if kinds[i] == JT_LEAF { NJ_LEAF } else if kinds[i] == JT_JOIN { NJ_HELD } else { NJ_JOIN },
+      )
+      ends.push(nodes.length)
     }
+    i = i + 1
   }
-  return held
+  i = 0
+  while i < ents.length {
+    if kinds[i] == JT_LINK {
+      ends[loc[i]] = if xe[i] < ents.length { loc[xe[i]] } else { nodes.length }
+    }
+    i = i + 1
+  }
+  ends[me] = nodes.length
+  return 0
 }
 
-// Whether join `sp` has a tail that is no literal or tree of them and is typed other than `t`.
-function numLitJoinKeepsTy(sp: i32, t: i32): boolean {
-  for lf in valueTailLeaves(sp) {
-    if numLitDstTy(lf, t) < 0 && litTreeOps(lf) < 0 && nodeTyOf(lf) != t {
-      return true
-    }
-  }
-  return false
-}
-
-// Types each value `if` or `match` nested in join `ix` as `t` once every tail it yields holds `t`,
-// so an inner join of literals is built at the width they adopted (D16491).
-function numLitJoinSpineSync(ix: i32, t: i32) {
-  if inferQuiet { return 0 }
-  const spine: i32[] = []
-  const leaves: i32[] = []
-  valueTailSplit(ix, spine, leaves)
-  for sp in spine {
-    if sp != cwPeel(ix) && nodeTyOf(sp) != t {
-      let all = true
-      for lf in valueTailLeaves(sp) {
-        if nodeTyOf(lf) != t { all = false }
+// Per node of a `numJoinTree`, bottom-up: where `anyKept`, whether a value under it keeps its own
+// type at `t` (no literal and typed otherwise, D16496); else whether every value under it is
+// typed `t`. A passed-over join answers no and yes.
+function numJoinFold(
+  nodes: i32[],
+  ends: i32[],
+  kind: i32[],
+  anyKept: boolean,
+  t: i32,
+): boolean[] {
+  const r: boolean[] = []
+  for _ in nodes { r.push(false) }
+  let k = nodes.length - 1
+  while k >= 0 {
+    const n = nodes[k]
+    if kind[k] == NJ_LEAF {
+      r[k] = if anyKept { numLitDstTy(n, t) < 0 && litTreeOps(n) < 0 && nodeTyOf(n) != t } else { nodeTyOf(n) == t }
+    } else if kind[k] == NJ_HELD {
+      r[k] = !anyKept
+    } else {
+      let v = !anyKept
+      let c = k + 1
+      while c < ends[k] {
+        if r[c] == anyKept { v = anyKept }
+        c = ends[c]
       }
-      if all && sp < nodeTyIx.length { adoptTyNote(sp, t) }
+      r[k] = v
     }
+    k = k - 1
+  }
+  return r
+}
+
+// Types each value `if` or `match` nested in a join (`nodes[0]`) as `t` once every tail it yields
+// holds `t`, so an inner join of literals is built at the width they adopted (D16491).
+function numLitJoinSpineSync(nodes: i32[], ends: i32[], kind: i32[], t: i32) {
+  if inferQuiet { return 0 }
+  const all = numJoinFold(nodes, ends, kind, false, t)
+  let k = 1
+  while k < nodes.length {
+    const sp = nodes[k]
+    if kind[k] != NJ_LEAF
+      && nodeTyOf(sp) != t
+      && all[k]
+      && sp < nodeTyIx.length {
+      adoptTyNote(sp, t)
+    }
+    k = k + 1
   }
   return 0
 }
 
 // Clears this module's tables (called from `initChecker`).
-export function numAdoptReset() { return litTreeTy = sparseNew(-1) }
+export function numAdoptReset() {
+  numAdoptSumReset()
+  return litTreeTy = sparseNew(-1)
+}
 
 // A bare literal delivered into a numeric destination, or met by a numeric operand, types at that
 // primitive (`numLitDstTy`), every node from `ix` down to it, so `const a: i64 = 6` and `x * 2`
