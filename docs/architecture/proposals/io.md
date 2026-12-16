@@ -97,7 +97,8 @@ nothing).
 **Bytes, not text.** The transport is bytes, and a host passes them to the OS as they are. A
 multi-byte character split across two drains is therefore whole on arrival. A sink that wants
 text (the JS loader's line sink, `vl test`'s capture) decodes with a streaming decoder across
-drains, and is the only decoder. A string sliced off a character boundary reaches the OS as its
+drains, and is the only decoder. The JS loader takes a byte sink per stream and builds its line
+option on it, so it never ends a partial line itself, and a line it decodes is whole. A string sliced off a character boundary reaches the OS as its
 bytes, where today a host decodes each line lossily and writes U+FFFD; that is the one change to
 output bytes in step 1, consistent with [STD3.7](../../spec/std.md#std3-7)'s reads, which keep
 bytes as given.
@@ -220,11 +221,17 @@ Each step is one PR with `Spec:` and `Architecture:` lines.
    ([STD2.3](../../spec/std.md#std2-3)); the print rows and paths deleted. `scripts/migrate-print.vl`
    adds `import { print } from "std:io"` to every file whose `print` resolves to the ambient one (a
    file declaring its own, as `compiler/opt_pipe.vl` does, is left alone), runs `vl check`, and
-   rewrites each refused site as above; the silent sweep's generator emits the import. Spec:
-   [io-spec](io-spec.md).
+   rewrites each refused site as above; the silent sweep's generator emits the import. In the
+   files that declare a `new` type it also rewrites a print of one with a `toString` to
+   `print(v as <base>)`, found with `vl type --at`, so that site prints its base as today. Every
+   rewrite prints what the site printed (`v ?? "null"` prints `null` for a null), so the corpus
+   oracle's pinned outputs prove the migration byte-identical with no baseline written; the
+   PR body names any pinned change as expected (none is, once each `new`-type print is cast). Its cost is
+   one text pass and one `vl check` of each printing file, about 6 ms of CPU a file measured over
+   400 corpus files, so a few CPU-minutes for the whole tree. Spec: [io-spec](io-spec.md).
 3. **With a consumer each:** `writeBytes(self, data: u8[] | Buf)`, `readAllBytes(self): u8[]`
-   (`readAll`'s bytes) and `readInto(self, dst: Buf, dstOff: i32): i32`, shaped as `std:fs`'s
-   `readFileInto`; `openFile`/`closeFile`; the interpolation lowering.
+   (`readAll`'s bytes) and `readInto(self, dst: Buf, dstOff: i32): i32 | IoError`, shaped as
+   `std:fs`'s `readFileInto` from the start, so the file step changes no signature; `openFile`/`closeFile`; the interpolation lowering.
 
 ## Entry points
 

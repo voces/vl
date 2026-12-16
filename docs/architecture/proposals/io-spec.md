@@ -33,7 +33,8 @@ is not a second name: `print(v)` is `stdout.writeLine(v)` ([STD3.6](../../spec/s
 > `new i32` ([functions.md §T10.2](../../spec/functions.md#t10-2)): `stdout`, the program's output,
 > and `stderr`, for what is not the program's output (a diagnostic, a refusal or progress).
 > `s.write(v)` writes `v`'s text and nothing after it; `s.writeLine(v)` writes the text and a
-> newline; `print(v)` is `stdout.writeLine(v)`, a second spelling chosen as the short form. The
+> newline; `print(v)` is `stdout.writeLine(v)`, the short form that fixes `stdout`
+> ([STD3.2](../../spec/std.md#std3-2)). The
 > text is what the hole in `"\{v}"` renders ([lexical.md §L7.3a](../../spec/lexical.md#l7-3a)), so
 > `v` is any value a hole takes and nothing else: a value of a declared type, a `new` type
 > included, renders through its module's `toString(self: T)` and is refused without one, and a
@@ -47,7 +48,7 @@ is not a second name: `print(v)` is `stdout.writeLine(v)` ([STD3.6](../../spec/s
 > and a trap, before the trap's reason ([diagnostics.md §D6.1](../../spec/diagnostics.md#d6-1)).
 > It also sends them at `s.flush()`, at a write to the other stream, at the return of each write
 > to `stderr`, and, while standard output is a terminal, at the end of each line written to it.
-> `s.flush()` answers nothing, and does nothing on `stdin`. The bytes are sent as written: a string
+> `s.flush()` answers nothing, and does nothing on `stdin` or a forged stream. The bytes are sent as written: a string
 > sliced off a character boundary reaches the host as its bytes.
 >
 > A write to `stderr` that cannot be made is dropped: it never traps and answers nothing; so is a
