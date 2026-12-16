@@ -8,8 +8,8 @@ construction over a closed record type is checked (slice 1b) and lowered by the 
 1b-2). A shape function whose own constructs are type matches and type tests over an unbounded
 type parameter is checked at its template, discharged at each closed call, and built per
 instance, the re-check and the IR builder reading the arm the discharge records (slice 1c-1).
-Such a function named as a value, whose body calls no other shape function, is discharged at the
-vector the check records for the reference, as a call is. The rest is refused as not built yet. The staging paths, and the slice that
+Such a function named as a value is discharged at the vector its delivery binds, and the shape
+calls in its body follow as a call's do. The rest is refused as not built yet. The staging paths, and the slice that
 removes each, are under [Staging](#staging).
 
 **Invariant.** Every per-call fact a shape function's instances depend on (the arm or branch a
@@ -181,7 +181,8 @@ Complete programs, their output, the refusals and what each call compiles to:
   The vector is solved by the producer that already instances a generic named as a value at a
   closed type (`const f: (s: string) => string = id`), its row among the per-call vectors the
   discharge seeds from (`compiler/check_bind_rows.vl:instVecRowsOf`), and a hole parameter is bound
-  by the same solve, as T9.6 binds from the destination. The discharge then runs there as at a
+  by the same solve, as T9.6 binds from the destination. A value-entered instance keys its shape
+  calls through `ikKeyIn` as a call-entered one does. The discharge then runs there as at a
   call, and the value is that instance's function. Only a use that leaves a type parameter open
   is refused (T9.11).
 - **Instances.** A call to a shape function is an `inst` instance keyed by its solved vector, as
@@ -190,6 +191,8 @@ Complete programs, their output, the refusals and what each call compiles to:
   `elabShapeKey`: `shapeKeyOf` of the key, the instance's own or its nearest enclosing one, whose
   declaration is the one the test's subject resolves to (`shapeSubjDeclOf`). Each reads
   `shapeArmAt(test, key)` and decides none of it; a miss is a compiler fault, never a fallback.
+  So a shape function has no default instance (D4551's): it is built only at the vectors the
+  discharge reached.
   - After the discharge, a type match is lowered in place to the if/else chain a value match
     lowers to (`compiler/check_shape_discharge.vl:shapeMatchesLower`), so the readers below meet
     type tests only, and the match's row then names the chain's head. The test for arm `a` is a
@@ -278,11 +281,9 @@ construct it cannot build, and each goes with the slice named:
 - **The "not built yet" refusals**, removed by 1c-2, the T9.13 PR and the value slice: each
   reference to a shape function whose body is detached, and a detached one nothing references; a
   shape function or passer that holds a lambda or nested function
-  (`compiler/check_shape_decl.vl:shapeBuilt`); a shape function named as a value at a reference
-  where the check records no vector row for that function
-  (`compiler/check_shape_discharge.vl:shapeDischargeRun`); a value whose body calls another shape
-  function (`childCalls`), whose instance keys its children through `inst`'s closure, which the
-  discharge does not seed from yet, removed by seeding it there; and a call the discharge reaches whose vector `inst`'s closure leaves open,
+  (`compiler/check_shape_decl.vl:shapeBuilt`); a shape function named as a value whose delivery
+  binds no closed vector, as a list-method callback in a generic's body typed by its own type
+  parameter (D19659) or an annotated `let` at the encloser's type parameter (D19661); and a call the discharge reaches whose vector `inst`'s closure leaves open,
   as a hole parameter's passed on (`function log(v) { print(show(v)) }`) or a hole-typed lambda's
   (`(v) => kind(v)`), whose instance has no key to read. A nested function is instanced by its own
   signature and captures, so one whose body names the enclosing type parameter only through a
@@ -290,6 +291,12 @@ construct it cannot build, and each goes with the slice named:
   instance's arm for all. Removed by keying a nested function's instance under the enclosing
   one's (`ekParent`) where its body names an enclosing type parameter. The discharge's own
   refusals stand beside them at a call.
+- **The value's second seed** (`compiler/check_shape_discharge.vl:shapeValueBind`), for a value
+  reference no vector row keys: the vector its delivery type, else its own type, else its
+  list-method callback row (`elabCbNote`) binds, at the encloser's key. Removed by writing the
+  value's `instVec` row in the check where the delivery and the callback note close it, so the
+  discharge seeds from rows alone. A hole parameter called at two signatures with a shape value is
+  keyed twice by the elaboration and once by either seed (D19660).
 - **An untaken arm's contents are still met by whole-body emit passes.** The IR builder builds
   only the recorded arm, but the record-shape interning reads every arm, so a record literal of
   the subject in an arm no instance takes (`string => …, _ => { b: x.a }` at `string`) is a loud
