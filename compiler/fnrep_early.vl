@@ -27,7 +27,7 @@ import { instCallReachFull } from "./inst_call_reach"
 import { nodeIsValueJoin, valueJoinArmValues } from "./emit_ty_canon"
 import { parenPeelIx } from "./check_places"
 import { builtinMethodRunsArgs, callArgPlaces } from "./check_callee"
-import { elabFnSetOf } from "./check_elab_cap"
+import { elabFnSetOf, fnTagLeafJoin } from "./check_elab_cap"
 import { substTyDeep } from "./check_relate_core"
 import { tyEq } from "./check_types"
 import { nodeTyIxOf } from "./check_node_tys"
@@ -37,7 +37,7 @@ import { ekDecl, ekNames, ekTys, elabKeyAtPos, elabRetOf } from "./emit_elab"
 import { crBodyReads } from "./check_capture_widen"
 import { cwEnclosingFnOf } from "./check_write_scan"
 import { identDeclOf } from "./symbols"
-import { fnrepParamTyOf, fnrepRepOf } from "./fnrep_state"
+import { fnrepParamTyOf, fnrepPinHook, fnrepRepOf } from "./fnrep_state"
 import { fnrepTyIsId } from "./fnrep_decided"
 import { instSlotOfKey } from "./inst_src"
 import { gFnrepShadow } from "./ir_fnrep"
@@ -91,6 +91,9 @@ let feClsRep: string[] = []
 let feClsCalled: {[i32]: boolean} = Map()
 // Each place the walk saw called through.
 let feCalledP: {[i32]: boolean} = Map()
+// Each declared function moved into a place, and each id-pinned class's tagged binding type.
+let feMemberMoves: {node: i32, decl: i32, place: i32}[] = []
+let feIdBindAt: {[i32]: i32} = Map()
 let feRootCls: {[i32]: i32[]} = Map()
 let feClassOfPk: {[string]: i32} = Map()
 let feResultClass: {[i32]: i32} = Map()
@@ -129,6 +132,8 @@ export function fnrepEarlyReset() {
   feClsRep = []
   feClsCalled = Map()
   feCalledP = Map()
+  feMemberMoves = []
+  feIdBindAt = Map()
   feRootCls = Map()
   feClassOfPk = Map()
   feResultClass = Map()
@@ -247,6 +252,7 @@ function earlyJoin(a: i32, b: i32) {
 // own instances, in shadow: each call in an instance's body unites the places of the arguments it
 // hands on whole with the parameters of each instance it reaches (`instCallReachFull`).
 export function fnrepDecideEarly(rootIx: i32): i32 {
+  fnrepPinHook = fnrepEarlyPinTy
   fnrepEarlyReset()
   feInDecision = true
   const written: {[string]: boolean} = Map()
@@ -368,6 +374,13 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
   for pk, c in feClassOfPk {
     feComposed = feComposed + 1
     feRep[pk] = clsRep(c)
+    const bt0 = earlyBindTyOf(pkK[pk] ?? -1, pkI[pk] ?? -1)
+    if !(feClsCalled[c] ?? false)
+      && (clsRep(c) == "direct" || clsRep(c) == "tag")
+      && bt0 >= 0
+      && fnTagTyIsTagged(bt0) {
+      feIdBindAt[pcFind(fePc, earlyP(pk))] = bt0
+    }
     const kk = pkK[pk] ?? -1
     const ii = pkI[pk] ?? -1
     const dn = if kk >= 0 { nodeAt(ekDecl[kk]) } else { null }
@@ -380,6 +393,12 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
     }
   }
   feInDecision = false
+  // A declared function moved into a parameter class the pin takes at id storage is read as its
+  // member's id there, at the binding's tagged set (`fnrepEarlyPinTy`).
+  for mv in feMemberMoves {
+    const bt = feIdBindAt[pcFind(fePc, mv.place)] ?? -1
+    if bt >= 0 { fnTagLeafJoin(mv.node, mv.decl, bt) }
+  }
   return 0
 }
 
@@ -436,6 +455,32 @@ export function fnrepEarlyMoveSlot(p: i32, s: i32) {
     earlyJoin(p, s)
   }
   return 0
+}
+
+// The tagged type the elaboration binds parameter `i` of instance `k` at, or -1: the parameter's
+// declared type at the instance's binding, where that is a tagged set.
+function earlyBindTyOf(k: i32, i: i32): i32 {
+  const dn = if k >= 0 && k < ekDecl.length { nodeAt(ekDecl[k]) } else { null }
+  if !(dn is FuncDecl) || i < 0 || i >= dn.fnParams.length { return -1 }
+  const bt = nonNullTy(
+    substTyDeep(nodeTyIxOf(dn.fnParams[i]), ekNames[k], ekTys[k]),
+  )
+  return if bt >= 0 && fnTagTyIsTagged(bt) { bt } else { -1 }
+}
+
+// The type mono pins un-annotated parameter `i` of an instance at, given the elaboration key `k`
+// the instance is made at (-1 where none is known yet) and the type `pinTy` its arguments give:
+// the binding's tagged set where the early class is an id, else `pinTy` (FNREP R4-6 step 2).
+export function fnrepEarlyPinTy(k: i32, i: i32, pinTy: i32): i32 {
+  if k < 0 || pinTy < 0 || fnTagTyIsTagged(nonNullTy(pinTy)) { return pinTy }
+  const rep = fnrepEarlyParamRep(k, i)
+  if rep != "direct" && rep != "tag" { return pinTy }
+  const bt = earlyBindTyOf(k, i)
+  if bt < 0 || !tyEq(bt, nonNullTy(pinTy)) || nonNullTy(pinTy) != pinTy {
+    return pinTy
+  }
+  feWhy.push("fnrep early pin to-id")
+  return bt
 }
 
 // The class of parameter `i` of instance `k`: an id stable within one compile; -1 for none.
@@ -709,7 +754,10 @@ function earlyResultsEscape(x: i32, k: i32) {
 function earlyMove(pk: i32, v0: i32, params: i32[], k: i32) {
   const v = parenPeelIx(v0)
   const vn = if v >= 0 && v < P.nodes.length { nodeAt(v) } else { null }
-  if vn is FuncDecl { return 0 }
+  if vn is FuncDecl {
+    feMemberMoves.push({ node: v, decl: v, place: pk })
+    return 0
+  }
   if nodeIsValueJoin(v) {
     for arm in valueJoinArmValues(v) { earlyMove(pk, arm, params, k) }
     return 0
@@ -731,7 +779,10 @@ function earlyMove(pk: i32, v0: i32, params: i32[], k: i32) {
     feMoved[v] = true
     const d = identDeclOf(v)
     const dd = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
-    if dd is FuncDecl { return 0 }
+    if dd is FuncDecl {
+      feMemberMoves.push({ node: v, decl: d, place: pk })
+      return 0
+    }
     const pj = i32ListIndexOf(params, d)
     const own = if pj >= 0 { i32ToStr(k) + "|" + i32ToStr(pj) } else if dd is LetDecl { earlyLocal(k, d) } else { "" }
     if own != "" {
@@ -790,7 +841,8 @@ export function fnrepEarlyCensus(): string[] {
         // The elaboration's binding of the parameter, before mono pins it.
         const dd = if k >= 0 { nodeAt(ekDecl[k]) } else { null }
         const bt = if dd is FuncDecl && i < dd.fnParams.length { nonNullTy(substTyDeep(nodeTyIxOf(dd.fnParams[i]), ekNames[k], ekTys[k])) } else { -1 }
-        const bind = if bt >= 0 && fnTagTyIsTagged(bt) { " bind=tag" } else { " bind=closure" }
+        const bind = (if bt >= 0 && fnTagTyIsTagged(bt) { " bind=tag" } else { " bind=closure" })
+          + (if k >= 0 && fnStmts[ci] == ekDecl[k] { " site=inplace" } else { " site=clone" })
         out.push(
           if rep == "" { "fnrep early mono unseen" } else if ids == tag { "fnrep early mono agrees" } else { "fnrep early mono differs early="
             + rep
