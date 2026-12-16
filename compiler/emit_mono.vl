@@ -3387,7 +3387,8 @@ function monoTyAllStringy(u: i32): boolean {
 
 // The copies of field walk `walk`'s statements `stmts` (functions.md T9.12) in the instance being
 // cloned: one `true` branch per field, each a deep copy cloned at the copy's key, whose `x.[f]` reads the
-// field by name and whose `f.name` and `f.index` are literals. Each copied node records its copy's
+// field by name and whose `f.name` and `f.index` are literals; `outer` maps the bindings an
+// enclosing copy declared to its copies. Each copied node records its copy's
 // key (`elabNodeCopyNote`), so no node stands for two copies.
 function monoWalkUnroll(
   walk: i32,
@@ -3396,6 +3397,7 @@ function monoWalkUnroll(
   bN: string[],
   bT: i32[],
   pos: i32,
+  outer: {[i32]: i32},
 ): i32[] {
   const blocks: i32[] = []
   const cs = elabWalkCopiesAt(walk, elabWalkTop())
@@ -3406,6 +3408,7 @@ function monoWalkUnroll(
   for c in cs {
     elabWalkPush(c)
     const decls: {[i32]: i32} = Map()
+    for d in outer.keys() { decls[d] = outer[d] ?? -1 }
     const body: i32[] = []
     for st in stmts { body.push(monoWalkCopy(st, c, typarams, bN, bT, decls)) }
     elabWalkPop()
@@ -3478,7 +3481,19 @@ function monoWalkCopyGo(
   }
   if n is Block {
     const out: i32[] = []
-    for st in n.blkStmts { out.push(monoWalkCopy(st, c, typarams, bN, bT, decls)) }
+    let i = 0
+    while i < n.blkStmts.length {
+      // A walk inside the copy unrolls at the copy's key.
+      const lv = nodeAt(n.blkStmts[i])
+      if lv is LoopVar && lv.lvSlot == 0 && walkLoopVars.has(lv.lvLoop) {
+        for u in monoWalkUnroll(lv.lvLoop, n.blkStmts.slice(i + 2), typarams, bN, bT, n.pos, decls) {
+          out.push(u)
+        }
+        return mkBlock(out, n.pos)
+      }
+      out.push(monoWalkCopy(n.blkStmts[i], c, typarams, bN, bT, decls))
+      i = i + 1
+    }
     return mkBlock(out, n.pos)
   }
   if n is LetDecl {
@@ -3531,7 +3546,7 @@ function monoCloneBodyRaw(
         // A field walk's statements, from its leading loop variables on, unroll into its copies.
         const lv = nodeAt(n.blkStmts[i])
         if lv is LoopVar && lv.lvSlot == 0 && walkLoopVars.has(lv.lvLoop) {
-          for u in monoWalkUnroll(lv.lvLoop, n.blkStmts.slice(i + 2), typarams, bN, bT, n.pos) {
+          for u in monoWalkUnroll(lv.lvLoop, n.blkStmts.slice(i + 2), typarams, bN, bT, n.pos, Map()) {
             ns.push(u)
           }
           return mkBlock(ns, n.pos)
