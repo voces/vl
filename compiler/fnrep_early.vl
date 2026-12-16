@@ -23,8 +23,7 @@ import { gFnrepShadow } from "./ir_fnrep"
 import { i32ListHas } from "./listutil"
 import { idParamCalledIn } from "./elab_fn_id"
 
-// Per early parameter place (an instance's key without set entries, then `|` and the index), the
-// rep its class is decided at.
+// Per elaboration instance and parameter index (`k|i`), the rep its class is decided at.
 let feRep: {[string]: string} = Map()
 // The early parameter places whose class holds two members and whose parameter the body calls.
 let feTwoCalled: string[] = []
@@ -61,17 +60,32 @@ function declCaptures(d: i32): boolean {
   return false
 }
 
+// The root `r` names in the union `up`.
+function rootFind(up: {[string]: string}, r0: string): string {
+  let r = r0
+  while up.has(r) { r = up[r] ?? r }
+  return r
+}
+
 // Decides every elaboration instance's function-typed parameters' classes, in shadow: a place the
 // composition composed takes its storage class there; one it did not is external.
 export function fnrepDecideEarly(): i32 {
   if gFnrepShadow != 1 { return 0 }
   fnrepEarlyReset()
+  // Composed instances meeting on one key unite their roots: one storage chain stays one class.
   const rootOf: {[string]: string} = Map()
+  const up: {[string]: string} = Map()
   for row in arrowComposedParamPlaces() {
     const t1 = row.indexOf("\t")
     const rest = if t1 > 0 { row.slice(t1 + 1, row.length) } else { "" }
     const t2 = rest.indexOf("\t")
-    if t1 > 0 && t2 > 0 { rootOf[row.slice(0, t1)] = rest.slice(0, t2) }
+    if t1 > 0 && t2 > 0 {
+      const pk = row.slice(0, t1)
+      const r = rootFind(up, rest.slice(0, t2))
+      const had = rootFind(up, rootOf[pk] ?? r)
+      if had != r { up[had] = r }
+      rootOf[pk] = r
+    }
   }
   const placeRoot: {[string]: string} = Map()
   const placeParam: {[string]: i32} = Map()
@@ -96,12 +110,13 @@ export function fnrepDecideEarly(): i32 {
           feUncomposed = feUncomposed + 1
         }
         // A class holds one signature: instances meeting on one key at two keep two classes.
-        const r = (rootOf[pk] ?? "U" + pk) + "@" + tyToStr(pt)
+        const r = rootFind(up, rootOf[pk] ?? "U" + pk) + "@" + tyToStr(nonNullTy(pt))
+        const ik = i32ToStr(k) + "|" + i32ToStr(i)
         // A place the composition did not compose is external: its storage is not this decision's.
         if !composed { ext[r] = true }
-        placeRoot[pk] = r
-        placeParam[pk] = dn.fnParams[i]
-        placeDecl[pk] = ekDecl[k]
+        placeRoot[ik] = r
+        placeParam[ik] = dn.fnParams[i]
+        placeDecl[ik] = ekDecl[k]
         const cur = members[r] ?? []
         for m in ms {
           if !i32ListHas(cur, m) {
@@ -142,7 +157,7 @@ export function fnrepEarlyCensus(): string[] {
     let i = 0
     while fd is FuncDecl && i < fd.fnParams.length {
       const pt = nonNullTy(nodeTyIxOf(fd.fnParams[i]))
-      const rep = feRep[earlyKeyOf(k) + "|" + i32ToStr(i)] ?? ""
+      const rep = feRep[i32ToStr(k) + "|" + i32ToStr(i)] ?? ""
       if rep != "" || pt >= 0 && elabFnSetOf(pt).length > 0 {
         const tag = pt >= 0 && (fnTagTyIsTagged(pt) || fnrepTyIsId(pt))
         const ids = rep == "direct" || rep == "tag"
@@ -181,7 +196,7 @@ export function fnrepEarlyCensus(): string[] {
       keySlot[key] = slot
       let i = 0
       while i < dn.fnParams.length {
-        const pk = key + "|" + i32ToStr(i)
+        const pk = i32ToStr(k) + "|" + i32ToStr(i)
         if feRep.has(pk) {
           const pt = fnrepParamTyOf(slot, i)
           const t = if pt < 0 { -1 } else if fnrepTyIsId(pt) { 1 } else { 0 }
