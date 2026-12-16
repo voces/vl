@@ -204,8 +204,9 @@ the rep, and several conversions between disciplines are missing.
   member is built at that kind by its spelling (`holeBox("lit", …)`), a constant for a global.
   Removed when the legacy plan ladder (U5–U9) goes and every store reads the member.
 - A write of an integer literal member beside a number member narrows the place to its declared
-  type past its null, not the literal member, since a narrowing to one literal refuses a later
-  `match` arm for another (spec N4.1's Status). Removed when a `match` arm is judged against the
+  type past its null, not the literal member (D19703), since a narrowing to one literal refuses a
+  later `match` arm for another: `let x: 1 | 2 | f64 = 2.5; x = 2; match x { 1 => … }` is refused
+  with "match pattern `1` is not a member of 2" (spec N4.1's Status). Removed when a `match` arm is judged against the
   declared type.
 - A join's literal arm, a list literal's element and a width-dependent radix literal land at the
   wider number member: the join and the list literal are boxed at their adapted number, not per

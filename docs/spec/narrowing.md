@@ -515,7 +515,7 @@ if x is i64 {
 
 > Status: a write of `null` does not yet narrow the place to `null` (D18722).
 > Status: a write of an integer literal that is a member of a union beside a number member
-> narrows the place to its declared type past its null, not to the literal member (D19695).
+> narrows the place to its declared type past its null, not to the literal member (D19703).
 
 <a id="n4-2"></a>**N4.2** After a construct with more than one path, a place reads at the join of the types
 each path through it left it at. Such a construct is any that may choose or skip code: an `if`;
