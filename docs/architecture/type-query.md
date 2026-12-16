@@ -24,12 +24,14 @@ the tables to decide code generation, so filling them cannot change a build.
 **One ladder, keyed by the token.** `symHoverAnswerAt(line, col)` finds the entry module's word
 token covering the position (`symWordTokAt`, end-inclusive) and asks `symHoverAnswerAtTok` of it.
 Every rung looks its answer up by that token: the occurrence recorded at it, the member access
-whose property name it is, the user `type` it spells, the builtin it names (`builtinDetailOf`,
+whose property name it is, the record field it declares (`symFieldOwnerOfTok`, recorded by the
+checker's declaration pass), the user `type` it spells, the builtin it names (`builtinDetailOf`,
 the table completion lists). An answer is therefore a function of the
 token, never of the column inside it, and an imported module's token at the same coordinates is
 never consulted. The ladder answers with the first rung that renders a type a person could write:
 the binding (which prefers a flow narrowing in force there and shows a function with its parameter
-names), then the member access, then the user `type` name, then the builtin. Every rung renders
+names), then the member access, then the record field declaration, then the user `type` name,
+then the builtin. Every rung renders
 through the
 user pathway (`tyToStrUser`), never the canonical spelling, and under the reader's rendering
 (`tyReaderBegin`), whose rule is [type-rendering](../internals/type-rendering.md). The seed
@@ -39,7 +41,8 @@ that for the record's kind, so the label and the type come from one decision.
 
 **One listing per file.** `vl type` (`compiler/cli_type.vl`) adds no type logic. After the check
 it writes the file's listing: one row per entry word token the ladder answers for or that declares
-a name (a binding's declaration or a `type` declaration), holding the ladder's answer at that
+a name (a binding's declaration, a `type` declaration or one of its fields, whose path is
+`Type.field`), holding the ladder's answer at that
 token, the token's span, and the path and kind of the declaration it names. A path is the
 declaration's name behind the names of the declarations whose nodes enclose it (`fn.local`,
 `foos.v`). Every query is a filter over the rows:
@@ -69,9 +72,9 @@ host serves the effect and decides nothing ([`thin-host`](proposals/thin-host.md
   (`symInlay*`, `symBindTypeStr`), not through the ladder.
 - The host keeps its own copy of the no-type sentinels (`ABSENT_TYPE_MARKERS`) for inlay hints
   and completion detail; a seed export of the test removes it.
-- A record field, an imported name, a `type` declared inside a function: not reachable by name,
-  since none is a declaration row (no rung answers at a field's declaration or a local type's name;
-  an import's name is its module's).
+- An imported name, a `type` declared inside a function, a field of a generic `type`: not
+  reachable by name, since none is a declaration row (no rung answers at a local or generic
+  type's declaration; an import's name is its module's).
 - The builtin rung answers a word spelled like a builtin whatever it is (an object key `print`),
   as hover's host-side rung did before it moved into the ladder; a builtin the checker resolved
   would answer only where the name means the builtin.
