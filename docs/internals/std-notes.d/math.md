@@ -9,15 +9,15 @@ only cross-host variance is IEEE-754 itself.
   polynomial in `r*r` on the first octant, good to 1.36e-8 (f64) / 2.58e-7 (f32) absolute,
   that dropped the sign of a zero `y`; its `hypot` was the naive `sqrt(x*x + y*y)`, which
   overflows past ~1.3e154 (f64) / ~1.8e19 (f32). Both were replaced by the 1-ulp versions
-  described under SP-013 below, which CHANGED THESE EXPORTS' VALUES: `atan2F64(0.3, 0.7)` was
-  `0.4048917884765582` and is `0.40489178628508343`, `atan2F64(0.0, -0.0)` was `0` and is
-  `PI`, `atan2F64(-0.0, -1.0)` was `PI` and is `-PI` (so the documented range went from
-  `(-PI, PI]` to `[-PI, PI]`), and `hypotF64(1e200, 1e200)` was infinity and is
+  described under SP-013 below, which CHANGED THESE EXPORTS' VALUES: `atan2(0.3, 0.7)` was
+  `0.4048917884765582` and is `0.40489178628508343`, `atan2(0.0, -0.0)` was `0` and is
+  `PI`, `atan2(-0.0, -1.0)` was `PI` and is `-PI` (so the documented range went from
+  `(-PI, PI]` to `[-PI, PI]`), and `hypot(1e200, 1e200)` was infinity and is
   `1.414213562373095e200`.
   `tests/cases/math/atan2-quadrants.vl` and `hypot.vl` still hold; their bound-style
   assertions are within the new contract.
 
-### `sinF64`/`cosF64`/`sinF32`/`cosF32` (D3476, sunpa SP-002)
+### `sin`/`cos` (D3476, sunpa SP-002)
 
 - **Reduction.** `reducePio2` returns `q mod 4` and leaves `x - q·π/2` in `[-π/4, π/4]` as the
   unevaluated sum `redHi + redLo` (two private module globals, written then read straight
@@ -59,10 +59,10 @@ only cross-host variance is IEEE-754 itself.
   at each width, 200k random bit patterns, near-multiples of π/2 for `k ≤ 20000` and random
   `k < 2^50` with their ±1-ulp neighbours, and specials; graded by mpmath, since ported to
   `trig-grade.vl`, which reproduces that grading byte for byte). Max error:
-  `sinF64` 0.772 ulp, `cosF64` 0.761 ulp, `sinF32`/`cosF32` 0.5014 ulp, against a published
+  `sin` 0.772 ulp, `cos` 0.761 ulp, `sin`/`cos` at f32 0.5014 ulp, against a published
   bound of 1 ulp. `scripts/std-math/trig-f32-exhaustive.vl` (removed in #11801; in git history) runs all 2,139,095,040
   non-negative finite f32 against the f64 pair (~150 s at `-O3`): worst 0.50148 ulp for both,
-  and 396,590 (`sinF32`) / 408,475 (`cosF32`) results, ~0.02%, are not the correctly rounded
+  and 396,590 (`sin` at f32) / 408,475 (`cos` at f32) results, ~0.02%, are not the correctly rounded
   f32, so the f32 bound is exhaustive rather than sampled.
 - **Determinism.** The grid's transcript is byte-identical between wasmtime (`vl run`) and
   V8 (Deno), at `-O0` and at `-O3`, on every result bit; `trig-check.sh` fails otherwise.
@@ -82,7 +82,7 @@ only cross-host variance is IEEE-754 itself.
   SHARED module globals across instances would make this a race, and `reducePio2` would
   then need a real two-value return.
 
-### `expF64`/`expF32`/`logF64`/`logF32`/`powF64`/`powF32` (sunpa SP-005)
+### `exp`/`log`/`pow` (sunpa SP-005)
 
 - **What admits them.** sunpa's world generator calls `exp` in about twenty places and `pow`
   once, and carried its own `exp`/`ln`/`pow` in `src/worldgen/noise.vl`; the design's §E
@@ -112,12 +112,12 @@ only cross-host variance is IEEE-754 itself.
   comes back exact (the grid checks every `a^b` for `|a| ≤ 40`, `|b| ≤ 80`). The edge cases
   are IEEE 754 / C99 Annex F `pow`, checked before any arithmetic. **Deviation from JS**:
   `Math.pow(1, NaN)`, `Math.pow(±1, ±Infinity)` are NaN in JS and 1.0 here. Likewise
-  `atan2F64(-tiny, +large)` (a quotient that underflows) is `-0.0` here, as C99 has it
+  `atan2(-tiny, +large)` (a quotient that underflows) is `-0.0` here, as C99 has it
   (`atan2(-y, x) = -atan2(y, x)`), where V8's `Math.atan2` gives `+0.0`.
-- **The f32 trio evaluates in f64 and rounds once**, as `sinF32`/`cosF32` do (§C.4's
+- **The f32 trio evaluates in f64 and rounds once**, as `sin`/`cos` at f32 do (§C.4's
   deliberate departure, same reason: no f32 pipeline to match, and one rounding from a value
-  good to ~2^-41 gives 0.5000x f32 ulp). `expF32` and `logF32` use lighter kernels on the
-  same tables (degree-2 Q, degree-3 P, no double-double); `powF32` is `logKernelF32` then
+  good to ~2^-41 gives 0.5000x f32 ulp). `exp` at f32 and `log` at f32 use lighter kernels on the
+  same tables (degree-2 Q, degree-3 P, no double-double); `pow` at f32 is `logKernelF32` then
   `expKernelF32` in f64, whose ~2^-36 argument error is invisible at f32. The NaN `powWith`
   returns is mapped to the f32 quiet NaN explicitly, because a demoted NaN's bits are the
   engine's choice.
@@ -128,11 +128,11 @@ only cross-host variance is IEEE-754 itself.
   this landing, graded at 256 bits by mpmath, since ported to `math-grade.vl`; for these three: uniform sweeps over each function's whole finite range, the unit interval, tiny
   arguments, subnormal results, random bit patterns, `log` within 1e-6 of 1, `pow` with `x`
   within 1e-9 of 1 and `|y|` up to 1e12, every small integer power, and every pair of 39
-  edge values). Max error: `expF64` 0.5265 ulp, `logF64` 0.5000, `powF64` 0.5284 (0.5043 in
-  the subnormals); `expF32`/`logF32`/`powF32` 0.5000. Every edge case matched, every exact
-  power exact. `scripts/std-math/math-f32-exhaustive.vl` (removed in #11801; in git history) runs every f32 `expF32` and
-  `logF32` compute (~4.3e9; ~12 min with the arc functions, at `-O3`): worst 0.5000024 ulp for `expF32`, 0.5 for
-  `logF32`; 218 and 2 results differ from the f64 function rounded to f32.
+  edge values). Max error: `exp` 0.5265 ulp, `log` 0.5000, `pow` 0.5284 (0.5043 in
+  the subnormals); `exp`/`log` at f32/`pow` at f32 0.5000. Every edge case matched, every exact
+  power exact. `scripts/std-math/math-f32-exhaustive.vl` (removed in #11801; in git history) runs every f32 `exp` at f32 and
+  `log` at f32 compute (~4.3e9; ~12 min with the arc functions, at `-O3`): worst 0.5000024 ulp for `exp` at f32, 0.5 for
+  `log` at f32; 218 and 2 results differ from the f64 function rounded to f32.
 - **Determinism.** The grid's transcript is byte-identical between wasmtime and V8 at `-O0`
   and `-O3` on every result; `math-check.sh` fails otherwise. The three fixtures
   (`tests/cases/math/exp-log-pow*.vl`) pin values the grader confirmed correctly rounded.
@@ -141,25 +141,25 @@ only cross-host variance is IEEE-754 itself.
 
   | call | `-O0` | `-O3` |
   | --- | --- | --- |
-  | `expF64` | 161 | 109 |
-  | `expF32` | 122 | 79 |
-  | `logF64` | 318 | 210 |
-  | `logF32` | 128 | 74 |
-  | `powF64` | 592 | 428 |
-  | `powF32` | 314 | 214 |
+  | `exp` | 161 | 109 |
+  | `exp` at f32 | 122 | 79 |
+  | `log` | 318 | 210 |
+  | `log` at f32 | 128 | 74 |
+  | `pow` | 592 | 428 |
+  | `pow` at f32 | 314 | 214 |
   | sunpa `exp` (Taylor-13, no table) | 138 | 105 |
   | sunpa `ln` (atanh series) | 124 | 93 |
   | sunpa `pow` (`exp(y·ln x)`) | 266 | 201 |
   | naive 25-term Taylor `exp`, no reduction | 518 | 469 |
 
   sunpa's versions graded on the same grader: `exp` 1.05 ulp, `ln` 2.21, `pow` 1,498 ulp
-  (the plain `exp(y·ln x)` amplifies `ln`'s rounding by `|y·ln x|`). `logF64` pays ~2× for
-  its double-double, which `powF64` needs; a single-double `logF64` would save ~100 fuel at
+  (the plain `exp(y·ln x)` amplifies `ln`'s rounding by `|y·ln x|`). `log` pays ~2× for
+  its double-double, which `pow` needs; a single-double `log` would save ~100 fuel at
   ~0.52 ulp and was not worth a second code path.
 - **Size** (this landing together with SP-013 below). The module's source goes from 13,004
   to 33,818 bytes. An unoptimised (`-O0`) program that imports anything from `std:math`
   emits the whole module, so it grows from 4,175 to 12,913 bytes (the exp/log tables are 160
-  f64 constants); under `-O3` only what is called survives (`powF64` alone: 2,710 bytes). The
+  f64 constants); under `-O3` only what is called survives (`pow` alone: 2,710 bytes). The
   seed does not change: the compiler does not import std.
 
 ### `atan2`, `atan`, `asin`, `acos` and a scaled `hypot` at 1 ulp (sunpa SP-013)
@@ -184,7 +184,7 @@ only cross-host variance is IEEE-754 itself.
 - **`hypot`** squares both arguments exactly (Dekker), sums them as a double-double, and
   corrects the rounded root with one Newton step whose `r·r` is exact. Outside `[1e-135,
   1e135]` both arguments are first scaled by one power of 2, so nothing overflows or
-  underflows before the result does; `hypotF64(x, y)` is infinity only when the length is.
+  underflows before the result does; `hypot(x, y)` is infinity only when the length is.
   Correctly rounded on every normal result graded; a subnormal result is scaled back from
   the tiny path and so rounds twice, which an independent 2.8M-point review measured at up
   to 0.7496 ulp (this grid's worst was 0.5019 over 250,012 subnormal results). It differs
@@ -196,13 +196,13 @@ only cross-host variance is IEEE-754 itself.
   it is gone.
 - **The f32 functions evaluate in f64 and round once** (the sin/cos departure from §C.4,
   same reason), on a degree-6 kernel (`atanKernelF32`, 2^-38 relative) without
-  double-doubles; `asinF32`/`acosF32` form `1 - x·x` in f64, exact enough at f32;
-  `hypotF32` is `sqrt(x·x + y·y)` in f64, where neither square can overflow.
+  double-doubles; `asin`/`acos` at f32 form `1 - x·x` in f64, exact enough at f32;
+  `hypot` at f32 is `sqrt(x·x + y·y)` in f64, where neither square can overflow.
 - **Measured** (`scripts/std-math/math-check.sh`, 256 bits; the same run as
-  exp/log/pow above): `atanF64` 0.6149 ulp, `asinF64` 0.6477, `acosF64` 0.6531,
-  `atan2F64` 0.6468, `hypotF64` 0.5000 (0.7496 for subnormal results); every f32 one 0.5000. The
-  exhaustive f32 run (`math-f32-exhaustive.vl`) covers every `atanF32`, `asinF32`,
-  `acosF32` input: worst 0.50004 ulp, and 615 / 509 / 179 results differ from the f64 twin
+  exp/log/pow above): `atan` 0.6149 ulp, `asin` 0.6477, `acos` 0.6531,
+  `atan2` 0.6468, `hypot` 0.5000 (0.7496 for subnormal results); every f32 one 0.5000. The
+  exhaustive f32 run (`math-f32-exhaustive.vl`) covers every `atan` at f32, `asin` at f32,
+  `acos` at f32 input: worst 0.50004 ulp, and 615 / 509 / 179 results differ from the f64 twin
   rounded. The f64 arc functions are within 1 ulp, not correctly rounded: 0.1–0.4% of
   results are the other neighbour, so they will differ from V8's (now correctly rounded)
   `Math.atan2`/`Math.acos` on that fraction, as they do from fdlibm.
@@ -210,33 +210,46 @@ only cross-host variance is IEEE-754 itself.
 
   | call | `-O0` | `-O3` |
   | --- | --- | --- |
-  | `atan2F64` | 459 | 346 |
-  | slice-1 `atan2F64` (polynomial) | 100 | 80 |
+  | `atan2` | 459 | 346 |
+  | slice-1 `atan2` (polynomial) | 100 | 80 |
   | sunpa's fdlibm `atan2` | 272 | 227 |
-  | `atan2F32` | 156 | 117 |
-  | `atanF64` / fdlibm `atan` | 273 / 135 | 225 / 115 |
-  | `atanF32` | 99 | 73 |
-  | `asinF64` / `asinF32` | 399 / 112 | 333 / 89 |
-  | `acosF64` / fdlibm `acos` | 424 / 99 | 346 / 82 |
-  | `acosF32` | 110 | 85 |
-  | `hypotF64` | 196 | 166 |
-  | slice-1 naive `hypotF64` | 13 | 11 |
+  | `atan2` at f32 | 156 | 117 |
+  | `atan` / fdlibm `atan` | 273 / 135 | 225 / 115 |
+  | `atan` at f32 | 99 | 73 |
+  | `asin` / `asin` at f32 | 399 / 112 | 333 / 89 |
+  | `acos` / fdlibm `acos` | 424 / 99 | 346 / 82 |
+  | `acos` at f32 | 110 | 85 |
+  | `hypot` | 196 | 166 |
+  | slice-1 naive `hypot` | 13 | 11 |
   | sunpa's V8 `hypot2` (array-based) | 180 | 145 |
-  | `hypotF32` | 44 | 39 |
+  | `hypot` at f32 | 44 | 39 |
 
   The f64 arc functions pay 1.5–4× fdlibm for their double-double, which is what holds them
   to ~0.65 ulp at every graded argument. fdlibm's own bound was not measured here.
 
-### `sinPiF64`/`cosPiF64`/`sinPiF32`/`cosPiF32`
+### `sinPi`/`cosPi`
 
-- **Why.** A procedural tool rotating by quarter turns wrote `cosF64(PI / 2.0)` and got
+- **Why.** A procedural tool rotating by quarter turns wrote `cos(PI / 2.0)` and got
   `6.1e-17`, not `0`: `PI` is not π. sin(πx) and cos(πx) are exact at every multiple of 1/2,
   because the reduction to `x - n/2` is exact (Sterbenz, and an `x` past 2^52 is an integer).
   The name follows IEEE 754-2019's `sinPi`/`cosPi`, C23's `sinpi` and Julia's `sinpi`.
 - **Signs of zeros.** IEEE 754-2019 §9.2.1: `sinPi(+n)` is +0 and `sinPi(-n)` is -0 for an integer
   n, and `cosPi(n + 1/2)` is +0.
 - **Accuracy.** `r·π` is a double-double (Dekker split of π's head plus its tail), fed to the
-  `sinF64`/`cosF64` kernels. Graded against a 50-digit reference over 3,000 points (|x| up to
+  `sin`/`cos` kernels. Graded against a 50-digit reference over 3,000 points (|x| up to
   4e6, and down to 4e-9): max 0.683 ulp (sin), 0.606 ulp (cos). The f32 pair rounds the f64
   result once, so within 1 f32 ulp; it does not use the f32 kernels, which would need an f32
   reduction of their own for no measured gain.
+
+### One generic name per op (coordinator ruling 2026-12-16, the owner's `sin<T>`)
+
+- Each export is `op<T>` whose body returns `match T { f64 => f64Op(…), f32 => f32Op(…), _ =>
+  refuse … }`; the width kernels are private, spelled off the retired public names (D19646). An
+  instance is one direct call into its kernel: `tests/node/effects_summary.ts` counts one more
+  step through `hypot` than through the retired `hypotF64`.
+- A literal argument now infers `f64`; an f32 call over literals writes `op<f32>(…)`
+  (`tests/cases/math/*-f32.vl`). An integer argument is refused (`T = i32`), where `opF64(2)`
+  adapted the literal.
+- A math function used as a value (`xs.map(sin)`, `const f: (v: f64) => f64 = sin`) is refused
+  until D18835 builds a shape function as a value; write `(v) => sin(v)`. `sinF64` ran there.
+- A width-suffixed name is refused with the plain export named (`mimpStemNote`, `mimpNearMisses`).
