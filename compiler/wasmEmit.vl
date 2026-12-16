@@ -2348,9 +2348,9 @@ export function tyHasNull(t: i32): boolean {
 
 // A tagged id `id` in the `i32 | null` box a nullable id is stored as.
 export function tagIdBoxTail(id: i32) {
-  fbI32Const(scalarTagOfKind(1))
+  fbI32Const(scalarTagOfKind(0))
   fbI32Const(id)
-  return atomBoxTail(1)
+  return atomBoxTail(0)
 }
 
 // Completes a closure of `fe` over the env on the stack: its id and declaration, then the struct.
@@ -3181,14 +3181,7 @@ function emitRecCopyLevel(
       const sk = fieldRowNumKind(sFieldStart[sRow] + sfi)
       const wi = rcWidenTo(sk, nullableInnerOrNone(dFt))
       if wi >= 0 && njConvert(sk, wi) < 0 { return -1 }
-      if !atomIsRefKind(wk) {
-        const vb = vbHeapIdxOfKind(wk)
-        if vb < 0 {
-          return emitFail("emitProgram: a copied field's atom has no value box")
-        }
-        fbStructNew(vb)
-      }
-      boxNew(false)
+      if atomArmBoxTail(wk, false) < 0 { return -1 }
       fj = fj + 1
       continue
     }
@@ -7608,8 +7601,7 @@ export function emitOptLeafTail(exprIx: i32, fnIx: i32): i32 {
       return optReadRecoverNonNull(exprIx, fnIx)
     }
     "boxScalar" => {
-      fbStructNew(vbHeapIdxOfKind(optLeafBoxKind(sFieldStart[osi] + ofi)))
-      boxNew(false)
+      atomArmBoxTail(optLeafBoxKind(sFieldStart[osi] + ofi), false)
       fbEnd()
     }
     "sentinel" => {
@@ -8089,11 +8081,7 @@ function atomNulStrTail(nlTexts: string[]): i32 {
 
 // After a value-atom box's tag and payload of kind `cak`: a scalar wraps in its value box (a
 // string or list rides the anyref as itself), then the box.
-function atomBoxTail(cak: i32): i32 {
-  if atomPayloadTail(cak) < 0 { return -1 }
-  boxNewDirect() // { tag, payload }
-  return 0
-}
+function atomBoxTail(cak: i32): i32 { return atomArmBoxTail(cak, true) }
 
 // A value-atom payload of kind `cak` as the box's `anyref` holds it: a scalar wrapped in its value
 // box, a string or list as itself.
@@ -8284,6 +8272,18 @@ export function boxNewDirect(): i32 {
   uBoxNewCanon = false
   return 0
 }
+// After a box's tag and a value-atom payload of kind `k`: a scalar's value box, its own box with
+// the tag as its id (`scalarSelfBoxed`); else the payload, a vector's value box included, boxed
+// directly when `direct`, through `__box_new__` otherwise.
+export function atomArmBoxTail(k: i32, direct: boolean): i32 {
+  if atomKindNeedsValueBox(k) || k == 14 {
+    const vb = vbHeapIdxOfKind(k)
+    if vb < 0 { return emitFail("emitProgram: union atom has no value box") }
+    fbStructNew(vb)
+    if vidHeapIs(vb) { return 0 }
+  }
+  return if direct { boxNewDirect() } else { boxNew(false) }
+}
 // The tags of the arms of record arm `vi`'s union whose rows declare `vi`'s heap a supertype and
 // that are their own boxes: a record that is one of them keeps its own arm under `vi` (D17977). An
 // arm whose heap reserves another's fields is no record of that arm, so it keeps none.
@@ -8470,19 +8470,18 @@ export function boxRetagPairs(fromTags: i32[], toTags: i32[]): i32 {
     const tk = numAtomKindOfTag(toTags[i])
     if fk >= 0 && tk >= 0 {
       const conv = atomConvOp(fk, tk)
-      const vb = vbHeapIdxOfKind(tk)
-      if conv < 0 || vb < 0 {
+      if conv < 0 {
         return emitFail(
-          "emitProgram: a union retag has no conversion or box for its member",
+          "emitProgram: a union retag has no conversion for its member",
         )
       }
       if emitUnionUnboxTail(fk) < 0 { return -1 }
       wU8(conv)
-      fbStructNew(vb)
+      if atomArmBoxTail(tk, false) < 0 { return -1 }
     } else {
       boxPayload(BOX_ARM_ANY)
+      boxNew(false)
     }
-    boxNew(false)
     fbElse()
     i = i + 1
   }
@@ -10341,10 +10340,7 @@ function sharedArmBoxHead(vi: i32, fi: i32, readIx: i32, fnIx: i32) {
 }
 
 // After the payload read: a boxing arm's value box, where its atom has one, and the union box.
-function sharedArmBoxTail(bk: i32) {
-  if atomKindNeedsValueBox(bk) { fbStructNew(vbHeapIdxOfKind(bk)) }
-  return boxNew(false)
-}
+function sharedArmBoxTail(bk: i32) { return atomArmBoxTail(bk, false) }
 
 // After the receiver box: its payload cast to member `vi`, read at field `fi`.
 function sharedArmPayloadRead(vi: i32, fi: i32) {
@@ -12493,22 +12489,15 @@ export function emitMapGetScalarBoxTail(atomKind: i32) {
   if vbIdx < 0 {
     return emitFail("emitProgram: scalar map read has no value-box type")
   }
-  // ── the TAG: the value's atom on a hit, `null`'s atom on a miss ──
-  pushMapScr(5) // entry
-  fbIf(127)     // i32 blocktype
+  // The value boxed under its atom's tag on a hit, the null box on a miss.
+  pushMapScr(5)    // entry
+  fbIfRef(uBoxIdx) // 0x04 if, (ref $uBox) blocktype
   fbI32Const(scalarTagOfKind(atomKind))
-  fbElse()
-  fbI32Const(nullBoxTag())
-  fbEnd()
-  // ── the PAYLOAD: the boxed value on a hit, a null ref on a miss ──
-  pushMapScr(5) // entry
-  fbIf(110)     // 0x6e anyref blocktype
   pushMapScalarHit()
-  fbStructNew(vbIdx)
+  atomArmBoxTail(atomKind, true)
   fbElse()
-  fbRefNullNone()
+  boxNullNew()
   fbEnd()
-  boxNewDirect()
   return 0
 }
 
@@ -12552,8 +12541,7 @@ export function mapScalarJoinOpen(ak: i32): i32 {
   fbIfRef(uBoxIdx) // 0x04 if, (ref $uBox) blocktype — the result's rep
   fbI32Const(scalarTagOfKind(ak))
   pushMapScalarHit()
-  fbStructNew(vbHeapIdxOfKind(ak))
-  boxNewDirect()
+  atomArmBoxTail(ak, true)
   fbElse()         // 0x05 else — a miss → the default, boxed
   return 0
 }
@@ -19821,8 +19809,7 @@ function emitBoxAtomRetagMembers(ft: i32[], tt: i32[], at: i32) {
       fbLocalGet(slot)
       if emitUnionUnboxTail(fk) < 0 { return -1 }
       wU8(atomConvOp(fk, k))
-      fbStructNew(vb)
-      boxNewDirect()
+      atomArmBoxTail(k, true)
       fbElse()
       arms = arms + 1
     }
@@ -20523,8 +20510,7 @@ export function numExactCastHead(exprIx: i32, srcIn: string, fnIx: i32): i32 {
     fbIfRefNul(uBoxIdx, false) // if (result (ref $uBox))
     fbI32Const(scalarTagOfKind(nck))
     if emitNumExactConvert(src, tgt) < 0 { return -1 }
-    fbStructNew(nvb) // wrap the scalar payload
-    boxNewDirect()
+    atomArmBoxTail(nck, true)
     fbElse()
     // The null-tagged box, not a null box ref — what `T | null` means for a boxed union.
     boxNullNew()
@@ -21435,8 +21421,7 @@ export function asNumLitScalarTail(exprIx: i32, part: AsTailPart): i32 {
     fbValtype("union", -1) // result blocktype: the union box `(ref $uBox)`
     fbI32Const(scalarTagOfKind(k))
     fbLocalGet(s)
-    fbStructNew(vb)
-    boxNewDirect()
+    atomArmBoxTail(k, true)
     fbElse()
     boxNullNew()
     fbEnd()
@@ -21589,9 +21574,7 @@ export function holeOptBoxScalarTy(exprIx: i32): i32 {
 
 // After the box's operand: its value box, then the union box.
 export function holeOptBoxTail(exprIx: i32) {
-  fbStructNew(vbHeapIdxOfKind(asExprNumTgtKind(exprIx)))
-  boxNew(false)
-  return 0
+  return atomArmBoxTail(asExprNumTgtKind(exprIx), false)
 }
 
 // The value kind the cast at `exprIx` builds its operand at, where its arm is an operand and a
@@ -25121,8 +25104,7 @@ function emitPopNulBox(
   fbValtype("union", -1)          // result blocktype: the union box `(ref $uBox)`
   fbI32Const(scalarTagOfKind(vk)) // the present arm's atom tag
   if pushTakeElem(lIdx, lTy, aTy, idxIx, fnIx) < 0 { return -1 }
-  fbStructNew(vb)                 // the per-rep value box
-  boxNewDirect()                  // { tag, value }
+  atomArmBoxTail(vk, true)        // the value boxed under its tag
   fbElse()                        // 0x05 else — absent → the null-tagged box
   boxNullNew()
   fbEnd()                         // 0x0b end
@@ -26371,8 +26353,7 @@ function emitScalarListBoxTop(
   fbArrayGet(srcBack)
   if nul == SPREAD_NUL_REF { fbRefAsNonNull() }
   if conv >= 0 { wU8(conv) }
-  if vb >= 0 { fbStructNew(vb) }
-  boxNewDirect()
+  atomArmBoxTail(atomK, true)
   if nul != SPREAD_NUL_NONE { fbEnd() }
   fbArraySet(dstBack)
   emitCopyLoopClose(iL, dL, nL, dstWrap)
@@ -29572,6 +29553,8 @@ function armRowBoxClose(row: ArmElemRow) {
     return 0
   }
   if row.ebox >= 0 { fbStructNew(row.ebox) }
+  // A scalar's value box carrying the tag is its own box.
+  if row.ebox >= 0 && vidHeapIs(row.ebox) { return 0 }
   boxNew(false)
   return 0
 }
@@ -31719,10 +31702,7 @@ function njPair(a: i32, b: i32) {
     }
     fbI32Bin(opc)
   }
-  if njResBox {
-    fbStructNew(vbHeapIdxOfKind(p))
-    boxNew(false)
-  }
+  if njResBox { atomArmBoxTail(p, false) }
   return 0
 }
 
@@ -32889,8 +32869,7 @@ export function nulBoolBoxTail(): i32 {
   fbElse()
   fbI32Const(scalarTagOfKind(1))
   fbLocalGet(bSlot)
-  fbStructNew(vbHeapIdxOfKind(1))
-  boxNewDirect()
+  atomArmBoxTail(1, true)
   fbEnd()
   return 1
 }
@@ -33003,8 +32982,7 @@ export function coalNulBoolJoinPresent(): i32 {
   fbElse() // 0x05 else — present → the 0/1 under the boolean arm's tag
   fbI32Const(scalarTagOfKind(1))
   fbLocalGet(widenTmpSlot(4000))
-  fbStructNew(vbHeapIdxOfKind(1))
-  boxNewDirect()
+  atomArmBoxTail(1, true)
   fbEnd()  // 0x0b end
   return 0
 }
@@ -34458,8 +34436,7 @@ function njNegArm(ms: i32[], i: i32, bs: i32) {
   }
   if mk == 4 { fbF64Neg() }
   if mk == 5 { fbF32Neg() }
-  fbStructNew(vbHeapIdxOfKind(mk))
-  boxNew(false)
+  atomArmBoxTail(mk, false)
   if i < ms.length - 1 {
     fbElse()
     if njNegArm(ms, i + 1, bs) < 0 { return -1 }
