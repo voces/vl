@@ -37,8 +37,9 @@ read through any spelling of its name keeps it, a stem collision included, which
   `compiler/emit_collect.vl:collectFns` collects from), `reachFirstDeadAt` (an arena scan's
   dead-code filter, which each scan opts into on its own).
 - **Read:** `compiler/check_callee.vl:opSiteDecls`, the checker's binding of an operator site.
-- **Co-producer:** the whole-program union-layout registry, which counts every top-level
-  declaration rather than the reach's live set (see the gaps).
+- **Co-producer:** the union and record row registration (`compiler/emit_collect.vl:registerReachRows`,
+  over every arena node, and `compiler/emit_collect.vl:collectUnionAndHeldRows`), which counts
+  declarations outside the reach's live set (see the gaps).
 
 ## Entry points
 
@@ -68,7 +69,8 @@ reached code reads it.
 Partial: built for functions and for pure globals at scalar and list-of-scalar types.
 
 - A global whose type is not a scalar or a list of scalars is a root, because a whole-program
-  layout registry (the union-row boxing) reads every declaration, not the reach's live set; the step
+  layout registry (the union-row registration, `registerReachRows` and `collectUnionAndHeldRows`;
+which of them reads the dropped global's type is not yet pinned down) reads past the live set; the step
   that makes that registry read `reachFirstDeadAt`, or run after the reach, deletes the type
   restriction.
 - A global with a call in its initialiser is always built.
