@@ -27,6 +27,12 @@ import {
 } from "./check_cursor"
 import { shapeSubjDeclOf } from "./check_shape_decl"
 import { mkTyVarSlot } from "./check_subst"
+import {
+  tpBoundAnnsPop,
+  tpBoundAnnsPush,
+  tpBoundNamesPop,
+  tpBoundNamesPush,
+} from "./check_tp_bound"
 import { cstrOwnerTop } from "./check_cstr_rows"
 import { bndArmPop, bndArmPush } from "./check_iface"
 import { elabCapKey, elabCapLive } from "./check_elab_cap"
@@ -34,6 +40,7 @@ import { i32ListHas } from "./listutil"
 import { tErr } from "./check_relate_core"
 import {
   shapeArmAt,
+  shapeArmFrameBounds,
   shapeArmFramePop,
   shapeArmFramePush,
   shapeElabKeyFn,
@@ -87,6 +94,15 @@ export function shapeArmEnter(test: i32, body: i32, isThen: boolean): boolean {
 function armFramePush(mark: i32, pat: i32, test: i32) {
   let subj = -1
   let u = -1
+  // A list, map or set `infer` arm bounds its subject by its pattern (T9.11), so a value of the
+  // subject reads through it: its elements are the pattern's `infer` names.
+  const bounds = pat >= 0 && shapeInferRows(pat).length > 0 && !shapeNullInferPat(pat)
+  if bounds {
+    const mr0 = shapeRowOf(test, SHAPE_MATCH)
+    const sr0 = if mr0 >= 0 { mr0 } else { shapeRowOf(test, SHAPE_TEST) }
+    tpBoundNamesPush(if sr0 >= 0 { shapeRowSubj[sr0] } else { "" })
+    tpBoundAnnsPush(pat)
+  }
   if pat >= 0 && shapeNullInferPat(pat) {
     const mr = shapeRowOf(test, SHAPE_MATCH)
     const sr = if mr >= 0 { mr } else { shapeRowOf(test, SHAPE_TEST) }
@@ -99,12 +115,16 @@ function armFramePush(mark: i32, pat: i32, test: i32) {
       u = if rows.length == 1 { shapeInferVarAt(rows[0]) } else { -1 }
     }
   }
-  return shapeArmFramePush(mark, subj, u)
+  return shapeArmFramePush(mark, bounds, subj, u)
 }
 
 export function shapeArmLeave(entered: boolean) {
   if entered {
     bndArmPop()
+    if shapeArmFrameBounds() {
+      tpBoundNamesPop()
+      tpBoundAnnsPop()
+    }
     tpEnvTruncate(shapeArmFramePop(tpEnvNames.length))
   }
   return 0

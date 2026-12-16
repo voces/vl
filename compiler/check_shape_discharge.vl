@@ -53,7 +53,7 @@ import { callPinsNone } from "./check_demands"
 import { ikKeyIn } from "./check_inst_keys"
 import { cwEnclosingFnOf, cwIxBuild } from "./check_write_scan"
 import { decodeStr, strToCps } from "./emit_base"
-import { i32ListHas } from "./listutil"
+import { i32ListHas, i32ListIndexOf } from "./listutil"
 import { cpAccNew, cpAccPush, cpAccString } from "./strutil"
 import {
   TT_COVERED,
@@ -78,6 +78,7 @@ import {
   shapeArmSet,
   shapeInferAt,
   shapeInferSet,
+  shapeInferVarAt,
   shapeKeyDecl,
   shapeKeyNames,
   shapeKeyOf,
@@ -261,14 +262,25 @@ function recordRest(ix: i32, k: i32) {
   return 0
 }
 
-// Records, at key `k`, the `U` of each `(infer U) | null` arm of match `n` the key's walk did not
-// bind: the subject without `null`, so the arm is checked at the key as every arm is.
+// Records, at key `k`, the names of each `infer` arm of match `n` the key's walk did not bind, so
+// the arm is checked at the key as every arm is: what the pattern binds where the subject fits
+// it, else `(infer U) | null`'s `U` as the subject without `null` and any other name as `never`.
 function untakenInferSet(n: MatchExpr, ix: i32, k: i32) {
   const t = subjTy(ix, SHAPE_MATCH, k)
   if t < 0 { return 0 }
   for p in n.matchPats {
-    if shapeNullInferPat(p) && shapeInferAt(p, k).length == 0 {
-      shapeInferSet(p, k, [nonNullTy(t)])
+    const rows = shapeInferRows(p)
+    if rows.length > 0 && shapeInferAt(p, k).length == 0 {
+      const got = inferPatBind(p, t)
+      if got != null {
+        shapeInferSet(p, k, got)
+      } else if shapeNullInferPat(p) {
+        shapeInferSet(p, k, [nonNullTy(t)])
+      } else {
+        const nev: i32[] = []
+        for _r in rows { nev.push(TY_NEVER) }
+        shapeInferSet(p, k, nev)
+      }
     }
   }
   return 0
@@ -343,28 +355,68 @@ function walk(ix: i32, at: Step): boolean {
   return stmtAlwaysExits(ix)
 }
 
-// The `U` that `(infer U) | null` binds at subject type `t` when it fits: `t` admits `null` and
-// something else, and is no `new` type, which fits only `_` and a pattern naming it (T9.11); -1
-// when it does not fit.
-function nullInferU(t: i32): i32 {
-  if t < 0 || nomNameOfTy(t) != "" || !tyHasNullMember(t) { return -1 }
-  const u = nonNullTy(t)
-  return if u != t { u } else { -1 }
+// What `infer` pattern `pat` binds at subject type `t` (T9.11): its names' types in row order, or
+// null when `t` does not fit. `(infer U) | null` fits a type that admits `null` and something
+// else; a list, map or set pattern fits that one kind of type, never a union of them; a `new`
+// type fits no `infer` pattern, only `_` and a pattern naming it.
+function inferPatBind(pat: i32, t: i32): i32[] | null {
+  if t < 0 || nomNameOfTy(t) != "" { return null }
+  if shapeNullInferPat(pat) {
+    const u = if tyHasNullMember(t) { nonNullTy(t) } else { t }
+    return if u != t { [u] } else { null }
+  }
+  const vars: i32[] = []
+  const got: i32[] = []
+  for r in shapeInferRows(pat) {
+    vars.push(shapeInferVarAt(r))
+    got.push(-1)
+  }
+  const p0 = shapePatTyOf(pat)
+  if p0 < 0 || !inferShapeBind(p0, t, vars, got) { return null }
+  for g in got {
+    if g < 0 { return null }
+  }
+  return got
+}
+
+// Whether `t` has the shape of pattern type `p`, whose `infer` names are the variables `vars`,
+// binding each one's slot of `got` to the part of `t` it stands at; any other part must be `t`'s.
+function inferShapeBind(p: i32, t: i32, vars: i32[], got: i32[]): boolean {
+  const vi = i32ListIndexOf(vars, p)
+  if vi >= 0 {
+    got[vi] = t
+    return true
+  }
+  const pt = tyAt(p)
+  const tt = tyAt(unMemPeelAliasWrapper(t))
+  if pt is TyArray {
+    return tt is TyArray && inferShapeBind(pt.aElem, tt.aElem, vars, got)
+  }
+  if pt is TyMap {
+    if !(tt is TyMap) || pt.mSet != tt.mSet { return false }
+    if !inferShapeBind(pt.mKey, tt.mKey, vars, got) { return false }
+    return pt.mSet == 1 || inferShapeBind(pt.mVal, tt.mVal, vars, got)
+  }
+  return tyCanonBranded(p) == tyCanonBranded(t)
 }
 
 // Step `at` inside the arm whose pattern is `pat`, over subject type `t`: the names the pattern
 // binds with `infer` added to its bindings, each recorded at the key for the instance's readers.
 function armStep(pat: i32, t: i32, at: Step): Step {
   const rows = shapeInferRows(pat)
-  const u = nullInferU(t)
-  if rows.length == 0 || !shapeNullInferPat(pat) || u < 0 { return at }
-  shapeInferSet(pat, at.k, [u])
+  const got = if rows.length > 0 { inferPatBind(pat, t) } else { null }
+  if got == null { return at }
+  shapeInferSet(pat, at.k, got)
   const bn: string[] = []
   const bt: i32[] = []
   for x in at.bn { bn.push(x) }
   for x in at.bt { bt.push(x) }
-  bn.push(shapeRowTy[rows[0]])
-  bt.push(u)
+  let i = 0
+  while i < rows.length {
+    bn.push(shapeRowTy[rows[i]])
+    bt.push(got[i])
+    i = i + 1
+  }
   return {
     k: at.k,
     call: at.call,
@@ -466,7 +518,7 @@ function matchTaken(n: MatchExpr, ix: i32, k: i32): i32 {
 // fit one such type and no union of them, and `never` fits nothing.
 function fits(t: i32, pat: i32, k: i32): boolean {
   if t == TY_NEVER || pat < 0 || pat >= P.nodes.length { return false }
-  if shapeNullInferPat(pat) { return nullInferU(t) >= 0 }
+  if shapeInferRows(pat).length > 0 { return inferPatBind(pat, t) != null }
   const pn = nodeAt(pat)
   if pn is Ident { return pn.identName == "_" }
   if !(pn is IsExpr) { return false }
