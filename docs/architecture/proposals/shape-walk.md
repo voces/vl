@@ -183,27 +183,31 @@ Complete programs, their output, the refusals and what each call compiles to:
     (the arm taken, the field walked).
   - The discharge is a closure over the parts of the call's types (T9.11). Parts are finite, so it
     ends.
-- **A match's value (design, INST I3's match-value half).** A type match, or the type-test chain
-  a match lowers to, whose value is read other than as a returned value (an annotated `let`, an
-  argument, an operand, a capture) is typed at the template as a type variable of the frame named
-  for its binding site, the match node (`shapeMatchValueName`, a `$b` name messages strip), not as
-  the join of its arms. Its parts:
-  - The discharge records, at each key it reaches the match, the taken arm's own leaf type: each
-    value leaf of the arm (`valueTailLeaves`) at the step's binding (`at.bn`, with the arm's
-    `infer` names and any inner match's name), joined over that arm's leaves only, so no
-    untaken arm widens it. A match the walk does not reach (`recordRest`) records each arm's
-    type the same way, so a dead arm's clone closes.
-  - The key binds the name as an entry, from that record, as it binds an `infer` name (inst page,
-    Arm names, `keyDerivedEntries`), so every reader at the instance (a local's type, an
-    argument, `id(r)`, `if r == null`, `() => r`) substitutes it.
-  - A delivery of the value at the template is a deferred obligation on the name, as one on a
-    type parameter is. Its owner is the match whose name it holds, so the discharge asks it at
-    each key that walks that match, after the arm's walk; a row inside another match's arm keeps
-    that arm as owner and is asked with every match-value binding recorded at the key. One
-    producer decides a row's owner, by position first (the innermost open arm), then by the
-    names the row holds (the match last in body order), else the body.
-  - A match whose arms agree at the template keeps their join and takes no name: uniform arms
-    (`r.length` over `string` arms), `[]` adopting a sibling's element, a float width joined.
+- **A match's value (design, INST I3's match-value half).** Invariant: a match value's type at a
+  key is the taken arm's leaf type there. A type match, or the type-test chain it lowers to, whose
+  value is read other than as a returned value (an annotated `let`, an argument, an operand, a
+  binding later read) takes a name: a gradual type variable of the frame made as an `infer`
+  variable is (`tyIsGradualParam` holds), named for its binding site, the match node
+  (`shapeMatchValueName`). It takes none when its arms' types after `valueJoinArmTys` (never an
+  arm dropped) are one type: that join stands, as for uniform `string` arms, and a literal arm
+  taking a sibling's width.
+  - At the template a delivery of the name is a deferred row, the existing gradual path
+    (`const r: T = y` with `y: V` passes and defers today). A row holding a match-value name is
+    asked only by the discharge, at a key, with that key's match-value bindings beside its type
+    parameters; a call-site solve skips it as it skips the function's own type arms
+    (`ownTypeArms`), and `bndPush` faults on a reader that would see the name unbound.
+  - The discharge records the name at each key: the taken arm's leaves (`valueTailLeaves`) at
+    the key's recorded bindings (the arm's `infer` names, and each inner match's name, recorded
+    first, after the arm's walk), joined over that arm only. A match the walk does not reach
+    (`recordRest`) records its arm's type the same way, taken arm first, then each inner match
+    under an untaken arm, as `shapeEveryInferAt` orders `infer` names.
+  - The key binds the name as an entry from that record (inst page, Arm names), so every reader
+    of the instance substitutes it; a container or record over the name (`{ v: match … }`) is
+    substituted through it and has no row of its own. A `??` over the name joins as one over a
+    declared type parameter does (`coalParamDefault`).
+  - An instance's re-check types a decided type test's chain at its taken branch
+    (`check_node_rules.vl:checkIfTail`, `shapeBranchNow`), so the match node itself agrees with
+    the entry.
   - A returned match keeps its per-leaf delivery, each closed leaf checked under its arm.
 - **A shape function as a value.** Where the expected type or explicit type arguments fix every
   type parameter (`xs.map(label)` with `xs: string[]`), the name is the instance at that vector.
