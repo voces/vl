@@ -1187,6 +1187,9 @@ template's type is not every instance's (legacy below), beside its co-producer
     other readers (a nested frame, the emitter) beside the units' own `let` check: a written
     `let`'s set at a key is the join of its writes' there, which no term evaluates yet.
 - Liveness at a key (`instLiveBank`) has these gaps:
+  - The shape dead set (`LIVE_SHAPE`, `liveCuts`) repeats the IR's arm choice
+    (`ir_build.vl:shapeChainExits`, `shapeTestConst`) rather than the IR reading it. Removed when
+    `ir_build` reads `elabShapeDeadAt` (shape-walk).
   - A value `match` arm's pattern and a `while` condition bank no liveness, so their arms are never dead
     at a key. Removed when the IR builder reads the arm choice per test and key (shape-walk).
   - A verdict written by a check that a rollback undoes at the bracket's own quiet depth, or by an
