@@ -104,8 +104,10 @@ CI is the single proof (coordinator ruling, 2026-12-09, proof-latency §7 items 
 head you will send, run once:
 
 ```
-scripts/ready-check.sh [--sweep <program>...]
+vl run scripts/ready-check.vl [-- --sweep <program>...]
 ```
+
+`scripts/ready-check.sh` remains until the switch is proven; it runs the same steps.
 
 It refuses a dirty tree and runs the preflight, about 9 min on 4 cores, each step read by its exit
 code: `refresh-compiler.sh`, the corpus oracle, `regress.vl` against the committed baseline, the
