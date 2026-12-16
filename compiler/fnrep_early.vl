@@ -92,6 +92,10 @@ let feClsRep: string[] = []
 let feClsCalled: {[i32]: boolean} = Map()
 // Each place the walk saw called through.
 let feCalledP: {[i32]: boolean} = Map()
+// Why each place, union root and class is external, for the census.
+let feExtWhy: {[i32]: string} = Map()
+let feExtWhyRoot: {[i32]: string} = Map()
+let feClsWhy: {[i32]: string} = Map()
 // Each declared function moved into a place, and each id-pinned class's tagged binding type.
 let feMemberMoves: {node: i32, decl: i32, place: i32}[] = []
 let feIdBindAt: {[i32]: i32} = Map()
@@ -133,6 +137,9 @@ export function fnrepEarlyReset() {
   feClsRep = []
   feClsCalled = Map()
   feCalledP = Map()
+  feExtWhy = Map()
+  feExtWhyRoot = Map()
+  feClsWhy = Map()
   feMemberMoves = []
   feIdBindAt = Map()
   feRootCls = Map()
@@ -193,6 +200,29 @@ function earlyClassFor(p: i32, ty: i32): i32 {
   sets.push(own)
   feClsOwnSets[c] = sets
   return c
+}
+
+// Why parameter `i` of instance `k` is decided closure: its class's external reason, or capture.
+function earlyClosureWhy(k: i32, i: i32): string {
+  const c = earlyClassOf(k, i)
+  if c < 0 { return "no-class" }
+  const w = feClsWhy[c] ?? ""
+  if w != "" { return w }
+  return if c < feClsCaps.length && feClsCaps[c] { "capture" } else { "other" }
+}
+
+// Makes place `p` external for reason `why`, kept for the census.
+function earlyExtAt(p: i32, why: string) {
+  feExt[p] = true
+  if !feExtWhy.has(p) { feExtWhy[p] = why }
+  return 0
+}
+
+// Marks class `c` external for reason `why`.
+function clsExtWhy(c: i32, why: string) {
+  clsExtSet(c)
+  if (feClsWhy[c] ?? "") == "" { feClsWhy[c] = why }
+  return 0
 }
 
 // Marks class `c` external; a class id out of range marks nothing.
@@ -327,13 +357,18 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
   }
   // A place made external makes its whole class external, locals included.
   const extRoot: {[i32]: boolean} = Map()
-  for e, _on in feExt { extRoot[pcFind(fePc, e)] = true }
+  for e, _on in feExt {
+    extRoot[pcFind(fePc, e)] = true
+    if !feExtWhyRoot.has(pcFind(fePc, e)) {
+      feExtWhyRoot[pcFind(fePc, e)] = feExtWhy[e] ?? ""
+    }
+  }
   for pk, pt in pty {
     const c = earlyClassFor(earlyP(pk), pt)
     feClassOfPk[pk] = c
     if !(written[pk] ?? false) && !(feWrittenP[earlyP(pk)] ?? false) {
       feUnreached.push(pkK[pk] ?? -1)
-      clsExtSet(c)
+      clsExtWhy(c, "unreached")
     }
   }
   for rk, rt in feResultTy {
@@ -345,7 +380,7 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
     // A slot no move writes may be written where the decision cannot see (a host, a copy).
     if !(feSlotWritten[sp] ?? false) {
       feWhy.push("fnrep early external slot-unwritten")
-      clsExtSet(c)
+      clsExtWhy(c, "slot-unwritten")
     }
   }
   // A class whose places hold different member sets ranges over members some instance's key does
@@ -354,7 +389,7 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
     for o in own {
       if !i32ListSame(o, clsMembers(c)) {
         feWhy.push("fnrep early external open-entries-differ")
-        clsExtSet(c)
+        clsExtWhy(c, "open-entries-differ")
       }
     }
   }
@@ -364,7 +399,12 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
   let ci = 0
   while ci < feClsMembers.length {
     if calledRoot[feClsRoot[ci]] ?? false { feClsCalled[ci] = true }
-    if extRoot[feClsRoot[ci]] ?? false { feClsExt[ci] = true }
+    if extRoot[feClsRoot[ci]] ?? false {
+      feClsExt[ci] = true
+      if (feClsWhy[ci] ?? "") == "" {
+        feClsWhy[ci] = feExtWhyRoot[feClsRoot[ci]] ?? ""
+      }
+    }
     feClsRep.push(
       fnrepRepOf(feClsMembers[ci].length, feClsCaps[ci], feClsExt[ci]),
     )
@@ -485,39 +525,14 @@ export function fnrepEarlyPinTy(k: i32, i: i32, pinTy: i32): i32 {
 }
 
 // The class of parameter `i` of instance `k`: an id stable within one compile; -1 for none.
-export function fnrepEarlyClassOf(k: i32, i: i32): i32 {
+function earlyClassOf(k: i32, i: i32): i32 {
   return feClassOfPk[i32ToStr(k) + "|" + i32ToStr(i)] ?? -1
-}
-
-// The class of instance `k`'s result; -1 where it holds no set of functions.
-export function fnrepEarlyResultClassOf(k: i32): i32 {
-  return feResultClass[k] ?? -1
-}
-
-// Class `c`'s member declarations, ascending; every place of the class holds exactly these.
-export function fnrepEarlyClassMembers(c: i32): i32[] {
-  const out: i32[] = []
-  if c < 0 || c >= feClsMembers.length { return out }
-  for m in feClsMembers[c] { out.push(m) }
-  // Ascending by insertion: a class holds few members.
-  let i = 1
-  while i < out.length {
-    const v = out[i]
-    let j = i - 1
-    while j >= 0 && out[j] > v {
-      out[j + 1] = out[j]
-      j = j - 1
-    }
-    out[j + 1] = v
-    i = i + 1
-  }
-  return out
 }
 
 // The rep decided for parameter `i` of instance `k`; "" where the decision holds none.
 // A called class reads as closure until its dispatch arms are built from it (FNREP R4-6 step 3).
-export function fnrepEarlyParamRep(k: i32, i: i32): string {
-  const c = fnrepEarlyClassOf(k, i)
+function fnrepEarlyParamRep(k: i32, i: i32): string {
+  const c = earlyClassOf(k, i)
   if c >= 0 && (feClsCalled[c] ?? false) { return "closure" }
   return feRep[i32ToStr(k) + "|" + i32ToStr(i)] ?? ""
 }
@@ -532,7 +547,7 @@ export function fnrepEarlyUnite(a: i32, b: i32) {
 export function fnrepEarlyExternal(p: i32, why: string) {
   if !earlyInPhase() { return 0 }
   feWhy.push("fnrep early external " + why)
-  feExt[p] = true
+  earlyExtAt(p, why)
   return 0
 }
 
@@ -684,7 +699,7 @@ function earlyFrame(
         }
         if !same {
           feWhy.push("fnrep early external two-signatures")
-          feExt[earlyP(cp)] = true
+          earlyExtAt(earlyP(cp), "two-signatures")
         }
       }
       // The arguments a reached instance's parameters take, a method call's receiver first; a
@@ -704,7 +719,7 @@ function earlyFrame(
             written[pk2] = true
             if spread {
               feWhy.push("fnrep early external spread")
-              feExt[earlyP(pk2)] = true
+              earlyExtAt(earlyP(pk2), "spread")
             } else {
               earlyMove(earlyP(pk2), args[a], params, k)
             }
@@ -724,9 +739,9 @@ function earlyFrame(
       if all.length > 0 {
         feWhy.push("fnrep early external escape")
         if strListHas(all, own) {
-          feExt[earlyP(own)] = true
+          earlyExtAt(earlyP(own), "escape")
         } else {
-          for e in all { feExt[earlyP(e)] = true }
+          for e in all { earlyExtAt(earlyP(e), "escape") }
         }
       }
     }
@@ -743,7 +758,7 @@ function earlyResultsEscape(x: i32, k: i32) {
   for k2 in instCallReachFull(x, k) {
     if feResult[k2] ?? false {
       feWhy.push("fnrep early external result-escape")
-      feExt[earlyP("R" + i32ToStr(k2))] = true
+      earlyExtAt(earlyP("R" + i32ToStr(k2)), "result-escape")
     }
   }
   return 0
@@ -806,7 +821,7 @@ function earlyMove(pk: i32, v0: i32, params: i32[], k: i32) {
   // Every other kind of node (a literal, a field or element read, an operator) is a move no rule
   // follows: its place is external.
   feWhy.push("fnrep early external other-move " + earlyKindOf(vn))
-  feExt[pk] = true
+  earlyExtAt(pk, "other-move " + earlyKindOf(vn))
   return 0
 }
 
@@ -847,6 +862,7 @@ export function fnrepEarlyCensus(): string[] {
         const dd = if k >= 0 { nodeAt(ekDecl[k]) } else { null }
         const bt = if dd is FuncDecl && i < dd.fnParams.length { nonNullTy(substTyDeep(nodeTyIxOf(dd.fnParams[i]), ekNames[k], ekTys[k])) } else { -1 }
         const bind = (if bt >= 0 && fnTagTyIsTagged(bt) { " bind=tag" } else { " bind=closure" })
+          + (if rep == "closure" { " why=" + earlyClosureWhy(k, i) } else { "" })
           + (if k >= 0 && fnStmts[ci] == ekDecl[k] { " site=inplace" } else { " site=clone" })
         out.push(
           if rep == "" { "fnrep early mono unseen" } else if ids == tag { "fnrep early mono agrees" } else { "fnrep early mono differs early="
