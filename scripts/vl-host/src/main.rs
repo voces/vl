@@ -9229,6 +9229,11 @@ const CMD_READ_FILE_BYTES: i32 = 16;
 const CMD_REALPATH: i32 = 17;
 const CMD_READ_STDIN_BYTES: i32 = 18;
 const CMD_DEFINE: i32 = 19;
+// The guest's own cache lookup (`vl type`'s listing): `cliCmdPath` names the action kind and
+// `cliCmdData` its key; the reply is staged like a file read. On a miss the host records the
+// module reads until CMD_CACHE_PUT hands over `cliCmdData` to store under them.
+const CMD_CACHE_GET: i32 = 20;
+const CMD_CACHE_PUT: i32 = 21;
 
 // ── TEST-ONLY fault injection ($VL_FAULT_INJECT) ──────────────────────────────
 //
@@ -9486,9 +9491,7 @@ fn cli_pump(args: &[String]) -> Result<()> {
     };
 
     let gc_stats = maybe_install_gc_stats();
-    // `vl type` is served like `vl check`: one invocation, keyed by its argv and replayed against
-    // every module it read, so a repeat query on an unchanged import closure skips the check.
-    let mut code = if matches!(args.first().map(String::as_str), Some("check" | "type")) {
+    let mut code = if args.first().map(String::as_str) == Some("check") {
         check_cached(args, &compiler, color_arg, fault.as_deref())?
     } else {
         pump_session(args, &compiler, color_arg, fault.as_deref(), &mut PumpOut::default())?
@@ -9556,7 +9559,7 @@ fn print_pump_lines(lines: &[(bool, String)]) {
     let _ = err.flush();
 }
 
-/// A whole `vl check` or `vl type` run as one compile-cache action (kind `check`): keyed on the
+/// A whole `vl check` run as one compile-cache action (kind `check`): keyed on the
 /// seed, the argv the guest is given (with the synthetic `--color=`), the VL root and the cwd; its
 /// transcript is every module read, root query and directory listing of the run and of its
 /// pool workers. The result is the printed lines in order and the exit code. A run that wrote
@@ -9756,6 +9759,9 @@ fn pump_session(
     let mut test_regs: Vec<TestRegistry> = Vec::new();
     let mut test_engine_slot: Option<Engine> = None;
     let mut check_queue: Vec<(String, i32)> = Vec::new();
+    // The open guest lookup, and whether the session had already done something a replay
+    // cannot re-ask when it was opened: one done since then means its result is not stored.
+    let mut guest_pending: Option<(compile_cache::GuestPending, bool)> = None;
 
     loop {
         let step = next.call(&mut store, ());
@@ -9846,6 +9852,47 @@ fn pump_session(
                             e.utf8_error().valid_up_to()
                         ))?;
                         return Ok(EXIT_FAILED);
+                    }
+                }
+            }
+            CMD_CACHE_GET => {
+                // The guest names the kind and the key; the host adds the seed's hash, the root
+                // and the cwd, and serves the cache (thin-host: it decides nothing).
+                let kind = cmd_path.read(&mut store)?;
+                let key = cmd_data.read(&mut store)?;
+                if let Some((p, _)) = guest_pending.take() {
+                    p.abandon();
+                }
+                let action = compile_cache::Action::new(&kind, || {
+                    let (root, cwd) = staged_root_and_cwd();
+                    Some(vec![
+                        compiler_hash(compiler)?.to_vec(),
+                        key.clone().into_bytes(),
+                        root.into_bytes(),
+                        cwd.into_bytes(),
+                    ])
+                });
+                match action.map(|a| a.guest_get(&read_module_key)) {
+                    Some(compile_cache::GuestGet::Hit(bytes)) => {
+                        result_in.send(&mut store, &String::from_utf8_lossy(&bytes))?;
+                        file_commit.call(&mut store, 1)?;
+                    }
+                    Some(compile_cache::GuestGet::Miss(p)) => {
+                        guest_pending = Some((p, sink.side_effect));
+                        file_commit.call(&mut store, 0)?;
+                    }
+                    None => {
+                        file_commit.call(&mut store, 0)?;
+                    }
+                }
+            }
+            CMD_CACHE_PUT => {
+                let data = cmd_data.read(&mut store)?;
+                if let Some((p, side_before)) = guest_pending.take() {
+                    if sink.side_effect && !side_before {
+                        p.abandon();
+                    } else {
+                        p.put(data.as_bytes());
                     }
                 }
             }
@@ -10220,6 +10267,10 @@ fn pump_session(
             }
             other => bail!("vl: unknown CLI command {other} from the wasm pump"),
         }
+    }
+    // A guest that stopped between its lookup and its result (an unreadable file) stores nothing.
+    if let Some((p, _)) = guest_pending.take() {
+        p.abandon();
     }
     std::io::stdout().flush().ok();
     std::io::stderr().flush().ok();

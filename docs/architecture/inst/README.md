@@ -23,7 +23,9 @@ record first (a callee's slot type before it), then the template's term at the k
 checked type under the key's substitution. An instance's write over a column the template holds
 open lives in the instance's frame record alone (`compiler/check_node_tys.vl:nodeTyRecord` under
 a frame with an instance key); the template's column is the template's, so one instance never
-reads another's type off it. The instance check's node table (`compiler/check_elab_cap.vl:elabCapTy`) is its
+reads another's type off it. A delivery decided at an instance (a node's type, or the instance
+name a read is rewritten to) is written on the instance's copy alone; the template's node is
+never rewritten, so no instance reads another's delivery off it. The instance check's node table (`compiler/check_elab_cap.vl:elabCapTy`) is its
 scratch: the checker reads it only inside the check's bracket, and no checker reader takes its
 banked copy. An optional call's guarded return, a test's verdict, a delivered parameter's read
 row and a literal's rep at an instance are terms at the key like any other node's type.
@@ -35,8 +37,10 @@ once per **instance**: one wasm function per distinct binding of its type parame
 define an instance.
 
 - **The key.** The binding the checker solved at the call: a vector of `TyId`s, one per type
-  parameter, in canonical order. Two calls with one solved vector share one instance; nothing but
-  the types enters the key. A template holding a per-instance pick keys instances by its pins'
+  parameter, in canonical order. Two calls with one solved vector share one instance. Besides the
+  types, a parameter the body calls by name enters the key as the functions its argument may be
+  (a called-member entry `~f.<i>`, `compiler/elab_fn_id.vl:idCalledEntries`; a forwarded parameter
+  reads the enclosing key's entry), so one key, and one slot, holds one called class. A template holding a per-instance pick keys instances by its pins'
   checker types, because two same-shape records from different modules can carry different
   type-bound members. A key binds no derived hole that the entries it keeps evaluate to the
   bound type, each decided in binding order against those kept so far

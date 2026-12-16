@@ -82,7 +82,7 @@ rule of the language: either the program is legal and must build, or it is illeg
 
 <a id="d2-5"></a>**D2.5** `vl build`, `vl run` and `vl test` report a refused program's errors in `vl check`'s
 form: each error as `vl check` prints it, naming its severity, file, line and column, in `vl check`'s
-order, then `Found N errors.` with the stage that failed, `(parse error)`, `(type error)`, or
+order ([D4.6](#d4-6)), then `Found N errors.` with the stage that failed, `(parse error)`, `(type error)`, or
 `(emit error)` for a refusal after `vl check` accepted the program ([D2.4](#d2-4)). They report no
 findings ([D4.3](#d4-3)). `--concise` gives each the one-line form it gives `vl check`. `vl test`
 prints the report indented under the file's compile failure. `vl fmt` is outside this rule: it
@@ -126,6 +126,32 @@ const x = g(1) // refused: `g(…)` returns no value (`void`), so it cannot init
 > one mistake is the missing `return`; a reader who sees only the first error must be told where
 > it is.
 
+<a id="d2-7"></a>**D2.7** A name of a type read where a value is wanted is told that it names a type, not a
+value; the note never changes what is refused. A member read `T.m` on a type that is not `flat`
+says so, unless `m` is `size` or a field of the record `T`, where the note is that only a `flat`
+type has a layout; over a union of string literals, it names the literal `m` spells, ignoring ASCII
+case, or else lists its first four literals. An undeclared name the compiler knows as another language's
+spelling of something VL spells otherwise (among them `Math`, `round`, `String`, `fromCharCode`) is
+told VL's spelling.
+
+```vl
+type FileKind = "file" | "dir"
+const k: FileKind = FileKind.Dir // refused: `FileKind` names a type, not a value, so `FileKind.Dir` reads nothing
+```
+
+```vl
+print(fromCharCode(72)) // refused: undeclared identifier 'fromCharCode' — VL builds a string from code points with `fromCodePoint(c)`
+```
+
+```vl
+flat type P = { x: i32 }
+print(P.size)
+```
+
+> Why: A reader arriving from another language writes its spelling first (an enum's member,
+> `Math.round`, `String.fromCharCode`), and the error is where it learns VL's: the member of a
+> union of literals is the literal itself, and a foreign name's note names the VL spelling.
+
 ## <a id="d3"></a>D3. Findings
 
 <a id="d3-1"></a>**D3.1** A warning, info or hint is a finding. Every finding carries a `code`: a stable
@@ -162,7 +188,7 @@ sources (`compiler/`, `std/`) are not listed: they report nothing on other progr
 | `map-has-guard-reread` | info | a `has` test guarding a read of the same key, `m[k]` or `m[k] as!` |
 | `union-let-no-melt` | info | a union-typed `let` written on more than one path inside a loop |
 | `contained-arm-is-test` | hint | `x is T` where `T` is contained in another of `x`'s arms, so the test tests the value |
-| `redundant-type` | hint | an annotation equal to what the checker infers |
+| `redundant-type` | hint | a `let` or `const` annotation equal to what the checker infers ([D3.3](#d3-3)) |
 | `identity-null-test` | hint | `x === null` or `x !== null`, a null test that `==` spells |
 | `float-list-as-vector` | hint | a 2-to-4-element float list used only at fixed indexes |
 | `shift-mask-is-logical-shift` | hint | `(x >> k) & mask` that is exactly `x >>> k` |
@@ -207,25 +233,29 @@ function f(a: i32) {
 print(f(1)) // prints 2
 ```
 
-<a id="d3-2"></a>**D3.2** A name that starts with `_` is intentionally unused. An unused variable or
-function so named gets a hint instead of a warning.
+<a id="d3-2"></a>**D3.2** A name that starts with `_` is intentionally unused. An unused variable, parameter
+or function so named gets no finding.
 
 ```vl
-function f() {
-  let _a = 1 // hint: Intentionally-unused variable `_a`
+function f(_x: i32, y: i32) { // warns: Unused parameter `y`
+  let _a = 1
   return 0
 }
-print(f()) // prints 0
+print(f(1, 2)) // prints 0
 ```
 
-<a id="d3-3"></a>**D3.3** A redundant-type hint is not reported on an exported declaration. The
-annotations of an export are its API.
+> Why: The leading `_` already says the binding is unused on purpose; a finding that repeats it
+> is noise.
+
+<a id="d3-3"></a>**D3.3** A redundant-type hint is reported only on a `let` or `const` binding's annotation.
+An annotation that is part of a signature, an exported binding's or a function's or lambda's
+return, is never reported: it documents the API.
 
 ```vl
-export function f(): i32 { return 1 }
-// hint (on the next line): redundant type annotation: `g` is inferred as `i32`
-function g(): i32 { return 2 }
-print(f() + g()) // prints 3
+export const k: i32 = 1
+const j: i32 = 2 // hint: redundant type annotation: `j` is inferred as `i32`
+function g(): i32 { return 3 }
+print(k + j + g()) // prints 6
 ```
 
 <a id="d3-4"></a>**D3.4** A range with `step 0` is a check error, not a finding ([statements.md §S5.3](statements.md#s5-3)), and it
@@ -292,6 +322,27 @@ removing a redundant annotation, removing an unused import (a whole import only 
 modules export the name, it adds the one whose export accepts the receiver's type, so
 `xs.lastIndexOf(1)` on a list gets `std:array`'s and on a string `std:str`'s. It compiles the file before keeping each edit, and declines an
 edit that would stop the file building.
+
+<a id="d4-6"></a>**D4.6** A text report, plain or `--concise`, lists the findings first and the errors last,
+each group in the order of the files the run checked, then line and column, so the errors stand
+just above the `Found …` summary and its notes ([D4.2](#d4-2)). A shown finding that explains an
+error (today only the discarded value of [D2.6](#d2-6)) prints immediately before the first error
+it explains, when the run reports both. `--json` keeps file, line and column order. `vl build`,
+`vl run` and `vl test` print no findings ([D4.3](#d4-3)), so their report is the errors alone.
+
+```vl
+const unused = 1
+const a: i32 = "x" // refused: `a`: expected i32, got "x"
+print(a)
+```
+
+`vl check --concise` on this program prints the warning for `unused`, then the error, then
+`Found 1 error, 1 warning. (type error)`.
+
+> Why: A reader often sees only the end of a report (a terminal's last screen, a tool that keeps
+> the last lines), and the errors are what it must act on; a warning that explains an error is
+> read with it. `--json` is read by a tool, which sorts or filters it itself, so it
+> keeps position order.
 
 ## <a id="d5"></a>D5. Exit codes
 
