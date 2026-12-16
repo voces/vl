@@ -121,8 +121,8 @@ Why: about 75 of a change's 106 min were the same proof run again (proof-latency
 
 After every fix commit, and after a mechanical master merge (lists, imports), run only the
 bookkeeping preflight, `vl run scripts/bookkeeping-preflight.vl` (about 2.5 min): lint-self and
-fmt, the arch ratchets (a rise prints its ledger line), dead-export, repo-meta, the inventory-rows
-test and the emitter-state audit. Those rows cost a CI round most often.
+fmt, the arch ratchets (a rise prints its ledger line), dead-export, repo-meta, the inventory-rows,
+checker-state and probe-map-class tests and the emitter-state audit. Those rows cost a CI round most often.
 
 ready-check does not cover these:
 
