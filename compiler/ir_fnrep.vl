@@ -4346,9 +4346,18 @@ export function irFnrepRetype(): i32 {
   }
   // The classes a creation of which captures: a member whose closure only its frame can make.
   const capR: {[i32]: boolean} = Map()
+  // The classes a member of which carries an env: only its frame makes its closure from its id.
+  const frameR: {[i32]: boolean} = Map()
   let c6 = 0
   while c6 < crPlace.length {
     if crPlace[c6] >= 0 && crCapturing[c6] { capR[find(crPlace[c6])] = true }
+    const sl = crSlot[c6]
+    if crPlace[c6] >= 0
+      && sl >= 0
+      && sl < fnStmts.length
+      && envSlotShift(fnStmts[sl]) == 1 {
+      frameR[find(crPlace[c6])] = true
+    }
     c6 = c6 + 1
   }
   const tagSoFar: {[i32]: boolean} = Map()
@@ -4685,7 +4694,17 @@ export function irFnrepRetype(): i32 {
     if (
       resUnknown
       || resU.length > 0 && (unseen[r] ?? false)
-      || !valueResultsAgree(resU, r, s, tagSoFar, cloSoFar, crBySrc, capR, unconv)
+      || !valueResultsAgree(
+        resU,
+        r,
+        s,
+        tagSoFar,
+        cloSoFar,
+        crBySrc,
+        capR,
+        frameR,
+        unconv,
+      )
     ) {
       decHeldResult = decHeldResult + 1
       decWhy[r] = "held-result"
@@ -5053,6 +5072,7 @@ export function irFnrepRetype(): i32 {
           cloRoot,
           crBySrc,
           capR,
+          frameR,
           unconv,
         ) {
         undo[k] = true
@@ -5699,10 +5719,11 @@ function valueResultsAgree(
   cloRoot: {[i32]: boolean},
   crBySrc: {[i32]: i32[]},
   capR: {[i32]: boolean},
+  frameR: {[i32]: boolean},
   unconv: {[i32]: boolean},
 ): boolean {
   for u in units {
-    const conv = entryConverts(u, r, capR)
+    const conv = entryConverts(u, r, capR, frameR)
     for v in vcByUnit[u] ?? [] {
       if vcToday[v] == "direct" { continue }
       const vr = find(vcPlace[v])
@@ -5728,10 +5749,18 @@ function valueResultsAgree(
 // result of the `$fnsig` it is called at: the table holds `u` through its thunk, which forwards its
 // env (`ir_build.vl:buildThunk`; a lifted unit's captures are not in it), and no member of `r`
 // captures, so no frame is needed to make a member's closure from its id.
-function entryConverts(u: i32, r: i32, capR: {[i32]: boolean}): boolean {
+function entryConverts(
+  u: i32,
+  r: i32,
+  capR: {[i32]: boolean},
+  frameR: {[i32]: boolean},
+): boolean {
   if u < 0 || u >= fnStmts.length || envSlotShift(fnStmts[u]) > 1 {
     return false
   }
+  // Interim, deleted by FNREP R4-6: a unit with an env whose class has a member carrying an env
+  // is held, since the member's id is the check's storage and only its frame makes its closure.
+  if envSlotShift(fnStmts[u]) == 1 && (frameR[r] ?? false) { return false }
   return !(capR[r] ?? false)
 }
 
