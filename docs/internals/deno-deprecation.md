@@ -136,9 +136,8 @@ and both of V8's single tiers and Node 24 did not (#12050).
 | `bench/run.sh`'s JS column, `bench/vs-rust/bench.ts` | by hand | Node |
 | `scripts/perf/per-file-time.sh` | by hand, over `deno test` files | delete with the last native Deno suite |
 
-`scripts/kill-matrix/report.ts` already runs on Node; it reads `deno test` junit, so it learns `vl
-test`'s output when the gate's Deno rows go (below). A Node port is mechanical (`Deno.*` to `node:fs`
-and `node:child_process`) and keeps the script's output byte for byte; its PR says so.
+`scripts/kill-matrix/report.vl` splits a row into files from `deno test` junit and from the
+`vl test` report a row's log keeps, so it needs no change when the gate's Deno rows go.
 
 ### Typecheck and lint
 `deno check` moves to `tsc --noEmit` (the pinned devDependency, J1's ruling) over two
@@ -199,7 +198,7 @@ The census is the tracker; this table is the plan it is read against.
 | Bucket | Files | What | Order |
 |--------|------:|------|-------|
 | Port to VL | 86 | `tests/*_test.ts` (`vl` 68, `selfhost` 13, `cases` 4, `fetch` 1), one family per PR; a named VL gap (J2) moves a file to Node instead | 1 |
-| Port to VL | 6 | `scripts/*.ts` (5) and `scripts/kill-matrix/report.ts` | 2 |
+| Port to VL | 5 | `scripts/*.ts` (5) | 2 |
 | Delete with their last consumer | 21 | `tests/support/*.ts` (19), `tests/fixtures/*.ts` (2); `tree.ts` (106 importers) and `filePath.ts` (14) go last | 3 |
 | Move to Node | 1 | `lsp/src/features.ts`, the one `Deno.` call outside tests | 2 |
 | Stay, no Deno call | 71 | the LSP (18 `lsp/src`, 1 `lsp/scripts`), the playground (16: 11 `src`, 5 root), `scripts/oracle` (16), `tools/github` (9), the type leaves in `compiler/` (7) and `std/` (1), `bench/` (3) | gate rows only |
@@ -271,6 +270,4 @@ The order is one PR per group: the deletes; `render-parse-origins` to VL; `alloc
 the other Node scripts; the `tsc` rows (with Deno files excluded); then J6.
 
 **Hard dependency:** J6 waits on J2 (PORT-TESTS) and on every J3 row; everything else is unblocked.
-J6 and `kill-matrix/report.ts`'s move off `deno test` junit belong to PORT-TESTS once it empties
-`tests/*_test.ts` (coordinator, 2026-12-06); if `report.ts` must change then, it is ported to VL
-rather than extended.
+J6 belongs to PORT-TESTS once it empties `tests/*_test.ts` (coordinator, 2026-12-06).

@@ -58,7 +58,7 @@ measured against broken compilers:
 
 ```sh
 scripts/kill-matrix/run.sh [--out DIR] [MUTANT...]   # ~5 min per mutant on 4 cores
-node scripts/kill-matrix/report.ts [DIR]
+vl run scripts/kill-matrix/report.vl -- [DIR]
 ```
 
 `run.sh` takes each mutant in turn and does four things:
@@ -72,10 +72,10 @@ It first runs `pristine`, the unmutated tree, which gives every check's cost. It
 to start without `wasm-tools`, `/usr/bin/time` and binaryen. A suite whose tool is absent
 registers as ignored and passes, so every mutant only that suite can see would read
 `SURVIVED`. The first matrix run lost the release-shape suites this way, and the weakened
-escape-inlining mutant graded as surviving. `report.ts`
+escape-inlining mutant graded as surviving. `report.vl`
 prints three things: the checks that caught each mutant, the catches no other check made,
 and a greedy list of checks that can be dropped, most expensive first, while every caught
-mutant keeps a catcher. A `deno test` row is split into its test files, so a suite is weighed
+mutant keeps a catcher. A `deno test` or `vl test` row is split into its test files, so a suite is weighed
 file by file.
 
 The mutants live in `scripts/kill-matrix/mutants/`, and they are of two kinds:
@@ -271,8 +271,8 @@ Two runs, 57 graded mutants in all.
   * one mutant aimed at each shape ratchet;
   * interner and function-value mutants aimed at `rep-fuzz` and the `fnval generator`.
 
-`report.ts` now credits a failure registered through a `tests/support/` helper to the test
-file its stack names (`tests/node/kill_matrix_report.ts`).
+`report.vl` credits a failure registered through a `tests/support/` helper to the test
+file its stack names (`tests/vl-scripts/kill_matrix_report.test.vl`).
 
 Across both runs, these checks were the sole catcher of some mutant:
 
@@ -435,7 +435,7 @@ instrument, the owner's engine-parity set).
 Because the corpus oracle was the strongest catcher and ran only on the full tier, it joins the
 fast tier for a change to `compiler/` or `std/`, as two shards (ci.yml `checks-suites`).
 
-`report.ts` read a junit it could not hold as one string (2.16 GB, from a mutant failing 2,730
+The report once read a junit it could not hold as one string (2.16 GB, from a mutant failing 2,730
 corpus cases) as empty and graded the mutant SURVIVED; it now stops and names the file.
 
 ### Per-compile state on a shared instance
