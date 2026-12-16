@@ -198,7 +198,9 @@ resolved seed's bytes use the seed cache, as one more engine configuration in th
 group (`seed-<key>-<tag>.cwasm`), which the seed cache's pruning bounds; every other module uses
 the user-module cache that `vl run` already uses, keyed by its SHA-256 and the guest engine's tag,
 loaded only after the stored digest matches, and bounded in bytes, so a census that compiles one
-instrumented module per program evicts its oldest entries instead of growing the disk. `scripts/warm-seed.sh` writes that form with the seed's other tags, by running a program that hands the seed to `compileWasm`, so the one producer of its name and engine is this path. The seed's compile takes the seed cache's lock, so a seed compile that waits on
+instrumented module per program evicts the cache's least-recently-used entries, `vl run`'s
+included, under a soft byte bound instead of growing the disk. `scripts/warm-seed.sh` writes the
+seed's form with the seed's other tags, by running a program that hands the seed to `compileWasm`, so the one producer of its name and engine is this path. The seed's compile takes the seed cache's lock, so a seed compile that waits on
 another in the same process may print `vl: waiting for another vl to finish compiling the
 compiler` to the program's standard error. A trap keeps no wasm
 backtrace, so a trap at the stack cap walks no frames. A call is `Func::call`, checked against
