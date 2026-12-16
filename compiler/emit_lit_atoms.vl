@@ -23,6 +23,7 @@ import {
 import { nodeUnwidenedTyOf } from "./check_wide_lits"
 import { variantFieldPackedRow, variantFieldSlotTable } from "./emit_atom_kinds"
 import { tyIsStrLitSetList, unionEqOperandOk, unwrapParen } from "./emit_base"
+import { emitFail } from "./emit_bytes"
 import { nodeTyAt } from "./emit_capture_frames"
 import { refListElemOf } from "./emit_rep"
 import { ifJoinNarrowsPerArm } from "./emit_local_slots"
@@ -114,9 +115,10 @@ export function exprStagesAtomNarrow(exprIx: i32, _fnIx: i32): boolean {
 // emit-side `udVariants` are widened to `"string"` and must not be used.
 let litAtomId: {[string]: i32} = Map()
 
-let litAtomNext: i32 = 0
 // The interned texts in id order, so a relocation row can name an atom by its text.
 let litAtomTexts: string[] = []
+// Set once the atom-string `$eq` reads every id: a new atom after it would lack its arm.
+let litAtomClosed = false
 
 // Whether the module uses any literal-union type (named or inline). Set once per program by
 // a single `P.nodes` scan; every per-node litunion detector early-outs on it, so a program
@@ -125,8 +127,8 @@ export let gLitUnionUsed: i32 = 0
 
 export function resetLitAtoms() {
   litAtomId = Map()
-  litAtomNext = 0
   litAtomTexts = []
+  litAtomClosed = false
   gLitUnionUsed = 0
   if anyLitUnionUsed() { gLitUnionUsed = 1 }
   // `startStmts` is filled by `collectFns`, so on a compiler instance that emits several
@@ -157,12 +159,17 @@ export function internAtom(text: string) {
   // A hit names this text only while its id is still minted: a rollback leaves stale entries.
   const atomHit = litAtomId[text]
   if atomHit is i32 && litAtomTextOf(atomHit) == text { return atomHit }
-  const id = litAtomNext
+  if litAtomClosed {
+    return emitFail("emitProgram: an atom after the atom-string $eq")
+  }
+  const id = litAtomTexts.length
   litAtomId[text] = id
-  litAtomNext = id + 1
   litAtomTexts.push(text)
   return id
 }
+
+// Closes the interner where the atom-string `$eq` is rewritten; a later new atom fails emit.
+export function litAtomsClose() { litAtomClosed = true }
 
 // How many atoms are interned: a mark `litAtomRollback` returns the table to.
 export function litAtomMark(): i32 { return litAtomTexts.length }
@@ -171,18 +178,14 @@ export function litAtomMark(): i32 { return litAtomTexts.length }
 // taken then (a claim that falls back leaves legacy's numbering as legacy alone writes it, D17241).
 // The map keeps its stale entries, which `internAtom` checks: a map that deletes lowers dearer.
 export function litAtomRollback(m: i32) {
-  if litAtomTexts.length > m {
-    litAtomNext = litAtomNext - (litAtomTexts.length - m)
-    litAtomTexts = litAtomTexts.slice(0, m)
-  }
+  if litAtomTexts.length > m { litAtomTexts = litAtomTexts.slice(0, m) }
   return 0
 }
 
 // The text interned as atom `id`, or "" for an id no literal minted.
 export function litAtomTextOf(id: i32): string {
-  const k = id - (litAtomNext - litAtomTexts.length)
-  if k < 0 || k >= litAtomTexts.length { return "" }
-  return litAtomTexts[k]
+  if id < 0 || id >= litAtomTexts.length { return "" }
+  return litAtomTexts[id]
 }
 
 // ── the declaration fallback, for a body whose expressions record nothing usable ──
