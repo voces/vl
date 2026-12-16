@@ -170,8 +170,9 @@ member, and the union then never holds a value.
   (`compiler/check_match.vl:checkIntSetArmLit`, `compiler/check_match.vl:matchValPatCover`), and
   names the member of its digits read at `dstIntWidth` of the scrutinee
   (`compiler/check_match.vl:matchIntPatKey`), a function of the two alone. A `const` number pattern
-  holds its own copy of its literal (`compiler/check_match_desugar.vl:matchConstPatWhy`), which the
-  key, the pin and the desugared compare all read, so it never reads the binding's initializer.
+  is a read of the `const` (`compiler/typecheck.vl:checkIdentNode`), which an unannotated literal
+  `const` makes its literal (`compiler/check_num_lit_state.vl:lbiInlineLit`), so the pattern is the
+  bare literal and reads the scrutinee's context; an annotated `const` is its binding's value.
 - **Retag producer**: `compiler/ir_union.vl:unionRetagOf`, the retag a box owes between two union
   types. Reader: `compiler/ir_build.vl:unionRetagged`, which builds `compiler/ir.vl:RBoxRetag`;
   writer: `compiler/wasmEmit.vl:boxRetagPairs`, shared with a `readonly` list's element retag.
