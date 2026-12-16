@@ -146,7 +146,6 @@ import {
 } from "./check_elab_cap"
 import {
   declareAmbient,
-  identConstDeclOf,
   identFnDeclOf,
   identIsConst,
   identSlotOf,
@@ -287,6 +286,7 @@ import {
   numBoxedStamp,
   numCastStamp,
   numDeliverStamp,
+  numLitTailsOnly,
   radixLitAdoptDst,
   radixLitAdoptPeer64,
   recContainerReadFresh,
@@ -298,6 +298,7 @@ import {
   recordCtxTyOf,
   recordJoinBoxTy,
   recordMapSlotCtxTy,
+  rootWantOf,
   stampNullUnitCell,
   storeWritePush,
   strLitSetsDisjoint,
@@ -619,7 +620,11 @@ import {
   tyOfMembers,
 } from "./check_union_mint"
 import { isWideLitJoin } from "./check_wide_lits"
-import { cwUseInOtherFrame, fnDeclIx } from "./check_write_scan"
+import {
+  cwBindingWrittenValues,
+  cwUseInOtherFrame,
+  fnDeclIx,
+} from "./check_write_scan"
 import {
   identDeclOf,
   listIsOpenOnly,
@@ -1475,6 +1480,12 @@ function coalLitJoinOf(n: BinExpr, ix: i32, lt: i32, rt: i32, ct: i32): i32 {
   return litJoinOf(ix, ct, [n.binLeft, n.binRight], [inner, rt])
 }
 
+// Whether `n` at `ix` is a `??` handed a union destination directly whose default is a number
+// literal: the join decides where it lands (`litJoinOf`, T3.6), so the left is no peer of it.
+function coalDefaultAlone(n: BinExpr, ix: i32): boolean {
+  return n.binOp == "??" && rootWantOf(ix) >= 0 && numLitTailsOnly(n.binRight)
+}
+
 // `joinTys` for a `??`: functions of differing results join only by their sets, since no adapter
 // reaches a `??` operand (D17862).
 function coalJoinTys(a: i32, b: i32): i32 {
@@ -1622,7 +1633,10 @@ function checkCoalesceBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
     // derivation (`HD_COALD`), which each pin answers as the concrete `??` types it.
     const cdh = if !dMisfit && tyIsHole(rt) && !tyIsHole(innerFull) { coalDefHole(innerFull, rt, coalFixOf(n)) } else { -1 }
     if cdh >= 0 { return cdh }
-    if !dMisfit && assignableExpr(n.binRight, rt, innerFull) {
+    // A default delivered alone is not stamped at the left's number (`coalDefaultAlone`).
+    const alone = coalDefaultAlone(n, ix)
+    if !dMisfit
+      && (if alone { assignable(rt, innerFull) } else { assignableExpr(n.binRight, rt, innerFull) }) {
       // So does a default that fits only a type-variable member of the face: each such member is
       // decided at its pin (`HD_COAL`), and the rest join the default.
       if !coalFitsClosedMembers(lt, rt) {
@@ -2695,12 +2709,12 @@ function binLitSide(ix: i32): boolean {
   return true
 }
 
-function binRadixAdoptSides(n: BinExpr, op: string, sides: i32[]) {
+function binRadixAdoptSides(n: BinExpr, ix: i32, op: string, sides: i32[]) {
   let lt = sides[0]
   let rt = sides[1]
   // Only a literal operand, or a value join whose every tail is one, adopts, and only a width
   // other than the `i32` it already has.
-  const rLit = binLitSide(n.binRight)
+  const rLit = binLitSide(n.binRight) && !coalDefaultAlone(n, ix)
   const lLit = op != "??" && binLitSide(n.binLeft)
   // Beside a hole of this function the literal holds the width each pin gives it (`HD_LITW`).
   if rLit { numLitAdoptPeer(n.binRight, lt, binOperandHoleInScope(lt)) }
@@ -2892,7 +2906,7 @@ function binTyOfSides(n: BinExpr, ix: i32, lt0: i32, rt0: i32, ltOut: i32[]) {
   if op != "=" && op != "&&" && op != "||" {
     sides[0] = lt
     sides[1] = rt
-    binRadixAdoptSides(n, op, sides)
+    binRadixAdoptSides(n, ix, op, sides)
     lt = sides[0]
     rt = sides[1]
   }
@@ -3352,6 +3366,18 @@ function asUnionMisses(arg: i32, target: i32): boolean {
   return tyTestMeet(argU, target) < 0 && !tyTestNamesMembers(argU, target)
 }
 
+// The members of union `argU` whose values target `t` can take, as one type; -1 for none.
+function castCoveredMembers(argU: i32, t: i32): i32 {
+  const ms: i32[] = []
+  flattenVariantsInto(argU, ms)
+  const hit: i32[] = []
+  for m in ms {
+    if m != TY_NULL && assignable(m, t) { hit.push(m) }
+  }
+  if hit.length == 0 { return -1 }
+  return if hit.length == 1 { hit[0] } else { mkUnionTy(hit) }
+}
+
 // `as?` cast `ix` to `target` at an instance whose operand it can never hit: banked for the
 // emitter, which lowers that instance's cast to its `null`; the cast keeps its `T | null`.
 function asOptMissAt(ix: i32, target: i32): i32 {
@@ -3386,7 +3412,10 @@ function checkCastUnionArm(
   if numUnionAsConverts(argU, target0) { return target0 }
   // The cast picks what `is` would test (`tyTestMeet`): the members it names, or the members a
   // record target contains, which it hands back as they are (D2677, D4085).
-  const meet = tyTestMeet(argU, target0)
+  const meet0 = tyTestMeet(argU, target0)
+  // At an instance the cast misses only where no member holds a value the target can take (E8):
+  // a member the target covers (a literal of its base, a member of a target union) is taken.
+  const meet = if meet0 < 0 && elabCapLive() { castCoveredMembers(argU, target0) } else { meet0 }
   const target = if meet >= 0 { meet } else { target0 }
   if meet < 0 && !tyTestNamesMembers(argU, target) {
     // A record target one member may fit by its fields' values casts as `is` tests (D4087).
@@ -3719,7 +3748,7 @@ function checkCastScalar(n: AsExpr, ix: i32, arg: i32, target: i32): i32 {
     // `as!` traps on a miss, so nothing is propagated and the enclosing return is not
     // consulted — the same reading as the union arm's trap mode.
     if n.asMode == "trap" {
-      fractionExactCastNote(n, ix, arg, castDom)
+      fractionExactCastNote(ix, arg, castDom)
       return target
     }
     // `as?` re-wraps to `T | null` and the null stays local to the expression.
@@ -5183,26 +5212,48 @@ function shiftFitNote(n: BinExpr, ix: i32, lt: i32) {
   return noteBinCstrAt(lt, OP_SHIFTFIT, mkLitTy("int", text), ix, -1)
 }
 
-// The `fraction-exact-cast` warning on `q as! T` (diagnostics.md D3.1): `q` a float whose
-// arithmetic tree holds a `/` or `%`, which make a fraction from whole operands, and `T` (`dom`)
-// an integer type, so the exact cast traps on most values; it names the explicit rounding.
-function fractionExactCastNote(n: AsExpr, ix: i32, arg: i32, dom: string) {
+// Holds `q as! T` for the `fraction-exact-cast` warning (diagnostics.md D3.1) when `q` is a float
+// and `T` (`dom`) an integer type: a quotient is whole only by chance, so the exact cast traps.
+function fractionExactCastNote(ix: i32, arg: i32, dom: string) {
   const src = primNameStr(primNameOf(arg))
   if elabCapLive() || (src != "f64" && src != "f32") { return 0 }
-  const seen: i32[] = []
-  if !floatTreeMayFraction(n.asObj, seen) { return 0 }
-  return recordTestWarning(
-    ix,
-    "fraction-exact-cast",
-    "a float quotient is whole only by chance, so `as! "
-      + dom
-      + "` traps on most values"
-      + cexRoundFirst(dom),
-  )
+  fracCastIx.push(ix)
+  fracCastDom.push(dom)
+  return 0
 }
 
-// Whether the arithmetic tree at `ix` holds a `/` or `%`: through parens, negation, `+`, `-` and
-// `*`, and a `const`'s initializer (`seen` holds the names read, so a cycle ends).
+// The casts `fractionExactCastNote` holds until every function's names are bound, since a
+// write to a binding may sit in a function checked later than the cast's.
+let fracCastIx: i32[] = []
+let fracCastDom: string[] = []
+
+// Warns on each held cast whose operand may hold a quotient (`floatTreeMayFraction`).
+export function settleFractionCasts() {
+  let i = 0
+  while i < fracCastIx.length {
+    const ix = fracCastIx[i]
+    const n = nodeAt(ix)
+    const seen: i32[] = []
+    if n is AsExpr && floatTreeMayFraction(n.asObj, seen) {
+      const dom = fracCastDom[i]
+      recordTestWarning(
+        ix,
+        "fraction-exact-cast",
+        "a float quotient is whole only by chance, so `as! "
+          + dom
+          + "` traps on most values"
+          + cexRoundFirst(dom),
+      )
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+// Whether the float value at `ix` may hold a quotient (diagnostics.md D3.1): a `/` or `%` through
+// parens, negation, `+`, `-`, `*`, a value `if`'s arms, or a binding: one never assigned, by its
+// initializer; an assigned one when every value write-sites gives for it may. A call carries no
+// fact, nor a read leading back to a binding being followed (`seen`, a stack).
 function floatTreeMayFraction(ix: i32, seen: i32[]): boolean {
   if ix < 0 || ix >= P.nodes.length { return false }
   const e = nodeAt(parenPeelIx(ix))
@@ -5213,15 +5264,47 @@ function floatTreeMayFraction(ix: i32, seen: i32[]): boolean {
       || floatTreeMayFraction(e.binRight, seen)
   }
   if e is Unary { return e.unOp == "-" && floatTreeMayFraction(e.unArg, seen) }
+  if e is IfStmt {
+    return floatTreeMayFraction(ifArmTail(e.ifThen), seen)
+      || floatTreeMayFraction(ifArmTail(e.ifElse), seen)
+  }
   if e is Ident {
-    const r = parenPeelIx(ix)
-    if i32ListHas(seen, r) { return false }
-    seen.push(r)
-    const d = identConstDeclOf(r)
-    const dn = if d >= 0 { nodeAt(d) } else { null }
-    return dn is LetDecl && floatTreeMayFraction(dn.letInit, seen)
+    const d = identDeclOf(parenPeelIx(ix))
+    if d < 0 || d >= P.nodes.length || i32ListHas(seen, d) { return false }
+    seen.push(d)
+    const dn = nodeAt(d)
+    const init = if dn is LetDecl { dn.letInit } else { -1 }
+    if !(dn is LetDecl) && !(dn is Param) { return false }
+    let asg = 0
+    let may = true
+    for v in cwBindingWrittenValues(d) {
+      if may && v != init {
+        may = floatTreeMayFraction(v, seen)
+        asg = asg + 1
+      }
+    }
+    if asg == 0 { may = floatTreeMayFraction(init, seen) }
+    seen.pop()
+    return may
   }
   return floatTreeLeaf()
+}
+
+// The value an `if` arm yields: a block's last statement, or a nested `if` itself; -1 for none.
+function ifArmTail(arm: i32): i32 {
+  if arm < 0 || arm >= P.nodes.length { return -1 }
+  const b = nodeAt(arm)
+  if b is Block {
+    return if b.blkStmts.length > 0 { b.blkStmts[b.blkStmts.length - 1] } else { -1 }
+  }
+  return arm
+}
+
+// Clears the held casts for a new program.
+export function fractionCastsReset() {
+  fracCastIx = []
+  fracCastDom = []
+  return 0
 }
 
 // Every other node is a leaf the walk does not look inside: a call, a field read, a literal or any

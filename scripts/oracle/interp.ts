@@ -3147,10 +3147,13 @@ export class Interp {
             // A spread generic call delivers at the list being built (D3539).
             const xs = this.eval(it.e, env, el && it.e.k === "call" ? { k: "list", el } : null);
             if (!Array.isArray(xs)) throw new TypeFault("spread of " + show(xs));
-            out.push(...xs);
+            // A spread source is a typed list: its elements are values of its element type, not
+            // constants a join adopts (E15.2).
+            out.push(...xs.map((x) => x instanceof Lit && !el ? litDefault(x) : x));
           } else {
             let v = this.litSetAtFloat(this.eval(it, env, el), it, el, env);
-            if (typedK && v instanceof Lit && v.i !== null && elU && this.litMemberOf(v, elU, env) === null) { try { v = litTo(v, typedK); } catch { /* keeps its own */ } }
+            // A float literal takes the join's number too (T3.6): `[0.1, x32()]` lands 0.1 at f32.
+            if (typedK && v instanceof Lit && (v.i !== null || v.f !== null) && elU && this.litMemberOf(v, elU, env) === null) { try { v = litTo(v, typedK); } catch { /* keeps its own */ } }
             out.push(el ? this.convert(v, el, env) : v);
           }
         }
@@ -3651,6 +3654,8 @@ export class Interp {
       }
       if (!litR) return this.eval(e.r, env, exp);
       const lit = this.eval(e.r, env, null) as Lit;
+      // T3.1: a default the destination holds as a literal member is delivered there alone (T3.6).
+      if (exp && !(exp.k === "name" && exp.name === "any") && this.litMemberOf(lit, exp, env) !== null) return lit;
       const dl = this.declTy(e.l, env);
       const t = dl ? this.numTarget(lit, dl, env) : null;
       if (t && joinFits(lit, t)) { try { return litTo(lit, t); } catch { /* the join widens */ } }
@@ -4789,7 +4794,8 @@ export class Interp {
     const kOther = ok && ok.k === "expr" ? this.staticKind(ok.e, env) : null;
     // 4.3 with Q9: a float constant arm that adopts an `f32` arm folds in f32 arithmetic, as
     // at run time; a constant tree is pure, so the taken arm is evaluated again.
-    if (v instanceof Lit && v.f !== null && kOther === "f32" && !f32Fold && tk && tk.k === "expr" && isConstTree(tk.e)) {
+    // A literal f32 cannot hold keeps its default (T3.6), so only one that fits folds at f32.
+    if (v instanceof Lit && v.f !== null && kOther === "f32" && Number.isFinite(Math.fround(v.f)) && !f32Fold && tk && tk.k === "expr" && isConstTree(tk.e)) {
       f32Fold = true;
       let r: Val;
       try { r = this.eval(tk.e, env, null); } finally { f32Fold = false; }

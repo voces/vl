@@ -162,12 +162,12 @@ master-gates.yml after merge, not here (coordinator ruling, 2026-12-05: master-g
 and a squash that reds master is reverted at once). Every compile still refuses a late union row
 (`unTyKeyPushRow`).
 
-A `shared-instance` job runs `scripts/shared-instance-diff.ts` on the head seed: every import-free
+A `shared-instance` job runs `scripts/shared-instance-diff.vl` on the head seed: every import-free
 case, compiled right after each of three predecessors on one instance (two that declare the most
 of its type and field names, one seeded random), must match its compile on a fresh instance in rc,
 every diagnostic and module bytes. The LSP, the playground and the case suite reuse one instance,
 so a checker global no per-compile reset reaches is a defect there ([D18108](../docs/internals/inventory/D18108.md)).
-The gate runs every 80th case (`tests/node/shared_instance_diff.ts`).
+The gate runs every 80th case (`tests/vl-instruments/shared_instance_diff.test.vl`).
 
 A `row-fit-controls` job runs `scripts/row-fit-controls.vl` on the head: three throwaway compilers,
 each patched so one of the IR lowering's `row invalid` relations sees a row one heap type off, must

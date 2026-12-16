@@ -32,6 +32,7 @@ import {
 import {
   adoptArmAt,
   floatLitJoinOf,
+  floatLitJoinTy,
   heldRecJoinOf,
   listElemsTakeWant,
   listJoinApart,
@@ -168,20 +169,13 @@ function checkArrayLitNodeGo(n: ArrayLit, _ix: i32) {
   }
   const apart = listJoinApart(elems, ets)
   if apart >= 0 { elemTy = apart }
-  // An f32 element beside literal ones types the list `f32[]`, as it does an `if` join (owner
-  // ruling 4.3).
-  if (
-    apart < 0
-    && elemTy >= 0
-    && primNameOf(elemTy) != "f32"
-    && elems.length > 1
-  ) {
-    const f32El = floatLitJoinOf(elems, ets)
-    if f32El >= 0 { elemTy = f32El }
-  }
-  // A destination an element lands apart in types the elements, each delivered to it alone.
-  const lw = if apart < 0 { listElemsTakeWant(_ix, elems, ets, elemTy) } else { -1 }
+  // An f32 element beside literal ones joins at `f32`, as an `if` join does (owner ruling 4.3).
+  const fj = if apart < 0 && elemTy >= 0 && primNameOf(elemTy) != "f32" && elems.length > 1 { floatLitJoinTy(elems, ets) } else { -1 }
+  // A destination an element lands apart in types the elements, each delivered to it alone, so
+  // no float join adopts its literals first (T3.6), as at an `if` join (`joinArmsDeliveredAlone`).
+  const lw = if apart < 0 { listElemsTakeWant(_ix, elems, ets, if fj >= 0 { fj } else { elemTy }) } else { -1 }
   if lw >= 0 { elemTy = lw }
+  else if fj >= 0 { elemTy = floatLitJoinOf(elems, ets) }
   const held = heldRecJoinOf(elemTy, elems, ets)
   if held >= 0 { elemTy = held }
   if neverValueSlotErr(elemTy, "a list element", elems[0]) { elemTy = TY_ERR }
@@ -273,6 +267,9 @@ function checkSpreadArrayLit(elems: i32[], ix: i32) {
     }
     ei = ei + 1
   }
+  // A destination an element lands apart in types the elements, as it does a list with no spread.
+  const lw = listElemsTakeWant(ix, elems, ets, elemTy)
+  if lw >= 0 { elemTy = lw }
   elemTy = litElemAtBound(elems, ets, elemTy)
   // A `u8` source joined with any other element, `null` included (D16391), names no list.
   if elemTy >= 0 {

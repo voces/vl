@@ -2,7 +2,7 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › [`wasm-embed`](wasm-embed.md) › consumers
 
-**Status:** partial: the step-1 consumers are ported (marked "step 1"); the rest are TypeScript.
+**Status:** partial: the step-1 and step-2 consumers are ported (marked "step 1" and "step 2"); the rest are TypeScript.
 
 What each tool that drives a wasm module in-process does with it, read from its source. This census
 sets the surface: no export lands without a consumer below. Every exported function any of them
@@ -12,7 +12,7 @@ calls takes only `i32`s and answers one `i32` or nothing.
 |---|---|---|---|---|---|---|
 | `scripts/pin-guard-census.vl`, through `compileEntry` in `scripts/lib/seed-guest.vl` (step 1) | fresh per program | none | `pinGuardArm`, `modReset`, `srcReset`, `srcNeedsModules`, `modCommit`, `modPendingCount`, `compileSrc`, `pinGuardRowCount`, `pinGuardRowN`; a seed without `srcNeedsModules` is refused by name | `srcPush`, `modKeyPush`, `modSrcPush`, one code point per call | `modPendingLen(i)`/`modPendingAt(i, j)`, `pinGuardRowLen(i)`/`pinGuardRowAt(i, j)` | none |
 | `scripts/probe-rollback-census.vl`, as above (step 1) | fresh per program | none | as above, with `probeRollbackArm`, the `probeRollbackRow*` reads, `diagCount`, `diagLine`, `diagCol`, `rbyteLen` | as above | as above, with `diagMsgLen(i)`/`diagMsgAt(i, j)` and `rbyteLen()`/`rbyteAt(i)` | none |
-| `scripts/shared-instance-diff.ts`, through `compileSig` and `diffAfter` in `tests/node/support/sharedInstanceDiff.ts` | one instance compiles two programs in turn; a trap in the first is caught and the second runs on the same instance | none | `modReset`, `srcReset`, `compileSrc`, `diagCount`, `diagLine`, `diagCol` | `srcPush` | `diagMsg*`; `rbyteAt` hashed | none |
+| `scripts/shared-instance-diff.vl` and `tests/vl-instruments/shared_instance_diff.test.vl`, through `compileSig` and `diffAfter` in `scripts/lib/shared-instance.vl` (step 2) | one instance compiles two programs in turn; a trap in the first is caught and the second runs on the same instance | none | `modReset`, `srcReset`, `compileSrc`, `diagCount`, `diagLine`, `diagCol` | `srcPush` | `diagMsg*`; `rbyteAt` hashed | none |
 | `scripts/fn-coverage.ts:worker` | fresh per program; a trap is counted and the run goes on | `env.log_execution(i32)`, which sets the id's bit in a whole-run set and a per-program set | as the census | as the census | `modPending*` | none |
 | `scripts/alloc-census.ts:compileWith` (`--self`) | fresh, no imports | none | as the census | as the census | `rbyteLen()`/`rbyteAt(i)` | the `__ac_*` `i64` counters, after the compile |
 | `scripts/alloc-census.ts:runWasm` (a program, or `--wasm`) | one per module, through `runtime/loader.js` `load` | print, `std:io` and the default externs, output kept as lines | none: the start function is the program | none | none | the `__ac_*` `i64` counters, after the run |
@@ -27,8 +27,9 @@ same operations. Ported in step 1, under `tests/vl-instruments/` through
 (its payload decoder with it), `iface_hash` (`wasm-dis` spawned through `std:process`),
 `ident_audit` and `lint_parse_bank`. Still TypeScript: `opt_inline_const`, which tests the
 JavaScript `optHost.ts` chain (coordinator ruling); `parse_replay` and `parse_image_stable`, until a
-`callWasm` costs less than its ~40 µs and `compileWasm` caches a module other than the seed (a port
-costs 5x and 45x the TypeScript's CPU).
+`callWasm` costs less than its ~40 µs and a module's first compile costs less (about 26 CPU-s
+for the 8 MB tooling compiler, which the gate rebuilds on every run that touches the parse; a
+repeat run of the same bytes is a disk load).
 
 A suite that tests a JavaScript host stays TypeScript and is not a consumer. That covers the LSP
 and playground suites; the loader's memory, extern and `.d.ts` suites (`exported_memory`,
