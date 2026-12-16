@@ -522,7 +522,7 @@ print(trim(" a ")) // prints a
 > `__name__`, and `std:math` re-exports each under its plain name; an import of either binds the
 > intrinsic itself. The 24 names are still ambient as well, until the move. The compiler
 > intrinsics are not in `vl:intrinsics` yet, and the other moves are not built. An import from
-> `std:math` also builds that module's lookup tables at start, about 2 KB (D19652, owed before the
+> `std:math` also builds that module's lookup tables at start, about 2 KB (D19655, owed before the
 > move).
 
 > Why: The four bit casts are ambient beside the other numeric intrinsics; moving one into std
