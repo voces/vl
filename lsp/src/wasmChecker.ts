@@ -27,12 +27,6 @@
 import type { VLDiagnostic } from "../../compiler/diagnostics.ts";
 import { decodeDiagData } from "../../compiler/diagnostics.ts";
 import type { ModuleReader } from "../../compiler/coreTypes.ts";
-// The module-arming gate — the SHARED TS copy (`compiler/moduleGate.ts`), not a
-// local re-spelling. Its header names all four implementations (this one, the
-// corpus oracle's, `compiler/cli_util.vl` and `scripts/vl-host/src/main.rs`) and
-// the test that keeps them agreeing; the two TS ones used to be hand-maintained
-// twins and had silently lost the `export { … } from "…"` arm.
-import { needsModules } from "../../compiler/moduleGate.ts";
 import { engineRefusal, invalidClaimedModule, invalidHeadline, softNote, softRefusals } from "./claimFallback.ts";
 import { columnMap } from "./utf16Columns.ts";
 
@@ -1006,7 +1000,18 @@ export const createWasmChecker = (
       pushString(exp.checkEntryPathPush, entryKey);
       exp.checkEntryPathCommit();
     }
-    if (needsModules(source)) {
+    // The module-arming gate is the seed's own (`srcNeedsModules`, compiler/cli_util.vl's
+    // `cliNeedsModules`), read over the staged source, so the entry is staged FIRST. A seed
+    // without it is refused by name: a gate that declines does not arm the fetch loop, and an
+    // unresolved import would then report nothing.
+    exp.srcReset();
+    pushString(exp.srcPush, source);
+    if (typeof exp.srcNeedsModules !== "function") {
+      throw new Error(
+        "this seed exports no `srcNeedsModules` (the module gate); rebuild it from a current compiler",
+      );
+    }
+    if (exp.srcNeedsModules() !== 0) {
       // `std:` keys resolve through the host's reader wrapper (the Node loader's
       // `withStd`: workspace `std/` dir first, then the embedded map — same
       // precedence as the TS checker's workspace reader, so the two agree about
@@ -1059,8 +1064,6 @@ export const createWasmChecker = (
         }
       }
     }
-    exp.srcReset();
-    pushString(exp.srcPush, source);
   };
 
   /**
