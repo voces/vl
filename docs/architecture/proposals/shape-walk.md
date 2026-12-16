@@ -183,6 +183,32 @@ Complete programs, their output, the refusals and what each call compiles to:
     (the arm taken, the field walked).
   - The discharge is a closure over the parts of the call's types (T9.11). Parts are finite, so it
     ends.
+- **A match's value (design, parked against R4-6's delivery enumeration).** Invariant: a match value's type at a
+  key is the taken arm's leaf type there. A type match, or the type-test chain it lowers to, whose
+  value is read other than as a returned value (an annotated `let`, an argument, an operand, a
+  binding later read) takes a name: a gradual type variable of the frame made as an `infer`
+  variable is (`tyIsGradualParam` holds), named for its binding site, the match node. It takes none when its arms' types after `valueJoinArmTys`, with
+  `never`-typed arms dropped, are one type: that join stands, as for uniform `string` arms, and a literal arm
+  taking a sibling's width.
+  - At the template a named match's value is delivered once, as the name, a deferred row on the
+    existing gradual path (`const r: T = y` with `y: V` passes and defers today); leaf-by-leaf
+    delivery stays only for a returned match. A row holding a match-value name is owned by that
+    match (`bndOwnerNow`, the match registered in `bndArmFn`), so the existing
+    `bndArmFnOf(fn) >= 0` skips in `argCstrsHold` and `bndNextRow` leave it to the discharge,
+    which asks it at a key with that key's match-value bindings beside its type parameters.
+    `bndPush` faults on a row holding a match-value name whose owner is no match.
+  - The discharge records the name at each key: the taken arm's leaves (`valueTailLeaves`) at
+    the key's recorded bindings (the arm's `infer` names, and each inner match's name, recorded
+    first, after the arm's walk), joined over that arm only. A match the walk does not reach
+    (`recordRest`) records its arm's type the same way, taken arm first, then each inner match
+    under an untaken arm, as `shapeEveryInferAt` orders `infer` names.
+  - The key binds the name as an entry from that record (inst page, Arm names), so every reader
+    of the instance substitutes it; a container or record over the name (`{ v: match … }`) is
+    substituted through it and has no row of its own. A `??` over the name joins as one over a
+    declared type parameter does (`coalParamDefault`).
+  - An instance's re-check types a decided type test's chain at its taken branch
+    (`check_node_rules.vl:checkIfTail`), so the match node itself agrees with the entry.
+  - A returned match keeps its per-leaf delivery, each closed leaf checked under its arm.
 - **A shape function as a value.** Where the expected type or explicit type arguments fix every
   type parameter (`xs.map(label)` with `xs: string[]`), the name is the instance at that vector.
   The vector is solved by the producer that already instances a generic named as a value at a
@@ -357,10 +383,10 @@ construct it cannot build, and each goes with the slice named:
   place, are refused until they ask `tpGradualRecv`. The
   `(infer U) | null` arm is the exception T9.11 states: a value of `T` a test against `null`
   narrows is a `U`. A match or test whose subject is no type parameter of the function (an `infer`
-  or walk name) still detaches. A type match's
-  value delivered other than as a returned value (an annotated `let`, an argument, an operand)
-  reads the match's template type, the join of every arm, so a call that takes another arm can
-  be refused; removed by 1c-2's typing of the match node at the arm its instance takes. A pattern whose type does not resolve fits no instance, and its
+  or walk name) still detaches.  A type match's
+  value delivered other than as a returned value reads the match's template type, the join of
+  every arm, so a call that takes another arm can be refused; removed by the match-value name
+  (A match's value, above), once R4-6's delivery enumeration gives its rows one owner. A pattern whose type does not resolve fits no instance, and its
   undeclared name (`if T is Nope`) is reported nowhere.
 - **What the discharge does not seed yet.** The rows' rules run with no hole arguments of the
   reaching call.
