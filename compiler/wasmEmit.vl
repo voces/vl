@@ -10931,9 +10931,7 @@ export function structUnionBoxTail(
       wU8(atomConvOp(sc[0], sc[1]))
       return 0
     }
-    if emitBoxAtomRetagTys(sFieldElemTyIxAt(si, idx), own, memIx) < 0 {
-      return -1
-    }
+    if emitBoxAtomRetagTys(sFieldElemTyIxAt(si, idx), own) < 0 { return -1 }
   }
   return emitUnionFieldNarrowUnbox(memIx, fnIx)
 }
@@ -15878,7 +15876,7 @@ export function refListGetTail(
     return 0
   }
   fbRefAsNonNull() // (recover the non-null element)
-  if emitStaleBoxRetag(rslot, idxIx) < 0 { return -1 }
+  if emitStaleBoxRetag(rslot) < 0 { return -1 }
   // A union-box cell whose index place is narrowed to one scalar atom unboxes here
   // (D451): without it `vl check` proves `xs[0]` non-null and every classifier calls it
   // an `i32`, but this arm still leaves the raw `(ref $uBox)` for an unboxed consumer —
@@ -19780,56 +19778,28 @@ function emitBoxAmbiguousFail(memIx: i32) {
 
 // `emitBoxAtomRetagMembers` from union type `fromTy` to `toTy`, over their canonical members, for
 // a pair `memReadBoxPlan` accepted (so both have them).
-function emitBoxAtomRetagTys(fromTy: i32, toTy: i32, at: i32) {
+function emitBoxAtomRetagTys(fromTy: i32, toTy: i32) {
   const ft: i32[] = []
   canonUnionMemberTysOf(fromTy, ft)
   const tt: i32[] = []
   canonUnionMemberTysOf(toTy, tt)
-  return emitBoxAtomRetagMembers(ft, tt, at)
+  return emitBoxAtomRetagMembers(ft, tt)
 }
 
 // The union box on the stack, held at member types `ft`, rebuilt at `tt`: each scalar member `tt`
-// lacks is re-boxed as the member it converts to exactly (`boxAtomRetagKind`). A field read narrows
-// a wider record's box back (D3006).
-function emitBoxAtomRetagMembers(ft: i32[], tt: i32[], at: i32) {
-  const slot = sharedFieldRecvSlot()
-  fbLocalSet(slot)
-  let arms = 0
-  let i = 0
-  while i < ft.length {
-    const pt = ft[i]
+// lacks is re-boxed as the member it converts to exactly (`boxAtomRetagKind`), through the one
+// retag writer (`boxRetagPairs`). A field read narrows a wider record's box back (D3006).
+function emitBoxAtomRetagMembers(ft: i32[], tt: i32[]) {
+  const from: i32[] = []
+  const to: i32[] = []
+  for pt in ft {
     const k = boxAtomRetagKind(pt, tt, ft)
     if k >= 0 {
-      const fk = boxAtomKindOfMemberTy(pt)
-      const vb = vbHeapIdxOfKind(k)
-      if vb < 0 {
-        return emitFailAt(
-          "emitProgram: a union stored at a wider record's field has no box for its member",
-          at,
-        )
-      }
-      fbLocalGet(slot)
-      fbStructGet(uBoxIdx, 0)
-      fbI32Const(scalarTagOfKind(fk))
-      fbI32Bin(70) // i32.eq
-      fbIfRefNul(uBoxIdx, false)
-      fbI32Const(scalarTagOfKind(k))
-      fbLocalGet(slot)
-      if emitUnionUnboxTail(fk) < 0 { return -1 }
-      wU8(atomConvOp(fk, k))
-      atomArmBoxTail(k, true)
-      fbElse()
-      arms = arms + 1
+      from.push(scalarTagOfKind(boxAtomKindOfMemberTy(pt)))
+      to.push(scalarTagOfKind(k))
     }
-    i = i + 1
   }
-  fbLocalGet(slot)
-  fbRefAsNonNull()
-  while arms > 0 {
-    fbEnd()
-    arms = arms - 1
-  }
-  return 0
+  return boxRetagPairs(from, to)
 }
 
 // The node an `emitExprRaw` in progress reads as the string it is stored as, or -1: the
@@ -25258,20 +25228,11 @@ export function popRefTail(
     if pushTakeElem(lIdx, wrapTy, popBack, getIdx, fnIx) < 0 { return -1 }
     fbRefAsNonNull()
     if popUnionBoxElem(refSlot) {
-      if emitStaleBoxRetag(refSlot, callIx) < 0 { return -1 }
+      if emitStaleBoxRetag(refSlot) < 0 { return -1 }
     }
     return 0
   }
-  return emitPopRefChecked(
-    callIx,
-    lIdx,
-    wrapTy,
-    popBack,
-    getIdx,
-    fnIx,
-    refSlot,
-    opNm,
-  )
+  return emitPopRefChecked(lIdx, wrapTy, popBack, getIdx, fnIx, refSlot, opNm)
 }
 
 // After an i32 or scalar list's receiver is in local `lIdx`: `.pop()` or `.get` call `callIx`
@@ -25365,7 +25326,6 @@ function emitPopNicheChecked(
 // empty list answers `null`, it does not trap (D1212), and the result is the backing's own
 // `(ref null $elem)`, or the null-tagged box for a value-union element. Returns 0, or -1.
 function emitPopRefChecked(
-  callIx: i32,
   lIdx: i32,
   lTy: i32,
   aTy: i32,
@@ -25390,7 +25350,7 @@ function emitPopRefChecked(
     fbIfRef(uBoxIdx)
     if pushTakeElem(lIdx, lTy, aTy, getIdx, fnIx) < 0 { return -1 }
     fbRefAsNonNull()
-    if emitStaleBoxRetag(popRefSlot, callIx) < 0 { return -1 }
+    if emitStaleBoxRetag(popRefSlot) < 0 { return -1 }
     fbElse() // 0x05 else — absent → the null-tagged box
     boxNullNew()
     fbEnd() // 0x0b end
@@ -26149,7 +26109,7 @@ function emitUnionListRetagTop(srcSlot: i32, dstSlot: i32, at: i32) {
   fbArrayGet(srcBack)
   // Below `len` every element is a box: a `null` member is boxed under its own tag.
   fbRefAsNonNull()
-  if emitBoxAtomRetagMembers(ft, tt, at) < 0 { return -1 }
+  if emitBoxAtomRetagMembers(ft, tt) < 0 { return -1 }
   fbArraySet(dstBack)
   emitCopyLoopClose(iL, dL, nL, dstWrap)
   return 0
@@ -27521,7 +27481,7 @@ function emitMfElem(
     fbCall(refViewGetFn(mfRvSlot))
     // A nested view's element reads as the backing holds it, so it is recovered as that read is.
     if nvDstIdx(mfRvSlot) >= 0 { fbRefAsNonNull() }
-    if mfSrcSlot >= 0 { return emitStaleBoxRetag(mfSrcSlot, -1) }
+    if mfSrcSlot >= 0 { return emitStaleBoxRetag(mfSrcSlot) }
     return 0
   }
   fbLocalGet(srcL)
@@ -27530,7 +27490,7 @@ function emitMfElem(
   fbArrayGet(srcBack)     // 0xfb 0x0b <srcBack>
   if srcElemRef {
     fbRefAsNonNull()
-    if mfSrcSlot >= 0 { return emitStaleBoxRetag(mfSrcSlot, -1) }
+    if mfSrcSlot >= 0 { return emitStaleBoxRetag(mfSrcSlot) }
   }
   return 0
 }
@@ -27587,14 +27547,14 @@ function staleBoxFrom(slot: i32, fromTys: i32[]) {
 
 // Rebuild the union box on the stack, read out of ref-list slot `slot`, under the member of its
 // own union that a narrower member it still carries widens to (`staleBoxFrom`).
-function emitStaleBoxRetag(slot: i32, at: i32) {
+function emitStaleBoxRetag(slot: i32) {
   if slot < 0 || slot >= rlElemName.length { return 0 }
   const fromTys: i32[] = []
   if staleBoxFrom(slot, fromTys) < 0 { return -1 }
   if fromTys.length == 0 { return 0 }
   const toTys: i32[] = []
   if !msMemberTysOfSet(msSetOfTyAny(rlElemTyIx[slot]), toTys) { return 0 }
-  return emitBoxAtomRetagMembers(fromTys, toTys, at)
+  return emitBoxAtomRetagMembers(fromTys, toTys)
 }
 
 // Invoke the callback closure (stashed in local `cL`) on `elem(i)`: push its env
@@ -29251,7 +29211,7 @@ function emitForInTombstoneSkip(lp: ForInLoop): i32 {
 // `emitForInLoop`'s binds: `v = backing[cursor]` (a STRING source decodes the code point at its
 // hoisted backing's offset), recovered non-null when `elemRecover`, then a map walk's value or
 // the pair counter into the pair local. Returns 0, or -1 failed.
-function emitForInBind(s: ForIn, lp: ForInLoop, elemRecover: boolean): i32 {
+function emitForInBind(lp: ForInLoop, elemRecover: boolean): i32 {
   const ek = lp.ek
   const iIdx = lp.iIdx
   if ek == "nulnone" {
@@ -29292,7 +29252,7 @@ function emitForInBind(s: ForIn, lp: ForInLoop, elemRecover: boolean): i32 {
     // `forInElemKind`'s niche arms are one decision, or a loud reject turns into invalid wasm.
     fbRefAsNonNull()
     if lp.hKind == "reflist" && lp.hSlot >= 0 {
-      if emitStaleBoxRetag(lp.hSlot, s.fiIter) < 0 { return -1 }
+      if emitStaleBoxRetag(lp.hSlot) < 0 { return -1 }
     }
   }
   if ek != "nulnone" { fbLocalSet(lp.vIdx) }
@@ -29362,7 +29322,7 @@ export function forInRolledOpen(s: ForIn, lp: ForInLoop): i32 {
   loopContLabel.push(s.fiLabel)
   emitForInExitTest(lp)
   const fiSeq = emitForInTombstoneSkip(lp)
-  if emitForInBind(s, lp, elemRecover) < 0 { return -2 }
+  if emitForInBind(lp, elemRecover) < 0 { return -2 }
   // Same INNER continue block as for-range: `continue` must still increment.
   if blockHasContinueFor(s.fiBody, s.fiLabel, false) {
     fbBlock(64) // continue block
