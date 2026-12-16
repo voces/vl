@@ -1,11 +1,28 @@
 import { fnTagTyIsTagged } from "./check_fn_tag_facts"
 // `fnrep_early.vl` — FNREP R4-6's early decision, in shadow: the storage class of every elaboration
-// instance's function-typed parameter, decided before mono from the check-time classes (the
-// composition's parameter places, `arrowComposedParamPlaces`), and its census against the IR's
+// instance's function-typed parameter, decided before mono over the elaboration's own instances
+// and the calls between them (`inst_call_reach.vl:instCallReachAt`), and its census against the IR's
 // decision. Nothing reads its tables yet; it runs only under `gFnrepShadow` and its counts print
 // as IR shadow rows. The rep rule is the IR decision's own (`fnrep_state.vl:fnrepRepOf`).
-import { FuncDecl, P, i32ToStr, nodeAt } from "./ast"
-import { acStorageFreeKey, arrowComposedParamPlaces } from "./arrow_compose"
+import {
+  BinExpr,
+  Call,
+  FuncDecl,
+  Ident,
+  Index,
+  LetDecl,
+  Member,
+  Node,
+  P,
+  Program,
+  i32ToStr,
+  nodeAt,
+  nodeChildren,
+} from "./ast"
+import { instCallReachAt } from "./inst_call_reach"
+import { nodeIsValueJoin, valueJoinArmValues } from "./emit_ty_canon"
+import { parenPeelIx } from "./check_places"
+import { builtinMethodRunsArgs } from "./check_callee"
 import { elabFnSetOf } from "./check_elab_cap"
 import { substTyDeep } from "./check_relate_core"
 import { tyToStr } from "./check_types"
@@ -20,29 +37,31 @@ import { fnrepParamTyOf, fnrepRepOf } from "./fnrep_state"
 import { fnrepTyIsId } from "./fnrep_decided"
 import { instSlotOfKey } from "./inst_src"
 import { gFnrepShadow } from "./ir_fnrep"
-import { i32ListHas } from "./listutil"
+import { i32ListHas, i32ListIndexOf } from "./listutil"
 import { idParamCalledIn } from "./elab_fn_id"
 
 // Per elaboration instance and parameter index (`k|i`), the rep its class is decided at.
 let feRep: {[string]: string} = Map()
 // The early parameter places whose class holds two members and whose parameter the body calls.
 let feTwoCalled: string[] = []
-// How many function-typed parameter places the composition composed, and how many it did not.
+// How many function-typed parameter places the decision decided.
 let feComposed = 0
-let feUncomposed = 0
+// Each place the decision made external, by reason.
+let feWhy: string[] = []
+// The instance of each place no call writes, external; the census counts those mono instances.
+let feUnreached: i32[] = []
+// The callbacks a built-in callback method hands its receiver's element slot.
+let feSlotDecl: {[i32]: boolean} = Map()
 
 // Clears the early decision, once per program.
 export function fnrepEarlyReset() {
   feRep = Map()
   feTwoCalled = []
   feComposed = 0
-  feUncomposed = 0
+  feWhy = []
+  feUnreached = []
+  feSlotDecl = Map()
   return 0
-}
-
-// Instance `k`'s elaboration key, which carries no storage.
-function earlyKeyOf(k: i32): string {
-  return acStorageFreeKey(ekDecl[k], ekNames[k], ekTys[k])
 }
 
 // Whether function declaration `d` captures a binding: its body reads a local, not a function,
@@ -67,82 +86,199 @@ function rootFind(up: {[string]: string}, r0: string): string {
   return r
 }
 
-// Decides every elaboration instance's function-typed parameters' classes, in shadow: a place the
-// composition composed takes its storage class there; one it did not is external.
-export function fnrepDecideEarly(): i32 {
+// Decides every elaboration instance's function-typed parameters' classes over the elaboration's
+// own instances, in shadow: each call in an instance's body unites the places of the arguments it
+// hands on whole with the parameters of each instance it reaches (`instCallReachAt`).
+export function fnrepDecideEarly(rootIx: i32): i32 {
   if gFnrepShadow != 1 { return 0 }
   fnrepEarlyReset()
-  // Composed instances meeting on one key unite their roots: one storage chain stays one class.
-  const rootOf: {[string]: string} = Map()
   const up: {[string]: string} = Map()
-  for row in arrowComposedParamPlaces() {
-    const t1 = row.indexOf("\t")
-    const rest = if t1 > 0 { row.slice(t1 + 1, row.length) } else { "" }
-    const t2 = rest.indexOf("\t")
-    if t1 > 0 && t2 > 0 {
-      const pk = row.slice(0, t1)
-      const r = rootFind(up, rest.slice(0, t2))
-      const had = rootFind(up, rootOf[pk] ?? r)
-      if had != r { up[had] = r }
-      rootOf[pk] = r
-    }
-  }
-  const placeRoot: {[string]: string} = Map()
-  const placeParam: {[string]: i32} = Map()
-  const placeDecl: {[string]: i32} = Map()
-  const members: {[string]: i32[]} = Map()
-  const caps: {[string]: boolean} = Map()
   const ext: {[string]: boolean} = Map()
+  const written: {[string]: boolean} = Map()
+  // Each instance's function-typed parameter places, `k|i`, at its solved type.
+  const pty: {[string]: i32} = Map()
+  const pkK: {[string]: i32} = Map()
+  const pkI: {[string]: i32} = Map()
   let k = 0
   while k < ekDecl.length {
     const dn = if ekDecl[k] >= 0 && ekDecl[k] < P.nodes.length { nodeAt(ekDecl[k]) } else { null }
-    const key = if dn is FuncDecl { earlyKeyOf(k) } else { "" }
     let i = 0
     while dn is FuncDecl && i < dn.fnParams.length {
       const pt = substTyDeep(nodeTyIxOf(dn.fnParams[i]), ekNames[k], ekTys[k])
-      const ms = elabFnSetOf(pt)
-      if ms.length > 0 {
-        const pk = key + "|" + i32ToStr(i)
-        const composed = rootOf.has(pk)
-        if composed {
-          feComposed = feComposed + 1
-        } else {
-          feUncomposed = feUncomposed + 1
-        }
-        // A class holds one signature: instances meeting on one key at two keep two classes.
-        const r = rootFind(up, rootOf[pk] ?? "U" + pk)
-          + "@"
-          + tyToStr(nonNullTy(pt))
-        const ik = i32ToStr(k) + "|" + i32ToStr(i)
-        // A place the composition did not compose is external: its storage is not this decision's.
-        if !composed { ext[r] = true }
-        placeRoot[ik] = r
-        placeParam[ik] = dn.fnParams[i]
-        placeDecl[ik] = ekDecl[k]
-        const cur = members[r] ?? []
-        for m in ms {
-          if !i32ListHas(cur, m) {
-            cur.push(m)
-            if declCaptures(m) { caps[r] = true }
-          }
-        }
-        members[r] = cur
+      const pk = i32ToStr(k) + "|" + i32ToStr(i)
+      if elabFnSetOf(pt).length > 0 {
+        pty[pk] = pt
+        pkK[pk] = k
+        pkI[pk] = i
       }
       i = i + 1
     }
     k = k + 1
   }
-  for pk, r in placeRoot {
+  // The module scope is the frame with no key; each instance's body is its own frame.
+  const rn = if rootIx >= 0 && rootIx < P.nodes.length { nodeAt(rootIx) } else { null }
+  const noParams: i32[] = []
+  for st in if rn is Program { rn.progStmts } else { [] } {
+    earlyFrame(up, ext, written, pty, st, -1, noParams)
+  }
+  k = 0
+  while k < ekDecl.length {
+    const dn = if ekDecl[k] >= 0 && ekDecl[k] < P.nodes.length { nodeAt(ekDecl[k]) } else { null }
+    if dn is FuncDecl && dn.fnBody >= 0 {
+      earlyFrame(up, ext, written, pty, dn.fnBody, k, dn.fnParams)
+    }
+    k = k + 1
+  }
+  const members: {[string]: i32[]} = Map()
+  const caps: {[string]: boolean} = Map()
+  const extR: {[string]: boolean} = Map()
+  const rootOf: {[string]: string} = Map()
+  // A place made external makes its whole class external, locals included.
+  const extRoot: {[string]: boolean} = Map()
+  for e, _on in ext { extRoot[rootFind(up, e)] = true }
+  for pk, pt in pty {
+    // A class holds one signature: places meeting at two keep two classes.
+    const r = rootFind(up, pk) + "@" + tyToStr(nonNullTy(pt))
+    rootOf[pk] = r
+    if !(written[pk] ?? false) {
+      feUnreached.push(pkK[pk] ?? -1)
+      extR[r] = true
+    }
+    if extRoot[rootFind(up, pk)] ?? false { extR[r] = true }
+    const cur = members[r] ?? []
+    for m in elabFnSetOf(pt) {
+      if !i32ListHas(cur, m) {
+        cur.push(m)
+        if declCaptures(m) { caps[r] = true }
+      }
+    }
+    members[r] = cur
+  }
+  for pk, r in rootOf {
+    feComposed = feComposed + 1
     feRep[pk] = fnrepRepOf(
       (members[r] ?? []).length,
       caps[r] ?? false,
-      ext[r] ?? false,
+      extR[r] ?? false,
     )
+    const kk = pkK[pk] ?? -1
+    const ii = pkI[pk] ?? -1
+    const dn = if kk >= 0 { nodeAt(ekDecl[kk]) } else { null }
     if (members[r] ?? []).length > 1
-      && idParamCalledIn(placeDecl[pk] ?? -1, placeParam[pk] ?? -1) {
+      && dn is FuncDecl
+      && ii >= 0
+      && ii < dn.fnParams.length
+      && idParamCalledIn(ekDecl[kk], dn.fnParams[ii]) {
       feTwoCalled.push(pk)
     }
   }
+  return 0
+}
+
+// Whether node `x`'s type in frame `k` is a set of functions.
+function earlyHoldsFn(x: i32, k: i32): boolean {
+  const t = nodeTyIxOf(x)
+  const tk = if k >= 0 { substTyDeep(t, ekNames[k], ekTys[k]) } else { t }
+  return tk >= 0 && elabFnSetOf(nonNullTy(tk)).length > 0
+}
+
+// The place of local `d` in frame `k`.
+function earlyLocal(k: i32, d: i32): string {
+  return "L" + i32ToStr(k) + "|" + i32ToStr(d)
+}
+
+// The syntax kind of moved value `n`, for the census's reason rows.
+function earlyKindOf(n: Node | null): string {
+  return if n is Member { "member" } else if n is Index { "index" } else if n is Call { "call" } else if n is Ident { "local" } else if n is BinExpr { "binary" } else { "other" }
+}
+
+// Walks frame `k`'s code from `body` (a nested function's body is its own frame): each call there
+// moves its arguments into the parameters of each instance it reaches.
+function earlyFrame(
+  up: {[string]: string},
+  ext: {[string]: boolean},
+  written: {[string]: boolean},
+  pty: {[string]: i32},
+  body: i32,
+  k: i32,
+  params: i32[],
+) {
+  const xs: i32[] = [body]
+  while xs.length > 0 {
+    const x = xs.pop() ?? -1
+    const xn = if x >= 0 && x < P.nodes.length { nodeAt(x) } else { null }
+    if xn is FuncDecl { continue }
+    // A local holding a function is a place of its own: each write moves into it.
+    if xn is LetDecl && xn.letInit >= 0 && earlyHoldsFn(x, k) {
+      earlyMove(up, ext, earlyLocal(k, x), xn.letInit, params, k)
+    }
+    if xn is BinExpr && xn.binOp == "=" {
+      const l = parenPeelIx(xn.binLeft)
+      const ld = if l >= 0 && nodeAt(l) is Ident { identDeclOf(l) } else { -1 }
+      if ld >= 0 && nodeAt(ld) is LetDecl && earlyHoldsFn(ld, k) {
+        earlyMove(up, ext, earlyLocal(k, ld), xn.binRight, params, k)
+      }
+    }
+    if xn is Call {
+      // A built-in callback method hands its receiver's element slot to the callback.
+      const cm = nodeAt(parenPeelIx(xn.callFn))
+      if cm is Member && builtinMethodRunsArgs(cm.memProp) {
+        for a in xn.callArgs {
+          const av = parenPeelIx(a)
+          const ad = if nodeAt(av) is FuncDecl { av } else if nodeAt(av) is Ident { identDeclOf(av) } else { -1 }
+          if ad >= 0 { feSlotDecl[ad] = true }
+        }
+      }
+      for k2 in instCallReachAt(x, k) {
+        let a = 0
+        while a < xn.callArgs.length {
+          const pk2 = i32ToStr(k2) + "|" + i32ToStr(a)
+          if pty.has(pk2) {
+            written[pk2] = true
+            earlyMove(up, ext, pk2, xn.callArgs[a], params, k)
+          }
+          a = a + 1
+        }
+      }
+    }
+    for c in nodeChildren(x) { xs.push(c) }
+  }
+  return 0
+}
+
+// Moves argument `v`, in frame `k` with parameters `params`, into parameter place `pk`: a declared
+// function or a lambda is a member the place's type names; a parameter of `k` handed on whole
+// unites the two places; a join's arms each move; any other value makes `pk` external.
+function earlyMove(
+  up: {[string]: string},
+  ext: {[string]: boolean},
+  pk: string,
+  v0: i32,
+  params: i32[],
+  k: i32,
+) {
+  const v = parenPeelIx(v0)
+  const vn = if v >= 0 && v < P.nodes.length { nodeAt(v) } else { null }
+  if vn is FuncDecl { return 0 }
+  if nodeIsValueJoin(v) {
+    for arm in valueJoinArmValues(v) { earlyMove(up, ext, pk, arm, params, k) }
+    return 0
+  }
+  if vn is Ident {
+    const d = identDeclOf(v)
+    const dd = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+    if dd is FuncDecl { return 0 }
+    const pj = i32ListIndexOf(params, d)
+    const own = if pj >= 0 { i32ToStr(k) + "|" + i32ToStr(pj) } else if dd is LetDecl { earlyLocal(k, d) } else { "" }
+    if own != "" {
+      const a = rootFind(up, own)
+      const b = rootFind(up, pk)
+      if a != b { up[a] = b }
+      return 0
+    }
+  }
+  feWhy.push("fnrep early external other-move " + earlyKindOf(vn))
+  ext[pk] = true
   return 0
 }
 
@@ -153,6 +289,14 @@ export function fnrepDecideEarly(): i32 {
 export function fnrepEarlyCensus(): string[] {
   const out: string[] = []
   if gFnrepShadow != 1 { return out }
+  for w in feWhy { out.push(w) }
+  for uk in feUnreached {
+    if (instSlotOfKey.get(uk) ?? -1) >= 0 {
+      out.push(
+        if feSlotDecl[ekDecl[uk]] ?? false { "fnrep early external slot" } else { "fnrep early external unreached" },
+      )
+    }
+  }
   // Per mono instance and function-typed parameter: whether the early rep and the type mono
   // pinned the parameter at agree on an id; an instance the early decision never saw (one mono
   // mints after the elaboration, a twin or a spec) is counted apart.
@@ -183,23 +327,13 @@ export function fnrepEarlyCensus(): string[] {
     out.push("fnrep early place composed")
     n = n + 1
   }
-  n = 0
-  while n < feUncomposed {
-    out.push("fnrep early place uncomposed")
-    n = n + 1
-  }
   // One slot two called members share: a key whose storage would merge them.
   for _pk in feTwoCalled { out.push("fnrep early slot two called members") }
-  const keySlot: {[string]: i32} = Map()
   let k = 0
   while k < ekDecl.length {
     const slot = instSlotOfKey.get(k) ?? -1
     const dn = if ekDecl[k] >= 0 && ekDecl[k] < P.nodes.length { nodeAt(ekDecl[k]) } else { null }
     if slot >= 0 && dn is FuncDecl {
-      const key = earlyKeyOf(k)
-      const had = keySlot[key] ?? -1
-      if had >= 0 && had != slot { out.push("fnrep early key two slots") }
-      keySlot[key] = slot
       let i = 0
       while i < dn.fnParams.length {
         const pk = i32ToStr(k) + "|" + i32ToStr(i)
