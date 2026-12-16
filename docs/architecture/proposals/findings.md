@@ -75,10 +75,10 @@ either (`compiler/driver.vl:lintSrcRun`).
      reads by declaration (`markNeverCallsByDecl`);
    - `prefer-match` (`compiler/check_match.vl:preferMatchJudge`), judged at a chain's head where
      `compiler/check_match.vl:matchLitPatAdmits` admits each literal in the vocabulary the `match`
-     dispatch picks for the subject (`matchArmVocab`, a narrowed single member taking member-type
-     patterns), with the integer arm's own fit test (`intArmLitFits`). Not
-     `compiler/check_match.vl:matchScrutKindOk`, which also admits a union whose patterns are
-     types. An open subject (a hole or a type parameter) is not advised;
+     dispatch picks for the subject (`matchArmVocab`, a narrowed single member taking its own
+     literal patterns; the hint asks with no type arm), with the integer arm's own fit test
+     (`intArmLitFits`). Not `compiler/check_match.vl:matchScrutKindOk`, which also admits a union
+     whose patterns are types. An open subject (a hole or a type parameter) is not advised;
    - a map used as a set, raised at the map binding: its value type is `boolean` and every write
      [`write-sites`](write-sites.md) enumerates stores `true`. A map any write leaves unknown (an
      escape, a write through a call, another module's write) is not advised. It waits on that
