@@ -2450,6 +2450,106 @@ function elabFillsDefault(decl: i32, names0: string[], tys1: i32[]): boolean {
   return false
 }
 
+// The call through a value making the demand `elabEnqueueOne` is asked for, -1 for any other.
+let elabDemandVia = -1
+
+// The demands `elabEnqueueOne` met with no instance of their open encloser on the demanding
+// frame's chain, each with the call through a value that made it and that call's frame.
+let elabOrphanD: i32[] = []
+let elabOrphanN: string[][] = []
+let elabOrphanT: i32[][] = []
+let elabOrphanS: i32[][] = []
+let elabOrphanVia: i32[] = []
+let elabOrphanFrom: i32[] = []
+let elabOrphanDone: {[string]: boolean} = Map()
+
+// Records demand `decl` at `names`/`tys` made by call `via` in frame `from`.
+function elabOrphanNote(
+  decl: i32,
+  names: string[],
+  tys: i32[],
+  setSrc: i32[],
+  via: i32,
+  from: i32,
+) {
+  let i = 0
+  while i < elabOrphanD.length {
+    if (
+      elabOrphanD[i] == decl
+      && elabOrphanVia[i] == via
+      && elabOrphanFrom[i] == from
+      && elabNamesEq(elabOrphanN[i], names)
+      && i32ListEq(elabOrphanT[i], tys)
+    ) {
+      return 0
+    }
+    i = i + 1
+  }
+  elabOrphanD.push(decl)
+  elabOrphanN.push(names)
+  elabOrphanT.push(tys)
+  elabOrphanS.push(setSrc)
+  elabOrphanVia.push(via)
+  elabOrphanFrom.push(from)
+  return 0
+}
+
+// Whether name lists `a` and `b` are equal, in order.
+function elabNamesEq(a: string[], b: string[]): boolean {
+  if a.length != b.length { return false }
+  let i = 0
+  while i < a.length {
+    if a[i] != b[i] { return false }
+    i = i + 1
+  }
+  return true
+}
+
+// Keys each recorded demand under every frame its call's value is traced to have been created at
+// (`eplMadeFramesOf`), to a fixpoint; a demand whose frames are not all traced keys the traced
+// ones and leaves the rest unkeyed.
+function elabOrphanReplay(): i32 {
+  let grew = true
+  let guard = 0
+  while grew && guard < 16 {
+    grew = false
+    const n0 = ekDecl.length
+    // The flow is drawn over every encloser instance minted so far.
+    if elabOrphanD.length > 0 { eplStaleAt() }
+    let i = 0
+    while i < elabOrphanD.length {
+      const vc = nodeAt(elabOrphanVia[i])
+      const callee = if vc is Call { parenPeelIx(vc.callFn) } else { -1 }
+      const frames: i32[] = []
+      if callee >= 0 {
+        eplMadeFramesOf(callee, elabOrphanD[i], elabOrphanFrom[i], frames)
+      }
+      for b in frames {
+        const done = i32ToStr(i) + "|" + i32ToStr(b)
+        if !(elabOrphanDone[done] ?? false) {
+          elabOrphanDone[done] = true
+          const mk = elabEnqueue(
+            elabOrphanD[i],
+            elabOrphanN[i],
+            elabOrphanT[i],
+            b,
+            elabOrphanS[i],
+          )
+          elabReachNote(elabOrphanFrom[i], mk, elabOrphanVia[i])
+          elabValCallNote(elabOrphanFrom[i], elabOrphanVia[i], mk)
+        }
+      }
+      i = i + 1
+    }
+    if ekDecl.length > n0 {
+      elabSettle(n0)
+      grew = true
+    }
+    guard = guard + 1
+  }
+  return 0
+}
+
 function elabEnqueueOne(
   decl: i32,
   names0: string[],
@@ -2465,7 +2565,15 @@ function elabEnqueueOne(
   if !elabCanon(decl, names0, tys0, names, tys) { return -1 }
   const _closed = elabLamHoleTysClose(tys)
   const parent = elabParentFor(decl, from)
-  if parent == 0 - 2 { return -1 }
+  // A call through a value demanding a nested declaration from a frame whose chain holds no
+  // instance of its open encloser is keyed under the frames the value was created at, once every
+  // demand has run (`elabOrphanReplay`).
+  if parent == 0 - 2 {
+    if elabDemandVia >= 0 && !elabLamPerEncl(decl) {
+      elabOrphanNote(decl, names0, tys1, setSrc, elabDemandVia, from)
+    }
+    return -1
+  }
   const key = elabKeyStrUnder(parent, decl, names, tys)
   const have = ekIndex[key] ?? -1
   const realDemand = !elabGuessing
@@ -3624,7 +3732,9 @@ function elabDemandFrom(
   const n0 = ekDecl.length
   // A binding the pins close states the set its call's argument hands it.
   const ss = elabInstCallSetSrc(call, decl, names, tys, from)
+  elabDemandVia = call
   const k = elabEnqueue(decl, names, tys, from, ss)
+  elabDemandVia = -1
   if (
     k >= 0
     && k != ck
@@ -5226,7 +5336,9 @@ function elabSetCallRows(
         ats.push(elabArgSetTy(a, w))
       }
       elabValCallSetSolvedIn(m, ats, mn, mt)
+      elabDemandVia = ix
       const mk = elabEnqueue(m, mn, mt, from, mt)
+      elabDemandVia = -1
       elabReachNote(from, mk, ix)
       elabValCallNote(from, ix, mk)
       if !storedRead {
@@ -10444,6 +10556,13 @@ export function elabRun() {
   elabSetMintSets = []
   elabSetMintTagged = []
   ekBindSetTy = Map()
+  elabOrphanD = []
+  elabOrphanN = []
+  elabOrphanT = []
+  elabOrphanS = []
+  elabOrphanVia = []
+  elabOrphanFrom = []
+  elabOrphanDone = Map()
   ekRepKeyed = Map()
   ekNames = []
   ekTys = []
@@ -10615,7 +10734,9 @@ export function elabRun() {
       // A row binding an untagged set's value at its rep is that rep's instance. The completed row
       // may erase the set the call's arguments name, so the call states it.
       elabSigAlting = elabRowAtSetRep(ix, d)
+      elabDemandVia = if instCallByNameDecl(ix) < 0 { ix } else { -1 }
       const k = elabEnqueue(d, rn, rt, -1, elabCallSetSrc(ix, d, rn, -1))
+      elabDemandVia = -1
       elabSigAlting = false
       if elabRowRepMoved(r) { ekRepKeyed[k] = true }
       elabReachNote(-1, k, ix)
@@ -10830,6 +10951,8 @@ export function elabRun() {
       if ct.length == 0 { ct = elabRowEmptyListDefaults(ix, tys) }
       if ct.length > 0 {
         elabArgRows(ix, elabCallDeclOf(ix), callBindNamesAt(r), ct, -1)
+        // A root row's call through a value carries the call, for a nested callee's frames.
+        elabDemandVia = if instCallByNameDecl(ix) < 0 { ix } else { -1 }
         const dk = elabEnqueue(
           elabCallDeclOf(ix),
           callBindNamesAt(r),
@@ -10837,6 +10960,7 @@ export function elabRun() {
           -1,
           ct,
         )
+        elabDemandVia = -1
         elabReachNote(-1, dk, ix)
         elabSettle(0)
       }
@@ -10847,6 +10971,7 @@ export function elabRun() {
   elabUnboundKeyDrop()
   elabCellPeers()
   instCopyRowsReplayHook()
+  elabOrphanReplay()
   elabNestedPerEncl()
   elabSoleRekey()
   elabListMemberSigs()
@@ -21143,6 +21268,12 @@ type EplTables = {
   members: i32[][],
   calls: i32[][],
   pending: i32[],
+  // Per class, the (function, frame key) pairs a value of it is created at: a named function's
+  // read or a lambda, at the instance its place is keyed under.
+  made: i32[][],
+  // The parameter places an argument edge reached at every instance of its callee, the call's own
+  // instance unresolved: a value read back across one has makers the flow does not tell.
+  wideDst: i32[],
   // Per class: its bound once asked (-2 before), the node it comes from, and that node's instance.
   bound: i32[],
   boundSrc: i32[],
@@ -21196,6 +21327,8 @@ function eplFresh(): EplTables {
     par: [],
     kids: [],
     members: [],
+    made: [],
+    wideDst: [],
     calls: [],
     pending: [],
     bound: [],
@@ -21305,6 +21438,7 @@ function eplNew(): i32 {
   EPL.par.push(id)
   EPL.kids.push(Map())
   EPL.members.push([])
+  EPL.made.push([])
   EPL.calls.push([])
   return id
 }
@@ -21475,6 +21609,74 @@ function eplCallTarget(c: i32, fd: i32, k: i32): i32 {
 
 // The callee instances call `c` from instance `k` reaches: its target, or for a call the
 // elaboration keyed nowhere (an argument still open), every instance the classes hold.
+// Whether `eplCallTargets(c, fd, k)` answers every instance of `fd`: the call's own is unresolved.
+function eplCallTargetsWide(c: i32, fd: i32, k: i32): boolean {
+  return eplCallTarget(c, fd, k) == -2
+    && (elabCallKeys[c] ?? []).length == 0
+    && elabArmKeysOf(c, fd, k).length == 0
+}
+
+// Records that class `p` holds a value of function `d` created at frame key `k`.
+function eplMadeNote(p: i32, d: i32, k: i32) {
+  if p < 0 || p >= EPL.made.length || d < 0 { return 0 }
+  let i = 0
+  while i + 1 < EPL.made[p].length {
+    if EPL.made[p][i] == d && EPL.made[p][i + 1] == k { return 0 }
+    i = i + 2
+  }
+  EPL.made[p].push(d)
+  EPL.made[p].push(k)
+  return 0
+}
+
+// The frame keys where the value callee read `callee` holds at frame `k` may have been created as
+// function `m`, each one `m` keys under (`elabParentFor`), into `out`; true when every source is
+// traced: the backward flow meets no argument edge fanned out to every callee instance, no class
+// nothing flows into that creates no `m`, and its cap.
+function eplMadeFramesOf(callee: i32, m: i32, k: i32, out: i32[]): boolean {
+  const p0 = eplSlotPlaceOwn(callee, [], k)
+  if p0 < 0 { return false }
+  eplAdj()
+  const wide: i32[] = []
+  for w in EPL.wideDst { wide.push(eplFind(w)) }
+  const seen: i32[] = [eplFind(p0)]
+  let complete = true
+  let i = 0
+  while i < seen.length {
+    if seen.length >= 256 { return false }
+    const c = seen[i]
+    let made = false
+    let j = 0
+    while j + 1 < EPL.made[c].length {
+      const d = EPL.made[c][j]
+      const fk = EPL.made[c][j + 1]
+      if d == m || elabSrcDecl(d) == elabSrcDecl(m) {
+        made = true
+        if elabParentFor(m, fk) >= 0 {
+          if !i32ListHas(out, fk) { out.push(fk) }
+        } else {
+          complete = false
+        }
+      }
+      j = j + 2
+    }
+    const back = EPL.bwd[c] ?? []
+    if i32ListHas(wide, c) {
+      complete = false
+    } else {
+      for b0 in back {
+        const b = eplFind(b0)
+        if !i32ListHas(seen, b) { seen.push(b) }
+      }
+    }
+    if back.length == 0 && !made && EPL.members[c].length == 0 {
+      complete = false
+    }
+    i = i + 1
+  }
+  return complete
+}
+
 function eplCallTargets(c: i32, fd: i32, k: i32): i32[] {
   const t = eplCallTarget(c, fd, k)
   if t != -2 || (elabCallKeys[c] ?? []).length > 0 { return [t] }
@@ -21669,6 +21871,11 @@ function eplUnion(a0: i32, b0: i32) {
       for c in EPL.calls[b] {
         if !i32ListHas(EPL.calls[a], c) { EPL.calls[a].push(c) }
       }
+      let mi = 0
+      while mi + 1 < EPL.made[b].length {
+        eplMadeNote(a, EPL.made[b][mi], EPL.made[b][mi + 1])
+        mi = mi + 2
+      }
       let u = 0
       while u < EPL.upPar[b].length {
         EPL.upPar[a].push(EPL.upPar[b][u])
@@ -21687,6 +21894,7 @@ function eplUnion(a0: i32, b0: i32) {
       }
       // A merged class is read only through its root, so its own lists are dropped.
       EPL.members[b] = []
+      EPL.made[b] = []
       EPL.calls[b] = []
       EPL.upPar[b] = []
       EPL.upStep[b] = []
@@ -21931,16 +22139,16 @@ function eplPlaceOf(x0: i32, depth: i32): i32 {
     const p = eplRoot(x)
     if p >= 0 && d >= 0 && d < P.nodes.length && nodeAt(d) is FuncDecl {
       if !i32ListHas(EPL.members[p], d) { EPL.members[p].push(d) }
+      eplMadeNote(p, d, eplKeyFor(x))
     }
     return p
   }
   if n is FuncDecl {
     const own = eplKeyOfFn(x)
-    const p = eplRootK(
-      x,
-      if own == -2 { eplKeyFor(recEnclosingFn(x)) } else { own },
-    )
+    const mk = if own == -2 { eplKeyFor(recEnclosingFn(x)) } else { own }
+    const p = eplRootK(x, mk)
     if p >= 0 && !i32ListHas(EPL.members[p], x) { EPL.members[p].push(x) }
+    eplMadeNote(p, x, mk)
     return p
   }
   if n is Index {
@@ -22283,8 +22491,11 @@ function eplEdgeAt(u: i32) {
           for fd in elabCalleeFns(un) {
             const fn = if fd >= 0 && fd < P.nodes.length { nodeAt(fd) } else { null }
             if fn is FuncDecl && ai >= 0 && ai < fn.fnParams.length {
+              const wide = eplCallTargetsWide(up, fd, EPL.k)
               for ck in eplCallTargets(up, fd, EPL.k) {
-                eplEdge(src, eplRootK(fn.fnParams[ai], ck), u)
+                const dst = eplRootK(fn.fnParams[ai], ck)
+                eplEdge(src, dst, u)
+                if wide && dst >= 0 { EPL.wideDst.push(dst) }
               }
             }
           }
