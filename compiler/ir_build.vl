@@ -284,6 +284,7 @@ import {
   callIsNever,
   condLitTrue,
   exprExits,
+  fnDeclIsOpen,
   fnNameIsLambda,
   hasNamedArgs,
   i32ToStr,
@@ -25043,6 +25044,14 @@ function rowlessReadTyAt(t: i32, vt: i32): i32 {
   return if a >= 0 && c >= 0 && a != c { vt } else { -1 }
 }
 
+// The struct row legacy declares parameter `p`'s slot at, where that is frame type `ty`'s own row;
+// else -1.
+function paramDeclRow(p: i32, ty: i32): i32 {
+  if vtKindOfParam(p) != "struct" { return -1 }
+  const si = paramStructIdxOf(p)
+  return if si >= 0 && si == structRowOfRecordTy(ty) { si } else { -1 }
+}
+
 // The record type of the struct row legacy declares parameter `p` at (`paramStructIdxOf`), or -1.
 function paramDeclRowTy(p: i32): i32 {
   if vtKindOfParam(p) != "struct" || paramStructIdxOf(p) < 0 { return -1 }
@@ -25097,6 +25106,15 @@ function fnBuiltOnce(fn: FuncDecl, fnIx: i32): boolean {
   return true
 }
 
+// Whether `fn`, declared at node `fnIx`, is closed: neither it nor the template a mono instance
+// copies declares a type parameter or an untyped parameter.
+function fnClosed(fn: FuncDecl, fnIx: i32): boolean {
+  if fnDeclIsOpen(fn) { return false }
+  const tpl = instTemplateOf(fnIx)
+  const tn = if tpl >= 0 && tpl < P.nodes.length { nodeAt(tpl) } else { null }
+  return !(tn is FuncDecl) || !fnDeclIsOpen(tn)
+}
+
 // The variables of `fn`'s parameters, in legacy's slots past the environment; "" or the miss. A
 // fragment's (`whole` false) leaves out a parameter it could not hold, so only reading it misses.
 function buildParams(fn: FuncDecl, fnIx: i32, whole: boolean): string {
@@ -25120,11 +25138,11 @@ function buildParams(fn: FuncDecl, fnIx: i32, whole: boolean): string {
     const v = irVarNew(ib, r, ty, "param", shift + i)
     ibDeclVar[p] = v
     ib.irParams.push(v)
-    // A record parameter is laid out at its type's struct row, as a record literal's temp is: its
-    // field reads read at that row, which a copy of this body into a caller reads too.
-    if repNodeAt(r) is RRecord {
-      irBNoteRow({ ov: v }, structRowOfRecordTy(ty))
-    }
+    // A closed function's record parameter is laid out at the row legacy declares its slot at: its
+    // field reads read there, and so does a copy of this body into a caller. An open one's may hold
+    // a hole instance stored at a wider row, so it is left to the frame's reads.
+    const row = if repNodeAt(r) is RRecord && fnClosed(fn, fnIx) { paramDeclRow(p, ty) } else { -1 }
+    if row >= 0 { irBNoteRow({ ov: v }, row) }
     i = i + 1
   }
   return ""
