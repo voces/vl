@@ -1,0 +1,193 @@
+// A function nested 10,000 levels deep compiles and runs (D2182): the native half. The host gives
+// every seed engine a large stack, and the passes that re-walked a level's subtree per level are
+// linear (D2190). An `if` level runs only when `a != 0`, and the innermost statement breaks out
+// of the outermost labelled loop when `a < 0`, so each witness proves it ran the right code.
+// `vl fmt` runs at 2,000 levels, since its output is quadratic in depth. The editor half, the
+// same seed under V8, is tests/node/deep_nesting.ts.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { join, split, trim } from "std:str"
+import { EnvOverride, ProcessOutput } from "std:process"
+import { env, scratchDir, vlEnv, writeIn } from "../vl/support/harness"
+
+const N = 10000
+const FMT_N = 2000
+
+type Res = { code: i32, out: string, err: string }
+
+function vlRun(args: string[], edits: EnvOverride[]): Res {
+  const all: EnvOverride[] = [
+    { name: "RUST_BACKTRACE", value: "0" },
+    { name: "NO_COLOR", value: "1" },
+  ]
+  for e in edits { all.push(e) }
+  const r: ProcessOutput = vlEnv(args, all)
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout),
+    err: decodeUtf8Lossy(r.stderr),
+  }
+}
+
+// A level: 0 a bare block, 1 a labelled while loop, 2 an `if`.
+const BARE = 0
+const LOOP = 1
+const IF = 2
+
+// One function whose body is `ls.length` levels deep. A loop level adds one on the way in and one
+// on the way out, then breaks its own label; the innermost statement leaves the OUTERMOST loop
+// when `a < 0`, skipping every way-out increment below it.
+function gen(ls: i32[]): string {
+  const open: string[] = []
+  const close: string[] = []
+  let k = 0
+  let outer = -1
+  while k < ls.length {
+    const l = ls[k]
+    if l == BARE {
+      open.push("{ const m = acc + 1; acc = m; ")
+      close.push("} ")
+    } else if l == LOOP {
+      if outer < 0 { outer = k }
+      open.push("@L\{k} while true { acc = acc + 1; ")
+      close.push("; acc = acc + 1; break @L\{k} } ")
+    } else {
+      open.push("if a != 0 { acc = acc + 1; ")
+      close.push("} ")
+    }
+    k = k + 1
+  }
+  let inner = ""
+  if outer >= 0 { inner = "if a < 0 { break @L\{outer} } " }
+  const closing: string[] = []
+  let j = close.length - 1
+  while j >= 0 {
+    closing.push(close[j])
+    j = j - 1
+  }
+  return join(
+    [
+      "function f(a: i32): i32 {",
+      "  let acc = 0",
+      "  " + join(open, "") + inner + join(closing, ""),
+      "  return acc",
+      "}",
+      "print(f(1))",
+      "print(f(0))",
+      "print(f(-1))",
+      "",
+    ],
+    "\n",
+  )
+}
+
+// What `f(a)` returns, by walking the levels the way the program does.
+function expect(ls: i32[], a: i32): i32 {
+  let acc = 0
+  let depth = 0
+  while depth < ls.length && !(ls[depth] == IF && a == 0) {
+    acc = acc + 1
+    depth = depth + 1
+  }
+  let outer = -1
+  let k = 0
+  while k < ls.length && outer < 0 {
+    if ls[k] == LOOP { outer = k }
+    k = k + 1
+  }
+  // `exitBelow`: loop levels at or past it were left by the innermost break.
+  let exitBelow = ls.length
+  if depth == ls.length && a < 0 && outer >= 0 { exitBelow = outer }
+  let top = depth
+  if exitBelow < top { top = exitBelow }
+  let i = top - 1
+  while i >= 0 {
+    if ls[i] == LOOP { acc = acc + 1 }
+    i = i - 1
+  }
+  return acc
+}
+
+function want(ls: i32[]): string {
+  return join(["\{expect(ls, 1)}", "\{expect(ls, 0)}", "\{expect(ls, -1)}"], ",")
+}
+
+// Its first levels cycle through each of the nine ordered (parent, child) pairs of the three
+// kinds; the rest are labelled loops, so the innermost `break` leaves more than 16,384 enclosing
+// frames and its `br` depth is a three-byte LEB.
+const PAIRS = [BARE, BARE, LOOP, BARE, IF, LOOP, LOOP, IF, IF]
+const PAIR_LEVELS = 1800
+
+function pairs(n: i32): i32[] {
+  const out: i32[] = []
+  let k = 0
+  while k < n {
+    out.push(PAIRS[k % PAIRS.length])
+    k = k + 1
+  }
+  return out
+}
+
+function deep(): i32[] {
+  const out: i32[] = []
+  let k = 0
+  while k < N {
+    if k < PAIR_LEVELS { out.push(PAIRS[k % PAIRS.length]) } else { out.push(LOOP) }
+    k = k + 1
+  }
+  return out
+}
+
+// The mix of all three kinds, cycling bare, loop, if.
+function mix(n: i32): i32[] {
+  const out: i32[] = []
+  let k = 0
+  while k < n {
+    out.push(k % 3)
+    k = k + 1
+  }
+  return out
+}
+
+it("deep nesting (native): \{N} levels, every ordered pair then loops, checks and runs", () => {
+  const ls = deep()
+  const file = writeIn(scratchDir("deep-nesting-run"), "main.vl", gen(ls))
+  const compiler = env("VL_COMPILER_WASM")
+  const chk = vlRun(["check", file, "--compiler", compiler], [])
+  if chk.code != 0 { fail("vl check: want rc 0, got \{chk.code}\n" + chk.err) }
+  const run = vlRun(["run", file, "--compiler", compiler], [])
+  const got = join(split(trim(run.out), "\n"), ",")
+  if run.code != 0 || got != want(ls) {
+    fail("vl run: want rc 0 and " + want(ls) + ", got rc \{run.code} and " + got + "\n" + run.err)
+  }
+})
+
+it("deep nesting (native): \{FMT_N} levels, every ordered pair, formats", () => {
+  const file = writeIn(scratchDir("deep-nesting-fmt"), "main.vl", gen(pairs(FMT_N)))
+  // `--check` answers 0 or 1 (formatted or not); a trap is 70, and a host error is 1 with an
+  // `Error:` report, so the report is read too.
+  const fmt = vlRun(["fmt", "--check", file, "--compiler", env("VL_COMPILER_WASM")], [])
+  if (fmt.code != 0 && fmt.code != 1) || fmt.err.includes("Error") {
+    fail("vl fmt --check: want rc 0 or 1 and no error, got \{fmt.code}\n" + fmt.err)
+  }
+})
+
+// Where the host cannot reserve the large stack it runs the compiler on its first thread with
+// wasmtime's default wasm stack, so a deep program is the old clean refusal (exit 70), never an
+// abort from a wasm stack larger than the native one. `VL_SEED_STACK=default` forces that path.
+it("deep nesting (native): the small-stack fallback still exits 70, not an abort", () => {
+  const file = writeIn(scratchDir("deep-nesting-small"), "main.vl", gen(mix(3000)))
+  const run = vlRun(
+    ["run", file, "--compiler", env("VL_COMPILER_WASM")],
+    [{ name: "VL_SEED_STACK", value: "default" }],
+  )
+  if run.code != 70
+    || !run.err.includes("call stack")
+    || !run.err.includes("small compiler stack") {
+    fail(
+      "fallback vl run: want rc 70, a call-stack report and the small-stack note, got \{run.code}\n"
+        + run.err,
+    )
+  }
+})
