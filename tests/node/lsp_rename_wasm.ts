@@ -30,7 +30,6 @@ import {
   invalidNewNameReason,
   planRenameAt,
   renameEdits,
-  resolveImportSpecifier,
   scanImportSpecifiers,
 } from "../../lsp/src/rename.ts";
 
@@ -159,31 +158,15 @@ test("rename: the seed-backed path refuses `match` and still accepts a plain nam
 
 // ---- pure: import specifier scan + resolution -------------------------------
 
-test("rename: resolveImportSpecifier mirrors the compiler's string math", () => {
-  const cases: [string, string, string][] = [
-    ["./util", "/proj/main.vl", "/proj/util.vl"],
-    ["../lib/x", "/proj/sub/main.vl", "/proj/lib/x.vl"],
-    ["./a/../b", "/proj/main.vl", "/proj/b.vl"],
-    ["std:test", "/proj/main.vl", "std:test"],
-    ["std:a/b_2", "/proj/main.vl", "std:a/b_2"],
-    ["util", "/proj/main.vl", ""], // bare — unresolvable
-    ["std:Bad", "/proj/main.vl", ""], // malformed std name
-    ["./x", "std:list", ""], // relative-inside-std
-  ];
-  for (const [spec, from, want] of cases) {
-    const got = resolveImportSpecifier(spec, from);
-    assert(got === want, `resolve(${spec}, ${from}): want '${want}', got '${got}'`);
-  }
-});
-
-// The mirror against the resolver it mirrors (`modResolveSpecifier`), read back
-// through `moduleSurface`, which omits an import whose specifier did not resolve.
-test("rename: resolveImportSpecifier agrees with the seed's resolver", { skip: ignore }, () => {
+// The editor's resolver is the compiler's own (`WasmChecker.resolveSpecifier`): it agrees with
+// the keys `moduleSurface` reads back for the same imports, across relative, `std:` and refused
+// spellings.
+test("rename: resolveSpecifier is the seed's resolver", { skip: ignore }, () => {
     const specs = [
       "./util", "../lib/x", "./a/../b", "./a/./b", "../../x", "../../../x", "./",
       "./a//b", "std:test", "std:a/b_2", "std:", "std:Bad", "std:a/", "std:/a",
       "std:a//b", "util", "/abs/x", ".\\util", "./a\\b", "C:\\x", "C:/x", "./x.vl",
-      "..", "./..", "./a/..", "std:list", "x/../y", "./é", "./a b",
+      "..", "./..", "./a/..", "std:list", "x/../y", "./é", "./a b", "root:x",
     ];
     const froms = [
       "/proj/main.vl", "/proj/sub/main.vl", "main.vl", "sub/main.vl", "std:list",
@@ -196,20 +179,20 @@ test("rename: resolveImportSpecifier agrees with the seed's resolver", { skip: i
         const literal = spec.replaceAll("\\", "\\\\");
         const surface = checker!.moduleSurface(`import { x } from "${literal}"\n`, from);
         const seed = surface.imports[0]?.key ?? "";
-        const mirror = resolveImportSpecifier(spec, from);
-        if (seed !== "") resolved++;
-        if (seed !== mirror) bad.push(`(${spec}, ${from}): seed '${seed}', mirror '${mirror}'`);
+        const asked = checker!.resolveSpecifier(spec, from);
+        if (asked !== "") resolved++;
+        if (seed !== asked) bad.push(`(${spec}, ${from}): surface '${seed}', resolveSpecifier '${asked}'`);
       }
     }
     assert(resolved > 50, `want > 50 resolved cases, got ${resolved}`);
     assert(bad.length === 0, `want 0 disagreements, got ${bad.length}:\n${bad.join("\n")}`);
 });
 
-test("rename: scanImportSpecifiers locates plain + alias tokens with resolved keys", () => {
+test("rename: scanImportSpecifiers locates plain + alias tokens with resolved keys", { skip: ignore }, () => {
   const src = 'import { add, mul as times } from "./util"\n' +
     '// import { fake } from "./nope"\n' +
     "let x = 1\n";
-  const specs = scanImportSpecifiers(src, "/proj/main.vl");
+  const specs = scanImportSpecifiers(src, "/proj/main.vl", checker!.resolveSpecifier);
   assert(specs.length === 2, `want 2 specifiers, got ${specs.length}`);
   const [plain, alias] = specs;
   assert(plain.sourceName === "add" && plain.localName === "add", "plain names");
@@ -238,9 +221,9 @@ test("rename: scanImportSpecifiers locates plain + alias tokens with resolved ke
   );
 });
 
-test("rename: scanImportSpecifiers keeps a multi-line import whole", () => {
+test("rename: scanImportSpecifiers keeps a multi-line import whole", { skip: ignore }, () => {
   const src = 'import {\n  add,\n  mul as times,\n} from "./util"\n';
-  const specs = scanImportSpecifiers(src, "/proj/main.vl");
+  const specs = scanImportSpecifiers(src, "/proj/main.vl", checker!.resolveSpecifier);
   assert(specs.length === 2, `want 2 specifiers, got ${specs.length}`);
   assert(
     specs[0].sourceRange.start.line === 1 && specs[0].sourceRange.start.character === 2,

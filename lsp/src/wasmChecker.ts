@@ -727,6 +727,12 @@ export type WasmChecker = {
     entryKey: string,
   ) => WasmModuleSurface;
   /**
+   * The module key `spec` names when written in the module at `fromKey`, resolved by the
+   * compiler's own resolver (`modResolveSpecifier`), or `""` for a refused specifier, a
+   * `root:` path whose importer has no staged root, or a seed without the resolver channel.
+   */
+  resolveSpecifier: (spec: string, fromKey: string) => string;
+  /**
    * Cross-file find-references, per-candidate slice (kill-TS step 3-C Stage 3):
    * the occurrences IN `candidateSource` (committed as the entry, module 0) that
    * refer to the canonical export `target` (its declaring file `key` + exported
@@ -2000,6 +2006,20 @@ export const createWasmChecker = (
     typeof exp.reExpNameLen === "function" &&
     typeof exp.reExpKeyLen === "function";
 
+  const resolveSpecifier = (spec: string, fromKey: string): string => {
+    const exp = instantiate();
+    if (
+      exp === undefined ||
+      typeof exp.resolveSpecPush !== "function" ||
+      typeof exp.resolveFromPush !== "function" ||
+      typeof exp.resolveRun !== "function" ||
+      typeof exp.resolveKeyAt !== "function"
+    ) return "";
+    pushString(exp.resolveSpecPush, spec);
+    pushString(exp.resolveFromPush, fromKey);
+    return readString(exp.resolveRun(), (j) => exp.resolveKeyAt(j));
+  };
+
   const moduleSurface = (
     source: string,
     entryKey: string,
@@ -2674,6 +2694,7 @@ export const createWasmChecker = (
     ufcsCandidatesAt,
     importedNameSources,
     moduleSurface,
+    resolveSpecifier,
     formatSrc,
     lint,
     lintInGraph,
