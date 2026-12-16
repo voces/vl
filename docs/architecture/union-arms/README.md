@@ -247,7 +247,11 @@ the rep, and several conversions between disciplines are missing.
   list.
 - A `const` radix pattern names its member at the scrutinee's width while its compare reads the
   binding, whose initializer was read where it was declared, so the two widths can differ. Removed
-  when a `const` pattern's compare reads its digits in the scrutinee's context, as a bare one does.
+  when S7.6 states which width a `const` radix pattern reads and its key and compare read that one.
+- The plain-integer arm check and the prefer-match hint key a radix pattern by its digits' value
+  (`compiler/check_match.vl:checkIntArmLit`, `compiler/check_match.vl:matchLitPatAdmits`), so over
+  `i32` the redundancy warning misses `0xFFFFFFFF` after `-1`. Removed when both read
+  `matchIntPatKey`.
 - The scalar store reads `writeMemberTy` only where it names a number member; a retag between
   union types and a hole's box re-derive the member (`compiler/emit_rep.vl:boxWidenAtomFor`,
   `compiler/ir_build.vl:boxWidenPlanOfRep`, `numNearestOf`), and an integer literal widened to its
