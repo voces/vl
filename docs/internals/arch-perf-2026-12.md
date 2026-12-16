@@ -483,3 +483,22 @@ that the compiler pays the day it holds one. Ranked beside §10: the ceiling is 
 with a closure, and its mechanism is demand: a closure or instance pass walks the closures and
 instances it serves, reached from the sites that need them, instead of the program. The passes
 are the monomorphizer's (the `inst` mechanism) and the function-storage ones (`fnrep`).
+
+## 14. Self-compile by phase, fuel-weighted (2026-12-16)
+
+`VL_FUEL=1 VL_PROFILE_GUEST_FUEL=1 VL_PROFILE_GUEST=p.json vl build compiler/entry.vl` with a `--names`
+seed, then `scripts/perf/profile-phases.vl -- p.json --fuel <n> --weighted`: 170.7G fuel, one check pass
+(`VL_CHECK_COST=1`), 3.8 GB allocated. Each line names the phase, its share, and one cut.
+
+- `checkProgram`, 68.0G (43%): `if` checking 17.9% inclusive, condition narrowing
+  (`ifCheckCondNarrows`) 8.1%, call checks (`checkCallOnFuncTyGo`) 9.1%. A per-type memo of
+  `tyHasTyVar` and `flattenVariantsInto` is a small cut at most: types change under hole fills
+  (`tyMutEpoch`), and `tyHasTyVar` already memoizes its free answers per epoch.
+- `buildCodePayload`, 58.9G (36%), almost all the IR prebuild (`irPrebuildFn` 25% inclusive; the
+  claim lowers the kept build, 5.6%): `exprAtPre` 12.1%, `deliver` 9.2%, `scopeTyAt` 3.6%. Cut: a
+  per-unit node-to-type cache over `scopeTyAt`, guarded by a check that the decided tables do not
+  move within the unit's build.
+- `runEmitPasses` 14.6G and `elabPrepare` 11.2G: the check's tag decision (`fnTagDecide` 3.4%
+  inclusive, `ftDecideByRule` 2.8%) is about 3 to 4% of the run, which FNREP R4-6 deletes.
+- Primitives, by self time: `nodeAt` 6.8%, `__grow_1__` 3.9%, `tyAt` 3.8%, the map helpers about 8%.
+
