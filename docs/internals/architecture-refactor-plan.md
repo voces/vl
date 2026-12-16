@@ -110,7 +110,7 @@ Update this table in the PR that moves an item.
    step is checked against:
    - L2 self-compile fuel (`self-compile-time.sh`);
    - `plumb-shape-cost.vl` fuel;
-   - `vl_scaling_shape_test.ts`;
+   - `tests/vl-scaling/scaling_shape.test.vl`;
    - seed size.
 4. **Shadow before switch.** Where a new producer replaces an old one (L1, L2 stage 3, L6), a
    shadow harness that is off by default runs first and prints every disagreement. A

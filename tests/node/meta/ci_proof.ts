@@ -82,7 +82,7 @@ const CI_RUNS: Record<string, string[]> = {
     "check --budget scripts/render-parse-budget-baseline.json --findings",
   ],
   "scaling shape": [
-    "run: deno test --preload tests/support/signal_guard.ts -A --no-check tests/vl_scaling_shape_test.ts",
+    "run: VL_WASM_TOOLS= VL_BINARYEN=unused bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm tests/vl-scaling",
   ],
   "deno lint": ["run: deno lint\n"],
   "node tests": ["- name: JS-side tests (node --test)", "run: npm run test:node"],

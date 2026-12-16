@@ -41,7 +41,7 @@ the module surface do not. Six of the top ten are that shape.
 | 5 | `lint()` walks the whole arena **seven times** and re-splits the source **four** ways (§5.1) | every keystroke in the editor pays it | M | med — merging walks reorders same-position ties | byte-identical `lint-self.sh` output, `vl_comment_budget_test.ts`, `deno task test` — **landed #2588, #2595, #2601** |
 | 6 | five ratchet scripts, one shape — **41 code lines verbatim in all four** lint ratchets, 134 shared by two (§7.3) | `--why` exists on 2 of 5 though CLAUDE.md asks for it on every one | M | low | every `--check` and `--write-baseline` unchanged; `vl_comment_budget_test.ts`, `tests/vl/kind_ladder.test.vl`, `vl_sentinel_index_test.ts` — **landed #2582, #2587** |
 | 7 | the test harness re-declares its footing: `const ROOT` in **59** files, `exists` verbatim in **56**, and **35 of 54** binary-spawning files pin neither `VL_STD` nor the shared helper (§7.4) | a bare `deno test` from a worktree grades the main repo's std | M | low | `deno task test` + ci-native unchanged; `nativeRelease.vl()` gains one env entry — **landed #2582** |
-| 8 | `vl_scaling_shape_test.ts` runs **three times per `gate.sh`**, concurrently with itself, and it is the ratio test (§7.2) | it failed at 2.73/2.50 inside the fan-out and passed alone | S | low | the gate table; the suite's own 9 cases — **landed #2592** |
+| 8 | `tests/vl-scaling/scaling_shape.test.vl` runs **three times per `gate.sh`**, concurrently with itself, and it is the ratio test (§7.2) | it failed at 2.73/2.50 inside the fan-out and passed alone | S | low | the gate table; the suite's own 9 cases — **landed #2592** |
 | 9 | `lsp/src/*.ts` (9,958 lines) is linted by **nothing** (§8.3) | one standing hit today | S | none | a gate row beside the existing `lsp typecheck` — **landed #2592** |
 | 10 | ✅ **LANDED (§8.1)** — one-entry prepared-state memo in `wasmChecker`, keyed on (source, entryKey, reader, reader generation) | a hover is 1 graph check, not 3; a keystroke burst 2, not 7; 26 modules 4,293 → 1,449 ms | M | med — the key needs the reader's identity AND a host bump | `tests/node/lsp_prepared_memo_wasm.ts`, the whole `lsp_*` family, the `lsp suites (ci list)` gate row — **landed #2593** |
 
@@ -549,7 +549,7 @@ report reads it. ~6 lines, no behaviour change, exit codes untouched.
 
 ### 7.2 The ratio test runs three times, concurrently with itself
 
-`tests/vl_scaling_shape_test.ts` matches `tests/` (the `deno task test` row), matches
+`tests/vl-scaling/scaling_shape.test.vl` matches `tests/` (the `deno task test` row), matches
 `tests/vl_*_test.ts` (the `ci-native` row), and has its own `scaling shape` row. All three run
 in the same fan-out: its nine test names appear in logs 0, 1 and 12 of one gate run. It is the
 one gate whose verdict is a **time ratio**, and three copies of it are three copies of the
@@ -633,7 +633,7 @@ and 87 hold 77%. By file:
 
 | file | summed | tests | mean |
 | --- | ---: | ---: | ---: |
-| `vl_scaling_shape_test.ts` | 32.1 s | 9 | 3,563 ms |
+| `tests/vl-scaling/scaling_shape.test.vl` | 32.1 s | 9 | 3,563 ms |
 | `vl_buffer_view_bounds_shape_test.ts` | 21.0 s | 18 | 1,167 ms |
 | `vl_buffer_view_bounds_contract_test.ts` | 12.0 s | 1 | 12,000 ms |
 | the four `cases_wasm_*` shards | 27.8 s | 2,356 | 12 ms |
@@ -738,7 +738,7 @@ throwaway and reproduced by the descriptions below; nothing in the repo was modi
 the shipped table; then a read-only replica of the same fan-out whose `run()` writes
 `"$(date) - $start"` and the rc into `$LOGS/$i.t` from **inside** the subshell, and whose
 report reads those files, for the per-gate column in §7.1. `scaling shape` alone:
-`deno test -A --no-check tests/vl_scaling_shape_test.ts` (load 115, 39 s, 9 passed). Seed
+`deno test -A --no-check tests/vl_scaling_shape_test.ts` (since ported to `tests/vl-scaling/scaling_shape.test.vl`) (load 115, 39 s, 9 passed). Seed
 build: `/usr/bin/time -f … bash scripts/refresh-compiler.sh` (load 2.06).
 
 **Test timings.** The `deno task test` and `ci-native` logs from the replica run, parsed for

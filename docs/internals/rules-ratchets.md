@@ -69,7 +69,7 @@ Why: [evidence](working-rules-evidence.md#gates).
   for survivors before relaunching: `ps -eo pid,etimes,args | grep "vl build" | grep -v grep`.
 * A hanging self-build is the FINDING (unbounded recursion or non-converging fixpoint).
 * Guards: `arena-scan-outside-pass` + `vl check --budget scripts/scan-budget-baseline.json` (count
-  may only fall); `tests/vl_scaling_shape_test.ts` (fuel ratios, `$VL_FUEL=1`);
+  may only fall); `tests/vl-scaling/scaling_shape.test.vl` (fuel ratios, `$VL_FUEL=1`);
   `scripts/self-compile-time.sh` (1.5× guest-FUEL baseline). Grade cost by fuel, not time.
 
 Why: [evidence](working-rules-evidence.md#cost-regression).

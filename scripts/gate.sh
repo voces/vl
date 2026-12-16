@@ -243,11 +243,6 @@ cpusec() { local tot=0 p m x
            for p in "$@"; do m=${p%%m*}; x=${p#*m}; x=${x%s}; tot=$(awk -v t="$tot" -v m="$m" -v x="$x" 'BEGIN { print t + m * 60 + x }'); done
            printf '%s' "$tot"; }
 
-# THE SCALING-SHAPE FILE runs only in its own row: its runtime pairs grade a CPU RATIO, and
-# measured concurrently with itself that grades the box (its compile pairs grade guest fuel,
-# which load cannot move). Row 1 ignores it.
-OWN_ROW='tests/vl_scaling_shape_test.ts'
-
 # THE CORPUS ORACLE (tests/cases_wasm_{0..3}_test.ts) is the V8 face of the ~5,300-fixture
 # tests/cases corpus, and it carries the corpus's content here: @error message text and spans,
 # @warning/@hint/@info, and an error-tier lint on a case that declares none. Neither face covers
@@ -255,9 +250,9 @@ OWN_ROW='tests/vl_scaling_shape_test.ts'
 # and the whole-graph `vl check` of a multi-file case (a mutation of each reds one face only).
 # GATE_V8_CORPUS=0 drops the oracle from row 1 (checks-suites runs it in CI).
 ORACLE=$(ls tests/cases_wasm_*_test.ts | paste -sd, -)
-[ "${GATE_V8_CORPUS:-1}" = 1 ] && ROW1_IGNORE="$OWN_ROW" || ROW1_IGNORE="$OWN_ROW,$ORACLE"
-# shellcheck disable=SC2086
-run "deno task test"           deno test --preload tests/support/signal_guard.ts -A --no-check --parallel --ignore="$ROW1_IGNORE" tests/
+ROW1_IGNORE=()
+[ "${GATE_V8_CORPUS:-1}" = 1 ] || ROW1_IGNORE=(--ignore="$ORACLE")
+run "deno task test"           deno test --preload tests/support/signal_guard.ts -A --no-check --parallel "${ROW1_IGNORE[@]}" tests/
 # The corpus alignment: `vl test` over tests/vl-align (scripts/lib/directives.vl).
 run "ci-native"                env VL_WASM_TOOLS= bash scripts/vl-test.sh "" "" tests/vl-align
 # tsc --noEmit over the root tree and lsp/ (deno-deprecation.md, "Typecheck and lint"). The
@@ -349,7 +344,8 @@ run "render-parse budget"      render_parse_budget
 # THE SHAPE FAMILY: pairs of the same work, one axis reshaped, graded on the ratio of
 # the compiler's guest FUEL (a count, so load cannot move it; the runtime pairs on CPU).
 # ~40 s, and it reds on the pre-#2419 compiler.
-run "scaling shape"            deno test --preload tests/support/signal_guard.ts -A --no-check tests/vl_scaling_shape_test.ts
+# Its own row: the runtime pairs grade a CPU ratio, which measured beside itself grades the box.
+run "scaling shape"            env VL_WASM_TOOLS= VL_BINARYEN=unused bash scripts/vl-test.sh "" "" tests/vl-scaling
 run "deno lint"                deno lint
 # The `node --test` files under tests/node/ (ci.yml's "JS-side tests" step).
 run "node tests"               env SELFHOST_NATIVE_ALIGN=1 npm run test:node

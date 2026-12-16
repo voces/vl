@@ -97,7 +97,7 @@ The design doc's D1090 warning applies: the reader asks `esRowFor`, never a walk
 bound, to be measured in step 0 and gated in the PR:
 - self-compile L2 fuel at or under +1% (the per-PR tier);
 - peak live at or under +0.5%;
-- a `tests/vl_scaling_shape_test.ts` pair (deep call chain against wide fan), which §C4 asks of
+- a `tests/vl-scaling/scaling_shape.test.vl` pair (deep call chain against wide fan), which §C4 asks of
   the PR that makes rows run on every program. Today they run only where a getter, hover or the
   dump asks.
 

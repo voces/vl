@@ -29,7 +29,7 @@ bytes its resident set grew since the previous one. Under the null collector, wh
 that growth is what the compiler allocated, so `profile-rank.vl -- <p.json> 30 --alloc` ranks
 functions by bytes. Read the INCL column: a sample's leaf is whatever ran when the epoch ticked,
 which is not always the allocator. Under `VL_FUEL=1`, `vl build` also prints `[alloc] guest:
-<bytes>`, the resident growth across the compile call, and `tests/vl_scaling_shape_test.ts`
+<bytes>`, the resident growth across the compile call, and `tests/vl-scaling/scaling_shape.test.vl`
 grades it under `VL_COMPILE_GC=null`. The default compile collector is COPYING (since
 2026-10-07), so an allocation profile or `[alloc]` reading needs `VL_COMPILE_GC=null` set
 by hand; under copying the resident set stops growing once the heap is sized. Under null
@@ -56,7 +56,7 @@ Notes, each of which cost something to learn:
 * **The first profiled run against a given seed re-JITs it.** Epoch instrumentation is a
   compilation setting, so it is part of the engine's precompile compatibility hash and lands
   the profiled seed at its OWN `.cwasm` sidecar — ~10 s once, milliseconds after that. A
-  normal run never reads it. The merge-gate guard is still `tests/vl_scaling_shape_test.ts`'s
+  normal run never reads it. The merge-gate guard is still `tests/vl-scaling/scaling_shape.test.vl`'s
   ratio, because a ratio needs no seed built with `--names`.
 * **Rank by SELF time, not inclusive.** A whole-arena scan called from one place shows up as
   ~all self; a dispatcher shows up as ~all inclusive. `profile-rank.vl` prints both.
@@ -201,7 +201,7 @@ owes.
 
 ## Measured 2026-09-05 — the third instance, and the one whose comment named the wrong table
 
-`tests/vl_scaling_shape_test.ts`'s `generic pins` axis carried a bar of 9.0 and a comment
+`tests/vl-scaling/scaling_shape.test.vl`'s `generic pins` axis carried a bar of 9.0 and a comment
 saying `collectA` "interns each pin through `tyTopIndexOf` … a linear scan of the type-name
 registry". It does not: `tyTopIndexOf` is a per-character bracket walk over a *string* with no
 table, and `grep -c tyTopIndexOf compiler/emit_collect.vl` is 0 — `perf-opportunities-2026-09.md`
@@ -805,7 +805,7 @@ A wall-time claim under 10% must be paired and interleaved (base then candidate 
 
 A map `.delete` anywhere in compiler/*.vl reserves the map delete family for every map program-wide (emit_sections.vl's reservation), about +0.5% fuel; prefer a stack or a tombstone.
 
-* **`tests/vl_scaling_shape_test.ts`** — nine pairs, the same work reshaped along one axis
+* **`tests/vl-scaling/scaling_shape.test.vl`** — nine pairs, the same work reshaped along one axis
   (functions, types, unions, call sites, closures, callback slots, modules, generic pins,
   covariant bindings; later pairs include calls to inferred-return callees and a list name
   shared across functions),

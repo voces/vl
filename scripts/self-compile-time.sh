@@ -25,7 +25,7 @@
 # slows the compiler BUILT from it — stage 3 runs the old compiler and stays fast, so an
 # L1-only check is vacuous for this class (CLAUDE.md, "A COST REGRESSION SHOWS UP ONE
 # BOOTSTRAP STEP LATE"; D1090 measured 32 s at L1 against 321 s at L2 for one ungated
-# collect pass). The shape family in tests/vl_scaling_shape_test.ts is the instrument that
+# collect pass). The shape family in tests/vl-scaling/scaling_shape.test.vl is the instrument that
 # says WHICH axis; this one only says the bootstrap got dearer.
 #
 # FUEL, NOT CPU SECONDS. `$VL_FUEL=1` makes the host meter the guest in wasmtime fuel, about
@@ -309,7 +309,7 @@ awk -v c="$FUEL" -v l="$LIMIT" 'BEGIN{exit !(c > l)}' && {
   echo "  Fuel is a count of guest work, so a busy box is NOT the explanation. A pass is"
   echo "  probably scaling with the program rather than with its input. Rank the run by"
   echo "  self time (docs/internals/profiling-the-compiler.md), and read"
-  echo "  tests/vl_scaling_shape_test.ts's failures for which axis. If the cost is accepted,"
+  echo "  tests/vl-scaling/scaling_shape.test.vl's failures for which axis. If the cost is accepted,"
   echo "  or the compiler genuinely got cheaper, re-baseline in the same PR with"
   echo "  scripts/self-compile-time.sh --write-baseline"
   exit 1

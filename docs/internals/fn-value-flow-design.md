@@ -464,7 +464,7 @@ the same slot.
 - The two plumb-shape units (`scripts/perf/gen-plumb-shape.vl`) are concrete `i64` code
   with no generics, no hole lambdas and no function values, so they skip it too.
 
-The bound is therefore a NEW `tests/vl_scaling_shape_test.ts` compile pair, `fn-flow`,
+The bound is therefore a NEW `tests/vl-scaling/scaling_shape.test.vl` compile pair, `fn-flow`,
 graded on the guest-fuel ratio like the rest. Its "many" arm is a chain of 64 higher-order
 functions with un-annotated function parameters, each forwarding to the next, plus a
 mutually recursive pair (one SCC) that writes the forwarded value into a module global. Its
