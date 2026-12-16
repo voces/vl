@@ -15,10 +15,12 @@ import {
 import {
   HOVER_BINDING,
   HOVER_BUILTIN,
+  HOVER_FIELD,
   HOVER_MEMBER,
   HOVER_NONE,
   HOVER_TYPE_NAME,
   symBindKindOf,
+  symFieldOwnerOf,
   symHoverAnswerAtTok,
   symIsWordTok,
   symOccBinding,
@@ -186,9 +188,17 @@ export function typeListing(rc: i32, root: i32): string {
       // A `type` declaration is a row where the ladder answers its name; a local one it cannot.
       const isDecl = occ >= 0 && symOccIsDeclAt(occ) == 1
         || typeNames.has(t) && ans.rung == HOVER_TYPE_NAME
+        || ans.rung == HOVER_FIELD
       if ans.rung != HOVER_NONE || isDecl {
         let kind = tyRungKind(ans.rung)
         let path = P.toks[t].text
+        // A field is named through the `type` that declares it, behind the declarations that
+        // enclose that type: `Point.x`, `f.Loc.lx`.
+        if ans.rung == HOVER_FIELD {
+          const outer = tyEnclosingDecl(decls, t)
+          const head = if outer >= 0 { paths[outer] + "." } else { "" }
+          path = head + symFieldOwnerOf(t) + "." + path
+        }
         if occ >= 0 && (ans.rung == HOVER_BINDING || isDecl) {
           const d = declOf[symOccBinding(occ)] ?? -1
           kind = "binding"
@@ -218,10 +228,29 @@ export function typeListing(rc: i32, root: i32): string {
   return out
 }
 
+// The index in `decls` of the tightest declaration whose node encloses token `tk`, or -1.
+function tyEnclosingDecl(decls: i32[], tk: i32): i32 {
+  let best = -1
+  let bestW = 0
+  let k = 0
+  while k < decls.length {
+    const node = symOccBinding(decls[k])
+    const lo = nodeStartTok(node)
+    const hi = nodeLastTok(node)
+    if lo >= 0 && tk > lo && tk <= hi && (best < 0 || hi - lo < bestW) {
+      best = k
+      bestW = hi - lo
+    }
+    k = k + 1
+  }
+  return best
+}
+
 // The kind word for an answer no declaration labels: the rung that gave it.
 function tyRungKind(rung: i32): string {
   if rung == HOVER_MEMBER { return "member" }
   if rung == HOVER_BUILTIN { return "builtin" }
+  if rung == HOVER_FIELD { return "field" }
   return "type"
 }
 
