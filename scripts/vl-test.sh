@@ -2,8 +2,8 @@
 # The `vl test` suite: every `*.test.vl` under a root, run by the native binary on a given seed.
 # Kind: harness
 #
-#   bash scripts/vl-test.sh [<vl> [<seed> [<root>]]]   (defaults: the dev tree's binary and seed,
-#                                                        root tests/vl)
+#   bash scripts/vl-test.sh [<vl> [<seed> [<root>...]]]   (defaults: the dev tree's binary and
+#                                                           seed, root tests/vl; a root may be a file)
 #
 # tests/vl-scripts holds the suites of the repo's own scripts and ratchets, a checks step of its own;
 # tests/vl-opt holds the -O builds and costly per-PR files, another;
@@ -24,11 +24,12 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 VL="${1:-scripts/vl-host/target/release/vl}"
 SEED="${2:-build/vl-compiler.wasm}"
-ROOT="${3:-tests/vl}"
+ROOTS=("${@:3}")
+[ "${#ROOTS[@]}" -eq 0 ] && ROOTS=(tests/vl)
 
-n=$(find "$ROOT" -name '*.test.vl' 2>/dev/null | wc -l)
+n=$(find "${ROOTS[@]}" -name '*.test.vl' 2>/dev/null | wc -l)
 if [ "$n" -eq 0 ]; then
-  echo "vl-test.sh: no *.test.vl under $ROOT" >&2
+  echo "vl-test.sh: no *.test.vl under ${ROOTS[*]}" >&2
   exit 1
 fi
 
@@ -56,7 +57,7 @@ fi
 WASM_TOOLS="${VL_WASM_TOOLS-$(command -v wasm-tools || bash scripts/fetch-wasm-tools.sh)}"
 VL_BIN="$(realpath "$VL")" VL_COMPILER_WASM="$(realpath "$SEED")" VL_TEST_TMP="$TMP/scratch" \
   VL_BINARYEN="$BINARYEN" VL_WASM_TOOLS="$WASM_TOOLS" VL_STD="$PWD/std" NO_COLOR=1 RUST_BACKTRACE=0 \
-  bash -c 'mkdir -p "$VL_TEST_TMP" && exec "$VL_BIN" test "$0" --compiler "$VL_COMPILER_WASM"' "$ROOT" \
+  bash -c 'mkdir -p "$VL_TEST_TMP" && exec "$VL_BIN" test "$@" --compiler "$VL_COMPILER_WASM"' sh "${ROOTS[@]}" \
   > "$LOG" 2>&1
 rc=$?
 cat "$LOG"

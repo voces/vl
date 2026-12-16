@@ -2,6 +2,7 @@
 // docs/spec/*.md that says what it prints and nothing it refuses, and compares. A spec edit the
 // oracle has not learned, or an oracle edit that breaks the spec, fails here. The examples it
 // cannot run yet are listed in SPEC_SKIPS by their first line, so the count can only grow.
+// Preflight: yes
 
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
