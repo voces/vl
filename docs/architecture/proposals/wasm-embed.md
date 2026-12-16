@@ -184,7 +184,9 @@ interruptible: one that loops does not return, and `--case-timeout` does not rea
 
 **Native host** (`scripts/vl-host/src/main.rs`). The rows join `HOST_FLOOR` beside `floor_io_write`.
 Each row is one request to the program's embed thread and one reply, with the program's thread
-waiting: one thread hop per floor call, and the per-element loops of `pushWasmCodePoints` and
+waiting: one thread hop per floor call. Each side polls its queue for 20 µs before it sleeps
+(`wasm_embed.rs:handoff`), so rows that follow each other hand over without a thread wake, about
+5 µs a nullary call; an idle side spins at most that long. The per-element loops of `pushWasmCodePoints` and
 `readWasmBytes` run on the embed thread with one typed guest call per element, as `StrIn` and
 `BytesOut` do without their bulk window. A program's embed thread
 (`scripts/vl-host/src/wasm_embed.rs`) alone owns its module table, instance table and next handle,
