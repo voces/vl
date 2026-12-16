@@ -354,7 +354,7 @@ function untakenInferSet(n: MatchExpr, ix: i32, k: i32) {
   for p in n.matchPats {
     const rows = shapeInferRows(p)
     if rows.length > 0 && shapeInferAt(p, k).length == 0 {
-      const got = inferPatBind(p, t)
+      const got = inferPatBind(p, t, k)
       if got != null {
         shapeInferSet(p, k, got)
       } else if shapeNullInferPat(p) {
@@ -436,11 +436,11 @@ function walk(ix: i32, at: Step): boolean {
   return stmtAlwaysExits(ix)
 }
 
-// What `infer` pattern `pat` binds at subject type `t` (T9.11): its names' types in row order, or
+// What `infer` pattern `pat` binds at subject type `t` under key `k` (T9.11): its names' types in row order, or
 // null when `t` does not fit. `(infer U) | null` fits a type that admits `null` and something
 // else; a list, map or set pattern fits that one kind of type, never a union of them; a `new`
 // type fits no `infer` pattern, only `_` and a pattern naming it.
-function inferPatBind(pat: i32, t: i32): i32[] | null {
+function inferPatBind(pat: i32, t: i32, k: i32): i32[] | null {
   if t < 0 || nomNameOfTy(t) != "" { return null }
   if shapeNullInferPat(pat) {
     const u = if tyHasNullMember(t) { nonNullTy(t) } else { t }
@@ -452,8 +452,11 @@ function inferPatBind(pat: i32, t: i32): i32[] | null {
     vars.push(shapeInferVarAt(r))
     got.push(-1)
   }
-  const p0 = shapePatTyOf(pat)
-  if p0 < 0 || !inferShapeBind(p0, t, vars, got) { return null }
+  const pb = shapePatTyOf(pat)
+  if pb < 0 { return null }
+  // The pattern's other parts may name the function's type parameters, read at key `k`.
+  const p0 = substTyDeep(pb, shapeKeyNames(k), shapeKeyTys(k))
+  if !inferShapeBind(p0, t, vars, got) { return null }
   for g in got {
     if g < 0 { return null }
   }
@@ -506,7 +509,7 @@ function subWordRefuse(rows: i32[], got: i32[], at: Step) {
 // binds with `infer` added to its bindings, each recorded at the key for the instance's readers.
 function armStep(pat: i32, t: i32, at: Step): Step {
   const rows = shapeInferRows(pat)
-  const got = if rows.length > 0 { inferPatBind(pat, t) } else { null }
+  const got = if rows.length > 0 { inferPatBind(pat, t, at.k) } else { null }
   if got == null { return at }
   if !shapeNullInferPat(pat) { subWordRefuse(rows, got, at) }
   shapeInferSet(pat, at.k, got)
@@ -620,7 +623,7 @@ function matchTaken(n: MatchExpr, ix: i32, k: i32): i32 {
 // fit one such type and no union of them, and `never` fits nothing.
 function fits(t: i32, pat: i32, k: i32): boolean {
   if t == TY_NEVER || pat < 0 || pat >= P.nodes.length { return false }
-  if shapeInferRows(pat).length > 0 { return inferPatBind(pat, t) != null }
+  if shapeInferRows(pat).length > 0 { return inferPatBind(pat, t, k) != null }
   const pn = nodeAt(pat)
   if pn is Ident { return pn.identName == "_" }
   if !(pn is IsExpr) { return false }

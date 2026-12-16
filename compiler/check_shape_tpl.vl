@@ -30,7 +30,7 @@ import { mkTyVarSlot } from "./check_subst"
 import { cstrOwnerTop } from "./check_cstr_rows"
 import { bndArmPop, bndArmPush } from "./check_iface"
 import { elabCapKey, elabCapLive } from "./check_elab_cap"
-import { i32ListHas } from "./listutil"
+import { i32ListHas, strListHas } from "./listutil"
 import { tErr } from "./check_relate_core"
 import {
   shapeArmAt,
@@ -54,9 +54,9 @@ import {
   tyAt,
   tyElemOf,
   tyKeyOf,
+  tyMentionsTyVarNamed,
   tyValOf,
 } from "./check_types"
-import { tyHasTyVar } from "./tyquery"
 
 // A type test `T is X` at node `ix`: a `boolean`, with its subject left unread. At an instance's
 // re-check the branch the discharge recorded is always taken, the other dead.
@@ -150,12 +150,15 @@ function armPatOf(t: i32, body: i32): i32 {
   return -1
 }
 
-// Refuses an `infer` name of pattern `pat` that stands below the pattern's own element, key or
-// value (`((infer E)[])[]`): T9.11's list, map and set patterns bind those slots only.
-export function shapeInferNestCheck(pat: i32) {
-  if shapeInferRows(pat).length == 0 || shapeNullInferPat(pat) { return 0 }
+// Refuses a pattern with `infer` names that is not one of T9.11's four: `(infer U) | null`, or a
+// list, map or set whose own element, key or value is one of its `infer` names or names none.
+export function shapeInferPatCheck(pat: i32) {
+  const rows = shapeInferRows(pat)
+  if rows.length == 0 || shapeNullInferPat(pat) { return 0 }
   const pt = shapePatTyOf(pat)
   if pt < 0 { return 0 }
+  const names: string[] = []
+  for r in rows { names.push(shapeRowTy[r]) }
   const t = tyAt(pt)
   const parts: i32[] = []
   if t is TyArray { parts.push(tyElemOf(t)) }
@@ -163,15 +166,25 @@ export function shapeInferNestCheck(pat: i32) {
     parts.push(tyKeyOf(t))
     if t.mSet == 0 { parts.push(tyValOf(t)) }
   }
+  let ok = parts.length > 0
   for q in parts {
-    if !(tyAt(q) is TyVar) && tyHasTyVar(q) {
-      return tErr(
-        "an `infer` name stands only as a list's element, a map's key or value, or a set's member",
-        pat,
-      )
-    }
+    const qt = tyAt(q)
+    const own = qt is TyVar && strListHas(names, qt.tvName)
+    if !own && inferNamed(q, names) { ok = false }
   }
-  return 0
+  if ok { return 0 }
+  return tErr(
+    "an `infer` pattern is `(infer U) | null`, or a list, map or set whose own element, key, value or member is the `infer` name",
+    pat,
+  )
+}
+
+// Whether type `q` names any of the `infer` names `names`.
+function inferNamed(q: i32, names: string[]): boolean {
+  for nm in names {
+    if tyMentionsTyVarNamed(q, nm) { return true }
+  }
+  return false
 }
 
 // Binds the `infer` names pattern `pat` of type match or link `test` names, in the type-name

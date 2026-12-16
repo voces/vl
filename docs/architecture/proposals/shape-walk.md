@@ -404,9 +404,10 @@ construct it cannot build, and each goes with the slice named:
     an `infer` name waits for INST I3.
   - *Patterns.* The discharge's fit and its bindings are one function over the pattern's banked
     type (`compiler/check_shape_discharge.vl:inferPatBind`), read by `fits`, `armStep` and
-    `untakenInferSet`. An `infer` name below a list's element, a map's key or value or a set's
-    member is refused where the pattern is banked
-    (`compiler/check_shape_tpl.vl:shapeInferNestCheck`), as T9.11 names four patterns.
+    `untakenInferSet`. A pattern holding an `infer` name that is not one of T9.11's four (a
+    union other than `| null`, a record, a nested `infer` name) is refused where the pattern is
+    banked (`compiler/check_shape_tpl.vl:shapeInferPatCheck`), so no pattern is read as one no
+    type fits.
   - *The null arm.* `shapeNullArmOf` reads the innermost frame over the subject that binds a
     `U`, so an inner arm over the same subject does not hide it.
 - **Emit side.** It reads the discharge's record in `elabRun` and in the IR builder, and adds the
