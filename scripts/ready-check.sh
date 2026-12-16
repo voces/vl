@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The one command a lane runs on the head it will send READY for (docs/internals/lane-brief.md).
 # Kind: ci
+# Use scripts/ready-check.vl instead; this copy remains until the switch is proven.
 #
 #     scripts/ready-check.sh [--sweep <path>...]
 #
