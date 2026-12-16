@@ -238,3 +238,10 @@ calls the walk all recorded; the gaps, each removed by the step named:
   through this page's conversion entry. It does not re-key the member, so one creation keeps one
   code entry. The elaboration and the IR must move in one step, because an instance keyed at the
   arrow and called at the arguments' `$fnsig` finds no unit.
+  The step waits on [FNREP R4-6](../fnrep/r4-6.md) step 2, which gives the class's signature before
+  mono: deleting either producer before it stops programs that run today. Deleting the
+  elaboration's alone stops `closures/hole-fn-choices-handed-a-set-at-two-instances.vl`,
+  `closures/shared-type-param-generic-and-union-fn-called-at-two-types.vl`,
+  `eval-order/stackify-valued-if-arguments-no-temps.vl` and the distilled classes
+  `d15068_mix_first_let`, `d15068_mix_first_literal`, `d15068_mix_first_param` and
+  `lt_r2a_053` to `lt_r2a_055`; that set keeps running through the step.
