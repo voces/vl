@@ -6,6 +6,7 @@ import { fnTagTyIsTagged } from "./check_fn_tag_facts"
 // as IR shadow rows. The rep rule is the IR decision's own (`fnrep_state.vl:fnrepRepOf`).
 import {
   BinExpr,
+  Block,
   Call,
   FuncDecl,
   Ident,
@@ -16,6 +17,7 @@ import {
   NullLit,
   P,
   Program,
+  RetStmt,
   Spread,
   i32ToStr,
   memberCallRecvOf,
@@ -32,7 +34,7 @@ import { tyToStr } from "./check_types"
 import { nodeTyIxOf } from "./check_node_tys"
 import { fnStmts } from "./emit_state"
 import { nonNullTy } from "./tyquery"
-import { ekDecl, ekNames, ekTys, elabKeyAtPos } from "./emit_elab"
+import { ekDecl, ekNames, ekTys, elabKeyAtPos, elabRetOf } from "./emit_elab"
 import { crBodyReads } from "./check_capture_widen"
 import { cwEnclosingFnOf } from "./check_write_scan"
 import { identDeclOf } from "./symbols"
@@ -59,6 +61,8 @@ let feSlotDecl: {[i32]: boolean} = Map()
 let feDeclPk: {[i32]: string[]} = Map()
 // The identifier reads a listed move or a call's callee consumes; any other read of a place escapes.
 let feMoved: {[i32]: boolean} = Map()
+// The instances whose result is a set of functions: each has a result place, `R<k>`.
+let feResult: {[i32]: boolean} = Map()
 
 // Clears the early decision, once per program.
 export function fnrepEarlyReset() {
@@ -70,6 +74,7 @@ export function fnrepEarlyReset() {
   feSlotDecl = Map()
   feDeclPk = Map()
   feMoved = Map()
+  feResult = Map()
   return 0
 }
 
@@ -125,6 +130,9 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
       }
       i = i + 1
     }
+    // An instance whose result is a set of functions has a result place.
+    const rt = if dn is FuncDecl { elabRetOf(k) } else { -1 }
+    if rt >= 0 && elabFnSetOf(nonNullTy(rt)).length > 0 { feResult[k] = true }
     k = k + 1
   }
   // The module scope is the frame with no key; each instance's body is its own frame.
@@ -231,11 +239,20 @@ function earlyFrame(
 ) {
   // Instances of one declaration share its body's nodes: each frame reads its own moves.
   feMoved = Map()
+  // An expression body is the frame's returned value.
+  const bn = if body >= 0 && body < P.nodes.length { nodeAt(body) } else { null }
+  if k >= 0 && !(bn is Block) && (feResult[k] ?? false) {
+    earlyMove(up, ext, "R" + i32ToStr(k), body, params, k)
+  }
   const xs: i32[] = [body]
   while xs.length > 0 {
     const x = xs.pop() ?? -1
     const xn = if x >= 0 && x < P.nodes.length { nodeAt(x) } else { null }
     if xn is FuncDecl { continue }
+    // A returned value moves into the frame's result place.
+    if xn is RetStmt && xn.retArg >= 0 && (feResult[k] ?? false) {
+      earlyMove(up, ext, "R" + i32ToStr(k), xn.retArg, params, k)
+    }
     // A local holding a function is a place of its own: each write moves into it.
     if xn is LetDecl && xn.letInit >= 0 && earlyHoldsFn(x, k) {
       earlyMove(up, ext, earlyLocal(k, x), xn.letInit, params, k)
@@ -350,6 +367,22 @@ function earlyMove(
   if nodeIsValueJoin(v) {
     for arm in valueJoinArmValues(v) { earlyMove(up, ext, pk, arm, params, k) }
     return 0
+  }
+  // A call's value is each reached instance's result: one storage with the place it moves into.
+  if vn is Call {
+    const rs = instCallReachFull(v, k)
+    let all = rs.length > 0
+    for k2 in rs {
+      if !(feResult[k2] ?? false) { all = false }
+    }
+    if all {
+      for k2 in rs {
+        const a = rootFind(up, "R" + i32ToStr(k2))
+        const b = rootFind(up, pk)
+        if a != b { up[a] = b }
+      }
+      return 0
+    }
   }
   if vn is Ident {
     feMoved[v] = true
