@@ -11,9 +11,16 @@
   `"none"` alone, not the three-member union of the design, so a program cannot name a kind the
   host does not bind. Steps 3 and 4 widen it: only a caller that matches exhaustively over
   `WasmImportKind`, or narrows it to `"none"`, observes that, and it observes it as a check error.
-  `wasmGlobal`, `wasmRecorded` and `wasmStdout` land with the rows that serve them.
-- **Seven floor rows.** `__wasm_compile__`, `__wasm_instantiate__`, `__wasm_call__`,
-  `__wasm_push__`, `__wasm_read__`, `__wasm_drop__` and `__wasm_error__`. A row answers one value,
+  `wasmRecorded` lands with the row that serves it.
+- **Step 3's surface.** `WasmImportKind` widens to `"none" | "program"`, with `wasmGlobal` and
+  `wasmStdout` and their rows `__wasm_global__` (`(i32, u8[]) => i64`) and `__wasm_stdout__`
+  (`(i32) => u8[]`). "program" binds `std:io`'s three rows and the window drain only. The print
+  family and `__trap_flush__` that `vl build` still declares are bound as one arm
+  (`bind_print_until_2b`), which the IO lane's step 2b deletes: a print answers `link` at its first
+  call, so `bench-fuel.vl`'s benchmarks, which print, stay on `alloc-census.ts` until then.
+- **Nine floor rows.** `__wasm_compile__`, `__wasm_instantiate__`, `__wasm_call__`,
+  `__wasm_push__`, `__wasm_read__`, `__wasm_global__`, `__wasm_stdout__`, `__wasm_drop__` and
+  `__wasm_error__`. A row answers one value,
   so its outcome sits in a per-program cell that `__wasm_error__` reads: empty after a success,
   else a kind byte and the message. Kind 0 is a misuse (an unknown, dropped or wrong-kind handle,
   or an unknown import kind) and std calls `__trap__` with its message (STD2.4); 1 to 5 are

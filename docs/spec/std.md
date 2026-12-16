@@ -276,7 +276,7 @@ marked *(type)* is a type; *(re)* means the module re-exports it from the module
 | `std:time` | the host's wall clock and monotonic clock | `now`; `nowMillis`, `monotonicNanos` *(host imports)*; `Instant`, `Duration` *(re, std:date)* |
 | `std:utf16` | strings as UTF-16 code units, and back | `Utf16Error` *(type)*, `utf16Length`, `encodeUtf16`, `decodeUtf16`, `decodeUtf16Lossy` |
 | `std:utf8` | strings as UTF-8 bytes, and back | `Utf8Error` *(type)*, `utf8Length`, `encodeUtf8`, `decodeUtf8`, `decodeUtf8At`, `decodeUtf8Lossy` |
-| `std:wasm` | a WebAssembly module loaded into this program ([STD3.8](#std3-8)) | `WasmModule`, `WasmInstance`, `WasmImportKind`, `WasmErrorKind`, `WasmError` *(types)*; `compileWasm`, `instantiateWasm`, `callWasm`, `callWasmVoid`, `pushWasmCodePoints`, `readWasmBytes`, `dropWasm` |
+| `std:wasm` | a WebAssembly module loaded into this program ([STD3.8](#std3-8)) | `WasmModule`, `WasmInstance`, `WasmImportKind`, `WasmErrorKind`, `WasmError` *(types)*; `compileWasm`, `instantiateWasm`, `callWasm`, `callWasmVoid`, `pushWasmCodePoints`, `readWasmBytes`, `wasmGlobal`, `wasmStdout`, `dropWasm` |
 
 <a id="std3-1"></a>**STD3.1** Two std modules may export functions of one name when their first parameters are
 disjoint. A program may import both, and a method call picks by the receiver.
@@ -559,16 +559,20 @@ const t: string = stdin.readLine() // refused: `t`: expected string, got string 
 <a id="std3-8"></a>**STD3.8** `std:wasm` loads a WebAssembly module into the running program and calls its
 exports. `compileWasm(bytes)` validates and compiles a module. `instantiateWasm(m, kind)` makes
 an instance with its own state and runs its start function, with its imports bound as the kind
-says: `"none"`, or **[planned]** `"recorder"` or `"program"`. A trap in the start function
-answers `trap`; no instance is made, and what it wrote to standard output is lost.
+says: `"none"` binds nothing; `"program"` binds `std:io`, with standard input empty, standard
+output kept and standard error passed through, so a guest built by `vl build` runs; **[planned]**
+`"recorder"`. An import the kind does not bind answers `link`, naming it. A trap in the start
+function answers `trap`; no instance is made, and what it wrote to standard output is lost.
 `callWasm(i, name, args)` calls an export that takes only `i32`s and answers one `i32`;
 `callWasmVoid` calls one that answers nothing. `pushWasmCodePoints(i, name, text)` calls a
 one-`i32` export once per code point of `text`. `readWasmBytes(i, len, at, args)` collects the
-bytes that a length export and a per-byte export hand out. **[planned]** `wasmGlobal(i, name)`
-reads an `i32` or `i64` exported global. A guest's failure is a `WasmError` whose `kind` says
-which: `compile`, `link`, `trap`, `export` or `value` ([STD2.4](#std2-4)). A guest's trap is not a
-trap of the program ([diagnostics.md §D6.1](diagnostics.md#d6-1)), and the instance stays usable
-after it. `dropWasm(i)` frees an instance. Using a dropped or unknown handle is a bug in the
+bytes that a length export and a per-byte export hand out. `wasmGlobal(i, name)` reads an `i32`
+or `i64` exported global as an `i64`. `wasmStdout(i)` answers the bytes a `"program"` instance
+wrote to standard output, as written; on an instance of another kind it traps. A guest's failure
+is a `WasmError` whose `kind` says which: `compile`, `link`, `trap`, `export` or `value`
+([STD2.4](#std2-4)). A guest's trap is not a trap of the program
+([diagnostics.md §D6.1](diagnostics.md#d6-1)): the reason a `"program"` guest gives is the
+`msg`, and nothing reaches the program's standard error. The instance stays usable after it. `dropWasm(i)` frees an instance. Using a dropped or unknown handle is a bug in the
 program and traps. `vl run` and `vl test` provide the module, and `vl run --engine=node|bun|deno` (or
 `js`) and the JavaScript loader refuse a program that imports it ([STD2.7](#std2-7)). **[planned]** A `WasmModule` or
 `WasmInstance` is made only by `std:wasm`, and `7 as WasmInstance` outside it is refused.

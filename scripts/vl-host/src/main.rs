@@ -5645,6 +5645,8 @@ const HOST_FLOOR: &[(&str, FloorFn)] = &[
     ("__wasm_call__", floor_wasm_call),
     ("__wasm_push__", floor_wasm_push),
     ("__wasm_read__", floor_wasm_read),
+    ("__wasm_global__", floor_wasm_global),
+    ("__wasm_stdout__", floor_wasm_stdout),
     ("__wasm_drop__", floor_wasm_drop),
     ("__wasm_error__", floor_wasm_error),
 ];
@@ -6336,7 +6338,7 @@ fn wasm_i32(v: &Val) -> Result<i32> {
 fn wasm_answer(out: wasm_embed::Out) -> Val {
     match out {
         wasm_embed::Out::I32(n) => Val::I32(n),
-        wasm_embed::Out::Bytes(_) => Val::I32(-1),
+        wasm_embed::Out::I64(_) | wasm_embed::Out::Bytes(_) => Val::I32(-1),
     }
 }
 
@@ -6388,7 +6390,28 @@ fn floor_wasm_read(f: &Floor, c: &mut Caller<'_, ()>, args: &[Val], results: &mu
     };
     let bytes = match f.wasm.row(req)? {
         wasm_embed::Out::Bytes(b) => b,
-        wasm_embed::Out::I32(_) => Vec::new(),
+        _ => Vec::new(),
+    };
+    results[0] = f.u8_list(c, &bytes)?;
+    Ok(())
+}
+
+/// `__wasm_global__(instance, name)` — the exported global's value, or 0 with the cell set.
+fn floor_wasm_global(f: &Floor, c: &mut Caller<'_, ()>, args: &[Val], results: &mut [Val]) -> Result<()> {
+    let req = wasm_embed::Req::Global { inst: wasm_i32(&args[0])?, name: read_u8_list(c, &args[1])? };
+    results[0] = match f.wasm.row(req)? {
+        wasm_embed::Out::I64(v) => Val::I64(v),
+        _ => Val::I64(0),
+    };
+    Ok(())
+}
+
+/// `__wasm_stdout__(instance)` — a "program" guest's kept standard output, or EMPTY with the
+/// cell set.
+fn floor_wasm_stdout(f: &Floor, c: &mut Caller<'_, ()>, args: &[Val], results: &mut [Val]) -> Result<()> {
+    let bytes = match f.wasm.row(wasm_embed::Req::Stdout(wasm_i32(&args[0])?))? {
+        wasm_embed::Out::Bytes(b) => b,
+        _ => Vec::new(),
     };
     results[0] = f.u8_list(c, &bytes)?;
     Ok(())

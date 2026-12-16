@@ -82,12 +82,12 @@ tool. Node means Node 24, the one version CI pins (#12050).
 
 The two that remain both load the seed in-process, both are live, and each ports to VL with the
 `std:wasm` step that serves it (`docs/architecture/proposals/wasm-embed.md`; D19612). The pin-guard
-and probe-rollback censuses are VL (`std:wasm` step 1), and so is the shared-instance differential
-(step 2).
+and probe-rollback censuses are VL (`std:wasm` step 1), and so are the shared-instance differential
+(step 2) and the allocation census the L2 tripwire runs (`alloc-census-run.vl`, step 3).
 
 | Script | Runs it | Needs from the module |
 |---|---|---|
-| `scripts/alloc-census.ts` | `self-compile-time.sh` (CI L2 tripwire), `bench-fuel.vl` (the `bench fuel` row) | the `__ac_*` counter globals after a run (coordinator ruling, 2026-12-06: a print import would move the counted function indices) |
+| `scripts/alloc-census.ts` | `bench-fuel.vl` (the `bench fuel` row), whose benchmarks print, which a "program" guest answers `link` | the `__ac_*` counter globals after a run (coordinator ruling, 2026-12-06: a print import would move the counted function indices) |
 | `scripts/fn-coverage.ts` | by hand; `profiling-the-compiler.md` | the `--log-execution` import, supplied by the host |
 
 Shell scripts follow the same rule ("all code that can be VL is VL"). Two kinds wait:
