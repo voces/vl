@@ -6,7 +6,7 @@
 
 **Invariant.** The IR builder reads only types (through the instance reader) and registry rows,
 never a legacy rep classifier, and lowering is an exhaustive match over op × rep kind with no
-catch-all arm.
+catch-all arm. Every streamed trap reason ends at `__trap_flush__`, never at `__print_str_flush__`.
 
 ## How it works
 
@@ -99,10 +99,12 @@ over the rep kind in the same form, so a new rep breaks the self-compile the sam
 
 **Trap reasons.** Every streamed trap reason ([diagnostics.md D6.1](../../spec/diagnostics.md#d6-1))
 ends at `__trap_flush__`, never at `__print_str_flush__`, and no streamer reads a fallback. The
-print scan gives that import its index before any unit is built, whenever a reason streamer is
-reachable: a `__trap__` with a reason, a checked `as!`, a guarded global, or a refused instance's
-trap body. A streamer is the `print` node `trapMessage` builds, or one of the `as!`, guarded-global
-and map-probe helpers.
+print scan gives that import its index before any unit is built, over every node rather than the
+reachable units: a `__trap__` with a reason, a checked `as!`, a guarded global, or a refused
+instance's trap body. Over-reserving costs one unused import; under-reserving would be a call to a
+missing index. A streamer is the `print` node `trapMessage` builds, or the `as!` or guarded-global
+helper; the map-probe helper, an internal-invariant trap, streams a reason only when the import is
+already reserved and reserves nothing itself.
 
 ## Interface
 
@@ -152,6 +154,8 @@ and no host could tell the two apart.
 
 Partial: every unit goes through the IR, but the builder is not yet a closed language and the
 lowering is exhaustive over ops only.
+- The map probe's full-table trap carries a reason only in a program that already reserves the
+  trap-reason import.
 - Copy loops not matched yet, each left rolled: a bound re-read each test (`i < xs.length`),
   inclusive tests, a list read through a field, an element bound to a name, a body with
   `continue`, and loops that appear only after inlining; removed by deciding the loop shape after
