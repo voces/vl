@@ -600,7 +600,6 @@ import {
   helpMapResizeIntFn,
   helpMapResyncFn,
   helpStrBytesFn,
-  helpStrConcatFn,
   helpStrEqFn,
   helpStrHashFn,
   helpStrIndexOfFn,
@@ -16126,14 +16125,6 @@ export function strCatPartsOf(binIx: i32, fnIx: i32): i32[] {
   return parts
 }
 
-// Joins the `n` string parts on the stack: one is the value, two go through the shared
-// `__str_concat__` helper, more through one sized copy (`emitStrCatN`).
-export function strCatTail(n: i32) {
-  if n > 2 { return emitStrCatN(n) }
-  if n == 2 { fbCall(helpStrConcatFn()) }
-  return 0
-}
-
 // Flatten the maximal string `+` chain rooted at `binIx` into its operand expressions,
 // left to right, into `parts`. A node is chain-interior exactly when `exprIsStrConcat`
 // claims it — the same predicate that routes `+` here — so the walk and the dispatch
@@ -16158,8 +16149,8 @@ function strCatSide(ix: i32, fnIx: i32, parts: i32[]) {
 
 // Part slot `i` of the n-ary concat pool, minted on demand into the lazy list frame
 // (`liBack` code 18) and cached for the rest of the function. One pool serves every
-// nesting depth: `emitStrCatN` evaluates every part onto the stack before writing a
-// single slot, so a nested chain has finished with the pool before the outer chain touches it.
+// nesting depth: every part is on the stack before a slot is written (`emit_str_parts.vl`),
+// so a nested chain has finished with the pool before the outer chain touches it.
 export function strCatSlot(i: i32) {
   while strCatSlotIx.length <= i {
     liKinds.push("list")
@@ -16168,57 +16159,6 @@ export function strCatSlot(i: i32) {
     strCatSlotIx.push(listIdxScratchBase + liKinds.length)
   }
   return strCatSlotIx[i]
-}
-
-// Lower an n-part (n >= 3) string chain: evaluate the parts left to right (each exactly
-// once, in source order), sum their lengths, allocate one exact-fit backing, `array.copy`
-// each part in at a running offset, and wrap one header. All n values reach the stack
-// first and are popped into slots deepest-last (§G6), so no scratch write straddles an operand evaluation.
-function emitStrCatN(n: i32) {
-  let j = n - 1
-  while j >= 0 {
-    fbLocalSet(strCatSlot(j))
-    j = j - 1
-  }
-  fbLocalGet(strCatSlot(0))
-  fbStrLen()
-  let k = 1
-  while k < n {
-    fbLocalGet(strCatSlot(k))
-    fbStrLen()
-    fbI32Bin(106) // i32.add
-    k = k + 1
-  }
-  fbLocalTee(strScr() + 3) // strScrI0 = the total length
-  fbArrayNewDefault(sBackTy())
-  fbLocalSet(strScr() + 2) // strScrOut = the one exact-fit backing
-  fbI32Const(0)
-  fbLocalSet(strScr() + 4) // strScrI1 = the running destination offset
-  let m = 0
-  while m < n {
-    fbLocalGet(strScr() + 2)
-    fbLocalGet(strScr() + 4)
-    fbLocalGet(strCatSlot(m))
-    fbStrBack()
-    fbLocalGet(strCatSlot(m))
-    fbStrStart()
-    fbLocalGet(strCatSlot(m))
-    fbStrLen()
-    fbArrayCopy(sBackTy(), sBackTy())
-    if m + 1 < n {
-      fbLocalGet(strScr() + 4)
-      fbLocalGet(strCatSlot(m))
-      fbStrLen()
-      fbI32Bin(106) // i32.add
-      fbLocalSet(strScr() + 4)
-    }
-    m = m + 1
-  }
-  fbLocalGet(strScr() + 2)
-  fbI32Const(0)
-  fbLocalGet(strScr() + 3)
-  fbStrNew()
-  return 0
 }
 
 // ── the loop-local string accumulator ────────────────────────────────────────
@@ -16446,6 +16386,11 @@ let saSites: i32[] = []
 // The sites among `saSites` outside any loop, whose buffer and frontier are module globals: a
 // function called from a caller's loop starts each call with a fresh frame (D2669).
 let saGlobal: {[i32]: boolean} = Map()
+
+// Whether site `binIx`'s buffer and frontier are module globals: a site outside a loop.
+export function strSiteIsGlobal(binIx: i32): boolean {
+  return saGlobal.has(binIx)
+}
 
 // True if `a` and `b` spell the same place: one node, or equal non-empty `strPlaceKey`s.
 function strSamePlace(a: i32, b: i32): boolean {
@@ -16675,7 +16620,7 @@ function strSiteOfRhsOf(rhsIx: i32, fnIx: i32, ask: boolean): i32 {
 
 // The site's `SB` local (`liBack` 24, keyed by the assignment node); `SE` is the next
 // slot. Minted on first use and reused for the rest of the function.
-function strSiteSlot(binIx: i32): i32 {
+export function strSiteSlot(binIx: i32): i32 {
   let i = 0
   while i < liBack.length {
     if liBack[i] == 24 && liSlots[i] == binIx {
@@ -16690,168 +16635,6 @@ function strSiteSlot(binIx: i32): i32 {
   liSlots.push(binIx)
   liBack.push(25)
   return listIdxScratchBase + liKinds.length - 1
-}
-
-// A site's buffer or frontier read and write: a local, or the module global of a site outside a loop.
-function siteGet(i: i32, glob: boolean) {
-  if glob { fbGlobalGet(i) } else { fbLocalGet(i) }
-  return 0
-}
-function siteSet(i: i32, glob: boolean) {
-  if glob { fbGlobalSet(i) } else { fbLocalSet(i) }
-  return 0
-}
-
-// Joins the `n` string parts on the stack into site `binIx`'s buffer under `mode`.
-export function strSiteCatTail(n: i32, mode: i32, binIx: i32) {
-  let j = n - 1
-  while j >= 0 {
-    fbLocalSet(strCatSlot(j))
-    j = j - 1
-  }
-  const glob = saGlobal.has(binIx)
-  const sb = if glob { synthSitePairIdx(binIx) } else { strSiteSlot(binIx) }
-  const se = sb + 1
-  let acc = 0
-  if mode == 2 { acc = n - 1 }
-  // I0 = the added length: every part but the accumulator.
-  fbI32Const(0)
-  let k = 0
-  while k < n {
-    if k != acc {
-      fbLocalGet(strCatSlot(k))
-      fbStrLen()
-      fbI32Bin(106) // i32.add
-    }
-    k = k + 1
-  }
-  fbLocalSet(strScr() + 3)
-  fbLocalGet(strCatSlot(acc))
-  fbStrLen()
-  fbLocalSet(strScr() + 4) // I1 = the accumulator's length
-  fbLocalGet(strCatSlot(acc))
-  fbStrStart()
-  fbLocalSet(strScr() + 6) // I3 = its start
-  fbLocalGet(strCatSlot(acc))
-  fbStrBack()
-  fbLocalSet(strScr() + 2) // OUT = its backing
-  // I2 = ours: this site's buffer, and a view whose edge is the frontier.
-  fbLocalGet(strScr() + 2)
-  siteGet(sb, glob)
-  fbRefEq()
-  fbLocalGet(strScr() + 6)
-  if mode == 1 {
-    fbLocalGet(strScr() + 4)
-    fbI32Bin(106)
-  }
-  siteGet(se, glob)
-  fbI32Bin(70)  // i32.eq
-  fbI32Bin(113) // i32.and
-  fbLocalSet(strScr() + 5)
-  // Grow unless ours and the slack on the growing side holds the parts.
-  fbLocalGet(strScr() + 5)
-  if mode == 1 {
-    fbLocalGet(strScr() + 6)
-    fbLocalGet(strScr() + 4)
-    fbI32Bin(106)
-    fbLocalGet(strScr() + 3)
-    fbI32Bin(106)
-    fbLocalGet(strScr() + 2)
-    fbArrayLen()
-    fbI32Bin(76) // i32.le_s
-  } else {
-    fbLocalGet(strScr() + 6)
-    fbLocalGet(strScr() + 3)
-    fbI32Bin(78) // i32.ge_s
-  }
-  fbI32Bin(113)
-  fbI32Eqz()
-  fbIf(64) // void
-  fbLocalGet(strScr() + 2)
-  fbLocalSet(strScr() + 7) // ABK = the old backing
-  fbLocalGet(strScr() + 4)
-  fbLocalGet(strScr() + 3)
-  fbI32Bin(106)
-  fbI32Const(1)
-  fbI32Bin(116)
-  fbI32Const(16)
-  fbI32Bin(106) // 2 * (len + added) + 16: a full hit doubles
-  fbLocalGet(strScr() + 4)
-  fbLocalGet(strScr() + 3)
-  fbI32Bin(106) // len + added: a miss is exact-fit
-  fbLocalGet(strScr() + 5)
-  fbSelect()
-  fbArrayNewDefault(sBackTy())
-  fbLocalTee(strScr() + 2)
-  siteSet(sb, glob)
-  if mode == 2 {
-    // A prepend buffer keeps its value at the END, its slack in front.
-    fbLocalGet(strScr() + 2)
-    fbArrayLen()
-    fbLocalGet(strScr() + 4)
-    fbI32Bin(107) // i32.sub
-    fbLocalSet(strScr() + 5)
-  } else {
-    fbI32Const(0)
-    fbLocalSet(strScr() + 5)
-  }
-  fbLocalGet(strScr() + 2)
-  fbLocalGet(strScr() + 5)
-  fbLocalGet(strScr() + 7)
-  fbLocalGet(strScr() + 6)
-  fbLocalGet(strScr() + 4)
-  fbArrayCopy(sBackTy(), sBackTy())
-  fbLocalGet(strScr() + 5)
-  fbLocalSet(strScr() + 6)
-  fbEnd()
-  // I3 becomes the result's start and I2 the first write offset; SE the new frontier.
-  if mode == 1 {
-    fbLocalGet(strScr() + 6)
-    fbLocalGet(strScr() + 4)
-    fbI32Bin(106)
-    fbLocalTee(strScr() + 5)
-    fbLocalGet(strScr() + 3)
-    fbI32Bin(106)
-    siteSet(se, glob)
-  } else {
-    fbLocalGet(strScr() + 6)
-    fbLocalGet(strScr() + 3)
-    fbI32Bin(107)
-    fbLocalTee(strScr() + 6)
-    fbLocalTee(strScr() + 5)
-    siteSet(se, glob)
-  }
-  let m = 0
-  let left = n - 1
-  while m < n {
-    if m != acc {
-      fbLocalGet(strScr() + 2)
-      fbLocalGet(strScr() + 5)
-      fbLocalGet(strCatSlot(m))
-      fbStrBack()
-      fbLocalGet(strCatSlot(m))
-      fbStrStart()
-      fbLocalGet(strCatSlot(m))
-      fbStrLen()
-      fbArrayCopy(sBackTy(), sBackTy())
-      left = left - 1
-      if left > 0 {
-        fbLocalGet(strScr() + 5)
-        fbLocalGet(strCatSlot(m))
-        fbStrLen()
-        fbI32Bin(106)
-        fbLocalSet(strScr() + 5)
-      }
-    }
-    m = m + 1
-  }
-  fbLocalGet(strScr() + 2)
-  fbLocalGet(strScr() + 6)
-  fbLocalGet(strScr() + 4)
-  fbLocalGet(strScr() + 3)
-  fbI32Bin(106)
-  fbStrNew()
-  return 0
 }
 
 // The start scan's answer kept from the scan run before the claims (`strAccStartKeep`), taken
