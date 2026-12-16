@@ -18,8 +18,11 @@ import {
 } from "./wasm_names"
 import { newScanState, optInBytes, optOutSet, runOnceSet, scanModule } from "./opt_scan"
 
-// Trips a chunk runs per call before it hands control back to its driver.
+// Trips a counted call of a chunk runs before it hands control back to its driver.
 export const CHUNK_TRIPS = 65536
+// Calls a driver makes in counted mode; later calls run the loop's copy with no counter, by
+// then optimised, since V8 swaps in optimised code at a call.
+export const CHUNK_CALLS = 64
 // V8's cap on a function's parameters and on its results.
 const MAX_VALUES = 1000
 
@@ -414,6 +417,9 @@ function writeDriver(r: Region, f: i32, locals: i32[], out: u8[]) {
   const head: i32[] = []
   for t in r.params { head.push(addLocal(locals, nullOf(t))) }
   const status = addLocal(locals, 0x7f)
+  // The calls made so far, which choose the copy; it is never reset, so a loop entered again
+  // keeps the copy with no counter.
+  const calls = addLocal(locals, 0x7f)
   const slots: i32[] = []
   for t in slotTypes(r) { slots.push(addLocal(locals, t)) }
   setLocals(out, head, [])
@@ -421,8 +427,18 @@ function writeDriver(r: Region, f: i32, locals: i32[], out: u8[]) {
   out.push(0x40)
   for l in head { getLocal(out, l) }
   for l in r.carried { getLocal(out, l) }
+  getLocal(out, calls)
+  out.push(0x41)
+  putSleb(out, CHUNK_CALLS)
+  out.push(0x49)
   out.push(0x10)
   putUleb(out, f)
+  getLocal(out, calls)
+  out.push(0x41)
+  out.push(1)
+  out.push(0x6a)
+  out.push(0x21)
+  putUleb(out, calls)
   setLocals(out, slots, [])
   out.push(0x21)
   putUleb(out, status)
@@ -532,6 +548,8 @@ function buildChunk(
     ctypes.push(nullOf(locals[l]))
     if isNonNull(declared[l]) { nullable[l] = true }
   }
+  // The last parameter chooses the copy: the counted loop, or the one with no counter.
+  const mode = addLocal(ctypes, 0x7f)
   const nParams = ctypes.length
   // Every other local the loop names keeps its declared type; the loop only writes it.
   const c0 = wcNew(b, r.at, r.end)
@@ -572,13 +590,15 @@ function buildChunk(
   }
   out.push(0x02)
   putBlockType(out, r.results)
-  let p = 0
-  while p < r.params.length {
-    getLocal(out, p)
-    if isNonNull(r.params[p]) { out.push(0xd4) }
-    p = p + 1
-  }
-  copyLoop(d, origin, r, b, map, nullable, counter, head, slots, out, ins, outs)
+  getLocal(out, mode)
+  out.push(0x04)
+  putBlockType(out, r.results)
+  pushLoopParams(out, r)
+  copyLoop(d, origin, r, b, map, nullable, counter, head, slots, true, out, ins, outs)
+  out.push(0x05)
+  pushLoopParams(out, r)
+  copyLoop(d, origin, r, b, map, nullable, counter, head, slots, false, out, ins, outs)
+  out.push(0x0b)
   // Each wrapper's end, innermost first, stores its values and returns its status.
   out.push(0x0b)
   let at = r.params.length
@@ -609,6 +629,16 @@ function buildChunk(
   // Its own loops one level in move again; its main loop does not.
   rewriteBody(mm.bodies.length - 1, 1)
   return f
+}
+
+// The loop's parameters, from the chunk's first parameters.
+function pushLoopParams(out: u8[], r: Region) {
+  let p = 0
+  while p < r.params.length {
+    getLocal(out, p)
+    if isNonNull(r.params[p]) { out.push(0xd4) }
+    p = p + 1
+  }
 }
 
 function originOf(d: i32, origin: {[i32]: i32}, at: i32): i32 {
@@ -663,7 +693,8 @@ function returnTuple(
 }
 
 // Copies the loop `b[r.at, r.end)` into a chunk: locals through `map`, branches out of the loop
-// to their wrapper blocks, a return to the return wrapper, and the counter at the loop head.
+// to their wrapper blocks, a return to the return wrapper, and, when `counted`, the counter at
+// the loop head.
 function copyLoop(
   d: i32,
   origin: {[i32]: i32},
@@ -674,11 +705,12 @@ function copyLoop(
   counter: i32,
   head: i32[],
   slots: i32[],
+  counted: boolean,
   out: u8[],
   ins: i32[],
   outs: i32[],
 ) {
-  const retLabel = 1 + r.exitJ.length
+  const retLabel = 2 + r.exitJ.length
   let ctl = 0
   const c = wcNew(b, r.at, r.end)
   while c.pos < c.end && !c.failed {
@@ -727,14 +759,15 @@ function copyLoop(
     }
     if op == 0x02 || op == 0x03 || op == 0x04 || op == 0x06 || op == 0x1f { ctl = ctl + 1 }
     if op == 0x0b { ctl = ctl - 1 }
-    if at == r.at { writeCounter(r, map, counter, head, slots, out) }
+    if counted && at == r.at { writeCounter(r, map, counter, head, slots, out) }
   }
 }
 
-// A branch depth inside the chunk: unchanged inside the loop, else its exit's wrapper.
+// A branch depth inside the chunk: unchanged inside the loop, else its exit's wrapper, past the
+// `if` choosing the copy and the fall-through block.
 function relabel(r: Region, d: i32, ctl: i32): i32 {
   if d < ctl { return d }
-  return ctl + 1 + exitIndex(r, d - ctl)
+  return ctl + 2 + exitIndex(r, d - ctl)
 }
 
 // `try_table` with each catch clause's label renumbered; its labels are read outside its frame.

@@ -8,8 +8,9 @@
 traps; only which wasm function runs each trip changes.
 
 **Invariant.** Every loop of the input module that lies in run-once code runs in a chunk whose
-every trip passes one counter at the loop head, which returns at `CHUNK_TRIPS`, and every chunk
-carries a `--no-inline` mark.
+first `CHUNK_CALLS` calls from its driver run a copy of the loop whose every trip passes one
+counter at the loop head, which returns at `CHUNK_TRIPS`; later calls run a copy with no counter,
+and every chunk carries a `--no-inline` mark.
 
 **Class.** A loop's speed does not depend on whether the function holding it is entered once. V8
 compiles a wasm function first with its baseline compiler and swaps in optimised code only for
@@ -53,8 +54,14 @@ baseline tier for its whole life.
 - **Non-null references:** every carried local and every result slot of non-null reference type
   travels nullable both ways: the driver holds it in a nullable local, the chunk casts it at each
   read, and the parent casts it after the driver only on the statuses that define it.
-- **Budget:** one counter at the loop head, so every trip passes it whichever branch reached the
-  head; at `CHUNK_TRIPS` (2^16) the chunk returns status 0 with the carried locals.
+- **Two copies:** the chunk holds the loop twice, chosen by its last parameter. The counted copy
+  has one counter at the loop head, so every trip passes it whichever branch reached the head; at
+  `CHUNK_TRIPS` (2^16) it returns status 0 with the carried locals. The driver counts its calls
+  and asks for the counted copy for the first `CHUNK_CALLS` (64); by then V8 has optimised the
+  chunk, which takes effect at a call, so the later calls run the copy with no counter at
+  optimised speed. A counter on every trip would cost a tight loop about a third of its
+  optimised time. If the optimised code is not ready by the switch, that one call runs at the
+  baseline tier, which is the behaviour without the step, never worse.
 - **Kept out of line:** the step stages the chunk set with the module, and `optRungArgv` marks
   every chunk `--no-inline`; binaryen inlines a single-caller function whatever loops it holds.
   When the step runs, the chunk set is the only source of those marks; `runOnceHotCallees` is the
