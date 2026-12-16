@@ -164,17 +164,22 @@ The window drains, in one `__io_write__` call, when:
 
 1. a write names another stream than the one the window holds;
 2. the window has no room for the next bytes;
-3. `flush(s)` is called;
+3. `s.flush()` is called;
 4. after every write to `stderr`, so a diagnostic is out when the call returns;
 5. at each newline written to `stdout` when the host reports, at instantiation, that standard
    output is a terminal;
 6. before a read of `stdin`, so a prompt is visible;
-7. before `runProgram` and `exit`, and at the end of the program body;
+7. before `runProgram` and `exit`, at the end of the program body, and when an exported function
+   returns to its host (an embedded module's body ends at instantiation, so without this a `print`
+   inside an export called from JS would wait for 64 KiB);
 8. after a trap: the host reads the header and sends what it holds before the trap report.
 
 Rules 1 to 7 are VL in `std:io` and the program's end; rule 8 is the host's one piece of logic,
 and it reads two fields the module declares. What a host learns at instantiation (terminal or
 not) is a fact, not a decision, so rule 5 is decided in VL too.
+
+`s.flush()` answers nothing, permanently: a later `IoResult` would be discarded silently by every
+statement call. On `stdin` or a forged stream it does nothing.
 
 Failures: a failed drain to `stdout` ends the program as [STD3.6](../../spec/std.md#std3-6) says,
 141 or 1; a failed drain to `stderr` is dropped. Both are the rules today, now applied at the drain.
@@ -184,8 +189,9 @@ Failures: a failed drain to `stdout` ends the program as [STD3.6](../../spec/std
 `stdin` reads into a second region of the window, the input half, with a cursor kept in VL.
 `readLine` scans it for `\n`, reads more when it runs out, and answers the bytes before the line
 ending; `readAll` takes what is buffered and reads the rest. The answers and the end-of-input rules
-are [STD3.7](../../spec/std.md#std3-7)'s, unchanged. A later `readInto(s, dst: Buf)` reads straight
-into a caller's buffer with no copy, admitted with its first consumer.
+are [STD3.7](../../spec/std.md#std3-7)'s, unchanged. A later `readInto(s, dst: Buf, dstOff: i32): i32` reads straight
+into a caller's buffer with no copy, shaped as `std:fs`'s `readFileInto` is; it is admitted with its
+first consumer.
 
 ### Rendering is not transport
 
@@ -221,20 +227,35 @@ What changes for a program that prints:
 - A number printed to a terminal is no longer coloured.
 - Output is block-buffered into a pipe or a file. The bytes and their order are the same; a
   program that prints and then computes for a long time shows its output at the next drain, as a C
-  program does, and calls `flush(stdout)` to show it sooner.
+  program does, and calls `stdout.flush()` to show it sooner.
+
+### What std's comments say
+
+`std/io.vl`'s header states the held output, the sending points in one sentence and that `print`
+is `stdout.writeLine`; the window's size, its `vl-abi` entry and the rows go to
+`docs/internals/std-notes.d/io.md`, which std does not link. `print` keeps `v`, not `self`, as its
+parameter, so `x.print()` is unspellable; its open first parameter means no other std module can
+export a `print` ([STD3.1](../../spec/std.md#std3-1)).
 
 ### Files and processes
 
 A file is a byte stream like the others, and when a consumer needs streaming (a census writing
 more than it can hold, a reader of a file larger than memory), `std:fs` gains
 `openFile(path, mode): Stream | IoError` with `mode` a literal union (`"read"`, `"write"`,
-`"append"`) and `close(s): IoError | null`. A file stream uses the same window and rows; its handle
+`"append"`) and `closeFile(s): IoResult`, and re-exports `Stream` from `std:io`. A file stream uses the same window and rows; its handle
 comes from the host's counter and is never reused, so a write after `close` traps naming the
 handle, as a dropped [`wasm-embed`](wasm-embed.md) handle does. A file write's failure is known
 only at a drain, so it is kept on the stream (Go's `bufio` sticky error): later writes are
 dropped, and `close` answers the first failure. A stream the program never closes is drained and
 closed by the host at the end, and a failure then is reported on standard error with exit 1, so no
-failure is silent. Until that consumer arrives, `std:fs`'s whole-file and range functions are the
+failure is silent. The sticky error is a deviation from `T | E` per call, chosen because the
+window is shared: a file's failed drain can happen inside `stdout.writeLine` or `stderr.write`, a
+call that is not about the file, so the stream is the only place the failure can be kept. `std:fs`'s
+header and `closeFile`'s comment say so when it lands. A closed handle is a bug and traps; a
+forged one is dropped as [STD3.6](../../spec/std.md#std3-6) says. That difference is the step-5
+spec's to settle, with the other cases this page leaves open: a write to a stream opened
+`"read"`, what `"write"` does to an existing file, a read failure on a file stream (an `IoError`
+arm, not an exit), and whether a failure found at the end overrides the code passed to `exit`. Until that consumer arrives, `std:fs`'s whole-file and range functions are the
 file API, and they take a `Buf`, which crosses in place already.
 
 `runProgram`'s capture is unchanged, and the window drains before a spawn so a child's output
@@ -307,7 +328,8 @@ no step changes a program's output bytes except where named.
    refused with a message naming the import ([STD2.3](../../spec/std.md#std2-3)'s migration note).
    The seven `__print_*__` rows, their emitter paths and their host handlers are deleted, and the
    trap reason moves to `__trap_msg__`. `scripts/migrate-print.vl` adds or merges
-   `import { print } from "std:io"` in every file that calls it (about 31,000 files: 10,982 under
+   `import { print } from "std:io"` in every file whose `print` resolves to the ambient one (a file
+   that declares its own, as `compiler/opt_pipe.vl` does, is left alone; about 31,000 files: 10,982 under
    `tests/cases`, 19,935 under `scripts/silent-sweep` and `scripts/capability-probes`, 145 others,
    and the spec's examples), then runs `vl check` and rewrites each refused nullable print to
    `print(v ?? "null")`; a generator that writes cells (the silent sweep's) emits the import. The

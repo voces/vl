@@ -17,6 +17,9 @@ import (the ambient set, [modules.md §M5.3](../../spec/modules.md#m5-3)) are no
 **STD1.4** is deleted. Which values `print` takes is the string hole's rule, stated once in
 [lexical.md §L7.3a](../../spec/lexical.md#l7-3a) and applied by STD3.6.
 
+**STD3.2** gains, after "A same-name re-export stays.": "A form that fixes an argument of another
+is not a second name: `print(v)` is `stdout.writeLine(v)` ([STD3.6](../../spec/std.md#std3-6))."
+
 **STD3.6** reads:
 
 > **STD3.6** `std:io` names the program's standard output and error as values of `Stream`, a
@@ -31,8 +34,8 @@ import (the ambient set, [modules.md §M5.3](../../spec/modules.md#m5-3)) are no
 > Writes reach the program's host in the order they were made, across both streams, partial lines
 > included, so on one terminal the streams interleave in call order. The program may hold a
 > write's bytes, and sends them no later than the first of: a write to the other stream;
-> `s.flush()`; a read of `stdin` ([STD3.7](../../spec/std.md#std3-7)); a call of `runProgram`, `runProgramWith` or
-> `exit`; the end of the program, a trap included, before the trap's reason
+> `s.flush()`, which answers nothing and does nothing on `stdin`; a read of `stdin` ([STD3.7](../../spec/std.md#std3-7)); a call of `runProgram`, `runProgramWith` or
+> `exit`; the return of an exported function to its host; the end of the program, a trap included, before the trap's reason
 > ([diagnostics.md §D6.1](../../spec/diagnostics.md#d6-1)); for `stderr`, the return of the write;
 > and, while standard output is a terminal, the end of each line written to it.
 >
