@@ -25309,13 +25309,17 @@ function convertedMembersAt(fe: i32, wt: i32): i32[] {
   const d = fnStmts[fe]
   const fn = nodeAt(d)
   if !(fn is FuncDecl) { return [] }
-  const rr = resultRep(fe, fn.fnRet, d)
-  const wr = repNodeOfTy(wt)
+  // A nullable result converts past its null (`nullableInnerInto`), so its inners cross.
+  const rn = repNodeAt(resultRep(fe, fn.fnRet, d))
+  const wn = repNodeAt(repNodeOfTy(wt))
+  const nul = rn is RNullable && wn is RNullable
+  const rr = if rn is RNullable && nul { rn.rnInner } else { resultRep(fe, fn.fnRet, d) }
+  const wr = if wn is RNullable && nul { wn.rnInner } else { repNodeOfTy(wt) }
   const k = tagCrossOf(rr, wr)
   if k != TAG_CROSS_TO_CLO && k != TAG_CROSS_BOX_TO_CLO { return [] }
   const out: i32[] = []
   for m in tagSetMembersOfTy(tagSetTyPast(resultTy(fe, fn.fnRet, d), false)) {
-    out.push(tagCloMemberFe(m, d, wr, wt))
+    out.push(tagCloMemberFe(m, d, wr, if nul { tyPeelNul(wt) } else { wt }))
   }
   return out
 }
@@ -25543,6 +25547,23 @@ function thunkRetTy(ty: i32, r: i32): i32 {
 
 // The claim seam for the thunk of `fe`, before legacy writes it: when it builds and every node is
 // in a claimed family, the lowering writes its code entry onto `out` and this answers true.
+// Builds the claimed thunk of each of `fes` that converts its target's result, dropping its bytes and
+// its census counts, so the tail helpers its lowering demands are known before the tail rows are
+// written and the thunks' base fixed after them (`emit_sections.vl`).
+export function irThunkDemands(fes: i32[]) {
+  const keys = ibRowKey.slice(0, ibRowKey.length)
+  const ns = ibRowN.slice(0, ibRowN.length)
+  for fe in fes {
+    if thunkConverts(fe) {
+      const scratch: u8[] = []
+      irClaimThunk(fe, scratch)
+    }
+  }
+  ibRowKey = keys
+  ibRowN = ns
+  return 0
+}
+
 export function irClaimThunk(fe: i32, out: u8[]): boolean {
   const s = claimScopeBegin()
   return helperClaimEnd(s, claimThunk(fe, out))
@@ -26546,7 +26567,45 @@ function irConvertGo(b: i32[], v: Opnd, dst: i32, dstTy: i32, at: i32): Opnd {
   if fc != null { return fc }
   const rf = recFieldsConvert(b, v, dst, dstTy, at)
   if rf != null { return rf }
+  const nn = nullableInnerInto(b, v, dst, dstTy, at)
+  if nn != null { return nn }
   return irBMiss("convert " + repWhat(irBOpRep(v)) + " -> " + repWhat(dst))
+}
+
+// A nullable member id `v` into a nullable closure `dst`: `null` is the null `dst` holds, and an id
+// crosses past its null into its member's closure (`irConvert`) and then into `dst`'s niche; null
+// for any other pair, or where `dst` holds no null of its own.
+function nullableInnerInto(
+  b: i32[],
+  v: Opnd,
+  dst: i32,
+  dstTy: i32,
+  at: i32,
+): Opnd | null {
+  const vn = repNodeAt(irBOpRep(v))
+  const dn = repNodeAt(dst)
+  if !(vn is RNullable) || !(dn is RNullable) { return null }
+  if tagCrossOf(vn.rnInner, dn.rnInner) != TAG_CROSS_TO_CLO { return null }
+  const own = placeNullOwn(dst)
+  if own < 0 { return null }
+  const t = irVarNew(
+    ib,
+    dst,
+    if dstTy >= 0 { dstTy } else { repTyOf(dst) },
+    "local",
+    -1,
+  )
+  const c = testNullAs(b, v, at, true)
+  if ibMiss != "" { return c }
+  const thenB: i32[] = []
+  const inner = irConvert(thenB, readNonNull(thenB, v, at), dn.rnInner, -1, at)
+  const o = irConvert(thenB, inner, dst, dstTy, at)
+  if ibMiss != "" { return o }
+  irBNode(thenB, { asDst: t, asSrc: o }, -1, ibNoValue, at)
+  const elseB: i32[] = []
+  nullInto(elseB, at, t, dst, own)
+  irBNode(b, sIf(c, thenB, elseB, t, true), ib.irVars[t].vTy, dst, at)
+  return ovOf(t)
 }
 
 // Record `v` into record rep `dst` (or its nullable) field by field, each field converted as any

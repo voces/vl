@@ -918,8 +918,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   through a class that does not dispatch by tag and neither conversion of a closure-called result
   is built (`compiler/ir_fnrep.vl:valueResultsAgree`, `entryConverts`): the unit carries the env,
   so its body is its table entry and no thunk converts; a member of the class captures, so only
-  its frame can make its closure from its id; the unit's result is nullable, which `buildThunk`
-  does not convert from `i32 | null` to a nullable closure; or the call's value is not let by the builder (a
+  its frame can make its closure from its id; or the call's value is not let by the builder (a
   `.map` or `.filter` loop stores its callback's result as it stands, and a call or move the walk
   did not record may reach the class, `unseenCallClasses`). A class is judged first against the
   classes decided before it, so one whose calls go through a Tag class decided later is held.
@@ -948,8 +947,10 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   from, not from the marks its lowering makes (`thunkMembersTaken`). A conversion thunk
   (member-at-signature) is covered only because its target is a closure thunk's target, or held
   when it carries the env. A member with no instance at the closure's signature
-  (`tagCloMemberFe` -1) fails the compile loudly at the conversion. Removed when thunks are
-  collected after their bodies.
+  (`tagCloMemberFe` -1) fails the compile loudly at the conversion. A converting thunk's lowering
+  is built once before the tail rows are written (`compiler/ir_build.vl:irThunkDemands`), so a
+  helper it demands is declared and written with them; its members are not. Removed when thunks
+  are collected after their bodies.
 - A key under an instance other than the lambda's direct encloser's is not demanded, nor a
   capturing lambda's key whose env layout has no key, nor a key no call made (a place's call outside
   a maker that wrote and called it inside), and a member with no unit at a call's signature
