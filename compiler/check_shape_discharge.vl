@@ -4,6 +4,7 @@
 // `shapeKeyOf`, is the one producer of these facts; the per-instance readers read it.
 import {
   Block,
+  Call,
   FuncDecl,
   Ident,
   IfStmt,
@@ -98,6 +99,7 @@ import {
   tyToStrUser,
 } from "./check_types"
 import { tyCanonBranded } from "./emit_ty_seal"
+import { identDeclOf } from "./symbols"
 import { unMemPeelAliasWrapper } from "./tyquery"
 
 // Discharges every outermost closed call to a shape function, once at the end of the settled
@@ -132,12 +134,22 @@ export function shapeDischargeRun() {
     r = r + 1
   }
   // A shape function is a value where its expected type fixes its vector (T9.11); a value
-  // reference with no vector of its own is not built yet.
+  // reference with no vector of its own, at the function it names, is not built yet.
   for x in shapeValueRefsAll() {
-    if instVecRowsOf(x).length == 0 { tErr(NOT_BUILT_MSG, x) }
+    if !shapeValueRowed(x) { tErr(NOT_BUILT_MSG, x) }
   }
   shapeMatchesLower()
   return 0
+}
+
+// Whether value reference `x` has a vector row at the shape function it names, which the loop
+// over rows discharges.
+function shapeValueRowed(x: i32): boolean {
+  const d = identDeclOf(x)
+  for r in instVecRowsOf(x) {
+    if instVecCalleeAt(r) == d && shapeDischargeable(d) { return true }
+  }
+  return false
 }
 
 // Lowers each type match to the if/else chain a value match lowers to (`desugarMatchAt`), in
@@ -456,7 +468,11 @@ function childCalls(ix: i32, at: Step) {
   const d = shapeKeyDecl(k)
   for r in instVecRowsOf(ix) {
     const cd = instVecCalleeAt(r)
-    if shapeDischargeable(cd) {
+    // A value's instance keys its children through `inst`'s own closure, which the discharge
+    // does not seed yet, so a value whose body reaches another shape key is not built.
+    if shapeDischargeable(cd) && !(nodeAt(at.call) is Call) {
+      refuseAt(NOT_BUILT_MSG, at)
+    } else if shapeDischargeable(cd) {
       const ns: string[] = []
       const ts: i32[] = []
       const ky = ikKeyIn(
