@@ -1,0 +1,150 @@
+// The module-arming gate, graded natively over the shared table
+// `tests/fixtures/module-gate-cases.tsv`. `vl check <entry>` runs two of the gate's four copies in
+// series: the Rust host's (`stage_program`, scripts/vl-host/src/main.rs) arms the module fetch
+// loop, and the compiler's `cliNeedsModules` (compiler/cli_util.vl) picks the module pipeline.
+// A gate that fails to arm does not error, it skips the pipeline, so an `unresolved` row names a
+// module that does not exist and requires the error; a broken gate makes it go silent.
+// tests/node/meta/module_gate_agreement.ts grades the TS copy against the same rows.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { IoError } from "std:fs"
+import { runProgramWith } from "std:process"
+import { join, split, startsWith } from "std:str"
+import { env, readOrFail, scratchDir, writeIn } from "./support/harness"
+
+type Run = { code: i32, out: string }
+// A row as the native gate reads it; `arms` is the TS gate's column (module_gate_agreement.ts).
+type GateCase = { name: string, native: string, source: string }
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+// `vl check <target> --concise` from `cwd`, both streams.
+function check(target: string, cwd: string): Run {
+  const r = runProgramWith(
+    env("VL_BIN"),
+    [
+      "check",
+      target,
+      "--concise",
+      "--compiler",
+      env("VL_COMPILER_WASM"),
+    ],
+    {
+      cwd: cwd,
+      stdin: null,
+      env: [
+        { name: "RUST_BACKTRACE", value: "0" },
+        { name: "NO_COLOR", value: "1" },
+        { name: "VL_STD", value: root() + "/std" },
+      ],
+    },
+  )
+  if r is IoError { fail("could not start " + env("VL_BIN") + ": " + r.msg) }
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr),
+  }
+}
+
+// A `source` cell with its `\n`, `\t` and `\\` escapes undone (the table's header).
+function unescape(s: string): string {
+  let out = ""
+  let i = 0
+  while i < s.length {
+    const c = s[i]
+    if c == 92 && i + 1 < s.length {
+      const n = s[i + 1]
+      if n == 110 {
+        out = out + "\n"
+        i = i + 2
+        continue
+      }
+      if n == 116 {
+        out = out + "\t"
+        i = i + 2
+        continue
+      }
+      if n == 92 {
+        out = out + "\\"
+        i = i + 2
+        continue
+      }
+    }
+    out = out + s.slice(i, i + 1)
+    i = i + 1
+  }
+  return out
+}
+
+function gateCases(): GateCase[] {
+  const out: GateCase[] = []
+  for l in split(readOrFail(root() + "/tests/fixtures/module-gate-cases.tsv"), "\n") {
+    if l == "" || startsWith(l, "#") { continue }
+    const f = split(l, "\t")
+    if f.length != 4 {
+      fail("module-gate-cases.tsv: want 4 columns, got: " + l)
+    }
+    out.push({ name: f[0], native: f[2], source: unescape(f[3]) })
+  }
+  return out
+}
+
+it(
+  "vl-module-gate: the native gates answer every row of the shared table",
+  () => {
+    const dir = scratchDir("module-gate")
+    const failures: string[] = []
+    for c in gateCases() {
+      if c.native == "skip" { continue }
+      writeIn(dir, "entry.vl", c.source)
+      const r = check("entry.vl", dir)
+      const sawUnresolved = r.out.includes("Cannot resolve import")
+      if c.native == "unresolved" && !sawUnresolved {
+        let shown = r.out
+        if shown == "" { shown = "  (no output)" }
+        failures.push(
+          "\""
+            + c.name
+            + "\": the module fetch loop did not arm — expected `Cannot resolve import \"./nope\"`, got rc=\{r.code}:\n"
+            + shown,
+        )
+      }
+      if c.native == "clean" && r.code != 0 {
+        failures.push(
+          "\""
+            + c.name
+            + "\": expected a clean check, got rc=\{r.code}:\n"
+            + r.out,
+        )
+      }
+    }
+    if failures.length > 0 {
+      fail(
+        "the native module gates (scripts/vl-host/src/main.rs + compiler/cli_util.vl `cliNeedsModules`) disagree with the shared table in tests/fixtures/module-gate-cases.tsv:\n\n"
+          + join(failures, "\n\n"),
+      )
+    }
+  },
+)
+
+// The bug in its original shape, kept as its own named row: what the LSP reported nothing for
+// while `vl check` reported the error.
+it(
+  "vl-module-gate: a re-export of a missing module is diagnosed (#2182's arm)",
+  () => {
+    const dir = scratchDir("module-gate-reexp")
+    writeIn(dir, "entry.vl", "export { helper } from \"./nope\"\nprint(1)\n")
+    const r = check("entry.vl", dir)
+    if !r.out.includes("Cannot resolve import \"./nope\"") {
+      let shown = r.out
+      if shown == "" { shown = "  (no output — the fetch loop never armed)" }
+      fail(
+        "expected `Cannot resolve import \"./nope\"`, got rc=\{r.code}:\n" + shown,
+      )
+    }
+  },
+)

@@ -613,7 +613,6 @@ import {
   forInListStore,
   forInListSync,
   forInLoopClose,
-  forInMapList,
   forInMapStash,
   forInPairInit,
   forInRolledOpen,
@@ -1028,6 +1027,7 @@ import { ArrLitArm, forInLoopAt, forInPairSlotOf } from "./emit_plan_list"
 import {
   FC_F32,
   ListKind,
+  MF_SEQS,
   VKind,
   bankSpanRow,
   bankedRowsDrop,
@@ -3392,14 +3392,17 @@ function makeClo(r: RMakeClo) {
 
 // The ids of the closure `r` builds: its function's, then, where the decision gave this creation
 // entries at its class's keys (member-at-signature), each entry's slot, in `$closure_k`.
-function closureIdsAt(r: RMakeClo) {
-  const js = fnrepBundleAt(r.mcFn, r.mcAt)
-  if js.length == 0 { return emitClosureIds(r.mcFn) }
-  markFnAddrTaken(r.mcFn)
-  fbI32Const(fnTableSlot(r.mcFn))
-  fbI32Const(fnTableSlot(cloDeclOf(r.mcFn)))
+function closureIdsAt(r: RMakeClo) { return closureIdsOf(r.mcFn, r.mcAt) }
+
+// The ids of slot `fe`'s closure created at node `at`, as `closureIdsAt` writes them.
+function closureIdsOf(fe: i32, at: i32) {
+  const js = fnrepBundleAt(fe, at)
+  if js.length == 0 { return emitClosureIds(fe) }
+  markFnAddrTaken(fe)
+  fbI32Const(fnTableSlot(fe))
+  fbI32Const(fnTableSlot(cloDeclOf(fe)))
   for j in js {
-    fbI32Const(if j >= 0 { convTableSlot(j) } else { fnTableSlot(r.mcFn) })
+    fbI32Const(if j >= 0 { convTableSlot(j) } else { fnTableSlot(fe) })
   }
   fbStructNew(fnrepBundleTy(js.length))
   return 0
@@ -3440,6 +3443,10 @@ function tagClo(r: RTagClo) {
       fbI32Const(convTableSlot(j))
       fbI32Const(fnTableSlot(cloDeclOf(fe)))
       fbStructNew(cloStructIdx)
+    } else if fnEnvIdxOf(fe) < 0 && fnrepBundleAt(fe, r.tcAt).length > 0 {
+      // A member's closure the decision gave entries at this conversion, as a literal's.
+      fbRefNullStruct()
+      if closureIdsOf(fe, r.tcAt) < 0 { return -1 }
     } else {
       emitClosureValueCore(fe, lw.irAt)
     }
@@ -5402,21 +5409,18 @@ function forIn(n: SForIn, pending: i32[]) {
     irLSettle(pending)
     globalRead(n.xfMap, n.xfMapNonNull)
     mapRecvRefTail(lp.mapRecv, fnIx)
-    forInMapStash(fnIx, lp)
-    forInMapList(s.fiIter, fnIx, lp.mwShape)
+    forInMapStash(s.fiIter, fnIx, lp)
   } else if lp.mapRecv >= 0 {
     // A receiver read as an operand (a local, or a global the builder reads narrowed to its map)
     // is written where legacy's stash writes it, then recovered.
     cond(n.xfList, pending)
     mapRecvRefTail(lp.mapRecv, fnIx)
-    forInMapStash(fnIx, lp)
-    forInMapList(s.fiIter, fnIx, lp.mwShape)
+    forInMapStash(s.fiIter, fnIx, lp)
   } else {
-    if lp.mapRecv >= 0 { return irLMiss("walk map") }
     cond(n.xfList, pending)
     if forInListSync(s.fiIter, fnIx) < 0 { return irLMiss("walk list") }
+    forInListStore(s.fiIter, fnIx, lp)
   }
-  forInListStore(s.fiIter, fnIx, lp)
   forInHeaderHoist(s, fnIx, lp)
   emitForInCursorInit(lp)
   // A second name is the local legacy's walk binds it at (`forInPairSlotOf`).
@@ -6065,11 +6069,11 @@ function mapClear(r: RMapClear) {
   const rc = mapClearTail(mapRecvShapeOf(r.mcRecv, lw.irAt))
   if gMapDeletes {
     pushMapRef()
-    fbStructGet(cmMapTy(), 7) // seqs
+    fbStructGet(cmMapTy(), MF_SEQS)
     fbI32Const(0)
     fbI64Const(-1, -1)
     pushMapRef()
-    fbStructGet(cmMapTy(), 7)
+    fbStructGet(cmMapTy(), MF_SEQS)
     fbArrayLen()
     fbArrayFill(ia64Ty())
   }

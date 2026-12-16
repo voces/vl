@@ -1663,23 +1663,11 @@ fn resolve_compiler_with_origin(explicit: Option<String>) -> (CompilerSource, Se
     )
 }
 
-/// `vl seed` — write the resolved compiler seed to stdout, or print where it came
-/// from with `--path`.
-///
-/// EXISTS FOR THE EDITOR, and the reason is portability rather than convenience.
-/// `resolve_compiler` above already makes the CLI work anywhere: a release build
-/// carries the seed inside it (`--features embed-seed`), so a user needs no
-/// out-of-band asset. The LSP had no equivalent — it resolved only
-/// `<workspace>/build/vl-compiler.wasm`, which is a gitignored artifact of THIS
-/// repo, so the extension silently did nothing in every project that is not the
-/// compiler itself. This is the rung that lets the editor ask an installed `vl`
-/// for the seed it would use, which also keeps the two version-locked: the seed
-/// and the language are one artifact, and a mismatched pair is worse than none
-/// (the checker's `speaksAbi` refuses it, correctly, but only after the fact).
-///
-/// Bytes go to stdout because the embedded copy has no path to print. `--path`
-/// answers the on-disk case for a caller that would rather mmap it than pipe it,
-/// and says `embedded` otherwise.
+/// `vl seed` — write a development tree's resolved seed to stdout (or `--out`), for a tool that
+/// bundles it for V8, or print where it came from with `--path`. An embedded seed is not
+/// written: a release binary embeds the native form, which V8 cannot run, so V8 consumers take
+/// the published plain seed (docs/architecture/README.md §6). `--precompile`, `--cache-dir` and
+/// `--cache-files` serve the native host and answer for any source.
 fn seed_cmd(cl: &CommandLine) -> Result<()> {
     // Not `resolve_compiler`: the bytes go to the editor's V8, which the native form's inlining
     // would overflow (`native_seed_for`).
@@ -1732,11 +1720,17 @@ fn seed_cmd(cl: &CommandLine) -> Result<()> {
         }
         return Ok(());
     }
+    // A release binary embeds the native form, which overflows V8's stack on deep nesting, and
+    // these bytes go to V8 (docs/architecture/README.md §6).
     let bytes: Vec<u8> = match &source {
         CompilerSource::Path(p) => {
             std::fs::read(p).map_err(|e| Error::from(e).context(format!("reading seed `{p}`")))?
         }
-        CompilerSource::Embedded(b) => b.to_vec(),
+        CompilerSource::Embedded(_) => bail!(
+            "this vl writes no seed: the one it embeds is for its own native engine, and a \
+             JavaScript engine takes the published seed `vl-compiler.wasm` from \
+             https://github.com/voces/vl/releases/tag/seed-latest"
+        ),
     };
     // `--out` exists so a build step needs no shell redirect: `deno task` refuses
     // `> file 2>/dev/null`, and a task that silently half-works is worse than a flag.
@@ -9235,6 +9229,11 @@ const CMD_READ_FILE_BYTES: i32 = 16;
 const CMD_REALPATH: i32 = 17;
 const CMD_READ_STDIN_BYTES: i32 = 18;
 const CMD_DEFINE: i32 = 19;
+// The guest's own cache lookup (`vl type`'s listing): `cliCmdPath` names the action kind and
+// `cliCmdData` its key; the reply is staged like a file read. On a miss the host records the
+// module reads until CMD_CACHE_PUT hands over `cliCmdData` to store under them.
+const CMD_CACHE_GET: i32 = 20;
+const CMD_CACHE_PUT: i32 = 21;
 
 // ── TEST-ONLY fault injection ($VL_FAULT_INJECT) ──────────────────────────────
 //
@@ -9492,9 +9491,7 @@ fn cli_pump(args: &[String]) -> Result<()> {
     };
 
     let gc_stats = maybe_install_gc_stats();
-    // `vl type` is served like `vl check`: one invocation, keyed by its argv and replayed against
-    // every module it read, so a repeat query on an unchanged import closure skips the check.
-    let mut code = if matches!(args.first().map(String::as_str), Some("check" | "type")) {
+    let mut code = if args.first().map(String::as_str) == Some("check") {
         check_cached(args, &compiler, color_arg, fault.as_deref())?
     } else {
         pump_session(args, &compiler, color_arg, fault.as_deref(), &mut PumpOut::default())?
@@ -9562,7 +9559,7 @@ fn print_pump_lines(lines: &[(bool, String)]) {
     let _ = err.flush();
 }
 
-/// A whole `vl check` or `vl type` run as one compile-cache action (kind `check`): keyed on the
+/// A whole `vl check` run as one compile-cache action (kind `check`): keyed on the
 /// seed, the argv the guest is given (with the synthetic `--color=`), the VL root and the cwd; its
 /// transcript is every module read, root query and directory listing of the run and of its
 /// pool workers. The result is the printed lines in order and the exit code. A run that wrote
@@ -9762,6 +9759,9 @@ fn pump_session(
     let mut test_regs: Vec<TestRegistry> = Vec::new();
     let mut test_engine_slot: Option<Engine> = None;
     let mut check_queue: Vec<(String, i32)> = Vec::new();
+    // The open guest lookup, and whether the session had already done something a replay
+    // cannot re-ask when it was opened: one done since then means its result is not stored.
+    let mut guest_pending: Option<(compile_cache::GuestPending, bool)> = None;
 
     loop {
         let step = next.call(&mut store, ());
@@ -9852,6 +9852,47 @@ fn pump_session(
                             e.utf8_error().valid_up_to()
                         ))?;
                         return Ok(EXIT_FAILED);
+                    }
+                }
+            }
+            CMD_CACHE_GET => {
+                // The guest names the kind and the key; the host adds the seed's hash, the root
+                // and the cwd, and serves the cache (thin-host: it decides nothing).
+                let kind = cmd_path.read(&mut store)?;
+                let key = cmd_data.read(&mut store)?;
+                if let Some((p, _)) = guest_pending.take() {
+                    p.abandon();
+                }
+                let action = compile_cache::Action::new(&kind, || {
+                    let (root, cwd) = staged_root_and_cwd();
+                    Some(vec![
+                        compiler_hash(compiler)?.to_vec(),
+                        key.clone().into_bytes(),
+                        root.into_bytes(),
+                        cwd.into_bytes(),
+                    ])
+                });
+                match action.map(|a| a.guest_get(&read_module_key)) {
+                    Some(compile_cache::GuestGet::Hit(bytes)) => {
+                        result_in.send(&mut store, &String::from_utf8_lossy(&bytes))?;
+                        file_commit.call(&mut store, 1)?;
+                    }
+                    Some(compile_cache::GuestGet::Miss(p)) => {
+                        guest_pending = Some((p, sink.side_effect));
+                        file_commit.call(&mut store, 0)?;
+                    }
+                    None => {
+                        file_commit.call(&mut store, 0)?;
+                    }
+                }
+            }
+            CMD_CACHE_PUT => {
+                let data = cmd_data.read(&mut store)?;
+                if let Some((p, side_before)) = guest_pending.take() {
+                    if sink.side_effect && !side_before {
+                        p.abandon();
+                    } else {
+                        p.put(data.as_bytes());
                     }
                 }
             }
@@ -10227,6 +10268,10 @@ fn pump_session(
             other => bail!("vl: unknown CLI command {other} from the wasm pump"),
         }
     }
+    // A guest that stopped between its lookup and its result (an unreadable file) stores nothing.
+    if let Some((p, _)) = guest_pending.take() {
+        p.abandon();
+    }
     std::io::stdout().flush().ok();
     std::io::stderr().flush().ok();
     // AFTER the last guest call, and before the `exit` that keeps `main`'s own
@@ -10546,6 +10591,17 @@ fn report(err: Error) -> ! {
                  object at 64 MiB; `VL_COMPILE_GC=copying` compiles under a collecting one"
             );
         }
+    }
+    // The large seed stack is what lets the compiler, the native form's larger frames above all,
+    // take deep nesting; without it the overflow is the platform's, so the report names that.
+    if compiler_bug
+        && matches!(trap, Some(Trap::StackOverflow))
+        && !ON_SEED_STACK_THREAD.load(Ordering::Relaxed)
+    {
+        eprintln!(
+            "note: this compile ran on the small compiler stack (the platform refused the large \
+             one, or $VL_SEED_STACK=default), so the nesting it can take is lower"
+        );
     }
     std::process::exit(if compiler_bug || invalid_module {
         EXIT_COMPILER_BUG

@@ -662,6 +662,85 @@ export function cosF32(x: f32): f32 {
   return sinKernelF32(redHi) as f32
 }
 
+// Writes `x - n/2` times π to redHi/redLo, `n` the nearest multiple of 1/2 to `x`, for a finite
+// `x`; returns `n` mod 4, the quarter turn, and leaves an exact 0 when `x` is a multiple of 1/2.
+function reducePi(x: f64): i32 {
+  // Every f64 at or past 2^53 is an even integer: a whole number of turns.
+  if abs(x) >= 9007199254740992.0 {
+    redHi = 0.0
+    redLo = 0.0
+    return 0
+  }
+  const n = nearest(x * 2.0)
+  // Exact: within a quarter of n/2, by Sterbenz's lemma.
+  const r = x - n * 0.5
+  const q = (n - 4.0 * floor(n * 0.25)) as! i32
+  if r == 0.0 {
+    redHi = 0.0
+    redLo = 0.0
+    return q
+  }
+  // r * π as a double-double: π = PH + PL, PH = bh + bl split in half, the head product's
+  // rounding error recovered exactly by Dekker's method.
+  const PH = 3.141592653589793
+  const PL = 1.2246467991473532e-16
+  const bh = 3.1415926814079285
+  const bl = -2.781813535079891e-8
+  const ca = 134217729.0 * r
+  const ah = ca - (ca - r)
+  const al = r - ah
+  const p = r * PH
+  const t = (((ah * bh - p) + ah * bl + al * bh) + al * bl) + r * PL
+  redHi = p + t
+  redLo = t - (redHi - p)
+  return q
+}
+
+// sin(πx), within 1 ulp, and exact where `x` is a multiple of 1/2: an exact quarter turn, so
+// `sinPiF64(1.0)` is `0.0` where `sinF64(PI)` is not. The zero at an integer `x` has the sign of
+// `x`; NaN and ±infinity give NaN.
+export function sinPiF64(x: f64): f64 {
+  if !(abs(x) <= 1.7976931348623157e308) {
+    return f64fromBits(0x7FF8000000000000)
+  }
+  const q = reducePi(x)
+  if redHi == 0.0 {
+    if q == 1 { return 1.0 }
+    if q == 3 { return -1.0 }
+    return copysign(0.0, x)
+  }
+  if q == 0 { return sinKernelF64(redHi, redLo) }
+  if q == 1 { return cosKernelF64(redHi, redLo) }
+  if q == 2 { return -sinKernelF64(redHi, redLo) }
+  return -cosKernelF64(redHi, redLo)
+}
+
+// cos(πx), within 1 ulp, and exact where `x` is a multiple of 1/2: `cosPiF64(0.5)` is `0.0`. The
+// zero at `x = n + 1/2` is `+0.0`; NaN and ±infinity give NaN.
+export function cosPiF64(x: f64): f64 {
+  if !(abs(x) <= 1.7976931348623157e308) {
+    return f64fromBits(0x7FF8000000000000)
+  }
+  const q = reducePi(x)
+  if redHi == 0.0 {
+    if q == 0 { return 1.0 }
+    if q == 2 { return -1.0 }
+    return 0.0
+  }
+  if q == 0 { return cosKernelF64(redHi, redLo) }
+  if q == 1 { return -sinKernelF64(redHi, redLo) }
+  if q == 2 { return -cosKernelF64(redHi, redLo) }
+  return sinKernelF64(redHi, redLo)
+}
+
+// sin(πx) at f32, within 1 f32 ulp, exact where `x` is a multiple of 1/2. Signs and edge cases
+// are `sinPiF64`'s.
+export function sinPiF32(x: f32): f32 { return sinPiF64(x as f64) as f32 }
+
+// cos(πx) at f32, within 1 f32 ulp, exact where `x` is a multiple of 1/2. Edge cases are
+// `cosPiF64`'s.
+export function cosPiF32(x: f32): f32 { return cosPiF64(x as f64) as f32 }
+
 // 2^(j/32) for j in 0..31 as the unevaluated sum EXP2_HI[j] + EXP2_LO[j].
 const EXP2_HI: f64[] = [
   1.0, 1.0218971486541166, 1.0442737824274138, 1.0671404006768237,

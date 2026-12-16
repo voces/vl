@@ -151,6 +151,7 @@ import {
 } from "./check_types"
 import { demangleName } from "./check_suggest"
 import { strContains } from "./strutil"
+import { builtinDetailOf } from "./builtin_table"
 import {
   SCOPE_EOF,
   jwTokIsGenerated,
@@ -484,8 +485,8 @@ export function symHoverAnswerAt(line: i32, col: i32): HoverAnswer {
   return symHoverAnswerAtTok(symWordTokAt(line, col))
 }
 // The ladder for entry token `tk`: its occurrence's binding type, else the member access it names,
-// else the user `type` it spells; `HOVER_NONE` and "" when no rung renders a writable type. Every
-// rung keys on the token, so an answer cannot depend on the column inside it.
+// else the user `type` it spells, else the builtin it names; `HOVER_NONE` and "" when no rung
+// renders a writable type. Every rung keys on the token, never on a column inside it.
 export function symHoverAnswerAtTok(tk: i32): HoverAnswer {
   if tk < 0 { return { rung: HOVER_NONE, text: "" } }
   tyReaderBegin()
@@ -500,6 +501,8 @@ function symHoverRungOfTok(tk: i32): HoverAnswer {
   if cqDisplayable(m) { return { rung: HOVER_MEMBER, text: m } }
   const a = symTypeAliasOfTok(tk)
   if cqDisplayable(a) { return { rung: HOVER_TYPE_NAME, text: a } }
+  const bl = builtinDetailOf(P.toks[tk].text)
+  if cqDisplayable(bl) { return { rung: HOVER_BUILTIN, text: bl } }
   return { rung: HOVER_NONE, text: "" }
 }
 // The entry module's word token (an identifier or a keyword's spelling) covering (line, col),
@@ -509,20 +512,24 @@ export function symWordTokAt(line: i32, col: i32): i32 {
   let i = 0
   while i < P.toks.length {
     const t = P.toks[i]
-    if (
-      t.line == line
+    if t.line == line
       && col >= t.col
       && col <= t.col + t.text.length
-      && t.text.length > 0
-      && cqWordStart(t.text[0])
-      && srcmapModOfTok(i) == 0
-      && !jwTokIsGenerated(i)
-    ) {
+      && symIsWordTok(i) {
       return i
     }
     i = i + 1
   }
   return -1
+}
+// Whether token `i` is one a position query can land on: a word of the entry module the author
+// wrote (an identifier or a keyword's spelling), not one an import or the compiler supplied.
+export function symIsWordTok(i: i32): boolean {
+  const t = P.toks[i]
+  return t.text.length > 0
+    && cqWordStart(t.text[0])
+    && srcmapModOfTok(i) == 0
+    && !jwTokIsGenerated(i)
 }
 function cqWordStart(c: i32) {
   return c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
@@ -555,6 +562,7 @@ export const HOVER_NONE = 0
 export const HOVER_BINDING = 1
 export const HOVER_MEMBER = 2
 export const HOVER_TYPE_NAME = 3
+export const HOVER_BUILTIN = 4
 // The text of `symHoverAnswerAt`.
 export function symHoverTypeAt(line: i32, col: i32) {
   return symHoverAnswerAt(line, col).text
@@ -1447,7 +1455,8 @@ function ufcRecvTyAt(line: i32, col: i32) {
       // The member node's `nodeToks` entry is the property token — the anchor `symMem`
       // spans, plus the unresolved members it never records, which a missing import makes.
       const tk = nodeToks[i]
-      if tk >= 0 && tk < P.toks.length {
+      // The cursor is in the entry module: another module's member on the same line is not it.
+      if tk >= 0 && tk < P.toks.length && srcmapModOfTok(tk) == 0 {
         const t = P.toks[tk]
         if t.line == line && col >= t.col && col <= t.col + pl {
           const rt = nodeTyIxOf(obj)

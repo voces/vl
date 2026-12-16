@@ -1,3 +1,4 @@
+import { genericAliasFeOf, genericAliasNote } from "./generic_alias"
 import { elabSlotRefusedKey } from "./emit_elab"
 import { refusedInstBody } from "./trap_build"
 import { fnrepLeafIdAt } from "./fnrep_decided"
@@ -75,7 +76,7 @@ import {
   mapCtorRowsMint,
   markInferredIfJoins,
   markTagCallJoins,
-  mvMapFieldWraps,
+  mvMapFieldBacks,
   nvReserve,
   rowCodingsAgreeCheck,
 } from "./emit_collect"
@@ -155,7 +156,7 @@ import {
   irMapProbeI32FnCode,
   irMapProbeI64FnCode,
   irMapResizeFnCode,
-  irMapResizeI32FnCode,
+  irMapResizeIntFnCode,
   irMapResyncFnCode,
   irMemLogFnCode,
   irStrBytesFnCode,
@@ -410,7 +411,7 @@ import {
   HELP_MAP_PROBE_I32,
   HELP_MAP_PROBE_I64,
   HELP_MAP_RESIZE,
-  HELP_MAP_RESIZE_I32,
+  HELP_MAP_RESIZE_INT,
   HELP_MAP_RESYNC,
   HELP_STR_BYTES,
   HELP_STR_CONCAT,
@@ -596,7 +597,7 @@ import {
   gHelpMapProbeI32,
   gHelpMapProbeI64,
   gHelpMapResize,
-  gHelpMapResizeI32,
+  gHelpMapResizeInt,
   gHelpMapResync,
   gHelpRvGet,
   gHelpRvLen,
@@ -858,11 +859,9 @@ import {
   fbValtype,
   fbVidFieldDecl,
   mapKeysBackTyOfKey,
-  mapKeysWrapTyOfKey,
   mapTypeIdxOf,
   mvValElemHeapOf,
   mvValsBackOf,
-  mvValsWrapOf,
   packedStorageOf,
   pkBackAt,
   pkWrapAt,
@@ -1029,12 +1028,7 @@ import {
   synthVoidTwins,
 } from "./emit_rewrite"
 import { eqgCoresReset } from "./emit_eq_rows"
-import {
-  monoGenericAliasFe,
-  monoStateReset,
-  monoSubTablesReset,
-  monomorphize,
-} from "./emit_mono"
+import { monoStateReset, monoSubTablesReset, monomorphize } from "./emit_mono"
 import {
   TEST_EMIT_REFUSAL_MSG,
   boxArmSubTags,
@@ -2532,23 +2526,11 @@ function mapGetFuncType(row: i32) {
   return 0
 }
 
-// A map struct's field count: the seven every map has, plus `seqs` and `next` in a module
-// that deletes (D2315).
+// A map struct's field count: the six every map has, plus `seqs` and `next` in a module that
+// deletes (D2315).
 function mapFieldCount() {
-  if gMapDeletes { return 9 }
-  return 7
-}
-
-// Fields 7 and 8 of a map struct in a module that deletes: `seqs`, the i64 insertion sequence
-// of each entry, and `next`, the sequence the next append takes (D2315).
-function mapSeqFieldTypes() {
-  if !gMapDeletes { return 0 }
-  wU8(100) // field 7 seqs: 0x64 (ref $ia64TypeIdx) — non-null i64 array
-  wSLEB(ia64TypeIdx)
-  wU8(1)   // mutable
-  wU8(126) // field 8 next: 0x7e i64
-  wU8(1)   // mutable
-  return 0
+  if gMapDeletes { return 8 }
+  return 6
 }
 
 // The resync helper's functype: `(ref <i64 array>, i32, i64) -> i32`.
@@ -2564,33 +2546,33 @@ function mapResyncFuncType() {
   return 0
 }
 
-// The map struct body over the keys list wrapper `keysWrap`: `$mkListIdx` for a string key,
-// `$lTypeIdx` for an i32 key, `$il64TypeIdx` for an i64 one. Only field 0 differs between the
-// three, which is why the resize and compaction are shared.
-function tsMapStructBody(keysWrap: i32) {
-  wU8(95)              // 0x5f struct (map)
-  wU8(mapFieldCount()) // 7 fields, 9 with seqs
-  wU8(100)             // field 0 keys: 0x64 (ref <keysWrap>) — non-null
-  wSLEB(keysWrap)
-  wU8(1)               // mutable
-  wU8(100)             // field 1 vals: 0x64 (ref $lTypeIdx) — non-null
-  wSLEB(lTy())
-  wU8(1)               // mutable
-  wU8(100)             // field 2 live: 0x64 (ref $aTypeIdx) — non-null i32 array
-  wSLEB(aTy())
-  wU8(1)               // mutable
-  wU8(100)             // field 3 index: 0x64 (ref $aTypeIdx) — non-null i32 array
-  wSLEB(aTy())
-  wU8(1)               // mutable
-  wU8(127)             // field 4 count: 0x7f i32
-  wU8(1)               // mutable
-  wU8(127)             // field 5 size: 0x7f i32
-  wU8(1)               // mutable
-  wU8(100)             // field 6 hashes: 0x64 (ref $aTypeIdx) — non-null i32 array
-  wSLEB(aTy())
-  wU8(1)               // mutable
-  mapSeqFieldTypes()
+// The map struct body over keys backing `keysBack` and values backing `valsBack`: the one
+// writer of the layout the `MF_*` fields name. Only the backings differ between key kinds and
+// value slots, which is why the probes, resizes and compaction are shared.
+function tsMapStructBody(keysBack: i32, valsBack: i32) {
+  wU8(95)            // 0x5f struct (map)
+  wU8(mapFieldCount())
+  tsMutRef(keysBack) // MF_KEYS
+  tsMutRef(valsBack) // MF_VALS
+  tsMutRef(aTy())    // MF_LIVE
+  tsMutRef(aTy())    // MF_INDEX
+  wU8(127)           // MF_COUNT: i32
+  wU8(1)
+  wU8(127)           // MF_SIZE: i32
+  wU8(1)
+  if gMapDeletes {
+    tsMutRef(ia64TypeIdx) // MF_SEQS
+    wU8(126)              // MF_NEXT: i64
+    wU8(1)
+  }
   return 0
+}
+
+// A mutable non-null `(ref h)` struct field.
+function tsMutRef(h: i32) {
+  wU8(100)
+  wSLEB(h)
+  wU8(1)
 }
 
 // Whether map shape `sh` (-1, -4, or an mv slot) has every heap type its compaction helper
@@ -2644,14 +2626,10 @@ function listCopyFuncType(row: i32) {
 function mapCompactTysOf(sh: i32): MapCompactTys {
   const mapTy = mapTypeIdxOf(sh)
   const keyK = mapShapeKeyKind(sh)
-  const keysWrap = mapKeysWrapTyOfKey(keyK)
   const keysBack = mapKeysBackTyOfKey(keyK)
-  let valsWrap = -1
   let valsBack = aTy()
   let valNull = -1
-  if sh < 0 { valsWrap = lTy() }
   if sh >= 0 {
-    valsWrap = mvValsWrapOf(sh)
     valsBack = mvValsBackOf(sh)
     const vk = mvValClassOf(sh)
     if !mvClassIsScalar(vk) { valNull = mvValElemHeapOf(sh) }
@@ -2661,9 +2639,7 @@ function mapCompactTysOf(sh: i32): MapCompactTys {
     keyStr: keyK == MAP_KEY_STR,
     keyI64: keyK == MAP_KEY_I64,
     keyF64: keyK == MAP_KEY_F64,
-    keysWrap: keysWrap,
     keysBack: keysBack,
-    valsWrap: valsWrap,
     valsBack: valsBack,
     valNull: valNull,
     isSet: mapShapeIsSet(sh),
@@ -3464,7 +3440,9 @@ function tailHelpFnCode(out: u8[], kind: i32): i32 {
   if kind == HELP_MAP_RESIZE { return irMapResizeFnCode(out) }
   if kind == HELP_MAP_RESYNC { return irMapResyncFnCode(out) }
   if kind == HELP_MAP_PROBE_I32 { return irMapProbeI32FnCode(out, false) }
-  if kind == HELP_MAP_RESIZE_I32 { return irMapResizeI32FnCode(out) }
+  if mapResizeIntOf(kind) >= 0 {
+    return irMapResizeIntFnCode(out, kind - HELP_MAP_RESIZE_INT)
+  }
   if kind == HELP_MAP_PROBE_I64 { return irMapProbeI64FnCode(out) }
   if kind == HELP_MAP_PROBE_F64 { return irMapProbeF64FnCode(out) }
   if kind == HELP_STR_INDEX_OF { return irStrIndexOfFnCode(out) }
@@ -3521,7 +3499,9 @@ function tailHelpName(kind: i32): string {
   if kind == HELP_MAP_PROBE_I32 { return "__map_probe_i32__" }
   if kind == HELP_MAP_ENTRY { return "__map_entry__" }
   if kind == HELP_MAP_ENTRY_I32 { return "__map_entry_i32__" }
-  if kind == HELP_MAP_RESIZE_I32 { return "__map_resize_i32__" }
+  if mapResizeIntOf(kind) >= 0 {
+    return ["__map_resize_i32__", "__map_resize_i64__", "__map_resize_f64__"][mapResizeIntOf(kind)]
+  }
   if kind == HELP_MAP_PROBE_I64 { return "__map_probe_i64__" }
   if kind == HELP_MAP_PROBE_F64 { return "__map_probe_f64__" }
   if kind == HELP_STR_INDEX_OF { return "__str_index_of__" }
@@ -3890,6 +3870,7 @@ function emitDataSection() {
 // module-wide index spaces every section then references — start-function and `__log__`
 // indices, shared-helper indices, the string pool, and every heap type — so no emitter has to re-derive an index another already chose.
 function emitModule(_stmts: i32[]) {
+  genericAliasNote()
   const tops: i32[] = []
   for st in _stmts {
     if !(nodeAt(st) is FuncDecl) { tops.push(st) }
@@ -3934,8 +3915,7 @@ function emitModule(_stmts: i32[]) {
   // The synthetic `__log__` decoder (memory intrinsics) is the LAST function index —
   // after the imports, the user functions, AND the start fn — so no other function
   // index shifts. `memFn` (0 or 1) feeds the function/code section counts.
-  let memFn = 0
-  if memLogUsed { memFn = 1 }
+  const memFn = if memLogUsed { 1 } else { 0 }
   // The per-module init functions the start calls sit right after it.
   computeInitFns(hasStart)
   const nStartFns = hasStart + gInitMods.length
@@ -4183,7 +4163,7 @@ function assignSharedHelperIndices(helpBase: i32) {
   gHelpMapProbe = -1
   gHelpMapProbeI32 = -1
   gHelpMapResize = -1
-  gHelpMapResizeI32 = -1
+  gHelpMapResizeInt = [-1, -1, -1]
   gHelpMapProbeI64 = -1
   gHelpMapProbeF64 = -1
   gHelpStrIndexOf = -1
@@ -5723,6 +5703,11 @@ function emitProgramRun(rootIx: i32) {
   return emitFail("emitProgram: root node is not a Program")
 }
 
+// The integer resize kind `kind` names (0 i32, 1 i64, 2 f64), or -1.
+function mapResizeIntOf(kind: i32): i32 {
+  return if kind >= HELP_MAP_RESIZE_INT && kind < HELP_MAP_RESIZE_INT + 3 { kind - HELP_MAP_RESIZE_INT } else { -1 }
+}
+
 // Emits one shared-runtime-helper functype (`0x60 func`, params, results) onto the current
 // buffer. `params`/`res` are valtype descriptor strings, one char per slot: 'i' = i32, 'a' =
 // a non-null `(ref $aTypeIdx)` i32-array ref, 's' = a non-null `(ref $sTypeIdx)` string ref,
@@ -6640,28 +6625,27 @@ function tsStrListWrap() {
   return tsListWrapBody(mkArrTy())
 }
 
-// The string-keyed map struct — the open-addressing rep documented at `mStructIdx`, whose field
-// order matches the host's general-purpose rep (`compiler/builtins/maps.ts`).
+// The string-keyed map struct, the open-addressing rep documented at `mStructIdx`.
 function tsMap() {
   tsEntryAt(mStructIdx, "map")
-  return tsMapStructBody(mkListTy())
+  return tsMapStructBody(mkArrTy(), aTy())
 }
 
 function tsMapI32() {
   tsEntryAt(mStructI32Idx, "i32-keyed map")
-  return tsMapStructBody(lTy())
+  return tsMapStructBody(aTy(), aTy())
 }
 
 // The i64-keyed twin, the same struct over the i64 list wrapper, minted right after it.
 function tsMapI64() {
   tsEntryAt(mStructI64Idx, "i64-keyed map")
-  return tsMapStructBody(il64TypeIdx)
+  return tsMapStructBody(ia64TypeIdx, aTy())
 }
 
 // The f64-keyed twin, over the f64 list wrapper.
 function tsMapF64() {
   tsEntryAt(mStructF64Idx, "f64-keyed map")
-  return tsMapStructBody(fl64TypeIdx)
+  return tsMapStructBody(fa64TypeIdx, aTy())
 }
 
 // The scalar list families, each an array then its wrapper, in the type-index allocation
@@ -6795,34 +6779,11 @@ function tsCloEnv(fe: i32) {
 // order — the same 7-field shape as the mono map struct, with `vals` referencing this slot's
 // ref-list wrapper and `keys` referencing this slot's key list. Live/index/count/size/hashes are identical across all map structs, so the shared probe/rehash/compact bytes apply as-is.
 function tsMvMap(mvs: i32) {
-  // Field 0's type IS the second half of this slot's identity (`repMapValSlotsTwin`
-  // refuses to twin across it), so it is read from the same column the resolvers key
-  // on rather than assumed to be the string-ref list.
-  const fw = mvMapFieldWraps(mvs)
+  // The backings are the second half of this slot's identity (`repMapValSlotsTwin` refuses to
+  // twin across them), so they are read from the same column the resolvers key on.
+  const fb = mvMapFieldBacks(mvs)
   tsEntryAt(mvMapTypeIdx[mvs], "ref-valued map")
-  wU8(95)              // 0x5f struct (ref-valued map)
-  wU8(mapFieldCount()) // 7 fields (host-aligned open-addressing hash map), 9 with seqs
-  wU8(100)             // field 0 keys: 0x64 (ref <this slot's keys wrapper>) — non-null
-  wSLEB(fw[0])
-  wU8(1)               // mutable
-  wU8(100)             // field 1 vals: 0x64 (ref <this slot's wrapper>)
-  wSLEB(fw[1])
-  wU8(1)               // mutable
-  wU8(100)             // field 2 live: 0x64 (ref $aTypeIdx) — non-null i32 array
-  wSLEB(aTy())
-  wU8(1)               // mutable
-  wU8(100)             // field 3 index: 0x64 (ref $aTypeIdx) — non-null i32 array
-  wSLEB(aTy())
-  wU8(1)               // mutable
-  wU8(127)             // field 4 count: 0x7f i32
-  wU8(1)               // mutable
-  wU8(127)             // field 5 size: 0x7f i32
-  wU8(1)               // mutable
-  wU8(100)             // field 6 hashes: 0x64 (ref $aTypeIdx) — non-null i32 array
-  wSLEB(aTy())
-  wU8(1)               // mutable
-  mapSeqFieldTypes()
-  return 0
+  return tsMapStructBody(fb[0], fb[1])
 }
 
 // The type-section dispatch: one entry per `mAllocType` call, in allocation order, so the
@@ -7143,17 +7104,19 @@ function tailHelpFuncType(kind: i32) {
   if kind == HELP_UTF8_ENC { return helpFuncType("aii", "s") }
   if kind == HELP_UTF8_CPLEN { return helpFuncType("s", "i") }
   if kind == HELP_STR_BYTES { return helpFuncType("s", "y") }
-  // (keyHash, index, hashes, live, keysBacking, key) -> slot
-  if kind == HELP_MAP_PROBE { return helpFuncType("iaaams", "i") }
-  if kind == HELP_MAP_ENTRY { return helpFuncType("iaaams", "i") }
-  if kind == HELP_MAP_RESIZE { return helpFuncType("aaaii", "a") }
+  // (keyHash, index, count, live, keysBacking, key) -> slot
+  if kind == HELP_MAP_PROBE { return helpFuncType("iaiams", "i") }
+  if kind == HELP_MAP_ENTRY { return helpFuncType("iaiams", "i") }
+  if kind == HELP_MAP_RESIZE { return helpFuncType("amaii", "a") }
   if kind == HELP_MAP_RESYNC { return mapResyncFuncType() }
-  // (index, key i32) -> slot; (index, count) -> index'; (index, key i64, keysBacking) -> slot
-  if kind == HELP_MAP_PROBE_I32 { return helpFuncType("ai", "i") }
-  if kind == HELP_MAP_ENTRY_I32 { return helpFuncType("ai", "i") }
-  if kind == HELP_MAP_RESIZE_I32 { return helpFuncType("ai", "a") }
-  if kind == HELP_MAP_PROBE_I64 { return helpFuncType("ajk", "i") }
-  if kind == HELP_MAP_PROBE_F64 { return helpFuncType("afd", "i") }
+  // (index, key, keysBacking, count, live) -> slot; (index, keysBacking, live, count) -> index'
+  if kind == HELP_MAP_PROBE_I32 { return helpFuncType("aiaia", "i") }
+  if kind == HELP_MAP_ENTRY_I32 { return helpFuncType("aiaia", "i") }
+  if mapResizeIntOf(kind) >= 0 {
+    return helpFuncType(["aaai", "akai", "adai"][mapResizeIntOf(kind)], "a")
+  }
+  if kind == HELP_MAP_PROBE_I64 { return helpFuncType("ajkia", "i") }
+  if kind == HELP_MAP_PROBE_F64 { return helpFuncType("afdia", "i") }
   if kind == HELP_STR_INDEX_OF { return helpFuncType("ss", "i") }
   if eqRepRowOfKind(kind) >= 0 { return irEqRepFuncType(eqRepRowOfKind(kind)) }
   if kind >= HELP_BOX_ARM { return fbBoxNewFuncType(uBoxIdx) }
@@ -7732,7 +7695,7 @@ function emitConstCellInit(buf: u8[], gi: i32): i32 {
     // `i32.const` are all constant in WasmGC), and a `const f = add` aliasing a generic named
     // function emits its closure through the floor-less core, as `emitLetDeclStmt` does.
     const gunBox = gck == "union"
-    const gAliasFe = if fnrepLeafIdAt(g.letInit, -1) >= 0 { -1 } else { monoGenericAliasFe(globalStmts[gi]) }
+    const gAliasFe = if fnrepLeafIdAt(g.letInit, -1) >= 0 { -1 } else { genericAliasFeOf(globalStmts[gi]) }
     // An integer constant expression over other consts is written as its folded value.
     let rc = 0
     const ceSaved = gConstExprEmit

@@ -4,8 +4,8 @@
 
 **Status:** partial
 
-**Invariant.** The type text hover prints for a binding, a member access or a `type` name, and
-the text `vl type` prints, are both `symHoverTypeAt` evaluated at the name's position over one
+**Invariant.** The type text hover prints for a binding, a member access, a `type` name or a
+builtin, and the text `vl type` prints, are both `symHoverAnswerAtTok` of the name's token over one
 symbol check. The two surfaces therefore print the same type for the same name, by construction.
 
 ## Prevents by construction
@@ -24,42 +24,57 @@ the tables to decide code generation, so filling them cannot change a build.
 **One ladder, keyed by the token.** `symHoverAnswerAt(line, col)` finds the entry module's word
 token covering the position (`symWordTokAt`, end-inclusive) and asks `symHoverAnswerAtTok` of it.
 Every rung looks its answer up by that token: the occurrence recorded at it, the member access
-whose property name it is, the user `type` it spells. An answer is therefore a function of the
+whose property name it is, the user `type` it spells, the builtin it names (`builtinDetailOf`,
+the table completion lists). An answer is therefore a function of the
 token, never of the column inside it, and an imported module's token at the same coordinates is
 never consulted. The ladder answers with the first rung that renders a type a person could write:
 the binding (which prefers a flow narrowing in force there and shows a function with its parameter
-names), then the member access, then the user `type` name. Every rung renders through the
+names), then the member access, then the user `type` name, then the builtin. Every rung renders
+through the
 user pathway (`tyToStrUser`), never the canonical spelling, and under the reader's rendering
 (`tyReaderBegin`), whose rule is [type-rendering](../internals/type-rendering.md). The seed
 exports it as `hoverTypeStrAt`; the language server's hover prints that export's answer as given,
 with no rung or filter of its own. The answer carries the rung that gave it, and `vl type` reads
 that for the record's kind, so the label and the type come from one decision.
 
-**Tokens from names.** `vl type` (`compiler/cli_type.vl`) adds no type logic. It turns a query
-into tokens and asks the ladder at each:
+**One listing per file.** `vl type` (`compiler/cli_type.vl`) adds no type logic. After the check
+it writes the file's listing: one row per entry word token the ladder answers for or that declares
+a name (a binding's declaration or a `type` declaration), holding the ladder's answer at that
+token, the token's span, and the path and kind of the declaration it names. A path is the
+declaration's name behind the names of the declarations whose nodes enclose it (`fn.local`,
+`foos.v`). Every query is a filter over the rows:
 
-- a name is matched against each entry-module value binding's dotted path, the declaration's name
-  behind the names of the declarations whose nodes enclose it (`fn.local`, `foos.v`); a query
-  matches a path it is a dot-separated suffix of, so a bare name finds a local too;
-- `--at L:C` asks at that position directly, so a use answers as hover on it does;
-- no query lists every value binding in the entry module, each with the path that names it.
+- a name selects the declaration rows whose path it is a dot-separated suffix of, so a bare name
+  finds a local too;
+- `--at L:C` selects the row whose token covers the position, end-inclusive, which is the token
+  hover's position form finds, so a use answers as hover on it does;
+- no query selects every declaration row.
 
 Positions are 1-based lines and byte columns, as `vl check` reports them.
 
-The record carries the name, path, kind (the binding kind the checker recorded), hover's type text
-and the name's span.
+**The listing is cached per file, by the seed.** The listing depends on the file and its import
+closure, never on the query. The seed asks the host for it first (`CMD_CACHE_GET`, kind `type`,
+keyed on the file as given; the host adds the seed, the root and the cwd). A hit is filtered
+directly. On a miss the host records every module read while the seed checks the file and writes
+the listing, and the seed hands it back (`CMD_CACHE_PUT`) to be stored under those reads, then
+filters it. With the cache off every lookup misses, so a cached answer and a fresh one are the same
+rows through one path, and verify mode compares a hit with the listing a fresh check writes. The
+host serves the effect and decides nothing ([`thin-host`](proposals/thin-host.md)).
 
 ## Gaps
 
 - An exact constant: hover leads with its value, and at a use with the type that read took
   (`lbiConstUseTy`), which is not the ladder's answer.
-- A builtin: hover prints its signature from the host's builtin table; `vl type` answers nothing.
 - Inlay hints and completion detail render a binding's type through their own queries
   (`symInlay*`, `symBindTypeStr`), not through the ladder.
 - The host keeps its own copy of the no-type sentinels (`ABSENT_TYPE_MARKERS`) for inlay hints
   and completion detail; a seed export of the test removes it.
-- A `type` declaration, a record field, an imported name: not reachable by name, since the symbol
-  tables record value bindings only (`--at` answers a `type` name).
+- A record field, an imported name, a `type` declared inside a function: not reachable by name,
+  since none is a declaration row (no rung answers at a field's declaration or a local type's name;
+  an import's name is its module's).
+- The builtin rung answers a word spelled like a builtin whatever it is (an object key `print`),
+  as hover's host-side rung did before it moved into the ladder; a builtin the checker resolved
+  would answer only where the name means the builtin.
 
 ## Interface
 
@@ -67,11 +82,15 @@ and the name's span.
 - Owner of the answer: `compiler/check_query.vl:symHoverAnswerAtTok`, reached from a position
   through `compiler/check_query.vl:symWordTokAt`.
 - Readers: `compiler/driver.vl:hoverTypeStrAt` (the seed export hover reads,
-  `lsp/src/wasmChecker.ts`) and `compiler/cli_type.vl:typeByNames` / `compiler/cli_type.vl:typeAt`
-  (`vl type`, driven by `compiler/cli.vl:cliTypeAnswer`).
+  `lsp/src/wasmChecker.ts`) and `compiler/cli_type.vl:typeListing`, the listing's one writer, whose
+  rows `compiler/cli_type.vl:typeByNames` and `compiler/cli_type.vl:typeAt` filter (`vl type`,
+  driven by `compiler/cli.vl:cliTypeServe`).
 
 ## How it is checked
 
 `tests/vl-scripts/vl_type.test.vl` pins `vl type`'s records for inferred cases (an un-annotated
-lambda, a generic function, a local reached by its path, a member and a `--at` use). The LSP's
-hover suite pins hover's text through the same export.
+lambda, a generic function, a local reached by its path, a type, a member, a builtin and a `--at`
+use), and that an imported module's token never answers for the entry.
+`tests/vl/compile_cache_check.test.vl` pins the listing's cache: another query on the file hits,
+verify mode agrees, and an edited import misses. The LSP's hover suite pins hover's text through
+the same export.
