@@ -95,4 +95,4 @@ folds. The marginal per site is the slope from 11 to 41 sites.
 
 The 11-site `writeLine(i32)` module's code section is 778 bytes: the `writeLine<i32>` body 517, an
 allocation helper 65, the start function 95, and the five `__vl_u8_*` helpers 91; its type section
-is 303 bytes, against 41 in the `print` module.
+is 303 bytes, against 12 in the 11-site `print` module, whose code section is 86.
