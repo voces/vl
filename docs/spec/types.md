@@ -702,11 +702,12 @@ to it: `i32` beside `2.5` is `f64`, and beside `3000000000` is `i64`. Where no s
 exists, the two types are members of the join: `i64` beside `2.5` is `i64 | f64`. At a destination
 each arm is delivered to it ([expressions.md §E13.2](expressions.md#e13-2)), so these join types
 apply where there is none. The door is one-way: a member join would change what `k` below prints.
-At a destination an integer literal arm is delivered alone only onto a member that is its literal
-type (a literal member, [T3.1](#t3-1)); beside a typed arm it otherwise takes the join's number,
-as the same join bound to a `const` first does. A float literal arm, which is no literal member,
-takes the join's number beside a typed arm too: `if c { 0.1 } else { x32() }` and `[0.1, x32()]`
-into `1 | f64 | f32` land `0.1` at `f32`, as both bound to a `const` first do. A typed arm, and an arm of a join whose arms are
+At a destination, one numeric type included, a numeric literal arm is delivered alone only onto a
+member that is its literal type (a literal member, [T3.1](#t3-1); a float literal never is one,
+[T3.3](#t3-3)); beside a typed arm it otherwise takes the join's number, as the same join bound to a
+`const` first does: `if c { 0.1 } else { x32() }` and `[0.1, x32()]` into `1 | f64 | f32` land
+`0.1` at `f32`, and into `f64` are `0.1` rounded to `f32`. The door is one-way: landing `0.1` at
+`f64` would change what `a is f32` prints below. A typed arm, and an arm of a join whose arms are
 all literals, is delivered at the member its own type selects ([T3.1](#t3-1)): `if c { 3 } else
 { 2.5 }` into `i32 | f64` lands `3` at `i32`, and landing it at the join's `f64` would change what
 `w is i32` prints below. A numeric `else if` link, and a numeric value `if` or `match` that is an arm's
@@ -719,6 +720,9 @@ the conversion is exact for every member. Arithmetic on a numeric union is speci
 
 > Status: an `f32` beside a float literal `f32` cannot hold keeps `f32` as a member:
 > `if c { x } else { 1e40 }` with `x: f32` is `f32 | f64`, not `f64` (D18742).
+>
+> Status: a list literal's float element beside a typed `f32` element, delivered to `f64[]`,
+> keeps its own `f64` (D19750).
 
 ```vl
 function run(r: f64 | null, k: i32) {
@@ -732,6 +736,19 @@ function run(r: f64 | null, k: i32) {
   print(w is i32) // prints true
 }
 run(null, 3)
+```
+
+```vl
+function x32(): f32 { return 1.5 }
+function run(c: boolean) {
+  const a: 1 | f64 | f32 = if c { 0.1 } else { x32() } // 0.1 takes the join's f32
+  print(a is f32) // prints true
+  const b: (1 | f64 | f32)[] = [0.1, x32()]
+  print(b[0] is f32) // prints true
+  const g: f64 | f32 = if c { 1e40 } else { x32() } // 1e40 does not fit f32: keeps f64
+  print(g is f64) // prints true
+}
+run(true)
 ```
 
 ```vl
@@ -831,6 +848,8 @@ the first `g` above prints.
 > that adopted a typed arm's number is its hoisted twin. Swift instead infers `Double` for `3`
 > beside `0.14159`. Every join form follows one rule, so
 > rewriting `??` or a list literal as the `if` it spells never changes what a program prints.
+> Beside a typed `f32`, a float literal rounds to `f32` even at an `f64` destination, because its
+> hoisted twin does; write `0.1 as f64`, or make the typed arm `f64`, to keep the literal exact.
 > Prior art: a literal adopting the other value's type is Go's untyped constants (with the same
 > representability test, though Go refuses a misfit) and Swift's literal typing; Rust adopts a float
 > literal but not an integer one. Widening two typed numbers at a join is Java's and C#'s numeric
