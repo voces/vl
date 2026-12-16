@@ -394,12 +394,10 @@ made to it, and everything written to `stdout`, by `print` too, is out before an
 `print` is unchanged, and `stdout.writeLine` is a second spelling of it for a string, a number or
 a `boolean`, chosen so that a function can take its destination as a value; `print` stays the
 ambient one-line form. A write to `stderr` that cannot be made is dropped: it never traps and
-answers nothing. A write to `stdout` that cannot be made fails as `print`'s does.
+answers nothing. When `stdout` cannot be written, by `print` or a `stdout` write, the program
+ends: quietly with exit 141 when its reader has gone (a closed pipe), and otherwise (a full
+device) with the reason on standard error and exit 1 ([diagnostics.md §D5.1](diagnostics.md#d5-1)).
 **[planned]** A `Stream` is made only by `std:io`; `7 as Stream` outside it is refused.
-
-> Open question: what a program does when its `stdout` cannot be written, a closed pipe or a full
-> device ([OPEN-QUESTIONS.md §Q27](OPEN-QUESTIONS.md#q27)). Today the native host ends the program
-> with exit 101, for `print` and `stdout.write` alike (D19675).
 
 ```vl
 import { stderr, stdout, write, writeLine } from "std:io"
@@ -435,4 +433,6 @@ stderr.writeLine([1]) // refused: an interpolation hole is `string`, … — thi
 > `io.Writer` do and OCaml's `output_string stdout` beside `print_string`, while rendering through
 > the hole keeps one meaning for a value's text. A write to `stderr` never traps or answers an
 > error, because a failed report must not become a failure of its own (Zig's `std.debug.print`, not
-> Rust's panicking `eprintln!`), and that meaning is one-way.
+> Rust's panicking `eprintln!`), and that meaning is one-way. A producer whose reader has gone
+> stops, as Go's SIGPIPE exit gives, so `vl run gen.vl | head` ends; 141 is the code a shell
+> reports for a process that signal ends.
