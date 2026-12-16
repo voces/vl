@@ -1,0 +1,36 @@
+# The consumers `std:wasm` is sized to (`wasm-embed`)
+
+[Architecture](../README.md) › [Proposals](README.md) › [`wasm-embed`](wasm-embed.md) › consumers
+
+**Status:** planned
+
+What each tool that drives a wasm module in-process does with it, read from its source. This census
+sets the surface: no export lands without a consumer below. Every exported function any of them
+calls takes only `i32`s and answers one `i32` or nothing.
+
+| consumer | instance | imports | calls | text in | bytes out | globals |
+|---|---|---|---|---|---|---|
+| `scripts/pin-guard-census.ts:compile` | fresh per program | none | `pinGuardArm` (no result), `modReset`, `srcReset`, `srcNeedsModules`, `modCommit`, `modPendingCount`, `compileSrc`, `pinGuardRowCount`, `pinGuardRowN`; a seed without `srcNeedsModules` is refused by name | `srcPush`, `modKeyPush`, `modSrcPush`, one code point per call | `modPendingLen(i)`/`modPendingAt(i, j)`, `pinGuardRowLen(i)`/`pinGuardRowAt(i, j)` | none |
+| `scripts/probe-rollback-census.ts:compile` | fresh per program | none | as above, with `probeRollbackArm` (no result), the `probeRollbackRow*` reads, `diagCount`, `diagLine`, `diagCol`, `rbyteLen` | as above | as above, with `diagMsgLen(i)`/`diagMsgAt(i, j)` and `rbyteLen()`/`rbyteAt(i)` | none |
+| `scripts/shared-instance-diff.ts`, through `compileSig` and `diffAfter` in `tests/node/support/sharedInstanceDiff.ts` | one instance compiles two programs in turn; a trap in the first is caught and the second runs on the same instance | none | `modReset`, `srcReset`, `compileSrc`, `diagCount`, `diagLine`, `diagCol` | `srcPush` | `diagMsg*`; `rbyteAt` hashed | none |
+| `scripts/fn-coverage.ts:worker` | fresh per program; a trap is counted and the run goes on | `env.log_execution(i32)`, which sets the id's bit in a whole-run set and a per-program set | as the census | as the census | `modPending*` | none |
+| `scripts/alloc-census.ts:compileWith` (`--self`) | fresh, no imports | none | as the census | as the census | `rbyteLen()`/`rbyteAt(i)` | the `__ac_*` `i64` counters, after the compile |
+| `scripts/alloc-census.ts:runWasm` (a program, or `--wasm`) | one per module, through `runtime/loader.js` `load` | print, `std:io` and the default externs, output kept as lines | none: the start function is the program | none | none | the `__ac_*` `i64` counters, after the run |
+| `rows` in `tests/node/pin_guard.ts` and `tests/node/probe_rollback.ts` | fresh per case | none | as their census | `srcPush` | the row reads | none |
+| `pump` in `tests/node/cli_args_entry.ts` | fresh per argv | none | `cliArgReset`, `cliArgCommit`, `cliNext`, `cliExitCode`, `cliFileCommit`, `cliDirCommit` | `cliArgPush` | `cliCmdDataLen()`/`cliCmdDataAt(i)` | none |
+
+The other suites that drive only the seed's exports, on a fresh instance with no imports, use the
+same operations: `check_skip`, `check_within`, `checker_program_isolation`, `diag_code`,
+`elab_arg_rep`, `elab_rets_reach`, `hole_row_binding`, `iface_hash`, `ident_audit`,
+`lint_parse_bank`, `mint_facts`, `module_gate_seed`, `opt_inline_const`, `parse_image_stable`,
+`parse_replay` (which also validates bytes: `compileWasm` answering `compile`), `shared_instance`,
+`shared_instance_check_state` and `union_inst_renote`.
+
+A suite that tests a JavaScript host stays TypeScript and is not a consumer. That covers the LSP
+and playground suites; the loader's memory, extern and `.d.ts` suites (`exported_memory`,
+`import_memory`, `shared_memory`, `shared_memory_bands`, `bulk_intake`, `bulk_readback`,
+`initial_memory`, `extern`, `dts`); and the engine-specific ones (`opt_js_host`, `addr2line`,
+`deep_nesting`, `deep_else_chain`).
+
+`scripts/alloc-census.ts:funcNames` reads a module's `name` section. That is a parse of the file's
+bytes, which a VL port does over `readFile` with no `std:wasm` call.
