@@ -752,8 +752,10 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   (`held-shared-set`), as is one whose set a place in no decided class carries: instances of a unit handed two such classes are keyed by the storage of the
   type (`if-join-hole-fns-concrete-arg` dispatches over the first class's members when decided),
   and the builder's closure-to-id cross (`compiler/ir_build.vl:tagCrossTakes`, through `tagCloTy`)
-  finds the members on a tagged type, not the class the decision decided at the node. Removed by
-  FNREP R4-4 and R4-5a, when the key carries no storage and the cross reads the decided class.
+  finds the members on a tagged type, not the class the decision decided at the node. A call through
+  an alias of a declared function (`const g = less; g(a, b)`) is such a class and makes an indirect
+  call. Removed by FNREP R4-4 and R4-5a, when the key carries no storage and the cross reads the
+  decided class.
 - The tag decision's two-result rule re-derives each conversion row's instance result
   (`compiler/check_fn_tag.vl:ftConvAsIs`, a member re-instanced at the row's parameters) beside the
   conversion entry's own instancing in mono; the two must agree, and a row that cannot be judged
@@ -912,10 +914,6 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   kinds (`compiler/emit_abi_kind.vl`, `compiler/emit_dts.vl`, through `fnOwnParamKind`) are unchecked
   against `unitParamDeclValtype`. A kept parameter whose rep declares no valtype is declared at
   legacy's kind and slot. Removed when each reads the kept unit's parameters.
-- Two value calls of one unit copied from one source share a dispatch key; their classes are held
-  (`held-shared-node`) unless one class calls at one signature. A call through an alias of a
-  function in a generic instance (`const g = less; g(a, b)`) is such a class and makes an indirect
-  call. Removed by FNREP R4-2c.
 - A class holding a unit's result is held (`held-result`) where a value of that unit is called
   through a class that does not dispatch by tag and neither conversion of a closure-called result
   is built (`compiler/ir_fnrep.vl:valueResultsAgree`, `entryConverts`): the unit carries the env,
