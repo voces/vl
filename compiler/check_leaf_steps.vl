@@ -9,6 +9,7 @@ import {
   bndOwnRows,
   bndPush,
 } from "./check_iface"
+import { floatIntrArity } from "./check_intrinsics"
 import { isWideLitJoin } from "./check_wide_lits"
 import { nodeCtxTyIxOf } from "./check_core_state"
 // Steps the checker core calls that do not call back into it: refusal and note texts,
@@ -287,7 +288,7 @@ import {
   tyValOf,
   tyValOpen,
 } from "./check_types"
-import { binArithOp, mkJoinUnionTy, mkUnionTy } from "./check_union_mint"
+import { binArithOp, floatOnlyIntr, mkJoinUnionTy, mkUnionTy } from "./check_union_mint"
 import { fnBoundNames } from "./check_write_effects"
 import {
   cwCalleeDeclOf,
@@ -2131,7 +2132,15 @@ export function noteUfcsCstr(recv: i32, prop: string, ix: i32, p0: i32) {
   return 0
 }
 
-// The pin half of a `min` / `max` / `abs` a generic body deferred (`minMaxHoleOperand`): the direct
+// The pin half of a float-only intrinsic a generic body deferred (`numIntrHoleOperand`): each
+// operand an `f32`, an `f64` or an `i32`, the operands the direct spelling takes.
+export function floatPinOk(lt: i32, rt: i32): boolean {
+  const l = primNameOf(lt)
+  const r = primNameOf(rt)
+  return (l == "i32" || l == "f32" || l == "f64") && (r == "i32" || r == "f32" || r == "f64")
+}
+
+// The pin half of a `min` / `max` / `abs` a generic body deferred (`numIntrHoleOperand`): the direct
 // spelling's two accepted forms — both operands integer, or both at most as wide as a float
 // the call can compute at (an `i64` never widens to a float).
 export function minMaxPinOk(lt: i32, rt: i32): boolean {
@@ -2538,11 +2547,12 @@ export function intMinMaxOperands(name: string, argTys: i32[]): boolean {
   return sawInt
 }
 
-// The hole a `min` / `max` / `abs` over an un-annotated operand defers to, or -1. Its width is
-// the pin's to decide, as `a - b` over a hole's is: the call answers the hole, and each instance
-// re-checks the call with the bound type. A concrete float operand decides f64/f32 already.
-export function minMaxHoleOperand(name: string, argTys: i32[]) {
-  if name != "min" && name != "max" && name != "abs" { return -1 }
+// The hole a float intrinsic over un-annotated operands defers to, or -1. Its width is the
+// pin's to decide, as `a - b` over a hole's is. `min`/`max`/`abs` also take an integer operand
+// beside the hole; a float-only one takes holes only, and any concrete operand decides the width.
+export function numIntrHoleOperand(name: string, argTys: i32[]) {
+  if floatIntrArity(name) == 0 { return -1 }
+  const holesOnly = floatOnlyIntr(name)
   let hole = -1
   let i = 0
   while i < argTys.length {
@@ -2550,6 +2560,7 @@ export function minMaxHoleOperand(name: string, argTys: i32[]) {
     if tyIsHole(t) {
       if hole < 0 { hole = t }
     } else {
+      if holesOnly { return -1 }
       const p = primNameOf(softenLitTy(t))
       if p != "i32" && p != "i64" { return -1 }
     }
