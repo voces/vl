@@ -59,7 +59,8 @@ deliver the leaf. No leaf keeps its own copy of a fact a join recorded.
   invalidates it: `numAdoptSum[j] = [t, epoch]`, join `j`'s tail adopted with every value and inner
   join at `t`, stored only on a join whose tail is linked (`jtLinkedJoin`), and read by an enclosing
   join's `numLitAdoptJoin` in place of `j`'s tail; `vloJoin[j]`, `valueLitState` of a join or
-  `else if` link, read by an enclosing join and by each link of a chain in place of its tail.
+  `else if` link, read by an enclosing join and by each link of a chain in place of its tail;
+  its walk (`joinTailKnown`) does not expand a link that holds one, so a chain costs one walk.
   `valueLitState` also reads the binding in scope for a name leaf (`lbiBindTop`), the module scan
   and a call's operator row. The epoch is the whole key on the condition that each is fixed for a
   node within a round: a caller asks about a join only from the walk that holds the join's scope.

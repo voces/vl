@@ -5554,8 +5554,22 @@ export function joinTail(
   kinds: i32[],
   ends: i32[] | null,
 ) {
-  return jtWalk(ix, stopAtCasts, ents, kinds, ends, null)
+  return jtWalk(ix, stopAtCasts, ents, kinds, ends, null, jtNoneKnown)
 }
+
+// `joinTail` with no casts as leaves, where an `else if` link that `known` holds a summary for is
+// an entry whose arms are not walked, so a chain's reader costs one step per link it lacks.
+export function joinTailKnown(
+  ix: i32,
+  ents: i32[],
+  kinds: i32[],
+  ends: i32[],
+  known: (at: i32) => boolean,
+) {
+  return jtWalk(ix, false, ents, kinds, ends, null, known)
+}
+
+function jtNoneKnown(_at: i32): boolean { return false }
 
 // `joinTail` with no casts as leaves, each parenthesis it passes through into `parens`.
 export function joinTailP(
@@ -5565,7 +5579,7 @@ export function joinTailP(
   ends: i32[],
   parens: i32[],
 ) {
-  return jtWalk(ix, false, ents, kinds, ends, parens)
+  return jtWalk(ix, false, ents, kinds, ends, parens, jtNoneKnown)
 }
 
 // The flat walk: each inner join expanded in place, each `if` and `match`, `ix` first, into
@@ -5605,7 +5619,8 @@ function jtFlat(
 }
 
 // The direct walk under `joinTail`: each entry into `a`, its kind into `b`, its range's end into
-// `ends`, and each parenthesis passed into `parens`. An `else if` link is queued as `-2 - node`.
+// `ends`, and each parenthesis passed into `parens`. An `else if` link is queued as `-2 - node`;
+// one that `known` holds is not expanded.
 function jtWalk(
   ix: i32,
   stopAtCasts: boolean,
@@ -5613,6 +5628,7 @@ function jtWalk(
   b: i32[],
   ends: i32[] | null,
   parens: i32[] | null,
+  known: (at: i32) => boolean,
 ) {
   const root = jtPeel(ix, parens)
   const todo: i32[] = [-2 - root]
@@ -5638,7 +5654,9 @@ function jtWalk(
           op.push(todo.length)
           open = op
         }
-        if n is IfStmt {
+        if at != root && known(at) {
+          // The link's summary stands for its arms.
+        } else if n is IfStmt {
           todo.push(n.ifThen)
           if n.ifElse >= 0 { todo.push(-2 - n.ifElse) }
         } else if n is MatchExpr {
