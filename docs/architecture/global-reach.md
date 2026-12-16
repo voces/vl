@@ -2,11 +2,11 @@
 
 [Architecture](README.md) › `global-reach`
 
-**Status:** built
+**Status:** partial
 
 **Invariant.** A top-level declaration with nothing to run but its own value (a function, or a
 global with a pure initialiser at a scalar or a list of scalars) is emitted only when reached code
-reads it, and a reached one is built exactly once, at start.
+reads it; such a global, reached, is built exactly once, at start.
 
 ## How it works
 
@@ -21,8 +21,9 @@ init windows never see them.
 
 **A global joins the reach as a function does.** A `let` or `const` is filed by name, not rooted,
 when `compiler/global_reach.vl:rfDeclName` files it: its initialiser is pure (`rfPureInit`: a literal, or a list,
-record, sign, parenthesis or operator over literals, so building it runs nothing and fails
-nothing), and its type is a scalar or a list of scalars. A global at any other type is a root,
+record, sign, parenthesis or operator over literals, where the checker binds no operator site to a
+declaration, `compiler/check_callee.vl:opSiteDecls`, so building it runs no program code), and its
+type is a scalar or a list of scalars. A global at any other type is a root,
 since its declared type can shape a record's or a union's layout that reached code reads (an
 unread `const u: R | Q = …` registers the union `R`'s row is boxed in). A reached global is a
 global as before: one cell, built once at start, so a shared mutable list is still one list. A
@@ -34,7 +35,10 @@ read through any spelling of its name keeps it, a stem collision included, which
   `compiler/global_reach.vl:rfDeclName` and `rfPureInit` (which globals join it).
 - **Readers:** `compiler/emit_reach_first.vl:reachFirstLive` (the kept top level, which
   `compiler/emit_collect.vl:collectFns` collects from), `reachFirstDeadAt` (an arena scan's
-  dead-code filter).
+  dead-code filter, which each scan opts into on its own).
+- **Read:** `compiler/check_callee.vl:opSiteDecls`, the checker's binding of an operator site.
+- **Co-producer:** the whole-program union-layout registry, which counts every top-level
+  declaration rather than the reach's live set (see the gaps).
 
 ## Entry points
 
@@ -48,6 +52,10 @@ read through any spelling of its name keeps it, a stem collision included, which
   left out and whose read one is built once and shared.
 - `tests/cases/maps/for-pair-value-union-arm-record.vl` pins an unread union-typed global kept for
   its layout.
+- `tests/cases/globals/unread-global-operator-overload-runs.vl` pins an unread global whose
+  initialiser applies a declared operator: it runs.
+- `tests/vl/global_reach.test.vl` pins the bytes: an unread list adds none, and `std:math`'s
+  tables cost an importer of `sqrt` none.
 
 ## Prevents by construction
 
@@ -57,9 +65,13 @@ reached code reads it.
 
 ## Status and gaps
 
-Built for functions and for pure globals at scalar and list-of-scalar types.
+Partial: built for functions and for pure globals at scalar and list-of-scalar types.
 
-- A global of a record, map or union type, or with a call in its initialiser, is always built.
+- A global whose type is not a scalar or a list of scalars is a root, because a whole-program
+  layout registry (the union-row boxing) reads every declaration, not the reach's live set; the step
+  that makes that registry read `reachFirstDeadAt`, or run after the reach, deletes the type
+  restriction.
+- A global with a call in its initialiser is always built.
 - The reach goes by name stem, so a local spelled like a global keeps the global.
 - An optimised build's own dead-global removal (wasm-opt) overlaps this one; the default build
   relies on it alone.
