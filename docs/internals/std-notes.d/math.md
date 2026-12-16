@@ -249,4 +249,6 @@ only cross-host variance is IEEE-754 itself.
 - A literal argument now infers `f64`; an f32 call over literals writes `op<f32>(…)`
   (`tests/cases/math/*-f32.vl`). An integer argument is refused (`T = i32`), where `opF64(2)`
   adapted the literal.
+- A math function used as a value (`xs.map(sin)`, `const f: (v: f64) => f64 = sin`) is refused
+  until D18835 builds a shape function as a value; write `(v) => sin(v)`. `sinF64` ran there.
 - A width-suffixed name is refused with the plain export named (`mimpStemNote`, `mimpNearMisses`).
