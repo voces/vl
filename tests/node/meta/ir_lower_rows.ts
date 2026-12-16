@@ -222,6 +222,11 @@ const TABLE: Record<string, string> = {
   isRecvStagedIx: "the staged `is` receiver's node",
   isRecvStagedNonNull: "whether the staged `is` receiver is non-null",
   isRecvStagedSlot: "the staged `is` receiver's local",
+  strCatTail: "a string chain's join, writing one exact-fit string from its parts",
+  strSiteCatTail: "an append site's join, writing into the site's buffer",
+  strPartsPop: "a string chain's parts popped into their slots, its integer parts rendered",
+  strPartField: "one part's backing, start or length, from its slot or view",
+  strPartCopy: "one part copied into a backing at an offset",
 };
 
 const NOT_CHECKED = new Set(["emit_bytes"]);
