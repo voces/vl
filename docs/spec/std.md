@@ -253,7 +253,7 @@ marked *(type)* is a type; *(re)* means the module re-exports it from the module
 | `std:io` | this program's standard output and error as values written to ([STD3.6](#std3-6)) | `Stream` *(type)*; `stdout`, `stderr`, `write`, `writeLine` |
 | `std:json` | RFC 8259 JSON as a VL value tree | `Json`, `JsonError` *(types)*, `toJson`, `parseJson` |
 | `std:map` | updating a map entry in place | `update` |
-| `std:math` | deterministic trig, length, exp, log and pow, equal on every host; the numeric intrinsics by their plain names (a NaN's bits from one are the engine's) | `PI`, `PI_F32`, `INFINITY`, `INFINITY_F32`, `NAN`, `NAN_F32`; `hypot`, `atan2`, `atan`, `asin`, `acos`, `sin`, `cos`, `sinPi`, `cosPi`, `exp`, `log`, `pow`, `clamp`, `mix`, `smoothstep`, each generic over `f64` and `f32`; the 24 numeric intrinsics of [modules.md §M5.3](modules.md#m5-3), each under its ambient name *(re, vl:intrinsics, from `__name__`)* |
+| `std:math` | deterministic trig, length, exp, log and pow, equal on every host; the numeric intrinsics by their plain names (a NaN's bits from one are the engine's) | `PI`, `INFINITY`, `NAN`, each a constant at its use's width ([expressions.md §E9.1](expressions.md#e9-1)); `hypot`, `atan2`, `atan`, `asin`, `acos`, `sin`, `cos`, `sinPi`, `cosPi`, `exp`, `log`, `pow`, `clamp`, `mix`, `smoothstep`, each generic over `f64` and `f32`; the 24 numeric intrinsics of [modules.md §M5.3](modules.md#m5-3), each under its ambient name *(re, vl:intrinsics, from `__name__`)* |
 | `std:options` | long command-line options read out of an argument list | `OptionSpec`, `ParsedOptions`, `OptionError` *(types)*; `parseOptions` |
 | `std:panic` | stopping this program on a bug | `panic`, `PanicSite` *(type)* |
 | `std:process` | running another program, and ending this one | `ProcessOutput`, `ProcessOptions`, `EnvOverride` *(types)*, `runProgram`, `runProgramWith`, `exit`; `EACCES`, `EINVAL`, `ENOENT`, `EPERM`, `IoError`, `errnoName` *(re, std:fs)* |
@@ -394,12 +394,10 @@ made to it, and everything written to `stdout`, by `print` too, is out before an
 `print` is unchanged, and `stdout.writeLine` is a second spelling of it for a string, a number or
 a `boolean`, chosen so that a function can take its destination as a value; `print` stays the
 ambient one-line form. A write to `stderr` that cannot be made is dropped: it never traps and
-answers nothing. A write to `stdout` that cannot be made fails as `print`'s does.
+answers nothing. When a write to `stdout` fails, by `print` or a `stdout` write, the program
+ends: quietly with exit 141 when its reader has gone (a closed pipe), and otherwise (a full
+device) with the reason on standard error and exit 1 ([diagnostics.md §D5.1](diagnostics.md#d5-1)).
 **[planned]** A `Stream` is made only by `std:io`; `7 as Stream` outside it is refused.
-
-> Open question: what a program does when its `stdout` cannot be written, a closed pipe or a full
-> device ([OPEN-QUESTIONS.md §Q27](OPEN-QUESTIONS.md#q27)). Today the native host ends the program
-> with exit 101, for `print` and `stdout.write` alike (D19675).
 
 ```vl
 import { stderr, stdout, write, writeLine } from "std:io"
@@ -426,6 +424,18 @@ import { stderr, writeLine } from "std:io"
 stderr.writeLine([1]) // refused: an interpolation hole is `string`, … — this one is i32[]
 ```
 
+```vl
+let i = 0
+while i < 1000000 {
+  print(i)
+  i = i + 1
+}
+```
+
+`vl run` on this program, piped to `head -1`, prints `0` and exits 141; with its output sent to
+`/dev/full` it writes `vl: cannot write the program's standard output: …` to standard error and
+exits 1.
+
 > Status: a forged `Stream` is admitted today, and a write to it is dropped (D19671). The plain JS
 > loader's sinks take lines, so it ends a partial line when `stderr` is written or the program ends
 > (D19676).
@@ -435,4 +445,9 @@ stderr.writeLine([1]) // refused: an interpolation hole is `string`, … — thi
 > `io.Writer` do and OCaml's `output_string stdout` beside `print_string`, while rendering through
 > the hole keeps one meaning for a value's text. A write to `stderr` never traps or answers an
 > error, because a failed report must not become a failure of its own (Zig's `std.debug.print`, not
-> Rust's panicking `eprintln!`), and that meaning is one-way.
+> Rust's panicking `eprintln!`), and that meaning is one-way. A producer whose reader has gone
+> stops, as Go's SIGPIPE exit gives, so `vl run gen.vl | head` ends; 141 is the code a shell
+> reports for a process that signal ends, and `vl run` exits with it rather than dying of the
+> signal so every engine, a JS one included, reports one code. The code and the stop are one-way: a
+> script that reads 141 from `$?` or `PIPESTATUS`, or relies on `| head` ending the producer,
+> depends on them.

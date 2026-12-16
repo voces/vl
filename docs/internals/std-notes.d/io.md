@@ -10,8 +10,9 @@
   exports drop it on purpose. For stderr, it is the channel a failure would be reported on, so
   there is nowhere left to report it, and trapping (Rust's `eprintln!` panics) would turn a lost
   diagnostic into a lost program. For stdout, the native host's fd 1 always answers 0, because
-  `print`'s sink cannot report: a failure surfaces as `print`'s failure (exit 101 today, D19675;
-  what it should be is spec Q27). STD3.6 states both.
+  `print`'s sink cannot report: a failure ends the program as `print`'s does, quietly with 141
+  when the reader has gone, else with the reason and 1 (`stdout_or_stop` in the native host, the
+  shim's `flushOut`). STD3.6 states both.
 - **A forged stream.** An fd other than 1 or 2 writes nothing and answers `-EBADF` on every host;
   std drops it like any failed write. The brand is forgeable (`7 as Stream`) in any module, which
   is harmless while only 1 and 2 write; making it opaque before file handles become Streams is

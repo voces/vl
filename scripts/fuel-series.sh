@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The self-compile fuel ledger master-fast records, read back: one row per first-parent commit in
-# <from>..<to> that carries a `self-compile-fuel` status (scripts/fuel-record.sh), oldest first, as
+# <from>..<to> that carries a `self-compile-fuel` status (scripts/fuel-record.vl), oldest first, as
 # `fuel<TAB>commit<TAB>subject<TAB>the status's delta`. A commit with no reading prints `-`.
 #
 #     scripts/fuel-series.sh <from> [to=HEAD]

@@ -4900,7 +4900,26 @@ fn trap_report(
 /// stdout as it arrives, coloured per `palette` — which `run_cmd` resolves from
 /// `--color` and stdout's own `isatty`, so a redirected `vl run` is escape-free.
 fn run_program(engine: &Engine, bytes: &[u8], palette: Palette) -> Result<()> {
-    run_program_with(engine, bytes, |text| print!("{text}"), palette)
+    run_program_with(
+        engine,
+        bytes,
+        |text| {
+            use std::io::Write;
+            stdout_or_stop(std::io::stdout().write_all(text.as_bytes()));
+        },
+        palette,
+    )
+}
+
+/// A program's stdout write or flush that failed ends the program (STD3.6, D5.1): quietly with
+/// `EXIT_STDOUT_CLOSED` when its reader has gone, else with the reason and `EXIT_FAILED`.
+fn stdout_or_stop(r: std::io::Result<()>) {
+    let Err(e) = r else { return };
+    if e.kind() == std::io::ErrorKind::BrokenPipe {
+        std::process::exit(EXIT_STDOUT_CLOSED);
+    }
+    eprintln!("vl: cannot write the program's standard output: {e}");
+    std::process::exit(EXIT_FAILED);
 }
 
 /// `run_program` with the print destination injected: every print import emits one
@@ -5897,7 +5916,7 @@ fn floor_proc_exit(
         bail!("__proc_exit__: expected an i32 code");
     };
     use std::io::Write;
-    std::io::stdout().flush().ok();
+    stdout_or_stop(std::io::stdout().flush());
     finish_program_profile();
     std::io::stderr().flush().ok();
     std::process::exit(code);
@@ -5926,12 +5945,12 @@ fn floor_io_write(
             (f.out)(&String::from_utf8_lossy(&bytes));
             // A partial line is out now, not at the next newline: STD3.6's "at once".
             if *nl == 0 {
-                std::io::stdout().flush().ok();
+                stdout_or_stop(std::io::stdout().flush());
             }
             Some(Ok(()))
         }
         2 => {
-            std::io::stdout().flush().ok();
+            stdout_or_stop(std::io::stdout().flush());
             Some(std::io::stderr().write_all(&bytes))
         }
         _ => None,
@@ -7969,7 +7988,11 @@ fn compile_and_run(
         return js_engine::run(js, &bytes);
     }
     let module = compiled.into_inner();
-    match run_compiled(run_engine, &bytes, module, |text| print!("{text}"), palette) {
+    let sink = |text: &str| {
+        use std::io::Write;
+        stdout_or_stop(std::io::stdout().write_all(text.as_bytes()));
+    };
+    match run_compiled(run_engine, &bytes, module, sink, palette) {
         Err(e) => Err(locate_invalid_module(e, session, source_path, Some(&bytes), true)),
         ok => ok,
     }
@@ -10639,6 +10662,9 @@ static SEED_SIZE: AtomicUsize = AtomicUsize::new(0);
 const EXIT_COMPILER_BUG: i32 = 70;
 /// The program, its check or a gate failed (`cli.vl`'s `EXIT_FAILED`).
 const EXIT_FAILED: i32 = 1;
+/// `vl run` when the program's stdout was closed by its reader: 128 + SIGPIPE, what a shell
+/// reports for a process that signal ends (STD3.6).
+const EXIT_STDOUT_CLOSED: i32 = 141;
 /// An unusable command line or an unreadable input (`cli.vl`'s `EXIT_USAGE`).
 const EXIT_USAGE: i32 = 2;
 

@@ -217,7 +217,7 @@ sources (`compiler/`, `std/`) are not listed: they report nothing on other progr
 | `collapsed-arm-value-test` | hint | `x is L`, `L` a literal, where `x`'s union holds `L` inside a wider member, so the test is a value test (`==`) |
 | `contained-arm-is-test` | hint | `x is T` where `T` is contained in another of `x`'s arms, so the test tests the value |
 | `redundant-type` | hint | a `let` or `const` annotation equal to what the checker infers ([D3.3](#d3-3)) |
-| `prefer-match` | hint | an `if`/`else if` chain of three or more arms, each comparing one name by `==` with a literal, or an integer `const` naming one ([statements.md §S7.6](statements.md#s7-6)), that a `match` over the name's checked type takes as a pattern: an integer literal that fits an integer type, a string literal over a string, or a member of a union of integer (or of string) literals, `null` included ([statements.md §S7.3](statements.md#s7-3)). A name a narrowing left one member of its declared union, a union mixing integer and string literals, and a `const` naming a string literal are not judged. `match` names the subject once and checks that no constant repeats ([statements.md §S7.7](statements.md#s7-7)) |
+| `prefer-match` | hint | an `if`/`else if` chain of three or more arms, each comparing one name by `==` with a literal, or an integer `const` naming one ([statements.md §S7.6](statements.md#s7-6)), that a `match` over the name's checked type takes as a pattern: an integer literal that fits an integer type, a string literal over a string, or a member of a union of integer (or of string) literals, `null` included ([statements.md §S7.3](statements.md#s7-3)). A union mixing integer and string literals and a `const` naming a string literal are not judged. `match` names the subject once and checks that no constant repeats ([statements.md §S7.7](statements.md#s7-7)) |
 | `prefer-filled` | hint | an unannotated binding to `[]` filled by `for _ in 0 until k`, `k` an integer literal, whose body only pushes one literal value other than `null`: `filled(k, v)` from `std:array` builds the same list in one call |
 | `identity-null-test` | hint | `x === null` or `x !== null`, a null test that `==` spells |
 | `float-list-as-vector` | hint | a 2-to-4-element float list used only at fixed indexes |
@@ -425,7 +425,7 @@ print(a)
 | command | 0 | 1 | 2 | other |
 | --- | --- | --- | --- | --- |
 | `vl check` | no diagnostic at or above the gate | some diagnostic at or above the gate | usage error, or a file it cannot read | |
-| `vl run` | the program ran to its end | a compile error, a trap, or a file it cannot read | usage error | the code the program passed to `exit` |
+| `vl run` | the program ran to its end | a compile error, a trap, a file it cannot read, or a standard output it cannot write for a reason other than its reader having gone ([std.md §STD3.6](std.md#std3-6)) | usage error | the code the program passed to `exit`; 141 when its standard output's reader has gone ([std.md §STD3.6](std.md#std3-6)), a code a program can also pass to `exit` |
 | `vl build` | wrote a valid module | a compile or optimise failure, or a file it cannot read | usage error | |
 | `vl test` | every selected test passed | some test failed | usage error | |
 | `vl fmt` | already formatted, or formatted | `--check` found a file to format | input with a parse error other than a missing statement separator ([lexical.md §L4.1](lexical.md#l4-1)), input that cannot be read, or a usage error | 3: the formatter's own output failed to parse |

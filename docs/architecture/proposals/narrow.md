@@ -119,7 +119,10 @@ lands the value on another.
 - **Readers:** read typing (`compiler/check_nar_store.vl:identTyOf`,
   `compiler/check_narrow_flow.vl:narrowedPathTy`); `match` coverage and the dead `_`
   (`compiler/check_match.vl:checkMatchTypeArms`, `compiler/check_match.vl:checkMatchLitUnionArms`,
-  `compiler/check_match.vl:checkMatchIntArms`, `compiler/check_match.vl:checkMatchStrArms`);
+  `compiler/check_match.vl:checkMatchIntArms`, `compiler/check_match.vl:checkMatchStrArms`), and the
+  vocabulary the `match` dispatch picks (`compiler/check_match.vl:matchArmVocab`: a narrowed single
+  member takes its own literal patterns unless an arm is a type pattern,
+  `compiler/check_annot_resolve.vl:matchPatIsTypePat`);
   return totality (`compiler/check_node_rules.vl:checkTrailingChainTotal`); the first `pop()`
   (`compiler/check_member_call.vl:memberCallArrayTy`); the dead-`??` reason
   (`compiler/check_coal.vl:coalNonNullWhy`). The emitter has one reader,
