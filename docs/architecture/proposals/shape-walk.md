@@ -106,7 +106,9 @@ Complete programs, their output, the refusals and what each call compiles to:
     an arm row maps the arm to its function before it names one. It is not one of the
     upper-bound shapes a hole's demands accumulate (`compiler/check_demands.vl:holeDemandOk`),
     nor a row a generic function value's relation asks at its destination
-    (`compiler/check_relate_core.vl:argCstrsHold`): a value at a fixed type takes one arm.
+    (`compiler/check_relate_core.vl:argCstrsHold`): a value at a fixed type takes one arm. That
+    reader asks every other row by type parameter name; asking only the value's own function's
+    rows (`bndOwnRows`) is the general rule, owed with D19652.
   - A bounded match or chain ([T9.13](../../spec/functions.md#t9-13)) is decided here completely,
     once per member, so it records no obligation.
   - A record under construction is a `let` with an assigned set per field, kept by the definite
