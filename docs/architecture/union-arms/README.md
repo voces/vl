@@ -46,8 +46,12 @@ monomorphization. No reader re-derives it from a spelling.
 5. **The box, and record arms by heap prefix.** Every union's valtype is `(ref null $uBox)`, where
    `$uBox` is the tag-only root `(sub (struct i32))`. A record arm whose heap carries its tag at
    field 0 subtypes the root and is its own box (`armSelfBoxed`): nothing wraps it, and a narrowed
-   read is one `ref.cast` of the value itself. Every other arm sits in `$uBoxP`,
-   `(sub $uBox (struct i32 anyref))`. A record arm's fields are its record's struct row
+   read is one `ref.cast` of the value itself. A scalar arm is its own box the same way: a value
+   box, the one heap per scalar kind that holds an `i32`, `i64`, `f32` or `f64` wherever a
+   reference must (`compiler/emit_rep.vl:vbHeapIdxOfKind`), carries its kind's fixed tag at field
+   0 and subtypes the root, `(sub $uBox (struct i32 <scalar>))`, so a number or `boolean` in a
+   mixed union is one allocation. Every other arm (a string, a list, a map, a closure) sits in
+   `$uBoxP`, `(sub $uBox (struct i32 anyref))`. A record arm's fields are its record's struct row
    ([records](../records/README.md)); a wider record delivered into the union is the same
    reference, as the arm's prefix subtype.
 6. **`is` reads the tag.** A box test reads field 0 and compares it to the arm's tag (the IR's
@@ -115,7 +119,8 @@ member, and the union then never holds a value.
   `compiler/ir_union.vl:unionArmOf` (one member's tag, payload rep and payload read, a record
   member's through `injectRecArm`, for a compare's `$eq`) and `unionRecArmsNamed` (whether a
   member names every record arm),
-  `compiler/wasmEmit.vl:armSelfBoxed` (whether an arm is its own box),
+  `compiler/wasmEmit.vl:armSelfBoxed` (whether an arm is its own box, a record arm by its heap's
+  prefix and a scalar arm always),
   `compiler/wasmEmit.vl:armElemRowOf` (the arm a per-arm read's element enters, through
   `compiler/ir_union.vl:injectRecArm` for a record),
   `compiler/ir.vl:RTest` (the IR's tag compare).
@@ -144,7 +149,8 @@ member, and the union then never holds a value.
 - `compiler/check_ty_rep.vl:nulDisciplineOfTy`: the niche discipline of a nullable, exhaustive over types.
 - `compiler/emit_collect.vl:assignTags`: the module-wide tag of every record variant.
 - `compiler/emit_rep.vl:scalarTagOfKind`: the one home of the atom-kind to tag table.
-- `compiler/wasmEmit.vl:armSelfBoxed`: the layout test for a record arm that is its own box.
+- `compiler/wasmEmit.vl:armSelfBoxed`: the layout test for an arm that is its own box, a record
+  or a scalar.
 - `compiler/ir.vl:RTest`: the IR node that compares a box's tag.
 - `compiler/ir_union.vl:unionRetagOf`: the retag between two union types, from the type pair.
 
