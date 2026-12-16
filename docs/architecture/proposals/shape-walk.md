@@ -318,7 +318,10 @@ construct it cannot build, and each goes with the slice named:
   reference no vector row keys: the vector its delivery type, else its own type, else its
   list-method callback row (`elabCbNote`) binds, at the encloser's key. Removed by writing the
   value's `instVec` row in the check where the delivery and the callback note close it, so the
-  discharge seeds from rows alone.
+  discharge seeds from rows alone. Parked against R4-6 2a (one-table composition), since the
+  `check_place_sig.vl` and `arrow_compose.vl` readers instance every row (coordinator ruling,
+  2026-12-16): the producers are `genValueDstTy`, `elabCbNote`, and an arm's value whose column
+  type is closed.
 - **The arrow seed's own walk**: the discharge walks the arrow rule's rows at closed arguments
   itself, with `ikKeyAtArgs`, beside `check_inst_keys.vl:instKeysBuild`'s same walk, and discharges
   a row whose hole call sits in an arm at top level, not under that arm. Removed by the discharge
