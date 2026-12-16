@@ -58,7 +58,8 @@ import {
 } from "./emit_obj_lit_fits"
 import { unRowOfTyKey } from "./emit_union_tykey_text"
 import { elabIsBundleTy } from "./emit_elab"
-import { i32ListEq } from "./listutil"
+import { i32ListEq, i32ListHas } from "./listutil"
+import { vidHeapIs } from "./emit_bytes"
 
 // The arm of `uTy` a record of rep `r` at static type `st` is boxed under as itself: its own
 // heap's, its type's, its built row's (`builtRow`, -1 unless built here), else the union's rule.
@@ -415,29 +416,108 @@ function retagPairPush(f: i32, t: i32, fromTags: i32[], toTags: i32[]) {
   return 0
 }
 
-// One arm of a union box: the tag it carries, whether it is its own box (a record arm by heap
-// prefix), and the rep its payload is read at.
-export type UnionArm = { uaTag: i32, uaSelf: boolean, uaPayloadRep: i32 }
+// One arm of a union box: the tag it carries, how its payload is read off the box (`UA_READ_*`),
+// and the rep the payload is read at.
+export type UnionArm = { uaTag: i32, uaRead: i32, uaPayloadRep: i32 }
 
-// The arm member rep `memberRep` of box rep `boxRep` is held under, its tag the one an `is` test
-// reads (`isArmTagOfTy`); null for a member with no such tag or not held as a scalar, string, list
-// or `null` payload. A record, map or closure arm is not answered yet.
+// A payload in the payload box `$uBoxP`, field 1.
+export const UA_READ_BOXED = 0
+// A record arm whose heap carries an id: the box is the record itself, or a `$uBoxP` holding it
+// (a wider record keeps its own id), told apart at run time by `__box_payload__`.
+export const UA_READ_EITHER = 1
+
+// The arm member rep `memberRep` of box rep `boxRep` is held under: a scalar, string, list or
+// `null` by the tag an `is` test reads (`isArmTagOfTy`), a record by the arm `injectRecArm`
+// boxes it under, its payload on that arm's heap. Null for a map or closure arm, or no tag.
 export function unionArmOf(boxRep: i32, memberRep: i32): UnionArm | null {
   if !(repNodeAt(boxRep) is RBox || repNodeAt(boxRep) is RNullable) {
     return null
   }
+  if repNodeAt(memberRep) is RRecord { return recArmOfBox(boxRep, memberRep) }
   const p = repPrim(memberRep)
   if p == null && !(repNodeAt(memberRep) is RList) { return null }
   if p == "null" {
-    const n: UnionArm = { uaTag: nullBoxTag(), uaSelf: false, uaPayloadRep: -1 }
+    const n: UnionArm = {
+      uaTag: nullBoxTag(),
+      uaRead: UA_READ_BOXED,
+      uaPayloadRep: -1,
+    }
     return n
   }
   if p == "u8" || p == "v128" { return null }
   // The tag an `is` test reads for the member's type, the layout's one answer for scalars and lists.
   const t = isArmTagOfTy(repTyOf(memberRep))
   if t < 0 { return null }
-  const a: UnionArm = { uaTag: t, uaSelf: false, uaPayloadRep: memberRep }
+  const a: UnionArm = {
+    uaTag: t,
+    uaRead: UA_READ_BOXED,
+    uaPayloadRep: nullListReadRep(boxRep, memberRep, t),
+  }
   return a
+}
+
+// The rep list member `m` of box rep `boxRep`, under tag `t`, is read at: a `null[]` is the
+// `(boolean | null)[]` backing with every element its null (D4671), so beside that member under
+// its tag it reads as it; any other member as itself.
+function nullListReadRep(boxRep: i32, m: i32, t: i32): i32 {
+  const n = repNodeAt(m)
+  if !(n is RList) || repPrim(n.rlsElem) != "null" { return m }
+  for x in boxMemberReps(boxRep) {
+    const xn = repNodeAt(x)
+    if xn is RList && isArmTagOfTy(repTyOf(x)) == t {
+      const e = repNodeAt(xn.rlsElem)
+      if e is RNullable && e.rnDisc == 2 { return x }
+    }
+  }
+  return m
+}
+
+// The member reps of box rep `r`, a nullable box's inner arms included.
+function boxMemberReps(r: i32): i32[] {
+  const n = repNodeAt(r)
+  if n is RBox { return n.rbArms }
+  if n is RNullable {
+    const i = repNodeAt(n.rnInner)
+    if i is RBox { return i.rbArms }
+  }
+  return []
+}
+
+// `unionArmOf` of record member `r`: the variant `injectRecArm` boxes a record of its own type
+// under, where that variant's heap is the record's.
+function recArmOfBox(boxRep: i32, r: i32): UnionArm | null {
+  const vi = injectRecArm(r, repTyOf(r), repTyOf(boxRep), -1, -1)
+  if vi < 0 || vi >= uTags.length { return null }
+  const h = variantHeap(vi)
+  if h < 0 || h != recHeapOf(r) { return null }
+  const a: UnionArm = {
+    uaTag: uTags[vi],
+    uaRead: if vidHeapIs(h) { UA_READ_EITHER } else { UA_READ_BOXED },
+    uaPayloadRep: r,
+  }
+  return a
+}
+
+// Whether every record arm of box rep `boxRep`'s union is the arm `unionArmOf` answers for one of
+// `members`: a shape that keeps its own tag (arm-lead step 4) is an arm no member names.
+export function unionRecArmsNamed(boxRep: i32, members: i32[]): boolean {
+  const tags: i32[] = []
+  for m in members {
+    if repNodeAt(m) is RRecord {
+      const a = unionArmOf(boxRep, m)
+      if a == null { return false }
+      tags.push(a.uaTag)
+    }
+  }
+  if tags.length == 0 { return true }
+  const rows: i32[] = []
+  unionArmRowsOfTy(repTyOf(boxRep), rows)
+  for vi in rows {
+    if vi >= 0 && (vi >= uTags.length || !i32ListHas(tags, uTags[vi])) {
+      return false
+    }
+  }
+  return true
 }
 
 // The box tag record type `ty` enters union `ut` under, the arm `injectRecArm` injects it at; -1
