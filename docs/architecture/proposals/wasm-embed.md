@@ -276,6 +276,6 @@ gate's own sample for a gated script and a corpus shard for a census.
 - **Raw rows.** User code can call a floor row directly, as it can call `__env_get__`. Should a
   check refuse floor intrinsics outside floor modules, as its own family, or does the error-cell
   contract stay the rows' whole promise?
-- **The floor list (a coordinator ruling, needed before step 1).** Whether `wasm` joins
-  `stdFloor` in `compiler/lint.vl` and the floor list in `std-api-review.md`. Note:
-  `std-api-review.md`'s list leaves out `io`, though `stdFloor` has it.
+- **The floor list: ruled.** `wasm` joins `stdFloor` in `compiler/lint.vl` and the floor list in
+  `std-api-review.md` in step 1 (coordinator ruling, 2026-12-16), which also accepted this design and
+  its four-step build with the deviations above, each owned by a row or chosen on this page.
