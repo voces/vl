@@ -1,0 +1,253 @@
+// The comment, kind-ladder and sentinel-index ratchets target `compiler/entry_tooling.vl`, and
+// scripts/lint-self.sh grades them with `--findings` over its compiler-graph run. Both count only
+// the modules entry_tooling.vl's imports reach (entry.vl's and the FNREP shadow's, D18226), so a
+// compiler/*.vl file outside that closure would leave all three ratchets without a word. This
+// holds the closure whole. Pure: it reads source text, so it runs without a seed.
+
+import { fail, it } from "std:test"
+import { IoError, listDir, pathKind } from "std:fs"
+import { Json, parseJson } from "std:json"
+import { endsWith, join, split, startsWith, trim } from "std:str"
+import { env, readOrFail } from "../vl/support/harness"
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+const BASELINES = [
+  "scripts/comment-budget-baseline.json",
+  "scripts/ladder-budget-baseline.json",
+  "scripts/sentinel-budget-baseline.json",
+  "scripts/byte-budget-baseline.json",
+  "scripts/arena-write-budget-baseline.json",
+  "scripts/walk-limit-budget-baseline.json",
+]
+
+function isWordChar(c: i32): boolean {
+  return (c >= 48 && c <= 57)
+    || (c >= 65 && c <= 90)
+    || (c >= 97 && c <= 122)
+    || c == 95
+}
+
+function isNameChar(c: i32): boolean { return isWordChar(c) }
+
+function isSpace(c: i32): boolean {
+  return c == 32 || c == 9 || c == 10 || c == 13
+}
+
+// The module names `src` imports as `from "./<name>"` or `from "./<name>.vl"`, the TS's
+// `\bfrom\s+"\.\/([A-Za-z0-9_]+)(?:\.vl)?"`.
+function relImports(src: string): string[] {
+  const out: string[] = []
+  let i = 0
+  while i + 4 <= src.length {
+    if src.slice(i, i + 4) == "from" && (i == 0 || !isWordChar(src[i - 1])) {
+      let j = i + 4
+      const ws = j
+      while j < src.length && isSpace(src[j]) { j = j + 1 }
+      if j > ws && startsWith(src.slice(j, src.length), "\"./") {
+        let k = j + 3
+        const s = k
+        while k < src.length && isNameChar(src[k]) { k = k + 1 }
+        if k > s {
+          const name = src.slice(s, k)
+          let e = k
+          if startsWith(src.slice(e, src.length), ".vl") { e = e + 3 }
+          if e < src.length && src[e] == 34 { out.push(name) }
+        }
+      }
+    }
+    i = i + 1
+  }
+  return out
+}
+
+// Every compiler module reachable from `start` through relative `from "./x"` imports.
+function closure(start: string): { [string]: boolean } {
+  const seen: { [string]: boolean } = Map()
+  const todo = [start]
+  while todo.length > 0 {
+    const name = todo.pop()
+    if name is null { break }
+    if seen.has(name) { continue }
+    seen.set(name, true)
+    const src = readOrFail(root() + "/compiler/" + name)
+    for m in relImports(src) { todo.push(m + ".vl") }
+  }
+  return seen
+}
+
+function sorted(xs: string[]): string[] {
+  const out: string[] = []
+  for x in xs { out.push(x) }
+  let i = 1
+  while i < out.length {
+    const v = out[i]
+    let j = i - 1
+    while j >= 0 && out[j] > v {
+      out[j + 1] = out[j]
+      j = j - 1
+    }
+    out[j + 1] = v
+    i = i + 1
+  }
+  return out
+}
+
+it(
+  "budget targets: compiler/entry_tooling.vl's import closure is every compiler/*.vl",
+  () => {
+    const names = listDir(root() + "/compiler")
+    if names is IoError { fail("could not list compiler/: " + names.msg) }
+    const all: string[] = []
+    for n in names {
+      if endsWith(n, ".vl") && pathKind(root() + "/compiler/" + n) == "file" {
+        all.push(n)
+      }
+    }
+    if all.length < 10 { fail("found only \{all.length} compiler/*.vl files") }
+    const reached = closure("entry_tooling.vl")
+    const outside: string[] = []
+    for f in all {
+      if !reached.has(f) { outside.push(f) }
+    }
+    if outside.length > 0 {
+      fail(
+        "these compiler modules are not imported from compiler/entry_tooling.vl, so the ratchets "
+          + "targeting it never count them:\n  "
+          + join(sorted(outside), "\n  ")
+          + "\nImport them, or add them to each baseline's `targets` and to lint-self.sh's graph run.",
+      )
+    }
+  },
+)
+
+type Baseline = { targets: string[], exclude: string[] }
+
+function strings(v: Json | null): string[] {
+  const out: string[] = []
+  if v is Json[] {
+    for x in v {
+      if x is string { out.push(x) }
+    }
+  }
+  return out
+}
+
+function baselineOf(path: string, text: string): Baseline {
+  const j = parseJson(text)
+  if j is { [string]: Json } {
+    return {
+      targets: strings(j.get("targets")),
+      exclude: strings(j.get("exclude")),
+    }
+  }
+  fail(path + " is not a JSON object")
+}
+
+// A string list as `JSON.stringify` writes it, for the messages.
+function show(xs: string[]): string {
+  const q: string[] = []
+  for x in xs { q.push("\"" + x + "\"") }
+  return "[" + join(q, ",") + "]"
+}
+
+it(
+  "budget targets: the graph-counted baselines target compiler/entry_tooling.vl",
+  () => {
+    const want = show(["compiler/entry_tooling.vl"])
+    for path in BASELINES {
+      const b = baselineOf(path, readOrFail(root() + "/" + path))
+      const got = show(b.targets)
+      if got != want {
+        fail(
+          path
+            + " targets "
+            + got
+            + ", want "
+            + want
+            + ": scripts/lint-self.sh counts it with --findings over the entry's graph run, which reports nothing else",
+        )
+      }
+    }
+  },
+)
+
+// arena-scan, unused-state and interp are counted with `--findings` over lint-self.sh's joined
+// reports: the compiler graph, `std/`, and (interp only) `scripts/` linted with the baseline's own
+// `exclude` globs, which lint-self reads from the baseline's one-line `"exclude"` key.
+type Joined = { path: string, want: string[] }
+
+const JOINED: Joined[] = [
+  {
+    path: "scripts/scan-budget-baseline.json",
+    want: ["compiler/entry_tooling.vl", "std"],
+  },
+  {
+    path: "scripts/unused-budget-baseline.json",
+    want: ["compiler/entry_tooling.vl", "std"],
+  },
+  {
+    path: "scripts/interp-budget-baseline.json",
+    want: ["compiler/entry_tooling.vl", "std", "scripts"],
+  },
+]
+
+// The globs of the one-line `"exclude": [...]` key, as lint-self.sh reads them.
+function excludeLine(text: string): string[] {
+  for line in split(text, "\n") {
+    if startsWith(line, "\"exclude\": [") {
+      let body = line.slice(12, line.length)
+      if endsWith(body, ",") { body = body.slice(0, body.length - 1) }
+      if endsWith(body, "]") { body = body.slice(0, body.length - 1) }
+      const out: string[] = []
+      for s in split(body, ",") {
+        let t = trim(s)
+        if startsWith(t, "\"") { t = t.slice(1, t.length) }
+        if endsWith(t, "\"") { t = t.slice(0, t.length - 1) }
+        out.push(t)
+      }
+      return out
+    }
+  }
+  return []
+}
+
+it(
+  "budget targets: the joined-report baselines target what lint-self.sh lints",
+  () => {
+    for j in JOINED {
+      const text = readOrFail(root() + "/" + j.path)
+      const b = baselineOf(j.path, text)
+      const got = show(b.targets)
+      if got != show(j.want) {
+        fail(
+          j.path
+            + " targets "
+            + got
+            + ", want "
+            + show(j.want)
+            + ": scripts/lint-self.sh counts it with --findings over exactly those runs",
+        )
+      }
+      if j.path.includes("interp") {
+        const parsed = excludeLine(text)
+        if b.exclude.length == 0 || show(parsed) != show(b.exclude) {
+          fail(
+            j.path
+              + ": lint-self.sh reads the exclude globs "
+              + show(parsed)
+              + " from its one-line \"exclude\" key, but the baseline holds "
+              + show(b.exclude),
+          )
+        }
+      } else if b.exclude.length > 0 {
+        fail(
+          j.path + ": lint-self.sh's graph and std/ runs apply no exclude globs",
+        )
+      }
+    }
+  },
+)
