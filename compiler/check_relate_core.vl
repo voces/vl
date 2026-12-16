@@ -73,7 +73,14 @@ import {
   fnTagTyIsTagged,
 } from "./check_elab_cap"
 import { declTyOf, identTyOf } from "./check_nar_store"
-import { identDepthOf, identFnDeclOf, moduleNameTyOf } from "./check_scopes"
+import {
+  calleeFnDeclOf,
+  calleeFnOfDecl,
+  identConstDeclOf,
+  identDepthOf,
+  identFnDeclOf,
+  moduleNameTyOf,
+} from "./check_scopes"
 import {
   ArrayLit,
   BinExpr,
@@ -827,6 +834,7 @@ import { identDeclOf, memberDeclOf } from "./symbols"
 import { opIdxParamTy, opIdxRetTy } from "./check_call_resolve"
 import { homeModuleOf } from "./check_getter_effects"
 import {
+  calleeNameOf,
   opDeclsExportedBy,
   opDeclsIn,
   opIdxDeclared,
@@ -6210,26 +6218,25 @@ function voidCalleeDecl(exprIx: i32): i32 {
   const e = if exprIx >= 0 && exprIx < P.nodes.length { nodeAt(parenPeelIx(exprIx)) } else { null }
   // A `??` over a `void` call is that call's value, its default never read.
   if e is BinExpr && e.binOp == "??" { return voidCalleeDecl(e.binLeft) }
+  // A read of an un-annotated `const` (a hoisted match's scrutinee binding) holds its initializer.
+  if e is Ident {
+    const cd = identConstDeclOf(parenPeelIx(exprIx))
+    const cn = if cd >= 0 { nodeAt(cd) } else { null }
+    if !(cn is LetDecl)
+      || cn.letType >= 0
+      || cn.letInit < 0
+      || nodeAt(parenPeelIx(cn.letInit)) is Ident {
+      return -1
+    }
+    return voidCalleeDecl(cn.letInit)
+  }
   const c = e
   if !(c is Call) || c.callFn < 0 { return -1 }
   const f = nodeAt(c.callFn)
-  // A method call names the declaration the checker bound it to.
-  if f is Member {
-    const md = memberDeclOf(parenPeelIx(exprIx))
-    const mfd = if md >= 0 && md < P.nodes.length { nodeAt(md) } else { null }
-    return if mfd is FuncDecl && mfd.fnRet < 0 { md } else { -1 }
-  }
-  if !(f is Ident) { return -1 }
-  let d = identFnDeclOf(c.callFn)
-  if d < 0 { d = fnDeclIx[f.identName] ?? -1 }
-  // A `const` bound to a lambda names that lambda.
-  if d < 0 {
-    const b = identDeclOf(c.callFn)
-    const bn = if b >= 0 && b < P.nodes.length { nodeAt(b) } else { null }
-    if bn is LetDecl && bn.letKw == "const" && bn.letInit >= 0 {
-      d = bn.letInit
-    }
-  }
+  // The function the call runs, through the producers every direct-call reader asks: a method's
+  // bound declaration, else the identifier's (an un-annotated `const` lambda included).
+  let d = if f is Member { calleeFnOfDecl(memberDeclOf(parenPeelIx(exprIx))) } else if f is Ident { calleeFnDeclOf(c.callFn) } else { -1 }
+  if d < 0 && f is Ident { d = fnDeclIx[f.identName] ?? -1 }
   const fd = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
   return if (fd is FuncDecl && fd.fnRet < 0) { d } else { -1 }
 }
@@ -6238,9 +6245,18 @@ function voidCalleeDecl(exprIx: i32): i32 {
 function voidCalleeName(exprIx: i32): string {
   const e = if exprIx >= 0 && exprIx < P.nodes.length { nodeAt(parenPeelIx(exprIx)) } else { null }
   if e is BinExpr && e.binOp == "??" { return voidCalleeName(e.binLeft) }
-  if !(e is Call) || e.callFn < 0 { return "" }
-  const f = nodeAt(e.callFn)
-  return if f is Ident { f.identName } else if f is Member { f.memProp } else { "" }
+  if e is Ident {
+    const cd = identConstDeclOf(parenPeelIx(exprIx))
+    const cn = if cd >= 0 { nodeAt(cd) } else { null }
+    if !(cn is LetDecl)
+      || cn.letInit < 0
+      || nodeAt(parenPeelIx(cn.letInit)) is Ident {
+      return ""
+    }
+    return voidCalleeName(cn.letInit)
+  }
+  const nm = calleeNameOf(parenPeelIx(exprIx))
+  return if nm == "?" { "" } else { nm }
 }
 
 // The last statement of the callee `voidCalleeDecl` names when it is a value its block body discards

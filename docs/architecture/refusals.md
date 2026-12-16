@@ -92,7 +92,8 @@ the contract (annotate the binding).
   A `void` value an un-annotated callee's discarded tail made carries that callee's note
   (diagnostics.md D2.6, `compiler/check_relate_core.vl:voidCalleeNote`) in both builders;
   `compiler/check_relate_core.vl:voidValueErr` attaches the note's fix position, and adds the note
-  to a sentence of its own (an initializer, a member read, an index, an interpolation hole).
+  to any void-read sentence the builders did not make. The callee is the one
+  `compiler/check_scopes.vl:calleeFnOfDecl` names for every direct call.
 - **Readers** (render or count it): the driver's diagnostic accessors
   (`compiler/driver.vl:diagAt` and siblings) for the CLI and the LSP. `vl build`, `vl run` and
   `vl test` print a refusal through `compiler/cli.vl:cliCompileReport`; it and `vl check`'s
