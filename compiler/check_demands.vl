@@ -5291,16 +5291,19 @@ function castPinWrapCheck(at: i32, target: i32, castIx: i32) {
   return 0
 }
 
-// Raises the redundant-cast refusal when cast `n` at `ix` names the type its operand already
-// has (`t as! string` after `t is string`), with the edit that drops it; false otherwise.
+// Raises the redundant-cast refusal when cast `n` at `ix` names the type its operand already has
+// (`t as! string` after `t is string`) or, where `contained`, a record its operand as written
+// already fits, with the edit that drops it; false otherwise.
 export function redundantCastRaise(
   n: AsExpr,
   arg: i32,
   target: i32,
   ix: i32,
+  contained: boolean,
 ): boolean {
   if arg < 0 || target < 0 || arg == TY_ERR || target == TY_ERR { return false }
-  if !tyEq(softenLitTy(arg), target) { return false }
+  const same = tyEq(softenLitTy(arg), target)
+  if !same && !contained { return false }
   let what = "this value"
   const on = nodeAt(n.asObj)
   if on is Ident { what = "`" + on.identName + "`" }
@@ -5315,17 +5318,19 @@ export function redundantCastRaise(
   if st >= 0 && ot == st && ot < P.toks.length {
     what = "`" + P.toks[st].text + "`"
   }
-  if st >= 0 && ot >= st && ot < P.toks.length {
+  // Dropping the cast of a contained record would keep its own wider type, so no edit is offered.
+  if same && st >= 0 && ot >= st && ot < P.toks.length {
     const keep = P.toks[ot].start + P.toks[ot].text.length - P.toks[st].start
     if keep > 0 { data = diagDataField("keep", i32ToStr(keep)) }
   }
   tErrCodedData(
     what
-      + " is already `"
+      + (if same { " is already `" } else { " already fits `" })
       + tyToStr(target)
       + "` here, so the `"
       + form
-      + "` cast does nothing — drop it",
+      + "` cast does nothing — "
+      + (if same { "drop it" } else { "deliver it where `" + tyToStr(target) + "` is wanted and drop the cast" }),
     ix,
     CODE_REDUNDANT_CAST,
     data,
