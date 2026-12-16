@@ -2752,6 +2752,42 @@ impl StrOut {
 /// the module fetch loop when it has imports, then `srcReset` + `srcPush`. Leaves
 /// the instance ready for a `checkSrc` / `compileSrc` / `lintSrc` call. Used by
 /// `compile_vl_located` (build/run); `check` drives its own module fetch from VL via the
+/// True when `source` spells `.name(` (blanks allowed around the name) for a `name` in
+/// [`std_embedded::HOME_METHODS`]: the call may reach `std:array` or `std:str` with no import
+/// (E11.4 step 3), so the module fetch loop is armed. A superset of the driver's token scan;
+/// the twin of `cliHasHomeMethod` (`compiler/cli_util.vl`) and `hasHomeMethod`
+/// (`compiler/moduleGate.ts`).
+fn has_home_method(source: &str) -> bool {
+    let b = source.as_bytes();
+    let n = b.len();
+    let blank = |c: u8| matches!(c, b' ' | b'\t' | b'\n' | b'\r');
+    let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    let mut i = 0;
+    while i < n {
+        if b[i] == b'.' {
+            let mut j = i + 1;
+            while j < n && blank(b[j]) {
+                j += 1;
+            }
+            let st = j;
+            while j < n && ident(b[j]) {
+                j += 1;
+            }
+            if j > st {
+                let name = &source[st..j];
+                while j < n && blank(b[j]) {
+                    j += 1;
+                }
+                if j < n && b[j] == b'(' && std_embedded::HOME_METHODS.contains(&name) {
+                    return true;
+                }
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
 /// True when `source` holds a backtick template literal that has a `${…}` hole.
 ///
 /// Skips `//` comments and `"…"` / `'…'` literals so a backtick written in prose
@@ -3127,7 +3163,8 @@ fn stage_program(
             .map(|rest| rest.trim_start().starts_with('{'))
             .unwrap_or(false);
         imp || reexp
-    }) || has_template_hole(source);
+    }) || has_template_hole(source)
+        || has_home_method(source);
     // Set when the module fetch loop stages the program: `compileSrc`/`checkSrc`
     // then run the module pipeline off the module table and never read the
     // single-source buffer, so pushing the entry source AGAIN through the

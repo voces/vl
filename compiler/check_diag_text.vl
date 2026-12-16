@@ -2,13 +2,16 @@
 // suggestions, container-copy hints, push and argument refusals, subscript and spread notes.
 // Does not import the checker.
 import { identTyOf } from "./check_nar_store"
-import { ambientTyOf } from "./check_scopes"
+import { ambientTyOf, identConstDeclOf } from "./check_scopes"
+import { i32ListHas } from "./listutil"
 import {
   ArrayLit,
   BinExpr,
   Call,
+  CharLit,
   Ident,
   Index,
+  LetDecl,
   Member,
   P,
   StrLit,
@@ -625,32 +628,76 @@ export function matchUnknownTypeMsg(nm: string, patIx: i32, st: i32) {
   return "unknown type '" + nm + "' in match pattern"
 }
 
-// Another language's spelling of a name VL spells otherwise, and the note an undeclared read of it
-// gets: one row per spelling (diagnostics.md D2.7).
-type ForeignName = { fnSpelling: string, fnNote: string }
+// Another language's spelling of a name VL spells otherwise, and the note it gets: one row per
+// spelling and receiver (diagnostics.md D2.7). `fnRecv` is "" for an undeclared name, or "char"
+// for a member read on a char literal, which another language reads as a one-character string.
+type ForeignName = { fnSpelling: string, fnRecv: string, fnNote: string }
 const FOREIGN_NAMES: ForeignName[] = [
   {
     fnSpelling: "round",
+    fnRecv: "",
     fnNote: " — the rounding intrinsics are `nearest` (half to even), `floor`, `ceil` and `trunc`",
   },
   {
     fnSpelling: "Math",
+    fnRecv: "",
     fnNote: " — VL has no `Math` namespace; the math intrinsics are bare calls, as in `sqrt(x)`, `floor(x)`, `nearest(x)` and `min(a, b)`",
   },
   {
     fnSpelling: "fromCharCode",
+    fnRecv: "",
     fnNote: " — VL builds a string from code points with `fromCodePoint(c)`, or `fromCodePoints(cs)` for a list",
   },
   {
     fnSpelling: "String",
+    fnRecv: "",
     fnNote: " — VL has no `String` namespace; a string is built with `fromCodePoint(c)` or `fromCodePoints(cs)`, and `toString(x)` from `std:fmt` renders a value",
+  },
+  {
+    fnSpelling: "toString",
+    fnRecv: "char",
+    fnNote: " — a char literal is its code point, an `i32`; `fromCodePoint(c)` builds the one-character string",
+  },
+  {
+    fnSpelling: "charCodeAt",
+    fnRecv: "char",
+    fnNote: " — a char literal already is its code point, an `i32`",
   },
 ]
 
 // The undeclared-name note for `name` when it is another language's spelling (`FOREIGN_NAMES`), or "".
 export function foreignNameNote(name: string): string {
+  return foreignNote(name, "")
+}
+
+// The sentence for member `prop` read on receiver `recvIx` when the receiver is a char literal,
+// or reaches one through un-annotated `const`s, and `prop` is another language's string method;
+// "" otherwise.
+export function foreignMemberNote(prop: string, recvIx: i32): string {
+  let r = if recvIx >= 0 && recvIx < P.nodes.length { unwrapParen(recvIx) } else { -1 }
+  let held = ""
+  const seen: i32[] = []
+  while r >= 0 && nodeAt(r) is Ident && !i32ListHas(seen, r) {
+    seen.push(r)
+    const rn = nodeAt(r)
+    // The first name the program spelled; a lowering's `$` binding is not one.
+    if held == "" && rn is Ident && rn.identName[0] != '$' {
+      held = rn.identName
+    }
+    const d = identConstDeclOf(r)
+    const dn = if d >= 0 { nodeAt(d) } else { null }
+    r = if dn is LetDecl && dn.letType < 0 && dn.letInit >= 0 { unwrapParen(dn.letInit) } else { -1 }
+  }
+  if r < 0 || !(nodeAt(r) is CharLit) { return "" }
+  const note = foreignNote(prop, "char")
+  if note == "" { return "" }
+  const on = if held == "" { "a char literal" } else { "`" + held + "`, which holds a char literal" }
+  return "`." + prop + "` is read on " + on + note
+}
+
+function foreignNote(spelling: string, recv: string): string {
   for r in FOREIGN_NAMES {
-    if r.fnSpelling == name { return r.fnNote }
+    if r.fnSpelling == spelling && r.fnRecv == recv { return r.fnNote }
   }
   return ""
 }

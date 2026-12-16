@@ -73,7 +73,15 @@ import {
   fnTagTyIsTagged,
 } from "./check_elab_cap"
 import { declTyOf, identTyOf } from "./check_nar_store"
-import { identDepthOf, identFnDeclOf, moduleNameTyOf } from "./check_scopes"
+import {
+  calleeFnDeclOf,
+  calleeFnOfDecl,
+  identConstDeclOf,
+  identDepthOf,
+  identFnDeclOf,
+  identLiveDeclOf,
+  moduleNameTyOf,
+} from "./check_scopes"
 import {
   ArrayLit,
   BinExpr,
@@ -100,6 +108,8 @@ import {
   Param,
   Paren,
   RetStmt,
+  SHAPE_MATCH,
+  SHAPE_TEST,
   Spread,
   StrLit,
   TS_APP,
@@ -139,6 +149,7 @@ import {
   nodeChildrenPush,
   ovFnHead,
   ovHeadCovers,
+  shapeRowOf,
   stmtAlwaysExits,
   tailPushBlockTail,
   tailPushIfArms,
@@ -819,10 +830,11 @@ import {
   mimpNoteMiss,
   mimpSpecsFor,
 } from "./missing_import"
-import { identDeclOf } from "./symbols"
+import { identDeclOf, memberDeclOf } from "./symbols"
 import { opIdxParamTy, opIdxRetTy } from "./check_call_resolve"
 import { homeModuleOf } from "./check_getter_effects"
 import {
+  calleeNameOf,
   opDeclsExportedBy,
   opDeclsIn,
   opIdxDeclared,
@@ -889,6 +901,7 @@ import {
   unionCarriedArms,
   unionDropSubsumedArms,
 } from "./tyquery"
+import { shapeSubjDeclOf } from "./check_shape_decl"
 
 // Re-derive every pending `??` over the hole `ty`, now that its inner is known. Runs at the fill,
 // the first moment the answer exists, and validates as much as it re-banks: the read is already
@@ -6203,8 +6216,7 @@ export function voidValueErr(msg: string, exprIx: i32, at: i32) {
 export function voidCalleeNote(exprIx: i32): string {
   const tl = voidCalleeTail(exprIx)
   if tl < 0 { return "" }
-  const fd = nodeAt(voidCalleeDecl(exprIx))
-  const name = if fd is FuncDecl { fd.fnName } else { "" }
+  const name = voidCalleeName(exprIx)
   const what = if nodeAt(parenPeelIx(tl)) is Call { "a call" } else { "a value" }
   return "`"
     + name
@@ -6233,19 +6245,49 @@ export function blockTailIsValue(tl: i32): boolean {
   return !isStmtNode(tl)
 }
 
-// The declaration of the un-annotated named function the call `exprIx` names, or -1.
+// The `void` call the value `exprIx` reads: itself, the left of a `??` (its default never read),
+// or an un-annotated `const`'s initializer (a hoisted match's scrutinee binding); -1 otherwise.
+function voidCallOf(exprIx: i32): i32 {
+  const ix = if exprIx >= 0 && exprIx < P.nodes.length { parenPeelIx(exprIx) } else { -1 }
+  const e = if ix >= 0 { nodeAt(ix) } else { null }
+  if e is BinExpr && e.binOp == "??" { return voidCallOf(e.binLeft) }
+  if e is Ident {
+    const cd = identConstDeclOf(ix)
+    const cn = if cd >= 0 { nodeAt(cd) } else { null }
+    if !(cn is LetDecl)
+      || cn.letType >= 0
+      || cn.letInit < 0
+      || nodeAt(parenPeelIx(cn.letInit)) is Ident {
+      return -1
+    }
+    return voidCallOf(cn.letInit)
+  }
+  if !(e is Call) || e.callFn < 0 || !isVoidTy(nodeTyOf(ix)) { return -1 }
+  return ix
+}
+
+// The declaration of the un-annotated function the call `exprIx` names, a generic one or a lambda a
+// `const` holds included, or -1.
 function voidCalleeDecl(exprIx: i32): i32 {
-  const e = if exprIx >= 0 && exprIx < P.nodes.length { nodeAt(parenPeelIx(exprIx)) } else { null }
-  // A `??` over a `void` call is that call's value, its default never read.
-  if e is BinExpr && e.binOp == "??" { return voidCalleeDecl(e.binLeft) }
-  const c = e
-  if !(c is Call) || c.callFn < 0 { return -1 }
+  const ci = voidCallOf(exprIx)
+  const c = if ci >= 0 { nodeAt(ci) } else { null }
+  if !(c is Call) || c.callFn < 0 || c.callFn >= P.nodes.length { return -1 }
   const f = nodeAt(c.callFn)
-  if !(f is Ident) { return -1 }
-  let d = identFnDeclOf(c.callFn)
-  if d < 0 { d = fnDeclIx[f.identName] ?? -1 }
+  // The function the call runs, through the producers every direct-call reader asks; a name with
+  // no live binding is a top-level function, a generic one included.
+  let d = if f is Member { calleeFnOfDecl(memberDeclOf(ci)) } else if f is Ident { calleeFnDeclOf(c.callFn) } else { -1 }
+  if d < 0 && f is Ident && identLiveDeclOf(c.callFn) < 0 {
+    d = fnDeclIx[f.identName] ?? -1
+  }
   const fd = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
-  return if (fd is FuncDecl && fd.fnName != "" && fd.fnRet < 0 && fd.fnTyParams.length == 0) { d } else { -1 }
+  return if (fd is FuncDecl && fd.fnRet < 0) { d } else { -1 }
+}
+
+// The name the call `exprIx` reads spells its callee with, or "".
+function voidCalleeName(exprIx: i32): string {
+  const ci = voidCallOf(exprIx)
+  const nm = if ci >= 0 { calleeNameOf(ci) } else { "?" }
+  return if nm == "?" { "" } else { nm }
 }
 
 // The last statement of the callee `voidCalleeDecl` names when it is a value its block body discards
@@ -11457,6 +11499,8 @@ function bodyRetTyAt(calleeFn: i32, vNames: string[], vTys: i32[]): i32 {
         if !holeRetLeaves(n.retArg, calleeFn, vNames, vTys, ts, lits) {
           return -1
         }
+      } else if ownTypeArms(ix, calleeFn) {
+        // Each arm's returns are its own obligations, asked where an instance takes it.
       } else if (
         n is IfStmt
         && holeGuardDeadAt(n.ifCond, f, calleeFn, vNames, vTys)
@@ -11475,6 +11519,15 @@ function bodyRetTyAt(calleeFn: i32, vNames: string[], vTys: i32[]): i32 {
   }
   if !holeRetLeaves(f.fnBody, calleeFn, vNames, vTys, ts, lits) { return -1 }
   return holeRetJoin(ts, lits)
+}
+
+// Whether `ix` is a type test `if` or a type match on a type parameter of function `decl`: its arms
+// are obligations each arm owns, asked at the arm an instance takes (`check_shape_tpl.vl`), so a
+// reader of `decl`'s body at a call's bindings reads none of them (T9.11).
+function ownTypeArms(ix: i32, decl: i32): boolean {
+  const n = nodeAt(ix)
+  const r = if n is IfStmt { shapeRowOf(unwrapParen(n.ifCond), SHAPE_TEST) } else if n is MatchExpr { shapeRowOf(ix, SHAPE_MATCH) } else { -1 }
+  return r >= 0 && shapeSubjDeclOf(r) == decl
 }
 
 // Appends to `ts`/`lits`, in source order, the type and literal flag of each value `start` can
@@ -11496,6 +11549,7 @@ function holeRetLeaves(
     const at = parenPeelIx(tw.pop() ?? -1)
     if at < 0 || at >= P.nodes.length { return false }
     const an = nodeAt(at)
+    if ownTypeArms(at, calleeFn) { continue }
     if an is IfStmt && an.ifElse < 0 { return false }
     if (
       !tailPushIfArms(at, tw)

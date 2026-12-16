@@ -309,6 +309,45 @@ k = cI32 // refused: cannot assign (i32) => void to `k`: it keeps the generic ty
 > would then be called at types it cannot take. Keeping the generic type, as TypeScript does,
 > refuses the mistake at the write, and the fix is an annotation.
 
+<a id="s2-6"></a>**S2.6** A record pattern `{ a, b: n }` may stand where `const` or `let` binds a name, and
+in place of a `for` loop's first name (a list's or set's element, a map's key). Each name is bound
+as the plain spelling would bind it, to what `v.a` reads (a field, a getter
+([expressions.md §E11.5](expressions.md#e11-5)), or a built-in member such as `length`):
+`const { a } = v` is `const a = v.a`, and in `for { a } in xs` each `a` is a fresh binding per
+iteration that the body may assign, as the element variable is ([S5.5](#s5-5)). The value is
+evaluated once, before any binding, and names are bound left to right. `{ a: n }` binds `n` to
+`a`: in a pattern `:` renames, and a type annotation follows the whole pattern,
+`const { a }: P = v`. A name the value's type has no member for is refused as the member read is,
+and so is a name bound twice ([S3.3](#s3-3)). A pattern never tests and never fails at run time:
+there are no list patterns, nested patterns, defaults or rests, and assigning to a pattern
+(`{ a } = v`) stays refused.
+
+```vl
+const DIRS = [{ dx: 0, dy: 1 }, { dx: 1, dy: 0 }]
+for { dx, dy } in DIRS { print(dx + dy) } // prints 1, 1
+const { dx: ex } = DIRS[0]
+print(ex) // prints 0
+```
+
+```vl
+type P = { x: i32 }
+const p: P = { x: 1 }
+const { z } = p // refused: no field 'z' on P
+```
+
+```vl
+const [a, b] = [1, 2] // refused: there are no list patterns; a list's length is not part of its type
+```
+
+> Why: a loop over small records reads the same fields on every line, and naming them once at
+> the loop head says so; the pattern adds no meaning, so it is read as the member reads it spells.
+> Unlike TypeScript (4.6 on), a bound discriminant does not narrow its siblings: the name is a
+> member read, and a member read does not narrow the value it came from.
+> Binding by name with no test is TypeScript's object destructuring and Rust's and OCaml's
+> irrefutable record patterns; positional and tuple patterns (Kotlin, Swift, Zig) are left out
+> with tuples ([records.md §T6.3](records.md#t6-3)). The door is one-way: removing patterns would
+> refuse `const { dx } = DIRS[0]`.
+
 ## <a id="s3"></a>S3. Scope
 
 <a id="s3-1"></a>**S3.1** A block `{ … }` opens a scope. A binding is visible from its declaration to the end

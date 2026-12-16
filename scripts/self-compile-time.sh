@@ -25,7 +25,7 @@
 # slows the compiler BUILT from it — stage 3 runs the old compiler and stays fast, so an
 # L1-only check is vacuous for this class (CLAUDE.md, "A COST REGRESSION SHOWS UP ONE
 # BOOTSTRAP STEP LATE"; D1090 measured 32 s at L1 against 321 s at L2 for one ungated
-# collect pass). The shape family in tests/vl_scaling_shape_test.ts is the instrument that
+# collect pass). The shape family in tests/vl-scaling/scaling_shape.test.vl is the instrument that
 # says WHICH axis; this one only says the bootstrap got dearer.
 #
 # FUEL, NOT CPU SECONDS. `$VL_FUEL=1` makes the host meter the guest in wasmtime fuel, about
@@ -145,7 +145,7 @@ base_fuel() {
   tree=$(git rev-parse --verify --quiet "$ref:compiler") || { echo "base $ref: no compiler/ tree" >&2; return 1; }
   dir="$WORK/base"; mkdir -p "$dir"
   # std/ too, which the census reads an import from; a base without one archives none.
-  git archive "$ref" compiler deno.json $(git ls-tree --name-only "$ref" std) | tar -x -C "$dir" \
+  git archive "$ref" compiler package.json $(git ls-tree --name-only "$ref" std) | tar -x -C "$dir" \
     || { echo "base $ref: exporting its tree failed" >&2; return 1; }
   # Built from inside the exported tree by the same relative path as the candidate's $SRC: the
   # path is compiled in, so another spelling of it costs other fuel.
@@ -207,7 +207,7 @@ if [ -z "${SELF_COMPILE_BASE_FUEL:-}" ] && [ -n "$BASEREF" ] && [ "$BASEREF" != 
   # The grade's own exemptions (below) that need no base reading: a tree that is its own base, and
   # a tree whose baseline the base's differs from.
   if [ "$(git rev-parse "$BASEREF" 2>/dev/null)" = "$(git rev-parse HEAD 2>/dev/null)" ] \
-    && git diff --quiet HEAD -- compiler deno.json 2>/dev/null; then BASE_NEEDED=0; fi
+    && git diff --quiet HEAD -- compiler package.json 2>/dev/null; then BASE_NEEDED=0; fi
   EARLYBL=$(git show "$BASEREF:$BASELINE" 2>/dev/null | awk -F'[:,]' '/"fuel"/{gsub(/[^0-9]/, "", $2); print $2}' || true)
   if [ -n "$EARLYBL" ] && [ "$EARLYBL" != "$(awk -F'[:,]' '/"fuel"/{gsub(/[^0-9]/, "", $2); print $2}' "$BASELINE")" ]; then BASE_NEEDED=0; fi
 fi
@@ -309,7 +309,7 @@ awk -v c="$FUEL" -v l="$LIMIT" 'BEGIN{exit !(c > l)}' && {
   echo "  Fuel is a count of guest work, so a busy box is NOT the explanation. A pass is"
   echo "  probably scaling with the program rather than with its input. Rank the run by"
   echo "  self time (docs/internals/profiling-the-compiler.md), and read"
-  echo "  tests/vl_scaling_shape_test.ts's failures for which axis. If the cost is accepted,"
+  echo "  tests/vl-scaling/scaling_shape.test.vl's failures for which axis. If the cost is accepted,"
   echo "  or the compiler genuinely got cheaper, re-baseline in the same PR with"
   echo "  scripts/self-compile-time.sh --write-baseline"
   exit 1
@@ -360,7 +360,7 @@ fi
 # A tree that is its own base (master itself, compiler/ unedited) is graded on its own reading.
 if [ -z "$PRBASE" ] && [ -n "$BASEREF" ] && [ "$BASEREF" != none ] \
   && [ "$(git rev-parse "$BASEREF" 2>/dev/null)" = "$(git rev-parse HEAD 2>/dev/null)" ] \
-  && git diff --quiet HEAD -- compiler deno.json 2>/dev/null; then
+  && git diff --quiet HEAD -- compiler package.json 2>/dev/null; then
   PRBASE="$FUEL"; PRLIVE="$LIVE_KIB"; PRALLOCS="$ALLOCS"; PRALLOCB="$ALLOC_BYTES"
   PRFROM="the tree is its own base"
   # Recorded as this commit's base entry, which ci.yml saves on a master push for the pull

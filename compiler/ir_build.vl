@@ -285,6 +285,7 @@ import {
   callIsNever,
   condLitTrue,
   exprExits,
+  fnDeclIsOpen,
   fnNameIsLambda,
   hasNamedArgs,
   i32ToStr,
@@ -1077,6 +1078,7 @@ import {
   VKind,
   cboxReadsCell,
   coalLinkChainOf,
+  dfeCallee,
   emitSoftAt,
   emitSoftFail,
   emitSoftMsg,
@@ -2937,6 +2939,16 @@ function isNulTest(b: i32[], n: IsExpr, ix: i32, rep: i32): Opnd {
     return nulTestAt(b, bt, ix, rep)
   }
   const arm = nulTestArmOf(n.isObj, ibFnIx, invert, true)
+  // A read the checker narrowed past `null`, or to it, answers as `== null` does (`nulTestAt`).
+  if arm == "nnfold" || arm == "nulfold" {
+    return isConstTest(
+      b,
+      n,
+      if (arm == "nulfold") != invert { 1 } else { 0 },
+      ix,
+      rep,
+    )
+  }
   if arm != "atom" && arm != "bool" && arm != "nullRef" && arm != "nulStr" {
     return irBMiss("is null test " + arm)
   }
@@ -25080,6 +25092,14 @@ function rowlessReadTyAt(t: i32, vt: i32): i32 {
   return if a >= 0 && c >= 0 && a != c { vt } else { -1 }
 }
 
+// The struct row legacy declares parameter `p`'s slot at, where that is frame type `ty`'s own row;
+// else -1.
+function paramDeclRow(p: i32, ty: i32): i32 {
+  if vtKindOfParam(p) != "struct" { return -1 }
+  const si = paramStructIdxOf(p)
+  return if si >= 0 && si == structRowOfRecordTy(ty) { si } else { -1 }
+}
+
 // The record type of the struct row legacy declares parameter `p` at (`paramStructIdxOf`), or -1.
 function paramDeclRowTy(p: i32): i32 {
   if vtKindOfParam(p) != "struct" || paramStructIdxOf(p) < 0 { return -1 }
@@ -25134,6 +25154,15 @@ function fnBuiltOnce(fn: FuncDecl, fnIx: i32): boolean {
   return true
 }
 
+// Whether `fn`, declared at node `fnIx`, is closed: neither it nor the template a mono instance
+// copies declares a type parameter or an untyped parameter.
+function fnClosed(fn: FuncDecl, fnIx: i32): boolean {
+  if fnDeclIsOpen(fn) { return false }
+  const tpl = instTemplateOf(fnIx)
+  const tn = if tpl >= 0 && tpl < P.nodes.length { nodeAt(tpl) } else { null }
+  return !(tn is FuncDecl) || !fnDeclIsOpen(tn)
+}
+
 // The variables of `fn`'s parameters, in legacy's slots past the environment; "" or the miss. A
 // fragment's (`whole` false) leaves out a parameter it could not hold, so only reading it misses.
 function buildParams(fn: FuncDecl, fnIx: i32, whole: boolean): string {
@@ -25157,6 +25186,11 @@ function buildParams(fn: FuncDecl, fnIx: i32, whole: boolean): string {
     const v = irVarNew(ib, r, ty, "param", shift + i)
     ibDeclVar[p] = v
     ib.irParams.push(v)
+    // A closed function's record parameter is laid out at the row legacy declares its slot at: its
+    // field reads read there, and so does a copy of this body into a caller. An open one's may hold
+    // a hole instance stored at a wider row, so it is left to the frame's reads.
+    const row = if repNodeAt(r) is RRecord && fnClosed(fn, fnIx) { paramDeclRow(p, ty) } else { -1 }
+    if row >= 0 { irBNoteRow({ ov: v }, row) }
     i = i + 1
   }
   return ""
@@ -25594,8 +25628,27 @@ function thunkRetTy(ty: i32, r: i32): i32 {
   return own
 }
 
+// Builds each converting thunk of `fes` once, dropping its bytes, census counts and call edges, so
+// the tail helpers its lowering demands are written with the rest and the thunks follow them.
+export function irThunkDemands(fes: i32[]) {
+  const keys = ibRowKey.slice(0, ibRowKey.length)
+  const ns = ibRowN.slice(0, ibRowN.length)
+  const edgesAt = dfeCallee.length
+  for fe in fes {
+    if thunkConverts(fe) {
+      const scratch: u8[] = []
+      irClaimThunk(fe, scratch)
+    }
+  }
+  ibRowKey = keys
+  ibRowN = ns
+  while dfeCallee.length > edgesAt { dfeCallee.pop() }
+  return 0
+}
+
 // The claim seam for the thunk of `fe`, before legacy writes it: when it builds and every node is
 // in a claimed family, the lowering writes its code entry onto `out` and this answers true.
+
 export function irClaimThunk(fe: i32, out: u8[]): boolean {
   const s = claimScopeBegin()
   return helperClaimEnd(s, claimThunk(fe, out))

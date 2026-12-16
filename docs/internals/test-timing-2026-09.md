@@ -123,7 +123,7 @@ whole process tree (`deno` plus every `vl`, `python3` and `wasm-opt` it spawns):
 | `tests/vl-opt/release_melt.test.vl` | 18.4 | 4.7% |
 | `vl_buffer_view_bounds_contract_test.ts` | 18.4 | 4.6% |
 | `tests/vl-opt/release_loops.test.vl` | 15.8 | 4.0% |
-| `vl_scaling_shape_test.ts` | 13.0 | 3.3% |
+| `tests/vl-scaling/scaling_shape.test.vl` | 13.0 | 3.3% |
 | `selfhost_native_opt_test.ts` | 6.8 | 1.7% |
 | everything else (107 files) | 83.0 | 21.0% |
 | **total** | **395.6** | |
@@ -164,7 +164,7 @@ Read from each test's code. Causes as briefed: (a) spawns the native binary per 
 
 | file | ci ≥100 ms | cause | note |
 | --- | ---: | --- | --- |
-| `vl_scaling_shape_test.ts` | 40.3 s | **(d)** | grades a TIME RATIO; exempt, now tagged |
+| `tests/vl-scaling/scaling_shape.test.vl` | 40.3 s | **(d)** | grades a TIME RATIO; exempt, now tagged |
 | `selfhost_native_align_test.ts` | 36.1 s | **(a)+(c)** | was one `vl check` per case; batched in §5a |
 | `selfhost_native_diag_pos_test.ts` | 16.7 s | (a) | multi-module fixtures, one spawn each |
 | `vl_test_runner_test.ts` | 14.8 s | (a)+(d) | its parallel-SCHEDULE test is an instrument |

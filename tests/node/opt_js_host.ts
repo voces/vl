@@ -27,7 +27,6 @@ const WASM_OPT = binaryen("wasm-opt");
 const loadBinaryen = async (): Promise<Binaryen | undefined> => {
   try {
     const m = (await import("binaryen")).default;
-    // deno-lint-ignore no-explicit-any
     const b = m as any;
     return typeof b === "function" ? await b() : b;
   } catch {

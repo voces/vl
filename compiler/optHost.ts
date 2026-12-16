@@ -9,7 +9,6 @@
 export type SeedExports = Record<string, unknown>;
 
 /** The binaryen.js module object (`npm:binaryen@130`), passed in so this file stays a leaf. */
-// deno-lint-ignore no-explicit-any
 export type Binaryen = any;
 
 /** What an `-O` build asks for: the rung, and the flags native `vl build` turns into bits. */

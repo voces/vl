@@ -864,8 +864,9 @@ a recommendation. The spec's own questions are in `docs/spec/OPEN-QUESTIONS.md`.
   uniform boxed representation for the generics the growth test flags (b) is backlogged in ROADMAP.md.
   A depth cap was not taken. [spec T9.8](../spec/functions.md#t9-8) carries it.
 - **H4.1, a `u8` value type.** Brief: `docs/internals/selfhost-gaps.md` §H4.1.
-- **A-destructure.** Object, array and parameter destructuring (`const { x, y } = p`,
-  `function f({ x, y }: Pt)`). List destructuring is bounded by the no-tuples ruling.
+- **A-destructure.** RULED (coordinator) 2026-12-15, object half: record patterns in `const`,
+  `let` and `for` ([spec S2.6](../spec/statements.md#s2-6), #13076). Open: parameter patterns
+  (`function f({ x, y }: Pt)`). List destructuring is bounded by the no-tuples ruling.
 - **A15, reference identity and equality.** RECONFIRMED (owner) 2026-11-13: `===`/`!==` are built as
   ruled 2026-09-01 ([spec E3.4](../spec/expressions.md#e3-4)), after step 7; `string` stays a check error pointing at `==`.
   Design and matrices: D15975 (#7857). RULED (owner) 2026-11-14: `==` on two functions is a check

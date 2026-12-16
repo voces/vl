@@ -3,7 +3,7 @@
 // `ci-proof.sh rows` lists the gate.sh rows a pull request's CI runs with the same command on
 // the same seed, so a lane does not re-run them (lane-brief.md). This holds that list to ci.yml:
 // every gate.sh row is either covered or named local here, every covered row's command is one
-// ci.yml runs, and every setup-deno reads .dvmrc. No assertion library, per CLAUDE.md.
+// ci.yml runs, and the one setup-deno (the engine suite's) pins an exact version. No assertion library, per CLAUDE.md.
 
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -29,8 +29,6 @@ const COVERED = lines(sh(ROOT, "bash scripts/ci-proof.sh rows"));
 
 // The gate rows a proof does not cover, each with what CI lacks for it.
 const LOCAL: Record<string, string> = {
-  "deno task test":
-    "the ci job runs it without a seed (its oracle part is `corpus oracle`)",
   "self-compile pair":
     "CI proves the fixpoint (seed) and the L2 fuel and heap tripwire (ci-cost 2), not the survey rows; gate.sh builds its seed from the pair",
   "plumb-shape cost":
@@ -82,9 +80,8 @@ const CI_RUNS: Record<string, string[]> = {
     "check --budget scripts/render-parse-budget-baseline.json --findings",
   ],
   "scaling shape": [
-    "run: deno test --preload tests/support/signal_guard.ts -A --no-check tests/vl_scaling_shape_test.ts",
+    "run: VL_WASM_TOOLS= VL_BINARYEN=unused bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm tests/vl-scaling",
   ],
-  "deno lint": ["run: deno lint\n"],
   "node tests": ["- name: JS-side tests (node --test)", "run: npm run test:node"],
   "node meta tests": ["- name: Repo-meta tests (node --test)", "run: npm run test:meta"],
   "vl tests": [
@@ -113,7 +110,9 @@ const CI_RUNS: Record<string, string[]> = {
     "-- --live-sites --compiler build/vl-compiler.wasm",
     "-- --floor --compiler build/vl-compiler.wasm",
   ],
-  "corpus oracle": ["- name: Corpus oracle on the wasm compiler"],
+  "corpus oracle": [
+    "bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm tests/vl-oracle/shard${{ matrix.shard }}",
+  ],
   "rep-fuzz": ["run: bash scripts/rep-fuzz-check.sh"],
   "oracle cases": [
     "run: node scripts/oracle/oracle.ts cases",
@@ -155,7 +154,7 @@ test("ci-proof: every gate row is covered or local, and nothing else is either",
     }
   }
   for (const r of COVERED) {
-    if (r !== "corpus oracle" && !uniq.includes(r)) {
+    if (!uniq.includes(r)) {
       throw new Error(
         `ci-proof.sh covers "${r}", want a gate.sh row of that name, got none`,
       );
@@ -189,28 +188,25 @@ test("ci-proof: each covered row's command is one ci.yml runs on the restored se
       );
     }
   }
-  for (const f of lines(sh(ROOT, "ls tests/cases_wasm_*_test.ts"))) {
-    if (!(all.get("checks-suites") ?? "").includes(f)) {
+  for (const d of lines(sh(ROOT, "ls -d tests/vl-oracle/shard*"))) {
+    const k = d.slice("tests/vl-oracle/shard".length);
+    if (!new RegExp(`shard: \\[[^\\]]*\\b${k}\\b`).test(all.get("checks-suites") ?? "")) {
       throw new Error(
-        `want checks-suites to run ${f} (the corpus oracle), got none`,
+        `want checks-suites' matrix to name shard ${k}, so ${d} (the corpus oracle) runs, got none`,
       );
     }
   }
 });
 
-test("ci-proof: every setup-deno in ci.yml reads .dvmrc", () => {
+test("ci-proof: the engine suite's setup-deno pins one exact deno, and its npm fallback the same", () => {
   const setups = [
-    ...ci.matchAll(/uses: denoland\/setup-deno@v2\n\s+with:\n\s+(.*)\n/g),
+    ...ci.matchAll(/uses: denoland\/setup-deno@v2\n\s+with:\n\s+deno-version: (.*)\n/g),
   ].map((m) => m[1]);
-  if (
-    setups.length === 0 || setups.some((s) => s !== "deno-version-file: .dvmrc")
-  ) {
-    throw new Error(
-      `want every setup-deno to read .dvmrc, got ${setups.join(" | ")}`,
-    );
+  const fallbacks = [...ci.matchAll(/npm i -g deno@(\S+)/g)].map((m) => m[1]);
+  if (setups.length === 0 || setups.some((v) => !/^\d+\.\d+\.\d+$/.test(v))) {
+    throw new Error(`want every setup-deno to pin an exact version, got ${setups.join(" | ")}`);
   }
-  const v = readFileSync(`${ROOT}/.dvmrc`, "utf8").trim();
-  if (!/^\d+\.\d+\.\d+$/.test(v)) {
-    throw new Error(`want .dvmrc to name one exact deno, got "${v}"`);
+  if (fallbacks.some((v) => !setups.includes(v))) {
+    throw new Error(`want each npm fallback to install a pinned version, got ${fallbacks.join(" | ")}`);
   }
 });

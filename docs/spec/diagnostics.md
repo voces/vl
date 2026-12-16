@@ -105,8 +105,8 @@ where that function's block body ends in a value it discards, a call's included 
 expression, wherever the value is read. A function whose body ends in a statement has no value to
 name, and its callers' errors carry no note.
 
-> Status: the note is missing today where the value is indexed or interpolated, and where the
-> callee is generic, a lambda or a method (D19618).
+> Status: the note is missing today at a `?.` read, an `as` cast, a value-`if` arm, and a call
+> through a `const` alias of the function (D19618).
 
 ```vl
 function make(a: i32) {
@@ -132,7 +132,10 @@ says so, unless `m` is `size` or a field of the record `T`, where the note is th
 type has a layout; over a union of string literals, it names the literal `m` spells, ignoring ASCII
 case, or else lists its first four literals. An undeclared name the compiler knows as another language's
 spelling of something VL spells otherwise (among them `Math`, `round`, `String`, `fromCharCode`) is
-told VL's spelling.
+told VL's spelling, and so is a string method another language has on a one-character string
+(`toString`, `charCodeAt`) read on a char literal, or on an un-annotated `const` initialised by
+one, whose value is its code point ([lexical.md §L6.1](lexical.md#l6-1)), when no function of
+that name is in scope.
 
 ```vl
 type FileKind = "file" | "dir"
@@ -144,12 +147,16 @@ print(fromCharCode(72)) // refused: undeclared identifier 'fromCharCode' — VL 
 ```
 
 ```vl
+print('a'.toString()) // refused: `.toString` is read on a char literal — a char literal is its code point
+```
+
+```vl
 flat type P = { x: i32 }
 print(P.size)
 ```
 
 > Why: A reader arriving from another language writes its spelling first (an enum's member,
-> `Math.round`, `String.fromCharCode`), and the error is where it learns VL's: the member of a
+> `Math.round`, `String.fromCharCode`, `'a'.toString()`), and the error is where it learns VL's: the member of a
 > union of literals is the literal itself, and a foreign name's note names the VL spelling.
 
 ## <a id="d3"></a>D3. Findings

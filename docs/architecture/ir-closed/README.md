@@ -67,8 +67,9 @@ order:
    a spill per edge (up to 2.4x slower under wasmtime) and is neutral on V8, so emitting it would
    move that penalty into the default build. A constant range bound is written as an immediate in
    the test.
-2. **Optimise**, IR to IR, in a fixed order: inlining of same-module callees whose body holds
-   at most a fixed statement budget (`compiler/ir_inline.vl:irInlineCalls`), address folding into memory offsets
+2. **Optimise**, IR to IR, in a fixed order: inlining of callees whose body holds at most a fixed
+   statement budget, from the caller's module or as another module's unfolding (below)
+   (`compiler/ir_inline.vl:irInlineCalls`), address folding into memory offsets
    (`compiler/ir_inline.vl:irMemFoldAdds`), scalar replacement of local records
    (`compiler/ir_rec_sroa.vl:irRecSroa`), scalar replacement of string views
    (`compiler/ir_str_view.vl:irStrViewSplit`), dead-code elimination (`compiler/ir_dce.vl:irDce`) and
@@ -85,6 +86,17 @@ order:
    identically, and so a promise larger than binaryen's fixed 1 KiB can be used.
    `compiler/ir_bce.vl:irBce` is the one proof site for bounds and runs at every rung, so plain
    builds get the same proofs.
+
+   **Unfoldings.** Invariant: every IR node a caller holds from another module's body lies in an
+   unfolding of that module, which the interface hash's reading 9 covers. One producer decides
+   it, `compiler/unfold.vl:bodyUnfolds` (an exported function whose braced body is at most 96
+   source tokens, read from tokens no pass rewrites); two readers agree on it, the inliner's
+   `oneModule`, which also refuses a callee whose IR holds a copy of a body that does not unfold,
+   and the hash (`compiler/iface_hash.vl`, which hashes the same token span). It prevents an
+   importer's emit depending on a body no reading of its interface hash covers; the emit promise
+   it gives an artifact cache is in `docs/internals/s5-per-module-artifacts.md` §6. A callee's
+   field reads copy only at a noted row, so a closed function's record parameter is noted at the
+   row its slot is declared at (`compiler/ir_build.vl:buildParams`).
 3. **Verify** the unit ([`ir-verify`](../ir-verify.md)); a broken rule is the unit's internal error.
 4. **Decide function storage** over every kept unit ([`fnrep`](../fnrep/README.md)) and rebuild
    the units it re-types.
@@ -131,6 +143,7 @@ already reserved and reserves nothing itself.
 - `compiler/ir_build.vl:irBMiss`: the builder's named miss for a unit.
 - `compiler/ir_lower.vl:irLowerClaim`: lower a kept unit to its code entry.
 - `compiler/ir_lower.vl:rhs`: the op dispatch, a `match` over `Rhs` with no `_` arm.
+- `compiler/unfold.vl:bodyUnfolds`: whether a declaration's body is copied across modules.
 
 ## How it is checked
 
@@ -147,8 +160,9 @@ different case, or surfacing as a capability refusal after `vl check` accepted t
 value's type read back from its rep, which names whichever type laid out alike first. A block
 copy that writes other elements than its loop, or skips a trap its loop would hit: the copy runs
 only when one checked helper proves the loop's ranges and order, and otherwise the loop runs as
-written. A trap reason mixed into the program's output: a pipe or a test would capture it as output,
-and no host could tell the two apart.
+written. An importer's emit depending on a body no reading of its interface hash covers. A trap
+reason mixed into the program's output: a pipe or a test would capture it as output, and no host
+could tell the two apart.
 
 ## Status and gaps
 
@@ -211,9 +225,16 @@ lowering is exhaustive over ops only.
   `irInlEff` by effect, `irInlStmt` by node) with a fallback between them; removed by folding the
   first two into `irInlStmt`, read by node everywhere.
 - The inliner admits right-hand-side kinds by list (the leaf's, a copy, a field read at a row),
-  not every kind; a field read off a record parameter with no noted row reads the frame
-  (`irRecvRow` answers -1), so a callee that reads one stays a call until parameters carry their
-  row.
+  not every kind. An open function's record parameter, which may hold a hole instance stored at a
+  wider row, takes its row from the frame's reads (`rowlessReadTyOfVar`), not a note, so a callee
+  that reads one stays a call, even beside a concrete record parameter; removed by a per-instance
+  parameter row both read.
+- The stack-order rule refuses a copy at a mid-expression call site with staged operands, so a
+  forwarder such as std:buffer's `"[]"` stays a call there and only its own callee is copied into
+  it; removed by stackify.
+- Legacy: under `--low-memory-unused` the leaf rule copies accessors across modules whatever
+  `bodyUnfolds` answers (PL-061), a second producer of cross-module copies the hash does not
+  cover; removed by routing it through `oneModule`.
 
 ## Detail
 
