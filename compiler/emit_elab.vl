@@ -8,7 +8,11 @@ import {
   elabReachRecord,
   elabReachStateReset,
 } from "./elab_reach_state"
-import { copyTableEntry, copyTableNamed } from "./inst_copy_table"
+import {
+  copyTableEntry,
+  copyTableIsHole,
+  copyTableNamed,
+} from "./inst_copy_table"
 import { NO_STRS, i32ListOmitNamed, strListOmit } from "./listutil"
 import { inferCycleShared } from "./check_infer_groups"
 import { fnrepDecidedTyAt } from "./fnrep_decided"
@@ -489,6 +493,7 @@ import {
   instCopySiteOf,
   instKeyNodeAnswer,
   instLitTyKeyAnswers,
+  instValueHoleCopy,
   joinTys,
   linkedRowsAt,
   substDerivedDrop,
@@ -1906,9 +1911,7 @@ function elabSetBinding(t: i32): boolean { return fnTagTyIsTagged(t) }
 function elabRowClosedOrSet(tys: i32[]): boolean {
   for t in tys {
     // A call's copy of a hole of a value its callee builds is no binding of the callee's (`elabCanon`).
-    if !elabTyClosed(t)
-      && !elabSetBinding(t)
-      && copyTableEntry(t).slice(0, 1) != "?" {
+    if !elabTyClosed(t) && !elabSetBinding(t) && !copyTableIsHole(t) {
       return false
     }
   }
@@ -2162,7 +2165,7 @@ export function elabCanon(
     // A call's copy of a hole of a value the body builds stands for that hole: the instance binds
     // none of its built values' own holes (spec T9.3).
     const has = strListHas(names, nm)
-      || nm.slice(0, 1) == "?" && copyTableEntry(tys0[i0]) == nm
+      || copyTableIsHole(tys0[i0]) && copyTableEntry(tys0[i0]) == nm
     if (
       !has
       && (elabOwnName(decl, nm)
@@ -2513,18 +2516,12 @@ function elabHoleCopyBind(
 // type names (`instCopySiteOf`), reached from instance `k`'s chain; -1 where that call has none,
 // -2 where the type names no copy.
 export function elabValueSiteKey(a: i32, k: i32): i32 {
-  const t = nodeTyIxOf(parenPeelIx(a))
-  const f = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
-  if !(f is TyFunc) { return -2 }
-  for q in f.fnParamTypes {
-    if copyTableEntry(q).slice(0, 1) == "?" {
-      const site = instCopySiteOf(q)
-      let kk = k
-      while kk >= 0 && !nodeContains(ekDecl[kk], site) { kk = ekParent[kk] }
-      return if site >= 0 { elabCallKeyAt(site, kk) } else { -1 }
-    }
-  }
-  return -2
+  const q = instValueHoleCopy(nodeTyIxOf(parenPeelIx(a)))
+  if q < 0 { return -2 }
+  const site = instCopySiteOf(q)
+  let kk = k
+  while kk >= 0 && !nodeContains(ekDecl[kk], site) { kk = ekParent[kk] }
+  return if site >= 0 { elabCallKeyAt(site, kk) } else { -1 }
 }
 
 // Whether `elabCanon` gives one of `decl`'s type parameters the D4551 default for binding
@@ -5335,7 +5332,7 @@ function elabSetCallRows(
     const mt: i32[] = []
     // A value a call handed back binds through its own signature, which names that call's copies
     // of the member's holes, so the demand reaches the instance that built it (`elabHoleCopyBind`).
-    const bindSig = if elabValueCopiesOf(cf, m) { cf.fnParamTypes } else { sf.fnParamTypes }
+    const bindSig = if elabValueCopiesOf(ct, m) { cf.fnParamTypes } else { sf.fnParamTypes }
     let i = 0
     while i < pts.length {
       bindGenWalk(bindSig[i], pts[i], mn, mt)
@@ -5370,13 +5367,11 @@ function elabSetCallRows(
   return 0
 }
 
-// Whether function type `f` names a call's copy of a parameter hole of member `m`.
-function elabValueCopiesOf(f: TyFunc, m: i32): boolean {
-  for p in f.fnParamTypes {
-    const nm = instCopyEntryOf(p)
-    if nm != "" && elabHoleDeclOf(nm) == m { return true }
-  }
-  return false
+// Whether function type `f` is a value a call handed back whose copies (`instValueHoleCopy`) are
+// of member `m`'s holes.
+function elabValueCopiesOf(f: i32, m: i32): boolean {
+  const q = instValueHoleCopy(f)
+  return q >= 0 && elabHoleDeclOf(instCopyEntryOf(q)) == m
 }
 
 // Whether declared parameter types `pts` take call `ix`'s arguments as the instance being walked
@@ -5822,12 +5817,9 @@ function elabDeliverCopied(p: i32, pts: i32[], from: i32): boolean {
   const t = nodeTyIxOf(p)
   const f = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
   if !(f is TyFunc) || f.fnParamTypes.length != pts.length { return false }
-  let m = -1
-  for q in f.fnParamTypes {
-    const nm = instCopyEntryOf(q)
-    if nm != "" { m = elabHoleDeclOf(nm) }
-  }
-  if m < 0 || !elabValueCopiesOf(f, m) { return false }
+  const q = instValueHoleCopy(t)
+  const m = if q >= 0 { elabHoleDeclOf(instCopyEntryOf(q)) } else { -1 }
+  if m < 0 { return false }
   const mn: string[] = []
   const mt: i32[] = []
   let j = 0
@@ -20571,53 +20563,49 @@ function elabOutTyVia(t: i32, k: i32, via: i32, dflt: boolean): i32 {
   }
   let s = substTyDeep(t, names, tys)
   if s >= 0 && s < T.tys.length && tyHasTyVar(s) {
-    elabFnPartsBind(t, names, tys, [])
+    elabCopiesBind(t, names, tys, [])
     s = substTyDeep(t, names, tys)
   }
   if s < 0 || s >= T.tys.length || tyHasTyVar(s) { return -1 }
   return s
 }
 
-// Onto `names`/`tys`, each variable of a function part of `t` still open under them, bound by
-// shape to the first member of its set whose signature they close: a value a call handed back
-// names that call's copies of its member's holes (`instFreshOf`), not the member's own.
-function elabFnPartsBind(t: i32, names: string[], tys: i32[], seen: i32[]) {
+// Onto `names`/`tys`, each call's copy of a member's hole `t` names, bound as that hole is: the
+// copy table names the hole each copy copies (`instFreshOf`).
+function elabCopiesBind(t: i32, names: string[], tys: i32[], seen: i32[]) {
   if t < 0 || t >= T.tys.length || i32ListHas(seen, t) { return 0 }
   seen.push(t)
   const x = tyAt(t)
-  if x is TyFunc && elabFnSetOf(t).length > 0 {
-    if !tyHasTyVar(substTyDeep(t, names, tys)) { return 0 }
-    for m in elabFnSetOf(t) {
-      const mt = substTyDeep(nodeTyIxOf(m), names, tys)
-      if mt >= 0 && mt < T.tys.length && !tyHasTyVar(mt) {
-        bindGenWalk(t, mt, names, tys)
-        return 0
-      }
+  if x is TyVar {
+    const b = if copyTableIsHole(t) { bindOf(names, tys, copyTableEntry(t)) } else { -1 }
+    if b >= 0 && !strListHas(names, x.tvName) {
+      names.push(x.tvName)
+      tys.push(b)
     }
     return 0
   }
   match x {
     TyArray => {
-      elabFnPartsBind(tyElemOf(x), names, tys, seen)
+      elabCopiesBind(tyElemOf(x), names, tys, seen)
     }
     TyNullable => {
-      elabFnPartsBind(x.nInner, names, tys, seen)
+      elabCopiesBind(x.nInner, names, tys, seen)
     }
     TyMap => {
-      elabFnPartsBind(tyKeyOf(x), names, tys, seen)
-      elabFnPartsBind(tyValOf(x), names, tys, seen)
+      elabCopiesBind(tyKeyOf(x), names, tys, seen)
+      elabCopiesBind(tyValOf(x), names, tys, seen)
     }
     TyObj => {
-      for ft in x.objFieldTypes { elabFnPartsBind(ft, names, tys, seen) }
+      for ft in x.objFieldTypes { elabCopiesBind(ft, names, tys, seen) }
     }
     TyFunc => {
-      for pt in x.fnParamTypes { elabFnPartsBind(pt, names, tys, seen) }
-      elabFnPartsBind(x.fnRet, names, tys, seen)
+      for pt in x.fnParamTypes { elabCopiesBind(pt, names, tys, seen) }
+      elabCopiesBind(x.fnRet, names, tys, seen)
     }
     TyUnion => {
-      for m in x.uMembers { elabFnPartsBind(m, names, tys, seen) }
+      for m in x.uMembers { elabCopiesBind(m, names, tys, seen) }
     }
-    TyPrim | TyErr | TyVar | TyLit | TyNeg => {}
+    TyPrim | TyErr | TyLit | TyNeg => {}
   }
   return 0
 }

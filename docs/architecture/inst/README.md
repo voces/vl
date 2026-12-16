@@ -352,6 +352,12 @@ diagnostics, reported under the gate its re-check's are.
 ## Interface
 
 - **Producers** (write the fact):
+  - `compiler/inst_copy_table.vl:copyTableNote`, through `check_relate_core.vl:instCopySiteNote`:
+    the one record of each copy a call mints (`instFreshOf`), its minting call, the entry it copies
+    and, for a built value's hole, its name (`copyTableIsHole`). Read by `elabHoleDeclOf`,
+    `elabHoleCopyBind`, `elabValueSiteKey`, `holeValueSiteRow`, `elabDeliverCopied`,
+    `elabSetCallRows`, `elabCopiesBind` and `instHoleCopiesOnto`; a value's copies are read
+    through one reader, `check_relate_core.vl:instValueHoleCopy`.
   - `compiler/check_inferred_return.vl:finishInferredReturn`: `ikResultAllocNote`, whether a
     declaration's inferred result holds an open allocation of its own frame
     (`compiler/check_relate_core.vl:instTyHoldsOwnAlloc`, one walk with `tyHoldsAllocName`), over
@@ -742,7 +748,16 @@ value a call hands back typed at the call's binding of its maker's same-named pa
 
 ## Status and gaps
 
-Partial. The emitter's read (`elabNodeTyAt`) answers from substitution, except where the
+Partial.
+- Gap: a hole copy is minted per call of the frame building the value, not composed through a
+  maker frame as a container copy is (`$al.<call>.<node>`): a maker returned through another
+  un-annotated function, a value in a record field the maker builds and a lambda two levels deep
+  refuse loud. A value whose type names copies of two minting calls or two members is read at its
+  first copy (`instValueHoleCopy`). A copy row whose minting call is never keyed waits
+  (`elabCopyRowsWait`) and is never demanded. One lambda slot called at two signatures takes the
+  default (`fn_ret_shadow.vl:frsHoleLambdaRet`), each call reaching its own keyed instance. A
+  maker's per-call copy types share one set, whose rep FNREP decides as a closure where the template
+  type's was an id (D19329). The emitter's read (`elabNodeTyAt`) answers from substitution, except where the
 template's type is not every instance's (legacy below), beside its co-producer
 `compiler/emit_elab.vl:elabEmitNodeTy` (above); its open work list is
 [`integ-subst-worklist-2026-12-08.md`](../../internals/integ-subst-worklist-2026-12-08.md).
