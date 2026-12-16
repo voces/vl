@@ -105,8 +105,6 @@ where that function's block body ends in a value it discards, a call's included 
 expression, wherever the value is read. A function whose body ends in a statement has no value to
 name, and its callers' errors carry no note.
 
-> Status: the note is missing today at a value-loop initializer and an `is` test (D19624).
-
 ```vl
 function make(a: i32) {
   const r = { v: a }

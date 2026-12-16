@@ -162,9 +162,6 @@ answered with that name, never an edit-distance neighbour.
 
 Partial: checker and emitter refusals are separated, but the wording, origin and reason are not
 carried as data.
-- The void-callee note is missing where a lowering mints its own binding for the value (a
-  value-loop initializer) and where `is` tests a `void` operand; removed when every void-reading
-  raise goes through `voidValueErr`.
 - `voidConstAliasFn` is a second answer to which function a name runs, beside `calleeFnOfDecl`;
   removed when `calleeFnOfDecl` follows an un-annotated `const` alias of a function.
 - A code point that is not a char literal (`s[i]`, `for ch in s`, a list element) carries no
