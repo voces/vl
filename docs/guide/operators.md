@@ -88,6 +88,8 @@ an `i32`. A float operand makes the result a float. `abs` of the minimum integer
 itself, as `0 - x` does:
 
 ```vl
+import { abs } from "std:math"
+
 const n: i32 = -5
 print(abs(n) / 2) // prints 2
 const m: i32 = -2147483648
@@ -297,6 +299,8 @@ A float-to-integer cast never rounds, so a fraction fails just as an out-of-rang
 fraction on purpose, round first with `trunc`, `floor`, `ceil` or `nearest`:
 
 ```vl
+import { floor, trunc } from "std:math"
+
 print(trunc(2.7) as! i32) // prints 2
 print(floor(-2.5) as! i32) // prints -3
 ```

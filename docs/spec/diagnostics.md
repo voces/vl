@@ -276,6 +276,8 @@ print(f(3) + y) // prints 5
 instance of a generic or un-annotated body.
 
 ```vl
+import { floor } from "std:math"
+
 function cells(x: f64): i32 {
   return (x / 32.0) as! i32 // warns: a float quotient is whole only by chance
 }

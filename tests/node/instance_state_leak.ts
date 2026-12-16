@@ -404,8 +404,28 @@ type Result = {
  * One compile through `exp`. `modReset()` first, as every driver must: the module table
  * persists across compiles BY DESIGN, so it is not part of what this harness grades.
  */
+// A program that imports is committed through the module protocol first, its `std:` modules read
+// from this checkout's std/, so its compile is the one `vl` runs.
+const STD_DIR = fileURLToPath(new URL("../../std/", import.meta.url));
+const commitModules = (exp: Exports, src: string) => {
+  const commit = (key: string, text: string) => {
+    pushString(exp.modKeyPush, key);
+    pushString(exp.modSrcPush, text);
+    exp.modCommit(1);
+  };
+  commit("entry.vl", src);
+  for (;;) {
+    const n = exp.modPendingCount();
+    if (n === 0) break;
+    const keys: string[] = [];
+    for (let i = 0; i < n; i++) keys.push(readString(exp.modPendingLen(i), (j) => exp.modPendingAt(i, j)));
+    for (const k of keys) commit(k, readFileSync(`${STD_DIR}${k.slice(4)}.vl`, "utf8"));
+  }
+};
+
 const compile = (exp: Exports, src: string): Result => {
   exp.modReset();
+  if (/^import /m.test(src)) commitModules(exp, src);
   exp.srcReset();
   pushString(exp.srcPush, src);
   const rc = exp.compileSrc();

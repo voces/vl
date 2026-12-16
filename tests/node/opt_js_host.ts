@@ -66,7 +66,8 @@ const label = (v: Variant) =>
 
 const read = (key: string): string | undefined => {
   try {
-    return readFileSync(key.startsWith("std:") ? `${STD}/${key.slice(4)}.vl` : key, "utf8");
+    if (key.startsWith("std:")) return readFileSync(`${STD}/${key.slice(4)}.vl`, "utf8");
+    return readFileSync(key.startsWith("/") ? key : `${ROOT}/${key}`, "utf8");
   } catch {
     return undefined;
   }
@@ -74,14 +75,16 @@ const read = (key: string): string | undefined => {
 
 const seed = ENABLED ? new WebAssembly.Module(readFileSync(COMPILER) as BufferSource) : undefined;
 
-// The JS host's build: compile on one seed instance, optimize on a fresh one.
-const jsBuild = async (path: string, v: Variant): Promise<{ emitted: Uint8Array; out: Uint8Array }> => {
+// The JS host's build: compile on one seed instance, optimize on a fresh one. The entry is keyed
+// by its checkout-relative path, as the native host keys it, since a module's merge suffix (and so
+// an imported program's `--names` section) is derived from that key.
+const jsBuild = async (path: string, key: string, v: Variant): Promise<{ emitted: Uint8Array; out: Uint8Array }> => {
   const inst = new WebAssembly.Instance(seed!, {});
   if (v.lowMemory) (inst.exports.setLowMemoryUnused as (n: number) => number)(v.lowMemory);
   const checker = createWasmChecker(() => inst.exports as unknown as Exports);
   checker.setOptimized(true);
   checker.setEmitNames(v.names === true);
-  const { bytes, diagnostics } = await checker.compile(readFileSync(path, "utf8"), path, read);
+  const { bytes, diagnostics } = await checker.compile(readFileSync(path, "utf8"), key, read);
   if (bytes === undefined) {
     throw new Error(`${path}: want a module, got diagnostics ${JSON.stringify(diagnostics)}`);
   }
@@ -124,7 +127,7 @@ test("opt js host: the JS host's -O module is byte-identical to native vl build'
         const path = `${ROOT}/${file}`;
         for (const v of VARIANTS) {
           const want = nativeBuild(path, v, `${tmp}/native.wasm`);
-          const { emitted, out } = await jsBuild(path, v);
+          const { emitted, out } = await jsBuild(path, file, v);
           // A control: the comparison is of optimized modules, not of two emitter outputs.
           if (same(emitted, out)) bad.push(`${file} ${label(v)}: the JS host left the module unchanged`);
           if (!same(want, out)) {
