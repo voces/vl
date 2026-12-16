@@ -1,6 +1,8 @@
 # changelog.d — pending CHANGELOG entries
 
-A PR never edits `CHANGELOG.md`. It adds ONE new file here, `changelog.d/<branch>.md`:
+A PR never edits `CHANGELOG.md`. It adds ONE new file here, `changelog.d/<branch>.md`,
+the branch's name with each `/` as `-` (`claude/foo` writes `claude-foo.md`; the fold reads only
+this folder's top level):
 
 ```
 ## Type system (Track A)
