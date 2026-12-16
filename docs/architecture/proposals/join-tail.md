@@ -12,9 +12,9 @@ settled by the check's end (`jtDone`).
 **Spec:** none new. The delivered value is unchanged; this is the checker's cost and the shape of
 the facts it records about a join's leaves.
 
-**Invariant.** No join's check re-walks an inner join's tail.
+**Invariant.** No join's check or emit plan re-walks an inner join's tail.
 
-**Class.** No check-time fact about a join's leaves costs more than one visit per leaf per join
+**Class.** No check-time or emit-plan fact about a join's leaves costs more than one visit per leaf per join
 nesting level that changes the fact.
 
 ## Prevents by construction
@@ -74,6 +74,14 @@ deliver the leaf. No leaf keeps its own copy of a fact a join recorded.
   `valueLitState` also reads the binding in scope for a name leaf (`lbiBindTop`), the module scan
   and a call's operator row. The epoch is the whole key on the condition that each is fixed for a
   node within a round: a caller asks about a join only from the walk that holds the join's scope.
+  Emit's per-`if` summaries, `compiler/emit_plan_if_tail.vl:ifTailIsValue` (with the else-less
+  then arm's and the all-member-values answers beside it) and `ifChainAllBareNull`, are read by an
+  enclosing `if`'s walk in place of the inner one's. Their key is the `if`; the instance asked
+  (`fnIx`, `ifTailIsValue` only); the node-type frame read (`nodeTyFrameNow`), since frames share
+  nodes such as a lambda body cloned per generic instance; the pass (`emitPassGen`);
+  `tyEmitEpoch`; `arenaEpochNow`; `arenaRefWritesNow`; and `nodeTyWrites`. They are served only
+  once emit reaches `arenaFinal`, because before it a pass may rewrite an arm in place without a
+  reported edit; until then each call walks the tail.
 - **The type-write hook** (`nodeTyWriteHookInstall`, `compiler/check_node_tys.vl`): before a column
   write changes node `x`'s type, `x` folds its pending terms at the old type and every join it is
   linked under drops its `numAdoptSum`. It walks `x`'s links to the outermost join, O(depth).
@@ -93,7 +101,9 @@ deliver the leaf. No leaf keeps its own copy of a fact a join recorded.
   before a reader of the whole log (`ftDeliveriesNew`, `adoptTermsOf`);
   `compiler/check_num_adopt.vl:numLitAdoptJoin` links a join it adopts and reads and stores
   `numAdoptSum`; `compiler/check_nj_join.vl:valueLitState` reads and stores
-  `vloJoin`; `compiler/check_pins.vl:checkProgram` folds what is left (`jtSettleAll`).
+  `vloJoin`; `compiler/check_pins.vl:checkProgram` folds what is left (`jtSettleAll`);
+  `compiler/emit_plan_if_tail.vl:ifTailIsValue` and `ifChainAllBareNull` read and store emit's
+  per-`if` summaries.
 
 The per-leaf facts, each one producer:
 
@@ -156,8 +166,6 @@ is taken before the check's builds commit (`jtDone`, then `nodeBuiltCommit`).
    and `compiler/check_relate_core.vl:cexJoinMisfit`, `joinLitsFitAt` and `holeRetLeaves` walk the
    tail with `tailPushIfArms`, `tailPushMatchArms` and `tailPushBlockTail`; each composes
    `joinTail` or reads a summary. `adoptWalk`'s join arm walks the flat tail at each join it adopts.
-   `compiler/emit_fn_scans.vl:ifTailIsValue` and `compiler/emit_if_arm_values.vl:ifChainAllBareNull`
-   scan each inner join's arm values again per enclosing one.
 6. **Every link in `joinTail`.** `joinTail` takes in a loop's `break` values, a `??` left
    operand that folds to the left and an optional read's parts, which `jtLink` and
    `joinBankTail` add by hand today.
