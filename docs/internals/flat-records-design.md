@@ -497,7 +497,7 @@ is excluded from the `vl fmt --check` gate and the case runner has no `@fmt` dir
 | `native-fixpoint.sh` | stage3 == stage4 byte-for-byte |
 | `SELFHOST_NATIVE_ALIGN=1 deno task test` | **3436 / 0 / 8** (master 3411 / 0 / 8), ignored SET unchanged |
 | `lint-self.sh` | clean |
-| `rep-fuzz-check.sh` | exact, 1 baselined reject, 0 new / 0 stale |
+| `rep-fuzz-check.vl` | exact, 1 baselined reject, 0 new / 0 stale |
 | corpus A/B, six channels, 1,638 files | **field 5 (BYTES) all-same**; 11 rows differ and all 11 are this PR's own new fixtures |
 | fuzz A/B, 56 seeds × 1,000 cases = **56,000 per side** | finding sets **identical** (317 REJECT rows each, same class × shape) |
 

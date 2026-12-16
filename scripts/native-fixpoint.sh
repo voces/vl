@@ -32,7 +32,7 @@ trap 'rm -rf "$WORK"' EXIT
 [ -f "$SEED" ] || { echo "missing seed: $SEED (scripts/fetch-seed.sh, or scripts/refresh-compiler.sh)"; exit 1; }
 
 if [ "${1:-}" = "--pair" ]; then
-  # Grade a pair scripts/self-compile-pair.sh built: `names` is the seed's `--names` build and
+  # Grade a pair scripts/self-compile-pair.vl built: `names` is the seed's `--names` build and
   # `stage4` is what `names` compiled. A `--names` build is the plain build with only custom
   # sections appended, so the fixpoint is `stage4` == the first bytes of `names`, and the rest
   # of `names` must be nothing but its `name` and `vl-src` sections.

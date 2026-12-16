@@ -92,7 +92,7 @@ build_from_pair() {
   local pair="$LOGS/pair" s4
   [ -s "$SEED" ] || return 1
   mkdir -p "$pair"
-  SEED="$SEED" bash scripts/self-compile-pair.sh --build "$pair" || return 1
+  SEED="$SEED" "$VL" run scripts/self-compile-pair.vl --compiler "$SEED" -- --build "$pair" || return 1
   s4=$(wc -c < "$pair/stage4.wasm")
   cmp -s -n "$s4" "$pair/names.wasm" "$pair/stage4.wasm" || { echo "not a first-level fixpoint"; return 1; }
   printf 'print(6 * 7)\n' > "$pair/hello.vl"
@@ -272,7 +272,7 @@ run "tsc"                      bash -c 'node_modules/.bin/tsc -p tsconfig.json &
 # anyway, and the fixpoint is a `cmp` of two files they leave, so re-proving it costs nothing.
 # A caller that built the pair as its own fixpoint rungs passes `SELF_COMPILE_PAIR=<dir>`, and
 # the row grades that pair instead of compiling it again, when its stage 4 is this seed.
-run "self-compile pair"        bash scripts/self-compile-pair.sh
+run "self-compile pair"        "$VL" run scripts/self-compile-pair.vl --compiler "$SEED"
 run "lint-self + fmt"          bash scripts/lint-self.sh
 # The comment-budget, kind-ladder, sentinel-index, arena-scan and prefer-interpolation
 # RATCHETS are held inside "lint-self + fmt": each counts the findings that row's
@@ -355,7 +355,7 @@ run "vl instruments tests"     bash scripts/vl-test.sh "$VL" "$SEED" tests/vl-in
 # tests/vl-seed/*.test.vl: the seed cache and seed recovery, only when the change touches the seed
 # surface (scripts/seed-surface.sh), as ci.yml's `vl-seed` job runs them.
 run "vl seed tests"            bash -c 'bash scripts/seed-surface.sh || { echo "no seed surface change"; exit 0; }; bash scripts/vl-test.sh "$0" "$1" tests/vl-seed' "$VL" "$SEED"
-run "rep-fuzz"                 bash scripts/rep-fuzz-check.sh
+run "rep-fuzz"                 "$VL" run scripts/rep-fuzz-check.vl --compiler "$SEED"
 # The oracle's two checker-sourced facts, whether a literal binding's adoption stood (D2996) and
 # the type a function with an unwritten parameter or result checked at: scripts/oracle/adoptions.txt
 # and fntys.txt against the compiler, over the @run cases that read them.

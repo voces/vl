@@ -33,11 +33,15 @@ for a union whose member is an array (#863). The original example holes (`{f: f6
 `{f: f64[]}[]`, `{f: {f: (i32|null)[]}}`) all compile + round-trip now and are pinned as
 `tests/cases/` regressions.
 
-### The check is now EXACT (`scripts/rep-fuzz-check.sh`)
+### The check is now EXACT (`scripts/rep-fuzz-check.vl`)
 The baseline is a precise mirror of the current fail-loud rejects, enforced bidirectionally: a
 soundness class is NEVER baselineable (always a finding); a NEW reject fails CI (coverage
 regression); a STALE baseline entry that no longer fails ALSO fails CI (graduate it). So the
 fuzzer never reports "a finding that doesn't trigger an issue," and the baseline can never drift.
+A shape that gets worse (REJECT → INVALID-WASM) shows up as a new line, since lines are class-tagged.
+Why only REJECT may be baselined: INVALID-WASM, TRAP and MISMATCH are miscompiles, and pinning one
+as known would hide a real bug from CI with no objection; the check refuses such a baseline before
+it runs a seed. Fix the miscompile, or make the compiler refuse the shape loudly.
 
 ### Remaining fail-loud REJECT families (the 33-shape residual — coverage, not soundness)
 - **Union with a MAP member** (~16 shapes): `{[string]: V} | X`, `{f: {[string]: …} | string}` —
