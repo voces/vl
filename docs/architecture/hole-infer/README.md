@@ -556,6 +556,16 @@ still answer part of a hole's type.
   itself); a hole should carry a type index (a `TyHole`). So `HD_OFLD`'s pin rule answers `null`
   at a pin that is `null` alone but leaves the closed never-filled nullable open, which the
   checker reads as `null`.
+- A binding no write can fill, an un-annotated `const` written `null`, binds the `null` type at its
+  declaration (`compiler/check_statements.vl:letDeclInferredBound`, the module hoists in
+  `compiler/check_top_level.vl`) and is closed there as a hole nothing filled is at scope close
+  (`compiler/check_null_holes.vl:noteNullConst`), so it reads as its annotated twin
+  `const x: null = null` does (D17160's earlier-declared reader reads that type). A `const` whose
+  initializer is typed `null` another way (a `null`-returning call, a copy of a `let` hole) keeps
+  the A-infer-null hole, since it may share a `let`'s hole that a later write fills (D16955); it
+  becomes `null` once a hole carries a type index. A `null`-unit value written into a union box
+  takes the box's null, whatever narrower join its own context reads
+  (`compiler/ir_build.vl:nullUnitRepAt`).
 - Un-annotated locals, fields, module bindings and open `[]` or `Map()` elements are not in the
   scheme: the first destination wins and the answer can depend on declaration order.
 - A written generic taken as a function value, whose body hands its type parameter to another
