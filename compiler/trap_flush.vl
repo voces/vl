@@ -1,0 +1,59 @@
+// The trap-reason import (diagnostics.md D6.1). A trap's reason streams through `__print_char__`
+// and ends at `__trap_flush__`, never at `__print_str_flush__`, so a host receives it apart from
+// the program's output. The print scan reserves the import's index before any unit is built,
+// whenever a reason streamer is reachable; every streamer reads `gTrapFlushIdx`.
+
+import { IMPORT_FUNC, wName, wU8, wULEB } from "./emit_bytes"
+import { fnStmts } from "./emit_state"
+import { elabSlotRefusedKey } from "./emit_elab"
+
+// The index of `__trap_flush__`, or -1 when no reasoned trap is reachable.
+export let gTrapFlushIdx = -1
+
+// Whether the scan met a `__trap__` with a reason since the last assignment.
+let reasonSeen = false
+
+// Notes a reachable `__trap__` with a reason; answers 4, the print family its bytes stream through.
+export function trapReasonReserve(): i32 {
+  reasonSeen = true
+  return 4
+}
+
+// Gives `__trap_flush__` the next free import index `next` (after the print family) when a reason
+// streamer is reachable: a noted `__trap__`, `need` (a checked `as!` or guarded global), or a
+// refused instance's trap body. Answers the next free index, and clears the note.
+export function trapFlushAssign(next: i32, need: boolean): i32 {
+  let on = need || reasonSeen
+  let ci = 0
+  while !on && ci < fnStmts.length {
+    on = elabSlotRefusedKey(ci) >= 0
+    ci = ci + 1
+  }
+  reasonSeen = false
+  const at = if next < 4 { 4 } else { next }
+  gTrapFlushIdx = if on { at } else { -1 }
+  return if on { at + 1 } else { next }
+}
+
+// The import-section entry, of the `() -> ()` function type `ftVoid`, when reserved.
+export function trapFlushImport(ftVoid: i32) {
+  if gTrapFlushIdx < 0 { return 0 }
+  wName("imports")
+  wName("__trap_flush__")
+  wU8(IMPORT_FUNC)
+  wULEB(ftVoid)
+  return 0
+}
+
+// The name-section entry, when reserved.
+export function trapFlushName() {
+  if gTrapFlushIdx < 0 { return 0 }
+  wULEB(gTrapFlushIdx)
+  wName("__trap_flush__")
+  return 0
+}
+
+// The `.d.ts` member, when reserved.
+export function trapFlushDts(): string {
+  return if gTrapFlushIdx >= 0 { "    __trap_flush__(): void;\n" } else { "" }
+}

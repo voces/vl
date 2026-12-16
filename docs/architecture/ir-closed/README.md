@@ -97,7 +97,7 @@ order:
 self-compile at every dispatch rather than falling through. Per-rep work inside an arm is a match
 over the rep kind in the same form, so a new rep breaks the self-compile the same way.
 
-**Trap reasons.** Every streamed trap reason ([diagnostics.md D6.1](../spec/diagnostics.md#d6-1))
+**Trap reasons.** Every streamed trap reason ([diagnostics.md D6.1](../../spec/diagnostics.md#d6-1))
 ends at `__trap_flush__`, never at `__print_str_flush__`, and no streamer reads a fallback. The
 print scan gives that import its index before any unit is built, whenever a reason streamer is
 reachable: a `__trap__` with a reason, a checked `as!`, a guarded global, or a refused instance's
@@ -106,10 +106,11 @@ and map-probe helpers.
 
 ## Interface
 
-- **Trap reasons:** `compiler/emit_sections.vl:scanPrintAssignImports` assigns `gTrapFlushIdx`;
+- **Trap reasons:** `compiler/trap_flush.vl:trapFlushAssign`, called by the print scan
+  (`compiler/emit_sections.vl:scanPrintAssignImports`), assigns `gTrapFlushIdx`;
   `compiler/ir_build.vl:trapMessage` and `compiler/ir_helper.vl` (`irAsFailFnCode`,
-  `irInitFailFnCode`, `probeBackEdge`) end their streams there; the import section, the name
-  section and `compiler/emit_dts.vl:dtsImportsFloor` declare it; `runtime/loader.js:printImports`
+  `irInitFailFnCode`, `probeBackEdge`) end their streams there; `trapFlushImport`, `trapFlushName`
+  and `trapFlushDts` declare it; `runtime/loader.js:printImports`
   and `scripts/vl-host/src/main.rs` provide it.
 - **Producers** (write the IR): `compiler/ir_build.vl:irPrebuildFn` builds and passes a unit;
   `compiler/ir.vl:irNodeNew` and `compiler/ir.vl:irVarNew` append nodes and variables with their
