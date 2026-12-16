@@ -148,7 +148,7 @@ carried as data.
 - Shared mismatch helpers render a sentence without the call node or the contract, so a refusal
   names the types, not the rule.
 - The void-callee note (D2.6) is still missing at a `?.` read, an `as` cast, a value-`if` arm and
-  a call through a `const` alias of a function (D19618); removed when those raises go through
+  a call through a `const` alias of a function; removed when those raises go through
   `voidValueErr` and `calleeFnOfDecl` follows the alias.
 - Each site chooses its raise: a site that calls `tErr` with a rendered sentence drops
   `mismatchData`, so the payload is per site, not by construction. The member-argument
