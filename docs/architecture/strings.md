@@ -65,6 +65,16 @@ never has slack.
    is that buffer (`ref.eq`) and its edge is the frontier; any other value copies into a fresh
    exact-fit buffer that becomes the site's. A stale answer costs a copy, never a wrong value.
 
+All three take their parts through one pop prologue and read each part's backing, start and
+length through one accessor (`compiler/emit_str_parts.vl:strPartsPopHoles`, `strPartField`), so a
+part held as a view in locals, or a template hole's integer rendered in place, is one rule for all
+three. An integer template hole (`"\{i}"` with `i` an `i32` or `i64`) is built as its value, not
+as `toString`'s string: once every part has been evaluated, each such part is rendered left to right
+by `std:fmt`'s `i64Into` into one module scratch byte list, and the chain copies its digits from
+there. No code runs between rendering and the copy, and a nested chain finishes before its enclosing
+parts are popped, so the scratch never holds two chains' digits. The text is `toString`'s by
+`std:fmt`'s contract, so there is no second formatter.
+
 All three keep the copying lowering's evaluation order, so printed output does not depend on
 which one fired. Only the allocation differs.
 
@@ -82,8 +92,8 @@ miss allocates exact-fit because slack on a miss is retained memory, not garbage
   `compiler/wasmEmit.vl:strAccScan` and `compiler/wasmEmit.vl:strAccScanStart` decide which
   bindings accumulate in place; `compiler/ir_str_view.vl:irStrViewSplit` decides which views are
   held in locals, admitting a view any of whose reads `strViewReads` names.
-- **Readers** (consume it): `compiler/wasmEmit.vl:emitStrCatN`,
-  `compiler/wasmEmit.vl:strSiteCatTail` and the shared helpers in `compiler/ir_helper.vl`
+- **Readers** (consume it): `compiler/emit_str_parts.vl:strCatTail`,
+  `compiler/emit_str_parts.vl:strSiteCatTail` and the shared helpers in `compiler/ir_helper.vl`
   (`irStrHashFnCode`, `irStrEqFnCode`, `irStrEqViewFnCode`, `irStrConcatFnCode`,
   `irStrIndexOfFnCode`, `irStrBytesFnCode`), which every map key, `==`, `is` and `print` on a
   string goes through. `compiler/ir_lower.vl:irLViewOf` is the one reader of a header in locals;
@@ -99,10 +109,12 @@ miss allocates exact-fit because slack on a miss is retained memory, not garbage
 - `compiler/ir_helper.vl:irStrConcatFnCode`: the two-part concat the fused and cached forms replace.
 - `compiler/ir_helper.vl:irStrIndexOfFnCode`: the substring search behind `indexOf`, `includes` and `std:str`'s.
 - `compiler/emit_classify.vl:exprIsStrConcat`: the one predicate for "this `+` is a string concat".
-- `compiler/wasmEmit.vl:emitStrCatN`: one allocation for an n-part chain.
+- `compiler/emit_str_parts.vl:strCatTail`: one allocation for an n-part chain.
+- `compiler/emit_str_parts.vl:strPartsPopHoles`: a chain's parts popped, its integer holes rendered.
+- `compiler/tpl_hole.vl:tplIntHoleArg`: whether a part is an integer template hole rendered in place.
 - `compiler/wasmEmit.vl:strAccScan`: the per-function accumulator proof.
 - `compiler/wasmEmit.vl:strAccScanStart`: the same proof for a module-level accumulator.
-- `compiler/wasmEmit.vl:strSiteCatTail`: the run-time-checked append for every other place.
+- `compiler/emit_str_parts.vl:strSiteCatTail`: the run-time-checked append for every other place.
 - `compiler/ir_str_view.vl:irStrViewSplit`: which string locals are held as a header in locals.
 - `compiler/ir_lower.vl:irLViewOf`: the one reader of a split or fused view.
 - `compiler/ir_str_view_bytes.vl:strViewLazy`: a split view's header, built once a definition.
@@ -128,6 +140,9 @@ value read takes the one header its definition's first such read builds.
 ## Status and gaps
 
 Built: the representation, all three lowerings and split views hold today.
+
+- A boolean or float template hole, and a hole in a generic body, still build `toString`'s string:
+  a cost gap, not a wrong value.
 
 - A read `strViewReads` does not name takes a split view's header, built once a definition; a
   view no read takes as fields keeps its header. A cost gap, not a wrong value.

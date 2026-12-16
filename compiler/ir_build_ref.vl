@@ -61,6 +61,7 @@ import {
   exprTyOf,
   heldInLocal,
   holeCloTy,
+  holesOrNone,
   irArmSiteHook,
   irBArmSiteArm,
   irBAtomKindRep,
@@ -103,6 +104,7 @@ import {
   recvReadsAgain,
   rowSameFieldNames,
   storedReadOf,
+  strChainPartAt,
   strPartAt,
   unwrittenListFresh,
 } from "./ir_build"
@@ -1156,22 +1158,31 @@ function buildStrBin(b: i32[], ix: i32, rep: i32): Opnd {
   }
   const args: Opnd[] = []
   const starts: i32[] = []
+  const holes: boolean[] = []
+  const chain = op == "concat" || op == "site"
   for p in parts {
     const from = b.length
-    // Each part arrives a string (`strPartAt`).
-    const a = strPartAt(b, p)
+    // Each part arrives a string (`strPartAt`), or a chain's integer hole its boxed value.
+    const a = if chain { strChainPartAt(b, p, holes) } else { strPartAt(b, p) }
     if missed(a) { return a }
     // Legacy writes every operand in place, so a valued `if` past the first sits above the others.
     if args.length > 0 && !irBStageLeads(b, from, starts, args, parts) {
       return missKept()
     }
     starts.push(from)
-    if repPrim(irBOpRep(a)) != "str" {
+    const hole = chain && holes[holes.length - 1]
+    if !hole && repPrim(irBOpRep(a)) != "str" {
       return irBMiss("string operand coercion")
     }
     args.push(a)
   }
-  return irBLetTemp(b, { soOp: op, soArgs: args, soAt: at }, ix, rep)
+  const sh = if chain { holesOrNone(holes) } else { [] }
+  return irBLetTemp(
+    b,
+    { soOp: op, soArgs: args, soAt: at, soHoles: sh },
+    ix,
+    rep,
+  )
 }
 
 // Whether compare `ix` is legacy's union compare over two boxes: its staged compare, or on
