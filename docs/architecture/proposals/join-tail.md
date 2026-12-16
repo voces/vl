@@ -58,7 +58,10 @@ deliver the leaf. No leaf keeps its own copy of a fact a join recorded.
   adoption (`ADOPT_CALL`) and the literals it builds (`callBuildsRetLits`). A node folds them
   with the term, at each term's type, in the order the terms were made
   (`compiler/check_fit_rules.vl:callDeliverAt`, the one producer, which a delivery that is no term
-  calls too). A join's delivery visits only its direct tail.
+  calls too). A join's delivery visits only its direct tail. An enclosing join's steps are not a
+  repeat of the inner one's: an inner join's own type can be open (`(_) => _` for calls of an
+  unannotated maker) while the enclosing join is delivered at a closed type, and only the enclosing
+  term checks the call there.
 - **Summaries**, each keyed by the arena epoch it was computed at, so a rewrite of the arena
   invalidates it: `numAdoptSum[j] = [t, epoch]`, join `j`'s tail adopted with every value and inner
   join at `t`, stored only on a join whose tail is linked (`jtLinkedJoin`), and read by an enclosing
