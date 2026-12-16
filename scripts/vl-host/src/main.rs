@@ -5474,6 +5474,7 @@ const HOST_FLOOR: &[(&str, FloorFn)] = &[
     ("__proc_err__", floor_proc_err),
     ("__env_get__", floor_env_get),
     ("__fs_meta__", floor_fs_meta),
+    ("__proc_eprint__", floor_proc_eprint),
 ];
 
 include!(concat!(env!("OUT_DIR"), "/floor_sigs.rs"));
@@ -5900,6 +5901,27 @@ fn floor_proc_exit(
     finish_program_profile();
     std::io::stderr().flush().ok();
     std::process::exit(code);
+}
+
+/// `__proc_eprint__(bytes)` — `bytes` and a newline on stderr, after stdout is flushed so the
+/// two streams keep call order on a terminal; 0, or -errno when stderr cannot be written.
+fn floor_proc_eprint(
+    f: &Floor,
+    c: &mut Caller<'_, ()>,
+    args: &[Val],
+    results: &mut [Val],
+) -> Result<()> {
+    use std::io::Write;
+    let mut line = read_u8_list(c, &args[0])?;
+    line.push(b'\n');
+    std::io::stdout().flush().ok();
+    let code = match std::io::stderr().write_all(&line) {
+        Ok(()) => 0,
+        Err(e) => wasi_errno(&e),
+    };
+    f.set_errno(code);
+    results[0] = Val::I32(-code);
+    Ok(())
 }
 
 /// `__fs_read__(path)` — the whole file, or EMPTY with `errno` set.

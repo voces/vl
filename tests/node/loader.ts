@@ -177,6 +177,18 @@ if a is string[] { print(a[0] + a[1]) }
   assertEq(lines, ["hé!"], "two arguments built through the module's own helpers");
 });
 
+test("loader: eprint is the one floor row the loader serves itself, to its eprint sink", { skip: SKIP }, async () => {
+  const bytes = build(`
+import { eprint } from "std:io"
+print("out")
+eprint("err é")
+print("out 2")
+`);
+  const events: string[] = [];
+  await load(bytes, { print: (l) => events.push("out:" + l), eprint: (l) => events.push("err:" + l) });
+  assertEq(events, ["out:out", "err:err é", "out:out 2"], "eprint goes to its own sink, in call order, decoded as UTF-8");
+});
+
 test("loader: no section loads raw; an unknown generation is refused; memory follows growth", { skip: SKIP }, async () => {
   const bytes = build(`export function f(x: i32): i32 { return x + 1 }`);
   const stripped = stripCustom(bytes, "vl-abi");

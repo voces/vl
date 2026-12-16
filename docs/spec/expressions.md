@@ -735,7 +735,9 @@ A cast does nothing, and is refused, where its operand is neither a number nor a
 has the target's type, or is a record contained in a record target (it holds every field of the target,
 and delivers to it as written): every form but `as%`, which [E8.4](#e8-4) refuses for a record.
 An upcast is written by delivery, to an annotated binding, a parameter or a return
-([records.md §T4.6](records.md#t4-6)). An operand typed by a type parameter is not refused this way at
+([records.md §T4.6](records.md#t4-6)). A number or a union cast to a type that already holds it stays legal:
+a same-type numeric cast is harmless where an alias or a platform width is in play, and a covered
+union's cast is wrong only in its result type, not in being written. An operand typed by a type parameter is not refused this way at
 an instance, where a cast is checked against the function as below; a postfix `!` with nothing to
 assert warns instead ([E8.8](#e8-8)).
 

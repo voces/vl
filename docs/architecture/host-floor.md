@@ -5,7 +5,7 @@
 **Status:** partial
 
 **Invariant.** Every host-floor import (the `__fs_*`, `__args_*`, `__env_*` and `__proc_*` rows
-beneath `std:fs`, `std:args`, `std:env` and `std:process`) is one row of `FS_FLOOR` in
+beneath `std:fs`, `std:args`, `std:env`, `std:process` and `std:io`) is one row of `FS_FLOOR` in
 `compiler/check_intrinsics.vl`: a name and a signature. Each host provides exactly those names
 with those signatures, and nothing else.
 
