@@ -121,8 +121,12 @@ Why: about 75 of a change's 106 min were the same proof run again (proof-latency
 
 After every fix commit, and after a mechanical master merge (lists, imports), run only the
 bookkeeping preflight, `vl run scripts/bookkeeping-preflight.vl` (about 2.5 min): lint-self and
-fmt, the arch ratchets (a rise prints its ledger line), dead-export, repo-meta, the inventory-rows,
-checker-state, probe-map-class and tool-index tests and the emitter-state audit. Those rows cost a CI round most often.
+fmt, the arch ratchets (a rise prints its ledger line), dead-export, repo-meta, new cases' lints,
+the probe-map-class test, the emitter-state audit, and every suite whose header says
+`// Preflight: yes`. Those rows cost a CI round most often. A `tests/vl-scripts/*.test.vl` or
+`tests/node/*.ts` suite takes the tag when it reads only docs, bookkeeping and source (no corpus
+walk, no compiler build) and costs under about 3 CPU-s; tagging it is the whole change
+(`scripts/lib/preflight-suites.vl`).
 
 ready-check does not cover these:
 
