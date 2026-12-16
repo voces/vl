@@ -30522,10 +30522,10 @@ export function wasmEmitStateReset() {
 }
 
 // After a string `print` argument's value: its code points streamed through `__print_char__`,
-// then one `__print_str_flush__`.
-export function printStrTail(): i32 {
+// then one call of import `flush` (`__print_str_flush__`, or `__trap_flush__` for a trap's reason).
+export function printStrTail(flush: i32): i32 {
   fbLocalSet(strScr() + 0)
-  return emitPrintStrFromScratch()
+  return emitPrintStrFromScratch(flush)
 }
 
 // The literal text `null`, streamed through the same `__print_char__`/`__print_str_flush__`
@@ -30556,7 +30556,7 @@ export function printNulStrOpen(): i32 {
 export function printNulStrTail(): i32 {
   fbBrOnNull(0) // → $null (the enclosing block)
   fbLocalSet(strScr() + 0)
-  if emitPrintStrFromScratch() < 0 { return -1 }
+  if emitPrintStrFromScratch(3) < 0 { return -1 }
   fbBr(1) // → $out
   fbEnd()
   emitPrintNullWord()
@@ -30621,8 +30621,8 @@ export function printAtomTexts(arm: PrintArm, argIx: i32, fnIx: i32): string[] {
 
 // The print of the atom id stashed in str-op scratch i32 slot 0: its decode at `texts` through the
 // shared tower, which reads the id once where a per-member chain would re-run `print(f())`'s call,
-// then the stream; behind the `-1` null word where `nul`. Returns 0, or -1 failed.
-function printAtomStashed(texts: string[], nul: boolean): i32 {
+// then the stream ended by import `flush`; behind the `-1` null word where `nul`. Returns 0, or -1.
+function printAtomStashed(texts: string[], nul: boolean, flush: i32): i32 {
   if !nul {
     // No texts means the rep and the recorded type disagree: the chain would match nothing.
     if texts.length == 0 {
@@ -30630,7 +30630,7 @@ function printAtomStashed(texts: string[], nul: boolean): i32 {
         "emitProgram: print of a literal-union atom whose type carries no member texts",
       )
     }
-    return emitPrintAtomFromStash(texts)
+    return emitPrintAtomFromStash(texts, flush)
   }
   pushStrScrI(0)
   fbI32Const(-1)
@@ -30642,27 +30642,34 @@ function printAtomStashed(texts: string[], nul: boolean): i32 {
   fbI32Const(-1)
   fbI32Bin(71) // 0x47 i32.ne
   fbIf(64)     // if (void)
-  if emitPrintAtomFromStash(texts) < 0 { return -1 }
+  if emitPrintAtomFromStash(texts, flush) < 0 { return -1 }
   fbEnd()
   return 0
 }
 
-// A `print` of an atom or its `K | null` after its operand, the id on the stack: the IR's tail.
-export function printAtomTail(arm: PrintArm, argIx: i32, fnIx: i32): i32 {
+// A `print` of an atom or its `K | null` after its operand, the id on the stack: the IR's tail,
+// its text ended by import `flush`.
+export function printAtomTail(
+  arm: PrintArm,
+  argIx: i32,
+  fnIx: i32,
+  flush: i32,
+): i32 {
   setStrScrI(0)
   return printAtomStashed(
     printAtomTexts(arm, argIx, fnIx),
     arm == "nulAtom" || arm == "nulLitPin",
+    flush,
   )
 }
 
 // The stashed-id half of the atom print: the shared widen tower over str-op scratch i32 slot 0,
 // then the streaming print of the string it yields. Split out so the `K | null` niche below
 // reaches it from INSIDE its sentinel guard without re-evaluating the receiver.
-function emitPrintAtomFromStash(texts: string[]) {
+function emitPrintAtomFromStash(texts: string[], flush: i32) {
   if emitAtomToStrChain(texts, 0, strScr() + 3) < 0 { return -1 }
   fbLocalSet(strScr() + 0)
-  return emitPrintStrFromScratch()
+  return emitPrintStrFromScratch(flush)
 }
 
 // one arm of the value-union print: the box is already stashed in `slot`, so recover this
@@ -30682,7 +30689,7 @@ function emitPrintUnionArm(slot: i32, k: i32) {
   if k == 2 {
     // The string arm streams out of the string-op frame, reserved on its first use (`strScr`).
     fbLocalSet(strScr() + 0)
-    return emitPrintStrFromScratch()
+    return emitPrintStrFromScratch(3)
   }
   return emitPrintScalarSink(k)
 }
@@ -30755,10 +30762,10 @@ export function printUnionTail(slot: i32, kinds: i32[]) {
   return 0
 }
 
-// The streaming loop over the string already stashed in `strScrA` — `emitPrintStrExpr`'s
-// tail, split out so the nullable arm above can reach it with the ref it recovered from
+// The streaming loop over the string already stashed in `strScrA`, ended by a call of import
+// `flush`; split out so the nullable arm above can reach it with the ref it recovered from
 // `br_on_null` instead of re-evaluating the expression.
-function emitPrintStrFromScratch() {
+function emitPrintStrFromScratch(flush: i32) {
   hoistStrScr(0) // the streaming loop reads the backing once per code point
   fbI32Const(0)
   setStrScrI(0)
@@ -30780,7 +30787,7 @@ function emitPrintStrFromScratch() {
   fbBr(0)
   fbEnd()
   fbEnd()
-  fbCall(3) // __print_str_flush__
+  fbCall(flush)
   return 0
 }
 
