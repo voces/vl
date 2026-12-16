@@ -1,0 +1,114 @@
+// Which top-level globals join the emitter's reach as a function does, built only where reached
+// code reads them (the `global-reach` architecture page): a pure initialiser at a scalar or a
+// list of scalars. `emit_reach_first.vl:reachFirstCompute` files them by name.
+import {
+  ArrayLit,
+  AsExpr,
+  BinExpr,
+  Block,
+  BoolLit,
+  BreakStmt,
+  Call,
+  CharLit,
+  ContinueStmt,
+  ErrExpr,
+  FieldDef,
+  FieldInit,
+  ForIn,
+  ForRange,
+  FuncDecl,
+  Ident,
+  IfStmt,
+  ImportDecl,
+  Index,
+  IsExpr,
+  LetDecl,
+  LoopVar,
+  MatchExpr,
+  Member,
+  NullLit,
+  NumLit,
+  ObjLit,
+  OptMember,
+  Param,
+  Paren,
+  Program,
+  RetStmt,
+  ShapeForm,
+  Spread,
+  StrLit,
+  TypeDecl,
+  TypeRef,
+  Unary,
+  UnionDecl,
+  WhileStmt,
+  nodeAt,
+} from "./ast"
+import { nodeTyIxOf } from "./check_node_tys"
+import { tyEmitElemPrimOf, tyEmitPrimOf, tyIsArray } from "./tyquery"
+
+// Whether `ix` is an initialiser with no effect to keep: a literal, or a list, record, sign,
+// parenthesis or operator over them.
+export function rfPureInit(ix: i32): boolean {
+  if ix < 0 { return false }
+  const nd = nodeAt(ix)
+  match nd {
+    NumLit | StrLit | CharLit | BoolLit | NullLit => {
+      return true
+    }
+    Unary => {
+      return rfPureInit(nd.unArg)
+    }
+    Paren => {
+      return rfPureInit(nd.parInner)
+    }
+    BinExpr => {
+      return nd.binCompound == ""
+        && rfPureInit(nd.binLeft)
+        && rfPureInit(nd.binRight)
+    }
+    ArrayLit => {
+      for e in nd.arrElems {
+        if !rfPureInit(e) { return false }
+      }
+      return true
+    }
+    ObjLit => {
+      for f in nd.objFields {
+        const fi = nodeAt(f)
+        if !(fi is FieldInit) || !rfPureInit(fi.fiValue) { return false }
+      }
+      return true
+    }
+    Ident | Call | Member | OptMember | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {
+      return false
+    }
+  }
+}
+
+// Whether top-level declaration `st` is a global built only where it is read: a pure initialiser
+// (`rfPureInit`) at a scalar or a list of scalars, whose type shapes no record or union layout.
+function rfDroppableGlobal(st: i32): boolean {
+  const nd = nodeAt(st)
+  if !(nd is LetDecl) || !rfPureInit(nd.letInit) { return false }
+  const t = nodeTyIxOf(st)
+  if tyEmitPrimOf(t) != null { return true }
+  return tyIsArray(t) && tyEmitElemPrimOf(t) != null
+}
+
+// The name top-level declaration `st` is filed under in the reach: a function's, a global's that
+// `rfDroppableGlobal` admits, else "" for a statement the reach roots.
+export function rfDeclName(st: i32): string {
+  const nd = nodeAt(st)
+  match nd {
+    FuncDecl => {
+      return nd.fnName
+    }
+    LetDecl => {
+      return if rfDroppableGlobal(st) { nd.letName } else { "" }
+    }
+    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Call | Member | OptMember | Paren | ErrExpr | Param | TypeRef | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {
+      return ""
+    }
+  }
+}
