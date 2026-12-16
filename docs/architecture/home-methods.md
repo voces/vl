@@ -46,8 +46,9 @@ program it checks.
   rung); for a number, `compiler/check_getter_effects.vl:homeIntrinsicOf`, which answers the
   numeric intrinsic `std:math` exports when it takes the receiver as its first operand (the
   receiver table's row for it, `compiler/std_exports.vl:stdRecvRowOf`), and the member call is
-  then rewritten in place into that intrinsic's plain call, so every later reader, the emitter's
-  included, reads an intrinsic call; `compiler/check_relate_core.vl:opDeclFor` (operators), `typeBoundSelfFnOf` and the rung
+  lowered into that intrinsic's plain call, so every later reader, the emitter's included, reads
+  an intrinsic call (the target is a lowering that mints the call per instance; today's in-place
+  rewrite is under Status and gaps); `compiler/check_relate_core.vl:opDeclFor` (operators), `typeBoundSelfFnOf` and the rung
   tests in `compiler/check_demands.vl`, and getter placement in `compiler/check_program.vl`. All
   of them take the new answer; an operator on a list then searches `std:array`'s exports, which
   declare none.
@@ -88,7 +89,8 @@ program it checks.
   Today a `T` receiver takes a member demand instead and never reaches it. The step that removes
   the write is a lowering that mints the call per instance.
 - A home method through `?.` (`s?.trim()`, `m?.sqrt()`) is refused for want of an import, on
-  every home head: the optional call does not reach the home rung.
+  every home head: the optional call does not reach the home rung. It closes when `?.` lowers to
+  a guarded member call, which then goes through the same rung.
 - The first, held check is whole: a large program that uses one home method pays its check
   twice. A check that stops at the first home miss would halve that.
 - `compiler/check_overload.vl:homeStepsAside` repeats the nominal class-disjointness test of
