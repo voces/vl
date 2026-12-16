@@ -9,7 +9,6 @@
 //   node scripts/pin-guard-census.ts [--control] [--seed S] [--shard k/n] [--json] ROOT...
 
 import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { needsModules } from "../compiler/moduleGate.ts";
 
 type Exports = Record<string, (...args: number[]) => number>;
 
@@ -73,7 +72,13 @@ const compile = (path: string, armed: boolean) => {
   if (armed) exp.pinGuardArm(1, control ? 1 : 0);
   const src = readFileSync(path, "utf8");
   exp.modReset();
-  if (needsModules(src)) {
+  // The seed's own module gate reads the staged entry, so stage it first; refuse a seed without it.
+  exp.srcReset();
+  push(exp.srcPush, src);
+  if (typeof exp.srcNeedsModules !== "function") {
+    throw new Error("the seed exports no `srcNeedsModules` (the module gate)");
+  }
+  if (exp.srcNeedsModules() !== 0) {
     const commit = (key: string, s: string | undefined) => {
       push(exp.modKeyPush, key);
       if (s !== undefined) push(exp.modSrcPush, s);
@@ -90,8 +95,6 @@ const compile = (path: string, armed: boolean) => {
       for (const k of keys) commit(k, readModule(k));
     }
   }
-  exp.srcReset();
-  push(exp.srcPush, src);
   let rc: number | string;
   try {
     rc = exp.compileSrc();
