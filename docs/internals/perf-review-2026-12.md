@@ -179,8 +179,12 @@ reproduced here. Parked; the comparator-inlining note (−O3 at 1.2×) stays in 
 
 `json-render` at the ratchet size: 91.1M on master before Q3 → 20.4M after Q3+Q5. The remaining
 render cost is `numText`'s `fastDigits` digit list (item 4 of §0) and the `Json` union tests.
-`parseJson` and the tree walk (#11294) are not re-measured here; the parse reads bytes already, and
-the walk's cost is a string-key map lookup per field plus union narrowing (§3, §1.3).
+`parseJson` (#11294) is measured at `-O`, as every engine column is: a 17 KB array of 200
+seven-field objects parses in 74 µs at `-O` against `JSON.parse`'s 60 (node 22, min of 21 rounds of
+100, 2026-12-16), and in 87 µs in a plain build. The plain-build gap is call overhead `-O`'s inlining
+removes (§9). Ablating the parser's `o[k] = v` gives 58 µs, yet 1,400 inserts into 200 maps alone run
+at par with JS objects (20 against 19 µs), so the map rep is not the gap. The walk's cost is a
+string-key map lookup per field plus union narrowing (§3, §1.3); its remedy is a typed decode.
 
 ## 5. Engines
 
@@ -397,3 +401,25 @@ Six tables stayed dense, because each costs more than 0.1% L2 as a map:
   | check_fit_rules.recReassignedBuiltTy, recElemVarList, recBuiltLeavesTy ✓ | 1 |
 
   Banking would answer these query sites, about 40 functions, before the retire point. The first three cover almost every affected program.
+
+## 9. Inlining small leaf functions in a plain build: measured and not built
+
+Proposed for #11294: inline functions under a size cap, with no loop and no recursion, in every
+build, as `wasm-opt --inlining`'s default heuristic does at `-O`. Measured 2026-12-16 by building each
+non-void bench's `main.vl` plainly and then with `wasm-opt --inlining` alone (`vl run --engine=node`,
+best of 3, 58 benches): geomean **1.055, slower**, with 8 benches more than 10% faster and 14 more
+than 10% slower. Re-run at best of 5:
+
+| bench | plain (ms) | inlined (ms) |
+| --- | ---: | ---: |
+| `algorithms/lambda-hot` | 1032 | 630 |
+| `strings/json-parse` | 117 | 111 |
+| `algorithms/dispatch-table` | 699 | 709 |
+| `algorithms/nbody` | 4040 | 8810 |
+| `collections/record-sort` | 216 | 305 |
+| `arrays/push-known-size` | 232 | 310 |
+
+The slowdowns are V8's tiering: V8 has no on-stack replacement for wasm, so a hot loop in a function
+that inlining grows stays in Liftoff longer. Applied to the compiler's own code, the same rule grows
+the seed by 4.5% (8.27 to 8.63 MB). A plain build keeps its inlining to the IR inliner's straight-line
+leaves (`compiler/ir_inline.vl`), and `-O` is where wider inlining belongs (coordinator, 2026-12-16).
