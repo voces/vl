@@ -1,3 +1,10 @@
+import {
+  trapFlushAssign,
+  trapFlushImport,
+  trapFlushName,
+  trapFlushReset,
+  trapReasonReserve,
+} from "./trap_flush"
 import { genericAliasFeOf, genericAliasNote } from "./generic_alias"
 import { elabSlotRefusedKey } from "./emit_elab"
 import { refusedInstBody } from "./trap_build"
@@ -3303,6 +3310,7 @@ function nameImports() {
     wULEB(gF32PrintIdx)
     wName("__print_f32__")
   }
+  trapFlushName()
   // The fs imports, each at the index `scanPrintUse` recorded. They sit between the print family
   // and the user functions, which is where slot order puts them, so the namemap stays strictly
   // increasing — the one hard requirement the appendix places on this subsection. `count` above
@@ -4748,6 +4756,8 @@ function scanPrintAssignImports(saw: PrintScanSaw) {
       gNeedsF32Print = true
     }
   }
+  // A trap's reason ends at its own import, after the print family and before the fs block.
+  gImports = trapFlushAssign(gImports, gNeedsAsFail || gInitAny)
   // The fs imports trail the entire print family — the four fixed entries and all three
   // conditional wide-scalar ones — so no print index ever moves, and within the block they run
   // in slot order over the used slots only (slots are append-only, so adding a syscall never
@@ -4782,6 +4792,7 @@ let scanSawPrint = false
 function scanPrintReset() {
   gImports = 0
   scanSawPrint = false
+  trapFlushReset()
   mapDeleteReset()
   gNeedsI64Print = false
   gNeedsF64Print = false
@@ -4994,7 +5005,7 @@ function scanPrintCallIntrinsic(name: string, nArgs: i32) {
   // family exactly as a `print(...)` call does — without an arm here the two streaming calls
   // land on user function indices, invalid wasm with `vl check` rc 0. Arity-gated: a bare `__trap__()` lowers to `unreachable` alone and streams nothing, so reserving for it would be four unused imports.
   if name == "__trap__" {
-    if nArgs == 1 { gImports = 4 }
+    if nArgs == 1 { gImports = trapReasonReserve() }
   }
   // `__str_from_bytes__` reserves its helper, and the packed pair and string types it names.
   if name == "__str_from_bytes__" { gNeedsStrFromBytes = true }
@@ -7188,15 +7199,8 @@ function emitImportSection(n: i32, typeOffset: i32, hasStart: i32) {
     if gNeedsF32Print { ftFs = ftF32 + 1 }
     const importPayload: u8[] = []
     const imPrev = wTarget(importPayload)
-    // 4 imports normally; +1 each for `__print_i64__` / `__print_f64__` / `__print_f32__`.
-    let nImports = 4
-    if gNeedsI64Print { nImports = nImports + 1 }
-    if gNeedsF64Print { nImports = nImports + 1 }
-    if gNeedsF32Print { nImports = nImports + 1 }
-    // …and one per USED fs slot, counted from the same table the entries below iterate.
-    nImports = nImports + fsImportCount()
-    // …and one per declared extern, trailing the fs block.
-    nImports = nImports + externCount() + externGlobalCount()
+    // Every function import `scanPrintUse` gave an index, then the extern globals and the memory.
+    let nImports = gImports + externGlobalCount()
     if memImported() { nImports = nImports + 1 }
     wULEB(nImports)
     wName("imports")
@@ -7237,6 +7241,8 @@ function emitImportSection(n: i32, typeOffset: i32, hasStart: i32) {
       wU8(0)
       wULEB(ftF32)
     }
+    // `__trap_flush__` at its reserved index, sharing `__print_str_flush__`'s `() -> ()` type.
+    trapFlushImport(ftVoid)
     // The filesystem entries last, in slot order, each at the function index `scanPrintUse`
     // recorded and each carrying the functype the type section appended for it in the same loop
     // shape, so the two orders cannot diverge without both loops being edited. `emitFail` on a
@@ -7248,7 +7254,7 @@ function emitImportSection(n: i32, typeOffset: i32, hasStart: i32) {
         if fsNm == "" {
           // Record and carry on, never `return` from here: `curBuf` is bound to `importPayload` for
           // the whole of this block, and returning early would skip the `wTarget(imPrev)` that unbinds
-          // it. `emitFail` does not halt emission, so the only safe shape is a placeholder that keeps the entry count honest (written above from `fsImportCount()`) while the recorded failure unwinds the compile.
+          // it. `emitFail` does not halt emission, so the only safe shape is a placeholder that keeps the entry count honest (written above from `gImports`) while the recorded failure unwinds the compile.
           emitFail(
             "emitProgram: fs import slot has no name — the slot table and its count have drifted",
           )

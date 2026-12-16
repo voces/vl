@@ -7056,6 +7056,21 @@ fn instantiate_program(
         buf.clear();
         s(&line);
     })?;
+    // A trap's reason (diagnostics.md D6.1): the same streamed bytes, written to stderr before the
+    // trap the guest raises next, after any stdout the program printed.
+    // Under `vl test` the reason is kept for the failing test's report instead.
+    let c = chars.clone();
+    linker.func_wrap("imports", "__trap_flush__", move || {
+        let mut buf = c.lock().unwrap();
+        let line = String::from_utf8_lossy(&buf).into_owned();
+        buf.clear();
+        if TRAP_KEEP.with(std::cell::Cell::get) {
+            TRAP_REASON.with(|r| *r.borrow_mut() = line);
+        } else {
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+            eprintln!("{line}");
+        }
+    })?;
 
     // The FILESYSTEM floor, registered only for the imports this module declares — so a
     // program that touches no file pays nothing and instantiates exactly as before.
@@ -8257,6 +8272,38 @@ fn parallel_map_stack<T: Send>(
         .collect()
 }
 
+thread_local! {
+    /// Set while the test runner runs a file's top level or tests on this thread: `__trap_flush__` keeps the reason in
+    /// `TRAP_REASON` for the failing test's message rather than writing it to stderr.
+    static TRAP_KEEP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static TRAP_REASON: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// Keeps trap reasons on this thread until dropped, however the test runner returns.
+struct TrapKeepGuard;
+impl TrapKeepGuard {
+    fn keep() -> Self {
+        TRAP_KEEP.with(|k| k.set(true));
+        TRAP_REASON.with(|r| r.borrow_mut().clear());
+        TrapKeepGuard
+    }
+}
+impl Drop for TrapKeepGuard {
+    fn drop(&mut self) {
+        TRAP_KEEP.with(|k| k.set(false));
+    }
+}
+
+/// `trap_text`, after the reason the guest handed `__trap_flush__` (diagnostics.md D6.1), taken.
+fn trap_text_with_reason(e: &Error) -> String {
+    let reason = TRAP_REASON.with(|r| std::mem::take(&mut *r.borrow_mut()));
+    if reason.is_empty() {
+        trap_text(e)
+    } else {
+        format!("{reason}\n{}", trap_text(e))
+    }
+}
+
 /// The one-line cause of an execution failure, for a test report, rendered by the seed
 /// (`trapCauseBuild`) from the error's facts: its text, its root cause's and a trap's kind.
 fn trap_text(e: &Error) -> String {
@@ -8295,6 +8342,7 @@ fn test_keep_instance() -> bool {
 /// What the top level prints belongs to no test: it is kept as `top_output`, the file's own
 /// block in the report, including what printed before a top-level trap.
 fn collect_test_file(engine: &Engine, file: &TestFile, stream: bool) -> TestRegistry {
+    let _keep = TrapKeepGuard::keep();
     let sink = TestSink::streaming(stream);
     let failed = |error: String| TestRegistry {
         path: file.path.clone(),
@@ -8326,7 +8374,7 @@ fn collect_test_file(engine: &Engine, file: &TestFile, stream: bool) -> TestRegi
     let (mut store, inst) =
         match instantiate_program(engine, &module, &ext_bools, sink.writer(), Palette::OFF) {
             Ok(pair) => pair,
-            Err(e) => return failed(trap_text(&e)),
+            Err(e) => return failed(trap_text_with_reason(&e)),
         };
     // A module without the protocol exports registered nothing runnable. That is
     // not an error (an empty `*.test.vl` is legal) — it reports as "no tests".
@@ -8394,6 +8442,7 @@ fn run_test_file(
     reg: &TestRegistry,
     selected: &[(usize, i32)],
 ) -> Vec<(usize, TestOutcome)> {
+    let _keep = TrapKeepGuard::keep();
     let bail_all = |msg: &str| -> Vec<(usize, TestOutcome)> {
         selected
             .iter()
@@ -8435,7 +8484,7 @@ fn run_test_file(
                 .announce(&format!("{} (top level, again)", reg.path));
             match instantiate_program(engine, module, &reg.ext_bools, sink.clone(), Palette::OFF) {
                 Ok(pair) => pair,
-                Err(e) => return bail_all(&trap_text(&e)),
+                Err(e) => return bail_all(&trap_text_with_reason(&e)),
             }
         }
     };
@@ -8502,8 +8551,9 @@ fn run_test_file(
                     }
                 }
                 if message.is_empty() {
-                    message = trap_text(&e);
+                    message = trap_text_with_reason(&e);
                 }
+                TRAP_REASON.with(|r| r.borrow_mut().clear());
                 out.push((
                     plan_idx,
                     TestOutcome {
@@ -8528,7 +8578,7 @@ fn run_test_file(
                 ) {
                     Ok(pair) => live = pair,
                     Err(e) => {
-                        let msg = format!("re-instantiating after a trap: {}", trap_text(&e));
+                        let msg = format!("re-instantiating after a trap: {}", trap_text_with_reason(&e));
                         let done: Vec<usize> = out.iter().map(|(k, _)| *k).collect();
                         for &(k, _) in selected {
                             if !done.contains(&k) {

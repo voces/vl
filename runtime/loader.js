@@ -26,6 +26,7 @@ export class VlLoadError extends Error {
  * @typedef {{ exports: AbiRow[], globals: AbiRow[], externs: AbiRow[], externGlobals: AbiRow[] }} Abi
  * @typedef {{
  *   print?: (line: string) => void,
+ *   trap?: (reason: string) => void,
  *   externs?: Externs | ((vl: Handle) => Externs),
  *   imports?: Record<string, Function> | ((vl: Handle) => Record<string, Function>),
  *   memory?: WebAssembly.Memory,
@@ -289,11 +290,13 @@ export function renderF32(v) {
 
 /**
  * The `print` imports a module declares under `imports`, each line sent to `sink`. A string
- * arrives as its UTF-8 bytes, one per `__print_char__`, and `__print_str_flush__` ends the line.
+ * arrives as its UTF-8 bytes, one per `__print_char__`, and `__print_str_flush__` ends the line;
+ * `__trap_flush__` ends a trap's reason instead, which goes to `trap` just before the trap.
  * @param {(line: string) => void} sink
+ * @param {(reason: string) => void} [trap]
  * @returns {Record<string, Function>}
  */
-export function printImports(sink) {
+export function printImports(sink, trap = (reason) => console.error(reason)) {
   /** @type {number[]} */
   const chars = [];
   return {
@@ -307,6 +310,10 @@ export function printImports(sink) {
     },
     __print_str_flush__: () => {
       sink(new TextDecoder().decode(new Uint8Array(chars)));
+      chars.length = 0;
+    },
+    __trap_flush__: () => {
+      trap(new TextDecoder().decode(new Uint8Array(chars)));
       chars.length = 0;
     },
   };
@@ -423,7 +430,7 @@ export async function load(source, options = {}) {
     : deferStart(original);
   const module = await WebAssembly.compile(/** @type {BufferSource} */ (bytes));
   const sink = options.print ?? ((/** @type {string} */ line) => console.log(line));
-  const prints = printImports(sink);
+  const prints = printImports(sink, options.trap);
   /** @type {MemoryView | null} */
   let memory = null;
   /** @type {Record<string, any>} */

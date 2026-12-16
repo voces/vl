@@ -6,7 +6,7 @@
 
 **Invariant.** The IR builder reads only types (through the instance reader) and registry rows,
 never a legacy rep classifier, and lowering is an exhaustive match over op × rep kind with no
-catch-all arm.
+catch-all arm. Every streamed trap reason ends at `__trap_flush__`, never at `__print_str_flush__`.
 
 ## How it works
 
@@ -109,8 +109,23 @@ order:
 self-compile at every dispatch rather than falling through. Per-rep work inside an arm is a match
 over the rep kind in the same form, so a new rep breaks the self-compile the same way.
 
+**Trap reasons.** Every streamed trap reason ([diagnostics.md D6.1](../../spec/diagnostics.md#d6-1))
+ends at `__trap_flush__`, never at `__print_str_flush__`, and no streamer reads a fallback. The
+print scan gives that import its index before any unit is built, over every node rather than the
+reachable units: a `__trap__` with a reason, a checked `as!`, a guarded global, or a refused
+instance's trap body. Over-reserving costs one unused import; under-reserving would be a call to a
+missing index. A streamer is the `print` node `trapMessage` builds, or the `as!` or guarded-global
+helper; the map-probe helper, an internal-invariant trap, streams a reason only when the import is
+already reserved and reserves nothing itself.
+
 ## Interface
 
+- **Trap reasons:** `compiler/trap_flush.vl:trapFlushAssign`, called by the print scan
+  (`compiler/emit_sections.vl:scanPrintAssignImports`), assigns `gTrapFlushIdx`;
+  `compiler/ir_build.vl:trapMessage` and `compiler/ir_helper.vl` (`irAsFailFnCode`,
+  `irInitFailFnCode`, `probeBackEdge`) end their streams there; `trapFlushImport`, `trapFlushName`
+  and `trapFlushDts` declare it; `runtime/loader.js:printImports`
+  and `scripts/vl-host/src/main.rs` provide it.
 - **Producers** (write the IR): `compiler/ir_build.vl:irPrebuildFn` builds and passes a unit;
   `compiler/ir.vl:irNodeNew` and `compiler/ir.vl:irVarNew` append nodes and variables with their
   reps; the passes above rewrite a unit in place.
@@ -145,12 +160,16 @@ different case, or surfacing as a capability refusal after `vl check` accepted t
 value's type read back from its rep, which names whichever type laid out alike first. A block
 copy that writes other elements than its loop, or skips a trap its loop would hit: the copy runs
 only when one checked helper proves the loop's ranges and order, and otherwise the loop runs as
-written. An importer's emit depending on a body no reading of its interface hash covers.
+written. An importer's emit depending on a body no reading of its interface hash covers. A trap
+reason mixed into the program's output: a pipe or a test would capture it as output, and no host
+could tell the two apart.
 
 ## Status and gaps
 
 Partial: every unit goes through the IR, but the builder is not yet a closed language and the
 lowering is exhaustive over ops only.
+- The map probe's full-table trap carries a reason only in a program that already reserves the
+  trap-reason import.
 - Copy loops not matched yet, each left rolled: a bound re-read each test (`i < xs.length`),
   inclusive tests, a list read through a field, an element bound to a name, a body with
   `continue`, and loops that appear only after inlining; removed by deciding the loop shape after
