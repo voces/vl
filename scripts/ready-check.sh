@@ -7,9 +7,10 @@
 #
 # It refuses a dirty tree (the proof must name a commit) and runs the preflight, about 9 min on
 # 4 cores: refresh-compiler, the corpus oracle, regress.vl against the committed baseline, the
-# filed witnesses `--strict` over both inventories, and scripts/bookkeeping-preflight.vl. CI is
-# the proof of everything else. With `--sweep` it also checks the armed position sweep (Q58): a
-# program under tests/cases/ must be committed (Q66) and in run mode, any other is built and run.
+# filed witnesses `--strict` over both inventories, the TS oracle's case check, and
+# scripts/bookkeeping-preflight.vl. CI is the proof of everything else. With `--sweep` it also
+# checks the armed position sweep (Q58): a program under tests/cases/ must be committed (Q66) and
+# in run mode, any other is built and run.
 # It ends with a block to paste into the READY message, and exits non-zero when any step failed.
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -54,6 +55,7 @@ step "corpus oracle" env VL_WASM_TOOLS= bash scripts/vl-test.sh "$VL" "$SEED" te
 step "regress.vl" "$VL" run scripts/silent-sweep/distilled/regress.vl --compiler "$SEED" -- "$SEED"
 step "witnesses --strict" "$VL" run scripts/check-filed-witnesses.vl --compiler "$SEED" -- --strict --gate \
   docs/internals/inventory docs/internals/inventory-2
+step "TS oracle cases" node scripts/oracle/oracle.ts cases
 step "bookkeeping preflight" "$VL" run scripts/bookkeeping-preflight.vl --compiler "$SEED" -- --compiler "$SEED"
 
 # 2. The armed position sweep (Q58), when a claim was added or widened.
