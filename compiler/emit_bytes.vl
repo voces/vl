@@ -1261,11 +1261,32 @@ export function fbI32Load() {
 let vidHeaps: {[i32]: i32} = Map()
 export function vidHeapsReset() {
   vidHeaps = Map()
+  vidBuiltAtBox = Map()
+  vidHeadsOpen = 0
   vidSplit = Map()
   vidSubbed = Map()
   vidFrozen = Map()
   vidConstBoxed = false
   vidAnyFrozen = false
+  return 0
+}
+// The id-carrying heaps a boxing site builds with the tag it pushes itself (the value boxes); every
+// other one takes its id from `fbStructNewHead`.
+let vidBuiltAtBox: {[i32]: boolean} = Map()
+export function vidHeapBuiltAtBox(heapIdx: i32) {
+  vidBuiltAtBox[heapIdx] = true
+  return 0
+}
+// Whether heap `heapIdx` carries its tag and its values are built before any boxing: a value of it
+// is its own box, with no tag pushed and no box built around it.
+export function vidHeapBuiltApart(heapIdx: i32): boolean {
+  return vidHeapIs(heapIdx) && !(vidBuiltAtBox[heapIdx] ?? false)
+}
+// Heads written and not yet closed by their `struct.new`.
+let vidHeadsOpen = 0
+// Marks heap `heapIdx` as one whose union reads stay dynamic (`vidHeapStatic` answers false).
+export function vidHeapUnstatic(heapIdx: i32) {
+  vidSplit[heapIdx] = true
   return 0
 }
 // Marks heap `heapIdx` as carrying the id; `id` is its union member's tag, or -1 for a heap that
@@ -1598,11 +1619,22 @@ export function fbBoxNewCode(out: u8[], root: i32, pbox: i32) {
 // Before a `struct.new` of `heapIdx`'s fields: its id, when the heap carries one.
 export function fbStructNewHead(heapIdx: i32) {
   const id = vidHeaps[heapIdx] ?? -2
-  if id != -2 { fbI32Const(if id < 0 { 0 } else { id }) }
+  if id != -2 {
+    fbI32Const(if id < 0 { 0 } else { id })
+    vidHeadsOpen = vidHeadsOpen + 1
+  }
   wBytes(vidResvCode[heapIdx] ?? [])
   return 0
 }
 export function fbStructNew(heapIdx: i32) {
+  // An id-carrying heap's id is its head's, written ahead of its fields.
+  if (vidHeaps[heapIdx] ?? -2) != -2 && !(vidBuiltAtBox[heapIdx] ?? false) {
+    if vidHeadsOpen <= 0 {
+      emitFail("emitProgram: internal: a struct.new of an id-carrying heap has no head")
+    } else {
+      vidHeadsOpen = vidHeadsOpen - 1
+    }
+  }
   wU8(GC_PREFIX) // 0xfb GC prefix
   wU8(GC_STRUCT_NEW) // struct.new
   wULEB(heapIdx)
@@ -1630,6 +1662,10 @@ export function fbStrStart() {
 export function fbStrLen() {
   fbStructGet(sTy(), 2)
   return 0
+}
+// The head of a string build, ahead of its backing: the string tag where the heap carries it.
+export function fbStrHead() {
+  return fbStructNewHead(sTy())
 }
 // `[backing, start, len] -> [string]`. The hash sentinel is pushed here, not at the
 // call sites: every string in the program is born through this one function, so a `0`

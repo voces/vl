@@ -813,6 +813,7 @@ import {
   fbSelectRef,
   fbStrBack,
   fbStrLen,
+  fbStrHead,
   fbStrNew,
   fbStrStart,
   fbStructGet,
@@ -1433,6 +1434,7 @@ import {
   rvMayView,
   sFieldElemTyIxAt,
   scalarSelfBoxed,
+  atomArmBuilt,
   scalarTagOfKind,
   tyMapKeyOf,
   tyPackedRow,
@@ -8383,7 +8385,7 @@ export function boxNullNew(): i32 {
 export function holeBoxHead(p: HoleBox, exprIx: i32, fnIx: i32): i32 {
   return match p.hbArm {
     "null" => 0
-    "atom" | "atomAsStr" => fbI32Const(scalarTagOfKind(p.hbKind))
+    "atom" | "atomAsStr" => if atomArmBuilt(p.hbKind) { 0 } else { fbI32Const(scalarTagOfKind(p.hbKind)) }
     "atomList" => fbI32Const(atomListArmTag())
     "rec" | "obj" | "recCopy" => boxHead(p.hbKind, boxPlanSelf(p, exprIx, fnIx))
     "refList" | "armLit" => fbI32Const(p.hbKind)
@@ -8391,7 +8393,7 @@ export function holeBoxHead(p: HoleBox, exprIx: i32, fnIx: i32): i32 {
     "nulMap" => nulMapArmBoxHead(mapBoxTagOf(mapShapeAt(exprIx, fnIx), p.hbKind, exprIx, fnIx))
     "clo" => cloArmBoxHead(p.hbKind, exprIx, fnIx)
     "lit" => {
-      fbI32Const(scalarTagOfKind(p.hbKind))
+      if !atomArmBuilt(p.hbKind) { fbI32Const(scalarTagOfKind(p.hbKind)) }
       widenLitAt(exprIx, p.hbKind, fnIx)
     }
     // The niche's stash slot is taken ahead of its value, as legacy's rung takes it.
@@ -8407,8 +8409,10 @@ export function holeBoxTail(p: HoleBox, exprIx: i32, fnIx: i32): i32 {
   return match p.hbArm {
     "rec" | "obj" | "recCopy" => recBoxNew(p.hbKind, boxPlanSelf(p, exprIx, fnIx))
     "null" => boxNullNew()
-    "refList" | "armLit" | "map" | "clo" | "atomAsStr" => boxNewDirect()
-    "atom" | "atomList" | "lit" => atomBoxTail(p.hbKind)
+    "refList" | "armLit" | "map" | "clo" => boxNewDirect()
+    "atomAsStr" => if atomArmBuilt(p.hbKind) { 0 } else { boxNewDirect() }
+    "atom" | "lit" => if atomArmBuilt(p.hbKind) { 0 } else { atomBoxTail(p.hbKind) }
+    "atomList" => atomBoxTail(p.hbKind)
     "atomStr" => atomNulStrTail(nulAtomWidenTexts(exprIx, fnIx))
     "nulNiche" => nulNicheBoxTail(nulNicheBoxTagOf(p.hbKind, exprIx, fnIx))
     "nulBool" => nulBoolBoxTail()
@@ -10994,6 +10998,7 @@ export function emitStr(strIx: i32, _fnIx: i32) {
     const di = if gStrDataLen.length > 0 { gStrDataIx[s.strText] ?? -1 } else { -1 }
     if di >= 0 {
       const dn = gStrDataLen[di]
+      fbStrHead()
       fbI32Const(0)  // segment offset
       fbI32Const(dn) // byte count
       fbArrayNewData(sBackTy(), di)
@@ -11015,6 +11020,7 @@ export function emitStr(strIx: i32, _fnIx: i32) {
         ci = ci + 1
         coff = arrLitChunkFlush(dst, sBackTy(), coff, ci, cps.length)
       }
+      fbStrHead()
       fbLocalGet(dst)
       fbRefAsNonNull()       // (the slot is declared nullable)
       fbI32Const(0)          // start
@@ -11022,6 +11028,7 @@ export function emitStr(strIx: i32, _fnIx: i32) {
       fbStrNew()             // the view over the whole freshly built backing
       return 0
     }
+    fbStrHead()
     let i = 0
     while i < cps.length {
       fbI32Const(cps[i]) // 0x41 i32.const <code point>
@@ -19519,7 +19526,7 @@ function emitClampIdx(idxSlot: i32, lenSlot: i32) {
 // backing over the clamped range, with no copy: its backing, start and len, which the caller
 // builds into a header (`fbStrNew`) or holds in locals. A receiver in view locals `hv` pushed
 // nothing.
-export function strSliceTail(hv: i32[]) {
+export function strSliceTail(hv: i32[], head: boolean) {
   setStrScrI(1)                                  // raw end → I1
   setStrScrI(0)                                  // raw start → I0
   if hv.length != 3 { fbLocalSet(strScr() + 0) } // local.set strScrA (receiver)
@@ -19544,7 +19551,9 @@ export function strSliceTail(hv: i32[]) {
   fbSelect()
   setStrScrI(3)
   // The VIEW: same backing, start biased by the receiver's own start, len = I3. This is
-  // the whole lowering now — no allocation of elements, no copy.
+  // the whole lowering now — no allocation of elements, no copy. A header built here takes its
+  // head first (`head`); one held in locals takes none.
+  if head { fbStrHead() }
   strScrField(hv, strScr() + 0, 0) // field 0: the SHARED backing
   strScrField(hv, strScr() + 0, 1) // field 1: the receiver's own start …
   pushStrScrI(0)
