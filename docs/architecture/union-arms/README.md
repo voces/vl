@@ -161,7 +161,8 @@ member, and the union then never holds a value.
   `litArmDeliveredAlone`), so a literal arm keeps its own type, and the box lands it on its literal
   member only where the checker kept that type. A radix literal's value is read at the width
   `compiler/check_num_lits.vl:dstIntWidth` gives its destination, a literal member wider than
-  `i32` being a 64-bit place: `radixLitAdoptDst` pins it there and `litTyOfExpr` reads the pinned
+  `i32` being a 64-bit place: `radixLitAdoptDst` pins it there before the join reads its arms (`rootWantPinned`) and
+  `litTyOfExpr` reads the pinned
   width (`litWide64Of`), so `0xFFFFFFFF` is the member `4294967295`.
 - **Retag producer**: `compiler/ir_union.vl:unionRetagOf`, the retag a box owes between two union
   types. Reader: `compiler/ir_build.vl:unionRetagged`, which builds `compiler/ir.vl:RBoxRetag`;
@@ -230,8 +231,8 @@ the rep, and several conversions between disciplines are missing.
   destination is a union (`compiler/check_fit_rules.vl:unionPlace`); elsewhere the element-wise
   delivery pins it, and pinning it here too refuses `tests/cases/std/array-sorted.vl` at emit.
   Removed when the element-wise delivery and `radixLitAdoptDst` are one pin.
-- A radix literal in an inner join under a float-joined root is read at `i32`, not at a wide
-  literal member, since the inner join is typed before the root delivers it. Removed when a
+- A radix literal in an inner join is read at `i32`, not at a wide literal member, since the inner
+  join is typed before the root delivers it (a float- or string-joined root alike). Removed when a
   nested join's leaves are read at their hoisted twin's width as one decision.
 - A `??` delivered to a union is lowered as one value at its left side's number, so a literal
   default is built there, and a list literal with a spread is typed before its destination is
