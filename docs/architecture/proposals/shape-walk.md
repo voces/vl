@@ -969,10 +969,10 @@ for what it rules (its `Why:` lines); this record keeps the alternatives.
 44. **May an `infer` name reuse a name in scope?** Raised by: the infer sub-slice's architecture
     review (a reused `U` collided with the function's own in the discharge's key).
     - Options: hide the outer name, as S3.3 does for ordinary bindings; refuse it.
-    - Decision: refused, as is a name bound twice in one pattern: an exception to S3.3 for `infer`
-      names, chosen by the coordinator. The owner may overrule.
-    - Reason: a name already in scope, written in a pattern, could mean a new binding or a match
-      against the outer type, and languages disagree; refusing chooses neither, and a rename always
-      works. It narrows nothing S3.3 permits for ordinary bindings.
-    - Open: whether a walk name joins the rule, decided with the walk; a declared type of the
-      same name stays hidden, as S3.3 says.
+    - Decision: hidden until the arm ends, as S3.3 says; a name bound twice in one pattern is
+      refused, S3.3's own one-binding-per-scope rule (owner ruling, 2026-12-16).
+    - Reason: the `infer` keyword marks a new binding, so a pattern never reads the name as the
+      outer type. The binding is named by identity (`compiler/check_shape_record.vl:shapeInferName`),
+      the row's spelling made unique, in its type variable, the discharge's key and each
+      substitution, so a hidden name never meets the one it hides.
+    - Open: whether a walk name joins the rule, decided with the walk.

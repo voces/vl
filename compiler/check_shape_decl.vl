@@ -143,7 +143,6 @@ export function shapeDeclReset() {
   shapeVars = []
   shapeVarWalk = []
   shapeFnStack = []
-  shapeInferScope = []
   shapeWalkDepth = 0
   rsNames = []
   rsDecls = []
@@ -541,7 +540,6 @@ function shapeDeclCheck(n: FuncDecl, fnIx: i32, ownRow: {[i32]: i32}) {
   shapeVars = []
   shapeVarWalk = []
   shapeFnStack = []
-  shapeInferScope = []
   shapeWalkDepth = 0
   shapeVisitFn(n, fnIx, ownRow)
   return 0
@@ -667,9 +665,8 @@ function shapeVisitChain(head: i32, ownRow: {[i32]: i32}): i32 {
         shapeInferOwn(c.ifCond)
         if !shapeBounded(r) { open = shapeRowSubj[r] }
         shapeRefuseOwn(c.ifThen)
-        const scope = shapeInferShadow(c.ifCond)
+        shapeInferTwice(c.ifCond)
         shapeVisit(c.ifThen, ownRow)
-        shapeInferScopeTrim(scope)
       } else {
         shapeVisit(c.ifCond, ownRow)
         shapeVisit(c.ifThen, ownRow)
@@ -707,19 +704,12 @@ function isObjOf(ix: i32): i32 {
   return -1
 }
 
-// The `infer` names the arms being visited bind, outermost first.
-let shapeInferScope: string[] = []
-
-// Refuses each `infer` name pattern `pat` binds twice, or that reuses a type parameter of the
-// function the pattern is in or of one enclosing it, or an enclosing arm's `infer` name (T9.11),
-// then adds them to the scope; answers the scope's length before, for `shapeInferScopeTrim`.
-function shapeInferShadow(pat: i32): i32 {
-  const was = shapeInferScope.length
-  const fnIx = if shapeFnStack.length > 0 { shapeFnStack[shapeFnStack.length - 1] } else { -1 }
+// Refuses each `infer` name pattern `pat` binds twice: one scope binds a name once (S3.3). A name
+// a type parameter or an enclosing arm already binds is hidden in the arm (T9.11).
+function shapeInferTwice(pat: i32) {
   const own: string[] = []
   for r in shapeInferRows(pat) {
     const nm = shapeRowTy[r]
-    const owner = shapeTyParamOwner(fnIx, nm)
     if strListHas(own, nm) {
       shapeErr(
         "`"
@@ -727,51 +717,10 @@ function shapeInferShadow(pat: i32): i32 {
           + "` is bound twice in this pattern; give each `infer` its own name",
         pat,
       )
-    } else if owner != "" {
-      shapeErr(
-        "`infer "
-          + nm
-          + "` reuses the type parameter `"
-          + nm
-          + "` of "
-          + owner
-          + "; give the `infer` name its own name",
-        pat,
-      )
-    } else if strListHas(shapeInferScope, nm) {
-      shapeErr(
-        "`infer "
-          + nm
-          + "` reuses the `infer` name an enclosing arm binds"
-          + "; give the `infer` name its own name",
-        pat,
-      )
     }
     own.push(nm)
   }
-  for nm in own { shapeInferScope.push(nm) }
-  return was
-}
-
-function shapeInferScopeTrim(len: i32) {
-  while shapeInferScope.length > len { shapeInferScope.pop() }
   return 0
-}
-
-// The function, `` `name` `` or "this function", whose type parameter `nm` is: `fnIx` or one
-// enclosing it; "" for none.
-function shapeTyParamOwner(fnIx: i32, nm: string): string {
-  const seen: i32[] = []
-  let f = fnIx
-  while f >= 0 && f < P.nodes.length && !i32ListHas(seen, f) {
-    seen.push(f)
-    const fd = nodeAt(f)
-    if fd is FuncDecl && strListHas(fd.fnTyParams, nm) {
-      return if fd.fnName != "" { "`" + fd.fnName + "`" } else { "this function" }
-    }
-    f = cwEnclosingFnOf(f)
-  }
-  return ""
 }
 
 // In a built `(infer U) | null` arm `body` of pattern `pat`, refuses a call that writes `U` as a
@@ -830,11 +779,10 @@ function shapeVisitMatch(
     wild = nodeAt(pat) is Ident
     shapePatCheck(pat)
     shapeInferOwn(pat)
-    const scope = shapeInferShadow(pat)
+    shapeInferTwice(pat)
     shapeInferTyArgs(pat, n.matchBodies[k])
     shapeRefuseOwn(n.matchBodies[k])
     shapeVisit(n.matchBodies[k], ownRow)
-    shapeInferScopeTrim(scope)
     k = k + 1
   }
   if !wild && !shapeBounded(r) {
