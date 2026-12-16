@@ -206,6 +206,11 @@ the rep, and several conversions between disciplines are missing.
   `4294967295 | f64` lands at the `f64` member, since its literal type is its `i32` reading.
   Removed when the width is decided once by `compiler/check_fit_rules.vl:radixLitAdoptDst`, an
   `i64` literal member counting as a 64-bit destination, and the literal type reads that width.
+- An integer literal arm a typed sibling adapted to a number (in a join or `??`), a nullable list
+  element and a list with a spread are delivered at the joined number: the box lands a literal on
+  an `i32` member only where its own type is still `i32` (`holeBoxPlanOf`'s `mk == pk`, which keeps
+  a nested join at its hoisted twin's number). Removed when a root join re-types each literal arm
+  it delivers alone, the box drops that test, and `listElemsTakeWant` takes those two lists.
 - The scalar store reads `writeMemberTy` only where it names a number member; a retag between
   union types and a hole's box re-derive the member (`compiler/emit_rep.vl:boxWidenAtomFor`,
   `compiler/ir_build.vl:boxWidenPlanOfRep`, `numNearestOf`), and an integer literal widened to its
