@@ -1,3 +1,3 @@
 ## Codegen, memory & runtime (Track B)
 
-- **A trap's reason goes to stderr:** `as!`, `__trap__(msg)` and std preconditions hand their reason to a new `__trap_flush__` import; `vl run` writes it to stderr and `vl test` puts it in the failing test's report (diagnostics.md D6.1).
+- **A trap's reason goes to stderr:** it ends at a new `__trap_flush__` import, declared only by a module with a reasoned trap; `vl run` writes it to stderr, `vl test` reports it, and an embedder supplying imports supplies it for such a module (D6.1).

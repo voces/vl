@@ -93,9 +93,10 @@ two ways returns `T | IoError | ParseError` — a plain union, each arm
 
 ### `__trap__(msg)` — the trap grows a reason (no new name)
 
-**Status: LANDED (2026-07).** `__trap__("reason")` compiles: the message rides
-the print-of-string path (`__print_char__` … `__print_str_flush__`) to the host
-boundary, then the same `unreachable`. Bare `__trap__()` is byte-identical to
+**Status: LANDED (2026-07).** `__trap__("reason")` compiles: the message streams
+through `__print_char__` and ends at its own import, `__trap_flush__`, which the
+host receives apart from the program's output (diagnostics.md D6.1), then the
+same `unreachable`. Bare `__trap__()` is byte-identical to
 before. `std:test` still uses the bare form — threading messages through it is a
 follow-up.
 

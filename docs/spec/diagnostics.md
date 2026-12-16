@@ -388,8 +388,9 @@ caught. Output printed before the trap is kept, `vl run` exits 1, and it writes 
 the engine's reason, the VL source frames from innermost out, and a note in words. A trap a
 check raises on purpose (`as!`, `__trap__(msg)`, or a std function's checked precondition) first
 hands its reason to the host through an import of its own, apart from `print`'s: `vl run` writes
-it to stderr, before the engine's reason, and `vl test` puts it in the failing test's report. A
-host that provides a module's imports itself provides that one too.
+it to stderr, before the engine's reason, and `vl test` puts it in the failing test's report. Only a
+module that can reach such a trap declares that import: a host that provides a module's imports
+itself provides it for such a module, and a module without one links as before.
 
 > Why: A reason is about the failure, not the program's output; on stdout it would mix into what a
 > pipe or a test runner captures, and the runner could report only the engine's `unreachable`. An
