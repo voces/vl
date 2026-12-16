@@ -1,0 +1,330 @@
+// The shared-instance differential: a program compiled on a fresh seed instance must compile the
+// same (rc, every diagnostic, module bytes) right after another program on one reused instance, as
+// the LSP, the playground and the case suite reuse one. A leak shows only after the right
+// predecessor, so each program runs after predecessors chosen to collide with it (most declared
+// type and field names in common) and one seeded random one.
+// Kind: lib
+// Siblings: scripts/lib/seed-guest.vl gives each program a fresh seed instance; this reuses one
+// across two programs and diffs it against fresh ones.
+
+import {
+  WasmError,
+  WasmInstance,
+  WasmModule,
+  callWasm,
+  dropWasm,
+  readWasmBytes,
+} from "std:wasm"
+import { IoError, listDir, pathKind, readFile } from "std:fs"
+import { decodeUtf8Lossy } from "std:utf8"
+import {
+  endsWith,
+  indexOfFrom,
+  isAsciiAlnum,
+  join,
+  replaceAll,
+  startsWithAt,
+} from "std:str"
+import { die } from "./common"
+import { sortStrings } from "./corpus"
+import { freshSeed, seedCall, seedPush, seedStr } from "./seed-guest"
+
+// One program: its path as printed, its source, and the ids of the names a leak keys on.
+export type Prog = { path: string, src: string, names: i32[] }
+
+// The corpus: its programs, and for each name id the programs declaring it, ascending.
+export type Corpus = { progs: Prog[], holders: i32[][] }
+
+// Whether byte `b` is a word byte, as `\w` reads one.
+function isWord(b: i32): boolean { return b.isAsciiAlnum() || b == 95 }
+
+// The length of the whitespace character at byte `i` of `s`, as `\s` reads one, or 0.
+function spaceLen(s: string, i: i32): i32 {
+  if i >= s.length { return 0 }
+  const b = s[i]
+  if b == 32 || (b >= 9 && b <= 13) { return 1 }
+  if b == 0xC2 && i + 1 < s.length && s[i + 1] == 0xA0 { return 2 }
+  if i + 2 >= s.length { return 0 }
+  const c = s[i + 1]
+  const d = s[i + 2]
+  if b == 0xEF && c == 0xBB && d == 0xBF { return 3 }
+  if b == 0xE1 && c == 0x9A && d == 0x80 { return 3 }
+  if b == 0xE3 && c == 0x80 && d == 0x80 { return 3 }
+  if b == 0xE2 && c == 0x81 && d == 0x9F { return 3 }
+  if b == 0xE2 && c == 0x80 {
+    if d >= 0x80 && d <= 0x8A { return 3 }
+    if d == 0xA8 || d == 0xA9 || d == 0xAF { return 3 }
+  }
+  return 0
+}
+
+function skipSpace(s: string, i: i32): i32 {
+  let p = i
+  while true {
+    const n = spaceLen(s, p)
+    if n == 0 { return p }
+    p = p + n
+  }
+}
+
+function wordEnd(s: string, i: i32): i32 {
+  let p = i
+  while p < s.length && isWord(s[p]) { p = p + 1 }
+  return p
+}
+
+// Whether some line's first non-blank text is the word `import`.
+function importsAny(s: string): boolean {
+  let p = 0
+  while p <= s.length {
+    const q = skipSpace(s, p)
+    if startsWithAt(s, "import", q)
+      && (q + 6 >= s.length || !isWord(s[q + 6])) {
+      return true
+    }
+    let n = p
+    while n < s.length {
+      const b = s[n]
+      if b == 10 || b == 13 { break }
+      if b == 0xE2
+        && n + 2 < s.length
+        && s[n + 1] == 0x80
+        && (s[n + 2] == 0xA8 || s[n + 2] == 0xA9) {
+        n = n + 2
+        break
+      }
+      n = n + 1
+    }
+    p = n + 1
+  }
+  return false
+}
+
+// The field names `rest` declares: each word followed by `:` or `?:`, blanks allowed before.
+function fieldsOf(rest: string, out: string[]) {
+  let p = 0
+  while p < rest.length {
+    if !isWord(rest[p]) {
+      p = p + 1
+      continue
+    }
+    const e = wordEnd(rest, p)
+    let q = skipSpace(rest, e)
+    if q < rest.length && rest[q] == 63 { q = q + 1 }
+    if q < rest.length && rest[q] == 58 {
+      out.push("F:" + rest.slice(p, e))
+      p = q + 1
+    } else {
+      p = e
+    }
+  }
+}
+
+// The declared names a leak keys on: `T:<type>` for each `type X = ...` and `F:<field>` for each
+// field its first line of body declares, in source order with repeats.
+export function declaredNames(src: string): string[] {
+  const out: string[] = []
+  let p = 0
+  while true {
+    const t = indexOfFrom(src, "type", p)
+    if t < 0 { return out }
+    p = t + 1
+    if t > 0 && isWord(src[t - 1]) { continue }
+    const a = t + 4
+    const n0 = skipSpace(src, a)
+    if n0 == a { continue }
+    const n1 = wordEnd(src, n0)
+    if n1 == n0 { continue }
+    let q = skipSpace(src, n1)
+    if q < src.length && src[q] == 60 {
+      const gt = indexOfFrom(src, ">", q)
+      if gt < 0 { continue }
+      q = skipSpace(src, gt + 1)
+    }
+    if q >= src.length || src[q] != 61 { continue }
+    const b = skipSpace(src, q + 1)
+    let e = indexOfFrom(src, "\n", b)
+    if e < 0 { e = src.length }
+    out.push("T:" + src.slice(n0, n1))
+    fieldsOf(src.slice(b, e), out)
+    p = e
+  }
+}
+
+function walk(d: string, out: string[]) {
+  const names = listDir(d)
+  if names is IoError { die("cannot list " + d + ": " + names.msg, 1) }
+  for n in sortStrings(names) {
+    const p = d + "/" + n
+    const k = pathKind(p)
+    if k is IoError { die("cannot stat " + p + ": " + k.msg, 1) }
+    if k == "dir" { walk(p, out) } else if endsWith(p, ".vl") { out.push(p) }
+  }
+}
+
+// Every single-file case under `casesDir` that imports nothing, by path in byte order.
+export function corpus(casesDir: string): Corpus {
+  const files: string[] = []
+  walk(casesDir, files)
+  const ids: Map<string, i32> = Map()
+  const holders: i32[][] = []
+  const progs: Prog[] = []
+  for path in files {
+    const b = readFile(path)
+    if b is IoError { die("cannot read " + path + ": " + b.msg, 1) }
+    const src = decodeUtf8Lossy(b)
+    if importsAny(src) || indexOfFrom(src, "// file:", 0) >= 0 { continue }
+    const me = progs.length
+    const names: i32[] = []
+    for n in declaredNames(src) {
+      let id = ids[n]
+      if id == null {
+        id = holders.length
+        ids[n] = id
+        holders.push([])
+      }
+      const h = holders[id]
+      if h.length == 0 || h[h.length - 1] != me {
+        h.push(me)
+        names.push(id)
+      }
+    }
+    progs.push({ path: path, src: src, names: names })
+  }
+  return { progs: progs, holders: holders }
+}
+
+// The `k - 1` programs sharing the most declared names with program `i` (ties to the lower
+// index), then one seeded random one.
+export function predecessors(c: Corpus, i: i32, k: i32, seed: i32): i32[] {
+  const n = c.progs.length
+  const shared: Map<i32, i32> = Map()
+  const touched: i32[] = []
+  for id in c.progs[i].names {
+    for j in c.holders[id] {
+      if j == i { continue }
+      const had = shared[j]
+      if had == null {
+        touched.push(j)
+        shared[j] = 1
+      } else {
+        shared[j] = had + 1
+      }
+    }
+  }
+  const out: i32[] = []
+  while out.length < k - 1 {
+    let best = -1
+    let bestN = 0
+    for j in touched {
+      const m = shared[j] ?? 0
+      if m > bestN || (m == bestN && m > 0 && j < best) {
+        best = j
+        bestN = m
+      }
+    }
+    if best < 0 { break }
+    out.push(best)
+    shared[best] = 0
+  }
+  const x = ((seed ^ (i + 1)) as i64) & 4294967295
+  let r = (((x * 2654435761) & 4294967295) % (n as i64)) as! i32
+  while r == i || has(out, r) { r = (r + 1) % n }
+  out.push(r)
+  return out
+}
+
+function has(xs: readonly i32[], x: i32): boolean {
+  for y in xs {
+    if y == x { return true }
+  }
+  return false
+}
+
+// What one compile on `i` answers: its rc, every diagnostic in order, and the module bytes' hash.
+export function compileSig(i: WasmInstance, src: string): string {
+  const _m = seedCall(i, "modReset", [])
+  const _s = seedCall(i, "srcReset", [])
+  seedPush(i, "srcPush", src)
+  const rc = i.callWasm("compileSrc", [])
+  if rc is WasmError {
+    if rc.kind != "trap" {
+      die("the seed's `compileSrc`: " + rc.kind + ": " + rc.msg, 1)
+    }
+    let m = rc.msg
+    const nl = indexOfFrom(m, "\n", 0)
+    if nl >= 0 { m = m.slice(0, nl) }
+    return "trap " + m
+  }
+  const parts = ["rc=\{rc}"]
+  const n = seedCall(i, "diagCount", [])
+  let d = 0
+  while d < n {
+    const line = seedCall(i, "diagLine", [d])
+    const col = seedCall(i, "diagCol", [d])
+    parts.push("\{line}:\{col} " + seedStr(i, "diagMsgLen", "diagMsgAt", [d]))
+    d = d + 1
+  }
+  if rc == 0 {
+    const b = i.readWasmBytes("rbyteLen", "rbyteAt", [])
+    if b is WasmError {
+      die("the seed's `rbyteLen`: " + b.kind + ": " + b.msg, 1)
+    }
+    let h = 2166136261
+    for x in b { h = ((h ^ (x as i64)) * 16777619) & 4294967295 }
+    parts.push("bytes \{b.length} \{h}")
+  }
+  return join(parts, "\n")
+}
+
+// The first `n` UTF-16 units of `s`, a pair cut in half kept as U+FFFD, as a JS `slice` prints.
+function headUnits(s: string, n: i32): string {
+  let p = 0
+  let u = 0
+  while p < s.length && u < n {
+    const b = s[p]
+    let w = 1
+    if b >= 0xF0 { w = 4 }
+    else if b >= 0xE0 { w = 3 }
+    else if b >= 0xC0 { w = 2 }
+    if w == 4 {
+      if u + 2 > n { return s.slice(0, p) + "\u{FFFD}" }
+      u = u + 2
+    } else {
+      u = u + 1
+    }
+    p = p + w
+  }
+  if p > s.length { p = s.length }
+  return s.slice(0, p)
+}
+
+function flat(sig: string): string {
+  return headUnits(replaceAll(sig, "\n", " | "), 240)
+}
+
+// The disagreements of program `i` after each of `preds`, each on an instance of `seed` that
+// compiled the predecessor first, against a fresh instance's compile; one entry each.
+export function diffAfter(
+  seed: WasmModule,
+  progs: readonly Prog[],
+  i: i32,
+  preds: readonly i32[],
+): string[] {
+  const f = freshSeed(seed)
+  const want = compileSig(f, progs[i].src)
+  f.dropWasm()
+  const out: string[] = []
+  for j in preds {
+    const sh = freshSeed(seed)
+    const _ = compileSig(sh, progs[j].src)
+    const got = compileSig(sh, progs[i].src)
+    sh.dropWasm()
+    if got != want {
+      out.push(
+        "\{progs[i].path} after \{progs[j].path}\n  want (fresh): \{flat(want)}\n  got (shared): \{flat(got)}",
+      )
+    }
+  }
+  return out
+}
