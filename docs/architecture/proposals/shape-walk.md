@@ -51,8 +51,9 @@ Complete programs, their output, the refusals and what each call compiles to:
   skips the function's own type arms (`compiler/check_relate_core.vl:ownTypeArms`), so no
   relation at an instance reads a returned value's join over arms that instance does not take.
 - **An `infer` binding read as the outer name it hides.** Each binding is named by identity
-  (`shapeInferName`), which its type variable, the key and each substitution read; the spelling a
-  binding list also carries serves a written name only, innermost first.
+  (`shapeInferName`), which its type variable, the key and each substitution read. The spelling
+  the discharge's step also carries reaches the environment a written name resolves in, innermost
+  first; a by-name reader of the step's bindings takes the first entry, which is the encloser's.
 - **A read inside an arm typed differently from the instance's read of it.** The arm's receiver
   is read as `readonly E[]` or `string`, a supertype of every `T` that takes the arm, so a read is
   the instance's read with the `infer` names bound (a sub-word element is refused), and no write
@@ -440,8 +441,9 @@ construct it cannot build, and each goes with the slice named:
     reads an `i32`, so the discharge refuses a call that binds an `infer` name to a sub-word
     integer, by that contract (`compiler/check_shape_discharge.vl:subWordRefuse`).
   - *Instances.* The re-check at each key substitutes `T`, and each `infer` binding under its
-    identity name and its spelling (`shapeInferPush`); emit substitutes a key's own bindings
-    only, so a narrowed local typed by an `infer` name waits for INST I3.
+    identity name and its spelling (`shapeInferPush`). An annotation in the arm body resolves a
+    declared type of the `infer` name's spelling before the arm's binding (gap; the step resolves
+    the arm body's annotations in the arm's scope).
   - *Patterns.* The discharge's fit and its bindings are one function over the pattern's banked
     type (`compiler/check_shape_discharge.vl:inferPatBind`), read by `fits`, `armStep` and
     `untakenInferSet`. A pattern holding an `infer` name that is not one of T9.11's four (a
