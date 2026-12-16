@@ -113,6 +113,8 @@ import {
   nodeAt,
   nodeChildren,
   ovSelfFnPlain,
+  shapeInferRows,
+  shapeRowTy,
 } from "./ast"
 import {
   elabPrepare,
@@ -4490,7 +4492,7 @@ function modUnknownSpecMsg(spec: string): string {
   }
   if modKeyScheme(spec) != "" {
     return head
-      + "an import names a relative path (`./`, `../`), a std module (`std:`) or \""
+      + "an import names a relative path (`./`, `../`), a `root:` path, a std module (`std:`) or \""
       + INTR_KEY
       + "\"; no other scheme names one"
   }
@@ -4501,23 +4503,146 @@ function modUnknownSpecMsg(spec: string): string {
   }
   let alt = "a relative path (\"./" + name + "\")"
   if modIsStdSpec("std:" + name) {
-    alt = alt + " or a std module (\"std:" + name + "\")"
+    alt = alt
+      + ", a `root:` path (\"root:"
+      + name
+      + "\") or a std module (\"std:"
+      + name
+      + "\")"
+  } else {
+    alt = alt + " or a `root:` path (\"root:" + name + "\")"
   }
   return head + "an import names " + alt + "; a bare name has no meaning"
 }
 
-// Resolves `spec` written in the module at `fromKey` to a key, or "" for a kind
-// the resolver rejects (bare, malformed `std:`, or relative-inside-std — a std
-// module has no directory to resolve `./x` against). A well-formed `std:` specifier
-// is its key verbatim; a relative spec gets `.vl` appended.
+// The editor's channel to the resolver: a specifier and its importer pushed, `resolveRun` resolves
+// them as an import does (`modResolveSpecifier`), and `resolveKeyAt` reads the key back.
+const rsSpecAcc = cpAccNew()
+const rsFromAcc = cpAccNew()
+let rsKey = ""
+export function resolveSpecPush(c: i32): i32 {
+  cpAccPush(rsSpecAcc, c)
+  return 0
+}
+export function resolveFromPush(c: i32): i32 {
+  cpAccPush(rsFromAcc, c)
+  return 0
+}
+// Resolves the pushed specifier from the pushed importer; the key's length, 0 when refused.
+export function resolveRun(): i32 {
+  rsKey = modResolveSpecifier(cpAccTake(rsSpecAcc), cpAccTake(rsFromAcc))
+  return rsKey.length
+}
+export function resolveKeyAt(j: i32): i32 { return rsKey[j] }
+
+// A specifier resolved: its module key, or "" with `why`, the refusal the diagnostic renders.
+type ModRes = { key: string, why: string }
+
+// The key `spec` written in the module at `fromKey` names, or "" for a refused one.
 function modResolveSpecifier(spec: string, fromKey: string): string {
-  if modIsStdSpec(spec) || spec == INTR_KEY { return spec }
-  if !modIsRelative(spec) || modSpecBackslashed(spec) { return "" }
-  if modKeyIsStd(fromKey) { return "" }
+  return modResolve(spec, fromKey).key
+}
+
+// Resolves `spec` written in the module at `fromKey` (modules.md M3.3): a well-formed `std:`
+// specifier and `vl:intrinsics` are their own keys, a relative or `root:` path is keyed by
+// `modPathKey`, and every other spelling is refused here, with the sentence that says why.
+function modResolve(spec: string, fromKey: string): ModRes {
+  if modIsStdSpec(spec) || spec == INTR_KEY { return { key: spec, why: "" } }
+  const head = "Unsupported import specifier \"" + spec + "\" — "
+  if modKeyScheme(spec) == "root" { return modResolveRoot(spec, fromKey, head) }
+  if modKeyIsStd(fromKey) && modIsRelative(spec) {
+    return {
+      key: "",
+      why: head
+        + "std modules import only via `std:` specifiers (relative imports inside std are not allowed)",
+    }
+  }
+  if modSpecAbsolute(spec) {
+    return { key: "", why: head + modAbsoluteFix(spec, fromKey) }
+  }
+  if modSpecBackslashed(spec) && !modKeyIsStd(spec) {
+    return {
+      key: "",
+      why: head
+        + "an import path uses forward slashes: write \""
+        + modSlashed(spec)
+        + "\"",
+    }
+  }
+  if !modIsRelative(spec) { return { key: "", why: modUnknownSpecMsg(spec) } }
   const base = modDirOf(fromKey)
   let joined = spec
   if base != "" { joined = base + "/" + spec }
-  return modPathKey(joined) + ".vl"
+  return { key: modPathKey(joined) + ".vl", why: "" }
+}
+
+// The root of the module at `fromKey` (modules.md M3.7), "" when it has none, or null when this
+// host stages no root for it.
+function modRootOf(fromKey: string): string | null {
+  return modRootOfKey[modAbsKey(fromKey)]
+}
+
+// A `root:` specifier: names separated by `/`, joined to the importer's root.
+function modResolveRoot(spec: string, fromKey: string, head: string): ModRes {
+  const path = spec.slice(5, spec.length)
+  if modKeyIsStd(fromKey) {
+    return {
+      key: "",
+      why: head + "std modules import only via `std:` specifiers",
+    }
+  }
+  if modSpecBackslashed(path) {
+    return {
+      key: "",
+      why: head
+        + "an import path uses forward slashes: write \""
+        + modSlashed(spec)
+        + "\"",
+    }
+  }
+  for seg in modSegs(path) {
+    if seg == "" || seg == "." || seg == ".." {
+      return {
+        key: "",
+        why: head
+          + "a `root:` path is names separated by `/`, with no empty, `.` or `..` segment, so it names a file inside the root; write a path outside it relative to this file (`./`, `../`)",
+      }
+    }
+  }
+  const root = modRootOf(fromKey)
+  if root == null {
+    return {
+      key: "",
+      why: head
+        + "this host gives no module a root, so a `root:` import cannot resolve here",
+    }
+  }
+  if root == "" {
+    return {
+      key: "",
+      why: head
+        + "this module has no root: no `vl.json` or `.git` is in "
+        + modDirOf(modAbsKey(fromKey))
+        + " or above it, or it was read from `-e` or standard input; pass `--root=<dir>`, or for a file add an empty `vl.json` at the project's top",
+    }
+  }
+  return { key: modPathKey(root + "/" + path) + ".vl", why: "" }
+}
+
+// What an absolute specifier should be written as: `root:` and its path when the file is inside
+// the importer's root, else a path relative to the importer.
+function modAbsoluteFix(spec: string, fromKey: string): string {
+  const base = "an absolute path is not an import specifier; write the path relative to this file (`./`, `../`)"
+  const root = modRootOf(fromKey) ?? ""
+  if root == "" || modSpecBackslashed(spec) { return base }
+  const abs = modNormalize(spec)
+  const p = if root[root.length - 1] == '/' { root } else { root + "/" }
+  if abs.length <= p.length || abs.slice(0, p.length) != p { return base }
+  let rest = abs.slice(p.length, abs.length)
+  if rest.length > 3 && rest.slice(rest.length - 3, rest.length) == ".vl" {
+    rest = rest.slice(0, rest.length - 3)
+  }
+  return base + ", or from this module's root: \"root:" + rest + "\""
 }
 
 // ── token-level import/export scan (per committed module) ─────────────────────
@@ -5451,48 +5576,14 @@ function modVisit(m: i32, depth: i32): i32 {
             impSpecEnd[i],
             "missing module path — write `from \"./util\"` or `from \"std:math\"` after the name list",
           )
-        } else if modKeyIsStd(modKeys[m]) && modIsRelative(spec) {
-          modDiagSpan(
-            m,
-            impSpecLine[i],
-            impSpecCol[i],
-            impSpecEnd[i],
-            "Unsupported import specifier \""
-              + spec
-              + "\" — std modules import only via `std:` specifiers (relative imports inside std are not allowed)",
-          )
-        } else if modSpecAbsolute(spec) {
-          // An absolute path is refused by modules.md M3.3, not by keying: `modPathKey` gives it
-          // the key its relative spelling has.
-          modDiagSpan(
-            m,
-            impSpecLine[i],
-            impSpecCol[i],
-            impSpecEnd[i],
-            "Unsupported import specifier \""
-              + spec
-              + "\" — an absolute path is not an import specifier; write the path relative to this file (`./`, `../`)",
-          )
-        } else if modSpecBackslashed(spec) && !modKeyIsStd(spec) {
-          // A Windows-style separator: the specifier means the forward-slash path.
-          modDiagSpan(
-            m,
-            impSpecLine[i],
-            impSpecCol[i],
-            impSpecEnd[i],
-            "Unsupported import specifier \""
-              + spec
-              + "\" — an import path uses forward slashes: write \""
-              + modSlashed(spec)
-              + "\"",
-          )
         } else {
+          // The resolver decided the refusal; this renders it at the specifier.
           modDiagSpan(
             m,
             impSpecLine[i],
             impSpecCol[i],
             impSpecEnd[i],
-            modUnknownSpecMsg(spec),
+            modResolve(spec, modKeys[m]).why,
           )
         }
       } else {
@@ -9761,6 +9852,11 @@ function modRwFunc(ix: i32): i32 {
   }
   return 0
 }
+// Adds the `infer` names pattern `pat` binds to the type names this rewrite leaves alone.
+function modTyShadowInfer(pat: i32): i32 {
+  for r in shapeInferRows(pat) { modTyShadow.push(shapeRowTy[r]) }
+  return 0
+}
 // Push arm `k`'s payload-binding names onto the merge's shadow set (the caller trims). Reads them
 // off the `LetDecl`s the parser banked in `matchBinds[armStart[k] + j]` — the SAME nodes the
 // desugar prepends to the arm body, so the shadow set and the eventual declarations cannot drift.
@@ -10138,11 +10234,22 @@ function modRwExpr(ix: i32): i32 {
       modRwExpr(n.matchScrut)
       let p = 0
       while p < n.matchPats.length {
+        // A pattern's `infer` names are bound across the whole pattern (functions.md T9.11).
+        const pSaved = modTyShadow.length
+        modTyShadowInfer(n.matchPats[p])
         modRwMatchPat(n.matchPats[p])
+        modTyShadow = modTrimTo(modTyShadow, pSaved)
         p = p + 1
       }
       let i = 0
       while i < n.matchBodies.length {
+        // An arm's `infer` names hide a declared type of the same name until the arm ends.
+        const tySaved = modTyShadow.length
+        let q = 0
+        while q < n.matchArmCount[i] {
+          modTyShadowInfer(n.matchPats[n.matchArmStart[i] + q])
+          q = q + 1
+        }
         // Payload bindings hold nothing this pass renames — the initializer is a
         // `Member` over the shared scrutinee (renamed once, above) and `letName` is
         // arm-local. But they must shadow: the desugar later prepends them to this
@@ -10151,6 +10258,7 @@ function modRwExpr(ix: i32): i32 {
         modShadowMatchBinds(n, i)
         modRwStmt(n.matchBodies[i])
         modShadowTrim(saved)
+        modTyShadow = modTrimTo(modTyShadow, tySaved)
         i = i + 1
       }
       return 0

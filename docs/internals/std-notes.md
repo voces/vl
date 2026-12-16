@@ -45,3 +45,4 @@ Each now says so, in the shape the `concat`-vs-`+` bullet uses.
 - [`std:random`](std-notes.d/random.md)
 - [`std:time`](std-notes.d/time.md)
 - [`std:date`](std-notes.d/date.md)
+- [`std:wasm`](std-notes.d/wasm.md)

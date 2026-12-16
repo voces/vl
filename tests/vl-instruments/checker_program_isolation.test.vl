@@ -1,0 +1,121 @@
+// Cross-program isolation: compiling a program must not depend on what was compiled before it in
+// the same instance. A sweep that runs one `vl` process per file never sees one program's state
+// in another, so it is blind to every module-level column, memo, interner or counter that
+// survives `initChecker`, at any corpus size. The invariant is general on purpose: compiling B
+// after A gives the bytes compiling B first gives, whichever state leaks.
+
+import { fail, it } from "std:test"
+import { WasmInstance, dropWasm } from "std:wasm"
+import { bytes, call, freshSeed, push } from "../vl/support/seed"
+
+// Compile `src` on `i`; the emitted module's bytes, empty on a reject.
+function compile(i: WasmInstance, src: string): u8[] {
+  const _s = call(i, "srcReset", [])
+  push(i, "srcPush", src)
+  if call(i, "compileSrc", []) != 0 { return [] }
+  return bytes(i, "rbyteLen", "rbyteAt", [])
+}
+
+// A banks inferred-return rows whose producers are not the nullable ones (value unions and struct
+// unions), so its row at an index carries a different rung from B's: two nullable-heavy programs
+// agree on every row and hide a leak.
+const A = "type Cat = { meow: i32 }\n"
+  + "type Dog = { woof: i32 }\n"
+  + "function pick(b: boolean) {\n"
+  + "  if b { return { meow: 3 } }\n"
+  + "  return { woof: 4 }\n"
+  + "}\n"
+  + "function val(b: boolean) {\n"
+  + "  if b { return 5 }\n"
+  + "  return \"s\"\n"
+  + "}\n"
+  + "const e = pick(true)\n"
+  + "if e is Cat { print(e.meow) }\n"
+  + "const v = val(false)\n"
+  + "if v is string { print(v) }\n"
+
+// B, a nullable-closure program lifted verbatim from
+// `tests/cases/closures/closure-nullable-array-factory.vl`: a leak is a function of how many rows
+// the previous program banked, and a reduced program banks too few to shift anything.
+const B = "type P = { x: i32 }\n"
+  + "\n"
+  + "function mkP(): (i32) => P | null {\n"
+  + "  return (n) => if n > 0 { { x: n } } else { null }\n"
+  + "}\n"
+  + "\n"
+  + "function go() {\n"
+  + "  const g: (i32) => P | null = (n) => if n > 0 { { x: n } } else { null }\n"
+  + "  const arr = [g]\n"
+  + "  const a = arr[0](7)\n"
+  + "  if a != null {\n"
+  + "    print(a.x) // 7\n"
+  + "  }\n"
+  + "  const r = arr[0](5)\n"
+  + "  if r != null {\n"
+  + "    print(r.x) // 5\n"
+  + "  }\n"
+  + "  const r2 = arr[0](-1)\n"
+  + "  if r2 == null {\n"
+  + "    print(99) // 99\n"
+  + "  }\n"
+  + "\n"
+  + "  const h: (i32) => P | null = (n) => if n > 5 { { x: n * 10 } } else { null }\n"
+  + "  const qs = [g, h]\n"
+  + "  const q = qs[1](6)\n"
+  + "  if q != null {\n"
+  + "    print(q.x) // 60\n"
+  + "  }\n"
+  + "  const q2 = qs[1](2)\n"
+  + "  if q2 == null {\n"
+  + "    print(0) // 0\n"
+  + "  }\n"
+  + "\n"
+  + "  const mk = mkP()\n"
+  + "  const m = mk(9)\n"
+  + "  if m != null {\n"
+  + "    print(m.x) // 9\n"
+  + "  }\n"
+  + "\n"
+  + "  const s: (i32) => string | null = (n) => if n > 0 { \"hi\" } else { null }\n"
+  + "  const ss = [s]\n"
+  + "  const sr = ss[0](1)\n"
+  + "  if sr != null {\n"
+  + "    print(sr) // hi\n"
+  + "  }\n"
+  + "  const sr2 = ss[0](-1)\n"
+  + "  if sr2 == null {\n"
+  + "    print(\"was-null\") // was-null\n"
+  + "  }\n"
+  + "}\n"
+  + "\n"
+  + "go()\n"
+
+it("checker state does not leak across programs in one instance", () => {
+  const first = freshSeed()
+  const alone = compile(first, B)
+  first.dropWasm()
+  // Non-empty, or the test would pass vacuously on a build that rejects B.
+  if alone.length == 0 { fail("B did not compile — fixture is stale") }
+  // A is compiled repeatedly before B: a leak is cumulative, each prior program shifting the
+  // next program's indices, so one warm-up compile is not enough to move anything.
+  const shared = freshSeed()
+  let k = 0
+  while k < 8 {
+    const _a = compile(shared, A)
+    k = k + 1
+  }
+  const after = compile(shared, B)
+  shared.dropWasm()
+  let same = after.length == alone.length
+  let j = 0
+  while same && j < after.length {
+    same = after[j] == alone[j]
+    j = j + 1
+  }
+  if !same {
+    fail(
+      "compiling B after A differs from compiling B first — per-program checker "
+        + "state leaked (alone \{alone.length} bytes, after \{after.length} bytes)",
+    )
+  }
+})

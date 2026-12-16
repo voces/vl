@@ -2,9 +2,10 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `wasm-embed`
 
-**Status:** planned; nothing is built. `std:wasm` does not resolve, so a tool that loads a module
-into its own process (the census and diff instruments in `scripts/` and the seed-driving suites)
-stays TypeScript. Children: [consumers](wasm-embed-consumers.md), [spec text](wasm-embed-spec.md).
+**Status:** partial. Step 1 is built: `std:wasm` with the "none" kind, its seven floor rows on the
+native host, and the census and suites it ported. Steps 2 to 4 are planned, so `wasmGlobal`,
+`wasmRecorded`, `wasmStdout` and the other two kinds are not exported, and the instruments that need
+them stay TypeScript. Children: [consumers](wasm-embed-consumers.md).
 
 **Invariant.** Every `std:wasm` handle names at most one guest for the program's run, and every
 failure of a guest under a `std:wasm` call reaches the caller as a `WasmError` value, never as a
@@ -45,14 +46,16 @@ One module, `std:wasm`, as `std/wasm.vl` would read:
 //
 //     import { WasmError, callWasm, compileWasm, dropWasm, instantiateWasm } from "std:wasm"
 //
-// Runs only under `vl run` on its own engine. A call takes and answers `i32`s; text goes in one code point per call,
-// bytes come out one per call. Handles are plain numbers, so a forged one can reach another live
+// Needs the native vl host: vl run and vl test provide it; vl run --engine=node|bun|deno and the
+// JavaScript loader refuse the program at load. A call takes and answers `i32`s; text goes in one
+// code point per call, bytes come out one per call. Handles are plain numbers, so a forged one can reach another live
 // instance of this program; a dropped or unknown one traps. A recorder keeps which values
 // arrived, not how often or in what order. Not here: other value types, a guest's memory or
 // tables, listing exports, imports written in VL, threads.
 
 // A compiled module. Only `compileWasm` makes a live one; a value forged with `as` names no
-// module, or a module this program compiled.
+// module, or a module this program compiled. A module is never freed: it lives until the program
+// ends; `dropWasm` frees instances only.
 export type WasmModule = new i32
 
 // One instance of a module, with its own state. Only `instantiateWasm` makes a live one; a
@@ -137,16 +140,17 @@ standard input empty and standard error passed through, plus the default externs
 
 ## The rule
 
-The rules the build adds to `docs/spec/std.md` are drafted in [spec text](wasm-embed-spec.md):
-STD2.7, a general rule that a std module reaching the host needs a host that provides it, and
-STD3.8, `std:wasm` itself, with its STD3 table row. The first build step's PR moves them into the
-chapter and deletes the draft.
+[STD2.7](../../spec/std.md#std2-7), a general rule that a std module reaching the host needs a
+host that provides it, and [STD3.8](../../spec/std.md#std3-8), `std:wasm` itself, with its STD3
+table row. STD3.8 marks the parts of later steps **[planned]**.
 
 ## The host mechanism
 
-**Floor rows.** `std:wasm` wraps ten rows added to `FS_FLOOR` (`compiler/check_intrinsics.vl:fsIntrinsicSlot`),
-so [`host-floor`](../host-floor.md) owns their names and signatures. A program declares them only
-if it imports `std:wasm`. Each row uses only the floor's existing value types:
+**Floor rows.** `std:wasm` wraps ten rows in `FS_FLOOR` (`compiler/check_intrinsics.vl:fsIntrinsicSlot`),
+so [`host-floor`](../host-floor.md) owns their names and signatures. Each row is appended with the
+step whose export calls it: step 1 added all but `__wasm_global__` (step 3), `__wasm_stdout__`
+(step 3) and `__wasm_recorded__` (step 4). A program declares them only if it imports `std:wasm`.
+Each row uses only the floor's existing value types:
 
 | row | signature | does |
 |---|---|---|
@@ -164,10 +168,13 @@ if it imports `std:wasm`. Each row uses only the floor's existing value types:
 A row answers one value, so the outcome of the last `__wasm_*__` row sits in a per-program cell
 that `__wasm_error__` reads: the floor's one errno, one capture. std reads
 the cell after each row and builds the `WasmError`, or calls `__trap__` with a misuse's message.
-The cell never appears in the surface.
+The cell never appears in the surface. Its kind byte is 1 to 5 for `compile`, `link`, `trap`,
+`export` and `value`, in `WasmErrorKind`'s order.
 
-**Guest engine.** One guest engine per process, separate from the seed's, run on a dedicated
-embed thread whose native stack is the seed's (`SEED_WASM_STACK` plus headroom). Its configuration
+**Guest engine.** One guest engine per process, separate from the seed's, and one embed thread
+per program, started on its first row, whose native stack is the seed's (`SEED_WASM_STACK` plus
+headroom). A guest that loops therefore holds up only its own program: two programs in one
+`vl test` run never wait on each other's guests. Its configuration
 is wasm GC and the features of the module kind `vl build` writes, the seed's wasm stack cap with
 `async_stack_size` at least that cap, and no epoch interruption or fuel, so no store needs a
 deadline or fuel before it runs. A guest therefore recurses as deep under `vl test` as under
@@ -175,42 +182,54 @@ deadline or fuel before it runs. A guest therefore recurses as deep under `vl te
 interruptible: one that loops does not return, and `--case-timeout` does not reach it.
 
 **Native host** (`scripts/vl-host/src/main.rs`). The rows join `HOST_FLOOR` beside `floor_io_write`.
-Each row is one request to the embed thread and one reply, with the program's thread waiting:
-one thread hop per floor call, and the per-element loops of `pushWasmCodePoints` and
+Each row is one request to the program's embed thread and one reply, with the program's thread
+waiting: one thread hop per floor call, and the per-element loops of `pushWasmCodePoints` and
 `readWasmBytes` run on the embed thread with one typed guest call per element, as `StrIn` and
-`BytesOut` do without their bulk window. The embed thread alone owns the engine, the module
-table, the instance table, the next handle and the cell, so no lock is shared with guest code.
-Each instance owns a `Store` whose data holds its recorder set and output buffer, so a drop frees
-all three. **Compiled code** is cached in memory per process, keyed by the bytes' hash; only the
-resolved seed's bytes also use the disk `.cwasm` cache (`seed_module`), so a census that
-compiles one instrumented module per program never grows the disk cache. A call is `Func::call`,
-checked against the export's own `FuncType`. A trap returns as `Err`; the embed thread renders its
-first line into the cell and the row returns `Ok`, so the program never unwinds. "recorder" links
-every import to one `Func::wrap` closure over the store's set; "program" links the guest through
-`instantiate_program`'s print and `std:io` handlers with the store's buffer as the output sink.
+`BytesOut` do without their bulk window. A program's embed thread
+(`scripts/vl-host/src/wasm_embed.rs`) alone owns its module table, instance table and next handle,
+so no lock is held across a guest call. The reply carries the cell, which the program's floor
+keeps, so `__wasm_error__` is answered on the program's thread with no hop. A program's thread
+ends, and its tables are freed, with its store. Each instance owns a `Store` whose data holds its
+recorder set and output buffer (steps 3 and 4), so a drop frees all three. **Compiled code** is
+cached in memory per process, behind a lock that no compile holds, keyed by the bytes' SHA-256, so
+a module's code outlives the program that compiled it until the process ends. Only the resolved
+seed's bytes also use the disk `.cwasm` cache, as one more engine configuration in that seed's
+sidecar group (`seed-<key>-<tag>.cwasm`), which the seed cache's pruning bounds, so a census that
+compiles one instrumented module per program never grows the disk cache. `scripts/warm-seed.sh` writes that form with the seed's other tags, by running a program that hands the seed to `compileWasm`, so the one producer of its name and engine is this path. The seed's compile takes the seed cache's lock, so a seed compile that waits on
+another in the same process may print `vl: waiting for another vl to finish compiling the
+compiler` to the program's standard error. A trap keeps no wasm
+backtrace, so a trap at the stack cap walks no frames. A call is `Func::call`, checked against
+the export's own `FuncType`. A trap returns as `Err`; the embed thread renders its first line into
+the cell and the row returns `Ok`, so the program never unwinds. The host's own two failures, an
+engine that cannot be built and an embed thread that cannot start or has stopped, trap the
+program. "recorder" links every import to one `Func::wrap` closure over the store's set;
+"program" links the guest through `instantiate_program`'s print and `std:io` handlers with the
+store's buffer as the output sink.
 
 **JavaScript hosts.** The plain loader (`runtime/loader.js:load`), and with it the playground and
 the LSP, refuses a module that imports a floor row before it runs. Its `FLOOR` pattern gains
 `wasm`, and its refusal names the module by host-floor's prefix convention (`__wasm_` is
-`std:wasm`), as STD2.7 asks. The engine shim (`scripts/vl-host/src/engine_shim.mjs`) defines
-every `FS_FLOOR` row, as host-floor requires, but refuses at load, naming `std:wasm`, any module
-that imports a `__wasm_*__` row, so its rows are never called, it has no reader of export shapes,
-and `link` keeps its one meaning.
+`std:wasm`), as STD2.7 asks. The engine shim (`scripts/vl-host/src/engine_shim.mjs`) defines every `FS_FLOOR` row, as
+host-floor requires, but withholds the `__wasm_*__` rows from the loader, whose refusal then names
+`std:wasm` at load. So its rows are never called, it has no reader of export shapes, and `link`
+keeps its one meaning.
 
 ## Entry points
 
 - `compiler/check_intrinsics.vl:fsIntrinsicSlot`: the floor table the rows join.
 - `scripts/vl-host/src/main.rs:register_fs_imports`: links the floor rows a module declares.
 - `scripts/vl-host/src/main.rs:instantiate_program`: the print and `std:io` handlers "program" reuses.
-- `scripts/vl-host/src/main.rs:seed_module`: the compiled-code cache the guest modules share.
+- `scripts/vl-host/src/main.rs:cached_module`: the disk cache the resolved seed's guest module shares.
+- `scripts/vl-host/src/wasm_embed.rs`: the guest engine, its thread and the per-program tables.
 
 ## How it is checked
 
-- A `vl test` file under `tests/vl/` drives each export over hand-encoded modules. It covers each
-  `WasmError` kind once, a call after a trap, a trap partway through a push, and the traps for a
-  dropped handle, a forged handle and the wrong kind. It also covers a recorder's set and a
-  "program" module's output and globals.
-- `floor_drift` and the shim's row test cover the ten rows as they cover the others.
+- `tests/vl/wasm_embed.test.vl` drives each export over hand-encoded modules. It covers each
+  `WasmError` kind once, a call after a trap, a trap partway through a push, the read bounds, deep
+  recursion trapping in a `vl test` worker and under `vl run`, and the traps for a dropped handle,
+  a forged handle and the wrong kind. Steps 3 and 4 add a recorder's set and a "program" module's
+  output and globals. `tests/vl/engine.test.vl` pins the `--engine` refusal on each engine.
+- `floor_drift` and the shim's row test cover the rows as they cover the others.
 - Each port below is shown byte-identical to the TypeScript it replaces before that TypeScript is
   deleted.
 
@@ -225,13 +244,12 @@ and `link` keeps its one meaning.
 
 ## Port plan
 
-Each step lands its exports together with the consumer that needs them. Before step 1, the
-coordinator rules whether `wasm` joins std's floor-module list.
+Each step lands its exports together with the consumer that needs them.
 
 1. `compileWasm`, `instantiateWasm` ("none"), `callWasm`, `callWasmVoid`, `pushWasmCodePoints`,
    `readWasmBytes` and `dropWasm`, with STD2.7 and STD3.8. This step ports `pin-guard-census`,
    `probe-rollback-census`, `pin_guard`, `probe_rollback`, then `cli_args_entry` and the
-   import-free seed suites.
+   import-free seed suites ([consumers](wasm-embed-consumers.md) names those still to port).
 2. `shared-instance-diff` and `shared_instance_diff`. Their `--jobs` mode starts its shards at
    once, which `std:process` cannot do yet; until it can, the workflow starts the shards.
 3. `wasmGlobal` and "program" with `wasmStdout`: `alloc-census` in both modes, after which its
@@ -246,7 +264,7 @@ gate's own sample for a gated script and a corpus shard for a census.
 ## Cost
 
 - **A program that does not import `std:wasm`:** nothing. The seed carries ten more
-  `FS_FLOOR` entries.
+  `FS_FLOOR` entries, seven of them from step 1.
 - **Each call:** a `std:wasm` call is one floor call plus a cell read. A code point pushed or a
   byte read is one typed guest call inside the host, with no crossing on the program's side.
   Staging a compile's sources costs about one guest call per source character, and reading the
@@ -276,6 +294,3 @@ gate's own sample for a gated script and a corpus shard for a census.
 - **Raw rows.** User code can call a floor row directly, as it can call `__env_get__`. Should a
   check refuse floor intrinsics outside floor modules, as its own family, or does the error-cell
   contract stay the rows' whole promise?
-- **The floor list: ruled.** `wasm` joins `stdFloor` in `compiler/lint.vl` and the floor list in
-  `std-api-review.md` in step 1 (coordinator ruling, 2026-12-16), which also accepted this design and
-  its four-step build with the deviations above, each owned by a row or chosen on this page.

@@ -1025,6 +1025,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 ## Detail
 
 - [`r4-6`](r4-6.md): the plan for deciding storage before mono (R4-6), from the early census.
+- [`r4-4`](r4-4.md): the plan for keying an instance by signature, with storage in the class (R4-4).
 
 Planned level-2 topics (pages arrive when the matching docs/internals pages move here):
 - place-classes: from `docs/internals/fnrep-design-2026-11-30.md`, `docs/internals/fnrep-r1-plan-2026-11-30.md`, `docs/internals/fn-value-flow-design.md`, `docs/internals/fn-value-instance-set-design.md`

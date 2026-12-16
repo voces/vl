@@ -48,10 +48,8 @@ Every `tests/*_test.ts` is `Deno.test`. A file goes where its subject is:
   files through `std:fs`. `tests/node` takes a file only when it tests the JS-hosted surface, or
   hits a NAMED VL gap, recorded in the PR body and under ROADMAP J2. A doc reader on
   `.github/docs-checks.txt` is a `.test.vl` too: the docs-only step runs it on the published host
-  and seed. Gaps named so far:
-  - std has no wasm embedding and the host-only `args` entry is unreachable from VL, so the parsed
-    record and `--extern` defines stay in `tests/node/cli_args_entry.ts` (its refusals and help are
-    `tests/vl/cli_args_entry.test.vl`). No host flag is added to expose them.
+  and seed. A suite that drives the seed's exports in-process does so through `std:wasm`
+  (`wasm-embed`), on the kinds its port plan has built.
 - **Repo-meta readers: node now, `.vl` after `vl test` CI wiring** (coordinator, 2026-12-03): the
   prerequisite (a `vl test` step and a seed in the seedless jobs) is infrastructure a per-file port
   would rebuild many times.
@@ -82,15 +80,14 @@ must load a wasm module in-process and call its exports or read its globals, whi
 ([D19612](inventory/D19612.md)); it is deleted when nothing runs it and no doc names it as a current
 tool. Node means Node 24, the one version CI pins (#12050).
 
-The five that remain all load the seed in-process, all are live, and each ports to VL when D19612
-closes (survey of 2026-12-16):
+The three that remain all load the seed in-process, all are live, and each ports to VL with the
+`std:wasm` step that serves it (`docs/architecture/proposals/wasm-embed.md`; D19612). The pin-guard
+and probe-rollback censuses are VL (`std:wasm` step 1).
 
 | Script | Runs it | Needs from the module |
 |---|---|---|
 | `scripts/alloc-census.ts` | `self-compile-time.sh` (CI L2 tripwire), `bench-fuel.vl` (the `bench fuel` row) | the `__ac_*` counter globals after a run (coordinator ruling, 2026-12-06: a print import would move the counted function indices) |
 | `scripts/fn-coverage.ts` | by hand; `profiling-the-compiler.md` | the `--log-execution` import, supplied by the host |
-| `scripts/pin-guard-census.ts` | by hand; the L2 S3.2 corpus run (`refactor-notes/2026-11-16-l2-s3-plan.md`) | the `pinGuardArm` export and its row reads |
-| `scripts/probe-rollback-census.ts` | by hand; D18231's instrument | the `probeRollbackArm` export and its row reads |
 | `scripts/shared-instance-diff.ts` | `sweep.yml` | one JS instance reused across compiles, the LSP's and playground's contract |
 
 Shell scripts follow the same rule ("all code that can be VL is VL"). Two kinds wait:

@@ -6,8 +6,8 @@ imports, directly or through another import. This chapter says what a module exp
 another module imports it, which names are visible without an import, and in what order
 modules run.
 
-An example of several files marks each with a `// file: name.vl` line. The files sit in
-one directory, and the last one is the entry.
+An example of several files marks each with a `// file: <path>` line. The paths are relative
+to one directory, and the last file is the entry.
 
 ## <a id="m1"></a>M1. Modules
 
@@ -178,10 +178,11 @@ print(size()) // prints 6
 <a id="m3-3"></a>**M3.3** A specifier is one of:
 
 - a relative path starting `./` or `../`, resolved against the importing file's directory;
+- `root:` followed by a path, resolved against the importing file's root ([M3.7](#m3-7));
 - `std:` followed by a standard-library module name, such as `std:str`;
 - `vl:intrinsics`, the compiler's module of intrinsics ([M5.3](#m5-3)). No other `vl:` name resolves.
 
-A relative specifier omits the `.vl` extension, and names a file, never a directory.
+A relative or `root:` specifier omits the `.vl` extension, and names a file, never a directory.
 An absolute path and a bare name are refused.
 
 ```vl
@@ -205,7 +206,7 @@ import { area } from "./geo.vl" // refused: Cannot resolve import "./geo.vl"
 ```
 
 ```vl
-import { f } from "x" // refused: an import names a relative path ("./x") or a std module ("std:x"); a bare name has no meaning
+import { f } from "x" // refused: an import names a relative path ("./x"), a `root:` path ("root:x") or a std module ("std:x"); a bare name has no meaning
 ```
 
 ```vl
@@ -223,9 +224,10 @@ import { f } from "vl:io" // refused: Unsupported import specifier "vl:io" — t
 ```
 
 > Why: A `scheme:` names where a module comes from, as Node's `node:` and Deno's `npm:` do, while
-> `./` names a file; `std/x` would read like a path from a `std` root, and a package registry would
-> be another scheme. With one extension and no registry, appending `.vl` is unambiguous, so the
-> extension is omitted and no index or directory is guessed.
+> `./` names a file; `root:` names this project as the source, and the path after it is a file in
+> it, so it takes a relative path's rules; `std/x` would read like a path from a `std` root, and a
+> package registry would be another scheme. With one extension and no registry, appending `.vl` is
+> unambiguous, so the extension is omitted and no index or directory is guessed.
 
 <a id="m3-4"></a>**M3.4** An import is a top-level statement. It binds its names in the whole module.
 Imports come before every other top-level statement and declaration; an import after
@@ -282,6 +284,42 @@ import { area } from "./a" // warns: Duplicate import `area` from "./a" (remove 
 
 print(area()) // prints 6
 ```
+
+<a id="m3-7"></a>**M3.7** A module's root is the nearest directory, starting at the module file's
+own directory and going up, that holds a `vl.json` file or a `.git` entry. A `vl.json` that marks a
+root is empty or holds only whitespace; one with any other content is refused until its fields are
+ruled. A `.git` may be a file or a directory, as a worktree's is. A module read from `-e` or
+standard input has no root of its own. Every command that compiles a program takes `--root=<dir>` (a
+relative `<dir>` is taken from the working directory), which is the root of every module that has
+none of its own; a module that has one keeps it. A `root:` specifier is one or more names separated
+by `/`, resolved against the importing module's root. An empty, `.` or `..` segment is refused, so a
+`root:` path names a file inside the root. A `root:` import from a module with no root is refused,
+as is one written in a `std:` module. A file reached by a relative specifier and by a `root:`
+specifier is one module, run once ([M6.1](#m6-1)).
+
+```vl
+// file: vl.json
+// file: lib/geo.vl
+export function area(): i32 { return 6 }
+// file: tools/deep/main.vl
+import { area } from "root:lib/geo"
+
+print(area()) // prints 6
+```
+
+```vl
+// file: vl.json
+// file: main.vl
+import { f } from "root:../x" // refused: a `root:` path is names separated by `/`, with no empty, `.` or `..` segment, so it names a file inside the root
+```
+
+> Why: A scratch script outside a tree, and a file deep inside one, name a module by where it sits
+> in the project, as Rust's `crate::` does, and Node likewise refuses `.` and `..` in its `#`
+> targets, so no path leaves the root or names a file whose meaning depends on where the checkout
+> sits. The marker set, the nearest marker winning, and a module keeping its own root under
+> `--root` (one root for its stable id and its `root:` imports) are one-way, since changing any of
+> them moves where existing `root:` imports resolve; the empty marker and the segment rule can be
+> relaxed later.
 
 ## <a id="m4"></a>M4. Re-exports
 

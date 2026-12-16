@@ -43,6 +43,12 @@ import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
 import { makeWorkspaceReader } from "../../lsp/src/moduleGraph.ts";
 import { STD_SOURCES } from "../../std/embedded.ts";
 
+// The compiler's resolver, which an import edit's specifier is checked against
+// (`WasmChecker.resolveSpecifier`); these helpers need a seed for it.
+const resolveSeed = SEED_SKIP ? undefined : loadWasmChecker(COMPILER, () => {});
+const resolve = (spec: string, from: string): string =>
+  resolveSeed?.resolveSpecifier(spec, from) ?? "";
+
 const assert = (cond: boolean, msg: string): void => {
   if (!cond) throw new Error(msg);
 };
@@ -88,9 +94,9 @@ const cand = (name: string, moduleKey: string, detail = "() => void"): UfcsCandi
   moduleKey,
 });
 
-test("ufcs completions: an un-imported method carries its module and an import edit", () => {
+test("ufcs completions: an un-imported method carries its module and an import edit", { skip: SEED_SKIP }, () => {
   const src = 'import { expect, it } from "std:test"\n\nit("x", () => {})\n';
-  const items = ufcsCompletions(src, "/proj/main.vl", [cand("toEqual", "std:test")], () => false);
+  const items = ufcsCompletions(src, "/proj/main.vl", [cand("toEqual", "std:test")], () => false, resolve);
   assert(items.length === 1, `one item; got ${items.length}`);
   assert(items[0].kind === "function", `a method is a function; got ${items[0].kind}`);
   assert(items[0].description === "std:test", `module in the detail; got ${items[0].description}`);
@@ -102,9 +108,9 @@ test("ufcs completions: an un-imported method carries its module and an import e
   );
 });
 
-test("ufcs completions: a name already imported gets NO edit", () => {
+test("ufcs completions: a name already imported gets NO edit", { skip: SEED_SKIP }, () => {
   const src = 'import { expect, it, toEqual } from "std:test"\n\nit("x", () => {})\n';
-  const items = ufcsCompletions(src, "/proj/main.vl", [cand("toEqual", "std:test")], () => false);
+  const items = ufcsCompletions(src, "/proj/main.vl", [cand("toEqual", "std:test")], () => false, resolve);
   assert(items.length === 1, `still offered; got ${items.length}`);
   assert(
     items[0].extraEdits === undefined,
@@ -112,30 +118,31 @@ test("ufcs completions: a name already imported gets NO edit", () => {
   );
 });
 
-test("ufcs completions: a method declared in THIS file gets no edit and no module label", () => {
+test("ufcs completions: a method declared in THIS file gets no edit and no module label", { skip: SEED_SKIP }, () => {
   const src = "type Box = { n: i32 }\n\nfunction twice(self: Box): i32 { return self.n * 2 }\n";
   // The entry's own decls come back with the entry key, or "" in a single-file check.
   for (const key of ["/proj/main.vl", ""]) {
-    const items = ufcsCompletions(src, "/proj/main.vl", [cand("twice", key)], () => false);
+    const items = ufcsCompletions(src, "/proj/main.vl", [cand("twice", key)], () => false, resolve);
     assert(items.length === 1, `offered; got ${items.length}`);
     assert(items[0].extraEdits === undefined, `local needs no import (key ${JSON.stringify(key)})`);
     assert(items[0].description === undefined, `local needs no module label (key ${JSON.stringify(key)})`);
   }
 });
 
-test("ufcs completions: a FIELD of the same name wins — the free function is dropped", () => {
+test("ufcs completions: a FIELD of the same name wins — the free function is dropped", { skip: SEED_SKIP }, () => {
   const src = 'import { area } from "./shapes"\n';
-  const items = ufcsCompletions(src, "/proj/main.vl", [cand("area", "./other")], (n) => n === "area");
+  const items = ufcsCompletions(src, "/proj/main.vl", [cand("area", "./other")], (n) => n === "area", resolve);
   assert(items.length === 0, `field precedence; got ${JSON.stringify(items)}`);
 });
 
-test("ufcs completions: two modules exporting one name are two items", () => {
+test("ufcs completions: two modules exporting one name are two items", { skip: SEED_SKIP }, () => {
   const src = "const c = 1\n";
   const items = ufcsCompletions(
     src,
     "/proj/main.vl",
     [cand("area", "/proj/a.vl"), cand("area", "/proj/b.vl")],
     () => false,
+    resolve,
   );
   assert(items.length === 2, `one per module; got ${items.length}`);
   assert(
@@ -146,49 +153,49 @@ test("ufcs completions: two modules exporting one name are two items", () => {
 
 // ---- pure: a module KEY is not a SPECIFIER -----------------------------------
 
-test("specifier: a std key is its own specifier", () => {
+test("specifier: a std key is its own specifier", { skip: SEED_SKIP }, () => {
   assert(
-    importSpecifierForKey("", "/proj/main.vl", "std:test") === "std:test",
+    importSpecifierForKey("", "/proj/main.vl", "std:test", resolve) === "std:test",
     "std keys are verbatim",
   );
 });
 
-test("specifier: the file's own spelling wins over a derived one", () => {
+test("specifier: the file's own spelling wins over a derived one", { skip: SEED_SKIP }, () => {
   const src = 'import { Circle } from "./shapes"\n';
   assert(
-    importSpecifierForKey(src, "/proj/main.vl", "/proj/shapes.vl") === "./shapes",
+    importSpecifierForKey(src, "/proj/main.vl", "/proj/shapes.vl", resolve) === "./shapes",
     "reuse the statement the edit will merge into",
   );
   const nested = 'import { Circle } from "../../lib/shapes"\n';
   assert(
-    importSpecifierForKey(nested, "/proj/app/main.vl", "/proj/lib/shapes.vl") === "../lib/shapes",
+    importSpecifierForKey(nested, "/proj/app/main.vl", "/proj/lib/shapes.vl", resolve) === "../lib/shapes",
     "an author's `../` spelling is kept",
   );
 });
 
-test("specifier: derived relative to the entry when the file has no such import", () => {
+test("specifier: derived relative to the entry when the file has no such import", { skip: SEED_SKIP }, () => {
   assert(
-    importSpecifierForKey("", "/proj/main.vl", "/proj/shapes.vl") === "./shapes",
+    importSpecifierForKey("", "/proj/main.vl", "/proj/shapes.vl", resolve) === "./shapes",
     "sibling module",
   );
   assert(
-    importSpecifierForKey("", "/proj/app/main.vl", "/proj/lib/shapes.vl") === "../lib/shapes",
+    importSpecifierForKey("", "/proj/app/main.vl", "/proj/lib/shapes.vl", resolve) === "../lib/shapes",
     "one directory up",
   );
 });
 
-test("specifier: unspellable keys yield \"\" and are never offered", () => {
-  assert(importSpecifierForKey("", "/proj/main.vl", "") === "", "no module");
+test("specifier: unspellable keys yield \"\" and are never offered", { skip: SEED_SKIP }, () => {
+  assert(importSpecifierForKey("", "/proj/main.vl", "", resolve) === "", "no module");
   assert(
-    importSpecifierForKey("", "/proj/main.vl", "/proj/main.vl") === "",
+    importSpecifierForKey("", "/proj/main.vl", "/proj/main.vl", resolve) === "",
     "the entry itself needs no import",
   );
   assert(
-    importSpecifierForKey("", "/proj/main.vl", "/elsewhere/x.vl") === "",
+    importSpecifierForKey("", "/proj/main.vl", "/elsewhere/x.vl", resolve) === "",
     "no shared root is left unspelt rather than guessed",
   );
   const src = "const c = 1\n";
-  const items = ufcsCompletions(src, "/proj/main.vl", [cand("f", "/elsewhere/x.vl")], () => false);
+  const items = ufcsCompletions(src, "/proj/main.vl", [cand("f", "/elsewhere/x.vl")], () => false, resolve);
   assert(items.length === 0, `an unspellable module is dropped; got ${JSON.stringify(items)}`);
 });
 
@@ -395,7 +402,7 @@ test("seed: completion after `expect(1).` offers toEqual from std:test with the 
     cursor.line + probe.lineOffset,
     cursor.character,
   );
-  const items = ufcsCompletions(src, "/proj/main.vl", candidates, () => false);
+  const items = ufcsCompletions(src, "/proj/main.vl", candidates, () => false, resolve);
   const toEqual = items.find((i) => i.name === "toEqual");
   if (toEqual === undefined) {
     throw new Error(`toEqual must be offered; got ${JSON.stringify(items.map((i) => i.name))}`);
@@ -463,7 +470,7 @@ test("seed: a WORKSPACE module's exported self-function is offered, its private 
   assert(!names.includes("secret"), `a PRIVATE dep self-fn must not be offered; got ${JSON.stringify(names)}`);
   const area = candidates.find((c) => c.name === "area")!;
   assert(area.moduleKey === "/proj/shapes.vl", `declaring module; got ${area.moduleKey}`);
-  const items = ufcsCompletions(src, "/proj/main.vl", candidates, () => false);
+  const items = ufcsCompletions(src, "/proj/main.vl", candidates, () => false, resolve);
   const areaItem = items.find((i) => i.name === "area");
   assert(
     areaItem?.description === "./shapes",
@@ -617,7 +624,7 @@ test("seed: a string receiver reaches std:str, which the file never imported", {
     throw new Error(`std:str's trim must be reachable; got ${JSON.stringify(candidates.map((c) => c.name))}`);
   }
   assert(trim.moduleKey === "std:str", `module; got ${trim.moduleKey}`);
-  const items = ufcsCompletions(src, "/proj/main.vl", candidates, () => false);
+  const items = ufcsCompletions(src, "/proj/main.vl", candidates, () => false, resolve);
   const edit = items.find((i) => i.name === "trim")?.extraEdits?.[0];
   if (edit === undefined) throw new Error("expected a fresh import statement");
   assert(
@@ -654,7 +661,7 @@ test("seed: a re-exported self-function is reachable through the re-exporter, of
     );
   }
   assert(split.moduleKey === "std:str", `the declarer; got ${split.moduleKey}`);
-  const items = ufcsCompletions(src, "/proj/main.vl", candidates, () => false);
+  const items = ufcsCompletions(src, "/proj/main.vl", candidates, () => false, resolve);
   const edit = items.find((i) => i.name === "split")?.extraEdits?.[0];
   if (edit === undefined) throw new Error("expected an import edit");
   assert(

@@ -377,9 +377,9 @@ print(x) // prints 3
 > it reads "Found 0 errors, 1 warning. (failing at severity warning)".
 
 <a id="d4-2"></a>**D4.2** A file named on the command line reports its whole module graph's errors, each
-labelled with the module it sits in. The findings of the modules it imports by a relative
-path are reported with its own; `--skip-imports` does not lint those modules. A module
-imported by a prefixed specifier (`std:` today) is not linted, and the run says so:
+labelled with the module it sits in. The findings of the modules it imports by a relative or
+`root:` specifier are reported with its own; `--skip-imports` does not lint those modules. A
+module imported by `std:` is not linted, and the run says so:
 "(std: modules not linted — --include-std lints them)". `--include-std` lints `std:`
 modules. An error inside any module is always shown.
 

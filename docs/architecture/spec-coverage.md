@@ -56,7 +56,7 @@ under [Rules](#rules).
 | [`findings`](proposals/findings.md) | [M3.6](../spec/modules.md#m3-6), [D1.1](../spec/diagnostics.md#d1-1), [D1.2](../spec/diagnostics.md#d1-2), [D1.3](../spec/diagnostics.md#d1-3), [D3.1](../spec/diagnostics.md#d3-1), [D3.2](../spec/diagnostics.md#d3-2), [D3.3](../spec/diagnostics.md#d3-3), [D4.2](../spec/diagnostics.md#d4-2), [D4.3](../spec/diagnostics.md#d4-3), [D4.4](../spec/diagnostics.md#d4-4), [D4.5](../spec/diagnostics.md#d4-5), [D4.6](../spec/diagnostics.md#d4-6), [D7.1](../spec/diagnostics.md#d7-1), [STD2.6](../spec/std.md#std2-6) |
 | [`fnrep`](fnrep/README.md) | [E14.1](../spec/expressions.md#e14-1) |
 | [`hole-infer`](hole-infer/README.md) | [T9.5](../spec/functions.md#t9-5), [T9.6](../spec/functions.md#t9-6), [T9.7](../spec/functions.md#t9-7), [T9.8](../spec/functions.md#t9-8), [T9.9](../spec/functions.md#t9-9), [T9.10](../spec/functions.md#t9-10) |
-| [`host-floor`](host-floor.md) | [STD3.5](../spec/std.md#std3-5), [STD3.6](../spec/std.md#std3-6), [STD3.7](../spec/std.md#std3-7) |
+| [`host-floor`](host-floor.md) | [STD2.7](../spec/std.md#std2-7), [STD3.5](../spec/std.md#std3-5), [STD3.6](../spec/std.md#std3-6), [STD3.7](../spec/std.md#std3-7) |
 | [`inst`](inst/README.md) | [T9.1](../spec/functions.md#t9-1), [N2.7](../spec/narrowing.md#n2-7) |
 | [`ir-closed`](ir-closed/README.md) | [T1.2](../spec/types.md#t1-2), [E2.3](../spec/expressions.md#e2-3), [E2.4](../spec/expressions.md#e2-4), [E7.1](../spec/expressions.md#e7-1), [S4.1](../spec/statements.md#s4-1), [S5.1](../spec/statements.md#s5-1), [S5.2](../spec/statements.md#s5-2), [S6.1](../spec/statements.md#s6-1), [S6.2](../spec/statements.md#s6-2), [S6.3](../spec/statements.md#s6-3), [S7.1](../spec/statements.md#s7-1), [S8.1](../spec/statements.md#s8-1), [D6.1](../spec/diagnostics.md#d6-1), [D6.2](../spec/diagnostics.md#d6-2), [D6.3](../spec/diagnostics.md#d6-3) |
 | [`is-width`](proposals/is-width.md) | [S7.4](../spec/statements.md#s7-4), [N2.2](../spec/narrowing.md#n2-2), [N2.4](../spec/narrowing.md#n2-4) |
@@ -76,7 +76,7 @@ under [Rules](#rules).
 | [`scope`](proposals/scope.md) | [E11.5](../spec/expressions.md#e11-5), [E11.6](../spec/expressions.md#e11-6), [E11.7](../spec/expressions.md#e11-7), [S1.3](../spec/statements.md#s1-3), [S2.1](../spec/statements.md#s2-1), [S3.1](../spec/statements.md#s3-1), [S3.2](../spec/statements.md#s3-2), [S3.3](../spec/statements.md#s3-3), [S3.4](../spec/statements.md#s3-4), [S9.1](../spec/statements.md#s9-1), [S9.2](../spec/statements.md#s9-2), [M5.1](../spec/modules.md#m5-1), [M5.2](../spec/modules.md#m5-2), [M5.3](../spec/modules.md#m5-3), [STD1.3](../spec/std.md#std1-3), [STD3.1](../spec/std.md#std3-1) |
 | [`shape-walk`](proposals/shape-walk.md) | [T9.11](../spec/functions.md#t9-11), [T9.12](../spec/functions.md#t9-12), [T9.13](../spec/functions.md#t9-13) |
 | [`stackify`](proposals/stackify.md) | [E4.2](../spec/expressions.md#e4-2), [E10.1](../spec/expressions.md#e10-1), [E10.2](../spec/expressions.md#e10-2) |
-| [`std-resolve`](std-resolve.md) | [M3.3](../spec/modules.md#m3-3), [STD1.1](../spec/std.md#std1-1), [STD1.2](../spec/std.md#std1-2) |
+| [`std-resolve`](std-resolve.md) | [M3.3](../spec/modules.md#m3-3), [M3.7](../spec/modules.md#m3-7), [STD1.1](../spec/std.md#std1-1), [STD1.2](../spec/std.md#std1-2) |
 | [`typeof`](typeof.md) | [T11.1](../spec/functions.md#t11-1), [T11.2](../spec/functions.md#t11-2), [T11.3](../spec/functions.md#t11-3), [T11.4](../spec/functions.md#t11-4), [T11.5](../spec/functions.md#t11-5), [D3.5](../spec/diagnostics.md#d3-5) |
 | [std review](../internals/std-api-review.md) | [STD2.1](../spec/std.md#std2-1), [STD2.2](../spec/std.md#std2-2), [STD2.3](../spec/std.md#std2-3), [STD2.4](../spec/std.md#std2-4), [STD2.5](../spec/std.md#std2-5), [STD3.3](../spec/std.md#std3-3), [STD3.4](../spec/std.md#std3-4) |
 | [`strings`](strings.md) | [L7.3](../spec/lexical.md#l7-3), [L7.3b](../spec/lexical.md#l7-3b), [T1.7](../spec/types.md#t1-7), [S5.7](../spec/statements.md#s5-7) |
@@ -84,6 +84,7 @@ under [Rules](#rules).
 | [`ty-canon`](ty-canon.md) | [T3.5](../spec/types.md#t3-5), [T8.1](../spec/functions.md#t8-1), [T9.4](../spec/functions.md#t9-4), [T10.1](../spec/functions.md#t10-1), [T10.2](../spec/functions.md#t10-2) |
 | [`union-arms`](union-arms/README.md) | [T3.1](../spec/types.md#t3-1), [T3.2](../spec/types.md#t3-2), [T3.3](../spec/types.md#t3-3), [T3.4](../spec/types.md#t3-4), [T5.1](../spec/records.md#t5-1), [E8.6](../spec/expressions.md#e8-6) |
 | [`value-join`](proposals/value-join.md) | [T3.6](../spec/types.md#t3-6), [T5.2](../spec/records.md#t5-2), [E5.1](../spec/expressions.md#e5-1), [E13.1](../spec/expressions.md#e13-1), [E13.2](../spec/expressions.md#e13-2), [E13.3](../spec/expressions.md#e13-3), [E13.4](../spec/expressions.md#e13-4), [S6.4](../spec/statements.md#s6-4) |
+| [`wasm-embed`](proposals/wasm-embed.md) | [STD3.8](../spec/std.md#std3-8) |
 
 ## <a id="rules"></a>Rules
 
@@ -313,6 +314,7 @@ By rule, in spec order.
 | [M3.4](../spec/modules.md#m3-4) | `modules` ([to propose](#to-propose)) | unowned |
 | [M3.5](../spec/modules.md#m3-5) | `modules` ([to propose](#to-propose)) | unowned |
 | [M3.6](../spec/modules.md#m3-6) | [`findings`](proposals/findings.md) | planned |
+| [M3.7](../spec/modules.md#m3-7) | [`std-resolve`](std-resolve.md) | partial |
 | [M4.1](../spec/modules.md#m4-1) | `modules` ([to propose](#to-propose)) | unowned |
 | [M4.2](../spec/modules.md#m4-2) | `modules` ([to propose](#to-propose)) | unowned |
 | [M4.3](../spec/modules.md#m4-3) | `modules` ([to propose](#to-propose)) | unowned |
@@ -363,6 +365,7 @@ By rule, in spec order.
 | [STD2.4](../spec/std.md#std2-4) | [std review](../internals/std-api-review.md) | review |
 | [STD2.5](../spec/std.md#std2-5) | [std review](../internals/std-api-review.md) | review |
 | [STD2.6](../spec/std.md#std2-6) | [`findings`](proposals/findings.md) | planned |
+| [STD2.7](../spec/std.md#std2-7) | [`host-floor`](host-floor.md) | partial |
 | [STD3.1](../spec/std.md#std3-1) | [`scope`](proposals/scope.md) | planned |
 | [STD3.2](../spec/std.md#std3-2) | `modules` ([to propose](#to-propose)) | unowned |
 | [STD3.3](../spec/std.md#std3-3) | [std review](../internals/std-api-review.md) | review |
@@ -370,3 +373,4 @@ By rule, in spec order.
 | [STD3.5](../spec/std.md#std3-5) | [`host-floor`](host-floor.md) | partial |
 | [STD3.6](../spec/std.md#std3-6) | [`host-floor`](host-floor.md) | partial |
 | [STD3.7](../spec/std.md#std3-7) | [`host-floor`](host-floor.md) | partial |
+| [STD3.8](../spec/std.md#std3-8) | [`wasm-embed`](proposals/wasm-embed.md) | planned |
