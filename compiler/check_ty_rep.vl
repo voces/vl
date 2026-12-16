@@ -30,7 +30,6 @@ import {
   TY_F64,
   TY_I32,
   TY_I64,
-  TY_STR,
   TY_V128,
   TyArray,
   TyErr,
@@ -46,6 +45,7 @@ import {
   cUserTypes,
   genAppNameOfTy,
   litBaseTy,
+  mapKeyRepTy,
   mkNullableTy,
   nhInnerOpen,
   nomNameCycle,
@@ -63,11 +63,9 @@ import {
   tyIsLitUnion,
   tyIsNicheNulScalarElem,
   tyIsNullableLitUnion,
-  tyIsPrimNamed,
   tyKeyOf,
   tyKeyOpen,
   tyLitMemberTexts,
-  tyLitUnionHashesI32,
   tyNameAtoms,
   tyPathCycles,
   tyPathWith,
@@ -92,27 +90,6 @@ import {
   tyTopIndexOf,
   unionMemberCount,
 } from "./tyname"
-
-// The one home of which hash a `Map`/`Set` key takes: `string`, `i32`, `i64`, or `f64` over its
-// canonical bits (SameValueZero). Answers the arena type the keys hash as, or -1 for a key the
-// rep cannot hold. The test is the LOWERING, so a newtype hashes as its base and a literal union
-// as the i32 it reps as (D1748).
-export function mapKeyRepTy(k: i32) {
-  if tyIsPrimNamed(k, "i32") { return TY_I32 }
-  if tyIsPrimNamed(k, "string") { return TY_STR }
-  if tyIsPrimNamed(k, "i64") { return TY_I64 }
-  if tyIsPrimNamed(k, "f64") { return TY_F64 }
-  if tyLitUnionHashesI32(k) { return TY_I32 }
-  // A lone string literal is stored as its one-member set, which hashes as that set does (D16367).
-  if k >= 0 && k < T.tys.length {
-    const kt = tyAt(k)
-    if kt is TyLit && kt.litKind == "str" { return TY_I32 }
-  }
-  // A numeric literal union over `i64` reps as that base, so it hashes as an i64 key.
-  if numLitUnionBaseTy(k) == TY_I64 { return TY_I64 }
-  if numLitUnionBaseTy(k) == TY_F64 { return TY_F64 }
-  return -1
-}
 
 // Whether every map in type `own` is keyed as the one at its place in type `pt`, through lists,
 // `| null` and map values: a key no hole leaves open is the value's own.
@@ -148,9 +125,8 @@ export function mapKeyKindOfTy(k: i32): i32 {
   return MAP_KEY_STR
 }
 
-// The decision form of `mapKeyRepTy` — can the map rep hash this key at all. The caller that says
-// no resolves the annotation to -1 and reports the unsupported-key diagnostic
-// (`checkLetDeclNode`, `checkInferredMapKey`).
+// Whether the map rep hashes concrete key type `k`: the built table, never a type variable. An
+// admission asks `admits(k, "key")`; this answers what a concrete key is.
 export function mapKeyTySupported(k: i32) { return mapKeyRepTy(k) >= 0 }
 
 export function cellTagOfTy(t0: i32): string {
