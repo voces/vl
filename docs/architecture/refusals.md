@@ -114,8 +114,12 @@ the contract (annotate the binding).
   A `void` value an un-annotated callee's discarded tail made carries that callee's note
   (diagnostics.md D2.6, `compiler/check_relate_core.vl:voidCalleeNote`) in both builders;
   `compiler/check_relate_core.vl:voidValueErr` attaches the note's fix position, and adds the note
-  to any void-read sentence the builders did not make. The note's producer decides the value is a
-  `void` call and asks `compiler/check_scopes.vl:calleeFnOfDecl` which function that call runs.
+  to any void-read sentence the builders did not make, for a value whose type mentions `void`, at
+  the raises that go through it. The note's producer finds the `void` call a value reads (through
+  `??`, an un-annotated `const`, and a value `if`'s arms, nested ones included) and asks
+  `compiler/check_scopes.vl:calleeFnOfDecl` which function it runs;
+  `compiler/check_relate_core.vl:voidConstAliasFn` follows un-annotated `const` aliases of a
+  function, which no assignment can re-point.
 - **Readers** (render or count it): the driver's diagnostic accessors
   (`compiler/driver.vl:diagAt` and siblings) for the CLI and the LSP. `vl build`, `vl run` and
   `vl test` print a refusal through `compiler/cli.vl:cliCompileReport`; it and `vl check`'s
@@ -162,6 +166,8 @@ answered with that name, never an edit-distance neighbour.
 
 Partial: checker and emitter refusals are separated, but the wording, origin and reason are not
 carried as data.
+- `voidConstAliasFn` is a second answer to which function a name runs, beside `calleeFnOfDecl`;
+  removed when `calleeFnOfDecl` follows an un-annotated `const` alias of a function.
 - A code point that is not a char literal (`s[i]`, `for ch in s`, a list element) carries no
   provenance, so another language's string method on it gets the `std:fmt` import note.
 - `fitsExprAsWritten` judges a literal's own type before a binding adopts it, so a record literal
@@ -172,9 +178,6 @@ carried as data.
   same line number withholds it; the program is refused by that error all the same.
 - Shared mismatch helpers render a sentence without the call node or the contract, so a refusal
   names the types, not the rule.
-- The void-callee note (D2.6) is still missing at a `?.` read, an `as` cast, a value-`if` arm and
-  a call through a `const` alias of a function; removed when those raises go through
-  `voidValueErr` and `calleeFnOfDecl` follows the alias.
 - Each site chooses its raise: a site that calls `tErr` with a rendered sentence drops
   `mismatchData`, so the payload is per site, not by construction. The member-argument
   (`memberArgErr`) and argument (`argMismatchErr`) raises attach it.
