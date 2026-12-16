@@ -1,0 +1,96 @@
+// A kept unit's lowering runs in the lazy frame its build left (`fbLazyRowsTake`, taken at the
+// prebuild, and `fbLazyRowsPut`, compiler/emit_bytes.vl), so every table `fbResetLazyFrame`
+// empties has to travel: one left behind is re-derived at the lowering, and a planner that opens
+// slots then opens them twice.
+
+import { fail, it } from "std:test"
+import { includes } from "std:array"
+import { indexOfFrom, join, split, startsWith } from "std:str"
+import { env, readOrFail } from "../vl/support/harness"
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+// The body of `export function <name>(` in `src` up to its closing `}` at column 0.
+function body(src: string, name: string): string {
+  const a = indexOfFrom(src, "export function " + name + "(", 0)
+  if a < 0 {
+    fail("want `export function " + name + "(` in compiler/emit_bytes.vl")
+  }
+  const b = indexOfFrom(src, "\n}\n", a)
+  if b < 0 {
+    fail("want `export function " + name + "(` in compiler/emit_bytes.vl")
+  }
+  return src.slice(a, b)
+}
+
+function isIdentStart(c: i32): boolean {
+  return (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c == 95
+}
+
+function isIdent(c: i32): boolean {
+  return isIdentStart(c) || (c >= 48 && c <= 57)
+}
+
+function isSpace(c: i32): boolean {
+  return c == 32 || c == 9 || c == 13 || c == 10
+}
+
+// The globals a body assigns: each line that is leading whitespace, a name, then ` = `.
+function assigned(text: string): string[] {
+  const out: string[] = []
+  for l in split(text, "\n") {
+    let i = 0
+    while i < l.length && isSpace(l[i]) { i = i + 1 }
+    if i == 0 || i >= l.length || !isIdentStart(l[i]) { continue }
+    const start = i
+    while i < l.length && isIdent(l[i]) { i = i + 1 }
+    if !startsWith(l.slice(i, l.length), " = ") { continue }
+    const name = l.slice(start, i)
+    if name != "listIdxScratchBase" { out.push(name) }
+  }
+  return out
+}
+
+function missingFrom(reset: string[], put: string[]): string[] {
+  const out: string[] = []
+  for n in reset {
+    if !includes(put, n) { out.push(n) }
+  }
+  return out
+}
+
+it(
+  "lazy rows: every table the lazy-frame reset empties travels with a kept unit",
+  () => {
+    const src = readOrFail(root() + "/compiler/emit_bytes.vl")
+    const reset = assigned(body(src, "fbResetLazyFrame"))
+    const put = assigned(body(src, "fbLazyRowsPut"))
+    if reset.length < 40 {
+      fail(
+        "want the reset's ~45 tables, got \{reset.length}: " + join(reset, ", "),
+      )
+    }
+    const missing = missingFrom(reset, put)
+    if missing.length > 0 {
+      fail(
+        "want fbLazyRowsPut to restore every table fbResetLazyFrame empties\nmissing: "
+          + join(missing, ", "),
+      )
+    }
+  },
+)
+
+it("lazy rows: the scan sees a table left behind (fault control)", () => {
+  const reset = assigned(
+    "export function r() {\n  liKinds = []\n  fitGrowFn = -1\n",
+  )
+  const put = assigned("export function p() {\n  liKinds = r.lrKinds\n")
+  const missing = missingFrom(reset, put)
+  if join(missing, ",") != "fitGrowFn" {
+    const got = if missing.length == 0 { "none" } else { join(missing, ", ") }
+    fail("want fitGrowFn reported missing, got " + got)
+  }
+})

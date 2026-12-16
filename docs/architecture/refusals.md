@@ -50,6 +50,14 @@ undeclared name, or a member read on a char literal through un-annotated `const`
 undeclared-name read and the member floor (`compiler/check_demands.vl:memberFloorErr`) read it.
 A string, list or map method misspelt is `compiler/check_suggest.vl`'s method tables: a type kind
 gets a rename, a literal's provenance gets a note.
+A name one width suffix away from another, either way (`store` for `storeF64`, `sinF64` for `sin`),
+is one relation, `compiler/missing_import.vl:mimpWidthPartners`. An undeclared name with a partner
+the reading module binds (a binding in scope, a built-in call, a function of its own module, or a
+name it imports, `compiler/missing_import.vl:mimpImportsLocal`) is told that name
+(`compiler/check_node_rules.vl:undeclaredImportRaise`); else the std exports among its partners and
+their import answer it (`compiler/missing_import.vl:mimpStemNote`), and an import's partners in the
+module answer an import (`compiler/missing_import.vl:mimpNearMisses`), each ahead of an
+edit-distance guess.
 
 **The emitter does not halt.** `compiler/emit_bytes.vl:emitFail` records the first failure,
 resets the current output buffer and returns `-1`; emission continues. So every reader of a table
@@ -142,7 +150,9 @@ the contract (annotate the binding).
 A check-clean program refused later for a reason the design does not give, and one mistake
 reported several times in different words. One position wording a type mismatch differently from another,
 or a difference or remedy reaching one position but not its neighbour. A statement boundary decided
-twice, by the parser and by a later pass, with the two disagreeing.
+twice, by the parser and by a later pass, with the two disagreeing. A note that names a different
+function than the one meant: a name one width suffix away from a name in scope or an export is
+answered with that name, never an edit-distance neighbour.
 
 ## Status and gaps
 

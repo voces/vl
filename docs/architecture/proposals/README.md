@@ -33,11 +33,11 @@ with status `planned`, saying what it would replace in "How it would be built", 
 | [`fn-param-key`](fn-param-key.md) | a key entry a function value binds is its solved type; its member set is one separate entry |
 | [`member-at-signature`](member-at-signature.md) | every call through a decided class at signature `s` reaches each member at `s`, converted at the call, never at the delivery site |
 | [`bundle-at-creation`](bundle-at-creation.md) | no place stores a per-signature record of a function value; a call at `sᵢ` reaches `sᵢ`'s entry of its class's one representation |
+| [`join-tail`](join-tail.md) | a join's tail is delivered through the join, once; no tail walk descends into an inner join's tail |
 | [`entry-env`](entry-env.md) | every address-taken unit is reached from the table only through its entry, which forwards the closure's environment and converts the result |
 | [`write-sites`](write-sites.md) | every write to a place reaches every analysis that reads writes, through one enumeration of write sites and of the expressions that carry a value to them |
 | [`shape-walk`](shape-walk.md) | a shape function compiles to ordinary `inst` instances: its type match is decided at the key, an untaken arm is dead there, and a field walk is one sub-key per field |
 | [`field-defaults`](field-defaults.md) | a field's default is part of the record type's structure, read only by an object literal |
-| [`trig-names`](trig-names.md) | an undeclared stem of width-suffixed std exports is answered with those exports and the import |
 
 ## Lifecycle
 

@@ -1,0 +1,185 @@
+// A compacted unit shares one empty map per side-table type (`irCompact`, compiler/ir.vl), so a
+// write to an `IrFn` map field after its unit is kept would land in every unit holding it. The
+// files that run on kept units write none: no index-assign, `set`, `delete` or `clear` on any map
+// field. Every map field of `IrFn` is listed here, so a new one has to be classified. The runtime
+// half is `irSharedEmptiesHeld`, checked after each lowering.
+
+import { fail, it } from "std:test"
+import { IoError, listDir } from "std:fs"
+import { includes, sorted } from "std:array"
+import { indexOfFrom, join, split, startsWith, trim } from "std:str"
+import { env, readOrFail } from "../vl/support/harness"
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+// Every map-typed field of `IrFn`: written by the builder and the passes, before a unit is kept.
+const MAP_FIELDS = [
+  "irBoxRetagged", "irCloFieldRetag", "irFactInt", "irFactKidTy", "irFactTy",
+  "irGlobalAt", "irGlobalHeld", "irGlobalStoreTy", "irIdxRowAt", "irInlEff",
+  "irInlStmt", "irInlTemp", "irLocalAt", "irPushRecv", "irReadAgain",
+  "irReadBoxed", "irReadElem", "irReadField", "irReadOpt", "irReadVar",
+  "irRecHeap", "irRepValtype", "irRowOpens", "irRowRep", "irSiteArmAt",
+  "irSkipBase", "irSpanEnds", "irSpansAt", "irSpreadPair", "irStrViews",
+  "irVarHeap", "irVarHeldIds", "irVarPlaceHeld", "irVarRow",
+]
+
+function isLower(c: i32): boolean { return c >= 97 && c <= 122 }
+
+function isAlpha(c: i32): boolean { return isLower(c) || (c >= 65 && c <= 90) }
+
+function isWord(c: i32): boolean {
+  return isAlpha(c) || (c >= 48 && c <= 57) || c == 95
+}
+
+// The files that run on kept units: `ir_lower[a-z_]*.vl`, `ir_graph_rows.vl`, `ir_callgraph.vl`.
+function afterKeep(n: string): boolean {
+  if n == "ir_graph_rows.vl" || n == "ir_callgraph.vl" { return true }
+  if !startsWith(n, "ir_lower") || n.length < 11 { return false }
+  if n.slice(n.length - 3, n.length) != ".vl" { return false }
+  let i = 8
+  while i < n.length - 3 {
+    if !isLower(n[i]) && n[i] != 95 { return false }
+    i = i + 1
+  }
+  return true
+}
+
+// Whether `rest` (the text after `.<field>` with a word boundary) is a write.
+function writeAfter(rest: string): boolean {
+  if startsWith(rest, ".set(")
+    || startsWith(rest, ".delete(")
+    || startsWith(rest, ".clear(") {
+    return true
+  }
+  if !startsWith(rest, "[") { return false }
+  const close = indexOfFrom(rest, "]", 1)
+  if close < 0 { return false }
+  let i = close + 1
+  while i < rest.length && (rest[i] == 32 || rest[i] == 9) { i = i + 1 }
+  if i >= rest.length || rest[i] != 61 { return false }
+  return i + 1 >= rest.length || rest[i + 1] != 61
+}
+
+function isWriteLine(l: string): boolean {
+  if startsWith(trim(l), "//") { return false }
+  for f in MAP_FIELDS {
+    const needle = "." + f
+    let from = 0
+    while true {
+      const k = indexOfFrom(l, needle, from)
+      if k < 0 { break }
+      const end = k + needle.length
+      if end >= l.length || !isWord(l[end]) {
+        if writeAfter(l.slice(end, l.length)) { return true }
+      }
+      from = k + 1
+    }
+  }
+  return false
+}
+
+// Each write to a map field in `src`, as `line: text`.
+function writesIn(src: string): string[] {
+  const out: string[] = []
+  const lines = split(src, "\n")
+  let i = 0
+  while i < lines.length {
+    if isWriteLine(lines[i]) { out.push("\{i + 1}: " + trim(lines[i])) }
+    i = i + 1
+  }
+  return out
+}
+
+function less(a: string, b: string): boolean { return a < b }
+
+it("ir compact guard: every map field of IrFn is listed", () => {
+  const src = readOrFail(root() + "/compiler/ir.vl")
+  const a = indexOfFrom(src, "export type IrFn = {", 0)
+  const b = if a < 0 { -1 } else { indexOfFrom(src, "\n}\n", a) }
+  if a < 0 || b < 0 { fail("want `export type IrFn = {` in compiler/ir.vl") }
+  const got: string[] = []
+  for l in split(src.slice(a, b), "\n") {
+    if !startsWith(l, "  ir") || startsWith(l, "   ") { continue }
+    let i = 4
+    while i < l.length && isAlpha(l[i]) { i = i + 1 }
+    if i > 4 && startsWith(l.slice(i, l.length), ": {[") {
+      got.push(l.slice(2, i))
+    }
+  }
+  const g = sorted(got, less)
+  const w = sorted(MAP_FIELDS, less)
+  if join(g, ",") != join(w, ",") {
+    const extra: string[] = []
+    for x in g {
+      if !includes(w, x) { extra.push(x) }
+    }
+    const gone: string[] = []
+    for x in w {
+      if !includes(g, x) { gone.push(x) }
+    }
+    const e = if extra.length == 0 { "none" } else { join(extra, ", ") }
+    const o = if gone.length == 0 { "none" } else { join(gone, ", ") }
+    fail(
+      "want IrFn's map fields to be the listed ones\nunlisted: "
+        + e
+        + "\nlisted but gone: "
+        + o,
+    )
+  }
+})
+
+it(
+  "ir compact guard: nothing that runs on a kept unit writes a map field",
+  () => {
+    const names = listDir(root() + "/compiler")
+    if names is IoError { fail("could not list compiler/: " + names.msg) }
+    const files: string[] = []
+    for n in names {
+      if afterKeep(n) { files.push(n) }
+    }
+    const fs = sorted(files, less)
+    if !includes(fs, "ir_lower.vl") {
+      fail("want ir_lower.vl among " + join(fs, ", "))
+    }
+    const bad: string[] = []
+    for n in fs {
+      for w in writesIn(readOrFail(root() + "/compiler/" + n)) {
+        bad.push(n + ":" + w)
+      }
+    }
+    if bad.length > 0 {
+      fail(
+        "want no write to an IrFn map field after keep, got:\n  "
+          + join(bad, "\n  "),
+      )
+    }
+  },
+)
+
+it("ir compact guard: the scan sees each kind of write (fault control)", () => {
+  const planted = [
+    "  lw.irReadVar[ix] = v",
+    "  f.irSpansAt.set(id, at)",
+    "  lw.irRowOpens.delete(k)",
+    "  lw.irReadAgain.clear()",
+  ]
+  const quiet = [
+    "  if lw.irReadVar[ix] == v { }",
+    "  // lw.irReadVar[ix] = v",
+    "  const r = lw.irReadOpt[ix]",
+  ]
+  const got = writesIn(join(planted, "\n"))
+  if got.length != planted.length {
+    fail(
+      "want \{planted.length} planted writes seen, got \{got.length}: "
+        + join(got, " | "),
+    )
+  }
+  const noise = writesIn(join(quiet, "\n"))
+  if noise.length > 0 {
+    fail("want no read counted as a write, got: " + join(noise, " | "))
+  }
+})

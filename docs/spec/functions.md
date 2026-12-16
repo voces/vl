@@ -880,7 +880,9 @@ print(g<Meters>(1.0) == null) // prints true
 > an `infer` pattern, a bounded subject ([T9.13](#t9-13)), a shape function or a passer that holds a
 > lambda or nested function, a call whose vector a hole parameter or a hole-typed lambda leaves
 > open, and a shape function as a value; each is refused as not built yet. A record literal in an
-> arm no instance takes can still fail to build.
+> arm no instance takes can still fail to build. A match whose value is returned takes the instance's
+> arm, and `std:math` is written so; one bound to a local, passed as an argument or under `??`
+> still joins its arms (D19647).
 
 > Cost: an untaken arm is not built, so a match costs nothing at run time. In an arm with several
 > members (`i32 | f64 => x * 2`), an operator on a value of the scrutinee's type resolves through

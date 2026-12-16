@@ -822,7 +822,7 @@ function f(c: M | Q | R): i32 {
 <a id="s7-2"></a>**S7.2** The scrutinee is a union, an integer, a string or a `boolean` ([types.md §T3.2](types.md#t3-2)). A
 float scrutinee is refused. Over an integer or a string the patterns are literals of its type, compared by
 value (a string byte for byte), and a `_` arm is required: the set of values is open. A
-literal named twice is an error.
+literal named twice is a redundant arm ([S7.7](#s7-7)).
 A type parameter, an `infer` name or a walk name as the scrutinee is a type match
 ([functions.md §T9.11](functions.md#t9-11)).
 

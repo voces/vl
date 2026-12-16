@@ -12,7 +12,7 @@ that owns each one. The detail lives in that doc, and each fact has one home.
 > **Keeping this file honest.** This file has rotted five times, each time the same way: prose
 > nothing checked, facts copied from their owning docs, done markers left in place of a deletion,
 > and a ranked table carrying a date and effort units. So it is an index, and
-> [`tests/node/meta/roadmap_honest.ts`](tests/node/meta/roadmap_honest.ts), run by `npm run test:meta` and CI,
+> [`tests/vl-scripts/roadmap_honest.test.vl`](tests/vl-scripts/roadmap_honest.test.vl), run under `vl test` (the `vl scripts tests` row) and CI,
 > reads it and the [`docs/roadmap/`](docs/roadmap/) track docs. The test fails on any of these:
 > - a `D<id>` whose inventory row is closed;
 > - a done marker (a check mark, strikethrough, or DONE/SHIPPED/CLOSED/LANDED as a status);
