@@ -3,7 +3,8 @@
 [Architecture](../README.md) › [Proposals](README.md) › `wasm-embed`
 
 **Status:** partial. Step 1 is built: `std:wasm` with the "none" kind, its seven floor rows on the
-native host, and the census and suites it ported. Steps 2 to 4 are planned, so `wasmGlobal`,
+native host, and the census and suites it ported; step 2's differential is ported on it. Steps 3
+and 4 are planned, so `wasmGlobal`,
 `wasmRecorded`, `wasmStdout` and the other two kinds are not exported, and the instruments that need
 them stay TypeScript. Children: [consumers](wasm-embed-consumers.md).
 
@@ -251,7 +252,7 @@ Each step lands its exports together with the consumer that needs them.
    `probe-rollback-census`, `pin_guard`, `probe_rollback`, then `cli_args_entry` and the
    import-free seed suites ([consumers](wasm-embed-consumers.md) names those still to port).
 2. `shared-instance-diff` and `shared_instance_diff`. Their `--jobs` mode starts its shards at
-   once, which `std:process` cannot do yet; until it can, the workflow starts the shards.
+   once, which `std:process` cannot do yet; until it can, `sh` starts the shards.
 3. `wasmGlobal` and "program" with `wasmStdout`: `alloc-census` in both modes, after which its
    callers (`self-compile-time.sh`, `bench-fuel.vl` and the CI job) switch to the VL script.
 4. "recorder" and `wasmRecorded`: `fn-coverage`, whose `--jobs` waits on starting processes

@@ -473,7 +473,7 @@ grading its mutant SURVIVED.
 
 The LSP, the playground and the case suite compile many programs on one instance, so compiler
 state one program leaves is a clause-1 defect for the next. The shared-instance differential
-(`tests/node/shared_instance_diff.ts`, the whole corpus on the sweep) catches it by behaviour.
+(`tests/vl-instruments/shared_instance_diff.test.vl`, the whole corpus on the sweep) catches it by behaviour.
 Two ratchets in `tests/vl-scripts/checker_state_ratchet.test.vl` catch it by shape:
 
 * **checker state:** a `compiler/check_*.vl` global that no function on the per-compile reset
