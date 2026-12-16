@@ -3,7 +3,7 @@
 # --tsv` read at the base's tree and at this one, graded by `arch-ratchets.vl --compare --owner
 # fnrep-holds:`. A reason that rose must be named, with its exact rise, as row
 # `fnrep-holds:<reason>` in an entry this change adds under scripts/ratchet-ledger.d/. No committed
-# baseline (coordinator ruling, 2026-12-05). The base is arch-ratchets-check.sh's (same knobs:
+# baseline (coordinator ruling, 2026-12-05). The base is arch-ratchets-check.vl's (same knobs:
 # RATCHET_BASE, RATCHET_BASE_REF). Run it from the checkout root.
 #
 #     scripts/fnrep-holds-check.sh [--compiler <seed.wasm>]
@@ -12,7 +12,7 @@
 # when set, is this tree's shadow compiler, already built. `$FNREP_HOLDS_BASE_TSV`, when set, caches
 # the base reading: a non-empty file there is read instead of measuring, and an absent one is written.
 # Kind: ratchet
-# Siblings: scripts/arch-ratchets-check.sh reads text counters with no compile; this reading needs a
+# Siblings: scripts/arch-ratchets-check.vl reads text counters with no compile; this reading needs a
 # shadow build per side, so it runs only where CI's fnrep-shadow job runs.
 set -euo pipefail
 
@@ -23,11 +23,11 @@ case "$VL" in /*) ;; *) VL="$ROOT/$VL" ;; esac
 SEED="$ROOT/build/vl-compiler.wasm"
 if [ "${1:-}" = --compiler ] && [ $# -gt 1 ]; then SEED="$2"; fi
 case "$SEED" in /*) ;; *) SEED="$ROOT/$SEED" ;; esac
-BASE=$("$HERE/arch-ratchets-check.sh" --resolve | awk '$1 == "base" { print $2 }')
+BASE=$("$VL" run "$HERE/arch-ratchets-check.vl" --compiler "$SEED" -- --resolve | awk '$1 == "base" { print $2 }')
 [ -n "$BASE" ] || { echo "fnrep-holds: no base"; exit 2; }
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/vl-ratchet.XXXXXX")
-cleanup() { if "$HERE/arch-ratchets-check.sh" --guard-ok "$WORK"; then rm -rf -- "$WORK"; fi; }
+cleanup() { if "$VL" run "$HERE/arch-ratchets-check.vl" --compiler "$SEED" -- --guard-ok "$WORK"; then rm -rf -- "$WORK"; fi; }
 trap cleanup EXIT
 
 # The base's compiler, std and population, read by this tree's script.
@@ -47,7 +47,7 @@ VL_BIN="$VL" FNREP_SHADOW_SEED="$SEED" "$VL" run "$HERE/fnrep-shadow.vl" --compi
   > "$WORK/head.tsv" || { echo "fnrep-holds: the head reading failed"; cat "$WORK/head.tsv"; exit 1; }
 
 ENTRIES=()
-while IFS= read -r f; do [ -n "$f" ] && ENTRIES+=("$f"); done < <("$HERE/arch-ratchets-check.sh" --entries "$BASE")
+while IFS= read -r f; do [ -n "$f" ] && ENTRIES+=("$f"); done < <("$VL" run "$HERE/arch-ratchets-check.vl" --compiler "$SEED" -- --entries "$BASE")
 echo "fnrep-holds: base $BASE; entries this change adds: ${#ENTRIES[@]}"
 "$VL" run "$HERE/arch-ratchets.vl" --compiler "$SEED" -- --compare "$WORK/base.tsv" "$WORK/head.tsv" \
   --owner fnrep-holds: "${ENTRIES[@]}"

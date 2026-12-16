@@ -690,7 +690,7 @@ diagnostics, reported under the gate its re-check's are.
 ## How it is checked
 
 - `scripts/arch-ratchets.vl` counts reads of each type producer (the column, the elaboration's
-  typing readers, mono's re-check) against the change's measured base (`scripts/arch-ratchets-check.sh`); each
+  typing readers, mono's re-check) against the change's measured base (`scripts/arch-ratchets-check.vl`); each
   may only fall.
 - `tests/vl/inst_keys.test.vl` and `tests/vl/instance_split_pin.test.vl` pin how instance keys
   split and merge; `tests/vl/inst_ty_census_frame.test.vl` pins that a frame read answers at its

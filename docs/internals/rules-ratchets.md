@@ -23,7 +23,7 @@ each rule is in [`working-rules-evidence.md`](working-rules-evidence.md), under 
   `scripts/self-compile-ledger.txt` (fuel, commit, PR, mechanism); a baseline the ledger's last line
   does not name reds. The coordinator rules on a drift refresh; past **+3%** cumulative it first
   attributes the rise to PRs by measurement and names that in the line ("Fuel drift", below).
-* **Architecture ratchets are gated against a measured base:** `scripts/arch-ratchets-check.sh`
+* **Architecture ratchets are gated against a measured base:** `scripts/arch-ratchets-check.vl`
   (the gate's `arch ratchets` row) runs HEAD's counters (`scripts/arch-ratchets.vl`) over the
   change's base and over its tree: `hole*` functions, `inferQuiet` references, IR decline templates,
   names `ir_build.vl` imports from legacy, staging-helper references, the frozen files' functions,
@@ -105,7 +105,7 @@ Why: [evidence](working-rules-evidence.md#comments).
 
 ## Architecture ratchets
 
-`scripts/arch-ratchets-check.sh` (the gate's `arch ratchets` row, and CI's `checks` job) holds
+`scripts/arch-ratchets-check.vl` (the gate's `arch ratchets` row, and CI's `checks` job) holds
 counts that may only fall against the same counts measured at the change's base: HEAD's counters
 over the merge-base's tree (a master push: its own first parent, so a rise two merged PRs make
 together reds the commit that made it; a stacked PR: the merge-base with its base branch, so the
@@ -208,7 +208,7 @@ lines are not edited.
 
 **Each master commit's fuel is recorded after merge** (coordinator ruling, 2026-12-05, after the
 drift between #11583 and #11786 was found partly unsplittable): `master-fast`'s `fuel-record` job
-(`scripts/fuel-record.sh`) measures the commit's self-compile at its plain fixpoint and posts commit
+(`scripts/fuel-record.vl`) measures the commit's self-compile at its plain fixpoint and posts commit
 status `self-compile-fuel` with the reading and its delta on the nearest recorded first-parent
 ancestor, plus a run-summary line. A coalesced range that rose past 0.3% is bisected, each midpoint
 measured and posted, so a merge race or a pull request whose ci-cost had no base master can no
