@@ -2,56 +2,91 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `join-tail`
 
-**Status:** planned. Open row: [D19650](../../internals/inventory/D19650.md).
+**Status:** planned.
 
-**Spec:** none new. The delivered value is unchanged; this is the checker's cost and record shape.
+**Spec:** none new. The delivered value is unchanged; this is the checker's cost and the shape of
+the facts it records about a join's leaves.
 
-**Invariant.** A value `if` or `match` records its leaves once, when it is checked. A leaf's
-join-delivered destination is a reference to its innermost join, and a reader follows the
-references outward to the outermost join that delivers it. No walk of a join's tail descends into
-an inner join's tail.
+**Invariant.** No join's check re-walks an inner join's tail. A join's direct tail (`joinTail`) is
+computed once, structurally. Every fact about a join's leaves is recorded once per join, at that
+join's own type, and is read through the chain of joins that deliver the leaf. No leaf keeps its own
+copy of a fact a join recorded.
+
+**Class.** No check-time fact about a join's leaves costs more than one visit per leaf per join
+nesting level that changes the fact.
 
 ## Prevents by construction
 
-Every join's check walks its whole value tail through every inner join, so a nest of depth d costs
-about d²/2 visits per walker. That is linear-per-level, quadratic overall, and near-cubic where a
-walker runs a second tail walk for each spine node. Today the walkers are:
+Every `if` or `match` check walks its whole value tail through every inner join and writes each
+leaf's facts again at its own type. A nest of depth d costs about d²/2 visits per walker, and a
+walker that runs a second tail walk per spine node costs d³/6. Skipping an inner join's stamp
+cannot fix this exactly, because the stamp's facts read and append to per-leaf state (the table
+below).
 
-- the leaf delivery stamp, `compiler/check_fit_rules.vl:recordLeafCtxTy` through `valueTailSplit`;
-- the literal adoption walks, `compiler/check_num_adopt.vl:numLitAdoptJoin`, `numLitJoinSpineSync`
-  and `numLitJoinKeepsTy`;
-- `compiler/check_fit_rules.vl:adoptJoinArmIn`, `numInnerJoinsStamp`;
-- `compiler/check_nj_join.vl:valueLitState`, through `compiler/ast.vl:tailLeavesWalk`.
+## Relation to other pages
 
-A shortcut that skips an inner join's stamp is not exact. The stamp appends to logs an instance
-folds (`compiler/check_elab_cap.vl:adoptCallPush`, `compiler/check_fit_rules.vl:boxWriteNote`), so
-each of the d²/2 stamps is an observable entry. The shortcut was measured and parked: it made
-statement nests linear (176M to 30M fuel at depth 400) with no corpus difference.
+- **[inst](../inst/README.md)** documents the per-leaf template-delivery facts (`ctxTyStampOne`,
+  `nodeBoxWrites`, `nodeCtxFrom`, `recordJoinLeafCtxTy`) and their instance fold (`instBoxIn`).
+  This proposal changes what those facts are keyed by, so it is a step of `inst`'s template
+  delivery; its entries move here when built.
+- **[value-join](value-join.md)** owns which constructs join and what they join to. `joinTail` is
+  the traversal its `joinLeavesOf` and the checker's tail enumerators flatten.
 
 ## Interface
 
-- **`joinTail(j)`**: the join's direct tail: its leaves and its inner joins, computed once when
-  `j` is checked, through block tails, parens and `else if` links (the rules `valueTailSplit` uses
-  today, in one place).
-- **Delivery**: a leaf's destination is `(join, t)`, written once by its innermost join.
-  `nodeCtxTyIxOf(leaf)` follows the join's own destination outward while that join is itself a
-  tail of an enclosing join.
-- **Logs**: a join appends one term per log, for itself, at its own type. An instance folds a
-  leaf's terms in nesting order, innermost first: the order today's stamps append in.
-- **Summaries**: each walker that needs a fact about a join's leaves (a literal state, a width
-  agreement, an adoption) reads a per-join summary composed from `joinTail(j)`'s leaves and its
-  inner joins' summaries.
+- **`joinTail(j)`**: `j`'s direct tail, computed when `j` is first walked and ungated: its leaves,
+  its inner joins (`if`, `match`), and the other links a value passes through: an `else if` link,
+  a loop's `break` values (`lpExitsOf`), a `??` left operand that folds to the left
+  (`coalFoldsToLeft`), and an optional read's parts (`optReadParts`). The links between a leaf and
+  its joins are structural; no gate decides them.
+- **Join terms**: each join records one term per fact at its own type, under the gates today's
+  stamp applies (`litPinN`, `stampsStand`, `templateMuted`, `elabCapLive`, `stampsHeld`). A link
+  with no recorded term is skipped by readers. An `else if` link records its own type, which
+  `numInnerJoinsStamp` delivers today.
+- **Flattening**: `valueTailSplit`, `valueTailLeaves`, `tailValueLeaves`, `castTailLeaves` and
+  `compiler/check_unconsumed.vl:joinLeavesOf` become readers that flatten by composing `joinTail`.
+  No second traversal exists.
+
+The per-leaf facts, each one producer:
+
+| fact | today's merge rule across levels | read through the chain |
+| --- | --- | --- |
+| `nodeCtxTyIx` (destination) | last write wins | the outermost join with a term |
+| `nodeCtxFrom` (box write source) | last write wins; deleted by a non-box write | the outermost join with a box term |
+| `nodeBoxTyIx`, `nodeBoxJoin` | kept when `boxTyKeeps(old, t)` | the fold below, at the template |
+| `nodeBoxWrites` (box write log) | appended, pass-major, innermost first | the fold below, per instance |
+| `nodeNumPair` (`numPairStamp`) | first wide destination wins; reads the previous destination | the innermost wide join's term, unless a union join is outer |
+| atom source (`atomSrcStamp`) | independent of the destination | unchanged, per leaf |
+| `ADOPT_CALL`, `ADOPT_HOLE` terms | the last per (leaf, kind) stands | the outermost join with a term, expanded in tail order |
+| built-literal adoption (`callBuildsRetLits`) | last write wins | the outermost join with a term |
+
+**Box write order.** Today a leaf's `nodeBoxWrites` holds, per check pass, its own writes, then each
+enclosing join's write innermost first, then the outermost delivery's (`recordCtxTy`). Passes
+append in order, because the table is reset only per compile. Under this proposal, each join's term
+is tagged by its pass, and an instance folds pass-major, innermost first within a pass, which
+reproduces today's sequence term for term.
 
 ## How it would be built
 
-1. **`joinTail` and the reference.** Build them, and switch `recordLeafCtxTy` and
-   `nodeCtxTyIxOf` to them. Make the logs per join and fold them per instance. Gate: the corpus
-   oracle, regress.vl, and the inst folds' cases.
-2. **The summaries.** Move `valueLitState`, `adoptJoinArmIn`, `numInnerJoinsStamp` and the
-   `numLitJoin*` walkers onto summaries, deleting their per-join walks and `tailLeavesWalk`'s
-   callers.
+1. **`joinTail`, the terms and the chain read.** Compute `joinTail`, record each fact once per join,
+   and read the table's facts through the chain. The flattening enumerators compose `joinTail`.
+   Gate: the corpus oracle, `regress.vl`, and the `inst` box-fold cases.
+2. **The summaries.** Move each literal walker onto a summary that does not depend on the outer
+   type:
+   - `valueLitState`, which replaces `vloMemo`;
+   - `adoptJoinArmIn`;
+   - `numInnerJoinsStamp`;
+   - `numLitAdoptJoin`, `numLitJoinSpineSync` and `numLitJoinKeepsTy`.
+   A summary stores the set of non-literal leaf types and the width the leaves were last adopted
+   at. Adoption still writes each leaf whose width changes. A leaf's width moves at most the height
+   of the numeric lattice, and an outer join skips an inner join whose leaves already sit at its
+   type, so adoption is amortized linear.
 3. **The guard.** Add scaling pairs for statement and value nests (`i32` and `f64`), each graded
    200 against 50.
 
-Deletes: every per-walker traversal of a join's tail but `joinTail`'s own, so one traversal
-remains where five walkers each run one today.
+## Open questions
+
+- **Re-checks.** A join's term is replaced or appended when the join is re-checked in the same
+  compile. Appending keeps today's pass-major log; replacing drops a pass whose outermost write
+  names nothing, which `boxTyKeeps` keeps today.
+- **Where it lives.** This could be a page of its own or a step of `inst`'s template delivery.
