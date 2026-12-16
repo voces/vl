@@ -156,14 +156,21 @@ member, and the union then never holds a value.
   destination directly, or a list literal its element, takes that type when an arm lands on
   another member than the arms' joined number (`compiler/check_fit_rules.vl:armLandsApart`, read by
   `joinWidensAMember` for `litJoinOf` and `listElemsTakeWant`), so each arm is delivered alone; a
-  join inside it keeps the number its hoisted twin has. The same test keeps such a join from
-  adopting an arm at a float join or reverting an inner `f32` one (`joinArmsDeliveredAlone`,
-  `litArmDeliveredAlone`), so a literal arm keeps its own type, and the box lands it on its literal
-  member only where the checker kept that type. A radix literal's value is read at the width
+  join inside it keeps the number its hoisted twin has, and a list with a spread reads it as one
+  without. The same test keeps such a join from adopting an arm at a float join or reverting an
+  inner `f32` one (`joinArmsDeliveredAlone`, `litArmDeliveredAlone`); a `??` handed a union
+  destination leaves its number-literal default to the join
+  (`compiler/check_operators.vl:coalDefaultAlone`), so a literal
+  arm keeps its own type, and the box lands it on its literal
+  member only where the checker kept that type. Whether an arm is a number literal is `numLitTailsOnly` over its value
+  tails, read alike by `joinWidensAMember`, `armLandsApart` and a list's element delivery
+  (`litArmTakesNumber`): a literal beside a typed arm takes the join's number, for a list its own
+  element join (`adoptOwnTy`), when that join is one number. A radix literal's value is read at the width
   `compiler/check_num_lits.vl:dstIntWidth` gives its destination, a literal member wider than
   `i32` being a 64-bit place: `radixLitAdoptDst` pins it there before the join reads its arms
   (`rootWantPinned`), and `litTyOfExpr` reads the pinned width (`litWide64Of`), so `0xFFFFFFFF`
-  is the member `4294967295`.
+  is the member `4294967295`. A `match` pattern is pinned in the scrutinee's context the same way
+  (`compiler/check_match.vl:checkIntSetArmLit`, `compiler/check_match.vl:matchValPatCover`).
 - **Retag producer**: `compiler/ir_union.vl:unionRetagOf`, the retag a box owes between two union
   types. Reader: `compiler/ir_build.vl:unionRetagged`, which builds `compiler/ir.vl:RBoxRetag`;
   writer: `compiler/wasmEmit.vl:boxRetagPairs`, shared with a `readonly` list's element retag.
@@ -224,9 +231,15 @@ the rep, and several conversions between disciplines are missing.
   since `joinWidensAMember` compares arms with the join only where the join is one number; and the
   float join's number is taken from a typed float tail before the join is typed
   (`joinArmsDeliveredAlone`). Removed when every root join delivers per arm whatever its type.
-- A list literal at a destination places each element at its own nearest member
-  (`listLitNearestArm`), so an integer element beside a typed float lands where a join's literal
-  arm would not. Removed when the list's elements are judged as a join's arms are.
+- A list literal's own element join adopts a literal element at a typed element's float before the
+  destination's literal member is read, and takes no number from a nullable typed element
+  (`compiler/check_container_lits.vl:adoptElemLits`). Removed when that join reads the
+  destination as a join's arms do.
+- A radix `match` pattern names its member by the value its digits spell
+  (`compiler/check_leaf_steps.vl:matchIntPatValue`) while its compare reads the scrutinee's
+  context (`radixLitAdoptDst`), so over a union with an `i32` member beside a wider literal member
+  the arm claims and narrows to the literal member it does not test. Removed when the member is
+  keyed from the pinned value (`litWide64Of`).
 - A bare radix literal element or field is pinned at its destination's width only where that
   destination is a union (`compiler/check_fit_rules.vl:unionPlace`); elsewhere the element-wise
   delivery pins it, and pinning it here too refuses `tests/cases/std/array-sorted.vl` at emit.
@@ -234,10 +247,9 @@ the rep, and several conversions between disciplines are missing.
 - A radix literal in an inner join is read at `i32`, not at a wide literal member, since the inner
   join is typed before the root delivers it (a float- or string-joined root alike). Removed when a
   nested join's leaves are read at their hoisted twin's width as one decision.
-- A `??` delivered to a union is lowered as one value at its left side's number, so a literal
-  default is built there, and a list literal with a spread is typed before its destination is
-  read. Removed when the `??` is delivered arm by arm and `listElemsTakeWant` reaches the spread
-  list.
+- A spread of a list whose elements are boxed at another union than the target's has no
+  element retag (`array spread boxed`). Removed when the spread copies each element through
+  `unionRetagOf`, as a list conversion does.
 - The scalar store reads `writeMemberTy` only where it names a number member; a retag between
   union types and a hole's box re-derive the member (`compiler/emit_rep.vl:boxWidenAtomFor`,
   `compiler/ir_build.vl:boxWidenPlanOfRep`, `numNearestOf`), and an integer literal widened to its

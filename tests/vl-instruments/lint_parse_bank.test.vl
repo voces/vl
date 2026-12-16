@@ -1,0 +1,195 @@
+// The parse bank's invariant: `lintSrc` after `checkSrc` reports exactly what `lintSrc` alone
+// reports. `lintSrc` replays the tree the check already built (driver.vl's `vcEpReplay`), which
+// is sound only while every pass that rewrites a node in place either stamps `arenaEpochNow`,
+// retiring the bank, or banks what it replaced. A lowering that does neither is invisible to the
+// corpus and the fixpoint; this file asks the question directly. The programs are chosen for what
+// the check does to the arena: a `match` and a template hole rewrite a slot, a literal-union
+// annotation and an `as` over an alias rewrite a spelling, `__callsite__` appends nodes past the
+// parse's tail, and a deep `is` runs a second pass over a generated fragment.
+
+import { fail, it } from "std:test"
+import { WasmInstance, dropWasm } from "std:wasm"
+import { join } from "std:str"
+import { call, freshSeed, push, str } from "../vl/support/seed"
+
+type Case = { name: string, src: string }
+
+// Every lint finding of `src` on `i`, as one comparable string; a check first when `check`.
+function findings(i: WasmInstance, src: string, check: boolean): string {
+  const _r = call(i, "srcReset", [])
+  push(i, "srcPush", src)
+  if check { const _c = call(i, "checkSrc", []) }
+  const n = call(i, "lintSrc", [])
+  if n < 0 { return "PARSE ERROR" }
+  const rows: string[] = []
+  let k = 0
+  while k < n {
+    const code = str(i, "lintCodeLen", "lintCodeByte", [k])
+    const sev = str(i, "lintSevLen", "lintSevByte", [k])
+    const line = call(i, "lintLine", [k])
+    const col = call(i, "lintCol", [k])
+    const end = call(i, "lintEnd", [k])
+    const msg = str(i, "lintMsgLen", "lintMsgByte", [k])
+    rows.push("\{code}|\{sev}|\{line}|\{col}|\{end}|\{msg}")
+    k = k + 1
+  }
+  return join(rows, "\n")
+}
+
+// Each case is a whole program; the name says which arena write it exercises.
+const CASES: Case[] = [
+  {
+    name: "plain",
+    src: "function f(a: i32): i32 { return a + 1 }\n"
+      + "let unusedOne = 2\n"
+      + "print(f(3))\n",
+  },
+  {
+    name: "match desugar (a slot rewrite)",
+    src: "type Move = { x: i32 }\n"
+      + "type Stop = { why: string }\n"
+      + "type Cmd = Move | Stop\n"
+      + "function go(c: Cmd): i32 {\n"
+      + "  return match c {\n"
+      + "    Move{x} => x\n"
+      + "    Stop => 0\n"
+      + "  }\n"
+      + "}\n"
+      + "print(go({ x: 7 }))\n",
+  },
+  {
+    name: "int match desugar",
+    src: "function pick(n: i32): string {\n"
+      + "  return match n {\n"
+      + "    1 => \"one\"\n"
+      + "    2 => \"two\"\n"
+      + "    _ => \"many\"\n"
+      + "  }\n"
+      + "}\n"
+      + "print(pick(2))\n",
+  },
+  {
+    name: "template hole (a slot rewrite)",
+    src: "function name(): string { \"vl\" }\n" + "print(`hello ${name()}`)\n",
+  },
+  {
+    name: "literal union annotation (a spelling rewrite)",
+    src: "type K = \"a\" | \"b\"\n"
+      + "const k: K = \"a\"\n"
+      + "function take(v: K): string { return v }\n"
+      + "print(take(k))\n",
+  },
+  {
+    name: "alias cast (an `as` spelling rewrite)",
+    src: "type W = f64\n" + "const w: W = 2.5\n" + "print((w as W) + 1.0)\n",
+  },
+  {
+    name: "callsite default (appended nodes)",
+    src: "function where(loc: { file: string, line: i32, col: i32 } = __callsite__): string {\n"
+      + "  loc.file + \":\" + i32ToStr(loc.line)\n"
+      + "}\n"
+      + "print(where())\n",
+  },
+  {
+    name: "fused generic close (the parser splits a token)",
+    src: "type Box<T> = { v: T }\n"
+      + "const b: Box<i32>= { v: 41 }\n"
+      + "const c: Box<Box<i32>>= { v: b }\n"
+      + "let unusedOne = 2\n"
+      + "print(c.v.v + 1)\n"
+      + "print(c is Box<Box<i32>>== true)\n",
+  },
+  // D18337: the checker's rewrites a replay must not lint. Each is a false finding on a bank
+  // that survives them.
+  {
+    name: "ambient-name rename (a declaration renamed in place)",
+    src: "type Foo = { v: i32 }\n"
+      + "function fromCodePoints(self: Foo) { return self.v + 100 }\n"
+      + "const f: Foo = { v: 10 }\n"
+      + "print(f.fromCodePoints())\n",
+  },
+  {
+    name: "receiver-overload set (a callee renamed in place)",
+    src: "type A = { x: i32 }\n"
+      + "type B = { s: string }\n"
+      + "function describe(self: A): string { return \"A\" }\n"
+      + "function describe(self: B): string { return \"B\" }\n"
+      + "const a: A = { x: 1 }\n"
+      + "print(describe(a))\n",
+  },
+  {
+    name: "record `is` content check (a child pointed at an appended row)",
+    src: "type R = { v: string | null }\n"
+      + "type Q = { v: \"a\" | \"b\" }\n"
+      + "function onR(r: R): boolean { return r is Q }\n"
+      + "print(onR({ v: \"a\" }))\n",
+  },
+  {
+    name: "inline literal union (a declaration pushed onto the program)",
+    src: "function at(n: i32): \"a\" | \"b\" { if n > 0 { return \"a\" } else { return \"b\" } }\n"
+      + "const s = at(1)\n"
+      + "print(s)\n"
+      + "s\n",
+  },
+  {
+    name: "a generic instantiated at never (the checker's never-call marks)",
+    src: "function fail(): never { __trap__(\"boom\") }\n"
+      + "function call<T>(f: () => T) {\n"
+      + "  f()\n"
+      + "  print(\"returned\")\n"
+      + "}\n"
+      + "call(fail)\n",
+  },
+  {
+    name: "unused everything (a finding-heavy program)",
+    src: "import { fmtI32 } from \"std:fmt\"\n"
+      + "function dead(a: i32): i32 { return a }\n"
+      + "let never = 1\n"
+      + "let used = 2\n"
+      + "print(used)\n",
+  },
+]
+
+for c in CASES {
+  it("parse bank: lint after check == lint alone — " + c.name, () => {
+    // One instance for both arms: a fresh instance per arm would also pass with the bank
+    // permanently dead, which is the failure this file exists to see.
+    const i = freshSeed()
+    const alone = findings(i, c.src, false)
+    const afterCheck = findings(i, c.src, true)
+    i.dropWasm()
+    if alone != afterCheck {
+      fail(
+        "lint findings differ with a preceding checkSrc\n--- lint alone ---\n"
+          + alone
+          + "\n--- after check ---\n"
+          + afterCheck,
+      )
+    }
+  })
+}
+
+// A program the check rewrites and one it does not, back to back on one instance: a bank that
+// survived a second program's parse would answer here.
+it("parse bank: a second program does not inherit the first's tree", () => {
+  const i = freshSeed()
+  const want: string[] = []
+  for c in CASES { want.push(findings(i, c.src, false)) }
+  const got: string[] = []
+  for c in CASES { got.push(findings(i, c.src, true)) }
+  i.dropWasm()
+  let k = 0
+  while k < want.length {
+    if want[k] != got[k] {
+      fail(
+        "program \{k} ("
+          + CASES[k].name
+          + ") differs after a run of every other program\n--- want ---\n"
+          + want[k]
+          + "\n--- got ---\n"
+          + got[k],
+      )
+    }
+    k = k + 1
+  }
+})

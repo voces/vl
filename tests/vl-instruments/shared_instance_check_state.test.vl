@@ -1,0 +1,54 @@
+// A checker instance outlives one program (the LSP, the case suite's shared module), so no check
+// state may carry a fact of the last program into the next (D18108). The record storage rule's
+// flag was left set by a program that judged a pair storing a field differently, and the next
+// program's first record lift read it with the old field name.
+
+import { fail, it } from "std:test"
+import { WasmInstance, dropWasm } from "std:wasm"
+import { join } from "std:str"
+import { call, caseText, freshSeed, stage, str } from "../vl/support/seed"
+
+const LIFTED = "type A = { v: i32 }\n"
+  + "type B = { s: string }\n"
+  + "type C = { v: i32, s: string }\n"
+  + "function g(a: A | B): string { match a { A => { return \"A\" } B => { return \"B\" } } }\n"
+  + "const x: C = { v: 7, s: \"a\" }\n"
+  + "const y: B = x\n"
+  + "const z: A = x\n"
+  + "print(g(y))\n"
+  + "print(g(z))\n"
+  + "print(g(x))\n"
+
+// Check `src` on `i`; its diagnostics' messages.
+function check(i: WasmInstance, src: string): string[] {
+  stage(i, src)
+  const out: string[] = []
+  if call(i, "checkSrc", []) == 0 { return out }
+  const n = call(i, "diagCount", [])
+  let k = 0
+  while k < n {
+    out.push(str(i, "diagMsgLen", "diagMsgAt", [k]))
+    k = k + 1
+  }
+  return out
+}
+
+it(
+  "shared instance: a record lift checks the same after another program (D18108)",
+  () => {
+    const before = caseText("unions/layout-family-literal-set-beside-string.vl")
+    const i = freshSeed()
+    const alone = check(i, LIFTED)
+    if alone.length != 0 {
+      fail("want: no diagnostics alone; got: " + join(alone, " | "))
+    }
+    const _b = check(i, before)
+    const after = check(i, LIFTED)
+    if after.length != 0 {
+      fail(
+        "want: no diagnostics after another program; got: " + join(after, " | "),
+      )
+    }
+    i.dropWasm()
+  },
+)
