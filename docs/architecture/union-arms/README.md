@@ -144,9 +144,12 @@ member, and the union then never holds a value.
   `compiler/check_assignable.vl`'s `assignableArrLitUnion` and `listArmOfUnionFit` all read it.
   For any other written value it is `compiler/check_relate_core.vl:writeMemberTy`, which the
   [narrow](../proposals/narrow.md) write producer reads. An integer literal lands on the member
-  holding it before any widening, a nested or literal union included (`memberHoldsTy`). The
-  scalar store reads it (`compiler/emit_plan_union.vl:writtenNumMemberKind`), and so does the
-  narrowing after a write (`compiler/check_narrow_flow.vl:writtenValueNarrowTy`).
+  holding it before any widening, a nested or literal union included (`memberHoldsTy`), a radix
+  one read at that member's width (`writtenLitTyOf`). The scalar store reads it
+  (`compiler/emit_plan_union.vl:writtenNumMemberKind`), and so does the narrowing after a write
+  (`compiler/check_narrow_flow.vl:writtenValueNarrowTy`). A join at a destination where a literal
+  arm lands so takes the destination's type (`compiler/check_fit_rules.vl:litJoinOf`), so each arm
+  is delivered alone, as each list element already is.
 - **Retag producer**: `compiler/ir_union.vl:unionRetagOf`, the retag a box owes between two union
   types. Reader: `compiler/ir_build.vl:unionRetagged`, which builds `compiler/ir.vl:RBoxRetag`;
   writer: `compiler/wasmEmit.vl:boxRetagPairs`, shared with a `readonly` list's element retag.
@@ -208,9 +211,6 @@ the rep, and several conversions between disciplines are missing.
   later `match` arm for another: `let x: 1 | 2 | f64 = 2.5; x = 2; match x { 1 => … }` is refused
   with "match pattern `1` is not a member of 2" (spec N4.1's Status). Removed when a `match` arm is judged against the
   declared type.
-- A join's literal arm, a list literal's element and a width-dependent radix literal land at the
-  wider number member: the join and the list literal are boxed at their adapted number, not per
-  value. Removed when each is delivered per value through `writeMemberTy`.
 - A record arm's payload read is decided twice: `compiler/wasmEmit.vl:boxPayloadAs` (with the
   `vidHeapStatic` fast path) and `compiler/ir_union.vl:unionArmOf`'s `uaRead`, both from
   `vidHeapIs`; they agree because the run-time payload test answers wherever a static read would.
