@@ -120,11 +120,11 @@ import {
   ctxElemNodes,
   ctxFieldNames,
   ctxFieldNodes,
+  ctxPlainWrite,
   inferObserved,
   inferObservedLit,
   inferObservedLitSet,
   inferObservedSet,
-  jtSettle,
   listCopyTyIx,
   listRecCopyNote,
   litRetUnionIx,
@@ -645,12 +645,16 @@ import {
 } from "./check_type_shape"
 import { objSigSame } from "./check_union_arm_msgs"
 import { mkJoinUnionTy, mkUnionTy } from "./check_union_mint"
+import { jtSettle } from "./check_jt_state"
 import {
-  jtCandsOf,
+  jtAtomInstall,
+  jtCandsInto,
   jtLink,
   jtTailCands,
   jtTermAdd,
+  jtTermWrite,
   numKindOfTy,
+  numPairStep,
 } from "./check_join_tail"
 import { isWideLitJoin, mkWideStrLitTy } from "./check_wide_lits"
 import {
@@ -10775,7 +10779,7 @@ export function recordLeafCtxTy(ix: i32, t: i32): i32 {
   const e = nodeAt(ix)
   if e is Paren { return recordCtxTy(e.parInner, t) }
   if !(e is IfStmt || e is Block || e is MatchExpr) { return 0 }
-  if !(e is Block) && !elabCapLive() {
+  if !elabCapLive() {
     const ents: i32[] = []
     const kinds: i32[] = []
     joinTail(ix, false, ents, kinds, null)
@@ -10795,7 +10799,8 @@ export function recordLeafCtxTy(ix: i32, t: i32): i32 {
 }
 
 // Whether a join's delivery at `t` is one term on the join (join-tail): the program's check, at a
-// closed type that is no union, where each node under the join takes it alike.
+// closed type that is no union, where each node under the join takes it alike. Exactly the domain
+// of `jtTermWrite`, the per-term step a delivery there writes (`ctxTyStampOne`).
 function jtTermOk(t: i32): boolean {
   return !templateMuted
     && !nodeTyFrameOn()
@@ -10818,7 +10823,9 @@ function joinTermAt(ix: i32, t: i32, ents: i32[], kinds: i32[]): i32 {
     if kinds[i] == JT_LEAF {
       ctxTyStamp(ents[i], t)
     } else if kinds[i] == JT_JOIN {
-      for c in jtCandsOf(ents[i]) ?? [] { ctxTyDeliverAt(c, t) }
+      const cs: i32[] = []
+      jtCandsInto(ents[i], cs)
+      for c in cs { ctxTyDeliverAt(c, t) }
     }
     i = i + 1
   }
@@ -10926,8 +10933,13 @@ function joinEndsInLit(ix: i32): boolean {
 // `ctxTyStamp` for node `ix` alone.
 function ctxTyStampOne(ix: i32, t: i32): i32 {
   jtSettle(ix)
-  const isBox = tyIsUnionDst(t)
   const live = elabCapLive()
+  if !live && jtTermOk(t) {
+    atomSrcStamp(ix)
+    jtTermWrite(ix, t)
+    return 1
+  }
+  const isBox = tyIsUnionDst(t)
   // At the template a destination open under substitution is a box an instance may make.
   const openBox = !isBox && !live && boxTyOpen(t)
   if isBox || openBox { boxExitsStamp(ix, t) }
@@ -10945,12 +10957,12 @@ function ctxTyStampOne(ix: i32, t: i32): i32 {
   ) {
     return 1
   }
-  while nodeCtxTyIx.length <= ix { nodeCtxTyIx.push(-1) }
-  nodeCtxTyIx[ix] = t
   if boxWriteSrc >= 0 && (openBox || isBox && boxTyOpen(t)) {
+    while nodeCtxTyIx.length <= ix { nodeCtxTyIx.push(-1) }
+    nodeCtxTyIx[ix] = t
     nodeCtxFrom[ix] = boxWriteSrc
-  } else if nodeCtxFrom.length > 0 && nodeCtxFrom.has(ix) {
-    nodeCtxFrom.delete(ix)
+  } else {
+    ctxPlainWrite(ix, t)
   }
   if isBox || openBox { boxTyStamp(ix, t) }
   return 1
@@ -10959,20 +10971,30 @@ function ctxTyStampOne(ix: i32, t: i32): i32 {
 // Records the literal set delivered or read node `ix` holds, where its value is one: the instance's
 // type where an elaboration re-checks it, else the program's. The final check's write stands.
 export function atomSrcStamp(ix: i32): i32 {
-  const live = elabCapLive()
+  return atomSrcStampAt(ix, elabCapLive())
+}
+
+// `atomSrcStamp` at the template, for a join term folded into node `ix` (join-tail).
+function atomSrcRefold(ix: i32): i32 { return atomSrcStampAt(ix, false) }
+
+// `atomSrcStamp`, in an instance's re-check where `live`.
+function atomSrcStampAt(ix: i32, live: boolean): i32 {
   if nodeAtomSrcHeld.has(ix) { return 0 }
   let src = if live { elabCapTy[ix] ?? nodeTyIxOf(ix) } else { nodeTyIxOf(ix) }
   if !tyIsAtomSet(src) { src = constLitSetReadTy(ix) }
-  if !tyIsAtomSet(src) { src = asgValueSetTy(ix) }
-  return atomSrcStampAs(ix, src)
+  if !tyIsAtomSet(src) { src = asgValueSetTy(ix, live) }
+  if !tyIsAtomSet(src) { return 0 }
+  if live { return 1 }
+  sparseSet(nodeAtomSrcTyIx, ix, src)
+  return 1
 }
 
 // The set an assignment `ix` yields when its target holds a literal set, whatever its right side
 // reads as; -1 for any other node.
-function asgValueSetTy(ix: i32): i32 {
+function asgValueSetTy(ix: i32, live: boolean): i32 {
   const e = nodeAt(ix)
   if !(e is BinExpr) || e.binOp != "=" { return -1 }
-  const t = if elabCapLive() { elabCapTy[e.binLeft] ?? nodeTyIxOf(e.binLeft) } else { nodeTyIxOf(e.binLeft) }
+  const t = if live { elabCapTy[e.binLeft] ?? nodeTyIxOf(e.binLeft) } else { nodeTyIxOf(e.binLeft) }
   return if tyIsAtomSet(t) { t } else { -1 }
 }
 
@@ -11017,22 +11039,20 @@ function constLitSetReadTy(ix: i32): i32 {
 // previous stamp's; the final check's write stands. An instance's pair is the site's widening.
 function numPairStamp(ix: i32, t: i32): i32 {
   if elabCapLive() { return 0 }
-  const has = nodeNumPair.has(ix)
   const dk = numKindOfTy(t)
   if dk < 3 || dk > 5 {
     // A number boxed into a union is boxed at the arm that holds it (`numUnionPairOf`).
     const uk = numUnionPairOf(nodeTyIxOf(ix), t)
     if uk > 0 { return numCodeStamp(ix, uk) }
-    // A later non-wide stamp would hide an identity pair the previous wide ctx implied.
-    if has { return 0 }
-    const pk = numKindOfTy(nodeCtxTyIxOf(ix))
-    if pk < 3 || pk > 5 { return 0 }
-    nodeNumPair[ix] = pk * 9
-    return 1
   }
-  const sk = numKindOfTy(nodeTyIxOf(ix))
-  if sk == dk && !has { return 1 }
-  nodeNumPair[ix] = sk * 8 + dk
+  const pair = numPairStep(
+    numKindOfTy(nodeTyIxOf(ix)),
+    nodeCtxTyIxOf(ix),
+    nodeNumPair[ix] ?? -1,
+    t,
+  )
+  if pair < 0 { return 0 }
+  nodeNumPair[ix] = pair
   return 1
 }
 
@@ -11302,6 +11322,7 @@ let boxWriteSrc = -1
 // Forgets the join a write in progress names, before every compile (`checkStateReset`).
 export function checkFitRulesStateReset() {
   boxWriteSrc = -1
+  jtAtomInstall(atomSrcRefold)
   return 0
 }
 

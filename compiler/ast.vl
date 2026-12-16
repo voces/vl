@@ -5512,12 +5512,12 @@ export function tailPushBlockTail(p: i32, todo: i32[]): boolean {
 // down nested ones and an arm's block tail, else `ix` itself. A worklist, so a long `else if`
 // chain costs no stack. A block whose tail follows an exit yields nothing (D2234).
 export function tailValueLeaves(ix: i32, out: i32[]) {
-  return jtWalk(ix, false, true, null, out, null)
+  return jtFlat(ix, false, null, out, null)
 }
 
 // `tailValueLeaves`, except that a cast the checker rewrote to its test is one leaf (`castSiteAt`).
 export function castTailLeaves(ix: i32, out: i32[]) {
-  return jtWalk(ix, true, true, null, out, null)
+  return jtFlat(ix, true, null, out, null)
 }
 
 // The kinds of a `joinTail` entry: a value the tail yields, an inner `if` or `match` with a tail
@@ -5534,7 +5534,13 @@ export function joinTailFlat(
   leaves: i32[],
   stopAtCasts: boolean,
 ) {
-  return jtWalk(ix, stopAtCasts, true, spine, leaves, null)
+  return jtFlat(ix, stopAtCasts, spine, leaves, null)
+}
+
+// Each parenthesis the flat tail of `ix` passes through, into `parens`.
+export function joinTailParens(ix: i32, parens: i32[]) {
+  const leaves: i32[] = []
+  return jtFlat(ix, false, null, leaves, parens)
 }
 
 // The direct tail of `ix` (join-tail): from it through parens, block tails and the arms of `ix`
@@ -5548,27 +5554,73 @@ export function joinTail(
   kinds: i32[],
   ends: i32[] | null,
 ) {
-  return jtWalk(ix, stopAtCasts, false, ents, kinds, ends)
+  return jtWalk(ix, stopAtCasts, ents, kinds, ends, null)
 }
 
-// The walk under both: each entry into `a`, its kind into `b` and its range's end into `ends`; or
-// where `flat`, each inner join expanded in place and `ix` an entry, each value into `b` and each
-// `if` or `match` into `a` where it is given. An `else if` link is queued as `-2 - node`.
+// `joinTail` with no casts as leaves, each parenthesis it passes through into `parens`.
+export function joinTailP(
+  ix: i32,
+  ents: i32[],
+  kinds: i32[],
+  ends: i32[],
+  parens: i32[],
+) {
+  return jtWalk(ix, false, ents, kinds, ends, parens)
+}
+
+// The flat walk: each inner join expanded in place, each `if` and `match`, `ix` first, into
+// `spine` where it is given, each value into `leaves`, and each parenthesis passed into `parens`.
+function jtFlat(
+  ix: i32,
+  stopAtCasts: boolean,
+  spine: i32[] | null,
+  leaves: i32[],
+  parens: i32[] | null,
+) {
+  const todo: i32[] = [ix]
+  while todo.length > 0 {
+    const at = jtPeel(todo.pop() ?? -1, parens)
+    const n = if at >= 0 && at < P.nodes.length { nodeAt(at) } else { null }
+    if n == null {
+      // A sentinel or an index past the arena yields nothing.
+    } else if stopAtCasts && (castSites.get(at) ?? false) {
+      leaves.push(at)
+    } else if n is IfStmt {
+      if spine != null { spine.push(at) }
+      todo.push(n.ifThen)
+      if n.ifElse >= 0 { todo.push(n.ifElse) }
+    } else if n is MatchExpr {
+      if spine != null { spine.push(at) }
+      for m in n.matchBodies { todo.push(m) }
+    } else if n is Block {
+      const k = n.blkStmts.length
+      if k == 1 || k > 1 && !stmtAlwaysExits(n.blkStmts[k - 2]) {
+        todo.push(n.blkStmts[k - 1])
+      }
+    } else {
+      leaves.push(at)
+    }
+  }
+  return 0
+}
+
+// The direct walk under `joinTail`: each entry into `a`, its kind into `b`, its range's end into
+// `ends`, and each parenthesis passed into `parens`. An `else if` link is queued as `-2 - node`.
 function jtWalk(
   ix: i32,
   stopAtCasts: boolean,
-  flat: boolean,
-  a: i32[] | null,
+  a: i32[],
   b: i32[],
   ends: i32[] | null,
+  parens: i32[] | null,
 ) {
-  const root = unwrapParen(ix)
+  const root = jtPeel(ix, parens)
   const todo: i32[] = [-2 - root]
   let open: i32[] | null = null
   let count = 0
   while todo.length > 0 {
     const q = todo.pop() ?? -1
-    const at = unwrapParen(if q <= -2 { -2 - q } else { q })
+    const at = jtPeel(if q <= -2 { -2 - q } else { q }, parens)
     const n = if at >= 0 && at < P.nodes.length { nodeAt(at) } else { null }
     let kind = -1
     if n == null {
@@ -5576,17 +5628,15 @@ function jtWalk(
     } else if stopAtCasts && (castSites.get(at) ?? false) {
       kind = JT_LEAF
     } else if n is IfStmt || n is MatchExpr {
-      if q > -2 && !flat {
+      if q > -2 {
         kind = JT_JOIN
       } else {
-        if at != root || flat {
+        if at != root {
           kind = JT_LINK
-          if !flat {
-            const op = open ?? []
-            op.push(count)
-            op.push(todo.length)
-            open = op
-          }
+          const op = open ?? []
+          op.push(count)
+          op.push(todo.length)
+          open = op
         }
         if n is IfStmt {
           todo.push(n.ifThen)
@@ -5605,13 +5655,9 @@ function jtWalk(
     }
     if kind >= 0 {
       count = count + 1
-      if flat {
-        if kind == JT_LEAF { b.push(at) } else if a != null { a.push(at) }
-      } else {
-        if a != null { a.push(at) }
-        b.push(kind)
-        if ends != null { ends.push(count) }
-      }
+      a.push(at)
+      b.push(kind)
+      if ends != null { ends.push(count) }
     }
     const op = open
     if op != null && ends != null {
@@ -5622,6 +5668,19 @@ function jtWalk(
     }
   }
   return 0
+}
+
+// `unwrapParen`, each parenthesis peeled into `parens` where it is given.
+function jtPeel(ix: i32, parens: i32[] | null): i32 {
+  if parens == null { return unwrapParen(ix) }
+  let cur = ix
+  while cur >= 0 && cur < P.nodes.length {
+    const n = nodeAt(cur)
+    if !(n is Paren) { return cur }
+    parens.push(cur)
+    cur = n.parInner
+  }
+  return unwrapParen(cur)
 }
 
 // True if control never falls out of expression `ix`: `stmtAlwaysExits` with its parens peeled.

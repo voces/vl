@@ -31,12 +31,10 @@ import {
   Spread,
   Unary,
   arenaEpochNow,
-  joinTail,
   joinTailFlat,
+  joinTailP,
+  joinTailParens,
   nodeAt,
-  tailPushBlockTail,
-  tailPushIfArms,
-  tailPushMatchArms,
 } from "./ast"
 import { inferQuiet } from "./check_cursor"
 import { tpGradualMember, tyDeliveryHole } from "./check_tp_join"
@@ -110,6 +108,12 @@ import {
 } from "./check_types"
 import { mkUnionTy } from "./check_union_mint"
 import { cwPeel } from "./check_write_scan"
+import {
+  jtLinkFn,
+  jtLinkedJoin,
+  numAdoptSum,
+  numAdoptSumReset,
+} from "./check_jt_state"
 import { i32ListHas } from "./listutil"
 
 // The type an integer literal of an operator tree adopted from its destination or a wide peer
@@ -220,30 +224,21 @@ export function valueTailSplit(ix: i32, spine: i32[], leaves: i32[]) {
 // node it wraps, which the emitter reads in the tail's place once the tail adopted (D16371).
 // An instance's re-check notes each at the type its node has in that instance.
 export function tailParensSync(ix: i32) {
-  const skip: {[i32]: boolean} = Map()
-  return tailParensWalk(ix, skip)
+  if adoptUnrecorded() { return 0 }
+  const parens: i32[] = []
+  joinTailParens(ix, parens)
+  return tailParensNote(parens)
 }
 
-// `tailParensSync` past the joins in `skip`, whose parens their own adoption synced.
-function tailParensWalk(ix: i32, skip: {[i32]: boolean}) {
-  if adoptUnrecorded() { return 0 }
-  const todo: i32[] = [ix]
-  while todo.length > 0 {
-    const at = todo.pop() ?? -1
-    const an = if at >= 0 && at < P.nodes.length { nodeAt(at) } else { null }
-    if an is Paren {
-      todo.push(an.parInner)
-      if inferQuiet {
-        const ct = elabLiveTyOf(cwPeel(at))
-        if ct >= 0 { elabCapNote(at, ct) }
-      } else {
-        const it = nodeTyOf(cwPeel(at))
-        if it >= 0 && at < nodeTyIx.length { adoptTyNote(at, it) }
-      }
-    } else if at >= 0 && at < P.nodes.length && !(skip[at] ?? false) {
-      if !tailPushIfArms(at, todo) && !tailPushMatchArms(at, todo) {
-        tailPushBlockTail(at, todo)
-      }
+// `tailParensSync`'s note of each of `parens`.
+function tailParensNote(parens: i32[]) {
+  for at in parens {
+    if inferQuiet {
+      const ct = elabLiveTyOf(cwPeel(at))
+      if ct >= 0 { elabCapNote(at, ct) }
+    } else {
+      const it = nodeTyOf(cwPeel(at))
+      if it >= 0 && at < nodeTyIx.length { adoptTyNote(at, it) }
     }
   }
   return 0
@@ -607,10 +602,17 @@ export function numLitAdoptJoin(ix: i32, t: i32): i32 {
   if ix < 0 || t < 0 || !stampsStand() || !tyHoldsNonI32Num(t) { return 0 }
   if nodeAt(ix) is ArrayLit { return numLitAdoptBody(ix, t) }
   const sum = !elabCapLive() && !adoptUnrecorded()
+  const root = cwPeel(ix)
+  if sum
+    && !jtLinkedJoin(root)
+    && (nodeAt(root) is IfStmt || nodeAt(root) is MatchExpr) {
+    jtLinkFn(root)
+  }
   const nodes: i32[] = []
   const ends: i32[] = []
   const kind: i32[] = []
-  numJoinTree(ix, t, sum, nodes, ends, kind)
+  const parens: i32[] = []
+  numJoinTree(ix, t, sum, nodes, ends, kind, parens)
   const keeps = numJoinFold(nodes, ends, kind, true, t)
   let heldTo = 0
   let k = 1
@@ -623,15 +625,10 @@ export function numLitAdoptJoin(ix: i32, t: i32): i32 {
     k = k + 1
   }
   numLitJoinSpineSync(nodes, ends, kind, t)
-  const skip: {[i32]: boolean} = Map()
-  k = 0
-  while k < nodes.length {
-    if kind[k] == NJ_HELD { skip[nodes[k]] = true }
-    k = k + 1
-  }
-  tailParensWalk(ix, skip)
-  if sum && numJoinFold(nodes, ends, kind, false, t)[0] {
-    numAdoptSum[ix] = [t, arenaEpochNow()]
+  if !adoptUnrecorded() { tailParensNote(parens) }
+  // A summary stands only where the type-write hook can drop it: on a join its tail is linked to.
+  if sum && jtLinkedJoin(root) && numJoinFold(nodes, ends, kind, false, t)[0] {
+    numAdoptSum[root] = [t, arenaEpochNow()]
   }
   return 0
 }
@@ -649,17 +646,9 @@ const NJ_LEAF = 0
 const NJ_JOIN = 1
 const NJ_HELD = 2
 
-// The joins whose tail adoption left every value and inner join at a type, as [type, arena epoch]:
-// a column write to a node in the tail drops it (`numAdoptSumDrop`).
-let numAdoptSum: {[i32]: i32[]} = Map()
-
-export function numAdoptSumDrop(j: i32) {
-  if numAdoptSum.has(j) { numAdoptSum.delete(j) }
-  return 0
-}
-
 // Appends join `x`'s tail to `nodes` in preorder, `x` first, from `joinTail`: each node's kind and
-// the index past its own; an inner join with a summary at `t` stands alone where `sum`.
+// the index past its own; an inner join with a summary at `t` stands alone where `sum`. Each
+// parenthesis the walked tails pass through goes into `parens`.
 function numJoinTree(
   x: i32,
   t: i32,
@@ -667,6 +656,7 @@ function numJoinTree(
   nodes: i32[],
   ends: i32[],
   kind: i32[],
+  parens: i32[],
 ) {
   const me = nodes.length
   nodes.push(x)
@@ -675,7 +665,7 @@ function numJoinTree(
   const ents: i32[] = []
   const kinds: i32[] = []
   const xe: i32[] = []
-  joinTail(x, false, ents, kinds, xe)
+  joinTailP(x, ents, kinds, xe, parens)
   const loc: i32[] = []
   let i = 0
   while i < ents.length {
@@ -684,7 +674,7 @@ function numJoinTree(
     const s = numAdoptSum.get(e) ?? null
     if kinds[i] == JT_JOIN
       && !(sum && s != null && s[0] == t && s[1] == arenaEpochNow()) {
-      numJoinTree(e, t, sum, nodes, ends, kind)
+      numJoinTree(e, t, sum, nodes, ends, kind, parens)
     } else {
       nodes.push(e)
       kind.push(
@@ -759,7 +749,7 @@ function numLitJoinSpineSync(nodes: i32[], ends: i32[], kind: i32[], t: i32) {
 
 // Clears this module's tables (called from `initChecker`).
 export function numAdoptReset() {
-  numAdoptSum = Map()
+  numAdoptSumReset()
   return litTreeTy = sparseNew(-1)
 }
 

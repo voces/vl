@@ -197,16 +197,10 @@ export function valueIsLitOnly(ix: i32): boolean {
   return valueLitState(ix) == 1
 }
 
-// `valueLitState` per node, kept only while an `else if` chain's tails run, where each link
-// asks about the whole link below it: the memo makes the chain cost one walk (D4557).
-export let vloMemoOn = false
-export function vloMemoOnSet(v: boolean) { return vloMemoOn = v }
-
-export let vloMemo: {[i32]: i32} = Map()
-export function vloMemoSet(v: {[i32]: i32}) { return vloMemo = v }
-
-// Each inner join's `valueLitState` plus one, beside four times the arena epoch it holds at, for the
-// round (`njJoinReset`): an enclosing join reads it in place of the join's tail (join-tail).
+// Each join's and `else if` link's `valueLitState` plus one, beside four times the arena epoch it
+// holds at, for the round (`njJoinReset`): an enclosing join reads it in place of the join's tail
+// (join-tail), and an `else if` chain whose every link asks about the link below costs one walk
+// (D4557).
 let vloJoin: {[i32]: i32} = Map()
 
 // -1 when a value the `if`, `match` or block at `ix` yields does not adapt, 1 when every one
@@ -215,7 +209,9 @@ let vloJoin: {[i32]: i32} = Map()
 function valueLitState(ix: i32): i32 {
   if ix < 0 { return -1 }
   const root = cwPeel(ix)
-  if vloMemoOn && vloMemo.has(root) { return vloMemo.get(root) ?? -1 }
+  const ep = arenaEpochNow()
+  const kept = vloJoin.get(root) ?? -1
+  if kept >= 0 && kept / 4 == ep { return kept % 4 - 1 }
   let st = 0
   const ents: i32[] = []
   const kinds: i32[] = []
@@ -232,7 +228,7 @@ function valueLitState(ix: i32): i32 {
       i = if kinds[i] == JT_LINK { ends[i] } else { i + 1 }
     }
   }
-  if vloMemoOn { vloMemo.set(root, st) }
+  vloJoin[root] = ep * 4 + st + 1
   return st
 }
 
@@ -246,14 +242,11 @@ function valueLeafLitState(at: i32): i32 {
 // The state an inner join or `else if` link `at` holds where it is known, an inner join's computed
 // and kept; 2 for a link with none, whose arms follow it.
 function vloStateAt(at: i32, kind: i32): i32 {
-  if vloMemoOn && vloMemo.has(at) { return vloMemo.get(at) ?? -1 }
-  if kind == JT_LINK { return 2 }
-  const ep = arenaEpochNow()
-  const kept = vloJoin.get(at) ?? -1
-  if kept >= 0 && kept / 4 == ep { return kept % 4 - 1 }
-  const s = valueLitState(at)
-  vloJoin[at] = ep * 4 + s + 1
-  return s
+  if kind == JT_LINK {
+    const kept = vloJoin.get(at) ?? -1
+    return if kept >= 0 && kept / 4 == arenaEpochNow() { kept % 4 - 1 } else { 2 }
+  }
+  return valueLitState(at)
 }
 
 // Whether every value `ix` yields is a list literal or `null`, and one is a list literal.
@@ -467,7 +460,5 @@ export function njJoinReset() {
 // has them (`checkStateReset`).
 export function checkNjJoinStateReset() {
   vloJoin = Map()
-  vloMemo = Map()
-  vloMemoOn = false
   return 0
 }

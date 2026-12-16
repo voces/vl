@@ -1,0 +1,114 @@
+// Join-tail state (join-tail.md), below the checker's core state so that the literal adoption and
+// the core can both read it: the links of each join's tail, the terms on each join, the fold a
+// reader runs first (`jtSettle`), and the adoption summaries. The fold and the link are installed
+// by `check_join_tail.vl`. Does not import the checker.
+import { P, arenaEpochNow } from "./ast"
+
+// Join terms, for the round: each tail entry's join, each join's last term (seq `k + 1`) and one
+// type (-2 for several), each node's last write or fold seq, each join's candidates (`jtCand`, an
+// inner join as `-2 - j`) and link seq, and the nodes linked. `jtSettle` folds a node's newer terms
+// before any reader or writer; an arena rewrite folds every node and drops the links (`jtSync`).
+export let jtParent: i32[] = []
+export let jtTermHead: {[i32]: i32} = Map()
+export let jtTermOne: {[i32]: i32} = Map()
+export let jtTermTy: i32[] = []
+export let jtTermPrev: i32[] = []
+export let jtCands: {[i32]: i32[]} = Map()
+export let jtJoinSeq: {[i32]: i32} = Map()
+export let jtOwnSeq: {[i32]: i32} = Map()
+export let jtLinked: i32[] = []
+export let jtSeq = 0
+let jtEpoch = 0
+export function jtSeqNext(): i32 { return jtSeq = jtSeq + 1 }
+export let jtFoldFn: (ix: i32) => i32 = jtFoldNone
+function jtFoldNone(_ix: i32): i32 { return 0 }
+export function jtFoldInstall(f: (ix: i32) => i32) { return jtFoldFn = f }
+
+// Bumped by every link, term and reset, never reset itself: a memo of the links keyed by it.
+export let jtVer = 0
+export function jtVerBump(): i32 { return jtVer = jtVer + 1 }
+
+// Sizes the parent column to hold node `e`, once to the arena with room past it.
+export function jtParentGrow(e: i32) {
+  if e < jtParent.length { return 0 }
+  const n = if e < P.nodes.length { P.nodes.length } else { e + 1 }
+  const grown: i32[] = __array_new__(n + n / 8, -1)
+  let i = 0
+  while i < jtParent.length {
+    grown[i] = jtParent[i]
+    i = i + 1
+  }
+  return jtParent = grown
+}
+
+// Forgets every link and term: at a round's start, and once each node folded its own. The parent
+// column is kept with each linked entry cleared, so a reset costs the links it drops.
+export function jtReset() {
+  jtEpoch = arenaEpochNow()
+  jtVerBump()
+  if jtLinked.length == 0 && jtTermTy.length == 0 && jtCands.length == 0 {
+    return 0
+  }
+  for x in jtLinked { jtParent[x] = -1 }
+  jtTermHead = Map()
+  jtTermOne = Map()
+  jtTermTy = []
+  jtTermPrev = []
+  jtCands = Map()
+  jtJoinSeq = Map()
+  jtOwnSeq = Map()
+  jtLinked = []
+  jtSeq = 0
+  return 0
+}
+
+// Folds each linked node's terms into its own facts and forgets the links: once the check is
+// done, and when the arena is rewritten, which may move a node out of its join's tail.
+export function jtSettleAll() {
+  jtEpoch = arenaEpochNow()
+  for x in jtLinked {
+    if (jtOwnSeq[x] ?? -1) < jtSeq { jtFoldFn(x) }
+  }
+  return jtReset()
+}
+
+// `jtSettleAll`, the parent column then freed: once the check is done.
+export function jtSettleDone() {
+  jtSettleAll()
+  return jtParent = []
+}
+
+// Drops the links made at an earlier arena epoch, their terms folded first. 1 where it did.
+export function jtSync(): i32 {
+  if jtEpoch == arenaEpochNow() { return 0 }
+  jtSettleAll()
+  return 1
+}
+
+export function jtSettle(ix: i32): i32 {
+  if ix < 0 || ix >= jtParent.length || jtParent[ix] < 0 { return 0 }
+  if jtSync() > 0 || (jtOwnSeq[ix] ?? -1) >= jtSeq { return 0 }
+  return jtFoldFn(ix)
+}
+
+// Links join `j`'s direct tail to it, where it is not linked yet (installed: `jtLink`).
+export let jtLinkFn: (j: i32) => i32 = jtLinkNone
+function jtLinkNone(_j: i32): i32 { return 0 }
+export function jtLinkInstall(f: (j: i32) => i32) { return jtLinkFn = f }
+
+// Whether join `j`'s tail is linked to it, at the arena as it stands.
+export function jtLinkedJoin(j: i32): boolean {
+  jtSync()
+  return jtCands.has(j)
+}
+
+// The joins whose tail adoption left every value and inner join at a type, as [type, arena
+// epoch]: a column write to a node linked under one drops it (join-tail's type-write hook).
+export let numAdoptSum: {[i32]: i32[]} = Map()
+
+export function numAdoptSumDrop(j: i32) {
+  if numAdoptSum.has(j) { numAdoptSum.delete(j) }
+  return 0
+}
+
+export function numAdoptSumReset() { return numAdoptSum = Map() }
