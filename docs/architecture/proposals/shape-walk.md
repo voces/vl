@@ -50,6 +50,8 @@ Complete programs, their output, the refusals and what each call compiles to:
   (`compiler/check_shape_tpl.vl:shapeArmsAbove`), and a reader of the body at a call's bindings
   skips the function's own type arms (`compiler/check_relate_core.vl:ownTypeArms`), so no
   relation at an instance reads a returned value's join over arms that instance does not take.
+- **An `infer` binding read as the outer name it hides.** Each binding is named by identity
+  (`shapeInferName`), so no binding list holds two entries for one spelling.
 - **A read inside an arm typed differently from the instance's read of it.** The arm's receiver
   is read as `readonly E[]` or `string`, a supertype of every `T` that takes the arm, so a read is
   the instance's read with the `infer` names bound (a sub-word element is refused), and no write
@@ -63,6 +65,11 @@ Complete programs, their output, the refusals and what each call compiles to:
     first, to the declaring function and type parameter index, or to the pattern or walk that
     binds an `infer` or walk name (`compiler/check_shape_decl.vl:shapeResolve`). Every reader of a
     subject reads that resolution.
+  - An `infer` binding's name: `compiler/check_shape_record.vl:shapeInferName`, its row's spelling
+    made unique. Its type variable, the discharge's bindings (`armStep`), the key's substitution and
+    the re-check's environment read that name; only a reader of written text (an annotation, a
+    pattern, a subject) reads the spelling, innermost first. A name the pattern writes again fits
+    only the type its `infer` bound (`inferShapeBind`).
   - The node representation: the field walk, the record walk, `x.[f]`, `refuse` and `finish` are
     each a `compiler/ast.vl:ShapeForm`, a node variant every exhaustive match over `Node` names. A
     type match stays a `MatchExpr` and a type test an `IsExpr`, each marked by its row, because
@@ -257,6 +264,7 @@ Complete programs, their output, the refusals and what each call compiles to:
 - `compiler/check_shape_tpl.vl`: a type match and a type test checked at the template
   (`checkShapeTest`), and each arm entered as the owner of its obligations
   (`shapeArmEnter`); the arm loop itself is the match's own (`check_match.vl:checkShapeMatchArms`).
+- `compiler/check_shape_record.vl:shapeInferName`: the name an `infer` binding is read by.
 - `compiler/check_shape_record.vl:shapeArmViewOf`: the type a receiver of an arm's subject is
   read as, which `compiler/check_cstr_rows.vl:tpGradualRecv` answers for a bare type-variable
   receiver.
@@ -399,8 +407,8 @@ construct it cannot build, and each goes with the slice named:
   - *Sub-word elements.* `(infer E)[]` at `u8[]` binds `E` to the element type while the instance
     reads an `i32`, so the discharge refuses a call that binds an `infer` name to a sub-word
     integer, by that contract (`compiler/check_shape_discharge.vl:subWordRefuse`).
-  - *Instances.* The re-check at each key substitutes `T` and each `infer` name
-    (`shapeInferPush`); emit substitutes a key's own bindings only, so a narrowed local typed by
+  - *Instances.* The re-check at each key substitutes `T`, and each `infer` binding under its
+    identity name and its spelling (`shapeInferPush`); emit substitutes a key's own bindings only, so a narrowed local typed by
     an `infer` name waits for INST I3.
   - *Patterns.* The discharge's fit and its bindings are one function over the pattern's banked
     type (`compiler/check_shape_discharge.vl:inferPatBind`), read by `fits`, `armStep` and
@@ -970,7 +978,7 @@ for what it rules (its `Why:` lines); this record keeps the alternatives.
     review (a reused `U` collided with the function's own in the discharge's key).
     - Options: hide the outer name, as S3.3 does for ordinary bindings; refuse it.
     - Decision: hidden until the arm ends, as S3.3 says; a name bound twice in one pattern is
-      refused, S3.3's own one-binding-per-scope rule (owner ruling, 2026-12-16).
+      refused, S3.3's own one-binding-per-scope rule. Owner's ruling.
     - Reason: the `infer` keyword marks a new binding, so a pattern never reads the name as the
       outer type. The binding is named by identity (`compiler/check_shape_record.vl:shapeInferName`),
       the row's spelling made unique, in its type variable, the discharge's key and each

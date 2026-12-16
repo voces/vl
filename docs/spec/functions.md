@@ -686,10 +686,11 @@ its type parameters and a value in scope is refused where a match or test reads 
   - `Set<infer E>`: `E` is the element type ([records.md §T7.2](records.md#t7-2)).
   - `(infer U) | null`: fits when `T` admits `null` and something else, and `U` is `T` without
     `null`.
-  An `infer` name is a new binding. One that reuses a type parameter of the function or of a
-  function enclosing it, or an `infer` name an enclosing arm binds, hides it until the arm ends,
-  as [statements.md §S3.3](statements.md#s3-3) hides any outer name. A pattern binds each `infer`
-  name once.
+  An `infer` name is a new binding: it hides any outer name of the type namespace (a type
+  parameter of the function or of one enclosing it, an `infer` name an enclosing arm binds, or a
+  declared type) until the arm ends, as [statements.md §S3.3](statements.md#s3-3) hides any outer
+  name. A pattern binds each `infer` name once; written again later in the pattern, it names that
+  binding, so `{[infer K]: K}` fits a map whose values have its keys' type.
 - **Bounded.** When the scrutinee or the tested name has a union bound ([T9.13](#t9-13)), the match
   or chain is checked once, at the declaration.
   - A match's arms must cover every member, and neither a match nor a chain may `refuse`: a member
@@ -850,13 +851,24 @@ print(f(null)) // prints none
 ```vl
 function pick<T, U>(x: T, d: U): string {
   return match T {
-    (infer U) | null => if x == null { "none" } else { pick(x, d) } // this `U` hides `pick`'s
-    string => "s"
+    (infer U) | null => if x == null { "none" } else {
+      const y: U = x // this `U` is the arm's, hiding `pick`'s
+      y
+    }
     _ => "plain"
   }
 }
 const a: string | null = "a"
-print(pick(a, 1)) // prints s
+print(pick(a, 1)) // prints a
+```
+
+```vl
+function twice<T>(_x: T): string {
+  return match T {
+    {[infer K]: infer K} => "map" // refused: `K` is bound twice in this pattern; give each `infer` its own name
+    _ => "other"
+  }
+}
 ```
 
 ```vl
@@ -933,8 +945,10 @@ print(g<Meters>(1.0) == null) // prints true
 >
 > An `infer` name hides a type parameter or an enclosing `infer` name it reuses, as a nested type
 > parameter hides an outer one ([S3.3](statements.md#s3-3)): the `infer` keyword marks the name as a
-> new binding, so a pattern never reads it as the outer type (owner ruling, 2026-12-16).
-> TypeScript's `infer U` hides an outer `U` the same way. A pattern binds each name once, as one
+> new binding, so a pattern never reads it as the outer type.
+> TypeScript's `infer U` hides an outer `U` the same way; Rust refuses a generic parameter that
+> shadows another outside a nested item, but VL's `infer` keyword already marks the binding as new,
+> so hiding cannot be misread. A pattern binds each name once, as one
 > scope binds a name once: TypeScript merges the candidates of a repeated `infer`, and VL's binding
 > is one part of `T`.
 >
@@ -977,7 +991,9 @@ function whose unchosen arm is wrong at some instance, and so is making a generi
 shape function too. Which arm a type fits is one-way as well: relaxing the union, `new` or
 distribution exceptions would change which arm existing programs take. A shape function as a
 value at fixed types, and the narrowing a value test on a type parameter gives, are one-way too:
-withdrawing either would refuse programs that use them. A shape function as a value where a type parameter is left open, a lambda in a walk and a function value read by
+withdrawing either would refuse programs that use them. An `infer` name hiding a name in scope is one-way as well: refusing it again
+would refuse the `pick` example, and reading the name as the outer type would change what it means
+in an arm. A shape function as a value where a type parameter is left open, a lambda in a walk and a function value read by
 a walk are refused so that their meaning can be chosen later.
 
 <a id="t9-12"></a>**T9.12** **[planned]** `for field f: F in T { … }` repeats its block once per field of
