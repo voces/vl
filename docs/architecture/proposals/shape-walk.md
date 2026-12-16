@@ -188,14 +188,16 @@ Complete programs, their output, the refusals and what each call compiles to:
   value is read other than as a returned value (an annotated `let`, an argument, an operand, a
   binding later read) takes a name: a gradual type variable of the frame made as an `infer`
   variable is (`tyIsGradualParam` holds), named for its binding site, the match node
-  (`shapeMatchValueName`). It takes none when its arms' types after `valueJoinArmTys` (never an
-  arm dropped) are one type: that join stands, as for uniform `string` arms, and a literal arm
+  (`shapeMatchValueName`). It takes none when its arms' types after `valueJoinArmTys`, with
+  `never`-typed arms dropped, are one type: that join stands, as for uniform `string` arms, and a literal arm
   taking a sibling's width.
-  - At the template a delivery of the name is a deferred row, the existing gradual path
-    (`const r: T = y` with `y: V` passes and defers today). A row holding a match-value name is
-    asked only by the discharge, at a key, with that key's match-value bindings beside its type
-    parameters; a call-site solve skips it as it skips the function's own type arms
-    (`ownTypeArms`), and `bndPush` faults on a reader that would see the name unbound.
+  - At the template a named match's value is delivered once, as the name, a deferred row on the
+    existing gradual path (`const r: T = y` with `y: V` passes and defers today); leaf-by-leaf
+    delivery stays only for a returned match. A row holding a match-value name is owned by that
+    match (`bndOwnerNow`, the match registered in `bndArmFn`), so the existing
+    `bndArmFnOf(fn) >= 0` skips in `argCstrsHold` and `bndNextRow` leave it to the discharge,
+    which asks it at a key with that key's match-value bindings beside its type parameters.
+    `bndPush` faults on a row holding a match-value name whose owner is no match.
   - The discharge records the name at each key: the taken arm's leaves (`valueTailLeaves`) at
     the key's recorded bindings (the arm's `infer` names, and each inner match's name, recorded
     first, after the arm's walk), joined over that arm only. A match the walk does not reach
