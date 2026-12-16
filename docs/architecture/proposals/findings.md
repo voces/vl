@@ -1,53 +1,82 @@
-# Typed findings (`findings`)
+# Findings (`findings`)
 
 [Architecture](../README.md) › [Proposals](README.md) › `findings`
 
 **Status:** planned.
 
-**Spec it would change:** none. [diagnostics.md D3.1](../../spec/diagnostics.md#d3-1) already
-defines a finding (a warning, info or hint with a stable `code`) and lists the codes; this page
-decides only where a finding that needs a fact is raised.
+**Spec it would change:** none. [diagnostics.md D3.1](../../spec/diagnostics.md#d3-1) defines a
+finding (a warning, info or hint with a stable `code`) and lists the codes;
+[D1.3](../../spec/diagnostics.md#d1-3) says taking a finding's advice never changes what a program
+means. This page decides where a finding is decided and how its severity is set.
 
-**Invariant.** Every finding is one row of one table (code, place, message), and its severity is
-read from the code. A finding whose condition reads a type or a write set is raised by the checker
-where that fact is decided; the lint pass reads syntax only.
+**Invariant.** A finding is decided once, by the phase that decides the fact its condition reads,
+and its severity is a function of its code.
+
+[`refusals`](../refusals.md) owns errors and the report's ordering; this page owns how a non-error
+finding is produced and how its severity is set.
 
 ## Prevents by construction
 
-A finding whose syntactic guess disagrees with the checker's type (a `match` advised over a subject
+A finding whose syntactic guess disagrees with the checker's fact (a `match` advised over a subject
 `match` refuses, an `f64` or a union); a finding that names a different severity on two surfaces;
-a lint rule that reports differently on a checked tree and on a re-parse, since the lint pass runs
-over either (`compiler/driver.vl:lintSrcRun`).
+a rule that reports differently on a checked tree and on a re-parse, since the lint pass runs over
+either (`compiler/driver.vl:lintSrcRun`).
 
 ## Interface
 
-- **Producer, typed findings:** one entry, `recordFinding(ix, code, msg)`, the generalisation of
-  `compiler/check_side_rows.vl:recordTestWarning` (once per token and code, never on a generated
-  token). A typed rule judges its condition outside an elaboration, as
-  `compiler/check_operators.vl:fractionExactCastNote` does, so an instance raises nothing its
-  template did not. Its rows are the table `recordTestWarning` fills today.
-- **Producer, severity:** one table from code to severity, the codes D3.1 lists, read by every
-  surface; no reader names a severity of its own.
-- **Producer, syntactic findings:** `compiler/lint.vl`, unchanged, for a rule that reads syntax
-  alone.
-- **Readers:** the CLI's report rows (`compiler/cli.vl`, which today gives each checker side table
-  a severity in its own loop), `--json`, and the LSP, through the driver's accessors.
+- **Producer, a finding the checker decides:** one entry, `recordFinding(ix, code, msg)`, the
+  generalisation of `compiler/check_side_rows.vl:recordTestWarning` (once per token and code, never
+  on a generated token), into one table. A typed rule judges its condition outside an elaboration,
+  as `compiler/check_operators.vl:fractionExactCastNote` does. Its rows roll back with a speculative
+  check, as the `rcoal` rows do today.
+- **Producer, a finding the syntax decides:** `compiler/lint.vl`, once the rules below that read a
+  checked fact leave it.
+- **Producer, severity:** one table from code to severity. A code it does not list is a defect the
+  table refuses, so every code a finding carries is listed in D3.1.
+- **Readers:** the CLI's report rows (`compiler/cli.vl:cliStreamRows` and the row-text reader
+  `compiler/driver.vl:wiRowTextsIn`), `--json`, and the LSP through driver accessors over the one
+  table. A null-handling finding's condition is read from [`narrow`](narrow.md); a write set's from
+  [`write-sites`](write-sites.md).
+- **Not advised:** a finding whose condition a producer answers "unknown" (an open subject, a write
+  the enumeration cannot evaluate) is not raised, so taking its advice cannot change meaning (D1.3).
 
 ## How it would be built
 
-1. The checker's side tables that carry a finding (the dead-`??` and test table, the
-   redundant-annotation table, the inferred-export table) fold into the one table, and the CLI's
-   per-table loops into one loop over it, severity from the code.
-2. A lint rule that needs a fact moves to the checker whole, at the node where the fact is
-   decided; no rule is split between a syntactic guess and a typed filter.
-   - `prefer-match` (`compiler/lint.vl:preferMatchVisit`) moves to the `if` chain's check, and
-     reads its subject's checked type: an integer, string or char subject is advised, any other
-     is not.
-   - A map used as a set is raised at the map binding once its writes are known: its value type is
-     `boolean`, and every write stores `true`. It reads the write enumeration of
-     [`write-sites`](write-sites.md), so it waits on that page's producers.
-3. A checker finding keeps the corpus's grading: `@hint`, `@info` and `@warning` already grade a
-   finding by its text, whichever pass raised it. No gate is added.
+1. The LSP reads the one table through new driver accessors first. Today it reads only the lint
+   sink and the error stream (`lsp/src/wasmChecker.ts`), so a rule moved before this step would lose
+   its editor surface.
+2. The checker's four finding tables fold into one, with the CLI's per-table loops in
+   `cliStreamRows` into one loop, severity from the code:
+   - `rcoal`, written by `recordTestWarning` and directly (`dead-coalesce-default` in
+     `compiler/check_coal.vl`; `dead-non-null-assertion`, `dead-null-test` and
+     `recordDeepRecordEq` in `compiler/check_side_rows.vl`, the last deduplicated per token alone);
+   - the redundant-annotation table, suppressed in a pre-pass (`compiler/check_top_level.vl`);
+   - the inferred-export table;
+   - the `isval` table, whose code is re-derived from whether its message is empty.
+3. Every place that names a severity of its own reads the table: the lint call sites' literals and
+   the CLI's default for an empty one, `fix-declined` in `compiler/cli.vl`, the hints
+   `lsp/src/moduleGraph.ts` mints, and `asSeverity`'s fallback in `lsp/src/wasmChecker.ts`. The codes
+   `rcoal` and `isval` carry beyond D3.1's list (`same-type-members`, `test-cannot-tell`,
+   `deep-record-compare`, `non-home-to-string`, `collapsed-arm-value-test`) are listed there,
+   which is a spec change.
+4. A lint rule that reads a checked fact moves to the checker whole, at the node where the fact is
+   decided; none is split between a syntactic guess and a typed filter:
+   - the rules over the banks `compiler/driver.vl:plusLinksFor` hands the lint
+     (`lintSetPlusLinks` for `prefer-interpolation`, `lintSetStrIndexes` for
+     `byte-as-code-point`, `lintSetScalarReads` for `unused-pure-expression`), each with the
+     syntactic stand-in it uses when no check banked a tree, and the never-returning calls the lint
+     reads by declaration (`markNeverCallsByDecl`);
+   - `prefer-match` (`compiler/lint.vl:preferMatchVisit`), raised only where the `match` it names
+     would check: its subject passes `compiler/check_match.vl:matchScrutKindOk` at the subject's
+     checked type, and every compared literal is admitted as a pattern over that type by the
+     pattern check the `match` arms use, split out as a predicate in this step. An open subject (a
+     hole or a type parameter) is not advised;
+   - a map used as a set, raised at the map binding: its value type is `boolean` and every write
+     [`write-sites`](write-sites.md) enumerates stores `true`. A map any write leaves unknown (an
+     escape, a write through a call, another module's write) is not advised. It waits on that
+     page's producers.
+5. A checker finding keeps the corpus's grading: `@hint`, `@info` and `@warning` grade a finding by
+   its text, whichever pass raised it. No gate is added.
 
 ## Prior art
 
@@ -59,11 +88,10 @@ keeps one report format and one severity per rule.
 ## Cost and reversibility
 
 A finding moved to the checker runs once per check, not per lint run, and costs what its condition
-costs. The lint entry (`compiler/driver.vl:lintSrc`), where no check banked a tree, reports only
-the syntactic findings. Folding the side tables is a two-way door; moving a rule is reversible rule
-by rule.
+costs. The lint entry (`compiler/driver.vl:lintSrc`), where no check banked a tree, reports only the
+syntactic findings. Folding the tables is a two-way door; moving a rule is reversible rule by rule.
 
 ## Open questions
 
-1. Whether the lint entry should run the checker when no check banked a tree, or leave typed
+1. Whether the lint entry should run the checker when no check banked a tree, or leave the checker's
    findings to `vl check` and the LSP's checked tree.
