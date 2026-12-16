@@ -8236,7 +8236,9 @@ export function boxPlanSelf(p: HoleBox, exprIx: i32, fnIx: i32): boolean {
       const si = boxPayloadRowOf(exprIx, fnIx)
       si >= 0 && si < sHeapIdx.length && armSelfAtHeap(p.hbKind, sHeapIdx[si])
     }
-    "null" | "pass" | "memberBox" | "atom" | "atomList" | "lit" | "atomStr" | "atomAsStr" | "nulNiche" | "nulBool" | "refList" | "armLit" | "mapScalar" | "mapBox" | "map" | "nulMap" | "clo" | "recRep" | "ladder" => false
+    // An atom whose heap carries its tag and is built apart (a string) is its own box.
+    "atom" | "lit" | "atomAsStr" => atomArmBuilt(p.hbKind)
+    "null" | "pass" | "memberBox" | "atomList" | "atomStr" | "nulNiche" | "nulBool" | "refList" | "armLit" | "mapScalar" | "mapBox" | "map" | "nulMap" | "clo" | "recRep" | "ladder" => false
   }
 }
 
@@ -8385,7 +8387,7 @@ export function boxNullNew(): i32 {
 export function holeBoxHead(p: HoleBox, exprIx: i32, fnIx: i32): i32 {
   return match p.hbArm {
     "null" => 0
-    "atom" | "atomAsStr" => if atomArmBuilt(p.hbKind) { 0 } else { fbI32Const(scalarTagOfKind(p.hbKind)) }
+    "atom" | "atomAsStr" => if boxPlanSelf(p, exprIx, fnIx) { 0 } else { fbI32Const(scalarTagOfKind(p.hbKind)) }
     "atomList" => fbI32Const(atomListArmTag())
     "rec" | "obj" | "recCopy" => boxHead(p.hbKind, boxPlanSelf(p, exprIx, fnIx))
     "refList" | "armLit" => fbI32Const(p.hbKind)
@@ -8393,7 +8395,7 @@ export function holeBoxHead(p: HoleBox, exprIx: i32, fnIx: i32): i32 {
     "nulMap" => nulMapArmBoxHead(mapBoxTagOf(mapShapeAt(exprIx, fnIx), p.hbKind, exprIx, fnIx))
     "clo" => cloArmBoxHead(p.hbKind, exprIx, fnIx)
     "lit" => {
-      if !atomArmBuilt(p.hbKind) { fbI32Const(scalarTagOfKind(p.hbKind)) }
+      if !boxPlanSelf(p, exprIx, fnIx) { fbI32Const(scalarTagOfKind(p.hbKind)) }
       widenLitAt(exprIx, p.hbKind, fnIx)
     }
     // The niche's stash slot is taken ahead of its value, as legacy's rung takes it.
@@ -8410,8 +8412,9 @@ export function holeBoxTail(p: HoleBox, exprIx: i32, fnIx: i32): i32 {
     "rec" | "obj" | "recCopy" => recBoxNew(p.hbKind, boxPlanSelf(p, exprIx, fnIx))
     "null" => boxNullNew()
     "refList" | "armLit" | "map" | "clo" => boxNewDirect()
-    "atomAsStr" => if atomArmBuilt(p.hbKind) { 0 } else { boxNewDirect() }
-    "atom" | "lit" => if atomArmBuilt(p.hbKind) { 0 } else { atomBoxTail(p.hbKind) }
+    // A value its own box is non-null as delivered: a nullable local narrowed past its null.
+    "atomAsStr" => if boxPlanSelf(p, exprIx, fnIx) { selfArmNonNull() } else { boxNewDirect() }
+    "atom" | "lit" => if boxPlanSelf(p, exprIx, fnIx) { selfArmNonNull() } else { atomBoxTail(p.hbKind) }
     "atomList" => atomBoxTail(p.hbKind)
     "atomStr" => atomNulStrTail(nulAtomWidenTexts(exprIx, fnIx))
     "nulNiche" => nulNicheBoxTail(nulNicheBoxTagOf(p.hbKind, exprIx, fnIx))
@@ -8419,6 +8422,13 @@ export function holeBoxTail(p: HoleBox, exprIx: i32, fnIx: i32): i32 {
     "nulMap" => nulMapArmBoxTail()
     "pass" | "memberBox" | "mapScalar" | "mapBox" | "ladder" | "recRep" => 0
   }
+}
+
+// A value that is its own box, as the union holds it: non-null, outside a constant initializer,
+// where it is already a non-null global.
+function selfArmNonNull(): i32 {
+  if gConstExprEmit { return 0 }
+  return fbRefAsNonNull()
 }
 
 // Whether `emitUnionBoxArg` into `unionTy` under hole box plan `hp` takes no value by the plan and
