@@ -41,10 +41,12 @@ export class VlLoadError extends Error {
  *   readonly exports: Record<string, any>,
  *   u8In(bytes: Uint8Array): unknown,
  *   u8Out(list: unknown): Uint8Array,
+ *   readonly quiet: boolean,
  * }} Handle
  *   What an extern or a host import reaches the module through; it is live from instantiation,
  *   before the program body runs. `u8In` builds a `u8[]` through the module's own helpers and
- *   `u8Out` reads one, for a host import that takes or returns one.
+ *   `u8Out` reads one, for a host import that takes or returns one. `quiet` is true while the
+ *   loader sends held output before a trap's report: a host's `__io_write__` drops a failure then.
  * @typedef {{
  *   exports: Record<string, any>,
  *   instance: WebAssembly.Instance,
@@ -460,10 +462,13 @@ export async function load(source, options = {}) {
       trapTo(reason);
     },
   );
-  /** @param {number} fd @param {unknown} b @param {number} nl */
-  const ioWrite = (fd, b, nl) => {
+  // One streaming decoder per stream, so a character split across two drains arrives whole.
+  const decoders = [new TextDecoder(), new TextDecoder()];
+  /** @param {number} fd @param {number} addr @param {number} len */
+  const ioWrite = (fd, addr, len) => {
     if (fd !== 1 && fd !== 2) return -8; // EBADF: nothing written
-    const lines = (pend[fd - 1] + new TextDecoder().decode(live().fromU8(b)) + (nl === 1 ? "\n" : "")).split("\n");
+    const bytes = new Uint8Array(ioMem().buffer, addr, len);
+    const lines = (pend[fd - 1] + decoders[fd - 1].decode(bytes, { stream: true })).split("\n");
     pend[fd - 1] = /** @type {string} */ (lines.pop());
     for (const l of lines) {
       if (fd === 2) flushPend(0);
@@ -475,16 +480,42 @@ export async function load(source, options = {}) {
   // modes, a line through its newline or all that is left; empty is the end. Any other fd is empty.
   const input = typeof options.stdin === "string" ? enc.encode(options.stdin) : options.stdin ?? new Uint8Array(0);
   let inputAt = 0;
-  /** @param {number} fd @param {number} lineMode */
-  const ioRead = (fd, lineMode) => {
-    let end = inputAt;
-    if (fd === 0) {
-      const nl = lineMode === 1 ? input.indexOf(10, inputAt) : -1;
-      end = nl >= 0 ? nl + 1 : input.length;
+  /** @param {number} fd @param {number} addr @param {number} cap */
+  const ioRead = (fd, addr, cap) => {
+    if (fd !== 0) return 0;
+    const out = input.subarray(inputAt, Math.min(input.length, inputAt + cap));
+    new Uint8Array(ioMem().buffer, addr, out.length).set(out);
+    inputAt += out.length;
+    return out.length;
+  };
+  /** @type {Record<string, any> | null} */
+  let rawExports = null;
+  // The module's one memory, as the loader resolved it: its export, or the `memory` option.
+  const ioMem = () => {
+    if (!memory) throw new VlLoadError("the module has no memory to write from");
+    return memory.memory;
+  };
+  let quietSend = false;
+  /** @type {(fd: number, addr: number, len: number) => number} */
+  let ioWriteBound = ioWrite;
+  // The IO window (`io`) is empty whenever the host has control: what it holds goes, through the
+  // module's own `__io_write__`, before any import runs and when a call into the module returns.
+  // `quiet` before a trap's report: a host that would end the program on a failed send drops it.
+  const drain = (quiet = 0) => {
+    const g = rawExports?.__vl_io_window__;
+    if (!(g instanceof WebAssembly.Global)) return;
+    const base = g.value;
+    if (!base) return;
+    const dv = new DataView(ioMem().buffer);
+    const n = dv.getInt32(base, true);
+    if (n <= 0) return;
+    quietSend = quiet === 1;
+    try {
+      ioWriteBound(dv.getInt32(base + 4, true), base + 8, n);
+    } finally {
+      quietSend = false;
     }
-    const out = input.subarray(inputAt, end);
-    inputAt = end;
-    return live().toU8(out);
+    dv.setInt32(base, 0, true);
   };
   /** @type {MemoryView | null} */
   let memory = null;
@@ -506,6 +537,9 @@ export async function load(source, options = {}) {
     },
     u8In: (b) => live().toU8(b),
     u8Out: (l) => live().fromU8(l),
+    get quiet() {
+      return quietSend;
+    },
   };
   const supplied = typeof options.externs === "function" ? options.externs(handle) : options.externs;
   const hostImports = typeof options.imports === "function" ? options.imports(handle) : options.imports ?? {};
@@ -522,6 +556,7 @@ export async function load(source, options = {}) {
       // sink, fd 2 to `stderr` (`console.error` unless given), fd 0 from the `stdin` option.
       else if (imp.name === "__io_write__") imports.imports[imp.name] = ioWrite;
       else if (imp.name === "__io_read__") imports.imports[imp.name] = ioRead;
+      else if (imp.name === "__io_terminal__") imports.imports[imp.name] = () => 0;
       else if (FLOOR.test(imp.name)) {
         const mod = FLOOR_MODULE[/** @type {keyof typeof FLOOR_MODULE} */ (FLOOR.exec(imp.name)?.[1])];
         throw new VlLoadError(
@@ -553,8 +588,25 @@ export async function load(source, options = {}) {
       throw new VlLoadError(`the module imports \`${imp.module}.${imp.name}\`, which this loader does not know`);
     }
   }
+  for (const mod of [imports.imports, imports.extern]) {
+    for (const [name, f] of Object.entries(mod)) {
+      if (typeof f !== "function") continue;
+      if (name === "__io_write__") {
+        ioWriteBound = f;
+        continue;
+      }
+      // A trap's reason streams through `__print_char__` before `__trap_flush__`; a print's line
+      // follows its characters, so a failure dropped here meets the next send instead.
+      const quiet = name === "__trap_flush__" || name === "__print_char__" ? 1 : 0;
+      mod[name] = (/** @type {unknown[]} */ ...a) => {
+        drain(quiet);
+        return f(...a);
+      };
+    }
+  }
   const instance = await WebAssembly.instantiate(module, imports);
-  const raw = /** @type {Record<string, any>} */ (instance.exports);
+  rawExports = /** @type {Record<string, any>} */ (instance.exports);
+  const raw = rawExports;
   const brand = new WeakSet();
   const cx = {
     brand,
@@ -597,7 +649,11 @@ export async function load(source, options = {}) {
           throw new VlLoadError(`export \`${row.name}\` takes ${row.params.length} arguments, not ${args.length}`);
         }
         const ins = args.map((a, i) => inbound(row.params[i], a, `export \`${row.name}\` argument ${i}`, cx, row.keys[i]));
-        return outbound(row.result, f(...ins), `export \`${row.name}\``, cx, row.keys[row.params.length]);
+        try {
+          return outbound(row.result, f(...ins), `export \`${row.name}\``, cx, row.keys[row.params.length]);
+        } finally {
+          drain();
+        }
       };
     }
     for (const row of abi.globals) {
@@ -616,10 +672,12 @@ export async function load(source, options = {}) {
     try {
       raw[startExport]();
     } catch (e) {
+      drain(1);
       // A trap's stack offsets are into the rewritten bytes; `codeOffsetDelta` maps them back.
       if (e && typeof e === "object") Object.assign(e, { codeOffsetDelta: delta });
       throw e;
     } finally {
+      drain();
       flushPend(0);
       flushPend(1);
     }

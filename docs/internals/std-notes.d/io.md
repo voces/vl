@@ -8,17 +8,23 @@
   whose first WASI-era additions name `std:io`, and the coordinator's 2026-12-16 ruling on
   D19691 (`stdin`, `readAll`, `readLine` over one floor row). The named consumer is
   `scripts/sweep-supersede.sh`, which stays bash for want of stdin; its port is a follow-up.
-- **Two floor rows.** `__io_write__(fd, bytes, newline)` serves both writes; `newline` is 1 for
-  `writeLine`, so a line is one host call and cannot be split by another stream's write.
-  `__io_read__(fd, line)` serves both reads (D19691, the coordinator's 2026-12-16 ruling: one
-  host import). The use scan declares a std module's floor rows per imported module, so every
-  program importing `std:io` declares both, a write-only one included; every host serves both.
-  A use scan per export would let a writer declare `__io_write__` alone (D19705).
-- **The read's EOF encoding.** `__io_read__` answers the bytes through the next `\n`, kept, when
-  `line` is 1, else all that is left; EMPTY is the end of input. A line read is never empty
-  before the end (an empty line is `"\n"`), so empty needs no errno to separate the end from a
-  line, and `readLine` strips the `\n` (and a `\r` before it) itself. A read error never
-  answers: the host ends the program (below), so std reads no errno.
+- **The window and its rows** (`docs/architecture/proposals/io.md`). Writes are held in an IO
+  window whose size the compiler sets (`__io_window_bytes__()`): an 8-byte header, the fill then
+  the stream, the output, then 16 KiB of input read-ahead whose cursor `std:io` keeps itself. The
+  compiler reserves it below the heap when the memory is unshared and holds it
+  (`__io_window__()`, a build-time constant, 0 otherwise); else `std:io` takes it from `Buffer` and
+  records it with `__io_window_set__`. `__io_write__(fd, addr, len)` sends a run of it,
+  `__io_read__(fd, addr, cap)` fills the input half and answers the count, 0 at the end, and
+  `__io_terminal__(fd)` is asked once at start, a host call that also lets the native host find
+  the window after a trap in the start function. Every host drains the window whenever it gains
+  control. The use scan declares all three rows for any program that imports `std:io` (D19705).
+- **Why `std:fmt` is imported.** An integer is rendered by `toStringI64Into` into a fixed scratch
+  and copied in, so `std:fmt` stays the one producer of its text and no string is built. Measured:
+  a program writing a string and an integer is 5,414 bytes with it and 12,647 without (the hole
+  falls back to `toString`); a string-only one 4,419 against 4,346.
+- **A mark before a window taken from `Buffer`.** Where no window is reserved, it is the next
+  `Buf` when this module starts, so a `bufferMark` a module took at its top level before then,
+  released, frees the window. A reserved window sits below the arena, where no release reaches.
 - **One buffer per process.** The native host reads `std::io::stdin()`'s own buffered lock in
   both modes, so a line read then a read to the end keep order; the engine shim keeps one
   `Buffer` it fills from `fs.readSync(0)` (retrying `EAGAIN` on a non-blocking stdin; Deno needs
@@ -53,12 +59,12 @@
   No caller observes this today, because `std:fs`, `std:env` and `std:process` read the cell
   immediately after their own host call. A module that reads it later would see a write between
   them.
-- **The JS loader's sinks take lines.** It holds text short of a newline per stream and emits it
-  when the start function returns or throws, before a trap's reason, and (stdout's) before a
-  print or a stderr line; a write from an export called after the start waits for its newline.
-- **fd 1 is `print`'s sink in the native host.** A stdout write goes where `print`'s lines go:
+- **The JS loader's sinks take lines.** It decodes each stream with a streaming decoder and
+  holds text short of a newline per stream, emitting it when the start function returns or
+  throws, before a trap's reason, and (stdout's) before a print or a stderr line (D19676).
+- **fd 1 is `print`'s sink in the native host.** A drain to fd 1 goes where `print`'s lines go:
   the process's stdout under `vl run`, the test's capture under `vl test`, the case's `.out`
-  under `--batch`. fd 2 is always the process's stderr. That sink is line-buffered, so an fd-1
-  write with no newline flushes stdout after it ("at once" in STD3.6). It converts each call's
-  bytes lossily, so a character split across two stdout writes (an off-boundary slice) comes out
-  as two U+FFFD, where stderr writes the bytes intact.
+  under `--batch`, and stdout is flushed after it so a host action that follows sees it out. fd
+  2 is always the process's stderr. The sink takes text, so the host holds back an unfinished
+  last character until the next drain and converts the rest lossily: ill-formed bytes come out as
+  U+FFFD, where stderr writes them intact (D19692).
