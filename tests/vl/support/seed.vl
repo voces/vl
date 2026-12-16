@@ -1,0 +1,91 @@
+// The seed under test (`$VL_COMPILER_WASM`) as a `std:wasm` guest, for the files that grade its
+// exports in-process: the module compiled once per file, a fresh instance per program, and the
+// staging, calls and string reads each driver repeats. Every failure fails the test.
+
+import { fail } from "std:test"
+import {
+  WasmError,
+  WasmInstance,
+  WasmModule,
+  callWasm,
+  compileWasm,
+  instantiateWasm,
+  pushWasmCodePoints,
+  readWasmBytes,
+} from "std:wasm"
+import { IoError, readFile, readTextFile } from "std:fs"
+import { decodeUtf8Lossy } from "std:utf8"
+import { env } from "./harness"
+
+let compiled: WasmModule | null = null
+
+// The seed under test, compiled on the first call.
+export function seedModule(): WasmModule {
+  const have = compiled
+  if have is WasmModule { return have }
+  const path = env("VL_COMPILER_WASM")
+  const b = readFile(path)
+  if b is IoError { fail("cannot read the seed " + path + ": " + b.msg) }
+  const m = compileWasm(b)
+  if m is WasmError { fail("cannot compile the seed: " + m.msg) }
+  compiled = m
+  return m
+}
+
+// A fresh instance of the seed, with no imports.
+export function freshSeed(): WasmInstance {
+  const i = seedModule().instantiateWasm("none")
+  if i is WasmError { fail("cannot instantiate the seed: " + i.msg) }
+  return i
+}
+
+// Export `name` of `i` called with `args`; its answer.
+export function call(i: WasmInstance, name: string, args: i32[]): i32 {
+  const r = i.callWasm(name, args)
+  if r is WasmError { fail("the seed's `\{name}`: \{r.kind}: \{r.msg}") }
+  return r
+}
+
+// `text` to export `name`, one code point per call.
+export function push(i: WasmInstance, name: string, text: string) {
+  const r = i.pushWasmCodePoints(name, text)
+  if r is WasmError { fail("the seed's `\{name}`: \{r.kind}: \{r.msg}") }
+}
+
+// The bytes a `<len>(...args)`/`<at>(...args, j)` pair hands out.
+export function bytes(
+  i: WasmInstance,
+  len: string,
+  at: string,
+  args: i32[],
+): u8[] {
+  const r = i.readWasmBytes(len, at, args)
+  if r is WasmError { fail("the seed's `\{len}`: \{r.kind}: \{r.msg}") }
+  return r
+}
+
+// The same pair's bytes decoded as UTF-8, lossily.
+export function str(
+  i: WasmInstance,
+  len: string,
+  at: string,
+  args: i32[],
+): string {
+  return decodeUtf8Lossy(bytes(i, len, at, args))
+}
+
+// `src` staged as the entry, as every driver stages it: `modReset`, `srcReset`, then `srcPush`.
+export function stage(i: WasmInstance, src: string) {
+  const _m = call(i, "modReset", [])
+  const _s = call(i, "srcReset", [])
+  push(i, "srcPush", src)
+}
+
+// The text of `tests/cases/<rel>` in the checkout under test.
+export function caseText(rel: string): string {
+  const s = env("VL_STD")
+  const path = s.slice(0, s.length - 4) + "/tests/cases/" + rel
+  const t = readTextFile(path)
+  if t is IoError { fail("could not read " + path + ": " + t.msg) }
+  return t
+}

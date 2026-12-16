@@ -9978,11 +9978,19 @@ function joinWidensAMember(
   flattenVariantsInto(join, js)
   const jm = if root && isNumericPrimTy(join) { writeMemberTy(jw, join) } else { jw }
   const perArm = jm != jw
+  // A literal arm beside a typed arm takes the join's number (T3.6, D3657); only an all-literal
+  // join, or a literal landing on its literal member, delivers it at its own type (D18064).
+  const typedArm = hasTypedArm(arms)
   let i = 0
   while i < tys.length {
     const t = tys[i]
     const wt = armWrittenTy(arms[i], t)
-    const own = t >= 0 && t != TY_NULL && !membersIn(t, js) && membersIn(t, ms)
+    const adopted = typedArm && numLitTailsOnly(joinArmTail(arms[i]))
+    const own = !adopted
+      && t >= 0
+      && t != TY_NULL
+      && !membersIn(t, js)
+      && membersIn(t, ms)
     if own || root && wt != t && !membersIn(wt, js) && membersIn(wt, ms) {
       return true
     }
@@ -9999,9 +10007,39 @@ function joinWidensAMember(
 function armLandsApart(jw: i32, jm: i32, tail: i32, t: i32): boolean {
   if t < 0 || t == TY_NULL || jm == jw { return false }
   const lt = litTyOfExpr(tail)
-  if lt >= 0 && !writeLandsOnLitMember(jw, lt) { return false }
+  if numLitTailsOnly(tail) && !writeLandsOnLitMember(jw, lt) { return false }
   const am = writeMemberTy(jw, if lt >= 0 { lt } else { t })
   return am != jw && !tySame(am, jm)
+}
+
+// The number literal arm `arm` takes when delivered to union `jw` beside typed arms joined to
+// `join`, or -1: the join's number when it is one number and `jw` does not hold the literal itself
+// (spec T3.6, T3.1); a list's elements are a join's arms.
+function litArmTakesNumber(arm: i32, join: i32, jw: i32): i32 {
+  const u = if jw >= 0 { nonNullTy(jw) } else { -1 }
+  const at = joinArmTail(arm)
+  if u < 0
+    || u >= T.tys.length
+    || !(tyAt(u) is TyUnion)
+    || !numLitTailsOnly(at) {
+    return -1
+  }
+  if join < 0
+    || !isNumericPrimTy(join)
+    || writeLandsOnLitMember(u, litTyOfExpr(at)) {
+    return -1
+  }
+  return join
+}
+
+// Whether an arm of `arms` is a typed value, not a number literal or a join of them
+// (`numLitTailsOnly`): a literal beside it adopts its number.
+function hasTypedArm(arms: i32[]): boolean {
+  for a in arms {
+    const tail = joinArmTail(a)
+    if tail >= 0 && !numLitTailsOnly(tail) { return true }
+  }
+  return false
 }
 
 // The type arm `arm` (typed `t`) is written as: an integer literal tail's literal type, else `t`.
@@ -12450,6 +12488,10 @@ function adoptWalk(srcExpr: i32, dstTy: i32) {
     ArrayLit => {
       match d {
         TyArray => {
+          // The list's own element join, which a literal element beside a typed one takes.
+          const ownL = adoptOwnTy(srcExpr)
+          const ownA = if ownL >= 0 && ownL < T.tys.length { tyAt(ownL) } else { null }
+          const join = if ownA is TyArray && hasTypedArm(e.arrElems) { tyElemOf(ownA) } else { -1 }
           let i = 0
           while i < e.arrElems.length {
             // A spread element's source list is delivered to the whole list's type.
@@ -12457,7 +12499,11 @@ function adoptWalk(srcExpr: i32, dstTy: i32) {
             if el is Spread {
               recordRepTyAdopt(el.spdArg, dtix)
             } else {
-              recordRepTyAdopt(e.arrElems[i], tyElemOf(d))
+              const at = litArmTakesNumber(e.arrElems[i], join, tyElemOf(d))
+              recordRepTyAdopt(
+                e.arrElems[i],
+                if at >= 0 { at } else { tyElemOf(d) },
+              )
               heldListElemAdopt(e.arrElems[i], tyElemOf(d))
             }
             i = i + 1
