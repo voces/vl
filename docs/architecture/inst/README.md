@@ -140,7 +140,9 @@ define an instance.
   (`compiler/inst_lit_rows.vl:arrLitInstRowsSplit`). A template type holding an allocation is no
   instance's answer, as one holding a type variable is not (`tplTyAnswers`): it is read at the key.
   A function value the frame builds with a parameter hole its signature leaves open is an
-  allocation too (spec T9.3): each call outside the frame's chain binds the hole, by its own name,
+  allocation too (spec T9.3) when its signature hands the value back: each call outside the
+  frame's chain, of a callee not nested in the frame being checked (which that frame's own keys
+  instance), binds the hole, by its own name,
   to a copy that call alone mints (`instFreshOf`), so the value the call hands back names the call's
   copies. Every copy, a container's or a hole's, is noted once
   in the copy table (`compiler/inst_copy_table.vl`) with the call that minted it and the entry it
