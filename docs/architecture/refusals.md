@@ -50,6 +50,14 @@ undeclared name, or a member read on a char literal through un-annotated `const`
 undeclared-name read and the member floor (`compiler/check_demands.vl:memberFloorErr`) read it.
 A string, list or map method misspelt is `compiler/check_suggest.vl`'s method tables: a type kind
 gets a rename, a literal's provenance gets a note.
+A name one width suffix away from another, either way (`store` for `storeF64`, `sinF64` for `sin`),
+is one relation, `compiler/missing_import.vl:mimpWidthPartners`. An undeclared name with a partner
+the reading module binds (a binding in scope, a built-in call, a function of its own module, or a
+name it imports, `compiler/missing_import.vl:mimpImportsLocal`) is told that name
+(`compiler/check_node_rules.vl:undeclaredImportRaise`); else the std exports among its partners and
+their import answer it (`compiler/missing_import.vl:mimpStemNote`), and an import's partners in the
+module answer an import (`compiler/missing_import.vl:mimpNearMisses`), each ahead of an
+edit-distance guess.
 
 **The emitter does not halt.** `compiler/emit_bytes.vl:emitFail` records the first failure,
 resets the current output buffer and returns `-1`; emission continues. So every reader of a table
@@ -102,8 +110,12 @@ the contract (annotate the binding).
   A `void` value an un-annotated callee's discarded tail made carries that callee's note
   (diagnostics.md D2.6, `compiler/check_relate_core.vl:voidCalleeNote`) in both builders;
   `compiler/check_relate_core.vl:voidValueErr` attaches the note's fix position, and adds the note
-  to any void-read sentence the builders did not make. The note's producer decides the value is a
-  `void` call and asks `compiler/check_scopes.vl:calleeFnOfDecl` which function that call runs.
+  to any void-read sentence the builders did not make, for a value whose type mentions `void`, at
+  the raises that go through it. The note's producer finds the `void` call a value reads (through
+  `??`, an un-annotated `const`, and a value `if`'s arms, nested ones included) and asks
+  `compiler/check_scopes.vl:calleeFnOfDecl` which function it runs;
+  `compiler/check_relate_core.vl:voidConstAliasFn` follows un-annotated `const` aliases of a
+  function, which no assignment can re-point.
 - **Readers** (render or count it): the driver's diagnostic accessors
   (`compiler/driver.vl:diagAt` and siblings) for the CLI and the LSP. `vl build`, `vl run` and
   `vl test` print a refusal through `compiler/cli.vl:cliCompileReport`; it and `vl check`'s
@@ -142,12 +154,16 @@ the contract (annotate the binding).
 A check-clean program refused later for a reason the design does not give, and one mistake
 reported several times in different words. One position wording a type mismatch differently from another,
 or a difference or remedy reaching one position but not its neighbour. A statement boundary decided
-twice, by the parser and by a later pass, with the two disagreeing.
+twice, by the parser and by a later pass, with the two disagreeing. A note that names a different
+function than the one meant: a name one width suffix away from a name in scope or an export is
+answered with that name, never an edit-distance neighbour.
 
 ## Status and gaps
 
 Partial: checker and emitter refusals are separated, but the wording, origin and reason are not
 carried as data.
+- `voidConstAliasFn` is a second answer to which function a name runs, beside `calleeFnOfDecl`;
+  removed when `calleeFnOfDecl` follows an un-annotated `const` alias of a function.
 - A code point that is not a char literal (`s[i]`, `for ch in s`, a list element) carries no
   provenance, so another language's string method on it gets the `std:fmt` import note.
 - The statement-separator refusal is withheld where another error lies on its line, and compares
@@ -155,9 +171,6 @@ carried as data.
   same line number withholds it; the program is refused by that error all the same.
 - Shared mismatch helpers render a sentence without the call node or the contract, so a refusal
   names the types, not the rule.
-- The void-callee note (D2.6) is still missing at a `?.` read, an `as` cast, a value-`if` arm and
-  a call through a `const` alias of a function; removed when those raises go through
-  `voidValueErr` and `calleeFnOfDecl` follows the alias.
 - Each site chooses its raise: a site that calls `tErr` with a rendered sentence drops
   `mismatchData`, so the payload is per site, not by construction. The member-argument
   (`memberArgErr`) and argument (`argMismatchErr`) raises attach it.

@@ -1,0 +1,54 @@
+// gate.sh's OOM watch (scripts/lib/oom-kills.sh): `oom_kills` sums the host's and the cgroup's
+// OOM-kill counts, and gate.sh fails a run during which the count rose.
+
+import { fail, it } from "std:test"
+import { IoError } from "std:fs"
+import { runProgramWith } from "std:process"
+import { decodeUtf8Lossy } from "std:utf8"
+import { join, trim } from "std:str"
+import { env, readOrFail, scratchDir, writeIn } from "../vl/support/harness"
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+// `oom_kills` with its two inputs pointed at `vmstat` and `events`; its trimmed stdout.
+function read(vmstat: string, events: string): string {
+  const r = runProgramWith(
+    "bash",
+    ["-c", ". " + root() + "/scripts/lib/oom-kills.sh; oom_kills"],
+    {
+      cwd: null,
+      stdin: null,
+      env: [
+        { name: "OOM_VMSTAT", value: vmstat },
+        { name: "OOM_CGROUP_EVENTS", value: events },
+      ],
+    },
+  )
+  if r is IoError { fail("could not start bash: " + r.msg) }
+  return trim(decodeUtf8Lossy(r.stdout))
+}
+
+it(
+  "oom watch: oom_kills sums vmstat and the cgroup's count, and is empty with neither",
+  () => {
+    const dir = scratchDir("oom-kills")
+    writeIn(dir, "vmstat", "pgfault 9\noom_kill 3\n")
+    writeIn(dir, "events", "low 0\noom 2\noom_kill 2\n")
+    const got = [
+      read(dir + "/vmstat", dir + "/events"),
+      read(dir + "/vmstat", dir + "/none"),
+      read(dir + "/none", dir + "/none"),
+    ]
+    if join(got, "|") != "5|3|" { fail("want 5|3|, got " + join(got, "|")) }
+    const gate = readOrFail(root() + "/scripts/gate.sh")
+    if !gate.includes("OOM0=$(oom_kills)")
+      || !gate.includes("[ \"$OOM1\" -gt \"$OOM0\" ]") {
+      fail(
+        "want gate.sh to read oom_kills at the start and fail on a rise at the end",
+      )
+    }
+  },
+)

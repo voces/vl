@@ -83,6 +83,7 @@ const NEEDS = {
   __proc_spawn__: "--allow-run and --allow-env",
   __fs_mkdirs__: "--allow-write",
   __fs_rmtree__: "--allow-write and --allow-sys=homedir",
+  __fs_unlink__: "--allow-read and --allow-write",
 };
 function errnoOf(row, e) {
   if (e && (e.name === "NotCapable" || e.name === "PermissionDenied")) {
@@ -465,6 +466,21 @@ const floor = {
       if (errno === 0) fs.rmSync(root, { recursive: true });
     } catch (e) {
       errno = errnoOf("__fs_rmtree__", e);
+    }
+    return -errno;
+  },
+  // The kind is read with lstat first: Deno's unlinkSync removes an empty directory, and a
+  // directory answers EISDIR on every engine, as on the native host.
+  __fs_unlink__: (p) => {
+    try {
+      const f = dec.decode(bytesOf(p));
+      if (fs.lstatSync(f).isDirectory()) errno = WASI.EISDIR;
+      else {
+        fs.unlinkSync(f);
+        errno = 0;
+      }
+    } catch (e) {
+      errno = errnoOf("__fs_unlink__", e);
     }
     return -errno;
   },

@@ -89,7 +89,7 @@ concrete need today, not a hypothetical future one.
    down" (§D) — that would be a different, more-accurate function than the one the error bound
    describes, and worse, an f64 host op that happens to be exact for common cases can mask a
    real f32 divergence until a consumer hits the input that doesn't cast the same way twice.
-   **`sinF32`/`cosF32` depart from this deliberately** (D3476): they evaluate in f64 and
+   **`sin`/`cos` at f32 depart from this deliberately** (D3476): they evaluate in f64 and
    round once, because sin/cos have no f32 pipeline to match and f32 arithmetic cannot
    reduce large arguments. The reason and the measured bound are in `std-notes.md` §`std:math`.
 5. **Never delegates to a "close enough" approximation the standard library already has.**
@@ -122,22 +122,13 @@ facts make this both required and feasible:
   whose whole pipeline is f32 (veldt's solver, WGSL's shaders) needs the function that behaves
   like ITS arithmetic, not f64's.
 
-**Naming: a width-suffixed pair per op**, following the established `std:buffer` convention
-(`loadI8`/`loadU8`/…/`loadF32`/`loadF64`, cited as convention evidence in
-`std-api-review.md` §1) rather than one generic name overloaded by argument type. Concretely:
-`atan2F64`/`atan2F32`, `hypotF64`/`hypotF32`, `sinF64`/`sinF32`, and so on; `PI` (f64) and a
-distinctly-named f32 constant (`PI_F32`, exact spelling for the build to pick) for the constant.
-
-**A considered alternative, flagged rather than chosen (see O1):** VL's generic functions
-already monomorphize an unbounded `<T>` per concrete instantiation, and an *unbounded* generic
-using only operators picks up the implicit operator constraint automatically —
-`tests/cases/arith/float-remainder.vl`'s `pinned<T>(a: T, b: T): T { return a % b }` runs
-correctly at both `f32` and `f64` with no width-specific code. A single `sin<T>(x: T): T` reads
-closer to math notation and would collapse the pair into one name. Whether the *numeric opcode
-intrinsics* (`sqrt`, `min`, `copysign`, …) participate in that same implicit-constraint
-inference inside a generic body the way user-written operators do is **not verified here** —
-this document does not touch the compiler — and is exactly the kind of question worth a
-half-day spike before the build commits to a naming convention. §H O1 files it.
+**Naming: one generic name per op.** `std:math` exports `sin<T>(x: T): T`, `atan2<T>(y: T, x: T): T`
+and so on; each body is a returned type match ([functions.md T9.11](../spec/functions.md#t9-11))
+whose `f64` and `f32` arms call that width's own kernel and whose `_` arm refuses, so an instance
+costs one direct call and no run-time dispatch. The name reads as math notation, an f32 argument
+gets the f32 kernel with no second spelling to find, and a call at any other type is refused at
+the call. A constant cannot follow a type parameter, so `PI`, `INFINITY` and `NAN` keep an `_F32`
+twin, as Rust's `f32::consts` sits beside `f64::consts`.
 
 ---
 
@@ -151,15 +142,15 @@ range-reduction problem (§ slice 2's `sin`/`cos` do).
 
 | op | domain | bound | unit | notes |
 | --- | --- | --- | --- | --- |
-| `hypotF64(x, y): f64` | all finite `x, y` | not a fixed bound — see below | — | **naive**: `sqrt(x*x + y*y)`. Each step (`*`, `+`, `sqrt`) is IEEE-correctly-rounded, so the composed error is a few ULP at most — the real limitation is **overflow**: `x*x` overflows to `Infinity` once `|x|` exceeds ~1.3e154, well inside `f64`'s own range (~1.8e308), giving a wrong `Infinity` for a legitimately representable hypot. Documented as a known v1 limitation, not silently accepted. |
-| `hypotF32(x, y): f32` | all finite `x, y` | same shape | — | overflows around `|x| ≈ 1.8e19`, far inside f32's ~3.4e38 range — the naive limitation bites sooner at f32, and the doc comment says so |
-| `atan2F64(y, x): f64` | all finite `(x, y)`, `(0, 0)` defined as `0` | ≤ **1e-7 absolute** (target) | absolute, over the full domain | quadrant reduction (sign of `x`/`y`) to a `[0, 1]` ratio, then a minimax polynomial in that ratio — a well-studied shape (comparable published minimax `atan` approximations reach single-digit-ULP `f64` accuracy at degree ~11); exact coefficients are a build-time artifact, not a design decision |
-| `atan2F32(y, x): f32` | same domain | ≤ **1e-6 absolute** (target) | absolute, over the full domain | same algorithm at f32 precision — the bound is looser than f64's because it is stated relative to f32's own ULP floor near the polynomial's worst segment, not because the algorithm is worse |
+| `hypot(x, y): f64` | all finite `x, y` | not a fixed bound — see below | — | **naive**: `sqrt(x*x + y*y)`. Each step (`*`, `+`, `sqrt`) is IEEE-correctly-rounded, so the composed error is a few ULP at most — the real limitation is **overflow**: `x*x` overflows to `Infinity` once `|x|` exceeds ~1.3e154, well inside `f64`'s own range (~1.8e308), giving a wrong `Infinity` for a legitimately representable hypot. Documented as a known v1 limitation, not silently accepted. |
+| `hypot(x, y): f32` | all finite `x, y` | same shape | — | overflows around `|x| ≈ 1.8e19`, far inside f32's ~3.4e38 range — the naive limitation bites sooner at f32, and the doc comment says so |
+| `atan2(y, x): f64` | all finite `(x, y)`, `(0, 0)` defined as `0` | ≤ **1e-7 absolute** (target) | absolute, over the full domain | quadrant reduction (sign of `x`/`y`) to a `[0, 1]` ratio, then a minimax polynomial in that ratio — a well-studied shape (comparable published minimax `atan` approximations reach single-digit-ULP `f64` accuracy at degree ~11); exact coefficients are a build-time artifact, not a design decision |
+| `atan2(y, x): f32` | same domain | ≤ **1e-6 absolute** (target) | absolute, over the full domain | same algorithm at f32 precision — the bound is looser than f64's because it is stated relative to f32's own ULP floor near the polynomial's worst segment, not because the algorithm is worse |
 | `PI: f64` | — | exact (nearest representable `f64` to π) | — | rides along with `atan2` since any angle consumer needs it |
 | `PI_F32: f32` | — | exact (nearest representable `f32` to π) | — | the f32 twin — naming is a build-time detail, not settled here |
 
 sunsuz's own harness needs exactly `atan2` — its `1e-4` absolute gate on `[0,1)` (§G) is two
-orders of magnitude looser than the `atan2F32` target above, so slice 1 is designed with margin
+orders of magnitude looser than the `atan2` at f32 target above, so slice 1 is designed with margin
 to spare against the one real cross-host acceptance test that exists today.
 
 **`hypot`'s naive form is an explicit, documented v1 decision, not an oversight.** An
@@ -178,12 +169,12 @@ and flags the open sub-problem rather than final numbers:
 
 | op | domain | bound (target) | notes |
 | --- | --- | --- | --- |
-| `sinF64`/`cosF64` | a documented bounded range (e.g. `|x| ≤ 2^20`) at v1 | ≤ **1e-9 absolute** within the documented range | full-range argument reduction for arbitrarily large `|x|` (Payne–Hanek-style) is its own sub-project — none of the three consumers' filed needs require huge-magnitude inputs, so v1 documents the domain it covers rather than silently mishandling what it does not |
-| `sinF32`/`cosF32` | same shape, narrower documented range | ≤ **1e-6 absolute** | |
-| `expF64` | all finite `x` up to overflow (`x` too large to represent `e^x` in `f64`) | ≤ **1e-9 relative** | relative, not absolute — `exp` spans many orders of magnitude, where an absolute bound is meaningless near the top of the range and vacuous near the bottom |
-| `expF32` | same shape | ≤ **1e-6 relative** | |
-| `powF64(x, y)` | integer `y`: all finite `x`; non-integer `y`: `x > 0` | integer exponent: exact within rounding (repeated squaring); general case: ≤ **1e-8 relative**, inherited from `exp(y * ln(x))` | `pow`'s general case depends on a `ln`, which is not separately named in the ask — §H O2 |
-| `powF32` | same shape | integer exponent: exact within rounding; general case ≤ **1e-6 relative** | |
+| `sin`/`cos` | a documented bounded range (e.g. `|x| ≤ 2^20`) at v1 | ≤ **1e-9 absolute** within the documented range | full-range argument reduction for arbitrarily large `|x|` (Payne–Hanek-style) is its own sub-project — none of the three consumers' filed needs require huge-magnitude inputs, so v1 documents the domain it covers rather than silently mishandling what it does not |
+| `sin`/`cos` at f32 | same shape, narrower documented range | ≤ **1e-6 absolute** | |
+| `exp` | all finite `x` up to overflow (`x` too large to represent `e^x` in `f64`) | ≤ **1e-9 relative** | relative, not absolute — `exp` spans many orders of magnitude, where an absolute bound is meaningless near the top of the range and vacuous near the bottom |
+| `exp` at f32 | same shape | ≤ **1e-6 relative** | |
+| `pow(x, y)` | integer `y`: all finite `x`; non-integer `y`: `x > 0` | integer exponent: exact within rounding (repeated squaring); general case: ≤ **1e-8 relative**, inherited from `exp(y * ln(x))` | `pow`'s general case depends on a `ln`, which is not separately named in the ask — §H O2 |
+| `pow` at f32 | same shape | integer exponent: exact within rounding; general case ≤ **1e-6 relative** | |
 
 **Shipped (D3476, 2026-10-02): `sin`/`cos` landed first, full range, not bounded.** All
 four take every finite input, however large (integer Payne–Hanek above `2^20·π/2`), within
@@ -204,7 +195,7 @@ measurements and the cost.
 **Sequencing within slice 2 is not "all four together."** The integer-exponent fast path for
 `pow` has no dependency on `exp`/`ln` and can ship first; the general real-exponent case depends
 on a deterministic `ln`, which is new work slice 2's own table does not currently name as an
-export — recommend building `expF64`/`expF32` and an (perhaps unexported) `ln` together, then
+export — recommend building `exp` and an (perhaps unexported) `ln` together, then
 `pow`'s general case, then `sin`/`cos` last, since their range-reduction question is the
 slice's least-scoped piece.
 
@@ -234,22 +225,22 @@ reviewer can verify a PR meets or does not.
 
 **`~/sunsuz/tools/headless/coast.mjs`** is a real, running, cross-host parity harness — not a
 proposed one — built for exactly this problem (mirroring a TypeScript function against its WGSL
-shader twin) and reusable almost unchanged for grading `atan2F64`/`atan2F32` once they exist:
+shader twin) and reusable almost unchanged for grading `atan2` once they exist:
 
 - It sweeps **2003 bearings × 9 islands** (`BEARINGS = 2003`, `SHORES` names 8 radii and the
   sweep adds a 9th at `800000`) through `coastAt`, asserting the TypeScript and the (interpreted,
   no-GPU) WGSL shader agree to **1e-6 absolute at f64** and drift **< 1e-4 absolute at f32** —
-  the f32 gate is the one this design's `atan2F32` target (1e-7) already clears with a 1000×
+  the f32 gate is the one this design's `atan2` at f32 target (1e-7) already clears with a 1000×
   margin.
 - **`turnOf`** is the `atan2`-shaped function in the harness (`gpu("turnOf", [x, -y], "f64")`,
   compared against a TypeScript `Math.atan2`-based mirror `coastTurn`) — swapping VL's
-  `atan2F64`/`atan2F32` in as a third mode (VL vs. the existing TS/WGSL pair) is additive to a
+  `atan2` in as a third mode (VL vs. the existing TS/WGSL pair) is additive to a
   harness that already runs in ~20 seconds and already asserts a real perturbation-sensitivity
   control (a one-character change to either mirror is asserted to be CAUGHT, not just that the
   three agree) — the exact "a test that cannot fail is a decoration" discipline `coast.mjs`'s
   own header states.
-- This is the concrete acceptance test slice 1 is designed against: **grading `atan2F64` and
-  `atan2F32` through `coast.mjs`'s existing sweep, not a bespoke new one**, is both cheaper to
+- This is the concrete acceptance test slice 1 is designed against: **grading `atan2` at both
+  widths through `coast.mjs`'s existing sweep, not a bespoke new one**, is both cheaper to
   build and a stronger claim than a fresh VL-only test, because it is the same harness a real
   consumer already trusts for its own shipping decisions.
 
@@ -257,20 +248,16 @@ shader twin) and reusable almost unchanged for grading `atan2F64`/`atan2F32` onc
 
 ## H. Open questions for the owner
 
-**O1 — Naming: width-suffixed pair vs. a single generic name.** §D recommends
-`atan2F64`/`atan2F32` (matches `std:buffer`'s precedent) over a single `atan2<T>` relying on
-generic width inference. → **Recommend the suffixed pair for v1** — it is unconditionally safe
-(no dependency on unverified generic/intrinsic interaction), matches an existing convention a
-reviewer already accepts, and is no harder for a caller to read than `loadF32`/`loadF64`
-already are. Revisit only if a build-time spike confirms the generic form works cleanly and the
-review prefers the single name.
+**O1 — Naming: width-suffixed pair vs. a single generic name.** Resolved (coordinator ruling,
+2026-12-16, on the owner's `sin<T>` direction): one generic name per op (§D). A name written with a
+width suffix is refused with the plain export named (`compiler/missing_import.vl:mimpStemNote`).
 
 **O2 — Does `pow`'s general case need a public `ln`?** §E's `pow` table depends on
 `exp(y * ln(x))` for non-integer exponents, and `ln` is not in the original ask. → **Recommend
 building `ln` as an internal (non-exported) helper for `pow`'s sake in slice 2**, and exporting
 it only if a consumer files a need — `std-api-review.md`'s no-speculative-surface rule argues
 against shipping a fourth name nobody asked for yet. **Resolved by the build (SP-005):** a
-consumer filed the need (sunpa asked for `log` by name), so `logF64`/`logF32` are exported.
+consumer filed the need (sunpa asked for `log` by name), so `log` is exported.
 
 **O3 — `sin`/`cos`'s documented input range.** §E proposes shipping a bounded-domain v1
 (`|x| ≤ 2^20` or similar) rather than full Payne–Hanek reduction. → **Recommend shipping the

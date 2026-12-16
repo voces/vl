@@ -12,7 +12,7 @@ that owns each one. The detail lives in that doc, and each fact has one home.
 > **Keeping this file honest.** This file has rotted five times, each time the same way: prose
 > nothing checked, facts copied from their owning docs, done markers left in place of a deletion,
 > and a ranked table carrying a date and effort units. So it is an index, and
-> [`tests/node/meta/roadmap_honest.ts`](tests/node/meta/roadmap_honest.ts), run by `npm run test:meta` and CI,
+> [`tests/vl-scripts/roadmap_honest.test.vl`](tests/vl-scripts/roadmap_honest.test.vl), run under `vl test` (the `vl scripts tests` row) and CI,
 > reads it and the [`docs/roadmap/`](docs/roadmap/) track docs. The test fails on any of these:
 > - a `D<id>` whose inventory row is closed;
 > - a done marker (a check mark, strikethrough, or DONE/SHIPPED/CLOSED/LANDED as a status);
@@ -106,7 +106,7 @@ Owners and parkings are a coordinator ruling (2026-12-04).
 | `oracle` | ORACLE-1 | the function-value and instance generator in a gate |
 | `list-elem-fact` | ISSUES-7, with FNREP-9 | built as the second client of FNREP's class analysis. Acceptance: D18423, D18425, D18428, D18434, D18451, D18452, D18729 |
 | `op-admission` | ISSUES-9 | the string-literal-union Rule A is its first row; ISSUES-8's `isEquatable` and UNION-1's U7b consume it. Acceptance: D18147, D18179, D18214, D18484, D18486 |
-| `eq-plan` | ISSUES-8 | the equality plan as ruled (`docs/architecture/proposals/eq-plan.md`). Acceptance: D18436, D18461, D18480, D18481, D18482 |
+| `eq-plan` | ISSUES-8 | the equality plan as ruled (`docs/architecture/proposals/eq-plan.md`). Acceptance: D18436, D18480, D18481, D18482 |
 | `views` | UNION-1, after U7 | Acceptance: D12454, D16331, D16706, D16786, D17003, D17004, D18106 |
 | `place-sig` | ruling pending a design note from FNREP-9 (check-time `placeSig` against emit-only FNREP) | Acceptance: D2101, D3470, D5018, D16095, D16453, D16836, D16860, D18300, D18328, D18353 |
 | `place-solve` | parked on L2 | Acceptance: D4150, D16650, D18167, D18477 |

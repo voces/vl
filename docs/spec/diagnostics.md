@@ -105,9 +105,6 @@ where that function's block body ends in a value it discards, a call's included 
 expression, wherever the value is read. A function whose body ends in a statement has no value to
 name, and its callers' errors carry no note.
 
-> Status: the note is missing today at a `?.` read, an `as` cast, a value-`if` arm, and a call
-> through a `const` alias of the function (D19618).
-
 ```vl
 function make(a: i32) {
   const r = { v: a }
@@ -198,6 +195,7 @@ sources (`compiler/`, `std/`) are not listed: they report nothing on other progr
 | `contained-arm-is-test` | hint | `x is T` where `T` is contained in another of `x`'s arms, so the test tests the value |
 | `redundant-type` | hint | a `let` or `const` annotation equal to what the checker infers ([D3.3](#d3-3)) |
 | `prefer-match` | hint | an `if`/`else if` chain of three or more arms, each comparing one name with an integer or string literal by `==`; `match` names the subject once and checks that no constant repeats ([statements.md §S7.7](statements.md#s7-7)) |
+| `prefer-filled` | hint | an unannotated binding to `[]` filled by `for _ in 0 until k`, `k` an integer literal, whose body only pushes one literal value other than `null`: `filled(k, v)` from `std:array` builds the same list in one call |
 | `identity-null-test` | hint | `x === null` or `x !== null`, a null test that `==` spells |
 | `float-list-as-vector` | hint | a 2-to-4-element float list used only at fixed indexes |
 | `shift-mask-is-logical-shift` | hint | `(x >> k) & mask` that is exactly `x >>> k` |
