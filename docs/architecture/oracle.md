@@ -67,7 +67,7 @@ filed wrong value stays visible without hiding a new one. A failing typed cell i
 - `scripts/gate.sh` runs `typed-check.sh --gate` (the typed generator), `rep-fuzz-check.sh`, and
   `oracle.ts cases`, which holds the interpreter to each `@run` case's pin. The two
   checker-sourced facts (`adoptions.txt`, `fntys.txt`) are held fresh against the compiler by the
-  corpus oracle (`tests/support/casesWasmOracle.ts`), case by case, in the compile it already does.
+  corpus oracle (`scripts/lib/corpus-oracle.vl`), case by case, in the compile it already does.
   `rep-fuzz-check.sh` refuses any
   baseline line that is not a refusal before it runs.
 - `.github/workflows/fuzz-nightly.yml` runs `scripts/fuzz-sweep.sh` on fresh seeds over every

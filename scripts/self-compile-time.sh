@@ -226,28 +226,44 @@ if [ -n "$PAIR" ]; then
   cp "$PAIR/stage4.time" "$WORK/t"
   [ -s "$PAIR/profile.json" ] && cp "$PAIR/profile.json" "$WORK/profile.json"
 else
-# WARM THE FUEL ENGINE'S `.cwasm` SIDECAR FIRST, untimed. A fuel engine compiles the seed to
-# different code and caches it under its own sidecar; a fresh seed has none, and Cranelift
-# costs CPU but no fuel, so this only keeps the printed CPU honest.
-printf 'print(1)\n' > "$WORK/warm.vl"
-VL_FUEL=1 timeout 600 "$VL" build "$WORK/warm.vl" -o "$WORK/warm.wasm" --compiler "$SEED" > /dev/null 2>&1
+# The candidate is measured at its fixpoint, as the base is: a seed that is not one (the fast tier
+# ships compile 1's output) carries an older compiler's codegen, and its fuel and live set are that
+# compiler's. The measured run's output is the next rung, so when it differs from the seed the run
+# is taken again from it, at most twice, and the allocation census follows it.
+measure_candidate() {
+  # WARM THE FUEL ENGINE'S `.cwasm` SIDECAR FIRST, untimed. A fuel engine compiles the seed to
+  # different code and caches it under its own sidecar; a fresh seed has none, and Cranelift
+  # costs CPU but no fuel, so this only keeps the printed CPU honest.
+  printf 'print(1)\n' > "$WORK/warm.vl"
+  VL_FUEL=1 timeout 600 "$VL" build "$WORK/warm.vl" -o "$WORK/warm.wasm" --compiler "$SEED" > /dev/null 2>&1
 
-# The seed was refreshed from the current source, so this IS stage 4: the candidate
-# compiling the compiler. `timeout` bounds the BUILD, never the shell around it — a
-# killed shell leaves the build re-parented to init at 90% of a core (CLAUDE.md,
-# "timeout KILLS THE SHELL, NOT THE BUILD").
-# Under `--phases` the build runs on the seed's `--names` build, which costs the same fuel, so its
-# profile's frames carry names; the profiler's ticks add no fuel.
-L2SEED="$SEED"; PROFENV=""
-if [ "$PHASES" = 1 ]; then
-  timeout 300 "$VL" build "$SRC" -o "$WORK/names.wasm" --names --compiler "$SEED" > /dev/null 2>&1 \
-    || { echo "--phases: the --names build failed"; exit 1; }
-  VL_FUEL=1 timeout 600 "$VL" build "$WORK/warm.vl" -o "$WORK/warm.wasm" --compiler "$WORK/names.wasm" > /dev/null 2>&1
-  L2SEED="$WORK/names.wasm"; PROFENV="VL_PROFILE_GUEST=$WORK/profile.json VL_PROFILE_GUEST_FUEL=1"
-fi
-{ time -p env VL_FUEL=1 VL_GC_STATS=1 $PROFENV \
-    timeout 900 "$VL" build "$SRC" -o "$WORK/l2.wasm" --compiler "$L2SEED"; } \
-  2> "$WORK/t" || { echo "L2 self-compile FAILED (rc above; 124 is a real hang)"; cat "$WORK/t"; exit 1; }
+  # The seed was refreshed from the current source, so this IS stage 4: the candidate
+  # compiling the compiler. `timeout` bounds the BUILD, never the shell around it — a
+  # killed shell leaves the build re-parented to init at 90% of a core (CLAUDE.md,
+  # "timeout KILLS THE SHELL, NOT THE BUILD").
+  # Under `--phases` the build runs on the seed's `--names` build, which costs the same fuel, so its
+  # profile's frames carry names; the profiler's ticks add no fuel.
+  L2SEED="$SEED"; PROFENV=""
+  if [ "$PHASES" = 1 ]; then
+    timeout 300 "$VL" build "$SRC" -o "$WORK/names.wasm" --names --compiler "$SEED" > /dev/null 2>&1 \
+      || { echo "--phases: the --names build failed"; exit 1; }
+    VL_FUEL=1 timeout 600 "$VL" build "$WORK/warm.vl" -o "$WORK/warm.wasm" --compiler "$WORK/names.wasm" > /dev/null 2>&1
+    L2SEED="$WORK/names.wasm"; PROFENV="VL_PROFILE_GUEST=$WORK/profile.json VL_PROFILE_GUEST_FUEL=1"
+  fi
+  { time -p env VL_FUEL=1 VL_GC_STATS=1 $PROFENV \
+      timeout 900 "$VL" build "$SRC" -o "$WORK/l2.wasm" --compiler "$L2SEED"; } \
+    2> "$WORK/t" || { echo "L2 self-compile FAILED (rc above; 124 is a real hang)"; cat "$WORK/t"; exit 1; }
+}
+for rung in 1 2 3; do
+  measure_candidate
+  cmp -s "$SEED" "$WORK/l2.wasm" && break
+  [ "$rung" = 3 ] && { echo "L2 self-compile: the seed's output still differs after two more rungs, not a fixpoint"; exit 1; }
+  echo "L2 self-compile: $SEED is not this tree's fixpoint; measuring again from its output (rung $((rung + 1)))"
+  wait "$CAND_ALLOC_PID" 2>/dev/null || true
+  cp "$WORK/l2.wasm" "$WORK/cand$rung.wasm"; SEED="$WORK/cand$rung.wasm"
+  ( alloc_of "$(realpath "$SEED")" "$ROOT" "$WORK/ac.cand.err" > "$WORK/ac.cand" ) &
+  CAND_ALLOC_PID=$!
+done
 fi
 CPU=$(awk '/^user/{u=$2} /^sys/{s=$2} END{printf "%.1f", u + s}' "$WORK/t")
 FUEL=$(awk '/^\[fuel\] guest: [0-9]+$/{print $3}' "$WORK/t")

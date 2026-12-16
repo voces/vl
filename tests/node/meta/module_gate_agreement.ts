@@ -27,7 +27,7 @@
 // TypeScript, so they stay MIRRORED, and this test EXTRACTS each one's arm set
 // from its own source and requires it to equal `MODULE_LINE_KEYWORDS`. Deleting
 // the `export` arm from either reddens this test by name. The behavioural table
-// is shared: `tests/vl_module_gate_test.ts` re-runs it through the native `vl`
+// is shared (`tests/fixtures/module-gate-cases.tsv`): `tests/vl/module_gate.test.vl` re-runs it through the native `vl`
 // binary (which exercises sites 1 AND 2 in series) and
 // `tests/node/lsp_wasm_checker.ts` runs its re-export row through the seed-backed
 // LSP checker (site 3), so the same rows are graded by three executors.
@@ -44,7 +44,18 @@ import {
   MODULE_LINE_KEYWORDS,
   needsModules,
 } from "../../../compiler/moduleGate.ts";
-import { GATE_CASES } from "../../support/moduleGateCases.ts";
+
+// The shared table, `tests/fixtures/module-gate-cases.tsv` (its header gives the format).
+type GateCase = { name: string; source: string; arms: boolean; native: string };
+const unescape = (s: string): string =>
+  s.replace(/\\([\\nt])/g, (_, c: string) => (c === "n" ? "\n" : c === "t" ? "\t" : "\\"));
+const GATE_CASES: GateCase[] = readFileSync(`${ROOT}/tests/fixtures/module-gate-cases.tsv`, "utf8")
+  .split("\n")
+  .filter((l) => l !== "" && !l.startsWith("#"))
+  .map((l) => {
+    const [name, arms, native, source] = l.split("\t");
+    return { name, arms: arms === "true", native, source: unescape(source) };
+  });
 
 const assert = (cond: boolean, msg: string): void => {
   if (!cond) throw new Error(msg);
@@ -56,7 +67,7 @@ const CLI_UTIL = "compiler/cli_util.vl";
 const MAIN_RS = "scripts/vl-host/src/main.rs";
 const GATE_TS = "compiler/moduleGate.ts";
 const LSP_CHECKER = "lsp/src/wasmChecker.ts";
-const CORPUS_ORACLE = "tests/support/casesWasmOracle.ts";
+const CORPUS_ORACLE = "scripts/lib/corpus-oracle.vl";
 
 const sorted = (xs: Iterable<string>): string[] => [...new Set(xs)].sort();
 

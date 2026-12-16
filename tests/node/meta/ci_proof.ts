@@ -29,8 +29,6 @@ const COVERED = lines(sh(ROOT, "bash scripts/ci-proof.sh rows"));
 
 // The gate rows a proof does not cover, each with what CI lacks for it.
 const LOCAL: Record<string, string> = {
-  "deno task test":
-    "the ci job runs it without a seed (its oracle part is `corpus oracle`)",
   "self-compile pair":
     "CI proves the fixpoint (seed) and the L2 fuel and heap tripwire (ci-cost 2), not the survey rows; gate.sh builds its seed from the pair",
   "plumb-shape cost":
@@ -50,7 +48,7 @@ const LOCAL: Record<string, string> = {
 // What ci.yml must run for each covered row: fragments of the same command, on the seed.
 const CI_RUNS: Record<string, string[]> = {
   "ci-native": [
-    "bash scripts/ci-shard.sh native ${{ matrix.shard }} 1",
+    "bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm tests/vl-align",
   ],
   "filed witnesses": [
     "check-filed-witnesses.vl --compiler build/vl-compiler.wasm -- --self-test",
@@ -113,7 +111,9 @@ const CI_RUNS: Record<string, string[]> = {
     "-- --live-sites --compiler build/vl-compiler.wasm",
     "-- --floor --compiler build/vl-compiler.wasm",
   ],
-  "corpus oracle": ["- name: Corpus oracle on the wasm compiler"],
+  "corpus oracle": [
+    "bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm tests/vl-oracle/shard${{ matrix.shard }}",
+  ],
   "rep-fuzz": ["run: bash scripts/rep-fuzz-check.sh"],
   "oracle cases": [
     "run: node scripts/oracle/oracle.ts cases",
@@ -155,7 +155,7 @@ test("ci-proof: every gate row is covered or local, and nothing else is either",
     }
   }
   for (const r of COVERED) {
-    if (r !== "corpus oracle" && !uniq.includes(r)) {
+    if (!uniq.includes(r)) {
       throw new Error(
         `ci-proof.sh covers "${r}", want a gate.sh row of that name, got none`,
       );
@@ -181,40 +181,19 @@ test("ci-proof: each covered row's command is one ci.yml runs on the restored se
       }
     }
   }
-  // gate.sh's ci-native row and its two own-row scans are the native shards'
-  // files: run the shard script for every shard and compare with gate.sh's own glob.
-  const shards: string[] = [];
-  for (let k = 1; k <= 7; k++) {
-    shards.push(
-      ...lines(
-        sh(ROOT, `bash scripts/ci-shard.sh native ${k} 7`).replace(/ /g, "\n"),
-      ),
-    );
-  }
-  const inCi = new Set(shards);
-  const want = lines(
-    sh(ROOT, "ls tests/selfhost_native_*_test.ts tests/vl_*_test.ts"),
-  )
-    .filter((f) => f !== "tests/vl_scaling_shape_test.ts");
-  for (const f of want) {
-    if (!inCi.has(f)) {
-      throw new Error(
-        `${f}: gate.sh runs it under a covered row, want it in a CI shard, got none`,
-      );
-    }
-  }
   const all = jobs();
-  for (const j of ["ci-native", "ci-release-shape"]) {
+  for (const j of ["ci-release-shape"]) {
     if (!/SELFHOST_NATIVE_ALIGN: "1"/.test(all.get(j) ?? "")) {
       throw new Error(
         `want ${j} to run with SELFHOST_NATIVE_ALIGN=1 as gate.sh's row does, got none`,
       );
     }
   }
-  for (const f of lines(sh(ROOT, "ls tests/cases_wasm_*_test.ts"))) {
-    if (!(all.get("checks-suites") ?? "").includes(f)) {
+  for (const d of lines(sh(ROOT, "ls -d tests/vl-oracle/shard*"))) {
+    const k = d.slice("tests/vl-oracle/shard".length);
+    if (!new RegExp(`shard: \\[[^\\]]*\\b${k}\\b`).test(all.get("checks-suites") ?? "")) {
       throw new Error(
-        `want checks-suites to run ${f} (the corpus oracle), got none`,
+        `want checks-suites' matrix to name shard ${k}, so ${d} (the corpus oracle) runs, got none`,
       );
     }
   }

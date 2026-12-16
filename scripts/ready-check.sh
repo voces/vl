@@ -49,8 +49,7 @@ step() {
 }
 export JOBS="${JOBS:-6}" DENO_JOBS="${DENO_JOBS:-4}"
 step "refresh-compiler" scripts/refresh-compiler.sh
-step "corpus oracle" deno test --preload tests/support/signal_guard.ts -A --parallel \
-  tests/cases_wasm_0_test.ts tests/cases_wasm_1_test.ts tests/cases_wasm_2_test.ts tests/cases_wasm_3_test.ts tests/cases_wasm_4_test.ts tests/cases_wasm_5_test.ts
+step "corpus oracle" env VL_WASM_TOOLS= bash scripts/vl-test.sh "$VL" "$SEED" tests/vl-oracle
 step "regress.vl" "$VL" run scripts/silent-sweep/distilled/regress.vl --compiler "$SEED" -- "$SEED"
 step "witnesses --strict" "$VL" run scripts/check-filed-witnesses.vl --compiler "$SEED" -- --strict --gate \
   docs/internals/inventory docs/internals/inventory-2

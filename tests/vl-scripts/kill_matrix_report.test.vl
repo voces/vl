@@ -1,0 +1,194 @@
+// scripts/kill-matrix/report.vl over hand-made runs: a failure registered through a tests/support/
+// helper is credited to the test file its stack names, a directory that is not a mutant (a claim,
+// the tool dir) is not listed as one, and a `vl test` row is split into the files its report names.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { endsWith, join, lastIndexOf, split, startsWith, trim } from "std:str"
+import {
+  env,
+  makeDir,
+  readOrFail,
+  scratchDir,
+  vlIn,
+  writeIn,
+} from "../vl/support/harness"
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+function write(dir: string, path: string, text: string) {
+  const at = path.lastIndexOf("/")
+  makeDir(dir + "/" + path.slice(0, at))
+  writeIn(dir, path, text)
+}
+
+function junit(cases: string): string {
+  return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites>\n"
+    + cases
+    + "\n</testsuites>\n"
+}
+
+function tc(name: string, cls: string, failure: string): string {
+  let body = ""
+  if failure != "" { body = "<failure message=\"x\">" + failure + "</failure>" }
+  return "<testcase name=\""
+    + name
+    + "\" classname=\"./"
+    + cls
+    + "\" time=\"0.5\">"
+    + body
+    + "</testcase>"
+}
+
+type Res = { code: i32, out: string, json: string }
+
+// `report.vl <dir> --json <dir>/out.json`, run from the checkout root.
+function report(dir: string): Res {
+  const json = dir + "/out.json"
+  const r = vlIn(
+    root(),
+    [
+      "run",
+      "scripts/kill-matrix/report.vl",
+      "--compiler",
+      env("VL_COMPILER_WASM"),
+      "--",
+      dir,
+      "--json",
+      json,
+    ],
+  )
+  const out = decodeUtf8Lossy(r.stdout)
+  if r.code != 0 {
+    fail("report failed (rc \{r.code}):\n" + out + decodeUtf8Lossy(r.stderr))
+  }
+  return { code: r.code, out: out, json: readOrFail(json) }
+}
+
+// The `"m1": [ … ]` entry of the report's JSON, its checks joined by a space.
+function caughtM1(json: string): string {
+  const lines = split(json, "\n")
+  let i = 0
+  while i < lines.length && lines[i] != "  \"m1\": [" { i = i + 1 }
+  const got: string[] = []
+  i = i + 1
+  while i < lines.length && !lines[i].startsWith("  ]") {
+    let l = lines[i].trim()
+    if l.endsWith(",") { l = l.slice(0, l.length - 1) }
+    got.push(l.slice(1, l.length - 1))
+    i = i + 1
+  }
+  return got.join(" ")
+}
+
+function want(what: string, w: string, got: string) {
+  if got != w { fail(what + "\n  want: " + w + "\n  got:  " + got) }
+}
+
+it(
+  "kill-matrix report: a helper-registered failure belongs to its test file",
+  () => {
+    const dir = scratchDir("kill-matrix-report")
+    const passing = [
+      tc("helped", "tests/support/concurrentTests.ts", ""),
+      tc("oracle case", "tests/support/casesWasmOracle.ts", ""),
+      tc("plain", "tests/plain_test.ts", ""),
+    ].join(
+      "\n",
+    )
+    write(dir, "pristine/logs/j1.xml", junit(passing))
+    write(dir, "pristine/status", "gate-rc=0\n")
+    write(dir, "m1/status", "gate-rc=1\n")
+    write(
+      dir,
+      "m1/logs/j1.xml",
+      junit(
+        [
+          tc(
+            "helped",
+            "tests/support/concurrentTests.ts",
+            "at Array.fn (file:///w/tests/owner_escape_test.ts:130:19)",
+          ),
+          tc(
+            "oracle case",
+            "tests/support/casesWasmOracle.ts",
+            "at assertCase (file:///w/tests/support/casesWasmOracle.ts:527:15)",
+          ),
+          tc("plain", "tests/plain_test.ts", ""),
+        ].join(
+          "\n",
+        ),
+      ),
+    )
+    write(dir, ".claim-m1/owner", "1\n")
+    write(dir, "bin/wasm-tools", "")
+    const r = report(dir)
+    want(
+      "caught by",
+      "file:tests/owner_escape_test.ts file:tests/support/casesWasmOracle.ts",
+      caughtM1(r.json),
+    )
+    const head = split(r.out, "\n")[0]
+    if !head.endsWith(": 1 graded, 0 not graded") {
+      fail("summary\n  want: ...: 1 graded, 0 not graded\n  got:  " + head)
+    }
+  },
+)
+
+// gate.log's table line for a row, its name in 22 columns.
+function row(name: string, ok: boolean): string {
+  let n = name
+  while n.length < 22 { n = n + " " }
+  let result = "FAILED"
+  if ok { result = "ok" }
+  return n + "     2.0s    4.00s  " + result + "\n"
+}
+
+function vlReport(failing: boolean): string {
+  let second = "  ok   b two\n"
+  if failing { second = "  FAIL b two\n       want 1 got 2\n" }
+  let failed = "0"
+  if failing { failed = "1" }
+  return "tests/vl/a.test.vl\n  ok   a one\n  ok   a two\n  ok   a three\n"
+    + "tests/vl/b.test.vl\n  ok   b one\n"
+    + second
+    + "2 files · 4 passed · "
+    + failed
+    + " failed\n"
+}
+
+it(
+  "kill-matrix report: a `vl test` row is split into the files its report names",
+  () => {
+    const dir = scratchDir("kill-matrix-report-vl")
+    write(dir, "pristine/gate.log", row("vl tests", true) + row("tsc", true))
+    write(dir, "pristine/status", "gate-rc=0\n")
+    write(dir, "pristine/logs/7.name", "vl tests\n")
+    write(dir, "pristine/logs/7.log", vlReport(false))
+    write(dir, "m1/gate.log", row("vl tests", false) + row("tsc", true))
+    write(dir, "m1/status", "gate-rc=1\n")
+    write(dir, "m1/logs/7.name", "vl tests\n")
+    write(dir, "m1/logs/7.log", vlReport(true))
+    // The runner itself broke: the row failed and its log has no report, so the row is the catch.
+    write(dir, "m2/gate.log", row("vl tests", false) + row("tsc", true))
+    write(dir, "m2/status", "gate-rc=1\n")
+    write(dir, "m2/logs/7.name", "vl tests\n")
+    write(
+      dir,
+      "m2/logs/7.log",
+      "vl-test.sh: no summary line in vl test's report (rc 101)\n",
+    )
+    const r = report(dir)
+    want("caught by", "file:tests/vl/b.test.vl", caughtM1(r.json))
+    if !r.out.includes("  m2                     row:vl tests\n") {
+      fail("want m2 caught by the row itself, got:\n" + r.out)
+    }
+    // The row's 4.00 CPU-s is shared by test count: a.test.vl has 3 of the 5 tests.
+    if !r.json.includes("\"file:tests/vl/a.test.vl\": 2.4") {
+      fail("want a.test.vl's cost to be 3/5 of its row's, got:\n" + r.json)
+    }
+  },
+)

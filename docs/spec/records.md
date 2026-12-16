@@ -888,8 +888,8 @@ print(v is readonly i64[]) // prints true
 > fresh record is. A list landing in another member than its elements would let a list and its
 > elements disagree about which member they are.
 
-<a id="t6-3"></a>**T6.3** There are no tuples and no destructuring. `(1, 2)` is a parse error. A function
-returns several values as a record.
+<a id="t6-3"></a>**T6.3** There are no tuples. `(1, 2)` is a parse error. A function returns several values
+as a record, which a record pattern may unpack ([statements.md §S2.6](statements.md#s2-6)).
 
 > Why: A small record returned from a call and not kept by the caller is the compiler's to lower
 > without an allocation, so returning a record costs what a tuple would, and a second spelling for
@@ -967,7 +967,8 @@ const m = Map<u8, i32>() // refused: `u8` is a storage type, not a value type
 
 > Status: `string`, `i32`, `i64` and `f64` keys are built. Any other key type is refused with
 > "A boolean-keyed Map isn't supported yet" or the same sentence for its type (ROADMAP A15,
-> item 2).
+> item 2). A key that is a type parameter is decided at each call ([functions.md
+> §T9.1](functions.md#t9-1)).
 
 > Why: A key is anything `==` compares, and keys compare by that relation, so a map has no second
 > notion of equality; a key mutated after insertion is lost rather than re-hashed, as in Java.

@@ -9,11 +9,12 @@
 # compiler/), or `revert:<sha>`, the compiler/*.vl half of a commit applied in reverse. With
 # none, every patch there and every sha in mutants/reverts.txt. For each one, in turn: apply
 # it, build the seed with scripts/refresh-compiler.sh off the pristine seed, run every
-# gate.sh row with each deno suite writing junit, then restore compiler/ and the pristine
-# seed. `<out>/<mutant>/status` is `seed-build-failed`, `apply-failed` or `gate-rc=N secs=S`;
+# gate.sh row with each deno suite writing junit (a `vl test` row's log keeps its own per-file
+# report), then restore compiler/ and the pristine seed. `<out>/<mutant>/status` is
+# `seed-build-failed`, `apply-failed` or `gate-rc=N secs=S`;
 # `<out>/pristine/` is the same run on the unmutated tree. `<out>/<mutant>/logs/` holds
-# the rows' logs and `j*.xml`. A mutant already holding a status is skipped, so an
-# interrupted run resumes. Read it with report.ts.
+# the rows' logs, `<i>.name` and `j*.xml`. A mutant already holding a status is skipped, so an
+# interrupted run resumes. Read it with report.vl.
 #
 # `--rows 'late demands|oracle cases'` runs only the named gate.sh rows (`pristine` too), the
 # way to weigh a few checks against many mutants without the whole gate each time.
@@ -67,7 +68,9 @@ awk '{ if ($0 ~ /^run "/ && $0 ~ /deno test .*-A --no-check/) { n++
   sed 's|^run() { |run() { if [ -n "${KM_ROWS:-}" ] \&\& [[ "\|$KM_ROWS\|" != *"\|$1\|"* ]]; then return 0; fi; |' |
   sed 's|STARTS\[\$i\]=\$(now)|STARTS[$i]=$(now); printf "%s\\n" "${NAMES[$i]}" > "$LOGS/$i.name"|' > "$GATE"
 grep -q '\.name"' "$GATE" || { echo "kill-matrix: gate.sh's launch() was not found" >&2; exit 2; }
-grep -q 'junit-path' "$GATE" || { echo "kill-matrix: gate.sh's deno rows were not found" >&2; exit 2; }
+if grep -q '^run ".*deno test .*-A --no-check' scripts/gate.sh; then
+  grep -q 'junit-path' "$GATE" || { echo "kill-matrix: gate.sh's deno rows were not rewritten" >&2; exit 2; }
+fi
 
 # A claim is a directory holding its owner's pid; a dead owner's claim is taken over.
 claim() {
@@ -131,7 +134,7 @@ if [ $# -eq 0 ]; then
          $(grep -v '^#' scripts/kill-matrix/mutants/reverts.txt 2>/dev/null | awk 'NF {print "revert:" $1}')
 fi
 # `pristine` first: the unmutated tree, every row expected green, and the per-check cost
-# report.ts weighs a deletion by.
+# report.vl weighs a deletion by.
 for m in pristine "$@"; do
   id=${m/revert:/r-}; dir="$OUT/$id"
   [ -f "$dir/status" ] && continue

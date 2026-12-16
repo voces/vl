@@ -1,0 +1,566 @@
+// Reads a kill-matrix run (scripts/kill-matrix/run.sh) and prints, per mutant, the checks that
+// caught it; per check, its catches, how many no other check made, and its cost; and the checks
+// a greedy pass can drop, most expensive first, while every caught mutant keeps at least one
+// catcher. docs/internals/testing-strategy.md says how a deletion is decided.
+// Kind: report
+// Siblings: scripts/goal-scoreboard.vl and fuel-series.sh report other instruments; this is the only reader of a kill-matrix run
+//
+//   vl run scripts/kill-matrix/report.vl -- [DIR] [--json OUT]
+//
+// A CHECK is a gate.sh row, except that a row running `deno test` (its junit) or `vl test` (the
+// report its log holds) is split into its test files. A row's cost is its CPU seconds in the
+// pristine run; a junit file's is its summed test seconds there, and a `vl test` file's is its
+// row's CPU shared by test count, since `vl test` reports no per-file time.
+
+import { ENOENT, IoError, listDir, readTextFile, writeTextFile } from "std:fs"
+import { programArgs } from "std:args"
+import { getEnv } from "std:env"
+import { removeAt, sorted } from "std:array"
+import { NAN } from "std:math"
+import { Utf8Error } from "std:utf8"
+import { parseF64, toFixed } from "std:fmt"
+import {
+  endsWith,
+  indexOfFrom,
+  join,
+  padEnd,
+  padStart,
+  split,
+  startsWith,
+  trim,
+} from "std:str"
+import { die, isDir, jsonStr } from "../lib/common"
+
+type Row = { name: string, ok: boolean, cpu: f64 }
+type File = { name: string, ok: boolean, secs: f64 }
+// One `vl test` file in a row's report: its tests, and whether any failed.
+type VlFile = { name: string, tests: i32, failed: boolean }
+type VlRow = { row: string, files: VlFile[] }
+type Run = { rows: Row[], files: File[], vl: VlRow[] }
+type Cost = { key: string, v: f64 }
+type Caught = { mutant: string, checks: string[] }
+
+const DENO_ROWS = [
+  "deno task test", "ci-native", "scaling shape", "inventory refs",
+]
+
+// A missing file reads as empty. Any other failure stops the report: a junit too large for one
+// string once read as empty, and its mutant graded SURVIVED though its row failed.
+function read(p: string): string {
+  const t = readTextFile(p)
+  if t is IoError {
+    if t.code == ENOENT { return "" }
+    die(
+      "kill-matrix report: cannot read \{p} (\{t.msg}); grade this mutant from its gate.log by hand",
+      1,
+    )
+  }
+  return t
+}
+
+function byName(a: string, b: string): boolean { return a < b }
+
+function names(d: string): string[] {
+  const l = listDir(d)
+  if l is IoError { return [] }
+  return sorted(l, byName)
+}
+
+function isNum(c: i32): boolean { return (c >= 48 && c <= 57) || c == 46 }
+
+// `[\d.]+` at `i`: its end, or `i` when there is none.
+function numEnd(s: string, i: i32): i32 {
+  let j = i
+  while j < s.length && isNum(s[j]) { j = j + 1 }
+  return j
+}
+
+function spaces(s: string, i: i32): i32 {
+  let j = i
+  while j < s.length && s[j] == 32 { j = j + 1 }
+  return j
+}
+
+function num(s: string): f64 {
+  if s == "" { return 0.0 }
+  const v = parseF64(s)
+  if v is f64 { return v }
+  return NAN
+}
+
+// A gate.log table line `^(.{22}) +([\d.]+)s +([\d.]+)s +(ok|FAILED)`, as a row, or null.
+function tableRow(l: string): Row | null {
+  if l.length < 23 { return null }
+  let i = 22
+  let j = spaces(l, i)
+  if j == i { return null }
+  i = j
+  j = numEnd(l, i)
+  if j == i || j >= l.length || l[j] != 115 { return null }
+  i = spaces(l, j + 1)
+  if i == j + 1 { return null }
+  j = numEnd(l, i)
+  if j == i || j >= l.length || l[j] != 115 { return null }
+  const cpu = l.slice(i, j)
+  i = spaces(l, j + 1)
+  if i == j + 1 { return null }
+  const rest = l.slice(i, l.length)
+  if startsWith(rest, "ok") {
+    return { name: trim(l.slice(0, 22)), ok: true, cpu: num(cpu) }
+  }
+  if startsWith(rest, "FAILED") {
+    return { name: trim(l.slice(0, 22)), ok: false, cpu: num(cpu) }
+  }
+  return null
+}
+
+function isWord(c: i32): boolean {
+  return (c >= 48 && c <= 57)
+    || (c >= 65 && c <= 90)
+    || (c >= 97 && c <= 122)
+    || c == 95
+}
+
+// Whether `s` holds `<tag` followed by a word boundary.
+function hasTag(s: string, tag: string): boolean {
+  const pat = "<" + tag
+  let from = 0
+  while true {
+    const k = indexOfFrom(s, pat, from)
+    if k < 0 { return false }
+    const e = k + pat.length
+    if e >= s.length || !isWord(s[e]) { return true }
+    from = k + 1
+  }
+}
+
+// The value of the first `<key>="…"` in `attrs`, or null.
+function attr(attrs: string, key: string): string | null {
+  const k = indexOfFrom(attrs, key + "=\"", 0)
+  if k < 0 { return null }
+  const s = k + key.length + 2
+  const e = indexOfFrom(attrs, "\"", s)
+  if e < 0 { return null }
+  return attrs.slice(s, e)
+}
+
+function isJunit(n: string): boolean {
+  if !startsWith(n, "j") || !endsWith(n, ".xml") || n.length < 6 {
+    return false
+  }
+  let i = 1
+  while i < n.length - 4 {
+    if n[i] < 48 || n[i] > 57 { return false }
+    i = i + 1
+  }
+  return true
+}
+
+// A test registered by a helper under tests/support/ carries the helper's classname; its catch
+// belongs to the test file in its failure's stack (`/tests/<x>_test.ts:<n>`). A helper whose
+// stack names no test file (the corpus oracle's shards) keeps the helper's name.
+function owner(cls: string, body: string): string {
+  if !startsWith(cls, "tests/support/") { return cls }
+  let from = 0
+  while true {
+    const k = indexOfFrom(body, "/tests/", from)
+    if k < 0 { return cls }
+    let i = k + 7
+    while i < body.length {
+      const c = body[i]
+      if c == 47 || c == 58 || c == 32 || c == 9 || c == 10 || c == 13 { break }
+      i = i + 1
+    }
+    const seg = body.slice(k + 1, i)
+    if endsWith(seg, "_test.ts")
+      && seg.length > 14
+      && i < body.length
+      && body[i] == 58
+      && i + 1 < body.length
+      && body[i + 1] >= 48
+      && body[i + 1] <= 57 {
+      return seg
+    }
+    from = k + 1
+  }
+}
+
+function fileAt(files: File[], name: string): i32 {
+  let i = 0
+  while i < files.length {
+    if files[i].name == name { return i }
+    i = i + 1
+  }
+  return -1
+}
+
+function addJunit(files: File[], x: string) {
+  let from = 0
+  while true {
+    const k = indexOfFrom(x, "<testcase", from)
+    if k < 0 { return }
+    const a = k + 9
+    if a < x.length && isWord(x[a]) {
+      from = a
+      continue
+    }
+    const gt = indexOfFrom(x, ">", a)
+    if gt < 0 { return }
+    let attrs = x.slice(a, gt)
+    let body = ""
+    from = gt + 1
+    if gt > a && x[gt - 1] == 47 {
+      attrs = x.slice(a, gt - 1)
+    } else {
+      const end = indexOfFrom(x, "</testcase>", gt + 1)
+      if end < 0 { return }
+      body = x.slice(gt + 1, end)
+      from = end + 11
+    }
+    let cls = attr(attrs, "classname") ?? ""
+    if startsWith(cls, "./") { cls = cls.slice(2, cls.length) }
+    const secs = num(attr(attrs, "time") ?? "")
+    const failed = hasTag(body, "failure") || hasTag(body, "error")
+    let at = fileAt(files, cls)
+    if at < 0 {
+      files.push({ name: cls, ok: true, secs: 0.0 })
+      at = files.length - 1
+    }
+    files[at].secs = files[at].secs + secs
+    if failed {
+      const o = owner(cls, body)
+      const oi = fileAt(files, o)
+      if oi < 0 {
+        files.push({ name: o, ok: false, secs: 0.0 })
+      } else {
+        files[oi].ok = false
+      }
+    }
+  }
+}
+
+// The `vl test` report in a row's log: each `<path>.test.vl` line and its `  ok ` and
+// `  FAIL ` lines. Empty when the log holds no `N file(s) · N passed · N failed` summary.
+function vlReport(log: string): VlFile[] {
+  const out: VlFile[] = []
+  let summary = false
+  for l in split(log, "\n") {
+    if indexOfFrom(l, " passed · ", 0) > 0 && indexOfFrom(l, " failed", 0) > 0 {
+      summary = true
+    } else if endsWith(l, ".test.vl") && l.length > 0 && l[0] != 32 {
+      out.push({ name: l, tests: 0, failed: false })
+    } else if out.length > 0 && startsWith(l, "  ok ") {
+      out[out.length - 1].tests = out[out.length - 1].tests + 1
+    } else if out.length > 0 && startsWith(l, "  FAIL ") {
+      out[out.length - 1].tests = out[out.length - 1].tests + 1
+      out[out.length - 1].failed = true
+    }
+  }
+  if !summary { return [] }
+  return out
+}
+
+function parse(d: string): Run {
+  const rows: Row[] = []
+  for l in split(read(d + "/gate.log"), "\n") {
+    const r = tableRow(l)
+    if r is Row {
+      let at = -1
+      let i = 0
+      while i < rows.length {
+        if rows[i].name == r.name { at = i }
+        i = i + 1
+      }
+      if at < 0 {
+        rows.push(r)
+      } else {
+        rows[at] = { name: rows[at].name, ok: r.ok, cpu: r.cpu }
+      }
+    }
+  }
+  const files: File[] = []
+  const vl: VlRow[] = []
+  for n in names(d + "/logs") {
+    if isJunit(n) { addJunit(files, read("\{d}/logs/\{n}")) }
+    if endsWith(n, ".name") {
+      const base = n.slice(0, n.length - 5)
+      const fs = vlReport(read("\{d}/logs/\{base}.log"))
+      if fs.length > 0 {
+        vl.push({ row: trim(read("\{d}/logs/\{n}")), files: fs })
+      }
+    }
+  }
+  return { rows: rows, files: files, vl: vl }
+}
+
+function has(xs: string[], x: string): boolean {
+  for y in xs {
+    if y == x { return true }
+  }
+  return false
+}
+
+function addOnce(xs: string[], x: string) {
+  if !has(xs, x) { xs.push(x) }
+}
+
+// gate.log prints a row's name in 22 columns.
+function key22(name: string): string {
+  if name.length <= 22 { return trim(name) }
+  return trim(name.slice(0, 22))
+}
+
+function rowOf(run: Run, name: string): Row | null {
+  for r in run.rows {
+    if r.name == key22(name) { return r }
+  }
+  return null
+}
+
+function costOf(costs: Cost[], key: string): f64 {
+  for c in costs {
+    if c.key == key { return c.v }
+  }
+  return 0.0
+}
+
+function setCost(costs: Cost[], key: string, v: f64) {
+  let i = 0
+  while i < costs.length {
+    if costs[i].key == key {
+      costs[i] = { key: key, v: v }
+      return
+    }
+    i = i + 1
+  }
+  costs.push({ key: key, v: v })
+}
+
+// Stable sort by cost, highest first.
+function byCostDesc(costs: Cost[], keys: string[]): string[] {
+  return sorted(
+    keys,
+    (a: string, b: string) => costOf(costs, a) > costOf(costs, b),
+  )
+}
+
+function jsonList(xs: string[], ind: string): string {
+  if xs.length == 0 { return "[]" }
+  const parts: string[] = []
+  for x in xs { parts.push("\{ind} \{jsonStr(x)}") }
+  return "[\n\{join(parts, ",\n")}\n\{ind}]"
+}
+
+function main(argv: string[]) {
+  let jsonOut = ""
+  const rest: string[] = []
+  let i = 0
+  while i < argv.length {
+    if argv[i] == "--json" && i + 1 < argv.length {
+      jsonOut = argv[i + 1]
+      i = i + 2
+    } else {
+      rest.push(argv[i])
+      i = i + 1
+    }
+  }
+  let dir = ""
+  if rest.length > 0 {
+    dir = rest[0]
+  } else {
+    const t = getEnv("TMPDIR")
+    let tmp = "/tmp"
+    if t is string { tmp = t }
+    dir = tmp + "/vl-kill-matrix"
+  }
+
+  const pristine = parse(dir + "/pristine")
+  const vlRows: string[] = []
+  for v in pristine.vl { vlRows.push(key22(v.row)) }
+  const costs: Cost[] = []
+  for r in pristine.rows {
+    if !has(DENO_ROWS, r.name) && !has(vlRows, r.name) {
+      setCost(costs, "row:" + r.name, r.cpu)
+    }
+  }
+  for f in pristine.files { setCost(costs, "file:" + f.name, f.secs) }
+  for v in pristine.vl {
+    const row = rowOf(pristine, v.row)
+    let total = 0
+    for f in v.files { total = total + f.tests }
+    for f in v.files {
+      let c = 0.0
+      if row is Row && total > 0 {
+        c = row.cpu * (f.tests as f64) / (total as f64)
+      }
+      setCost(costs, "file:" + f.name, c)
+    }
+  }
+  const pristineRed: string[] = []
+  for r in pristine.rows {
+    if !r.ok { pristineRed.push(r.name) }
+  }
+  const pristineVlBad: string[] = []
+  for v in pristine.vl {
+    for f in v.files {
+      if f.failed { pristineVlBad.push(f.name) }
+    }
+  }
+
+  const caught: Caught[] = []
+  const other: string[] = []
+  for n in names(dir) {
+    if !isDir("\{dir}/\{n}") || n == "pristine" || startsWith(n, ".") {
+      continue
+    }
+    const st = trim(read("\{dir}/\{n}/status"))
+    if st == "" && read("\{dir}/\{n}/build.log") == "" { continue }
+    if !startsWith(st, "gate-rc") {
+      let why = st
+      if why == "" { why = "running" }
+      other.push("\{n}\t\{why}")
+      continue
+    }
+    const r = parse("\{dir}/\{n}")
+    const s: string[] = []
+    for row in r.rows {
+      if row.ok || has(pristineRed, row.name) { continue }
+      if !has(DENO_ROWS, row.name) && !has(vlRows, row.name) {
+        addOnce(s, "row:" + row.name)
+      }
+    }
+    for f in r.files {
+      if f.ok { continue }
+      const p = fileAt(pristine.files, f.name)
+      if p < 0 || pristine.files[p].ok { addOnce(s, "file:" + f.name) }
+    }
+    // A `vl test` row that failed with no file failing (the runner itself broke) is the row's catch.
+    for vr in vlRows {
+      let red = false
+      for row in r.rows {
+        if row.name == vr && !row.ok { red = true }
+      }
+      let named = false
+      for v in r.vl {
+        if key22(v.row) == vr {
+          for f in v.files {
+            if f.failed && !has(pristineVlBad, f.name) {
+              addOnce(s, "file:" + f.name)
+              named = true
+            }
+          }
+        }
+      }
+      if red && !named && !has(DENO_ROWS, vr) && !has(pristineRed, vr) {
+        addOnce(s, "row:" + vr)
+      }
+    }
+    caught.push({ mutant: n, checks: s })
+  }
+
+  print(
+    "kill matrix \{dir}: \{caught.length} graded, \{other.length} not graded",
+  )
+  if pristineRed.length > 0 {
+    print("pristine run red on: \{join(pristineRed, ", ")} (ignored)")
+  }
+  for o in other { print("  " + o) }
+  print("\nmutant -> checks that caught it")
+  for c in caught {
+    let says = "SURVIVED"
+    if c.checks.length > 0 { says = join(sorted(c.checks, byName), "  ") }
+    print("  \{padEnd(c.mutant, 22, " ")} \{says}")
+  }
+
+  const checks: string[] = []
+  for c in caught {
+    for k in c.checks { addOnce(checks, k) }
+  }
+  print("\ncheck -> catches (sole: caught by no other check)    cost")
+  for k in byCostDesc(costs, checks) {
+    const ms: string[] = []
+    const sole: string[] = []
+    for c in caught {
+      if has(c.checks, k) {
+        ms.push(c.mutant)
+        if c.checks.length == 1 { sole.push(c.mutant) }
+      }
+    }
+    let soleText = ""
+    if sole.length > 0 { soleText = " (\{join(sole, ", ")})" }
+    print(
+      "  \{padEnd(k, 52, " ")} \{padStart("\{ms.length}", 3, " ")}  sole \{sole.length}\{soleText}  \{toFixed(costOf(costs, k), 1)}s",
+    )
+  }
+
+  // Greedy: most expensive check first; drop it when every mutant it catches keeps a catcher.
+  const live: string[][] = []
+  for c in caught {
+    const copy: string[] = []
+    for k in c.checks { copy.push(k) }
+    live.push(copy)
+  }
+  const keys: string[] = []
+  for c in costs { keys.push(c.key) }
+  const dropped: string[] = []
+  for k in byCostDesc(costs, keys) {
+    let ok = true
+    for s in live {
+      if has(s, k) && s.length < 2 { ok = false }
+    }
+    if ok {
+      for s in live {
+        let j = 0
+        while j < s.length {
+          if s[j] == k { s.removeAt(j) } else { j = j + 1 }
+        }
+      }
+      dropped.push(k)
+    }
+  }
+  let save = 0.0
+  for k in dropped { save = save + costOf(costs, k) }
+  print(
+    "\ngreedy cover: \{keys.length - dropped.length} checks keep every caught mutant caught; \{dropped.length} droppable, \{toFixed(save, 0)} cost-s.",
+  )
+  print(
+    "A droppable check is a CANDIDATE: a mutant set this small cannot show it is redundant, only that it has not yet been seen to be the sole catcher.",
+  )
+  for k in dropped {
+    const c = costOf(costs, k)
+    if c >= 1.0 {
+      let n = 0
+      for x in caught {
+        if has(x.checks, k) { n = n + 1 }
+      }
+      print("  \{padStart(toFixed(c, 1), 6, " ")}s  \{k}  (\{n} catches)")
+    }
+  }
+  if jsonOut != "" {
+    const cs: string[] = []
+    for c in caught {
+      cs.push(
+        "  \{jsonStr(c.mutant)}: \{jsonList(sorted(c.checks, byName), "  ")}",
+      )
+    }
+    const ks: string[] = []
+    for c in costs { ks.push("  \{jsonStr(c.key)}: \{c.v}") }
+    let caughtText = "{}"
+    if cs.length > 0 { caughtText = "{\n\{join(cs, ",\n")}\n }" }
+    let costText = "{}"
+    if ks.length > 0 { costText = "{\n\{join(ks, ",\n")}\n }" }
+    const dropText = jsonList(dropped, " ")
+    const text = "{\n \"caught\": \{caughtText},\n \"cost\": \{costText},\n \"dropped\": \{dropText}\n}"
+    const w = writeTextFile(jsonOut, text)
+    if w is IoError {
+      die("kill-matrix report: cannot write \{jsonOut}: \{w.msg}", 1)
+    }
+  }
+}
+
+const argv = programArgs()
+if argv is Utf8Error {
+  die("kill-matrix report: an argument is not UTF-8: \{argv.msg}", 2)
+} else {
+  main(argv)
+}

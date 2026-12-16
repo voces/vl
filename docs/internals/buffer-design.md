@@ -1245,7 +1245,7 @@ expectation is the python `struct` encoding of the value, never hand-derived (§
 - **The `std:buffer` fixtures reach the corpus oracle but not the NATIVE alignment suite.**
   The `tests/cases_wasm_*_test.ts` shards (`tests/cases_wasm_test.ts` at the time this was
   written) walk `tests/cases/**` and picked all 11 up automatically;
-  `tests/selfhost_native_align_test.ts` carries EXPLICIT whitelists (deliberately, so it does not
+  `tests/vl-align/native_align.test.vl` carries EXPLICIT whitelists (deliberately, so it does not
   regress when a parallel PR grows another list), so new cases are invisible to it until someone adds
   them. All 11 were adjudicated natively by hand for this change — `vl run` stdout equal to the
   `@log` lines and `vl check` clean for the 6 run cases, nonzero exit for the 5 traps — but promoting
@@ -1491,7 +1491,7 @@ Said out loud here so the next reader does not mistake unreddened for asleep.
 7. **New, and small:** `driver.vl`'s `builtinScan` LSP completion list (§B7) still has none of the
    memory dunders — now 20 of them. Out of this change's file partition; unchanged in kind, four
    names larger in degree.
-8. **New:** `tests/selfhost_native_align_test.ts`'s explicit whitelists still do not carry the
+8. **New:** `tests/vl-align/native_align.test.vl`'s explicit whitelists still do not carry the
    `std:buffer` fixtures (§J7) or this slice's seven. All were adjudicated natively by hand here —
    `vl run` stdout equal to the `@log` lines, `vl check` clean, nonzero exit for the traps — but
    promoting them belongs to that file's owner.
@@ -1949,7 +1949,7 @@ and it is the one route that looks free and is not.
    workaround that a zero-cost newtype would delete.
 6. **`driver.vl`'s `builtinScan` LSP completion list** (§B7) still carries none of the 20 memory
    dunders. Unchanged, still out of partition.
-7. **`tests/selfhost_native_align_test.ts`'s whitelists** still do not carry the `std:buffer`
+7. **`tests/vl-align/native_align.test.vl`'s whitelists** still do not carry the `std:buffer`
    fixtures (§J7, §K7) or this slice's ten. All ten were adjudicated natively by hand here — `vl run`
    stdout equal to the `@log` lines, `vl check` clean, nonzero exit for the four traps — but
    promoting them belongs to that file's owner.

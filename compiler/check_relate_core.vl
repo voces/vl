@@ -73,7 +73,15 @@ import {
   fnTagTyIsTagged,
 } from "./check_elab_cap"
 import { declTyOf, identTyOf } from "./check_nar_store"
-import { identDepthOf, identFnDeclOf, moduleNameTyOf } from "./check_scopes"
+import {
+  calleeFnDeclOf,
+  calleeFnOfDecl,
+  identConstDeclOf,
+  identDepthOf,
+  identFnDeclOf,
+  identLiveDeclOf,
+  moduleNameTyOf,
+} from "./check_scopes"
 import {
   ArrayLit,
   BinExpr,
@@ -252,6 +260,7 @@ import {
 import {
   cFillActive,
   ceHeldCall,
+  ceHeldKey,
   ceHeldName,
   ceHeldRow,
   checkerForceFn,
@@ -590,14 +599,10 @@ import {
   numWidens,
   numWidensName,
   objNumWidens,
+  recStorageFieldOf,
   xrepListPair,
 } from "./check_ty_relate"
-import {
-  mapKeyTySupported,
-  mapValSoftBase,
-  nomBaseTyIx,
-  nomErasedTyIx,
-} from "./check_ty_rep"
+import { mapValSoftBase, nomBaseTyIx, nomErasedTyIx } from "./check_ty_rep"
 import {
   fnTyHasHole,
   nonNullNarrowTy,
@@ -822,10 +827,11 @@ import {
   mimpNoteMiss,
   mimpSpecsFor,
 } from "./missing_import"
-import { identDeclOf } from "./symbols"
+import { identDeclOf, memberDeclOf } from "./symbols"
 import { opIdxParamTy, opIdxRetTy } from "./check_call_resolve"
 import { homeModuleOf } from "./check_getter_effects"
 import {
+  calleeNameOf,
   opDeclsExportedBy,
   opDeclsIn,
   opIdxDeclared,
@@ -1303,6 +1309,7 @@ export function ceHeldNote(call: i32, name: string, row: i32) {
   ceHeldCall.push(call)
   ceHeldName.push(name)
   ceHeldRow.push(row)
+  ceHeldKey.push(false)
   return 0
 }
 
@@ -1310,6 +1317,7 @@ export function ceHeldReset() {
   ceHeldCall.clear()
   ceHeldName.clear()
   ceHeldRow.clear()
+  ceHeldKey.clear()
   return 0
 }
 
@@ -1377,6 +1385,17 @@ function tyVarInScope(t: i32, v: TyVar): boolean {
   return false
 }
 
+// Records open map `row`, whose key is held type parameter `k`, for the call.
+function ceHeldKeyPin(row: i32, k: i32) {
+  const e = tyAt(k)
+  if !(e is TyVar) { return 0 }
+  ceHeldCall.push(ceHeldAt)
+  ceHeldName.push(e.tvName)
+  ceHeldRow.push(row)
+  ceHeldKey.push(true)
+  return 0
+}
+
 // Records open list or map `row`, whose element or value is held type parameter `el`, for the
 // call. A binding's list of such lists pins `row` to an open inner list, held in turn (D16760); any
 // other shape holding the parameter is pinned to that shape.
@@ -1388,6 +1407,7 @@ function ceHeldPin(row: i32, el: i32, depth: i32) {
     ceHeldCall.push(ceHeldAt)
     ceHeldName.push(e.tvName)
     ceHeldRow.push(row)
+    ceHeldKey.push(false)
     return 0
   }
   if r is TyMap { return tyPinVal(r, el) }
@@ -1482,8 +1502,17 @@ function constrainEmptyD(srcTy: i32, dstTy: i32, depth: i32, amb: i32[]) {
             if tyValOpen(s) && tyValOpen(d) { tyLinkVal(s, d) }
             noteHoleLink(srcTy, dstTy)
           }
-          if tyKeyOpen(s) { tyPinKey(s, tyKeyOf(d)) }
-          else if !tyKeyOpen(d) { ceCopyClashAt(srcTy, tyKeyOf(s), tyKeyOf(d)) }
+          // An open key is held as an open value is: a callee's type parameter is pinned at the
+          // call, from the binding a later argument gives it (`pinHeldAtCall`).
+          if tyKeyOpen(s) {
+            if ceHeldMap && ceHeldIn(tyKeyOf(d)) {
+              ceHeldKeyPin(srcTy, tyKeyOf(d))
+            } else if ceHeldIn(tyKeyOf(d)) || !tyVarOutsideFn(tyKeyOf(d), []) {
+              tyPinKey(s, tyKeyOf(d))
+            }
+          } else if !tyKeyOpen(d) {
+            ceCopyClashAt(srcTy, tyKeyOf(s), tyKeyOf(d))
+          }
           if !tyValOpen(s) && !tyValOpen(d) {
             ceCopyClashAt(srcTy, tyValOf(s), tyValOf(d))
           }
@@ -4615,7 +4644,7 @@ function builtinCollAppTy(head: string, inner: string, appIx: i32) {
     return TY_ERR
   }
   const k = argTys[0]
-  if !mapKeyTySupported(k) {
+  if !admits(k, "key") {
     unkTyClashSet(mapKeyUnsupportedMsg(tyToStr(k), head))
     return -1
   }
@@ -4945,6 +4974,8 @@ function tyTestMemberFitGo(m: i32, chk: i32): i32 {
     return f
   }
   if tyAt(m) is TyVar { return TT_PARTLY }
+  // A list each of whose elements is covered by the pattern's element is covered (T3.4).
+  if listElemCovered(m, chk) { return TT_COVERED }
   if (
     assignable(chk, m)
     && !isWidenNotVariant(chk, m)
@@ -5062,6 +5093,26 @@ const armSetRowsGen = memoKeyNew(3)
 export function isArmSetKind(chk: i32, m: i32): i32 {
   const f = isArmSetFit(chk, m)
   return if f == TT_NONE { 0 } else if f == TT_COVERED { 1 } else { 2 }
+}
+
+// Whether `m` and `chk` are lists of records (`tyRecOrRecList`), each element of `m` covered by
+// `chk`'s element and storing its fields alike (`recStorageFieldOf`).
+function listElemCovered(m: i32, chk: i32): boolean {
+  const a = tyAt(m)
+  const c = tyAt(chk)
+  return a is TyArray
+    && c is TyArray
+    && tyRecOrRecList(m)
+    && recStorageFieldOf(tyElemOf(a), tyElemOf(c)) == ""
+    && tyTestMemberFit(tyElemOf(a), tyElemOf(c)) == TT_COVERED
+}
+
+// Whether `t` is a record, or a list whose element, through any nesting of lists, is one.
+export function tyRecOrRecList(t: i32): boolean {
+  if t < 0 { return false }
+  const a = tyAt(t)
+  if a is TyObj { return true }
+  return a is TyArray && tyRecOrRecList(tyElemOf(a))
 }
 
 // Whether lists `m` and `chk` store elements no value of which fits the other's: a list's
@@ -5369,12 +5420,11 @@ function tsToTyReal(ix: i32) {
     return mkArrayTy(aeTy)
   }
   // A map `{[K]: V}` — the key is a bare identifier token, not a parsed type, so it rides
-  // `tsText`; only `string`/`i32` keys are supported (`mapKeyTySupported`), any other
-  // resolves to -1. An unresolved value also poisons the annotation: `mkMapTy(str, -1)`
+  // `tsText`; a key `admits(k, "key")` refuses resolves to -1. An unresolved value also poisons the annotation: `mkMapTy(str, -1)`
   // would be indistinguishable from the empty-`Map()` inference hole.
   if k == TS_MAP {
     const mk = tsLeafTy(tsText[ix])
-    if !mapKeyTySupported(mk) { return -1 }
+    if !admits(mk, "key") { return -1 }
     const mvTy = tsToTy(tsKids[start])
     if mvTy < 0 { return -1 }
     return mkMapTy(mk, mvTy, 0)
@@ -5492,12 +5542,12 @@ function nameToTyReal(name: string) {
     return mkArrayTy(aeTy)
   }
   // A map `{[K]:V}` (the parser's synthetic index-signature name) — span and cuts live in
-  // `tyname.vl`. Supported keys are `string`/`i32` (`mapKeyTySupported`); any other key, or
+  // `tyname.vl`. A key `admits(k, "key")` refuses, or
   // an unresolved value, resolves to -1 rather than building `mkMapTy(str, -1)`, which would
   // be indistinguishable from the empty-`Map()` inference hole.
   if nameIsMapSpanEnds(name) && mapSpellKeyEnd(name) >= 0 {
     const mk = nameToTy(mapSpellKeyName(name))
-    if !mapKeyTySupported(mk) { return -1 }
+    if !admits(mk, "key") { return -1 }
     const mv = nameToTy(mapSpellValName(name))
     if mv < 0 { return -1 }
     return mkMapTy(mk, mv, 0)
@@ -6129,7 +6179,8 @@ function assignableGo(src: i32, dst: i32) {
 
 // Raises `msg`, a value slot's refusal of the `void` expression `exprIx`. When the expression calls
 // an un-annotated function whose block body ends in a call it discards, the note names it and the
-// diagnostic carries where `check --fix` writes its `return`: that statement's module and position.
+// diagnostic carries where `check --fix` writes its `return`: that statement's module and position,
+// which is also the `cause` the report pairs with the discarded-tail warning there (D4.6).
 export function voidValueErr(msg: string, exprIx: i32, at: i32) {
   const tl = voidCalleeTail(exprIx)
   const tok = if tl >= 0 { stmtStartTok(nodeStartTok(tl)) } else { -1 }
@@ -6143,7 +6194,16 @@ export function voidValueErr(msg: string, exprIx: i32, at: i32) {
     CODE_VOID_CALLEE_RETURN,
     diagDataField("mod", i32ToStr(srcmapModOfTok(tok)))
       + diagDataField("line", i32ToStr(P.toks[tok].line))
-      + diagDataField("col", i32ToStr(P.toks[tok].col)),
+      + diagDataField("col", i32ToStr(P.toks[tok].col))
+      + diagDataField(
+      "cause",
+      i32ToStr(srcmapModOfTok(tok))
+        + ":"
+        + i32ToStr(P.toks[tok].line)
+        + ":"
+        + i32ToStr(P.toks[tok].col),
+    )
+      + diagDataField("causeCode", "discarded-tail-value"),
   )
 }
 
@@ -6152,8 +6212,7 @@ export function voidValueErr(msg: string, exprIx: i32, at: i32) {
 export function voidCalleeNote(exprIx: i32): string {
   const tl = voidCalleeTail(exprIx)
   if tl < 0 { return "" }
-  const fd = nodeAt(voidCalleeDecl(exprIx))
-  const name = if fd is FuncDecl { fd.fnName } else { "" }
+  const name = voidCalleeName(exprIx)
   const what = if nodeAt(parenPeelIx(tl)) is Call { "a call" } else { "a value" }
   return "`"
     + name
@@ -6182,19 +6241,49 @@ export function blockTailIsValue(tl: i32): boolean {
   return !isStmtNode(tl)
 }
 
-// The declaration of the un-annotated named function the call `exprIx` names, or -1.
+// The `void` call the value `exprIx` reads: itself, the left of a `??` (its default never read),
+// or an un-annotated `const`'s initializer (a hoisted match's scrutinee binding); -1 otherwise.
+function voidCallOf(exprIx: i32): i32 {
+  const ix = if exprIx >= 0 && exprIx < P.nodes.length { parenPeelIx(exprIx) } else { -1 }
+  const e = if ix >= 0 { nodeAt(ix) } else { null }
+  if e is BinExpr && e.binOp == "??" { return voidCallOf(e.binLeft) }
+  if e is Ident {
+    const cd = identConstDeclOf(ix)
+    const cn = if cd >= 0 { nodeAt(cd) } else { null }
+    if !(cn is LetDecl)
+      || cn.letType >= 0
+      || cn.letInit < 0
+      || nodeAt(parenPeelIx(cn.letInit)) is Ident {
+      return -1
+    }
+    return voidCallOf(cn.letInit)
+  }
+  if !(e is Call) || e.callFn < 0 || !isVoidTy(nodeTyOf(ix)) { return -1 }
+  return ix
+}
+
+// The declaration of the un-annotated function the call `exprIx` names, a generic one or a lambda a
+// `const` holds included, or -1.
 function voidCalleeDecl(exprIx: i32): i32 {
-  const e = if exprIx >= 0 && exprIx < P.nodes.length { nodeAt(parenPeelIx(exprIx)) } else { null }
-  // A `??` over a `void` call is that call's value, its default never read.
-  if e is BinExpr && e.binOp == "??" { return voidCalleeDecl(e.binLeft) }
-  const c = e
-  if !(c is Call) || c.callFn < 0 { return -1 }
+  const ci = voidCallOf(exprIx)
+  const c = if ci >= 0 { nodeAt(ci) } else { null }
+  if !(c is Call) || c.callFn < 0 || c.callFn >= P.nodes.length { return -1 }
   const f = nodeAt(c.callFn)
-  if !(f is Ident) { return -1 }
-  let d = identFnDeclOf(c.callFn)
-  if d < 0 { d = fnDeclIx[f.identName] ?? -1 }
+  // The function the call runs, through the producers every direct-call reader asks; a name with
+  // no live binding is a top-level function, a generic one included.
+  let d = if f is Member { calleeFnOfDecl(memberDeclOf(ci)) } else if f is Ident { calleeFnDeclOf(c.callFn) } else { -1 }
+  if d < 0 && f is Ident && identLiveDeclOf(c.callFn) < 0 {
+    d = fnDeclIx[f.identName] ?? -1
+  }
   const fd = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
-  return if (fd is FuncDecl && fd.fnName != "" && fd.fnRet < 0 && fd.fnTyParams.length == 0) { d } else { -1 }
+  return if (fd is FuncDecl && fd.fnRet < 0) { d } else { -1 }
+}
+
+// The name the call `exprIx` reads spells its callee with, or "".
+function voidCalleeName(exprIx: i32): string {
+  const ci = voidCallOf(exprIx)
+  const nm = if ci >= 0 { calleeNameOf(ci) } else { "?" }
+  return if nm == "?" { "" } else { nm }
 }
 
 // The last statement of the callee `voidCalleeDecl` names when it is a value its block body discards
@@ -16485,6 +16574,7 @@ export function checkRelateCoreStateReset() {
   ceHeldNames = []
   ceHeldNest = false
   ceHeldRow.clear()
+  ceHeldKey.clear()
   fnJoinSetsOnly = false
   gaOpenFlat = []
   gaOpenGi = []

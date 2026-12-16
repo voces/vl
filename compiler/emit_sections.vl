@@ -76,7 +76,7 @@ import {
   mapCtorRowsMint,
   markInferredIfJoins,
   markTagCallJoins,
-  mvMapFieldWraps,
+  mvMapFieldBacks,
   nvReserve,
   rowCodingsAgreeCheck,
 } from "./emit_collect"
@@ -860,11 +860,9 @@ import {
   fbValtype,
   fbVidFieldDecl,
   mapKeysBackTyOfKey,
-  mapKeysWrapTyOfKey,
   mapTypeIdxOf,
   mvValElemHeapOf,
   mvValsBackOf,
-  mvValsWrapOf,
   packedStorageOf,
   pkBackAt,
   pkWrapAt,
@@ -2529,23 +2527,11 @@ function mapGetFuncType(row: i32) {
   return 0
 }
 
-// A map struct's field count: the seven every map has, plus `seqs` and `next` in a module
-// that deletes (D2315).
+// A map struct's field count: the six every map has, plus `seqs` and `next` in a module that
+// deletes (D2315).
 function mapFieldCount() {
-  if gMapDeletes { return 9 }
-  return 7
-}
-
-// Fields 7 and 8 of a map struct in a module that deletes: `seqs`, the i64 insertion sequence
-// of each entry, and `next`, the sequence the next append takes (D2315).
-function mapSeqFieldTypes() {
-  if !gMapDeletes { return 0 }
-  wU8(100) // field 7 seqs: 0x64 (ref $ia64TypeIdx) — non-null i64 array
-  wSLEB(ia64TypeIdx)
-  wU8(1)   // mutable
-  wU8(126) // field 8 next: 0x7e i64
-  wU8(1)   // mutable
-  return 0
+  if gMapDeletes { return 8 }
+  return 6
 }
 
 // The resync helper's functype: `(ref <i64 array>, i32, i64) -> i32`.
@@ -2561,33 +2547,33 @@ function mapResyncFuncType() {
   return 0
 }
 
-// The map struct body over the keys list wrapper `keysWrap`: `$mkListIdx` for a string key,
-// `$lTypeIdx` for an i32 key, `$il64TypeIdx` for an i64 one. Only field 0 differs between the
-// three, which is why the resize and compaction are shared.
-function tsMapStructBody(keysWrap: i32) {
-  wU8(95)              // 0x5f struct (map)
-  wU8(mapFieldCount()) // 7 fields, 9 with seqs
-  wU8(100)             // field 0 keys: 0x64 (ref <keysWrap>) — non-null
-  wSLEB(keysWrap)
-  wU8(1)               // mutable
-  wU8(100)             // field 1 vals: 0x64 (ref $lTypeIdx) — non-null
-  wSLEB(lTy())
-  wU8(1)               // mutable
-  wU8(100)             // field 2 live: 0x64 (ref $aTypeIdx) — non-null i32 array
-  wSLEB(aTy())
-  wU8(1)               // mutable
-  wU8(100)             // field 3 index: 0x64 (ref $aTypeIdx) — non-null i32 array
-  wSLEB(aTy())
-  wU8(1)               // mutable
-  wU8(127)             // field 4 count: 0x7f i32
-  wU8(1)               // mutable
-  wU8(127)             // field 5 size: 0x7f i32
-  wU8(1)               // mutable
-  wU8(100)             // field 6 hashes: 0x64 (ref $aTypeIdx) — non-null i32 array
-  wSLEB(aTy())
-  wU8(1)               // mutable
-  mapSeqFieldTypes()
+// The map struct body over keys backing `keysBack` and values backing `valsBack`: the one
+// writer of the layout the `MF_*` fields name. Only the backings differ between key kinds and
+// value slots, which is why the probes, resizes and compaction are shared.
+function tsMapStructBody(keysBack: i32, valsBack: i32) {
+  wU8(95)            // 0x5f struct (map)
+  wU8(mapFieldCount())
+  tsMutRef(keysBack) // MF_KEYS
+  tsMutRef(valsBack) // MF_VALS
+  tsMutRef(aTy())    // MF_LIVE
+  tsMutRef(aTy())    // MF_INDEX
+  wU8(127)           // MF_COUNT: i32
+  wU8(1)
+  wU8(127)           // MF_SIZE: i32
+  wU8(1)
+  if gMapDeletes {
+    tsMutRef(ia64TypeIdx) // MF_SEQS
+    wU8(126)              // MF_NEXT: i64
+    wU8(1)
+  }
   return 0
+}
+
+// A mutable non-null `(ref h)` struct field.
+function tsMutRef(h: i32) {
+  wU8(100)
+  wSLEB(h)
+  wU8(1)
 }
 
 // Whether map shape `sh` (-1, -4, or an mv slot) has every heap type its compaction helper
@@ -2641,14 +2627,10 @@ function listCopyFuncType(row: i32) {
 function mapCompactTysOf(sh: i32): MapCompactTys {
   const mapTy = mapTypeIdxOf(sh)
   const keyK = mapShapeKeyKind(sh)
-  const keysWrap = mapKeysWrapTyOfKey(keyK)
   const keysBack = mapKeysBackTyOfKey(keyK)
-  let valsWrap = -1
   let valsBack = aTy()
   let valNull = -1
-  if sh < 0 { valsWrap = lTy() }
   if sh >= 0 {
-    valsWrap = mvValsWrapOf(sh)
     valsBack = mvValsBackOf(sh)
     const vk = mvValClassOf(sh)
     if !mvClassIsScalar(vk) { valNull = mvValElemHeapOf(sh) }
@@ -2658,9 +2640,7 @@ function mapCompactTysOf(sh: i32): MapCompactTys {
     keyStr: keyK == MAP_KEY_STR,
     keyI64: keyK == MAP_KEY_I64,
     keyF64: keyK == MAP_KEY_F64,
-    keysWrap: keysWrap,
     keysBack: keysBack,
-    valsWrap: valsWrap,
     valsBack: valsBack,
     valNull: valNull,
     isSet: mapShapeIsSet(sh),
@@ -6646,28 +6626,27 @@ function tsStrListWrap() {
   return tsListWrapBody(mkArrTy())
 }
 
-// The string-keyed map struct — the open-addressing rep documented at `mStructIdx`, whose field
-// order matches the host's general-purpose rep (`compiler/builtins/maps.ts`).
+// The string-keyed map struct, the open-addressing rep documented at `mStructIdx`.
 function tsMap() {
   tsEntryAt(mStructIdx, "map")
-  return tsMapStructBody(mkListTy())
+  return tsMapStructBody(mkArrTy(), aTy())
 }
 
 function tsMapI32() {
   tsEntryAt(mStructI32Idx, "i32-keyed map")
-  return tsMapStructBody(lTy())
+  return tsMapStructBody(aTy(), aTy())
 }
 
 // The i64-keyed twin, the same struct over the i64 list wrapper, minted right after it.
 function tsMapI64() {
   tsEntryAt(mStructI64Idx, "i64-keyed map")
-  return tsMapStructBody(il64TypeIdx)
+  return tsMapStructBody(ia64TypeIdx, aTy())
 }
 
 // The f64-keyed twin, over the f64 list wrapper.
 function tsMapF64() {
   tsEntryAt(mStructF64Idx, "f64-keyed map")
-  return tsMapStructBody(fl64TypeIdx)
+  return tsMapStructBody(fa64TypeIdx, aTy())
 }
 
 // The scalar list families, each an array then its wrapper, in the type-index allocation
@@ -6801,34 +6780,11 @@ function tsCloEnv(fe: i32) {
 // order — the same 7-field shape as the mono map struct, with `vals` referencing this slot's
 // ref-list wrapper and `keys` referencing this slot's key list. Live/index/count/size/hashes are identical across all map structs, so the shared probe/rehash/compact bytes apply as-is.
 function tsMvMap(mvs: i32) {
-  // Field 0's type IS the second half of this slot's identity (`repMapValSlotsTwin`
-  // refuses to twin across it), so it is read from the same column the resolvers key
-  // on rather than assumed to be the string-ref list.
-  const fw = mvMapFieldWraps(mvs)
+  // The backings are the second half of this slot's identity (`repMapValSlotsTwin` refuses to
+  // twin across them), so they are read from the same column the resolvers key on.
+  const fb = mvMapFieldBacks(mvs)
   tsEntryAt(mvMapTypeIdx[mvs], "ref-valued map")
-  wU8(95)              // 0x5f struct (ref-valued map)
-  wU8(mapFieldCount()) // 7 fields (host-aligned open-addressing hash map), 9 with seqs
-  wU8(100)             // field 0 keys: 0x64 (ref <this slot's keys wrapper>) — non-null
-  wSLEB(fw[0])
-  wU8(1)               // mutable
-  wU8(100)             // field 1 vals: 0x64 (ref <this slot's wrapper>)
-  wSLEB(fw[1])
-  wU8(1)               // mutable
-  wU8(100)             // field 2 live: 0x64 (ref $aTypeIdx) — non-null i32 array
-  wSLEB(aTy())
-  wU8(1)               // mutable
-  wU8(100)             // field 3 index: 0x64 (ref $aTypeIdx) — non-null i32 array
-  wSLEB(aTy())
-  wU8(1)               // mutable
-  wU8(127)             // field 4 count: 0x7f i32
-  wU8(1)               // mutable
-  wU8(127)             // field 5 size: 0x7f i32
-  wU8(1)               // mutable
-  wU8(100)             // field 6 hashes: 0x64 (ref $aTypeIdx) — non-null i32 array
-  wSLEB(aTy())
-  wU8(1)               // mutable
-  mapSeqFieldTypes()
-  return 0
+  return tsMapStructBody(fb[0], fb[1])
 }
 
 // The type-section dispatch: one entry per `mAllocType` call, in allocation order, so the

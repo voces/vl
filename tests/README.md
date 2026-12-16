@@ -20,30 +20,16 @@ of each row, backticked, `*` = any run of characters).
 
 | Files | What it grades | `gate.sh` row | `ci.yml` job |
 | --- | --- | --- | --- |
-| `selfhost_native_*_test.ts` | The native `vl` binary on the seed, end to end: corpus alignment, diagnostics, GC, `build -O` | `ci-native` | `ci-native` shards |
-| `vl_*_test.ts` | The `vl` CLI, compiler, linter, formatter, std and the repo's own ratchets; most spawn the binary | `ci-native` | `ci-native` shards |
-| `cases_wasm_*_test.ts` | The corpus oracle: `tests/cases/` through the seed driven as a wasm module (shard files over `tests/support/casesWasmOracle.ts`) | `deno task test` | `checks`, "Corpus oracle on the wasm compiler" |
+| `vl-align/*.test.vl` | The corpus alignment: every `tests/cases/` case graded end to end by the native `vl` on the seed, through `scripts/lib/directives.vl`. Run: `bash scripts/vl-test.sh "" "" tests/vl-align` | `ci-native` | `ci-native` shards |
+| `vl_scaling_shape_test.ts` | The scaling-shape measurement: compile and runtime pairs graded as ratios | `scaling shape` | `ci-cost` |
+| `vl-oracle/**/*.test.vl` | The corpus oracle: every `tests/cases/` case adjudicated against its directives by the seed on the native host (`scripts/lib/corpus-oracle.vl`; six shard files, two per `shard<k>/`). Run: `bash scripts/vl-test.sh "" "" tests/vl-oracle` | `corpus oracle` | `checks-suites`, "Corpus oracle on the wasm compiler" |
 | `node/oracle_*.ts` | The independent oracle (`scripts/oracle/`, which runs under Node): every `docs/spec/` example that says what it prints, run in the definitional interpreter and compared, plus its verdict table. Reads files only | `node tests` | `ci-release-shape`, and `ci`'s docs-only step (`oracle_smoke`) |
 | `node/meta/*.ts` | The repo's own wiring and indexes, seedless, under `node --test` (`npm run test:meta`): CI wiring (`ci_*`: shard partition, seed-backed coverage of ci.yml's lists, the docs-only doc-reader list, which jobs a queue-gated push may skip, which matrix templates a PR's sweep grades), `ROADMAP.md` and `docs/roadmap/` stay an index of open work (`roadmap_honest`), budget targets and the fuel grade (`budget_*`), the IR kind lists and the I8 holdouts (`ir_*`), the keyword vocabulary, the CLI's exit-code and value-flag tables against the host's (`cli_host_tables`), the module-arming gate's four implementations (`module_gate_agreement`), and this index (`tests_readme`) | `node meta tests` | `ci`, and its docs-only step (`cli_host_tables`, `roadmap_honest`, `tests_readme`) |
 | `vl/*.test.vl` | Behaviour graded in VL under `vl test` (`std:test`), on the seed; a file that spawns the binary reads `$VL_BIN`, `$VL_COMPILER_WASM` and `$VL_TEST_TMP`. Run: `bash scripts/vl-test.sh` (it also fails an empty walk, D18367) | `vl tests` | `checks`, "vl test suite (tests/vl)" |
 
-`deno task test` (`deno.json`) runs every file in `tests/` that the other rows do not claim.
-`scripts/ci-shard.sh native|release <k> <n>` is the partition of the `ci-native` and
-`ci-release-shape` files into shards; `tests/node/meta/ci_shard.ts` holds it to a partition.
+`ci-native` is `vl test` over `tests/vl-align`, which self-shards on `$VL_CI_SHARD`.
 The scaling-shape file is its own row (`scaling shape`) and, with the cost ratchets, runs
 only off pull requests in `ci-cost`.
-
-## vl_* by topic
-
-| Files | Topic |
-| --- | --- |
-| `vl_check_*`, `vl_invalid_*`, `vl_unknown_*` | Checker verdicts and diagnostics |
-| `vl_std_*` | `std:*` modules |
-| `vl_lint_*`, `vl_fmt_*` | Linter rules and the formatter |
-| `vl_inventory_*`, `vl_survey_*` | Filed-witness rows and survey measurements (see below) |
-| `vl_capability_*` | Capability probes and the matrix generator (see below) |
-| `vl_compile*_*` | Compile cost and compile output |
-| `vl_scaling_shape_test.ts` | A measurement with its own `gate.sh` row |
 
 ## Fixtures and support
 
@@ -65,8 +51,8 @@ only off pull requests in `ci-cost`.
 | `// @emit-error <text>` | Passes `check`, refused at emit |
 | `// @skip` | Not graded |
 
-The authoritative list and rules are the headers of `tests/support/casesWasmOracle.ts` and
-`tests/selfhost_native_align_test.ts`.
+The authoritative list and rules are the headers of `scripts/lib/corpus-oracle.vl` and
+`tests/vl-align/native_align.test.vl`.
 
 ## Other instruments, not Deno suites
 

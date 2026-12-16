@@ -85,7 +85,7 @@ lowered:
    encloser with keyed instances or a unit lifted into the same instance's frame (`sharesEnv`,
    `compiler/env_share.vl:envShareable`). "Capturing nothing" is read from the creation record, not the
    declaration's environment, so a Closure entry also gates on the target unit's environment
-   (`keyUnitOf`).
+   (`keyUnitIn`).
    A Tag arm passes its dispatching call's arguments: a copy of the call that takes arguments of
    its own re-makes its arms at them (`compiler/check_elab_cap.vl:fnTagCallCopy`).
    Whether a member fits a call is one predicate (`compiler/ir_fnrep.vl:memberFitsAt`): the
@@ -97,7 +97,7 @@ lowered:
    fit is a trap stub, an `unreachable` arm, not an instance (`armUnitAt`). A Closure class's entry
    at a call's key is the member's unit at that key: its own unit, a conversion of it where it
    fits, else the declaration's unit keyed there for a member with no environment, or, for a
-   capturing member, its lambda's unit there sharing its environment (`keyUnitOf`,
+   capturing member, its lambda's unit there sharing its environment (`keyUnitIn`,
    `memberUnitAtTy`); a call whose callee type is open, or whose own arguments do not fit its
    callee's type, is keyed at its own sealed signature (`sealedCallTy`): a place's type can be
    pinned by its first call, while the signature, whose literals are widened, is the call's own. A key is a sealed signature, not its `$fnsig`: two signatures one `$fnsig`
@@ -471,7 +471,9 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     chooses a Bundle component at a call. `compiler/wasmEmit.vl:tagValueIds` and
     `callRefArgPlain` read a value's id storage from the node (`fnrepSetIdAt`).
   - `compiler/ir_lower.vl:closureIdsAt` and `compiler/fnrep_conv.vl`: the creation's stored id
-    and the conversion entries' table slots and thunks (member-at-signature).
+    and the conversion entries' table slots and thunks (member-at-signature). A set id's
+    conversion to a closure (`RTagClo`) takes each member's closure at its node, and `tagClo`
+    builds it with the class's entries (`closureIdsOf`) as a creation's is.
   - `compiler/ir_fnrep.vl:irFnrepPlaceStorage`: a place's storage answer, read by
     `compiler/ir_rep.vl:placeRepAt`: -1 where no function can be held there, -2 where the place
     holds a function and the decision does not serve it yet. A record field's, a list element's
@@ -954,6 +956,14 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   with them. Conversion thunks, and closure thunks the second collect adds, are not pre-built; a
   tail helper either demands is declared with no body. Removed when tail helpers are written last
   in index space, until no demand is left.
+- A set id's conversion to a closure serves only a member it takes at its own slot capturing
+  nothing (`compiler/ir_fnrep.vl:tagCloCreations`): one taken through a conversion entry
+  (`tcConv`), or capturing through its frame (an env, `fnEnvIdxOf`), is a plain closure in a
+  Bundle class, and so is one at a site classes of two layouts reach: a call at another key then
+  traps (clause 1). Crossings are a creation list of their own, which `convRefuse`, the miss check
+  and a class's need of a Bundle do not see: a class reached only through crossings, or whose
+  literals fit every key, takes no Bundle. Removed when the crossing is recorded as a creation and
+  `convRefuse` judges only keys a call of the class reaches.
 - A key under an instance other than the lambda's direct encloser's is not demanded, nor a
   capturing lambda's key whose env layout has no key, nor a key no call made (a place's call outside
   a maker that wrote and called it inside), and a member with no unit at a call's signature
