@@ -501,4 +501,9 @@ seed, then `scripts/perf/profile-phases.vl -- p.json --fuel <n> --weighted`: 170
 - `runEmitPasses` 14.6G and `elabPrepare` 11.2G: the check's tag decision (`fnTagDecide` 3.4%
   inclusive, `ftDecideByRule` 2.8%) is about 3 to 4% of the run, which FNREP R4-6 deletes.
 - Primitives, by self time: `nodeAt` 6.8%, `__grow_1__` 3.9%, `tyAt` 3.8%, the map helpers about 8%.
+  `nodeAt` is `P.nodes[ix]`: a call, the global's field load, the array read and its bounds
+  check. A range proof hoisted to a walker's entry removes only the compare; the call and loads
+  stay. The profile was taken on the unoptimized `--names` seed, so the next reading is the same
+  profile on an `-O` seed (`refresh-compiler.sh --optimized`), where the accessor can inline,
+  before any change to the check.
 
