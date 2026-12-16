@@ -4260,6 +4260,22 @@ export class Interp {
         const f = this.pickOverload(home, recv, env);
         return this.callFn(f, [{ name: null, v: recv, e: null }, ...e.args.map((a) => ({ name: a.name, v: null, e: a.e }))], env, e.line);
       }
+      // E11.4 step 3: a list's or a string's method nothing above takes is its std home module's
+      // export, re-exports included (`std:array` re-exports `std:str`'s `join`).
+      if (!builtinMethod(recv, name)) {
+        const hm = Array.isArray(recv) ? "std:array" : typeof recv === "string" ? "std:str" : null;
+        const mod = hm ? (homeReExport(hm, name) ?? hm) : null;
+        if (mod) {
+          const lib = STD[mod]?.[name];
+          if (lib) return lib([recv, ...this.evalArgs(e.args, env)], this);
+          const m = this.stdModule(mod);
+          const fs = m?.fns.get(name)?.filter((f) => f.decl.params[0]?.name === "self" && f.decl.params[0].ty && this.fits(recv, f.decl.params[0].ty, f.env));
+          if (fs && fs.length) {
+            const f = this.pickOverload(fs, recv, env);
+            return this.callFn(f, [{ name: null, v: recv, e: null }, ...e.args.map((a) => ({ name: a.name, v: null, e: a.e }))], env, e.line);
+          }
+        }
+      }
       return this.method(recv, name, this.evalArgs(e.args, env));
     }
     if (e.f.k === "id") {
@@ -4891,6 +4907,22 @@ function topEnv(e: Env): Env {
 const stdBiFrom = new WeakMap<Bi, string>();
 // The std modules read off their source, in the coordinator's coverage order (cases-known README).
 const STD_SOURCE = new Set(["std:array", "std:str", "std:math", "std:buffer", "std:fmt", "std:json", "std:utf8", "std:utf16", "std:bytes", "std:test"]);
+// The module a std home module re-exports `name` from (`export { join } from "std:str"` in
+// std:array), read off its source; undefined when it does not re-export the name.
+const homeReExports = new Map<string, Map<string, string>>();
+function homeReExport(home: string, name: string): string | undefined {
+  if (!homeReExports.has(home)) {
+    const m = new Map<string, string>();
+    let src = "";
+    try { src = readFileSync(new URL("../../std/" + home.slice(4) + ".vl", import.meta.url), "utf8"); } catch { /* none */ }
+    for (const r of src.matchAll(/^export \{ ([^}]*) \} from "([^"]+)"/gm)) {
+      for (const n of r[1].split(",")) m.set(n.trim(), r[2]);
+    }
+    homeReExports.set(home, m);
+  }
+  return homeReExports.get(home)!.get(name);
+}
+
 const STD_METHOD = new Set(["reverse", "concat", "insert", "indexOf", "includes", "lastIndexOf", "toString", "filled"]);
 
 function mentionsParam(t: Ty, env: Env): boolean {

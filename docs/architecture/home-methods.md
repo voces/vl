@@ -24,17 +24,19 @@ program it checks.
 
 ## Interface
 
-- **Producer.** `compiler/check_getter_effects.vl:homeModuleOf`, today keyed on the declared name
-  a receiver type was written through, gains one arm keyed on the type head: a list or a string
-  answers its STD1 module.
+- **Producer.** `compiler/check_getter_effects.vl:homeSpecOfHead` classifies a receiver's head (a
+  list, a string, through `T | null` and a string-literal union); `homeModuleFor(recv, name)`
+  answers the named type's module when it exports `name`, else the head's home module, and notes a
+  miss when that module is held. Every reader that has the method's name asks `homeModuleFor`.
 - **Membership.** The driver's token scan (`compiler/driver.vl:modScan`, `modHomeMask`) adds an
   injected edge to `std:array` or `std:str` when a module spells a `.f(` whose `f` is a list or
   string `self`-export in the generated receiver table (`compiler/std_receivers.vl`); the module
   gate arms on the same spelling in all three copies (`cliHasHomeMethod`, `has_home_method`,
   `hasHomeMethod`, names from `scripts/gen-std.vl`). The host fetches the module, but the graph
   follows the edge only under `modHomeForce`: a compile first checks without it, and when a method
-  call on a list or a string misses a name the held module exports (`homeMissCheck`, which sets
-  `ufcsHomeMissed`), `modCompileHome` compiles again with the home modules merged. A program whose
+  call on a list or a string misses a name the held module exports (`homeModuleFor`, which sets
+  `ufcsHomeMissed`), `modCompileHome` compiles again with the home modules merged. Re-exports of a
+  home module are home methods too (`scripts/gen-std.vl:homeReExportRows`). A program whose
   calls never reach a home module merges nothing it did not import, so its output is the output
   it had before this mechanism.
 - **Readers.** `compiler/check_member_call.vl:ufcsCalleeOf` through `typeBoundNameIn` (the method

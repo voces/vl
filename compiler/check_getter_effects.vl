@@ -70,11 +70,12 @@ import {
   nodeToks,
   opDeclLabel,
   opDeclOpOf,
+  ufcsExportedScopeIn,
+  ufcsHomeArr,
+  ufcsHomeMissNote,
+  ufcsHomeStr,
   ufcsModOfNode,
   unwrapParen,
-  ufcsHomeArr,
-  ufcsHomeStr,
-  ufcsHomeMissNote,
 } from "./ast"
 import {
   builtinMethodNamesOf,
@@ -484,55 +485,63 @@ export function homeModuleOf(recvTy: i32): i32 {
   if nm == "" { nm = structNameOfTy(recvTy) }
   if nm == "" { nm = unionAliasDeclNameOfTy(recvTy) }
   if nm == "" { nm = genAppNameOfTy(recvTy) }
-  if nm == "" { return homeOfBuiltinHead(recvTy) }
+  if nm == "" {
+    const spec = homeSpecOfHead(recvTy)
+    if spec == "std:array" { return ufcsHomeArr }
+    if spec == "std:str" { return ufcsHomeStr }
+    return -1
+  }
   return modIxOfMangled(nm)
 }
 
-// Notes a method call `.name(…)` on `recvTy` that only a held home module could take: a list or
-// a string whose home module this merge left out, and a `self`-export of that module by the name.
-export function homeMissCheck(recvTy: i32, name: string) {
-  if recvTy < 0 { return 0 }
+// The std home module of a list's or a string's head (E11.4 step 3), "" for any other: read
+// through `T | null` and through a union whose members share one home (a string-literal union).
+export function homeSpecOfHead(recvTy: i32): string {
+  if recvTy < 0 { return "" }
   const t = tyAt(recvTy)
-  let spec = ""
-  let held = false
-  if t is TyArray {
-    spec = "std:array"
-    held = ufcsHomeArr < 0
+  if t is TyArray { return "std:array" }
+  if t is TyPrim { return if t.primName == "string" { "std:str" } else { "" } }
+  if t is TyLit { return if t.litKind == "str" { "std:str" } else { "" } }
+  if t is TyNullable { return homeSpecOfHead(t.nInner) }
+  if t is TyUnion {
+    let out = ""
+    for u in t.uMembers {
+      const h = homeSpecOfHead(u)
+      if h == "" || (out != "" && h != out) { return "" }
+      out = h
+    }
+    return out
   }
-  if (t is TyPrim && t.primName == "string") || (t is TyLit && t.litKind == "str") {
-    spec = "std:str"
-    held = ufcsHomeStr < 0
+  return ""
+}
+
+// Whether `recvTy` has a std home module.
+export function hasHomeHead(recvTy: i32): boolean {
+  return homeSpecOfHead(recvTy) != ""
+}
+
+// The home module a method `.name(…)` on `recvTy` is looked up in, as `homeModuleOf`; when the
+// receiver's home module is held out of this merge and exports `name`, the miss is noted so the
+// driver compiles again with it merged. Every reader that has the method's name asks this.
+export function homeModuleFor(recvTy: i32, name: string): i32 {
+  const hm = homeModuleOf(recvTy)
+  const spec = homeSpecOfHead(recvTy)
+  // A named type's module comes first; a named list or string falls through to its home module
+  // for a name its own module does not export (E11.4 steps 2 and 3).
+  if hm >= 0 && (spec == "" || ufcsExportedScopeIn(hm, name) != "") {
+    return hm
   }
-  if !held { return 0 }
+  if spec == "std:array" && ufcsHomeArr >= 0 { return ufcsHomeArr }
+  if spec == "std:str" && ufcsHomeStr >= 0 { return ufcsHomeStr }
+  if spec == "" { return -1 }
   stdRecvLoad()
   let r = 0
   while r < stdRecvName.length {
-    if stdRecvName[r] == name && stdRecvSpec[r] == spec { return ufcsHomeMissNote() }
+    if stdRecvName[r] == name && stdRecvSpec[r] == spec {
+      ufcsHomeMissNote()
+      return -1
+    }
     r = r + 1
-  }
-  return 0
-}
-
-// Whether `recvTy` is a list or a string, the heads with a std home module (E11.4 step 3).
-export function hasHomeHead(recvTy: i32): boolean {
-  if recvTy < 0 { return false }
-  const t = tyAt(recvTy)
-  if t is TyArray { return true }
-  if t is TyPrim { return t.primName == "string" }
-  if t is TyLit { return t.litKind == "str" }
-  return false
-}
-
-// A built-in head's home module, its STD1 module: `std:array` for a list, `std:str` for a string
-// (E11.4 step 3); -1 for every other head, or when the merge holds no such module.
-function homeOfBuiltinHead(recvTy: i32): i32 {
-  const t = tyAt(recvTy)
-  if t is TyArray { return ufcsHomeArr }
-  if t is TyPrim {
-    if t.primName == "string" { return ufcsHomeStr }
-  }
-  if t is TyLit {
-    if t.litKind == "str" { return ufcsHomeStr }
   }
   return -1
 }
