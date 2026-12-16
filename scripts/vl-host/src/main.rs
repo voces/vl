@@ -2421,14 +2421,79 @@ fn dir_listing(path: &str) -> Option<String> {
     Some(s)
 }
 
-/// The files that mark a directory as a project root: the set `lsp/src/moduleGraph.ts`
-/// (`ROOT_SENTINELS`) uses, so the CLI and the editor find one root per module.
-const ROOT_SENTINELS: [&str; 3] = ["deno.json", "package.json", ".git"];
+/// The entries that mark a directory as a module's root (modules.md M3.7): a `vl.json` file,
+/// which must be empty, or a `.git` file or directory. `lsp/src/vlRoot.ts` (`ROOT_MARKERS`)
+/// holds the same list, so the CLI and the editor find one root per module.
+const ROOT_SENTINELS: [&str; 2] = ["vl.json", ".git"];
 
-/// The project root of module path `key`: the nearest ancestor of its directory holding one
-/// of [`ROOT_SENTINELS`], absolute, lexically normalised and `/`-separated, or "" when none
-/// does. A relative key is taken against the cwd, which the guest is staged with too.
+/// `--root=<dir>` from this process's command line, absolute and `/`-separated, or "": the
+/// root of a module that has none of its own. Read once, before `--`, for every command.
+fn root_flag() -> &'static str {
+    static FLAG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    FLAG.get_or_init(|| {
+        let dir = std::env::args()
+            .skip(1)
+            .take_while(|a| a != "--")
+            .filter_map(|a| a.strip_prefix("--root=").map(str::to_string))
+            .last()
+            .unwrap_or_default();
+        if dir.is_empty() {
+            return String::new();
+        }
+        let p = std::path::Path::new(&dir);
+        let abs = if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            std::env::current_dir().map(|c| c.join(p)).unwrap_or_else(|_| p.to_path_buf())
+        };
+        lexical_normalise(&abs).to_string_lossy().replace('\\', "/")
+    })
+}
+
+/// Set while `vl run` compiles `-e` or standard input, whose `source.vl` key names no file and
+/// so has no root of its own (modules.md M3.7).
+static INLINE_ENTRY: AtomicBool = AtomicBool::new(false);
+
+/// `path` with `.` dropped and each `..` taking the segment before it, without touching disk.
+fn lexical_normalise(path: &std::path::Path) -> std::path::PathBuf {
+    let mut norm = std::path::PathBuf::new();
+    for c in path.components() {
+        match c {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                norm.pop();
+            }
+            other => norm.push(other),
+        }
+    }
+    norm
+}
+
+/// Whether directory `dir` marks a root: a `.git` entry, or a `vl.json` file. A `vl.json` with
+/// content is refused, since its fields are not ruled yet.
+fn marks_root(dir: &std::path::Path) -> bool {
+    let manifest = dir.join("vl.json");
+    if manifest.is_file() {
+        if std::fs::metadata(&manifest).map(|m| m.len()).unwrap_or(0) > 0 {
+            eprintln!(
+                "vl: {} marks a project root and must be empty: its fields are not ruled yet",
+                manifest.display()
+            );
+            std::process::exit(EXIT_USAGE);
+        }
+        return true;
+    }
+    dir.join(ROOT_SENTINELS[1]).exists()
+}
+
+/// The root of module path `key` (modules.md M3.7): the nearest ancestor of its directory that
+/// [`marks_root`], else `--root` ([`root_flag`]), absolute, lexically normalised and
+/// `/`-separated, or "" when neither gives one. A relative key is taken against the cwd, which
+/// the guest is staged with too. The inline source has no ancestor of its own.
 fn module_root_of(key: &str) -> String {
+    if INLINE_ENTRY.load(Ordering::Relaxed) && key == "source.vl" {
+        return root_flag().to_string();
+    }
     let path = std::path::Path::new(key);
     let abs = if path.is_absolute() {
         path.to_path_buf()
@@ -2438,24 +2503,12 @@ fn module_root_of(key: &str) -> String {
             Err(_) => return String::new(),
         }
     };
-    let mut norm = std::path::PathBuf::new();
-    for c in abs.components() {
-        match c {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                norm.pop();
-            }
-            other => norm.push(other),
-        }
-    }
-    let found = norm.parent().and_then(|d| {
-        d.ancestors()
-            .find(|a| ROOT_SENTINELS.iter().any(|s| a.join(s).exists()))
-    });
+    let norm = lexical_normalise(&abs);
+    let found = norm.parent().and_then(|d| d.ancestors().find(|a| marks_root(a)));
     match found {
         Some(r) if cfg!(windows) => r.to_string_lossy().replace('\\', "/"),
         Some(r) => r.to_string_lossy().into_owned(),
-        None => String::new(),
+        None => root_flag().to_string(),
     }
 }
 
@@ -8302,6 +8355,7 @@ fn run_cmd(cl: &CommandLine) -> Result<()> {
         eprintln!("{USAGE}");
         std::process::exit(EXIT_USAGE);
     }
+    INLINE_ENTRY.store(true, Ordering::Relaxed);
     finish_gc_stats(
         gc_stats,
         compile_and_run(&compiler, &source, "source.vl", &run_engine, palette, link, js.as_ref()),
