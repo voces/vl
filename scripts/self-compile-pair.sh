@@ -79,6 +79,6 @@ grade() {  # $1: the verdict's name, then its command
 }
 grade "native-fixpoint" bash scripts/native-fixpoint.sh --pair "$WORK"
 grade "self-compile time" bash scripts/self-compile-time.sh --pair "$WORK"
-grade "survey measurements" bash scripts/survey-profile.sh --pair "$WORK"
+grade "survey measurements" "$VL" run scripts/survey-profile.vl --compiler "$SEED" -- --pair "$WORK"
 echo; printf '%s' "$SUMMARY"
 exit $FAIL

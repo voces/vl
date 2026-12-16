@@ -106,7 +106,7 @@ or a hole in the banking, and the list is the measurement.
 **Proof at switch time.** Byte-identical seed where the shadow agreed; distilled corpus with no
 `runs → not-runs`; a capability matrix with an open type parameter
 (`spread-into-generic-rest.matrix.vl` shape, because the defect class is inference doing the
-pinning); `scripts/mono-tyaram-grid.sh`; `--prove-fixpoint`.
+pinning); `scripts/mono-tyaram-grid.vl`; `--prove-fixpoint`.
 
 **Dependencies.** Coordinate with lane SC so #3531's table names this column as its source.
 SC's open ruling C (a binding called at two or more signatures) decides the shape of the

@@ -131,7 +131,7 @@ fn env_on(k: &str) -> bool {
 /// `VL_COMPILE_CACHE_TRACE=1`: one stderr line per lookup — `hit`, `miss`, `stored`,
 /// `verified` or `off (<why>)`. `=log` appends each line after its Unix second to
 /// `<cache dir>/compile/trace.log` instead, so a session's counts outlive its commands
-/// (scripts/compile-cache-stats.sh); the log stops growing at `TRACE_LOG_CAP` bytes.
+/// (scripts/compile-cache-stats.vl); the log stops growing at `TRACE_LOG_CAP` bytes.
 pub fn trace(what: &str) {
     match std::env::var_os("VL_COMPILE_CACHE_TRACE") {
         Some(v) if v == "log" => trace_log(what),
