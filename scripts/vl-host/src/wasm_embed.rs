@@ -174,7 +174,7 @@ struct Guest {
 struct GuestIo {
     out: Mutex<Vec<u8>>,
     reason: Mutex<Vec<u8>>,
-    win: Mutex<Option<(crate::GuestMem, Global)>>,
+    win: Mutex<Option<crate::IoWin>>,
 }
 
 /// A guest's call of an import the kind leaves unbound: answered as `link`, naming it.
@@ -769,15 +769,19 @@ fn global(g: &mut Guest, name: &[u8]) -> Reply {
     fail(EXPORT, &msg, Out::I64(0))
 }
 
-/// `f` on `g`, then what a "program" guest left in its IO window sent on.
+/// `f` on `g`, then what a "program" guest left in its IO window sent on. A trap reason a
+/// previous call streamed but never flushed (its print answered `link`) is dropped first.
 fn drained(g: &mut Guest, f: impl FnOnce(&mut Guest) -> Reply) -> Reply {
+    if let Some(io) = &g.io {
+        io.reason.lock().unwrap().clear();
+    }
     let r = f(g);
     drain_guest(g);
     r
 }
 
 /// The imports a "program" guest may declare. The `__print_*` and `__trap_flush__` rows are
-/// bound only until the IO lane's step 2b deletes them (`bind_print_until_2b`).
+/// bound only until io's step 2 deletes them (`bind_print_until_io_step2`).
 const PROGRAM_IMPORTS: &[&str] = &[
     "__io_write__",
     "__io_read__",
@@ -829,14 +833,14 @@ fn program_linker(engine: &Engine, io: &Arc<GuestIo>) -> Result<Linker<()>> {
             0
         },
     )?;
-    bind_print_until_2b(&mut l, io)?;
+    bind_print_until_io_step2(&mut l, io)?;
     Ok(l)
 }
 
-/// The print family a module `vl build` writes still imports (IO lane step 2b deletes it, and
+/// The print family a module `vl build` writes still imports (io's step 2 deletes it, and
 /// this arm with it): a trap's reason streams through `__print_char__` to `__trap_flush__` and
 /// becomes the `trap`'s message, nothing written; a print answers `link`, naming its row.
-fn bind_print_until_2b(l: &mut Linker<()>, io: &Arc<GuestIo>) -> Result<()> {
+fn bind_print_until_io_step2(l: &mut Linker<()>, io: &Arc<GuestIo>) -> Result<()> {
     fn unbound(name: &str) -> Error {
         Error::new(Unbound(format!(
             "the guest called `imports.{name}`, which the \"program\" kind does not bind: \
@@ -895,45 +899,30 @@ fn send(io: &GuestIo, fd: i32, bytes: &[u8]) -> i32 {
 
 /// The calling guest's window, kept for a trap in its start function, then drained.
 fn drain_caller(c: &mut Caller<'_, ()>, io: &GuestIo) {
-    let (Some(m), Some(Extern::Global(g))) = (
-        crate::GuestMem::of(c.get_export("memory")),
-        c.get_export("__vl_io_window__"),
-    ) else {
+    let Some(w) = crate::io_win(c.get_export("memory"), c.get_export("__vl_io_window__")) else {
         return;
     };
-    *io.win.lock().unwrap() = Some((m.clone(), g));
-    drain(c, &(m, g), io);
+    *io.win.lock().unwrap() = Some(w.clone());
+    drain(c, &w, io);
 }
 
 /// A "program" guest's window drained, read from its instance.
 fn drain_guest(g: &mut Guest) {
     let Some(io) = g.io.clone() else { return };
-    let (Some(m), Some(Extern::Global(w))) = (
-        crate::GuestMem::of(g.inst.get_export(&mut g.store, "memory")),
+    let w = crate::io_win(
+        g.inst.get_export(&mut g.store, "memory"),
         g.inst.get_export(&mut g.store, "__vl_io_window__"),
-    ) else {
-        return;
-    };
-    drain(&mut g.store, &(m, w), &io);
+    );
+    if let Some(w) = w {
+        drain(&mut g.store, &w, &io);
+    }
 }
 
-/// What window `w` holds (header: fill, then stream; bytes from offset 8) sent, its fill cleared.
-fn drain(mut cx: impl AsContextMut, w: &(crate::GuestMem, Global), io: &GuestIo) {
-    let (m, g) = w;
-    let Val::I32(base) = g.get(&mut cx) else { return };
-    if base <= 0 {
-        return;
+/// What window `w` holds, decoded and cleared by the program host's own reader, sent on.
+fn drain(cx: impl AsContextMut, w: &crate::IoWin, io: &GuestIo) {
+    if let Some((stream, bytes)) = crate::io_take(cx, w) {
+        let _ = send(io, stream, &bytes);
     }
-    let b = base as usize;
-    let Some(head) = m.read(&cx, b, 8) else { return };
-    let n = i32::from_le_bytes([head[0], head[1], head[2], head[3]]);
-    let stream = i32::from_le_bytes([head[4], head[5], head[6], head[7]]);
-    if n <= 0 {
-        return;
-    }
-    let Some(bytes) = m.read(&cx, b + 8, n as usize) else { return };
-    m.write(&mut cx, b, &0i32.to_le_bytes());
-    let _ = send(io, stream, &bytes);
 }
 
 /// The resolved seed's module through the seed's disk cache: the same group as its own sidecars

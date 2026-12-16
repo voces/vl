@@ -17,7 +17,7 @@ import {
   instantiateWasm,
   pushWasmCodePoints,
   readWasmBytes,
-  wasmGlobal,
+  readWasmGlobal,
   wasmStdout,
 } from "std:wasm"
 import { decodeUtf8Unchecked } from "std:bytes"
@@ -468,21 +468,26 @@ it(
 
 it("std:wasm: a global reads as i64, sign-extended from i32", () => {
   const i = fresh(G)
-  const big = i.wasmGlobal("big")
+  const big = i.readWasmGlobal("big")
   if big is WasmError { fail("big: " + big.msg) }
   expectEq("big", big, -5000000000 as i64)
-  const neg = i.wasmGlobal("neg")
+  const neg = i.readWasmGlobal("neg")
   if neg is WasmError { fail("neg: " + neg.msg) }
   expectEq("neg", neg, -2 as i64)
   const a = fresh(A)
-  const g = a.wasmGlobal("g")
+  const g = a.readWasmGlobal("g")
   if g is WasmError { fail("g: " + g.msg) }
   expectEq("g", g, 7 as i64)
-  expectErr("f", globalErr(i.wasmGlobal("f")), "export", "of type f64")
-  expectErr("fn", globalErr(i.wasmGlobal("fn")), "export", "is not a global")
+  expectErr("f", globalErr(i.readWasmGlobal("f")), "export", "of type f64")
+  expectErr(
+    "fn",
+    globalErr(i.readWasmGlobal("fn")),
+    "export",
+    "is not a global",
+  )
   expectErr(
     "missing",
-    globalErr(i.wasmGlobal("nope")),
+    globalErr(i.readWasmGlobal("nope")),
     "export",
     "no export `nope`",
   )
@@ -604,3 +609,31 @@ it("std:wasm: wasmStdout on an instance made with \"none\" traps", () => {
     "not made with the \"program\" kind",
   )
 })
+
+// (module (import "imports" "__print_char__" (func $c (param i32)))
+//   (import "imports" "__print_str_flush__" (func $f)) (import "imports" "__trap_flush__" (func $t))
+//   (func (export "p") (result i32) (call $c (i32.const 104)) (call $f) (i32.const 0))
+//   (func (export "t") (result i32) (call $c (i32.const 111)) (call $t) (unreachable)))
+const P: u8[] = [
+  0, 97, 115, 109, 1, 0, 0, 0, 1, 12, 3, 96, 0, 0, 96, 0, 1, 127, 96, 1, 127, 0,
+  2, 81, 3, 7, 105, 109, 112, 111, 114, 116, 115, 14, 95, 95, 112, 114, 105,
+  110, 116, 95, 99, 104, 97, 114, 95, 95, 0, 2, 7, 105, 109, 112, 111, 114, 116,
+  115, 19, 95, 95, 112, 114, 105, 110, 116, 95, 115, 116, 114, 95, 102, 108,
+  117, 115, 104, 95, 95, 0, 0, 7, 105, 109, 112, 111, 114, 116, 115, 14, 95, 95,
+  116, 114, 97, 112, 95, 102, 108, 117, 115, 104, 95, 95, 0, 0, 3, 3, 2, 1, 1,
+  7, 9, 2, 1, 112, 0, 3, 1, 116, 0, 4, 10, 24, 2, 11, 0, 65, 232, 0, 16, 0, 16,
+  1, 65, 0, 11, 10, 0, 65, 239, 0, 16, 0, 16, 2, 0, 11,
+]
+
+it(
+  "std:wasm: an export that prints answers link, and leaves no reason for a later trap",
+  () => {
+    const i = program2(P)
+    if i is WasmError { fail("instantiate: " + i.kind + ": " + i.msg) }
+    expectErr("p()", i.callWasm("p", []), "link", "__print_str_flush__")
+    const t = i.callWasm("t", [])
+    expectErr("t()", t, "trap", "o")
+    if t is WasmError { expectEq("t()'s message", t.msg, "o") }
+    i.dropWasm()
+  },
+)

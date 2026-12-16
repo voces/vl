@@ -3,7 +3,7 @@
 [Architecture](../README.md) › [Proposals](README.md) › [`wasm-embed`](wasm-embed.md) › consumers
 
 **Status:** partial: the step-1 to step-3 consumers are ported (marked "step 1" to "step 3");
-`fn-coverage` and `bench-fuel.vl`'s use of `alloc-census.ts` are TypeScript.
+`fn-coverage`, and `alloc-census.ts` as `self-compile-time.sh` and `bench-fuel.vl` run it, are TypeScript.
 
 What each tool that drives a wasm module in-process does with it, read from its source. This census
 sets the surface: no export lands without a consumer below. Every exported function any of them
@@ -17,7 +17,7 @@ calls takes only `i32`s and answers one `i32` or nothing.
 | `scripts/fn-coverage.ts:worker` | fresh per program; a trap is counted and the run goes on | `env.log_execution(i32)`, which sets the id's bit in a whole-run set and a per-program set | as the census | as the census | `modPending*` | none |
 | `scripts/alloc-census-run.vl:compileWith` (`--self`) (step 3) | fresh, no imports | none | as the census | as the census | `rbyteLen()`/`rbyteAt(i)` | the `__ac_*` `i64` counters, after the compile, named by the export section of the bytes it instrumented |
 | `scripts/alloc-census-run.vl` (a program, or `--wasm`) (step 3) | one per module, "program" | `std:io`, output kept as bytes; a module that prints answers `link` | none: the start function is the program | none | none | as above, after the run |
-| `scripts/alloc-census.ts` for `bench-fuel.vl --wasm` | one per module, through `runtime/loader.js` `load` | print, `std:io` and the default externs | none | none | none | as above; stays until the benchmarks write through `std:io` |
+| `scripts/alloc-census.ts` for `self-compile-time.sh --self` and `bench-fuel.vl --wasm` | one per module, through `runtime/loader.js` `load` | print, `std:io` and the default externs | none | none | none | as above; stays until the VL census costs no more CPU, and the benchmarks write through `std:io` |
 | `rows` in `tests/vl-instruments/pin_guard.test.vl` and `probe_rollback.test.vl` (step 1) | fresh per case | none | as their census | `srcPush` | the row reads | none |
 | `pump` in `tests/vl-instruments/cli_args_pump.test.vl` (step 1) | fresh per argv | none | `cliArgReset`, `cliArgCommit`, `cliNext`, `cliExitCode`, `cliFileCommit`, `cliDirCommit` | `cliArgPush` | `cliCmdDataLen()`/`cliCmdDataAt(i)` | none |
 

@@ -6162,24 +6162,27 @@ fn io_start_reset() {
     START_WIN.with(|w| *w.borrow_mut() = None);
 }
 
+/// The window a module's `memory` and `__vl_io_window__` exports make, when it has both.
+fn io_win(memory: Option<Extern>, window: Option<Extern>) -> Option<IoWin> {
+    match (GuestMem::of(memory), window) {
+        (Some(m), Some(Extern::Global(g))) => Some((m, g)),
+        _ => None,
+    }
+}
+
 /// The window of the instance a host call came from, also kept as the running start's.
 fn io_win_of_caller(c: &mut Caller<'_, ()>) -> Option<IoWin> {
-    let (Some(m), Some(Extern::Global(g))) =
-        (GuestMem::of(c.get_export("memory")), c.get_export("__vl_io_window__"))
-    else {
-        return None;
-    };
-    START_WIN.with(|w| *w.borrow_mut() = Some((m.clone(), g)));
-    Some((m, g))
+    let w = io_win(c.get_export("memory"), c.get_export("__vl_io_window__"))?;
+    START_WIN.with(|s| *s.borrow_mut() = Some(w.clone()));
+    Some(w)
 }
 
 /// The window of `inst`.
 fn io_win_of_instance(store: &mut Store<()>, inst: &Instance) -> Option<IoWin> {
-    let m = GuestMem::of(inst.get_export(&mut *store, "memory"))?;
-    let Some(Extern::Global(g)) = inst.get_export(&mut *store, "__vl_io_window__") else {
-        return None;
-    };
-    Some((m, g))
+    io_win(
+        inst.get_export(&mut *store, "memory"),
+        inst.get_export(&mut *store, "__vl_io_window__"),
+    )
 }
 
 /// What the window of the calling instance holds, sent to `out`.
@@ -6189,24 +6192,31 @@ fn io_drain_caller(c: &mut Caller<'_, ()>, out: &dyn Fn(&[u8])) {
     }
 }
 
-/// Sends what window `w` holds (header: fill, then stream; bytes from offset 8) and clears its
-/// fill. A global still 0 holds nothing.
-fn io_drain(mut cx: impl AsContextMut, w: &IoWin, out: &dyn Fn(&[u8])) {
+/// What window `w` holds (header: fill, then stream; bytes from offset 8), its fill cleared: the
+/// stream and the bytes. A global still 0, or an empty fill, holds nothing.
+fn io_take(mut cx: impl AsContextMut, w: &IoWin) -> Option<(i32, Vec<u8>)> {
     let (m, g) = w;
-    let Val::I32(base) = g.get(&mut cx) else { return };
+    let Val::I32(base) = g.get(&mut cx) else { return None };
     if base <= 0 {
-        return;
+        return None;
     }
     let b = base as usize;
-    let Some(head) = m.read(&cx, b, 8) else { return };
+    let head = m.read(&cx, b, 8)?;
     let n = i32::from_le_bytes(head[0..4].try_into().unwrap());
     let stream = i32::from_le_bytes(head[4..8].try_into().unwrap());
     if n <= 0 {
-        return;
+        return None;
     }
-    let Some(bytes) = m.read(&cx, b + 8, n as usize) else { return };
+    let bytes = m.read(&cx, b + 8, n as usize)?;
     m.write(&mut cx, b, &0i32.to_le_bytes());
-    let _ = io_send(stream, &bytes, out);
+    Some((stream, bytes))
+}
+
+/// Sends what window `w` holds and clears its fill.
+fn io_drain(cx: impl AsContextMut, w: &IoWin, out: &dyn Fn(&[u8])) {
+    if let Some((stream, bytes)) = io_take(cx, w) {
+        let _ = io_send(stream, &bytes, out);
+    }
 }
 
 /// `bytes` on standard stream `stream`: stdout through the program's sink, stderr after stdout

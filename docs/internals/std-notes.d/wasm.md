@@ -12,11 +12,11 @@
   host does not bind. Steps 3 and 4 widen it: only a caller that matches exhaustively over
   `WasmImportKind`, or narrows it to `"none"`, observes that, and it observes it as a check error.
   `wasmRecorded` lands with the row that serves it.
-- **Step 3's surface.** `WasmImportKind` widens to `"none" | "program"`, with `wasmGlobal` and
+- **Step 3's surface.** `WasmImportKind` widens to `"none" | "program"`, with `readWasmGlobal` and
   `wasmStdout` and their rows `__wasm_global__` (`(i32, u8[]) => i64`) and `__wasm_stdout__`
   (`(i32) => u8[]`). "program" binds `std:io`'s three rows and the window drain only. The print
   family and `__trap_flush__` that `vl build` still declares are bound as one arm
-  (`bind_print_until_2b`), which the IO lane's step 2b deletes: a print answers `link` at its first
+  (`bind_print_until_io_step2`), which io's step 2 deletes: a print answers `link` at its first
   call, so `bench-fuel.vl`'s benchmarks, which print, stay on `alloc-census.ts` until then.
 - **Nine floor rows.** `__wasm_compile__`, `__wasm_instantiate__`, `__wasm_call__`,
   `__wasm_push__`, `__wasm_read__`, `__wasm_global__`, `__wasm_stdout__`, `__wasm_drop__` and
