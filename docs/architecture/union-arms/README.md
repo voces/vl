@@ -159,7 +159,10 @@ member, and the union then never holds a value.
   join inside it keeps the number its hoisted twin has. The same test keeps such a join from
   adopting an arm at a float join or reverting an inner `f32` one (`joinArmsDeliveredAlone`,
   `litArmDeliveredAlone`), so a literal arm keeps its own type, and the box lands it on its literal
-  member only where the checker kept that type.
+  member only where the checker kept that type. A radix literal's value is read at the width
+  `compiler/check_num_lits.vl:dstIntWidth` gives its destination, a literal member wider than
+  `i32` being a 64-bit place: `radixLitAdoptDst` pins it there and `litTyOfExpr` reads the pinned
+  width (`litWide64Of`), so `0xFFFFFFFF` is the member `4294967295`.
 - **Retag producer**: `compiler/ir_union.vl:unionRetagOf`, the retag a box owes between two union
   types. Reader: `compiler/ir_build.vl:unionRetagged`, which builds `compiler/ir.vl:RBoxRetag`;
   writer: `compiler/wasmEmit.vl:boxRetagPairs`, shared with a `readonly` list's element retag.
@@ -216,10 +219,6 @@ another member than the same value delivered alone.
 Partial: the layout is a function of the type, but how a site reads it is not yet a function of
 the rep, and several conversions between disciplines are missing.
 
-- A radix literal is read at a literal member's width by no reader: `0xFFFFFFFF` into
-  `4294967295 | f64` lands at the `f64` member, since its literal type is its `i32` reading.
-  Removed when the width is decided once by `compiler/check_fit_rules.vl:radixLitAdoptDst`, an
-  `i64` literal member counting as a 64-bit destination, and the literal type reads that width.
 - A root join whose arms join to a numeric union (`f32` beside `f64`) is not delivered arm by arm,
   since `joinWidensAMember` compares arms with the join only where the join is one number; and the
   float join's number is taken from a typed float tail before the join is typed

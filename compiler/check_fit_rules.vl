@@ -550,6 +550,7 @@ import {
   nwTyIxs,
   objFieldIndexOf,
   objFieldType,
+  radixLexemeAtI64,
   structNameOfTy,
   tyAllMaps,
   tyArrayElemIx,
@@ -1455,7 +1456,8 @@ function radixLitAdoptFields(e: ObjLit, dstTy: i32) {
       const f = nodeAt(e.objFields[i])
       if f is FieldInit {
         const fty = objFieldType(d, f.fiName)
-        if fty >= 0 && !(nodeAt(parenPeelIx(f.fiValue)) is NumLit) {
+        if fty >= 0
+          && (unionPlace(fty) || !(nodeAt(parenPeelIx(f.fiValue)) is NumLit)) {
           const fc = radixLitAdoptDst(f.fiValue, fty)
           if fc > rc { rc = fc }
         }
@@ -1466,6 +1468,13 @@ function radixLitAdoptFields(e: ObjLit, dstTy: i32) {
   return rc
 }
 
+// Whether `t`, past its `null`, is a union: a bare literal delivered there is read at the member
+// it lands on, so its width is pinned at the place itself.
+function unionPlace(t: i32): boolean {
+  const u = if t >= 0 { nonNullTy(t) } else { -1 }
+  return u >= 0 && u < T.tys.length && tyAt(u) is TyUnion
+}
+
 // The elements of array literal `e`, each against the element type of `dstTy`, a bare literal
 // element left alone as a bare field is.
 function radixLitAdoptElems(e: ArrayLit, dstTy: i32) {
@@ -1474,10 +1483,13 @@ function radixLitAdoptElems(e: ArrayLit, dstTy: i32) {
   const d = tyAt(dix)
   let rc = 0
   if d is TyArray {
+    // A bare literal element is pinned by the element-wise delivery, but not at a union element,
+    // whose literal member is the 64-bit place (`dstIntWidth`).
+    const atUnion = unionPlace(tyElemOf(d))
     let i = 0
     while i < e.arrElems.length {
       const el = e.arrElems[i]
-      if !(nodeAt(parenPeelIx(el)) is NumLit) {
+      if atUnion || !(nodeAt(parenPeelIx(el)) is NumLit) {
         const ec = radixLitAdoptDst(el, tyElemOf(d))
         if ec > rc { rc = ec }
       }
@@ -1496,6 +1508,18 @@ function radixLitAdoptTails(src: i32, dstTy: i32) {
   const spine: i32[] = []
   const leaves: i32[] = []
   valueTailSplit(ix, spine, leaves)
+  // At a union with a 64-bit literal member each bare radix tail is read at its member, as the
+  // destination takes it alone (T3.1, T3.6).
+  if unionPlace(dstTy) && dstIntWidth(dstTy, 3) == 64 {
+    let rw = 0
+    for lf in leaves {
+      if nodeAt(parenPeelIx(lf)) is NumLit {
+        const lc = radixLitAdoptDst(lf, dstTy)
+        if lc > rw { rw = lc }
+      }
+    }
+    return rw
+  }
   let all32 = true
   let si = 0
   while si < spine.length {
@@ -9966,7 +9990,7 @@ function joinWidensAMember(
 // beside a number member it takes the join's number, as its hoisted twin does (D3657).
 function armLandsApart(jw: i32, jm: i32, tail: i32, t: i32): boolean {
   if t < 0 || t == TY_NULL || jm == jw { return false }
-  const lt = litTyOfExpr(tail)
+  const lt = litTyAtDst(tail, jw)
   if lt >= 0 && !writeLandsOnLitMember(jw, lt) { return false }
   const am = writeMemberTy(jw, if lt >= 0 { lt } else { t })
   return am != jw && !tySame(am, jm)
@@ -9976,6 +10000,16 @@ function armLandsApart(jw: i32, jm: i32, tail: i32, t: i32): boolean {
 function armWrittenTy(arm: i32, t: i32): i32 {
   const lt = litTyOfExpr(joinArmTail(arm))
   return if lt >= 0 { lt } else { t }
+}
+
+// The literal type of integer literal `ix` delivered to `dst`: a radix one read at `i64` where the
+// destination is a 64-bit place (`dstIntWidth`, T2.3), so the join asks before the delivery pins it.
+function litTyAtDst(ix: i32, dst: i32): i32 {
+  const lt = litTyOfExpr(ix)
+  const n = if lt >= 0 { nodeAt(parenPeelIx(ix)) } else { null }
+  if !(n is NumLit) || dstIntWidth(dst, 3) != 64 { return lt }
+  const wide = radixLexemeAtI64(n.numText)
+  return if wide == "" { lt } else { mkLitTy("int", wide) }
 }
 
 // The union the value `if` or `match` at `j` receives directly as its destination, past its

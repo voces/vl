@@ -2618,8 +2618,8 @@ export class Interp {
   // radix pattern of 32 bits or fewer is read at the member's integer type (T2.3).
   litMemberOf(v: Lit, t: Ty, env: Env): bigint | null {
     const r = this.resolve(t, env);
-    if (r.k !== "union" || v.i === null) return null;
-    for (const a of this.unionArms(r, env)) {
+    if ((r.k !== "union" && r.k !== "lit") || v.i === null) return null;
+    for (const a of r.k === "lit" ? [r] : this.unionArms(r, env)) {
       const x = this.resolve(a, env);
       if (x.k !== "lit" || typeof x.v !== "bigint") continue;
       if (x.v === v.i) return x.v;
