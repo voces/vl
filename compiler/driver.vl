@@ -331,6 +331,7 @@ import {
   ufcsImpAdd,
   ufcsImpReset,
   ufcsModBoundAdd,
+  ufcsHomeMissed,
   ufcsHomeSet,
   ufcsPlainsOfInto,
   ufcsScopeAdd,
@@ -1374,7 +1375,7 @@ export function compileSrc(): i32 {
   // Module mode (H3): a non-empty module table runs the multi-file pipeline
   // (order/validate → parse-merge → rename/rewrite → check/emit). With an EMPTY
   // table (every existing consumer) the single-source path below is untouched.
-  if modKeys.length > 0 { return modCompile(1) }
+  if modKeys.length > 0 { return modCompileHome(1) }
   vcLoadToksEntry(vcSource())
   const root = parseProgram()
   if vcParseBlocked() { return 1 }
@@ -1499,14 +1500,14 @@ function checkSrcOnce(): i32 {
   // Module mode (H3) — see compileSrc; `check` runs the same pipeline minus emit.
   if modKeys.length > 0 {
     if wiServe() { return wiSrvRc }
-    const rc = modCompile(0)
+    const rc = modCompileHome(0)
     if rc != SK_RERUN { return rc }
     // A declined skip has already checked part of the graph into the arena, so the whole
     // check runs again from the reset, as a check with nothing banked would.
     skMute = true
     plusLinksClear()
     pipelineReset()
-    const again = modCompile(0)
+    const again = modCompileHome(0)
     skMute = false
     return again
   }
@@ -2340,7 +2341,7 @@ export function checkSrcSym(): i32 {
   if modKeys.length > 0 {
     // The symbol tables need every module checked, so a symbol check never serves one.
     skMute = true
-    const mrc = modCompile(0)
+    const mrc = modCompileHome(0)
     skMute = false
     symCheckedRootIx = modLastMerged
     return mrc
@@ -4586,6 +4587,27 @@ function modScan(m: i32, src: string): i32 {
   return 0
 }
 
+// Whether an injected home edge names a module this merge left out.
+function modHomeHeld(): boolean {
+  let i = 0
+  while i < impMod.length {
+    if impSpecLine[i] == HOME_EDGE_LINE && modHomeIx(impKey[i]) < 0 { return true }
+    i = i + 1
+  }
+  return false
+}
+
+// `modCompile`, again with the home modules merged when the first answer asks for them.
+function modCompileHome(emit: i32): i32 {
+  modHomeForce = false
+  const rc = modCompile(emit)
+  if rc != HOME_RERUN { return rc }
+  modHomeForce = true
+  plusLinksClear()
+  pipelineReset()
+  return modCompile(emit)
+}
+
 // The module table index of `key` when the merge holds it, else -1.
 function modHomeIx(key: string): i32 {
   const m = modKeyIx[key] ?? -1
@@ -4595,6 +4617,13 @@ function modHomeIx(key: string): i32 {
   }
   return -1
 }
+
+// The specifier line an injected home edge carries, which no source line has.
+const HOME_EDGE_LINE = -7
+// Whether this compile follows injected home edges: set for the rerun a home miss asks for.
+let modHomeForce = false
+// `modCompile`'s answer when a method call missed a home module this merge held out.
+const HOME_RERUN = 98
 
 const HOME_ARR = "std:array"
 const HOME_STR = "std:str"
@@ -4614,8 +4643,9 @@ function modHomeMask(name: string): i32 {
   return out
 }
 
-// Module `m` depends on `key` with no name imported: an edge that merges the module in and
-// binds nothing in `m`'s scope.
+// Module `m` may need `key` with no name imported: the host fetches it, and the graph follows the
+// edge only when a compile asks for the home modules (`modHomeForce`), so a program whose method
+// calls never reach one compiles as if the edge were absent.
 function modInjectEdge(m: i32, key: string) {
   impMod.push(m)
   impSpec.push(key)
@@ -4624,7 +4654,7 @@ function modInjectEdge(m: i32, key: string) {
   impLocal.push("")
   impNameLine.push(1)
   impNameCol.push(0)
-  impSpecLine.push(1)
+  impSpecLine.push(HOME_EDGE_LINE)
   impSpecCol.push(0)
   impSpecEnd.push(0)
   impSpecChar.push(0)
@@ -5201,7 +5231,7 @@ function modVisit(m: i32, depth: i32): i32 {
   modState[m] = 1
   let i = 0
   while i < impMod.length {
-    if impMod[i] == m {
+    if impMod[i] == m && (impSpecLine[i] != HOME_EDGE_LINE || modHomeForce) {
       const spec = impSpec[i]
       const key = impKey[i]
       if key == "" {
@@ -5743,6 +5773,7 @@ function modCompile(emit: i32): i32 {
   // A bank-served check settles only without deep `is` sites, so a walker expansion would be spent.
   if keep.length > 0 { pinDeepIsHold() }
   checkProgram(merged)
+  if ufcsHomeMissed && !modHomeForce && modHomeHeld() { return HOME_RERUN }
   if ifaceHashArmed() && (!wiOwnsIh || skArmed) { ihFinish() }
   checkMemSharedOrigin()
   plusLinksBank()
