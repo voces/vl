@@ -58,6 +58,10 @@ name it imports, `compiler/missing_import.vl:mimpImportsLocal`) is told that nam
 their import answer it (`compiler/missing_import.vl:mimpStemNote`), and an import's partners in the
 module answer an import (`compiler/missing_import.vl:mimpNearMisses`), each ahead of an
 edit-distance guess.
+A cast of a literal is one note, `compiler/check_operators.vl:litCastHint`, which every cast
+refusal reads (the numeric-only, the armless-target and the union-member one): it fires where every value the operand yields is a fresh literal
+(`compiler/check_fit_rules.vl:freshLitValue`) and the delivery relation takes it at the target as
+written (`compiler/check_assignable.vl:fitsExprAsWritten`), so its advice to drop the cast holds.
 
 **The emitter does not halt.** `compiler/emit_bytes.vl:emitFail` records the first failure,
 resets the current output buffer and returns `-1`; emission continues. So every reader of a table
@@ -166,6 +170,9 @@ carried as data.
   removed when `calleeFnOfDecl` follows an un-annotated `const` alias of a function.
 - A code point that is not a char literal (`s[i]`, `for ch in s`, a list element) carries no
   provenance, so another language's string method on it gets the `std:fmt` import note.
+- `fitsExprAsWritten` judges a literal's own type before a binding adopts it, so a record literal
+  omitting a nullable field (`{ x: 1 } as R`, `R` with `y: i32 | null`) gets no literal-cast note
+  though the annotation takes it; removed when the shape-adapter judgement reads the adopted type.
 - The statement-separator refusal is withheld where another error lies on its line, and compares
   that error's line without its module, so in a module graph an error in another module on the
   same line number withholds it; the program is refused by that error all the same.

@@ -108,6 +108,7 @@ import {
   nodeToks,
   optChainLinkSyntaxAt,
   shapeTyTestAt,
+  unwrapParen,
   valueIfAdd,
 } from "./ast"
 import { nodeLastTok } from "./fmt_util"
@@ -167,6 +168,7 @@ import {
   assignableExpr,
   eqAtomListCopy,
   fitsExpr,
+  fitsExprAsWritten,
   storageHolderSlot,
   storePinTy,
   tplOwnBody,
@@ -254,7 +256,6 @@ import {
   wrapCastFloatRefused,
 } from "./check_demands"
 import {
-  emptyArrCastHint,
   inOpHead,
   inOpRefusal,
   inStrFix,
@@ -275,6 +276,7 @@ import {
   coalJoinApart,
   constLitNeverMeets,
   constrainEmptyExpr,
+  freshLitValue,
   isTestMeetOf,
   isTypeTy,
   litJoinOf,
@@ -432,6 +434,7 @@ import {
   shiftWidensLit,
   valueJoinAt,
   valueTailLeaves,
+  valueTailSplit,
 } from "./check_num_adopt"
 import {
   cexEvalAt,
@@ -3124,6 +3127,29 @@ export function checkCastNode(n: AsExpr, ix: i32) {
   return checkCastScalar(n, ix, arg, target)
 }
 
+// The clause an `as` refusal of operand `objIx`, of type `at`, carries when every value it yields
+// is a fresh literal (`freshLitValue`) that `target` would take delivered, so the cast is not
+// needed; else "".
+function litCastHint(objIx: i32, at: i32, target: i32): string {
+  const ix = if objIx >= 0 && objIx < P.nodes.length { unwrapParen(objIx) } else { -1 }
+  if ix < 0 || target < 0 || target >= T.tys.length { return "" }
+  const o = nodeAt(ix)
+  if o is ArrayLit && o.arrElems.length == 0 && tyAt(target) is TyArray {
+    return "; write `[]` — an empty array literal takes its element type from its destination"
+  }
+  const spine: i32[] = []
+  const leaves: i32[] = []
+  valueTailSplit(ix, spine, leaves)
+  if leaves.length == 0 { return "" }
+  for l in leaves {
+    if !freshLitValue(l) { return "" }
+  }
+  if at < 0 || !fitsExprAsWritten(ix, at, target) { return "" }
+  return "; a literal takes its type from where it is delivered: deliver it where `"
+    + tyToStr(target)
+    + "` is wanted and drop the cast"
+}
+
 // Refuses `kw` (`is` or a cast form) of target `chk`, written `text`, over operand `op` read at
 // `obj`, where a record member of the target widens an arm the operand is known to be in and is
 // within none: no record arm of its flow or declared type names each of its fields (N2.2, E8.6).
@@ -3145,6 +3171,7 @@ function armlessTargetRefused(
   // An operand no value reaches is the dead-test rule's (D3.1), not this one's.
   if obj == TY_NEVER { return false }
   const decl = operandDeclaredTy(op)
+  const lit = if kw == "is" { "" } else { litCastHint(op, obj, chk) }
   for c in tyTestMembers(chk) {
     if (
       tyAt(c) is TyObj
@@ -3164,9 +3191,8 @@ function armlessTargetRefused(
           + tyToStr(c)
           + " is within no arm of "
           + tyToStr(obj)
-          + " — it has a field no record arm declares, and a test does not widen a record; test a field, or make "
-          + tyToStr(c)
-          + " a member of the operand's type",
+          + " — it has a field no record arm declares, and a test does not widen a record"
+          + (if lit != "" { lit } else { "; test a field, or make " + tyToStr(c) + " a member of the operand's type" }),
         ix,
       )
       return true
@@ -3381,7 +3407,11 @@ function checkCastUnionArm(
       return target
     }
     voidValueErr(
-      "`as " + n.asTy + "` names a type that is not a member of " + tyToStr(argU),
+      "`as "
+        + n.asTy
+        + "` names a type that is not a member of "
+        + tyToStr(argU)
+        + litCastHint(n.asObj, argU, target),
       n.asObj,
       ix,
     )
@@ -3630,7 +3660,7 @@ function checkCastScalar(n: AsExpr, ix: i32, arg: i32, target: i32): i32 {
     if rf != -1 { return rf }
     voidValueErr(
       "`as` supports numeric conversions only"
-        + emptyArrCastHint(n.asObj, target)
+        + litCastHint(n.asObj, arg, target)
         + strParseCastHint(arg, target),
       n.asObj,
       ix,
