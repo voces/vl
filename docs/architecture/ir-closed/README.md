@@ -6,7 +6,9 @@
 
 **Invariant.** The IR builder reads only types (through the instance reader) and registry rows,
 never a legacy rep classifier, and lowering is an exhaustive match over op × rep kind with no
-catch-all arm. Every streamed trap reason ends at `__trap_flush__`, never at `__print_str_flush__`.
+catch-all arm. Every streamed trap reason ends at `__trap_flush__`, never at `__print_str_flush__`. A
+heap value with no identity a program can observe, built of constants, is one immutable module
+global whose initializer is the bytes its evaluation would execute, and a body reads that global.
 
 ## How it works
 
@@ -118,6 +120,19 @@ missing index. A streamer is the `print` node `trapMessage` builds, or the `as!`
 helper; the map-probe helper, an internal-invariant trap, streams a reason only when the import is
 already reserved and reserves nothing itself.
 
+**Module constants.** A value the program would rebuild identically at every evaluation, which
+no reader can tell from a shared one, is built once as a synthetic global
+(`compiler/emit_state.vl:synthConstRefIdx`, keyed by its initializer's bytes, so two of the same
+bytes are one global): a list literal only a `for` reads, and a union box of constants
+(`compiler/ir_lower.vl:constBoxOp`, for an `RToBox` whose payload is an immediate, a string
+literal or the plan's literal). Sharing is sound because the value has no identity (spec
+[E3.4](../../spec/expressions.md#e3-4): a union is not an operand of `===`) and its heap is
+immutable. The lowering writes the value's bytes aside and confirms they are a constant
+initializer (`compiler/const_init.vl:constBoxInitHeap`, `isOneConstIns`) before it reads the
+global; bytes that are not are written where they stand. Synthetic globals trail every other
+global, so an initializer may read a pooled string, and their section is framed after the bodies,
+so a body may add one.
+
 ## Interface
 
 - **Trap reasons:** `compiler/trap_flush.vl:trapFlushAssign`, called by the print scan
@@ -131,6 +146,9 @@ already reserved and reserves nothing itself.
   reps; the passes above rewrite a unit in place.
 - **Readers** (consume it): `compiler/ir_lower.vl:irLowerClaim` writes the code entry; the
   verifier; whole-program analyses over the kept units (call graph, def-use, function storage).
+- **Module constants:** producer `compiler/emit_state.vl:synthConstRefIdx`; readers
+  `compiler/ir_lower.vl:constBoxOp` and `compiler/wasmEmit.vl:forLitHoistClose`; the initializer
+  checks `compiler/const_init.vl:constBoxInitHeap` and `isOneConstIns`.
 
 ## Entry points
 
@@ -144,11 +162,14 @@ already reserved and reserves nothing itself.
 - `compiler/ir_lower.vl:irLowerClaim`: lower a kept unit to its code entry.
 - `compiler/ir_lower.vl:rhs`: the op dispatch, a `match` over `Rhs` with no `_` arm.
 - `compiler/unfold.vl:bodyUnfolds`: whether a declaration's body is copied across modules.
+- `compiler/emit_state.vl:synthConstRefIdx`: the module constant of an initializer's bytes.
 
 ## How it is checked
 
 - The form: `kind-ladder-incomplete` and `kind-ladder-split` in `compiler/lint.vl`, ratcheted by
   `scripts/ladder-budget-baseline.json` and pinned by `tests/vl/kind_ladder.test.vl`.
+- Module constants: `tests/vl/shared_constants.test.vl` pins each fixture's output and its
+  allocation sites (`tests/fixtures/shared-constants/`).
 - The closure, as ratchets that may only fall (`scripts/arch-ratchets.vl`, gate row "arch
   ratchets"): the names `ir_build.vl` imports from the legacy emitter, the distinct IR decline
   templates, and the operand-staging helper references.
@@ -162,12 +183,15 @@ copy that writes other elements than its loop, or skips a trap its loop would hi
 only when one checked helper proves the loop's ranges and order, and otherwise the loop runs as
 written. An importer's emit depending on a body no reading of its interface hash covers. A trap
 reason mixed into the program's output: a pipe or a test would capture it as output, and no host
-could tell the two apart.
+could tell the two apart. An identity-free value of constants rebuilt at every evaluation.
 
 ## Status and gaps
 
 Partial: every unit goes through the IR, but the builder is not yet a closed language and the
 lowering is exhaustive over ops only.
+- A box whose payload the builder does not hand over as an immediate (a constant local, a module
+  `const`, a cast of a literal such as `9 as i64`, a string-literal union's member read as its
+  string) is built at every evaluation; removed by folding a constant operand in the builder.
 - The map probe's full-table trap carries a reason only in a program that already reserves the
   trap-reason import.
 - Copy loops not matched yet, each left rolled: a bound re-read each test (`i < xs.length`),

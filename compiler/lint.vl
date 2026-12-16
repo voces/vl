@@ -235,7 +235,6 @@ export function lint(progRoot: i32) {
     // the rule-major emit sequence a same-position tie reads.
     const walkMark = lintCodes.length
     piSeen = []
-    pmSeen = []
     lintKids = []
     lintWalk(progRoot)
     lintRegroupWalkPhase(walkMark)
@@ -1088,9 +1087,8 @@ const lintRankCompilerNoInterp = 9
 const lintRankByteAsCp = 10
 const lintRankArenaSlotWrite = 11
 const lintRankStdIntrinsic = 12
-const lintRankPreferMatch = 13
-const lintRankPreferFilled = 14
-const lintRankCount = 15
+const lintRankPreferFilled = 13
+const lintRankCount = 14
 
 // Offer `ix` to the structural rules that can fire on its kind. Each visitor still opens
 // with its own `is` test; this only skips the ones whose test would fail. A new rule is
@@ -1113,7 +1111,6 @@ function lintVisitAll(ix: i32) {
   } else if n is IfStmt {
     constantBranchVisit(ix)
     hasGuardRereadVisit(ix)
-    preferMatchVisit(ix)
   } else if n is WhileStmt {
     constantBranchVisit(ix)
     unionLetNoMeltVisit(ix)
@@ -1197,7 +1194,6 @@ function lintRankOfCode(code: string) {
   if code == "byte-as-code-point" { return lintRankByteAsCp }
   if code == "arena-slot-write" { return lintRankArenaSlotWrite }
   if code == "std-intrinsic-wrapper" { return lintRankStdIntrinsic }
-  if code == "prefer-match" { return lintRankPreferMatch }
   if code == "prefer-filled" { return lintRankPreferFilled }
   return lintRankCount
 }
@@ -1530,74 +1526,6 @@ function pfNode(ix: i32): Node | null {
   return if ix >= 0 && ix < P.nodes.length { nodeAt(ix) } else { null }
 }
 
-// ── 4c'. an `if` chain testing one name against constants (prefer-match) ──────────
-
-// `if k == 1 {…} else if k == 2 {…} else if k == 3 {…}` says the subject once per arm; a
-// `match k` says it once and checks that no constant repeats (diagnostics.md D3.1). A hint, since a
-// deliberate chain must cost its author nothing (a coordinator ruling).
-const pmMinArms = 3
-
-// 1 at every `if` link after a chain's head, once the chain is judged, so a suffix is not judged
-// again. Grown on demand, reset per run.
-let pmSeen: i32[] = []
-
-function pmMark(ix: i32) {
-  if ix < 0 { return 0 }
-  while pmSeen.length <= ix { pmSeen.push(0) }
-  pmSeen[ix] = 1
-  return 0
-}
-
-function pmIsSeen(ix: i32) {
-  return ix >= 0 && ix < pmSeen.length && pmSeen[ix] == 1
-}
-
-// The name `cond` compares to a constant with `==`, or "": `x == c` or `c == x`, `c` an integer or
-// string literal or a negated integer, the literals a `match` pattern spells.
-function pmSubject(cond: i32): string {
-  if cond < 0 || cond >= P.nodes.length { return "" }
-  const c = nodeAt(unwrapParen(cond))
-  if !(c is BinExpr) || c.binOp != "==" { return "" }
-  const l = unwrapParen(c.binLeft)
-  const r = unwrapParen(c.binRight)
-  if pmIsConst(r) && pmName(l) != "" { return pmName(l) }
-  if pmIsConst(l) && pmName(r) != "" { return pmName(r) }
-  return ""
-}
-
-// The condition of `if` node `ix`, or -1.
-function pmCondOf(ix: i32): i32 {
-  const n = if ix >= 0 && ix < P.nodes.length { nodeAt(ix) } else { null }
-  return if n is IfStmt { n.ifCond } else { -1 }
-}
-
-// The name `ix` reads when it is a bare name, or "".
-function pmName(ix: i32): string {
-  const n = if ix >= 0 && ix < P.nodes.length { nodeAt(ix) } else { null }
-  return if n is Ident { n.identName } else { "" }
-}
-
-// Whether `ix` is a literal a `match` arm can spell as its pattern.
-function pmIsConst(ix: i32): boolean {
-  if ix < 0 || ix >= P.nodes.length { return false }
-  const n = nodeAt(ix)
-  match n {
-    StrLit => {
-      return true
-    }
-    NumLit => {
-      return pmIntText(n.numText)
-    }
-    Unary => {
-      return n.unOp == "-" && pmIsConst(unwrapParen(n.unArg))
-    }
-    // A char literal, a name or any other expression is no `match` pattern.
-    CharLit | BoolLit | NullLit | Ident | BinExpr | Call | Member | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {
-      return false
-    }
-  }
-}
-
 // Whether number lexeme `t` is an integer: a hex, octal or binary radix, or no `.` or exponent.
 function pmIntText(t: string): boolean {
   if t.length > 1
@@ -1609,37 +1537,6 @@ function pmIntText(t: string): boolean {
     if c == '.' || c == 'e' || c == 'E' { return false }
   }
   return true
-}
-
-function preferMatchVisit(ix: i32) {
-  if pmIsSeen(ix) { return 0 }
-  const subject = pmSubject(pmCondOf(ix))
-  if subject == "" { return 0 }
-  let arms = 0
-  let cur = ix
-  while cur >= 0 && pmSubject(pmCondOf(cur)) == subject {
-    if cur != ix { pmMark(cur) }
-    arms = arms + 1
-    cur = elseIfLink(cur)
-  }
-  if arms < pmMinArms { return 0 }
-  const first = nodeStartTok(ix)
-  if first < 0 { return 0 }
-  lintEmitAtSpan(
-    "prefer-match",
-    "these "
-      + txNumStr(arms)
-      + " `if` arms each compare `"
-      + subject
-      + "` with a constant; `match "
-      + subject
-      + " { … }` names it once and checks that no constant repeats",
-    "hint",
-    P.toks[first].line,
-    P.toks[first].col,
-    tokFirstLineEndCol(first),
-  )
-  return 0
 }
 
 // ── 4d. a string built by a `+` chain (prefer-interpolation) ──────────────────
@@ -5640,12 +5537,12 @@ const asAllow = [
   "redunEmptyFinish", "nameUserGlobals", "elabUnkeyedLitDefaults",
   "readsIndexAll", "ftDecideByRule", "ftValueCalls", "fnTagWriteJoinsMint",
   "elabNestedDecls", "closureCallSigKeys", "nulFnBoxReach", "elabRootConvReach",
-  "irFnrepParamHolds",
+  "irFnrepParamHolds", "fnrepEarlyCensus",
 ]
 // Each entry above runs once per module from its caller(s): arena renames, shape and type
 // tables (interning, order, indices, twins, supers, tags), section and global builders, start
 // and link proofs, the elaboration and its defaults, FNREP's tag decision and its conversion and
-// signature reach, and the checker's, lint's and driver's setup.
+// signature reach, its early census, and the checker's, lint's and driver's setup.
 
 // The whole-program table whose `.length` is read at `i`, or "" when none is.
 function asTableAt(s: string, i: i32, b: i32) {

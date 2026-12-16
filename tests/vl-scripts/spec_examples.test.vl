@@ -7,7 +7,8 @@
 //   `// refused: M`    `vl check` refuses it with an error whose message contains M (`…` in M
 //                      stands for any text);
 //   `// traps`         it checks clean and traps when run, after printing any `// prints` lines;
-//   `// warns: M`      `vl check` reports a warning whose message contains M.
+//   `// warns: M`      `vl check` reports a warning whose message contains M;
+//   `// info: M`, `// hint: M`  likewise an info or a hint (diagnostics.md says each is graded).
 //
 // A `// file: <path>` line starts a file of a multi-file example; the last file is the entry.
 // An example the compiler does not yet agree with carries a `// diverges: <row or ruling>` line,
@@ -216,7 +217,14 @@ function baseMarks(): BaseMarks | null {
   }
 }
 
-type Check = { file: string, exit: i32, errors: string[], warnings: string[] }
+type Check = {
+  file: string,
+  exit: i32,
+  errors: string[],
+  warnings: string[],
+  infos: string[],
+  hints: string[],
+}
 type Run = { out: string, trapped: boolean }
 
 function diagnostics(j: { [string]: Json }, severity: string): string[] {
@@ -253,6 +261,8 @@ function parseChecks(out: string): Check[] {
             exit: e as! i32,
             errors: diagnostics(j, "error"),
             warnings: diagnostics(j, "warning"),
+            infos: diagnostics(j, "info"),
+            hints: diagnostics(j, "hint"),
           },
         )
       }
@@ -308,6 +318,16 @@ function whyNot(ex: Example, ck: Check | null, run: Run | null): string {
   for w in ex.warns {
     if w != "" && !anyMatch(ck.warnings, w) {
       return "want a warning with " + w + ", got " + show(ck.warnings)
+    }
+  }
+  for w in ex.infos {
+    if w != "" && !anyMatch(ck.infos, w) {
+      return "want an info with " + w + ", got " + show(ck.infos)
+    }
+  }
+  for w in ex.hints {
+    if w != "" && !anyMatch(ck.hints, w) {
+      return "want a hint with " + w + ", got " + show(ck.hints)
     }
   }
   if ex.refused.length > 0 {
@@ -961,11 +981,25 @@ it(
   () => {
     const ex = oneExample(fence("vl", "const a = 1\n"))
     if ex.claimed { fail("a block with no claim was read as claimed") }
-    const clean: Check = { file: "f", exit: 0, errors: [], warnings: [] }
+    const clean: Check = {
+      file: "f",
+      exit: 0,
+      errors: [],
+      warnings: [],
+      infos: [],
+      hints: [],
+    }
     if whyNot(ex, clean, null) != "" {
       fail("a clean unclaimed block was refused")
     }
-    const broken: Check = { file: "f", exit: 1, errors: ["boom"], warnings: [] }
+    const broken: Check = {
+      file: "f",
+      exit: 1,
+      errors: ["boom"],
+      warnings: [],
+      infos: [],
+      hints: [],
+    }
     if whyNot(ex, broken, null).indexOf("want a clean check") < 0 {
       fail("an unclaimed block that does not check was not refused")
     }
@@ -974,7 +1008,14 @@ it(
 
 it("doc examples: a block whose only claim is warns is graded", () => {
   const ex = oneExample(fence("vl", "const a = 1 // warns: unused\n"))
-  const none: Check = { file: "f", exit: 0, errors: [], warnings: [] }
+  const none: Check = {
+    file: "f",
+    exit: 0,
+    errors: [],
+    warnings: [],
+    infos: [],
+    hints: [],
+  }
   if whyNot(ex, none, null).indexOf("want a warning with unused") < 0 {
     fail("a warns-only block without its warning was not refused")
   }
@@ -983,11 +1024,64 @@ it("doc examples: a block whose only claim is warns is graded", () => {
     exit: 0,
     errors: [],
     warnings: ["unused value"],
+    infos: [],
+    hints: [],
   }
   if whyNot(ex, some, null) != "" {
     fail("a warns-only block with its warning was refused")
   }
 })
+
+it(
+  "doc examples: a hint or an info claim is graded at its own severity",
+  () => {
+    const ex = oneExample(
+      fence(
+        "vl",
+        "let a = 1 // info: never reassigned
+print(a) // hint: names it once
+",
+      ),
+    )
+    const none: Check = {
+      file: "f",
+      exit: 0,
+      errors: [],
+      warnings: [],
+      infos: [],
+      hints: [],
+    }
+    if whyNot(ex, none, null).indexOf("want an info with never reassigned")
+      < 0 {
+      fail("an info claim without its info was not refused")
+    }
+    const asWarning: Check = {
+      file: "f",
+      exit: 0,
+      errors: [],
+      warnings: ["never reassigned", "names it once"],
+      infos: [],
+      hints: [],
+    }
+    if whyNot(ex, asWarning, null) == "" {
+      fail("an info claim met by a warning was accepted")
+    }
+    const both: Check = {
+      file: "f",
+      exit: 0,
+      errors: [],
+      warnings: [],
+      infos: ["`a` is never reassigned"],
+      hints: ["names it once"],
+    }
+    if whyNot(ex, both, null) != "" {
+      fail(
+        "an info and a hint claim met at their severities were refused: "
+          + whyNot(ex, both, null),
+      )
+    }
+  },
+)
 
 it("doc examples: a ```vl sketch fence is exempt, and counted", () => {
   const text = fence("vl sketch", "function f() { … }\n")

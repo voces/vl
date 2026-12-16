@@ -911,6 +911,29 @@ function f(x: i32 | null): i32 {
 print(f(4)) // prints 5
 ```
 
+A scrutinee a narrowing left one member of its declared union takes that member's patterns
+([S7.2](#s7-2), [S7.5](#s7-5)); where an arm is a type pattern, the patterns are its declared union's
+member types, and a member the narrowing excluded never matches (warns).
+
+```vl
+function f(x: i32 | null): i32 {
+  if x == null { return 0 }
+  return match x { 1 => 10, 2 => 20, _ => 30 }
+}
+print(f(2)) // prints 20
+```
+
+```vl
+function g(n: i32): string {
+  let x: i32 | string = n
+  return match x {
+    i32 => "int"
+    string => "str" // warns: match pattern `string` can never match a value of type i32 here
+  }
+}
+print(g(1)) // prints int
+```
+
 <a id="s7-5"></a>**S7.5** Over an `i32` or `i64` scrutinee the patterns are integer literals of its type,
 negative ones included, and the `_` arm is required. `0x10` and `16` are the same pattern.
 

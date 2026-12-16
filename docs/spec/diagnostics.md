@@ -206,21 +206,52 @@ sources (`compiler/`, `std/`) are not listed: they report nothing on other progr
 | `dead-optional-chain` | warning | `x?.f` or `x?.f(…)` where `x` is only `null`; the expression is always `null` |
 | `dead-non-null-assertion` | warning | `x!` where `x` cannot hold `null` ([expressions.md §E8.8](expressions.md#e8-8)) |
 | `dead-null-test` | warning | `x == null` or `x != null` where `x` cannot hold `null`; the compare answers its constant |
+| `same-type-members` | warning | a union naming two record types of one shape ([records.md §T4.1](records.md#t4-1)), so it holds them as one member |
+| `test-cannot-tell` | warning | `x is T` or a `match` arm `T`, where `T` is one type with another member of `x`'s union ([records.md §T4.1](records.md#t4-1)), so the test cannot tell them apart |
+| `deep-record-compare` | warning | `==` or `!=` between records holding a list, which compares every element |
+| `non-home-to-string` | warning | a `toString(self: T)` outside `T`'s home module in a file that interpolates a `T`, whose holes call the home module's `toString` |
 | `prefer-const` | info | a `let` never reassigned |
 | `prefer-interpolation` | info | a string built with `+` from three or more pieces that are string literals |
 | `map-has-guard-reread` | info | a `has` test guarding a read of the same key, `m[k]` or `m[k] as!` |
 | `union-let-no-melt` | info | a union-typed `let` written on more than one path inside a loop |
+| `collapsed-arm-value-test` | hint | `x is L`, `L` a literal, where `x`'s union holds `L` inside a wider member, so the test is a value test (`==`) |
 | `contained-arm-is-test` | hint | `x is T` where `T` is contained in another of `x`'s arms, so the test tests the value |
 | `redundant-type` | hint | a `let` or `const` annotation equal to what the checker infers ([D3.3](#d3-3)) |
-| `prefer-match` | hint | an `if`/`else if` chain of three or more arms, each comparing one name with an integer or string literal by `==`; `match` names the subject once and checks that no constant repeats ([statements.md §S7.7](statements.md#s7-7)) |
+| `prefer-match` | hint | an `if`/`else if` chain of three or more arms, each comparing one name by `==` with a literal, or an integer `const` naming one ([statements.md §S7.6](statements.md#s7-6)), that a `match` over the name's checked type takes as a pattern: an integer literal that fits an integer type, a string literal over a string, or a member of a union of integer (or of string) literals, `null` included ([statements.md §S7.3](statements.md#s7-3)). A union mixing integer and string literals and a `const` naming a string literal are not judged. `match` names the subject once and checks that no constant repeats ([statements.md §S7.7](statements.md#s7-7)) |
 | `prefer-filled` | hint | an unannotated binding to `[]` filled by `for _ in 0 until k`, `k` an integer literal, whose body only pushes one literal value other than `null`: `filled(k, v)` from `std:array` builds the same list in one call |
 | `identity-null-test` | hint | `x === null` or `x !== null`, a null test that `==` spells |
 | `float-list-as-vector` | hint | a 2-to-4-element float list used only at fixed indexes |
 | `shift-mask-is-logical-shift` | hint | `(x >> k) & mask` that is exactly `x >>> k` |
 | `inferred-export-param` | hint | an uncalled export's parameter type inferred from its body |
 
+```vl layout
+function f(n: i32): i32 {
+  if n == 1 { return 10 } // hint: these 3 `if` arms each compare `n` with a constant
+  else if n == 2 { return 20 }
+  else if n == 3 { return 30 }
+  return 0
+}
+function g(x: f64): i32 {
+  if x == 1 { return 10 }
+  else if x == 2 { return 20 }
+  else if x == 3 { return 30 }
+  return 0
+}
+print(f(2) + g(2.0)) // prints 40
+```
+
+```vl
+type R = { xs: i32[] }
+const a: R = { xs: [1, 2] }
+const b: R = { xs: [1, 2] }
+const same = a == b // warns: `==` on `R` compares every element of its list field `xs`
+print(same) // prints true
+```
+
 > Why: An `is` test that can never match is a warning, not an error, because element types are
 > inferred from writes anywhere, so an error at the test would surface far from its cause.
+> `deep-record-compare` names a compare that is structural ([expressions.md §E3.1](expressions.md#e3-1))
+> where a reader from TypeScript expects identity, and a list field makes it cost every element.
 
 The null-handling findings (`dead-coalesce-default`, `dead-coalesce-left`, `dead-optional-chain`,
 `dead-non-null-assertion`, `dead-null-test`) read the operand's type where it is read, narrowing
@@ -396,7 +427,7 @@ print(a)
 | command | 0 | 1 | 2 | other |
 | --- | --- | --- | --- | --- |
 | `vl check` | no diagnostic at or above the gate | some diagnostic at or above the gate | usage error, or a file it cannot read | |
-| `vl run` | the program ran to its end | a compile error, a trap, or a file it cannot read | usage error | the code the program passed to `exit` |
+| `vl run` | the program ran to its end | a compile error, a trap, a file it cannot read, or a standard output it cannot write for a reason other than its reader having gone ([std.md §STD3.6](std.md#std3-6)) | usage error | the code the program passed to `exit`; 141 when its standard output's reader has gone ([std.md §STD3.6](std.md#std3-6)), a code a program can also pass to `exit` |
 | `vl build` | wrote a valid module | a compile or optimise failure, or a file it cannot read | usage error | |
 | `vl test` | every selected test passed | some test failed | usage error | |
 | `vl fmt` | already formatted, or formatted | `--check` found a file to format | input with a parse error other than a missing statement separator ([lexical.md §L4.1](lexical.md#l4-1)), input that cannot be read, or a usage error | 3: the formatter's own output failed to parse |

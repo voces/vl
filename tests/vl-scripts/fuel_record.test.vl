@@ -1,4 +1,4 @@
-// scripts/fuel-record.sh, the per-push self-compile fuel record, validated against controls it
+// scripts/fuel-record.vl, the per-push self-compile fuel record, validated against controls it
 // must fire on: a status description's fuel is parsed or refused, the nearest first-parent ancestor
 // with a reading is found (and its distance counted) through a stub `gh`, and the cleanup removes
 // only the directory it made.
@@ -8,7 +8,7 @@ import { IoError, ensureDir } from "std:fs"
 import { decodeUtf8Lossy } from "std:utf8"
 import { startsWith, trim } from "std:str"
 import { toString } from "std:fmt"
-import { env, runIn, scratchDir, writeIn } from "../vl/support/harness"
+import { build, env, runIn, scratchDir, writeIn } from "../vl/support/harness"
 
 function root(): string {
   const s = env("VL_STD")
@@ -47,7 +47,29 @@ function commit(dir: string, name: string): string {
   return trim(git(dir, ["rev-parse", "HEAD"]).out)
 }
 
-function sh(): string { return root() + "/scripts/fuel-record.sh" }
+let built = ""
+
+// The argv that runs scripts/fuel-record.vl, built once, with `args`.
+function fuel(args: string[]): string[] {
+  if built == "" {
+    built = build(
+      root() + "/scripts/fuel-record.vl",
+      scratchDir("fuel-record-built") + "/fuel-record.wasm",
+      [],
+    )
+  }
+  const argv = [env("VL_BIN"), "run", built, "--"]
+  for a in args { argv.push(a) }
+  return argv
+}
+
+// `env <edits> <fuel args>`.
+function withEnv(edits: string[], args: string[]): string[] {
+  const argv = ["env"]
+  for e in edits { argv.push(e) }
+  for a in fuel(args) { argv.push(a) }
+  return argv
+}
 
 it("fuel record: a status description's fuel is its leading count", () => {
   const dir = scratchDir("fuel-record-parse")
@@ -60,7 +82,7 @@ it("fuel record: a status description's fuel is its leading count", () => {
     ["1.2G (rounded)", ""],
   ]
   for c in cases {
-    const r = run(dir, [sh(), "--parse", c[0]])
+    const r = run(dir, fuel(["--parse", c[0]]))
     want(trim(r.out) == c[1], "\"" + c[1] + "\" from \"" + c[0] + "\"", r.out)
   }
 })
@@ -87,9 +109,9 @@ it(
     )
     if runIn(dir, ["chmod", "+x", bin + "/gh"]).code != 0 { fail("chmod") }
     const path = "PATH=" + bin + ":" + env("PATH")
-    const r = run(dir, ["env", path, "REPO=o/r", sh(), "--base", d])
+    const r = run(dir, withEnv([path, "REPO=o/r"], ["--base", d]))
     want(trim(r.out) == b + " 120000000000 2", "b, its fuel, 2 commits", r.out)
-    const none = run(dir, ["env", path, "REPO=o/r", sh(), "--base", b])
+    const none = run(dir, withEnv([path, "REPO=o/r"], ["--base", b]))
     want(trim(none.out) == "", "no base below the only reading", none.out)
   },
 )
@@ -107,7 +129,7 @@ it(
       [tmp + "/vl-ratchet.abc123", "1"],
     ]
     for c in cases {
-      const r = runIn(tmp, ["env", "TMPDIR=" + tmp, sh(), "--guard-ok", c[0]])
+      const r = runIn(tmp, withEnv(["TMPDIR=" + tmp], ["--guard-ok", c[0]]))
       want(
         r.code.toString() == c[1],
         c[0] + " exits " + c[1],

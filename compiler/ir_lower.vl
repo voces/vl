@@ -1,3 +1,4 @@
+import { constBoxInitHeap } from "./const_init"
 import { emitCurSrcIx } from "./src_cursor"
 import { oiOf, ovOf } from "./ir"
 import { cloDeclOf } from "./wasmEmit"
@@ -111,6 +112,7 @@ import {
   sinkBoxNew,
 } from "./wasmEmit"
 import {
+  atomArmBoxTail,
   atomPayloadTail,
   cloDeclConstTail,
   pushRecvCastOn,
@@ -139,6 +141,8 @@ import {
   RpPrim,
   repNodeAt,
   repPackedRow,
+  scalarSelfBoxed,
+  valBlockTypeOfKind,
 } from "./emit_rep"
 import {
   ArrayLit,
@@ -1075,6 +1079,7 @@ import {
   rlWrapIdx,
   sHeapIdx,
   sTy,
+  synthConstRefIdx,
   uBoxIdx,
   uBoxNewEnd,
   uDeclared,
@@ -1083,6 +1088,7 @@ import {
   uVarTyIx,
   unionSinkBase,
   variantHeap,
+  vidBoxNewEnd,
 } from "./emit_state"
 import { listRepHeaps } from "./ir_eq"
 import { ListBuild } from "./emit_ref_list_kinds"
@@ -3432,7 +3438,7 @@ function tagClo(r: RTagClo) {
       )
     }
     irLOpnd(id)
-    if r.tcBox { emitUnionUnboxTail(1) }
+    if r.tcBox { emitUnionUnboxTail(0) }
     fbI32Const(d)
     fbI32Bin(70) // 0x46 i32.eq
     if r.tcBox { fbIfRefNul(cloStructIdx, true) } else { fbIfRef(cloStructIdx) }
@@ -6807,6 +6813,7 @@ function payloadBuiltHeap(o: Opnd): i32 {
 function boxOpIn(r: RToBox, p: HoleBox) {
   const fnIx = lw.irAt
   if p.hbArm == "ladder" { return irLMiss("box plan") }
+  if boxOfConsts(r, p) { return constBoxOp(r, p) }
   const reads = p.hbArm != "null" && p.hbArm != "lit"
   // A payload already on the stack (a join's or a dispatch's out) is held while the head is written;
   // any other is written after the head, as a constant initializer's must be.
@@ -6836,6 +6843,15 @@ function boxOpIn(r: RToBox, p: HoleBox) {
   if lead { return holeBoxTail(p, r.bxAt, fnIx) }
   // A record arm that is its own box is the value just written; no tag or box goes round it.
   if boxPlanSelf(p, r.bxAt, fnIx) { return holeBoxTail(p, r.bxAt, fnIx) }
+  // A scalar's value box is its own box: the value waits in a local while its tag goes first.
+  if p.hbArm == "atom" && scalarSelfBoxed(p.hbKind) {
+    const vt: u8[] = [valBlockTypeOfKind(p.hbKind) as% u8]
+    const sv = irOnceSlot(vt)
+    fbLocalSet(sv)
+    if holeBoxHead(p, r.bxAt, fnIx) < 0 { return -1 }
+    fbLocalGet(sv)
+    return atomArmBoxTail(p.hbKind, false)
+  }
   if p.hbArm == "atom" || p.hbArm == "atomList" { atomPayloadTail(p.hbKind) }
   const any: u8[] = [VT_ANYREF]
   const s = irOnceSlot(any)
@@ -6848,6 +6864,52 @@ function boxOpIn(r: RToBox, p: HoleBox) {
     return recBoxNew(p.hbKind, self)
   }
   return boxNew(self)
+}
+
+// Whether box `r` under plan `p` may be built of constants: its tag and a literal, an immediate or
+// a string literal. Outside a constant initializer, which builds its own box once.
+function boxOfConsts(r: RToBox, p: HoleBox): boolean {
+  if gConstExprEmit { return false }
+  if p.hbArm == "lit" { return true }
+  return p.hbArm == "atom" && (r.bxV is OImm || r.bxV is OStr)
+}
+
+// A box of constants (`boxOfConsts`) is one module constant read from its global: a union value
+// has no identity (spec E3.4) and a box is immutable, so every evaluation may share it. Its bytes
+// are written aside first and kept as they are where they are not a box of constants after all.
+function constBoxOp(r: RToBox, p: HoleBox): i32 {
+  const fnIx = lw.irAt
+  leaf()
+  // The body's box cursors, kept while the scratch sets its own.
+  const uEnd0 = uBoxNewEnd
+  const vidEnd0 = vidBoxNewEnd
+  uBoxNewEnd = -1
+  vidBoxNewEnd = -1
+  const init: u8[] = []
+  const prev = wTarget(init)
+  let rc = holeBoxHead(p, r.bxAt, fnIx)
+  if p.hbArm == "lit" { irLSkip(r.bxV) } else if rc >= 0 { irLOpnd(r.bxV) }
+  if p.hbArm == "atom" && p.hbSrc >= 0 && rc >= 0 && lwMiss == "" {
+    numWidenTail(p.hbSrc, p.hbKind, r.bxAt, fnIx)
+  }
+  if rc >= 0 && lwMiss == "" { rc = holeBoxTail(p, r.bxAt, fnIx) }
+  wTarget(prev)
+  const uSet = uBoxNewEnd == init.length
+  const vidSet = vidBoxNewEnd == init.length
+  uBoxNewEnd = uEnd0
+  vidBoxNewEnd = vidEnd0
+  if rc < 0 || lwMiss != "" { return -1 }
+  const h = constBoxInitHeap(init)
+  const g = if h >= 0 { synthConstRefIdx(h, init) } else { -1 }
+  if g < 0 {
+    wBytes(init)
+    if uSet { uBoxNewEnd = wPos() }
+    if vidSet { vidBoxNewEnd = wPos() }
+    return 0
+  }
+  fbGlobalGet(g)
+  if vidHeapIs(h) { vidBoxNewEnd = wPos() }
+  return 0
 }
 
 // Whether payload `v` may be written after a head pushed ahead of it: an immediate, a variable read

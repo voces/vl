@@ -10,7 +10,11 @@ import { wsSlotTestNote } from "./check_width"
 import { constLitNeverMsg } from "./check_lit_never_msgs"
 import { identIsConst, identStoreTyOf } from "./check_scopes"
 import { parenPeelIx } from "./check_places"
-import { deadArmNote, recordDeadTest } from "./check_side_rows"
+import {
+  deadArmNote,
+  recordDeadTest,
+  recordTestWarning,
+} from "./check_side_rows"
 import { jsonDeepIsSite } from "./check_demands"
 
 // A `match` expression: integer and literal arms, type arms with their bindings, and the
@@ -31,14 +35,20 @@ import {
   Param,
   StrLit,
   arenaReplaceNode,
+  elseIfLink,
   i32ToStr,
   mkBinary,
   mkIdent,
   nodeAt,
   shapeTyTestAt,
   stmtAlwaysExits,
+  unwrapParen,
 } from "./ast"
-import { recPartFitBuild, resolveMatchConstPats } from "./check_annot_resolve"
+import {
+  matchPatIsTypePat,
+  recPartFitBuild,
+  resolveMatchConstPats,
+} from "./check_annot_resolve"
 import {
   checkNodeHook,
   matchArmExits,
@@ -139,7 +149,7 @@ import { armLit } from "./check_nj_join"
 import { joinTreeNote, valueJoinArmTys } from "./check_value_join"
 import { oerArmTail } from "./check_asg_rows"
 import { checkMatchBindNames, refuseNestedExitFirst } from "./check_node_rules"
-import { nodeTyIx, nodeTyRecord, nodeTySet } from "./check_node_tys"
+import { nodeTyIx, nodeTyOf, nodeTyRecord, nodeTySet } from "./check_node_tys"
 import { litArmJoinHole, numLitAdoptDst } from "./check_num_adopt"
 import { matchPatIntNumOf } from "./check_num_lits"
 import {
@@ -182,7 +192,7 @@ import {
   tyIsStrMatchScrut,
   unionHasLitMember,
 } from "./tyquery"
-import { i32ListAt } from "./listutil"
+import { i32ListAt, strListHas } from "./listutil"
 import { identFrom } from "./symbols"
 
 // ── match ──────────────────────────────────────────────────────────────────
@@ -205,7 +215,7 @@ function checkIntArmLit(
   if setKeys.length > 0 && numIx >= 0 {
     return checkIntSetArmLit(patIx, numIx, neg, st, claimed, setKeys)
   }
-  if !assignable(pt, st) {
+  if !intArmLitFits(pt, st) {
     mismatchErrAt(
       explainMismatch("match pattern", patIx, pt, st, ""),
       patIx,
@@ -233,6 +243,9 @@ function checkIntArmLit(
   return true
 }
 
+// Whether an integer-literal pattern of type `pt` fits a `match` over the integer type `st`.
+function intArmLitFits(pt: i32, st: i32): boolean { return assignable(pt, st) }
+
 // One integer-literal pattern over an integer literal set: claims its value when it is one of
 // `setKeys` (each `hi:lo`), and refuses it as a non-member otherwise. False only for that refusal.
 function checkIntSetArmLit(
@@ -247,11 +260,7 @@ function checkIntSetArmLit(
   if key.length != 2 { return true }
   const k = i32ToStr(key[0]) + ":" + i32ToStr(key[1])
   const label = matchPatLabel(patIx, matchIntPatLexeme(numIx, neg))
-  let member = false
-  for sk in setKeys {
-    if sk == k { member = true }
-  }
-  if !member {
+  if !strListHas(setKeys, k) {
     tErr(
       "match pattern `" + label + " is not a member of " + tyToStr(st),
       patIx,
@@ -375,6 +384,8 @@ function checkMatchIntArms(
         } else {
           nulCovered = true
         }
+      } else if matchNarrowedNullArm(patIx) {
+        // A `null` arm a narrowing excluded never runs.
       } else {
         const numIx = matchPatIntNumOf(valIx)
         if valIx != patIx && numIx < 0 {
@@ -476,6 +487,8 @@ function checkMatchStrArms(n: MatchExpr, ix: i32) {
         if wildArm < 0 { wildArm = ai }
       } else if matchPatWasRefused(patIx) {
         sawBadPat = true
+      } else if matchNarrowedNullArm(patIx) {
+        // A `null` arm a narrowing excluded never runs.
       } else if pn is StrLit {
         if matchConstPatLitAt(patIx) >= 0 { checkNodeHook(patIx) }
         const inner = matchStrPatInner(pn)
@@ -519,6 +532,25 @@ function matchPatIsNull(patIx: i32): boolean {
   const pn = nodeAt(matchPatValNode(patIx))
   if pn is IsExpr { return pn.isVariant == "null" }
   return false
+}
+
+// Whether `patIx` is a `null` arm over a member a narrowing left of a declared nullable union
+// (`matchFlowStore`): it is checked as the `is null` test it lowers to, which never holds there, and
+// warns as a dead arm (narrowing.md N1.2).
+function matchNarrowedNullArm(patIx: i32): boolean {
+  if !matchPatIsNull(patIx)
+    || matchFlowStore < 0
+    || !tyHasNullMember(matchFlowStore) {
+    return false
+  }
+  checkNodeHook(patIx)
+  recordDeadTest(
+    patIx,
+    "match pattern `null` can never match a value of type "
+      + tyToStr(nodeTyOf(matchScrutNode))
+      + " here, so this arm never runs",
+  )
+  return true
 }
 
 // Checks a clause's `const` decls inside the arm's narrowing scope, so `const x = scrut.x`
@@ -1262,7 +1294,7 @@ function checkMatchExprByScrut(n: MatchExpr, ix: i32, mTail: boolean): i32 {
   const fst = operandDeclaredTy(n.matchScrut)
   const wst = letWriteNarrowedStore(n.matchScrut)
   if wst >= 0 { isOperandAtStorage(n.matchScrut) }
-  const flow = fst >= 0 && tyMemberCount(fst) > 1
+  const flow = matchDeclaredFlows(fst)
   const saved = matchFlowStore
   const savedScrut = matchScrutNode
   matchFlowStore = if flow { fst } else { -1 }
@@ -1355,27 +1387,16 @@ function checkMatchExprAtScrut(
   if !inferQuiet && tyIsParamHole(st) && matchHasWild(n) {
     matchOpenScrutOf[ix] = true
   }
-  if (
-    written
-    && tyMemberCount(st) == 1
-    && matchLitSetTys(st, "str").length == 0
-    && matchLitSetTys(st, "int").length == 0
-  ) {
+  // An open member's route cannot lower a `null` arm, so such a `match` keeps the member route.
+  const typed = matchSpellsType(n) || matchScrutOpen(st) && matchHasNullPat(n)
+  if matchArmVocab(written, st, typed) == MV_MEMBER {
     return checkMatchUnionScrut(n, ix, st, true)
   }
   const strSet = matchLitSetTys(st, "str").length > 0
   const intSet = matchLitSetTys(st, "int")
   const setNul = tyHasNullMember(st)
-  if (
-    tyIsIntMatchScrut(st)
-    || tyIsStrMatchScrut(st)
-    || strSet
-    || intSet.length > 0
-  ) {
-    resolveMatchConstPats(n, false)
-  } else if tyIsHole(st) {
-    resolveMatchConstPats(n, true)
-  }
+  if matchLitVocab(st) != MV_NONE { resolveMatchConstPats(n, false) }
+  else if tyIsHole(st) { resolveMatchConstPats(n, true) }
   if tyIsIntMatchScrut(st) || (tyIsHole(st) && matchArmsAreIntLits(n)) {
     return checkMatchIntArms(n, ix, st, [], false)
   }
@@ -1922,4 +1943,139 @@ function matchLitUnionExhaustive(
     )
   }
   return 0
+}
+
+// The literal vocabulary a `match` over `st` checks its value patterns in: an integer or string
+// type, a literal set of either kind, or none (a union's patterns are its member types).
+const MV_NONE = 0
+const MV_INT = 1
+const MV_STR = 2
+const MV_INT_SET = 3
+const MV_STR_SET = 4
+const MV_MEMBER = 5
+
+function matchLitVocab(st: i32): i32 {
+  if st < 0 { return MV_NONE }
+  if tyIsIntMatchScrut(st) { return MV_INT }
+  if tyIsStrMatchScrut(st) { return MV_STR }
+  if matchLitSetTys(st, "int").length > 0 { return MV_INT_SET }
+  if matchLitSetTys(st, "str").length > 0 { return MV_STR_SET }
+  return MV_NONE
+}
+
+// Whether a scrutinee declared `fst` can be narrowed to another type: `fst` is a union.
+function matchDeclaredFlows(fst: i32): boolean {
+  return fst >= 0 && tyMemberCount(fst) > 1
+}
+
+// The vocabulary the dispatch checks a `match` over `st` in: a single member a narrowing (`written`)
+// left of a declared union is matched by member types (`MV_MEMBER`) where its arms spell a type
+// (`typed`) or it has no literal vocabulary, else by `st`'s own literals (narrowing.md N1.2).
+function matchArmVocab(written: boolean, st: i32, typed: boolean): i32 {
+  const v = matchLitVocab(st)
+  if (
+    written
+    && tyMemberCount(st) == 1
+    && matchLitSetTys(st, "str").length == 0
+    && matchLitSetTys(st, "int").length == 0
+    && (typed || v == MV_NONE && !matchScrutOpen(st))
+  ) {
+    return MV_MEMBER
+  }
+  return v
+}
+
+// Whether a pattern of `n` is `null`.
+function matchHasNullPat(n: MatchExpr): boolean {
+  for p in n.matchPats {
+    if matchPatIsNull(p) { return true }
+  }
+  return false
+}
+
+// Whether a pattern of `n` names a type other than `null`, so a narrowed member's arms are
+// member types.
+function matchSpellsType(n: MatchExpr): boolean {
+  for p in n.matchPats {
+    if matchPatIsTypePat(p) && !matchPatIsNull(p) { return true }
+  }
+  return false
+}
+
+// Whether the literal `lit`, compared with the scrutinee `scrut` of checked type `st`, is a pattern
+// the arm check of the vocabulary the dispatch picks admits: an integer literal that fits (or a
+// member of an integer set), or a string literal over a string (or a member of a string set).
+function matchLitPatAdmits(scrut: i32, st: i32, lit: i32): boolean {
+  const v = matchArmVocab(
+    matchDeclaredFlows(operandDeclaredTy(scrut)),
+    st,
+    false,
+  )
+  const ix = if lit >= 0 && lit < P.nodes.length { unwrapParen(lit) } else { -1 }
+  if ix < 0 || v == MV_NONE || v == MV_MEMBER { return false }
+  const n = nodeAt(ix)
+  if v == MV_STR { return n is StrLit }
+  if v == MV_STR_SET {
+    return n is StrLit
+      && strListHas(matchLitUnionMembers(st), matchStrPatInner(n))
+  }
+  const numIx = matchPatIntNumOf(ix)
+  const key = if numIx >= 0 { matchIntPatValue(numIx, numIx != ix) } else { [] }
+  if key.length != 2 { return false }
+  if v == MV_INT { return intArmLitFits(nodeTyOf(ix), st) }
+  const keys: string[] = []
+  const labels: string[] = []
+  matchIntSetKeys(matchLitSetTys(st, "int"), keys, labels)
+  return strListHas(keys, i32ToStr(key[0]) + ":" + i32ToStr(key[1]))
+}
+
+// The subject name and literal of the `if` link `ix`'s condition, `x == c` or `c == x`, where a
+// `match` over `x`'s checked type admits `c` as a pattern; null otherwise.
+type PmLink = { name: string, ty: i32 }
+
+function pmLinkOf(ix: i32): PmLink | null {
+  const f = if ix >= 0 && ix < P.nodes.length { nodeAt(ix) } else { null }
+  if !(f is IfStmt) || f.ifCond < 0 { return null }
+  const c = nodeAt(unwrapParen(f.ifCond))
+  if !(c is BinExpr) || c.binOp != "==" { return null }
+  const l = unwrapParen(c.binLeft)
+  const r = unwrapParen(c.binRight)
+  const ln = if l >= 0 && l < P.nodes.length { nodeAt(l) } else { null }
+  const rn = if r >= 0 && r < P.nodes.length { nodeAt(r) } else { null }
+  const subj = if ln is Ident { l } else if rn is Ident { r } else { -1 }
+  const lit = if subj == l { r } else { l }
+  const sn = if subj >= 0 { nodeAt(subj) } else { null }
+  if !(sn is Ident) { return null }
+  const st = nodeTyOf(subj)
+  if !matchLitPatAdmits(subj, st, lit) { return null }
+  const out: PmLink = { name: sn.identName, ty: st }
+  return out
+}
+
+// The `prefer-match` hint (diagnostics.md D3.1) on the chain whose head is `ix`: three or more
+// links each compare one name with a literal a `match` over its checked type admits.
+export function preferMatchJudge(ix: i32) {
+  if inferQuiet || elabCapLive() { return 0 }
+  const head = pmLinkOf(ix)
+  if head == null { return 0 }
+  let arms = 0
+  let cur = ix
+  while cur >= 0 {
+    const k = pmLinkOf(cur)
+    if k == null || k.name != head.name { break }
+    arms = arms + 1
+    cur = elseIfLink(cur)
+  }
+  if arms < 3 { return 0 }
+  return recordTestWarning(
+    ix,
+    "prefer-match",
+    "these "
+      + i32ToStr(arms)
+      + " `if` arms each compare `"
+      + head.name
+      + "` with a constant; `match "
+      + head.name
+      + " { … }` names it once and checks that no constant repeats",
+  )
 }

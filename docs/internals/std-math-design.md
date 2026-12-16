@@ -146,8 +146,7 @@ range-reduction problem (§ slice 2's `sin`/`cos` do).
 | `hypot(x, y): f32` | all finite `x, y` | same shape | — | overflows around `|x| ≈ 1.8e19`, far inside f32's ~3.4e38 range — the naive limitation bites sooner at f32, and the doc comment says so |
 | `atan2(y, x): f64` | all finite `(x, y)`, `(0, 0)` defined as `0` | ≤ **1e-7 absolute** (target) | absolute, over the full domain | quadrant reduction (sign of `x`/`y`) to a `[0, 1]` ratio, then a minimax polynomial in that ratio — a well-studied shape (comparable published minimax `atan` approximations reach single-digit-ULP `f64` accuracy at degree ~11); exact coefficients are a build-time artifact, not a design decision |
 | `atan2(y, x): f32` | same domain | ≤ **1e-6 absolute** (target) | absolute, over the full domain | same algorithm at f32 precision — the bound is looser than f64's because it is stated relative to f32's own ULP floor near the polynomial's worst segment, not because the algorithm is worse |
-| `PI: f64` | — | exact (nearest representable `f64` to π) | — | rides along with `atan2` since any angle consumer needs it |
-| `PI_F32: f32` | — | exact (nearest representable `f32` to π) | — | the f32 twin — naming is a build-time detail, not settled here |
+| `PI` | — | exact (nearest representable π at its use's width, f64 or f32) | — | rides along with `atan2` since any angle consumer needs it |
 
 sunsuz's own harness needs exactly `atan2` — its `1e-4` absolute gate on `[0,1)` (§G) is two
 orders of magnitude looser than the `atan2` at f32 target above, so slice 1 is designed with margin

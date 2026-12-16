@@ -881,6 +881,10 @@ export let uBoxNewEnd = -1
 export let uBoxNewCanon = false
 // Whether a box the function's sink pair holds may be a record (`__box_new__` closes it).
 export let uSinkCanon = false
+// Whether an arm of the binding sink now open left a pair rather than its own box (`unionBoxToPairTail`).
+export let uSinkPaired = false
+// The buffer offset just past the latest `struct.new` of a heap carrying its tag (`vidHeapSet`).
+export let vidBoxNewEnd = -1
 // The tail-call cursor: the buffer offset just past the most recent call to a user function,
 // and that call's wasm function index — or, when `tailCallTable` is a table, the
 // `call_indirect`'s type index. A call still last when its function's exit is written is in
@@ -1870,13 +1874,13 @@ export let gHelpStrFill = -1
 // Whether the expression being emitted is a global's constant initializer, where a literal
 // cannot chunk through locals and so builds as one `array.new_fixed` within the operand cap.
 export let gConstExprEmit = false
-// Module constants a body may read instead of allocating: an empty list's backing per array
-// type, each capture-free function's closure, a constant list only a `for` reads (`gSynthInit`).
-// They trail every other global, from `gSynthBase` (-1 until `emitGlobalSection` places them),
-// and their section is framed after the bodies, so a body may add one.
+// Module constants a body reads instead of allocating: an empty backing, a capture-free closure,
+// a constant initializer (`gSynthInit`: a list only a `for` reads, a union box of constants).
+// They trail every other global from `gSynthBase` (-1 until `emitGlobalSection` places them),
+// framed after the bodies, so a body may add one.
 export const SYNTH_EMPTY_BACKING = 0
 export const SYNTH_CLOSURE = 1
-export const SYNTH_CONST_LIST = 2
+export const SYNTH_CONST_REF = 2
 // A string append site outside any loop: the buffer it allocated last (`(mut (ref null $back))`)
 // and that buffer's frontier (`(mut i32)`), minted as a pair, so they outlive one call (D2669).
 export const SYNTH_SITE_BUF = 3
@@ -1974,19 +1978,19 @@ export function synthSitePairIdx(binIx: i32): i32 {
   return gSynthBase + gSynthKind.length - 2
 }
 
-// The global holding the list of wrapper type `wrapTy` that constant initializer `init` builds,
-// shared with an earlier list of the same bytes, or -1 where `synthGlobalIdx` would give none.
-export function synthConstListIdx(wrapTy: i32, init: u8[]): i32 {
-  if gSynthBase < 0 || gConstExprEmit || wrapTy < 0 { return -1 }
+// The global of heap `ty` that constant initializer `init` builds, shared with an earlier one of
+// the same bytes, or -1 where `synthGlobalIdx` would give none.
+export function synthConstRefIdx(ty: i32, init: u8[]): i32 {
+  if gSynthBase < 0 || gConstExprEmit || ty < 0 { return -1 }
   let i = 0
   while i < gSynthKind.length {
-    if gSynthKind[i] == SYNTH_CONST_LIST && gSynthArg[i] == wrapTy {
+    if gSynthKind[i] == SYNTH_CONST_REF && gSynthArg[i] == ty {
       if u8ListEq(gSynthInit[i], init) { return gSynthBase + i }
     }
     i = i + 1
   }
-  gSynthKind.push(SYNTH_CONST_LIST)
-  gSynthArg.push(wrapTy)
+  gSynthKind.push(SYNTH_CONST_REF)
+  gSynthArg.push(ty)
   gSynthInit.push(init)
   return gSynthBase + gSynthKind.length - 1
 }
@@ -2137,9 +2141,10 @@ export function variantHeap(vi: i32): i32 {
 }
 // Value unions (`i32 | null`, `string | i32`, ...): a scalar/string-atom union boxes
 // into the same `{tag, anyref}` box as a struct union. A scalar payload is a one-field
-// value box behind the `anyref` slot, keyed by wasm rep (boolean shares the i32 box); a
-// string payload is the `(ref $sTypeIdx)` header itself, already an anyref subtype.
+// value box, one per scalar kind (`boolean` its own), carrying its kind's tag and so its own box;
+// a string payload is the `(ref $sTypeIdx)` header itself, already an anyref subtype.
 export let vbI32Used = false
+export let vbBoolUsed = false
 export let vbI64Used = false
 export let vbF32Used = false
 export let vbF64Used = false
@@ -2188,6 +2193,7 @@ export let vbI64Idx = 0
 export let vbF32Idx = 0
 export let vbF64Idx = 0
 export let vbV128Idx = 0
+export let vbBoolIdx = 0
 // Union arm `i`'s fields are the `uFieldCount[i]` field-table entries from `uFieldStart[i]`: the
 // staging lists' while the arms are collected, then its struct row's (`uVarFieldRow`).
 export let uFieldStart: i32[] = []
@@ -3345,6 +3351,7 @@ export function emitStateReset() {
   vbI32Idx = 0
   vbI64Idx = 0
   vbV128Idx = 0
+  vbBoolIdx = 0
   return 0
 }
 

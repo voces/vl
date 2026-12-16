@@ -1,0 +1,267 @@
+// `std:io`'s streams on every host `vl` ships: wasmtime (`vl run`, and `--batch`'s capture) and
+// a JavaScript engine (`vl run --engine=node`), from source and from a built module; the JS
+// loader's line sinks are `tests/node/loader.ts`. Invariants: each write reaches its own stream with no newline added,
+// interleaved writes keep call order with each other and with `print`, `writeLine` renders as
+// `print` does, a forged stream writes nothing, and the module costs one floor import.
+
+import { fail, it } from "std:test"
+import { IoError, ProcessOutput, runProgram } from "std:process"
+import { decodeUtf8Lossy } from "std:utf8"
+import { startsWith } from "std:str"
+import {
+  build,
+  env,
+  readOrFail,
+  scratchDir,
+  vl,
+  writeIn,
+} from "./support/harness"
+import { importEntries, moduleBytes } from "./support/wasm"
+
+const ORDER = "import { stderr, stdout, write, writeLine } from \"std:io\"
+stdout.write(\"a\")
+stderr.write(\"b\")
+stdout.write(\"c\")
+print(1)
+stderr.writeLine(\"err é\")
+stdout.writeLine(\"out\")
+print(\"p\")
+stderr.write(2)
+stdout.write(\"end\")
+"
+
+// `print(v)` then `stdout.writeLine(v)` for each value, so the two halves of stdout match.
+const RENDER = "import { stdout, writeLine } from \"std:io\"
+const i: i32 = -7
+const j: i64 = 9007199254740993
+const d: f64 = 0.1
+const e: f64 = 1e21
+const f: f32 = 0.1
+const t = true
+const s = \"é\"
+print(i)
+print(j)
+print(d)
+print(e)
+print(f)
+print(t)
+print(false)
+print(s)
+stdout.writeLine(i)
+stdout.writeLine(j)
+stdout.writeLine(d)
+stdout.writeLine(e)
+stdout.writeLine(f)
+stdout.writeLine(t)
+stdout.writeLine(false)
+stdout.writeLine(s)
+"
+
+const FORGED = "import { Stream, write, writeLine } from \"std:io\"
+const s = 7 as Stream
+s.writeLine(\"lost\")
+const z: Stream = 0
+z.write(\"lost\")
+print(\"ok\")
+"
+
+const TRAP = "import { stdout, write } from \"std:io\"
+const xs: i32[] = [1]
+stdout.write(\"partial\")
+let k = 3
+print(xs[k])
+"
+
+// The program `vl run` runs: the source, or a module built from it.
+function target(name: string, src: string, built: boolean): string {
+  const dir = scratchDir(name)
+  const p = writeIn(dir, "p.vl", src)
+  if !built { return p }
+  return build(p, dir + "/p.wasm", [])
+}
+
+// `vl run <flags> <prog>`.
+function run(prog: string, flags: string[]): ProcessOutput {
+  const args = ["run"]
+  for f in flags { args.push(f) }
+  args.push(prog)
+  return vl(args)
+}
+
+// Fails unless `r` exited 0 with `out` on stdout and `err` on stderr.
+function streams(what: string, r: ProcessOutput, out: string, err: string) {
+  const o = decodeUtf8Lossy(r.stdout)
+  const e = decodeUtf8Lossy(r.stderr)
+  if r.code != 0 || o != out || e != err {
+    fail(
+      "\{what}: want rc 0, stdout \{out}, stderr \{err}; got rc \{r.code}, stdout \{o}, stderr \{e}",
+    )
+  }
+}
+
+// `vl run <flags> <prog>` with stderr joined onto stdout, so the order the bytes left in is visible.
+function joined(prog: string, flags: string[]): string {
+  const args = ["-c", "exec \"$0\" run \"$@\" 2>&1", env("VL_BIN")]
+  for f in flags { args.push(f) }
+  args.push(prog)
+  const r = runProgram("sh", args)
+  if r is IoError { fail("could not start sh: " + r.msg) }
+  return decodeUtf8Lossy(r.stdout)
+}
+
+// A producer that never stops: only its stdout closing can end it.
+const ENDLESS = "import { stdout, write } from \"std:io\"
+let i = 0
+while true {
+  print(i)
+  stdout.write(\"x\")
+  i = i + 1
+}
+"
+
+const ONE_LINE = "import { stdout, writeLine } from \"std:io\"\nstdout.writeLine(\"a\")\n"
+
+// `vl run <flags> <prog>` under bash with `shell` around it; answers what bash printed and its stderr.
+function under(prog: string, flags: string[], shell: string): ProcessOutput {
+  const args = ["-c", shell, env("VL_BIN")]
+  for f in flags { args.push(f) }
+  args.push(prog)
+  const r = runProgram("bash", args)
+  if r is IoError { fail("could not start bash: " + r.msg) }
+  return r
+}
+
+for built in [false, true] {
+  for engine in ["", "--engine=node"] {
+    let name = "std-io-stream"
+    let what = "vl run"
+    const flags: string[] = []
+    if engine != "" {
+      name = name + "-node"
+      what = what + " " + engine
+      flags.push(engine)
+    }
+    if built {
+      name = name + "-built"
+      what = what + " (a built module)"
+    }
+    it(
+      "std:io: each stream gets its own writes, in call order, under " + what,
+      () => {
+        const prog = target(name, ORDER, built)
+        streams(what, run(prog, flags), "ac1\nout\np\nend", "berr é\n2")
+        const j = joined(prog, flags)
+        const both = "abc1\nerr é\nout\np\n2end"
+        if j != both { fail(what + " 2>&1: want " + both + " got " + j) }
+      },
+    )
+    it(
+      "std:io: writeLine renders each scalar as print does, under " + what,
+      () => {
+        const r = run(target(name + "-render", RENDER, built), flags)
+        const o = decodeUtf8Lossy(r.stdout)
+        const half = o.length / 2
+        if r.code != 0
+          || o.length == 0
+          || o.slice(0, half) != o.slice(half, o.length) {
+          fail("\{what}: print and writeLine differ (rc \{r.code}): \{o}")
+        }
+      },
+    )
+    it(
+      "std:io: a forged stream writes nothing and does not trap, under " + what,
+      () => {
+        streams(
+          what,
+          run(target(name + "-forged", FORGED, built), flags),
+          "ok\n",
+          "",
+        )
+      },
+    )
+    it(
+      "std:io: a closed stdout reader ends the program quietly with 141, under "
+        + what,
+      () => {
+        const r = under(
+          target(name + "-endless", ENDLESS, built),
+          flags,
+          "\"$0\" run \"$@\" 2>/dev/null | head -c 1 > /dev/null; echo ${PIPESTATUS[0]}",
+        )
+        const o = decodeUtf8Lossy(r.stdout)
+        if o != "141\n" {
+          fail("\{what}: want exit 141 after head closed; got " + o)
+        }
+      },
+    )
+    it(
+      "std:io: a stdout that cannot be written ends the program with its reason and 1, under "
+        + what,
+      () => {
+        const r = under(
+          target(name + "-full", ONE_LINE, built),
+          flags,
+          "exec \"$0\" run \"$@\" > /dev/full",
+        )
+        const e = decodeUtf8Lossy(r.stderr)
+        if r.code != 1
+          || !e.includes("cannot write the program's standard output") {
+          fail("\{what}: want rc 1 naming stdout; got rc \{r.code}: " + e)
+        }
+      },
+    )
+    it(
+      "std:io: a partial write precedes a trap's report, under " + what,
+      () => {
+        const prog = target(name + "-trap", TRAP, built)
+        const r = run(prog, flags)
+        const o = decodeUtf8Lossy(r.stdout)
+        if r.code == 0 || o != "partial" {
+          fail(
+            "\{what}: want a trap after stdout partial; got rc \{r.code}, stdout \{o}",
+          )
+        }
+        const j = joined(prog, flags)
+        if !startsWith(j, "partial") || j.length <= 7 {
+          fail("\{what} 2>&1: want partial, then the trap; got " + j)
+        }
+      },
+    )
+  }
+}
+
+it(
+  "std:io: a program importing only std:io declares one floor import beyond print's",
+  () => {
+    const dir = scratchDir("std-io-stream-imports")
+    const src = writeIn(
+      dir,
+      "p.vl",
+      "import { stderr, writeLine } from \"std:io\"\nstderr.writeLine(\"x\")\n",
+    )
+    const floor: string[] = []
+    for imp in importEntries(moduleBytes(build(src, dir + "/p.wasm", []))) {
+      if !startsWith(imp.name, "__print_") && imp.name != "__trap_flush__" {
+        floor.push(imp.module + "." + imp.name)
+      }
+    }
+    if floor.length != 1 || floor[0] != "imports.__io_write__" {
+      fail(
+        "want imports.__io_write__ alone; got \{floor.length}: " + floor.join(" "),
+      )
+    }
+  },
+)
+
+it(
+  "std:io: vl run --batch captures a stdout write in the case's output, as it does print",
+  () => {
+    const dir = scratchDir("std-io-stream-batch")
+    const src = writeIn(dir, "p.vl", ORDER)
+    const r = vl(["run", "--batch", "--out-dir", dir + "/out", src])
+    const o = readOrFail(dir + "/out/p.vl.out")
+    if r.code != 0 || o != "ac1\nout\np\nend" {
+      fail("--batch: want ac1/out/p/end; got rc \{r.code}: " + o)
+    }
+  },
+)

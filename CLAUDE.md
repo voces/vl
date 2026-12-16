@@ -178,14 +178,14 @@ The parts:
    running, when a floor-set cell goes silent, when the baseline records a clause-1 outcome, and
    under `--verify-fresh` (gate.sh passes it on master) when any cell moves; other movements are
    printed and read.
-6. `scripts/mono-tyaram-grid.sh` for monomorphizer changes. Not a gate row: its cells are
+6. `scripts/mono-tyaram-grid.vl` for monomorphizer changes. Not a gate row: its cells are
    `regress.vl`'s `mono-tyaram` floor set, and the script is the on-demand and sabotage
    instrument for the class (its header).
 
 * The census, the corpus files and named sets: [`rules-census.md`](docs/internals/rules-census.md).
   The generated-code, self-compile fuel, architecture and late-demand ratchets, and the seed-size report:
   [`rules-ratchets.md`](docs/internals/rules-ratchets.md).
-* **The architecture and phase-state ratchets measure the change's base** (`scripts/arch-ratchets-check.sh`, base
+* **The architecture and phase-state ratchets measure the change's base** (`scripts/arch-ratchets-check.vl`, base
   `git merge-base HEAD origin/master`; `git fetch origin master` first locally). There is no committed
   baseline to write: a rise is named, with its exact delta, in an entry the PR adds under
   `scripts/ratchet-ledger.d/`. The conflict source was a shared committed line, and measuring the base
