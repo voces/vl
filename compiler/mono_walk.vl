@@ -3,35 +3,69 @@
 // name, with `f.name` and `f.index` literal. Each copied node records its copy (`nodeCopyKeyNote`),
 // so after mono no node stands for two copies. Mono hands in its clone steps (`WalkCloneOps`).
 import {
+  ArrayLit,
+  AsExpr,
+  BinExpr,
   Block,
+  BoolLit,
+  BreakStmt,
+  Call,
+  CharLit,
+  ContinueStmt,
+  ErrExpr,
+  FieldDef,
+  FieldInit,
   ForIn,
   ForRange,
   FuncDecl,
   Ident,
   IfStmt,
+  ImportDecl,
+  Index,
+  IsExpr,
   LetDecl,
   LoopVar,
   MatchExpr,
   Member,
+  NullLit,
   NumLit,
+  ObjLit,
+  OptMember,
   P,
+  Param,
+  Paren,
+  Program,
   RetStmt,
+  ShapeForm,
+  Spread,
+  StrLit,
+  TypeDecl,
+  TypeRef,
+  Unary,
+  UnionDecl,
   WhileStmt,
+  mkArrayLit,
   mkBareBlockIf,
   mkBlock,
+  mkForInCopy,
+  mkForRange,
   mkIdent,
   mkIf,
   mkLet,
   mkMember,
+  mkNull,
   mkNum,
+  mkObjLit,
   mkReturn,
   mkStr,
   mkWhileAs,
   nodeAt,
   walkFieldRowOf,
+  walkLeadAt,
   walkLoopVars,
 } from "./ast"
 import { TY_I32, TY_STR } from "./check_types"
+import { tyHasTyVar } from "./tyquery"
 import { nodeTyIxOf, nodeTyRecord } from "./check_node_tys"
 import {
   identDeclOf,
@@ -45,21 +79,25 @@ import { elabWalkPop, elabWalkPush, elabWalkTop } from "./elab_walk_keys"
 import { emitFail } from "./emit_bytes"
 import {
   elabWalkCopiesAt,
+  elabWalkCopyBind,
   elabWalkFieldAt,
   elabWalkVarText,
 } from "./inst_shape_keys"
 
-// Mono's clone steps the unroll reuses: an expression's kids and its remake over new kids, a
-// node's pinned type at the instance's binding, and a binding's annotation substituted there.
+// Mono's clone steps the unroll reuses: an expression's kids and its remake over new kids, what a
+// clone carries from its original, a node's pinned type and a binding's annotation, both at a
+// binding.
 export type WalkCloneOps = {
   kids: (ix: i32) => i32[],
   remake: (ix: i32, kids: i32[]) => i32,
+  carry: (ix: i32, nx: i32) => i32,
   pinTy: (ix: i32, bN: string[], bT: i32[]) => i32,
   letTy: (letIx: i32, letType: i32, typarams: string[], bN: string[], bT: i32[]) => i32,
 }
 
 function kidsNone(_ix: i32): i32[] { return [] }
 function remakeNone(ix: i32, _kids: i32[]): i32 { return ix }
+function carryNone(_ix: i32, _nx: i32): i32 { return 0 }
 function pinNone(_ix: i32, _bN: string[], _bT: i32[]): i32 { return -1 }
 function letNone(
   _l: i32,
@@ -73,6 +111,7 @@ function letNone(
 let ops: WalkCloneOps = {
   kids: kidsNone,
   remake: remakeNone,
+  carry: carryNone,
   pinTy: pinNone,
   letTy: letNone,
 }
@@ -81,10 +120,11 @@ let ops: WalkCloneOps = {
 export function monoWalkOpsSet(
   kids: (ix: i32) => i32[],
   remake: (ix: i32, kids: i32[]) => i32,
+  carry: (ix: i32, nx: i32) => i32,
   pinTy: (ix: i32, bN: string[], bT: i32[]) => i32,
   letTy: (letIx: i32, letType: i32, typarams: string[], bN: string[], bT: i32[]) => i32,
 ) {
-  ops = { kids: kids, remake: remake, pinTy: pinTy, letTy: letTy }
+  ops = { kids: kids, remake: remake, carry: carry, pinTy: pinTy, letTy: letTy }
   return 0
 }
 
@@ -133,12 +173,6 @@ type WalkCx = {
   decls: {[i32]: i32},
 }
 
-// Whether statement `ix` is a field walk's first loop variable, which leads its block.
-export function walkLeadAt(ix: i32): i32 {
-  const n = if ix >= 0 && ix < P.nodes.length { nodeAt(ix) } else { null }
-  return if n is LoopVar && n.lvSlot == 0 && walkLoopVars.has(n.lvLoop) { n.lvLoop } else { -1 }
-}
-
 // Field walk `walk`'s statements `stmts` unrolled at the instance being cloned, one `true` branch
 // per copy; `outer` maps the bindings an enclosing copy declared to their copies.
 function monoWalkUnroll(
@@ -162,11 +196,13 @@ function monoWalkUnroll(
     elabWalkPush(c)
     const decls: {[i32]: i32} = Map()
     for d in outer.keys() { decls[d] = outer[d] ?? -1 }
+    // The copy's binding binds the walk's field type, which its annotations name.
+    const b = elabWalkCopyBind(c, bN, bT)
     const cx: WalkCx = {
       c: c,
       typarams: typarams,
-      bN: bN,
-      bT: bT,
+      bN: b.names,
+      bT: b.tys,
       decls: decls,
     }
     const body: i32[] = []
@@ -186,6 +222,8 @@ function walkCopy(ix: i32, cx: WalkCx): i32 {
   const nx = walkCopyGo(ix, cx)
   if nx != ix && nx >= 0 {
     nodeCopyKeyNote(nx, cx.c)
+    ops.carry(ix, nx)
+    // Mono's pin, at the copy's binding, types the copy as mono types a clone.
     if nodeTyIxOf(nx) < 0 { nodeTyRecord(nx, ops.pinTy(ix, cx.bN, cx.bT)) }
   }
   return nx
@@ -209,9 +247,11 @@ function walkCopyGo(ix: i32, cx: WalkCx): i32 {
       nodeTyRecord(lit, if dn.lvSlot == 1 { TY_I32 } else { TY_STR })
       return lit
     }
-    const ni = copyOf(ix, mkIdent(n.identName, n.pos))
+    // A read of a binding the copy declared names the copy's; any other read is shared.
     const md = cx.decls[d] ?? -1
-    if md >= 0 { identSet(ni, md) }
+    if md < 0 { return ix }
+    const ni = copyOf(ix, mkIdent(n.identName, n.pos))
+    identSet(ni, md)
     return ni
   }
   if n is Member && walkFieldRowOf(n.memProp) >= 0 {
@@ -222,11 +262,6 @@ function walkCopyGo(ix: i32, cx: WalkCx): i32 {
     )
     nodeSrcNote(nm, ix)
     return nm
-  }
-  if n is NumLit {
-    const nn = copyOf(ix, mkNum(n.numText, n.pos))
-    nodeTyRecord(nn, nodeTyIxOf(ix))
-    return nn
   }
   if n is Block {
     const out: i32[] = []
@@ -265,13 +300,55 @@ function walkCopyGo(ix: i32, cx: WalkCx): i32 {
     return mkWhileAs(n, cond, walkCopy(n.whileBody, cx))
   }
   if n is RetStmt { return mkReturn(walkCopy(n.retArg, cx), n.pos) }
-  if n is ForIn || n is ForRange || n is MatchExpr || n is FuncDecl {
+  // A range loop's variable is an i32 in every copy, and a collection loop's variables share one
+  // type in every copy where the collection's type names no type variable, so the copies share
+  // their bindings.
+  if n is ForRange {
+    const from = walkCopy(n.frFrom, cx)
+    const to = walkCopy(n.frTo, cx)
+    const step = walkCopy(n.frStep, cx)
+    const body = walkCopy(n.frBody, cx)
+    return copyOf(
+      ix,
+      mkForRange(n.frVar, from, to, step, n.frExcl, body, n.frLabel, n.pos),
+    )
+  }
+  if n is ForIn && !tyHasTyVar(nodeTyIxOf(n.fiIter)) {
+    const iter = walkCopy(n.fiIter, cx)
+    return copyOf(ix, mkForInCopy(n, iter, walkCopy(n.fiBody, cx)))
+  }
+  if n is ForIn || n is MatchExpr || n is FuncDecl {
     emitFail(
-      "emitProgram: a field walk's body holding a loop over a collection, a value match or a function is not unrolled yet",
+      "emitProgram: a field walk's body holding a loop over a collection typed by a type variable, a match mono still sees or a function is not unrolled yet",
     )
     return ix
   }
   const kids: i32[] = []
   for k in ops.kids(ix) { kids.push(walkCopy(k, cx)) }
-  return if kids.length > 0 { ops.remake(ix, kids) } else { ix }
+  if kids.length > 0 { return ops.remake(ix, kids) }
+  return walkLeafCopy(ix)
+}
+
+// Leaf `ix` of a walk body as a copy holds it: a literal whose type names a type variable is a
+// node of its own in each copy, whose type it is; any other leaf is shared.
+function walkLeafCopy(ix: i32): i32 {
+  if !tyHasTyVar(nodeTyIxOf(ix)) { return ix }
+  const n = nodeAt(ix)
+  match n {
+    ArrayLit => {
+      if n.arrElems.length == 0 { return copyOf(ix, mkArrayLit([], n.pos)) }
+    }
+    ObjLit => {
+      if n.objFields.length == 0 { return copyOf(ix, mkObjLit([], n.pos)) }
+    }
+    NumLit => {
+      return copyOf(ix, mkNum(n.numText, n.pos))
+    }
+    NullLit => {
+      return copyOf(ix, mkNull(n.nullKw, n.pos))
+    }
+    // A string, char or boolean literal has one type in every copy, and no other leaf is a value.
+    StrLit | CharLit | BoolLit | Unary | BinExpr | Call | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm | Ident | Member => {}
+  }
+  return ix
 }

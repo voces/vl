@@ -10,7 +10,8 @@ type parameter, a match's arms including `(infer U) | null`, is checked at its t
 discharged at each closed call, and built per instance, the re-check and the IR builder reading
 the arm, and the `infer` binding, the discharge records (slice 1c-1). A list `infer` or `string`
 arm reads its subject through the pattern, and a map or set `infer` arm dispatches (the arm
-bound).
+bound). A field walk runs at each instance, once per field, each copy a key of the check and,
+from mono on, its own nodes (slice 1c-2a).
 Such a function named as a value is discharged at the vector its delivery binds, and the shape
 calls in its body follow as a call's do. The rest is refused as not built yet. The staging paths, and the slice that
 removes each, are under [Staging](#staging).
@@ -42,9 +43,10 @@ Complete programs, their output, the refusals and what each call compiles to:
   value, so it is never read, passed, captured or returned. That also makes it one local per field
   by construction, with no escape analysis to decide it.
 - **A second instantiation mechanism.** A shape function's instances use `inst`'s one key
-  producer, its substitution reader and its dead-arm facts. Nothing is cloned or copied, and no
-  declaration is added to the program, so no reader keyed by node or by name has to learn a
-  copy.
+  producer, its substitution reader and its dead-arm facts, and no declaration is added to the
+  program. A walk copy's nodes are made by mono's own clone steps at the copy's key (its kids and
+  remake, the facts a clone carries, its pin and its annotation substitution), so no reader keyed
+  by node learns a copy.
 - **An untaken arm's value reaching a call's result.** A returned type match or type test is
   delivered leaf by leaf, each leaf an obligation of the arms above it
   (`compiler/check_shape_tpl.vl:shapeArmsAbove`), and a reader of the body at a call's bindings
@@ -254,13 +256,18 @@ Complete programs, their output, the refusals and what each call compiles to:
     whose recorded path always exits (`shapeChainExits`), never through mono's static guard.
   - A walk copy is a key of the check: the instance's binding with `F` at the field's type and a
     `$walk.<n>=<i>` entry, minted from the discharge's field list
-    (`compiler/inst_shape_keys.vl:elabWalkCopyKey`). It is never an instance: the worklist, `ekIndex`,
-    `ekKids` and `ekByDecl` do not hold it, so it does not split the declaration's instance. The
+    (`compiler/inst_shape_keys.vl:elabWalkCopyKey`). It is never an instance: it holds `ek*` rows,
+    its declaration the walk block and its parent the instance, done from the start, but the
+    worklist, `ekIndex`, `ekKids` and `ekByDecl` do not hold it, so it does not split the
+    declaration's instance, and a reader over every key that keys on a declaration meets no
+    function in it. The
     instance's re-check checks the walk body once per copy at its key (`elabCapNest`) and banks
     the copy's node types and call rows there (`elabBankCap`).
   - From mono on, a copy is its own nodes. Mono's per-key clone unrolls the walk into one block
-    per field (`compiler/mono_walk.vl:monoWalkUnroll`), cloned at the copy's key, with `x.[f]`
-    read by name and `f.name` and `f.index` as literals. Each copied node records its copy
+    per field (`compiler/mono_walk.vl:monoWalkUnroll`), cloned through mono's clone steps at
+    the copy's binding (`elabWalkCopyBind`), with `x.[f]` read by name and `f.name` and
+    `f.index` as literals. A read is shared unless it names a binding the copy declared, and a
+    literal whose type names a type variable is each copy's own. Each copied node records its copy
     (`compiler/symbols.vl:nodeCopyKeyNote`), a later copy of it inherits that (`nodeSrcNote`),
     and mono walks it at the copy's key. So after mono no node stands for two copies, and every
     fact keyed by node and frame is a per-copy fact.
@@ -349,8 +356,8 @@ construct it cannot build, and each goes with the slice named:
 - **Walk copies through the elaboration's re-check and mono's clone**, removed when the instance
   carries the copy (INST, R4-6 consumer): the copy keys' re-check banks
   (`compiler/check_elab_cap.vl:elabCapNest`, `compiler/emit_elab.vl:elabBankCap`) and mono's unroll (`monoWalkUnroll`) are
-  that consumer's to replace. A walk body holding a loop over a collection or a value match is
-  not unrolled yet, a loud emit refusal.
+  that consumer's to replace. A walk body holding a loop over a collection whose type names a
+  type variable is not unrolled yet, a loud emit refusal.
 - **A type test or cast whose written type names an `infer` name** is refused at the
   declaration (`compiler/check_shape_decl.vl:shapeInferTyArgs`): the discharge records no
   test-at-key fact for it yet. A written type argument naming one runs: the key binds

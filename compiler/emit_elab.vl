@@ -46,7 +46,7 @@ import {
 } from "./inst_built_row_state"
 import { tyOfMembers } from "./check_union_mint"
 import { shapeDefaultInstanced } from "./check_shape_decl"
-import { instWalkPendingTake } from "./inst_walk_state"
+import { instWalkOpenCallsAt, instWalkPendingBank } from "./inst_walk_state"
 import { elabWalkKeysReset, elabWalkTop } from "./elab_walk_keys"
 import { brandKeyMark } from "./check_call_brands"
 import {
@@ -148,7 +148,6 @@ import {
   elabCallOpenEntries,
   elabCapPop,
   elabCapPush,
-  elabCapRestore,
   elabKeyOpenSet,
   openArgEntries,
   openArgEntryName,
@@ -894,8 +893,7 @@ export function elabIsRowEntry(nm: string): boolean {
 // parameter `i` at: exactly that call's key, never another instance's (D17816); -1 else.
 export function elabCallStorageAt(call: i32, i: i32): i32 {
   if call < 0 { return -1 }
-  const top = elabWalkTop()
-  return elabKeyStorageAt(elabCallInstFrom(call, top), i)
+  return elabKeyStorageAt(elabCallInstFrom(call, elabWalkTop()), i)
 }
 
 // The storage instance `k`'s storage entry binds parameter `i` at, or -1 (D17816).
@@ -4292,8 +4290,7 @@ function elabKeyRowAt(k: i32, i: i32): i32 {
 
 // The record the instance call `ix` reaches delivers its parameter `i` at, or -1 (D15173).
 export function elabCallParamRowTy(ix: i32, i: i32): i32 {
-  const from = elabWalkTop()
-  return elabKeyRowAt(elabCallInstFrom(ix, from), i)
+  return elabKeyRowAt(elabCallInstFrom(ix, elabWalkTop()), i)
 }
 
 // Whether one of the pins `pTys` is the bundle of instance `ck`'s parameter at its position.
@@ -4987,18 +4984,15 @@ function elabOneAt(k: i32) {
   curFnDeclIx = savedFn
   njFnIxSet(savedNj)
   T.curRet = savedRet
-  elabBankCap(k, decl, false)
+  elabBankCap(k, decl)
   // Each field walk copy the re-check recorded, under its own key (T9.12).
-  for cp in instWalkPendingTake() {
-    elabCapRestore(cp.cap)
-    elabBankCap(cp.k, decl, true)
-  }
+  instWalkPendingBank(decl, elabBankCap)
   return 0
 }
 
 // Banks the recording in progress under key `k` of declaration `decl`: each node's type there,
-// and each closed call's instance. `copy`: `k` is a field walk copy's, which opens no callback.
-function elabBankCap(k: i32, decl: i32, copy: boolean) {
+// and each closed call's instance.
+function elabBankCap(k: i32, decl: i32) {
   elabWalkRowKey = k
   // Bank the body's types under `k`.
   for ix in elabCapTy.keys() {
@@ -5061,8 +5055,8 @@ function elabBankCap(k: i32, decl: i32, copy: boolean) {
     c = c + 1
   }
   elabWalkRowKey = -1
-  if !copy {
-    for oc in elabCbOpenCalls[decl] ?? [] { elabCbAtBuild(oc, k) }
+  for oc in instWalkOpenCallsAt(k, elabCbOpenCalls[decl] ?? []) {
+    elabCbAtBuild(oc, k)
   }
   let b = 0
   while b < elabCbD.length {
