@@ -37,7 +37,9 @@ element, another at a record field and a third at a union member: one relation,
   each may be (`eqRecCands`); two values of two classes are 0; a union or nullable side by its
   member pairs, each judged by the same relation. Storage is part of the answer: a list is read at
   the kind its element is, and a nullable string, boolean or atom element or field at its niche.
-  Two nullables of one storage (one sentinel) compare as one i32.
+  Two nullables of one storage (one sentinel) compare as one i32. A number pair E2.2 refuses is
+  -1 (the compare is the checker's to refuse, and legacy keeps it until it does); the same pair
+  inside a concrete record no declared type names is 0 ([records.md §T4.3](../../spec/records.md#t4-3)).
 - **Readers:** `eqRepClaimed`, `eqRepRecClaimed` and `eqRepUnionClaimed` are `eqPairPlan` at the
   operands (1 for a list or record pair, not -1 for a union pair) plus their storage preconditions;
   `compiler/ir_helper.vl:eqPairSame` is the one pair emitter, which a list's elements, a record's

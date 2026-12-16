@@ -173,6 +173,10 @@ of numbers delivered at a number that one delivery site converts and another ref
 Partial: the layout is a function of the type, but how a site reads it is not yet a function of
 the rep, and several conversions between disciplines are missing.
 
+- A record arm's payload read is decided twice: `compiler/wasmEmit.vl:boxPayloadAs` (with the
+  `vidHeapStatic` fast path) and `compiler/ir_union.vl:unionArmOf`'s `uaRead`, both from
+  `vidHeapIs`; they agree because the run-time payload test answers wherever a static read would.
+  Removed by one `recArmPayloadRead(h)` both read.
 - A union an instance mints where no key judgement closes its parameters reaches the emitter (the
   [`inst`](../inst/README.md) gaps); removed with them. A union one instance's key binds and another
   instance's template spells is reported at both calls; removed when the call-time and key-time
