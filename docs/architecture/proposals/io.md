@@ -2,7 +2,7 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `io`
 
-**Status:** planned; nothing is built. Children: [spec text](io-spec.md),
+**Status:** partial; step 1 (the window, its rows and the hosts' drain) is built. Children: [spec text](io-spec.md),
 [prior art](io-prior-art.md). Measurements: [io-baseline-2026-12](../../internals/io-baseline-2026-12.md).
 
 **Invariant.** Every byte a program writes to or reads from a host stream passes through its one
@@ -48,39 +48,45 @@ every host; and a host colours its numbers on a terminal, so a program's bytes d
 
 ## Interface
 
-- **Producer: the emitter.** It declares a mutable global, exported as `__vl_io_window__`, holding
-  the window's address, and allocates the window at the top of the start function from the
-  instance's own heap, before the program body runs. A module that does no stream IO declares
-  none. The window is a 16-byte header (fill count, stream, input cursor, input fill), 64 KiB of
-  output and 64 KiB of input.
-- **Readers.** `std:io`, through one intrinsic, `__io_window__()`, as `std:buffer` reaches the heap
+- **Producer: the emitter.** In a module that does stream IO it reserves the window at the heap
+  base of an unshared memory, moves the base `std:buffer`'s arena starts from past it, raises the
+  memory's initial pages to hold it, and exports a mutable global, `__vl_io_window__`, holding its
+  address (`compiler/emit_sections.vl:emitGlobalSection`, `ioWindowReserved`). A module that does
+  no stream IO declares none.
+- **Layout.** An 8-byte header, the output fill count then the stream its bytes belong to, and
+  64 KiB of output after it; then 64 KiB of input read-ahead, whose cursor `std:io` keeps itself
+  because no host reads it. `std:io` and each host read the header at offsets 0 and 4 and the
+  output at 8; `tests/vl/std_io_window.test.vl` drains through every host, so a host that read
+  another layout fails it.
+- **Readers.** `std:io`, through the intrinsic `__io_window__()`, as `std:buffer` reaches the heap
   through `__heap_base__()`; the native host, the engine shim and the JS loader, through the
-  exported global. The header's field offsets are emitter constants that `std:io` reads through
-  a second intrinsic, `__io_window_field__(k)`, so no reader writes an offset itself. The header
-  offsets and the reason stream's number are one table in the emitter; the native host reads it
-  at build time as `build.rs` reads `FS_FLOOR` into `FLOOR_SIGS`, the JS hosts from exported
-  constant globals, and a host test refuses drift.
+  exported global.
 - **Ordering inside the window.** `std:io` stores a write's bytes before it advances the fill
-  count, so a trap in the middle of an append never sends bytes not yet written. The global is 0
-  until the window exists, and a host that reads 0 skips its drain.
-- **Per instance.** The address is a global, not a constant, so instances sharing one memory
-  (`--shared-memory`) each have their own window from their own part of the heap, and a module
-  importing its memory (`--import-memory`) places it where its heap is.
+  count, so a trap in the middle of an append never sends bytes not yet written. A host that reads
+  0 from the global skips its drain.
+- **Per instance.** Under `--shared-memory` instances share one memory, so `std:io` takes each
+  instance's window from its own `Buffer` and records it with `__io_window_set__`; the branch is
+  on a build-time constant, so an unshared build carries none of it at `-O3`. A module importing
+  its memory (`--import-memory`) relies on the host's memory holding the window's pages.
 
 ## How it works
 
 ### The boundary rule
 
-1. **Guest side.** The emitter puts a drain before every call of a host import or an extern: a
-   load of the fill count, and an `__io_write__` call when it is not zero. `__io_write__` itself
-   and the guest's own drains are the exceptions.
-2. **Host side.** When a guest call returns to the host, normally or by a trap (the start
-   function, any export, a test), the host reads the header and sends what the window holds.
+The host drains the window whenever it gains control, so the rule is the host's, in one place per
+host:
+
+1. **On entering an import.** The native host drains in its one floor dispatcher
+   (`scripts/vl-host/src/main.rs:register_fs_imports`) before any row but `__io_write__`, and in
+   each print import; the JS loader (`runtime/loader.js:load`) wraps every import it binds, the
+   externs included, so a JS embedder's extern that logs follows what the program wrote.
+2. **When a guest call returns.** The start function, any export the loader wraps, and each
+   test `vl test` runs, whether it returns or traps.
 
 The decisions left to VL are when to drain while the guest runs: a write naming another stream
 than the window holds, a write that does not fit, `s.flush()`, the return of each write to
-`stderr` (so a diagnostic is out when the call returns), and each newline written to `stdout`
-while standard output is a terminal.
+`stderr` (so a diagnostic is out when the call returns), each newline written to `stdout` while
+standard output is a terminal, and a read of `stdin`.
 
 ### The rows
 
@@ -99,22 +105,20 @@ while standard output is a terminal.
 `floor_io_read` does with `read_until` moves into VL ([`thin-host`](thin-host.md): the host decides
 nothing).
 
-**Bytes, not text.** The transport is bytes, and a host passes them to the OS as they are. A
-multi-byte character split across two drains is therefore whole on arrival. A sink that wants
-text (the JS loader's line sink, `vl test`'s capture) decodes with a streaming decoder across
-drains, and is the only decoder. The JS loader takes a byte sink per stream and builds its line
-option on it, so it never ends a partial line itself, and a line it decodes is whole. A string sliced off a character boundary reaches the OS as its
-bytes, where today a host decodes each line lossily and writes U+FFFD; that is the one change to
-output bytes in step 1, consistent with [STD3.7](../../spec/std.md#std3-7)'s reads, which keep
-bytes as given.
+**Bytes, not text.** The transport is bytes. A sink that wants text decodes across drains, so a
+character split across two drains arrives whole: the native host holds back an unfinished last
+character until the next drain (`io_send`), and the JS loader keeps one streaming `TextDecoder`
+per stream. Two sinks still take text rather than bytes, and are the next step's: the native
+host's stdout sink, which sends ill-formed UTF-8 as U+FFFD, and the JS loader's line sinks, which
+end a partial line themselves.
 
-**A trap's reason** travels in the window under a reserved stream number, the reason stream: the
-guest writes it (draining the program's output first, by the stream switch) and traps; the host's
-drain after the trap sends the reason to its trap report. An engine trap (out of bounds, null,
-stack overflow) leaves the program's output in the window, which the same drain sends before the
-host's report. One path for both, and `__trap_flush__` goes.
+**A trap's reason** keeps its own import until step 2: the host's handler drains the window first,
+so the program's output precedes the reason. An engine trap (out of bounds, null, stack overflow)
+leaves the program's output in the window, which the host's drain after the trap sends before its
+report. When step 2 deletes the print rows, the reason moves into the window under a reserved
+stream number, and `__trap_flush__` goes.
 
-`__print_i32__`, `__print_i64__`, `__print_f32__`, `__print_f64__`, `__print_bool__`,
+In step 2, `__print_i32__`, `__print_i64__`, `__print_f32__`, `__print_f64__`, `__print_bool__`,
 `__print_char__`, `__print_str_flush__` and `__trap_flush__` are deleted, with the emitter's print
 import block (`compiler/emit_sections.vl`), `compiler/wasmEmit.vl:printStrTail` and the print
 ladder, and every host's handlers, the colouring of printed values and the host number renderers
@@ -123,10 +127,11 @@ whose only callers they were.
 ### Writing and reading
 
 `s.write(v)` renders `v` by the hole's rule and appends its bytes: a string's are copied from its
-backing (no `encodeUtf8` copy), a number is rendered by `std:fmt`'s `toStringInto` into a scratch
-and copied. A value longer than the window crosses in window-sized pieces.
+backing (no `encodeUtf8` copy), an `i32` or `i64` is rendered by `std:fmt`'s `toStringI64Into` into
+a fixed scratch and copied, and any other value through the hole. `std:fmt` stays the one producer
+of a number's text. A value longer than the window crosses in window-sized pieces.
 
-`stdin` reads into the window's input half, with its cursor and fill in the header. `readLine`
+`stdin` reads into the window's input half, with its cursor in `std:io`. `readLine`
 scans for `\n` and reads more when it runs out; `readAll` takes what is held and reads the rest.
 Answers and end-of-input rules are [STD3.7](../../spec/std.md#std3-7)'s.
 
@@ -234,10 +239,11 @@ Each is that page's change to make; this page records why IO needs it.
 
 Each step is one PR with `Spec:` and `Architecture:` lines.
 
-1. **The window and the rows.** The emitter's global, allocation, guest-side drains and two
-   intrinsics; `std:io`'s buffered `write`, `writeLine`, `readAll`, `readLine` and `s.flush()`; the
-   hosts' row handlers, the drain on every return and trap, the streaming decoders; the reason
-   stream. `print` keeps its rows until step 2. Target: `stdout.writeLine` within 1.5× of the prototype.
+1. **The window and the rows** (built). The emitter's reserved window, its global and two
+   intrinsics; `std:io`'s held `write`, `writeLine`, `readAll`, `readLine` and `s.flush()`; the
+   hosts' rows and their drain on every entry, return and trap, with decoding across drains.
+   `print` keeps its rows until step 2. Measured: two million lines in 178 ms on wasmtime and 205
+   ms on node, against the prototype's 239 and 161, byte-identical to `print`'s output.
 2. **`print` is removed.** A call of `print` is refused, naming
    `stdout.writeLine` and its import ([STD2.3](../../spec/std.md#std2-3)); the print rows, their
    emitter paths and their host handlers are deleted. `scripts/migrate-print.vl` rewrites every
@@ -252,7 +258,9 @@ Each step is one PR with `Spec:` and `Architecture:` lines.
    one `vl check` of each rewritten file, about 6 ms of CPU a file measured over 400 corpus files,
    so a few CPU-minutes for the tree. `std/io.vl`'s comments that name `print` are rewritten in the
    same PR. Spec: [io-spec](io-spec.md).
-3. **With a consumer each:** `writeBytes(self, data: u8[] | Buf)`, `readAllBytes(self): u8[]`
+3. **Byte sinks.** The native host's stdout sink and the JS loader's sinks take bytes, so
+   ill-formed UTF-8 reaches the OS as written and the loader no longer ends a partial line.
+4. **With a consumer each:** `writeBytes(self, data: u8[] | Buf)`, `readAllBytes(self): u8[]`
    (`readAll`'s bytes) and `readInto(self, dst: Buf, dstOff: i32): i32 | IoError`, shaped as
    `std:fs`'s `readFileInto` from the start, so the file step changes no signature; `openFile`/`closeFile`; the interpolation lowering.
 
@@ -269,7 +277,7 @@ Each step is one PR with `Spec:` and `Architecture:` lines.
 ## How it is checked
 
 - The corpus oracle and the distilled corpus: pinned outputs unchanged, but for the mis-sliced
-  string bytes (step 1) and after the migration (step 2).
+  string bytes (step 3) and after the migration (step 2).
 - A `tests/vl` file with one case per boundary: stdout then stderr, partial lines included; a
   write then a `std:fs` append to `/dev/stdout`; a write then an extern; a passing test that
   prints and returns; `__trap__` and an engine trap after a partial line; `exit` after a write; a
@@ -290,16 +298,15 @@ Each step is one PR with `Spec:` and `Architecture:` lines.
   `i32`, 14 for an `f64`) and is a tenth of it for a string, which `print` streams inline byte by
   byte (about 5 bytes against 51). A one-site program looks dearer only because `wasm-opt` inlines
   and folds that single call; the one-time cost below is what it carries.
-- **One-time:** a program writing only integers carries about 1.3 KB more than with `print`
-  today: the `writeLine<i32>` body (the render, an `encodeUtf8` copy and the call), the GC string
-  and `u8[]` types, and the five `__vl_u8_*` helpers a `u8[]` crossing needs. The window removes
-  the copy, the `u8[]` crossing and its helpers, and renders an integer's digits straight into
-  memory. Target, read by a size row beside step 1's perf row so it outlives `print`: the 11-site
-  integer program of the baseline note at no more than 422 bytes at `-O3` (twice `print`'s 211
-  there), and no call site larger than `print`'s. Inlining stays `wasm-opt`'s and
-  `compiler/opt_scan.vl`'s structural choice, with no name-keyed mark: past one site it already
-  keeps the calls out of line, and at one site inlining saves bytes. A float's renderer, about 9 KB, is the one cost the
-  window cannot remove, and every program that interpolates a float already carries it.
+- **One-time:** what a program carries for its first write. Measured at `-O3` with 11 sites
+  (`scripts/perf/io-throughput.vl`): a string program is smaller than with `print`, and an integer
+  program carries `std:fmt`'s integer renderer and the window's append, about 1.0 KB against
+  `print`'s 0.2 KB, whose host renders for it. Target: no call site larger than `print`'s, a string
+  program no larger than `print`'s, and an integer program no larger than `stdout.writeLine`'s
+  before the window. Getting the integer program within twice `print`'s would take the renderer
+  back to the host, a second producer of one-way text; not taken. Inlining stays `wasm-opt`'s and
+  `compiler/opt_scan.vl`'s structural choice, with no name-keyed mark. A float's renderer, about
+  9 KB, is the cost every program that interpolates a float already carries.
 - **Migration:** one generated import per printing file, and one rewrite per call.
 
 ## Alternatives considered

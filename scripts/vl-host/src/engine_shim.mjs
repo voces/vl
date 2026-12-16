@@ -9,6 +9,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import * as child from "node:child_process";
 import * as os from "node:os";
+import * as tty from "node:tty";
 
 const dir = process.argv[process.argv.length - 1];
 const cfg = JSON.parse(fs.readFileSync(path.join(dir, "config.json"), "utf8"));
@@ -502,18 +503,20 @@ const floor = {
     flushOut();
     process.exit(code);
   },
-  // `std:io`'s write, as the native host makes it: fd 1 joins print's buffer, fd 2 is written
-  // after that buffer is flushed, and any other fd writes nothing and answers -EBADF.
-  __io_write__: (fd, b, nl) => {
+  // `std:io`'s write, as the native host makes it: the bytes at `[addr, addr + len)` of the
+  // module's memory, on fd 1 after print's buffer so the two keep order, or on fd 2; any other fd
+  // writes nothing and answers -EBADF.
+  __io_write__: (fd, addr, len) => {
     if (fd !== 1 && fd !== 2) {
       errno = WASI.EBADF;
       return -errno;
     }
-    const all = Buffer.concat([Buffer.from(bytesOf(b)), Buffer.from(nl === 1 ? "\n" : "")]);
+    const all = Buffer.from(vlh.memory.u8().subarray(addr, addr + len));
     if (fd === 1) {
+      // Out now: the window already batched it, and a host action may follow.
       outBuf.push(all);
       outLen += all.length;
-      if (outLen > 1 << 16) flushOut();
+      flushOut();
       errno = 0;
       return 0;
     }
@@ -527,21 +530,20 @@ const floor = {
     }
     return -errno;
   },
-  // `std:io`'s read, as the native host makes it: fd 0 through one buffer shared by both modes,
-  // so a line read then a read to the end keep the input's order; any other fd is empty (EBADF).
-  __io_read__: (fd, lineMode) => {
+  // `std:io`'s read, as the native host makes it: up to `cap` bytes of fd 0 into
+  // `[addr, addr + cap)`, the count, 0 at the end of input; any other fd is 0 (EBADF).
+  __io_read__: (fd, addr, cap) => {
     if (fd !== 0) {
       errno = WASI.EBADF;
-      return listOf(EMPTY);
+      return 0;
     }
     errno = 0;
     for (;;) {
-      const nl = lineMode === 1 ? stdinBuf.indexOf(10) : -1;
-      if (nl >= 0 || stdinEnd) {
-        const n = nl >= 0 ? nl + 1 : stdinBuf.length;
-        const out = stdinBuf.subarray(0, n);
+      if (stdinBuf.length > 0 || stdinEnd) {
+        const n = Math.min(stdinBuf.length, cap);
+        vlh.memory.u8().set(stdinBuf.subarray(0, n), addr);
         stdinBuf = stdinBuf.subarray(n);
-        return listOf(out);
+        return n;
       }
       const chunk = Buffer.alloc(1 << 16);
       let k = 0;
@@ -565,6 +567,8 @@ const floor = {
       else stdinBuf = Buffer.concat([stdinBuf, chunk.subarray(0, k)]);
     }
   },
+  // 1 when standard stream `fd` is a terminal.
+  __io_terminal__: (fd) => (fd >= 0 && fd <= 2 && tty.isatty(fd) ? 1 : 0),
 };
 // `std:wasm`'s rows, which this shim does not serve: the loader refuses a module that imports one
 // at load, naming `std:wasm` (STD2.7). Nothing here reads it: only the engine test does, counting

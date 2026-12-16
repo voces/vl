@@ -1,0 +1,169 @@
+// `std:io`'s held output (`io`): the window is empty whenever the host has control. Each case
+// crosses one boundary with bytes still held and checks they left first, on wasmtime and on a
+// JavaScript engine: a std:fs write, an engine trap, a reason trap, `exit`, a stdin read, a
+// write longer than the window, and a character split across a drain.
+
+import { fail, it } from "std:test"
+import { IoError, ProcessOutput, runProgram } from "std:process"
+import { decodeUtf8Lossy, encodeUtf8 } from "std:utf8"
+import { startsWith } from "std:str"
+import { build, env, scratchDir, writeIn } from "./support/harness"
+
+const FS_BETWEEN = "import { stdout } from \"std:io\"
+import { appendTextFile } from \"std:fs\"
+stdout.write(\"a\")
+const _ = appendTextFile(\"/dev/stdout\", \"<fs>\")
+stdout.writeLine(\"b\")
+"
+
+const ENGINE_TRAP = "import { stdout } from \"std:io\"
+stdout.write(\"held\")
+const xs: i32[] = []
+const k = xs.length + 3
+stdout.writeLine(xs[k])
+"
+
+const REASON_TRAP = "import { stdout } from \"std:io\"
+stdout.write(\"held\")
+__trap__(\"the reason\")
+"
+
+const EXIT_AFTER = "import { stdout } from \"std:io\"
+import { exit } from \"std:process\"
+stdout.write(\"held\")
+exit(3)
+"
+
+const PROMPT = "import { stdin, stdout } from \"std:io\"
+stdout.write(\"name? \")
+const l = stdin.readLine()
+stdout.writeLine(l ?? \"<eof>\")
+"
+
+const LONG = "import { stdout } from \"std:io\"
+import { repeat } from \"std:str\"
+stdout.write(repeat(\"x\", 200000))
+stdout.writeLine(\"!\")
+"
+
+// 65,535 ASCII bytes, so the first drain falls inside the two bytes of `é`.
+const SPLIT = "import { stdout } from \"std:io\"
+import { repeat } from \"std:str\"
+stdout.write(repeat(\"a\", 65535))
+stdout.write(\"é\")
+stdout.writeLine(\"z\")
+"
+
+// `vl run <flags> <src>` under sh, stderr joined onto stdout so the order bytes left in shows,
+// with `input` on stdin.
+function joined(
+  name: string,
+  src: string,
+  flags: string[],
+  input: string,
+): ProcessOutput {
+  const dir = scratchDir(name)
+  const p = build(writeIn(dir, "p.vl", src), dir + "/p.wasm", [])
+  const inp = writeIn(dir, "in.txt", input)
+  const args = [
+    "-c",
+    "exec \"$0\" run \"$@\" < \"" + inp + "\" 2>&1",
+    env("VL_BIN"),
+  ]
+  for f in flags { args.push(f) }
+  args.push(p)
+  const r = runProgram("sh", args)
+  if r is IoError { fail("could not start sh: " + r.msg) }
+  return r
+}
+
+for engine in ["", "--engine=node"] {
+  const flags: string[] = []
+  let what = "vl run"
+  let tag = "std-io-window"
+  if engine != "" {
+    flags.push(engine)
+    what = what + " " + engine
+    tag = tag + "-node"
+  }
+  it(
+    "std:io: held bytes leave before a std:fs write to the same stream, under "
+      + what,
+    () => {
+      const r = joined(tag + "-fs", FS_BETWEEN, flags, "")
+      const o = decodeUtf8Lossy(r.stdout)
+      if r.code != 0 || o != "a<fs>b\n" {
+        fail("\{what}: want a<fs>b, rc 0; got rc \{r.code}: \{o}")
+      }
+    },
+  )
+  it(
+    "std:io: held bytes leave before an engine trap's report, under " + what,
+    () => {
+      const r = joined(tag + "-trap", ENGINE_TRAP, flags, "")
+      const o = decodeUtf8Lossy(r.stdout)
+      if r.code != 1 || !startsWith(o, "held") {
+        fail("\{what}: want held first, rc 1; got rc \{r.code}: \{o}")
+      }
+    },
+  )
+  it("std:io: held bytes leave before a trap's reason, under " + what, () => {
+    const r = joined(tag + "-reason", REASON_TRAP, flags, "")
+    const o = decodeUtf8Lossy(r.stdout)
+    if r.code != 1 || !startsWith(o, "heldthe reason") {
+      fail("\{what}: want heldthe reason first, rc 1; got rc \{r.code}: \{o}")
+    }
+  })
+  it(
+    "std:io: held bytes leave before exit, which keeps its code, under " + what,
+    () => {
+      const r = joined(tag + "-exit", EXIT_AFTER, flags, "")
+      const o = decodeUtf8Lossy(r.stdout)
+      if r.code != 3 || o != "held" {
+        fail("\{what}: want held, rc 3; got rc \{r.code}: \{o}")
+      }
+    },
+  )
+  it("std:io: a prompt leaves before a read waits, under " + what, () => {
+    const r = joined(tag + "-prompt", PROMPT, flags, "bob\n")
+    const o = decodeUtf8Lossy(r.stdout)
+    if r.code != 0 || o != "name? bob\n" {
+      fail("\{what}: want name? bob; got rc \{r.code}: \{o}")
+    }
+  })
+  it(
+    "std:io: a write longer than the window arrives whole, under " + what,
+    () => {
+      const r = joined(tag + "-long", LONG, flags, "")
+      if r.code != 0 || r.stdout.length != 200002 {
+        fail(
+          "\{what}: want 200002 bytes, rc 0; got rc \{r.code}, \{r.stdout.length} bytes",
+        )
+      }
+    },
+  )
+  it(
+    "std:io: a character split across a drain arrives whole, under " + what,
+    () => {
+      const r = joined(tag + "-split", SPLIT, flags, "")
+      const want = encodeUtf8("éz\n")
+      const n = r.stdout.length
+      let tail = ""
+      if n >= 4 {
+        tail = decodeUtf8Lossy(
+          [
+            r.stdout[n - 4],
+            r.stdout[n - 3],
+            r.stdout[n - 2],
+            r.stdout[n - 1],
+          ],
+        )
+      }
+      if r.code != 0 || n != 65535 + want.length || tail != "éz\n" {
+        fail(
+          "\{what}: want 65539 bytes ending éz; got rc \{r.code}, \{n} bytes ending \{tail}",
+        )
+      }
+    },
+  )
+}

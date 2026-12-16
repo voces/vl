@@ -595,6 +595,10 @@ import {
   gGrowLTy,
   gHeapBase,
   gHeapGlobalIdx,
+  gIoGlobalIdx,
+  gIoUsed,
+  IO_WINDOW_BYTES,
+  ioWindowReserved,
   gHeapLimit,
   gHeapUsed,
   gHelpAsFail,
@@ -3944,6 +3948,7 @@ function emitModule(_stmts: i32[]) {
 
   // Placed by `emitGlobalSection`, which runs before any function body is emitted.
   gHeapGlobalIdx = -1
+  gIoGlobalIdx = -1
   gSynthBase = -1
   gSynthKind = []
   gSynthArg = []
@@ -4813,6 +4818,7 @@ function scanPrintReset() {
   memUsed = false
   memLogUsed = false
   gHeapUsed = false
+  gIoUsed = false
   // The fs tables are rebuilt from scratch, never patched: `scanPrintUse` is the single
   // writer and it runs once per module, so a stale row from a previous compile in the
   // same process would silently declare an import the program never calls.
@@ -5006,6 +5012,11 @@ function scanPrintCallIntrinsic(name: string, nArgs: i32) {
   if (name == "__memory_size__" || name == "__memory_grow__") { memUsed = true }
   // The heap window is two globals a program pays for only when it reads one.
   if (name == "__heap_base__" || name == "__heap_limit__") { gHeapUsed = true }
+  // The IO window's global, set by `std:io` and exported for the host's drain.
+  if name == "__io_window_set__" || name == "__io_window__" {
+    gIoUsed = true
+    memUsed = true
+  }
   if name == "__log__" {
     memUsed = true
     memLogUsed = true
@@ -7357,13 +7368,20 @@ function emitMemoryLimits() {
   }
   if gMaxMemPages > 0 {
     wU8(1) // limits flag 0x01: min and max
-    wULEB(gInitialMemPages)
+    wULEB(memMinPages())
     wULEB(gMaxMemPages)
     return 0
   }
   wU8(0) // limits flag 0x00: min only
-  wULEB(gInitialMemPages)
+  wULEB(memMinPages())
   return 0
+}
+
+// The memory's initial pages: the host's choice, raised to hold a reserved IO window.
+function memMinPages(): i32 {
+  if !ioWindowReserved() { return gInitialMemPages }
+  const need = (gHeapBase + IO_WINDOW_BYTES + 65535) / 65536
+  return if need > gInitialMemPages { need } else { gInitialMemPages }
 }
 
 // The function section's counts, which the bodies read: `gFuncFixedN` and the first tail
@@ -7533,19 +7551,25 @@ function emitGlobalSection() {
     nHeap = 2
     gHeapGlobalIdx = externGlobalCount() + np + nCells
   }
+  // The IO window's address trails the heap pair.
+  let nIo = 0
+  if gIoUsed {
+    nIo = 1
+    gIoGlobalIdx = externGlobalCount() + np + nCells + nHeap
+  }
   // The read-before-init progress cell trails the heap pair, for the same reason (D2652).
   let nProg = 0
   if gInitAny {
     nProg = 1
-    gInitProgIdx = externGlobalCount() + np + nCells + nHeap
+    gInitProgIdx = externGlobalCount() + np + nCells + nHeap + nIo
   }
   // The assigned bits of the guarded bindings with no initializer trail the progress cell.
   const nBits = if gInitAny { gInitBitN } else { 0 }
-  gInitBitBase = externGlobalCount() + np + nCells + nHeap + nProg
+  gInitBitBase = externGlobalCount() + np + nCells + nHeap + nIo + nProg
   // The synthetic constants trail everything, and the section is framed once the bodies that
   // mint them are built (`frameGlobalSection`), at this point of the module.
-  gSynthBase = externGlobalCount() + np + nCells + nHeap + nProg + nBits
-  gGlobalFixedN = nCells + np + nHeap + nProg + nBits
+  gSynthBase = externGlobalCount() + np + nCells + nHeap + nIo + nProg + nBits
+  gGlobalFixedN = nCells + np + nHeap + nIo + nProg + nBits
   gGlobalRopeAt = W.chunks.length
   gGlobalEntries = []
   gGlobalPoolN = np
@@ -7559,11 +7583,12 @@ function renderGlobalEntries() {
   const ng = globalStmts.length
   const np = gGlobalPoolN
   const nHeap = if gHeapUsed { 2 } else { 0 }
+  const nIo = if gIoUsed { 1 } else { 0 }
   const nProg = if gInitAny { 1 } else { 0 }
   const nBits = if gInitAny { gInitBitN } else { 0 }
-  const nCells = gGlobalFixedN - np - nHeap - nProg - nBits
+  const nCells = gGlobalFixedN - np - nHeap - nIo - nProg - nBits
   gGlobalEntries = []
-  if nCells + np + nHeap + nProg + nBits > 0 {
+  if nCells + np + nHeap + nIo + nProg + nBits > 0 {
     const globalPayload: u8[] = gGlobalEntries
     // Bind the writer at `globalPayload` for the WHOLE global-section payload build, so
     // each entry's valtype (`fbValtype`), mutability flag, and init constexpr (`fb*`
@@ -7647,11 +7672,20 @@ function renderGlobalEntries() {
     if nHeap == 2 {
       wU8(127) // 0x7f i32
       wU8(0)   // immutable
-      fbI32Const(gHeapBase)
+      // A reserved IO window sits at the heap base, so the arena starts past it.
+      fbI32Const(if ioWindowReserved() { gHeapBase + IO_WINDOW_BYTES } else { gHeapBase })
       fbEnd()
       wU8(127)
       wU8(0)
       fbI32Const(gHeapLimit)
+      fbEnd()
+    }
+    // The IO window's address: mutable, 0 until `std:io` sets it, so a host that reads 0 skips
+    // its drain.
+    if nIo == 1 {
+      wU8(127) // 0x7f i32
+      wU8(1)   // mutable
+      fbI32Const(if ioWindowReserved() { gHeapBase } else { 0 })
       fbEnd()
     }
     // The progress cell, then each assigned bit: a mutable i32 that starts at 0.
@@ -7972,6 +8006,7 @@ function emitExportSection(_n: i32) {
   }
   let nExports = reExpNm.length + gExpNm.length
   if memExported { nExports = nExports + 1 }
+  if gIoUsed { nExports = nExports + 1 }
   nExports = nExports + hostHelpers.length
   const exportPayload: u8[] = []
   const exPrev = wTarget(exportPayload)
@@ -8011,6 +8046,12 @@ function emitExportSection(_n: i32) {
     wName("memory")
     wU8(2)   // export kind: memory
     wULEB(0) // memory index 0 (the one module-defined memory)
+  }
+  // The IO window's address, read by the host's drain.
+  if gIoUsed {
+    wName("__vl_io_window__")
+    wU8(3) // export kind: global
+    wULEB(gIoGlobalIdx)
   }
   wTarget(exPrev)
   wSection(7, exportPayload)

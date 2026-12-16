@@ -1,14 +1,15 @@
 // `std:io` — this program's standard input, output and error as values you read and write.
 //
-//     import { readAll, readLine, stderr, stdin, stdout, write, writeLine } from "std:io"
+//     import { readLine, stderr, stdin, stdout } from "std:io"
 //
-// `stdout.writeLine(x)` overlaps `print(x)` on purpose: a `Stream` is a value a function takes as
-// its destination. A `Stream`'s type does not say its direction: reading `stdout` finds it empty,
-// and a write to `stdin` is dropped. A read keeps the input's bytes as given. Its own module, so a
-// program using it declares two host imports, the read and the write, and no others. Raw bytes,
-// when they come, are `readAllBytes`; a read with a limit and file handles are not here.
+// A `Stream` is a value a function takes as its destination; its operations are its methods.
+// Writes are held and sent in call order across both streams: before the program hands control
+// to its host, at `flush`, at a write to the other stream, after each write to `stderr`, and at
+// each line while standard output is a terminal. A read keeps the input's bytes as given. Raw
+// bytes, when they come, are `readAllBytes`; a read with a limit and file handles are not here.
 
-import { encodeUtf8 } from "std:utf8"
+import { Buf, Buffer, loadI32, loadU8, store8, storeI32 } from "std:buffer"
+import { toStringI64Into } from "std:fmt"
 
 // One of this program's standard streams. Only `stdin`, `stdout` and `stderr` name one; a
 // stream forged with `as` names none: a write to it is dropped and a read finds it empty.
@@ -24,25 +25,152 @@ export const stdout: Stream = 1
 // Text written to `stdout` before a write here comes out first.
 export const stderr: Stream = 2
 
+const HEAD = 8
+const OUT = 65536
+const IN = 65536
+const win: Buf = ioWindow()
+
+// The window: reserved below the heap in an unshared memory; under a shared one, each instance
+// takes its own from `Buffer` and records it for the host.
+function ioWindow(): Buf {
+  if __memory_shared__() {
+    const b = Buffer(HEAD + OUT + IN)
+    __io_window_set__(b.base)
+    return b
+  }
+  const w: Buf = { base: __io_window__(), length: HEAD + OUT + IN }
+  return w
+}
+// Asked once, at start: a host call that also lets the host find the window before any trap.
+const terminal = __io_terminal__(1)
+
+let inAt = 0
+let inEnd = 0
+
+// The held bytes, sent to the stream they belong to; the fill is cleared after the host returns.
+function drain() {
+  const n = loadI32(win, 0)
+  if n == 0 { return }
+  const _ = __io_write__(loadI32(win, 4), win.base + HEAD, n)
+  storeI32(win, 0, 0)
+}
+
+// `t`'s bytes appended for `s`, sending what another stream holds first; bytes are stored
+// before the fill is advanced, so a trap mid-append never sends an unwritten byte.
+function put(s: i32, t: string) {
+  if loadI32(win, 4) != s {
+    drain()
+    storeI32(win, 4, s)
+  }
+  let i = 0
+  while i < t.length {
+    let n = loadI32(win, 0)
+    if n == OUT {
+      drain()
+      n = 0
+    }
+    let k = OUT - n
+    if k > t.length - i { k = t.length - i }
+    let j = 0
+    while j < k {
+      store8(win, HEAD + n + j, t[i + j])
+      j = j + 1
+    }
+    storeI32(win, 0, n + k)
+    i = i + k
+  }
+}
+
+// One byte appended for `s`.
+function putByte(s: i32, c: i32) {
+  if loadI32(win, 4) != s || loadI32(win, 0) == OUT {
+    drain()
+    storeI32(win, 4, s)
+  }
+  const n = loadI32(win, 0)
+  store8(win, HEAD + n, c)
+  storeI32(win, 0, n + 1)
+}
+
+// An integer's digits, rendered by `std:fmt` with no allocation and copied in.
+const digits: u8[] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+
+function putDigits(s: i32, v: i64) {
+  const k = toStringI64Into(v, digits, 0)
+  if loadI32(win, 4) != s || loadI32(win, 0) + k > OUT {
+    drain()
+    storeI32(win, 4, s)
+  }
+  const n = loadI32(win, 0)
+  let j = 0
+  while j < k {
+    store8(win, HEAD + n + j, digits[j] as i32)
+    j = j + 1
+  }
+  storeI32(win, 0, n + k)
+}
+
+// `v`'s text, the hole's, appended for `s`: a string and an integer go straight into the window.
+function putText<T>(s: i32, v: T) {
+  if v is string {
+    put(s, v)
+  } else if v is i32 {
+    putDigits(s, v as i64)
+  } else if v is i64 {
+    putDigits(s, v)
+  } else {
+    put(s, "\{v}")
+  }
+}
+
 // Write `v`'s text to `self`, exactly as a string hole `"\{v}"` renders it, with no newline.
 // A value of a `new` type or a record needs the `toString(self: T)` of the module declaring it.
 // A failed write to `stderr`, or one to `stdin` or a forged stream, is dropped; a failed write
 // to `stdout` fails as `print` does. It answers nothing.
 export function write<T>(self: Stream, v: T) {
-  const _ = __io_write__(self as i32, encodeUtf8("\{v}"), 0)
+  const s = self as i32
+  if s != 1 && s != 2 { return }
+  putText(s, v)
+  if s == 2 { drain() }
 }
 
-// `write`, then a newline in the same host call. For a string, a number or a `boolean`,
-// `stdout.writeLine(v)` prints what `print(v)` prints. A failed write is handled as `write`'s.
+// `write`, then a newline. For a string, a number or a `boolean`, `stdout.writeLine(v)` prints
+// what `print(v)` prints. A failed write is handled as `write`'s.
 export function writeLine<T>(self: Stream, v: T) {
-  const _ = __io_write__(self as i32, encodeUtf8("\{v}"), 1)
+  const s = self as i32
+  if s != 1 && s != 2 { return }
+  putText(s, v)
+  putByte(s, 10)
+  if s == 2 || terminal == 1 { drain() }
+}
+
+// Sends what this program holds of its writes now. It answers nothing, and does nothing more on
+// `stdin` or a forged stream.
+export function flush(self: Stream) {
+  drain()
+}
+
+// More input into the read half: the count read, 0 at the end. Held writes go first.
+function refill(): i32 {
+  drain()
+  const r = __io_read__(0, win.base + HEAD + OUT, IN)
+  inAt = 0
+  inEnd = if r > 0 { r } else { 0 }
+  return inEnd
 }
 
 // Everything left on `self` until the end of input, its bytes kept as given, which
 // `decodeUtf8(s.bytes())` checks. "" at the end of input and for any stream but `stdin`; a
 // failed read ends the program with exit 1.
 export function readAll(self: Stream): string {
-  const b = __io_read__(self as i32, 0)
+  const b: u8[] = []
+  if self as i32 != 0 { return "" }
+  while inAt < inEnd || refill() > 0 {
+    while inAt < inEnd {
+      b.push(loadU8(win, HEAD + OUT + inAt) as% u8)
+      inAt = inAt + 1
+    }
+  }
   return __str_from_bytes__(b, 0, b.length)
 }
 
@@ -50,12 +178,22 @@ export function readAll(self: Stream): string {
 // a line. `null` at the end of input and for any stream but `stdin`; a failed read ends the
 // program with exit 1. It continues where the previous `readLine` or `readAll` stopped.
 export function readLine(self: Stream): string | null {
-  const b = __io_read__(self as i32, 1)
-  let n = b.length
-  if n == 0 { return null }
-  if b[n - 1] == 10 {
-    n = n - 1
-    if n > 0 && b[n - 1] == 13 { n = n - 1 }
+  if self as i32 != 0 { return null }
+  const b: u8[] = []
+  let seen = false
+  while inAt < inEnd || refill() > 0 {
+    seen = true
+    while inAt < inEnd {
+      const c = loadU8(win, HEAD + OUT + inAt)
+      inAt = inAt + 1
+      if c == 10 {
+        let n = b.length
+        if n > 0 && b[n - 1] == 13 { n = n - 1 }
+        return __str_from_bytes__(b, 0, n)
+      }
+      b.push(c as% u8)
+    }
   }
-  return __str_from_bytes__(b, 0, n)
+  if !seen { return null }
+  return __str_from_bytes__(b, 0, b.length)
 }

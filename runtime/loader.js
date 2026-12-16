@@ -460,10 +460,13 @@ export async function load(source, options = {}) {
       trapTo(reason);
     },
   );
-  /** @param {number} fd @param {unknown} b @param {number} nl */
-  const ioWrite = (fd, b, nl) => {
+  // One streaming decoder per stream, so a character split across two drains arrives whole.
+  const decoders = [new TextDecoder(), new TextDecoder()];
+  /** @param {number} fd @param {number} addr @param {number} len */
+  const ioWrite = (fd, addr, len) => {
     if (fd !== 1 && fd !== 2) return -8; // EBADF: nothing written
-    const lines = (pend[fd - 1] + new TextDecoder().decode(live().fromU8(b)) + (nl === 1 ? "\n" : "")).split("\n");
+    const bytes = new Uint8Array(/** @type {WebAssembly.Memory} */ (rawNow().memory).buffer, addr, len);
+    const lines = (pend[fd - 1] + decoders[fd - 1].decode(bytes, { stream: true })).split("\n");
     pend[fd - 1] = /** @type {string} */ (lines.pop());
     for (const l of lines) {
       if (fd === 2) flushPend(0);
@@ -475,16 +478,34 @@ export async function load(source, options = {}) {
   // modes, a line through its newline or all that is left; empty is the end. Any other fd is empty.
   const input = typeof options.stdin === "string" ? enc.encode(options.stdin) : options.stdin ?? new Uint8Array(0);
   let inputAt = 0;
-  /** @param {number} fd @param {number} lineMode */
-  const ioRead = (fd, lineMode) => {
-    let end = inputAt;
-    if (fd === 0) {
-      const nl = lineMode === 1 ? input.indexOf(10, inputAt) : -1;
-      end = nl >= 0 ? nl + 1 : input.length;
-    }
-    const out = input.subarray(inputAt, end);
-    inputAt = end;
-    return live().toU8(out);
+  /** @param {number} fd @param {number} addr @param {number} cap */
+  const ioRead = (fd, addr, cap) => {
+    if (fd !== 0) return 0;
+    const out = input.subarray(inputAt, Math.min(input.length, inputAt + cap));
+    new Uint8Array(/** @type {WebAssembly.Memory} */ (rawNow().memory).buffer, addr, out.length).set(out);
+    inputAt += out.length;
+    return out.length;
+  };
+  /** @type {Record<string, any> | null} */
+  let rawExports = null;
+  const rawNow = () => {
+    if (!rawExports) throw new VlLoadError("the module is not instantiated yet");
+    return rawExports;
+  };
+  /** @type {(fd: number, addr: number, len: number) => number} */
+  let ioWriteBound = ioWrite;
+  // The IO window (`io`) is empty whenever the host has control: what it holds goes, through the
+  // module's own `__io_write__`, before any import runs and when a call into the module returns.
+  const drain = () => {
+    const g = rawExports?.__vl_io_window__;
+    if (!(g instanceof WebAssembly.Global) || !(rawExports?.memory instanceof WebAssembly.Memory)) return;
+    const base = g.value;
+    if (!base) return;
+    const dv = new DataView(rawExports.memory.buffer);
+    const n = dv.getInt32(base, true);
+    if (n <= 0) return;
+    ioWriteBound(dv.getInt32(base + 4, true), base + 8, n);
+    dv.setInt32(base, 0, true);
   };
   /** @type {MemoryView | null} */
   let memory = null;
@@ -522,6 +543,7 @@ export async function load(source, options = {}) {
       // sink, fd 2 to `stderr` (`console.error` unless given), fd 0 from the `stdin` option.
       else if (imp.name === "__io_write__") imports.imports[imp.name] = ioWrite;
       else if (imp.name === "__io_read__") imports.imports[imp.name] = ioRead;
+      else if (imp.name === "__io_terminal__") imports.imports[imp.name] = () => 0;
       else if (FLOOR.test(imp.name)) {
         const mod = FLOOR_MODULE[/** @type {keyof typeof FLOOR_MODULE} */ (FLOOR.exec(imp.name)?.[1])];
         throw new VlLoadError(
@@ -553,8 +575,22 @@ export async function load(source, options = {}) {
       throw new VlLoadError(`the module imports \`${imp.module}.${imp.name}\`, which this loader does not know`);
     }
   }
+  for (const mod of [imports.imports, imports.extern]) {
+    for (const [name, f] of Object.entries(mod)) {
+      if (typeof f !== "function") continue;
+      if (name === "__io_write__") {
+        ioWriteBound = f;
+        continue;
+      }
+      mod[name] = (/** @type {unknown[]} */ ...a) => {
+        drain();
+        return f(...a);
+      };
+    }
+  }
   const instance = await WebAssembly.instantiate(module, imports);
-  const raw = /** @type {Record<string, any>} */ (instance.exports);
+  rawExports = /** @type {Record<string, any>} */ (instance.exports);
+  const raw = rawExports;
   const brand = new WeakSet();
   const cx = {
     brand,
@@ -597,7 +633,11 @@ export async function load(source, options = {}) {
           throw new VlLoadError(`export \`${row.name}\` takes ${row.params.length} arguments, not ${args.length}`);
         }
         const ins = args.map((a, i) => inbound(row.params[i], a, `export \`${row.name}\` argument ${i}`, cx, row.keys[i]));
-        return outbound(row.result, f(...ins), `export \`${row.name}\``, cx, row.keys[row.params.length]);
+        try {
+          return outbound(row.result, f(...ins), `export \`${row.name}\``, cx, row.keys[row.params.length]);
+        } finally {
+          drain();
+        }
       };
     }
     for (const row of abi.globals) {
@@ -620,6 +660,7 @@ export async function load(source, options = {}) {
       if (e && typeof e === "object") Object.assign(e, { codeOffsetDelta: delta });
       throw e;
     } finally {
+      drain();
       flushPend(0);
       flushPend(1);
     }

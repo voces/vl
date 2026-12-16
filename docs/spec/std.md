@@ -261,7 +261,7 @@ marked *(type)* is a type; *(re)* means the module re-exports it from the module
 | `std:fmt` | numbers as text, and parsing them back | `toString`, `toStringInto`, `padLeft`, `parseI64`, `parseI32`, `toFixed`, `parseF64`; `join`, `repeat`, `split` *(re, std:str)* |
 | `std:fs` | files and directories | `IoError`, `IoResult`, `FileKind`, `FileStat` *(types)*; `EACCES`, `EEXIST`, `EILSEQ`, `EINVAL`, `EIO`, `EISDIR`, `ENOENT`, `ENOSPC`, `ENOTDIR`, `EPERM`; `errnoName`, `readFile`, `readTextFile`, `readFileRange`, `fileSize`, `readFileInto`, `readFileRangeInto`, `writeFile`, `writeFileRange`, `appendFile`, `writeTextFile`, `appendTextFile`, `listDir`, `ensureDir`, `removeTree`, `removeFile`, `pathKind`, `pathExists`, `stat`; `Buf` *(re, std:buffer)*, `Instant` *(re, std:date)* |
 | `std:hash` | SHA-256, HMAC-SHA-256, a fast non-cryptographic 64-bit hash, constant-time comparison | `Sha256` *(type and constructor)*, `update`, `digest`, `sha256`, `hmacSha256`, `constantTimeEquals`, `xxh64` |
-| `std:io` | this program's standard streams as values written to ([STD3.6](#std3-6)) and read from ([STD3.7](#std3-7)) | `Stream` *(type)*; `stdin`, `stdout`, `stderr`, `write`, `writeLine`, `readAll`, `readLine` |
+| `std:io` | this program's standard streams as values written to ([STD3.6](#std3-6)) and read from ([STD3.7](#std3-7)) | `Stream` *(type)*; `stdin`, `stdout`, `stderr`, `write`, `writeLine`, `flush`, `readAll`, `readLine` |
 | `std:json` | RFC 8259 JSON as a VL value tree | `Json`, `JsonError` *(types)*, `toJson`, `parseJson` |
 | `std:map` | updating a map entry in place | `update` |
 | `std:math` | deterministic trig, length, exp, log and pow, equal on every host; the numeric intrinsics by their plain names (a NaN's bits from one are the engine's) | `PI`, `INFINITY`, `NAN`, each a constant at its use's width ([expressions.md §E9.1](expressions.md#e9-1)); `hypot`, `atan2`, `atan`, `asin`, `acos`, `sin`, `cos`, `sinPi`, `cosPi`, `exp`, `log`, `pow`, `clamp`, `mix`, `smoothstep`, each generic over `f64` and `f32`; the 24 numeric intrinsics of [modules.md §M5.3](modules.md#m5-3), each under its plain name *(re, vl:intrinsics, from `__name__`)* |
@@ -400,15 +400,25 @@ if bad is IoError { print(errnoName(bad.code)) } // prints EINVAL (invalid argum
 newline. The text is what the hole in `"\{v}"` renders ([lexical.md §L7.3a](lexical.md#l7-3a)), so
 `v` is any value a hole takes and nothing else: `stdout.writeLine(v)` writes exactly what
 `print(v)` prints for a string, a number or a `boolean`, and a value of a declared type, a `new`
-type included, needs its module's `toString(self: T)`. Each stream keeps the order of the writes
-made to it, and everything written to `stdout`, by `print` too, is out before any later write to
-`stderr`, so on one terminal the streams interleave in call order, partial lines included.
-`print` is unchanged, and `stdout.writeLine` is a second spelling of it for a string, a number or
+type included, needs its module's `toString(self: T)`. Writes reach the program's host in the
+order they were made, across both streams and `print`, partial lines included, so on one terminal
+the streams interleave in call order. The program may hold a write's bytes, and sends them before
+it next hands control to its host for anything else: a `print`, a call into `std:fs`,
+`std:process`, `std:env`, an extern or any other host import, a read of `stdin`, `exit`, the
+return of a call the host made into the program, the end of the program, and a trap, before the
+trap's reason ([diagnostics.md §D6.1](diagnostics.md#d6-1)). It also sends them at `s.flush()`, at
+a write to the other stream, at the return of each write to `stderr`, and, while standard output
+is a terminal, at the end of each line written to it. `s.flush()` answers nothing, and does nothing
+on `stdin` or a forged stream. `print` is unchanged, and `stdout.writeLine` is a second spelling of it for a string, a number or
 a `boolean`, chosen so that a function can take its destination as a value; `print` stays the
 ambient one-line form. A write to `stderr` that cannot be made is dropped: it never traps and
 answers nothing; so is a write to `stdin` ([STD3.7](#std3-7)) or to a forged stream. When a write to `stdout` fails, by `print` or a `stdout` write, the program
 ends: quietly with exit 141 when its reader has gone (a closed pipe), and otherwise (a full
 device) with the reason on standard error and exit 1 ([diagnostics.md §D5.1](diagnostics.md#d5-1)).
+The failure is met when the bytes are sent, so a program writing into a closed pipe may run on
+until its next send. When the send at `exit` fails, the failure's code, 141 or 1, replaces the code
+passed to `exit`; when the send before a trap's reason fails, it is dropped, and the trap is
+reported as [diagnostics.md §D6.1](diagnostics.md#d6-1) says.
 **[planned]** A `Stream` is made only by `std:io`; `7 as Stream` outside it is refused.
 
 ```vl
@@ -437,6 +447,13 @@ stderr.writeLine([1]) // refused: an interpolation hole is `string`, … — thi
 ```
 
 ```vl
+import { flush, stdout, write } from "std:io"
+
+stdout.write("starting")
+stdout.flush() // prints starting
+```
+
+```vl
 let i = 0
 while i < 1000000 {
   print(i)
@@ -450,7 +467,8 @@ exits 1.
 
 > Status: a forged `Stream` is admitted today, and a write to it is dropped (D19671). The plain JS
 > loader's sinks take lines, so it ends a partial line when `stderr` is written or the program ends
-> (D19676).
+> (D19676). The native host's stdout sink takes text, so it sends ill-formed UTF-8 as U+FFFD
+> (D19692).
 
 > Why: A script whose output is consumed (a pipe, `$(...)`, a `--json` mode) needs a second
 > stream, and a stream as a value lets a function take its destination, as Rust's `Write` and Go's
@@ -463,6 +481,17 @@ exits 1.
 > signal so every engine, a JS one included, reports one code. The code and the stop are one-way: a
 > script that reads 141 from `$?` or `PIPESTATUS`, or relies on `| head` ending the producer,
 > depends on them.
+>
+> Output is held by default because one host call per line is the cost of opt-in buffering, Rust's
+> `BufWriter` and Go's `bufio.Writer`: measured, a held write is about seven times faster per line.
+> Unlike Rust's `Stdout`, a `LineWriter` even into a pipe, a pipe's output is held until a send, as
+> Python's block-buffered `stdout` does, and a terminal's is sent at each line, as Python does.
+> Sending before every other hand-off to the host keeps everything the host does in the program's
+> order, an extern's own logging and a file write to `/dev/stdout` included, and one held run for
+> both streams keeps the interleaving an unbuffered pair would give. The 141 of a failed send at
+> `exit` outranks `exit`'s code because the program would have stopped at the write had the bytes
+> not been held; a trap's report outranks it because a bug must not be hidden. The sending points
+> are one-way: a program that calls `exit` after a write depends on them.
 
 <a id="std3-7"></a>**STD3.7** `std:io`'s `stdin` is the `Stream` the program reads: its standard input, whether
 a pipe, a redirect or a terminal; a read waits until input or its end arrives. `s.readAll()`
@@ -471,7 +500,9 @@ answers the next line without its ending, `\n` or `\r\n` (a `\r` elsewhere is ke
 at the end; a last line with no `\n` is still a line, so `null` and an empty line `""` are
 different answers. Both keep the input's bytes as given, those that are not UTF-8 included, so an
 answer's `length` counts the bytes read ([types.md §T1.7](types.md#t1-7)); both read from one
-position, so a `readLine` then a `readAll` answer the input in order. A read never traps or
+position, so a `readLine` then a `readAll` answer the input in order. A read of `stdin` first
+sends what the program holds of its writes ([STD3.6](#std3-6)), so a prompt is visible before the
+program waits. A read never traps or
 answers an error ([STD2.4](#std2-4)): a read that fails ends the program with the reason on standard error and
 exit 1, as a failed `stdout` write does ([STD3.6](#std3-6),
 [diagnostics.md §D5.1](diagnostics.md#d5-1)). `stdout`, `stderr` and a forged `Stream` read as

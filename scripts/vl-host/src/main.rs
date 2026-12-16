@@ -5635,6 +5635,7 @@ const HOST_FLOOR: &[(&str, FloorFn)] = &[
     ("__fs_meta__", floor_fs_meta),
     ("__io_write__", floor_io_write),
     ("__io_read__", floor_io_read),
+    ("__io_terminal__", floor_io_terminal),
     ("__wasm_compile__", floor_wasm_compile),
     ("__wasm_instantiate__", floor_wasm_instantiate),
     ("__wasm_call__", floor_wasm_call),
@@ -5768,7 +5769,13 @@ fn register_fs_imports(
             );
         }
         let f = floor.clone();
+        let drains = name != "__io_write__";
         linker.func_new("imports", name, ft.clone(), move |mut c, args, results| {
+            // The window is empty whenever the host has control (`io`): what it holds goes first.
+            io_win_capture(&mut c);
+            if drains {
+                io_win_drain(&mut c);
+            }
             handler(&f, &mut c, args, results)
         })?;
     }
@@ -6073,40 +6080,152 @@ fn floor_proc_exit(
     std::process::exit(code);
 }
 
-/// `__io_write__(fd, bytes, newline)` — `bytes`, then a newline when `newline` is 1, on fd 1
-/// through the sink `print` writes (stdout, or a capture under `vl test` and `--batch`), or on
-/// fd 2 after stdout is flushed so the two streams keep call order; 0, or -errno. Any other fd
-/// writes nothing: -EBADF, never a trap.
+/// The program's IO window (`io`): its memory and the `__vl_io_window__` global, captured at the
+/// first host call that can see them, with the sink stdout goes to, so the host drains the window
+/// on entering any other import, when a guest call returns, and after a trap.
+struct IoWin {
+    handles: Option<(Memory, Global)>,
+    out: Option<Arc<dyn Fn(&str) + Send + Sync>>,
+}
+
+thread_local! {
+    static IO_WIN: std::cell::RefCell<IoWin> =
+        const { std::cell::RefCell::new(IoWin { handles: None, out: None }) };
+}
+
+/// A new program's window state on this thread: nothing captured yet, stdout to `out`.
+fn io_win_reset(out: Arc<dyn Fn(&str) + Send + Sync>) {
+    OUT_CARRY.with(|c| c.borrow_mut().clear());
+    IO_WIN.with(|w| *w.borrow_mut() = IoWin { handles: None, out: Some(out) });
+}
+
+/// Records the window's handles from a call's `Caller`, once.
+fn io_win_capture(c: &mut Caller<'_, ()>) {
+    if IO_WIN.with(|w| w.borrow().handles.is_some()) {
+        return;
+    }
+    if let (Some(Extern::Memory(m)), Some(Extern::Global(g))) =
+        (c.get_export("memory"), c.get_export("__vl_io_window__"))
+    {
+        IO_WIN.with(|w| w.borrow_mut().handles = Some((m, g)));
+    }
+}
+
+/// Sends what the window holds (header: fill, then stream; bytes from offset 8) and clears its
+/// fill. A window not yet captured, or a global still 0, holds nothing.
+fn io_win_drain(mut cx: impl AsContextMut) {
+    let (handles, out) = IO_WIN.with(|w| {
+        let w = w.borrow();
+        (w.handles, w.out.clone())
+    });
+    let (Some((m, g)), Some(out)) = (handles, out) else { return };
+    let Val::I32(base) = g.get(&mut cx) else { return };
+    if base <= 0 {
+        return;
+    }
+    let b = base as usize;
+    let data = m.data(&cx);
+    if b + 8 > data.len() {
+        return;
+    }
+    let n = i32::from_le_bytes(data[b..b + 4].try_into().unwrap());
+    let stream = i32::from_le_bytes(data[b + 4..b + 8].try_into().unwrap());
+    if n <= 0 || b + 8 + n as usize > data.len() {
+        return;
+    }
+    let bytes = data[b + 8..b + 8 + n as usize].to_vec();
+    m.data_mut(&mut cx)[b..b + 4].copy_from_slice(&0i32.to_le_bytes());
+    let _ = io_send(stream, &bytes, &*out);
+}
+
+/// `bytes` on standard stream `stream`: stdout through the program's sink, stderr after stdout
+/// is flushed so the two keep call order; `None` for any other stream. A failure on stdout ends
+/// the program (STD3.6) inside the sink.
+fn io_send(stream: i32, bytes: &[u8], out: &dyn Fn(&str)) -> Option<std::io::Result<()>> {
+    use std::io::Write;
+    match stream {
+        1 => {
+            // The sink takes text, so it decodes across drains: an incomplete last character
+            // waits for the next drain rather than arriving as U+FFFD.
+            let text = OUT_CARRY.with(|c| {
+                let mut c = c.borrow_mut();
+                c.extend_from_slice(bytes);
+                let keep = utf8_incomplete_tail(&c);
+                let at = c.len() - keep;
+                let rest = c.split_off(at);
+                let t = String::from_utf8_lossy(&c).into_owned();
+                *c = rest;
+                t
+            });
+            out(&text);
+            // Out now, partial line included: the host is about to act, and its own buffer must
+            // not hold what the program wrote before.
+            stdout_or_stop(std::io::stdout().flush());
+            Some(Ok(()))
+        }
+        2 => {
+            stdout_or_stop(std::io::stdout().flush());
+            Some(std::io::stderr().write_all(bytes))
+        }
+        _ => None,
+    }
+}
+
+thread_local! {
+    static OUT_CARRY: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// How many bytes at the end of `b` begin a UTF-8 character they do not finish (0 to 3).
+fn utf8_incomplete_tail(b: &[u8]) -> usize {
+    let n = b.len();
+    let mut i = n;
+    while i > 0 && n - i < 3 && b[i - 1] & 0xC0 == 0x80 {
+        i -= 1;
+    }
+    if i == 0 {
+        return 0;
+    }
+    let lead = b[i - 1];
+    let want = match lead {
+        0xC0..=0xDF => 2,
+        0xE0..=0xEF => 3,
+        0xF0..=0xF7 => 4,
+        _ => return 0,
+    };
+    let have = n - (i - 1);
+    if have < want { have } else { 0 }
+}
+
+/// What the program's stdout carried short of a whole character, sent lossily at its end.
+fn io_out_finish(out: &dyn Fn(&str)) {
+    let rest = OUT_CARRY.with(|c| std::mem::take(&mut *c.borrow_mut()));
+    if !rest.is_empty() {
+        out(&String::from_utf8_lossy(&rest));
+    }
+}
+
+/// The linear-memory range `[addr, addr + len)` as bytes; an empty slice when it is out of range.
+fn io_range(c: &mut Caller<'_, ()>, addr: i32, len: i32) -> Vec<u8> {
+    let Some(Extern::Memory(m)) = c.get_export("memory") else { return Vec::new() };
+    let data = m.data(&*c);
+    let (a, n) = (addr.max(0) as usize, len.max(0) as usize);
+    data.get(a..a + n).map(<[u8]>::to_vec).unwrap_or_default()
+}
+
+/// `__io_write__(fd, addr, len)` — the bytes at `[addr, addr + len)` on fd 1 (through the sink
+/// `print` writes: stdout, or a capture under `vl test` and `--batch`) or fd 2 (after stdout is
+/// flushed, so the streams keep call order); 0, or -errno. Any other fd writes nothing: -EBADF.
 fn floor_io_write(
     f: &Floor,
     c: &mut Caller<'_, ()>,
     args: &[Val],
     results: &mut [Val],
 ) -> Result<()> {
-    use std::io::Write;
-    let (Val::I32(fd), Val::I32(nl)) = (&args[0], &args[2]) else {
-        bail!("__io_write__: expected (i32, u8[], i32)");
+    let (Val::I32(fd), Val::I32(addr), Val::I32(len)) = (&args[0], &args[1], &args[2]) else {
+        bail!("__io_write__: expected (i32, i32, i32)");
     };
-    let mut bytes = read_u8_list(c, &args[1])?;
-    if *nl == 1 {
-        bytes.push(b'\n');
-    }
-    let wrote = match *fd {
-        1 => {
-            (f.out)(&String::from_utf8_lossy(&bytes));
-            // A partial line is out now, not at the next newline: STD3.6's "at once".
-            if *nl == 0 {
-                stdout_or_stop(std::io::stdout().flush());
-            }
-            Some(Ok(()))
-        }
-        2 => {
-            stdout_or_stop(std::io::stdout().flush());
-            Some(std::io::stderr().write_all(&bytes))
-        }
-        _ => None,
-    };
-    let code = match wrote {
+    let bytes = io_range(c, *addr, *len);
+    let code = match io_send(*fd, &bytes, &*f.out) {
         None => wasi::EBADF,
         Some(Ok(())) => 0,
         Some(Err(e)) => wasi_errno(&e),
@@ -6116,37 +6235,69 @@ fn floor_io_write(
     Ok(())
 }
 
-/// `__io_read__(fd, line)` — from stdin through the next `\n` (kept) when `line` is 1, else all
-/// that is left; EMPTY at the end of input. Reads share the process's one buffered stdin, so a
-/// line read then a read to the end keep the input's order. A read error ends the program
-/// (STD3.7, D5.1) as `stdin_or_stop` does; any fd but 0 (`EBADF`), or stdin outside `vl run`, is EMPTY.
+/// `__io_read__(fd, addr, cap)` — up to `cap` bytes of stdin into `[addr, addr + cap)`: the count,
+/// 0 at the end of input. Reads share the process's one buffered stdin. A read error ends the
+/// program (STD3.7, D5.1) as `stdin_or_stop` does; any fd but 0, or stdin outside `vl run`, is 0.
 fn floor_io_read(
     f: &Floor,
     c: &mut Caller<'_, ()>,
     args: &[Val],
     results: &mut [Val],
 ) -> Result<()> {
-    use std::io::{BufRead, Read};
-    let (Val::I32(fd), Val::I32(line)) = (&args[0], &args[1]) else {
-        bail!("__io_read__: expected (i32, i32)");
+    use std::io::BufRead;
+    let (Val::I32(fd), Val::I32(addr), Val::I32(cap)) = (&args[0], &args[1], &args[2]) else {
+        bail!("__io_read__: expected (i32, i32, i32)");
     };
-    let mut bytes = Vec::new();
+    let mut got: Vec<u8> = Vec::new();
     let code = if *fd != 0 {
         wasi::EBADF
     } else if !PROGRAM_STDIN.load(std::sync::atomic::Ordering::Relaxed) {
         0
     } else {
         let mut input = std::io::stdin().lock();
-        let r = if *line == 1 {
-            input.read_until(b'\n', &mut bytes)
-        } else {
-            input.read_to_end(&mut bytes)
-        };
-        stdin_or_stop(r.map(|_| ()));
+        match input.fill_buf() {
+            Ok(buf) => {
+                let n = buf.len().min((*cap).max(0) as usize);
+                got.extend_from_slice(&buf[..n]);
+                input.consume(n);
+            }
+            Err(e) => stdin_or_stop(Err(e)),
+        }
         0
     };
+    if !got.is_empty() {
+        if let Some(Extern::Memory(m)) = c.get_export("memory") {
+            let a = (*addr).max(0) as usize;
+            if let Some(dst) = m.data_mut(&mut *c).get_mut(a..a + got.len()) {
+                dst.copy_from_slice(&got);
+            }
+        }
+    }
     f.set_errno(code);
-    results[0] = f.u8_list(c, &bytes)?;
+    results[0] = Val::I32(got.len() as i32);
+    Ok(())
+}
+
+/// `__io_terminal__(fd)` — 1 when standard stream `fd` is a terminal under `vl run`, else 0; a
+/// capture (`vl test`, `--batch`) is never one.
+fn floor_io_terminal(
+    _f: &Floor,
+    c: &mut Caller<'_, ()>,
+    args: &[Val],
+    results: &mut [Val],
+) -> Result<()> {
+    use std::io::IsTerminal;
+    io_win_capture(c);
+    let Val::I32(fd) = args[0] else { bail!("__io_terminal__: expected (i32)") };
+    let run = PROGRAM_STDIN.load(std::sync::atomic::Ordering::Relaxed);
+    let t = run
+        && match fd {
+            0 => std::io::stdin().is_terminal(),
+            1 => std::io::stdout().is_terminal(),
+            2 => std::io::stderr().is_terminal(),
+            _ => false,
+        };
+    results[0] = Val::I32(t as i32);
     Ok(())
 }
 
@@ -7359,30 +7510,35 @@ fn instantiate_program(
     let mut linker = Linker::new(engine);
 
     let s = sink.clone();
-    linker.func_wrap("imports", "__print_i32__", move |v: i32| {
+    linker.func_wrap("imports", "__print_i32__", move |mut c: Caller<'_, ()>, v: i32| {
+        io_win_drain(&mut c);
         palette.emit(&s, &v.to_string())
     })?;
     let s = sink.clone();
-    linker.func_wrap("imports", "__print_i64__", move |v: i64| {
+    linker.func_wrap("imports", "__print_i64__", move |mut c: Caller<'_, ()>, v: i64| {
+        io_win_drain(&mut c);
         palette.emit(&s, &v.to_string())
     })?;
     // f64: rendered through `js_number_to_string`, which is JS `String(v)`: the JS hosts sink
     // through `String(v)`, so a corpus `@log` line reads the same under either.
     let s = sink.clone();
-    linker.func_wrap("imports", "__print_f64__", move |v: f64| {
+    linker.func_wrap("imports", "__print_f64__", move |mut c: Caller<'_, ()>, v: f64| {
+        io_win_drain(&mut c);
         palette.emit(&s, &js_number_to_string(v))
     })?;
     // f32: the same rule at the f32's own width (D18496); the JS hosts render it alike
     // (`runtime/loader.js`, `renderF32`).
     let s = sink.clone();
-    linker.func_wrap("imports", "__print_f32__", move |v: f32| {
+    linker.func_wrap("imports", "__print_f32__", move |mut c: Caller<'_, ()>, v: f32| {
+        io_win_drain(&mut c);
         palette.emit(&s, &js_f32_to_string(v))
     })?;
     // Node colours `true`/`false` with the SAME yellow it gives numbers
     // (`util.inspect.styles.boolean === 'yellow'`), so this shares `Palette::value`
     // rather than inventing a second entry.
     let s = sink.clone();
-    linker.func_wrap("imports", "__print_bool__", move |v: i32| {
+    linker.func_wrap("imports", "__print_bool__", move |mut c: Caller<'_, ()>, v: i32| {
+        io_win_drain(&mut c);
         palette.emit(&s, if v != 0 { "true" } else { "false" })
     })?;
     // NO PALETTE BELOW THIS LINE. `__print_char__`/`__print_str_flush__` carry a
@@ -7399,7 +7555,8 @@ fn instantiate_program(
     })?;
     let c = chars.clone();
     let s = sink.clone();
-    linker.func_wrap("imports", "__print_str_flush__", move || {
+    linker.func_wrap("imports", "__print_str_flush__", move |mut cx: Caller<'_, ()>| {
+        io_win_drain(&mut cx);
         let mut buf = c.lock().unwrap();
         // Lossy, per §Validity: a string sliced off a character boundary is a legal VL
         // value and must print as U+FFFD rather than killing the program.
@@ -7412,7 +7569,8 @@ fn instantiate_program(
     // trap the guest raises next, after any stdout the program printed.
     // Under `vl test` the reason is kept for the failing test's report instead.
     let c = chars.clone();
-    linker.func_wrap("imports", "__trap_flush__", move || {
+    linker.func_wrap("imports", "__trap_flush__", move |mut cx: Caller<'_, ()>| {
+        io_win_drain(&mut cx);
         let mut buf = c.lock().unwrap();
         let line = String::from_utf8_lossy(&buf).into_owned();
         buf.clear();
@@ -7427,6 +7585,7 @@ fn instantiate_program(
     // The FILESYSTEM floor, registered only for the imports this module declares — so a
     // program that touches no file pays nothing and instantiates exactly as before.
     let fs_errno: Arc<Mutex<i32>> = Arc::new(Mutex::new(0));
+    io_win_reset(Arc::new(sink.clone()));
     register_fs_imports(&mut linker, module, &fs_errno, Arc::new(sink.clone()))?;
 
     // The USER externs, from the module's own import section. An unprovided one fails HERE,
@@ -7442,7 +7601,11 @@ fn instantiate_program(
     // ever naming the instance — which does not exist yet. A JS host has no such
     // handle (measured: `instance` is `undefined` for every import call made
     // from a VL top level), and V8 gives JS no way to build a WasmGC object regardless.
-    let instance = from_user(linker.instantiate(&mut store, module))?;
+    let ran = linker.instantiate(&mut store, module);
+    // The start function returned or trapped: the window's bytes go out before any report.
+    io_win_drain(&mut store);
+    io_out_finish(&sink);
+    let instance = from_user(ran)?;
     Ok((store, instance))
 }
 
@@ -8862,6 +9025,7 @@ fn run_test_file(
             }
         };
         let result = run.call(&mut *store, local);
+        io_win_drain(&mut *store);
         let text = captured.lock().unwrap().clone();
         match result {
             Ok(1) => out.push((

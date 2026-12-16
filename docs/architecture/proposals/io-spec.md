@@ -8,8 +8,9 @@ The text below stays here until [`io`](io.md)'s step 2 adds it to the chapters. 
 deletes it from this page, turns the links into the chapters' own anchors, rewrites every spec
 example that prints, and the graded fences in `docs/spec/README.md`, `docs/guide/` and the root
 `README.md`, to `stdout.writeLine` with `import { stdout } from "std:io"` (each keeps its
-`// prints` marker), and carries the spec-reviewer pass for this text. Step 1 changes no rule but
-the sending points, which it brings here first.
+`// prints` marker), and carries the spec-reviewer pass for this text. Step 1 already put the
+sending points, `flush`, the exit-code ranking and their D5.2 and D6.1 clauses in the chapters,
+with `print` still in them; the STD3.6 below is the whole rule once `print` is removed.
 
 The rulings this text records, so the step-2 PR states what replaces each:
 
