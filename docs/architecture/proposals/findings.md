@@ -36,6 +36,10 @@ either (`compiler/driver.vl:lintSrcRun`).
   on a generated token), into one table. A typed rule judges its condition outside an elaboration,
   as `compiler/check_operators.vl:fractionExactCastNote` does. Its rows roll back with a speculative
   check, as the `rcoal` rows do today.
+- **A finding over a binding's values** is decided once every function's names are bound
+  (`compiler/check_operators.vl:settleFractionCasts`), and reads the binding's write set from
+  [`write-sites`](write-sites.md) (`cwBindingWrittenValues`), never a list of its own. The casts it
+  holds do not roll back with a speculative check; the per-token dedup makes a revisit harmless.
 - **Producer, a finding the syntax decides:** `compiler/lint.vl`, once the rules below that read a
   checked fact leave it.
 - **Producer, severity:** one table from code to severity. A code it does not list is a defect the
