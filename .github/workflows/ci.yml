@@ -593,11 +593,8 @@ jobs:
           echo "compile($fix) == $fix ($(wc -c < "$fix") bytes)"
 
   # ---------------------------------------------------------------------------
-  # ci-native — the native-binary suites (env-gated, they drive `vl` against the seed),
-  # discovered by convention: `selfhost_native_*` and `vl_*`, so a new native test is
-  # picked up by naming alone. `scripts/ci-shard.sh` splits that population across the
-  # matrix by measured weight and `tests/node/meta/ci_shard.ts` holds the split to a partition.
-  # Files another step names (the release-profile and cost lists) run there instead.
+  # ci-native — the corpus alignment, `vl test` over tests/vl-align (scripts/lib/directives.vl),
+  # and the filed witnesses. The align file self-shards on $VL_CI_SHARD.
   # ---------------------------------------------------------------------------
   ci-native:
     needs: seed
@@ -607,7 +604,7 @@ jobs:
     # One shard: each of two shards spent about 15 s of setup on 9-12 s of tests (run
     # 49430352907), and runner time is the fleet's binding cost (a run queues behind the
     # ~20-job cap). The matrix stays, at one, so a suite that grows can be split again by raising
-    # the count here and in the two steps below. The filed witnesses ride here too, for the same reason.
+    # the count here and in the step below. The filed witnesses ride here too, for the same reason.
     strategy:
       fail-fast: false
       matrix:
@@ -619,23 +616,6 @@ jobs:
       - uses: actions/checkout@v5
         with:
           ref: ${{ inputs.sha }}
-
-      - id: setup-deno-2
-        continue-on-error: true
-        uses: denoland/setup-deno@v2
-        with:
-          deno-version-file: .dvmrc
-      # github.com release downloads 504 intermittently; npm carries the same pinned build.
-      - if: steps.setup-deno-2.outcome == 'failure'
-        run: npm i -g deno@$(tr -d ' \r\nv' < .dvmrc) && deno --version
-
-      - name: Cache Deno modules
-        uses: actions/cache@v5
-        with:
-          path: ~/.cache/deno
-          key: deno-${{ runner.os }}-${{ hashFiles('deno.lock') }}
-          restore-keys: |
-            deno-${{ runner.os }}-
 
       # This job has no node_modules, so binaryen's native release is the only binaryen its
       # suites see: without it the -O, wasm-opt and wasm-dis suites ignore themselves here,
@@ -671,47 +651,19 @@ jobs:
           key: ${{ needs.seed.outputs.seed_key }}
           fail-on-cache-miss: true
 
-      # The fuel tags only for a shard that meters fuel; `seed` warms the rest.
-      - name: Does this shard meter fuel
-        id: fuel
-        run: |
-          files=$(bash scripts/ci-shard.sh native ${{ matrix.shard }} 1)
-          # shellcheck disable=SC2086  # one argument per file
-          if grep -q VL_FUEL $files; then echo "need=true" >> "$GITHUB_OUTPUT"; fi
-
-      # The two fuel sidecars are a whole-seed JIT each, so they get their own cache keyed on
-      # the seed's: the first job to warm them saves, and every later job (and a later run on
-      # the same compiler) restores instead of re-JITing. `ci-cost` shares the key.
-      - name: Cache the fuel sidecars
-        if: steps.fuel.outputs.need == 'true'
-        uses: actions/cache@v5
-        with:
-          path: build/fuel-sidecars
-          key: vl-fuel-${{ needs.seed.outputs.seed_key }}
-
       # `$VL_ISA` makes the cached sidecars load on any runner, so this is near-instant; it
       # stays as the net for a runner that refuses the pinned level, where every test worker
       # would otherwise JIT the seed at once.
       - name: Warm the seed's sidecars
         run: |
           grep -m1 'model name' /proc/cpuinfo
-          if [ "${{ steps.fuel.outputs.need }}" = true ]; then
-            bash scripts/warm-seed.sh --fuel --stash build/fuel-sidecars
-          else
-            bash scripts/warm-seed.sh
-          fi
+          bash scripts/warm-seed.sh
 
-      # `--parallel` fans the test FILES across the cores (one worker process each); every
-      # case spawns its own `vl` subprocess, so cases are isolated regardless of schedule.
-      - name: Native binary suites (corpus alignment, build -O, vl CLI)
-        run: |
-          files=$(bash scripts/ci-shard.sh native ${{ matrix.shard }} 1)
-          [ -n "$files" ] || { echo "native shard ${{ matrix.shard }} of 1 is empty" >&2; exit 1; }
-          # shellcheck disable=SC2086  # one argument per file
-          deno test --preload tests/support/signal_guard.ts -A --no-check --parallel $files
+      # The corpus alignment: `vl test` over tests/vl-align, which reads $VL_CI_SHARD and asserts
+      # only this shard's share.
+      - name: Corpus alignment (vl test over tests/vl-align)
+        run: VL_WASM_TOOLS= bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm tests/vl-align
         env:
-          SELFHOST_NATIVE_ALIGN: "1"
-          # A SELF_SHARDED file (ci-shard.sh) runs in every shard and asserts only this share.
           VL_CI_SHARD: ${{ matrix.shard }}/1
 
       # The gate's `filed witnesses` row: every filed inventory row's own witness, graded against
@@ -1224,7 +1176,7 @@ jobs:
   # extern link), which need `npm ci` (binaryen) and `wasm-tools`. Every gate in these files
   # is positive (seed, binary, binaryen), so the files that also match the native globs run
   # HERE only: this job is a strict superset of what the native shards would run of them.
-  # The SUITES list is what tests/node/meta/ci_seed_coverage.ts and scripts/ci-shard.sh read.
+  # The SUITES list is what tests/node/meta/ci_seed_coverage.ts reads.
   # ONE shard: the suites' own test step took 1–4 s per shard against 12–22 s of setup
   # (run 41267459907), so four shards paid setup four times for no wall time. The matrix stays,
   # at one, so a suite that grows can be split again by raising the count here and below.

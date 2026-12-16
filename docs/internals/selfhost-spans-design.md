@@ -13,7 +13,7 @@ bottom for the actual runs.
 
 ## Why this matters
 
-`tests/selfhost_corpus_test.ts` and `tests/selfhost_native_align_test.ts` both call
+`tests/selfhost_corpus_test.ts` and `tests/vl-align/native_align.test.vl` both call
 out, in their headers, that two directive families are OUT of scope for the
 self-host pipeline specifically because **"the AST carries no source positions"**:
 
@@ -232,7 +232,7 @@ diagnostics wiring). Every gate GREEN:
   153809 bytes), then `./scripts/native-fixpoint.sh`:
   `NATIVE FIXPOINT HOLDS: stage3 == stage4 byte-for-byte (224664 bytes)`.
 - **Native corpus alignment** — `SELFHOST_NATIVE_ALIGN=1 deno test -A --no-check
-  tests/selfhost_native_align_test.ts`: 207 passed / 0 failed.
+  tests/vl-align/native_align.test.vl`: 207 passed / 0 failed.
 - **Other self-host suites** — `selfhost_emit_program_test.ts` 239/0,
   `selfhost_parser_test.ts` 7/0, and a combined run of
   `selfhost_typecheck_test.ts` + `selfhost_pipeline_test.ts` +

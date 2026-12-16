@@ -428,7 +428,7 @@ directory walk's silent skip.
 **Each NAMED path is graded exactly as `vl check <path>` grades it** — same module-graph
 lint scope, same report, same exit — which is what makes a batch a schedule change and
 not a semantic one. `tests/vl/check_json.test.vl` asserts that equality directly rather
-than spot-checking a field, and `tests/selfhost_native_align_test.ts` is the consumer:
+than spot-checking a field, and `tests/vl-align/native_align.test.vl` is the consumer:
 its ~2,989 per-case `vl check` spawns are 77% process floor
 (`docs/internals/test-timing-2026-09.md` §5a).
 
