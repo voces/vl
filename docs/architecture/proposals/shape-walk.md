@@ -923,3 +923,5 @@ for what it rules (its `Why:` lines); this record keeps the alternatives.
     - Reason: a name already in scope, written in a pattern, could mean a new binding or a match
       against the outer type, and languages disagree; refusing chooses neither, and a rename always
       works. It narrows nothing S3.3 permits for ordinary bindings.
+    - Open: whether a walk name joins the rule, decided with the walk; a declared type of the
+      same name stays hidden, as S3.3 says.

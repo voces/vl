@@ -931,8 +931,8 @@ print(g<Meters>(1.0) == null) // prints true
 > TypeScript rebinds it, so its `infer U` silently hides an outer `U`; Haskell's pattern signatures
 > read it as the outer variable, constraining the match. Refusing chooses neither, and renaming the
 > `infer` name always works. A pattern binds each name once for the same reason: TypeScript merges
-> the candidates of a repeated `infer`, and VL's binding is one part of `T`. A walk name is not built
-> yet; the rule takes it in with the walk.
+> the candidates of a repeated `infer`, and VL's binding is one part of `T`. Only a type variable is
+> refused: a declared type of the same name is hidden, as [S3.3](statements.md#s3-3) says.
 >
 > An unbounded match ends with `_`, and an unbounded chain with `else`, because the set of
 > primitive types and kinds can grow: `u32` and `u64` are ruled and not built
