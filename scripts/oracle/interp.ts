@@ -3152,7 +3152,8 @@ export class Interp {
             out.push(...xs.map((x) => x instanceof Lit && !el ? litDefault(x) : x));
           } else {
             let v = this.litSetAtFloat(this.eval(it, env, el), it, el, env);
-            if (typedK && v instanceof Lit && v.i !== null && elU && this.litMemberOf(v, elU, env) === null) { try { v = litTo(v, typedK); } catch { /* keeps its own */ } }
+            // A float literal takes the join's number too (T3.6): `[0.1, x32()]` lands 0.1 at f32.
+            if (typedK && v instanceof Lit && (v.i !== null || v.f !== null) && elU && this.litMemberOf(v, elU, env) === null) { try { v = litTo(v, typedK); } catch { /* keeps its own */ } }
             out.push(el ? this.convert(v, el, env) : v);
           }
         }
