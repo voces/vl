@@ -1,0 +1,143 @@
+// The linear-memory layout's globals: `std:buffer`'s heap window (base, limit) and the IO window
+// (`io`, docs/architecture/proposals/io.md), placed together after the module's cells, with the
+// IO window's export, its intrinsics' lowering and the memory's initial pages. The IO window is
+// reserved below the heap only where the build holds it; elsewhere `std:io` takes it from
+// `Buffer` and records it through `__io_window_set__`.
+
+import {
+  EXPORT_GLOBAL,
+  GLOBAL_CONST,
+  GLOBAL_MUT,
+  fbEnd,
+  fbGlobalSet,
+  fbI32Const,
+  wName,
+  wU8,
+  wULEB,
+  wValI32,
+} from "./emit_bytes"
+import {
+  gHeapBase,
+  gHeapGlobalIdx,
+  gHeapLimit,
+  gHeapUsed,
+  gInitialMemPages,
+  gMaxMemPages,
+  gSharedMemPages,
+} from "./emit_state"
+
+// Whether a module uses the IO window, and its global's index (-1 until placed).
+export let gIoUsed = false
+export let gIoGlobalIdx = -1
+
+// The IO window's bytes, its one producer: an 8-byte header (fill, stream), 32 KiB of output and
+// 16 KiB of input read-ahead, so the default heap base and one page hold it.
+export const IO_WINDOW_BYTES = 49160
+
+// The memory-layout intrinsics this module lowers.
+export type IoArm = "ioWindowSet" | "ioWindow" | "ioWindowBytes"
+
+// The pages that hold the window at the heap base.
+function ioWindowPages(): i32 {
+  return (gHeapBase + IO_WINDOW_BYTES + 65535) / 65536
+}
+
+// Whether the window is reserved at the heap base, below `std:buffer`'s arena: IO in use, in an
+// unshared memory whose heap limit and max hold it.
+function ioWindowReserved(): boolean {
+  return gIoUsed
+    && gSharedMemPages == 0
+    && gHeapBase + IO_WINDOW_BYTES <= gHeapLimit
+    && (gMaxMemPages == 0 || ioWindowPages() <= gMaxMemPages)
+}
+
+// A new module: no IO window used or placed.
+export function memLayoutReset() {
+  gIoUsed = false
+  gIoGlobalIdx = -1
+}
+
+// Whether intrinsic `name` is the IO window's, marking it used; the caller forces the memory.
+export function ioIntrinsicScan(name: string): boolean {
+  if name != "__io_window_set__"
+    && name != "__io_window__"
+    && name != "__io_window_bytes__" {
+    return false
+  }
+  gIoUsed = true
+  return true
+}
+
+// The IO window intrinsic `name`'s arm, or null.
+export function ioArmOf(name: string): IoArm | null {
+  if name == "__io_window_set__" { return "ioWindowSet" }
+  if name == "__io_window__" { return "ioWindow" }
+  if name == "__io_window_bytes__" { return "ioWindowBytes" }
+  return null
+}
+
+// After an IO arm's operands: its instruction. The address and size are build-time constants.
+export function ioArmTail(a: IoArm): i32 {
+  match a {
+    "ioWindowSet" => fbGlobalSet(gIoGlobalIdx)
+    "ioWindow" => fbI32Const(if ioWindowReserved() { gHeapBase } else { 0 })
+    "ioWindowBytes" => fbI32Const(IO_WINDOW_BYTES)
+  }
+  return 0
+}
+
+// The layout globals' count: the heap pair when read, then the IO window's address when used.
+export function memLayoutGlobalCount(): i32 {
+  return (if gHeapUsed { 2 } else { 0 }) + (if gIoUsed { 1 } else { 0 })
+}
+
+// Places the layout globals from global index `at`; answers their count.
+export function memLayoutPlace(at: i32): i32 {
+  if gHeapUsed { gHeapGlobalIdx = at }
+  if gIoUsed { gIoGlobalIdx = at + (if gHeapUsed { 2 } else { 0 }) }
+  return memLayoutGlobalCount()
+}
+
+// The layout globals' entries, in placed order. The heap pair is immutable; a reserved IO window
+// moves its base past the window. The IO window's address is mutable, 0 until `std:io` sets it
+// when none is reserved, so a host that reads 0 skips its drain.
+export function writeMemLayoutGlobals() {
+  if gHeapUsed {
+    i32Global(
+      GLOBAL_CONST,
+      if ioWindowReserved() { gHeapBase + IO_WINDOW_BYTES } else { gHeapBase },
+    )
+    i32Global(GLOBAL_CONST, gHeapLimit)
+  }
+  if gIoUsed {
+    i32Global(GLOBAL_MUT, if ioWindowReserved() { gHeapBase } else { 0 })
+  }
+}
+
+// One `i32` global entry of mutability `mut` starting at `v`.
+function i32Global(mut: i32, v: i32) {
+  wValI32()
+  wU8(mut)
+  fbI32Const(v)
+  fbEnd()
+}
+
+// The exports this module adds: the IO window's address, which the host's drain reads.
+export function memLayoutExportCount(): i32 {
+  return if gIoUsed { 1 } else { 0 }
+}
+
+export function writeMemLayoutExports() {
+  if !gIoUsed { return }
+  wName("__vl_io_window__")
+  wU8(EXPORT_GLOBAL)
+  wULEB(gIoGlobalIdx)
+}
+
+// The memory's initial pages: the host's choice, raised to hold a reserved IO window.
+export function memMinPages(): i32 {
+  if !ioWindowReserved() || ioWindowPages() <= gInitialMemPages {
+    return gInitialMemPages
+  }
+  return ioWindowPages()
+}
