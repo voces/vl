@@ -160,6 +160,7 @@ not take the value as `print` did, the site says what it wants, and the rewrite 
 | nullable | `stdout.writeLine(e ?? "null")` | `null` for a null, as `print` did |
 | `null` | `stdout.writeLine("null")` | `null` |
 | a `new` type | `stdout.writeLine(e as <base>)` | its base value, as `print` did |
+| a union with a `new`-type member, nullable included | `if e is M { stdout.writeLine(e as <base>) } else { stdout.writeLine(e ?? "null") }`, one arm per such member | each arm as above |
 
 The union row rests on L7.3a, but today a hole inside a generic instance refuses a union that a
 direct hole renders (`"\{w}"` with `w: i32 | string` runs, `stdout.writeLine(w)` is refused), so
@@ -243,7 +244,9 @@ Each step is one PR with `Spec:` and `Architecture:` lines.
    call of the ambient `print` by the table above (a file declaring its own `print`, as
    `compiler/opt_pipe.vl` does, is left alone), adds or merges `import { stdout } from "std:io"`,
    and picks each site's row from its argument's type with `vl type --at`; the silent sweep's
-   generator emits the new form. Every row prints what the site printed, so the corpus oracle's
+   generator emits the new form. A site whose argument type fits no row (a `new` type over `f32`
+   is one to check, whose base renders at `f32` width) is listed by name for a hand rewrite. Every
+   row prints what the site printed, so the corpus oracle's
    pinned outputs prove the migration byte-identical with no baseline written. Cost: one text
    pass, one `vl type` per site whose argument is not a plain string, number or `boolean`, and
    one `vl check` of each rewritten file, about 6 ms of CPU a file measured over 400 corpus files,
@@ -291,10 +294,11 @@ Each step is one PR with `Spec:` and `Architecture:` lines.
   today: the `writeLine<i32>` body (the render, an `encodeUtf8` copy and the call), the GC string
   and `u8[]` types, and the five `__vl_u8_*` helpers a `u8[]` crossing needs. The window removes
   the copy, the `u8[]` crossing and its helpers, and renders an integer's digits straight into
-  memory. Target: a program that writes only integers within 2× of `print`'s size at `-O3`, and
-  every call site no larger than `print`'s. `writeLine`, `write` and each renderer stay out of line
-  at every call site (marked not to inline: the cost is a call beside a host crossing), so a site
-  stays one call however many there are. A float's renderer, about 9 KB, is the one cost the
+  memory. Target, read by a size row beside step 1's perf row so it outlives `print`: the 11-site
+  integer program of the baseline note at no more than 422 bytes at `-O3` (twice `print`'s 211
+  there), and no call site larger than `print`'s. Inlining stays `wasm-opt`'s and
+  `compiler/opt_scan.vl`'s structural choice, with no name-keyed mark: past one site it already
+  keeps the calls out of line, and at one site inlining saves bytes. A float's renderer, about 9 KB, is the one cost the
   window cannot remove, and every program that interpolates a float already carries it.
 - **Migration:** one generated import per printing file, and one rewrite per call.
 
