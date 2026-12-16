@@ -27,6 +27,7 @@ import {
   jtJoinSeq,
   jtLinkInstall,
   jtLinked,
+  jtOwed,
   jtOwnSeq,
   jtParent,
   jtParentGrow,
@@ -78,6 +79,15 @@ export function jtDone() {
 let jtAtomFn: (ix: i32) => i32 = jtAtomNone
 function jtAtomNone(_ix: i32): i32 { return 0 }
 export function jtAtomInstall(f: (ix: i32) => i32) { return jtAtomFn = f }
+
+// What a folded term at `t` takes besides its writes: a call's delivery steps (its adoption and the
+// literals it builds), installed by the checker; -1 where the steps are owed, since the reader
+// that folds runs where a term could not have been made (a quiet probe, a pin, an instance).
+let jtDeliverFn: (ix: i32, t: i32) => i32 = jtDeliverNone
+function jtDeliverNone(_ix: i32, _t: i32): i32 { return 0 }
+export function jtDeliverInstall(f: (ix: i32, t: i32) => i32) {
+  return jtDeliverFn = f
+}
 
 // The numeric kind of type `t`: 1 `i32`, 2 `u8`, 3 `i64`, 4 `f64`, 5 `f32`, 6 a union of numbers,
 // 0 anything else.
@@ -254,22 +264,48 @@ export function jtTermAdd(j: i32, t: i32) {
 // box source, the numeric pair is `numPairStep`'s at the node's type, which a column write settles
 // before it changes, and the atom source is stamped again at that type.
 function jtFold(ix: i32): i32 {
+  const owed = if jtOwed.length > 0 { jtOwed.get(ix) } else { null }
+  if owed != null {
+    jtOwed.delete(ix)
+    jtDeliver(ix, owed)
+  }
+  if ix >= jtParent.length || jtParent[ix] < 0 { return 0 }
   const floor0 = jtOwnSeq[ix] ?? -1
   jtOwnSeq[ix] = jtSeq
   jtUp(jtParentOf(ix))
   if jtUpLast <= floor0 { return 0 }
+  const tys: i32[] = []
   if jtUpOne >= 0 {
     // Every term past the floor is of one type, and a term again at its own type writes nothing.
-    jtTermWrite(ix, jtUpOne)
+    tys.push(jtUpOne)
   } else {
     const seqs: i32[] = []
-    const tys: i32[] = []
     jtTermsAbove(ix, floor0, seqs, tys)
     jtSeqSort(seqs, tys)
-    for t in tys { jtTermWrite(ix, t) }
   }
+  for t in tys { jtTermWrite(ix, t) }
   jtAtomFn(ix)
+  jtDeliver(ix, tys)
   return 1
+}
+
+// Takes node `ix`'s delivery steps at each of `tys` in order, from the first one declined owing it
+// and the rest (`jtOwed`).
+function jtDeliver(ix: i32, tys: i32[]) {
+  let i = 0
+  while i < tys.length {
+    if jtDeliverFn(ix, tys[i]) < 0 {
+      const rest: i32[] = []
+      while i < tys.length {
+        rest.push(tys[i])
+        i = i + 1
+      }
+      jtOwed[ix] = rest
+      return 0
+    }
+    i = i + 1
+  }
+  return 0
 }
 
 // `jtUp`'s answer per join, valid while its stamp is `jtVer`: the latest seq a node linked under

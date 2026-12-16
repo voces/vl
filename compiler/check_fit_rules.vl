@@ -652,7 +652,7 @@ import { mkJoinUnionTy, mkUnionTy } from "./check_union_mint"
 import { jtSettle } from "./check_jt_state"
 import {
   jtAtomInstall,
-  jtCandsInto,
+  jtDeliverInstall,
   jtLink,
   jtTailCands,
   jtTermAdd,
@@ -11072,7 +11072,7 @@ function jtTermOk(t: i32): boolean {
 }
 
 // `recordLeafCtxTy` of join `ix` as a term: its direct tail `ents` (kinds `kinds`) is stamped, and
-// each node under an inner join folds the term, a call among them delivered here too.
+// each node under an inner join folds the term, a call's delivery steps with it (`callDeliverAt`).
 function joinTermAt(ix: i32, t: i32, ents: i32[], kinds: i32[]): i32 {
   jtTermAdd(ix, t)
   let i = 0
@@ -11082,13 +11082,7 @@ function joinTermAt(ix: i32, t: i32, ents: i32[], kinds: i32[]): i32 {
   }
   i = 0
   while i < ents.length {
-    if kinds[i] == JT_LEAF {
-      ctxTyStamp(ents[i], t)
-    } else if kinds[i] == JT_JOIN {
-      const cs: i32[] = []
-      jtCandsInto(ents[i], cs)
-      for c in cs { ctxTyDeliverAt(c, t) }
-    }
+    if kinds[i] == JT_LEAF { ctxTyStamp(ents[i], t) }
     i = i + 1
   }
   return 1
@@ -11108,12 +11102,7 @@ function ctxTyStamp(ix: i32, t: i32): i32 {
 // literal's parts at a hole.
 function ctxTyDeliverAt(ix: i32, t: i32) {
   if !elabCapLive() {
-    adoptCallAt(ix, adoptOwnTy(parenPeelIx(ix)), t)
-    // A call whose callee hands back only literals is built where it is delivered (built-ty).
-    const cx = parenPeelIx(ix)
-    if cx >= 0 && cx < P.nodes.length && nodeAt(cx) is Call {
-      callBuildsRetLits(cx, t)
-    }
+    callDeliverAt(ix, t)
     // At a deferred join or a join term a literal's parts are delivered at the hole the join
     // stands for, except one whose own sibling join already typed a nested list or record part.
     const h = tyDeliveryHole(t)
@@ -11123,6 +11112,27 @@ function ctxTyDeliverAt(ix: i32, t: i32) {
     }
   }
   return 0
+}
+
+// A delivery's steps for a call `ix` at `t`: its adoption, and the literals it builds where its
+// callee hands back only literals (built-ty).
+function callDeliverAt(ix: i32, t: i32): i32 {
+  const cx = parenPeelIx(ix)
+  if cx < 0 || cx >= P.nodes.length || !(nodeAt(cx) is Call) { return 0 }
+  adoptCallAt(cx, adoptOwnTy(cx), t)
+  callBuildsRetLits(cx, t)
+  return 0
+}
+
+// `callDeliverAt` for a join term at `t` folded into node `ix` (join-tail): -1, owed, where the
+// fold runs outside the check a term is made in (`recordLeafCtxTy` under `jtTermOk`).
+function callDeliverFold(ix: i32, t: i32): i32 {
+  const cx = parenPeelIx(ix)
+  if cx < 0 || cx >= P.nodes.length || !(nodeAt(cx) is Call) { return 0 }
+  if litPinN.length > 0 || !stampsStand() || elabCapLive() || !jtTermOk(t) {
+    return -1
+  }
+  return callDeliverAt(cx, t)
 }
 
 // Whether a value `ix` ends in, through its joins' tails, is a list or record literal with a part
@@ -11587,6 +11597,7 @@ export function checkFitRulesStateReset() {
   slJoinTexts = Map()
   slJoinEpoch = Map()
   jtAtomInstall(atomSrcRefold)
+  jtDeliverInstall(callDeliverFold)
   return 0
 }
 
@@ -11791,6 +11802,7 @@ function builtTyStamp(ix: i32, t: i32): i32 {
   }
   if templateMuted { return 1 }
   // A node is built at one type: a later round building it elsewhere is a disagreement.
+  jtSettle(ix)
   const was = nodeBuiltTy[ix] ?? -1
   if was >= 0 && !tySame(was, t) {
     tErr(
