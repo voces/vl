@@ -198,14 +198,18 @@ Complete programs, their output, the refusals and what each call compiles to:
   by the same solve, as T9.6 binds from the destination. A value-entered instance keys its shape
   calls through `ikKeyIn` as a call-entered one does. A value handed to a hole parameter is
   instanced at each call through it: the arrow rule's row at the outer call, each member of the
-  set at that call's argument types (`ikKeyAtArgs`), as `inst`'s closure keys it. The discharge then runs there as at a
-  call, and the value is that instance's function. Only a use that leaves a type parameter open
+  set at that call's argument types (`ikKeyAtArgs`), as `inst`'s closure keys it; inside a shape
+  function's body, a call through a function value whose type at the key holds a set is followed
+  under the arm that reaches it, at the set and the arguments' types at the key. The discharge
+  then runs there as at a call, and the value is that instance's function. Only a use that leaves a type parameter open
   is refused (T9.11).
 - **Instances.** A call to a shape function is an `inst` instance keyed by its solved vector, as
   any generic call is (`compiler/emit_elab.vl:elabRun`). The instance's key reaches the re-check and the IR
   builder through `compiler/check_shape_record.vl:shapeElabKeyFn`, which `elabRun` installs as
-  `elabShapeKey`: `shapeKeyOf` of the key, the instance's own or its nearest enclosing one, whose
-  declaration is the one the test's subject resolves to (`shapeSubjDeclOf`). Each reads
+  `elabShapeKey`: `shapeKeyOf` of the key (the declaration's own type and hole parameters, less
+  a hole whose type holds a function, which the discharge walks at its caller's binding), the
+  instance's own or its nearest enclosing one, whose declaration is the one the test's subject
+  resolves to (`shapeSubjDeclOf`). Each reads
   `shapeArmAt(test, key)` and decides none of it; a miss is a compiler fault, never a fallback.
   So a shape function has no default instance: it is built only at the vectors the
   discharge reached.
@@ -328,7 +332,10 @@ construct it cannot build, and each goes with the slice named:
   reference no vector row keys: the vector its delivery type, else its own type, else its
   list-method callback row (`elabCbNote`) binds, at the encloser's key. Removed by writing the
   value's `instVec` row in the check where the delivery and the callback note close it, so the
-  discharge seeds from rows alone.
+  discharge seeds from rows alone. Parked against R4-6 2a (one-table composition), since the
+  `check_place_sig.vl` and `arrow_compose.vl` readers instance every row (coordinator ruling,
+  2026-12-16): the producers are `genValueDstTy`, `elabCbNote`, and an arm's value whose column
+  type is closed.
 - **The arrow seed's own walk**: the discharge walks the arrow rule's rows at closed arguments
   itself, with `ikKeyAtArgs`, beside `check_inst_keys.vl:instKeysBuild`'s same walk, and discharges
   a row whose hole call sits in an arm at top level, not under that arm. Removed by the discharge
@@ -408,8 +415,8 @@ construct it cannot build, and each goes with the slice named:
     reads an `i32`, so the discharge refuses a call that binds an `infer` name to a sub-word
     integer, by that contract (`compiler/check_shape_discharge.vl:subWordRefuse`).
   - *Instances.* The re-check at each key substitutes `T`, and each `infer` binding under its
-    identity name and its spelling (`shapeInferPush`); emit substitutes a key's own bindings only, so a narrowed local typed by
-    an `infer` name waits for INST I3.
+    identity name and its spelling (`shapeInferPush`); emit substitutes a key's own bindings
+    only, so a narrowed local typed by an `infer` name waits for INST I3.
   - *Patterns.* The discharge's fit and its bindings are one function over the pattern's banked
     type (`compiler/check_shape_discharge.vl:inferPatBind`), read by `fits`, `armStep` and
     `untakenInferSet`. A pattern holding an `infer` name that is not one of T9.11's four (a

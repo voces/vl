@@ -59,7 +59,7 @@ Two routes were measured closed:
 * wasmtime's own inliner (`Config::compiler_inlining`, wasmtime 49) cannot compile the seed: it
   ran out of the container's 15 GB during the JIT;
 * the published seed's binaryen `-O` keeps inlining off, because a fully inlined seed needs about
-  twice the V8 stack ([`optimize-seed.sh`](../../scripts/optimize-seed.sh)). An inliner capped at
+  twice the V8 stack ([`optimize-seed.vl`](../../scripts/optimize-seed.vl)). An inliner capped at
   tiny leaf callees removes frames and adds none, so that reason does not bind it. Each seed and
   each `vl build` output would need it, not only the published one.
 

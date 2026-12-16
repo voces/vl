@@ -42,7 +42,10 @@ and read everywhere a value is built, moved or declared.
    name, two types with one rep share one heap. Two reps on one heap are allowed, and a delivery
    between them is a retag that writes no bytes, admitted on that heap by one check
    (`compiler/ir.vl:recordRetag`): plain pairs whose fields lower alike by name, and variant pairs
-   with the same field names and nodes, a `null` unit standing over its nullable. One exhaustive
+   with the same field names and nodes, a `null` unit standing over its nullable. A `null`-unit
+   value carries no null of its own, so where it is asked at the unit and its destination has a null
+   of its own (a box's tag, a string's, an atom's or a bool's sentinel), it is written at that
+   destination's null (`compiler/ir_build.vl:nullUnitRepAt`). One exhaustive
    match over `RepNode` maps every rep to its valtype, and the lowering declares every slot and
    temporary from that one answer.
 
@@ -90,6 +93,7 @@ and read everywhere a value is built, moved or declared.
 
 A value written at one valtype and declared or read at another, which surfaces as an invalid
 module or a silent re-read on the way. A reader of a hash-consed record node answering another type's heap.
+A `null` unit written at another null than its destination's.
 
 ## Status and gaps
 

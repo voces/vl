@@ -192,7 +192,7 @@ sources (`compiler/`, `std/`) are not listed: they report nothing on other progr
 | `unreachable-code` | warning | a statement after `return`, `break` or a diverging branch |
 | `dead-test` | warning | an `is` test, `==` or `match` arm that flow alone makes impossible: an earlier test's or a write's narrowing, or an arm already covered |
 | `constant-condition` | warning | an `if` or `while` whose condition is a literal boolean that makes a branch dead |
-| `divide-by-zero` | warning | an integer `/` or `%` by a literal `0` (today, D18501; also beside the error when the dividend is constant, [D2.3](#d2-3)); a float `/` or `%` by a zero literal ([D6.3](#d6-3)) |
+| `divide-by-zero` | warning | a float `/` or `%` by a zero literal ([D6.3](#d6-3)) |
 | `fraction-exact-cast` | warning | `q as! T`, `T` an integer type and `q` a float that is not a constant expression, whose arithmetic (through parentheses, negation, `+`, `-`, `*` and a `const`) holds a `/` or `%`; the note names the rounding functions of [E8.2](expressions.md#e8-2) |
 | `range-inclusive-length` | warning | `0 to xs.length`, one step past the last index |
 | `unconditional-recursion` | warning | a function every path of which calls itself again |
@@ -524,11 +524,7 @@ print(1.0 / 0.0) // prints Infinity
 <a id="d6-4"></a>**D6.4** An integer `/` or `%` whose divisor is a constant equal to 0 ([types.md §T2.4](types.md#t2-4),
 [expressions.md §E9](expressions.md#e9)) is an error, whatever the dividend, as `step 0` is. A float divisor of `0.0` is not.
 
-> Status: with a non-constant dividend it is a warning (`divide-by-zero`), and the program traps
-> when the division runs ([D6.1](#d6-1)); only a constant dividend is an error ([D2.3](#d2-3)) (D18501).
-
 ```vl
-// diverges: D18501
 function f(a: i32): i32 { return a / 0 } // refused: division by zero
 ```
 

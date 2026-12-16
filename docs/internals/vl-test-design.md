@@ -45,7 +45,7 @@ What it costs, honestly:
   — the CLI brain is exactly the artifact that survives the H-M2 transition.
 - Changing the runner means rebuilding the seed. That is already true of `check`
   and `fmt`, and the gates (`refresh-compiler.sh --prove-fixpoint`,
-  `native-fixpoint.sh`) already cover it.
+  `native-fixpoint.vl`) already cover it.
 
 If the dogfooding argument is later judged to outweigh the reuse, the move is
 mechanical: the state machine below is self-contained and its host commands are

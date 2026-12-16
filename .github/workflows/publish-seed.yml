@@ -7,7 +7,7 @@
 #
 # Each green master CI run compiles a new seed by SELF-compiling its source with the
 # PREVIOUS published seed (restored from cache, or fetched from `seed-latest`),
-# gates it through native-fixpoint.sh (stage3 == stage4 byte-for-byte), then
+# gates it through native-fixpoint.vl (stage3 == stage4 byte-for-byte), then
 # re-points the rolling `seed-latest` pre-release at the new seed. Consumers
 # never need a per-commit seed: fetch-seed.sh always pulls `seed-latest` and
 # refresh-compiler.sh self-compiles current source with it; compatibility is
@@ -137,7 +137,7 @@ jobs:
 
       # The bytes the dispatching CI run proved: its ladder's fixpoint and the published form its
       # suites graded (ci.yml `seed`, scripts/ci-published-seed.sh). The fixpoint is unique and
-      # optimize-seed.sh is deterministic, so the full path below would rebuild these same bytes;
+      # optimize-seed.vl is deterministic, so the full path below would rebuild these same bytes;
       # when the artifact is missing, is not that run's, or fails its manifest, it runs instead.
       # The lineage link still rebuilds compiler/ from the outgoing seed and compares the fixpoint.
       # A manual dispatch names no run and takes the full path. A commit older than the script
@@ -245,22 +245,28 @@ jobs:
       # Self-compile current source with the seed in hand, climbing to the fixpoint. A restored
       # seed from another compiler hash is one bootstrap step short after a single compile when the
       # head changes the compiler's own codegen, and every later step reads build/vl-compiler.wasm
-      # as the fixpoint (the suites, optimize-seed.sh's byte check, the lineage link, the fingerprint).
+      # as the fixpoint (the suites, optimize-seed.vl's byte check, the lineage link, the fingerprint).
       - name: Refresh seed compiler wasm (self-compile to the fixpoint)
         if: steps.reuse.outputs.reused != 'true'
         run: ./scripts/refresh-compiler.sh --allow-refetch --prove-fixpoint
 
       # The GATE: fail loudly if stage3 != stage4. `seed-latest` is only
       # re-pointed when this holds.
+      # A dispatched sha older than the VL port carries only the shell scripts (here and both optimize steps).
       - name: Native fixpoint (stage3 == stage4)
         if: steps.reuse.outputs.reused != 'true'
-        run: ./scripts/native-fixpoint.sh
+        run: |
+          if [ -f scripts/native-fixpoint.vl ]; then
+            scripts/vl-host/target/release/vl run scripts/native-fixpoint.vl --compiler build/vl-compiler.wasm
+          else
+            ./scripts/native-fixpoint.sh
+          fi
 
       # The corpus oracle and the native suites on this seed are CI's (checks-suites,
       # ci-native), which passed on this commit before this run started. CI's suites run the
       # working seed, which is this published form; this path re-grades it only when the reuse
       # step above could not take CI's bytes.
-      # optimize-seed.sh's fallback wasm-opt when the native binaryen fetch fails.
+      # optimize-seed.vl's fallback wasm-opt when the native binaryen fetch fails.
       - uses: actions/setup-node@v5
         with:
           node-version: 24
@@ -275,13 +281,23 @@ jobs:
       # this form; build/ (and so the seed cache this job shares with ci.yml) keeps the fixpoint.
       - name: Optimize the published seed
         if: steps.reuse.outputs.reused != 'true'
-        run: ./scripts/optimize-seed.sh build/vl-compiler.wasm "$RUNNER_TEMP/publish/vl-compiler.wasm"
+        run: |
+          if [ -f scripts/optimize-seed.vl ]; then
+            scripts/vl-host/target/release/vl run scripts/optimize-seed.vl --compiler build/vl-compiler.wasm -- build/vl-compiler.wasm "$RUNNER_TEMP/publish/vl-compiler.wasm"
+          else
+            ./scripts/optimize-seed.sh build/vl-compiler.wasm "$RUNNER_TEMP/publish/vl-compiler.wasm"
+          fi
 
       # The native form the release binary embeds (docs/architecture/README.md §6): binaryen
       # `-O3` with inlining, refused unless it compiles the compiler back to the same fixpoint. It
       # runs here, before the oracle step puts the published form at build/vl-compiler.wasm.
       - name: Derive the native form
-        run: ./scripts/optimize-seed.sh --native build/vl-compiler.wasm "$RUNNER_TEMP/publish/vl-compiler.native.wasm"
+        run: |
+          if [ -f scripts/optimize-seed.vl ]; then
+            scripts/vl-host/target/release/vl run scripts/optimize-seed.vl --compiler build/vl-compiler.wasm -- --native build/vl-compiler.wasm "$RUNNER_TEMP/publish/vl-compiler.native.wasm"
+          else
+            ./scripts/optimize-seed.sh --native build/vl-compiler.wasm "$RUNNER_TEMP/publish/vl-compiler.native.wasm"
+          fi
 
       # The corpus oracle (`vl test` over tests/vl-oracle) grades the optimized seed over the whole
       # corpus, so this is what refuses an optimized seed that needs more stack than the fixpoint

@@ -92,14 +92,14 @@ build_from_pair() {
   local pair="$LOGS/pair" s4
   [ -s "$SEED" ] || return 1
   mkdir -p "$pair"
-  SEED="$SEED" bash scripts/self-compile-pair.sh --build "$pair" || return 1
+  SEED="$SEED" "$VL" run scripts/self-compile-pair.vl --compiler "$SEED" -- --build "$pair" || return 1
   s4=$(wc -c < "$pair/stage4.wasm")
   cmp -s -n "$s4" "$pair/names.wasm" "$pair/stage4.wasm" || { echo "not a first-level fixpoint"; return 1; }
   printf 'print(6 * 7)\n' > "$pair/hello.vl"
   [ "$("$VL" run "$pair/hello.vl" --compiler "$pair/stage4.wasm" 2>&1)" = 42 ] || { echo "stage4 fails the sanity run"; return 1; }
   cp "$pair/stage4.wasm" "$SEED.gate-tmp" && mv "$SEED.gate-tmp" "$SEED" || return 1
   rm -f "$SEED".*.cwasm
-  VL="$VL" scripts/warm-seed.sh "$SEED" && VL="$VL" scripts/record-seed-provenance.sh "$SEED" || return 1
+  VL="$VL" scripts/warm-seed.sh "$SEED" && VL="$VL" "$VL" run scripts/record-seed-provenance.vl --compiler "$SEED" -- "$SEED" || return 1
   echo "built $SEED ($(wc -c < "$SEED") bytes) as the self-compile pair's stage 4"
 }
 # `--fast` skips the `self-compile pair` row, so the pair's two self-compiles buy it nothing: it
@@ -272,7 +272,7 @@ run "tsc"                      bash -c 'node_modules/.bin/tsc -p tsconfig.json &
 # anyway, and the fixpoint is a `cmp` of two files they leave, so re-proving it costs nothing.
 # A caller that built the pair as its own fixpoint rungs passes `SELF_COMPILE_PAIR=<dir>`, and
 # the row grades that pair instead of compiling it again, when its stage 4 is this seed.
-run "self-compile pair"        bash scripts/self-compile-pair.sh
+run "self-compile pair"        "$VL" run scripts/self-compile-pair.vl --compiler "$SEED"
 run "lint-self + fmt"          bash scripts/lint-self.sh
 # The comment-budget, kind-ladder, sentinel-index, arena-scan and prefer-interpolation
 # RATCHETS are held inside "lint-self + fmt": each counts the findings that row's

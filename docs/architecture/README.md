@@ -147,7 +147,7 @@ line says how much.
 | [`narrow`](proposals/narrow.md) | every read of a place reads the one narrowing fact a test or a write produced; coverage reads it too | planned |
 | [`arm-lead`](proposals/arm-lead.md) | a record's row leads with every arm it is delivered at, boxed or bare | planned |
 | [`is-width`](proposals/is-width.md) | record `is` holds of every arm assignable to the pattern, one set every reader asks | planned |
-| [`join-tail`](proposals/join-tail.md) | a join's tail is delivered through the join, once: one tail traversal, logs at one term per join | planned |
+| [`join-tail`](proposals/join-tail.md) | a join's tail is delivered through the join, once: one tail traversal, logs at one term per join | partial |
 | [`value-join`](proposals/value-join.md) | one join for every joining construct; one contextual rule for a literal against a union | planned |
 | [`scope`](proposals/scope.md) | every name use resolves to one binding from the scope chain, the ambient names outermost | planned |
 | [`fn-param-key`](proposals/fn-param-key.md) | a key entry a function value binds is its solved type; its member set is one separate entry | planned |
@@ -178,7 +178,7 @@ program compiled by the previous seed.
   regression appears one bootstrap step late. A seed is sized only at its fixpoint, since one
   refresh off a stale seed measures the previous compiler.
 - **Published seed.** The published seed is the fixpoint through `wasm-opt --no-inline=* -O`
-  (`scripts/optimize-seed.sh`), and it ships only when it compiles the compiler back to the
+  (`scripts/optimize-seed.vl`), and it ships only when it compiles the compiler back to the
   fixpoint. Inlining stays off because an inlined seed needs about twice the V8 stack. Every
   ratchet reads the plain fixpoint (`scripts/fixpoint-seed.sh`), so no baseline moves with the optimizer.
 - **Native form.** Where a plain working seed exists, the host compiles with a native form only

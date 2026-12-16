@@ -21,7 +21,7 @@ linear-memory-only and a GC `(array i8)` cannot be read as an `i64`/`v128`."* Th
 now requested.
 
 This is a **design pass. No compiler source is touched by the change that carries it** — the
-`compiler/*.vl` gates (`refresh-compiler.sh` / `native-fixpoint.sh` / `lint-self.sh`) therefore do not
+`compiler/*.vl` gates (`refresh-compiler.sh` / `native-fixpoint.vl` / `lint-self.sh`) therefore do not
 apply and were not run; the doc-only PR runs the ordinary docs path. Sibling docs whose style this
 matches: `buffer-design.md` (the linear-memory tier this builds on), `flat-records-design.md`,
 `numeric-intrinsics.md`.

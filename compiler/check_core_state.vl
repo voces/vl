@@ -122,6 +122,7 @@ import {
 } from "./check_node_tys"
 import { noteExitArm, noteExitFirst, nullHolesReset } from "./check_null_holes"
 import { numAdoptReset } from "./check_num_adopt"
+import { jtReset, jtSettle } from "./check_jt_state"
 import {
   cexNegOperand,
   cexReported,
@@ -634,6 +635,21 @@ export let nodeAtomSrcHeld: {[i32]: boolean} = Map()
 // pair converts (an identity pair is read off `nodeCtxTyIx`); `numPairCode` of source and destination.
 export let nodeNumPair: {[i32]: i32} = Map()
 
+// Writes `t` as node `ix`'s destination, no box write naming its source: a delivery's write
+// outside a box (`ctxTyStampOne`), and each folded join term's.
+export function ctxPlainWrite(ix: i32, t: i32) {
+  while nodeCtxTyIx.length <= ix { nodeCtxTyIx.push(-1) }
+  nodeCtxTyIx[ix] = t
+  if nodeCtxFrom.length > 0 && nodeCtxFrom.has(ix) { nodeCtxFrom.delete(ix) }
+  return 0
+}
+
+// The join whose type a node's box write names, where `nodeCtxFrom` holds one; else -1.
+export function nodeCtxFromOf(ix: i32): i32 {
+  jtSettle(ix)
+  return nodeCtxFrom.get(ix) ?? -1
+}
+
 // The `null` a bare `as` hands back on a miss, per cast node: minted by the cast's check and
 // delivered to the enclosing function's result, so each instance's re-check records it.
 export let asMissNull: {[i32]: i32} = Map()
@@ -826,6 +842,14 @@ export function dstOpenBindsBump() { dstOpenBinds = dstOpenBinds + 1 }
 // function value signature costs the self-compile; `checkProgramPass` installs it.
 function checkerForceNone(_k: i32, _a: i32, _b: i32, _c: i32): i32 { return -1 }
 export let checkerForceFn: (k: i32, a: i32, b: i32, c: i32) => i32 = checkerForceNone
+// Whether node `ix` sits in an arm that never runs at the instance being re-checked and mints an
+// instance there, which the elaboration installs (`inst_live.vl:elabDeadAt`); it is not checked.
+function elabDeadNone(_ix: i32): boolean { return false }
+export let elabDeadNowFn: (ix: i32) => boolean = elabDeadNone
+export function elabDeadNowSet(f: (ix: i32) => boolean) {
+  elabDeadNowFn = f
+  return 0
+}
 // `checkNode(ix)`: checks node `ix` and answers its type index. The hot callers in
 // `check_demands.vl` and `check_relate_core.vl` read the slot directly, saving a call frame.
 export function checkNodeHook(ix: i32): i32 {
@@ -948,6 +972,7 @@ function checkerResetInferState() {
   nodeAtomSrcTyIx = sparseNew(-1)
   nodeAtomSrcHeld = Map()
   nodeNumPair = Map()
+  jtReset()
   asMissNull = Map()
   asInstMiss = Map()
   omitFieldNull = Map()
@@ -1513,6 +1538,7 @@ export function ctxFieldNameOf(ix: i32): string {
 
 // The destination type node `ix` is delivered at, or -1 where no delivery recorded one.
 export function nodeCtxTyIxOf(ix: i32): i32 {
+  jtSettle(ix)
   if ix < 0 || ix >= nodeCtxTyIx.length { return -1 }
   return nodeCtxTyIx[ix]
 }
@@ -1520,6 +1546,7 @@ export function nodeCtxTyIxOf(ix: i32): i32 {
 // Records `t` as the destination type the synthesized node `ix` is delivered at.
 export function nodeCtxTyDeliver(ix: i32, t: i32) {
   if ix < 0 || t < 0 { return 0 }
+  jtSettle(ix)
   while nodeCtxTyIx.length <= ix { nodeCtxTyIx.push(-1) }
   nodeCtxTyIx[ix] = t
   return 0
@@ -1548,7 +1575,10 @@ export function nodeAtomSrcTyIxOf(ix: i32): i32 {
 }
 
 // The converting numeric pair delivered node `ix` is fitted at, or -1 for a node with none.
-export function nodeNumPairOf(ix: i32): i32 { return nodeNumPair[ix] ?? -1 }
+export function nodeNumPairOf(ix: i32): i32 {
+  jtSettle(ix)
+  return nodeNumPair[ix] ?? -1
+}
 
 // The union node `ix` is delivered into, or -1 where no delivery at a union recorded one.
 export function nodeBoxTyIxOf(ix: i32): i32 {

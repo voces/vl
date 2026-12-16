@@ -731,7 +731,7 @@ the consumer that pays #1839's **raw** cost: 4,992 bytes for `std:str`'s 15 expo
 for `std:fs`'s 19. **Any "move it to std" proposal for compiler code owes a measured byte
 delta on the seed** — and there is now one: importing `std:array` into `compiler/format.vl`
 took the seed from **1,376,574 to 1,443,654 bytes, +67,080 (+4.9%)**, for one module. The
-second half of the price is **unmeasured**: whether `scripts/native-fixpoint.sh` still
+second half of the price is **unmeasured**: whether `scripts/native-fixpoint.vl` still
 converges with std in the graph, i.e. whether every std edit then perturbs the seed. That
 is the question a real proposal has to answer first.
 
@@ -923,7 +923,7 @@ anything in the `nodeTyIs*` / rep / classify / section families is emit-path and
 ### 8.7 Gates
 
 Candidates 1, 4 and 5 change how the compiler *decides*, not what it emits, so the primary
-correctness gate is byte-identity of the self-compile plus `scripts/native-fixpoint.sh`.
+correctness gate is byte-identity of the self-compile plus `scripts/native-fixpoint.vl`.
 Candidate 2 touches the rep layer, which makes `scripts/rep-fuzz-check.vl` **mandatory** —
 the corpus, the suites and the fixpoint are all blind to REJECT→MISMATCH.
 

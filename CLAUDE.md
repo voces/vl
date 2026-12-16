@@ -119,7 +119,8 @@ Why: [evidence](docs/internals/working-rules-evidence.md#std-review).
   full identity diff, the three-run L2 fuel comparison, the whole `vl_*` shard.
 * **Each proof runs once, and CI is the proof** (coordinator ruling, 2026-12-09, proof-latency §7
   items 1 to 3: about 75 of a change's 106 min were the same proof run again). Before its first
-  READY a lane runs only `scripts/ready-check.sh`, the 9-minute preflight; no base arms, no local
+  READY a lane runs only `vl run scripts/ready-check.vl`, the 9-minute preflight
+  (`scripts/ready-check.sh` remains until the switch is proven); no base arms, no local
   `gate.sh --fast`, native-align or fuel. After a fix commit, or a master merge with a mechanical
   resolution (lists, imports), it runs only `scripts/bookkeeping-preflight.vl` and says the
   resolution was mechanical. A reviewer or integration owner takes CI's reading and re-measures
@@ -169,7 +170,7 @@ The parts:
 2. The corpus alignment: `vl test tests/vl-align` (gate.sh's `ci-native` row; CI: the `ci-native`
    shards plus `ci-release-shape`). The seed-backed LSP and playground
    suites are `node --test` files under `tests/node/` (gate.sh's `node tests` row).
-3. `scripts/self-compile-pair.sh` (the fixpoint) and `scripts/lint-self.sh`, plus gate.sh's `tsc`
+3. `scripts/self-compile-pair.vl` (the fixpoint) and `scripts/lint-self.sh`, plus gate.sh's `tsc`
    row (`tsc --noEmit` over `tsconfig.json` and `lsp/tsconfig.json`) when a `.ts` file changes. **No test under `tests/` imports an assertion library**; failures
    `throw new Error` with want/got.
 4. `scripts/rep-fuzz-check.vl` — **mandatory** for anything touching the rep layer or the interner.

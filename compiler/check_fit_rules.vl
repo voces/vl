@@ -58,6 +58,8 @@ import {
   ImportDecl,
   Index,
   IsExpr,
+  JT_JOIN,
+  JT_LEAF,
   LetDecl,
   LoopVar,
   MatchExpr,
@@ -86,6 +88,7 @@ import {
   callHasTyArgs,
   callTyArgsOf,
   i32ToStr,
+  joinTail,
   letInitAt,
   nodeAt,
   nodeToks,
@@ -117,6 +120,7 @@ import {
   ctxElemNodes,
   ctxFieldNames,
   ctxFieldNodes,
+  ctxPlainWrite,
   inferObserved,
   inferObservedLit,
   inferObservedLitSet,
@@ -212,7 +216,7 @@ import {
   recCopyLitText,
   recStorageMsg,
 } from "./check_diag_text"
-import { joinWantAt } from "./check_expected"
+import { arrLitWantAt, joinWantAt, joinWantRoot } from "./check_expected"
 import {
   f32ArmPlainTy,
   f32JoinRevert,
@@ -296,6 +300,7 @@ import { calleeNamesDecl } from "./check_hand_back"
 import {
   coalFoldsToLeft,
   narrowedFromTyOf,
+  nodeTyFrameOn,
   nodeTyIx,
   nodeTyIxOf,
   nodeTyOf,
@@ -461,6 +466,7 @@ import {
   tyTestMemberFit,
   tyTestMembers,
   widenLitTy,
+  writeMemberTy,
 } from "./check_relate_core"
 import {
   IR_REC_NULL_ONLY,
@@ -486,6 +492,7 @@ import {
   noteNestView,
   noteScalarView,
   noteWidthView,
+  recordTestWarning,
   scalarViewPairs,
   scalarViewRoots,
 } from "./check_side_rows"
@@ -639,7 +646,18 @@ import {
   shapeAdaptWidthFieldSet,
 } from "./check_type_shape"
 import { objSigSame } from "./check_union_arm_msgs"
-import { mkJoinUnionTy, mkUnionTy, tyIsNumUnion } from "./check_union_mint"
+import { mkJoinUnionTy, mkUnionTy } from "./check_union_mint"
+import { jtSettle } from "./check_jt_state"
+import {
+  jtAtomInstall,
+  jtCandsInto,
+  jtLink,
+  jtTailCands,
+  jtTermAdd,
+  jtTermWrite,
+  numKindOfTy,
+  numPairStep,
+} from "./check_join_tail"
 import { isWideLitJoin, mkWideStrLitTy } from "./check_wide_lits"
 import {
   CW_OCC_ASG,
@@ -687,7 +705,15 @@ import {
   cwSlotWrittenValues,
   cwSoleReadInit,
 } from "./check_write_scan"
-import { Cex, cexLexeme, cexNeg, cexOfLexeme, cexOk } from "./const_exact"
+import {
+  Cex,
+  cexDiv,
+  cexLexeme,
+  cexNeg,
+  cexOfLexeme,
+  cexOk,
+  cexRem,
+} from "./const_exact"
 import { numLexFitsI32, numLexRadixBits } from "./emit_bignum"
 import { nodeLastTok } from "./fmt_util"
 import { i32ListHas, strListHas, strListIndexOf } from "./listutil"
@@ -697,6 +723,7 @@ import {
   arrElemValueTy,
   flattenVariantsInto,
   isNullTy,
+  isNumericPrimTy,
   nhOpen,
   nonNulTyOf,
   nonNullTy,
@@ -721,6 +748,15 @@ export function nullReadHoleTy(ix: i32, ty: i32): i32 {
   const st = narrowedFromTyOf(ix)
   if nhOpen(st) { return st }
   return ty
+}
+
+// Whether an un-annotated `const` initialised by `init`, typed `initTy`, binds `null` itself: no
+// write reaches a `const`, and a read narrowed to `null` reads the storage of its declared type
+// (an open hole a later write fills, or a nullable whose storage is no `null` unit), so is none.
+export function constBindsNull(kw: string, init: i32, initTy: i32): boolean {
+  if kw != "const" || init < 0 || !isNullTy(initTy) { return false }
+  const k = parenPeelIx(init)
+  return !(k >= 0 && narrowedFromTyOf(k) >= 0)
 }
 
 // `constrainEmpty` at a position that holds the source expression — the form every site that
@@ -978,6 +1014,87 @@ export function cexTryFoldBin(e: BinExpr, ix: i32): i32 {
     return 0
   }
   return cexFoldAt(ix)
+}
+
+// Judges the `/` or `%` `e`, of type `ty`, by its divisor (diagnostics.md D6.3, D6.4): an integer
+// divisor that is a constant equal to 0 is refused whatever the dividend, by the zero `cexDiv` and
+// `cexRem` refuse a constant dividend's fold by; a float one written as a zero literal warns.
+export function cexZeroDivisorCheck(e: BinExpr, ty: i32) {
+  if e.binOp != "/" && e.binOp != "%" { return 0 }
+  const p = tyScalarBasePrim(ty)
+  if p != "i32" && p != "i64" {
+    return cexFloatZeroDivisorWarn(e, p == "f32" || p == "f64")
+  }
+  const d = cexEvalAt(e.binRight, 0)
+  if !cexOk(d) || d.cxFloat { return 0 }
+  const one = cexOfLexeme("1")
+  const r = if e.binOp == "/" { cexDiv(one, d) } else { cexRem(one, d) }
+  if r.cxErr == "" { return 0 }
+  tErr(
+    "integer division by zero: the divisor of `"
+      + e.binOp
+      + "` is a constant equal to 0",
+    e.binRight,
+  )
+  return 0
+}
+
+// Warns a `/` or `%` whose divisor is written as a zero literal under parentheses and minus signs
+// (D6.3): a float spelling makes it a float division whatever the operand's type, an integer one
+// only at a float operator (`atFloat`). A named or computed divisor may be zero on purpose.
+function cexFloatZeroDivisorWarn(e: BinExpr, atFloat: boolean) {
+  let k = parenPeelIx(e.binRight)
+  while k >= 0 && k < P.nodes.length {
+    const n = nodeAt(k)
+    if !(n is Unary) { break }
+    if n.unOp != "-" { return 0 }
+    k = parenPeelIx(n.unArg)
+  }
+  if k < 0 || k >= P.nodes.length { return 0 }
+  const lit = nodeAt(k)
+  if !(lit is NumLit) { return 0 }
+  // A tree or a `const` read the fold rewrote to its literal is not a literal as written.
+  const tk = findingStartTok(k)
+  if tk < 0 || P.toks[tk].kind != "NUMBER" || cexFoldedFrom(k) != "" {
+    return 0
+  }
+  const z = cexZeroLexKind(lit.numText)
+  if z == 0 || z == 1 && !atFloat { return 0 }
+  recordTestWarning(
+    e.binRight,
+    "divide-by-zero",
+    "dividing by `0.0` gives Infinity or NaN",
+  )
+  return 0
+}
+
+// 2 when the lexeme `t` writes zero as a float (`0.0`, `0e5`, `0f`), 1 as an integer (`0`, `0x0`),
+// else 0: its digits decide, so a literal that only rounds to zero (`1e-400`) is not one.
+function cexZeroLexKind(t: string): i32 {
+  let i = 0
+  let radix = false
+  if t.length > 2 && t[0] == '0' {
+    const c = t[1]
+    radix = c == 'x' || c == 'X' || c == 'b' || c == 'B' || c == 'o' || c == 'O'
+    if radix { i = 2 }
+  }
+  let float = false
+  let zero = false
+  while i < t.length {
+    const c = t[i]
+    if !radix && (c == 'e' || c == 'E') { return if zero { 2 } else { 0 } }
+    if c == '0' {
+      zero = true
+    } else if !radix
+      && (c == '.' || c == 'f' || c == 'F' || c == 'd' || c == 'D') {
+      float = true
+    } else if c != '_' {
+      return 0
+    }
+    i = i + 1
+  }
+  if !zero { return 0 }
+  return if float { 2 } else { 1 }
 }
 
 // Fold the tree at `ix`, whose shape is a constant tree's.
@@ -9646,7 +9763,10 @@ export function litJoinOf(ix: i32, join: i32, arms: i32[], tys: i32[]): i32 {
   }
   const jw = if banked >= 0 { banked } else { own }
   if jw < 0 || join < 0 || tyHasTyVar(jw) { return -1 }
-  if assignable(join, jw) && !joinWidensAMember(jw, join, tys) { return -1 }
+  const root = joinWantRoot.get(ix) ?? false
+  if assignable(join, jw) && !joinWidensAMember(jw, join, arms, tys, root) {
+    return -1
+  }
   if tyHasNullMember(jw) { return -1 }
   let nul = false
   let i = 0
@@ -9739,19 +9859,77 @@ function leafStrLitText(ix: i32, out: string[]): boolean {
   return true
 }
 
-// Whether a non-null arm of `tys` is a member of union `jw` but not of `join`: the join fits
-// `jw` only by widening that arm, and a union destination delivers each arm at its member.
-function joinWidensAMember(jw: i32, join: i32, tys: i32[]): boolean {
+// The element type of the list destination list literal `ix` is delivered to, when an element
+// lands on another member of it than the elements' joined `elemTy` (`joinWidensAMember`) and each
+// fits it: the elements are then delivered one by one, as a join's arms are; else -1.
+export function listElemsTakeWant(
+  ix: i32,
+  elems: i32[],
+  ets: i32[],
+  elemTy: i32,
+): i32 {
+  const want = arrLitWantAt.get(ix) ?? -1
+  if want < 0 || elemTy < 0 { return -1 }
+  const wa = tyAt(nonNullTy(want))
+  if !(wa is TyArray) { return -1 }
+  const we = tyElemOf(wa)
+  if we < 0 || !joinWidensAMember(nonNullTy(we), elemTy, elems, ets, true) {
+    return -1
+  }
+  let i = 0
+  while i < elems.length {
+    if ets[i] != TY_NULL && !joinArmFits(elems[i], ets[i], we) { return -1 }
+    i = i + 1
+  }
+  // Typed by its destination, so the annotation is not redundant (`joinTypedByWant`).
+  joinByWant.set(ix, true)
+  return we
+}
+
+// Whether a non-null arm of `tys` is a member of union `jw` but not of `join`, or, at a join the
+// destination `jw` reaches directly (`root`), an arm `writeMemberTy` lands on another member of
+// `jw` than the join's own number, an integer literal arm by its literal type (spec T3.1, T3.6): the
+// join fits `jw` only by widening that arm, and a union destination delivers each arm at its member.
+function joinWidensAMember(
+  jw: i32,
+  join: i32,
+  arms: i32[],
+  tys: i32[],
+  root: boolean,
+): boolean {
   if jw >= T.tys.length || !(tyAt(jw) is TyUnion) { return false }
   const ms: i32[] = []
   flattenVariantsInto(jw, ms)
   const js: i32[] = []
   flattenVariantsInto(join, js)
-  for t in tys {
-    if t < 0 || t == TY_NULL || tyInMembers(t, js) { continue }
-    if tyInMembers(t, ms) { return true }
+  const jm = if root && isNumericPrimTy(join) { writeMemberTy(jw, join) } else { jw }
+  const perArm = jm != jw
+  let i = 0
+  while i < tys.length {
+    const t = tys[i]
+    if t >= 0 && t != TY_NULL && !membersIn(t, js) && membersIn(t, ms) {
+      return true
+    }
+    if perArm && t >= 0 && t != TY_NULL {
+      const lt = litTyOfExpr(joinArmTail(arms[i]))
+      const am = writeMemberTy(jw, if lt >= 0 { lt } else { t })
+      if am != jw && !tySame(am, jm) { return true }
+    }
+    i = i + 1
   }
   return false
+}
+
+// Whether `t`, or every member of it as a union, is one of `ms` by sealed identity.
+function membersIn(t: i32, ms: i32[]): boolean {
+  if tyInMembers(t, ms) { return true }
+  if !(tyAt(t) is TyUnion) { return false }
+  const ts: i32[] = []
+  flattenVariantsInto(t, ts)
+  for m in ts {
+    if !tyInMembers(m, ms) { return false }
+  }
+  return true
 }
 
 // Whether `t` is one of `ms` by sealed identity.
@@ -10366,10 +10544,15 @@ export function adoptLitAtNode(x: i32, dstTy: i32, dn: i32) {
 // Delivers the join arm `x` to the join's type `dstTy`: each literal it ends in, through nested
 // joins, is stamped, and each read of a binding is queued, so a binding holding a literal adopts.
 export function adoptArmAt(x: i32, dstTy: i32) {
+  const leaves: i32[] = []
+  return adoptArmLeaves(x, dstTy, leaves)
+}
+
+// `adoptArmAt`, its arm's candidate leaves (`jtTailCands`) left in `leaves`.
+function adoptArmLeaves(x: i32, dstTy: i32, leaves: i32[]) {
   adoptLitAt(x, dstTy)
   if x < 0 || x >= P.nodes.length { return 0 }
-  const leaves: i32[] = []
-  tailValueLeaves(x, leaves)
+  jtTailCands(x, leaves)
   for lf in leaves {
     if lf != x { adoptLitAt(lf, dstTy) }
     const p = cwPeelValue(lf)
@@ -10414,10 +10597,8 @@ export function adoptJoinArmAt(x: i32, dstTy: i32, j: i32) {
 }
 
 function adoptJoinArmIn(x: i32, dstTy: i32) {
-  adoptArmAt(x, dstTy)
-  if x < 0 || x >= P.nodes.length { return 0 }
   const leaves: i32[] = []
-  tailValueLeaves(x, leaves)
+  adoptArmLeaves(x, dstTy, leaves)
   for lf in leaves {
     const p = cwPeelValue(lf)
     const own = if p >= 0 && p < P.nodes.length && nodeAt(p) is Call { nodeTyIxOf(p) } else { -1 }
@@ -10544,7 +10725,12 @@ export function repStampableLit(x: i32): boolean {
   if pn is BinExpr && pn.binOp == "??" {
     return repStampableLit(pn.binLeft) || repStampableLit(pn.binRight)
   }
-  const leaves = if valueJoinAt(x) < 0 { [parenPeelIx(x)] } else { valueTailLeaves(x) }
+  const leaves: i32[] = []
+  if valueJoinAt(x) < 0 {
+    leaves.push(parenPeelIx(x))
+  } else {
+    jtTailCands(x, leaves)
+  }
   for l in leaves {
     if freshLitValue(l) && !freshSetCall(l) { return true }
   }
@@ -10755,6 +10941,13 @@ export function recordLeafCtxTy(ix: i32, t: i32): i32 {
   const e = nodeAt(ix)
   if e is Paren { return recordCtxTy(e.parInner, t) }
   if !(e is IfStmt || e is Block || e is MatchExpr) { return 0 }
+  if !elabCapLive() {
+    const ents: i32[] = []
+    const kinds: i32[] = []
+    joinTail(ix, false, ents, kinds, null)
+    jtLink(ix, ents, kinds)
+    if jtTermOk(t) { return joinTermAt(ix, t, ents, kinds) }
+  }
   const spine: i32[] = []
   const leaves: i32[] = []
   valueTailSplit(ix, spine, leaves)
@@ -10767,12 +10960,53 @@ export function recordLeafCtxTy(ix: i32, t: i32): i32 {
   return 1
 }
 
+// Whether a join's delivery at `t` is one term on the join (join-tail): the program's check, at a
+// closed type that is no union, where each node under the join takes it alike. Exactly the domain
+// of `jtTermWrite`, the per-term step a delivery there writes (`ctxTyStampOne`).
+function jtTermOk(t: i32): boolean {
+  return !templateMuted
+    && !nodeTyFrameOn()
+    && !tyIsUnionDst(t)
+    && !boxTyOpen(t)
+    && tyDeliveryHole(t) < 0
+}
+
+// `recordLeafCtxTy` of join `ix` as a term: its direct tail `ents` (kinds `kinds`) is stamped, and
+// each node under an inner join folds the term, a call among them delivered here too.
+function joinTermAt(ix: i32, t: i32, ents: i32[], kinds: i32[]): i32 {
+  jtTermAdd(ix, t)
+  let i = 0
+  while i < ents.length {
+    if kinds[i] != JT_LEAF { ctxTyStamp(ents[i], t) }
+    i = i + 1
+  }
+  i = 0
+  while i < ents.length {
+    if kinds[i] == JT_LEAF {
+      ctxTyStamp(ents[i], t)
+    } else if kinds[i] == JT_JOIN {
+      const cs: i32[] = []
+      jtCandsInto(ents[i], cs)
+      for c in cs { ctxTyDeliverAt(c, t) }
+    }
+    i = i + 1
+  }
+  return 1
+}
+
 // Records `t` as the destination type node `ix` is delivered at, at the template; an instance
 // reads it as a term (inst). A re-check keeps its own only for `numPairStamp`.
 function ctxTyStamp(ix: i32, t: i32): i32 {
   // The nodes a `?.` read's rewrite puts in its place are delivered where the read is.
   for op in optReadParts[ix] ?? [] { ctxTyStampOne(op, t) }
   const r = ctxTyStampOne(ix, t)
+  if !elabCapLive() { ctxTyDeliverAt(ix, t) }
+  return r
+}
+
+// What a delivery of `ix` at `t` records beyond its own facts: a call's adoption, and a
+// literal's parts at a hole.
+function ctxTyDeliverAt(ix: i32, t: i32) {
   if !elabCapLive() {
     adoptCallAt(ix, adoptOwnTy(parenPeelIx(ix)), t)
     // A call whose callee hands back only literals is built where it is delivered (built-ty).
@@ -10788,7 +11022,7 @@ function ctxTyStamp(ix: i32, t: i32): i32 {
       litLeavesCtxAtHole(ix, h)
     }
   }
-  return r
+  return 0
 }
 
 // Whether a value `ix` ends in, through its joins' tails, is a list or record literal with a part
@@ -10860,8 +11094,14 @@ function joinEndsInLit(ix: i32): boolean {
 
 // `ctxTyStamp` for node `ix` alone.
 function ctxTyStampOne(ix: i32, t: i32): i32 {
-  const isBox = tyIsUnionDst(t)
+  jtSettle(ix)
   const live = elabCapLive()
+  if !live && jtTermOk(t) {
+    atomSrcStamp(ix)
+    jtTermWrite(ix, t)
+    return 1
+  }
+  const isBox = tyIsUnionDst(t)
   // At the template a destination open under substitution is a box an instance may make.
   const openBox = !isBox && !live && boxTyOpen(t)
   if isBox || openBox { boxExitsStamp(ix, t) }
@@ -10879,12 +11119,12 @@ function ctxTyStampOne(ix: i32, t: i32): i32 {
   ) {
     return 1
   }
-  while nodeCtxTyIx.length <= ix { nodeCtxTyIx.push(-1) }
-  nodeCtxTyIx[ix] = t
   if boxWriteSrc >= 0 && (openBox || isBox && boxTyOpen(t)) {
+    while nodeCtxTyIx.length <= ix { nodeCtxTyIx.push(-1) }
+    nodeCtxTyIx[ix] = t
     nodeCtxFrom[ix] = boxWriteSrc
-  } else if nodeCtxFrom.length > 0 && nodeCtxFrom.has(ix) {
-    nodeCtxFrom.delete(ix)
+  } else {
+    ctxPlainWrite(ix, t)
   }
   if isBox || openBox { boxTyStamp(ix, t) }
   return 1
@@ -10893,20 +11133,30 @@ function ctxTyStampOne(ix: i32, t: i32): i32 {
 // Records the literal set delivered or read node `ix` holds, where its value is one: the instance's
 // type where an elaboration re-checks it, else the program's. The final check's write stands.
 export function atomSrcStamp(ix: i32): i32 {
-  const live = elabCapLive()
+  return atomSrcStampAt(ix, elabCapLive())
+}
+
+// `atomSrcStamp` at the template, for a join term folded into node `ix` (join-tail).
+function atomSrcRefold(ix: i32): i32 { return atomSrcStampAt(ix, false) }
+
+// `atomSrcStamp`, in an instance's re-check where `live`.
+function atomSrcStampAt(ix: i32, live: boolean): i32 {
   if nodeAtomSrcHeld.has(ix) { return 0 }
   let src = if live { elabCapTy[ix] ?? nodeTyIxOf(ix) } else { nodeTyIxOf(ix) }
   if !tyIsAtomSet(src) { src = constLitSetReadTy(ix) }
-  if !tyIsAtomSet(src) { src = asgValueSetTy(ix) }
-  return atomSrcStampAs(ix, src)
+  if !tyIsAtomSet(src) { src = asgValueSetTy(ix, live) }
+  if !tyIsAtomSet(src) { return 0 }
+  if live { return 1 }
+  sparseSet(nodeAtomSrcTyIx, ix, src)
+  return 1
 }
 
 // The set an assignment `ix` yields when its target holds a literal set, whatever its right side
 // reads as; -1 for any other node.
-function asgValueSetTy(ix: i32): i32 {
+function asgValueSetTy(ix: i32, live: boolean): i32 {
   const e = nodeAt(ix)
   if !(e is BinExpr) || e.binOp != "=" { return -1 }
-  const t = if elabCapLive() { elabCapTy[e.binLeft] ?? nodeTyIxOf(e.binLeft) } else { nodeTyIxOf(e.binLeft) }
+  const t = if live { elabCapTy[e.binLeft] ?? nodeTyIxOf(e.binLeft) } else { nodeTyIxOf(e.binLeft) }
   return if tyIsAtomSet(t) { t } else { -1 }
 }
 
@@ -10945,42 +11195,26 @@ function constLitSetReadTy(ix: i32): i32 {
   return if dn is LetDecl { nodeCtxTyIxOf(dn.letInit) } else { -1 }
 }
 
-// The numeric kind of type `t`: 1 `i32`, 2 `u8`, 3 `i64`, 4 `f64`, 5 `f32`, 6 a union of numbers,
-// 0 anything else.
-function numKindOfTy(t: i32): i32 {
-  if t < 0 || t >= T.tys.length { return 0 }
-  const p = primNameOf(t)
-  if p == "i32" { return 1 }
-  if p == "u8" { return 2 }
-  if p == "i64" { return 3 }
-  if p == "f64" { return 4 }
-  if p == "f32" { return 5 }
-  if tyIsNumUnion(t) { return 6 }
-  return 0
-}
-
 // Records at the template the numeric pair node `ix` is delivered at, where `t` is a wide number:
 // `src * 8 + dst` of their `numKindOfTy`. Only a converting pair is stored, an identity pair only
 // over one the ctx record cannot rebuild. Runs before the ctx write, so the ctx it reads is the
 // previous stamp's; the final check's write stands. An instance's pair is the site's widening.
 function numPairStamp(ix: i32, t: i32): i32 {
   if elabCapLive() { return 0 }
-  const has = nodeNumPair.has(ix)
   const dk = numKindOfTy(t)
   if dk < 3 || dk > 5 {
     // A number boxed into a union is boxed at the arm that holds it (`numUnionPairOf`).
     const uk = numUnionPairOf(nodeTyIxOf(ix), t)
     if uk > 0 { return numCodeStamp(ix, uk) }
-    // A later non-wide stamp would hide an identity pair the previous wide ctx implied.
-    if has { return 0 }
-    const pk = numKindOfTy(nodeCtxTyIxOf(ix))
-    if pk < 3 || pk > 5 { return 0 }
-    nodeNumPair[ix] = pk * 9
-    return 1
   }
-  const sk = numKindOfTy(nodeTyIxOf(ix))
-  if sk == dk && !has { return 1 }
-  nodeNumPair[ix] = sk * 8 + dk
+  const pair = numPairStep(
+    numKindOfTy(nodeTyIxOf(ix)),
+    nodeCtxTyIxOf(ix),
+    nodeNumPair[ix] ?? -1,
+    t,
+  )
+  if pair < 0 { return 0 }
+  nodeNumPair[ix] = pair
   return 1
 }
 
@@ -11054,6 +11288,7 @@ export function binOperandsStamp(n: BinExpr): i32 {
 // Records node `ix`'s identity numeric pair at its own type, where that is a wide number and the
 // node holds no pair yet. Returns 1 where recorded.
 function numOwnStamp(ix: i32): i32 {
+  jtSettle(ix)
   const has = nodeNumPair.has(ix)
   const k = numKindOfTy(numOperandTyOrRow(ix))
   if has || k < 3 || k > 5 { return 0 }
@@ -11077,18 +11312,40 @@ export function numExitsStamp(xs: i32[], tys: i32[], t: i32): i32 {
 // and no check of its own delivers its leaves. Returns 0.
 export function numInnerJoinsStamp(ix: i32, t: i32): i32 {
   if (inferQuiet && !elabCapLive()) || !tyIsUnionDst(t) { return 0 }
-  const spine: i32[] = []
-  const leaves: i32[] = []
-  valueTailSplit(ix, spine, leaves)
-  for j in spine {
-    const jt = numOperandTy(j)
-    const jk = numKindOfTy(jt)
-    if j != ix && jk >= 3 && jk <= 5 {
-      const s2: i32[] = []
-      const l2: i32[] = []
-      valueTailSplit(j, s2, l2)
-      for l in l2 { numDeliverStamp(l, numOperandTy(l), jt) }
+  return numInnerJoinsAt(ix, ix, -1)
+}
+
+// `numInnerJoinsStamp` over join `x`'s tail (`joinTail`) below `root`: each leaf takes the pair
+// into the innermost inner join or link typed a wide number, `wide` (-1 for none) above `x`.
+function numInnerJoinsAt(x: i32, root: i32, wide: i32): i32 {
+  const ents: i32[] = []
+  const kinds: i32[] = []
+  const ends: i32[] = []
+  joinTail(x, false, ents, kinds, ends)
+  const upTo: i32[] = []
+  const upTy: i32[] = []
+  let i = 0
+  while i < ents.length {
+    while upTo.length > 0 && i >= upTo[upTo.length - 1] {
+      upTo.pop()
+      upTy.pop()
     }
+    const cur = if upTy.length > 0 { upTy[upTy.length - 1] } else { wide }
+    const at = ents[i]
+    if kinds[i] == JT_LEAF {
+      if cur >= 0 { numDeliverStamp(at, numOperandTy(at), cur) }
+    } else {
+      const jt = numOperandTy(at)
+      const jk = numKindOfTy(jt)
+      const w = if at != root && jk >= 3 && jk <= 5 { jt } else { cur }
+      if kinds[i] == JT_JOIN {
+        numInnerJoinsAt(at, root, w)
+      } else {
+        upTo.push(ends[i])
+        upTy.push(w)
+      }
+    }
+    i = i + 1
   }
   return 0
 }
@@ -11160,6 +11417,7 @@ function numUnionPairOf(src: i32, t: i32): i32 {
 // Returns 1 where recorded.
 export function numBoxedStamp(ix: i32, hit: i32, t: i32): i32 {
   if ix < 0 || (inferQuiet && !elabCapLive()) { return 0 }
+  jtSettle(ix)
   if !tyIsUnionDst(t) {
     const has = nodeNumPair.has(ix)
     if has { return 0 }
@@ -11188,6 +11446,7 @@ export function numDeliverStamp(ix: i32, src: i32, dst: i32): i32 {
 // Stores numeric pair `code` for node `ix`: the instance's where an elaboration re-checks it.
 function numCodeStamp(ix: i32, code: i32): i32 {
   if elabCapLive() { return 0 }
+  jtSettle(ix)
   nodeNumPair[ix] = code
   return 1
 }
@@ -11225,6 +11484,7 @@ let boxWriteSrc = -1
 // Forgets the join a write in progress names, before every compile (`checkStateReset`).
 export function checkFitRulesStateReset() {
   boxWriteSrc = -1
+  jtAtomInstall(atomSrcRefold)
   return 0
 }
 

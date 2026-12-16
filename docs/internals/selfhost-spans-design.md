@@ -65,7 +65,7 @@ Two structural differences make a verbatim port impossible in the self-host:
    token's INDEX in the stream (the unit the cursor and parser diagnostics use).
    Because VL has no module system, the build concatenates the modules and the
    lexer's `Tok`/`Diag`/`advance` are RENAMED to `LexTok`/`LexDiag`/`lexAdvance`
-   (`refresh-compiler.sh`, `native-fixpoint.sh`) to avoid colliding
+   (`refresh-compiler.sh`, `native-fixpoint.vl`) to avoid colliding
    with `ast.vl`'s names. So a **bridge** converts the `LexTok` stream into the
    parser's `Tok` stream — and that bridge is where positions were being dropped.
 
@@ -177,7 +177,7 @@ emitter never sees tokens, so it cannot perturb emitted bytes.
 |------|--------|--------|--------|--------|
 | Goldens byte-identical (`selfhost_emit_fixpoint_test.ts`) | NONE — tokens never reach the emitter; positions are dropped before emit | NONE — `pos` is an internal AST field the emitter ignores; emitted TYPES are interned by the program's OWN structs, not the compiler's AST node structs | NONE — diagnostics only | HIGH — must not change emitted code bytes; source map must be a side channel |
 | Full/self fixpoint (`selfhost_emit_fullfixpoint_test.ts`, `selfhost_self_typecheck_test.ts`) | LOW — the compiler's own wasm shape changes (the `Tok` struct gains fields) but stage2 and stage3 are emitted by the SAME compiler, so they stay byte-identical to each other; self-typecheck must accept the new literals (it does — see results) | MEDIUM — adds a field to 33 node structs → the compiler's self-emitted wasm changes shape consistently across stages (still self-consistent), but the larger surface raises the chance of a checker corner (e.g. a narrowed `is` arm reading a now-wider struct) | LOW — `TDiag` field additions only | LOW–MEDIUM |
-| Native fixpoint (`scripts/native-fixpoint.sh`, stage3==stage4) | LOW — same reasoning as full fixpoint; the driver bridge is single-sourced so seed and self-rebuild agree | MEDIUM — as above | LOW | LOW–MEDIUM |
+| Native fixpoint (`scripts/native-fixpoint.vl`, stage3==stage4) | LOW — same reasoning as full fixpoint; the driver bridge is single-sourced so seed and self-rebuild agree | MEDIUM — as above | LOW | LOW–MEDIUM |
 | Full suite + `deno lint` | LOW — mechanical literal updates across 14 files | MEDIUM — 33 constructors + ~43 call sites | LOW | MEDIUM |
 
 ### Key risk facts established by reading the code
@@ -229,7 +229,7 @@ diagnostics wiring). Every gate GREEN:
   byte-identical; self-typecheck zero diagnostics).
 - **Native fixpoint** — built `scripts/vl-host` (`cargo build --release`, ok) + seed
   (`scripts/fetch-seed.sh` → `build/vl-compiler.wasm`,
-  153809 bytes), then `./scripts/native-fixpoint.sh`:
+  153809 bytes), then `vl run scripts/native-fixpoint.vl`:
   `NATIVE FIXPOINT HOLDS: stage3 == stage4 byte-for-byte (224664 bytes)`.
 - **Native corpus alignment** — `SELFHOST_NATIVE_ALIGN=1 deno test -A --no-check
   tests/vl-align/native_align.test.vl`: 207 passed / 0 failed.
