@@ -184,7 +184,7 @@ row_mem() {
     "rep-fuzz") echo 1600 ;;
     "oracle cases") echo 1200 ;;
     "typed generator") echo 1200 ;;
-    "deno task test") echo 4300 ;;
+    "corpus oracle") echo 4300 ;;
     "plumb-shape cost") echo 1400 ;;
     "scaling shape") echo 1000 ;;
     "capability probes"|"kind-ladder sets") echo 800 ;;
@@ -212,7 +212,7 @@ else now() { perl -MTime::HiRes=time -e 'printf "%.6f\n", time'; }; fi
 # (`--cold` or ROW_CACHE=0 turns it off; the full gate and CI never use it). Not cached: a row that times, or
 # whose command is a function (its body is not in the command line), or that writes a tracked file (`vl scripts tests`
 # rewrites CHANGELOG.md; row-cache.sh refuses such a row).
-CACHED_ROWS="|deno task test|oracle cases|late demands|node tests|node meta tests|vl tests|vl opt tests|row fit|lint-self + fmt|typed generator|tsc|deno lint|"
+CACHED_ROWS="|corpus oracle|oracle cases|late demands|node tests|node meta tests|vl tests|vl opt tests|row fit|lint-self + fmt|typed generator|tsc|deno lint|"
 run() { if [ "$FAST" = 1 ] && [[ "$SLOW_ROWS" == *"|$1|"* ]]; then SKIPPED+=("$1"); return 0; fi
         local n="$1"; NAMES+=("$n"); MEMS+=("$(row_mem "$n")"); shift
         if [ "$FAST" = 1 ] && [ "${ROW_CACHE:-1}" != 0 ] && [[ "$CACHED_ROWS" == *"|$n|"* ]]; then
@@ -243,16 +243,15 @@ cpusec() { local tot=0 p m x
            for p in "$@"; do m=${p%%m*}; x=${p#*m}; x=${x%s}; tot=$(awk -v t="$tot" -v m="$m" -v x="$x" 'BEGIN { print t + m * 60 + x }'); done
            printf '%s' "$tot"; }
 
-# THE CORPUS ORACLE (tests/cases_wasm_{0..3}_test.ts) is the V8 face of the ~5,300-fixture
-# tests/cases corpus, and it carries the corpus's content here: @error message text and spans,
-# @warning/@hint/@info, and an error-tier lint on a case that declares none. Neither face covers
-# the other: ci-native's tests/vl-align/native_align.test.vl alone grades the CLI's diagnostic STAGE
-# and the whole-graph `vl check` of a multi-file case (a mutation of each reds one face only).
-# GATE_V8_CORPUS=0 drops the oracle from row 1 (checks-suites runs it in CI).
-ORACLE=$(ls tests/cases_wasm_*_test.ts | paste -sd, -)
-ROW1_IGNORE=()
-[ "${GATE_V8_CORPUS:-1}" = 1 ] || ROW1_IGNORE=(--ignore="$ORACLE")
-run "deno task test"           deno test --preload tests/support/signal_guard.ts -A --no-check --parallel "${ROW1_IGNORE[@]}" tests/
+# THE CORPUS ORACLE (`vl test` over tests/vl-oracle, scripts/lib/corpus-oracle.vl) grades the
+# ~11,000-case tests/cases corpus in full and carries its content: @error message text and spans,
+# @warning/@hint/@info, and an error-tier lint on a case that declares none. Neither it nor
+# ci-native covers the other: tests/vl-align/native_align.test.vl alone grades the CLI's diagnostic
+# STAGE and the whole-graph `vl check` of a multi-file case (a mutation of each reds one face only).
+# GATE_V8_CORPUS=0 skips it (checks-suites runs it in CI).
+if [ "${GATE_V8_CORPUS:-1}" = 1 ]; then
+  run "corpus oracle"           env VL_WASM_TOOLS= bash scripts/vl-test.sh "" "" tests/vl-oracle
+fi
 # The corpus alignment: `vl test` over tests/vl-align (scripts/lib/directives.vl).
 run "ci-native"                env VL_WASM_TOOLS= bash scripts/vl-test.sh "" "" tests/vl-align
 # tsc --noEmit over the root tree and lsp/ (deno-deprecation.md, "Typecheck and lint"). The
