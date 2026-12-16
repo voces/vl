@@ -20,7 +20,7 @@ arena, so every penalty measured here is a lower bound for a laptop-class 16 to 
 | `scripts/perf/wall-ab.vl` | two commands run interleaved: per-arm median, min and max of wall and CPU, the Hodges-Lehmann shift with its exact 95% interval, and the exact Mann-Whitney p (§2.1) |
 | `scripts/perf/cache-reading.vl` | one compile under Cachegrind with fixed caches: instructions, data references, L1 and LL misses; deterministic (§5) |
 
-Profiles: `scripts/perf/guest-profile.sh` builds the `--names` seed. The fuel profile is the
+Profiles: `scripts/perf/guest-profile.vl` builds the `--names` seed. The fuel profile is the
 same build under `VL_FUEL=1 VL_PROFILE_GUEST_FUEL=1`. Self-compile at master `b2104017`:
 132.92G fuel, 41 to 42 s wall, 30 collections, 1.53 GB peak live.
 
