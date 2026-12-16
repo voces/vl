@@ -24,6 +24,12 @@ import { completion, initLsp } from "../../playground/src/lspAdapter.ts";
 import { createWasmChecker, type Exports } from "../../lsp/src/wasmChecker.ts";
 import { wrapStdReader } from "../../lsp/src/editorText.ts";
 
+// The compiler's resolver, which an import edit's specifier is checked against
+// (`WasmChecker.resolveSpecifier`); these helpers need a seed for it.
+const resolveSeed = SEED_SKIP ? undefined : loadWasmChecker(COMPILER, () => {});
+const resolve = (spec: string, from: string): string =>
+  resolveSeed?.resolveSpecifier(spec, from) ?? "";
+
 const SEED = COMPILER;
 const seedExists = !SEED_SKIP;
 const ignore = !seedExists;
@@ -71,7 +77,7 @@ const candidates = async (): Promise<UfcsCandidate[]> => {
 // The candidates as the completion pass renders them: nothing is `taken` by a field scan
 // here, and every candidate is local, so no item carries an import edit.
 const items = async (): Promise<Completion[]> =>
-  ufcsCompletions(SRC, "/tmp/x.vl", await candidates(), () => false);
+  ufcsCompletions(SRC, "/tmp/x.vl", await candidates(), () => false, resolve);
 
 const docOf = (cs: Completion[], name: string): string | undefined => {
   const c = cs.find((x) => x.name === name);
@@ -117,7 +123,7 @@ test("ufcs docs: a trailing `///` documents nothing", { skip: ignore }, async ()
   ].join("\n");
   const checker = loadWasmChecker(SEED, () => {})!;
   const cands = await checker.ufcsCandidatesAt(src, "/tmp/x.vl", noSiblings, 4, 6);
-  const cs = ufcsCompletions(src, "/tmp/x.vl", cands, () => false);
+  const cs = ufcsCompletions(src, "/tmp/x.vl", cands, () => false, resolve);
   for (const name of ["tail", "after"]) {
     const got = docOf(cs, name);
     if (got !== undefined) {
@@ -206,7 +212,7 @@ test("ufcs docs: an `import` does not silence the panel (D1863)", { skip: ignore
       MM_RECV.line,
       MM_RECV.character,
     );
-    return ufcsCompletions(src, "/tmp/main.vl", cands, () => false)
+    return ufcsCompletions(src, "/tmp/main.vl", cands, () => false, resolve)
       .find((c) => c.name === "twice")?.doc;
   };
   const solo = await docOf(MM_SOLO, noSiblings);
@@ -256,7 +262,7 @@ test("ufcs docs: the playground offers the method, with its prose", { skip: igno
 
 // ── the helper, without a seed ───────────────────────────────────────────────
 
-test("ufcs docs: ufcsCompletions carries `doc` through, absent and present", () => {
+test("ufcs docs: ufcsCompletions carries `doc` through, absent and present", { skip: SEED_SKIP }, () => {
   const cs = ufcsCompletions(
     "print(1)\n",
     "/tmp/x.vl",
@@ -265,6 +271,7 @@ test("ufcs docs: ufcsCompletions carries `doc` through, absent and present", () 
       { name: "b", detail: "() => i32", moduleKey: "" },
     ],
     () => false,
+    resolve,
   );
   const a = cs.find((c) => c.name === "a");
   const b = cs.find((c) => c.name === "b");

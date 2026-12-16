@@ -1560,36 +1560,10 @@ const escapeRegExp = (s: string): string =>
   s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /**
- * Resolve an import specifier written in the module at `fromKey` to a module
- * key, or `""` for a kind the compiler's resolver rejects. A pure-string-math
- * mirror of `modResolveSpecifier` (`compiler/driver.vl`): a well-formed `std:`
- * specifier IS its key (verbatim); a relative specifier resolves against
- * `fromKey`'s directory with `.`/`..` normalization and `.vl` appended;
- * everything else (bare specifiers, a backslash anywhere, relative-inside-std)
- * is unresolvable. `tests/node/lsp_rename_wasm.ts` holds it to the seed.
+ * The compiler's resolver as the editor asks it (`WasmChecker.resolveSpecifier`): the module
+ * key a specifier written in the module at `fromKey` names, or `""` for one it refuses.
  */
-export const resolveImportSpecifier = (spec: string, fromKey: string): string => {
-  if (/^std:[a-z0-9_]+(\/[a-z0-9_]+)*$/.test(spec)) return spec;
-  if (!spec.startsWith("./") && !spec.startsWith("../")) return "";
-  if (spec.includes("\\")) return "";
-  if (isStdKey(fromKey)) return "";
-  const slash = fromKey.lastIndexOf("/");
-  const base = slash >= 0 ? fromKey.slice(0, slash) : "";
-  const joined = base !== "" ? `${base}/${spec}` : spec;
-  // Normalize, collapsing `.` and `..` segments (leading `..` that escape the
-  // root are kept — the key stays distinct and the reader won't find it).
-  const absolute = joined.startsWith("/");
-  const segs: string[] = [];
-  for (const seg of joined.split("/")) {
-    if (seg === "" || seg === ".") continue;
-    if (seg === ".." && segs.length > 0 && segs[segs.length - 1] !== "..") {
-      segs.pop();
-    } else {
-      segs.push(seg);
-    }
-  }
-  return (absolute ? "/" : "") + segs.join("/") + ".vl";
-};
+export type SpecResolver = (spec: string, fromKey: string) => string;
 
 /**
  * The edit that makes `name` (exported by the module at `moduleKey`) imported
@@ -1753,7 +1727,7 @@ export const ufcsProbeSource = (
  * that key is what the checker reports a UFCS candidate's module as. Writing the
  * key into an import statement produces a specifier the compiler rejects (a bare
  * one), which is a wrong edit rather than a missing one — so this is the inverse
- * of `resolveImportSpecifier`, and it is asked BEFORE any import is written.
+ * of the compiler's resolver (`resolve`), and it is asked BEFORE any import is written.
  *
  * The file's OWN spelling wins when it has one. If some statement already
  * resolves to this key, that statement's specifier is the answer — that is the
@@ -1766,12 +1740,13 @@ export const importSpecifierForKey = (
   source: string,
   entryKey: string,
   moduleKey: string,
+  resolve: SpecResolver,
 ): string => {
   if (moduleKey === "" || moduleKey === entryKey) return "";
   if (isStdKey(moduleKey)) return moduleKey;
   const stmtRe = /import\s*(?:\{[^}]*\}\s*from\s*)?"([^"]*)"/g;
   for (let m = stmtRe.exec(source); m !== null; m = stmtRe.exec(source)) {
-    if (resolveImportSpecifier(m[1], entryKey) === moduleKey) return m[1];
+    if (resolve(m[1], entryKey) === moduleKey) return m[1];
   }
   if (!moduleKey.endsWith(".vl")) return "";
   const stem = moduleKey.slice(0, -".vl".length);
@@ -1824,6 +1799,7 @@ export const ufcsCompletions = (
   entryKey: string,
   candidates: UfcsCandidate[],
   taken: (name: string) => boolean,
+  resolve: SpecResolver,
   formatImport?: (stmt: string) => string | undefined,
 ): Completion[] => {
   const out: Completion[] = [];
@@ -1833,7 +1809,7 @@ export const ufcsCompletions = (
     // The SPECIFIER, never the key — see `importSpecifierForKey`. A module that
     // cannot be spelled from here is dropped rather than offered with an import
     // statement the compiler would reject.
-    const spec = local ? "" : importSpecifierForKey(source, entryKey, c.moduleKey);
+    const spec = local ? "" : importSpecifierForKey(source, entryKey, c.moduleKey, resolve);
     if (!local && spec === "") continue;
     const dedupe = `${c.name} ${spec}`;
     if (taken(c.name) || seen.has(dedupe)) continue;

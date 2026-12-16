@@ -727,6 +727,12 @@ export type WasmChecker = {
     entryKey: string,
   ) => WasmModuleSurface;
   /**
+   * The module key `spec` names when written in the module at `fromKey`, resolved by the
+   * compiler's own resolver (`modResolveSpecifier`), or `""` for a refused specifier, a
+   * `root:` path whose importer has no staged root, or a seed without the resolver channel.
+   */
+  resolveSpecifier: (spec: string, fromKey: string) => string;
+  /**
    * Cross-file find-references, per-candidate slice (kill-TS step 3-C Stage 3):
    * the occurrences IN `candidateSource` (committed as the entry, module 0) that
    * refer to the canonical export `target` (its declaring file `key` + exported
@@ -954,6 +960,19 @@ export const createWasmChecker = (
   // feature — `stagingCounts` is what proves the cache is live.
   let pushedCommits = 0;
   let cachedCommits = 0;
+  // Stages `key`'s root (`resolveModuleRoot`) in the seed, as the host stages each module it
+  // reads, so its stable id and its `root:` imports read one root.
+  const stageRoot = (exp: Exports, key: string) => {
+    if (
+      resolveModuleRoot !== undefined && !key.startsWith("std:") &&
+      typeof exp.modRootCommit === "function"
+    ) {
+      pushString(exp.modRootKeyPush, key);
+      pushString(exp.modRootDirPush, resolveModuleRoot(key));
+      exp.modRootCommit();
+    }
+  };
+
   const pushedFor = (exp: Exports): Map<string, PushedSource> => {
     if (pushedExp !== exp) {
       pushedExp = exp;
@@ -1019,14 +1038,7 @@ export const createWasmChecker = (
       const readModule = wrapReader ? wrapReader(read) : read;
       const pushed = pushedFor(exp);
       const commit = (key: string, src: string | undefined) => {
-        if (
-          resolveModuleRoot !== undefined && !key.startsWith("std:") &&
-          typeof exp.modRootCommit === "function"
-        ) {
-          pushString(exp.modRootKeyPush, key);
-          pushString(exp.modRootDirPush, resolveModuleRoot(key));
-          exp.modRootCommit();
-        }
+        stageRoot(exp, key);
         pushString(exp.modKeyPush, key);
         if (src === undefined) {
           exp.modCommit(0);
@@ -2000,6 +2012,21 @@ export const createWasmChecker = (
     typeof exp.reExpNameLen === "function" &&
     typeof exp.reExpKeyLen === "function";
 
+  const resolveSpecifier = (spec: string, fromKey: string): string => {
+    const exp = instantiate();
+    if (
+      exp === undefined ||
+      typeof exp.resolveSpecPush !== "function" ||
+      typeof exp.resolveFromPush !== "function" ||
+      typeof exp.resolveRun !== "function" ||
+      typeof exp.resolveKeyAt !== "function"
+    ) return "";
+    stageRoot(exp, fromKey);
+    pushString(exp.resolveSpecPush, spec);
+    pushString(exp.resolveFromPush, fromKey);
+    return readString(exp.resolveRun(), (j) => exp.resolveKeyAt(j));
+  };
+
   const moduleSurface = (
     source: string,
     entryKey: string,
@@ -2674,6 +2701,7 @@ export const createWasmChecker = (
     ufcsCandidatesAt,
     importedNameSources,
     moduleSurface,
+    resolveSpecifier,
     formatSrc,
     lint,
     lintInGraph,

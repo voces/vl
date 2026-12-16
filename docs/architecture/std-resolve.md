@@ -7,8 +7,9 @@
 **Invariant.** A reserved module key resolves to exactly one source per compilation: `std:` from
 one host-pinned root (`$VL_STD`, a development tree's `std/`, or the copy embedded in the binary),
 `vl:intrinsics` from the compiler, whose exports bind the named intrinsic and no program binding
-captures. Within a compilation each source file has exactly one module key, which `modPathKey`
-derives from the file's absolute path.
+captures; within a compilation each source file has one module key (`modPathKey`, from its
+absolute path) and one root (the host's answer, read by its stable id and its `root:` imports
+alike), and one resolver, `modResolve`, decides every specifier's key or refusal.
 
 ## How it works
 
@@ -27,6 +28,29 @@ key) and the cache lookup all key through it, so every lexical spelling of one f
 (modules.md M6.1). The form follows the entry so a diagnostic labels a file as the user named the
 program. A host that stages no working directory (the LSP, whose keys are absolute) keeps the
 normalised spelling.
+
+**One resolver decides, and the editor asks it.** `compiler/driver.vl:modResolve` returns a
+specifier's key or the sentence that refuses it, and the import diagnostic renders that sentence
+rather than deciding again. The LSP asks the same function through the seed's resolver channel
+(`resolveSpecPush`, `resolveRun`; `WasmChecker.resolveSpecifier`), so rename's specifier scan
+and auto-import's specifier choice read the compiler's keys, not a copy of its arithmetic.
+
+**`root:` resolves against one root per file.** A module's root is the nearest ancestor of its file
+holding a `vl.json` file or a `.git` entry ([modules.md M3.7](../spec/modules.md#m3-7)). The host
+owns the walk, as it owns every read: `scripts/vl-host/src/main.rs:module_root_of` answers a root
+query, and with no marker above the file it answers `--root`, which the host reads from its own
+command line once (`root_flag`); `vl run -e` and standard input start from `--root` alone. Every
+compile asks its entry's root as a recorded read (`note_compiling`), which a cache hit replays, so a
+`vl.json` holding more than whitespace stops every compiling command with exit 1. The answer is staged beside the module's source
+(`RootIn`, `modRootCommit`, keyed by `modAbsKey`) and recorded by the compile cache with every
+other read, so a cached build keys on the root it saw. The same root keys the module's stable id
+(`modIdKeyOf`) and resolves its `root:` imports (`modResolve`), so a file has one root for both. A
+`root:` path whose segments are all names is joined to that root and keyed by `modPathKey`, so a
+file reached by `root:` and by a relative path is one module. An empty, `.` or `..` segment is
+refused, so no `root:` path names a file outside its root. The seed's argument parsers accept
+`--root=<dir>` on every compiling command and leave its value to the host. The LSP walks the same
+markers (`lsp/src/vlRoot.ts:ROOT_MARKERS`) for the root it stages; its workspace crawl keeps its
+own sentinels (`lsp/src/moduleGraph.ts:WORKSPACE_SENTINELS`), a different fact.
 
 **`vl:intrinsics` is the compiler's own.** The one other scheme a specifier may name is the
 reserved module of the numeric intrinsics. `modResolveSpecifier` returns it verbatim, and the
@@ -74,7 +98,11 @@ check of each std module (`stdExportsText`), so its types are resolved, not spel
 - **Producers** (write the fact): `scripts/vl-host/src/main.rs:std_source` (the root),
   `scripts/gen-std.vl:collectStdSources` (the embedded copies), `compiler/driver.vl:modAbsKey`
   (a file's identity) and `compiler/driver.vl:modPathKey` (its key), read by
-  `modResolveSpecifier`, `modCommitStr`, `modCommitCached`, `modRootCommit` and `modIdKeyOf`.
+  `modResolveSpecifier`, `modCommitStr`, `modCommitCached`, `modRootCommit` and `modIdKeyOf`;
+  `scripts/vl-host/src/main.rs:module_root_of` and `lsp/src/vlRoot.ts:projectRootFor` (a file's
+  root), read through the staged root map by `modIdKeyOf` and `modResolve`;
+  `compiler/driver.vl:modResolve` (a specifier's key or refusal), read by the import scan, the
+  import diagnostic and the LSP's `WasmChecker.resolveSpecifier`.
 - **Readers** (consume it): `scripts/vl-host/src/main.rs:read_module_key` and
   `scripts/vl-host/src/main.rs:read_std_module` on the native host; the compiler's module loader
   through `compiler/driver.vl:modResolveSpecifier`; `vl std` and `vl --version` through
@@ -106,6 +134,10 @@ check of each std module (`stdExportsText`), so its types are resolved, not spel
   workspace.
 - `tests/vl/module_key_canonical.test.vl` pins one module per file across climbing and entry
   spellings.
+- `tests/vl/root_imports.test.vl` pins `root:` from a `vl.json` and a `.git` root, `--root` on
+  each compiling command and for `-e`, one module reached both ways, each refusal (a warm compile
+  cache included), and the host's and the LSP's marker lists equal; `tests/node/lsp_rename_wasm.ts` holds the LSP's
+  `resolveSpecifier` to the keys `moduleSurface` reads back.
 - `tests/vl/std_cmd.test.vl` compares the host's std digest with an independent one computed by
   `scripts/gen-std.vl`.
 - `tests/node/std_embedded.ts` fails when an embedded copy is stale against `std/`, and CI's
@@ -113,7 +145,10 @@ check of each std module (`stdExportsText`), so its types are resolved, not spel
 
 ## Prevents by construction
 
-One file loaded as two modules because two imports spell its path differently, lexically. A compilation
+One file loaded as two modules because two imports spell its path differently, lexically, or
+because one names it by `root:`. Two roots for one file, one keying its id and another resolving
+its `root:` imports. A `root:` path that names a file outside its root by its segments. An editor
+that resolves a specifier to a key the compiler would not. A compilation
 that reads two different std trees, or a released binary that compiles against
 std sources its seed never saw. An imported intrinsic that computes otherwise than the intrinsic:
 the import binds that intrinsic, not a wrapper of it. A plain intrinsic name a module reads without
@@ -124,7 +159,19 @@ binding it.
 Partial: every host serves one std root per compilation, chosen by a fixed ladder; the module-key
 and `vl:intrinsics` gaps below keep it partial.
 
-- Keys are lexical: a directory reached through a symlink is a second path, so its files key apart.
+- Keys are lexical: a directory reached through a symlink is a second path, so its files key apart,
+  and a `root:` path through a symlink inside the root can name a file outside it.
+- The host and the LSP each keep the marker list (`ROOT_SENTINELS`, `ROOT_MARKERS`), held equal by
+  `tests/vl/root_imports.test.vl`; the LSP memoises its walk per directory, so a `vl.json` made
+  mid-session is seen after a restart, and it does not refuse a non-empty `vl.json`. A seed that
+  owned the walk over the hosts' directory listings would remove both.
+- The LSP has no `--root`, and the playground and the Deno runners stage no root, so a `root:`
+  import there is the no-root or no-staged-root refusal.
+- A non-empty `vl.json` is refused by the host's walk, a stop with no source position, not by a
+  reply the seed renders as a diagnostic, and the LSP does not refuse it; a root reply that carried
+  the refusal would make it one diagnostic on every surface.
+- The host knows the inline entry of `vl run -e` and standard input by its key, `source.vl`; staging
+  that entry's root at its commit site would remove the spelling test.
 - A host that stages no working directory keeps each key's normalised spelling, so two relative
   spellings that climb above a key's first segment stay two keys there.
 - The key form is a per-compilation mode, and `modCommitCached` looks a key up before the entry

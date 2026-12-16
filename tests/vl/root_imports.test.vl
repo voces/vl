@@ -1,0 +1,250 @@
+// `root:` imports and `--root` (modules.md M3.7): a module's root is the nearest ancestor holding
+// an empty `vl.json` or a `.git`, `--root=<dir>` answers for a module with none on every compiling
+// command and for `-e`, a file reached by `root:` and by a relative path is one module, and each
+// refusal names its fix. The host's and the LSP's marker lists stay equal.
+
+import { IoError, readTextFile } from "std:fs"
+import { split, startsWith, trim } from "std:str"
+import { EnvOverride } from "std:process"
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import {
+  env,
+  makeDir,
+  scratchDir,
+  vlEnv,
+  vlIn,
+  writeIn,
+} from "./support/harness"
+
+type Ran = { code: i32, out: string, err: string }
+
+// `vl <args>` run from `dir`, with the compiler under test.
+function vlAt(dir: string, args: string[]): Ran {
+  const all = args.slice(0, args.length)
+  all.push("--compiler")
+  all.push(env("VL_COMPILER_WASM"))
+  const r = vlIn(dir, all)
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout),
+    err: decodeUtf8Lossy(r.stderr),
+  }
+}
+
+// A project under `top` marked by `marker` (`vl.json` or `.git`), with `lib/geo.vl`, which prints
+// once when it runs, and `tools/deep/main.vl`, which reaches it by `root:` and by a relative path.
+function project(top: string, marker: string): string {
+  const proj = top + "/proj"
+  makeDir(proj)
+  if marker == ".git" {
+    makeDir(proj + "/.git")
+  } else {
+    writeIn(proj, marker, "")
+  }
+  makeDir(proj + "/lib")
+  makeDir(proj + "/tools")
+  makeDir(proj + "/tools/deep")
+  writeIn(
+    proj + "/lib",
+    "geo.vl",
+    "print(\"geo loaded\")\nexport function area(): i32 { return 6 }\n",
+  )
+  writeIn(
+    proj + "/tools/deep",
+    "main.vl",
+    "import { area } from \"root:lib/geo\"\nimport {} from \"../../lib/geo\"\nprint(area())\n",
+  )
+  return proj
+}
+
+function expectRun(r: Ran, want: string, what: string) {
+  if r.code != 0 || r.out != want {
+    fail("\{what}: exit \{r.code}\n  stdout: \{r.out}\n  stderr: \{r.err}")
+  }
+}
+
+function expectRefused(r: Ran, want: string, what: string) {
+  if r.code == 0 || !(r.out + r.err).includes(want) {
+    fail(
+      "\{what}: want a refusal containing `\{want}`\n  exit \{r.code}\n  stdout: \{r.out}\n  stderr: \{r.err}",
+    )
+  }
+}
+
+for marker in ["vl.json", ".git"] {
+  it("a `\{marker}` root: root: and a relative path name one module", () => {
+    const proj = project(scratchDir("root-" + marker), marker)
+    expectRun(
+      vlAt(proj, ["run", "tools/deep/main.vl"]),
+      "geo loaded\n6\n",
+      marker,
+    )
+  })
+}
+
+it("--root answers for a scratch script on every compiling command", () => {
+  const top = scratchDir("root-flag")
+  project(top, "vl.json")
+  makeDir(top + "/tmp")
+  writeIn(
+    top + "/tmp",
+    "try.vl",
+    "import { area } from \"root:lib/geo\"\nprint(area())\n",
+  )
+  writeIn(
+    top + "/tmp",
+    "try.test.vl",
+    "import { area } from \"root:lib/geo\"\nimport { fail, it } from \"std:test\"\nit(\"area\", () => { if area() != 6 { fail(\"area\") } })\n",
+  )
+  expectRun(
+    vlAt(top, ["run", "tmp/try.vl", "--root=proj"]),
+    "geo loaded\n6\n",
+    "run",
+  )
+  const c = vlAt(top, ["check", "tmp/try.vl", "--root=proj"])
+  if c.code != 0 { fail("check: exit \{c.code}\n  \{c.out}\{c.err}") }
+  const b = vlAt(
+    top,
+    ["build", "tmp/try.vl", "--root=proj", "-o", top + "/t.wasm"],
+  )
+  if b.code != 0 { fail("build: exit \{b.code}\n  \{b.out}\{b.err}") }
+  const t = vlAt(top, ["test", "tmp/try.test.vl", "--root=proj"])
+  if t.code != 0 { fail("test: exit \{t.code}\n  \{t.out}\{t.err}") }
+  const ty = vlAt(top, ["type", "tmp/try.vl", "--root=proj", "--at", "2:7"])
+  if ty.code != 0 || !ty.out.includes("() => i32") {
+    fail("type: exit \{ty.code}\n  \{ty.out}\{ty.err}")
+  }
+  expectRun(
+    vlAt(
+      top,
+      [
+        "run", "-e", "import { area } from \"root:lib/geo\"\nprint(area())\n",
+        "--root=proj",
+      ],
+    ),
+    "geo loaded\n6\n",
+    "run -e",
+  )
+})
+
+it("a module with a root keeps it under --root", () => {
+  const top = scratchDir("root-keeps")
+  project(top, "vl.json")
+  makeDir(top + "/other")
+  writeIn(top + "/other", "vl.json", "")
+  expectRun(
+    vlAt(top, ["run", "proj/tools/deep/main.vl", "--root=other"]),
+    "geo loaded\n6\n",
+    "own root",
+  )
+})
+
+it("root: refusals name the rule and the fix", () => {
+  const top = scratchDir("root-refuse")
+  const proj = project(top, "vl.json")
+  writeIn(
+    proj,
+    "climb.vl",
+    "import { area } from \"root:../x\"\nprint(area())\n",
+  )
+  expectRefused(
+    vlAt(proj, ["check", "climb.vl"]),
+    "with no empty, `.` or `..` segment",
+    "a `..` segment",
+  )
+  writeIn(
+    proj,
+    "slash.vl",
+    "import { area } from \"root:/lib/geo\"\nprint(area())\n",
+  )
+  expectRefused(
+    vlAt(proj, ["check", "slash.vl"]),
+    "with no empty",
+    "a leading `/`",
+  )
+  makeDir(top + "/loose")
+  writeIn(
+    top + "/loose",
+    "s.vl",
+    "import { area } from \"root:lib/geo\"\nprint(area())\n",
+  )
+  expectRefused(
+    vlAt(top, ["check", "loose/s.vl"]),
+    "this module has no root: no `vl.json` or `.git` is in ",
+    "no root",
+  )
+  expectRefused(
+    vlAt(top, ["run", "loose/s.vl", "--root="]),
+    "`--root=` takes a directory",
+    "empty --root",
+  )
+  writeIn(proj, "vl.json", "\n")
+  expectRun(
+    vlAt(proj, ["run", "tools/deep/main.vl"]),
+    "geo loaded\n6\n",
+    "a whitespace vl.json",
+  )
+  writeIn(proj, "vl.json", "{}\n")
+  writeIn(proj, "plain.vl", "print(1)\n")
+  for cmd in ["run", "check"] {
+    const r = vlAt(proj, [cmd, "plain.vl"])
+    expectRefused(
+      r,
+      "marks a project root and must be empty",
+      "a non-empty vl.json, \{cmd}",
+    )
+    if r.code != 1 {
+      fail("a non-empty vl.json under \{cmd}: exit \{r.code}, want 1")
+    }
+  }
+})
+
+it("a warm compile cache still refuses a vl.json that gained content", () => {
+  const top = scratchDir("root-cache")
+  const proj = project(top, "vl.json")
+  writeIn(proj, "plain.vl", "print(11)\n")
+  const edits: EnvOverride[] = [
+    { name: "VL_COMPILE_CACHE", value: "1" },
+    { name: "VL_CACHE_DIR", value: top + "/cache" },
+  ]
+  const args = [
+    "run",
+    proj + "/plain.vl",
+    "--compiler",
+    env("VL_COMPILER_WASM"),
+  ]
+  for _ in 0 until 2 {
+    const warm = vlEnv(args, edits)
+    if warm.code != 0 { fail("warming: exit \{warm.code}") }
+  }
+  writeIn(proj, "vl.json", "{}\n")
+  const r = vlEnv(args, edits)
+  const err = decodeUtf8Lossy(r.stderr)
+  if r.code != 1 || !err.includes("marks a project root and must be empty") {
+    fail("a cached run of a refused marker: exit \{r.code}\n  stderr: \{err}")
+  }
+})
+
+// The quoted names in the line of `text` that starts with `head`.
+function quotedOnLine(text: string, head: string): string {
+  for line in split(text, "\n") {
+    if startsWith(trim(line), head) {
+      const at = line.indexOf("[")
+      return if at < 0 { "" } else { line.slice(line.lastIndexOf("[") + 1, line.length) }
+    }
+  }
+  return ""
+}
+
+it("the host and the LSP walk the same root markers", () => {
+  const host = readTextFile("scripts/vl-host/src/main.rs")
+  const lsp = readTextFile("lsp/src/vlRoot.ts")
+  if host is IoError { fail("could not read the host's marker list") }
+  if lsp is IoError { fail("could not read the LSP's marker list") }
+  const h = quotedOnLine(host, "const ROOT_SENTINELS")
+  const l = quotedOnLine(lsp, "export const ROOT_MARKERS")
+  if h == "" || h != l {
+    fail("marker lists differ:\n  host: \{h}\n  lsp:  \{l}")
+  }
+})

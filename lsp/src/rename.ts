@@ -117,20 +117,14 @@ export const wordRangeAt = (
 
 // ---- import specifier scan ---------------------------------------------------
 
-// `resolveImportSpecifier` now lives with the other import-STATEMENT helpers in
-// `typeFeatures.ts` (`importInsertionEdit`, `organizeImportEdits`), because the
-// UFCS auto-import needed the same specifier↔key math and that module is the one
-// with no dependencies of its own. Re-exported here so this module's own name for
-// it — and every existing importer — is unchanged.
-export { resolveImportSpecifier } from "./typeFeatures.ts";
-import { resolveImportSpecifier } from "./typeFeatures.ts";
+import type { SpecResolver } from "./typeFeatures.ts";
 
 /**
  * One specifier of an `import { … } from "…"` statement, located exactly:
  * `sourceName`/`sourceRange` are the exported-name token (`x` in `x` or
  * `x as y`); `localName` is the name the import binds here (`y` for an alias,
  * else `sourceName`), with `localRange` set only for an alias; `key` is the
- * statement's specifier resolved via {@link resolveImportSpecifier} (`""` when
+ * statement's specifier resolved by `resolve`, the compiler's resolver (`""` when
  * unresolvable).
  */
 export type ImportSpecifierToken = {
@@ -152,6 +146,7 @@ export type ImportSpecifierToken = {
 export const scanImportSpecifiers = (
   source: string,
   entryKey: string,
+  resolve: SpecResolver,
 ): ImportSpecifierToken[] => {
   const out: ImportSpecifierToken[] = [];
   const stmtRe = /import\s*\{([^}]*)\}\s*from\s*"([^"]*)"/g;
@@ -159,7 +154,7 @@ export const scanImportSpecifiers = (
     // Line-leading gate: only whitespace between the line start and `import`.
     const lineStart = source.lastIndexOf("\n", m.index - 1) + 1;
     if (source.slice(lineStart, m.index).trim() !== "") continue;
-    const key = resolveImportSpecifier(m[2], entryKey);
+    const key = resolve(m[2], entryKey);
     const list = m[1];
     const listStart = m.index + m[0].indexOf("{") + 1;
     const segRe =
@@ -287,7 +282,7 @@ export const planRenameAt = async (
   if (VL_HARD_KEYWORDS.includes(word)) return undefined; // keyword/literal
 
   const sources = await checker.importedNameSources(source, entryKey, read);
-  const specs = scanImportSpecifiers(source, entryKey);
+  const specs = scanImportSpecifiers(source, entryKey, checker.resolveSpecifier);
 
   const targetOf = (localName: string): RenameTarget | undefined => {
     const src = sources[localName];
@@ -494,7 +489,7 @@ export const renameEdits = async (
     // The alias token in the import statement (no symbol occurrence — the
     // import is parser-skipped) + this file's uses of the alias.
     const aliasTokens = matchingSpecs(
-      scanImportSpecifiers(entrySource, entryKey),
+      scanImportSpecifiers(entrySource, entryKey, checker.resolveSpecifier),
       plan.target,
     )
       .filter((s) => s.localName === plan.word && s.localRange !== undefined)
@@ -524,7 +519,10 @@ export const renameEdits = async (
   }
 
   for (const [docKey, doc] of docsByKey) {
-    const specs = matchingSpecs(scanImportSpecifiers(doc.text, docKey), target);
+    const specs = matchingSpecs(
+      scanImportSpecifiers(doc.text, docKey, checker.resolveSpecifier),
+      target,
+    );
     const plain = specs.filter((s) => s.localRange === undefined);
     const aliased = specs.filter((s) => s.localRange !== undefined);
     if (plain.length > 0 && aliased.length > 0) {

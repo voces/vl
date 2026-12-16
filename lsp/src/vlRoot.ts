@@ -15,10 +15,9 @@
 // — the same shape `scripts/vl-host/src/main.rs`'s `is_dev_tree`/`lintScopeKeyOf`
 // give the CLI, so the editor and the CLI agree on the same tree.
 
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { workspaceRelative } from "./ratchetHold.ts";
-import { ROOT_SENTINELS } from "./moduleGraph.ts";
 
 /**
  * Whether `dir` IS a VL checkout root: both `compiler/entry.vl` and `std/fmt.vl`
@@ -80,10 +79,26 @@ export const lintPathFor = (filePath: string): string | undefined => {
 };
 
 /**
- * The project root a module's stable id is keyed under (D5760): the nearest ancestor of
- * `filePath`'s directory holding one of `ROOT_SENTINELS`, `/`-separated, or "" when none
- * does. The CLI host walks the same set (`module_root_of`, scripts/vl-host/src/main.rs),
- * so `vl build --names` and the editor give a module one id. Memoized per directory.
+ * The entries that mark a module's root (modules.md M3.7): a `vl.json` file or a `.git` file
+ * or directory. The CLI host holds the same list (`ROOT_SENTINELS`, scripts/vl-host/src/main.rs).
+ */
+export const ROOT_MARKERS = ["vl.json", ".git"];
+
+/** Whether directory `dir` marks a module's root, by {@link ROOT_MARKERS}. */
+const marksRoot = (dir: string): boolean => {
+  try {
+    if (statSync(join(dir, ROOT_MARKERS[0])).isFile()) return true;
+  } catch {
+    // no `vl.json` here
+  }
+  return existsSync(join(dir, ROOT_MARKERS[1]));
+};
+
+/**
+ * The root a module's stable id and its `root:` imports are keyed under: the nearest ancestor
+ * of `filePath`'s directory that {@link marksRoot}, `/`-separated, or "" when none does. The CLI
+ * host walks the same markers (`module_root_of`), so `vl build --names` and the editor give a
+ * module one id. Memoized per directory.
  */
 const projectRootCache = new Map<string, string>();
 
@@ -98,7 +113,7 @@ export const projectRootFor = (filePath: string): string => {
       break;
     }
     visited.push(dir);
-    if (ROOT_SENTINELS.some((s) => existsSync(join(dir, s)))) {
+    if (marksRoot(dir)) {
       found = dir.replaceAll("\\", "/");
       break;
     }
