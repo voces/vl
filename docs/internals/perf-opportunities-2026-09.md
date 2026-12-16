@@ -759,7 +759,7 @@ checked-form cache keyed on unchanged source.
 
 Two instruments. `scripts/perf/lsp-keystroke.ts` (removed in #11801; in git history) drives the driver exports the way
 `prepare` + `ensurePrepared` do and times the halves the host can see;
-`scripts/perf/guest-profile.sh` with `scripts/perf/profile-phases.vl` splits the guest half
+`scripts/perf/guest-profile.vl` with `scripts/perf/profile-phases.vl` splits the guest half
 by PIPELINE STAGE rather than by function. Read the second-edit row — the first pays for a
 cold scan cache, the second is the steady state.
 
