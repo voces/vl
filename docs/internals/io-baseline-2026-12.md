@@ -79,3 +79,20 @@ and drains with `appendFile("/dev/stdout", window(buf, 0, fill))`. `write(2)` co
 `strace -f -c -e trace=write`. The JS table is a hand-written GC module (`wasm-as`) driven from
 Node 22.23 with `{ builtins: ["js-string", "text-decoder", "text-encoder"] }`, 20 rounds of 1 MiB
 per row, and 200,000 rounds for the per-message figures.
+
+## Size per call site
+
+`vl build -O3`, bytes, with each argument computed at run time from `monotonicNanos()` so nothing
+folds. The marginal per site is the slope from 11 to 41 sites.
+
+| sites | `writeLine(i32)` | `print(i32)` | `writeLine(string)` | `print(string)` | `writeLine(f64)` | `print(f64)` |
+|---|---|---|---|---|---|---|
+| 1 | 1,404 | 137 | 986 | 279 | — | — |
+| 11 | 1,490 | 211 | 1,044 | 791 | 9,869 | 290 |
+| 21 | 1,561 | 283 | 1,095 | 1,301 | — | — |
+| 41 | 1,701 | 423 | 1,195 | 2,321 | 10,289 | 710 |
+| per site | ~7 | ~7 | ~5 | ~51 | ~14 | ~14 |
+
+The 11-site `writeLine(i32)` module's code section is 778 bytes: the `writeLine<i32>` body 517, an
+allocation helper 65, the start function 95, and the five `__vl_u8_*` helpers 91; its type section
+is 303 bytes, against 41 in the `print` module.

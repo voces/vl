@@ -278,14 +278,24 @@ Each step is one PR with `Spec:` and `Architecture:` lines.
 ## Cost
 
 - **Time:** about 7× on line output (the prototype); one load and branch per host import call.
-- **Size:** VL renders what a host rendered. At `-O3` a program printing only an integer grows by
-  under 1 KB and one printing a float by about 8 KB, the float renderer every program that
-  interpolates a float already carries. A host row rendering floats would win it back as a second
-  producer of one-way text; not taken.
+- **Size:** VL renders what a host rendered; the cost is one-time, not per site (below). A host
+  row rendering floats would win the float renderer back as a second producer of one-way text; not
+  taken.
 - **Memory:** about 128 KiB from the heap of a module that does stream IO.
-- **Per site:** a former `print` site costs the same time as any write, an append, and about 38
-  bytes at `-O3` against `print`'s 4 (11 sites against 1: 1,320 against 937 bytes); a later
-  lowering of `writeLine` straight into the window would shrink it.
+- **Per site:** a former `print` site is a call of the one out-of-line `writeLine` instance for its
+  value's type, so its marginal cost at `-O3` matches `print`'s for a number (about 7 bytes for an
+  `i32`, 14 for an `f64`) and is a tenth of it for a string, which `print` streams inline byte by
+  byte (about 5 bytes against 51). A one-site program looks dearer only because `wasm-opt` inlines
+  and folds that single call; the one-time cost below is what it carries.
+- **One-time:** a program writing only integers carries about 1.3 KB more than with `print`
+  today: the `writeLine<i32>` body (the render, an `encodeUtf8` copy and the call), the GC string
+  and `u8[]` types, and the five `__vl_u8_*` helpers a `u8[]` crossing needs. The window removes
+  the copy, the `u8[]` crossing and its helpers, and renders an integer's digits straight into
+  memory. Target: a program that writes only integers within 2× of `print`'s size at `-O3`, and
+  every call site no larger than `print`'s. `writeLine`, `write` and each renderer stay out of line
+  at every call site (marked not to inline: the cost is a call beside a host crossing), so a site
+  stays one call however many there are. A float's renderer, about 9 KB, is the one cost the
+  window cannot remove, and every program that interpolates a float already carries it.
 - **Migration:** one generated import per printing file, and one rewrite per call.
 
 ## Alternatives considered
