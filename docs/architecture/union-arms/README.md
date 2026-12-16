@@ -231,9 +231,11 @@ the rep, and several conversions between disciplines are missing.
   since `joinWidensAMember` compares arms with the join only where the join is one number; and the
   float join's number is taken from a typed float tail before the join is typed
   (`joinArmsDeliveredAlone`). Removed when every root join delivers per arm whatever its type.
-- A list literal's own element join takes no number from a nullable typed element
-  (`compiler/check_container_lits.vl:adoptElemLits`). Removed when that join reads the
-  destination as a join's arms do.
+- A list literal's own element join reads its destination only when its typed elements do not
+  part (`compiler/check_fit_rules.vl:listJoinApart`) and before no type-parameter join
+  (`numLitListParamJoin`); its per-element delivery takes the join's number only when the join is
+  one number (`litArmTakesNumber`), so not beside a non-number element nor a nullable one. Removed
+  when the destination read precedes every own-join step.
 - A radix `match` pattern names its member by the value its digits spell
   (`compiler/check_leaf_steps.vl:matchIntPatValue`) while its compare reads the scrutinee's
   context (`radixLitAdoptDst`), so over a union with an `i32` member beside a wider literal member
