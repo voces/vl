@@ -2,9 +2,10 @@
 
 [Architecture](../README.md) › [FNREP](README.md) › [R4-6](r4-6.md) › step 2b
 
-Status: design. Step 2b of [R4-6](r4-6.md). It is built in its own file
-(`compiler/fnrep_early_slots.vl`), against a hook in the early decision's walk
-(`compiler/fnrep_early.vl`), which keeps the walk, the mono pin and the delivery switch.
+Status: partial, in shadow. Step 2b of [R4-6](r4-6.md), built in
+`compiler/fnrep_early_slots.vl`: the early decision decides container slots' classes, and no reader
+reads a slot's rep yet. It acts through the early decision's two walk hooks
+(`compiler/fnrep_early.vl`, which keeps the walk, the mono pin and the delivery switch).
 
 **Invariant.** A function value stored in a container slot is in one class with every place it
 moves to or from, decided by the early decision like any other place.
@@ -25,54 +26,54 @@ moves to or from, decided by the early decision like any other place.
   name. `place_class.vl`'s step names govern; the elaboration's place layer spells them
   differently and goes in step 3. `pcJoin` merges two classes' slots pairwise at equal steps (Steensgaard's heap), as it
   already does for the IR's walk and the check's composition. This step adds no union of its own.
-- **Moves are the carrier index's.** A value moves into or out of a slot at each node
-  `compiler/check_write_scan.vl:cwIxBuild` indexes by its consuming position (`cwIxUp`,
-  `cwIxUpKind`: an element, a field, an object, a spread, an iteration, an assignment's left
-  side). An assignment's target shape is `compiler/check_write_effects.vl:weTargetShape`'s. These
-  are the sites the elaboration's place layer reads; no reader keeps a list of method spellings.
-- **Callbacks.** A built-in callback method moves the receiver's element slot into the callback's
-  first parameter. Which built-ins run their arguments as callbacks is one table, in
-  `compiler/write_sites.vl` beside the write kinds. `compiler/check_callee.vl:builtinMethodRunsArgs`
-  and the elaboration's `eplCbMethod` disagree today; both read that table, and step 3 removes the
-  second.
-- **The hook.** The early decision's walk asks `fnrepSlotPlaceOf(pc, x, k)` for a node `x` in
-  frame `k` before treating it as an unlisted move. The hook returns the slot place `x` reads or
-  writes, or -1, in which case the walk's existing rule applies (the destination is external).
-- **Container places.** A place is tracked when its type holds a function at itself or at any
-  slot. A container local, parameter or result is then a place, and it joins classes by the
-  moves the walk already draws. A container place is a new kind beside a function place: it has
-  no rep of its own, and the census does not count it as composed; only its slots are decided.
-- **Instances.** A container place in an instance's frame is keyed by that instance, as a
-  function place is. Its slots still join the row slot below, so two instances' containers of one
-  slot shape are one class.
-- **External.** A container class reaching a place the decision does not choose is external, and
-  so are its slots. Such places include a host call, a spread into an unknown arity, and a slot of
-  a type the walk does not track. A function written into an untracked container makes the
-  written value's class external as well as the destination of any read.
-- **Reader.** A class joined to a slot stays external until the container's own build reads the
-  class's storage (`compiler/ir_fnrep.vl`'s slot leaf, at the decided rep). Before that reader
-  lands, this step changes which places are composed, not which storage any container is built
-  at. The reader and the external rule's removal land together.
-- **Granularity.** Each slot also joins a row slot, keyed by where the IR stores it, so the early
-  decision never splits what the IR stores in one row:
-  - a list element or map value by the container's shape: its sealed type with `| null` stripped
-    and every function leaf reduced to its signature, with no member set or storage. This key
-    reads no decision, so it is not circular, and it is at least as coarse as any rep the IR
-    interns, which depends on the decided storage;
-  - a record field by the record row the IR stores the record in (`compiler/record_rows.vl`, whose
-    rows are final before the elaboration runs) and the field's name, since one row may hold
-    several record types;
-  - a container held in a union by that union's arm row.
-- **Chosen cost.** Every container of one slot shape in the program is one class, so one capturing
-  member makes all of them closures. This is the IR's granularity today, so it is no regression.
-  Splitting per allocation site would key container rows by site, a change to the container
-  representation, and is not this step.
+- **Row slots, not container places.** A slot is the row slot its container is stored in, keyed
+  by the container's type (`esShape`), so a container local, parameter or result needs no place
+  of its own: every read and write of a slot reaches the same row slot through its container's
+  type, in every frame, the module frame included. The early decision's `fnrepEarlyHoldsHook` stays
+  at its default. The key is the container's sealed type with `| null` stripped and each function
+  leaf reduced to its signature and its member set (`elabFnSetOf`). One row therefore holds one
+  set, so every site types its slot alike, and a list built at another set is another row, as
+  the IR keeps one element class per set. A record is keyed by its record row
+  (`compiler/record_rows.vl:recordRowClassOf`) and the field's name, since one row may hold several
+  record types.
+- **The hooks.** `fnrepEarlySlotWriteHook` runs at each node the decision's walk visits and moves
+  what the node writes into a slot (`fnrepEarlyMoveInto`): a list literal's elements, a record
+  literal's fields, an element or field assignment, and a storing method's argument
+  (`compiler/write_sites.vl:methodStores`). `fnrepEarlySlotReadHook` names the slot a moved value
+  reads: an element or field read, a method returning one of its receiver's cells
+  (`methodReturnsCell`), or a list loop's variable. Deviation, chosen: the write hook dispatches on
+  these node kinds itself rather than reading `compiler/check_write_scan.vl:cwIxBuild`'s carrier
+  index, because it is asked per node inside the decision's own walk, which already visits every
+  node; a kind it does not name writes no slot, and a call is `esCallWrites`'.
+- **Callbacks.** A body-less built-in callback method moves the receiver's element slot into its
+  callback's element parameter, and where it maps, the callback's result into the call's result
+  elements (`fnrepEarlyMoveSlot`, which marks both written). Which built-ins do so is one table,
+  `compiler/write_sites.vl:methodCallbackElemArg` and `methodCallbackMaps`, which
+  `compiler/check_callee.vl:builtinMethodRunsArgs` reads too. A std method with a body is not
+  listed: the call reaches its instance, whose walked body moves the elements itself. A callback
+  that is not a declared function makes the slots external.
+- **External.** A call reaching no instance and not followed above (a host, or a built-in this
+  producer does not know) leaves the decision's sight. Every function slot of a container it is
+  handed is external, through unions too, and so is a slot read handed to it; its receiver's
+  slots are external unless the method is a `write_sites.vl` kind. A spread of an untracked list,
+  a function slot whose set the elaboration does not know, and a slot no move writes (the
+  decision's rule) are external.
+- **Reader.** Nothing reads a slot's rep yet. The reader lands with R4-6 step 2, when the
+  container's build reads the class's storage; until then this step changes which places are
+  composed, not which storage any container is built at.
+- **Chosen cost.** Every container of one shape and set in the program is one class, so one
+  capturing member makes all of them closures. The IR keeps a class per allocation; splitting per
+  allocation site would key container rows by site, a change to the container representation, and
+  is not this step.
 
 ## Legacy co-producers
 
-- `compiler/emit_elab.vl`'s place layer (`eplUnion`, `eplChild`, `eplPlaceOf`) and the check's
-  `fnTagSlotJoins` and `fnTagSlotReaches` decide slot classes of their own. R4-6 step 3 removes
-  them, when the early decision's classes are the only storage source.
+- `compiler/emit_elab.vl`'s place layer (`eplUnion`, `eplChild`, `eplPlaceOf`, and its callback
+  list `eplCbMethod`) and the check's `fnTagSlotJoins` and `fnTagSlotReaches` decide slot classes
+  of their own. R4-6 step 3 removes them, when the early decision's classes are the only storage
+  source.
+- A record's row key (`recordRowClassOf`) reads the check's tag mark for its function fields, so
+  a record row is not storage-free; it goes with that mark in step 3.
 
 ## Acceptance
 
@@ -82,6 +83,6 @@ moves to or from, decided by the early decision like any other place.
   in a record field are composed, and no slot place is external for want of a slot.
 - Once the reader lands, these run: two record types sharing one row with a function field, one
   holding a capturing lambda; `F[] | null` beside `F[]`, and an `F[] | string` arm; a generic
-  `mk<T>(f: T) { return [f] }` at two sets of one signature; a `forEach`, `find`, `some` or
-  `reduce` callback over a list of functions; a function written through `r.f = v` or
-  `m.set(k, v)`; and `for f of fs`.
+  `mk<T>(f: T) { return [f] }` at two sets of one signature; a `map` callback that is a
+  parameter; `find`, `some` or `reduce` over a list of functions; `for f in m.values()`; a function
+  written through `r.f = v` or `m.set(k, v)`; and `for f in fs`.
