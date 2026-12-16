@@ -27,6 +27,7 @@ import {
 } from "./check_cursor"
 import { shapeSubjDeclOf } from "./check_shape_decl"
 import { mkTyVarSlot } from "./check_subst"
+import { nodeTyOf } from "./check_node_tys"
 import { cstrOwnerTop } from "./check_cstr_rows"
 import { bndArmPop, bndArmPush } from "./check_iface"
 import { elabCapKey, elabCapLive } from "./check_elab_cap"
@@ -43,10 +44,14 @@ import {
   shapeInferVarSet,
   shapeLinkMatchOf,
   shapeLinkPatOf,
+  shapeMatchValueName,
+  shapeMatchVarAt,
+  shapeMatchVarSet,
   shapePatTyOf,
 } from "./check_shape_record"
 import {
   TY_BOOL,
+  TY_NEVER,
   TY_STR,
   TyArray,
   TyMap,
@@ -56,6 +61,7 @@ import {
   tyElemOf,
   tyKeyOf,
   tyMentionsTyVarNamed,
+  tySame,
   tyValOf,
 } from "./check_types"
 
@@ -231,6 +237,35 @@ function inferVarOf(r: i32, test: i32): i32 {
   const sr = shapeRowOf(test, SHAPE_MATCH)
   const fn = if sr >= 0 { shapeSubjDeclOf(sr) } else { -1 }
   return shapeInferVarSet(r, mkTyVarSlot("param", fn, -1, shapeInferName(r)))
+}
+
+// The value type of type match `n` at node `ix`, joined `t` by its arms: off a return, at the
+// template, the match's own name (a gradual variable of the frame) where its arms differ, so a
+// reader takes the arm an instance takes; else `t`.
+export function shapeMatchValueTy(
+  n: MatchExpr,
+  ix: i32,
+  t: i32,
+  onTail: boolean,
+): i32 {
+  const sr = shapeRowOf(ix, SHAPE_MATCH)
+  if elabCapLive() || onTail || sr < 0 || t < 0 || t == TY_NEVER { return t }
+  let one = -1
+  let differ = false
+  for b in n.matchBodies {
+    const bt = nodeTyOf(b)
+    if bt >= 0 && bt != TY_NEVER {
+      if one < 0 { one = bt } else if !tySame(one, bt) { differ = true }
+    }
+  }
+  if !differ { return t }
+  const was = shapeMatchVarAt(ix)
+  if was >= 0 { return was }
+  const fn = shapeSubjDeclOf(sr)
+  return shapeMatchVarSet(
+    ix,
+    mkTyVarSlot("param", fn, -1, shapeMatchValueName(ix)),
+  )
 }
 
 // The parent of each node under `root`, or an empty map when no type match or type test lies
