@@ -41,10 +41,12 @@ export class VlLoadError extends Error {
  *   readonly exports: Record<string, any>,
  *   u8In(bytes: Uint8Array): unknown,
  *   u8Out(list: unknown): Uint8Array,
+ *   readonly quiet: boolean,
  * }} Handle
  *   What an extern or a host import reaches the module through; it is live from instantiation,
  *   before the program body runs. `u8In` builds a `u8[]` through the module's own helpers and
- *   `u8Out` reads one, for a host import that takes or returns one.
+ *   `u8Out` reads one, for a host import that takes or returns one. `quiet` is true while the
+ *   loader sends held output before a trap's report: a host's `__io_write__` drops a failure then.
  * @typedef {{
  *   exports: Record<string, any>,
  *   instance: WebAssembly.Instance,
@@ -488,13 +490,13 @@ export async function load(source, options = {}) {
   };
   /** @type {Record<string, any> | null} */
   let rawExports = null;
-  // The module's one memory: its export, or the `memory` option it imports.
+  // The module's one memory, as the loader resolved it: its export, or the `memory` option.
   const ioMem = () => {
-    const m = rawExports?.memory instanceof WebAssembly.Memory ? rawExports.memory : options.memory;
-    if (!m) throw new VlLoadError("the module has no memory to write from");
-    return m;
+    if (!memory) throw new VlLoadError("the module has no memory to write from");
+    return memory.memory;
   };
-  /** @type {(fd: number, addr: number, len: number, quiet?: number) => number} */
+  let quietSend = false;
+  /** @type {(fd: number, addr: number, len: number) => number} */
   let ioWriteBound = ioWrite;
   // The IO window (`io`) is empty whenever the host has control: what it holds goes, through the
   // module's own `__io_write__`, before any import runs and when a call into the module returns.
@@ -507,7 +509,12 @@ export async function load(source, options = {}) {
     const dv = new DataView(ioMem().buffer);
     const n = dv.getInt32(base, true);
     if (n <= 0) return;
-    ioWriteBound(dv.getInt32(base + 4, true), base + 8, n, quiet);
+    quietSend = quiet === 1;
+    try {
+      ioWriteBound(dv.getInt32(base + 4, true), base + 8, n);
+    } finally {
+      quietSend = false;
+    }
     dv.setInt32(base, 0, true);
   };
   /** @type {MemoryView | null} */
@@ -530,6 +537,9 @@ export async function load(source, options = {}) {
     },
     u8In: (b) => live().toU8(b),
     u8Out: (l) => live().fromU8(l),
+    get quiet() {
+      return quietSend;
+    },
   };
   const supplied = typeof options.externs === "function" ? options.externs(handle) : options.externs;
   const hostImports = typeof options.imports === "function" ? options.imports(handle) : options.imports ?? {};

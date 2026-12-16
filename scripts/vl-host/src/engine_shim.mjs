@@ -508,7 +508,7 @@ const floor = {
   // `std:io`'s write, as the native host makes it: the bytes at `[addr, addr + len)` of the
   // module's memory, on fd 1 after print's buffer so the two keep order, or on fd 2; any other fd
   // writes nothing and answers -EBADF.
-  __io_write__: (fd, addr, len, quiet) => {
+  __io_write__: (fd, addr, len) => {
     if (fd !== 1 && fd !== 2) {
       errno = WASI.EBADF;
       return -errno;
@@ -518,7 +518,7 @@ const floor = {
       // Out now: the window already batched it, and a host action may follow.
       outBuf.push(all);
       outLen += all.length;
-      flushOut(quiet === 1);
+      flushOut(vlh.quiet);
       errno = 0;
       return 0;
     }

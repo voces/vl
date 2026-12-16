@@ -24,8 +24,8 @@ in call order and none is left behind by a return or a trap.
 - **Text that differs by host.** Every write renders by the string hole's rule
   ([lexical.md §L7.3a](../../spec/lexical.md#l7-3a)), in VL; no host renders a value
   ([L7.3b](../../spec/lexical.md#l7-3b) makes the text one-way, so it has one producer).
-- **An IO buffer freed by `bufferRelease`.** Where the build allows, the window is reserved below
-  `std:buffer`'s arena, where no release reaches.
+- **An IO buffer freed by `bufferRelease`, in an unshared memory.** The window is reserved below
+  `std:buffer`'s arena, where no release reaches. A shared memory is a gap (below).
 
 ## The problem
 
@@ -56,6 +56,8 @@ every host; and a host colours its numbers on a terminal, so a program's bytes d
   its address. Elsewhere (`--shared-memory`, a heap too tight) `std:io` takes it from `Buffer` when
   it starts and records it with `__io_window_set__`; `__io_window__()` is a build-time constant, so
   `-O3` drops whichever path a build does not take. A module that does no stream IO declares none.
+  Reserving rather than always allocating is for size: `Buffer` alone is about 1.7 KB at `-O3`, so
+  an integer-writing program built through it measured 2,369 bytes against 1,061 reserved.
 - **Layout.** An 8-byte header, the output fill count then the stream its bytes belong to, the
   output, then 16 KiB of input read-ahead whose cursor `std:io` keeps itself because no host reads
   it. `std:io` and each host read the header at offsets 0 and 4 and the output at 8;
@@ -267,6 +269,21 @@ Each step is one PR with `Spec:` and `Architecture:` lines.
 4. **With a consumer each:** `writeBytes(self, data: u8[] | Buf)`, `readAllBytes(self): u8[]`
    (`readAll`'s bytes) and `readInto(self, dst: Buf, dstOff: i32): i32 | IoError`, shaped as
    `std:fs`'s `readFileInto` from the start, so the file step changes no signature; `openFile`/`closeFile`; the interpolation lowering.
+
+## Gaps
+
+- **Shared memory: a window taken from `Buffer` can be released.** Under `--shared-memory` the
+  window is the next `Buf` when `std:io` starts, so a `bufferMark` a module imported before it took
+  at its top level, released, frees the window and held output is lost silently: the contract
+  `std:buffer` already states for every `Buf` after a released mark, and `std/io.vl`'s header
+  names it. Taking the window in `std:buffer`'s own initializer, before any mark can exist, would
+  close it by construction.
+- **An unshared memory too tight for the window.** Where the heap limit or the max memory cannot
+  hold 48 KiB past the heap base, no window is reserved and the `Buffer` fallback traps at start,
+  naming `Buffer`, for any program that imports `std:io`. The fallback serves `--shared-memory`;
+  `vl build` could refuse the layout instead, naming `std:io`'s need.
+- **A terminal drains at every write.** On a terminal each `write` is a host call, so many small
+  writes cost one `write(2)` each; a drain at a newline only would match STD3.6 more closely.
 
 ## Entry points
 
