@@ -252,6 +252,7 @@ import {
 import {
   cFillActive,
   ceHeldCall,
+  ceHeldKey,
   ceHeldName,
   ceHeldRow,
   checkerForceFn,
@@ -593,12 +594,7 @@ import {
   recStorageFieldOf,
   xrepListPair,
 } from "./check_ty_relate"
-import {
-  mapKeyTySupported,
-  mapValSoftBase,
-  nomBaseTyIx,
-  nomErasedTyIx,
-} from "./check_ty_rep"
+import { mapValSoftBase, nomBaseTyIx, nomErasedTyIx } from "./check_ty_rep"
 import {
   fnTyHasHole,
   nonNullNarrowTy,
@@ -1304,6 +1300,7 @@ export function ceHeldNote(call: i32, name: string, row: i32) {
   ceHeldCall.push(call)
   ceHeldName.push(name)
   ceHeldRow.push(row)
+  ceHeldKey.push(false)
   return 0
 }
 
@@ -1311,6 +1308,7 @@ export function ceHeldReset() {
   ceHeldCall.clear()
   ceHeldName.clear()
   ceHeldRow.clear()
+  ceHeldKey.clear()
   return 0
 }
 
@@ -1378,6 +1376,17 @@ function tyVarInScope(t: i32, v: TyVar): boolean {
   return false
 }
 
+// Records open map `row`, whose key is held type parameter `k`, for the call.
+function ceHeldKeyPin(row: i32, k: i32) {
+  const e = tyAt(k)
+  if !(e is TyVar) { return 0 }
+  ceHeldCall.push(ceHeldAt)
+  ceHeldName.push(e.tvName)
+  ceHeldRow.push(row)
+  ceHeldKey.push(true)
+  return 0
+}
+
 // Records open list or map `row`, whose element or value is held type parameter `el`, for the
 // call. A binding's list of such lists pins `row` to an open inner list, held in turn (D16760); any
 // other shape holding the parameter is pinned to that shape.
@@ -1389,6 +1398,7 @@ function ceHeldPin(row: i32, el: i32, depth: i32) {
     ceHeldCall.push(ceHeldAt)
     ceHeldName.push(e.tvName)
     ceHeldRow.push(row)
+    ceHeldKey.push(false)
     return 0
   }
   if r is TyMap { return tyPinVal(r, el) }
@@ -1483,8 +1493,17 @@ function constrainEmptyD(srcTy: i32, dstTy: i32, depth: i32, amb: i32[]) {
             if tyValOpen(s) && tyValOpen(d) { tyLinkVal(s, d) }
             noteHoleLink(srcTy, dstTy)
           }
-          if tyKeyOpen(s) { tyPinKey(s, tyKeyOf(d)) }
-          else if !tyKeyOpen(d) { ceCopyClashAt(srcTy, tyKeyOf(s), tyKeyOf(d)) }
+          // An open key is held as an open value is: a callee's type parameter is pinned at the
+          // call, from the binding a later argument gives it (`pinHeldAtCall`).
+          if tyKeyOpen(s) {
+            if ceHeldMap && ceHeldIn(tyKeyOf(d)) {
+              ceHeldKeyPin(srcTy, tyKeyOf(d))
+            } else if ceHeldIn(tyKeyOf(d)) || !tyVarOutsideFn(tyKeyOf(d), []) {
+              tyPinKey(s, tyKeyOf(d))
+            }
+          } else if !tyKeyOpen(d) {
+            ceCopyClashAt(srcTy, tyKeyOf(s), tyKeyOf(d))
+          }
           if !tyValOpen(s) && !tyValOpen(d) {
             ceCopyClashAt(srcTy, tyValOf(s), tyValOf(d))
           }
@@ -4616,7 +4635,7 @@ function builtinCollAppTy(head: string, inner: string, appIx: i32) {
     return TY_ERR
   }
   const k = argTys[0]
-  if !mapKeyTySupported(k) {
+  if !admits(k, "key") {
     unkTyClashSet(mapKeyUnsupportedMsg(tyToStr(k), head))
     return -1
   }
@@ -5392,12 +5411,11 @@ function tsToTyReal(ix: i32) {
     return mkArrayTy(aeTy)
   }
   // A map `{[K]: V}` — the key is a bare identifier token, not a parsed type, so it rides
-  // `tsText`; only `string`/`i32` keys are supported (`mapKeyTySupported`), any other
-  // resolves to -1. An unresolved value also poisons the annotation: `mkMapTy(str, -1)`
+  // `tsText`; a key `admits(k, "key")` refuses resolves to -1. An unresolved value also poisons the annotation: `mkMapTy(str, -1)`
   // would be indistinguishable from the empty-`Map()` inference hole.
   if k == TS_MAP {
     const mk = tsLeafTy(tsText[ix])
-    if !mapKeyTySupported(mk) { return -1 }
+    if !admits(mk, "key") { return -1 }
     const mvTy = tsToTy(tsKids[start])
     if mvTy < 0 { return -1 }
     return mkMapTy(mk, mvTy, 0)
@@ -5515,12 +5533,12 @@ function nameToTyReal(name: string) {
     return mkArrayTy(aeTy)
   }
   // A map `{[K]:V}` (the parser's synthetic index-signature name) — span and cuts live in
-  // `tyname.vl`. Supported keys are `string`/`i32` (`mapKeyTySupported`); any other key, or
+  // `tyname.vl`. A key `admits(k, "key")` refuses, or
   // an unresolved value, resolves to -1 rather than building `mkMapTy(str, -1)`, which would
   // be indistinguishable from the empty-`Map()` inference hole.
   if nameIsMapSpanEnds(name) && mapSpellKeyEnd(name) >= 0 {
     const mk = nameToTy(mapSpellKeyName(name))
-    if !mapKeyTySupported(mk) { return -1 }
+    if !admits(mk, "key") { return -1 }
     const mv = nameToTy(mapSpellValName(name))
     if mv < 0 { return -1 }
     return mkMapTy(mk, mv, 0)
@@ -16508,6 +16526,7 @@ export function checkRelateCoreStateReset() {
   ceHeldNames = []
   ceHeldNest = false
   ceHeldRow.clear()
+  ceHeldKey.clear()
   fnJoinSetsOnly = false
   gaOpenFlat = []
   gaOpenGi = []
