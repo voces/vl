@@ -78,6 +78,8 @@ let feInDecision = false
 let feFrameK = -1
 let feFrameParams: i32[] = []
 let feSlotTy: {[i32]: i32} = Map()
+// Each parameter place that holds functions only at its slots.
+let feContPk: {[string]: boolean} = Map()
 let feSlotWritten: {[i32]: boolean} = Map()
 let feSlotRep: {[i32]: string} = Map()
 
@@ -99,6 +101,7 @@ export function fnrepEarlyReset() {
   feNameP = Map()
   feExt = Map()
   feSlotTy = Map()
+  feContPk = Map()
   feSlotWritten = Map()
   feSlotRep = Map()
   return 0
@@ -157,10 +160,16 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
     while dn is FuncDecl && i < dn.fnParams.length {
       const pt = substTyDeep(nodeTyIxOf(dn.fnParams[i]), ekNames[k], ekTys[k])
       const pk = i32ToStr(k) + "|" + i32ToStr(i)
-      if pt >= 0 && elabFnSetOf(nonNullTy(pt)).length > 0 {
-        pty[pk] = pt
-        pkK[pk] = k
-        pkI[pk] = i
+      const fnv = pt >= 0 && elabFnSetOf(nonNullTy(pt)).length > 0
+      // A parameter holding functions at a slot is a place too, decided through its slots.
+      if fnv || pt >= 0 && fnrepEarlyHoldsHook(nonNullTy(pt)) {
+        if fnv {
+          pty[pk] = pt
+          pkK[pk] = k
+          pkI[pk] = i
+        } else {
+          feContPk[pk] = true
+        }
         const ps = feDeclPk[dn.fnParams[i]] ?? []
         ps.push(pk)
         feDeclPk[dn.fnParams[i]] = ps
@@ -169,6 +178,7 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
     }
     // An instance whose result is a set of functions has a result place.
     const rt = if dn is FuncDecl { elabRetOf(k) } else { -1 }
+    if rt >= 0 && fnrepEarlyHoldsHook(nonNullTy(rt)) { feResult[k] = true }
     if rt >= 0 && elabFnSetOf(nonNullTy(rt)).length > 0 {
       feResult[k] = true
       feResultTy[k] = rt
@@ -364,14 +374,23 @@ function earlyNoRead(_v: i32, _k: i32): i32 { return -1 }
 // each value the node writes into a slot with `fnrepEarlyMoveInto`.
 export let fnrepEarlySlotWriteHook: (x: i32, k: i32) => i32 = earlyNoWrite
 
-// The slot place a moved value node reads, in frame `k`; -1 where it reads none.
+function earlyNoSlots(_t: i32): boolean { return false }
+
+// Whether type `t` holds functions at a slot (an element, a field): a parameter, local or result
+// of that type is a place too, decided through its slots.
+export let fnrepEarlyHoldsHook: (t: i32) => boolean = earlyNoSlots
+
+// The place a moved value node is, in frame `k`: a slot read's slot, or a container allocation's
+// container place; -1 where it is neither.
 export let fnrepEarlySlotReadHook: (v: i32, k: i32) => i32 = earlyNoRead
 
 // Whether node `x`'s type in frame `k` is a set of functions.
 function earlyHoldsFn(x: i32, k: i32): boolean {
   const t = nodeTyIxOf(x)
   const tk = if k >= 0 { substTyDeep(t, ekNames[k], ekTys[k]) } else { t }
-  return tk >= 0 && elabFnSetOf(nonNullTy(tk)).length > 0
+  return tk >= 0
+    && (elabFnSetOf(nonNullTy(tk)).length > 0
+    || fnrepEarlyHoldsHook(nonNullTy(tk)))
 }
 
 // The place of local `d` in frame `k`, noted as one of `d`'s places.
@@ -482,7 +501,7 @@ function earlyFrame(
         while a < args.length
           || spread && kd is FuncDecl && a < kd.fnParams.length {
           const pk2 = i32ToStr(k2) + "|" + i32ToStr(a)
-          if pty.has(pk2) {
+          if pty.has(pk2) || feContPk.has(pk2) {
             written[pk2] = true
             if spread {
               feWhy.push("fnrep early external spread")
@@ -567,7 +586,7 @@ function earlyMove(pk: i32, v0: i32, params: i32[], k: i32) {
       return 0
     }
   }
-  // A slot read: one storage with the slot the producer names.
+  // A slot read or a container allocation: one storage with the place the producer names.
   const sp = fnrepEarlySlotReadHook(v, k)
   if sp >= 0 {
     feMoved[v] = true
