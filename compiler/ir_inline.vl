@@ -682,21 +682,49 @@ function copyUnordered(
   return copyEnd(f, bd.ibB[i], cp, c.caCallee)
 }
 
-// The immediate a copied i32 operation of immediates at rep `rep` computes, or null: an argument
+// The immediate a copied operation of immediates at rep `rep` computes, or null: an argument
 // that is a constant leaves no arithmetic on constants behind in the copy.
 function foldImm(r: Rhs, rep: i32): Opnd | null {
-  if !(r is RPrimOp) || r.poArgs.length != 2 || repPrim(rep) != "i32" {
-    return null
-  }
+  if !(r is RPrimOp) || r.poArgs.length != 2 { return null }
   const a = r.poArgs[0]
-  const b = r.poArgs[1]
-  if !(a is OImm) || !(b is OImm) || a.oiRep != rep || b.oiRep != rep {
-    return null
+  if !(a is OImm) || a.oiRep != rep { return null }
+  return immFold(r.poOp, a, r.poArgs[1])
+}
+
+// The immediate `a op b` computes when both are immediates at one i32, f32 or f64 rep, or null:
+// i32 as wasm wraps, a float IEEE at its width (an f32 op computed in f64 rounds once, exact for
+// one operation) with a NaN the canonical quiet one, so a constant never takes the engine's sign.
+export function immFold(op: PrimOp, a: Opnd, b: Opnd): Opnd | null {
+  if !(a is OImm) || !(b is OImm) || a.oiRep != b.oiRep { return null }
+  const w = repPrim(a.oiRep)
+  if w == "i32" {
+    const v = foldI32(op, a.oiBits as% i32, b.oiBits as% i32)
+    if v == null { return null }
+    return oiOf(a.oiRep, v as i64)
   }
-  const v = foldI32(r.poOp, a.oiBits as% i32, b.oiBits as% i32)
-  if v == null { return null }
-  const o: Opnd = oiOf(rep, v as i64)
-  return o
+  if w != "f64" && w != "f32" { return null }
+  const x = immF64(a.oiRep, a.oiBits)
+  const y = immF64(b.oiRep, b.oiBits)
+  if op != "add" && op != "sub" && op != "mul" && op != "div" { return null }
+  const v = match op {
+    "add" => x + y
+    "sub" => x - y
+    "mul" => x * y
+    _ => x / y
+  }
+  if v != v {
+    return oiOf(
+      a.oiRep,
+      if w == "f64" { 0x7FF8000000000000 } else { 0x7FC00000 },
+    )
+  }
+  if w == "f64" { return oiOf(a.oiRep, f64bits(v)) }
+  return oiOf(a.oiRep, (f32bits(v as f32) as i64) & 0xFFFFFFFF)
+}
+
+// The f64 value of a float immediate's bits at rep `rep`.
+function immF64(rep: i32, bits: i64): f64 {
+  return if repPrim(rep) == "f64" { f64fromBits(bits) } else { f32fromBits(bits as% i32) as f64 }
 }
 
 // `x op y` at i32, shift counts taken mod 32 as wasm takes them; null for an operation not folded.
