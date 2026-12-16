@@ -3543,6 +3543,16 @@ export class Interp {
   }
 
   // `toString(self: T)` with `self` its one parameter, declared beside type `tn`, or null.
+  // Whether the std builtin `name` in scope declares a `self` class disjoint from list or string
+  // receiver `recv`, read from the std module that defines it.
+  stdBiAside(name: string, recv: Val): boolean {
+    for (const mod of ["std:str", "std:array"]) {
+      const fs = this.stdModule(mod)?.fns.get(name)?.filter((f) => f.decl.params[0]?.name === "self");
+      if (fs && fs.length) return !fs.some((f) => selfClassTakes(f.decl, recv));
+    }
+    return false;
+  }
+
   homeRenderer(tn: string, env: Env): Fn | null {
     for (let e: Env | null = env; e; e = e.parent) {
       const def = e.types.get(tn);
@@ -4243,16 +4253,21 @@ export class Interp {
       }
       // A std builtin imported beside local `self`-functions of its name takes the receivers none
       // of them fits (D18336: `toString(self: P)` beside std:fmt's `toString`).
-      const selfFns = fns ? fns.filter((f) => f.decl.params[0]?.name === "self") : [];
+      let selfFns = fns ? fns.filter((f) => f.decl.params[0]?.name === "self") : [];
+      // E11.4 step 3: on a list or a string, a declared `self` class disjoint from the receiver's
+      // steps aside to the home module, as an imported std builtin of that class does.
+      const homeHead = Array.isArray(recv) || typeof recv === "string";
+      if (homeHead && selfFns.length && !selfFns.some((f) => selfClassTakes(f.decl, recv))) selfFns = [];
+      const biAside = homeHead && box && box.v instanceof Bi && !selfFns.length && this.stdBiAside(box.v.name, recv);
       if (
-        selfFns.length && box && box.v instanceof Bi && STD_METHOD.has(box.v.name) &&
+        !biAside && selfFns.length && box && box.v instanceof Bi && STD_METHOD.has(box.v.name) &&
         !selfFns.some((f) => f.decl.tparams.length > 0 || !f.decl.params[0].ty || this.fits(recv, f.decl.params[0].ty, f.env))
       ) return box.v.call([recv, ...this.evalArgs(e.args, env)], this);
-      if (fns && fns.some((f) => f.decl.params[0]?.name === "self")) {
-        const f = this.pickOverload(fns.filter((f) => f.decl.params[0]?.name === "self"), recv, env);
+      if (selfFns.length) {
+        const f = this.pickOverload(selfFns, recv, env);
         return this.callFn(f, [{ name: null, v: recv, e: null }, ...e.args.map((a) => ({ name: a.name, v: null, e: a.e }))], env, e.line);
       }
-      if (box && box.v instanceof Bi && STD_METHOD.has(box.v.name)) return box.v.call([recv, ...this.evalArgs(e.args, env)], this);
+      if (!biAside && box && box.v instanceof Bi && STD_METHOD.has(box.v.name)) return box.v.call([recv, ...this.evalArgs(e.args, env)], this);
       // Type-bound UFCS: with no function in scope, `x.f(..)` on a value of
       // a named type finds `f` in the module that declares the type.
       const home = this.typeHomeFns(recv, name);

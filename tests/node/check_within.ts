@@ -812,9 +812,9 @@ const CASES: Case[] = [
   {
     name: "a method call a dirty G makes declines beside an outside import of the name",
     graph: {
-      "main.vl": 'import { indexOf } from "std:array"\nimport { at } from "./lib"\n' +
-        "print(at() + [1, 2].indexOf(2))\n",
-      "lib.vl": "export function at(): i32 {\n  const xs: i32[] = [4, 5]\n  return xs.indexOf(5)\n}\n",
+      "main.vl": 'import { toFixed } from "std:fmt"\nimport { at } from "./lib"\n' +
+        "print(at() + (2.5).toFixed(1))\n",
+      "lib.vl": "export function at(): string {\n  const x: f64 = 4.25\n  return x.toFixed(1)\n}\n",
     },
     target: "lib.vl",
     want: "ambient",
