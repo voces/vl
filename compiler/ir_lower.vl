@@ -36,6 +36,30 @@ import {
 } from "./wasmEmit"
 import { mapShapeOfTyPeeled } from "./emit_union_atoms"
 import { mapShapeAt } from "./emit_plan_map"
+import {
+  armSelfAtHeap,
+  atomBoxTail,
+  atomNulStrTail,
+  boxHead,
+  boxNewDirect,
+  boxNullNew,
+  boxPayloadRowOf,
+  cloArmBoxHead,
+  mapArmBoxHead,
+  mapBoxTagOf,
+  nulBoolBoxSlot,
+  nulBoolBoxTail,
+  nulMapArmBoxHead,
+  nulMapArmBoxTail,
+  nulNicheBoxTagOf,
+  nulNicheBoxTail,
+  widenLitAt,
+} from "./wasmEmit"
+import { atomArmBuilt, scalarTagOfKind, selfArmNonNull } from "./emit_rep"
+import { atomListArmTag } from "./emit_map_twins"
+import { nulAtomWidenTexts } from "./emit_lit_atoms"
+import { nulNicheBoxSlot } from "./emit_if_arm_values"
+import { vidHeapHasSub } from "./emit_bytes"
 // The IR lowering (ir-design-2026-11.md §1.6): a claimed function's IR is lowered to a code
 // entry, beside its statement spans. A temp goes back onto the stack at its one use, which holds
 // only when the temps are consumed in their definition order; the lowering checks that, and any
@@ -96,7 +120,6 @@ import {
   asgWiderRowTail,
   boxNew,
   boxPayload,
-  boxPlanSelf,
   coalFieldPlanOfOpt,
   emitInitGuard,
   emitOptLeafHead,
@@ -632,8 +655,6 @@ import {
   hoistReadTail,
   hoistRowMark,
   hoistRowReads,
-  holeBoxHead,
-  holeBoxTail,
   holeOptBoxHead,
   holeOptBoxTail,
   hostCallTail,
@@ -6800,6 +6821,66 @@ function boxOp(r: RToBox) {
     hbSrc: payloadBuiltHeap(r.bxV),
   }
   return boxOpIn(r, built)
+}
+
+// Whether plan `p` boxing `exprIx` builds nothing: a record arm that is its own box
+// (`armSelfBoxed`) given a record built at the arm's own heap. A wider record under the arm, or a
+// narrowed box's payload, keeps its own id and so is boxed under the arm's tag.
+export function boxPlanSelf(p: HoleBox, exprIx: i32, fnIx: i32): boolean {
+  return match p.hbArm {
+    "recCopy" => armSelfAtHeap(p.hbKind, variantHeap(p.hbKind))
+    "rec" | "obj" => {
+      if p.hbSrc >= 0 { return armSelfAtHeap(p.hbKind, p.hbSrc) }
+      // A value typed at an arm some row subtypes may be that row's record (D17977).
+      if vidHeapHasSub(variantHeap(p.hbKind)) { return false }
+      const si = boxPayloadRowOf(exprIx, fnIx)
+      si >= 0 && si < sHeapIdx.length && armSelfAtHeap(p.hbKind, sHeapIdx[si])
+    }
+    // An atom whose heap carries its tag and is built apart (a string) is its own box.
+    "atom" | "lit" | "atomAsStr" => atomArmBuilt(p.hbKind)
+    "null" | "pass" | "memberBox" | "atomList" | "atomStr" | "nulNiche" | "nulBool" | "refList" | "armLit" | "mapScalar" | "mapBox" | "map" | "nulMap" | "clo" | "recRep" | "ladder" => false
+  }
+}
+
+// What plan `p` writes ahead of its value; a `lit` plan writes its literal too.
+export function holeBoxHead(p: HoleBox, exprIx: i32, fnIx: i32): i32 {
+  return match p.hbArm {
+    "null" => 0
+    "atom" | "atomAsStr" => if boxPlanSelf(p, exprIx, fnIx) { 0 } else { fbI32Const(scalarTagOfKind(p.hbKind)) }
+    "atomList" => fbI32Const(atomListArmTag())
+    "rec" | "obj" | "recCopy" => boxHead(p.hbKind, boxPlanSelf(p, exprIx, fnIx))
+    "refList" | "armLit" => fbI32Const(p.hbKind)
+    "map" => mapArmBoxHead(p.hbKind, p.hbSrc, exprIx, fnIx)
+    "nulMap" => nulMapArmBoxHead(mapBoxTagOf(mapShapeAt(exprIx, fnIx), p.hbKind, exprIx, fnIx))
+    "clo" => cloArmBoxHead(p.hbKind, exprIx, fnIx)
+    "lit" => {
+      if !boxPlanSelf(p, exprIx, fnIx) { fbI32Const(scalarTagOfKind(p.hbKind)) }
+      widenLitAt(exprIx, p.hbKind, fnIx)
+    }
+    // The niche's stash slot is taken ahead of its value, as legacy's rung takes it.
+    "nulNiche" => if nulNicheBoxSlot() < 0 { -1 } else { 0 }
+    "nulBool" => if nulBoolBoxSlot() < 0 { -1 } else { 0 }
+    "pass" | "memberBox" | "atomStr" | "mapScalar" | "mapBox" => 0
+    "ladder" | "recRep" => emitFail("emitProgram: a box plan with no arm was written")
+  }
+}
+
+// What plan `p` for `exprIx` writes after its value (an `atom` plan's widening already applied).
+export function holeBoxTail(p: HoleBox, exprIx: i32, fnIx: i32): i32 {
+  return match p.hbArm {
+    "rec" | "obj" | "recCopy" => recBoxNew(p.hbKind, boxPlanSelf(p, exprIx, fnIx))
+    "null" => boxNullNew()
+    "refList" | "armLit" | "map" | "clo" => boxNewDirect()
+    // A value its own box is non-null as delivered: a nullable local narrowed past its null.
+    "atomAsStr" => if boxPlanSelf(p, exprIx, fnIx) { selfArmNonNull() } else { boxNewDirect() }
+    "atom" | "lit" => if boxPlanSelf(p, exprIx, fnIx) { selfArmNonNull() } else { atomBoxTail(p.hbKind) }
+    "atomList" => atomBoxTail(p.hbKind)
+    "atomStr" => atomNulStrTail(nulAtomWidenTexts(exprIx, fnIx))
+    "nulNiche" => nulNicheBoxTail(nulNicheBoxTagOf(p.hbKind, exprIx, fnIx))
+    "nulBool" => nulBoolBoxTail()
+    "nulMap" => nulMapArmBoxTail()
+    "pass" | "memberBox" | "mapScalar" | "mapBox" | "ladder" | "recRep" => 0
+  }
 }
 
 // The heap a record literal payload `o` is built at, from the `RMakeRec` that defines it; -1 for
