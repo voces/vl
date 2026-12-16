@@ -147,8 +147,8 @@ case is one `$eq` per interned rep pair over the two held operands.
 - **Atom by id:** an atom side's payload is its interned id; two ids compare as i32s, and an id
   beside a string calls the atom-string `$eq` (`compiler/ir_helper.vl:eqAtomStrFnCode`, the rep
   pair of an atom and a string), one arm per interned id comparing the string's bytes with that
-  id's text (`compiler/emit_lit_atoms.vl:litAtomTextOf`). The interner is closed before the
-  atom-string `$eq` is written (`compiler/ir_helper.vl:irAtomReadersRewrite`, from `dfeFlush`,
+  id's text (`compiler/emit_lit_atoms.vl:litAtomTextOf`). The atom-string `$eq` is rewritten once every thunk is written, so it
+  reads every interned id, and the interner is closed there: a later new atom is an emit failure (`compiler/ir_helper.vl:irAtomReadersRewrite`, from `dfeFlush`,
   after every thunk). It is a second id-to-text decode beside the literal union's
   (`atomStrPlanOf`) because an `RAtom` rep carries no member set, so the pair's `$eq` decodes over
   every interned id; both read the one producer, `litAtomTextOf`. A rep that carries its member

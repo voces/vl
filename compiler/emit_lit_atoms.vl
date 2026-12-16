@@ -23,6 +23,7 @@ import {
 import { nodeUnwidenedTyOf } from "./check_wide_lits"
 import { variantFieldPackedRow, variantFieldSlotTable } from "./emit_atom_kinds"
 import { tyIsStrLitSetList, unionEqOperandOk, unwrapParen } from "./emit_base"
+import { emitFail } from "./emit_bytes"
 import { nodeTyAt } from "./emit_capture_frames"
 import { refListElemOf } from "./emit_rep"
 import { ifJoinNarrowsPerArm } from "./emit_local_slots"
@@ -117,6 +118,8 @@ let litAtomId: {[string]: i32} = Map()
 let litAtomNext: i32 = 0
 // The interned texts in id order, so a relocation row can name an atom by its text.
 let litAtomTexts: string[] = []
+// Set once the atom-string `$eq` reads every id (`litAtomsClose`): a later new atom would lack its arm.
+let litAtomClosed = false
 
 // Whether the module uses any literal-union type (named or inline). Set once per program by
 // a single `P.nodes` scan; every per-node litunion detector early-outs on it, so a program
@@ -127,6 +130,7 @@ export function resetLitAtoms() {
   litAtomId = Map()
   litAtomNext = 0
   litAtomTexts = []
+  litAtomClosed = false
   gLitUnionUsed = 0
   if anyLitUnionUsed() { gLitUnionUsed = 1 }
   // `startStmts` is filled by `collectFns`, so on a compiler instance that emits several
@@ -157,12 +161,19 @@ export function internAtom(text: string) {
   // A hit names this text only while its id is still minted: a rollback leaves stale entries.
   const atomHit = litAtomId[text]
   if atomHit is i32 && litAtomTextOf(atomHit) == text { return atomHit }
+  if litAtomClosed {
+    emitFail("emitProgram: an atom is interned after the atom-string $eq read every id")
+    return 0
+  }
   const id = litAtomNext
   litAtomId[text] = id
   litAtomNext = id + 1
   litAtomTexts.push(text)
   return id
 }
+
+// Closes the interner: a new atom after this is an emit failure, not a missing `$eq` arm.
+export function litAtomsClose() { litAtomClosed = true }
 
 // How many atoms are interned: a mark `litAtomRollback` returns the table to.
 export function litAtomMark(): i32 { return litAtomTexts.length }
