@@ -242,7 +242,7 @@ import { f } from "./c"
 print(f()) // prints 3
 ```
 
-```vl
+```vl layout
 // file: c.vl
 export function f(): i32 { return 3 }
 // file: main.vl

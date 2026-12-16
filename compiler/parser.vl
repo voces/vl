@@ -192,11 +192,15 @@ function peek2Kind(): TokKind {
 // is consumed too, so the parse goes on, and refused at its `>`; anything else is `expect`'s
 // refusal of a missing `=`.
 function expectArrow() {
-  if peekKind() == "EQUAL" && peek2Kind() == "GT" {
+  if peekKind() == "EQUAL"
+    && peek2Kind() == "GT"
+    && P.pos >= 0
+    && P.pos + 1 < P.toks.length {
     const eq = P.toks[P.pos]
     const gt = P.toks[P.pos + 1]
     P.pos = P.pos + 2
     if gt.start != eq.start + 1 {
+      dgMarkLossless(P.diags.length)
       P.diags.push(
         {
           msg: "the arrow is the one token `=>`: write `=` and `>` with nothing between them",
@@ -263,7 +267,13 @@ function skipNewlines() {
 // separator, still prints the file. It is not raised where the parser is already out of sync:
 // the statement raised its own error, or another error lies on the refusal token's line.
 let stmtSepIdx: i32[] = []
-export function stmtSepDiagCount(): i32 { return stmtSepIdx.length }
+// The parse diagnostics `vl fmt`'s reprint fixes, so it formats a file holding only these: a
+// missing statement separator, which it inserts, and an import below the module's code, which it
+// hoists (modules.md M3.4).
+let lateImportDiags = 0
+export function fmtFixedDiagCount(): i32 {
+  return stmtSepIdx.length + lateImportDiags
+}
 
 function expectStmtSep(d0: i32) {
   const k = peekKind()
@@ -6202,6 +6212,7 @@ export function parseProgram() {
   // unrelated generic.
   pendingGt = 0
   stmtSepIdx = []
+  lateImportDiags = 0
   // D1581: bracket depth is per program too. An unclosed `(` in an earlier
   // (malformed) parse would otherwise leave it raised and make every later
   // statement break newline-terminate at a leading operator.
@@ -6250,6 +6261,8 @@ export function parseProgram() {
     } else if k == "IMPORT" {
       const d0 = P.diags.length
       if seenCode {
+        lateImportDiags = lateImportDiags + 1
+        dgMarkLossless(P.diags.length)
         P.diags.push(
           {
             msg: "imports run before the module's code: move this import above the first statement",

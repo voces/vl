@@ -316,8 +316,7 @@ The arrow of a function type and a lambda, and of a `match` arm, is the one toke
 with a space between is refused, as `= =` is.
 
 ```vl
-// diverges: D18503
-const f = (x: i32): i32 => x + 1 // refused: expected an expression but found `>`
+const f = (x: i32): i32 = > x + 1 // refused: the arrow is the one token `=>`: write `=` and `>` with nothing between them
 ```
 
 > Why: Every other multi-character operator is one token, so `=>` is one too, and a space inside it
