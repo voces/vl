@@ -511,13 +511,14 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
 - `compiler/fnrep_early.vl:fnrepDecideEarly` and `fnrepEarlyCensus` (under `$VL_FNREP_SHADOW`,
   rows under `$VL_IR_SHADOW`): FNREP R4-6's early decision in shadow. Beside the IR's decision
   (`compiler/ir_build.vl:irFnrepDecideOnce`), from the elaboration's instance table and nothing the
-  IR built, it decides each instance's function-typed parameter classes from the composition's
+  IR built and before mono (`compiler/emit_sections.vl:elabPrepare`), it decides each instance's function-typed parameter classes from the composition's
   parameter places (`compiler/arrow_compose.vl:arrowComposedParamPlaces`), keyed by the instance
   key without set entries. It uses the IR decision's own rule (`compiler/fnrep_state.vl:fnrepRepOf`)
   and reads capture from the declaration's body (`check_capture_widen.vl:crBodyReads`). After the
   IR decision it counts, per decided parameter, whether the two agree on id or closure storage. It
   also counts the places the composition did not compose and the keys two slots share, the switch's
-  preconditions. Removed when R4-6's switch makes
+  preconditions, and, per instance slot, whether its rep agrees with the type mono pinned the
+  parameter at ([`r4-6`](r4-6.md)). Removed when R4-6's switch makes
   it the producer.
 - `compiler/ir_verify.vl:irVerifyFlips` (verifier rule 11): each dispatch over a decided Tag class
   tests every member but its final arm's, and each arm calls that member's unit at the call's
@@ -1018,6 +1019,8 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   analysis shares; storage stays this mechanism's decision.
 
 ## Detail
+
+- [`r4-6`](r4-6.md): the plan for deciding storage before mono (R4-6), from the early census.
 
 Planned level-2 topics (pages arrive when the matching docs/internals pages move here):
 - place-classes: from `docs/internals/fnrep-design-2026-11-30.md`, `docs/internals/fnrep-r1-plan-2026-11-30.md`, `docs/internals/fn-value-flow-design.md`, `docs/internals/fn-value-instance-set-design.md`
