@@ -124,6 +124,7 @@ line says how much.
 | [`refusals`](refusals.md) | a refusal is decided once by the phase owning its rule and names its contract | partial |
 | [`ir-closed`](ir-closed/README.md) | the IR builder reads only types and rows; lowering is exhaustive over op × rep kind | partial |
 | [`ir-verify`](ir-verify.md) | every IR move and declared slot is checked against the destination's rep | partial |
+| [`loop-chunk`](loop-chunk.md) | every loop of run-once code runs in a chunk its driver re-enters, counted for its first calls | partial |
 | [`member-call`](member-call.md) | a member call has one callee per site and receiver type, decided once by the checker and read by every later pass | partial |
 | [`global-reach`](global-reach.md) | a function, or a pure scalar or list global, is emitted only when reached code reads it | partial |
 | [`std-resolve`](std-resolve.md) | `std:` resolves from one root per compilation; each source file has one module key and one root; one resolver decides every specifier | partial |
@@ -140,7 +141,6 @@ line says how much.
 | [`list-elem-fact`](proposals/list-elem-fact.md) | every class of list allocations is "none yet" or the join of its writes, decided once | planned |
 | [`op-admission`](proposals/op-admission.md) | an operation is admitted by one structural relation over a type's shape | planned |
 | [`place-sig`](proposals/place-sig.md) | each class of function-holding places, per instance, has one member set decided at check | planned |
-| [`loop-chunk`](proposals/loop-chunk.md) | every loop of run-once code is a driver of a re-entered chunk that returns every `CHUNK_TRIPS` trips | planned |
 | [`views`](proposals/views.md) | a value stored at one row and read at another goes through a view, never a copy | planned |
 | [`place-solve`](proposals/place-solve.md) | every un-annotated place's type is solved from all its writes before any reader | planned |
 | [`reach-writes`](proposals/reach-writes.md) | a read of a re-pointed binding sees only the writes that reach it | planned |

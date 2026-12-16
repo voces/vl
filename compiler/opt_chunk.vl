@@ -1,4 +1,4 @@
-// The `-O` loop-chunk step (docs/architecture/proposals/loop-chunk.md): every loop of run-once
+// The `-O` loop-chunk step (docs/architecture/loop-chunk.md): every loop of run-once
 // code moves into a chunk function that runs at most `CHUNK_TRIPS` trips per call, and a driver
 // in its place calls it until it reports an exit. V8 has no on-stack replacement for wasm, so a
 // loop in a function entered once would keep its baseline code for its whole life. The host
@@ -134,6 +134,9 @@ export function optChunk(): i32 {
   }
   writeMoves(w.codeAt)
   optOutSet(named)
+  mm = wmRead([])
+  pairIn = []
+  pairOut = []
   return 1
 }
 
@@ -273,6 +276,10 @@ function findRegions(
         carried: [],
         carriedW: [],
       }
+      // A throw out of the chunk would drop the carried writes an enclosing handler reads.
+      for fr in frames {
+        if fr.op == 0x1f { r.ok = false }
+      }
       regions.push(r)
       cur = regions.length - 1
       base = frames.length
@@ -363,8 +370,6 @@ function noteRegionOp(
       i = i + 1
     }
   }
-  // A legacy `rethrow` or `delegate` aimed outside the loop cannot be renumbered.
-  if (code == 0x09 || code == 0x18) && wcU32(c) >= ctl { r.ok = false }
 }
 
 // The validator's rule for a non-null local inside the loop: a set counts until its frame ends,
@@ -822,7 +827,7 @@ function buildChunk(
     if isNonNull(declared[l]) { nullable[l] = true }
   }
   // The last parameter chooses the copy: the counted loop, or the one with no counter.
-  const mode = addLocal(ctypes, 0x7f)
+  addLocal(ctypes, 0x7f)
   const nParams = ctypes.length
   // Every other local the loop names keeps its declared type; the loop only writes it.
   const c0 = wcNew(b, r.at, r.end)
@@ -863,42 +868,12 @@ function buildChunk(
   }
   out.push(0x02)
   putBlockType(out, r.results)
-  getLocal(out, mode)
-  out.push(0x04)
+  // A block where the `if` choosing the copy goes, so every depth is already final.
+  const choiceAt = out.length
+  out.push(0x02)
   putBlockType(out, r.results)
   pushLoopParams(out, r)
-  copyLoop(
-    d,
-    origin,
-    r,
-    b,
-    map,
-    nullable,
-    counter,
-    head,
-    slots,
-    true,
-    out,
-    ins,
-    outs,
-  )
-  out.push(0x05)
-  pushLoopParams(out, r)
-  copyLoop(
-    d,
-    origin,
-    r,
-    b,
-    map,
-    nullable,
-    counter,
-    head,
-    slots,
-    false,
-    out,
-    ins,
-    outs,
-  )
+  copyLoop(d, origin, r, b, map, nullable, out, ins, outs)
   out.push(0x0b)
   // Each wrapper's end, innermost first, stores its values and returns its status.
   out.push(0x0b)
@@ -927,9 +902,96 @@ function buildChunk(
   rewritten.push(true)
   chunkFns.push(f)
   chunkParent.push(nImports + d)
-  // Its own loops one level in move again; its main loop does not.
-  rewriteBody(mm.bodies.length - 1, 1)
+  // Its own loops one level in move first, once; then the loop is copied, so both copies call
+  // the same inner chunks and a nest of k loops makes k chunks.
+  const fi = mm.bodies.length - 1
+  rewriteBody(fi, 1)
+  twoCopies(fi, choiceAt, r, map, counter, head, slots)
   return f
+}
+
+// Body `fi` with the block at `choiceAt` made an `if` on the copy parameter: the counted copy
+// of the loop it holds, with the counter after the loop's head, then the copy with none.
+function twoCopies(
+  fi: i32,
+  choiceAt: i32,
+  r: Region,
+  map: i32[],
+  counter: i32,
+  head: i32[],
+  slots: i32[],
+) {
+  const body = mm.bodies[fi]
+  const b = body.src
+  const origin: {[i32]: i32} = Map()
+  let q = 0
+  while q < pairOut[fi].length {
+    origin[pairOut[fi][q]] = pairIn[fi][q]
+    q = q + 1
+  }
+  const c = wcNew(b, choiceAt, body.to)
+  wcOp(c)
+  const inner = c.pos
+  while c.pos < c.end && b[c.pos] != 0x03 { wcOp(c) }
+  wcOp(c)
+  const afterHead = c.pos
+  let depth = 1
+  while c.pos < c.end && depth > 0 {
+    const op = b[c.pos]
+    wcOp(c)
+    if op == 0x02 || op == 0x03 || op == 0x04 || op == 0x06 || op == 0x1f {
+      depth = depth + 1
+    }
+    if op == 0x0b { depth = depth - 1 }
+  }
+  const loopEnd = c.pos
+  const ty = mm.types[mm.funcTypes[fi]]
+  const mode = ty.params.length - 1
+  const out: u8[] = []
+  const ins: i32[] = []
+  const outs: i32[] = []
+  copyOps(b, body.from, choiceAt, origin, out, ins, outs)
+  getLocal(out, mode)
+  out.push(0x04)
+  copyBytes(out, b, choiceAt + 1, inner - choiceAt - 1)
+  copyOps(b, inner, afterHead, origin, out, ins, outs)
+  writeCounter(r, map, counter, head, slots, out)
+  copyOps(b, afterHead, loopEnd, origin, out, ins, outs)
+  out.push(0x05)
+  copyOps(b, inner, loopEnd, origin, out, ins, outs)
+  copyOps(b, loopEnd, body.to, origin, out, ins, outs)
+  mm.bodies[fi] = {
+    localCount: body.localCount,
+    localType: body.localType,
+    src: out,
+    from: 0,
+    to: out.length,
+  }
+  pairIn[fi] = ins
+  pairOut[fi] = outs
+}
+
+// Copies the ops `b[from, to)`, recording each one's input origin.
+function copyOps(
+  b: u8[],
+  from: i32,
+  to: i32,
+  origin: {[i32]: i32},
+  out: u8[],
+  ins: i32[],
+  outs: i32[],
+) {
+  const c = wcNew(b, from, to)
+  while c.pos < c.end && !c.failed {
+    const at = c.pos
+    wcOp(c)
+    const src = origin[at] ?? -1
+    if src >= 0 {
+      ins.push(src)
+      outs.push(out.length)
+    }
+    copyBytes(out, b, at, c.pos - at)
+  }
 }
 
 // The loop's parameters, from the chunk's first parameters.
@@ -994,8 +1056,7 @@ function returnTuple(
 }
 
 // Copies the loop `b[r.at, r.end)` into a chunk: locals through `map`, branches out of the loop
-// to their wrapper blocks, a return to the return wrapper, and, when `counted`, the counter at
-// the loop head.
+// to their wrapper blocks, and a return to the return wrapper.
 function copyLoop(
   d: i32,
   origin: {[i32]: i32},
@@ -1003,10 +1064,6 @@ function copyLoop(
   b: u8[],
   map: i32[],
   nullable: boolean[],
-  counter: i32,
-  head: i32[],
-  slots: i32[],
-  counted: boolean,
   out: u8[],
   ins: i32[],
   outs: i32[],
@@ -1064,7 +1121,6 @@ function copyLoop(
       ctl = ctl + 1
     }
     if op == 0x0b { ctl = ctl - 1 }
-    if counted && at == r.at { writeCounter(r, map, counter, head, slots, out) }
   }
 }
 

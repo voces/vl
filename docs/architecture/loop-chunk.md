@@ -1,8 +1,8 @@
 # A loop in run-once code runs in a re-entered chunk (`loop-chunk`)
 
-[Architecture](../README.md) › [Proposals](README.md) › `loop-chunk`
+[Architecture](README.md) › `loop-chunk`
 
-**Status:** planned.
+**Status:** partial. Built at `-O` and `-O3` (`compiler/opt_chunk.vl`); the gaps are below.
 
 **Spec:** none new. A chunked loop computes the same values in the same order, with the same
 traps; only which wasm function runs each trip changes.
@@ -24,7 +24,7 @@ baseline tier for its whole life.
 
 ## Relation to other pages
 
-- [`ir-closed`](../ir-closed/README.md): the IR emits the module the step rewrites; the step
+- [`ir-closed`](ir-closed/README.md): the IR emits the module the step rewrites; the step
   reads no IR table.
 - The `-O` chain (`docs/internals/optimizer-in-vl.md`): the step is one step of it, over the
   decoded module the multi-value step already edits.
@@ -36,7 +36,12 @@ baseline tier for its whole life.
   table, whose every direct call lies in the set outside any loop.
 - **Chunked loops:** every loop of the input module that lies in a run-once function, at any
   depth, is one chunk. A chunk holds its loop, with a driver in place of each input loop it
-  immediately encloses. The step runs once and does not apply to its own output.
+  immediately encloses; those drivers are written before the loop is copied, so both copies call
+  the same inner chunks and a nest of k loops makes k chunks. The step runs once and does not
+  apply to its own output. A loop stays in place, with every loop it holds, when it lies inside a
+  `try_table` (a throw out of the chunk would drop the carried writes the handler reads), when its
+  function holds a legacy `try`, when a slot type has no default (an exact reference), when it
+  would carry more values than V8 allows, or when its block type does not decode.
 - **Driver:** in the loop's place, a loop that calls the chunk with the carried locals, stores its
   results, and on status 0 calls again; on any other status it leaves and repeats the exit that
   status names.
@@ -52,7 +57,7 @@ baseline tier for its whole life.
   `br_table` target, `br_on_*`, a `try_table` catch clause), every `return`, and every
   `return_call*`, which becomes a `call` and then a status return. Each distinct exit is a status;
   status 0 is "budget spent", status 1 the loop's fall-through. A `throw` crosses the call
-  unchanged. A loop holding a `rethrow` or `delegate` aimed outside it is not chunked.
+  unchanged: no handler encloses the loop.
 - **Non-null references:** every carried local and every result slot of non-null reference type
   travels nullable both ways: the driver holds it in a nullable local, the chunk casts it at each
   read, and the parent casts it after the driver only on the statuses that define it.
@@ -66,8 +71,8 @@ baseline tier for its whole life.
   baseline tier, which is the behaviour without the step, never worse.
 - **Kept out of line:** the step stages the chunk set with the module, and `optRungArgv` marks
   every chunk `--no-inline`; binaryen inlines a single-caller function whatever loops it holds.
-  When the step runs, the chunk set is the only source of those marks; `runOnceHotCallees` is the
-  producer only for a module the step skips.
+  The marks are the chunk set with `runOnceHotCallees` of the chunked module: there the hot
+  callees of run-once code are the outermost chunks and the callees of any loop left in place.
 - **Place in the chain:** after the escape step's restore and before the rung's argument list, so
   no later step renames, twins or inlines a chunk.
 - **Types and names:** a chunk's function type reuses an existing singleton function type or is
@@ -83,6 +88,7 @@ baseline tier for its whole life.
   Coordinator's ruling: a built module's consumers are mostly JavaScript hosts, and wasmtime pays
   the counter without having the class, so the one build whose engine is known to be wasmtime does
   not chunk; no opt-out flag until a consumer of a built module on wasmtime asks for one.
+  `$VL_OPT_NO_CHUNK` is a test instrument, like `$VL_OPT_NO_INLINE`, not a consumer opt-out.
 
 ## Entry points
 
@@ -91,12 +97,12 @@ baseline tier for its whole life.
 - `compiler/opt_scan.vl:runOnceSet`: run-once code.
 - `compiler/wasm_write.vl:wmRead`: the module model the step edits.
 
-## How it would be built
+## How it is built
 
-1. The step reads the module, computes `runOnceSet` and the chunked loops, and for each loop,
-   innermost first: the carried locals and exits above, the chunk's type and body (the loop's
-   bytes with locals renumbered, exits rewritten to status returns, the counter at the head), and
-   the driver in its place.
+1. The step reads the module, computes `runOnceSet` and, per run-once function, its outermost
+   loops; for each, the carried locals and exits above, the chunk's type and body (the loop's
+   bytes with locals renumbered and exits rewritten to its wrapper blocks), the chunk's own inner
+   loops made drivers, then the two copies with the counter in one, and the driver in its place.
 2. `optRungArgv` reads the staged chunk set for its marks.
 3. The host sets `O_ENGINE_WASMTIME` for an in-memory wasmtime run and keys the chain's cache on
    it.
