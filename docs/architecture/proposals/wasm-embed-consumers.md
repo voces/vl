@@ -23,10 +23,11 @@ The other suites that drive only the seed's exports, on a fresh instance with no
 same operations. Ported in step 1, under `tests/vl-instruments/` through
 `tests/vl/support/seed.vl`: `checker_program_isolation`, `elab_arg_rep`, `elab_rets_reach`,
 `hole_row_binding`, `mint_facts`, `module_gate_seed`, `shared_instance`,
-`shared_instance_check_state` and `union_inst_renote`. Still TypeScript: `check_skip`,
-`check_within`, `diag_code`, `iface_hash`, `ident_audit`, `lint_parse_bank`, `opt_inline_const`,
-`parse_image_stable` and `parse_replay` (which also validates bytes: `compileWasm` answering
-`compile`).
+`shared_instance_check_state`, `union_inst_renote`, `check_skip`, `check_within`, `diag_code`
+(its payload decoder with it), `iface_hash` (`wasm-dis` spawned through `std:process`),
+`ident_audit`, `lint_parse_bank`, `parse_image_stable` (the tooling compiler, compiled with
+`compileWasm`) and `parse_replay` (which validates its bytes with `compileWasm`). Still TypeScript:
+`opt_inline_const`, which tests the JavaScript `optHost.ts` chain (coordinator ruling).
 
 A suite that tests a JavaScript host stays TypeScript and is not a consumer. That covers the LSP
 and playground suites; the loader's memory, extern and `.d.ts` suites (`exported_memory`,

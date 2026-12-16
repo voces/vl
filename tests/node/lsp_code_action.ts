@@ -406,7 +406,7 @@ test("cached prefer-const diagnostic yields the let->const fix end to end", () =
 });
 
 test("empty-container-contradicted rewrites the constructor from the diagnostic's payload", () => {
-  // The payload the checker raises (tests/node/diag_code.ts pins it).
+  // The payload the checker raises (tests/vl-instruments/diag_code.test.vl pins it).
   const src = 'const m = Map()\nm["k"] = 1\nm["j"] = "x"\n';
   const data = {
     line: ["1"],
