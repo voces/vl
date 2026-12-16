@@ -144,12 +144,13 @@ member, and the union then never holds a value.
   `compiler/check_assignable.vl`'s `assignableArrLitUnion` and `listArmOfUnionFit` all read it.
   For any other written value it is `compiler/check_relate_core.vl:writeMemberTy`, which the
   [narrow](../proposals/narrow.md) write producer reads. An integer literal lands on the member
-  holding it before any widening, a nested or literal union included (`memberHoldsTy`), a radix
-  one read at that member's width (`writtenLitTyOf`). The scalar store reads it
-  (`compiler/emit_plan_union.vl:writtenNumMemberKind`), and so does the narrowing after a write
-  (`compiler/check_narrow_flow.vl:writtenValueNarrowTy`). A join at a destination where a literal
-  arm lands so takes the destination's type (`compiler/check_fit_rules.vl:litJoinOf`), so each arm
-  is delivered alone, as each list element already is.
+  holding it before any widening, a nested or literal union included (`memberHoldsTy`). The scalar
+  store reads it (`compiler/emit_plan_union.vl:writtenNumMemberKind`), and so does the narrowing
+  after a write (`compiler/check_narrow_flow.vl:writtenValueNarrowTy`). A join handed a union
+  destination directly, or a list literal its element, takes that type when an arm lands on
+  another member than the arms' joined number (`compiler/check_fit_rules.vl:joinWidensAMember`,
+  read by `litJoinOf` and `listElemsTakeWant`), so each arm is delivered alone; a join inside it
+  keeps the number its hoisted twin has.
 - **Retag producer**: `compiler/ir_union.vl:unionRetagOf`, the retag a box owes between two union
   types. Reader: `compiler/ir_build.vl:unionRetagged`, which builds `compiler/ir.vl:RBoxRetag`;
   writer: `compiler/wasmEmit.vl:boxRetagPairs`, shared with a `readonly` list's element retag.
@@ -201,6 +202,10 @@ member a written value landed in.
 Partial: the layout is a function of the type, but how a site reads it is not yet a function of
 the rep, and several conversions between disciplines are missing.
 
+- A radix literal is read at a literal member's width by no reader: `0xFFFFFFFF` into
+  `4294967295 | f64` lands at the `f64` member, since its literal type is its `i32` reading.
+  Removed when the width is decided once by `compiler/check_fit_rules.vl:radixLitAdoptDst`, an
+  `i64` literal member counting as a 64-bit destination, and the literal type reads that width.
 - The scalar store reads `writeMemberTy` only where it names a number member; a retag between
   union types and a hole's box re-derive the member (`compiler/emit_rep.vl:boxWidenAtomFor`,
   `compiler/ir_build.vl:boxWidenPlanOfRep`, `numNearestOf`), and an integer literal widened to its
