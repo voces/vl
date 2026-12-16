@@ -883,6 +883,8 @@ print(g<Meters>(1.0) == null) // prints true
 > (among them an open use, a callback whose result type is the callee's own type parameter,
 > `xs.map(sq)`, and an `if` or `match` arm) or whose body calls another shape function; each is
 > refused as not built yet. A record literal in an arm no instance takes can still fail to build.
+> A match whose value is returned takes the instance's arm, and `std:math` is written so; one bound
+> to a local, passed as an argument or under `??` still joins its arms (D19647).
 
 > Cost: an untaken arm is not built, so a match costs nothing at run time. In an arm with several
 > members (`i32 | f64 => x * 2`), an operator on a value of the scrutinee's type resolves through

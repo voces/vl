@@ -158,7 +158,6 @@ line says how much.
 | [`shape-walk`](proposals/shape-walk.md) | a shape function compiles to ordinary `inst` instances: its type match is decided at the key, an untaken arm is dead there, and a field walk is one sub-key per field | planned |
 | [`home-methods`](home-methods.md) | a built-in head's home module is its STD1 module, so a list's or a string's method call nothing in scope takes finds its std export with no import | built |
 | [`field-defaults`](proposals/field-defaults.md) | a field's default is part of the record type's structure, read only by an object literal | deferred |
-| [`trig-names`](proposals/trig-names.md) | an undeclared stem of width-suffixed std exports is answered with those exports and the import | planned |
 | [`for-patterns`](for-patterns.md) | a pattern is a spelling of field reads of one value: each name bound as its plain spelling would be | partial |
 
 ## 6. Bootstrap and the seed
@@ -205,7 +204,7 @@ program compiled by the previous seed.
   invariant; it links up to it.
 - **What a page holds:** the invariant, how it works, its interface (producers and readers of the
   fact), entry points (`path:function`, checked to exist by
-  `tests/node/meta/architecture_pages.ts`), how it is checked, the class of defect it prevents by
+  `tests/vl-scripts/architecture_pages.test.vl`), how it is checked, the class of defect it prevents by
   construction, and its status. **Never** row ids, counts, owners, dates or history.
 - **No addenda.** A design change edits its page in place, reason included; history is git.
 - **Proposals.** A planned mechanism is a page in [`proposals/`](proposals/README.md) and a row

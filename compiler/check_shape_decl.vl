@@ -38,18 +38,21 @@ import {
   TS_NAME,
   TS_PAREN,
   TS_UNION,
+  TypeRef,
   UnionDecl,
   annTsOf,
   arenaNoteEdit,
   arenaSetNode,
   callTyArgsOf,
   fnTpBoundOf,
+  i32ToStr,
   mkBlock,
   mkErr,
   mkReturn,
   mkTypeRef,
   nodeAt,
   nodeChildren,
+  nodeToks,
   shapeRowAdd,
   shapeRowKind,
   shapeRowNode,
@@ -1151,6 +1154,54 @@ function tsNamesAny(t: i32, names: string[], shadow: string[]): boolean {
   return false
 }
 
+// The refusal of shape function `d` read as value `x`, naming the lambda that calls it, which
+// runs today: its parameters typed as `d` declares them, under the name the author wrote.
+export function shapeValueMsg(d: i32, x: i32): string {
+  const dn = nodeAt(d)
+  const xn = nodeAt(x)
+  if !(dn is FuncDecl) || !(xn is Ident) { return NOT_BUILT_MSG }
+  const names = ["v", "w", "u", "t"]
+  let ps = ""
+  let args = ""
+  let generic = ""
+  let i = 0
+  while i < dn.fnParams.length {
+    const pn = if i < names.length { names[i] } else { "p" + i32ToStr(i) }
+    let tn = "_"
+    const p = nodeAt(dn.fnParams[i])
+    if p is Param && p.parType >= 0 {
+      const t = nodeAt(p.parType)
+      if t is TypeRef { tn = t.tyName }
+    }
+    if strListHas(dn.fnTyParams, tn) && generic == "" { generic = tn }
+    if i > 0 {
+      ps = ps + ", "
+      args = args + ", "
+    }
+    ps = ps + pn + ": " + tn
+    args = args + pn
+    i = i + 1
+  }
+  // The spelling as written: an import alias is renamed to its declaration before the check.
+  let spell = xn.identName
+  const tk = if x < nodeToks.length { nodeToks[x] } else { -1 }
+  if tk >= 0 && tk < P.toks.length && P.toks[tk].kind == "IDENT" {
+    spell = P.toks[tk].text
+  }
+  let msg = NOT_BUILT_MSG
+    + ": one used as a value; call it from a lambda, `("
+    + ps
+    + ") => "
+    + spell
+    + "("
+    + args
+    + ")`"
+  if generic != "" {
+    msg = msg + ", with `" + generic + "` the type you call it at"
+  }
+  return msg
+}
+
 // Each reference outside a detached body to a shape function not built (`shapeBuilt`) is
 // refused (at its call when it is called), and one to a built shape function as a value is kept
 // for the discharge; a stubbed function none references is refused at its declaration. `refs`
@@ -1163,7 +1214,11 @@ function shapeRefsFind(refs: i32[], callOf: {[i32]: i32}) {
       const d = if xn is Ident { identDeclOf(x) } else { memberDeclOf(x) }
       const call = if xn is Ident { callOf[x] ?? -1 } else { x }
       if shapeIsFn(d) && !shapeBuilt(d) {
-        shapeErr(NOT_BUILT_MSG, if call >= 0 { call } else { x })
+        if call < 0 {
+          shapeErr(shapeValueMsg(d, x), x)
+        } else {
+          shapeErr(NOT_BUILT_MSG, call)
+        }
       } else if shapeIsFn(d) && call < 0 {
         shapeValueRefs.push(x)
       }

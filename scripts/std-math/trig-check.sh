@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The accuracy and determinism grid for std:math's sinF64/cosF64/sinF32/cosF32.
+# The accuracy and determinism grid for std:math's sin and cos at f64 and f32.
 # Kind: harness
 #
 # Builds scripts/std-math/trig-grid.vl at -O0 and -O3, runs both under wasmtime (`vl run`)

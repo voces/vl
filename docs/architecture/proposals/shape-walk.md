@@ -104,7 +104,9 @@ Complete programs, their output, the refusals and what each call compiles to:
     through a closure parameter, `CSTR_NODECL`, or a generic function value, `CSTR_ANYFN`) still
     meets arm rows, as it met them under the function before. A refusal the discharge raises from
     an arm row maps the arm to its function before it names one. It is not one of the
-    upper-bound shapes a hole's demands accumulate (`compiler/check_demands.vl:holeDemandOk`).
+    upper-bound shapes a hole's demands accumulate (`compiler/check_demands.vl:holeDemandOk`),
+    nor a row a generic function value's relation asks at its destination
+    (`compiler/check_relate_core.vl:argCstrsHold`): a value at a fixed type takes one arm.
   - A bounded match or chain ([T9.13](../../spec/functions.md#t9-13)) is decided here completely,
     once per member, so it records no obligation.
   - A record under construction is a `let` with an assigned set per field, kept by the definite

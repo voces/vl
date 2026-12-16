@@ -17,6 +17,7 @@ let mimpKeys: string[] = []
 let mimpImpMod: i32[] = []
 let mimpImpKey: string[] = []
 let mimpImpSpec: string[] = []
+let mimpImpLocal: string[] = []
 // std's declared value exports, chained per name the same way; built on first use.
 const mimpStdHead: {[string]: i32} = Map()
 const mimpStdNext: i32[] = []
@@ -65,7 +66,7 @@ export function mimpClear() {
   mimpMovedName = []
   mimpMovedFrom = []
   mimpMovedTo = []
-  return mimpBegin([], [], [], [])
+  return mimpBegin([], [], [], [], [])
 }
 
 // Records one moved row; the driver calls it from the not-exported refusal.
@@ -84,6 +85,7 @@ export function mimpBegin(
   impMod: i32[],
   impKey: string[],
   impSpec: string[],
+  impLocal: string[],
 ) {
   mimpHead = Map()
   mimpNext = []
@@ -93,6 +95,7 @@ export function mimpBegin(
   mimpImpMod = impMod
   mimpImpKey = impKey
   mimpImpSpec = impSpec
+  mimpImpLocal = impLocal
   return 0
 }
 
@@ -181,21 +184,21 @@ export function mimpSpecsFor(name: string, from: i32, skip: i32): string[] {
   return out
 }
 
-// The width suffixes std spells a per-width family with (`cosF64`, `loadI32`), widest float first.
+// The width suffixes std spells a per-width family with (`storeF64`, `loadI32`), widest float first.
 const WIDTH_SUFFIXES = ["F64", "F32", "I64", "I32", "U16", "I16", "U8", "I8"]
 
-// The tail an undeclared `name` with no export of its own appends when std exports it with a
-// width suffix (`cos` → `cosF64`, `cosF32`): the suffixed exports and the import of the first,
-// ahead of an edit-distance guess. "" when std exports no such name.
+// The tail an undeclared `name` with no export of its own appends when std exports its width
+// partners (`mimpWidthPartners`: `store` → `storeF64`, `storeF32`; `sinF64` → `sin`): those of the
+// first exporting module and its import, ahead of an edit-distance guess. "" when there are none.
 export function mimpStemNote(name: string, from: i32): string {
   mimpStdBuild()
   const names: string[] = []
   let spec = ""
-  for suffix in WIDTH_SUFFIXES {
-    const s = mimpStdHead[name + suffix] ?? -1
-    if s >= 0 {
-      names.push(name + suffix)
-      if spec == "" { spec = stdExpSpec[s] }
+  for c in mimpWidthPartners(name) {
+    const s = mimpStdHead[c] ?? -1
+    if s >= 0 && (spec == "" || stdExpSpec[s] == spec) {
+      names.push(c)
+      spec = stdExpSpec[s]
     }
   }
   if names.length == 0 { return "" }
@@ -217,6 +220,25 @@ export function mimpStemNote(name: string, from: i32): string {
       + "\"`"
   }
   return out + "; add `import { " + names[0] + " } from \"" + spec + "\"`"
+}
+
+// The names that differ from `name` by one width suffix, either way: `name` with each suffix
+// (`store` → `storeF64`, …), widest float first, then `name` without its own (`sinF64` → `sin`).
+export function mimpWidthPartners(name: string): string[] {
+  const out: string[] = []
+  for suffix in WIDTH_SUFFIXES { out.push(name + suffix) }
+  const base = mimpWidthStem(name)
+  if base != "" { out.push(base) }
+  return out
+}
+
+// `name` without its width suffix (`sinF64` → `sin`), or "" when it ends in none.
+export function mimpWidthStem(name: string): string {
+  for suffix in WIDTH_SUFFIXES {
+    const n = name.length - suffix.length
+    if n > 0 && name.slice(n, name.length) == suffix { return name.slice(0, n) }
+  }
+  return ""
 }
 
 // The tail a diagnostic about `name` appends when `specs` (`mimpSpecsFor`'s answer, not
@@ -260,11 +282,36 @@ export function mimpImportsSpec(from: i32, spec: string): boolean {
   return false
 }
 
-// The names module `d` exports that `name` is a near miss of: names it begins (`sin` for
-// `sinF64`) when `name` has three or more characters, else equal but for case, else at the
-// smallest edit distance up to 2 and short of `name`'s own length. At most three.
+// Whether module `from` binds `name` by an import (its local name, after any `as`).
+export function mimpImportsLocal(from: i32, name: string): boolean {
+  const m = mimpFromIx(from)
+  let i = 0
+  while i < mimpImpMod.length {
+    if mimpImpMod[i] == m && mimpImpLocal[i] == name { return true }
+    i = i + 1
+  }
+  return false
+}
+
+// The names module `d` exports that `name` is a near miss of: its width partners
+// (`mimpWidthPartners`), else names it begins (`load` for `loadI8`) when `name` has three or more
+// characters, else equal but for case, else at the smallest edit distance up to 2 and short of
+// `name`'s own length. At most three.
 export function mimpNearMisses(name: string, d: i32): string[] {
   let out: string[] = []
+  for c in mimpWidthPartners(name) {
+    let j = 0
+    while j < mimpRowName.length {
+      if mimpRowMod[j] == d
+        && mimpRowName[j] == c
+        && out.length < 3
+        && !strListHas(out, c) {
+        out.push(c)
+      }
+      j = j + 1
+    }
+  }
+  if out.length > 0 { return out }
   if name.length >= 3 {
     let k = 0
     while k < mimpRowName.length {
