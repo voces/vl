@@ -315,7 +315,8 @@ parameter list, so a call's arguments can be stored and applied later; compare T
 - Composite map keys, where a tuple is one option beside a struct key
   (`docs/internals/collections-representation-design.md`, Q8 (b)).
 - List destructuring, which A-destructure (`docs/internals/open-rulings.md`) says the no-tuples
-  ruling bounds. Object and parameter destructuring are a separate open question there.
+  ruling bounds. Record patterns are ruled ([S2.6](statements.md#s2-6)); parameter patterns stay
+  open there.
 
 ### <a id="q18"></a>Q18. Delivering a value narrowed by `is`
 
