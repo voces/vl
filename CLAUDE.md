@@ -170,7 +170,7 @@ The parts:
 2. The corpus alignment: `vl test tests/vl-align` (gate.sh's `ci-native` row; CI: the `ci-native`
    shards plus `ci-release-shape`). The seed-backed LSP and playground
    suites are `node --test` files under `tests/node/` (gate.sh's `node tests` row).
-3. `scripts/self-compile-pair.sh` (the fixpoint) and `scripts/lint-self.sh`, plus gate.sh's `tsc`
+3. `scripts/self-compile-pair.vl` (the fixpoint) and `scripts/lint-self.sh`, plus gate.sh's `tsc`
    row (`tsc --noEmit` over `tsconfig.json` and `lsp/tsconfig.json`) when a `.ts` file changes. **No test under `tests/` imports an assertion library**; failures
    `throw new Error` with want/got.
 4. `scripts/rep-fuzz-check.vl` — **mandatory** for anything touching the rep layer or the interner.
