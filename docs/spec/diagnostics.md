@@ -460,7 +460,8 @@ compiler defect.
 > `vl build`.
 
 <a id="d5-2"></a>**D5.2** A program that calls `exit(code)` from `std:process` ends at once, and `vl run`
-exits with `code`. Output printed before the call is kept.
+exits with `code`. Output printed before the call is kept. When sending its held output fails,
+the program exits with the failure's code instead ([std.md §STD3.6](std.md#std3-6)).
 
 ```vl
 import { exit } from "std:process"
@@ -475,7 +476,8 @@ print(2)
 ## <a id="d6"></a>D6. Traps
 
 <a id="d6-1"></a>**D6.1** A trap ends the program at the operation that cannot complete. It cannot be
-caught. Output printed before the trap is kept, `vl run` exits 1, and it writes to stderr
+caught. Output written before the trap is sent first; a failure to send it does not change this
+report ([std.md §STD3.6](std.md#std3-6)). `vl run` exits 1, and it writes to stderr
 the engine's reason, the VL source frames from innermost out, and a note in words. A trap a
 check raises on purpose (`as!`, `__trap__(msg)`, or a std function's checked precondition) first
 hands its reason to the host through an import of its own, apart from `print`'s: `vl run` writes

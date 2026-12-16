@@ -154,7 +154,7 @@ line says how much.
 | [`recv-lookup`](proposals/recv-lookup.md) | a method call and an operator use find their declaration by one lookup: the use's scope, then the receiver type's module's exports | planned |
 | [`call-bind`](proposals/call-bind.md) | a call's binding of arguments to parameters is decided once at check; an omitted parameter is filled by the function the call reaches | planned |
 | [`thin-host`](proposals/thin-host.md) | every decision of `vl` no seed-free path needs is made in the seed; the host answers each `CMD_*` and decides nothing | planned |
-| [`io`](proposals/io.md) | every byte a program writes to or reads from a host stream passes through its one window, whose output is empty whenever the host has control | planned |
+| [`io`](proposals/io.md) | every byte a program writes to or reads from a host stream passes through its one window, whose output is empty whenever the host has control | partial |
 | [`wasm-embed`](proposals/wasm-embed.md) | a VL program reaches a wasm guest only through `std:wasm`; each handle names at most one guest for the run, and every guest failure is a `WasmError` value | partial |
 | [`js-embed`](js-embed.md) | every crossing kind a JS host needs is in the module's `vl-abi` section; one loader turns a user module into an instance | built |
 | [`phase-life`](proposals/phase-life.md) | every compiler table is released at the entry of the phase after its last reading phase, through the per-compile reset's registry; a read after release traps | planned |
