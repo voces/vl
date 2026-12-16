@@ -36,7 +36,9 @@ element, another at a record field and a third at a union member: one relation,
   and every field pair (a field pair at 0 makes the record pair 0), over the concrete records
   each may be (`eqRecCands`); two values of two classes are 0; a union or nullable side by its
   member pairs, each judged by the same relation. Storage is part of the answer: a list is read at
-  the kind its element is, and a nullable string, boolean or atom element or field at its niche.
+  the kind its element is, a nullable string, boolean or atom element or field at its niche, a
+  box-held field (a union or a boxed nullable) at its box, and an atom by its id; an atom beside a
+  string meets, compared as its member string.
   Two nullables of one storage (one sentinel) compare as one i32. A number pair E2.2 refuses is
   -1 (the compare is the checker's to refuse, and legacy keeps it until it does); the same pair
   inside a concrete record no declared type names is 0 ([records.md §T4.3](../../spec/records.md#t4-3)).
@@ -118,7 +120,8 @@ case is one `$eq` per interned rep pair over the two held operands.
 
 - **Producer:** `compiler/ir_eq.vl:eqPairPlan` (`eqRepUnionClaimed`), on the two operands'
   `RepNode`s: a side is a plain number, boolean, string, list or record, a box (a `T | null` box
-  included), a string or list niche, or the boolean niche (`eqUnionSide`); its members
+  included), a string or list niche, the boolean or atom niche at its null sentinel
+  (`eqRepNullSentinel`), or a plain atom id (`eqUnionSide`); its members
   (`eqUnionArms`, one per scalar kind and one per list or record rep, read at
   `compiler/ir_eq.vl:eqReadRep`, which reads an atom as its member string) are numbers, booleans,
   strings, lists, records and `null`, each member pair judged by the relation.
@@ -141,6 +144,10 @@ case is one `$eq` per interned rep pair over the two held operands.
 - **Record members:** a member's payload is cast to its arm's heap and compared by the record
   pair's `$eq` (`eqRecFnCode`), so a box beside a box or beside a plain record compares field by
   field across members (`{x: i32[]}` beside `{x: string[]}`, both empty, are equal).
+- **Atom by id:** an atom side's payload is its interned id; two ids compare as i32s, and an id
+  beside a string calls the atom-string `$eq` (`compiler/ir_helper.vl:eqAtomStrFnCode`, the rep
+  pair of an atom and a string), one arm per interned id comparing the string's bytes with that
+  id's text (`compiler/emit_lit_atoms.vl:litAtomTextOf`).
 - **Readers:** `compiler/ir_build.vl:heldValEq` builds `RValEq` from the operands' checked types,
   each operand built and held in written order; `compiler/ir_lower_ref.vl:lowerValEqWrite` calls
   the pair's `$eq`; `compiler/ir_helper.vl:eqUnionFnCode` writes one arm per meeting member pair,
@@ -148,10 +155,9 @@ case is one `$eq` per interned rep pair over the two held operands.
 - The compare's operand boxes are interned for every `==`/`!=` operand of a value union or
   numeric nullable type (`compiler/emit_collect.vl:collectU`), not only for two map reads.
 - Not yet claimed, so still on the legacy routes below: map and closure members; `v128`
-  lists; lists of records, of unions, or of boxed nullable numbers (`(i32 | null)[]`); a box or
-  boxed nullable field; a box whose list members share a tag but read their elements differently;
-  element pairs that pair an atom with a string (`(string | null)[]` beside `("a" | null)[]`); a box whose union
-  holds a record arm no member names (a shape keeping its own tag, arm-lead step 4).
+  lists; lists of records, of unions, or of boxed nullable numbers (`(i32 | null)[]`); a box whose
+  list members share a tag but read their elements differently; a box whose union holds a record
+  arm no member names (a shape keeping its own tag, arm-lead step 4).
 
 ## Gaps
 
@@ -166,7 +172,8 @@ case is one `$eq` per interned rep pair over the two held operands.
   `RUnionNumCrossEq`, `RUnionVariantEq` and `RNulNicheEq` (`compiler/ir_lower.vl:nulNicheEq`,
   `nulNicheEqHead`). They now take only the pairs `eqRepUnionClaimed` declines. Step 3's later
   cuts claim record and closure members, and delete these ops with their tails.
-- An atom operand, plain or nullable, is not claimed (`eqUnionSide` reads no atom rep):
+- An atom operand, plain or nullable, is not claimed (`eqRepUnionClaimed` declines an atom side,
+  which `eqUnionSide` reads only for an element, a field or the atom-string `$eq`):
   `compiler/emit_plan_union.vl:atomEqPlanOf` (`compiler/ir_build.vl:atomCompare`) compares it by
   interned id, folding and pinning literals by lexeme, and beside a plain `string` the string op
   decodes it (`compiler/ir_build.vl:eqOperandRaw`). A nullable atom beside an atom valued `if`
@@ -200,9 +207,10 @@ case is one `$eq` per interned rep pair over the two held operands.
 - A fresh literal delivered to a narrower record type is built at the destination's row, so its
   extra fields are gone before the compare (the records mechanism's delivery, not this plan's).
 
+- The atom-string `$eq` tests each interned id in turn, so its cost grows with the program's atom
+  count; a jump table over the ids is its O(1) form.
 - `compiler/ir_eq.vl:eqRepNullSentinel` restates the boolean and atom niches' null values (2,
-  -1), as `eqArmHolds` and `compiler/ir_build.vl:nulSentinelStore` do; the rep layer declares
-  none.
+  -1), as `compiler/ir_build.vl:nulSentinelStore` does; the rep layer declares none.
 
 ## How it would be built
 

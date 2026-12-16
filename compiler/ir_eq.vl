@@ -286,7 +286,7 @@ function eqPlanCore(a: i32, b: i32, at: i32, sl: i32[], sr: i32[]): i32 {
     && eqAtHas(at, EQ_AT_NESTED)
     && eqRepNumKind(a) != 6
     && eqRepNumKind(b) != 6
-    && (eqUnionSide(a) < 0 || eqUnionSide(b) < 0)
+    && !eqUnionSidesRead(a, b)
   ) {
     return -1
   }
@@ -295,26 +295,23 @@ function eqPlanCore(a: i32, b: i32, at: i32, sl: i32[], sr: i32[]): i32 {
 
 function eqAtHas(at: i32, bit: i32): boolean { return (at & bit) != 0 }
 
-// Whether rep `r` is read at a list element's or record field's storage: a plain value, a
+// Whether rep `r` is read at a list element's or record field's storage: a plain value, a box, a
 // nullable boolean or atom at its sentinel, or a string, list or record at its null reference.
 function eqNestedSide(r: i32): boolean {
   const n = repNodeAt(r)
-  if n is RBox { return false }
   if !(n is RNullable) { return true }
-  return n.rnDisc == 2
-    || n.rnDisc == 3
-    || n.rnDisc == 1
-    && (eqRepIsStr(r) || eqRepList(r) >= 0 || eqRepRec(r) >= 0)
+  return eqUnionSide(r) >= 0 || n.rnDisc == 1 && eqRepRec(r) >= 0
 }
 
-// Two single values that no storage reads alike: 0 for two classes, or two numbers that cannot
-// meet in a `hidden` pair (its records are unequal, [T4.3]; the checker refuses a pair it sees,
-// [E2.2]); -1 for any other numbers, an atom beside a string or a value not read.
+// Two single values that no storage reads alike: 1 for an atom beside a string (the atom read as
+// its member string, [E3.1]), 0 for two other classes, or two numbers that cannot meet in a
+// `hidden` pair (its records are unequal, [T4.3]; the checker refuses a pair it sees, [E2.2]); -1
+// for any other numbers or a value not read.
 function eqLeafPlan(a: i32, b: i32, hidden: boolean): i32 {
   const ca = eqPlanClass(a)
   const cb = eqPlanClass(b)
   if ca < 0 || cb < 0 || ca == cb && (ca != 0 || !hidden) { return -1 }
-  return if ca == 2 && cb == 3 || ca == 3 && cb == 2 { -1 } else { 0 }
+  return if ca == 2 && cb == 3 || ca == 3 && cb == 2 { 1 } else { 0 }
 }
 
 // The class of single value rep `r`: 0 a number, 1 a boolean, 2 an atom, 3 a string, 4 a list,
@@ -595,20 +592,25 @@ function eqPackedTyOf(row: i32): i32 {
 }
 
 // How a union compare operand of rep `r` holds its value: 0 a plain number, boolean, string, list
-// or record, 1 a box (a tag and a payload, a `T | null` box included), 2 a string or list whose null is the
-// null reference, 3 a boolean whose null is 2; -1 for a rep no union compare reads.
+// or record, 1 a box (a tag and a payload, a `T | null` box included), 2 a string or list whose
+// null is the null reference, 3 a boolean or 4 an atom id at its null sentinel
+// (`eqRepNullSentinel`), 5 a plain atom id; -1 for a rep no union compare reads.
 export function eqUnionSide(r: i32): i32 {
   const n = repNodeAt(r)
   if n == null { return -1 }
   return match n {
     RPrim => if eqArmKind(r) >= 0 && n.rpK != "null" { 0 } else { -1 }
     RBox => 1
-    RNullable => if n.rnDisc == 4 { 1 } else if n.rnDisc == 1 && (eqRepIsStr(n.rnInner) || eqArmKind(n.rnInner) == 7) { 2 } else if n.rnDisc == 2 { 3 } else { -1 }
+    RNullable => if n.rnDisc == 4 { 1 } else if n.rnDisc == 1 && (eqRepIsStr(n.rnInner) || eqArmKind(n.rnInner) == 7) { 2 } else if n.rnDisc == 2 { 3 } else if n.rnDisc == 3 { 4 } else { -1 }
     RList => if eqArmKind(r) == 7 { 0 } else { -1 }
     RRecord => if eqRepRec(r) == r { 0 } else { -1 }
-    RAtom | RMap | RClosure | RUnsup | RNoValue | RRaw => -1
+    RAtom => 5
+    RMap | RClosure | RUnsup | RNoValue | RRaw => -1
   }
 }
+
+// Whether side `s` (`eqUnionSide`) holds an atom by its interned id.
+export function eqSideIsAtom(s: i32): boolean { return s == 4 || s == 5 }
 
 // The member reps a union compare operand of rep `r` may hold, `null` included, in member order,
 // one per scalar kind (`eqArmKind`; any other member per rep): members of one kind share one arm.
@@ -692,16 +694,28 @@ function eqPrimArmKind(k: RpPrim): i32 {
   }
 }
 
-// Whether `==` on reps `a` and `b`, one of them a union, lowers through the union `$eq`: each
-// side read by `eqUnionSide`, each member read and held in the layout, and `eqPairPlan` not
-// declining (a pair no member pair meets compares as unequal).
+// Whether `==` on operand reps `a` and `b` lowers through the union `$eq` (`eqUnionPairClaimed`).
+// An atom operand is not: `compiler/ir_build.vl:atomCompare` keeps it.
 export function eqRepUnionClaimed(a: i32, b: i32): boolean {
+  return !eqSideIsAtom(eqUnionSide(a))
+    && !eqSideIsAtom(eqUnionSide(b))
+    && eqUnionPairClaimed(a, b)
+}
+
+// Whether reps `a` and `b`, one of them a union or an atom, compare by the union `$eq`: each side
+// read by `eqUnionSide`, each member read and held in the layout, and `eqPairPlan` not declining
+// (a pair no member pair meets compares as unequal).
+export function eqUnionPairClaimed(a: i32, b: i32): boolean {
+  return eqUnionSidesRead(a, b) && eqPairPlan(a, b) >= 0
+}
+
+// `eqUnionPairClaimed` short of the pair relation: each side's storage and members read.
+function eqUnionSidesRead(a: i32, b: i32): boolean {
   const sa = eqUnionSide(a)
   const sb = eqUnionSide(b)
   if sa < 0 || sb < 0 || sa == 0 && sb == 0 { return false }
   if !eqArmsRead(eqUnionArms(a)) || !eqArmsRead(eqUnionArms(b)) { return false }
-  if !eqArmsHeld(sa, a) || !eqArmsHeld(sb, b) { return false }
-  return eqPairPlan(a, b) >= 0
+  return eqArmsHeld(sa, a) && eqArmsHeld(sb, b)
 }
 
 // Whether every member of a box side (`s` 1) of rep `r` has its arm in the layout, and list
