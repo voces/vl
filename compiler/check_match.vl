@@ -211,7 +211,7 @@ function checkIntArmLit(
   if setKeys.length > 0 && numIx >= 0 {
     return checkIntSetArmLit(patIx, numIx, neg, st, claimed, setKeys)
   }
-  if !assignable(pt, st) {
+  if !intArmLitFits(pt, st) {
     mismatchErrAt(
       explainMismatch("match pattern", patIx, pt, st, ""),
       patIx,
@@ -239,6 +239,9 @@ function checkIntArmLit(
   return true
 }
 
+// Whether an integer-literal pattern of type `pt` fits a `match` over the integer type `st`.
+function intArmLitFits(pt: i32, st: i32): boolean { return assignable(pt, st) }
+
 // One integer-literal pattern over an integer literal set: claims its value when it is one of
 // `setKeys` (each `hi:lo`), and refuses it as a non-member otherwise. False only for that refusal.
 function checkIntSetArmLit(
@@ -253,11 +256,7 @@ function checkIntSetArmLit(
   if key.length != 2 { return true }
   const k = i32ToStr(key[0]) + ":" + i32ToStr(key[1])
   const label = matchPatLabel(patIx, matchIntPatLexeme(numIx, neg))
-  let member = false
-  for sk in setKeys {
-    if sk == k { member = true }
-  }
-  if !member {
+  if !strListHas(setKeys, k) {
     tErr(
       "match pattern `" + label + " is not a member of " + tyToStr(st),
       patIx,
@@ -1268,7 +1267,7 @@ function checkMatchExprByScrut(n: MatchExpr, ix: i32, mTail: boolean): i32 {
   const fst = operandDeclaredTy(n.matchScrut)
   const wst = letWriteNarrowedStore(n.matchScrut)
   if wst >= 0 { isOperandAtStorage(n.matchScrut) }
-  const flow = fst >= 0 && tyMemberCount(fst) > 1
+  const flow = matchDeclaredFlows(fst)
   const saved = matchFlowStore
   const savedScrut = matchScrutNode
   matchFlowStore = if flow { fst } else { -1 }
@@ -1361,12 +1360,7 @@ function checkMatchExprAtScrut(
   if !inferQuiet && tyIsParamHole(st) && matchHasWild(n) {
     matchOpenScrutOf[ix] = true
   }
-  if (
-    written
-    && tyMemberCount(st) == 1
-    && matchLitSetTys(st, "str").length == 0
-    && matchLitSetTys(st, "int").length == 0
-  ) {
+  if matchArmVocab(written, st) == MV_MEMBER {
     return checkMatchUnionScrut(n, ix, st, true)
   }
   const strSet = matchLitSetTys(st, "str").length > 0
@@ -1479,7 +1473,6 @@ let matchOpenScrutOf: {[i32]: boolean} = Map()
 // check_match.vl's per-compile state back to its initial value.
 export function checkMatchStateReset() {
   matchOpenScrutOf = Map()
-  pmJudged = Map()
   return 0
 }
 
@@ -1930,6 +1923,7 @@ const MV_INT = 1
 const MV_STR = 2
 const MV_INT_SET = 3
 const MV_STR_SET = 4
+const MV_MEMBER = 5
 
 function matchLitVocab(st: i32): i32 {
   if st < 0 { return MV_NONE }
@@ -1940,13 +1934,32 @@ function matchLitVocab(st: i32): i32 {
   return MV_NONE
 }
 
-// Whether the literal `lit` is a pattern a `match` over `st` admits: an integer literal over an
-// integer type or a member of an integer set, a string literal over a string or a member of a
-// string set, judged by the helpers the arm checks use.
-function matchLitPatAdmits(st: i32, lit: i32): boolean {
-  const v = matchLitVocab(st)
+// Whether a scrutinee declared `fst` can be narrowed to another type: `fst` is a union.
+function matchDeclaredFlows(fst: i32): boolean {
+  return fst >= 0 && tyMemberCount(fst) > 1
+}
+
+// The vocabulary the dispatch checks a `match` over `st` in: a single member a narrowing (`written`)
+// left of a declared union is matched by member types (`MV_MEMBER`), else `st`'s own.
+function matchArmVocab(written: boolean, st: i32): i32 {
+  if (
+    written
+    && tyMemberCount(st) == 1
+    && matchLitSetTys(st, "str").length == 0
+    && matchLitSetTys(st, "int").length == 0
+  ) {
+    return MV_MEMBER
+  }
+  return matchLitVocab(st)
+}
+
+// Whether the literal `lit`, compared with the scrutinee `scrut` of checked type `st`, is a pattern
+// the arm check of the vocabulary the dispatch picks admits: an integer literal that fits (or a
+// member of an integer set), or a string literal over a string (or a member of a string set).
+function matchLitPatAdmits(scrut: i32, st: i32, lit: i32): boolean {
+  const v = matchArmVocab(matchDeclaredFlows(operandDeclaredTy(scrut)), st)
   const ix = if lit >= 0 && lit < P.nodes.length { unwrapParen(lit) } else { -1 }
-  if ix < 0 || v == MV_NONE { return false }
+  if ix < 0 || v == MV_NONE || v == MV_MEMBER { return false }
   const n = nodeAt(ix)
   if v == MV_STR { return n is StrLit }
   if v == MV_STR_SET {
@@ -1956,7 +1969,7 @@ function matchLitPatAdmits(st: i32, lit: i32): boolean {
   const numIx = matchPatIntNumOf(ix)
   const key = if numIx >= 0 { matchIntPatValue(numIx, numIx != ix) } else { [] }
   if key.length != 2 { return false }
-  if v == MV_INT { return true }
+  if v == MV_INT { return intArmLitFits(nodeTyOf(ix), st) }
   const keys: string[] = []
   const labels: string[] = []
   matchIntSetKeys(matchLitSetTys(st, "int"), keys, labels)
@@ -1981,18 +1994,15 @@ function pmLinkOf(ix: i32): PmLink | null {
   const sn = if subj >= 0 { nodeAt(subj) } else { null }
   if !(sn is Ident) { return null }
   const st = nodeTyOf(subj)
-  if !matchLitPatAdmits(st, lit) { return null }
+  if !matchLitPatAdmits(subj, st, lit) { return null }
   const out: PmLink = { name: sn.identName, ty: st }
   return out
 }
 
-// The `if` links judged as part of a longer chain, so a suffix is not judged again.
-let pmJudged: {[i32]: boolean} = Map()
-
 // The `prefer-match` hint (diagnostics.md D3.1) on the chain whose head is `ix`: three or more
 // links each compare one name with a literal a `match` over its checked type admits.
 export function preferMatchJudge(ix: i32) {
-  if inferQuiet || elabCapLive() || (pmJudged[ix] ?? false) { return 0 }
+  if inferQuiet || elabCapLive() { return 0 }
   const head = pmLinkOf(ix)
   if head == null { return 0 }
   let arms = 0
@@ -2000,7 +2010,6 @@ export function preferMatchJudge(ix: i32) {
   while cur >= 0 {
     const k = pmLinkOf(cur)
     if k == null || k.name != head.name { break }
-    pmJudged.set(cur, true)
     arms = arms + 1
     cur = elseIfLink(cur)
   }
