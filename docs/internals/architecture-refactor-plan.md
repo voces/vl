@@ -2460,7 +2460,7 @@ One bullet per step or PR, oldest first. Append at the end of a lane's log; do n
 
 ### T6 log
 
-- `scripts/ci-proof.sh` checks a push run of `ci.yml` on the audited commit. It needs the same tree and a clean checkout, the same seed sha256, deno pinned by `.dvmrc`, the same rustc, and every job passed with every shard present. With `GATE_CI_PROOF=<sha>`, `gate.sh` then skips the 15 rows that CI runs, and the corpus oracle. That is about 1,100 of the gate's 1,750–1,900 CPU-s. With the variable unset, the gate behaves as before. `tests/ci_proof_test.ts` refuses 28 mutated inputs.
+- `scripts/ci-proof.sh` (since replaced by `ci-proof.vl`, which keeps only `rows`) checked a push run of `ci.yml` on the audited commit. It needs the same tree and a clean checkout, the same seed sha256, deno pinned by `.dvmrc`, the same rustc, and every job passed with every shard present. With `GATE_CI_PROOF=<sha>`, `gate.sh` then skips the 15 rows that CI runs, and the corpus oracle. That is about 1,100 of the gate's 1,750–1,900 CPU-s. With the variable unset, the gate behaves as before. `tests/ci_proof_test.ts` refuses 28 mutated inputs.
 
 ### L12 log
 
