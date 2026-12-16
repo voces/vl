@@ -52,8 +52,8 @@ A string, list or map method misspelt is `compiler/check_suggest.vl`'s method ta
 gets a rename, a literal's provenance gets a note.
 A name one width suffix away from another, either way (`store` for `storeF64`, `sinF64` for
 `sin`), is one relation, `compiler/missing_import.vl:mimpWidthPartners`. An undeclared name with a
-partner visible where it is read (a binding in scope, a built-in call or a function of its own
-module) is told that name (`compiler/check_node_rules.vl:undeclaredImportRaise`); else
+partner the reading module binds (a binding in scope, a built-in call, a function of its own
+module, or a name it imports, `compiler/missing_import.vl:mimpImportsLocal`) is told that name (`compiler/check_node_rules.vl:undeclaredImportRaise`); else
 the std exports among its partners and their import answer it
 (`compiler/missing_import.vl:mimpStemNote`), and an import's partners in the module answer an
 import (`compiler/missing_import.vl:mimpNearMisses`), each ahead of an edit-distance guess.
