@@ -530,7 +530,7 @@ print(trim(" a ")) // prints a
 > `__name__`, `std:math` re-exports each under its plain name, and an import of either binds the
 > intrinsic itself; none of the 24 is ambient. The compiler intrinsics are not in `vl:intrinsics`
 > yet, and the other moves are not built. An import from `std:math` costs a module about 130 bytes
-> over the same intrinsic imported from `vl:intrinsics`.
+> and the `__trap_flush__` host import over the same intrinsic imported from `vl:intrinsics`.
 
 The ambient names, values and types alike, form the outermost scope, outside every module's
 top level. A binding at any scope (a declaration, a parameter or an import), a module's top level

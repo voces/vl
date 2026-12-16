@@ -115,7 +115,7 @@ Partial: every host serves one std root per compilation, chosen by a fixed ladde
 - Go-to-definition, hover and references through an intrinsic's import find nothing; the
   re-export line in `std:math` is not reached.
 - An import from `std:math` costs the module about 130 bytes over the same intrinsic imported from
-  `vl:intrinsics`, whatever it reaches.
+  `vl:intrinsics`, and the `__trap_flush__` host import, whatever it reaches.
 - The numeric-method hint (`x.sqrt()`) and the near-name suggestion still offer a plain intrinsic
   name with no import named.
 - The hint's receiver fit re-derives admission from the table's spelling instead of `assignable`;
