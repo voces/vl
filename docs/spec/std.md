@@ -391,8 +391,15 @@ newline. The text is what the hole in `"\{v}"` renders ([lexical.md §L7.3a](lex
 type included, needs its module's `toString(self: T)`. Each stream keeps the order of the writes
 made to it, and everything written to `stdout`, by `print` too, is out before any later write to
 `stderr`, so on one terminal the streams interleave in call order, partial lines included.
-`print` is unchanged. A write that cannot be made, or one to a `Stream` other than `stdout` and
-`stderr` (`7 as Stream`), is dropped: `write` and `writeLine` never trap and answer nothing.
+`print` is unchanged, and `stdout.writeLine` is a second spelling of it for a string, a number or
+a `boolean`, chosen so that a function can take its destination as a value; `print` stays the
+ambient one-line form. A write to `stderr` that cannot be made is dropped: it never traps and
+answers nothing. A write to `stdout` that cannot be made fails as `print`'s does.
+**[planned]** A `Stream` is made only by `std:io`; `7 as Stream` outside it is refused.
+
+> Open question: what a program does when its `stdout` cannot be written, a closed pipe or a full
+> device ([OPEN-QUESTIONS.md §Q27](OPEN-QUESTIONS.md#q27)). Today the native host ends the program
+> with exit 101, for `print` and `stdout.write` alike (D19675).
 
 ```vl
 import { stderr, stdout, write, writeLine } from "std:io"
@@ -419,8 +426,13 @@ import { stderr, writeLine } from "std:io"
 stderr.writeLine([1]) // refused: an interpolation hole is `string`, … — this one is i32[]
 ```
 
+> Status: a forged `Stream` is admitted today, and a write to it is dropped (D19671). The plain JS
+> loader's sinks take lines, so it ends a partial line when `stderr` is written or the program ends
+> (D19676).
+
 > Why: A script whose output is consumed (a pipe, `$(...)`, a `--json` mode) needs a second
 > stream, and a stream as a value lets a function take its destination, as Rust's `Write` and Go's
-> `io.Writer` do, while rendering through the hole keeps one meaning for a value's text. A write
-> never traps or answers an error, like `print`, because a failed report must not become a failure
-> of its own (Zig's `std.debug.print`, not Rust's panicking `eprintln!`), and that meaning is one-way.
+> `io.Writer` do and OCaml's `output_string stdout` beside `print_string`, while rendering through
+> the hole keeps one meaning for a value's text. A write to `stderr` never traps or answers an
+> error, because a failed report must not become a failure of its own (Zig's `std.debug.print`, not
+> Rust's panicking `eprintln!`), and that meaning is one-way.

@@ -5924,6 +5924,10 @@ fn floor_io_write(
     let wrote = match *fd {
         1 => {
             (f.out)(&String::from_utf8_lossy(&bytes));
+            // A partial line is out now, not at the next newline: STD3.6's "at once".
+            if *nl == 0 {
+                std::io::stdout().flush().ok();
+            }
             Some(Ok(()))
         }
         2 => {

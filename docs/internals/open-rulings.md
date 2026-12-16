@@ -687,7 +687,7 @@ temporary.
 Ruled by the coordinator (the owner may overrule): the stream form. `std:io` exports
 `type Stream = new i32` with the values `stdout` and `stderr`, and `write<T>(self: Stream, v: T)`
 and `writeLine<T>(self: Stream, v: T)`, called as `stderr.writeLine(x)`; the API's names were
-chosen by the coordinator under the owner's delegation. It replaces the line-only `eprint`. A
+chosen by the coordinator. It replaces the line-only `eprint`. A
 value is rendered as an interpolation hole renders it, so there is no second formatting rule. It
 is a std export, not an ambient builtin, so the ambient set shrinks as M5.3 wants. It is one
 host-floor import, `__io_write__(fd, bytes, newline)`, declared by a program that imports

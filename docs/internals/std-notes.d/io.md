@@ -7,9 +7,11 @@
 - **One floor row.** `__io_write__(fd, bytes, newline)` serves both exports; `newline` is 1 for
   `writeLine`, so a line is one host call and cannot be split by another stream's write.
 - **Why the return code is discarded.** The row answers `-errno` when the write fails, and both
-  exports drop it on purpose: standard error is the channel a failure would be reported on, so
+  exports drop it on purpose. For stderr, it is the channel a failure would be reported on, so
   there is nowhere left to report it, and trapping (Rust's `eprintln!` panics) would turn a lost
-  diagnostic into a lost program. STD3.6 states the drop.
+  diagnostic into a lost program. For stdout, the native host's fd 1 always answers 0, because
+  `print`'s sink cannot report: a failure surfaces as `print`'s failure (exit 101 today, D19675;
+  what it should be is spec Q27). STD3.6 states both.
 - **A forged stream.** An fd other than 1 or 2 writes nothing and answers `-EBADF` on every host;
   std drops it like any failed write. The brand is forgeable (`7 as Stream`) in any module, which
   is harmless while only 1 and 2 write; making it opaque before file handles become Streams is
@@ -23,4 +25,7 @@
   print or a stderr line; a write from an export called after the start waits for its newline.
 - **fd 1 is `print`'s sink in the native host.** A stdout write goes where `print`'s lines go:
   the process's stdout under `vl run`, the test's capture under `vl test`, the case's `.out`
-  under `--batch`. fd 2 is always the process's stderr.
+  under `--batch`. fd 2 is always the process's stderr. That sink is line-buffered, so an fd-1
+  write with no newline flushes stdout after it ("at once" in STD3.6). It converts each call's
+  bytes lossily, so a character split across two stdout writes (an off-boundary slice) comes out
+  as two U+FFFD, where stderr writes the bytes intact.
