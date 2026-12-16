@@ -9,8 +9,8 @@ It does not restate std's API. Each module's own source is the contract for that
 <a id="std1-1"></a>**STD1.1** std is a set of VL modules that ship inside the `vl` binary. A program reaches
 one by importing from `std:<name>`. There is no prelude: a free std name is in scope only when
 imported ([modules.md §M5.3](modules.md#m5-3)). A method call resolves further: on a value of a named std type in
-that type's declaring module ([modules.md §M5.4](modules.md#m5-4)), and on a list or a string
-in its home module, `std:array` or `std:str` ([STD1.3](#std1-3)). A `std:` name that is not one of the
+that type's declaring module ([modules.md §M5.4](modules.md#m5-4)), and on a list, a string or a
+number in its home module, `std:array`, `std:str` or `std:math` ([STD1.3](#std1-3)). A `std:` name that is not one of the
 modules in STD3 is refused.
 
 std holds the stable promises. Compiler-provided mechanism that VL cannot express is not std: it
@@ -35,7 +35,7 @@ import { x } from "std:nope" // refused: Cannot resolve import "std:nope"
 <a id="std1-2"></a>**STD1.2** std is ordinary VL. Its functions are called, imported, renamed on import and
 re-exported like any module's ([modules.md](modules.md)). An export whose first parameter is `self` is
 called as a method where it is in scope, on a value of the named type its module declares, and,
-on a list or a string from its home module ([expressions.md §E11.4](expressions.md#e11-4),
+on a list, a string or a number from its home module ([expressions.md §E11.4](expressions.md#e11-4),
 [modules.md §M5.4](modules.md#m5-4)).
 
 ```vl
@@ -57,16 +57,16 @@ print("x;y".split(";").length) // prints 2
 ```
 
 > Why: A name callable as a method must be one the reader can find: in scope, or in the one
-> module that comes with the receiver's type. A list and a string have no declaring module, so
-> their std home module plays that part.
+> module that comes with the receiver's type. A list, a string and a number have no declaring
+> module, so their std home module plays that part.
 
 <a id="std1-3"></a>**STD1.3** The names that need no import (`print` and the rest of the ambient set,
 [modules.md §M5.3](modules.md#m5-3)) are not std, and neither are the `__name__` intrinsics such as `__trap__`. Neither are the built-in methods on lists, strings,
 maps and sets. The ruled set is storage operations only; today's built-in storage set is
 `push`, `pop`, `clear`, `length`, indexing, and the map and set operations. Every other
 operation on a built-in type is a std function. A free call needs its import. A method call on a
-list or a string finds the function in that type's std home module, `std:array` or `std:str`,
-with no import ([expressions.md §E11.4](expressions.md#e11-4)). A `self`-function in scope
+list, a string or a number finds the function in that type's std home module, `std:array`,
+`std:str` or `std:math`, with no import ([expressions.md §E11.4](expressions.md#e11-4)). A `self`-function in scope
 shadows a built-in method of its name; one found only in a std home module does not
 ([expressions.md §E11.6](expressions.md#e11-6)).
 
