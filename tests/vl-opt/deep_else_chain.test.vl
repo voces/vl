@@ -10,7 +10,13 @@ import { decodeUtf8Lossy } from "std:utf8"
 import { IoError, readTextFile } from "std:fs"
 import { join, repeat, split, trim } from "std:str"
 import { EnvOverride, ProcessOutput } from "std:process"
-import { binaryen, env, scratchDir, vlEnv, writeIn } from "../vl/support/harness"
+import {
+  binaryen,
+  env,
+  scratchDir,
+  vlEnv,
+  writeIn,
+} from "../vl/support/harness"
 
 const N = 10000
 
@@ -20,7 +26,10 @@ function vlRun(args: string[], edits: EnvOverride[]): Res {
   const all: EnvOverride[] = [
     { name: "RUST_BACKTRACE", value: "0" },
     { name: "NO_COLOR", value: "1" },
-    { name: "VL_WASM_DIS", value: binaryen("wasm-dis") },
+    {
+      name: "VL_WASM_DIS",
+      value: binaryen("wasm-dis"),
+    },
   ]
   for e in edits { all.push(e) }
   const r: ProcessOutput = vlEnv(args, all)
@@ -41,7 +50,9 @@ function genMatch(n: i32): string {
     arms.push("\{i} => \{i * 3 + 1}")
     i = i + 1
   }
-  return "function f(x: i32): i32 {\n  return match x { " + join(arms, ", ") + ", _ => -1 }\n}\n"
+  return "function f(x: i32): i32 {\n  return match x { "
+    + join(arms, ", ")
+    + ", _ => -1 }\n}\n"
 }
 
 // The same dispatch as a hand-written statement chain, one link per line.
@@ -65,14 +76,18 @@ function genIfExpr(n: i32): string {
     links.push("if x == \{i} { \{i * 3 + 1} } else")
     i = i + 1
   }
-  return "function f(x: i32): i32 {\n  const r = " + join(links, " ") + " { -1 }\n  return r\n}\n"
+  return "function f(x: i32): i32 {\n  const r = "
+    + join(links, " ")
+    + " { -1 }\n  return r\n}\n"
 }
 
 function probes(n: i32): string {
   return "print(f(7))\nprint(f(\{n - 1}))\nprint(f(\{n + 5}))\n"
 }
 
-function want(n: i32): string { return join(["22", "\{(n - 1) * 3 + 1}", "-1"], ",") }
+function want(n: i32): string {
+  return join(["22", "\{(n - 1) * 3 + 1}", "-1"], ",")
+}
 
 // The same `if` nested rather than chained: the compiler recurses once per level.
 function genNest(n: i32): string {
@@ -83,22 +98,37 @@ function genNest(n: i32): string {
 }
 
 function deepChain(name: string, slug: string, src: string) {
-  it("deep chain (native): a \{N}-link " + name + " checks, runs and formats", () => {
-    const file = writeIn(scratchDir("deep-chain-" + slug), "main.vl", src)
-    const compiler = env("VL_COMPILER_WASM")
-    const chk = vlRun(["check", file, "--compiler", compiler], SMALL_STACK)
-    if chk.code != 0 { fail("vl check: want rc 0, got \{chk.code}\n" + chk.err) }
-    const run = vlRun(["run", file, "--compiler", compiler], SMALL_STACK)
-    const got = join(split(trim(run.out), "\n"), ",")
-    if run.code != 0 || got != want(N) {
-      fail("vl run: want rc 0 and " + want(N) + ", got rc \{run.code} and " + got + "\n" + run.err)
-    }
-    // `--check` answers 0 or 1 (formatted or not); a compiler trap is 70.
-    const fmt = vlRun(["fmt", "--check", file, "--compiler", compiler], SMALL_STACK)
-    if fmt.code != 0 && fmt.code != 1 {
-      fail("vl fmt --check: want rc 0 or 1, got \{fmt.code}\n" + fmt.err)
-    }
-  })
+  it(
+    "deep chain (native): a \{N}-link " + name + " checks, runs and formats",
+    () => {
+      const file = writeIn(scratchDir("deep-chain-" + slug), "main.vl", src)
+      const compiler = env("VL_COMPILER_WASM")
+      const chk = vlRun(["check", file, "--compiler", compiler], SMALL_STACK)
+      if chk.code != 0 {
+        fail("vl check: want rc 0, got \{chk.code}\n" + chk.err)
+      }
+      const run = vlRun(["run", file, "--compiler", compiler], SMALL_STACK)
+      const got = join(split(trim(run.out), "\n"), ",")
+      if run.code != 0 || got != want(N) {
+        fail(
+          "vl run: want rc 0 and "
+            + want(N)
+            + ", got rc \{run.code} and "
+            + got
+            + "\n"
+            + run.err,
+        )
+      }
+      // `--check` answers 0 or 1 (formatted or not); a compiler trap is 70.
+      const fmt = vlRun(
+        ["fmt", "--check", file, "--compiler", compiler],
+        SMALL_STACK,
+      )
+      if fmt.code != 0 && fmt.code != 1 {
+        fail("vl fmt --check: want rc 0 or 1, got \{fmt.code}\n" + fmt.err)
+      }
+    },
+  )
 }
 
 deepChain("match", "match", genMatch(N) + probes(N))
@@ -106,25 +136,51 @@ deepChain("else-if statement chain", "elseif", genElseIf(N) + probes(N))
 deepChain("if-expression chain", "ifexpr", genIfExpr(N) + probes(N))
 
 // The control: were `VL_SEED_STACK` ignored, the chains above would prove nothing about recursion.
-it("deep chain (native): the small stack refuses a 1,000-deep if NEST with exit 70", () => {
-  const file = writeIn(scratchDir("deep-chain-nest"), "main.vl", genNest(1000))
-  const chk = vlRun(["check", file, "--compiler", env("VL_COMPILER_WASM")], SMALL_STACK)
-  if chk.code != 70 || !chk.err.includes("call stack") {
-    fail("vl check: want rc 70 and a call-stack report, got \{chk.code}\n" + chk.err)
-  }
-})
+it(
+  "deep chain (native): the small stack refuses a 1,000-deep if NEST with exit 70",
+  () => {
+    const file = writeIn(
+      scratchDir("deep-chain-nest"),
+      "main.vl",
+      genNest(1000),
+    )
+    const chk = vlRun(
+      ["check", file, "--compiler", env("VL_COMPILER_WASM")],
+      SMALL_STACK,
+    )
+    if chk.code != 70 || !chk.err.includes("call stack") {
+      fail(
+        "vl check: want rc 70 and a call-stack report, got \{chk.code}\n"
+          + chk.err,
+      )
+    }
+  },
+)
 
-it("deep chain (native): the \{N}-arm dense match still lowers to one br_table", () => {
-  const dir = scratchDir("deep-chain-brtable")
-  const file = writeIn(dir, "main.vl", genMatch(N) + probes(N))
-  const b = vlRun(
-    ["build", file, "-o", dir + "/main.wasm", "--wat", "--compiler", env("VL_COMPILER_WASM")],
-    [],
-  )
-  if b.code != 0 { fail("vl build: want rc 0, got \{b.code}\n" + b.err) }
-  // `--wat` is skipped, with a note, where the disassembler is absent.
-  const wat = readTextFile(dir + "/main.wat")
-  if wat is IoError { return }
-  const tables = split(wat, "br_table").length - 1
-  if tables != 1 { fail("want exactly one br_table in the module, got \{tables}") }
-})
+it(
+  "deep chain (native): the \{N}-arm dense match still lowers to one br_table",
+  () => {
+    const dir = scratchDir("deep-chain-brtable")
+    const file = writeIn(dir, "main.vl", genMatch(N) + probes(N))
+    const b = vlRun(
+      [
+        "build",
+        file,
+        "-o",
+        dir + "/main.wasm",
+        "--wat",
+        "--compiler",
+        env("VL_COMPILER_WASM"),
+      ],
+      [],
+    )
+    if b.code != 0 { fail("vl build: want rc 0, got \{b.code}\n" + b.err) }
+    // `--wat` is skipped, with a note, where the disassembler is absent.
+    const wat = readTextFile(dir + "/main.wat")
+    if wat is IoError { return }
+    const tables = split(wat, "br_table").length - 1
+    if tables != 1 {
+      fail("want exactly one br_table in the module, got \{tables}")
+    }
+  },
+)
