@@ -14,6 +14,7 @@ import {
   SHAPE_REFUSE,
   SHAPE_TEST,
   ShapeForm,
+  i32ToStr,
   mkIsExpr,
   nodeAt,
   nodeChildren,
@@ -59,6 +60,7 @@ import {
   shapeRowLike,
   shapeSubjDeclOf,
   shapeSubjSlotOf,
+  shapeValueRefsAll,
 } from "./check_shape_decl"
 import {
   shapeArmAt,
@@ -103,9 +105,12 @@ import { unMemPeelAliasWrapper } from "./tyquery"
 // directly in a shape function's body is reached only through that body's walk, under its arm.
 export function shapeDischargeRun() {
   const fns = shapeFnsAll()
+  refusedAt = Map()
   if fns.length == 0 { return 0 }
   cwIxBuild()
   const n = instVecCount()
+  // Per outermost call, the keys it reached, so two rows at one call report once.
+  const doneAt: {[i32]: {[i32]: boolean}} = Map()
   let r = 0
   while r < n {
     const d = instVecCalleeAt(r)
@@ -118,12 +123,18 @@ export function shapeDischargeRun() {
       if ky == "" || ky[0] == '?' { tErr(NOT_BUILT_MSG, instVecIxAt(r)) }
       if ky != "" && ky[0] != '?' {
         // Each outermost call reports its own refusals; the arm decided at a key is the same.
-        const done: {[i32]: boolean} = Map()
         const ix = instVecIxAt(r)
+        const done = doneAt[ix] ?? Map()
+        doneAt[ix] = done
         dischargeKey(shapeKeyOf(d, ns, ts), ix, ix, [], 0, done)
       }
     }
     r = r + 1
+  }
+  // A shape function is a value where its expected type fixes its vector (T9.11); a value
+  // reference with no vector of its own is not built yet.
+  for x in shapeValueRefsAll() {
+    if instVecRowsOf(x).length == 0 { tErr(NOT_BUILT_MSG, x) }
   }
   shapeMatchesLower()
   return 0
@@ -495,9 +506,15 @@ function refuseAt(msg: string, at: Step) {
       }
     }
   }
-  tErr(s + ")", at.call)
+  // A call whose read the check re-points to the function stands where the value does.
+  const key = i32ToStr(nodePos(at.call)) + " " + s
+  if !(refusedAt[key] ?? false) { tErr(s + ")", at.call) }
+  refusedAt[key] = true
   return 0
 }
+
+// The refusals the discharge raised, by position and text, so one position reports one.
+let refusedAt: {[string]: boolean} = Map()
 
 function declName(d: i32): string {
   if d < 0 || d >= P.nodes.length { return "" }

@@ -879,8 +879,9 @@ print(g<Meters>(1.0) == null) // prints true
 > built, with `refuse`, at a call and through a generic that passes its type parameter on. Not built:
 > an `infer` pattern, a bounded subject ([T9.13](#t9-13)), a shape function or a passer that holds a
 > lambda or nested function, a call whose vector a hole parameter or a hole-typed lambda leaves
-> open, and a shape function as a value; each is refused as not built yet. A record literal in an
-> arm no instance takes can still fail to build.
+> open, a shape function as a value whose expected type leaves a type parameter open, and one passed
+> as a callback whose result type is the callee's own type parameter (`xs.map(sq)`); each is refused
+> as not built yet. A record literal in an arm no instance takes can still fail to build.
 
 > Cost: an untaken arm is not built, so a match costs nothing at run time. In an arm with several
 > members (`i32 | f64 => x * 2`), an operator on a value of the scrutinee's type resolves through

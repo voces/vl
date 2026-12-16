@@ -85,6 +85,9 @@ let shapeFns: i32[] = []
 // bounded subject of their own keeps them detached, behind a stub body.
 let shapeStubbed: i32[] = []
 let shapePassers: i32[] = []
+// The references to a built shape function that are no call's callee: each is a value at the
+// vector its expected type fixes, which the discharge checks is closed (T9.11).
+let shapeValueRefs: i32[] = []
 // Per node, whether a detached body holds it, so the first bind's facts there are not read.
 let shapeDetached: boolean[] = []
 // Per shape row, the subject's declaration: a `FuncDecl` with the type parameter's index in
@@ -99,6 +102,7 @@ export type ShapeHeld = {
   fns: i32[],
   stubbed: i32[],
   passers: i32[],
+  valueRefs: i32[],
   subjDecl: i32[],
   subjSlot: i32[],
 }
@@ -123,6 +127,7 @@ export function shapeDeclReset() {
   shapeFns = []
   shapeStubbed = []
   shapePassers = []
+  shapeValueRefs = []
   shapeDetached = []
   shapeSubjDecl = []
   shapeSubjSlot = []
@@ -236,6 +241,7 @@ export function shapeDetachHeld(): ShapeHeld {
     fns: shapeFns,
     stubbed: shapeStubbed,
     passers: shapePassers,
+    valueRefs: shapeValueRefs,
     subjDecl: shapeSubjDecl,
     subjSlot: shapeSubjSlot,
   }
@@ -248,6 +254,7 @@ export function shapeDetachRestore(r: ShapeHeld) {
   shapeFns = r.fns
   shapeStubbed = r.stubbed
   shapePassers = r.passers
+  shapeValueRefs = r.valueRefs
   shapeSubjDecl = r.subjDecl
   shapeSubjSlot = r.subjSlot
   return 0
@@ -266,6 +273,9 @@ function shapeBuilt(d: i32): boolean {
 export function shapeDischargeable(d: i32): boolean {
   return shapeIsFn(d) && !i32ListHas(shapeStubbed, d)
 }
+
+// The references to a built shape function taken as a value (`shapeValueRefs`).
+export function shapeValueRefsAll(): i32[] { return shapeValueRefs }
 
 // Every shape function, those with a construct of their own first.
 export function shapeFnsAll(): i32[] {
@@ -1142,9 +1152,9 @@ function tsNamesAny(t: i32, names: string[], shadow: string[]): boolean {
 }
 
 // Each reference outside a detached body to a shape function not built (`shapeBuilt`) is
-// refused (at its call when it is called), as is one to any shape function as a value; a stubbed
-// function none references is refused at its declaration. `refs` are the `Ident`s and method calls
-// the bind resolved.
+// refused (at its call when it is called), and one to a built shape function as a value is kept
+// for the discharge; a stubbed function none references is refused at its declaration. `refs`
+// are the `Ident`s and method calls the bind resolved.
 function shapeRefsFind(refs: i32[], callOf: {[i32]: i32}) {
   const reached: i32[] = []
   for x in refs {
@@ -1152,8 +1162,10 @@ function shapeRefsFind(refs: i32[], callOf: {[i32]: i32}) {
       const xn = nodeAt(x)
       const d = if xn is Ident { identDeclOf(x) } else { memberDeclOf(x) }
       const call = if xn is Ident { callOf[x] ?? -1 } else { x }
-      if shapeIsFn(d) && (call < 0 || !shapeBuilt(d)) {
+      if shapeIsFn(d) && !shapeBuilt(d) {
         shapeErr(NOT_BUILT_MSG, if call >= 0 { call } else { x })
+      } else if shapeIsFn(d) && call < 0 {
+        shapeValueRefs.push(x)
       }
       if shapeIsFn(d) { reached.push(d) }
     }

@@ -8,7 +8,8 @@ construction over a closed record type is checked (slice 1b) and lowered by the 
 1b-2). A shape function whose own constructs are type matches and type tests over an unbounded
 type parameter is checked at its template, discharged at each closed call, and built per
 instance, the re-check and the IR builder reading the arm the discharge records (slice 1c-1).
-The rest is refused as not built yet. The staging paths, and the slice that
+Such a function named as a value is discharged at the vector the check records for the reference,
+as a call is. The rest is refused as not built yet. The staging paths, and the slice that
 removes each, are under [Staging](#staging).
 
 **Invariant.** Every per-call fact a shape function's instances depend on (the arm or branch a
@@ -173,7 +174,8 @@ Complete programs, their output, the refusals and what each call compiles to:
 - **A shape function as a value.** Where the expected type or explicit type arguments fix every
   type parameter (`xs.map(label)` with `xs: string[]`), the name is the instance at that vector.
   The vector is solved by the producer that already instances a generic named as a value at a
-  closed type (`const f: (s: string) => string = id` runs today), and a hole parameter is bound
+  closed type (`const f: (s: string) => string = id`), the per-call vector rows the discharge
+  seeds from (`compiler/check_bind_rows.vl:instVecRowsOf`), and a hole parameter is bound
   by the same solve, as T9.6 binds from the destination. The discharge then runs there as at a
   call, and the value is that instance's function. Only a use that leaves a type parameter open
   is refused (T9.11).
@@ -271,8 +273,10 @@ construct it cannot build, and each goes with the slice named:
 - **The "not built yet" refusals**, removed by 1c-2, the T9.13 PR and the value slice: each
   reference to a shape function whose body is detached, and a detached one nothing references; a
   shape function or passer that holds a lambda or nested function
-  (`compiler/check_shape_decl.vl:shapeBuilt`); a shape function named as a value
-  (`shapeRefsFind`); and a call the discharge reaches whose vector `inst`'s closure leaves open,
+  (`compiler/check_shape_decl.vl:shapeBuilt`); a shape function named as a value at no vector
+  the check recorded (`compiler/check_shape_discharge.vl:shapeDischargeRun`), which is a value
+  whose expected type leaves a type parameter open and a callback whose result type is its
+  callee's own type parameter (`xs.map(sq)`); and a call the discharge reaches whose vector `inst`'s closure leaves open,
   as a hole parameter's passed on (`function log(v) { print(show(v)) }`) or a hole-typed lambda's
   (`(v) => kind(v)`), whose instance has no key to read. A nested function is instanced by its own
   signature and captures, so one whose body names the enclosing type parameter only through a
