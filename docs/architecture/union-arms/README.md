@@ -9,7 +9,9 @@ discipline for a nullable, an interned atom for a string-literal union, an arm w
 its tag being its own box), `is` reads the tag, or the niche or atom that stands in its place, and a
 union value delivered at another union type is retagged by a function of the two types alone, since
 one box rep serves every union; a box of numbers delivered at a number is converted at the member it
-holds, by a function of its type past its null test and the destination's.
+holds, by a function of its type past its null test and the destination's. A written value is
+stored at the member `writeMemberTy` names for it, and a read after the write is narrowed to that
+member or wider.
 
 ## How it works
 
@@ -141,9 +143,10 @@ member, and the union then never holds a value.
   before a further one and an integer before a float. `listLitUnionArm` and
   `compiler/check_assignable.vl`'s `assignableArrLitUnion` and `listArmOfUnionFit` all read it.
   For any other written value it is `compiler/check_relate_core.vl:writeMemberTy`, which the
-  [narrow](../proposals/narrow.md) write producer reads. The scalar store does not yet read a
-  recorded member: `compiler/emit_rep.vl:boxWidenAtomFor` and
-  `compiler/ir_build.vl:boxWidenPlanOfRep` re-derive it by the same order (`numNearestOf`).
+  [narrow](../proposals/narrow.md) write producer reads. An integer literal lands on the member
+  holding it before any widening, a nested or literal union included (`memberHoldsTy`). The
+  scalar store reads it (`compiler/emit_plan_union.vl:writtenNumMemberKind`), and so does the
+  narrowing after a write (`compiler/check_narrow_flow.vl:writtenValueNarrowTy`).
 - **Retag producer**: `compiler/ir_union.vl:unionRetagOf`, the retag a box owes between two union
   types. Reader: `compiler/ir_build.vl:unionRetagged`, which builds `compiler/ir.vl:RBoxRetag`;
   writer: `compiler/wasmEmit.vl:boxRetagPairs`, shared with a `readonly` list's element retag.
@@ -187,13 +190,27 @@ or a value box whose id disagrees with the tag it is read under; and a delivery
 between two union types that one owner of the retag covers and another misses, so the box keeps a
 tag the destination reads as a different member; and a union whose members share one representation
 held by a binding or a tag read the checker admits; and a box of numbers delivered at a number that
-one delivery site converts and another refuses.
+one delivery site converts and another refuses. And a store and the narrowed read after it disagreeing on which
+member a written value landed in.
 
 ## Status and gaps
 
 Partial: the layout is a function of the type, but how a site reads it is not yet a function of
 the rep, and several conversions between disciplines are missing.
 
+- The scalar store reads `writeMemberTy` only where it names a number member; a retag between
+  union types and a hole's box re-derive the member (`compiler/emit_rep.vl:boxWidenAtomFor`,
+  `compiler/ir_build.vl:boxWidenPlanOfRep`, `numNearestOf`), and an integer literal widened to its
+  member is built at that kind by its spelling (`holeBox("lit", …)`), a constant for a global.
+  Removed when the legacy plan ladder (U5–U9) goes and every store reads the member.
+- A write of an integer literal member beside a number member narrows the place to its declared
+  type past its null, not the literal member, since a narrowing to one literal refuses a
+  later `match` arm for another: `let x: 1 | 2 | f64 = 2.5; x = 2; match x { 1 => … }` is refused
+  with "match pattern `1` is not a member of 2" (spec N4.1's Status). Removed when a `match` arm is judged against the
+  declared type.
+- A join's literal arm, a list literal's element and a width-dependent radix literal land at the
+  wider number member: the join and the list literal are boxed at their adapted number, not per
+  value. Removed when each is delivered per value through `writeMemberTy`.
 - A record arm's payload read is decided twice: `compiler/wasmEmit.vl:boxPayloadAs` (with the
   `vidHeapStatic` fast path) and `compiler/ir_union.vl:unionArmOf`'s `uaRead`, both from
   `vidHeapIs`; they agree because the run-time payload test answers wherever a static read would.

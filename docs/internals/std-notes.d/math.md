@@ -259,7 +259,7 @@ only cross-host variance is IEEE-754 itself.
 - `std:math` re-exports the 24 numeric intrinsics from `vl:intrinsics` (`__sqrt__ as sqrt`), a
   compiler-committed module with no source (`compiler/driver.vl:intrOfExport`). An import binds
   the ambient intrinsic itself, so there is no wrapper and no change in width rules or literal
-  adoption. The names stay ambient until M5.3's move takes them out.
+  adoption.
 
 ### Width-polymorphic constants (D19657)
 
@@ -269,3 +269,10 @@ only cross-host variance is IEEE-754 itself.
   `1.0e308 * 10.0` cannot be read at f32 because its literal overflows f32.
 - A NaN they fold to is the canonical quiet NaN at each width (`compiler/ir_inline.vl:immFold`).
 - An `if` joining `NAN` with an f32 value types as `f64 | f32`, as the hand-written `0.0 / 0.0` does.
+
+### The cost of importing std:math (M5.3)
+
+- `import { sqrt } from "std:math"` builds to 375 B against 244 B for `__sqrt__` from
+  `vl:intrinsics` (+131; +92 beside interpolation). Much of it is the `__trap_flush__` host import
+  std:math's trap paths keep live although no reached function traps. `std:fmt` and `std:stats`
+  import from `vl:intrinsics` for this reason (std-api-review.md §1).

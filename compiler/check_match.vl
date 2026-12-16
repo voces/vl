@@ -45,7 +45,9 @@ import {
   unwrapParen,
 } from "./ast"
 import {
+  matchPatIsBareName,
   matchPatIsTypePat,
+  matchPatNameIsType,
   recPartFitBuild,
   resolveMatchConstPats,
 } from "./check_annot_resolve"
@@ -119,6 +121,7 @@ import {
   matchArmBindsOf,
   matchArmsAreIntLits,
   matchConstPatLitAt,
+  matchConstPatLitPeek,
   matchElseArmOf,
   matchPatIsWild,
   matchPatLabel,
@@ -141,7 +144,6 @@ import {
   narKeysNowTys,
   operandDeclaredTy,
   popScope,
-  tyMembersMeet,
 } from "./check_narrow_flow"
 import {
   matchArmJoins,
@@ -164,6 +166,7 @@ import {
   joinArmLit,
   sameTypeTestNote,
   tErr,
+  tyTestApart,
   tyTestIsMember,
   tyTestMemberFit,
 } from "./check_relate_core"
@@ -197,7 +200,7 @@ import {
   tyIsStrMatchScrut,
   unionHasLitMember,
 } from "./tyquery"
-import { i32ListAt, strListHas } from "./listutil"
+import { i32ListAt, i32ListHas, strListHas } from "./listutil"
 import { identFrom } from "./symbols"
 
 // ── match ──────────────────────────────────────────────────────────────────
@@ -300,7 +303,7 @@ function matchIntSetKeys(setTys: i32[], keys: string[], labels: string[]) {
 // quiet pass lowers nothing.
 function matchLower(ix: i32) {
   if inferQuiet { return 0 }
-  const built = desugarMatchAt(ix, [])
+  const built = desugarMatchAt(ix, [], matchDeadPats)
   if built >= 0 { checkNodeHook(built) }
   let at = ix
   while at >= 0 {
@@ -380,6 +383,8 @@ function checkMatchIntArms(
         if wildArm < 0 { wildArm = ai }
       } else if matchPatWasRefused(patIx) {
         sawBadPat = true
+      } else if matchPatIsDead(patIx) {
+        // A pattern a narrowing excluded never runs (`matchPatExcluded`).
       } else if setNul && matchPatIsNull(patIx) {
         if nulCovered {
           matchRedundantWarn(
@@ -389,8 +394,6 @@ function checkMatchIntArms(
         } else {
           nulCovered = true
         }
-      } else if matchNarrowedNullArm(patIx) {
-        // A `null` arm a narrowing excluded never runs.
       } else {
         const numIx = matchPatIntNumOf(valIx)
         if valIx != patIx && numIx < 0 {
@@ -492,8 +495,8 @@ function checkMatchStrArms(n: MatchExpr, ix: i32) {
         if wildArm < 0 { wildArm = ai }
       } else if matchPatWasRefused(patIx) {
         sawBadPat = true
-      } else if matchNarrowedNullArm(patIx) {
-        // A `null` arm a narrowing excluded never runs.
+      } else if matchPatIsDead(patIx) {
+        // A pattern a narrowing excluded never runs (`matchPatExcluded`).
       } else if pn is StrLit {
         if matchConstPatLitAt(patIx) >= 0 { checkNodeHook(patIx) }
         const inner = matchStrPatInner(pn)
@@ -537,25 +540,6 @@ function matchPatIsNull(patIx: i32): boolean {
   const pn = nodeAt(matchPatValNode(patIx))
   if pn is IsExpr { return pn.isVariant == "null" }
   return false
-}
-
-// Whether `patIx` is a `null` arm over a member a narrowing left of a declared nullable union
-// (`matchFlowStore`): it is checked as the `is null` test it lowers to, which never holds there, and
-// warns as a dead arm (narrowing.md N1.2).
-function matchNarrowedNullArm(patIx: i32): boolean {
-  if !matchPatIsNull(patIx)
-    || matchFlowStore < 0
-    || !tyHasNullMember(matchFlowStore) {
-    return false
-  }
-  checkNodeHook(patIx)
-  recordDeadTest(
-    patIx,
-    "match pattern `null` can never match a value of type "
-      + tyToStr(nodeTyOf(matchScrutNode))
-      + " here, so this arm never runs",
-  )
-  return true
 }
 
 // Checks a clause's `const` decls inside the arm's narrowing scope, so `const x = scrut.x`
@@ -658,7 +642,12 @@ function checkMatchTypeArms(n: MatchExpr, ix: i32, st: i32, uMems: i32[]) {
     matchWildDeadWarn(n, st)
   }
   // Pass 2 (chain order): the progressive else narrowings, folded into `accNames`/`accTys`.
-  const elseArm = matchElseArmOf(n.matchPats, n.matchArmStart, n.matchArmCount)
+  const elseArm = matchElseArmOf(
+    n.matchPats,
+    n.matchArmStart,
+    n.matchArmCount,
+    matchDeadPats,
+  )
   const accNames: i32[] = []
   const accTys: i32[] = []
   const armAcc = matchElseArmAcc(n, elseArm, valMem, accNames, accTys)
@@ -715,6 +704,8 @@ function matchPatScan(
         if wildArm < 0 { wildArm = ai }
       } else if matchPatWasRefused(patIx) {
         sawBadPat = true
+      } else if matchPatIsDead(patIx) {
+        // A pattern a narrowing excluded never runs (`matchPatExcluded`).
       } else if pn is IsExpr {
         if matchTypePatCover(patIx, pn, st, uMems, covered) { sawBadPat = true }
       } else if litMems && matchValPatMember(patIx, uMems) != -2 {
@@ -946,16 +937,7 @@ function matchTypePatCover(
       return false
     }
   }
-  if hit == 0 && matchFlowStore >= 0 && tyMembersMeet(matchFlowStore, pt) {
-    recordDeadTest(
-      patIx,
-      "match pattern `"
-        + pn.isVariant
-        + "` can never match a value of type "
-        + tyToStr(st)
-        + " here, so this arm never runs",
-    )
-  } else if hit == 0 && deep == 0 && jwBadMsg != "" {
+  if hit == 0 && deep == 0 && jwBadMsg != "" {
     tErr(
       "match pattern `" + pn.isVariant + "` is not a JSON shape — " + jwBadMsg,
       patIx,
@@ -1302,11 +1284,14 @@ function checkMatchExprByScrut(n: MatchExpr, ix: i32, mTail: boolean): i32 {
   const flow = matchDeclaredFlows(fst)
   const saved = matchFlowStore
   const savedScrut = matchScrutNode
+  const savedDead = matchDeadPats
   matchFlowStore = if flow { fst } else { -1 }
   matchScrutNode = n.matchScrut
+  matchDeadPats = matchExcludedPats(n, st)
   const r = checkMatchExprAtScrut(n, ix, mTail, st, flow)
   matchFlowStore = saved
   matchScrutNode = savedScrut
+  matchDeadPats = savedDead
   return r
 }
 
@@ -1371,6 +1356,88 @@ function matchScrutIsConst(): boolean {
 // another type, or -1.
 let matchFlowStore = -1
 
+// The patterns of the `match` being checked that a narrowing excluded (`matchPatExcluded`): every
+// arm check skips them and the lowering drops them.
+let matchDeadPats: i32[] = []
+
+// Whether pattern `patIx` is one `matchDeadPats` holds.
+function matchPatIsDead(patIx: i32): boolean {
+  return i32ListHas(matchDeadPats, patIx)
+}
+
+// The patterns of `n` that `matchPatExcluded` finds dead over `st`.
+function matchExcludedPats(n: MatchExpr, st: i32): i32[] {
+  const dead: i32[] = []
+  if matchFlowStore < 0 { return dead }
+  let ai = 0
+  while ai < n.matchArmStart.length {
+    let pj = 0
+    while pj < n.matchArmCount[ai] {
+      const p = n.matchPats[n.matchArmStart[ai] + pj]
+      if matchPatExcluded(p, st, n.matchArmCount[ai] == 1) { dead.push(p) }
+      pj = pj + 1
+    }
+    ai = ai + 1
+  }
+  return dead
+}
+
+// Whether pattern `patIx` tests only what a narrowing excluded: its test may hold over the declared
+// union `matchFlowStore` and never over `st` (narrowing.md N2.3). Warns it dead, and its arm when
+// it is the arm's `lone` pattern.
+function matchPatExcluded(patIx: i32, st: i32, lone: boolean): boolean {
+  if matchPatIsWild(patIx) || matchPatWasRefused(patIx) { return false }
+  const pt = matchPatTyOf(patIx)
+  if pt < 0 || tyTestApart(matchFlowStore, pt) || !tyTestApart(st, pt) {
+    return false
+  }
+  recordDeadTest(
+    patIx,
+    "match pattern "
+      + matchPatLabelOf(patIx)
+      + " can never match a value of type "
+      + tyToStr(st)
+      + (if lone { " here, so this arm never runs" } else { " here" }),
+  )
+  return true
+}
+
+// The type pattern `patIx` tests, read as its vocabulary's arm check reads it: a type pattern's
+// type, `null`, a literal's or a literal `const`'s literal type (a negative number's too); or -1.
+function matchPatTyOf(patIx: i32): i32 {
+  if patIx < 0 || patIx >= P.nodes.length { return -1 }
+  if matchPatIsNull(patIx) { return TY_NULL }
+  const pn = nodeAt(patIx)
+  if pn is IsExpr {
+    if matchPatIsBareName(patIx) && !matchPatNameIsType(patIx, false) {
+      return matchValPatTyOf(matchConstPatLitPeek(patIx))
+    }
+    return isTypeTy(pn.isVariant, patIx)
+  }
+  return matchValPatTyOf(matchPatValNode(patIx))
+}
+
+// The literal type of literal pattern node `valIx`, through a leading `-`; or -1.
+function matchValPatTyOf(valIx: i32): i32 {
+  if valIx < 0 { return -1 }
+  const numIx = matchPatIntNumOf(valIx)
+  if numIx < 0 || numIx == valIx { return litTyOfExpr(valIx) }
+  if litTyOfExpr(numIx) < 0 { return -1 }
+  return mkLitTy("int", matchIntPatLexeme(numIx, true))
+}
+
+// Pattern `patIx` as a diagnostic names it.
+function matchPatLabelOf(patIx: i32): string {
+  const pn = nodeAt(patIx)
+  if pn is IsExpr { return "`" + pn.isVariant + "`" }
+  const valIx = matchPatValNode(patIx)
+  if valIx < 0 || valIx >= P.nodes.length { return "" }
+  const pv = nodeAt(valIx)
+  if pv is StrLit { return matchStrPatLabel(patIx, matchStrPatInner(pv)) }
+  const numIx = matchPatIntNumOf(valIx)
+  return "`" + matchPatLabel(patIx, matchIntPatLexeme(numIx, numIx != valIx))
+}
+
 // A redundant arm never runs: a warning, not an error.
 function matchRedundantWarn(msg: string, patIx: i32) {
   recordDeadTest(patIx, msg + ", so this arm never runs")
@@ -1396,8 +1463,7 @@ function checkMatchExprAtScrut(
   if !inferQuiet && tyIsParamHole(st) && matchHasWild(n) {
     matchOpenScrutOf[ix] = true
   }
-  // An open member's route cannot lower a `null` arm, so such a `match` keeps the member route.
-  const typed = matchSpellsType(n) || matchScrutOpen(st) && matchHasNullPat(n)
+  const typed = matchSpellsType(n)
   if matchArmVocab(written, st, typed) == MV_MEMBER {
     return checkMatchUnionScrut(n, ix, st, true)
   }
@@ -1433,19 +1499,10 @@ function matchScrutOpen(st: i32): boolean {
 function matchArmUnion(n: MatchExpr): i32 {
   const tys: i32[] = []
   for patIx in n.matchPats {
-    const pn = nodeAt(patIx)
-    if matchPatIsWild(patIx) { continue }
-    if pn is IsExpr {
-      const pt = isTypeTy(pn.isVariant, patIx)
-      if pt < 0 { return -1 }
-      tys.push(pt)
-    } else if matchPatIsNull(patIx) {
-      tys.push(TY_NULL)
-    } else {
-      const lt = litTyOfExpr(matchPatValNode(patIx))
-      if lt < 0 { return -1 }
-      tys.push(lt)
-    }
+    if matchPatIsWild(patIx) || matchPatIsDead(patIx) { continue }
+    const pt = matchPatTyOf(patIx)
+    if pt < 0 { return -1 }
+    tys.push(pt)
   }
   if tys.length == 0 { return -1 }
   if tys.length == 1 { return tys[0] }
@@ -1511,6 +1568,7 @@ let matchOpenScrutOf: {[i32]: boolean} = Map()
 // check_match.vl's per-compile state back to its initial value.
 export function checkMatchStateReset() {
   matchOpenScrutOf = Map()
+  matchDeadPats = []
   return 0
 }
 
@@ -1746,6 +1804,8 @@ function checkMatchLitUnionArms(
         if wildArm < 0 { wildArm = ai }
       } else if matchPatWasRefused(patIx) {
         sawBadPat = true
+      } else if matchPatIsDead(patIx) {
+        // A pattern a narrowing excluded never runs (`matchPatExcluded`).
       } else if pn is IsExpr {
         // D1898 — `null` is the one type pattern this vocabulary takes, and only where the
         // scrutinee carries it; on a bare set it is not a member and keeps the wording below.
@@ -1856,16 +1916,7 @@ function matchStrPatCover(
     fi = fi + 1
   }
   const lit = mkLitTy("str", inner)
-  if found < 0 && matchFlowStore >= 0 && tyMembersMeet(matchFlowStore, lit) {
-    recordDeadTest(
-      patIx,
-      "match pattern "
-        + matchStrPatLabel(patIx, inner)
-        + " can never match a value of type "
-        + tyToStr(st)
-        + " here, so this arm never runs",
-    )
-  } else if found < 0 && matchScrutIsConst() {
+  if found < 0 && matchScrutIsConst() {
     tErr(constLitNeverMsg(matchScrutNode, st, lit, "arm never runs"), patIx)
   } else if found < 0 {
     tErr(
@@ -1994,19 +2045,13 @@ function matchArmVocab(written: boolean, st: i32, typed: boolean): i32 {
   return v
 }
 
-// Whether a pattern of `n` is `null`.
-function matchHasNullPat(n: MatchExpr): boolean {
-  for p in n.matchPats {
-    if matchPatIsNull(p) { return true }
-  }
-  return false
-}
-
-// Whether a pattern of `n` names a type other than `null`, so a narrowed member's arms are
+// Whether a live pattern of `n` names a type other than `null`, so a narrowed member's arms are
 // member types.
 function matchSpellsType(n: MatchExpr): boolean {
   for p in n.matchPats {
-    if matchPatIsTypePat(p) && !matchPatIsNull(p) { return true }
+    if matchPatIsTypePat(p) && !matchPatIsNull(p) && !matchPatIsDead(p) {
+      return true
+    }
   }
   return false
 }

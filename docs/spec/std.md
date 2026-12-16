@@ -250,10 +250,10 @@ marked *(type)* is a type; *(re)* means the module re-exports it from the module
 | `std:fmt` | numbers as text, and parsing them back | `toString`, `toStringInto`, `padLeft`, `parseI64`, `parseI32`, `toFixed`, `parseF64`; `join`, `repeat`, `split` *(re, std:str)* |
 | `std:fs` | files and directories | `IoError`, `IoResult`, `FileKind`, `FileStat` *(types)*; `EACCES`, `EEXIST`, `EILSEQ`, `EINVAL`, `EIO`, `EISDIR`, `ENOENT`, `ENOSPC`, `ENOTDIR`, `EPERM`; `errnoName`, `readFile`, `readTextFile`, `readFileRange`, `fileSize`, `readFileInto`, `readFileRangeInto`, `writeFile`, `writeFileRange`, `appendFile`, `writeTextFile`, `appendTextFile`, `listDir`, `ensureDir`, `removeTree`, `removeFile`, `pathKind`, `pathExists`, `stat`; `Buf` *(re, std:buffer)*, `Instant` *(re, std:date)* |
 | `std:hash` | SHA-256, HMAC-SHA-256, a fast non-cryptographic 64-bit hash, constant-time comparison | `Sha256` *(type and constructor)*, `update`, `digest`, `sha256`, `hmacSha256`, `constantTimeEquals`, `xxh64` |
-| `std:io` | this program's standard output and error as values written to ([STD3.6](#std3-6)) | `Stream` *(type)*; `stdout`, `stderr`, `write`, `writeLine` |
+| `std:io` | this program's standard streams as values written to ([STD3.6](#std3-6)) and read from ([STD3.7](#std3-7)) | `Stream` *(type)*; `stdin`, `stdout`, `stderr`, `write`, `writeLine`, `readAll`, `readLine` |
 | `std:json` | RFC 8259 JSON as a VL value tree | `Json`, `JsonError` *(types)*, `toJson`, `parseJson` |
 | `std:map` | updating a map entry in place | `update` |
-| `std:math` | deterministic trig, length, exp, log and pow, equal on every host; the numeric intrinsics by their plain names (a NaN's bits from one are the engine's) | `PI`, `INFINITY`, `NAN`, each a constant at its use's width ([expressions.md §E9.1](expressions.md#e9-1)); `hypot`, `atan2`, `atan`, `asin`, `acos`, `sin`, `cos`, `sinPi`, `cosPi`, `exp`, `log`, `pow`, `clamp`, `mix`, `smoothstep`, each generic over `f64` and `f32`; the 24 numeric intrinsics of [modules.md §M5.3](modules.md#m5-3), each under its ambient name *(re, vl:intrinsics, from `__name__`)* |
+| `std:math` | deterministic trig, length, exp, log and pow, equal on every host; the numeric intrinsics by their plain names (a NaN's bits from one are the engine's) | `PI`, `INFINITY`, `NAN`, each a constant at its use's width ([expressions.md §E9.1](expressions.md#e9-1)); `hypot`, `atan2`, `atan`, `asin`, `acos`, `sin`, `cos`, `sinPi`, `cosPi`, `exp`, `log`, `pow`, `clamp`, `mix`, `smoothstep`, each generic over `f64` and `f32`; the 24 numeric intrinsics of [modules.md §M5.3](modules.md#m5-3), each under its plain name *(re, vl:intrinsics, from `__name__`)* |
 | `std:options` | long command-line options read out of an argument list | `OptionSpec`, `ParsedOptions`, `OptionError` *(types)*; `parseOptions` |
 | `std:panic` | stopping this program on a bug | `panic`, `PanicSite` *(type)* |
 | `std:process` | running another program, and ending this one | `ProcessOutput`, `ProcessOptions`, `EnvOverride` *(types)*, `runProgram`, `runProgramWith`, `exit`; `EACCES`, `EINVAL`, `ENOENT`, `EPERM`, `IoError`, `errnoName` *(re, std:fs)* |
@@ -381,7 +381,7 @@ if bad is IoError { print(errnoName(bad.code)) } // prints EINVAL (invalid argum
 > and a map would be a second type for one use), bytes rather than a string so input need not be
 > UTF-8, and `null` rather than `0` for an unmeasured time so it cannot be mistaken for a fast one.
 
-<a id="std3-6"></a>**STD3.6** `std:io` names the program's two standard streams as values of `Stream`, a
+<a id="std3-6"></a>**STD3.6** `std:io` names the program's standard output and error as values of `Stream`, a
 `new i32` ([functions.md §T10.2](functions.md#t10-2)): `stdout`, the stream `print` writes, and
 `stderr`, the stream for what is not the program's output (a diagnostic, a refusal or progress).
 `s.write(v)` writes `v`'s text and nothing after it; `s.writeLine(v)` writes the text and a
@@ -394,7 +394,7 @@ made to it, and everything written to `stdout`, by `print` too, is out before an
 `print` is unchanged, and `stdout.writeLine` is a second spelling of it for a string, a number or
 a `boolean`, chosen so that a function can take its destination as a value; `print` stays the
 ambient one-line form. A write to `stderr` that cannot be made is dropped: it never traps and
-answers nothing. When a write to `stdout` fails, by `print` or a `stdout` write, the program
+answers nothing; so is a write to `stdin` ([STD3.7](#std3-7)) or to a forged stream. When a write to `stdout` fails, by `print` or a `stdout` write, the program
 ends: quietly with exit 141 when its reader has gone (a closed pipe), and otherwise (a full
 device) with the reason on standard error and exit 1 ([diagnostics.md §D5.1](diagnostics.md#d5-1)).
 **[planned]** A `Stream` is made only by `std:io`; `7 as Stream` outside it is refused.
@@ -451,3 +451,59 @@ exits 1.
 > signal so every engine, a JS one included, reports one code. The code and the stop are one-way: a
 > script that reads 141 from `$?` or `PIPESTATUS`, or relies on `| head` ending the producer,
 > depends on them.
+
+<a id="std3-7"></a>**STD3.7** `std:io`'s `stdin` is the `Stream` the program reads: its standard input, whether
+a pipe, a redirect or a terminal; a read waits until input or its end arrives. `s.readAll()`
+answers everything left on `s` until the end of input, and `""` at the end. `s.readLine()`
+answers the next line without its ending, `\n` or `\r\n` (a `\r` elsewhere is kept), and `null`
+at the end; a last line with no `\n` is still a line, so `null` and an empty line `""` are
+different answers. Both keep the input's bytes as given, those that are not UTF-8 included, so an
+answer's `length` counts the bytes read ([types.md §T1.7](types.md#t1-7)); both read from one
+position, so a `readLine` then a `readAll` answer the input in order. A read never traps or
+answers an error ([STD2.4](#std2-4)): a read that fails ends the program with the reason on standard error and
+exit 1, as a failed `stdout` write does ([STD3.6](#std3-6),
+[diagnostics.md §D5.1](diagnostics.md#d5-1)). `stdout`, `stderr` and a forged `Stream` read as
+already at their end, and a write to `stdin` is dropped. Under `vl test` and `vl run --batch`,
+and under `vl run` when the program's own source came on standard input, every read is at the
+end; the JS loader reads its `stdin` option, empty unless given. The signatures, the line ending,
+the kept bytes and one `Stream` type for both directions are one-way: an error arm breaks
+`const l: string | null = stdin.readLine()`, and a reader type of its own breaks
+`stdout.readAll()`.
+
+```vl
+import { readAll, readLine, stdin, stdout } from "std:io"
+
+print(stdin.readLine() == null) // prints true
+print(stdin.readAll() == "") // prints true
+print(stdout.readAll() == "") // prints true
+```
+
+```vl
+import { readLine, stdin } from "std:io"
+
+let n = 0
+let l = stdin.readLine()
+while l is string {
+  n = n + 1
+  l = stdin.readLine()
+}
+print(n) // prints 0
+```
+
+With `a\r\n\nb` piped to it, the second program prints `3`: the lines `a`, `""` and `b`.
+
+```vl
+import { readLine, stdin } from "std:io"
+
+const t: string = stdin.readLine() // refused: `t`: expected string, got string | null
+```
+
+> Why: A script that consumes a pipe needs its input as text, by line or whole, as Rust's
+> `read_line` and `read_to_string`, Go's `bufio.Scanner` and Python's `sys.stdin` give it, and the
+> line form answers `null` at the end and strips `\n` or `\r\n`, as Swift's `readLine` and Kotlin's
+> `readlnOrNull` do, so an empty line is a line and a file written on Windows reads the same. Bytes
+> are kept rather than checked, as Go's `Scanner` and OCaml's `input_line` keep them, so a filter
+> passes through text it does not decode, unlike `std:fs`'s `readTextFile`, which answers
+> `EILSEQ`. A failed read is reported, as Rust, Go, OCaml and Zig report it, but by stopping, as a
+> failed `stdout` write is: folded into the end of input it would be lost, and an error arm on
+> every read would be handled alike by every caller.
