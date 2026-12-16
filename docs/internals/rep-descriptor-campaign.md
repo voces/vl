@@ -362,7 +362,7 @@ Every conversion owes all five, and the first is the one that decides:
 3. `scripts/silent-sweep/distilled/regress.vl`: **0 `runs → not-runs`, 0 `→ silent`**.
 4. `scripts/rep-fuzz-check.sh` exact — mandatory; the corpus and the fixpoint are both blind
    to REJECT→MISMATCH.
-5. `scripts/mono-tyaram-grid.sh` no BAD — for anything that touches the pin context.
+5. `scripts/mono-tyaram-grid.vl` no BAD — for anything that touches the pin context.
 
 A conversion that cannot be byte-identical is not thereby refused; its price must be NAMED,
 measured on `regress.py`'s `runs` column, and carried in `named/`.

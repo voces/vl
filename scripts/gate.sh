@@ -290,7 +290,7 @@ run "late demands"             env VL_BIN="$VL" "$VL" run scripts/late-demands.v
 # The IR lowering's row checks (V1): a `row invalid` row, a value built at a row its consumer
 # or its local does not hold, fails; `row fit` rows (D18077) may only fall against
 # scripts/row-fit-baseline.txt. The sweep runs it over the census population (`--all`).
-run "row fit"                  env VL="$VL" scripts/row-fit-check.sh --compiler "$SEED"
+run "row fit"                  env VL="$VL" "$VL" run scripts/row-fit-check.vl --compiler "$SEED" -- --compiler "$SEED"
 # The architecture RATCHETS (review P2) and the phase-state census (L5): counts of code the lanes
 # retire, against the same counts at the merge-base; a rise fails unless this change's
 # scripts/ratchet-ledger.d/ entry names it.

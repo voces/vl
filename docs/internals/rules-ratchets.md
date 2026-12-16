@@ -45,7 +45,7 @@ each rule is in [`working-rules-evidence.md`](working-rules-evidence.md), under 
   rewrote, and measuring the base removes it by construction (coordinator ruling, 2026-12-05;
   `scripts/compiler-lines-ledger.txt` is the folded archive, `scripts/ratchet-ledger-fold.sh` the
   orchestrator's fold).
-* **The FNREP holds measure the base too** (`scripts/fnrep-holds-check.sh`, CI's fnrep-shadow job on
+* **The FNREP holds measure the base too** (`scripts/fnrep-holds-check.vl`, CI's fnrep-shadow job on
   a pull request touching the FNREP surface): a rise is named as row `fnrep-holds:<reason>` in the
   same ledger entry; each check reads only its own rows (coordinator ruling, 2026-12-05). The
   distilled baseline stays committed: `goal-scoreboard.vl` reads it as data, and a base reading
