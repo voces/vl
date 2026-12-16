@@ -470,20 +470,21 @@ a list's or a string's std home module is searched too. The ambient names are:
 | --- | --- |
 | types | `i32`, `i64`, `f32`, `f64`, `boolean`, `string`, `void`, `null`, `never`, `u8`, `i8`, `u16`, `i16`, `v128` ([types.md §T1.1](types.md#t1-1)) |
 | functions | `print`, `fromCodePoint`, `fromCodePoints`, `Map`, `Set` |
-| float intrinsics | `abs`, `min`, `max`, `sqrt`, `floor`, `ceil`, `trunc`, `nearest`, `copysign` |
-| integer intrinsics | `clz`, `ctz`, `popcnt`, `rotl`, `rotr`, `divU`, `remU`, `ltU`, `leU`, `gtU`, `geU` |
-| bit casts | `f32bits`, `f32fromBits`, `f64bits`, `f64fromBits`: a float's bits as the integer of its width, and back |
 | compiler intrinsics | names spelled `__name__`, such as `__trap__` |
 
-`abs`, `min` and `max` also take integers ([expressions.md §E2.7](expressions.md#e2-7)). The compiler intrinsics
-are the floor std is written on. They are visible to every program, and std is the
-supported way to reach what they do.
+The numeric intrinsics are imported from `std:math`, which gives each plain name over its
+`vl:intrinsics` intrinsic by a renaming re-export ([M4](#m4)), so the name is the intrinsic itself:
+the float ones `abs`, `min`, `max`, `sqrt`, `floor`, `ceil`, `trunc`, `nearest`, `copysign`; the
+integer ones `clz`, `ctz`, `popcnt`, `rotl`, `rotr`, `divU`, `remU`, `ltU`, `leU`, `gtU`, `geU`;
+and the bit casts `f32bits`, `f32fromBits`, `f64bits`, `f64fromBits`, a float's bits as the
+integer of its width and back. `abs`, `min` and `max` also take integers
+([expressions.md §E2.7](expressions.md#e2-7)). A read of one of these names that no import or
+declaration of the module binds is refused, naming `std:math`.
+
+The compiler intrinsics are the floor std is written on. They are visible to every program, and
+std is the supported way to reach what they do.
 
 **[planned]** The ambient set shrinks:
-- The float and integer intrinsics and the bit casts, 24 names, leave it when the `std:math`
-  home-module redesign lands. `std:math` then gives each plain name over its `vl:intrinsics`
-  intrinsic, by a renaming re-export ([M4](#m4)), so the name is the intrinsic itself and the move
-  changes no call's meaning.
 - The compiler intrinsics move to a reserved module, `vl:intrinsics`, with the same `__name__`
   spelling; it is the one home of every intrinsic, the numeric ones included. Any module may import
   it, with no stability promise, until std offers raw memory and call-site operations (std's
@@ -499,9 +500,15 @@ Each move refuses a program that calls the name without the new import, so each 
 refusal naming the import to add.
 
 ```vl
+import { divU, popcnt, sqrt } from "std:math"
+
 print(sqrt(9.0)) // prints 3
 print(popcnt(7)) // prints 3
 print(divU(-2, 2)) // prints 2147483647
+```
+
+```vl
+print(sqrt(9.0)) // refused: undeclared identifier 'sqrt' — `sqrt` is exported by "std:math"; add `import { sqrt } from "std:math"`
 ```
 
 ```vl
@@ -519,15 +526,12 @@ print(trim(" a ")) // prints a
 > later std-only restriction has one surface to close.
 
 > Status: the numeric half is built. `vl:intrinsics` exports each of the 24 numeric names as
-> `__name__`, and `std:math` re-exports each under its plain name; an import of either binds the
-> intrinsic itself. The 24 names are still ambient as well, until the move. The compiler
-> intrinsics are not in `vl:intrinsics` yet, and the other moves are not built. An import from
-> `std:math` also builds that module's lookup tables at start, about 2 KB (D19655, owed before the
-> move).
+> `__name__`, `std:math` re-exports each under its plain name, and an import of either binds the
+> intrinsic itself; none of the 24 is ambient. The compiler intrinsics are not in `vl:intrinsics`
+> yet, and the other moves are not built.
 
-> Why: The four bit casts are ambient beside the other numeric intrinsics; moving one into std
-> refuses every program that calls it without the import, a cost the planned moves take once for
-> all 24 names. Go keeps them in package `math` and Zig spells them `@bitCast`.
+> Why: the bit casts live beside the other numeric intrinsics, in `std:math`. Go keeps them in
+> package `math` and Zig spells them `@bitCast`.
 
 The ambient names, values and types alike, form the outermost scope, outside every module's
 top level. A binding at any scope (a declaration, a parameter or an import), a module's top level

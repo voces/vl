@@ -165,6 +165,8 @@ operand makes the result a float. `abs` of the minimum integer wraps to itself, 
 does.
 
 ```vl
+import { abs, max } from "std:math"
+
 const n: i32 = -5
 print(abs(n) / 2) // prints 2
 const a: i64 = 5
@@ -519,6 +521,8 @@ exception is a literal tree's `>>>` under `as%`, which acts at the target's widt
 ([E8.4](#e8-4)). The door is one-way: rounding once would change `f32bits(a)` below.
 
 ```vl
+import { f32bits } from "std:math"
+
 const a = 1.00000017881393432617187 as f32
 const b: f32 = 1.00000017881393432617187
 print(f32bits(a)) // prints 1065353218
@@ -569,6 +573,8 @@ A cast of a constant that can never succeed is refused, for example `3.9 as? i32
 a fraction, round first: `trunc(x)`, `floor(x)`, `ceil(x)` or `nearest(x)`, then cast.
 
 ```vl
+import { floor, trunc } from "std:math"
+
 print(trunc(2.7) as! i32) // prints 2
 print(floor(-2.5) as! i32) // prints -3
 ```
