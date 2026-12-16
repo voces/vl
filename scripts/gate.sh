@@ -355,7 +355,7 @@ run "vl instruments tests"     bash scripts/vl-test.sh "$VL" "$SEED" tests/vl-in
 # tests/vl-seed/*.test.vl: the seed cache and seed recovery, only when the change touches the seed
 # surface (scripts/seed-surface.sh), as ci.yml's `vl-seed` job runs them.
 run "vl seed tests"            bash -c 'bash scripts/seed-surface.sh || { echo "no seed surface change"; exit 0; }; bash scripts/vl-test.sh "$0" "$1" tests/vl-seed' "$VL" "$SEED"
-run "rep-fuzz"                 bash scripts/rep-fuzz-check.sh
+run "rep-fuzz"                 "$VL" run scripts/rep-fuzz-check.vl --compiler "$SEED"
 # The oracle's two checker-sourced facts, whether a literal binding's adoption stood (D2996) and
 # the type a function with an unwritten parameter or result checked at: scripts/oracle/adoptions.txt
 # and fntys.txt against the compiler, over the @run cases that read them.

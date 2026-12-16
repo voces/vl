@@ -172,7 +172,7 @@ The parts:
 3. `scripts/self-compile-pair.sh` (the fixpoint) and `scripts/lint-self.sh`, plus gate.sh's `tsc`
    row (`tsc --noEmit` over `tsconfig.json` and `lsp/tsconfig.json`) when a `.ts` file changes. **No test under `tests/` imports an assertion library**; failures
    `throw new Error` with want/got.
-4. `scripts/rep-fuzz-check.sh` — **mandatory** for anything touching the rep layer or the interner.
+4. `scripts/rep-fuzz-check.vl` — **mandatory** for anything touching the rep layer or the interner.
 5. **`scripts/silent-sweep/distilled/regress.vl`**: `cells/` (derived, one per behavioural class)
    plus `named/` (curated cells a regression named). It exits non-zero when a `runs` cell stops
    running, when a floor-set cell goes silent, when the baseline records a clause-1 outcome, and

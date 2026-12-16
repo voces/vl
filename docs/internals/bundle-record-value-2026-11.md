@@ -77,7 +77,7 @@ B2 the second, and "refuse" means a positioned loud emit refusal that a row then
 
 B2's containers are a separate PR because their slot is a type, not a declaration. A slot fact
 needs the container's row to carry a record-typed field, and that touches the rep layer
-(`scripts/rep-fuzz-check.sh` becomes mandatory). B1 touches no rep.
+(`scripts/rep-fuzz-check.vl` becomes mandatory). B1 touches no rep.
 
 ## Order of work
 
