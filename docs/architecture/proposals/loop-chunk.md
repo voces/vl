@@ -7,81 +7,86 @@
 **Spec:** none new. A chunked loop computes the same values in the same order, with the same
 traps; only which wasm function runs each trip changes.
 
-**Invariant.** No loop runs in a wasm function the program enters at most once. Every loop of
-run-once code is moved, whole, into a chunk function that runs at most `CHUNK_TRIPS` back-edges
-per call and returns, and the run-once code calls it from a driver loop until it reports the
-loop left.
+**Invariant.** Every loop of run-once code or of a chunk is a driver (one call of a chunk and a
+test of its status), or lies in a chunk whose every trip passes one counter at the loop head,
+which returns at `CHUNK_TRIPS`. Every chunk is kept out of line by the optimiser.
 
 **Class.** A loop's speed does not depend on whether the function holding it is entered once. V8
-compiles a wasm function first with its baseline compiler and swaps in the optimised code only
-for later calls: it has no on-stack replacement for wasm, so a frame entered once keeps its
-baseline code for the whole loop. Wasmtime compiles each function once, so it has no such class.
+compiles a wasm function first with its baseline compiler and swaps in optimised code only for
+later calls: it has no on-stack replacement for wasm, so a frame entered once keeps its baseline
+code for its whole loop. Wasmtime compiles each function once and has no such class.
 
 ## Prevents by construction
 
-A hot loop in `main`, in the start body, or in a function only they call, running at V8's
-baseline tier for its whole life: `arith/convert` runs 4665 ms at V8's default against 1260 ms
-with TurboFan forced, and JS runs 640 ms.
+A hot loop in the start function, or in a function only run-once code calls, running at V8's
+baseline tier for its whole life (`arith/convert` runs about 3.7 times its optimised time).
 
 ## Relation to other pages
 
-- [`ir-closed`](../ir-closed/README.md): the chunking is one IR-to-IR pass, the last of Optimise,
-  so a chunk is verified and lowered like any unit. Unrolling, block copies and inlining have
-  already shaped the loop it moves.
-- The -O rung's `compiler/opt_scan.vl:runOnceSet` is today's producer of "run-once" over the wasm
-  module; it marks a hot callee of a run-once loop as not inlinable
-  (`runOnceHotCallees`), which is the same class for a loop that makes calls. This page owns the
-  fact; see Open questions for which set is the producer.
+- [`ir-closed`](../ir-closed/README.md): the IR emits the module the step rewrites; the step
+  reads no IR table.
+- The `-O` chain (`docs/internals/optimizer-in-vl.md`): the step is one step of it, over the
+  decoded module that the multi-value step already edits (`compiler/wasm_write.vl`).
 
 ## Interface
 
-- **Run-once code** (the one predicate): the start body, and every function that is not
-  address-taken and whose every direct call site lies in run-once code outside any loop. This is
-  `runOnceSet`'s definition, read at the IR's call graph.
-- **Chunked loops:** every outermost `SLoop` of a run-once unit, and, recursively, every
-  outermost `SLoop` of a chunk body (each nest level is its own chunk, so an inner loop entered
-  once per outer trip is re-entered too).
-- **Chunk unit:** parameters are the variables the loop reads that are defined before it; its
-  results are a status, the value of a `return` taken inside the loop, and the variables the loop
-  assigns that are read after it, handed back in the same way a lifted function hands back its
-  assigned captures (`IrFn.irRetExtra`). Status 0 means "budget spent, call again", 1 "the loop
-  was left", 2 "a `return` was taken". A `break` or `continue` that targets a label outside the
-  loop is a status of its own per target.
-- **Budget:** one counter at the loop's back-edge; at `CHUNK_TRIPS` (2^16) the chunk writes the
-  carried variables and returns status 0. A loop with no back-edge left runs to its exit as
-  before.
+- **Run-once code** (one producer, `compiler/opt_scan.vl:runOnceSet`): the least set holding the
+  start function and closed under adding a function with at least one direct call site, not
+  exported, not in a table, whose every direct call lies in the set outside any loop.
+- **Chunked loops:** every `loop` of a run-once function or of a chunk that no other loop of the
+  same function encloses. Each nest level is its own chunk, since a chunk is called from a loop and
+  so is not run-once, and the rule is applied to it again.
+- **Chunk:** a new function holding the loop. Its parameters are the locals the loop reads; its
+  results are a status, the values of every branch that leaves the loop with values, and the
+  locals the loop writes that are read anywhere else in the function. Status 0 is "budget spent,
+  call again"; status 1 is the loop's fall-through; each branch out of the loop to an enclosing
+  label or to the function's `return` is a status of its own, and the driver repeats that branch
+  with the returned values. A result whose local type is non-null reference is returned nullable
+  and cast at the driver only on the statuses that define it.
+- **Budget:** one counter at the loop head, so every trip passes it whichever branch reached the
+  head; at `CHUNK_TRIPS` (2^16) the chunk returns status 0 with the carried locals.
+- **Kept out of line:** the step stages the chunk set with the module, and the rung's argument
+  list (`optRungArgv`) writes `--no-inline` for every chunk. Binaryen inlines a single-caller
+  function whatever loops it holds, which would put the loop back.
+- **Target:** the step runs only for a module built for a JavaScript engine (open question 1).
+
+## Entry points
+
+The step is planned in `compiler/opt_pipe.vl`'s chain, before `optRungArgv`; its rewriter beside
+`compiler/opt_multivalue.vl`, reusing `wasm_write.vl`'s module model and `wasm_read.vl`'s op
+decoder.
 
 ## How it would be built
 
-1. The run-once set over IR units, from the call sites the builder already records and the
-   function-storage decision's address-taken set.
-2. The pass `compiler/ir_loop_chunk.vl:irChunkLoops`, last in Optimise: for each chunked loop,
-   liveness over the unit's structured body (read-before / assigned-and-read-after), a new
-   `IrFn` holding the loop with the budget counter, and the driver loop in its place.
-3. The chunk's function slot and type are reserved before the code payload is framed (open
-   question 2).
+1. The step reads the module (`wmRead`), computes `runOnceSet` and the chunked loops, and for each,
+   innermost function first: liveness over the function's `local.get`/`local.set`/`local.tee`
+   inside and outside the loop, the chunk's type (appended to the type section), its body (the
+   loop's bytes with locals renumbered, branches out of the loop rewritten to status returns, the
+   counter at the head), and the driver in the loop's place.
+2. Chunks are appended after every function, so no existing index moves; the name section's
+   rows gain one per chunk.
+3. `optRungArgv` reads the staged chunk set for its `--no-inline` marks. `runOnceHotCallees`
+   stays for a callee that is not a chunk.
 
-Measured on hand-written modules of `arith/convert` (node 22, V8 default / TurboFan forced /
-wasmtime, minimum of runs):
+The IR is the later home: once every local the lowering addresses is the IR's own, not the legacy
+frame's, a chunk is an IR unit sharing its parent's tables, and this step is deleted.
 
-| shape | V8 default | V8 TurboFan | wasmtime |
-|---|---|---|---|
-| today | 4665 ms | 1260 ms | 0.93 s |
-| loop body outlined, one call per trip | 1450 ms | 1325 ms | 1.12 s |
-| chunk of 2^16 trips, carried state as results | 1334 ms | 1347 ms | 0.98 s |
+## How it is checked
 
-The body-per-call shape costs wasmtime 20%, since Cranelift does not inline the call; the chunk
-shape costs about 5% on both engines, the counter's test at the back-edge.
+On emitted bytes: over the corpus built for a JavaScript engine, every loop of a function in
+`runOnceSet` is a driver, and every chunk has the counter test at its loop head and a
+`--no-inline` mark. The chunked and unchunked builds of each corpus program print the same
+output.
+
+## Status and gaps
+
+- Built only at the `-O` and `-O3` rungs, where the chain runs over the module; a default build
+  has no step after emit.
+- A long loop in a function the program calls a few times, from a loop, is not covered: its first
+  call runs at baseline. Widening the predicate to every loop would cost every engine the counter.
 
 ## Open questions
 
-1. **Producer.** `runOnceSet` reads the wasm module at -O only; the pass needs the set before
-   lowering, at every rung. Proposed: the IR's set is the producer and the rung reads it (as
-   function indices staged with the module) instead of re-deriving it; until then the rung's
-   copy is a named co-producer.
-2. **Slot reservation.** A chunk is a unit the builder did not plan. Either the function and type
-   sections are framed after the bodies (as the synthetic globals' section is), or a pre-scan of
-   run-once units' loops reserves one slot per loop.
-3. **Nesting.** Chunking every nest level re-enters an inner loop, at one call per outer trip; a
-   2-D loop with a short inner loop pays that call on wasmtime. Alternative: chunk only the
-   outermost loop and let its counter count every back-edge, which needs resuming mid-inner-loop.
+1. **Target.** `vl run` knows its engine and the playground builds for a browser; `vl build`
+   writes one module for every host. Whether `vl build` chunks by default, and whether a flag
+   opts out, is the coordinator's ruling.
