@@ -88,7 +88,7 @@ import {
   nodeStartTok,
   tokFirstLineEndCol,
 } from "./fmt_util"
-import { i32ListHas, strListHas } from "./listutil"
+import { strListHas } from "./listutil"
 import { demangleSpelling } from "./tyname"
 import { isDigit, isIdPart } from "./lexer"
 import { hexVal, strContains } from "./strutil"
@@ -1464,11 +1464,23 @@ function reportRangeLenBound(node: ForRange) {
 // deliberate chain must cost its author nothing (coordinator ruling, 2026-12-16).
 const pmMinArms = 3
 
-// The `if` links already judged as part of a longer chain, so a suffix is not judged again.
+// 1 at every `if` link after a chain's head, once the chain is judged, so a suffix is not judged
+// again. Grown on demand, reset per run.
 let pmSeen: i32[] = []
 
-// The name `cond` compares to a constant with `==`, or "": `x == c` or `c == x`, `c` a number,
-// string or char literal, or a negated number.
+function pmMark(ix: i32) {
+  if ix < 0 { return 0 }
+  while pmSeen.length <= ix { pmSeen.push(0) }
+  pmSeen[ix] = 1
+  return 0
+}
+
+function pmIsSeen(ix: i32) {
+  return ix >= 0 && ix < pmSeen.length && pmSeen[ix] == 1
+}
+
+// The name `cond` compares to a constant with `==`, or "": `x == c` or `c == x`, `c` an integer or
+// string literal or a negated integer, the literals a `match` pattern spells.
 function pmSubject(cond: i32): string {
   if cond < 0 || cond >= P.nodes.length { return "" }
   const c = nodeAt(unwrapParen(cond))
@@ -1481,7 +1493,7 @@ function pmSubject(cond: i32): string {
 }
 
 // The condition of `if` node `ix`, or -1.
-function ifCondOf(ix: i32): i32 {
+function pmCondOf(ix: i32): i32 {
   const n = if ix >= 0 && ix < P.nodes.length { nodeAt(ix) } else { null }
   return if n is IfStmt { n.ifCond } else { -1 }
 }
@@ -1496,22 +1508,44 @@ function pmName(ix: i32): string {
 function pmIsConst(ix: i32): boolean {
   if ix < 0 || ix >= P.nodes.length { return false }
   const n = nodeAt(ix)
-  if n is NumLit || n is StrLit || n is CharLit { return true }
-  if n is Unary { return n.unOp == "-" && pmIsConst(unwrapParen(n.unArg)) }
-  return pmNotPattern()
+  match n {
+    StrLit => {
+      return true
+    }
+    NumLit => {
+      return pmIntText(n.numText)
+    }
+    Unary => {
+      return n.unOp == "-" && pmIsConst(unwrapParen(n.unArg))
+    }
+    // A char literal, a name or any other expression is no `match` pattern.
+    CharLit | BoolLit | NullLit | Ident | BinExpr | Call | Member | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {
+      return false
+    }
+  }
 }
 
-// Every other node is no constant a `match` pattern spells: a name, a call or any expression.
-function pmNotPattern(): boolean { return false }
+// Whether number lexeme `t` is an integer: a hex, octal or binary radix, or no `.` or exponent.
+function pmIntText(t: string): boolean {
+  if t.length > 1
+    && t[0] == '0'
+    && (t[1] == 'x' || t[1] == 'o' || t[1] == 'b') {
+    return true
+  }
+  for c in t {
+    if c == '.' || c == 'e' || c == 'E' { return false }
+  }
+  return true
+}
 
 function preferMatchVisit(ix: i32) {
-  if i32ListHas(pmSeen, ix) { return 0 }
-  const subject = pmSubject(ifCondOf(ix))
+  if pmIsSeen(ix) { return 0 }
+  const subject = pmSubject(pmCondOf(ix))
   if subject == "" { return 0 }
   let arms = 0
   let cur = ix
-  while cur >= 0 && pmSubject(ifCondOf(cur)) == subject {
-    pmSeen.push(cur)
+  while cur >= 0 && pmSubject(pmCondOf(cur)) == subject {
+    if cur != ix { pmMark(cur) }
     arms = arms + 1
     cur = elseIfLink(cur)
   }

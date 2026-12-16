@@ -196,7 +196,7 @@ sources (`compiler/`, `std/`) are not listed: they report nothing on other progr
 | `union-let-no-melt` | info | a union-typed `let` written on more than one path inside a loop |
 | `contained-arm-is-test` | hint | `x is T` where `T` is contained in another of `x`'s arms, so the test tests the value |
 | `redundant-type` | hint | a `let` or `const` annotation equal to what the checker infers ([D3.3](#d3-3)) |
-| `prefer-match` | hint | an `if`/`else if` chain of three or more arms, each comparing one name with a number, string or char literal by `==`; `match` names the subject once and checks that no constant repeats |
+| `prefer-match` | hint | an `if`/`else if` chain of three or more arms, each comparing one name with an integer or string literal by `==`; `match` names the subject once and checks that no constant repeats ([statements.md §S7.7](statements.md#s7-7)) |
 | `identity-null-test` | hint | `x === null` or `x !== null`, a null test that `==` spells |
 | `float-list-as-vector` | hint | a 2-to-4-element float list used only at fixed indexes |
 | `shift-mask-is-logical-shift` | hint | `(x >> k) & mask` that is exactly `x >>> k` |
