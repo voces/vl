@@ -188,6 +188,28 @@ function peek2Kind(): TokKind {
   return P.toks[P.pos + 1].kind
 }
 
+// Consumes the arrow `=>`: a `=` and a `>` with nothing between them (lexical.md L9.1). A `= >`
+// is consumed too, so the parse goes on, and refused at its `>`; anything else is `expect`'s
+// refusal of a missing `=`.
+function expectArrow() {
+  if peekKind() == "EQUAL" && peek2Kind() == "GT" {
+    const eq = P.toks[P.pos]
+    const gt = P.toks[P.pos + 1]
+    P.pos = P.pos + 2
+    if gt.start != eq.start + 1 {
+      P.diags.push(
+        {
+          msg: "the arrow is the one token `=>`: write `=` and `>` with nothing between them",
+          at: P.pos - 1,
+        },
+      )
+    }
+    return true
+  }
+  expect("EQUAL")
+  return expect("GT")
+}
+
 // Consume and return the current token.
 function advance(): Tok {
   const t = peekTok()
@@ -1284,8 +1306,7 @@ function parseParenTypeAtom(tm: i32): string {
   const isFunc = peekKind() == "EQUAL" && peek2Kind() == "GT"
   const pnameText = fnTypeParamNamesText(pnames, ptoks, isFunc)
   if isFunc {
-    advance() // "="
-    advance() // ">"
+    expectArrow()
     // The return type extends as far right as it can: `(i32) => i32 | null` is a function
     // returning `i32 | null`, not a nullable function — parenthesize the function for
     // that. This grouping is `nameToTy`'s, not a choice: the checker takes a top-level
@@ -4142,8 +4163,7 @@ function parseArrowLambda(p0: i32) {
   const params = parseParamList()
   let ret = -1
   if accept("COLON") { ret = parseType() }
-  expect("EQUAL") // the `=` of `=>`
-  expect("GT")    // the `>` of `=>`
+  expectArrow()
   const noTyParams: string[] = []
   arrowNext = true
   const f = parseFuncBodyAndBuild("", noTyParams, params, ret, -1, p0)
@@ -4620,8 +4640,7 @@ function parseMatch(): i32 {
       }
     }
     armCount.push(cnt)
-    expect("EQUAL") // `=` of `=>`
-    expect("GT")    // `>` of `=>`
+    expectArrow()
     skipNewlines()
     let body = -1
     if peekKind() == "LBRACE" {
@@ -4678,8 +4697,7 @@ function parseTypeMatch(scrut: i32, name: string, p0: i32): i32 {
       shapeInferRows(pat, mark)
     }
     pats.push(pat)
-    expect("EQUAL") // `=` of `=>`
-    expect("GT")    // `>` of `=>`
+    expectArrow()
     skipNewlines()
     const sc = shapeScopeOpen(pat)
     let body = -1
@@ -6214,6 +6232,9 @@ export function parseProgram() {
   const p0 = peekTok().start // the first token of the source
   const stmts: i32[] = []
   brkValSink = stmts
+  // Whether a statement or declaration has been parsed: an import after one is refused, since
+  // imports run before the module's code (modules.md M3.4).
+  let seenCode = false
   let going = true
   while going {
     const k = peekKind()
@@ -6225,8 +6246,17 @@ export function parseProgram() {
       const d0 = P.diags.length
       pushStmt(stmts, parseStmt())
       expectStmtSep(d0)
+      seenCode = true
     } else if k == "IMPORT" {
       const d0 = P.diags.length
+      if seenCode {
+        P.diags.push(
+          {
+            msg: "imports run before the module's code: move this import above the first statement",
+            at: P.pos,
+          },
+        )
+      }
       stmts.push(parseImport())
       expectStmtSep(d0)
     } else if k == "EXPORT" && kindAt(P.pos + 1) == "LBRACE" {
@@ -6241,10 +6271,12 @@ export function parseProgram() {
       const xg = parseExtern()
       if xg >= 0 { stmts.push(xg) }
       expectStmtSep(d0)
+      seenCode = true
     } else {
       const d0 = P.diags.length
       pushStmt(stmts, parseStmt())
       expectStmtSep(d0)
+      seenCode = true
     }
   }
   ovMintLocalSets(stmts)

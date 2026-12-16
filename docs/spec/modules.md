@@ -228,7 +228,7 @@ import { f } from "vl:io" // refused: Unsupported import specifier "vl:io" — t
 > extension is omitted and no index or directory is guessed.
 
 <a id="m3-4"></a>**M3.4** An import is a top-level statement. It binds its names in the whole module.
-**[planned]** Imports come before every other top-level statement and declaration; an import after
+Imports come before every other top-level statement and declaration; an import after
 one is refused, since imports run before the module's own code ([M6.1](#m6-1)), and an import
 placed lower would read as running where it does not. Allowing it later would break nothing.
 This is Go's and Kotlin's placement; JavaScript, Python and Rust accept an import lower down.
@@ -243,12 +243,11 @@ print(f()) // prints 3
 ```
 
 ```vl
-// diverges: D18529
-import { f } from "./c" // refused: imports run before the module's code: move this import above the first statement
-
 // file: c.vl
 export function f(): i32 { return 3 }
 // file: main.vl
+print("start")
+import { f } from "./c" // refused: imports run before the module's code: move this import above the first statement
 print(f())
 ```
 
@@ -257,8 +256,6 @@ function g() {
   import { f } from "./c" // refused: expected an expression but found IMPORT
 }
 ```
-
-> Status: an import below other top-level code is accepted today and still runs first (D18529).
 
 <a id="m3-5"></a>**M3.5** An import with an empty list, `import {} from "./c"`, binds nothing and runs the
 module ([M6.1](#m6-1)).

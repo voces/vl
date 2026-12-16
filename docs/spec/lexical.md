@@ -315,8 +315,6 @@ for an optional parameter (`b?: i32`). Their meanings are given in [expressions.
 The arrow of a function type and a lambda, and of a `match` arm, is the one token `=>`. `= >`
 with a space between is refused, as `= =` is.
 
-> Status: `=>` is lexed as `=` then `>`, so `= >` is accepted (D18503).
-
 ```vl
 // diverges: D18503
 const f = (x: i32): i32 => x + 1 // refused: expected an expression but found `>`
