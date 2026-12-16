@@ -182,7 +182,9 @@ Complete programs, their output, the refusals and what each call compiles to:
   closed type (`const f: (s: string) => string = id`), its row among the per-call vectors the
   discharge seeds from (`compiler/check_bind_rows.vl:instVecRowsOf`), and a hole parameter is bound
   by the same solve, as T9.6 binds from the destination. A value-entered instance keys its shape
-  calls through `ikKeyIn` as a call-entered one does. The discharge then runs there as at a
+  calls through `ikKeyIn` as a call-entered one does. A value handed to a hole parameter is
+  instanced at each call through it: the arrow rule's row at the outer call, each member of the
+  set at that call's argument types (`ikKeyAtArgs`), as `inst`'s closure keys it. The discharge then runs there as at a
   call, and the value is that instance's function. Only a use that leaves a type parameter open
   is refused (T9.11).
 - **Instances.** A call to a shape function is an `inst` instance keyed by its solved vector, as
@@ -295,8 +297,11 @@ construct it cannot build, and each goes with the slice named:
   reference no vector row keys: the vector its delivery type, else its own type, else its
   list-method callback row (`elabCbNote`) binds, at the encloser's key. Removed by writing the
   value's `instVec` row in the check where the delivery and the callback note close it, so the
-  discharge seeds from rows alone. A hole parameter called at two signatures with a shape value is
-  keyed twice by the elaboration and once by either seed.
+  discharge seeds from rows alone.
+- **The arrow seed's own walk**: the discharge walks the arrow rule's rows at closed arguments
+  itself, with `ikKeyAtArgs`, beside `check_inst_keys.vl:instKeysBuild`'s same walk, and discharges
+  a row whose hole call sits in an arm at top level, not under that arm. Removed by the discharge
+  reading the closure's key list, each key at the arm that reached it.
 - **An untaken arm's contents are still met by whole-body emit passes.** The IR builder builds
   only the recorded arm, but the record-shape interning reads every arm, so a record literal of
   the subject in an arm no instance takes (`string => …, _ => { b: x.a }` at `string`) is a loud
