@@ -13,7 +13,7 @@
   `__io_read__(fd, line)` serves both reads (D19691, the coordinator's 2026-12-16 ruling: one
   host import). The use scan declares a std module's floor rows per imported module, so every
   program importing `std:io` declares both, a write-only one included; every host serves both.
-  A use scan per export would let a writer declare `__io_write__` alone; it is not filed.
+  A use scan per export would let a writer declare `__io_write__` alone (D19704).
 - **The read's EOF encoding.** `__io_read__` answers the bytes through the next `\n`, kept, when
   `line` is 1, else all that is left; EMPTY is the end of input. A line read is never empty
   before the end (an empty line is `"\n"`), so empty needs no errno to separate the end from a
