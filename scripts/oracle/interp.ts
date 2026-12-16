@@ -28,6 +28,8 @@ export class Flt { v: number; w: 32 | 64; constructor(v: number, w: 32 | 64) { t
 // `wideDec`: the tree holds a decimal literal outside i32, which makes a radix tree i64-wide.
 // `join`: the value of an `if` whose arms are constants. It adopts its use's type like a constant
 // but is no part of an exact tree, since E9.1 does not list `if`.
+// The value `if` and `match` nodes that are another join's arm value (D3657).
+const nestedJoins = new WeakSet<object>();
 export class Lit {
   wideDec = false;
   join = false;
@@ -3317,6 +3319,8 @@ export class Interp {
         }
         if (placed) activePlaces++;
         let v: Val;
+        // D3657: a join that is this one's arm value is a join of its own, delivered as its twin.
+        if (tk?.k === "expr" && (tk.e.k === "if" || tk.e.k === "match")) nestedJoins.add(tk.e);
         const armCtx = this.radixArmCtx(tk, ok, env, exp);
         try { v = taken ? this.blockValue(taken, armEnv, armCtx) : null; } finally { if (armEnv.places.size) activePlaces -= 1; }
         // An empty list arm the other arm's list typed is built at that type, as an annotation
@@ -3346,7 +3350,7 @@ export class Interp {
             v = w;
           }
         }
-        return this.litJoin(v, tk, ok, env, exp);
+        return this.litJoin(v, tk, ok, env, exp, nestedJoins.has(e));
       }
       case "block": return this.execBlock(e.body, new Env(env));
       // E13.4: a labelled block's value is its last expression, or a `break @B v` that leaves it.
@@ -4747,7 +4751,7 @@ export class Interp {
     const k = ok && ok.k === "expr" ? this.staticKind(ok.e, env) : null;
     return k === "i32" || k === "i64" ? { k: "name", name: k, args: [] } : exp;
   }
-  litJoin(v: Val, tk: Stmt | null, ok: Stmt | null, env: Env, exp: Ty | null): Val {
+  litJoin(v: Val, tk: Stmt | null, ok: Stmt | null, env: Env, exp: Ty | null, nested = false): Val {
     const kOther = ok && ok.k === "expr" ? this.staticKind(ok.e, env) : null;
     // 4.3 with Q9: a float constant arm that adopts an `f32` arm folds in f32 arithmetic, as
     // at run time; a constant tree is pure, so the taken arm is evaluated again.
@@ -4796,7 +4800,9 @@ export class Interp {
         return (o.i < BigInt(I32_MIN) || o.i > BigInt(I32_MAX)) && o.i >= I64_MIN && o.i <= I64_MAX;
       });
     };
-    if (exp && !(exp.k === "name" && exp.name === "any")) {
+    // A nested join of constants is its hoisted twin, which has no destination (D3657).
+    const twin = nested && v instanceof Lit && !kOther && !!ok && ok.k === "expr" && isConstTree(ok.e);
+    if (exp && !(exp.k === "name" && exp.name === "any") && !twin) {
       if (wideOther()) return litTo(v as Lit, "i64");
       // T3.1: a constant arm the destination holds as a literal member is delivered there alone.
       if (v instanceof Lit && this.litMemberOf(v, exp, env) !== null) return v;

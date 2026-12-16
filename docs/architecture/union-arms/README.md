@@ -161,9 +161,9 @@ member, and the union then never holds a value.
   `litArmDeliveredAlone`), so a literal arm keeps its own type, and the box lands it on its literal
   member only where the checker kept that type. A radix literal's value is read at the width
   `compiler/check_num_lits.vl:dstIntWidth` gives its destination, a literal member wider than
-  `i32` being a 64-bit place: `radixLitAdoptDst` pins it there before the join reads its arms (`rootWantPinned`) and
-  `litTyOfExpr` reads the pinned
-  width (`litWide64Of`), so `0xFFFFFFFF` is the member `4294967295`.
+  `i32` being a 64-bit place: `radixLitAdoptDst` pins it there before the join reads its arms
+  (`rootWantPinned`), and `litTyOfExpr` reads the pinned width (`litWide64Of`), so `0xFFFFFFFF`
+  is the member `4294967295`.
 - **Retag producer**: `compiler/ir_union.vl:unionRetagOf`, the retag a box owes between two union
   types. Reader: `compiler/ir_build.vl:unionRetagged`, which builds `compiler/ir.vl:RBoxRetag`;
   writer: `compiler/wasmEmit.vl:boxRetagPairs`, shared with a `readonly` list's element retag.

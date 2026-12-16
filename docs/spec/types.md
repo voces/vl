@@ -242,7 +242,8 @@ of 32 bits or fewer is the `i32` with those bits. In an `i64` context it is the
 zero-extended value. A wider pattern is `i64`. A radix literal in a float context is the
 value its digits spell. A union with an `i32` member and no `i64` member is an `i32` context,
 even beside a literal member wider than `i32`; one with no `i32` member and an `i64` member or an
-integer literal member wider than `i32` is an `i64` context. The door is one-way: reading
+integer literal member wider than `i32` is an `i64` context; one with both an `i32` and an `i64`
+member reads the value its digits spell, which lands at `i64` ([T3.1](#t3-1)). The door is one-way: reading
 `0xFFFFFFFF` at the literal member would change what `print(a)` prints below. At a float destination or beside a float the float must hold that
 value exactly, as it must a decimal integer literal; only `as f32` / `as f64` rounds it. A
 radix constant tree read at an `f64` computes at 64 bits, with integer division, and then
