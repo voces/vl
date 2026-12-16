@@ -1,16 +1,7 @@
 // `emit_if_arm_values.vl` — the value each arm of an `if` join yields, and whether a
 // spread element widens.
 
-import {
-  Block,
-  Ident,
-  IfStmt,
-  LetDecl,
-  NullLit,
-  P,
-  callIsNever,
-  nodeAt,
-} from "./ast"
+import { Block, Ident, IfStmt, LetDecl, P, callIsNever, nodeAt } from "./ast"
 import { recordJoinSeen } from "./check_core_state"
 import {
   nodeTyIsNullableOneRep,
@@ -24,7 +15,6 @@ import {
   TyPrim,
   tyArrayElemPrim,
   tyAt,
-  tyBearsNull,
   tyElemOf,
   tyElemOpen,
   tyIsNulStringRep,
@@ -48,7 +38,7 @@ import {
   rlElemTyIx,
 } from "./emit_state"
 import { declaredSlotOf, rlSlotOfTy } from "./emit_struct_order"
-import { holeOperandTyOf } from "./emit_ty_canon"
+import { exprIsNullLike, exprIsNullLit } from "./emit_plan_if_tail"
 import {
   SCRATCH_BY_BOTH,
   SCRATCH_BY_CODE,
@@ -503,75 +493,6 @@ export function chainHasPrelude(ifIx: i32): boolean {
         else if armHasPrelude(s.ifElse) { return true }
       }
     }
-  }
-  return false
-}
-
-// True if the `if` link at `ifIx` can yield `null` in instance `fnIx`: its join is nullable
-// there (a hole's variable read at its pin, D3016), it has no else, or one of its arms is a bare
-// `null`. A chain's blocktype is nullable from the first such link inward, so a link typed
-// `null` alone still matches its enclosing frame (D2227).
-export function ifLinkYieldsNull(ifIx: i32, fnIx: i32) {
-  const jt = nodeTyAt(ifIx, fnIx)
-  if jt >= 0 && tyAt(jt) is TyNullable { return true }
-  if tyBearsNull(holeOperandTyOf(ifIx, fnIx)) { return true }
-  const s = nodeAt(unwrapParen(ifIx))
-  if s is IfStmt {
-    if s.ifElse < 0 { return true }
-    if exprIsNullLike(ifArmValueExpr(s.ifThen)) { return true }
-    if nodeAt(s.ifElse) is Block {
-      return exprIsNullLike(ifArmValueExpr(s.ifElse))
-    }
-  }
-  return false
-}
-
-// True if the expression at `exprIx` is the bare `null` literal, grouping parens peeled.
-export function exprIsNullLit(exprIx: i32) {
-  if exprIx < 0 { return false }
-  return nodeAt(unwrapParen(exprIx)) is NullLit
-}
-
-// True if the expression at `exprIx` is a bare `null`, a name read the checker typed `null`, or an
-// if-expression whose every arm is one (`ifChainAllBareNull`): an arm holding any of them has no
-// rep for a join to read (D2227). A read narrowed to `null` has its binding's storage rep, which
-// a later write may have made another record's.
-export function exprIsNullLike(exprIx: i32) {
-  if exprIsNullLit(exprIx) { return true }
-  if exprIx < 0 { return false }
-  const ix = unwrapParen(exprIx)
-  if ix < 0 || ix >= P.nodes.length { return false }
-  if nodeAt(ix) is Ident && tyPrimNameOf(nodeTyIxOf(ix)) == "null" {
-    return true
-  }
-  return nodeAt(ix) is IfStmt && ifChainAllBareNull(ix)
-}
-
-// True if every arm of the if-expression at `ifIx` (an `else if` chain followed) is a block
-// holding only a bare `null`, or only another such if-expression: the join is the `null` type.
-export function ifChainAllBareNull(ifIx: i32) {
-  let cur = unwrapParen(ifIx)
-  while cur >= 0 {
-    const s = nodeAt(cur)
-    if s is IfStmt {
-      if !armIsBareNull(s.ifThen) { return false }
-      cur = -1
-      if s.ifElse >= 0 {
-        if nodeAt(s.ifElse) is IfStmt { cur = s.ifElse }
-        else if !armIsBareNull(s.ifElse) { return false }
-      }
-    } else {
-      return false
-    }
-  }
-  return true
-}
-
-// True if `blockIx` is an arm block whose one statement is `exprIsNullLike`.
-function armIsBareNull(blockIx: i32) {
-  const b = nodeAt(blockIx)
-  if b is Block {
-    return b.blkStmts.length == 1 && exprIsNullLike(b.blkStmts[0])
   }
   return false
 }

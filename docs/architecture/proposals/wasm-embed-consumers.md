@@ -26,9 +26,10 @@ same operations. Ported in step 1, under `tests/vl-instruments/` through
 `shared_instance_check_state`, `union_inst_renote`, `check_skip`, `check_within`, `diag_code`
 (its payload decoder with it), `iface_hash` (`wasm-dis` spawned through `std:process`),
 `ident_audit` and `lint_parse_bank`. Still TypeScript: `opt_inline_const`, which tests the
-JavaScript `optHost.ts` chain (coordinator ruling); `parse_replay` and `parse_image_stable`, until
-`compileWasm` caches a module other than the seed; a port re-measures its CPU against the
-TypeScript's.
+JavaScript `optHost.ts` chain (coordinator ruling); `parse_replay` and `parse_image_stable`, until a
+module's first compile costs less (about 26 CPU-s for the 8 MB tooling compiler, which the gate
+rebuilds on every run that touches the parse; a repeat run of the same bytes is a disk load); a
+port re-measures its CPU against the TypeScript's.
 
 A suite that tests a JavaScript host stays TypeScript and is not a consumer. That covers the LSP
 and playground suites; the loader's memory, extern and `.d.ts` suites (`exported_memory`,
