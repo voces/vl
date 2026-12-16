@@ -4,9 +4,10 @@
 
 **Status:** partial
 
-**Invariant.** `std:` resolves from exactly one root per compilation, pinned by the host
-(`$VL_STD`, a development tree's `std/`, or the copy embedded in the binary). An import whose
-origin is `vl:intrinsics` binds the intrinsic its export names, and no program binding captures it.
+**Invariant.** A reserved module key resolves to exactly one source per compilation: `std:` from
+one host-pinned root (`$VL_STD`, a development tree's `std/`, or the copy embedded in the binary),
+`vl:intrinsics` from the compiler, whose exports bind the named intrinsic and no program binding
+captures.
 
 ## How it works
 
@@ -21,7 +22,9 @@ reserved module of the numeric intrinsics. `modResolveSpecifier` returns it verb
 loader commits it itself, with no source, so no host reads it. Its exports are each numeric
 intrinsic spelled `__name__` (`compiler/driver.vl:intrOfExport`). An import's merge target is the
 intrinsic's plain name (`modIntrTarget`), so the checker and the emitter see the call they see with
-no import, and an alias renames it. The merge's rewrite renames a program binding of that plain
+no import, and an alias renames it: the emitter's intrinsic route (`numIntrCallReached`) resolves by
+that name, and the binder writes no node. `modIntrPlains` is complete before any rewrite, since
+every module's rename map is built (`modCollectSelfFns`) before the first statement is rewritten. The merge's rewrite renames a program binding of that plain
 name apart (`modShadowBind`), the rule an ambient function has, so no binding captures the import.
 `std:math` re-exports them under their plain names.
 
@@ -94,7 +97,8 @@ one: the import binds that intrinsic, not a wrapper of it.
 
 ## Status and gaps
 
-Built: every host serves one std root per compilation, chosen by a fixed ladder.
+Partial: every host serves one std root per compilation, chosen by a fixed ladder; the
+`vl:intrinsics` gaps below keep it partial.
 
 - On a development build the seed resolves from the working directory first while std resolves
   from the executable's tree, so a probe run from a worktree can pair one tree's seed with
