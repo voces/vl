@@ -1,0 +1,234 @@
+// One self-compile pair carries three gate verdicts: the native fixpoint, the L2 fuel and heap
+// tripwire, and the survey's share rows, each read by its grader through `--pair <dir>`.
+// Kind: harness
+// Siblings: scripts/native-fixpoint.sh grades one fixpoint; this builds the pair three graders read.
+//
+//   vl run scripts/self-compile-pair.vl                   # build the pair, run all three graders
+//   vl run scripts/self-compile-pair.vl -- --build <dir>  # build the pair into <dir> and stop
+//   SELF_COMPILE_PAIR=<dir> vl run scripts/self-compile-pair.vl  # grade a --build pair whose stage 4 is $SEED
+//
+// `names` is `$SEED`'s `--names` build of the compiler (plain bytes plus custom sections, so stage 3)
+// and stage 4 is `names` compiling it under fuel, GC stats and the guest profiler; why the fuel is
+// read on stage 4: docs/internals/profiling-the-compiler.md, `scripts/self-compile-time.sh`.
+
+import { programArgs } from "std:args"
+import { stderr, stdout, write, writeLine } from "std:io"
+import { IoError, fileSize, readFile, removeTree } from "std:fs"
+import { EnvOverride, ProcessOutput, exit, runProgramWith } from "std:process"
+import { decodeUtf8Unchecked } from "std:bytes"
+import { startsWith } from "std:str"
+import { envOr, isDir, mktempDirArgs, selfCompileGcEnv } from "./lib/common"
+
+// The scratch directory this run made, removed on every way out: VL has no exit trap (D19614).
+let own = ""
+// The checkout every relative path is read from, as the shell's `cd` to its root made it.
+let root = "."
+// What every child runs under: the self-compile collector and the checkout's std.
+let childEnv: EnvOverride[] = []
+let vl = ""
+let seed = ""
+
+function quit(code: i32): never {
+  if own != "" { removeTree(own) }
+  exit(code)
+}
+
+function text(b: u8[]): string { return decodeUtf8Unchecked(b, 0, b.length) }
+
+// A shell `$(...)`: the text with every trailing newline removed.
+function subst(s: string): string {
+  let n = s.length
+  while n > 0 && s[n - 1] == 10 { n = n - 1 }
+  return s.slice(0, n)
+}
+
+// `cmd args` from the checkout root; one that cannot start answers 127, as the shell's does.
+function spawn(cmd: string, args: string[]): ProcessOutput {
+  const r = runProgramWith(cmd, args, { cwd: root, stdin: null, env: childEnv })
+  if r is IoError {
+    stderr.writeLine("self-compile pair: " + cmd + ": " + r.msg)
+    return { code: 127, stdout: [], stderr: [], cpuMicros: null }
+  }
+  return r
+}
+
+// A child whose two streams belong to this run's: each is passed on whole once it exits (D19668).
+function passOn(r: ProcessOutput): i32 {
+  stdout.write(text(r.stdout))
+  stderr.write(text(r.stderr))
+  return r.code
+}
+
+function fromRoot(path: string): string {
+  if startsWith(path, "/") { return path }
+  return root + "/" + path
+}
+
+// The shell's `-s`: a file with bytes in it, or a directory.
+function nonEmpty(path: string): boolean {
+  if isDir(fromRoot(path)) { return true }
+  const n = fileSize(fromRoot(path))
+  if n is IoError { return false }
+  return n > 0
+}
+
+// The shell's `cat`: the file's bytes on stdout, or its complaint on stderr.
+function cat(path: string) {
+  const b = readFile(fromRoot(path))
+  if b is IoError {
+    stderr.writeLine("cat: " + path + ": No such file or directory")
+    return
+  }
+  stdout.write(text(b))
+}
+
+// Build the pair into `d`; false, after saying which build failed and showing its output, when one
+// does. `timeout` bounds each build, never a shell around it (docs/internals/rules-ratchets.md).
+function buildPair(d: string): boolean {
+  const names = spawn(
+    "sh",
+    [
+      "-c",
+      "d=$1; shift; timeout 300 \"$@\" > \"$d/names.log\" 2>&1",
+      "self-compile-pair",
+      d,
+      vl,
+      "build",
+      "compiler/entry.vl",
+      "-o",
+      d + "/names.wasm",
+      "--names",
+      "--compiler",
+      seed,
+    ],
+  )
+  if passOn(names) != 0 {
+    print("self-compile pair: the --names build failed")
+    cat(d + "/names.log")
+    return false
+  }
+  // Bash's `time -p` writes the block scripts/self-compile-time.sh reads after the build's stderr.
+  const s4 = spawn(
+    "bash",
+    [
+      "-c",
+      "d=$1; shift; { time -p VL_FUEL=1 VL_GC_STATS=1 VL_PROFILE_GUEST=\"$d/profile.json\" VL_PROFILE_GUEST_FUEL=1 timeout 900 \"$@\"; } > \"$d/stage4.log\" 2> \"$d/stage4.time\"",
+      "self-compile-pair",
+      d,
+      vl,
+      "build",
+      "compiler/entry.vl",
+      "-o",
+      d + "/stage4.wasm",
+      "--compiler",
+      d + "/names.wasm",
+    ],
+  )
+  if passOn(s4) != 0 {
+    print("self-compile pair: stage 4 FAILED (rc above; 124 is a real hang)")
+    cat(d + "/stage4.time")
+    return false
+  }
+  return true
+}
+
+// `printf '%-22s'`: `s` padded with spaces to 22 bytes.
+function pad(s: string): string {
+  let out = s
+  while out.length < 22 { out = out + " " }
+  return out
+}
+
+const top = runProgramWith(
+  "git",
+  ["rev-parse", "--show-toplevel"],
+  { cwd: null, stdin: null, env: null },
+)
+if top is ProcessOutput && top.code == 0 { root = subst(text(top.stdout)) }
+childEnv = selfCompileGcEnv(root)
+vl = envOr("VL", "")
+if vl == "" { vl = "scripts/vl-host/target/release/vl" }
+// The plain fixpoint of the working seed, unless the caller names one (a candidate's rung 1).
+seed = envOr("SEED", "")
+if seed == "" {
+  const fx = spawn("scripts/fixpoint-seed.sh", ["build/vl-compiler.wasm"])
+  stderr.write(text(fx.stderr))
+  seed = subst(text(fx.stdout))
+}
+let std = envOr("VL_STD", "")
+if std == "" { std = root + "/std" }
+childEnv.push({ name: "VL_STD", value: std })
+
+const got = programArgs()
+let args: string[] = []
+if got is string[] { args = got }
+if args.length > 0 && args[0] == "--build" {
+  if args.length < 2 || args[1] == "" {
+    print("usage: scripts/self-compile-pair.vl [--build <dir>]")
+    exit(2)
+  }
+  const mk = passOn(spawn("mkdir", ["-p", args[1]]))
+  if mk != 0 { exit(mk) }
+  if buildPair(args[1]) { exit(0) }
+  exit(1)
+}
+
+// `SELF_COMPILE_PAIR=<dir>` is a pair a caller built with `--build` (the merge audit's fixpoint
+// rungs); it is graded only if its stage 4 is the seed being graded, and anything else is rebuilt.
+const mk = spawn("mktemp", mktempDirArgs("tmp.XX"))
+if mk.code != 0 {
+  passOn(mk)
+  exit(1)
+}
+own = subst(text(mk.stdout))
+let work = own
+const pre = envOr("SELF_COMPILE_PAIR", "")
+if pre != ""
+  && nonEmpty(pre + "/names.wasm")
+  && nonEmpty(pre + "/stage4.time")
+  && spawn("cmp", ["-s", pre + "/stage4.wasm", seed]).code == 0 {
+  print(
+    "self-compile pair: grading the pair prebuilt in \{pre} (its stage 4 is the seed)",
+  )
+  work = pre
+} else if pre != "" {
+  print(
+    "self-compile pair: SELF_COMPILE_PAIR=\{pre} is not this seed's pair; building one",
+  )
+}
+if work == own && !buildPair(work) {
+  // Without the pair no verdict can be read: the compiler did not rebuild itself.
+  print("")
+  for n in ["native-fixpoint", "self-compile time", "survey measurements"] {
+    print(pad(n) + " FAILED (the pair did not build)")
+  }
+  quit(1)
+}
+
+// Every grader runs even after one fails, so a red names all of its causes at once.
+let fail = 0
+let summary = ""
+function grade(name: string, cmd: string, rest: string[]) {
+  print("== " + name + " ==")
+  const rc = passOn(spawn(cmd, rest))
+  if rc == 0 {
+    summary = summary + pad(name) + " ok\n"
+  } else {
+    fail = 1
+    summary = summary + pad(name) + " FAILED rc=\{rc}\n"
+  }
+}
+grade("native-fixpoint", "bash", ["scripts/native-fixpoint.sh", "--pair", work])
+grade(
+  "self-compile time",
+  "bash",
+  ["scripts/self-compile-time.sh", "--pair", work],
+)
+grade(
+  "survey measurements",
+  vl,
+  ["run", "scripts/survey-profile.vl", "--compiler", seed, "--", "--pair", work],
+)
+print("")
+stdout.write(summary)
+quit(fail)
