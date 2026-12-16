@@ -90,8 +90,9 @@ check of each std module (`stdExportsText`), so its types are resolved, not spel
 - `scripts/vl-host/src/main.rs:read_std_module`: a `std:` key to source, with the miss explanation.
 - `compiler/driver.vl:modResolveSpecifier`: a specifier to a module key; `std:` keys and
   `vl:intrinsics` pass verbatim.
-- `compiler/driver.vl:modPathKey`: the one key of a file, read by the resolver, the module commit
-  and the root map.
+- `compiler/driver.vl:modPathKey`: a file's key in the compilation's form, read by the resolver,
+  the module commit and the cache lookup; `compiler/driver.vl:modAbsKey`: a file's identity, read
+  by the root map and `modIdKeyOf`.
 - `compiler/driver.vl:intrOfExport`: the intrinsic a `vl:intrinsics` export binds (producer);
   `compiler/driver.vl:modIntrTarget` is its merge target and notes the plain name, which
   `modShadowBind` and `modRenamed` read to rename a same-named binding apart, and
@@ -120,14 +121,15 @@ binding it.
 
 ## Status and gaps
 
-Partial: every host serves one std root per compilation, chosen by a fixed ladder; the
-`vl:intrinsics` gaps below keep it partial.
+Partial: every host serves one std root per compilation, chosen by a fixed ladder; the module-key
+and `vl:intrinsics` gaps below keep it partial.
 
 - Keys are lexical: a directory reached through a symlink is a second path, so its files key apart.
 - A host that stages no working directory keeps each key's normalised spelling, so two relative
   spellings that climb above a key's first segment stay two keys there.
-- The key form is a per-compilation mode. Keys always absolute, with labels rendered relative at
-  the diagnostic edge (`cliDiagFile` keeps its own label table), would remove it.
+- The key form is a per-compilation mode, and `modCommitCached` looks a key up before the entry
+  sets it (a cache miss at worst). Keys always absolute, with labels rendered relative at the
+  diagnostic edge (`cliDiagFile` keeps its own label table), would remove it.
 - `modOrderPathOf`, `compiler/cli.vl:cliPathKey` and `lintScopeKeyOf` still re-derive a file's
   identity from a rendered key instead of reading `modAbsKey`.
 - On a development build the seed resolves from the working directory first while std resolves
