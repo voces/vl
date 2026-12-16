@@ -1,34 +1,56 @@
-// tests/README.md IS AN INDEX OF tests/, and an index nobody checks drifts. Every
-// `tests/*_test.ts` must match a backticked `*_test.ts` pattern in the README's first
-// table column, and every such pattern must match a file. No assertion library, per
-// CLAUDE.md: a failure is a `throw new Error` with want/got.
+// tests/README.md IS AN INDEX OF tests/, and an index nobody checks drifts. Every test root
+// under tests/ (a directory holding `*.test.vl` files, and `node/`) must be named by a family
+// row's backticked pattern in the README's first table column, and every such pattern must match
+// a file. No assertion library, per CLAUDE.md: a failure is a `throw new Error` with want/got.
 
 import { readFileSync, readdirSync } from "node:fs";
 import { test } from "node:test";
-const readme = readFileSync(new URL("../../README.md", import.meta.url), "utf8");
+const TESTS = new URL("../../", import.meta.url);
+const readme = readFileSync(new URL("README.md", TESTS), "utf8");
+
+// Directories under tests/ that hold data, not test roots.
+const NOT_ROOTS = new Set(["cases", "fixtures", "support"]);
 
 const patterns = new Set<string>();
 for (const line of readme.split("\n")) {
   if (!line.startsWith("| `")) continue;
   const firstCell = line.split("|")[1] ?? "";
-  for (const m of firstCell.matchAll(/`([^`]*_test\.ts)`/g)) patterns.add(m[1]);
+  for (const m of firstCell.matchAll(/`([^`]*\/[^`]*\.(?:test\.vl|ts))`/g)) patterns.add(m[1]);
 }
 
+// `**` is any run of path segments, `*` any run of characters within one.
 const toRegExp = (glob: string): RegExp =>
-  new RegExp("^" + glob.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*") + "$");
+  new RegExp(
+    "^" +
+      glob.replace(/[.+?^${}()|[\]\\]/g, "\\$&").split("**/").map((part) => part.replace(/\*/g, "[^/]*"))
+        .join("(?:.*/)?") + "$",
+  );
 
+// Every file under tests/<root>/, as a path relative to tests/.
 const files: string[] = [];
-for (const e of readdirSync(new URL("../../", import.meta.url), { withFileTypes: true })) {
-  if (e.isFile() && e.name.endsWith("_test.ts")) files.push(e.name);
+const roots: string[] = [];
+const walk = (rel: string) => {
+  for (const e of readdirSync(new URL(rel, TESTS), { withFileTypes: true })) {
+    if (e.isDirectory()) walk(`${rel}${e.name}/`);
+    else if (e.isFile()) files.push(`${rel}${e.name}`);
+  }
+};
+for (const e of readdirSync(TESTS, { withFileTypes: true })) {
+  if (!e.isDirectory() || NOT_ROOTS.has(e.name)) continue;
+  const before = files.length;
+  walk(`${e.name}/`);
+  const own = files.slice(before);
+  if (e.name === "node" || own.some((f) => f.endsWith(".test.vl"))) roots.push(e.name);
 }
 
-test("every tests/*_test.ts matches a family row in tests/README.md", () => {
+test("every test root under tests/ has a family row in tests/README.md", () => {
   if (patterns.size === 0) throw new Error("tests/README.md has no family rows");
   const res = [...patterns].map(toRegExp);
-  const orphans = files.filter((f) => !res.some((r) => r.test(f))).sort();
+  const orphans = roots.filter((r) => !files.some((f) => f.startsWith(`${r}/`) && res.some((re) => re.test(f))))
+    .sort();
   if (orphans.length > 0) {
     throw new Error(
-      `want every test file named by a family row in tests/README.md, got no row for:\n  ${orphans.join("\n  ")}`,
+      `want every test root named by a family row in tests/README.md, got no row for:\n  ${orphans.join("\n  ")}`,
     );
   }
 });
