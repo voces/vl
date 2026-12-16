@@ -19,6 +19,7 @@ import {
   Program,
   RetStmt,
   Spread,
+  fnNameIsLambda,
   i32ToStr,
   nodeAt,
   nodeChildren,
@@ -27,8 +28,9 @@ import { instCallReachFull } from "./inst_call_reach"
 import { nodeIsValueJoin, valueJoinArmValues } from "./emit_ty_canon"
 import { parenPeelIx } from "./check_places"
 import { builtinMethodRunsArgs, callArgPlaces } from "./check_callee"
-import { elabFnSetOf } from "./check_elab_cap"
+import { elabFnSetOf, elabFnSetTyMintSet, fnSetTwinAt } from "./check_elab_cap"
 import { substTyDeep } from "./check_relate_core"
+import { arrowHolePrefix } from "./check_arrow_facts"
 import { tyToStr } from "./check_types"
 import { nodeTyIxOf } from "./check_node_tys"
 import { fnStmts } from "./emit_state"
@@ -41,7 +43,12 @@ import { fnrepParamTyOf, fnrepRepOf } from "./fnrep_state"
 import { fnrepTyIsId } from "./fnrep_decided"
 import { instSlotOfKey } from "./inst_src"
 import { gFnrepShadow } from "./ir_fnrep"
-import { i32ListHas, i32ListIndexOf, strListHas } from "./listutil"
+import {
+  i32ListHas,
+  i32ListIndexOf,
+  strListHas,
+  strListIndexOf,
+} from "./listutil"
 import { PlaceClasses, pcFind, pcJoin, pcNew, pcNewPlace } from "./place_class"
 import { idParamCalledIn } from "./elab_fn_id"
 
@@ -110,9 +117,14 @@ export function fnrepEarlyReset() {
   return 0
 }
 
-// Whether function declaration `d` captures a binding: its body reads a local, not a function,
+// Whether member `d` is held as a closure: a lambda, or a declaration whose body reads a local, not a function,
 // that an enclosing function declares (`crBodyReads`), not one `d` or a function inside it does.
 function declCaptures(d: i32): boolean {
+  // A lambda is created where it is written, as a closure value: no declared member's id names it.
+  const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  if dn is FuncDecl && (dn.fnName == "" || fnNameIsLambda(dn.fnName)) {
+    return true
+  }
   for x in crBodyReads(d) {
     const v = identDeclOf(x)
     if v >= 0 && v < P.nodes.length && !(nodeAt(v) is FuncDecl) {
@@ -148,7 +160,6 @@ function earlyJoin(a: i32, b: i32) {
 // own instances, in shadow: each call in an instance's body unites the places of the arguments it
 // hands on whole with the parameters of each instance it reaches (`instCallReachFull`).
 export function fnrepDecideEarly(rootIx: i32): i32 {
-  if gFnrepShadow != 1 { return 0 }
   fnrepEarlyReset()
   feInDecision = true
   const written: {[string]: boolean} = Map()
@@ -295,7 +306,44 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
     }
   }
   feInDecision = false
+  // Storage reaches the type: each parameter whose class's storage is not its type's is re-typed,
+  // in its instance's binding, to its members' set at the class's storage.
+  for pk, pt in pty {
+    earlyRetypeParam(pkK[pk] ?? -1, pkI[pk] ?? -1, pt, feRep[pk] ?? "")
+  }
   return 0
+}
+
+// Re-types parameter `i` of instance `k`, at type `pt`, to the twin of its set at rep `rep`, where
+// the parameter is a hole its instance binds and the binding's storage is not `rep`'s.
+function earlyRetypeParam(k: i32, i: i32, pt: i32, rep: string) {
+  const dn = if k >= 0 { nodeAt(ekDecl[k]) } else { null }
+  if !(dn is FuncDecl) || rep == "" || i < 0 || i >= dn.fnParams.length {
+    return 0
+  }
+  const t = nonNullTy(pt)
+  const want = rep == "direct" || rep == "tag"
+  // A class the check tags and this decision makes a closure keeps the check's tag for now: the
+  // promotions are this step's, and the tag the check gave is today's storage.
+  if fnTagTyIsTagged(t) == want || !want { return 0 }
+  const j = strListIndexOf(
+    ekNames[k],
+    arrowHolePrefix(dn, ekDecl[k]) + i32ToStr(i),
+  )
+  if j < 0 || ekTys[k][j] != t {
+    feWhy.push("fnrep early retype unbound")
+    return 0
+  }
+  ekTys[k][j] = elabFnSetTyMintSet(t, fnSetTwinAt(elabFnSetOf(t), want))
+  feWhy.push(
+    "fnrep early retype " + (if want { "to-id" } else { "to-closure" }),
+  )
+  return 0
+}
+
+// The rep decided for parameter `i` of instance `k`; "" where the decision holds none.
+export function fnrepEarlyParamRep(k: i32, i: i32): string {
+  return feRep[i32ToStr(k) + "|" + i32ToStr(i)] ?? ""
 }
 
 // The early decision's interface (FNREP R4-6, `docs/architecture/fnrep/r4-6.md`): places are
