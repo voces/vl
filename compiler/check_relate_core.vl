@@ -76,7 +76,6 @@ import { declTyOf, identTyOf } from "./check_nar_store"
 import {
   calleeFnDeclOf,
   calleeFnOfDecl,
-  declFnAliasOf,
   identConstDeclOf,
   identDepthOf,
   identFnDeclOf,
@@ -191,6 +190,7 @@ import {
   dropLitsBesideBase,
   fnSlotAtomToString,
   fnSlotNulDiffers,
+  ifNoValueArmAt,
   isOpenMemberOf,
   listElemUnbound,
   mapKeyUnsupportedMsg,
@@ -6256,6 +6256,11 @@ function voidCallOf(exprIx: i32): i32 {
   const ix = if exprIx >= 0 && exprIx < P.nodes.length { parenPeelIx(exprIx) } else { -1 }
   const e = if ix >= 0 { nodeAt(ix) } else { null }
   if e is BinExpr && e.binOp == "??" { return voidCallOf(e.binLeft) }
+  // A value `if` whose arm yields no value reads that arm's tail.
+  if e is IfStmt {
+    const arm = ifNoValueArmAt(ix)
+    return if arm != ix { voidCallOf(arm) } else { -1 }
+  }
   if e is Ident {
     const cd = identConstDeclOf(ix)
     const cn = if cd >= 0 { nodeAt(cd) } else { null }
@@ -6281,13 +6286,33 @@ function voidCalleeDecl(exprIx: i32): i32 {
   // The function the call runs, through the producers every direct-call reader asks; a name with
   // no live binding is a top-level function, a generic one included.
   let d = if f is Member { calleeFnOfDecl(memberDeclOf(ci)) } else if f is Ident { calleeFnDeclOf(c.callFn) } else { -1 }
-  // A `const` alias of a function (`const m = make`) runs the function it names.
-  if d < 0 && f is Ident { d = declFnAliasOf(identLiveDeclOf(c.callFn)) }
+  if d < 0 && f is Ident { d = voidConstAliasFn(c.callFn) }
   if d < 0 && f is Ident && identLiveDeclOf(c.callFn) < 0 {
     d = fnDeclIx[f.identName] ?? -1
   }
   const fd = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
   return if (fd is FuncDecl && fd.fnRet < 0) { d } else { -1 }
+}
+
+// The function a chain of un-annotated `const`s from the name `ix` ends at (`const m = make`), which
+// no assignment can re-point, or -1: the rule `calleeFnOfDecl` gives an un-annotated `const` lambda.
+function voidConstAliasFn(ix: i32): i32 {
+  const seen: i32[] = []
+  let cur = ix
+  while cur >= 0 && !i32ListHas(seen, cur) {
+    seen.push(cur)
+    const cd = identConstDeclOf(cur)
+    const cn = if cd >= 0 { nodeAt(cd) } else { null }
+    if !(cn is LetDecl) || cn.letType >= 0 || cn.letInit < 0 { return -1 }
+    const init = parenPeelIx(cn.letInit)
+    const iv = if init >= 0 && init < P.nodes.length { nodeAt(init) } else { null }
+    if !(iv is Ident) { return calleeFnOfDecl(cd) }
+    const d = calleeFnDeclOf(init)
+    if d >= 0 { return d }
+    if identLiveDeclOf(init) < 0 { return fnDeclIx[iv.identName] ?? -1 }
+    cur = init
+  }
+  return -1
 }
 
 // The name the call `exprIx` reads spells its callee with, or "".
