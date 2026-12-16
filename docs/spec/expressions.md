@@ -1134,8 +1134,8 @@ const f: (a: i32, b?: i32) => i32 = two // refused: `f`: expected (a: i32, b?: i
 > contract it has when called by name, as OCaml's optional arguments and Kotlin's adapted function
 > references do; Swift's function types carry no defaults.
 
-<a id="e11-4"></a>**E11.4** `x.f(a)` calls a function `f` whose first parameter is named `self`, with `x` as
-that argument, in the order [E11.6](#e11-6) gives: a field comes first, and a function found by
+<a id="e11-4"></a>**E11.4** `x.f(a)` calls a function `f` whose first parameter is named `self`, or a numeric
+intrinsic that step 3 finds, with `x` as that argument, in the order [E11.6](#e11-6) gives: a field comes first, and a function found by
 steps 1 and 2 comes before a built-in method. `f` is looked up in this order:
 
 1. The names in scope in the calling module.
@@ -1144,13 +1144,15 @@ steps 1 and 2 comes before a built-in method. `f` is looked up in this order:
    a string, the exports of `std:str`; if it is a number (any number type or number literal), the
    exports of `std:math`. Re-exports count, and a function is a method of `x` when
    its `self` parameter accepts `x`; a numeric intrinsic `std:math` exports
-   ([modules.md §M5.3](modules.md#m5-3)) is a method of `x` when it takes `x` as its first
-   operand, which the call passes `x` as (`x.max(y)` is `max(x, y)`). A name in scope whose `self` is declared with a first-parameter
+   ([modules.md §M5.3](modules.md#m5-3)) is a method of every number, `x` its first operand:
+   `x.max(y)` is `max(x, y)`, typed as that call is. `std:math`'s other functions (`sin`, `pow`,
+   …) take no `self` and are not methods. A name in scope whose `self` is declared with a first-parameter
    class disjoint from `x`'s (O1: a number, a string, a list, …) does not stop the search: after
    `import { lastIndexOf } from "std:str"`, `xs.lastIndexOf(1)` on an `i32[]` reaches
    `std:array`'s. An un-annotated `self`, or one typed by a bare type parameter, keeps the call, as under D1984.
 
-A function whose first parameter has another name is not a method. Booleans, maps and
+A function whose first parameter has another name is not a method, step 3's numeric
+intrinsics aside. Booleans, maps and
 sets have no home module, so their std methods are found only through names in scope. A free call
 `f(x)` always needs `f` in scope. The compiler itself provides the storage operations (`push`,
 `pop`, `length`, indexing, and the map and set operations). A function found by step 1 or 2
@@ -1179,8 +1181,8 @@ print(x.max(1.0)) // prints 1
 ```
 
 ```vl
-const n = 8
-print(n.sqrt()) // refused: member access '.sqrt' on non-object i32
+const x = 2.0
+print(x.sin()) // refused: member access '.sin' on non-object f64 — `sin` is a free function of "std:math", not a method: call it as `sin(…)` with `import { sin } from "std:math"`
 ```
 
 ```vl

@@ -17,7 +17,7 @@ found that way.
 
 ## Prevents by construction
 
-A list's or a string's method reachable through one reader of the home module and not another
+A built-in head's home method reachable through one reader of the home module and not another
 (method call, operator, getter placement); a home-module function changing what a built-in method
 or a name in scope means; a module set that differs between the checker's lookup and the merged
 program it checks.
@@ -31,7 +31,7 @@ program it checks.
   answers the named type's module when it exports `name`, else the head's home module, and notes a
   miss when that module is held. Every reader that has the method's name asks `homeModuleFor`.
 - **Membership.** The driver's token scan (`compiler/driver.vl:modScan`, `modHomeMask`) adds an
-  injected edge to `std:array` or `std:str` when a module spells a `.f(` whose `f` is a list or
+  injected edge to the `HOME_SPECS` module whose bit `modHomeMask` sets when a module spells a `.f(` whose `f` is a list or
   string `self`-export, or a number's intrinsic, in the generated receiver table (`compiler/std_receivers.vl`); the module
   gate arms on the same spelling in both copies (`cliHasHomeMethod`, which the JS hosts reach
   through the seed's `srcNeedsModules`, and the native host's `has_home_method`, names from
@@ -81,6 +81,12 @@ program it checks.
 
 ## Status and gaps
 
+- The number rung's rewrite (`compiler/check_member_call.vl:homeIntrinsicCallTy`) writes the call
+  node after the resolve-time lowering (`callFn`, `callArgs`; the arena-write budget names it).
+  It runs on the receiver's final type, but on a generic body's template node: once a type
+  parameter's receiver reaches the home rung, the first instance would decide for every instance.
+  Today a `T` receiver takes a member demand instead and never reaches it. The step that removes
+  the write is a lowering that mints the call per instance.
 - A home method through `?.` (`s?.trim()`, `m?.sqrt()`) is refused for want of an import, on
   every home head: the optional call does not reach the home rung.
 - The first, held check is whole: a large program that uses one home method pays its check

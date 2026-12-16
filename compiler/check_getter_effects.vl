@@ -6,9 +6,11 @@
 import { methodWrites } from "./write_sites"
 import {
   HOME_SPECS,
+  stdExpLoad,
+  stdExpName,
+  stdExpSpec,
   stdRecvLoad,
   stdRecvName,
-  stdRecvSelf,
   stdRecvSpec,
 } from "./std_receivers"
 import { declTyOf, identTyOf, narTopDepth } from "./check_nar_store"
@@ -537,7 +539,7 @@ export function homeSpecOfHead(recvTy: i32): string {
 }
 
 // The number types, whose home module is `std:math`.
-const NUMBER_HEADS = ["i32", "i64", "f32", "f64", "u8", "i8", "u16", "i16"]
+const NUMBER_HEADS = ["i32", "i64", "f32", "f64"]
 
 // Whether `recvTy` has a std home module.
 export function hasHomeHead(recvTy: i32): boolean {
@@ -572,67 +574,53 @@ export function homeModuleFor(recvTy: i32, name: string): i32 {
 
 // The numeric intrinsic a method `.name(…)` on `recvTy` reaches through the receiver's home module
 // (`x.sqrt()`, `a.min(b)` through `std:math`, E11.4 step 3), or "": a home module the merge holds
-// whose receiver rows list `name` (`std_receivers.vl`, from its exports).
+// whose receiver rows list `name` (`std_receivers.vl`, from its exports). Whether the intrinsic
+// takes the receiver is its call's own typing to decide.
 export function homeIntrinsicOf(recvTy: i32, name: string): string {
   // A newtype's operand is not the number it wraps, as a string newtype's is not a string.
   if !isNumIntrinsicName(name) || nomNameOfTy(recvTy) != "" { return "" }
   const spec = homeSpecOfHead(recvTy)
   const hm = homeModuleFor(recvTy, name)
   if hm < 0 || hm != ufcsHomeAt(strListIndexOf(HOME_SPECS, spec)) { return "" }
-  const head = numHeadName(recvTy)
   stdRecvLoad()
   let r = 0
   while r < stdRecvName.length {
-    if stdRecvName[r] == name && stdRecvSpec[r] == spec {
-      // The receiver must be an operand the intrinsic takes: `n.sqrt()` on an `i32` is no call.
-      for m in strSplitBar(stdRecvSelf[r]) {
-        if m == head { return name }
-      }
-      return ""
-    }
+    if stdRecvName[r] == name && stdRecvSpec[r] == spec { return name }
     r = r + 1
   }
   return ""
 }
 
-// The number type a receiver's head is an operand as: its own, `i32` for a narrower integer or
-// an integer literal, read through `T | null`; "" for any other head.
-function numHeadName(recvTy: i32): string {
-  if recvTy < 0 { return "" }
-  const t = tyAt(recvTy)
-  match t {
-    TyNullable => {
-      return numHeadName(t.nInner)
+// The note for a method `.name(…)` on `recvTy` whose home module exports `name` with no `self`
+// (`x.sin()`: `std:math`'s `sin` is a free function), naming the free call and its import; "".
+export function homeFreeFnNote(recvTy: i32, name: string): string {
+  const spec = homeSpecOfHead(recvTy)
+  if spec == "" { return "" }
+  stdRecvLoad()
+  let r = 0
+  while r < stdRecvName.length {
+    if stdRecvName[r] == name && stdRecvSpec[r] == spec { return "" }
+    r = r + 1
+  }
+  stdExpLoad()
+  let e = 0
+  while e < stdExpName.length {
+    if stdExpName[e] == name && stdExpSpec[e] == spec {
+      return " — `"
+        + name
+        + "` is a free function of \""
+        + spec
+        + "\", not a method: call it as `"
+        + name
+        + "(…)` with `import { "
+        + name
+        + " } from \""
+        + spec
+        + "\"`"
     }
-    TyLit => {
-      return if t.litKind == "int" { "i32" } else { "" }
-    }
-    TyPrim => {
-      if strListHas(NARROW_INTS, t.primName) { return "i32" }
-      return if strListHas(NUMBER_HEADS, t.primName) { t.primName } else { "" }
-    }
-    // No other head is a number.
-    TyErr | TyObj | TyMap | TyFunc | TyVar | TyNeg | TyArray | TyUnion => {}
+    e = e + 1
   }
   return ""
-}
-
-// The integer types narrower than `i32`, each an `i32` operand.
-const NARROW_INTS = ["u8", "i8", "u16", "i16"]
-
-// `s` split at each `|`.
-function strSplitBar(s: string): string[] {
-  const out: string[] = []
-  let start = 0
-  let i = 0
-  while i <= s.length {
-    if i == s.length || s[i] == '|' {
-      out.push(s.slice(start, i))
-      start = i + 1
-    }
-    i = i + 1
-  }
-  return out
 }
 
 // The ARGUMENT type of the bitcast named `name`, or -1 when it is not a bitcast.
