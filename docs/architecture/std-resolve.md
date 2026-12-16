@@ -51,6 +51,22 @@ build is keyed on the std bytes it actually saw.
 to the checkout. The LSP and the playground resolve it from `std/embedded.ts` through one reader
 wrapper in `lsp/src/editorText.ts`. Each host serves one root for a whole compilation.
 
+**`root:` resolves against one root per module.** A module's root is decided by one rule
+([modules.md M3.7](../spec/modules.md#m3-7)): the nearest ancestor of its file holding an entry
+named `vl.json` or `.git`. The host owns the filesystem walk, as it owns every read: one marker
+list, `scripts/vl-host/src/main.rs:ROOT_SENTINELS`, which `module_root_of` walks and the LSP's
+`lsp/src/moduleGraph.ts:ROOT_SENTINELS` copies (a test holds the two equal). The host stages
+each module's root beside its source (`RootIn`, `compiler/driver.vl:modRootCommit`), and the same
+root keys the module's stable id (`modIdKeyOf`, D5760), so a file has one root for identity and
+for `root:`. `--root=<dir>` is staged once per command and answers for a module whose staged
+root is empty (`compiler/driver.vl:modRootFor`). `modResolveSpecifier` resolves `root:p` against
+`modRootFor(fromKey)`, after the same backslash refusal a relative specifier has. It refuses an
+empty `p`, a leading `/`, a `..` that climbs above the root, a `std:` importer, and an importer
+with no root, each with its own message. The key is written in the importer's form: absolute
+after an absolute importer, otherwise relative to the staged working directory, as a relative
+specifier's key is. So a file reached both ways is one key and one module. The playground stages
+no root, so a `root:` import there is the no-root refusal.
+
 **The embedded copies are generated.** `scripts/gen-std.vl` walks `std/` once and writes the
 binary's table (`scripts/vl-host/src/std_embedded.rs`), the LSP's and playground's
 (`std/embedded.ts`), and `compiler/std_receivers.vl`, the export and receiver table the checker's
@@ -76,7 +92,9 @@ check of each std module (`stdExportsText`), so its types are resolved, not spel
 - `scripts/vl-host/src/main.rs:read_module_key`: the single host reply to every module read.
 - `scripts/vl-host/src/main.rs:read_std_module`: a `std:` key to source, with the miss explanation.
 - `compiler/driver.vl:modResolveSpecifier`: a specifier to a module key; `std:` keys and
-  `vl:intrinsics` pass verbatim.
+  `vl:intrinsics` pass verbatim, and a `root:` path joins `modRootFor(fromKey)`.
+- `scripts/vl-host/src/main.rs:module_root_of`: a module's root, by `ROOT_SENTINELS` (producer);
+  `compiler/driver.vl:modRootFor` reads it, else the `--root` directory.
 - `compiler/driver.vl:intrOfExport`: the intrinsic a `vl:intrinsics` export binds (producer);
   `compiler/driver.vl:modIntrTarget` is its merge target and notes the plain name, which
   `modShadowBind` and `modRenamed` read to rename a same-named binding apart, and
@@ -88,6 +106,9 @@ check of each std module (`stdExportsText`), so its types are resolved, not spel
 
 - `tests/vl/std_resolution.test.vl` pins resolution and specifier refusals against a `$VL_STD`
   workspace.
+- `tests/vl/root_imports.test.vl` pins `root:` resolution from a `vl.json` root, a `.git` root and
+  `--root`, one module reached both ways, and each refusal; it also holds the host's and the
+  LSP's marker lists equal.
 - `tests/vl/std_cmd.test.vl` compares the host's std digest with an independent one computed by
   `scripts/gen-std.vl`.
 - `tests/node/std_embedded.ts` fails when an embedded copy is stale against `std/`, and CI's
@@ -95,7 +116,9 @@ check of each std module (`stdExportsText`), so its types are resolved, not spel
 
 ## Prevents by construction
 
-A compilation that reads two different std trees, or a released binary that compiles against
+One file loaded as two modules because one import named it by `root:` and another by a relative
+path. A `root:` import that reaches outside its root. Two roots for one file, one keying its id
+and another resolving its `root:` imports. A compilation that reads two different std trees, or a released binary that compiles against
 std sources its seed never saw. An imported intrinsic that computes otherwise than the intrinsic:
 the import binds that intrinsic, not a wrapper of it. A plain intrinsic name a module reads without
 binding it.

@@ -178,10 +178,11 @@ print(size()) // prints 6
 <a id="m3-3"></a>**M3.3** A specifier is one of:
 
 - a relative path starting `./` or `../`, resolved against the importing file's directory;
+- `root:` followed by a path, resolved against the importing file's root ([M3.7](#m3-7));
 - `std:` followed by a standard-library module name, such as `std:str`;
 - `vl:intrinsics`, the compiler's module of intrinsics ([M5.3](#m5-3)). No other `vl:` name resolves.
 
-A relative specifier omits the `.vl` extension, and names a file, never a directory.
+A relative or `root:` specifier omits the `.vl` extension, and names a file, never a directory.
 An absolute path and a bare name are refused.
 
 ```vl
@@ -285,6 +286,44 @@ import { area } from "./a" // warns: Duplicate import `area` from "./a" (remove 
 
 print(area()) // prints 6
 ```
+
+<a id="m3-7"></a>**M3.7** A module's root is the nearest directory, starting at the module file's own
+directory and going up, that holds an entry named `vl.json` or `.git`. Only the name is read: the
+entry may be a file or a directory, and its contents mean nothing yet. A module with no such
+ancestor has no root unless the command supplies one: `vl run`, `vl build` and `vl check` take
+`--root=<dir>`, which is the root of every module that has none of its own. A `root:` specifier is
+the path after `root:`, `/`-separated, resolved against the importing module's root. It may not
+start with `/`, and no `..` in it may climb above the root. A `root:` import from a module with no
+root is refused, as is one written in a `std:` module.
+
+```vl
+// file: vl.json
+{}
+// file: lib/geo.vl
+export function area(): i32 { return 6 }
+// file: tools/deep/main.vl
+import { area } from "root:lib/geo"
+
+print(area()) // prints 6
+```
+
+```vl
+// file: vl.json
+{}
+// file: main.vl
+import { f } from "root:../x" // refused: `root:../x` climbs above this module's root; a `root:` path stays inside the root
+```
+
+A file reached by a relative specifier and by a `root:` specifier is one module, run once
+([M6.1](#m6-1)).
+
+> Why: A scratch script outside a tree, and a file deep inside one, both need to name a module by
+> where it sits in the project rather than by a chain of `../` from wherever they are. Node scopes
+> `#` subpath imports to the nearest `package.json`, and TypeScript's `baseUrl` and Deno's import
+> maps name a base for bare paths; this is the smallest of those, a base with no mapping table.
+> `vl.json` is the root marker VL owns, so a project needs no other tool's file, and `.git` marks
+> the projects that already have one. A root a `..` could leave would make `root:` an absolute
+> path in disguise, which [M3.3](#m3-3) refuses.
 
 ## <a id="m4"></a>M4. Re-exports
 

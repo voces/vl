@@ -109,6 +109,20 @@ not needed to run anything, and a `std/` beside the binary is ignored (`vl` says
 on std itself; `vl` tells you it is in effect, and `vl --version` prints the digest of the std
 in use beside the one the binary was built with.
 
+## Project roots and `--root`
+
+A `root:` import names a module by its path from the importing file's root: the nearest
+directory, from the file's own up, that holds a `vl.json` or a `.git`
+([modules.md M3.7](spec/modules.md#m3-7)). An empty `vl.json` marks a project that has no
+repository. `vl run`, `vl build` and `vl check` take `--root=<dir>`, the root of any module that
+has none of its own, which is how a scratch script outside the tree reaches the tree:
+
+```sh
+vl run /tmp/try.vl --root="$HOME/game"   # in /tmp/try.vl: import { step } from "root:sim/step"
+```
+
+A module that has a root of its own keeps it; `--root` does not move it.
+
 ## Caches
 
 A release binary has the seed built in, so it has no `build/vl-compiler.wasm` to keep a
