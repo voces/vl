@@ -384,6 +384,8 @@ function checkMatchIntArms(
         } else {
           nulCovered = true
         }
+      } else if matchNarrowedNullArm(patIx) {
+        // A `null` arm a narrowing excluded never runs.
       } else {
         const numIx = matchPatIntNumOf(valIx)
         if valIx != patIx && numIx < 0 {
@@ -485,6 +487,8 @@ function checkMatchStrArms(n: MatchExpr, ix: i32) {
         if wildArm < 0 { wildArm = ai }
       } else if matchPatWasRefused(patIx) {
         sawBadPat = true
+      } else if matchNarrowedNullArm(patIx) {
+        // A `null` arm a narrowing excluded never runs.
       } else if pn is StrLit {
         if matchConstPatLitAt(patIx) >= 0 { checkNodeHook(patIx) }
         const inner = matchStrPatInner(pn)
@@ -528,6 +532,25 @@ function matchPatIsNull(patIx: i32): boolean {
   const pn = nodeAt(matchPatValNode(patIx))
   if pn is IsExpr { return pn.isVariant == "null" }
   return false
+}
+
+// Whether `patIx` is a `null` arm over a member a narrowing left of a declared nullable union
+// (`matchFlowStore`): it is checked as the `is null` test it lowers to, which never holds there, and
+// warns as a dead arm (narrowing.md N1.2).
+function matchNarrowedNullArm(patIx: i32): boolean {
+  if !matchPatIsNull(patIx)
+    || matchFlowStore < 0
+    || !tyHasNullMember(matchFlowStore) {
+    return false
+  }
+  checkNodeHook(patIx)
+  recordDeadTest(
+    patIx,
+    "match pattern `null` can never match a value of type "
+      + tyToStr(nodeTyOf(matchScrutNode))
+      + " here, so this arm never runs",
+  )
+  return true
 }
 
 // Checks a clause's `const` decls inside the arm's narrowing scope, so `const x = scrut.x`
@@ -1953,17 +1976,18 @@ function matchArmVocab(written: boolean, st: i32, typed: boolean): i32 {
     && tyMemberCount(st) == 1
     && matchLitSetTys(st, "str").length == 0
     && matchLitSetTys(st, "int").length == 0
-    && (typed || v == MV_NONE)
+    && (typed || v == MV_NONE && !matchScrutOpen(st))
   ) {
     return MV_MEMBER
   }
   return v
 }
 
-// Whether a pattern of `n` names a type or `null`, so a narrowed member's arms are member types.
+// Whether a pattern of `n` names a type other than `null`, so a narrowed member's arms are
+// member types.
 function matchSpellsType(n: MatchExpr): boolean {
   for p in n.matchPats {
-    if matchPatIsTypePat(p) { return true }
+    if matchPatIsTypePat(p) && !matchPatIsNull(p) { return true }
   }
   return false
 }
