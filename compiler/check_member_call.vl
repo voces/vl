@@ -63,6 +63,7 @@ import {
   Paren,
   Spread,
   StrLit,
+  arenaNoteRefWrite,
   binderNameAt,
   callHasTyArgs,
   callIsRestPacked,
@@ -72,6 +73,7 @@ import {
   hasSpreadItem,
   i32ToStr,
   memberCallRungAdd,
+  mkIdent,
   nodeAt,
   ovPickFns,
   ovSelfFnPlain,
@@ -209,7 +211,7 @@ import {
   recordMapSlotCtxTy,
 } from "./check_fit_rules"
 import { lambdaLastOrder } from "./check_generic_args"
-import { homeModuleFor } from "./check_getter_effects"
+import { homeIntrinsicOf, homeModuleFor } from "./check_getter_effects"
 import { declParamNameAt } from "./check_hole_links"
 import {
   HD_ELEM,
@@ -357,7 +359,9 @@ import {
 } from "./check_write_scan"
 import { i32ListHas, strListHas } from "./listutil"
 import {
+  IDENT_BUILTIN,
   identDeclOf,
+  identSet,
   memberDeclOf,
   memberDeclSet,
   memberIsTypeBound,
@@ -669,6 +673,14 @@ function ufcsCallTyGo(plainName: string, recvTy: i32, n: Call, ix: i32) {
   // has already been checked — resolved at this call's own site (D1120), since two merged
   // modules may each export the same-named `self`-function.
   const callee = ufcsCalleeOf(plainName, recvTy, ix)
+  // A number's home intrinsic, where no `self`-function in scope takes the call (E11.4 step 3).
+  if (
+    memberDeclOf(ix) < 0
+    || (callee.decl >= 0 && ufcsScopeStepsAside(callee.decl, callee.fnTy, recvTy))
+  ) {
+    const intr = homeIntrinsicOf(recvTy, plainName)
+    if intr != "" { return homeIntrinsicCallTy(intr, n) }
+  }
   const fnTy = callee.fnTy
   if fnTy < 0 || callee.decl < 0 { return -1 }
   if !ufcsInferCallee(callee.name, callee.top, fnTy) { return -1 }
@@ -925,6 +937,28 @@ function ufcsCalleeOf(plainName: string, recvTy: i32, ix: i32): UfcsCallee {
 function ufcsInstPickNote(ix: i32, recvTy: i32, pick: string, pickDecl: i32) {
   if recvTy < 0 || tyHasTyVar(recvTy) || tyHasHole(recvTy) { return 0 }
   return ovInstNote(ix, recvTy, tyToStrUser(recvTy), pick, pickDecl)
+}
+
+// `ufcsCallTy`'s answer for a member call it rewrote into a plain intrinsic call, which the call's
+// own check then types as one (`checkCallNodeGo`).
+export const UFCS_INTRINSIC = -2
+
+// Member call `ix` as the call of intrinsic `name` with its receiver first, rewritten in place so
+// every later reader reads a plain intrinsic call: `UFCS_INTRINSIC`, or -1 for a spelling it
+// cannot take (`?.`, named arguments).
+function homeIntrinsicCallTy(name: string, n: Call): i32 {
+  if n.callFn < 0 || hasNamedArgs(n.callArgNames) { return -1 }
+  const callee = nodeAt(n.callFn)
+  if !(callee is Member) { return -1 }
+  const f = mkIdent(name, callee.pos)
+  nodeTySetGrow(f, -1)
+  identSet(f, IDENT_BUILTIN)
+  const args: i32[] = [callee.memObj]
+  for a in n.callArgs { args.push(a) }
+  n.callFn = f
+  n.callArgs = args
+  arenaNoteRefWrite()
+  return UFCS_INTRINSIC
 }
 
 function ufcsCallee(name: string, fnTy: i32, decl: i32): UfcsCallee {
@@ -1309,6 +1343,7 @@ function memberCallSelfFnTy(n: Call, ix: i32, prop: string, recvTy: i32): i32 {
     memberCallRungAdd(ix, MC_RUNG_SELF_FN)
     return uu
   }
+  if uu == UFCS_INTRINSIC { return -1 }
   // The name is a self-function, just not one in scope (D1230) — asked here since only
   // the call knows the argument count, banked on the callee member node where the sentence is raised (`memberFloorErr`).
   noteUfcsMiss(

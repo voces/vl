@@ -4299,6 +4299,21 @@ export class Interp {
         const f = this.pickOverload(home, recv, env);
         return this.callFn(f, [{ name: null, v: recv, e: null }, ...e.args.map((a) => ({ name: a.name, v: null, e: a.e }))], env, e.line);
       }
+      // E11.4 step 3: a number's home is std:math, so `x.f(a)` nothing above takes is the
+      // intrinsic call `f(x, a)`, through the call path that keeps its width rules.
+      const numRecv = typeof recv === "number" || typeof recv === "bigint" || recv instanceof Flt || recv instanceof Lit;
+      if (numRecv && NUM_HOME.has(name) && !selfFns.length) {
+        let root = env;
+        while (root.parent) root = root.parent;
+        const bi = root.vars.get(name);
+        if (bi && bi.v instanceof Bi) {
+          const w = new Env(env);
+          w.vars.set(name, bi);
+          w.vars.set("$recv", { v: recv, ty: null, mut: false });
+          const recvId: Expr = { k: "id", name: "$recv", line: e.line };
+          return this.call({ ...e, f: { k: "id", name, line: e.line }, args: [{ name: null, e: recvId }, ...e.args] } as typeof e, w, exp);
+        }
+      }
       // E11.4 step 3: a list's or a string's method nothing above takes is its std home module's
       // export, re-exports included (`std:array` re-exports `std:str`'s `join`).
       if (!builtinMethod(recv, name)) {
@@ -4948,6 +4963,8 @@ function topEnv(e: Env): Env {
 const stdBiFrom = new WeakMap<Bi, string>();
 // The std modules read off their source, in the coordinator's coverage order (cases-known README).
 const STD_SOURCE = new Set(["std:array", "std:str", "std:math", "std:buffer", "std:fmt", "std:json", "std:utf8", "std:utf16", "std:bytes", "std:test"]);
+// The std:math intrinsics a number receiver's method names (E11.4 step 3, home module std:math).
+const NUM_HOME = new Set(["abs", "ceil", "copysign", "floor", "max", "min", "nearest", "sqrt", "trunc", "clz", "ctz", "divU", "geU", "gtU", "leU", "ltU", "popcnt", "remU", "rotl", "rotr", "f32bits", "f32fromBits", "f64bits", "f64fromBits"]);
 // The module a std home module re-exports `name` from (`export { join } from "std:str"` in
 // std:array), read off its source; undefined when it does not re-export the name.
 const homeReExports = new Map<string, Map<string, string>>();

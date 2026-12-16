@@ -26,20 +26,18 @@ questions). The set has two records
 today: the type's set (`elabFnSetTy`) and `ekBindSetTy`, which takes the type's set wherever no
 producer states one. A binding at a set's rep whose type names no set is still a gap where no
 encloser key states its argument's set. An argument read with no instance joins the encloser keys
-that exist when its row drains; a key minted later is not joined, which a dependent re-note (each
-new key of the encloser noting into the rows that read it, as `elabKidSetsNote` does for a nested
-key) removes. A `.map`/`.filter` callback states its receiver's set only where the receiver
+that exist when its row drains; a key minted later is not joined, which reading the encloser's keys
+when the row is read, not when it drains (as `elabBindSetOf` reads a nested key's parent), removes. A `.map`/`.filter` callback states its receiver's set only where the receiver
 is a name (`elabArgSetSrc`) and the callback is noted with it (`elabCbNote`); a derived receiver
 (`xs.slice(1).map(f)`), a callback keyed at the element's build (`emit_elab.vl:elabCbAtBuild`) and
 the other list methods still key at the element's own type, removed when each callback enqueue
 reads `instCbSrc`. The callback readers name `.map` and `.filter` only, each on its own
 (`emit_elab.vl:elabArgConvReach`, `ir_build.vl:mfCallbackCloTy`, `inst_built_row.vl:instCbSrc`);
 removed when one table from a built-in list method to its callback signature, or the argument's
-ordinary edge to the std method's declared parameter, serves all three. A nested key's inherited set is a copy of its parent's, joined again on each
-change (`elabKidSetsCopy`, `elabKidSetsNote`); removed when every reader of `elabBindSetOf` for an
-inherited binding reads the declaring ancestor's key, as `elabArgSetSrc` does. A per-encloser key
-of a nested lambda (`emit_elab.vl:elabNestedPerEncl`) still copies every set its encloser's key
-states (`elabKeySetsCopy`), removed by the same step. A binding annotated
+ordinary edge to the std method's declared parameter, serves all three. A nested key holds no copy of an inherited binding's set: `elabBindSetOf` walks
+`ekParent` while the key inherits the binding and joins each key's own entry up to the declaring
+key (`elabSetJoin`), as `elabArgSetSrc` does for an argument. A twin or spec key of one declaration
+copies its own bindings' sets (`elabKeySetsCopy`). A binding annotated
 with a closed signature does not count its calls as its initialiser's (`elabBindingCalls`), so a set
 handed on through one (`const keep: Sig = f; keep(g)`) is a gap until the annotated delivery
 states its place's class (`setOf`). A binding's class is noted only at the plain instance and read
@@ -54,8 +52,8 @@ and the note interns the class it reads.
 A binding's stated set has several producers today, tried in turn or joined: the argument's checked
 type, its leaf set (`elabArgSetTy`), its place class (`fnTagBindSetOf`), the declaring ancestor's
 key (`elabBindSetOf`), the encloser join (`instEnclSetHook`), the binding's own type
-(`instKeySrcOwn`), the larger of two notes (`elabBindSetNote`), a parent's copy
-(`elabKidSetsCopy`, `elabKidSetsNote`, `elabKeySetsCopy`), `elabKeySetsJoin`, the hole row's
+(`instKeySrcOwn`), the larger of two notes (`elabBindSetNote`), a twin's copy
+(`elabKeySetsCopy`), `elabKeySetsJoin`, the hole row's
 binding calls (`elabHoleRowSetSrc`) and the callback's receiver (`cbOf`). Removed when place-sig's `setOf`, noted per place instance and read at `from`'s
 key, is the one producer, after place-sig's two builds are one, each link deleted as it does.
 A one-member set whose member has no one signature keys its instance with the member's identity
@@ -119,11 +117,10 @@ argument or its parent held.
   declaration joins its binding calls by equality (`elabHoleRowSetSrc`), so nested sets go
   ambiguous there until one join serves all three. A declaration's binding calls include those
   through an un-annotated binding no write re-points that it initialises, an alias or the binding
-  a lambda initialises (`compiler/check_write_scan.vl:elabBindingCalls`). A nested key states, for
-  every binding it inherits (one its own declaration does not declare), the set its parent states:
-  joined in when it is minted (`emit_elab.vl:elabKidSetsCopy`) and again each time the parent's
-  set changes after it, a widening or an ambiguity included (`emit_elab.vl:elabKidSetsNote`), by
-  one test (`elabInheritsBind`).
+  a lambda initialises (`compiler/check_write_scan.vl:elabBindingCalls`). A nested key's set for
+  a binding it inherits (one its own declaration does not declare, `elabInheritsBind`) is read, not
+  copied: `emit_elab.vl:elabBindSetOf` joins its own entry with its parent's, up to the declaring
+  key, so a widening or an ambiguity noted at the parent later is seen.
 - **Readers:** the instance's substitution binds the parameter at
   `compiler/check_elab_cap.vl:elabFnSetTyMint` of the type and its set: closed, and carrying
   the set every legacy storage reader (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged` and its
