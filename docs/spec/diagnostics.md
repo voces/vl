@@ -132,7 +132,9 @@ says so, unless `m` is `size` or a field of the record `T`, where the note is th
 type has a layout; over a union of string literals, it names the literal `m` spells, ignoring ASCII
 case, or else lists its first four literals. An undeclared name the compiler knows as another language's
 spelling of something VL spells otherwise (among them `Math`, `round`, `String`, `fromCharCode`) is
-told VL's spelling.
+told VL's spelling, and so is a string method another language has on a one-character string
+(`toString`, `charCodeAt`) read on a char literal, or on a `const` holding one, whose value is
+its code point ([lexical.md §L6.1](lexical.md#l6-1)).
 
 ```vl
 type FileKind = "file" | "dir"
@@ -144,12 +146,16 @@ print(fromCharCode(72)) // refused: undeclared identifier 'fromCharCode' — VL 
 ```
 
 ```vl
+print('a'.toString()) // refused: `.toString` is read on a char literal — a char literal is its code point
+```
+
+```vl
 flat type P = { x: i32 }
 print(P.size)
 ```
 
 > Why: A reader arriving from another language writes its spelling first (an enum's member,
-> `Math.round`, `String.fromCharCode`), and the error is where it learns VL's: the member of a
+> `Math.round`, `String.fromCharCode`, `'a'.toString()`), and the error is where it learns VL's: the member of a
 > union of literals is the literal itself, and a foreign name's note names the VL spelling.
 
 ## <a id="d3"></a>D3. Findings
