@@ -5168,7 +5168,11 @@ function installBuiltins(env: Env) {
   int("gtU", 2, ([x, y]) => u32(x) > u32(y), ([x, y]) => u64(x) > u64(y));
   int("geU", 2, ([x, y]) => u32(x) >= u32(y), ([x, y]) => u64(x) >= u64(y));
   def("copysign", (a) => {
-    const x = num(a[0]), y = num(a[1]);
+    // The width `floatIntrWidth` gives: a literal operand adopts its peer's float width, and an
+    // integer operand widens to f64.
+    const flt = (k: string | null) => k === "f32" ? "f32" : "f64";
+    const k = a[0] instanceof Lit ? (a[1] instanceof Lit ? "f64" : flt(numKind(a[1]))) : a[1] instanceof Lit ? flt(numKind(a[0])) : flt(wider(flt(numKind(a[0])), flt(numKind(a[1]))));
+    const x = num(toKind(a[0], k)), y = num(toKind(a[1], k));
     if (!(x instanceof Flt) || !(y instanceof Flt)) throw new TypeFault("copysign of " + show(x));
     const neg = y.v < 0 || Object.is(y.v, -0);
     return new Flt(neg ? -Math.abs(x.v) : Math.abs(x.v), x.w);
