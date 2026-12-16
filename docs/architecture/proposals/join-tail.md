@@ -132,7 +132,7 @@ earlier stamp, as a later delivery today would.
    and `compiler/check_relate_core.vl:cexJoinMisfit`, `joinLitsFitAt` and `holeRetLeaves` walk the
    tail with `tailPushIfArms`, `tailPushMatchArms` and `tailPushBlockTail`; each composes
    `joinTail` or reads a summary. `adoptWalk`'s join arm walks the flat tail at each join it adopts,
-   and `stmtAlwaysExits` and `armStrLitTexts` walk a nested `if` once per enclosing one (D19706).
+   and `stmtAlwaysExits` and `armStrLitTexts` walk a nested `if` once per enclosing one (D19709).
 
 ## Summary contents
 
