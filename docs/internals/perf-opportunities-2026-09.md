@@ -204,7 +204,7 @@ leaf is `__str_eq__` (1,800 of 10,433). As a share of the whole run / of `__str_
 
 ### B4 · The super-linear registries, priced
 
-Axes and ratios are #2429's (`tests/vl_scaling_shape_test.ts`); the data-structure column
+Axes and ratios are #2429's (`tests/vl-scaling/scaling_shape.test.vl`); the data-structure column
 is this survey's, verified line by line.
 
 | registry | table (decl) | key / eq | call sites | frozen? | O(1) fix |
@@ -257,7 +257,7 @@ array must be extended wherever the table is written, not only where it is built
 
 An idle-box run (load 1.9) gave ×11.6 / ×23.3 / ×3.1 — absolute times moved, the exponents
 did not, which is why the ratio is the column. Types are linear. **Call sites are
-≈O(n^1.5)** — a shape no axis in `vl_scaling_shape_test.ts` covers, because that suite
+≈O(n^1.5)** — a shape no axis in `tests/vl-scaling/scaling_shape.test.vl` covers, because that suite
 grades RESHAPE ratios at fixed total work rather than absolute scale.
 
 **The middle row is mis-named, and the attribution is the checker's definite-assignment set
@@ -291,7 +291,7 @@ followed by `const b = 2` is a temporal dead-zone error, and `tests/cases/scope/
 now pins it; having an initializer says nothing about whether the initializer has RUN. The
 enrolment stays, and with O(1) membership it is a linear fill, not a cost.
 
-**And the `unions` axis of `tests/vl_scaling_shape_test.ts` was BLIND because of this.** Both of
+**And the `unions` axis of `tests/vl-scaling/scaling_shape.test.vl` was BLIND because of this.** Both of
 its arms declare 801 module-level bindings, so both paid the same quadratic, and the quotient
 divided it away: on master at 2,400 bindings the arms read 41.68 s and 37.82 s, ratio 1.10, an
 axis grading nothing. With the constant gone they read 8.50 s and 1.02 s, ratio 8.35, and at the
@@ -307,7 +307,7 @@ because the guest profiler was `build`-only. It is not any more, and the answer 
 name-keyed linear scans in `compiler/lint.vl`.
 
 **The `call sites` axis is not the super-linear shape.** `genCallSites(N, 1)` from
-`tests/vl_scaling_shape_test.ts` — N callees, N call sites, six filler statements each —
+`tests/vl-scaling/scaling_shape.test.vl` — N callees, N call sites, six filler statements each —
 under `vl check`, best of two:
 
 | N | lines | bytes | `vl check` | samples | growth |
@@ -1359,7 +1359,7 @@ box. Runs taken while the load swung past 100 cannot separate the arms at all, w
 and the estimate is what was wrong** — the compiler's own source declares few unions.
 
 Where the change is large is the axis it was priced on. `unions` in
-`tests/vl_scaling_shape_test.ts` (800 unions against 40), five interleaved rounds on
+`tests/vl-scaling/scaling_shape.test.vl` (800 unions against 40), five interleaved rounds on
 c8a99305b at load 27–32:
 
 | arm | many | one | graded ratio |

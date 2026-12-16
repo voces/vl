@@ -343,7 +343,8 @@ run "render-parse budget"      render_parse_budget
 # THE SHAPE FAMILY: pairs of the same work, one axis reshaped, graded on the ratio of
 # the compiler's guest FUEL (a count, so load cannot move it; the runtime pairs on CPU).
 # ~40 s, and it reds on the pre-#2419 compiler.
-run "scaling shape"            deno test --preload tests/support/signal_guard.ts -A --no-check tests/vl_scaling_shape_test.ts
+# Its own row: the runtime pairs grade a CPU ratio, which measured beside itself grades the box.
+run "scaling shape"            env VL_WASM_TOOLS= VL_BINARYEN=unused bash scripts/vl-test.sh "" "" tests/vl-scaling
 run "deno lint"                deno lint
 # The `node --test` files under tests/node/ (ci.yml's "JS-side tests" step).
 run "node tests"               env SELFHOST_NATIVE_ALIGN=1 npm run test:node
