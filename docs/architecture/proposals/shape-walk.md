@@ -50,8 +50,9 @@ Complete programs, their output, the refusals and what each call compiles to:
   relation at an instance reads a returned value's join over arms that instance does not take.
 - **A read inside an arm typed differently from the instance's read of it** (once the arm bound
   is built). The arm's receiver is viewed as `readonly X`, X a supertype of every `T` that takes
-  the arm, and only for a pattern whose slots are `infer` names, so a read is the instance's read
-  with the `infer` names bound, and no write passes.
+  the arm, and only for a list, map or set `infer` pattern or `string`, so a read is the
+  instance's read with the `infer` names bound (a sub-word element is refused), and no write
+  passes.
 
 ## Interface
 
@@ -381,15 +382,19 @@ construct it cannot build, and each goes with the slice named:
   or branch. It is built as one fact in the arm frame and one receiver view.
   - *The fact.* Entering an arm or a branch whose test holds, the arm frame
     (`compiler/check_shape_record.vl:shapeArmFramePush`) records `readonly X`, X the pattern's
-    banked type (`shapePatTyOf`), keyed by the subject's type as the null arm is. The
+    banked type (`shapePatTyOf`), keyed by the subject's type as the null arm is; it is read for a
+    bare type-variable receiver only, so at an instance's re-check, where `T` is concrete, a local
+    of that type is not viewed through it. The
     `(infer U) | null` arm's `U` becomes this fact's null face, so `nonNullNarrowTy` reads the
     same field. The T9.2 bound stack is not used: its readers take any entry as a member bound.
-  - *The reader.* The receiver view, `compiler/check_tp_join.vl:tpGradualView` (through
-    `compiler/check_cstr_rows.vl:tpGradualRecv`), is the one place a receiver's type is decided
-    for a member read, an index, a member call and an operator. A bare `T` with a live arm fact is
-    viewed as `readonly X`. The receivers that do not ask the view yet (iteration, `?.`, spread,
-    and the narrowing places) are made to ask it. The read then dispatches on a declared type, so
-    no type-variable branch is edited, and T4.9's read-only rule refuses every store and every
+  - *The reader.* The receiver function, `compiler/check_cstr_rows.vl:tpGradualRecv`, decides
+    the receiver a member read, an index or a member call is checked at. The arm view is one step
+    of it, and only for a bare type-variable receiver: it is viewed as `readonly X`, with no
+    `noteMemCstr` row, so no pin re-asks the read. Deliveries and relations read
+    `tpGradualView`, which the arm view does not touch, so `x` itself is delivered as a `T`.
+    The receivers that do not ask `tpGradualRecv` yet (operators, iteration, `?.`, spread and the
+    narrowing places) are moved onto it. The read then dispatches on a declared type, so no
+    type-variable branch is edited, and T4.9's read-only rule refuses every store and every
     writing member.
   - *Which X.* The view answers only for a pattern with no closed part under a slot: a list, map
     or set `infer` pattern (`{[string]: infer V}` included) and `string`. For a union, record or
@@ -398,7 +403,8 @@ construct it cannot build, and each goes with the slice named:
     part (an `infer` name is opaque) and keeps an operator on a union pattern as it runs now.
   - *Sub-word elements.* `(infer E)[]` at `u8[]` binds `E` to the element type, while the
     instance reads an `i32`. Until a spec rule decides it, the discharge refuses a call that takes
-    a list `infer` arm at a sub-word element, and names the arm.
+    an `infer` arm whose element, key or value is a sub-word integer, by its contract: an element
+    of `u8` is read as an `i32`, so `E` has no one type there. The slice files the row for it.
   - *Instances.* The re-check at each key substitutes `T` and each `infer` name
     (`shapeInferPush`). Emit substitutes a key's own bindings only, so a local typed by an `infer`
     name that a null test narrows waits for INST I3's substitution reader, as the null arm's does.
