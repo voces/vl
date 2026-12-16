@@ -1,0 +1,551 @@
+// The seed lineage: one line per published seed, kept on the `seed-lineage` branch, never master.
+// Kind: seed
+// Siblings: scripts/seed-provenance.vl checks one seed's recorded source; this checks the chain.
+//
+//   vl run scripts/seed-lineage.vl -- --link <parent.wasm> <fixpoint.wasm> | --check <file>
+//     | --append <file> <published.wasm> <fixpoint.wasm> <parent.wasm> <commit> [--break <why>]
+//     | --verify-last [--file <file>] [--seed <published.wasm>]
+//
+// A line is `<published> <fixpoint> <parent> <commit>`, three seed sha256s and the commit;
+// docs/internals/genesis-design.md ("The seed lineage") says what each mode proves. Exit 0
+// verified, 1 a mismatch or a broken chain, 2 usage, 3 the head seed cannot build the previous
+// commit's compiler/. `--link` and `--verify-last` work in the checkout holding the cwd.
+
+import { Utf8Error, programArgs } from "std:args"
+import { eprint } from "std:io"
+import {
+  IoError,
+  readFile,
+  removeFile,
+  removeTree,
+  stat,
+  writeFile,
+} from "std:fs"
+import { EnvOverride, ProcessOutput, exit, runProgramWith } from "std:process"
+import { decodeUtf8Lossy } from "std:utf8"
+import { decodeUtf8Unchecked, encodeHex } from "std:bytes"
+import { sha256 } from "std:hash"
+import { join, split, startsWith } from "std:str"
+import { envOr } from "./lib/common"
+
+const LINEAGE_PATH = "lineage.txt"
+const HEADER = "# One line per published seed: <published sha256> <fixpoint sha256> <parent sha256> <commit>.\n# Appended by .github/workflows/publish-seed.yml; read with scripts/seed-lineage.vl."
+
+// The scratch directories this run made, removed on every way out: VL has no exit trap (D19614).
+let scratch: string[] = []
+// `VL_SEED_CACHE_DIR` while `--verify-last` replays, passed to every program it starts.
+let childEnv: EnvOverride[] = []
+let rootDir = ""
+
+function cleanup() {
+  for d in scratch { removeTree(d) }
+  scratch = []
+}
+
+function quit(code: i32): never {
+  cleanup()
+  exit(code)
+}
+
+function die(msg: string, code: i32): never {
+  eprint("seed-lineage: " + msg)
+  quit(code)
+}
+
+// A shell `$(...)`: the text with every trailing newline removed.
+function subst(s: string): string {
+  let n = s.length
+  while n > 0 && s[n - 1] == 10 { n = n - 1 }
+  return s.slice(0, n)
+}
+
+// The child's stream echoed on ours, as an uncaptured child's would be.
+function passErr(r: ProcessOutput) {
+  const e = decodeUtf8Lossy(r.stderr)
+  if e != "" { eprint(subst(e)) }
+}
+
+function spawn(cmd: string, args: string[], cwd: string | null): ProcessOutput {
+  const r = runProgramWith(cmd, args, { cwd: cwd, stdin: null, env: childEnv })
+  if r is IoError { die("could not start " + cmd + ": " + r.msg, 1) }
+  return r
+}
+
+// `cmd args` that stops this run with its exit code when it fails, its stderr passed on.
+function must(cmd: string, args: string[]): ProcessOutput {
+  const r = spawn(cmd, args, null)
+  if r.code != 0 {
+    passErr(r)
+    quit(r.code)
+  }
+  return r
+}
+
+function mktempDir(): string {
+  const d = subst(decodeUtf8Lossy(must("mktemp", ["-d"]).stdout))
+  scratch.push(d)
+  return d
+}
+
+function dropScratch(d: string) {
+  removeTree(d)
+  const keep: string[] = []
+  for s in scratch {
+    if s != d { keep.push(s) }
+  }
+  scratch = keep
+}
+
+// The checkout holding the working directory.
+function root(): string {
+  if rootDir == "" {
+    const r = spawn("git", ["rev-parse", "--show-toplevel"], null)
+    if r.code != 0 {
+      passErr(r)
+      die("not inside a checkout", 1)
+    }
+    rootDir = subst(decodeUtf8Lossy(r.stdout))
+  }
+  return rootDir
+}
+
+function vlBin(): string {
+  const v = envOr("VL", "")
+  if v != "" { return v }
+  return root() + "/scripts/vl-host/target/release/vl"
+}
+
+// The file's sha256 as hex, or "" after saying why it cannot be read.
+function shaOf(path: string): string {
+  const b = readFile(path)
+  if b is IoError {
+    eprint("seed-lineage: " + b.msg)
+    return ""
+  }
+  return encodeHex(sha256(b))
+}
+
+function isHex(s: string, n: i32): boolean {
+  if s.length != n { return false }
+  let i = 0
+  while i < s.length {
+    const c = s[i]
+    if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) { return false }
+    i = i + 1
+  }
+  return true
+}
+
+// The fields of `s` split on runs of spaces and tabs, as the shell's `read` splits them.
+function fields(s: string): string[] {
+  const out: string[] = []
+  let i = 0
+  while i < s.length {
+    while i < s.length && (s[i] == 32 || s[i] == 9) { i = i + 1 }
+    const st = i
+    while i < s.length && s[i] != 32 && s[i] != 9 { i = i + 1 }
+    if i > st { out.push(s.slice(st, i)) }
+  }
+  return out
+}
+
+// The text's lines: a last line with no newline counts, an empty tail does not.
+function linesOf(text: string): string[] {
+  const ls = split(text, "\n")
+  if ls.length > 0 && ls[ls.length - 1] == "" { ls.pop() }
+  return ls
+}
+
+function lastOf(ls: string[]): string {
+  if ls.length == 0 { return "" }
+  return ls[ls.length - 1]
+}
+
+type Walk = { ok: boolean, out: string[] }
+
+// The file's chain, of a file that cannot be read the empty one's.
+function walk(file: string): Walk {
+  const bytes = readFile(file)
+  if bytes is IoError {
+    eprint("seed-lineage: " + bytes.msg)
+    return walkText("")
+  }
+  return walkText(decodeUtf8Unchecked(bytes, 0, bytes.length))
+}
+
+// The text's chain: one `L <line>` per line, a `B` where a recorded break restarts it. On a
+// malformed line or an unrecorded break, `ok` is false and the last entry says why.
+function walkText(text: string): Walk {
+  const out: string[] = []
+  let n = 0
+  let prev = ""
+  for raw in linesOf(text) {
+    if startsWith(raw, "# break:") {
+      prev = ""
+      out.push("B")
+      continue
+    }
+    if startsWith(raw, "#") || raw == "" { continue }
+    n = n + 1
+    const f = fields(raw)
+    if f.length != 4 {
+      out.push("line \{n}: want 4 fields: " + raw)
+      return { ok: false, out: out }
+    }
+    if !isHex(f[0], 64) || !isHex(f[1], 64) || !isHex(f[2], 64) {
+      out.push("line \{n}: a field is not a sha256")
+      return { ok: false, out: out }
+    }
+    if !isHex(f[3], 40) {
+      out.push("line \{n}: the commit is not a 40-hex sha: " + f[3])
+      return { ok: false, out: out }
+    }
+    if prev != "" && f[2] != prev {
+      out.push(
+        "line \{n}: broken link: its parent "
+          + f[2]
+          + " is not line \{n - 1}'s published seed "
+          + prev,
+      )
+      return { ok: false, out: out }
+    }
+    prev = f[0]
+    out.push("L " + raw)
+  }
+  if n == 0 {
+    out.push("no lines")
+    return { ok: false, out: out }
+  }
+  return { ok: true, out: out }
+}
+
+function checkFile(file: string) {
+  const w = walk(file)
+  if !w.ok {
+    print(lastOf(w.out))
+    quit(1)
+  }
+  let ls = 0
+  let bs = 0
+  for l in w.out {
+    if startsWith(l, "L") { ls = ls + 1 }
+    if startsWith(l, "B") { bs = bs + 1 }
+  }
+  print("\{ls} line(s), \{bs} recorded break(s), every other link holds")
+}
+
+function copyFile(from: string, to: string): boolean {
+  const b = readFile(from)
+  if b is IoError {
+    eprint("seed-lineage: cannot copy " + from + ": " + b.msg)
+    return false
+  }
+  const w = writeFile(to, b)
+  if w is IoError {
+    eprint("seed-lineage: cannot write " + to + ": " + w.msg)
+    return false
+  }
+  return true
+}
+
+// Build compiler/ of the tree at `dir` from `seed` to its fixpoint, written to `out`. Its log is
+// printed only when the build fails; its two streams arrive whole, stdout before stderr.
+function fixpointIn(dir: string, seed: string, out: string): boolean {
+  const b = mktempDir()
+  copyFile(seed, b + "/seed.wasm")
+  const env: EnvOverride[] = []
+  for e in childEnv { env.push(e) }
+  env.push({ name: "VL", value: vlBin() })
+  env.push({ name: "VL_STD", value: dir + "/std" })
+  env.push({ name: "SEED", value: b + "/seed.wasm" })
+  env.push({ name: "OUT", value: b + "/out.wasm" })
+  const r = runProgramWith(
+    "scripts/refresh-compiler.sh",
+    ["--prove-fixpoint", "--no-fallback", "--no-fuel-sidecars"],
+    { cwd: dir, stdin: null, env: env },
+  )
+  let log = ""
+  let ok = false
+  if r is IoError {
+    log = r.msg + "\n"
+  } else {
+    log = decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr)
+    ok = r.code == 0
+  }
+  if !ok {
+    const ls = linesOf(log)
+    let from = ls.length - 20
+    if from < 0 { from = 0 }
+    if ls.length > 0 { eprint(join(ls.slice(from, ls.length), "\n")) }
+    dropScratch(b)
+    return false
+  }
+  copyFile(b + "/out.wasm", out)
+  dropScratch(b)
+  return true
+}
+
+function sameBytes(a: string, b: string): boolean {
+  const x = readFile(a)
+  const y = readFile(b)
+  if x is IoError || y is IoError { return false }
+  if x.length != y.length { return false }
+  let i = 0
+  while i < x.length {
+    if x[i] != y[i] { return false }
+    i = i + 1
+  }
+  return true
+}
+
+function link(args: string[]) {
+  if args.length != 2 { die("usage: --link <parent.wasm> <fixpoint.wasm>", 2) }
+  const s = mktempDir()
+  if !fixpointIn(root(), args[0], s + "/fix.wasm") {
+    dropScratch(s)
+    die("the parent cannot build compiler/", 1)
+  }
+  if !sameBytes(s + "/fix.wasm", args[1]) {
+    const got = shaOf(s + "/fix.wasm")
+    dropScratch(s)
+    die(
+      "built from the parent, compiler/'s fixpoint is \{got}, not \{shaOf(args[1])}",
+      1,
+    )
+  }
+  dropScratch(s)
+  print(
+    "link: the parent \{shaOf(args[0])} builds compiler/ to the fixpoint \{shaOf(args[1])}",
+  )
+}
+
+// Whether `path` is a file of nonzero size, as the shell's `-s` asks.
+function nonEmpty(path: string): boolean {
+  const st = stat(path)
+  if st is IoError { return false }
+  return st.size > 0
+}
+
+// The text of `file` when it holds any bytes, else the header and a newline.
+function startOf(file: string): string {
+  if nonEmpty(file) {
+    const b = readFile(file)
+    if b is IoError { die("cannot read " + file + ": " + b.msg, 1) }
+    return decodeUtf8Unchecked(b, 0, b.length)
+  }
+  return HEADER + "\n"
+}
+
+function append(args: string[]) {
+  let forced = ""
+  if args.length == 7 && args[5] == "--break" { forced = args[6] }
+  if args.length != 5 && forced == "" {
+    die(
+      "usage: --append <file> <published.wasm> <fixpoint.wasm> <parent.wasm> <commit> [--break <why>]",
+      2,
+    )
+  }
+  const file = args[0]
+  let k = 1
+  while k <= 3 {
+    if !nonEmpty(args[k]) { die("no such seed file: " + args[k], 2) }
+    k = k + 1
+  }
+  const line = "\{shaOf(args[1])} \{shaOf(args[2])} \{shaOf(args[3])} \{args[4]}"
+  let text = startOf(file) + line + "\n"
+  const w = walkText(text)
+  let rc = 0
+  if !w.ok || !startsWith(lastOf(w.out), "L ") || forced != "" {
+    let why = lastOf(w.out)
+    if forced != "" { why = forced }
+    text = "\{startOf(file)}# break: \{why}\n\{line}\n"
+    eprint("seed-lineage: recorded a break: " + why)
+    rc = 1
+  }
+  const wr = writeFile(file, text.bytes())
+  if wr is IoError { die("cannot write " + file + ": " + wr.msg, 1) }
+  print("appended: " + line)
+  quit(rc)
+}
+
+// `scripts/optimize-seed.sh fix pub` in tree `dir`, with that tree's std; its log only decides.
+function optimize(dir: string, fix: string, pub: string): boolean {
+  const env: EnvOverride[] = []
+  for e in childEnv { env.push(e) }
+  env.push({ name: "VL", value: vlBin() })
+  env.push({ name: "VL_STD", value: dir + "/std" })
+  const r = runProgramWith(
+    "scripts/optimize-seed.sh",
+    [fix, pub],
+    { cwd: dir, stdin: null, env: env },
+  )
+  if r is IoError { return false }
+  return r.code == 0
+}
+
+// `commit`'s tree extracted under `dir`, with the checkout's node_modules linked in.
+function extract(commit: string, dir: string, tar: string) {
+  must("mkdir", ["-p", dir])
+  must("git", ["-C", root(), "archive", "--format=tar", "-o", tar, commit])
+  must("tar", ["-x", "-f", tar, "-C", dir])
+  removeFile(tar)
+  must("ln", ["-s", root() + "/node_modules", dir + "/node_modules"])
+}
+
+function verifyLast(args: string[]) {
+  let file = ""
+  let seed = ""
+  let i = 0
+  const usage = "usage: --verify-last [--file <file>] [--seed <published.wasm>]"
+  while i < args.length {
+    if args[i] == "--file" && i + 1 < args.length {
+      file = args[i + 1]
+      i = i + 2
+    } else if args[i] == "--seed" && i + 1 < args.length {
+      seed = args[i + 1]
+      i = i + 2
+    } else {
+      die(usage, 2)
+    }
+  }
+  const s = mktempDir()
+  // The replay's candidate seeds warm their compiled forms in a cache of its own, removed with it.
+  must("mkdir", ["-p", "-m", "700", s + "/cache"])
+  childEnv = [{ name: "VL_SEED_CACHE_DIR", value: s + "/cache" }]
+  if file == "" {
+    let br = envOr("VL_LINEAGE_BRANCH", "")
+    if br == "" { br = "seed-lineage" }
+    const f = spawn("git", ["-C", root(), "fetch", "-q", "origin", br], null)
+    if f.code != 0 {
+      passErr(f)
+      die("cannot fetch the " + br + " branch", 1)
+    }
+    file = s + "/lineage.txt"
+    const g = spawn(
+      "git",
+      ["-C", root(), "show", "FETCH_HEAD:" + LINEAGE_PATH],
+      null,
+    )
+    writeFile(file, g.stdout)
+    if g.code != 0 {
+      passErr(g)
+      quit(g.code)
+    }
+  }
+  if seed == "" {
+    seed = s + "/seed-latest.wasm"
+    const env: EnvOverride[] = []
+    for e in childEnv { env.push(e) }
+    env.push({ name: "SEED", value: seed })
+    const fs = runProgramWith(
+      root() + "/scripts/fetch-seed.sh",
+      [],
+      { cwd: null, stdin: null, env: env },
+    )
+    if fs is IoError { die("could not start fetch-seed.sh: " + fs.msg, 1) }
+    passErr(fs)
+    if fs.code != 0 { quit(fs.code) }
+  }
+  const w = walk(file)
+  if !w.ok { die(lastOf(w.out), 1) }
+  let head = lastOf(w.out)
+  if startsWith(head, "L ") { head = head.slice(2, head.length) }
+  let prev = w.out[0]
+  if w.out.length >= 2 { prev = w.out[w.out.length - 2] }
+  const hf = fields(head)
+  while hf.length < 4 { hf.push("") }
+  const hPub = hf[0]
+  const hFix = hf[1]
+  const hPar = hf[2]
+  const hCommit = hf[3]
+  const got = shaOf(seed)
+  if got == "" { quit(1) }
+  if got != hPub {
+    die("the seed's sha256 is \{got}, but the head line publishes \{hPub}", 1)
+  }
+  print("1. the seed is the head line's published seed (\{hPub})")
+  if !startsWith(prev, "L ") || prev.slice(2, prev.length) == head {
+    print(
+      "the head line starts its chain: its parent \{hPar} has no line, so no link to replay",
+    )
+    quit(0)
+  }
+  const pf = fields(prev.slice(2, prev.length))
+  const pPub = pf[0]
+  const pFix = pf[1]
+  const pCommit = pf[3]
+  extract(pCommit, s + "/prev", s + "/prev.tar")
+  extract(hCommit, s + "/head", s + "/head.tar")
+  if !fixpointIn(s + "/prev", seed, s + "/p-fix.wasm") {
+    die(
+      "2. the head seed cannot build \{pCommit}'s compiler/: no verdict on the link",
+      3,
+    )
+  }
+  const pFixGot = shaOf(s + "/p-fix.wasm")
+  if pFixGot != pFix {
+    die(
+      "2. built from the head seed, \{pCommit}'s fixpoint is \{pFixGot}; its line says \{pFix}",
+      1,
+    )
+  }
+  if !optimize(s + "/prev", s + "/p-fix.wasm", s + "/p-pub.wasm") {
+    die("2. \{pCommit}'s fixpoint does not optimize to a seed", 1)
+  }
+  const pPubGot = shaOf(s + "/p-pub.wasm")
+  if pPubGot != pPub {
+    die(
+      "2. \{pCommit}'s published seed rebuilds as \{pPubGot}; its line says \{pPub}",
+      1,
+    )
+  }
+  print(
+    "2. \{pCommit} rebuilt from the head seed: fixpoint \{pFix}, published \{pPub}",
+  )
+  if !fixpointIn(s + "/head", s + "/p-pub.wasm", s + "/h-fix.wasm") {
+    die("3. the parent cannot build \{hCommit}'s compiler/", 1)
+  }
+  const hFixGot = shaOf(s + "/h-fix.wasm")
+  if hFixGot != hFix {
+    die(
+      "3. built from its parent, \{hCommit}'s fixpoint is \{hFixGot}; its line says \{hFix}",
+      1,
+    )
+  }
+  if !optimize(s + "/head", s + "/h-fix.wasm", s + "/h-pub.wasm") {
+    die("3. \{hCommit}'s fixpoint does not optimize to a seed", 1)
+  }
+  const hPubGot = shaOf(s + "/h-pub.wasm")
+  if hPubGot != hPub {
+    die(
+      "3. \{hCommit}'s published seed rebuilds as \{hPubGot}; its line says \{hPub}",
+      1,
+    )
+  }
+  print(
+    "3. \{hCommit} built from its parent \{hPar}: fixpoint \{hFix}, published \{hPub}",
+  )
+  print("seed-lineage: the newest link replays")
+  quit(0)
+}
+
+function main() {
+  const args = programArgs()
+  if args is Utf8Error { die("the arguments are not UTF-8", 2) }
+  let cmd = ""
+  if args.length > 0 { cmd = args[0] }
+  const rest = args.slice(1, args.length)
+  match cmd {
+    "--link" => link(rest)
+    "--append" => append(rest)
+    "--check" => {
+      if args.length != 2 { die("usage: --check <file>", 2) }
+      checkFile(args[1])
+    }
+    "--verify-last" => verifyLast(rest)
+    _ => die("usage: --link | --append | --check | --verify-last (see the header)", 2)
+  }
+  quit(0)
+}
+
+main()
