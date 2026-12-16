@@ -1,22 +1,32 @@
 // Unfoldings: an exported function whose body is small enough for the inliner to copy into another
 // module is part of its module's emit interface, as GHC's unfoldings are: the interface hash's
-// reading 9 covers that body (`iface_hash.vl`), so an importer's emit keyed on it is redone when the
-// body changes; the inliner copies across a module boundary only a callee this answers true for.
-import { FuncDecl, declExported, nodeAt, nodeChildrenPush } from "./ast"
+// reading 9 covers that body (`iface_hash.vl`). The decision reads the body's source tokens, which
+// no pass rewrites, so the hash and the inliner, reading it at different phases, agree.
+import { FuncDecl, P, declExported, nodeAt, nodeToks } from "./ast"
 
-// The most AST nodes an unfolding body holds: above every body the inliner's budgets admit.
-const UNFOLD_MAX_NODES = 96
+// The most tokens between an unfolding body's braces.
+const UNFOLD_MAX_TOKENS = 96
 
-// Whether declaration `fnIx` is an exported function whose body unfolds.
+// Whether declaration `fnIx` is an exported function whose braced body unfolds.
 export function bodyUnfolds(fnIx: i32): boolean {
   const fn = nodeAt(fnIx)
-  if !(fn is FuncDecl) || fn.fnBody < 0 || !declExported(fnIx) { return false }
-  const stack: i32[] = [fn.fnBody]
-  let n = 0
-  while stack.length > 0 {
-    n = n + 1
-    if n > UNFOLD_MAX_NODES { return false }
-    nodeChildrenPush(stack.pop() ?? -1, stack)
+  if !(fn is FuncDecl) || !declExported(fnIx) { return false }
+  if fn.fnBody < 0 || fn.fnBody >= nodeToks.length { return false }
+  const close = nodeToks[fn.fnBody]
+  if close < 0 || close >= P.toks.length || P.toks[close].kind != "RBRACE" {
+    return false
   }
-  return true
+  // The matching open brace, no further back than the cap allows.
+  let depth = 0
+  let i = close
+  while i >= 0 && close - i <= UNFOLD_MAX_TOKENS + 1 {
+    const k = P.toks[i].kind
+    if k == "RBRACE" { depth = depth + 1 }
+    if k == "LBRACE" {
+      depth = depth - 1
+      if depth == 0 { return true }
+    }
+    i = i - 1
+  }
+  return false
 }

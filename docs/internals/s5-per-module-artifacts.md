@@ -165,8 +165,11 @@ The interface hash makes two promises. Reading 0 with its deep reading unchanged
 dependent's check unchanged, which is what the check bank serves on. Reading 0 and reading 9
 unchanged leave every dependent's emit unchanged, which is what this key needs: an exported body
 small enough to unfold is copied into importers, so it is part of their emit interface but not
-their check's (`compiler/unfold.vl`). What is new is that codegen must not read anything the key
-does not cover. Step 4 below proves that by building twice under different importers.
+their check's (`compiler/unfold.vl`). The check bank does not carry reading 9: it is hashed for
+every module before the bank decides. Reading 9 is coarse, any unfolding body anywhere in the
+imports, so a per-reached-callee reading, as `ihReachOf` gives reading 0, would keep more artifacts;
+and a `--low-memory-unused` build's cross-module leaf copies are outside it (the inliner's page).
+What is new is that codegen must not read anything the key does not cover. Step 4 below proves that by building twice under different importers.
 
 ## 7. Ordered steps
 

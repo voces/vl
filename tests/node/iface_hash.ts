@@ -487,7 +487,43 @@ const one = (
   to,
 });
 
+// Lib bodies under a small exported `area` that mid copies: what reading 9 must cover, or the
+// inliner must not copy across the module boundary.
+const UNF_MID = `import { area } from "./lib"
+export function scaled(n: i32): i32 { return area(n) + 1 }
+`;
+const unf = (name: string, lib: string, from: string, to: string): Case => ({
+  name,
+  want: "hit",
+  entry: 'import { scaled } from "./mid"\nprint(scaled(2))\n',
+  mods: { "lib.vl": lib, "mid.vl": UNF_MID },
+  from,
+  to,
+});
+const SUM60 = Array.from({ length: 60 }, (_, i) => i + 1).join(" + ");
+const SUM49 = Array.from({ length: 49 }, (_, i) => i + 1).join(" + ");
+
 const CASES: Case[] = [
+  // A body whose arena a fold shrinks: the hash and the inliner decide on the same tokens.
+  unf(
+    "unfold: a constant tree the check folds",
+    `export function area(n: i32): i32 {\n  return n * (${SUM60})\n}\n`,
+    "+ 60)",
+    "+ 61)",
+  ),
+  // A copy carries only unfolding bodies, so a private helper keeps the copy out of mid.
+  unf(
+    "unfold: a private helper under an unfolding body",
+    "function sc(n: i32): i32 {\n  return n * 2\n}\nexport function area(n: i32): i32 {\n  return sc(n)\n}\n",
+    "return n * 2",
+    "return n * 3",
+  ),
+  unf(
+    "unfold: an exported helper too large to unfold",
+    `export function sc(n: i32): i32 {\n  const a = n + ${SUM49}\n  return a * 2\n}\nexport function area(n: i32): i32 {\n  return sc(n)\n}\n`,
+    "return a * 2",
+    "return a * 3",
+  ),
   one(
     "rep: value union through an annotated local",
     "hit",
@@ -1029,7 +1065,7 @@ test("iface-hash: an unchanged interface hash leaves every dependent unchanged",
 
 // Each ingredient is load-bearing: dropping it turns its witness case unsound, and the witness
 // is sound with nothing dropped. Every other ingredient is graded with the unfolding reading
-// dropped on both sides, as for a body too large to unfold, where reading 0 alone keeps the wasm. Top-level lets as exposed (1024) has no witness here: each
+// dropped on both sides, so wasm is compared wherever the deep reading holds. Top-level lets as exposed (1024) has no witness here: each
 // module's top level is its own init function, so no dependent's code holds a private let's
 // initialiser; the hash keeps it for a program that falls back to one start (s5 doc §21).
 // `IH_NO_UNFOLD` in `compiler/iface_hash.vl`.
