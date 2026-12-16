@@ -2450,6 +2450,91 @@ function elabFillsDefault(decl: i32, names0: string[], tys1: i32[]): boolean {
   return false
 }
 
+// The demands `elabEnqueueOne` met with no instance of their open encloser on the demanding
+// frame's chain: declaration, binding names, types and set sources; and each (demand, encloser
+// instance) pair already keyed.
+let elabOrphanD: i32[] = []
+let elabOrphanN: string[][] = []
+let elabOrphanT: i32[][] = []
+let elabOrphanS: i32[][] = []
+let elabOrphanDone: {[string]: boolean} = Map()
+
+// Records a demand of `decl` at `names`/`tys` whose open encloser no frame on its chain instances.
+function elabOrphanNote(decl: i32, names: string[], tys: i32[], setSrc: i32[]) {
+  let i = 0
+  while i < elabOrphanD.length {
+    if (
+      elabOrphanD[i] == decl
+      && elabNamesEq(elabOrphanN[i], names)
+      && i32ListEq(elabOrphanT[i], tys)
+    ) {
+      return 0
+    }
+    i = i + 1
+  }
+  elabOrphanD.push(decl)
+  elabOrphanN.push(names)
+  elabOrphanT.push(tys)
+  elabOrphanS.push(setSrc)
+  return 0
+}
+
+// Whether name lists `a` and `b` are equal, in order.
+function elabNamesEq(a: string[], b: string[]): boolean {
+  if a.length != b.length { return false }
+  let i = 0
+  while i < a.length {
+    if a[i] != b[i] { return false }
+    i = i + 1
+  }
+  return true
+}
+
+// The nearest declaration enclosing `d` that is open and whose type variables `d` reads, or -1.
+function elabOpenEnclOf(d: i32): i32 {
+  let e = elabEnclOf(d)
+  let guard = 0
+  while e >= 0 && guard < 64 {
+    if declOpen(e) && elabReadsOpenOf(d, e) { return e }
+    e = elabEnclOf(e)
+    guard = guard + 1
+  }
+  return -1
+}
+
+// Keys each recorded demand under every instance of its open encloser, to a fixpoint: a superset of
+// the instances that made the value its call runs, so every binding the body reads is judged.
+function elabOrphanReplay(): i32 {
+  let grew = true
+  let guard = 0
+  while grew && guard < 16 {
+    grew = false
+    const n0 = ekDecl.length
+    let i = 0
+    while i < elabOrphanD.length {
+      const d = elabOrphanD[i]
+      const e = elabOpenEnclOf(d)
+      let b = 0
+      while e >= 0 && b < ekDecl.length {
+        const done = i32ToStr(i) + "|" + i32ToStr(b)
+        if ekDecl[b] == e && !(elabOrphanDone[done] ?? false) {
+          elabOrphanDone[done] = true
+          const mk = elabEnqueue(d, elabOrphanN[i], elabOrphanT[i], b, elabOrphanS[i])
+          elabReachNote(b, mk, -1)
+        }
+        b = b + 1
+      }
+      i = i + 1
+    }
+    if ekDecl.length > n0 {
+      elabSettle(n0)
+      grew = true
+    }
+    guard = guard + 1
+  }
+  return 0
+}
+
 function elabEnqueueOne(
   decl: i32,
   names0: string[],
@@ -2465,7 +2550,12 @@ function elabEnqueueOne(
   if !elabCanon(decl, names0, tys0, names, tys) { return -1 }
   const _closed = elabLamHoleTysClose(tys)
   const parent = elabParentFor(decl, from)
-  if parent == 0 - 2 { return -1 }
+  // A demand from a frame whose chain holds no instance of the open encloser `decl` reads is keyed
+  // under each instance of that encloser, once every demand has run (`elabOrphanReplay`).
+  if parent == 0 - 2 {
+    elabOrphanNote(decl, names0, tys1, setSrc)
+    return -1
+  }
   const key = elabKeyStrUnder(parent, decl, names, tys)
   const have = ekIndex[key] ?? -1
   const realDemand = !elabGuessing
@@ -10444,6 +10534,11 @@ export function elabRun() {
   elabSetMintSets = []
   elabSetMintTagged = []
   ekBindSetTy = Map()
+  elabOrphanD = []
+  elabOrphanN = []
+  elabOrphanT = []
+  elabOrphanS = []
+  elabOrphanDone = Map()
   ekRepKeyed = Map()
   ekNames = []
   ekTys = []
@@ -10847,6 +10942,7 @@ export function elabRun() {
   elabUnboundKeyDrop()
   elabCellPeers()
   instCopyRowsReplayHook()
+  elabOrphanReplay()
   elabNestedPerEncl()
   elabSoleRekey()
   elabListMemberSigs()
