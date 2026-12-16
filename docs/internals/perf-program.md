@@ -195,7 +195,7 @@ Fresh `scripts/fetch-seed.sh`; `refresh-compiler.sh --prove-fixpoint` (the seed 
 the fixpoint, 1 compile); `native-fixpoint.sh` (stage3 == stage4, 1,111,882
 bytes); `SELFHOST_NATIVE_ALIGN=1 deno task test` → **3,594 passed / 0 failed / 7
 ignored**, the ignored set identical to master's (all seven in
-`cases_wasm_test.ts`); `lint-self.sh` clean; `rep-fuzz-check.sh` exact (1
+`cases_wasm_test.ts`); `lint-self.sh` clean; `rep-fuzz-check.vl` exact (1
 baselined, 0 new, 0 stale).
 
 **Corpus A/B and fuzz A/B are VACUOUS here and are reported as such rather than

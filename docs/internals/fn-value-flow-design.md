@@ -520,7 +520,7 @@ previous seed on:
 - `d3909_fnvalue_positions.py` and `d3929_binding_of_generic.py`;
 - the rv3484–rv3531 witness corpora;
 - gen..gen5;
-- `scripts/rep-fuzz-check.sh` and `scripts/mono-tyaram-grid.vl`;
+- `scripts/rep-fuzz-check.vl` and `scripts/mono-tyaram-grid.vl`;
 - `regress.py` (0 runs lost);
 - the family rows in (j), with `check-filed-witnesses --strict`.
 
@@ -1217,7 +1217,7 @@ neither row can bound it.
   unconditional symbol resolution, `identFrom`, and the audit.
 - The fixpoint itself is bounded by the `fn-flow` scaling pair (§(e)): its worst case is
   about O(N × merges), and it lands at step 1.
-- The self-compile's guest profile (21,509 samples, `guest-profile.sh`) gives
+- The self-compile's guest profile (21,509 samples, `guest-profile.vl`) gives
   `checkProgram` 29.6% and `emitProgram` 64.9%. Its 0.33% `mono*` share is the gate's skip
   path, not the machinery at work. It says nothing about what retiring that machinery
   saves on a generic-heavy program.

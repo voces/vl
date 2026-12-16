@@ -1,0 +1,271 @@
+// The exact rep-composition fuzz check: 16 pinned `scripts/fuzz-vl.sh` seeds, whose failing
+// `CLASS<TAB>SHAPE` set must equal scripts/rep-fuzz-baseline.txt. A failure not in the baseline
+// (new, or a known shape gone worse) and a baseline line that no longer fails (graduate it with a
+// tests/cases/ pin) both fail, and the deltas printed are the edit to apply. Only REJECT may be
+// baselined: a baselined INVALID-WASM, TRAP or MISMATCH fails before anything runs, because a
+// miscompile pinned as known is a bug hidden from CI (docs/internals/rep-fuzz-findings.md).
+// Kind: fuzzer
+// Siblings: scripts/fuzz-nightly.sh fuzzes fresh random seeds and grades by soundness alone.
+//
+//   vl run scripts/rep-fuzz-check.vl   # BASELINE (default scripts/rep-fuzz-baseline.txt); JOBS
+//                                      # seeds at once (default 16). Needs a fresh seed:
+//                                      # scripts/refresh-compiler.sh. Exit 0 exact, 1 otherwise.
+
+import { stderr, stdout, write, writeLine } from "std:io"
+import {
+  EACCES,
+  EISDIR,
+  ENOENT,
+  IoError,
+  listDir,
+  readFile,
+  removeTree,
+  writeTextFile,
+} from "std:fs"
+import { ProcessOutput, exit, runProgramWith } from "std:process"
+import { decodeUtf8Unchecked } from "std:bytes"
+import { join, split, startsWith } from "std:str"
+import { sort } from "std:array"
+import { parseI32 } from "std:fmt"
+import { envOr, fanOutArgv } from "./lib/common"
+
+// Seed, count and depth of each pinned run; the baseline file's header names this set.
+const SEEDS = [
+  "101 150 3", "202 150 4", "303 150 4", "1 150 4", "7 150 4", "13 150 5",
+  "42 150 4", "99 150 5", "500 150 4", "777 150 5", "1234 150 5", "2024 150 4",
+  "9999 150 5", "31337 150 5", "88888 150 5", "65535 150 4",
+]
+
+// The scratch directory this run made, removed on every way out: VL has no exit trap (D19614).
+let work = ""
+// The checkout every relative path is read from, as the shell's `cd` to its root made it.
+let root = "."
+
+function quit(code: i32): never {
+  if work != "" { removeTree(work) }
+  exit(code)
+}
+
+function text(b: u8[]): string { return decodeUtf8Unchecked(b, 0, b.length) }
+
+// A shell `$(...)`: the text with every trailing newline removed.
+function subst(s: string): string {
+  let n = s.length
+  while n > 0 && s[n - 1] == 10 { n = n - 1 }
+  return s.slice(0, n)
+}
+
+function at(path: string): string {
+  if startsWith(path, "/") { return path }
+  return root + "/" + path
+}
+
+function spawn(cmd: string, args: string[]): ProcessOutput {
+  const r = runProgramWith(cmd, args, { cwd: root, stdin: null, env: null })
+  if r is IoError {
+    stderr.writeLine("rep-fuzz-check: could not start " + cmd + ": " + r.msg)
+    return { code: 127, stdout: [], stderr: [], cpuMicros: null }
+  }
+  return r
+}
+
+// The lines `grep` and `sort` read: a last line with no newline counts, an empty tail does not.
+function linesOf(t: string): string[] {
+  const ls = split(t, "\n")
+  if ls.length > 0 && ls[ls.length - 1] == "" { ls.pop() }
+  return ls
+}
+
+function hasTab(l: string): boolean { return l.indexOf("\t") >= 0 }
+
+// `sort -u` under C collation.
+function sortUnique(xs: string[]): string[] {
+  sort(xs, (a: string, b: string) => a < b)
+  const out: string[] = []
+  for x in xs {
+    if out.length == 0 || out[out.length - 1] != x { out.push(x) }
+  }
+  return out
+}
+
+// The members of sorted `a` that sorted `b` lacks, as `comm -23 a b` prints them.
+function minus(a: string[], b: string[]): string[] {
+  const out: string[] = []
+  let j = 0
+  for x in a {
+    while j < b.length && b[j] < x { j = j + 1 }
+    if j >= b.length || b[j] != x { out.push(x) }
+  }
+  return out
+}
+
+// `echo "$(lines)" | sed 's/^/<pre>/'`: nothing is printed when the joined text is empty.
+function printPrefixed(ls: string[], pre: string) {
+  for l in split(subst(join(ls, "\n")), "\n") { print(pre + l) }
+}
+
+// `head -5 file | sed 's/^/    /'`: a last line with no newline is written without one.
+function printHead(path: string) {
+  const b = readFile(path)
+  if b is IoError { return }
+  const ls = split(text(b), "\n")
+  let k = 0
+  while k < ls.length && k < 5 {
+    if k == ls.length - 1 {
+      if ls[k] != "" { stdout.write("    " + ls[k]) }
+    } else {
+      print("    " + ls[k])
+    }
+    k = k + 1
+  }
+}
+
+// `grep`'s complaint about a file it cannot read.
+function grepError(path: string, e: IoError): string {
+  let why = e.msg
+  if e.code == ENOENT { why = "No such file or directory" }
+  else if e.code == EISDIR { why = "Is a directory" }
+  else if e.code == EACCES { why = "Permission denied" }
+  return "grep: " + path + ": " + why
+}
+
+function main() {
+  const top = runProgramWith(
+    "git",
+    ["rev-parse", "--show-toplevel"],
+    { cwd: null, stdin: null, env: null },
+  )
+  if !(top is IoError) && top.code == 0 { root = subst(text(top.stdout)) }
+  const baseline = envOr("BASELINE", "scripts/rep-fuzz-baseline.txt")
+  const raw = readFile(at(baseline))
+  let baseLines: string[] = []
+  if !(raw is IoError) { baseLines = linesOf(text(raw)) }
+
+  // Refused before any fuzz run is paid for.
+  const unsound: string[] = []
+  for l in baseLines {
+    if startsWith(l, "INVALID-WASM\t")
+      || startsWith(l, "TRAP\t")
+      || startsWith(l, "MISMATCH\t") {
+      unsound.push(l)
+    }
+  }
+  if subst(join(unsound, "\n")) != "" {
+    print(
+      "✗ unsound classes (INVALID-WASM/TRAP/MISMATCH) are never baselineable — fix the miscompile or convert it to a loud REJECT:",
+    )
+    printPrefixed(unsound, "    ! ")
+    print("")
+    print(
+      "rep-fuzz-check: FAILED — \{baseline} contains a non-REJECT class; see message above.",
+    )
+    quit(1)
+  }
+
+  const mk = spawn("mktemp", ["-d"])
+  if mk.code != 0 {
+    stderr.write(text(mk.stderr))
+    quit(mk.code)
+  }
+  work = subst(text(mk.stdout))
+
+  // Each seed to its own shapes file and merged log, `jobs` at a time; `rc<i>` keeps its exit code.
+  const idx: string[] = []
+  let i = 0
+  while i < SEEDS.length {
+    idx.push("\{i} " + SEEDS[i])
+    i = i + 1
+  }
+  writeTextFile(work + "/jobs", join(idx, "\n") + "\n")
+  const one = "d=$0; set -- $1; ./scripts/fuzz-vl.sh --seed \"$2\" --count \"$3\" --depth \"$4\" --quiet --shapes-out \"$d/s$1.tsv\" >\"$d/o$1.txt\" 2>&1; echo $? >\"$d/rc$1\""
+  spawn(
+    "sh",
+    fanOutArgv(work + "/jobs", envOr("JOBS", "16"), ["sh", "-c", one, work]),
+  )
+
+  // fuzz-vl.sh exits 1 on findings, graded below; above 1 it never fuzzed, and its empty failure
+  // set would read as exact.
+  let setup = 0
+  i = 0
+  while i < SEEDS.length {
+    let rc = 127
+    const r = readFile(work + "/rc\{i}")
+    if !(r is IoError) {
+      const n = parseI32(subst(text(r)))
+      if !(n is null) { rc = n }
+    }
+    if rc > 1 {
+      print(
+        "rep-fuzz-check: seed \{SEEDS[i]} did not run (fuzz-vl.sh rc=\{rc}):",
+      )
+      printHead(work + "/o\{i}.txt")
+      setup = 1
+    }
+    i = i + 1
+  }
+  if setup != 0 {
+    print("rep-fuzz-check: FAILED — a fuzz run did not start")
+    quit(1)
+  }
+
+  // The shapes files in `s*.tsv` glob order, concatenated as `cat` joins them.
+  const names: string[] = []
+  const ls = listDir(work)
+  if !(ls is IoError) {
+    for n in ls {
+      if startsWith(n, "s")
+        && n.length > 4
+        && n.slice(n.length - 4, n.length) == ".tsv" {
+        names.push(n)
+      }
+    }
+  }
+  sort(names, (a: string, b: string) => a < b)
+  let all = ""
+  for n in names {
+    const b = readFile(work + "/" + n)
+    if !(b is IoError) { all = all + text(b) }
+  }
+  // Class-tagged, so a shape is tracked per position and per class.
+  const cur = sortUnique(linesOf(all))
+  if raw is IoError { stderr.writeLine(grepError(baseline, raw)) }
+  const tabbed: string[] = []
+  for l in baseLines {
+    if hasTab(l) { tabbed.push(l) }
+  }
+  const base = sortUnique(tabbed)
+
+  const fresh = minus(cur, base)
+  const stale = minus(base, cur)
+  let rc = 0
+  if subst(join(fresh, "\n")) != "" {
+    print("✗ NEW / WORSE — a failure not in the baseline (regression):")
+    printPrefixed(fresh, "    + ")
+    rc = 1
+  }
+  if subst(join(stale, "\n")) != "" {
+    print(
+      "✗ STALE — no longer fails; graduate it (remove from \{baseline}, pin a tests/cases/ regression):",
+    )
+    printPrefixed(stale, "    - ")
+    rc = 1
+  }
+
+  let unsoundN = 0
+  for l in cur {
+    if !startsWith(l, "REJECT\t") { unsoundN = unsoundN + 1 }
+  }
+  if rc == 0 {
+    print(
+      "rep-fuzz-check: exact ✅  (\{cur.length} baselined failures — \{unsoundN} unsound, \{cur.length - unsoundN} reject; 0 new, 0 stale)",
+    )
+  } else {
+    print("")
+    print(
+      "rep-fuzz-check: FAILED — reconcile the baseline (apply the deltas above).",
+    )
+  }
+  quit(rc)
+}
+
+main()
