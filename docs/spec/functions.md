@@ -689,8 +689,10 @@ its type parameters and a value in scope is refused where a match or test reads 
   An `infer` name is a new binding: it hides any outer name of the type namespace (a type
   parameter of the function or of one enclosing it, an `infer` name an enclosing arm binds, or a
   declared type) until the arm ends, as [statements.md §S3.3](statements.md#s3-3) hides any outer
-  name. A pattern binds each `infer` name once; written again later in the pattern, it names that
-  binding, so `{[infer K]: K}` fits a map whose values have its keys' type.
+  name. A pattern binds each `infer` name once; written anywhere else in the pattern, before or
+  after its `infer`, it names that binding, so `{[infer K]: K}` fits a map whose values have its
+  keys' type. In the map pattern, the key or the value may instead be a written type, which may
+  name an `infer` name the pattern binds.
 - **Bounded.** When the scrutinee or the tested name has a union bound ([T9.13](#t9-13)), the match
   or chain is checked once, at the declaration.
   - A match's arms must cover every member, and neither a match nor a chain may `refuse`: a member
@@ -872,6 +874,17 @@ function twice<T>(_x: T): string {
 ```
 
 ```vl
+function same<T>(_x: T): string {
+  return match T {
+    {[K]: infer K} => "same" // `K` before its `infer` names the same binding
+    _ => "other"
+  }
+}
+const m: {[string]: string} = Map()
+print(same(m)) // prints same
+```
+
+```vl
 // diverges: D18835
 function name<T>(x: T): string {
   return match T {
@@ -948,7 +961,11 @@ print(g<Meters>(1.0) == null) // prints true
 > new binding, so a pattern never reads it as the outer type.
 > TypeScript's `infer U` hides an outer `U` the same way; Rust refuses a generic parameter that
 > shadows another outside a nested item, but VL's `infer` keyword already marks the binding as new,
-> so hiding cannot be misread. A pattern binds each name once, as one
+> so hiding cannot be misread.
+> Unlike TypeScript, where an `infer` name is in scope only in the true branch, a VL `infer` name
+> written again in its pattern names the binding, wherever it is written, so `{[infer K]: K}` asks
+> that a map's keys and values have one type, a test TypeScript can only write with a second
+> conditional. A pattern binds each name once, as one
 > scope binds a name once: TypeScript merges the candidates of a repeated `infer`, and VL's binding
 > is one part of `T`.
 >
@@ -993,7 +1010,8 @@ distribution exceptions would change which arm existing programs take. A shape f
 value at fixed types, and the narrowing a value test on a type parameter gives, are one-way too:
 withdrawing either would refuse programs that use them. An `infer` name hiding a name in scope is one-way as well: refusing it again
 would refuse the `pick` example, and reading the name as the outer type would change what it means
-in an arm. A shape function as a value where a type parameter is left open, a lambda in a walk and a function value read by
+in an arm. So is an `infer` name written again in its pattern: reading it as the outer name
+instead would change which arm `{[infer K]: K}` takes. A shape function as a value where a type parameter is left open, a lambda in a walk and a function value read by
 a walk are refused so that their meaning can be chosen later.
 
 <a id="t9-12"></a>**T9.12** **[planned]** `for field f: F in T { … }` repeats its block once per field of
