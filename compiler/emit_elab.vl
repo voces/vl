@@ -494,7 +494,6 @@ import {
   nodeTyFreeze,
   nodeTyFrozenOf,
   nodeTyInstOf,
-  nodeTyInstRederive,
   nodeTyIxOf,
 } from "./check_node_tys"
 import {
@@ -637,6 +636,8 @@ import {
   memberDeclOf,
   methodFnOfDecl,
   mintDeclAnchorOf,
+  nodeCopyKeyNote,
+  nodeCopyKeyOf,
   nodeSrcOf,
   nodeSrcOr,
 } from "./symbols"
@@ -4652,8 +4653,6 @@ function elabSubtreeReads(ix: i32, name: string): boolean {
 
 // Emitted function slot → the instance it is, or -2 for one no demand keyed.
 let elabSlotKeys: {[i32]: i32} = Map()
-
-export function elabSlotKeyRaw(pos: i32): i32 { return elabSlotKeys[pos] ?? 0 - 9 }
 
 export function elabSlotNote(pos: i32, k: i32) {
   elabSlotKeys[pos] = if k >= 0 { k } else { 0 - 2 }
@@ -10492,15 +10491,6 @@ function elabWalkCopyOf(walk: i32, k0: i32): i32 {
   return if k >= 0 && k < ekDecl.length { k } else { -1 }
 }
 
-export function elabWalkMissWhy(walk: i32, k: i32): string {
-  const sk = elabWalkShapeKey(k, walk)
-  let s = "ovs=" + i32ToStr(elabWalkCopyOv.keys().length) + " building=" + i32ToStr(elabCopyBuilding.length) + " k=" + i32ToStr(k) + " decl=" + i32ToStr(if k >= 0 { ekDecl[k] } else { -1 }) + " sk=" + i32ToStr(sk)
-  if k >= 0 {
-    for nm, i in ekNames[k] { s = s + " " + nm + "=" + i32ToStr(ekTys[k][i]) }
-  }
-  return s
-}
-
 // The keys of walk block `walk`'s copies in instance `k`, in the walk's order; null where the
 // discharge recorded no field list there, a compiler fault the caller reports.
 export function elabWalkCopiesAt(walk: i32, k: i32): i32[] | null {
@@ -10550,41 +10540,11 @@ export function elabWalkVarAt(lv: i32, k: i32): i32 {
   return lit
 }
 
-// A frame position building a walk copy reads its node types at the copy's key, which
-// `elabKeyAtPos` answers first; the copies being built, innermost last.
-let elabWalkCopyOv: {[i32]: i32} = Map()
-let elabCopyBuilding: i32[] = []
-// Per entry of `elabCopyBuilding`, the frame position it overrides and the override it replaced.
-let elabCopyPos: i32[] = []
-let elabCopyWas: i32[] = []
+// A node of a field walk's copy is read at the copy's key, whatever frame reads it: the unroll
+// (`monoWalkUnroll`) notes each node it copies, and a later copy inherits it (`nodeSrcNote`).
+export function elabNodeCopyNote(ix: i32, c: i32) { return nodeCopyKeyNote(ix, c) }
 
-// Enters copy `c` of a field walk while building the frame at slot `pos` (mono's walk or the IR
-// builder): the frame's reads and its demands take the copy's key.
-export function elabCopyBuildEnter(pos: i32, c: i32) {
-  elabCopyBuilding.push(c)
-  elabCopyPos.push(pos)
-  elabCopyWas.push(elabWalkCopyOv[pos] ?? -1)
-  elabWalkCopyOv[pos] = c
-  elabWalkPush(c)
-  nodeTyInstRederive()
-  return 0
-}
-
-export function elabCopyBuildLeave(pos: i32) {
-  elabCopyBuilding.pop()
-  elabCopyPos.pop()
-  const was = elabCopyWas.pop() ?? -1
-  if was >= 0 { elabWalkCopyOv[pos] = was } else { elabWalkCopyOv.delete(pos) }
-  elabWalkPop()
-  nodeTyInstRederive()
-  return 0
-}
-
-// The key of the walk copy being built, -1 outside one.
-export function elabCopyBuildingNow(): i32 {
-  const top = elabCopyBuilding.length - 1
-  return if top >= 0 { elabCopyBuilding[top] } else { -1 }
-}
+export function elabNodeCopyKeyOf(ix: i32): i32 { return nodeCopyKeyOf(ix) }
 
 // The shape key of instance `k`'s declaration whose type parameter walk block `walk` walks.
 function elabWalkShapeKey(k0: i32, walk: i32): i32 {
@@ -10673,10 +10633,6 @@ export function elabRun() {
   ekCopyWalk = Map()
   ekCopyAt = Map()
   ekCopyNameLit = Map()
-  elabWalkCopyOv = Map()
-  elabCopyBuilding = []
-  elabCopyPos = []
-  elabCopyWas = []
   elabCopyPending = []
   ekStable = Map()
   elabSetMintSets = []
@@ -17557,7 +17513,8 @@ export function luOvTyOf(ix: i32): i32 {
 // elaboration took) under that instance's binding, or the template's own type at the root; -1
 // where that does not close. A missing template fact reads -1, never another source's answer.
 export function elabNodeTyAt(ix: i32, fnIx: i32): i32 {
-  const t = elabTplTyAtIn(ix, elabFrameKeyOf(fnIx))
+  const ck = elabNodeCopyKeyOf(ix)
+  const t = elabTplTyAtIn(ix, if ck >= 0 { ck } else { elabFrameKeyOf(fnIx) })
   if elabReadHookOn { elabReadHook(ix, fnIx, elabFrameKeyOf(fnIx), t) }
   return t
 }
@@ -19232,8 +19189,6 @@ export function elabInstSlotAt(pos0: i32): i32 {
 }
 
 export function elabKeyAtPos(pos0: i32): i32 {
-  const ov = elabWalkCopyOv[pos0] ?? -1
-  if ov >= 0 { return ov }
   let pos = pos0
   let k = -1
   const inPlace: i32[] = []
