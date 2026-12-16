@@ -111,6 +111,7 @@ import {
   ftValueConvertKind,
 } from "./check_fn_tag"
 import {
+  immFold,
   irInlineCalls,
   irInlineFnCacheReset,
   irInlineReset,
@@ -13467,24 +13468,6 @@ function scalarMapEqOther(b: i32[], ix: i32, k: i32): Opnd {
   return o
 }
 
-// The immediate float `a op b` computes when both are float immediates at one rep, or null: IEEE
-// at that width (an f32 op computed in f64 and rounded once, which is exact for one operation), a
-// NaN result the canonical quiet NaN, so a constant tree's value never takes the engine's sign.
-function floatImmFold(op: PrimOp, a: Opnd, b: Opnd): Opnd | null {
-  if !(a is OImm) || !(b is OImm) || a.oiRep != b.oiRep { return null }
-  const w = repPrim(a.oiRep)
-  if w != "f64" && w != "f32" { return null }
-  if op != "add" && op != "sub" && op != "mul" && op != "div" { return null }
-  const x = if w == "f64" { f64fromBits(a.oiBits) } else { f32fromBits(a.oiBits as% i32) as f64 }
-  const y = if w == "f64" { f64fromBits(b.oiBits) } else { f32fromBits(b.oiBits as% i32) as f64 }
-  const v = if op == "add" { x + y } else if op == "sub" { x - y } else if op == "mul" { x * y } else { x / y }
-  if v != v {
-    return if w == "f64" { oiOf(a.oiRep, 0x7FF8000000000000) } else { oiOf(a.oiRep, 0x7FC00000) }
-  }
-  if w == "f64" { return oiOf(a.oiRep, f64bits(v)) }
-  return oiOf(a.oiRep, (f32bits(v as f32) as i64) & 0xFFFFFFFF)
-}
-
 // An operand of legacy's guarded compare as `emitEqOperandRaw` writes it: an atom it decodes
 // (`eqOperandDecodes`) at its string, nullable where its plan's `null` is (`atomStrPlanOf`), else
 // its value.
@@ -20409,7 +20392,7 @@ function exprAtPre(b: i32[], ix: i32, cell: boolean, pre: string): Opnd {
         repTyOf(orep),
       )
     }
-    const fk = floatImmFold(p, sl, r1)
+    const fk = immFold(p, sl, r1)
     if fk != null { return fk }
     return irBLetTemp(b, { poOp: p, poArgs: [sl, r1] }, ix, rep)
   }
