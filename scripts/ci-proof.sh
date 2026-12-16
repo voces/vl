@@ -5,7 +5,7 @@
 #
 #   scripts/ci-proof.sh rows
 #
-# tests/node/meta/ci_proof.ts holds the list to ci.yml and gate.sh. The merge queue's `verify` mode,
+# tests/vl-scripts/ci_proof.test.vl holds the list to ci.yml and gate.sh. The merge queue's `verify` mode,
 # which let gate.sh skip these rows on a queue push's proven run, retired with the queue (O2).
 set -uo pipefail
 
