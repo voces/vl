@@ -55,7 +55,7 @@ import {
   nulNicheBoxTail,
   widenLitAt,
 } from "./wasmEmit"
-import { atomArmBuilt, scalarTagOfKind, selfArmNonNull } from "./emit_rep"
+import { atomArmBuilt, repRecordFieldNames, scalarTagOfKind, selfArmNonNull } from "./emit_rep"
 import { atomListArmTag } from "./emit_map_twins"
 import { nulAtomWidenTexts } from "./emit_lit_atoms"
 import { nulNicheBoxSlot } from "./emit_if_arm_values"
@@ -218,6 +218,7 @@ import {
   nodeAt,
   nodeChildren,
   spreadArgOf,
+  walkFieldRowOf,
 } from "./ast"
 import {
   isRecvStagedIx,
@@ -4399,8 +4400,11 @@ function getField(r: RGetField) {
   if r.gfShared { return sharedField(r, m) }
   // A plain struct read takes its row and field index off its receiver's rep, as the shared row
   // tables lay that rep out; legacy's arms answer only a receiver no struct row records.
-  const rsi = recvStructRow(r.gfV, m.memProp)
-  const ridx = if rsi >= 0 { sFieldIndex(rsi, m.memProp) } else { -1 }
+  // A field walk's read (T9.12) names its field by the kid the builder read (`elabWalkFieldAt`).
+  const walked = walkFieldRowOf(m.memProp) >= 0
+  const prop = if walked { walkedKidName(r) } else { m.memProp }
+  const rsi = recvStructRow(r.gfV, prop)
+  const ridx = if rsi >= 0 { sFieldIndex(rsi, prop) } else { -1 }
   if ridx >= 0 && !r.gfStored && !memberBoxReadAt(r.gfAt, lw.irAt) {
     // The receiver's `struct.get` follows it directly unless the read owes a recover first.
     const v = r.gfV
@@ -4409,6 +4413,7 @@ function getField(r: RGetField) {
     lwNnElideV = -1
     return nnElideDone(structFieldRead(rsi, ridx, r.gfAt))
   }
+  if walked { return irLMiss("walked field shape") }
   // A read the builder built at its storage has its shape there.
   const sm = if r.gfStored { storageReadEnter(r.gfAt) } else { storageReadEnter(-1) }
   const fi = fieldIdxAt(r.gfAt, m)
@@ -4467,6 +4472,14 @@ function getFieldTail(r: RGetField, m: Member, box: boolean) {
 
 // The struct row receiver `v` is laid out at (`irVarRow`, else the row a struct literal's temp is
 // built at, `irVarHeapOf`), where that row holds field `name`; else -1.
+// The field name of kid `gfIx` of a walked read's receiver record, "" where it is no variable.
+function walkedKidName(r: RGetField): string {
+  const v = r.gfV
+  if !(v is OVar) { return "" }
+  const names = repRecordFieldNames(lw.irVars[v.ov].vRep)
+  return if r.gfIx >= 0 && r.gfIx < names.length { names[r.gfIx] } else { "" }
+}
+
 function recvStructRow(v: Opnd, name: string): i32 {
   return if v is OVar { irRecvRow(lw, v.ov, name) } else { -1 }
 }

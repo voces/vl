@@ -2,7 +2,6 @@ import { gTrapFlushIdx } from "./trap_flush"
 import { genericAliasFeOf, genericAliasReset } from "./generic_alias"
 import { tplIntHoleArg, tplIntoSlot } from "./tpl_hole"
 import { oiOf, ovOf } from "./ir"
-import { nodeTyInstRederive } from "./check_node_tys"
 import { retStorageMismatch } from "./ret_storage"
 import { fnrepEarlyCensus } from "./fnrep_early"
 import { tagSetAtPos } from "./tag_set_at"
@@ -63,10 +62,11 @@ import {
   fnrepParamDeclTy,
   fnrepTyIsId,
 } from "./fnrep_decided"
-import { fnPosHeader, fnPosHeaderOn, gInstShadow } from "./inst_src"
+import { fnPosHeader, fnPosHeaderOn, gInstShadow, instSlotOfKey } from "./inst_src"
 import {
   instCallSlotFrom,
   instDeclSlotsMany,
+  instCallKeyFrom,
   instHeaderCallSlot,
   instHeaderMemberSlot,
   instHeaderOn,
@@ -268,7 +268,6 @@ import {
   IsExpr,
   LetDecl,
   LoopVar,
-  blockWalkOf,
   walkLoopVars,
   Member,
   NullLit,
@@ -963,7 +962,9 @@ import {
   storageReadLeave,
   elabKeyAtPos,
   elabWalkCopiesAt,
-  elabWalkCopyOvSet,
+  elabCopyBuildEnter,
+  elabCopyBuildLeave,
+  elabCopyBuildingNow,
   elabWalkVarAt,
 } from "./emit_elab"
 import {
@@ -9224,6 +9225,10 @@ function callRhs(b: i32[], c: Call, ix: i32): Rhs {
   // In a header's build (INST B0/B1), a call the elaboration keyed reaches the slot built for its key.
   const hs = if lf < 0 && ibHeaderKey >= 0 { headerCallSlot(ix) } else { -1 }
   if hs >= 0 { return directCallAt(b, c, ix, hs, -1) }
+  // In a field walk's copy, a call reaches the slot of the key the elaboration gave it at the copy.
+  const wk = elabCopyBuildingNow()
+  const ws = if lf < 0 && wk >= 0 { instSlotOfKey.get(instCallKeyFrom(idCanon(ix), wk)) ?? -1 } else { -1 }
+  if ws >= 0 { return directCallAt(b, c, ix, ws, -1) }
   if lf < 0 && (d < 0 || !(nodeAt(d) is FuncDecl)) {
     callSplitRefuse(c, ix)
     return missRhs("call of a non-declaration")
@@ -24008,6 +24013,11 @@ const NO_SIBS: i32[] = []
 function stmtRun(b: i32[], stmts: i32[]) {
   let i = 0
   while i < stmts.length {
+    // A field walk's statements, from its leading loop variables on, are built per copy.
+    const lv = nodeAt(stmts[i])
+    if walkLoopVarAt(stmts[i]) && lv is LoopVar {
+      return walkRunAt(b, lv.lvLoop, stmts.slice(i + 2))
+    }
     stmtAt(b, stmts, i)
     i = if blockCut(b) { stmts.length } else { i + 1 }
   }
@@ -24196,16 +24206,21 @@ function stmtNode(b: i32[], ix: i32, sibs: i32[], pos: i32) {
   return r
 }
 
-// A field walk's block (functions.md T9.12) is built once per copy, each read at the copy's key.
-function walkBlock(b: i32[], n: Block): i32 {
+// Whether statement `ix` is a field walk's first loop variable, which leads its block.
+function walkLoopVarAt(ix: i32): boolean {
+  const n = if ix >= 0 && ix < P.nodes.length { nodeAt(ix) } else { null }
+  return n is LoopVar && n.lvSlot == 0 && walkLoopVars.has(n.lvLoop)
+}
+
+// A field walk's body `body` (functions.md T9.12), led by its loop variable `lv`, built once per
+// copy, each read at the copy's key.
+function walkRunAt(b: i32[], walk: i32, body: i32[]): i32 {
   const pos = fnStmtsPosOf(ibFnIx)
   const k = elabKeyAtPos(pos)
-  for c in elabWalkCopiesAt(blockWalkOf(n), k) {
-    elabWalkCopyOvSet(pos, c)
-    nodeTyInstRederive()
-    stmtRun(b, n.blkStmts.slice(2))
-    elabWalkCopyOvSet(pos, -1)
-    nodeTyInstRederive()
+  for c in elabWalkCopiesAt(walk, k) {
+    elabCopyBuildEnter(pos, c)
+    stmtRun(b, body)
+    elabCopyBuildLeave(pos)
     if ibMiss != "" { return 0 }
   }
   return 0
@@ -24214,7 +24229,6 @@ function walkBlock(b: i32[], n: Block): i32 {
 function stmtNodeIn(b: i32[], ix: i32, sibs: i32[], pos: i32) {
   if ibMiss != "" { return 0 }
   const n = nodeAt(ix)
-  if n is Block && blockWalkOf(n) >= 0 { return walkBlock(b, n) }
   if n is Block {
     stmtRun(b, n.blkStmts)
     return 0

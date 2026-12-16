@@ -341,6 +341,7 @@ import {
   IsExpr,
   LetDecl,
   LoopVar,
+  walkLoopVars,
   MC_RUNG_BUILTIN,
   MatchExpr,
   Member,
@@ -768,8 +769,11 @@ import {
   elabInstSpelling,
   elabInstTyAt,
   elabIsBundleTy,
+  elabCopyBuildEnter,
+  elabCopyBuildLeave,
   elabKeyAt,
   elabKeyAtPos,
+  elabWalkCopiesAt,
   elabKeyBodyRefused,
   elabLamInheritedOwn,
   elabLamKeyOf,
@@ -23811,6 +23815,23 @@ function monoCoerceIfArms(n: IfStmt, ix: i32, ctx: i32): i32 {
 // instantiate every direct call to a generic function. Arguments are walked before their
 // call is classified, so an inner generic call's instance — and its now-concrete return
 // kind — is in place when the outer call's argument types are read.
+// Walks field walk `walk`'s statements `stmts` (functions.md T9.12) once per copy in frame `ctx`,
+// each under the copy's key, so a call in them is instanced at each copy's binding.
+function monoWalkCopies(walk: i32, stmts: i32[], ctx: i32): i32 {
+  const pos = fnStmtsPosOf(ctx)
+  for c in elabWalkCopiesAt(walk, elabKeyAtPos(pos)) {
+    elabCopyBuildEnter(pos, c)
+    for s in stmts {
+      if monoWalk(s, ctx) < 0 {
+        elabCopyBuildLeave(pos)
+        return -1
+      }
+    }
+    elabCopyBuildLeave(pos)
+  }
+  return 0
+}
+
 function monoWalk(ix: i32, ctx: i32) {
   // A node in an arm a type test never takes at the walked instance's key instances nothing.
   if ix < 0 || (ctx >= 0 && elabShapeDeadInFn(ix, ctx)) { return 0 }
@@ -23894,6 +23915,11 @@ function monoWalk(ix: i32, ctx: i32) {
       const bs = n.blkStmts
       let i2 = 0
       while i2 < bs.length {
+        // A field walk's statements, from its leading loop variables on, are walked per copy.
+        const lv = nodeAt(bs[i2])
+        if lv is LoopVar && lv.lvSlot == 0 && walkLoopVars.has(lv.lvLoop) {
+          return monoWalkCopies(lv.lvLoop, bs.slice(i2 + 2), ctx)
+        }
         if monoWalk(bs[i2], ctx) < 0 { return -1 }
         i2 = i2 + 1
       }
