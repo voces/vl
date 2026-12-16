@@ -1,0 +1,134 @@
+# A loop in run-once code runs in a re-entered chunk (`loop-chunk`)
+
+[Architecture](README.md) › `loop-chunk`
+
+**Status:** partial. Built at `-O` and `-O3` (`compiler/opt_chunk.vl`); the gaps are below.
+
+**Spec:** none new. A chunked loop computes the same values in the same order, with the same
+traps; only which wasm function runs each trip changes.
+
+**Invariant.** Every loop of the input module that lies in run-once code, other than those
+"Chunked loops" leaves in place, runs in a chunk whose first `CHUNK_CALLS` calls from its driver
+run a copy of the loop whose every trip passes one counter at the loop head, which returns at
+`CHUNK_TRIPS`; later calls run a copy with no counter, and every chunk carries a `--no-inline`
+mark.
+
+**Class.** A loop's speed does not depend on whether the function holding it is entered once. V8
+compiles a wasm function first with its baseline compiler and swaps in optimised code only for
+later calls: it has no on-stack replacement for wasm, so a frame entered once keeps its baseline
+code for its whole loop. Wasmtime compiles each function once and has no such class.
+
+## Prevents by construction
+
+A hot loop in the start function, or in a function only run-once code calls, running at V8's
+baseline tier for its whole life.
+
+## Relation to other pages
+
+- [`ir-closed`](ir-closed/README.md): the IR emits the module the step rewrites; the step
+  reads no IR table.
+- The `-O` chain (`docs/internals/optimizer-in-vl.md`): the step is one step of it, over the
+  decoded module the multi-value step already edits.
+
+## Interface
+
+- **Run-once code** (one producer, `runOnceSet`): the least set holding the start function and
+  closed under adding a function with at least one direct call site, not exported, not in a
+  table, whose every direct call lies in the set outside any loop.
+- **Chunked loops:** every loop of the input module that lies in a run-once function, at any
+  depth, is one chunk. A chunk holds its loop, with a driver in place of each input loop it
+  immediately encloses; those drivers are written before the loop is copied, so both copies call
+  the same inner chunks and a nest of k loops makes k chunks. The step runs once and does not
+  apply to its own output. A loop stays in place, with every loop it holds, when it lies inside a
+  `try_table` (a throw out of the chunk would drop the carried writes the handler reads), when its
+  function holds a legacy `try`, when a slot type has no default (an exact reference), when it
+  would carry more values than V8 allows, or when its block type does not decode.
+- **Driver:** in the loop's place, a loop that calls the chunk with the carried locals, stores its
+  results, and on status 0 calls again; on any other status it leaves and repeats the exit that
+  status names.
+- **Chunk parameters and results:** from one backward liveness walk over the function's
+  structured body (loop heads to a fixpoint). The results are the status, the loop's own results,
+  the values of every exit, and every local the loop writes that is live at its head, after it,
+  or at an exit's target. The parameters are the locals the loop reads that are live at its head,
+  every result local (so a local written on some paths only comes back unchanged on the others),
+  each non-null local the loop reads before a set the validator counts inside it, then the copy
+  choice. A dead temporary is never carried, so the optimiser keeps removing its stores and
+  melting the records it holds. A loop with block-type parameters takes them as locals.
+- **Exits:** every instruction whose target label lies outside the loop (`br`, `br_if`, each
+  `br_table` target, `br_on_*`, a `try_table` catch clause), every `return`, and every
+  `return_call*`, which becomes a `call` and then a status return. Each distinct exit is a status;
+  status 0 is "budget spent", status 1 the loop's fall-through. A `throw` crosses the call
+  unchanged: no handler encloses the loop.
+- **Non-null references:** every carried local and every result slot of non-null reference type
+  travels nullable both ways: the driver holds it in a nullable local, the chunk casts it at each
+  read, and the parent casts it after the driver only on the statuses that define it.
+- **Two copies:** the chunk holds the loop twice, chosen by its last parameter. The counted copy
+  has one counter at the loop head, so every trip passes it whichever branch reached the head; at
+  `CHUNK_TRIPS` (2^16) it returns status 0 with the carried locals. The driver counts its calls
+  and asks for the counted copy for the first `CHUNK_CALLS` (64); by then V8 has optimised the
+  chunk, which takes effect at a call, so the later calls run the copy with no counter at
+  optimised speed. A counter on every trip would cost a tight loop about a third of its
+  optimised time. If the optimised code is not ready by the switch, that one call runs at the
+  baseline tier, which is the behaviour without the step, never worse.
+- **Kept out of line:** the step stages the chunk set with the module, and `optRungArgv` marks
+  every chunk `--no-inline`; binaryen inlines a single-caller function whatever loops it holds.
+  The marks are the chunk set with `runOnceHotCallees` of the chunked module: there the hot
+  callees of run-once code are the outermost chunks and the callees of any loop left in place.
+- **Place in the chain:** after the escape step's restore and before the rung's argument list, so
+  no later step renames, twins or inlines a chunk.
+- **Types and names:** a chunk's function type reuses an existing singleton function type or is
+  appended as its own implicit rec group, so no existing group changes identity. A chunk is
+  appended after every function and named from its parent with a suffix holding no `*` or `?`, so
+  a trap reads as the parent and binaryen's wildcards cannot match it.
+- **Moves:** the step reports each moved byte range, as the multi-value step does, so a source
+  map follows a chunked loop to its line. An output that does not validate is dropped and the
+  chain continues on the input, as for the multi-value step.
+- **Target:** the step runs at `-O` and `-O3` for every module except one compiled in memory for
+  the host's own wasmtime run. The host reports that as an engine fact, one option bit of
+  `optPipeStart` (`O_ENGINE_WASMTIME`), part of the chain's cache key; the seed decides.
+  Coordinator's ruling: a built module's consumers are mostly JavaScript hosts, and wasmtime pays
+  the counter without having the class, so the one build whose engine is known to be wasmtime does
+  not chunk; no opt-out flag until a consumer of a built module on wasmtime asks for one.
+  `$VL_OPT_NO_CHUNK` is a test instrument, like `$VL_OPT_NO_INLINE`, not a consumer opt-out.
+
+## Entry points
+
+- `compiler/opt_pipe.vl:optPipeStart`: the chain the step joins.
+- `compiler/opt_scan.vl:optRungArgv`: the `--no-inline` marks.
+- `compiler/opt_scan.vl:runOnceSet`: run-once code.
+- `compiler/wasm_write.vl:wmRead`: the module model the step edits.
+
+## How it is built
+
+1. The step reads the module, computes `runOnceSet` and, per run-once function, its outermost
+   loops; for each, the carried locals and exits above, the chunk's type and body (the loop's
+   bytes with locals renumbered and exits rewritten to its wrapper blocks), the chunk's own inner
+   loops made drivers, then the two copies with the counter in one, and the driver in its place.
+2. `optRungArgv` reads the staged chunk set for its marks.
+3. The host sets `O_ENGINE_WASMTIME` for an in-memory wasmtime run and keys the chain's cache on
+   it.
+
+## How it is checked
+
+`tests/vl-opt/release_chunk.test.vl`: fixtures for each exit kind, nesting, carried references
+and floats, built at both rungs with the step and with `$VL_OPT_NO_CHUNK`; both print the
+fixture's log, the chunked module holds a named chunk and its counter, and the control holds
+none. The shape suites (`release_shape`, `release_loops`, `release_melt`, `release_inline`,
+`view_bounds_shape`) build with `$VL_OPT_NO_CHUNK`: they pin the optimiser's own choices, and a
+chunk adds a function and carried values by design.
+
+## Status and gaps
+
+- Built only at the `-O` and `-O3` rungs, since a default build has no step after emit. The step
+  that removes the gap: once every local the lowering addresses is the IR's own, a chunk is an IR
+  unit emitted at every rung, and this step is deleted.
+- `O_ENGINE_WASMTIME` is deleted when engine choice is the seed's own policy (thin-host's
+  `CMD_RUN_MODULE` engine argument), since the seed then reads its own choice.
+- A loop with an exact-reference slot, more values than V8 allows, or in a function with a
+  legacy `try` stays in place with its nest, at baseline.
+- A long loop in a function the program calls a few times, from a loop, is not covered: its first
+  call runs at baseline. Widening the predicate to every loop would cost every engine the counter.
+
+## Open questions
+
+None.

@@ -8141,7 +8141,12 @@ fn inline_fault() -> u32 {
 
 /// `optPipeStart`'s option bits (`O_*` in `compiler/opt_pipe.vl`), from the build's flags and
 /// the variables the `-O` chain reads.
-fn opt_pipe_options(names: bool, stable_layout: bool, map: bool) -> Result<i32> {
+fn opt_pipe_options(
+    names: bool,
+    stable_layout: bool,
+    map: bool,
+    engine_wasmtime: bool,
+) -> Result<i32> {
     let set = |n: &str| std::env::var_os(n).is_some_and(|v| !v.is_empty());
     let on = |n: &str| std::env::var_os(n).is_some_and(|v| !v.is_empty() && v != "0");
     let roundtrip = match std::env::var("VL_OPT_ROUNDTRIP")
@@ -8169,6 +8174,8 @@ fn opt_pipe_options(names: bool, stable_layout: bool, map: bool) -> Result<i32> 
         (set("VL_OPT_FLAT_DUMP"), 16384),
         (set("VL_OPT_MV_DUMP"), 32768),
         (set("VL_OPT_ESCAPE_DUMP"), 65536),
+        (engine_wasmtime, 131072),
+        (set("VL_OPT_NO_CHUNK"), 262144),
     ];
     Ok(bits
         .iter()
@@ -8553,7 +8560,7 @@ static RUN_BUILD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 /// The module `vl build` writes for source file `file` under `vl run`'s build flags (`-O`,
 /// `-O3`, `--names`, `--no-validate`) and its link flags, read back for the run. A build the
 /// compiler refuses fails here exactly as `vl build` does.
-fn run_built(file: &str, cl: &CommandLine) -> Result<Vec<u8>> {
+fn run_built(file: &str, cl: &CommandLine, engine_wasmtime: bool) -> Result<Vec<u8>> {
     let out = std::env::temp_dir().join(format!(
         "vl-run-{}-{}.wasm",
         std::process::id(),
@@ -8585,6 +8592,7 @@ fn run_built(file: &str, cl: &CommandLine) -> Result<Vec<u8>> {
         opt,
         low_memory: None,
         link,
+        engine_wasmtime,
     };
     RUN_BUILD.store(true, std::sync::atomic::Ordering::Relaxed);
     let built = build_cmd(&opts).and_then(|()| {
@@ -8654,7 +8662,7 @@ fn run_cmd(cl: &CommandLine) -> Result<()> {
     // A build flag runs the module `vl build` writes; the seed refused one without a source
     // file to build.
     if let (true, Some(f)) = (cl.has("build"), &file) {
-        let built = run_built(f, cl)?;
+        let built = run_built(f, cl, js.is_none())?;
         if let Some(js) = &js {
             return js_engine::run(js, &built);
         }
@@ -11631,6 +11639,8 @@ struct BuildOpts {
     opt: Option<&'static str>,
     low_memory: Option<i64>,
     link: LinkOpts,
+    /// The module is for this process's own wasmtime run, not a file another host reads.
+    engine_wasmtime: bool,
 }
 
 impl BuildOpts {
@@ -11653,6 +11663,7 @@ impl BuildOpts {
             },
             low_memory: cl.num("low-memory"),
             link: LinkOpts::of(cl),
+            engine_wasmtime: false,
         }
     }
 }
@@ -11857,7 +11868,10 @@ fn build_cmd(o: &BuildOpts) -> Result<()> {
         let seed = compiler_hash(&compiler)
             .map(|h| hex(&h))
             .unwrap_or_default();
-        let options = format!("{flag}\0{names}\0{low_memory:?}\0{stable_layout}\0{seed}");
+        let engine_wasmtime = o.engine_wasmtime;
+        let options = format!(
+            "{flag}\0{names}\0{low_memory:?}\0{stable_layout}\0{engine_wasmtime}\0{seed}"
+        );
         let action = opt_cache_action(
             &bytes,
             options,
@@ -11885,7 +11899,8 @@ fn build_cmd(o: &BuildOpts) -> Result<()> {
             };
             // The compiler runs the steps before the rung, in order: the inline-record step, the
             // multi-value step and the escape step (docs/internals/optimizer-in-vl.md).
-            let options = opt_pipe_options(names, stable_layout, map.is_some())?;
+            let options =
+                opt_pipe_options(names, stable_layout, map.is_some(), engine_wasmtime)?;
             let argv = phase!(
                 "opt.pipeline",
                 opt_pipeline(
