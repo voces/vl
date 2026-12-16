@@ -125,6 +125,7 @@ line says how much.
 | [`ir-closed`](ir-closed/README.md) | the IR builder reads only types and rows; lowering is exhaustive over op × rep kind | partial |
 | [`ir-verify`](ir-verify.md) | every IR move and declared slot is checked against the destination's rep | partial |
 | [`member-call`](member-call.md) | a member call has one callee per site and receiver type, decided once by the checker and read by every later pass | partial |
+| [`global-reach`](global-reach.md) | a function, or a pure scalar or list global, is emitted only when reached code reads it | partial |
 | [`std-resolve`](std-resolve.md) | `std:` resolves from exactly one root per compilation | built |
 | [`host-floor`](host-floor.md) | every host-floor import is one `FS_FLOOR` row; each host provides exactly the rows' names, with their signatures, and nothing else | partial |
 | [`fmt`](fmt.md) | `vl fmt` changes layout only: the output keeps the input's tokens and every comment's anchor, and is its own fixed point | partial |
@@ -157,6 +158,7 @@ line says how much.
 | [`phase-life`](proposals/phase-life.md) | every compiler table is released at the entry of the phase after its last reading phase, through the per-compile reset's registry; a read after release traps | planned |
 | [`write-sites`](proposals/write-sites.md) | every write to a place reaches every analysis that reads writes, through one enumeration of write sites and carriers | planned |
 | [`shape-walk`](proposals/shape-walk.md) | a shape function compiles to ordinary `inst` instances: its type match is decided at the key, an untaken arm is dead there, and a field walk is one sub-key per field | planned |
+| [`findings`](proposals/findings.md) | a finding is decided once, by the phase that decides the fact its condition reads, and its severity is a function of its code | planned |
 | [`home-methods`](home-methods.md) | a built-in head's home module is its STD1 module, so a list's or a string's method call nothing in scope takes finds its std export with no import | built |
 | [`field-defaults`](proposals/field-defaults.md) | a field's default is part of the record type's structure, read only by an object literal | deferred |
 | [`for-patterns`](for-patterns.md) | a pattern is a spelling of field reads of one value: each name bound as its plain spelling would be | partial |

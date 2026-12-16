@@ -93,13 +93,10 @@ closes (survey of 2026-12-16):
 | `scripts/probe-rollback-census.ts` | by hand; D18231's instrument | the `probeRollbackArm` export and its row reads |
 | `scripts/shared-instance-diff.ts` | `sweep.yml` | one JS instance reused across compiles, the LSP's and playground's contract |
 
-Shell scripts follow the same rule ("all code that can be VL is VL"). Three kinds wait:
+Shell scripts follow the same rule ("all code that can be VL is VL"). Two kinds wait:
 - CI jobs without vl: `ci-needs.sh`, `ci-verdict.sh`, `early-base-status.sh`, `ci-merge-base.sh`,
   `seed-surface.sh`, `matrix-select.sh` and `ci-bisect.sh`. The published-host setup costs more
   than it saves (coordinator ruling, 2026-12-16).
-- A script that writes diagnostics to stderr while its stdout is consumed or pinned:
-  `seed-lineage.sh` and `queue-candidate.sh`, until a VL program has stderr
-  ([D19615](inventory/D19615.md)).
 - Cleanup on interrupt, a lock file, or concurrent spawn: the eleven scripts
   [D19614](inventory/D19614.md) lists, which [D19609](inventory/D19609.md) also binds.
 

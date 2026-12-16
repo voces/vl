@@ -2,7 +2,7 @@
 # Source it: `. scripts/lib/host-stamp.sh`, then `host_stamp_mismatch <host-binary> <tree-root>...`.
 # Kind: lib
 # Siblings: scripts/lib/common.vl is VL helpers for the ported scripts; this is one bash predicate
-# over the stamp scripts/fetch-host.sh writes beside the host, shared by land-check, refresh and the gate.
+# over the stamp scripts/fetch-host.sh writes beside the host, shared by refresh and the gate.
 
 # Returns 0 and prints `<stamp12> <tree12>` when `<host>.src-sha256` names the host sources of none of the
 # given trees (each a directory holding scripts/fetch-host.sh): the host is stale. A host is fresh when it
@@ -22,11 +22,4 @@ host_stamp_mismatch() {
   done
   [ -n "$first" ] || return 1
   echo "${have:0:12} ${first:0:12}"
-}
-
-# Prints the first line of `<log>` that says the host itself could not load or run a module (an
-# `Error:` line, an unknown or unsupported import): the cause of a run that has only a backtrace to
-# show. Returns 1 when there is none.
-host_load_error() {
-  grep -m1 -E '^Error: |unknown import|unsupported import|undefined import' "$1"
 }

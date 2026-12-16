@@ -375,7 +375,7 @@ const main = async (): Promise<void> => {
   const lspCode = await bundleCore("src/lspAdapter.ts");
   const lsp = await importBundle(lspCode) as typeof import("./src/lspAdapter.ts");
 
-  const src = `let x = 41\nlet _unused = 1\nprint(x + 1)\n`;
+  const src = `let x = 41\nlet unused = 1\nprint(x + 1)\n`;
 
   // Every LSP feature now runs on the wasm checker the page injects via `initLsp`
   // — diagnostics included (seed `check` + `lint`). Headless we build the checker
@@ -389,8 +389,8 @@ const main = async (): Promise<void> => {
   } else {
     lsp.initLsp(checker);
 
-    // Diagnostics: the unused `_unused` binding is a lint hint tagged
-    // `unnecessary` (the greyed-out lint the editor surfaces).
+    // Diagnostics: the unused `unused` binding is a lint tagged `unnecessary` (the greyed-out
+    // lint the editor surfaces); a `_`-named one gets no finding (diagnostics.md D3.2).
     const diags = await lsp.diagnostics(src);
     const unused = diags.find((d) => d.tags?.includes("unnecessary"));
     if (!unused) {

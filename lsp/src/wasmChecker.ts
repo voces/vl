@@ -2167,7 +2167,44 @@ export const createWasmChecker = (
         },
       });
     }
-    return diags;
+    return diags.concat(readFindings(exp, source));
+  };
+
+  // Read the checker's finding table (`rcoalCount`/`rcoal*`/`findingSev*`): the entry module's
+  // warnings, infos and hints whose condition reads a checked fact, each with the severity its
+  // code gives in the seed. An older seed lacks the table and yields none.
+  const readFindings = (exp: Exports, source: string): VLDiagnostic[] => {
+    if (
+      typeof exp.rcoalCount !== "function" ||
+      typeof exp.findingSevLen !== "function" ||
+      typeof exp.rcoalCodeLen !== "function" ||
+      typeof exp.rcoalModuleAt !== "function"
+    ) {
+      return [];
+    }
+    const cols = columnMap(source);
+    const out: VLDiagnostic[] = [];
+    const n = exp.rcoalCount();
+    for (let i = 0; i < n; i++) {
+      if (exp.rcoalModuleAt(i) !== 0) continue; // entry module only
+      const sev = readString(exp.findingSevLen(i), (j) => exp.findingSevByte(i, j));
+      if (sev.length === 0) continue;
+      const line = exp.rcoalLineAt(i); // 1-based
+      const lspLine = line > 0 ? line - 1 : 0;
+      const startChar = line > 0 ? cols.toUtf16(lspLine, exp.rcoalColAt(i)) : 0;
+      const endChar = line > 0 ? cols.toUtf16(lspLine, exp.rcoalEndAt(i)) : 0;
+      out.push({
+        message: readString(exp.rcoalMsgLen(i), (j) => exp.rcoalMsgByte(i, j)),
+        severity: asSeverity(sev),
+        source: "vl",
+        code: readString(exp.rcoalCodeLen(i), (j) => exp.rcoalCodeByte(i, j)),
+        range: {
+          start: { line: lspLine, character: startChar },
+          end: { line: lspLine, character: endChar },
+        },
+      });
+    }
+    return out;
   };
 
   const check = async (

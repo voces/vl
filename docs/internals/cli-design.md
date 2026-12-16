@@ -1069,6 +1069,7 @@ The whole table. The VL side names the codes it picks as `CliExit` in `compiler/
 | 2 | usage — unparseable command line, unreadable input | `arg_error`, `cliUsageErr` |
 | 3 | `vl fmt` only: the formatted output failed to re-parse | `cli.vl` |
 | 70 | **the COMPILER itself crashed**, or `vl check --codegen` emitted a module the engine refused | `report` / `EXIT_COMPILER_BUG`; `cliCheckExit` |
+| 141 | `vl run` only: the program's standard output reader went away (STD3.6) | the host's `stdout_or_stop` / `EXIT_STDOUT_CLOSED` |
 
 **70 exists because a trap does not say which module raised it.** Two wasm modules
 are live in a `vl run`: the seed the host loaded as the compiler, and the module it

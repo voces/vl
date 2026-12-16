@@ -1,0 +1,460 @@
+// The architecture and phase-state ratchets against this tree's base (rules-ratchets.md): HEAD's
+// counters (scripts/arch-ratchets.vl, scripts/phase-state-census.vl) read the base's tree and this
+// one, and a row that rose must be named, with its exact rise, by an entry this change adds under
+// scripts/ratchet-ledger.d/. No committed baseline: the base is measured, so two changes never
+// edit one shared line.
+// Kind: ratchet
+// Siblings: scripts/fnrep-holds-check.sh grades the FNREP holds with a shadow build per side; this
+// reads text counters with no compile.
+//
+//     vl run scripts/arch-ratchets-check.vl [-- <vl run flags, e.g. --compiler build/vl-compiler.wasm>]
+//     RATCHET_BASE=HEAD^1 ...       a master push: its own first parent
+//     RATCHET_BASE_REF=<branch> ... a stacked PR: its base branch
+//     -- --base-ref                 print the base branch it would use
+//     -- --guard-ok <dir>           exit 0 when the cleanup may remove <dir>
+//     -- --entries <base>           the ledger entries a change adds over <base>
+//     -- --resolve [--compiler P]   print the base and compiler, then stop
+//
+// The base is scripts/ci-merge-base.sh's merge-base with `$RATCHET_BASE_REF` (default master; a
+// stacked PR names its parent, so the parent's entries and rises are the parent's); run `git fetch
+// origin <ref>` first locally (a stale ref is a valid base, only an older one). Run it from the
+// checkout root.
+
+import { Utf8Error, programArgs } from "std:args"
+import { stderr, stdout, write, writeLine } from "std:io"
+import {
+  IoError,
+  appendFile,
+  listDir,
+  pathExists,
+  removeTree,
+  stat,
+  writeFile,
+} from "std:fs"
+import { EnvOverride, ProcessOutput, exit, runProgramWith } from "std:process"
+import { decodeUtf8Unchecked } from "std:bytes"
+import { encodeUtf8 } from "std:utf8"
+import { endsWith, join, replaceAll, split, startsWith } from "std:str"
+import { sort } from "std:array"
+import { envOr, isDir } from "./lib/common"
+
+// The scratch directory this run made, removed on every way out: VL has no exit trap (D19614).
+let work = ""
+// `VL_COMPILER_WASM` once the compiler is resolved, passed to every program started after.
+let childEnv: EnvOverride[] = []
+
+function quit(code: i32): never {
+  if work != "" && guardOk(work) { removeTree(work) }
+  exit(code)
+}
+
+// A shell `$(...)`: the text with every trailing newline removed.
+function subst(s: string): string {
+  let n = s.length
+  while n > 0 && s[n - 1] == 10 { n = n - 1 }
+  return s.slice(0, n)
+}
+
+function text(b: u8[]): string { return decodeUtf8Unchecked(b, 0, b.length) }
+
+// `cmd args` in `cwd` (null: this one) with `extra` set over the child environment. A program that
+// cannot start answers 127, as the shell's does, after saying why.
+function spawnWith(
+  cmd: string,
+  args: string[],
+  cwd: string | null,
+  extra: EnvOverride[],
+  input: u8[] | null,
+): ProcessOutput {
+  const env: EnvOverride[] = []
+  for e in childEnv { env.push(e) }
+  for e in extra { env.push(e) }
+  const r = runProgramWith(cmd, args, { cwd: cwd, stdin: input, env: env })
+  if r is IoError {
+    stderr.writeLine("arch-ratchets: could not start " + cmd + ": " + r.msg)
+    return { code: 127, stdout: [], stderr: [], cpuMicros: null }
+  }
+  return r
+}
+
+function spawn(cmd: string, args: string[]): ProcessOutput {
+  return spawnWith(cmd, args, null, [], null)
+}
+
+// The child's stderr passed on byte for byte.
+function passErr(r: ProcessOutput) {
+  if r.stderr.length > 0 { stderr.write(text(r.stderr)) }
+}
+
+// `cmd args` whose failure stops this run with its exit code, its stderr passed on.
+function must(cmd: string, args: string[]): ProcessOutput {
+  const r = spawn(cmd, args)
+  passErr(r)
+  if r.code != 0 { quit(r.code) }
+  return r
+}
+
+// The cleanup removes only a directory this script made with mktemp (SAFETY RULE, 2026-12-04).
+function guardOk(d: string): boolean {
+  let t = envOr("TMPDIR", "")
+  if t == "" { t = "/tmp" }
+  if endsWith(t, "/") { t = t.slice(0, t.length - 1) }
+  const pre = t + "/vl-ratchet."
+  if !startsWith(d, pre) { return false }
+  const rest = d.slice(pre.length, d.length)
+  if rest == "" || rest.indexOf("/") >= 0 || rest.indexOf("..") >= 0 {
+    return false
+  }
+  return isDir(d)
+}
+
+// The ledger entries this tree adds over `rev`: files present here and absent there.
+function entriesAdded(rev: string): string[] {
+  const dir = "scripts/ratchet-ledger.d"
+  const out: string[] = []
+  if !isDir(dir) { return out }
+  const names = listDir(dir)
+  if names is IoError { return out }
+  const files: string[] = []
+  for n in names {
+    if endsWith(n, ".txt") && !startsWith(n, ".") {
+      const e = pathExists(dir + "/" + n)
+      if e is boolean && e { files.push(dir + "/" + n) }
+    }
+  }
+  sort(files, (a: string, b: string) => a < b)
+  if files.length == 0 { return out }
+  const ask: string[] = []
+  for f in files { ask.push(rev + ":" + f + "\n") }
+  const r = spawnWith(
+    "git",
+    ["cat-file", "--batch-check"],
+    null,
+    [],
+    encodeUtf8(join(ask, "")),
+  )
+  const answers = split(text(r.stdout), "\n")
+  let k = 0
+  while k < files.length {
+    let a = ""
+    if k < answers.length { a = answers[k] }
+    if r.code != 0 || endsWith(a, " missing") || endsWith(a, " ambiguous") {
+      out.push(files[k])
+    }
+    k = k + 1
+  }
+  return out
+}
+
+// Whether `name` is an executable file on `$PATH`, as `command -v` finds it.
+function onPath(name: string): boolean {
+  for d in split(envOr("PATH", ""), ":") {
+    let dir = d
+    if dir == "" { dir = "." }
+    const st = stat(dir + "/" + name)
+    if !(st is IoError) && st.kind == "file" && (st.mode & 73) != 0 {
+      return true
+    }
+  }
+  return false
+}
+
+// `owner/name` of a GitHub remote URL, as `sed -nE 's#.*github\.com[:/]([^/]+/[^/]+)$#\1#p'`.
+function slugOf(url: string): string {
+  const host = "github.com"
+  let p = url.length - host.length - 1
+  while p >= 0 {
+    if url.slice(p, p + host.length) == host {
+      const sep = url[p + host.length]
+      if sep == 58 || sep == 47 {
+        const rest = url.slice(p + host.length + 1, url.length)
+        const parts = split(rest, "/")
+        if parts.length == 2 && parts[0] != "" && parts[1] != "" { return rest }
+      }
+    }
+    p = p - 1
+  }
+  return ""
+}
+
+// The branch the base is measured from, as CI picks it: `$RATCHET_BASE_REF` (CI passes the PR's
+// base branch), else `git config branch.<branch>.vl-base`, else the open PR's base branch (`gh`,
+// when installed), else master. A stacked branch so grades against its parent locally too. With no
+// `origin` remote, `--base-ref` exits with git's code and the main run takes master, as the shell
+// script's `set -e` did outside and inside a command substitution.
+function baseRef(strict: boolean): string {
+  const env = envOr("RATCHET_BASE_REF", "")
+  if env != "" { return env }
+  const b = spawn("git", ["symbolic-ref", "--quiet", "--short", "HEAD"])
+  if b.code != 0 { return "master" }
+  const br = subst(text(b.stdout))
+  const cfg = subst(
+    text(
+      spawn("git", ["config", "--get", "branch." + br + ".vl-base"]).stdout,
+    ),
+  )
+  if cfg != "" { return cfg }
+  const u = spawn("git", ["remote", "get-url", "origin"])
+  if u.code != 0 && strict { quit(u.code) }
+  let slug = ""
+  for line in split(text(u.stdout), "\n") {
+    const s = slugOf(line)
+    if s != "" { slug = s }
+  }
+  if endsWith(slug, ".git") { slug = slug.slice(0, slug.length - 4) }
+  if slug != "" && onPath("gh") {
+    const owner = split(slug, "/")[0]
+    const r = spawn(
+      "timeout",
+      [
+        "20",
+        "gh",
+        "api",
+        "repos/\{slug}/pulls?head=\{owner}:\{br}&state=open",
+        "--jq",
+        ".[0].base.ref // empty",
+      ],
+    )
+    const pr = subst(text(r.stdout))
+    if pr != "" { return pr }
+  }
+  return "master"
+}
+
+function absolute(root: string, p: string): string {
+  if startsWith(p, "/") { return p }
+  return root + "/" + p
+}
+
+// `git archive args | tar -x -C dir`, failing as the pipeline does under `pipefail`.
+function extract(args: string[], dir: string) {
+  const a = spawn("git", args)
+  passErr(a)
+  const t = spawnWith("tar", ["-x", "-C", dir], null, [], a.stdout)
+  passErr(t)
+  if t.code != 0 { quit(t.code) }
+  if a.code != 0 { quit(a.code) }
+}
+
+// The reading of one tree into `out`: the arch counters run from the tree, then the phase-state
+// census over it. Its exit code, 0 when both ran clean.
+function reading(
+  vl: string,
+  here: string,
+  args: string[],
+  tree: string,
+  out: string,
+): i32 {
+  writeFile(out, [])
+  const a = ["run", here + "/arch-ratchets.vl"]
+  for x in args { a.push(x) }
+  a.push("--")
+  a.push("--tsv")
+  const r = spawnWith(vl, a, tree, [{ name: "VL_BIN", value: vl }], null)
+  appendFile(out, r.stdout)
+  passErr(r)
+  if r.code != 0 { return r.code }
+  const c = ["run", here + "/phase-state-census.vl"]
+  for x in args { c.push(x) }
+  c.push("--")
+  c.push("--tsv")
+  c.push("--root")
+  c.push(tree)
+  const p = spawn(vl, c)
+  appendFile(out, p.stdout)
+  passErr(p)
+  return p.code
+}
+
+function catFile(path: string) {
+  const r = spawn("cat", [path])
+  if r.stdout.length > 0 { stdout.write(text(r.stdout)) }
+}
+
+function usageGap(flag: string, what: string): never {
+  stderr.writeLine("arch-ratchets-check: " + flag + " takes " + what)
+  exit(1)
+}
+
+function main() {
+  const argv = programArgs()
+  if argv is Utf8Error {
+    stderr.writeLine("arch-ratchets-check: the arguments are not UTF-8")
+    exit(2)
+  }
+  let first = ""
+  if argv.length > 0 { first = argv[0] }
+  if first == "--guard-ok" {
+    if argv.length < 2 || argv[1] == "" {
+      usageGap("--guard-ok", "a directory")
+    }
+    if guardOk(argv[1]) { exit(0) }
+    exit(1)
+  }
+  if first == "--base-ref" {
+    print(baseRef(true))
+    exit(0)
+  }
+  if first == "--entries" {
+    let rev = ""
+    if argv.length < 2 || argv[1] == "" {
+      stderr.writeLine("arch-ratchets-check: --entries takes a commit")
+    } else {
+      const r = spawn("git", ["rev-parse", "--verify", argv[1] + "^{commit}"])
+      passErr(r)
+      rev = subst(text(r.stdout))
+    }
+    for f in entriesAdded(rev) { print(f) }
+    exit(0)
+  }
+
+  const root = subst(text(must("sh", ["-c", "pwd"]).stdout))
+  const here = root + "/scripts"
+  let vl = envOr("VL_BIN", "")
+  if vl == "" { vl = root + "/scripts/vl-host/target/release/vl" }
+  vl = absolute(root, vl)
+  // The flags pass to both readings. The base one runs from a tree with no build/, so the
+  // compiler is made absolute and exported: every nested `vl` (the template count, the census)
+  // resolves it.
+  const args: string[] = []
+  let compiler = envOr("VL_COMPILER_WASM", "")
+  if compiler == "" { compiler = root + "/build/vl-compiler.wasm" }
+  let i = 0
+  while i < argv.length {
+    if argv[i] == "--compiler" && i + 1 < argv.length {
+      compiler = argv[i + 1]
+      i = i + 2
+    } else {
+      args.push(argv[i])
+      i = i + 1
+    }
+  }
+  compiler = absolute(root, compiler)
+  childEnv = [{ name: "VL_COMPILER_WASM", value: compiler }]
+  args.push("--compiler")
+  args.push(compiler)
+  const ref = baseRef(false)
+  // A base branch this clone has not fetched yet (a stacked PR's parent) is fetched, narrowly.
+  const named = envOr("RATCHET_BASE", "")
+  if named == "" {
+    const v = spawn(
+      "git",
+      [
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        "origin/" + ref + "^{commit}",
+      ],
+    )
+    if v.code != 0 {
+      spawn(
+        "git",
+        [
+          "fetch",
+          "--no-tags",
+          "origin",
+          "+" + ref + ":refs/remotes/origin/" + ref,
+        ],
+      )
+    }
+  }
+  let base = named
+  if base == "" {
+    base = subst(text(must(here + "/ci-merge-base.sh", [ref]).stdout))
+  }
+  if base == "" {
+    print(
+      "arch-ratchets: no base (no merge-base with origin/"
+        + ref
+        + "; any fetch failure is printed above); set RATCHET_BASE",
+    )
+    quit(2)
+  }
+  // A named base (a master push's HEAD^1) a shallow checkout lacks is fetched, narrowly.
+  const have = spawn(
+    "git",
+    ["rev-parse", "--verify", "--quiet", base + "^{commit}"],
+  )
+  if have.code != 0 {
+    const sh = spawn("git", ["rev-parse", "--is-shallow-repository"])
+    passErr(sh)
+    if subst(text(sh.stdout)) == "true" {
+      const h = spawn("git", ["rev-parse", "HEAD"])
+      passErr(h)
+      spawn(
+        "git",
+        [
+          "fetch",
+          "--no-tags",
+          "--deepen=1",
+          "origin",
+          "+" + subst(text(h.stdout)) + ":refs/remotes/ci/head",
+        ],
+      )
+    }
+  }
+  base = subst(
+    text(must("git", ["rev-parse", "--verify", base + "^{commit}"]).stdout),
+  )
+  if args.length > 0 && args[0] == "--resolve" {
+    print("base \{base}\nref \{ref}\ncompiler \{compiler}")
+    quit(0)
+  }
+
+  let tmp = envOr("TMPDIR", "")
+  if tmp == "" { tmp = "/tmp" }
+  work = subst(text(must("mktemp", ["-d", tmp + "/vl-ratchet.XXXXXX"]).stdout))
+  // HEAD's scripts (the counters and every helper they import) over the base's measured inputs,
+  // so both readings run one counter.
+  must("mkdir", ["-p", work + "/tree"])
+  extract(
+    [
+      "archive",
+      "HEAD",
+      "scripts",
+      ":(exclude)scripts/silent-sweep",
+      ":(exclude)scripts/capability-probes",
+    ],
+    work + "/tree",
+  )
+  extract(
+    ["archive", base, "compiler", "scripts/late-tags-baseline.txt"],
+    work + "/tree",
+  )
+  if reading(vl, here, args, work + "/tree", work + "/base.tsv") != 0 {
+    print("arch-ratchets: the base reading (" + base + ") failed")
+    catFile(work + "/base.tsv")
+    quit(1)
+  }
+  if reading(vl, here, args, root, work + "/head.tsv") != 0 {
+    print("arch-ratchets: the head reading failed")
+    catFile(work + "/head.tsv")
+    quit(1)
+  }
+
+  const entries = entriesAdded(base)
+  print(
+    "arch-ratchets: base \{base} (origin/\{ref}); entries this change adds: \{entries.length}",
+  )
+  // The file a rise is named in: this branch's, `/` read as `-`; with no branch, the placeholder.
+  const b = spawn("git", ["symbolic-ref", "--quiet", "--short", "HEAD"])
+  let br = subst(text(b.stdout))
+  if b.code != 0 {
+    let gh = envOr("GITHUB_HEAD_REF", "")
+    if gh == "" { gh = "<branch>" }
+    br = subst(text(b.stdout) + gh)
+  }
+  const ledger = "scripts/ratchet-ledger.d/" + replaceAll(br, "/", "-") + ".txt"
+  const c = ["run", here + "/arch-ratchets.vl"]
+  for x in args { c.push(x) }
+  for x in ["--", "--compare", work + "/base.tsv", work + "/head.tsv", "--ledger", ledger] {
+    c.push(x)
+  }
+  for e in entries { c.push(e) }
+  const r = spawn(vl, c)
+  if r.stdout.length > 0 { stdout.write(text(r.stdout)) }
+  passErr(r)
+  quit(r.code)
+}
+
+main()

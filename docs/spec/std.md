@@ -250,6 +250,7 @@ marked *(type)* is a type; *(re)* means the module re-exports it from the module
 | `std:fmt` | numbers as text, and parsing them back | `toString`, `toStringInto`, `padLeft`, `parseI64`, `parseI32`, `toFixed`, `parseF64`; `join`, `repeat`, `split` *(re, std:str)* |
 | `std:fs` | files and directories | `IoError`, `IoResult`, `FileKind`, `FileStat` *(types)*; `EACCES`, `EEXIST`, `EILSEQ`, `EINVAL`, `EIO`, `EISDIR`, `ENOENT`, `ENOSPC`, `ENOTDIR`, `EPERM`; `errnoName`, `readFile`, `readTextFile`, `readFileRange`, `fileSize`, `readFileInto`, `readFileRangeInto`, `writeFile`, `writeFileRange`, `appendFile`, `writeTextFile`, `appendTextFile`, `listDir`, `ensureDir`, `removeTree`, `removeFile`, `pathKind`, `pathExists`, `stat`; `Buf` *(re, std:buffer)*, `Instant` *(re, std:date)* |
 | `std:hash` | SHA-256, HMAC-SHA-256, a fast non-cryptographic 64-bit hash, constant-time comparison | `Sha256` *(type and constructor)*, `update`, `digest`, `sha256`, `hmacSha256`, `constantTimeEquals`, `xxh64` |
+| `std:io` | this program's standard output and error as values written to ([STD3.6](#std3-6)) | `Stream` *(type)*; `stdout`, `stderr`, `write`, `writeLine` |
 | `std:json` | RFC 8259 JSON as a VL value tree | `Json`, `JsonError` *(types)*, `toJson`, `parseJson` |
 | `std:map` | updating a map entry in place | `update` |
 | `std:math` | deterministic trig, length, exp, log and pow, equal on every host; the numeric intrinsics by their plain names (a NaN's bits from one are the engine's) | `PI`, `INFINITY`, `NAN`, each a constant at its use's width ([expressions.md §E9.1](expressions.md#e9-1)); `hypot`, `atan2`, `atan`, `asin`, `acos`, `sin`, `cos`, `sinPi`, `cosPi`, `exp`, `log`, `pow`, `clamp`, `mix`, `smoothstep`, each generic over `f64` and `f32`; the 24 numeric intrinsics of [modules.md §M5.3](modules.md#m5-3), each under its ambient name *(re, vl:intrinsics, from `__name__`)* |
@@ -379,3 +380,74 @@ if bad is IoError { print(errnoName(bad.code)) } // prints EINVAL (invalid argum
 > are all visible at the call: an ordered edit list rather than a map (the caller owns the order,
 > and a map would be a second type for one use), bytes rather than a string so input need not be
 > UTF-8, and `null` rather than `0` for an unmeasured time so it cannot be mistaken for a fast one.
+
+<a id="std3-6"></a>**STD3.6** `std:io` names the program's two standard streams as values of `Stream`, a
+`new i32` ([functions.md §T10.2](functions.md#t10-2)): `stdout`, the stream `print` writes, and
+`stderr`, the stream for what is not the program's output (a diagnostic, a refusal or progress).
+`s.write(v)` writes `v`'s text and nothing after it; `s.writeLine(v)` writes the text and a
+newline. The text is what the hole in `"\{v}"` renders ([lexical.md §L7.3a](lexical.md#l7-3a)), so
+`v` is any value a hole takes and nothing else: `stdout.writeLine(v)` writes exactly what
+`print(v)` prints for a string, a number or a `boolean`, and a value of a declared type, a `new`
+type included, needs its module's `toString(self: T)`. Each stream keeps the order of the writes
+made to it, and everything written to `stdout`, by `print` too, is out before any later write to
+`stderr`, so on one terminal the streams interleave in call order, partial lines included.
+`print` is unchanged, and `stdout.writeLine` is a second spelling of it for a string, a number or
+a `boolean`, chosen so that a function can take its destination as a value; `print` stays the
+ambient one-line form. A write to `stderr` that cannot be made is dropped: it never traps and
+answers nothing. When a write to `stdout` fails, by `print` or a `stdout` write, the program
+ends: quietly with exit 141 when its reader has gone (a closed pipe), and otherwise (a full
+device) with the reason on standard error and exit 1 ([diagnostics.md §D5.1](diagnostics.md#d5-1)).
+**[planned]** A `Stream` is made only by `std:io`; `7 as Stream` outside it is refused.
+
+```vl
+import { stderr, stdout, write, writeLine } from "std:io"
+
+type Meters = new f64
+function toString(self: Meters): string { return "\{self as f64} m" }
+const m: Meters = 2.5
+stdout.write("length: ")
+stdout.writeLine(m) // prints length: 2.5 m
+stderr.writeLine("used the default unit") // to standard error, not the output
+```
+
+```vl
+import { stderr, writeLine } from "std:io"
+
+type Feet = new f64
+const f: Feet = 3.0
+stderr.writeLine(f) // refused: an interpolation hole is `string`, … — this one is Feet
+```
+
+```vl
+import { stderr, writeLine } from "std:io"
+
+stderr.writeLine([1]) // refused: an interpolation hole is `string`, … — this one is i32[]
+```
+
+```vl
+let i = 0
+while i < 1000000 {
+  print(i)
+  i = i + 1
+}
+```
+
+`vl run` on this program, piped to `head -1`, prints `0` and exits 141; with its output sent to
+`/dev/full` it writes `vl: cannot write the program's standard output: …` to standard error and
+exits 1.
+
+> Status: a forged `Stream` is admitted today, and a write to it is dropped (D19671). The plain JS
+> loader's sinks take lines, so it ends a partial line when `stderr` is written or the program ends
+> (D19676).
+
+> Why: A script whose output is consumed (a pipe, `$(...)`, a `--json` mode) needs a second
+> stream, and a stream as a value lets a function take its destination, as Rust's `Write` and Go's
+> `io.Writer` do and OCaml's `output_string stdout` beside `print_string`, while rendering through
+> the hole keeps one meaning for a value's text. A write to `stderr` never traps or answers an
+> error, because a failed report must not become a failure of its own (Zig's `std.debug.print`, not
+> Rust's panicking `eprintln!`), and that meaning is one-way. A producer whose reader has gone
+> stops, as Go's SIGPIPE exit gives, so `vl run gen.vl | head` ends; 141 is the code a shell
+> reports for a process that signal ends, and `vl run` exits with it rather than dying of the
+> signal so every engine, a JS one included, reports one code. The code and the stop are one-way: a
+> script that reads 141 from `$?` or `PIPESTATUS`, or relies on `| head` ending the producer,
+> depends on them.
