@@ -4653,6 +4653,8 @@ function elabSubtreeReads(ix: i32, name: string): boolean {
 // Emitted function slot → the instance it is, or -2 for one no demand keyed.
 let elabSlotKeys: {[i32]: i32} = Map()
 
+export function elabSlotKeyRaw(pos: i32): i32 { return elabSlotKeys[pos] ?? 0 - 9 }
+
 export function elabSlotNote(pos: i32, k: i32) {
   elabSlotKeys[pos] = if k >= 0 { k } else { 0 - 2 }
   return 0
@@ -10490,10 +10492,22 @@ function elabWalkCopyOf(walk: i32, k0: i32): i32 {
   return if k >= 0 && k < ekDecl.length { k } else { -1 }
 }
 
-// The keys of walk block `walk`'s copies in instance `k`, in the walk's order.
-export function elabWalkCopiesAt(walk: i32, k: i32): i32[] {
+export function elabWalkMissWhy(walk: i32, k: i32): string {
+  const sk = elabWalkShapeKey(k, walk)
+  let s = "ovs=" + i32ToStr(elabWalkCopyOv.keys().length) + " building=" + i32ToStr(elabCopyBuilding.length) + " k=" + i32ToStr(k) + " decl=" + i32ToStr(if k >= 0 { ekDecl[k] } else { -1 }) + " sk=" + i32ToStr(sk)
+  if k >= 0 {
+    for nm, i in ekNames[k] { s = s + " " + nm + "=" + i32ToStr(ekTys[k][i]) }
+  }
+  return s
+}
+
+// The keys of walk block `walk`'s copies in instance `k`, in the walk's order; null where the
+// discharge recorded no field list there, a compiler fault the caller reports.
+export function elabWalkCopiesAt(walk: i32, k: i32): i32[] | null {
   const out: i32[] = []
-  const tys = shapeWalkTysAt(walk, elabWalkShapeKey(k, walk))
+  const sk = elabWalkShapeKey(k, walk)
+  if shapeWalkNamesAt(walk, sk) == null { return null }
+  const tys = shapeWalkTysAt(walk, sk)
   let i = 0
   while i < tys.length {
     out.push(elabWalkCopyKey(k, walk, i, tys[i]))
@@ -10540,11 +10554,16 @@ export function elabWalkVarAt(lv: i32, k: i32): i32 {
 // `elabKeyAtPos` answers first; the copies being built, innermost last.
 let elabWalkCopyOv: {[i32]: i32} = Map()
 let elabCopyBuilding: i32[] = []
+// Per entry of `elabCopyBuilding`, the frame position it overrides and the override it replaced.
+let elabCopyPos: i32[] = []
+let elabCopyWas: i32[] = []
 
 // Enters copy `c` of a field walk while building the frame at slot `pos` (mono's walk or the IR
 // builder): the frame's reads and its demands take the copy's key.
 export function elabCopyBuildEnter(pos: i32, c: i32) {
   elabCopyBuilding.push(c)
+  elabCopyPos.push(pos)
+  elabCopyWas.push(elabWalkCopyOv[pos] ?? -1)
   elabWalkCopyOv[pos] = c
   elabWalkPush(c)
   nodeTyInstRederive()
@@ -10553,8 +10572,9 @@ export function elabCopyBuildEnter(pos: i32, c: i32) {
 
 export function elabCopyBuildLeave(pos: i32) {
   elabCopyBuilding.pop()
-  const top = elabCopyBuilding.length - 1
-  if top >= 0 { elabWalkCopyOv[pos] = elabCopyBuilding[top] } else { elabWalkCopyOv.delete(pos) }
+  elabCopyPos.pop()
+  const was = elabCopyWas.pop() ?? -1
+  if was >= 0 { elabWalkCopyOv[pos] = was } else { elabWalkCopyOv.delete(pos) }
   elabWalkPop()
   nodeTyInstRederive()
   return 0
@@ -10655,6 +10675,8 @@ export function elabRun() {
   ekCopyNameLit = Map()
   elabWalkCopyOv = Map()
   elabCopyBuilding = []
+  elabCopyPos = []
+  elabCopyWas = []
   elabCopyPending = []
   ekStable = Map()
   elabSetMintSets = []
