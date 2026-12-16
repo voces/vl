@@ -216,7 +216,7 @@ import {
   recCopyLitText,
   recStorageMsg,
 } from "./check_diag_text"
-import { joinWantAt } from "./check_expected"
+import { arrLitWantAt, joinWantAt, joinWantRoot } from "./check_expected"
 import {
   f32ArmPlainTy,
   f32JoinRevert,
@@ -466,6 +466,7 @@ import {
   tyTestMemberFit,
   tyTestMembers,
   widenLitTy,
+  writeMemberTy,
 } from "./check_relate_core"
 import {
   IR_REC_NULL_ONLY,
@@ -722,6 +723,7 @@ import {
   arrElemValueTy,
   flattenVariantsInto,
   isNullTy,
+  isNumericPrimTy,
   nhOpen,
   nonNulTyOf,
   nonNullTy,
@@ -9752,7 +9754,10 @@ export function litJoinOf(ix: i32, join: i32, arms: i32[], tys: i32[]): i32 {
   }
   const jw = if banked >= 0 { banked } else { own }
   if jw < 0 || join < 0 || tyHasTyVar(jw) { return -1 }
-  if assignable(join, jw) && !joinWidensAMember(jw, join, tys) { return -1 }
+  const root = joinWantRoot.get(ix) ?? false
+  if assignable(join, jw) && !joinWidensAMember(jw, join, arms, tys, root) {
+    return -1
+  }
   if tyHasNullMember(jw) { return -1 }
   let nul = false
   let i = 0
@@ -9845,19 +9850,77 @@ function leafStrLitText(ix: i32, out: string[]): boolean {
   return true
 }
 
-// Whether a non-null arm of `tys` is a member of union `jw` but not of `join`: the join fits
-// `jw` only by widening that arm, and a union destination delivers each arm at its member.
-function joinWidensAMember(jw: i32, join: i32, tys: i32[]): boolean {
+// The element type of the list destination list literal `ix` is delivered to, when an element
+// lands on another member of it than the elements' joined `elemTy` (`joinWidensAMember`) and each
+// fits it: the elements are then delivered one by one, as a join's arms are; else -1.
+export function listElemsTakeWant(
+  ix: i32,
+  elems: i32[],
+  ets: i32[],
+  elemTy: i32,
+): i32 {
+  const want = arrLitWantAt.get(ix) ?? -1
+  if want < 0 || elemTy < 0 { return -1 }
+  const wa = tyAt(nonNullTy(want))
+  if !(wa is TyArray) { return -1 }
+  const we = tyElemOf(wa)
+  if we < 0 || !joinWidensAMember(nonNullTy(we), elemTy, elems, ets, true) {
+    return -1
+  }
+  let i = 0
+  while i < elems.length {
+    if ets[i] != TY_NULL && !joinArmFits(elems[i], ets[i], we) { return -1 }
+    i = i + 1
+  }
+  // Typed by its destination, so the annotation is not redundant (`joinTypedByWant`).
+  joinByWant.set(ix, true)
+  return we
+}
+
+// Whether a non-null arm of `tys` is a member of union `jw` but not of `join`, or, at a join the
+// destination `jw` reaches directly (`root`), an arm `writeMemberTy` lands on another member of
+// `jw` than the join's own number, an integer literal arm by its literal type (spec T3.1, T3.6): the
+// join fits `jw` only by widening that arm, and a union destination delivers each arm at its member.
+function joinWidensAMember(
+  jw: i32,
+  join: i32,
+  arms: i32[],
+  tys: i32[],
+  root: boolean,
+): boolean {
   if jw >= T.tys.length || !(tyAt(jw) is TyUnion) { return false }
   const ms: i32[] = []
   flattenVariantsInto(jw, ms)
   const js: i32[] = []
   flattenVariantsInto(join, js)
-  for t in tys {
-    if t < 0 || t == TY_NULL || tyInMembers(t, js) { continue }
-    if tyInMembers(t, ms) { return true }
+  const jm = if root && isNumericPrimTy(join) { writeMemberTy(jw, join) } else { jw }
+  const perArm = jm != jw
+  let i = 0
+  while i < tys.length {
+    const t = tys[i]
+    if t >= 0 && t != TY_NULL && !membersIn(t, js) && membersIn(t, ms) {
+      return true
+    }
+    if perArm && t >= 0 && t != TY_NULL {
+      const lt = litTyOfExpr(joinArmTail(arms[i]))
+      const am = writeMemberTy(jw, if lt >= 0 { lt } else { t })
+      if am != jw && !tySame(am, jm) { return true }
+    }
+    i = i + 1
   }
   return false
+}
+
+// Whether `t`, or every member of it as a union, is one of `ms` by sealed identity.
+function membersIn(t: i32, ms: i32[]): boolean {
+  if tyInMembers(t, ms) { return true }
+  if !(tyAt(t) is TyUnion) { return false }
+  const ts: i32[] = []
+  flattenVariantsInto(t, ts)
+  for m in ts {
+    if !tyInMembers(m, ms) { return false }
+  }
+  return true
 }
 
 // Whether `t` is one of `ms` by sealed identity.
