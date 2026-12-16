@@ -54,7 +54,7 @@ under [Rules](#rules).
 | [`effects`](effects.md) | [N5.1](../spec/narrowing.md#n5-1), [N5.3](../spec/narrowing.md#n5-3) |
 | [`eq-plan`](proposals/eq-plan.md) | [L9.2](../spec/lexical.md#l9-2), [T4.3](../spec/records.md#t4-3), [T7.3](../spec/records.md#t7-3), [T8.4](../spec/functions.md#t8-4), [E3.1](../spec/expressions.md#e3-1), [E3.4](../spec/expressions.md#e3-4) |
 | `exit-codes` ([to propose](#to-propose)) | [D4.1](../spec/diagnostics.md#d4-1), [D5.1](../spec/diagnostics.md#d5-1), [D5.2](../spec/diagnostics.md#d5-2) |
-| `findings` ([to propose](#to-propose)) | [M3.6](../spec/modules.md#m3-6), [D1.1](../spec/diagnostics.md#d1-1), [D1.2](../spec/diagnostics.md#d1-2), [D1.3](../spec/diagnostics.md#d1-3), [D3.1](../spec/diagnostics.md#d3-1), [D3.2](../spec/diagnostics.md#d3-2), [D3.3](../spec/diagnostics.md#d3-3), [D4.2](../spec/diagnostics.md#d4-2), [D4.3](../spec/diagnostics.md#d4-3), [D4.4](../spec/diagnostics.md#d4-4), [D4.5](../spec/diagnostics.md#d4-5), [D7.1](../spec/diagnostics.md#d7-1), [STD2.6](../spec/std.md#std2-6) |
+| `findings` ([to propose](#to-propose)) | [M3.6](../spec/modules.md#m3-6), [D1.1](../spec/diagnostics.md#d1-1), [D1.2](../spec/diagnostics.md#d1-2), [D1.3](../spec/diagnostics.md#d1-3), [D3.1](../spec/diagnostics.md#d3-1), [D3.2](../spec/diagnostics.md#d3-2), [D3.3](../spec/diagnostics.md#d3-3), [D4.2](../spec/diagnostics.md#d4-2), [D4.3](../spec/diagnostics.md#d4-3), [D4.4](../spec/diagnostics.md#d4-4), [D4.5](../spec/diagnostics.md#d4-5), [D4.6](../spec/diagnostics.md#d4-6), [D7.1](../spec/diagnostics.md#d7-1), [STD2.6](../spec/std.md#std2-6) |
 | [`fnrep`](fnrep/README.md) | [E14.1](../spec/expressions.md#e14-1) |
 | [`hole-infer`](hole-infer/README.md) | [T9.5](../spec/functions.md#t9-5), [T9.6](../spec/functions.md#t9-6), [T9.7](../spec/functions.md#t9-7), [T9.8](../spec/functions.md#t9-8), [T9.9](../spec/functions.md#t9-9), [T9.10](../spec/functions.md#t9-10) |
 | [`host-floor`](host-floor.md) | [STD3.5](../spec/std.md#std3-5) |
@@ -343,6 +343,7 @@ By rule, in spec order.
 | [D4.3](../spec/diagnostics.md#d4-3) | `findings` ([to propose](#to-propose)) | unowned |
 | [D4.4](../spec/diagnostics.md#d4-4) | `findings` ([to propose](#to-propose)) | unowned |
 | [D4.5](../spec/diagnostics.md#d4-5) | `findings` ([to propose](#to-propose)) | unowned |
+| [D4.6](../spec/diagnostics.md#d4-6) | `findings` ([to propose](#to-propose)) | unowned |
 | [D5.1](../spec/diagnostics.md#d5-1) | `exit-codes` ([to propose](#to-propose)) | unowned |
 | [D5.2](../spec/diagnostics.md#d5-2) | `exit-codes` ([to propose](#to-propose)) | unowned |
 | [D6.1](../spec/diagnostics.md#d6-1) | [`ir-closed`](ir-closed/README.md) | partial |

@@ -82,7 +82,7 @@ rule of the language: either the program is legal and must build, or it is illeg
 
 <a id="d2-5"></a>**D2.5** `vl build`, `vl run` and `vl test` report a refused program's errors in `vl check`'s
 form: each error as `vl check` prints it, naming its severity, file, line and column, in `vl check`'s
-order, then `Found N errors.` with the stage that failed, `(parse error)`, `(type error)`, or
+order ([D4.6](#d4-6)), then `Found N errors.` with the stage that failed, `(parse error)`, `(type error)`, or
 `(emit error)` for a refusal after `vl check` accepted the program ([D2.4](#d2-4)). They report no
 findings ([D4.3](#d4-3)). `--concise` gives each the one-line form it gives `vl check`. `vl test`
 prints the report indented under the file's compile failure. `vl fmt` is outside this rule: it
@@ -292,6 +292,27 @@ removing a redundant annotation, removing an unused import (a whole import only 
 modules export the name, it adds the one whose export accepts the receiver's type, so
 `xs.lastIndexOf(1)` on a list gets `std:array`'s and on a string `std:str`'s. It compiles the file before keeping each edit, and declines an
 edit that would stop the file building.
+
+<a id="d4-6"></a>**D4.6** A text report, plain or `--concise`, lists the findings first and the errors last,
+each group in the order of the files the run checked, then line and column, so the errors stand
+just above the `Found …` summary and its notes ([D4.2](#d4-2)). A shown finding that explains an
+error (today only the discarded value of [D2.6](#d2-6)) prints immediately before the first error
+it explains, when the run reports both. `--json` keeps file, line and column order. `vl build`,
+`vl run` and `vl test` print no findings ([D4.3](#d4-3)), so their report is the errors alone.
+
+```vl
+const unused = 1
+const a: i32 = "x" // refused: `a`: expected i32, got "x"
+print(a)
+```
+
+`vl check --concise` on this program prints the warning for `unused`, then the error, then
+`Found 1 error, 1 warning. (type error)`.
+
+> Why: A reader often sees only the end of a report (a terminal's last screen, a tool that keeps
+> the last lines), and the errors are what it must act on; a warning that explains an error is
+> read with it. `--json` is read by a tool, which sorts or filters it itself, so it
+> keeps position order.
 
 ## <a id="d5"></a>D5. Exit codes
 
