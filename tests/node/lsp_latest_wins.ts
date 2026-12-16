@@ -140,12 +140,13 @@ test("latest-wins: a hover in the debounce window answers from the text it reads
     6,
   );
   want("the hover over v2 is a fresh checker's", during, fresh);
-  want("which is v2's type", during, '"one"');
+  // An un-annotated string `const` hovers as `string` (docs/internals/type-rendering.md).
+  want("which is v2's type", during, "string");
   // The debounced check of v2, then the same hover: unchanged.
   await c.check(v2, KEY, read);
   want(
     "`r` after the check of v2",
     await c.hoverTypeAt(v2, KEY, read, 0, 6),
-    '"one"',
+    "string",
   );
 });

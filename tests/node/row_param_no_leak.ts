@@ -45,7 +45,7 @@ const WANT: [number, number, string][] = [
   [3, 34, "P"], // a UFCS `self`
   [5, 6, "(p: P) => i32"], // the callee at a call that passes the wider row
   [7, 11, "P"], // a lambda's parameter (D16400)
-  [8, 0, "(P) => void"], // the lambda's binding at a call that passes the wider row
+  [8, 0, "(p: P) => void"], // the lambda's binding at a call that passes the wider row
 ];
 
 test("row-param: a hover shows the record, never the row slot", { skip: ignore }, async () => {

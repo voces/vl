@@ -315,6 +315,31 @@ export let tyToStrDepth = 0
 
 export let tyToStrStack: i32[] = []
 
+// The reader's rendering (`tyReaderBegin` to `tyReaderEnd`, hover's answer): each inference hole
+// prints as a letter, the same letter wherever the same hole recurs, where every other render
+// prints `_`. The holes met so far, in order; a hole's letter is its index.
+export let tyReaderOn = false
+export let tyReaderHoles: string[] = []
+export function tyReaderBegin() {
+  tyReaderOn = true
+  tyReaderHoles = []
+  return 0
+}
+export function tyReaderEnd() {
+  tyReaderOn = false
+  tyReaderHoles = []
+  return 0
+}
+// Hole `name`'s letter in the reader's rendering: `A` for the first hole met, then `B`, ….
+function tyReaderHole(name: string): string {
+  let k = 0
+  while k < tyReaderHoles.length && tyReaderHoles[k] != name { k = k + 1 }
+  if k == tyReaderHoles.length { tyReaderHoles.push(name) }
+  const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+  const letter = letters.slice(k % 26, k % 26 + 1)
+  return if k < 26 { letter } else { letter + i32ToStr(k / 26) }
+}
+
 // The nodes a render may still spend past the shallow depth.
 let tyToStrBudget = 4096
 
@@ -1129,11 +1154,13 @@ function tyToStrGo(ix: i32, nominal: boolean) {
       return tyToStrMap(t, nominal)
     }
     TyVar => {
-      // An inference hole (`?fn.N`) renders as the blank `_` — deliberately not an
-      // identifier-shaped word, since a bareword spelling reads as a type name to write. `_`
-      // must never join the LSP's absence filter (`ABSENT_TYPE_MARKERS`): as a substring of
-      // ordinary identifiers it would delete hints from healthy code (`{foo_bar: i32}`).
-      if tvShowsBlank(t.tvName) { return "_" }
+      // An inference hole (`?fn.N`) renders as the blank `_`, which never joins the LSP's
+      // absence filter (`ABSENT_TYPE_MARKERS`): as a substring of ordinary identifiers it
+      // would delete hints from healthy code (`{foo_bar: i32}`). A reader's rendering names
+      // it by a letter instead (docs/internals/type-rendering.md).
+      if tvShowsBlank(t.tvName) {
+        return if tyReaderOn { tyReaderHole(t.tvName) } else { "_" }
+      }
       const shown = tvSlotShownAs(t.tvBinder, t.tvIdx)
       if shown >= 0 { return tyToStrAt(shown, nominal) }
       return t.tvName
@@ -3584,12 +3611,15 @@ export function tyIsFuncArena(tyIx: i32): boolean {
 
 // The operations `admits` answers so far; the rest join as their sites move onto it
 // (docs/architecture/proposals/op-admission.md).
-export type SOp = "index" | "iter"
+export type SOp = "index" | "iter" | "key"
 
 // Whether `ty` admits `op` by its shape: an array, a map or a string; a literal at its base's
 // operations (T3.7); a union where every member does; a hole and the error type always, the hole
-// asked again at its pin. A newtype over one of these is included: a brand renames a type.
+// asked again at its pin. A newtype over one of these is included: a brand renames a type. A
+// key is answered by `keySupports`, and an unresolved key is none.
 export function supports(ty: i32, op: SOp): boolean {
+  // An unresolved key is no key; any other unresolved type is asked again at its pin.
+  if op == "key" { return ty >= 0 && keySupports(ty) }
   if ty < 0 { return true }
   const lb = litUnionBaseTy(ty)
   if lb >= 0 { return supports(lb, op) }
@@ -3601,6 +3631,34 @@ export function supports(ty: i32, op: SOp): boolean {
     // A literal is answered at its base above.
     TyLit | TyFunc | TyObj | TyNullable | TyNeg => false
   }
+}
+
+// Whether `ty` is a `Map`/`Set` key (T7.3): a type the map rep hashes (`mapKeyRepTy`), or a type
+// variable or the error type, decided again at each instance (T9.1).
+function keySupports(ty: i32): boolean {
+  const t = tyAt(ty)
+  return t is TyVar || t is TyErr || mapKeyRepTy(ty) >= 0
+}
+
+// The one home of which hash a `Map`/`Set` key takes: `string`, `i32`, `i64`, or `f64` over its
+// canonical bits (SameValueZero). Answers the arena type the keys hash as, or -1 for a key the
+// rep cannot hold. The test is the LOWERING, so a newtype hashes as its base and a literal union
+// as the i32 it reps as (D1748).
+export function mapKeyRepTy(k: i32) {
+  if tyIsPrimNamed(k, "i32") { return TY_I32 }
+  if tyIsPrimNamed(k, "string") { return TY_STR }
+  if tyIsPrimNamed(k, "i64") { return TY_I64 }
+  if tyIsPrimNamed(k, "f64") { return TY_F64 }
+  if tyLitUnionHashesI32(k) { return TY_I32 }
+  // A lone string literal is stored as its one-member set, which hashes as that set does (D16367).
+  if k >= 0 && k < T.tys.length {
+    const kt = tyAt(k)
+    if kt is TyLit && kt.litKind == "str" { return TY_I32 }
+  }
+  // A numeric literal union over `i64` reps as that base, so it hashes as an i64 key.
+  if numLitUnionBaseTy(k) == TY_I64 { return TY_I64 }
+  if numLitUnionBaseTy(k) == TY_F64 { return TY_F64 }
+  return -1
 }
 
 // Whether every one of `ms`, at least one, supports `op`.
@@ -3615,7 +3673,8 @@ function supportsEvery(ms: i32[], op: SOp): boolean {
 // Whether `op` over `ty`, when supported, has a lowering. A union lowers where its members meet
 // at one base (a literal union); per-arm dispatch over any other union is not built yet.
 function lowered(ty: i32, op: SOp): boolean {
-  if ty < 0 || !(tyAt(ty) is TyUnion) { return true }
+  // A key `supports` admits is one the map rep hashes.
+  if op == "key" || ty < 0 || !(tyAt(ty) is TyUnion) { return true }
   const lb = litUnionBaseTy(ty)
   return lb >= 0 && supports(lb, op)
 }

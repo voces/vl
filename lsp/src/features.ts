@@ -47,7 +47,6 @@ import {
   flatDocumentSymbols,
   importInsertionEdit,
   inlayHintsFromWasm,
-  isDisplayableType,
   keywordCompletions,
   type LspRange,
   memberCompletionsFromWasm,
@@ -440,7 +439,7 @@ type AtQuery<T> = (
 
 /**
  * Hover markdown for the word at `pos`: an exact constant, else the seed's type
- * ladder (`hoverTypeAt`), else a builtin.
+ * ladder (`hoverTypeAt`: a binding, a member, a `type` name or a builtin).
  */
 export const hoverAt = async (
   text: string,
@@ -473,9 +472,6 @@ export const hoverAt = async (
   // filtered), printed as given: `vl type` prints the same answer.
   const t = await ask("hoverTypeAt", checker.hoverTypeAt);
   if (t) return hoverMarkdown(`${word}: ${t}`, doc, await ask("effectsAt", checker.effectsAt));
-  // A builtin has no declaration, so no `///` block.
-  const b = checker.builtinCompletions?.().find((x) => x.name === word);
-  if (b && isDisplayableType(b.detail)) return hoverMarkdown(`${word}: ${b.detail}`);
   return null;
 };
 

@@ -614,7 +614,6 @@ import {
 import { parseI32 } from "./emit_bignum"
 import { tyHasLitDeep } from "./emit_anon_fields"
 import {
-  fnHasUnannotatedParam,
   sFieldTypeAt,
   sIsAnonRow,
   sScanLim,
@@ -648,7 +647,6 @@ import {
   exprU8Array,
   exprUnion,
   exprVariantIndex,
-  fieldValueFeOf,
   fieldValueFeOfIn,
   fnIndexOf,
   fnIndexOfAt,
@@ -914,6 +912,7 @@ import {
   fnTagTyIsTagged,
 } from "./check_elab_cap"
 import { recEqTypedChain } from "./check_operators"
+import { instCalledEntriesHook } from "./inst_credit_state"
 
 // D943 — the lifted slots `monoPinBodyLambdas` minted for the instance being built. A
 // clone's `fnParent` cannot be set at clone time (its own `FuncDecl` does not exist
@@ -10326,6 +10325,13 @@ function monoMakeInstanceGo(
     const ekN: string[] = []
     const ekT: i32[] = []
     callInstKeyBind(tplCall, ekN2, ekT2, ekN, ekT)
+    instCalledEntriesHook(
+      elabWalkTop(),
+      tplCall,
+      monoOrigNode[origFe],
+      ekN,
+      ekT,
+    )
     const ctk = instKeyCallTime(
       tplCall,
       calleeIx,
@@ -20167,7 +20173,8 @@ function monoPinOpenCallLams(d: i32, bt: i32) {
       && nodeAt(ax) is Ident
       && elabOpenFnArgDecl(ax) >= 0
     ) {
-      monoCoerceFnValueName(ax, fn0, bf.fnParamTypes[j])
+      // A named generic is delivered by the walk of the frame that reads it, each instance at its
+      // own copy (`monoCoerceAtValueParams`); a rename here would land on a node instances share.
     } else if nm != "" {
       monoLamLitTakeTys(c.callArgs[j], fn0, [], bf.fnParamTypes[j])
     }
@@ -24884,7 +24891,10 @@ export function monoPinnedSigsOf(origFe: i32) {
 // in the arena: 1 when a reference is not `vrValueInert`, 2 when every one is, else 0,
 // parallel to `names`; the un-annotated-param prune needs it. With `cmpCalls`, an `==`/`!=`
 // operand counts as no use, since a comparison calls nothing.
-function monoNamesUsedAsValue(names: string[], cmpCalls: boolean): i32[] {
+export function monoNamesUsedAsValue(
+  names: string[],
+  cmpCalls: boolean,
+): i32[] {
   const hit: i32[] = []
   let h = 0
   while h < names.length {
@@ -24892,6 +24902,15 @@ function monoNamesUsedAsValue(names: string[], cmpCalls: boolean): i32[] {
     h = h + 1
   }
   if names.length == 0 { return hit }
+  // Each name's positions in `names`, so the walk below is one pass over the arena.
+  const byName: {[string]: i32[]} = Map()
+  let bn = 0
+  while bn < names.length {
+    const l = byName[names[bn]] ?? []
+    l.push(bn)
+    byName[names[bn]] = l
+    bn = bn + 1
+  }
   const isCallee: i32[] = []
   let i = 0
   while i < P.nodes.length {
@@ -24932,9 +24951,8 @@ function monoNamesUsedAsValue(names: string[], cmpCalls: boolean): i32[] {
     if isCallee[k] != 1 {
       const idn = nodeAt(k)
       if idn is Ident {
-        let m = 0
-        while m < names.length {
-          if names[m] == idn.identName && hit[m] != 1 {
+        for m in byName[idn.identName] ?? [] {
+          if hit[m] != 1 {
             let mark = 1
             if isCallee[k] == 2 || vrValueInert(k) || elabValueSlotUncalled(k) {
               mark = 2
@@ -24944,7 +24962,6 @@ function monoNamesUsedAsValue(names: string[], cmpCalls: boolean): i32[] {
             if mark == 1 && dead[k] == 1 { mark = hit[m] }
             hit[m] = mark
           }
-          m = m + 1
         }
       }
     }
@@ -25005,28 +25022,6 @@ function monoMarkReach(mark: i32[], root: i32, v: i32) {
     }
   }
   return 0
-}
-
-// The lifted-function position of the generic named function the module-level binding at
-// `letIx` aliases, when handing that template out as this binding's closure value is sound
-// — else -1. Three gates, each load-bearing: an un-annotated-param named function,
-// instantiated at least once, and never referenced as a value.
-export function monoGenericAliasFe(letIx: i32) {
-  if letIx < 0 { return -1 }
-  const d = nodeAt(letIx)
-  if d is LetDecl {
-    const fe = fieldValueFeOf(d.letInit)
-    if fe < 0 { return -1 }
-    if !fnHasUnannotatedParam(fe) { return -1 }
-    if criFnIsAnonLambda(fe) { return -1 }
-    if !monoInstantiatedAny(fe) { return -1 }
-    const one: string[] = []
-    one.push(d.letName)
-    const used = monoNamesUsedAsValue(one, true)
-    if used[0] != 0 { return -1 }
-    return fe
-  }
-  return -1
 }
 
 // Instantiates the un-annotated lambda in slot `fe` at the one signature the flow table pins its

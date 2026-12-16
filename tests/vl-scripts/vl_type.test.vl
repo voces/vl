@@ -2,7 +2,7 @@
 // position, or for every binding in a file, with `--json` one record per line. The record's
 // fields and the lookup are the contract; the rendered type text is not. It is informational, as
 // hover is, so the type strings below are snapshots of today's renderer, to be updated when it
-// changes (`foos` renders `(_) => _[]` today).
+// changes (docs/internals/type-rendering.md; `foos` renders `(values: A) => B[]` today).
 
 import { fail, it } from "std:test"
 
@@ -62,35 +62,40 @@ function expect(r: Ran, code: i32, out: string, err: string) {
   }
 }
 
-it("lists every declaration with its path, in source order", () => {
-  expect(
-    vlType("vt-all", []),
-    0,
-    "3:7 binding foos: (_) => _[]
-3:15 parameter foos.values: _
-3:38 parameter foos.v: {foo: _}
-5:10 function first: (xs: T[]) => T
+it(
+  "lists every declaration, types included, with its path, in source order",
+  () => {
+    expect(
+      vlType("vt-all", []),
+      0,
+      "1:6 type Point: {x: i32, y: i32}
+3:7 binding foos: (values: A) => B[]
+3:15 parameter foos.values: A
+3:38 parameter foos.v: {foo: A}
+5:10 function first: <T>(xs: T[]) => T
 5:19 parameter first.xs: T[]
-7:7 binding inc: (_) => _
-7:14 parameter inc.n: _
+7:7 binding inc: (n: A) => B
+7:14 parameter inc.n: A
 9:10 function total: (ps: Point[]) => i32
 9:16 parameter total.ps: Point[]
 10:7 local total.sum: i32
 11:7 local total.p: Point
 15:7 binding n: i32
 ",
-    "",
-  )
-})
+      "",
+    )
+  },
+)
 
 it(
   "answers names and dotted paths; a bare name reaches every local of that name",
   () => {
     expect(
-      vlType("vt-names", ["first", "sum", "total.p", "n"]),
+      vlType("vt-names", ["first", "sum", "total.p", "n", "Point"]),
       0,
-      "5:10 function first: (xs: T[]) => T
-7:14 parameter inc.n: _
+      "1:6 type Point: {x: i32, y: i32}
+5:10 function first: <T>(xs: T[]) => T
+7:14 parameter inc.n: A
 10:7 local total.sum: i32
 11:7 local total.p: Point
 15:7 binding n: i32
@@ -104,24 +109,31 @@ it("writes one JSON record per line", () => {
   expect(
     vlType("vt-json", ["foos", "inc.n", "--json"]),
     0,
-    "{\"name\":\"foos\",\"path\":\"foos\",\"kind\":\"binding\",\"type\":\"(_) => _[]\",\"line\":3,\"col\":7,\"endLine\":3,\"endCol\":11}
-{\"name\":\"n\",\"path\":\"inc.n\",\"kind\":\"parameter\",\"type\":\"_\",\"line\":7,\"col\":14,\"endLine\":7,\"endCol\":15}
+    "{\"name\":\"foos\",\"path\":\"foos\",\"kind\":\"binding\",\"type\":\"(values: A) => B[]\",\"line\":3,\"col\":7,\"endLine\":3,\"endCol\":11}
+{\"name\":\"n\",\"path\":\"inc.n\",\"kind\":\"parameter\",\"type\":\"A\",\"line\":7,\"col\":14,\"endLine\":7,\"endCol\":15}
 ",
     "",
   )
 })
 
-it("answers at a position: a use, a member read and a type name", () => {
-  expect(
-    vlType("vt-at", ["--at", "16:7", "--at=11:31", "--at", "1:6"]),
-    0,
-    "16:7 binding inc: (_) => _
+it(
+  "answers at a position: a use, a member read, a type name and a builtin",
+  () => {
+    expect(
+      vlType(
+        "vt-at",
+        ["--at", "16:7", "--at=11:31", "--at", "1:6", "--at", "16:1"],
+      ),
+      0,
+      "16:7 binding inc: (n: A) => B
 11:31 member x: i32
 1:6 type Point: {x: i32, y: i32}
+16:1 builtin print: (i32 | i64 | f32 | f64 | boolean | string) => void
 ",
-    "",
-  )
-})
+      "",
+    )
+  },
+)
 
 it("names a query nothing answers and exits 1", () => {
   expect(
@@ -164,6 +176,52 @@ it("names both bindings of a two-name loop by their function's path", () => {
 3:7 local sum.k: string
 3:10 local sum.v: i32
 ",
+    "",
+  )
+})
+
+// Every rung answers by the entry token under the position, so an imported module's `type` name
+// at the same line and column never answers, at any column of the entry's token.
+it(
+  "an imported type name at the same coordinates never answers for the entry",
+  () => {
+    const dir = scratchDir("vt-alias")
+    writeOrFail(
+      dir + "/m.vl",
+      "// m\n\nexport type Wide = { a: i32 }\nexport function mk(): Wide { return { a: 1 } }\n",
+    )
+    writeOrFail(
+      dir + "/main.vl",
+      "import { mk } from \"./m\"\n\nconst r = { abcdefghijk: 1 }\nprint(mk().a + r.abcdefghijk)\n",
+    )
+    for at in ["3:13", "3:20"] {
+      const r = vlIn(
+        dir,
+        [
+          "type",
+          "main.vl",
+          "--at",
+          at,
+          "--compiler",
+          env("VL_COMPILER_WASM"),
+        ],
+      )
+      const got: Ran = {
+        code: r.code,
+        out: decodeUtf8Lossy(r.stdout),
+        err: decodeUtf8Lossy(r.stderr),
+      }
+      expect(got, 1, "", "type: no name at main.vl:" + at + "\n")
+    }
+  },
+)
+
+// A position is end-inclusive, as hover's is: the column just past a name still names it.
+it("answers at the column just past a name, as hover does", () => {
+  expect(
+    vlType("vt-end", ["--at", "16:10"]),
+    0,
+    "16:7 binding inc: (n: A) => B\n",
     "",
   )
 })

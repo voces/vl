@@ -146,7 +146,14 @@ CMD_CHECK_*  13-15  // see `vl check`'s root pool
 CMD_READ_FILE_BYTES 16 // read cliCmdPath()'s bytes into cliBytesIn*; commit via cliFileCommit(found)
 CMD_REALPATH 17     // resolve cliCmdPath() to its real path; commit it via cliFileCommit(found)
 CMD_READ_STDIN_BYTES 18 // read stdin's bytes into cliBytesIn*; commit via cliFileCommit(found)
+CMD_DEFINE    19   // `vl test`: one `--extern NAME=VALUE` from cliCmdData(); no commit
+CMD_CACHE_GET 20   // look up cache entry kind cliCmdPath(), key cliCmdData(); commit via
+                   // cliFileCommit(found, data); a miss records reads until CMD_CACHE_PUT
+CMD_CACHE_PUT 21   // store cliCmdData() under the open lookup's reads; no commit
 ```
+
+20 and 21 are `vl type`'s and need no generation bump, on the same argument as 16 to 18: only a
+`type` session issues them, and a host routes `type` to the pump only once it serves them.
 
 16 to 18 are `vl addr2line`'s and need no generation bump: only an `addr2line` session
 issues them, a host routes `addr2line` to the pump only once it serves them, and a seed
@@ -590,8 +597,8 @@ across every suite.
 
 ### `vl std` — the sibling of `vl seed`
 
-`vl seed` exists so an editor can ask an installed `vl` for the compiler that
-matches it; `vl std` is the same rung for the sources. `--list` and `--hash` say
+`vl seed` writes a development tree's seed for a tool to bundle (a released `vl` refuses: it
+embeds the native form, which V8 cannot run); `vl std` answers the same for the sources. `--list` and `--hash` say
 what is in the binary, `--dump <dir>` writes it out, and a bare `vl std` answers the
 other question — which std THIS run will use, and whether the two differ.
 
@@ -1095,7 +1102,7 @@ Where each side is marked:
 A non-zero `rc` back from `compileSrc` is the compiler REPORTING on the program and
 is deliberately not a fault: it reaches `report` through the same function as a trap
 would, which is what makes it the control worth keeping in the suite
-(`tests/vl_compiler_trap_banner_test.ts` pins both directions — a host that
+(`tests/vl/compiler_trap_banner.test.vl` pins both directions — a host that
 bannered every trap is the same defect with the blame reversed).
 
 ## Migration sequence

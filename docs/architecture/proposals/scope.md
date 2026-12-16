@@ -13,6 +13,7 @@ binds its name in each namespace it is read in.
 
 A resolver or emitter rung that matches a bare primitive or ambient spelling ahead of a
 declaration in scope, so a shadowing declaration is read as the ambient name.
+A binding kind whose second declaration in one scope silently replaces the first.
 
 ## Interface
 
@@ -24,6 +25,12 @@ declaration in scope, so a shadowing declaration is read as the ambient name.
 - **Namespaces:** a `type` row answers type-position lookups; a value lookup of an ambient value's
   name falls through a row whose declaration binds no value (`compiler/driver.vl:modAmbFile`:
   a function, a binding or a `flat type` binds one), so the ambient value answers it.
+- **Same-scope redeclaration:** `compiler/check_scopes.vl:declLayerSharedBy` decides it from the
+  environment ([S3.3](../../spec/statements.md#s3-3)); its readers are the `let` check
+  (`compiler/check_statements.vl`) and the nested-function hoist
+  (`compiler/check_fn_decl.vl:nestedFnHoist`), which covers a parameter and a function of one body.
+  The top-level hoists in `compiler/check_top_level.vl` are co-producers, deleted when they read
+  it.
 - **Readers:** `compiler/driver.vl:modRenamed` (value position), `modTyRenamedSeg` (type
   position), and `compiler/check_relate_core.vl:tsLeafTy`, whose primitive rungs answer only a
   spelling nothing in scope renamed. Which names are ambient types is
