@@ -716,13 +716,13 @@ test("seed: a list's std:array method and a string's std:str method check clean 
 // ---- an undeclared name some module exports (`missing-import`, lane IM) -------
 
 test("quick-fix: `missing-import` is read like `ufcs-not-imported`", () => {
-  const src = "print(hypotF64(3.0, 4.0))\n";
+  const src = "print(hypot(3.0, 4.0))\n";
   const d = {
-    ...noFieldDiag(src, "hypotF64", 0),
+    ...noFieldDiag(src, "hypot", 0),
     code: "missing-import",
-    data: { member: ["hypotF64"], modules: ["std:math"] },
+    data: { member: ["hypot"], modules: ["std:math"] },
   };
-  assert(ufcsMissingImportAt(src, d) === "hypotF64", "the range names the member");
+  assert(ufcsMissingImportAt(src, d) === "hypot", "the range names the member");
   assert(
     JSON.stringify(ufcsImportModules(d)) === JSON.stringify(["std:math"]),
     `one module from data; got ${JSON.stringify(ufcsImportModules(d))}`,
@@ -731,7 +731,7 @@ test("quick-fix: `missing-import` is read like `ufcs-not-imported`", () => {
 
 test("seed: an undeclared std function carries `missing-import`, and its quick-fix checks clean", { skip: ignore }, async () => {
   const { checker, read } = checkerAndReader();
-  const src = "print(hypotF64(3.0, 4.0))\n";
+  const src = "print(hypot(3.0, 4.0))\n";
   const diags = await checker.check(src, "/proj/main.vl", read);
   const d = diags.find((x) => x.code === "missing-import");
   if (d === undefined) {
@@ -740,12 +740,12 @@ test("seed: an undeclared std function carries `missing-import`, and its quick-f
     );
   }
   assert(
-    d.message === "undeclared identifier 'hypotF64' — `hypotF64` is exported by \"std:math\"; " +
-        'add `import { hypotF64 } from "std:math"`',
+    d.message === "undeclared identifier 'hypot' — `hypot` is exported by \"std:math\"; " +
+        'add `import { hypot } from "std:math"`',
     `message; got ${JSON.stringify(d.message)}`,
   );
   assert(
-    JSON.stringify(d.data) === JSON.stringify({ member: ["hypotF64"], modules: ["std:math"] }),
+    JSON.stringify(d.data) === JSON.stringify({ member: ["hypot"], modules: ["std:math"] }),
     `payload; got ${JSON.stringify(d.data)}`,
   );
   const fixes = ufcsImportFixes(

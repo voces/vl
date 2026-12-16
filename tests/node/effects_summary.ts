@@ -22,7 +22,7 @@ const skip = SEED_SKIP;
 const noSiblings = () => undefined;
 
 const SRC = [
-  /*  0 */ 'import { hypotF64 } from "std:math"',
+  /*  0 */ 'import { hypot } from "std:math"',
   /*  1 */ "type V = new { x: f64, n: i32, s: string }",
   /*  2 */ "type P = { a: i32 }",
   /*  3 */ "let count = 0",
@@ -60,7 +60,7 @@ const SRC = [
   /* 35 */ "  const f = (k: i32) => k + n",
   /* 36 */ "  f(1)",
   /* 37 */ "}",
-  /* 38 */ "function hyp(self: V): f64 { hypotF64(self.x, 1.0) }",
+  /* 38 */ "function hyp(self: V): f64 { hypot(self.x, 1.0) }",
   /* 39 */ "function viaUfcs(v: V): f64 { v.hyp() }",
   /* 40 */ 'function isAb(s: string): boolean { s == "ab" }',
   /* 41 */ 'function greet(s: string): string { "hi " + s }',
@@ -110,8 +110,8 @@ const WANT = [
   "setA: writes: `p.a` · reads: none · allocates: no · cost: 0 steps · I/O: none",
   "fresh: writes: none · reads: none · allocates: yes (a struct literal at line 31) · cost: 0 steps · I/O: none",
   "closes: writes: unknown (a call of a function value at line 37) · reads: unknown (a call of a function value at line 37) · allocates: yes (a closure at line 36) · cost: unbounded (it calls a function value at line 37) · I/O: unknown (a call of a function value at line 37)",
-  `hyp: ${NONE} · cost: 5 steps · I/O: none`,
-  `viaUfcs: ${NONE} · cost: 6 steps · I/O: none`,
+  `hyp: ${NONE} · cost: 6 steps · I/O: none`,
+  `viaUfcs: ${NONE} · cost: 7 steps · I/O: none`,
   `isAb: ${NONE} · cost: 2 steps · I/O: none`,
   "greet: writes: none · reads: none · allocates: yes (a string concatenation at line 42) · cost: unbounded (it concatenates strings at line 42) · I/O: none",
   `get lenish: ${NONE} · cost: 0 steps · I/O: none`,
