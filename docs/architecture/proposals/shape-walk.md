@@ -183,6 +183,28 @@ Complete programs, their output, the refusals and what each call compiles to:
     (the arm taken, the field walked).
   - The discharge is a closure over the parts of the call's types (T9.11). Parts are finite, so it
     ends.
+- **A match's value (design, INST I3's match-value half).** A type match, or the type-test chain
+  a match lowers to, whose value is read other than as a returned value (an annotated `let`, an
+  argument, an operand, a capture) is typed at the template as a type variable of the frame named
+  for its binding site, the match node (`shapeMatchValueName`, a `$b` name messages strip), not as
+  the join of its arms. Its parts:
+  - The discharge records, at each key it reaches the match, the taken arm's own leaf type: each
+    value leaf of the arm (`valueTailLeaves`) at the step's binding (`at.bn`, with the arm's
+    `infer` names and any inner match's name), joined over that arm's leaves only, so no
+    untaken arm widens it. A match the walk does not reach (`recordRest`) records each arm's
+    type the same way, so a dead arm's clone closes.
+  - The key binds the name as an entry, from that record, as it binds an `infer` name (inst page,
+    Arm names, `keyDerivedEntries`), so every reader at the instance (a local's type, an
+    argument, `id(r)`, `if r == null`, `() => r`) substitutes it.
+  - A delivery of the value at the template is a deferred obligation on the name, as one on a
+    type parameter is. Its owner is the match whose name it holds, so the discharge asks it at
+    each key that walks that match, after the arm's walk; a row inside another match's arm keeps
+    that arm as owner and is asked with every match-value binding recorded at the key. One
+    producer decides a row's owner, by position first (the innermost open arm), then by the
+    names the row holds (the match last in body order), else the body.
+  - A match whose arms agree at the template keeps their join and takes no name: uniform arms
+    (`r.length` over `string` arms), `[]` adopting a sibling's element, a float width joined.
+  - A returned match keeps its per-leaf delivery, each closed leaf checked under its arm.
 - **A shape function as a value.** Where the expected type or explicit type arguments fix every
   type parameter (`xs.map(label)` with `xs: string[]`), the name is the instance at that vector.
   The vector is solved by the producer that already instances a generic named as a value at a
@@ -359,10 +381,10 @@ construct it cannot build, and each goes with the slice named:
   place, are refused until they ask `tpGradualRecv`. The
   `(infer U) | null` arm is the exception T9.11 states: a value of `T` a test against `null`
   narrows is a `U`. A match or test whose subject is no type parameter of the function (an `infer`
-  or walk name) still detaches. A type match's
-  value delivered other than as a returned value (an annotated `let`, an argument, an operand)
-  reads the match's template type, the join of every arm, so a call that takes another arm can
-  be refused; removed by 1c-2's typing of the match node at the arm its instance takes. A pattern whose type does not resolve fits no instance, and its
+  or walk name) still detaches.  A type match's
+  value delivered other than as a returned value reads the match's template type, the join of
+  every arm, so a call that takes another arm can be refused; removed by the match-value name
+  (A match's value, above). A pattern whose type does not resolve fits no instance, and its
   undeclared name (`if T is Nope`) is reported nowhere.
 - **What the discharge does not seed yet.** The rows' rules run with no hole arguments of the
   reaching call.
