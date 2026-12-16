@@ -1,0 +1,345 @@
+// The arm-tail questions both emitters ask of an `if` chain: whether its tail yields a value, and
+// whether every arm is `null`. Each is kept per `if` once the arena is final, so an enclosing
+// `if` reads an inner one's answer where the walk would recurse into it, and a nest is scanned
+// once. It writes no bytes and imports nothing from `wasmEmit.vl` or
+// `ir_*.vl`; the tail-value test of one statement is `emit_classify.vl`'s (`tailStmtValueFn`).
+
+import {
+  Block,
+  Ident,
+  IfStmt,
+  NullLit,
+  P,
+  arenaEpochNow,
+  arenaRefWritesNow,
+  nodeAt,
+} from "./ast"
+import { ifYieldsNoValue } from "./check_if_value"
+import { nodeTyIxOf } from "./check_node_tys"
+import {
+  TyNullable,
+  tyAt,
+  tyBearsNull,
+  tyEmitEpoch,
+  tyPrimNameOf,
+} from "./check_types"
+import { unwrapParen } from "./emit_base"
+import { nodeTyAt } from "./emit_capture_frames"
+import {
+  fnDeclaresNonVoid,
+  fnRetNullBearing,
+  memberCallYieldsValue,
+} from "./emit_nullable_rets"
+import { ifArmValueExpr } from "./emit_query"
+import { emitPhaseReached } from "./emit_state"
+import { holeOperandTyOf } from "./emit_ty_canon"
+import { emitPassGen, memoKeyNew, memoMoved, memoMoved3 } from "./memo"
+
+function tailStmtUnset(_s: i32, _f: i32): boolean { return __trap__() }
+
+// `stmtIsTailValue` (compiler/emit_classify.vl), which imports this module; `emitProgramReset`
+// installs it.
+export let tailStmtValueFn: (stmtIx: i32, fnIx: i32) => boolean = tailStmtUnset
+
+// Each `if`'s summary, keyed by the arena, the types and the pass it answers for. Served once the
+// arena is final, before which a pass may rewrite an arm in place without a reported edit.
+const itKey = memoKeyNew(4)
+let itFnAt: {[i32]: i32} = Map()
+let itBitsAt: {[i32]: i32} = Map()
+let itNulAt: {[i32]: boolean} = Map()
+
+// Forgets every summary: at each program's emit prologue, and when an input of `itKey` moved.
+export function ifTailSummaryReset() {
+  itFnAt = Map()
+  itBitsAt = Map()
+  itNulAt = Map()
+  return 0
+}
+
+// The summary's bits: each answer, and whether it is known.
+const IT_TAIL_KNOWN = 1
+const IT_TAIL = 2
+const IT_MEMBERS_KNOWN = 4
+const IT_MEMBERS = 8
+const IT_THEN_KNOWN = 16
+const IT_THEN = 32
+
+// Whether the summaries may be read and written now; forgets them when an input of `itKey` moved.
+function itLive(): boolean {
+  if !emitPhaseReached("arenaFinal") { return false }
+  let moved = memoMoved3(itKey, emitPassGen, tyEmitEpoch, arenaEpochNow())
+  moved = memoMoved(itKey, 3, arenaRefWritesNow()) || moved
+  if moved { ifTailSummaryReset() }
+  return true
+}
+
+// The summary bits of the `if` at `ix` for instance `fnIx`, 0 when none is current.
+function itBitsOf(ix: i32, fnIx: i32): i32 {
+  if (itFnAt[ix] ?? -2) != fnIx { return 0 }
+  return itBitsAt[ix] ?? 0
+}
+
+// Records answer `v` under the `known` bit and its answer bit `yes` for the `if` at `ix`.
+function itPut(ix: i32, fnIx: i32, known: i32, yes: i32, v: boolean): boolean {
+  const had = itBitsOf(ix, fnIx)
+  itFnAt[ix] = fnIx
+  itBitsAt[ix] = had | known | (if v { yes } else { 0 })
+  return v
+}
+
+// True if the arm at `blockIx` is a block with no statements: no tail to give a value. A
+// non-block arm (an `else if` chain) answers false.
+export function ifTailArmIsEmpty(blockIx: i32): boolean {
+  if blockIx < 0 { return false }
+  const ab = nodeAt(blockIx)
+  if ab is Block { return ab.blkStmts.length == 0 }
+  return false
+}
+
+// True if the block at `blockIx` ends in a bare tail value (an implicit return) rather than an
+// explicit `return`, a loop or another statement. A nested `if` tail answers `ifTailIsValue`.
+export function blockTailIsValue(blockIx: i32, fnIx: i32): boolean {
+  const b = nodeAt(blockIx)
+  if b is Block {
+    const n = b.blkStmts.length
+    if n == 0 { return false }
+    const last = b.blkStmts[n - 1]
+    if nodeAt(last) is IfStmt { return ifTailIsValue(last, fnIx) }
+    return tailStmtValueFn(last, fnIx)
+  }
+  return false
+}
+
+// An if-arm block's tail is a value: a bare value, or an else-less `if` whose then-arm is one
+// (its `T | null`, owner ruling on D1995), at any depth.
+function armTailIsValue(blockIx: i32, fnIx: i32): boolean {
+  if blockTailIsValue(blockIx, fnIx) { return true }
+  const b = nodeAt(blockIx)
+  if !(b is Block) { return false }
+  const n = b.blkStmts.length
+  if n == 0 { return false }
+  const last = b.blkStmts[n - 1]
+  const s = nodeAt(last)
+  if s is IfStmt {
+    if s.ifElse < 0 { return elseLessThenIsValue(last, s.ifThen, fnIx) }
+  }
+  return false
+}
+
+// `armTailIsValue` of the then arm `thenIx` of the else-less `if` at `ix`, kept in its summary.
+function elseLessThenIsValue(ix: i32, thenIx: i32, fnIx: i32): boolean {
+  if !itLive() { return armTailIsValue(thenIx, fnIx) }
+  const had = itBitsOf(ix, fnIx)
+  if (had & IT_THEN_KNOWN) != 0 { return (had & IT_THEN) != 0 }
+  return itPut(ix, fnIx, IT_THEN_KNOWN, IT_THEN, armTailIsValue(thenIx, fnIx))
+}
+
+// True if the `if`/`else` at `stmtIx` has an arm that ends in a bare value rather than an
+// explicit `return`, so it lowers as a valued tail. An else-less `if` can fall through with no
+// value and never qualifies. Kept in the `if`'s summary.
+export function ifTailIsValue(stmtIx: i32, fnIx: i32): boolean {
+  if !itLive() { return ifTailIsValueGo(stmtIx, fnIx) }
+  const had = itBitsOf(stmtIx, fnIx)
+  if (had & IT_TAIL_KNOWN) != 0 { return (had & IT_TAIL) != 0 }
+  return itPut(
+    stmtIx,
+    fnIx,
+    IT_TAIL_KNOWN,
+    IT_TAIL,
+    ifTailIsValueGo(stmtIx, fnIx),
+  )
+}
+
+function ifTailIsValueGo(stmtIx: i32, fnIx: i32): boolean {
+  // An `else if` chain is walked along its spine, so its depth costs no stack (D1990): `links`
+  // holds the links that deferred to their `else if`, and `r` is the deepest link's answer.
+  const links: i32[] = []
+  let last = -1
+  let r = false
+  let cur = stmtIx
+  while cur >= 0 {
+    const at = cur
+    cur = -1
+    const s = nodeAt(at)
+    if s is IfStmt {
+      last = at
+      const v = ifLinkTailValue(s, at, fnIx)
+      if v == 2 {
+        links.push(at)
+        cur = s.ifElse
+      } else {
+        r = v == 1
+      }
+    }
+  }
+  if r || links.length == 0 { return r }
+  // A deferring link whose next link answered false answers `ifArmsAllMemberValues` of itself:
+  // its then arm's verdict and the next link's, read bottom-up one step per link.
+  let all = ifArmsAllMemberValues(last, fnIx)
+  let k = links.length - 1
+  while k >= 0 {
+    const s = nodeAt(links[k])
+    if s is IfStmt { all = all && armBlockAllMemberValues(s.ifThen, fnIx) }
+    if all { return true }
+    k = k - 1
+  }
+  return false
+}
+
+// One link of `ifTailIsValue`: 1 or 0 for its answer, or 2 when it defers to its `else if`.
+function ifLinkTailValue(s: IfStmt, at: i32, fnIx: i32): i32 {
+  // An else-less `if` never qualifies here: the `fRetVoid` fixpoint must not treat a void
+  // recursive tail `if n>0 { rec(n-1) }` as a value. `elseLessNullableTail` owns the nullable case.
+  if s.ifElse < 0 { return 0 }
+  // The checker's verdict: an arm that completes with no value makes the `if` a statement —
+  // in a function that is not declared non-void, the only context that discards a tail.
+  if ifYieldsNoValue(at) && !fnDeclaresNonVoid(fnIx) { return 0 }
+  // An empty arm disqualifies the whole `if` (D1034): `if c { } else { buf.push(1) }` has one
+  // value arm and is still no value.
+  if ifTailArmIsEmpty(s.ifThen) { return 0 }
+  if ifTailArmIsEmpty(s.ifElse) { return 0 }
+  if armTailIsValue(s.ifThen, fnIx) { return 1 }
+  const els = nodeAt(s.ifElse)
+  if !(els is Block) { return 2 }
+  if armTailIsValue(s.ifElse, fnIx) { return 1 }
+  // A member-call arm counts only when EVERY arm is a value (D1992): one `xs.push(x)` arm
+  // beside a `print(0)` arm is a statement tail, and the function stays void.
+  if ifArmsAllMemberValues(at, fnIx) { return 1 }
+  return 0
+}
+
+// Every arm of the else-ful `if` chain at `stmtIx` ends in a tail value or a member call the
+// checker typed non-void; a nested `if` arm must itself qualify. False on an empty arm. Kept in
+// the `if`'s summary.
+function ifArmsAllMemberValues(stmtIx: i32, fnIx: i32): boolean {
+  if !itLive() { return ifArmsAllMemberValuesGo(stmtIx, fnIx) }
+  const had = itBitsOf(stmtIx, fnIx)
+  if (had & IT_MEMBERS_KNOWN) != 0 { return (had & IT_MEMBERS) != 0 }
+  const v = ifArmsAllMemberValuesGo(stmtIx, fnIx)
+  return itPut(stmtIx, fnIx, IT_MEMBERS_KNOWN, IT_MEMBERS, v)
+}
+
+function ifArmsAllMemberValuesGo(stmtIx: i32, fnIx: i32): boolean {
+  const s = nodeAt(stmtIx)
+  if s is IfStmt {
+    if s.ifElse < 0 { return false }
+    if !armBlockAllMemberValues(s.ifThen, fnIx) { return false }
+    const els = nodeAt(s.ifElse)
+    if els is Block { return armBlockAllMemberValues(s.ifElse, fnIx) }
+    return ifArmsAllMemberValues(s.ifElse, fnIx)
+  }
+  return false
+}
+
+// The last statement of the block at `blockIx` qualifies for `ifArmsAllMemberValues`.
+function armBlockAllMemberValues(blockIx: i32, fnIx: i32): boolean {
+  const b = nodeAt(blockIx)
+  if b is Block {
+    const n = b.blkStmts.length
+    if n == 0 { return false }
+    const last = b.blkStmts[n - 1]
+    if nodeAt(last) is IfStmt { return ifArmsAllMemberValues(last, fnIx) }
+    return tailStmtValueFn(last, fnIx) || memberCallYieldsValue(last)
+  }
+  return false
+}
+
+// True if the statement at `stmtIx` is a body-tail `if`/`else` whose arms yield a value
+// (implicit return), so it lowers tail-aware.
+export function lastStmtIsValueIf(stmtIx: i32, fnIx: i32): boolean {
+  if nodeAt(stmtIx) is IfStmt { return ifTailIsValue(stmtIx, fnIx) }
+  return false
+}
+
+// True if the body-tail statement at `stmtIx` is an else-less `if` whose then-arm yields a value
+// and function `fnIx` returns a nullable type, so the fall-through is that nullable's `null`.
+// Asked only at emit time, where `fRetVoid` is final, so it never perturbs that fixpoint.
+export function elseLessNullableTail(stmtIx: i32, fnIx: i32): boolean {
+  const s = nodeAt(stmtIx)
+  if s is IfStmt {
+    if s.ifElse >= 0 { return false }
+    if !elseLessThenIsValue(stmtIx, s.ifThen, fnIx) { return false }
+    return fnRetNullBearing(fnIx)
+  }
+  return false
+}
+
+// True if the `if` link at `ifIx` can yield `null` in instance `fnIx`: its join is nullable
+// there (a hole's variable read at its pin), it has no else, or one of its arms is a bare
+// `null`. A chain's blocktype is nullable from the first such link inward, so a link typed
+// `null` alone still matches its enclosing frame (D2227).
+export function ifLinkYieldsNull(ifIx: i32, fnIx: i32): boolean {
+  const jt = nodeTyAt(ifIx, fnIx)
+  if jt >= 0 && tyAt(jt) is TyNullable { return true }
+  if tyBearsNull(holeOperandTyOf(ifIx, fnIx)) { return true }
+  const s = nodeAt(unwrapParen(ifIx))
+  if s is IfStmt {
+    if s.ifElse < 0 { return true }
+    if exprIsNullLike(ifArmValueExpr(s.ifThen)) { return true }
+    if nodeAt(s.ifElse) is Block {
+      return exprIsNullLike(ifArmValueExpr(s.ifElse))
+    }
+  }
+  return false
+}
+
+// True if the expression at `exprIx` is the bare `null` literal, grouping parens peeled.
+export function exprIsNullLit(exprIx: i32): boolean {
+  if exprIx < 0 { return false }
+  return nodeAt(unwrapParen(exprIx)) is NullLit
+}
+
+// True if the expression at `exprIx` is a bare `null`, a name read the checker typed `null`, or an
+// if-expression whose every arm is one (`ifChainAllBareNull`): an arm holding any of them has no
+// rep for a join to read (D2227). A read narrowed to `null` has its binding's storage rep, which
+// a later write may have made another record's.
+export function exprIsNullLike(exprIx: i32): boolean {
+  if exprIsNullLit(exprIx) { return true }
+  if exprIx < 0 { return false }
+  const ix = unwrapParen(exprIx)
+  if ix < 0 || ix >= P.nodes.length { return false }
+  if nodeAt(ix) is Ident && tyPrimNameOf(nodeTyIxOf(ix)) == "null" {
+    return true
+  }
+  return nodeAt(ix) is IfStmt && ifChainAllBareNull(ix)
+}
+
+// True if every arm of the if-expression at `ifIx` (an `else if` chain followed) is a block
+// holding only a bare `null`, or only another such if-expression: the join is the `null` type.
+// It reads no instance's types, so its summary is one per `if`.
+export function ifChainAllBareNull(ifIx: i32): boolean {
+  const ix = unwrapParen(ifIx)
+  if ix < 0 || !itLive() { return ifChainAllBareNullGo(ix) }
+  const kept = itNulAt.get(ix)
+  if kept != null { return kept }
+  const v = ifChainAllBareNullGo(ix)
+  itNulAt[ix] = v
+  return v
+}
+
+function ifChainAllBareNullGo(ifIx: i32): boolean {
+  let cur = ifIx
+  while cur >= 0 {
+    const s = nodeAt(cur)
+    if s is IfStmt {
+      if !armIsBareNull(s.ifThen) { return false }
+      cur = -1
+      if s.ifElse >= 0 {
+        if nodeAt(s.ifElse) is IfStmt { cur = s.ifElse }
+        else if !armIsBareNull(s.ifElse) { return false }
+      }
+    } else {
+      return false
+    }
+  }
+  return true
+}
+
+// True if `blockIx` is an arm block whose one statement is `exprIsNullLike`.
+function armIsBareNull(blockIx: i32): boolean {
+  const b = nodeAt(blockIx)
+  if b is Block {
+    return b.blkStmts.length == 1 && exprIsNullLike(b.blkStmts[0])
+  }
+  return false
+}
