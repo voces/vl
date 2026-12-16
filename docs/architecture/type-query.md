@@ -4,9 +4,10 @@
 
 **Status:** partial
 
-**Invariant.** The type text hover prints for a binding, a member access, a `type` name or a
-builtin, and the text `vl type` prints, are both `symHoverAnswerAtTok` of the name's token over one
-symbol check. The two surfaces therefore print the same type for the same name, by construction.
+**Invariant.** The type text hover prints for a binding, a member access, a record field
+declaration, a `type` name or a builtin, and the text `vl type` prints, are both
+`symHoverAnswerAtTok` of the name's token over one symbol check. The two surfaces therefore print
+the same type for the same name, by construction.
 
 ## Prevents by construction
 
@@ -72,9 +73,12 @@ host serves the effect and decides nothing ([`thin-host`](proposals/thin-host.md
   (`symInlay*`, `symBindTypeStr`), not through the ladder.
 - The host keeps its own copy of the no-type sentinels (`ABSENT_TYPE_MARKERS`) for inlay hints
   and completion detail; a seed export of the test removes it.
-- An imported name, a `type` declared inside a function, a field of a generic `type`: not
-  reachable by name, since none is a declaration row (no rung answers at a local or generic
-  type's declaration; an import's name is its module's).
+- An imported name, a `type` declared inside a function: not reachable by name, since neither is a
+  declaration row (no rung answers at a local type's name; an import's name is its module's). A
+  local type's fields are, behind its function's path (`f.Loc.lx`).
+- A field of a generic, intersected, union-member, array-suffixed or nested inline record body: no
+  rung answers at its declaration, so it has no row, since only a concrete `{…}` body's fields are
+  recorded.
 - The builtin rung answers a word spelled like a builtin whatever it is (an object key `print`),
   as hover's host-side rung did before it moved into the ladder; a builtin the checker resolved
   would answer only where the name means the builtin.
