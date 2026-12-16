@@ -1,3 +1,4 @@
+import { copyTableNamed } from "./inst_copy_table"
 import { inferCycleOthers, inferCycleShared } from "./check_infer_groups"
 import { tplInstHomeOf } from "./check_overload"
 import {
@@ -1478,8 +1479,6 @@ type InstFresh = { names: string[], tys: i32[] }
 // template types (`instAllocsOf`). Keyed by callee, per arena.
 let instAllocs: Map<i32, InstFresh> = Map()
 let instFreshByCall: Map<string, InstFresh> = Map()
-// By call and callee: the call's copies of the holes of the values its callee builds.
-let instHoleCopies: Map<string, InstFresh> = Map()
 // By re-check key: each call copy (`$al.<call>.<node>`) that key's re-check minted or took, and
 // its type, for the key to bind once its run solves it (`instRunCopiesOf`).
 let instRunCopyN: Map<i32, string[]> = Map()
@@ -1501,7 +1500,6 @@ export function checkAssignableStateReset() {
   instAllocs = Map()
   genFnDeclDst = -1
   instFreshByCall = Map()
-  instHoleCopies = Map()
   instRunCopyN = Map()
   instRunCopyT = Map()
   instFreshCopies = Map()
@@ -1540,15 +1538,6 @@ export function checkAssignableStateReset() {
 // under: one `$al.<node>` per open container the frame allocates, bound to a fresh open copy only
 // this call's pins write, so the call's solved vector carries the allocation's solution.
 export function instAllocBound(fn: i32, ix: i32, names: string[], tys: i32[]) {
-  const hc = instHoleCopiesOf(fn, ix)
-  let h = 0
-  while h < hc.names.length {
-    if !strListHas(names, hc.names[h]) {
-      names.push(hc.names[h])
-      tys.push(hc.tys[h])
-    }
-    h = h + 1
-  }
   const fr = instFreshOf(fn, ix)
   let i = 0
   while i < fr.names.length {
@@ -1647,18 +1636,17 @@ export function instAllocSolvedNote(
   outN: string[],
   outT: i32[],
 ) {
-  // A built value's own holes stay open: the call's result names its copies, never the template's.
-  const hc = instHoleCopiesOf(fn, ix)
-  let h = 0
-  while h < hc.names.length {
-    outN.push(hc.names[h])
-    outT.push(hc.tys[h])
-    h = h + 1
-  }
   const fr = instFreshOf(fn, ix)
   let i = 0
   const lifts = ikGeneric(curFnDeclIx)
   while i < fr.names.length {
+    // A built value's own holes stay open: the call's result names its copies, never the template's.
+    if fr.names[i].slice(0, 1) == "?" {
+      outN.push(fr.names[i])
+      outT.push(fr.tys[i])
+      i = i + 1
+      continue
+    }
     const closed = !instCopyUnpinned(fr.tys[i]) && !tyHasHole(fr.tys[i])
     // A copy two line-ups answer two ways, or one with an adoption the call's bindings leave open
     // (in a template frame, once closed after handing it on), has no answer of the call's.
@@ -2029,7 +2017,31 @@ function instCopiesOnlyOpen(t: i32, seen: i32[]): i32 {
   return out
 }
 
+// Call `ix`'s own copies of `fn`'s frame's allocations: each open container it allocates and each
+// parameter hole of a function value it builds (spec T9.3), one copy per call and entry. A call on
+// the frame's chain binds the frame's own.
 function instFreshOf(fn: i32, ix: i32): InstFresh {
+  const m = instFreshAllocsOf(fn, ix)
+  if fn < 0 || fn >= P.nodes.length || ix < 0 || instInFrameChain(fn) {
+    return m
+  }
+  const hs = instFrameHoles(fn)
+  if hs.length == 0 { return m }
+  const out: InstFresh = { names: m.names.slice(0), tys: m.tys.slice(0) }
+  for hn in hs {
+    const cn = instHoleCopyName(hn, ix)
+    let c = copyTableNamed(cn)
+    if c < 0 {
+      c = mkTyVar(cn)
+      instCopySiteNote(c, ix, hn)
+    }
+    out.names.push(hn)
+    out.tys.push(c)
+  }
+  return out
+}
+
+function instFreshAllocsOf(fn: i32, ix: i32): InstFresh {
   const none: InstFresh = { names: [], tys: [] }
   if fn < 0 || fn >= P.nodes.length || ix < 0 || !(nodeAt(fn) is FuncDecl) {
     return none
@@ -2369,50 +2381,36 @@ function instAllocsOf(fn: i32, out: InstFresh): boolean {
   return true
 }
 
-// Call `ix`'s own copies of the parameter holes of each function value `fn`'s frame builds with
-// them open, bound by hole name: the value a call hands back is instanced at its own (spec T9.3).
-// None for a call on the frame's chain, which reads the frame's own.
-function instHoleCopiesOf(fn: i32, ix: i32): InstFresh {
-  const none: InstFresh = { names: [], tys: [] }
-  if fn < 0 || fn >= P.nodes.length || ix < 0 || instInFrameChain(fn) { return none }
+// The parameter holes of each function value `fn`'s frame builds that its signature leaves open;
+// none while a parameter is not typed yet, which the next check of a call asks again.
+function instFrameHoles(fn: i32): string[] {
+  const out: string[] = []
   const f = nodeAt(fn)
-  if !(f is FuncDecl) { return none }
-  const ck = i32ToStr(ix) + "^" + i32ToStr(fn)
-  const had = instHoleCopies.get(ck) ?? null
-  if had != null { return had }
-  const out: InstFresh = { names: [], tys: [] }
+  if !(f is FuncDecl) { return out }
   for x in instFrameNodes(f) {
     const n = nodeAt(x)
     if x != fn && n is FuncDecl {
       let pi = 0
       while pi < n.fnParams.length {
         const pt = nodeTyIxOf(n.fnParams[pi])
-        // A parameter not typed yet is asked again at the next check of the call.
-        if pt < 0 { return none }
+        if pt < 0 { return [] }
         const pv = if pt < T.tys.length { tyAt(pt) } else { null }
         const hn = paramHoleName(n.fnName, x, pi)
-        if pv is TyVar && pv.tvName == hn {
-          const c = instHoleCopyOf(hn, ix)
-          instCopySiteNote(c, ix, hn)
-          out.names.push(hn)
-          out.tys.push(c)
-        }
+        if pv is TyVar && pv.tvName == hn { out.push(hn) }
         pi = pi + 1
       }
     }
   }
-  instHoleCopies.set(ck, out)
   return out
 }
 
-// Call `ix`'s own copy of hole `nm`, spelled `?<head>@<call>.<i>` from `?<head>.<i>`.
-function instHoleCopyOf(nm: string, ix: i32): i32 {
+// The name of call `ix`'s copy of hole `nm`, `?<head>@<call>.<i>` from `?<head>.<i>`; readers take
+// the copy's entry and site from the copy table (`instCopyNamed`), never from this spelling.
+function instHoleCopyName(nm: string, ix: i32): string {
   let dot = nm.length - 1
   while dot > 0 && nm[dot] != '.' { dot = dot - 1 }
-  if dot <= 0 { return mkTyVar(nm + "@" + i32ToStr(ix)) }
-  return mkTyVar(
-    nm.slice(0, dot) + "@" + i32ToStr(ix) + nm.slice(dot, nm.length),
-  )
+  if dot <= 0 { return nm + "@" + i32ToStr(ix) }
+  return nm.slice(0, dot) + "@" + i32ToStr(ix) + nm.slice(dot, nm.length)
 }
 
 // The nodes of `f`'s allocation frame in arena order: its parameters and body, and those of each
