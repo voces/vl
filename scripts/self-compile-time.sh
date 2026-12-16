@@ -38,7 +38,7 @@
 #
 #   scripts/self-compile-time.sh                   # grade
 #   scripts/self-compile-time.sh --write-baseline  # after a real change in cost lands
-#   scripts/self-compile-time.sh --pair <dir>      # grade the stage 4 scripts/self-compile-pair.sh built
+#   scripts/self-compile-time.sh --pair <dir>      # grade the stage 4 scripts/self-compile-pair.vl built
 #   scripts/self-compile-time.sh --phases          # also print the fuel per pipeline phase
 #   SELF_COMPILE_BASE=<commit>|none                # the per-PR base (default: merge-base with origin/master)
 #   SELF_COMPILE_BASE_FUEL=<fuel>                  # that base's L2 fuel, when the caller measured it
@@ -222,7 +222,7 @@ if [ -n "$PAIR" ]; then
   # VL_FUEL=1 VL_GC_STATS=1. Its compiler is the seed's `--names` build, whose custom sections
   # add no fuel, and its profiler ticks add none either; its CPU also pays the profiler and a
   # fresh sidecar, which is why CPU is not graded.
-  [ -f "$PAIR/stage4.time" ] || { echo "missing $PAIR/stage4.time (scripts/self-compile-pair.sh --build $PAIR)"; exit 1; }
+  [ -f "$PAIR/stage4.time" ] || { echo "missing $PAIR/stage4.time (vl run scripts/self-compile-pair.vl -- --build $PAIR)"; exit 1; }
   cp "$PAIR/stage4.time" "$WORK/t"
   [ -s "$PAIR/profile.json" ] && cp "$PAIR/profile.json" "$WORK/profile.json"
 else
