@@ -3129,6 +3129,16 @@ export class Interp {
           if (Array.isArray(xa) && Array.isArray(xb)) return this.settleLits(this.concatLists(xa, xb), true);
         }
         const out: Val[] = [];
+        // T3.6: a literal element beside a typed number takes that number at a union element type,
+        // unless the union holds the literal itself (T3.1); an all-literal list keeps each its own.
+        const elU = el ? this.resolve(el, env) : null;
+        let typedK: string | null = null;
+        if (elU && elU.k === "union") {
+          for (const it of e.items) {
+            if (it.k === "spread" || isConstTree(it)) continue;
+            try { const st = this.staticTy(it, env); const k = st ? this.resolve(st, env) : null; if (k && k.k === "name" && NUMERIC.has(k.name)) { typedK = k.name; break; } } catch { /* untyped */ }
+          }
+        }
         for (const it of e.items) {
           if (it.k === "spread") {
             // A spread generic call delivers at the list being built (D3539).
@@ -3136,7 +3146,8 @@ export class Interp {
             if (!Array.isArray(xs)) throw new TypeFault("spread of " + show(xs));
             out.push(...xs);
           } else {
-            const v = this.litSetAtFloat(this.eval(it, env, el), it, el, env);
+            let v = this.litSetAtFloat(this.eval(it, env, el), it, el, env);
+            if (typedK && v instanceof Lit && v.i !== null && elU && this.litMemberOf(v, elU, env) === null) { try { v = litTo(v, typedK); } catch { /* keeps its own */ } }
             out.push(el ? this.convert(v, el, env) : v);
           }
         }

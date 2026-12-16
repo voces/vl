@@ -720,7 +720,7 @@ the conversion is exact for every member. Arithmetic on a numeric union is speci
 > Status: an `f32` beside a float literal `f32` cannot hold keeps `f32` as a member:
 > `if c { x } else { 1e40 }` with `x: f32` is `f32 | f64`, not `f64` (D18742). A `match` of `f32`
 > and `f64` arms takes the first arm's float (D19721), and a list literal's integer element beside a
-> typed float lands on its own number member (D19722).
+> typed float misses a literal member the destination holds (D19734).
 
 ```vl
 function run(r: f64 | null, k: i32) {
