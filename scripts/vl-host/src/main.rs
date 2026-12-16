@@ -3981,6 +3981,66 @@ static PROGRAM_RUN: Mutex<Option<ProgramRun>> = Mutex::new(None);
 /// The user program's sampler (`start_sampler`) on the profiled engine.
 static PROGRAM_PROFILE: Mutex<Option<GuestProfile>> = Mutex::new(None);
 
+/// The stacks `vl run --profile` sampled, tallied for its stderr summary: per function name, the
+/// samples whose leaf it is (self) and the samples with it anywhere on the stack, counted once
+/// per sample so recursion cannot count twice (incl). `scripts/profile-rank.vl` ranks the same.
+#[derive(Default)]
+struct StackTally {
+    samples: u64,
+    by_name: std::collections::HashMap<String, (u64, u64)>,
+}
+
+impl StackTally {
+    fn add(&mut self, bt: &WasmBacktrace) {
+        let frames = bt.frames();
+        if frames.is_empty() {
+            return;
+        }
+        self.samples += 1;
+        let name = |f: &FrameInfo| match f.func_name() {
+            Some(n) => n.to_string(),
+            None => format!("wasm-function[{}]", f.func_index()),
+        };
+        let mut seen = std::collections::HashSet::new();
+        for (k, f) in frames.iter().enumerate() {
+            let n = name(f);
+            let e = self.by_name.entry(n.clone()).or_default();
+            if k == 0 {
+                e.0 += 1;
+            }
+            if seen.insert(n) {
+                e.1 += 1;
+            }
+        }
+    }
+
+    /// The `top` functions by self samples, then incl, as stderr lines.
+    fn report(&self, top: usize) -> Vec<String> {
+        if self.samples == 0 {
+            return vec!["vl: profile: no samples; the run was shorter than one sample".to_string()];
+        }
+        let mut rows: Vec<(&String, &(u64, u64))> = self.by_name.iter().collect();
+        rows.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
+        let pct = |n: u64| 100.0 * n as f64 / self.samples as f64;
+        let mut out = vec![format!(
+            "vl: profile: {} samples; the top {} by self time:",
+            self.samples,
+            top.min(rows.len())
+        )];
+        out.push("    self%   incl%  function".to_string());
+        for (n, (s, i)) in rows.into_iter().take(top) {
+            out.push(format!("  {:7.2} {:7.2}  {n}", pct(*s), pct(*i)));
+        }
+        out
+    }
+}
+
+/// The profiled run's tally, fed from the same epoch callback that feeds its sampler.
+static PROGRAM_TALLY: Mutex<Option<StackTally>> = Mutex::new(None);
+
+/// How many functions `vl run --profile`'s stderr summary lists.
+const PROFILE_TOP: usize = 10;
+
 /// Starts `vl run --profile`'s clock on `engine`, before the compile, so the compile is timed.
 fn begin_program_profile(profile: ProgramProfile, engine: &Engine, copying: bool) {
     install_gc_log();
@@ -4008,6 +4068,7 @@ fn start_program_profile(engine: &Engine, module: &Module) -> Result<()> {
     if let ProgramProfile::Json(out_path) = &run.profile {
         *PROGRAM_PROFILE.lock().unwrap() =
             Some(start_sampler(engine, "program", module, out_path.clone())?);
+        *PROGRAM_TALLY.lock().unwrap() = Some(StackTally::default());
     }
     Ok(())
 }
@@ -4044,13 +4105,17 @@ fn arm_program_store(store: &mut Store<()>) {
             if let Some(p) = p.lock().unwrap().as_mut() {
                 p.sample(&cx, GUEST_SAMPLE_INTERVAL);
             }
+            if let Some(t) = PROGRAM_TALLY.lock().unwrap().as_mut() {
+                t.add(&WasmBacktrace::capture(&cx));
+            }
         }
         Ok(UpdateDeadline::Continue(1))
     });
 }
 
 /// Ends `vl run --profile`: one stderr line with the compile and run times and, under the
-/// copying collector, the program's collections and peak live set; then the profile written.
+/// copying collector, the program's collections and peak live set; then the profile written
+/// and, for a JSON profile, the functions with the most self time.
 /// Idempotent; a no-op on an unprofiled run.
 fn finish_program_profile() {
     let Some(run) = PROGRAM_RUN.lock().unwrap().take() else {
@@ -4089,6 +4154,11 @@ fn finish_program_profile() {
         ProgramProfile::Json(_) => {
             if let Some(g) = PROGRAM_PROFILE.lock().unwrap().take() {
                 write_sampler(g);
+            }
+            if let Some(t) = PROGRAM_TALLY.lock().unwrap().take() {
+                for line in t.report(PROFILE_TOP) {
+                    eprintln!("{line}");
+                }
             }
         }
     }
