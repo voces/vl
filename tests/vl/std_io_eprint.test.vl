@@ -1,0 +1,70 @@
+// `std:io`'s `eprint` on every host `vl` ships: wasmtime (`vl run`) and a JavaScript engine
+// (`vl run --engine=node`), from source and from a built module; the JS loader's sink is
+// `tests/node/loader.ts`. Invariants: the line reaches stderr and never stdout, and with both
+// streams on one descriptor the lines keep call order.
+
+import { fail, it } from "std:test"
+import { IoError, ProcessOutput, runProgram } from "std:process"
+import { decodeUtf8Lossy } from "std:utf8"
+import { build, env, scratchDir, vl, writeIn } from "./support/harness"
+
+const SRC = "import { eprint } from \"std:io\"\nprint(\"out 1\")\neprint(\"err 1\")\nprint(\"out 2\")\neprint(\"err é 2\")\n"
+
+// The program `vl run` runs under `flags`: the source, or a module built from it.
+function target(name: string, built: boolean): string {
+  const dir = scratchDir(name)
+  const src = writeIn(dir, "e.vl", SRC)
+  if !built { return src }
+  return build(src, dir + "/e.wasm", [])
+}
+
+// Fails unless `r` exited 0 with `out` on stdout and `err` on stderr.
+function streams(what: string, r: ProcessOutput, out: string, err: string) {
+  const o = decodeUtf8Lossy(r.stdout)
+  const e = decodeUtf8Lossy(r.stderr)
+  if r.code != 0 || o != out || e != err {
+    fail(
+      "\{what}: want rc 0, stdout \{out}, stderr \{err}; got rc \{r.code}, stdout \{o}, stderr \{e}",
+    )
+  }
+}
+
+// `vl run <flags> <prog>` with stderr joined onto stdout, so the order the lines left in is visible.
+function joined(prog: string, flags: string[]): string {
+  const args = ["-c", "exec \"$0\" run \"$@\" 2>&1", env("VL_BIN")]
+  for f in flags { args.push(f) }
+  args.push(prog)
+  const r = runProgram("sh", args)
+  if r is IoError { fail("could not start sh: " + r.msg) }
+  return decodeUtf8Lossy(r.stdout)
+}
+
+const OUT = "out 1\nout 2\n"
+const ERR = "err 1\nerr é 2\n"
+const BOTH = "out 1\nerr 1\nout 2\nerr é 2\n"
+
+for built in [false, true] {
+  for engine in ["", "--engine=node"] {
+    let name = "std-io-eprint"
+    let what = "vl run"
+    const flags: string[] = []
+    if engine != "" {
+      name = name + "-node"
+      what = what + " " + engine
+      flags.push(engine)
+    }
+    if built {
+      name = name + "-built"
+      what = what + " (a built module)"
+    }
+    it("std:io eprint: stderr only, in call order, under " + what, () => {
+      const prog = target(name, built)
+      const args = ["run"]
+      for f in flags { args.push(f) }
+      args.push(prog)
+      streams(what, vl(args), OUT, ERR)
+      const j = joined(prog, flags)
+      if j != BOTH { fail(what + " 2>&1: want " + BOTH + "got " + j) }
+    })
+  }
+}

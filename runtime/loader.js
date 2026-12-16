@@ -27,6 +27,7 @@ export class VlLoadError extends Error {
  * @typedef {{
  *   print?: (line: string) => void,
  *   trap?: (reason: string) => void,
+ *   eprint?: (line: string) => void,
  *   externs?: Externs | ((vl: Handle) => Externs),
  *   imports?: Record<string, Function> | ((vl: Handle) => Record<string, Function>),
  *   memory?: WebAssembly.Memory,
@@ -463,6 +464,15 @@ export async function load(source, options = {}) {
     if (imp.module === "imports") {
       if (imp.name in prints) imports.imports[imp.name] = prints[/** @type {keyof typeof prints} */ (imp.name)];
       else if (imp.name in hostImports) imports.imports[imp.name] = hostImports[imp.name];
+      // `std:io`'s `eprint`, the one floor row with no host resource behind it: a line
+      // on the error stream, `console.error` unless `eprint` is given.
+      else if (imp.name === "__proc_eprint__") {
+        const esink = options.eprint ?? ((/** @type {string} */ line) => console.error(line));
+        imports.imports[imp.name] = (/** @type {unknown} */ b) => {
+          esink(new TextDecoder().decode(live().fromU8(b)));
+          return 0;
+        };
+      }
       else if (FLOOR.test(imp.name)) {
         throw new VlLoadError(
           `the module imports \`${imp.name}\` (the std host floor), which this host does not provide; run it with \`vl run\``,
