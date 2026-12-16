@@ -13,7 +13,9 @@ import {
   optOutSet,
   optRoundTrip,
   optRungArgv,
+  optRungChunks,
 } from "./opt_scan"
+import { optChunk, optChunkClear, optChunkMoves, optChunkSet } from "./opt_chunk"
 import { optEscapeChoose, optEscapeRestore } from "./opt_escape"
 import { optInline } from "./opt_inline"
 import {
@@ -68,6 +70,8 @@ const O_DUMP_INLINE = 8192
 const O_DUMP_FLAT = 16384
 const O_DUMP_MV = 32768
 const O_DUMP_ESCAPE = 65536
+// The host runs the module itself on wasmtime, which has no baseline tier to stay in.
+const O_ENGINE_WASMTIME = 131072
 
 // The escape step's `wasm-opt` run: inline exactly the functions not named `L4n.*`; `-g`
 // keeps the name section, which carries each function's original index back out.
@@ -93,7 +97,9 @@ const P_MV_CHECKED = 12
 const P_ESCAPE = 13
 const P_ESCAPE_RESTORE = 14
 const P_ARGV = 15
-const P_END = 16
+const P_CHUNK = 16
+const P_CHUNK_CHECKED = 17
+const P_END = 18
 
 let pc = P_END
 let rung = 1
@@ -104,6 +110,8 @@ let cur: u8[] = []
 let argvOut: u8[] = []
 let inputValid = -1
 let mvValid = false
+let chunkOut: u8[] = []
+let chunkMoves: u8[] = []
 
 // The requests not yet handed over, oldest first.
 let qCode: i32[] = []
@@ -233,6 +241,8 @@ function runStep(a: i32): boolean {
   if pc == P_MV_CHECKED { return mvChecked(a) }
   if pc == P_ESCAPE { return escape() }
   if pc == P_ESCAPE_RESTORE { return escapeRestore() }
+  if pc == P_CHUNK { return chunk() }
+  if pc == P_CHUNK_CHECKED { return chunkChecked(a) }
   if pc == P_ARGV { return argv() }
   const msg: u8[] = []
   putText(msg, "the compiler's -O pipeline reached an unknown step")
@@ -601,7 +611,7 @@ function mvChecked(valid: i32): boolean {
 function escape(): boolean {
   optInSet(cur)
   if optEscapeChoose() != 1 {
-    pc = P_ARGV
+    pc = P_CHUNK
     return false
   }
   argvOut = []
@@ -653,7 +663,36 @@ function escapeRestore(): boolean {
   }
   cur = restored
   if on(O_DUMP_ESCAPE) { ask(RQ_DUMP_ESCAPE, cur) }
+  pc = P_CHUNK
+  return false
+}
+
+// The loop-chunk step (docs/architecture/proposals/loop-chunk.md), after every step that
+// renames, twins or inlines a function; skipped for the host's own wasmtime run.
+function chunk(): boolean {
+  optRungChunks(false, [])
   pc = P_ARGV
+  if on(O_ENGINE_WASMTIME) { return false }
+  optInSet(cur)
+  if optChunk() != 1 { return false }
+  chunkOut = copyOf(optOutBytes())
+  optChunkMoves()
+  chunkMoves = copyOf(optOutBytes())
+  ask(RQ_VALIDATE, chunkOut)
+  pc = P_CHUNK_CHECKED
+  return true
+}
+
+// A chunked module that does not validate is dropped, and the chain goes on with its input.
+function chunkChecked(valid: i32): boolean {
+  pc = P_ARGV
+  if valid != 1 {
+    optChunkClear()
+    return false
+  }
+  cur = chunkOut
+  optRungChunks(true, optChunkSet())
+  if on(O_MAP) { ask(RQ_MOVES, chunkMoves) }
   return false
 }
 
