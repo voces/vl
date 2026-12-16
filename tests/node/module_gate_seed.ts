@@ -51,18 +51,13 @@ test("module-gate-seed: srcNeedsModules answers every row of the shared table", 
 });
 
 // Each arming reason on its own, and the spellings that must never arm: a hole arms in a plain
-// string as in a template; a bare `{` or a `${` in a string is data; a home-module method call
-// arms, a non-home one or an uncalled reference does not.
+// string as in a template; a bare `{` or a `${` in a string is data (home-method rows are in the shared table).
 test("module-gate-seed: each arming reason arms alone, and data never arms", { skip: SEED_SKIP }, () => {
   const cases: [string, boolean][] = [
     ['export { a } from "./x"\n', true],
     ['print("v=\\{x}")\n', true],
     ['print("{plain}")\n', false],
     ['print("${x}")\n', false],
-    ["xs.includes(2)\n", true],
-    ['"a"\n  .split(",")\n', true],
-    ["p.area()\n", false],
-    ["xs.includes\n", false],
   ];
   for (const [src, want] of cases) {
     const got = gate(src);
