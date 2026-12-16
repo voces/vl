@@ -295,8 +295,6 @@ Each step is one PR with `Spec:` and `Architecture:` lines.
 
 1. **`print`'s fate.** Recommended: moved into `std:io` as `stdout.writeLine(v)`, imported.
    Alternative: removed.
-2. **The terminal rule.** Recommended: a line at a time while standard output is a terminal, as C
-   and Python do; without it an interactive program flushes after every prompt that does not read.
-3. **Spec examples.** Recommended: each example that prints imports `print`, so every example is a
+2. **Spec examples.** Recommended: each example that prints imports `print`, so every example is a
    program a reader can run; the alternative, examples with `print` in scope by convention, is a
    prelude for one chapter.

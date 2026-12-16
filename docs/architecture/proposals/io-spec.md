@@ -15,7 +15,9 @@ bullet and STD1.3 are the owner's; STD3.2 came in an owner and coordinator batch
 attribution of its own; STD1.4, STD3.6 and STD3.6's exit codes are the coordinator's.
 M5.3 says `print` "is retired once a std io module exists"; this text reads that as the name
 leaving the ambient set for std, as `toString` left it for `std:fmt`
-([STD2.3](../../spec/std.md#std2-3)), and the coordinator confirms that reading or asks the owner.
+([STD2.3](../../spec/std.md#std2-3)), and the coordinator confirms that reading or asks the owner. The terminal rule, a line at a time
+while standard output is a terminal and block-buffered otherwise, is the coordinator's ruling: it
+keeps an interactive program's output visible without a `flush` after every prompt.
 
 ## `docs/spec/std.md`
 
