@@ -139,10 +139,9 @@ earlier stamp, as a later delivery today would.
    `compiler/check_leaf_steps.vl:ljwTailSplit`, `compiler/check_num_lit_state.vl:cexWideConstNote`,
    and `compiler/check_relate_core.vl:cexJoinMisfit`, `joinLitsFitAt` and `holeRetLeaves` walk the
    tail with `tailPushIfArms`, `tailPushMatchArms` and `tailPushBlockTail`; each composes
-   `joinTail` or reads a summary. `adoptWalk`'s join arm walks the flat tail at each join it adopts,
-   and `stmtAlwaysExits` and `armStrLitTexts` walk a nested `if` once per enclosing one. Emit's
-   `compiler/emit_join_records.vl:initJoinsWiderRecord` walks each inner join again at a record
-   destination, which dominates a nest of records at build.
+   `joinTail` or reads a summary. `adoptWalk`'s join arm walks the flat tail at each join it adopts.
+   Emit's `compiler/emit_join_records.vl:initJoinsWiderRecord` walks each inner join again at a
+   record destination, which dominates a nest of records at build.
 7. **Every link in `joinTail`.** `joinTail` takes in a loop's `break` values, a `??` left
    operand that folds to the left and an optional read's parts, which `jtLink` and
    `joinBankTail` add by hand today.

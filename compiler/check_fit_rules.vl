@@ -85,6 +85,7 @@ import {
   UnionDecl,
   WhileStmt,
   annTsOf,
+  arenaEpochNow,
   callHasTyArgs,
   callTyArgsOf,
   i32ToStr,
@@ -9820,24 +9821,57 @@ function litTextsIn(texts: string[], u: i32): boolean {
 }
 
 // Whether every value arm `arm` yields is a string literal or `null`, through a valued `if` or
-// `match` tail; each string literal's text is pushed onto `out`.
+// `match` tail; each string literal's text is pushed onto `out`, an inner join's once.
 function armStrLitTexts(arm: i32, out: string[]): boolean {
   const tail = joinArmTail(arm)
   if tail < 0 { return false }
   const n = nodeAt(tail)
+  if !(n is IfStmt) && !(n is MatchExpr) { return leafStrLitText(tail, out) }
+  const texts = joinStrLitTexts(tail)
+  if texts == null { return false }
+  for t in texts { out.push(t) }
+  return true
+}
+
+// Each join's `armStrLitTexts`, kept beside the arena epoch of its read (`slJoinEpoch`): its
+// distinct texts, or no entry where a value is not a string literal or `null`. An enclosing join
+// reads it in place of the inner join's tail (join-tail).
+let slJoinTexts: {[i32]: string[]} = Map()
+let slJoinEpoch: {[i32]: i32} = Map()
+
+// The distinct string literal texts the `if` or `match` at `ix` yields, or null where one of its
+// values is not a string literal or `null`; kept for the epoch.
+function joinStrLitTexts(ix: i32): string[] | null {
+  const ep = arenaEpochNow()
+  if (slJoinEpoch.get(ix) ?? -1) == ep { return slJoinTexts.get(ix) }
+  const all: string[] = []
+  let ok = false
+  const n = nodeAt(ix)
   if n is IfStmt {
-    return n.ifElse >= 0
-      && armStrLitTexts(n.ifThen, out)
-      && armStrLitTexts(n.ifElse, out)
-  }
-  if n is MatchExpr {
-    if n.matchBodies.length == 0 { return false }
+    ok = n.ifElse >= 0
+      && armStrLitTexts(n.ifThen, all)
+      && armStrLitTexts(n.ifElse, all)
+  } else if n is MatchExpr {
+    ok = n.matchBodies.length > 0
     for body in n.matchBodies {
-      if !armStrLitTexts(body, out) { return false }
+      if ok && !armStrLitTexts(body, all) { ok = false }
     }
-    return true
   }
-  return leafStrLitText(tail, out)
+  slJoinEpoch[ix] = ep
+  if !ok {
+    slJoinTexts.delete(ix)
+    return null
+  }
+  const seen: {[string]: boolean} = Map()
+  const texts: string[] = []
+  for t in all {
+    if !seen.has(t) {
+      seen[t] = true
+      texts.push(t)
+    }
+  }
+  slJoinTexts[ix] = texts
+  return texts
 }
 
 // Whether node `ix` is `null` or a string literal; a literal's text is pushed onto `out`, its
@@ -11475,6 +11509,8 @@ let boxWriteSrc = -1
 // Forgets the join a write in progress names, before every compile (`checkStateReset`).
 export function checkFitRulesStateReset() {
   boxWriteSrc = -1
+  slJoinTexts = Map()
+  slJoinEpoch = Map()
   jtAtomInstall(atomSrcRefold)
   return 0
 }
