@@ -1518,6 +1518,14 @@ function radixLitAdoptTails(src: i32, dstTy: i32) {
         if lc > rw { rw = lc }
       }
     }
+    // An inner join of pinned leaves is typed at their width, as the integer path types it.
+    if rw == 1 {
+      for sp in spine {
+        if sp < nodeTyIx.length && primNameOf(nodeTyOf(sp)) == "i32" {
+          nodeTySet(sp, TY_I64)
+        }
+      }
+    }
     return rw
   }
   let all32 = true
@@ -9792,6 +9800,7 @@ export function litJoinOf(ix: i32, join: i32, arms: i32[], tys: i32[]): i32 {
   const jw = if banked >= 0 { banked } else { own }
   if jw < 0 || join < 0 || tyHasTyVar(jw) { return -1 }
   const root = joinWantRoot.get(ix) ?? false
+  if root { rootWantPinned(ix) }
   if assignable(join, jw) && !joinWidensAMember(jw, join, arms, tys, root) {
     return -1
   }
@@ -9975,9 +9984,9 @@ function joinWidensAMember(
   let i = 0
   while i < tys.length {
     const t = tys[i]
-    if t >= 0 && t != TY_NULL && !membersIn(t, js) && membersIn(t, ms) {
-      return true
-    }
+    const wt = armWrittenTy(arms[i], t)
+    const own = t >= 0 && t != TY_NULL && !membersIn(t, js) && membersIn(t, ms)
+    if own || wt != t && !membersIn(wt, js) && membersIn(wt, ms) { return true }
     if perArm && armLandsApart(jw, jm, joinArmTail(arms[i]), t) { return true }
     i = i + 1
   }
@@ -9990,7 +9999,7 @@ function joinWidensAMember(
 // beside a number member it takes the join's number, as its hoisted twin does (D3657).
 function armLandsApart(jw: i32, jm: i32, tail: i32, t: i32): boolean {
   if t < 0 || t == TY_NULL || jm == jw { return false }
-  const lt = litTyAtDst(tail, jw)
+  const lt = litTyOfExpr(tail)
   if lt >= 0 && !writeLandsOnLitMember(jw, lt) { return false }
   const am = writeMemberTy(jw, if lt >= 0 { lt } else { t })
   return am != jw && !tySame(am, jm)
@@ -10002,16 +10011,6 @@ function armWrittenTy(arm: i32, t: i32): i32 {
   return if lt >= 0 { lt } else { t }
 }
 
-// The literal type of integer literal `ix` delivered to `dst`: a radix one read at `i64` where the
-// destination is a 64-bit place (`dstIntWidth`, T2.3), so the join asks before the delivery pins it.
-function litTyAtDst(ix: i32, dst: i32): i32 {
-  const lt = litTyOfExpr(ix)
-  const n = if lt >= 0 { nodeAt(parenPeelIx(ix)) } else { null }
-  if !(n is NumLit) || dstIntWidth(dst, 3) != 64 { return lt }
-  const wide = radixLexemeAtI64(n.numText)
-  return if wide == "" { lt } else { mkLitTy("int", wide) }
-}
-
 // The union the value `if` or `match` at `j` receives directly as its destination, past its
 // `null`, or -1 when it has none or reaches one only through an enclosing join.
 function rootWantOf(j: i32): i32 {
@@ -10021,6 +10020,14 @@ function rootWantOf(j: i32): i32 {
   const jw = nonNullTy(bw)
   if jw < 0 || jw >= T.tys.length { return -1 }
   return if tyAt(jw) is TyUnion { jw } else { -1 }
+}
+
+// The union join `j` receives directly (`rootWantOf`), its radix leaves first pinned at that
+// union's width (`radixLitAdoptDst`), since the join reads its arms before the delivery would.
+function rootWantPinned(j: i32): i32 {
+  const jw = rootWantOf(j)
+  if jw >= 0 { radixLitAdoptDst(j, jw) }
+  return jw
 }
 
 // Whether arm `arm` of join `j`, typed the number `join`, is delivered alone (`armLandsApart`), so
@@ -10036,7 +10043,7 @@ function litArmDeliveredAlone(arm: i32, join: i32, j: i32): boolean {
 // its typed float tail: no float join adopts its literals first, since a destination delivers
 // each arm itself (spec T3.6, "these join types apply where there is none").
 export function joinArmsDeliveredAlone(j: i32): boolean {
-  const jw = rootWantOf(j)
+  const jw = rootWantPinned(j)
   if jw < 0 { return false }
   const leaves = valueTailLeaves(j)
   let num = -1

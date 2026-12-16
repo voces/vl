@@ -226,6 +226,13 @@ the rep, and several conversions between disciplines are missing.
 - A list literal at a destination places each element at its own nearest member
   (`listLitNearestArm`), so an integer element beside a typed float lands where a join's literal
   arm would not. Removed when the list's elements are judged as a join's arms are.
+- A bare radix literal element or field is pinned at its destination's width only where that
+  destination is a union (`compiler/check_fit_rules.vl:unionPlace`); elsewhere the element-wise
+  delivery pins it, and pinning it here too refuses `tests/cases/std/array-sorted.vl` at emit.
+  Removed when the element-wise delivery and `radixLitAdoptDst` are one pin.
+- A radix literal in an inner join under a float-joined root is read at `i32`, not at a wide
+  literal member, since the inner join is typed before the root delivers it. Removed when a
+  nested join's leaves are read at their hoisted twin's width as one decision.
 - A `??` delivered to a union is lowered as one value at its left side's number, so a literal
   default is built there, and a list literal with a spread is typed before its destination is
   read. Removed when the `??` is delivered arm by arm and `listElemsTakeWant` reaches the spread
