@@ -7,9 +7,9 @@
 **Spec:** none new. A chunked loop computes the same values in the same order, with the same
 traps; only which wasm function runs each trip changes.
 
-**Invariant.** Every loop of run-once code or of a chunk is a driver (one call of a chunk and a
-test of its status), or lies in a chunk whose every trip passes one counter at the loop head,
-which returns at `CHUNK_TRIPS`. Every chunk is kept out of line by the optimiser.
+**Invariant.** Every loop of the input module that lies in run-once code runs in a chunk whose
+every trip passes one counter at the loop head, which returns at `CHUNK_TRIPS`, and every chunk
+carries a `--no-inline` mark.
 
 **Class.** A loop's speed does not depend on whether the function holding it is entered once. V8
 compiles a wasm function first with its baseline compiler and swaps in optimised code only for
@@ -19,75 +19,93 @@ code for its whole loop. Wasmtime compiles each function once and has no such cl
 ## Prevents by construction
 
 A hot loop in the start function, or in a function only run-once code calls, running at V8's
-baseline tier for its whole life (`arith/convert` runs about 3.7 times its optimised time).
+baseline tier for its whole life.
 
 ## Relation to other pages
 
 - [`ir-closed`](../ir-closed/README.md): the IR emits the module the step rewrites; the step
   reads no IR table.
 - The `-O` chain (`docs/internals/optimizer-in-vl.md`): the step is one step of it, over the
-  decoded module that the multi-value step already edits (`compiler/wasm_write.vl`).
+  decoded module the multi-value step already edits.
 
 ## Interface
 
-- **Run-once code** (one producer, `compiler/opt_scan.vl:runOnceSet`): the least set holding the
-  start function and closed under adding a function with at least one direct call site, not
-  exported, not in a table, whose every direct call lies in the set outside any loop.
-- **Chunked loops:** every `loop` of a run-once function or of a chunk that no other loop of the
-  same function encloses. Each nest level is its own chunk, since a chunk is called from a loop and
-  so is not run-once, and the rule is applied to it again.
-- **Chunk:** a new function holding the loop. Its parameters are the locals the loop reads; its
-  results are a status, the values of every branch that leaves the loop with values, and the
-  locals the loop writes that are read anywhere else in the function. Status 0 is "budget spent,
-  call again"; status 1 is the loop's fall-through; each branch out of the loop to an enclosing
-  label or to the function's `return` is a status of its own, and the driver repeats that branch
-  with the returned values. A result whose local type is non-null reference is returned nullable
-  and cast at the driver only on the statuses that define it.
+- **Run-once code** (one producer, `runOnceSet`): the least set holding the start function and
+  closed under adding a function with at least one direct call site, not exported, not in a
+  table, whose every direct call lies in the set outside any loop.
+- **Chunked loops:** every loop of the input module that lies in a run-once function, at any
+  depth, is one chunk. A chunk holds its loop, with a driver in place of each input loop it
+  immediately encloses. The step runs once and does not apply to its own output.
+- **Driver:** in the loop's place, a loop that calls the chunk with the carried locals, stores its
+  results, and on status 0 calls again; on any other status it leaves and repeats the exit that
+  status names.
+- **Chunk parameters and results:** the results are the status, the loop's own results, the
+  values of every branch that leaves the loop, and every local the loop writes that the loop or
+  the rest of the function reads. The parameters are every local the loop reads and every result
+  local, so a local the loop writes on some statuses only comes back unchanged on the others. A
+  loop with block-type parameters takes them as locals. Liveness is read from `local.get`,
+  `local.set` and `local.tee`, the only accesses wasm has to a local.
+- **Exits:** every instruction whose target label lies outside the loop (`br`, `br_if`, each
+  `br_table` target, `br_on_*`, a `try_table` catch clause), every `return`, and every
+  `return_call*`, which becomes a `call` and then a status return. Each distinct exit is a status;
+  status 0 is "budget spent", status 1 the loop's fall-through. A `throw` crosses the call
+  unchanged. A loop holding a `rethrow` or `delegate` aimed outside it is not chunked.
+- **Non-null references:** every carried local and every result slot of non-null reference type
+  travels nullable both ways: the driver holds it in a nullable local, the chunk casts it at each
+  read, and the parent casts it after the driver only on the statuses that define it.
 - **Budget:** one counter at the loop head, so every trip passes it whichever branch reached the
   head; at `CHUNK_TRIPS` (2^16) the chunk returns status 0 with the carried locals.
-- **Kept out of line:** the step stages the chunk set with the module, and the rung's argument
-  list (`optRungArgv`) writes `--no-inline` for every chunk. Binaryen inlines a single-caller
-  function whatever loops it holds, which would put the loop back.
-- **Target:** the step runs for every module except one compiled in memory for the host's own
-  wasmtime run (`vl run` with its default engine), which the host reports as an option bit of
-  `optPipeStart` (`O_*`); the host reports the run, the seed decides. `vl build`, `vl run` on a
-  JavaScript engine and the playground chunk. Coordinator's ruling: a built module's consumers
-  are mostly JavaScript hosts, and wasmtime pays the counter's cost without the class, so the
-  in-memory wasmtime run, the one build whose engine is known to be wasmtime, does not chunk. No
-  opt-out flag until a consumer of a built module on wasmtime asks for one.
+- **Kept out of line:** the step stages the chunk set with the module, and `optRungArgv` marks
+  every chunk `--no-inline`; binaryen inlines a single-caller function whatever loops it holds.
+  When the step runs, the chunk set is the only source of those marks; `runOnceHotCallees` is the
+  producer only for a module the step skips.
+- **Place in the chain:** after the escape step's restore and before the rung's argument list, so
+  no later step renames, twins or inlines a chunk.
+- **Types and names:** a chunk's function type reuses an existing singleton function type or is
+  appended as its own implicit rec group, so no existing group changes identity. A chunk is
+  appended after every function and named from its parent with a suffix holding no `*` or `?`, so
+  a trap reads as the parent and binaryen's wildcards cannot match it.
+- **Moves:** the step reports each moved byte range, as the multi-value step does, so a source
+  map follows a chunked loop to its line. An output that does not validate is dropped and the
+  chain continues on the input, as for the multi-value step.
+- **Target:** the step runs at `-O` and `-O3` for every module except one compiled in memory for
+  the host's own wasmtime run. The host reports that as an engine fact, one option bit of
+  `optPipeStart` (`O_ENGINE_WASMTIME`), part of the chain's cache key; the seed decides.
+  Coordinator's ruling: a built module's consumers are mostly JavaScript hosts, and wasmtime pays
+  the counter without having the class, so the one build whose engine is known to be wasmtime does
+  not chunk; no opt-out flag until a consumer of a built module on wasmtime asks for one.
 
 ## Entry points
 
-The step is planned in `compiler/opt_pipe.vl`'s chain, before `optRungArgv`; its rewriter beside
-`compiler/opt_multivalue.vl`, reusing `wasm_write.vl`'s module model and `wasm_read.vl`'s op
-decoder.
+- `compiler/opt_pipe.vl:optPipeStart`: the chain the step joins.
+- `compiler/opt_scan.vl:optRungArgv`: the `--no-inline` marks.
+- `compiler/opt_scan.vl:runOnceSet`: run-once code.
+- `compiler/wasm_write.vl:wmRead`: the module model the step edits.
 
 ## How it would be built
 
-1. The step reads the module (`wmRead`), computes `runOnceSet` and the chunked loops, and for each,
-   innermost function first: liveness over the function's `local.get`/`local.set`/`local.tee`
-   inside and outside the loop, the chunk's type (appended to the type section), its body (the
-   loop's bytes with locals renumbered, branches out of the loop rewritten to status returns, the
-   counter at the head), and the driver in the loop's place.
-2. Chunks are appended after every function, so no existing index moves; the name section's
-   rows gain one per chunk.
-3. `optRungArgv` reads the staged chunk set for its `--no-inline` marks. `runOnceHotCallees`
-   stays for a callee that is not a chunk.
-
-The IR is the later home: once every local the lowering addresses is the IR's own, not the legacy
-frame's, a chunk is an IR unit sharing its parent's tables, and this step is deleted.
+1. The step reads the module, computes `runOnceSet` and the chunked loops, and for each loop,
+   innermost first: the carried locals and exits above, the chunk's type and body (the loop's
+   bytes with locals renumbered, exits rewritten to status returns, the counter at the head), and
+   the driver in its place.
+2. `optRungArgv` reads the staged chunk set for its marks.
+3. The host sets `O_ENGINE_WASMTIME` for an in-memory wasmtime run and keys the chain's cache on
+   it.
 
 ## How it is checked
 
-On emitted bytes: over the corpus built for a JavaScript engine, every loop of a function in
+On emitted bytes: over the corpus built with `vl build -O`, every loop of a function in
 `runOnceSet` is a driver, and every chunk has the counter test at its loop head and a
 `--no-inline` mark. The chunked and unchunked builds of each corpus program print the same
 output.
 
 ## Status and gaps
 
-- Built only at the `-O` and `-O3` rungs, where the chain runs over the module; a default build
-  has no step after emit.
+- Built only at the `-O` and `-O3` rungs, since a default build has no step after emit. The step
+  that removes the gap: once every local the lowering addresses is the IR's own, a chunk is an IR
+  unit emitted at every rung, and this step is deleted.
+- `O_ENGINE_WASMTIME` is deleted when engine choice is the seed's own policy (thin-host's
+  `CMD_RUN_MODULE` engine argument), since the seed then reads its own choice.
 - A long loop in a function the program calls a few times, from a loop, is not covered: its first
   call runs at baseline. Widening the predicate to every loop would cost every engine the counter.
 
