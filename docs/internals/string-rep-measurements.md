@@ -1308,7 +1308,7 @@ wasm at every string index in the program.
 ### 2.8 Gates, and one sequencing warning
 
 The gates for Step 2 are already non-negotiable in `strings-design.md`
-(`deno task test`, the native align suites, `scripts/native-fixpoint.sh`,
+(`deno task test`, the native align suites, `scripts/native-fixpoint.vl`,
 `scripts/lint-self.sh`, `scripts/rep-fuzz-check.vl`). Three additions this map
 implies:
 

@@ -1,0 +1,83 @@
+// Record what a seed was built FROM, or fail loud.
+// Kind: seed
+//
+//   vl run scripts/record-seed-provenance.vl -- <seed>
+//
+// A seed with no recorded identity is graded against whatever tree is checked out, the pairing
+// `seed-provenance.vl` exists to refuse, so a recorder that cannot run is an error, never a note.
+// The recorder is compiled by `$COMPILER` (default: the seed being recorded) and run by `$VL`;
+// both are seams a test points at a program that cannot run. A failure removes any sidecar and
+// exits 1 naming COMPILER.
+
+import { programArgs } from "std:args"
+import { stderr, writeLine } from "std:io"
+import { removeFile } from "std:fs"
+import { IoError, ProcessOutput, exit, runProgramWith } from "std:process"
+import { decodeUtf8Unchecked } from "std:bytes"
+import { startsWith } from "std:str"
+import { envOr, isFile } from "./lib/common"
+
+function text(b: u8[]): string { return decodeUtf8Unchecked(b, 0, b.length) }
+
+// The checkout every relative path is read from, as the shell's `cd` to its root made it.
+function checkoutRoot(): string {
+  if isFile("scripts/record-seed-provenance.vl") { return "." }
+  const top = runProgramWith(
+    "git",
+    ["rev-parse", "--show-toplevel"],
+    { cwd: null, stdin: null, env: null },
+  )
+  if top is IoError || top.code != 0 { return "." }
+  const t = text(top.stdout)
+  return t.slice(0, t.length - 1)
+}
+
+const root = checkoutRoot()
+const got = programArgs()
+let args: string[] = []
+if got is string[] { args = got }
+if args.length == 0 || args[0] == "" {
+  stderr.writeLine("usage: scripts/record-seed-provenance.vl -- <seed>")
+  exit(1)
+}
+const seed = args[0]
+const side = seed + ".src"
+const vl = envOr("VL", "scripts/vl-host/target/release/vl")
+const compiler = envOr("COMPILER", seed)
+
+// Cleared first: a failure below must leave no sidecar, never the previous seed's identity, which
+// a grader would read as this seed's.
+removeFile(if startsWith(side, "/") { side } else { root + "/" + side })
+
+const r = runProgramWith(
+  vl,
+  [
+    "run",
+    "scripts/seed-provenance.vl",
+    "--compiler",
+    compiler,
+    "--",
+    "--write",
+    "--seed",
+    seed,
+  ],
+  { cwd: root, stdin: null, env: null },
+)
+if r is ProcessOutput && r.code == 0 { exit(0) }
+
+stderr.writeLine(
+  "ERROR: could not record the seed's source identity (\{side}).",
+)
+stderr.writeLine(
+  "  Tried COMPILER=\{compiler} under VL=\{vl}; scripts/seed-provenance.vl did not run.",
+)
+stderr.writeLine(
+  "  A seed with no sidecar is graded against whatever tree is checked out — the pairing",
+)
+stderr.writeLine(
+  "  failure that made three landed fixes read as MOVED on 2026-09-06. Not a soft note.",
+)
+stderr.writeLine(
+  "  Fix: re-run with COMPILER=/path/to/a/working/vl-compiler.wasm.",
+)
+exit(1)

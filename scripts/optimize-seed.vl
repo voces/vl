@@ -1,0 +1,243 @@
+// Write the published form of a proven seed: binaryen 130 `-O` with inlining off; with `--native`,
+// the native form: `-O3` with inlining, which only the native host runs.
+// Kind: seed
+//
+//   vl run scripts/optimize-seed.vl -- [--native] [<fixpoint>] [<out>]   # defaults: the checkout's fixpoint, build/publish/vl-compiler.wasm
+//   vl run scripts/optimize-seed.vl -- [--native] --opt-only <in> <out>  # wasm-opt only; the caller proves the output
+//
+// <fixpoint> must already be proven (refresh-compiler.sh --prove-fixpoint, native-fixpoint.vl). The
+// output ships only when it compiles compiler/entry.vl back to <fixpoint> byte for byte. Inlining
+// stays off because an inlined seed needs about twice the V8 stack the playground runs it under;
+// the native form is never handed to V8, so it inlines (docs/internals/genesis-design.md).
+
+import { programArgs } from "std:args"
+import { stderr, stdout, write, writeLine } from "std:io"
+import { fileSize, removeTree, stat, writeTextFile } from "std:fs"
+import {
+  EnvOverride,
+  IoError,
+  ProcessOutput,
+  exit,
+  runProgramWith,
+} from "std:process"
+import { decodeUtf8Unchecked } from "std:bytes"
+import { join, startsWith } from "std:str"
+import { envOr, isFile, mktempDirArgs, selfCompileGcEnv } from "./lib/common"
+
+// The scratch directory this run made, removed on every way out: VL has no exit trap (D19614).
+let own = ""
+let root = "."
+let childEnv: EnvOverride[] = []
+
+function quit(code: i32): never {
+  if own != "" { removeTree(own) }
+  exit(code)
+}
+
+function text(b: u8[]): string { return decodeUtf8Unchecked(b, 0, b.length) }
+
+// A shell `$(...)`: the text with every trailing newline removed.
+function subst(s: string): string {
+  let n = s.length
+  while n > 0 && s[n - 1] == 10 { n = n - 1 }
+  return s.slice(0, n)
+}
+
+// `cmd args` from the checkout root; one that cannot start answers 127, as the shell's does.
+function spawn(cmd: string, args: string[]): ProcessOutput {
+  const r = runProgramWith(cmd, args, { cwd: root, stdin: null, env: childEnv })
+  if r is IoError {
+    stderr.writeLine("optimize-seed: " + cmd + ": " + r.msg)
+    return { code: 127, stdout: [], stderr: [], cpuMicros: null }
+  }
+  return r
+}
+
+// A child whose two streams belong to this run's: each is passed on whole once it exits (D19668).
+function passOn(r: ProcessOutput): i32 {
+  stdout.write(text(r.stdout))
+  stderr.write(text(r.stderr))
+  return r.code
+}
+
+// `set -e`: a step that fails ends the run with its code.
+function must(cmd: string, args: string[]) {
+  const rc = passOn(spawn(cmd, args))
+  if rc != 0 { quit(rc) }
+}
+
+function fromRoot(path: string): string {
+  if startsWith(path, "/") { return path }
+  return root + "/" + path
+}
+
+// The shell's `-x`: a file some execute bit is set on.
+function executable(path: string): boolean {
+  const s = stat(fromRoot(path))
+  if s is IoError { return false }
+  return (s.mode & 73) != 0
+}
+
+function size(path: string): i64 {
+  const n = fileSize(fromRoot(path))
+  if n is IoError { return 0 }
+  return n
+}
+
+// Land `src` at `out` by rename, so a reader never meets a half-written seed.
+function land(src: string, out: string) {
+  must("mkdir", ["-p", "--", dirOf(out)])
+  must("cp", ["--", src, out + ".tmp"])
+  must("mv", ["--", out + ".tmp", out])
+}
+
+function dirOf(path: string): string {
+  const i = path.lastIndexOf("/")
+  if i < 0 { return "." }
+  if i == 0 { return "/" }
+  return path.slice(0, i)
+}
+
+if isFile("scripts/optimize-seed.vl") {
+  root = "."
+} else {
+  const top = runProgramWith(
+    "git",
+    ["rev-parse", "--show-toplevel"],
+    { cwd: null, stdin: null, env: null },
+  )
+  if top is ProcessOutput && top.code == 0 { root = subst(text(top.stdout)) }
+}
+childEnv = selfCompileGcEnv(root)
+
+const got = programArgs()
+let args: string[] = []
+if got is string[] { args = got }
+const vl = envOr("VL", "scripts/vl-host/target/release/vl")
+let native = false
+if args.length > 0 && args[0] == "--native" {
+  native = true
+  args = args.slice(1, args.length)
+}
+// --opt-only: refresh-compiler.sh's ladder compiles the compiler with the output and compares, so
+// the back-compile below is its rung, not a second compile.
+let optOnly = false
+if args.length > 0 && args[0] == "--opt-only" {
+  optOnly = true
+  args = args.slice(1, args.length)
+}
+let input = if args.length > 0 { args[0] } else { "" }
+if input == "" {
+  const fx = spawn("scripts/fixpoint-seed.sh", ["build/vl-compiler.wasm"])
+  stderr.write(text(fx.stderr))
+  if fx.code != 0 { exit(fx.code) }
+  input = subst(text(fx.stdout))
+}
+let out = if args.length > 1 { args[1] } else { "" }
+if out == "" { out = "build/publish/vl-compiler.wasm" }
+if !executable(vl) {
+  print(
+    "missing vl binary: \{vl} (cd scripts/vl-host && cargo build --release)",
+  )
+  exit(1)
+}
+if size(input) <= 0 {
+  print(
+    "missing fixpoint seed: \{input} (scripts/refresh-compiler.sh --prove-fixpoint)",
+  )
+  exit(1)
+}
+
+// Native binaryen at the version package.json pins; npm's JS build writes the same bytes ~7x slower.
+let opt = envOr("VL_WASM_OPT", "")
+if opt == "" {
+  const fb = spawn("scripts/fetch-binaryen.sh", [])
+  stderr.write(text(fb.stderr))
+  if fb.code == 0 {
+    opt = subst(text(fb.stdout)) + "/wasm-opt"
+  } else if executable("node_modules/.bin/wasm-opt") {
+    opt = "node_modules/.bin/wasm-opt"
+  } else {
+    stderr.writeLine(
+      "optimize-seed: no wasm-opt (scripts/fetch-binaryen.sh failed and no node_modules)",
+    )
+    exit(1)
+  }
+}
+const ver = spawn(opt, ["--version"])
+const version = subst(text(ver.stdout))
+if ver.code != 0 || !text(ver.stdout).includes("version 130 ") {
+  stderr.writeLine(
+    "optimize-seed: \{opt} is not binaryen 130 (package.json pins it)",
+  )
+  exit(1)
+}
+
+const mk = spawn("mktemp", mktempDirArgs("tmp."))
+if mk.code != 0 { exit(passOn(mk)) }
+own = subst(text(mk.stdout))
+const work = own
+
+// The feature list is the host's BINARYEN_FEATURES (scripts/vl-host/src/main.rs); a feature the
+// emitter starts using without it here fails validation loudly, never silently.
+const passes = if native { ["-O3"] } else { ["--no-inline=*", "-O"] }
+print("== wasm-opt \{join(passes, " ")} (\{version}) ==")
+childEnv.push({ name: "BINARYEN_CORES", value: envOr("BINARYEN_CORES", "4") })
+const optArgs = [input]
+for p in passes { optArgs.push(p) }
+for f in [
+  "--enable-reference-types",
+  "--enable-gc",
+  "--enable-bulk-memory",
+  "--enable-tail-call",
+  "--enable-simd",
+  "--enable-threads",
+  "--enable-nontrapping-float-to-int",
+  "--enable-multivalue",
+  "-o",
+  work + "/opt.wasm",
+] {
+  optArgs.push(f)
+}
+must(opt, optArgs)
+childEnv.pop()
+if optOnly {
+  land(work + "/opt.wasm", out)
+  quit(0)
+}
+print("== the optimized seed compiles the compiler back to the fixpoint ==")
+must(
+  vl,
+  [
+    "build",
+    "compiler/entry.vl",
+    "-o",
+    work + "/back.wasm",
+    "--compiler",
+    work + "/opt.wasm",
+  ],
+)
+if passOn(spawn("cmp", [work + "/back.wasm", input])) != 0 {
+  stderr.writeLine(
+    "ERROR: compile(optimized seed) != the fixpoint — wasm-opt changed what the compiler emits.",
+  )
+  quit(1)
+}
+writeTextFile(work + "/hello.vl", "print(6 * 7)\n")
+const hello = spawn(
+  vl,
+  ["run", work + "/hello.vl", "--compiler", work + "/opt.wasm"],
+)
+stderr.write(text(hello.stderr))
+if hello.code != 0 { quit(hello.code) }
+const said = subst(text(hello.stdout))
+if said != "42" {
+  stderr.writeLine("ERROR: the optimized seed prints '\{said}' for 6 * 7")
+  quit(1)
+}
+
+land(work + "/opt.wasm", out)
+print(
+  "optimized \{input} (\{size(input)} bytes) -> \{out} (\{size(out)} bytes); compile(\{out}) == \{input}",
+)
+quit(0)

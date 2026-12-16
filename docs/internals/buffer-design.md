@@ -8,7 +8,7 @@ memory stays ONE scoped tier") is the constraint. Sibling docs: `memory-gc-desig
 records how P0.3/P0.4 shipped and is the closest template.
 
 This is a design pass. **No compiler source is touched by the change that carries this doc** — the
-`compiler/*.vl` gate (`refresh-compiler.sh` / `native-fixpoint.sh` / `lint-self.sh`) therefore does
+`compiler/*.vl` gate (`refresh-compiler.sh` / `native-fixpoint.vl` / `lint-self.sh`) therefore does
 not apply and was deliberately not run; `deno task test` was, and passes (1492/0).
 
 ---
@@ -1474,7 +1474,7 @@ Said out loud here so the next reader does not mistake unreddened for asleep.
   `--enable-bulk-memory` flag was pre-landed (S0) and this is the first time that prediction was
   testable against a module VL actually emitted. It holds.
 - Seed size 1053279 → 1054554, **+1275 bytes**. Fixpoint proven at both `refresh-compiler.sh
-  --prove-fixpoint` and `native-fixpoint.sh`.
+  --prove-fixpoint` and `native-fixpoint.vl`.
 
 ### K7. Where §J9's list stands now
 

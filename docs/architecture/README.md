@@ -178,7 +178,7 @@ program compiled by the previous seed.
   regression appears one bootstrap step late. A seed is sized only at its fixpoint, since one
   refresh off a stale seed measures the previous compiler.
 - **Published seed.** The published seed is the fixpoint through `wasm-opt --no-inline=* -O`
-  (`scripts/optimize-seed.sh`), and it ships only when it compiles the compiler back to the
+  (`scripts/optimize-seed.vl`), and it ships only when it compiles the compiler back to the
   fixpoint. Inlining stays off because an inlined seed needs about twice the V8 stack. Every
   ratchet reads the plain fixpoint (`scripts/fixpoint-seed.sh`), so no baseline moves with the optimizer.
 - **Native form.** Where a plain working seed exists, the host compiles with a native form only

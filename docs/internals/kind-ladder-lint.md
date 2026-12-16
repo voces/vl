@@ -441,4 +441,4 @@ vl run scripts/ladder-sets.vl                                           # the li
 
 One extra per-function pass, linear in bytes, sharing the line and function index the `if` half
 already builds. The seed grew **+0.19%** (2,187,156 → 2,191,334 bytes), under
-`scripts/seed-size.vl`'s +3% bar; `scripts/native-fixpoint.sh` holds.
+`scripts/seed-size.vl`'s +3% bar; `scripts/native-fixpoint.vl` holds.
