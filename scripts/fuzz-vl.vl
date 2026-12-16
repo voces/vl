@@ -1,0 +1,394 @@
+// The rep-composition fuzzer's orchestrator: runs scripts/fuzzgen.vl (the generator) through the
+// native `vl`, splits its batch on `===CASE` markers, runs every case in one `vl run --batch`, and
+// grades each output against the case's own `// @log` lines (the buried literal is the oracle).
+// Kind: fuzzer
+// Siblings: scripts/rep-fuzz-check.vl pins 16 seeds of this; scripts/fuzz-nightly.sh fans out fresh ones.
+//
+//   vl run scripts/fuzz-vl.vl -- [--seed N] [--count M] [--depth D] [--keep DIR] [--baseline FILE]
+//                                [--shapes-out FILE] [--quiet] [--values] [--branching] [--multiobs]
+//                                [--declared]
+//
+// Classes: REJECT (parse/type/emit error), INVALID-WASM (the module fails validation), TRAP, MISMATCH
+// (a wrong value). `--baseline FILE` suppresses a failure whose `CLASS<TAB>SHAPE` line it holds;
+// `--shapes-out FILE` appends that line for every failure; `--keep DIR` copies each failing case and
+// its error; `--quiet` drops the per-class case dumps. `--values`, `--branching`, `--multiobs` and
+// `--declared` widen the generator (report-only surveys; off, the batch is the pinned stream; the
+// generator's header says what each draws). Env: VL (the host), SEED_WASM (the compiler the cases
+// run under). Exit 0 no new finding, 1 a new finding, 2 the fuzz did not run. Needs a fresh seed.
+
+import { programArgs } from "std:args"
+import { stderr, stdout, write, writeLine } from "std:io"
+import {
+  IoError,
+  appendTextFile,
+  ensureDir,
+  readFile,
+  removeTree,
+  writeFile,
+  writeTextFile,
+} from "std:fs"
+import { ProcessOutput, exit, runProgramWith } from "std:process"
+import { decodeUtf8Unchecked } from "std:bytes"
+import { randomBytes } from "std:random"
+import { join, split, startsWith } from "std:str"
+import { envOr, isFile } from "./lib/common"
+
+// The scratch directory this run made, removed on every way out: VL has no exit trap (D19614).
+let work = ""
+// The checkout every relative path is read from, as the shell's `cd` to its root made it.
+let root = "."
+
+function quit(code: i32): never {
+  if work != "" { removeTree(work) }
+  exit(code)
+}
+
+function text(b: u8[]): string { return decodeUtf8Unchecked(b, 0, b.length) }
+
+// A shell `$(...)`: the text with every trailing newline removed.
+function subst(s: string): string {
+  let n = s.length
+  while n > 0 && s[n - 1] == 10 { n = n - 1 }
+  return s.slice(0, n)
+}
+
+function at(path: string): string {
+  if startsWith(path, "/") { return path }
+  return root + "/" + path
+}
+
+// A file's text with its trailing newlines removed, or "" when it cannot be read.
+function slurp(path: string): string {
+  const b = readFile(path)
+  if b is IoError { return "" }
+  return subst(text(b))
+}
+
+function spawn(cmd: string, args: string[]): ProcessOutput {
+  const r = runProgramWith(cmd, args, { cwd: root, stdin: null, env: null })
+  if r is IoError {
+    stderr.writeLine("fuzz-vl: could not start " + cmd + ": " + r.msg)
+    return { code: 127, stdout: [], stderr: [], cpuMicros: null }
+  }
+  return r
+}
+
+// The lines awk and grep read: a last line with no newline counts, an empty tail does not.
+function linesOf(t: string): string[] {
+  const ls = split(t, "\n")
+  if ls.length > 0 && ls[ls.length - 1] == "" { ls.pop() }
+  return ls
+}
+
+// `sed 's/^/  /' file`: a last line with no newline is written without one.
+function printIndented(path: string) {
+  const b = readFile(path)
+  if b is IoError { return }
+  const t = text(b)
+  const ls = split(t, "\n")
+  let k = 0
+  while k < ls.length {
+    if k == ls.length - 1 {
+      if ls[k] != "" { stdout.write("  " + ls[k]) }
+    } else {
+      stdout.write("  " + ls[k] + "\n")
+    }
+    k = k + 1
+  }
+}
+
+// `$((RANDOM * RANDOM))`: the product of two 15-bit draws.
+function randomSeed(): string {
+  const b = randomBytes(4)
+  const x = ((b[0] << 8) | b[1]) & 0x7FFF
+  const y = ((b[2] << 8) | b[3]) & 0x7FFF
+  return "\{x * y}"
+}
+
+// `grep -qxF pat file`: each line of `pat` is a pattern, matched against whole lines.
+function holdsLine(lines: string[], pat: string): boolean {
+  for p in split(pat, "\n") {
+    for l in lines {
+      if l == p { return true }
+    }
+  }
+  return false
+}
+
+// The text with every line starting `prefix` replaced by `prefix + value`, as the `sed -e` injection.
+function inject(src: string, prefix: string, value: string): string {
+  const ls = split(src, "\n")
+  let i = 0
+  while i < ls.length {
+    if startsWith(ls[i], prefix) { ls[i] = prefix + value }
+    i = i + 1
+  }
+  return join(ls, "\n")
+}
+
+function main(args: string[]) {
+  const top = runProgramWith(
+    "git",
+    ["rev-parse", "--show-toplevel"],
+    { cwd: null, stdin: null, env: null },
+  )
+  if !(top is IoError) && top.code == 0 { root = subst(text(top.stdout)) }
+  const vl = envOr("VL", "scripts/vl-host/target/release/vl")
+  const seedWasm = envOr("SEED_WASM", "build/vl-compiler.wasm")
+  let seed = randomSeed()
+  let count = "200"
+  let depth = "4"
+  let keep = ""
+  let baseline = ""
+  let shapesOut = ""
+  let quiet = false
+  let values = "0"
+  let branching = "0"
+  let multiobs = "0"
+  let declared = "0"
+  let i = 0
+  while i < args.length {
+    const a = args[i]
+    let v = ""
+    const valued = a == "--seed"
+      || a == "--count"
+      || a == "--depth"
+      || a == "--keep"
+      || a == "--baseline"
+      || a == "--shapes-out"
+    if valued {
+      if i + 1 >= args.length {
+        print("missing value for \{a}")
+        quit(2)
+      }
+      v = args[i + 1]
+      i = i + 2
+    } else {
+      i = i + 1
+    }
+    match a {
+      "--seed" => {
+        seed = v
+      }
+      "--count" => {
+        count = v
+      }
+      "--depth" => {
+        depth = v
+      }
+      "--keep" => {
+        keep = v
+      }
+      "--baseline" => {
+        baseline = v
+      }
+      "--shapes-out" => {
+        shapesOut = v
+      }
+      "--quiet" => {
+        quiet = true
+      }
+      "--values" => {
+        values = "1"
+      }
+      "--branching" => {
+        branching = "1"
+      }
+      "--multiobs" => {
+        multiobs = "1"
+      }
+      "--declared" => {
+        declared = "1"
+      }
+      _ => {
+        print("unknown arg: " + a)
+        quit(2)
+      }
+    }
+  }
+
+  if !isFile(at(seedWasm)) {
+    print("no seed at \{seedWasm} — run scripts/refresh-compiler.sh")
+    quit(2)
+  }
+  if keep != "" { ensureDir(at(keep)) }
+
+  const mk = spawn("mktemp", ["-d"])
+  if mk.code != 0 {
+    stderr.write(text(mk.stderr))
+    quit(2)
+  }
+  work = subst(text(mk.stdout))
+
+  // The seed, count and dimensions injected into a copy of the generator, which prints the batch.
+  const gb = readFile(root + "/scripts/fuzzgen.vl")
+  if gb is IoError {
+    print("GENERATOR FAILED to run:")
+    print("fuzz-vl: cannot read scripts/fuzzgen.vl: " + gb.msg)
+    quit(2)
+  }
+  let gen = text(gb)
+  gen = inject(gen, "let SEED = ", seed)
+  gen = inject(gen, "let COUNT = ", count)
+  gen = inject(gen, "let MAXDEPTH = ", depth)
+  gen = inject(gen, "let RICHVALUES = ", values)
+  gen = inject(gen, "let BRANCHING = ", branching)
+  gen = inject(gen, "let MULTIOBS = ", multiobs)
+  gen = inject(gen, "let DECLTYPES = ", declared)
+  writeTextFile(work + "/gen.vl", gen)
+  const g = spawn(vl, ["run", work + "/gen.vl", "--compiler", seedWasm])
+  if g.code != 0 {
+    print("GENERATOR FAILED to run:")
+    stdout.write(text(g.stderr))
+    quit(2)
+  }
+
+  // One file per case on the `===CASE` marker; its `// @log` lines are the expected output and its
+  // `// @shape` line the shape a failure is reported under. A marker with no lines makes no file.
+  const cases: string[] = []
+  const logs: string[] = []
+  const shapes: string[] = []
+  let body: string[] = []
+  let log: string[] = []
+  let shape: string[] = []
+  let open = false
+  const flush = () => {
+    if open && body.length > 0 {
+      const n = cases.length + 1
+      let num = "\{n}"
+      while num.length < 5 { num = "0" + num }
+      const f = work + "/case_" + num + ".vl"
+      writeTextFile(f, join(body, "\n") + "\n")
+      cases.push(f)
+      logs.push(join(log, "\n"))
+      shapes.push(join(shape, "\n"))
+    }
+  }
+  for l in linesOf(text(g.stdout)) {
+    if startsWith(l, "===CASE") {
+      flush()
+      open = true
+      body = []
+      log = []
+      shape = []
+      continue
+    }
+    if !open { continue }
+    body.push(l)
+    if startsWith(l, "// @log ") { log.push(l.slice(8, l.length)) }
+    else if startsWith(l, "// @shape ") { shape.push(l.slice(10, l.length)) }
+  }
+  flush()
+
+  print("fuzz-vl: seed \{seed}, \{cases.length} cases")
+
+  // Every case in one process: the compiler loads once, and each case still gets its own store.
+  if cases.length > 0 {
+    const argv = ["run", "--batch", "--out-dir", work + "/out"]
+    for c in cases { argv.push(c) }
+    argv.push("--compiler")
+    argv.push(seedWasm)
+    const b = spawn(vl, argv)
+    stdout.write(text(b.stdout))
+    stderr.write(text(b.stderr))
+    if b.code != 0 {
+      print("BATCH RUNNER FAILED (vl run --batch)")
+      quit(2)
+    }
+  }
+
+  let baseLines: string[] = []
+  if baseline != "" {
+    const bb = readFile(at(baseline))
+    if !(bb is IoError) { baseLines = linesOf(text(bb)) }
+  }
+  let findings = 0
+  let known = 0
+  const classes = ["REJECT", "INVALID-WASM", "TRAP", "MISMATCH"]
+  const counts = [0, 0, 0, 0]
+  let seen = " "
+  let k = 0
+  while k < cases.length {
+    const f = cases[k]
+    const b = f.slice(work.length + 1, f.length)
+    const expected = subst(logs[k])
+    const sh = subst(shapes[k])
+    let err = work + "/out/" + b + ".err"
+    let why = ""
+    if isFile(err) {
+      const e = slurp(err)
+      if e.includes("type error")
+        || e.includes("parse error")
+        || e.includes("emit error") {
+        why = "REJECT"
+      } else if e.includes("failed to compile")
+        || e.includes("failed to parse WebAssembly")
+        || e.includes("translation error")
+        || e.includes("Invalid input WebAssembly") {
+        why = "INVALID-WASM"
+      } else {
+        why = "TRAP"
+      }
+    } else {
+      const actual = slurp(work + "/out/" + b + ".out")
+      if actual != expected {
+        why = "MISMATCH"
+        err = work + "/run.err"
+        writeTextFile(err, "expected: [\{expected}]\nactual:   [\{actual}]\n")
+      }
+    }
+    k = k + 1
+    if why == "" { continue }
+
+    // Every failure is recorded before the baseline suppresses any, so the record is complete.
+    const line = why + "\t" + sh
+    if shapesOut != "" {
+      const w = appendTextFile(at(shapesOut), line + "\n")
+      if w is IoError { stderr.writeLine("fuzz-vl: \{shapesOut}: " + w.msg) }
+    }
+    // A baselined failure is known; a shape that got worse is a new line and still surfaces.
+    if baseline != "" && holdsLine(baseLines, line) {
+      known = known + 1
+      continue
+    }
+    findings = findings + 1
+    let c = 0
+    while c < classes.length {
+      if classes[c] == why { counts[c] = counts[c] + 1 }
+      c = c + 1
+    }
+    if keep != "" {
+      const base = b.slice(0, b.length - 3)
+      const cb = readFile(f)
+      if !(cb is IoError) { writeFile(at(keep) + "/" + base + ".vl", cb) }
+      const eb = readFile(err)
+      if !(eb is IoError) { writeFile(at(keep) + "/" + base + ".err", eb) }
+    }
+    if !quiet && !seen.includes(" " + why + " ") {
+      seen = seen + why + " "
+      print("")
+      print(
+        "✗ \{why}  (repro: vl run scripts/fuzz-vl.vl -- --seed \{seed} --count \{count} --depth \{depth})",
+      )
+      print("  ── case ──")
+      printIndented(f)
+      print("  ── error ──")
+      printIndented(err)
+    }
+    print("✗ \{why}  \{sh}")
+  }
+
+  print("")
+  let summary = ""
+  let c = 0
+  while c < classes.length {
+    if counts[c] != 0 { summary = summary + " " + classes[c] + "=\{counts[c]}" }
+    c = c + 1
+  }
+  print("done. \{findings} findings (\{known} known-baseline).\{summary}")
+  if findings != 0 { quit(1) }
+  quit(0)
+}
+
+const argv = programArgs()
+if argv is string[] { main(argv) } else { exit(2) }

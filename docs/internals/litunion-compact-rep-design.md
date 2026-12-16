@@ -237,7 +237,7 @@ The 23 are concentrated in `tests/cases/closures/` (11) and `tests/cases/maps/` 
 ### 2.4 Fuzz reach — present, and VACUOUS on exactly the broken half
 
 Measured, not banked. Two batches of 800 cases, produced by running `scripts/fuzzgen.vl`
-with a `sed`-injected seed/count/depth exactly as `scripts/fuzz-vl.sh` does (seeds
+with an injected seed/count/depth exactly as `scripts/fuzz-vl.vl` does (seeds
 12345/777, depth 3/4, the second with `DECLTYPES`/`BRANCHING` on):
 
 | | seed 12345 | seed 777 |
@@ -828,7 +828,7 @@ resolution*, which is past `Module::new`, i.e. wasmtime validated it. And
 `grep -h -c i31 compiler/*.vl` sums to **0**.
 
 **Fuzz reach, and its vacuity.** Run `scripts/fuzzgen.vl` with a `sed`-injected seed/count
-(the recipe is in `scripts/fuzz-vl.sh`), then count non-declaration lines naming `K<n>`
+(the recipe is in `scripts/fuzz-vl.vl`), then count non-declaration lines naming `K<n>`
 beside a non-`null` `|`. Read three such cases: every one stores a member LITERAL.
 
 **A reject would move cells down.** Build the `K | string` and `K | K2` rows of the grid

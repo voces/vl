@@ -1,8 +1,8 @@
 # Rep-composition fuzz findings
 
-The VL-native rep-composition fuzzer (`scripts/fuzzgen.vl` + `scripts/fuzz-vl.sh`) buries a literal
+The VL-native rep-composition fuzzer (`scripts/fuzzgen.vl` + `scripts/fuzz-vl.vl`) buries a literal
 payload inside a randomly-nested rep (struct field / list element / nullable) and reads it back; the
-round-trip is the oracle. Run it: `scripts/fuzz-vl.sh --seed 1 --count 400 --depth 4`.
+round-trip is the oracle. Run it: `vl run scripts/fuzz-vl.vl -- --seed 1 --count 400 --depth 4`.
 
 **Depth 1 (single wrapper over a scalar) is fully green** — `{f: K}`, `K[]`, `K | null` all round-trip.
 So do several depth-2 shapes (`{f:{f:i32}}`, `{f:i32}[]`, `i32[][]` standalone). The failures are
@@ -115,7 +115,7 @@ f32 · boolean · literal-union atom; containers `{f:T}` · `T[]` · `T|null` ·
 union `T | decoy` (read via `is`, sometimes carrying the decoy) · closures `()=>T` / `(i32)=>T`;
 positions local / param / return / global; READ + CONSTRUCT-ONLY variants of each. Each case carries
 a stable `// @shape p<pos><r|c> <type>` signature; `scripts/rep-fuzz-baseline.txt` pins the
-known-failure shapes at the CI seeds and `fuzz-vl.sh --baseline` fails only on a shape NOT in it (a
+known-failure shapes at the CI seeds and `fuzz-vl.vl --baseline` fails only on a shape NOT in it (a
 regression or a fix — either way, look). Classes: REJECT (clean fail-loudly — the expected long
 tail) · INVALID-WASM / TRAP / MISMATCH (bugs).
 
