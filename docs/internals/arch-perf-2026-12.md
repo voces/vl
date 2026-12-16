@@ -512,4 +512,10 @@ seed, then `scripts/perf/profile-phases.vl -- p.json --fuel <n> --weighted`: 170
   `__grow_1__`, the `i32[]` grow, is no cut: its callers are small temporary lists, 55% out-params
   and fields, 30% `[]` grown once to 4, 13% a literal then pushes (a literal presize reaches about
   0.1% of the run), arena pushes under 4%, no site over 0.5% of the run.
+- Check scaling (synthetic probes, N=50 to 400): else-if chains and call chains are linear. A
+  counting probe reads 2.09M node checks over 1.75M distinct nodes on the self-compile (1.19 a
+  node, 16% quiet), so no quadratic re-walk. `ifCheckCondNarrows` and `checkCallOnFuncTyGo` are
+  mostly their operands' own checks. Nested statement `if`s were quadratic (each join re-stamped
+  its inner joins' leaves) and are linear since `joinCoverTails`; value nests stay quadratic, and
+  near-cubic for `f64` (D19650).
 

@@ -52,6 +52,7 @@ import {
   NumLit,
   ObjLit,
   OptMember,
+  P,
   Param,
   Paren,
   Program,
@@ -73,6 +74,9 @@ import {
   nodeAt,
   ovModOfNode,
   ovSetMod,
+  tailPushBlockTail,
+  tailPushMatchArms,
+  unwrapParen,
 } from "./ast"
 import {
   checkIndexNode,
@@ -166,7 +170,7 @@ import {
 } from "./check_operators"
 import { tErr, widenLitTy } from "./check_relate_core"
 import { identConstDeclOf, identStoreTyOf } from "./check_scopes"
-import { strListHas } from "./listutil"
+import { i32ListHas, strListHas } from "./listutil"
 import {
   elabCapLive,
   elabFnValNote,
@@ -248,10 +252,69 @@ function joinAdoptLits(ix: i32, t: i32): i32 {
   return t
 }
 
-// A value `if` or `match` at `ix`, checked at `t`: each arm's value is delivered to the join.
-// Answers `t`.
+// The joins an enclosing join's check covers: an inner join's leaf stamps are left to that join's
+// walk, which stamps them last. The value is the type the covered join was checked at, -1 before.
+let joinCovered: {[i32]: i32} = Map()
+
+// The joins the tail walk from join `ix` reaches first, `else if` links passed through.
+function joinFirstTails(ix: i32): i32[] {
+  const out: i32[] = []
+  const todo: i32[] = []
+  let link = ix
+  while link >= 0 {
+    const ln = nodeAt(link)
+    link = -1
+    if ln is IfStmt {
+      todo.push(ln.ifThen)
+      const e = if ln.ifElse >= 0 { unwrapParen(ln.ifElse) } else { -1 }
+      if e >= 0 && nodeAt(e) is IfStmt { link = e } else if e >= 0 { todo.push(e) }
+    } else {
+      tailPushMatchArms(ix, todo)
+    }
+  }
+  while todo.length > 0 {
+    const at = unwrapParen(todo.pop() ?? -1)
+    if at < 0 || at >= P.nodes.length { continue }
+    const n = nodeAt(at)
+    if n is IfStmt || n is MatchExpr {
+      out.push(at)
+    } else {
+      tailPushBlockTail(at, todo)
+    }
+  }
+  return out
+}
+
+// Covers the joins `ix`'s tail reaches first; answers the ones newly marked, for `joinUncover`.
+function joinCoverTails(ix: i32): i32[] {
+  const marked: i32[] = []
+  for at in joinFirstTails(ix) {
+    if !joinCovered.has(at) {
+      joinCovered[at] = -1
+      marked.push(at)
+    }
+  }
+  return marked
+}
+
+// Ends `ix`'s cover. A covered join its walk no longer reaches (a block tail behind a call now
+// known never to return) is stamped here, at the type it was checked at.
+function joinUncover(ix: i32, marked: i32[]) {
+  if marked.length == 0 { return 0 }
+  const reached = joinFirstTails(ix)
+  for m in marked {
+    const mt = joinCovered[m] ?? -1
+    joinCovered.delete(m)
+    if mt >= 0 && !i32ListHas(reached, m) { recordJoinLeafCtxTy(m, mt) }
+  }
+  return 0
+}
+
+// A value `if` or `match` at `ix`, checked at `t`: each arm's value is delivered to the join. A
+// join an enclosing join's check covers leaves its leaves to that join's walk, which stamps them
+// last, so a nest of depth d is stamped d times, not d²/2. Answers `t`.
 function joinLeavesAt(ix: i32, t: i32): i32 {
-  recordJoinLeafCtxTy(ix, t)
+  if joinCovered.has(ix) { joinCovered[ix] = t } else { recordJoinLeafCtxTy(ix, t) }
   numInnerJoinsStamp(ix, t)
   return t
 }
@@ -666,10 +729,15 @@ function checkNodeReal(ix: i32) {
       return checkForInNode(n, ix)
     }
     MatchExpr => {
-      return joinLeavesAt(ix, joinAdoptLits(ix, checkMatchExprNode(n, ix)))
+      const cov = joinCoverTails(ix)
+      const mt = joinLeavesAt(ix, joinAdoptLits(ix, checkMatchExprNode(n, ix)))
+      joinUncover(ix, cov)
+      return mt
     }
     IfStmt => {
+      const cov = joinCoverTails(ix)
       const it = joinLeavesAt(ix, joinAdoptLits(ix, checkIfStmtNode(ix)))
+      joinUncover(ix, cov)
       matchPinScrutCheck(ix)
       return it
     }
