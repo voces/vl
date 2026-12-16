@@ -31,6 +31,9 @@ A binding kind whose second declaration in one scope silently replaces the first
   (`compiler/check_fn_decl.vl:nestedFnHoist`), which covers a parameter and a function of one body.
   The top-level hoists in `compiler/check_top_level.vl` are co-producers, deleted when they read
   it.
+  In the type namespace, a `type` is refused when the innermost scope already declares its source
+  name (`compiler/parser.vl:btDeclaredInScope`): a block's own rows from `btBlockFloor`, which
+  `parseBlock` and `oneStmtBlock` set, or the module's `type` names.
 - **Readers:** `compiler/driver.vl:modRenamed` (value position), `modTyRenamedSeg` (type
   position), and `compiler/check_relate_core.vl:tsLeafTy`, whose primitive rungs answer only a
   spelling nothing in scope renamed. Which names are ambient types is
