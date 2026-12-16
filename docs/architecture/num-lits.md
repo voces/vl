@@ -32,7 +32,9 @@ precision limbs, floats as the exact fraction each double is, each float operati
 IEEE-754 rounds it. `cexTryFold` rewrites a foldable tree in place into the literal of its value,
 or reports the check error the value carries (overflow, division by zero, a non-whole value at
 an integer). An integer `/` or `%` whose divisor alone is a constant tree is judged once the
-operator is typed (`cexZeroDivisorCheck`), with the same `cexDiv`/`cexRem` zero test, so the fold
+operator is typed (`cexZeroDivisorCheck`), with the same `cexDiv`/`cexRem` zero test over the same
+evaluator, read through an annotated `const` and a cast its type holds unchanged
+(`cexEvalTypedAt`), so the fold
 and the operator refuse one zero set between them: a constant dividend is the fold's, any other the
 operator's. A divisor written as a zero literal is the `divide-by-zero` warning instead where the
 division is a float one: by its spelling (`0.0`), or by the operator's type for an integer `0`. A tree the fold cannot decide without a width (radix bit patterns, `~`, a
@@ -84,6 +86,8 @@ from the folded literal's text, so no second rounding happens in codegen.
 
 - `compiler/const_exact.vl:cexOfLexeme`: the exact value of one literal lexeme.
 - `compiler/check_num_lit_state.vl:cexEvalAt`: the exact value of a constant tree.
+- `compiler/check_num_lit_state.vl:cexEvalTypedAt`: the same, reading through an annotated `const`
+  and a value-keeping integer cast, for a reader that judges only a value.
 - `compiler/check_fit_rules.vl:cexTryFold`: fold a tree in place, or report its error.
 - `compiler/check_fit_rules.vl:cexZeroDivisorCheck`: refuse an integer `/` or `%` by a constant
   zero, or warn a float one by a zero literal.

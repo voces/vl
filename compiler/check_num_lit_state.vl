@@ -9,6 +9,7 @@
 import { identTyOf } from "./check_nar_store"
 import {
   ArrayLit,
+  AsExpr,
   BinExpr,
   Block,
   Call,
@@ -134,7 +135,12 @@ import {
 import { pinRefDrop, pinRefuse } from "./check_pin_refusals"
 import { parenPeelIx } from "./check_places"
 import { rcwModOf, rcwWhere } from "./check_record_writes"
-import { identDepthOf, identIntrShadowed } from "./check_scopes"
+import {
+  identConstDeclOf,
+  identDepthOf,
+  identIntrShadowed,
+  identStoreTyOf,
+} from "./check_scopes"
 import { symEnabled, symOccTy } from "./check_state"
 import { demangleName, isIdentCharAt } from "./check_suggest"
 import { symDeclScope, symPendNode, symUse, symUseDecl } from "./check_sym_occ"
@@ -152,6 +158,7 @@ import {
   tyAt,
   tyElemOf,
   tyIsHole,
+  tyScalarBasePrim,
   tyToStr,
   tyToTs,
   tyVarOwnerOf,
@@ -166,6 +173,7 @@ import {
   cexDiv,
   cexFitsSigned,
   cexIsAtF32,
+  cexIsWhole,
   cexLexeme,
   cexMul,
   cexNeg,
@@ -1824,6 +1832,10 @@ export function cexEvalAt(ix: i32, depth: i32): Cex {
   }
   if e is BinExpr { return cexEvalBin(e, ix, depth) }
   if e is Ident { return cexEvalName(ix, e.identName, depth) }
+  // A cast to an integer type passes a value that type already holds unchanged.
+  if e is AsExpr && cexSeeTyped {
+    return cexAtIntWidth(cexEvalAt(e.asObj, depth + 1), e.asTy)
+  }
   return cexLeafNotConst()
 }
 
@@ -1931,8 +1943,49 @@ function cexEvalName(ix: i32, name: string, depth: i32): Cex {
   } else {
     lit = lbiConstLitAt(ix, name)
   }
-  if lit < 0 { return cexNotConst() }
+  if lit < 0 { return cexAnnotConstAt(ix, name, depth) }
   return cexEvalAt(lit, depth + 1)
+}
+
+// Whether `cexEvalAt` also reads an annotated `const` and a cast its type holds unchanged, for a
+// reader that judges only a value (`cexEvalTypedAt`); the fold's other readers judge a constant by
+// the literal rules an annotation opts out of.
+let cexSeeTyped = false
+
+// `cexEvalAt` of the tree at `ix`, reading through annotated `const`s and value-keeping casts.
+export function cexEvalTypedAt(ix: i32): Cex {
+  const saved = cexSeeTyped
+  cexSeeTyped = true
+  const v = cexEvalAt(ix, 0)
+  cexSeeTyped = saved
+  return v
+}
+
+// The value of the read `ix` of an annotated integer `const` whose initializer is a constant tree
+// that its annotation holds, or `cxNo`: the annotation fixes the type, never the value.
+function cexAnnotConstAt(ix: i32, name: string, depth: i32): Cex {
+  if !cexSeeTyped || cexModScan { return cexNotConst() }
+  const d = identConstDeclOf(ix)
+  if d < 0 || d >= P.nodes.length { return cexNotConst() }
+  const dn = nodeAt(d)
+  if !(dn is LetDecl) || dn.letType < 0 || dn.letInit < 0 {
+    return cexNotConst()
+  }
+  return cexAtIntWidth(
+    cexEvalAt(dn.letInit, depth + 1),
+    tyScalarBasePrim(identStoreTyOf(ix, name)),
+  )
+}
+
+// `v` read at the integer type `p` it already fits, or `cxNo` for any other type or a value
+// the type would wrap, truncate or round.
+function cexAtIntWidth(v: Cex, p: string | null): Cex {
+  if !cexOk(v) || v.cxFloat || v.cxPat || !cexIsWhole(v) {
+    return cexNotConst()
+  }
+  if p == "i32" && cexFitsSigned(v, 32) { return v }
+  if p == "i64" && cexFitsSigned(v, 64) { return v }
+  return cexNotConst()
 }
 
 // Whether the node at `ix` has a constant tree's shape, reading no digits: 1 it has, 0 it has not,
@@ -2575,5 +2628,6 @@ function nodePosOf(ix: i32): i32 {
 export function checkNumLitStateStateReset() {
   lbiNoDest = false
   lbiWriteTgt = -1
+  cexSeeTyped = false
   return 0
 }
