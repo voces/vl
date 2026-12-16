@@ -133,8 +133,9 @@ type has a layout; over a union of string literals, it names the literal `m` spe
 case, or else lists its first four literals. An undeclared name the compiler knows as another language's
 spelling of something VL spells otherwise (among them `Math`, `round`, `String`, `fromCharCode`) is
 told VL's spelling, and so is a string method another language has on a one-character string
-(`toString`, `charCodeAt`) read on a char literal, or on a `const` holding one, whose value is
-its code point ([lexical.md §L6.1](lexical.md#l6-1)).
+(`toString`, `charCodeAt`) read on a char literal, or on an un-annotated `const` initialised by
+one, whose value is its code point ([lexical.md §L6.1](lexical.md#l6-1)), when no function of
+that name is in scope.
 
 ```vl
 type FileKind = "file" | "dir"
