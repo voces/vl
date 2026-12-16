@@ -128,10 +128,10 @@ bytes are one global): a list literal only a `for` reads, and a union box of con
 literal or the plan's literal). Sharing is sound because the value has no identity (spec
 [E3.4](../../spec/expressions.md#e3-4): a union is not an operand of `===`) and its heap is
 immutable. The lowering writes the value's bytes aside and confirms they are a constant
-initializer (`compiler/emit_bytes.vl:constBoxInitHeap`, `isOneConstIns`) before it reads the
+initializer (`compiler/const_init.vl:constBoxInitHeap`, `isOneConstIns`) before it reads the
 global; bytes that are not are written where they stand. Synthetic globals trail every other
-global, so an initializer may read a pooled string, and their section is framed after the bodies
-under `gConstExprEmit`, so writing one mints none.
+global, so an initializer may read a pooled string, and their section is framed after the bodies,
+so a body may add one.
 
 ## Interface
 
@@ -148,7 +148,7 @@ under `gConstExprEmit`, so writing one mints none.
   verifier; whole-program analyses over the kept units (call graph, def-use, function storage).
 - **Module constants:** producer `compiler/emit_state.vl:synthConstRefIdx`; readers
   `compiler/ir_lower.vl:constBoxOp` and `compiler/wasmEmit.vl:forLitHoistClose`; the initializer
-  check `compiler/emit_bytes.vl:constBoxInitHeap` over the box heaps `constBoxHeapSet` registers.
+  checks `compiler/const_init.vl:constBoxInitHeap` and `isOneConstIns`.
 
 ## Entry points
 

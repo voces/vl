@@ -129,8 +129,8 @@ member, and the union then never holds a value.
   `compiler/emit_bytes.vl:vidHeapStatic` (whether an arm's payload is read statically) and
   `compiler/wasmEmit.vl:boxPayloadAs` (the payload read at an arm heap),
   `compiler/wasmEmit.vl:armSelfBoxed` (the record-variant view of an id-carrying heap),
-  `compiler/emit_bytes.vl:constBoxInitHeap` (whether a box's bytes are a box of constants, over
-  the value-box heaps `compiler/emit_rep.vl:valueBoxVidsSet` registers),
+  `compiler/const_init.vl:constBoxInitHeap` (whether a box's bytes are a box of constants: an
+  `$uBoxP`, or a value box that carries its tag),
   `compiler/wasmEmit.vl:armElemRowOf` (the arm a per-arm read's element enters, through
   `compiler/ir_union.vl:injectRecArm` for a record),
   `compiler/ir.vl:RTest` (the IR's tag compare).
