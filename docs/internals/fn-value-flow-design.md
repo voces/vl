@@ -520,7 +520,7 @@ previous seed on:
 - `d3909_fnvalue_positions.py` and `d3929_binding_of_generic.py`;
 - the rv3484–rv3531 witness corpora;
 - gen..gen5;
-- `scripts/rep-fuzz-check.sh` and `scripts/mono-tyaram-grid.sh`;
+- `scripts/rep-fuzz-check.sh` and `scripts/mono-tyaram-grid.vl`;
 - `regress.py` (0 runs lost);
 - the family rows in (j), with `check-filed-witnesses --strict`.
 

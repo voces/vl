@@ -118,7 +118,7 @@ The parts, and what each is for:
    imports an assertion library**; they all `throw new Error` with want/got in the message.
 4. `scripts/rep-fuzz-check.sh` — **mandatory** for anything touching the rep layer or the
    interner; the corpus, the suites and the fixpoint are all blind to REJECT→MISMATCH
-5. `scripts/mono-tyaram-grid.sh` for monomorphizer changes
+5. `scripts/mono-tyaram-grid.vl` for monomorphizer changes
 6. **`scripts/silent-sweep/distilled/regress.vl` — the census's content, in ~35 seconds.**
    (Measured 2026-09-05 at load 33: 35.5 s alone, 269 CPU-s at 759%, so it does fan out; it
    is the gate's critical path, and 66.3 s of the 2026-09-04 reading was contention.)
