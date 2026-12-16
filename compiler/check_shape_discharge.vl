@@ -151,7 +151,7 @@ export function shapeDischargeRun() {
         const ix = instVecIxAt(r)
         const done = doneAt[ix] ?? Map()
         doneAt[ix] = done
-        dischargeKey(shapeKeyOf(d, ns, ts), ix, ix, [], 0, done)
+        dischargeKey(shapeKeyOf(d, ns, ts), ns, ts, ix, ix, [], 0, done)
       }
     }
     r = r + 1
@@ -170,7 +170,7 @@ export function shapeDischargeRun() {
           const ix = arrowOuterOf(a)
           const done = doneAt[ix] ?? Map()
           doneAt[ix] = done
-          dischargeKey(shapeKeyOf(m, ns, ts), ix, ix, [], 0, done)
+          dischargeKey(shapeKeyOf(m, ns, ts), ns, ts, ix, ix, [], 0, done)
         }
       }
     }
@@ -185,7 +185,16 @@ export function shapeDischargeRun() {
       if shapeValueBind(x, [], [], ns, ts) {
         const done = doneAt[x] ?? Map()
         doneAt[x] = done
-        dischargeKey(shapeKeyOf(identDeclOf(x), ns, ts), x, x, [], 0, done)
+        dischargeKey(
+          shapeKeyOf(identDeclOf(x), ns, ts),
+          ns,
+          ts,
+          x,
+          x,
+          [],
+          0,
+          done,
+        )
       } else {
         tErr(shapeValueMsg(identDeclOf(x), x), x)
       }
@@ -278,10 +287,13 @@ function shapeMatchesLower() {
   return 0
 }
 
-// Discharges key `k`, reached by call `step` from outermost call `call` through the keys in
-// `chain`, `depth` instances deep; `done` holds the keys this outermost call has reached.
+// Discharges key `k` at the caller's binding `bn`/`bt`, reached by call `step` from outermost
+// call `call` through the keys in `chain`, `depth` instances deep; `done` holds the keys this
+// outermost call has reached.
 function dischargeKey(
   k: i32,
+  bn: string[],
+  bt: i32[],
   call: i32,
   step: i32,
   chain: i32[],
@@ -298,6 +310,8 @@ function dischargeKey(
   here.push(k)
   const at: Step = {
     k: k,
+    bn: bn,
+    bt: bt,
     call: call,
     step: step,
     chain: here,
@@ -333,6 +347,9 @@ function recordRest(ix: i32, k: i32) {
 // that outermost call has reached.
 type Step = {
   k: i32,
+  // The binding the caller reached the key at: a hole holding a function is no part of the key.
+  bn: string[],
+  bt: i32[],
   call: i32,
   step: i32,
   chain: i32[],
@@ -523,8 +540,8 @@ function askRows(arm: i32, at: Step) {
   const d = shapeKeyDecl(k)
   const owner = topFnOwnerOf(d)
   const sa: SolveAt = {
-    bNames: shapeKeyNames(k),
-    bTys: shapeKeyTys(k),
+    bNames: at.bn,
+    bTys: at.bt,
     rNames: [],
     rTys: [],
     ix: at.step,
@@ -565,10 +582,10 @@ function childCalls(ix: i32, at: Step) {
   if i32ListHas(shapeValueRefsAll(), ix) && !shapeValueRowed(ix) {
     const vn: string[] = []
     const vt: i32[] = []
-    if shapeValueBind(ix, shapeKeyNames(k), shapeKeyTys(k), vn, vt) {
+    if shapeValueBind(ix, at.bn, at.bt, vn, vt) {
       const vk = shapeKeyOf(identDeclOf(ix), vn, vt)
       if !i32ListHas(at.chain, vk) {
-        dischargeKey(vk, at.call, ix, at.chain, at.depth + 1, at.done)
+        dischargeKey(vk, vn, vt, at.call, ix, at.chain, at.depth + 1, at.done)
       }
     } else {
       refuseAt(NOT_BUILT_MSG, at)
@@ -580,22 +597,13 @@ function childCalls(ix: i32, at: Step) {
     if shapeDischargeable(cd) {
       const ns: string[] = []
       const ts: i32[] = []
-      const ky = ikKeyIn(
-        r,
-        d,
-        shapeKeyNames(k),
-        shapeKeyTys(k),
-        at.depth,
-        ns,
-        ts,
-        [],
-      )
+      const ky = ikKeyIn(r, d, at.bn, at.bt, at.depth, ns, ts, [])
       // A vector `inst`'s closure leaves open names no key the instance can read.
       if ky == "" || ky[0] == '?' { refuseAt(NOT_BUILT_MSG, at) }
       if ky != "" && ky[0] != '?' {
         const ck = shapeKeyOf(cd, ns, ts)
         if !i32ListHas(at.chain, ck) {
-          dischargeKey(ck, at.call, ix, at.chain, at.depth + 1, at.done)
+          dischargeKey(ck, ns, ts, at.call, ix, at.chain, at.depth + 1, at.done)
         }
       }
     }
@@ -610,17 +618,11 @@ function holeParamCalls(ix: i32, at: Step) {
   const k = at.k
   const cn = nodeAt(ix)
   if !(cn is Call) { return 0 }
-  const ct = substTyDeep(
-    nodeTyOf(unwrapParen(cn.callFn)),
-    shapeKeyNames(k),
-    shapeKeyTys(k),
-  )
+  const ct = substTyDeep(nodeTyOf(unwrapParen(cn.callFn)), at.bn, at.bt)
   const ms = if ct >= 0 { elabFnSetOf(ct) } else { [] }
   if ms.length == 0 { return 0 }
   const args: i32[] = []
-  for x in cn.callArgs {
-    args.push(substTyDeep(nodeTyOf(x), shapeKeyNames(k), shapeKeyTys(k)))
-  }
+  for x in cn.callArgs { args.push(substTyDeep(nodeTyOf(x), at.bn, at.bt)) }
   if !ikClosed(args) { return 0 }
   for m in ms {
     const ns: string[] = []
@@ -629,7 +631,7 @@ function holeParamCalls(ix: i32, at: Step) {
     if ky != "" && ky[0] != '?' {
       const ck = shapeKeyOf(m, ns, ts)
       if !i32ListHas(at.chain, ck) {
-        dischargeKey(ck, at.call, ix, at.chain, at.depth + 1, at.done)
+        dischargeKey(ck, ns, ts, at.call, ix, at.chain, at.depth + 1, at.done)
       }
     } else if ky != "" {
       refuseAt(NOT_BUILT_MSG, at)
