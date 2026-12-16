@@ -27,6 +27,7 @@ import { openJoinTestNote } from "./check_open_join"
 import { OP_SHIFTFIT } from "./check_leaf_steps"
 import { OP_INTKIND, intKindNote, shiftCountMsg } from "./check_num_lits"
 import {
+  TT_COVERED,
   assignable,
   binCstrPairRefusal,
   binOpDefinedFor,
@@ -39,6 +40,7 @@ import {
   holeBindInstance,
   holeCallResultAt,
   holeSetCallRetOf,
+  isArmSetFit,
   joinAccNew,
   joinTysInto,
   luElemTy,
@@ -5291,8 +5293,17 @@ function castPinWrapCheck(at: i32, target: i32, castIx: i32) {
   return 0
 }
 
-// Raises the redundant-cast refusal when cast `n` at `ix` names the type its operand already
-// has (`t as! string` after `t is string`), with the edit that drops it; false otherwise.
+// Whether record `arg` is contained in record `target`, every field of `target` included, so a
+// cast of it cannot fail (expressions.md E8.7).
+function castRecordContained(arg: i32, target: i32): boolean {
+  if !(tyAt(arg) is TyObj) || !(tyAt(target) is TyObj) { return false }
+  if tyHasTyVar(arg) || tyHasTyVar(target) { return false }
+  return isArmSetFit(target, arg) == TT_COVERED
+}
+
+// Raises the redundant-cast refusal when cast `n` at `ix` names the type its operand already has
+// (`t as! string` after `t is string`) or a record it is contained in, with the edit that drops
+// it; false otherwise.
 export function redundantCastRaise(
   n: AsExpr,
   arg: i32,
@@ -5300,7 +5311,8 @@ export function redundantCastRaise(
   ix: i32,
 ): boolean {
   if arg < 0 || target < 0 || arg == TY_ERR || target == TY_ERR { return false }
-  if !tyEq(softenLitTy(arg), target) { return false }
+  const same = tyEq(softenLitTy(arg), target)
+  if !same && !castRecordContained(arg, target) { return false }
   let what = "this value"
   const on = nodeAt(n.asObj)
   if on is Ident { what = "`" + on.identName + "`" }
@@ -5321,7 +5333,7 @@ export function redundantCastRaise(
   }
   tErrCodedData(
     what
-      + " is already `"
+      + (if same { " is already `" } else { " already fits `" })
       + tyToStr(target)
       + "` here, so the `"
       + form

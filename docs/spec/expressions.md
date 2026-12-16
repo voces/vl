@@ -731,6 +731,16 @@ const s = "3"
 print(s as i32) // refused: `as` supports numeric conversions only
 ```
 
+In every form (`as`, `as?`, `as!`, `as%`), a cast whose operand already fits its target, the same
+type or a record holding every field of a record target, cannot fail, so it is refused as a cast
+that does nothing; its result would be its target, which the operand already is.
+
+```vl
+type P = { x: i32, y: i32 }
+const r = { x: 1, y: 2, z: 3 }
+const p = r as! P // refused: `r` already fits `P` here, so the `as!` cast does nothing — drop it
+```
+
 A cast whose operand is a type parameter is checked once, against the function, except for the
 known-arm rule of [narrowing.md §N2.2](narrowing.md#n2-2), which applies at each instance. At an instance
 whose type holds no value the target could take, the cast misses on every run, and is not
