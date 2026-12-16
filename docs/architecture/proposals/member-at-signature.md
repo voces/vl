@@ -227,3 +227,14 @@ calls the walk all recorded; the gaps, each removed by the step named:
 - A member that is a generic or hole function is reached at the call's signature through its
   instance; the demand reads its own type from the template unless its creating slot is an instance
   of it, and demands nothing until the instance's type is read (FNREP R4).
+- A call through a function value is keyed at its arguments' types by two producers: the
+  elaboration's per-member binding inside an instance (`compiler/emit_elab.vl:elabSetCallRows`,
+  which binds each member of a set or open parameter at the arguments' own types), and the IR's
+  call key (`compiler/fnrep_call_key.vl:callOwnParts` through `ikSlotArgs`, each parameter type
+  the callee closes, else the argument's). Both are removed together by keying such a call at the
+  member's delivered arrow: the arrow its creation is delivered at, which is its class's signature.
+  A call through a place whose arrow takes a wider parameter (function subtyping: a creation
+  delivered at `(x: i32 | string) => …` and called through `(x: i32) => …`) converts at the call,
+  through this page's conversion entry. It does not re-key the member, so one creation keeps one
+  code entry. The elaboration and the IR must move in one step, because an instance keyed at the
+  arrow and called at the arguments' `$fnsig` finds no unit.
