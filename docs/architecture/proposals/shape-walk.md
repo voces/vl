@@ -271,7 +271,7 @@ Complete programs, their output, the refusals and what each call compiles to:
     (`compiler/symbols.vl:nodeCopyKeyNote`), a later copy of it inherits that (`nodeSrcNote`),
     mono walks it at the copy's key, and the emitter reads the elaboration at that key
     (`compiler/emit_elab.vl:elabFrameKeyOf`). So after mono no node stands for two copies, and every
-    fact keyed by node and frame is a per-copy fact.
+    fact a reader asks of the node at its key is a per-copy fact.
   - T9.12 refuses a lambda and a nested function in a walk body, so no emitted function needs a
     key per entry.
 - **Readers.**
@@ -358,7 +358,10 @@ construct it cannot build, and each goes with the slice named:
   carries the copy (INST, R4-6 consumer): the copy keys' re-check banks
   (`compiler/check_elab_cap.vl:elabCapNest`, `compiler/emit_elab.vl:elabBankCap`) and mono's unroll (`monoWalkUnroll`) are
   that consumer's to replace. A walk body holding a loop over a collection whose type names a
-  type variable is not unrolled yet, a loud emit refusal.
+  type variable is not unrolled yet, a loud emit refusal. A reader that keys on the emitted
+  function alone (`elabKeyAt(fnIx)` with no node: the coercion plans in
+  `compiler/emit_plan_coerce.vl`, `elabInstTyAt`) answers a copy's node at the instance's key;
+  each moves to the node's key (`elabFrameKeyOf`, `nodeCopyKeyOr`), and all go with the copy.
 - **A type test or cast whose written type names an `infer` name** is refused at the
   declaration (`compiler/check_shape_decl.vl:shapeInferTyArgs`): the discharge records no
   test-at-key fact for it yet. A written type argument naming one runs: the key binds
