@@ -466,8 +466,8 @@ instrument, the owner's engine-parity set).
 Because the corpus oracle was the strongest catcher and ran only on the full tier, it joins the
 fast tier for a change to `compiler/` or `std/`, as two shards (ci.yml `checks-suites`).
 
-The report once read a junit it could not hold as one string (2.16 GB, from a mutant failing 2,730
-corpus cases) as empty and graded the mutant SURVIVED; it now stops and names the file.
+A log the report cannot read as one string stops the report and names the file, rather than
+grading its mutant SURVIVED.
 
 ### Per-compile state on a shared instance
 

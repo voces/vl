@@ -93,8 +93,7 @@ and both of V8's single tiers and Node 24 did not (#12050).
 | `scripts/pin-guard-census.ts`, `probe-rollback-census.ts` | by hand | Node (call the seed's `*Arm` exports) |
 | `bench/run.sh`'s JS column, `bench/vs-rust/bench.ts` | by hand | Node |
 
-`scripts/kill-matrix/report.vl` splits a row into files from `deno test` junit and from the
-`vl test` report a row's log keeps, so it needs no change when the gate's Deno rows go.
+`scripts/kill-matrix/report.vl` splits a row into files from the `vl test` report a row's log keeps.
 
 ### Typecheck and lint
 `deno check` moves to `tsc --noEmit` (the pinned devDependency, J1's ruling) over two
