@@ -263,9 +263,10 @@ Complete programs, their output, the refusals and what each call compiles to:
 
 Slice 1a builds the declaration half only. Each path below exists so that no later pass meets a
 construct it cannot build, and each goes with the slice named:
-- **The detach**, for a shape function with a walk, an `infer` pattern or a bounded subject of
-  its own, removed by 1c-2 and the T9.13 PR; one whose own constructs are type matches and tests
-  over an unbounded type parameter is checked at its template (1c-1):
+- **The detach**, for a shape function with a walk, an `infer` pattern other than
+  `(infer U) | null` in a match, or a bounded subject of its own, removed by 1c-2 and the T9.13
+  PR; one whose own constructs are type matches and tests over an unbounded type parameter, with
+  `(infer U) | null` arms, is checked at its template (1c-1):
   - such a function keeps a stub body, so no pass reads its own;
   - a result it leaves out stands in as its first type parameter, so a call adds no refusal of
     its own;
@@ -275,6 +276,11 @@ construct it cannot build, and each goes with the slice named:
     after it;
   - every `ShapeForm`, detached or not, is lowered to a recovery leaf once checked, except
     `finish` and `refuse` outside a detached body, which the check types.
+- **A written type argument naming an `infer` name** (`label<U>(x)` in the `(infer U) | null`
+  arm) is refused at the declaration (`compiler/check_shape_decl.vl:shapeInferTyArgs`): an
+  `infer` name binds in `inst`'s substitution reader, which INST I3 builds, and the monomorphizer
+  substitutes a key's own bindings only. The same call without type arguments runs. Removed with
+  I3.
 - **The "not built yet" refusals**, removed by 1c-2, the T9.13 PR and the value slice: each
   reference to a shape function whose body is detached, and a detached one nothing references; a
   shape function or passer that holds a lambda or nested function
