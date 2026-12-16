@@ -237,7 +237,7 @@ pub fn mode() -> Result<Verify, String> {
     Ok(verify_mode())
 }
 
-type Reads = Vec<(String, Option<[u8; 32]>)>;
+pub type Reads = Vec<(String, Option<[u8; 32]>)>;
 
 thread_local! {
     /// The module reads of the action running on this thread, while one is recorded.
@@ -248,6 +248,18 @@ thread_local! {
 /// no recording of its own: a `vl check` run's pool workers read on threads of their own.
 static SHARED: std::sync::Mutex<Option<Reads>> = std::sync::Mutex::new(None);
 static SHARED_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The reads the running process-wide action has recorded so far, sorted and deduplicated as
+/// its store takes them; `None` while none records (the cache off, or a bypass variable set).
+pub fn shared_reads() -> Option<Reads> {
+    if !SHARED_ON.load(std::sync::atomic::Ordering::Acquire) {
+        return None;
+    }
+    let mut reads = SHARED.lock().unwrap_or_else(|p| p.into_inner()).as_ref()?.clone();
+    reads.sort();
+    reads.dedup();
+    Some(reads)
+}
 
 /// Record one reply to a guest's module request: the key it asked for and the SHA-256 of
 /// what it was told, or `None` for absent. A no-op unless this thread, or the process, is
@@ -493,6 +505,13 @@ impl Action {
             return Some((file[40..].to_vec(), rkey));
         }
         None
+    }
+
+    /// Store `bytes` under this action with `reads` as the transcript a lookup replays, for a
+    /// result another action computed: `vl check --codegen` stores the module `vl run` and
+    /// `vl build` would emit, under their keys.
+    pub fn store_for(&self, reads: Reads, bytes: &[u8]) {
+        self.store(reads, bytes);
     }
 
     fn store(&self, reads: Reads, bytes: &[u8]) {

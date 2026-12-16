@@ -4230,25 +4230,17 @@ fn finish_program_profile() {
     }
 }
 
-/// The per-invocation body of a compile, over an already-instantiated compiler:
-/// stage the source, call `entry`, read the emitted bytes back (or the compiler's
-/// diagnostics as the error). `vl run --batch` instantiates the compiler once per
-/// case (cheap) from a once-loaded Module (expensive) and calls this directly.
-fn compile_vl_instance(
+/// Every switch a compile's instance takes before it compiles, from its names mode, its link
+/// options and the environment: `vl run` and `vl build` arm through this, and so does a
+/// `vl check --codegen` whose module they reuse, so the two cannot emit apart. Returns whether
+/// the rep shadow and which identity shadow mode were armed, which the compile reports after.
+fn arm_compile(
     store: &mut Store<()>,
     inst: &Instance,
-    source: &str,
-    source_path: &str,
-    entry: &str,
     emit_names: Names,
     link: LinkOpts,
-) -> Result<Vec<u8>> {
+) -> Result<(bool, i32)> {
     let mut store = store;
-    note_compiling(source_path);
-
-    let compile = from_compiler(inst.get_typed_func::<(), i32>(&mut store, entry))?;
-    let result = from_compiler(BytesOut::probe(&mut store, inst, "rbyte"))?;
-
     // Opt into the wasm "name" custom section so trap backtraces name functions.
     // The export is OFF by default (the compiler leaves goldens byte-identical);
     // we flip it on only here, for the native tool's build/run paths. The export
@@ -4257,12 +4249,6 @@ fn compile_vl_instance(
         if let Ok(set_names) = inst.get_typed_func::<i32, i32>(&mut store, "setEmitNames") {
             set_names.call(&mut store, 1)?;
         }
-    }
-    // Every caller here compiles once on a fresh instance and drops it, so the compiler may
-    // release what it keeps for a later compile (the module token cache) once it has served
-    // this one (D2317). Optional, like `setEmitNames`: an older seed just keeps it.
-    if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setOneShot") {
-        set.call(&mut store, 1)?;
     }
     // Dropping `vl-src` is an optimisation only: a seed without the export writes the
     // section, and the `-O` path strips it before binaryen runs either way.
@@ -4418,6 +4404,35 @@ fn compile_vl_instance(
         if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setIdShadow") {
             set.call(&mut store, id_shadow)?;
         }
+    }
+    Ok((rep_shadow, id_shadow))
+}
+
+/// The per-invocation body of a compile, over an already-instantiated compiler:
+/// stage the source, call `entry`, read the emitted bytes back (or the compiler's
+/// diagnostics as the error). `vl run --batch` instantiates the compiler once per
+/// case (cheap) from a once-loaded Module (expensive) and calls this directly.
+fn compile_vl_instance(
+    store: &mut Store<()>,
+    inst: &Instance,
+    source: &str,
+    source_path: &str,
+    entry: &str,
+    emit_names: Names,
+    link: LinkOpts,
+) -> Result<Vec<u8>> {
+    let mut store = store;
+    note_compiling(source_path);
+
+    let compile = from_compiler(inst.get_typed_func::<(), i32>(&mut store, entry))?;
+    let result = from_compiler(BytesOut::probe(&mut store, inst, "rbyte"))?;
+
+    let (rep_shadow, id_shadow) = arm_compile(store, inst, emit_names, link)?;
+    // Every caller here compiles once on a fresh instance and drops it, so the compiler may
+    // release what it keeps for a later compile (the module token cache) once it has served
+    // this one (D2317). Optional, like `setEmitNames`: an older seed just keeps it.
+    if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setOneShot") {
+        set.call(&mut store, 1)?;
     }
 
     from_compiler(phase!(
@@ -8480,6 +8495,133 @@ fn compile_and_run(
     }
 }
 
+/// The switches every pump but a `--codegen` check's arms on its instance (`vl check`, `vl test`,
+/// `vl fmt`, `vl type`): the instruments its reports read.
+fn arm_check(store: &mut Store<()>, inst: &Instance) -> Result<()> {
+    let mut store = store;
+    arm_cls_census(inst, &mut store);
+    arm_place_sig(inst, &mut store)?;
+    arm_test_fault(inst, &mut store)?;
+    // `$VL_IR_SHADOW`: as `compile_vl_instance` sets it, for the rows this pump reports.
+    if ir_shadow_on() {
+        if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setIrShadow") {
+            set.call(&mut store, 1)?;
+        }
+    }
+    // `$VL_INST_SHADOW`, a bit set: 1 builds each declared generic's instance again from its
+    // template, 2 each hole function's (INST B3-0), and reports how each compares (rows print under
+    // `$VL_IR_SHADOW`). A seed without the export ignores it.
+    if let Some(k) = std::env::var("VL_INST_SHADOW")
+        .ok()
+        .and_then(|v| v.parse::<i32>().ok())
+        .filter(|k| (1..=3).contains(k))
+    {
+        if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setInstShadow") {
+            set.call(&mut store, k)?;
+        }
+    }
+    arm_opaque_snames(inst, &mut store);
+    // $VL_REP_SHADOW under the pump arms the shadow's check-time half; the disagreement report
+    // stays a build's.
+    if std::env::var_os("VL_REP_SHADOW").is_some() {
+        if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setRepShadow") {
+            set.call(&mut store, 1)?;
+        }
+    }
+    Ok(())
+}
+
+/// The module a `vl check --codegen <file>` validated (emitted with names, as `vl run` emits it)
+/// is stored under `vl run`'s key, and without its name sections under a plain `vl build`'s,
+/// each with the check's reads so far as the transcript: a superset of the compile's, so a hit
+/// is still a replay. Nothing is stored unless the recorded read of the entry is the file now.
+fn codegen_check_stores(compiler: &CompilerSource, path: &str, bytes: &[u8]) {
+    let Some(reads) = compile_cache::shared_reads() else {
+        return;
+    };
+    let Some(source) = read_utf8(std::path::Path::new(path)) else {
+        return;
+    };
+    let entry = Some(sha256(source.as_bytes()));
+    if !reads.iter().any(|(k, h)| k == path && *h == entry) {
+        return;
+    }
+    let link = LinkOpts::default();
+    if let Some(a) = run_cache_action(compiler, &source, path, link) {
+        a.store_for(reads.clone(), &[&[0u8][..], bytes].concat());
+    }
+    let staged = format!("{path}\0{:?}\0{link:?}\0false\0", Names::Off);
+    if let Some(a) = build_cache_action(&staged, &source, compiler, false, false) {
+        a.store_for(reads, &[&[0u8][..], &strip_name_sections(bytes)].concat());
+    }
+}
+
+/// The file of a `vl check` whose emitted module `vl run` can reuse: one file argument, a
+/// `--codegen`, no other flag but `--concise` and `--severity=`, and the compile cache on.
+fn codegen_check_file(args: &[String]) -> Option<&str> {
+    if args.first().map(String::as_str) != Some("check") || compile_cache::mode().is_err() {
+        return None;
+    }
+    let mut codegen = false;
+    let mut file = None;
+    for a in args.iter().skip(1) {
+        match a.as_str() {
+            "--codegen" => codegen = true,
+            "--concise" => {}
+            s if s.starts_with("--severity=") => {}
+            s if s.starts_with('-') || file.is_some() => return None,
+            s => file = Some(s),
+        }
+    }
+    let file = file.filter(|f| codegen && std::path::Path::new(f).is_file())?;
+    Some(file)
+}
+
+/// `bytes` without the custom sections `--names` adds (`name`, `vl-src`): the module a build
+/// with names off emits, since the emitter keeps them a strippable tail of a plain build's bytes
+/// (`emitProgram`, compiler/emit_sections.vl). A malformed module comes back whole.
+fn strip_name_sections(bytes: &[u8]) -> Vec<u8> {
+    fn leb(b: &[u8], at: &mut usize) -> Option<usize> {
+        let (mut v, mut shift) = (0usize, 0);
+        loop {
+            let byte = *b.get(*at)?;
+            *at += 1;
+            v |= usize::from(byte & 0x7f) << shift;
+            if byte & 0x80 == 0 {
+                return Some(v);
+            }
+            shift += 7;
+            if shift > 28 {
+                return None;
+            }
+        }
+    }
+    let strip = || -> Option<Vec<u8>> {
+        let mut out = bytes.get(..8)?.to_vec();
+        let mut at = 8;
+        while at < bytes.len() {
+            let start = at;
+            let id = bytes[at];
+            at += 1;
+            let size = leb(bytes, &mut at)?;
+            let end = at.checked_add(size).filter(|e| *e <= bytes.len())?;
+            if id == 0 {
+                let mut n = at;
+                let len = leb(bytes, &mut n)?;
+                let name = bytes.get(n..n.checked_add(len)?)?;
+                if name == b"name" || name == b"vl-src" {
+                    at = end;
+                    continue;
+                }
+            }
+            out.extend_from_slice(&bytes[start..end]);
+            at = end;
+        }
+        Some(out)
+    };
+    strip().unwrap_or_else(|| bytes.to_vec())
+}
+
 /// `vl run`'s compile-cache action: keyed on what `compile_vl_instance` stages (the entry
 /// path, the name sections, the link options), what `stage_program` stages (the VL root,
 /// the cwd, the entry's bytes), the seed bytes that compile and, as `vl build` does, the
@@ -10354,34 +10496,16 @@ fn pump_session(
 
     stage_vl_root_and_cwd(&mut store, &inst)?;
     let keep_dir = keep_modules_dir(&mut store, &inst)?;
-    arm_cls_census(&inst, &mut store);
-    arm_place_sig(&inst, &mut store)?;
-    arm_test_fault(&inst, &mut store)?;
-    // `$VL_IR_SHADOW`: as `compile_vl_instance` sets it, for the rows this pump reports.
-    if ir_shadow_on() {
-        if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setIrShadow") {
-            set.call(&mut store, 1)?;
-        }
-    }
-    // `$VL_INST_SHADOW`, a bit set: 1 builds each declared generic's instance again from its
-    // template, 2 each hole function's (INST B3-0), and reports how each compares (rows print under
-    // `$VL_IR_SHADOW`). A seed without the export ignores it.
-    if let Some(k) = std::env::var("VL_INST_SHADOW")
-        .ok()
-        .and_then(|v| v.parse::<i32>().ok())
-        .filter(|k| (1..=3).contains(k))
-    {
-        if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setInstShadow") {
-            set.call(&mut store, k)?;
-        }
-    }
-    arm_opaque_snames(&inst, &mut store);
-    // $VL_REP_SHADOW under the pump arms the shadow's check-time half; the disagreement report
-    // stays a build's.
-    if std::env::var_os("VL_REP_SHADOW").is_some() {
-        if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setRepShadow") {
-            set.call(&mut store, 1)?;
-        }
+    // A `--codegen` check arms its instance as `vl run` arms a compile, so its verdict is run's
+    // whether or not the cache is on; names (a strippable tail) only when run reuses the module.
+    let reuse_file = codegen_check_file(args);
+    let codegen = args.first().map(String::as_str) == Some("check")
+        && args.iter().any(|a| a == "--codegen");
+    if codegen {
+        let names = if reuse_file.is_some() { Names::Full } else { Names::Off };
+        arm_compile(&mut store, &inst, names, LinkOpts::default())?;
+    } else {
+        arm_check(&mut store, &inst)?;
     }
     // `vl test`'s compile pool. A seed without the export compiles every test file in
     // this one instance, as before the pool existed.
@@ -10911,6 +11035,16 @@ fn pump_session(
                     Ok(()) => {
                         if let Some(dir) = &keep_dir {
                             keep_module(dir, &cmd_path.read(&mut store)?, &bytes)?;
+                        }
+                        // Only a compile that returned 0: a late emit refusal can leave a
+                        // module that validates. A seed without `cliCompileRc` stores nothing.
+                        let compiled_clean = inst
+                            .get_typed_func::<(), i32>(&mut store, "cliCompileRc")
+                            .is_ok_and(|f| f.call(&mut store, ()).is_ok_and(|rc| rc == 0));
+                        if let (Some(f), None, true) = (reuse_file, fault, compiled_clean) {
+                            if cmd_path.read(&mut store)? == f {
+                                codegen_check_stores(compiler, f, &bytes);
+                            }
                         }
                         validate_commit.call(&mut store, 1)?;
                     }

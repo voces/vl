@@ -943,6 +943,18 @@ does not split per path. `check_cached` in `main.rs`.
   5.1–6.1 s wall, 10.4–11.5 s user (no measurable miss cost); a hit 0.01 s wall, 0.00–0.01 s
   user, 12 MB RSS against 637 MB. `vl check --fix src/game.vl`: 1.1–1.4 s cold, 0.01 s hit.
   A 687-read transcript, a 9 KB result. Any edit is a full cold run: there is no per-module reuse.
+- Reuse by `run` and `build` (`codegen_check_stores`, `main.rs`). Invariant: a result stored
+  under an action's key comes from an instance armed by that action's own arming
+  (`arm_compile`), from a compile whose return code is 0. A `vl check --codegen <file>` of one
+  file, with no flag but `--concise` and `--severity=`, arms its instance with `arm_compile`
+  as `vl run` does (names on, default link options), and a module the compile returned 0 for
+  and the engine validates is stored under `run`'s key and, without its `name` and `vl-src`
+  sections (the emitter keeps them a strippable tail), under a plain `build`'s. Both take the
+  check's reads so far as the transcript, a superset of the compile's, and store only when the
+  recorded read of the entry is the file on disk. It assumes the check's staging of the entry
+  (`cliStageEntry`) and `run`'s (`stage_program`) give the compiler the same program;
+  `VL_COMPILE_CACHE_VERIFY=1` compares each such hit with a cold compile
+  (`tests/vl/compile_cache_check.test.vl`).
 
 **S2 as built (opt-in, with S1).** A `vl build -O`/`-O3` is two actions: S1's compile, then
 the chain as action kind `opt` (`opt_cache_action`, `main.rs`), traced as `-O hit`, `-O miss`, ….
