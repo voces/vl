@@ -691,8 +691,8 @@ its type parameters and a value in scope is refused where a match or test reads 
   declared type) until the arm ends, as [statements.md §S3.3](statements.md#s3-3) hides any outer
   name. A pattern binds each `infer` name once; written anywhere else in the pattern, before or
   after its `infer`, it names that binding, so `{[infer K]: K}` fits a map whose values have its
-  keys' type. In the map pattern, the key or the value may instead be a written type, which may
-  name an `infer` name the pattern binds.
+  keys' type. In the map pattern, the key or the value may instead be a written type: one that
+  names no `infer` name, or the `infer` name the pattern binds itself.
 - **Bounded.** When the scrutinee or the tested name has a union bound ([T9.13](#t9-13)), the match
   or chain is checked once, at the declaration.
   - A match's arms must cover every member, and neither a match nor a chain may `refuse`: a member
