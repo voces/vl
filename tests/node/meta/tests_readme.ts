@@ -22,8 +22,8 @@ for (const line of readme.split("\n")) {
 const toRegExp = (glob: string): RegExp =>
   new RegExp(
     "^" +
-      glob.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*\*\//g, "\u0000").replace(/\*/g, "[^/]*")
-        .replace(/\u0000/g, "(?:.*/)?") + "$",
+      glob.replace(/[.+?^${}()|[\]\\]/g, "\\$&").split("**/").map((part) => part.replace(/\*/g, "[^/]*"))
+        .join("(?:.*/)?") + "$",
   );
 
 // Every file under tests/<root>/, as a path relative to tests/.
