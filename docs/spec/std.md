@@ -395,12 +395,17 @@ print("result 42") // prints result 42
 eprint("used the default config") // writes the line to standard error, not to the output
 ```
 
+```vl
+import { eprint } from "std:io"
+
+eprint(42) // refused: argument 1: expected string, got 42
+```
+
 > Why: A script whose output is consumed (a pipe, `$(...)`, a `--json` mode) needs a second
-> stream to report a problem without corrupting its answer, and every peer gives one: Rust's
-> `eprintln!`, JS's `console.error`, Python's `print(..., file=sys.stderr)`, Go's
-> `fmt.Fprintln(os.Stderr, …)`. It is a std export rather than an ambient twin of `print` so the
-> ambient set stays small ([modules.md §M5.3](modules.md#m5-3)). It is `std:io`'s, not
-> `std:process`'s, because a program declares the host imports of each std module it imports, and
-> `std:process`'s include spawning: in `std:io` a `string` parameter keeps it one host import, so
-> a host serving nothing else runs it. A writer type in `std:io` is the general end state;
-> `eprint` is the line-oriented case of it.
+> stream to report a problem without corrupting its answer, as Rust's `eprintln!`, JS's
+> `console.error` and Go's `fmt.Fprintln(os.Stderr, …)` give; it never traps or answers an error,
+> like `print`, because a failed report must not become a failure of its own (Zig's
+> `std.debug.print`, not Rust's panicking `eprintln!`), and that meaning is one-way. It lives in
+> `std:io`, not ambient ([modules.md §M5.3](modules.md#m5-3)) nor in `std:process`, because a
+> program declares the host imports of each std module it imports: with a `string` parameter it
+> is one host import, the line-oriented case of a future `std:io` writer.
