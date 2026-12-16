@@ -142,11 +142,11 @@ define an instance.
   A function value the frame builds with a parameter hole its signature leaves open is an
   allocation too (spec T9.3): each call outside the frame's chain binds the hole, by its own name,
   to a copy that call alone mints (`instFreshOf`), so the value the call hands back names the call's
-  copies, and no key binds them (`elabCanon`). Every copy, a container's or a hole's, is noted once
+  copies. Every copy, a container's or a hole's, is noted once
   in the copy table (`compiler/inst_copy_table.vl`) with the call that minted it and the entry it
   copies. A reader that instances such a value's member reads the minting call's instance off that
-  table, never off the copy's spelling (`compiler/emit_elab.vl:elabHoleCopyBind`,
-  `elabValueSiteKey`), and waits until that call is keyed; a substitution of the value keeps the
+  table, never off the copy's spelling (`compiler/inst_copy_reads.vl:instCopyBindAt`,
+  `instValueSiteKey`); a substitution of the value keeps the
   set it is a member of (`compiler/check_relate_core.vl:substTyDeep`).
 - **An unwritten collection argument keys its call's instance.** A call handing an un-annotated
   parameter a collection nothing writes, still open or closed only by the default, keys the
@@ -354,10 +354,11 @@ diagnostics, reported under the gate its re-check's are.
 - **Producers** (write the fact):
   - `compiler/inst_copy_table.vl:copyTableNote`, through `check_relate_core.vl:instCopySiteNote`:
     the one record of each copy a call mints (`instFreshOf`), its minting call, the entry it copies
-    and, for a built value's hole, its name (`copyTableIsHole`). Read by `elabHoleDeclOf`,
-    `elabHoleCopyBind`, `elabValueSiteKey`, `holeValueSiteRow`, `elabDeliverCopied`,
-    `elabSetCallRows`, `elabCopiesBind` and `instHoleCopiesOnto`; a value's copies are read
-    through one reader, `check_relate_core.vl:instValueHoleCopy`.
+    and, for a built value's hole, its name (`copyTableIsHole`). Read by `elabHoleDeclOf` and by
+    `compiler/inst_copy_reads.vl` (`instCopyBindAt`, `instValueSiteKey`, `instDeliverCopied`,
+    `instCopiesBindIn`), which the elaboration reaches through the table's hooks; a value's copies
+    are read through one reader, `compiler/check_relate_core.vl:instValueHoleCopy`
+    (`holeValueSiteRow`, `instValueBindParams`).
   - `compiler/check_inferred_return.vl:finishInferredReturn`: `ikResultAllocNote`, whether a
     declaration's inferred result holds an open allocation of its own frame
     (`compiler/check_relate_core.vl:instTyHoldsOwnAlloc`, one walk with `tyHoldsAllocName`), over
@@ -753,11 +754,11 @@ Partial.
   maker frame as a container copy is (`$al.<call>.<node>`): a maker returned through another
   un-annotated function, a value in a record field the maker builds and a lambda two levels deep
   refuse loud. A value whose type names copies of two minting calls or two members is read at its
-  first copy (`instValueHoleCopy`). A copy row whose minting call is never keyed waits
-  (`elabCopyRowsWait`) and is never demanded. One lambda slot called at two signatures takes the
+  first copy (`instValueHoleCopy`). A copy row whose minting call is not keyed yet is demanded
+  under the instance its row names (`instCopyBindAt` answers -1). One lambda slot called at two signatures takes the
   default (`fn_ret_shadow.vl:frsHoleLambdaRet`), each call reaching its own keyed instance. A
   maker's per-call copy types share one set, whose rep FNREP decides as a closure where the template
-  type's was an id (D19329). The emitter's read (`elabNodeTyAt`) answers from substitution, except where the
+  type's was an id. The emitter's read (`elabNodeTyAt`) answers from substitution, except where the
 template's type is not every instance's (legacy below), beside its co-producer
 `compiler/emit_elab.vl:elabEmitNodeTy` (above); its open work list is
 [`integ-subst-worklist-2026-12-08.md`](../../internals/integ-subst-worklist-2026-12-08.md).

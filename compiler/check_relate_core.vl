@@ -1,6 +1,6 @@
 import { strContains } from "./strutil"
 import { LIVE_AT_PIN, liveDeadOf, livePinVerdictFn } from "./inst_live"
-import { TEST_MAYBE } from "./check_elab_cap"
+import { TEST_MAYBE, elabPinsClosed, elabPinsClosedSet } from "./check_elab_cap"
 import { elabFnSetTy } from "./check_fn_tag_facts"
 import {
   copyTableEntry,
@@ -14595,6 +14595,15 @@ function tysNameHoleCopy(ts: i32[]): boolean {
   return false
 }
 
+// The parameters a value of type `t` binds member `m` through: its own, which name the copies of
+// `m`'s holes the call that handed it back minted (`instValueHoleCopy`), else `m`'s `own`.
+export function instValueBindParams(t: i32, m: i32, own: i32[]): i32[] {
+  const q = instValueHoleCopy(t)
+  const f = if q >= 0 { tyAt(t) } else { null }
+  const mine = f is TyFunc && elabHoleDeclOf(instCopyEntryOf(q)) == m
+  return if f is TyFunc && mine { f.fnParamTypes } else { own }
+}
+
 // The hole copy the first parameter of function type `t` names (`instFreshOf`): the one that
 // speaks for a value a call handed back, which every reader instancing its member reads; -1 for none.
 export function instValueHoleCopy(t: i32): i32 {
@@ -14897,6 +14906,16 @@ export function instAllocCopyNote(t: i32, c: i32) {
   return 0
 }
 
+// `substTyDeep` of `tyIx` read back from a key's binding, which already holds it: it pins nothing
+// (`elabPinsClosed`).
+export function substTyRead(tyIx: i32, bNames: string[], bTys: i32[]): i32 {
+  const was = elabPinsClosed
+  elabPinsClosedSet(true)
+  const r = substTyDeep(tyIx, bNames, bTys)
+  elabPinsClosedSet(was)
+  return r
+}
+
 // Deep substitution of a call's bindings into a type: a bound `TyVar` becomes its binding; a
 // derived return hole collapses to the pinned function's return. Composites rebuild only when
 // a child actually changed, so a concrete type keeps its arena identity (and the in-place
@@ -14968,7 +14987,7 @@ export function substTyDeep(tyIx: i32, bNames: string[], bTys: i32[]) {
   // A value a call hands back at its own hole copies changes signature, never which function it
   // is, under that call's binding or any later one: the type minted here carries the source's set.
   if res != tyIx && res >= stLen0 && t is TyFunc {
-    const resF = tyAt(res)
+    const resF = if res >= 0 && res < T.tys.length { tyAt(res) } else { null }
     const fs = elabFnSetTy[tyIx] ?? -1
     if (
       fs >= 0

@@ -9,9 +9,9 @@ import {
   elabReachStateReset,
 } from "./elab_reach_state"
 import {
-  copyTableEntry,
-  copyTableIsHole,
-  copyTableNamed,
+  instCopiesBindHook,
+  instCopyBindHook,
+  instDeliverCopiedHook,
 } from "./inst_copy_table"
 import { NO_STRS, i32ListOmitNamed, strListOmit } from "./listutil"
 import { inferCycleShared } from "./check_infer_groups"
@@ -363,7 +363,6 @@ import {
   elabNestIsOpen,
   elabNestedDecls,
   elabPinCallClear,
-  elabPinsClosed,
   elabPinsClosedSet,
   elabTyClosed,
   elabUnboundCallD,
@@ -489,17 +488,16 @@ import {
   holeFnArgDecl,
   holeLamRetAt,
   holeSlotCallRets,
-  instCopyEntryOf,
-  instCopySiteOf,
   instKeyNodeAnswer,
   instLitTyKeyAnswers,
-  instValueHoleCopy,
+  instValueBindParams,
   joinTys,
   linkedRowsAt,
   substDerivedDrop,
   substTyDeep,
   substTyDeepOf,
   substTyDeepUnbanked,
+  substTyRead,
   tySubstOpen,
   tyTestApart,
   widenLitTy,
@@ -1697,37 +1695,63 @@ function elabDrainHoleRows() {
         elabOwnHoleRows[i32ToStr(from) + "^" + i32ToStr(d)] = true
       }
       // A row pinning a call's own copy of `d`'s hole is demanded under the instance that built it.
-      const copied = from < 0 && elabHoleCopyRow(d, elabHoleRowN[r])
+      const copied = from < 0
+        && instCopyBindHook(d, elabHoleRowN[r], from, []) != -2
       if from < 0 && !copied && elabParentFor(d, -1) == -2 {
         elabHoleDeferred.push(r)
         elabHoleDeferredAt.push(0)
         elabHoleDeferredOwn.push(elabLamPerEncl(d))
         elabHolePending.push([])
-      } else if copied && elabHoleCopyMint(d, elabHoleRowN[r], from) < 0 {
-        // The call that built the value is not keyed yet: the row waits for its instance.
-        elabCopyRowsWait.push(r)
       } else {
-        elabHoleRowKey(r, d, from, pc, copied)
+        // An instance only a D4551 default asks for is a guess, as the default instance is.
+        elabGuessing = from < 0 && elabDefaultRowHas(d, elabHoleRowT[r])
+        // The row's closed types are a member's signature; the calls handing `d` its values name the set.
+        const joinT = elabHoleRowJoinTys(d, elabHoleRowN[r], elabHoleRowT[r])
+        // A root call's parameter whose argument holds a set takes it, as the demand keys it.
+        const heldT = joinT.slice(0, joinT.length)
+        if from < 0 && elabCallDeclOf(pc) == d {
+          elabHeldSetBindAll(pc, d, elabHoleRowN[r], heldT)
+        }
+        let k0 = elabEnqueueAt(
+          d,
+          elabHoleRowN[r],
+          elabCallSetSolved(pc, from, d, elabHoleRowN[r], heldT),
+          from,
+          elabHoleRowSetSrc(pc, d, elabHoleRowN[r], from),
+          elabHoleRowSite(r),
+        )
+        // A row binding a set that the epochs left short of a name its call binds is the
+        // set-keyed instance at that binding.
+        const n1: string[] = []
+        const t1: i32[] = []
+        if k0 < 0 && elabHoleRowHoldsSet(r) && elabHoleRowCompleted(r, n1, t1) {
+          elabGuessing = from < 0 && elabDefaultRowHas(d, t1)
+          k0 = elabEnqueue(
+            d,
+            n1,
+            elabHoleRowJoinTys(d, n1, t1),
+            from,
+            elabHoleRowJoinTys(d, n1, t1),
+          )
+        }
+        if k0 < 0 {
+          elabShortRows.push(r)
+          elabShortFrom.push(from)
+        }
+        elabReachNote(from, k0, -1)
+        elabGuessing = false
+        elabOneKeyCheck(pc, from, k0)
+        // A lambda pinned by the template check is also keyed under each instance of its
+        // encloser, which is where mono asks for it.
+        if from < 0 && !copied && elabLamPerEncl(d) && elabIsNested(d) {
+          elabHoleDeferred.push(r)
+          elabHoleDeferredAt.push(0)
+          elabHoleDeferredOwn.push(true)
+          elabHolePending.push([])
+        }
       }
     }
     elabHoleCur = elabHoleCur + 1
-  }
-  const waiting = elabCopyRowsWait
-  elabCopyRowsWait = []
-  for r in waiting {
-    const d = elabHoleRowDecl[r]
-    const from = elabHoleRowFrom[r]
-    if elabHoleCopyMint(d, elabHoleRowN[r], from) < 0 {
-      elabCopyRowsWait.push(r)
-    } else {
-      elabHoleRowKey(
-        r,
-        d,
-        from,
-        if r < elabHoleRowCall.length { elabHoleRowCall[r] } else { -1 },
-        true,
-      )
-    }
   }
   // A call that binds none of its type parameters is keyed at its default instance (D4551),
   // unless that instance does not check: see `elabUnboundKeyDrop`.
@@ -1795,68 +1819,6 @@ function elabDrainHoleRows() {
   return 0
 }
 
-// Hole rows pinning a call's copy of a value's hole whose minting call has no instance yet.
-let elabCopyRowsWait: i32[] = []
-
-// Keys hole row `r` of `d`, pinned at call `pc` under instance `from`; `copied` when it pins a
-// call's copy of `d`'s hole, which is demanded under the instance that built the value.
-function elabHoleRowKey(r: i32, d: i32, from: i32, pc: i32, copied: boolean) {
-  // An instance only a D4551 default asks for is a guess, as the default instance is.
-  elabGuessing = from < 0 && elabDefaultRowHas(d, elabHoleRowT[r])
-  // The row's closed types are a member's signature; the calls handing `d` its values name the set.
-  const joinT = elabHoleRowJoinTys(d, elabHoleRowN[r], elabHoleRowT[r])
-  // A root call's parameter whose argument holds a set takes it, as the demand keys it.
-  const heldT = joinT.slice(0, joinT.length)
-  if from < 0 && elabCallDeclOf(pc) == d {
-    elabHeldSetBindAll(pc, d, elabHoleRowN[r], heldT)
-  }
-  let k0 = elabEnqueueAt(
-    d,
-    elabHoleRowN[r],
-    elabCallSetSolved(pc, from, d, elabHoleRowN[r], heldT),
-    from,
-    elabHoleRowSetSrc(pc, d, elabHoleRowN[r], from),
-    elabHoleRowSite(r),
-  )
-  // A row binding a set that the epochs left short of a name its call binds is the
-  // set-keyed instance at that binding.
-  const n1: string[] = []
-  const t1: i32[] = []
-  if k0 < 0 && elabHoleRowHoldsSet(r) && elabHoleRowCompleted(r, n1, t1) {
-    elabGuessing = from < 0 && elabDefaultRowHas(d, t1)
-    k0 = elabEnqueue(
-      d,
-      n1,
-      elabHoleRowJoinTys(d, n1, t1),
-      from,
-      elabHoleRowJoinTys(d, n1, t1),
-    )
-  }
-  if k0 < 0 {
-    elabShortRows.push(r)
-    elabShortFrom.push(from)
-  }
-  elabReachNote(from, k0, -1)
-  elabGuessing = false
-  elabOneKeyCheck(pc, from, k0)
-  // A lambda pinned by the template check is also keyed under each instance of its
-  // encloser, which is where mono asks for it.
-  if from < 0 && !copied && elabLamPerEncl(d) && elabIsNested(d) {
-    elabHoleDeferred.push(r)
-    elabHoleDeferredAt.push(0)
-    elabHoleDeferredOwn.push(true)
-    elabHolePending.push([])
-  }
-  return 0
-}
-
-// The instance the call that minted a copy `names` binds of `decl`'s hole reaches from `from`'s
-// chain (`elabHoleCopyBind`), else -1.
-function elabHoleCopyMint(decl: i32, names: string[], from: i32): i32 {
-  const out: string[] = []
-  return elabHoleCopyBind(decl, names, from, out)
-}
-
 // Each `instance^declaration` whose own walk banked a hole-pin row, marked as the rows drain.
 let elabOwnHoleRows: {[string]: boolean} = Map()
 // The instances whose body walk has finished, and by deferred row, the encloser instances it
@@ -1910,10 +1872,7 @@ function elabSetBinding(t: i32): boolean { return fnTagTyIsTagged(t) }
 // Whether every binding of a root row is final: closed, or a set's binding.
 function elabRowClosedOrSet(tys: i32[]): boolean {
   for t in tys {
-    // A call's copy of a hole of a value its callee builds is no binding of the callee's (`elabCanon`).
-    if !elabTyClosed(t) && !elabSetBinding(t) && !copyTableIsHole(t) {
-      return false
-    }
+    if !elabTyClosed(t) && !elabSetBinding(t) { return false }
   }
   return true
 }
@@ -2162,10 +2121,7 @@ export function elabCanon(
   while i0 < names0.length && i0 < tys0.length {
     const al = names0[i0]
     const nm = if (elabAliasDecl.get(al) ?? -1) == decl { elabAliasOf[al] ?? al } else { al }
-    // A call's copy of a hole of a value the body builds stands for that hole: the instance binds
-    // none of its built values' own holes (spec T9.3).
     const has = strListHas(names, nm)
-      || copyTableIsHole(tys0[i0]) && copyTableEntry(tys0[i0]) == nm
     if (
       !has
       && (elabOwnName(decl, nm)
@@ -2463,7 +2419,7 @@ function elabEnqueueAt(
   // A binding of a call's own copy of `decl`'s hole is the hole's, demanded under the instance
   // the call that built the value reaches (`instHoleCopyOf`, spec T9.3).
   const cn: string[] = []
-  const mint = elabHoleCopyBind(decl, names0, from, cn)
+  const mint = instCopyBindHook(decl, names0, from, cn)
   const at = if mint >= 0 { mint } else { from }
   // A key binds every allocation of its declaration's frame, each binding at its set source
   // (`instKeyAllocsHook`).
@@ -2473,55 +2429,6 @@ function elabEnqueueAt(
     elabDefaultReachedNote(k)
   }
   return k
-}
-
-// Whether `names` binds a call's own copy of `decl`'s hole (`elabHoleCopyBind`).
-function elabHoleCopyRow(decl: i32, names: string[]): boolean {
-  const d = elabSrcDecl(decl)
-  for nm in names {
-    const c = copyTableNamed(nm)
-    if c >= 0 && elabHoleDeclOf(instCopyEntryOf(c)) == d { return true }
-  }
-  return false
-}
-
-// `names` onto `out` with each call's copy of `decl`'s own hole read as the hole it copies
-// (`instCopyEntryOf`); the instance the copies' minting call reaches from `from`'s chain, else -1.
-function elabHoleCopyBind(
-  decl: i32,
-  names: string[],
-  from: i32,
-  out: string[],
-): i32 {
-  const d = elabSrcDecl(decl)
-  let mint = -1
-  for nm in names {
-    const c = copyTableNamed(nm)
-    const hn = if c >= 0 { instCopyEntryOf(c) } else { "" }
-    if hn != "" && elabHoleDeclOf(hn) == d {
-      out.push(hn)
-      const site = instCopySiteOf(c)
-      let k = from
-      while k >= 0 && !nodeContains(ekDecl[k], site) { k = ekParent[k] }
-      const r = if site >= 0 { elabCallKeyAt(site, k) } else { -1 }
-      if r >= 0 { mint = r }
-    } else {
-      out.push(nm)
-    }
-  }
-  return mint
-}
-
-// The instance of the call that built value `a`, read off a call's copy of its member's hole its
-// type names (`instCopySiteOf`), reached from instance `k`'s chain; -1 where that call has none,
-// -2 where the type names no copy.
-export function elabValueSiteKey(a: i32, k: i32): i32 {
-  const q = instValueHoleCopy(nodeTyIxOf(parenPeelIx(a)))
-  if q < 0 { return -2 }
-  const site = instCopySiteOf(q)
-  let kk = k
-  while kk >= 0 && !nodeContains(ekDecl[kk], site) { kk = ekParent[kk] }
-  return if site >= 0 { elabCallKeyAt(site, kk) } else { -1 }
 }
 
 // Whether `elabCanon` gives one of `decl`'s type parameters the D4551 default for binding
@@ -4985,15 +4892,6 @@ function elabOne(k: i32) {
 // The parameter types key `k`'s check declares: each at the key's bindings, a storage entry's
 // at the storage the key is keyed by.
 export function elabKeyCheckParamTys(k: i32): i32[] {
-  // Reading a key's binding back pins nothing: the key already holds it.
-  const was = elabPinsClosed
-  elabPinsClosedSet(true)
-  const r = elabKeyCheckParamTysGo(k)
-  elabPinsClosedSet(was)
-  return r
-}
-
-function elabKeyCheckParamTysGo(k: i32): i32[] {
   const pTys: i32[] = []
   const dn = if k >= 0 && k < ekDecl.length { nodeAt(ekDecl[k]) } else { null }
   if !(dn is FuncDecl) { return pTys }
@@ -5003,7 +4901,7 @@ function elabKeyCheckParamTysGo(k: i32): i32[] {
     const pn = nodeAt(p)
     let pt = nodeTyIxOf(p)
     if pn is Param && pt < 0 && pn.parType >= 0 { pt = nodeTyIxOf(pn.parType) }
-    pTys.push(if pt >= 0 { substTyDeep(pt, names, tys) } else { pt })
+    pTys.push(if pt >= 0 { substTyRead(pt, names, tys) } else { pt })
   }
   for nm, ri in names {
     const rp = elabRepEntryParam(nm)
@@ -5331,8 +5229,8 @@ function elabSetCallRows(
     const mn: string[] = []
     const mt: i32[] = []
     // A value a call handed back binds through its own signature, which names that call's copies
-    // of the member's holes, so the demand reaches the instance that built it (`elabHoleCopyBind`).
-    const bindSig = if elabValueCopiesOf(ct, m) { cf.fnParamTypes } else { sf.fnParamTypes }
+    // of the member's holes, so the demand reaches the instance that built it (`instCopyBindAt`).
+    const bindSig = instValueBindParams(ct, m, sf.fnParamTypes)
     let i = 0
     while i < pts.length {
       bindGenWalk(bindSig[i], pts[i], mn, mt)
@@ -5365,13 +5263,6 @@ function elabSetCallRows(
     if from >= 0 && elabArmTakesSet(ix, m) { elabArmAt(ix, m, from, pts) }
   }
   return 0
-}
-
-// Whether function type `f` is a value a call handed back whose copies (`instValueHoleCopy`) are
-// of member `m`'s holes.
-function elabValueCopiesOf(f: i32, m: i32): boolean {
-  const q = instValueHoleCopy(f)
-  return q >= 0 && elabHoleDeclOf(instCopyEntryOf(q)) == m
 }
 
 // Whether declared parameter types `pts` take call `ix`'s arguments as the instance being walked
@@ -5786,8 +5677,8 @@ function elabDeliverParams(v: i32, pts: i32[], seen: i32[]) {
   if p < 0 || p >= P.nodes.length { return 0 }
   const pn = nodeAt(p)
   // A value a call handed back binds through its own signature, which names that call's copies of
-  // its member's holes, so the instance is the one that call's instance built (`elabHoleCopyBind`).
-  if elabDeliverCopied(p, pts, -1) { return 0 }
+  // its member's holes, so the instance is the one that call's instance built (`instCopyBindAt`).
+  if instDeliverCopiedHook(p, pts, -1) { return 0 }
   if pn is Call {
     const d = identDeclOf(parenPeelIx(pn.callFn))
     const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { pn }
@@ -5809,29 +5700,6 @@ function elabDeliverParams(v: i32, pts: i32[], seen: i32[]) {
     return 0
   }
   return elabValueRowsAtParams(p, pts, -1)
-}
-
-// Instances value `p` holds at parameter types `pts` under instance `from`, bound through the
-// value's own type where it names a call's copy of its member's holes; false where it names none.
-function elabDeliverCopied(p: i32, pts: i32[], from: i32): boolean {
-  const t = nodeTyIxOf(p)
-  const f = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
-  if !(f is TyFunc) || f.fnParamTypes.length != pts.length { return false }
-  const q = instValueHoleCopy(t)
-  const m = if q >= 0 { elabHoleDeclOf(instCopyEntryOf(q)) } else { -1 }
-  if m < 0 { return false }
-  const mn: string[] = []
-  const mt: i32[] = []
-  let j = 0
-  while j < pts.length {
-    bindGenWalk(f.fnParamTypes[j], pts[j], mn, mt)
-    j = j + 1
-  }
-  if mn.length == 0 { return false }
-  const vk = elabEnqueue(m, mn, mt, from, mt)
-  elabValueKeyNote(p, from, vk)
-  elabReachNote(from, vk, -1)
-  return true
 }
 
 // The argument of `call` that `fd`'s returned value `r` is when `r` names one of its parameters
@@ -5880,7 +5748,6 @@ function elabArgValueRows(a: i32, dt: i32, from: i32) {
 // Instances each generic or hole function value `p` may hold at parameter types `pts`, noting
 // the instance on `p` under `from`.
 function elabValueRowsAtParams(p: i32, pts: i32[], from: i32) {
-  if elabDeliverCopied(p, pts, from) { return 0 }
   const pn = nodeAt(p)
   for m in elabCalleeTargets(p) {
     const ms = if m >= 0 && m < P.nodes.length { nodeAt(m) } else { pn }
@@ -10649,7 +10516,6 @@ export function elabRun() {
   elabShortFrom = []
   elabWideCur = 0
   elabHoleDeferred = []
-  elabCopyRowsWait = []
   elabOwnHoleRows = Map()
   elabWalkedKeys = []
   elabHolePending = []
@@ -15703,16 +15569,7 @@ function elabLamParamTyAt(lam: i32, pi: i32, n: i32, depth: i32): i32 {
   if pi < 0 || pi >= n || lam < 0 || !cwIxReadCovered(lam) || depth > 4 {
     return -1
   }
-  // A lambda its maker returns, asked at an instance of the maker, reads the calls of every
-  // instance: each instance's lambda is lifted at one signature (D16819).
-  const kw = elabWalkTop()
-  const lf = recEnclosingFn(elabSrcDecl(lam))
-  const inFrame = kw >= 0
-    && kw < ekDecl.length
-    && lf >= 0
-    && ekDecl[kw] == lf
-    && eplLamReturned(elabSrcDecl(lam))
-  const kt = if inFrame { -1 } else { kw }
+  const kt = elabWalkTop()
   const none: i32[] = []
   const calls: i32[] = []
   for ci in eplSlotCallRecs(lam, [], kt, none) {
@@ -15766,26 +15623,6 @@ function elabLamParamsClose(fd: i32, depth: i32): boolean {
     i = i + 1
   }
   return true
-}
-
-// Whether lambda `lam` is returned, as written or through the binding it initialises.
-function eplLamReturned(lam: i32): boolean {
-  if lam < 0 || !cwIxReadCovered(lam) { return false }
-  const k = cwIxUpKind[lam]
-  if k == CW_UP_RET || k == CW_UP_TAIL { return true }
-  if k != CW_UP_LETINIT { return false }
-  const d = cwIxUp[lam]
-  if d < 0 || d >= P.nodes.length { return false }
-  cwIxWant()
-  const ow = cwOccWalk(d)
-  while cwOccNext(ow) {
-    const u = cwIxNode[ow.row]
-    if cwIxKind[ow.row] == CW_OCC_USE && u >= 0 && cwIxReadCovered(u) {
-      const uk = cwIxUpKind[u]
-      if uk == CW_UP_RET || uk == CW_UP_TAIL { return true }
-    }
-  }
-  return false
 }
 
 // The closed function type lambda `lam`, handed to a list method that calls it back, has in
@@ -19409,17 +19246,9 @@ function elabCbSigAt(x: i32, decl: i32): i32 {
 // The closed signature of instance `k`: its declaration's parameter types under the instance's
 // binding, a hole parameter's from its hole name, and its result; -1 where any part is open.
 export function elabKeySig(k: i32): i32 {
-  if k < 0 || k >= ekDecl.length { return -1 }
-  // Reading a key's binding back pins nothing: the key already holds it.
-  const was = elabPinsClosed
-  elabPinsClosedSet(true)
-  const r = elabKeySigGo(k)
-  elabPinsClosedSet(was)
-  return r
-}
-
-function elabKeySigGo(k: i32): i32 {
-  if k < 0 || k >= ekNames.length || k >= ekTys.length { return -1 }
+  if k < 0 || k >= ekDecl.length || k >= ekNames.length || k >= ekTys.length {
+    return -1
+  }
   const d = ekDecl[k]
   const sig = if d >= 0 && d < P.nodes.length { nodeTyIxOf(d) } else { -1 }
   if sig < 0 || sig >= T.tys.length { return -1 }
@@ -19430,7 +19259,7 @@ function elabKeySigGo(k: i32): i32 {
   const ps: i32[] = []
   let i = 0
   while i < f.fnParamTypes.length {
-    let st = substTyDeep(f.fnParamTypes[i], ekNames[k], ekTys[k])
+    let st = substTyRead(f.fnParamTypes[i], ekNames[k], ekTys[k])
     if st >= 0 && tyHasHole(st) {
       const at = strListIndexOf(ekNames[k], paramHoleName(nm, d, i))
       st = if at >= 0 && at < ekTys[k].length { ekTys[k][at] } else { -1 }
@@ -20561,53 +20390,11 @@ function elabOutTyVia(t: i32, k: i32, via: i32, dflt: boolean): i32 {
   for n, ri in names {
     if retJoin >= 0 && strListHas(retNames, n) { tys[ri] = retJoin }
   }
-  let s = substTyDeep(t, names, tys)
-  if s >= 0 && s < T.tys.length && tyHasTyVar(s) {
-    elabCopiesBind(t, names, tys, [])
-    s = substTyDeep(t, names, tys)
-  }
+  // A value a call handed back names that call's copies of its member's holes (`instFreshOf`).
+  instCopiesBindHook(t, names, tys)
+  const s = substTyDeep(t, names, tys)
   if s < 0 || s >= T.tys.length || tyHasTyVar(s) { return -1 }
   return s
-}
-
-// Onto `names`/`tys`, each call's copy of a member's hole `t` names, bound as that hole is: the
-// copy table names the hole each copy copies (`instFreshOf`).
-function elabCopiesBind(t: i32, names: string[], tys: i32[], seen: i32[]) {
-  if t < 0 || t >= T.tys.length || i32ListHas(seen, t) { return 0 }
-  seen.push(t)
-  const x = tyAt(t)
-  if x is TyVar {
-    const b = if copyTableIsHole(t) { bindOf(names, tys, copyTableEntry(t)) } else { -1 }
-    if b >= 0 && !strListHas(names, x.tvName) {
-      names.push(x.tvName)
-      tys.push(b)
-    }
-    return 0
-  }
-  match x {
-    TyArray => {
-      elabCopiesBind(tyElemOf(x), names, tys, seen)
-    }
-    TyNullable => {
-      elabCopiesBind(x.nInner, names, tys, seen)
-    }
-    TyMap => {
-      elabCopiesBind(tyKeyOf(x), names, tys, seen)
-      elabCopiesBind(tyValOf(x), names, tys, seen)
-    }
-    TyObj => {
-      for ft in x.objFieldTypes { elabCopiesBind(ft, names, tys, seen) }
-    }
-    TyFunc => {
-      for pt in x.fnParamTypes { elabCopiesBind(pt, names, tys, seen) }
-      elabCopiesBind(x.fnRet, names, tys, seen)
-    }
-    TyUnion => {
-      for m in x.uMembers { elabCopiesBind(m, names, tys, seen) }
-    }
-    TyPrim | TyErr | TyLit | TyNeg => {}
-  }
-  return 0
 }
 
 // The closed type every instance the elaboration made gives node `a`, when they agree; -1 when
