@@ -438,7 +438,7 @@ Each step uses the existing gate, nothing new:
 - `scripts/refresh-compiler.sh` twice (fixpoint), then `cmp` of the seed against the step's
   predecessor;
 - `scripts/gate.sh` (the merge queue re-proves the corpus identity diff);
-- `scripts/rep-fuzz-check.sh` from I3 on;
+- `scripts/rep-fuzz-check.vl` from I3 on;
 - `self-compile-time.sh`, `plumb-shape-cost.vl --check` and `seed-size.vl --check`.
 
 **Steps I0–I9 are byte-identical**, and a byte that moves is a defect in that step. Only the I10

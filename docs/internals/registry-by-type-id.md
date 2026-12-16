@@ -418,7 +418,7 @@ minted under the same key (`unVarSliceAdoptKeySibling`): no `uVariants` entry is
 scalar tag (`uVariants.length + k`) moves. Proof: master's and the candidate's compilers emit
 byte-identical modules with identical exit codes over all 15,333 programs (both populations,
 unarmed and armed at mode 3), the candidate compiling master's source reproduces master's
-fixpoint byte for byte, and `rep-fuzz-check.sh` is exact.
+fixpoint byte for byte, and `rep-fuzz-check.vl` is exact.
 
 **The `differ` that is NOT at a write seam is no longer 1.** 53 reaches over eleven sites on
 `tests/cases`: `riu/mapVal` 15 (D1493), `regValueUnionTy` 9, `unionNameOfExpr/is` 7,
@@ -719,7 +719,7 @@ looks the row up. So for a fallback seam, `agree` is evidence, and the module di
 
 **The proof.** `difftree.sh --identity` over 15,233 files: **10,282 modules built, 0 differ,
 0 uncompared**. The candidate compiling master's source reproduces master's fixpoint. The seed
-is still a fixpoint (5,794,849 bytes, 208 more than master's). `rep-fuzz-check.sh` reads exact
+is still a fixpoint (5,794,849 bytes, 208 more than master's). `rep-fuzz-check.vl` reads exact
 with 0 baselined failures. `regress.vl` loses no runs. The render-parse ratchet reads 98
 `tyToEmitName` / 378 type-string parses, unchanged: a seam switch removes no parser call.
 

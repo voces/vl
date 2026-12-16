@@ -11,7 +11,7 @@
 #   --values        opt-in value dimension: widen leaf VALUES (0/negatives/min·max/wide-i64/non-half
 #                   floats/empty·escaped·multibyte strings) + align the map-value allowNul. A survey
 #                   mode — it relocates the sample onto pre-existing rep holes, so it is report-only
-#                   and NOT part of the pinned net (rep-fuzz-check.sh runs the default byte-stable
+#                   and NOT part of the pinned net (rep-fuzz-check.vl runs the default byte-stable
 #                   stream). OFF by default so the generated batch is byte-identical to master.
 #   --branching     opt-in branching-TREE shapes: multi-element arrays/maps, structs with two
 #                   recursive composite fields, arity-3 unions, multi-param closures (total-node
@@ -35,8 +35,8 @@
 #                   appears in FILE (any class — INVALID-WASM/TRAP/MISMATCH/REJECT) is a committed
 #                   known issue, not a NEW finding (exit 0). A shape that got WORSE (e.g. REJECT ->
 #                   INVALID-WASM) is a new line, so it still surfaces. The full bidirectional CI gate
-#                   (new + stale) is rep-fuzz-check.sh; the invariant is no regression.
-#   --shapes-out F  append one `CLASS<TAB>SHAPE` line per failure to F (consumed by rep-fuzz-check.sh).
+#                   (new + stale) is rep-fuzz-check.vl; the invariant is no regression.
+#   --shapes-out F  append one `CLASS<TAB>SHAPE` line per failure to F (consumed by rep-fuzz-check.vl).
 #   --quiet         suppress the per-class case dumps (shape lines + summary only).
 # Requires a fresh seed: bash scripts/refresh-compiler.sh
 set -uo pipefail
@@ -62,7 +62,7 @@ while [ $# -gt 0 ]; do
     --depth) DEPTH="$2"; shift 2 ;;
     --keep) KEEP="$2"; shift 2 ;;
     --baseline) BASELINE="$2"; shift 2 ;;
-    --shapes-out) SHAPES_OUT="$2"; shift 2 ;;  # append `CLASS<TAB>SHAPE` per failure (for rep-fuzz-check.sh)
+    --shapes-out) SHAPES_OUT="$2"; shift 2 ;;  # append `CLASS<TAB>SHAPE` per failure (for rep-fuzz-check.vl)
     --quiet) QUIET=1; shift ;;
     --values) VALUES=1; shift ;;  # opt-in value dimension (report-only survey; see header)
     --branching) BRANCHING=1; shift ;;  # opt-in branching-tree shapes (report-only survey; see header)
@@ -160,12 +160,12 @@ for f in "$WORK"/case_*.vl; do
   [ -n "$why" ] || continue
 
   # Record every failure (with its class) for the exact bidirectional check in
-  # rep-fuzz-check.sh — written BEFORE baseline suppression so the record is complete.
+  # rep-fuzz-check.vl — written BEFORE baseline suppression so the record is complete.
   [ -n "$SHAPES_OUT" ] && printf '%s\t%s\n' "$why" "$shape" >> "$SHAPES_OUT"
 
   # A baselined failure is a KNOWN issue (any class — INVALID-WASM/TRAP/MISMATCH/REJECT), not
   # a NEW finding. Known issues are committed to the baseline and burned down over time; the
-  # invariant the LOCAL pre-push gate enforces (via rep-fuzz-check.sh) is no regression — never a NEW or worse failure.
+  # invariant the LOCAL pre-push gate enforces (via rep-fuzz-check.vl) is no regression — never a NEW or worse failure.
   # The baseline is class-tagged `CLASS<TAB>SHAPE`, so a shape getting WORSE (e.g. REJECT ->
   # INVALID-WASM) is a new line and surfaces as a finding.
   if [ -n "$BASELINE" ] && grep -qxF "$(printf '%s\t%s' "$why" "$shape")" "$BASELINE" 2>/dev/null; then
