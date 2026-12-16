@@ -6,8 +6,8 @@
 [prior art](io-prior-art.md). Measurements: [io-baseline-2026-12](../../internals/io-baseline-2026-12.md).
 
 **Invariant.** Every byte a program writes to or reads from a host stream passes through its one
-window, and the window is empty whenever the host has control, so writes reach the host in call
-order and none is left behind by a return or a trap.
+window, and the window's output is empty whenever the host has control, so writes reach the host
+in call order and none is left behind by a return or a trap.
 
 ## Prevents by construction
 
@@ -56,8 +56,13 @@ every host; and a host colours its numbers on a terminal, so a program's bytes d
 - **Readers.** `std:io`, through one intrinsic, `__io_window__()`, as `std:buffer` reaches the heap
   through `__heap_base__()`; the native host, the engine shim and the JS loader, through the
   exported global. The header's field offsets are emitter constants that `std:io` reads through
-  a second intrinsic, `__io_window_field__(k)`, so no reader writes an offset itself; a host
-  reads them as the emitter's published constants beside the global's name.
+  a second intrinsic, `__io_window_field__(k)`, so no reader writes an offset itself. The header
+  offsets and the reason stream's number are one table in the emitter; the native host reads it
+  at build time as `build.rs` reads `FS_FLOOR` into `FLOOR_SIGS`, the JS hosts from exported
+  constant globals, and a host test refuses drift.
+- **Ordering inside the window.** `std:io` stores a write's bytes before it advances the fill
+  count, so a trap in the middle of an append never sends bytes not yet written. The global is 0
+  until the window exists, and a host that reads 0 skips its drain.
 - **Per instance.** The address is a global, not a constant, so instances sharing one memory
   (`--shared-memory`) each have their own window from their own part of the heap, and a module
   importing its memory (`--import-memory`) places it where its heap is.
@@ -205,6 +210,9 @@ Each is that page's change to make; this page records why IO needs it.
   rejecting a guest's memory "because std would read a guest's layout". A guest built by `vl
   build` exports its window, so for such a guest `std:wasm` can copy through it with one guest
   call per window-full, keeping the per-element rows for any other guest.
+- **Raw export calls.** A JS caller that invokes `vl.instance.exports` directly, which
+  [`js-embed`](../js-embed.md) already marks unchecked, skips the loader's drain on return; its
+  output waits for the next drain. The loader's wrapped exports drain.
 - **[`thin-host`](thin-host.md).** The seed's own staging window at `mem[0..)` (`StrIn`) is the seed
   driver's protocol, not a program's IO, and stays; a step there may later serve it from this
   window.

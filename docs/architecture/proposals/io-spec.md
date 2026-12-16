@@ -11,7 +11,8 @@ spec-reviewer pass for this text. Step 1 changes no rule but the sending points,
 here first.
 
 The rules changed and who set them, so the step-2 PR states what replaces each: M5.3's retirement
-bullet and STD1.3 are the owner's; STD1.4, STD3.6 and STD3.6's exit codes are the coordinator's.
+bullet and STD1.3 are the owner's; STD3.2 came in an owner and coordinator batch with no
+attribution of its own; STD1.4, STD3.6 and STD3.6's exit codes are the coordinator's.
 M5.3 says `print` "is retired once a std io module exists"; this text reads that as the name
 leaving the ambient set for std, as `toString` left it for `std:fmt`
 ([STD2.3](../../spec/std.md#std2-3)), and the coordinator confirms that reading or asks the owner.
@@ -24,8 +25,8 @@ import (the ambient set, [modules.md §M5.3](../../spec/modules.md#m5-3)) are no
 **STD1.4** is deleted. Which values `print` takes is the string hole's rule, stated once in
 [lexical.md §L7.3a](../../spec/lexical.md#l7-3a) and applied by STD3.6.
 
-**STD3.2** gains, after "A same-name re-export stays.": "A form that fixes an argument of another
-is not a second name: `print(v)` is `stdout.writeLine(v)` ([STD3.6](../../spec/std.md#std3-6))."
+**STD3.2** gains, after "A same-name re-export stays.": "A second spelling that a rule chooses and
+states is kept, as `print` beside `stdout.writeLine` ([STD3.6](../../spec/std.md#std3-6))."
 
 **STD3.6** reads:
 
@@ -33,7 +34,7 @@ is not a second name: `print(v)` is `stdout.writeLine(v)` ([STD3.6](../../spec/s
 > `new i32` ([functions.md §T10.2](../../spec/functions.md#t10-2)): `stdout`, the program's output,
 > and `stderr`, for what is not the program's output (a diagnostic, a refusal or progress).
 > `s.write(v)` writes `v`'s text and nothing after it; `s.writeLine(v)` writes the text and a
-> newline; `print(v)` is `stdout.writeLine(v)`, the short form that fixes `stdout`
+> newline; `print(v)` is `stdout.writeLine(v)`, a second spelling chosen as the short form
 > ([STD3.2](../../spec/std.md#std3-2)). The
 > text is what the hole in `"\{v}"` renders ([lexical.md §L7.3a](../../spec/lexical.md#l7-3a)), so
 > `v` is any value a hole takes and nothing else: a value of a declared type, a `new` type
