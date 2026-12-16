@@ -59,6 +59,7 @@ import {
   shapeRowNode,
   shapeRowOf,
   shapeRowSubj,
+  shapeInferRows,
   shapeRowTy,
   tsKidCount,
   tsKidStart,
@@ -691,6 +692,33 @@ function isObjOf(ix: i32): i32 {
   return -1
 }
 
+// Refuses each call in arm `body` that writes an `infer` name pattern `pat` binds as a type
+// argument: the instance's substitution does not bind it yet (D19684), while the same call
+// without type arguments infers it.
+function shapeInferTyArgs(pat: i32, body: i32): i32 {
+  const names: string[] = []
+  for r in shapeInferRows(pat) { names.push(shapeRowTy[r]) }
+  if names.length == 0 { return 0 }
+  const todo: i32[] = [body]
+  while todo.length > 0 {
+    const x = todo.pop() ?? -1
+    if x < 0 || x >= P.nodes.length { continue }
+    if nodeAt(x) is Call {
+      for ta in callTyArgsOf(x) {
+        if tsNamesAny(annTsOf(ta), names, []) {
+          shapeErr(
+            "an `infer` name as a written type argument is not built yet (D19684); "
+              + "write the call without type arguments, which infers them",
+            ta,
+          )
+        }
+      }
+    }
+    for c in nodeChildren(x) { todo.push(c) }
+  }
+  return 0
+}
+
 // A type match: each pattern's form, each arm's body, and the closing `_` an unbounded match
 // ends with.
 function shapeVisitMatch(
@@ -709,6 +737,7 @@ function shapeVisitMatch(
     wild = nodeAt(pat) is Ident
     shapePatCheck(pat)
     shapeInferOwn(pat)
+    shapeInferTyArgs(pat, n.matchBodies[k])
     shapeRefuseOwn(n.matchBodies[k])
     shapeVisit(n.matchBodies[k], ownRow)
     k = k + 1
