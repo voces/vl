@@ -1100,7 +1100,7 @@ steps 1 and 2 comes before a built-in method. `f` is looked up in this order:
 
 1. The names in scope in the calling module.
 2. If `x`'s type is a named type, the exports of the module that declares that type.
-3. **[planned]** If `x` is a list (`T[]` or `readonly T[]`), the exports of `std:array`; if it is
+3. If `x` is a list (`T[]` or `readonly T[]`), the exports of `std:array`; if it is
    a string, the exports of `std:str`. Re-exports count, and a function is a method of `x` when
    its `self` parameter accepts `x`. A name in scope whose `self` is declared with a first-parameter
    class disjoint from `x`'s (O1: a number, a string, a list, …) does not stop the search: after
@@ -1142,14 +1142,9 @@ print(xs.includes(2)) // prints true
 > `self` class is disjoint from the receiver's is not a candidate, so stepping past it hijacks
 > nothing.
 
-> Status: step 3 is not built (D18522). `xs.includes(2)` with no import is refused today
-> ("'includes' is not imported"); a list's and a string's std methods need their import until it
-> lands.
-
 ```vl
 const xs = [1, 2, 3]
 print(xs.includes(2)) // prints true
-// diverges: D18522
 ```
 
 <a id="e11-5"></a>**E11.5** A getter is read as `v.x` with no parentheses. It is declared
@@ -1174,7 +1169,7 @@ print(c.r) // prints 18
 2. a `self`-function `f` found by [E11.4](#e11-4)'s steps 1 and 2 (names in scope, then the named
    type's home module) whose declared `self` admits `x`'s type;
 3. a built-in method of `x`'s type (a storage operation, [std.md §STD1.3](std.md#std1-3));
-4. **[planned]** a `self`-function found by [E11.4](#e11-4)'s step 3.
+4. a `self`-function found by [E11.4](#e11-4)'s step 3.
 
 No type has both a field and a built-in method, so rungs 1 and 3 never compete. A rung-2
 function takes the call unless its `self` is declared with a first-parameter class disjoint from

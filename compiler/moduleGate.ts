@@ -35,9 +35,11 @@
 //
 // A stale comment is not a guard. This file plus that test is what replaces it.
 //
-// LEAF MODULE, deliberately: it imports nothing and carries no runtime, so the
+// LEAF MODULE, deliberately: it imports only the generated name list beside it and carries no runtime, so the
 // corpus oracle keeps its "no dependency on the TS front end" property and the
 // browser bundle pays a few hundred bytes.
+
+import { HOME_METHODS } from "./homeMethods.ts";
 
 /**
  * The line-leading keywords that make a line a MODULE DEPENDENCY.
@@ -130,5 +132,28 @@ export const hasTemplateHole = (source: string): boolean => {
  * hole. The TS twin of `cliNeedsModules` (`compiler/cli_util.vl`) and of the
  * `has_imports || has_template_hole` expression in `stage_program`.
  */
+/**
+ * True when `source` spells `.name(` (blanks allowed around the name) for a `name` in
+ * {@link HOME_METHODS}: the call may reach `std:array` or `std:str` with no import (E11.4
+ * step 3). The twin of `cliHasHomeMethod` and the Rust `has_home_method`.
+ */
+export const hasHomeMethod = (source: string): boolean => {
+  const n = source.length;
+  const blank = (c: string) => c === " " || c === "\t" || c === "\n" || c === "\r";
+  const ident = (c: string) => /[A-Za-z0-9_]/.test(c);
+  for (let i = 0; i < n; i++) {
+    if (source[i] !== ".") continue;
+    let j = i + 1;
+    while (j < n && blank(source[j])) j++;
+    const st = j;
+    while (j < n && ident(source[j])) j++;
+    if (j === st) continue;
+    const name = source.slice(st, j);
+    while (j < n && blank(source[j])) j++;
+    if (source[j] === "(" && HOME_METHODS.includes(name)) return true;
+  }
+  return false;
+};
+
 export const needsModules = (source: string): boolean =>
-  hasImports(source) || hasTemplateHole(source);
+  hasImports(source) || hasTemplateHole(source) || hasHomeMethod(source);
