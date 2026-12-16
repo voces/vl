@@ -1,8 +1,9 @@
 // The arm-tail questions both emitters ask of an `if` chain: whether its tail yields a value, and
 // whether every arm is `null`. Each is kept per `if` once the arena is final, so an enclosing
 // `if` reads an inner one's answer where the walk would recurse into it, and a nest is scanned
-// once. It writes no bytes and imports nothing from `wasmEmit.vl` or
-// `ir_*.vl`; the tail-value test of one statement is `emit_classify.vl`'s (`tailStmtValueFn`).
+// once. It writes no bytes and imports nothing from `wasmEmit.vl` or `ir_*.vl`.
+// One statement's tail-value test is `emit_classify.vl`'s, installed as `tailStmtValueFn`: both
+// halves are one module (coordinator's ruling) and `emit_classify` imports the null half.
 
 import {
   Block,
@@ -15,7 +16,7 @@ import {
   nodeAt,
 } from "./ast"
 import { ifYieldsNoValue } from "./check_if_value"
-import { nodeTyIxOf } from "./check_node_tys"
+import { nodeTyFrameNow, nodeTyIxOf, nodeTyWrites } from "./check_node_tys"
 import {
   TyNullable,
   tyAt,
@@ -41,17 +42,22 @@ function tailStmtUnset(_s: i32, _f: i32): boolean { return __trap__() }
 // installs it.
 export let tailStmtValueFn: (stmtIx: i32, fnIx: i32) => boolean = tailStmtUnset
 
-// Each `if`'s summary, keyed by the arena, the types and the pass it answers for. Served once the
+// Each `if`'s summary, for the instance asked and the node-type frame read (`nodeTyFrameNow`),
+// while the pass, the types, the arena and the node types it read are unchanged. Served once the
 // arena is final, before which a pass may rewrite an arm in place without a reported edit.
-const itKey = memoKeyNew(4)
+const itKey = memoKeyNew(5)
 let itFnAt: {[i32]: i32} = Map()
+let itFrAt: {[i32]: i32} = Map()
 let itBitsAt: {[i32]: i32} = Map()
+let itNulFrAt: {[i32]: i32} = Map()
 let itNulAt: {[i32]: boolean} = Map()
 
 // Forgets every summary: at each program's emit prologue, and when an input of `itKey` moved.
 export function ifTailSummaryReset() {
   itFnAt = Map()
+  itFrAt = Map()
   itBitsAt = Map()
+  itNulFrAt = Map()
   itNulAt = Map()
   return 0
 }
@@ -69,13 +75,14 @@ function itLive(): boolean {
   if !emitPhaseReached("arenaFinal") { return false }
   let moved = memoMoved3(itKey, emitPassGen, tyEmitEpoch, arenaEpochNow())
   moved = memoMoved(itKey, 3, arenaRefWritesNow()) || moved
+  moved = memoMoved(itKey, 4, nodeTyWrites) || moved
   if moved { ifTailSummaryReset() }
   return true
 }
 
-// The summary bits of the `if` at `ix` for instance `fnIx`, 0 when none is current.
+// The summary bits of the `if` at `ix` for instance `fnIx` in the current frame, 0 when none is.
 function itBitsOf(ix: i32, fnIx: i32): i32 {
-  if (itFnAt[ix] ?? -2) != fnIx { return 0 }
+  if (itFnAt[ix] ?? -2) != fnIx || (itFrAt[ix] ?? -2) != nodeTyFrameNow() { return 0 }
   return itBitsAt[ix] ?? 0
 }
 
@@ -83,6 +90,7 @@ function itBitsOf(ix: i32, fnIx: i32): i32 {
 function itPut(ix: i32, fnIx: i32, known: i32, yes: i32, v: boolean): boolean {
   const had = itBitsOf(ix, fnIx)
   itFnAt[ix] = fnIx
+  itFrAt[ix] = nodeTyFrameNow()
   itBitsAt[ix] = had | known | (if v { yes } else { 0 })
   return v
 }
@@ -306,13 +314,17 @@ export function exprIsNullLike(exprIx: i32): boolean {
 
 // True if every arm of the if-expression at `ifIx` (an `else if` chain followed) is a block
 // holding only a bare `null`, or only another such if-expression: the join is the `null` type.
-// It reads no instance's types, so its summary is one per `if`.
+// A name read's type is the current frame's, so its summary is kept for that frame.
 export function ifChainAllBareNull(ifIx: i32): boolean {
   const ix = unwrapParen(ifIx)
   if ix < 0 || !itLive() { return ifChainAllBareNullGo(ix) }
-  const kept = itNulAt.get(ix)
-  if kept != null { return kept }
+  const fr = nodeTyFrameNow()
+  if (itNulFrAt[ix] ?? -2) == fr {
+    const kept = itNulAt.get(ix)
+    if kept != null { return kept }
+  }
   const v = ifChainAllBareNullGo(ix)
+  itNulFrAt[ix] = fr
   itNulAt[ix] = v
   return v
 }
