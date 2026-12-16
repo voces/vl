@@ -20,6 +20,9 @@
 // convention as the rest of the wasm suite. The pure tests always run.
 
 import { test } from "node:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { COMPILER, SEED_SKIP } from "./support/vl.ts";
 import type { ModuleReader } from "../../compiler/coreTypes.ts";
 import type { WasmChecker } from "../../lsp/src/wasmChecker.ts";
@@ -186,6 +189,22 @@ test("rename: resolveSpecifier is the seed's resolver", { skip: ignore }, () => 
     }
     assert(resolved > 50, `want > 50 resolved cases, got ${resolved}`);
     assert(bad.length === 0, `want 0 disagreements, got ${bad.length}:\n${bad.join("\n")}`);
+});
+
+// A `root:` specifier in a file no check has committed still resolves: `resolveSpecifier`
+// stages the importer's root (`projectRootFor`) before it asks the seed.
+test("rename: resolveSpecifier stages the importer's root for a root: specifier", { skip: ignore }, () => {
+  const dir = mkdtempSync(join(tmpdir(), "vl-root-"));
+  try {
+    writeFileSync(join(dir, "vl.json"), "");
+    mkdirSync(join(dir, "tools"));
+    const from = `${dir}/tools/main.vl`.replaceAll("\\", "/");
+    const want = `${dir}/lib/geo.vl`.replaceAll("\\", "/");
+    const got = checker!.resolveSpecifier("root:lib/geo", from);
+    assert(got === want, `want '${want}', got '${got}'`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("rename: scanImportSpecifiers locates plain + alias tokens with resolved keys", { skip: ignore }, () => {

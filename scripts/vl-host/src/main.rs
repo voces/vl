@@ -2469,17 +2469,18 @@ fn lexical_normalise(path: &std::path::Path) -> std::path::PathBuf {
     norm
 }
 
-/// Whether directory `dir` marks a root: a `.git` entry, or a `vl.json` file. A `vl.json` with
-/// content is refused, since its fields are not ruled yet.
+/// Whether directory `dir` marks a root: a `.git` entry, or a `vl.json` file. A `vl.json` holding
+/// anything but whitespace is refused, as a program is (exit 1), since its fields are not ruled.
 fn marks_root(dir: &std::path::Path) -> bool {
     let manifest = dir.join("vl.json");
     if manifest.is_file() {
-        if std::fs::metadata(&manifest).map(|m| m.len()).unwrap_or(0) > 0 {
+        let text = std::fs::read_to_string(&manifest).unwrap_or_default();
+        if !text.trim().is_empty() {
             eprintln!(
-                "vl: {} marks a project root and must be empty: its fields are not ruled yet",
+                "[ERROR]: {} marks a project root and must be empty: its fields are not ruled yet",
                 manifest.display()
             );
-            std::process::exit(EXIT_USAGE);
+            std::process::exit(EXIT_FAILED);
         }
         return true;
     }
@@ -10844,6 +10845,9 @@ const EXIT_USAGE: i32 = 2;
 
 /// Record the file whose compile is under way, for `report`'s banner.
 fn note_compiling(path: &str) {
+    // The walk refuses a root-marking `vl.json` with content, so every compile reads the marker,
+    // a program with no imports too (modules.md M3.7).
+    let _ = module_root_of(path);
     if let Ok(mut slot) = COMPILING.lock() {
         *slot = Some(path.to_string());
     }

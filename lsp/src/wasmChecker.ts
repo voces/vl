@@ -960,6 +960,19 @@ export const createWasmChecker = (
   // feature — `stagingCounts` is what proves the cache is live.
   let pushedCommits = 0;
   let cachedCommits = 0;
+  // Stages `key`'s root (`resolveModuleRoot`) in the seed, as the host stages each module it
+  // reads, so its stable id and its `root:` imports read one root.
+  const stageRoot = (exp: Exports, key: string) => {
+    if (
+      resolveModuleRoot !== undefined && !key.startsWith("std:") &&
+      typeof exp.modRootCommit === "function"
+    ) {
+      pushString(exp.modRootKeyPush, key);
+      pushString(exp.modRootDirPush, resolveModuleRoot(key));
+      exp.modRootCommit();
+    }
+  };
+
   const pushedFor = (exp: Exports): Map<string, PushedSource> => {
     if (pushedExp !== exp) {
       pushedExp = exp;
@@ -1025,14 +1038,7 @@ export const createWasmChecker = (
       const readModule = wrapReader ? wrapReader(read) : read;
       const pushed = pushedFor(exp);
       const commit = (key: string, src: string | undefined) => {
-        if (
-          resolveModuleRoot !== undefined && !key.startsWith("std:") &&
-          typeof exp.modRootCommit === "function"
-        ) {
-          pushString(exp.modRootKeyPush, key);
-          pushString(exp.modRootDirPush, resolveModuleRoot(key));
-          exp.modRootCommit();
-        }
+        stageRoot(exp, key);
         pushString(exp.modKeyPush, key);
         if (src === undefined) {
           exp.modCommit(0);
@@ -2015,6 +2021,7 @@ export const createWasmChecker = (
       typeof exp.resolveRun !== "function" ||
       typeof exp.resolveKeyAt !== "function"
     ) return "";
+    stageRoot(exp, fromKey);
     pushString(exp.resolveSpecPush, spec);
     pushString(exp.resolveFromPush, fromKey);
     return readString(exp.resolveRun(), (j) => exp.resolveKeyAt(j));

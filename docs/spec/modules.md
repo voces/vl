@@ -225,9 +225,9 @@ import { f } from "vl:io" // refused: Unsupported import specifier "vl:io" — t
 
 > Why: A `scheme:` names where a module comes from, as Node's `node:` and Deno's `npm:` do, while
 > `./` names a file; `root:` names this project as the source, and the path after it is a file in
-> it, so it takes a relative path's rules; `std/x` would read like a path from a `std` root, and a package registry would
-> be another scheme. With one extension and no registry, appending `.vl` is unambiguous, so the
-> extension is omitted and no index or directory is guessed.
+> it, so it takes a relative path's rules; `std/x` would read like a path from a `std` root, and a
+> package registry would be another scheme. With one extension and no registry, appending `.vl` is
+> unambiguous, so the extension is omitted and no index or directory is guessed.
 
 <a id="m3-4"></a>**M3.4** An import is a top-level statement. It binds its names in the whole module.
 **[planned]** Imports come before every other top-level statement and declaration; an import after
@@ -316,17 +316,13 @@ print(area()) // prints 6
 import { f } from "root:../x" // refused: a `root:` path is names separated by `/`, with no empty, `.` or `..` segment, so it names a file inside the root
 ```
 
-> Why: A scratch script outside a tree, and a file deep inside one, both need to name a module by
-> where it sits in the project rather than by a chain of `../` from wherever they are. Rust's
-> `crate::` is the closest analogue: a path from the root of the unit being compiled. Node scopes
-> `#` subpath imports to the nearest `package.json` and refuses `.` and `..` segments in their
-> targets; TypeScript's `baseUrl` names a base for bare paths. Zig's `@import("root")` names the
-> entry file, not a directory. `vl.json` is the marker VL owns, so a project needs no other tool's
-> file, and `.git` marks the projects that already have one. An empty marker and segments without
-> `.` or `..` can each be relaxed later without changing a program that compiles today. A module
-> that has a root keeps it under `--root` so a file has one root, for its stable id and for its
-> `root:` imports alike. A path that left the root would name a file outside the project, whose
-> meaning depends on where the checkout sits.
+> Why: A scratch script outside a tree, and a file deep inside one, name a module by where it sits
+> in the project, as Rust's `crate::` does, and Node likewise refuses `.` and `..` in its `#`
+> targets, so no path leaves the root or names a file whose meaning depends on where the checkout
+> sits. The marker set, the nearest marker winning, and a module keeping its own root under
+> `--root` (one root for its stable id and its `root:` imports) are one-way, since changing any of
+> them moves where existing `root:` imports resolve; the empty marker and the segment rule can be
+> relaxed later.
 
 ## <a id="m4"></a>M4. Re-exports
 

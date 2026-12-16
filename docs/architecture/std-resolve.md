@@ -7,10 +7,9 @@
 **Invariant.** A reserved module key resolves to exactly one source per compilation: `std:` from
 one host-pinned root (`$VL_STD`, a development tree's `std/`, or the copy embedded in the binary),
 `vl:intrinsics` from the compiler, whose exports bind the named intrinsic and no program binding
-captures. Within a compilation each source file has exactly one module key, which `modPathKey`
-derives from the file's absolute path, and one root, which the host's answer for that path gives
-both its stable id and its `root:` imports. One resolver, `modResolve`, decides every specifier's
-key or refusal.
+captures; within a compilation each source file has one module key (`modPathKey`, from its
+absolute path) and one root (the host's answer, read by its stable id and its `root:` imports
+alike), and one resolver, `modResolve`, decides every specifier's key or refusal.
 
 ## How it works
 
@@ -40,8 +39,9 @@ and auto-import's specifier choice read the compiler's keys, not a copy of its a
 holding a `vl.json` file or a `.git` entry ([modules.md M3.7](../spec/modules.md#m3-7)). The host
 owns the walk, as it owns every read: `scripts/vl-host/src/main.rs:module_root_of` answers a root
 query, and with no marker above the file it answers `--root`, which the host reads from its own
-command line once (`root_flag`); `vl run -e` and standard input start from `--root` alone. A
-non-empty `vl.json` stops the command. The answer is staged beside the module's source
+command line once (`root_flag`); `vl run -e` and standard input start from `--root` alone. Every
+compile reads its entry's root (`note_compiling`), so a `vl.json` holding more than whitespace
+stops every compiling command with exit 1. The answer is staged beside the module's source
 (`RootIn`, `modRootCommit`, keyed by `modAbsKey`) and recorded by the compile cache with every
 other read, so a cached build keys on the root it saw. The same root keys the module's stable id
 (`modIdKeyOf`) and resolves its `root:` imports (`modResolve`), so a file has one root for both. A
@@ -167,6 +167,11 @@ and `vl:intrinsics` gaps below keep it partial.
   owned the walk over the hosts' directory listings would remove both.
 - The LSP has no `--root`, and the playground and the Deno runners stage no root, so a `root:`
   import there is the no-root or no-staged-root refusal.
+- A non-empty `vl.json` is refused by the host's walk, a stop with no source position, not by a
+  reply the seed renders as a diagnostic, and the LSP does not refuse it; a root reply that carried
+  the refusal would make it one diagnostic on every surface.
+- The host knows the inline entry of `vl run -e` and standard input by its key, `source.vl`; staging
+  that entry's root at its commit site would remove the spelling test.
 - A host that stages no working directory keeps each key's normalised spelling, so two relative
   spellings that climb above a key's first segment stay two keys there.
 - The key form is a per-compilation mode, and `modCommitCached` looks a key up before the entry
