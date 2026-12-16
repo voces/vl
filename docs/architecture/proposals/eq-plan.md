@@ -26,6 +26,13 @@ element, another at a record field and a third at a union member: one relation,
   (`compiler/check_ty_relate.vl:eqRefusals`). Operand types come from [`built-ty`](built-ty.md).
 - **IR and lowering:** one equality op per `==`/`!=` that is not a `null` test; lowering mints one
   helper per interned (left, right) rep pair, reserved before its body so recursion self-calls.
+- **Null test:** whether a `==`/`!=` is a null test, and which side is its `null` side, is decided
+  from the operand types: a side whose type at the instance is `null`, or a `null` literal
+  (`compiler/emit_plan_null.vl:nulNameSide`). The checker
+  (`compiler/check_operators.vl:checkEqualityBinNode`) and
+  `compiler/emit_plan_null.vl:deadNullTestOperand` read that predicate, never a side's spelling; a
+  dead one runs both sides in written order and answers its constant
+  (`compiler/ir_build.vl:deadNulTest`).
 
 ## Built (the pair relation)
 
@@ -165,6 +172,10 @@ case is one `$eq` per interned rep pair over the two held operands.
   union holds a record arm no member names (a shape keeping its own tag, arm-lead step 4).
 
 ## Gaps
+
+- Two co-producers of the null side read a spelling: `compiler/emit_plan_null.vl:binNulTestOf`
+  (a `null` literal, not through parentheses) and `compiler/emit_mono.vl:monoDeadNullTest` (a
+  `null` literal). Each folds into `deadNullTestOperand`'s predicate.
 
 - `compiler/wasmEmit.vl:emitListEqGCore`, `compiler/wasmEmit.vl:listEqTail` and
   `compiler/wasmEmit.vl:listEqXTail` still compare the pairs `$eq` does not claim: steps 2 and 3
