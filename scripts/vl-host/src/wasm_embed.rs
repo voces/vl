@@ -409,10 +409,12 @@ impl Embed {
             Some(m) => m,
             None => {
                 // Compiled outside the lock, so one program's compile never waits on another's.
+                // The seed keeps its own disk group; any other module uses the user-module
+                // cache, keyed by its bytes and this engine's configuration.
                 let made = if is_seed(bytes, &sha) {
                     seed_cached(engine, bytes)
                 } else {
-                    Module::from_binary(engine, bytes)
+                    crate::cached_user_module(engine, bytes, || Module::from_binary(engine, bytes))
                 };
                 match made {
                     Ok(m) => CACHE

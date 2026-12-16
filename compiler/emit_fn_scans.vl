@@ -60,7 +60,6 @@ import {
   isExprKid,
   nodeAt,
 } from "./ast"
-import { ifYieldsNoValue } from "./check_if_value"
 import { inferRetTyIxOf } from "./check_infer_ret"
 import {
   nodeEqCmpKind,
@@ -144,9 +143,6 @@ import { exprMapOpNotAnOperand } from "./emit_list_rep"
 import { exprStagesAtomNarrow, pushStagesAtomNarrow } from "./emit_lit_atoms"
 import { globalLetOfDeclRead } from "./emit_local_slots"
 import {
-  fnDeclaresNonVoid,
-  fnRetNullBearing,
-  ifTailArmIsEmpty,
   isNulScalarListKind,
   memberCallYieldsValue,
   nulScalarListBuildKind,
@@ -155,6 +151,7 @@ import {
 } from "./emit_nullable_rets"
 import { tyArmPathIsMap, tyArmPathIsMapList } from "./emit_obj_lit_fits"
 import { ifArmValueExpr, paramTypeNodeOfRead } from "./emit_query"
+import { ifTailIsValue } from "./emit_plan_if_tail"
 import { rlSlotIsKindList } from "./emit_ref_list_kinds"
 import {
   armDeclSame,
@@ -969,153 +966,6 @@ export function ifArmIsValue(stmtIx: i32, fnIx: i32) {
   if memberCallYieldsValue(stmtIx) { return true }
   const s = nodeAt(stmtIx)
   if s is IfStmt { return ifTailIsValue(stmtIx, fnIx) }
-  return false
-}
-
-// True if the BLOCK at `blockIx` ends in a bare tail VALUE statement (an implicit
-// return), as opposed to an explicit `return`/`while`/etc. — i.e. lowering it in tail
-// position would need `emitStmtTail`. A nested `if`/`else` tail recurses (any arm).
-export function blockTailIsValue(blockIx: i32, fnIx: i32) {
-  const b = nodeAt(blockIx)
-  if b is Block {
-    const stmts = b.blkStmts
-    const n = stmts.length
-    if n == 0 { return false }
-    const last = stmts[n - 1]
-    const s = nodeAt(last)
-    if s is IfStmt { return ifTailIsValue(last, fnIx) }
-    return stmtIsTailValue(last, fnIx)
-  }
-  return false
-}
-
-// An if-arm block's tail is a value: a bare value, or an else-less `if` whose then-arm is one
-// (its `T | null`, owner ruling on D1995), at any depth.
-function armTailIsValue(blockIx: i32, fnIx: i32): boolean {
-  if blockTailIsValue(blockIx, fnIx) { return true }
-  const b = nodeAt(blockIx)
-  if !(b is Block) { return false }
-  const n = b.blkStmts.length
-  if n == 0 { return false }
-  const last = nodeAt(b.blkStmts[n - 1])
-  if last is IfStmt {
-    if last.ifElse < 0 { return armTailIsValue(last.ifThen, fnIx) }
-  }
-  return false
-}
-
-// True if the `if`/`else` at `stmtIx` (in tail position) has any arm that ends in a bare value
-// expression rather than an explicit `return` — so it must be lowered via `emitIfTail`. An
-// `if` WITHOUT an `else` can fall through with no value, so it never qualifies (the existing
-// void-if path handles it). Recurses through `else if` chains.
-function ifTailIsValue(stmtIx: i32, fnIx: i32) {
-  // An `else if` chain is walked along its spine, so its depth costs no stack (D1990): `links`
-  // holds the links that deferred to their `else if`, and `r` is the deepest link's answer.
-  const links: i32[] = []
-  let last = -1
-  let r = false
-  let cur = stmtIx
-  while cur >= 0 {
-    const at = cur
-    cur = -1
-    const s = nodeAt(at)
-    if s is IfStmt {
-      last = at
-      const v = ifLinkTailValue(s, at, fnIx)
-      if v == 2 {
-        links.push(at)
-        cur = s.ifElse
-      } else {
-        r = v == 1
-      }
-    }
-  }
-  if r || links.length == 0 { return r }
-  // A deferring link whose next link answered false answers `ifArmsAllMemberValues` of itself:
-  // its then arm's verdict and the next link's, read bottom-up one step per link.
-  let all = ifArmsAllMemberValues(last, fnIx)
-  let k = links.length - 1
-  while k >= 0 {
-    const s = nodeAt(links[k])
-    if s is IfStmt { all = all && armBlockAllMemberValues(s.ifThen, fnIx) }
-    if all { return true }
-    k = k - 1
-  }
-  return false
-}
-
-// One link of `ifTailIsValue`: 1 or 0 for its answer, or 2 when it defers to its `else if`.
-function ifLinkTailValue(s: IfStmt, at: i32, fnIx: i32): i32 {
-  // An else-less `if` never qualifies here (it can fall through with no value) — load-
-  // bearing for the `fRetVoid` fixpoint, which must not treat a void recursive tail
-  // `if n>0 { rec(n-1) }` as a value. The nullable-return case is handled separately by
-  // `elseLessNullableTail` at emit time.
-  if s.ifElse < 0 { return 0 }
-  // The checker's verdict: an arm that completes with no value makes the `if` a statement —
-  // in a function that is not declared non-void, the only context that discards a tail.
-  if ifYieldsNoValue(at) && !fnDeclaresNonVoid(fnIx) { return 0 }
-  // D1034 — an empty arm disqualifies the whole `if`: this asks "does any arm end in a
-  // bare value", so `if c { } else { buf.push(1) }` (one value arm, one empty) would
-  // otherwise be wrongly classified non-void. Not "every arm must be a value" — an
-  // explicit `return x` arm is not a bare tail value.
-  if ifTailArmIsEmpty(s.ifThen) { return 0 }
-  if ifTailArmIsEmpty(s.ifElse) { return 0 }
-  if armTailIsValue(s.ifThen, fnIx) { return 1 }
-  const els = nodeAt(s.ifElse)
-  if !(els is Block) { return 2 }
-  if armTailIsValue(s.ifElse, fnIx) { return 1 }
-  // A member-call arm counts only when EVERY arm is a value (D1992): one `xs.push(x)` arm
-  // beside a `print(0)` arm is a statement tail, and the function stays void.
-  if ifArmsAllMemberValues(at, fnIx) { return 1 }
-  return 0
-}
-
-// Every arm of the else-ful `if` chain at `stmtIx` ends in a tail value or a member call the
-// checker typed non-void; a nested `if` arm must itself qualify. False on an empty arm.
-function ifArmsAllMemberValues(stmtIx: i32, fnIx: i32): boolean {
-  const s = nodeAt(stmtIx)
-  if s is IfStmt {
-    if s.ifElse < 0 { return false }
-    if !armBlockAllMemberValues(s.ifThen, fnIx) { return false }
-    const els = nodeAt(s.ifElse)
-    if els is Block { return armBlockAllMemberValues(s.ifElse, fnIx) }
-    return ifArmsAllMemberValues(s.ifElse, fnIx)
-  }
-  return false
-}
-
-// The last statement of the block at `blockIx` qualifies for `ifArmsAllMemberValues`.
-function armBlockAllMemberValues(blockIx: i32, fnIx: i32): boolean {
-  const b = nodeAt(blockIx)
-  if b is Block {
-    const n = b.blkStmts.length
-    if n == 0 { return false }
-    const last = b.blkStmts[n - 1]
-    if nodeAt(last) is IfStmt { return ifArmsAllMemberValues(last, fnIx) }
-    return stmtIsTailValue(last, fnIx) || memberCallYieldsValue(last)
-  }
-  return false
-}
-
-// True if the statement at `stmtIx` is a body-tail `if`/`else` whose arms yield a
-// value (implicit return) and so must be lowered tail-aware by `emitIfTail`.
-export function lastStmtIsValueIf(stmtIx: i32, fnIx: i32) {
-  const s = nodeAt(stmtIx)
-  if s is IfStmt { return ifTailIsValue(stmtIx, fnIx) }
-  return false
-}
-
-// True if the body-tail statement at `stmtIx` is an else-less `if` whose then-arm yields
-// a value and function `fnIx` returns a nullable type — so the false fall-through is the
-// `null` of that nullable, lowered by the function-end `emitNullForRet`. Consulted only at
-// emit time (where `fRetVoid` is final), so it never perturbs that fixpoint.
-export function elseLessNullableTail(stmtIx: i32, fnIx: i32) {
-  const s = nodeAt(stmtIx)
-  if s is IfStmt {
-    if s.ifElse >= 0 { return false }
-    if !armTailIsValue(s.ifThen, fnIx) { return false }
-    return fnRetNullBearing(fnIx)
-  }
   return false
 }
 
