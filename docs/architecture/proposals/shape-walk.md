@@ -193,7 +193,7 @@ Complete programs, their output, the refusals and what each call compiles to:
   any generic call is (`compiler/emit_elab.vl:elabRun`). The instance's key reaches the re-check and the IR
   builder through `compiler/check_shape_record.vl:shapeElabKeyFn`, which `elabRun` installs as
   `elabShapeKey`: `shapeKeyOf` of the key (the declaration's own type and hole parameters, less
-  a hole holding a function, which the discharge walks at its caller's binding), the
+  a hole whose type holds a function, which the discharge walks at its caller's binding), the
   instance's own or its nearest enclosing one, whose declaration is the one the test's subject
   resolves to (`shapeSubjDeclOf`). Each reads
   `shapeArmAt(test, key)` and decides none of it; a miss is a compiler fault, never a fallback.

@@ -5,7 +5,8 @@
 // builder. Depends only on `ast` and the type ids of `emit_ty_seal`.
 import { FuncDecl, P, i32ToStr, nodeAt } from "./ast"
 import { tyCanonBranded } from "./emit_ty_seal"
-import { T, TyFunc, tyAt } from "./check_types"
+import { T, TyFunc, tyAt, tyChildrenOf } from "./check_types"
+import { holeNameIsParamOf } from "./check_tp_join"
 
 // The keys: per key, its declaration and its bindings sorted by name, closed.
 let skIndex: {[string]: i32} = Map()
@@ -163,45 +164,35 @@ export function shapeKeyOf(decl: i32, names: string[], tys: i32[]): i32 {
   return shapeKeyIntern(decl, ns, ts, ids)
 }
 
-// Whether binding name `nm` is one of declaration `decl`'s own: a type parameter, or a hole
-// parameter's (`?<name>.<i>`, or `?<name>@<o>.<i>` for a nested one, whatever its `o`). Any other
-// binding, a copy or another function's hole, is no input to an arm.
+// Whether binding name `nm` is one of declaration `decl`'s own: a type parameter or a hole
+// parameter's (`holeNameIsParamOf`). Any other binding, a copy or another function's hole, is
+// no input to an arm.
 function nameIsOwn(decl: i32, nm: string): boolean {
   const f = if decl >= 0 && decl < P.nodes.length { nodeAt(decl) } else { null }
   if !(f is FuncDecl) { return false }
   for tp in f.fnTyParams {
     if tp == nm { return true }
   }
-  const head = "?" + f.fnName
-  if f.fnName == ""
-    || nm.length <= head.length
-    || nm.slice(0, head.length) != head {
-    return false
-  }
-  let i = head.length
-  if nm[i] == '@' {
-    i = i + 1
-    while i < nm.length && nm[i] != '.' { i = i + 1 }
-  }
-  if i >= nm.length || nm[i] != '.' { return false }
-  let pi = 0
-  let j = i + 1
-  while j < nm.length && nm[j] >= '0' && nm[j] <= '9' {
-    pi = pi * 10 + (nm[j] - '0')
-    j = j + 1
-  }
-  return j == nm.length && j > i + 1 && pi < f.fnParams.length
+  return holeNameIsParamOf(nm, f.fnName, decl, f.fnParams.length)
 }
 
-// Whether hole `nm` is bound at a function type `t`: each side spells such a value its own way
-// (a signature, or a set over an open one), no arm reads it, and the discharge walks a call
-// through it at the caller's binding.
+// Whether hole `nm` is bound at a type `t` that holds a function anywhere: each side spells such
+// a value its own way (a signature, or a set over an open one), no arm reads it, and the
+// discharge walks a call through it at the caller's binding.
 function holeHoldsFn(nm: string, t: i32): boolean {
-  return nm.length > 0
-    && nm[0] == '?'
-    && t >= 0
-    && t < T.tys.length
-    && tyAt(t) is TyFunc
+  return nm.length > 0 && nm[0] == '?' && tyHoldsFn(t, 0)
+}
+
+function tyHoldsFn(t: i32, depth: i32): boolean {
+  if t < 0 || t >= T.tys.length || depth > 6 { return false }
+  const n = tyAt(t)
+  if n is TyFunc { return true }
+  const cs: i32[] = []
+  tyChildrenOf(t, cs)
+  for c in cs {
+    if tyHoldsFn(c, depth + 1) { return true }
+  }
+  return false
 }
 
 // Indices of `names` in name order.
