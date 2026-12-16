@@ -4318,8 +4318,19 @@ function modNormalize(path: string): string {
   return out
 }
 // The reserved module of the numeric intrinsics: it has no source, the compiler commits it, and
-// it exports each intrinsic as `__name__`, which binds an importer to the ambient `name` itself.
+// it exports each intrinsic as `__name__`, which binds an importer to the ambient intrinsic itself.
 const INTR_KEY = "vl:intrinsics"
+
+// The plain names an import binds to `vl:intrinsics` this compile: a binding of one is renamed
+// apart (`modShadowBind`), as an ambient function's is, so the imported intrinsic is never captured.
+let modIntrPlains: string[] = []
+
+// The merge target of `vl:intrinsics` export `name`: the ambient intrinsic it names, noted as bound.
+function modIntrTarget(name: string): string {
+  const plain = intrOfExport(name)
+  if !strListHas(modIntrPlains, plain) { modIntrPlains.push(plain) }
+  return plain
+}
 
 // The ambient intrinsic `vl:intrinsics` exports as `name` (`sqrt` for `__sqrt__`), or "".
 function intrOfExport(name: string): string {
@@ -5101,7 +5112,7 @@ function expReRowsOf(name: string): i32[] {
 // resolves to A's mangled name rather than an undefined `name$mC`. Bounded by MOD_DEPTH_MAX.
 function modMergedTargetOf(m: i32, name: string): string {
   const o = modExportOrigin(m, name)
-  if modKeys[o.oMod] == INTR_KEY { return intrOfExport(o.oName) }
+  if modKeys[o.oMod] == INTR_KEY { return modIntrTarget(o.oName) }
   return o.oName + modSuffixOf(o.oMod)
 }
 // The merged names module `m`'s public `name` binds an importer to: its one declaration, or
@@ -5110,7 +5121,7 @@ function modImportTargets(m: i32, name: string): string[] {
   const o = modExportOrigin(m, name)
   const out: string[] = []
   if modKeys[o.oMod] == INTR_KEY {
-    out.push(intrOfExport(o.oName))
+    out.push(modIntrTarget(o.oName))
     return out
   }
   const minted = modMintSets[i32ToStr(o.oMod) + ":" + o.oName] ?? []
@@ -5638,6 +5649,7 @@ function modCheckReservedAll(roots: i32[]) {
 // a UFCS member-call resolves its callee through the merge.
 function modRewriteAll(roots: i32[]) {
   ufcsAliasReset()
+  modIntrPlains = []
   ufcsImpReset()
   // D1571's set spans every module of ONE program, so it is cleared with the other
   // program-scoped merge state and refilled by the collect pass below.
@@ -8351,15 +8363,13 @@ function modCheckReservedDecls(root: i32): i32 {
   }
   return 0
 }
-// Whether import row `ii` binds an intrinsic to its own name or its `__name__` spelling, which the
-// merge maps to the ambient intrinsic itself, so it hides no call.
+// Whether import row `ii` binds a `vl:intrinsics` export under its own `__name__` spelling, which
+// the merge maps to the ambient intrinsic itself, so it hides no call.
 function modImportIsIntrinsic(ii: i32): boolean {
   const d = modIndexOfKey(impKey[ii])
   if d < 0 || !modExportsHas(d, impName[ii]) { return false }
-  const tg = modImportTargets(d, impName[ii])
-  if tg.length != 1 || !isNumIntrinsicName(tg[0]) { return false }
-  const local = impLocal[ii]
-  return local == tg[0] || local == "__" + tg[0] + "__"
+  const o = modExportOrigin(d, impName[ii])
+  return modKeys[o.oMod] == INTR_KEY && impLocal[ii] == o.oName
 }
 
 // D2268 — an import's local binding (an `import` or a re-export, aliased or not) may not take
@@ -9421,7 +9431,9 @@ function modOvDupDiag(
 // a self-compile are locals with no map row, paying one `sidLookup` instead of a walk.
 function modRenamed(name: string): string {
   const row = sidArrGet(modRenameFirstBySid, sidLookup(name))
-  if row < 0 && !isAmbientFnName(name) { return name }
+  if row < 0 && !isAmbientFnName(name) && !strListHas(modIntrPlains, name) {
+    return name
+  }
   let i = modShadow.length - 1
   while i >= 0 {
     if modShadow[i] == name {
@@ -9451,7 +9463,9 @@ export function isAmbientFnName(name: string): boolean {
 // under: renamed apart from the builtin when `name` is ambient, else `name`.
 function modShadowBind(name: string): string {
   let to = ""
-  if isAmbientFnName(name) { to = name + modSuffixOf(modAmbMod) }
+  if isAmbientFnName(name) || strListHas(modIntrPlains, name) {
+    to = name + modSuffixOf(modAmbMod)
+  }
   modShadow.push(name)
   modShadowTo.push(to)
   if to == "" { return name }

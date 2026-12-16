@@ -482,7 +482,8 @@ supported way to reach what they do.
 **[planned]** The ambient set shrinks:
 - The float and integer intrinsics and the bit casts, 24 names, leave it when the `std:math`
   home-module redesign lands. `std:math` then gives each plain name over its `vl:intrinsics`
-  intrinsic, by a renaming re-export ([M4](#m4)) or a one-line forwarding function.
+  intrinsic, by a renaming re-export ([M4](#m4)), so the name is the intrinsic itself and the move
+  changes no call's meaning.
 - The compiler intrinsics move to a reserved module, `vl:intrinsics`, with the same `__name__`
   spelling; it is the one home of every intrinsic, the numeric ones included. Any module may import
   it, with no stability promise, until std offers raw memory and call-site operations (std's
@@ -520,7 +521,9 @@ print(trim(" a ")) // prints a
 > Status: the numeric half is built. `vl:intrinsics` exports each of the 24 numeric names as
 > `__name__`, and `std:math` re-exports each under its plain name; an import of either binds the
 > intrinsic itself. The 24 names are still ambient as well, until the move. The compiler
-> intrinsics are not in `vl:intrinsics` yet, and the other moves are not built.
+> intrinsics are not in `vl:intrinsics` yet, and the other moves are not built. An import from
+> `std:math` also builds that module's lookup tables at start, about 2 KB (D19652, owed before the
+> move).
 
 > Why: The four bit casts are ambient beside the other numeric intrinsics; moving one into std
 > refuses every program that calls it without the import, a cost the planned moves take once for
@@ -535,10 +538,20 @@ annotations; a value shadows an ambient value, in expressions. A `flat type` bin
 since `T.size` reads it as a value ([records.md §T4.8](records.md#t4-8)). After the scope ends the name means
 the ambient one again. Inside a `type` declaration's own body its name is the type being declared
 ([records.md §T4.7](records.md#t4-7)). `null` is a keyword, not a name ([lexical.md §L3.2](lexical.md#l3-2)), and a name
-spelled `__name__` is a reserved spelling, not a scope: declaring one is refused. The door is
+spelled `__name__` is a reserved spelling, not a scope: declaring one is refused, and an import
+may bind one only to the intrinsic of that name (`import { __sqrt__ } from "vl:intrinsics"`). An
+imported intrinsic is never captured by a binding of its plain name: that binding shadows only its
+own references, so the import still reaches the intrinsic. The door is
 one-way: refusing the shadowing again would refuse `type f64` below. A `self`-function shadows a
 built-in method of its name in its scope too, though only on the receivers its `self` admits
 ([expressions.md §E11.6](expressions.md#e11-6)), where a lexical shadow is total.
+
+```vl
+// file: lib.vl
+export function f(): i32 { return 1 }
+// file: main.vl
+import { f as __f__ } from "./lib" // refused: '__f__' is a reserved spelling: a name that begins and ends with `__` belongs to the compiler — rename it
+```
 
 ```vl
 type f64 = { x: i32 }
