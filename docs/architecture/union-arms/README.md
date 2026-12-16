@@ -231,8 +231,7 @@ the rep, and several conversions between disciplines are missing.
   since `joinWidensAMember` compares arms with the join only where the join is one number; and the
   float join's number is taken from a typed float tail before the join is typed
   (`joinArmsDeliveredAlone`). Removed when every root join delivers per arm whatever its type.
-- A list literal's own element join adopts a literal element at a typed element's float before the
-  destination's literal member is read, and takes no number from a nullable typed element
+- A list literal's own element join takes no number from a nullable typed element
   (`compiler/check_container_lits.vl:adoptElemLits`). Removed when that join reads the
   destination as a join's arms do.
 - A radix `match` pattern names its member by the value its digits spell
