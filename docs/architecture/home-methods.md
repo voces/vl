@@ -1,4 +1,4 @@
-# A list's and a string's std methods need no import (`home-methods`)
+# A list's, a string's and a number's std methods need no import (`home-methods`)
 
 [Architecture](README.md) › `home-methods`
 
@@ -10,7 +10,7 @@ home rung, already ruled and marked planned), [STD1.1](../spec/std.md#std1-1) to
 [STD1.3](../spec/std.md#std1-3). It adds no language rule.
 
 **Invariant.** A built-in head's home module is its STD1 module (`std:array` for a list, `std:str`
-for a string), and every reader of "the receiver type's module" gets that answer from one
+for a string, `std:math` for a number), and every reader of "the receiver type's module" gets that answer from one
 producer, so a method call `x.f(…)` that no field, name in scope or built-in method takes is
 looked up there by the same lookup a named type's declaring module gets. A free name is never
 found that way.
@@ -25,12 +25,14 @@ program it checks.
 ## Interface
 
 - **Producer.** `compiler/check_getter_effects.vl:homeSpecOfHead` classifies a receiver's head (a
-  list, a string, through `T | null` and a string-literal union); `homeModuleFor(recv, name)`
+  list, a string, a number type or number literal, through `T | null` and a union of one home);
+  the home modules are one list, `HOME_SPECS`, which `scripts/gen-std.vl` writes into
+  `compiler/std_receivers.vl` and every reader indexes. `homeModuleFor(recv, name)`
   answers the named type's module when it exports `name`, else the head's home module, and notes a
   miss when that module is held. Every reader that has the method's name asks `homeModuleFor`.
 - **Membership.** The driver's token scan (`compiler/driver.vl:modScan`, `modHomeMask`) adds an
   injected edge to `std:array` or `std:str` when a module spells a `.f(` whose `f` is a list or
-  string `self`-export in the generated receiver table (`compiler/std_receivers.vl`); the module
+  string `self`-export, or a number's intrinsic, in the generated receiver table (`compiler/std_receivers.vl`); the module
   gate arms on the same spelling in both copies (`cliHasHomeMethod`, which the JS hosts reach
   through the seed's `srcNeedsModules`, and the native host's `has_home_method`, names from
   `scripts/gen-std.vl`). The host fetches the module, but the graph
@@ -41,7 +43,11 @@ program it checks.
   calls never reach a home module merges nothing it did not import, so its output is the output
   it had before this mechanism.
 - **Readers.** `compiler/check_member_call.vl:ufcsCalleeOf` through `typeBoundNameIn` (the method
-  rung), `compiler/check_relate_core.vl:opDeclFor` (operators), `typeBoundSelfFnOf` and the rung
+  rung); for a number, `compiler/check_getter_effects.vl:homeIntrinsicOf`, which answers the
+  numeric intrinsic `std:math` exports when it takes the receiver as its first operand (the
+  receiver table's row for it, `compiler/std_exports.vl:stdRecvRowOf`), and the member call is
+  then rewritten in place into that intrinsic's plain call, so every later reader, the emitter's
+  included, reads an intrinsic call; `compiler/check_relate_core.vl:opDeclFor` (operators), `typeBoundSelfFnOf` and the rung
   tests in `compiler/check_demands.vl`, and getter placement in `compiler/check_program.vl`. All
   of them take the new answer; an operator on a list then searches `std:array`'s exports, which
   declare none.
@@ -68,9 +74,15 @@ program it checks.
 - A program that uses a home method checks twice; the second check costs what the same program
   with the import written costs.
 - Self-compile: +0.098% fuel.
+- A number's home (`std:math`): seed +216 bytes, self-compile +0.035% fuel. `x.sqrt()` with no
+  import costs what `sqrt(x)` with its import costs (117.9M against 116.9M fuel at `vl check`).
+  A program that spells an intrinsic's name as a method on another receiver (`"a".max()`) arms
+  the gate and the host fetches `std:math` (1.9M to 10.5M fuel); nothing is merged.
 
 ## Status and gaps
 
+- A home method through `?.` (`s?.trim()`, `m?.sqrt()`) is refused for want of an import, on
+  every home head: the optional call does not reach the home rung.
 - The first, held check is whole: a large program that uses one home method pays its check
   twice. A check that stops at the first home miss would halve that.
 - `compiler/check_overload.vl:homeStepsAside` repeats the nominal class-disjointness test of
