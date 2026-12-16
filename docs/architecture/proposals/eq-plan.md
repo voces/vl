@@ -26,6 +26,11 @@ element, another at a record field and a third at a union member: one relation,
   (`compiler/check_ty_relate.vl:eqRefusals`). Operand types come from [`built-ty`](built-ty.md).
 - **IR and lowering:** one equality op per `==`/`!=` that is not a `null` test; lowering mints one
   helper per interned (left, right) rep pair, reserved before its body so recursion self-calls.
+- **Null test:** whether a `==`/`!=` is a null test, and which side is its `null` side, is decided
+  from the operand types, never a side's spelling: the checker at the checked types (`isNullTy` in
+  `compiler/check_operators.vl:checkEqualityBinNode`), the emitter at the instance's
+  (`compiler/emit_plan_null.vl:nulNameSide`, read by `deadNullTestOperand`). A dead one runs both
+  sides in written order and answers its constant (`compiler/ir_build.vl:deadNulTest`).
 
 ## Built (the pair relation)
 
@@ -166,6 +171,11 @@ case is one `$eq` per interned rep pair over the two held operands.
 
 ## Gaps
 
+- The checker's and the emitter's null-side tests are two producers of one rule (the emitter's
+  also takes a `null`-unit place and an assignment into a never-filled `let x = null`); they become
+  one when the null test is part of `eqPlan`. Two more read a spelling,
+  `compiler/emit_plan_null.vl:binNulTestOf` (a `null` literal, not through parentheses) and
+  `compiler/emit_mono.vl:monoDeadNullTest` (a `null` literal); each folds into `nulNameSide`.
 - `compiler/wasmEmit.vl:emitListEqGCore`, `compiler/wasmEmit.vl:listEqTail` and
   `compiler/wasmEmit.vl:listEqXTail` still compare the pairs `$eq` does not claim: steps 2 and 3
   delete them.

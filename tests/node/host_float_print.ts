@@ -70,7 +70,7 @@ const sample = (): bigint[] => {
 test("host float print: the native `print` of an f64 is V8's `String(v)`, bit for bit", { skip: !ENABLED }, () => {
     const bits = sample();
     const pairs = bits.map((b) => `${b >> 32n}, ${b & 0xFFFFFFFFn}`).join(",\n  ");
-    const src = `const xs: i64[] = [\n  ${pairs},\n]
+    const src = `import { f64fromBits } from "std:math"\nconst xs: i64[] = [\n  ${pairs},\n]
 let i = 0
 while i < xs.length {
   print(f64fromBits((xs[i] << 32) | xs[i + 1]))
@@ -133,7 +133,7 @@ const sample32 = (): number[] => {
 };
 test("host float print: an f32 prints at its own width under every renderer", { skip: !ENABLED }, () => {
   const bits = sample32();
-  const src = `const xs: i32[] = [\n  ${bits.map((b) => String(b | 0)).join(",\n  ")},\n]
+  const src = `import { f32fromBits } from "std:math"\nconst xs: i32[] = [\n  ${bits.map((b) => String(b | 0)).join(",\n  ")},\n]
 for b in xs {
   const x = f32fromBits(b)
   print(x)

@@ -36,6 +36,9 @@ function flushOut() {
     process.exit(1);
   }
 }
+// Stdin read so far and not yet handed out, and whether its end was reached.
+let stdinBuf = Buffer.alloc(0);
+let stdinEnd = false;
 function line(s) {
   outBuf.push(s + "\n");
   outLen += s.length + 1;
@@ -523,6 +526,44 @@ const floor = {
       errno = errnoOf("__io_write__", e);
     }
     return -errno;
+  },
+  // `std:io`'s read, as the native host makes it: fd 0 through one buffer shared by both modes,
+  // so a line read then a read to the end keep the input's order; any other fd is empty (EBADF).
+  __io_read__: (fd, lineMode) => {
+    if (fd !== 0) {
+      errno = WASI.EBADF;
+      return listOf(EMPTY);
+    }
+    errno = 0;
+    for (;;) {
+      const nl = lineMode === 1 ? stdinBuf.indexOf(10) : -1;
+      if (nl >= 0 || stdinEnd) {
+        const n = nl >= 0 ? nl + 1 : stdinBuf.length;
+        const out = stdinBuf.subarray(0, n);
+        stdinBuf = stdinBuf.subarray(n);
+        return listOf(out);
+      }
+      const chunk = Buffer.alloc(1 << 16);
+      let k = 0;
+      try {
+        k = fs.readSync(0, chunk, 0, chunk.length, null);
+      } catch (e) {
+        // A non-blocking stdin answers EAGAIN until input arrives; end of input answers EOF.
+        if (e && e.code === "EAGAIN") {
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+          continue;
+        }
+        // STD3.7: any other failure ends the program with the reason and 1, after the output
+        // written so far, as a failed stdout write does.
+        if (!e || e.code !== "EOF") {
+          flushOut();
+          process.stderr.write("vl: cannot read the program's standard input: " + (e && e.message) + "\n");
+          process.exit(1);
+        }
+      }
+      if (k === 0) stdinEnd = true;
+      else stdinBuf = Buffer.concat([stdinBuf, chunk.subarray(0, k)]);
+    }
   },
 };
 
