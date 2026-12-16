@@ -91,7 +91,11 @@ import {
   daTopSettle,
 } from "./check_definite"
 import { bareBraceUndelivered } from "./check_demands"
-import { constStrLitBound, inferNoBasisErr } from "./check_fit_rules"
+import {
+  constBindsNull,
+  constStrLitBound,
+  inferNoBasisErr,
+} from "./check_fit_rules"
 import { hoistParamTys, hoistRetTy, inferGroupFixpoint } from "./check_fn_decl"
 import { gaDeclIxs, gaNames } from "./check_gen_alias_anns"
 import {
@@ -155,6 +159,7 @@ import {
   TY_F64,
   TY_I32,
   TY_I64,
+  TY_NULL,
   TY_OPEN,
   TY_STR,
   TY_VOID,
@@ -234,9 +239,17 @@ function globalInitPrePass(lets: i32[]) {
       // A bare name of a top-level function is that function's own type, its type parameters
       // included, and the alias is recorded as pass 2 would record it (D3899).
       const aDecl = globalInitFnAlias(ln.letInit)
-      // A `null` initializer binds the A-infer-null hole pass 2 binds, hoisted here so a body
-      // checked before pass 2 reads that rather than the placeholder (D17160).
-      if clean && it >= 0 && isNullTy(it) && nhHoistedOf(li) < 0 {
+      // A `null` initializer binds what pass 2 binds, hoisted here so a body checked before pass 2
+      // reads that rather than the placeholder: `null` for a `const` no write reaches, else the hole.
+      const closedNull = clean
+        && it >= 0
+        && constBindsNull(ln.letKw, ln.letInit, it)
+      if closedNull { declareDecl(li, ln.letName, TY_NULL) }
+      if clean
+        && it >= 0
+        && isNullTy(it)
+        && nhHoistedOf(li) < 0
+        && !closedNull {
         const hole = mkNullableTy(TY_OPEN)
         nhHoistNote(li, hole)
         declareDecl(li, ln.letName, hole)
@@ -994,9 +1007,12 @@ function progHoistValues(stmts: i32[]): i32[] {
             mty = TY_I32
           } else if initN is BoolLit {
             mty = TY_BOOL
+          } else if initN is NullLit && sm.letKw == "const" {
+            // A `const` no write reaches binds `null` itself (`constBindsNull`).
+            mty = TY_NULL
           } else if initN is NullLit {
             // The A-infer-null hole itself, so a body checked before pass 2 reaches the binding
-            // fills it with its writes (D16955), and reads a `const` at the type pass 2 binds.
+            // fills it with its writes (D16955).
             mty = mkNullableTy(TY_OPEN)
             nhHoistNote(stmts[mi], mty)
           }

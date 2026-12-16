@@ -493,9 +493,10 @@ const v: i32[] | string[] = [] // refused: an empty list delivered to `i32[] | s
 > value, chose it ([T3.6](#t3-6)). TypeScript narrows an assigned `1` to `1` in `1 | 2 | bigint`;
 > it reduces `1 | 2 | number` to `number`, as VL absorbs `1 | 2 | i32` into `i32`.
 
-> Status: an integer literal arm of a value `if` or `match`, an element of a list literal, and a
-> radix literal whose value depends on its width land at the wider number member, not their
-> literal member (D19695).
+> Status: a radix literal whose value depends on its width is not read at a literal member's
+> width: `0xFFFFFFFF` into `4294967295 | f64` lands at the `f64` member (D19707). An integer literal
+> arm beside a typed float, a `??` default, a nullable list element and a list with a spread land
+> at the joined number (D19708).
 
 <a id="t3-2"></a>**T3.2** A string literal, an integer literal (a negated one included), `true` and `false`
 are also types, each with the one value it spells. A union of literal types is VL's enumeration. There is no separate `enum`.
