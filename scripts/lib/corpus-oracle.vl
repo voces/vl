@@ -1,0 +1,870 @@
+// The corpus oracle's grading: each `tests/cases/**` case's directives, adjudicated against the
+// native `vl check --batch --json` record, the module a `--codegen` check kept, that module's
+// `vl run`, the editor's inlay probe and the `[check-cost]` facts. `tests/vl-oracle/` runs it.
+// Kind: lib
+//
+//     import { assertCase, assertLint, oracleCases, parseCaseDirectives } from "../../scripts/lib/corpus-oracle"
+//
+// Positions are 0-based here (the directives' and the LSP's convention); a record's are 1-based.
+
+import { IoError, listDir, pathKind, readFile } from "std:fs"
+import { decodeUtf8Lossy } from "std:utf8"
+import {
+  endsWith,
+  indexOfFrom,
+  join,
+  lastIndexOf,
+  replaceAll,
+  split,
+  startsWith,
+  trim,
+} from "std:str"
+import { parseI32 } from "std:fmt"
+import { includes, sort } from "std:array"
+import { jsonStr, lstripWs } from "./common"
+import { Diag, foldMsg } from "./directives"
+
+function text(path: string): string {
+  const b = readFile(path)
+  if b is IoError { return "" }
+  return decodeUtf8Lossy(b)
+}
+
+function isWs(c: i32): boolean {
+  return c == 32 || c == 9 || c == 13 || c == 10
+}
+
+function isDigitC(c: i32): boolean { return c >= 48 && c <= 57 }
+
+function isWordC(c: i32): boolean {
+  return isDigitC(c) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+}
+
+// ── discovery and order ───────────────────────────────────────────────────────────────
+
+// One case: its name (a file relative to the corpus, or a directory holding `entry.vl`, which
+// keeps its trailing `/`), and the file its directives and entry are read from.
+export type OracleCase = { name: string, entry: string }
+
+function walk(cases: string, rel: string, out: OracleCase[]) {
+  const dir = cases + "/" + rel
+  if pathKind(dir + "entry.vl") == "file" {
+    out.push({ name: rel, entry: dir + "entry.vl" })
+    return
+  }
+  const names = listDir(dir)
+  if names is IoError { return }
+  for n in names {
+    const k = pathKind(dir + n)
+    if k == "dir" { walk(cases, rel + n + "/", out) }
+    else if endsWith(n, ".vl") { out.push({ name: rel + n, entry: dir + n }) }
+  }
+}
+
+const COLLATION = " _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$0123456789abcdefghijklmnopqrstuvwxyz"
+
+// Each byte's primary weight in ICU's root collation (case folded); a byte it does not rank sorts
+// after every ranked one, in byte order.
+const RANK: i32[] = rankTable()
+
+function rankTable(): i32[] {
+  const out: i32[] = []
+  let c = 0
+  while c < 256 {
+    out.push(256 + c)
+    c = c + 1
+  }
+  let i = 0
+  while i < COLLATION.length {
+    const k = COLLATION[i]
+    out[k] = i
+    if k >= 97 && k <= 122 { out[k - 32] = i }
+    i = i + 1
+  }
+  return out
+}
+
+function primary(c: i32): i32 { return RANK[c] }
+
+// Whether `a` sorts before `b` as JavaScript's `localeCompare` orders ASCII names: primary
+// weights first, then lower case before upper at the first difference.
+export function localeLess(a: string, b: string): boolean {
+  let i = 0
+  while i < a.length && i < b.length {
+    const pa = primary(a[i])
+    const pb = primary(b[i])
+    if pa != pb { return pa < pb }
+    i = i + 1
+  }
+  if a.length != b.length { return a.length < b.length }
+  i = 0
+  while i < a.length {
+    if a[i] != b[i] { return a[i] > b[i] }
+    i = i + 1
+  }
+  return false
+}
+
+// Every case under `cases`, sorted as the corpus oracle orders them.
+export function oracleCases(cases: string): OracleCase[] {
+  const out: OracleCase[] = []
+  walk(cases, "", out)
+  sort(out, (x: OracleCase, y: OracleCase) => localeLess(x.name, y.name))
+  return out
+}
+
+// Shard `k` of `n` (0-based): a contiguous equal-count block, so every case but the block-first
+// ones keeps its predecessor on the shared check instance.
+export function shardBlock(xs: OracleCase[], k: i32, n: i32): OracleCase[] {
+  const lo = ((k as! i64) * (xs.length as! i64) / (n as! i64)) as! i32
+  const hi = (((k + 1) as! i64) * (xs.length as! i64) / (n as! i64)) as! i32
+  return xs.slice(lo, hi)
+}
+
+// ── directives ────────────────────────────────────────────────────────────────────────
+
+// Cases whose oracle result legitimately differs from what their directives pin; each is skipped,
+// and a stale entry is a failure. `tests/vl/check_codegen.test.vl` reads this list too.
+export const EXPECTED_DIVERGENCES: Map<string, string> = Map()
+EXPECTED_DIVERGENCES["lint/exhaustive-is-chain-dead-else.vl"] = "type-aware `unreachable: exhaustive is-chain` @info — not produced by the parse-only native lint / error-only diag stream"
+EXPECTED_DIVERGENCES["soundness/literal-is-union-param-dispatch.vl"] = "type-aware `unreachable: exhaustive is-chain` @info — TS-only (see lint/exhaustive-is-chain-dead-else)"
+EXPECTED_DIVERGENCES["types/struct-union-same-shape.vl"] = "type-aware `unreachable: exhaustive is-chain` @info — TS-only (see lint/exhaustive-is-chain-dead-else)"
+EXPECTED_DIVERGENCES["lint/generic-intersection-no-warn.vl"] = "wasm CHECKER gap: a generic intersection `T & S` reports `unknown type 'T&S'` where the TS checker accepts it (not a lint divergence)"
+EXPECTED_DIVERGENCES["soundness/README.vl"] = "a prose line parses as @run; the wasm emitter rejects a statement-less program (TS emits an empty module)"
+
+// An `@error-at <line>:<col> <text>`, both numbers 0-based.
+export type ErrorAt = { line: i32, col: i32, text: string }
+
+// What a case declares. `malformed` names a directive that does not parse ("" when none);
+// `skip` is null unless `@skip` is present.
+export type CaseDirectives = {
+  run: boolean,
+  errors: string[],
+  errorsAt: ErrorAt[],
+  emitErrors: string[],
+  warnings: string[],
+  infos: string[],
+  hints: string[],
+  logs: string[],
+  trap: string[],
+  noInstantiate: string[],
+  unknown: string[],
+  skip: string | null,
+  malformed: string,
+}
+
+// The leading run of digits of `s` from `i`, as [value, end]; end == i when there is none.
+function digitsAt(s: string, i: i32): i32[] {
+  let j = i
+  while j < s.length && isDigitC(s[j]) { j = j + 1 }
+  if j == i { return [0, i] }
+  const v = parseI32(s.slice(i, j))
+  if v == null { return [0, i] }
+  return [v, j]
+}
+
+// `<line>:<col>` whitespace then a non-blank text, or null.
+function errorAt(rest: string): ErrorAt | null {
+  const a = digitsAt(rest, 0)
+  if a[1] == 0 || a[1] >= rest.length || rest[a[1]] != 58 { return null }
+  const b = digitsAt(rest, a[1] + 1)
+  if b[1] == a[1] + 1 { return null }
+  let i = b[1]
+  if i >= rest.length || !isWs(rest[i]) { return null }
+  while i < rest.length && isWs(rest[i]) { i = i + 1 }
+  if i >= rest.length { return null }
+  return { line: a[0], col: b[0], text: rest.slice(i, rest.length) }
+}
+
+// Every `// @name rest` line of `src`.
+export function parseCaseDirectives(src: string): CaseDirectives {
+  const d: CaseDirectives = {
+    run: false,
+    errors: [],
+    errorsAt: [],
+    emitErrors: [],
+    warnings: [],
+    infos: [],
+    hints: [],
+    logs: [],
+    trap: [],
+    noInstantiate: [],
+    unknown: [],
+    skip: null,
+    malformed: "",
+  }
+  for raw in split(replaceAll(src, "\r\n", "\n"), "\n") {
+    const line = trim(raw)
+    if !startsWith(line, "//") { continue }
+    const body = trim(line.slice(2, line.length))
+    if body.length < 2 || body[0] != 64 || isWs(body[1]) { continue }
+    let i = 1
+    while i < body.length && !isWs(body[i]) { i = i + 1 }
+    const key = body.slice(1, i)
+    while i < body.length && isWs(body[i]) { i = i + 1 }
+    const rest = body.slice(i, body.length)
+    if key == "run" {
+      d.run = true
+    } else if key == "check" {
+      d.run = false
+    } else if key == "error" {
+      d.errors.push(rest)
+    } else if key == "emit-error" {
+      d.emitErrors.push(rest)
+    } else if key == "warning" {
+      d.warnings.push(rest)
+    } else if key == "info" {
+      d.infos.push(rest)
+    } else if key == "hint" {
+      d.hints.push(rest)
+    } else if key == "error-at" {
+      const at = errorAt(rest)
+      if at == null {
+        if d.malformed == "" {
+          d.malformed = "malformed @error-at: expected `<line>:<col> <text>` (both 0-based), got `@error-at "
+            + rest
+            + "`"
+        }
+      } else {
+        d.errorsAt.push(at)
+      }
+    } else if key == "log" {
+      d.logs.push(rest)
+    } else if key == "trap" {
+      d.run = true
+      d.trap.push(rest)
+    } else if key == "no-instantiate" {
+      d.run = true
+      d.noInstantiate.push(rest)
+    } else if key == "skip" {
+      d.skip = if rest == "" { "no reason given" } else { rest }
+    } else {
+      d.unknown.push(key)
+    }
+  }
+  return d
+}
+
+// ── the native record, graded ─────────────────────────────────────────────────────────
+
+// An error-tier diagnostic at its 0-based start.
+export type WasmDiag = { message: string, line: i32, col: i32, stage: string }
+
+// The error tier of a record.
+export function nativeErrors(diags: Diag[]): WasmDiag[] {
+  const out: WasmDiag[] = []
+  for d in diags {
+    if d.severity != "error" { continue }
+    out.push(
+      { message: d.message, line: d.line - 1, col: d.col - 1, stage: d.stage },
+    )
+  }
+  return out
+}
+
+// The compile's rc for its error tier: 0 ok, 1 parse, 2 type, 3 every error at emit.
+export function rcOf(errs: WasmDiag[]): i32 {
+  if errs.length == 0 { return 0 }
+  for e in errs {
+    if e.stage == "parse" { return 1 }
+  }
+  for e in errs {
+    if e.stage != "emit" { return 2 }
+  }
+  return 3
+}
+
+// A program the checker accepted: a clean check, or an emit refusal past one.
+export function acceptedRc(rc: i32): boolean { return rc == 0 || rc == 3 }
+
+// A finding below error, at its 0-based start.
+export type LintDiag = { sev: string, msg: string, code: string }
+
+// The lint tier of a record: every finding below error.
+export function nativeLints(diags: Diag[]): LintDiag[] {
+  const out: LintDiag[] = []
+  for d in diags {
+    if d.severity == "error" { continue }
+    out.push({ sev: d.severity, msg: d.message, code: d.code })
+  }
+  return out
+}
+
+function matches(message: string, want: string): boolean {
+  return foldMsg(message).includes(foldMsg(want))
+}
+
+function fmtDiags(diags: WasmDiag[]): string {
+  const xs: string[] = []
+  for d in diags { xs.push(jsonStr("\{d.line}:\{d.col} " + d.message)) }
+  return "[" + join(xs, ",") + "]"
+}
+
+function fmtStrs(xs: string[]): string {
+  const out: string[] = []
+  for x in xs { out.push(jsonStr(x)) }
+  return "[" + join(out, ",") + "]"
+}
+
+// A graded outcome: the rc, its error tier, and the module a clean `--codegen` check kept ("" when
+// none).
+export type Outcome = { rc: i32, diags: WasmDiag[], module: string }
+
+// How a kept module ran: "ran", "trap" or "refused"; its stdout lines; for a trap the
+// `runtime error[ in <fn>] — <reason>` message, else the refusal's text.
+export type Ran = { kind: string, logs: string[], message: string }
+
+// The directive tier's verdict on `r`: "" when it holds, else why not. `ran` runs the kept module.
+export function assertCase(
+  d: CaseDirectives,
+  r: Outcome,
+  ran: () => Ran,
+): string {
+  if d.malformed != "" { return d.malformed }
+  if d.unknown.length > 0 {
+    const ks: string[] = []
+    for k in d.unknown { ks.push("@" + k) }
+    return "unrecognized directive(s): " + join(ks, ", ")
+  }
+  if d.emitErrors.length > 0 {
+    if d.run { return "@emit-error cannot be combined with @run/@trap" }
+    if d.errors.length > 0 || d.errorsAt.length > 0 {
+      return "@emit-error cannot be combined with @error/@error-at — a checker reject never reaches the emit stage"
+    }
+    if r.rc == 0 {
+      return "@emit-error expected an emit-stage failure, but the compile succeeded"
+    }
+    if r.rc != 3 {
+      const st = if r.rc == 1 { "parse" } else { "type" }
+      return "@emit-error expected an EMIT-stage failure (rc 3), but the compile failed earlier (rc \{r.rc} = "
+        + st
+        + "): "
+        + fmtDiags(r.diags)
+    }
+    for want in d.emitErrors {
+      let hit = false
+      for di in r.diags {
+        if matches(di.message, want) { hit = true }
+      }
+      if !hit {
+        return "expected an emit error containing \""
+          + want
+          + "\", got: "
+          + fmtDiags(r.diags)
+      }
+    }
+    const extra: WasmDiag[] = []
+    for di in r.diags {
+      let declared = false
+      for w in d.emitErrors {
+        if matches(di.message, w) { declared = true }
+      }
+      if !declared { extra.push(di) }
+    }
+    if extra.length > 0 {
+      return "unexpected emit error(s) (declare with @emit-error if intended): "
+        + fmtDiags(extra)
+    }
+    return ""
+  }
+  for want in d.errors {
+    let hit = false
+    for di in r.diags {
+      if matches(di.message, want) { hit = true }
+    }
+    if !hit {
+      return "expected an error containing \""
+        + want
+        + "\", got: "
+        + fmtDiags(r.diags)
+    }
+  }
+  for want in d.errorsAt {
+    const onLine: WasmDiag[] = []
+    for di in r.diags {
+      if di.line == want.line && matches(di.message, want.text) {
+        onLine.push(di)
+      }
+    }
+    if onLine.length == 0 {
+      return "expected an error on line \{want.line} containing \""
+        + want.text
+        + "\", got: "
+        + fmtDiags(r.diags)
+    }
+    let colHit = false
+    const cols: string[] = []
+    for di in onLine {
+      if di.col == want.col { colHit = true }
+      cols.push("\{di.col}")
+    }
+    if !colHit {
+      return "@error-at \{want.line}:\{want.col} — the message is on that line but at column "
+        + join(cols, "/")
+        + ". Both numbers are 0-based; fix the directive or the span, not the base: "
+        + fmtDiags(onLine)
+    }
+  }
+  const extra: WasmDiag[] = []
+  for di in r.diags {
+    let declared = false
+    for w in d.errors {
+      if matches(di.message, w) { declared = true }
+    }
+    for w in d.errorsAt {
+      if matches(di.message, w.text) { declared = true }
+    }
+    if !declared { extra.push(di) }
+  }
+  if extra.length > 0 {
+    return "unexpected error(s) (declare with @error if intended): "
+      + fmtDiags(extra)
+  }
+  if !d.run { return "" }
+  if r.module == "" {
+    return "@run but the compile's rc=\{r.rc}; diagnostics: "
+      + fmtDiags(r.diags)
+  }
+  const x = ran()
+  if d.noInstantiate.length > 0 {
+    if x.kind == "ran" {
+      return "@no-instantiate expected the module to fail instantiation, but it ran"
+    }
+    if x.kind == "trap" {
+      return "@no-instantiate expected an instantiation failure, but the module loaded and trapped at runtime: "
+        + x.message
+        + " (use @trap for a runtime trap)"
+    }
+    for want in d.noInstantiate {
+      if want == "" { continue }
+      if !matches(x.message, want) {
+        return "@no-instantiate message mismatch\n  expected to contain: "
+          + jsonStr(want)
+          + "\n  actual:              "
+          + jsonStr(x.message)
+      }
+    }
+    return ""
+  }
+  if d.trap.length > 0 {
+    if x.kind != "trap" {
+      const how = if x.kind == "refused" { "failed without trapping: " + x.message } else { "ran without trapping" }
+      return "@trap expected a runtime trap, but the program " + how
+    }
+    for want in d.trap {
+      if isTrapPosition(want) { continue }
+      if !matches(x.message, want) {
+        return "@trap message mismatch\n  expected to contain: "
+          + jsonStr(want)
+          + "\n  actual:              "
+          + jsonStr(x.message)
+      }
+    }
+    return ""
+  }
+  if x.kind != "ran" {
+    const how = if x.kind == "trap" { "trapped" } else { "failed" }
+    return "@run expected the program to run, but it " + how + ": " + x.message
+  }
+  if fmtStrs(x.logs) != fmtStrs(d.logs) {
+    return "log mismatch\n  expected: "
+      + fmtStrs(d.logs)
+      + "\n  actual:   "
+      + fmtStrs(x.logs)
+  }
+  return ""
+}
+
+// `:?<digits>:<digits>` at the start: a source-map position, which the wasm pipeline has none of.
+function isTrapPosition(want: string): boolean {
+  let i = 0
+  if i < want.length && want[i] == 58 { i = i + 1 }
+  const a = digitsAt(want, i)
+  if a[1] == i || a[1] >= want.length || want[a[1]] != 58 { return false }
+  const b = digitsAt(want, a[1] + 1)
+  return b[1] > a[1] + 1
+}
+
+// Codes graded only where a case declares them: the corpus builds records and lists it never
+// reads on purpose.
+const DECLARED_ONLY = ["unused-container", "unused-field"]
+
+// The lint tier's verdict: every declared `@warning`/`@info`/`@hint` matches a finding of its
+// severity and every finding is declared, per severity; "" when it holds.
+export function assertLint(d: CaseDirectives, lints: LintDiag[]): string {
+  const declared: string[] = []
+  for w in d.warnings { declared.push(w) }
+  for w in d.infos { declared.push(w) }
+  for w in d.hints { declared.push(w) }
+  const graded: LintDiag[] = []
+  for l in lints {
+    let keep = !DECLARED_ONLY.includes(l.code)
+    if !keep {
+      for w in declared {
+        if matches(l.msg, w) { keep = true }
+      }
+    }
+    if keep { graded.push(l) }
+  }
+  const sevs = ["warning", "info", "hint", "error"]
+  const directives = ["@warning", "@info", "@hint", "@error"]
+  const empty: string[] = []
+  const decls = [d.warnings, d.infos, d.hints, empty]
+  let s = 0
+  while s < sevs.length {
+    const actual: string[] = []
+    for l in graded {
+      if l.sev == sevs[s] { actual.push(l.msg) }
+    }
+    for want in decls[s] {
+      let hit = false
+      for m in actual {
+        if matches(m, want) { hit = true }
+      }
+      if !hit {
+        return "expected a \{sevs[s]} (\{directives[s]}) containing \"\{want}\", got: \{fmtStrs(actual)}"
+      }
+    }
+    const extra: string[] = []
+    for m in actual {
+      let ok = false
+      for w in decls[s] {
+        if matches(m, w) { ok = true }
+      }
+      if !ok { extra.push(m) }
+    }
+    if extra.length > 0 {
+      return "unexpected \{sevs[s]}(s) (declare with \{directives[s]} if intended): \{fmtStrs(extra)}"
+    }
+    s = s + 1
+  }
+  return ""
+}
+
+// ── a kept module's run ───────────────────────────────────────────────────────────────
+
+// wasmtime's trap message to the corpus's reason, from `tests/fixtures/trap-reasons.tsv`.
+export function trapReasons(root: string): Map<string, string> {
+  const out: Map<string, string> = Map()
+  for l in split(text(root + "/tests/fixtures/trap-reasons.tsv"), "\n") {
+    if l == "" || startsWith(l, "#") { continue }
+    const t = l.indexOf("\t")
+    if t > 0 { out[l.slice(0, t)] = l.slice(t + 1, l.length) }
+  }
+  return out
+}
+
+function outLines(s: string): string[] {
+  if s == "" { return [] }
+  let t = s
+  if endsWith(t, "\n") { t = t.slice(0, t.length - 1) }
+  return split(t, "\n")
+}
+
+// The trap message of `err` (`wasm trap: <msg>`, possibly under a numbered cause), or "".
+function trapLine(err: string): string {
+  for raw in split(err, "\n") {
+    let l = lstripWs(raw)
+    const a = digitsAt(l, 0)
+    if a[1] > 0 && a[1] < l.length && l[a[1]] == 58 {
+      l = lstripWs(l.slice(a[1] + 1, l.length))
+    }
+    if startsWith(l, "wasm trap: ") { return trim(l.slice(11, l.length)) }
+  }
+  return ""
+}
+
+function isHexC(c: i32): boolean { return isDigitC(c) || (c >= 97 && c <= 102) }
+
+// Frame 0's function name (`0: 0x… - <module>!<name>`), "" when it names nothing.
+function frameZero(err: string): string {
+  for raw in split(err, "\n") {
+    const l = lstripWs(raw)
+    if !startsWith(l, "0:") { continue }
+    let i = 2
+    const ws = i
+    while i < l.length && isWs(l[i]) { i = i + 1 }
+    if i == ws || !startsWith(l.slice(i, l.length), "0x") { continue }
+    i = i + 2
+    const hx = i
+    while i < l.length && isHexC(l[i]) { i = i + 1 }
+    if i == hx || !startsWith(l.slice(i, l.length), " - ") { continue }
+    i = i + 3
+    while i < l.length && l[i] != 33 {
+      if isWs(l[i]) { break }
+      i = i + 1
+    }
+    if i >= l.length || l[i] != 33 { continue }
+    i = i + 1
+    if i >= l.length || l[i] == 60 || l[i] == 64 || isWs(l[i]) { continue }
+    const st = i
+    while i < l.length && l[i] != 64 && !isWs(l[i]) { i = i + 1 }
+    return l.slice(st, i)
+  }
+  return ""
+}
+
+// How a `vl run` of a kept module went, from its stdout and its failure text (null when it ran
+// clean). "" in `why` unless a trap message has no reason row.
+export type Classified = { ran: Ran, why: string }
+
+export function classifyRun(
+  reasons: Map<string, string>,
+  out: string,
+  err: string | null,
+): Classified {
+  if err == null {
+    return { ran: { kind: "ran", logs: outLines(out), message: "" }, why: "" }
+  }
+  const trap = trapLine(err)
+  if trap == "" {
+    return { ran: { kind: "refused", logs: [], message: trim(err) }, why: "" }
+  }
+  const reason = reasons[trap]
+  if reason == null {
+    return {
+      ran: { kind: "refused", logs: [], message: trim(err) },
+      why: "nativeRun: wasmtime trap `"
+        + trap
+        + "` has no row in tests/fixtures/trap-reasons.tsv — add one naming the reason",
+    }
+  }
+  const fname = frameZero(err)
+  let msg = "runtime error — " + reason
+  if fname != "" && fname != "__program__" {
+    msg = "runtime error in " + fname + " — " + reason
+  }
+  return { ran: { kind: "trap", logs: outLines(out), message: msg }, why: "" }
+}
+
+// ── the editor's view and the checker's facts ─────────────────────────────────────────
+
+// The absence-of-a-type markers the editor drops a rendered type for, read from the editor's own
+// `ABSENT_TYPE_MARKERS` (lsp/src/typeFeatures.ts) so the two cannot drift; empty when not found.
+export function absentTypeMarkers(root: string): string[] {
+  const out: string[] = []
+  for l in split(text(root + "/lsp/src/typeFeatures.ts"), "\n") {
+    if !startsWith(l, "const ABSENT_TYPE_MARKERS = [") { continue }
+    const parts = split(l, "\"")
+    let i = 1
+    while i < parts.length - 1 {
+      out.push(parts[i])
+      i = i + 2
+    }
+  }
+  return out
+}
+
+// Whether the editor shows `rendered` (`isDisplayableType`).
+export function isDisplayableType(
+  markers: string[],
+  rendered: string,
+): boolean {
+  if rendered.length == 0 { return false }
+  for m in markers {
+    if rendered.includes(m) { return false }
+  }
+  return true
+}
+
+const ROOT_CASES = "tests/cases"
+
+function fileOf(cpath: string, at: string): string {
+  const k = cpath.indexOf(ROOT_CASES + "/")
+  const c = if k < 0 { cpath } else { cpath.slice(k + ROOT_CASES.length + 1, cpath.length) }
+  if at == "" { return c }
+  if !endsWith(c, "/entry.vl") || startsWith(at, "std:") { return "\u{0}" }
+  return c.slice(0, lastIndexOf(c, "/") + 1) + at
+}
+
+function demangle(cpath: string, n: string): string {
+  if !endsWith(cpath, "/entry.vl") { return n }
+  let s = ""
+  let i = 0
+  while i < n.length {
+    if n[i] == 36 && i + 1 < n.length && n[i + 1] == 109 {
+      const d = digitsAt(n, i + 2)
+      if d[1] > i + 2 {
+        i = d[1]
+        continue
+      }
+    }
+    s = s + n.slice(i, i + 1)
+    i = i + 1
+  }
+  const at = indexOfFrom(s, "@", 1)
+  if at > 0 { return s.slice(0, at) }
+  return s
+}
+
+// The tokens of `s` split on single spaces.
+function tokens(s: string): string[] { return split(s, " ") }
+
+// Each line's adoption facts and function-type facts, as the oracle's `factsOf` writes them.
+export type Facts = { adoptions: string[], fnTys: string[] }
+
+export function factsOf(cost: string): Facts {
+  const adopt: Map<string, boolean> = Map()
+  const tys: Map<string, boolean> = Map()
+  const ad: string[] = []
+  const ty: string[] = []
+  for l in split(cost, "\n") {
+    if !startsWith(l, "[check-cost] ") { continue }
+    const body = l.slice(13, l.length)
+    const sp = body.indexOf(" ")
+    if sp < 2 || body[sp - 1] != 58 { continue }
+    const cpath = body.slice(0, sp - 1)
+    const t = tokens(body.slice(sp + 1, body.length))
+    if t.length < 1 { continue }
+    let i = 1
+    let at = ""
+    if t[0] == "adopt" {
+      if t.length < 4 || (t[1] != "kept" && t[1] != "undone") { continue }
+      const verdict = t[1]
+      i = 2
+      if startsWith(t[i], "@") && t[i].length > 1 && t.length > i + 2 {
+        at = t[i].slice(1, t[i].length)
+        i = i + 1
+      }
+      if i + 1 >= t.length || !isAllDigits(t[i]) || t[i + 1] == "" { continue }
+      const f = fileOf(cpath, at)
+      if f == "\u{0}" { continue }
+      let line = "\{f}\t\{t[i]}\t\{demangle(cpath, t[i + 1])}\t\{verdict}"
+      if verdict == "kept" && i + 2 < t.length {
+        const rest = trim(join(t.slice(i + 2, t.length), " "))
+        if rest != "" { line = line + "\t" + rest }
+      }
+      if adopt[line] == null {
+        adopt[line] = true
+        ad.push(line)
+      }
+    } else if t[0] == "fnty" {
+      i = 1
+      if t.length > 1 && startsWith(t[1], "@") && t[1].length > 1 {
+        at = t[1].slice(1, t[1].length)
+        i = 2
+      }
+      if i + 3 >= t.length
+        || !isAllDigits(t[i])
+        || !isAllDigits(t[i + 1])
+        || t[i + 2] == "" {
+        continue
+      }
+      const f = fileOf(cpath, at)
+      if f == "\u{0}" { continue }
+      const n = demangle(cpath, t[i + 2])
+      const rest = trim(join(t.slice(i + 3, t.length), " "))
+      const line = "\{f}\t\{t[i]}\t\{t[i + 1]}\t\{n}\t\{rest}"
+      if tys[line] == null {
+        tys[line] = true
+        ty.push(line)
+      }
+    }
+  }
+  return { adoptions: ad, fnTys: ty }
+}
+
+function isAllDigits(s: string): boolean {
+  if s.length == 0 { return false }
+  for c in s.bytes() {
+    if c < 48 || c > 57 { return false }
+  }
+  return true
+}
+
+// The lines of a committed facts file, comments and blanks dropped.
+export function factLines(path: string): string[] {
+  const out: string[] = []
+  for l in split(text(path), "\n") {
+    if trim(l) != "" && !startsWith(l, "#") { out.push(l) }
+  }
+  return out
+}
+
+function ownedBy(l: string, name: string): boolean {
+  const file = l.slice(0, l.indexOf("\t"))
+  if !endsWith(name, "/entry.vl") { return file == name }
+  return startsWith(file, name.slice(0, lastIndexOf(name, "/") + 1))
+}
+
+// What is stale about case `name`'s committed facts against the fresh `cost` text of its check.
+export function staleFacts(
+  name: string,
+  cost: string,
+  adopt: string[],
+  fnTys: string[],
+  exact: boolean,
+): string[] {
+  const fresh = factsOf(cost)
+  const out: string[] = []
+  const freshA: Map<string, boolean> = Map()
+  for l in fresh.adoptions {
+    if ownedBy(l, name) { freshA[l] = true }
+  }
+  const haveA: Map<string, boolean> = Map()
+  const haveList: string[] = []
+  for l in adopt {
+    if ownedBy(l, name) && haveA[l] == null {
+      haveA[l] = true
+      haveList.push(l)
+    }
+  }
+  for l in haveList {
+    if freshA[l] == null { out.push("stale: " + l) }
+  }
+  if exact {
+    for l in fresh.adoptions {
+      if ownedBy(l, name) && haveA[l] == null { out.push("missing: " + l) }
+    }
+  }
+  const freshT: Map<string, boolean> = Map()
+  for l in fresh.fnTys {
+    if ownedBy(l, name) { freshT[l] = true }
+  }
+  for l in fnTys {
+    if ownedBy(l, name) && freshT[l] == null { out.push("stale: " + l) }
+  }
+  return out
+}
+
+// Whether `src` binds an object or list literal (`const|let <name> = {` or `[`), which is when the
+// oracle's generator compiled a single-file case for its adoptions.
+export function bindsLiteral(src: string): boolean {
+  let i = 0
+  while i < src.length {
+    let kw = 0
+    if startsWith(src.slice(i, i + 5), "const") { kw = 5 }
+    if kw == 0 && startsWith(src.slice(i, i + 3), "let") { kw = 3 }
+    if kw > 0 && (i == 0 || !isWordC(src[i - 1])) {
+      let j = i + kw
+      const ws = j
+      while j < src.length && isWs(src[j]) { j = j + 1 }
+      if j > ws {
+        const id = j
+        while j < src.length && isWordC(src[j]) { j = j + 1 }
+        if j > id {
+          while j < src.length && isWs(src[j]) { j = j + 1 }
+          if j < src.length && src[j] == 61 {
+            j = j + 1
+            while j < src.length && isWs(src[j]) { j = j + 1 }
+            if j < src.length && (src[j] == 123 || src[j] == 91) { return true }
+          }
+        }
+      }
+    }
+    i = i + 1
+  }
+  return false
+}
+
+// How many `: adopt ` rows `cost` holds.
+export function adoptCount(cost: string): i32 {
+  let n = 0
+  let from = 0
+  while true {
+    const k = indexOfFrom(cost, ": adopt ", from)
+    if k < 0 { return n }
+    n = n + 1
+    from = k + 1
+  }
+}

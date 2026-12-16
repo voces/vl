@@ -1,32 +1,7 @@
-// The corpus's `// @directive` contract, as data: what each `tests/cases/**` file
-// declares, which cases the oracle deliberately skips, and the one derived fact
-// another test needs — whether the oracle itself already proves a case's module
-// valid. Side-effect free (no seed load), so a test can import it without paying
-// the oracle's instantiate. `casesWasmOracle.ts` is the adjudicator and documents
-// what each directive asserts; this file only parses them.
-
-// Cases where the wasm oracle's result legitimately differs from what the
-// TS-worded directives pin. REJECT-verdict parity holds for every entry except
-// where the reason says otherwise (the parked soundness xfails). Each entry
-// skips its case; the trailing tripwire test fails on a stale entry. Burning
-// this list down is the message/span-parity work that also gates the deno
-// CHECK-tier deletion (ROADMAP F-tiers).
-export const EXPECTED_DIVERGENCES: Record<string, string> = {
-  // The `unreachable: exhaustive is-chain` @info is TYPE-AWARE (A-exhaust): TS
-  // derives it from the checker. The native lint pass is parse-only and the wasm
-  // driver's diagnostic stream is error-only, so this info is TS-only until the
-  // checker exposes warning/info diagnostics to the oracle (a later slice).
-  "lint/exhaustive-is-chain-dead-else.vl":
-    "type-aware `unreachable: exhaustive is-chain` @info — not produced by the parse-only native lint / error-only diag stream",
-  "soundness/literal-is-union-param-dispatch.vl":
-    "type-aware `unreachable: exhaustive is-chain` @info — TS-only (see lint/exhaustive-is-chain-dead-else)",
-  "types/struct-union-same-shape.vl":
-    "type-aware `unreachable: exhaustive is-chain` @info — TS-only (see lint/exhaustive-is-chain-dead-else)",
-  "lint/generic-intersection-no-warn.vl":
-    "wasm CHECKER gap: a generic intersection `T & S` reports `unknown type 'T&S'` where the TS checker accepts it (not a lint divergence)",
-  "soundness/README.vl":
-    "a prose line parses as @run; the wasm emitter rejects a statement-less program (TS emits an empty module)",
-};
+// The corpus's `// @directive` contract, as the independent oracle's generator
+// (`scripts/oracle/cases.ts`) reads it: what each `tests/cases/**` file declares.
+// The corpus oracle (`scripts/lib/corpus-oracle.vl`) parses the same lines in VL and
+// documents what each directive asserts; this file only parses them.
 
 export type Directives = {
   mode: "check" | "run";
@@ -125,20 +100,4 @@ export const parseDirectives = (src: string): Directives => {
     }
   }
   return d;
-};
-
-/**
- * True when the oracle ITSELF settles whether `name`'s emitted module is valid: it
- * either instantiates that module under V8 (a run-mode case, which a module the
- * engine refuses turns red) or asserts the compile fails before any module exists
- * (a check- or emit-stage reject). Skipped, divergent and `@no-instantiate` cases
- * are false, as is a check-mode case that type-checks clean — the oracle never
- * emits it. `vl check --codegen`'s corpus sweep reads only the false ones.
- */
-export const oracleSettlesValidity = (name: string, d: Directives): boolean => {
-  if (d.skip !== null || name in EXPECTED_DIVERGENCES || d.unknown.length > 0) {
-    return false;
-  }
-  if (d.mode === "run") return d.noInstantiate.length === 0;
-  return d.errors.length + d.errorsAt.length + d.emitErrors.length > 0;
 };
