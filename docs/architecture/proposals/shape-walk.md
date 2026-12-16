@@ -429,7 +429,7 @@ What serde has that this design lacks, and how a VL author would get it:
 
 | serde | here |
 |---|---|
-| stable field ids (protobuf, bincode) | the same field attributes (`f.attr("id")`); until then a binary layout follows field names, so a rename changes the wire format |
+| stable field ids (protobuf, bincode) | the same field attributes (`f.attr("id")`); until then a binary layout is a flat record's declaration order (Binary formats), so a reorder changes the wire format |
 | per-field `rename`, `skip`, `default` | candidate: attributes on the `type` or `new` declaration, read in a walk as literals beside `f.name` (`f.attr("rename")`), so they stay format-agnostic as serde's are. An attribute on a field of an anonymous structural type would be part of its identity, which T4.1 does not allow. |
 | `tag` for enums, `flatten` | waits on the member walk; `flatten` is a record walk over a field's type |
 | one `Serialize` impl, many formats | each format walks the type itself; a shared event walk (one walk, many sinks) is a std design, not a language one |
@@ -454,30 +454,28 @@ Nothing below is built. It records what a binary codec written as a shape functi
 the JSON codec, so the first slices close no door it would use.
 - **Context passed down.** A shape function is an ordinary function, so a format version or a
   byte order is a parameter (`fromBytes<T>(r, ctx)`) each recursive call passes on. Nothing new.
-- **Per-field codecs.** A field's encoding is its type: a wrapper or a `new` type whose module
-  declares its codec (the Overrides bullet above), and a bit width is a type with a literal
-  argument (`Bits<3>`). There is no attribute syntax, so the walk reads nothing it does not
-  already read.
-- **Conditional fields.** A field present under a context value is a field type the codec's match
-  arms on, read under that parameter: expressible today. A field present according to an earlier
-  field (`version >= 8`) is not: T9.12 reads `x.[f]` only at the walk name, so one field cannot
-  name another. It would need a field-name literal type argument (`Since<"version", 8, i32>`) and
-  `r.[K]`, with `K` a string-literal type naming a field of `T`, checked at the instance and read
-  on a record under construction once definite assignment (S2.3) says the field is set.
-- **Counted lists.** The same addition: `CountedBy<"n", T[]>` reads `r.["n"]` while decoding, and
-  the writer computes the count field from `x.[K].length`, so a count field is a type
-  (`CountOf<"items">`) the writer fills and the reader checks. A field annotation carries only
-  what a type argument can, literals and field names, so every annotation stays invertible for
-  writing; arbitrary expressions over earlier fields stay out. `r.[K]` is a language addition, so building it
-  needs a spec rule and its review.
-- **Field order.** A binary codec walks only flat records (T4.8) (ruled by the coordinator
-  2026-12-16). A structural record's field order is not part of its type (`{ a, b }` is
-  `{ b, a }`), so ascending byte order of names is its only canonical walk, while a wire layout
-  needs declaration order, which only a flat record has. T9.12's order stays as it is, and a
-  non-flat binary need would widen this later.
-- **`f.offset`.** For a flat `T` (T4.8), a field's byte offset as an `i32` literal beside
-  `f.index`, read through `std:buffer`'s typed accessors chosen by `match F`. It is a small
-  addition: flat layout is a fact the check already has, and nothing here forecloses it.
+- **Field order.** A binary codec walks only flat records (T4.8; Design record, entry 43). A
+  structural record's field order is not part of its type (T4.1), so only a declaration lets an
+  author state the order an external format fixes. T9.12's order stays as it is.
+- **`f.offset`.** For a flat `T`, a field's byte offset as an `i32` literal beside `f.index`: T4.8's
+  `P.f` constant, read from its one producer (`compiler/check_flat_layout.vl:flatConstOf`), never
+  summed again by the walk, and read through `std:buffer`'s typed accessors chosen by `match F`.
+- **Per-field codecs.** A field's encoding is its type: a `new` type, generic if it needs a
+  parameter (`type Bits<N> = new i32`), whose module declares its codec (Overrides). Without
+  attributes (Compared with serde), reading `N`'s value needs an `infer` pattern over a generic
+  `new` type and a literal type argument read as a value.
+- **Conditional fields and counted lists**, a later step. A flat field is fixed-width (T4.8), so a
+  field present according to an earlier field (`Since<"version", 8, i32>`), a counted list
+  (`CountedBy<"n", T[]>`) or a string first needs a record kind identified by its declaration
+  whose fields are not all fixed-width, or a widening of T4.8. Reading one field from another
+  would then need `r.[K]` (and `x.[K]` for the writer's count), with `K` a string-literal type
+  naming a field of `T`, read on a record under construction once definite assignment (S2.3) says
+  it is set; a field annotation carries only literals and field names, so it stays invertible for
+  writing. A field present under a context value is a field type the codec's match arms on, which
+  the first slices' design already expresses.
+- **Spec additions.** Each addition here (`x.[K]` and `r.[K]` with a field-name literal type, an
+  `infer` pattern over a generic `new` type, a literal type argument read as a value, `f.offset`,
+  and a non-fixed-width declared record) is a spec rule and needs its review before it is built.
 
 ## Open questions
 
@@ -878,3 +876,12 @@ for what it rules (its `Why:` lines); this record keeps the alternatives.
       and no instance is refused. A brand is erased at run time, so a `T` of its base reads as the
       brand. The wrapper is the one std result whose success type the caller chooses.
     - Out of scope: a common error base (a marker field or a hierarchy).
+43. **Which records may a binary codec walk?** Raised by: the binary-formats analysis.
+    - Options: flat records only; name order for every record; field ids through attributes.
+    - Decision: flat records only. Coordinator ruling.
+    - Reason: a structural record's field order is not part of its type (T4.1), and an external
+      format fixes its order, which only a declaration lets the author state; T9.12 already walks a
+      flat record in declaration order.
+    - Out of scope: a flat field is fixed-width (T4.8), so conditional fields, counted lists and
+      strings wait on a declared record kind whose fields are not all fixed-width, or a widening of
+      T4.8.
