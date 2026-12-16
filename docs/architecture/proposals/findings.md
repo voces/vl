@@ -2,7 +2,12 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `findings`
 
-**Status:** planned.
+**Status:** planned. Built: the severity table (`compiler/finding_sev.vl:findingSeverity`) over
+the `rcoal` codes, refused for an unlisted code at `compiler/check_side_rows.vl:recordTestWarningAt`,
+read by the CLI's row for that table and by the LSP (`lsp/src/wasmChecker.ts`) through the seed's
+`rcoal*` and `findingSev*` exports; `prefer-match` in the checker
+(`compiler/check_match.vl:preferMatchJudge`). The redundant-annotation, inferred-export and `isval`
+tables and the lint's literals keep their own severities, and the other rules are not moved.
 
 **Spec it would change:** [diagnostics.md D3.1](../../spec/diagnostics.md#d3-1)'s code table gains
 `same-type-members`, `test-cannot-tell`, `deep-record-compare`, `non-home-to-string` and
@@ -68,11 +73,12 @@ either (`compiler/driver.vl:lintSrcRun`).
      `byte-as-code-point`, `lintSetScalarReads` for `unused-pure-expression`), each with the
      syntactic stand-in it uses when no check banked a tree, and the never-returning calls the lint
      reads by declaration (`markNeverCallsByDecl`);
-   - `prefer-match` (`compiler/lint.vl:preferMatchVisit`), raised only where the `match` it names
-     would check: its subject passes `compiler/check_match.vl:matchScrutKindOk` at the subject's
-     checked type, and every compared literal is admitted as a pattern over that type by the
-     pattern check the `match` arms use, split out as a predicate in this step. An open subject (a
-     hole or a type parameter) is not advised;
+   - `prefer-match` (`compiler/check_match.vl:preferMatchJudge`), judged at a chain's head where
+     `compiler/check_match.vl:matchLitPatAdmits` admits each literal in the vocabulary the `match`
+     dispatch picks for the subject (`matchArmVocab`, a narrowed single member taking member-type
+     patterns), with the integer arm's own fit test (`intArmLitFits`). Not
+     `compiler/check_match.vl:matchScrutKindOk`, which also admits a union whose patterns are
+     types. An open subject (a hole or a type parameter) is not advised;
    - a map used as a set, raised at the map binding: its value type is `boolean` and every write
      [`write-sites`](write-sites.md) enumerates stores `true`. A map any write leaves unknown (an
      escape, a write through a call, another module's write) is not advised. It waits on that
@@ -96,4 +102,5 @@ syntactic findings. Folding the tables is a two-way door; moving a rule is rever
 ## Open questions
 
 1. Whether the lint entry should run the checker when no check banked a tree, or leave the checker's
-   findings to `vl check` and the LSP's checked tree.
+   findings to `vl check` and the LSP's checked tree. Today it leaves them: the lint entry no longer
+   reports `prefer-match`.
