@@ -4,8 +4,10 @@
 
 **Status:** planned.
 
-**Spec it would change:** none. [diagnostics.md D3.1](../../spec/diagnostics.md#d3-1) defines a
-finding (a warning, info or hint with a stable `code`) and lists the codes;
+**Spec it would change:** [diagnostics.md D3.1](../../spec/diagnostics.md#d3-1)'s code table gains
+`same-type-members`, `test-cannot-tell`, `deep-record-compare`, `non-home-to-string` and
+`collapsed-arm-value-test`, each with a severity (spec-reviewer applies). D3.1 defines a finding
+(a warning, info or hint with a stable `code`) and lists the codes;
 [D1.3](../../spec/diagnostics.md#d1-3) says taking a finding's advice never changes what a program
 means. This page decides where a finding is decided and how its severity is set.
 
