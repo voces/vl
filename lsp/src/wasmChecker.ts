@@ -27,12 +27,6 @@
 import type { VLDiagnostic } from "../../compiler/diagnostics.ts";
 import { decodeDiagData } from "../../compiler/diagnostics.ts";
 import type { ModuleReader } from "../../compiler/coreTypes.ts";
-// The module-arming gate — the SHARED TS copy (`compiler/moduleGate.ts`), not a
-// local re-spelling. Its header names all four implementations (this one, the
-// corpus oracle's, `compiler/cli_util.vl` and `scripts/vl-host/src/main.rs`) and
-// the test that keeps them agreeing; the two TS ones used to be hand-maintained
-// twins and had silently lost the `export { … } from "…"` arm.
-import { needsModules } from "../../compiler/moduleGate.ts";
 import { engineRefusal, invalidClaimedModule, invalidHeadline, softNote, softRefusals } from "./claimFallback.ts";
 import { columnMap } from "./utf16Columns.ts";
 
@@ -1006,7 +1000,18 @@ export const createWasmChecker = (
       pushString(exp.checkEntryPathPush, entryKey);
       exp.checkEntryPathCommit();
     }
-    if (needsModules(source)) {
+    // The module-arming gate is the seed's own (`srcNeedsModules`, compiler/cli_util.vl's
+    // `cliNeedsModules`), read over the staged source, so the entry is staged FIRST. A seed
+    // without it is refused by name: a gate that declines does not arm the fetch loop, and an
+    // unresolved import would then report nothing.
+    exp.srcReset();
+    pushString(exp.srcPush, source);
+    if (typeof exp.srcNeedsModules !== "function") {
+      throw new Error(
+        "this seed exports no `srcNeedsModules` (the module gate); rebuild it from a current compiler",
+      );
+    }
+    if (exp.srcNeedsModules() !== 0) {
       // `std:` keys resolve through the host's reader wrapper (the Node loader's
       // `withStd`: workspace `std/` dir first, then the embedded map — same
       // precedence as the TS checker's workspace reader, so the two agree about
@@ -1059,8 +1064,6 @@ export const createWasmChecker = (
         }
       }
     }
-    exp.srcReset();
-    pushString(exp.srcPush, source);
   };
 
   /**
@@ -2164,7 +2167,44 @@ export const createWasmChecker = (
         },
       });
     }
-    return diags;
+    return diags.concat(readFindings(exp, source));
+  };
+
+  // Read the checker's finding table (`rcoalCount`/`rcoal*`/`findingSev*`): the entry module's
+  // warnings, infos and hints whose condition reads a checked fact, each with the severity its
+  // code gives in the seed. An older seed lacks the table and yields none.
+  const readFindings = (exp: Exports, source: string): VLDiagnostic[] => {
+    if (
+      typeof exp.rcoalCount !== "function" ||
+      typeof exp.findingSevLen !== "function" ||
+      typeof exp.rcoalCodeLen !== "function" ||
+      typeof exp.rcoalModuleAt !== "function"
+    ) {
+      return [];
+    }
+    const cols = columnMap(source);
+    const out: VLDiagnostic[] = [];
+    const n = exp.rcoalCount();
+    for (let i = 0; i < n; i++) {
+      if (exp.rcoalModuleAt(i) !== 0) continue; // entry module only
+      const sev = readString(exp.findingSevLen(i), (j) => exp.findingSevByte(i, j));
+      if (sev.length === 0) continue;
+      const line = exp.rcoalLineAt(i); // 1-based
+      const lspLine = line > 0 ? line - 1 : 0;
+      const startChar = line > 0 ? cols.toUtf16(lspLine, exp.rcoalColAt(i)) : 0;
+      const endChar = line > 0 ? cols.toUtf16(lspLine, exp.rcoalEndAt(i)) : 0;
+      out.push({
+        message: readString(exp.rcoalMsgLen(i), (j) => exp.rcoalMsgByte(i, j)),
+        severity: asSeverity(sev),
+        source: "vl",
+        code: readString(exp.rcoalCodeLen(i), (j) => exp.rcoalCodeByte(i, j)),
+        range: {
+          start: { line: lspLine, character: startChar },
+          end: { line: lspLine, character: endChar },
+        },
+      });
+    }
+    return out;
   };
 
   const check = async (

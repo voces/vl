@@ -4,8 +4,8 @@
 
 **Status:** partial
 
-**Invariant.** Every host-floor import (the `__fs_*`, `__args_*`, `__env_*` and `__proc_*` rows
-beneath `std:fs`, `std:args`, `std:env` and `std:process`) is one row of `FS_FLOOR` in
+**Invariant.** Every host-floor import (the `__fs_*`, `__args_*`, `__env_*`, `__proc_*` and `__io_*`
+rows beneath `std:fs`, `std:args`, `std:env`, `std:process` and `std:io`) is one row of `FS_FLOOR` in
 `compiler/check_intrinsics.vl`: a name and a signature. Each host provides exactly those names
 with those signatures, and nothing else.
 
@@ -18,7 +18,8 @@ position in the table is not part of any emitted module. `build.rs` reads the sa
 
 **The readers.** `HOST_FLOOR` in `scripts/vl-host/src/main.rs` (name, handler), the shim's
 `floor` object and `NEEDS` in `scripts/vl-host/src/engine_shim.mjs`, and `deno_permissions` in
-`js_engine.rs`. `floor_drift` and the engine test refuse a name only one side holds.
+`js_engine.rs`. `floor_drift` and the engine test refuse a name only one side holds. The plain JS
+loader (`runtime/loader.js`) serves one row, `__io_write__`, on its line sinks.
 
 **One errno, one capture.** `__fs_errno__` reads the last failure. A wasm import answers one
 value, so a call with several results answers one and leaves the rest in a per-instance cell read

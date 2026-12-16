@@ -600,7 +600,6 @@ import {
   helpMapResizeIntFn,
   helpMapResyncFn,
   helpStrBytesFn,
-  helpStrConcatFn,
   helpStrEqFn,
   helpStrHashFn,
   helpStrIndexOfFn,
@@ -708,6 +707,7 @@ import {
   uFieldStart,
   uSinkCanon,
   uSinkFired,
+  uSinkPaired,
   uTags,
   uVarRow,
   uVarTyIx,
@@ -717,6 +717,7 @@ import {
   unionSinkBase,
   variantHeap,
   variantRowOf,
+  vidBoxNewEnd,
 } from "./emit_state"
 import {
   catBackIdxOf,
@@ -1430,6 +1431,7 @@ import {
   rlElemKindAt,
   rvMayView,
   sFieldElemTyIxAt,
+  scalarSelfBoxed,
   scalarTagOfKind,
   tyMapKeyOf,
   tyPackedRow,
@@ -2349,9 +2351,9 @@ export function tyHasNull(t: i32): boolean {
 
 // A tagged id `id` in the `i32 | null` box a nullable id is stored as.
 export function tagIdBoxTail(id: i32) {
-  fbI32Const(scalarTagOfKind(1))
+  fbI32Const(scalarTagOfKind(0))
   fbI32Const(id)
-  return atomBoxTail(1)
+  return atomBoxTail(0)
 }
 
 // Completes a closure of `fe` over the env on the stack: its id and declaration, then the struct.
@@ -3182,14 +3184,7 @@ function emitRecCopyLevel(
       const sk = fieldRowNumKind(sFieldStart[sRow] + sfi)
       const wi = rcWidenTo(sk, nullableInnerOrNone(dFt))
       if wi >= 0 && njConvert(sk, wi) < 0 { return -1 }
-      if !atomIsRefKind(wk) {
-        const vb = vbHeapIdxOfKind(wk)
-        if vb < 0 {
-          return emitFail("emitProgram: a copied field's atom has no value box")
-        }
-        fbStructNew(vb)
-      }
-      boxNew(false)
+      if atomArmBoxTail(wk, false) < 0 { return -1 }
       fj = fj + 1
       continue
     }
@@ -7609,8 +7604,7 @@ export function emitOptLeafTail(exprIx: i32, fnIx: i32): i32 {
       return optReadRecoverNonNull(exprIx, fnIx)
     }
     "boxScalar" => {
-      fbStructNew(vbHeapIdxOfKind(optLeafBoxKind(sFieldStart[osi] + ofi)))
-      boxNew(false)
+      atomArmBoxTail(optLeafBoxKind(sFieldStart[osi] + ofi), false)
       fbEnd()
     }
     "sentinel" => {
@@ -8090,16 +8084,17 @@ function atomNulStrTail(nlTexts: string[]): i32 {
 
 // After a value-atom box's tag and payload of kind `cak`: a scalar wraps in its value box (a
 // string or list rides the anyref as itself), then the box.
-function atomBoxTail(cak: i32): i32 {
-  if atomPayloadTail(cak) < 0 { return -1 }
-  boxNewDirect() // { tag, payload }
-  return 0
-}
+function atomBoxTail(cak: i32): i32 { return atomArmBoxTail(cak, true) }
 
 // A value-atom payload of kind `cak` as the box's `anyref` holds it: a scalar wrapped in its value
 // box, a string or list as itself.
 export function atomPayloadTail(cak: i32): i32 {
   if atomIsRefKind(cak) { return 0 }
+  if scalarSelfBoxed(cak) {
+    return emitFail(
+      "emitProgram: internal: a self-boxed scalar's payload was built apart from its tag",
+    )
+  }
   const vb = vbHeapIdxOfKind(cak)
   if vb < 0 { return emitFail("emitProgram: union atom has no value box") }
   fbStructNew(vb)
@@ -8284,6 +8279,18 @@ export function boxNewDirect(): i32 {
   fbStructNew(uBoxPIdx)
   uBoxNewCanon = false
   return 0
+}
+// After a box's tag and a value-atom payload of kind `k`: a scalar's value box, its own box with
+// the tag as its id (`scalarSelfBoxed`); else the payload, a vector's value box included, boxed
+// directly when `direct`, through `__box_new__` otherwise.
+export function atomArmBoxTail(k: i32, direct: boolean): i32 {
+  if atomKindNeedsValueBox(k) || k == 14 {
+    const vb = vbHeapIdxOfKind(k)
+    if vb < 0 { return emitFail("emitProgram: union atom has no value box") }
+    fbStructNew(vb)
+    if vidHeapIs(vb) { return 0 }
+  }
+  return if direct { boxNewDirect() } else { boxNew(false) }
 }
 // The tags of the arms of record arm `vi`'s union whose rows declare `vi`'s heap a supertype and
 // that are their own boxes: a record that is one of them keeps its own arm under `vi` (D17977). An
@@ -8471,19 +8478,18 @@ export function boxRetagPairs(fromTags: i32[], toTags: i32[]): i32 {
     const tk = numAtomKindOfTag(toTags[i])
     if fk >= 0 && tk >= 0 {
       const conv = atomConvOp(fk, tk)
-      const vb = vbHeapIdxOfKind(tk)
-      if conv < 0 || vb < 0 {
+      if conv < 0 {
         return emitFail(
-          "emitProgram: a union retag has no conversion or box for its member",
+          "emitProgram: a union retag has no conversion for its member",
         )
       }
       if emitUnionUnboxTail(fk) < 0 { return -1 }
       wU8(conv)
-      fbStructNew(vb)
+      if atomArmBoxTail(tk, false) < 0 { return -1 }
     } else {
       boxPayload(BOX_ARM_ANY)
+      boxNew(false)
     }
-    boxNew(false)
     fbElse()
     i = i + 1
   }
@@ -10342,10 +10348,7 @@ function sharedArmBoxHead(vi: i32, fi: i32, readIx: i32, fnIx: i32) {
 }
 
 // After the payload read: a boxing arm's value box, where its atom has one, and the union box.
-function sharedArmBoxTail(bk: i32) {
-  if atomKindNeedsValueBox(bk) { fbStructNew(vbHeapIdxOfKind(bk)) }
-  return boxNew(false)
-}
+function sharedArmBoxTail(bk: i32) { return atomArmBoxTail(bk, false) }
 
 // After the receiver box: its payload cast to member `vi`, read at field `fi`.
 function sharedArmPayloadRead(vi: i32, fi: i32) {
@@ -10928,9 +10931,7 @@ export function structUnionBoxTail(
       wU8(atomConvOp(sc[0], sc[1]))
       return 0
     }
-    if emitBoxAtomRetagTys(sFieldElemTyIxAt(si, idx), own, memIx) < 0 {
-      return -1
-    }
+    if emitBoxAtomRetagTys(sFieldElemTyIxAt(si, idx), own) < 0 { return -1 }
   }
   return emitUnionFieldNarrowUnbox(memIx, fnIx)
 }
@@ -12494,22 +12495,15 @@ export function emitMapGetScalarBoxTail(atomKind: i32) {
   if vbIdx < 0 {
     return emitFail("emitProgram: scalar map read has no value-box type")
   }
-  // ── the TAG: the value's atom on a hit, `null`'s atom on a miss ──
-  pushMapScr(5) // entry
-  fbIf(127)     // i32 blocktype
+  // The value boxed under its atom's tag on a hit, the null box on a miss.
+  pushMapScr(5)    // entry
+  fbIfRef(uBoxIdx) // 0x04 if, (ref $uBox) blocktype
   fbI32Const(scalarTagOfKind(atomKind))
-  fbElse()
-  fbI32Const(nullBoxTag())
-  fbEnd()
-  // ── the PAYLOAD: the boxed value on a hit, a null ref on a miss ──
-  pushMapScr(5) // entry
-  fbIf(110)     // 0x6e anyref blocktype
   pushMapScalarHit()
-  fbStructNew(vbIdx)
+  atomArmBoxTail(atomKind, true)
   fbElse()
-  fbRefNullNone()
+  boxNullNew()
   fbEnd()
-  boxNewDirect()
   return 0
 }
 
@@ -12553,8 +12547,7 @@ export function mapScalarJoinOpen(ak: i32): i32 {
   fbIfRef(uBoxIdx) // 0x04 if, (ref $uBox) blocktype — the result's rep
   fbI32Const(scalarTagOfKind(ak))
   pushMapScalarHit()
-  fbStructNew(vbHeapIdxOfKind(ak))
-  boxNewDirect()
+  atomArmBoxTail(ak, true)
   fbElse()         // 0x05 else — a miss → the default, boxed
   return 0
 }
@@ -15883,7 +15876,7 @@ export function refListGetTail(
     return 0
   }
   fbRefAsNonNull() // (recover the non-null element)
-  if emitStaleBoxRetag(rslot, idxIx) < 0 { return -1 }
+  if emitStaleBoxRetag(rslot) < 0 { return -1 }
   // A union-box cell whose index place is narrowed to one scalar atom unboxes here
   // (D451): without it `vl check` proves `xs[0]` non-null and every classifier calls it
   // an `i32`, but this arm still leaves the raw `(ref $uBox)` for an unboxed consumer —
@@ -16126,14 +16119,6 @@ export function strCatPartsOf(binIx: i32, fnIx: i32): i32[] {
   return parts
 }
 
-// Joins the `n` string parts on the stack: one is the value, two go through the shared
-// `__str_concat__` helper, more through one sized copy (`emitStrCatN`).
-export function strCatTail(n: i32) {
-  if n > 2 { return emitStrCatN(n) }
-  if n == 2 { fbCall(helpStrConcatFn()) }
-  return 0
-}
-
 // Flatten the maximal string `+` chain rooted at `binIx` into its operand expressions,
 // left to right, into `parts`. A node is chain-interior exactly when `exprIsStrConcat`
 // claims it — the same predicate that routes `+` here — so the walk and the dispatch
@@ -16158,8 +16143,8 @@ function strCatSide(ix: i32, fnIx: i32, parts: i32[]) {
 
 // Part slot `i` of the n-ary concat pool, minted on demand into the lazy list frame
 // (`liBack` code 18) and cached for the rest of the function. One pool serves every
-// nesting depth: `emitStrCatN` evaluates every part onto the stack before writing a
-// single slot, so a nested chain has finished with the pool before the outer chain touches it.
+// nesting depth: every part is on the stack before a slot is written (`emit_str_parts.vl`),
+// so a nested chain has finished with the pool before the outer chain touches it.
 export function strCatSlot(i: i32) {
   while strCatSlotIx.length <= i {
     liKinds.push("list")
@@ -16168,57 +16153,6 @@ export function strCatSlot(i: i32) {
     strCatSlotIx.push(listIdxScratchBase + liKinds.length)
   }
   return strCatSlotIx[i]
-}
-
-// Lower an n-part (n >= 3) string chain: evaluate the parts left to right (each exactly
-// once, in source order), sum their lengths, allocate one exact-fit backing, `array.copy`
-// each part in at a running offset, and wrap one header. All n values reach the stack
-// first and are popped into slots deepest-last (§G6), so no scratch write straddles an operand evaluation.
-function emitStrCatN(n: i32) {
-  let j = n - 1
-  while j >= 0 {
-    fbLocalSet(strCatSlot(j))
-    j = j - 1
-  }
-  fbLocalGet(strCatSlot(0))
-  fbStrLen()
-  let k = 1
-  while k < n {
-    fbLocalGet(strCatSlot(k))
-    fbStrLen()
-    fbI32Bin(106) // i32.add
-    k = k + 1
-  }
-  fbLocalTee(strScr() + 3) // strScrI0 = the total length
-  fbArrayNewDefault(sBackTy())
-  fbLocalSet(strScr() + 2) // strScrOut = the one exact-fit backing
-  fbI32Const(0)
-  fbLocalSet(strScr() + 4) // strScrI1 = the running destination offset
-  let m = 0
-  while m < n {
-    fbLocalGet(strScr() + 2)
-    fbLocalGet(strScr() + 4)
-    fbLocalGet(strCatSlot(m))
-    fbStrBack()
-    fbLocalGet(strCatSlot(m))
-    fbStrStart()
-    fbLocalGet(strCatSlot(m))
-    fbStrLen()
-    fbArrayCopy(sBackTy(), sBackTy())
-    if m + 1 < n {
-      fbLocalGet(strScr() + 4)
-      fbLocalGet(strCatSlot(m))
-      fbStrLen()
-      fbI32Bin(106) // i32.add
-      fbLocalSet(strScr() + 4)
-    }
-    m = m + 1
-  }
-  fbLocalGet(strScr() + 2)
-  fbI32Const(0)
-  fbLocalGet(strScr() + 3)
-  fbStrNew()
-  return 0
 }
 
 // ── the loop-local string accumulator ────────────────────────────────────────
@@ -16446,6 +16380,11 @@ let saSites: i32[] = []
 // The sites among `saSites` outside any loop, whose buffer and frontier are module globals: a
 // function called from a caller's loop starts each call with a fresh frame (D2669).
 let saGlobal: {[i32]: boolean} = Map()
+
+// Whether site `binIx`'s buffer and frontier are module globals: a site outside a loop.
+export function strSiteIsGlobal(binIx: i32): boolean {
+  return saGlobal.has(binIx)
+}
 
 // True if `a` and `b` spell the same place: one node, or equal non-empty `strPlaceKey`s.
 function strSamePlace(a: i32, b: i32): boolean {
@@ -16675,7 +16614,7 @@ function strSiteOfRhsOf(rhsIx: i32, fnIx: i32, ask: boolean): i32 {
 
 // The site's `SB` local (`liBack` 24, keyed by the assignment node); `SE` is the next
 // slot. Minted on first use and reused for the rest of the function.
-function strSiteSlot(binIx: i32): i32 {
+export function strSiteSlot(binIx: i32): i32 {
   let i = 0
   while i < liBack.length {
     if liBack[i] == 24 && liSlots[i] == binIx {
@@ -16690,168 +16629,6 @@ function strSiteSlot(binIx: i32): i32 {
   liSlots.push(binIx)
   liBack.push(25)
   return listIdxScratchBase + liKinds.length - 1
-}
-
-// A site's buffer or frontier read and write: a local, or the module global of a site outside a loop.
-function siteGet(i: i32, glob: boolean) {
-  if glob { fbGlobalGet(i) } else { fbLocalGet(i) }
-  return 0
-}
-function siteSet(i: i32, glob: boolean) {
-  if glob { fbGlobalSet(i) } else { fbLocalSet(i) }
-  return 0
-}
-
-// Joins the `n` string parts on the stack into site `binIx`'s buffer under `mode`.
-export function strSiteCatTail(n: i32, mode: i32, binIx: i32) {
-  let j = n - 1
-  while j >= 0 {
-    fbLocalSet(strCatSlot(j))
-    j = j - 1
-  }
-  const glob = saGlobal.has(binIx)
-  const sb = if glob { synthSitePairIdx(binIx) } else { strSiteSlot(binIx) }
-  const se = sb + 1
-  let acc = 0
-  if mode == 2 { acc = n - 1 }
-  // I0 = the added length: every part but the accumulator.
-  fbI32Const(0)
-  let k = 0
-  while k < n {
-    if k != acc {
-      fbLocalGet(strCatSlot(k))
-      fbStrLen()
-      fbI32Bin(106) // i32.add
-    }
-    k = k + 1
-  }
-  fbLocalSet(strScr() + 3)
-  fbLocalGet(strCatSlot(acc))
-  fbStrLen()
-  fbLocalSet(strScr() + 4) // I1 = the accumulator's length
-  fbLocalGet(strCatSlot(acc))
-  fbStrStart()
-  fbLocalSet(strScr() + 6) // I3 = its start
-  fbLocalGet(strCatSlot(acc))
-  fbStrBack()
-  fbLocalSet(strScr() + 2) // OUT = its backing
-  // I2 = ours: this site's buffer, and a view whose edge is the frontier.
-  fbLocalGet(strScr() + 2)
-  siteGet(sb, glob)
-  fbRefEq()
-  fbLocalGet(strScr() + 6)
-  if mode == 1 {
-    fbLocalGet(strScr() + 4)
-    fbI32Bin(106)
-  }
-  siteGet(se, glob)
-  fbI32Bin(70)  // i32.eq
-  fbI32Bin(113) // i32.and
-  fbLocalSet(strScr() + 5)
-  // Grow unless ours and the slack on the growing side holds the parts.
-  fbLocalGet(strScr() + 5)
-  if mode == 1 {
-    fbLocalGet(strScr() + 6)
-    fbLocalGet(strScr() + 4)
-    fbI32Bin(106)
-    fbLocalGet(strScr() + 3)
-    fbI32Bin(106)
-    fbLocalGet(strScr() + 2)
-    fbArrayLen()
-    fbI32Bin(76) // i32.le_s
-  } else {
-    fbLocalGet(strScr() + 6)
-    fbLocalGet(strScr() + 3)
-    fbI32Bin(78) // i32.ge_s
-  }
-  fbI32Bin(113)
-  fbI32Eqz()
-  fbIf(64) // void
-  fbLocalGet(strScr() + 2)
-  fbLocalSet(strScr() + 7) // ABK = the old backing
-  fbLocalGet(strScr() + 4)
-  fbLocalGet(strScr() + 3)
-  fbI32Bin(106)
-  fbI32Const(1)
-  fbI32Bin(116)
-  fbI32Const(16)
-  fbI32Bin(106) // 2 * (len + added) + 16: a full hit doubles
-  fbLocalGet(strScr() + 4)
-  fbLocalGet(strScr() + 3)
-  fbI32Bin(106) // len + added: a miss is exact-fit
-  fbLocalGet(strScr() + 5)
-  fbSelect()
-  fbArrayNewDefault(sBackTy())
-  fbLocalTee(strScr() + 2)
-  siteSet(sb, glob)
-  if mode == 2 {
-    // A prepend buffer keeps its value at the END, its slack in front.
-    fbLocalGet(strScr() + 2)
-    fbArrayLen()
-    fbLocalGet(strScr() + 4)
-    fbI32Bin(107) // i32.sub
-    fbLocalSet(strScr() + 5)
-  } else {
-    fbI32Const(0)
-    fbLocalSet(strScr() + 5)
-  }
-  fbLocalGet(strScr() + 2)
-  fbLocalGet(strScr() + 5)
-  fbLocalGet(strScr() + 7)
-  fbLocalGet(strScr() + 6)
-  fbLocalGet(strScr() + 4)
-  fbArrayCopy(sBackTy(), sBackTy())
-  fbLocalGet(strScr() + 5)
-  fbLocalSet(strScr() + 6)
-  fbEnd()
-  // I3 becomes the result's start and I2 the first write offset; SE the new frontier.
-  if mode == 1 {
-    fbLocalGet(strScr() + 6)
-    fbLocalGet(strScr() + 4)
-    fbI32Bin(106)
-    fbLocalTee(strScr() + 5)
-    fbLocalGet(strScr() + 3)
-    fbI32Bin(106)
-    siteSet(se, glob)
-  } else {
-    fbLocalGet(strScr() + 6)
-    fbLocalGet(strScr() + 3)
-    fbI32Bin(107)
-    fbLocalTee(strScr() + 6)
-    fbLocalTee(strScr() + 5)
-    siteSet(se, glob)
-  }
-  let m = 0
-  let left = n - 1
-  while m < n {
-    if m != acc {
-      fbLocalGet(strScr() + 2)
-      fbLocalGet(strScr() + 5)
-      fbLocalGet(strCatSlot(m))
-      fbStrBack()
-      fbLocalGet(strCatSlot(m))
-      fbStrStart()
-      fbLocalGet(strCatSlot(m))
-      fbStrLen()
-      fbArrayCopy(sBackTy(), sBackTy())
-      left = left - 1
-      if left > 0 {
-        fbLocalGet(strScr() + 5)
-        fbLocalGet(strCatSlot(m))
-        fbStrLen()
-        fbI32Bin(106)
-        fbLocalSet(strScr() + 5)
-      }
-    }
-    m = m + 1
-  }
-  fbLocalGet(strScr() + 2)
-  fbLocalGet(strScr() + 6)
-  fbLocalGet(strScr() + 4)
-  fbLocalGet(strScr() + 3)
-  fbI32Bin(106)
-  fbStrNew()
-  return 0
 }
 
 // The start scan's answer kept from the scan run before the claims (`strAccStartKeep`), taken
@@ -20001,57 +19778,28 @@ function emitBoxAmbiguousFail(memIx: i32) {
 
 // `emitBoxAtomRetagMembers` from union type `fromTy` to `toTy`, over their canonical members, for
 // a pair `memReadBoxPlan` accepted (so both have them).
-function emitBoxAtomRetagTys(fromTy: i32, toTy: i32, at: i32) {
+function emitBoxAtomRetagTys(fromTy: i32, toTy: i32) {
   const ft: i32[] = []
   canonUnionMemberTysOf(fromTy, ft)
   const tt: i32[] = []
   canonUnionMemberTysOf(toTy, tt)
-  return emitBoxAtomRetagMembers(ft, tt, at)
+  return emitBoxAtomRetagMembers(ft, tt)
 }
 
 // The union box on the stack, held at member types `ft`, rebuilt at `tt`: each scalar member `tt`
-// lacks is re-boxed as the member it converts to exactly (`boxAtomRetagKind`). A field read narrows
-// a wider record's box back (D3006).
-function emitBoxAtomRetagMembers(ft: i32[], tt: i32[], at: i32) {
-  const slot = sharedFieldRecvSlot()
-  fbLocalSet(slot)
-  let arms = 0
-  let i = 0
-  while i < ft.length {
-    const pt = ft[i]
+// lacks is re-boxed as the member it converts to exactly (`boxAtomRetagKind`), through the one
+// retag writer (`boxRetagPairs`). A field read narrows a wider record's box back (D3006).
+function emitBoxAtomRetagMembers(ft: i32[], tt: i32[]) {
+  const from: i32[] = []
+  const to: i32[] = []
+  for pt in ft {
     const k = boxAtomRetagKind(pt, tt, ft)
     if k >= 0 {
-      const fk = boxAtomKindOfMemberTy(pt)
-      const vb = vbHeapIdxOfKind(k)
-      if vb < 0 {
-        return emitFailAt(
-          "emitProgram: a union stored at a wider record's field has no box for its member",
-          at,
-        )
-      }
-      fbLocalGet(slot)
-      fbStructGet(uBoxIdx, 0)
-      fbI32Const(scalarTagOfKind(fk))
-      fbI32Bin(70) // i32.eq
-      fbIfRefNul(uBoxIdx, false)
-      fbI32Const(scalarTagOfKind(k))
-      fbLocalGet(slot)
-      if emitUnionUnboxTail(fk) < 0 { return -1 }
-      wU8(atomConvOp(fk, k))
-      fbStructNew(vb)
-      boxNewDirect()
-      fbElse()
-      arms = arms + 1
+      from.push(scalarTagOfKind(boxAtomKindOfMemberTy(pt)))
+      to.push(scalarTagOfKind(k))
     }
-    i = i + 1
   }
-  fbLocalGet(slot)
-  fbRefAsNonNull()
-  while arms > 0 {
-    fbEnd()
-    arms = arms - 1
-  }
-  return 0
+  return boxRetagPairs(from, to)
 }
 
 // The node an `emitExprRaw` in progress reads as the string it is stored as, or -1: the
@@ -20358,6 +20106,17 @@ function unionIfArmBoxes(valIx: i32, fnIx: i32) {
 // After a binding sink arm's box: the construction just written popped into the sink pair, else
 // the box parked in the binding's local `idx` and its tag and payload read into the pair.
 export function unionBoxToPairTail(idx: i32) {
+  // An arm that is its own box is kept whole, its tag read beside it for a pair the close may build.
+  if vidBoxNewEnd == wLen() {
+    fbLocalTee(idx)
+    fbLocalSet(unionSinkBase + 1)
+    fbLocalGet(idx)
+    fbStructGet(uBoxIdx, 0)
+    fbLocalSet(unionSinkBase)
+    uSinkCanon = true
+    return 0
+  }
+  uSinkPaired = true
   if uBoxNewIsLast() {
     uBoxSinkToPair()
     return 0
@@ -20376,6 +20135,7 @@ export function unionBoxToPairTail(idx: i32) {
 // The rep's NULL into the sink pair (the else-less false path): the null tag and the
 // unread payload slot, written directly rather than through a box the merge would discard.
 export function emitUnionNullToPair() {
+  uSinkPaired = true
   fbI32Const(nullBoxTag())
   fbLocalSet(unionSinkBase)
   fbRefNullNone() // the payload slot is unread under the null tag
@@ -20385,6 +20145,14 @@ export function emitUnionNullToPair() {
 
 // After a binding sink's `if`: the binding's one box built from the sink pair into local `idx`.
 export function unionLetSinkClose(idx: i32) {
+  const paired = uSinkPaired
+  uSinkPaired = false
+  // Every arm its own box: the box the arm built is the binding's.
+  if !paired {
+    fbLocalGet(unionSinkBase + 1)
+    fbRefCast(uBoxIdx)
+    return fbLocalSet(idx)
+  }
   fbLocalGet(unionSinkBase)
   fbLocalGet(unionSinkBase + 1)
   sinkBoxNew() // the binding's ONE box
@@ -20740,8 +20508,7 @@ export function numExactCastHead(exprIx: i32, srcIn: string, fnIx: i32): i32 {
     fbIfRefNul(uBoxIdx, false) // if (result (ref $uBox))
     fbI32Const(scalarTagOfKind(nck))
     if emitNumExactConvert(src, tgt) < 0 { return -1 }
-    fbStructNew(nvb) // wrap the scalar payload
-    boxNewDirect()
+    atomArmBoxTail(nck, true)
     fbElse()
     // The null-tagged box, not a null box ref — what `T | null` means for a boxed union.
     boxNullNew()
@@ -21652,8 +21419,7 @@ export function asNumLitScalarTail(exprIx: i32, part: AsTailPart): i32 {
     fbValtype("union", -1) // result blocktype: the union box `(ref $uBox)`
     fbI32Const(scalarTagOfKind(k))
     fbLocalGet(s)
-    fbStructNew(vb)
-    boxNewDirect()
+    atomArmBoxTail(k, true)
     fbElse()
     boxNullNew()
     fbEnd()
@@ -21806,9 +21572,7 @@ export function holeOptBoxScalarTy(exprIx: i32): i32 {
 
 // After the box's operand: its value box, then the union box.
 export function holeOptBoxTail(exprIx: i32) {
-  fbStructNew(vbHeapIdxOfKind(asExprNumTgtKind(exprIx)))
-  boxNew(false)
-  return 0
+  return atomArmBoxTail(asExprNumTgtKind(exprIx), false)
 }
 
 // The value kind the cast at `exprIx` builds its operand at, where its arm is an operand and a
@@ -25338,8 +25102,7 @@ function emitPopNulBox(
   fbValtype("union", -1)          // result blocktype: the union box `(ref $uBox)`
   fbI32Const(scalarTagOfKind(vk)) // the present arm's atom tag
   if pushTakeElem(lIdx, lTy, aTy, idxIx, fnIx) < 0 { return -1 }
-  fbStructNew(vb)                 // the per-rep value box
-  boxNewDirect()                  // { tag, value }
+  atomArmBoxTail(vk, true)        // the value boxed under its tag
   fbElse()                        // 0x05 else — absent → the null-tagged box
   boxNullNew()
   fbEnd()                         // 0x0b end
@@ -25465,20 +25228,11 @@ export function popRefTail(
     if pushTakeElem(lIdx, wrapTy, popBack, getIdx, fnIx) < 0 { return -1 }
     fbRefAsNonNull()
     if popUnionBoxElem(refSlot) {
-      if emitStaleBoxRetag(refSlot, callIx) < 0 { return -1 }
+      if emitStaleBoxRetag(refSlot) < 0 { return -1 }
     }
     return 0
   }
-  return emitPopRefChecked(
-    callIx,
-    lIdx,
-    wrapTy,
-    popBack,
-    getIdx,
-    fnIx,
-    refSlot,
-    opNm,
-  )
+  return emitPopRefChecked(lIdx, wrapTy, popBack, getIdx, fnIx, refSlot, opNm)
 }
 
 // After an i32 or scalar list's receiver is in local `lIdx`: `.pop()` or `.get` call `callIx`
@@ -25572,7 +25326,6 @@ function emitPopNicheChecked(
 // empty list answers `null`, it does not trap (D1212), and the result is the backing's own
 // `(ref null $elem)`, or the null-tagged box for a value-union element. Returns 0, or -1.
 function emitPopRefChecked(
-  callIx: i32,
   lIdx: i32,
   lTy: i32,
   aTy: i32,
@@ -25597,7 +25350,7 @@ function emitPopRefChecked(
     fbIfRef(uBoxIdx)
     if pushTakeElem(lIdx, lTy, aTy, getIdx, fnIx) < 0 { return -1 }
     fbRefAsNonNull()
-    if emitStaleBoxRetag(popRefSlot, callIx) < 0 { return -1 }
+    if emitStaleBoxRetag(popRefSlot) < 0 { return -1 }
     fbElse() // 0x05 else — absent → the null-tagged box
     boxNullNew()
     fbEnd() // 0x0b end
@@ -26356,7 +26109,7 @@ function emitUnionListRetagTop(srcSlot: i32, dstSlot: i32, at: i32) {
   fbArrayGet(srcBack)
   // Below `len` every element is a box: a `null` member is boxed under its own tag.
   fbRefAsNonNull()
-  if emitBoxAtomRetagMembers(ft, tt, at) < 0 { return -1 }
+  if emitBoxAtomRetagMembers(ft, tt) < 0 { return -1 }
   fbArraySet(dstBack)
   emitCopyLoopClose(iL, dL, nL, dstWrap)
   return 0
@@ -26588,8 +26341,7 @@ function emitScalarListBoxTop(
   fbArrayGet(srcBack)
   if nul == SPREAD_NUL_REF { fbRefAsNonNull() }
   if conv >= 0 { wU8(conv) }
-  if vb >= 0 { fbStructNew(vb) }
-  boxNewDirect()
+  atomArmBoxTail(atomK, true)
   if nul != SPREAD_NUL_NONE { fbEnd() }
   fbArraySet(dstBack)
   emitCopyLoopClose(iL, dL, nL, dstWrap)
@@ -27729,7 +27481,7 @@ function emitMfElem(
     fbCall(refViewGetFn(mfRvSlot))
     // A nested view's element reads as the backing holds it, so it is recovered as that read is.
     if nvDstIdx(mfRvSlot) >= 0 { fbRefAsNonNull() }
-    if mfSrcSlot >= 0 { return emitStaleBoxRetag(mfSrcSlot, -1) }
+    if mfSrcSlot >= 0 { return emitStaleBoxRetag(mfSrcSlot) }
     return 0
   }
   fbLocalGet(srcL)
@@ -27738,7 +27490,7 @@ function emitMfElem(
   fbArrayGet(srcBack)     // 0xfb 0x0b <srcBack>
   if srcElemRef {
     fbRefAsNonNull()
-    if mfSrcSlot >= 0 { return emitStaleBoxRetag(mfSrcSlot, -1) }
+    if mfSrcSlot >= 0 { return emitStaleBoxRetag(mfSrcSlot) }
   }
   return 0
 }
@@ -27795,14 +27547,14 @@ function staleBoxFrom(slot: i32, fromTys: i32[]) {
 
 // Rebuild the union box on the stack, read out of ref-list slot `slot`, under the member of its
 // own union that a narrower member it still carries widens to (`staleBoxFrom`).
-function emitStaleBoxRetag(slot: i32, at: i32) {
+function emitStaleBoxRetag(slot: i32) {
   if slot < 0 || slot >= rlElemName.length { return 0 }
   const fromTys: i32[] = []
   if staleBoxFrom(slot, fromTys) < 0 { return -1 }
   if fromTys.length == 0 { return 0 }
   const toTys: i32[] = []
   if !msMemberTysOfSet(msSetOfTyAny(rlElemTyIx[slot]), toTys) { return 0 }
-  return emitBoxAtomRetagMembers(fromTys, toTys, at)
+  return emitBoxAtomRetagMembers(fromTys, toTys)
 }
 
 // Invoke the callback closure (stashed in local `cL`) on `elem(i)`: push its env
@@ -29459,7 +29211,7 @@ function emitForInTombstoneSkip(lp: ForInLoop): i32 {
 // `emitForInLoop`'s binds: `v = backing[cursor]` (a STRING source decodes the code point at its
 // hoisted backing's offset), recovered non-null when `elemRecover`, then a map walk's value or
 // the pair counter into the pair local. Returns 0, or -1 failed.
-function emitForInBind(s: ForIn, lp: ForInLoop, elemRecover: boolean): i32 {
+function emitForInBind(lp: ForInLoop, elemRecover: boolean): i32 {
   const ek = lp.ek
   const iIdx = lp.iIdx
   if ek == "nulnone" {
@@ -29500,7 +29252,7 @@ function emitForInBind(s: ForIn, lp: ForInLoop, elemRecover: boolean): i32 {
     // `forInElemKind`'s niche arms are one decision, or a loud reject turns into invalid wasm.
     fbRefAsNonNull()
     if lp.hKind == "reflist" && lp.hSlot >= 0 {
-      if emitStaleBoxRetag(lp.hSlot, s.fiIter) < 0 { return -1 }
+      if emitStaleBoxRetag(lp.hSlot) < 0 { return -1 }
     }
   }
   if ek != "nulnone" { fbLocalSet(lp.vIdx) }
@@ -29570,7 +29322,7 @@ export function forInRolledOpen(s: ForIn, lp: ForInLoop): i32 {
   loopContLabel.push(s.fiLabel)
   emitForInExitTest(lp)
   const fiSeq = emitForInTombstoneSkip(lp)
-  if emitForInBind(s, lp, elemRecover) < 0 { return -2 }
+  if emitForInBind(lp, elemRecover) < 0 { return -2 }
   // Same INNER continue block as for-range: `continue` must still increment.
   if blockHasContinueFor(s.fiBody, s.fiLabel, false) {
     fbBlock(64) // continue block
@@ -29789,6 +29541,8 @@ function armRowBoxClose(row: ArmElemRow) {
     return 0
   }
   if row.ebox >= 0 { fbStructNew(row.ebox) }
+  // A scalar's value box carrying the tag is its own box.
+  if row.ebox >= 0 && vidHeapIs(row.ebox) { return 0 }
   boxNew(false)
   return 0
 }
@@ -30522,10 +30276,10 @@ export function wasmEmitStateReset() {
 }
 
 // After a string `print` argument's value: its code points streamed through `__print_char__`,
-// then one `__print_str_flush__`.
-export function printStrTail(): i32 {
+// then one call of import `flush` (`__print_str_flush__`, or `__trap_flush__` for a trap's reason).
+export function printStrTail(flush: i32): i32 {
   fbLocalSet(strScr() + 0)
-  return emitPrintStrFromScratch()
+  return emitPrintStrFromScratch(flush)
 }
 
 // The literal text `null`, streamed through the same `__print_char__`/`__print_str_flush__`
@@ -30556,7 +30310,7 @@ export function printNulStrOpen(): i32 {
 export function printNulStrTail(): i32 {
   fbBrOnNull(0) // → $null (the enclosing block)
   fbLocalSet(strScr() + 0)
-  if emitPrintStrFromScratch() < 0 { return -1 }
+  if emitPrintStrFromScratch(3) < 0 { return -1 }
   fbBr(1) // → $out
   fbEnd()
   emitPrintNullWord()
@@ -30621,8 +30375,8 @@ export function printAtomTexts(arm: PrintArm, argIx: i32, fnIx: i32): string[] {
 
 // The print of the atom id stashed in str-op scratch i32 slot 0: its decode at `texts` through the
 // shared tower, which reads the id once where a per-member chain would re-run `print(f())`'s call,
-// then the stream; behind the `-1` null word where `nul`. Returns 0, or -1 failed.
-function printAtomStashed(texts: string[], nul: boolean): i32 {
+// then the stream ended by import `flush`; behind the `-1` null word where `nul`. Returns 0, or -1.
+function printAtomStashed(texts: string[], nul: boolean, flush: i32): i32 {
   if !nul {
     // No texts means the rep and the recorded type disagree: the chain would match nothing.
     if texts.length == 0 {
@@ -30630,7 +30384,7 @@ function printAtomStashed(texts: string[], nul: boolean): i32 {
         "emitProgram: print of a literal-union atom whose type carries no member texts",
       )
     }
-    return emitPrintAtomFromStash(texts)
+    return emitPrintAtomFromStash(texts, flush)
   }
   pushStrScrI(0)
   fbI32Const(-1)
@@ -30642,27 +30396,26 @@ function printAtomStashed(texts: string[], nul: boolean): i32 {
   fbI32Const(-1)
   fbI32Bin(71) // 0x47 i32.ne
   fbIf(64)     // if (void)
-  if emitPrintAtomFromStash(texts) < 0 { return -1 }
+  if emitPrintAtomFromStash(texts, flush) < 0 { return -1 }
   fbEnd()
   return 0
 }
 
-// A `print` of an atom or its `K | null` after its operand, the id on the stack: the IR's tail.
-export function printAtomTail(arm: PrintArm, argIx: i32, fnIx: i32): i32 {
+// A `print` of an atom or its `K | null` after its operand, the id on the stack: the IR's tail,
+// its text ended by import `fl`.
+export function printAtomTail(arm: PrintArm, at: i32, fnIx: i32, fl: i32): i32 {
   setStrScrI(0)
-  return printAtomStashed(
-    printAtomTexts(arm, argIx, fnIx),
-    arm == "nulAtom" || arm == "nulLitPin",
-  )
+  const nul = arm == "nulAtom" || arm == "nulLitPin"
+  return printAtomStashed(printAtomTexts(arm, at, fnIx), nul, fl)
 }
 
 // The stashed-id half of the atom print: the shared widen tower over str-op scratch i32 slot 0,
 // then the streaming print of the string it yields. Split out so the `K | null` niche below
 // reaches it from INSIDE its sentinel guard without re-evaluating the receiver.
-function emitPrintAtomFromStash(texts: string[]) {
+function emitPrintAtomFromStash(texts: string[], flush: i32) {
   if emitAtomToStrChain(texts, 0, strScr() + 3) < 0 { return -1 }
   fbLocalSet(strScr() + 0)
-  return emitPrintStrFromScratch()
+  return emitPrintStrFromScratch(flush)
 }
 
 // one arm of the value-union print: the box is already stashed in `slot`, so recover this
@@ -30682,7 +30435,7 @@ function emitPrintUnionArm(slot: i32, k: i32) {
   if k == 2 {
     // The string arm streams out of the string-op frame, reserved on its first use (`strScr`).
     fbLocalSet(strScr() + 0)
-    return emitPrintStrFromScratch()
+    return emitPrintStrFromScratch(3)
   }
   return emitPrintScalarSink(k)
 }
@@ -30755,10 +30508,10 @@ export function printUnionTail(slot: i32, kinds: i32[]) {
   return 0
 }
 
-// The streaming loop over the string already stashed in `strScrA` — `emitPrintStrExpr`'s
-// tail, split out so the nullable arm above can reach it with the ref it recovered from
+// The streaming loop over the string already stashed in `strScrA`, ended by a call of import
+// `flush`; split out so the nullable arm above can reach it with the ref it recovered from
 // `br_on_null` instead of re-evaluating the expression.
-function emitPrintStrFromScratch() {
+function emitPrintStrFromScratch(flush: i32) {
   hoistStrScr(0) // the streaming loop reads the backing once per code point
   fbI32Const(0)
   setStrScrI(0)
@@ -30780,7 +30533,7 @@ function emitPrintStrFromScratch() {
   fbBr(0)
   fbEnd()
   fbEnd()
-  fbCall(3) // __print_str_flush__
+  fbCall(flush)
   return 0
 }
 
@@ -31937,10 +31690,7 @@ function njPair(a: i32, b: i32) {
     }
     fbI32Bin(opc)
   }
-  if njResBox {
-    fbStructNew(vbHeapIdxOfKind(p))
-    boxNew(false)
-  }
+  if njResBox { atomArmBoxTail(p, false) }
   return 0
 }
 
@@ -33107,8 +32857,7 @@ export function nulBoolBoxTail(): i32 {
   fbElse()
   fbI32Const(scalarTagOfKind(1))
   fbLocalGet(bSlot)
-  fbStructNew(vbHeapIdxOfKind(1))
-  boxNewDirect()
+  atomArmBoxTail(1, true)
   fbEnd()
   return 1
 }
@@ -33221,8 +32970,7 @@ export function coalNulBoolJoinPresent(): i32 {
   fbElse() // 0x05 else — present → the 0/1 under the boolean arm's tag
   fbI32Const(scalarTagOfKind(1))
   fbLocalGet(widenTmpSlot(4000))
-  fbStructNew(vbHeapIdxOfKind(1))
-  boxNewDirect()
+  atomArmBoxTail(1, true)
   fbEnd()  // 0x0b end
   return 0
 }
@@ -34676,8 +34424,7 @@ function njNegArm(ms: i32[], i: i32, bs: i32) {
   }
   if mk == 4 { fbF64Neg() }
   if mk == 5 { fbF32Neg() }
-  fbStructNew(vbHeapIdxOfKind(mk))
-  boxNew(false)
+  atomArmBoxTail(mk, false)
   if i < ms.length - 1 {
     fbElse()
     if njNegArm(ms, i + 1, bs) < 0 { return -1 }

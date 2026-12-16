@@ -31,7 +31,7 @@ Read those two and this page, then the lane table (below), before acting.
    work merged is archived. A lane that is still running is told who the new coordinator is. A
    session `get_session` does not find (another account's, or gone) is unreachable: its PRs are
    orphans. Merge a docs-only orphan on green CI; for a code orphan whose body already quotes its
-   proofs and reviewer verdicts, run `scripts/land-check.sh <pr>` yourself and merge on `LAND-OK`;
+   proofs and reviewer verdicts, run `vl run scripts/land-check.vl -- <pr>` yourself and merge on `LAND-OK`;
    give the rest to a lane.
 3. Measure #11060 before starting lanes, and again at each lane-table update (below).
 4. Write a retro only when something measurably changed (latency, conflicts, CI minutes). Put it
@@ -94,13 +94,13 @@ clause 1 with no step in reach, and that PR files the family.
 ## Merging
 
 Lanes do not merge; the coordinator does.
-1. A lane sends `READY #<pr> <sha>` (the last line of `scripts/land-check.sh <pr>`) with one proof
+1. A lane sends `READY #<pr> <sha>` (the last line of `vl run scripts/land-check.vl -- <pr>`) with one proof
    line.
 2. Check that the head is still `<sha>`, that `mergeable_state` is `clean` or `unstable`, and that
    no check run on the head is failing or pending. If the PR is a compiler PR that adds a producer,
    a mechanism or an arm, or a spec rule or std export, check that the body quotes the reviewer's
    verdict.
-3. Run `scripts/land-check.sh <pr>` first and read its `LAND-OK` / `LAND-NO` line by grep, not by
+3. Run `vl run scripts/land-check.vl -- <pr>` first and read its `LAND-OK` / `LAND-NO` line by grep, not by
    `tail -1`. If it says the host stamp mismatches, run
    `git checkout --detach origin/master && scripts/fetch-host.sh`, then land-check again. Never put
    land-check and the merge call in one command (CLAUDE.md: never a gate and a commit in one

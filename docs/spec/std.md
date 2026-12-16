@@ -9,12 +9,12 @@ It does not restate std's API. Each module's own source is the contract for that
 <a id="std1-1"></a>**STD1.1** std is a set of VL modules that ship inside the `vl` binary. A program reaches
 one by importing from `std:<name>`. There is no prelude: a free std name is in scope only when
 imported ([modules.md §M5.3](modules.md#m5-3)). A method call resolves further: on a value of a named std type in
-that type's declaring module ([modules.md §M5.4](modules.md#m5-4)), and, **[planned]**, on a list or a string
+that type's declaring module ([modules.md §M5.4](modules.md#m5-4)), and on a list or a string
 in its home module, `std:array` or `std:str` ([STD1.3](#std1-3)). A `std:` name that is not one of the
 modules in STD3 is refused.
 
 std holds the stable promises. Compiler-provided mechanism that VL cannot express is not std: it
-is the `__name__` intrinsics, planned to move to the unstable module `vl:intrinsics`, which std
+is the `__name__` intrinsics, whose module is the unstable `vl:intrinsics` (the numeric ones today), which std
 wraps where it adds a contract and re-exports where it does not; the ambient set is planned to
 shrink to the language's own names ([modules.md §M5.3](modules.md#m5-3)).
 
@@ -35,7 +35,7 @@ import { x } from "std:nope" // refused: Cannot resolve import "std:nope"
 <a id="std1-2"></a>**STD1.2** std is ordinary VL. Its functions are called, imported, renamed on import and
 re-exported like any module's ([modules.md](modules.md)). An export whose first parameter is `self` is
 called as a method where it is in scope, on a value of the named type its module declares, and,
-**[planned]**, on a list or a string from its home module ([expressions.md §E11.4](expressions.md#e11-4),
+on a list or a string from its home module ([expressions.md §E11.4](expressions.md#e11-4),
 [modules.md §M5.4](modules.md#m5-4)).
 
 ```vl
@@ -47,12 +47,8 @@ print(b.loadI8(0)) // prints 7
 ```
 
 ```vl
-// diverges: D18522
 print("a,b".split(",").length) // prints 2
 ```
-
-> Status: a list's or a string's std method needs its import today: `"a,b".split(",")` is refused,
-> "'split' is not imported" (D18522).
 
 ```vl
 import { split } from "std:str"
@@ -70,7 +66,7 @@ maps and sets. The ruled set is storage operations only; today's built-in storag
 `push`, `pop`, `clear`, `length`, indexing, and the map and set operations. Every other
 operation on a built-in type is a std function. A free call needs its import. A method call on a
 list or a string finds the function in that type's std home module, `std:array` or `std:str`,
-with no import (**[planned]**, [expressions.md §E11.4](expressions.md#e11-4)). A `self`-function in scope
+with no import ([expressions.md §E11.4](expressions.md#e11-4)). A `self`-function in scope
 shadows a built-in method of its name; one found only in a std home module does not
 ([expressions.md §E11.6](expressions.md#e11-6)).
 
@@ -244,7 +240,7 @@ marked *(type)* is a type; *(re)* means the module re-exports it from the module
 | module | for | exports |
 | --- | --- | --- |
 | `std:args` | the program's command-line arguments | `programArgs`; `Utf8Error` *(re, std:utf8)* |
-| `std:array` | list helpers, generic in the element type | `filled`, `indexOf`, `lastIndexOf`, `includes`, `count`, `reduce`, `reverse`, `mapIndexed`, `extend`, `concat`, `sort`, `sorted` |
+| `std:array` | list helpers, generic in the element type | `filled`, `indexOf`, `lastIndexOf`, `includes`, `count`, `reduce`, `reverse`, `mapIndexed`, `extend`, `concat`, `sort`, `sorted`; `join` *(re, std:str)* |
 | `std:atomic` | indivisible i32 reads, writes and waits on a `Buf`, for instances sharing one memory | `atomicLoadI32`, `atomicStoreI32`, `atomicAddI32`, `atomicSubI32`, `atomicAndI32`, `atomicOrI32`, `atomicExchangeI32`, `atomicCompareExchangeI32`, `atomicWaitI32`, `atomicNotify` |
 | `std:base64` | RFC 4648 base64, standard alphabet, padded | `Base64Error` *(type)*, `encodeBase64`, `decodeBase64` |
 | `std:buffer` | byte buffers ([STD3.3](#std3-3)) | `Buf`, `F32View`, `I32View`, `U8View`, `U16View`, `F32Base`, `I32Base`, `U8Base`, `U16Base` *(types)*; `Buffer`, `bufferMark`, `bufferRelease`; `loadI8`, `loadU8`, `loadI16`, `loadU16`, `loadI32`, `loadI64`, `loadF32`, `loadF64`; `store8`, `store16`, `storeI32`, `storeI64`, `storeF32`, `storeF64`; `fill`, `copyFrom`, `storeBytes`, `loadBytes`, `window`; `f32view`, `i32view`, `u8view`, `u16view`, `getF32`, `setF32`, `getI32`, `setI32`, `getU8`, `setU8`, `getU16`, `setU16`, `byteAddrF32`, `byteAddrI32`, `byteAddrU8`, `byteAddrU16`, `f32base`, `i32base`, `u8base`, `u16base`, `getF32At`, `setF32At`, `getI32At`, `setI32At`, `getU8At`, `setU8At`, `getU16At`, `setU16At` |
@@ -252,10 +248,12 @@ marked *(type)* is a type; *(re)* means the module re-exports it from the module
 | `std:date` | instants, durations and civil dates, UTC conversion and ISO 8601 text | `Instant`, `Duration` *(i64 nanosecond brands)*, `PlainDate`, `PlainTime`, `PlainDateTime`, `DateError` *(types)*; `plus`, `minus`, `since`, `instantFromEpochMillis`, `epochMillis`, `durationFromMillis`, `totalMillis`, `toPlainDateTimeUtc`, `toInstantUtc`, `toIso`, `toIsoUtc`, `parsePlainDate`, `parseInstant` |
 | `std:env` | the environment the program started with | `getEnv`; `EILSEQ`, `EINVAL`, `IoError`, `errnoName` *(re, std:fs)* |
 | `std:fmt` | numbers as text, and parsing them back | `toString`, `toStringInto`, `padLeft`, `parseI64`, `parseI32`, `toFixed`, `parseF64`; `join`, `repeat`, `split` *(re, std:str)* |
-| `std:fs` | files and directories | `IoError`, `IoResult`, `FileKind`, `FileStat` *(types)*; `EACCES`, `EILSEQ`, `EINVAL`, `EIO`, `EISDIR`, `ENOENT`, `ENOSPC`, `ENOTDIR`, `EPERM`; `errnoName`, `readFile`, `readTextFile`, `readFileRange`, `fileSize`, `readFileInto`, `readFileRangeInto`, `writeFile`, `writeFileRange`, `appendFile`, `writeTextFile`, `appendTextFile`, `listDir`, `pathKind`, `pathExists`, `stat`; `Buf` *(re, std:buffer)*, `Instant` *(re, std:date)* |
+| `std:fs` | files and directories | `IoError`, `IoResult`, `FileKind`, `FileStat` *(types)*; `EACCES`, `EEXIST`, `EILSEQ`, `EINVAL`, `EIO`, `EISDIR`, `ENOENT`, `ENOSPC`, `ENOTDIR`, `EPERM`; `errnoName`, `readFile`, `readTextFile`, `readFileRange`, `fileSize`, `readFileInto`, `readFileRangeInto`, `writeFile`, `writeFileRange`, `appendFile`, `writeTextFile`, `appendTextFile`, `listDir`, `ensureDir`, `removeTree`, `removeFile`, `pathKind`, `pathExists`, `stat`; `Buf` *(re, std:buffer)*, `Instant` *(re, std:date)* |
 | `std:hash` | SHA-256, HMAC-SHA-256, a fast non-cryptographic 64-bit hash, constant-time comparison | `Sha256` *(type and constructor)*, `update`, `digest`, `sha256`, `hmacSha256`, `constantTimeEquals`, `xxh64` |
+| `std:io` | this program's standard output and error as values written to ([STD3.6](#std3-6)) | `Stream` *(type)*; `stdout`, `stderr`, `write`, `writeLine` |
 | `std:json` | RFC 8259 JSON as a VL value tree | `Json`, `JsonError` *(types)*, `toJson`, `parseJson` |
-| `std:math` | deterministic trig, length, exp, log and pow, equal on every host | `PI`, `PI_F32`, `INFINITY`, `INFINITY_F32`, `NAN`, `NAN_F32`; `hypot`, `atan2`, `atan`, `asin`, `acos`, `sin`, `cos`, `sinPi`, `cosPi`, `exp`, `log`, `pow`, each as an `F64` and an `F32` variant |
+| `std:map` | updating a map entry in place | `update` |
+| `std:math` | deterministic trig, length, exp, log and pow, equal on every host; the numeric intrinsics by their plain names (a NaN's bits from one are the engine's) | `PI`, `PI_F32`, `INFINITY`, `INFINITY_F32`, `NAN`, `NAN_F32`; `hypot`, `atan2`, `atan`, `asin`, `acos`, `sin`, `cos`, `sinPi`, `cosPi`, `exp`, `log`, `pow`, `clamp`, `mix`, `smoothstep`, each generic over `f64` and `f32`; the 24 numeric intrinsics of [modules.md §M5.3](modules.md#m5-3), each under its ambient name *(re, vl:intrinsics, from `__name__`)* |
 | `std:options` | long command-line options read out of an argument list | `OptionSpec`, `ParsedOptions`, `OptionError` *(types)*; `parseOptions` |
 | `std:panic` | stopping this program on a bug | `panic`, `PanicSite` *(type)* |
 | `std:process` | running another program, and ending this one | `ProcessOutput`, `ProcessOptions`, `EnvOverride` *(types)*, `runProgram`, `runProgramWith`, `exit`; `EACCES`, `EINVAL`, `ENOENT`, `EPERM`, `IoError`, `errnoName` *(re, std:fs)* |
@@ -382,3 +380,74 @@ if bad is IoError { print(errnoName(bad.code)) } // prints EINVAL (invalid argum
 > are all visible at the call: an ordered edit list rather than a map (the caller owns the order,
 > and a map would be a second type for one use), bytes rather than a string so input need not be
 > UTF-8, and `null` rather than `0` for an unmeasured time so it cannot be mistaken for a fast one.
+
+<a id="std3-6"></a>**STD3.6** `std:io` names the program's two standard streams as values of `Stream`, a
+`new i32` ([functions.md §T10.2](functions.md#t10-2)): `stdout`, the stream `print` writes, and
+`stderr`, the stream for what is not the program's output (a diagnostic, a refusal or progress).
+`s.write(v)` writes `v`'s text and nothing after it; `s.writeLine(v)` writes the text and a
+newline. The text is what the hole in `"\{v}"` renders ([lexical.md §L7.3a](lexical.md#l7-3a)), so
+`v` is any value a hole takes and nothing else: `stdout.writeLine(v)` writes exactly what
+`print(v)` prints for a string, a number or a `boolean`, and a value of a declared type, a `new`
+type included, needs its module's `toString(self: T)`. Each stream keeps the order of the writes
+made to it, and everything written to `stdout`, by `print` too, is out before any later write to
+`stderr`, so on one terminal the streams interleave in call order, partial lines included.
+`print` is unchanged, and `stdout.writeLine` is a second spelling of it for a string, a number or
+a `boolean`, chosen so that a function can take its destination as a value; `print` stays the
+ambient one-line form. A write to `stderr` that cannot be made is dropped: it never traps and
+answers nothing. When a write to `stdout` fails, by `print` or a `stdout` write, the program
+ends: quietly with exit 141 when its reader has gone (a closed pipe), and otherwise (a full
+device) with the reason on standard error and exit 1 ([diagnostics.md §D5.1](diagnostics.md#d5-1)).
+**[planned]** A `Stream` is made only by `std:io`; `7 as Stream` outside it is refused.
+
+```vl
+import { stderr, stdout, write, writeLine } from "std:io"
+
+type Meters = new f64
+function toString(self: Meters): string { return "\{self as f64} m" }
+const m: Meters = 2.5
+stdout.write("length: ")
+stdout.writeLine(m) // prints length: 2.5 m
+stderr.writeLine("used the default unit") // to standard error, not the output
+```
+
+```vl
+import { stderr, writeLine } from "std:io"
+
+type Feet = new f64
+const f: Feet = 3.0
+stderr.writeLine(f) // refused: an interpolation hole is `string`, … — this one is Feet
+```
+
+```vl
+import { stderr, writeLine } from "std:io"
+
+stderr.writeLine([1]) // refused: an interpolation hole is `string`, … — this one is i32[]
+```
+
+```vl
+let i = 0
+while i < 1000000 {
+  print(i)
+  i = i + 1
+}
+```
+
+`vl run` on this program, piped to `head -1`, prints `0` and exits 141; with its output sent to
+`/dev/full` it writes `vl: cannot write the program's standard output: …` to standard error and
+exits 1.
+
+> Status: a forged `Stream` is admitted today, and a write to it is dropped (D19671). The plain JS
+> loader's sinks take lines, so it ends a partial line when `stderr` is written or the program ends
+> (D19676).
+
+> Why: A script whose output is consumed (a pipe, `$(...)`, a `--json` mode) needs a second
+> stream, and a stream as a value lets a function take its destination, as Rust's `Write` and Go's
+> `io.Writer` do and OCaml's `output_string stdout` beside `print_string`, while rendering through
+> the hole keeps one meaning for a value's text. A write to `stderr` never traps or answers an
+> error, because a failed report must not become a failure of its own (Zig's `std.debug.print`, not
+> Rust's panicking `eprintln!`), and that meaning is one-way. A producer whose reader has gone
+> stops, as Go's SIGPIPE exit gives, so `vl run gen.vl | head` ends; 141 is the code a shell
+> reports for a process that signal ends, and `vl run` exits with it rather than dying of the
+> signal so every engine, a JS one included, reports one code. The code and the stop are one-way: a
+> script that reads 141 from `$?` or `PIPESTATUS`, or relies on `| head` ending the producer,
+> depends on them.

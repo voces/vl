@@ -260,25 +260,6 @@ jobs:
       # ci-native), which passed on this commit before this run started. CI's suites run the
       # working seed, which is this published form; this path re-grades it only when the reuse
       # step above could not take CI's bytes.
-      - id: setup-deno-pubseed-1
-        if: steps.reuse.outputs.reused != 'true'
-        continue-on-error: true
-        uses: denoland/setup-deno@v2
-        with:
-          deno-version: v2.x
-      # github.com release downloads 504 intermittently; npm carries deno too.
-      - if: steps.reuse.outputs.reused != 'true' && steps.setup-deno-pubseed-1.outcome == 'failure'
-        run: npm i -g deno@2 && deno --version
-
-      - name: Cache Deno modules
-        if: steps.reuse.outputs.reused != 'true'
-        uses: actions/cache@v5
-        with:
-          path: ~/.cache/deno
-          key: deno-${{ runner.os }}-${{ hashFiles('deno.lock') }}
-          restore-keys: |
-            deno-${{ runner.os }}-
-
       # optimize-seed.sh's fallback wasm-opt when the native binaryen fetch fails.
       - uses: actions/setup-node@v5
         with:
@@ -302,9 +283,9 @@ jobs:
       - name: Derive the native form
         run: ./scripts/optimize-seed.sh --native build/vl-compiler.wasm "$RUNNER_TEMP/publish/vl-compiler.native.wasm"
 
-      # The corpus oracle runs the seed under V8, the engine the playground runs the published
-      # seed in, so this is what refuses an optimized seed that needs more stack than the
-      # fixpoint (an inlined `-O` seed overflows on tests/cases/expressions/long-operator-chain.vl).
+      # The corpus oracle (`vl test` over tests/vl-oracle) grades the optimized seed over the whole
+      # corpus, so this is what refuses an optimized seed that needs more stack than the fixpoint
+      # (an inlined `-O` seed overflows on tests/cases/expressions/long-operator-chain.vl).
       # The oracle reads build/vl-compiler.wasm, so the optimized seed stands there for this step
       # and the fixpoint is put back on any exit, before the cache saves build/.
       - name: Corpus oracle on the published seed
@@ -315,7 +296,7 @@ jobs:
           trap 'rm -rf build && mkdir build && cp -a "$keep/." build/' EXIT
           cp "$RUNNER_TEMP/publish/vl-compiler.wasm" build/vl-compiler.wasm
           rm -f build/vl-compiler.wasm.key
-          deno test --preload tests/support/signal_guard.ts -A --parallel tests/cases_wasm_0_test.ts tests/cases_wasm_1_test.ts tests/cases_wasm_2_test.ts tests/cases_wasm_3_test.ts tests/cases_wasm_4_test.ts tests/cases_wasm_5_test.ts
+          VL_WASM_TOOLS= bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm tests/vl-oracle
 
       # The seed lineage (docs/internals/genesis-design.md, "The seed lineage"): the seed this one
       # replaces is the live `seed-latest`, kept before the publish overwrites it, and the link
@@ -324,7 +305,7 @@ jobs:
       - name: Prove the lineage link from the outgoing seed
         run: |
           SEED="$RUNNER_TEMP/lineage-parent.wasm" ./scripts/fetch-seed.sh
-          if ! ./scripts/seed-lineage.sh --link "$RUNNER_TEMP/lineage-parent.wasm" build/vl-compiler.wasm 2> "$RUNNER_TEMP/lineage-link.err"; then
+          if ! scripts/vl-host/target/release/vl run scripts/seed-lineage.vl --compiler build/vl-compiler.wasm -- --link "$RUNNER_TEMP/lineage-parent.wasm" build/vl-compiler.wasm 2> "$RUNNER_TEMP/lineage-link.err"; then
             cat "$RUNNER_TEMP/lineage-link.err" >&2
             tail -1 "$RUNNER_TEMP/lineage-link.err" > "$RUNNER_TEMP/lineage-break.txt"
           fi
@@ -413,7 +394,8 @@ jobs:
           brk=()
           echo "::group::seed lineage"
           [ -s "$RUNNER_TEMP/lineage-break.txt" ] && brk=(--break "link not proven: $(cat "$RUNNER_TEMP/lineage-break.txt")")
-          ./scripts/seed-lineage.sh --append "$lin/lineage.txt" "$RUNNER_TEMP/publish/vl-compiler.wasm" \
+          scripts/vl-host/target/release/vl run scripts/seed-lineage.vl --compiler build/vl-compiler.wasm -- \
+            --append "$lin/lineage.txt" "$RUNNER_TEMP/publish/vl-compiler.wasm" \
             build/vl-compiler.wasm "$RUNNER_TEMP/lineage-parent.wasm" "$PUBLISH_SHA" "${brk[@]}" || rc=$?
           git -C "$lin" add lineage.txt
           git -C "$lin" commit -q -m "seed lineage: $PUBLISH_SHA"

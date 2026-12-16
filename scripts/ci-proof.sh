@@ -5,13 +5,11 @@
 #
 #   scripts/ci-proof.sh rows
 #
-# tests/node/meta/ci_proof.ts holds the list to ci.yml and gate.sh. The merge queue's `verify` mode,
+# tests/vl-scripts/ci_proof.test.vl holds the list to ci.yml and gate.sh. The merge queue's `verify` mode,
 # which let gate.sh skip these rows on a queue push's proven run, retired with the queue (O2).
 set -uo pipefail
 
-# The gate rows CI runs with the same command on the same seed. `corpus oracle` is the part
-# of `deno task test` that checks-suites runs; the rest of that row stays local (CI runs it
-# without a seed), as do `self-compile pair` (CI proves its fixpoint and fuel, not its survey rows), `plumb-shape
+# The gate rows CI runs with the same command on the same seed. Local only: `self-compile pair` (CI proves its fixpoint and fuel, not its survey rows), `plumb-shape
 # cost` (CI runs it without binaryen) and the distilled corpus (gate.sh adds --verify-fresh on master).
 ROWS=(
   "ci-native"
@@ -26,7 +24,6 @@ ROWS=(
   "dead-export budget"
   "render-parse budget"
   "scaling shape"
-  "deno lint"
   "node tests"
   "node meta tests"
   "vl tests"

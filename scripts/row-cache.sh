@@ -40,14 +40,14 @@ key=$({
   printf 'row=%s\nroot=%s\nsalt=%s\n' "$name" "$ROOT" "${ROW_CACHE_SALT:-}"
   printf 'cmd=%s\n' "$(printf '%q ' "$@")"
   printf 'seed=%s\nhost=%s\n' "$(file_sha "$SEED")" "$(file_sha "$VL")"
-  printf 'deno=%s\nnode=%s\n' "$(deno --version 2>/dev/null | head -1)" "$(node -v 2>/dev/null)"
-  env | grep -E '^(VL_|GATE_|SELFHOST_|JOBS=|DENO|NODE_|LC_|LANG=|TZ=|SEED=|BENCH_|CI=)' | grep -v '^VL_TMP=' | LC_ALL=C sort
+  printf 'node=%s\n' "$(node -v 2>/dev/null)"
+  env | grep -E '^(VL_|GATE_|SELFHOST_|JOBS=|NODE_|LC_|LANG=|TZ=|SEED=|BENCH_|CI=)' | grep -v '^VL_TMP=' | LC_ALL=C sort
 } | sha)
 dir="$CACHE/$key"; mkdir -p "$CACHE"
 
 # The directory prefixes the trace skips: scratch, the kernel's views, and the caches that derive from
-# the key's own inputs (compiled forms of the seed, the deno transpile cache). Paths inside the repo are never skipped, except the seed's identity stamp (build/*.key, a stat of the seed file, covered by the seed hash in the key).
-SKIP_RE="^(/proc|/dev|/sys|/run|/tmp|${TMPDIR:-/tmp}|$CACHE|$HOME/.cache|$HOME/.deno|$HOME/.npm)(/|\$)"
+# the key's own inputs (compiled forms of the seed). Paths inside the repo are never skipped, except the seed's identity stamp (build/*.key, a stat of the seed file, covered by the seed hash in the key).
+SKIP_RE="^(/proc|/dev|/sys|/run|/tmp|${TMPDIR:-/tmp}|$CACHE|$HOME/.cache|$HOME/.npm)(/|\$)"
 
 # split <paths> into the three NUL lists (repo content, toolchain stat, directory listings).
 split_sets() {

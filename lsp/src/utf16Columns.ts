@@ -20,7 +20,6 @@ const unitBytes = (c: number): number =>
 
 const build = (text: string): ColumnMap => {
   // An all-ASCII text has equal units: the common case pays one scan and nothing more.
-  // deno-lint-ignore no-control-regex
   if (!/[^\x00-\x7f]/.test(text)) return IDENTITY;
   const starts = [0];
   for (let i = text.indexOf("\n"); i >= 0; i = text.indexOf("\n", i + 1)) starts.push(i + 1);

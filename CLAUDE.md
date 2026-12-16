@@ -114,7 +114,7 @@ Why: [evidence](docs/internals/working-rules-evidence.md#std-review).
   [`docs/internals/coordinator.md`](docs/internals/coordinator.md). A lane follows
   [`docs/internals/lane-brief.md`](docs/internals/lane-brief.md) and never merges.
 * Lanes run as many as there is independent work touching no other lane's files. In a shared
-  checkout, builds stay at `JOBS=6` / `DENO_JOBS=4` and the full census runs alone.
+  checkout, builds stay at `JOBS=6` and the full census runs alone.
 * CPU is the binding resource. A lane does not re-run proof CI re-proves on the merged tree: the
   full identity diff, the three-run L2 fuel comparison, the whole `vl_*` shard.
 * **Each proof runs once, and CI is the proof** (coordinator ruling, 2026-12-09, proof-latency §7
@@ -165,14 +165,12 @@ Why: [evidence](docs/internals/working-rules-evidence.md#disk).
 
 The parts:
 
-1. `deno task test`
-2. `SELFHOST_NATIVE_ALIGN=1 deno test -A --no-check --parallel tests/selfhost_native_*_test.ts tests/vl_*_test.ts`
-   (CI: the `ci-native` shards plus `ci-release-shape`). The seed-backed LSP and playground
+1. The corpus oracle: `vl test tests/vl-oracle` (gate.sh's `corpus oracle` row)
+2. The corpus alignment: `vl test tests/vl-align` (gate.sh's `ci-native` row; CI: the `ci-native`
+   shards plus `ci-release-shape`). The seed-backed LSP and playground
    suites are `node --test` files under `tests/node/` (gate.sh's `node tests` row).
-3. `scripts/self-compile-pair.sh` (the fixpoint) and `scripts/lint-self.sh`, plus **`deno lint`** whenever a `.ts`
-   file changes (`lint-self.sh` does not cover it; watch `no-import-prefix` and
-   `no-unversioned-import`), and gate.sh's `tsc` row (`tsc --noEmit` over `tsconfig.json` and
-   `lsp/tsconfig.json`) when a `.ts` file changes. **No test under `tests/` imports an assertion library**; failures
+3. `scripts/self-compile-pair.sh` (the fixpoint) and `scripts/lint-self.sh`, plus gate.sh's `tsc`
+   row (`tsc --noEmit` over `tsconfig.json` and `lsp/tsconfig.json`) when a `.ts` file changes. **No test under `tests/` imports an assertion library**; failures
    `throw new Error` with want/got.
 4. `scripts/rep-fuzz-check.sh` — **mandatory** for anything touching the rep layer or the interner.
 5. **`scripts/silent-sweep/distilled/regress.vl`**: `cells/` (derived, one per behavioural class)
@@ -187,7 +185,7 @@ The parts:
 * The census, the corpus files and named sets: [`rules-census.md`](docs/internals/rules-census.md).
   The generated-code, self-compile fuel, architecture and late-demand ratchets, and the seed-size report:
   [`rules-ratchets.md`](docs/internals/rules-ratchets.md).
-* **The architecture and phase-state ratchets measure the change's base** (`scripts/arch-ratchets-check.sh`, base
+* **The architecture and phase-state ratchets measure the change's base** (`scripts/arch-ratchets-check.vl`, base
   `git merge-base HEAD origin/master`; `git fetch origin master` first locally). There is no committed
   baseline to write: a rise is named, with its exact delta, in an entry the PR adds under
   `scripts/ratchet-ledger.d/`. The conflict source was a shared committed line, and measuring the base
@@ -231,7 +229,7 @@ Why: [evidence](docs/internals/working-rules-evidence.md#goal-runs).
 
 ## `vl` resolves `std:` from the EXE's checkout — a worktree probe measures the WRONG std
 
-A hand probe from a worktree reads the main repo's `std/` (the Deno gates are unaffected).
+A hand probe from a worktree reads the main repo's `std/` (the `vl test` gates set it themselves).
 **`VL_STD=<worktree>/std`** on every native CLI probe that touches std from a worktree, on BOTH arms
 of any A/B. Why: [evidence](docs/internals/working-rules-evidence.md#vl-std).
 

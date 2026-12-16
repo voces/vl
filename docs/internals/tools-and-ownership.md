@@ -19,7 +19,6 @@ will drift.
 | lint | `compiler/lint.vl` (`vl lint`) | language and repo rules | — (it is the seed) |
 | test runner | `compiler/cli.vl` (`vl test`), host `main.rs` | executing test modules across a pool | discovery, compiling, planning, reporting |
 | ratchets | `compiler/cli_budget.vl` (`vl check --budget`) | a per-file count that may only fall, with `--why` | the findings, when the rule exists in `lint.vl` |
-| TS mirrors | `compiler/moduleGate.ts` | the module-arming predicate | nothing; it is a mirror |
 | TS vocabulary | `compiler/coreTypes.ts`, `compiler/diagnostics.ts`, `runtime/loader.js` | shared types for the editor layer; the JS loader every JS host shares | nothing; leaves with no compiler logic |
 
 Rules:
@@ -30,10 +29,10 @@ Rules:
   (`EX_SOFTWARE`) is an internal compiler trap or an invalid emitted module, so a user can tell a
   compiler bug from an error in their program.
 - **The host does not know VL.** Its `-O` passes are wasm transforms (see [the pipeline](../architecture/README.md#2-the-pipeline)).
-- **Mirrors are tested against their original.** `compiler/moduleGate.ts` answers "does this
-  source need the module fetch loop" for the TS hosts; the same predicate is written in
-  `cli_util.vl` (`cliNeedsModules`) and in the native host, and
-  `tests/node/meta/module_gate_agreement.ts` requires the copies to agree. The `vl-src` section is
+- **Mirrors are tested against their original.** `cli_util.vl`'s `cliNeedsModules` answers "does
+  this source need the module fetch loop"; the TS hosts call it through the seed
+  (`srcNeedsModules`), the native host keeps a mirror, and `tests/vl/module_gate.test.vl`
+  requires the two to agree. The `vl-src` section is
   read by the seed alone; `compiler/trapHost.ts` hands it a JS engine's trap frames.
 
 **The LSP.** `lsp/src/server.ts` speaks the protocol and owns editor state; every question about

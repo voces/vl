@@ -9,6 +9,7 @@
 //   4. A module with no section loads raw; an unknown generation is refused; a foreign opaque
 //      value is refused; the memory view follows growth.
 //   5. The default externs are the native host's registry.
+//   6. `std:io`'s writes on the line sinks: call order, partial lines, flush on return and throw.
 //
 // @test-timing native
 
@@ -175,6 +176,73 @@ if a is string[] { print(a[0] + a[1]) }
     }),
   });
   assertEq(lines, ["hé!"], "two arguments built through the module's own helpers");
+});
+
+test("loader: std:io is the one floor row the loader serves itself, on line sinks in call order", { skip: SKIP }, async () => {
+  const bytes = build(`
+import { stderr, stdout, write, writeLine } from "std:io"
+stdout.write("a")
+stdout.write(1)
+print("b")
+stdout.write("c")
+stderr.write("err ")
+stderr.writeLine("é")
+stdout.writeLine("d")
+stderr.write("e")
+stdout.write("tail")
+`);
+  const events: string[] = [];
+  await load(bytes, { print: (l) => events.push("out:" + l), stderr: (l) => events.push("err:" + l) });
+  assertEq(
+    events,
+    ["out:a1b", "out:c", "err:err é", "out:d", "out:tail", "err:e"],
+    "a partial line waits for its newline, a print or a stderr line ends stdout's, and the start's return flushes both",
+  );
+  const errs: string[] = [];
+  const orig = console.error;
+  console.error = (l: string) => errs.push(l);
+  try {
+    await load(build(`
+import { stderr, writeLine } from "std:io"
+stderr.writeLine("to console.error")
+`), { print: () => {} });
+  } finally {
+    console.error = orig;
+  }
+  assertEq(errs, ["to console.error"], "stderr defaults to console.error");
+});
+
+test("loader: a std:io partial line is flushed before a trap's reason and when the start throws", { skip: SKIP }, async () => {
+  const bytes = build(`
+import { stderr, stdout, write } from "std:io"
+const xs: i32[] = [1]
+stdout.write("partial")
+stderr.write("half")
+let k = 3
+print(xs[k])
+`);
+  const events: string[] = [];
+  let threw = false;
+  try {
+    await load(bytes, {
+      print: (l) => events.push("out:" + l),
+      stderr: (l) => events.push("err:" + l),
+      trap: (r) => events.push("trap:" + r),
+    });
+  } catch {
+    threw = true;
+  }
+  assertEq(threw, true, "the out-of-bounds read traps");
+  assertEq(events, ["out:partial", "err:half"], "both pending lines are emitted when the start throws");
+  events.length = 0;
+  await load(build(`
+import { panic } from "std:panic"
+import { stdout, write } from "std:io"
+stdout.write("partial")
+panic("boom")
+`), { print: (l) => events.push("out:" + l), trap: (r) => events.push("trap:" + r) }).catch(() => {});
+  assertEq(events.length, 2, "a panic's reason follows the pending line: " + events.join(" | "));
+  assertEq(events[0], "out:partial", "the pending stdout line comes before the reason");
 });
 
 test("loader: no section loads raw; an unknown generation is refused; memory follows growth", { skip: SKIP }, async () => {

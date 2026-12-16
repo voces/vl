@@ -17,15 +17,24 @@ const dec = new TextDecoder();
 const enc = new TextEncoder();
 
 // Output is buffered and written synchronously, so `__proc_exit__` and a trap lose no line.
+// A chunk is a printed line or a `std:io` write's bytes, which need not end a line.
 let outBuf = [];
 let outLen = 0;
 function flushOut() {
   if (outLen === 0) return;
-  const all = Buffer.concat(outBuf.map((s) => Buffer.from(s, "utf8")));
+  const all = Buffer.concat(outBuf.map((s) => (typeof s === "string" ? Buffer.from(s, "utf8") : s)));
   outBuf = [];
   outLen = 0;
   let off = 0;
-  while (off < all.length) off += fs.writeSync(1, all, off);
+  try {
+    while (off < all.length) off += fs.writeSync(1, all, off);
+  } catch (e) {
+    // STD3.6: a stdout whose reader has gone ends the program quietly with 141 (128 + SIGPIPE);
+    // any other stdout failure ends it with the reason and 1, as the native host does.
+    if (e && (e.code === "EPIPE" || e.name === "BrokenPipe")) process.exit(141);
+    process.stderr.write("vl: cannot write the program's standard output: " + (e && e.message) + "\n");
+    process.exit(1);
+  }
 }
 function line(s) {
   outBuf.push(s + "\n");
@@ -83,6 +92,7 @@ const NEEDS = {
   __proc_spawn__: "--allow-run and --allow-env",
   __fs_mkdirs__: "--allow-write",
   __fs_rmtree__: "--allow-write and --allow-sys=homedir",
+  __fs_unlink__: "--allow-read and --allow-write",
 };
 function errnoOf(row, e) {
   if (e && (e.name === "NotCapable" || e.name === "PermissionDenied")) {
@@ -468,11 +478,51 @@ const floor = {
     }
     return -errno;
   },
+  // The kind is read with lstat first: Deno's unlinkSync removes an empty directory, and a
+  // directory answers EISDIR on every engine, as on the native host.
+  __fs_unlink__: (p) => {
+    try {
+      const f = dec.decode(bytesOf(p));
+      if (fs.lstatSync(f).isDirectory()) errno = WASI.EISDIR;
+      else {
+        fs.unlinkSync(f);
+        errno = 0;
+      }
+    } catch (e) {
+      errno = errnoOf("__fs_unlink__", e);
+    }
+    return -errno;
+  },
   __proc_out__: () => listOf(procIo[0]),
   __proc_err__: () => listOf(procIo[1]),
   __proc_exit__: (code) => {
     flushOut();
     process.exit(code);
+  },
+  // `std:io`'s write, as the native host makes it: fd 1 joins print's buffer, fd 2 is written
+  // after that buffer is flushed, and any other fd writes nothing and answers -EBADF.
+  __io_write__: (fd, b, nl) => {
+    if (fd !== 1 && fd !== 2) {
+      errno = WASI.EBADF;
+      return -errno;
+    }
+    const all = Buffer.concat([Buffer.from(bytesOf(b)), Buffer.from(nl === 1 ? "\n" : "")]);
+    if (fd === 1) {
+      outBuf.push(all);
+      outLen += all.length;
+      if (outLen > 1 << 16) flushOut();
+      errno = 0;
+      return 0;
+    }
+    flushOut();
+    try {
+      let off = 0;
+      while (off < all.length) off += fs.writeSync(2, all, off);
+      errno = 0;
+    } catch (e) {
+      errno = errnoOf("__io_write__", e);
+    }
+    return -errno;
   },
 };
 
@@ -525,6 +575,11 @@ for (const g of cfg.externs) {
 try {
   await load(fs.readFileSync(path.join(dir, "program.wasm")), {
     print: line,
+    // A trap's reason goes to stderr after the stdout printed before it, as the native host's does.
+    trap: (reason) => {
+      flushOut();
+      process.stderr.write(reason + "\n");
+    },
     externs: ext,
     imports: (h) => {
       vlh = h;

@@ -36,7 +36,6 @@ list in the same change.
 | `syntax` | every token sequence is lexed and parsed by one lexer and one parser, and a program the grammar refuses is refused there with a parse error naming the rule |
 | `capture` | a binding a closure captures is one cell that every reader and writer shares, and a binding declared in a loop body gets a fresh cell per iteration |
 | `modules` | each exported name has one binding, owned by its declaring module, and every import, re-export and std alias reads that binding |
-| `findings` | every warning, info and hint is produced by one findings pass, and taking its advice never changes what a program means |
 | `exit-codes` | a command's exit code is a function of its diagnostics, its gate and the program's own `exit`, decided in one place |
 
 ## <a id="by-mechanism"></a>By mechanism
@@ -54,10 +53,10 @@ under [Rules](#rules).
 | [`effects`](effects.md) | [N5.1](../spec/narrowing.md#n5-1), [N5.3](../spec/narrowing.md#n5-3) |
 | [`eq-plan`](proposals/eq-plan.md) | [L9.2](../spec/lexical.md#l9-2), [T4.3](../spec/records.md#t4-3), [T7.3](../spec/records.md#t7-3), [T8.4](../spec/functions.md#t8-4), [E3.1](../spec/expressions.md#e3-1), [E3.4](../spec/expressions.md#e3-4) |
 | `exit-codes` ([to propose](#to-propose)) | [D4.1](../spec/diagnostics.md#d4-1), [D5.1](../spec/diagnostics.md#d5-1), [D5.2](../spec/diagnostics.md#d5-2) |
-| `findings` ([to propose](#to-propose)) | [M3.6](../spec/modules.md#m3-6), [D1.1](../spec/diagnostics.md#d1-1), [D1.2](../spec/diagnostics.md#d1-2), [D1.3](../spec/diagnostics.md#d1-3), [D3.1](../spec/diagnostics.md#d3-1), [D3.2](../spec/diagnostics.md#d3-2), [D3.3](../spec/diagnostics.md#d3-3), [D4.2](../spec/diagnostics.md#d4-2), [D4.3](../spec/diagnostics.md#d4-3), [D4.4](../spec/diagnostics.md#d4-4), [D4.5](../spec/diagnostics.md#d4-5), [D4.6](../spec/diagnostics.md#d4-6), [D7.1](../spec/diagnostics.md#d7-1), [STD2.6](../spec/std.md#std2-6) |
+| [`findings`](proposals/findings.md) | [M3.6](../spec/modules.md#m3-6), [D1.1](../spec/diagnostics.md#d1-1), [D1.2](../spec/diagnostics.md#d1-2), [D1.3](../spec/diagnostics.md#d1-3), [D3.1](../spec/diagnostics.md#d3-1), [D3.2](../spec/diagnostics.md#d3-2), [D3.3](../spec/diagnostics.md#d3-3), [D4.2](../spec/diagnostics.md#d4-2), [D4.3](../spec/diagnostics.md#d4-3), [D4.4](../spec/diagnostics.md#d4-4), [D4.5](../spec/diagnostics.md#d4-5), [D4.6](../spec/diagnostics.md#d4-6), [D7.1](../spec/diagnostics.md#d7-1), [STD2.6](../spec/std.md#std2-6) |
 | [`fnrep`](fnrep/README.md) | [E14.1](../spec/expressions.md#e14-1) |
 | [`hole-infer`](hole-infer/README.md) | [T9.5](../spec/functions.md#t9-5), [T9.6](../spec/functions.md#t9-6), [T9.7](../spec/functions.md#t9-7), [T9.8](../spec/functions.md#t9-8), [T9.9](../spec/functions.md#t9-9), [T9.10](../spec/functions.md#t9-10) |
-| [`host-floor`](host-floor.md) | [STD3.5](../spec/std.md#std3-5) |
+| [`host-floor`](host-floor.md) | [STD3.5](../spec/std.md#std3-5), [STD3.6](../spec/std.md#std3-6) |
 | [`inst`](inst/README.md) | [T9.1](../spec/functions.md#t9-1), [N2.7](../spec/narrowing.md#n2-7) |
 | [`ir-closed`](ir-closed/README.md) | [T1.2](../spec/types.md#t1-2), [E2.3](../spec/expressions.md#e2-3), [E2.4](../spec/expressions.md#e2-4), [E7.1](../spec/expressions.md#e7-1), [S4.1](../spec/statements.md#s4-1), [S5.1](../spec/statements.md#s5-1), [S5.2](../spec/statements.md#s5-2), [S6.1](../spec/statements.md#s6-1), [S6.2](../spec/statements.md#s6-2), [S6.3](../spec/statements.md#s6-3), [S7.1](../spec/statements.md#s7-1), [S8.1](../spec/statements.md#s8-1), [D6.1](../spec/diagnostics.md#d6-1), [D6.2](../spec/diagnostics.md#d6-2), [D6.3](../spec/diagnostics.md#d6-3) |
 | [`is-width`](proposals/is-width.md) | [S7.4](../spec/statements.md#s7-4), [N2.2](../spec/narrowing.md#n2-2), [N2.4](../spec/narrowing.md#n2-4) |
@@ -67,6 +66,7 @@ under [Rules](#rules).
 | [`num-lits`](num-lits.md) | [L5.4](../spec/lexical.md#l5-4), [T2.1](../spec/types.md#t2-1), [T2.2](../spec/types.md#t2-2), [T2.3](../spec/types.md#t2-3), [T2.4](../spec/types.md#t2-4), [T2.5](../spec/types.md#t2-5), [T2.6](../spec/types.md#t2-6), [E2.2](../spec/expressions.md#e2-2), [E6.2](../spec/expressions.md#e6-2), [E9.1](../spec/expressions.md#e9-1), [S2.4](../spec/statements.md#s2-4), [S5.3](../spec/statements.md#s5-3), [D2.3](../spec/diagnostics.md#d2-3), [D6.4](../spec/diagnostics.md#d6-4) |
 | [`op-admission`](proposals/op-admission.md) | [L7.3a](../spec/lexical.md#l7-3a), [T1.6](../spec/types.md#t1-6), [T3.7](../spec/types.md#t3-7), [T5.2a](../spec/records.md#t5-2a), [E2.1](../spec/expressions.md#e2-1), [E2.5](../spec/expressions.md#e2-5), [E2.7](../spec/expressions.md#e2-7), [E3.2](../spec/expressions.md#e3-2), [E3.3](../spec/expressions.md#e3-3), [E4.1](../spec/expressions.md#e4-1), [E6.1](../spec/expressions.md#e6-1), [E7.2](../spec/expressions.md#e7-2), [E7.3](../spec/expressions.md#e7-3), [E8.1](../spec/expressions.md#e8-1), [E8.2](../spec/expressions.md#e8-2), [E8.3](../spec/expressions.md#e8-3), [E8.4](../spec/expressions.md#e8-4), [E8.5](../spec/expressions.md#e8-5), [E8.7](../spec/expressions.md#e8-7), [E8.8](../spec/expressions.md#e8-8), [STD1.4](../spec/std.md#std1-4) |
 | [`place-sig`](proposals/place-sig.md) | [T9.3](../spec/functions.md#t9-3), [T9.14](../spec/functions.md#t9-14), [T9.15](../spec/functions.md#t9-15), [S2.5](../spec/statements.md#s2-5) |
+| [`for-patterns`](for-patterns.md) | [S2.6](../spec/statements.md#s2-6) |
 | [`place-solve`](proposals/place-solve.md) | [T2.7](../spec/types.md#t2-7), [T2.8](../spec/types.md#t2-8), [T5.3](../spec/records.md#t5-3), [S2.2](../spec/statements.md#s2-2), [S2.3](../spec/statements.md#s2-3) |
 | [`reach-writes`](proposals/reach-writes.md) | [N5.2](../spec/narrowing.md#n5-2) |
 | [`records`](records/README.md) | [T4.1](../spec/records.md#t4-1), [T4.2](../spec/records.md#t4-2), [T4.6](../spec/records.md#t4-6), [T4.8](../spec/records.md#t4-8) |
@@ -251,6 +251,7 @@ By rule, in spec order.
 | [S2.3](../spec/statements.md#s2-3) | [`place-solve`](proposals/place-solve.md) | planned |
 | [S2.4](../spec/statements.md#s2-4) | [`num-lits`](num-lits.md) | owned |
 | [S2.5](../spec/statements.md#s2-5) | [`place-sig`](proposals/place-sig.md) | planned |
+| [S2.6](../spec/statements.md#s2-6) | [`for-patterns`](for-patterns.md) | partial |
 | [S3.1](../spec/statements.md#s3-1) | [`scope`](proposals/scope.md) | planned |
 | [S3.2](../spec/statements.md#s3-2) | [`scope`](proposals/scope.md) | planned |
 | [S3.3](../spec/statements.md#s3-3) | [`scope`](proposals/scope.md) | planned |
@@ -311,7 +312,7 @@ By rule, in spec order.
 | [M3.3](../spec/modules.md#m3-3) | [`std-resolve`](std-resolve.md) | partial |
 | [M3.4](../spec/modules.md#m3-4) | `modules` ([to propose](#to-propose)) | unowned |
 | [M3.5](../spec/modules.md#m3-5) | `modules` ([to propose](#to-propose)) | unowned |
-| [M3.6](../spec/modules.md#m3-6) | `findings` ([to propose](#to-propose)) | unowned |
+| [M3.6](../spec/modules.md#m3-6) | [`findings`](proposals/findings.md) | planned |
 | [M4.1](../spec/modules.md#m4-1) | `modules` ([to propose](#to-propose)) | unowned |
 | [M4.2](../spec/modules.md#m4-2) | `modules` ([to propose](#to-propose)) | unowned |
 | [M4.3](../spec/modules.md#m4-3) | `modules` ([to propose](#to-propose)) | unowned |
@@ -324,9 +325,9 @@ By rule, in spec order.
 | [M6.1](../spec/modules.md#m6-1) | `modules` ([to propose](#to-propose)) | unowned |
 | [M6.2](../spec/modules.md#m6-2) | `modules` ([to propose](#to-propose)) | unowned |
 | [M7.1](../spec/modules.md#m7-1) | `modules` ([to propose](#to-propose)) | unowned |
-| [D1.1](../spec/diagnostics.md#d1-1) | `findings` ([to propose](#to-propose)) | unowned |
-| [D1.2](../spec/diagnostics.md#d1-2) | `findings` ([to propose](#to-propose)) | unowned |
-| [D1.3](../spec/diagnostics.md#d1-3) | `findings` ([to propose](#to-propose)) | unowned |
+| [D1.1](../spec/diagnostics.md#d1-1) | [`findings`](proposals/findings.md) | planned |
+| [D1.2](../spec/diagnostics.md#d1-2) | [`findings`](proposals/findings.md) | planned |
+| [D1.3](../spec/diagnostics.md#d1-3) | [`findings`](proposals/findings.md) | planned |
 | [D2.1](../spec/diagnostics.md#d2-1) | [`refusals`](refusals.md) | partial |
 | [D2.2](../spec/diagnostics.md#d2-2) | `syntax` ([to propose](#to-propose)) | unowned |
 | [D2.3](../spec/diagnostics.md#d2-3) | [`num-lits`](num-lits.md) | owned |
@@ -334,24 +335,24 @@ By rule, in spec order.
 | [D2.5](../spec/diagnostics.md#d2-5) | [`refusals`](refusals.md) | owned |
 | [D2.6](../spec/diagnostics.md#d2-6) | [`refusals`](refusals.md) | owned |
 | [D2.7](../spec/diagnostics.md#d2-7) | [`refusals`](refusals.md) | owned |
-| [D3.1](../spec/diagnostics.md#d3-1) | `findings` ([to propose](#to-propose)) | unowned |
-| [D3.2](../spec/diagnostics.md#d3-2) | `findings` ([to propose](#to-propose)) | unowned |
-| [D3.3](../spec/diagnostics.md#d3-3) | `findings` ([to propose](#to-propose)) | unowned |
+| [D3.1](../spec/diagnostics.md#d3-1) | [`findings`](proposals/findings.md) | planned |
+| [D3.2](../spec/diagnostics.md#d3-2) | [`findings`](proposals/findings.md) | planned |
+| [D3.3](../spec/diagnostics.md#d3-3) | [`findings`](proposals/findings.md) | planned |
 | [D3.4](../spec/diagnostics.md#d3-4) | [`refusals`](refusals.md) | partial |
 | [D3.5](../spec/diagnostics.md#d3-5) | [`typeof`](typeof.md) | owned |
 | [D4.1](../spec/diagnostics.md#d4-1) | `exit-codes` ([to propose](#to-propose)) | unowned |
-| [D4.2](../spec/diagnostics.md#d4-2) | `findings` ([to propose](#to-propose)) | unowned |
-| [D4.3](../spec/diagnostics.md#d4-3) | `findings` ([to propose](#to-propose)) | unowned |
-| [D4.4](../spec/diagnostics.md#d4-4) | `findings` ([to propose](#to-propose)) | unowned |
-| [D4.5](../spec/diagnostics.md#d4-5) | `findings` ([to propose](#to-propose)) | unowned |
-| [D4.6](../spec/diagnostics.md#d4-6) | `findings` ([to propose](#to-propose)) | unowned |
+| [D4.2](../spec/diagnostics.md#d4-2) | [`findings`](proposals/findings.md) | planned |
+| [D4.3](../spec/diagnostics.md#d4-3) | [`findings`](proposals/findings.md) | planned |
+| [D4.4](../spec/diagnostics.md#d4-4) | [`findings`](proposals/findings.md) | planned |
+| [D4.5](../spec/diagnostics.md#d4-5) | [`findings`](proposals/findings.md) | planned |
+| [D4.6](../spec/diagnostics.md#d4-6) | [`findings`](proposals/findings.md) | planned |
 | [D5.1](../spec/diagnostics.md#d5-1) | `exit-codes` ([to propose](#to-propose)) | unowned |
 | [D5.2](../spec/diagnostics.md#d5-2) | `exit-codes` ([to propose](#to-propose)) | unowned |
 | [D6.1](../spec/diagnostics.md#d6-1) | [`ir-closed`](ir-closed/README.md) | partial |
 | [D6.2](../spec/diagnostics.md#d6-2) | [`ir-closed`](ir-closed/README.md) | partial |
 | [D6.3](../spec/diagnostics.md#d6-3) | [`ir-closed`](ir-closed/README.md) | partial |
 | [D6.4](../spec/diagnostics.md#d6-4) | [`num-lits`](num-lits.md) | owned |
-| [D7.1](../spec/diagnostics.md#d7-1) | `findings` ([to propose](#to-propose)) | unowned |
+| [D7.1](../spec/diagnostics.md#d7-1) | [`findings`](proposals/findings.md) | planned |
 | [STD1.1](../spec/std.md#std1-1) | [`std-resolve`](std-resolve.md) | owned |
 | [STD1.2](../spec/std.md#std1-2) | [`std-resolve`](std-resolve.md) | partial |
 | [STD1.3](../spec/std.md#std1-3) | [`scope`](proposals/scope.md) | planned |
@@ -361,9 +362,10 @@ By rule, in spec order.
 | [STD2.3](../spec/std.md#std2-3) | [std review](../internals/std-api-review.md) | review |
 | [STD2.4](../spec/std.md#std2-4) | [std review](../internals/std-api-review.md) | review |
 | [STD2.5](../spec/std.md#std2-5) | [std review](../internals/std-api-review.md) | review |
-| [STD2.6](../spec/std.md#std2-6) | `findings` ([to propose](#to-propose)) | unowned |
+| [STD2.6](../spec/std.md#std2-6) | [`findings`](proposals/findings.md) | planned |
 | [STD3.1](../spec/std.md#std3-1) | [`scope`](proposals/scope.md) | planned |
 | [STD3.2](../spec/std.md#std3-2) | `modules` ([to propose](#to-propose)) | unowned |
 | [STD3.3](../spec/std.md#std3-3) | [std review](../internals/std-api-review.md) | review |
 | [STD3.4](../spec/std.md#std3-4) | [std review](../internals/std-api-review.md) | review |
 | [STD3.5](../spec/std.md#std3-5) | [`host-floor`](host-floor.md) | partial |
+| [STD3.6](../spec/std.md#std3-6) | [`host-floor`](host-floor.md) | partial |

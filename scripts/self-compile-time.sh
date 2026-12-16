@@ -25,7 +25,7 @@
 # slows the compiler BUILT from it — stage 3 runs the old compiler and stays fast, so an
 # L1-only check is vacuous for this class (CLAUDE.md, "A COST REGRESSION SHOWS UP ONE
 # BOOTSTRAP STEP LATE"; D1090 measured 32 s at L1 against 321 s at L2 for one ungated
-# collect pass). The shape family in tests/vl_scaling_shape_test.ts is the instrument that
+# collect pass). The shape family in tests/vl-scaling/scaling_shape.test.vl is the instrument that
 # says WHICH axis; this one only says the bootstrap got dearer.
 #
 # FUEL, NOT CPU SECONDS. `$VL_FUEL=1` makes the host meter the guest in wasmtime fuel, about
@@ -145,7 +145,7 @@ base_fuel() {
   tree=$(git rev-parse --verify --quiet "$ref:compiler") || { echo "base $ref: no compiler/ tree" >&2; return 1; }
   dir="$WORK/base"; mkdir -p "$dir"
   # std/ too, which the census reads an import from; a base without one archives none.
-  git archive "$ref" compiler deno.json $(git ls-tree --name-only "$ref" std) | tar -x -C "$dir" \
+  git archive "$ref" compiler package.json $(git ls-tree --name-only "$ref" std) | tar -x -C "$dir" \
     || { echo "base $ref: exporting its tree failed" >&2; return 1; }
   # Built from inside the exported tree by the same relative path as the candidate's $SRC: the
   # path is compiled in, so another spelling of it costs other fuel.
@@ -207,7 +207,7 @@ if [ -z "${SELF_COMPILE_BASE_FUEL:-}" ] && [ -n "$BASEREF" ] && [ "$BASEREF" != 
   # The grade's own exemptions (below) that need no base reading: a tree that is its own base, and
   # a tree whose baseline the base's differs from.
   if [ "$(git rev-parse "$BASEREF" 2>/dev/null)" = "$(git rev-parse HEAD 2>/dev/null)" ] \
-    && git diff --quiet HEAD -- compiler deno.json 2>/dev/null; then BASE_NEEDED=0; fi
+    && git diff --quiet HEAD -- compiler package.json 2>/dev/null; then BASE_NEEDED=0; fi
   EARLYBL=$(git show "$BASEREF:$BASELINE" 2>/dev/null | awk -F'[:,]' '/"fuel"/{gsub(/[^0-9]/, "", $2); print $2}' || true)
   if [ -n "$EARLYBL" ] && [ "$EARLYBL" != "$(awk -F'[:,]' '/"fuel"/{gsub(/[^0-9]/, "", $2); print $2}' "$BASELINE")" ]; then BASE_NEEDED=0; fi
 fi
@@ -226,28 +226,44 @@ if [ -n "$PAIR" ]; then
   cp "$PAIR/stage4.time" "$WORK/t"
   [ -s "$PAIR/profile.json" ] && cp "$PAIR/profile.json" "$WORK/profile.json"
 else
-# WARM THE FUEL ENGINE'S `.cwasm` SIDECAR FIRST, untimed. A fuel engine compiles the seed to
-# different code and caches it under its own sidecar; a fresh seed has none, and Cranelift
-# costs CPU but no fuel, so this only keeps the printed CPU honest.
-printf 'print(1)\n' > "$WORK/warm.vl"
-VL_FUEL=1 timeout 600 "$VL" build "$WORK/warm.vl" -o "$WORK/warm.wasm" --compiler "$SEED" > /dev/null 2>&1
+# The candidate is measured at its fixpoint, as the base is: a seed that is not one (the fast tier
+# ships compile 1's output) carries an older compiler's codegen, and its fuel and live set are that
+# compiler's. The measured run's output is the next rung, so when it differs from the seed the run
+# is taken again from it, at most twice, and the allocation census follows it.
+measure_candidate() {
+  # WARM THE FUEL ENGINE'S `.cwasm` SIDECAR FIRST, untimed. A fuel engine compiles the seed to
+  # different code and caches it under its own sidecar; a fresh seed has none, and Cranelift
+  # costs CPU but no fuel, so this only keeps the printed CPU honest.
+  printf 'print(1)\n' > "$WORK/warm.vl"
+  VL_FUEL=1 timeout 600 "$VL" build "$WORK/warm.vl" -o "$WORK/warm.wasm" --compiler "$SEED" > /dev/null 2>&1
 
-# The seed was refreshed from the current source, so this IS stage 4: the candidate
-# compiling the compiler. `timeout` bounds the BUILD, never the shell around it — a
-# killed shell leaves the build re-parented to init at 90% of a core (CLAUDE.md,
-# "timeout KILLS THE SHELL, NOT THE BUILD").
-# Under `--phases` the build runs on the seed's `--names` build, which costs the same fuel, so its
-# profile's frames carry names; the profiler's ticks add no fuel.
-L2SEED="$SEED"; PROFENV=""
-if [ "$PHASES" = 1 ]; then
-  timeout 300 "$VL" build "$SRC" -o "$WORK/names.wasm" --names --compiler "$SEED" > /dev/null 2>&1 \
-    || { echo "--phases: the --names build failed"; exit 1; }
-  VL_FUEL=1 timeout 600 "$VL" build "$WORK/warm.vl" -o "$WORK/warm.wasm" --compiler "$WORK/names.wasm" > /dev/null 2>&1
-  L2SEED="$WORK/names.wasm"; PROFENV="VL_PROFILE_GUEST=$WORK/profile.json VL_PROFILE_GUEST_FUEL=1"
-fi
-{ time -p env VL_FUEL=1 VL_GC_STATS=1 $PROFENV \
-    timeout 900 "$VL" build "$SRC" -o "$WORK/l2.wasm" --compiler "$L2SEED"; } \
-  2> "$WORK/t" || { echo "L2 self-compile FAILED (rc above; 124 is a real hang)"; cat "$WORK/t"; exit 1; }
+  # The seed was refreshed from the current source, so this IS stage 4: the candidate
+  # compiling the compiler. `timeout` bounds the BUILD, never the shell around it — a
+  # killed shell leaves the build re-parented to init at 90% of a core (CLAUDE.md,
+  # "timeout KILLS THE SHELL, NOT THE BUILD").
+  # Under `--phases` the build runs on the seed's `--names` build, which costs the same fuel, so its
+  # profile's frames carry names; the profiler's ticks add no fuel.
+  L2SEED="$SEED"; PROFENV=""
+  if [ "$PHASES" = 1 ]; then
+    timeout 300 "$VL" build "$SRC" -o "$WORK/names.wasm" --names --compiler "$SEED" > /dev/null 2>&1 \
+      || { echo "--phases: the --names build failed"; exit 1; }
+    VL_FUEL=1 timeout 600 "$VL" build "$WORK/warm.vl" -o "$WORK/warm.wasm" --compiler "$WORK/names.wasm" > /dev/null 2>&1
+    L2SEED="$WORK/names.wasm"; PROFENV="VL_PROFILE_GUEST=$WORK/profile.json VL_PROFILE_GUEST_FUEL=1"
+  fi
+  { time -p env VL_FUEL=1 VL_GC_STATS=1 $PROFENV \
+      timeout 900 "$VL" build "$SRC" -o "$WORK/l2.wasm" --compiler "$L2SEED"; } \
+    2> "$WORK/t" || { echo "L2 self-compile FAILED (rc above; 124 is a real hang)"; cat "$WORK/t"; exit 1; }
+}
+for rung in 1 2 3; do
+  measure_candidate
+  cmp -s "$SEED" "$WORK/l2.wasm" && break
+  [ "$rung" = 3 ] && { echo "L2 self-compile: the seed's output still differs after two more rungs, not a fixpoint"; exit 1; }
+  echo "L2 self-compile: $SEED is not this tree's fixpoint; measuring again from its output (rung $((rung + 1)))"
+  wait "$CAND_ALLOC_PID" 2>/dev/null || true
+  cp "$WORK/l2.wasm" "$WORK/cand$rung.wasm"; SEED="$WORK/cand$rung.wasm"
+  ( alloc_of "$(realpath "$SEED")" "$ROOT" "$WORK/ac.cand.err" > "$WORK/ac.cand" ) &
+  CAND_ALLOC_PID=$!
+done
 fi
 CPU=$(awk '/^user/{u=$2} /^sys/{s=$2} END{printf "%.1f", u + s}' "$WORK/t")
 FUEL=$(awk '/^\[fuel\] guest: [0-9]+$/{print $3}' "$WORK/t")
@@ -293,7 +309,7 @@ awk -v c="$FUEL" -v l="$LIMIT" 'BEGIN{exit !(c > l)}' && {
   echo "  Fuel is a count of guest work, so a busy box is NOT the explanation. A pass is"
   echo "  probably scaling with the program rather than with its input. Rank the run by"
   echo "  self time (docs/internals/profiling-the-compiler.md), and read"
-  echo "  tests/vl_scaling_shape_test.ts's failures for which axis. If the cost is accepted,"
+  echo "  tests/vl-scaling/scaling_shape.test.vl's failures for which axis. If the cost is accepted,"
   echo "  or the compiler genuinely got cheaper, re-baseline in the same PR with"
   echo "  scripts/self-compile-time.sh --write-baseline"
   exit 1
@@ -344,7 +360,7 @@ fi
 # A tree that is its own base (master itself, compiler/ unedited) is graded on its own reading.
 if [ -z "$PRBASE" ] && [ -n "$BASEREF" ] && [ "$BASEREF" != none ] \
   && [ "$(git rev-parse "$BASEREF" 2>/dev/null)" = "$(git rev-parse HEAD 2>/dev/null)" ] \
-  && git diff --quiet HEAD -- compiler deno.json 2>/dev/null; then
+  && git diff --quiet HEAD -- compiler package.json 2>/dev/null; then
   PRBASE="$FUEL"; PRLIVE="$LIVE_KIB"; PRALLOCS="$ALLOCS"; PRALLOCB="$ALLOC_BYTES"
   PRFROM="the tree is its own base"
   # Recorded as this commit's base entry, which ci.yml saves on a master push for the pull

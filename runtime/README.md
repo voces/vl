@@ -11,13 +11,16 @@ import { load } from "@voces/vl-runtime";
 const bytes = await (await fetch("app.wasm")).arrayBuffer();
 const vl = await load(bytes, {
   print: (line) => console.log(line), // the default
+  trap: (reason) => console.error(reason), // the default
   externs: { drawRect: (x, y, w, h) => ctx.fillRect(x, y, w, h) },
 });
 vl.exports.shout("hi"); // "hi!" for `export function shout(s: string): string`
 vl.memory?.u8(); // the current byte view of the module's memory, re-made after it grows
 ```
 
-- `print` receives each printed line, including the reason a failed runtime check traps with.
+- `print` receives each printed line.
+- `trap` receives the reason a failed runtime check traps with (`as!`, `__trap__(msg)`, a std
+  precondition), just before `load` or the call rejects.
 - `externs` supplies the module's `extern function`s and, as `WebAssembly.Global`s, its
   `extern let`/`extern const` globals. `nowMillis`, `monotonicNanos` and `entropyU64` have
   defaults. A missing extern is refused by name before the module loads. Pass a function

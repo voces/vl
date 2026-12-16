@@ -182,11 +182,7 @@ impl Palette {
     /// so a bare string prints raw on a terminal exactly as it does in a pipe.
     fn emit(self, sink: &impl Fn(&str), rendered: &str) {
         let (open, close) = self.value;
-        if open.is_empty() {
-            sink(rendered);
-        } else {
-            sink(&format!("{open}{rendered}{close}"));
-        }
+        sink(&format!("{open}{rendered}{close}\n"));
     }
 }
 
@@ -2752,6 +2748,42 @@ impl StrOut {
 /// the module fetch loop when it has imports, then `srcReset` + `srcPush`. Leaves
 /// the instance ready for a `checkSrc` / `compileSrc` / `lintSrc` call. Used by
 /// `compile_vl_located` (build/run); `check` drives its own module fetch from VL via the
+/// True when `source` spells `.name(` (blanks allowed around the name) for a `name` in
+/// [`std_embedded::HOME_METHODS`]: the call may reach `std:array` or `std:str` with no import
+/// (E11.4 step 3), so the module fetch loop is armed. A superset of the driver's token scan;
+/// mirror of `cliHasHomeMethod` (`compiler/cli_util.vl`); graded by
+/// `tests/vl/module_gate.test.vl`.
+fn has_home_method(source: &str) -> bool {
+    let b = source.as_bytes();
+    let n = b.len();
+    let blank = |c: u8| matches!(c, b' ' | b'\t' | b'\n' | b'\r');
+    let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    let mut i = 0;
+    while i < n {
+        if b[i] == b'.' {
+            let mut j = i + 1;
+            while j < n && blank(b[j]) {
+                j += 1;
+            }
+            let st = j;
+            while j < n && ident(b[j]) {
+                j += 1;
+            }
+            if j > st {
+                let name = &source[st..j];
+                while j < n && blank(b[j]) {
+                    j += 1;
+                }
+                if j < n && b[j] == b'(' && std_embedded::HOME_METHODS.contains(&name) {
+                    return true;
+                }
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
 /// True when `source` holds a backtick template literal that has a `${…}` hole.
 ///
 /// Skips `//` comments and `"…"` / `'…'` literals so a backtick written in prose
@@ -3105,17 +3137,10 @@ fn stage_program(
     // is ordinary (2,409 corpus files carry one) and must not move a program off
     // the single-source path.
     //
-    // FOUR IMPLEMENTATIONS, THREE LANGUAGES, and they must agree — a host that
-    // does not arm the loop leaves the guest asking for a module nobody fetches,
-    // and the symptom is SILENCE rather than an error:
-    //   1. `compiler/cli_util.vl`        `cliLineIsImport` / `cliHasTplHole` / `cliNeedsModules`
-    //   2. HERE (`stage_program`)        this gate + `has_template_hole`
-    //   3. `compiler/moduleGate.ts`      the shared TS copy, imported by …
-    //   4. … `lsp/src/wasmChecker.ts` (VS Code LSP + browser playground)
-    // 3 and 4 were two hand-maintained copies until they lost the `export {` arm
-    // #2182 added here; they are one module now. 1 and 2 cannot import it, so
-    // they stay MIRRORED — `tests/node/meta/module_gate_agreement.ts` is the guard:
-    // it extracts this gate's arm set from THIS SOURCE and fails when it drifts.
+    // This gate, `has_template_hole` and `has_home_method` are a mirror of
+    // `cliNeedsModules` (compiler/cli_util.vl); graded by tests/vl/module_gate.test.vl.
+    // A host that does not arm the loop leaves the guest asking for a module nobody
+    // fetches, and the symptom is silence rather than an error.
     let has_imports = source.lines().any(|l| {
         let t = l.trim_start();
         let imp = t
@@ -3127,7 +3152,8 @@ fn stage_program(
             .map(|rest| rest.trim_start().starts_with('{'))
             .unwrap_or(false);
         imp || reexp
-    }) || has_template_hole(source);
+    }) || has_template_hole(source)
+        || has_home_method(source);
     // Set when the module fetch loop stages the program: `compileSrc`/`checkSrc`
     // then run the module pipeline off the module table and never read the
     // single-source buffer, so pushing the entry source AGAIN through the
@@ -4874,12 +4900,31 @@ fn trap_report(
 /// stdout as it arrives, coloured per `palette` — which `run_cmd` resolves from
 /// `--color` and stdout's own `isatty`, so a redirected `vl run` is escape-free.
 fn run_program(engine: &Engine, bytes: &[u8], palette: Palette) -> Result<()> {
-    run_program_with(engine, bytes, |line| println!("{line}"), palette)
+    run_program_with(
+        engine,
+        bytes,
+        |text| {
+            use std::io::Write;
+            stdout_or_stop(std::io::stdout().write_all(text.as_bytes()));
+        },
+        palette,
+    )
+}
+
+/// A program's stdout write or flush that failed ends the program (STD3.6, D5.1): quietly with
+/// `EXIT_STDOUT_CLOSED` when its reader has gone, else with the reason and `EXIT_FAILED`.
+fn stdout_or_stop(r: std::io::Result<()>) {
+    let Err(e) = r else { return };
+    if e.kind() == std::io::ErrorKind::BrokenPipe {
+        std::process::exit(EXIT_STDOUT_CLOSED);
+    }
+    eprintln!("vl: cannot write the program's standard output: {e}");
+    std::process::exit(EXIT_FAILED);
 }
 
 /// `run_program` with the print destination injected: every print import emits one
-/// LINE through `sink`. The default (`run_program`) streams lines to stdout as they
-/// arrive, byte-identical to before; `vl run --batch` captures them into a per-case
+/// line, newline included, and a `std:io` stdout write its exact text, through `sink`.
+/// The default (`run_program`) streams it to stdout as it arrives; `vl run --batch` captures them into a per-case
 /// buffer instead (many programs, one process, separated outputs).
 fn run_program_with(
     engine: &Engine,
@@ -5396,6 +5441,8 @@ struct Floor {
     /// The last spawn's child CPU time in microseconds, or -1 when it was not measured.
     proc_cpu: Arc<Mutex<i64>>,
     list: Option<(StructType, ArrayType)>,
+    /// The program's output sink, the one `print` writes through: `std:io`'s stdout.
+    out: Arc<dyn Fn(&str) + Send + Sync>,
 }
 
 impl Floor {
@@ -5439,10 +5486,12 @@ const HOST_FLOOR: &[(&str, FloorFn)] = &[
     ("__proc_cpu__", floor_proc_cpu),
     ("__fs_mkdirs__", floor_fs_mkdirs),
     ("__fs_rmtree__", floor_fs_rmtree),
+    ("__fs_unlink__", floor_fs_unlink),
     ("__proc_out__", floor_proc_out),
     ("__proc_err__", floor_proc_err),
     ("__env_get__", floor_env_get),
     ("__fs_meta__", floor_fs_meta),
+    ("__io_write__", floor_io_write),
 ];
 
 include!(concat!(env!("OUT_DIR"), "/floor_sigs.rs"));
@@ -5530,6 +5579,7 @@ fn register_fs_imports(
     linker: &mut Linker<()>,
     module: &Module,
     errno: &Arc<Mutex<i32>>,
+    out: Arc<dyn Fn(&str) + Send + Sync>,
 ) -> Result<()> {
     let declared: Vec<(String, FuncType)> = module
         .imports()
@@ -5544,6 +5594,7 @@ fn register_fs_imports(
         proc_io: Arc::new(Mutex::new((Vec::new(), Vec::new()))),
         proc_cpu: Arc::new(Mutex::new(-1)),
         list: u8_list_types(module),
+        out,
     };
     for &(name, handler) in HOST_FLOOR {
         let sig = floor_sig(name);
@@ -5865,10 +5916,53 @@ fn floor_proc_exit(
         bail!("__proc_exit__: expected an i32 code");
     };
     use std::io::Write;
-    std::io::stdout().flush().ok();
+    stdout_or_stop(std::io::stdout().flush());
     finish_program_profile();
     std::io::stderr().flush().ok();
     std::process::exit(code);
+}
+
+/// `__io_write__(fd, bytes, newline)` — `bytes`, then a newline when `newline` is 1, on fd 1
+/// through the sink `print` writes (stdout, or a capture under `vl test` and `--batch`), or on
+/// fd 2 after stdout is flushed so the two streams keep call order; 0, or -errno. Any other fd
+/// writes nothing: -EBADF, never a trap.
+fn floor_io_write(
+    f: &Floor,
+    c: &mut Caller<'_, ()>,
+    args: &[Val],
+    results: &mut [Val],
+) -> Result<()> {
+    use std::io::Write;
+    let (Val::I32(fd), Val::I32(nl)) = (&args[0], &args[2]) else {
+        bail!("__io_write__: expected (i32, u8[], i32)");
+    };
+    let mut bytes = read_u8_list(c, &args[1])?;
+    if *nl == 1 {
+        bytes.push(b'\n');
+    }
+    let wrote = match *fd {
+        1 => {
+            (f.out)(&String::from_utf8_lossy(&bytes));
+            // A partial line is out now, not at the next newline: STD3.6's "at once".
+            if *nl == 0 {
+                stdout_or_stop(std::io::stdout().flush());
+            }
+            Some(Ok(()))
+        }
+        2 => {
+            stdout_or_stop(std::io::stdout().flush());
+            Some(std::io::stderr().write_all(&bytes))
+        }
+        _ => None,
+    };
+    let code = match wrote {
+        None => wasi::EBADF,
+        Some(Ok(())) => 0,
+        Some(Err(e)) => wasi_errno(&e),
+    };
+    f.set_errno(code);
+    results[0] = Val::I32(-code);
+    Ok(())
 }
 
 /// `__fs_read__(path)` — the whole file, or EMPTY with `errno` set.
@@ -6338,6 +6432,31 @@ fn floor_fs_rmtree(
         Ok(p) => match std::fs::remove_dir_all(&p) {
             Ok(()) => 0,
             Err(err) => wasi_errno(&err),
+        },
+    };
+    f.set_errno(code);
+    results[0] = Val::I32(-code);
+    Ok(())
+}
+
+/// `__fs_unlink__(path)` — remove the file or link `path`, never following a link: 0, or -errno.
+/// A directory is left in place and answers `-EISDIR` on every platform; the kind is read only
+/// after the unlink fails, where macOS answers `EPERM` and Windows "access denied".
+fn floor_fs_unlink(
+    f: &Floor,
+    c: &mut Caller<'_, ()>,
+    args: &[Val],
+    results: &mut [Val],
+) -> Result<()> {
+    let path = read_u8_list(c, &args[0])?;
+    let code = match os_path(&path) {
+        Err(code) => code,
+        Ok(p) => match std::fs::remove_file(&p) {
+            Ok(()) => 0,
+            Err(err) => match std::fs::symlink_metadata(&p) {
+                Ok(m) if m.file_type().is_dir() => wasi::EISDIR,
+                _ => wasi_errno(&err),
+            },
         },
     };
     f.set_errno(code);
@@ -6943,7 +7062,8 @@ fn parse_global_value(name: &str, ty: &ValType, is_bool: bool, raw: &str) -> Res
 /// returning the live store + instance. Instantiation RUNS the start function (the
 /// VL program's top level), which for a `*.test.vl` module is the registration pass.
 ///
-/// Every print import emits one LINE through `sink`; the sink is `Send + Sync +
+/// Every print import emits one line, newline included, through `sink`, and a `std:io`
+/// stdout write emits its exact text there too; the sink is `Send + Sync +
 /// Clone + 'static` so a test worker can point it at that worker's own capture
 /// buffer, which is what makes per-test output attribution structural rather than
 /// console-patching (each instance runs one test at a time).
@@ -7015,15 +7135,31 @@ fn instantiate_program(
         let mut buf = c.lock().unwrap();
         // Lossy, per §Validity: a string sliced off a character boundary is a legal VL
         // value and must print as U+FFFD rather than killing the program.
+        let mut line = String::from_utf8_lossy(&buf).into_owned();
+        buf.clear();
+        line.push('\n');
+        s(&line);
+    })?;
+    // A trap's reason (diagnostics.md D6.1): the same streamed bytes, written to stderr before the
+    // trap the guest raises next, after any stdout the program printed.
+    // Under `vl test` the reason is kept for the failing test's report instead.
+    let c = chars.clone();
+    linker.func_wrap("imports", "__trap_flush__", move || {
+        let mut buf = c.lock().unwrap();
         let line = String::from_utf8_lossy(&buf).into_owned();
         buf.clear();
-        s(&line);
+        if TRAP_KEEP.with(std::cell::Cell::get) {
+            TRAP_REASON.with(|r| *r.borrow_mut() = line);
+        } else {
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+            eprintln!("{line}");
+        }
     })?;
 
     // The FILESYSTEM floor, registered only for the imports this module declares — so a
     // program that touches no file pays nothing and instantiates exactly as before.
     let fs_errno: Arc<Mutex<i32>> = Arc::new(Mutex::new(0));
-    register_fs_imports(&mut linker, module, &fs_errno)?;
+    register_fs_imports(&mut linker, module, &fs_errno, Arc::new(sink.clone()))?;
 
     // The USER externs, from the module's own import section. An unprovided one fails HERE,
     // before instantiation, so the message names the function instead of arriving as
@@ -7161,11 +7297,7 @@ fn run_batch(cl: &CommandLine) -> Result<()> {
         let captured: Arc<Mutex<String>> = Arc::default();
         let sink = {
             let buf = captured.clone();
-            move |line: &str| {
-                let mut b = buf.lock().unwrap();
-                b.push_str(line);
-                b.push('\n');
-            }
+            move |text: &str| buf.lock().unwrap().push_str(text)
         };
         // Same pipeline as a single `vl run <file>`: prebuilt wasm runs directly,
         // source compiles through the seed (names on, like `compile_and_run`).
@@ -7856,7 +7988,11 @@ fn compile_and_run(
         return js_engine::run(js, &bytes);
     }
     let module = compiled.into_inner();
-    match run_compiled(run_engine, &bytes, module, |line| println!("{line}"), palette) {
+    let sink = |text: &str| {
+        use std::io::Write;
+        stdout_or_stop(std::io::stdout().write_all(text.as_bytes()));
+    };
+    match run_compiled(run_engine, &bytes, module, sink, palette) {
         Err(e) => Err(locate_invalid_module(e, session, source_path, Some(&bytes), true)),
         ok => ok,
     }
@@ -8131,16 +8267,14 @@ impl TestSink {
 
     fn writer(&self) -> impl Fn(&str) + Send + Sync + Clone + 'static {
         let sink = self.clone();
-        move |line: &str| {
+        move |text: &str| {
             if sink.stream {
                 use std::io::Write as _;
                 let mut out = std::io::stdout().lock();
-                let _ = writeln!(out, "{line}");
+                let _ = write!(out, "{text}");
                 let _ = out.flush();
             } else if sink.on.load(std::sync::atomic::Ordering::Relaxed) {
-                let mut b = sink.buf.lock().unwrap();
-                b.push_str(line);
-                b.push('\n');
+                sink.buf.lock().unwrap().push_str(text);
             }
         }
     }
@@ -8220,6 +8354,38 @@ fn parallel_map_stack<T: Send>(
         .collect()
 }
 
+thread_local! {
+    /// Set while the test runner runs a file's top level or tests on this thread: `__trap_flush__` keeps the reason in
+    /// `TRAP_REASON` for the failing test's message rather than writing it to stderr.
+    static TRAP_KEEP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static TRAP_REASON: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// Keeps trap reasons on this thread until dropped, however the test runner returns.
+struct TrapKeepGuard;
+impl TrapKeepGuard {
+    fn keep() -> Self {
+        TRAP_KEEP.with(|k| k.set(true));
+        TRAP_REASON.with(|r| r.borrow_mut().clear());
+        TrapKeepGuard
+    }
+}
+impl Drop for TrapKeepGuard {
+    fn drop(&mut self) {
+        TRAP_KEEP.with(|k| k.set(false));
+    }
+}
+
+/// `trap_text`, after the reason the guest handed `__trap_flush__` (diagnostics.md D6.1), taken.
+fn trap_text_with_reason(e: &Error) -> String {
+    let reason = TRAP_REASON.with(|r| std::mem::take(&mut *r.borrow_mut()));
+    if reason.is_empty() {
+        trap_text(e)
+    } else {
+        format!("{reason}\n{}", trap_text(e))
+    }
+}
+
 /// The one-line cause of an execution failure, for a test report, rendered by the seed
 /// (`trapCauseBuild`) from the error's facts: its text, its root cause's and a trap's kind.
 fn trap_text(e: &Error) -> String {
@@ -8258,6 +8424,7 @@ fn test_keep_instance() -> bool {
 /// What the top level prints belongs to no test: it is kept as `top_output`, the file's own
 /// block in the report, including what printed before a top-level trap.
 fn collect_test_file(engine: &Engine, file: &TestFile, stream: bool) -> TestRegistry {
+    let _keep = TrapKeepGuard::keep();
     let sink = TestSink::streaming(stream);
     let failed = |error: String| TestRegistry {
         path: file.path.clone(),
@@ -8289,7 +8456,7 @@ fn collect_test_file(engine: &Engine, file: &TestFile, stream: bool) -> TestRegi
     let (mut store, inst) =
         match instantiate_program(engine, &module, &ext_bools, sink.writer(), Palette::OFF) {
             Ok(pair) => pair,
-            Err(e) => return failed(trap_text(&e)),
+            Err(e) => return failed(trap_text_with_reason(&e)),
         };
     // A module without the protocol exports registered nothing runnable. That is
     // not an error (an empty `*.test.vl` is legal) — it reports as "no tests".
@@ -8357,6 +8524,7 @@ fn run_test_file(
     reg: &TestRegistry,
     selected: &[(usize, i32)],
 ) -> Vec<(usize, TestOutcome)> {
+    let _keep = TrapKeepGuard::keep();
     let bail_all = |msg: &str| -> Vec<(usize, TestOutcome)> {
         selected
             .iter()
@@ -8398,7 +8566,7 @@ fn run_test_file(
                 .announce(&format!("{} (top level, again)", reg.path));
             match instantiate_program(engine, module, &reg.ext_bools, sink.clone(), Palette::OFF) {
                 Ok(pair) => pair,
-                Err(e) => return bail_all(&trap_text(&e)),
+                Err(e) => return bail_all(&trap_text_with_reason(&e)),
             }
         }
     };
@@ -8465,8 +8633,9 @@ fn run_test_file(
                     }
                 }
                 if message.is_empty() {
-                    message = trap_text(&e);
+                    message = trap_text_with_reason(&e);
                 }
+                TRAP_REASON.with(|r| r.borrow_mut().clear());
                 out.push((
                     plan_idx,
                     TestOutcome {
@@ -8491,7 +8660,7 @@ fn run_test_file(
                 ) {
                     Ok(pair) => live = pair,
                     Err(e) => {
-                        let msg = format!("re-instantiating after a trap: {}", trap_text(&e));
+                        let msg = format!("re-instantiating after a trap: {}", trap_text_with_reason(&e));
                         let done: Vec<usize> = out.iter().map(|(k, _)| *k).collect();
                         for &(k, _) in selected {
                             if !done.contains(&k) {
@@ -10493,6 +10662,9 @@ static SEED_SIZE: AtomicUsize = AtomicUsize::new(0);
 const EXIT_COMPILER_BUG: i32 = 70;
 /// The program, its check or a gate failed (`cli.vl`'s `EXIT_FAILED`).
 const EXIT_FAILED: i32 = 1;
+/// `vl run` when the program's stdout was closed by its reader: 128 + SIGPIPE, what a shell
+/// reports for a process that signal ends (STD3.6).
+const EXIT_STDOUT_CLOSED: i32 = 141;
 /// An unusable command line or an unreadable input (`cli.vl`'s `EXIT_USAGE`).
 const EXIT_USAGE: i32 = 2;
 
@@ -10538,6 +10710,9 @@ fn attribute<T>(r: Result<T>, compiler: bool) -> Result<T> {
 /// last wasm call — so requiring both leaves a stale `true` unable to blame vl for
 /// a failure that never entered the compiler at all.
 fn report(err: Error) -> ! {
+    // The program's own stdout first, a `std:io` write short of a newline included, so it
+    // precedes the failure on a terminal as it does for `__trap_flush__`.
+    std::io::Write::flush(&mut std::io::stdout()).ok();
     let trap = err.chain().find_map(|c| c.downcast_ref::<Trap>()).copied();
     let compiler_bug = trap.is_some() && FAULT_IN_COMPILER.load(Ordering::Relaxed);
     // An INVALID MODULE is the other compiler bug that exits 70, and it carries its own

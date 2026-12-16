@@ -297,7 +297,7 @@ export { a, b as c } from "./mod"    // publishes `a` and `c`; `b` is NOT publis
 **Refused, by the §2.1 rule against a separate export list:** `export { x }` with no
 `from`. Since D3559 it is refused at the listed name, and when `x` is an import the
 message spells the re-export of the same binding:
-`` `export { sinF64 }` names an imported binding; re-export it with `export { sinF64 } from "std:math"` ``.
+`` `export { sin }` names an imported binding; re-export it with `export { sin } from "std:math"` ``.
 A name declared in the module is pointed at the declaration-site `export` keyword.
 
 **Ruled by the owner 2026-10-04: 1(a), 2 warn, 3(a)** ([spec

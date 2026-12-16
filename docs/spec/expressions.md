@@ -723,13 +723,47 @@ function g(a: A | null): C | null {
 }
 ```
 
-<a id="e8-7"></a>**E8.7** `as` takes a number, a `boolean` ([E8.5](#e8-5)), a union ([E8.6](#e8-6)) or a type parameter
-([E8.2](#e8-2)); any other operand is refused.
+<a id="e8-7"></a>**E8.7** `as` takes a number, a `boolean` ([E8.5](#e8-5)), a union or a record ([E8.6](#e8-6)) or a type
+parameter ([E8.2](#e8-2)); any other operand is refused.
 
 ```vl
 const s = "3"
 print(s as i32) // refused: `as` supports numeric conversions only
 ```
+
+A cast does nothing, and is refused, where its operand is neither a number nor a union and already
+has the target's type, or is a record contained in a record target (it holds every field of the target,
+and delivers to it as written): every form but `as%`, which [E8.4](#e8-4) refuses for a record.
+An upcast is written by delivery, to an annotated binding, a parameter or a return
+([records.md §T4.6](records.md#t4-6)). A number or a union cast to a type that already holds it stays legal:
+a same-type numeric cast is harmless where an alias or a platform width is in play, and a covered
+union's cast is wrong only in its result type, not in being written. An operand typed by a type parameter is not refused this way at
+an instance, where a cast is checked against the function as below; a postfix `!` with nothing to
+assert warns instead ([E8.8](#e8-8)).
+
+```vl
+type P = { x: i32, y: i32 }
+const r = { x: 1, y: 2, z: 3 }
+const p = r as! P // refused: `r` already fits `P` here, so the `as!` cast does nothing — deliver it where `P` is wanted and drop the cast
+```
+
+```vl
+type P = { x: i32, y: i32 }
+const r = { x: 1, y: 2, z: 3 }
+const p: P = r
+print(p.x) // prints 1
+```
+
+> Status: a union operand whose every member fits the target is accepted and typed as the operand
+> (D19663), and an `as!` of a union to a target that covers it is refused at emit (D19664). A
+> contained record that does not deliver as written is accepted and typed as the operand (D19666),
+> and at a generic instance it is refused at emit (D19665).
+
+> Why: A cast is for a conversion or a test that can miss. An upcast is spelled by delivery, which
+> checks a shared record whose field storage differs ([records.md §T4.5](records.md#t4-5)); a cast
+> typed as its wider target would skip that check. TypeScript's, Swift's and Flow's `as` upcast is
+> written here as an annotated binding. A cast that does nothing is refused rather than warned,
+> unlike a dead `!`, because its target names a type the reader would assume the value now has.
 
 A cast whose operand is a type parameter is checked once, against the function, except for the
 known-arm rule of [narrowing.md §N2.2](narrowing.md#n2-2), which applies at each instance. At an instance
@@ -1100,7 +1134,7 @@ steps 1 and 2 comes before a built-in method. `f` is looked up in this order:
 
 1. The names in scope in the calling module.
 2. If `x`'s type is a named type, the exports of the module that declares that type.
-3. **[planned]** If `x` is a list (`T[]` or `readonly T[]`), the exports of `std:array`; if it is
+3. If `x` is a list (`T[]` or `readonly T[]`), the exports of `std:array`; if it is
    a string, the exports of `std:str`. Re-exports count, and a function is a method of `x` when
    its `self` parameter accepts `x`. A name in scope whose `self` is declared with a first-parameter
    class disjoint from `x`'s (O1: a number, a string, a list, …) does not stop the search: after
@@ -1142,14 +1176,9 @@ print(xs.includes(2)) // prints true
 > `self` class is disjoint from the receiver's is not a candidate, so stepping past it hijacks
 > nothing.
 
-> Status: step 3 is not built (D18522). `xs.includes(2)` with no import is refused today
-> ("'includes' is not imported"); a list's and a string's std methods need their import until it
-> lands.
-
 ```vl
 const xs = [1, 2, 3]
 print(xs.includes(2)) // prints true
-// diverges: D18522
 ```
 
 <a id="e11-5"></a>**E11.5** A getter is read as `v.x` with no parentheses. It is declared
@@ -1174,7 +1203,7 @@ print(c.r) // prints 18
 2. a `self`-function `f` found by [E11.4](#e11-4)'s steps 1 and 2 (names in scope, then the named
    type's home module) whose declared `self` admits `x`'s type;
 3. a built-in method of `x`'s type (a storage operation, [std.md §STD1.3](std.md#std1-3));
-4. **[planned]** a `self`-function found by [E11.4](#e11-4)'s step 3.
+4. a `self`-function found by [E11.4](#e11-4)'s step 3.
 
 No type has both a field and a built-in method, so rungs 1 and 3 never compete. A rung-2
 function takes the call unless its `self` is declared with a first-parameter class disjoint from

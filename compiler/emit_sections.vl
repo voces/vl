@@ -1,4 +1,12 @@
+import {
+  trapFlushAssign,
+  trapFlushImport,
+  trapFlushName,
+  trapFlushReset,
+  trapReasonReserve,
+} from "./trap_flush"
 import { genericAliasFeOf, genericAliasNote } from "./generic_alias"
+import { tplIntHoleArg, tplIntoDecl } from "./tpl_hole"
 import { elabSlotRefusedKey } from "./emit_elab"
 import { refusedInstBody } from "./trap_build"
 import { fnrepLeafIdAt } from "./fnrep_decided"
@@ -115,6 +123,7 @@ import {
   irShadowBegin,
   irStartKept,
   irStartKeptDrop,
+  irThunkDemands,
   letMapHeldTy,
   rowRep,
   thunkMembersTaken,
@@ -143,6 +152,7 @@ import {
   ViewList,
   ViewRow,
   irAsFailFnCode,
+  irAtomReadersRewrite,
   irEqRepFnCode,
   irEqRepFuncType,
   irF64RemFnCode,
@@ -293,6 +303,7 @@ import {
   sigTokBareSlot,
   sigTokSlotAt,
   structLateTwinOf,
+  valueBoxVidsSet,
 } from "./emit_rep"
 import { listIsArmTag } from "./emit_plan_union"
 import {
@@ -431,6 +442,7 @@ import {
   SYNTH_CLOSURE,
   SYNTH_CONST_LIST,
   SYNTH_EMPTY_BACKING,
+  SYNTH_FMT_SCRATCH,
   SYNTH_NULL_BOX,
   SYNTH_SITE_BUF,
   SYNTH_SITE_EDGE,
@@ -538,6 +550,7 @@ import {
   fl64TypeIdx,
   fmResumeArmed,
   fmSeenFns,
+  fmtScratchLen,
   fnAddrTakenAt,
   fnDeadAsked,
   fnDeadAskedBy,
@@ -782,6 +795,7 @@ import {
   svPairOn,
   svPairs,
   svViewTy,
+  synthFmtScratchReset,
   synthNullBoxReset,
   tailCallEnd,
   tailCallIdx,
@@ -793,6 +807,7 @@ import {
   uFieldStart,
   uSinkCanon,
   uSinkFired,
+  uSinkPaired,
   uTags,
   uVarRow,
   uVarTyIx,
@@ -804,11 +819,13 @@ import {
   unionSinkBase,
   variantHeap,
   variantRowOf,
+  vbBoolIdx,
   vbF32Idx,
   vbF64Idx,
   vbI32Idx,
   vbI64Idx,
   vbV128Idx,
+  vidBoxNewEnd,
   wStray,
 } from "./emit_state"
 import {
@@ -1556,7 +1573,9 @@ export function fnFrameLayout(
   }
   uSinkFired = 0
   uSinkCanon = false
+  uSinkPaired = false
   uBoxNewEnd = -1
+  vidBoxNewEnd = -1
   tailCallEnd = -1
   tailCallIdx = -1
   tailCallVoid = false
@@ -3302,6 +3321,7 @@ function nameImports() {
     wULEB(gF32PrintIdx)
     wName("__print_f32__")
   }
+  trapFlushName()
   // The fs imports, each at the index `scanPrintUse` recorded. They sit between the print family
   // and the user functions, which is where slot order puts them, so the namemap stays strictly
   // increasing — the one hard requirement the appendix places on this subsection. `count` above
@@ -3931,6 +3951,7 @@ function emitModule(_stmts: i32[]) {
   gSynthInit = []
   gSynthAt = Map()
   synthNullBoxReset()
+  synthFmtScratchReset()
   cloAdapterCanon = Map()
   cloDeclAt = Map()
   envCacheKids = Map()
@@ -4747,6 +4768,8 @@ function scanPrintAssignImports(saw: PrintScanSaw) {
       gNeedsF32Print = true
     }
   }
+  // A trap's reason ends at its own import, after the print family and before the fs block.
+  gImports = trapFlushAssign(gImports, gNeedsAsFail || gInitAny)
   // The fs imports trail the entire print family — the four fixed entries and all three
   // conditional wide-scalar ones — so no print index ever moves, and within the block they run
   // in slot order over the used slots only (slots are append-only, so adding a syscall never
@@ -4781,6 +4804,7 @@ let scanSawPrint = false
 function scanPrintReset() {
   gImports = 0
   scanSawPrint = false
+  trapFlushReset()
   mapDeleteReset()
   gNeedsI64Print = false
   gNeedsF64Print = false
@@ -4993,7 +5017,7 @@ function scanPrintCallIntrinsic(name: string, nArgs: i32) {
   // family exactly as a `print(...)` call does — without an arm here the two streaming calls
   // land on user function indices, invalid wasm with `vl check` rc 0. Arity-gated: a bare `__trap__()` lowers to `unreachable` alone and streams nothing, so reserving for it would be four unused imports.
   if name == "__trap__" {
-    if nArgs == 1 { gImports = 4 }
+    if nArgs == 1 { gImports = trapReasonReserve() }
   }
   // `__str_from_bytes__` reserves its helper, and the packed pair and string types it names.
   if name == "__str_from_bytes__" { gNeedsStrFromBytes = true }
@@ -6222,6 +6246,7 @@ function armLeadRowOf(c: i32): i32 {
 // its super's, so both carry the id or neither does.
 function buildVidHeaps() {
   vidHeapsReset()
+  valueBoxVidsSet()
   let vi = 0
   while vi < uVarRow.length {
     const r = variantRowOf(vi)
@@ -6505,7 +6530,10 @@ function tsValueBox(rep: i32) {
   let idx = vbI32Idx
   let what = "i32 value box"
   let valtype = 127 // 0x7f i32
-  if rep == 1 {
+  if rep == 5 {
+    idx = vbBoolIdx
+    what = "boolean value box"
+  } else if rep == 1 {
     idx = vbI64Idx
     what = "i64 value box"
     valtype = 126 // 0x7e i64
@@ -6523,8 +6551,12 @@ function tsValueBox(rep: i32) {
     valtype = 123 // 0x7b v128
   }
   tsEntryAt(idx, what)
+  // One carrying its kind's tag is its own union box, under the root like a record arm.
+  const vid = vidHeapIs(idx)
+  if vid { fbSubFinalOf(uBoxIdx) }
   wU8(95) // 0x5f struct
-  wU8(1)
+  wU8(if vid { 2 } else { 1 })
+  if vid { fbVidFieldDecl() }
   wU8(valtype)
   wU8(0) // immutable
   return 0
@@ -7187,15 +7219,8 @@ function emitImportSection(n: i32, typeOffset: i32, hasStart: i32) {
     if gNeedsF32Print { ftFs = ftF32 + 1 }
     const importPayload: u8[] = []
     const imPrev = wTarget(importPayload)
-    // 4 imports normally; +1 each for `__print_i64__` / `__print_f64__` / `__print_f32__`.
-    let nImports = 4
-    if gNeedsI64Print { nImports = nImports + 1 }
-    if gNeedsF64Print { nImports = nImports + 1 }
-    if gNeedsF32Print { nImports = nImports + 1 }
-    // …and one per USED fs slot, counted from the same table the entries below iterate.
-    nImports = nImports + fsImportCount()
-    // …and one per declared extern, trailing the fs block.
-    nImports = nImports + externCount() + externGlobalCount()
+    // Every function import `scanPrintUse` gave an index, then the extern globals and the memory.
+    let nImports = gImports + externGlobalCount()
     if memImported() { nImports = nImports + 1 }
     wULEB(nImports)
     wName("imports")
@@ -7236,6 +7261,8 @@ function emitImportSection(n: i32, typeOffset: i32, hasStart: i32) {
       wU8(0)
       wULEB(ftF32)
     }
+    // `__trap_flush__` at its reserved index, sharing `__print_str_flush__`'s `() -> ()` type.
+    trapFlushImport(ftVoid)
     // The filesystem entries last, in slot order, each at the function index `scanPrintUse`
     // recorded and each carrying the functype the type section appended for it in the same loop
     // shape, so the two orders cannot diverge without both loops being edited. `emitFail` on a
@@ -7247,7 +7274,7 @@ function emitImportSection(n: i32, typeOffset: i32, hasStart: i32) {
         if fsNm == "" {
           // Record and carry on, never `return` from here: `curBuf` is bound to `importPayload` for
           // the whole of this block, and returning early would skip the `wTarget(imPrev)` that unbinds
-          // it. `emitFail` does not halt emission, so the only safe shape is a placeholder that keeps the entry count honest (written above from `fsImportCount()`) while the recorded failure unwinds the compile.
+          // it. `emitFail` does not halt emission, so the only safe shape is a placeholder that keeps the entry count honest (written above from `gImports`) while the recorded failure unwinds the compile.
           emitFail(
             "emitProgram: fs import slot has no name — the slot table and its count have drifted",
           )
@@ -7669,6 +7696,13 @@ function frameGlobalSection() {
       fbStructNew(ty)
     } else if gSynthKind[i] == SYNTH_CONST_LIST {
       wBytes(gSynthInit[i])
+    } else if gSynthKind[i] == SYNTH_FMT_SCRATCH {
+      // `u8[]` of `fmtScratchLen` zero bytes: its backing, its length and its capacity.
+      fbI32Const(fmtScratchLen)
+      fbArrayNewDefault(ba8Ty())
+      fbI32Const(fmtScratchLen)
+      fbI32Const(fmtScratchLen)
+      fbStructNew(ty)
     } else {
       fbRefNullStruct()
       fbI32Const(fnTableSlot(gSynthArg[i]))
@@ -8636,6 +8670,10 @@ function buildCodePayload(
     if hostHelperCode(hn, hentry) < 0 { return -1 }
     placeCodeEntry(codePayload, hentry, hrows, -1, -1, 3, hn)
   }
+  // A converting thunk's lowering can demand a tail helper: it is built once here and its bytes
+  // dropped, so that helper is written below and the thunks' base follows it.
+  collectCloThunks(n, 0)
+  irThunkDemands(cloThunkFes)
   // The map store and struct compare helpers the bodies above called, in the order they first
   // did; a compare helper's body can call another, which joins the list behind it.
   let tfi = 0
@@ -8679,16 +8717,9 @@ function buildCodePayload(
   while tci < cloThunkFes.length {
     const rows = emitFnSpanStart.length
     const entry: u8[] = []
-    emitCloThunkCode(entry, cloThunkFes[tci])
-    placeCodeEntry(
-      codePayload,
-      entry,
-      rows,
-      fnStmts[cloThunkFes[tci]],
-      cloThunkFes[tci],
-      0,
-      "",
-    )
+    const tfe = cloThunkFes[tci]
+    emitCloThunkCode(entry, tfe)
+    placeCodeEntry(codePayload, entry, rows, fnStmts[tfe], tfe, 0, "")
     tci = tci + 1
   }
   const nConv = setConvFnBase(gImports + fixedN + nSet + cloThunkFes.length)
@@ -8886,6 +8917,10 @@ function dfeScan(
       if nd is FuncDecl && at != self { dfeReach(live, work, slotOf[at] ?? -1) }
       let name = ""
       if nd is Ident { name = nd.identName }
+      // An integer `toString` part is built with its renderer in place (`tpl_hole.vl`).
+      if nd is Call && tplIntHoleArg(at) >= 0 {
+        dfeReach(live, work, slotOf[tplIntoDecl()] ?? -1)
+      }
       if name != "" {
         for fe in byName[dfeNameStem(name)] ?? [] { dfeReach(live, work, fe) }
         const d = identDeclOf(at)
@@ -8914,12 +8949,12 @@ function dfeArm() {
   return 0
 }
 
-// Place every held entry, replacing each function no root reaches by an `unreachable` body
-// so no index moves. Roots: the start and init functions, the exports (the host's `u8[]`
-// helpers among them), and every function
+// Place every held entry, the atom-string `$eq` rewritten first (`irAtomReadersRewrite`),
+// replacing each function no root reaches by an `unreachable` body so no index moves. Roots: the
+// start and init functions, the exports (the host's `u8[]` helpers among them), and every function
 // whose address is taken (with its thunk); a function is reached through a call one writes.
 function dfeFlush(code: ByteRope, n: i32) {
-  if !dfeOn { return 0 }
+  if !dfeOn || irAtomReadersRewrite(dfeBuf) < 0 { return 0 }
   dfeOn = false
   const nE = dfeBuf.length
   const live: i32[] = []

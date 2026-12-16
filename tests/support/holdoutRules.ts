@@ -1,5 +1,5 @@
-// The I8 holdouts' rules, shared by both test runners' readers (`tests/support/holdouts.ts` for
-// Deno, `tests/node/support/holdouts.ts` for Node): where a row lives, what a holdout's build must
+// The I8 holdouts' rules, read by `tests/node/support/holdouts.ts`
+// (`scripts/lib/holdouts.vl` is the VL reader): where a row lives, what a holdout's build must
 // say, and a test body graded as a holdout. Pure: the readers supply the rows.
 
 export const HOLDOUTS_DIR = "scripts/ir-i8-census/holdouts";

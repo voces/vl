@@ -245,7 +245,7 @@ test("wasm-checker: a defaulted numeric literal names its declaration", { skip: 
     ],
     // A literal `const` is its literal at the read, so the mismatch is the literal's own.
     ["function h(a: i32): i32 { return a }\nconst F = 2.5\nprint(h(F))\n", [
-      "constant 2.5 is a float, so i32 cannot hold it — round it first: `floor(…) as! i32`, `round(…) as! i32` or `trunc(…) as! i32`",
+      "constant 2.5 is a float, so i32 cannot hold it — round it first: `floor(…) as! i32`, `ceil(…) as! i32`, `nearest(…) as! i32` or `trunc(…) as! i32`",
     ]],
   ];
   for (const [src, want] of scalars) {
@@ -401,7 +401,7 @@ test("wasm-checker: a defaulted literal read inside a value names its declaratio
     g + "const b = 1.5\nlet w = 0\nw = b\nprint(gi(w))\n",
   );
   const wantStore = [
-    "constant 1.5 is a float, so i32 cannot hold it — round it first: `floor(…) as! i32`, `round(…) as! i32` or `trunc(…) as! i32`",
+    "constant 1.5 is a float, so i32 cannot hold it — round it first: `floor(…) as! i32`, `ceil(…) as! i32`, `nearest(…) as! i32` or `trunc(…) as! i32`",
   ];
   if (JSON.stringify(store) !== JSON.stringify(wantStore)) {
     throw new Error(
@@ -2135,23 +2135,20 @@ test("wasm-symbols: a lambda-bound value reads with its lambda's names; a functi
 
 // ── the module-arming gate through the EDITOR path ───────────────────────────
 //
-// `needsModules` (now `compiler/moduleGate.ts`, imported by `wasmChecker.ts`)
-// decides whether the editor runs the module fetch loop, and it must agree with
-// the Rust host's copy and the compiler's `cliNeedsModules`. It has TWO arms and
-// each has its own failure shape:
+// The seed's own gate (`srcNeedsModules`, compiler/cli_util.vl's `cliNeedsModules`)
+// decides whether the editor runs the module fetch loop; `wasmChecker.ts` stages the
+// entry and asks it. It has TWO arms and each has its own failure shape:
 //
 //   • a module-dependency LINE — `import { … }` or a RE-EXPORT `export { … } from
-//     "…"`. The re-export arm landed in the CLI and the Rust host in #2182 and NOT
-//     in the two TS copies, so a file whose only module syntax was a re-export got
-//     ZERO diagnostics in the editor while `vl check` reported the unresolvable
-//     import. The row below is that file.
+//     "…"`. A gate missing the re-export arm gives a file whose only module syntax is
+//     a re-export ZERO diagnostics while `vl check` reports the unresolvable import.
+//     The row below is that file.
 //   • a TEMPLATE HOLE, whose renderer is a `std:fmt` export — so the editor path
 //     has to arm the loop for a file with no `import` line in it at all.
 //
 // The shared table both arms are graded against lives in
-// `tests/fixtures/module-gate-cases.tsv`; `tests/node/meta/module_gate_agreement.ts` runs
-// it against the TS gate and checks the two mirrored copies' source, and
-// `tests/vl/module_gate.test.vl` runs it through the native `vl`.
+// `tests/fixtures/module-gate-cases.tsv`; `tests/node/module_gate_seed.ts` runs it
+// against the seed export and `tests/vl/module_gate.test.vl` through the native `vl`.
 test("wasm-checker: a re-export of a missing module is diagnosed (the `export {` arm)", { skip: ignore }, async () => {
   const checker = loadWasmChecker(SEED, log)!;
   // The gate's ONLY module syntax is the re-export. With the arm missing the
@@ -2197,6 +2194,29 @@ test("wasm-checker: a re-export of a missing module is diagnosed (the `export {`
       `an exported declaration must not arm the module loop; got: ` +
         plainExport.map((d) => d.message).join("; "),
     );
+  }
+});
+
+// The gate reads the STAGED source, so one session alternating a module file and a
+// single-source file must answer each from its own text: a gate that read the previous
+// staging would arm (or skip) the loop for the wrong file, or check the wrong source.
+test("wasm-checker: the gate answers each file from its own staging, in either order", { skip: ignore }, async () => {
+  const checker = loadWasmChecker(SEED, log)!;
+  const modular = 'export { helper } from "./nope"\nprint(1)\n';
+  const plain = 'const n: i32 = "s"\nprint(n)\n';
+  const isUnresolved = (ds: { message: string }[]) =>
+    ds.some((d) => d.message.includes("Cannot resolve import"));
+  const order = [plain, modular, modular, plain, plain, modular];
+  for (const [i, src] of order.entries()) {
+    const ds = await checker.check(src, "/proj/main.vl", noSiblings);
+    const got = ds.map((d) => d.message).join("; ") || "(none)";
+    if (src === modular ? !isUnresolved(ds) : (isUnresolved(ds) || ds.length === 0)) {
+      throw new Error(
+        `step ${i} (${src === modular ? "re-export" : "plain"}): want ${
+          src === modular ? "the unresolved re-export" : "its own type error"
+        }, got: ${got}`,
+      );
+    }
   }
 });
 
@@ -2455,5 +2475,17 @@ test("wasm-checker: a repeated object key is an error at the repeat", { skip: ig
     throw new Error(
       `want ${JSON.stringify(want)}, got: ${JSON.stringify(got)}`,
     );
+  }
+});
+
+test("wasm-symbols: a record field declaration hovers as its declared type", { skip: ignore }, async () => {
+  const checker = loadWasmChecker(SEED, log)!;
+  // The ladder's field rung answers at the field's name inside its `type` (the same rung
+  // `vl type f.vl P.x` reads), where hover used to answer nothing.
+  const src = "type P = { x: i32, s: string }\nconst p: P = { x: 1, s: \"a\" }\nprint(p.x)\n";
+  const x = await checker.hoverTypeAt(src, "/tmp/x.vl", noSiblings, 0, 11);
+  const s = await checker.hoverTypeAt(src, "/tmp/x.vl", noSiblings, 0, 19);
+  if (x !== "i32" || s !== "string") {
+    throw new Error(`want i32 and string at the field declarations, got ${x} and ${s}`);
   }
 });

@@ -18,7 +18,7 @@ import { exit, runProgram } from "std:process"
 import { getEnv } from "std:env"
 import { decodeUtf8Lossy } from "std:utf8"
 import { Utf8Error, programArgs } from "std:args"
-import { join, split } from "std:str"
+import { join, split, startsWith } from "std:str"
 import { indexOf, sort } from "std:array"
 import { toString } from "std:fmt"
 import { encodeHexI32, encodeHexI64 } from "std:bytes"
@@ -171,10 +171,43 @@ function renderEmbedded(sources: Source[]): string {
   return "\{join(TS_HEAD, "\n")}\n\{join(rows, "\n")}\n};\n"
 }
 
-function renderEmbeddedRust(sources: Source[]): string {
+function renderEmbeddedRust(sources: Source[], home: string[]): string {
   const rows: string[] = []
   for s in sources { rows.push("    (\{rustLit(s.name)}, \{rustLit(s.src)}),") }
-  return "\{join(RS_HEAD, "\n")}\n\{join(rows, "\n")}\n];\n"
+  const names: string[] = []
+  for h in home { names.push("    \{rustLit(h)},") }
+  return "\{join(RS_HEAD, "\n")}\n\{join(rows, "\n")}\n];\n\n\{join(RS_HOME_HEAD, "\n")}\n\{join(names, "\n")}\n];\n"
+}
+
+const RS_HOME_HEAD = [
+  "/// The names a `.name(` call can reach in a list's or a string's std home module (`std:array`,",
+  "/// `std:str`) with no import: a source spelling one arms the module fetch loop.",
+  "pub static HOME_METHODS: &[&str] = &[",
+]
+
+// The `self`-exports of `std:array` and `std:str`, sorted and once each: what a method call on
+// a list or a string reaches with no import (E11.4 step 3), and so what arms the module gate.
+function homeNames(table: string[][]): string[] {
+  const out: string[] = []
+  for t in table {
+    if t[0] == "recv"
+      && t.length == 7
+      && (t[2] == "std:array" || t[2] == "std:str") {
+      if out.indexOf(t[1]) < 0 { out.push(t[1]) }
+    }
+  }
+  let i = 1
+  while i < out.length {
+    let j = i
+    while j > 0 && less(out[j], out[j - 1]) {
+      const x = out[j]
+      out[j] = out[j - 1]
+      out[j - 1] = x
+      j = j - 1
+    }
+    i = i + 1
+  }
+  return out
 }
 
 // ── std's receiver-style exports ─────────────────────────────────────────────
@@ -202,8 +235,32 @@ function stdTable(sources: Source[]): string[][] {
   return rows
 }
 
-function renderStdReceivers(sources: Source[]): string {
-  const table = stdTable(sources)
+// The rows a home module (`std:array`, `std:str`) gains for its re-exports: a method call with
+// no import searches the receiver's home module, re-exports included (E11.4 step 3), so a
+// re-exported `self`-function is a home method under the home module's specifier too.
+function homeReExportRows(sources: Source[], table: string[][]): string[][] {
+  const out: string[][] = []
+  for s in sources {
+    const spec = "std:" + s.name
+    if spec == "std:array" || spec == "std:str" {
+      for ln in split(s.src, "\n") {
+        if startsWith(ln, "export { ") && ln.indexOf("} from \"") > 0 {
+          const from = ln.slice(ln.indexOf("\"") + 1, ln.length - 1)
+          for n in split(ln.slice(9, ln.indexOf(" }")), ", ") {
+            for t in table {
+              if t[0] == "recv" && t.length == 7 && t[1] == n && t[2] == from {
+                out.push([t[0], t[1], spec, t[3], t[4], t[5], t[6]])
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  return out
+}
+
+function renderStdReceivers(table: string[][]): string {
   const rows: string[] = []
   const specs: string[] = []
   const names: string[][] = []
@@ -290,7 +347,8 @@ const RECV_MID = [
   "}",
   "",
   "// Every value std declares for export, as name and specifier: what the undeclared-name",
-  "// hint offers to import. A re-export is left out, since it names the same declaration.",
+  "// hint offers to import. A re-export is left out, since it names the same declaration, except",
+  "// in a list's or a string's home module, whose re-exports are home methods (E11.4 step 3).",
   "export let stdExpName: string[] = []",
   "export let stdExpSpec: string[] = []",
   "",
@@ -326,10 +384,13 @@ function main() {
     die("usage: vl run scripts/gen-std.vl [-- --check | --hash <dir>]")
   }
   const sources = collectStdSources(STD_DIR)
+  const table = stdTable(sources)
+  for r in homeReExportRows(sources, table) { table.push(r) }
+  const home = homeNames(table)
   const outs = [
     { path: OUT_TS, text: renderEmbedded(sources) },
-    { path: OUT_RS, text: renderEmbeddedRust(sources) },
-    { path: OUT_RECV, text: renderStdReceivers(sources) },
+    { path: OUT_RS, text: renderEmbeddedRust(sources, home) },
+    { path: OUT_RECV, text: renderStdReceivers(table) },
   ]
   let stale = 0
   for o in outs {

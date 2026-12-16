@@ -879,13 +879,17 @@ print(g<Meters>(1.0) == null) // prints true
 > built, with `refuse`, at a call and through a generic that passes its type parameter on. Not built:
 > an `infer` pattern, a bounded subject ([T9.13](#t9-13)), a shape function or a passer that holds a
 > lambda or nested function, a call whose vector a hole parameter or a hole-typed lambda leaves
-> open, and a shape function as a value; each is refused as not built yet. A record literal in an
-> arm no instance takes can still fail to build.
+> open, and a shape function as a value at a reference where the check records no vector for it
+> (among them an open use, a callback whose result type is the callee's own type parameter,
+> `xs.map(sq)`, and an `if` or `match` arm) or whose body calls another shape function; each is
+> refused as not built yet. A record literal in an arm no instance takes can still fail to build.
+> A match whose value is returned takes the instance's arm, and `std:math` is written so; one bound
+> to a local, passed as an argument or under `??` still joins its arms (D19647).
 
 > Cost: an untaken arm is not built, so a match costs nothing at run time. In an arm with several
 > members (`i32 | f64 => x * 2`), an operator on a value of the scrutinee's type resolves through
 > the union at every instance, so it computes at the union even where `T` is `i32`; one arm per
-> type computes at that type. Once built, `tests/vl_scaling_shape_test.ts` case "type match: an
+> type computes at that type. Once built, `tests/vl-scaling/scaling_shape.test.vl` case "type match: an
 > untaken arm emits nothing" holds it.
 
 > Why: Each instance is compiled separately ([T9.1](#t9-1)), so the arm an instance takes is a
@@ -1064,7 +1068,7 @@ print(fill(7, { a: 0, b: 0 }).b) // prints 7
 > record under construction is one local and one assigned bit per field until it is finished,
 > and `finish r` tests the bits and builds the record once. The code grows with the fields walked,
 > at each instance. A walk over a walk name is refused, so nesting goes through a call, which the
-> instances share. Once built, `tests/vl_scaling_shape_test.ts`
+> instances share. Once built, `tests/vl-scaling/scaling_shape.test.vl`
 > case "field walk: code linear in fields" holds it.
 
 > Why: Two spellings of a record with the fields in another order are one type

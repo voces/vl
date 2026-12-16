@@ -101,7 +101,7 @@ a bot commit.
 
 A link holds when a line's parent is the previous line's published hash.
 
-The workflow proves each link before it publishes (`seed-lineage.sh --link`): `compiler/`, built
+The workflow proves each link before it publishes (`seed-lineage.vl --link`): `compiler/`, built
 from the outgoing `seed-latest` to its fixpoint, must be this run's fixpoint byte for byte. The
 run's own seed comes from the cache it shares with `ci.yml`. That cached seed is often the
 fixpoint of a master commit that publish skipped, so it is not the parent. The fixpoint does not
@@ -115,7 +115,7 @@ needs a coordinator look**: it means a published seed is not proven to descend f
 before it. `--check` reads a whole file, counts each recorded break as the start of
 a new chain, and fails on an unrecorded one.
 
-`scripts/seed-lineage.sh --verify-last` replays the newest link from the bytes of `seed-latest`
+`scripts/seed-lineage.vl --verify-last` replays the newest link from the bytes of `seed-latest`
 alone, because those are the only seed bytes that survive:
 
 1. `seed-latest`'s sha256 is the head line's published hash.

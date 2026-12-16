@@ -3,12 +3,24 @@
 // EACCES (root reads it, so that half runs only off root). And `readFileRange` seeks: over a
 // 4 MiB file no single read would materialise (the corpus's `tests/cases/std/fs-range.vl` pins
 // the edge matrix on sixteen bytes), a window holds its own offset's bytes, the last window is
-// short and the next empty, and `fileSize` tracks the file as it grows.
+// short and the next empty, and `fileSize` tracks the file as it grows. `removeFile` removes a
+// file or link and refuses a directory, a missing path and an empty one.
 
 import { expect, fail, it, toEqual } from "std:test"
 import { ProcessOutput, runProgram } from "std:process"
 import { endsWith, join, startsWith, trim, trimEnd } from "std:str"
-import { IoError, writeFile } from "std:fs"
+import {
+  EINVAL,
+  EISDIR,
+  ENOENT,
+  IoError,
+  IoResult,
+  ensureDir,
+  pathExists,
+  removeFile,
+  writeFile,
+  writeTextFile,
+} from "std:fs"
 import { decodeUtf8Lossy } from "std:utf8"
 import { scratchDir, vl, writeIn } from "./support/harness"
 
@@ -174,5 +186,42 @@ it(
     if !endsWith(second, "TOTAL 2500") {
       fail("want TOTAL 2500\ngot:\n" + second)
     }
+  },
+)
+
+function refusedWith(what: string, r: IoResult, want: i32) {
+  if r is IoError {
+    if r.code != want { fail(what + ": want errno \{want}, got " + r.msg) }
+  } else {
+    fail(what + ": want errno \{want}, got success")
+  }
+}
+
+it("std:fs: removeFile removes a file, and a link without its target", () => {
+  const d = scratchDir("fs-remove")
+  const f = d + "/f.txt"
+  if writeTextFile(f, "x") != null { fail("write " + f) }
+  const r = removeFile(f)
+  if r is IoError { fail(r.msg) }
+  if pathExists(f) != false { fail("the file is still there") }
+  if ensureDir(d + "/target") != null { fail("ensureDir") }
+  sh("ln", ["-s", d + "/target", d + "/link"])
+  const l = removeFile(d + "/link")
+  if l is IoError { fail(l.msg) }
+  if pathExists(d + "/link") != false { fail("the link is still there") }
+  if pathExists(d + "/target") != true {
+    fail("the link's target went with it")
+  }
+})
+
+it(
+  "std:fs: removeFile refuses a missing path, a directory and an empty path",
+  () => {
+    const d = scratchDir("fs-remove-refused")
+    refusedWith("missing", removeFile(d + "/missing"), ENOENT)
+    if ensureDir(d + "/sub") != null { fail("ensureDir") }
+    refusedWith("directory", removeFile(d + "/sub"), EISDIR)
+    if pathExists(d + "/sub") != true { fail("the directory was removed") }
+    refusedWith("empty", removeFile(""), EINVAL)
   },
 )

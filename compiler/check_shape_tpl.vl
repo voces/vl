@@ -2,10 +2,20 @@
 // once at the declaration, its subject read as the type it names, never as a value. Each arm is
 // entered as the owner of the deferred rows recorded in it, its obligations. Which arm an
 // instance takes is decided at its call by the discharge, never here.
-import { shapeTyTestAt, unwrapParen } from "./ast"
+import {
+  IfStmt,
+  MatchExpr,
+  P,
+  nodeAt,
+  nodeChildren,
+  shapeRowNode,
+  shapeTyTestAt,
+  unwrapParen,
+} from "./ast"
 import { cstrOwnerTop } from "./check_cstr_rows"
 import { bndArmPop, bndArmPush } from "./check_iface"
 import { elabCapKey, elabCapLive } from "./check_elab_cap"
+import { i32ListHas } from "./listutil"
 import { tErr } from "./check_relate_core"
 import { shapeArmAt, shapeElabKeyFn } from "./check_shape_record"
 import { TY_BOOL } from "./check_types"
@@ -42,5 +52,80 @@ export function shapeArmEnter(test: i32, body: i32): boolean {
 
 export function shapeArmLeave(entered: boolean) {
   if entered { bndArmPop() }
+  return 0
+}
+
+// The parent of each node under `root`, or an empty map when no type match or type test lies
+// under it, which is every value but a shape function's. One walk, without recursion.
+export function shapeArmParents(root: i32): {[i32]: i32} {
+  const par: {[i32]: i32} = Map()
+  if shapeRowNode.length == 0 { return par }
+  let any = false
+  const todo: i32[] = [root]
+  while todo.length > 0 {
+    const ix = todo.pop() ?? -1
+    if ix >= 0 && ix < P.nodes.length {
+      if shapeTyTestAt(ix) { any = true }
+      for c in nodeChildren(ix) {
+        par[c] = ix
+        todo.push(c)
+      }
+    }
+  }
+  if any { return par }
+  const none: {[i32]: i32} = Map()
+  return none
+}
+
+// The type arms enclosing node `leaf`, read up `par` (`shapeArmParents`), outermost first, as
+// (test, body) pairs: the arms a value `leaf` delivers is an obligation of.
+export function shapeArmsAbove(par: {[i32]: i32}, leaf: i32): i32[] {
+  const rev: i32[] = []
+  let c = leaf
+  let ix = par[c] ?? -1
+  while ix >= 0 {
+    const n = nodeAt(ix)
+    if n is IfStmt
+      && (c == n.ifThen || c == n.ifElse)
+      && shapeTyTestAt(unwrapParen(n.ifCond)) {
+      rev.push(n.ifCond)
+      rev.push(c)
+    } else if n is MatchExpr
+      && shapeTyTestAt(ix)
+      && i32ListHas(n.matchBodies, c) {
+      rev.push(ix)
+      rev.push(c)
+    }
+    c = ix
+    ix = par[c] ?? -1
+  }
+  const out: i32[] = []
+  let i = rev.length - 2
+  while i >= 0 {
+    out.push(rev[i])
+    out.push(rev[i + 1])
+    i = i - 2
+  }
+  return out
+}
+
+// Enters each arm of `path` (`shapeArmsAbove`), outermost first; `shapeArmsLeaveAll` takes the
+// answer.
+export function shapeArmsEnterAll(path: i32[]): i32 {
+  let n = 0
+  let i = 0
+  while i + 1 < path.length {
+    if shapeArmEnter(path[i], path[i + 1]) { n = n + 1 }
+    i = i + 2
+  }
+  return n
+}
+
+export function shapeArmsLeaveAll(n: i32) {
+  let i = 0
+  while i < n {
+    shapeArmLeave(true)
+    i = i + 1
+  }
   return 0
 }

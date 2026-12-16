@@ -1,0 +1,102 @@
+// A landing fixture for scripts/land-check.vl's tests: an origin with a PR head at
+// refs/pull/1/head, a clone of it holding a stub host and an empty seed, and a stub `gh` that
+// answers the PR clean, labelled `full`, CI green and the check runs given. Master's second commit
+// moves compiler/ (`moved`) or only std/, so the merged tree is built and graded or only checked.
+// The stub host checks clean, builds (failing with a host load error under `STUB=build-error`)
+// and loses a distilled run.
+
+import { fail } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { join } from "std:str"
+import { build, env, runIn, scratchDir } from "../../vl/support/harness"
+
+export type LandRun = { code: i32, out: string }
+
+const SETUP = join(
+  [
+    "set -e",
+    "export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t",
+    "g() { git -c commit.gpgsign=false -c init.defaultBranch=master \"$@\"; }",
+    "g init -q w",
+    "mkdir -p w/compiler w/std",
+    "echo 'print(1)' > w/compiler/entry.vl; echo x > w/std/a.vl",
+    "g -C w add -A; g -C w commit -qm m0",
+    "g -C w checkout -q -b pr; echo feat > w/feature.txt; g -C w add -A; g -C w commit -qm pr",
+    "g -C w checkout -q master",
+    "if [ \"$1\" = moved ]; then echo 'print(2)' >> w/compiler/entry.vl; else echo y >> w/std/a.vl; fi",
+    "g -C w add -A; g -C w commit -qm m1",
+    "g clone -q --bare w o.git",
+    "sha=$(g -C w rev-parse pr)",
+    "g -C o.git update-ref refs/pull/1/head \"$sha\"",
+    "g clone -q o.git c",
+    "g -C c config user.name t; g -C c config user.email t@t",
+    "mkdir -p c/scripts/vl-host/target/release c/build bin",
+    ": > c/build/vl-compiler.wasm",
+    "printf '%s\\n' \"$2\" > checks.jsonl",
+    "printf '#!/bin/sh\\ncase \"$*\" in\\n  *mergeable_state*) echo \"%s clean\" ;;\\n  *labels*) echo full ;;\\n  *check-runs*) cat \"%s/checks.jsonl\" ;;\\n  *actions/runs*) echo \"2026-01-01T00:00:00Z completed success\" ;;\\nesac\\n' \"$sha\" \"$PWD\" > bin/gh",
+    "cat > c/scripts/vl-host/target/release/vl <<'EOF'",
+    "#!/bin/sh",
+    "case \"$1\" in",
+    "  check) echo 'Found 0 errors.' ;;",
+    "  build) case \"$PWD\" in */master) exit 0 ;; esac",
+    "    [ \"$STUB\" = build-error ] || exit 0",
+    "    echo 'Stack backtrace:'; echo 'Error: unknown import __proc_spawn__' >&2; exit 1 ;;",
+    "  run) printf 'REGRESSION d1\\n  3: frame\\nruns -> NOT-RUNS: 1\\n'; exit 1 ;;",
+    "esac",
+    "exit 0",
+    "EOF",
+    "chmod 755 bin/gh c/scripts/vl-host/target/release/vl",
+  ],
+  "\n",
+)
+
+let built = ""
+
+// scripts/land-check.vl built once per test file.
+export function landWasm(): string {
+  if built == "" {
+    const s = env("VL_STD")
+    built = build(
+      s.slice(0, s.length - 4) + "/scripts/land-check.vl",
+      scratchDir("land-check-built") + "/land-check.wasm",
+      [],
+    )
+  }
+  return built
+}
+
+// The fixture in scratch directory `name`, master moving compiler/ when `moved`, the check runs
+// `checks` (one JSON object a line); its directory.
+export function landFixture(
+  name: string,
+  moved: boolean,
+  checks: string,
+): string {
+  const dir = scratchDir(name)
+  let kind = "still"
+  if moved { kind = "moved" }
+  const r = runIn(dir, ["sh", "-c", SETUP, "setup", kind, checks])
+  if r.code != 0 { fail("fixture setup failed:\n" + decodeUtf8Lossy(r.stderr)) }
+  return dir
+}
+
+// land-check on PR 1 in the fixture's clone, `stub` the stub host's mode; its exit code and output.
+export function landRun(dir: string, stub: string): LandRun {
+  const r = runIn(
+    dir + "/c",
+    [
+      "env",
+      "PATH=" + dir + "/bin:" + env("PATH"),
+      "STUB=" + stub,
+      env("VL_BIN"),
+      "run",
+      landWasm(),
+      "--",
+      "1",
+    ],
+  )
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr),
+  }
+}

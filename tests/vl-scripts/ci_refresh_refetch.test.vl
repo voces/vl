@@ -1,0 +1,49 @@
+// scripts/refresh-compiler.sh with a seed that cannot compile the source fails loud and leaves the
+// seed as it was; only --allow-refetch swaps in a fetched `seed-latest`. A silent swap built the
+// source with another compiler and passed for a fixpoint. `VL=/bin/false` fails every build at
+// once, so no compiler runs and nothing is fetched.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { IoError } from "std:fs"
+import { runProgramWith } from "std:process"
+import { env, readOrFail, scratchDir, writeIn } from "../vl/support/harness"
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+it(
+  "refresh-compiler: a seed that cannot compile the source exits 1 and is left as it was",
+  () => {
+    const dir = scratchDir("refresh-refetch")
+    const seed = writeIn(dir, "seed.wasm", "not a compiler")
+    const r = runProgramWith(
+      "bash",
+      ["scripts/refresh-compiler.sh", "--no-fuel-sidecars"],
+      {
+        cwd: root(),
+        stdin: null,
+        env: [
+          { name: "VL", value: "/bin/false" },
+          { name: "SEED", value: seed },
+          { name: "OUT", value: seed },
+        ],
+      },
+    )
+    if r is IoError { fail("could not start bash: " + r.msg) }
+    const text = decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr)
+    if r.code != 1 { fail("want exit 1, got \{r.code}:\n" + text) }
+    if text.includes("re-fetching") {
+      fail("want no re-fetch without --allow-refetch, got:\n" + text)
+    }
+    if !text.includes("--allow-refetch") {
+      fail("want the message to name --allow-refetch, got:\n" + text)
+    }
+    const kept = readOrFail(seed)
+    if kept != "not a compiler" {
+      fail("want the seed unchanged, got \"" + kept + "\"")
+    }
+  },
+)

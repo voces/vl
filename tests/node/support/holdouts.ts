@@ -1,5 +1,5 @@
 // The I8 holdouts for `node --test` (`tests/support/holdoutRules.ts`), read with `node:fs`: the
-// twin of `tests/support/holdouts.ts`. Keys are checkout-relative paths, or
+// twin of `scripts/lib/holdouts.vl`. Keys are checkout-relative paths, or
 // `tests/node/<file>.ts#<case>` for a program a test writes inline.
 import { readdirSync, readFileSync } from "node:fs";
 import { HOLDOUTS_DIR, holdoutFile, holdoutMap, holdoutTestOver } from "../../support/holdoutRules.ts";

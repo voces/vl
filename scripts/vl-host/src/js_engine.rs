@@ -173,8 +173,10 @@ fn deno_permissions(rows: &[String]) -> Vec<&'static str> {
     ]) {
         out.push("--allow-read");
     }
-    // Removing a tree reads its entries, and a spawn in a directory first stats it (the shim).
-    if any(&["__fs_rmtree__", "__proc_spawn__"]) && !out.contains(&"--allow-read") {
+    // Removing a tree reads its entries, removing a file reads its kind, and a spawn in a
+    // directory first stats it (the shim).
+    let reads = any(&["__fs_rmtree__", "__fs_unlink__", "__proc_spawn__"]);
+    if reads && !out.contains(&"--allow-read") {
         out.push("--allow-read");
     }
     if any(&[
@@ -183,6 +185,7 @@ fn deno_permissions(rows: &[String]) -> Vec<&'static str> {
         "__fs_write_from__",
         "__fs_mkdirs__",
         "__fs_rmtree__",
+        "__fs_unlink__",
     ]) {
         out.push("--allow-write");
     }

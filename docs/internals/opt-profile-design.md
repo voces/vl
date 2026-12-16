@@ -66,9 +66,9 @@ sites (`struct.new*` / `array.new*`) surviving in the module**, read out of
 | `struct-scratch-call` | `{x,y}` record built by a helper, read, discarded | 3 | **0** | **0** |
 | `list-wrapper-literal` | `[i, i+1, i+2]` built and read in the loop | 2 | **0** | **0** |
 | `list-wrapper-call` | same list, built by a helper across a call | 2 | **0** | **0** |
-| `union-box-call` | `i64 \| boolean` from a helper, `is`-narrowed in the loop | 3 | **0** | **0** |
-| `union-box-payload-read` | same, with the narrowed payload READ | 3 | 2 | **2** |
-| `union-box-branch-local` | same box via a `let` written on two SEPARATE statements | 4 | 4 | **2** |
+| `union-box-call` | `i64 \| boolean` from a helper, `is`-narrowed in the loop | 2 | **0** | **0** |
+| `union-box-payload-read` | same, with the narrowed payload READ | 2 | 2 | **2** |
+| `union-box-branch-local` | same box via a `let` written on two SEPARATE statements | 2 | 2 | **2** |
 | `list-wrapper-push` | scratch list GROWN by `.push` each trip | 3 | 3 | **2** |
 | `list-wrapper-push-reserved` | same three pushes, unconditional, so reserved (D3623) | 4 | **0** | **0** |
 
@@ -92,7 +92,10 @@ earlier than the profile's first measurement found. `union-box-branch-local` wri
 its `let` from two SEPARATE statements — an init and an assignment inside an `if` —
 so there is no merge point for a box to sink into, and it still needs `-O3` and
 still leaves two sites. §3 item 0 is where that rule is stated in full; it is the
-SITE COUNT, not whether the payload is consumed.
+SITE COUNT, not whether the payload is consumed. A scalar arm is its own box (the
+union-arms page), so these `i64 | boolean` fixtures build no separate box at all: each
+arm's one allocation is its value box carrying its tag, and the two left at every rung
+are those two arms, the data rather than any box overhead.
 
 ---
 

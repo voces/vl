@@ -115,6 +115,7 @@ const imports: VlImports = {
     __print_bool__: (_v: number) => {},
     __print_char__: (_v: number) => {},
     __print_str_flush__: () => {},
+    __trap_flush__: () => {},
     __print_i64__: (_v: bigint) => {},
     __print_f64__: (_v: number) => {},
     __print_f32__: (_v: number) => {},

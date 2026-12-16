@@ -149,7 +149,8 @@ An artifact is keyed on:
 
 - the module's own source hash;
 - the interface hash of each import, as reached by this module (`ihReachOf`), which already
-  covers the readings the check bank serves on;
+  covers the readings the check bank serves on, and each import's unfolding reading (reading 9:
+  the bodies `bodyUnfolds` admits, deep over its imports), which the inliner may copy here;
 - the whole-program facts the bodies read (design §5 need 4), each either computed from the
   key or moved to link;
 - the compiler's own hash, as the whole-compile cache keys today;
@@ -160,8 +161,15 @@ The last two, with the flavour, are `LinkFacts` (`link.vl`), written per artifac
 `O<n>.L<bytes>.D<0|1>` (`linkFactsKey`).
 
 An instance's key is (template interface hash, canonical type arguments, compiler hash).
-`iface_hash` is reused unchanged. What is new is that codegen must not read anything the key
-does not cover. Step 4 below proves that by building twice under different importers.
+The interface hash makes two promises. Reading 0 with its deep reading unchanged leaves every
+dependent's check unchanged, which is what the check bank serves on. Reading 0 and reading 9
+unchanged leave every dependent's emit unchanged, which is what this key needs: an exported body
+small enough to unfold is copied into importers, so it is part of their emit interface but not
+their check's (`compiler/unfold.vl`). The check bank does not carry reading 9: it is hashed for
+every module before the bank decides. Reading 9 is coarse, any unfolding body anywhere in the
+imports, so a per-reached-callee reading, as `ihReachOf` gives reading 0, would keep more artifacts;
+and a `--low-memory-unused` build's cross-module leaf copies are outside it (the inliner's page).
+What is new is that codegen must not read anything the key does not cover. Step 4 below proves that by building twice under different importers.
 
 ## 7. Ordered steps
 

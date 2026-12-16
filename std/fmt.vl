@@ -22,6 +22,8 @@ const digitBuf = zeroBytes(20)
 
 // Writes any i64's digits, i64 min included, at the end of `digitBuf`; answers their start.
 function i64Digits(n: i64): i32 {
+  // A value that fits 32 bits divides in 32 bits, the cheaper division.
+  if n >= I32_MIN_WIDE && n <= I32_MAX_WIDE { return i32Digits(n as% i32) }
   // The accumulator works in the NEGATIVE range, the half wide enough to hold i64 min.
   const zero: i64 = 0
   let m = n
@@ -43,17 +45,39 @@ function i64Digits(n: i64): i32 {
   return p
 }
 
+// `i64Digits` over an i32, i32 min included.
+function i32Digits(n: i32): i32 {
+  let m = if n > 0 { 0 - n } else { n }
+  let p = 20
+  while m < 0 {
+    p = p - 1
+    digitBuf[p] = 48 - (m % 10)
+    m = m / 10
+  }
+  if n == 0 {
+    p = 19
+    digitBuf[p] = 48
+  }
+  if n < 0 {
+    p = p - 1
+    digitBuf[p] = 45
+  }
+  return p
+}
+
 function renderI64(n: i64) {
   const p = i64Digits(n)
   // ASCII digits and `-` only.
   return decodeUtf8Unchecked(digitBuf, p, 20 - p)
 }
 
-// `renderI64`'s text written at `dst[p]`; answers the position after it.
-function i64Into(n: i64, dst: u8[], p: i32): i32 {
-  const s = i64Digits(n)
+// `toStringInto`'s text for an integer, allocating nothing: written at `dst[dstOff]`, answering
+// the END offset. An `i32` widens. The text is at most 20 bytes; a negative `dstOff`, or a range
+// past `dst`'s end, traps.
+export function toStringI64Into(self: i64, dst: u8[], dstOff: i32): i32 {
+  const s = i64Digits(self)
   let i = s
-  let q = p
+  let q = dstOff
   while i < 20 {
     dst[q] = digitBuf[i]
     q = q + 1
@@ -90,7 +114,7 @@ export function toString(self: i32 | i64 | boolean | f64 | f32) {
   return renderI64(self)
 }
 
-// `toString(self)`'s exact text written as bytes at `dst[dstOff]`, allocating nothing.
+// `toString(self)`'s exact text, written in place as bytes at `dst[dstOff]`.
 // Answers the END offset, `dstOff` plus the text's length (not the length). The text is
 // at most 25 bytes; a negative `dstOff`, or a range past `dst`'s end, traps.
 export function toStringInto(
@@ -105,10 +129,10 @@ export function toStringInto(
   }
   if self is i32 {
     const wide: i64 = self
-    return i64Into(wide, dst, dstOff)
+    return toStringI64Into(wide, dst, dstOff)
   }
   if self is f32 { return f32Into(self, dst, dstOff) }
-  return i64Into(self, dst, dstOff)
+  return toStringI64Into(self, dst, dstOff)
 }
 
 // This module's older spelling of `std:str`'s `padStart`: pad `self` on the left
@@ -896,7 +920,7 @@ function f64Into(x: f64, dst: u8[], p: i32): i32 {
   // A whole value below 2^53 has its exact digits as its shortest text.
   const ax = abs(x)
   if ax < 9007199254740992.0 && floor(ax) == ax {
-    return i64Into(x as! i64, dst, p)
+    return toStringI64Into(x as! i64, dst, p)
   }
   const fast = fastInto(ax, bits < 0, dst, p)
   if fast >= 0 { return fast }
@@ -923,7 +947,9 @@ function f32Into(x: f32, dst: u8[], p: i32): i32 {
     return asciiInto("Infinity", dst, p)
   }
   // A whole value below 2^24 has its exact digits as its shortest text.
-  if ax < 16777216.0 && floor(ax) == ax { return i64Into(w as! i64, dst, p) }
+  if ax < 16777216.0 && floor(ax) == ax {
+    return toStringI64Into(w as! i64, dst, p)
+  }
   return layoutDec(shortestDigits32(abs(x)), w < 0.0, dst, p)
 }
 

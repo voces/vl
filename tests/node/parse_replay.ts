@@ -167,8 +167,10 @@ const compilerGraph = (name: string, edit?: [string, string]): Graph => {
     entry: SLICE,
     dep: (k) => {
       if (edit && k === edit[0]) return edit[1];
+      // A `std:` key is served from this tree's `std/`, as every host serves it.
+      const file = k.startsWith("std:") ? `${ROOT}/std/${k.slice(4)}.vl` : k;
       try {
-        return readFileSync(k, "utf8");
+        return readFileSync(file, "utf8");
       } catch {
         return undefined;
       }

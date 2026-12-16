@@ -1,10 +1,11 @@
-// scripts/land-check-newest.jq, the filter land-check.sh holds a PR on: each check is judged by
-// its newest run on the head alone, across every check suite. A cancelled duplicate cannot
-// block, an older success cannot hide a newer red, and an unfinished newest run is not ready.
+// The check runs scripts/land-check.vl holds a PR on: each check is judged by its newest run on
+// the head alone, across every check suite. A cancelled duplicate cannot block, an older success
+// cannot hide a newer red, and an unfinished newest run is not ready. Each case lands a fixture
+// PR whose only red can be its check runs.
 
 import { fail, it } from "std:test"
 import { join, split } from "std:str"
-import { env, mustRun, scratchDir, writeIn } from "../vl/support/harness"
+import { landFixture, landRun } from "./support/land_fixture"
 
 // One check run as a JSON object; an empty `conclusion` or `completed` is null.
 function run(
@@ -31,14 +32,23 @@ function run(
     + "}"
 }
 
-// The names land-check would hold the PR on, for these check runs.
+// The names land-check holds the PR on, for these check runs: none when it lands.
 function notGreen(tag: string, runs: string[]): string[] {
-  const s = env("VL_STD")
-  const filter = s.slice(0, s.length - 4) + "/scripts/land-check-newest.jq"
-  const dir = scratchDir("land-check-newest-" + tag)
-  const input = writeIn(dir, "runs.jsonl", join(runs, "\n"))
+  const r = landRun(
+    landFixture("land-check-newest-" + tag, false, join(runs, "\n")),
+    "",
+  )
   const out: string[] = []
-  for l in split(mustRun("jq", ["-rs", "-f", filter, input]), "\n") {
+  if r.code == 0 && r.out.includes("\nREADY #1 ") { return out }
+  const at = r.out.indexOf(":\n")
+  if r.code != 1
+    || r.out.indexOf("LAND-NO: checks not green on ") != 0
+    || at < 0 {
+    fail(
+      "want LAND-OK or a checks-not-green refusal, got exit \{r.code}: " + r.out,
+    )
+  }
+  for l in split(r.out.slice(at + 2, r.out.length), "\n") {
     if l != "" { out.push(l) }
   }
   return out

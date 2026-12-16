@@ -111,6 +111,7 @@ import {
   sinkBoxNew,
 } from "./wasmEmit"
 import {
+  atomArmBoxTail,
   atomPayloadTail,
   cloDeclConstTail,
   pushRecvCastOn,
@@ -139,6 +140,8 @@ import {
   RpPrim,
   repNodeAt,
   repPackedRow,
+  scalarSelfBoxed,
+  valBlockTypeOfKind,
 } from "./emit_rep"
 import {
   ArrayLit,
@@ -3432,7 +3435,7 @@ function tagClo(r: RTagClo) {
       )
     }
     irLOpnd(id)
-    if r.tcBox { emitUnionUnboxTail(1) }
+    if r.tcBox { emitUnionUnboxTail(0) }
     fbI32Const(d)
     fbI32Bin(70) // 0x46 i32.eq
     if r.tcBox { fbIfRefNul(cloStructIdx, true) } else { fbIfRef(cloStructIdx) }
@@ -5655,9 +5658,9 @@ function printOp(r: RPrint) {
   // the null arm (`emitCallCorePrint`'s `boxNull`).
   if arm == "boxNull" { return printBoxNullOp(r, c.callArgs[0]) }
   irLOpnd(r.pnV)
-  if arm == "str" { return printStrTail() }
+  if arm == "str" { return printStrTail(r.pnFlush) }
   if arm == "atom" || arm == "nulAtom" || arm == "nulLitPin" {
-    return printAtomTail(arm, c.callArgs[0], lw.irAt)
+    return printAtomTail(arm, c.callArgs[0], lw.irAt, r.pnFlush)
   }
   return printScalarTail(arm)
 }
@@ -6836,6 +6839,15 @@ function boxOpIn(r: RToBox, p: HoleBox) {
   if lead { return holeBoxTail(p, r.bxAt, fnIx) }
   // A record arm that is its own box is the value just written; no tag or box goes round it.
   if boxPlanSelf(p, r.bxAt, fnIx) { return holeBoxTail(p, r.bxAt, fnIx) }
+  // A scalar's value box is its own box: the value waits in a local while its tag goes first.
+  if p.hbArm == "atom" && scalarSelfBoxed(p.hbKind) {
+    const vt: u8[] = [valBlockTypeOfKind(p.hbKind) as% u8]
+    const sv = irOnceSlot(vt)
+    fbLocalSet(sv)
+    if holeBoxHead(p, r.bxAt, fnIx) < 0 { return -1 }
+    fbLocalGet(sv)
+    return atomArmBoxTail(p.hbKind, false)
+  }
   if p.hbArm == "atom" || p.hbArm == "atomList" { atomPayloadTail(p.hbKind) }
   const any: u8[] = [VT_ANYREF]
   const s = irOnceSlot(any)

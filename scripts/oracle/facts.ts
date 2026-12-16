@@ -1,11 +1,11 @@
 // The checker-sourced facts the oracle reads (`adoptions.txt`, `fntys.txt`), parsed from the
-// `[check-cost]` lines `vl check` prints under `$VL_CHECK_COST=1`. No imports: both the oracle
-// (`cases.ts`, which writes the files) and the corpus oracle's shards (`casesWasmOracle.ts`, which
-// hold them fresh) read the lines through here, so the two cannot drift.
+// `[check-cost]` lines `vl check` prints under `$VL_CHECK_COST=1`. No imports. `cases.ts` writes the
+// files through here; the corpus oracle (`scripts/lib/corpus-oracle.vl`, `factsOf`) parses the same
+// lines in VL and holds every case to the committed files, so a parser drift reds it.
 // Kind: oracle
 // Siblings: scripts/oracle/cases.ts runs the interpreter over the cases and writes the files this
 // parses; oracle.ts, t25.ts and the two grids interpret or grade programs and read no checker
-// output; this one holds only the `[check-cost]` line format, so a Deno suite can import it.
+// output; this one holds only the `[check-cost]` line format.
 
 const ROOT = "tests/cases";
 

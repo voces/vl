@@ -65,6 +65,7 @@ import { emitFail } from "./emit_bytes"
 import { RClosure, repNodeAt } from "./emit_rep"
 import { IrDu, irDuOf, irDuParent, irDuUses } from "./ir_defuse"
 import { fnStmts, gOptimized } from "./emit_state"
+import { bodyUnfolds } from "./unfold"
 import {
   memAccessPlanOf,
   memAddrPlanWith,
@@ -494,7 +495,7 @@ function inlineAt(f: IrFn, bd: IlBody, i: i32): boolean {
     return false
   }
   if c.caArgs.length != g.irParams.length { return false }
-  if !memLowFoldFits(0) && !oneModule(f.irNodeAt[callId], c.caCallee) {
+  if !memLowFoldFits(0) && !oneModule(f.irNodeAt[callId], c.caCallee, g) {
     return false
   }
   const root = ilRoot[c.caCallee] ?? -1
@@ -614,15 +615,32 @@ function copyEnd(f: IrFn, callId: i32, cp: IlCopy, callee: i32): boolean {
   return true
 }
 
-// Whether call node `callAt` and the function at `fnStmts` slot `callee` belong to one module. A
-// copy of another module's body would let a body edit that keeps its interface hash change this
-// module's code, which the incremental cache would not rebuild. A build with no merge is one file.
-// The low-memory promise copies accessors across modules as it always has (PL-061).
-function oneModule(callAt: i32, callee: i32): boolean {
+// Whether call node `callAt` may hold a copy of `g`, the function at `fnStmts` slot `callee`: one
+// in its own module, or one whose body unfolds (`bodyUnfolds`) and whose IR holds no copy of a body
+// that does not, so reading 9 of the interface hash covers every body the copy carries. A build
+// with no merge is one file. The low-memory promise copies accessors across modules (PL-061).
+function oneModule(callAt: i32, callee: i32, g: IrFn): boolean {
   if callee < 0 || callee >= fnStmts.length { return false }
   const m = ufcsModOfNode(fnStmts[callee])
   if m < 0 { return ufcsModOfNode(0) < 0 }
-  return ufcsModOfNode(callAt) == m
+  if ufcsModOfNode(callAt) == m { return true }
+  return bodyUnfolds(fnStmts[callee]) && copiesUnfold(g)
+}
+
+// Whether every copy `g` holds came from a function whose body unfolds; a copy's origin is its
+// declaration's node (`irAt`).
+function copiesUnfold(g: IrFn): boolean {
+  if g.irInlOwn < 0 { return true }
+  for k, d in g.irInlStmt {
+    if d < 0 || !bodyUnfolds(d) { return false }
+  }
+  for k, d in g.irInlEff {
+    if d < 0 || !bodyUnfolds(d) { return false }
+  }
+  for k, d in g.irInlTemp {
+    if d < 0 || !bodyUnfolds(d) { return false }
+  }
+  return true
 }
 
 // Copies the call at `b[i]` of a leaf that reads a parameter twice, out of order or not at all,
@@ -1051,7 +1069,7 @@ function genAt(f: IrFn, bd: IlBody, i: i32): boolean {
     return false
   }
   if c.caArgs.length != g.irParams.length { return false }
-  if !oneModule(callSiteAt(f, callId), c.caCallee) { return false }
+  if !oneModule(callSiteAt(f, callId), c.caCallee, g) { return false }
   const gb = g.irBody
   const endId = gb[gb.length - 1]
   const gEnd = g.irNodes[endId]

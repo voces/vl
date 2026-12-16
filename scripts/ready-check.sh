@@ -47,10 +47,9 @@ step() {
   echo "$name: exit $rc ($(( SECONDS - t0 )) s)"
   LINES+=("$name: exit $rc ($(( SECONDS - t0 )) s)")
 }
-export JOBS="${JOBS:-6}" DENO_JOBS="${DENO_JOBS:-4}"
+export JOBS="${JOBS:-6}"
 step "refresh-compiler" scripts/refresh-compiler.sh
-step "corpus oracle" deno test --preload tests/support/signal_guard.ts -A --parallel \
-  tests/cases_wasm_0_test.ts tests/cases_wasm_1_test.ts tests/cases_wasm_2_test.ts tests/cases_wasm_3_test.ts tests/cases_wasm_4_test.ts tests/cases_wasm_5_test.ts
+step "corpus oracle" env VL_WASM_TOOLS= bash scripts/vl-test.sh "$VL" "$SEED" tests/vl-oracle
 step "regress.vl" "$VL" run scripts/silent-sweep/distilled/regress.vl --compiler "$SEED" -- "$SEED"
 step "witnesses --strict" "$VL" run scripts/check-filed-witnesses.vl --compiler "$SEED" -- --strict --gate \
   docs/internals/inventory docs/internals/inventory-2
@@ -86,9 +85,11 @@ fi
 if grep -q '^std/.*\.vl$' <<< "$CHANGED" && git diff "$BASE" HEAD -- 'std/*.vl' | grep -qE '^[-+]\s*export '; then
   LINES+=("std exports changed: attach the std-api-reviewer agent's verdict")
 fi
-# A changelog entry is optional (CLAUDE.md).
-if grep -qx "changelog.d/$BRANCH.md" <<< "$CHANGED"; then LINES+=("changelog.d/$BRANCH.md: present")
-else LINES+=("changelog.d/$BRANCH.md: none (optional)"); fi
+# A changelog entry is optional (CLAUDE.md); its name is the branch's with each `/` as `-`, since
+# changelog-fold reads only the folder's top level.
+ENTRY="changelog.d/${BRANCH//\//-}.md"
+if grep -qx "$ENTRY" <<< "$CHANGED"; then LINES+=("$ENTRY: present")
+else LINES+=("$ENTRY: none (optional)"); fi
 
 echo
 echo "== paste into the READY message =="

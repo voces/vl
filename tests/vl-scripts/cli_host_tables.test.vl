@@ -1,0 +1,371 @@
+// The tables the CLI's VL brain (`compiler/cli.vl`, `compiler/cli_args.vl`) and its Rust host
+// (`scripts/vl-host/src/main.rs`) each spell, held to one answer, by a source scan. 1. Exit codes:
+// `CliExit` and the `EXIT_*` consts, the host's `EXIT_*` consts (never a bare `process::exit(<n>)`;
+// one only the host decides needs no `cli.vl` const) and `docs/internals/cli-design.md` §Exit codes
+// list the same codes. 2. Value-taking flags:
+// `argsValueFlags` (the help scan) and `cliParseArgs` agree on which flags take a value.
+
+import { fail, it } from "std:test"
+import { includes, sorted } from "std:array"
+import { indexOfFrom, join, split, startsWith, trim } from "std:str"
+import { env, readOrFail } from "../vl/support/harness"
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+function src(rel: string): string { return readOrFail(root() + "/" + rel) }
+
+function isDigit(c: i32): boolean { return c >= 48 && c <= 57 }
+
+function isUpperOrUnderscore(c: i32): boolean {
+  return (c >= 65 && c <= 90) || c == 95
+}
+
+function isWord(c: i32): boolean {
+  return isDigit(c) || (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c == 95
+}
+
+function less(a: string, b: string): boolean { return a < b }
+
+function uniqSorted(xs: string[]): string[] {
+  const out: string[] = []
+  for x in xs {
+    if !includes(out, x) { out.push(x) }
+  }
+  return sorted(out, less)
+}
+
+function same(what: string, want: string[], got: string[]) {
+  const w = join(uniqSorted(want), ", ")
+  const g = join(uniqSorted(got), ", ")
+  if w != g { fail(what + "\n  want: " + w + "\n  got:  " + g) }
+}
+
+// The digits starting at `i` in `l`, or "" when there are none.
+function digitsAt(l: string, i: i32): string {
+  let k = i
+  while k < l.length && isDigit(l[k]) { k = k + 1 }
+  return l.slice(i, k)
+}
+
+type Pair = { name: string, value: string }
+
+// `const EXIT_<NAME><sep><digits>` at a line's start, where the rest must be `tail` exactly when
+// `exact` is set; null when the line is not one.
+function exitConst(
+  l: string,
+  sep: string,
+  tail: string,
+  exact: boolean,
+): Pair | null {
+  if !startsWith(l, "const EXIT_") { return null }
+  let i = 11
+  while i < l.length && isUpperOrUnderscore(l[i]) { i = i + 1 }
+  const name = l.slice(6, i)
+  if !startsWith(l.slice(i, l.length), sep) { return null }
+  const d = digitsAt(l, i + sep.length)
+  if d == "" { return null }
+  const rest = l.slice(i + sep.length + d.length, l.length)
+  if exact && rest != tail { return null }
+  return { name: name, value: d }
+}
+
+function lookup(ps: Pair[], name: string): string {
+  let v = "undefined"
+  for p in ps {
+    if p.name == name { v = p.value }
+  }
+  return v
+}
+
+// The body of the top-level function whose line starts with `head`, up to the next lone `}`.
+function body(text: string, head: string, what: string): string {
+  let at = -1
+  if startsWith(text, head) {
+    at = 0
+  } else {
+    const k = indexOfFrom(text, "\n" + head, 0)
+    if k >= 0 { at = k + 1 }
+  }
+  if at < 0 { fail(what + ": not found") }
+  const rest = text.slice(at, text.length)
+  const end = indexOfFrom(rest, "\n}\n", 0)
+  if end < 0 { fail(what + ": no closing brace") }
+  return rest.slice(0, end)
+}
+
+// Whether `l` holds `needle` with a word boundary before it and a digit right after.
+function boundedThenDigit(l: string, needle: string): boolean {
+  let from = 0
+  while true {
+    const k = indexOfFrom(l, needle, from)
+    if k < 0 { return false }
+    const before = k == 0 || !isWord(l[k - 1])
+    const e = k + needle.length
+    if before && e < l.length && isDigit(l[e]) { return true }
+    from = k + 1
+  }
+}
+
+it("exit codes: cli.vl, the host and cli-design.md list one table", () => {
+  const cli = src("compiler/cli.vl")
+  const mainRs = src("scripts/vl-host/src/main.rs")
+  const design = src("docs/internals/cli-design.md")
+  let members: string[] = []
+  let union = false
+  for l in split(cli, "\n") {
+    if !union && startsWith(l, "type CliExit = ") {
+      const rest = l.slice(15, l.length)
+      let ok = rest.length > 0
+      for c in rest.bytes() {
+        if !(isDigit(c as i32) || c == 32 || c == 124) { ok = false }
+      }
+      if ok {
+        union = true
+        for m in split(rest, "|") { members.push(trim(m)) }
+      }
+    }
+  }
+  if !union { fail("cli.vl: `type CliExit = …` not found") }
+
+  const consts: Pair[] = []
+  for l in split(cli, "\n") {
+    const p = exitConst(l, " = ", "", false)
+    if p is Pair { consts.push(p) }
+  }
+  const constValues: string[] = []
+  for p in consts { constValues.push(lookup(consts, p.name)) }
+  same("cli.vl: the EXIT_* consts against CliExit", members, constValues)
+
+  const from = indexOfFrom(design, "## Exit codes", 0)
+  const to = indexOfFrom(design, "\n## ", from + 1)
+  const doc = design.slice(from, if to < 0 { design.length } else { to })
+  const rows: string[] = []
+  for l in split(doc, "\n") {
+    if startsWith(l, "| ") {
+      const d = digitsAt(l, 2)
+      if d != "" && startsWith(l.slice(2 + d.length, l.length), " |") {
+        rows.push(d)
+      }
+    }
+  }
+  if rows.length == 0 { fail("cli-design.md: no rows under `## Exit codes`") }
+
+  const host: Pair[] = []
+  for l in split(mainRs, "\n") {
+    const p = exitConst(l, ": i32 = ", ";", true)
+    if p is Pair { host.push(p) }
+  }
+  for name in ["EXIT_FAILED", "EXIT_USAGE", "EXIT_COMPILER_BUG"] {
+    if lookup(host, name) == "undefined" {
+      fail("main.rs: `const " + name + "` not found")
+    }
+  }
+  // A code only the host decides (a run's closed stdout) has no `cli.vl` const, but the table
+  // still lists it; a code both name must agree.
+  const tableCodes: string[] = []
+  for m in members { tableCodes.push(m) }
+  for p in host {
+    const v = lookup(host, p.name)
+    const c = lookup(consts, p.name)
+    if c == "undefined" { tableCodes.push(v) }
+    else if c != v { fail(p.name + ": cli.vl " + c + ", main.rs " + v) }
+  }
+  same(
+    "cli-design.md §Exit codes against CliExit and the host's own",
+    tableCodes,
+    rows,
+  )
+  const bareHost: string[] = []
+  for l in split(mainRs, "\n") {
+    let from2 = 0
+    while true {
+      const k = indexOfFrom(l, "process::exit(", from2)
+      if k < 0 { break }
+      const d = digitsAt(l, k + 14)
+      if d != "" && k + 14 + d.length < l.length && l[k + 14 + d.length] == 41 {
+        bareHost.push(trim(l))
+        break
+      }
+      from2 = k + 1
+    }
+  }
+  if bareHost.length > 0 {
+    fail("main.rs exits with a bare code:\n  " + join(bareHost, "\n  "))
+  }
+
+  const bare: string[] = []
+  for l in split(cli, "\n") {
+    if boundedThenDigit(l, "cliExit = ") || boundedThenDigit(l, "exit = ") {
+      bare.push(trim(l))
+    }
+  }
+  if bare.length > 0 {
+    fail("cli.vl writes a bare exit code:\n  " + join(bare, "\n  "))
+  }
+})
+
+// JS `String.prototype.slice` from `a` to the end: a negative start counts from the end.
+function sliceFrom(s: string, a: i32): string {
+  let s0 = a
+  if s0 < 0 { s0 = if s.length + s0 < 0 { 0 } else { s.length + s0 } }
+  return s.slice(s0, s.length)
+}
+
+// JS `s.slice(0, b)`: a negative end counts from the end.
+function sliceTo(s: string, b: i32): string {
+  let e = b
+  if e < 0 { e = if s.length + e < 0 { 0 } else { s.length + e } }
+  return s.slice(0, e)
+}
+
+// `text` split on either "\n    } else if " or "\n    if ".
+function splitArms(text: string): string[] {
+  const a = "\n    } else if "
+  const b = "\n    if "
+  const out: string[] = []
+  let start = 0
+  let i = 0
+  while i < text.length {
+    if startsWith(text.slice(i, text.length), a) {
+      out.push(text.slice(start, i))
+      i = i + a.length
+      start = i
+    } else if startsWith(text.slice(i, text.length), b) {
+      out.push(text.slice(start, i))
+      i = i + b.length
+      start = i
+    } else {
+      i = i + 1
+    }
+  }
+  out.push(text.slice(start, text.length))
+  return out
+}
+
+// The quoted strings after each `<prefix>"` in `text` (`prefix` needing a word boundary first
+// when `bounded`); a capture is `[a-z]+` when `lowerOnly`, else up to the next quote.
+function quotedAfter(
+  text: string,
+  prefix: string,
+  bounded: boolean,
+  lowerOnly: boolean,
+): string[] {
+  const out: string[] = []
+  let from = 0
+  while true {
+    const k = indexOfFrom(text, prefix, from)
+    if k < 0 { return out }
+    from = k + 1
+    if bounded && k > 0 && isWord(text[k - 1]) { continue }
+    let i = k + prefix.length
+    const s = i
+    while i < text.length && text[i] != 34 {
+      if lowerOnly && !(text[i] >= 97 && text[i] <= 122) { break }
+      i = i + 1
+    }
+    if i > s && i < text.length && text[i] == 34 {
+      out.push(text.slice(s, i))
+      from = i + 1
+    }
+  }
+}
+
+// Whether `text` holds `i = i + 1` with word boundaries round it.
+function stepsI(text: string): boolean {
+  const n = "i = i + 1"
+  let from = 0
+  while true {
+    const k = indexOfFrom(text, n, from)
+    if k < 0 { return false }
+    const e = k + n.length
+    if (k == 0 || !isWord(text[k - 1]))
+      && (e >= text.length || !isWord(text[e])) {
+      return true
+    }
+    from = k + 1
+  }
+}
+
+type SubFlags = { sub: string, flags: string[] }
+
+// The flags each subcommand's `cliParseArgs` arm takes a value for.
+function vlValueFlags(): SubFlags[] {
+  const parse = body(
+    src("compiler/cli.vl"),
+    "function cliParseArgs()",
+    "cliParseArgs",
+  )
+  const loop = parse.slice(indexOfFrom(parse, "let i = 1", 0), parse.length)
+  const arms = splitArms(loop)
+  const out: SubFlags[] = [
+    { sub: "check", flags: [] },
+    { sub: "fmt", flags: [] },
+    { sub: "test", flags: [] },
+    { sub: "type", flags: [] },
+  ]
+  let w = 1
+  while w < arms.length {
+    const whole = arms[w]
+    w = w + 1
+    const close = indexOfFrom(whole, "\n    }", 0)
+    const arm = if close < 0 { whole } else { whole.slice(0, close) }
+    const open = indexOfFrom(arm, "{\n", 0)
+    const cond = sliceTo(arm, open)
+    if !stepsI(sliceFrom(arm, open)) { continue }
+    const subs = quotedAfter(cond, "sub == \"", false, true)
+    const flags = quotedAfter(cond, "a == \"", true, false)
+    if flags.length == 0 { fail("no flag in arm: " + cond) }
+    for o in out {
+      if subs.length == 0 || includes(subs, o.sub) {
+        for f in flags { o.flags.push(f) }
+      }
+    }
+  }
+  return out
+}
+
+function scanValueFlags(sub: string): string[] {
+  const fn = body(
+    src("compiler/cli_args.vl"),
+    "function argsValueFlags(",
+    "argsValueFlags",
+  )
+  const head = "if cmd == \"" + sub + "\" {"
+  let from = 0
+  while true {
+    const k = indexOfFrom(fn, head, from)
+    if k < 0 { fail("argsValueFlags: no \"" + sub + "\" arm") }
+    from = k + 1
+    let i = k + head.length
+    while i < fn.length
+      && (fn[i] == 32 || fn[i] == 10 || fn[i] == 9 || fn[i] == 13) {
+      i = i + 1
+    }
+    if !startsWith(fn.slice(i, fn.length), "return [") { continue }
+    const s = i + 8
+    const e = indexOfFrom(fn, "]", s)
+    if e < 0 { continue }
+    return quotedAfter(fn.slice(s, e), "\"", false, false)
+  }
+}
+
+it("value-taking flags: argsValueFlags agrees with cliParseArgs", () => {
+  const vl = vlValueFlags()
+  if !includes(vl[0].flags, "--severity") {
+    fail("the cliParseArgs scan lost `--severity`; it is broken")
+  }
+  for o in vl {
+    const scan: string[] = []
+    for f in scanValueFlags(o.sub) {
+      if !(o.sub == "test" && f == "--extern") { scan.push(f) }
+    }
+    same(
+      "`vl " + o.sub + "`: argsValueFlags against cliParseArgs",
+      o.flags,
+      scan,
+    )
+  }
+})
