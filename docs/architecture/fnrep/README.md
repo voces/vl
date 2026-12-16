@@ -542,7 +542,7 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
 - `compiler/ir_fnrep.vl:readersCheck`: every node of a re-typed class must read the class's
   storage through `scopeTyAt`, and in an unkeyed frame in its column too, or the build fails as an
   internal compiler error.
-- `scripts/fnrep-holds-check.sh` ratchets held classes by reason against the change's base. A hold
+- `scripts/fnrep-holds-check.vl` ratchets held classes by reason against the change's base. A hold
   is a class whose storage the hold keeps from the decision: an agreeing class (its decided storage
   is today's at every place, `compiler/ir_fnrep.vl:decAgreeing`) keeps nothing, so it counts under
   no reason but `held-agrees-moved` (`compiler/fnrep_shadow.vl:heldNet`). `scripts/late-demands.vl` ratchets late tag rows; and
@@ -756,7 +756,11 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   finds the members on a tagged type, not the class the decision decided at the node. A call through
   an alias of a declared function (`const g = less; g(a, b)`) is such a class and makes an indirect
   call. Removed by FNREP R4-4 and R4-5a, when the key carries no storage and the cross reads the
-  decided class. Over `tests/cases` (`scripts/fnrep-shadow.vl --holds`, 2026-12-16) the hold keeps
+  decided class. R4-4 follows R4-6: a key by signature alone shares one instance among calls
+  handing disjoint sets, so their join must be a class the check decides, every argument handed to
+  one instance's parameter in one class. A binding at the union of the handed sets
+  (`compiler/emit_elab.vl:elabKeySetsJoin`) is a set no decision decided, refused where its
+  members' results differ (regress.vl −5, corpus oracle −59). Over `tests/cases` (`scripts/fnrep-shadow.vl --holds`, 2026-12-16) the hold keeps
   2640 classes: 2484 with no re-typed container and 123 in a keyed container, both held because an
   instance is keyed by its set's storage, and 33 whose set a place of no decided class carries,
   in 11 of 12 programs a class no creation reaches (generic and hole-function values, a flow

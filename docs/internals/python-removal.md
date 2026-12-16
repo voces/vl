@@ -42,7 +42,7 @@ the oracle of its `tests/vl_*_port_test.ts` and goes with that test's oracle hal
 | - | `plumb-shape cost`, `filed witnesses`, `capability probes`, `distilled corpus`, `baseline freshness`, `survey measurements`, `interp budget`, `sentinel-index budget` | ported on master; `plumb-shape-cost.py`, `survey-regrade.py`, `check-filed-witnesses.py` and `distilled/{regress,index,redistil}.py` (+ `gradecensus.py`) deleted | done: `distilled/cellmap.py` is deleted (`loadCells`/`dumpCells`), and `corpuscmp.py`, `grade.py` and `profile-rank.py` are deleted for their VL ports (rows below) |
 
 Rows 1-5 are done and `ratchet.py` is deleted. The four inline python heredocs in shell are
-done (T3): `mono-tyaram-grid.sh` generates its cells with `scripts/mono-tyaram-cells.vl` (the 261
+done (T3): `mono-tyaram-grid.vl` generates its cells with `scripts/mono-tyaram-cells.vl` (the 261
 cells are byte-identical to the Python's), `scripts/perf/seed-sections.sh` (removed in #11801; in git history) calls
 `scripts/perf/seed-sections.vl` (removed in #11801; in git history), `scripts/run-lint-diff.sh` (removed in #11798; in git history) splices the source with `sed -z`, and
 `bench/run.sh` reads each `meta.json` with `bench/meta.vl` and writes its report with
@@ -50,7 +50,7 @@ cells are byte-identical to the Python's), `scripts/perf/seed-sections.sh` (remo
 now unreferenced by it), so `results.json` and `summary.md` have no `python` members from the next
 sweep on.
 Rows 1-5 are done and `ratchet.py` is deleted. The inline python heredocs are gone too: the
-`mono-tyaram-grid.sh` generator is `scripts/mono-tyaram-cells.vl`, the `bench/run.sh` report is
+`mono-tyaram-grid.vl` generator is `scripts/mono-tyaram-cells.vl`, the `bench/run.sh` report is
 `bench/report.vl` (meta reading and string escaping are `jq`), `run-lint-diff.sh` splices with
 sed and awk, and `seed-sections.sh` calls `scripts/perf/seed-sections.vl`.
 

@@ -934,10 +934,6 @@ function g(n: i32): string {
 print(g(1)) // prints int
 ```
 
-> Status: a `null` arm beside literal arms sends the `match` to member types and refuses the
-> literals (D19682), and a type parameter narrowed from a nullable refuses literal arms its
-> un-narrowed spelling takes (D19683).
-
 <a id="s7-5"></a>**S7.5** Over an `i32` or `i64` scrutinee the patterns are integer literals of its type,
 negative ones included, and the `_` arm is required. `0x10` and `16` are the same pattern.
 
