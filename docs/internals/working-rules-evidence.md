@@ -110,7 +110,7 @@ The parts, and what each is for:
    own gate, extracting the list FROM ci.yml at run time so the two files cannot drift
    (`tests/ci_seed_coverage_test.ts` guards the anchor). Nine green local gates on a branch
    that broke exactly those files is how #2105 merged red — hence the tenth gate.
-3. `scripts/native-fixpoint.sh` and `scripts/lint-self.sh`, plus **`deno lint`** if the
+3. `scripts/native-fixpoint.vl` and `scripts/lint-self.sh`, plus **`deno lint`** if the
    change touches a `.ts` file — CI runs it as its own step, `lint-self.sh` does NOT cover it
    (that one lints the VL module graph and runs `vl fmt --check`), so a `.ts` edit can pass
    every other gate here and still fail CI. Two rules bite in practice: `no-import-prefix`

@@ -577,7 +577,7 @@ column that matters is not "did it redden" but **which instrument reddened**.
 **P1 is the finding.** An identity table that conflates two distinct identifiers is the exact
 failure mode this whole arc has to be safe against, and **every standing instrument was blind
 to it**: the poisoned compiler compiles itself, IS A FIXPOINT OF ITSELF (so
-`native-fixpoint.sh`'s stage3 == stage4 passes), produces byte-identical output for all 1,713
+`native-fixpoint.vl`'s stage3 == stage4 passes), produces byte-identical output for all 1,713
 corpus files on all six channels, and passed all 3,608 tests the suite then had. The only trace it left was that
 the compiler it builds from the compiler's own source is 14 bytes different from the good
 one — which no gate compares, because on a branch the compiler is *supposed* to change.

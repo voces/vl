@@ -99,7 +99,7 @@ build_from_pair() {
   [ "$("$VL" run "$pair/hello.vl" --compiler "$pair/stage4.wasm" 2>&1)" = 42 ] || { echo "stage4 fails the sanity run"; return 1; }
   cp "$pair/stage4.wasm" "$SEED.gate-tmp" && mv "$SEED.gate-tmp" "$SEED" || return 1
   rm -f "$SEED".*.cwasm
-  VL="$VL" scripts/warm-seed.sh "$SEED" && VL="$VL" scripts/record-seed-provenance.sh "$SEED" || return 1
+  VL="$VL" scripts/warm-seed.sh "$SEED" && VL="$VL" "$VL" run scripts/record-seed-provenance.vl --compiler "$SEED" -- "$SEED" || return 1
   echo "built $SEED ($(wc -c < "$SEED") bytes) as the self-compile pair's stage 4"
 }
 # `--fast` skips the `self-compile pair` row, so the pair's two self-compiles buy it nothing: it

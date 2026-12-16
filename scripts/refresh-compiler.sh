@@ -3,7 +3,7 @@
 # compiler/*.vl source by SELF-COMPILING with the existing healthy seed (~40s).
 # The native-fixpoint gate (stage3 == stage4) proves the refreshed seed is a
 # faithful fixed point, so it is a drop-in for every consumer (`vl … --compiler`,
-# the native test suites, native-fixpoint.sh).
+# the native test suites, native-fixpoint.vl).
 # Kind: seed
 #
 # Iteration loop this enables: edit compiler/*.vl → `scripts/refresh-compiler.sh`
@@ -14,7 +14,7 @@
 # MISSING-SEED FALLBACK: with no seed present, this fetches the rolling
 # `seed-latest` release (scripts/fetch-seed.sh) and falls THROUGH to the
 # self-compile step. The fetched seed may be one master push stale — fine: it
-# need only be new enough to compile current source, and native-fixpoint.sh
+# need only be new enough to compile current source, and native-fixpoint.vl
 # re-proves the refreshed result. (Pass --no-fallback to fail on a missing seed
 # too, e.g. in an environment with no network.)
 #
@@ -33,7 +33,7 @@
 # after a sanity run, so an interrupted/broken build never clobbers a good seed.
 #
 # --prove-fixpoint: additionally prove the SHIPPED seed is a self-compilation
-# fixed point (the same witness native-fixpoint.sh produces: an observed
+# fixed point (the same witness native-fixpoint.vl produces: an observed
 # `compile(X, source) == X` byte-equality), climbing a ladder that stops at the
 # first self-reproducing stage:
 #
@@ -50,7 +50,7 @@
 # fixed point.
 #
 # --optimized: after the fixpoint is placed, keep it at build/vl-compiler.fixpoint.wasm and make
-# the WORKING seed its published form (scripts/optimize-seed.sh: binaryen 130 `-O`, inlining off,
+# the WORKING seed its published form (scripts/optimize-seed.vl: binaryen 130 `-O`, inlining off,
 # refused unless it compiles the compiler back to the fixpoint byte for byte). With
 # --prove-fixpoint each rung past the first compiles with the optimized form of its input, so the
 # rung that closes the ladder is that back-compile; CI's `seed-fixpoint` job proves the plain
@@ -62,7 +62,7 @@
 # loudly on a machine without binaryen and keeps the plain seed, never silently.
 #
 # --native: also derive build/vl-compiler.native.<sha>.wasm, the NATIVE form of the fixpoint the
-# working seed stands for (scripts/optimize-seed.sh --native: binaryen 130 `-O3` with inlining,
+# working seed stands for (scripts/optimize-seed.vl --native: binaryen 130 `-O3` with inlining,
 # refused unless it compiles the compiler back to that fixpoint byte for byte: `--prove-fixpoint`
 # after a codegen change), named by the SHA-256 of the working seed it replaces. The native host
 # compiles with it while that is the working seed's SHA-256 (docs/architecture/README.md §6);
@@ -274,7 +274,7 @@ rung_seed() {
     local o="$WORK/opt-$(basename "$1")"
     if [ ! -s "$o" ]; then
       VL_WASM_OPT="$(scripts/fetch-binaryen.sh)/wasm-opt" VL="$VL" \
-        scripts/optimize-seed.sh --opt-only "$1" "$o" >&2 || return 1
+        "$VL" run scripts/optimize-seed.vl --compiler "$SEED" -- --opt-only "$1" "$o" >&2 || return 1
     fi
     echo "$o"
   else
@@ -345,7 +345,7 @@ if [ "$PROVE" = 1 ]; then
         echo "ERROR: NO FIXPOINT — compile(next2) != next2 even though next2 was" >&2
         echo "  compiled by a compiler built from current source. The compiler's" >&2
         echo "  output depends on more than its source (nondeterminism or state" >&2
-        echo "  leakage) — debug with scripts/native-fixpoint.sh." >&2
+        echo "  leakage) — debug with scripts/native-fixpoint.vl." >&2
         exit 1
       fi
       echo "compile(next2) == next2 — next2 is the fixpoint (3 compiles)"
@@ -417,7 +417,8 @@ if [ "$OPTIMIZED" = 1 ]; then
     echo "compile($(basename "$PROVEN_OPT")) == fixpoint, proven by the ladder's last rung"
     cp "$PROVEN_OPT" "$WORK/optimized.wasm"
   else
-    VL_WASM_OPT="$(scripts/fetch-binaryen.sh)/wasm-opt" VL="$VL" scripts/optimize-seed.sh "$FIX" "$WORK/optimized.wasm"
+    VL_WASM_OPT="$(scripts/fetch-binaryen.sh)/wasm-opt" VL="$VL" \
+      "$VL" run scripts/optimize-seed.vl --compiler "$FIX" -- "$FIX" "$WORK/optimized.wasm"
   fi
   printf '%s %s\n' "$(basename "$FIX")" "$(sha256sum "$FIX" | cut -d' ' -f1)" > "$OUT.optimized.refresh-tmp"
   mv "$OUT.optimized.refresh-tmp" "$OUT.optimized"
@@ -436,7 +437,7 @@ if [ "$NATIVE" = 1 ]; then
   if [ "$OPTIMIZED" = 1 ]; then cp "$FIX" "$WORK/plain.wasm"; else cp "$OUT" "$WORK/plain.wasm"; fi
   NATIVE_OUT="$NATIVE_STEM.$(sha256sum "$WORK/working.wasm" | cut -d' ' -f1).wasm"
   VL_WASM_OPT="$(scripts/fetch-binaryen.sh)/wasm-opt" VL="$VL" \
-    scripts/optimize-seed.sh --native "$WORK/plain.wasm" "$WORK/native.wasm"
+    "$VL" run scripts/optimize-seed.vl --compiler "$WORK/plain.wasm" -- --native "$WORK/plain.wasm" "$WORK/native.wasm"
   cp "$WORK/native.wasm" "$NATIVE_OUT.refresh-tmp" && mv "$NATIVE_OUT.refresh-tmp" "$NATIVE_OUT"
 fi
 
@@ -472,7 +473,7 @@ rm -f "$OUT".cwasm "$OUT".*.cwasm
 # verify behaviourally never by timestamp. `scripts/seed-provenance.vl` recomputes the same
 # fold over the working tree, so a tool grading against a seed can refuse when they differ.
 # A miss here is LOUD, not a note: a seed shipped with no sidecar is provenance-blind and
-# grades against whatever tree is checked out. `record-seed-provenance.sh` runs that VL script
+# grades against whatever tree is checked out. `record-seed-provenance.vl` runs that VL script
 # with the seed just built ($OUT exists and is warm here); `set -e` carries its refusal out.
-VL="$VL" "$(dirname "$0")/record-seed-provenance.sh" "$OUT"
+VL="$VL" "$VL" run scripts/record-seed-provenance.vl --compiler "$OUT" -- "$OUT"
 echo "refreshed $OUT ($(wc -c < "$OUT") bytes) from current compiler/*.vl; compiled forms warm in $("$VL" seed --cache-dir 2>/dev/null || echo 'no seed cache')"

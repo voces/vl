@@ -493,9 +493,9 @@ const v: i32[] | string[] = [] // refused: an empty list delivered to `i32[] | s
 > value, chose it ([T3.6](#t3-6)). TypeScript narrows an assigned `1` to `1` in `1 | 2 | bigint`;
 > it reduces `1 | 2 | number` to `number`, as VL absorbs `1 | 2 | i32` into `i32`.
 
-> Status: an integer literal arm of a value `if` or `match`, an element of a list literal, and a
-> radix literal whose value depends on its width land at the wider number member, not their
-> literal member (D19695).
+> Status: a radix literal whose value depends on its width is not read at a literal member's
+> width: `0xFFFFFFFF` into `4294967295 | f64` lands at the `f64` member (D19707). A `??` default and a
+> list element beside a spread land at the number member (D19718).
 
 <a id="t3-2"></a>**T3.2** A string literal, an integer literal (a negated one included), `true` and `false`
 are also types, each with the one value it spells. A union of literal types is VL's enumeration. There is no separate `enum`.
@@ -692,12 +692,35 @@ to it: `i32` beside `2.5` is `f64`, and beside `3000000000` is `i64`. Where no s
 exists, the two types are members of the join: `i64` beside `2.5` is `i64 | f64`. At a destination
 each arm is delivered to it ([expressions.md §E13.2](expressions.md#e13-2)), so these join types
 apply where there is none. The door is one-way: a member join would change what `k` below prints.
+At a destination an integer literal arm is delivered alone only onto a member that is its literal
+type (a literal member, [T3.1](#t3-1)); otherwise it takes the join's number, as the same join
+bound to a `const` first does, while a typed arm is delivered at the member its own type selects
+([T3.1](#t3-1)). A numeric `else if` link, and a numeric value `if` or `match` that is an arm's
+value, is a join of its own: it has the type it would have bound to a `const` first, and that
+value is delivered as one. This door is one-way: landing a literal arm at its own number would
+change what `y is f64` prints below.
 The rule is the same in every join form. A numeric union is delivered to one numeric type only when
 the conversion is exact for every member. Arithmetic on a numeric union is specified in
 [expressions.md](expressions.md).
 
 > Status: an `f32` beside a float literal `f32` cannot hold keeps `f32` as a member:
-> `if c { x } else { 1e40 }` with `x: f32` is `f32 | f64`, not `f64` (D18742).
+> `if c { x } else { 1e40 }` with `x: f32` is `f32 | f64`, not `f64` (D18742). A join of `f32` and `f64` arms
+> is not delivered arm by arm (D19720), a `match` of them takes the first arm's float (D19721),
+> and a list literal's integer element beside a typed float lands on its own number member (D19722).
+> An all-literal join (`if c { 1 } else { 2.5 }`) delivered to `i32 | f64` lands its integer literal
+> at `i32`, not the join's `f64` (D19723).
+
+```vl
+function run(r: f64 | null, k: i32) {
+  const x: 1 | 2 | f64 = if r != null { r } else { 1 } // 1 is a member: it lands there
+  print(x is 1) // prints true
+  const y: i32 | f64 = if r != null { r } else { 7 } // 7 takes the join's f64
+  print(y is f64) // prints true
+  const z: i64 | f64 = if r != null { r } else { k } // a typed arm lands at its own member
+  print(z is i64) // prints true
+}
+run(null, 3)
+```
 
 ```vl
 function f(c: boolean, x: f32): f32 {

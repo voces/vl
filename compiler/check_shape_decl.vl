@@ -55,7 +55,6 @@ import {
   nodeChildren,
   nodeToks,
   shapeInferRows,
-  shapeNullInferPat,
   shapeRowAdd,
   shapeRowKind,
   shapeRowNode,
@@ -74,7 +73,6 @@ import { bindProgram } from "./bind"
 import { nodePos } from "./fmt_util"
 import { i32ListHas, strListHas } from "./listutil"
 import { identDeclOf, memberDeclOf } from "./symbols"
-import { cwEnclosingFnOf } from "./check_write_scan"
 
 const TEST_PLACE_MSG = "`T is X` is allowed only as the condition of an `if` or `else if`"
 const INFER_MSG = "`infer` binds only in the pattern of a type match or a type test"
@@ -144,7 +142,6 @@ export function shapeDeclReset() {
   shapeVars = []
   shapeVarWalk = []
   shapeFnStack = []
-  shapeInferScope = []
   shapeWalkDepth = 0
   rsNames = []
   rsDecls = []
@@ -443,9 +440,7 @@ function shapeTplChecked(body: i32): boolean {
       const k = shapeRowKind[r]
       if k == SHAPE_WALK || k == SHAPE_REC || k == SHAPE_FIELD { return false }
       // A type test's pattern binds in its branch only, which no arm entry tells apart yet.
-      if k == SHAPE_INFER
-        && (!shapeNullInferPat(shapeRowNode[r])
-          || shapeRowOf(shapeRowNode[r], SHAPE_TEST) >= 0) {
+      if k == SHAPE_INFER && shapeRowOf(shapeRowNode[r], SHAPE_TEST) >= 0 {
         return false
       }
       const subj = k == SHAPE_MATCH || k == SHAPE_TEST
@@ -544,7 +539,6 @@ function shapeDeclCheck(n: FuncDecl, fnIx: i32, ownRow: {[i32]: i32}) {
   shapeVars = []
   shapeVarWalk = []
   shapeFnStack = []
-  shapeInferScope = []
   shapeWalkDepth = 0
   shapeVisitFn(n, fnIx, ownRow)
   return 0
@@ -670,9 +664,8 @@ function shapeVisitChain(head: i32, ownRow: {[i32]: i32}): i32 {
         shapeInferOwn(c.ifCond)
         if !shapeBounded(r) { open = shapeRowSubj[r] }
         shapeRefuseOwn(c.ifThen)
-        const scope = shapeInferShadow(c.ifCond)
+        shapeInferTwice(c.ifCond)
         shapeVisit(c.ifThen, ownRow)
-        shapeInferScopeTrim(scope)
       } else {
         shapeVisit(c.ifCond, ownRow)
         shapeVisit(c.ifThen, ownRow)
@@ -710,19 +703,12 @@ function isObjOf(ix: i32): i32 {
   return -1
 }
 
-// The `infer` names the arms being visited bind, outermost first.
-let shapeInferScope: string[] = []
-
-// Refuses each `infer` name pattern `pat` binds twice, or that reuses a type parameter of the
-// function the pattern is in or of one enclosing it, or an enclosing arm's `infer` name (T9.11),
-// then adds them to the scope; answers the scope's length before, for `shapeInferScopeTrim`.
-function shapeInferShadow(pat: i32): i32 {
-  const was = shapeInferScope.length
-  const fnIx = if shapeFnStack.length > 0 { shapeFnStack[shapeFnStack.length - 1] } else { -1 }
+// Refuses each `infer` name pattern `pat` binds twice: one scope binds a name once (S3.3). A name
+// a type parameter or an enclosing arm already binds is hidden in the arm (T9.11).
+function shapeInferTwice(pat: i32) {
   const own: string[] = []
   for r in shapeInferRows(pat) {
     const nm = shapeRowTy[r]
-    const owner = shapeTyParamOwner(fnIx, nm)
     if strListHas(own, nm) {
       shapeErr(
         "`"
@@ -730,58 +716,16 @@ function shapeInferShadow(pat: i32): i32 {
           + "` is bound twice in this pattern; give each `infer` its own name",
         pat,
       )
-    } else if owner != "" {
-      shapeErr(
-        "`infer "
-          + nm
-          + "` reuses the type parameter `"
-          + nm
-          + "` of "
-          + owner
-          + "; give the `infer` name its own name",
-        pat,
-      )
-    } else if strListHas(shapeInferScope, nm) {
-      shapeErr(
-        "`infer "
-          + nm
-          + "` reuses the `infer` name an enclosing arm binds"
-          + "; give the `infer` name its own name",
-        pat,
-      )
     }
     own.push(nm)
   }
-  for nm in own { shapeInferScope.push(nm) }
-  return was
-}
-
-function shapeInferScopeTrim(len: i32) {
-  while shapeInferScope.length > len { shapeInferScope.pop() }
   return 0
 }
 
-// The function, `` `name` `` or "this function", whose type parameter `nm` is: `fnIx` or one
-// enclosing it; "" for none.
-function shapeTyParamOwner(fnIx: i32, nm: string): string {
-  const seen: i32[] = []
-  let f = fnIx
-  while f >= 0 && f < P.nodes.length && !i32ListHas(seen, f) {
-    seen.push(f)
-    const fd = nodeAt(f)
-    if fd is FuncDecl && strListHas(fd.fnTyParams, nm) {
-      return if fd.fnName != "" { "`" + fd.fnName + "`" } else { "this function" }
-    }
-    f = cwEnclosingFnOf(f)
-  }
-  return ""
-}
-
-// In a built `(infer U) | null` arm `body` of pattern `pat`, refuses a call that writes `U` as a
-// type argument, which the instance's substitution does not bind yet (D19684), and a value test
-// against `U`, whose fact at a key the discharge does not record yet (D19688).
+// In a built `(infer U) | null` arm `body` of pattern `pat`, refuses a value test against `U`,
+// whose fact at a key the discharge does not record yet (D19688).
 function shapeInferTyArgs(pat: i32, body: i32): i32 {
-  if !shapeNullInferPat(pat) || body < 0 { return 0 }
+  if shapeInferRows(pat).length == 0 || body < 0 { return 0 }
   if body < shapeDetached.length && shapeDetached[body] { return 0 }
   const names: string[] = []
   for r in shapeInferRows(pat) { names.push(shapeRowTy[r]) }
@@ -798,17 +742,6 @@ function shapeInferTyArgs(pat: i32, body: i32): i32 {
         "a type test or cast against an `infer` name is not built yet (D19688)",
         x,
       )
-    }
-    if xn is Call {
-      for ta in callTyArgsOf(x) {
-        if tsNamesAny(annTsOf(ta), names, []) {
-          shapeErr(
-            "an `infer` name as a written type argument is not built yet (D19684); "
-              + "write the call without type arguments, which infers them",
-            ta,
-          )
-        }
-      }
     }
     for c in nodeChildren(x) { todo.push(c) }
   }
@@ -833,11 +766,10 @@ function shapeVisitMatch(
     wild = nodeAt(pat) is Ident
     shapePatCheck(pat)
     shapeInferOwn(pat)
-    const scope = shapeInferShadow(pat)
+    shapeInferTwice(pat)
     shapeInferTyArgs(pat, n.matchBodies[k])
     shapeRefuseOwn(n.matchBodies[k])
     shapeVisit(n.matchBodies[k], ownRow)
-    shapeInferScopeTrim(scope)
     k = k + 1
   }
   if !wild && !shapeBounded(r) {

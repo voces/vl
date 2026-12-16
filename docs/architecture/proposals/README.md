@@ -30,6 +30,7 @@ with status `planned`, saying what it would replace in "How it would be built", 
 | [`phase-life`](phase-life.md) | every compiler table is released at the entry of the phase after its last reading phase; a read after release traps |
 | [`recv-lookup`](recv-lookup.md) | a method call and an operator use find their declaration by one lookup |
 | [`thin-host`](thin-host.md) | every decision of `vl` no seed-free path needs is made in the seed; the host performs `CMD_*` and decides nothing |
+| [`wasm-embed`](wasm-embed.md) | a program reaches a wasm guest only through `std:wasm`; a handle names at most one guest per run, and a guest's failure is a value |
 | [`fn-param-key`](fn-param-key.md) | a key entry a function value binds is its solved type; its member set is one separate entry |
 | [`member-at-signature`](member-at-signature.md) | every call through a decided class at signature `s` reaches each member at `s`, converted at the call, never at the delivery site |
 | [`bundle-at-creation`](bundle-at-creation.md) | no place stores a per-signature record of a function value; a call at `sᵢ` reaches `sᵢ`'s entry of its class's one representation |

@@ -2299,11 +2299,24 @@ export function callIsRestPacked(nodeIx: i32) {
 // Parallel to `P.nodes` on `tplHole`'s contract. `1` marks a `Call` whose type is `never` — it
 // cannot return, so `stmtAlwaysExits` ends a path at it (D1972). The checker marks from the call's
 // type; a lint run on a bare parse marks by declaration instead (`markNeverCallsByDecl`).
-export let callNever: SparseTable = sparseNew(0)
+let callNever: SparseTable = sparseNew(0)
+
+// How many times `callNever` has changed: an `exitsMemo` entry read before a change retires.
+let callNeverWrites = 0
 
 export function markCallNever(nodeIx: i32) {
-  if nodeIx < 0 { return 0 }
+  if nodeIx < 0 || callIsNever(nodeIx) { return 0 }
   sparseSet(callNever, nodeIx, 1)
+  callNeverWrites = callNeverWrites + 1
+  return 0
+}
+
+// Empties `callNever` and the exit answers read from it, for a re-parse or a lint that marks by
+// declaration instead.
+export function callNeverReset() {
+  callNever = sparseNew(0)
+  callNeverWrites = callNeverWrites + 1
+  exitsMemo = Map()
   return 0
 }
 
@@ -2570,18 +2583,20 @@ export function memberCallRungOf(callIx: i32) {
   if at != callIx && at >= 0 { return sparseGet(memberCallRung, at) }
   return 0
 }
-// The module table indices of a list's and a string's std home modules (`std:array`, `std:str`)
-// in this program, -1 when the merge left one out (E11.4 step 3).
-export let ufcsHomeArr = -1
-export let ufcsHomeStr = -1
-// Set when a method call on a list or a string found no callee while its home module, held out of
+// The module table index of each std home module (`HOME_SPECS`, in its order) in this program,
+// -1 for one the merge left out (E11.4 step 3).
+let ufcsHomes: i32[] = []
+// Set when a method call on a built-in head found no callee while its home module, held out of
 // this merge, exports the name: the driver then compiles again with the home module merged.
 export let ufcsHomeMissed = false
-export function ufcsHomeSet(arr: i32, str: i32) {
-  ufcsHomeArr = arr
-  ufcsHomeStr = str
+export function ufcsHomeSet(ixs: i32[]) {
+  ufcsHomes = ixs
   ufcsHomeMissed = false
   return 0
+}
+// The module table index of the `k`th home module (`HOME_SPECS`), or -1.
+export function ufcsHomeAt(k: i32): i32 {
+  return if k >= 0 && k < ufcsHomes.length { ufcsHomes[k] } else { -1 }
 }
 export function ufcsHomeMissNote() {
   ufcsHomeMissed = true
@@ -2589,8 +2604,7 @@ export function ufcsHomeMissNote() {
 }
 export function ufcsAliasReset() {
   memberCallRung = sparseNew(0)
-  ufcsHomeArr = -1
-  ufcsHomeStr = -1
+  ufcsHomes = []
   ufcsHomeMissed = false
   ufcsSiteTo = []
   ufcsSiteFrom = []
@@ -4124,7 +4138,46 @@ export function stmtAlwaysExits(ix: i32): boolean {
       i = i + 1
     }
     return false
-  } else if s is IfStmt {
+  } else if s is IfStmt || s is MatchExpr {
+    return joinExitsKept(ix)
+  }
+  return false
+}
+
+// Each `if` and `match` statement's `stmtAlwaysExits`, for the tree as `exitsMemoFresh` stamped
+// it: an enclosing statement reads an inner one's answer in place of walking it again.
+let exitsMemo: {[i32]: boolean} = Map()
+let exitsEpoch = -1
+let exitsNodeN = -1
+let exitsNeverN = -1
+
+// Empties `exitsMemo` when a slot rewrite, an appended node or a `callNever` mark came after it.
+function exitsMemoFresh() {
+  if exitsEpoch == arenaEpoch
+    && exitsNodeN == P.nodes.length
+    && exitsNeverN == callNeverWrites {
+    return 0
+  }
+  exitsMemo = Map()
+  exitsEpoch = arenaEpoch
+  exitsNodeN = P.nodes.length
+  exitsNeverN = callNeverWrites
+  return 0
+}
+
+// `stmtAlwaysExits` of the `if` or `match` at `ix`, kept in `exitsMemo`.
+function joinExitsKept(ix: i32): boolean {
+  exitsMemoFresh()
+  const kept = exitsMemo.get(ix)
+  if kept != null { return kept }
+  const r = joinAlwaysExits(ix)
+  exitsMemo[ix] = r
+  return r
+}
+
+function joinAlwaysExits(ix: i32): boolean {
+  const s = nodeAt(ix)
+  if s is IfStmt {
     // The emitter's lowered bare block runs its arm unconditionally, so it answers as its
     // block does, or the passes on either side of that rewrite would disagree.
     if isBareBlockIf(ix) { return stmtAlwaysExits(s.ifThen) }
@@ -5546,30 +5599,193 @@ export function tailPushBlockTail(p: i32, todo: i32[]): boolean {
 // down nested ones and an arm's block tail, else `ix` itself. A worklist, so a long `else if`
 // chain costs no stack. A block whose tail follows an exit yields nothing (D2234).
 export function tailValueLeaves(ix: i32, out: i32[]) {
-  return tailLeavesWalk(ix, out, false)
+  return jtFlat(ix, false, null, out, null)
 }
 
 // `tailValueLeaves`, except that a cast the checker rewrote to its test is one leaf (`castSiteAt`).
 export function castTailLeaves(ix: i32, out: i32[]) {
-  return tailLeavesWalk(ix, out, true)
+  return jtFlat(ix, true, null, out, null)
 }
 
-function tailLeavesWalk(ix: i32, out: i32[], stopAtCasts: boolean) {
+// The kinds of a `joinTail` entry: a value the tail yields, an inner `if` or `match` with a tail
+// of its own, or an `else if` link, whose arms are entries of the same tail.
+export const JT_LEAF = 0
+export const JT_JOIN = 1
+export const JT_LINK = 2
+
+// The flat tail of `ix`: `joinTail` with each inner join's tail in its place, its `if` and `match`
+// nodes, `ix` first, into `spine` and the values they yield into `leaves`.
+export function joinTailFlat(
+  ix: i32,
+  spine: i32[],
+  leaves: i32[],
+  stopAtCasts: boolean,
+) {
+  return jtFlat(ix, stopAtCasts, spine, leaves, null)
+}
+
+// Each parenthesis the flat tail of `ix` passes through, into `parens`.
+export function joinTailParens(ix: i32, parens: i32[]) {
+  const leaves: i32[] = []
+  return jtFlat(ix, false, null, leaves, parens)
+}
+
+// The direct tail of `ix` (join-tail): from it through parens, block tails and the arms of `ix`
+// and of its `else if` links, each leaf and inner join reached, in the flat walk's order, with its
+// kind and, where `ends` is given, the index past its entries (a link's arms follow it). Where
+// `stopAtCasts`, a cast site is a leaf.
+export function joinTail(
+  ix: i32,
+  stopAtCasts: boolean,
+  ents: i32[],
+  kinds: i32[],
+  ends: i32[] | null,
+) {
+  return jtWalk(ix, stopAtCasts, ents, kinds, ends, null, jtNoneKnown)
+}
+
+// `joinTail` with no casts as leaves, where an `else if` link that `known` holds a summary for is
+// an entry whose arms are not walked, so a chain's reader costs one step per link it lacks.
+export function joinTailKnown(
+  ix: i32,
+  ents: i32[],
+  kinds: i32[],
+  ends: i32[],
+  known: (at: i32) => boolean,
+) {
+  return jtWalk(ix, false, ents, kinds, ends, null, known)
+}
+
+function jtNoneKnown(_at: i32): boolean { return false }
+
+// `joinTail` with no casts as leaves, each parenthesis it passes through into `parens`.
+export function joinTailP(
+  ix: i32,
+  ents: i32[],
+  kinds: i32[],
+  ends: i32[],
+  parens: i32[],
+) {
+  return jtWalk(ix, false, ents, kinds, ends, parens, jtNoneKnown)
+}
+
+// The flat walk: each inner join expanded in place, each `if` and `match`, `ix` first, into
+// `spine` where it is given, each value into `leaves`, and each parenthesis passed into `parens`.
+function jtFlat(
+  ix: i32,
+  stopAtCasts: boolean,
+  spine: i32[] | null,
+  leaves: i32[],
+  parens: i32[] | null,
+) {
   const todo: i32[] = [ix]
   while todo.length > 0 {
-    const at = unwrapParen(todo.pop() ?? -1)
-    if at >= 0 && at < P.nodes.length {
-      if (
-        (stopAtCasts && (castSites.get(at) ?? false))
-        || !tailPushIfArms(at, todo)
-          && !tailPushMatchArms(at, todo)
-          && !tailPushBlockTail(at, todo)
-      ) {
-        out.push(at)
+    const at = jtPeel(todo.pop() ?? -1, parens)
+    const n = if at >= 0 && at < P.nodes.length { nodeAt(at) } else { null }
+    if n == null {
+      // A sentinel or an index past the arena yields nothing.
+    } else if stopAtCasts && (castSites.get(at) ?? false) {
+      leaves.push(at)
+    } else if n is IfStmt {
+      if spine != null { spine.push(at) }
+      todo.push(n.ifThen)
+      if n.ifElse >= 0 { todo.push(n.ifElse) }
+    } else if n is MatchExpr {
+      if spine != null { spine.push(at) }
+      for m in n.matchBodies { todo.push(m) }
+    } else if n is Block {
+      const k = n.blkStmts.length
+      if k == 1 || k > 1 && !stmtAlwaysExits(n.blkStmts[k - 2]) {
+        todo.push(n.blkStmts[k - 1])
+      }
+    } else {
+      leaves.push(at)
+    }
+  }
+  return 0
+}
+
+// The direct walk under `joinTail`: each entry into `a`, its kind into `b`, its range's end into
+// `ends`, and each parenthesis passed into `parens`. An `else if` link is queued as `-2 - node`;
+// one that `known` holds is not expanded.
+function jtWalk(
+  ix: i32,
+  stopAtCasts: boolean,
+  a: i32[],
+  b: i32[],
+  ends: i32[] | null,
+  parens: i32[] | null,
+  known: (at: i32) => boolean,
+) {
+  const root = jtPeel(ix, parens)
+  const todo: i32[] = [-2 - root]
+  let open: i32[] | null = null
+  let count = 0
+  while todo.length > 0 {
+    const q = todo.pop() ?? -1
+    const at = jtPeel(if q <= -2 { -2 - q } else { q }, parens)
+    const n = if at >= 0 && at < P.nodes.length { nodeAt(at) } else { null }
+    let kind = -1
+    if n == null {
+      // A sentinel or an index past the arena yields nothing, as the flat walk's.
+    } else if stopAtCasts && (castSites.get(at) ?? false) {
+      kind = JT_LEAF
+    } else if n is IfStmt || n is MatchExpr {
+      if q > -2 {
+        kind = JT_JOIN
+      } else {
+        if at != root {
+          kind = JT_LINK
+          const op = open ?? []
+          op.push(count)
+          op.push(todo.length)
+          open = op
+        }
+        if at != root && known(at) {
+          // The link's summary stands for its arms.
+        } else if n is IfStmt {
+          todo.push(n.ifThen)
+          if n.ifElse >= 0 { todo.push(-2 - n.ifElse) }
+        } else if n is MatchExpr {
+          for m in n.matchBodies { todo.push(m) }
+        }
+      }
+    } else if n is Block {
+      const k = n.blkStmts.length
+      if k == 1 || k > 1 && !stmtAlwaysExits(n.blkStmts[k - 2]) {
+        todo.push(n.blkStmts[k - 1])
+      }
+    } else {
+      kind = JT_LEAF
+    }
+    if kind >= 0 {
+      count = count + 1
+      a.push(at)
+      b.push(kind)
+      if ends != null { ends.push(count) }
+    }
+    const op = open
+    if op != null && ends != null {
+      while op.length > 0 && todo.length <= op[op.length - 1] {
+        op.pop()
+        ends[op.pop() ?? 0] = count
       }
     }
   }
   return 0
+}
+
+// `unwrapParen`, each parenthesis peeled into `parens` where it is given.
+function jtPeel(ix: i32, parens: i32[] | null): i32 {
+  if parens == null { return unwrapParen(ix) }
+  let cur = ix
+  while cur >= 0 && cur < P.nodes.length {
+    const n = nodeAt(cur)
+    if !(n is Paren) { return cur }
+    parens.push(cur)
+    cur = n.parInner
+  }
+  return unwrapParen(cur)
 }
 
 // True if control never falls out of expression `ix`: `stmtAlwaysExits` with its parens peeled.

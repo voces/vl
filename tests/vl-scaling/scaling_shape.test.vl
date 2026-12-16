@@ -3223,6 +3223,125 @@ allocAxis(
   (d: string): string[] => twoFiles(d, genArenaGrowth(400), genArenaGrowth(100)),
 )
 
+// ── join-tail: a nest of joins checks each join's direct tail once (join-tail.md) ──────────
+// A statement nest of `if`s, and a value nest at `i32` and at `f64` literals, 200 deep against
+// 50: each join's delivery is one term on it, and the tail walkers read inner joins' summaries.
+function genStmtIfNest(n: i32): string {
+  const o = ["export function f(k: i32): i32 {", "let r = 0"]
+  for i in 0 until n { o.push("if k > \{i} {") }
+  o.push("r = k")
+  for i in 0 until n { o.push("}") }
+  o.push("return r", "}")
+  return join(o, "\n") + "\n"
+}
+
+// `const v = if k > 0 { if k > 1 { … } else { 1 } } else { 0 }`, `n` deep, of `ty` literals.
+function genValueIfNest(n: i32, ty: string): string {
+  const frac = if ty == "f64" { ".5" } else { "" }
+  let s = ""
+  for i in 0 until n { s = s + "if k > \{i} { " }
+  s = s + "\{n}" + frac
+  for i in 0 until n { s = s + " } else { \{n - 1 - i}" + frac + " }" }
+  return "export function f(k: i32): "
+    + ty
+    + " {\nconst v = "
+    + s
+    + "\nreturn v\n}\n"
+}
+// `const v = if k > 0 { if k > 1 { … } else { L } } else { L }`, `n` deep, each leaf `L` a name
+// (`ident`), a call (`call`) or a record literal (`rec`).
+function genLeafIfNest(n: i32, kind: string): string {
+  const leaf = if kind == "ident" { "a" } else if kind == "call" { "g(k)" } else { "{x: k}" }
+  let s = ""
+  for i in 0 until n { s = s + "if k > \{i} { " }
+  s = s + leaf
+  for i in 0 until n { s = s + " } else { " + leaf + " }" }
+  if kind == "ident" {
+    return "export function f(k: i32, a: i32): i32 {\nconst v = "
+      + s
+      + "\nreturn v\n}\n"
+  }
+  if kind == "call" {
+    return "function g(k: i32): i32 { return k }\nexport function f(k: i32): i32 {\nconst v = "
+      + s
+      + "\nreturn v\n}\n"
+  }
+  return "export function f(k: i32): {x: i32} {\nconst v = "
+    + s
+    + "\nreturn v\n}\n"
+}
+// `if k > 0 { if k > 1 { … return k } else { return 1 } } else { return 0 }`, `n` deep: every
+// arm exits, so each `if`'s exit answer is its inner one's. This and the string-literal nest are
+// graded 800 against 200; what stays above linear is a `return`'s candidates and emit's arm-value
+// scans (join-tail steps 4 and 6), and the readings are D19709's.
+function genExitIfNest(n: i32): string {
+  const o = ["export function f(k: i32): i32 {"]
+  for i in 0 until n { o.push("if k > \{i} {") }
+  o.push("return k")
+  for i in 0 until n { o.push("} else { return \{n - 1 - i} }") }
+  o.push("}")
+  return join(o, "\n") + "\n"
+}
+// `const v = if k > 0 { if k > 1 { … "a" } else { "b" } } else { "b" }`, `n` deep: a join of
+// string literals with no destination takes its literals' union.
+function genStrLitIfNest(n: i32): string {
+  let s = ""
+  for i in 0 until n { s = s + "if k > \{i} { " }
+  s = s + "\"a\""
+  for i in 0 until n { s = s + " } else { \"b\" }" }
+  return "export function f(k: i32): string {\nconst v = "
+    + s
+    + "\nreturn v\n}\n"
+}
+axis(
+  "nested statement ifs",
+  4.5,
+  "A join's leaves are stamped again under each enclosing join (`recordLeafCtxTy`, compiler/check_fit_rules.vl).",
+  (d: string): string[] => twoFiles(d, genStmtIfNest(200), genStmtIfNest(50)),
+)
+axis(
+  "nested value ifs at i32",
+  5.5,
+  "A join's tail is walked again under each enclosing join (`joinTail`, compiler/ast.vl).",
+  (d: string): string[] => twoFiles(d, genValueIfNest(200, "i32"), genValueIfNest(50, "i32")),
+)
+axis(
+  "nested value ifs at f64",
+  5.5,
+  "A join's literal adoption walks inner joins' tails (`numLitAdoptJoin`, compiler/check_num_adopt.vl).",
+  (d: string): string[] => twoFiles(d, genValueIfNest(200, "f64"), genValueIfNest(50, "f64")),
+)
+axis(
+  "nested value ifs of names",
+  7.5,
+  "A join's delivery stamps each leaf under its inner joins again (`joinTermAt`, compiler/check_fit_rules.vl).",
+  (d: string): string[] => twoFiles(d, genLeafIfNest(200, "ident"), genLeafIfNest(50, "ident")),
+)
+axis(
+  "nested value ifs of calls",
+  7.5,
+  "A join's delivery visits the calls under its inner joins (`jtCandsInto`, compiler/check_join_tail.vl).",
+  (d: string): string[] => twoFiles(d, genLeafIfNest(200, "call"), genLeafIfNest(50, "call")),
+)
+axis(
+  "nested ifs whose arms return",
+  7.0,
+  "An `if`'s exit answer walks its inner `if`s again (`stmtAlwaysExits`, compiler/ast.vl).",
+  (d: string): string[] => twoFiles(d, genExitIfNest(800), genExitIfNest(200)),
+)
+axis(
+  "nested value ifs of string literals",
+  7.0,
+  "A join's own literal union walks its inner joins' tails again (`armStrLitTexts`, compiler/check_fit_rules.vl).",
+  (d: string): string[] => twoFiles(d, genStrLitIfNest(800), genStrLitIfNest(200)),
+)
+axis(
+  "nested value ifs of records",
+  48.5,
+  "A record join's build walks each inner join's tail (`initJoinsWiderRecord`, compiler/emit_join_records.vl), or a fold walks the join chain (`jtFold`, compiler/check_join_tail.vl).",
+  (d: string): string[] => twoFiles(d, genLeafIfNest(200, "rec"), genLeafIfNest(50, "rec")),
+)
+
 // ── fn-flow: the flow table's walk (fn-value-flow-design.md §(e)) ──────────────────
 // The many arm is a chain of 64 higher-order functions with un-annotated function parameters,
 // each calling the link below it twice, plus a recursive pair writing the forwarded value into a

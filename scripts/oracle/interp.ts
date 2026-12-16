@@ -2121,7 +2121,14 @@ export class Interp {
     }
     // An integer constant delivered at a union holding its own literal type stays in that arm
     // (D2221), not the union's float member, through a nested or alias union too (T3.1).
-    if (v instanceof Lit && v.i !== null && r.k === "union" && this.unionArms(r, env).some((a) => { const x = this.resolve(a, env); return x.k === "lit" && x.v === v.i; })) return v;
+    const lm = v instanceof Lit ? this.litMemberOf(v, r, env) : null;
+    if (lm !== null && v instanceof Lit) {
+      if (lm === v.i && !v.radix) return v;
+      // The member's value, read as the decimal it is, not a radix pattern a use re-reads.
+      const m = new Lit(lm, null, 0);
+      m.wideDec = lm < BigInt(I32_MIN) || lm > BigInt(I32_MAX);
+      return m;
+    }
     const nk = (v instanceof Lit || numKind(v)) ? this.numTarget(v, r, env) : null;
     if (nk) return toKind(v, nk);
     if (v instanceof Lit) return v;
@@ -2607,6 +2614,21 @@ export class Interp {
     return v;
   }
 
+  // The literal member of union `t` (nested or aliased) integer constant `v` is, or null (T3.1); a
+  // radix pattern of 32 bits or fewer is read at the member's integer type (T2.3).
+  litMemberOf(v: Lit, t: Ty, env: Env): bigint | null {
+    const r = this.resolve(t, env);
+    if (r.k !== "union" || v.i === null) return null;
+    for (const a of this.unionArms(r, env)) {
+      const x = this.resolve(a, env);
+      if (x.k !== "lit" || typeof x.v !== "bigint") continue;
+      if (x.v === v.i) return x.v;
+      const narrow = typeof v.radix === "number" && v.radix > 0 && v.radix <= 32 && !v.derived;
+      const inI32 = x.v >= BigInt(I32_MIN) && x.v <= BigInt(I32_MAX);
+      if (narrow && (inI32 ? BigInt.asIntN(32, v.i) : BigInt.asUintN(32, v.i)) === x.v) return x.v;
+    }
+    return null;
+  }
   // A value whose static type is a set of integer literals, or a join that is i64 only because an
   // integer literal outgrew i32, converts to a float destination when every member is exact there
   // (D3516, D3530, D9492, D5712).
@@ -3116,6 +3138,8 @@ export class Interp {
         if (arm) for (let i = 0; i < out.length; i++) out[i] = this.convert(out[i], arm.el, env);
         // E15.2: no context, the elements join; a constant takes the join's numeric type.
         const lv = this.settleLits(out, e.items.some((x) => x.k === "spread"));
+        // T3.1: a constant delivered onto its literal member stays there; the join does not settle it.
+        if (el && Array.isArray(lv) && lv !== out) out.forEach((x, i) => { if (x instanceof Lit && this.litMemberOf(x, el, env) !== null) lv[i] = x; });
         if (e.items.length === 0 && Array.isArray(lv)) siteOf.set(lv, e);
         if (Array.isArray(lv)) this.instSite("list", e.line, e.col, lv);
         // A literal with no context whose elements share one width is that width's list, even
@@ -4275,6 +4299,21 @@ export class Interp {
         const f = this.pickOverload(home, recv, env);
         return this.callFn(f, [{ name: null, v: recv, e: null }, ...e.args.map((a) => ({ name: a.name, v: null, e: a.e }))], env, e.line);
       }
+      // E11.4 step 3: a number's home is std:math, so `x.f(a)` nothing above takes is the
+      // intrinsic call `f(x, a)`, through the call path that keeps its width rules.
+      const numRecv = typeof recv === "number" || typeof recv === "bigint" || recv instanceof Flt || recv instanceof Lit;
+      if (numRecv && NUM_HOME.has(name) && !selfFns.length) {
+        let root = env;
+        while (root.parent) root = root.parent;
+        const bi = root.vars.get(name);
+        if (bi && bi.v instanceof Bi) {
+          const w = new Env(env);
+          w.vars.set(name, bi);
+          w.vars.set("$recv", { v: recv, ty: null, mut: false });
+          const recvId: Expr = { k: "id", name: "$recv", line: e.line };
+          return this.call({ ...e, f: { k: "id", name, line: e.line }, args: [{ name: null, e: recvId }, ...e.args] } as typeof e, w, exp);
+        }
+      }
       // E11.4 step 3: a list's or a string's method nothing above takes is its std home module's
       // export, re-exports included (`std:array` re-exports `std:str`'s `join`).
       if (!builtinMethod(recv, name)) {
@@ -4774,6 +4813,8 @@ export class Interp {
     };
     if (exp && !(exp.k === "name" && exp.name === "any")) {
       if (wideOther()) return litTo(v as Lit, "i64");
+      // T3.1: a constant arm the destination holds as a literal member is delivered there alone.
+      if (v instanceof Lit && this.litMemberOf(v, exp, env) !== null) return v;
       if (v instanceof Lit && kOther && joinFits(v, kOther)) { try { return litTo(v, kOther); } catch { /* the join */ } }
       // A destination delivers a runtime arm by its own member (T3.6).
       return v instanceof Lit ? asJoin(v) : v;
@@ -4922,6 +4963,8 @@ function topEnv(e: Env): Env {
 const stdBiFrom = new WeakMap<Bi, string>();
 // The std modules read off their source, in the coordinator's coverage order (cases-known README).
 const STD_SOURCE = new Set(["std:array", "std:str", "std:math", "std:buffer", "std:fmt", "std:json", "std:utf8", "std:utf16", "std:bytes", "std:test"]);
+// The std:math intrinsics a number receiver's method names (E11.4 step 3, home module std:math).
+const NUM_HOME = new Set(["abs", "ceil", "copysign", "floor", "max", "min", "nearest", "sqrt", "trunc", "clz", "ctz", "divU", "geU", "gtU", "leU", "ltU", "popcnt", "remU", "rotl", "rotr", "f32bits", "f32fromBits", "f64bits", "f64fromBits"]);
 // The module a std home module re-exports `name` from (`export { join } from "std:str"` in
 // std:array), read off its source; undefined when it does not re-export the name.
 const homeReExports = new Map<string, Map<string, string>>();

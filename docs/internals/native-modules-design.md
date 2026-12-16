@@ -119,7 +119,7 @@ no new concatenation point):
 
 ### Fixpoint-assembly impact (the one landmine)
 
-`scripts/native-fixpoint.sh` and `scripts/refresh-compiler.sh` feed `vl build`
+`scripts/native-fixpoint.vl` and `scripts/refresh-compiler.sh` feed `vl build`
 a CONCATENATED `vlsrc.vl` that still contains the compiler's own line-leading
 `import { … } from "./ast"` lines (no-op-skipped today). Under the new gate the
 driver would try to resolve `./ast` against the temp dir and fail. Fix: the

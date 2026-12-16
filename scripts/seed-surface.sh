@@ -11,7 +11,8 @@
 cd "$(dirname "$0")/.."
 [ "${SEED_SURFACE_ALL:-0}" = 1 ] && exit 0
 files='scripts/vl-host/.*'
-files+='|scripts/(refresh-compiler|fetch-seed|warm-seed|seed-v0|self-compile-gc|optimize-seed|native-fixpoint|fixpoint-seed|lint-self|fetch-binaryen|record-seed-provenance|seed-surface|vl-test)\.sh'
+files+='|scripts/(refresh-compiler|fetch-seed|warm-seed|seed-v0|self-compile-gc|fixpoint-seed|lint-self|fetch-binaryen|seed-surface|vl-test)\.sh'
+files+='|scripts/(optimize-seed|native-fixpoint|record-seed-provenance)\.vl'
 files+='|scripts/lib/fixpoint-seed\.sh|scripts/seed-provenance\.vl'
 files+='|compiler/(driver|entry|entry_tooling)\.vl'
 files+='|tests/vl-seed/.*|tests/vl/support/harness\.vl|std/.*\.vl|\.github/workflows/ci\.yml'

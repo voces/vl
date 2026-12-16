@@ -7,7 +7,8 @@
 **Invariant.** A reserved module key resolves to exactly one source per compilation: `std:` from
 one host-pinned root (`$VL_STD`, a development tree's `std/`, or the copy embedded in the binary),
 `vl:intrinsics` from the compiler, whose exports bind the named intrinsic and no program binding
-captures.
+captures. Within a compilation each source file has exactly one module key, which `modPathKey`
+derives from the file's absolute path.
 
 ## How it works
 
@@ -16,6 +17,16 @@ well-formed `std:` specifier (`std:` then `/`-separated `[a-z0-9_]` segments) is
 key, returned verbatim by `modResolveSpecifier`. A std module may import another std module but
 never a relative path, since it has no directory. Every module key the compiler needs goes to
 the host as one read request, so the host is the only party that maps a key to bytes.
+
+**One file is one key.** A file's identity is its normalised absolute path,
+`compiler/driver.vl:modAbsKey`, which keys the staged root map, so a file's root and its stable id
+do not depend on how the entry was named. Its key, `modPathKey`, renders that path in the
+compilation's one form: absolute when the entry was named absolutely, else relative to the staged
+working directory. The relative arm of `modResolveSpecifier`, the module commit (the entry's own
+key) and the cache lookup all key through it, so every lexical spelling of one file is one module
+(modules.md M6.1). The form follows the entry so a diagnostic labels a file as the user named the
+program. A host that stages no working directory (the LSP, whose keys are absolute) keeps the
+normalised spelling.
 
 **`vl:intrinsics` is the compiler's own.** The one other scheme a specifier may name is the
 reserved module of the numeric intrinsics. `modResolveSpecifier` returns it verbatim, and the
@@ -61,7 +72,9 @@ check of each std module (`stdExportsText`), so its types are resolved, not spel
 ## Interface
 
 - **Producers** (write the fact): `scripts/vl-host/src/main.rs:std_source` (the root),
-  `scripts/gen-std.vl:collectStdSources` (the embedded copies).
+  `scripts/gen-std.vl:collectStdSources` (the embedded copies), `compiler/driver.vl:modAbsKey`
+  (a file's identity) and `compiler/driver.vl:modPathKey` (its key), read by
+  `modResolveSpecifier`, `modCommitStr`, `modCommitCached`, `modRootCommit` and `modIdKeyOf`.
 - **Readers** (consume it): `scripts/vl-host/src/main.rs:read_module_key` and
   `scripts/vl-host/src/main.rs:read_std_module` on the native host; the compiler's module loader
   through `compiler/driver.vl:modResolveSpecifier`; `vl std` and `vl --version` through
@@ -77,6 +90,9 @@ check of each std module (`stdExportsText`), so its types are resolved, not spel
 - `scripts/vl-host/src/main.rs:read_std_module`: a `std:` key to source, with the miss explanation.
 - `compiler/driver.vl:modResolveSpecifier`: a specifier to a module key; `std:` keys and
   `vl:intrinsics` pass verbatim.
+- `compiler/driver.vl:modPathKey`: a file's key in the compilation's form, read by the resolver,
+  the module commit and the cache lookup; `compiler/driver.vl:modAbsKey`: a file's identity, read
+  by the root map and `modIdKeyOf`.
 - `compiler/driver.vl:intrOfExport`: the intrinsic a `vl:intrinsics` export binds (producer);
   `compiler/driver.vl:modIntrTarget` is its merge target and notes the plain name, which
   `modShadowBind` and `modRenamed` read to rename a same-named binding apart, and
@@ -88,6 +104,8 @@ check of each std module (`stdExportsText`), so its types are resolved, not spel
 
 - `tests/vl/std_resolution.test.vl` pins resolution and specifier refusals against a `$VL_STD`
   workspace.
+- `tests/vl/module_key_canonical.test.vl` pins one module per file across climbing and entry
+  spellings.
 - `tests/vl/std_cmd.test.vl` compares the host's std digest with an independent one computed by
   `scripts/gen-std.vl`.
 - `tests/node/std_embedded.ts` fails when an embedded copy is stale against `std/`, and CI's
@@ -95,16 +113,25 @@ check of each std module (`stdExportsText`), so its types are resolved, not spel
 
 ## Prevents by construction
 
-A compilation that reads two different std trees, or a released binary that compiles against
+One file loaded as two modules because two imports spell its path differently, lexically. A compilation
+that reads two different std trees, or a released binary that compiles against
 std sources its seed never saw. An imported intrinsic that computes otherwise than the intrinsic:
 the import binds that intrinsic, not a wrapper of it. A plain intrinsic name a module reads without
 binding it.
 
 ## Status and gaps
 
-Partial: every host serves one std root per compilation, chosen by a fixed ladder; the
-`vl:intrinsics` gaps below keep it partial.
+Partial: every host serves one std root per compilation, chosen by a fixed ladder; the module-key
+and `vl:intrinsics` gaps below keep it partial.
 
+- Keys are lexical: a directory reached through a symlink is a second path, so its files key apart.
+- A host that stages no working directory keeps each key's normalised spelling, so two relative
+  spellings that climb above a key's first segment stay two keys there.
+- The key form is a per-compilation mode, and `modCommitCached` looks a key up before the entry
+  sets it (a cache miss at worst). Keys always absolute, with labels rendered relative at the
+  diagnostic edge (`cliDiagFile` keeps its own label table), would remove it.
+- `modOrderPathOf`, `compiler/cli.vl:cliPathKey` and `lintScopeKeyOf` still re-derive a file's
+  identity from a rendered key instead of reading `modAbsKey`.
 - On a development build the seed resolves from the working directory first while std resolves
   from the executable's tree, so a probe run from a worktree can pair one tree's seed with
   another tree's std unless `$VL_STD` pins it.

@@ -286,7 +286,7 @@ function diff(args: string[]): number {
     try { err = readFileSync(`${outDir}/${ent}.err`, "utf8"); } catch { /* none */ }
     let cls: Compiled["cls"] = "runs";
     if (err) {
-      // fuzz-vl.sh's classes: a check or parse refusal, then a module that does not build
+      // fuzz-vl.vl's classes: a check or parse refusal, then a module that does not build
       // (an emit refusal counts here: the checker accepted the program), then a trap.
       if (/type error|parse error/.test(err)) cls = "rejected";
       else if (/emit error|failed to compile|failed to parse WebAssembly|translation error|Invalid input WebAssembly/.test(err)) cls = "invalid";

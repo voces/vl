@@ -244,7 +244,7 @@ hi/lo machinery already in hand and proven. Floats-in-arrays and inference come 
 Gates (all must stay green; never regenerate goldens):
 1. `selfhost_emit_fixpoint_test.ts` — goldens **byte-identical** (run FIRST).
 2. `SELFHOST_FULL_FIXPOINT=1` full-fixpoint + self-typecheck.
-3. native fixpoint (`scripts/native-fixpoint.sh` after cargo build + seed).
+3. native fixpoint (`scripts/native-fixpoint.vl` after cargo build + seed).
 4. `selfhost_corpus_run_test.ts` + `SELFHOST_NATIVE_ALIGN=1 selfhost_native_align_test.ts`.
 5. `deno task test` + `deno lint`.
 

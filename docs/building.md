@@ -46,7 +46,7 @@ the result is a byte-for-byte fixpoint.
 
 ```sh
 scripts/refresh-compiler.sh     # rebuild the seed from current source (self-compile)
-scripts/native-fixpoint.sh      # prove stage3 == stage4 byte-identical
+vl run scripts/native-fixpoint.vl      # prove stage3 == stage4 byte-identical
 ```
 
 `scripts/fetch-seed.sh` downloads the seed from a published release artifact. It is republished
@@ -137,7 +137,7 @@ Everything above runs natively on Windows, with Git for Windows supplying the sh
 |---|---|
 | [`compiler/`](../compiler) | The self-hosted compiler: `lexer.vl`, `parser.vl`, `typecheck.vl`, `wasmEmit.vl` and more. |
 | [`scripts/vl-host/`](../scripts/vl-host) | The Rust `vl` host (wasmtime embedding). |
-| [`scripts/`](../scripts) | Bootstrap, fixpoint and gate scripts (`fetch-seed.sh`, `refresh-compiler.sh`, `native-fixpoint.sh`, `gate.sh`). |
+| [`scripts/`](../scripts) | Bootstrap, fixpoint and gate scripts (`fetch-seed.sh`, `refresh-compiler.sh`, `native-fixpoint.vl`, `gate.sh`). |
 | [`std/`](../std) | The VL standard library (`std:` modules, such as `std:fmt`). |
 | [`tests/`](../tests) | The `.vl` corpus (`tests/cases/`) and unit and integration tests. |
 | [`lsp/`](../lsp) · [`playground/`](../playground) | Editor server and in-browser playground. |

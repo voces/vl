@@ -4,18 +4,29 @@
 // through `!`, `&&`, `||` and parentheses; a dead arm, an `else if` link after an always link,
 // and a block's rest after a chain every live path of which exits are dead, node by node per key.
 // A join term's pin reads the same rule (`liveDeadOf`).
-import { TEST_ALWAYS, TEST_MAYBE, TEST_NEVER } from "./check_elab_cap"
+import {
+  TEST_ALWAYS,
+  TEST_MAYBE,
+  TEST_NEVER,
+  elabCapKey,
+  elabCapLive,
+} from "./check_elab_cap"
+import { nodeSrcOr } from "./symbols"
 import { T } from "./check_types"
 import {
   BinExpr,
   Block,
+  Call,
+  Ident,
   IfStmt,
   P,
   Paren,
   Unary,
   nodeAt,
   nodeChildrenPush,
+  shapeTyTestAt,
   stmtAlwaysExits,
+  unwrapParen,
 } from "./ast"
 
 // Test `ix`'s verdict at key `k`, which `instIsInstall` sets to `instTestVerdictAt`.
@@ -26,10 +37,15 @@ function liveVerdictNone(_ix: i32, _k: i32): i32 { return TEST_MAYBE }
 // Per key, the nodes of the subtrees that never run there. A node outside the declaration's tree
 // (minted at the key) is not in one.
 let liveDeadNodes: {[i32]: {[i32]: boolean}} = Map()
+// Per key, the nodes of the subtrees a type test or type match alone never runs there (T9.11),
+// which the IR builds no code for: what the instance mints nothing in.
+let liveShapeDeadNodes: {[i32]: {[i32]: boolean}} = Map()
 
 // Forgets every key's dead nodes, at the start of an elaboration.
 export function instLiveReset() {
   liveDeadNodes = Map()
+  liveShapeDeadNodes = Map()
+  liveFnKeys = Map()
   return 0
 }
 
@@ -44,7 +60,41 @@ export function elabDeadAt(ix: i32, k: i32): boolean {
 export function instLiveBank(k: i32, decl: i32) {
   const dead = liveDeadOf(decl, k, LIVE_AT_KEY)
   if dead.keys().length > 0 { liveDeadNodes[k] = dead }
+  const shapeDead = liveDeadOf(decl, k, LIVE_SHAPE)
+  if shapeDead.keys().length > 0 { liveShapeDeadNodes[k] = shapeDead }
   return 0
+}
+
+// Whether call or name `ix`, the nodes that mint an instance, sits in an arm a type test never
+// takes at the key being re-checked; `instIsInstall` makes the checker skip it there.
+export function elabShapeDeadNow(ix: i32): boolean {
+  if !elabCapLive() || !elabShapeDeadAt(ix, elabCapKey) { return false }
+  const n = nodeAt(ix)
+  return n is Call || n is Ident
+}
+
+// The elaboration key a function's body is built under (`emit_classify.vl:elabKeyOfFn`), which
+// `instIsInstall` sets, memoized per run.
+export let liveFnKeyFn: (fnIx: i32) => i32 = liveFnKeyNone
+function liveFnKeyNone(_fnIx: i32): i32 { return -1 }
+let liveFnKeys: {[i32]: i32} = Map()
+
+// Whether node `ix` of function `fnIx`'s body, a clone's or the template's, sits in an arm a type
+// test never takes at the key that body is built under.
+export function elabShapeDeadInFn(ix: i32, fnIx: i32): boolean {
+  let k = liveFnKeys.get(fnIx) ?? -2
+  if k == 0 - 2 {
+    k = liveFnKeyFn(fnIx)
+    liveFnKeys[fnIx] = k
+  }
+  return k >= 0 && elabShapeDeadAt(nodeSrcOr(ix), k)
+}
+
+// Whether node `ix` sits, at instance `k`, in an arm a type test or type match never takes there.
+export function elabShapeDeadAt(ix: i32, k: i32): boolean {
+  const d = liveShapeDeadNodes.get(k)
+  if d == null { return false }
+  return d[ix] ?? false
 }
 
 // The nodes under `root` that never run when each test's verdict is the one rule `rule` names at
@@ -67,6 +117,8 @@ export function liveDeadOf(root: i32, k: i32, rule: i32): {[i32]: boolean} {
 // term's pin (`livePinVerdictFn`). A rule is named, not passed, so the walk takes no function value.
 export const LIVE_AT_KEY = 0
 export const LIVE_AT_PIN = 1
+// Only a type test or type match decides, each by its verdict at the key.
+export const LIVE_SHAPE = 2
 
 // Test `ix`'s verdict at a join term's pin, which the pin sets around its walk.
 export let livePinVerdictFn: (ix: i32, k: i32) => i32 = liveVerdictNone
@@ -93,7 +145,10 @@ function liveBlock(
   let j = 0
   while j < stmts.length {
     const s = stmts[j]
-    if nodeAt(s) is IfStmt && liveChain(s, k, rule, dead, work) {
+    // The IR cuts a block's rest only after a chain headed by a type test (`shapeChainExits`).
+    if nodeAt(s) is IfStmt
+      && liveChain(s, k, rule, dead, work)
+      && liveCuts(s, rule) {
       let r = j + 1
       while r < stmts.length {
         armDead(dead, stmts[r])
@@ -105,6 +160,13 @@ function liveBlock(
     j = j + 1
   }
   return 0
+}
+
+// Whether a chain at `s` whose live paths all exit cuts its block's rest under `rule`.
+function liveCuts(s: i32, rule: i32): boolean {
+  const n = nodeAt(s)
+  return rule != LIVE_SHAPE
+    || (n is IfStmt && shapeTyTestAt(unwrapParen(n.ifCond)))
 }
 
 // An `if` chain from link `ix`, along its spine: marks each dead arm and queues each live one;
@@ -146,6 +208,10 @@ function liveChain(
 // Condition `c`'s verdict at the key: its own test's, else folded over `!`, `&&`, `||` and
 // parentheses; `TEST_MAYBE` where nothing decides it.
 function liveVerdict(c: i32, k: i32, rule: i32): i32 {
+  if rule == LIVE_SHAPE {
+    const u = unwrapParen(c)
+    return if shapeTyTestAt(u) { instLiveVerdictFn(u, k) } else { TEST_MAYBE }
+  }
   const own = if rule == LIVE_AT_PIN { livePinVerdictFn(c, k) } else { instLiveVerdictFn(c, k) }
   if own != TEST_MAYBE { return own }
   const n = nodeAt(c)

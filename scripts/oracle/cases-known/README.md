@@ -25,6 +25,7 @@ oracle's fault message holds) and confirmed by a one-line probe before its famil
 | `shape-type-match` | a type match or type test over a type parameter (`match T { string => …, _ => … }`, `if T is string`) takes, at each instance, the first arm its type argument fits; the oracle erases `T` and has no type match, so it refuses `T` as undeclared. Oracle gap, VL correct | T9.11 | `generics/shape-type-match-runs.vl` |
 | `narrowed-demand` | a write or value use through a read an `is` test narrowed an unwritten collection to fixes the collection at the tested type, so a later `is` of another type is false; the oracle answers an unwritten collection's `is` by its emptiness and fixes nothing. Oracle gap, VL correct | T6.1 | `narrowing/narrowed-unwritten-collection-demands.vl` |
 | `hole-pin-width` | a body hole and a later number at one type parameter bind at each pin's width (`pick(y, 0.1)` at `y: f32` computes at f32); the oracle erases the hole's pin, so it computes at f64. Oracle gap, VL correct | T9.6 | `generics/hole-beside-number-at-one-type-param.vl` |
+| `lit-union-value-member` | a value typed a literal union (`a: 1 \| 2`) delivered to a union holding those literals and a number (`1 \| 2 \| f64`), directly or as a join arm, stays on its literal member, so `is 1` is true; the oracle carries no static type on a plain integer, so it converts it to `f64` | T3.1 | `unions/join-arm-and-list-element-land-on-their-own-member.vl` |
 
 ## Scope: what the oracle skips on purpose
 

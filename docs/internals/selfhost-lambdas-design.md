@@ -453,7 +453,7 @@ parameterization + the front-end inference that the param-skip design waits on.
 
 Gates (all must stay green; never regenerate goldens):
 `selfhost_emit_fixpoint_test.ts` (byte-identical, FIRST) → `SELFHOST_FULL_FIXPOINT=1`
-→ `scripts/native-fixpoint.sh` → `selfhost_corpus_run_test.ts` +
+→ `scripts/native-fixpoint.vl` → `selfhost_corpus_run_test.ts` +
 `SELFHOST_NATIVE_ALIGN=1 selfhost_native_align_test.ts` → `deno task test` + `deno lint`.
 
 | Slice | Golden byte-risk | Fixpoint risk | Notes |

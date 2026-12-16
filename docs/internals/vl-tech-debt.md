@@ -13,7 +13,7 @@ Organized by area. Triage freely.
 - **Self-host test glue duplicates the lexer rename.** Multiple `selfhost_*_test.ts`
   files independently `sed`/`.replace()` the lexer's `Tok`/`Diag`/`advance` names to
   de-collide when concatenating modules (no module system in the test driver path).
-  The same rename lives in `refresh-compiler.sh` and `native-fixpoint.sh`. One shared
+  The same rename lives in `refresh-compiler.sh` and `native-fixpoint.vl`. One shared
   helper would remove the copy-paste and the risk of them drifting.
 
 ## Inference cleanup (lean on types — remove redundant annotations)

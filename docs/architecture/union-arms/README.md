@@ -150,9 +150,16 @@ member, and the union then never holds a value.
   `compiler/check_assignable.vl`'s `assignableArrLitUnion` and `listArmOfUnionFit` all read it.
   For any other written value it is `compiler/check_relate_core.vl:writeMemberTy`, which the
   [narrow](../proposals/narrow.md) write producer reads. An integer literal lands on the member
-  holding it before any widening, a nested or literal union included (`memberHoldsTy`). The
-  scalar store reads it (`compiler/emit_plan_union.vl:writtenNumMemberKind`), and so does the
-  narrowing after a write (`compiler/check_narrow_flow.vl:writtenValueNarrowTy`).
+  holding it before any widening, a nested or literal union included (`memberHoldsTy`). The scalar
+  store reads it (`compiler/emit_plan_union.vl:writtenNumMemberKind`), and so does the narrowing
+  after a write (`compiler/check_narrow_flow.vl:writtenValueNarrowTy`). A join handed a union
+  destination directly, or a list literal its element, takes that type when an arm lands on
+  another member than the arms' joined number (`compiler/check_fit_rules.vl:armLandsApart`, read by
+  `joinWidensAMember` for `litJoinOf` and `listElemsTakeWant`), so each arm is delivered alone; a
+  join inside it keeps the number its hoisted twin has. The same test keeps such a join from
+  adopting an arm at a float join or reverting an inner `f32` one (`joinArmsDeliveredAlone`,
+  `litArmDeliveredAlone`), so a literal arm keeps its own type, and the box lands it on its literal
+  member only where the checker kept that type.
 - **Retag producer**: `compiler/ir_union.vl:unionRetagOf`, the retag a box owes between two union
   types. Reader: `compiler/ir_build.vl:unionRetagged`, which builds `compiler/ir.vl:RBoxRetag`;
   writer: `compiler/wasmEmit.vl:boxRetagPairs`, shared with a `readonly` list's element retag.
@@ -201,13 +208,29 @@ between two union types that one owner of the retag covers and another misses, s
 tag the destination reads as a different member; and a union whose members share one representation
 held by a binding or a tag read the checker admits; and a box of numbers delivered at a number that
 one delivery site converts and another refuses. And a store and the narrowed read after it disagreeing on which
-member a written value landed in.
+member a written value landed in; and a value delivered as a join arm or a list element landing on
+another member than the same value delivered alone.
 
 ## Status and gaps
 
 Partial: the layout is a function of the type, but how a site reads it is not yet a function of
 the rep, and several conversions between disciplines are missing.
 
+- A radix literal is read at a literal member's width by no reader: `0xFFFFFFFF` into
+  `4294967295 | f64` lands at the `f64` member, since its literal type is its `i32` reading.
+  Removed when the width is decided once by `compiler/check_fit_rules.vl:radixLitAdoptDst`, an
+  `i64` literal member counting as a 64-bit destination, and the literal type reads that width.
+- A root join whose arms join to a numeric union (`f32` beside `f64`) is not delivered arm by arm,
+  since `joinWidensAMember` compares arms with the join only where the join is one number; and the
+  float join's number is taken from a typed float tail before the join is typed
+  (`joinArmsDeliveredAlone`). Removed when every root join delivers per arm whatever its type.
+- A list literal at a destination places each element at its own nearest member
+  (`listLitNearestArm`), so an integer element beside a typed float lands where a join's literal
+  arm would not. Removed when the list's elements are judged as a join's arms are.
+- A `??` delivered to a union is lowered as one value at its left side's number, so a literal
+  default is built there, and a list literal with a spread is typed before its destination is
+  read. Removed when the `??` is delivered arm by arm and `listElemsTakeWant` reaches the spread
+  list.
 - The scalar store reads `writeMemberTy` only where it names a number member; a retag between
   union types and a hole's box re-derive the member (`compiler/emit_rep.vl:boxWidenAtomFor`,
   `compiler/ir_build.vl:boxWidenPlanOfRep`, `numNearestOf`), and an integer literal widened to its
@@ -218,9 +241,6 @@ the rep, and several conversions between disciplines are missing.
   later `match` arm for another: `let x: 1 | 2 | f64 = 2.5; x = 2; match x { 1 => … }` is refused
   with "match pattern `1` is not a member of 2" (spec N4.1's Status). Removed when a `match` arm is judged against the
   declared type.
-- A join's literal arm, a list literal's element and a width-dependent radix literal land at the
-  wider number member: the join and the list literal are boxed at their adapted number, not per
-  value. Removed when each is delivered per value through `writeMemberTy`.
 - A record arm's payload read is decided twice: `compiler/wasmEmit.vl:boxPayloadAs` (with the
   `vidHeapStatic` fast path) and `compiler/ir_union.vl:unionArmOf`'s `uaRead`, both from
   `vidHeapIs`; they agree because the run-time payload test answers wherever a static read would.

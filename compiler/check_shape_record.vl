@@ -3,11 +3,18 @@
 // as the template resolved it. Written by the
 // template check and `check_shape_discharge.vl`; read by the per-instance re-check and the IR
 // builder. Depends only on `ast` and the type ids of `emit_ty_seal`.
-import { FuncDecl, P, i32ToStr, nodeAt } from "./ast"
+import {
+  FuncDecl,
+  P,
+  i32ToStr,
+  nodeAt,
+  shapeInferRows,
+  shapeRowTy,
+} from "./ast"
 import { tyCanonBranded } from "./emit_ty_seal"
 import { T, TyFunc, tyAt, tyChildrenOf } from "./check_types"
 import { holeNameIsParamOf } from "./check_tp_join"
-import { i32ListHas } from "./listutil"
+import { i32ListHas, strListHas } from "./listutil"
 
 // The keys: per key, its declaration and its bindings sorted by name, closed.
 let skIndex: {[string]: i32} = Map()
@@ -57,6 +64,7 @@ export function shapeRecordReset() {
   sdInfer = Map()
   sdInferVar = Map()
   armTpMark = []
+  armView = []
   nullArmSubj = []
   nullArmU = []
   sdRefused = Map()
@@ -244,6 +252,41 @@ export function shapeInferSet(pat: i32, k: i32, tys: i32[]) {
   return 0
 }
 
+// Appends to `names`/`tys` each `infer` name an arm binds at key `k`, with its type there: the
+// taken arm's first, then each untaken arm's at its own record, which closes a dead arm's clone.
+export function shapeEveryInferAt(k: i32, names: string[], tys: i32[]) {
+  shapeInferEntriesAt(k, names, tys, true)
+  return shapeInferEntriesAt(k, names, tys, false)
+}
+
+function shapeInferEntriesAt(
+  k: i32,
+  names: string[],
+  tys: i32[],
+  taken: boolean,
+) {
+  for l in sdLinkPat.keys() {
+    const pat = sdLinkPat[l] ?? -1
+    const got = shapeInferAt(pat, k)
+    const isTaken = shapeArmAt(sdLinkMatch[l] ?? -1, k) == (sdLinkArm[l] ?? -2)
+    if got.length > 0 && isTaken == taken {
+      for r, i in shapeInferRows(pat) {
+        if i < got.length && !strListHas(names, shapeInferName(r)) {
+          names.push(shapeInferName(r))
+          tys.push(got[i])
+        }
+      }
+    }
+  }
+  return 0
+}
+
+// The name `infer` row `r` binds: its spelling, made the row's own with a block suffix (`$b`, which
+// messages strip), so two arms naming one `U` over different subjects are two names at a key.
+export function shapeInferName(r: i32): string {
+  return shapeRowTy[r] + "$b9" + i32ToStr(r)
+}
+
 // The types pattern `pat`'s `infer` names bind at key `k`, or [] where the key records none.
 export function shapeInferAt(pat: i32, k: i32): i32[] {
   const m = sdInfer.get(pat)
@@ -260,17 +303,20 @@ export function shapeInferVarSet(r: i32, v: i32): i32 {
   return v
 }
 
-// The type arms being checked, innermost last: each arm's type-name scope mark, and for an
-// `(infer U) | null` arm its subject's type and the `U` it binds (-1 for another arm), which a
-// test against `null` narrows a value of the subject to.
+// The type arms being checked, innermost last: each arm's type-name scope mark, its subject's
+// type, the `U` an `(infer U) | null` arm binds (-1 for another arm), which a test against `null`
+// narrows a value of the subject to, and the read-only pattern type a receiver of the subject is
+// read as (-1 for none).
 let armTpMark: i32[] = []
+let armView: i32[] = []
 let nullArmSubj: i32[] = []
 let nullArmU: i32[] = []
 
 // The arm's obligation owner is `check_iface.vl`'s own stack (`bndArmPush`), which imports no
 // shape module; both are reset from `initChecker`.
-export function shapeArmFramePush(tpMark: i32, subj: i32, u: i32) {
+export function shapeArmFramePush(tpMark: i32, subj: i32, u: i32, view: i32) {
   armTpMark.push(tpMark)
+  armView.push(view)
   nullArmSubj.push(subj)
   nullArmU.push(u)
   return 0
@@ -278,9 +324,23 @@ export function shapeArmFramePush(tpMark: i32, subj: i32, u: i32) {
 
 // Pops the innermost arm, answering its type-name scope mark (`dflt` where none is open).
 export function shapeArmFramePop(dflt: i32): i32 {
+  armView.pop()
   nullArmSubj.pop()
   nullArmU.pop()
   return armTpMark.pop() ?? dflt
+}
+
+// The read-only pattern type the innermost arm over subject `t` reads a receiver of `t` as, or -1.
+export function shapeArmViewOf(t: i32): i32 {
+  let i = nullArmSubj.length - 1
+  while i >= 0 {
+    const sj = nullArmSubj[i]
+    if sj == t || sj >= 0 && t >= 0 && tyCanonBranded(sj) == tyCanonBranded(t) {
+      return armView[i]
+    }
+    i = i - 1
+  }
+  return -1
 }
 
 // The `U` the innermost `(infer U) | null` arm over subject `t` binds, or -1 outside every one.
@@ -288,9 +348,9 @@ export function shapeNullArmOf(t: i32): i32 {
   let i = nullArmSubj.length - 1
   while i >= 0 {
     const sj = nullArmSubj[i]
-    if sj == t || sj >= 0 && t >= 0 && tyCanonBranded(sj) == tyCanonBranded(t) {
-      return nullArmU[i]
-    }
+    const same = sj == t
+      || sj >= 0 && t >= 0 && tyCanonBranded(sj) == tyCanonBranded(t)
+    if same && nullArmU[i] >= 0 { return nullArmU[i] }
     i = i - 1
   }
   return -1
