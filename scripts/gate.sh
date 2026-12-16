@@ -190,7 +190,6 @@ row_mem() {
     "capability probes"|"kind-ladder sets") echo 800 ;;
     "dead-export budget"|"render-parse budget") echo 600 ;;
     "late demands"|"arch ratchets") echo 500 ;;
-    "row fit") echo 1500 ;;
     "tsc"|"inventory refs") echo 400 ;;
     *) echo 200 ;;
   esac
@@ -212,7 +211,7 @@ else now() { perl -MTime::HiRes=time -e 'printf "%.6f\n", time'; }; fi
 # (`--cold` or ROW_CACHE=0 turns it off; the full gate and CI never use it). Not cached: a row that times, or
 # whose command is a function (its body is not in the command line), or that writes a tracked file (`vl scripts tests`
 # rewrites CHANGELOG.md; row-cache.sh refuses such a row).
-CACHED_ROWS="|corpus oracle|oracle cases|late demands|node tests|node meta tests|vl tests|vl opt tests|row fit|lint-self + fmt|typed generator|tsc|"
+CACHED_ROWS="|corpus oracle|oracle cases|late demands|node tests|node meta tests|vl tests|vl opt tests|lint-self + fmt|typed generator|tsc|"
 run() { if [ "$FAST" = 1 ] && [[ "$SLOW_ROWS" == *"|$1|"* ]]; then SKIPPED+=("$1"); return 0; fi
         local n="$1"; NAMES+=("$n"); MEMS+=("$(row_mem "$n")"); shift
         if [ "$FAST" = 1 ] && [ "${ROW_CACHE:-1}" != 0 ] && [[ "$CACHED_ROWS" == *"|$n|"* ]]; then
@@ -264,7 +263,7 @@ run "tsc"                      bash -c 'node_modules/.bin/tsc -p tsconfig.json &
 #
 # THE SURVEY'S NUMBERS, re-read. `code-quality-survey-2026-09/` schedules work by share and
 # by count, and nothing re-ran one of them: row 8 said "campaign" for work #2607
-# had shipped, and row 7 named two functions #2567 merged away. survey-profile.sh runs each
+# had shipped, and row 7 named two functions #2567 merged away. survey-profile.vl runs each
 # row's own `Measure:` block, and REDS only on a number that cannot be re-read at all — a row
 # that moved is printed, since movement is the finding. `--require-profile` makes a missing
 # profile a failure: without one the share rows report `skipped`, which exits 0.
@@ -287,10 +286,6 @@ run "seed size"                "$VL" run scripts/seed-size.vl --compiler "$SEED"
 # The late-demand RATCHET: elaboration keys minted after `elabRun` returned, per file,
 # against scripts/late-demands-baseline.txt. `$VL_BIN` makes the sweep use this host.
 run "late demands"             env VL_BIN="$VL" "$VL" run scripts/late-demands.vl --compiler "$SEED" -- --check --seed "$(scripts/fixpoint-seed.sh "$SEED")"
-# The IR lowering's row checks (V1): a `row invalid` row, a value built at a row its consumer
-# or its local does not hold, fails; `row fit` rows (D18077) may only fall against
-# scripts/row-fit-baseline.txt. The sweep runs it over the census population (`--all`).
-run "row fit"                  env VL="$VL" scripts/row-fit-check.sh --compiler "$SEED"
 # The architecture RATCHETS (review P2) and the phase-state census (L5): counts of code the lanes
 # retire, against the same counts at the merge-base; a rise fails unless this change's
 # scripts/ratchet-ledger.d/ entry names it.

@@ -339,7 +339,7 @@ today's storage, summed over the `held-*` reasons of `fnrep-shadow.vl --holds` (
 corpus and the self-compile), not counting the `held-foreign-<callee kind>` lines,
 which split `held-foreign-call`. A step's arms are deleted only once the holds of the classes they
 serve are 0; R2a's serve every class the decision holds today, so none is deleted yet.
-`scripts/fnrep-holds-check.sh` ratchets the counts against the change's base: a fall passes with
+`scripts/fnrep-holds-check.vl` ratchets the counts against the change's base: a fall passes with
 nothing written, a rise reds unless a `scripts/ratchet-ledger.d/` entry names row
 `fnrep-holds:<reason>` with its exact rise (coordinator ruling, 2026-12-05, replacing the committed
 baseline). `--holds --full` reads all of `tests/cases` (nightly).

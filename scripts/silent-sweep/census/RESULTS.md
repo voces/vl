@@ -474,7 +474,7 @@ On D181's branch the `claim` family is **0** and `claim,cont` is **0**.
    compilers of different sizes, because their "message" is a wasm backtrace of the compiler
    and its function indices shift. They are not a behaviour change; a message-channel diff
    over the census will always show them.
-3. `scripts/mono-tyaram-grid.sh` reported 157 OK / 104 REJECT once and 156 / 105 on every
+3. `scripts/mono-tyaram-grid.vl` reported 157 OK / 104 REJECT once and 156 / 105 on every
    later run of the same byte-identical seed. `vl --compiler X` caches its Cranelift image in
    a `.cwasm` sidecar beside X, and a cold fan-out races to write it; prewarm serially before
    any parallel grading, which is what `scripts/silent-sweep/d181/twin181.py` (since deleted) did and why.
