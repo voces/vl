@@ -691,7 +691,8 @@ value's type when it fits: an integer literal when the type holds it exactly, a 
 to it: `i32` beside `2.5` is `f64`, and beside `3000000000` is `i64`. Where no such conversion
 exists, the two types are members of the join: `i64` beside `2.5` is `i64 | f64`. At a destination
 each arm is delivered to it ([expressions.md §E13.2](expressions.md#e13-2)), so these join types
-apply where there is none. The door is one-way: a member join would change what `k` below prints.
+apply where there is none. An `else if` link and a value `if` or `match` inside an arm are nested
+joins: each is delivered as the value its hoisted twin has, so inlining a join never changes it. The door is one-way: a member join would change what `k` below prints.
 The rule is the same in every join form. A numeric union is delivered to one numeric type only when
 the conversion is exact for every member. Arithmetic on a numeric union is specified in
 [expressions.md](expressions.md).

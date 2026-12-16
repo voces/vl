@@ -154,11 +154,12 @@ member, and the union then never holds a value.
   store reads it (`compiler/emit_plan_union.vl:writtenNumMemberKind`), and so does the narrowing
   after a write (`compiler/check_narrow_flow.vl:writtenValueNarrowTy`). A join handed a union
   destination directly, or a list literal its element, takes that type when an arm lands on
-  another member than the arms' joined number (`compiler/check_fit_rules.vl:joinWidensAMember`,
-  read by `litJoinOf` and `listElemsTakeWant`), so each arm is delivered alone; a join inside it
-  keeps the number its hoisted twin has. Such a join adopts no literal arm at a float join
-  (`joinArmsDeliveredAlone`), and a literal delivered to a union holding it keeps its own type
-  (`compiler/check_num_lits.vl:numLitDstTy`), so the box reads the literal's type alone.
+  another member than the arms' joined number (`compiler/check_fit_rules.vl:armLandsApart`, read by
+  `joinWidensAMember` for `litJoinOf` and `listElemsTakeWant`), so each arm is delivered alone; a
+  join inside it keeps the number its hoisted twin has. The same test keeps such a join from
+  adopting an arm at a float join or reverting an inner `f32` one (`joinArmsDeliveredAlone`,
+  `litArmDeliveredAlone`), so a literal arm keeps its own type, and the box lands it on its literal
+  member only where the checker kept that type.
 - **Retag producer**: `compiler/ir_union.vl:unionRetagOf`, the retag a box owes between two union
   types. Reader: `compiler/ir_build.vl:unionRetagged`, which builds `compiler/ir.vl:RBoxRetag`;
   writer: `compiler/wasmEmit.vl:boxRetagPairs`, shared with a `readonly` list's element retag.
@@ -207,7 +208,8 @@ between two union types that one owner of the retag covers and another misses, s
 tag the destination reads as a different member; and a union whose members share one representation
 held by a binding or a tag read the checker admits; and a box of numbers delivered at a number that
 one delivery site converts and another refuses. And a store and the narrowed read after it disagreeing on which
-member a written value landed in.
+member a written value landed in; and a value delivered as a join arm or a list element landing on
+another member than the same value delivered alone.
 
 ## Status and gaps
 
