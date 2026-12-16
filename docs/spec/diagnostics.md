@@ -178,7 +178,7 @@ sources (`compiler/`, `std/`) are not listed: they report nothing on other progr
 | `dead-test` | warning | an `is` test, `==` or `match` arm that flow alone makes impossible: an earlier test's or a write's narrowing, or an arm already covered |
 | `constant-condition` | warning | an `if` or `while` whose condition is a literal boolean that makes a branch dead |
 | `divide-by-zero` | warning | an integer `/` or `%` by a literal `0` (today, D18501; also beside the error when the dividend is constant, [D2.3](#d2-3)); a float `/` or `%` by a zero literal ([D6.3](#d6-3)) |
-| `fraction-exact-cast` | warning | `q as! T`, `T` an integer type and `q` a float that is not a constant expression, whose arithmetic (through parentheses, negation, `+`, `-`, `*` and an un-annotated `const`) holds a `/` or `%`; the note names the rounding functions of [E8.2](expressions.md#e8-2) |
+| `fraction-exact-cast` | warning | `q as! T`, `T` an integer type and `q` a float that is not a constant expression, whose arithmetic (through parentheses, negation, `+`, `-`, `*` and a `const`) holds a `/` or `%`; the note names the rounding functions of [E8.2](expressions.md#e8-2) |
 | `range-inclusive-length` | warning | `0 to xs.length`, one step past the last index |
 | `unconditional-recursion` | warning | a function every path of which calls itself again |
 | `unused-pure-expression` | warning | a value computed and dropped: a statement that is not the last of its block, or the last statement of a block whose value is discarded (an `if` statement's arm, a loop body), recursively (today an `if` or loop that is itself the last statement of its block or program is not walked, D18608) |
