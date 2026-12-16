@@ -191,7 +191,11 @@ define an instance.
   body: each statement, in order, through the body walk's own statement steps
   (`compiler/check_assignable.vl:bodyStmtsWalk`), and a flow fact a unit opens (N3.5) is released
   at the walk's end. A call in an arm
-  the key makes dead is checked too: the key's liveness is banked after its units run.
+  the key makes dead is checked too: the key's liveness is banked after its units run. An arm a
+  type test or type match alone decides (T9.11) is the exception: the IR builds no code for it,
+  so its liveness is banked before the units run, and a call or name in it is neither checked nor
+  instanced at the key (`compiler/inst_live.vl:elabShapeDeadAt`, read by the re-check, mono's walk,
+  the value keys and the per-call facts).
 - **Liveness is each test's verdict at the key.** A test's verdict at key `k` is whether it never
   holds, always holds, or may hold there: a type test's arm the discharge recorded at the key, else
   an `is` test's rule over its operand and pattern at the key
