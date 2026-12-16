@@ -17,9 +17,12 @@
 // under a bypass variable store nothing. Stage S2 adds one more action kind, `opt`: the host's `-O`
 // chain (its own steps and `wasm-opt`), keyed on the bytes it is given rather than on a
 // transcript, whose result is the final module and its source map. Kind `check` is one
-// whole `vl check` or `vl type` invocation: its transcript is every module read and directory
-// listing of the run and its pool workers, as a set, and its result is the printed text and the
-// exit code. A check that wrote a file or read stdin stores nothing. Kind `args` is the seed's parse
+// whole `vl check` invocation: its transcript is every module read and directory listing of the
+// run and its pool workers, as a set, and its result is the printed text and the exit code. A
+// check that wrote a file or read stdin stores nothing. Kind `type` is the guest's own: `vl type`
+// asks for its file's listing (`CMD_CACHE_GET`, keyed on what the guest names), and on a miss the
+// host records the reads until the guest hands the listing back (`CMD_CACHE_PUT`). Kind `args` is
+// the seed's parse
 // of a `vl run`/`build`/`seed`/`std` command line, with the same result; one that asked the host
 // about a file stores nothing. Its entries live in `<cache>/args/`.
 
@@ -573,6 +576,72 @@ pub fn serve<T>(
         action.store(reads, &bytes);
     }
     result
+}
+
+/// A lookup the guest asked for mid-session (`CMD_CACHE_GET`): the stored bytes to serve, or a
+/// pending entry that records this thread's module reads until the guest hands over what it
+/// computed (`CMD_CACHE_PUT`). A hit that verify mode picks is pending too, holding the bytes the
+/// fresh result must equal.
+pub enum GuestGet {
+    Hit(Vec<u8>),
+    Miss(GuestPending),
+}
+
+pub struct GuestPending {
+    action: Action,
+    expect: Option<(Vec<u8>, [u8; 32])>,
+}
+
+impl Action {
+    pub fn guest_get(self, read: &dyn Fn(&str) -> Option<String>) -> GuestGet {
+        let mut expect = None;
+        if let Some((bytes, rkey)) = self.lookup(read) {
+            self.trace("hit");
+            if !self.verifies(&rkey) {
+                return GuestGet::Hit(bytes);
+            }
+            expect = Some((bytes, rkey));
+        } else {
+            self.trace("miss");
+        }
+        RECORDING.with(|r| *r.borrow_mut() = Some(Vec::new()));
+        GuestGet::Miss(GuestPending { action: self, expect })
+    }
+}
+
+impl GuestPending {
+    /// Stop recording and store `bytes` under the reads made since the lookup, or, for a
+    /// verified hit, exit with `EXIT_CACHE_MISMATCH` when they differ from the stored bytes.
+    pub fn put(self, bytes: &[u8]) {
+        let reads = RECORDING.with(|r| r.borrow_mut().take()).unwrap_or_default();
+        match &self.expect {
+            Some((want, rkey)) if want.as_slice() != bytes => {
+                eprintln!(
+                    "vl: compile cache MISMATCH — a cached result differs from a cold compile \
+                     (manifest {}, result {}; cached {} bytes, cold {} bytes)",
+                    hex(&self.action.mkey),
+                    hex(rkey),
+                    want.len(),
+                    bytes.len(),
+                );
+                self.action.trace(&format!("MISMATCH result {}", hex(rkey)));
+                std::process::exit(EXIT_CACHE_MISMATCH);
+            }
+            Some(_) => self.action.trace("verified"),
+            None => self.action.store(reads, bytes),
+        }
+    }
+
+    /// Stop recording and store nothing: the guest stopped before it had a result, or did
+    /// something since the lookup that a replay cannot re-ask.
+    pub fn abandon(self) {}
+}
+
+/// Recording ends with the pending entry however it ends: put, abandoned, or dropped on an error.
+impl Drop for GuestPending {
+    fn drop(&mut self) {
+        RECORDING.with(|r| r.borrow_mut().take());
+    }
 }
 
 /// Whether an error made now carries a captured backtrace in its printed form

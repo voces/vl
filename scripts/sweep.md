@@ -8,7 +8,7 @@ every program of a fixed population, then compares two recordings program by pro
 About 23,600 programs, all read from the working tree:
 
 * **`cases`**: every `tests/cases/**/*.vl` that claims a tier. The tiers are the ones
-  `tests/selfhost_native_align_test.ts` reads from a file's directives. `@run`, `@log` or `@trap`
+  `tests/vl-align/native_align.test.vl` reads from a file's directives. `@run`, `@log` or `@trap`
   means the program is checked and then run. `@error`, `@emit-error`, `@no-instantiate`, `@check`,
   `@warning`, `@hint` or `@info` means it is only checked, with `--codegen`. A file with no
   directive is a module part and is skipped.

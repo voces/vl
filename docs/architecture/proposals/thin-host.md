@@ -114,6 +114,7 @@ table and the import surface leave `HOST_ABI`.
 | `CMD_VALIDATE` | wasmtime validates bytes; the validator text returns | present |
 | `CMD_DEFINE`, `CMD_TEST_*`, `CMD_CHECK_*` | the worker pools | present |
 | `CMD_DONE` | end of session with the exit code | present |
+| `CMD_CACHE_GET` *kind*, *key*; `CMD_CACHE_PUT` *bytes* | the guest's own compile-cache entry (`vl type`'s listing): a hit replies with the stored bytes; a miss records module reads until the put stores the bytes under them | present |
 | `CMD_HOST_FACT` *name* | one fact: `isatty:{in,out,err}`, `env:<NAME>`, `seed:{path,size,hash,origin}`, `std:{origin,dir,hash}`, `host:build-id`, `tmp` | new |
 | `CMD_WRITE_BYTES` *path or `-`* | raw bytes to a file or stdout; a `.wasm` never passes through the text channel | new |
 | `CMD_WRITE_SEED` *path or `-`* | the resolved seed's bytes, which only the host holds | new |
@@ -128,7 +129,10 @@ give the seed; both reach the same host code (`proc_run`, `floor_env_get`).
 transcript. Every `CMD_HOST_FACT` reply is either a manifest-key part (fixed before load:
 `isatty`, `seed:*`, `std:*`, `host:*`, an `env:` name the cache already keys) or a transcript
 entry the replay re-asks with no seed; every `CMD_RUN_TOOL` reply is a transcript entry keyed by
-the tool's identity (`wasm_opt_id`), its argv and the hashes of its input files. A session that
+the tool's identity (`wasm_opt_id`), its argv and the hashes of its input files. A
+`CMD_CACHE_GET` is keyed on the seed, the guest's key, the root and the cwd, and its entry's
+transcript is the module reads between the get and the put, so a hit is what a fresh compute
+would put. A session that
 asked a fact the replay cannot re-ask, or issued a non-terminal `CMD_RUN_MODULE` (its reply is
 program output), stores nothing.
 

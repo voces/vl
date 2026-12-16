@@ -19,6 +19,7 @@ import {
 } from "./elab_slot"
 import {
   instArgBindHook,
+  instCalledEntriesHook,
   instCreditCall,
   instCreditReadHook,
   instCreditReset,
@@ -695,12 +696,12 @@ export function elabKeyStrs(): string[] {
 }
 
 // The member binding `t` of `decl` holds, as a key prefix, where it is a closed value of one member
-// with no one signature and the body calls through a value: that call's dispatch is baked into the
+// and the body calls through a value: that call's dispatch is baked into the
 // instance, so two members key apart (#12791 §1). A body that only hands values on keys by
 // signature. Else "".
 function elabCalledMemberKey(decl: i32, t: i32): string {
   const fs = elabFnSetOf(t)
-  if fs.length != 1 || tyHasTyVar(t) || !elabNoOneSig(fs[0]) { return "" }
+  if fs.length != 1 || tyHasTyVar(t) { return "" }
   const memo = elabValueCallMemo[decl]
   if memo != null { return if memo { elabFnIdsStr(fs) + "@" } else { "" } }
   const calls = elabBodyCallsValue(decl)
@@ -742,19 +743,6 @@ function elabBodyCallsValue(decl: i32): boolean {
 function elabNamesFnDecl(x: i32): boolean {
   const d = identDeclOf(x)
   return d >= 0 && d < P.nodes.length && nodeAt(d) is FuncDecl
-}
-
-// Whether function declaration `d` has no one signature: a type parameter, or a parameter
-// written with none.
-function elabNoOneSig(d: i32): boolean {
-  const f = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
-  if !(f is FuncDecl) { return false }
-  if f.fnTyParams.length > 0 { return true }
-  for p in f.fnParams {
-    const pn = nodeAt(p)
-    if pn is Param && pn.parType < 0 { return true }
-  }
-  return false
 }
 
 export function elabKeyOf(decl: i32, names: string[], tys: i32[]): string {
@@ -1695,6 +1683,7 @@ function elabDrainHoleRows() {
     ) {
       const d = elabHoleRowDecl[r]
       const from = elabHoleRowFrom[r]
+      instCalledEntriesHook(from, pc, d, elabHoleRowN[r], elabHoleRowT[r])
       if from >= 0 {
         elabOwnHoleRows[i32ToStr(from) + "^" + i32ToStr(d)] = true
       }
@@ -2130,7 +2119,8 @@ export function elabCanon(
         || elabIsRowEntry(nm)
         || elabIsRepEntry(nm)
         || nm.slice(0, 4) == "$al."
-        || openArgEntryName(nm))
+        || openArgEntryName(nm)
+        || nm.slice(0, 3) == "~f.")
     ) {
       if !elabTyClosed(tys0[i0]) { return false }
       names.push(nm)
@@ -4521,7 +4511,11 @@ export function elabInstSpelling(k: i32): string {
       if x == nm { has = true }
     }
     const open = elabIsRepEntry(nm) && tyHoldsUnwrittenRow(ekTys[k][i], [])
-    if !has && (elabDeclReads(decl, nm) || open || openArgEntryName(nm)) {
+    if !has
+      && (elabDeclReads(decl, nm)
+        || open
+        || openArgEntryName(nm)
+        || nm.slice(0, 3) == "~f.") {
       names.push(nm)
       tys.push(ekTys[k][i])
     }
@@ -5028,6 +5022,7 @@ function elabOneAt(k: i32) {
         elabStorageEntries(elabCallIx[c], elabCallD[c], cn, ct, k)
       }
       elabCallOpenEntries(k, ekDecl[k], elabCallIx[c], elabCallD[c], cn, ct)
+      instCalledEntriesHook(k, elabCallIx[c], elabCallD[c], cn, ct)
       if elabParentFor(elabCallD[c], k) == 0 - 2 {
         elabHandedNote(k, elabCallD[c], elabCallIx[c], cn, ct, k)
       } else {
@@ -10594,6 +10589,7 @@ export function elabRun() {
       elabRowComplete(ix, d, callBindNamesAt(r), tys, rn, rt)
       elabRowEntries(ix, d, rn, rt)
       openArgEntries(ix, d, rn, rt, [], [])
+      instCalledEntriesHook(-1, ix, d, rn, rt)
       if elabRowByArms(ix, d) {
         // The row's own instance serves a set left untagged; no call reaches it.
         elabSigAlting = elabRowAtSetRep(ix, d)
@@ -12765,7 +12761,9 @@ function elabSetRepRowFor(
     elabGuessing = elabRepStubbed
     elabRepresenting = true
     elabSigAlting = direct
-    // The rep erases the set the call's own binding names, so that binding states it.
+    // The rep erases the set the call's own binding names, so that binding states it; the members
+    // its body calls key it apart (`~f.<i>`).
+    instCalledEntriesHook(-1, ix, decl, rowN, rep)
     const rk = elabEnqueue(decl, rowN, rep, -1, tys)
     elabSigAlting = false
     elabRepresenting = false
@@ -13110,7 +13108,7 @@ function elabHoleLamsGather() {
           && tysClosed(f.fnParamTypes)
           && tyHasHole(f.fnRet)
           && !i32ListHas(elabHoleLams, ix)
-          && elabLamSoleArg(c, parenPeelIx(a))
+          && elabLamSoleArg(c)
           && fnTagLeafSetOf(ix) < 0
           && !fnTagTyIsTagged(t)
         ) {
@@ -13139,30 +13137,16 @@ function elabArgLam(a: i32): i32 {
   return if ln is FuncDecl && ln.fnName == "" { li } else { -1 }
 }
 
-// Whether argument `ax` of call `c` hands a lambda (`elabArgLam`) to a callee whose every call
-// hands that parameter one: a parameter also handed a named function holds a set this closing
-// does not build.
-function elabLamSoleArg(c: i32, ax: i32): boolean {
+// Whether call `c`, handing a lambda (`elabArgLam`), is its callee's only call: a parameter also
+// handed by another call holds a set this closing does not build.
+function elabLamSoleArg(c: i32): boolean {
   const cn = if c >= 0 && c < P.nodes.length { nodeAt(c) } else { null }
   if !(cn is Call) { return false }
   const ds = elabCalleeFns(cn)
   if ds.length != 1 { return false }
   const calls: i32[] = []
   cwFnCalls(ds[0], calls)
-  if calls.length == 1 { return calls[0] == c }
-  // Each lambda closes alone, and `elabLamHoleTysClose` closes them all at one type.
-  let ai = -1
-  let q = 0
-  while q < cn.callArgs.length {
-    if parenPeelIx(cn.callArgs[q]) == ax { ai = q }
-    q = q + 1
-  }
-  for k in calls {
-    const kn = if k >= 0 && k < P.nodes.length { nodeAt(k) } else { null }
-    if !(kn is Call) || ai < 0 || ai >= kn.callArgs.length { return false }
-    if elabArgLam(kn.callArgs[ai]) < 0 { return false }
-  }
-  return true
+  return calls.length == 1 && calls[0] == c
 }
 
 function elabLamHoleTysClose(tys: i32[]): i32[] {
@@ -13233,11 +13217,7 @@ function elabHoleLamClosedOf(lam: i32): i32 {
   }
   const f = tyAt(t)
   const rt = elabLamGenResultTy(lam)
-  let c = if rt >= 0 && f is TyFunc { mkFuncTy(f.fnParamTypes, rt) } else { -1 }
-  // One closed type per shape, so two lambdas closing alike key one instance.
-  for o in elabHoleLamClosed.values() {
-    if c >= 0 && o >= 0 && tySameSealed(o, c) { c = o }
-  }
+  const c = if rt >= 0 && f is TyFunc { mkFuncTy(f.fnParamTypes, rt) } else { -1 }
   // A lambda with no answer yet is asked again: its delivery may not be walked yet.
   elabHoleLamClosed[lam] = if c >= 0 { c } else { -3 }
   return c

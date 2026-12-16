@@ -50,7 +50,7 @@ const LOCAL: Record<string, string> = {
 // What ci.yml must run for each covered row: fragments of the same command, on the seed.
 const CI_RUNS: Record<string, string[]> = {
   "ci-native": [
-    "bash scripts/ci-shard.sh native ${{ matrix.shard }} 1",
+    "bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm tests/vl-align",
   ],
   "filed witnesses": [
     "check-filed-witnesses.vl --compiler build/vl-compiler.wasm -- --self-test",
@@ -181,30 +181,8 @@ test("ci-proof: each covered row's command is one ci.yml runs on the restored se
       }
     }
   }
-  // gate.sh's ci-native row and its two own-row scans are the native shards'
-  // files: run the shard script for every shard and compare with gate.sh's own glob.
-  const shards: string[] = [];
-  for (let k = 1; k <= 7; k++) {
-    shards.push(
-      ...lines(
-        sh(ROOT, `bash scripts/ci-shard.sh native ${k} 7`).replace(/ /g, "\n"),
-      ),
-    );
-  }
-  const inCi = new Set(shards);
-  const want = lines(
-    sh(ROOT, "ls tests/selfhost_native_*_test.ts tests/vl_*_test.ts"),
-  )
-    .filter((f) => f !== "tests/vl_scaling_shape_test.ts");
-  for (const f of want) {
-    if (!inCi.has(f)) {
-      throw new Error(
-        `${f}: gate.sh runs it under a covered row, want it in a CI shard, got none`,
-      );
-    }
-  }
   const all = jobs();
-  for (const j of ["ci-native", "ci-release-shape"]) {
+  for (const j of ["ci-release-shape"]) {
     if (!/SELFHOST_NATIVE_ALIGN: "1"/.test(all.get(j) ?? "")) {
       throw new Error(
         `want ${j} to run with SELFHOST_NATIVE_ALIGN=1 as gate.sh's row does, got none`,
