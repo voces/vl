@@ -759,6 +759,9 @@ Partial.
   first copy (`instValueHoleCopy`). A copy row whose minting call is not keyed yet is demanded
   under the instance its row names (`instCopyBindAt` answers -1). One lambda slot called at two signatures takes the
   default (`fn_ret_shadow.vl:frsHoleLambdaRet`), each call reaching its own keyed instance. A
+  callee nested in the frame being checked mints no copies, so two calls of a nested maker within
+  one frame share its parameter holes, as before copies existed; the step that keys a nested
+  maker's calls per call removes it. A
   copy row's pins are replayed, read as the holes they copy, under each encloser instance that holds
   no instance of the lambda once every demand has run (`compiler/inst_copy_reads.vl:instCopyRowsReplay`):
   a legacy filler that keys an unreached instance's lambda at a sibling's pins, the first row
