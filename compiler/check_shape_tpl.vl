@@ -6,18 +6,42 @@ import {
   IfStmt,
   MatchExpr,
   P,
+  SHAPE_MATCH,
   nodeAt,
   nodeChildren,
+  shapeInferRows,
+  shapeNullInferPat,
   shapeRowNode,
+  shapeRowOf,
+  shapeRowSubj,
+  shapeRowTy,
   shapeTyTestAt,
   unwrapParen,
 } from "./ast"
+import {
+  tpEnvNames,
+  tpEnvPush,
+  tpEnvTruncate,
+  tpEnvTyOfName,
+} from "./check_cursor"
+import { shapeSubjDeclOf } from "./check_shape_decl"
+import { mkTyVarSlot } from "./check_subst"
 import { cstrOwnerTop } from "./check_cstr_rows"
 import { bndArmPop, bndArmPush } from "./check_iface"
 import { elabCapKey, elabCapLive } from "./check_elab_cap"
 import { i32ListHas } from "./listutil"
 import { tErr } from "./check_relate_core"
-import { shapeArmAt, shapeElabKeyFn } from "./check_shape_record"
+import {
+  shapeArmAt,
+  shapeElabKeyFn,
+  shapeInferAt,
+  shapeInferVarAt,
+  shapeInferVarSet,
+  shapeLinkArmOf,
+  shapeLinkMatchOf,
+  shapeNullArmPop,
+  shapeNullArmPush,
+} from "./check_shape_record"
 import { TY_BOOL } from "./check_types"
 
 // A type test `T is X` at node `ix`: a `boolean`, with its subject left unread. At an instance's
@@ -44,15 +68,91 @@ export function shapeArmNow(test: i32): i32 {
 
 // Enters arm `body` of the type match or type test `test`, which then owns the rows recorded in
 // it; false, entering nothing, when `test` is neither. `shapeArmLeave` takes the answer.
-export function shapeArmEnter(test: i32, body: i32): boolean {
+// `isThen` says `body` is a match arm or a test's then branch, where its pattern's `infer` names
+// are bound for the body.
+export function shapeArmEnter(test: i32, body: i32, isThen: boolean): boolean {
   if test < 0 || body < 0 || !shapeTyTestAt(unwrapParen(test)) { return false }
   bndArmPush(body, cstrOwnerTop())
+  armTpMarks.push(tpEnvNames.length)
+  const pat = if isThen { armPatOf(unwrapParen(test), body) } else { -1 }
+  if pat >= 0 { shapeInferPush(pat, unwrapParen(test)) }
+  armNullPush(pat, unwrapParen(test))
   return true
 }
 
+// Under an `(infer U) | null` arm at the template, notes the subject's type variable and `U`; a
+// mark either way, so `shapeArmLeave` pops one entry per arm.
+function armNullPush(pat: i32, test: i32) {
+  let subj = -1
+  let u = -1
+  if pat >= 0 && !elabCapLive() && shapeNullInferPat(pat) {
+    const sr = shapeRowOf(test, SHAPE_MATCH)
+    subj = if sr >= 0 { tpEnvTyOfName(shapeRowSubj[sr]) } else { -1 }
+    const rows = shapeInferRows(pat)
+    u = if rows.length == 1 { shapeInferVarAt(rows[0]) } else { -1 }
+  }
+  return shapeNullArmPush(subj, u)
+}
+
 export function shapeArmLeave(entered: boolean) {
-  if entered { bndArmPop() }
+  if entered {
+    bndArmPop()
+    tpEnvTruncate(armTpMarks.pop() ?? tpEnvNames.length)
+    shapeNullArmPop()
+  }
   return 0
+}
+
+// Per arm entered, the type-name scope to trim back to on leaving it.
+let armTpMarks: i32[] = []
+
+// The pattern of arm `body` of type match `t`, of the arm a lowered match's link `t` tests, or
+// type test `t` itself.
+function armPatOf(t: i32, body: i32): i32 {
+  const lm = shapeLinkMatchOf(t)
+  if lm >= 0 {
+    const m = nodeAt(lm)
+    const a = shapeLinkArmOf(t)
+    return if m is MatchExpr && a >= 0 { m.matchPats[m.matchArmStart[a]] } else { -1 }
+  }
+  const m = nodeAt(t)
+  if !(m is MatchExpr) { return t }
+  let a = 0
+  while a < m.matchBodies.length {
+    if m.matchBodies[a] == body { return m.matchPats[m.matchArmStart[a]] }
+    a = a + 1
+  }
+  return -1
+}
+
+// Binds the `infer` names pattern `pat` of type match or link `test` names, in the type-name
+// scope: at an instance's re-check each as the type the discharge recorded at its key, else as a
+// type variable of the function the match is in.
+export function shapeInferPush(pat: i32, test: i32) {
+  const rows = shapeInferRows(pat)
+  if rows.length == 0 { return 0 }
+  const live = elabCapLive()
+  const tys = if live { shapeInferAt(pat, shapeElabKeyFn(elabCapKey, test)) } else { [] }
+  let i = 0
+  while i < rows.length {
+    const r = rows[i]
+    // An arm the instance does not take is still checked, with its names left opaque.
+    const got = if live { tys[i] ?? -1 } else { -1 }
+    const t = if got >= 0 { got } else { inferVarOf(r, test) }
+    if t >= 0 { tpEnvPush(shapeRowTy[r], t, -1) }
+    i = i + 1
+  }
+  return 0
+}
+
+// The type variable `infer` row `r` binds at the template, one per row, owned by the function
+// whose type match `test` is.
+function inferVarOf(r: i32, test: i32): i32 {
+  const was = shapeInferVarAt(r)
+  if was >= 0 { return was }
+  const sr = shapeRowOf(test, SHAPE_MATCH)
+  const fn = if sr >= 0 { shapeSubjDeclOf(sr) } else { -1 }
+  return shapeInferVarSet(r, mkTyVarSlot("param", fn, -1, shapeRowTy[r]))
 }
 
 // The parent of each node under `root`, or an empty map when no type match or type test lies
@@ -78,7 +178,7 @@ export function shapeArmParents(root: i32): {[i32]: i32} {
 }
 
 // The type arms enclosing node `leaf`, read up `par` (`shapeArmParents`), outermost first, as
-// (test, body) pairs: the arms a value `leaf` delivers is an obligation of.
+// (then, test, body) triples: the arms a value `leaf` delivers is an obligation of.
 export function shapeArmsAbove(par: {[i32]: i32}, leaf: i32): i32[] {
   const rev: i32[] = []
   let c = leaf
@@ -88,11 +188,13 @@ export function shapeArmsAbove(par: {[i32]: i32}, leaf: i32): i32[] {
     if n is IfStmt
       && (c == n.ifThen || c == n.ifElse)
       && shapeTyTestAt(unwrapParen(n.ifCond)) {
+      rev.push(if c == n.ifThen { 1 } else { 0 })
       rev.push(n.ifCond)
       rev.push(c)
     } else if n is MatchExpr
       && shapeTyTestAt(ix)
       && i32ListHas(n.matchBodies, c) {
+      rev.push(1)
       rev.push(ix)
       rev.push(c)
     }
@@ -100,11 +202,12 @@ export function shapeArmsAbove(par: {[i32]: i32}, leaf: i32): i32[] {
     ix = par[c] ?? -1
   }
   const out: i32[] = []
-  let i = rev.length - 2
+  let i = rev.length - 3
   while i >= 0 {
     out.push(rev[i])
     out.push(rev[i + 1])
-    i = i - 2
+    out.push(rev[i + 2])
+    i = i - 3
   }
   return out
 }
@@ -114,9 +217,9 @@ export function shapeArmsAbove(par: {[i32]: i32}, leaf: i32): i32[] {
 export function shapeArmsEnterAll(path: i32[]): i32 {
   let n = 0
   let i = 0
-  while i + 1 < path.length {
-    if shapeArmEnter(path[i], path[i + 1]) { n = n + 1 }
-    i = i + 2
+  while i + 2 < path.length {
+    if shapeArmEnter(path[i + 1], path[i + 2], path[i] == 1) { n = n + 1 }
+    i = i + 3
   }
   return n
 }

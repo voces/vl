@@ -17,9 +17,12 @@ import {
   mkIsExpr,
   nodeAt,
   nodeChildren,
+  shapeInferRows,
+  shapeNullInferPat,
   shapeRowKind,
   shapeRowNode,
   shapeRowOf,
+  shapeRowTy,
   stmtAlwaysExits,
   unwrapParen,
 } from "./ast"
@@ -37,7 +40,13 @@ import {
   instVecIxAt,
   instVecRowsOf,
 } from "./check_bind_rows"
-import { quietEnter, quietLeave } from "./check_cursor"
+import {
+  quietEnter,
+  quietLeave,
+  tpEnvNames,
+  tpEnvPush,
+  tpEnvTruncate,
+} from "./check_cursor"
 import { callPinsNone } from "./check_demands"
 import { ikKeyIn } from "./check_inst_keys"
 import { cwEnclosingFnOf, cwIxBuild } from "./check_write_scan"
@@ -63,6 +72,7 @@ import {
 import {
   shapeArmAt,
   shapeArmSet,
+  shapeInferSet,
   shapeKeyDecl,
   shapeKeyNames,
   shapeKeyOf,
@@ -96,7 +106,7 @@ import {
   tyToStrUser,
 } from "./check_types"
 import { tyCanonBranded } from "./emit_ty_seal"
-import { unMemPeelAliasWrapper } from "./tyquery"
+import { nonNullTy, tyHasNullMember, unMemPeelAliasWrapper } from "./tyquery"
 
 // Discharges every outermost closed call to a shape function, once at the end of the settled
 // pass. A call is closed by `inst`'s own closure of its vector (`check_inst_keys.vl:ikKeyIn`); one
@@ -185,6 +195,8 @@ function dischargeKey(
     chain: here,
     depth: depth,
     done: done,
+    bn: shapeKeyNames(k),
+    bt: shapeKeyTys(k),
   }
   walk(fd.fnBody, at)
   recordRest(fd.fnBody, k)
@@ -220,6 +232,9 @@ type Step = {
   chain: i32[],
   depth: i32,
   done: {[i32]: boolean},
+  // The key's bindings and the `infer` names each taken arm above this step binds.
+  bn: string[],
+  bt: i32[],
 }
 
 // Walks node `ix` of the body at step `at` as its instance runs it; whether control never passes
@@ -256,11 +271,47 @@ function walk(ix: i32, at: Step): boolean {
       }
       return true
     }
-    return walkArm(n.matchBodies[taken], at)
+    const pat = n.matchPats[n.matchArmStart[taken]]
+    const inArm = armStep(pat, subjTy(ix, SHAPE_MATCH, k), at)
+    // The arm's `infer` names resolve in its body as the types they bind at this key.
+    const mark = tpEnvNames.length
+    let i = at.bn.length
+    while i < inArm.bn.length {
+      tpEnvPush(inArm.bn[i], inArm.bt[i], -1)
+      i = i + 1
+    }
+    const exits = walkArm(n.matchBodies[taken], inArm)
+    tpEnvTruncate(mark)
+    return exits
   }
   childCalls(ix, at)
   for c in nodeChildren(ix) { walk(c, at) }
   return stmtAlwaysExits(ix)
+}
+
+// Step `at` inside the arm whose pattern is `pat`, over subject type `t`: the names the pattern
+// binds with `infer` added to its bindings, each recorded at the key for the instance's readers.
+function armStep(pat: i32, t: i32, at: Step): Step {
+  const rows = shapeInferRows(pat)
+  if rows.length == 0 || !shapeNullInferPat(pat) { return at }
+  const u = nonNullTy(t)
+  shapeInferSet(pat, at.k, [u])
+  const bn: string[] = []
+  const bt: i32[] = []
+  for x in at.bn { bn.push(x) }
+  for x in at.bt { bt.push(x) }
+  bn.push(shapeRowTy[rows[0]])
+  bt.push(u)
+  return {
+    k: at.k,
+    call: at.call,
+    step: at.step,
+    chain: at.chain,
+    depth: at.depth,
+    done: at.done,
+    bn: bn,
+    bt: bt,
+  }
 }
 
 // The arm test `test` takes at key `k`: the one recorded, else `arm`, recorded. An arm decided
@@ -351,6 +402,8 @@ function matchTaken(n: MatchExpr, ix: i32, k: i32): i32 {
 // fit one such type and no union of them, and `never` fits nothing.
 function fits(t: i32, pat: i32, k: i32): boolean {
   if t == TY_NEVER { return false }
+  // `(infer U) | null` fits a type that admits `null` and something else.
+  if shapeNullInferPat(pat) { return tyHasNullMember(t) && nonNullTy(t) != t }
   const pn = nodeAt(pat)
   if pn is Ident { return pn.identName == "_" }
   if !(pn is IsExpr) { return false }
@@ -405,8 +458,8 @@ function askRows(arm: i32, at: Step) {
   const d = shapeKeyDecl(k)
   const owner = topFnOwnerOf(d)
   const sa: SolveAt = {
-    bNames: shapeKeyNames(k),
-    bTys: shapeKeyTys(k),
+    bNames: at.bn,
+    bTys: at.bt,
     rNames: [],
     rTys: [],
     ix: at.step,
@@ -448,16 +501,7 @@ function childCalls(ix: i32, at: Step) {
     if shapeDischargeable(cd) {
       const ns: string[] = []
       const ts: i32[] = []
-      const ky = ikKeyIn(
-        r,
-        d,
-        shapeKeyNames(k),
-        shapeKeyTys(k),
-        at.depth,
-        ns,
-        ts,
-        [],
-      )
+      const ky = ikKeyIn(r, d, at.bn, at.bt, at.depth, ns, ts, [])
       // A vector `inst`'s closure leaves open names no key the instance can read.
       if ky == "" || ky[0] == '?' { refuseAt(NOT_BUILT_MSG, at) }
       if ky != "" && ky[0] != '?' {
