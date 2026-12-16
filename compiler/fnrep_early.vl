@@ -19,7 +19,6 @@ import {
   Program,
   RetStmt,
   Spread,
-  fnNameIsLambda,
   i32ToStr,
   nodeAt,
   nodeChildren,
@@ -28,14 +27,8 @@ import { instCallReachFull } from "./inst_call_reach"
 import { nodeIsValueJoin, valueJoinArmValues } from "./emit_ty_canon"
 import { parenPeelIx } from "./check_places"
 import { builtinMethodRunsArgs, callArgPlaces } from "./check_callee"
-import {
-  elabFnSetOf,
-  elabFnSetTyMintSet,
-  fnSetTwinAt,
-  fnTagLeafJoin,
-} from "./check_elab_cap"
+import { elabFnSetOf } from "./check_elab_cap"
 import { substTyDeep } from "./check_relate_core"
-import { arrowHolePrefix } from "./check_arrow_facts"
 import { tyToStr } from "./check_types"
 import { nodeTyIxOf } from "./check_node_tys"
 import { fnStmts } from "./emit_state"
@@ -48,12 +41,7 @@ import { fnrepParamTyOf, fnrepRepOf } from "./fnrep_state"
 import { fnrepTyIsId } from "./fnrep_decided"
 import { instSlotOfKey } from "./inst_src"
 import { gFnrepShadow } from "./ir_fnrep"
-import {
-  i32ListHas,
-  i32ListIndexOf,
-  strListHas,
-  strListIndexOf,
-} from "./listutil"
+import { i32ListHas, i32ListIndexOf, strListHas } from "./listutil"
 import { PlaceClasses, pcFind, pcJoin, pcNew, pcNewPlace } from "./place_class"
 import { idParamCalledIn } from "./elab_fn_id"
 
@@ -92,9 +80,6 @@ let feFrameParams: i32[] = []
 let feSlotTy: {[i32]: i32} = Map()
 // Each parameter place that holds functions only at its slots.
 let feContPk: {[string]: boolean} = Map()
-// Each member value moved into a place, and each promoted class's twin type by its root.
-let feMemberMoves: {node: i32, decl: i32, place: i32}[] = []
-let feTwinTyAt: {[i32]: i32} = Map()
 // The first signature each place is called at, per frame-independent place name.
 let feCallSig: {[string]: string} = Map()
 // Each place a slot producer wrote as a call's argument would (`fnrepEarlyMoveSlot`).
@@ -121,8 +106,6 @@ export function fnrepEarlyReset() {
   feExt = Map()
   feSlotTy = Map()
   feContPk = Map()
-  feMemberMoves = []
-  feTwinTyAt = Map()
   feCallSig = Map()
   feWrittenP = Map()
   feSlotWritten = Map()
@@ -130,14 +113,9 @@ export function fnrepEarlyReset() {
   return 0
 }
 
-// Whether member `d` is held as a closure: a lambda, or a declaration whose body reads a local, not a function,
+// Whether function declaration `d` captures a binding: its body reads a local, not a function,
 // that an enclosing function declares (`crBodyReads`), not one `d` or a function inside it does.
 function declCaptures(d: i32): boolean {
-  // A lambda is created where it is written, as a closure value: no declared member's id names it.
-  const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
-  if dn is FuncDecl && (dn.fnName == "" || fnNameIsLambda(dn.fnName)) {
-    return true
-  }
   for x in crBodyReads(d) {
     const v = identDeclOf(x)
     if v >= 0 && v < P.nodes.length && !(nodeAt(v) is FuncDecl) {
@@ -340,78 +318,7 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
     }
   }
   feInDecision = false
-  // Storage reaches the type: each parameter whose class's storage is not its type's is re-typed,
-  // in its instance's binding, to its members' set at the class's storage.
-  // A class some place of which is called dispatches over arms the check builds before the
-  // elaboration; one the check left closure has none, so it keeps today's storage.
-  const calledRoot: {[i32]: boolean} = Map()
-  for pk, _pt in pty {
-    const kk = pkK[pk] ?? -1
-    const dn = if kk >= 0 { nodeAt(ekDecl[kk]) } else { null }
-    const ii = pkI[pk] ?? -1
-    if dn is FuncDecl
-      && ii >= 0
-      && ii < dn.fnParams.length
-      && idParamCalledIn(ekDecl[kk], dn.fnParams[ii]) {
-      calledRoot[pcFind(fePc, earlyP(pk))] = true
-    }
-  }
-  for pk, pt in pty {
-    if calledRoot[pcFind(fePc, earlyP(pk))] ?? false {
-      if !fnTagTyIsTagged(nonNullTy(pt))
-        && (feRep[pk] == "direct" || feRep[pk] == "tag") {
-        feWhy.push("fnrep early retype held-called")
-      }
-      continue
-    }
-    earlyRetypeParam(pkK[pk] ?? -1, pkI[pk] ?? -1, pt, feRep[pk] ?? "")
-  }  // Each declared function moved into a promoted class is read as its member's id there.
-  for mv in feMemberMoves {
-    const tt = feTwinTyAt[pcFind(fePc, mv.place)] ?? -1
-    if tt >= 0 { fnTagLeafJoin(mv.node, mv.decl, tt) }
-  }
-
   return 0
-}
-
-// Re-types parameter `i` of instance `k`, at type `pt`, to the twin of its set at rep `rep`, where
-// the parameter is a hole its instance binds and the binding's storage is not `rep`'s.
-function earlyRetypeParam(k: i32, i: i32, pt: i32, rep: string) {
-  const dn = if k >= 0 { nodeAt(ekDecl[k]) } else { null }
-  if !(dn is FuncDecl) || rep == "" || i < 0 || i >= dn.fnParams.length {
-    return 0
-  }
-  const t = nonNullTy(pt)
-  const want = rep == "direct" || rep == "tag"
-  // A class the check tags and this decision makes a closure keeps the check's tag for now: the
-  // promotions are this step's, and the tag the check gave is today's storage.
-  if fnTagTyIsTagged(t) == want || !want { return 0 }
-  const j = strListIndexOf(
-    ekNames[k],
-    arrowHolePrefix(dn, ekDecl[k]) + i32ToStr(i),
-  )
-  if j < 0 || ekTys[k][j] != t {
-    feWhy.push("fnrep early retype unbound")
-    return 0
-  }
-  const tt = elabFnSetTyMintSet(t, fnSetTwinAt(elabFnSetOf(t), want))
-  ekTys[k][j] = tt
-  feTwinTyAt[pcFind(fePc, earlyP(i32ToStr(k) + "|" + i32ToStr(i)))] = tt
-  feWhy.push(
-    "fnrep early retype " + (if want { "to-id" } else { "to-closure" }),
-  )
-  return 0
-}
-
-// Notes value node `v`, a read or creation of member declaration `d`, moved into place `pk`.
-function earlyMemberMove(v: i32, d: i32, pk: i32) {
-  feMemberMoves.push({ node: v, decl: d, place: pk })
-  return 0
-}
-
-// The rep decided for parameter `i` of instance `k`; "" where the decision holds none.
-export function fnrepEarlyParamRep(k: i32, i: i32): string {
-  return feRep[i32ToStr(k) + "|" + i32ToStr(i)] ?? ""
 }
 
 // The early decision's interface (FNREP R4-6, `docs/architecture/fnrep/r4-6.md`): places are
@@ -467,6 +374,11 @@ export function fnrepEarlyMoveSlot(p: i32, s: i32) {
     earlyJoin(p, s)
   }
   return 0
+}
+
+// The rep decided for parameter `i` of instance `k`; "" where the decision holds none.
+export function fnrepEarlyParamRep(k: i32, i: i32): string {
+  return feRep[i32ToStr(k) + "|" + i32ToStr(i)] ?? ""
 }
 
 // Makes places `a` and `b` one class, their slots of one name merged (`pcJoin`).
@@ -692,10 +604,7 @@ function earlyResultsEscape(x: i32, k: i32) {
 function earlyMove(pk: i32, v0: i32, params: i32[], k: i32) {
   const v = parenPeelIx(v0)
   const vn = if v >= 0 && v < P.nodes.length { nodeAt(v) } else { null }
-  if vn is FuncDecl {
-    earlyMemberMove(v, v, pk)
-    return 0
-  }
+  if vn is FuncDecl { return 0 }
   if nodeIsValueJoin(v) {
     for arm in valueJoinArmValues(v) { earlyMove(pk, arm, params, k) }
     return 0
@@ -717,10 +626,7 @@ function earlyMove(pk: i32, v0: i32, params: i32[], k: i32) {
     feMoved[v] = true
     const d = identDeclOf(v)
     const dd = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
-    if dd is FuncDecl {
-      earlyMemberMove(v, d, pk)
-      return 0
-    }
+    if dd is FuncDecl { return 0 }
     const pj = i32ListIndexOf(params, d)
     const own = if pj >= 0 { i32ToStr(k) + "|" + i32ToStr(pj) } else if dd is LetDecl { earlyLocal(k, d) } else { "" }
     if own != "" {
@@ -776,11 +682,16 @@ export function fnrepEarlyCensus(): string[] {
       if rep != "" || pt >= 0 && elabFnSetOf(pt).length > 0 {
         const tag = pt >= 0 && (fnTagTyIsTagged(pt) || fnrepTyIsId(pt))
         const ids = rep == "direct" || rep == "tag"
+        // The elaboration's binding of the parameter, before mono pins it.
+        const dd = if k >= 0 { nodeAt(ekDecl[k]) } else { null }
+        const bt = if dd is FuncDecl && i < dd.fnParams.length { nonNullTy(substTyDeep(nodeTyIxOf(dd.fnParams[i]), ekNames[k], ekTys[k])) } else { -1 }
+        const bind = if bt >= 0 && fnTagTyIsTagged(bt) { " bind=tag" } else { " bind=closure" }
         out.push(
           if rep == "" { "fnrep early mono unseen" } else if ids == tag { "fnrep early mono agrees" } else { "fnrep early mono differs early="
             + rep
             + " mono="
-            + (if tag { "tag" } else { "closure" }) },
+            + (if tag { "tag" } else { "closure" })
+            + bind },
         )
       }
       i = i + 1
