@@ -755,7 +755,9 @@ print(p.x) // prints 1
 ```
 
 > Status: a union operand whose every member fits the target is accepted and typed as the operand
-> (D19663), and an `as!` of a union to a target that covers it is refused at emit (D19664).
+> (D19663), and an `as!` of a union to a target that covers it is refused at emit (D19664). A
+> contained record that does not deliver as written is accepted and typed as the operand (D19666),
+> and at a generic instance it is refused at emit (D19665).
 
 > Why: A cast is for a conversion or a test that can miss. An upcast is spelled by delivery, which
 > checks a shared record whose field storage differs ([records.md §T4.5](records.md#t4-5)); a cast
