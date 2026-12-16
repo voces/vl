@@ -165,9 +165,9 @@ Why: [evidence](docs/internals/working-rules-evidence.md#disk).
 
 The parts:
 
-1. `deno task test`
-2. `SELFHOST_NATIVE_ALIGN=1 deno test -A --no-check --parallel tests/selfhost_native_*_test.ts tests/vl_*_test.ts`
-   (CI: the `ci-native` shards plus `ci-release-shape`). The seed-backed LSP and playground
+1. The corpus oracle: `vl test tests/vl-oracle` (gate.sh's `corpus oracle` row)
+2. The corpus alignment: `vl test tests/vl-align` (gate.sh's `ci-native` row; CI: the `ci-native`
+   shards plus `ci-release-shape`). The seed-backed LSP and playground
    suites are `node --test` files under `tests/node/` (gate.sh's `node tests` row).
 3. `scripts/self-compile-pair.sh` (the fixpoint) and `scripts/lint-self.sh`, plus **`deno lint`** whenever a `.ts`
    file changes (`lint-self.sh` does not cover it; watch `no-import-prefix` and
