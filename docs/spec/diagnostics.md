@@ -178,6 +178,7 @@ sources (`compiler/`, `std/`) are not listed: they report nothing on other progr
 | `dead-test` | warning | an `is` test, `==` or `match` arm that flow alone makes impossible: an earlier test's or a write's narrowing, or an arm already covered |
 | `constant-condition` | warning | an `if` or `while` whose condition is a literal boolean that makes a branch dead |
 | `divide-by-zero` | warning | an integer `/` or `%` by a literal `0` (today, D18501; also beside the error when the dividend is constant, [D2.3](#d2-3)); a float `/` or `%` by a zero literal ([D6.3](#d6-3)) |
+| `fraction-exact-cast` | warning | `q as! T`, `T` an integer type and `q` a float that is not a constant expression, whose arithmetic (through parentheses, negation, `+`, `-`, `*` and a `const`) holds a `/` or `%`; the note names the rounding functions of [E8.2](expressions.md#e8-2) |
 | `range-inclusive-length` | warning | `0 to xs.length`, one step past the last index |
 | `unconditional-recursion` | warning | a function every path of which calls itself again |
 | `unused-pure-expression` | warning | a value computed and dropped: a statement that is not the last of its block, or the last statement of a block whose value is discarded (an `if` statement's arm, a loop body), recursively (today an `if` or loop that is itself the last statement of its block or program is not walked, D18608) |
@@ -221,6 +222,24 @@ print(f(3) + y) // prints 5
 
 > Why: each is dead code, like `dead-test` and `constant-condition`: the operator does nothing
 > at that read, and a reader would assume it does.
+
+`fraction-exact-cast` reads the operand as written; a constant quotient is decided exactly instead
+([E8.2](expressions.md#e8-2)), and like the null-handling findings it is not reported at an
+instance of a generic or un-annotated body.
+
+```vl
+function cells(x: f64): i32 {
+  return (x / 32.0) as! i32 // warns: a float quotient is whole only by chance
+}
+function rounded(x: f64): i32 { return floor(x / 32.0) as! i32 }
+function maybe(x: f64): i32 | null { return (x / 32.0) as? i32 }
+print(cells(64.0) + rounded(40.0)) // prints 3
+print(maybe(40.0)) // prints null
+```
+
+> Why: VL's integer cast is exact ([E8.1](expressions.md#e8-1)), so a quotient that other languages
+> would truncate traps here; `/` and `%` are the operators that make a fraction from whole operands,
+> and the warning names the rounding the author meant.
 
 > Status: a failed `x != null` test and a write of `null` do not yet narrow `x` to `null`, so
 > `dead-coalesce-left` and `dead-optional-chain` are silent there (D18722).
