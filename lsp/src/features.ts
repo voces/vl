@@ -663,6 +663,7 @@ export const completionsAt = async (
       entryKey,
       await ufcsCandidatesAt(text, pos, ctx, async () => ufcsProbeModules(await stdExports())),
       (name) => byName.has(name),
+      checker.resolveSpecifier,
       formatImport,
     );
     return [...fields, ...ufcs];

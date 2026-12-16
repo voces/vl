@@ -249,18 +249,18 @@ export const MAX_DISK_FILES = 500;
 const SKIP_DIRS = new Set([".git", "node_modules", ".claude"]);
 
 /**
- * The sentinel file names whose presence in a directory marks it as a project
- * root during the upward walk in {@link detectProjectRoot}, and the root a module's
- * stable id is keyed under (`projectRootFor`, vlRoot.ts; the CLI host's `ROOT_SENTINELS`).
+ * The file names whose presence in a directory marks it as the workspace the crawl starts
+ * from, in the upward walk of {@link detectProjectRoot}. Not a module's root, which
+ * `projectRootFor` (vlRoot.ts) finds by the language's markers.
  */
-export const ROOT_SENTINELS = ["deno.json", "package.json", ".git"];
+export const WORKSPACE_SENTINELS = ["deno.json", "package.json", ".git"];
 
 /** Maximum number of directory levels to walk up when detecting the project root. */
 const ROOT_WALK_LIMIT = 6;
 
 /**
  * Walk up from the directory containing `fromPath` until a directory that
- * contains one of the {@link ROOT_SENTINELS} is found, or {@link ROOT_WALK_LIMIT}
+ * contains one of the {@link WORKSPACE_SENTINELS} is found, or {@link ROOT_WALK_LIMIT}
  * levels are exhausted. Returns that directory's path (no trailing slash).
  *
  * `listDir` is injectable so tests can supply a synthetic directory listing
@@ -274,7 +274,7 @@ export const detectProjectRoot = (
   let dir = fromPath.includes("/") ? fromPath.slice(0, fromPath.lastIndexOf("/")) : fromPath;
   for (let i = 0; i < ROOT_WALK_LIMIT; i++) {
     const entries = listDir(dir);
-    if (ROOT_SENTINELS.some((s) => entries.includes(s))) return dir;
+    if (WORKSPACE_SENTINELS.some((s) => entries.includes(s))) return dir;
     // Walk up one level.
     const parent = dir.includes("/") ? dir.slice(0, dir.lastIndexOf("/")) : dir;
     if (parent === dir) break; // filesystem root — stop
