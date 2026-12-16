@@ -1,13 +1,13 @@
 # A list's and a string's std methods need no import (`home-methods`)
 
-[Architecture](../README.md) › [Proposals](README.md) › `home-methods`
+[Architecture](README.md) › `home-methods`
 
-**Status:** planned
+**Status:** built
 
-**Spec:** [M5.3](../../spec/modules.md#m5-3) (no prelude), [M5.4](../../spec/modules.md#m5-4),
-[E11.4](../../spec/expressions.md#e11-4) step 3 and [E11.6](../../spec/expressions.md#e11-6) (the
-home rung, already ruled and marked planned), [STD1.1](../../spec/std.md#std1-1) to
-[STD1.3](../../spec/std.md#std1-3). It adds no language rule.
+**Spec:** [M5.3](../spec/modules.md#m5-3) (no prelude), [M5.4](../spec/modules.md#m5-4),
+[E11.4](../spec/expressions.md#e11-4) step 3 and [E11.6](../spec/expressions.md#e11-6) (the
+home rung, already ruled and marked planned), [STD1.1](../spec/std.md#std1-1) to
+[STD1.3](../spec/std.md#std1-3). It adds no language rule.
 
 **Invariant.** A built-in head's home module is its STD1 module (`std:array` for a list, `std:str`
 for a string), and every reader of "the receiver type's module" gets that answer from one
@@ -27,12 +27,16 @@ program it checks.
 - **Producer.** `compiler/check_getter_effects.vl:homeModuleOf`, today keyed on the declared name
   a receiver type was written through, gains one arm keyed on the type head: a list or a string
   answers its STD1 module.
-- **Membership.** The module set is fixed before merge (`compiler/driver.vl:modRewriteAll` banks
-  scopes and overload sets over a fixed module order), and a miss is known only at check. So the
-  driver adds `std:array` or `std:str` before merge when the program spells a `.f(` whose `f` is a
-  list or string `self`-export in the generated receiver table (`compiler/std_receivers.vl`,
-  `stdRecvName`, which already serves the missing-import hint). The scan over-approximates: an
-  added module that no call reaches costs parse and check time, nothing in the output.
+- **Membership.** The driver's token scan (`compiler/driver.vl:modScan`, `modHomeMask`) adds an
+  injected edge to `std:array` or `std:str` when a module spells a `.f(` whose `f` is a list or
+  string `self`-export in the generated receiver table (`compiler/std_receivers.vl`); the module
+  gate arms on the same spelling in all three copies (`cliHasHomeMethod`, `has_home_method`,
+  `hasHomeMethod`, names from `scripts/gen-std.vl`). The host fetches the module, but the graph
+  follows the edge only under `modHomeForce`: a compile first checks without it, and when a method
+  call on a list or a string misses a name the held module exports (`homeMissCheck`, which sets
+  `ufcsHomeMissed`), `modCompileHome` compiles again with the home modules merged. A program whose
+  calls never reach a home module merges nothing it did not import, so its output is the output
+  it had before this mechanism.
 - **Readers.** `compiler/check_member_call.vl:ufcsCalleeOf` through `typeBoundNameIn` (the method
   rung), `compiler/check_relate_core.vl:opDeclFor` (operators), `typeBoundSelfFnOf` and the rung
   tests in `compiler/check_demands.vl`, and getter placement in `compiler/check_program.vl`. All
@@ -45,27 +49,24 @@ program it checks.
   built-in method, home module). A home-module function never shadows a built-in method.
 - **A user function of the same name.** A `self`-function in scope keeps the call when its declared
   `self` class overlaps the receiver's; one of a disjoint class steps aside (E11.4 step 3). A
-  function in scope whose first parameter is not `self` keeps today's refusal ("'sorted' is not a
+  function in scope whose first parameter is not `self` keeps its refusal ("'sorted' is not a
   method — its first parameter is named `xs`"), rather than letting the call reach std past the
   user's own function: the refusal names the fix, and keeping it leaves the door open.
 - **`join` on a `string[]`.** Its home module is `std:array`, but `join` lives in `std:str`;
   `std:array` re-exports it (E11.4 counts re-exports; one declaration, so not an M5.1 clash). It is
   the only `std:str` export with a list `self`.
 - **A free call.** `filled(3, 0)` keeps its import and its refusal naming it (M5.3).
-- **Seed size.** The new arm and the pre-merge scan are new compiler code, so the seed grows by
-  them; to be measured on the PR. Generated code does not change: DCE keeps only what is called.
-- **Compile time.** Only a program the scan matches loads the module (measured: `vl check` of a
-  small program 0.02 s without the two imports, 0.04 s with both).
 
-## How it would be built
+## Costs
 
-The `homeModuleOf` arm and the driver's pre-merge scan above, in one PR, graded on the open row
-for this rung (its grading list: a name in scope still wins, a free call stays refused, a
-re-export is found, numbers, booleans, maps and sets find nothing new, an un-annotated `self` in
-scope keeps the call, a disjoint `self` in scope steps aside). The `join` re-export is a `std:array`
-change and goes to the std-api-reviewer.
+- Seed: +3,781 bytes (0.046%) for the scan, the arm and the rerun.
+- A program that calls only a string's built-in `indexOf`: the gate arms and the host fetches
+  `std:array` (about 6.5M fuel at `vl check` over a 2M-fuel program); nothing is merged.
+- A program that uses a home method checks twice; the second check costs what the same program
+  with the import written costs.
+- Self-compile: +0.068% fuel.
 
-## Open questions
+## Status and gaps
 
-None: M5.3 stands (no free-name prelude), `std:array` re-exports `join`, and a non-`self` function
-of the name in scope keeps the refusal.
+- The first, held check is whole: a large program that uses one home method pays its check
+  twice. A check that stops at the first home miss would halve that.

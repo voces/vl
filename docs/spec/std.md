@@ -9,7 +9,7 @@ It does not restate std's API. Each module's own source is the contract for that
 <a id="std1-1"></a>**STD1.1** std is a set of VL modules that ship inside the `vl` binary. A program reaches
 one by importing from `std:<name>`. There is no prelude: a free std name is in scope only when
 imported ([modules.md §M5.3](modules.md#m5-3)). A method call resolves further: on a value of a named std type in
-that type's declaring module ([modules.md §M5.4](modules.md#m5-4)), and, **[planned]**, on a list or a string
+that type's declaring module ([modules.md §M5.4](modules.md#m5-4)), and on a list or a string
 in its home module, `std:array` or `std:str` ([STD1.3](#std1-3)). A `std:` name that is not one of the
 modules in STD3 is refused.
 
@@ -35,7 +35,7 @@ import { x } from "std:nope" // refused: Cannot resolve import "std:nope"
 <a id="std1-2"></a>**STD1.2** std is ordinary VL. Its functions are called, imported, renamed on import and
 re-exported like any module's ([modules.md](modules.md)). An export whose first parameter is `self` is
 called as a method where it is in scope, on a value of the named type its module declares, and,
-**[planned]**, on a list or a string from its home module ([expressions.md §E11.4](expressions.md#e11-4),
+on a list or a string from its home module ([expressions.md §E11.4](expressions.md#e11-4),
 [modules.md §M5.4](modules.md#m5-4)).
 
 ```vl
@@ -47,12 +47,8 @@ print(b.loadI8(0)) // prints 7
 ```
 
 ```vl
-// diverges: D18522
 print("a,b".split(",").length) // prints 2
 ```
-
-> Status: a list's or a string's std method needs its import today: `"a,b".split(",")` is refused,
-> "'split' is not imported" (D18522).
 
 ```vl
 import { split } from "std:str"
@@ -70,7 +66,7 @@ maps and sets. The ruled set is storage operations only; today's built-in storag
 `push`, `pop`, `clear`, `length`, indexing, and the map and set operations. Every other
 operation on a built-in type is a std function. A free call needs its import. A method call on a
 list or a string finds the function in that type's std home module, `std:array` or `std:str`,
-with no import (**[planned]**, [expressions.md §E11.4](expressions.md#e11-4)). A `self`-function in scope
+with no import ([expressions.md §E11.4](expressions.md#e11-4)). A `self`-function in scope
 shadows a built-in method of its name; one found only in a std home module does not
 ([expressions.md §E11.6](expressions.md#e11-6)).
 
@@ -244,7 +240,7 @@ marked *(type)* is a type; *(re)* means the module re-exports it from the module
 | module | for | exports |
 | --- | --- | --- |
 | `std:args` | the program's command-line arguments | `programArgs`; `Utf8Error` *(re, std:utf8)* |
-| `std:array` | list helpers, generic in the element type | `filled`, `indexOf`, `lastIndexOf`, `includes`, `count`, `reduce`, `reverse`, `mapIndexed`, `extend`, `concat`, `sort`, `sorted` |
+| `std:array` | list helpers, generic in the element type | `filled`, `indexOf`, `lastIndexOf`, `includes`, `count`, `reduce`, `reverse`, `mapIndexed`, `extend`, `concat`, `sort`, `sorted`; `join` *(re, std:str)* |
 | `std:atomic` | indivisible i32 reads, writes and waits on a `Buf`, for instances sharing one memory | `atomicLoadI32`, `atomicStoreI32`, `atomicAddI32`, `atomicSubI32`, `atomicAndI32`, `atomicOrI32`, `atomicExchangeI32`, `atomicCompareExchangeI32`, `atomicWaitI32`, `atomicNotify` |
 | `std:base64` | RFC 4648 base64, standard alphabet, padded | `Base64Error` *(type)*, `encodeBase64`, `decodeBase64` |
 | `std:buffer` | byte buffers ([STD3.3](#std3-3)) | `Buf`, `F32View`, `I32View`, `U8View`, `U16View`, `F32Base`, `I32Base`, `U8Base`, `U16Base` *(types)*; `Buffer`, `bufferMark`, `bufferRelease`; `loadI8`, `loadU8`, `loadI16`, `loadU16`, `loadI32`, `loadI64`, `loadF32`, `loadF64`; `store8`, `store16`, `storeI32`, `storeI64`, `storeF32`, `storeF64`; `fill`, `copyFrom`, `storeBytes`, `loadBytes`, `window`; `f32view`, `i32view`, `u8view`, `u16view`, `getF32`, `setF32`, `getI32`, `setI32`, `getU8`, `setU8`, `getU16`, `setU16`, `byteAddrF32`, `byteAddrI32`, `byteAddrU8`, `byteAddrU16`, `f32base`, `i32base`, `u8base`, `u16base`, `getF32At`, `setF32At`, `getI32At`, `setI32At`, `getU8At`, `setU8At`, `getU16At`, `setU16At` |

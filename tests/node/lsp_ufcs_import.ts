@@ -417,9 +417,9 @@ test("seed: completion after `expect(1).` offers toEqual from std:test with the 
 
 test("seed: applying the completion's import edit makes the file check CLEAN", { skip: ignore }, async () => {
   const { checker, read } = checkerAndReader();
-  // A STRING receiver has no declaring module, so type-bound resolution never fires and
-  // an un-imported `trim` (std:str) still needs the import — D1230's remaining domain.
-  const src = 'import { join } from "std:str"\n\nprint("  x  ".trim())\n';
+  // A `u8[]`'s home module is `std:array`, which has no `encodeBase64`, so the call still needs
+  // its import from `std:base64` — D1230's remaining domain.
+  const src = 'import { join } from "std:str"\n\nconst b: u8[] = [104]\nprint(b.encodeBase64())\n';
   const before = await checker.check(src, "/proj/main.vl", read);
   assert(
     before.some((d) => typeof d.code === "string" && d.code.startsWith("ufcs-not-imported")),
@@ -427,8 +427,8 @@ test("seed: applying the completion's import edit makes the file check CLEAN", {
   );
   const edit = importInsertionEdit(
     src,
-    "std:str",
-    "trim",
+    "std:base64",
+    "encodeBase64",
     (stmt) => checker.formatSrc?.(stmt),
   );
   if (edit === undefined) throw new Error("expected an import edit");
@@ -667,26 +667,26 @@ test("seed: a re-exported self-function is reachable through the re-exporter, of
 // diagnostic for a std receiver-style export, in the editor as on the CLI — the candidate
 // comes from the checker's std catalog, not from the module graph — and its quick-fix
 // writes an import that makes the file check clean.
-test("seed: an un-imported std array method names its module with no import in the file", { skip: ignore }, async () => {
+test("seed: an un-imported std method on a list names its module with no import in the file", { skip: ignore }, async () => {
   const { checker, read } = checkerAndReader();
-  const src = "export function f(): i32 {\n  const xs = [1, 2, 3]\n  return xs.indexOf(2)\n}\n";
+  const src = "export function f(): string {\n  const b: u8[] = [104, 105]\n  return b.encodeBase64()\n}\n";
   const diags = await checker.check(src, "/proj/main.vl", read);
   const d = diags.find((x) => x.code === "ufcs-not-imported");
   if (d === undefined) {
     throw new Error(`expected the D1230 diagnostic; got ${JSON.stringify(diags.map((x) => x.message))}`);
   }
   assert(
-    d.message.startsWith("'indexOf' is not imported") &&
-      d.message.includes('add `import { indexOf } from "std:array"`'),
+    d.message.startsWith("'encodeBase64' is not imported") &&
+      d.message.includes('add `import { encodeBase64 } from "std:base64"`'),
     `message; got ${JSON.stringify(d.message)}`,
   );
   assert(
     JSON.stringify(d.data) ===
-      JSON.stringify({ member: ["indexOf"], modules: ["std:array"], recv: ["i32[]"] }),
+      JSON.stringify({ member: ["encodeBase64"], modules: ["std:base64"], recv: ["u8[]"] }),
     `payload; got ${JSON.stringify(d.data)}`,
   );
   const name = ufcsMissingImportAt(src, d);
-  assert(name === "indexOf", `the fix knows the member; got ${name}`);
+  assert(name === "encodeBase64", `the fix knows the member; got ${name}`);
   const fixes = ufcsImportFixes(
     src,
     name!,
@@ -703,6 +703,14 @@ test("seed: an un-imported std array method names its module with no import in t
     after.length === 0,
     `applying the fix must clear the file; got ${JSON.stringify(after.map((x) => x.message))}`,
   );
+});
+
+// E11.4 step 3: a list's or a string's method its home module exports needs no import at all.
+test("seed: a list's std:array method and a string's std:str method check clean with no import", { skip: ignore }, async () => {
+  const { checker, read } = checkerAndReader();
+  const src = 'const xs = [1, 2, 3]\nprint(xs.indexOf(2))\nprint("  x  ".trim())\n';
+  const diags = await checker.check(src, "/proj/main.vl", read);
+  assert(diags.length === 0, `no diagnostic; got ${JSON.stringify(diags.map((x) => x.message))}`);
 });
 
 // ---- an undeclared name some module exports (`missing-import`, lane IM) -------

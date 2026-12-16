@@ -453,7 +453,7 @@ print(f()) // prints 5
 it, imports it, or it is one of the ambient names. Every standard-library name is imported
 from its `std:` module, except through a method call: a named type's declaring module is
 searched ([M5.4](#m5-4)), so `b.loadI8(0)` on a `Buf` from `std:buffer` needs no import; and,
-**[planned]**, a list's or a string's std home module is searched too. The ambient names are:
+a list's or a string's std home module is searched too. The ambient names are:
 
 | kind | names |
 | --- | --- |
@@ -564,13 +564,13 @@ other function the module has not imported: not one a third module declares for 
 orphan method). A named type is one `x`'s type was written with, through a `type` declaration's
 name; a structurally equal value typed without that name is not named, and finds only what is in
 scope ([functions.md §T10.1](functions.md#t10-1)). A built-in type has no declaring module. A list
-and a string have a std home module instead, searched the same way (**[planned]**,
-[expressions.md §E11.4](expressions.md#e11-4)); numbers, booleans, maps and sets have none, so
+and a string have a std home module instead, searched the same way
+([expressions.md §E11.4](expressions.md#e11-4)); numbers, booleans, maps and sets have none, so
 their std methods need their import.
 
 It exists so that a value's methods come with its type, with exactly one module to look in. The
-door is one-way: dropping the lookup later would refuse `p.twice()` below. Today a list's or a
-string's std method needs its import, as the refused example shows.
+door is one-way: dropping the lookup later would refuse `p.twice()` and `" a ".trim()` below. A
+free call keeps its import, as the refused example shows.
 
 ```vl
 // file: geo.vl
@@ -584,7 +584,11 @@ print(p.twice()) // prints 6
 ```
 
 ```vl
-print(" a ".trim()) // refused: 'trim' is not imported — a free `trim(self: …)` accepting string is exported by "std:str"
+print(" a ".trim()) // prints a
+```
+
+```vl
+print(trim(" a ")) // refused: undeclared identifier 'trim' — `trim` is exported by "std:str"; add `import { trim } from "std:str"`
 ```
 
 > Why: Any other implicit source would make callable a name the reader cannot find in the file,
