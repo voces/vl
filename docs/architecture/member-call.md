@@ -134,6 +134,9 @@ Partial: the order is decided once and banked, and the readers above follow it.
   (`memberCallRetAt`) and a pin's fit check. They agree on every method a hole reaches, and nothing
   checks it; removed by folding the arms' results into `builtinSigOf`, so the checker returns what
   the pin reads.
+- The array, map and string arms each end in the same `self`-function tail (`ufcsCallTy`, then
+  `ufcsMissRaise`, then the arm's own refusal): three copies a fourth receiver kind could miss;
+  removed by one shared tail the arms call.
   A union of maps is the one receiver class whose result the two already share (`lmCallRetTy`).
 - A union of maps' rung is decided by each reader (`lmCallAt`, `memberCallRetOf`,
   `monoPinMemberCall`), each asking `selfFnAdmitsAt` itself, and a pin's `keys` or `values` over
