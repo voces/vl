@@ -76,7 +76,7 @@ under [Rules](#rules).
 | [`scope`](proposals/scope.md) | [E11.5](../spec/expressions.md#e11-5), [E11.6](../spec/expressions.md#e11-6), [E11.7](../spec/expressions.md#e11-7), [S1.3](../spec/statements.md#s1-3), [S2.1](../spec/statements.md#s2-1), [S3.1](../spec/statements.md#s3-1), [S3.2](../spec/statements.md#s3-2), [S3.3](../spec/statements.md#s3-3), [S3.4](../spec/statements.md#s3-4), [S9.1](../spec/statements.md#s9-1), [S9.2](../spec/statements.md#s9-2), [M5.1](../spec/modules.md#m5-1), [M5.2](../spec/modules.md#m5-2), [M5.3](../spec/modules.md#m5-3), [STD1.3](../spec/std.md#std1-3), [STD3.1](../spec/std.md#std3-1) |
 | [`shape-walk`](proposals/shape-walk.md) | [T9.11](../spec/functions.md#t9-11), [T9.12](../spec/functions.md#t9-12), [T9.13](../spec/functions.md#t9-13) |
 | [`stackify`](proposals/stackify.md) | [E4.2](../spec/expressions.md#e4-2), [E10.1](../spec/expressions.md#e10-1), [E10.2](../spec/expressions.md#e10-2) |
-| [`std-resolve`](std-resolve.md) | [M3.3](../spec/modules.md#m3-3), [STD1.1](../spec/std.md#std1-1), [STD1.2](../spec/std.md#std1-2) |
+| [`std-resolve`](std-resolve.md) | [M3.3](../spec/modules.md#m3-3), [M3.7](../spec/modules.md#m3-7), [STD1.1](../spec/std.md#std1-1), [STD1.2](../spec/std.md#std1-2) |
 | [`typeof`](typeof.md) | [T11.1](../spec/functions.md#t11-1), [T11.2](../spec/functions.md#t11-2), [T11.3](../spec/functions.md#t11-3), [T11.4](../spec/functions.md#t11-4), [T11.5](../spec/functions.md#t11-5), [D3.5](../spec/diagnostics.md#d3-5) |
 | [std review](../internals/std-api-review.md) | [STD2.1](../spec/std.md#std2-1), [STD2.2](../spec/std.md#std2-2), [STD2.3](../spec/std.md#std2-3), [STD2.4](../spec/std.md#std2-4), [STD2.5](../spec/std.md#std2-5), [STD3.3](../spec/std.md#std3-3), [STD3.4](../spec/std.md#std3-4) |
 | [`strings`](strings.md) | [L7.3](../spec/lexical.md#l7-3), [L7.3b](../spec/lexical.md#l7-3b), [T1.7](../spec/types.md#t1-7), [S5.7](../spec/statements.md#s5-7) |
@@ -313,6 +313,7 @@ By rule, in spec order.
 | [M3.4](../spec/modules.md#m3-4) | `modules` ([to propose](#to-propose)) | unowned |
 | [M3.5](../spec/modules.md#m3-5) | `modules` ([to propose](#to-propose)) | unowned |
 | [M3.6](../spec/modules.md#m3-6) | [`findings`](proposals/findings.md) | planned |
+| [M3.7](../spec/modules.md#m3-7) | [`std-resolve`](std-resolve.md) | partial |
 | [M4.1](../spec/modules.md#m4-1) | `modules` ([to propose](#to-propose)) | unowned |
 | [M4.2](../spec/modules.md#m4-2) | `modules` ([to propose](#to-propose)) | unowned |
 | [M4.3](../spec/modules.md#m4-3) | `modules` ([to propose](#to-propose)) | unowned |

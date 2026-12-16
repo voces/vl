@@ -206,7 +206,7 @@ import { area } from "./geo.vl" // refused: Cannot resolve import "./geo.vl"
 ```
 
 ```vl
-import { f } from "x" // refused: an import names a relative path ("./x") or a std module ("std:x"); a bare name has no meaning
+import { f } from "x" // refused: an import names a relative path ("./x"), a `root:` path ("root:x") or a std module ("std:x"); a bare name has no meaning
 ```
 
 ```vl
@@ -313,7 +313,7 @@ print(area()) // prints 6
 ```vl
 // file: vl.json
 // file: main.vl
-import { f } from "root:../x" // refused: `root:../x` has a `..` segment; a `root:` path names a file inside the root, written from it
+import { f } from "root:../x" // refused: a `root:` path is names separated by `/`, with no empty, `.` or `..` segment, so it names a file inside the root
 ```
 
 > Why: A scratch script outside a tree, and a file deep inside one, both need to name a module by
