@@ -295,6 +295,37 @@ impl CommandLine {
     }
 }
 
+/// `vl run <module.wasm> [args...] [-- args...]` with no flag before `--`, as the record
+/// `cli_args.vl` parses it to, read without the seed: running a module needs no compiler, and a
+/// cold seed costs a whole JIT (D19678). Any flag, or a file that is not a module, goes to the seed.
+fn prebuilt_run(argv: &[String]) -> Option<CommandLine> {
+    use std::io::Read;
+    let (cmd, file) = (argv.first()?, argv.get(1)?);
+    if cmd != "run" || file.starts_with('-') {
+        return None;
+    }
+    let mut magic = [0u8; 4];
+    std::fs::File::open(file).ok()?.read_exact(&mut magic).ok()?;
+    if &magic != b"\0asm" {
+        return None;
+    }
+    let field = |k: &str, v: &str| (k.to_string(), v.to_string());
+    let mut fields = vec![field("cmd", "run"), field("engine", "wasmtime"), field("color", "auto")];
+    fields.push(field("file", file));
+    let rest = &argv[2..];
+    let dashes = rest.iter().position(|a| a == "--").unwrap_or(rest.len());
+    for a in &rest[..dashes] {
+        if a.starts_with('-') {
+            return None;
+        }
+        fields.push(field("arg", a));
+    }
+    for a in rest.iter().skip(dashes + 1) {
+        fields.push(field("arg", a));
+    }
+    Some(CommandLine(fields))
+}
+
 /// Parses `argv` (after `vl`) in the default seed, through the pump's `args` entry: a help screen
 /// or a refusal is printed here and the process exits; anything else returns the parsed fields.
 /// The host supplies only what the seed cannot learn: whether stderr takes colour and whether
@@ -10831,9 +10862,9 @@ fn real_main() -> Result<()> {
         // The pump's own commands read their whole command line, `--help` included, in the seed.
         Some("fmt" | "check" | "test" | "type" | "addr2line") => from_compiler(cli_pump(&args[1..])),
         // Everything else is parsed by the seed too (`compiler/cli_args.vl`), which prints help
-        // and every usage error itself.
+        // and every usage error itself; a prebuilt module run with no flag needs no seed.
         _ => {
-            let cl = parse_command_line(&args[1..]);
+            let cl = prebuilt_run(&args[1..]).unwrap_or_else(|| parse_command_line(&args[1..]));
             {
                 use std::io::IsTerminal;
                 // A batch writes each refusal to a file, which takes no colour.

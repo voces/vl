@@ -1,0 +1,64 @@
+// `vl run <module.wasm>` with no flag runs the module without loading the compiler seed (D19678).
+// Invariants: the program's arguments read the same as through the seed's parse (a flag sends the
+// command line there), and a prebuilt module runs where no seed loads at all.
+
+import { fail, it } from "std:test"
+import { ProcessOutput } from "std:process"
+import { decodeUtf8Lossy } from "std:utf8"
+import { build, scratchDir, vl, vlEnv, writeIn } from "./support/harness"
+
+const ARGS = "import { programArgs } from \"std:args\"
+const a = programArgs()
+if a is string[] {
+  for x in a { print(\"[\" + x + \"]\") }
+}
+"
+
+function out(r: ProcessOutput): string {
+  return "rc \{r.code}: "
+    + decodeUtf8Lossy(r.stdout)
+    + decodeUtf8Lossy(r.stderr)
+}
+
+function module(name: string): string {
+  const dir = scratchDir(name)
+  return build(writeIn(dir, "a.vl", ARGS), dir + "/a.wasm", [])
+}
+
+it("a prebuilt module's arguments read as the seed's parse reads them", () => {
+  const wasm = module("run-prebuilt-args")
+  const forms = [
+    [],
+    ["x", "y"],
+    ["x", "--", "-v", "--w"],
+    ["--", "a", "b"],
+    ["--", "--"],
+  ]
+  for form in forms {
+    const fast = ["run", wasm]
+    // `--color=auto` changes nothing but sends the command line through the seed.
+    const seed = ["run", "--color=auto", wasm]
+    for a in form {
+      fast.push(a)
+      seed.push(a)
+    }
+    const f = out(vl(fast))
+    const s = out(vl(seed))
+    if f != s || !f.startsWith("rc 0") {
+      fail(
+        "[" + form.join(" ") + "]: without the seed " + f + "\n  through it " + s,
+      )
+    }
+  }
+})
+
+it("a prebuilt module runs where the compiler seed does not load", () => {
+  const wasm = module("run-prebuilt-noseed")
+  const r = vlEnv(
+    ["run", wasm, "--", "ok"],
+    [
+      { name: "VL_COMPILER_WASM", value: "/nonexistent/vl-compiler.wasm" },
+    ],
+  )
+  if out(r) != "rc 0: [ok]\n" { fail("want rc 0 and [ok]; got " + out(r)) }
+})

@@ -33,7 +33,7 @@ rules that policy is VL so it survives the WASI transport.
 
 ## How it works
 
-The seed parses every command line (`cli_args.vl`), prints all help and usage errors
+The seed parses every command line but a prebuilt module's run (`cli_args.vl`), prints all help and usage errors
 (`cli_help.vl`), and runs `check`, `fmt`, `test` and `addr2line` entirely over the pump
 (`cli.vl`). `run`, `build`, `seed` and `std` still read the parsed record back in Rust and act on
 it. Under this mechanism they become pump sessions too.
@@ -44,8 +44,11 @@ What stays native is what cannot run in the seed or must run without it:
   [`std-resolve`](../std-resolve.md) owns as one producer and which the compile cache's replay
   and `vl --version` read with no seed loaded; the compile cache itself, whose purpose is to skip
   loading the seed; the crash banner for a trap inside the seed, which must work when the guest
-  is what died (coordinator ruling); and choosing how the seed itself runs, which happens before
-  any guest exists. `--version` stays native so it can report a seed that will not load, and it
+  is what died (coordinator ruling); choosing how the seed itself runs, which happens before
+  any guest exists; and running a module `vl build` already wrote when the command line is
+  `vl run <module.wasm> [args] [-- args]` with no flag, which the host reads to the record
+  `cli_args.vl` parses it to, because a module needs no compiler and a cold seed costs a whole JIT
+  (D19678). `tests/vl/run_prebuilt.test.vl` holds the two parses equal; any flag goes to the seed. `--version` stays native so it can report a seed that will not load, and it
   reads the seed's provenance rather than its bytes (coordinator ruling): it prints one seed
   identity, the SHA-256 that `seed_identity` produces and memoizes in `<seed>.key`, which
   `build.rs` computes the same way for an embedded seed and `CMD_HOST_FACT seed:hash` also
