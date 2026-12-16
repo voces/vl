@@ -268,13 +268,15 @@ SHIP="$WORK/next.wasm"
 if [ "$PROVE" = 0 ]; then fuel_warm "$SHIP" next; fi
 
 # With --optimized, the seed a rung compiles with: the optimized form of <wasm>, kept in $WORK and
-# printed, so the rung that closes the ladder has also compiled the compiler back from it.
+# printed, so the rung that closes the ladder has also compiled the compiler back from it. The
+# script runs on <wasm> itself, a compiler of the current source: the seed may predate the std the
+# script imports.
 rung_seed() {
   if [ "$OPTIMIZED" = 1 ]; then
     local o="$WORK/opt-$(basename "$1")"
     if [ ! -s "$o" ]; then
       VL_WASM_OPT="$(scripts/fetch-binaryen.sh)/wasm-opt" VL="$VL" \
-        "$VL" run scripts/optimize-seed.vl --compiler "$SEED" -- --opt-only "$1" "$o" >&2 || return 1
+        "$VL" run scripts/optimize-seed.vl --compiler "$1" -- --opt-only "$1" "$o" >&2 || return 1
     fi
     echo "$o"
   else
