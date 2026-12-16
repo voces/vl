@@ -4798,6 +4798,8 @@ export class Interp {
     };
     if (exp && !(exp.k === "name" && exp.name === "any")) {
       if (wideOther()) return litTo(v as Lit, "i64");
+      // T3.1: a constant arm the destination holds as a literal member is delivered there alone.
+      if (v instanceof Lit && this.litMemberOf(v, exp, env) !== null) return v;
       if (v instanceof Lit && kOther && joinFits(v, kOther)) { try { return litTo(v, kOther); } catch { /* the join */ } }
       // A destination delivers a runtime arm by its own member (T3.6).
       return v instanceof Lit ? asJoin(v) : v;

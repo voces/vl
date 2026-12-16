@@ -467,6 +467,7 @@ import {
   tyTestMemberFit,
   tyTestMembers,
   widenLitTy,
+  writeLandsOnLitMember,
   writeMemberTy,
 } from "./check_relate_core"
 import {
@@ -1562,10 +1563,12 @@ function radixJoinTyped32(leaves: i32[]): boolean {
 export function matchFloatJoin(ix: i32, matchTy: i32): i32 {
   if ix < 0 || matchTy < 0 { return -1 }
   let j = -1
+  // A join whose arms its destination takes one by one adopts nothing, nor reverts an inner one.
+  const alone = joinArmsDeliveredAlone(ix)
   if primNameOf(matchTy) == "f64" || tyAt(matchTy) is TyUnion {
-    if !valDiscarded(ix) { j = joinFloatLitTails(ix) }
+    if !valDiscarded(ix) && !alone { j = joinFloatLitTails(ix) }
   }
-  if j < 0 { f32JoinRevert(ix) }
+  if j < 0 && !alone { f32JoinRevert(ix) }
   return j
 }
 
@@ -9772,8 +9775,11 @@ export function litJoinOf(ix: i32, join: i32, arms: i32[], tys: i32[]): i32 {
   let nul = false
   let i = 0
   while i < arms.length {
-    if tys[i] == TY_NULL { nul = true }
-    else if !joinArmFits(arms[i], tys[i], jw) { return -1 }
+    if tys[i] == TY_NULL {
+      nul = true
+    } else if !joinArmFits(arms[i], armWrittenTy(arms[i], tys[i]), jw) {
+      return -1
+    }
     i = i + 1
   }
   if nul && assignable(join, mkNullableTy(jw)) { return -1 }
@@ -9907,12 +9913,16 @@ export function listElemsTakeWant(
   const wa = tyAt(nonNullTy(want))
   if !(wa is TyArray) { return -1 }
   const we = tyElemOf(wa)
-  if we < 0 || !joinWidensAMember(nonNullTy(we), elemTy, elems, ets, true) {
+  if we < 0
+    || !joinWidensAMember(nonNullTy(we), nonNullTy(elemTy), elems, ets, true) {
     return -1
   }
   let i = 0
   while i < elems.length {
-    if ets[i] != TY_NULL && !joinArmFits(elems[i], ets[i], we) { return -1 }
+    if ets[i] != TY_NULL
+      && !joinArmFits(elems[i], armWrittenTy(elems[i], ets[i]), we) {
+      return -1
+    }
     i = i + 1
   }
   // Typed by its destination, so the annotation is not redundant (`joinTypedByWant`).
@@ -9944,12 +9954,67 @@ function joinWidensAMember(
     if t >= 0 && t != TY_NULL && !membersIn(t, js) && membersIn(t, ms) {
       return true
     }
-    if perArm && t >= 0 && t != TY_NULL {
-      const lt = litTyOfExpr(joinArmTail(arms[i]))
-      const am = writeMemberTy(jw, if lt >= 0 { lt } else { t })
-      if am != jw && !tySame(am, jm) { return true }
-    }
+    if perArm && armLandsApart(jw, jm, joinArmTail(arms[i]), t) { return true }
     i = i + 1
+  }
+  return false
+}
+
+// Whether join tail `tail`, typed `t`, lands on another member of union `jw` than the join's
+// number lands on (`jm`): the one per-arm test of a destination that delivers each arm alone
+// (spec T3.6). An integer literal counts only on a member holding the literal itself (T3.1);
+// beside a number member it takes the join's number, as its hoisted twin does (D3657).
+function armLandsApart(jw: i32, jm: i32, tail: i32, t: i32): boolean {
+  if t < 0 || t == TY_NULL || jm == jw { return false }
+  const lt = litTyOfExpr(tail)
+  if lt >= 0 && !writeLandsOnLitMember(jw, lt) { return false }
+  const am = writeMemberTy(jw, if lt >= 0 { lt } else { t })
+  return am != jw && !tySame(am, jm)
+}
+
+// The type arm `arm` (typed `t`) is written as: an integer literal tail's literal type, else `t`.
+function armWrittenTy(arm: i32, t: i32): i32 {
+  const lt = litTyOfExpr(joinArmTail(arm))
+  return if lt >= 0 { lt } else { t }
+}
+
+// The union the value `if` or `match` at `j` receives directly as its destination, past its
+// `null`, or -1 when it has none or reaches one only through an enclosing join.
+function rootWantOf(j: i32): i32 {
+  if j < 0 || !(joinWantRoot.get(j) ?? false) { return -1 }
+  const bw = joinWantAt.get(j) ?? -1
+  if bw < 0 { return -1 }
+  const jw = nonNullTy(bw)
+  if jw < 0 || jw >= T.tys.length { return -1 }
+  return if tyAt(jw) is TyUnion { jw } else { -1 }
+}
+
+// Whether arm `arm` of join `j`, typed the number `join`, is delivered alone (`armLandsApart`), so
+// it keeps its own type rather than adopting the join's.
+function litArmDeliveredAlone(arm: i32, join: i32, j: i32): boolean {
+  const jw = rootWantOf(j)
+  if jw < 0 || !isNumericPrimTy(join) { return false }
+  const tail = joinArmTail(arm)
+  return armLandsApart(jw, writeMemberTy(jw, join), tail, nodeTyOf(tail))
+}
+
+// Whether a tail of the value `if` or `match` at `j` is delivered alone (`armLandsApart`) beside
+// its typed float tail: no float join adopts its literals first, since a destination delivers
+// each arm itself (spec T3.6, "these join types apply where there is none").
+export function joinArmsDeliveredAlone(j: i32): boolean {
+  const jw = rootWantOf(j)
+  if jw < 0 { return false }
+  const leaves = valueTailLeaves(j)
+  let num = -1
+  for lf in leaves {
+    const t = nodeTyOf(lf)
+    const pn = primNameOf(t)
+    if litTyOfExpr(lf) < 0 && (pn == "f64" || pn == "f32") { num = t }
+  }
+  if num < 0 { return false }
+  const jm = writeMemberTy(jw, num)
+  for lf in leaves {
+    if armLandsApart(jw, jm, lf, nodeTyOf(lf)) { return true }
   }
   return false
 }
@@ -10624,6 +10689,7 @@ function recCallBuildsFreshRecord(p: i32): boolean {
 // `adoptArmAt` for an arm of `if` or `match` `j` of type `dstTy`, where a call stored as the join is
 // queued as an own-storage delivery too (D15653).
 export function adoptJoinArmAt(x: i32, dstTy: i32, j: i32) {
+  if litArmDeliveredAlone(x, dstTy, j) { return 0 }
   adoptEnterAt(x, dstTy, j, ADOPT_ARM)
   adoptJoinArmIn(x, dstTy)
   adoptLeave()
