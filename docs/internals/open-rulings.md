@@ -689,9 +689,11 @@ Ruled by the coordinator (the owner may overrule): the stream form. `std:io` exp
 and `writeLine<T>(self: Stream, v: T)`, called as `stderr.writeLine(x)`; the API's names were
 chosen by the coordinator. It replaces the line-only `eprint`. A
 value is rendered as an interpolation hole renders it, so there is no second formatting rule. It
-is a std export, not an ambient builtin, so the ambient set shrinks as M5.3 wants. It is one
-host-floor import, `__io_write__(fd, bytes, newline)`, declared by a program that imports
-`std:io`, so a program that never writes pays nothing. Its module is `std:io`, not
+is a std export, not an ambient builtin, so the ambient set shrinks as M5.3 wants. Its writes
+are held in an IO window and sent as `__io_write__(stream, addr, len)`, one of three host-floor
+rows (with `__io_read__` and `__io_terminal__`) declared only by a program that imports
+`std:io`, so a program that never writes pays nothing
+([`io`](../architecture/proposals/io.md)). Its module is `std:io`, not
 `std:process`, because the use scan declares a std module's floor rows per imported module and
 `std:process`'s include spawning, which the plain JS loader cannot serve. The contract is
 [std.md STD3.6](../spec/std.md#std3-6). The full open entry, with the options weighed:
