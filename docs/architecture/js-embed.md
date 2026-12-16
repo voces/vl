@@ -180,6 +180,8 @@ memory comes later, if a program measures a need.
 import { load } from "<package>";
 const vl = await load(bytes, {
   print: (line) => {},     // default: console.log
+  trap: (reason) => {},    // default: console.error
+  stderr: (line) => {},    // std:io's stderr; default: console.error
   externs: { drawRect },   // merged over the default externs
 });
 vl.exports.shout("hi");    // "hi!" for shout(s: string): string
@@ -194,8 +196,13 @@ vl.instance;               // the raw instance
   module's helpers.
 - **Default externs.** The clock and entropy externs are the native host's `EXTERN_FNS`
   registry. A test asserts that the loader's default names equal that list.
-- **Print.** Print reaches the sink, so a trap's reason is printed before `load` or the call
-  rejects.
+- **Print and trap.** Print reaches the `print` sink. A trap's reason ends at its own import,
+  `__trap_flush__`, and reaches the `trap` sink (by default `console.error`) before `load` or the
+  call rejects ([diagnostics.md D6.1](../spec/diagnostics.md#d6-1)).
+- **`std:io`.** The loader serves `__io_write__` itself: fd 1 to the `print` sink, fd 2 to the
+  `stderr` sink. The sinks take lines, so text short of a newline waits per stream and goes out
+  when the program body returns or throws, before a trap's reason, and (stdout's) before a print
+  or a stderr line, which keeps call order. Any other fd writes nothing.
 
 ## Interface
 

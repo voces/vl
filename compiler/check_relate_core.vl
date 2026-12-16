@@ -1,6 +1,14 @@
 import { strContains } from "./strutil"
 import { LIVE_AT_PIN, liveDeadOf, livePinVerdictFn } from "./inst_live"
-import { TEST_MAYBE } from "./check_elab_cap"
+import { TEST_MAYBE, elabPinsClosed, elabPinsClosedSet } from "./check_elab_cap"
+import { elabFnSetTy } from "./check_fn_tag_facts"
+import {
+  copyTableEntry,
+  copyTableIsHole,
+  copyTableNote,
+  copyTableReset,
+  copyTableSite,
+} from "./inst_copy_table"
 import {
   RB_ALL,
   quietRunDrop,
@@ -9,7 +17,7 @@ import {
 } from "./check_rollback"
 import { openListJoin } from "./check_open_join"
 import { OP_SHIFTFIT } from "./check_leaf_steps"
-import { OP_INTKIND, cexCountBelow } from "./check_num_lits"
+import { OP_INTKIND, cexCountBelow, floatIntrWidth } from "./check_num_lits"
 import { numLexFitsI32 } from "./emit_bignum"
 import { udMemberTyAt, udMemberTySet } from "./check_canon_raw"
 
@@ -27,6 +35,7 @@ import {
   BND_LET,
   BND_PRINT,
   Bound,
+  bndArmFnOf,
   bndAt,
   bndCount,
   bndOwnRows,
@@ -228,6 +237,9 @@ import {
 } from "./check_asg_rows"
 import {
   callBindAllocsInto,
+  callBindNamesAt,
+  callBindRowOf,
+  callBindTysAt,
   collapsedAliases,
   collapsedAliasesSetAt,
   collapsedTy,
@@ -753,6 +765,7 @@ import {
 import {
   binArithOp,
   binArithPinTy,
+  floatOnlyIntr,
   mkHoleJoinUnionTy,
   mkJoinUnionTy,
   mkUnionTy,
@@ -6216,7 +6229,10 @@ export function voidValueErr(msg: string, exprIx: i32, at: i32) {
 export function voidCalleeNote(exprIx: i32): string {
   const tl = voidCalleeTail(exprIx)
   if tl < 0 { return "" }
-  const name = voidCalleeName(exprIx)
+  // The function's own name, which an alias's spelling may not be; a lambda has none.
+  const fd = nodeAt(voidCalleeDecl(exprIx))
+  const own = if fd is FuncDecl { fd.fnName } else { "" }
+  const name = if own != "" { own } else { voidCalleeName(exprIx) }
   const what = if nodeAt(parenPeelIx(tl)) is Call { "a call" } else { "a value" }
   return "`"
     + name
@@ -6251,6 +6267,11 @@ function voidCallOf(exprIx: i32): i32 {
   const ix = if exprIx >= 0 && exprIx < P.nodes.length { parenPeelIx(exprIx) } else { -1 }
   const e = if ix >= 0 { nodeAt(ix) } else { null }
   if e is BinExpr && e.binOp == "??" { return voidCallOf(e.binLeft) }
+  // A value `if` reads the `void` call of its first arm that has one.
+  if e is IfStmt {
+    const t = voidCallOf(voidArmTail(e.ifThen))
+    return if t >= 0 { t } else { voidCallOf(voidArmTail(e.ifElse)) }
+  }
   if e is Ident {
     const cd = identConstDeclOf(ix)
     const cn = if cd >= 0 { nodeAt(cd) } else { null }
@@ -6266,6 +6287,13 @@ function voidCallOf(exprIx: i32): i32 {
   return ix
 }
 
+// The expression an `if` arm `b` yields: a block's last statement, or an `else if` itself; -1 if none.
+function voidArmTail(b: i32): i32 {
+  const bn = if b >= 0 && b < P.nodes.length { nodeAt(b) } else { null }
+  if !(bn is Block) { return b }
+  return if bn.blkStmts.length > 0 { bn.blkStmts[bn.blkStmts.length - 1] } else { -1 }
+}
+
 // The declaration of the un-annotated function the call `exprIx` names, a generic one or a lambda a
 // `const` holds included, or -1.
 function voidCalleeDecl(exprIx: i32): i32 {
@@ -6276,11 +6304,33 @@ function voidCalleeDecl(exprIx: i32): i32 {
   // The function the call runs, through the producers every direct-call reader asks; a name with
   // no live binding is a top-level function, a generic one included.
   let d = if f is Member { calleeFnOfDecl(memberDeclOf(ci)) } else if f is Ident { calleeFnDeclOf(c.callFn) } else { -1 }
+  if d < 0 && f is Ident { d = voidConstAliasFn(c.callFn) }
   if d < 0 && f is Ident && identLiveDeclOf(c.callFn) < 0 {
     d = fnDeclIx[f.identName] ?? -1
   }
   const fd = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
   return if (fd is FuncDecl && fd.fnRet < 0) { d } else { -1 }
+}
+
+// The function a chain of un-annotated `const`s from the name `ix` ends at (`const m = make`), which
+// no assignment can re-point, or -1: the rule `calleeFnOfDecl` gives an un-annotated `const` lambda.
+function voidConstAliasFn(ix: i32): i32 {
+  const seen: i32[] = []
+  let cur = ix
+  while cur >= 0 && !i32ListHas(seen, cur) {
+    seen.push(cur)
+    const cd = identConstDeclOf(cur)
+    const cn = if cd >= 0 { nodeAt(cd) } else { null }
+    if !(cn is LetDecl) || cn.letType >= 0 || cn.letInit < 0 { return -1 }
+    const init = parenPeelIx(cn.letInit)
+    const iv = if init >= 0 && init < P.nodes.length { nodeAt(init) } else { null }
+    if !(iv is Ident) { return calleeFnOfDecl(cd) }
+    const d = calleeFnDeclOf(init)
+    if d >= 0 { return d }
+    if identLiveDeclOf(init) < 0 { return fnDeclIx[iv.identName] ?? -1 }
+    cur = init
+  }
+  return -1
 }
 
 // The name the call `exprIx` reads spells its callee with, or "".
@@ -6399,6 +6449,14 @@ export function eqNonNullMutual(lt: i32, rt: i32): boolean {
   return assignable(ln, rn) || assignable(rn, ln)
 }
 
+// The pin half of a float-only intrinsic a generic body deferred: the direct spelling's rule,
+// each operand numeric and assignable at the width `floatIntrWidth` gives the pair.
+function floatIntrPinOk(lt: i32, rt: i32): boolean {
+  if !isNumeric(lt) || !isNumeric(rt) { return false }
+  const w = floatIntrWidth([false, false], [lt, rt])
+  return assignable(lt, w) && assignable(rt, w)
+}
+
 // Whether the emitter can lower `lt op rt` for two concrete operand types — the soundness
 // criterion a generic call site checks after substituting a hole to its argument type. A
 // still-unresolved operand defers (true — the outer call validates it). Mirrors
@@ -6414,6 +6472,7 @@ export function binOpDefinedFor(op: string, lt0: i32, rt0: i32, site: i32) {
   }
   if tyHasHole(lt) || tyHasHole(rt) { return true }
   if op == "min" || op == "max" || op == "abs" { return minMaxPinOk(lt, rt) }
+  if floatOnlyIntr(op) { return floatIntrPinOk(lt, rt) }
   if op == OP_NEG { return isNumeric(lt) || tyIsNumUnion(lt) }
   if op == OP_BNOT { return isNumeric(lt) && !binFloatOperandPair(lt, lt) }
   if op == OP_AS { return asPinHolds(lt0, rt0) || numUnionAsConverts(lt0, rt0) }
@@ -6608,7 +6667,9 @@ export function joinLitsFitAt(ix: i32, dst: i32): boolean {
 function argCstrsHold(bNames: string[], bTys: i32[]) {
   let ci = 0
   while ci < bndCount(BND_ARG) {
-    if acfIsHoleUse(bndAt(BND_ARG, ci).c) {
+    // A type arm's row is the shape discharge's, asked at the arm an instance takes (T9.11).
+    if acfIsHoleUse(bndAt(BND_ARG, ci).c)
+      || bndArmFnOf(bndAt(BND_ARG, ci).fn) >= 0 {
       ci = ci + 1
       continue
     }
@@ -7860,7 +7921,7 @@ export function declOwnsCstrFrame(d: i32): boolean {
 }
 
 // The un-annotated declarations whose value reads type `t` holds, found by the read each
-// allocation copy in `t` is minted at (`instCopySite`).
+// allocation copy in `t` is minted at (`instCopySiteOf`).
 function fnReadDeclsOfTy(t: i32): i32[] {
   const out: i32[] = []
   const seen: {[i32]: boolean} = Map()
@@ -7869,7 +7930,7 @@ function fnReadDeclsOfTy(t: i32): i32[] {
     const x = todo.pop() ?? -1
     if x >= 0 && x < T.tys.length && !(seen[x] ?? false) {
       seen[x] = true
-      const site = instCopySite.get(x) ?? -1
+      const site = copyTableSite(x)
       if site >= 0 && site < P.nodes.length && nodeAt(site) is Ident {
         const d = cwFnValueDeclOf(site)
         const f = if d >= 0 { nodeAt(d) } else { null }
@@ -8281,8 +8342,10 @@ export function holeSetCallRetOf(
   let split = false
   const rs: i32[] = []
   const early: i32[] = []
+  // A value a call handed back is its member under that call's binding: its minting site.
+  const site = holeValueSiteRow(ix)
   for d in ds {
-    let rd = setMemberRetAt(d, ft)
+    let rd = if site >= 0 && setMemberDecl(d, false) { memberRetQuiet(d, ft, callBindNamesAt(site), callBindTysAt(site), true) } else { setMemberRetAt(d, ft) }
     if rd < 0 && setMemberInfer(d) { rd = setMemberRetAt(d, ft) }
     if rd < 0 { rd = setMemberOpenFnRet(d, wp.length) }
     // A lambda written after this call is not checked yet: the call is typed by the members that
@@ -8321,6 +8384,16 @@ export function holeSetCallRetOf(
     if early.length > 0 { holeSetEarlyCallNote(ix, s, ft, r, early) }
   }
   return r
+}
+
+// The bind row of the call that minted the value call `ix` calls through, read off a hole copy its
+// signature names (`instCopySiteOf`); -1 for a value no call handed back.
+function holeValueSiteRow(ix: i32): i32 {
+  const c = if ix >= 0 && ix < P.nodes.length { nodeAt(ix) } else { null }
+  if !(c is Call) { return -1 }
+  const q = instValueHoleCopy(nodeTyIxOf(parenPeelIx(c.callFn)))
+  const m = if q >= 0 { instCopySiteOf(q) } else { -1 }
+  return if m >= 0 { callBindRowOf(m) } else { -1 }
 }
 
 // The result of set call `ix` of `n` members at open arguments `wp`: a hole off the first hole an
@@ -12869,7 +12942,8 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
     }
     // The other operand still open: the answer is its pin beside this one's.
     if tyIsHole(bAlt) && hdInner[row] == hdBase[row] {
-      if innerB == TY_I32 || innerB == TY_I64 || innerB == TY_F64 {
+      const scalar = innerB == TY_I32 || innerB == TY_I64 || innerB == TY_F64
+      if scalar || floatOnlyIntr(hdField[row]) {
         let w = innerB
         if w == TY_I32 { w = -1 }
         const rw = mkBinOpHole(hdField[row], bAlt, w, bAlt)
@@ -14600,8 +14674,6 @@ export function instAllocSlotFrameOf(v: i32): i32 {
 }
 
 // By copy a template check minted: the call or read it is the copy at, and the entry it copies.
-let instCopySite: Map<i32, i32> = Map()
-let instCopyEntry: Map<i32, string> = Map()
 
 // By allocation type: the empty container node whose own type it is (`instAllocTyAt` reversed).
 let instAllocNodeOfTy: Map<i32, i32> = Map()
@@ -14612,14 +14684,48 @@ export function instAllocNodeOf(t: i32): i32 {
 }
 
 // Whether allocation type `t` is a copy a call or read minted, not a frame's own container.
-export function instAllocIsCopy(t: i32): boolean { return instCopySite.has(t) }
+export function instAllocIsCopy(t: i32): boolean {
+  return copyTableSite(t) >= 0
+}
 
 // The call or read that minted copy `c`, or -1 for none.
-export function instCopySiteOf(c: i32): i32 { return instCopySite.get(c) ?? -1 }
+export function instCopySiteOf(c: i32): i32 { return copyTableSite(c) }
+
+// Whether `ts` holds a call's copy of a built value's hole (`instFreshOf`): a binding that hands a
+// value back at its copies, or the parameters of a value already handed back.
+function tysNameHoleCopy(ts: i32[]): boolean {
+  for t in ts {
+    if copyTableIsHole(t) { return true }
+  }
+  return false
+}
+
+// The parameters a value of type `t` binds member `m` through: its own, which name the copies of
+// `m`'s holes the call that handed it back minted (`instValueHoleCopy`), else `m`'s `own`.
+export function instValueBindParams(t: i32, m: i32, own: i32[]): i32[] {
+  const q = instValueHoleCopy(t)
+  const f = if q >= 0 { tyAt(t) } else { null }
+  const mine = f is TyFunc && elabHoleDeclOf(instCopyEntryOf(q)) == m
+  return if f is TyFunc && mine { f.fnParamTypes } else { own }
+}
+
+// The hole copy the first parameter of function type `t` names (`instFreshOf`): the one that
+// speaks for a value a call handed back, which every reader instancing its member reads; -1 for none.
+export function instValueHoleCopy(t: i32): i32 {
+  const f = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+  if !(f is TyFunc) { return -1 }
+  for p in f.fnParamTypes {
+    if copyTableIsHole(p) { return p }
+  }
+  return -1
+}
+
+// The entry copy `c` copies (`instCopySiteNote`), "" for none.
+export function instCopyEntryOf(c: i32): string { return copyTableEntry(c) }
 
 export function instCopySiteNote(c: i32, ix: i32, nm: string) {
-  instCopySite.set(c, ix)
-  instCopyEntry.set(c, nm)
+  const t = if c >= 0 && c < T.tys.length { tyAt(c) } else { null }
+  copyTableNote(c, ix, nm, if t is TyVar { t.tvName } else { "" })
   return 0
 }
 
@@ -14660,10 +14766,10 @@ function instAllocSiteOf(t: i32, fr: i32[]): string {
     fr[0] = cwEnclosingFnOf(n)
     return "$al." + i32ToStr(n)
   }
-  const ix = instCopySite.get(t) ?? -1
+  const ix = copyTableSite(t)
   if ix < 0 { return "" }
   fr[0] = cwEnclosingFnOf(ix)
-  return instCopyName(ix, instCopyEntry.get(t) ?? "")
+  return instCopyName(ix, copyTableEntry(t))
 }
 
 // Whether `t` reaches an allocation sited in declaration `fn`'s own frame (`instAllocSiteOf`) with
@@ -14892,8 +14998,7 @@ export function instAllocTablesReset() {
   traNamed = -1
   instAllocTyAt = Map()
   instAllocNodeOfTy = Map()
-  instCopySite = Map()
-  instCopyEntry = Map()
+  copyTableReset()
   instAllocFrame = Map()
   instAllocCopies = Map()
   return 0
@@ -14904,6 +15009,16 @@ export function instAllocCopyNote(t: i32, c: i32) {
   cs.push(c)
   instAllocCopies.set(t, cs)
   return 0
+}
+
+// `substTyDeep` of `tyIx` read back from a key's binding, which already holds it: it pins nothing
+// (`elabPinsClosed`).
+export function substTyRead(tyIx: i32, bNames: string[], bTys: i32[]): i32 {
+  const was = elabPinsClosed
+  elabPinsClosedSet(true)
+  const r = substTyDeep(tyIx, bNames, bTys)
+  elabPinsClosedSet(was)
+  return r
 }
 
 // Deep substitution of a call's bindings into a type: a bound `TyVar` becomes its binding; a
@@ -14949,6 +15064,7 @@ export function substTyDeep(tyIx: i32, bNames: string[], bTys: i32[]) {
     return tyIx
   }
   stSeenStackPush(tyIx)
+  const stLen0 = T.tys.length
   let res = tyIx
   if t is TyArray {
     const e2 = substTyDeep(tyElemOf(t), bNames, bTys)
@@ -14973,6 +15089,20 @@ export function substTyDeep(tyIx: i32, bNames: string[], bTys: i32[]) {
     if g2 != t.negTy { res = mkNegTy(g2) }
   }
   stSeenStackPop()
+  // A value a call hands back at its own hole copies changes signature, never which function it
+  // is, under that call's binding or any later one: the type minted here carries the source's set.
+  if res != tyIx && res >= stLen0 && t is TyFunc {
+    const resF = if res >= 0 && res < T.tys.length { tyAt(res) } else { null }
+    const fs = elabFnSetTy[tyIx] ?? -1
+    if (
+      fs >= 0
+      && (elabFnSetTy[res] ?? -1) < 0
+      && resF is TyFunc
+      && tysNameHoleCopy(resF.fnParamTypes)
+    ) {
+      elabFnSetTy[res] = fs
+    }
+  }
   // Carries the application provenance across substitution (D949): the rebuilt type is a
   // fresh arena index the provenance bank does not know about unless re-banked here, or the same type renders under two different names depending which door it came through.
   genAppCarry(tyIx, res, bNames, bTys)

@@ -467,7 +467,7 @@ holds the three verbs to one answer.
 `--budget`, `--budget-why` and `--findings` take the next token as their value whatever it
 is, like `--severity` (owner ruling, 2026-10-14): `vl check --budget --help` is a usage
 error, exit 2, not help. The host's `value_flags` lists every flag `cliParseArgs` takes a
-value for, so its help scan skips the same token; `tests/node/meta/cli_host_tables.ts` holds the
+value for, so its help scan skips the same token; `tests/vl-scripts/cli_host_tables.test.vl` holds the
 two tables equal.
 
 ## A prefixed import is not linted (`--include-std`)
@@ -1059,7 +1059,7 @@ is a measured wall in V8, not an omission, so a `tests/cases/` fixture touching 
 ## Exit codes, and which module trapped
 
 The whole table. The VL side names the codes it picks as `CliExit` in `compiler/cli.vl`, and
-`tests/node/meta/cli_host_tables.ts` holds that union, this table and the host's
+`tests/vl-scripts/cli_host_tables.test.vl` holds that union, this table and the host's
 `EXIT_COMPILER_BUG` to one list:
 
 | code | meaning | decided by |
@@ -1069,6 +1069,7 @@ The whole table. The VL side names the codes it picks as `CliExit` in `compiler/
 | 2 | usage — unparseable command line, unreadable input | `arg_error`, `cliUsageErr` |
 | 3 | `vl fmt` only: the formatted output failed to re-parse | `cli.vl` |
 | 70 | **the COMPILER itself crashed**, or `vl check --codegen` emitted a module the engine refused | `report` / `EXIT_COMPILER_BUG`; `cliCheckExit` |
+| 141 | `vl run` only: the program's standard output reader went away (STD3.6) | the host's `stdout_or_stop` / `EXIT_STDOUT_CLOSED` |
 
 **70 exists because a trap does not say which module raised it.** Two wasm modules
 are live in a `vl run`: the seed the host loaded as the compiler, and the module it

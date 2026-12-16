@@ -23,7 +23,7 @@ each rule is in [`working-rules-evidence.md`](working-rules-evidence.md), under 
   `scripts/self-compile-ledger.txt` (fuel, commit, PR, mechanism); a baseline the ledger's last line
   does not name reds. The coordinator rules on a drift refresh; past **+3%** cumulative it first
   attributes the rise to PRs by measurement and names that in the line ("Fuel drift", below).
-* **Architecture ratchets are gated against a measured base:** `scripts/arch-ratchets-check.sh`
+* **Architecture ratchets are gated against a measured base:** `scripts/arch-ratchets-check.vl`
   (the gate's `arch ratchets` row) runs HEAD's counters (`scripts/arch-ratchets.vl`) over the
   change's base and over its tree: `hole*` functions, `inferQuiet` references, IR decline templates,
   names `ir_build.vl` imports from legacy, staging-helper references, the frozen files' functions,
@@ -105,7 +105,7 @@ Why: [evidence](working-rules-evidence.md#comments).
 
 ## Architecture ratchets
 
-`scripts/arch-ratchets-check.sh` (the gate's `arch ratchets` row, and CI's `checks` job) holds
+`scripts/arch-ratchets-check.vl` (the gate's `arch ratchets` row, and CI's `checks` job) holds
 counts that may only fall against the same counts measured at the change's base: HEAD's counters
 over the merge-base's tree (a master push: its own first parent, so a rise two merged PRs make
 together reds the commit that made it; a stacked PR: the merge-base with its base branch, so the
@@ -193,6 +193,10 @@ baseline, which was already about 3% under master; attribution in PR #12795.
 plumb-shape drift refresh, coordinator ruled 2026-12-15, +0.85% main / +0.82% tail since #12589's
 baseline, attribution in PR #12952 (#12637's and #12657's gates cut there; #12655 accepted).
 
+plumb-shape RSS refresh, coordinator ruled 2026-12-16: wasmtime 52 (#13032) grows the seed's heap
+at each collection, so peak RSS reads 718 MB main / 587 MB tail (+22% / +29% on the 587.5 / 455.4
+MB baseline) and repeats to 0.1 MB; fuel -1.0% main / -1.0% tail, not a drift.
+
 The coordinator rules on a refresh of `scripts/self-compile-baseline.json` that names no single
 mechanism. Its `scripts/self-compile-ledger.txt` line gives the PR range and the cumulative rise
 since the last attributed baseline. Under +3% cumulative the refresh is routine. Past +3% it first
@@ -204,7 +208,7 @@ lines are not edited.
 
 **Each master commit's fuel is recorded after merge** (coordinator ruling, 2026-12-05, after the
 drift between #11583 and #11786 was found partly unsplittable): `master-fast`'s `fuel-record` job
-(`scripts/fuel-record.sh`) measures the commit's self-compile at its plain fixpoint and posts commit
+(`scripts/fuel-record.vl`) measures the commit's self-compile at its plain fixpoint and posts commit
 status `self-compile-fuel` with the reading and its delta on the nearest recorded first-parent
 ancestor, plus a run-summary line. A coalesced range that rose past 0.3% is bisected, each midpoint
 measured and posted, so a merge race or a pull request whose ci-cost had no base master can no

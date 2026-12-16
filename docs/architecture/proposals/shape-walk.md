@@ -8,7 +8,8 @@ construction over a closed record type is checked (slice 1b) and lowered by the 
 1b-2). A shape function whose own constructs are type matches and type tests over an unbounded
 type parameter is checked at its template, discharged at each closed call, and built per
 instance, the re-check and the IR builder reading the arm the discharge records (slice 1c-1).
-The rest is refused as not built yet. The staging paths, and the slice that
+Such a function named as a value, whose body calls no other shape function, is discharged at the
+vector the check records for the reference, as a call is. The rest is refused as not built yet. The staging paths, and the slice that
 removes each, are under [Staging](#staging).
 
 **Invariant.** Every per-call fact a shape function's instances depend on (the arm or branch a
@@ -103,7 +104,11 @@ Complete programs, their output, the refusals and what each call compiles to:
     through a closure parameter, `CSTR_NODECL`, or a generic function value, `CSTR_ANYFN`) still
     meets arm rows, as it met them under the function before. A refusal the discharge raises from
     an arm row maps the arm to its function before it names one. It is not one of the
-    upper-bound shapes a hole's demands accumulate (`compiler/check_demands.vl:holeDemandOk`).
+    upper-bound shapes a hole's demands accumulate (`compiler/check_demands.vl:holeDemandOk`),
+    nor a row a generic function value's relation asks at its destination
+    (`compiler/check_relate_core.vl:argCstrsHold`): a value at a fixed type takes one arm. That
+    reader asks every other row by type parameter name; asking only the value's own function's
+    rows (`bndOwnRows`) is the general rule, owed.
   - A bounded match or chain ([T9.13](../../spec/functions.md#t9-13)) is decided here completely,
     once per member, so it records no obligation.
   - A record under construction is a `let` with an assigned set per field, kept by the definite
@@ -163,7 +168,8 @@ Complete programs, their output, the refusals and what each call compiles to:
   - The arm decided at a key is memoized; the report is not, so every outermost call that reaches
     a refusing key is refused at its own position. A call directly in a shape function's body is
     reached only through that body's walk, under the arm it sits in, so a shape function nothing
-    calls raises nothing from its body.
+    calls raises nothing from its body. A value and the calls the check re-points to it
+    (`compiler/typecheck.vl:checkIdentNode`) are one root, so their refusal is reported once.
   - It refuses only on the settled pass: a type argument solved from the result settles in the
     `tyArg` pin rounds, which already re-check.
   - Refusals belong to the check, so `vl check` reports them. Each names the call chain and the step
@@ -173,7 +179,8 @@ Complete programs, their output, the refusals and what each call compiles to:
 - **A shape function as a value.** Where the expected type or explicit type arguments fix every
   type parameter (`xs.map(label)` with `xs: string[]`), the name is the instance at that vector.
   The vector is solved by the producer that already instances a generic named as a value at a
-  closed type (`const f: (s: string) => string = id` runs today), and a hole parameter is bound
+  closed type (`const f: (s: string) => string = id`), its row among the per-call vectors the
+  discharge seeds from (`compiler/check_bind_rows.vl:instVecRowsOf`), and a hole parameter is bound
   by the same solve, as T9.6 binds from the destination. The discharge then runs there as at a
   call, and the value is that instance's function. Only a use that leaves a type parameter open
   is refused (T9.11).
@@ -271,8 +278,11 @@ construct it cannot build, and each goes with the slice named:
 - **The "not built yet" refusals**, removed by 1c-2, the T9.13 PR and the value slice: each
   reference to a shape function whose body is detached, and a detached one nothing references; a
   shape function or passer that holds a lambda or nested function
-  (`compiler/check_shape_decl.vl:shapeBuilt`); a shape function named as a value
-  (`shapeRefsFind`); and a call the discharge reaches whose vector `inst`'s closure leaves open,
+  (`compiler/check_shape_decl.vl:shapeBuilt`); a shape function named as a value at a reference
+  where the check records no vector row for that function
+  (`compiler/check_shape_discharge.vl:shapeDischargeRun`); a value whose body calls another shape
+  function (`childCalls`), whose instance keys its children through `inst`'s closure, which the
+  discharge does not seed from yet, removed by seeding it there; and a call the discharge reaches whose vector `inst`'s closure leaves open,
   as a hole parameter's passed on (`function log(v) { print(show(v)) }`) or a hole-typed lambda's
   (`(v) => kind(v)`), whose instance has no key to read. A nested function is instanced by its own
   signature and captures, so one whose body names the enclosing type parameter only through a
@@ -429,7 +439,7 @@ What serde has that this design lacks, and how a VL author would get it:
 
 | serde | here |
 |---|---|
-| stable field ids (protobuf, bincode) | the same field attributes (`f.attr("id")`); until then a binary layout follows field names, so a rename changes the wire format |
+| stable field ids (protobuf, bincode) | the same field attributes (`f.attr("id")`); until then a binary layout is a flat record's declaration order (Binary formats), so a reorder changes the wire format |
 | per-field `rename`, `skip`, `default` | candidate: attributes on the `type` or `new` declaration, read in a walk as literals beside `f.name` (`f.attr("rename")`), so they stay format-agnostic as serde's are. An attribute on a field of an anonymous structural type would be part of its identity, which T4.1 does not allow. |
 | `tag` for enums, `flatten` | waits on the member walk; `flatten` is a record walk over a field's type |
 | one `Serialize` impl, many formats | each format walks the type itself; a shared event walk (one walk, many sinks) is a std design, not a language one |
@@ -454,30 +464,28 @@ Nothing below is built. It records what a binary codec written as a shape functi
 the JSON codec, so the first slices close no door it would use.
 - **Context passed down.** A shape function is an ordinary function, so a format version or a
   byte order is a parameter (`fromBytes<T>(r, ctx)`) each recursive call passes on. Nothing new.
-- **Per-field codecs.** A field's encoding is its type: a wrapper or a `new` type whose module
-  declares its codec (the Overrides bullet above), and a bit width is a type with a literal
-  argument (`Bits<3>`). There is no attribute syntax, so the walk reads nothing it does not
-  already read.
-- **Conditional fields.** A field present under a context value is a field type the codec's match
-  arms on, read under that parameter: expressible today. A field present according to an earlier
-  field (`version >= 8`) is not: T9.12 reads `x.[f]` only at the walk name, so one field cannot
-  name another. It would need a field-name literal type argument (`Since<"version", 8, i32>`) and
-  `r.[K]`, with `K` a string-literal type naming a field of `T`, checked at the instance and read
-  on a record under construction once definite assignment (S2.3) says the field is set.
-- **Counted lists.** The same addition: `CountedBy<"n", T[]>` reads `r.["n"]` while decoding, and
-  the writer computes the count field from `x.[K].length`, so a count field is a type
-  (`CountOf<"items">`) the writer fills and the reader checks. A field annotation carries only
-  what a type argument can, literals and field names, so every annotation stays invertible for
-  writing; arbitrary expressions over earlier fields stay out. `r.[K]` is a language addition, so building it
-  needs a spec rule and its review.
-- **Field order.** A binary codec walks only flat records (T4.8) (ruled by the coordinator
-  2026-12-16). A structural record's field order is not part of its type (`{ a, b }` is
-  `{ b, a }`), so ascending byte order of names is its only canonical walk, while a wire layout
-  needs declaration order, which only a flat record has. T9.12's order stays as it is, and a
-  non-flat binary need would widen this later.
-- **`f.offset`.** For a flat `T` (T4.8), a field's byte offset as an `i32` literal beside
-  `f.index`, read through `std:buffer`'s typed accessors chosen by `match F`. It is a small
-  addition: flat layout is a fact the check already has, and nothing here forecloses it.
+- **Field order.** A binary codec walks only flat records (T4.8; Design record, entry 43). A
+  structural record's field order is not part of its type (T4.1), so only a declaration lets an
+  author state the order an external format fixes. T9.12's order stays as it is.
+- **`f.offset`.** For a flat `T`, a field's byte offset as an `i32` literal beside `f.index`: T4.8's
+  `P.f` constant, read from its one producer (`compiler/check_flat_layout.vl:flatConstOf`), never
+  summed again by the walk, and read through `std:buffer`'s typed accessors chosen by `match F`.
+- **Per-field codecs.** A field's encoding is its type: a `new` type, generic if it needs a
+  parameter (`type Bits<N> = new i32`), whose module declares its codec (Overrides). Without
+  attributes (Compared with serde), reading `N`'s value needs an `infer` pattern over a generic
+  `new` type and a literal type argument read as a value.
+- **Conditional fields and counted lists**, a later step. A flat field is fixed-width (T4.8), so a
+  field present according to an earlier field (`Since<"version", 8, i32>`), a counted list
+  (`CountedBy<"n", T[]>`) or a string first needs a record kind identified by its declaration
+  whose fields are not all fixed-width, or a widening of T4.8. Reading one field from another
+  would then need `r.[K]` (and `x.[K]` for the writer's count), with `K` a string-literal type
+  naming a field of `T`, read on a record under construction once definite assignment (S2.3) says
+  it is set; a field annotation carries only literals and field names, so it stays invertible for
+  writing. A field present under a context value is a field type the codec's match arms on, which
+  the first slices' design already expresses.
+- **Spec additions.** Each addition here (`x.[K]` and `r.[K]` with a field-name literal type, an
+  `infer` pattern over a generic `new` type, a literal type argument read as a value, `f.offset`,
+  and a non-fixed-width declared record) is a spec rule and needs its review before it is built.
 
 ## Open questions
 
@@ -878,3 +886,12 @@ for what it rules (its `Why:` lines); this record keeps the alternatives.
       and no instance is refused. A brand is erased at run time, so a `T` of its base reads as the
       brand. The wrapper is the one std result whose success type the caller chooses.
     - Out of scope: a common error base (a marker field or a hierarchy).
+43. **Which records may a binary codec walk?** Raised by: the binary-formats analysis.
+    - Options: flat records only; name order for every record; field ids through attributes.
+    - Decision: flat records only. Coordinator ruling.
+    - Reason: a structural record's field order is not part of its type (T4.1), and an external
+      format fixes its order, which only a declaration lets the author state; T9.12 already walks a
+      flat record in declaration order.
+    - Out of scope: a flat field is fixed-width (T4.8), so conditional fields, counted lists and
+      strings wait on a declared record kind whose fields are not all fixed-width, or a widening of
+      T4.8.

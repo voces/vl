@@ -108,6 +108,7 @@ import {
   nodeToks,
   optChainLinkSyntaxAt,
   shapeTyTestAt,
+  unwrapParen,
   valueIfAdd,
 } from "./ast"
 import { nodeLastTok } from "./fmt_util"
@@ -145,6 +146,7 @@ import {
 } from "./check_elab_cap"
 import {
   declareAmbient,
+  identConstDeclOf,
   identFnDeclOf,
   identIsConst,
   identSlotOf,
@@ -166,6 +168,7 @@ import {
   assignableExpr,
   eqAtomListCopy,
   fitsExpr,
+  fitsExprAsWritten,
   storageHolderSlot,
   storePinTy,
   tplOwnBody,
@@ -253,7 +256,6 @@ import {
   wrapCastFloatRefused,
 } from "./check_demands"
 import {
-  emptyArrCastHint,
   inOpHead,
   inOpRefusal,
   inStrFix,
@@ -274,6 +276,7 @@ import {
   coalJoinApart,
   constLitNeverMeets,
   constrainEmptyExpr,
+  freshLitValue,
   isTestMeetOf,
   isTypeTy,
   litJoinOf,
@@ -431,6 +434,7 @@ import {
   shiftWidensLit,
   valueJoinAt,
   valueTailLeaves,
+  valueTailSplit,
 } from "./check_num_adopt"
 import {
   cexEvalAt,
@@ -448,6 +452,7 @@ import {
   binIntOnlyOp,
   cexFitsAt,
   cexLitPeel,
+  cexRoundFirst,
   cmpF32LitAdopts,
   intLitLexemeOf,
   intLitMisfitAtFloat,
@@ -525,6 +530,7 @@ import {
   recordDeadTest,
   recordDeepRecordEq,
   recordNullCoalesceLeft,
+  recordTestWarning,
   stubValueAt,
 } from "./check_side_rows"
 import { noteArrayWriteDemand } from "./check_subst"
@@ -3121,6 +3127,29 @@ export function checkCastNode(n: AsExpr, ix: i32) {
   return checkCastScalar(n, ix, arg, target)
 }
 
+// The clause an `as` refusal of operand `objIx`, of type `at`, carries when every value it yields
+// is a fresh literal (`freshLitValue`) that `target` would take delivered, so the cast is not
+// needed; else "".
+function litCastHint(objIx: i32, at: i32, target: i32): string {
+  const ix = if objIx >= 0 && objIx < P.nodes.length { unwrapParen(objIx) } else { -1 }
+  if ix < 0 || target < 0 || target >= T.tys.length { return "" }
+  const o = nodeAt(ix)
+  if o is ArrayLit && o.arrElems.length == 0 && tyAt(target) is TyArray {
+    return "; write `[]` — an empty array literal takes its element type from its destination"
+  }
+  const spine: i32[] = []
+  const leaves: i32[] = []
+  valueTailSplit(ix, spine, leaves)
+  if leaves.length == 0 { return "" }
+  for l in leaves {
+    if !freshLitValue(l) { return "" }
+  }
+  if at < 0 || !fitsExprAsWritten(ix, at, target) { return "" }
+  return "; a literal takes its type from where it is delivered: deliver it where `"
+    + tyToStr(target)
+    + "` is wanted and drop the cast"
+}
+
 // Refuses `kw` (`is` or a cast form) of target `chk`, written `text`, over operand `op` read at
 // `obj`, where a record member of the target widens an arm the operand is known to be in and is
 // within none: no record arm of its flow or declared type names each of its fields (N2.2, E8.6).
@@ -3142,6 +3171,7 @@ function armlessTargetRefused(
   // An operand no value reaches is the dead-test rule's (D3.1), not this one's.
   if obj == TY_NEVER { return false }
   const decl = operandDeclaredTy(op)
+  const lit = if kw == "is" { "" } else { litCastHint(op, obj, chk) }
   for c in tyTestMembers(chk) {
     if (
       tyAt(c) is TyObj
@@ -3161,9 +3191,8 @@ function armlessTargetRefused(
           + tyToStr(c)
           + " is within no arm of "
           + tyToStr(obj)
-          + " — it has a field no record arm declares, and a test does not widen a record; test a field, or make "
-          + tyToStr(c)
-          + " a member of the operand's type",
+          + " — it has a field no record arm declares, and a test does not widen a record"
+          + (if lit != "" { lit } else { "; test a field, or make " + tyToStr(c) + " a member of the operand's type" }),
         ix,
       )
       return true
@@ -3377,8 +3406,13 @@ function checkCastUnionArm(
       asInstMissNote(ix, elabCapKey)
       return target
     }
-    tErr(
-      "`as " + n.asTy + "` names a type that is not a member of " + tyToStr(argU),
+    voidValueErr(
+      "`as "
+        + n.asTy
+        + "` names a type that is not a member of "
+        + tyToStr(argU)
+        + litCastHint(n.asObj, argU, target),
+      n.asObj,
       ix,
     )
     return TY_ERR
@@ -3463,6 +3497,23 @@ function castLitSetArm(arg: i32, target: i32): i32 {
   return if lits > 0 { target } else { -1 }
 }
 
+// Whether the record operand of cast `n`, of type `arg`, is contained in record `target` and
+// delivers to it as written, so the cast cannot fail (expressions.md E8.7).
+function castRecordContained(n: AsExpr, arg: i32, target: i32): boolean {
+  if arg < 0
+    || target < 0
+    || !(tyAt(arg) is TyObj)
+    || !(tyAt(target) is TyObj) {
+    return false
+  }
+  // `as%` wraps between integer widths, which E8.4 refuses for a record in its own words.
+  if n.asMode == "wrap" || tyHasTyVar(arg) || tyHasTyVar(target) {
+    return false
+  }
+  return isArmSetFit(target, arg) == TT_COVERED
+    && fitsExprAsWritten(n.asObj, arg, target)
+}
+
 // A record `x` cast to record `target` whose arm set holds it or may by its fields' values
 // (`isArmSetFit`), as `castPartFitAt` rewrites one arm: a test of `x` itself (D16322).
 function castRecordFitAt(n: AsExpr, ix: i32, arg: i32, target: i32): i32 {
@@ -3481,7 +3532,8 @@ function castRecordFitAt(n: AsExpr, ix: i32, arg: i32, target: i32): i32 {
   if f == TT_PARTLY && recFitNarrowedFields(arg, target, [], []) < 0 {
     return -1
   }
-  // A contained record always fits: the cast hands the operand back as it is.
+  // A contained record the redundant-cast rule does not refuse (an instance, or one whose field
+  // storage keeps it from delivering as written) is handed back as it is.
   if f == TT_COVERED && (n.asMode == "null" || n.asMode == "trap") {
     if inferQuiet {
       return if n.asMode == "null" { mkNullableTy(arg) } else { arg }
@@ -3609,7 +3661,8 @@ function checkCastScalar(n: AsExpr, ix: i32, arg: i32, target: i32): i32 {
   if !isNumeric(arg) || !targetIsScalar {
     // An instance's re-check converts a pinned parameter: a pin at no number takes the miss
     // the template already typed (D2791), not the direct spelling's refusal.
-    if elabCapLive() && tyHasTyVar(nodeTyIxOf(n.asObj)) && targetIsScalar {
+    const tplOpen = elabCapLive() && tyHasTyVar(nodeTyIxOf(n.asObj))
+    if tplOpen && targetIsScalar {
       // A bare `as` misses at every value of this pin, so its `null` is this instance's result.
       if n.asMode == "prop" && T.curRet >= 0 {
         castMissNullDeliver(ix, T.curRet)
@@ -3618,16 +3671,27 @@ function checkCastScalar(n: AsExpr, ix: i32, arg: i32, target: i32): i32 {
       if tt >= 0 { return tt }
       return target
     }
-    if redundantCastRaise(n, arg, target, ix) { return TY_ERR }
+    // A cast is checked once, against the template (E8.7): an instance raises no redundancy.
+    if !tplOpen
+      && redundantCastRaise(
+        n,
+        arg,
+        target,
+        ix,
+        castRecordContained(n, arg, target),
+      ) {
+      return TY_ERR
+    }
     let rf = castRecordFitAt(n, ix, arg, target)
     if rf == -1 {
       rf = castFitAt(n, ix, arg, castLitSetArm(arg, target), target)
     }
     if rf != -1 { return rf }
-    tErr(
+    voidValueErr(
       "`as` supports numeric conversions only"
-        + emptyArrCastHint(n.asObj, target)
+        + litCastHint(n.asObj, arg, target)
         + strParseCastHint(arg, target),
+      n.asObj,
       ix,
     )
     return TY_ERR
@@ -3648,7 +3712,10 @@ function checkCastScalar(n: AsExpr, ix: i32, arg: i32, target: i32): i32 {
   if numCastCanFail(primNameStr(primNameOf(arg)), castDom) {
     // `as!` traps on a miss, so nothing is propagated and the enclosing return is not
     // consulted — the same reading as the union arm's trap mode.
-    if n.asMode == "trap" { return target }
+    if n.asMode == "trap" {
+      fractionExactCastNote(n, ix, arg, castDom)
+      return target
+    }
     // `as?` re-wraps to `T | null` and the null stays local to the expression.
     if n.asMode == "null" { return mkNullableTy(target) }
     // A bare `as` propagates `null`, so the enclosing return must carry it. A refused one
@@ -5109,3 +5176,48 @@ function shiftFitNote(n: BinExpr, ix: i32, lt: i32) {
   const text = if neg { "-" + lex } else { lex }
   return noteBinCstrAt(lt, OP_SHIFTFIT, mkLitTy("int", text), ix, -1)
 }
+
+// The `fraction-exact-cast` warning on `q as! T` (diagnostics.md D3.1): `q` a float whose
+// arithmetic tree holds a `/` or `%`, which make a fraction from whole operands, and `T` (`dom`)
+// an integer type, so the exact cast traps on most values; it names the explicit rounding.
+function fractionExactCastNote(n: AsExpr, ix: i32, arg: i32, dom: string) {
+  const src = primNameStr(primNameOf(arg))
+  if elabCapLive() || (src != "f64" && src != "f32") { return 0 }
+  const seen: i32[] = []
+  if !floatTreeMayFraction(n.asObj, seen) { return 0 }
+  return recordTestWarning(
+    ix,
+    "fraction-exact-cast",
+    "a float quotient is whole only by chance, so `as! "
+      + dom
+      + "` traps on most values"
+      + cexRoundFirst(dom),
+  )
+}
+
+// Whether the arithmetic tree at `ix` holds a `/` or `%`: through parens, negation, `+`, `-` and
+// `*`, and a `const`'s initializer (`seen` holds the names read, so a cycle ends).
+function floatTreeMayFraction(ix: i32, seen: i32[]): boolean {
+  if ix < 0 || ix >= P.nodes.length { return false }
+  const e = nodeAt(parenPeelIx(ix))
+  if e is BinExpr {
+    if e.binOp == "/" || e.binOp == "%" { return true }
+    if e.binOp != "+" && e.binOp != "-" && e.binOp != "*" { return false }
+    return floatTreeMayFraction(e.binLeft, seen)
+      || floatTreeMayFraction(e.binRight, seen)
+  }
+  if e is Unary { return e.unOp == "-" && floatTreeMayFraction(e.unArg, seen) }
+  if e is Ident {
+    const r = parenPeelIx(ix)
+    if i32ListHas(seen, r) { return false }
+    seen.push(r)
+    const d = identConstDeclOf(r)
+    const dn = if d >= 0 { nodeAt(d) } else { null }
+    return dn is LetDecl && floatTreeMayFraction(dn.letInit, seen)
+  }
+  return floatTreeLeaf()
+}
+
+// Every other node is a leaf the walk does not look inside: a call, a field read, a literal or any
+// non-arithmetic expression carries no quotient fact (D19621).
+function floatTreeLeaf(): boolean { return false }

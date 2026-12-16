@@ -314,6 +314,7 @@ import {
 } from "./check_decl_scan"
 import {
   asPinRefusal,
+  foreignMemberNote,
   printRefRefusal,
   stdFmtMovedNote,
   unkeyedSubscriptNote,
@@ -691,6 +692,7 @@ import {
   tyHoldsHole,
   tyHoldsOpenNullHole,
   tyIsUnionShaped,
+  tyMentionsVoid,
   tyPackedElem,
 } from "./tyquery"
 
@@ -2219,6 +2221,12 @@ export function memberFloorErr(objTy: i32, prop: string, ix: i32) {
   // cascade: its instance differs from the method's only by the error. A missing FIELD is not,
   // so the floor below still raises for one.
   const cascade = tyMentionsErr(objTy)
+  const mn = nodeAt(ix)
+  const recv = if mn is Member { mn.memObj } else if mn is OptMember { mn.omObj } else { -1 }
+  // Another language's string method on a char literal: its note, not an import that would
+  // render the code point, unless a function of that name is in scope (diagnostics.md D2.7).
+  const foreign = if ufcsWhyRow(ix) < 0 { foreignMemberNote(prop, recv) } else { "" }
+  if foreign != "" { return tErr(foreign, ix) }
   const specs = ufcsMissSpecsAt(ix)
   if specs != "" {
     if cascade { return 0 }
@@ -2246,8 +2254,6 @@ export function memberFloorErr(objTy: i32, prop: string, ix: i32) {
   // is deferred" — a sentinel its two constraint-pin callers test, and this one, the only
   // one that raises, formatted unconditionally. A rung that answered "" while its own arm
   // went on to refuse printed nothing but a caret (D1004, D1221).
-  const mn = nodeAt(ix)
-  const recv = if mn is Member { mn.memObj } else if mn is OptMember { mn.omObj } else { -1 }
   if recv >= 0 && readsUnwrittenElem(recv) {
     return tErr(unwrittenElemMsgOr(recv, ""), ix)
   }
@@ -2256,7 +2262,9 @@ export function memberFloorErr(objTy: i32, prop: string, ix: i32) {
     return tErr("member access '." + prop + "' on " + tyToStr(objTy), ix)
   }
   // A `void` receiver is a call's missing value: the note names the callee's discarded tail.
-  if recv >= 0 && isVoidTy(objTy) { return voidValueErr(msg, recv, ix) }
+  if recv >= 0 && tyMentionsVoid(objTy, 8) {
+    return voidValueErr(msg, recv, ix)
+  }
   return tErr(
     msg
       + unkeyedSubscriptNote(ix)
@@ -5283,16 +5291,19 @@ function castPinWrapCheck(at: i32, target: i32, castIx: i32) {
   return 0
 }
 
-// Raises the redundant-cast refusal when cast `n` at `ix` names the type its operand already
-// has (`t as! string` after `t is string`), with the edit that drops it; false otherwise.
+// Raises the redundant-cast refusal when cast `n` at `ix` names the type its operand already has
+// (`t as! string` after `t is string`) or, where `contained`, a record its operand as written
+// already fits, with the edit that drops it; false otherwise.
 export function redundantCastRaise(
   n: AsExpr,
   arg: i32,
   target: i32,
   ix: i32,
+  contained: boolean,
 ): boolean {
   if arg < 0 || target < 0 || arg == TY_ERR || target == TY_ERR { return false }
-  if !tyEq(softenLitTy(arg), target) { return false }
+  const same = tyEq(softenLitTy(arg), target)
+  if !same && !contained { return false }
   let what = "this value"
   const on = nodeAt(n.asObj)
   if on is Ident { what = "`" + on.identName + "`" }
@@ -5307,17 +5318,19 @@ export function redundantCastRaise(
   if st >= 0 && ot == st && ot < P.toks.length {
     what = "`" + P.toks[st].text + "`"
   }
-  if st >= 0 && ot >= st && ot < P.toks.length {
+  // Dropping the cast of a contained record would keep its own wider type, so no edit is offered.
+  if same && st >= 0 && ot >= st && ot < P.toks.length {
     const keep = P.toks[ot].start + P.toks[ot].text.length - P.toks[st].start
     if keep > 0 { data = diagDataField("keep", i32ToStr(keep)) }
   }
   tErrCodedData(
     what
-      + " is already `"
+      + (if same { " is already `" } else { " already fits `" })
       + tyToStr(target)
       + "` here, so the `"
       + form
-      + "` cast does nothing — drop it",
+      + "` cast does nothing — "
+      + (if same { "drop it" } else { "deliver it where `" + tyToStr(target) + "` is wanted and drop the cast" }),
     ix,
     CODE_REDUNDANT_CAST,
     data,

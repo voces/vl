@@ -11,7 +11,7 @@
 # Legs run sequentially (each already saturates the cores); per-leg out-dirs land under ONE
 # sweep dir with the same layout the workflow artifacted (seed_*.tsv / keep_* / summary.md).
 # Each unsound finding then gets a ready-to-file row draft, `keep_<seed>/case_N.row.md`
-# (scripts/fuzz-draft-rows.sh: minimised, de-duplicated, with a family guess); `--no-drafts` skips it.
+# (scripts/fuzz-draft-rows.vl: minimised, de-duplicated, with a family guess); `--no-drafts` skips it.
 # Kind: fuzzer
 #
 # USAGE: scripts/fuzz-sweep.sh [--seeds N] [--count M] [--depths "4 5 6"] [--jobs J]
@@ -126,7 +126,7 @@ done
 if [ "$DRAFTS" -eq 1 ]; then
   echo
   echo "==== fuzz-sweep: row drafts ===="
-  ./scripts/fuzz-draft-rows.sh "$OUT"
+  "${VL:-scripts/vl-host/target/release/vl}" run scripts/fuzz-draft-rows.vl -- "$OUT"
 fi
 
 if [ "$fail" -ne 0 ]; then

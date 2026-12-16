@@ -4,6 +4,7 @@
 // `shapeKeyOf`, is the one producer of these facts; the per-instance readers read it.
 import {
   Block,
+  Call,
   FuncDecl,
   Ident,
   IfStmt,
@@ -14,6 +15,7 @@ import {
   SHAPE_REFUSE,
   SHAPE_TEST,
   ShapeForm,
+  i32ToStr,
   mkIsExpr,
   nodeAt,
   nodeChildren,
@@ -68,6 +70,8 @@ import {
   shapeRowLike,
   shapeSubjDeclOf,
   shapeSubjSlotOf,
+  shapeValueMsg,
+  shapeValueRefsAll,
 } from "./check_shape_decl"
 import {
   shapeArmAt,
@@ -79,6 +83,8 @@ import {
   shapeKeyTys,
   shapeLinkSet,
   shapePatTyOf,
+  shapeRefusedFirst,
+  shapeRefusedReset,
 } from "./check_shape_record"
 import { shapeMatchJoinRelease } from "./check_match"
 import { nodeTyRecord } from "./check_node_tys"
@@ -106,6 +112,7 @@ import {
   tyToStrUser,
 } from "./check_types"
 import { tyCanonBranded } from "./emit_ty_seal"
+import { identDeclOf } from "./symbols"
 import { nonNullTy, tyHasNullMember, unMemPeelAliasWrapper } from "./tyquery"
 
 // Discharges every outermost closed call to a shape function, once at the end of the settled
@@ -113,9 +120,12 @@ import { nonNullTy, tyHasNullMember, unMemPeelAliasWrapper } from "./tyquery"
 // directly in a shape function's body is reached only through that body's walk, under its arm.
 export function shapeDischargeRun() {
   const fns = shapeFnsAll()
+  shapeRefusedReset()
   if fns.length == 0 { return 0 }
   cwIxBuild()
   const n = instVecCount()
+  // Per outermost call, the keys it reached, so two rows at one call report once.
+  const doneAt: {[i32]: {[i32]: boolean}} = Map()
   let r = 0
   while r < n {
     const d = instVecCalleeAt(r)
@@ -128,15 +138,39 @@ export function shapeDischargeRun() {
       if ky == "" || ky[0] == '?' { tErr(NOT_BUILT_MSG, instVecIxAt(r)) }
       if ky != "" && ky[0] != '?' {
         // Each outermost call reports its own refusals; the arm decided at a key is the same.
-        const done: {[i32]: boolean} = Map()
         const ix = instVecIxAt(r)
-        dischargeKey(shapeKeyOf(d, ns, ts), ix, ix, [], 0, done)
+        const done = doneAt[ix] ?? Map()
+        doneAt[ix] = done
+        dischargeKey(
+          shapeKeyOf(d, ns, ts),
+          ix,
+          ix,
+          [],
+          0,
+          done,
+          ix < 0 || ix >= P.nodes.length || !(nodeAt(ix) is Call),
+        )
       }
     }
     r = r + 1
   }
+  // A shape function is a value where its expected type fixes its vector (T9.11); a value
+  // reference with no vector of its own, at the function it names, is not built yet.
+  for x in shapeValueRefsAll() {
+    if !shapeValueRowed(x) { tErr(shapeValueMsg(identDeclOf(x), x), x) }
+  }
   shapeMatchesLower()
   return 0
+}
+
+// Whether value reference `x` has a vector row at the shape function it names, which the loop
+// over rows discharges.
+function shapeValueRowed(x: i32): boolean {
+  const d = identDeclOf(x)
+  for r in instVecRowsOf(x) {
+    if instVecCalleeAt(r) == d && shapeDischargeable(d) { return true }
+  }
+  return false
 }
 
 // Lowers each type match to the if/else chain a value match lowers to (`desugarMatchAt`), in
@@ -179,6 +213,7 @@ function dischargeKey(
   chain: i32[],
   depth: i32,
   done: {[i32]: boolean},
+  viaValue: boolean,
 ) {
   if done[k] ?? false { return 0 }
   done[k] = true
@@ -197,6 +232,7 @@ function dischargeKey(
     done: done,
     bn: shapeKeyNames(k),
     bt: shapeKeyTys(k),
+    viaValue: viaValue,
   }
   walk(fd.fnBody, at)
   recordRest(fd.fnBody, k)
@@ -235,6 +271,8 @@ type Step = {
   // The key's bindings and the `infer` names each taken arm above this step binds.
   bn: string[],
   bt: i32[],
+  // Whether a value, not a call, entered this key or one on its chain.
+  viaValue: boolean,
 }
 
 // Walks node `ix` of the body at step `at` as its instance runs it; whether control never passes
@@ -498,7 +536,11 @@ function childCalls(ix: i32, at: Step) {
   const d = shapeKeyDecl(k)
   for r in instVecRowsOf(ix) {
     const cd = instVecCalleeAt(r)
-    if shapeDischargeable(cd) {
+    // An instance a value entered keys its children through `inst`'s own closure, which the
+    // discharge does not seed yet, so a value whose body reaches another shape key is not built.
+    if shapeDischargeable(cd) && at.viaValue {
+      refuseAt(NOT_BUILT_MSG, at)
+    } else if shapeDischargeable(cd) {
       const ns: string[] = []
       const ts: i32[] = []
       const ky = ikKeyIn(r, d, at.bn, at.bt, at.depth, ns, ts, [])
@@ -507,7 +549,15 @@ function childCalls(ix: i32, at: Step) {
       if ky != "" && ky[0] != '?' {
         const ck = shapeKeyOf(cd, ns, ts)
         if !i32ListHas(at.chain, ck) {
-          dischargeKey(ck, at.call, ix, at.chain, at.depth + 1, at.done)
+          dischargeKey(
+            ck,
+            at.call,
+            ix,
+            at.chain,
+            at.depth + 1,
+            at.done,
+            at.viaValue || !(nodeAt(ix) is Call),
+          )
         }
       }
     }
@@ -539,7 +589,10 @@ function refuseAt(msg: string, at: Step) {
       }
     }
   }
-  tErr(s + ")", at.call)
+  // A call whose read the check re-points to the function stands where the value does.
+  if shapeRefusedFirst(i32ToStr(nodePos(at.call)) + " " + s) {
+    tErr(s + ")", at.call)
+  }
   return 0
 }
 

@@ -294,7 +294,7 @@ run "row fit"                  env VL="$VL" scripts/row-fit-check.sh --compiler 
 # The architecture RATCHETS (review P2) and the phase-state census (L5): counts of code the lanes
 # retire, against the same counts at the merge-base; a rise fails unless this change's
 # scripts/ratchet-ledger.d/ entry names it.
-run "arch ratchets"            env VL_BIN="$VL" scripts/arch-ratchets-check.sh --compiler "$SEED"
+run "arch ratchets"            env VL_BIN="$VL" "$VL" run scripts/arch-ratchets-check.vl --compiler "$SEED" -- --compiler "$SEED"
 # No Python anywhere in the tree: a tracked .py file or a python invocation in a script fails.
 run "no-python"                "$VL" run scripts/no-python.vl
 # No `emitter state` row: lane L7's invariant (`emitter-state-audit.vl --check`, 0 never-cleared)
@@ -372,7 +372,7 @@ run "oracle cases"             node scripts/oracle/oracle.ts cases
 run "typed generator"          bash scripts/oracle/typed-check.sh --gate
 # Each tooling family's suite (`scripts/tooling-surface.sh --suite`) on the tooling compiler, which
 # alone carries the tool: the parse image (S5) and INST's substitution census. A row runs when the
-# diff touches its family's surface; one literal row each, so tests/node/meta/ci_proof.ts sees them.
+# diff touches its family's surface; one literal row each, so tests/vl-scripts/ci_proof.test.vl sees them.
 tooling_skip() { echo "gate.sh: $1 skipped (no $1 surface change)"; SKIPPED+=("$1 (no $1 surface change)"); }
 tooling_suite() { env VL_TOOLING_COMPILER="$TOOLING" bash scripts/tooling-surface.sh --run "$1"; }
 if tooling_touched parse-image; then

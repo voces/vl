@@ -3,6 +3,7 @@
 // operands, each operation appends its node to the body being built, and a reference the helper
 // holds is a raw rep at its wasm heap type. Each body lowers to the bytes its hand-written
 // writer wrote; a loop exit is `if c { br }`, the `br_if` form, never `if !c {} else { br }`.
+import { gTrapFlushIdx } from "./trap_flush"
 import { oiOf, ovOf } from "./ir"
 import {
   IrFn,
@@ -21,7 +22,7 @@ import {
 } from "./ir"
 import { sFieldIndex } from "./emit_struct_order"
 import { irLowerHelper, valtypeOf } from "./ir_lower"
-import { unionArmOf } from "./ir_union"
+import { UA_READ_EITHER, unionArmOf } from "./ir_union"
 import { irVerify } from "./ir_verify"
 import { irNoteVerifyFacts } from "./ir_verify_facts"
 import {
@@ -50,38 +51,43 @@ import {
   TY_I64,
   TY_NEVER,
 } from "./check_types"
+import { cpsToUtf8, decodeStr, strToCps } from "./emit_base"
+import { litAtomMark, litAtomTextOf, litAtomsClose } from "./emit_lit_atoms"
 import {
   EqRecCand,
   eqArmKind,
+  eqAtomStrPair,
   eqCandsCompare,
-  eqListsMeet,
-  eqMembersMeet,
+  eqNamesSame,
+  eqPairPlan,
+  eqParamHeap,
   eqRecCands,
   eqRecField,
   eqRecRow,
   eqRepClaimed,
   eqRepElem,
-  eqRepElemEmptyOnly,
   eqRepIsStr,
   eqRepKind,
   eqRepList,
-  eqRepNullBeside,
   eqRepNullSentinel,
   eqRepNumKind,
   eqRepRec,
   eqRepRecClaimed,
   eqRepSlot,
-  eqRepUnionClaimed,
   eqRepWrapIdx,
+  eqSideIsAtom,
   eqUnionArms,
+  eqUnionPairClaimed,
   eqUnionSide,
   eqWideKind,
   gEqRepL,
   gEqRepR,
+  helpEqAtomStrFn,
   helpEqRepFn,
 } from "./ir_eq"
 import {
   AS_FAIL_DOMS,
+  ByteChunk,
   LIST_OPEN_CAP,
   LIST_OPEN_DEBUG,
   MF_COUNT,
@@ -95,6 +101,9 @@ import {
   asFailFiles,
   ba8Ty,
   bl8Ty,
+  dfeCallee,
+  dfeOn,
+  emitFnSpanStart,
   fa64TypeIdx,
   gImports,
   gInitGLocs,
@@ -104,6 +113,7 @@ import {
   gMapGetMiss,
   gMapGetShape,
   gMapGetStrKey,
+  helpBoxPayloadFn,
   helpStrEqFn,
   helpStrHashFn,
   helpUtf8DecFn,
@@ -1090,7 +1100,7 @@ export function irInitFailFnCode(out: u8[]): i32 {
   printText(" before its initializer ran")
   printPick(g, gInitGLocs)
   printPick(r, gInitReaders)
-  eff("call", -1, [], 3)
+  eff("call", -1, [], gTrapFlushIdx)
   put({ tpWhy: 0 })
   return finish("__init_fail__", out)
 }
@@ -1152,7 +1162,7 @@ export function irAsFailFnCode(out: u8[]): i32 {
   printDecimal(colRow, p)
   when(placed, close())
   printText(": not exact")
-  eff("call", -1, [], 3)
+  eff("call", -1, [], gTrapFlushIdx)
   return finish("__as_fail__", out)
 }
 
@@ -1208,15 +1218,15 @@ function ifValue(c: Opnd, o: OVar, a: i32[], b: i32[]): Opnd {
 }
 
 // The probe's back edge: the advanced slot, unless it wrapped to `start`, loops; a probe that
-// saw every slot traps, with a reason when the module reserves the print pair (D2290).
+// saw every slot traps, with a reason when the module reserves `__trap_flush__` (D2290).
 function probeBackEdge(slot: OVar, mask: OVar, start: OVar, loopLabel: i32) {
   exitIf(
     test("ne", tee(slot, op(I32(), "and", add(slot, i32(1)), mask)), start),
     loopLabel,
   )
-  if gImports >= 4 {
+  if gTrapFlushIdx >= 0 {
     printText("map probe found no free slot (internal invariant)")
-    eff("call", -1, [], 3)
+    eff("call", -1, [], gTrapFlushIdx)
   }
   put({ tpWhy: 0 })
 }
@@ -2473,15 +2483,15 @@ function wParamValtype(r: i32) {
 }
 
 // The rep `$eq` takes operand rep `r` at: a list as `(ref null $wrapper)` at its own storage, a
-// box as `(ref null $uBox)`, a string as a nullable string reference, a boolean as its i32, else
-// its scalar.
+// box as `(ref null $uBox)`, a string as a nullable string reference, a boolean or atom as its
+// i32, else its scalar.
 function eqParamRep(r: i32): i32 {
   if eqRepList(r) >= 0 { return arr(eqRepWrapIdx(eqRepList(r)), true) }
-  if eqRepRec(r) >= 0 { return arr(recHeapOf(eqRepRec(r)), true) }
+  const h = eqParamHeap(r)
+  if h >= 0 { return arr(h, true) }
   const s = eqUnionSide(r)
-  if s == 1 { return arr(uBoxIdx, true) }
   if s == 2 || s == 0 && eqRepIsStr(r) { return arr(sTy(), true) }
-  if s == 3 || s == 0 && eqArmKind(r) == 1 { return I32() }
+  if s == 3 || eqSideIsAtom(s) || s == 0 && eqArmKind(r) == 1 { return I32() }
   return r
 }
 
@@ -2492,7 +2502,13 @@ export function irEqRepFnCode(out: u8[], row: i32): i32 {
   if row < 0 || row >= gEqRepL.length || row >= gEqRepR.length {
     return emitFail("emitProgram: helper $eq: no rep pair row")
   }
-  if eqRepUnionClaimed(gEqRepL[row], gEqRepR[row]) {
+  if eqAtomStrPair(gEqRepL[row], gEqRepR[row]) {
+    return eqAtomStrFnCode(out, true)
+  }
+  if eqAtomStrPair(gEqRepR[row], gEqRepL[row]) {
+    return eqAtomStrFnCode(out, false)
+  }
+  if eqUnionPairClaimed(gEqRepL[row], gEqRepR[row]) {
     return eqUnionFnCode(out, gEqRepL[row], gEqRepR[row])
   }
   if eqRepRecClaimed(gEqRepL[row], gEqRepR[row]) {
@@ -2556,7 +2572,7 @@ function eqUnionFnCode(out: u8[], l: i32, r: i32): i32 {
     for y in eqUnionArms(r) {
       const kx = eqArmKind(x)
       const ky = eqArmKind(y)
-      if eqMembersMeet(x, y) {
+      if eqPairPlan(x, y) == 1 {
         const c = eqArmBoth(
           eqArmHolds(sa, a, ta, l, x),
           eqArmHolds(sb, b, tb, r, y),
@@ -2566,26 +2582,9 @@ function eqUnionFnCode(out: u8[], l: i32, r: i32): i32 {
         } else {
           open()
           const w = eqArmWide(kx, ky)
-          if kx == 7 && eqListsMeet(x, y) == 0 {
-            // Lists whose elements never meet are equal only when both are empty.
-            const na = field(
-              eqArmPayload(sa, a, x, w),
-              eqRepWrapIdx(x),
-              1,
-              I32(),
-            )
-            const nb = field(
-              eqArmPayload(sb, b, y, w),
-              eqRepWrapIdx(y),
-              1,
-              I32(),
-            )
-            yieldIf(test("eq", op(I32(), "or", na, nb), i32(0)), 0, i32(1))
-          } else {
-            const va = eqArmPayload(sa, a, x, w)
-            const vb = eqArmPayload(sb, b, y, w)
-            yieldIf(eqArmSame(va, vb, x, y), 0, i32(1))
-          }
+          const va = eqArmPayload(sa, a, l, x, w)
+          const vb = eqArmPayload(sb, b, r, y, w)
+          yieldIf(eqArmSame(va, vb, x, y, sa, sb), 0, i32(1))
           when(c, close())
         }
       }
@@ -2612,7 +2611,9 @@ function eqArmHolds(s: i32, v: Opnd, t: OVar, r: i32, x: i32): Opnd | null {
     return test("eq", t, i32(arm.uaTag))
   }
   if s == 2 { return if k == 6 { isNull(v) } else { eqz(isNull(v)) } }
-  if s == 3 { return test(if k == 6 { "eq" } else { "ne" }, v, i32(2)) }
+  if s == 3 || s == 4 {
+    return test(if k == 6 { "eq" } else { "ne" }, v, i32(eqRepNullSentinel(r)))
+  }
   return null
 }
 
@@ -2622,17 +2623,24 @@ function eqArmBoth(a: Opnd | null, b: Opnd | null): Opnd {
   return op(BOOL(), "and", a, b)
 }
 
-// The payload of member `x` held by side `s`'s value `v`, a number widened to kind `w`: a box's,
-// cast to its value box, string or list wrapper, a niche's non-null reference, else the value.
-function eqArmPayload(s: i32, v: Opnd, x: i32, w: i32): Opnd {
+// The payload of member `x` held by side `s`'s value `v`, of rep `r`, a number widened to kind
+// `w`: a box's, cast to its value box, string, list wrapper or record heap (read as its arm,
+// `unionArmOf`, says), a niche's non-null reference, else the value.
+function eqArmPayload(s: i32, v: Opnd, r: i32, x: i32, w: i32): Opnd {
   const k = eqArmKind(x)
   if s == 1 {
-    const p = field(
+    // The payload as the arm reads it: its own box, or `$uBoxP`'s field.
+    const arm = unionArmOf(r, x)
+    const p = if arm != null && arm.uaRead == UA_READ_EITHER { raw(arr(-18, true), "call", -1, [v], helpBoxPayloadFn()) } else { field(
       raw(arr(uBoxPIdx, false), "ref.cast", uBoxPIdx, [v], 0),
       uBoxPIdx,
       1,
       arr(-18, true),
-    )
+    ) }
+    if k == 8 {
+      const h = recHeapOf(eqRepRec(x))
+      return raw(arr(h, false), "ref.cast", h, [p], 0)
+    }
     if k == 2 { return raw(str(), "ref.cast", sTy(), [p], 0) }
     if k == 7 {
       const lw = eqRepWrapIdx(x)
@@ -2648,7 +2656,7 @@ function eqArmPayload(s: i32, v: Opnd, x: i32, w: i32): Opnd {
     )
     return widenTo(n, nk, w)
   }
-  if k == 7 { return v }
+  if k == 7 || k == 8 || eqSideIsAtom(s) { return v }
   if s == 2 || s == 0 && k == 2 {
     return raw(str(), "ref.as_non_null", -1, [v], 0)
   }
@@ -2658,20 +2666,26 @@ function eqArmPayload(s: i32, v: Opnd, x: i32, w: i32): Opnd {
 // The number kind member kind `k` is read at: a boolean as its i32.
 function eqArmNum(k: i32): i32 { return if k == 1 { 0 } else { k } }
 
-// The kind two meeting member kinds compare at; a string or list pair's is its own kind.
+// The kind two meeting member kinds compare at; a string, list or record pair's is its own kind.
 function eqArmWide(ka: i32, kb: i32): i32 {
-  return if ka == 2 || ka == 7 { ka } else { eqWideKind(eqArmNum(ka), eqArmNum(kb)) }
+  return if ka == 2 || ka == 7 || ka == 8 { ka } else { eqWideKind(eqArmNum(ka), eqArmNum(kb)) }
 }
 
-// Whether payloads `va` and `vb` of meeting members `x` and `y`, read at one kind, are equal: two
-// strings by `__str_eq__`, two lists by their pair's own `$eq`, else as numbers.
-function eqArmSame(va: Opnd, vb: Opnd, x: i32, y: i32): Opnd {
+// Whether payloads `va` and `vb` of meeting members `x` and `y`, read at one kind from sides `sa`
+// and `sb`, are equal: two strings by `__str_eq__`, an atom id beside a string by the atom-string
+// `$eq` (`eqAtomStrFnCode`), two lists or records by their pair's own `$eq`, else as values.
+function eqArmSame(va: Opnd, vb: Opnd, x: i32, y: i32, sa: i32, sb: i32): Opnd {
   const k = eqArmKind(x)
-  if k == 2 {
+  if k == 2 && eqSideIsAtom(sa) != eqSideIsAtom(sb) {
+    const fi = helpEqAtomStrFn()
+    const args = if eqSideIsAtom(sa) { [va, vb] } else { [vb, va] }
+    return test("ne", raw(I32(), "call", -1, args, fi), i32(0))
+  }
+  if k == 2 && !eqSideIsAtom(sa) {
     return test("ne", raw(I32(), "call", -1, [va, vb], helpStrEqFn()), i32(0))
   }
-  if k == 7 {
-    const fi = helpEqRepFn(eqRepList(x), eqRepList(y))
+  if k == 7 || k == 8 {
+    const fi = if k == 7 { helpEqRepFn(eqRepList(x), eqRepList(y)) } else { helpEqRepFn(eqRepRec(x), eqRepRec(y)) }
     return test("ne", raw(I32(), "call", -1, [va, vb], fi), i32(0))
   }
   return test("eq", va, vb)
@@ -2693,11 +2707,6 @@ function widenTo(x: Opnd, from: i32, to: i32): Opnd {
   return instr(F64(), 0xbb, [x])
 }
 
-// The rep an element of `null`-meeting rep `e` is read at: a nullable string reference, else its i32.
-function eqElemReadRep(e: i32): i32 {
-  return if eqRepIsStr(e) { repRawOf(sTy(), true) } else { I32() }
-}
-
 // Element `i` of backings `xa` and `xb`, of element reps `ea` and `eb`, leaving block 0 with 0 when
 // the pair differs (`eqPairSame`).
 function eqRepElemSame(
@@ -2709,18 +2718,6 @@ function eqRepElemSame(
   xb: OVar,
   i: OVar,
 ) {
-  // `null` beside a nullable element: equal where that element is its null.
-  if eqRepNullBeside(ea, eb) || eqRepNullBeside(eb, ea) {
-    const onB = eqRepNullBeside(ea, eb)
-    const e = if onB { eb } else { ea }
-    const at = if onB { raw(eqElemReadRep(e), "array.get", bb, [xb, i], 0) } else { raw(eqElemReadRep(e), "array.get", ba, [xa, i], 0) }
-    if eqRepIsStr(e) {
-      yieldIf(eqz(isNull(at)), 0, i32(0))
-    } else {
-      yieldIf(test("ne", at, i32(eqRepNullSentinel(e))), 0, i32(0))
-    }
-    return 0
-  }
   const sn = repRawOf(sTy(), true)
   return eqPairSame(
     ea,
@@ -2745,20 +2742,96 @@ function eqReadAt(rd: EqRead, e: i32): Opnd {
   return raw(eqReadRep(e), "array.get", rd.erHeap, [rd.erV, rd.erAt], 0)
 }
 
-// The rep a value of element or field rep `e` is read at: a number at its kind, a string as a
-// nullable string reference, a list or record as a nullable reference to its wrapper or heap.
+// The rep a value of element or field rep `e` is read at: a number, boolean or atom at its kind,
+// else as its pair's `$eq` takes it (`eqParamRep`).
 function eqReadRep(e: i32): i32 {
   const k = eqRepNumKind(e)
-  if k >= 0 { return numRep(k) }
-  if eqRepIsStr(e) { return repRawOf(sTy(), true) }
-  if eqRepList(e) >= 0 { return arr(eqRepWrapIdx(eqRepList(e)), true) }
-  return arr(recHeapOf(eqRepRec(e)), true)
+  return if k >= 0 { numRep(k) } else { eqParamRep(e) }
+}
+
+// Rewrites each atom-string `$eq` among `held`, the code entries held back past the imports, once
+// every thunk is written: the interner is closed before the atom-string `$eq` is written. Its body
+// banks no span row and calls nothing, so its held entry is swapped in place.
+export function irAtomReadersRewrite(held: ByteChunk[]): i32 {
+  litAtomsClose()
+  let row = 0
+  while row < gEqRepL.length && row < gEqRepR.length {
+    const l = gEqRepL[row]
+    const r = gEqRepR[row]
+    if eqAtomStrPair(l, r) || eqAtomStrPair(r, l) {
+      const e = helpEqRepFn(l, r) - gImports
+      const rows = emitFnSpanStart.length
+      const calls = dfeCallee.length
+      const entry: u8[] = []
+      if irEqRepFnCode(entry, row) < 0 { return -1 }
+      if (
+        !dfeOn
+        || e < 0
+        || e >= held.length
+        || emitFnSpanStart.length != rows
+        || dfeCallee.length != calls
+      ) {
+        return emitFail(
+          "emitProgram: the atom-string $eq is not held where it is rewritten",
+        )
+      }
+      held[e] = { b: entry }
+    }
+    row = row + 1
+  }
+  return 0
+}
+
+// `$eq` of an atom id `a` and a string `b`, the atom first where `atomFirst` ([E3.1]: an atom
+// compares as its member string): 1 when `b` holds the bytes of the text interned as `a`
+// (`litAtomTextOf`), one arm per interned id.
+function eqAtomStrFnCode(out: u8[], atomFirst: boolean): i32 {
+  begin(I32())
+  const p0 = param(if atomFirst { I32() } else { arr(sTy(), true) })
+  const p1 = param(if atomFirst { arr(sTy(), true) } else { I32() })
+  const a = if atomFirst { p0 } else { p1 }
+  const b = if atomFirst { p1 } else { p0 }
+  const bk = local(back(), 2)
+  const at = local(I32(), 3)
+  const o = local(I32(), -1)
+  open()
+  yieldIf(isNull(b), 0, i32(0))
+  const nb = raw(str(), "ref.as_non_null", -1, [b], 0)
+  set(bk, strBack(nb))
+  set(at, strStart(raw(str(), "ref.as_non_null", -1, [b], 0)))
+  let id = 0
+  while id < litAtomMark() {
+    const bytes = cpsToUtf8(decodeStr(strToCps(litAtomTextOf(id))))
+    const c = op(
+      BOOL(),
+      "and",
+      test("eq", a, i32(id)),
+      test(
+        "eq",
+        strLen(raw(str(), "ref.as_non_null", -1, [b], 0)),
+        i32(bytes.length),
+      ),
+    )
+    open()
+    let j = 0
+    while j < bytes.length {
+      yieldIf(test("ne", byteAt(bk, plus(at, j)), i32(bytes[j])), 0, i32(0))
+      j = j + 1
+    }
+    yieldIf(test("eq", i32(0), i32(0)), 0, i32(1))
+    when(c, close())
+    id = id + 1
+  }
+  set(o, i32(0))
+  put({ bkLabel: 0, bkBody: close(), bkOut: o.ov })
+  ret(o)
+  return finish("$eq", out)
 }
 
 // Whether the values `ra` and `rb` name, of reps `ea` and `eb`, are equal, leaving block 0 with 0
-// when not: two numbers at the wider kind, two strings by `__str_eq__` (null equal only to null,
-// through `sa` and `sb`), lists whose elements never meet by both being empty, two lists or
-// records by their own pair's `$eq`, which tests null.
+// when not, by the pair's `eqPairPlan`: a pair that shares no value unread, two numbers at the
+// wider kind, two strings by `__str_eq__` (null only to null, through `sa` and `sb`), `null`
+// by the other side's null test, else the pair's own `$eq`, read at each side's storage.
 function eqPairSame(
   ea: i32,
   eb: i32,
@@ -2767,9 +2840,13 @@ function eqPairSame(
   sa: OVar,
   sb: OVar,
 ) {
+  if eqPairPlan(ea, eb) == 0 {
+    yieldIf(test("eq", i32(0), i32(0)), 0, i32(0))
+    return 0
+  }
   const na = eqRepNumKind(ea)
   const nb = eqRepNumKind(eb)
-  if na >= 0 && nb >= 0 {
+  if na >= 0 && nb >= 0 && eqWideKind(na, nb) >= 0 {
     // Two `null`s are equal whatever each stored as its sentinel.
     if na == 6 { return 0 }
     const w = eqWideKind(na, nb)
@@ -2778,7 +2855,7 @@ function eqPairSame(
     yieldIf(test("ne", va, vb), 0, i32(0))
     return 0
   }
-  if eqRepIsStr(ea) {
+  if eqRepIsStr(ea) && eqRepIsStr(eb) {
     set(sa, eqReadAt(ra, ea))
     set(sb, eqReadAt(rb, eb))
     // The condition is built before the arm opens, so its temp is defined outside the arm.
@@ -2791,13 +2868,18 @@ function eqPairSame(
     unless(same, close())
     return 0
   }
-  if eqRepList(ea) >= 0 && eqRepElemEmptyOnly(ea, eb) {
-    const la = field(eqReadAt(ra, ea), eqRepWrapIdx(eqRepList(ea)), 1, I32())
-    const lb = field(eqReadAt(rb, eb), eqRepWrapIdx(eqRepList(eb)), 1, I32())
-    yieldIf(test("ne", op(I32(), "or", la, lb), i32(0)), 0, i32(0))
+  if na == 6 || nb == 6 {
+    // `null` beside a nullable: equal where that side is its null.
+    const e = if na == 6 { eb } else { ea }
+    const at = if na == 6 { eqReadAt(rb, eb) } else { eqReadAt(ra, ea) }
+    if eqRepIsStr(e) {
+      yieldIf(eqz(isNull(at)), 0, i32(0))
+    } else {
+      yieldIf(test("ne", at, i32(eqRepNullSentinel(e))), 0, i32(0))
+    }
     return 0
   }
-  const child = if eqRepList(ea) >= 0 { helpEqRepFn(eqRepList(ea), eqRepList(eb)) } else { helpEqRepFn(eqRepRec(ea), eqRepRec(eb)) }
+  const child = if eqRepList(ea) >= 0 && eqRepList(eb) >= 0 { helpEqRepFn(eqRepList(ea), eqRepList(eb)) } else if eqRepRec(ea) >= 0 && eqRepRec(eb) >= 0 { helpEqRepFn(eqRepRec(ea), eqRepRec(eb)) } else { helpEqRepFn(ea, eb) }
   const va = eqReadAt(ra, ea)
   const vb = eqReadAt(rb, eb)
   yieldIf(eqz(raw(I32(), "call", -1, [va, vb], child)), 0, i32(0))
@@ -2875,17 +2957,22 @@ function eqRecFnCode(out: u8[], l: i32, r: i32): i32 {
       i = i + 1
     }
   }
-  for nm in repRecordFieldNames(ra) {
-    const fa = eqRecField(ra, nm)
-    const fb = eqRecField(rb, nm)
-    eqPairSame(
-      fa,
-      fb,
-      { erV: a, erHeap: ha, erAt: a, erField: sFieldIndex(rowA, nm) },
-      { erV: b, erHeap: hb, erAt: b, erField: sFieldIndex(rowB, nm) },
-      sa,
-      sb,
-    )
+  // Two declared records of other field-name sets are unequal unless a sub heap pair matched.
+  if !eqNamesSame(repRecordFieldNames(ra), repRecordFieldNames(rb)) {
+    yieldIf(test("eq", i32(0), i32(0)), 0, i32(0))
+  } else {
+    for nm in repRecordFieldNames(ra) {
+      const fa = eqRecField(ra, nm)
+      const fb = eqRecField(rb, nm)
+      eqPairSame(
+        fa,
+        fb,
+        { erV: a, erHeap: ha, erAt: a, erField: sFieldIndex(rowA, nm) },
+        { erV: b, erHeap: hb, erAt: b, erField: sFieldIndex(rowB, nm) },
+        sa,
+        sb,
+      )
+    }
   }
   set(o, i32(1))
   put({ bkLabel: 0, bkBody: close(), bkOut: o.ov })

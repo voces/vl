@@ -1,4 +1,5 @@
 import { fnrepDecidedReset, lvValuesReset } from "./fnrep_state"
+import { findingSeverity } from "./finding_sev"
 import { vrIndexReset } from "./value_reach"
 import { monoColsReset } from "./mono_cols"
 import { identTyOf } from "./check_nar_store"
@@ -318,6 +319,7 @@ import {
   tplHomeFn,
   tplNonHomeDecl,
   tplNonHomeTy,
+  tplRenderNamesSet,
   tsKidCount,
   tsKidStart,
   tsKids,
@@ -437,7 +439,7 @@ import {
   discLeafScalarAt,
   discLeafTokAt,
 } from "./check_discarded"
-import { isBuiltinCallName } from "./check_getter_effects"
+import { isBuiltinCallName, isNumIntrinsicName } from "./check_getter_effects"
 import { T, TDiag, demangleMsg, nearNamesRead, tyIsPrimIx } from "./check_types"
 import {
   expInfCount,
@@ -447,6 +449,7 @@ import {
   isvalCount,
   isvalMsgAt,
   isvalTokAt,
+  rcoalCodeAt,
   rcoalCount,
   rcoalMsgAt,
   rcoalTokAt,
@@ -1336,6 +1339,7 @@ function parseStateReset(): i32 {
   declNameTok = []
   patReset()
   tplHole = []
+  tplRenderNamesSet("", "")
   recDupField = []
   callRestPacked = []
   callNever = sparseNew(0)
@@ -2314,6 +2318,7 @@ export function formatSrc(): i32 {
   declNameTok = []
   patReset()
   tplHole = []
+  tplRenderNamesSet("", "")
   recDupField = []
   callRestPacked = []
   callNever = sparseNew(0)
@@ -2738,6 +2743,17 @@ export function redunMsgByte(i: i32, j: i32): i32 { return redunMsgAt(i)[j] }
 export function rcoalModuleAt(i: i32): i32 { return modOfTok(rcoalTokAt(i)) }
 export function rcoalMsgLen(i: i32): i32 { return rcoalMsgAt(i).length }
 export function rcoalMsgByte(i: i32, j: i32): i32 { return rcoalMsgAt(i)[j] }
+
+// A checker finding's code and the severity its code gives (proposals/findings.md), beside the
+// rcoal position and message accessors, for a host that reads the table whole (the LSP).
+export function rcoalCodeLen(i: i32): i32 { return rcoalCodeAt(i).length }
+export function rcoalCodeByte(i: i32, j: i32): i32 { return rcoalCodeAt(i)[j] }
+export function findingSevLen(i: i32): i32 {
+  return findingSeverity(rcoalCodeAt(i)).length
+}
+export function findingSevByte(i: i32, j: i32): i32 {
+  return findingSeverity(rcoalCodeAt(i))[j]
+}
 
 // The collapsed-operand `is` stream's module + message ABI — the same twin again,
 // for the same reason (type-informed, so invisible to `lintSrc`).
@@ -4317,11 +4333,37 @@ function modNormalize(path: string): string {
   if absolute { return "/" + out }
   return out
 }
+// The reserved module of the numeric intrinsics: it has no source, the compiler commits it, and
+// it exports each intrinsic as `__name__`, which binds an importer to the ambient intrinsic itself.
+const INTR_KEY = "vl:intrinsics"
+
+// The plain names an import binds to `vl:intrinsics` this compile: a binding of one is renamed
+// apart (`modShadowBind`), as an ambient function's is, so the imported intrinsic is never captured.
+let modIntrPlains: string[] = []
+
+// The merge target of `vl:intrinsics` export `name`: the ambient intrinsic it names, noted as bound.
+function modIntrTarget(name: string): string {
+  const plain = intrOfExport(name)
+  if !strListHas(modIntrPlains, plain) { modIntrPlains.push(plain) }
+  return plain
+}
+
+// The ambient intrinsic `vl:intrinsics` exports as `name` (`sqrt` for `__sqrt__`), or "".
+function intrOfExport(name: string): string {
+  if name.length < 5
+    || name.slice(0, 2) != "__"
+    || name.slice(name.length - 2, name.length) != "__" {
+    return ""
+  }
+  const plain = name.slice(2, name.length - 2)
+  return if isNumIntrinsicName(plain) { plain } else { "" }
+}
+
 // The key a module's stable id hashes: a `std:` key as written, else the normalised path
 // relative to the module's staged project root, or absolute when it has none. A host that
 // stages no root gets the path relative to the staged working directory.
 function modIdKeyOf(key: string): string {
-  if modKeyIsStd(key) { return key }
+  if modKeyIsStd(key) || key == INTR_KEY { return key }
   let abs = key
   if !modSpecAbsolute(key) && vlCwd.length > 0 { abs = vlCwd + "/" + key }
   abs = modNormalize(abs)
@@ -4365,9 +4407,14 @@ function modUnknownSpecMsg(spec: string): string {
     return head
       + "a std module is `std:` then lower-case segments of letters, digits and `_`, e.g. \"std:fmt\""
   }
+  if modKeyScheme(spec) == "vl" {
+    return head + "the one `vl:` module is \"" + INTR_KEY + "\""
+  }
   if modKeyScheme(spec) != "" {
     return head
-      + "an import names a relative path (`./`, `../`) or a std module (`std:`); no other scheme names one"
+      + "an import names a relative path (`./`, `../`), a std module (`std:`) or \""
+      + INTR_KEY
+      + "\"; no other scheme names one"
   }
   // An import names no extension, so a written `.vl` is dropped from the offered spellings.
   let name = spec
@@ -4386,7 +4433,7 @@ function modUnknownSpecMsg(spec: string): string {
 // module has no directory to resolve `./x` against). A well-formed `std:` specifier
 // is its key verbatim; a relative spec gets `.vl` appended.
 function modResolveSpecifier(spec: string, fromKey: string): string {
-  if modIsStdSpec(spec) { return spec }
+  if modIsStdSpec(spec) || spec == INTR_KEY { return spec }
   if !modIsRelative(spec) || modSpecBackslashed(spec) { return "" }
   if modKeyIsStd(fromKey) { return "" }
   const base = modDirOf(fromKey)
@@ -4960,6 +5007,13 @@ function modRecomputePending(): i32 {
     const k = impKey[modPendScanned]
     if k != "" && modPendSeen[k] == null {
       modPendSeen[k] = 1
+      if k == INTR_KEY && modIndexOfKey(k) < 0 {
+        // No host reads it: the compiler commits it, sourceless.
+        modKeyIx[k] = modKeys.length
+        modKeys.push(k)
+        modSrcs.push("")
+        modFound.push(1)
+      }
       if modIndexOfKey(k) < 0 { modPending.push(k) }
     }
     modPendScanned = modPendScanned + 1
@@ -5051,6 +5105,9 @@ function modExportsHas(m: i32, name: string): boolean {
 }
 // Whether module `m` declares `name` with the `export` keyword (an `expName` row).
 function modDeclExports(m: i32, name: string) {
+  if m >= 0 && m < modKeys.length && modKeys[m] == INTR_KEY {
+    return intrOfExport(name) != ""
+  }
   while expOwnRead < expMod.length {
     strMapListPush(expOwnBy, expName[expOwnRead], expMod[expOwnRead])
     expOwnRead = expOwnRead + 1
@@ -5071,6 +5128,7 @@ function expReRowsOf(name: string): i32[] {
 // resolves to A's mangled name rather than an undefined `name$mC`. Bounded by MOD_DEPTH_MAX.
 function modMergedTargetOf(m: i32, name: string): string {
   const o = modExportOrigin(m, name)
+  if modKeys[o.oMod] == INTR_KEY { return modIntrTarget(o.oName) }
   return o.oName + modSuffixOf(o.oMod)
 }
 // The merged names module `m`'s public `name` binds an importer to: its one declaration, or
@@ -5078,6 +5136,10 @@ function modMergedTargetOf(m: i32, name: string): string {
 function modImportTargets(m: i32, name: string): string[] {
   const o = modExportOrigin(m, name)
   const out: string[] = []
+  if modKeys[o.oMod] == INTR_KEY {
+    out.push(modIntrTarget(o.oName))
+    return out
+  }
   const minted = modMintSets[i32ToStr(o.oMod) + ":" + o.oName] ?? []
   if minted.length == 0 {
     out.push(o.oName + modSuffixOf(o.oMod))
@@ -5457,16 +5519,18 @@ function modMissingImportIndex() {
   const wMod: i32[] = []
   const wKey: string[] = []
   const wSpec: string[] = []
+  const wLocal: string[] = []
   let wi = 0
   while wi < impMod.length {
     if impSpecLine[wi] != HOME_EDGE_LINE {
       wMod.push(impMod[wi])
       wKey.push(impKey[wi])
       wSpec.push(impSpec[wi])
+      wLocal.push(impLocal[wi])
     }
     wi = wi + 1
   }
-  mimpBegin(modKeys, wMod, wKey, wSpec)
+  mimpBegin(modKeys, wMod, wKey, wSpec, wLocal)
   let e = 0
   while e < expMod.length {
     mimpAddExport(expName[e], expMod[e])
@@ -5487,6 +5551,11 @@ function modMissingImportIndex() {
 // because every module already sees it (D3621); "" for any other name.
 function modBuiltinImportNote(name: string): string {
   if !isBuiltinCallName(name) { return "" }
+  if isNumIntrinsicName(name) {
+    return " — `"
+      + name
+      + "` is exported by \"std:math\"; import it from there, or call it with no import"
+  }
   return " — `"
     + name
     + "` is a builtin and needs no import; remove it from this list"
@@ -5601,6 +5670,7 @@ function modCheckReservedAll(roots: i32[]) {
 // a UFCS member-call resolves its callee through the merge.
 function modRewriteAll(roots: i32[]) {
   ufcsAliasReset()
+  modIntrPlains = []
   ufcsImpReset()
   // D1571's set spans every module of ONE program, so it is cleared with the other
   // program-scoped merge state and refilled by the collect pass below.
@@ -8314,6 +8384,15 @@ function modCheckReservedDecls(root: i32): i32 {
   }
   return 0
 }
+// Whether import row `ii` binds a `vl:intrinsics` export under its own `__name__` spelling, which
+// the merge maps to the ambient intrinsic itself, so it hides no call.
+function modImportIsIntrinsic(ii: i32): boolean {
+  const d = modIndexOfKey(impKey[ii])
+  if d < 0 || !modExportsHas(d, impName[ii]) { return false }
+  const o = modExportOrigin(d, impName[ii])
+  return modKeys[o.oMod] == INTR_KEY && impLocal[ii] == o.oName
+}
+
 // D2268 — an import's local binding (an `import` or a re-export, aliased or not) may not take
 // a compiler intrinsic's name either: the merge maps the local to its target, so every call
 // in the module would silently reach the import. Anchored at the local's own token, found in
@@ -8321,7 +8400,9 @@ function modCheckReservedDecls(root: i32): i32 {
 function modCheckReservedImports(m: i32, root: i32, t0: i32, t1: i32): i32 {
   for ii in modImpRowsOf(m) {
     const local = impLocal[ii]
-    if impName[ii] != "" && declNameRefusal(local) != "" {
+    if impName[ii] != ""
+      && declNameRefusal(local) != ""
+      && !modImportIsIntrinsic(ii) {
       let tk = -1
       let t = t0
       while t < t1 && tk < 0 {
@@ -8536,6 +8617,16 @@ function modBuildRename(m: i32, root: i32): i32 {
   const fm = modIndexOfKey(TPL_RENDER_MODULE)
   if fm >= 0 {
     modRenamePush(TPL_RENDER_LOCAL, modMergedTargetOf(fm, TPL_RENDER_EXPORT))
+  }
+  // `toString`, and `toStringI64Into`, which an integer `toString` part is rendered by in place
+  // (`tpl_hole.vl`).
+  if fm >= 0 {
+    tplRenderNamesSet(
+      modMergedTargetOf(fm, TPL_RENDER_EXPORT),
+      modMergedTargetOf(fm, "toStringI64Into"),
+    )
+  } else {
+    tplRenderNamesSet("", "")
   }
   return 0
 }
@@ -9371,7 +9462,7 @@ function modOvDupDiag(
 // a self-compile are locals with no map row, paying one `sidLookup` instead of a walk.
 function modRenamed(name: string): string {
   const row = sidArrGet(modRenameFirstBySid, sidLookup(name))
-  if row < 0 && !isAmbientFnName(name) { return name }
+  if row < 0 && !modNameRenamedApart(name) { return name }
   let i = modShadow.length - 1
   while i >= 0 {
     if modShadow[i] == name {
@@ -9387,6 +9478,12 @@ function modRenamed(name: string): string {
   }
   return to
 }
+// Whether a program binding named `name` is renamed apart from the builtin it would shadow: an
+// ambient function's, or an intrinsic an import binds this compile (`modIntrPlains`).
+function modNameRenamedApart(name: string): boolean {
+  return isAmbientFnName(name) || strListHas(modIntrPlains, name)
+}
+
 // Whether `name` is one of the ambient functions a program reaches with no import. A binding of
 // one shadows it (spec Q11): the rewrite renames the binding and its references apart, so a bare
 // `print` that survives the rewrite is always the builtin.
@@ -9401,7 +9498,7 @@ export function isAmbientFnName(name: string): boolean {
 // under: renamed apart from the builtin when `name` is ambient, else `name`.
 function modShadowBind(name: string): string {
   let to = ""
-  if isAmbientFnName(name) { to = name + modSuffixOf(modAmbMod) }
+  if modNameRenamedApart(name) { to = name + modSuffixOf(modAmbMod) }
   modShadow.push(name)
   modShadowTo.push(to)
   if to == "" { return name }

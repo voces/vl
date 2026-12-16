@@ -281,7 +281,7 @@ then polices what the representation incentivises.
   `{code: 1, msg: "mine"}` satisfies `is IoError` **[ran, by the language reviewer]**; `JsonError`
   gained a field to stop colliding with `Base64Error`.
 - **No ad hoc polymorphism.** `print`, `==`, hashing and ordering are compiler magic; `print` takes
-  only scalars (`print([1,2])` is an error); `std:math` ships `sinF64` / `sinF32` twins; `sort` has
+  only scalars (`print([1,2])` is an error); `std:math` ships `sin` / `sin` twins; `sort` has
   no default ordering; map keys are `string`, `i32` or `i64` only.
 - An inferred record literal widens its discriminant (`{kind: "circle"}` is `{kind: string}`), and
   `match s.kind` does not narrow `s` while `if s.kind ==` does.

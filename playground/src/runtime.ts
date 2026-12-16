@@ -10,9 +10,9 @@ import { load } from "../../runtime/loader.js";
 /** Where printed lines go: an array, or anything else with an array's `push`. */
 export type LineSink = { push(line: string): unknown };
 
-/** Load `wasm` and run its program, sending each printed line to `sink` as it prints. */
+/** Load `wasm` and run its program, sending each printed line, and a trap's reason, to `sink`. */
 export const instantiateWithSink = async (wasm: Uint8Array, sink: LineSink): Promise<void> => {
-  await load(wasm, { print: (line) => sink.push(line) });
+  await load(wasm, { print: (line) => sink.push(line), trap: (reason) => sink.push(reason) });
 };
 
 /** Load and run `wasm`, and return the captured `print` lines; a trap rejects. */
