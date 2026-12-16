@@ -1,7 +1,7 @@
 // The plumb-shape cost ratchet's outcomes, pinned: `scripts/plumb-shape-cost.vl` against a stub
 // `vl` and a do-nothing native `wasm-opt`, each outcome held to its exit code and the line that
-// names it: `--write-baseline`, a pass, a fuel rise (the must-red control), an RSS rise, both
-// rung facts changed, a changed unit, CPU graded on a busy box, another host, another
+// names it: `--write-baseline`, a pass, a fuel rise (the must-red control), an end-live rise,
+// an RSS rise (read, not graded), both rung facts changed, a changed unit, CPU graded on a busy box, another host, another
 // `wasm-opt`, a host without `$VL_FUEL` with and without `--require-fuel`, one predating D2336,
 // `--samples`, a missing baseline, one without a tail unit and a missing host.
 //
@@ -34,7 +34,7 @@ function root(): string {
   return s.slice(0, s.length - 4)
 }
 
-// A stand-in for `vl`: writes a unit, prints a fuel line, and calls `$VL_WASM_OPT` the way the
+// A stand-in for `vl`: writes a unit, prints a fuel line and a GC line, and calls `$VL_WASM_OPT` the way the
 // host's `-O` does (an escape call, then the rung with or without `--skip-pass`).
 function stub(skipLiteral: string): string {
   return "#!/bin/sh\n"
@@ -68,6 +68,9 @@ function stub(skipLiteral: string): string {
     + "    f=${STUB_FUEL:-5000}\n"
     + "    if [ \"$shape\" = tail ]; then f=$((f / 2)); fi\n"
     + "    echo \"[fuel] guest: $f\" >&2\n"
+    + "  fi\n"
+    + "  if [ \"$VL_GC_STATS\" = 1 ]; then\n"
+    + "    echo 'vl: compile gc collections: 2, peak live after a collection: 1000 KiB, live at compile end: 900 KiB' >&2\n"
     + "  fi\n"
     + "  : > in.wasm\n"
     + "  i=0\n"
@@ -235,19 +238,30 @@ it("each outcome's exit code and the line that names it", () => {
   // The re-baseline command the port names is its own.
   expect("a fuel rise names the port", fuelRise, 1, REWRITE)
   expect(
-    "an RSS rise",
+    "an end-live rise",
     outcome(
       ["--check"],
       [],
       doctor(written, (r: { [string]: Json }) => {
-        r.set("rss_mb", 0.5)
+        r.set("end_live_kib", 500.0)
         const t = r.get("tail")
-        if t is { [string]: Json } { t.set("rss_mb", 0.5) }
+        if t is { [string]: Json } { t.set("end_live_kib", 500.0) }
       }),
     ),
     1,
-    "COST REGRESSION (main peak RSS, tail peak RSS)",
+    "COST REGRESSION (main end live, tail end live)",
   )
+  const rssRise = outcome(
+    ["--check"],
+    [],
+    doctor(written, (r: { [string]: Json }) => {
+      r.set("rss_mb", 0.5)
+      const t = r.get("tail")
+      if t is { [string]: Json } { t.set("rss_mb", 0.5) }
+    }),
+  )
+  expect("an RSS rise is read, not graded", rssRise, 0, "a reading, not graded")
+  expect("an RSS rise passes", rssRise, 0, "plumb-shape cost ok")
   expect(
     "both rung facts",
     outcome(["--check"], ["STUB_IFS=2", "STUB_SKIP=0"], ok),

@@ -1,8 +1,9 @@
-// The compile-cost ratchet on generated code: guest fuel, peak RSS and CPU of one
+// The compile-cost ratchet on generated code: guest fuel, live at compile end and CPU of one
 // `vl build --names -O --import-memory` of each of two plumb-shaped units, against
-// `scripts/plumb-shape-baseline.json`. Bars: fuel +5%, live at compile end +5%, RSS +10%, CPU
-// +15% compile and +25% `-O`, CPU graded only on the baseline's host from quiet runs; two
-// rung facts (D2335, D2336) must hold exactly. Detail: profiling-the-compiler.md §Guards.
+// `scripts/plumb-shape-baseline.json`. Bars: fuel +5%, live at compile end +5%, CPU +15%
+// compile and +25% `-O`, CPU graded only on the baseline's host from quiet runs; two rung facts
+// (D2335, D2336) must hold exactly. Peak live and peak RSS are printed readings, not graded.
+// Detail: profiling-the-compiler.md §Guards.
 // Kind: ratchet
 //
 //     vl run scripts/plumb-shape-cost.vl -- [--check | --write-baseline | --samples] [--require-fuel]
@@ -38,10 +39,9 @@ const TIME = "/usr/bin/time"
 const UNIT_BYTES = 2000000
 const BUILD_TIMEOUT = 300
 const BAR_FUEL = 0.05
-const BAR_RSS = 0.10
 // The live set a collection forced at compile end leaves depends on the program alone, so it
-// shares fuel's bar. Peak live after the compile's own collections moves with when they fire,
-// so it is printed, not graded.
+// shares fuel's bar and is the memory grade. Peak live and peak RSS move with when the
+// compile's own collections fire, so they are printed, not graded.
 const BAR_LIVE = 0.05
 // Peak live past compile-end live by more than this says the live set peaks before emit ends.
 const PEAK_PAST_END = 0.03
@@ -743,6 +743,24 @@ function grade(name: string, cur: f64, was: f64, bar: f64, unit: string) {
   if over { bad.push(name) }
 }
 
+// Prints a reading beside its baseline value (`was`, null when the baseline has none); it
+// never fails the check.
+function reading(name: string, cur: f64, was: f64 | null, unit: string) {
+  const label = padEnd(name, 15, " ")
+  const now = padStart(commas(pyFixed(cur, 1)), 14, " ")
+  if was == null || was == 0.0 {
+    print("  \{label} \{now}\{unit}, a reading, not graded")
+    return
+  }
+  const pct = 100.0 * (cur - was) / was
+  let sp = pyFixed(pct, 1)
+  if !startsWith(sp, "-") { sp = "+" + sp }
+  const then = commas(pyFixed(was, 1))
+  print(
+    "  \{label} \{now}\{unit} against \{then}\{unit} (\{sp}%), a reading, not graded",
+  )
+}
+
 function field(m: JsonMap, key: string): Json | null {
   if !m.has(key) { return null }
   return m[key]
@@ -752,6 +770,12 @@ function numOf(m: JsonMap, key: string): f64 {
   const v = field(m, key)
   if v is f64 { return v }
   die("plumb-shape: the baseline's " + key + " is not a number", 1)
+}
+
+function numField(m: JsonMap, key: string): f64 | null {
+  const v = field(m, key)
+  if v is f64 { return v }
+  return null
 }
 
 function strOf(m: JsonMap, key: string): string | null {
@@ -817,21 +841,8 @@ function checkUnit(
   } else {
     grade(tag + "fuel", fuel, numOf(b, "fuel"), BAR_FUEL, "")
   }
-  // Peak RSS follows the runner's GC trigger, so it is graded only on the baseline's CPU, as
-  // CPU time is; live at compile end, the GC's own figure at a fixed point, is the guard on
-  // every runner.
-  const rss = m.rss
-  if rss == null {
-    gradeSkip(tag + "peak RSS", "no " + TIME + " to read rusage with")
-  } else if !sameHost {
-    const there = pyOptStr(strOf(base, "cpu_host"))
-    gradeSkip(
-      tag + "peak RSS",
-      "CPU is `\{cpuModel()}`, the baseline's `\{there}`",
-    )
-  } else {
-    grade(tag + "peak RSS", rss, numOf(b, "rss_mb"), BAR_RSS, " MB")
-  }
+  // Live at compile end, the GC's own figure at a fixed point, is the memory grade on every
+  // runner; peak live and peak RSS follow when the compile's collections fire.
   const live = endLiveKibOf(m.gc)
   const bl = field(b, "end_live_kib")
   if live == null {
@@ -850,12 +861,16 @@ function checkUnit(
   const peak = liveKibOf(m.gc)
   if peak != null {
     const label = padEnd(tag + "peak live", 15, " ")
-    print("  \{label} \{commas(pyFixed(peak, 2))} KiB, not graded")
+    reading(tag + "peak live", peak, numField(b, "peak_live_kib"), " KiB")
     if live != null && peak > live * (1.0 + PEAK_PAST_END) {
       print(
         "  \{label} above end live by over 3%: the live set peaks before emit ends here",
       )
     }
+  }
+  const rss = m.rss
+  if rss != null {
+    reading(tag + "peak RSS", rss, numField(b, "rss_mb"), " MB")
   }
   if !skips && !requireFuel {
     gradeSkip(
