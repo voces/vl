@@ -10,6 +10,8 @@
 //      value is refused; the memory view follows growth.
 //   5. The default externs are the native host's registry.
 //   6. `std:io`'s writes on the line sinks: call order, partial lines, flush on return and throw.
+//   7. `std:io`'s reads from the `stdin` option: lines then the rest in order, bytes kept, and
+//      the end of input when it is not given.
 //
 // @test-timing native
 
@@ -176,6 +178,29 @@ if a is string[] { print(a[0] + a[1]) }
     }),
   });
   assertEq(lines, ["hé!"], "two arguments built through the module's own helpers");
+});
+
+test("loader: std:io reads the `stdin` option in order, keeps its bytes, and is at its end without it", { skip: SKIP }, async () => {
+  const bytes = build(`
+import { readAll, readLine, stdin, stdout } from "std:io"
+const a = stdin.readLine()
+print(a ?? "null")
+const b = stdin.readLine()
+if b is string { print(b.length) } else { print("null") }
+const rest = stdin.readAll()
+print(rest.length)
+print(stdin.readLine() == null)
+print(stdout.readAll() == "")
+`);
+  const lines: string[] = [];
+  await load(bytes, { print: (l) => lines.push(l), stdin: "one\r\ntwo\nthree\nfour" });
+  assertEq(lines, ["one", "3", "10", "true", "true"], "readLine strips \\n and \\r\\n, then readAll takes the rest");
+  lines.length = 0;
+  await load(bytes, { print: (l) => lines.push(l), stdin: Uint8Array.of(0x41, 0x0a, 0xff, 0xfe, 0x0a, 0x42) });
+  assertEq(lines, ["A", "2", "1", "true", "true"], "a Uint8Array is read as bytes, ill-formed ones kept");
+  lines.length = 0;
+  await load(bytes, { print: (l) => lines.push(l) });
+  assertEq(lines, ["null", "null", "0", "true", "true"], "no `stdin` is the end of input");
 });
 
 test("loader: std:io is the one floor row the loader serves itself, on line sinks in call order", { skip: SKIP }, async () => {

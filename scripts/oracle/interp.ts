@@ -2120,8 +2120,8 @@ export class Interp {
       return signed ? (v << (32 - w)) >> (32 - w) : v & ((1 << w) - 1);
     }
     // An integer constant delivered at a union holding its own literal type stays in that arm
-    // (D2221), not the union's float member.
-    if (v instanceof Lit && v.i !== null && r.k === "union" && r.arms.some((a) => { const x = this.resolve(a, env); return x.k === "lit" && x.v === v.i; })) return v;
+    // (D2221), not the union's float member, through a nested or alias union too (T3.1).
+    if (v instanceof Lit && v.i !== null && r.k === "union" && this.unionArms(r, env).some((a) => { const x = this.resolve(a, env); return x.k === "lit" && x.v === v.i; })) return v;
     const nk = (v instanceof Lit || numKind(v)) ? this.numTarget(v, r, env) : null;
     if (nk) return toKind(v, nk);
     if (v instanceof Lit) return v;
