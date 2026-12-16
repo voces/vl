@@ -6217,7 +6217,10 @@ export function voidValueErr(msg: string, exprIx: i32, at: i32) {
 export function voidCalleeNote(exprIx: i32): string {
   const tl = voidCalleeTail(exprIx)
   if tl < 0 { return "" }
-  const name = voidCalleeName(exprIx)
+  // The function's own name, which an alias's spelling may not be; a lambda has none.
+  const fd = nodeAt(voidCalleeDecl(exprIx))
+  const own = if fd is FuncDecl { fd.fnName } else { "" }
+  const name = if own != "" { own } else { voidCalleeName(exprIx) }
   const what = if nodeAt(parenPeelIx(tl)) is Call { "a call" } else { "a value" }
   return "`"
     + name
@@ -6252,6 +6255,11 @@ function voidCallOf(exprIx: i32): i32 {
   const ix = if exprIx >= 0 && exprIx < P.nodes.length { parenPeelIx(exprIx) } else { -1 }
   const e = if ix >= 0 { nodeAt(ix) } else { null }
   if e is BinExpr && e.binOp == "??" { return voidCallOf(e.binLeft) }
+  // A value `if` reads the `void` call of its first arm that has one.
+  if e is IfStmt {
+    const t = voidCallOf(voidArmTail(e.ifThen))
+    return if t >= 0 { t } else { voidCallOf(voidArmTail(e.ifElse)) }
+  }
   if e is Ident {
     const cd = identConstDeclOf(ix)
     const cn = if cd >= 0 { nodeAt(cd) } else { null }
@@ -6267,6 +6275,13 @@ function voidCallOf(exprIx: i32): i32 {
   return ix
 }
 
+// The expression an `if` arm `b` yields: a block's last statement, or an `else if` itself; -1 if none.
+function voidArmTail(b: i32): i32 {
+  const bn = if b >= 0 && b < P.nodes.length { nodeAt(b) } else { null }
+  if !(bn is Block) { return b }
+  return if bn.blkStmts.length > 0 { bn.blkStmts[bn.blkStmts.length - 1] } else { -1 }
+}
+
 // The declaration of the un-annotated function the call `exprIx` names, a generic one or a lambda a
 // `const` holds included, or -1.
 function voidCalleeDecl(exprIx: i32): i32 {
@@ -6277,11 +6292,33 @@ function voidCalleeDecl(exprIx: i32): i32 {
   // The function the call runs, through the producers every direct-call reader asks; a name with
   // no live binding is a top-level function, a generic one included.
   let d = if f is Member { calleeFnOfDecl(memberDeclOf(ci)) } else if f is Ident { calleeFnDeclOf(c.callFn) } else { -1 }
+  if d < 0 && f is Ident { d = voidConstAliasFn(c.callFn) }
   if d < 0 && f is Ident && identLiveDeclOf(c.callFn) < 0 {
     d = fnDeclIx[f.identName] ?? -1
   }
   const fd = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
   return if (fd is FuncDecl && fd.fnRet < 0) { d } else { -1 }
+}
+
+// The function a chain of un-annotated `const`s from the name `ix` ends at (`const m = make`), which
+// no assignment can re-point, or -1: the rule `calleeFnOfDecl` gives an un-annotated `const` lambda.
+function voidConstAliasFn(ix: i32): i32 {
+  const seen: i32[] = []
+  let cur = ix
+  while cur >= 0 && !i32ListHas(seen, cur) {
+    seen.push(cur)
+    const cd = identConstDeclOf(cur)
+    const cn = if cd >= 0 { nodeAt(cd) } else { null }
+    if !(cn is LetDecl) || cn.letType >= 0 || cn.letInit < 0 { return -1 }
+    const init = parenPeelIx(cn.letInit)
+    const iv = if init >= 0 && init < P.nodes.length { nodeAt(init) } else { null }
+    if !(iv is Ident) { return calleeFnOfDecl(cd) }
+    const d = calleeFnDeclOf(init)
+    if d >= 0 { return d }
+    if identLiveDeclOf(init) < 0 { return fnDeclIx[iv.identName] ?? -1 }
+    cur = init
+  }
+  return -1
 }
 
 // The name the call `exprIx` reads spells its callee with, or "".
