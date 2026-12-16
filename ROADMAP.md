@@ -211,6 +211,8 @@ Each consumer keeps its own list. Re-run an ask before scheduling it.
 - **eardstap:** `~/eardstap/docs/vl-issues.md`. **heregeat:** `~/heregeat/docs/vl-issues.md`.
 - **irrbahn:** a VL server inside a JS host. Its asks are issues: #11301 (compression, in progress
   as `std:deflate`). It is the consumer that admits `std:deflate` under std-design.md clause (c).
+- **#13025 user project** (procedural tooling, ~7,900 lines): `std:stats` (median, percentile).
+  In-tree: `scripts/perf/wall-ab.vl`.
 - **emoji-sheep-tag:** it has no doc of its own; its feedback is in
   [Track B](docs/roadmap/track-b-codegen.md).
 
