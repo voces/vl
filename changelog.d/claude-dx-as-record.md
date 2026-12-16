@@ -1,3 +1,3 @@
 ## Type system (Track A)
 
-- **`{ … } as T` names the annotation:** an `as` cast of a record literal to a record type says the literal takes its type from where it is bound (`const v: T = { … }`), through the producer the empty-array-literal cast already used (diagnostics.md D2.7, #13025).
+- **A cast of a literal says to drop it:** a fresh literal its target would take delivered, cast with `as`, is told it takes its type from where it is delivered, through the empty-list cast's producer (diagnostics.md D2.7, #13025).

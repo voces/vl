@@ -135,9 +135,10 @@ spelling of something VL spells otherwise (among them `Math`, `round`, `String`,
 told VL's spelling, and so is a string method another language has on a one-character string
 (`toString`, `charCodeAt`) read on a char literal, or on an un-annotated `const` initialised by
 one, whose value is its code point ([lexical.md §L6.1](lexical.md#l6-1)), when no function of
-that name is in scope. An `as` cast of a record literal to a type with a record member, or of an
-empty array literal to an array type, is told that the literal takes its type from where it is
-bound.
+that name is in scope. A cast (`as`, `as?`, `as!` or `as%`) of a fresh literal (a record, list or `null`
+literal, or a value `if`, `match` or block that yields only such literals), whose target would take
+it delivered as written, is told that the literal takes its type from where it is delivered, since
+a cast gives its operand no context ([expressions.md §E8.1](expressions.md#e8-1)).
 
 ```vl
 type FileKind = "file" | "dir"
@@ -153,8 +154,14 @@ print('a'.toString()) // refused: `.toString` is read on a char literal — a ch
 ```
 
 ```vl
-type P = { x: i32, y: i32 }
-const p = { x: 1, y: 2, z: 3 } as P // refused: `as` supports numeric conversions only; a record literal takes its type from its destination
+type F = { x: f64 }
+const a = { x: 1 } as F // refused: `as` supports numeric conversions only; a literal takes its type from where it is delivered
+```
+
+```vl
+type F = { x: f64 }
+const a: F = { x: 1 }
+print(a.x) // prints 1
 ```
 
 ```vl
@@ -165,7 +172,7 @@ print(P.size)
 > Why: A reader arriving from another language writes its spelling first (an enum's member,
 > `Math.round`, `String.fromCharCode`, `'a'.toString()`, `{ … } as T`), and the error is where it
 > learns VL's: the member of a union of literals is the literal itself, a foreign name's note names
-> the VL spelling, and a literal's type is written where it is bound.
+> the VL spelling, and a literal's type is the type of where it is delivered.
 
 ## <a id="d3"></a>D3. Findings
 
