@@ -1,6 +1,7 @@
 import { strContains } from "./strutil"
 import { LIVE_AT_PIN, liveDeadOf, livePinVerdictFn } from "./inst_live"
-import { TEST_MAYBE } from "./check_elab_cap"
+import { TEST_MAYBE, elabFnSetTyMintSet } from "./check_elab_cap"
+import { elabFnSetTy } from "./check_fn_tag_facts"
 import {
   RB_ALL,
   quietRunDrop,
@@ -217,6 +218,9 @@ import {
 } from "./check_asg_rows"
 import {
   callBindAllocsInto,
+  callBindNamesAt,
+  callBindRowOf,
+  callBindTysAt,
   collapsedAliases,
   collapsedAliasesSetAt,
   collapsedTy,
@@ -8239,8 +8243,10 @@ export function holeSetCallRetOf(
   let split = false
   const rs: i32[] = []
   const early: i32[] = []
+  // A value a call handed back is its member under that call's binding: its minting site.
+  const site = holeValueSiteRow(ix)
   for d in ds {
-    let rd = setMemberRetAt(d, ft)
+    let rd = if site >= 0 && setMemberDecl(d, false) { holeLamRetAt(d, ft, callBindNamesAt(site), callBindTysAt(site)) } else { setMemberRetAt(d, ft) }
     if rd < 0 && setMemberInfer(d) { rd = setMemberRetAt(d, ft) }
     if rd < 0 { rd = setMemberOpenFnRet(d, wp.length) }
     // A lambda written after this call is not checked yet: the call is typed by the members that
@@ -8279,6 +8285,21 @@ export function holeSetCallRetOf(
     if early.length > 0 { holeSetEarlyCallNote(ix, s, ft, r, early) }
   }
   return r
+}
+
+// The bind row of the call that minted the value call `ix` calls through, read off a hole copy its
+// signature names (`instCopySiteOf`); -1 for a value no call handed back.
+function holeValueSiteRow(ix: i32): i32 {
+  const c = if ix >= 0 && ix < P.nodes.length { nodeAt(ix) } else { null }
+  if !(c is Call) { return -1 }
+  const t = nodeTyIxOf(parenPeelIx(c.callFn))
+  const f = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+  if !(f is TyFunc) { return -1 }
+  for p in f.fnParamTypes {
+    const m = instCopySiteOf(p)
+    if m >= 0 { return callBindRowOf(m) }
+  }
+  return -1
 }
 
 // The result of set call `ix` of `n` members at open arguments `wp`: a hole off the first hole an
@@ -14563,6 +14584,9 @@ export function instAllocIsCopy(t: i32): boolean { return instCopySite.has(t) }
 // The call or read that minted copy `c`, or -1 for none.
 export function instCopySiteOf(c: i32): i32 { return instCopySite.get(c) ?? -1 }
 
+// The entry copy `c` was minted for (`instCopySiteNote`), "" for none.
+export function instCopyEntryOf(c: i32): string { return instCopyEntry.get(c) ?? "" }
+
 export function instCopySiteNote(c: i32, ix: i32, nm: string) {
   instCopySite.set(c, ix)
   instCopyEntry.set(c, nm)
@@ -14919,6 +14943,11 @@ export function substTyDeep(tyIx: i32, bNames: string[], bTys: i32[]) {
     if g2 != t.negTy { res = mkNegTy(g2) }
   }
   stSeenStackPop()
+  // A substitution changes a function value's signature, never which function it is: its set.
+  if res != tyIx && t is TyFunc {
+    const fs = elabFnSetTy[tyIx] ?? -1
+    if fs >= 0 && (elabFnSetTy[res] ?? -1) != fs { res = elabFnSetTyMintSet(res, fs) }
+  }
   // Carries the application provenance across substitution (D949): the rebuilt type is a
   // fresh arena index the provenance bank does not know about unless re-banked here, or the same type renders under two different names depending which door it came through.
   genAppCarry(tyIx, res, bNames, bTys)
