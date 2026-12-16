@@ -274,8 +274,7 @@ Each consumer keeps its own list. Re-run an ask before scheduling it.
   open-rulings.md.
 - **F9.** No wall-time baseline for `vl build` or `vl run` is tracked. Seed size, generated-code cost
   and scaling shape are.
-- **F-tiers.** The corpus oracle is not redundant (#2950). Moving emitted-wasm execution from V8 to
-  the native runner is J1.
+- **F-tiers.** The corpus oracle is not redundant (#2950); it runs natively on VL since #13086.
 - **Compiler cleanup.** Hand-written bulk-append loops in `compiler/` and `std/` are each
   `dst.push(...src)`. Migrating them changes compiler bytes, so it needs its own identity proof.
   Re-derive the count with a script before briefing.
@@ -300,29 +299,16 @@ Each consumer keeps its own list. Re-run an ask before scheduling it.
   the owner's open questions (including whether H-M2 stays on the path) are in
   `docs/internals/native-backend-design.md`; N0 (`native/census.vl`) can start now.
 
-### Track J — Retire Deno
+### Track J — Shrink the TS
 
-This track is secondary to the architecture refactor. Shrink the TS over time.
-- **J1.** The corpus oracle runs its modules natively (`tests/support/nativeRun.ts`), and
-  `support/runWasm.ts` is gone. Suites that instantiate emitted wasm on Deno themselves remain
-  (shared memory, imported and initial memory, addr2line, the playground's); move them to the
-  native runner or to `node --test`. This is the harness only: the product gains optional JS-engine executors
-  (owner ruling 2026-11-29, `docs/internals/js-engine-executor-design.md`).
-- **J2.** The behavioural corpus is still driven from Deno. The surviving JS-side tests run under
-  `node --test` (coordinator ruling, 2026-12-03, `docs/internals/deno-deprecation.md`).
-  - The repo-meta checks (`tests/node/meta/`) move to `.vl` after `vl test` CI wiring: a CI step
-    that runs `*.test.vl`, with a seed in the seedless `ci` job and the docs-only path
-    (coordinator ruling 2026-12-03).
-  - Named VL gaps a port is waiting on (`docs/internals/deno-deprecation.md`, "VL first"):
-    - a seedless way for the docs-only path to run a `vl test` file (a fetched release binary
-      and seed, say): `tests/node/meta/doc_script_paths.ts` moves to `.vl` then;
-    - in-process access to the host-only `args` entry from VL: std has no wasm embedding, so
-      `tests/node/cli_args_entry.ts` (the record and `--extern` defines) stays until one exists.
-- **J3.** `gen-std` is ported to VL (`scripts/gen-std.vl`). The other `scripts/*.ts` remain (the
-  full list is in `docs/internals/deno-deprecation.md` J3). Port each to VL or delete it, e.g.:
-  - shared-instance-probe;
-  - probe-rollback-census;
-  - perf/lsp-keystroke;
-  - perf/oracle-abi-probe;
-  - std-math/run-v8.
-- **J6.** Delete `deno.json`, `deno.lock` and the setup-deno steps once J1–J4 land.
+Deno is gone from the project's build and tests (#13096, 2026-12-16;
+`docs/internals/deno-deprecation.md`). What is left is TypeScript that VL can replace ("all code that
+can be VL is VL"). The wasm host glue and the LSP and playground hosts stay TS.
+- **J2.** The `node --test` suites under `tests/node/` move to `.vl` where VL can drive them.
+  Named VL gaps a port is waiting on:
+  - a seedless way for the docs-only path to run a `vl test` file (a fetched release binary
+    and seed, say): `tests/node/meta/doc_script_paths.ts` moves to `.vl` then;
+  - in-process access to the host-only `args` entry from VL: std has no wasm embedding, so
+    `tests/node/cli_args_entry.ts` (the record and `--extern` defines) stays until one exists.
+- **J3.** Port each remaining `scripts/*.ts` to VL or delete it: alloc-census, fn-coverage,
+  pin-guard-census, probe-rollback-census, shared-instance-diff.
