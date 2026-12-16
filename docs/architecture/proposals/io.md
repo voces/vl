@@ -156,7 +156,7 @@ not take the value as `print` did, the site says what it wants, and the rewrite 
 | `print(e)` where `e` is | becomes | prints |
 |---|---|---|
 | a string, number or `boolean` | `stdout.writeLine(e)` | the same text ([L7.3b](../../spec/lexical.md#l7-3b) is one rule for both today) |
-| a union of those | `stdout.writeLine(e)` | the member's text, by [L7.3a](../../spec/lexical.md#l7-3a) |
+| a union of primitives | `stdout.writeLine(e)` | the member's text, by [L7.3a](../../spec/lexical.md#l7-3a) |
 | nullable | `stdout.writeLine(e ?? "null")` | `null` for a null, as `print` did |
 | `null` | `stdout.writeLine("null")` | `null` |
 | a `new` type | `stdout.writeLine(e as <base>)` | its base value, as `print` did |
@@ -165,7 +165,8 @@ The union row rests on L7.3a, but today a hole inside a generic instance refuses
 direct hole renders (`"\{w}"` with `w: i32 | string` runs, `stdout.writeLine(w)` is refused), so
 that instance defect is a prerequisite of step 2; the nullable row's `e ?? "null"` is such a union
 too when `e` is not a string. Until it is fixed, the rewrite writes `stdout.writeLine("\{e}")` and
-`stdout.writeLine("\{e ?? "null"}")` for those rows.
+`stdout.writeLine("\{e ?? "null"}")` for those rows, and the PR that fixes the instance re-runs
+those two rows of the migration to strip the wrappers.
 
 What else changes for a program that wrote with `print`: a number on a terminal is not coloured,
 and output into a pipe or a file is held until a drain, as in C; `stdout.flush()` sends it sooner.
@@ -246,7 +247,8 @@ Each step is one PR with `Spec:` and `Architecture:` lines.
    pinned outputs prove the migration byte-identical with no baseline written. Cost: one text
    pass, one `vl type` per site whose argument is not a plain string, number or `boolean`, and
    one `vl check` of each rewritten file, about 6 ms of CPU a file measured over 400 corpus files,
-   so a few CPU-minutes for the tree. Spec: [io-spec](io-spec.md).
+   so a few CPU-minutes for the tree. `std/io.vl`'s comments that name `print` are rewritten in the
+   same PR. Spec: [io-spec](io-spec.md).
 3. **With a consumer each:** `writeBytes(self, data: u8[] | Buf)`, `readAllBytes(self): u8[]`
    (`readAll`'s bytes) and `readInto(self, dst: Buf, dstOff: i32): i32 | IoError`, shaped as
    `std:fs`'s `readFileInto` from the start, so the file step changes no signature; `openFile`/`closeFile`; the interpolation lowering.
