@@ -215,6 +215,14 @@ of its holes.
    (`narrowDemandsJudge`). A bound the call's bindings leave a hole is the caller's own, which its
    calls make.
 
+7. **Null bindings.** An un-annotated binding initialised by a `null`-typed value is an
+   A-infer-null hole, a nullable whose inner a later write fills. Its type is decided at one point:
+   a binding no write can reach, a `const` whose initializer is no read narrowed from an open hole
+   (`compiler/check_fit_rules.vl:constBindsNull`), is `null` where it is declared and closed there
+   (`compiler/check_null_holes.vl:noteNullConst`), at the module hoist and in the body alike; any
+   other closes at scope end, at its fill or at `null`. A `const` cannot be assigned, so only a
+   link from a narrowed hole read could fill its hole.
+
 A hole function parameter's **type** (its arrow bounds and the solved instantiation) is this
 mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
 [`fnrep`](../fnrep/README.md).
@@ -556,16 +564,6 @@ still answer part of a hole's type.
   itself); a hole should carry a type index (a `TyHole`). So `HD_OFLD`'s pin rule answers `null`
   at a pin that is `null` alone but leaves the closed never-filled nullable open, which the
   checker reads as `null`.
-- A binding no write can fill, an un-annotated `const` written `null`, binds the `null` type at its
-  declaration (`compiler/check_statements.vl:letDeclInferredBound`, the module hoists in
-  `compiler/check_top_level.vl`) and is closed there as a hole nothing filled is at scope close
-  (`compiler/check_null_holes.vl:noteNullConst`), so it reads as its annotated twin
-  `const x: null = null` does (D17160's earlier-declared reader reads that type). A `const` whose
-  initializer is typed `null` another way (a `null`-returning call, a copy of a `let` hole) keeps
-  the A-infer-null hole, since it may share a `let`'s hole that a later write fills (D16955); it
-  becomes `null` once a hole carries a type index. A `null`-unit value written into a union box
-  takes the box's null, whatever narrower join its own context reads
-  (`compiler/ir_build.vl:nullUnitRepAt`).
 - Un-annotated locals, fields, module bindings and open `[]` or `Map()` elements are not in the
   scheme: the first destination wins and the answer can depend on declaration order.
 - A written generic taken as a function value, whose body hands its type parameter to another
