@@ -28,6 +28,7 @@ export class VlLoadError extends Error {
  *   print?: (line: string) => void,
  *   trap?: (reason: string) => void,
  *   stderr?: (line: string) => void,
+ *   stdin?: string | Uint8Array,
  *   externs?: Externs | ((vl: Handle) => Externs),
  *   imports?: Record<string, Function> | ((vl: Handle) => Record<string, Function>),
  *   memory?: WebAssembly.Memory,
@@ -467,6 +468,21 @@ export async function load(source, options = {}) {
     }
     return 0;
   };
+  // `std:io`'s read: the `stdin` option's bytes (none unless given), handed out in order by both
+  // modes, a line through its newline or all that is left; empty is the end. Any other fd is empty.
+  const input = typeof options.stdin === "string" ? enc.encode(options.stdin) : options.stdin ?? new Uint8Array(0);
+  let inputAt = 0;
+  /** @param {number} fd @param {number} lineMode */
+  const ioRead = (fd, lineMode) => {
+    let end = inputAt;
+    if (fd === 0) {
+      const nl = lineMode === 1 ? input.indexOf(10, inputAt) : -1;
+      end = nl >= 0 ? nl + 1 : input.length;
+    }
+    const out = input.subarray(inputAt, end);
+    inputAt = end;
+    return live().toU8(out);
+  };
   /** @type {MemoryView | null} */
   let memory = null;
   /** @type {Record<string, any>} */
@@ -499,9 +515,10 @@ export async function load(source, options = {}) {
     if (imp.module === "imports") {
       if (imp.name in prints) imports.imports[imp.name] = prints[/** @type {keyof typeof prints} */ (imp.name)];
       else if (imp.name in hostImports) imports.imports[imp.name] = hostImports[imp.name];
-      // `std:io`'s write, the one floor row with no host resource behind it: fd 1 to `print`'s
-      // sink, fd 2 to `stderr` (`console.error` unless given).
+      // `std:io`'s rows, the floor rows with no host resource behind them: fd 1 to `print`'s
+      // sink, fd 2 to `stderr` (`console.error` unless given), fd 0 from the `stdin` option.
       else if (imp.name === "__io_write__") imports.imports[imp.name] = ioWrite;
+      else if (imp.name === "__io_read__") imports.imports[imp.name] = ioRead;
       else if (FLOOR.test(imp.name)) {
         throw new VlLoadError(
           `the module imports \`${imp.name}\` (the std host floor), which this host does not provide; run it with \`vl run\``,

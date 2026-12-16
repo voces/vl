@@ -1,0 +1,168 @@
+// `std:io`'s reads from standard input on every host `vl` ships: wasmtime (`vl run`) and a
+// JavaScript engine (`vl run --engine=node`), from source and from a built module; the JS loader's
+// `stdin` option is `tests/node/loader.ts`. Invariants: `readLine` answers each line without its
+// `\n` or `\r\n` and `null` at the end, a line read then `readAll` keep the input's order, bytes
+// pass through unchanged, and a stream other than `stdin` or a program with no input reads empty.
+
+import { fail, it } from "std:test"
+import { IoError, ProcessOutput, runProgramWith } from "std:process"
+import { decodeUtf8Lossy, encodeUtf8 } from "std:utf8"
+import { encodeHex } from "std:bytes"
+import {
+  build,
+  env,
+  readOrFail,
+  scratchDir,
+  vl,
+  writeIn,
+} from "./support/harness"
+
+// Each line in brackets until the end, then whether the end stays the end.
+const LINES = "import { readAll, readLine, stdin } from \"std:io\"
+let l = stdin.readLine()
+while l is string {
+  print(\"[\" + l + \"]\")
+  l = stdin.readLine()
+}
+print(stdin.readLine() == null)
+print(stdin.readAll() == \"\")
+"
+
+// One line, then the rest.
+const MIXED = "import { readAll, readLine, stdin } from \"std:io\"
+const a = stdin.readLine()
+print(a ?? \"null\")
+print(stdin.readAll())
+print(stdin.readLine() == null)
+"
+
+// The whole input, its length on stdout and its bytes back out on stderr, which keeps them.
+const BYTES = "import { readAll, stderr, stdin, write } from \"std:io\"
+const all = stdin.readAll()
+print(all.length)
+stderr.write(all)
+"
+
+// The streams that cannot be read, then stdin's first line.
+const OTHERS = "import { Stream, readAll, readLine, stderr, stdin, stdout } from \"std:io\"
+print(stdout.readAll() == \"\")
+print(stderr.readLine() == null)
+print((7 as Stream).readAll() == \"\")
+const l = stdin.readLine()
+print(l ?? \"null\")
+"
+
+// The program `vl run` runs: the source, or a module built from it.
+function target(name: string, src: string, built: boolean): string {
+  const dir = scratchDir(name)
+  const p = writeIn(dir, "p.vl", src)
+  if !built { return p }
+  return build(p, dir + "/p.wasm", [])
+}
+
+// `vl run <flags> <prog>` with `input` on its stdin (no program: the source is the input).
+function fed(prog: string, flags: string[], input: u8[]): ProcessOutput {
+  const args = ["run"]
+  for f in flags { args.push(f) }
+  if prog != "" { args.push(prog) }
+  const r = runProgramWith(
+    env("VL_BIN"),
+    args,
+    { cwd: null, stdin: input, env: null },
+  )
+  if r is IoError { fail("could not start " + env("VL_BIN") + ": " + r.msg) }
+  return r
+}
+
+// Fails unless `r` exited 0 with `out` on stdout.
+function prints(what: string, r: ProcessOutput, out: string) {
+  const o = decodeUtf8Lossy(r.stdout)
+  if r.code != 0 || o != out {
+    fail(
+      "\{what}: want rc 0 and stdout \{out}; got rc \{r.code}, stdout \{o}, stderr "
+        + decodeUtf8Lossy(r.stderr),
+    )
+  }
+}
+
+for built in [false, true] {
+  for engine in ["", "--engine=node"] {
+    let name = "std-io-stdin"
+    let what = "vl run"
+    const flags: string[] = []
+    if engine != "" {
+      name = name + "-node"
+      what = what + " " + engine
+      flags.push(engine)
+    }
+    if built {
+      name = name + "-built"
+      what = what + " (a built module)"
+    }
+    it(
+      "std:io: readLine strips \\n and \\r\\n, keeps a last line with no newline, then null, under "
+        + what,
+      () => {
+        const prog = target(name + "-lines", LINES, built)
+        prints(
+          what,
+          fed(prog, flags, encodeUtf8("one\r\ntwo\n\nthr\ree\nlast\r")),
+          "[one]\n[two]\n[]\n[thr\ree]\n[last\r]\ntrue\ntrue\n",
+        )
+        prints(what + " with no input", fed(prog, flags, []), "true\ntrue\n")
+      },
+    )
+    it(
+      "std:io: readAll after readLine reads on from where the line ended, under "
+        + what,
+      () => {
+        const prog = target(name + "-mixed", MIXED, built)
+        prints(what, fed(prog, flags, encodeUtf8("a\nb\nc")), "a\nb\nc\ntrue\n")
+        prints(what + " with no input", fed(prog, flags, []), "null\n\ntrue\n")
+      },
+    )
+    it("std:io: readAll keeps bytes that are not UTF-8, under " + what, () => {
+      const input: u8[] = [65, 255, 10, 0, 254, 66]
+      const r = fed(target(name + "-bytes", BYTES, built), flags, input)
+      prints(what, r, "6\n")
+      if encodeHex(r.stderr) != encodeHex(input) {
+        fail(
+          "\{what}: want stderr \{encodeHex(input)}; got " + encodeHex(r.stderr),
+        )
+      }
+    })
+    it(
+      "std:io: stdout, stderr and a forged stream read empty and leave stdin alone, under "
+        + what,
+      () => {
+        const prog = target(name + "-others", OTHERS, built)
+        prints(
+          what,
+          fed(prog, flags, encodeUtf8("x\n")),
+          "true\ntrue\ntrue\nx\n",
+        )
+        const args = ["run"]
+        for f in flags { args.push(f) }
+        args.push(prog)
+        prints(what + " with no input", vl(args), "true\ntrue\ntrue\nnull\n")
+      },
+    )
+  }
+}
+
+it(
+  "std:io: a program read from stdin by `vl run` finds stdin at its end",
+  () => {
+    const dir = scratchDir("std-io-stdin-source")
+    const src = readOrFail(writeIn(dir, "p.vl", OTHERS))
+    for engine in ["", "--engine=node"] {
+      const flags: string[] = []
+      if engine != "" { flags.push(engine) }
+      prints(
+        "vl run " + engine + " < p.vl",
+        fed("", flags, encodeUtf8(src)),
+        "true\ntrue\ntrue\nnull\n",
+      )
+    }
+  },
+)

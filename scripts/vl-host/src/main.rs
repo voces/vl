@@ -5139,6 +5139,11 @@ mod errno_tests {
 /// meaning, several programs sharing one process.
 static PROGRAM_ARGS: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
 
+/// Whether `__io_read__` reads this process's stdin: set by `vl run` alone, so under `vl test` and
+/// `--batch`, several programs sharing one process, every read is the end of input. Under
+/// `vl run` with no file the source has already been read to the end, so the program sees EOF.
+static PROGRAM_STDIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn set_program_args(args: &[String]) {
     let mut slot = PROGRAM_ARGS.lock().unwrap();
     *slot = args.iter().map(|a| a.as_bytes().to_vec()).collect();
@@ -5492,6 +5497,7 @@ const HOST_FLOOR: &[(&str, FloorFn)] = &[
     ("__env_get__", floor_env_get),
     ("__fs_meta__", floor_fs_meta),
     ("__io_write__", floor_io_write),
+    ("__io_read__", floor_io_read),
 ];
 
 include!(concat!(env!("OUT_DIR"), "/floor_sigs.rs"));
@@ -5962,6 +5968,39 @@ fn floor_io_write(
     };
     f.set_errno(code);
     results[0] = Val::I32(-code);
+    Ok(())
+}
+
+/// `__io_read__(fd, line)` — from stdin through the next `\n` (kept) when `line` is 1, else all
+/// that is left; EMPTY at the end of input. Reads share the process's one buffered stdin, so a
+/// line read then a read to the end keep the input's order. A read error answers what was read
+/// before it, or EMPTY, with `errno` set; any fd but 0, or stdin outside `vl run`, is EMPTY.
+fn floor_io_read(
+    f: &Floor,
+    c: &mut Caller<'_, ()>,
+    args: &[Val],
+    results: &mut [Val],
+) -> Result<()> {
+    use std::io::{BufRead, Read};
+    let (Val::I32(fd), Val::I32(line)) = (&args[0], &args[1]) else {
+        bail!("__io_read__: expected (i32, i32)");
+    };
+    let mut bytes = Vec::new();
+    let code = if *fd != 0 {
+        wasi::EBADF
+    } else if !PROGRAM_STDIN.load(std::sync::atomic::Ordering::Relaxed) {
+        0
+    } else {
+        let mut input = std::io::stdin().lock();
+        let r = if *line == 1 {
+            input.read_until(b'\n', &mut bytes)
+        } else {
+            input.read_to_end(&mut bytes)
+        };
+        r.map_or_else(|e| wasi_errno(&e), |_| 0)
+    };
+    f.set_errno(code);
+    results[0] = f.u8_list(c, &bytes)?;
     Ok(())
 }
 
@@ -8093,6 +8132,7 @@ fn run_cmd(cl: &CommandLine) -> Result<()> {
     if cl.has("batch") {
         return run_batch(cl);
     }
+    PROGRAM_STDIN.store(true, std::sync::atomic::Ordering::Relaxed);
     let engine = js_engine::engine_named(cl.get("engine").unwrap_or_default());
     let link = LinkOpts::of(cl);
     let inline = cl.owned("inline");
