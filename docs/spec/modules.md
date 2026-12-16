@@ -6,8 +6,8 @@ imports, directly or through another import. This chapter says what a module exp
 another module imports it, which names are visible without an import, and in what order
 modules run.
 
-An example of several files marks each with a `// file: name.vl` line. The files sit in
-one directory, and the last one is the entry.
+An example of several files marks each with a `// file: <path>` line. The paths are relative
+to one directory, and the last file is the entry.
 
 ## <a id="m1"></a>M1. Modules
 
@@ -224,7 +224,8 @@ import { f } from "vl:io" // refused: Unsupported import specifier "vl:io" — t
 ```
 
 > Why: A `scheme:` names where a module comes from, as Node's `node:` and Deno's `npm:` do, while
-> `./` names a file; `std/x` would read like a path from a `std` root, and a package registry would
+> `./` names a file; `root:` names this project as the source, and the path after it is a file in
+> it, so it takes a relative path's rules; `std/x` would read like a path from a `std` root, and a package registry would
 > be another scheme. With one extension and no registry, appending `.vl` is unambiguous, so the
 > extension is omitted and no index or directory is guessed.
 
@@ -288,17 +289,19 @@ print(area()) // prints 6
 ```
 
 <a id="m3-7"></a>**M3.7** A module's root is the nearest directory, starting at the module file's own
-directory and going up, that holds an entry named `vl.json` or `.git`. Only the name is read: the
-entry may be a file or a directory, and its contents mean nothing yet. A module with no such
-ancestor has no root unless the command supplies one: `vl run`, `vl build` and `vl check` take
-`--root=<dir>`, which is the root of every module that has none of its own. A `root:` specifier is
-the path after `root:`, `/`-separated, resolved against the importing module's root. It may not
-start with `/`, and no `..` in it may climb above the root. A `root:` import from a module with no
-root is refused, as is one written in a `std:` module.
+directory and going up, that holds a `vl.json` file or a `.git` entry. A `vl.json` that marks a
+root is empty; one with any other content is refused until its fields are ruled. A `.git` may be
+a file or a directory, as a worktree's is. A module read from `-e` or standard input has no root
+of its own. Every command that compiles a program takes `--root=<dir>` (a relative `<dir>` is
+taken from the working directory), which is the root of every module that has none of its own; a
+module that has one keeps it. A `root:` specifier is one or more names separated by `/`, resolved
+against the importing module's root. An empty, `.` or `..` segment is refused, so a `root:` path
+names a file inside the root. A `root:` import from a module with no root is refused, as is one
+written in a `std:` module. A file reached by a relative specifier and by a `root:` specifier is
+one module, run once ([M6.1](#m6-1)).
 
 ```vl
 // file: vl.json
-{}
 // file: lib/geo.vl
 export function area(): i32 { return 6 }
 // file: tools/deep/main.vl
@@ -309,21 +312,21 @@ print(area()) // prints 6
 
 ```vl
 // file: vl.json
-{}
 // file: main.vl
-import { f } from "root:../x" // refused: `root:../x` climbs above this module's root; a `root:` path stays inside the root
+import { f } from "root:../x" // refused: `root:../x` has a `..` segment; a `root:` path names a file inside the root, written from it
 ```
 
-A file reached by a relative specifier and by a `root:` specifier is one module, run once
-([M6.1](#m6-1)).
-
 > Why: A scratch script outside a tree, and a file deep inside one, both need to name a module by
-> where it sits in the project rather than by a chain of `../` from wherever they are. Node scopes
-> `#` subpath imports to the nearest `package.json`, and TypeScript's `baseUrl` and Deno's import
-> maps name a base for bare paths; this is the smallest of those, a base with no mapping table.
-> `vl.json` is the root marker VL owns, so a project needs no other tool's file, and `.git` marks
-> the projects that already have one. A root a `..` could leave would make `root:` an absolute
-> path in disguise, which [M3.3](#m3-3) refuses.
+> where it sits in the project rather than by a chain of `../` from wherever they are. Rust's
+> `crate::` is the closest analogue: a path from the root of the unit being compiled. Node scopes
+> `#` subpath imports to the nearest `package.json` and refuses `.` and `..` segments in their
+> targets; TypeScript's `baseUrl` names a base for bare paths. Zig's `@import("root")` names the
+> entry file, not a directory. `vl.json` is the marker VL owns, so a project needs no other tool's
+> file, and `.git` marks the projects that already have one. An empty marker and segments without
+> `.` or `..` can each be relaxed later without changing a program that compiles today. A module
+> that has a root keeps it under `--root` so a file has one root, for its stable id and for its
+> `root:` imports alike. A path that left the root would name a file outside the project, whose
+> meaning depends on where the checkout sits.
 
 ## <a id="m4"></a>M4. Re-exports
 
