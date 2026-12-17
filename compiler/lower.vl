@@ -44,35 +44,212 @@ import {
   Unary,
   UnionDecl,
   WhileStmt,
+  arenaEditCount,
+  arenaEditSlotAt,
   arenaSetNode,
   mkTailBlockIf,
   nodeAt,
 } from "./ast"
 import { annotateTyArgLambdas } from "./check_generic_args"
-import { intrinsicValuesWrap } from "./check_intrinsic_values"
+import { intrinsicValuesWrap, ivIsName } from "./check_intrinsic_values"
 import { hoistMatchScrutinees, hoistRecFieldLambdas } from "./check_match_hoist"
 import { shapeDeclsDetach } from "./check_shape_decl"
 
-// Lowers the program at `rootIx` once, after the rename: shape declarations, parenthesised
-// names, tail blocks, intrinsic values read as values, then the match and record-field hoists
-// and the type-argument lambdas, which skip the wraps' annotated lambdas.
+// Lowers the program at `rootIx` once, after the rename: shape declarations, then one census
+// walk feeding parenthesised names, tail blocks, intrinsic values read as values and the
+// record-field hoist, with the match hoist and the type-argument lambdas between.
 export function lowerResolved(rootIx: i32) {
   shapeDeclsDetach(rootIx)
-  parenNamesCollapse()
-  tailBlocksAsValues()
-  intrinsicValuesWrap(rootIx)
+  const c = lowerCensus()
+  parenNamesCollapse(c)
+  tailBlocksAsValues(c)
+  intrinsicValuesWrap(rootIx, lowerIntrinsicReads(c))
   hoistMatchScrutinees(rootIx)
-  hoistRecFieldLambdas()
+  hoistRecFieldLambdas(lowerBlocksNow(c))
   annotateTyArgLambdas()
   return 0
+}
+
+// What one reverse walk of `[0, end)` finds for the passes after it, each list ascending.
+// `fl` holds per slot bit 1 when its value is discarded where it stands, bit 2 when a call names
+// it as its callee. `edits` is the edit log's length when the walk ran.
+type LowerCensus = {
+  end: i32,
+  edits: i32,
+  fl: i32[],
+  parens: i32[],
+  blocks: i32[],
+  names: i32[],
+}
+
+// A parent follows its children in the parsed arena, so walking from the end reaches each node
+// after its parent and a discarded mark is final when its slot is visited.
+function lowerCensus(): LowerCensus {
+  const end = P.nodes.length
+  const fl: i32[] = []
+  while fl.length < end { fl.push(0) }
+  const parens: i32[] = []
+  const blocks: i32[] = []
+  const names: i32[] = []
+  let i = end - 1
+  while i >= 0 {
+    const n = nodeAt(i)
+    match n {
+      Program => {
+        blocks.push(i)
+        for s in n.progStmts { lcMark(fl, s, 1) }
+      }
+      Block => {
+        blocks.push(i)
+        const disc = (fl[i] & 1) != 0
+        let k = 0
+        while k < n.blkStmts.length {
+          if k < n.blkStmts.length - 1 || disc { lcMark(fl, n.blkStmts[k], 1) }
+          k = k + 1
+        }
+      }
+      WhileStmt => {
+        if n.whileBlk != 1 || (fl[i] & 1) != 0 { lcMark(fl, n.whileBody, 1) }
+      }
+      ForRange => {
+        lcMark(fl, n.frBody, 1)
+      }
+      ForIn => {
+        lcMark(fl, n.fiBody, 1)
+      }
+      IfStmt => {
+        if (fl[i] & 1) != 0 {
+          lcMark(fl, n.ifThen, 1)
+          lcMark(fl, n.ifElse, 1)
+        }
+      }
+      MatchExpr => {
+        if (fl[i] & 1) != 0 {
+          for b in n.matchBodies { lcMark(fl, b, 1) }
+        }
+      }
+      Paren => {
+        parens.push(i)
+      }
+      Ident => {
+        if (fl[i] & 2) == 0 && ivIsName(n.identName) { names.push(i) }
+      }
+      Call => {
+        lcMark(fl, n.callFn, 2)
+      }
+      NumLit | StrLit | CharLit | BoolLit | NullLit | Unary | BinExpr | Member | OptMember | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | BreakStmt | ContinueStmt | RetStmt | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
+    }
+    i = i - 1
+  }
+  return {
+    end: end,
+    edits: arenaEditCount(),
+    fl: fl,
+    parens: lcReversed(parens),
+    blocks: lcReversed(blocks),
+    names: lcReversed(names),
+  }
+}
+
+function lcMark(fl: i32[], ix: i32, bit: i32) {
+  if ix >= 0 && ix < fl.length { fl[ix] = fl[ix] | bit }
+  return 0
+}
+
+function lcReversed(a: i32[]): i32[] {
+  const out: i32[] = []
+  let i = a.length - 1
+  while i >= 0 {
+    out.push(a[i])
+    i = i - 1
+  }
+  return out
+}
+
+// The intrinsic names read as values, ascending: the census's names and the collapsed
+// parentheses, then the slots minted since the census, each not a callee and still a name.
+// Exact because no pass between the census and here writes a Call or Ident below `c.end`.
+function lowerIntrinsicReads(c: LowerCensus): i32[] {
+  const now = P.nodes.length
+  while c.fl.length < now { c.fl.push(0) }
+  let j = c.end
+  while j < P.nodes.length {
+    const n = nodeAt(j)
+    if n is Call { lcMark(c.fl, n.callFn, 2) }
+    j = j + 1
+  }
+  const out: i32[] = []
+  let a = 0
+  let b = 0
+  while a < c.names.length || b < c.parens.length {
+    const x = if b >= c.parens.length || (a < c.names.length && c.names[a] < c.parens[b]) { c.names[a] } else { c.parens[b] }
+    if a < c.names.length && c.names[a] == x { a = a + 1 }
+    if b < c.parens.length && c.parens[b] == x { b = b + 1 }
+    lcPushRead(c, out, x)
+  }
+  j = c.end
+  while j < now {
+    lcPushRead(c, out, j)
+    j = j + 1
+  }
+  return out
+}
+
+function lcPushRead(c: LowerCensus, out: i32[], ix: i32) {
+  const n = nodeAt(ix)
+  if n is Ident && (c.fl[ix] & 2) == 0 && ivIsName(n.identName) { out.push(ix) }
+  return 0
+}
+
+// Every slot that holds a program or block now, ascending: the census's, the slots an edit since
+// the census turned into one, and the slots minted since.
+function lowerBlocksNow(c: LowerCensus): i32[] {
+  const extra: i32[] = []
+  let k = c.edits
+  while k < arenaEditCount() {
+    const s = arenaEditSlotAt(k)
+    if s >= 0 && s < c.end && lcIsBlock(s) {
+      let at = extra.length
+      while at > 0 && extra[at - 1] > s { at = at - 1 }
+      if at == 0 || extra[at - 1] != s {
+        extra.push(s)
+        let q = extra.length - 1
+        while q > at {
+          extra[q] = extra[q - 1]
+          q = q - 1
+        }
+        extra[at] = s
+      }
+    }
+    k = k + 1
+  }
+  const out: i32[] = []
+  let a = 0
+  let b = 0
+  while a < c.blocks.length || b < extra.length {
+    const x = if b >= extra.length || (a < c.blocks.length && c.blocks[a] < extra[b]) { c.blocks[a] } else { extra[b] }
+    if a < c.blocks.length && c.blocks[a] == x { a = a + 1 }
+    if b < extra.length && extra[b] == x { b = b + 1 }
+    if lcIsBlock(x) { out.push(x) }
+  }
+  let j = c.end
+  while j < P.nodes.length {
+    if lcIsBlock(j) { out.push(j) }
+    j = j + 1
+  }
+  return out
+}
+
+function lcIsBlock(ix: i32): boolean {
+  const n = nodeAt(ix)
+  return n is Program || n is Block
 }
 
 // Overwrites each parenthesised bare name with the name itself: `(id)` is `id` wherever it stands,
 // and every pass that takes a function name as a value reads the name node (D4120). The inner
 // node it leaves unreachable becomes a `null`, so no arena scan counts a second read of the name.
-function parenNamesCollapse() {
-  let i = 0
-  while i < P.nodes.length {
+function parenNamesCollapse(c: LowerCensus) {
+  for i in c.parens {
     const n = nodeAt(i)
     if n is Paren {
       let x = n.parInner
@@ -88,7 +265,6 @@ function parenNamesCollapse() {
         arenaSetNode(x, orphan)
       }
     }
-    i = i + 1
   }
   return 0
 }
@@ -96,13 +272,11 @@ function parenNamesCollapse() {
 // Mints every bare `{ … }` ending a block as that block's value (`mkTailBlockIf`): a nested
 // block hands on its tail as an `if` or `match` arm does. A block whose value is discarded by
 // where it stands keeps its bare block, and an empty one stays the refused `{}`.
-function tailBlocksAsValues() {
-  const disc = tbvDiscarded()
-  const end = P.nodes.length
-  let i = 0
-  while i < end {
+function tailBlocksAsValues(c: LowerCensus) {
+  const end = c.end
+  for i in c.blocks {
     const n = nodeAt(i)
-    if n is Block && n.blkStmts.length > 0 && !disc[i] {
+    if n is Block && n.blkStmts.length > 0 && (c.fl[i] & 1) == 0 {
       const last = n.blkStmts[n.blkStmts.length - 1]
       const ln = if last >= 0 && last < end { nodeAt(last) } else { n }
       if last != i && ln is Block && ln.blkStmts.length > 0 {
@@ -113,63 +287,6 @@ function tailBlocksAsValues() {
         arenaSetNode(i, fresh)
       }
     }
-    i = i + 1
   }
-  return 0
-}
-
-// Per node, whether its value is discarded by where it stands: a statement before a block's tail,
-// a program statement, a loop body, and the tail and arms of a discarded block, `if` or `match`.
-// A parent follows its children in the parsed arena, so one pass from the end reaches each node
-// after its parent.
-function tbvDiscarded(): boolean[] {
-  const end = P.nodes.length
-  const disc: boolean[] = []
-  while disc.length < end { disc.push(false) }
-  let i = end - 1
-  while i >= 0 {
-    const n = nodeAt(i)
-    match n {
-      Program => {
-        for s in n.progStmts { tbvMark(disc, s) }
-      }
-      Block => {
-        let k = 0
-        while k < n.blkStmts.length {
-          if k < n.blkStmts.length - 1 || disc[i] {
-            tbvMark(disc, n.blkStmts[k])
-          }
-          k = k + 1
-        }
-      }
-      WhileStmt => {
-        if n.whileBlk != 1 || disc[i] { tbvMark(disc, n.whileBody) }
-      }
-      ForRange => {
-        tbvMark(disc, n.frBody)
-      }
-      ForIn => {
-        tbvMark(disc, n.fiBody)
-      }
-      IfStmt => {
-        if disc[i] {
-          tbvMark(disc, n.ifThen)
-          tbvMark(disc, n.ifElse)
-        }
-      }
-      MatchExpr => {
-        if disc[i] {
-          for b in n.matchBodies { tbvMark(disc, b) }
-        }
-      }
-      NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Call | Member | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | BreakStmt | ContinueStmt | RetStmt | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
-    }
-    i = i - 1
-  }
-  return disc
-}
-
-function tbvMark(disc: boolean[], ix: i32) {
-  if ix >= 0 && ix < disc.length { disc[ix] = true }
   return 0
 }
