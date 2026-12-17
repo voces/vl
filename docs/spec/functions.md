@@ -1649,8 +1649,8 @@ type F = typeof x<i32> // refused: `x` is not generic, so it takes no type argum
 ```
 
 > Status: `typeof f<A>` of a generic function whose return is inferred is refused in a binding or
-> parameter annotation, though it runs in a `type` alias (D19860); `typeof r.f<A>` through a
-> binding whose type holds the generic is refused as `typeof r` (D19862).
+> parameter annotation, though it runs in a `type` alias (D19879); `typeof r.f<A>` through a
+> binding whose type holds the generic is refused as `typeof r` (D19881).
 
 ```vl
 function id<T>(x: T): T { return x }
