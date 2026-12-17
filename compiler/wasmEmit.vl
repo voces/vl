@@ -478,6 +478,7 @@ import {
   cloCellTarget,
   cloCellUsed,
   cloDeclAt,
+  cloSigKeys,
   cloStructIdx,
   cmSlot,
   coalDeadJoinIfs,
@@ -25696,7 +25697,12 @@ export function mfRecvTail(p: MfPlan, fnIx: i32) {
   svSyncRecv(p.mfRecv, fnIx)
   fbLocalSet(p.mfSrcL)
   mfSrcSlot = -1
-  if p.mfSrc.srcElemRef { mfSrcSlot = p.mfSrc.srcSlot }
+  mfSrcScalar = null
+  if p.mfSrc.srcElemRef {
+    mfSrcSlot = p.mfSrc.srcSlot
+  } else {
+    mfSrcScalar = scalarListElemKind(p.mfRecv, fnIx)
+  }
   mfSvDst = svDstOfKind(scalarListElemKind(p.mfRecv, fnIx))
   mfRvSlot = refViewRecvSlot(p.mfRecv, fnIx)
   return 0
@@ -25776,9 +25782,12 @@ export function mfLoopTail(p: MfPlan, cL: i32, bun: i32, bf: i32) {
     fbLocalSet(eL)
     fbLocalGet(cL)
     fbStructGet(cloStructIdx, 0) // env
+    const bk = mfBoxKindFor(sig)
+    if bk >= 0 { fbI32Const(scalarTagOfKind(bk)) }
     fbLocalGet(eL)
     if srcElemRef { fbRefAsNonNull() }
     mfNulUnitSwap()
+    if bk >= 0 { atomArmBoxTail(bk, true) }
     callRefBundleTail(cL, bun, bf, sig, false)
     fbIf(64)                     // 0x04 if (void)
     fbLocalGet(dstL)
@@ -25800,6 +25809,7 @@ export function mfLoopTail(p: MfPlan, cL: i32, bun: i32, bf: i32) {
   fbEnd()       // end loop
   fbEnd()       // end block
   mfSrcSlot = -1
+  mfSrcScalar = null
   mfSvDst = -1
   mfRvSlot = -1
   // result = wrapper{ back, len, cap }: len = n (map) / j (filter), cap = n.
@@ -27480,10 +27490,34 @@ function emitMfInvoke(
 ) {
   fbLocalGet(cL)
   fbStructGet(cloStructIdx, 0) // env
+  const bk = mfBoxKindFor(sig)
+  if bk >= 0 { fbI32Const(scalarTagOfKind(bk)) }
   emitMfElem(srcL, iL, srcWrap, srcBack, srcElemRef)
   mfNulUnitSwap()
+  if bk >= 0 { atomArmBoxTail(bk, true) }
   callRefBundleTail(cL, bun, bf, sig, false)
   return 0
+}
+
+// The element kind of the current loop's scalar source list, null for any other source.
+let mfSrcScalar: VKind | null = null
+
+// The value-atom kind to box a raw scalar element at when callback signature `sig` takes its
+// parameter as a union box, else -1: the stored element is narrower than the parameter.
+function mfBoxKindFor(sig: i32): i32 {
+  const ek = mfSrcScalar
+  if ek == null { return -1 }
+  const ak = if ek == "f64" { 4 } else if ek == "i64" { 3 } else if ek == "f32" { 5 } else { -1 }
+  if ak < 0 { return -1 }
+  let pos = 0
+  while pos < cloSigKeys.length {
+    if cloSigTypeIdxAt(pos) == sig {
+      if sigParamKindAt(cloSigKeys[pos], 0) == "union" { return ak }
+      return -1
+    }
+    pos = pos + 1
+  }
+  return -1
 }
 
 // The grow arm of a push into list local `lIdx`, inline: the new capacity (4 when it is under 2 or
