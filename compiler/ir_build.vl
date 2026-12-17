@@ -1232,7 +1232,7 @@ import {
   recConsIsRecord,
   recConsKindAt,
 } from "./check_rec_cons"
-import { unwrittenListReadRow } from "./check_narrow_flow"
+import { unwrittenReadRowIn } from "./unwritten_read"
 import {
   fnHasUnannotatedParam,
   listGetIdxReReadable,
@@ -4711,7 +4711,10 @@ function globalCellRecordTy(ix: i32): i32 {
 // re-typed is at its decided map's shape, else the receiver's own (`mapRecvShapeOf`).
 function irMapRecvShapeOf(recv: i32, fnIx: i32, pos: i32): i32 {
   const dt = decidedLetReadTy(unwrapParen(recv), pos)
-  if dt >= 0 && fnrepIsMinted(nonNullTy(dt)) {
+  // An unwritten receiver read narrowed is a fresh empty map of the read's type, not its storage.
+  if dt >= 0
+    && fnrepIsMinted(nonNullTy(dt))
+    && unwrittenReadRowIn(recv, fnIx) < 0 {
     const sh = mapShapeOfTyPeeled(dt)
     if sh != -3 { return mapShapeFoldSet(sh) }
   }
@@ -7132,6 +7135,12 @@ function identRead(b: i32[], n: Ident, ix: i32, rep: i32, cell: boolean): Opnd {
     return o
   }
   if heldCopyReadApart(n, ix, d) { return irBMiss(HELD_COPY_WHY) }
+  // A set or map nothing writes, read narrowed, is a fresh empty one of the read's type: every map
+  // type of one kind shares a rep, so only the type tells the read from its storage (D19236).
+  if repNodeAt(rep) is RMap && unwrittenReadRowIn(ix, ibFnIx) >= 0 {
+    const fr = unwrittenCollFresh(b, ix, rep, [])
+    if fr != null { return fr }
+  }
   if captureSlotOf(n.identName, ibFnIx) >= 0 {
     return captureRead(b, n, ix, rep)
   }
@@ -8287,7 +8296,7 @@ function narrowedLocalRead(
   // A list nothing ever writes is empty forever: read at another list rep, it is a fresh empty
   // list of that rep (D17972).
   if repNodeAt(ib.irVars[v].vRep) is RList && rep != ib.irVars[v].vRep {
-    const fr = unwrittenListFresh(b, ix, rep, [])
+    const fr = unwrittenCollFresh(b, ix, rep, [])
     if fr != null { return fr }
   }
   // A record local laid out at a struct row (`irVarRow`), or a record list local held at its
@@ -18882,7 +18891,8 @@ export function letMapHeldTy(d: i32, fnIx: i32): i32 {
 // The module global map read `recvIx` names, its rep noted in `ib`; -1 for any other receiver.
 function mapGlobalOf(recvIx: i32): i32 {
   const g = mapRecvGlobalIx(recvIx, ibFnIx)
-  if g < 0 { return -1 }
+  // An unwritten one read narrowed is a fresh empty one (`identRead`), not the global.
+  if g < 0 || unwrittenReadRowIn(recvIx, ibFnIx) >= 0 { return -1 }
   const d = identDeclOf(recvIx)
   const r = repNodeOfTy(
     mapSlotHeldTy(scopeTyAt(d, -1), recvIx, ibFnIx, ibFnPos),
@@ -23030,6 +23040,8 @@ function forInStmtAt(
   if lmForUnionArms(n.fiIter, ibFnIx).length > 0 {
     return forInMapUnion(b, n, ix)
   }
+  // A walk of a collection nothing writes, read narrowed, walks a fresh empty one: no iteration.
+  if unwrittenReadRowIn(n.fiIter, ibFnIx) >= 0 { return 0 }
   const why = forInPlainWhy(n, ix, ibFnIx)
   // A walk in an expression-position arm takes its node-pinned slots (`declSlotTake`), which
   // the lowering's declared slot names where the two agree.
@@ -26952,7 +26964,7 @@ function irConvertGo(b: i32[], v: Opnd, dst: i32, dstTy: i32, at: i32): Opnd {
   // map value place's pending read is run first and dropped, so its bounds trap still stands.
   const an = nodeAt(unwrapParen(at))
   if an is Ident || an is Member || an is Index {
-    const fr = unwrittenListFresh(
+    const fr = unwrittenCollFresh(
       b,
       at,
       dst,
@@ -27080,24 +27092,26 @@ function letOfUnwrittenNarrowedRead(n: LetDecl, ix: i32, v: i32): boolean {
   ) {
     return true
   }
-  if unwrittenListReadRow(ini) < 0 { return false }
+  if unwrittenReadRowIn(ini, ibFnIx) < 0 { return false }
   return letCellKind(ix, ibFnIx) != (repSigKindOfTy(ib.irVars[v].vTy) ?? "")
 }
 
-// Read `at` at list rep `dst`, where the checker's fact says the row it is narrowed from is never
-// written (`unwrittenListReadRow`): an unwritten list is empty forever, so its narrowed read is a
-// fresh empty list of the narrowed type (D17972), after `read`, a place's built read, is dropped.
+// Read `at` at list or map rep `dst`, where the checker's fact says the row it is narrowed from is
+// never written (`unwrittenCollReadRow`): it is empty forever, so its narrowed read is a fresh empty
+// one of the narrowed type (D17972), after `read`, a place's built read, is dropped.
 // Null for any other read.
-export function unwrittenListFresh(
+export function unwrittenCollFresh(
   b: i32[],
   at: i32,
   dst: i32,
   read: Opnd[],
 ): Opnd | null {
-  if unwrittenListReadRow(unwrapParen(at)) < 0 || !(repNodeAt(dst) is RList) {
+  if unwrittenReadRowIn(at, ibFnIx) < 0
+    || !(repNodeAt(dst) is RList || repNodeAt(dst) is RMap) {
     return null
   }
-  const dstTy = repTyOf(dst)
+  // A map rep is shared by every map type of its kind, so a map's type is the read's own.
+  const dstTy = if repNodeAt(dst) is RMap { instTyOrSelf(exprTyOf(unwrapParen(at)), ibFnIx) } else { repTyOf(dst) }
   if dstTy < 0 { return null }
   return irBLetTempTy(b, { lfrTy: dstTy, lfrRead: read }, at, dst, dstTy)
 }

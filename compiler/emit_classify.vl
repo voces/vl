@@ -1,3 +1,4 @@
+import { unwrittenMapReadTy } from "./unwritten_read"
 import { adoptedTyAt } from "./check_core_state"
 import { luOvElemRow } from "./lu_arm_row"
 import { fnrepParamTyOf } from "./fnrep_state"
@@ -1002,6 +1003,7 @@ import {
   tyRegWrites,
 } from "./memo"
 import {
+  declBodyPruned,
   declOrigOf,
   identDeclOf,
   memberDeclOf,
@@ -3997,9 +3999,7 @@ function capRecord(
     if cellOf < fnParent.length && fnParent[cellOf] == capFrame { return 0 }
     if cellOf < fnStmts.length {
       const decl = nodeAt(fnStmts[cellOf])
-      if decl is FuncDecl {
-        if capIsBound(bound, decl.fnName) { return 0 }
-      }
+      if decl is FuncDecl && capIsBound(bound, decl.fnName) { return 0 }
     }
     if !strListHas(caps, name) { caps.push(name) }
     return 0
@@ -4024,6 +4024,9 @@ function capRecord(
       }
     }
   }
+  // A top-level function the lazy check left pruned is module scope as well; a site that reaches
+  // its body is the pruned-body error, not a capture.
+  if declBodyPruned(identDeclOf(atIx)) { return 0 }
   // The builtin-name exemption is positional and lives in `capScan`'s `Call` arm, not here:
   // a builtin name denotes instructions where it is called and nowhere else, so filtering it
   // at every identifier would suppress a genuine capture of a local sharing the name.
@@ -13989,10 +13992,10 @@ function mapShapeOfMember(exprIx: i32, e: Member, fnIx: i32): i32 {
 // params stay mono-only — a ref-valued map cannot cross a call boundary.
 export function mapShapeOfExpr(exprIx: i32, fnIx: i32) {
   if exprIx < 0 { return -1 }
-  if mapDeliveryRecorded {
-    const mub = mapUnboxTyOf(exprIx)
-    if mub >= 0 { return mapArmShapeOfTy(mub) }
-  }
+  // A delivered unbox's map, or an unwritten one read narrowed (a fresh empty one, D19236).
+  const mub = if mapDeliveryRecorded { mapUnboxTyOf(exprIx) } else { -1 }
+  const umt = if mub >= 0 { mub } else { unwrittenMapReadTy(exprIx, fnIx) }
+  if umt >= 0 { return mapArmShapeOfTy(umt) }
   const e = nodeAt(exprIx)
   if e is Paren { return mapShapeOfExpr(e.parInner, fnIx) }
   if e is BinExpr {

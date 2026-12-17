@@ -565,6 +565,7 @@ import {
   tyMayHoldTy,
   tyTestApart,
   tyTestMemberFit,
+  tyTestMembers,
   widenLitTy,
   writeMemberTy,
 } from "./check_relate_core"
@@ -676,8 +677,11 @@ import {
   TyUnion,
   TyVar,
   addTy,
+  brandsApart,
+  listArmFitAcrossReps,
   mkListRowApart,
   mkNullableTy,
+  newBrandName,
   nhInnerOpen,
   nomNameOfTy,
   numLitUnionBaseTy,
@@ -3183,11 +3187,15 @@ function writtenValueNarrowTy(v: i32, dcl: i32, rt: i32): i32 {
   if v < 0 || !(d is TyUnion) { return rt }
   const lt = litTyOfExpr(v)
   if lt >= 0 {
-    if !(nodeAt(unwrapParen(v)) is NumLit) || !numMemberBeside(dcl) {
+    const lo = tyAt(lt)
+    if !(lo is TyLit) || lo.litKind != "int" || !numMemberBeside(dcl) {
       return rt
     }
     const m = writeMemberTy(dcl, lt)
-    return if m != dcl && !isNumericPrimTy(m) { nonNullTy(dcl) } else { rt }
+    if m != dcl && !isNumericPrimTy(m) { return nonNullTy(dcl) }
+    // The literal is stored at the member its own literal type selects, its radix width pinned
+    // later than `rt` is taken (T2.3), so it narrows there.
+    return if isNumericPrimTy(m) && !tySame(writeMemberTy(dcl, rt), m) { m } else { rt }
   }
   const u = unwrapParen(v)
   if u < 0 || !(nodeAt(u) is IfStmt || nodeAt(u) is MatchExpr) { return rt }
@@ -5754,10 +5762,11 @@ export function operandDeclaredTy(op: i32): i32 {
   return st
 }
 
-// The row read `ix` is narrowed from when that row is a list nothing ever writes (`listElemUnbound`,
-// L2 S4-1), else -1: an unwritten list is empty forever, so its narrowed read is a fresh empty list
-// of the narrowed type (D17972). Asked after the program's end settled the rows.
-export function unwrittenListReadRow(ix: i32): i32 {
+// The row read `ix` is narrowed from when it is a list, set or map nothing writes (`listElemUnbound`),
+// else -1: its narrowed read is a fresh empty one of the narrowed type (D17972). `unitSt`, the read's
+// storage in the unit being built or -1, stands where the template's is none or a hole. Asked after
+// the program's end settled the rows.
+export function unwrittenCollReadRow(ix: i32, unitSt: i32): i32 {
   const ox = unwrapParen(ix)
   if ox < 0 { return -1 }
   const cur = nodeTyIxOf(ox)
@@ -5768,9 +5777,15 @@ export function unwrittenListReadRow(ix: i32): i32 {
     const ft = tyFieldTyOf(nodeTyIxOf(on.memObj), on.memProp)
     if ft >= 0 && !tySame(ft, cur) { st = ft }
   }
+  if (st < 0 || tyHasHole(st))
+    && unitSt >= 0
+    && cur >= 0
+    && !tySame(unitSt, cur) {
+    st = unitSt
+  }
   // A map value is narrowed from its value type or null; the list is the non-null member.
   if st >= 0 && tyAt(st) is TyNullable { st = nonNullTy(st) }
-  if st < 0 || !(tyAt(st) is TyArray) { return -1 }
+  if st < 0 || !(tyAt(st) is TyArray || tyAt(st) is TyMap) { return -1 }
   if listElemUnbound(st) { return st }
   // A field or element stores a copy of its list's row; its read is the list's, met by the `is`
   // test that narrowed it (`noteNarPin`) while still unwritten, and settled by the default at that
@@ -6582,16 +6597,40 @@ function isTestKindOf(ty: i32): i32 {
   }
 }
 
+// Into `keep`, each member of `obj` that may pass test `chk` when some member is a list stored
+// apart from some member of `chk`; nothing when `obj` has one member or one is covered by `chk`,
+// since the then arm narrows to the covered member and the list-fit lowering reads the rest.
+function listApartHoldersInto(obj: i32, chk: i32, keep: i32[]) {
+  const ms = tyTestMembers(obj)
+  if ms.length < 2 { return }
+  const cs = tyTestMembers(chk)
+  const may: i32[] = []
+  let apart = false
+  for m in ms {
+    const f = tyTestMemberFit(m, chk)
+    if f == TT_COVERED { return }
+    if f != TT_NONE { may.push(m) }
+    for c in cs {
+      if listArmFitAcrossReps(m, c) != 0 { apart = true }
+    }
+  }
+  if apart {
+    for m in may { keep.push(m) }
+  }
+}
+
 // Whether operand `obj`'s members testing integer literals `chk` by value are floats, the literal
 // converted to the float (`tyFloatIntLitTest`, D3689).
 export function isFloatIntLitTest(obj: i32, chk: i32): boolean {
   return tyFloatIntLitTest(obj, chk)
 }
 
-// The members of `obj` that test integer literal set `chk` by value and keep their own type in
-// the tested branch (`numLitByValueMembers`), as one type; -1 for none.
+// The members of `obj` that test `chk` by value and keep their own type in the tested branch, as
+// one type; -1 for none: those `numLitByValueMembers` names, or each member that may pass a list
+// test when one is a list stored apart from `chk` (`listArmFitAcrossReps`).
 export function numLitValueHolders(obj: i32, chk: i32): i32 {
   const keep = numLitByValueMembers(obj, chk)
+  if keep.length == 0 { listApartHoldersInto(obj, chk, keep) }
   if keep.length == 0 { return -1 }
   if keep.length == 1 { return keep[0] }
   return mkUnionTy(keep)
@@ -6627,7 +6666,7 @@ function isTestMemberBrandApart(m: i32, t: i32, path: i32[]): boolean {
   if tyAt(m) is TyVar || tyAt(t) is TyVar || tyIsHole(m) || tyIsHole(t) {
     return false
   }
-  if nomNameOfTy(t) != "" { return nomNameOfTy(m) != nomNameOfTy(t) }
+  if nomNameOfTy(t) != "" { return brandsApart(nomNameOfTy(m), nomNameOfTy(t)) }
   if isNullTy(m) || isNullTy(t) || i32ListHas(path, t) { return false }
   const tt = tyAt(t)
   if tt is TyNullable {
@@ -6645,7 +6684,7 @@ function isTestMemberBrandApart(m: i32, t: i32, path: i32[]): boolean {
 // Whether leaf types `m` and `t` differ by a brand: at the top, or one structure whose brands
 // disagree at some depth.
 function isTestLeafBrandsApart(m: i32, t: i32): boolean {
-  if nomNameOfTy(m) != nomNameOfTy(t) { return true }
+  if brandsApart(nomNameOfTy(m), nomNameOfTy(t)) { return true }
   // A part still open is not decided apart: its fill may be the brand.
   if tyHasHole(m) || tyHasHole(t) || tyHasTyVar(m) || tyHasTyVar(t) {
     return false
@@ -6673,7 +6712,10 @@ export function isTestMeetOf(objTy: i32, chkTy: i32, variant: string): i32 {
 // `obj` can be; `chk` itself when none is dropped, or every one (the test is then decided never),
 // or when `chk` is a brand, which is judged whole.
 function isTestHeldMembers(obj: i32, chk: i32): i32 {
-  if obj < 0 || chk < 0 || chk >= T.tys.length || nomNameOfTy(chk) != "" {
+  if obj < 0
+    || chk < 0
+    || chk >= T.tys.length
+    || newBrandName(nomNameOfTy(chk)) {
     return chk
   }
   const ct = tyAt(chk)
@@ -6779,7 +6821,7 @@ function tyBrandsDiffer(a: i32, b: i32, path: i32[]): boolean {
   if a == b || a < 0 || b < 0 || a >= T.tys.length || b >= T.tys.length {
     return false
   }
-  if nomNameOfTy(a) != nomNameOfTy(b) { return true }
+  if brandsApart(nomNameOfTy(a), nomNameOfTy(b)) { return true }
   let i = 0
   while i + 1 < path.length {
     if path[i] == a && path[i + 1] == b { return false }
