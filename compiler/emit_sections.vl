@@ -19,6 +19,7 @@ import {
 import { genericAliasFeOf, genericAliasNote } from "./generic_alias"
 import { tplIntHoleArg, tplIntoDecl, tplIntoSlot } from "./tpl_hole"
 import { irNamedSlots, irValueSlots } from "./ir_callgraph"
+import { memberOfSlot } from "./ir_fnrep"
 import { elabSlotRefusedKey } from "./emit_elab"
 import { refusedInstBody } from "./trap_build"
 import { fnrepLeafIdAt } from "./fnrep_decided"
@@ -126,13 +127,12 @@ import {
   irDeclineRefusalFor,
   irDeclinedFor,
   irFnrepDecideOnce,
+  irKeptOf,
   irPrebuildFn,
   irPrebuildReset,
   irPrebuildStart,
   irRebuildBegin,
   irRebuildEnd,
-  irKeptOf,
-  thunkConvertedMembers,
   irRebuildLost,
   irShadowBegin,
   irStartKept,
@@ -140,6 +140,7 @@ import {
   irThunkDemands,
   letMapHeldTy,
   rowRep,
+  thunkConvertedMembers,
   thunkMembersTaken,
 } from "./ir_build"
 import {
@@ -573,18 +574,18 @@ import {
   fnDispNames,
   fnIdx,
   fnIdxEnd,
+  fnIdxQuiet,
   fnIndexBySid,
   fnIsDead,
-  fnIdxQuiet,
   fnIsUnbuilt,
   fnLiveSet,
-  fnUnbuiltSet,
   fnMemAddrFoldCount,
   fnNestUsed,
   fnParent,
   fnStmts,
   fnStmtsPosOf,
   fnTableSlot,
+  fnUnbuiltSet,
   fnUses,
   fnUsesForStart,
   fnUsesNone,
@@ -8109,6 +8110,15 @@ function prebuildFns(n: i32) {
   // in index order, again until nothing new is named.
   const want = if gInstShadow == 0 { builtReachRoots(n) } else { filledFlags(n, true) }
   const stemSlots: {[string]: i32[]} = Map()
+  // The slots minted from each node: a lambda's lifted function, a nested declaration's.
+  const mintedFrom: {[i32]: i32[]} = Map()
+  for fe in 0 until n {
+    const o = reachFirstOrigin(fnStmts[fe])
+    const src = if o >= 0 { o } else { fnStmts[fe] }
+    const have = mintedFrom[src] ?? []
+    have.push(fe)
+    mintedFrom[src] = have
+  }
   for fe in 0 until n {
     const fd = nodeAt(fnStmts[fe])
     const k = if fd is FuncDecl { dfeNameStem(fd.fnName) } else { "" }
@@ -8118,7 +8128,22 @@ function prebuildFns(n: i32) {
       stemSlots[k] = have
     }
   }
+  // A value's class is also FNREP's member unit (`memberOfSlot`): an instance of a lambda made in
+  // a clone shares its template lambda's unit under another lifted name.
+  const declClass: {[i32]: i32[]} = Map()
+  for fe in 0 until n {
+    const d = memberOfSlot(fe)
+    const have = declClass[d] ?? []
+    have.push(fe)
+    declClass[d] = have
+  }
   const built = filledFlags(n, false)
+  // A root the top-level statements name may be used there as a value: it names its class.
+  for ci in 0 until n {
+    if want[ci] {
+      for w in declClass[memberOfSlot(ci)] ?? [] { want[w] = true }
+    }
+  }
   let more = true
   while more {
     more = false
@@ -8142,10 +8167,13 @@ function prebuildFns(n: i32) {
                 const fv = nodeAt(fnStmts[v])
                 const stem = if fv is FuncDecl { dfeNameStem(fv.fnName) } else { "" }
                 for w in stemSlots[stem] ?? [] { named.push(w) }
+                for w in declClass[memberOfSlot(v)] ?? [] { named.push(w) }
               }
             }
           }
-          for w in valueReadSlots(fnStmts[ci], stemSlots) { named.push(w) }
+          for w in valueReadSlots(fnStmts[ci], stemSlots, mintedFrom) {
+            named.push(w)
+          }
           for s in named {
             if s >= 0 && s < n && !want[s] {
               want[s] = true
@@ -8172,8 +8200,13 @@ let gReachComputed = false
 // The stub an unreached body is written as: size 3, no locals, unreachable, end.
 const STUB_ENTRY: u8[] = [3, 0, 0, 0x0b]
 
-// The slots of every function the body of `fnIx` reads by name other than as a direct callee.
-function valueReadSlots(fnIx: i32, stemSlots: {[string]: i32[]}): i32[] {
+// The slots of every function the body of `fnIx` reads by name other than as a direct callee, and
+// of every function minted from a node in it (a lambda, a nested declaration), with its class.
+function valueReadSlots(
+  fnIx: i32,
+  stemSlots: {[string]: i32[]},
+  mintedFrom: {[i32]: i32[]},
+): i32[] {
   const fn = nodeAt(fnIx)
   if !(fn is FuncDecl) || fn.fnBody < 0 { return [] }
   const callee: {[i32]: boolean} = Map()
@@ -8186,6 +8219,13 @@ function valueReadSlots(fnIx: i32, stemSlots: {[string]: i32[]}): i32[] {
     if nd is Call { callee[nd.callFn] = true }
     if nd is Ident && !callee.has(at) {
       for w in stemSlots[dfeNameStem(nd.identName)] ?? [] { out.push(w) }
+    }
+    for w in mintedFrom[at] ?? [] {
+      const fw = nodeAt(fnStmts[w])
+      if fw is FuncDecl {
+        for x in stemSlots[dfeNameStem(fw.fnName)] ?? [] { out.push(x) }
+      }
+      out.push(w)
     }
     nodeChildrenPush(at, todo)
   }
@@ -8243,7 +8283,9 @@ function builtReachRoots(n: i32): boolean[] {
   for fe in 0 until n {
     const d = fnStmts[fe]
     const o = reachFirstOrigin(d)
-    if !reachFirstSeen(d) && (o < 0 || inTop.has(o)) { dfeReach(live, work, fe) }
+    if !reachFirstSeen(d) && (o < 0 || inTop.has(o)) {
+      dfeReach(live, work, fe)
+    }
   }
   for x in exportTargetSlots() { dfeReach(live, work, x) }
   for st in startStmts { dfeScan(st, -1, live, work, byName, slotOf) }
@@ -8303,8 +8345,11 @@ function rebuildNamesBuilt(cis: i32[]) {
       if fnIsUnbuilt(s) {
         emitSoftFail = false
         emitFail(
-          "internal compiler error: the rebuild of `" + fnSymName(ci) + "` names `"
-            + fnSymName(s) + "`, which the built reach left unbuilt",
+          "internal compiler error: the rebuild of `"
+            + fnSymName(ci)
+            + "` names `"
+            + fnSymName(s)
+            + "`, which the built reach left unbuilt",
         )
       }
     }
@@ -8317,7 +8362,9 @@ function rebuildNamesBuilt(cis: i32[]) {
 // bodies are built at their claims.
 function prebuildAgain(cis: i32[]) {
   for ci in cis {
-    if ci < 0 || ci >= fnStmts.length || fnIsDead(ci) || fnIsUnbuilt(ci) { continue }
+    if ci < 0 || ci >= fnStmts.length || fnIsDead(ci) || fnIsUnbuilt(ci) {
+      continue
+    }
     const sw = instSwitched.get(ci) ?? []
     if sw.length != 3 { prebuildClone(fnStmts[ci], ci) }
     else if !instHeaderBuild(fnStmts[ci], ci, sw, "") { irRebuildLost(ci) }
@@ -8781,7 +8828,9 @@ function buildCodePayload(
     const rows = emitFnSpanStart.length
     // An unbuilt slot keeps its index as a stub.
     const entry: u8[] = []
-    if fnIsUnbuilt(ci) { for b in STUB_ENTRY { entry.push(b) } }
+    if fnIsUnbuilt(ci) {
+      for b in STUB_ENTRY { entry.push(b) }
+    }
     if !fnIsUnbuilt(ci) && emitSlotCode(entry, ci) < 0 { return -1 }
     placeCodeEntry(codePayload, entry, rows, fnStmts[ci], ci, 0, "")
     ci = ci + 1
