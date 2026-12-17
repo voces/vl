@@ -129,7 +129,7 @@ side effects back. The flags involved:
 | `cstrProbe` | a probe that adjudicates constraints | 4 / 2 |
 | `monoRecheckDepth` | mono's instance re-check | 17 / 1 |
 
-The rollbacks use 8 exported site sets over 23 one-bit families. `PRB_TABLES` lists 145 tables, and
+The rollbacks use 8 exported site sets over 23 one-bit families. `RB_FAMILIES` lists every table they roll back, and
 a table missing from a mask is a silent stale-state bug (review §4.2).
 
 ## 2. The interface
@@ -344,7 +344,7 @@ capability matrices whose names hold `hole` or `infer` (224 templates, §A.6) lo
 | `hole*` functions in other `check_*.vl` | 148 functions, about 2,300 lines | S5, partly |
 | derived-hole resolution at the pin (`substHoleTy`'s `HD_*` arms, `holeShape*`, `holeMap*`) | part of 6,462 lines | S3, S5 |
 | `paramSolveProbe`, `cstrProbe` and their re-checks (`RB_SOLVE`, `RB_CSTR_PROBE`) | 10 reads, 2 site sets | S7 |
-| `PRB_TABLES` entries for the retired tables | of 145 | S2, S5 |
+| `RB_FAMILIES` entries for the retired tables | of the registry | S2, S5 |
 
 The functions matching `/hole|cstr|demand|pin|^hd|coal/i` across `check_*.vl` total 15,334 lines,
 which is an upper bound on what L2 touches. Not all of it deletes:
