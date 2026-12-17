@@ -6,7 +6,9 @@
 
 **Invariant.** Every module-level table of the compiler is released at the entry of the first
 phase after the last phase of the running entry that can read it, through the one registry that
-resets it per compile, and a read of a released table traps in every build.
+resets it per compile, and a read of a released table traps in every build. Built today: a table is
+released only when a per-compile reset (the prologue or an emit pass) already clears it and no
+query export reads it; a read of a released table gives its initial value, not a trap.
 
 ## Prevents by construction
 
@@ -104,6 +106,10 @@ savings of both, and the arithmetic are
 
 ## How it is checked
 
+- **Per-compile reset.** The generator releases a table only when `emitter-state-audit.vl --names`
+  classifies it as cleared by the prologue or a pass (the audit ignores the generated blocks), so a
+  release never empties state the next compile would have kept; a table with a `post-build` or `lsp`
+  reader is never released, because such an export may run on the instance after a compile.
 - **Static lifetimes.** The lifetime is the last phase whose static call graph reaches a reader,
   so it is right for every input, not only the inputs a corpus covers. A refresh whose
   generated functions differ from the committed ones fails (`phase-release.vl --check`, in the
@@ -132,8 +138,9 @@ registry (steps 2 to 4) waits on those re-entries being deleted, which are steps
 deletion would release. The measurements and the cut list are
 [`arch-perf-2026-12.md`](../../internals/arch-perf-2026-12.md) §12.
 
-Gaps today: tables owned by modules `emit_sections` cannot import (the driver, the optimizer
-passes, `format`, `cli`) and tables that are not initialised `[]` or `Map()` are not released;
+Gaps today: tables owned by modules the driver reaches before `emit_sections` release at the driver's
+entry to `emitProgram` (`phase_release_top.vl`, phase 5 only); tables whose reset is not the prologue
+or a pass, and tables not initialised `[]` or `Map()`, are not released;
 the phase entry functions are a list in the generator, which refuses to run when a name in it
 matches no function, until the release calls become the boundaries it reads; the field names of `P`
 come from its declaration, checked against the struct type's field count and each field's kind,
