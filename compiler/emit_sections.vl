@@ -8121,7 +8121,7 @@ function prebuildFns(n: i32) {
   }
   for fe in 0 until n {
     const fd = nodeAt(fnStmts[fe])
-    const k = if fd is FuncDecl { dfeNameStem(fd.fnName) } else { "" }
+    const k = if fd is FuncDecl { classStem(fd.fnName) } else { "" }
     if k != "" {
       const have = stemSlots[k] ?? []
       have.push(fe)
@@ -8138,6 +8138,19 @@ function prebuildFns(n: i32) {
     declClass[d] = have
   }
   const built = filledFlags(n, false)
+  // Every name the top-level statements spell names its class, a superset like their scan.
+  const topWalk: i32[] = []
+  for st in startStmts { topWalk.push(st) }
+  for st in globalStmts { topWalk.push(st) }
+  while topWalk.length > 0 {
+    const at = topWalk.pop() ?? -1
+    if at < 0 || at >= P.nodes.length { continue }
+    const nd = nodeAt(at)
+    if nd is Ident {
+      for w in stemSlots[classStem(nd.identName)] ?? [] { want[w] = true }
+    }
+    nodeChildrenPush(at, topWalk)
+  }
   // A root the top-level statements name may be used there as a value: it names its class.
   for ci in 0 until n {
     if want[ci] {
@@ -8165,7 +8178,7 @@ function prebuildFns(n: i32) {
             for v in irValueSlots(f) {
               if v >= 0 && v < n {
                 const fv = nodeAt(fnStmts[v])
-                const stem = if fv is FuncDecl { dfeNameStem(fv.fnName) } else { "" }
+                const stem = if fv is FuncDecl { classStem(fv.fnName) } else { "" }
                 for w in stemSlots[stem] ?? [] { named.push(w) }
                 for w in declClass[memberOfSlot(v)] ?? [] { named.push(w) }
               }
@@ -8218,18 +8231,35 @@ function valueReadSlots(
     const nd = nodeAt(at)
     if nd is Call { callee[nd.callFn] = true }
     if nd is Ident && !callee.has(at) {
-      for w in stemSlots[dfeNameStem(nd.identName)] ?? [] { out.push(w) }
+      for w in stemSlots[classStem(nd.identName)] ?? [] { out.push(w) }
     }
     for w in mintedFrom[at] ?? [] {
       const fw = nodeAt(fnStmts[w])
       if fw is FuncDecl {
-        for x in stemSlots[dfeNameStem(fw.fnName)] ?? [] { out.push(x) }
+        for x in stemSlots[classStem(fw.fnName)] ?? [] { out.push(x) }
       }
       out.push(w)
     }
     nodeChildrenPush(at, todo)
   }
   return out
+}
+
+// The class key of function name `name`: its stem before the first `$` (`dfeNameStem`), or, for
+// a name that starts with `$` (a compiler-minted forwarder), the name without its instance
+// suffixes (`$1`, `$2`, …).
+function classStem(name: string): string {
+  const k = dfeNameStem(name)
+  if k != "" { return k }
+  let end = name.length
+  let i = name.length - 1
+  while i > 0 {
+    const c = name.charCodeAt(i)
+    if c == 36 { end = i }
+    else if c < 48 || c > 57 { break }
+    i = i - 1
+  }
+  return name.slice(0, end)
 }
 
 // `n` flags, each `v`.
@@ -8258,7 +8288,7 @@ function builtReachRoots(n: i32): boolean[] {
     slotOf[d] = fe
     const fn = nodeAt(d)
     if !(fn is FuncDecl) { return filledFlags(n, true) }
-    const k = dfeNameStem(fn.fnName)
+    const k = classStem(fn.fnName)
     if k != "" {
       const have = byName[k] ?? []
       have.push(fe)
