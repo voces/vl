@@ -1054,7 +1054,6 @@ print(names(p)) // prints ab
 ```
 
 ```vl
-// diverges: D19809
 function zero<T>(): T {
   return match T {
     i32 => 0
