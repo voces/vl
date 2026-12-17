@@ -1,65 +1,69 @@
 // `ov_pick.vl` — whether a function's instances are keyed by their pins' declared names: its body
 // holds a per-instance pick (`ovPickFns`), names a function whose instances are so keyed, or
 // encloses one, so each instance reaches its own type's operator (functions.md T9.1).
-import { FuncDecl, Ident, P, nodeAt, ovPickFns, ovPickGen } from "./ast"
+import {
+  FuncDecl,
+  Ident,
+  P,
+  nodeAt,
+  ovPickBuiltAt,
+  ovPickClosed,
+  ovPickFns,
+} from "./ast"
 import { recEnclosingFn } from "./check_fit_rules"
 import { identDeclOf } from "./symbols"
-
-// The closure of `ovPickFns`, and the program generation and entry count it was built from.
-let ovPickClosed: {[i32]: boolean} = Map()
-let ovPickBuiltAt = -1
-let ovPickBuiltGen = -1
 
 // Whether `decl`'s instances are keyed apart by their pins' declared names.
 export function ovPickOf(decl: i32): boolean {
   const n = ovPickFns.keys().length
   if n == 0 { return false }
-  if n != ovPickBuiltAt || ovPickGen != ovPickBuiltGen {
+  if n != ovPickBuiltAt {
     ovPickBuild()
     ovPickBuiltAt = n
-    ovPickBuiltGen = ovPickGen
   }
   return ovPickClosed[decl] ?? false
 }
 
-// Marks `d` and every function enclosing it; true when any was new.
-function ovPickMark(d: i32): boolean {
-  let grew = false
+// Marks `d` and every function enclosing it, each newly marked one onto `work`.
+function ovPickMark(d: i32, work: i32[]) {
   let f = d
   while f >= 0
     && f < P.nodes.length
     && nodeAt(f) is FuncDecl
     && !(ovPickClosed[f] ?? false) {
     ovPickClosed[f] = true
-    grew = true
+    work.push(f)
     f = recEnclosingFn(f)
   }
-  return grew
+  return 0
 }
 
 // Builds the closure: each picking function, its enclosers, and every function whose body names
-// a marked function (a call, an alias, a value handed on), to a fixpoint.
+// a marked function (a call, an alias, a value handed on). One scan of the names, then a worklist.
 function ovPickBuild() {
   ovPickClosed = Map()
-  for d in ovPickFns.keys() {
-    if ovPickFns[d] ?? false { ovPickMark(d) }
-  }
-  let grew = true
-  while grew {
-    grew = false
-    let ix = 0
-    while ix < P.nodes.length {
-      const n = nodeAt(ix)
-      if n is Ident {
-        const c = identDeclOf(ix)
-        if c >= 0
-          && (ovPickClosed[c] ?? false)
-          && ovPickMark(recEnclosingFn(ix)) {
-          grew = true
-        }
+  const users: {[i32]: i32[]} = Map()
+  let ix = 0
+  while ix < P.nodes.length {
+    if nodeAt(ix) is Ident {
+      const c = identDeclOf(ix)
+      const f = if c >= 0 && c < P.nodes.length && nodeAt(c) is FuncDecl { recEnclosingFn(ix) } else { -1 }
+      if f >= 0 {
+        const us = users[c] ?? []
+        us.push(f)
+        users[c] = us
       }
-      ix = ix + 1
     }
+    ix = ix + 1
+  }
+  const work: i32[] = []
+  for d in ovPickFns.keys() {
+    if ovPickFns[d] ?? false { ovPickMark(d, work) }
+  }
+  let i = 0
+  while i < work.length {
+    for f in users[work[i]] ?? [] { ovPickMark(f, work) }
+    i = i + 1
   }
   return 0
 }
