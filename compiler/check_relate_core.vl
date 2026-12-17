@@ -13925,6 +13925,80 @@ function bgWidensDeclaredParam(have: i32, atIx: i32): boolean {
   return tyAt(have) is TyVar && tyParamOfInnermostBody(have)
 }
 
+// Binds generic signature `sig`'s type variables where a function value of it lands at a
+// destination: at each parameter pin of `pTys` (a negative pin binds nothing), then at result
+// pin `ret` (-1 none) for the variables no parameter bound. One binder for every reader (T8.3).
+export function bindGenAtSig(
+  sig: i32,
+  pTys: i32[],
+  ret: i32,
+  names: string[],
+  tys: i32[],
+) {
+  const f = if sig >= 0 && sig < T.tys.length { tyAt(sig) } else { null }
+  if !(f is TyFunc) { return 0 }
+  let i = 0
+  while i < f.fnParamTypes.length && i < pTys.length {
+    bindGenWalk(f.fnParamTypes[i], pTys[i], names, tys)
+    i = i + 1
+  }
+  bindGenResult(f.fnRet, ret, names, tys)
+  return 0
+}
+
+// `bindGenAtSig`'s result step: binds each type parameter of result type `fr` at pin `ret` that
+// `names` does not already bind; an inference hole is decided by its base and an allocation by its
+// site, never by a result.
+export function bindGenResult(fr: i32, ret: i32, names: string[], tys: i32[]) {
+  if fr < 0 || ret < 0 { return 0 }
+  const rn: string[] = []
+  const rt: i32[] = []
+  bindGenWalk(fr, ret, rn, rt)
+  let i = 0
+  while i < rn.length && i < rt.length {
+    if !strListHas(names, rn[i])
+      && rn[i].slice(0, 1) != "?"
+      && rn[i].slice(0, 4) != "$al." {
+      names.push(rn[i])
+      tys.push(rt[i])
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+// Whether an instance binding `kn` to `kt` binds each type parameter of signature `sig` that result
+// pin `ret` binds and parameter pins `pTys` leave unbound (`bindGenAtSig`) as `ret` does. True for
+// an open or absent `ret`, and for a signature not of `pTys`' arity.
+export function bindGenTakesRet(
+  sig: i32,
+  pTys: i32[],
+  ret: i32,
+  kn: string[],
+  kt: i32[],
+): boolean {
+  const f = if sig >= 0 && sig < T.tys.length { tyAt(sig) } else { null }
+  if !(f is TyFunc)
+    || f.fnParamTypes.length != pTys.length
+    || ret < 0
+    || tyHasTyVar(ret)
+    || tyHasHole(ret) {
+    return true
+  }
+  const n: string[] = []
+  const t: i32[] = []
+  bindGenAtSig(sig, pTys, -1, n, t)
+  const n0 = n.length
+  bindGenResult(f.fnRet, ret, n, t)
+  let i = n0
+  while i < n.length {
+    const have = bindOf(kn, kt, n[i])
+    if have < 0 || !tySame(widenLitTy(have), widenLitTy(t[i])) { return false }
+    i = i + 1
+  }
+  return true
+}
+
 // Generic call-site binding, deep: walks an expected parameter type against the argument's
 // actual type and binds every `TyVar` leaf on first use. Later uses are checked by the caller
 // against the substituted expected type, so disagreeing uses still error. Nested positions

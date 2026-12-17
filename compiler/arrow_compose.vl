@@ -191,9 +191,35 @@ export function arrowComposeStateReset() {
   return 0
 }
 
-// An instance composes the call rows its function owns and nothing else, so one owning none adds
-// nothing until a row reaches it (`acEnqueue`).
-function acHasRows(fd: i32): boolean { return (acRowsIn[fd] ?? []).length > 0 }
+// An instance composes the call rows its function owns and the calls it makes through a value
+// (`acInstFacts`), so one owning neither adds nothing until a row reaches it (`acEnqueue`).
+function acHasRows(fd: i32): boolean {
+  return (acRowsIn[fd] ?? []).length > 0 || acMakesValueCall(fd)
+}
+
+// Whether call `c` goes through a value, no named function: `acInstFacts` composes its facts.
+function acValueCall(c: Call): boolean {
+  return identFnDeclOf(parenPeelIx(c.callFn)) < 0
+}
+
+// Whether function `fd`'s body, a lambda or nested function in it included, makes a call through a
+// value; an intrinsic callee (`print`) has no declaration and composes no fact.
+function acMakesValueCall(fd: i32): boolean {
+  const f = nodeAt(fd)
+  if !(f is FuncDecl) || f.fnBody < 0 { return false }
+  const xs: i32[] = [f.fnBody]
+  while xs.length > 0 {
+    const x = xs.pop() ?? -1
+    if x < 0 || x >= P.nodes.length { continue }
+    const n = nodeAt(x)
+    if n is Call && acValueCall(n) {
+      const cx = parenPeelIx(n.callFn)
+      if !(acAt(cx) is Ident) || identDeclOf(cx) >= 0 { return true }
+    }
+    for c in nodeChildren(x) { xs.push(c) }
+  }
+  return false
+}
 
 // Builds the composed instances and their facts from the call rows the last check left.
 export function arrowComposeBuild(rootIx: i32): i32 {
@@ -618,7 +644,7 @@ function acInstFacts(q: i32) {
     // The module's own functions are instances of their own; a function nested in a body is
     // typed under its encloser's binding, as a lambda is.
     if hn is FuncDecl && x != d && d < 0 && hn.fnName != "" { continue }
-    if hn is Call && identFnDeclOf(parenPeelIx(hn.callFn)) < 0 {
+    if hn is Call && acValueCall(hn) {
       const ct = acSubst(
         nodeTyIxOf(fnTagEtaValue(parenPeelIx(hn.callFn))),
         acCurNames,

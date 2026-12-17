@@ -80,7 +80,8 @@ lowered:
    where the lambda has one env layout. A slot is a unit of a key where it resolves to the key and
    is the key's declaration emitted. A creation capturing nothing is its declaration's unit at any
    signature (`compiler/ir_fnrep.vl:creationUnitAt`); a creation lifted into a keyed instance's
-   frame takes its declaration's key under that instance (`keyedUnitOf`), and a capturing creation
+   frame takes its declaration's key under that instance at its parameter and result types
+   (`keyedUnitOf`), and a capturing creation
    is its lambda's unit there that takes the creation's environment: one env layout, and either no
    encloser with keyed instances or a unit lifted into the same instance's frame (`sharesEnv`,
    `compiler/env_share.vl:envShareable`). "Capturing nothing" is read from the creation record, not the
@@ -368,7 +369,8 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     `thunkMembersTaken`. Entries close there (`fnrepConvsSeal`): after it one is only found, and a
     missing one is an internal compiler error.
   - `compiler/arrow_compose.vl:arrowComposeBuild`: the composed facts, at the check: each instance
-    the check closes, keyed by the elaboration's key routine (`emit_elab.vl:elabCanon`, through
+    the check closes (a module function once it owns a call row, makes a call through a value
+    (`acValueCall`), or a row reaches it), keyed by the elaboration's key routine (`emit_elab.vl:elabCanon`, through
     `arrow_compose.vl:arrowKeyBinding`), and per instance each call it makes through a set with
     each member's result there, into `compiler/check_arrow_facts.vl`'s composed table. A set it cannot follow is left open
     (`arrowComposedOpenNote`). Per instance it joins what each place holds over a union-find of
