@@ -267,8 +267,13 @@ Each step is one PR with `Spec:` and `Architecture:` lines.
    row prints what the site printed, so the corpus oracle's
    pinned outputs prove the migration byte-identical with no baseline written. Cost: one text
    pass, one `vl type` per site whose argument is not a plain string, number or `boolean`, and
-   one `vl check` of each rewritten file, about 6 ms of CPU a file measured over 400 corpus files,
-   so a few CPU-minutes for the tree. `std/io.vl`'s comments that name `print` are rewritten in the
+   one `vl check` of each rewritten file, about 70 CPU-minutes for the tree, almost all of it the
+   check of the `std:io` each file imports.
+   **Precondition (coordinator ruling, 2026-12-17):** step 2 lands only once a program importing
+   `std:io` compiles at about the cost of one calling `print`. Why: every corpus and test program
+   imports it after the migration, and #13332's CI ran its corpus shards 3 to 6 times longer; the
+   cost is in elaborating and emitting the reached std (lazy check removes 3 to 8%), so the fix is
+   the per-module cache of #13283. `std/io.vl`'s comments that name `print` are rewritten in the
    same PR. Spec: [io-spec](io-spec.md).
 3. **Byte sinks** (built). The native host's sinks and the JS loader's take bytes, so ill-formed
    UTF-8 reaches the OS as written and the loader no longer ends a partial line.
