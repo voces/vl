@@ -141,7 +141,8 @@ without the import, and almost none of it is demanded code.
 **Mechanism.** One registry is the pass: `lazyPass(fn)` in `compiler/lazy_check.vl` runs `fn` over
 every live body now and over each body `lazyDemand` releases later, before it is queued. A pass
 with per-body work has no whole-arena loop of its own and no pruned branch; the live iterator
-(`liveKidsPush`, `liveNodeNext` in `compiler/symbols.vl`) is reachable only through it. A pass
+(`liveKidsPush`, `liveNodeNext` in `compiler/symbols.vl`) is reachable only through it, and
+`arena-scan-outside-pass` (`compiler/lint.vl`) refuses either outside `lazy_check.vl`. A pass
 that runs after the last re-check (`checkProgramAgain`, `checkProgramResumed`) and the drop reads
 only bodies the check demanded, so it walks the live view and registers nothing: a demand after
 pass 2 is already an internal error.
@@ -157,11 +158,12 @@ that body.
 - `lowerResolved` and `shapeDeclsDetach` mint nodes and run before any table is sized (D1991); a
   registry entry may not mint, so lowering stays eager.
 - Pass 2 runs again at each re-check, each with its own drain, so a pass that runs between re-checks
-  (the place-signature pins, `fnTagDecide`) joins only once it keeps nothing across a re-check.
+  (the place-signature pins, `fnTagDecide`, the A20 return walk, whose `defaultInferredRet` settles
+  types) joins only once it keeps nothing across a re-check.
 
 **Steps.** S1: the passes after the last re-check (`elabRun`, `anyLitUnionUsed`, the
-function-value maker rows, the A20 return walk) walk the live view; the lint is unchanged. S2:
-`lazyPass` and the per-body passes. S3: each step reports the `PI` probe, a `std:io` batch and
+function-value maker rows) walk the live view; the lint is unchanged. S2: `lazyPass`, the
+per-body passes, and the lint refusing the live iterator outside it. S3: each step reports the `PI` probe, a `std:io` batch and
 the L2 self-compile fuel; the capability probes do not move.
 
 ## Open questions
