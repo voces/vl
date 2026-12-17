@@ -918,6 +918,16 @@ Full entry: [open-rulings.md at `0136e6f99b47`, line 1811](https://github.com/vo
 
 Full entry: [open-rulings.md at `0136e6f99b47`, line 1817](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L1817).
 
+### `lazy-dependency-check` — may the compiler skip checking code a program never reaches? — RULED 2026-12-17 by the owner: yes
+
+Ruled by the owner, given to the coordinator in its session: early "tree-shaking" before the check
+is wanted because it benefits every user. A function body nothing reaches need not be checked, and
+an imported module whose only users are unreached functions need not be loaded (module A defines
+`f1` and `f2`, `f1` alone imports B, a program using only `f2` ignores B). Illegal code in an
+unreached body passing the check is accepted. The reach must still over-approximate: anything the
+program can call, including a call the compiler chooses by type, is checked. Scope, the spec rule
+and the mechanism are the coordinator's to set (D19758, D19759).
+
 ### `getF32At(base, length, i)` — SHIPPED 2026-08-24; the standing recommendation against it rested on a premise that had since been refuted
 
 Full entry: [open-rulings.md at `0136e6f99b47`, line 1835](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L1835).
