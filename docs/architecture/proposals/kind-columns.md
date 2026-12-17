@@ -43,9 +43,10 @@ Measured (the table-size instrument, at the payload entry): 20 node-arena-sized 
    inverse (one `i32[]` over `Ident`s, 3 MiB) or a node-order loop; `srcDeclOf`. Producers:
    `identDeclSet`, `lcSrcNote`.
 5. **Later groups.** The declaration tables (`LetDecl | Param | FuncDecl | LoopVar`, about 190k) take a
-   `DeclOrd` the same way; the no-usable-kind tables (`ufcsSiteTo`, `arrLitCommitName`,
-   `astPruned`, `cwIxUpAux`, `nodeBoxTyIx`, `nodeRepTyIx`) are one keyed `Col` of ix to a packed
-   row, since each has at most 37k entries.
+   `DeclOrd` the same way; the no-usable-kind tables (`astPruned`, `cwIxUpAux`, `nodeBoxTyIx`,
+   `nodeRepTyIx`) are one keyed `Col` of ix to a packed row, since each has at most 37k entries.
+   The string ones (`ufcsSiteTo`, `arrLitCommitName`, `optCallRetName`) are `{[i32]: string}` maps
+   whose rollback is one `(id, key, old)` undo row, `undoSetStrMap`; an absent key reads `""`.
 
 Expected effect (estimates, not part of the invariant): the Ident group goes from about 18.6 MiB
 to about 6 MiB; the decl group saves about 37 MiB; the keyed group, now with the two narrowed
