@@ -64,7 +64,8 @@ import {
 } from "./ast"
 import { fbDrop, fbRefNullNone } from "./emit_bytes"
 import { coerceKindAt, recCopyRowAt } from "./emit_plan_coerce"
-import { RNullable, repNodeAt, scalarTagOfKind } from "./emit_rep"
+import { RNullable, nullValKind, repNodeAt, scalarTagOfKind } from "./emit_rep"
+import { arrElemIsNulBoolAt, arrElemIsNullUnitAt } from "./emit_lit_atoms"
 import { storageReadEnter, storageReadLeave } from "./emit_elab"
 import {
   OImm,
@@ -136,6 +137,7 @@ import {
   arrSlicePlanOf,
   arrSliceTail,
   atomArmBoxTail,
+  boxNullNew,
   catWidenTail,
   clearLenTail,
   clearPlanOf,
@@ -666,16 +668,19 @@ function lowerMapFilter(r: RMapFilter): i32 {
 }
 
 // How the current loop delivers each element to its callback: a `null[]` element as the bottom
-// ref (`mfNulUnit`, set by `mfLoopTail`), a raw scalar at the atom kind it is boxed at, else -1.
+// ref (`mfNulUnit`, set by `mfLoopTail`), a raw scalar at the atom kind it is boxed at (a `null[]`
+// element as the null box), else -1.
 let mfNulUnit = false
 let mfBoxKind = -1
 
 // The atom kind plan `p`'s raw scalar element is boxed at, where its callback's signature takes
 // the parameter as a union box: the instance's slot is narrower than the callback's parameter.
 function mfBoxKindOf(p: MfPlan, fnIx: i32): i32 {
-  if p.mfSrc.srcElemRef { return -1 }
+  if p.mfSrc.srcElemRef || arrElemIsNulBoolAt(p.mfRecv, fnIx) { return -1 }
   const ek = scalarListElemKind(p.mfRecv, fnIx)
-  const ak = if ek == "i32" {
+  const ak = if arrElemIsNullUnitAt(p.mfRecv, fnIx) {
+    nullValKind()
+  } else if ek == "i32" {
     if listElemIsBool(p.mfRecv, fnIx) { 1 } else { 0 }
   } else if ek == "i64" {
     3
@@ -699,7 +704,9 @@ function mfBoxKindOf(p: MfPlan, fnIx: i32): i32 {
 
 // Before the element: the tag of the box it is delivered in.
 function mfElemHead() {
-  if mfBoxKind >= 0 { fbI32Const(scalarTagOfKind(mfBoxKind)) }
+  if mfBoxKind >= 0 && mfBoxKind != nullValKind() {
+    fbI32Const(scalarTagOfKind(mfBoxKind))
+  }
   return 0
 }
 
@@ -709,7 +716,12 @@ function mfElemTail() {
     fbDrop()
     fbRefNullNone()
   }
-  if mfBoxKind >= 0 { atomArmBoxTail(mfBoxKind, true) }
+  if mfBoxKind == nullValKind() {
+    fbDrop()
+    boxNullNew()
+  } else if mfBoxKind >= 0 {
+    atomArmBoxTail(mfBoxKind, true)
+  }
   return 0
 }
 
