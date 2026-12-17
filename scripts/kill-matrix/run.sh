@@ -26,6 +26,7 @@
 # It edits compiler/ and build/vl-compiler.wasm in THIS checkout, so it refuses a dirty
 # compiler/, and nothing else may build or gate here while it runs. Never commit a mutant.
 set -u
+export VL_TEST_VERBOSE=1 # report.vl counts a file's tests from its `ok` lines
 cd "$(dirname "$0")/../.."
 ROOT=$PWD
 OUT="${TMPDIR:-/tmp}/vl-kill-matrix"
