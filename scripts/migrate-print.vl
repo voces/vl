@@ -42,6 +42,7 @@ const SKIP_DIRS = [
 ]
 const HOLE = "an interpolation hole is"
 const BATCH = 200
+const PAR = 4
 
 export type Edit = { at: i32, cut: i32, put: string }
 
@@ -500,28 +501,39 @@ let vlExe = "scripts/vl-host/target/release/vl"
 
 // One checker pass over `units`: a unit the hole refuses at a rewritten call takes that call's
 // repair, a unit refused in a way no repair keeps goes back to `orig`. Answers how many changed.
-function judge(units: Unit[]): i32 {
+function judge(units: Unit[], dir: string): i32 {
   const byPath: Map<string, i32> = Map()
+  const todo: string[] = []
   let i = 0
   while i < units.length {
     byPath[units[i].path] = i
+    if units[i].text != units[i].orig { todo.push(units[i].path) }
     i = i + 1
   }
-  let changed = 0
+  if todo.length == 0 { return 0 }
+  const jdir = joinPath(dir, "judge")
+  removeTree(jdir)
+  ensureDir(jdir)
+  let nb = 0
   let at = 0
-  while at < units.length {
-    const args = ["check", "--batch", "--json", "--skip-imports"]
-    let k = at
-    while k < units.length && k < at + BATCH {
-      if units[k].text != units[k].orig { args.push(units[k].path) }
-      k = k + 1
-    }
-    at = k
-    if args.length == 4 { continue }
-    const r = runProgram(vlExe, args)
-    if r is IoError { die("migrate-print: cannot run " + vlExe, 1) }
-    const outText = decodeUtf8Unchecked(r.stdout, 0, r.stdout.length)
-    for line in split(outText, "\n") {
+  while at < todo.length {
+    const part = todo.slice(at, at + BATCH)
+    const w = writeTextFile(joinPath(jdir, "b\{nb}.lst"), join(part, "\n") + "\n")
+    if w is IoError { die("migrate-print: cannot write the batch list", 1) }
+    nb = nb + 1
+    at = at + BATCH
+  }
+  // Batches run PAR at a time; each writes its own output file so no two interleave.
+  const script = "ls \{jdir}/b*.lst | xargs -P \{PAR} -I{} sh -c '\{vlExe} check --batch --json --skip-imports $(cat {}) > {}.out 2>/dev/null; true'"
+  const r = runProgram("sh", ["-c", script])
+  if r is IoError { die("migrate-print: cannot run " + vlExe, 1) }
+  let changed = 0
+  let b = 0
+  while b < nb {
+    const o = readTextFile(joinPath(jdir, "b\{b}.lst.out"))
+    b = b + 1
+    if o is IoError { die("migrate-print: no checker output for batch \{b - 1}", 1) }
+    for line in split(o, "\n") {
       if trim(line) == "" { continue }
       const j = parseJson(line)
       if !(j is { [string]: Json }) { continue }
@@ -785,7 +797,7 @@ for u in units {
   if w is IoError { die("migrate-print: cannot write " + u.path, 1) }
 }
 let round = 0
-while round < 4 && judge(units) > 0 { round = round + 1 }
+while round < 4 && judge(units, scratch) > 0 { round = round + 1 }
 
 let files = 0
 let sites = 0
