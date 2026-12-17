@@ -11,7 +11,8 @@ discharged at each closed call, and built per instance, the re-check and the IR 
 the arm, and the `infer` binding, the discharge records (slice 1c-1). A list `infer` or `string`
 arm reads its subject through the pattern, and a map or set `infer` arm dispatches (the arm
 bound). A field walk runs at each instance, once per field, each copy a key of the check and,
-from mono on, its own nodes (slice 1c-2a).
+from mono on, its own nodes (slice 1c-2a). A walk stores `r.[f] = v` into a record under
+construction of its type, and a record walk builds a value of it (slice 1c-2b).
 Such a function named as a value is discharged at the vector its delivery binds, and the shape
 calls in its body follow as a call's do. The rest is refused as not built yet. The staging paths, and the slice that
 removes each, are under [Staging](#staging).
