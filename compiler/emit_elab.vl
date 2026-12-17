@@ -523,6 +523,7 @@ import {
   assignable,
   bindGenAtSig,
   bindGenResult,
+  bindGenTakesRet,
   bindGenWalk,
   holeBodyRet,
   holeFnArgDecl,
@@ -5556,11 +5557,7 @@ function elabStoredRead(v: i32): boolean {
 // function with no type parameters returns.
 function elabDeliverAt(v: i32, t: i32) {
   const f = tyAt(t)
-  if f is TyFunc {
-    elabDeliverParams(v, f.fnParamTypes, f.fnRet, [])
-  } else {
-    0
-  }
+  if f is TyFunc { elabDeliverParams(v, f.fnParamTypes, f.fnRet, []) }
 }
 
 // `elabDeliverAt` for a function value called at parameter types `pts` and result pin `ret` (-1
@@ -8604,11 +8601,10 @@ function elabFnValueAt(v: i32, rec: i32[], at: i32) {
   elabLamProducerAt.push(at)
   // A named declaration is elaborated at each signature its producer is instanced at.
   if nodeAt(v) is Ident {
+    const d = identDeclOf(v)
     for sg in rec {
       const sf = tyAt(sg)
-      if sf is TyFunc {
-        elabEnqueueAtParams(identDeclOf(v), sf.fnParamTypes, sf.fnRet)
-      }
+      if sf is TyFunc { elabEnqueueAtParams(d, sf.fnParamTypes, sf.fnRet) }
     }
   }
   return 0
@@ -9749,9 +9745,6 @@ function elabStmtReadsOther(x: i32, par: i32, hk: i32): boolean {
 // where one is open or missing, `split` where two member results differ.
 type MintTys = { ok: boolean, tys: i32[], split: boolean }
 
-// Type variable bindings: names, and the type each is bound to.
-type ElabBinds = { names: string[], tys: i32[] }
-
 // How a member with no instance at a call's types gets one: not at all, a lambda's, or a hole
 // function's (D15647).
 const MINT_INST_LAMBDA = 1
@@ -9969,70 +9962,32 @@ export function elabDeclOnePin(d: i32): i32[] {
 }
 
 // The instance of declaration `d` that takes parameter types `pTys` and binds as result pin `ret`
-// (-1 none) does (`elabKeyTakesRet`); -1 for none.
+// (-1 none) does (`bindGenTakesRet`); -1 for none.
 export function elabMemberKeyAt(d: i32, pTys: i32[], ret: i32): i32 {
   const sig = if d >= 0 && d < P.nodes.length { nodeTyIxOf(d) } else { -1 }
   if sig < 0 || sig >= T.tys.length { return -1 }
   const f = tyAt(sig)
   if !(f is TyFunc) || f.fnParamTypes.length != pTys.length { return -1 }
-  const rp = elabRetPinBinds(sig, pTys, ret)
   let k = 0
   while k < ekDecl.length {
-    if ekDecl[k] == d && elabKeyTakesTys(k, f, pTys) && elabKeyTakesRet(k, rp) {
-      return k
-    }
+    if ekDecl[k] == d && elabKeyTakesTys(k, sig, pTys, ret) { return k }
     k = k + 1
   }
   return -1
 }
 
-// Whether instance `k`, of a declaration typed `f`, takes parameter types `pTys`.
-function elabKeyTakesTys(k: i32, f: TyFunc, pTys: i32[]): boolean {
+// Whether instance `k`, of a declaration of signature `sig`, takes parameter types `pTys` and,
+// where only the result names a variable, result `ret` (`bindGenTakesRet`).
+function elabKeyTakesTys(k: i32, sig: i32, pTys: i32[], ret: i32): boolean {
+  const f = tyAt(sig)
+  if !(f is TyFunc) { return false }
   let i = 0
   while i < pTys.length {
     const st = substTyDeep(f.fnParamTypes[i], ekNames[k], ekTys[k])
     if st < 0 || !tySameSealed(widenLitTy(st), pTys[i]) { return false }
     i = i + 1
   }
-  return true
-}
-
-// The bindings closed result pin `ret` makes of signature `sig`'s variables its parameter pins
-// `pTys` leave unbound (`bindGenAtSig`): names then types, one list each.
-function elabRetPinBinds(sig: i32, pTys: i32[], ret: i32): ElabBinds {
-  const out: ElabBinds = { names: [], tys: [] }
-  if ret < 0 || sig < 0 || !elabTyClosed(ret) { return out }
-  const n: string[] = []
-  const t: i32[] = []
-  bindGenAtSig(sig, pTys, -1, n, t)
-  const n0 = n.length
-  const f = tyAt(sig)
-  if f is TyFunc { bindGenResult(f.fnRet, ret, n, t) }
-  let i = n0
-  while i < n.length && i < t.length {
-    out.names.push(n[i])
-    out.tys.push(t[i])
-    i = i + 1
-  }
-  return out
-}
-
-// Whether instance `k` binds each variable of `rp` (`elabRetPinBinds`) to its type there.
-function elabKeyTakesRet(k: i32, rp: ElabBinds): boolean {
-  let i = 0
-  while i < rp.names.length {
-    let hit = false
-    let j = 0
-    while j < ekNames[k].length && j < ekTys[k].length {
-      if ekNames[k][j] == rp.names[i] {
-        hit = tySameSealed(widenLitTy(ekTys[k][j]), widenLitTy(rp.tys[i]))
-      }
-      j = j + 1
-    }
-    if !hit { return false }
-    i = i + 1
-  }
-  return true
+  return bindGenTakesRet(sig, pTys, ret, ekNames[k], ekTys[k])
 }
 
 // `elabMemberKeyAt` among the instances of nested declaration `d` under the instance being walked,
@@ -10044,9 +9999,8 @@ function elabMemberKeyUnderWalk(d: i32, pTys: i32[], ret: i32): i32 {
   if !(f is TyFunc) || f.fnParamTypes.length != pTys.length { return -1 }
   const top = elabWalkTop()
   if top < 0 { return -1 }
-  const rp = elabRetPinBinds(sig, pTys, ret)
   for k in elabKidsAt(d, top) {
-    if elabKeyTakesTys(k, f, pTys) && elabKeyTakesRet(k, rp) { return k }
+    if elabKeyTakesTys(k, sig, pTys, ret) { return k }
   }
   return -1
 }
@@ -12056,9 +12010,8 @@ function elabMapCellDeliveries() {
     for v in vals {
       const vx = parenPeelIx(v)
       const m = if vx >= 0 && nodeAt(vx) is Ident { identFnDeclOf(vx) } else { -1 }
-      if m >= 0 && elabIsHoleFn(m) {
-        elabEnqueueAtParams(m, fo.fnParamTypes, fo.fnRet)
-      }
+      if m < 0 || !elabIsHoleFn(m) { continue }
+      elabEnqueueAtParams(m, fo.fnParamTypes, fo.fnRet)
     }
   }
   return 0
@@ -19201,16 +19154,18 @@ export function elabKeySig(k: i32): i32 {
   return mkFuncTy(ps, r)
 }
 
-// Whether instance `k` of `d`, typed `f`, takes parameter types `pTys`: 1 where it binds each to
-// that type, -1 where it binds some parameter to another closed type than the closed one there, 0
-// where neither is known. A hole parameter's type is read from the binding `k` holds for its name.
-function elabKeyParamsAgree(k: i32, d: i32, f: TyFunc, pTys: i32[]): i32 {
+// Whether instance `k` of `d`, of signature `sg`, takes parameter types `ps`: 1 where it binds each
+// to that type, -1 where it binds some parameter to another closed type than the closed one there,
+// or a variable only the result names to another type than result `rt` binds (T8.3), 0 where
+// neither is known. A hole parameter's type is read from the binding `k` holds for its name.
+function elabKeyParamsAgree(k: i32, d: i32, sg: i32, ps: i32[], rt: i32): i32 {
+  const f = if sg >= 0 && sg < T.tys.length { tyAt(sg) } else { tyAt(0) }
   if k < 0 || k >= ekNames.length || k >= ekTys.length { return 0 }
-  if f.fnParamTypes.length != pTys.length { return 0 }
+  if !(f is TyFunc) || f.fnParamTypes.length != ps.length { return 0 }
   const fd = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
   const nm = if fd is FuncDecl { fd.fnName } else { "" }
   let all = 1
-  for p, i in pTys {
+  for p, i in ps {
     let st = substTyDeep(f.fnParamTypes[i], ekNames[k], ekTys[k])
     if st >= 0 && tyHasHole(st) {
       const at = strListIndexOf(ekNames[k], paramHoleName(nm, d, i))
@@ -19221,7 +19176,7 @@ function elabKeyParamsAgree(k: i32, d: i32, f: TyFunc, pTys: i32[]): i32 {
       all = 0
     }
   }
-  return all
+  return if bindGenTakesRet(sg, ps, rt, ekNames[k], ekTys[k]) { all } else { -1 }
 }
 
 // The value key noted (`elabValueKeyNote`) for value `x` of `decl` under instance `from`; -1 for
@@ -19249,8 +19204,6 @@ export function elabValueKeyAt(x: i32, decl: i32, pTys: i32[], ret: i32): i32 {
   const top = elabWalkTop()
   const d = elabSrcDecl(decl)
   const sig = if d >= 0 && d < P.nodes.length { nodeTyIxOf(d) } else { -1 }
-  const f = if sig >= 0 && sig < T.tys.length { tyAt(sig) } else { tyAt(0) }
-  const rp = if f is TyFunc && f.fnParamTypes.length == pTys.length { elabRetPinBinds(sig, pTys, ret) } else { elabRetPinBinds(-1, pTys, -1) }
   const vs = elabValueKeys[idCanon(x)] ?? []
   let first = -1
   let j = 0
@@ -19258,47 +19211,28 @@ export function elabValueKeyAt(x: i32, decl: i32, pTys: i32[], ret: i32): i32 {
     const k = vs[j + 1]
     if vs[j] == top && ekDecl[k] == d {
       if first < 0 { first = k }
-      if f is TyFunc
-        && elabKeyParamsAgree(k, d, f, pTys) == 1
-        && elabKeyTakesRet(k, rp) {
-        return k
-      }
+      if elabKeyParamsAgree(k, d, sig, pTys, ret) == 1 { return k }
     }
     j = j + 2
   }
   for k in if first >= 0 { elabKidsAt(d, top) } else { [] } {
-    if f is TyFunc
-      && elabKeyParamsAgree(k, d, f, pTys) == 1
-      && elabKeyTakesRet(k, rp) {
-      return k
-    }
+    if elabKeyParamsAgree(k, d, sig, pTys, ret) == 1 { return k }
   }
   // A noted or sole key stands for this read only where it does not bind another parameter type
   // than the read's, or another type than its result pin's: a value spread into two lists at two
   // types is two instances (D19342).
   const k1 = if first >= 0 || cwFnValueDeclOf(x) != d { first } else { elabSoleHoleKeys.get(d) ?? -1 }
-  if k1 >= 0 && !elabKeyTakesRet(k1, rp) { return -1 }
-  return if k1 >= 0 && f is TyFunc && elabKeyParamsAgree(k1, d, f, pTys) < 0 { -1 } else { k1 }
+  return if k1 >= 0 && elabKeyParamsAgree(k1, d, sig, pTys, ret) < 0 { -1 } else { k1 }
 }
 
 // The instance of `decl` a function value at `x` delivered to a typed slot is: the one the
 // elaboration made at the parameter types of the function type the checker recorded for `x`,
 // its own or else its destination's; -1 for none.
-export function elabDeliveryKeyOf(
-  x: i32,
-  decl: i32,
-  pTys: i32[],
-  ret: i32,
-): i32 {
+export function elabDeliveryKeyOf(x: i32, decl: i32, ps: i32[], rt: i32): i32 {
   if x < 0 || x >= P.nodes.length { return -1 }
   const k0 = elabMemberKeyAtFnTy(nodeTyIxOf(x), decl)
   const k = if k0 >= 0 { k0 } else { elabMemberKeyAtFnTy(nodeCtxTyIxOf(x), decl) }
-  if k < 0 || ret < 0 { return k }
-  const d = elabSrcDecl(decl)
-  const sig = if d >= 0 && d < P.nodes.length { nodeTyIxOf(d) } else { -1 }
-  const f = if sig >= 0 && sig < T.tys.length { tyAt(sig) } else { tyAt(0) }
-  if !(f is TyFunc) || f.fnParamTypes.length != pTys.length { return k }
-  return if elabKeyTakesRet(k, elabRetPinBinds(sig, pTys, ret)) { k } else { -1 }
+  return if k < 0 || bindGenTakesRet(nodeTyIxOf(ekDecl[k]), ps, rt, ekNames[k], ekTys[k]) { k } else { -1 }
 }
 
 // The source declarations of the named functions some node reads as a value rather than as a
@@ -19338,11 +19272,10 @@ export function elabHoleKeyAtPins(decl: i32, pTys: i32[], ret: i32): i32 {
   const f = tyAt(sig)
   if !(f is TyFunc) || f.fnParamTypes.length != pTys.length { return -1 }
   const top = elabWalkTop()
-  const rp = elabRetPinBinds(sig, pTys, ret)
   let r = -1
   let under = -1
   for k in elabHoleDeclKeys.get(d) ?? [] {
-    if elabKeyParamsAgree(k, d, f, pTys) == 1 && elabKeyTakesRet(k, rp) {
+    if elabKeyParamsAgree(k, d, sig, pTys, ret) == 1 {
       if r >= 0 && !elabKeysBindHolesAlike(r, k, d) { return -1 }
       if r < 0 { r = k }
       if under < 0 && top >= 0 && elabReaches(top, k) { under = k }
