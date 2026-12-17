@@ -237,6 +237,13 @@ at a 2,097,152-slot backing (the arena's capacity) and 15 at 1,853,463 to 1,865,
 side tables weigh about 3× the node arena they index.** Flat lists (header plus one backing) of
 4 MiB or more: 52, holding 385 MiB.
 
+**Static lifetime against shallow size.** Joining `phase-life` (the `compileSrc` entry) with
+`table-sizes` (shallow container bytes at the payload entry, 3,291 tables, 387 MiB): tables whose
+last reader is the checker are 251 tables and 5.6 MiB (largest `sbEscaped` 1.5, `ftHandedLast` 0.7,
+`ftTopStmts` 0.6); tables dead after `emitModule` are 363 tables and 13 MiB (`mfrLitState` 2.3,
+`annUnionAtoms` 1.3). The ~114 MiB the checker's tables hold by §3's heap walk is retained bytes,
+what their elements own, which neither figure reaches; naming it needs a heap walk per table root.
+
 ## 6. The type arena
 
 `VL_CHECK_COST=1` on the self-compile: `passes 1`, `arena rows 122323 distinct 30381 solved 11790`.
