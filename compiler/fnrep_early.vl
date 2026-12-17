@@ -122,8 +122,6 @@ let feRootCls: {[i32]: i32[]} = Map()
 let feClassOfPk: {[string]: i32} = Map()
 let feResultClass: {[i32]: i32} = Map()
 let feSlotClass: {[i32]: i32} = Map()
-// The first signature each place is called at, per frame-independent place name.
-let feCallSig: {[string]: i32[]} = Map()
 // Each place a slot producer wrote as a call's argument would (`fnrepEarlyMoveSlot`).
 let feWrittenP: {[i32]: boolean} = Map()
 let feSlotWritten: {[i32]: boolean} = Map()
@@ -165,7 +163,6 @@ export function fnrepEarlyReset() {
   feClassOfPk = Map()
   feResultClass = Map()
   feSlotClass = Map()
-  feCallSig = Map()
   feWrittenP = Map()
   feSlotWritten = Map()
   feSlotRep = Map()
@@ -346,6 +343,8 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
   // one declaration at one signature (`tyEq`, each parameter's solved type) holds each parameter
   // as one class.
   const sigPk: {[string]: string[]} = Map()
+  // Each place's signature-twin group, named by its first place.
+  const twinOf: {[string]: string} = Map()
   for pk, _pt in pty {
     const kk = pkK[pk] ?? -1
     const dk = i32ToStr(ekDecl[kk]) + "|" + i32ToStr(pkI[pk] ?? -1)
@@ -354,10 +353,14 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
     for o in seen {
       if !joined && earlySameSig(kk, pkK[o] ?? -1) {
         earlyJoin(earlyP(o), earlyP(pk))
+        twinOf[pk] = o
         joined = true
       }
     }
-    if !joined { seen.push(pk) }
+    if !joined {
+      seen.push(pk)
+      twinOf[pk] = pk
+    }
     sigPk[dk] = seen
   }
   // The module scope is the frame with no key; each instance's body is its own frame.
@@ -399,10 +402,18 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
       feExtWhyRoot[pcFind(fePc, e)] = feExtWhy[e] ?? ""
     }
   }
+  // A place is reached where a call writes it or a signature twin of it (`earlySameSig`): an
+  // instance no call reaches takes its twin's reach, never its class's.
+  const twinWritten: {[string]: boolean} = Map()
+  for pk, _pt in pty {
+    if (written[pk] ?? false) || (feWrittenP[earlyP(pk)] ?? false) {
+      twinWritten[twinOf[pk] ?? pk] = true
+    }
+  }
   for pk, pt in pty {
     const c = earlyClassFor(earlyP(pk), pt)
     feClassOfPk[pk] = c
-    if !(written[pk] ?? false) && !(feWrittenP[earlyP(pk)] ?? false) {
+    if !(twinWritten[twinOf[pk] ?? pk] ?? false) {
       feUnreached.push(pkK[pk] ?? -1)
       clsExtWhy(c, "unreached")
     }
@@ -723,7 +734,6 @@ function earlyFrame(
         }
       }
       feMoved[parenPeelIx(xn.callFn)] = true
-      // A place called at two signatures holds a bundle, not one id: its class is external.
       const cp = earlyPlaceOf(parenPeelIx(xn.callFn), params, k)
       // A place called through dispatches over arms the check built: its class is called.
       if cp != "" {
@@ -750,29 +760,6 @@ function earlyFrame(
       for hp in held {
         feCalledP[hp] = true
         feCallsAt.push({ place: hp, call: x, k: k })
-      }
-      if cp != "" {
-        const sig: i32[] = []
-        for a in xn.callArgs {
-          const at = nodeTyIxOf(a)
-          sig.push(
-            nonNullTy(
-              if k >= 0 && at >= 0 { substTyDeep(at, ekNames[k], ekTys[k]) } else { at },
-            ),
-          )
-        }
-        const had = feCallSig[cp] ?? sig
-        feCallSig[cp] = had
-        let same = had.length == sig.length
-        let q = 0
-        while same && q < sig.length {
-          if !tyEq(had[q], sig[q]) { same = false }
-          q = q + 1
-        }
-        if !same {
-          feWhy.push("fnrep early external two-signatures")
-          earlyExtAt(earlyP(cp), "two-signatures")
-        }
       }
       // The arguments a reached instance's parameters take, a method call's receiver first; a
       // call no instance reaches in full hands its arguments where no decision follows them.
