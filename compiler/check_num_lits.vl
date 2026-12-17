@@ -31,6 +31,7 @@ import {
   nodeToks,
   tailValueLeaves,
 } from "./ast"
+import { litWide64Of } from "./check_literals"
 import { parenPeelIx } from "./check_places"
 import { rcwWhere } from "./check_record_writes"
 import { demangleName } from "./check_suggest"
@@ -57,6 +58,7 @@ import {
   litBaseTy,
   numLitUnionBaseName,
   primNameStr,
+  radixLexemeAtI64,
   tyAt,
   tyElemOf,
   tyNumScalarBaseName,
@@ -1107,12 +1109,34 @@ export function dstIntWidth(dstTy: i32, depth: i32) {
   return -1
 }
 
-// The width radix lexeme `lex` delivered to `dstTy` is read at (T2.3): `dstIntWidth`'s, else 64
-// for a 32-bit pattern where the union reads the value its digits spell, which `i32` cannot hold:
-// beside an `i32` member an `i64` one does, and with no integer member a float one.
+// The width radix lexeme `lex` delivered to `dstTy` is read at (T2.3): `radixCtxWidth`'s for a
+// 32-bit pattern, which alone reads differently at the two widths, else `dstIntWidth`'s.
 export function radixPinWidth(lex: string, dstTy: i32): i32 {
+  if numLexRadixBits(lex) == 32 { return radixCtxWidth(dstTy) }
+  return dstIntWidth(dstTy, 3)
+}
+
+// Whether negation chain `ix` over 32-bit radix lexeme `lex` is an `i64` value at `dstTy`: a union
+// that reads the pattern as the value its digits spell, beside an `i64` member that holds the
+// negated value where `i32` cannot (T2.3, T3.1).
+function radixChainAtI64(ix: i32, lex: string, dstTy: i32): boolean {
+  if numLexRadixBits(lex) != 32 || radixCtxWidth(dstTy) != 64 { return false }
+  const sign = if intLitIsNegated(ix) { "-" } else { "" }
+  if intLitTextBaseTy(sign + radixLexemeAtI64(lex)) != TY_I64 { return false }
+  const members: i32[] = []
+  flattenVariantsInto(nonNullTy(dstTy), members)
+  for m in members {
+    if primNameOf(m) == "i64" { return true }
+  }
+  return false
+}
+
+// The width a 32-bit radix pattern delivered to `dstTy` is read at (T2.3): `dstIntWidth`'s, else
+// 64 where a union reads the value its digits spell, which `i32` cannot hold: beside an `i32`
+// member an `i64` one does; with no `i32`, `i64` or wide literal member, a float.
+export function radixCtxWidth(dstTy: i32): i32 {
   const w = dstIntWidth(dstTy, 3)
-  if w != -1 || numLexRadixBits(lex) != 32 { return w }
+  if w != -1 { return w }
   const dtix = nonNullTy(dstTy)
   if dtix < 0 || !(tyAt(dtix) is TyUnion) { return -1 }
   const members: i32[] = []
@@ -1292,11 +1316,11 @@ export function litTreeWideTy(ix: i32, dstTy: i32): i32 {
   // takes the width, as the join alone does (D16671).
   const k = litTreeOps(ix)
   if k < 0 { return -1 }
-  if k == 0 {
-    const lex = intLitLexemeOf(ix)
-    if lex != "" && numLexRadixBits(lex) < 0 && numLexFitsI32(lex) { return -1 }
+  const lex = if k == 0 { intLitLexemeOf(ix) } else { "" }
+  if lex != "" && numLexRadixBits(lex) < 0 && numLexFitsI32(lex) { return -1 }
+  if dstIntWidth(dstTy, 3) == 64 || radixChainAtI64(ix, lex, dstTy) {
+    return TY_I64
   }
-  if dstIntWidth(dstTy, 3) == 64 { return TY_I64 }
   if !litTreeFloatAdopts() || k != 1 { return -1 }
   const fty = nonNullTy(dstTy)
   const pn = primNameOf(fty)
@@ -1315,9 +1339,12 @@ export function numLitDstTy(ix: i32, dstTy: i32): i32 {
   const l = nodeAt(lix)
   if !(l is NumLit) { return -1 }
   const lex = l.numText
-  // The literal's own type is its value's, the minuses `cexLitPeel` passed included (T2.1).
+  // The literal's own type is its value's: the minuses `cexLitPeel` passed included (T2.1), a
+  // radix pattern read at the width its destination pinned (T2.3).
   const sign = if intLitIsNegated(ix) { "-" } else { "" }
-  const own = if numLexIsFloat(lex) { TY_F64 } else { intLitTextBaseTy(sign + lex) }
+  const wide = if litWide64Of(lix) { radixLexemeAtI64(lex) } else { "" }
+  const val = if wide != "" { wide } else { lex }
+  const own = if numLexIsFloat(lex) { TY_F64 } else { intLitTextBaseTy(sign + val) }
   const t = numDstPrim(dstTy, own)
   if t < 0 { return -1 }
   const p = numPrimOf(t)

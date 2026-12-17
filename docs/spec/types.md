@@ -243,9 +243,11 @@ zero-extended value. A wider pattern is `i64`. A radix literal in a float contex
 value its digits spell. A union with an `i32` member and no `i64` member is an `i32` context,
 even beside a literal member wider than `i32`; one with no `i32` member and an `i64` member or an
 integer literal member wider than `i32` is an `i64` context; one with both an `i32` and an `i64`
-member reads the value its digits spell, which lands at `i64` where `i32` cannot hold it ([T3.1](#t3-1)); one with neither, and a
-float member, is a float context. A negated radix literal is that value negated. The door is one-way: reading
-`0xFFFFFFFF` at the literal member would change what `print(a)` prints below. At a float destination or beside a float the float must hold that
+member reads the value its digits spell, which lands at `i64` where `i32` cannot hold it ([T3.1](#t3-1)); one that is none of these (no `i32` or `i64` member and no integer literal
+member wider than `i32`) and has a float member is a float context. A negated radix literal is that
+value negated. The door is one-way: reading `0xFFFFFFFF` at the literal member would change what
+`print(a)` prints below, and reading a float-context union's radix literal as a pattern would
+change what `print(d)` prints. At a float destination or beside a float the float must hold that
 value exactly, as it must a decimal integer literal; only `as f32` / `as f64` rounds it. A
 radix constant tree read at an `f64` computes at 64 bits, with integer division, and then
 converts.
@@ -259,6 +261,12 @@ const c: i64 | i32 = 0xFFFFFFFF
 print(c) // prints 4294967295
 const d: 1 | f64 = -0xFFFFFFFF
 print(d) // prints -4294967295
+const e: 4294967295 | f64 = 0x8000000000000000
+print(e) // prints -9223372036854775808
+```
+
+```vl
+const g: 1 | f64 = 0xFFFFFFFFFFFFFFFF // refused: `g`: expected 1 | f64, got 0xFFFFFFFFFFFFFFFF
 ```
 
 ```vl
