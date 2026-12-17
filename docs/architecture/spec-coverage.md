@@ -60,6 +60,7 @@ under [Rules](#rules).
 | [`inst`](inst/README.md) | [T9.1](../spec/functions.md#t9-1), [N2.7](../spec/narrowing.md#n2-7) |
 | [`ir-closed`](ir-closed/README.md) | [T1.2](../spec/types.md#t1-2), [E2.3](../spec/expressions.md#e2-3), [E2.4](../spec/expressions.md#e2-4), [E7.1](../spec/expressions.md#e7-1), [S4.1](../spec/statements.md#s4-1), [S5.1](../spec/statements.md#s5-1), [S5.2](../spec/statements.md#s5-2), [S6.1](../spec/statements.md#s6-1), [S6.2](../spec/statements.md#s6-2), [S6.3](../spec/statements.md#s6-3), [S7.1](../spec/statements.md#s7-1), [S8.1](../spec/statements.md#s8-1), [D6.1](../spec/diagnostics.md#d6-1), [D6.2](../spec/diagnostics.md#d6-2), [D6.3](../spec/diagnostics.md#d6-3) |
 | [`is-width`](proposals/is-width.md) | [S7.4](../spec/statements.md#s7-4), [N2.2](../spec/narrowing.md#n2-2), [N2.4](../spec/narrowing.md#n2-4) |
+| [`lazy-check`](proposals/lazy-check.md) | [D4.7](../spec/diagnostics.md#d4-7) |
 | [`list-elem-fact`](proposals/list-elem-fact.md) | [E15.2](../spec/expressions.md#e15-2) |
 | `modules` ([to propose](#to-propose)) | [M1.1](../spec/modules.md#m1-1), [M1.2](../spec/modules.md#m1-2), [M2.1](../spec/modules.md#m2-1), [M2.2](../spec/modules.md#m2-2), [M2.3](../spec/modules.md#m2-3), [M2.4](../spec/modules.md#m2-4), [M2.5](../spec/modules.md#m2-5), [M3.1](../spec/modules.md#m3-1), [M3.2](../spec/modules.md#m3-2), [M3.4](../spec/modules.md#m3-4), [M3.5](../spec/modules.md#m3-5), [M4.1](../spec/modules.md#m4-1), [M4.2](../spec/modules.md#m4-2), [M4.3](../spec/modules.md#m4-3), [M4.4](../spec/modules.md#m4-4), [M4.5](../spec/modules.md#m4-5), [M6.1](../spec/modules.md#m6-1), [M6.2](../spec/modules.md#m6-2), [M7.1](../spec/modules.md#m7-1), [STD3.2](../spec/std.md#std3-2) |
 | [`narrow`](proposals/narrow.md) | [S7.2](../spec/statements.md#s7-2), [S7.3](../spec/statements.md#s7-3), [S7.5](../spec/statements.md#s7-5), [S7.6](../spec/statements.md#s7-6), [S7.7](../spec/statements.md#s7-7), [S8.2](../spec/statements.md#s8-2), [N1.1](../spec/narrowing.md#n1-1), [N1.2](../spec/narrowing.md#n1-2), [N2.1](../spec/narrowing.md#n2-1), [N2.3](../spec/narrowing.md#n2-3), [N2.5](../spec/narrowing.md#n2-5), [N2.6](../spec/narrowing.md#n2-6), [N3.1](../spec/narrowing.md#n3-1), [N3.2](../spec/narrowing.md#n3-2), [N3.3](../spec/narrowing.md#n3-3), [N3.4](../spec/narrowing.md#n3-4), [N3.5](../spec/narrowing.md#n3-5), [N4.1](../spec/narrowing.md#n4-1), [N4.2](../spec/narrowing.md#n4-2) |
@@ -348,6 +349,7 @@ By rule, in spec order.
 | [D4.4](../spec/diagnostics.md#d4-4) | [`findings`](proposals/findings.md) | planned |
 | [D4.5](../spec/diagnostics.md#d4-5) | [`findings`](proposals/findings.md) | planned |
 | [D4.6](../spec/diagnostics.md#d4-6) | [`findings`](proposals/findings.md) | planned |
+| [D4.7](../spec/diagnostics.md#d4-7) | [`lazy-check`](proposals/lazy-check.md) | planned |
 | [D5.1](../spec/diagnostics.md#d5-1) | `exit-codes` ([to propose](#to-propose)) | unowned |
 | [D5.2](../spec/diagnostics.md#d5-2) | `exit-codes` ([to propose](#to-propose)) | unowned |
 | [D6.1](../spec/diagnostics.md#d6-1) | [`ir-closed`](ir-closed/README.md) | partial |
