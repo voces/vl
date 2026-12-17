@@ -153,7 +153,8 @@ member, and the union then never holds a value.
   and `listArmOfUnionFit` read it, and none falls back to declaration order. A function value
   takes the one function member its type converts to (`compiler/check_assignable.vl:fnUnionArmChoice`).
   A lambda literal's un-annotated parameters are typed, once its annotated ones resolve, from the
-  one member those select (`compiler/check_fn_decl.vl:lamParamsFromArm`); where several fit and a
+  one member its annotated parameters and annotated result select
+  (`compiler/check_fn_decl.vl:lamParamsFromArm`, over `compiler/check_fit_rules.vl:fnArmsTaking`); where several fit and a
   parameter is left a hole it is refused (T8.3), at every delivery.
   For any other written value it is `compiler/check_relate_core.vl:writeMemberTy`, which the
   [narrow](../proposals/narrow.md) write producer reads. An integer literal lands on the member
