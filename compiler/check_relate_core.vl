@@ -921,6 +921,7 @@ import {
   unionArmSubsumedIn,
   unionCarriedArms,
   unionDropSubsumedArms,
+  unionLeavesInto,
 } from "./tyquery"
 import { shapeSubjDeclOf } from "./check_shape_decl"
 
@@ -1723,9 +1724,55 @@ function nullableMemberOfWrite(dcl: i32, rt: i32): i32 {
   return dcl
 }
 
+// The leaves of members `ms` when one is itself a union (`(i64 | string) | f64`); [] when none is.
+function nestedUnionLeaves(ms: i32[]): i32[] {
+  let nested = false
+  for m in ms {
+    if m >= 0 && tyAt(m) is TyUnion { nested = true }
+  }
+  if !nested { return [] }
+  const out: i32[] = []
+  for m in ms {
+    if m >= 0 && tyAt(m) is TyUnion {
+      unionLeavesInto(m, out, 24)
+    } else {
+      out.push(m)
+    }
+  }
+  return out
+}
+
+// The non-null leaves of union `u`, through nested unions.
+function unionLeavesOf(u: i32): i32[] {
+  const out: i32[] = []
+  unionLeavesInto(u, out, 24)
+  return out
+}
+
+// Whether `ts` holds a type the same as `t`.
+function tyListHasSame(ts: i32[], t: i32): boolean {
+  for x in ts {
+    if tySame(x, t) { return true }
+  }
+  return false
+}
+
 // The member of `ms` a written value typed `rt` lands on, in `writeMemberTy`'s order (an `i32`
 // into `i32 | f64` is the `i32` member, into `i64 | f64` the `i64`); `dcl` when none names one.
 function unionMemberOfWrite(dcl: i32, ms: i32[], rt: i32): i32 {
+  // A union is a set (T3.1): a nested union member is chosen by its leaves, then named.
+  const leaves = nestedUnionLeaves(ms)
+  if leaves.length > 0 {
+    const l = unionMemberOfWrite(dcl, leaves, rt)
+    if l == dcl || l < 0 { return l }
+    for m in ms {
+      if tySame(m, l)
+        || (tyAt(m) is TyUnion && tyListHasSame(unionLeavesOf(m), l)) {
+        return m
+      }
+    }
+    return dcl
+  }
   // A union-typed value lands on one member only when every member of it does.
   const rT = tyAt(rt)
   if rT is TyUnion {
