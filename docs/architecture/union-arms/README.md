@@ -147,11 +147,13 @@ member, and the union then never holds a value.
   one chooser, over the value's delivered type, whose number is the column its innermost join
   wrote. A list literal's member is the one its elements select through that chooser
   (`compiler/check_fit_rules.vl:listLitChoice`: the only list member it fits, else the one its own
-  type is, else the one every element lands its element type on), refused where none is;
+  type is, else the one every element lands its element type on; where it fits none by its
+  elements, the only one it adapts into), refused where several fit and none is selected;
   `listLitUnionArm`, `listLitMemberOf` and `compiler/check_assignable.vl`'s `assignableArrLitUnion`
-  and `listArmOfUnionFit` read it, and none falls back to declaration order. A lambda takes the
-  one function member its arity and annotations name, and is refused (T8.3) where an un-annotated
-  parameter fits several, at a record field and list element as at every other delivery.
+  and `listArmOfUnionFit` read it, and none falls back to declaration order. A function value takes
+  the one function member it converts to (`compiler/check_assignable.vl:fnUnionArmChoice`), and a
+  lambda is refused (T8.3) where an un-annotated parameter fits several, at a record field and
+  list element as at every other delivery.
   For any other written value it is `compiler/check_relate_core.vl:writeMemberTy`, which the
   [narrow](../proposals/narrow.md) write producer reads. An integer literal lands on the member
   holding it before any widening, a nested or literal union included (`memberHoldsTy`). The scalar
@@ -270,6 +272,10 @@ the rep, and several conversions between disciplines are missing.
   (`compiler/check_match.vl:checkIntArmLit`, `compiler/check_match.vl:matchLitPatAdmits`), so over
   `i32` the redundancy warning misses `0xFFFFFFFF` after `-1`. Removed when both read
   `matchIntPatKey`.
+- A lambda delivered into a function union with several members of its arity is seeded before
+  its annotations resolve, so with only the parameter types those members share
+  (`compiler/check_expected.vl:sharedArmParams`), not with the member `fnUnionArmChoice` picks.
+  Removed when the seed reads the chooser's member.
 - A spread of a list whose elements are boxed at another union than the target's has no
   element retag (`array spread boxed`). Removed when the spread copies each element through
   `unionRetagOf`, as a list conversion does.

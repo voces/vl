@@ -55,6 +55,7 @@ import {
 } from "./check_types"
 import { joinLeavesOf } from "./check_unconsumed"
 import { fnDeclIx } from "./check_write_scan"
+import { i32ListHas } from "./listutil"
 
 // The type an `if` or `match` used as a value is delivered to, seeded by `seedExpected`.
 export let joinWantAt: {[i32]: i32} = Map()
@@ -227,12 +228,12 @@ export function seedExpected(exprIx: i32, expectedTy: i32) {
       } else if et is TyUnion {
         // A lambda flowing into a union with a bare-closure arm (`f: (() => i64) | {w:i32}`):
         // seed it against the only function arm of its arity, so `() => 5` widens to `() => i64` and
-        // adopts the union. Several arms seed only the parameter types they share; the delivery
-        // chooses the arm (T8.3).
+        // adopts the union. Several arms seed each parameter only where they share its type; the
+        // delivery chooses the arm (T8.3).
         const arm = unionFuncArmForArity(et, en.fnParams.length)
         const shared = if arm < 0 { sharedArmParams(et, en.fnParams.length) } else { [] }
         if shared.length > 0 {
-          ivSeedWidth(u, shared)
+          if !i32ListHas(shared, -1) { ivSeedWidth(u, shared) }
           recordCbExpected(u, shared)
           did = 1
         }
@@ -468,23 +469,19 @@ function unionFuncArmCount(u: TyUnion): i32 {
   return k
 }
 
-// The parameter types every function arm of union `u` with `arity` parameters shares, so a lambda
-// delivered there is seeded with them whatever the arms' order; [] where the arms differ or none.
+// Per position, the parameter type every function arm of union `u` with `arity` parameters
+// shares there, else -1, so a lambda is seeded whatever the arms' order; [] where no arm has it.
 function sharedArmParams(u: TyUnion, arity: i32): i32[] {
-  let ps: i32[] = []
-  let seen = false
+  const ps: i32[] = []
   for m in u.uMembers {
     const mf = if m >= 0 { tyAt(m) } else { null }
     if mf is TyFunc && mf.fnParamTypes.length == arity {
-      if !seen {
-        ps = mf.fnParamTypes
-        seen = true
-      } else {
-        let i = 0
-        while i < arity {
-          if !tySame(ps[i], mf.fnParamTypes[i]) { return [] }
-          i = i + 1
-        }
+      let i = 0
+      while i < arity {
+        const t = mf.fnParamTypes[i]
+        if ps.length < arity { ps.push(t) }
+        else if ps[i] >= 0 && !tySame(ps[i], t) { ps[i] = -1 }
+        i = i + 1
       }
     }
   }
