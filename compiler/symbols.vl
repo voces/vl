@@ -174,8 +174,10 @@ export function identDeclOf(ix: i32) {
 // holds it, or 0. A node minted after the mask answers for the node it copies.
 let astPruned: i32[] = []
 let astPrunedAny = false
-// The functions whose bodies the driver pruned, in order.
+// The functions whose bodies the driver pruned, in order, and those of them whose body a check
+// has read since (`pruneBodyRead`).
 let astPrunedDecls: i32[] = []
+let astPrunedRead: {[i32]: boolean} = Map()
 
 // Marks every node of the body of each function declaration in `decls` pruned.
 export function nodesPrune(decls: i32[]) {
@@ -201,11 +203,9 @@ export function nodesPrune(decls: i32[]) {
   return 0
 }
 
-// The top-level function whose pruned body holds node `ix`, following a copy to its origin, or -1.
-export function nodePrunedOwner(ix: i32): i32 {
-  if !astPrunedAny || ix < 0 { return -1 }
+// The node `ix` copies, followed to one the mask covers, or -1 when it copies none.
+function maskOrigin(ix: i32): i32 {
   let at = ix
-  if at < astPruned.length { return astPruned[at] - 1 }
   const seen: {[i32]: boolean} = Map()
   while at >= astPruned.length {
     if seen.has(at) { return -1 }
@@ -214,7 +214,21 @@ export function nodePrunedOwner(ix: i32): i32 {
     at = if t >= 0 { t } else { nodeSrcOf(at) }
     if at < 0 { return -1 }
   }
-  return astPruned[at] - 1
+  return at
+}
+
+// The top-level function whose pruned body holds node `ix`, following a copy to its origin, or -1.
+export function nodePrunedOwner(ix: i32): i32 {
+  if !astPrunedAny || ix < 0 { return -1 }
+  const at = maskOrigin(ix)
+  return if at >= 0 { astPruned[at] - 1 } else { -1 }
+}
+
+// A check read function `d`'s body; the build guard asks it of every pruned function it keeps.
+export function pruneBodyRead(d: i32) {
+  const o = if astPrunedAny && d >= 0 { maskOrigin(d) } else { -1 }
+  if o >= 0 { astPrunedRead[o] = true }
+  return 0
 }
 
 // The top-level bindings whose type comes from their uses (statements.md S2.2), the candidates a
@@ -232,6 +246,7 @@ export function nodePruneReset() {
   astPruned = []
   astPrunedAny = false
   astPrunedDecls = []
+  astPrunedRead = Map()
   pruneUseLets = Map()
   return 0
 }
@@ -267,14 +282,17 @@ export function nodeUnprune(d: i32) {
   return 0
 }
 
-// The functions among `slots` whose `kept` entry is set and whose bodies are pruned, their names
-// joined, or "": the build guard, since no kept function may have a body the check never read.
+// The functions among `slots` whose `kept` entry is set, copies followed to their declaration,
+// that the driver pruned and no check read since, their names joined, or "": the build guard.
 export function prunedKeptNames(slots: i32[], kept: boolean[]): string {
+  const pruned: {[i32]: boolean} = Map()
+  for d in astPrunedDecls { pruned[d] = true }
   let out = ""
   let i = 0
   while i < slots.length && i < kept.length {
-    if kept[i] && declBodyPruned(slots[i]) {
-      const fd = nodeAt(slots[i])
+    const o = if kept[i] { maskOrigin(slots[i]) } else { -1 }
+    if o >= 0 && pruned.has(o) && !astPrunedRead.has(o) {
+      const fd = nodeAt(o)
       if out != "" { out = out + "`, `" }
       out = out + if fd is FuncDecl { fd.fnName } else { "<node>" }
     }

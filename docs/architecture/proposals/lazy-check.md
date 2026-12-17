@@ -2,11 +2,14 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `lazy-check`
 
-**Status:** built for `std:` modules: the settling read, the one writer
-(`compiler/symbols.vl:siteDeclRecord`), the mask, the starting set, the demand
-(`compiler/lazy_check.vl`), the drain, the build guard and the bank rule. Not built: the scan lint
-(its own step), the check-mode guard over the site tables, and the internal error for a
-read or a demand after pass 2 (such a read does not settle). `setMemberInfer`
+**Status:** built for `std:` modules: the settling read, the mask, the starting set, the demand
+(`compiler/lazy_check.vl`), the drain, the build guard and the bank rule; the one writer
+(`compiler/symbols.vl:siteDeclRecord`) in part. Not built: the scan lint (its own step); the
+check-mode guard over the site tables; the internal error for a read or a demand after pass 2
+(such a read does not settle, and the build guard names a body it leaves unread); a hole-receiver
+overload site recording its whole row (only `ovInstNote`'s pick is recorded); the settle steps'
+candidate picks; an integer template hole whose type closes after pass 2. `getSiteBank`'s one
+caller records beside it, since `check_places.vl` imports only `ast.vl`. `setMemberInfer`
 (`check_relate_core.vl`) keeps its check of a set member's pre-pass hole result: a set member is
 always a recorded reference, so the demand has unpruned it. The owner ruled the feature in (open-rulings.md "lazy-dependency-check"); the coordinator
 set its scope and ruled on-demand checking the design.
@@ -109,11 +112,11 @@ never reaches.
   bodies is pruned at bank time. Keying the bank by the mask would serve a module checked for one
   importer to another whose reach differs; a module that is never banked is always re-checked, and
   lazily, so not banking it is the simpler rule.
-- **The guards:** under every build, a function in the final function list, after elaboration and
-  monomorphisation, whose body is pruned (following copies to their origin) is an internal error
-  naming it. Under `vl check`, the
-  same test runs over every site table after the drain. Both assert the invariant; the one writer
-  and its closure make it hold.
+- **The guards:** under every build, a function the emitter's reach keeps (`dfeByRef`), followed
+  through copies to its declaration, that the driver pruned and no check has read since
+  (`pruneBodyRead`) is an internal error naming it (`compiler/driver.vl`, after `emitProgram`).
+  Under `vl check`, the same test runs over every site table after the drain. Both assert the
+  invariant; the one writer and its closure make it hold.
 
 ## Open questions
 
