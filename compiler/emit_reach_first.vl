@@ -47,13 +47,8 @@ import {
   UnionDecl,
   WhileStmt,
   declExported,
-  fnTpBoundAnns,
-  getDeclPropOf,
   nodeAt,
   nodeChildrenPush,
-  nodePruned,
-  tplIntoName,
-  tplToStringName,
 } from "./ast"
 import { reExpTarget } from "./emit_state"
 import { instTemplateOf, nodeSrcOf } from "./symbols"
@@ -67,9 +62,6 @@ let rfDead: {[i32]: boolean} = Map()
 let rfDeadNode: u8[] = []
 // Whether any node is dead, so a minted node's origin is worth following.
 let rfAnyDead = false
-
-// PROTOTYPE: statements rooted whatever reaches them.
-export let rfRootAll: {[i32]: boolean} = Map()
 
 // Clears the last program's reach, so a reused instance keeps none of it.
 export function reachFirstReset() {
@@ -157,14 +149,7 @@ export function reachFirstCompute(stmts: i32[]) {
       const have = byStem[k] ?? []
       have.push(i)
       byStem[k] = have
-      // A getter is named `Recv.prop` and reached through a read of `.prop` on its receiver.
-      const prop = getDeclPropOf(rfDeclName(stmts[i]))
-      if prop != "" {
-        const viaProp = byStem[prop] ?? []
-        viaProp.push(i)
-        byStem[prop] = viaProp
-      }
-      if exported.has(k) || single && declExported(stmts[i]) || rfRootAll.has(stmts[i]) {
+      if exported.has(k) || single && declExported(stmts[i]) {
         reached[i] = true
         work.push(i)
       }
@@ -191,15 +176,7 @@ export function reachFirstCompute(stmts: i32[]) {
         if intoAt.length > 0 && tplIntHoleArg(at) >= 0 {
           rfReachStem(intoAt, reached, work)
         }
-        // A reached generic's bound names the members its witnesses must have.
-        if nodeAt(at) is FuncDecl {
-          for ann in fnTpBoundAnns(at) { rfReachBound(ann, byStem, reached, work) }
-        }
         const name = rfSpelled(at)
-        // An integer `toString` hole may render through `toStringI64Into`, chosen by its type.
-        if name != "" && rfStem(name) == rfStem(tplToStringName) && tplIntoName != "" {
-          rfReachStem(byStem[rfStem(tplIntoName)] ?? [], reached, work)
-        }
         if name != "" {
           let ts = nameReach.get(name)
           if ts == null {
@@ -254,7 +231,6 @@ export function reachFirstLive(stmts: i32[]): i32[] {
 // Whether node `ix` lies in a function body the last reach left out, or copies a node that does:
 // a fact an arena scan reads off it belongs to no function the module keeps.
 export function reachFirstDeadAt(ix: i32): boolean {
-  if nodePruned(ix) { return true }
   if ix >= 0 && ix < rfDeadNode.length { return rfDeadNode[ix] != 0 }
   if !rfAnyDead { return false }
   const o = reachFirstOrigin(ix)
@@ -291,19 +267,6 @@ function stmtsOf(stmts: i32[], d: i32): i32[] {
     i = i + 1
   }
   return out
-}
-
-// Reaches every declaration whose stem a member of bound annotation `ann` names.
-function rfReachBound(ann: i32, byStem: {[string]: i32[]}, reached: boolean[], work: i32[]) {
-  const todo: i32[] = [ann]
-  while todo.length > 0 {
-    const at = todo.pop()
-    if at < 0 || at >= P.nodes.length { continue }
-    const nd = nodeAt(at)
-    if nd is FieldDef { rfReachStem(byStem[rfStem(nd.fdName)] ?? [], reached, work) }
-    nodeChildrenPush(at, todo)
-  }
-  return 0
 }
 
 // Marks each statement of `stmts` reached and queues the ones not reached before.

@@ -3,7 +3,6 @@ import { findingSeverity } from "./finding_sev"
 import { vrIndexReset } from "./value_reach"
 import { monoColsReset } from "./mono_cols"
 import { identTyOf } from "./check_nar_store"
-import { reachFirstCompute, reachFirstLive, reachFirstReset, rfRootAll } from "./emit_reach_first"
 import { slotNameOf } from "./check_scopes"
 import { checkStateReset } from "./check_state_reset"
 import {
@@ -64,8 +63,6 @@ import { piBeginFn, piCloseFn, piOpenFn } from "./parse_image_hook"
 // Source accumulates as an i32 code-point list (amortized push — string concat per
 // char is quadratic copy churn), converted once by the `fromCodePoints` builtin.
 import {
-  nodesPrune,
-  nodePruneReset,
   ArrayLit,
   AsExpr,
   BinExpr,
@@ -1370,7 +1367,6 @@ function parseStateReset(): i32 {
 // prior compile's `W`/`emitErr` cannot leak into a check's read-back or diagnostics) and
 // the checker. The caller states the `symSetEnabled` mode and whether `vcEpBank` follows.
 function pipelineReset(): i32 {
-  nodePruneReset()
   parseStateReset()
   checkStateReset()
   paramDefaultTablesReset()
@@ -5950,44 +5946,7 @@ function modAliasRootExports() {
 // `modCompile`'s step 5: ONE Program concatenating the modules' statements dependency-first,
 // so a dependency's top-level initializers run before its dependents', as in the host. `keep`,
 // when not empty, names by module index the modules a skipping check merges (`skPlan`).
-// PROTOTYPE (measurement only): the merged program without the std functions a pre-check
-// reach leaves out.
-function protoLazyStd(merged: i32): i32 {
-  const m = nodeAt(merged)
-  if !(m is Program) { return merged }
-  const isStd: {[i32]: boolean} = Map()
-  let o = 0
-  while o < modOrder.length {
-    if modIsStdSpec(modKeys[modOrder[o]]) {
-      const r = nodeAt(modRootsProto[o])
-      if r is Program {
-        for st in r.progStmts { isStd[st] = true }
-      }
-    }
-    o = o + 1
-  }
-  const roots: {[i32]: boolean} = Map()
-  for st in m.progStmts {
-    if !isStd.has(st) { roots[st] = true }
-  }
-  rfRootAll = roots
-  reachFirstCompute(m.progStmts)
-  rfRootAll = Map()
-  const liveSet: {[i32]: boolean} = Map()
-  for st in reachFirstLive(m.progStmts) { liveSet[st] = true }
-  const pruned: i32[] = []
-  for st in m.progStmts {
-    const nd = nodeAt(st)
-    if isStd.has(st) && !liveSet.has(st) && nd is FuncDecl && nd.fnBody >= 0 { pruned.push(nd.fnBody) }
-  }
-  reachFirstReset()
-  nodesPrune(pruned)
-  return merged
-}
-let modRootsProto: i32[] = []
-
 function modMergeRoots(roots: i32[], keep: boolean[]): i32 {
-  modRootsProto = roots
   const allStmts: i32[] = []
   let o3 = 0
   while o3 < modOrder.length {
@@ -6104,8 +6063,7 @@ function modCompile(emit: i32): i32 {
   let keep: boolean[] = []
   if banking { skSelect() }
   if banking && !skMute { keep = skPlan(roots, parsedToks) }
-  const merged0 = modMergeRoots(roots, keep)
-  const merged = if entryIsStdModule() { merged0 } else { protoLazyStd(merged0) }
+  const merged = modMergeRoots(roots, keep)
   modLastMerged = merged
   csPreMintLocs()
   expInfSetEntryStd(entryIsStdModule())

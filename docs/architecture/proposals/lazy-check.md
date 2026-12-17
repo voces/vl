@@ -37,7 +37,7 @@ never reaches.
 
 ## Interface
 
-- **The mask:** `compiler/ast.vl:nodesPrune` marks every node of a function body; `nodePruned(ix)`
+- **The mask:** `nodesPrune` in `compiler/ast.vl` marks every node of a function body; `nodePruned(ix)`
   answers it, following a minted node to the node it was copied from, and `nodeUnprune(body)`
   clears one body.
 - **The starting set (an optimisation):** before the check, `compiler/driver.vl:modCompile` runs
@@ -50,18 +50,27 @@ never reaches.
   and `identFrom`; `memberDeclSet` (UFCS calls, overload and type-bound picks); `opSiteBank`
   (operator picks); `getSiteBank` (getters, which today record a name and resolve it after the
   check); and the template hole's renderer, which is picked at check time at the hole site instead
-  of by name at emit.
+  of by name at emit. A per-instance pick records its candidates when the check records the pin:
+  a hole-receiver overload site records every declaration in its overload row, and a hole-typed
+  template hole records the renderer of each pinned type as the pin is noted; the per-instance
+  pick tables (`ovInstPickDecl`, the UFCS instance picks) are written through the same writer. A
+  pick records before it reads the declaration's type.
 - **The demand:** when `siteDeclRecord`'s site is not pruned and its declaration's body is, it
-  clears the body's mask and queues the declaration. Unpruning a body also demands every reference
+  clears the body's mask. A declaration whose return is inferred and still pending is checked at
+  once, before `siteDeclRecord` returns, so no reader sees a pending return; the per-reader
+  forward-inference calls (`checkNodeHook` on a `-2` return) become dead and are deleted. Any other
+  declaration is queued. Recording a read of a top-level binding whose type comes from its writes
+  ([statements.md S2.2](../../spec/statements.md#s2-2)) demands every body the binder recorded a
+  write to it in, so a binding's type never depends on what its importer reaches. Unpruning a body also demands every reference
   already recorded inside it, so the demand is a closure over the recorded tables, not over write
   events: a reference the binder recorded while its body was still pruned is replayed when that
   body is kept.
 - **The drain:** the queued bodies are checked, each at the module frame through
-  `compiler/check_fn_decl.vl:checkFuncDeclNode`, until the queue is empty. The drain runs to a
-  fixpoint after the last checker step that can record a reference (the getter rewrite included);
-  a demand raised after it, by the emitter or the monomorphiser, is an internal error. A return
-  inferred while a caller is checked needs no queue: the forward-inference path enters
-  `checkFuncDeclNode`, which unprunes before it checks.
+  `compiler/check_fn_decl.vl:checkFuncDeclNode`, until the queue is empty. The drain ends pass 2,
+  before the settle steps (open-hole defaults, the inferred-return record, the getter walk), so a
+  drained body is settled as an eager one is. No step after pass 2 records a reference to a pruned
+  body (the getter rewrite re-records what `getSiteBank` demanded), and a demand after pass 2, by
+  the settle steps, elaboration or the monomorphiser, is an internal error.
 - **Which scans skip the mask:** a syntax-only scan that runs before the check (the binder, the
   mention graph, the type-parameter split scan, the default-value scan, the shape refusals) reads
   every body, so a body unpruned by the drain is checked with the same facts as when it is eager.
@@ -74,8 +83,9 @@ never reaches.
   bodies is pruned at bank time. Keying the bank by the mask would serve a module checked for one
   importer to another whose reach differs; a module that is never banked is always re-checked, and
   lazily, so not banking it is the simpler rule.
-- **The guards:** under every build, a kept function the emitter's reach reaches whose body is
-  pruned (following copies to their origin) is an internal error naming it. Under `vl check`, the
+- **The guards:** under every build, a function in the final function list, after elaboration and
+  monomorphisation, whose body is pruned (following copies to their origin) is an internal error
+  naming it. Under `vl check`, the
   same test runs over every site table after the drain. Both assert the invariant; the one writer
   and its closure make it hold.
 
