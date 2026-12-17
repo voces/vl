@@ -16,6 +16,15 @@ import {
   instCopyRows,
   instCopyRowsReplayHook,
 } from "./inst_copy_table"
+import {
+  elabWorkDrop,
+  elabWorkFreshen,
+  elabWorkLive,
+  elabWorkReleased,
+  eplFresh,
+  eplLive,
+  eplSet,
+} from "./elab_work"
 import { ovPickOf } from "./ov_pick"
 import {
   instDemandTake,
@@ -10293,7 +10302,7 @@ export function elabRun() {
   elabSlotCallAlso = -1
   elabSlotCallAlsoStep = ""
   // A compiler instance reused for another program keeps no working state of the last one.
-  elabWork = elabWorkFresh()
+  elabWorkFreshen()
   elabValueSlotUncalledBank = Map()
   eplAsked = false
   eplFrozen = false
@@ -15897,6 +15906,7 @@ function elabSlotCallTysOpenFns(
   let have = false
   let ret = -1
   for c in hits {
+    if c < 0 || c >= P.nodes.length { continue }
     const cn = nodeAt(c)
     if cn is Call {
       const tup: i32[] = []
@@ -16624,7 +16634,7 @@ export function elabValueSlotOmitSet(omit: i32[]) {
 
 // Whether value `x` is held by a noted slot nothing calls, leaving out the repointed reads.
 export function elabValueSlotUncalled(x: i32): boolean {
-  if elabWork.released { return elabValueSlotUncalledBanked(x) }
+  if elabWorkReleased() { return elabValueSlotUncalledBanked(x) }
   const d = elabValueSlotAt[x] ?? -1
   if d < 0 { return false }
   return elabSlotUncalledOmitting(
@@ -21028,161 +21038,10 @@ export function elabCallKeyBinding(
   return true
 }
 
-// —— Place classes: one producer for a function-holding slot's storage ——
-// A place is (declaration, instance) with a child per step (`e`, `v`, `f.<name>`, `r`); edges come
-// from the write index's consumer column. A container edge unifies two places, a function value's
-// edge copies it (members flow forward, calls back); a leaf closes where its calls agree.
-type EplTables = {
-  // Places by key, and per place its union-find parent, children by step, member functions and
-  // the calls through it (indices into `callNode`/`callKey`); `pending` is the union worklist.
-  key: {[string]: i32},
-  par: i32[],
-  kids: {[string]: i32}[],
-  members: i32[][],
-  calls: i32[][],
-  pending: i32[],
-  // Per class, the (function, frame key) pairs a value of it is created at: a named function's
-  // read or a lambda, at the instance its place is keyed under.
-  made: i32[][],
-  // The parameter places an argument edge reached at every instance of its callee, the call's own
-  // instance unresolved: a value read back across one has makers the flow does not tell.
-  wideDst: i32[],
-  // Per class: its bound once asked (-2 before), the node it comes from, and that node's instance.
-  bound: i32[],
-  boundSrc: i32[],
-  boundK: i32[],
-  // Per class, the (parent, step) links of its places, for a bound a parent's holder gives it.
-  upPar: i32[][],
-  upStep: string[][],
-  // The instance whose edges are drawn or read (-1 for the program); per call, its node and key.
-  k: i32,
-  // The holder being read (-1 between asks), for the slots it hands open.
-  holder: i32,
-  callNode: i32[],
-  callKey: i32[],
-  // Per call, the fresh `const` holder its callee read out of when drawn (`eplCallRoot`).
-  callRoot: i32[],
-  // The key count at the classes' last ask, and whether they are built for it: the build is
-  // deferred to the first holder that needs it, and sees no key minted after the ask.
-  limit: i32,
-  stale: boolean,
-  // Per function, its non-guess instance keys, filed once per build.
-  insts: {[i32]: i32[]},
-  // Function-value copies as flow edges, and their adjacency by class root as of `adjN` edges.
-  flowSrc: i32[],
-  flowDst: i32[],
-  // Per flow edge, the read that draws it (-1 for none), and per forward adjacency entry its
-  // edge's read, for a reach that leaves reads out.
-  flowVal: i32[],
-  fwdVal: {[i32]: i32[]},
-  fwd: {[i32]: i32[]},
-  bwd: {[i32]: i32[]},
-  adjN: i32,
-  // Each `decl|field` a whole assignment re-points.
-  repointed: {[string]: boolean},
-  // Per class root (times two, plus one forward), the classes `eplReach` found once unions end;
-  // per class root, `eplOneCall`'s answer.
-  reachMemo: {[i32]: i32[]},
-  oneMemo: {[i32]: i32},
-  // The call nodes a read leaves out of its call agreement (`eplSlotSig`'s omit).
-  omit: i32[],
-  // While a reader asks what a slot is delivered at: the slot's own calls decide, not its sources'.
-  ownOnly: boolean,
-  // The list copies whose element flow is drawn, as `node|instance`.
-  copied: {[string]: boolean},
-  // The values an index write or `set` stores into a list or map element (`m[k] = v`).
-  idxWrites: i32[],
-}
-
-function eplFresh(): EplTables {
-  return {
-    key: Map(),
-    par: [],
-    kids: [],
-    members: [],
-    made: [],
-    wideDst: [],
-    calls: [],
-    pending: [],
-    bound: [],
-    boundSrc: [],
-    boundK: [],
-    upPar: [],
-    upStep: [],
-    k: -1,
-    holder: -1,
-    callNode: [],
-    callKey: [],
-    callRoot: [],
-    limit: -1,
-    stale: true,
-    insts: Map(),
-    flowSrc: [],
-    flowDst: [],
-    flowVal: [],
-    fwdVal: Map(),
-    fwd: Map(),
-    bwd: Map(),
-    adjN: -1,
-    repointed: Map(),
-    reachMemo: Map(),
-    oneMemo: Map(),
-    omit: [],
-    copied: Map(),
-    idxWrites: [],
-    ownOnly: false,
-  }
-}
-
-// The elaboration's working state the lowering does not read: the place classes, each node's
-// declaration among them and the inert-type memo, and each parameter's hands. Released before the
-// bodies' IR is built (`elabWorkRelease`); a read after that traps.
-type ElabWork = {
-  epl: EplTables,
-  // Per node the index covers, the declaration a name read resolves to at the classes' build (-1
-  // for none); a later rewrite that renames the read leaves its place where the build put it.
-  declAt: i32[],
-  // Per type id, 1 for a closed type holding no function, 0 for another, -1 not yet asked.
-  inertMemo: i32[],
-  // Per parameter, the (call, argument index) pairs that hand its read on whole.
-  paramHands: {[i32]: i32[]},
-  released: boolean,
-}
-
-function elabWorkFresh(): ElabWork {
-  return {
-    epl: eplFresh(),
-    declAt: [],
-    inertMemo: [],
-    paramHands: Map(),
-    released: false,
-  }
-}
-
-let elabWork: ElabWork = elabWorkFresh()
-
-// The live working state; a released one traps, so no reader takes its emptiness for no fact.
-function elabWorkLive(): ElabWork {
-  if elabWork.released { return __trap__() }
-  return elabWork
-}
-
-// Whether this program's working state is released (`elabWorkRelease`).
-export function elabWorkReleased(): boolean { return elabWork.released }
-
-// A fresh working state and an empty bank for the next compile, before its check runs, so no reader
-// of a reused instance sees the last program's release.
+// A fresh working state and an empty bank for the next compile (`elabWorkFreshen`).
 export function elabWorkReset() {
-  elabWork = elabWorkFresh()
+  elabWorkFreshen()
   elabValueSlotUncalledBank = Map()
-  return 0
-}
-
-// The place classes, through the live working state.
-export function eplLive(): EplTables { return elabWorkLive().epl }
-
-function eplSet(e: EplTables) {
-  elabWorkLive().epl = e
   return 0
 }
 
@@ -21193,13 +21052,7 @@ export function elabWorkRelease() {
   for x, _ in elabValueSlotAt {
     elabValueSlotUncalledBank[x] = elabValueSlotUncalled(x)
   }
-  elabWork = {
-    epl: eplFresh(),
-    declAt: [],
-    inertMemo: [],
-    paramHands: Map(),
-    released: true,
-  }
+  elabWorkDrop()
   elabCallDemandFn = elabCallDemandNone
   return 0
 }
@@ -23566,6 +23419,7 @@ function eplSlotAgreedCalls(
   let ok = true
   for ci in cis {
     const c = eplLive().callNode[ci]
+    if c < 0 || c >= P.nodes.length { continue }
     const cn = nodeAt(c)
     if ok && cn is Call && !i32ListHas(skip, recEnclosingFn(c)) {
       const tup: i32[] = []
