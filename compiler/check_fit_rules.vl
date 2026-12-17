@@ -9975,14 +9975,24 @@ export function listElemsTakeWant(
   return we
 }
 
-// Whether arm `arm`, typed `t`, is an `if` or `match` typed union `jw` itself, as its destination
-// types it (`litJoinOf`): it delivered each of its arms at its own member, so the join holding it
-// delivers its arms one by one too.
-function armJoinAtUnion(arm: i32, t: i32, jw: i32): boolean {
+// Whether arm `arm`, typed `t`, is an `if` or `match` typed union `jw` itself, among `arms` (typed
+// `tys`) that bank a join's number (`joinBankNumber`): a literal takes it only where each arm is
+// delivered alone (spec T3.6, T3.1).
+function armJoinAtUnion(
+  arm: i32,
+  t: i32,
+  jw: i32,
+  arms: i32[],
+  tys: i32[],
+): boolean {
   const tail = joinArmTail(arm)
   if tail < 0 || t < 0 || t == TY_NULL { return false }
   const n = nodeAt(tail)
-  return (n is IfStmt || n is MatchExpr) && tySame(nonNullTy(t), jw)
+  if !(n is IfStmt || n is MatchExpr) || !tySame(nonNullTy(t), jw) {
+    return false
+  }
+  const es: i32[] = []
+  return joinBankNumber(arms, tys, jw, es) >= 0
 }
 
 // Whether a non-null arm of `tys` is a member of union `jw` but not of `join`, or, at a join the
@@ -10020,7 +10030,7 @@ function joinWidensAMember(
       return true
     }
     if perArm && armLandsApart(jw, jm, joinArmTail(arms[i]), t) { return true }
-    if armJoinAtUnion(arms[i], t, jw) { return true }
+    if armJoinAtUnion(arms[i], t, jw, arms, tys) { return true }
     i = i + 1
   }
   return false
@@ -10066,9 +10076,21 @@ function litArmTakesNumber(arm: i32, join: i32, jw: i32): i32 {
 // an arm that is itself a join counted by its own tails, at each literal tail that takes it
 // (`litArmTakesNumber`); every delivery of that tail reads it (`joinNumOf`).
 function joinNumberBank(arms: i32[], tys: i32[], jw: i32) {
-  const u = if jw >= 0 { nonNullTy(jw) } else { -1 }
-  if u < 0 || u >= T.tys.length || !(tyAt(u) is TyUnion) { return 0 }
   const es: i32[] = []
+  const n = joinBankNumber(arms, tys, jw, es)
+  if n < 0 { return 0 }
+  const u = nonNullTy(jw)
+  for lf in es {
+    if litArmTakesNumber(lf, n, u) >= 0 { joinNumAt.set(lf, n) }
+  }
+  return 0
+}
+
+// The number `joinNumberBank` banks for `arms` (typed `tys`) at union `jw`, the tails it counts
+// into `es`; -1 where none.
+function joinBankNumber(arms: i32[], tys: i32[], jw: i32, es: i32[]): i32 {
+  const u = if jw >= 0 { nonNullTy(jw) } else { -1 }
+  if u < 0 || u >= T.tys.length || !(tyAt(u) is TyUnion) { return -1 }
   const ts: i32[] = []
   let i = 0
   while i < arms.length && i < tys.length {
@@ -10083,12 +10105,7 @@ function joinNumberBank(arms: i32[], tys: i32[], jw: i32) {
     }
     i = i + 1
   }
-  const n = floatLitJoinTy(es, ts)
-  if n < 0 { return 0 }
-  for lf in es {
-    if litArmTakesNumber(lf, n, u) >= 0 { joinNumAt.set(lf, n) }
-  }
-  return 0
+  return floatLitJoinTy(es, ts)
 }
 
 // Whether an arm of `arms` is a typed value, not a number literal or a join of them
