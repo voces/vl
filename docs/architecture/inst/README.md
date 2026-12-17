@@ -36,9 +36,11 @@ point inference binds them (`compiler/check_relate_core.vl:bindExplicitTyArgs`);
 arguments no binding took refuses them once, at `compiler/check_calls.vl:checkCallNode`. An
 instantiation with no call (`f<A>`) is keyed in the same side table on the value it names. One
 producer binds and bound-checks them as a call does (`compiler/check_call_bounds.vl:tyArgsInstTy`,
-which `typeof f<A>` also reads); the name's node type is the instance, carrying its function set, so
-every reader sees the instance (`compiler/check_calls.vl:instExprTy`), and an instance still open in
-a generic body is delivered there so each body instance adopts it. A lowering that replaces the name
+which `typeof f<A>` also reads), and the node's type is the instance, so every reader sees it
+(`compiler/check_calls.vl:instExprTy`). A name's instance is delivered at the name, as an annotated
+binding's is, so the value is the instance and a call through any holder runs at it; one read
+through a field or element, or still open in a generic body, carries the read's function set. A
+read that resolves a held name to its declaration declines an instantiation. A lowering that replaces the name
 node moves the key with it, and a called one (`(f<A>)(x)`) is the call `f<A>(x)`
 (`compiler/lower.vl:parenNamesCollapse`).
 
@@ -829,10 +831,6 @@ functions declare, or dropped by a call path that binds none.
 ## Status and gaps
 
 Partial.
-- Gap: a function set names its generic member, not an instance, so a call through a value of
-  that set binds the member at the type another value of the set settled (an unannotated closed
-  instance beside an open one in a generic body); removed by binding a member at the calling
-  value's own instance.
 - Gap: a hole copy is minted per call of the frame building the value, not composed through a
   maker frame as a container copy is (`$al.<call>.<node>`): a maker returned through another
   un-annotated function, a value in a record field the maker builds and a lambda two levels deep
