@@ -165,14 +165,19 @@ member, and the union then never holds a value.
   member only where the checker kept that type. Whether an arm is a number literal is `numLitTailsOnly` over its value
   tails, read alike by `joinWidensAMember`, `armLandsApart` and a list's element delivery
   (`litArmTakesNumber`): a literal beside a typed arm takes the join's number, for a list its own
-  element join (`adoptOwnTy`), when that join is one number. A radix literal's value is read at the width
+  element join (`adoptOwnTy`), when that join is one number, or, for a list its union destination
+  types, the number banked where the destination takes it over (`joinNumAt`, written by
+  `joinNumberBank`: the float join of the elements no literal member takes, `litOnOwnMember`). A radix literal's value is read at the width
   `compiler/check_num_lits.vl:dstIntWidth` gives its destination, a literal member wider than
   `i32` being a 64-bit place: `radixLitAdoptDst` pins it there before the join reads its arms
   (`rootWantPinned`), and `litTyOfExpr` reads the pinned width (`litWide64Of`), so `0xFFFFFFFF`
   is the member `4294967295`. A `match` pattern is pinned in the scrutinee's context the same way
   (`compiler/check_match.vl:checkIntSetArmLit`, `compiler/check_match.vl:matchValPatCover`), and
   names the member of its digits read at `dstIntWidth` of the scrutinee
-  (`compiler/check_match.vl:matchIntPatKey`), a function of the two alone.
+  (`compiler/check_match.vl:matchIntPatKey`), a function of the two alone. A `const` number pattern
+  is a read of the `const` (`compiler/typecheck.vl:checkIdentNode`), which an unannotated literal
+  `const` makes its literal (`compiler/check_num_lit_state.vl:lbiInlineLit`), so the pattern is the
+  bare literal and reads the scrutinee's context; an annotated `const` is its binding's value.
 - **Retag producer**: `compiler/ir_union.vl:unionRetagOf`, the retag a box owes between two union
   types. Reader: `compiler/ir_build.vl:unionRetagged`, which builds `compiler/ir.vl:RBoxRetag`;
   writer: `compiler/wasmEmit.vl:boxRetagPairs`, shared with a `readonly` list's element retag.
@@ -236,10 +241,12 @@ the rep, and several conversions between disciplines are missing.
 - A list literal's own element join reads its destination only when its typed elements do not
   part (`compiler/check_fit_rules.vl:listJoinApart`) and before no type-parameter join
   (`numLitListParamJoin`); its per-element delivery takes the join's number only when the join is
-  one number (`litArmTakesNumber`), so not beside a non-number element nor a nullable one, and
-  under per-arm delivery (a list or an `if` an arm of which lands alone) a literal that is no
-  literal member takes no join's number. Removed when the destination read precedes every own-join
-  step and per-arm delivery reads the join's number from before the destination took over.
+  one number (`litArmTakesNumber`), so not beside a non-number element nor a nullable one.
+  Removed when the destination read precedes every own-join step.
+- An `if` or `match` typed at its union destination (`litJoinOf`) banks no join's number, and
+  neither its IR box (`compiler/ir_build.vl:unionIfArm`) nor its arm record (`adoptJoinArmAt`)
+  reads one, so a literal arm that is no literal member keeps its own type. Removed when
+  `litJoinOf` calls `joinNumberBank` and both readers read `joinNumAt`.
 - A bare radix literal element or field is pinned at its destination's width only where that
   destination is a union (`compiler/check_fit_rules.vl:unionPlace`); elsewhere the element-wise
   delivery pins it, and pinning it here too refuses `tests/cases/std/array-sorted.vl` at emit.
@@ -247,9 +254,6 @@ the rep, and several conversions between disciplines are missing.
 - A radix literal in an inner join is read at `i32`, not at a wide literal member, since the inner
   join is typed before the root delivers it (a float- or string-joined root alike). Removed when a
   nested join's leaves are read at their hoisted twin's width as one decision.
-- A `const` radix pattern names its member at the scrutinee's width while its compare reads the
-  binding, whose initializer was read where it was declared, so the two widths can differ. Removed
-  when S7.6 states which width a `const` radix pattern reads and its key and compare read that one.
 - The plain-integer arm check and the prefer-match hint key a radix pattern by its digits' value
   (`compiler/check_match.vl:checkIntArmLit`, `compiler/check_match.vl:matchLitPatAdmits`), so over
   `i32` the redundancy warning misses `0xFFFFFFFF` after `-1`. Removed when both read

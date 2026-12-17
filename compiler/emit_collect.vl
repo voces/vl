@@ -12,6 +12,7 @@ import {
   PrimName,
   nhInnerOpen,
   nomNameOfTy,
+  nomTyOfName,
   tyIsNulValueUnionBox,
   tyPathCycles,
   tyPathWith,
@@ -712,7 +713,7 @@ import {
 import { fieldCodeOfTy } from "./emit_field_codes"
 import { fieldStoreTyOf, recFieldTyOf } from "./emit_rec_field_codes"
 import { cloSigPosOfKey } from "./emit_fn_ret_kinds"
-import { initJoinsWiderRecord } from "./emit_join_records"
+import { JrbMemo, joinsWiderRecordIn, jrbMemoNew } from "./emit_plan_if_tail"
 
 import { isScalarBackedListRep, rlElemListRepAt } from "./emit_list_rep"
 import {
@@ -5633,10 +5634,10 @@ function heldElemIsFlatRecord(he: i32): boolean {
 
 // Interns the row of a value `if` or `match` that joins records into a wider one (D2731), so
 // its literal arms can be built at the join's row wherever the join is delivered.
-function internJoinedRecordRow(ix: i32) {
+function internJoinedRecordRow(ix: i32, memo: JrbMemo) {
   if !recordJoinSeen() { return 0 }
   const ty = nodeTyIxOf(ix)
-  if !initJoinsWiderRecord(ix, ty) { return 0 }
+  if !joinsWiderRecordIn(ix, ty, memo) { return 0 }
   internArmShapeOfTy(ty, [])
   return internShapeDeepTy(ty)
 }
@@ -5644,11 +5645,13 @@ function internJoinedRecordRow(ix: i32) {
 export function collectAnnShapes() {
   const joins = recordJoinSeen()
   if monoGradualRetPinned && emitPhaseReached("monomorphized") {}
+  // This walk appends annotations and rows but rewrites no join's tail, so its asks share a memo.
+  const jrb = jrbMemoNew()
   let ti = 0
   while ti < P.nodes.length {
     const tn = nodeAt(ti)
     // Ahead of the TypeRef arm: the annotation it mints is appended, so this loop interns it.
-    if joins { internJoinedRecordRow(ti) }
+    if joins { internJoinedRecordRow(ti, jrb) }
     // An annotation an undone adoption dropped belongs to no declaration.
     if tn is TypeRef && !recAdAnnDropped(ti) {
       // One gate and one switch, each closing a disagreement between the recorded type and what
@@ -6784,7 +6787,7 @@ function collectNestedFieldShapes(stmts: i32[]) {
     if s is TypeDecl {
       // D1518 — the arm-field mint below is not gated on the owner: it answers for the field's
       // target, which a declaration that is itself a union arm shares with an ordinary owner.
-      const ownsRow = !declIsVariantArm(s) && declGpBaseOf(stmts[i]) == ""
+      const ownsRow = typeDeclMintsRow(s, stmts[i])
       const fields = s.tdFields
       let fi = 0
       while fi < fields.length {
@@ -6983,17 +6986,14 @@ function structTableReset() {
   return 0
 }
 
-// Whether record declaration `s` is stored at a variant row: a row holds its checked type, so a
-// same-shape record of an arm's type shares that arm's row. A generic declaration or an interface
-// has no declared record type, and so no row.
-function declIsVariantArm(s: TypeDecl): boolean {
-  return exactArmRowOfTy(cUserTypes[s.tdName] ?? -1) >= 0
-}
-
-// Whether `collectS` mints a declared struct row for type declaration `s` at `sx`: a union variant
-// belongs to the variant table, and a generic alias has no concrete shape.
+// Whether `collectS` mints a declared struct row for type declaration `s` at `sx`. A union variant
+// belongs to the variant table, and a same-shape record of an arm's type shares that arm's row;
+// a `new` brand never shares by shape (`rvsShapeMatches`), only where a row holds the brand. A
+// generic declaration, alias or interface has no concrete shape, and so no row.
 function typeDeclMintsRow(s: TypeDecl, sx: i32): boolean {
-  return !declIsVariantArm(s) && declGpBaseOf(sx) == ""
+  const ty = if s.tdNew != 0 { nomTyOfName(s.tdName) } else { cUserTypes[s.tdName] ?? -1 }
+  const arm = if s.tdNew != 0 { i32ListHas(uVarTyIx, ty) } else { exactArmRowOfTy(ty) >= 0 }
+  return !arm && declGpBaseOf(sx) == ""
 }
 
 // The arena types of the declared struct rows `collectS` will mint from `stmts`.

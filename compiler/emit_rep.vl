@@ -1096,7 +1096,7 @@ function repObjFieldKey(ft0: i32, mode: RepKeyMode): string {
   return repKeyOf(ft, mode)
 }
 
-// The row key of a record field of type `ft`, as `repRowKey` spells it inside its record.
+// The row key of a record field of type `ft`, as the row key spells it inside its record.
 export function repRowFieldKey(ft: i32): string {
   return repObjFieldKey(ft, "row")
 }
@@ -1618,9 +1618,6 @@ export function repRowIdSame(a: i32, b: i32): boolean {
   return repRowId(a) == repRowId(b)
 }
 
-// The order-free key behind `repRowId`: equal keys are one struct row identity.
-export function repRowKey(ty: i32): string { return repKeyOf(ty, "row") }
-
 export function repElemId(ty: i32): i32 { return repIdOf(ty, "elem") }
 
 // The ref-list element key of a union with members `mems`, as `repElemId` keys one the arena
@@ -1901,6 +1898,33 @@ function repIdGo(ty: i32, mode: RepKeyMode): i32 {
 // order minted two heap types for one shape. Field names are unique, so ordering by sid is a
 // bijection: it can merge twins and never collide distinct types.
 function hcCanonObjId(t: TyObj, mode: RepKeyMode): i32 {
+  return hcCanonObjIdWith(t, mode, hcNoRelay)
+}
+
+const hcNoRelay: {[string]: string} = Map()
+
+// The row identity `repRowId` gives record `ty` with each field `ovr` names keyed as that union
+// literal re-lay token (`record_rows.vl`, D1050): "string" as the plain string, any other as a
+// token no type keys. Equal ids are one struct row, as `repRowId`'s are.
+export function repRowIdRelaid(ty: i32, ovr: {[string]: string}): i32 {
+  const t = if ty >= 0 && ty < T.tys.length { tyAt(ty) } else { null }
+  if !(t is TyObj) { return repRowId(ty) }
+  // No frame is pushed: a field naming the record keys it un-re-laid, as its own row.
+  let r = hcCanonObjIdWith(t, "row", ovr)
+  if internLen(r) > 262144 {
+    const a: i32[] = []
+    a.push(r)
+    r = internId(HC_BIG, a, 5 + hcDigits(r))
+  }
+  return r
+}
+
+// `hcCanonObjId`, with each field `ovr` names keyed as its re-lay token.
+function hcCanonObjIdWith(
+  t: TyObj,
+  mode: RepKeyMode,
+  ovr: {[string]: string},
+): i32 {
   const sortedSid: i32[] = []
   const sortedIx: i32[] = []
   let si2 = 0
@@ -1930,7 +1954,8 @@ function hcCanonObjId(t: TyObj, mode: RepKeyMode): i32 {
     const ft = hcRowFieldTy(repCanonFieldTy(t.objFieldTypes[fx]), mode)
     const asSet = repFieldLitAsSet(ft)
     const fm = hcRowFieldMode(ft, mode)
-    const c = if asSet.length > 0 { hcUnionId(asSet, fm) } else { repIdOf(ft, fm) }
+    const o = ovr[t.objFieldNames[fx]] ?? ""
+    const c = if o == "string" { hcPrimId("string") } else if o != "" { hcNameId(o) } else if asSet.length > 0 { hcUnionId(asSet, fm) } else { repIdOf(ft, fm) }
     a.push(sortedSid[i])
     a.push(c)
     len = len + t.objFieldNames[fx].length + 1 + internLen(c) + 1

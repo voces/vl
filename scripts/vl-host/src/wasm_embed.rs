@@ -77,50 +77,72 @@ struct Reply {
     cell: Vec<u8>,
 }
 
-/// One row's request and where its reply goes.
-type Msg = (Req, mpsc::SyncSender<Reply>);
+/// The longest either side of a row polls, yielding its core, before it sleeps.
+const HANDOFF_SPIN_US: u32 = 20;
+
+/// The next message on `rx`: polled, yielding the core, for up to `*window` µs, then waited for.
+/// A message that arrived within `HANDOFF_SPIN_US` doubles the window and a later one halves it,
+/// so rows that follow each other hand over without a thread wake, and rows spaced further apart
+/// fall back to sleeping at once. `None` when the other side has gone.
+fn handoff<T>(rx: &mpsc::Receiver<T>, window: &mut u32) -> Option<T> {
+    let start = std::time::Instant::now();
+    let limit = std::time::Duration::from_micros(u64::from(*window));
+    loop {
+        match rx.try_recv() {
+            Ok(v) => {
+                *window = (*window * 2).clamp(1, HANDOFF_SPIN_US);
+                return Some(v);
+            }
+            Err(mpsc::TryRecvError::Disconnected) => return None,
+            Err(mpsc::TryRecvError::Empty) => {}
+        }
+        if start.elapsed() >= limit {
+            let v = rx.recv().ok();
+            // A message that came within the longest window would have been caught by polling.
+            let soon = start.elapsed() <= std::time::Duration::from_micros(u64::from(HANDOFF_SPIN_US));
+            *window = if soon { (*window * 2).clamp(1, HANDOFF_SPIN_US) } else { *window / 2 };
+            return v;
+        }
+        std::thread::yield_now();
+    }
+}
 
 /// One program's side of the embedding: its embed thread's queue, started on the program's first
 /// row, and the cell `__wasm_error__` reads. Dropped with the program's store, which ends the
 /// thread and frees its guests.
 pub(crate) struct Program {
-    tx: Mutex<Option<mpsc::Sender<Msg>>>,
+    // The queue to the embed thread, the one reply channel back, made with the thread, and the
+    // program side's polling window.
+    link: Mutex<Option<(mpsc::Sender<Req>, mpsc::Receiver<Reply>, u32)>>,
     cell: Mutex<Vec<u8>>,
 }
 
 impl Program {
     pub(crate) fn new() -> Arc<Program> {
         Arc::new(Program {
-            tx: Mutex::new(None),
+            link: Mutex::new(None),
             cell: Mutex::new(Vec::new()),
         })
     }
 
-    /// The program's embed thread's queue, started on the first call.
-    fn sender(&self) -> Result<mpsc::Sender<Msg>> {
-        let mut slot = self.tx.lock().unwrap();
-        if let Some(tx) = slot.as_ref() {
-            return Ok(tx.clone());
-        }
-        let (tx, rx) = mpsc::channel::<Msg>();
-        std::thread::Builder::new()
-            .name("vl-wasm".to_string())
-            .stack_size(EMBED_STACK)
-            .spawn(move || serve(rx))
-            .map_err(|e| Error::msg(format!("std:wasm: cannot start the guest thread: {e}")))?;
-        *slot = Some(tx.clone());
-        Ok(tx)
-    }
-
-    /// Runs `req` on the program's embed thread, waiting for it, and keeps the cell it left.
+    /// Runs `req` on the program's embed thread, started on the first row, waiting for it, and
+    /// keeps the cell it left. A program's rows are sequential, so one reply channel serves them.
     pub(crate) fn row(&self, req: Req) -> Result<Out> {
-        let (tx, rx) = mpsc::sync_channel(1);
-        self.sender()?
-            .send((req, tx))
-            .map_err(|_| Error::msg("std:wasm: the guest thread has stopped"))?;
-        let r = rx
-            .recv()
-            .map_err(|_| Error::msg("std:wasm: the guest thread has stopped"))?;
+        let mut link = self.link.lock().unwrap();
+        if link.is_none() {
+            let (tx, rx) = mpsc::channel::<Req>();
+            let (rtx, rrx) = mpsc::channel::<Reply>();
+            std::thread::Builder::new()
+                .name("vl-wasm".to_string())
+                .stack_size(EMBED_STACK)
+                .spawn(move || serve(rx, rtx))
+                .map_err(|e| Error::msg(format!("std:wasm: cannot start the guest thread: {e}")))?;
+            *link = Some((tx, rrx, HANDOFF_SPIN_US));
+        }
+        let stopped = || Error::msg("std:wasm: the guest thread has stopped");
+        let (tx, rrx, window) = link.as_mut().ok_or_else(stopped)?;
+        tx.send(req).map_err(|_| stopped())?;
+        let r = handoff(rrx, window).ok_or_else(stopped)?;
         *self.cell.lock().unwrap() = r.cell;
         Ok(r.out)
     }
@@ -269,16 +291,19 @@ struct Embed {
     tables: Tables,
 }
 
-fn serve(rx: mpsc::Receiver<Msg>) {
+fn serve(rx: mpsc::Receiver<Req>, reply: mpsc::Sender<Reply>) {
     let mut e = Embed {
         tables: Tables {
             next: 1,
             ..Tables::default()
         },
     };
-    for (req, reply) in rx {
+    let mut window = HANDOFF_SPIN_US;
+    while let Some(req) = handoff(&rx, &mut window) {
         let r = e.row(req);
-        let _ = reply.send(r);
+        if reply.send(r).is_err() {
+            return;
+        }
     }
 }
 

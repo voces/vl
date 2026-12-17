@@ -1,0 +1,128 @@
+# Lazy dependency check (`lazy-check`)
+
+[Architecture](../README.md) › [Proposals](README.md) › `lazy-check`
+
+**Status:** planned. The owner ruled it in (open-rulings.md "lazy-dependency-check"); the
+coordinator set its scope and ruled on-demand checking the design.
+
+**Spec it would change:** [diagnostics.md D4.2](../../spec/diagnostics.md#d4-2) and
+[D4.7](../../spec/diagnostics.md#d4-7): a check reports its project's errors and the errors of the
+dependency code it reads. [D2.4](../../spec/diagnostics.md#d2-4) is unchanged: what the check
+accepts builds and runs.
+
+**Invariant.** No check fact and no emitted function is derived from a pruned body, and a body
+stays pruned only while no kept site's reference, in any table that maps a site to a declaration,
+names its declaration.
+
+## Prevents by construction
+
+A body the program can run, or a signature the program reads, that was never checked. Every way a
+site comes to refer to a declaration, spelled in the source or picked by the checker (a call by
+name, a UFCS call, an overload or operator pick, a getter for `.prop`, a template hole's renderer,
+a bound's witness, an instantiation), is recorded through one writer; recording a reference from a
+kept site to a pruned declaration checks that body, and everything already recorded inside it,
+first. So a skipped body cannot be called, copied, or have its inferred return read, whatever the
+reach before the check found. As a consequence, a compile stops paying to check dependency code it
+never reaches.
+
+## Scope
+
+- **Eager:** the project, every module whose root ([modules.md M3.7](../../spec/modules.md#m3-7):
+  the nearest `vl.json` or `.git`) is the entry's. A module with no root belongs to the project of
+  an entry with no root. Every project body is checked, so an author sees every error in the code
+  they edit. VL has no package concept; the root is the boundary it already has.
+- **Lazy:** a `std:` module, and a module under another root.
+- **A `std:` entry is eager whole.** `scripts/lint-self.sh` checks every `std/` file as its own
+  entry, so every std body is checked in CI.
+
+## Interface
+
+- **The mask:** `nodesPrune` in `compiler/ast.vl` marks every node of a function body; `nodePruned(ix)`
+  answers it, following a minted node to the node it was copied from, and `nodeUnprune(body)`
+  clears one body.
+- **The starting set (an optimisation):** before the check, `compiler/driver.vl:modCompile` runs
+  `compiler/emit_reach_first.vl:reachFirstCompute` over the merged program, reading only the parse
+  tree. Its roots are every statement of an eager module and every top-level statement of a lazy
+  one that is not a function declaration. A lazy function body it does not reach is pruned. It has
+  no arm for a reference the checker picks; a miss costs time, never correctness.
+- **One writer of site references:** every table that maps a site to a declaration is written
+  through `siteDeclRecord(site, decl)`: the binder's and the checker's `identSet`, `identFromDecl`
+  and `identFrom`; `memberDeclSet` (UFCS calls, overload and type-bound picks); `opSiteBank`
+  (operator picks); `getSiteBank` (getters, resolved when the read is checked); and the template
+  hole's renderer, picked at check time at the hole site. A per-instance pick records its candidates when the check records the pin:
+  a hole-receiver overload site records every declaration in its overload row, and a hole-typed
+  template hole records the renderer of each pinned type as the pin is noted; the per-instance
+  pick tables (`ovInstPickDecl`, the UFCS instance picks) are written through the same writer. A
+  hole-typed pick site also records, in pass 2, the candidates for every type a settle step may
+  close that hole to: the numeric defaults, the `null` and empty-collection defaults, and each type
+  the hole was pinned to in pass 2. A type a settle step makes by joining them renders and picks
+  by its members, each already recorded, so no settle step demands.
+- **The demand:** when `siteDeclRecord`'s site is not pruned and its declaration's body is, it
+  clears the body's mask and queues the declaration; a record made by the binder, before the
+  check, can do no more. Reading the type of an unannotated function declaration that no check
+  has reached yet (its return pending, or a hole result from the pre-pass) through the binding
+  field `layerTyOf` and `slotTyAt` share (`compiler/check_scopes.vl`, under `declTyOf`,
+  `moduleNameTyOf` and `narTyAtDepth`) unprunes and checks it first, unless it is on the inference
+  stack. A quiet read skips only the hole-result case, as the call path does today; a pending
+  return settles under any read, and the settle runs outside the quiet run's rollback mark, so
+  dropping the quiet run cannot discard the settled body's facts while its patched return stays. The per-reader forward-inference calls (`checkNodeHook` on a `-2`
+  return, the call path's arm, `checkHandedFns`) merge into that one read, for eager and lazy code
+  alike. A call reads its callee's type through it after the call has staged its argument holes,
+  the order the call path keeps today. The settling read saves and restores the checker's
+  per-body state, as `settleOne` does, and runs not quiet; a read after pass 2 that finds a
+  function still unchecked (the bank's interface hash included) is an internal error.
+  Recording a reference to a top-level binding whose type comes from its uses
+  ([statements.md S2.2](../../spec/statements.md#s2-2)) demands every body holding any recorded
+  reference to it, a write or a delivery, read from a reverse index of the site tables (the one the
+  closure replays), so a binding's type never depends on what its importer reaches. Unpruning a body also demands every reference
+  already recorded inside it, so the demand is a closure over the recorded tables, not over write
+  events: a reference the binder recorded while its body was still pruned is replayed when that
+  body is kept.
+- **The drain:** the queued bodies are checked, each at the module frame through
+  `compiler/check_fn_decl.vl:checkFuncDeclNode`, until the queue is empty. The drain ends pass 2,
+  before the settle steps (open-hole defaults, the inferred-return record, the getter walk), so a
+  drained body is settled as an eager one is. No step after pass 2 records a reference to a pruned
+  body (the getter rewrite re-records what `getSiteBank` demanded), and a demand after pass 2, by
+  the settle steps, elaboration or the monomorphiser, is an internal error.
+- **Which scans skip the mask:** a syntax-only scan that runs before the check (the binder, the
+  mention graph, the type-parameter split scan, the default-value scan, the shape refusals) reads
+  every body, so a body unpruned by the drain is checked with the same facts as when it is eager.
+  A scan that reads check facts skips a pruned node (`reachFirstDeadAt` answers true for one). A
+  lint, beside `arena-scan-outside-pass` in `compiler/lint.vl`, refuses a loop bounded by
+  `P.nodes.length`, a parser side table or a declaration list (`getDecls`, `topUnannotFns`,
+  `fnDeclIx`, the operator lists) that neither reads `nodePruned` nor is on its list of
+  syntax-only scans.
+- **The interface bank:** `compiler/driver.vl:wiBankWhole` banks a module only when none of its
+  bodies is pruned at bank time. Keying the bank by the mask would serve a module checked for one
+  importer to another whose reach differs; a module that is never banked is always re-checked, and
+  lazily, so not banking it is the simpler rule.
+- **The guards:** under every build, a function in the final function list, after elaboration and
+  monomorphisation, whose body is pruned (following copies to their origin) is an internal error
+  naming it. Under `vl check`, the
+  same test runs over every site table after the drain. Both assert the invariant; the one writer
+  and its closure make it hold.
+
+## Open questions
+
+- **Rows from types, not from checked bodies.** The emitter takes the struct row of a kept
+  signature's type from facts left by checking a body that builds a value of it. With those bodies
+  pruned, a kept parameter of that type has no row. The emitter should take every row a kept
+  signature names from the type. It lands as its own fix first.
+- **Not loading a module** whose exports only unreached bodies use is a second step. It applies
+  only to a module whose top level declares only functions and types and whose imports are only
+  of modules it also leaves unread, since
+  [modules.md M6.1](../../spec/modules.md#m6-1) runs every imported module's top-level code first.
+
+## How it would be built
+
+1. Rows from types (above), as its own change.
+2. The one writer of site references (moving the getter's resolution from after the check to the
+   read, and the renderer pick from emit to the hole site), the one settling read of a pending
+   return, then the mask, the parse-tree starting set, the demand with
+   its closure, the drain, the mask lint, the bank rule and the guards, with std lazy and
+   everything else eager; the prototype's reach arms for getters, renderers and bounds are deleted. The full oracle, `regress.vl` and the LSP
+   suites stay result-identical.
+3. The project boundary: a module under another root is lazy.
+4. Measured on a `std:io` batch, the L2 self-compile, and a cold `vl check` of a hello-world that
+   imports `std:fs`; the numbers go in the PR body.
+5. Not loading an unreached declaration-only module.

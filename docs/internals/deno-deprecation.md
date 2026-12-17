@@ -156,3 +156,27 @@ and must not import a Node API.
 The Node files are therefore the 33 Node-only files plus the 19 "both" files; the `tsc` row checks
 them with `@types/node` Node 24, and no file in either list is ported to VL because each is host
 glue, the editor's contract or the independent oracle.
+
+## Queued: the rendered-key census
+
+A brief for a later lane. A VL census in the style of `scripts/render-parse-census.vl`, run over
+all of `compiler/` comment-stripped, that keeps out the family of compiler keys built from
+rendered type spellings: such a key grows exponentially with type nesting
+([D19760](inventory/D19760.md), [D9771](inventory/D9771.md)). It finds three things:
+
+1. **Key sinks.** Within one function, a listed renderer's result reaching `m[x]`,
+   `.get`/`.set`/`.has(x)`, an operand of `==` or `!=`, or a local built with `+` that then reaches
+   one of those. The renderers are the census's `RENDERERS` and `DISPLAY_RENDERERS`, plus
+   `repRowKey`, `repRowFieldKey`, `repCanonKey`, `repElemKey`, `repMvValKey`, `recordRowClassOf`,
+   `typeRowClassOf`, `elabCanonStr`, `elabBindStr`, `utkMemberText` and the `monoPinSpell*`
+   family. A one-step callee summary catches a key returned through a helper (`elabKeyOf` into
+   `ekIndex`).
+2. **Type-recursive string builders.** A `(ty: i32) => string` function that concatenates while
+   recursing through `objFieldTypes`, `fnParamTypes`, `uMembers`, `tyElemOf`, `tyValOf` or
+   `nInner`.
+3. **An allowlist** for sinks that are messages or emitted names, not keys.
+
+It measures the change's base, as the architecture ratchets do: no committed baseline, and a rise
+is named in an entry under `scripts/ratchet-ledger.d/`. It needs a kill-matrix note
+(`scripts/kill-matrix/`), and its PR shows it flagging D19760's own site, `esRow[key]` with
+`key = esShape(...)` in `compiler/fnrep_early_slots.vl`.

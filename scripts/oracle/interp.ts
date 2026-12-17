@@ -3134,13 +3134,16 @@ export class Interp {
         const elU = el ? this.resolve(el, env) : null;
         // The list's own element join is that number only when every typed element has one type.
         let typedK: string | null = null;
-        if (elU && elU.k === "union") {
+        // At one number a float join's number is built first, then converted (T3.6).
+        const elOne = elU && elU.k === "name" && NUMERIC.has(elU.name) ? elU.name : null;
+        if (elU && (elU.k === "union" || elOne)) {
           const ks = new Set<string>();
           for (const it of e.items) {
             if (it.k === "spread" || isConstTree(it)) continue;
             try { const st = this.staticTy(it, env); const k = st ? this.resolve(st, env) : null; ks.add(k && k.k === "name" && NUMERIC.has(k.name) ? k.name : "?"); } catch { ks.add("?"); }
           }
           if (ks.size === 1 && !ks.has("?")) typedK = [...ks][0];
+          if (elOne && (typedK === elOne || (typedK !== "f32" && typedK !== "f64"))) typedK = null;
         }
         for (const it of e.items) {
           if (it.k === "spread") {
