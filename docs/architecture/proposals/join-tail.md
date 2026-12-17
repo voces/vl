@@ -46,7 +46,7 @@ deliver the leaf. No leaf keeps its own copy of a fact a join recorded.
   between a leaf and its joins are structural; no gate decides them. The other links a value passes
   through, a loop's `break` values (`lpExitsOf`), a `??` left operand that folds to the left
   (`coalFoldsToLeft`) and an optional read's parts (`optReadParts`), are added by `jtLink` and
-  `compiler/check_unconsumed.vl:joinBankTail` today, not by `joinTail` (step 6).
+  `compiler/check_unconsumed.vl:joinBankTail` today, not by `joinTail` (step 5).
 - **Join terms**: each join records one term per fact at its own type, under the gates today's
   stamp applies (`litPinN`, `stampsStand`, `templateMuted`, `elabCapLive`, `stampsHeld`). A link
   with no recorded term is skipped by readers. An `else if` link records its own type, which
@@ -77,7 +77,16 @@ deliver the leaf. No leaf keeps its own copy of a fact a join recorded.
   record or list adoption (`adoptWalk`) with each value at `t` for destination `d`, and whether a
   value took a stamp, which says the walk that stored it stamped `j`'s spine too where `d` is a
   list; it is stored and read only at a closed type that is no union (`jtTermOk`), on a linked join,
-  and dropped with `numAdoptSum`. The epoch is the whole key on the condition that each is fixed for
+  in the program's own recorded check (not under `adoptUnrecorded`, where the walk writes no
+  stamp), and dropped with `numAdoptSum`. `repAdoptSum` stands only while the walk that stored it
+  was the last write to each leaf's stamp: a stamp write that changes a linked node's stamp drops
+  it as a type write does. A hit skips each leaf's `ctxTyStamp`, the adoption-log entries the leaf
+  would add and `heldListElemAdopt`. That is sound because the enclosing join's own `ctxTyStamp`
+  still records its term, which each leaf folds with its destination and delivery steps; the log
+  keeps the last entry per leaf and kind, and no whole-log reader depends on the count
+  (`adoptTermsOf` groups the last entry per leaf and kind, `ftDeliveriesNew` asks only whether a
+  call has an `ADOPT_CALL` entry); and `heldListElemAdopt` rewrites a fresh `const`'s list, read
+  nowhere but at the leaf, at the type the stored walk wrote. The epoch is the whole key on the condition that each is fixed for
   a node within a round: a caller asks about a join only from the walk that holds the join's scope.
   Emit's per-`if` summaries, `compiler/emit_plan_if_tail.vl:ifTailIsValue` (with the else-less then
   arm's and the all-member-values answers beside it) and `ifChainAllBareNull`, are read by an
@@ -96,8 +105,9 @@ deliver the leaf. No leaf keeps its own copy of a fact a join recorded.
   one across its walk of the arena, which appends annotations and rows but rewrites no join's tail.
 - **The type-write hook** (`nodeTyWriteHookInstall`, `compiler/check_node_tys.vl`): before a column
   write changes node `x`'s type, `x` folds its pending terms at the old type and every join it is
-  linked under drops its `numAdoptSum` and `repAdoptSum` (`adoptSumDrop`). It walks `x`'s links to
-  the outermost join, O(depth).
+  linked under drops its `numAdoptSum` and `repAdoptSum` (`adoptSumDropUp`). A stamp write
+  (`repStamp`, `builtTyStamp`, through `stampMoved`) that changes `x`'s stamp drops the same; a
+  restamp at the same type drops none. It walks `x`'s links to the outermost join, O(depth).
 - **Links and the arena**: links, terms, `numAdoptSum` and `repAdoptSum` are per check round
   (`jtReset`). After a rewrite of the arena (`arenaEpochNow` moved), the next delivery or read folds
   every linked node and drops the links (`jtSync`), since a rewrite may move a node out of its
