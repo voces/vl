@@ -1,0 +1,107 @@
+// Print named top-level declarations of a .vl file without reading the whole file.
+// Kind: tool
+// Siblings: scripts/lib/fn-decls.vl (the scanner)
+//
+//     vl run scripts/fn.vl -- <file> <name>...          each declaration, numbered, header to end
+//     vl run scripts/fn.vl -- --sig <file> <name>...     the header line(s) and the line range
+//     vl run scripts/fn.vl -- --list <file> [<prefix>]   one `name start-end` line per declaration
+//     vl run scripts/fn.vl -- --calls <name> [<dir>]     `file:line` of call sites, at most 50
+//
+// A declaration is a line-shape match (`[export] function|const|type|enum|interface|let name`)
+// closed by bracket depth, so a comment above it is not part of it.
+
+import { exit } from "std:process"
+import { programArgs } from "std:args"
+import { Utf8Error } from "std:utf8"
+import { decodeUtf8Unchecked } from "std:bytes"
+import { IoError, readTextFile } from "std:fs"
+import { runProgram } from "std:process"
+import { toString } from "std:fmt"
+import { padStart, split, startsWith, trimStart } from "std:str"
+import { declsOf } from "./lib/fn-decls"
+
+const CAP = 50
+
+function show(lines: string[], from: i32, to: i32) {
+  let n = from
+  while n <= to {
+    print(padStart(toString(n), 6, " ") + "  " + lines[n - 1])
+    n = n + 1
+  }
+}
+
+function callsOf(name: string, dir: string): i32 {
+  const re = "\\b" + name + "\\("
+  const r = runProgram("grep", ["-rnE", "--include=*.vl", re, dir])
+  if r is IoError { print("fn: cannot run grep"); return 2 }
+  const hits: string[] = []
+  for l in split(decodeUtf8Unchecked(r.stdout, 0, r.stdout.length), "\n") {
+    if l == "" { continue }
+    // `file:line:text`: keep `file:line`, and drop the declaration itself.
+    const t = split(l, ":")
+    const body = l.slice(t[0].length + t[1].length + 2, l.length)
+    if startsWith(trimStart(body), "function " + name)
+      || startsWith(trimStart(body), "export function " + name) {
+      continue
+    }
+    hits.push(t[0] + ":" + t[1])
+  }
+  let i = 0
+  while i < hits.length && i < CAP { print(hits[i]); i = i + 1 }
+  if hits.length > CAP {
+    print("... \{toString(hits.length)} call sites, \{toString(CAP)} shown")
+  }
+  return 0
+}
+
+function main(args: string[]): i32 {
+  if args.length >= 2 && args[0] == "--calls" {
+    return callsOf(args[1], if args.length > 2 { args[2] } else { "." })
+  }
+  let mode = "body"
+  let a = args
+  if a.length > 0 && (a[0] == "--sig" || a[0] == "--list") {
+    mode = a[0]
+    a = a.slice(1, a.length)
+  }
+  if a.length < (if mode == "--list" { 1 } else { 2 }) {
+    print(
+      "usage: vl run scripts/fn.vl -- [--sig] <file> <name>... | --list <file> [prefix] | --calls <name> [dir]",
+    )
+    return 2
+  }
+  const src = readTextFile(a[0])
+  if src is IoError { print("fn: cannot read " + a[0]); return 2 }
+  const lines = split(src, "\n")
+  const decls = declsOf(src)
+  if mode == "--list" {
+    for d in decls {
+      if a.length < 2 || startsWith(d.name, a[1]) {
+        print(d.name + " " + toString(d.start) + "-" + toString(d.end))
+      }
+    }
+    return 0
+  }
+  let rc = 0
+  let k = 1
+  while k < a.length {
+    let found = false
+    for d in decls {
+      if d.name == a[k] {
+        found = true
+        if mode == "--sig" {
+          show(lines, d.start, d.sigEnd)
+          print("      \{a[k]} \{toString(d.start)}-\{toString(d.end)}")
+        } else {
+          show(lines, d.start, d.end)
+        }
+      }
+    }
+    if !found { print("fn: no top-level " + a[k] + " in " + a[0]); rc = 1 }
+    k = k + 1
+  }
+  return rc
+}
+
+const argv = programArgs()
+if argv is Utf8Error { exit(2) } else { exit(main(argv)) }
