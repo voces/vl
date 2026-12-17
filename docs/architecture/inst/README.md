@@ -37,7 +37,9 @@ once per **instance**: one wasm function per distinct binding of its type parame
 define an instance.
 
 - **The key.** The binding the checker solved at the call: a vector of `TyId`s, one per type
-  parameter, in canonical order. Two calls with one solved vector share one instance. Besides the
+  parameter, in canonical order. Two calls with one solved vector share one instance. A nominal
+  type keys apart from its base (T10.2): a brand is its own `TyId`, though its representation is
+  the base's (`compiler/check_canon_key.vl:elabCanonGo`). Besides the
   types, a parameter the body calls by name enters the key as the functions its argument may be
   (a called-member entry `~f.<i>`, `compiler/elab_fn_id.vl:idCalledEntries`; a forwarded parameter
   reads the enclosing key's entry), so one key, and one slot, holds one called class. A template
@@ -391,9 +393,10 @@ diagnostics, reported under the gate its re-check's are.
     Where it answers that no instance of the open encloser is on the chain, a demand a call
     through a value makes (`compiler/inst_made_state.vl:instDemandVia`, set by `elabSetCallRows`'
     member, `elabDemandFrom` and a root call row and taken by `elabEnqueueAt`; an instance's call
-    row notes its own) is recorded (`instOrphanNote`) and replayed by `compiler/inst_made.vl`
-    under each frame `instMadeFramesOf` traces: the backward flow of the callee expression's class
-    (a name, an index or a member) to the classes holding a value of the declaration and the frame
+    row notes its own; a root hole-pin row at a call, `instHoleRowRoute`) is recorded
+    (`instOrphanNote`) and replayed by `compiler/inst_made.vl` under each frame `instMadeFramesOf`
+    traces: the backward flow from each place of the demanding call (its callee and its arguments;
+    a place not holding the value adds no frame) to the classes holding a value of the declaration and the frame
     it was created at (EPL's `made`, noted where a named function is read as a value or a lambda
     placed), stopping at an argument edge `eplCallTargets` fans out to every instance of its callee
     (`wideDst`). A demand made under a guess, a candidate or a representative, ambient or in its
@@ -583,15 +586,19 @@ diagnostics, reported under the gate its re-check's are.
     the key, a disagreement kept, not hidden. Every key text is spelled through
     `compiler/emit_elab.vl:elabKeyStrUnder`, so a lookup reads the key a demand minted.
   - `compiler/inst_call_reach.vl:instCallReachAt`: the instances a call reaches from a frame's key, one
-    per declaration where they bind alike, read from four recorded sources: a call by name's keyed
-    callee (`elabCallInstFrom`, from `elabCallKeys`, which also holds each instance a call demanded,
+    per declaration where they bind alike, read from four recorded sources: a call naming its callee (by name, or a
+    function literal called in place) reads its keyed callee (`elabCallInstFrom`, from `elabCallKeys`, which also holds each instance a call demanded,
     `compiler/elab_reach_state.vl:elabReachRecord`, so a value call that builds an instance reads its own
-    reach); a tagged set's arms' recorded instances; the
+    reach, and each instance of a literal keyed under a frame, recorded with the call that calls it in place,
+    `compiler/inst_call_reach_state.vl:instInPlaceCallOf`); a tagged set's arms' recorded instances; the
     value calls the frame ran (`elabValCalls`) and the call's own keys there; at the root, the
     instances its row's rep keyed (`instRepRowReach`). Per declaration the first source that gives
     one wins, in the order arms, the call's own latest key, value calls, rep rows. Agreed reads take
     the reach only where it holds every function the callee's type at the frame may hold
-    (`instCallReachFull`): a reach missing a member answers for that member alone. The
+    (`instCallReachFull`): a reach missing a member answers for that member alone. A callee's
+    members are its type's own sets, through nullable and union members, never the sets its
+    parameter or result types carry; a function member carrying no set leaves the reach not full,
+    except at a call naming its callee, whose one callee is its declaration. The
     elaboration reads it through `compiler/inst_call_reach_state.vl`'s hook. `elabCallKeyAt` is its singleton, which binds
     the variables that call seeds; `elabCallParamBoundTy` filters it by
     declaration; `compiler/inst_delivered.vl:instDeliveredAt` and the call-result arm of `elabTplTyAtIn` read it agreed at position.
@@ -959,8 +966,8 @@ template's type is not every instance's (legacy below), beside its co-producer
   a superseded value-call instance would make `elabCallParamBoundTy` answer none. Removed when
   `elabValCalls` records only a call's latest instance per declaration.
 - The functions a callee may hold are read three ways: the arm filter in `instCallReachAt` (the
-  template's tag members), `instCallReachFull` (the callee's type at the frame, its function ids and
-  tag members) and the member-count guard in `elabCallKeyAt`. Removed by one producer of the
+  template's tag members), `instCallReachFull` (the callee's type at the frame, its own sets'
+  members through nullable and union; the arm filter reads only the top-level set) and the member-count guard in `elabCallKeyAt`. Removed by one producer of the
   callee's members at a frame that all three read, `elabCallKeyAt` becoming the full reach's singleton.
 - Three readers still answer the instance a call reaches without the reach: `elabWalkKeyOf`
   (`elabCallInstFrom`, then `elabValCallInst`), `eplCallTargets` (`eplCallTarget`, then the arms,
@@ -1555,6 +1562,13 @@ template's type is not every instance's (legacy below), beside its co-producer
   in it. The hand-on composition (`elabParamPins`) serves this source only, so a set member's
   signature (`elabMemberCallSig`) still gets no pins through a forwarder, and is refused. Two instances of the holding function at two maker instances key both lambdas, but
   the second closure signature does not reach the `$fnsig` pool.
+- A root hole-pin row with no call (`pc < 0`, pinned at a declaration's annotation) or of a
+  lambda keyed per encloser instance (`elabLamPerEncl`) is still keyed under every encloser
+  instance (`elabHoleDeferred`), a co-producer of the parent fact. Removed by recording the pin's
+  value place with the row and replaying it as a call's row is.
+- The made-frames backward flow does not follow field or element containment, so a value handed
+  inside a record or list traces no maker frame and keys nothing.
+  Removed by following containment in `instMadeFramesOf`.
 - `instMakerKeysOf` reads a class's call from `EPL.boundSrc`, which keeps the first call only, so a
   class two calls yield reports one. Removed by reading the makers from EPL's `made` fact over the
   backward flow, as `instMadeFramesOf` does.

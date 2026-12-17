@@ -20,6 +20,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "../runtime/loader.js";
+import { stageGraph } from "../tests/node/support/stdGraph.ts";
 
 const ARGV = process.argv.slice(2);
 
@@ -203,9 +204,6 @@ type Exp = Record<string, (...a: number[]) => number>;
 // Compiles `entry` with one seed instance, staging every module it imports, as the corpus oracle
 // does; the emitted module's bytes.
 const compileWith = (exp: Exp, entry: string): Uint8Array => {
-  const push = (f: (c: number) => number, t: string) => {
-    for (const ch of t) f(ch.codePointAt(0)!);
-  };
   const read = (key: string) => {
     const std = key.startsWith("std:") ? `std/${key.slice(4)}.vl` : key;
     try {
@@ -214,30 +212,7 @@ const compileWith = (exp: Exp, entry: string): Uint8Array => {
       return undefined;
     }
   };
-  exp.modReset();
-  const commit = (key: string, src: string | undefined) => {
-    push(exp.modKeyPush, key);
-    if (src !== undefined) push(exp.modSrcPush, src);
-    exp.modCommit(src !== undefined ? 1 : 0);
-  };
-  const src = readFileSync(entry, "utf8");
-  commit(entry, src);
-  for (;;) {
-    const n = exp.modPendingCount();
-    if (n === 0) break;
-    const keys: string[] = [];
-    for (let i = 0; i < n; i++) {
-      let k = "";
-      const len = exp.modPendingLen(i);
-      for (let j = 0; j < len; j++) {
-        k += String.fromCodePoint(exp.modPendingAt(i, j));
-      }
-      keys.push(k);
-    }
-    for (const k of keys) commit(k, read(k));
-  }
-  exp.srcReset();
-  push(exp.srcPush, src);
+  stageGraph(exp, entry, readFileSync(entry, "utf8"), read);
   const rc = exp.compileSrc();
   if (rc !== 0) throw new Error(`compileSrc rc ${rc}`);
   const len = exp.rbyteLen();

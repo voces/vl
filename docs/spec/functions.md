@@ -1076,7 +1076,6 @@ function total<T>(x: T): i32 {
 ```
 
 ```vl
-// diverges: D18835
 function total<T>(x: T): i32 {
   let n = 0
   for field f: F in T {
@@ -1101,7 +1100,6 @@ print(count(3)) // refused: `for field` walks a record, and `i32` is not one
 ```
 
 ```vl
-// diverges: D18835
 function fill<T>(v: i32, d: T): T {
   let r: T
   for field f: F in T {
@@ -1118,8 +1116,9 @@ print(fill(7, { a: 0, b: 0 }).b) // prints 7
 ```
 
 
-> Status: partly built (D18835): field walks, `r.[f] = v` and the record walk literal run; a match
-> or test on `F` is not built yet.
+> Status: partly built (D18835): field walks, a match or test on `F`, `r.[f] = v` and the record
+> walk literal run; a walk body that uses `F` with no match is refused per field, not at its
+> template.
 
 > Cost: a walk costs nothing at run time: each copy reads its field at a static position. A
 > record under construction is one local and one assigned bit per field until it is finished,

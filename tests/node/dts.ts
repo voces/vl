@@ -119,6 +119,12 @@ const imports: VlImports = {
     __print_i64__: (_v: bigint) => {},
     __print_f64__: (_v: number) => {},
     __print_f32__: (_v: number) => {},
+    // \`std:io\`'s rows, spread so a program that does not import them still type-checks.
+    ...{
+      __io_write__: (_fd: number, _addr: number, _len: number) => 0,
+      __io_read__: (_fd: number, _addr: number, _cap: number) => 0,
+      __io_terminal__: (_fd: number) => 0,
+    },
   },
   extern: {
     nowMillis: () => ${nowMillis},

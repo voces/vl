@@ -44,10 +44,12 @@ import {
   Unary,
   UnionDecl,
   WhileStmt,
+  loopVarsMoveTo,
   mkArrayLit,
   mkBareBlockIf,
   mkBlock,
   mkFieldInit,
+  mkForIn,
   mkForInCopy,
   mkForRange,
   mkIdent,
@@ -62,6 +64,7 @@ import {
   mkWhileAs,
   nodeAt,
   objWalkRowOf,
+  shapeTyTestAt,
   walkFieldRowOf,
   walkLeadAt,
   walkLoopVars,
@@ -84,7 +87,7 @@ import {
   elabWalkPush,
   elabWalkTop,
 } from "./elab_walk_keys"
-import { ekParent } from "./emit_elab"
+import { ekParent, elabInstNodeTy } from "./emit_elab"
 import { emitFail } from "./emit_bytes"
 import {
   elabWalkCopiesAt,
@@ -290,8 +293,10 @@ function walkCopy(ix: i32, cx: WalkCx): i32 {
   if nx != ix && nx >= 0 {
     nodeCopyKeyNote(nx, cx.c)
     ops.carry(ix, nx)
-    // Mono's pin, at the copy's binding, types the copy as mono types a clone.
-    if nodeTyIxOf(nx) < 0 { nodeTyRecord(nx, ops.pinTy(ix, cx.bN, cx.bT)) }
+    // The copy's re-check saw its field's type, so a type match's value is its taken arm's.
+    const tt = elabInstNodeTy(ix, cx.c)
+    if tt >= 0 { nodeTyRecord(nx, tt) }
+    else if nodeTyIxOf(nx) < 0 { nodeTyRecord(nx, ops.pinTy(ix, cx.bN, cx.bT)) }
   }
   return nx
 }
@@ -303,8 +308,19 @@ function copyOf(orig: i32, copy: i32): i32 {
   return copy
 }
 
+// Binds the copy's loop variable `nd` for the template's `d`, typed at the copy.
+function walkLoopVarCopy(d: i32, nd: i32, cx: WalkCx) {
+  if d < 0 || nd < 0 { return 0 }
+  nodeSrcNote(nd, d)
+  nodeTyRecord(nd, ops.pinTy(d, cx.bN, cx.bT))
+  cx.decls[d] = nd
+  return 0
+}
+
 function walkCopyGo(ix: i32, cx: WalkCx): i32 {
   const n = nodeAt(ix)
+  // A type test is decided at the copy's key, so the copies share it.
+  if n is IsExpr && shapeTyTestAt(ix) { return ix }
   if n is Ident {
     const d = identDeclOf(ix)
     const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
@@ -370,9 +386,7 @@ function walkCopyGo(ix: i32, cx: WalkCx): i32 {
     return mkWhileAs(n, cond, walkCopy(n.whileBody, cx))
   }
   if n is RetStmt { return mkReturn(walkCopy(n.retArg, cx), n.pos) }
-  // A range loop's variable is an i32 in every copy, and a collection loop's variables share one
-  // type in every copy where the collection's type names no type variable, so the copies share
-  // their bindings.
+  // A range loop's variable is an i32 in every copy, so the copies share it.
   if n is ForRange {
     const from = walkCopy(n.frFrom, cx)
     const to = walkCopy(n.frTo, cx)
@@ -383,13 +397,20 @@ function walkCopyGo(ix: i32, cx: WalkCx): i32 {
       mkForRange(n.frVar, from, to, step, n.frExcl, body, n.frLabel, n.pos),
     )
   }
-  if n is ForIn && !tyHasTyVar(nodeTyIxOf(n.fiIter)) {
+  // A collection loop's variables take the copy's element type, so each copy declares its own.
+  if n is ForIn {
     const iter = walkCopy(n.fiIter, cx)
-    return copyOf(ix, mkForInCopy(n, iter, walkCopy(n.fiBody, cx)))
+    const fl = nodeAt(mkForIn(n.fiVar, n.fiVar2, -1, -1, n.fiLabel, n.pos))
+    if !(fl is ForIn) { return ix }
+    walkLoopVarCopy(n.fiDecl1, fl.fiDecl1, cx)
+    walkLoopVarCopy(n.fiDecl2, fl.fiDecl2, cx)
+    const nf = copyOf(ix, mkForInCopy(fl, iter, walkCopy(n.fiBody, cx)))
+    loopVarsMoveTo(nf)
+    return nf
   }
-  if n is ForIn || n is MatchExpr || n is FuncDecl {
+  if n is MatchExpr || n is FuncDecl {
     emitFail(
-      "emitProgram: a field walk's body holding a loop over a collection typed by a type variable, a match mono still sees or a function is not unrolled yet",
+      "emitProgram: a field walk's body holding a match mono still sees or a function is not unrolled yet",
     )
     return ix
   }
