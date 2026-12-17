@@ -1,3 +1,5 @@
+import { fnrepEarlyClassOf, fnrepEarlyParamRep } from "./fnrep_early"
+import { gFnrepShadow } from "./fnrep_state"
 import { elabWalkPop, elabWalkPush, elabWalkTop } from "./elab_walk_keys"
 import { elabShapeDeadInFn } from "./inst_live"
 import {
@@ -8178,6 +8180,47 @@ function monoSetPinDiscrim(tyIx: i32): string {
   return "#set" + i32ToStr(fnTagSetOfTy(t)) + sfx
 }
 
+// Each pin's set discriminator for a build keyed at elaboration instance `k` (-1 none): a pin
+// FNREP's early decision and the check both store as a tag keys by its class, else by its set
+// (`monoSetPinDiscrim`). One key carries one set until R4-4 merges them, so the two agree.
+function monoPinSetsAt(k: i32, pinTys: i32[]): string[] {
+  const out: string[] = []
+  let j = 0
+  while j < pinTys.length {
+    const pt = pinTys[j]
+    const tagged = pt >= 0 && pt < T.tys.length && fnTagTyIsTagged(pt)
+    const rep = if k >= 0 { fnrepEarlyParamRep(k, j) } else { "" }
+    const c = if rep == "tag" && tagged { fnrepEarlyClassOf(k, j) } else { -1 }
+    if gFnrepShadow == 1 && c >= 0 { monoPinCensusNote(k, j, fnTagSetOfTy(pt)) }
+    out.push(if c >= 0 { "#cls" + i32ToStr(c) } else { monoSetPinDiscrim(pt) })
+    j = j + 1
+  }
+  return out
+}
+
+// The pin census, in shadow: a class-keyed pin agrees when no other set reaches its instance and
+// parameter, so the class key merges no two builds the set key keeps apart.
+let monoPinCensus: string[] = []
+let monoPinSetSeen: {[i64]: i32} = Map()
+
+function monoPinCensusNote(k: i32, j: i32, set: i32) {
+  const at = ((k as i64) << 32) | (j as i64)
+  const prev = monoPinSetSeen[at] ?? -1
+  if prev < 0 { monoPinSetSeen[at] = set }
+  monoPinCensus.push(
+    if prev < 0 || prev == set { "fnrep early pin agrees" } else { "fnrep early pin disagrees" },
+  )
+  return 0
+}
+
+// Takes the pin census's rows (`monoPinSetsAt`).
+export function monoPinCensusTake(): string[] {
+  const out = monoPinCensus
+  monoPinCensus = []
+  monoPinSetSeen = Map()
+  return out
+}
+
 // A pin of a string-literal union keys apart from its base `string`, whose spelling a pin shares:
 // the union is lowered as an interned atom, so the two instances have different reps.
 function monoLitUnionPinDiscrim(tyIx: i32): string {
@@ -10130,8 +10173,7 @@ function monoMakeInstanceGo(
     const closedSig = if callKey < 0 && lamTop < 0 && valueKey < 0 && pinKey < 0 { elabClosedSigAtPins(monoOrigNode[origFe], pinTys) } else { -1 }
     const shValKey = if valueKey >= 0 { valueKey } else if lamKey >= 0 { lamKey } else { pinKey }
     if callKey >= 0 {
-      const pinSets: string[] = []
-      for pt in pinTys { pinSets.push(monoSetPinDiscrim(pt)) }
+      const pinSets = monoPinSetsAt(callKey, pinTys)
       k.key = instKeyCanon(
         origFe,
         callKey,
@@ -10142,14 +10184,12 @@ function monoMakeInstanceGo(
       )
         + (if retWiden { "=>" + retWidenKey } else { "" })
     } else if lamTop >= 0 {
-      const pinSets: string[] = []
-      for pt in pinTys { pinSets.push(monoSetPinDiscrim(pt)) }
+      const pinSets = monoPinSetsAt(-1, pinTys)
       k.key = "L"
         + instKeyCanon(origFe, lamTop, pinTys, pinSets, -1, cbFnNames)
         + (if retWiden { "=>" + retWidenKey } else { "" })
     } else if valueKey >= 0 {
-      const pinSets: string[] = []
-      for pt in pinTys { pinSets.push(monoSetPinDiscrim(pt)) }
+      const pinSets = monoPinSetsAt(-1, pinTys)
       k.key = "V"
         + instKeyCanon(
         origFe,
@@ -10163,8 +10203,7 @@ function monoMakeInstanceGo(
     } else if pinKey >= 0 {
       // A build nothing else keys binds at the elaboration's instance whose closed signature its
       // pins are, as a value read of it would.
-      const pinSets: string[] = []
-      for pt in pinTys { pinSets.push(monoSetPinDiscrim(pt)) }
+      const pinSets = monoPinSetsAt(-1, pinTys)
       k.key = "V"
         + instKeyCanon(
         origFe,
@@ -10176,8 +10215,7 @@ function monoMakeInstanceGo(
       )
         + (if retWiden { "=>" + retWidenKey } else { "" })
     } else if closedSig >= 0 {
-      const pinSets: string[] = []
-      for pt in pinTys { pinSets.push(monoSetPinDiscrim(pt)) }
+      const pinSets = monoPinSetsAt(-1, pinTys)
       k.key = "S"
         + instKeyCanon(
         origFe,
