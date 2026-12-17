@@ -349,20 +349,14 @@ print(first(p)) // prints 1
 print(P.y) // prints 4
 ```
 
-> Status: two flat types that differ only in field order are merged into one type, so a twin is
-> delivered and a generic `T.x` through a join reads one layout for both; an alias of a flat type
-> has no layout constants (D18510).
-
 ```vl
-// diverges: D18510
 flat type P = { x: i32, y: i32 }
 flat type Q = { y: i32, x: i32 }
 const q: Q = { y: 1, x: 2 }
-const p: P = q // refused: Q is not P
+const p: P = q // refused: expected P, got Q
 ```
 
 ```vl
-// diverges: D18510
 flat type Q = { y: i32, x: i32 }
 type R = Q
 print(R.x) // prints 4
