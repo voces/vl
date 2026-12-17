@@ -65,12 +65,17 @@ never reaches.
   [modules.md M6.1](../../spec/modules.md#m6-1); an initialiser with an operator stays a root,
   since a declared operator may run code. A lazy body or literal initialiser it does not reach is
   pruned, and a pruned global is never built. It has
-  no arm for a reference the checker picks; a miss costs time, never correctness.
+  no arm for a reference the checker picks; a miss costs time, never correctness. It does not
+  follow a template's renderer name: the renderer is a reference only a hole that keeps its call
+  makes ([lexical.md L7.3a](../../spec/lexical.md#l7-3a)), so the hole site records it. After the
+  check, the same reach drops each declaration whose body is still pruned, so a spelled name
+  reaches only code the check saw.
 - **One writer of site references:** every table that maps a site to a declaration is written
   through `siteDeclRecord(site, decl)`: the binder's and the checker's `identSet`, `identFromDecl`
   and `identFrom`; `memberDeclSet` (UFCS calls, overload and type-bound picks); `opSiteBank`
   (operator picks); `getSiteBank` (getters, resolved when the read is checked); and the template
-  hole's renderer, picked at check time at the hole site. A per-instance pick records its candidates when the check records the pin:
+  hole's renderer, recorded at the hole site once the hole is typed, unless the hole rewrites the
+  call away (a `string` hole); the binder's binding of the renderer demands nothing until then. A per-instance pick records its candidates when the check records the pin:
   a hole-receiver overload site records every declaration in its overload row, and a hole-typed
   template hole records the renderer of each pinned type as the pin is noted; the per-instance
   pick tables (`ovInstPickDecl`, the UFCS instance picks) are written through the same writer. A
