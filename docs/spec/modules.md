@@ -534,7 +534,7 @@ std is the supported way to reach what they do.
   loses `print`, and a call of an unbound `print` is refused with the removal note of
   [STD2.3](std.md#std2-3). A program that declares its own `print` is unaffected, as for any
   ambient name it binds. The removal is one-way, and the migration is mechanical
-(`scripts/migrate-print.vl`).
+(a rewrite of each call to `stdout.writeLine`).
 
 Each move refuses a program that calls the name without the new import, so each lands with a
 refusal naming the import to add.
