@@ -216,7 +216,7 @@ of its holes.
    calls make. Across tests and calls the answer does not depend on order: a later test apart from
    the collection only through a demand's pin (`rowPinnedByDemandOnly`) reads its arm at the tested
    type (`IST_CLASH`, `compiler/check_narrow_flow.vl:isThenCase`) and keeps that arm's first demand;
-   the program's end refuses it unless a write, or a value use, outside any arm fixed the row
+   the program's end refuses it unless a write, or a value use that hands the collection on, outside any arm fixed the row
    (`compiler/check_hole_links.vl:narClashRefusals`). Either way the test is false at run time.
 
 7. **Null bindings.** An un-annotated binding initialised by a `null`-typed value is an
@@ -354,8 +354,11 @@ still answer part of a hole's type.
   the join's closure rep. Removed by FNREP's boundary conversions.
 - A demand's pin is final: a write outside any arm after it, of another type, is checked against
   the pin and refused, where T6.1 ranks the write first; a user function called as `x.f()` is
-  taken as a look-in, so it is no demand. Removed by a pin an outside write replaces while forward
-  inference still reads it.
+  taken as a look-in, so it is no demand; and any value use after the arms that is not a look-in
+  counts as fixing the row, an untyped alias (`const ys = xs`) included, so that clashing pair is
+  accepted with a dead arm where T6.1 refuses it. Removed by a pin an outside write replaces while
+  forward inference still reads it, and by telling a delivery that fixes the type from one that does
+  not.
 - Legacy: per-position `hole*` judges in the relate and fit rules accept, refuse or pin a delivery
   that meets a hole, beside the scheme; removed by L2 S5. `compiler/check_demands.vl:holeDemandOk`
   still judges a hole's demanded shape at a UFCS receiver and at an operator's operands, and at
