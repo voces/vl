@@ -1,4 +1,4 @@
-import { rfDeclName, rfPreCheckOn } from "./global_reach"
+import { rfDeclName, rfPushLive, rfRenderWaits } from "./global_reach"
 // The functions a program can reach, computed over the checked tree before the elaboration, and
 // the proof that what the emitter's references keep after every pass (`dfeLiveSlots`) stays
 // inside it. A body kept outside this reach is an internal error that names the function, so a
@@ -49,10 +49,9 @@ import {
   declExported,
   nodeAt,
   nodeChildrenPush,
-  nodeIsTplRender,
 } from "./ast"
 import { reExpTarget } from "./emit_state"
-import { declBodyPruned, instTemplateOf, nodeSrcOf } from "./symbols"
+import { instTemplateOf, nodeSrcOf } from "./symbols"
 
 // Per arena node below `rfMark`: whether a reached statement's walk visited it.
 let rfSeen: u8[] = []
@@ -173,16 +172,15 @@ export function reachFirstCompute(stmts: i32[], roots: {[i32]: boolean}) {
         if intoAt.length > 0 && tplIntHoleArg(at) >= 0 {
           rfReachStem(intoAt, reached, work)
         }
-        // Before the check, a template's renderer is reached by the checker's demand, not its name.
-        const name = if rfPreCheckOn() && nodeIsTplRender(at) { "" } else { rfSpelled(at) }
+        const name = if rfRenderWaits(at) { "" } else { rfSpelled(at) }
         if name != "" {
           let ts = nameReach.get(name)
           if ts == null {
             const k = rfStem(name)
             const fresh: i32[] = []
-            for t in byStem[k] ?? [] { rfReachable(stmts, t, fresh) }
+            rfPushLive(stmts, byStem[k] ?? [], fresh)
             for a in aliasOf[k] ?? [] {
-              for t in byStem[a] ?? [] { rfReachable(stmts, t, fresh) }
+              rfPushLive(stmts, byStem[a] ?? [], fresh)
             }
             ts = fresh
           }
@@ -268,14 +266,6 @@ function stmtsOf(stmts: i32[], d: i32): i32[] {
 }
 
 // Marks each statement of `stmts` reached and queues the ones not reached before.
-// Pushes statement `t` unless its body is still pruned after the check: a name reaches only code
-// the check saw, since a reference the check bound demanded its body (lazy-check.md).
-function rfReachable(stmts: i32[], t: i32, out: i32[]) {
-  if !rfPreCheckOn() && declBodyPruned(stmts[t]) { return 0 }
-  out.push(t)
-  return 0
-}
-
 function rfReachStem(stmts: i32[], reached: boolean[], work: i32[]) {
   for t in stmts {
     if !reached[t] {

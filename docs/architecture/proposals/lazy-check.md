@@ -94,7 +94,7 @@ never reaches.
   settles after staging its argument holes, where a pre-pass hole result settles too. A function
   read as a value settles its own instance copy through the same `fnSettle`. `checkHandedFns`
   stays: it checks a handed-over body whose return is already known, which the demand covers
-  under the lazy check. A pending return settles under a quiet read too, at the reader's quietness.
+  under the lazy check. A pending return settles under a quiet read too, at the reader's quietness. Reading a body's write summary (`check_write_effects.vl:fnWriteShapes`) settles a demanded body pass 2 skipped whatever its return (`check_scopes.vl:fnBodySettle`): the walk reads the calls the check resolves, so an unchecked body's summary would be opaque.
   Dropping the quiet run may drop the body's facts and, for a nested function, its return; the
   body's facts come from a loud check, its statement in pass 2 for an eager body. The settle's
   unprune and queue entry survive a dropped quiet run, and the drain checks every queued body
