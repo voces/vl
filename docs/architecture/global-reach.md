@@ -44,7 +44,9 @@ read through any spelling of its name keeps it, a stem collision included, which
 ## Entry points
 
 - `compiler/emit_reach_first.vl:reachFirstCompute`: the reach over the top level.
-- `compiler/global_reach.vl:rfDeclName`: the name a declaration joins the reach under, "" for a root.
+- `compiler/global_reach.vl:rfDeclName`: the name a declaration joins the reach under, "" for a root;
+  the lazy check's starting set also asks it before the check, where only a literal global is named
+  (`rfPreCheckSet`, [`lazy-check`](proposals/lazy-check.md)).
 - `compiler/emit_reach_first.vl:reachFirstLive`: the top level without the dead declarations.
 
 ## How it is checked
