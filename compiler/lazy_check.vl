@@ -2,7 +2,7 @@
 // reference to a function whose body is pruned unprunes and queues it, and replays every reference
 // already recorded inside it; pass 2 skips a pruned body, and the drain checks each queued body
 // pass 2 skipped. Does not import the checker.
-import { FuncDecl, P, nodeAt, nodeChildrenPush } from "./ast"
+import { FuncDecl, nodeAt, nodeChildrenPush } from "./ast"
 import {
   declBodyPruned,
   identDeclOf,
@@ -11,6 +11,7 @@ import {
   nodeUnprune,
   pruneTake,
   pruneUseLet,
+  prunedDecls,
   siteDemandSet,
 } from "./symbols"
 
@@ -47,17 +48,25 @@ function lazyDemandAt(site: i32, decl: i32): i32 {
   }
   if pruneUseLet(decl) && !(lazyUseRead[decl] ?? false) {
     lazyUseRead[decl] = true
-    let i = 0
-    while i < P.nodes.length {
-      if identDeclOf(i) == decl {
-        const o = nodePrunedOwner(i)
-        if o >= 0 { lazyDemand(o) }
-      }
-      i = i + 1
+    for o in prunedDecls() {
+      if declBodyPruned(o) && bodyRefers(o, decl) { lazyDemand(o) }
     }
   }
   if declBodyPruned(decl) { lazyDemand(decl) }
   return 0
+}
+
+// Whether function `d`'s body holds an identifier the binder resolved to `decl`.
+function bodyRefers(d: i32, decl: i32): boolean {
+  const fd = nodeAt(d)
+  if !(fd is FuncDecl) || fd.fnBody < 0 { return false }
+  const todo: i32[] = [fd.fnBody]
+  while todo.length > 0 {
+    const at = todo.pop()
+    if identDeclOf(at) == decl { return true }
+    nodeChildrenPush(at, todo)
+  }
+  return false
 }
 
 // Unprunes and queues function `d`'s body, then replays the references recorded inside it.

@@ -45,7 +45,9 @@ never reaches.
 
 - **The mask:** `nodesPrune` in `compiler/symbols.vl` marks every node of a function body; `nodePruned(ix)`
   answers it, following a minted node to the node it was copied from, and `nodeUnprune(body)`
-  clears one body.
+  clears one body. Pass 2 still resolves a pruned function's signature (`fnDeclResolveSig`), so every fact a
+  signature carries, such as the union rows the emitter mints from a parameter or return
+  annotation, is the eager one's whatever was pruned.
 - **The starting set (an optimisation):** before the check, `compiler/driver.vl:modCompile` runs
   `compiler/emit_reach_first.vl:reachFirstCompute` over the merged program, reading only the parse
   tree. Its roots are every statement of an eager module and every top-level statement of a lazy
@@ -115,10 +117,6 @@ never reaches.
 
 ## Open questions
 
-- **Rows from types, not from checked bodies.** The emitter takes the struct row of a kept
-  signature's type from facts left by checking a body that builds a value of it. With those bodies
-  pruned, a kept parameter of that type has no row. The emitter should take every row a kept
-  signature names from the type. It lands as its own fix first.
 - **Not loading a module** whose exports only unreached bodies use is a second step. It applies
   only to a module whose top level declares only functions and types and whose imports are only
   of modules it also leaves unread, since
@@ -126,15 +124,14 @@ never reaches.
 
 ## How it would be built
 
-1. Rows from types (above), as its own change.
-2. The one writer of site references (moving the getter's resolution from after the check to the
+1. The one writer of site references (moving the getter's resolution from after the check to the
    read, and the renderer pick from emit to the hole site), the one settling read of a pending
    return, then the mask, the parse-tree starting set, the demand with
    its closure, the drain, the bank rule and the guards, with std lazy and
    everything else eager; the prototype's reach arms for getters, renderers and bounds are deleted. The full oracle, `regress.vl` and the LSP
    suites stay result-identical.
-3. The scan lint (D19802).
-4. The project boundary: a module under another root is lazy.
-5. Measured on a `std:io` batch, the L2 self-compile, and a cold `vl check` of a hello-world that
+2. The scan lint (D19802).
+3. The project boundary: a module under another root is lazy.
+4. Measured on a `std:io` batch, the L2 self-compile, and a cold `vl check` of a hello-world that
    imports `std:fs`; the numbers go in the PR body.
-6. Not loading an unreached declaration-only module.
+5. Not loading an unreached declaration-only module.
