@@ -464,7 +464,6 @@ key's types by this rule wherever the function is written, so a lambda with hole
 and a named function with the same body have one result type ([functions.md §T9.5](functions.md#t9-5)).
 
 ```vl
-// diverges: D19372
 function named(c: boolean, a, b) {
   if c { return { f: a } }
   return { f: b }
@@ -498,9 +497,6 @@ function k(c: boolean, p: { f: i32 }, b: f64) {
 > D18985). The door is one-way: keeping `{ f: a }` and `{ f: b }` at
 > `{f: i32 | f64}` would change what `x is f64` prints above. A lambda and a named function are
 > one body, so the spelling of the function never changes its result type.
->
-> Status: a lambda with hole parameters keeps two records whose fields differ apart, as
-> `{f: i32 | f64}`, so `y is f64` above prints `1`; the named function prints `2` (D19372).
 
 ## <a id="t5"></a>T5. Nullability
 
