@@ -85,8 +85,9 @@ never reaches.
   unprune and queue entry survive a dropped quiet run, and the drain checks every queued body
   loudly, whatever record a quiet settle left. A read after pass 2 that finds a function still
   unchecked (the bank's interface hash included) is an internal error.
-  Recording a reference to a top-level binding whose type comes from its uses
-  ([statements.md S2.2](../../spec/statements.md#s2-2)) demands every body holding any recorded
+  Recording a reference to a top-level `let`, whose type comes from its uses
+  ([statements.md S2.2](../../spec/statements.md#s2-2)) and whose adopted records and held
+  functions come from its writes, demands every body holding any recorded
   reference to it, a write or a delivery, read from a reverse index of the site tables (the one the
   closure replays), so a binding's type never depends on what its importer reaches. Unpruning a body also demands every reference
   already recorded inside it, so the demand is a closure over the recorded tables, not over write
