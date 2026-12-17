@@ -154,10 +154,10 @@ member, and the union then never holds a value.
   and `listArmOfUnionFit` read it, and none falls back to declaration order. A function value
   takes the one function member its type converts to (`compiler/check_assignable.vl:fnUnionArmChoice`);
   the elaboration binds a delivery's function value, a generic call's hand-back included, at the
-  member `writeMemberTy` names over its delivered type (`compiler/emit_elab.vl:elabLandTy`), which
+  member `writeMemberTy` names over its delivered type (`compiler/check_relate_core.vl:writeLandTy`), which
   agrees with `fnUnionArmChoice` on a typed function value; a closure boxed into a union is tagged at
   that member too, and an `===` against the box reads the same one
-  (`compiler/wasmEmit.vl:cloBoxLandArmTy`). A trial of an open function at a member it does not fit
+  (`compiler/check_relate_core.vl:writeFnArmTy`). A trial of an open function at a member it does not fit
   binds nothing (`compiler/check_relate_core.vl:genericFnAssignable` rolls its pins back).
   A lambda literal's un-annotated parameters are typed, once its annotated ones resolve, from the
   one member its annotated parameters and annotated result select
@@ -261,7 +261,7 @@ a widened type, or by a reader's own ranking.
 Partial: the layout is a function of the type, but how a site reads it is not yet a function of
 the rep, and several conversions between disciplines are missing.
 
-- Member choice is recomputed by its readers (`elabLandTy`, `writtenNumMemberKind`, `cloBoxLandArmTy`), not read from
+- Member choice is recomputed by its readers (`writeLandTy`, `writtenNumMemberKind`, `writeFnArmTy`), not read from
   a record. Removed when the check records the member on the delivery node and every reader reads
   it.
 - A root join whose arms join to a numeric union (`f32` beside `f64`) is not delivered arm by arm,
