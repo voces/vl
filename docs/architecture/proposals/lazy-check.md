@@ -118,14 +118,8 @@ never reaches.
   drained body is settled as an eager one is. No step after pass 2 records a reference to a pruned
   body (the getter rewrite re-records what `getSiteBank` demanded), and a demand after pass 2, by
   the settle steps, elaboration or the monomorphiser, is an internal error.
-- **Which scans skip the mask:** a syntax-only scan that runs before the check (the binder, the
-  mention graph, the type-parameter split scan, the default-value scan, the shape refusals) reads
-  every body, so a body unpruned by the drain is checked with the same facts as when it is eager.
-  A scan that reads check facts skips a pruned node (`reachFirstDeadAt` answers true for one). A
-  lint, beside `arena-scan-outside-pass` in `compiler/lint.vl`, refuses a loop bounded by
-  `P.nodes.length`, a parser side table or a declaration list (`getDecls`, `topUnannotFns`,
-  `fnDeclIx`, the operator lists) that neither reads `nodePruned` nor is on its list of
-  syntax-only scans.
+- **Which scans skip the mask:** those [the live view](#the-live-view) puts on it; its eager
+  passes read every body.
 - **The interface bank:** `compiler/driver.vl:wiBankWhole` banks a module only when none of its
   bodies is pruned at bank time. Keying the bank by the mask would serve a module checked for one
   importer to another whose reach differs; a module that is never banked is always re-checked, and
@@ -185,6 +179,44 @@ renderers. The same holds for every non-generic function with such a parameter, 
 
 **Invariant kept.** Emit reaches only bodies the check demanded and checked: a held site that was
 never released keeps its callee pruned, and reading a pruned body is a loud internal error.
+
+## The live view
+
+**Status:** partial, S1 built (coordinator ruling, 2026-12-17: one demand registry for per-body work).
+Until S2, `liveNodeNext` has three callers outside `lazyPass` (`elabRun`, `anyLitUnionUsed`,
+`fvaMakerCallRows`), and `elabRun` still sizes `elabGenTy` over the whole arena.
+
+**Family.** A pass that walks the arena, or every statement, costs every loaded line whether or
+not anything demands it. `import { PI } from "std:math"` costs 80.2M fuel to check against 1.8M
+without the import, and almost none of it is demanded code.
+
+**Mechanism.** One registry is the pass: `lazyPass(fn)` in `compiler/lazy_check.vl` runs `fn` over
+every live body now and over each body `lazyDemand` releases later, before it is queued. A pass
+with per-body work has no whole-arena loop of its own and no pruned branch; the live iterator
+(`liveKidsPush`, `liveNodeNext` in `compiler/symbols.vl`) is reachable only through it, and
+`arena-scan-outside-pass` (`compiler/lint.vl`) refuses either outside `lazy_check.vl`. A pass
+that runs after the last re-check (`checkProgramAgain`, `checkProgramResumed`) and the drop reads
+only bodies the check demanded, so it walks the live view and registers nothing: a demand after
+pass 2 is an internal error (the driver calls `liveFreeze` before `elabPrepare` and reports the demand).
+
+**Invariant.** Every per-body fact a pass derives exists for a body exactly when the check reads
+that body.
+
+**Chosen limits: eager passes.**
+- The binder's site references are written for every body: the demand and its writer closure
+  (`lazyWritersBuild`) read them inside pruned bodies. Only its per-body type work is lazy.
+- `modRewriteAll` runs before the mask exists (the reach reads what it produces); its cost goes
+  with not loading a module (Open questions).
+- `lowerResolved` and `shapeDeclsDetach` mint nodes and run before any table is sized; a
+  registry entry may not mint, so lowering stays eager.
+- Pass 2 runs again at each re-check, each with its own drain, so a pass that runs between re-checks
+  (the place-signature pins, `fnTagDecide`, the A20 return walk, whose `defaultInferredRet` settles
+  types) joins only once it keeps nothing across a re-check.
+
+**Steps.** S1: the passes after the last re-check (`elabRun`, `anyLitUnionUsed`, the
+function-value maker rows) walk the live view; the lint is unchanged. S2: `lazyPass`, the
+per-body passes, and the lint refusing the live iterator outside it. S3: each step reports the `PI` probe, a `std:io` batch and
+the L2 self-compile fuel; the capability probes do not move.
 
 ## Open questions
 
