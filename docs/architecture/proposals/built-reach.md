@@ -121,8 +121,8 @@ explicit root:
 ## Gaps
 
 - A build-time constant decides only where it builds to an immediate: a `const` of it read
-  inside a closure, a `const` bound to a comparison of it or to another `const`, and a `match` on
-  it are built as written.
+  inside a closure or at a wider rep (`const at: f64 = …`), a `const` bound to a comparison of it
+  or to another `const`, and a `match` on it are built as written.
 
 - The heap pair (`__heap_base__`, `__heap_limit__`) is fixed per build but lowers to its
   immutable globals, so it does not fold; it folds once `buildTimeValue` answers it and lowering
