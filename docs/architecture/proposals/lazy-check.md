@@ -146,8 +146,8 @@ renderers. The same holds for every non-generic function with such a parameter, 
 
 1. **Hold.** A std function whose annotated parameter is an `is` operand in its body, of at most
    `UNION_INST_CAP` nodes (`check_union_inst.vl:unionHoldsBody`, by name so it runs before bind),
-   holds its body's references. That happens from the start set for a kept one (`nodesHold`), and
-   when demanded for a pruned one. The start set's reach (`emit_reach_first.vl`) does not reach a
+   holds its body's references. The driver marks every such function (`nodesHold`); a kept one
+   holds from each pass's start, a pruned one when demanded. The start set's reach (`emit_reach_first.vl`) does not reach a
    function by a name under a held body, and the callee-first order (`weFnRefs`) skips held nodes.
    `lazyDemandAt` records a held site's declaration instead of demanding it.
 2. **Settle.** When the drain empties, `unionBankSettle` judges each held function over its kept
@@ -170,7 +170,7 @@ renderers. The same holds for every non-generic function with such a parameter, 
 - A union-parameter callee that passes its own union on to `toString` releases every arm, so
   instancing is not transitive.
 - The member a call pins has one producer, `pinMemberOf`, which emit's `noteCall` and the bank
-  both ask, with emit's arms-store test (`unionArmsStoreMembers`, through `unionBankArmsSet`).
+  both ask, with emit's arms-store test (`unionArmsStoreMembers`, through the driver's `lazySettleStd`).
   The bank cuts arms at that pin with `liveDeadOf` at `LIVE_AT_PIN` (the `is` join's verdict at
   the member); the copy folds its own tests at the same member, and the pruned-body read stays
   as the assert that the two cuts agree. The bank leaves a parameter whose union has a non-value
