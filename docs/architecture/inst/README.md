@@ -39,8 +39,9 @@ producer binds and bound-checks them as a call does (`compiler/check_call_bounds
 which `typeof f<A>` also reads), and the node's type is the instance, so every reader sees it
 (`compiler/check_calls.vl:instExprTy`). A name's instance is delivered at the name, as an annotated
 binding's is; one read through a field or element is related and carries the read's function set.
-The direct-call read of a `const` record's field and the write scan's held-function read decline
-an instantiation; the alias producers do not (Status and gaps). A lowering that replaces the name
+The direct-call read of a `const` record's field, the write scan's held-function read and the
+type-argument binder's callee lookup decline an instantiation; the alias producers do not (Status
+and gaps). A lowering that replaces the name
 node moves the key with it, and a called one (`(f<A>)(x)`) is the call `f<A>(x)`
 (`compiler/lower.vl:parenNamesCollapse`).
 
@@ -834,6 +835,9 @@ Partial.
 - Gap: an instantiation still open in a generic body (`id<U>`) is refused as a value, because the
   alias producers (`identFnDeclOf`) alias its binding to the generic and a call would bind the
   generic from its arguments; removed by delivering it at each body instance as a closed one is.
+  The three reads that decline an instantiation (`constRecFieldFnRead`, `cwHeldFnOf`,
+  `bindExplicitTyArgs`) are deleted with this step, once `identFnDeclOf`'s callers read the node's
+  type.
 - Gap: the alias producers also alias a module-level binding of a closed instance to its generic,
   so a call re-infers a type parameter only the result names, and a global initializer has no
   coercion for an instance delivered at a converting function type; removed with the step above.
