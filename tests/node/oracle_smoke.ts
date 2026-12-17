@@ -24,9 +24,8 @@ function examples(): Example[] {
     for (const m of text.matchAll(/```vl(?: layout)?\n([\s\S]*?)```/g)) {
       n++;
       const src = m[1];
-      // The `std:io` import `stdout.writeLine` needs is the oracle's own (STD3.6); any other import is
-      // not. A skip is keyed by the example without it, so the key does not move with the import.
-      const body = src.replace(/^import \{[^}\n]*\} from "std:io"\n/gm, "");
+      // An import of `stdout` and `stderr` alone is the oracle's own (STD3.6); any other import is not. A skip is keyed by the example without it, so the key does not move with the import.
+      const body = src.replace(/^import \{ ?(?:std(?:out|err)(?:, )?)+ ?\} from "std:io"\n/gm, "");
       if (/refused|\btraps\b|warns|hint|parse error|@|import /.test(body)) continue;
       const want: string[] = [];
       for (const l of src.split("\n")) {
