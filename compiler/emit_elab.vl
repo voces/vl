@@ -16,6 +16,15 @@ import {
   instCopyRows,
   instCopyRowsReplayHook,
 } from "./inst_copy_table"
+import {
+  elabWorkDrop,
+  elabWorkFreshen,
+  elabWorkLive,
+  elabWorkReleased,
+  eplFresh,
+  eplLive,
+  eplSet,
+} from "./elab_work"
 import { ovPickOf } from "./ov_pick"
 import {
   instDemandTake,
@@ -30,6 +39,7 @@ import {
 import { tyLitBaseDeep } from "./check_lit_widen"
 import { NO_STRS, i32ListOmitNamed, strListOmit } from "./listutil"
 import { inferCycleShared } from "./check_infer_groups"
+import { elabSelfRowBind } from "./check_assignable"
 import { fnrepDecidedTyAt } from "./fnrep_decided"
 import {
   callArgParamOf,
@@ -161,6 +171,7 @@ import {
 } from "./check_elab_cap"
 import {
   elabCallDemandFn,
+  elabCallDemandNone,
   elabCallDemandOff,
   elabCallOpenEntries,
   elabCapPop,
@@ -5676,22 +5687,8 @@ function elabSelfRow(
     if ekDecl[a] == d || inferCycleShared(ekDecl[a], d) { on = a }
     a = ekParent[a]
   }
-  if on < 0 { return false }
-  const cn = nodeAt(ix)
-  const dn = nodeAt(d)
-  if (
-    !(cn is Call)
-    || !(dn is FuncDecl)
-    || cn.callArgs.length != dn.fnParams.length
-  ) {
+  if on < 0 || !elabSelfRowBind(ix, d, ekNames[k], ekTys[k], names, tys) {
     return false
-  }
-  let p = 0
-  while p < cn.callArgs.length {
-    const at = elabCapTy[cn.callArgs[p]] ?? -1
-    if at < 0 { return false }
-    bindGenWalk(nodeTyIxOf(dn.fnParams[p]), at, names, tys)
-    p = p + 1
   }
   return instChainAllocEntries(ekNames[on], ekTys[on], names, tys)
 }
@@ -6156,8 +6153,6 @@ let elabResStmt: {[i32]: boolean} = Map()
 let elabResArgOf: {[i32]: i32} = Map()
 // Per binding, the (call, argument index) pairs that hand its read on whole.
 let elabResHands: {[i32]: i32[]} = Map()
-// Per parameter, the (call, argument index) pairs that hand its read on whole.
-let elabParamHands: {[i32]: i32[]} = Map()
 // Per parameter key, whether its copies are already noted as holding its record.
 let elabCopyNoted: {[i32]: boolean} = Map()
 // Per `let` binding, whether it is assigned anywhere.
@@ -6205,7 +6200,7 @@ function elabResultScanReset() {
   elabResStmt = Map()
   elabResArgOf = Map()
   elabResHands = Map()
-  elabParamHands = Map()
+  elabWorkLive().paramHands = Map()
   elabCopyNoted = Map()
   elabLetAssignedMemo = Map()
   elabResWrites = Map()
@@ -6643,10 +6638,10 @@ function elabResScanCall(g: i32) {
           elabResHands[ad] = hs
         }
         if ad >= 0 && ad < P.nodes.length && nodeAt(ad) is Param {
-          const ps = elabParamHands.get(ad) ?? []
+          const ps = elabWorkLive().paramHands.get(ad) ?? []
           ps.push(g)
           ps.push(i)
-          elabParamHands[ad] = ps
+          elabWorkLive().paramHands[ad] = ps
         }
       }
       i = i + 1
@@ -6717,13 +6712,13 @@ function elabResultMembersNote() {
       j = j + 2
     }
   }
-  if elabParamHands.length > 0 { elabParamHandsNote() }
+  if elabWorkLive().paramHands.length > 0 { elabParamHandsNote() }
   if elabResCopies.length > 0 { elabCopyRecordsNote() }
   elabRetRecordKeepsNote()
   if elabResPlainCalls.length > 0 {
     elabPlainCallsNote()
     // A plain call's record makes more parameters take it whole.
-    if elabParamHands.length > 0 { elabParamHandsNote() }
+    if elabWorkLive().paramHands.length > 0 { elabParamHandsNote() }
     if elabResCopies.length > 0 { elabCopyRecordsNote() }
   }
   for c in elabResSlotCalls { elabSlotRecordNote(c) }
@@ -7703,7 +7698,7 @@ function elabParamHandsNote() {
         while i < dn.fnParams.length && i < 64 {
           const key = elabBundleKey(k, i)
           const rec = if elabRecParams.get(key) ?? false { elabBundleSigs.get(key) ?? [] } else { [] }
-          const hands = if rec.length >= 2 { elabParamHands.get(dn.fnParams[i]) ?? [] } else { [] }
+          const hands = if rec.length >= 2 { elabWorkLive().paramHands.get(dn.fnParams[i]) ?? [] } else { [] }
           let j = 0
           while j + 1 < hands.length {
             // A hand inside a lambda nested in the function is made from that lambda's instances.
@@ -10293,8 +10288,9 @@ export function elabRun() {
   elabLateNames = []
   elabSlotCallAlso = -1
   elabSlotCallAlsoStep = ""
-  // A compiler instance reused for another program keeps no classes of the last one.
-  EPL = eplFresh()
+  // A compiler instance reused for another program keeps no working state of the last one.
+  elabWorkFreshen()
+  elabValueSlotUncalledBank = Map()
   eplAsked = false
   eplFrozen = false
   eplTakesFn = -1
@@ -15439,8 +15435,8 @@ function elabLamParamTyAt(lam: i32, pi: i32, n: i32, depth: i32): i32 {
   const none: i32[] = []
   const calls: i32[] = []
   for ci in eplSlotCallRecs(lam, [], kt, none) {
-    const ck = EPL.callKey[ci]
-    const c = EPL.callNode[ci]
+    const ck = eplLive().callKey[ci]
+    const c = eplLive().callNode[ci]
     if (kt < 0 || ck < 0 || eplKeyAdmits(kt, ck)) && !i32ListHas(calls, c) {
       calls.push(c)
     }
@@ -15695,7 +15691,7 @@ export function elabValueOnlyCall(d: i32): i32 {
   const none: i32[] = []
   const calls: i32[] = []
   for ci in eplSlotCallRecs(d, [], -1, none) {
-    const c = EPL.callNode[ci]
+    const c = eplLive().callNode[ci]
     if !i32ListHas(calls, c) { calls.push(c) }
   }
   return if calls.length == 1 { calls[0] } else { -1 }
@@ -15880,7 +15876,7 @@ function elabSlotCallTysOpenFns(
   const hits: i32[] = []
   const noOmit: i32[] = []
   for ci in eplSlotCallRecs(d, path, -1, noOmit) {
-    const c = EPL.callNode[ci]
+    const c = eplLive().callNode[ci]
     if !i32ListHas(hits, c) { hits.push(c) }
   }
   // A literal's value is also called through the literal's own slot, even where the program
@@ -15890,13 +15886,14 @@ function elabSlotCallTysOpenFns(
   if also >= 0 {
     const st: string[] = [elabSlotCallAlsoStep]
     for ci in eplSlotCallRecs(also, st, -1, noOmit) {
-      const c = EPL.callNode[ci]
+      const c = eplLive().callNode[ci]
       if !i32ListHas(hits, c) { hits.push(c) }
     }
   }
   let have = false
   let ret = -1
   for c in hits {
+    if c < 0 || c >= P.nodes.length { continue }
     const cn = nodeAt(c)
     if cn is Call {
       const tup: i32[] = []
@@ -16473,6 +16470,18 @@ export function elabSlotUncalledOmitting(
 let elabValueSlotAt: {[i32]: i32} = Map()
 let elabValueSlotPath: {[i32]: string[]} = Map()
 let elabValueSlotOmit: i32[] = []
+// Each noted value's `elabValueSlotUncalled` answer, banked by the release, which the lowering
+// reads once the classes it is computed from are gone.
+let elabValueSlotUncalledBank: {[i32]: boolean} = Map()
+
+// Value `x`'s banked answer: false for a value no slot noted, and a value noted after the bank
+// traps, since the classes that would answer it are gone.
+function elabValueSlotUncalledBanked(x: i32): boolean {
+  const b = elabValueSlotUncalledBank.get(x)
+  if b != null { return b }
+  if elabValueSlotAt.has(x) { return __trap__() }
+  return false
+}
 
 // Per lambda literal written into a named binding's slot: the binding, and the steps from it to the
 // slot (a field name, or "[]" for an element or map value), outermost first. Filled by `elabRun`.
@@ -16612,6 +16621,7 @@ export function elabValueSlotOmitSet(omit: i32[]) {
 
 // Whether value `x` is held by a noted slot nothing calls, leaving out the repointed reads.
 export function elabValueSlotUncalled(x: i32): boolean {
+  if elabWorkReleased() { return elabValueSlotUncalledBanked(x) }
   const d = elabValueSlotAt[x] ?? -1
   if d < 0 { return false }
   return elabSlotUncalledOmitting(
@@ -21015,113 +21025,24 @@ export function elabCallKeyBinding(
   return true
 }
 
-// —— Place classes: one producer for a function-holding slot's storage ——
-// A place is (declaration, instance) with a child per step (`e`, `v`, `f.<name>`, `r`); edges come
-// from the write index's consumer column. A container edge unifies two places, a function value's
-// edge copies it (members flow forward, calls back); a leaf closes where its calls agree.
-type EplTables = {
-  // Places by key, and per place its union-find parent, children by step, member functions and
-  // the calls through it (indices into `callNode`/`callKey`); `pending` is the union worklist.
-  key: {[string]: i32},
-  par: i32[],
-  kids: {[string]: i32}[],
-  members: i32[][],
-  calls: i32[][],
-  pending: i32[],
-  // Per class, the (function, frame key) pairs a value of it is created at: a named function's
-  // read or a lambda, at the instance its place is keyed under.
-  made: i32[][],
-  // The parameter places an argument edge reached at every instance of its callee, the call's own
-  // instance unresolved: a value read back across one has makers the flow does not tell.
-  wideDst: i32[],
-  // Per class: its bound once asked (-2 before), the node it comes from, and that node's instance.
-  bound: i32[],
-  boundSrc: i32[],
-  boundK: i32[],
-  // Per class, the (parent, step) links of its places, for a bound a parent's holder gives it.
-  upPar: i32[][],
-  upStep: string[][],
-  // The instance whose edges are drawn or read (-1 for the program); per call, its node and key.
-  k: i32,
-  // The holder being read (-1 between asks), for the slots it hands open.
-  holder: i32,
-  callNode: i32[],
-  callKey: i32[],
-  // Per call, the fresh `const` holder its callee read out of when drawn (`eplCallRoot`).
-  callRoot: i32[],
-  // The key count at the classes' last ask, and whether they are built for it: the build is
-  // deferred to the first holder that needs it, and sees no key minted after the ask.
-  limit: i32,
-  stale: boolean,
-  // Per function, its non-guess instance keys, filed once per build.
-  insts: {[i32]: i32[]},
-  // Function-value copies as flow edges, and their adjacency by class root as of `adjN` edges.
-  flowSrc: i32[],
-  flowDst: i32[],
-  // Per flow edge, the read that draws it (-1 for none), and per forward adjacency entry its
-  // edge's read, for a reach that leaves reads out.
-  flowVal: i32[],
-  fwdVal: {[i32]: i32[]},
-  fwd: {[i32]: i32[]},
-  bwd: {[i32]: i32[]},
-  adjN: i32,
-  // Each `decl|field` a whole assignment re-points.
-  repointed: {[string]: boolean},
-  // Per class root (times two, plus one forward), the classes `eplReach` found once unions end;
-  // per class root, `eplOneCall`'s answer.
-  reachMemo: {[i32]: i32[]},
-  oneMemo: {[i32]: i32},
-  // The call nodes a read leaves out of its call agreement (`eplSlotSig`'s omit).
-  omit: i32[],
-  // While a reader asks what a slot is delivered at: the slot's own calls decide, not its sources'.
-  ownOnly: boolean,
-  // The list copies whose element flow is drawn, as `node|instance`.
-  copied: {[string]: boolean},
-  // The values an index write or `set` stores into a list or map element (`m[k] = v`).
-  idxWrites: i32[],
+// A fresh working state and an empty bank for the next compile (`elabWorkFreshen`).
+export function elabWorkReset() {
+  elabWorkFreshen()
+  elabValueSlotUncalledBank = Map()
+  return 0
 }
 
-function eplFresh(): EplTables {
-  return {
-    key: Map(),
-    par: [],
-    kids: [],
-    members: [],
-    made: [],
-    wideDst: [],
-    calls: [],
-    pending: [],
-    bound: [],
-    boundSrc: [],
-    boundK: [],
-    upPar: [],
-    upStep: [],
-    k: -1,
-    holder: -1,
-    callNode: [],
-    callKey: [],
-    callRoot: [],
-    limit: -1,
-    stale: true,
-    insts: Map(),
-    flowSrc: [],
-    flowDst: [],
-    flowVal: [],
-    fwdVal: Map(),
-    fwd: Map(),
-    bwd: Map(),
-    adjN: -1,
-    repointed: Map(),
-    reachMemo: Map(),
-    oneMemo: Map(),
-    omit: [],
-    copied: Map(),
-    idxWrites: [],
-    ownOnly: false,
+// Lets go of the working state once the elaboration and mono are done, before the bodies' IR is
+// built. The demand hook goes with it: the elaboration takes no demand after this.
+export function elabWorkRelease() {
+  elabValueSlotUncalledBank = Map()
+  for x, _ in elabValueSlotAt {
+    elabValueSlotUncalledBank[x] = elabValueSlotUncalled(x)
   }
+  elabWorkDrop()
+  elabCallDemandFn = elabCallDemandNone
+  return 0
 }
-
-export let EPL: EplTables = eplFresh()
 
 // Demand mode: a closed leaf's top-level members are demanded at its parameters. Late mode: after
 // the demands settle, an uncalled class closes at its members' one agreed instance.
@@ -21175,7 +21096,7 @@ function eplUncalled(p: i32, t: i32): i32 {
   if ms.length == 0 { return -1 }
   for m in ms {
     const d = elabSrcDecl(m)
-    const ks = EPL.insts.get(d) ?? []
+    const ks = eplLive().insts.get(d) ?? []
     if ks.length == 0 { bare = bare + 1 }
     for k in ks {
       const st = elabSubstClosed(nodeTyIxOf(d), k)
@@ -21189,27 +21110,27 @@ function eplUncalled(p: i32, t: i32): i32 {
 }
 
 function eplNew(): i32 {
-  const id = EPL.par.length
-  EPL.bound.push(-2)
-  EPL.boundSrc.push(-1)
-  EPL.boundK.push(-1)
-  EPL.upPar.push([])
-  EPL.upStep.push([])
-  EPL.par.push(id)
-  EPL.kids.push(Map())
-  EPL.members.push([])
-  EPL.made.push([])
-  EPL.calls.push([])
+  const id = eplLive().par.length
+  eplLive().bound.push(-2)
+  eplLive().boundSrc.push(-1)
+  eplLive().boundK.push(-1)
+  eplLive().upPar.push([])
+  eplLive().upStep.push([])
+  eplLive().par.push(id)
+  eplLive().kids.push(Map())
+  eplLive().members.push([])
+  eplLive().made.push([])
+  eplLive().calls.push([])
   return id
 }
 
 export function eplFind(a: i32): i32 {
   let r = a
-  while EPL.par[r] != r { r = EPL.par[r] }
+  while eplLive().par[r] != r { r = eplLive().par[r] }
   let x = a
-  while EPL.par[x] != r {
-    const nx = EPL.par[x]
-    EPL.par[x] = r
+  while eplLive().par[x] != r {
+    const nx = eplLive().par[x]
+    eplLive().par[x] = r
     x = nx
   }
   return r
@@ -21217,7 +21138,7 @@ export function eplFind(a: i32): i32 {
 
 function eplRoot(n: i32): i32 { return eplRootK(n, eplKeyFor(n)) }
 
-// The instance a declaration's place is keyed at while edges of instance `EPL.k` are drawn.
+// The instance a declaration's place is keyed at while edges of instance the classes' `k` are drawn.
 function eplKeyFor(d0: i32): i32 {
   // A declaration minted after the write index (by a mono rewrite) is keyed as its source.
   const d = if d0 >= cwIxCoveredLen() { eplSrcHolder(d0) } else { d0 }
@@ -21242,7 +21163,7 @@ function eplFrameOf(fd: i32): i32 {
 function eplKeyOfFn(fd0: i32): i32 {
   const fd = eplFrameOf(fd0)
   if fd < 0 { return -1 }
-  let kk = EPL.k
+  let kk = eplLive().k
   let guard = 0
   while kk >= 0 && kk < ekDecl.length && ekDecl[kk] != fd && guard < 64 {
     kk = ekParent[kk]
@@ -21258,9 +21179,9 @@ let eplAsked = false
 // Builds the classes before any rewrite when the program takes a function as a value; a program
 // that takes none has nothing to deliver, and builds them only if a reader asks.
 function eplEnsure() {
-  if EPL.stale && (eplAsked || eplTakesFnOnce()) {
+  if eplLive().stale && (eplAsked || eplTakesFnOnce()) {
     eplBuild()
-    EPL.stale = false
+    eplLive().stale = false
   }
   return 0
 }
@@ -21312,18 +21233,18 @@ function eplTakesNoFn(_x: i32): boolean { return false }
 
 export function eplStaleAt() {
   if eplFrozen { emitFail(EPL_FROZEN_MSG) }
-  EPL.limit = ekDecl.length
-  EPL.stale = true
+  eplLive().limit = ekDecl.length
+  eplLive().stale = true
   return 0
 }
 
 function eplInstsFile() {
   let k = 0
-  while k < ekDecl.length && k < EPL.limit {
+  while k < ekDecl.length && k < eplLive().limit {
     if !(elabGuessKeys.get(k) ?? false) {
-      const ks = EPL.insts[ekDecl[k]] ?? []
+      const ks = eplLive().insts[ekDecl[k]] ?? []
       ks.push(k)
-      EPL.insts[ekDecl[k]] = ks
+      eplLive().insts[ekDecl[k]] = ks
     }
     k = k + 1
   }
@@ -21331,7 +21252,7 @@ function eplInstsFile() {
 }
 
 function eplHasInst(fd: i32): boolean {
-  return (EPL.insts[fd] ?? []).length > 0
+  return (eplLive().insts[fd] ?? []).length > 0
 }
 
 // The callee instance call `c` runs from instance `k`; -1 for a callee with no instances. A call
@@ -21344,7 +21265,7 @@ function eplCallTarget(c: i32, fd: i32, k: i32): i32 {
     if (
       row[i] == k
       && row[i + 1] >= 0
-      && row[i + 1] < EPL.limit
+      && row[i + 1] < eplLive().limit
       && ekDecl[row[i + 1]] == fd
     ) {
       return row[i + 1]
@@ -21364,7 +21285,7 @@ function eplCallTarget(c: i32, fd: i32, k: i32): i32 {
   const noNames: string[] = []
   const noTys: i32[] = []
   const kk = elabKeyAtPins(fd, noNames, noTys, ps, -1)
-  return if kk >= 0 && kk < EPL.limit && ekDecl[kk] == fd { kk } else { -2 }
+  return if kk >= 0 && kk < eplLive().limit && ekDecl[kk] == fd { kk } else { -2 }
 }
 
 // The callee instances call `c` from instance `k` reaches: its target, or for a call the
@@ -21377,8 +21298,8 @@ function eplCallTargets(c: i32, fd: i32, k: i32, wide: boolean[]): i32[] {
   const arms = elabArmKeysOf(c, fd, k)
   if arms.length > 0 { return arms }
   const out: i32[] = []
-  for kk in EPL.insts[fd] ?? [] {
-    if kk >= 0 && kk < EPL.limit { out.push(kk) }
+  for kk in eplLive().insts[fd] ?? [] {
+    if kk >= 0 && kk < eplLive().limit { out.push(kk) }
   }
   wide.push(true)
   return out
@@ -21401,7 +21322,7 @@ function eplValueTargetAt(x: i32, fd: i32, k: i32): i32 {
   const row = elabValueKeys[x] ?? []
   let i = 0
   while i + 1 < row.length {
-    if row[i] == k && row[i + 1] >= 0 && row[i + 1] < EPL.limit {
+    if row[i] == k && row[i + 1] >= 0 && row[i + 1] < eplLive().limit {
       return row[i + 1]
     }
     i = i + 2
@@ -21409,17 +21330,17 @@ function eplValueTargetAt(x: i32, fd: i32, k: i32): i32 {
   return -2
 }
 
-// The declaration the elaboration ran call `c` at from instance `EPL.k`, for a callee the call's
+// The declaration the elaboration ran call `c` at from instance the classes' `k`, for a callee the call's
 // spelling does not name (a method-spelled call of a free function).
 function eplKeyedCallee(c: i32): i32[] {
   const row = elabCallKeys[c] ?? []
   let i = 0
   while i + 1 < row.length {
     if (
-      row[i] == EPL.k
+      row[i] == eplLive().k
       && row[i + 1] >= 0
       && row[i + 1] < ekDecl.length
-      && row[i + 1] < EPL.limit
+      && row[i + 1] < eplLive().limit
     ) {
       return [ekDecl[row[i + 1]]]
     }
@@ -21431,7 +21352,7 @@ function eplKeyedCallee(c: i32): i32[] {
 // Whether call record `ci` is a call at parameter types `ps`.
 function eplSigIs(ci: i32, ps: i32[]): boolean {
   if ci < 0 { return false }
-  const cn = nodeAt(EPL.callNode[ci])
+  const cn = nodeAt(eplLive().callNode[ci])
   if !(cn is Call) || cn.callArgs.length != ps.length { return false }
   let i = 0
   while i < ps.length {
@@ -21460,13 +21381,13 @@ function eplMethodCallee(cf: i32): i32[] {
 function eplRootK(n: i32, kk: i32): i32 {
   if kk == -2 { return -1 }
   const k = i32ToStr(n) + "|" + i32ToStr(kk)
-  const have = EPL.key.get(k) ?? -1
+  const have = eplLive().key.get(k) ?? -1
   if have >= 0 { return eplFind(have) }
   const id = eplNew()
-  EPL.key.set(k, id)
-  if id >= 0 && id < EPL.boundSrc.length && eplAnnotated(n) {
-    EPL.boundSrc[id] = n
-    EPL.boundK[id] = kk
+  eplLive().key.set(k, id)
+  if id >= 0 && id < eplLive().boundSrc.length && eplAnnotated(n) {
+    eplLive().boundSrc[id] = n
+    eplLive().boundK[id] = kk
   }
   return id
 }
@@ -21482,26 +21403,26 @@ function eplAnnotated(n: i32): boolean {
 // Class `r`'s bound: the closed type of its annotated holder or of a call result the elaboration
 // closed, asked once per class; -1 for none.
 function eplBoundOf(r: i32): i32 {
-  if r < 0 || r >= EPL.bound.length { return -1 }
-  if EPL.bound[r] != -2 { return EPL.bound[r] }
-  EPL.bound[r] = -1
-  const x = EPL.boundSrc[r]
+  if r < 0 || r >= eplLive().bound.length { return -1 }
+  if eplLive().bound[r] != -2 { return eplLive().bound[r] }
+  eplLive().bound[r] = -1
+  const x = eplLive().boundSrc[r]
   const xn = if x >= 0 && x < P.nodes.length { nodeAt(x) } else { null }
   // A call result, or a holder written in a generic, is typed at the place's instance.
-  const te = if xn is Call || EPL.boundK[r] >= 0 { elabEmitNodeTy(x, EPL.boundK[r]) } else { -1 }
+  const te = if xn is Call || eplLive().boundK[r] >= 0 { elabEmitNodeTy(x, eplLive().boundK[r]) } else { -1 }
   // A delivery the checker's adapter rewrote is delivered at the type the value enters it at.
   const t = fvaAdaptedOr(x, te)
   if t >= 0 && t < T.tys.length && !tyHasTyVar(t) && !tyHoldsHole(t) {
-    EPL.bound[r] = t
+    eplLive().bound[r] = t
     return t
   }
   // A place whose own holder is open (a `Map()` not yet typed) takes the step of a bounded parent.
   let u = 0
-  while u < EPL.upPar[r].length {
-    const pb = eplBoundOf(eplFind(EPL.upPar[r][u]))
-    const st = if pb >= 0 { eplStepTy(pb, EPL.upStep[r][u]) } else { -1 }
+  while u < eplLive().upPar[r].length {
+    const pb = eplBoundOf(eplFind(eplLive().upPar[r][u]))
+    const st = if pb >= 0 { eplStepTy(pb, eplLive().upStep[r][u]) } else { -1 }
     if st >= 0 && !tyHasTyVar(st) && !tyHoldsHole(st) {
-      EPL.bound[r] = st
+      eplLive().bound[r] = st
       return st
     }
     u = u + 1
@@ -21512,14 +21433,14 @@ function eplBoundOf(r: i32): i32 {
 function eplChild(p: i32, step: string): i32 {
   if p < 0 { return -1 }
   const r = eplFind(p)
-  if r < 0 || r >= EPL.kids.length { return -1 }
-  const have = EPL.kids[r].get(step) ?? -1
+  if r < 0 || r >= eplLive().kids.length { return -1 }
+  const have = eplLive().kids[r].get(step) ?? -1
   if have >= 0 { return eplFind(have) }
   const id = eplNew()
-  EPL.kids[r].set(step, id)
-  if id >= 0 && id < EPL.upPar.length && id < EPL.upStep.length {
-    EPL.upPar[id].push(r)
-    EPL.upStep[id].push(step)
+  eplLive().kids[r].set(step, id)
+  if id >= 0 && id < eplLive().upPar.length && id < eplLive().upStep.length {
+    eplLive().upPar[id].push(r)
+    eplLive().upStep[id].push(step)
   }
   return id
 }
@@ -21546,48 +21467,48 @@ function eplStepTy(t0: i32, step: string): i32 {
 
 function eplUnion(a0: i32, b0: i32) {
   if a0 < 0 || b0 < 0 { return 0 }
-  EPL.pending.push(a0)
-  EPL.pending.push(b0)
-  while EPL.pending.length >= 2 {
-    const b = eplFind(EPL.pending[EPL.pending.length - 1])
-    EPL.pending.pop()
-    const a = eplFind(EPL.pending[EPL.pending.length - 1])
-    EPL.pending.pop()
+  eplLive().pending.push(a0)
+  eplLive().pending.push(b0)
+  while eplLive().pending.length >= 2 {
+    const b = eplFind(eplLive().pending[eplLive().pending.length - 1])
+    eplLive().pending.pop()
+    const a = eplFind(eplLive().pending[eplLive().pending.length - 1])
+    eplLive().pending.pop()
     if a != b && a >= 0 && b >= 0 {
-      EPL.par[b] = a
-      if EPL.boundSrc[a] < 0 {
-        EPL.boundSrc[a] = EPL.boundSrc[b]
-        EPL.boundK[a] = EPL.boundK[b]
+      eplLive().par[b] = a
+      if eplLive().boundSrc[a] < 0 {
+        eplLive().boundSrc[a] = eplLive().boundSrc[b]
+        eplLive().boundK[a] = eplLive().boundK[b]
       }
-      for m in EPL.members[b] {
-        if !i32ListHas(EPL.members[a], m) { EPL.members[a].push(m) }
+      for m in eplLive().members[b] {
+        if !i32ListHas(eplLive().members[a], m) { eplLive().members[a].push(m) }
       }
-      for c in EPL.calls[b] {
-        if !i32ListHas(EPL.calls[a], c) { EPL.calls[a].push(c) }
+      for c in eplLive().calls[b] {
+        if !i32ListHas(eplLive().calls[a], c) { eplLive().calls[a].push(c) }
       }
-      instMadeMerge(EPL.made, a, b)
+      instMadeMerge(eplLive().made, a, b)
       let u = 0
-      while u < EPL.upPar[b].length {
-        EPL.upPar[a].push(EPL.upPar[b][u])
-        EPL.upStep[a].push(EPL.upStep[b][u])
+      while u < eplLive().upPar[b].length {
+        eplLive().upPar[a].push(eplLive().upPar[b][u])
+        eplLive().upStep[a].push(eplLive().upStep[b][u])
         u = u + 1
       }
-      for st in EPL.kids[b].keys() {
-        const cb = EPL.kids[b][st] ?? -1
-        const ca = EPL.kids[a][st] ?? -1
+      for st in eplLive().kids[b].keys() {
+        const cb = eplLive().kids[b][st] ?? -1
+        const ca = eplLive().kids[a][st] ?? -1
         if ca >= 0 {
-          EPL.pending.push(ca)
-          EPL.pending.push(cb)
+          eplLive().pending.push(ca)
+          eplLive().pending.push(cb)
         } else {
-          EPL.kids[a][st] = cb
+          eplLive().kids[a][st] = cb
         }
       }
       // A merged class is read only through its root, so its own lists are dropped.
-      EPL.members[b] = []
-      EPL.calls[b] = []
-      EPL.upPar[b] = []
-      EPL.upStep[b] = []
-      EPL.kids[b] = Map()
+      eplLive().members[b] = []
+      eplLive().calls[b] = []
+      eplLive().upPar[b] = []
+      eplLive().upStep[b] = []
+      eplLive().kids[b] = Map()
     }
   }
   return 0
@@ -21634,7 +21555,10 @@ function eplRepointsFile() {
       const ln = if l >= 0 && l < P.nodes.length { nodeAt(l) } else { null }
       const ox = if ln is Member { parenPeelIx(ln.memObj) } else { -1 }
       if ln is Member && ox >= 0 && ox < P.nodes.length && nodeAt(ox) is Ident {
-        EPL.repointed.set(i32ToStr(identDeclOf(ox)) + "|" + ln.memProp, true)
+        eplLive().repointed.set(
+          i32ToStr(identDeclOf(ox)) + "|" + ln.memProp,
+          true,
+        )
       }
     }
     u = u + 1
@@ -21660,7 +21584,7 @@ function eplEdgeValTy(t0: i32, val: i32): i32 {
     && t1 < T.tys.length
     && (tyAt(t1) is TyVar || tyHoldsHole(t1))
   // The plan reads template types under the key's binding, never a node's type at the key.
-  const ti = if open && val >= 0 && EPL.k >= 0 { elabSubstClosed(elabCheckedTyOf(val), EPL.k) } else { -1 }
+  const ti = if open && val >= 0 && eplLive().k >= 0 { elabSubstClosed(elabCheckedTyOf(val), eplLive().k) } else { -1 }
   return if ti >= 0 && ti < T.tys.length { nonNullTy(ti) } else { t1 }
 }
 
@@ -21669,9 +21593,9 @@ function eplEdgeTyAt(src: i32, dst: i32, t0: i32, val: i32) {
   if src < 0 || dst < 0 { return 0 }
   const t = eplEdgeValTy(t0, val)
   if tyIsFuncArena(t) {
-    EPL.flowSrc.push(src)
-    EPL.flowDst.push(dst)
-    EPL.flowVal.push(val)
+    eplLive().flowSrc.push(src)
+    eplLive().flowDst.push(dst)
+    eplLive().flowVal.push(val)
     return 0
   }
   // A value whose closed type holds no function shares no place a reader asks about.
@@ -21680,28 +21604,30 @@ function eplEdgeTyAt(src: i32, dst: i32, t0: i32, val: i32) {
 }
 
 export function eplAdj() {
-  if EPL.adjN == EPL.flowSrc.length { return 0 }
-  EPL.fwd = Map()
-  EPL.fwdVal = Map()
-  EPL.bwd = Map()
+  if eplLive().adjN == eplLive().flowSrc.length { return 0 }
+  eplLive().fwd = Map()
+  eplLive().fwdVal = Map()
+  eplLive().bwd = Map()
   let i = 0
-  while i < EPL.flowSrc.length {
-    const a = eplFind(EPL.flowSrc[i])
-    const b = eplFind(EPL.flowDst[i])
+  while i < eplLive().flowSrc.length {
+    const a = eplFind(eplLive().flowSrc[i])
+    const b = eplFind(eplLive().flowDst[i])
     if a != b {
-      const f = EPL.fwd.get(a) ?? []
+      const f = eplLive().fwd.get(a) ?? []
       f.push(b)
-      EPL.fwd.set(a, f)
-      const fv = EPL.fwdVal.get(a) ?? []
-      fv.push(if i < EPL.flowVal.length { EPL.flowVal[i] } else { -1 })
-      EPL.fwdVal.set(a, fv)
-      const g = EPL.bwd.get(b) ?? []
+      eplLive().fwd.set(a, f)
+      const fv = eplLive().fwdVal.get(a) ?? []
+      fv.push(
+        if i < eplLive().flowVal.length { eplLive().flowVal[i] } else { -1 },
+      )
+      eplLive().fwdVal.set(a, fv)
+      const g = eplLive().bwd.get(b) ?? []
       g.push(a)
-      EPL.bwd.set(b, g)
+      eplLive().bwd.set(b, g)
     }
     i = i + 1
   }
-  EPL.adjN = EPL.flowSrc.length
+  eplLive().adjN = eplLive().flowSrc.length
   return 0
 }
 
@@ -21710,19 +21636,19 @@ export function eplReach(p: i32, fwd: boolean): i32[] {
   eplAdj()
   const r0 = eplFind(p)
   const key = if fwd { r0 * 2 + 1 } else { r0 * 2 }
-  const memo = EPL.reachMemo.get(key)
+  const memo = eplLive().reachMemo.get(key)
   if memo != null { return memo }
   const out: i32[] = [r0]
   let i = 0
   while i < out.length && out.length < 256 {
-    const nx = if fwd { EPL.fwd[out[i]] ?? [] } else { EPL.bwd[out[i]] ?? [] }
+    const nx = if fwd { eplLive().fwd[out[i]] ?? [] } else { eplLive().bwd[out[i]] ?? [] }
     for n0 in nx {
       const n = eplFind(n0)
       if !i32ListHas(out, n) { out.push(n) }
     }
     i = i + 1
   }
-  EPL.reachMemo[key] = out
+  eplLive().reachMemo[key] = out
   return out
 }
 
@@ -21730,7 +21656,7 @@ export function eplReach(p: i32, fwd: boolean): i32[] {
 function eplCallsStar(p: i32): i32[] {
   const out: i32[] = []
   for c in eplReach(p, true) {
-    for ci in EPL.calls[c] { out.push(ci) }
+    for ci in eplLive().calls[c] { out.push(ci) }
   }
   return out
 }
@@ -21742,8 +21668,8 @@ function eplReachOmit(p: i32, omit: i32[]): i32[] {
   const seen: i32[] = [eplFind(p)]
   let i = 0
   while i < seen.length && seen.length < 256 {
-    const nx = EPL.fwd[seen[i]] ?? []
-    const vs = EPL.fwdVal[seen[i]] ?? []
+    const nx = eplLive().fwd[seen[i]] ?? []
+    const vs = eplLive().fwdVal[seen[i]] ?? []
     let j = 0
     while j < nx.length {
       const n = eplFind(nx[j])
@@ -21761,7 +21687,7 @@ function eplCallsStarOmit(p: i32, omit: i32[]): i32[] {
   if omit.length == 0 { return eplCallsStar(p) }
   const out: i32[] = []
   for c in eplReachOmit(p, omit) {
-    for ci in EPL.calls[c] { out.push(ci) }
+    for ci in eplLive().calls[c] { out.push(ci) }
   }
   return out
 }
@@ -21770,7 +21696,7 @@ function eplCallsStarOmit(p: i32, omit: i32[]): i32[] {
 function eplMembersStar(p: i32): i32[] {
   const out: i32[] = []
   for c in eplReach(p, false) {
-    for m in EPL.members[c] {
+    for m in eplLive().members[c] {
       if !i32ListHas(out, m) { out.push(m) }
     }
   }
@@ -21787,22 +21713,20 @@ function eplElemTyOf(x: i32): i32 {
 
 function eplStepOfRecv(recv: i32): string {
   // A receiver an instance types its own way (a list at one call, a map at another) steps by it.
-  const te = if EPL.k >= 0 { elabSubstClosed(elabCheckedTyOf(recv), EPL.k) } else { -1 }
+  const te = if eplLive().k >= 0 { elabSubstClosed(elabCheckedTyOf(recv), eplLive().k) } else { -1 }
   const t = if te >= 0 { te } else { nodeTyIxOf(recv) }
   const nt = if t >= 0 && t < T.tys.length { nonNullTy(t) } else { -1 }
   if nt >= 0 && nt < T.tys.length && tyAt(nt) is TyMap { return "v" }
   return "e"
 }
 
-// Per node the index covers, the declaration a name read resolves to at the classes' build (-1 for
-// none); a later rewrite that renames the read leaves its place where the build put it.
-let eplDeclAt: i32[] = []
-
 function eplDeclsFile() {
-  eplDeclAt = []
+  elabWorkLive().declAt = []
   let x = 0
   while x < cwIxCoveredLen() && x < P.nodes.length {
-    eplDeclAt.push(if nodeAt(x) is Ident { identDeclOf(x) } else { -1 })
+    elabWorkLive().declAt.push(
+      if nodeAt(x) is Ident { identDeclOf(x) } else { -1 },
+    )
     x = x + 1
   }
   return 0
@@ -21810,7 +21734,7 @@ function eplDeclsFile() {
 
 // The declaration name read `x` resolves to at the classes' build.
 function eplDeclOf(x: i32): i32 {
-  return if x >= 0 && x < eplDeclAt.length { eplDeclAt[x] } else { identDeclOf(x) }
+  return if x >= 0 && x < elabWorkLive().declAt.length { elabWorkLive().declAt[x] } else { identDeclOf(x) }
 }
 
 // The place expression `x0` names: a binding, a projection of one, or the node itself.
@@ -21827,8 +21751,8 @@ export function eplPlaceOf(x0: i32, depth: i32): i32 {
     }
     const p = eplRoot(x)
     if p >= 0 && d >= 0 && d < P.nodes.length && nodeAt(d) is FuncDecl {
-      if !i32ListHas(EPL.members[p], d) { EPL.members[p].push(d) }
-      instMadeNote(EPL.made, p, d, eplKeyFor(x))
+      if !i32ListHas(eplLive().members[p], d) { eplLive().members[p].push(d) }
+      instMadeNote(eplLive().made, p, d, eplKeyFor(x))
     }
     return p
   }
@@ -21836,8 +21760,10 @@ export function eplPlaceOf(x0: i32, depth: i32): i32 {
     const own = eplKeyOfFn(x)
     const mk = if own == -2 { eplKeyFor(recEnclosingFn(x)) } else { own }
     const p = eplRootK(x, mk)
-    if p >= 0 && !i32ListHas(EPL.members[p], x) { EPL.members[p].push(x) }
-    instMadeNote(EPL.made, p, x, mk)
+    if p >= 0 && !i32ListHas(eplLive().members[p], x) {
+      eplLive().members[p].push(x)
+    }
+    instMadeNote(eplLive().made, p, x, mk)
     return p
   }
   if n is Index {
@@ -21863,9 +21789,9 @@ export function eplPlaceOf(x0: i32, depth: i32): i32 {
       // A copy is a list of its own whose elements the receiver's flow into.
       if m == "slice" || m == "filter" || m == "reverse" || m == "concat" {
         const dst = eplRoot(x)
-        const ck = i32ToStr(x) + "|" + i32ToStr(EPL.k)
-        if dst >= 0 && !EPL.copied.has(ck) {
-          EPL.copied.set(ck, true)
+        const ck = i32ToStr(x) + "|" + i32ToStr(eplLive().k)
+        if dst >= 0 && !eplLive().copied.has(ck) {
+          eplLive().copied.set(ck, true)
           eplEdgeTy(
             eplChild(eplPlaceOf(cn.memObj, depth + 1), "e"),
             eplChild(dst, "e"),
@@ -21878,9 +21804,9 @@ export function eplPlaceOf(x0: i32, depth: i32): i32 {
     // A call result the elaboration already closed is built at that type, as a written one is.
     const cp = eplCallPlace(n, x, cf)
     const rc = if cp >= 0 { eplFind(cp) } else { -1 }
-    if rc >= 0 && EPL.boundSrc[rc] < 0 {
-      EPL.boundSrc[rc] = x
-      EPL.boundK[rc] = EPL.k
+    if rc >= 0 && eplLive().boundSrc[rc] < 0 {
+      eplLive().boundSrc[rc] = x
+      eplLive().boundK[rc] = eplLive().k
     }
     return cp
   }
@@ -21894,14 +21820,17 @@ function eplCallPlace(n: Call, x: i32, cf: i32): i32 {
   const fds1 = if fds0.length > 0 { fds0 } else { eplMethodCallee(cf) }
   const fds = if fds1.length > 0 { fds1 } else { eplKeyedCallee(x) }
   if fds.length == 1 {
-    return eplChild(eplRootK(fds[0], eplCallTarget(x, fds[0], EPL.k)), "r")
+    return eplChild(
+      eplRootK(fds[0], eplCallTarget(x, fds[0], eplLive().k)),
+      "r",
+    )
   }
   // A callee holding several functions yields each one's result, so a call through it reaches the
   // value each returns (D16130); a lambda keyed nowhere at open arguments draws no edge.
   const own = eplRoot(x)
   for fd in fds {
     const fn = if fd >= 0 && fd < P.nodes.length { nodeAt(fd) } else { null }
-    const t = if fn is FuncDecl && fn.fnName == "" { eplCallTarget(x, fd, EPL.k) } else { -2 }
+    const t = if fn is FuncDecl && fn.fnName == "" { eplCallTarget(x, fd, eplLive().k) } else { -2 }
     if t != -2 && own >= 0 { eplEdge(eplChild(eplRootK(fd, t), "r"), own, x) }
   }
   return own
@@ -21919,21 +21848,21 @@ function eplEdges() {
       const fr = eplFrameOf(recEnclosingFn(u))
       let drew = false
       if eplInstanced(fr) {
-        for kk in EPL.insts.get(fr) ?? [] {
-          EPL.k = kk
+        for kk in eplLive().insts.get(fr) ?? [] {
+          eplLive().k = kk
           eplEdgeAt(u)
           drew = true
         }
       }
       if !drew {
-        EPL.k = -1
+        eplLive().k = -1
         eplEdgeAt(u)
       }
     }
     eplTyParamShare(u)
     u = u + 1
   }
-  EPL.k = -1
+  eplLive().k = -1
   return 0
 }
 
@@ -21994,10 +21923,10 @@ function eplLoopExits() {
       const body = if n is WhileStmt { n.whileBody } else if n is ForRange { n.frBody } else if n is ForIn { n.fiBody } else { -1 }
       eplLoopExitsIn(body, label, 0, vals)
       const fr = eplFrameOf(recEnclosingFn(x))
-      const ks = if eplInstanced(fr) { EPL.insts.get(fr) ?? [] } else { [] }
+      const ks = if eplInstanced(fr) { eplLive().insts.get(fr) ?? [] } else { [] }
       const kk: i32[] = if ks.length > 0 { ks } else { [-1] }
       for k in kk {
-        EPL.k = k
+        eplLive().k = k
         for v0 in vals {
           const v = parenPeelIx(v0)
           if v >= 0 && cwIxReadCovered(v) {
@@ -22008,7 +21937,7 @@ function eplLoopExits() {
     }
     x = x + 1
   }
-  EPL.k = -1
+  eplLive().k = -1
   return 0
 }
 
@@ -22019,8 +21948,8 @@ function eplTyParamShare(fx: i32) {
   if !(fd is FuncDecl) || fd.fnTyParams.length == 0 || fd.fnParams.length < 2 {
     return 0
   }
-  for kk in EPL.insts[fx] ?? [] {
-    EPL.k = kk
+  for kk in eplLive().insts[fx] ?? [] {
+    eplLive().k = kk
     let i = 0
     while i < fd.fnParams.length {
       const ti = nodeTyIxOf(fd.fnParams[i])
@@ -22039,7 +21968,7 @@ function eplTyParamShare(fx: i32) {
       i = i + 1
     }
   }
-  EPL.k = -1
+  eplLive().k = -1
   return 0
 }
 
@@ -22052,8 +21981,10 @@ function eplValueInert(u: i32): boolean {
 
 // Whether type `t0` is closed and holds no function, once per type in a build.
 function eplTyInert(t0: i32): boolean {
-  while eplInertMemo.length <= t0 { eplInertMemo.push(-1) }
-  const have = eplInertMemo[t0]
+  while elabWorkLive().inertMemo.length <= t0 {
+    elabWorkLive().inertMemo.push(-1)
+  }
+  const have = elabWorkLive().inertMemo[t0]
   if have >= 0 { return have == 1 }
   const t = nonNullTy(t0)
   const inert = t >= 0
@@ -22061,12 +21992,9 @@ function eplTyInert(t0: i32): boolean {
     && !tyHasTyVar(t)
     && !tyHoldsHole(t)
     && !tyMayHoldFn(t)
-  eplInertMemo[t0] = if inert { 1 } else { 0 }
+  elabWorkLive().inertMemo[t0] = if inert { 1 } else { 0 }
   return inert
 }
-
-// Per type id, 1 for a closed type holding no function, 0 for another, -1 not yet asked.
-let eplInertMemo: i32[] = []
 
 function eplEdgeAt(u: i32) {
   if true {
@@ -22082,9 +22010,9 @@ function eplEdgeAt(u: i32) {
           lx >= 0
           && lx < P.nodes.length
           && nodeAt(lx) is Index
-          && !i32ListHas(EPL.idxWrites, u)
+          && !i32ListHas(eplLive().idxWrites, u)
         ) {
-          EPL.idxWrites.push(u)
+          eplLive().idxWrites.push(u)
         }
         eplEdge(eplPlaceOf(u, 0), eplPlaceOf(un.binLeft, 0), u)
       } else if k == CW_UP_ELEM {
@@ -22095,7 +22023,7 @@ function eplEdgeAt(u: i32) {
         // value is still copied in, since a copy only adds members and calls (D19141).
         if (
           fi is FieldInit
-          && (!EPL.repointed.has(eplLitHolderKey(up, fi.fiName))
+          && (!eplLive().repointed.has(eplLitHolderKey(up, fi.fiName))
             || tyIsFuncArena(eplEdgeValTy(nodeTyIxOf(u), u)))
         ) {
           eplEdge(eplPlaceOf(u, 0), eplChild(eplRoot(up), "f." + fi.fiName), u)
@@ -22143,7 +22071,7 @@ function eplEdgeAt(u: i32) {
         if cn is Member && (cn.memProp == "push" || cn.memProp == "unshift") {
           eplEdge(eplPlaceOf(u, 0), eplChild(eplPlaceOf(cn.memObj, 0), "e"), u)
         } else if cn is Member && cn.memProp == "set" && ai == 1 {
-          if !i32ListHas(EPL.idxWrites, u) { EPL.idxWrites.push(u) }
+          if !i32ListHas(eplLive().idxWrites, u) { eplLive().idxWrites.push(u) }
           eplEdge(eplPlaceOf(u, 0), eplChild(eplPlaceOf(cn.memObj, 0), "v"), u)
         } else if cn is Member && eplCbMethod(cn.memProp) && ai == 0 {
           const lam = eplFnOf(u)
@@ -22151,7 +22079,7 @@ function eplEdgeAt(u: i32) {
           const pi = if cn.memProp == "reduce" { 1 } else { 0 }
           if lf is FuncDecl && pi < lf.fnParams.length {
             const rp = eplPlaceOf(cn.memObj, 0)
-            const lk = eplValueTargetAt(parenPeelIx(u), lam, EPL.k)
+            const lk = eplValueTargetAt(parenPeelIx(u), lam, eplLive().k)
             eplEdge(
               eplChild(rp, eplStepOfRecv(cn.memObj)),
               eplRootK(lf.fnParams[pi], lk),
@@ -22181,10 +22109,10 @@ function eplEdgeAt(u: i32) {
             const fn = if fd >= 0 && fd < P.nodes.length { nodeAt(fd) } else { null }
             if fn is FuncDecl && ai >= 0 && ai < fn.fnParams.length {
               const wide: boolean[] = []
-              for ck in eplCallTargets(up, fd, EPL.k, wide) {
+              for ck in eplCallTargets(up, fd, eplLive().k, wide) {
                 const dst = eplRootK(fn.fnParams[ai], ck)
                 eplEdge(src, dst, u)
-                if wide.length > 0 { instWideNote(EPL.wideDst, dst) }
+                if wide.length > 0 { instWideNote(eplLive().wideDst, dst) }
               }
             }
           }
@@ -22194,10 +22122,10 @@ function eplEdgeAt(u: i32) {
         if p0 >= 0 {
           const p = eplFind(p0)
           if p < 0 { return 0 }
-          EPL.callNode.push(up)
-          EPL.callKey.push(EPL.k)
-          EPL.callRoot.push(eplCallRoot(up))
-          EPL.calls[p].push(EPL.callNode.length - 1)
+          eplLive().callNode.push(up)
+          eplLive().callKey.push(eplLive().k)
+          eplLive().callRoot.push(eplCallRoot(up))
+          eplLive().calls[p].push(eplLive().callNode.length - 1)
         }
       }
     }
@@ -22223,7 +22151,7 @@ function eplArgHoldsCallFn(u: i32): boolean {
 function eplArgTy(ci: i32, a: i32): i32 {
   const d = dstArgTyOf(a)
   if d >= 0 { return d }
-  const k = EPL.callKey[ci]
+  const k = eplLive().callKey[ci]
   const t = if k >= 0 { elabEmitNodeTy(a, k) } else { -1 }
   return if t >= 0 { t } else { nodeTyIxOf(a) }
 }
@@ -22232,12 +22160,12 @@ function eplArgTy(ci: i32, a: i32): i32 {
 // nothing calls it, -3 for an open argument, -4 for two signatures.
 function eplOneCall(c: i32): i32 {
   // A read that leaves calls out is answered fresh.
-  if EPL.omit.length > 0 || EPL.ownOnly { return eplOneCallGo(c) }
+  if eplLive().omit.length > 0 || eplLive().ownOnly { return eplOneCallGo(c) }
   const rc = eplFind(c)
-  const m = EPL.oneMemo.get(rc)
+  const m = eplLive().oneMemo.get(rc)
   if m != null { return m }
   const r = eplOneCallGo(c)
-  EPL.oneMemo.set(rc, r)
+  eplLive().oneMemo.set(rc, r)
   return r
 }
 
@@ -22308,7 +22236,7 @@ function eplUnderSibling(ck: i32, k: i32): boolean {
 
 // Whether a slot's own-calls reading is of a `const` binding, whose calls it can tell apart.
 function eplOwnHolderConst(): boolean {
-  const hn = if EPL.ownOnly && EPL.holder >= 0 { nodeAt(EPL.holder) } else { null }
+  const hn = if eplLive().ownOnly && eplLive().holder >= 0 { nodeAt(eplLive().holder) } else { null }
   return hn is LetDecl && hn.letKw == "const"
 }
 
@@ -22316,21 +22244,24 @@ function eplOneCallGo(c: i32): i32 {
   let one = -1
   const hc = eplOwnHolderConst()
   for ci in eplCallsStar(c) {
-    if i32ListHas(EPL.omit, EPL.callNode[ci]) { continue }
+    if i32ListHas(eplLive().omit, eplLive().callNode[ci]) { continue }
     // A slot read in one instance does not see the calls another instance of its frame makes.
-    if EPL.ownOnly && eplUnderSibling(EPL.callKey[ci], EPL.k) { continue }
+    if eplLive().ownOnly
+      && eplUnderSibling(eplLive().callKey[ci], eplLive().k) {
+      continue
+    }
     // A slot's own calls leave out one made through another fresh `const` holder unified with it.
     if hc {
-      const r = EPL.callRoot[ci]
+      const r = eplLive().callRoot[ci]
       if (
         r >= 0
-        && r != EPL.holder
-        && eplFind(eplRoot(r)) == eplFind(eplRoot(EPL.holder))
+        && r != eplLive().holder
+        && eplFind(eplRoot(r)) == eplFind(eplRoot(eplLive().holder))
       ) {
         continue
       }
     }
-    const cn = nodeAt(EPL.callNode[ci])
+    const cn = nodeAt(eplLive().callNode[ci])
     if !(cn is Call) { return -2 }
     for a in cn.callArgs {
       const t = eplArgTy(ci, a)
@@ -22339,7 +22270,7 @@ function eplOneCallGo(c: i32): i32 {
       }
     }
     if one >= 0 {
-      const on = nodeAt(EPL.callNode[one])
+      const on = nodeAt(eplLive().callNode[one])
       if on is Call {
         if on.callArgs.length != cn.callArgs.length { return -4 }
         let i = 0
@@ -22364,8 +22295,8 @@ function eplOneCallGo(c: i32): i32 {
 
 // The result of member `m` with no instances of its own, at the frame instance being read.
 function eplFrameResult(m: i32, arity: i32): i32 {
-  if EPL.k < 0 || eplFrameOf(m) == m { return -1 }
-  const t = elabEmitNodeTy(m, EPL.k)
+  if eplLive().k < 0 || eplFrameOf(m) == m { return -1 }
+  const t = elabEmitNodeTy(m, eplLive().k)
   const o = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
   if o is TyFunc && o.fnParamTypes.length == arity && elabTyClosed(o.fnRet) {
     return o.fnRet
@@ -22445,7 +22376,9 @@ function eplRebuildGo(p: i32, t: i32, tys: i32[], path: string[]): i32 {
 // Whether a class upstream of `p` is a child place: its functions come out of a container.
 function eplReadsContainer(p: i32): boolean {
   for c in eplReach(p, false) {
-    if c >= 0 && c < EPL.upPar.length && EPL.upPar[c].length > 0 { return true }
+    if c >= 0 && c < eplLive().upPar.length && eplLive().upPar[c].length > 0 {
+      return true
+    }
   }
   return false
 }
@@ -22459,7 +22392,7 @@ function eplAnyFrameInst(d: i32, ps: i32[]): i32 {
     return -1
   }
   let one = -1
-  for k in EPL.insts.get(d) ?? [] {
+  for k in eplLive().insts.get(d) ?? [] {
     let at = true
     let i = 0
     while i < ps.length && at {
@@ -22479,26 +22412,28 @@ function eplAnyFrameInst(d: i32, ps: i32[]): i32 {
 
 function eplFrameMember(d: i32, ps: i32[]): i32 {
   // The instance mono reads for the slot's fact is demanded with it, while the run is open.
-  if EPL.k >= 0 && !elabTopFn(d) && !elabRunDone { elabResultAtParams(d, ps) }
+  if eplLive().k >= 0 && !elabTopFn(d) && !elabRunDone {
+    elabResultAtParams(d, ps)
+  }
   const k0 = eplUnderFrame(d, ps)
   if k0 >= 0 { return k0 }
   // An instance under another parent whose own parameters are `ps` answers too.
-  for k in EPL.insts.get(d) ?? [] {
+  for k in eplLive().insts.get(d) ?? [] {
     const st = elabSubstClosed(nodeTyIxOf(d), k)
     const so = if st >= 0 && st < T.tys.length { tyAt(st) } else { null }
     if so is TyFunc && elabTysSame(so.fnParamTypes, ps) { return k }
   }
   // Read at the program, a member nested in instances answers where they agree at `ps`.
-  if EPL.k < 0 && EPL.ownOnly { return eplAnyFrameInst(d, ps) }
-  if EPL.k < 0 || elabTopFn(d) { return -1 }
-  for k in EPL.insts.get(d) ?? [] {
-    if k >= 0 && k < ekParent.length && ekParent[k] == EPL.k { return -1 }
+  if eplLive().k < 0 && eplLive().ownOnly { return eplAnyFrameInst(d, ps) }
+  if eplLive().k < 0 || elabTopFn(d) { return -1 }
+  for k in eplLive().insts.get(d) ?? [] {
+    if k >= 0 && k < ekParent.length && ekParent[k] == eplLive().k { return -1 }
   }
   const n0 = ekDecl.length
   elabResultAtParams(d, ps)
   let k = n0
   while k < ekDecl.length {
-    if ekDecl[k] == d && k < ekParent.length && ekParent[k] == EPL.k {
+    if ekDecl[k] == d && k < ekParent.length && ekParent[k] == eplLive().k {
       return k
     }
     k = k + 1
@@ -22524,7 +22459,7 @@ function eplOwnSigAt(d: i32, ps: i32[]): i32 {
 function eplUnderFrame(d: i32, ps: i32[]): i32 {
   const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
   if (
-    EPL.k < 0
+    eplLive().k < 0
     || elabTopFn(d)
     || !(dn is FuncDecl)
     || dn.fnParams.length != ps.length
@@ -22532,8 +22467,8 @@ function eplUnderFrame(d: i32, ps: i32[]): i32 {
     return -1
   }
   let one = -1
-  for k in EPL.insts.get(d) ?? [] {
-    if k >= 0 && k < ekParent.length && ekParent[k] == EPL.k {
+  for k in eplLive().insts.get(d) ?? [] {
+    if k >= 0 && k < ekParent.length && ekParent[k] == eplLive().k {
       let i = 0
       let at = true
       while i < ps.length && at {
@@ -22563,7 +22498,7 @@ function eplPathPlus(path: string[], step: string): string[] {
 // sibling call's instance is not this holder's (D16815). The holder is a binding of the call or the
 // call itself, an argument. -1 when the holder holds no such call.
 function eplHolderCallMember(d: i32, ps: i32[]): i32 {
-  const h = EPL.holder
+  const h = eplLive().holder
   const hn = if h >= 0 && h < P.nodes.length { nodeAt(h) } else { null }
   const c = if hn is LetDecl { parenPeelIx(hn.letInit) } else if hn is Call { h } else { -1 }
   const cn = if c >= 0 && c < P.nodes.length { nodeAt(c) } else { null }
@@ -22572,7 +22507,7 @@ function eplHolderCallMember(d: i32, ps: i32[]): i32 {
   const fnode = if f >= 0 && f < P.nodes.length { nodeAt(f) } else { null }
   const md = if fnode is Ident { identDeclOf(f) } else { -1 }
   if md < 0 || recEnclosingFn(d) != md || !eplInstanced(md) { return -1 }
-  const ct = eplCallTarget(c, md, EPL.k)
+  const ct = eplCallTarget(c, md, eplLive().k)
   if ct < 0 { return -1 }
   const noNames: string[] = []
   const noTys: i32[] = []
@@ -22583,10 +22518,12 @@ function eplHolderCallMember(d: i32, ps: i32[]): i32 {
 // stays open.
 function eplRebuildLeaf(p: i32, t: i32, path: string[]): i32 {
   // A slot handed to an open function parameter is delivered at each call's own signature.
-  if EPL.holder >= 0 && fnSlotHandedOpen(EPL.holder, path) { return -1 }
+  if eplLive().holder >= 0 && fnSlotHandedOpen(eplLive().holder, path) {
+    return -1
+  }
   // A copy of a value the elaboration already closed is built at that type: the nearest such
   // source is where the conversion happens, and what lies before it does not reach this leaf.
-  for c in if EPL.ownOnly { [] } else { eplReach(p, false) } {
+  for c in if eplLive().ownOnly { [] } else { eplReach(p, false) } {
     const bc = eplBoundOf(c)
     if bc >= 0 {
       eplDemandTy(p, bc, 0)
@@ -22597,16 +22534,16 @@ function eplRebuildLeaf(p: i32, t: i32, path: string[]): i32 {
   // An uncalled function binding is handed on or unread, and its own type stays open; a value
   // read whole (`eplValueTy`) is built at its default.
   if one == -1 {
-    return if eplLate && (path.length > 0 || EPL.holder < 0) { eplUncalled(p, t) } else { -1 }
+    return if eplLate && (path.length > 0 || eplLive().holder < 0) { eplUncalled(p, t) } else { -1 }
   }
   if one < 0 { return -1 }
-  const cn = nodeAt(EPL.callNode[one])
+  const cn = nodeAt(eplLive().callNode[one])
   if !(cn is Call) { return -1 }
   const ps: i32[] = []
   for a in cn.callArgs { ps.push(eplArgTy(one, a)) }
   // A copy converts nothing yet: every class whose functions reach this one is called at
   // the same signature, or the leaf stays open.
-  for c in if EPL.ownOnly { [] } else { eplReach(p, false) } {
+  for c in if eplLive().ownOnly { [] } else { eplReach(p, false) } {
     if !eplSigIs(eplOneCall(c), ps) { return -1 }
   }
   const ms = eplMembersStar(p)
@@ -22622,11 +22559,11 @@ function eplRebuildLeaf(p: i32, t: i32, path: string[]): i32 {
   for m in ms {
     eplDemandAt(m, ps)
     // A member copied in from an upstream class may answer by its instance under the frame.
-    const own = i32ListHas(EPL.members[eplFind(p)], m)
+    const own = i32ListHas(eplLive().members[eplFind(p)], m)
     // A slot's own-calls reading takes a nested member's instance under the frame at any path.
     // A holder of one call of the member's instanced frame holds that call's instance (D16815).
     const hm = eplHolderCallMember(elabSrcDecl(m), ps)
-    const mu = if hm >= 0 { hm } else if own || (path.length == 0 && !eplReadsContainer(p) && !EPL.ownOnly) { -1 } else { eplFrameMember(elabSrcDecl(m), ps) }
+    const mu = if hm >= 0 { hm } else if own || (path.length == 0 && !eplReadsContainer(p) && !eplLive().ownOnly) { -1 } else { eplFrameMember(elabSrcDecl(m), ps) }
     const mk = if mu >= 0 { mu } else { elabKeyAtPins(elabSrcDecl(m), noNames, noTys, ps, -1) }
     // A member whose own signature is closed at `ps` answers by it.
     const so0 = eplOwnSigAt(elabSrcDecl(m), ps)
@@ -22664,15 +22601,15 @@ const EPL_FROZEN_MSG = "emitProgram: internal: the place classes were rebuilt af
 // mark after this fails the emit. A program that takes no function as a value freezes them empty,
 // since nothing in it is delivered.
 export function eplFreeze() {
-  if EPL.stale {
+  if eplLive().stale {
     if eplTakesFnOnce() {
       eplBuild()
     } else {
-      const limit = EPL.limit
-      EPL = eplFresh()
-      EPL.limit = limit
+      const limit = eplLive().limit
+      eplSet(eplFresh())
+      eplLive().limit = limit
     }
-    EPL.stale = false
+    eplLive().stale = false
   }
   eplFrozen = true
   return 0
@@ -22682,10 +22619,10 @@ export function eplFreeze() {
 export function eplBuild() {
   if eplFrozen { emitFail(EPL_FROZEN_MSG) }
   eplAsked = true
-  const limit = EPL.limit
-  EPL = eplFresh()
-  EPL.limit = limit
-  eplInertMemo = []
+  const limit = eplLive().limit
+  eplSet(eplFresh())
+  eplLive().limit = limit
+  elabWorkLive().inertMemo = []
   eplDeclsFile()
   eplInstsFile()
   eplEdges()
@@ -22704,9 +22641,9 @@ function eplCallResults() {
   while grew {
     grew = false
     let r = 0
-    while r < EPL.calls.length {
-      if eplFind(r) == r && EPL.calls[r].length > 0 {
-        for ci in EPL.calls[r] {
+    while r < eplLive().calls.length {
+      if eplFind(r) == r && eplLive().calls[r].length > 0 {
+        for ci in eplLive().calls[r] {
           if eplCallResultFlow(r, ci, done) { grew = true }
         }
       }
@@ -22714,9 +22651,9 @@ function eplCallResults() {
     }
   }
   // Reach answers taken while the pass grows the classes answer no reader.
-  EPL.reachMemo = Map()
-  EPL.oneMemo = Map()
-  EPL.k = -1
+  eplLive().reachMemo = Map()
+  eplLive().oneMemo = Map()
+  eplLive().k = -1
   return 0
 }
 
@@ -22726,7 +22663,7 @@ function eplCallResultFlow(
   ci: i32,
   done: {[string]: boolean},
 ): boolean {
-  const c = EPL.callNode[ci]
+  const c = eplLive().callNode[ci]
   const cn = if c >= 0 && c < P.nodes.length { nodeAt(c) } else { null }
   if !(cn is Call) { return false }
   const ct = nodeTyIxOf(c)
@@ -22745,7 +22682,7 @@ function eplCallResultFlow(
   ) {
     return false
   }
-  EPL.k = EPL.callKey[ci]
+  eplLive().k = eplLive().callKey[ci]
   const dst = eplRoot(c)
   let drew = false
   for m in eplMembersStar(r) {
@@ -22754,21 +22691,21 @@ function eplCallResultFlow(
       + "|"
       + i32ToStr(c)
       + "|"
-      + i32ToStr(EPL.callKey[ci])
+      + i32ToStr(eplLive().callKey[ci])
     // A function an instance minted after the write index has no frame the index files.
     if mn is FuncDecl && m < cwIxCoveredLen() && !done.has(key) {
       done.set(key, true)
-      for fk in eplResultKeysOf(m, EPL.callKey[ci]) {
+      for fk in eplResultKeysOf(m, eplLive().callKey[ci]) {
         // One edge per (frame key, member): the keys are the build's, so the pairs are finite.
         const pair = i32ToStr(fk) + "|" + i32ToStr(m) + "|" + i32ToStr(c)
         const src = if done.has(pair) { -1 } else { eplChild(eplRootK(m, fk), "r") }
         done.set(pair, true)
         if src >= 0 && dst >= 0 {
-          EPL.flowSrc.push(src)
-          EPL.flowDst.push(dst)
-          EPL.flowVal.push(-1)
-          EPL.reachMemo = Map()
-          EPL.oneMemo = Map()
+          eplLive().flowSrc.push(src)
+          eplLive().flowDst.push(dst)
+          eplLive().flowVal.push(-1)
+          eplLive().reachMemo = Map()
+          eplLive().oneMemo = Map()
           drew = true
         }
       }
@@ -22780,10 +22717,10 @@ function eplCallResultFlow(
 // The frame keys a call in instance `k` reads member `m`'s result at: the frame instance among
 // `k`'s ancestors, else each instance of the frame nested in `k`, such as a closure a callee made.
 function eplResultKeysOf(m: i32, k: i32): i32[] {
-  const k0 = EPL.k
-  EPL.k = k
+  const k0 = eplLive().k
+  eplLive().k = k
   const own = eplKeyOfFn(m)
-  EPL.k = k0
+  eplLive().k = k0
   const ks: i32[] = []
   if own != -2 {
     ks.push(own)
@@ -22791,7 +22728,7 @@ function eplResultKeysOf(m: i32, k: i32): i32[] {
   }
   const fr = eplFrameOf(m)
   const none: i32[] = []
-  for kk in if fr >= 0 { EPL.insts.get(fr) ?? none } else { none } {
+  for kk in if fr >= 0 { eplLive().insts.get(fr) ?? none } else { none } {
     if k >= 0 && (eplKeyUnder(kk, k) || elabReaches(k, kk)) { ks.push(kk) }
   }
   if ks.length == 0 { ks.push(own) }
@@ -22802,7 +22739,7 @@ function eplResultKeysOf(m: i32, k: i32): i32[] {
 // instance `k` (-1 for the program): the bound of a class its value flows into. -1 for none, -2
 // where two differ.
 export function eplSlotBound(holder: i32, path: string[], k: i32): i32 {
-  const k0 = EPL.k
+  const k0 = eplLive().k
   const p = eplSlotPlace(holder, path, k)
   let one = -1
   if p >= 0 {
@@ -22810,14 +22747,14 @@ export function eplSlotBound(holder: i32, path: string[], k: i32): i32 {
       const b = eplBoundOf(c)
       if b >= 0 {
         if one >= 0 && !tySameSealed(one, b) {
-          EPL.k = k0
+          eplLive().k = k0
           return -2
         }
         one = b
       }
     }
   }
-  EPL.k = k0
+  eplLive().k = k0
   return one
 }
 
@@ -22856,23 +22793,23 @@ export function eplSigConflicts(sig: i32): boolean { return sig == -4 }
 // (D16842); negative as there.
 export function eplValueSig(v: i32, k: i32): i32 {
   if v < 0 || v >= P.nodes.length { return -1 }
-  const k0 = EPL.k
-  const h0 = EPL.holder
+  const k0 = eplLive().k
+  const h0 = eplLive().holder
   const p = eplSlotPlaceOwn(v, [], k)
   if p < 0 {
-    EPL.k = k0
+    eplLive().k = k0
     return -1
   }
   const t = nodeTyIxOf(v)
-  EPL.holder = -1
-  EPL.ownOnly = true
+  eplLive().holder = -1
+  eplLive().ownOnly = true
   const one = eplOneCall(p)
   // A call in a function with several instances is keyed per instance, so no one signature holds:
   // that value needs a set of instances (D16240).
-  const cfd = if one >= 0 { recEnclosingFn(EPL.callNode[one]) } else { -1 }
+  const cfd = if one >= 0 { recEnclosingFn(eplLive().callNode[one]) } else { -1 }
   const split = cfd >= 0
     && eplInstanced(cfd)
-    && (EPL.insts.get(cfd) ?? []).length > 1
+    && (eplLive().insts.get(cfd) ?? []).length > 1
   const r = if one < 0 {
     if one == -2 { -1 } else { one }
   } else if split {
@@ -22882,9 +22819,9 @@ export function eplValueSig(v: i32, k: i32): i32 {
   } else {
     -1
   }
-  EPL.ownOnly = false
-  EPL.holder = h0
-  EPL.k = k0
+  eplLive().ownOnly = false
+  eplLive().holder = h0
+  eplLive().k = k0
   return if one >= 0 && r < 0 { -5 } else { r }
 }
 
@@ -22894,25 +22831,25 @@ function eplFrameKeysOf(holder0: i32): i32[] {
   const holder = eplSrcHolder(holder0)
   const none: i32[] = []
   if holder < 0 { return none }
-  if EPL.stale {
+  if eplLive().stale {
     eplBuild()
-    EPL.stale = false
+    eplLive().stale = false
   }
   const fd = if nodeAt(holder) is FuncDecl { holder } else { recEnclosingFn(holder) }
   const fr = eplFrameOf(fd)
   if fr < 0 || !eplInstanced(fr) { return none }
-  return EPL.insts.get(fr) ?? none
+  return eplLive().insts.get(fr) ?? none
 }
 
 function eplSlotSigAt(holder: i32, path: string[], k: i32, omit: i32[]): i32 {
   const b = eplSlotBound(holder, path, k)
   if b >= 0 { return b }
   if b == -2 { return -4 }
-  const k0 = EPL.k
-  const h0 = EPL.holder
+  const k0 = eplLive().k
+  const h0 = eplLive().holder
   const p = eplSlotPlace(holder, path, k)
   if p < 0 {
-    EPL.k = k0
+    eplLive().k = k0
     return -1
   }
   const h = eplSrcHolder(holder)
@@ -22921,9 +22858,9 @@ function eplSlotSigAt(holder: i32, path: string[], k: i32, omit: i32[]): i32 {
   const to = if t0 >= 0 && t0 < T.tys.length { tyAt(t0) } else { null }
   const cell = path.length == 0 && (cboxCellDecls[cboxDeclKey(h)] ?? 0) == 1
   const t = if cell && to is TyArray { tyElemOf(to) } else { t0 }
-  EPL.holder = h
-  EPL.omit = omit
-  EPL.ownOnly = true
+  eplLive().holder = h
+  eplLive().omit = omit
+  eplLive().ownOnly = true
   const one = eplOneCall(p)
   const r = if one < 0 {
     if one == -2 { -1 } else { one }
@@ -22933,10 +22870,10 @@ function eplSlotSigAt(holder: i32, path: string[], k: i32, omit: i32[]): i32 {
   } else {
     -1
   }
-  EPL.omit = []
-  EPL.ownOnly = false
-  EPL.holder = h0
-  EPL.k = k0
+  eplLive().omit = []
+  eplLive().ownOnly = false
+  eplLive().holder = h0
+  eplLive().k = k0
   return if one >= 0 && r < 0 { -5 } else { r }
 }
 
@@ -22948,33 +22885,33 @@ export function eplSlotOneCall(
   k: i32,
   tys: i32[],
 ): i32 {
-  const k0 = EPL.k
+  const k0 = eplLive().k
   const p = eplSlotPlace(holder, path, k)
   let one = -1
   // A written type stops the delivery: a copy into an annotated holder adds no call.
   for c in if p >= 0 { eplReach(p, true) } else { [] } {
-    const src = if c >= 0 && c < EPL.boundSrc.length { EPL.boundSrc[c] } else { -1 }
+    const src = if c >= 0 && c < eplLive().boundSrc.length { eplLive().boundSrc[c] } else { -1 }
     if src >= 0 && eplAnnotated(src) {
-      EPL.k = k0
+      eplLive().k = k0
       return -1
     }
   }
   if p >= 0 {
     for ci in eplCallsStar(p) {
-      const c = EPL.callNode[ci]
-      if one >= 0 && c != EPL.callNode[one] {
-        EPL.k = k0
+      const c = eplLive().callNode[ci]
+      if one >= 0 && c != eplLive().callNode[one] {
+        eplLive().k = k0
         return -1
       }
       if one < 0 { one = ci }
     }
   }
-  const cn = if one >= 0 { nodeAt(EPL.callNode[one]) } else { null }
+  const cn = if one >= 0 { nodeAt(eplLive().callNode[one]) } else { null }
   if cn is Call {
     for a in cn.callArgs { tys.push(eplArgTy(one, a)) }
   }
-  EPL.k = k0
-  return if cn is Call { EPL.callNode[one] } else { -1 }
+  eplLive().k = k0
+  return if cn is Call { eplLive().callNode[one] } else { -1 }
 }
 
 // Whether slot `path` of `holder` or a copy, in instance `k`, is called at least twice and every
@@ -22985,33 +22922,33 @@ export function eplSlotCallsAgree(
   k: i32,
   tys: i32[],
 ): boolean {
-  const k0 = EPL.k
+  const k0 = eplLive().k
   const p = eplSlotPlace(holder, path, k)
   let first: i32[] = []
   let n = 0
   for ci in if p >= 0 { eplCallsStar(p) } else { [] } {
-    const cn = nodeAt(EPL.callNode[ci])
+    const cn = nodeAt(eplLive().callNode[ci])
     if !(cn is Call) {
-      EPL.k = k0
+      eplLive().k = k0
       return false
     }
     const at: i32[] = []
     for a in cn.callArgs {
       const t = eplArgTy(ci, a)
       if t < 0 || t >= T.tys.length || tyHasTyVar(t) {
-        EPL.k = k0
+        eplLive().k = k0
         return false
       }
       at.push(t)
     }
     if n > 0 && !tysSameList(first, at) {
-      EPL.k = k0
+      eplLive().k = k0
       return false
     }
     if n == 0 { first = at }
     n = n + 1
   }
-  EPL.k = k0
+  eplLive().k = k0
   if n < 2 { return false }
   for t in first { tys.push(t) }
   return true
@@ -23025,12 +22962,12 @@ export function eplSlotCallsAt(
   k: i32,
   ps: i32[],
 ): boolean {
-  const k0 = EPL.k
+  const k0 = eplLive().k
   const p = eplSlotPlace(holder, path, k)
   let ok = true
   if p >= 0 {
     for ci in eplCallsStar(p) {
-      const cn = nodeAt(EPL.callNode[ci])
+      const cn = nodeAt(eplLive().callNode[ci])
       if ok && cn is Call && cn.callArgs.length == ps.length {
         let closed = true
         let same = true
@@ -23047,7 +22984,7 @@ export function eplSlotCallsAt(
       }
     }
   }
-  EPL.k = k0
+  eplLive().k = k0
   return ok
 }
 
@@ -23056,7 +22993,7 @@ function eplValueReturnsFrom(d: i32, f: i32): boolean {
   if d < 0 || d >= P.nodes.length || f < 0 || f >= P.nodes.length {
     return false
   }
-  const k0 = EPL.k
+  const k0 = eplLive().k
   const p = eplSlotPlace(d, [], -1)
   const reach: i32[] = []
   for c in if p >= 0 { eplReach(p, true) } else { [] } { reach.push(c) }
@@ -23070,10 +23007,10 @@ function eplValueReturnsFrom(d: i32, f: i32): boolean {
         const fr = eplFrameOf(recEnclosingFn(u))
         const kus: i32[] = [-1]
         if eplInstanced(fr) {
-          for kk in EPL.insts.get(fr) ?? [] { kus.push(kk) }
+          for kk in eplLive().insts.get(fr) ?? [] { kus.push(kk) }
         }
         for kk in kus {
-          EPL.k = kk
+          eplLive().k = kk
           const pu = eplPlaceOf(u, 0)
           for c in if pu >= 0 { eplReach(pu, true) } else { [] } {
             if !i32ListHas(reach, c) { reach.push(c) }
@@ -23086,12 +23023,12 @@ function eplValueReturnsFrom(d: i32, f: i32): boolean {
   for kk in eplFrameKeysOf(f) { ks.push(kk) }
   let hit = false
   for kk in ks {
-    EPL.k = kk
+    eplLive().k = kk
     const own = eplKeyOfFn(f)
     const r = if own == -2 { -1 } else { eplChild(eplRootK(f, own), "r") }
     if !hit && r >= 0 && i32ListHas(reach, eplFind(r)) { hit = true }
   }
-  EPL.k = k0
+  eplLive().k = k0
   return hit
 }
 
@@ -23142,13 +23079,13 @@ function eplSlotHoldsFrameFn(holder: i32, path: string[], k: i32): boolean {
   if h < 0 { return false }
   const fd = if nodeAt(h) is FuncDecl { h } else { recEnclosingFn(h) }
   if fd < 0 { return false }
-  const k0 = EPL.k
+  const k0 = eplLive().k
   const p = eplSlotPlace(holder, path, k)
   let held = false
   for m in if p >= 0 { eplMembersStar(p) } else { [] } {
     if m != fd && nodeContains(fd, m) { held = true }
   }
-  EPL.k = k0
+  eplLive().k = k0
   return held
 }
 
@@ -23160,7 +23097,7 @@ function eplSlotCallRecs(
   k: i32,
   omit: i32[],
 ): i32[] {
-  const k0 = EPL.k
+  const k0 = eplLive().k
   // A slot in an instanced function, read for every instance, gathers the calls of all of them;
   // read at an instance enclosing its frame, those of its frame's instances nested in that one.
   const fks = eplFrameKeysOf(holder)
@@ -23180,7 +23117,7 @@ function eplSlotCallRecs(
   const om: i32[] = []
   for o in omit { om.push(o) }
   if path.length == 0 {
-    for w in EPL.idxWrites {
+    for w in eplLive().idxWrites {
       if elabRelayWrittenSigOf(w) < 0 { om.push(w) }
     }
   }
@@ -23207,7 +23144,7 @@ function eplSlotCallRecs(
       if !i32ListHas(cis, ci) { cis.push(ci) }
     }
   }
-  EPL.k = k0
+  eplLive().k = k0
   return cis
 }
 
@@ -23228,11 +23165,11 @@ function eplKeyUnder(kk: i32, k: i32): boolean {
 export function eplSlotPlaceOwn(holder: i32, path: string[], k: i32): i32 {
   const hn = if holder >= 0 && cwIxReadCovered(holder) { nodeAt(holder) } else { null }
   if path.length == 0 && (hn is Call || hn is Ident) {
-    if EPL.stale {
+    if eplLive().stale {
       eplBuild()
-      EPL.stale = false
+      eplLive().stale = false
     }
-    EPL.k = k
+    eplLive().k = k
     return eplPlaceOf(holder, 0)
   }
   return eplSlotPlace(holder, path, k)
@@ -23242,25 +23179,25 @@ export function eplSlotPlaceOwn(holder: i32, path: string[], k: i32): i32 {
 // through it or a copy that `omit` does not list, reached along no edge drawn from a read in
 // `omit`.
 function eplSlotDelivered(holder: i32, path: string[], omit: i32[]): boolean {
-  const k0 = EPL.k
+  const k0 = eplLive().k
   const p = eplSlotPlace(holder, path, -1)
   for c in if p >= 0 { eplReachOmit(p, omit) } else { [] } {
     if eplBoundOf(c) >= 0 {
-      EPL.k = k0
+      eplLive().k = k0
       return true
     }
   }
-  EPL.k = k0
+  eplLive().k = k0
   // A call made through another fresh `const` holder unified with this one is not this slot's.
   const h = eplSrcHolder(holder)
   const hn = if h >= 0 { nodeAt(h) } else { null }
   const hc = hn is LetDecl && hn.letKw == "const"
   for ci in eplSlotCallRecs(holder, path, -1, omit) {
-    const r = EPL.callRoot[ci]
+    const r = eplLive().callRoot[ci]
     const rr = if hc && r >= 0 && r != h { eplRoot(r) } else { -1 }
     const hr = if rr >= 0 { eplRoot(h) } else { -1 }
     const other = rr >= 0 && hr >= 0 && eplFind(rr) == eplFind(hr)
-    if !other && !i32ListHas(omit, EPL.callNode[ci]) { return true }
+    if !other && !i32ListHas(omit, eplLive().callNode[ci]) { return true }
   }
   return false
 }
@@ -23288,7 +23225,7 @@ export function eplSlotDeliveredTys(
   ) {
     return out
   }
-  const k0 = EPL.k
+  const k0 = eplLive().k
   // A slot in an instanced function, read for every instance, gathers each instance's bounds.
   const ks0 = if k < 0 { eplFrameKeysOf(holder) } else { [] }
   const ks: i32[] = if ks0.length > 0 { ks0 } else { [k] }
@@ -23308,7 +23245,7 @@ export function eplSlotDeliveredTys(
       if b >= 0 && tyAt(b) is TyFunc && !i32ListHas(out, b) { out.push(b) }
     }
   }
-  EPL.k = k0
+  eplLive().k = k0
   if !annOnly { eplSlotCallTysInto(holder, path, k, omit, out) }
   // A function value is delivered only at its own arity; a binding's slot whose checked type is a
   // closed function type is also delivered at it.
@@ -23365,8 +23302,8 @@ function eplSlotCallTysInto(
 ) {
   const none: i32[] = []
   for ci in eplSlotCallRecs(holder, path, k, none) {
-    const cn = nodeAt(EPL.callNode[ci])
-    const ck = EPL.callKey[ci]
+    const cn = nodeAt(eplLive().callNode[ci])
+    const ck = eplLive().callKey[ci]
     const admitted = k < 0 || ck < 0 || eplKeyAdmits(k, ck)
     // A call through a binding annotated at a closed function type is checked against it, so the
     // annotation is its delivery, not its own arguments.
@@ -23374,7 +23311,7 @@ function eplSlotCallTysInto(
     if ann >= 0 {
       if (
         admitted
-        && !i32ListHas(omit, EPL.callNode[ci])
+        && !i32ListHas(omit, eplLive().callNode[ci])
         && !i32ListHas(out, ann)
       ) {
         out.push(ann)
@@ -23383,18 +23320,20 @@ function eplSlotCallTysInto(
     }
     // Read for every instance, a call is typed where all its instances agree, as the check left
     // its holes open.
-    const agreed = if k < 0 && cn is Call { elabCallArgTysAgreed(EPL.callNode[ci]) } else { [] }
-    const ar = if k < 0 && cn is Call { elabNodeTyAgreed(EPL.callNode[ci]) } else { -1 }
+    const agreed = if k < 0 && cn is Call { elabCallArgTysAgreed(eplLive().callNode[ci]) } else { [] }
+    const ar = if k < 0 && cn is Call { elabNodeTyAgreed(eplLive().callNode[ci]) } else { -1 }
     if (
       cn is Call
       && admitted
-      && !i32ListHas(omit, EPL.callNode[ci])
+      && !i32ListHas(omit, eplLive().callNode[ci])
       && agreed.length == cn.callArgs.length
       && ar >= 0
     ) {
       const ft = mkFuncTy(agreed, ar)
       if !i32ListHas(out, ft) { out.push(ft) }
-    } else if cn is Call && admitted && !i32ListHas(omit, EPL.callNode[ci]) {
+    } else if cn is Call
+      && admitted
+      && !i32ListHas(omit, eplLive().callNode[ci]) {
       const tys: i32[] = []
       for a in cn.callArgs {
         const t = eplArgTy(ci, a)
@@ -23402,8 +23341,8 @@ function eplSlotCallTysInto(
           tys.push(widenLitTy(t))
         }
       }
-      const rt0 = if ck >= 0 { elabEmitNodeTy(EPL.callNode[ci], ck) } else { -1 }
-      const rt = if rt0 >= 0 { rt0 } else { nodeTyIxOf(EPL.callNode[ci]) }
+      const rt0 = if ck >= 0 { elabEmitNodeTy(eplLive().callNode[ci], ck) } else { -1 }
+      const rt = if rt0 >= 0 { rt0 } else { nodeTyIxOf(eplLive().callNode[ci]) }
       // A call is a delivery where its arguments are closed, at the result the call is typed.
       if tys.length == cn.callArgs.length && rt >= 0 {
         const ft = mkFuncTy(tys, rt)
@@ -23459,14 +23398,15 @@ function eplSlotAgreedCalls(
   skip: i32[],
   tys: i32[],
 ): boolean {
-  const k0 = EPL.k
+  const k0 = eplLive().k
   const none: i32[] = []
   const cis = eplSlotCallRecs(holder, path, k, none)
   let one: i32[] = []
   let have = false
   let ok = true
   for ci in cis {
-    const c = EPL.callNode[ci]
+    const c = eplLive().callNode[ci]
+    if c < 0 || c >= P.nodes.length { continue }
     const cn = nodeAt(c)
     if ok && cn is Call && !i32ListHas(skip, recEnclosingFn(c)) {
       const tup: i32[] = []
@@ -23481,7 +23421,7 @@ function eplSlotAgreedCalls(
       have = true
     }
   }
-  EPL.k = k0
+  eplLive().k = k0
   if !ok || !have { return false }
   for t in one { tys.push(t) }
   return true
@@ -23526,14 +23466,14 @@ function eplSrcHolder(h0: i32): i32 {
   return if h < 0 || !cwIxReadCovered(h) { -1 } else { h }
 }
 
-// The place of slot `path` of `holder` with the classes built and `EPL.k` set to `k`; -1 for a
+// The place of slot `path` of `holder` with the classes built and the classes' `k` set to `k`; -1 for a
 // binding minted after the write index, which answers through its source when it has one.
 function eplSlotPlace(holder0: i32, path: string[], k: i32): i32 {
   const holder = eplSrcHolder(holder0)
   if holder < 0 { return -1 }
-  if EPL.stale {
+  if eplLive().stale {
     eplBuild()
-    EPL.stale = false
+    eplLive().stale = false
   }
   // A function's value is placed in the frame that creates it, whose instance is its own's parent.
   const own = holder < P.nodes.length
@@ -23541,7 +23481,7 @@ function eplSlotPlace(holder0: i32, path: string[], k: i32): i32 {
     && k >= 0
     && k < ekDecl.length
     && ekDecl[k] == holder
-  EPL.k = if own && k < ekParent.length { ekParent[k] } else { k }
+  eplLive().k = if own && k < ekParent.length { ekParent[k] } else { k }
   let p = if holder < P.nodes.length && nodeAt(holder) is FuncDecl { eplPlaceOf(holder, 0) } else { eplRoot(holder) }
   // A binding the capture rewrite made a shared cell holds its value at the cell's one element, and
   // the classes place the binding as written.
@@ -23560,38 +23500,38 @@ function eplSlotPlace(holder0: i32, path: string[], k: i32): i32 {
 // function leaf closed by the class of the place it yields (D16839); -1 where a leaf stays open.
 export function eplValueTy(v: i32, k: i32): i32 {
   if v < 0 || v >= P.nodes.length { return -1 }
-  const k0 = EPL.k
-  const h0 = EPL.holder
+  const k0 = eplLive().k
+  const h0 = eplLive().holder
   const root = eplSlotPlaceOwn(v, [], k)
   if root < 0 {
-    EPL.k = k0
+    eplLive().k = k0
     return -1
   }
-  EPL.k = k
-  EPL.holder = -1
+  eplLive().k = k
+  eplLive().holder = -1
   const none: string[] = []
   const r = eplRebuild(root, nodeTyIxOf(v), [], none)
-  EPL.holder = h0
-  EPL.k = k0
+  eplLive().holder = h0
+  eplLive().k = k0
   return r
 }
 
 // The closed type holder `ix`'s value is built at in instance `k` (-1 for the program): its checked
 // type with each open function leaf closed by its class; -1 where a leaf stays open.
 function eplHolderTy(ix: i32, k: i32): i32 {
-  if EPL.stale {
+  if eplLive().stale {
     eplBuild()
-    EPL.stale = false
+    eplLive().stale = false
   }
-  EPL.k = k
+  eplLive().k = k
   const te = if k >= 0 { elabEmitNodeTy(ix, k) } else { -1 }
   const t = if te >= 0 && tyHasTyVar(te) { te } else { nodeTyIxOf(ix) }
   const root = eplRoot(ix)
   const none: string[] = []
-  EPL.holder = ix
+  eplLive().holder = ix
   const r = if root >= 0 { eplRebuild(root, t, [], none) } else { -1 }
-  EPL.holder = -1
-  EPL.k = -1
+  eplLive().holder = -1
+  eplLive().k = -1
   return r
 }
 
@@ -23599,11 +23539,11 @@ function eplHolderTy(ix: i32, k: i32): i32 {
 // signature its class is called at, or is not called: two signatures, an open argument, or one
 // other than the leaf's own leave the delivery no fact to give (D17800).
 function eplDeliveredAgrees(ix: i32, dd: i32): boolean {
-  if EPL.stale {
+  if eplLive().stale {
     eplBuild()
-    EPL.stale = false
+    eplLive().stale = false
   }
-  EPL.k = -1
+  eplLive().k = -1
   const root = eplRoot(ix)
   return root >= 0 && eplLeavesAgree(root, dd, [])
 }

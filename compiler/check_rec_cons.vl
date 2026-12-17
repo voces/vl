@@ -3,7 +3,19 @@
 // with one id per field beside the binding's, so the binding is a value once every field is.
 // Each pass records the field stores, field reads, whole assignments and `finish`es it met, and
 // the settled check refuses what the record's lowering needs (`recConsSettle`).
-import { BinExpr, Ident, LetDecl, Member, P, ShapeForm, nodeAt } from "./ast"
+import {
+  BinExpr,
+  Ident,
+  LetDecl,
+  Member,
+  P,
+  SHAPE_REC,
+  SHAPE_WALK,
+  ShapeForm,
+  nodeAt,
+  shapeRowKind,
+  walkFieldRowOf,
+} from "./ast"
 import { checkNodeHook, getWriteTarget } from "./check_core_state"
 import {
   daAdd,
@@ -22,6 +34,8 @@ import {
   T,
   TY_ERR,
   TyObj,
+  TyVar,
+  declKeyOf,
   mkNullableTy,
   tyAt,
   tyMayHoldFn,
@@ -35,7 +49,9 @@ import {
   recConsOpNote,
   recConsOpsReset,
 } from "./check_rec_cons_ops"
-import { identDeclOf, sidOf } from "./symbols"
+import { idCanon, identDeclOf, sidOf } from "./symbols"
+import { shapeSubjDeclOf, shapeSubjSlotOf } from "./check_shape_decl"
+import { shapeWalkFieldNowFn } from "./check_shape_record"
 import { tyHasTyVar } from "./tyquery"
 
 const FN_FIELD_MSG = "a record under construction holds no field of a function type yet"
@@ -126,24 +142,51 @@ function rcDeclOf(ix: i32): i32 {
 // A `let name: <bound>` with no initialiser, declared at `ix`: a record under construction when
 // `bound` is a closed record type, whose fields start unassigned.
 export function recConsDeclare(ix: i32, name: string, bound: i32) {
+  // A re-check declares the binding again, unfinished.
+  daMarkAssignedSid(finSid(name))
   if bound < 0 || bound >= T.tys.length { return 0 }
   const t = tyAt(bound)
-  if !(t is TyObj) || tyHasTyVar(bound) { return 0 }
+  const closed = t is TyObj && !tyHasTyVar(bound)
+  if !closed && !rcWalkedParam(bound) { return 0 }
   rcTy[ix] = bound
   rcFrame[ix] = daFrameDepth()
   rcClock = rcClock + 1
   rcDeclSeq[ix] = rcClock
   rcCount = rcCount + 1
-  for f in t.objFieldNames { daAdd(name + "." + f) }
+  for f in rcFields(ix) { daAdd(name + "." + f) }
   return 0
+}
+
+// Whether `t` is a type parameter a field walk walks (T9.12), whose fields its instance names.
+function rcWalkedParam(t: i32): boolean {
+  const v = tyAt(t)
+  if !(v is TyVar) || v.tvKind != "param" { return false }
+  let r = 0
+  while r < shapeRowKind.length {
+    const k = shapeRowKind[r]
+    const d = shapeSubjDeclOf(r)
+    if (k == SHAPE_WALK || k == SHAPE_REC)
+      && d >= 0
+      && declKeyOf(d) == v.tvBinder
+      && shapeSubjSlotOf(r) == v.tvIdx {
+      return true
+    }
+    r = r + 1
+  }
+  return false
+}
+
+// The field member `n` at `ix` names: a walk's `r.[f]` its copy's field, "" at the template.
+function rcProp(n: Member, ix: i32): string {
+  return if walkFieldRowOf(n.memProp) >= 0 { shapeWalkFieldNowFn(ix) } else { n.memProp }
 }
 
 function underMsg(name: string, field: string): string {
   return "`"
     + name
-    + "` is under construction, and `"
-    + field
-    + "` may be unassigned; finish it with `finish "
+    + "` is under construction, and "
+    + openPhrase(field)
+    + "; finish it with `finish "
     + name
     + "`"
 }
@@ -151,11 +194,17 @@ function underMsg(name: string, field: string): string {
 function captureMsg(name: string, field: string): string {
   return "`"
     + name
-    + "` is under construction, and `"
-    + field
-    + "` may be unassigned; capture it after every field is assigned, or capture `finish "
+    + "` is under construction, and "
+    + openPhrase(field)
+    + "; capture it after every field is assigned, or capture `finish "
     + name
     + "`'s value"
+}
+
+// The open field named, or at the template, where a walked type's fields are its instance's,
+// all of them.
+function openPhrase(field: string): string {
+  return if field == "" { "its fields may be unassigned" } else { "`" + field + "` may be unassigned" }
 }
 
 // The first field of `d` still unassigned here, or, inside a body that captures it, where the
@@ -228,17 +277,21 @@ export function recConsMemberEnd(n: Member, ix: i32, saved: i32) {
   rcOperand = saved
   const d = rcDeclOf(n.memObj)
   if d < 0 { return 0 }
-  const k = strListIndexOf(rcFields(d), n.memProp)
+  const prop = rcProp(n, ix)
+  const k = strListIndexOf(rcFields(d), prop)
   const o = nodeAt(n.memObj)
-  if k < 0 || !(o is Ident) { return 0 }
+  if !(o is Ident) { return 0 }
+  // At the template a walk's `r.[f]` names no field, and is still a use after `finish`.
+  if prop == "" {
+    rcUseRefused(d, o.identName, ix)
+    return 0
+  }
+  if k < 0 { return 0 }
   if rcUseRefused(d, o.identName, ix) { return 0 }
   if !daIsUnassignedSid(sidOf(o.identName)) || ix == getWriteTarget { return 0 }
-  const fs = fieldSid(o.identName, n.memProp)
+  const fs = fieldSid(o.identName, prop)
   if daIsUnassignedSid(fs) {
-    tErr(
-      "`" + o.identName + "." + n.memProp + "` is used before it is assigned",
-      ix,
-    )
+    tErr("`" + o.identName + "." + prop + "` is used before it is assigned", ix)
     daMarkAssignedSid(fs)
   }
   return recConsOpNote(ix, RC_READ, d)
@@ -268,7 +321,13 @@ export function recConsAssign(n: BinExpr, ix: i32) {
   if d < 0 || !(o is Ident) { return 0 }
   const name = o.identName
   const fs = rcFields(d)
-  const k = strListIndexOf(fs, tgt.memProp)
+  const prop = rcProp(tgt, n.binLeft)
+  // At the template a walk's store assigns a field only the instance names.
+  if prop == "" {
+    if daIsUnassignedSid(finSid(name)) { return 0 }
+    return recConsOpNote(ix, RC_STORE, d)
+  }
+  const k = strListIndexOf(fs, prop)
   if k >= 0 && (rcFrame[d] ?? -1) == 0 && daFrameDepth() > 0 {
     return recConsOpNote(ix, RC_FNSTORE, d)
   }
@@ -276,7 +335,7 @@ export function recConsAssign(n: BinExpr, ix: i32) {
   if !daIsUnassignedSid(sidOf(name)) {
     return recConsOpNote(ix, RC_STORE_BUILT, d)
   }
-  daMarkAssignedSid(fieldSid(name, tgt.memProp))
+  daMarkAssignedSid(fieldSid(name, prop))
   let done = true
   for f in fs {
     if daIsUnassignedSid(fieldSid(name, f)) { done = false }
@@ -475,7 +534,9 @@ function rcLoopUseRefuse(u: i32, d: i32) {
 
 // The settled check's fact at node `ix` for the IR builder, which decides none of it: the kind
 // of a record under construction's operation there (`RC_STORE` … `RC_STORE_BUILT`), else 0.
-export function recConsKindAt(ix: i32): i32 {
+export function recConsKindAt(ix0: i32): i32 {
+  // A clone, mono's or a walk copy's, stands for the node the check saw.
+  const ix = idCanon(ix0)
   const kind = rcOpKind[ix] ?? 0
   if !recConsIsRecord(rcOpDecl[ix] ?? -1) { return 0 }
   const pub = kind == RC_STORE
@@ -489,10 +550,14 @@ export function recConsKindAt(ix: i32): i32 {
 }
 
 // Whether the settled check found `LetDecl` `d` a record under construction.
-export function recConsIsRecord(d: i32): boolean { return rcRecord[d] ?? false }
+export function recConsIsRecord(d: i32): boolean {
+  return d >= 0 && (rcRecord[idCanon(d)] ?? false)
+}
 
 // The flags of record under construction `d`: `RCF_BUILT` where it is built (a store that
 // completes it, a whole assignment, a store once complete), `RCF_FINISHED` where it is finished.
 export const RCF_BUILT = 1
 export const RCF_FINISHED = 2
-export function recConsFlags(d: i32): i32 { return rcFlags[d] ?? 0 }
+export function recConsFlags(d: i32): i32 {
+  return if d >= 0 { rcFlags[idCanon(d)] ?? 0 } else { 0 }
+}

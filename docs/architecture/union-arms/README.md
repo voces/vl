@@ -155,7 +155,9 @@ member, and the union then never holds a value.
   after a write (`compiler/check_narrow_flow.vl:writtenValueNarrowTy`). A join handed a union
   destination directly, or a list literal its element, takes that type when an arm lands on
   another member than the arms' joined number (`compiler/check_fit_rules.vl:armLandsApart`, read by
-  `joinWidensAMember` for `litJoinOf` and `listElemsTakeWant`), so each arm is delivered alone; a
+  `joinWidensAMember` for `litJoinOf` and `listElemsTakeWant`), or when an arm is itself an `if` or
+  `match` typed the destination union where the arms bank a number (`armJoinAtUnion`,
+  `joinBankNumber`, which `joinNumberBank` banks from), so each arm is delivered alone; a
   join inside it keeps the number its hoisted twin has, and a list with a spread reads it as one
   without. The same test keeps such a join from adopting an arm at a float join or reverting an
   inner `f32` one (`joinArmsDeliveredAlone`, `litArmDeliveredAlone`); a `??` handed a union

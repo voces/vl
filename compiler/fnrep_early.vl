@@ -34,10 +34,11 @@ import {
   elabNestIsOpen,
   fnTagArmMemberOf,
   fnTagArmsAt,
+  fnTagMembers,
   fnTagSetOfTy,
 } from "./check_elab_cap"
 import { substTyDeep } from "./check_relate_core"
-import { tyEq } from "./check_types"
+import { tyEq, tyIxIsFunc } from "./check_types"
 import { nodeTyIxOf } from "./check_node_tys"
 import { fnStmts } from "./emit_state"
 import { nonNullTy } from "./tyquery"
@@ -113,6 +114,8 @@ let feCalledP: {[i32]: boolean} = Map()
 let feCallsAt: {place: i32, call: i32, k: i32}[] = []
 // The called classes some call through which the check built no arm for every member of.
 let feClsUnarmed: {[i32]: boolean} = Map()
+// The called classes some call through which names a member outside the class: a class defect.
+let feClsOutside: i32[] = []
 // Why each place, union root and class is external, for the census.
 let feExtWhy: {[i32]: string} = Map()
 let feExtWhyRoot: {[i32]: string} = Map()
@@ -122,6 +125,8 @@ let feRootCls: {[i32]: i32[]} = Map()
 let feClassOfPk: {[string]: i32} = Map()
 let feResultClass: {[i32]: i32} = Map()
 let feSlotClass: {[i32]: i32} = Map()
+// Each unannotated local place whose type names no set: a member moved into it is unnamed.
+let feNoSet: i32[] = []
 // Each place a slot producer wrote as a call's argument would (`fnrepEarlyMoveSlot`).
 let feWrittenP: {[i32]: boolean} = Map()
 let feSlotWritten: {[i32]: boolean} = Map()
@@ -156,6 +161,7 @@ export function fnrepEarlyReset() {
   feCalledP = Map()
   feCallsAt = []
   feClsUnarmed = Map()
+  feClsOutside = []
   feExtWhy = Map()
   feExtWhyRoot = Map()
   feClsWhy = Map()
@@ -164,6 +170,7 @@ export function fnrepEarlyReset() {
   feResultClass = Map()
   feSlotClass = Map()
   feWrittenP = Map()
+  feNoSet = []
   feSlotWritten = Map()
   feSlotRep = Map()
   return 0
@@ -221,6 +228,9 @@ function earlyClosureWhy(k: i32, i: i32): string {
   if c < 0 { return "no-class" }
   const w = feClsWhy[c] ?? ""
   if w != "" { return w }
+  if (feClsCalled[c] ?? false) && i32ListHas(feClsOutside, c) {
+    return "callee-outside-class"
+  }
   if (feClsCalled[c] ?? false) && (feClsUnarmed[c] ?? false) {
     return "called-unarmed"
   }
@@ -435,9 +445,9 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
   // deletes (D19782).
   for ca in feCallsAt {
     for cc in feRootCls[pcFind(fePc, ca.place)] ?? [] {
-      if !earlyArmsCover(ca.call, ca.k, clsMembers(cc)) {
-        feClsUnarmed[cc] = true
-      }
+      const cov = earlyArmsCover(ca.call, ca.k, clsMembers(cc))
+      if cov != 0 { feClsUnarmed[cc] = true }
+      if cov == 2 && !i32ListHas(feClsOutside, cc) { feClsOutside.push(cc) }
     }
   }
   // Every class of a union some place of which is called through is called.
@@ -610,33 +620,55 @@ function earlyCaptured(d: i32): boolean {
   return feFrameDecl >= 0 && d >= 0 && elabEnclOf(d) != feFrameDecl
 }
 
-// Whether call `c` in frame `k` dispatches over an arm the check built for each of `members`: the
-// arms of the set its callee holds at `k`.
-function earlyArmsCover(c: i32, k: i32, members: i32[]): boolean {
+// How call `c` in frame `k` covers class members `members`: 0 where the check built an arm for
+// each member of the set its callee holds at `k` and that set is within the class, 1 where an arm
+// is missing (or no set is known), 2 where the set names a member outside the class.
+function earlyArmsCover(c: i32, k: i32, members: i32[]): i32 {
   const cn = if c >= 0 && c < P.nodes.length { nodeAt(c) } else { null }
-  if !(cn is Call) { return false }
+  if !(cn is Call) { return 1 }
   const ct = elabTplTyOf(parenPeelIx(cn.callFn))
   const s = fnTagSetOfTy(if k >= 0 { elabSubstOpen(ct, k) } else { ct })
-  if s < 0 { return false }
-  const arms = fnTagArmsAt(c, s)
+  if s < 0 { return 1 }
   const armed: i32[] = []
-  for a in arms {
+  for a in fnTagArmsAt(c, s) {
     const d = fnTagArmMemberOf(a)
     if d >= 0 { armed.push(elabSrcDecl(d)) }
   }
-  for m in members {
-    if !i32ListHas(armed, elabSrcDecl(m)) { return false }
+  const want = fnTagMembers(s)
+  if want.length == 0 || members.length == 0 { return 1 }
+  for m in want {
+    if !i32ListHas(armed, elabSrcDecl(m)) { return 1 }
   }
-  return members.length > 0
+  const cls: i32[] = []
+  for cm in members { cls.push(elabSrcDecl(cm)) }
+  for m in want {
+    if !i32ListHas(cls, elabSrcDecl(m)) { return 2 }
+  }
+  // A narrower set is the call's id numbering over the class: the members-differ readers'.
+  if want.length < members.length {
+    feWhy.push("fnrep early members-differ call")
+  }
+  return 0
 }
 
-// Whether node `x`'s type in frame `k` is a set of functions.
+// Whether node `x`'s type in frame `k` is a set of functions. An unannotated `let` holding a
+// function at a type naming no set is a place too, its members its class's (`feNoSet`).
 function earlyHoldsFn(x: i32, k: i32): boolean {
   const t = nodeTyIxOf(x)
   const tk = if k >= 0 { substTyDeep(t, ekNames[k], ekTys[k]) } else { t }
-  return tk >= 0
-    && (elabFnSetOf(nonNullTy(tk)).length > 0
-    || fnrepEarlyHoldsHook(nonNullTy(tk)))
+  if tk < 0 { return false }
+  if elabFnSetOf(nonNullTy(tk)).length > 0
+    || fnrepEarlyHoldsHook(nonNullTy(tk)) {
+    return true
+  }
+  const xn = nodeAt(x)
+  const u = nonNullTy(tk)
+  if xn is LetDecl && xn.letType < 0 && tyIxIsFunc(u) {
+    const lp = earlyP(earlyLocal(k, x))
+    if !i32ListHas(feNoSet, lp) { feNoSet.push(lp) }
+    return true
+  }
+  return false
 }
 
 // The place of local `d` in frame `k`, noted as one of `d`'s places.
@@ -660,7 +692,7 @@ function earlyPlaceOf(x: i32, params: i32[], k: i32): string {
 
 // The syntax kind of moved value `n`, for the census's reason rows.
 function earlyKindOf(n: Node | null): string {
-  return if n is Member { "member" } else if n is Index { "index" } else if n is Call { "call" } else if n is Ident { "local" } else if n is BinExpr { "binary" } else { "other" }
+  return if n is LetDecl { "let" } else if n is RetStmt { "return" } else if n is Member { "member" } else if n is Index { "index" } else if n is Call { "call" } else if n is Ident { "local" } else if n is BinExpr { "binary" } else { "other" }
 }
 
 // Walks frame `k`'s code from `body` (a nested function's body is its own frame): each call there
@@ -682,6 +714,8 @@ function earlyFrame(
     earlyMove(earlyP("R" + i32ToStr(k)), body, params, k)
   }
   const xs: i32[] = [body]
+  // Each node's parent in this walk, for the census's escape reasons.
+  const parOf: {[i32]: i32} = Map()
   while xs.length > 0 {
     const x = xs.pop() ?? -1
     const xn = if x >= 0 && x < P.nodes.length { nodeAt(x) } else { null }
@@ -796,18 +830,25 @@ function earlyFrame(
       const own = if pj >= 0 { i32ToStr(k) + "|" + i32ToStr(pj) } else { "L" + i32ToStr(k) + "|" + i32ToStr(d) }
       const all = feDeclPk[d] ?? []
       if all.length > 0 {
-        feWhy.push("fnrep early external escape")
+        // The reason names the node that reads the value away.
+        const by = parOf[x] ?? -1
+        const why = "escape "
+          + earlyKindOf(if by >= 0 { nodeAt(by) } else { null })
+        feWhy.push("fnrep early external " + why)
         if strListHas(all, own) {
-          earlyExtAt(earlyP(own), "escape")
+          earlyExtAt(earlyP(own), why)
         } else {
-          for e in all { earlyExtAt(earlyP(e), "escape") }
+          for e in all { earlyExtAt(earlyP(e), why) }
         }
       }
     }
     // A call's function value that no listed move consumes, a join's arm included, leaves for a
     // place this decision does not choose.
     if xn is Call && !(feMoved[x] ?? false) { earlyResultsEscape(x, k) }
-    for c in nodeChildren(x) { xs.push(c) }
+    for c in nodeChildren(x) {
+      parOf[c] = x
+      xs.push(c)
+    }
   }
   return 0
 }
@@ -829,6 +870,14 @@ function earlyResultsEscape(x: i32, k: i32) {
 function earlyMove(pk: i32, v0: i32, params: i32[], k: i32) {
   const v = parenPeelIx(v0)
   const vn = if v >= 0 && v < P.nodes.length { nodeAt(v) } else { null }
+  // A declared function or lambda, by node or by name, moved into a place naming no set is a
+  // member no place names.
+  const vd = if vn is Ident { identDeclOf(v) } else { -1 }
+  const named = vd >= 0 && vd < P.nodes.length && nodeAt(vd) is FuncDecl
+  if (vn is FuncDecl || named) && i32ListHas(feNoSet, pk) {
+    feWhy.push("fnrep early external setless-member")
+    earlyExtAt(pk, "setless-member")
+  }
   if vn is FuncDecl { return 0 }
   if nodeIsValueJoin(v) {
     for arm in valueJoinArmValues(v) { earlyMove(pk, arm, params, k) }

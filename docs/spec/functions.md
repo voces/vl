@@ -1054,7 +1054,6 @@ print(names(p)) // prints ab
 ```
 
 ```vl
-// diverges: D18835
 function zero<T>(): T {
   return match T {
     i32 => 0
@@ -1119,7 +1118,8 @@ print(fill(7, { a: 0, b: 0 }).b) // prints 7
 ```
 
 
-> Status: not built (D18835); `for field` is a parse error today.
+> Status: partly built (D18835): field walks, `r.[f] = v` and the record walk literal run; a match
+> or test on `F` is not built yet.
 
 > Cost: a walk costs nothing at run time: each copy reads its field at a static position. A
 > record under construction is one local and one assigned bit per field until it is finished,
