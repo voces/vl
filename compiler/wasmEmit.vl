@@ -7916,11 +7916,20 @@ function cloBoxOwnFnTy(exprIx: i32, fnIx: i32): i32 {
   return -1
 }
 
-// `cloBoxOwnFnTy`, else the first function-typed member of union row `u`.
-function cloBoxEqArmTy(exprIx: i32, u: i32, fnIx: i32): i32 {
+// The closure arm of union `unionTy` closure `exprIx` is boxed under: the function member its own
+// type lands on (`writeMemberTy`, T3.1), else its own type where it names one, else -1. The box
+// and an `===` against it read this one member.
+function cloBoxLandArmTy(unionTy: i32, exprIx: i32, fnIx: i32): i32 {
   const own = cloBoxOwnFnTy(exprIx, fnIx)
-  if own >= 0 { return own }
-  return unionClosureArmTyOfRow(u)
+  if own < 0 { return -1 }
+  const land = writeMemberTy(unionTy, own)
+  return if land >= 0 && land < T.tys.length && tyAt(land) is TyFunc { land } else { own }
+}
+
+// `cloBoxLandArmTy` in union `unionTy`, else the first function-typed member of its row `u`.
+function cloBoxEqArmTy(exprIx: i32, unionTy: i32, u: i32, fnIx: i32): i32 {
+  const arm = cloBoxLandArmTy(unionTy, exprIx, fnIx)
+  return if arm >= 0 { arm } else { unionClosureArmTyOfRow(u) }
 }
 
 // `emitUnionCoerce` lowers an expression coerced into the boxed union's representation (a
@@ -7985,14 +7994,11 @@ export function mapBoxTagOf(
   return tag
 }
 
-// The head of closure `exprIx` boxed into union `unionTy`: its closure arm's tag, the function
-// member its own type lands on (`writeMemberTy`, T3.1), else its own type where it names one. The
-// closure and the `struct.new` follow.
+// The head of closure `exprIx` boxed into union `unionTy`: the tag of `cloBoxLandArmTy`'s arm, else
+// of the union's first function arm. The closure and the `struct.new` follow.
 export function cloArmBoxHead(unionTy: i32, exprIx: i32, fnIx: i32): i32 {
-  const own = cloBoxOwnFnTy(exprIx, fnIx)
-  const land = if own >= 0 { writeMemberTy(unionTy, own) } else { -1 }
-  const arm = if land >= 0 && land < T.tys.length && tyAt(land) is TyFunc { land } else if own >= 0 { own } else { unionClosureArmTyOfTy(unionTy) }
-  return fbI32Const(cloArmTagOfTy(arm))
+  const arm = cloBoxLandArmTy(unionTy, exprIx, fnIx)
+  return fbI32Const(cloArmTagOfTy(if arm >= 0 { arm } else { unionClosureArmTyOfTy(unionTy) }))
 }
 
 // The head of map `exprIx` boxed into union `unionTy` under its map arm's tag: the tag, or -1
@@ -8677,7 +8683,7 @@ export function unionConcreteEqPlanOf(
   const nul = tyBearsNull(nodeTyAt(unwrapParen(otherIx), fnIx))
   if eak == 2 && (exprNulLitUnion(otherIx, fnIx) || nul) { return no }
   if eak == 1 && nul && unionSetHasNullTy(uname, bty) { return no }
-  const tag = unionEqTagOfArmTy(eak, cloBoxEqArmTy(otherIx, unr[0], fnIx))
+  const tag = unionEqTagOfArmTy(eak, cloBoxEqArmTy(otherIx, bty, unr[0], fnIx))
   const p: UnionEqPlan = { uqKind: eak, uqTag: tag }
   return p
 }
@@ -8713,7 +8719,7 @@ export function unionEqStashPlanOf(
     uqKind: eak,
     uqTag: unionEqTagOfArmTy(
       eak,
-      cloBoxEqArmTy(otherIx, unr[0], fnIx),
+      cloBoxEqArmTy(otherIx, bty, unr[0], fnIx),
     ),
   }
   return p
@@ -8805,7 +8811,7 @@ export function unionEqNulPlanOf(
   // staged (`unOpStaged`), from its slot (D17066).
   if eak == 2 && exprNulLitUnion(otherIx, fnIx) { leg = 1 }
   if leg == 0 { return no }
-  const tag = unionEqTagOfArmTy(eak, cloBoxEqArmTy(otherIx, unr[0], fnIx))
+  const tag = unionEqTagOfArmTy(eak, cloBoxEqArmTy(otherIx, bty, unr[0], fnIx))
   const p: UnionEqPlan = { uqKind: eak, uqTag: tag }
   return {
     unPlan: p,
