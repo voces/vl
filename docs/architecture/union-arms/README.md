@@ -241,11 +241,12 @@ the rep, and several conversions between disciplines are missing.
 - A list literal's own element join reads its destination only when its typed elements do not
   part (`compiler/check_fit_rules.vl:listJoinApart`) and before no type-parameter join
   (`numLitListParamJoin`); its per-element delivery takes the join's number only when the join is
-  one number (`litArmTakesNumber`), so not beside a non-number element nor a nullable one, and
-  under per-arm delivery of an `if` or `match` an arm of which lands alone a literal that is no
-  literal member takes no join's number: the IR's union-`if` box (`compiler/ir_build.vl:unionIfArm`)
-  does not read `joinNumAt`. Removed when the destination read precedes every own-join step and
-  every per-arm delivery reads `joinNumAt`.
+  one number (`litArmTakesNumber`), so not beside a non-number element nor a nullable one.
+  Removed when the destination read precedes every own-join step.
+- An `if` or `match` typed at its union destination (`litJoinOf`) banks no join's number, and
+  neither its IR box (`compiler/ir_build.vl:unionIfArm`) nor its arm record (`adoptJoinArmAt`)
+  reads one, so a literal arm that is no literal member keeps its own type. Removed when
+  `litJoinOf` calls `joinNumberBank` and both readers read `joinNumAt`.
 - A bare radix literal element or field is pinned at its destination's width only where that
   destination is a union (`compiler/check_fit_rules.vl:unionPlace`); elsewhere the element-wise
   delivery pins it, and pinning it here too refuses `tests/cases/std/array-sorted.vl` at emit.
