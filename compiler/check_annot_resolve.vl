@@ -75,6 +75,7 @@ import {
   tpEnvTyOfName,
 } from "./check_cursor"
 import { matchPatNamesType, tsMapKeyNodeOf } from "./check_decl_scan"
+import { singleAliasMemberTyIx } from "./check_alias_transparent"
 import { flatWhyNot, typeNotValueText } from "./check_diag_text"
 import {
   FL_INVALID,
@@ -171,6 +172,7 @@ import {
   mkArrayTy,
   mkMapTy,
   mkNullableTy,
+  nomNameOfTy,
   tvSlotSet,
   tyAt,
   tyEq,
@@ -460,7 +462,8 @@ export function flatMemberFold(n: Member, ix: i32) {
       noteMemCstr(tpTy, MC_LAYOUT_MARK + nm + "." + n.memProp, ix, false)
       return 3
     }
-    const d = flatIndexOf(nm)
+    // An alias of a flat type is that type, and has its layout (spec T4.8).
+    const d = if flatIndexOf(nm) >= 0 { flatIndexOf(nm) } else { flatDeclOfAlias(nm) }
     if d < 0 {
       const ut = cUserTypes[nm] ?? -1
       if ut >= 0 && !layoutReadOf(ut, n.memProp) {
@@ -506,14 +509,27 @@ export function flatMemberFold(n: Member, ix: i32) {
 // -1 when `ty` is no sized `flat` declaration's type, -2 when it is one with no member `prop`.
 export function flatConstOfTyProp(ty: i32, prop: string): i32 {
   if ty < 0 { return -1 }
+  const d = flatDeclOfTy(ty)
+  if d < 0 || flSizes[d] < 0 { return -1 }
+  const v = flatConstOf(d, prop)
+  if v < 0 { return -2 }
+  return v
+}
+
+// The `flat` declaration a one-member alias `nm` names, or -1.
+function flatDeclOfAlias(nm: string): i32 {
+  const ut = cUserTypes[nm] ?? -1
+  if ut < 0 || !(tyAt(ut) is TyUnion) { return -1 }
+  return flatDeclOfTy(singleAliasMemberTyIx(ut, nm))
+}
+
+// The `flat` declaration whose type is `ty`, by its brand or its declared row; -1 for none.
+export function flatDeclOfTy(ty: i32): i32 {
+  if ty < 0 { return -1 }
+  const nm = nomNameOfTy(ty)
   let d = 0
   while d < flNames.length {
-    if (cUserTypes[flNames[d]] ?? -1) == ty {
-      if flSizes[d] < 0 { return -1 }
-      const v = flatConstOf(d, prop)
-      if v < 0 { return -2 }
-      return v
-    }
+    if flNames[d] == nm || (cUserTypes[flNames[d]] ?? -1) == ty { return d }
     d = d + 1
   }
   return -1
@@ -524,19 +540,14 @@ export function flatConstOfTyProp(ty: i32, prop: string): i32 {
 export function flatFieldOrderOfTy(ty: i32): string[] {
   const out: string[] = []
   if ty < 0 { return out }
-  let d = 0
-  while d < flNames.length {
-    if (cUserTypes[flNames[d]] ?? -1) == ty {
-      const sd = nodeAt(flDeclNodes[d])
-      if sd is TypeDecl {
-        for f in sd.tdFields {
-          const fd = nodeAt(f)
-          if fd is FieldDef { out.push(fd.fdName) }
-        }
-      }
-      return out
+  const d = flatDeclOfTy(ty)
+  if d < 0 { return out }
+  const sd = nodeAt(flDeclNodes[d])
+  if sd is TypeDecl {
+    for f in sd.tdFields {
+      const fd = nodeAt(f)
+      if fd is FieldDef { out.push(fd.fdName) }
     }
-    d = d + 1
   }
   return out
 }
@@ -549,20 +560,17 @@ export function flatLayoutPinMsg(recv: i32, tvProp: string): string {
   if dot < 0 { return "" }
   const tv = tvProp.slice(0, dot)
   const prop = tvProp.slice(dot + 1, tvProp.length)
-  let d = 0
-  while d < flNames.length {
-    if (cUserTypes[flNames[d]] ?? -1) == recv {
-      if flSizes[d] < 0 { return "" }
-      if flatConstOf(d, prop) >= 0 { return "" }
-      return "`"
-        + tv
-        + "` is bound to `flat type "
-        + flNames[d]
-        + "`, which has no field '"
-        + prop
-        + "' — its layout members are `.size` and one offset per declared field"
-    }
-    d = d + 1
+  const d = flatDeclOfTy(recv)
+  if d >= 0 {
+    if flSizes[d] < 0 { return "" }
+    if flatConstOf(d, prop) >= 0 { return "" }
+    return "`"
+      + tv
+      + "` is bound to `flat type "
+      + flNames[d]
+      + "`, which has no field '"
+      + prop
+      + "' — its layout members are `.size` and one offset per declared field"
   }
   return "`"
     + tv
