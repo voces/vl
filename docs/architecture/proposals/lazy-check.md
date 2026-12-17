@@ -152,7 +152,7 @@ renderers. The same holds for every non-generic function with such a parameter, 
    `lazyDemandAt` records a held site's declaration instead of demanding it.
 2. **Settle.** When the drain empties, `unionBankSettle` judges each held function over its kept
    uses. Each must be a positional call whose argument pins the parameter to one value-primitive
-   member (`memberPinOf`, the predicates `unionInstNote` uses). The dead set is
+   member (`check_union_inst.vl:pinMemberOf`, which `noteCall` also asks). The dead set is
    `inst_live.vl:liveDeadOf` under `LIVE_AT_PIN`, with the `is` verdict taken at the pinned type.
    That is the cut rule a member copy's key uses. The sites dead for every use stay held; every other site
    is released and demands what it recorded, and the drain runs again. A use that is not such a
@@ -173,10 +173,12 @@ renderers. The same holds for every non-generic function with such a parameter, 
   both ask, with emit's arms-store test (`unionArmsStoreMembers`, through `unionBankArmsSet`).
   The bank cuts arms at that pin with `liveDeadOf` at `LIVE_AT_PIN` (the `is` join's verdict at
   the member); the copy folds its own tests at the same member, and the pruned-body read stays
-  as the assert that the two cuts agree. The bank holds nothing for a union with a non-value
-  member.
+  as the assert that the two cuts agree. The bank leaves a parameter whose union has a non-value
+  member unpinned (it then releases every arm that parameter's tests guard).
 - A use recorded after the last settle (a post-drain rebind, a site minted at emit) is not
-  settled: the callee stays pruned and the build fails loudly.
+  settled, and neither is an input that moves after it (the argument's type, or a read minted
+  after the settle that rules the parameter out at emit): the callee stays pruned and the build
+  fails loudly.
 - The callee-first order (`weFnRefs`) skips held nodes; a body-fact read demands its callee
   directly. Emit's capture scan (`capRecord`) takes a pruned top-level function as module
   scope, since a kept body may now name one in a held arm.
