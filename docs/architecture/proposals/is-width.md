@@ -5,8 +5,8 @@
 **Status:** building. Built: the producer, the checker's readers, and over a box the run-time tag
 test; for brands, the relation and the decided rungs' veto. Step 3, below, lists what stays
 bounded: a list of records only partly in the set read outside a box, `match` and `as` over a
-union mixing covered arms with the one a field test admits, a brand at the run-time tag ladder
-and at a literal-typed operand, and the known-arm refusal of an `is` at an instance and of a disjoint target.
+union mixing covered arms with the one a field test admits, a brand at the run-time tag ladder,
+and the known-arm refusal of an `is` at an instance and of a disjoint target.
 
 **Invariant.** `x is A` over records answers from one set per pattern `A`, keyed by runtime tag:
 every module variant assignable to `A` (width included), plus each whose fields only meet `A`'s
@@ -122,6 +122,8 @@ record rung and no rung takes a mixed pattern.
 union or nullable, then the leaf pair at every shared position. The emitter's `apart` rung decides
 on that fact before its other rungs, which keep their own structural tests; `fits`, whose cover
 test does not see a brand beside its base across a tested union, also vetoes on the relation.
+The checker's literal meet does too: a brand is no literal's base, so a literal-typed operand
+is never narrowed to itself by a test of a brand over its base.
 Each reader asks the set. The delivered-at arm choice still decides which arm a value is stored as
 when it fits more than one, and `is` reads that stored arm's membership in the set.
 
@@ -210,7 +212,6 @@ the same rows. A template and each instance over a box answer alike.
   apart by its list element fact;
 - the run-time tag ladder over a union operand that mixes a member a brand keeps apart with one the
   test admits reads a brand's tag as its base's, so a base member holds as the brand;
-- a literal-typed operand is re-answered after the decided rung, without the relation;
 - the decided rungs keep their own tests (`tyUnionCovers`, the pin tests) after the brand rung,
   since the relation is not yet a sound decider for an empty list, a function set or an `i64`
   literal set; and `compiler/emit_plan_union.vl:monoStaticIsResult` decides by its own equality
