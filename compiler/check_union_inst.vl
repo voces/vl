@@ -187,38 +187,25 @@ function noteCall(
   let i = 0
   while i < c.callArgs.length && i < f.fnParams.length {
     const par = f.fnParams[i]
-    const pn = nodeAt(par)
     const x = parenPeelIx(c.callArgs[i])
-    const pt = nodeTyIxOf(par)
-    const m = exactMemberOf(pt, nodeTyIxOf(x))
-    if (
-      pn is Param
-      && pn.parType >= 0
-      && pn.parRest == 0
-      && tested.has(par)
-      && !(note && marks.has(par))
-      && unionInstArgFree(x, m)
-    ) {
-      const pu = if pt >= 0 && pt < T.tys.length { tyAt(pt) } else { null }
-      if (
-        m >= 0
-        && pu is TyUnion
-        && tyIsPrimUnion(pt)
-        && armsStoreMembers(pt, pu.uMembers)
-      ) {
-        // The rep layer is asked only of such a union: a record member's rep asked before the
-        // elaboration would be fixed early.
-
-        if note {
-          recArgRepNote(x, fd, m)
-          unionInstAny = true
-          unionInstParams[par] = i
-          unionInstNames[pn.parName] = 1
-        } else {
-          marks[par] = 1
-          candFns[fd] = 1
-        }
-      }
+    const m = pinMemberOf(
+      par,
+      x,
+      tested,
+      if note { marks } else { Map() },
+      armsStoreMembers,
+    )
+    // The rep layer is asked only of such a union: a record member's rep asked before the
+    // elaboration would be fixed early.
+    if m >= 0 && note {
+      recArgRepNote(x, fd, m)
+      unionInstAny = true
+      unionInstParams[par] = i
+      const pn = nodeAt(par)
+      if pn is Param { unionInstNames[pn.parName] = 1 }
+    } else if m >= 0 {
+      marks[par] = 1
+      candFns[fd] = 1
     }
     i = i + 1
   }
@@ -432,7 +419,15 @@ function unionBankDeadOf(fd: i32): {[i32]: boolean} {
     let i = 0
     while i < cn.callArgs.length && i < f.fnParams.length {
       const par = f.fnParams[i]
-      const m = memberPinOf(par, parenPeelIx(cn.callArgs[i]), tested, out)
+      const m = pinMemberOf(
+        par,
+        parenPeelIx(cn.callArgs[i]),
+        tested,
+        out,
+        bankArmsFn,
+      )
+      // The bank reads an `is` verdict at the pin only over value primitives; else it holds none.
+      if m >= 0 && !membersValuePrim(nodeTyIxOf(par)) { return none }
       if m >= 0 {
         pinPars.push(par)
         pinTys.push(m)
@@ -458,26 +453,35 @@ function unionBankDeadOf(fd: i32): {[i32]: boolean} {
   return dead
 }
 
-// The member argument `x` pins parameter `par` at, as `noteCall` notes it for a union of value
-// primitives the callee tests and never writes; -1 else.
-function memberPinOf(
+// Whether every member of union `u` is a value primitive.
+function membersValuePrim(u: i32): boolean {
+  const pu = tyAt(u)
+  if !(pu is TyUnion) { return false }
+  for m in pu.uMembers {
+    if !tyIsValuePrim(m) { return false }
+  }
+  return true
+}
+
+// The member argument `x` pins parameter `par` at, or -1: a tag-tested annotated parameter not in
+// `excluded`, an argument free to copy, and a primitive union whose arms store its members. Emit's
+// instance (`noteCall`) and the lazy bank (`unionBankDeadOf`) both ask it, so they pin alike.
+function pinMemberOf(
   par: i32,
   x: i32,
   tested: {[i32]: i32},
-  out: {[i32]: i32},
+  excluded: {[i32]: i32},
+  armsStoreMembers: (u: i32, members: i32[]) => boolean,
 ): i32 {
   const pn = nodeAt(par)
   if !(pn is Param) || pn.parType < 0 || pn.parRest != 0 { return -1 }
-  if !tested.has(par) || out.has(par) { return -1 }
+  if !tested.has(par) || excluded.has(par) { return -1 }
   const pt = nodeTyIxOf(par)
   const m = exactMemberOf(pt, nodeTyIxOf(x))
-  if m < 0 || !tyIsPrimUnion(pt) || !unionInstArgFree(x, m) { return -1 }
-  const pu = tyAt(pt)
-  if !(pu is TyUnion) { return -1 }
-  for u in pu.uMembers {
-    if !tyIsValuePrim(u) { return -1 }
-  }
-  return if bankArmsFn(pt, pu.uMembers) { m } else { -1 }
+  if m < 0 || !unionInstArgFree(x, m) { return -1 }
+  const pu = if pt >= 0 && pt < T.tys.length { tyAt(pt) } else { null }
+  if !(pu is TyUnion) || !tyIsPrimUnion(pt) { return -1 }
+  return if armsStoreMembers(pt, pu.uMembers) { m } else { -1 }
 }
 
 // Emit's own test that a union's arms store its members (`unionInstNote`'s), set by the driver; a

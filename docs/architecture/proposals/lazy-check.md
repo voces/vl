@@ -169,9 +169,12 @@ renderers. The same holds for every non-generic function with such a parameter, 
   member is not instanced there (an open gap).
 - A union-parameter callee that passes its own union on to `toString` releases every arm, so
   instancing is not transitive.
-- The pin asks emit's own arms-store test (`unionArmsStoreMembers`, through `unionBankArmsSet`).
-  The dead set still has two producers, this `liveDeadOf` and emit's fold. A disagreement reaches
-  a pruned body and is the loud internal error, not wrong code.
+- The member a call pins has one producer, `pinMemberOf`, which emit's `noteCall` and the bank
+  both ask, with emit's arms-store test (`unionArmsStoreMembers`, through `unionBankArmsSet`).
+  The bank cuts arms at that pin with `liveDeadOf` at `LIVE_AT_PIN` (the `is` join's verdict at
+  the member); the copy folds its own tests at the same member, and the pruned-body read stays
+  as the assert that the two cuts agree. The bank holds nothing for a union with a non-value
+  member.
 - A use recorded after the last settle (a post-drain rebind, a site minted at emit) is not
   settled: the callee stays pruned and the build fails loudly.
 - The callee-first order (`weFnRefs`) skips held nodes; a body-fact read demands its callee
