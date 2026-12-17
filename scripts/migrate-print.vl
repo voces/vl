@@ -358,8 +358,6 @@ function newBase(src: string, name: string): string {
 // none when no row of io.md's table applies.
 function repairAt(src: string, line: i32, col: i32, msg: string): Edit[] {
   const toks = tokenize(src).tokens
-  const r = siteArg(toks, line, col)
-  if r.lo < 0 || r.hi <= r.lo { return [] }
   const t = refusedType(msg)
   let tail = ""
   const nullable = t == "null"
@@ -374,13 +372,128 @@ function repairAt(src: string, line: i32, col: i32, msg: string): Edit[] {
   } else {
     return []
   }
-  const last = toks[r.hi - 1]
+  const r = siteArg(toks, line, col)
+  if r.lo >= 0 && r.hi > r.lo { return wrapArg(toks, r.lo, r.hi, tail) }
+  // An instance's refusal is reported at the call that made it, so the sites are in the callee's
+  // body (coordinator's ruling: follow the call and apply the row there).
+  if !nullable && tail != " ?? \"null\"" { return [] }
+  const out: Edit[] = []
+  intoCallee(toks, line, col, tail, out, 0)
+  return out
+}
+
+// `tail` after the argument `lo..hi`, parenthesised unless it is one operand.
+function wrapArg(toks: Tok[], lo: i32, hi: i32, tail: string): Edit[] {
+  const last = toks[hi - 1]
   const end = last.start + last.text.length
-  if operand(toks, r.lo, r.hi) { return [{ at: end, cut: 0, put: tail }] }
+  if operand(toks, lo, hi) { return [{ at: end, cut: 0, put: tail }] }
   return [
-    { at: toks[r.lo].start, cut: 0, put: "(" },
+    { at: toks[lo].start, cut: 0, put: "(" },
     { at: end, cut: 0, put: ")" + tail },
   ]
+}
+
+// The token index of `function <name>` in `toks`'s top level, or -1.
+function declOf(toks: Tok[], name: string): i32 {
+  let i = 0
+  while i + 1 < toks.length {
+    if toks[i].kind == "FUNCTION" && toks[i + 1].text == name { return i + 1 }
+    i = i + 1
+  }
+  return -1
+}
+
+// The token after the bracket that closes the one at `open`.
+function closeOf(toks: Tok[], open: i32): i32 {
+  let depth = 0
+  let j = open
+  while j < toks.length {
+    const k = toks[j].kind
+    if k == "LPAREN" || k == "LBRACK" || k == "LBRACE" { depth = depth + 1 }
+    if k == "RPAREN" || k == "RBRACK" || k == "RBRACE" {
+      depth = depth - 1
+      if depth == 0 { return j }
+    }
+    j = j + 1
+  }
+  return toks.length
+}
+
+// The repair for a refusal reported at the call at `line`:`col`: in the called function's body each
+// rewritten site but a literal takes `tail`, and each call there to another function of this
+// program with an argument is followed the same way, to depth 3.
+function intoCallee(
+  toks: Tok[],
+  line: i32,
+  col: i32,
+  tail: string,
+  out: Edit[],
+  depth: i32,
+) {
+  if depth > 3 { return }
+  let at = -1
+  let i = 0
+  while i + 1 < toks.length {
+    if toks[i].line == line
+      && toks[i].col == col
+      && toks[i].kind == "IDENT"
+      && toks[i + 1].kind == "LPAREN" {
+      at = i
+      break
+    }
+    i = i + 1
+  }
+  if at < 0 { return }
+  intoFn(toks, toks[at].text, tail, out, depth)
+}
+
+function intoFn(
+  toks: Tok[],
+  name: string,
+  tail: string,
+  out: Edit[],
+  depth: i32,
+) {
+  if depth > 3 { return }
+  const d = declOf(toks, name)
+  if d < 0 { return }
+  let p = d + 1
+  while p < toks.length && toks[p].kind != "LPAREN" { p = p + 1 }
+  const pEnd = closeOf(toks, p)
+  let b = pEnd
+  while b < toks.length && toks[b].kind != "LBRACE" { b = b + 1 }
+  const bEnd = closeOf(toks, b)
+  let k = b
+  while k + 3 < bEnd {
+    const isSite = (toks[k].text == "stdout" || toks[k].text == "ioOut")
+      && toks[k + 1].kind == "DOT"
+      && toks[k + 2].text == "writeLine"
+      && toks[k + 3].kind == "LPAREN"
+    if isSite {
+      const hi = closeOf(toks, k + 3)
+      const lo = k + 4
+      const last = toks[hi - 1].text
+      const done = hi - 2 > lo
+        && toks[hi - 2].kind == "QUESTION_QUESTION"
+        && last == "\"null\""
+      const literal = hi == lo + 1
+        && (toks[lo].kind == "STRING" || toks[lo].kind == "NUMBER")
+      if hi > lo && !done && !literal {
+        for e in wrapArg(toks, lo, hi, tail) { out.push(e) }
+      }
+      k = hi
+      continue
+    }
+    const call = toks[k].kind == "IDENT"
+      && toks[k + 1].kind == "LPAREN"
+      && (k == 0 || toks[k - 1].kind != "DOT")
+      && toks[k].text != name
+    if call {
+      const cEnd = closeOf(toks, k + 1)
+      if cEnd > k + 2 { intoFn(toks, toks[k].text, tail, out, depth + 1) }
+    }
+    k = k + 1
+  }
 }
 
 let vlExe = "scripts/vl-host/target/release/vl"
@@ -437,7 +550,13 @@ function judge(units: Unit[]): i32 {
           stuck = true
           u.why = "the hole refuses `\{refusedType(msg)}`"
         }
-        for e in es { edits.push(e) }
+        for e in es {
+          let dup = false
+          for x in edits {
+            if x.at == e.at && x.put == e.put { dup = true }
+          }
+          if !dup { edits.push(e) }
+        }
       }
       if stuck { u.text = u.orig }
       else if edits.length > 0 { u.text = apply(u.text, edits) }
