@@ -70,7 +70,8 @@ every host; and a host colours its numbers on a terminal, so a program's bytes d
   the instance's exported global and memory, read from the instance it is serving at each drain.
   After a trap in the start function, when there is no instance yet, the native host uses those it
   took from that start's first host call (`START_WIN`), which `std:io` makes at start by asking
-  `__io_terminal__`.
+  `__io_terminal__`. A `std:wasm` "program" guest (`scripts/vl-host/src/wasm_embed.rs`) is read
+  through the same decoder, `main.rs:io_take`, and keeps its start's window in its own `GuestIo`.
 - **Ordering inside the window.** `std:io` stores a write's bytes before it advances the fill
   count, so a trap in the middle of an append never sends bytes not yet written. A host that reads
   0 from the global skips its drain.
