@@ -51,14 +51,16 @@ Measured (the table-size instrument, at the payload entry): 20 node-arena-sized 
    rows) is the hot name-resolution read, unlinked on frame pop, and stays dense. A dense
    `DeclOrd` would be the way to shrink the full ones and is not taken here: a performance
    choice, not a soundness one. The no-usable-kind tables (`astPruned`, `cwIxUpAux`,
-   `nodeBoxTyIx`, `nodeRepTyIx`) are one keyed `Col` of ix to a packed row, since each has at most
-   37k entries. The string ones (`ufcsSiteTo`, `arrLitCommitName`, `optCallRetName`) are
+   `nodeBoxTyIx`, `nodeRepTyIx`, `narrowedFromTyIx`, `narrowedArmTyIx`) are `SparseTable`s
+   (`sparse_table.vl`: a map and a default, one writer `sparseSet`, an absent key reads the
+   default), since each has at most 37k entries. `astPruned` is read only through `maskOrigin`,
+   which follows a copy to an index below `astPrunedLen`, so a node minted after the mask never
+   reads the default. The string ones (`ufcsSiteTo`, `arrLitCommitName`, `optCallRetName`) are
    `{[i32]: string}` maps whose rollback is one `(id, key, old)` undo row, `undoSetStrMap`; an
    absent key reads `""`.
 
 Expected effect (estimates, not part of the invariant): the Ident group goes from about 18.6 MiB
-to about 6 MiB; the decl group saves about 37 MiB; the keyed group, now with the two narrowed
-tables, about 50 MiB.
+to about 6 MiB; the decl group saves about 37 MiB; the keyed group is done.
 
 ## Open questions
 
