@@ -38,9 +38,9 @@ instantiation with no call (`f<A>`) is keyed in the same side table on the value
 producer binds and bound-checks them as a call does (`compiler/check_call_bounds.vl:tyArgsInstTy`,
 which `typeof f<A>` also reads), and the node's type is the instance, so every reader sees it
 (`compiler/check_calls.vl:instExprTy`). A name's instance is delivered at the name, as an annotated
-binding's is, so the value is the instance and a call through any holder runs at it; one read
-through a field or element, or still open in a generic body, carries the read's function set. A
-read that resolves a held name to its declaration declines an instantiation. A lowering that replaces the name
+binding's is; one read through a field or element is related and carries the read's function set.
+The direct-call read of a `const` record's field and the write scan's held-function read decline
+an instantiation; the alias producers do not (Status and gaps). A lowering that replaces the name
 node moves the key with it, and a called one (`(f<A>)(x)`) is the call `f<A>(x)`
 (`compiler/lower.vl:parenNamesCollapse`).
 
@@ -831,6 +831,12 @@ functions declare, or dropped by a call path that binds none.
 ## Status and gaps
 
 Partial.
+- Gap: an instantiation still open in a generic body (`id<U>`) is refused as a value, because the
+  alias producers (`identFnDeclOf`) alias its binding to the generic and a call would bind the
+  generic from its arguments; removed by delivering it at each body instance as a closed one is.
+- Gap: the alias producers also alias a module-level binding of a closed instance to its generic,
+  so a call re-infers a type parameter only the result names, and a global initializer has no
+  coercion for an instance delivered at a converting function type; removed with the step above.
 - Gap: a hole copy is minted per call of the frame building the value, not composed through a
   maker frame as a container copy is (`$al.<call>.<node>`): a maker returned through another
   un-annotated function, a value in a record field the maker builds and a lambda two levels deep

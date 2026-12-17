@@ -298,6 +298,11 @@ two(o.n<b, d>(d)) // refused: wrong number of arguments: expected 2, got 1
 > reversing it breaks `const s = id<string>`, and a `>` before a line end now ends a `<…>` run as
 > type arguments.
 
+> Status: an instantiation at the enclosing function's type parameters (`const f = id<U>` inside
+> `function g<U>`) is refused as a value (D19868). At module level, an instance read at a converting
+> annotation fails to build (D19874), and one whose type parameter appears only in its result is
+> refused (D19875).
+
 <a id="t9-2"></a>**T9.2** A bound `<T: { n: i32 }>` admits only a type with a stored field `n: i32`.
 
 ```vl
