@@ -47,6 +47,7 @@ import {
   mkArrayLit,
   mkBareBlockIf,
   mkBlock,
+  mkFieldInit,
   mkForInCopy,
   mkForRange,
   mkIdent,
@@ -60,6 +61,7 @@ import {
   mkStr,
   mkWhileAs,
   nodeAt,
+  objWalkRowOf,
   walkFieldRowOf,
   walkLeadAt,
   walkLoopVars,
@@ -87,6 +89,7 @@ import { emitFail } from "./emit_bytes"
 import {
   elabWalkCopiesAt,
   elabWalkCopyBind,
+  elabWalkCopyName,
   elabWalkFieldAt,
   elabWalkVarText,
 } from "./inst_shape_keys"
@@ -205,20 +208,7 @@ function monoWalkUnroll(
   }
   for c in cs {
     elabWalkPush(c)
-    const decls: {[i32]: i32} = Map()
-    for d in outer.keys() { decls[d] = outer[d] ?? -1 }
-    // The copy's binding binds the walk's field type, which its annotations name as a type
-    // parameter of the copy's.
-    const b = elabWalkCopyBind(c, bN, bT)
-    const tps = typarams.slice(0)
-    for nm in b.names.slice(bN.length) { tps.push(nm) }
-    const cx: WalkCx = {
-      c: c,
-      typarams: tps,
-      bN: b.names,
-      bT: b.tys,
-      decls: decls,
-    }
+    const cx = copyCx(c, typarams, bN, bT, outer)
     const body: i32[] = []
     for st in stmts { body.push(walkCopy(st, cx)) }
     elabWalkPop()
@@ -228,6 +218,69 @@ function monoWalkUnroll(
     blocks.push(mkBareBlockIf(blk, pos))
   }
   return blocks
+}
+
+// Copy `c`'s clone state, which inherits the bindings an enclosing copy declared (`outer`).
+function copyCx(
+  c: i32,
+  typarams: string[],
+  bN: string[],
+  bT: i32[],
+  outer: {[i32]: i32},
+): WalkCx {
+  const decls: {[i32]: i32} = Map()
+  for d in outer.keys() { decls[d] = outer[d] ?? -1 }
+  // The copy's binding binds the walk's field type, which its annotations name as a type
+  // parameter of the copy's.
+  const b = elabWalkCopyBind(c, bN, bT)
+  const tps = typarams.slice(0)
+  for nm in b.names.slice(bN.length) { tps.push(nm) }
+  return { c: c, typarams: tps, bN: b.names, bT: b.tys, decls: decls }
+}
+
+// What `monoWalkRecordAt` answers for a node that is no record walk.
+export const MONO_NOT_RECORD_WALK = -2
+
+// Node `ix` unrolled where it is a record walk (`monoWalkRecord`), itself where it is no node,
+// else `MONO_NOT_RECORD_WALK`.
+export function monoWalkRecordAt(
+  ix: i32,
+  typarams: string[],
+  bN: string[],
+  bT: i32[],
+): i32 {
+  if ix < 0 { return ix }
+  return if objWalkRowOf(ix) >= 0 { monoWalkRecord(ix, typarams, bN, bT, Map()) } else { MONO_NOT_RECORD_WALK }
+}
+
+// Record walk `ix` (T9.12) at the instance being cloned: a record literal of one field per copy,
+// in the walk's order, each its copy's value, typed as mono types the walk.
+function monoWalkRecord(
+  ix: i32,
+  typarams: string[],
+  bN: string[],
+  bT: i32[],
+  outer: {[i32]: i32},
+): i32 {
+  const n = nodeAt(ix)
+  const fi = if n is ObjLit && n.objFields.length == 1 { nodeAt(n.objFields[0]) } else { null }
+  const cs = elabWalkCopiesAt(ix, elabWalkTop())
+  if cs == null || !(fi is FieldInit) || !(n is ObjLit) {
+    emitFail(
+      "emitProgram: internal: a record walk with no field list at this instance",
+    )
+    return ix
+  }
+  const fields: i32[] = []
+  for c in cs {
+    elabWalkPush(c)
+    const v = walkCopy(fi.fiValue, copyCx(c, typarams, bN, bT, outer))
+    elabWalkPop()
+    fields.push(mkFieldInit(elabWalkCopyName(c), v, fi.pos))
+  }
+  const o = mkObjLit(fields, n.pos)
+  nodeTyRecord(o, ops.pinTy(ix, bN, bT))
+  return o
 }
 
 // Node `ix` of a walk body copied for copy `cx.c`.
@@ -276,6 +329,9 @@ function walkCopyGo(ix: i32, cx: WalkCx): i32 {
     )
     nodeSrcNote(nm, ix)
     return nm
+  }
+  if n is ObjLit && objWalkRowOf(ix) >= 0 {
+    return monoWalkRecord(ix, cx.typarams, cx.bN, cx.bT, cx.decls)
   }
   if n is Block {
     const out: i32[] = []

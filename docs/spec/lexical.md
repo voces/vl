@@ -266,7 +266,7 @@ print("x=\{x}") // prints x=2.5
 > module, which is unique program-wide. A `toString(self: T)` elsewhere serves that file's method
 > calls, never a hole, so an import or a local function cannot change a message.
 
-<a id="l7-3b"></a>**L7.3b** A float renders, in a hole or through `print`, as the shortest decimal that reads back
+<a id="l7-3b"></a>**L7.3b** A float renders, in a hole or through `print` (**[planned]** in a hole alone), as the shortest decimal that reads back
 as the same value at its own width: an `f32` at `f32`, an `f64` at `f64`. Rendered text is
 observable output, so this rule is one-way.
 

@@ -230,7 +230,6 @@ import {
   noteCtnOp,
   rowIsArrayDemanded,
 } from "./check_hole_rows"
-import { onInferStack } from "./check_infer_rows"
 import {
   BOUND_UNRESOLVED,
   MC_METHOD_MARK,
@@ -426,18 +425,10 @@ function bmParamAtClosedSlot(
   return pn is Param && pn.parType < 0
 }
 
-// Runs the pending return inference of the top-level function `top`, named `name`, so its type
-// is complete before a UFCS call reads it. False when `fnTy` is not a function at all.
-function ufcsInferCallee(name: string, top: i32, fnTy: i32): boolean {
-  if fnTy < 0 { return false }
-  const preFt = tyAt(fnTy)
-  if preFt is TyFunc {
-    if preFt.fnRet == -2 {
-      if !onInferStack(name) && top >= 0 { checkNodeHook(top) }
-    }
-    return true
-  }
-  return false
+// Whether `fnTy` is a function type; its read settled a pending return already
+// (`check_scopes.vl:fnSettleSet`).
+function ufcsIsFnTy(fnTy: i32): boolean {
+  return fnTy >= 0 && tyAt(fnTy) is TyFunc
 }
 
 // A member call whose receiver each instance supplies (an un-annotated or type-parameter
@@ -455,11 +446,7 @@ function ovHoleCallTy(row: i32, prop: string, recvTy: i32, n: Call, ix: i32) {
   for c in ovSetCands[row] {
     if why == "" && declFirstParamIsSelf(c) {
       const fty = moduleNameTyOf(c)
-      if (
-        fty >= 0
-        && fty < T.tys.length
-        && ufcsInferCallee(c, fnDeclIx[c] ?? -1, fty)
-      ) {
+      if (fty >= 0 && fty < T.tys.length && ufcsIsFnTy(fty)) {
         const ft = tyAt(fty)
         if ft is TyFunc {
           const req = fnRequiredArity(fnDeclParamsOf(c))
@@ -683,7 +670,7 @@ function ufcsCallTyGo(plainName: string, recvTy: i32, n: Call, ix: i32) {
   }
   const fnTy = callee.fnTy
   if fnTy < 0 || callee.decl < 0 { return -1 }
-  if !ufcsInferCallee(callee.name, callee.top, fnTy) { return -1 }
+  if !ufcsIsFnTy(fnTy) { return -1 }
   const ft = tyAt(fnTy)
   if ft is TyFunc {
     let retTy = ufcsPendRet(ft.fnRet, callee.decl, ix)

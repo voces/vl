@@ -91,7 +91,10 @@ print(xs.includes(2)) // prints true
 list, a map, a record or a function value is not printable, nor is a union with such a member;
 the caller formats it, by printing an element or a field, or by joining a list into a string.
 That `null` and a union of printable members print is a fixed meaning; a container staying
-unprintable is the part a later rule may relax.
+unprintable is the part a later rule may relax. **[planned]** `print` is removed
+([modules.md §M5.3](modules.md#m5-3)); what is printable becomes what a hole renders
+([L7.3a](lexical.md#l7-3a)), which refuses a list, a map, a function value, and a record, newtype or union with no
+`toString(self: T)` in its declaring module, and `null` no longer prints: a value of type `T | null` is written `e ?? "null"`.
 
 ```vl
 const k = 1
@@ -141,7 +144,9 @@ stands for an empty std.
 <a id="std2-3"></a>**STD2.3** std has no deprecation mechanism: no annotation marks a name as going away, and
 no version keeps an old name alive. A std name is expected to stay, except as [STD3.4](#std3-4) says. When one has been
 removed, the compiler refuses the old spelling with a message that names the replacement, as a
-migration note that is itself removed at v1 ([diagnostics.md](diagnostics.md)).
+migration note that is itself removed at v1 ([diagnostics.md](diagnostics.md)). **[planned]**
+The first such note is `print`'s: a call of an unbound `print` is refused with "`print` was
+removed: write `stdout.writeLine(v)` with `import { stdout } from "std:io"`".
 
 ```vl
 print(toString(42)) // refused: undeclared identifier 'toString'
@@ -422,7 +427,8 @@ send everything held, of both streams; `s.flush()` answers nothing, and does not
 a forged stream. The bytes are sent as written: a string sliced off a character boundary reaches
 the host as its bytes. `print` is unchanged, and `stdout.writeLine` is a second spelling of it for a string, a number or
 a `boolean`, chosen so that a function can take its destination as a value; `print` stays the
-ambient one-line form. A write to `stderr` that cannot be made is dropped: it never traps and
+ambient one-line form until the io plan's step 2 removes it. **[planned]** After it, a write to
+`stdout` is the only one-line form, and every rule here that names `print` reads for `stdout`. A write to `stderr` that cannot be made is dropped: it never traps and
 answers nothing; so is a write to `stdin` ([STD3.7](#std3-7)) or to a forged stream. When a write to `stdout` fails, by `print` or a `stdout` write, the program
 ends: quietly with exit 141 when its reader has gone (a closed pipe), and otherwise (a full
 device) with the reason on standard error and exit 1 ([diagnostics.md §D5.1](diagnostics.md#d5-1)).

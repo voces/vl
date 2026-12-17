@@ -1,5 +1,5 @@
 // Join terms (join-tail): each `if`, `match` and value block links its direct tail (`joinTail`) to
-// itself, a delivery of it at a closed type that is no union is one term on it, and a node in the
+// itself, a delivery of it at a closed type is one term on it, and a node in the
 // tail folds the terms of the joins it is delivered through into its own facts (`jtFold`), as each
 // join's stamp of the node wrote them. Does not import the checker.
 import {
@@ -15,12 +15,7 @@ import {
   joinTail,
   nodeAt,
 } from "./ast"
-import {
-  ctxPlainWrite,
-  nodeCtxTyIx,
-  nodeNumPair,
-  optReadParts,
-} from "./check_core_state"
+import { nodeBoxWrites, optReadParts } from "./check_core_state"
 import {
   adoptSumDropUp,
   jtCands,
@@ -32,6 +27,7 @@ import {
   jtOwnSeq,
   jtParent,
   jtParentGrow,
+  jtReach,
   jtSeq,
   jtSeqNext,
   jtSettle,
@@ -45,7 +41,7 @@ import {
   jtVer,
   jtVerBump,
 } from "./check_jt_state"
-import { nodeTyOf, nodeTyWriteHookInstall } from "./check_node_tys"
+import { nodeTyWriteHookInstall } from "./check_node_tys"
 import { tyIsNumUnion } from "./check_union_mint"
 import { T } from "./check_types"
 import { primNameOf } from "./tyquery"
@@ -79,6 +75,13 @@ export function jtDone() {
 let jtAtomFn: (ix: i32) => i32 = jtAtomNone
 function jtAtomNone(_ix: i32): i32 { return 0 }
 export function jtAtomInstall(f: (ix: i32) => i32) { return jtAtomFn = f }
+
+// One delivery of a node at a term's type, the checker's per-term step (`ctxTermStep`), installed
+// by the checker.
+let jtStepFn: (ix: i32, t: i32) => i32 = jtDeliverNone
+export function jtStepInstall(f: (ix: i32, t: i32) => i32) {
+  return jtStepFn = f
+}
 
 // What a folded term at `t` takes besides its writes: a call's delivery steps (its adoption and the
 // literals it builds), installed by the checker; -1 where the steps are owed, since the reader
@@ -117,24 +120,11 @@ export function numPairStep(sk: i32, ctx: i32, pair: i32, t: i32): i32 {
   return if pk >= 3 && pk <= 5 { pk * 9 } else { -1 }
 }
 
-// One delivery of node `ix` at `t` in `jtTermOk`'s domain, which is exactly this function's: the
-// pair rule's step at the node's own type, then `t` as its destination with no box source.
-export function jtTermWrite(ix: i32, t: i32) {
-  const ctx = if ix < nodeCtxTyIx.length { nodeCtxTyIx[ix] } else { -1 }
-  const pair = numPairStep(
-    numKindOfTy(nodeTyOf(ix)),
-    ctx,
-    nodeNumPair[ix] ?? -1,
-    t,
-  )
-  if pair >= 0 { nodeNumPair[ix] = pair }
-  return ctxPlainWrite(ix, t)
-}
-
 // Links the direct tail `ents` (kinds `kinds`) of join `j` to it, each inner join's own first
 // where it has none, and an optional read's parts where the read is.
 export function jtLink(j: i32, ents: i32[], kinds: i32[]) {
   const cands: i32[] = []
+  const reach: i32[] = []
   let i = 0
   while i < ents.length {
     const e = ents[i]
@@ -142,6 +132,7 @@ export function jtLink(j: i32, ents: i32[], kinds: i32[]) {
     if kinds[i] == JT_LEAF {
       for op in optReadParts[e] ?? JT_NONE { jtLinkTo(op, j, false) }
       if jtCand(e) { cands.push(e) }
+      if jtBoxReach(e) { reach.push(e) }
     } else if kinds[i] == JT_JOIN {
       if !jtCands.has(e) {
         const es: i32[] = []
@@ -150,9 +141,12 @@ export function jtLink(j: i32, ents: i32[], kinds: i32[]) {
         jtLink(e, es, ks)
       }
       if (jtCands[e] ?? JT_NONE).length > 0 { cands.push(-2 - e) }
+      if (jtReach[e] ?? JT_NONE).length > 0 { reach.push(-2 - e) }
     }
     i = i + 1
   }
+  if reach.length > 0 { jtReach[j] = reach }
+  else if jtReach.has(j) { jtReach.delete(j) }
   // A tail whose one candidate entry is an inner join shares that join's list, so a chain of
   // such joins reads in one step.
   if cands.length == 1 && cands[0] <= -2 {
@@ -170,6 +164,12 @@ function jtLinkJoin(j: i32): i32 {
   joinTail(j, false, ents, kinds, null)
   return jtLink(j, ents, kinds)
 }
+
+// Whether a box delivery of node `x` writes nodes besides `x`, installed by the checker
+// (`boxReaches`): a term folds `x` alone, so a term at a union writes past it when made.
+let jtBoxReach: (x: i32) => boolean = jtReachNone
+function jtReachNone(_x: i32): boolean { return false }
+export function jtReachInstall(f: (x: i32) => boolean) { return jtBoxReach = f }
 
 // Whether leaf `x` is a candidate (`jtCands`): anything but a scalar constant or an operator
 // result that is no assignment and no `??`. A reader acting only on those kinds does not read
@@ -189,6 +189,27 @@ export function jtCandsInto(j: i32, out: i32[]) {
   if !jtCands.has(j) { return jtTailCands(j, out) }
   for c in jtCands[j] ?? JT_NONE {
     if c <= -2 { jtCandsInto(-2 - c, out) } else { out.push(c) }
+  }
+  return 0
+}
+
+// The nodes under inner join `j` a box delivery writes past (`boxReaches`), in tail order, into
+// `out`; from `j`'s own tail where it has no link.
+export function jtReachInto(j: i32, out: i32[]) {
+  if !jtCands.has(j) {
+    const ents: i32[] = []
+    const kinds: i32[] = []
+    joinTail(j, false, ents, kinds, null)
+    let i = 0
+    while i < ents.length {
+      if kinds[i] == JT_LEAF && jtBoxReach(ents[i]) { out.push(ents[i]) }
+      if kinds[i] == JT_JOIN { jtReachInto(ents[i], out) }
+      i = i + 1
+    }
+    return 0
+  }
+  for r in jtReach[j] ?? JT_NONE {
+    if r <= -2 { jtReachInto(-2 - r, out) } else { out.push(r) }
   }
   return 0
 }
@@ -237,8 +258,9 @@ function jtLinkTo(e: i32, j: i32, hasTail: boolean) {
   return 0
 }
 
-// Records a delivery of join `j` at `t` as a term every node linked under it folds.
-export function jtTermAdd(j: i32, t: i32) {
+// Records a delivery of join `j` at `t` as a term every node linked under it folds, but its direct
+// tail `ents` and their optional read parts, which the delivery stamped already.
+export function jtTermAdd(j: i32, t: i32, ents: i32[]) {
   jtSync()
   jtTermTy.push(t)
   jtTermPrev.push(jtTermHead.get(j) ?? -1)
@@ -246,6 +268,16 @@ export function jtTermAdd(j: i32, t: i32) {
   const o = jtTermOne.get(j) ?? -1
   jtTermOne[j] = if o == -1 || o == t { t } else { -2 }
   jtVerBump()
+  for e in ents {
+    jtTermTaken(e, j)
+    for op in optReadParts[e] ?? JT_NONE { jtTermTaken(op, j) }
+  }
+  return 1
+}
+
+// Marks node `e`, linked under join `j` and settled, as holding `j`'s newest term.
+function jtTermTaken(e: i32, j: i32) {
+  if e >= 0 && e < jtParent.length && jtParent[e] == j { jtOwnSeq[e] = jtSeq }
   return 0
 }
 
@@ -265,15 +297,16 @@ function jtFold(ix: i32): i32 {
   jtUp(jtParentOf(ix))
   if jtUpLast <= floor0 { return 0 }
   const tys: i32[] = []
-  if jtUpOne >= 0 {
-    // Every term past the floor is of one type, and a term again at its own type writes nothing.
+  if jtUpOne >= 0 && !nodeBoxWrites.has(ix) {
+    // Every term past the floor is of one type, and a term again at its own type writes nothing
+    // but a box log's entry.
     tys.push(jtUpOne)
   } else {
     const seqs: i32[] = []
     jtTermsAbove(ix, floor0, seqs, tys)
     jtSeqSort(seqs, tys)
   }
-  for t in tys { jtTermWrite(ix, t) }
+  for t in tys { jtStepFn(ix, t) }
   jtAtomFn(ix)
   jtDeliver(ix, tys)
   return 1
