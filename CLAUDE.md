@@ -85,6 +85,17 @@ loads them (coordinator process ruling, 2026-12-04):
 
 Why: [evidence](docs/internals/working-rules-evidence.md#std-review).
 
+## std and the compiler are idiomatic VL — no performance workarounds (owner, 2026-12-17)
+
+* `std/*.vl` and `compiler/*.vl` are written as a VL user would write them: templates,
+  interpolation, `std:fmt`, ordinary imports. **A change that de-idiomizes std or the compiler to
+  dodge a compile-time, fuel or size cost is refused**, such as hand-rolled digits instead of
+  interpolation, or avoiding an import because loading it is slow. The cost is a compiler defect:
+  fix it in the compiler, where every user gains, or file it. (`compiler/*.vl`'s
+  no-interpolation rule is the one exception, owed to the seed's no-host-imports load.)
+* Why (owner): if our own code cannot afford the idiomatic spelling, no user can, and a
+  workaround hides the pain that should drive the compiler fix.
+
 ## Spec rules get a second pass — required (coordinator ruling, 2026-12-05)
 
 * **A PR that adds or changes a spec rule** (a rule's text, a new construct, or changed
