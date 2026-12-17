@@ -27,8 +27,10 @@ import {
 } from "./elab_work"
 import { ovPickOf } from "./ov_pick"
 import {
+  elabLamPerEncl,
   instDemandTake,
   instDemandVia,
+  instHoleRowRoute,
   instMadeMerge,
   instMadeNote,
   instOrphanNote,
@@ -1362,21 +1364,6 @@ function elabParentForAt(d: i32, from: i32, lam: boolean): i32 {
   return -1
 }
 
-// Whether `d` is an anonymous lambda with an un-annotated parameter, whose key takes its encloser
-// instance as parent; a lambda with nothing to key is its template at every instance.
-export function elabLamPerEncl(d: i32): boolean {
-  if d < 0 || d >= P.nodes.length { return false }
-  const n = nodeAt(d)
-  // Lifting renames a lambda `__lambda_N` after the run, and mono asks for it under that name.
-  if !(n is FuncDecl) { return false }
-  if !fnNameIsLambda(n.fnName) { return false }
-  for p in n.fnParams {
-    const pn = nodeAt(p)
-    if pn is Param && pn.parType < 0 { return true }
-  }
-  return false
-}
-
 // Whether nested declaration `d` reads the type variable `nm` an enclosing declaration binds:
 // where `d` binds `nm` itself, only through a binding declared outside `d` whose type names it.
 function elabReadsOuter(d: i32, nm: string): boolean {
@@ -1651,26 +1638,18 @@ function elabDrainHoleRows() {
       // A row pinning a call's own copy of `d`'s hole is demanded under the instance that built it.
       const copied = from < 0
         && instCopyBindHook(d, elabHoleRowN[r], from, []) != -2
-      if from < 0
-        && !copied
-        && elabParentFor(d, -1) == -2
-        && !elabLamPerEncl(d)
-        && pc >= 0 {
-        // A row pinned at a call is keyed under the frames that create its value (`inst_made.vl`).
-        instOrphanNote(
-          d,
-          elabHoleRowN[r],
-          elabHoleRowT[r],
-          elabHoleRowT[r],
-          pc,
-          -1,
-        )
-      } else if from < 0 && !copied && elabParentFor(d, -1) == -2 {
+      const route = instHoleRowRoute(
+        r,
+        d,
+        from < 0 && !copied,
+        elabParentFor(d, -1),
+      )
+      if route == 1 {
         elabHoleDeferred.push(r)
         elabHoleDeferredAt.push(0)
         elabHoleDeferredOwn.push(elabLamPerEncl(d))
         elabHolePending.push([])
-      } else {
+      } else if route == 0 {
         // An instance only a D4551 default asks for is a guess, as the default instance is.
         elabGuessing = from < 0 && elabDefaultRowHas(d, elabHoleRowT[r])
         // The row's closed types are a member's signature; the calls handing `d` its values name the set.
