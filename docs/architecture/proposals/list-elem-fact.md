@@ -3,8 +3,8 @@
 [Architecture](../README.md) › [Proposals](README.md) › `list-elem-fact`
 
 **Status:** planned. Today an empty list literal is open or fixed by static producers: the join and
-solo rows (`compiler/check_open_join.vl:openJoinTagNode`) and the statement-return walk
-(`compiler/check_operators.vl:listTestReturnOpen` with `compiler/wasmEmit.vl:listLitIsOpen`),
+solo rows (the tag-node reader in `compiler/check_open_join.vl`) and the statement-return walk
+(`compiler/check_operators.vl:listTestReturnOpen` with the emit-side open-proof walk),
 combined with the annotation test (`compiler/wasmEmit.vl:listLitIsFixed`). Each asks whether a write
 reaches the literal before a test, which is flow and alias reasoning over every holder and callee,
 and each has gaps (a binding asked rather than each value, a compound store not seen as a write, a
@@ -58,11 +58,11 @@ see (a binding asked rather than each value, a compound store, a callee's narrow
 
 ## How it would be built
 
-Step 1 (one change): `arrLitMarkOf` marks every unannotated empty literal open, and the value test
-(owned by [`is-width`](is-width.md)) answers `is K[]` for open lists; the producers made dead are
-deleted in the same change: `compiler/check_open_join.vl:openJoinTagNode`,
-`compiler/check_operators.vl:listTestReturnOpen`, `compiler/wasmEmit.vl:listLitIsOpen`,
-`compiler/wasmEmit.vl:listLitIsFixed`'s open arm, and `LIST_OPEN_TEST`.
+Step 1 (one change): `arrLitMarkOf` marks every empty literal open unless its context or a write
+through its binding fixes the element (`compiler/wasmEmit.vl:listLitIsFixed`), and the value test
+(owned by [`is-width`](is-width.md)) answers `is K[]` for open lists. Deleted in the same change:
+the join rows' tag-node reader, the emit-side open-proof walk and the `LIST_OPEN_TEST` flag.
+`compiler/check_operators.vl:listTestReturnOpen` stays until the type half.
 
 Step 2 (after the type half names "none yet" as a real element type): the check-side answers move
 to invariant 3 and `compiler/check_operators.vl:settleListIsPins`, `compiler/check_types.vl:tyMintElem`

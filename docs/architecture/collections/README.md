@@ -42,7 +42,7 @@ map-only rule beside a list rule would be two producers of one fact.
    (`irListCopyFnCode`) checks its whole range against both lengths and, out of range, copies
    nothing and answers 0, so the loop's own checks run.
 5. An empty literal that nothing ever writes is marked open by a negative capacity
-   (`LIST_OPEN_CAP`, decided by `listLitIsOpen`), so a later `is K[]` can still accept it. A read of
+   (`LIST_OPEN_CAP`, every empty literal not fixed), so a later `is K[]` can still accept it. A read of
    such a list narrowed to another element type is a fresh empty list of that type: nothing writes
    the stored list and `==` on lists compares contents, so no program can tell them apart.
 
