@@ -1,4 +1,4 @@
-import { fnTagTyIsTagged, substTagDeep, substTagI, substTagK, substTagNode, substTagSite, substTagTy } from "./check_fn_tag_facts"
+import { fnTagTyIsTagged, substTagNotes } from "./check_fn_tag_facts"
 // `fnrep_early.vl` — FNREP R4-6's early decision, in shadow: the storage class of every elaboration
 // instance's function-typed parameter, decided before mono over the elaboration's own instances
 // and the calls between them (`inst_call_reach.vl:instCallReachFull`), and its census against the IR's
@@ -45,7 +45,6 @@ import { gFnrepShadow } from "./ir_fnrep"
 import { i32ListHas, i32ListIndexOf, strListHas } from "./listutil"
 import { PlaceClasses, pcFind, pcJoin, pcNew, pcNewPlace } from "./place_class"
 import { idParamCalledIn } from "./elab_fn_id"
-import { arrowSortedIds } from "./check_arrow_facts"
 
 // Per elaboration instance and parameter index (`k|i`), the rep its class is decided at.
 let feRep: {[string]: string} = Map()
@@ -495,7 +494,17 @@ export function fnrepEarlyResultClassOf(k: i32): i32 {
 
 // Class `c`'s members, ascending; none for an id out of range.
 export function fnrepEarlyClassMembers(c: i32): i32[] {
-  return arrowSortedIds(clsMembers(c))
+  const out: i32[] = []
+  for m in clsMembers(c) {
+    let at = out.length
+    out.push(m)
+    while at > 0 && out[at - 1] > m {
+      out[at] = out[at - 1]
+      at = at - 1
+    }
+    out[at] = m
+  }
+  return out
 }
 
 // The rep decided for instance `k`'s result; "" where the decision holds none.
@@ -885,36 +894,41 @@ export function fnrepEarlyCensus(): string[] {
   return out
 }
 
+// The syntax kind of root template read `x`, for the census's no-class rows.
+function earlySubstKindOf(x: i32): string {
+  const n = if x >= 0 && x < P.nodes.length { nodeAt(x) } else { null }
+  return if n is LetDecl { "let" } else if n is FuncDecl { "function" } else if n is Param { "param" } else { earlyKindOf(n) }
+}
+
 // FNREP R4-5a's census: each answer a substitution reader's tag half decided
 // (`check_fn_tag_facts.vl:substTagNote`) against the early class of the place it reads, by
 // reason. A tagged set's value reads as an id, so the class agrees where it is decided at an id
 // over the same members; a tagged part below the place's own value is a slot this reads apart.
 function earlySubstRows(): string[] {
   const out: string[] = []
-  let j = 0
-  while j < substTagSite.length {
-    const site = substTagSite[j]
-    const t = nonNullTy(substTagTy[j])
-    const k = substTagK[j]
+  for n in substTagNotes {
+    const site = n.site
+    const t = nonNullTy(n.ty)
+    const k = n.k
     let why = ""
     // Each class the read reaches, with the rep its reader answers (`fnrepEarlyParamRep`'s or
     // `fnrepEarlyResultRep`'s).
     const cs: i32[] = []
     const reps: string[] = []
     const whys: string[] = []
-    if substTagDeep[j] > 0 || !fnTagTyIsTagged(t) {
+    if n.deep > 0 || !fnTagTyIsTagged(t) {
       why = "slot"
     } else if site == "delivered" {
       if k < 0 {
         why = "no-instance"
       } else {
-        cs.push(fnrepEarlyClassOf(k, substTagI[j]))
-        reps.push(fnrepEarlyParamRep(k, substTagI[j]))
-        whys.push(earlyClosureWhy(k, substTagI[j]))
+        cs.push(fnrepEarlyClassOf(k, n.i))
+        reps.push(fnrepEarlyParamRep(k, n.i))
+        whys.push(earlyClosureWhy(k, n.i))
       }
     } else {
       // The root's template read of a call is the result of each instance the call reaches.
-      const x = parenPeelIx(substTagNode[j])
+      const x = parenPeelIx(n.ix)
       if x >= 0 && nodeAt(x) is Call {
         for kc in instCallReachFull(x, -1) {
           cs.push(fnrepEarlyResultClassOf(kc))
@@ -922,29 +936,20 @@ function earlySubstRows(): string[] {
           whys.push("result")
         }
       }
-      if cs.length == 0 { why = "no-class" }
+      if cs.length == 0 { why = "no-class kind=" + earlySubstKindOf(x) }
     }
     if why == "" {
-      const want = arrowSortedIds(elabFnSetOf(t))
+      const want = elabFnSetOf(t)
       let q = 0
       while q < cs.length {
         const c = cs[q]
         const rep = reps[q]
-        const w = if c < 0 {
-          "unseen"
-        } else if rep != "direct" && rep != "tag" {
-          "differs early=" + rep + " why=" + whys[q]
-        } else if !i32ListSame(fnrepEarlyClassMembers(c), want) {
-          "members-differ"
-        } else {
-          "agrees"
-        }
+        const w = if c < 0 { "unseen" } else if rep != "direct" && rep != "tag" { "differs early=" + rep + " why=" + whys[q] } else if !i32ListSame(fnrepEarlyClassMembers(c), want) { "members-differ" } else { "agrees" }
         if why == "" || why == "agrees" { why = w }
         q = q + 1
       }
     }
     out.push("fnrep early subst " + site + " " + why)
-    j = j + 1
   }
   return out
 }
