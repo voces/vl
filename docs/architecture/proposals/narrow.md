@@ -100,7 +100,7 @@ lands the value on another.
   `compiler/check_narrow_flow.vl:narJoinPaths`, merges the place facts of the paths that fall
   through, using [`value-join`](value-join.md)'s `join` as the type operator, where the construct
   ends. A path's start fact is its arm's narrowing; past a path that exits, the surviving
-  paths' facts meet below the construct. A loop's zero-trip path and a labelled block a `break` leaves early are not yet paths of
+  paths' facts meet below the construct. A path whose fact is an inference hole meets the other paths at that hole's pin: its instance decides what the write kept, whether the entry is a hole or concrete. A loop's zero-trip path and a labelled block a `break` leaves early are not yet paths of
   this join; they reach a sound type through the loop and break walks today. Places are
   named by `compiler/check_place_ids.vl:placeOf` alone. Facts are rows of one store
   (`compiler/check_narrow_flow.vl:applyNarrows`).
