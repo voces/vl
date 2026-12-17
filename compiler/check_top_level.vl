@@ -5,9 +5,12 @@ import { nhHoistNote, nhHoistedOf } from "./check_null_holes"
 // any body is checked, the generic-constraint probe, then each declaration in order.
 
 import { declTyOf } from "./check_nar_store"
+import { nodeTySet } from "./check_node_tys"
 import { ckDeclIx } from "./check_cursor"
 import { i32ListHas, strListHas } from "./listutil"
-import { declFnAliasSet, fnSettleLiveSet } from "./check_scopes"
+import { declFnAliasSet, fnSettleLiveSet, layerTyPeek } from "./check_scopes"
+import { lazyDrainNext, lazySkipNote } from "./lazy_check"
+import { declBodyPruned } from "./symbols"
 import { exprIsCollCtorCall } from "./check_list_origin"
 import { globalInitRecordsFnSetsSet } from "./check_elab_cap"
 import {
@@ -96,7 +99,12 @@ import {
   constStrLitBound,
   inferNoBasisErr,
 } from "./check_fit_rules"
-import { hoistParamTys, hoistRetTy, inferGroupFixpoint } from "./check_fn_decl"
+import {
+  fnDeclResolveSig,
+  hoistParamTys,
+  hoistRetTy,
+  inferGroupFixpoint,
+} from "./check_fn_decl"
 import { gaDeclIxs, gaNames } from "./check_gen_alias_anns"
 import {
   getDecls,
@@ -395,6 +403,17 @@ export function checkProgramNode(n: Program) {
     if !done[j] { progCheckCalleeFirst(stmts, j, stmtAt, onCycle, done, false) }
     j = j + 1
   }
+  // The drain: each body a demand unpruned after pass 2 skipped it is checked now, loudly; a
+  // drained body may demand more.
+  let dr = lazyDrainNext()
+  while dr >= 0 {
+    const k = stmtAt[dr] ?? -1
+    if k >= 0 {
+      done[k] = false
+      progCheckCalleeFirst(stmts, k, stmtAt, onCycle, done, false)
+    }
+    dr = lazyDrainNext()
+  }
   // Pass 2 has checked every body, so no later read settles one.
   fnSettleLiveSet(false)
   // A function whose return never resolved (a genuinely base-case-less recursive
@@ -431,6 +450,18 @@ function progCheckCalleeFirst(
   eagerIn: boolean,
 ) {
   done[j] = true
+  // A pruned function's signature is resolved, with no type on its statement, and its body
+  // skipped; a demand queues it, and the drain checks it.
+  const pd = nodeAt(stmts[j])
+  if pd is FuncDecl && declBodyPruned(stmts[j]) {
+    fnDeclResolveSig(pd, stmts[j])
+    // Its statement is typed at its hoisted signature, every pass alike (one mask per compile), so
+    // a reader of the declaration's type (completion, the width-slot snapshot) sees one type.
+    // A peek: reading the binding through `layerTyOf` would settle, so check, the pruned body.
+    const sig = layerTyPeek(stmts[j])
+    if sig >= 0 { nodeTySet(stmts[j], sig) }
+    return lazySkipNote(stmts[j])
+  }
   const eager = eagerIn || !(nodeAt(stmts[j]) is FuncDecl)
   for d in weFnRefs(stmts[j], opDeclAfter(j, stmtAt, done)) {
     const k = stmtAt[d] ?? -1
