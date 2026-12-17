@@ -668,6 +668,7 @@ import {
   admits,
   asgNegHit,
   brandReaches,
+  brandsApart,
   cTyIxSetHas,
   cUserTypes,
   cUserTypesVer,
@@ -699,6 +700,7 @@ import {
   mkNullableTy,
   mkObjTy,
   nestParentOf,
+  newBrandName,
   nhInnerOpen,
   nomNameOfTy,
   numLitUnionBaseTy,
@@ -930,6 +932,7 @@ import {
   unionArmSubsumedIn,
   unionCarriedArms,
   unionDropSubsumedArms,
+  unionLeavesInto,
 } from "./tyquery"
 import { shapeSubjDeclOf } from "./check_shape_decl"
 
@@ -1708,6 +1711,17 @@ export function writeMemberTy(dcl: i32, rt: i32) {
   return nullableMemberOfWrite(dcl, rt)
 }
 
+// The member of `ms` a value typed `rt` lands on by `writeMemberTy`'s rule, one equal to `rt`
+// first (a list element's members can hold each other); -1 where none does.
+export function memberOfWriteIn(ms: i32[], rt: i32): i32 {
+  if rt < 0 { return -1 }
+  for m in ms {
+    if tySame(m, rt) { return m }
+  }
+  const m = unionMemberOfWrite(-1, ms, rt)
+  return if i32ListHas(ms, m) { m } else { -1 }
+}
+
 // `writeMemberTy` over a nullable declaration `dcl`: the member of its inner type, or `dcl`.
 function nullableMemberOfWrite(dcl: i32, rt: i32): i32 {
   const d = tyAt(dcl)
@@ -1721,9 +1735,58 @@ function nullableMemberOfWrite(dcl: i32, rt: i32): i32 {
   return dcl
 }
 
+// The leaves of members `ms` when one is itself a union (`(i64 | string) | f64`); [] when none is.
+function nestedUnionLeaves(ms: i32[]): i32[] {
+  let nested = false
+  for m in ms {
+    if m >= 0 && tyAt(m) is TyUnion { nested = true }
+  }
+  if !nested { return [] }
+  const out: i32[] = []
+  for m in ms {
+    if m >= 0 && tyAt(m) is TyUnion {
+      unionLeavesInto(m, out, 24)
+    } else {
+      out.push(m)
+    }
+  }
+  return out
+}
+
+// The non-null leaves of union `u`, through nested unions.
+function unionLeavesOf(u: i32): i32[] {
+  const out: i32[] = []
+  unionLeavesInto(u, out, 24)
+  return out
+}
+
+// Whether `ts` holds a type the same as `t`.
+function tyListHasSame(ts: i32[], t: i32): boolean {
+  for x in ts {
+    if tySame(x, t) { return true }
+  }
+  return false
+}
+
 // The member of `ms` a written value typed `rt` lands on, in `writeMemberTy`'s order (an `i32`
 // into `i32 | f64` is the `i32` member, into `i64 | f64` the `i64`); `dcl` when none names one.
 function unionMemberOfWrite(dcl: i32, ms: i32[], rt: i32): i32 {
+  // A union is a set (T3.1): a nested union member is chosen by its leaves, then named; a leaf
+  // two members hold selects neither.
+  const leaves = nestedUnionLeaves(ms)
+  if leaves.length > 0 {
+    const l = unionMemberOfWrite(dcl, leaves, rt)
+    if l == dcl || l < 0 { return l }
+    let hit = -1
+    for m in ms {
+      if tySame(m, l)
+        || (tyAt(m) is TyUnion && tyListHasSame(unionLeavesOf(m), l)) {
+        if hit >= 0 { return dcl }
+        hit = m
+      }
+    }
+    return if hit >= 0 { hit } else { dcl }
+  }
   // A union-typed value lands on one member only when every member of it does.
   const rT = tyAt(rt)
   if rT is TyUnion {
@@ -1759,7 +1822,7 @@ function unionMemberOfWrite(dcl: i32, ms: i32[], rt: i32): i32 {
     if numWidens(nb, m) { cs.push(m) }
   }
   // Else a decimal integer literal lands on a float member that holds it exactly (T2.2).
-  if cs.length == 0 && intLitFloatsIn(rt, dcl) {
+  if cs.length == 0 && intLitFloatsIn(rt, ms) {
     const lt = tyAt(rt)
     for m in ms {
       if lt is TyLit
@@ -1802,12 +1865,12 @@ function unionMemberOfWrite(dcl: i32, ms: i32[], rt: i32): i32 {
 
 // Whether integer literal type `lt`, written to `dcl`, may land on a float member by its value:
 // a decimal one where `dcl` holds no integer member; a radix one is a bit pattern (T2.3).
-function intLitFloatsIn(lt: i32, dcl: i32): boolean {
+function intLitFloatsIn(lt: i32, members: i32[]): boolean {
   const l = tyAt(lt)
   if !(l is TyLit) || l.litKind != "int" { return false }
   if numLexRadixBits(litLexDigits(l.litText)) >= 0 { return false }
   const ms: i32[] = []
-  flattenVariantsInto(dcl, ms)
+  for d in members { flattenVariantsInto(d, ms) }
   for m in ms {
     const pn = primNameOf(m)
     if pn == "i32" || pn == "i64" { return false }
@@ -5055,6 +5118,30 @@ const ttfSome = pairMemoNew()
 const ttfAll = pairMemoNew()
 let ttfEpoch = -1
 
+// Whether list `m` and list `chk`, or two maps of one key type, hold elements (values) some of
+// which may pass the other's test and not all of which are covered: such a value is tested by its
+// elements (N2.2).
+function tyTestElemMayFit(m: i32, chk: i32): boolean {
+  const me = tyArrayElemIx(m)
+  const ce = tyArrayElemIx(chk)
+  if me >= 0 && ce >= 0 { return tyTestPartly(me, ce) }
+  const mt = tyAt(m)
+  const ct = tyAt(chk)
+  if !(mt is TyMap) || !(ct is TyMap) || !tySame(tyKeyOf(mt), tyKeyOf(ct)) {
+    return false
+  }
+  return tyTestPartly(tyValOf(mt), tyValOf(ct))
+}
+
+// Whether some member of `obj` may pass test `chk` and some is not covered by it.
+export function tyTestPartly(obj: i32, chk: i32): boolean {
+  if tyTestApart(obj, chk) { return false }
+  for m in tyTestMembers(obj) {
+    if tyTestMemberFit(m, chk) != TT_COVERED { return true }
+  }
+  return false
+}
+
 function tyTestMemberFitGo(m: i32, chk: i32): i32 {
   if tyReadViewOf(m, chk) { return TT_COVERED }
   const ct = tyAt(chk)
@@ -5079,6 +5166,7 @@ function tyTestMemberFitGo(m: i32, chk: i32): i32 {
   if listElemCovered(m, chk) { return TT_COVERED }
   // A list stored apart from `chk` whose elements may still fit it is tested by its elements (N2.2).
   if listArmFitAcrossReps(m, chk) != 0 { return TT_PARTLY }
+  if tyTestElemMayFit(m, chk) { return TT_PARTLY }
   if (
     assignable(chk, m)
     && !isWidenNotVariant(chk, m)
@@ -5797,8 +5885,9 @@ function nameObjTy(name: string): i32 {
 }
 
 // How a value of type `src` fits `dst`: 1 always (assignable), 0 never (no shared value), 2
-// only for some values, so a test has to read the value.
+// only for some values, so a test has to read the value; a list stored apart is read by its elements.
 export function tyFitKind(src: i32, dst: i32): i32 {
+  if listArmFitAcrossReps(src, dst) != 0 { return 2 }
   if numericRepsApart(src, dst) { return 0 }
   if assignable(src, dst) { return 1 }
   return if tysShareValue(src, dst) { 2 } else { 0 }
@@ -6591,7 +6680,7 @@ export function binOpDefinedFor(op: string, lt0: i32, rt0: i32, site: i32) {
   if op != "??" {
     const bl = nomNameOfTy(lt0)
     const br = nomNameOfTy(rt0)
-    if bl != "" && br != "" && bl != br { return false }
+    if bl != "" && br != "" && brandsApart(bl, br) { return false }
   }
   if op == "==" || op == "!=" {
     // Mutual compatibility (no cross-type equality) with two exemptions: a nullness test
@@ -6633,7 +6722,7 @@ export function binOpDefinedFor(op: string, lt0: i32, rt0: i32, site: i32) {
     }
     // `checkBinary`'s newtype leg, the branch this mirror did not copy: a `new string` brand
     // concatenates with a same-brand value or a literal and keeps the brand (D1747).
-    if nomNameOfTy(lt0) != "" || nomNameOfTy(rt0) != "" {
+    if newBrandName(nomNameOfTy(lt0)) || newBrandName(nomNameOfTy(rt0)) {
       if assignable(nomBaseTyIx(lt0), TY_STR) {
         if assignable(nomBaseTyIx(rt0), TY_STR) { return true }
       }

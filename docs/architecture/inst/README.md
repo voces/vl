@@ -396,6 +396,14 @@ entries it inherits its encloser's), and a type parameter is one by its declarat
 its name, so a join of two parameters named alike of two declarations is their union. The refusal is one more of the instance's
 diagnostics, reported under the gate its re-check's are.
 
+### Union-member bank
+
+[lazy-check.md](../proposals/lazy-check.md#demand-by-union-instance) holds a std union-parameter
+function's references and releases, at the drain's end, only the sites live for some use's member.
+The dead set is `liveDeadOf` under `LIVE_AT_PIN` with the parameter pinned to the member, the cut
+rule a member copy's key uses. `unionInstNote` still decides at emit; a site never released keeps
+its callee pruned, so a disagreement is a loud internal error, not a silent one.
+
 ## Interface
 
 - **Producers** (write the fact):

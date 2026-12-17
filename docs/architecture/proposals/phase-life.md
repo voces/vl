@@ -13,7 +13,7 @@ query export reads it; a read of a released table gives its initial value, not a
 ## Prevents by construction
 
 A compile whose live set reaches the heap cap because a finished phase's tables are still
-reachable, and a reader that silently takes a released table's emptiness for "no fact".
+reachable, a payload read of a released checker table, and a reader that silently takes a released table's emptiness for "no fact".
 
 ## How it works
 
@@ -59,6 +59,8 @@ savings of both, and the arithmetic are
 
 ## Interface
 
+- **Banks:** one `snapshot_<kind>` producer per fact kind and one reader accessor, listed in the
+  snapshot design.
 - **Producer:** the lifetime table, one row per (table, entry): the last phase whose static call
   graph, from that entry, reaches a function that reads the table (`scripts/perf/phase-life.vl`).
   `scripts/perf/phase-release.vl` turns it into one generated function per owner module
@@ -128,7 +130,7 @@ savings of both, and the arithmetic are
 
 ## Status and gaps
 
-The generator and the release of the `[]`/`Map()` tables owned by modules `emit_sections`
+The snapshot design below covers the checker and elaboration tables; none of it is built. The generator and the release of the `[]`/`Map()` tables owned by modules `emit_sections`
 imports are built (steps 1 to 3, for those). Its lifetimes agree with the dynamic masks of the
 self-compile (nothing it releases is read later), and the rest release little today: the payload phase can statically re-enter the
 checker and elaboration (the function-rep decision, the prebuild of instances, a global cell's
@@ -136,7 +138,7 @@ layout), so almost every checker and elaboration table can be read there on some
 registry (steps 2 to 4) cannot release them by deleting those re-entries: a hold moves to the next
 payload sub-phase, which reads the checker through generic readers (`phase-life.vl --holds --cut`
 prices a deletion). Releasing them needs each payload sub-phase to read a snapshot of the checker
-facts it uses, which is a design of its own. The measurements and the cut list are
+facts it uses (the snapshot design below). The measurements and the cut list are
 [`arch-perf-2026-12.md`](../../internals/arch-perf-2026-12.md) §12.
 
 Gaps today: tables owned by modules the driver reaches before `emit_sections` release at the driver's
@@ -157,6 +159,96 @@ function value at each key its body is read under (`compiler/inst_delivered.vl:i
 A node the banks hold no place type for reads none. The generator still reports a path into the classes, through
 `instDeliveredPlace`'s branch taken before the release, which only the released flag excludes; it
 goes once FNREP's decision reads a delivered-place fact produced before the payload.
+
+## Snapshot design: the payload reads banks, not the checker
+
+The registry cannot release a checker or elaboration table at the payload entry, because the
+payload's sub-phases reach them through generic readers on data-dependent paths the self-compile
+never takes (`phase-life.vl --holds` on the current tree, which counts 16,050 tables: `cliNext` reaches 11,126 of
+them in the payload phase, `compileSrc` 9,719; the dynamic mask finds 421 MiB of the self-compile's live set dead at
+payload entry and the static table releases 55.6 MiB of it). A release is sound only if every
+reader that can run after it reads something that still exists. This design makes that true by
+construction: **a fact the payload can ask for is read from a bank taken at the release, and the
+table it came from is released.**
+
+- **Invariant.** After the payload entry, no payload sub-phase reads a checker or elaboration
+  table. It reads a bank: a read-only, keyed copy of one fact kind, produced by one function at the
+  payload entry from the tables about to be released. The checker stays the only writer of a
+  fact; each bank is built by one `snapshot_<kind>` function with no other writer, and its reader is
+  the one accessor that replaces the table's read. A read of a bank outside its key set traps (never
+  a sentinel, which is the silent wrong value this page prevents). Step one's deliverable is
+  `phase-life.vl --holds` failing when a payload sub-phase still reaches a released table (today it
+  only reports the path), so a reader that bypasses a bank is found by the walk, not by a trap on
+  some input. A bank is complete when that check passes with its source tables released.
+- **A bank is per fact kind, not per sub-phase.** The holds are many sub-phases reading few kinds:
+  the reader chains in the table below end in the same few accessors (`eplSlotDelivered`,
+  `kindOf`/`substTyDeep`, `elabKeyAt`/`fnStmtsIndexOf`, held-record rows). A sub-phase
+  gives up the checker by its accessor changing its source, so the reader change is the accessor's
+  body, not each caller.
+- **Rows are the payload's keys, not the checker's.** A bank holds the rows the payload's accessor
+  can be asked for: the functions it will emit and the nodes of their bodies. A table keyed by
+  every node of the program, of which the payload asks about one function's nodes at a time, is
+  the case where a bank is smaller than its source; where a fact is a pure function of other banked
+  facts, the bank holds the inputs and the accessor derives it, as `instDeliveredBank` does.
+- **The existing bank is the first instance.** `instDeliveredBank` and the banks of
+  `elabWorkRelease` already answer the delivered-place and uncalled-slot facts for the classes
+  `ElabWork` held; the largest cut (`irFnrepDecideOnce`) ends in `eplSlotDelivered` through
+  `elabValueSlotUncalled`, so extending that bank to the FNREP decision's reads is step one and
+  carries the group a deletion cannot.
+
+| group (first call from `buildCodePayload`) | dead MiB at entry | what the readers ask the checker for | bank |
+| --- | ---: | --- | --- |
+| `irFnrepDecideOnce` | 255 | delivered place of a function value, uncalled-slot answers, alias substitution (`applyGenAliasTys`, `substTyDeep`) | delivered-place bank, widened; a substituted-type bank keyed by (node, instance key) |
+| `renderGlobalEntries` | 32 | held-record rows of a global cell's layout (`letCellSlot`, `recHeldDecl`), constant-fold literal facts | held-record bank keyed by global |
+| `prebuildAgain` | 18 | UFCS site targets, return-exit counts (`ufcsSiteTo`, `fnFrameLayout`) | site bank keyed by node |
+| `prebuildStarts` | 16 | statement positions and keys (`fnPosMo`, `elabKeyAt`, `fnStmtsIndexOf`) | position bank keyed by function |
+| `prebuildFns` | 8 | instance type facts (`elabGenTy`, `tyAtElabIn`) | substituted-type bank |
+| `collectCloThunks` | 5 | closure signature keys (`fnSlotCallArgs`) | closure-signature bank |
+
+The sizes are those of `arch-perf-2026-12.md` §12. The sixth hold there, driver code (28 MiB, the
+lexer's intern table, read by `lexInternReset`), is not a bank: a reset that rebinds instead of
+clearing in place frees it, and it measured 0.13% of peak, so it is left out of the sum (334 MiB,
+an upper bound on what the banks release, before their own size). Past these groups the walk finds the generic
+readers (`emitStartFnCode`, `irNoteVerifyFacts`, `emitSlotCode` hold 5,324, 1,695 and 898 tables
+after the cuts), which the banks above are expected to serve. That is not shown: whether the generic readers
+(`kindOf`, `substTyDeep`, `nodeAt`-style) reduce to a handful of fact kinds is the open question
+that decides whether this is a bank per kind or the hand-off record again. The difference from that
+alternative is the key: a bank is keyed and sized by the payload's accessors, not the checker's
+full query surface.
+
+- **What a bank costs, and the gate on each step.** A bank is live memory, and a release's payoff
+  is the peak it removes, not the sizes of the tables: releasing the lexer's intern table at
+  payload entry lowered the self-compile's peak live set by 0.13%, though the table was in the
+  cut list. A step lands with its measured peak and collector-copy delta (`VL_GC_STATS=1` on the
+  self-compile and `wasmEmit.vl`), and a step that removes under 1% of peak is not built. The self-compile never takes the
+  data-dependent paths (generic aliases, uncalled value slots, self-dispatch operators, record-literal
+  globals, the `post-build` and `lsp` exports), so a step also runs a program exercising each path it
+  covers, from the distilled cells, with the tables released.
+  The ceiling is the 334 MiB in the table against the self-compile's peak of about 1,333 MiB, about
+  25% of tables and not a promise of peak, before bank cost; a bank that does not shrink its
+  source is not built; the parser's token list (the largest single table, 117.8 MB payload) is a
+  separate step that needs a span table first (How it would be built).
+- **Order.** Delivered-place bank widening first (255 MiB; the existing bank is the mechanism, and step one
+  first checks that `eplSlotDelivered` and `elabValueSlotUncalled` end in it); the
+  held-record and site banks next; position and instance banks last, since their readers are the
+  generic ones. Each step releases at the payload entry only the tables whose every payload
+  reader now reads a bank.
+- **What this does not do.** It does not release anything the payload reads directly on its own
+  account (emit's own tables), it does not choose a collector, and it does not make the payload
+  independent of the checker's query surface after the compile (the `post-build` and `lsp`
+  exports keep their tables, as the registry already treats them).
+
+## The collector shape is the second lever
+
+A compile that never collects takes about 20 s against about 65 s for the self-compile (25
+collections), so collection is about two thirds of its wall time, and the copying heap sits at its
+cap (RSS about 4.15 GB at about 3x the 1.38 GiB peak live set) whatever the initial heap size.
+Releasing tables (above) shrinks both; the collector's shape is the second lever. The checker's and
+elaboration's tables are written once and live to the compile's end, and a copying collector
+copies them on every cycle: an old space the collector does not copy (non-copying or generational)
+would take them out of the per-cycle cost and out of the 2x semispace reserve. This page does not
+choose it (Collisions). The bound to measure before a proposal is the bytes that survive two or
+more collections, which is the most an old space could stop copying; it is not measured here.
 
 ## How it would be built
 
@@ -179,8 +271,11 @@ end at `checkProgram` on a build.
 **An explicit hand-off record per phase**: each phase returns the state the next one may read,
 and anything not handed off is unreachable, so a later reader cannot name it at all. That is
 retention by construction without a registry, but emit reads the checker through most of its
-exported queries (report §5), so the hand-off would be the whole checker's query surface. The registry gets the
-same release with no reader change.
+exported queries (report §5), so the hand-off would be the whole checker's query surface. The
+registry gets the same release with no reader change for the tables only emit's phases read. The
+checker's tables are the case the registry cannot cover, and the banks above answer it without
+that surface: a bank's surface is the payload's accessors, a handful of fact kinds, and a
+bank's reader is the one function that replaces a table's read.
 
 ## Collisions
 
@@ -196,6 +291,10 @@ same release with no reader change.
 ## Open questions
 
 - Which re-entries of the checker from emit are a real need and which re-derive a fact the checker
-  already produced. Deleting a re-entry shortens a lifetime only when no later payload sub-phase
-  reads the same table through a generic reader; otherwise a shorter lifetime needs each
-  sub-phase to read a snapshot of the checker facts it uses.
+  already produced: a re-derived fact needs no bank, and its re-entry is deleted.
+- A bank's size against its table's, per fact kind: the sizes in the snapshot table are the
+  tables', not the banks'. The first step (the widened delivered-place bank) measures it before the
+  later ones are scheduled.
+- Whether the generic readers reduce to a handful of fact kinds (the snapshot design's premise).
+- Whether a bank keyed by (node, instance key) is smaller than the substitution tables it replaces
+  on a program with many generic instances; the self-compile has few.

@@ -38,6 +38,7 @@ import {
   mkIsExpr,
   mkLet,
   mkMember,
+  mkNull,
   mkNum,
   mkTypeRef,
   mkUnary,
@@ -139,6 +140,7 @@ import {
   tyTestMemberFit,
   tyTestMembers,
   tyTestNamesMembers,
+  tyTestPartly,
   unknownTyErr,
   voidStoreCheck,
   voidStoreRefuse,
@@ -147,7 +149,7 @@ import { identConstDeclOf } from "./check_scopes"
 import { joinClashMsgSet, mkTyVarSlot } from "./check_subst"
 import { fvaFnMayDiffer } from "./check_ty_relate"
 import { flatScalarWidth } from "./check_ty_rep"
-import { flatFieldTyOf } from "./check_type_shape"
+import { flatFieldTyOf, listFitLitLeafOf } from "./check_type_shape"
 import {
   T,
   TY_BOOL,
@@ -174,6 +176,7 @@ import {
   mkNullableTy,
   nomNameOfTy,
   tvSlotSet,
+  tyArrayElemIx,
   tyAt,
   tyEq,
   tyHasHole,
@@ -193,6 +196,7 @@ import {
   isVoidTy,
   litPeekBaseTy,
   luAnyTyVar,
+  nonNullTy,
   tyHasTyVar,
   tyMentionsVoid,
   tyStoresVoid,
@@ -1177,11 +1181,12 @@ export function litSetSplitBuild(
   return luValueNode(site, stmts, pos)
 }
 
-// Whether a test of `t` over `objTy` is split by kind: a literal set over two kinds, or, over a
-// closed operand, a record member it does not name, which only a fit answers, beside a member of
-// another kind.
+// Whether a test of `t` over `objTy` is split by kind: a literal set over two kinds, `null` beside
+// a container, or, over a closed operand, a record member it does not name, which only a fit
+// answers, beside a member of another kind.
 function testSplitsByKind(objTy: i32, t: i32): boolean {
   if litSetMixesBases(t) { return true }
+  if nullBesideContent(t) && !listPartByWidth(objTy, t) { return true }
   if tyHasTyVar(objTy) || tyHasHole(objTy) { return false }
   let width = false
   let kind = ""
@@ -1197,6 +1202,45 @@ function testSplitsByKind(objTy: i32, t: i32): boolean {
     if k == "list" && !tyTestNamesMembers(objTy, m) { return false }
   }
   return width && kinds > 1
+}
+
+// `r != null` over the minted declaration `r`.
+function luNonNull(r: i32, site: i32, pos: i32): i32 {
+  return luAt(
+    mkBinary("!=", luRef(r, site, pos), mkNull("null", pos), pos),
+    site,
+  )
+}
+
+// `if r != null { s }` over the minted declaration `r`.
+function luIfNonNull(r: i32, s: i32, site: i32, pos: i32): i32 {
+  const body = luAt(mkBlock([s], pos), site)
+  return luAt(mkIf(luNonNull(r, site, pos), body, -1, pos), site)
+}
+
+// Whether a list part of `t` has a record element some list of `objTy` meets only by field width,
+// which the split's copy cannot read (as for the kind split below).
+function listPartByWidth(objTy: i32, t: i32): boolean {
+  for m in tyTestMembers(t) {
+    const ce = tyArrayElemIx(m)
+    if ce < 0 || testKindOf(ce) != "record" { continue }
+    for o in tyTestMembers(objTy) {
+      const oe = tyArrayElemIx(o)
+      if oe >= 0 && !tyTestNamesMembers(oe, ce) { return true }
+    }
+  }
+  return false
+}
+// Whether `t` is `null` beside a list or a map, which a value fits by being null or by its
+// contents.
+function nullBesideContent(t: i32): boolean {
+  let nul = false
+  let box = false
+  for m in tyTestMembers(t) {
+    if m == TY_NULL { nul = true }
+    if tyAt(m) is TyArray || tyAt(m) is TyMap { box = true }
+  }
+  return nul && box
 }
 
 // The part of a split test member `m` belongs to: its literal kind, `null`, a record, a list, or
@@ -1418,10 +1462,11 @@ export function fvaRefuse(at: i32, srcTy: i32, dstTy: i32, why: string) {
 }
 // ── member `o.field` ───────────────────────────────────────────────────────
 
-// `m is {[K]: V2}` over a map typed `{[K]: V1}` whose values `V2` is narrower than: decided by
-// the map's contents at runtime, true when every value is a `V2` (owner ruling, D2701). Builds
-// the loop for the caller to check and bank on the test `ix`; -1 when the pair is not one.
-export function mapFitBuild(
+// `x is C` over a map `{[K]: V1}` tested against `{[K]: V2}`, or a list tested against a list
+// whose element its elements partly fit: decided by the contents at runtime, true when every
+// value fits (N2.2). Builds the loop for the caller to check and bank on the test `ix`; -1 when the
+// pair is not one.
+export function contentFitBuild(
   isObj: i32,
   ix: i32,
   objTy: i32,
@@ -1431,39 +1476,52 @@ export function mapFitBuild(
   if objTy < 0 || chkTy < 0 || tyHasTyVar(objTy) || tyHasTyVar(chkTy) {
     return -1
   }
-  const o = tyAt(objTy)
-  const c = tyAt(chkTy)
-  if !(o is TyMap) || !(c is TyMap) { return -1 }
-  if (
-    o.mSet == 1
-    || c.mSet == 1
-    || tyKeyOpen(o)
-    || tyValOpen(o)
-    || tyValOpen(c)
-  ) {
-    return -1
+  // A null operand fits no container test, so the loop runs only on a value.
+  const inner = nonNullTy(objTy)
+  if inner < 0 || inner >= T.tys.length { return -1 }
+  const nullable = inner != objTy
+  const oe = tyArrayElemIx(inner)
+  const ce = tyArrayElemIx(chkTy)
+  // A list whose elements partly fit is read element by element, unless its leaf is a literal
+  // set, which the list-fit lowering compares in place.
+  const leaf: i32[] = []
+  const isList = oe >= 0 && ce >= 0 && listFitLitLeafOf(chkTy, inner, leaf) < 0
+  let ov = oe
+  let cv = ce
+  if !isList {
+    const o = tyAt(inner)
+    const c = tyAt(chkTy)
+    if !(o is TyMap) || !(c is TyMap) { return -1 }
+    if (
+      o.mSet == 1
+      || c.mSet == 1
+      || tyKeyOpen(o)
+      || tyValOpen(o)
+      || tyValOpen(c)
+      || !tyEq(tyKeyOf(o), tyKeyOf(c))
+    ) {
+      return -1
+    }
+    ov = tyValOf(o)
+    cv = tyValOf(c)
   }
-  if (
-    !tyEq(tyKeyOf(o), tyKeyOf(c))
-    || tyEq(tyValOf(o), tyValOf(c))
-    || !assignable(tyValOf(c), tyValOf(o))
-  ) {
-    return -1
-  }
-  const vroot = tyToTs(tyValOf(c))
-  if vroot < 0 || luTs(tyValOf(c)) < 0 || luTs(objTy) < 0 { return -1 }
+  if !tyTestPartly(ov, cv) { return -1 }
+  const vroot = tyToTs(cv)
+  if vroot < 0 || luTs(cv) < 0 || luTs(objTy) < 0 { return -1 }
   const site = ix
   const recv = luDecl("const", "$mf" + i32ToStr(ix), objTy, isObj, site, pos)
   const ok = luDecl(
     "let",
     "$mo" + i32ToStr(ix),
     TY_BOOL,
-    mkBool(1, pos),
+    if nullable { luNonNull(recv, site, pos) } else { mkBool(1, pos) },
     site,
     pos,
   )
-  const vals = luAt(mkMember(luRef(recv, site, pos), "values", pos), site)
-  const iter = luAt(mkCall(vals, [], pos), site)
+  const iter = if isList { luRef(recv, site, pos) } else { luAt(
+    mkCall(luAt(mkMember(luRef(recv, site, pos), "values", pos), site), [], pos),
+    site,
+  ) }
   const loop = luAt(mkForIn("$mv" + i32ToStr(ix), "", iter, -1, "", pos), site)
   if loop < 0 || loop >= P.nodes.length { return -1 }
   const ln = nodeAt(loop)
@@ -1473,7 +1531,7 @@ export function mapFitBuild(
     site,
   )
   setAnnTs(isV, vroot)
-  luIsTyPut(isV, tyValOf(c))
+  luIsTyPut(isV, cv)
   const test = luAt(mkUnary("!", isV, pos), site)
   const clear = luAt(
     mkBinary("=", luRef(ok, site, pos), mkBool(0, pos), pos),
@@ -1489,7 +1547,7 @@ export function mapFitBuild(
   const stmts: i32[] = []
   stmts.push(recv)
   stmts.push(ok)
-  stmts.push(loop)
+  stmts.push(if nullable { luIfNonNull(recv, loop, site, pos) } else { loop })
   stmts.push(luRef(ok, site, pos))
   return luValueNode(site, stmts, pos)
 }
