@@ -577,6 +577,7 @@ const withheld = [
   "__wasm_push__",
   "__wasm_read__",
   "__wasm_global__",
+  "__wasm_recorded__",
   "__wasm_stdout__",
   "__wasm_drop__",
   "__wasm_error__",
