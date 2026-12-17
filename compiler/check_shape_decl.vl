@@ -41,6 +41,7 @@ import {
   TS_UNION,
   TypeRef,
   UnionDecl,
+  WALK_FIELD_PREFIX,
   annTsOf,
   arenaNoteEdit,
   arenaSetNode,
@@ -68,6 +69,7 @@ import {
   tsText,
   udTsRootAt,
   unwrapParen,
+  walkLoopVarsMint,
 } from "./ast"
 import { bindProgram } from "./bind"
 import { nodePos } from "./fmt_util"
@@ -115,6 +117,14 @@ export let shapeErrMsg: string[] = []
 export let shapeErrAt: i32[] = []
 // Per shape row, whether a shape function's walk accounted for it.
 let shapeRowOwned: boolean[] = []
+// What the lowering rewrites: each `x.[f]` read with its walk row, and each `f.name`/`f.index`
+// member with its walk row and slot (0 name, 1 index).
+let shapeFieldWalk: {[i32]: i32} = Map()
+let shapeVarReads: i32[] = []
+let shapeVarReadWalk: i32[] = []
+let shapeVarReadSlot: i32[] = []
+// The refused uses of a walk's field variable, lowered to recovery leaves with the walk.
+let shapeVarBad: i32[] = []
 // The declaration walk's scope: the field variables with the row of the walk that binds each,
 // and the functions it is inside, innermost last.
 let shapeVars: string[] = []
@@ -131,6 +141,11 @@ let rsSlots: i32[] = []
 export function shapeDeclReset() {
   shapeFns = []
   shapeStubbed = []
+  shapeFieldWalk = Map()
+  shapeVarReads = []
+  shapeVarReadWalk = []
+  shapeVarReadSlot = []
+  shapeVarBad = []
   shapePassers = []
   shapeValueRefs = []
   shapeDetached = []
@@ -434,11 +449,23 @@ function shapeTplChecked(body: i32): boolean {
   if shapeHasNestedFn(body) { return false }
   const inBody: {[i32]: boolean} = Map()
   shapeSubtreeMark(body, inBody)
+  const stores: {[i32]: boolean} = Map()
+  shapeFieldStores(body, stores)
   let r = 0
   while r < shapeRowNode.length {
     if inBody[shapeRowNode[r]] ?? false {
       const k = shapeRowKind[r]
-      if k == SHAPE_WALK || k == SHAPE_REC || k == SHAPE_FIELD { return false }
+      // A record walk and a store into a record under construction are the next slices'.
+      if k == SHAPE_REC
+        || (k == SHAPE_FIELD && (stores[shapeRowNode[r]] ?? false)) {
+        return false
+      }
+      // A walk reads its fields at the key of its own function's type parameter.
+      if k == SHAPE_WALK
+        && (shapeSubjSlot[r] < 0
+          || fnTpBoundOf(shapeSubjDecl[r], shapeSubjSlot[r]) >= 0) {
+        return false
+      }
       // A type test's pattern binds in its branch only, which no arm entry tells apart yet.
       if k == SHAPE_INFER && shapeRowOf(shapeRowNode[r], SHAPE_TEST) >= 0 {
         return false
@@ -453,6 +480,15 @@ function shapeTplChecked(body: i32): boolean {
     r = r + 1
   }
   return true
+}
+
+// Marks each `x.[f]` under `ix` that is the target of an `=`.
+function shapeFieldStores(ix: i32, out: {[i32]: boolean}): i32 {
+  if ix < 0 || ix >= P.nodes.length { return 0 }
+  const n = nodeAt(ix)
+  if n is BinExpr && n.binOp == "=" { out[n.binLeft] = true }
+  for k in nodeChildren(ix) { shapeFieldStores(k, out) }
+  return 0
 }
 
 // Whether a function is nested under `ix`.
@@ -612,12 +648,18 @@ function shapeVisit(ix: i32, ownRow: {[i32]: i32}): i32 {
     if o is Ident && strListHas(shapeVars, o.identName) {
       if n.memProp != "name" && n.memProp != "index" {
         shapeErr(shapeVarMsg(o.identName), ix)
+        shapeVarBad.push(n.memObj)
+      } else {
+        shapeVarReads.push(ix)
+        shapeVarReadWalk.push(shapeVarWalk[shapeVarAt(o.identName)])
+        shapeVarReadSlot.push(if n.memProp == "name" { 0 } else { 1 })
       }
       return 0
     }
   }
   if n is Ident && strListHas(shapeVars, n.identName) {
     shapeErr(shapeVarMsg(n.identName), ix)
+    shapeVarBad.push(ix)
     return 0
   }
   if n is FuncDecl {
@@ -636,7 +678,12 @@ function shapeVisitForm(ix: i32, n: ShapeForm, ownRow: {[i32]: i32}): i32 {
   }
   if n.shKind == SHAPE_FIELD {
     shapeOwn(shapeRowOf(ix, SHAPE_FIELD))
-    if shapeVarAt(n.shName) < 0 { shapeErr(FIELD_MSG, ix) }
+    const vi = shapeVarAt(n.shName)
+    if vi < 0 {
+      shapeErr(FIELD_MSG, ix)
+    } else {
+      shapeFieldWalk[ix] = shapeVarWalk[vi]
+    }
     return shapeVisit(n.shA, ownRow)
   }
   if n.shKind == SHAPE_FINISH { shapeOwn(shapeRowOf(ix, SHAPE_FINISH)) }
@@ -937,6 +984,21 @@ function shapeUnownedRows() {
 // no pass after the detach, and no scan of the whole arena, meets one. A `finish r` outside a
 // detached body stays for the check, whose lowering replaces it.
 function shapeFormsLower() {
+  // A checked walk's `f.name` and `f.index` read its block's loop variables (T9.12).
+  let v = 0
+  while v < shapeVarReads.length {
+    const m = shapeVarReads[v]
+    const wr = shapeVarReadWalk[v]
+    const w = if wr >= 0 { nodeAt(shapeRowNode[wr]) } else { null }
+    if !shapeDetached[m] && w is ShapeForm {
+      const sfx = if shapeVarReadSlot[v] == 0 { ".name" } else { ".index" }
+      arenaSetNode(m, { identName: w.shName + sfx, pos: nodePos(m) })
+    }
+    v = v + 1
+  }
+  for b in shapeVarBad {
+    if !shapeDetached[b] { shapeLower(b) }
+  }
   let r = 0
   while r < shapeRowNode.length {
     const at = shapeRowNode[r]
@@ -944,11 +1006,42 @@ function shapeFormsLower() {
       const detached = at < shapeDetached.length && shapeDetached[at]
       const kept = shapeRowKind[r] == SHAPE_FINISH
         || shapeRowKind[r] == SHAPE_REFUSE
-      if !kept || detached { shapeLower(at) }
+      const k = shapeRowKind[r]
+      if !detached
+        && (k == SHAPE_WALK || k == SHAPE_FIELD)
+        && shapeRowOwned[r] {
+        shapeWalkLower(at)
+      } else if !kept || detached {
+        shapeLower(at)
+      }
     }
     r = r + 1
   }
   return 0
+}
+
+// A checked walk becomes a block of its body that declares its two loop variables, and an
+// `x.[f]` read a member read naming its walk row (`WALK_FIELD_PREFIX`); the rows stay on the
+// nodes, so the discharge and the per-copy readers find them.
+function shapeWalkLower(at: i32) {
+  const n = nodeAt(at)
+  if !(n is ShapeForm) { return 0 }
+  if n.shKind == SHAPE_WALK {
+    const body = n.shB
+    const lvs = walkLoopVarsMint(at, n.shName, nodePos(at))
+    arenaSetNode(at, { blkStmts: [lvs[0], lvs[1], body], pos: nodePos(at) })
+    return 0
+  }
+  const wr = shapeFieldWalk[at] ?? -1
+  if wr < 0 { return shapeLower(at) }
+  return arenaSetNode(
+    at,
+    {
+      memObj: n.shA,
+      memProp: WALK_FIELD_PREFIX + i32ToStr(wr),
+      pos: nodePos(at),
+    },
+  )
 }
 
 function shapeLower(at: i32) {

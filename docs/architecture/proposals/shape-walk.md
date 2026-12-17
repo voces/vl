@@ -10,7 +10,8 @@ type parameter, a match's arms including `(infer U) | null`, is checked at its t
 discharged at each closed call, and built per instance, the re-check and the IR builder reading
 the arm, and the `infer` binding, the discharge records (slice 1c-1). A list `infer` or `string`
 arm reads its subject through the pattern, and a map or set `infer` arm dispatches (the arm
-bound).
+bound). A field walk runs at each instance, once per field, each copy a key of the check and,
+from mono on, its own nodes (slice 1c-2a).
 Such a function named as a value is discharged at the vector its delivery binds, and the shape
 calls in its body follow as a call's do. The rest is refused as not built yet. The staging paths, and the slice that
 removes each, are under [Staging](#staging).
@@ -42,9 +43,10 @@ Complete programs, their output, the refusals and what each call compiles to:
   value, so it is never read, passed, captured or returned. That also makes it one local per field
   by construction, with no escape analysis to decide it.
 - **A second instantiation mechanism.** A shape function's instances use `inst`'s one key
-  producer, its substitution reader and its dead-arm facts. Nothing is cloned or copied, and no
-  declaration is added to the program, so no reader keyed by node or by name has to learn a
-  copy.
+  producer, its substitution reader and its dead-arm facts, and no declaration is added to the
+  program. A walk copy's nodes are made by mono's own clone steps at the copy's key (its kids and
+  remake, the facts a clone carries, its pin and its annotation substitution), so no reader keyed
+  by node learns a copy.
 - **An untaken arm's value reaching a call's result.** A returned type match or type test is
   delivered leaf by leaf, each leaf an obligation of the arms above it
   (`compiler/check_shape_tpl.vl:shapeArmsAbove`), and a reader of the body at a call's bindings
@@ -252,9 +254,24 @@ Complete programs, their output, the refusals and what each call compiles to:
     true, so `checkIfHead` leaves the other branch dead.
   - The IR builder lowers a type test to its constant, and cuts the rest of a block after a chain
     whose recorded path always exits (`shapeChainExits`), never through mono's static guard.
-  - A walk copy is a key entry, `$walk.<n>=<i>`, scoped to the walk body. It binds `F` in `inst`'s
-    substitution reader, which INST I3 builds. It keys the slots and the call rows inside the walk
-    body at (instance, entry), and it does not split the declaration's instance.
+  - A walk copy is a key of the check: the instance's binding with `F` at the field's type and a
+    `$walk.<n>=<i>` entry, minted from the discharge's field list
+    (`compiler/inst_shape_keys.vl:elabWalkCopyKey`). It is never an instance: it holds `ek*` rows,
+    its declaration the walk block and its parent the instance, done from the start, but the
+    worklist, `ekIndex`, `ekKids` and `ekByDecl` do not hold it, so it does not split the
+    declaration's instance, and a reader over every key that keys on a declaration meets no
+    function in it. The
+    instance's re-check checks the walk body once per copy at its key (`elabCapNest`) and banks
+    the copy's node types and call rows there (`elabBankCap`).
+  - From mono on, a copy is its own nodes. Mono's per-key clone unrolls the walk into one block
+    per field (`compiler/mono_walk.vl:monoWalkUnroll`), cloned through mono's clone steps at
+    the copy's binding (`elabWalkCopyBind`), with `x.[f]` read by name and `f.name` and
+    `f.index` as literals. A read is shared unless it names a binding the copy declared, and a
+    literal whose type names a type variable is each copy's own. Each copied node records its copy
+    (`compiler/symbols.vl:nodeCopyKeyNote`), a later copy of it inherits that (`nodeSrcNote`),
+    mono walks it at the copy's key, and the emitter reads the elaboration at that key
+    (`compiler/emit_elab.vl:elabFrameKeyOf`). So after mono no node stands for two copies, and every
+    fact a reader asks of the node at its key is a per-copy fact.
   - T9.12 refuses a lambda and a nested function in a walk body, so no emitted function needs a
     key per entry.
 - **Readers.**
@@ -265,9 +282,7 @@ Complete programs, their output, the refusals and what each call compiles to:
   - The existing producers of per-instance deadness for other value tests are legacy that INST
     I3 removes: the IR builder's constant `is`, the wasm emitter's folded test, mono's static guard
     and the re-check's dead arm. This design neither reads nor extends them.
-  - The IR builder builds a walk body once per `$walk` entry, with `f.name` and `f.index` as
-    constants and `x.[f]` as the static read of that entry's field, from the discharge's field
-    list.
+  - The IR builder builds the unrolled copies as ordinary nodes; it reads no walk of its own.
   - It builds a record walk as one record of `T` from the per-entry values.
   - It lowers a record under construction to one local per field and one assigned bit per field.
     `r.x = v` stores the local and sets the bit, and `finish r` tests every bit and builds the
@@ -324,10 +339,12 @@ Complete programs, their output, the refusals and what each call compiles to:
 
 Slice 1a builds the declaration half only. Each path below exists so that no later pass meets a
 construct it cannot build, and each goes with the slice named:
-- **The detach**, for a shape function with a walk, an `infer` pattern in a type test, or a
-  bounded subject of its own, removed by 1c-2 and the T9.13 PR; one whose own constructs are type
-  matches and tests over an unbounded type parameter, with `infer` arms in its matches, is
-  checked at its template (1c-1):
+- **The detach**, for a shape function with a record walk, a store into a record under
+  construction, a type match or test on a walk name, a walk over an `infer` name or a bounded
+  type parameter, an `infer` pattern in a type test, or a bounded subject of its own, removed by
+  1c-2b, 1c-2c and the T9.13 PR; one whose own constructs are type matches and tests over an
+  unbounded type parameter, with `infer` arms in its matches, and walks over one that read
+  `x.[f]`, `f.name` and `f.index`, is checked at its template (1c-1, 1c-2a):
   - such a function keeps a stub body, so no pass reads its own;
   - a result it leaves out stands in as its first type parameter, so a call adds no refusal of
     its own;
@@ -337,6 +354,14 @@ construct it cannot build, and each goes with the slice named:
     after it;
   - every `ShapeForm`, detached or not, is lowered to a recovery leaf once checked, except
     `finish` and `refuse` outside a detached body, which the check types.
+- **Walk copies through the elaboration's re-check and mono's clone**, removed when the instance
+  carries the copy (INST, R4-6 consumer): the copy keys' re-check banks
+  (`compiler/check_elab_cap.vl:elabCapNest`, `compiler/emit_elab.vl:elabBankCap`) and mono's unroll (`monoWalkUnroll`) are
+  that consumer's to replace. A walk body holding a loop over a collection whose type names a
+  type variable is not unrolled yet, a loud emit refusal. A reader that keys on the emitted
+  function alone (`elabKeyAt(fnIx)` with no node: the coercion plans in
+  `compiler/emit_plan_coerce.vl`, `elabInstTyAt`) answers a copy's node at the instance's key;
+  each moves to the node's key (`elabFrameKeyOf`, `nodeCopyKeyOr`), and all go with the copy.
 - **A type test or cast whose written type names an `infer` name** is refused at the
   declaration (`compiler/check_shape_decl.vl:shapeInferTyArgs`): the discharge records no
   test-at-key fact for it yet. A written type argument naming one runs: the key binds
@@ -465,7 +490,8 @@ construct it cannot build, and each goes with the slice named:
   walk over names alone is allowed, and the record is keyed with function storage erased. A
   record under construction with a function-typed field is refused (S2.3), so its per-field
   locals, an IR-builder representation only, never hold a function value. The refusal lifts after FNREP R4 takes storage out of the function
-  type. The `$walk` entry is built after INST I3's substitution reader, which it reads.
+  type. The `$walk` entry is built before INST I3's substitution reader, through the
+  elaboration's re-check and mono's unroll (Staging).
 - **What it deletes.**
   - The generator half of `json_walk.vl` (`jwGenerateSource` and its walk) becomes a std walk.
     The site rewrite that narrows a deep-`is` arm to the converted copy stays until deep `is` is
@@ -492,7 +518,8 @@ construct it cannot build, and each goes with the slice named:
     - It compares the concrete record underneath ([records.md §T4.3](../../spec/records.md#t4-3)),
       where `eq<T>` compares only `T`'s fields.
 - **How it is checked.** The IR builder refuses internally a type test with no recorded choice
-  at the instance, and a node inside a walk read without its `$walk` entry.
+  at the instance and a walk mono did not unroll, and mono a walk with no field list at its
+  instance.
 - **Overrides in std's codecs.** A `new` type's own `toJson`, `fromJson` or `show`, declared in
   the module that declares the brand, wins over the structural walk, as a template hole prefers a
   type's own `toString(self)`. It is found the way [M5.4](../../spec/modules.md#m5-4) finds a
@@ -794,10 +821,14 @@ for what it rules (its `Why:` lines); this record keeps the alternatives.
       - a path argument of every reader;
       - a `$walk` key entry;
       - either, with lambdas and nested functions refused in a walk body.
-    - Decision: a `$walk` key entry scoped to the walk body. Lambdas and nested functions in a walk
-      body are refused in the first slice. Coordinator ruling.
+    - Decision: a `$walk` key entry for the check, and node copies from mono on (Instances).
+      Lambdas and nested functions in a walk body are refused in the first slice. Coordinator
+      rulings.
     - Reason: a lambda in a walk body needs one emitted function per field, and the emitter keys
-      slots, not paths. The key entry keys slots and call rows per field.
+      slots, not paths. The key entry keys the check's node types and call rows per field. Emit
+      facts keyed by node and frame (a local's slot, a field read's recover, mono's argument pin)
+      cannot hold a per-copy answer, so after mono each copy is its own nodes; T9.12's refusal of
+      lambdas and nested functions means no copy needs an emitted function of its own.
 17. **May a bounded match refuse?** Raised by: the adversarial re-check.
     - Decision: no. Coordinator ruling.
     - Reason: a bounded match is checked once and keeps T9.7. A refusing member would bring back a

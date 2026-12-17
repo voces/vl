@@ -684,19 +684,20 @@ temporary.
 
 ### script-stderr — how does a VL program say something that is not its output? — RULED, coordinator 2026-12-16
 
-Ruled by the coordinator (the owner may overrule): the stream form. `std:io` exports
-`type Stream = new i32` with the values `stdout` and `stderr`, and `write<T>(self: Stream, v: T)`
-and `writeLine<T>(self: Stream, v: T)`, called as `stderr.writeLine(x)`; the API's names were
-chosen by the coordinator. It replaces the line-only `eprint`. A
-value is rendered as an interpolation hole renders it, so there is no second formatting rule. It
-is a std export, not an ambient builtin, so the ambient set shrinks as M5.3 wants. Its writes
-are held in an IO window and sent as `__io_write__(stream, addr, len)`, one of three host-floor
-rows (with `__io_read__` and `__io_terminal__`) declared only by a program that imports
-`std:io`, so a program that never writes pays nothing
-([`io`](../architecture/proposals/io.md)). Its module is `std:io`, not
-`std:process`, because the use scan declares a std module's floor rows per imported module and
-`std:process`'s include spawning, which the plain JS loader cannot serve. The contract is
-[std.md STD3.6](../spec/std.md#std3-6). The full open entry, with the options weighed:
+Ruled by the coordinator (the owner may overrule): the stream form. `std:io` exports `type Stream =
+new i32` with the values `stdout` and `stderr`, and `write<T>(self: Stream, v: T)` and
+`writeLine<T>(self: Stream, v: T)`, called as `stderr.writeLine(x)`; the API's names were chosen by
+the coordinator. It replaces the line-only `eprint`. A value is rendered as an interpolation hole
+renders it, so there is no second formatting rule. It is a std export, not an ambient builtin, so
+the ambient set shrinks as M5.3 wants. Its writes are held in an IO window and sent as
+`__io_write__(stream, addr, len)`, one of three host-floor rows (with `__io_read__` and
+`__io_terminal__`) declared only by a program whose reachable code calls them, so a program that
+never writes pays nothing ([`io`](../architecture/proposals/io.md)). Its module is `std:io`, not
+`std:process`, because the streams, their window and stdin are one concern, and `std:process` also
+holds spawning, which the plain JS loader cannot serve (coordinator, 2026-12-17: the per-module
+floor premise was removed by D19705's per-export reachability; the placement stands on cohesion).
+The contract is [std.md STD3.6](../spec/std.md#std3-6).
+The full open entry, with the options weighed:
 [open-rulings.md at `867f3fb978dd`, line 685](https://github.com/voces/vl/blob/867f3fb978dd690ad7a212bd3cd1d15aa6f0c40b/docs/internals/open-rulings.md?plain=1#L685).
 
 ### fs-directory-mutation — may a VL program make, empty or remove a directory? — CLOSED as shipped, coordinator 2026-12-04

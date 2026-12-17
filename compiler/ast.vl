@@ -2222,6 +2222,50 @@ export function shapeRowAdd(ix: i32, kind: i32, ty: string, subj: string) {
   return ix
 }
 
+// A field walk lowered to a block (functions.md T9.12): the block's two loop variables, the
+// copy's `f.name` and `f.index`, and the name each binds, spelled so no source name meets it.
+export let walkLoopVars: {[i32]: i32[]} = Map()
+let walkLvName: {[i32]: string} = Map()
+
+// A field read `x.[f]` lowers to a member read whose property, which no source spells, names
+// the walk row; `walkFieldRowOf` reads it back, -1 for any other property.
+export const WALK_FIELD_PREFIX = "$walk."
+
+export function walkFieldRowOf(prop: string): i32 {
+  if prop.length <= 6 || prop.slice(0, 6) != WALK_FIELD_PREFIX { return -1 }
+  let r = 0
+  let i = 6
+  while i < prop.length {
+    if prop[i] < '0' || prop[i] > '9' { return -1 }
+    r = r * 10 + (prop[i] - '0')
+    i = i + 1
+  }
+  return r
+}
+
+// The walk a block is the lowering of: the walk node its leading loop variables name, -1 for any
+// other block. Its statements are the two loop variables, then the body, so a copy of the block,
+// or one a rewrite spliced the body into, stays the walk's.
+export function blockWalkOf(n: Block): i32 {
+  return if n.blkStmts.length < 2 { -1 } else { walkLeadAt(n.blkStmts[0]) }
+}
+
+// The walk whose first loop variable is statement `ix`, which leads the walk's statements; -1
+// for any other statement.
+export function walkLeadAt(ix: i32): i32 {
+  const n = if ix >= 0 && ix < P.nodes.length { nodeAt(ix) } else { null }
+  return if n is LoopVar && n.lvSlot == 0 && walkLoopVars.has(n.lvLoop) { n.lvLoop } else { -1 }
+}
+
+// Mints the two loop variables of walk block `blk` whose field variable is `f`.
+export function walkLoopVarsMint(blk: i32, f: string, pos: i32): i32[] {
+  const lvs = [mkLoopVar(blk, 0, pos), mkLoopVar(blk, 1, pos)]
+  walkLvName[lvs[0]] = f + ".name"
+  walkLvName[lvs[1]] = f + ".index"
+  walkLoopVars[blk] = lvs
+  return lvs
+}
+
 // The first row of kind `kind` for node `ix`, or -1.
 export function shapeRowOf(ix: i32, kind: i32): i32 {
   if shapeRowNode.length == 0 { return -1 }
@@ -3366,6 +3410,8 @@ export function getDeclReset() {
   shapeRowSubj = []
   shapeRowIdx = Map()
   shapeRowIdxLen = -1
+  walkLoopVars = Map()
+  walkLvName = Map()
   castSites = Map()
   brkValSeen = false
   lblBlkSeen = false
@@ -3834,17 +3880,18 @@ export function loopVarName(d: i32): string {
   const n = nodeAt(d)
   if !(n is LoopVar) || n.lvLoop < 0 || n.lvLoop >= P.nodes.length { return "" }
   const l = nodeAt(n.lvLoop)
-  if !(l is ForIn) { return "" }
+  if !(l is ForIn) { return walkLvName[d] ?? "" }
   if n.lvSlot == 1 { return l.fiVar2 }
   return l.fiVar
 }
 
-// The `for` loop declaration `d` names a variable of, or -1 when `d` is no `LoopVar`. Copies of a
-// loop share its declarations, so this is the loop the parser built.
+// The `for` loop declaration `d` names a variable of, or -1 when `d` is no `LoopVar` of one: a
+// field walk's loop variables answer no loop. Copies of a loop share its declarations, so this is
+// the loop the parser built.
 export function loopVarLoop(d: i32): i32 {
   if d < 0 || d >= P.nodes.length { return -1 }
   const n = nodeAt(d)
-  if !(n is LoopVar) { return -1 }
+  if !(n is LoopVar) || walkLoopVars.has(n.lvLoop) { return -1 }
   return n.lvLoop
 }
 
