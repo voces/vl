@@ -2,7 +2,17 @@
 // reference to a function whose body is pruned unprunes and queues it, and replays every reference
 // already recorded inside it; pass 2 skips a pruned body, and the drain checks each queued body
 // pass 2 skipped. Does not import the checker.
-import { FuncDecl, nodeAt, nodeChildrenPush } from "./ast"
+import {
+  BinExpr,
+  Call,
+  FuncDecl,
+  Index,
+  Member,
+  P,
+  Paren,
+  nodeAt,
+  nodeChildrenPush,
+} from "./ast"
 import {
   declBodyPruned,
   identDeclOf,
@@ -10,6 +20,7 @@ import {
   nodePrunedOwner,
   nodeUnprune,
   pruneUseLet,
+  pruneUseLetIsLet,
   prunedDecls,
   siteDemandSet,
 } from "./symbols"
@@ -32,6 +43,8 @@ export function lazyReset() {
   lazyUseRead = Map()
   lazyPending = []
   lazyBusy = false
+  lazyWriters = Map()
+  lazyWritersBuilt = false
   siteDemandSet(lazyDemandAt)
   return 0
 }
@@ -46,25 +59,73 @@ function lazyDemandAt(site: i32, decl: i32): i32 {
   }
   if pruneUseLet(decl) && !(lazyUseRead[decl] ?? false) {
     lazyUseRead[decl] = true
-    for o in prunedDecls() {
-      if declBodyPruned(o) && bodyRefers(o, decl) { lazyDemand(o) }
-    }
+    if !lazyWritersBuilt { lazyWritersBuild() }
+    for o in lazyWriters[decl] ?? [] { lazyDemand(o) }
   }
   if declBodyPruned(decl) { lazyDemand(decl) }
   return 0
 }
 
-// Whether function `d`'s body holds an identifier the binder resolved to `decl`.
-function bodyRefers(d: i32, decl: i32): boolean {
-  const fd = nodeAt(d)
-  if !(fd is FuncDecl) || fd.fnBody < 0 { return false }
-  const todo: i32[] = [fd.fnBody]
-  while todo.length > 0 {
-    const at = todo.pop()
-    if identDeclOf(at) == decl { return true }
-    nodeChildrenPush(at, todo)
+// Per use-typed binding, the pruned functions whose bodies can decide it: any reference to a `let`,
+// or for a `const` a write through a path under it (`x.f = v`, `x.f.push(v)`), which can widen a
+// field or set its tag. Built once, by one walk of the pruned bodies, on the first read.
+let lazyWriters: {[i32]: i32[]} = Map()
+let lazyWritersBuilt = false
+
+function lazyWritersBuild() {
+  lazyWritersBuilt = true
+  const todo: i32[] = []
+  for d in prunedDecls() {
+    const fd = nodeAt(d)
+    if fd is FuncDecl && fd.fnBody >= 0 { todo.push(fd.fnBody) }
+    while todo.length > 0 {
+      const at = todo.pop()
+      if at >= 0 && at < P.nodes.length {
+        const n = nodeAt(at)
+        const r = identDeclOf(at)
+        if r >= 0 && pruneUseLetIsLet(r) { lazyWriterNote(r, d) }
+        if n is BinExpr && isAssignOp(n.binOp) {
+          lazyWriterNote(pathRoot(n.binLeft), d)
+        }
+        if n is Call && n.callFn >= 0 {
+          const cf = nodeAt(n.callFn)
+          if cf is Member { lazyWriterNote(pathRoot(cf.memObj), d) }
+        }
+        nodeChildrenPush(at, todo)
+      }
+    }
   }
-  return false
+  return 0
+}
+
+function lazyWriterNote(decl: i32, d: i32) {
+  if decl < 0 || !pruneUseLet(decl) { return 0 }
+  const l = lazyWriters[decl] ?? []
+  if l.length == 0 || l[l.length - 1] != d { l.push(d) }
+  lazyWriters[decl] = l
+  return 0
+}
+
+// Whether `op` stores into its left operand.
+function isAssignOp(op: string): boolean {
+  if op == "=" { return true }
+  if op.length < 2 || op[op.length - 1] != '=' { return false }
+  return op != "==" && op != "!=" && op != "<=" && op != ">=" && op != "==="
+}
+
+// The declaration the identifier at the root of path `ix` (`x`, `x.f`, `x[i].g`) resolves to, or -1.
+function pathRoot(ix: i32): i32 {
+  let at = ix
+  const seen: {[i32]: boolean} = Map()
+  while at >= 0 && at < P.nodes.length && !seen.has(at) {
+    seen[at] = true
+    const n = nodeAt(at)
+    if n is Member { at = n.memObj }
+    else if n is Index { at = n.idxArr }
+    else if n is Paren { at = n.parInner }
+    else { return identDeclOf(at) }
+  }
+  return -1
 }
 
 // Unprunes and queues function `d`'s body, then replays the references recorded inside it.

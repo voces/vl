@@ -8,8 +8,7 @@
 check-mode guard over the site tables; the internal error for a read or a demand after pass 2
 (such a read does not settle, and the build guard names a body it leaves unread); a hole-receiver
 overload site recording its whole row (only `ovInstNote`'s pick is recorded); the settle steps'
-candidate picks; an integer template hole whose type closes after pass 2; a pruned body's
-write through a field of a kept top-level `const` (only a top-level `let`'s writers are demanded). `getSiteBank`'s one
+candidate picks; an integer template hole whose type closes after pass 2. `getSiteBank`'s one
 caller records beside it, since `check_places.vl` imports only `ast.vl`. `setMemberInfer`
 (`check_relate_core.vl`) keeps its check of a set member's pre-pass hole result: a set member is
 always a recorded reference, so the demand has unpruned it. The owner ruled the feature in (open-rulings.md "lazy-dependency-check"); the coordinator
@@ -86,11 +85,12 @@ never reaches.
   unprune and queue entry survive a dropped quiet run, and the drain checks every queued body
   loudly, whatever record a quiet settle left. A read after pass 2 that finds a function still
   unchecked (the bank's interface hash included) is an internal error.
-  Recording a reference to a top-level `let`, whose type comes from its uses
-  ([statements.md S2.2](../../spec/statements.md#s2-2)) and whose adopted records and held
-  functions come from its writes, demands every body holding any recorded
-  reference to it, a write or a delivery, read from a reverse index of the site tables (the one the
-  closure replays), so a binding's type never depends on what its importer reaches. Unpruning a body also demands every reference
+  Recording a reference to a top-level binding demands every body that can decide it: for a
+  `let`, whose type comes from its uses ([statements.md S2.2](../../spec/statements.md#s2-2)),
+  every body that refers to it; for a `const`, every body that writes a path under it, which can
+  widen a field or set its function tag. The bodies come from one index of the pruned bodies,
+  built on the first such read (`lazy_check.vl:lazyWritersBuild`), so a binding's type never
+  depends on what its importer reaches. Unpruning a body also demands every reference
   already recorded inside it, so the demand is a closure over the recorded tables, not over write
   events: a reference the binder recorded while its body was still pruned is replayed when that
   body is kept. The replay reads the tables written before the check (`identDeclOf`, `memberDeclOf`);
