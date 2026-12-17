@@ -238,11 +238,23 @@ full query surface.
   independent of the checker's query surface after the compile (the `post-build` and `lsp`
   exports keep their tables, as the registry already treats them).
 
+## What static release leaves
+
+Tables that no payload reader reaches (the static cut) are 25.9 MiB shallow at payload entry in the
+self-compile, 1.9% of its peak live set, and 10.6 MiB, 1.3%, in `wasmEmit.vl`; none is read after
+entry. The largest tables are node-indexed `i32[]` arrays (9.3 MiB each in the self-compile) that
+stay payload-reachable. About 55 MiB of the top 20 are reachable but never read after entry, which
+only a bank could release, about 4% of peak. Neither pays under the 1% rule above, so the static cut
+is not built. Tables are 319 MiB of the 1,333 MiB peak; the rest is heap those tables do not hold.
+
 ## The collector shape is the second lever
 
-A compile that never collects takes about 20 s against about 65 s for the self-compile (25
-collections), so collection is about two thirds of its wall time, and the copying heap sits at its
-cap (RSS about 4.15 GB at about 3x the 1.38 GiB peak live set) whatever the initial heap size.
+The copying heap sits at its cap (RSS about 4.15 GB at about 3x the 1.38 GiB peak live set)
+whatever the initial heap size, and a compile that never collects exhausts the heap, so no
+collection-free time exists. The self-compile takes about 49 s under V8 (generational: about 4.9 s,
+10% of wall, in collection; 2.9 GB peak RSS) against about 68 s under wasmtime (25 copying
+collections; 4.2 GB); `wasmEmit.vl` takes 25.6 s against 31.5 s (V8 collection about 2.0 s, 8%).
+The native host's own collection share is not measured.
 Releasing tables (above) shrinks both; the collector's shape is the second lever. The checker's and
 elaboration's tables are written once and live to the compile's end, and a copying collector
 copies them on every cycle: an old space the collector does not copy (non-copying or generational)
