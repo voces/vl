@@ -68,6 +68,9 @@ reached code reads it.
 
 Partial: built for functions and for pure globals at scalar and list-of-scalar types.
 
+- This page decides the top level only. Which of the final function slots, instances included,
+  are built and lowered is [`built-reach`](proposals/built-reach.md)'s (planned).
+
 - A global whose type is not a scalar or a list of scalars is a root, because a whole-program
   layout registry (the union-row registration, `registerReachRows` and `collectUnionAndHeldRows`;
 which of them reads the dropped global's type is not yet pinned down) reads past the live set; the step

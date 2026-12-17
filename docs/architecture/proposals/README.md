@@ -23,7 +23,6 @@ with status `planned`, saying what it would replace in "How it would be built", 
 | [`value-join`](value-join.md) | one covariant join for `??`, `if` and `match`; one rule for a literal against a union |
 | [`assign`](assign.md) | whether a value may be delivered to a place is one relation over the type pair and freshness |
 | [`narrow`](narrow.md) | every read of a place reads the one narrowing fact a test or a write produced |
-| [`lazy-check`](lazy-check.md) | no check fact or emitted function comes from a dependency body the check skipped; a reference from kept code checks the body first |
 | [`call-bind`](call-bind.md) | a call's binding of arguments to parameters is decided once at check; an omitted parameter is filled by the function the call reaches |
 | [`is-width`](is-width.md) | record `is` holds of every arm assignable to the pattern, one set every reader asks |
 | [`arm-lead`](arm-lead.md) | a record's row leads with every arm it is delivered at, boxed or bare |
@@ -39,6 +38,7 @@ with status `planned`, saying what it would replace in "How it would be built", 
 | [`join-tail`](join-tail.md) | a join's tail is delivered through the join, once; no tail walk descends into an inner join's tail |
 | [`entry-env`](entry-env.md) | every address-taken unit is reached from the table only through its entry, which forwards the closure's environment and converts the result |
 | [`write-sites`](write-sites.md) | every write to a place reaches every analysis that reads writes, through one enumeration of write sites and of the expressions that carry a value to them |
+| [`built-reach`](built-reach.md) | a function slot is built and lowered only when a root or a built unit names it |
 | [`shape-walk`](shape-walk.md) | a shape function compiles to ordinary `inst` instances: its type match is decided at the key, an untaken arm is dead there, and a field walk is one sub-key per field |
 | [`field-defaults`](field-defaults.md) | a field's default is part of the record type's structure, read only by an object literal |
 | [`findings`](findings.md) | a finding is decided once, by the phase that decides the fact its condition reads, and its severity is a function of its code |
