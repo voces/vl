@@ -705,8 +705,8 @@ export class Parser {
         e = { k: "un", op: "p!", e };
         continue;
       }
-      if (t.v === "<" && e.k === "id" && this.looksLikeTypeArgs()) {
-        // explicit type arguments on a call: f<i32>(x), kept on the callee's name
+      if (t.v === "<" && this.looksLikeTypeArgs()) {
+        // explicit type arguments after any callee (T9.1): kept on a name, erased elsewhere
         this.i++;
         const targs: Ty[] = [];
         for (;;) {
@@ -716,7 +716,7 @@ export class Parser {
           targs.push(this.ty());
           this.eat(",");
         }
-        e = { ...e, targs };
+        if (e.k === "id") e = { ...e, targs };
         continue;
       }
       return e;

@@ -1,6 +1,11 @@
 import { strContains } from "./strutil"
 import { LIVE_AT_PIN, liveDeadOf, livePinVerdictFn } from "./inst_live"
-import { TEST_MAYBE, elabPinsClosed, elabPinsClosedSet } from "./check_elab_cap"
+import {
+  TEST_MAYBE,
+  elabCalleeIdsIn,
+  elabPinsClosed,
+  elabPinsClosedSet,
+} from "./check_elab_cap"
 import { elabFnSetTy } from "./check_fn_tag_facts"
 import {
   copyTableEntry,
@@ -660,6 +665,8 @@ import {
   TyVar,
   admits,
   asgNegHit,
+  brandReaches,
+  brandsApart,
   cTyIxSetHas,
   cUserTypes,
   cUserTypesVer,
@@ -691,6 +698,7 @@ import {
   mkNullableTy,
   mkObjTy,
   nestParentOf,
+  newBrandName,
   nhInnerOpen,
   nomNameOfTy,
   numLitUnionBaseTy,
@@ -5118,6 +5126,30 @@ const ttfSome = pairMemoNew()
 const ttfAll = pairMemoNew()
 let ttfEpoch = -1
 
+// Whether list `m` and list `chk`, or two maps of one key type, hold elements (values) some of
+// which may pass the other's test and not all of which are covered: such a value is tested by its
+// elements (N2.2).
+function tyTestElemMayFit(m: i32, chk: i32): boolean {
+  const me = tyArrayElemIx(m)
+  const ce = tyArrayElemIx(chk)
+  if me >= 0 && ce >= 0 { return tyTestPartly(me, ce) }
+  const mt = tyAt(m)
+  const ct = tyAt(chk)
+  if !(mt is TyMap) || !(ct is TyMap) || !tySame(tyKeyOf(mt), tyKeyOf(ct)) {
+    return false
+  }
+  return tyTestPartly(tyValOf(mt), tyValOf(ct))
+}
+
+// Whether some member of `obj` may pass test `chk` and some is not covered by it.
+export function tyTestPartly(obj: i32, chk: i32): boolean {
+  if tyTestApart(obj, chk) { return false }
+  for m in tyTestMembers(obj) {
+    if tyTestMemberFit(m, chk) != TT_COVERED { return true }
+  }
+  return false
+}
+
 function tyTestMemberFitGo(m: i32, chk: i32): i32 {
   if tyReadViewOf(m, chk) { return TT_COVERED }
   const ct = tyAt(chk)
@@ -5142,6 +5174,7 @@ function tyTestMemberFitGo(m: i32, chk: i32): i32 {
   if listElemCovered(m, chk) { return TT_COVERED }
   // A list stored apart from `chk` whose elements may still fit it is tested by its elements (N2.2).
   if listArmFitAcrossReps(m, chk) != 0 { return TT_PARTLY }
+  if tyTestElemMayFit(m, chk) { return TT_PARTLY }
   if (
     assignable(chk, m)
     && !isWidenNotVariant(chk, m)
@@ -5860,8 +5893,9 @@ function nameObjTy(name: string): i32 {
 }
 
 // How a value of type `src` fits `dst`: 1 always (assignable), 0 never (no shared value), 2
-// only for some values, so a test has to read the value.
+// only for some values, so a test has to read the value; a list stored apart is read by its elements.
 export function tyFitKind(src: i32, dst: i32): i32 {
+  if listArmFitAcrossReps(src, dst) != 0 { return 2 }
   if numericRepsApart(src, dst) { return 0 }
   if assignable(src, dst) { return 1 }
   return if tysShareValue(src, dst) { 2 } else { 0 }
@@ -6226,12 +6260,13 @@ function assignableGo(src: i32, dst: i32) {
   // source not assignable to the negated type.
   if d is TyNeg { return !assignable(src, d.negTy) }
   if s is TyNeg { return false }
-  // Nominal newtype: a brand and its base — or two different brands — do not flow into each
-  // other, though every structural rule below would accept them. `assignable` is the single
-  // chokepoint every position goes through, so no position can be taught half the rule.
-  // Placement is load-bearing: after the holes, `never`, and the nullable/union/literal/negation arms, all of which destructure and recurse.
+  // Nominal newtype: a brand and its base, or two brands, do not flow into each other (one
+  // chokepoint, so no position learns half the rule), save a flat brand into a plain record
+  // (T4.8). Placed after the holes, `never` and the arms that destructure and recurse.
   if nomLitRelax == 0 {
-    if nomNameOfTy(src) != nomNameOfTy(dst) { return false }
+    const sn = nomNameOfTy(src)
+    const dn = nomNameOfTy(dst)
+    if !brandReaches(sn, dn) { return false }
   }
   // The structural tail, exhaustive over `Ty` and deliberately `_`-less: a 12th arena
   // variant breaks the self-compile here instead of silently answering `false`, a spurious
@@ -6653,7 +6688,7 @@ export function binOpDefinedFor(op: string, lt0: i32, rt0: i32, site: i32) {
   if op != "??" {
     const bl = nomNameOfTy(lt0)
     const br = nomNameOfTy(rt0)
-    if bl != "" && br != "" && bl != br { return false }
+    if bl != "" && br != "" && brandsApart(bl, br) { return false }
   }
   if op == "==" || op == "!=" {
     // Mutual compatibility (no cross-type equality) with two exemptions: a nullness test
@@ -6695,7 +6730,7 @@ export function binOpDefinedFor(op: string, lt0: i32, rt0: i32, site: i32) {
     }
     // `checkBinary`'s newtype leg, the branch this mirror did not copy: a `new string` brand
     // concatenates with a same-brand value or a literal and keeps the brand (D1747).
-    if nomNameOfTy(lt0) != "" || nomNameOfTy(rt0) != "" {
+    if newBrandName(nomNameOfTy(lt0)) || newBrandName(nomNameOfTy(rt0)) {
       if assignable(nomBaseTyIx(lt0), TY_STR) {
         if assignable(nomBaseTyIx(rt0), TY_STR) { return true }
       }
@@ -13991,6 +14026,80 @@ function bgWidensDeclaredParam(have: i32, atIx: i32): boolean {
   return tyAt(have) is TyVar && tyParamOfInnermostBody(have)
 }
 
+// Binds generic signature `sig`'s type variables where a function value of it lands at a
+// destination: at each parameter pin of `pTys` (a negative pin binds nothing), then at result
+// pin `ret` (-1 none) for the variables no parameter bound. One binder for every reader (T8.3).
+export function bindGenAtSig(
+  sig: i32,
+  pTys: i32[],
+  ret: i32,
+  names: string[],
+  tys: i32[],
+) {
+  const f = if sig >= 0 && sig < T.tys.length { tyAt(sig) } else { null }
+  if !(f is TyFunc) { return 0 }
+  let i = 0
+  while i < f.fnParamTypes.length && i < pTys.length {
+    bindGenWalk(f.fnParamTypes[i], pTys[i], names, tys)
+    i = i + 1
+  }
+  bindGenResult(f.fnRet, ret, names, tys)
+  return 0
+}
+
+// `bindGenAtSig`'s result step: binds each type parameter of result type `fr` at pin `ret` that
+// `names` does not already bind; an inference hole is decided by its base and an allocation by its
+// site, never by a result.
+export function bindGenResult(fr: i32, ret: i32, names: string[], tys: i32[]) {
+  if fr < 0 || ret < 0 { return 0 }
+  const rn: string[] = []
+  const rt: i32[] = []
+  bindGenWalk(fr, ret, rn, rt)
+  let i = 0
+  while i < rn.length && i < rt.length {
+    if !strListHas(names, rn[i])
+      && rn[i].slice(0, 1) != "?"
+      && rn[i].slice(0, 4) != "$al." {
+      names.push(rn[i])
+      tys.push(rt[i])
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+// Whether an instance binding `kn` to `kt` binds each type parameter of signature `sig` that result
+// pin `ret` binds and parameter pins `pTys` leave unbound (`bindGenAtSig`) as `ret` does. True for
+// an open or absent `ret`, and for a signature not of `pTys`' arity.
+export function bindGenTakesRet(
+  sig: i32,
+  pTys: i32[],
+  ret: i32,
+  kn: string[],
+  kt: i32[],
+): boolean {
+  const f = if sig >= 0 && sig < T.tys.length { tyAt(sig) } else { null }
+  if !(f is TyFunc)
+    || f.fnParamTypes.length != pTys.length
+    || ret < 0
+    || tyHasTyVar(ret)
+    || tyHasHole(ret) {
+    return true
+  }
+  const n: string[] = []
+  const t: i32[] = []
+  bindGenAtSig(sig, pTys, -1, n, t)
+  const n0 = n.length
+  bindGenResult(f.fnRet, ret, n, t)
+  let i = n0
+  while i < n.length {
+    const have = bindOf(kn, kt, n[i])
+    if have < 0 || !tySame(widenLitTy(have), widenLitTy(t[i])) { return false }
+    i = i + 1
+  }
+  return true
+}
+
 // Generic call-site binding, deep: walks an expected parameter type against the argument's
 // actual type and binds every `TyVar` leaf on first use. Later uses are checked by the caller
 // against the substituted expected type, so disagreeing uses still error. Nested positions
@@ -15754,9 +15863,9 @@ export function resolveCallTyArgs(ix: i32, out: i32[]): boolean {
   return ok
 }
 
-// Binds a generic callee's type parameters to the call's explicit type arguments, in
-// declaration order, ahead of any argument — so each argument is checked against them.
-// False (reported) on a count mismatch or an unresolvable argument. `cfnIx` is the callee.
+// Binds the type parameters of the functions callee `cfn` may hold to the call's explicit type
+// arguments, in their declared order, ahead of any argument. False (reported) when the callee is
+// not generic, its functions declare different lists, the count differs, or an argument fails.
 export function bindExplicitTyArgs(
   cfn: Node,
   cfnIx: i32,
@@ -15764,41 +15873,114 @@ export function bindExplicitTyArgs(
   bNames: string[],
   bTys: i32[],
 ): boolean {
-  if cfn is Ident {
-    const dIx = identFnDeclOf(cfnIx)
-    if dIx < 0 { return true }
-    const d = nodeAt(dIx)
-    if d is FuncDecl {
-      const tys: i32[] = []
-      if !resolveCallTyArgs(ix, tys) { return false }
-      if tys.length != d.fnTyParams.length {
-        let what = "type arguments"
-        if d.fnTyParams.length == 1 { what = "type argument" }
-        tErr(
-          "`"
-            + cfn.identName
-            + "` takes "
-            + i32ToStr(d.fnTyParams.length)
-            + " "
-            + what
-            + " (`"
-            + tyParamListText(d.fnTyParams)
-            + "`), but the call gives "
-            + i32ToStr(tys.length)
-            + TY_ARG_READ_HINT,
-          ix,
-        )
-        return false
-      }
-      let i = 0
-      while i < tys.length {
-        bNames.push(d.fnTyParams[i])
-        bTys.push(tys[i])
-        i = i + 1
-      }
+  const who = if cfn is Ident { "`" + cfn.identName + "`" } else { "this callee" }
+  // The functions the callee runs: the declaration its name binds, else its type's set.
+  const ds: i32[] = []
+  const named = if cfn is Ident { identFnDeclOf(cfnIx) } else { -1 }
+  if named >= 0 {
+    ds.push(named)
+  } else if !elabCalleeIdsIn(nodeTyIxOf(cfnIx), ds) {
+    while ds.length > 0 { ds.pop() }
+  }
+  const dIx = if ds.length > 0 { ds[0] } else { -1 }
+  // Each function the callee may hold binds by its own names, so they must declare one list.
+  for o in ds {
+    const od = nodeAt(o)
+    if od is FuncDecl
+      && strListJoin(od.fnTyParams) != strListJoin(declOwnTyParamsAt(dIx)) {
+      tyArgsTakenNote(ix)
+      tErr(
+        who
+          + " may hold functions that declare different type parameters (`"
+          + tyParamListText(declOwnTyParamsAt(dIx))
+          + "` and `"
+          + tyParamListText(od.fnTyParams)
+          + "`), so its type arguments have no one order — drop the `<…>`",
+        ix,
+      )
+      return false
     }
   }
+  return bindDeclTyArgs(dIx, who, ix, bNames, bTys)
+}
+
+// The type parameters declaration `dIx` declares, or none.
+function declOwnTyParamsAt(dIx: i32): string[] {
+  const d = nodeAt(dIx)
+  const none: string[] = []
+  return if d is FuncDecl { d.fnTyParams } else { none }
+}
+
+// `xs` joined with commas, to compare two lists by value.
+function strListJoin(xs: string[]): string {
+  let r = ""
+  for x in xs { r = r + x + "," }
+  return r
+}
+
+// `bindExplicitTyArgs` once the generic declaration `dIx` (-1: none) is known; `who` names the
+// callee in a refusal.
+export function bindDeclTyArgs(
+  dIx: i32,
+  who: string,
+  ix: i32,
+  bNames: string[],
+  bTys: i32[],
+): boolean {
+  const d = if dIx >= 0 { nodeAt(dIx) } else { null }
+  const none: string[] = []
+  const tps = if d is FuncDecl { d.fnTyParams } else { none }
+  if tps.length == 0 {
+    tErr(
+      who
+        + " is not generic, so it takes no type arguments — drop the `<…>`"
+        + TY_ARG_READ_HINT,
+      ix,
+    )
+    return false
+  }
+  const tys: i32[] = []
+  if !resolveCallTyArgs(ix, tys) { return false }
+  if tys.length != tps.length {
+    let what = "type arguments"
+    if tps.length == 1 { what = "type argument" }
+    tErr(
+      who
+        + " takes "
+        + i32ToStr(tps.length)
+        + " "
+        + what
+        + " (`"
+        + tyParamListText(tps)
+        + "`), but the call gives "
+        + i32ToStr(tys.length)
+        + TY_ARG_READ_HINT,
+      ix,
+    )
+    return false
+  }
+  let i = 0
+  while i < tys.length {
+    bNames.push(tps[i])
+    bTys.push(tys[i])
+    i = i + 1
+  }
+  tyArgsTakenNote(ix)
   return true
+}
+
+// The calls whose explicit type arguments a binding took (`tyArgsTakenNote`).
+let tyArgsTakenAt: i32[] = []
+
+// Notes that a binding took call `ix`'s explicit type arguments, so the call does not refuse them.
+export function tyArgsTakenNote(ix: i32) {
+  if !i32ListHas(tyArgsTakenAt, ix) { tyArgsTakenAt.push(ix) }
+  return 0
+}
+
+// Whether a binding took call `ix`'s explicit type arguments.
+export function tyArgsTaken(ix: i32): boolean {
+  return i32ListHas(tyArgsTakenAt, ix)
 }
 
 // The held arms' types (`helds`) and the record-literal arms (`lits`, typed `litTys`) of a join
@@ -16835,6 +17017,7 @@ export function checkRelateCoreStateReset() {
   ceCopyWatch = Map()
   ceCopyClash = []
   holeBindHeld = []
+  tyArgsTakenAt = []
   setCallRefusalAt = []
   setCallRefusalDecl = []
   setCallRefusalMsg = []

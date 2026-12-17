@@ -237,6 +237,13 @@ at a 2,097,152-slot backing (the arena's capacity) and 15 at 1,853,463 to 1,865,
 side tables weigh about 3× the node arena they index.** Flat lists (header plus one backing) of
 4 MiB or more: 52, holding 385 MiB.
 
+**Static lifetime against shallow size.** Joining `phase-life` (the `compileSrc` entry) with
+`table-sizes` (shallow container bytes at the payload entry, 3,291 tables, 387 MiB): tables whose
+last reader is the checker are 251 tables and 5.6 MiB (largest `sbEscaped` 1.5, `ftHandedLast` 0.7,
+`ftTopStmts` 0.6); tables dead after `emitModule` are 363 tables and 13 MiB (`mfrLitState` 2.3,
+`annUnionAtoms` 1.3). The ~114 MiB the checker's tables hold by §3's heap walk is retained bytes,
+what their elements own, which neither figure reaches; naming it needs a heap walk per table root.
+
 ## 6. The type arena
 
 `VL_CHECK_COST=1` on the self-compile: `passes 1`, `arena rows 122323 distinct 30381 solved 11790`.
@@ -328,6 +335,16 @@ The peak falls from 70.9% to 53.9% of the 2 GiB the L2 gate allows (it fails pas
 across two interleaved rounds: keep 57.7 and 61.5 s, both 56.6 and 58.1 s, inside this box's
 noise. The arm frees less than §3's 421 MiB ceiling because it only empties mutable top-level
 lists: maps, records, the immutable `let`s and the lists inside `P` stay.
+
+A span table for `P.toks` does not release it either. `elabPrepare` re-enters the checker
+(`elabPrepare` <- `fvaMakerCallRows` <- `bindGenWalk` <- `bgKeyedHole` <- `checkerForce`), so every
+diagnostic and warning anchor the checker raises (`tErr*`, `mismatchData`, `fnWhoOf`, `nodeLineOf`,
+`annTextOf`, ...) still reads `P.toks`: `P.toks` is live to `payload`. About 400 of its 511 sites
+would move, the table would need kind and text as well as line and column, and `cliNext` is one
+entry for fmt, lint and diag, so the release generator cannot free it per mode. Net saving
+60 to 100 MiB, not the ~170 MiB of §3. Shrinking `Tok` is not worth it either: it is already one
+object per token (kind a shared literal, lexemes of at most 4 bytes interned), so a smaller
+`kind` saves at most ~14 MiB. The re-entry is not a row in `scripts/late-demands-baseline.txt`.
 
 ## 9. Reproducing
 
