@@ -269,8 +269,11 @@ two(o.n < b, d > (d)) // refused: wrong number of arguments: expected 2, got 1
 > VL follows TypeScript, its parse rule included. This is a one-way door: `o.n < b, d > (d)` in a
 > call's arguments now reads as type arguments and is refused where it was two comparisons;
 > parenthesise a comparison, `(o.n < b)`. The type arguments name the parameters of the function
-> that runs, so their order follows flow, while the result's type, which must hold for every
-> function the callee may run, does not.
+> that runs, so the order check follows flow narrowing like any narrowing, and moving a write can
+> change whether it passes; the result's type, which must hold for every function the callee may
+> run, does not ([T9.14](#t9-14)). Checking the order against T9.14's whole set would be the
+> stricter reading; it is not taken because it would refuse calls whose one function flow already
+> knows, which run correctly.
 
 <a id="t9-2"></a>**T9.2** A bound `<T: { n: i32 }>` admits only a type with a stored field `n: i32`.
 
