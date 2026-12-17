@@ -1263,6 +1263,7 @@ import {
   tyElemOf,
   tyHasHole,
   tyIsRecord,
+  tyLitMemberTexts,
   tyScalarBasePrim,
   tyToStr,
 } from "./check_types"
@@ -7315,7 +7316,7 @@ function identRead(b: i32[], n: Ident, ix: i32, rep: i32, cell: boolean): Opnd {
     ) {
       const id = globalStoredRead(b, g, ix, cellRep, repTyOf(cellRep))
       if ibMiss != "" || cell { return id }
-      return repTemp(b, { sxV: id, sxAt: ix }, ix, rep)
+      return repTemp(b, { sxV: id, sxAt: ix, sxTy: -1 }, ix, rep)
     }
     // A list cell the global section declares at the list its initializer built, an instance's
     // (`cellDeclStores`), is read as it is, at that list.
@@ -13575,13 +13576,26 @@ function atomAtStr(sr: i32, dst: i32): boolean {
 }
 
 // Atom `v`, node `ix`'s value, decoded at string rep `dst` as legacy's `emitAtomToStr` decodes it.
+// A node with no literal plan decodes at its variable's literal union, whose ids are interned.
 function atomToStr(b: i32[], v: Opnd, ix: i32, dst: i32): Opnd {
-  if !exprIsLitAtom(ix, ibFnIx) { return irBMiss("atom string source") }
+  if !exprIsLitAtom(ix, ibFnIx) {
+    const lt = atomVarLitTy(v)
+    if lt < 0 { return irBMiss("atom string source") }
+    return repTemp(b, { sxV: v, sxAt: -1, sxTy: lt }, ix, dst)
+  }
   // The decode's `null` comes from the plan, which the verifier cannot see.
   if atomStrPlanOf(ix, ibFnIx, false).apNul && !strNullable(dst) {
     return irBMiss("atom decode nullable into a non-null string")
   }
-  return repTemp(b, { sxV: v, sxAt: ix }, ix, dst)
+  return repTemp(b, { sxV: v, sxAt: ix, sxTy: -1 }, ix, dst)
+}
+
+// Variable operand `v`'s closed literal union of string members, null-free; -1 for none.
+function atomVarLitTy(v: Opnd): i32 {
+  if !(v is OVar) || v.ov < 0 || v.ov >= ib.irVars.length { return -1 }
+  const t = ib.irVars[v.ov].vTy
+  if t < 0 || t >= T.tys.length || irTyOpen(t) || tyHasNull(t) { return -1 }
+  return if tyLitMemberTexts(t).length > 0 { t } else { -1 }
 }
 
 // The value of `ix` delivered at a plain string: an atom decodes to its member string.
@@ -27165,7 +27179,7 @@ function convertKindOf(v: Opnd, dst: i32, dstTy: i32, at: i32): i32 {
   }
   if cloNicheTakes(v, dst, at) { return CONVERT_NICHE }
   if src == dst || convertAsIs(src, dst, dstTy) { return CONVERT_AS_IS }
-  if atomStrTakes(src, dst, at) { return CONVERT_ATOMSTR }
+  if atomStrTakes(v, src, dst, at) { return CONVERT_ATOMSTR }
   const d = repNodeAt(dst)
   if d == null { return -1 }
   // Records retag only by the verifier's field-wise rules; a row copy is not yet a case.
@@ -27258,17 +27272,29 @@ function tagCrossTakes(v: Opnd, dst: i32, at: i32): boolean {
   return true
 }
 
+// Unit `fe`'s own closed function type: its elaboration key's (`slotOwnTy`), else a monomorphic
+// instance's declared type at its own signature; -1 for none.
+function unitOwnTy(fe: i32, d: i32): i32 {
+  const k = slotOwnTy(fe, d)
+  if k >= 0 || fe < 0 || fe >= fnStmts.length { return k }
+  const t = nodeTyAt(fnStmts[fe], fe)
+  if t < 0 || irTyOpen(t) || sigKeyOfTy(t) != cloSigKeyExt(fe) { return -1 }
+  return t
+}
+
 // The conversion entry member `d`'s closure calls its own slot through where no unit is at closure
 // rep `dst`'s signature: the slot's closed type fits it, as a wrapper would (T8.3, `fnrepConvSet`);
 // -1 for none.
 function tagCloMemberConv(d: i32, dst: i32, dstTy: i32): i32 {
   const t = tyPeelNul(if dstTy >= 0 { dstTy } else { repTyOf(dst) })
   const f = if t >= 0 { tyAt(t) } else { null }
-  const fe = fnStmtsPosOf(d)
+  // A generic member converts from its instance at the signature's parameters.
+  const gu = memberUnitAtTy(d, t)
+  const fe = if gu >= 0 { gu } else { fnStmtsPosOf(d) }
   if !(f is TyFunc) || irTyOpen(t) || fe < 0 || closureValueIsGeneric(fe) {
     return -1
   }
-  const own = slotOwnTy(fe, d)
+  const own = unitOwnTy(fe, d)
   const key = cloNameSigKeyTy(t)
   if own < 0
     || irTyOpen(own)
@@ -27300,13 +27326,12 @@ function tagCloMemberFe(d: i32, at: i32, dst: i32, dstTy: i32): i32 {
   if rf >= 0 { return rf }
   // A generic member's closure is its instance keyed at the closure's signature, else its own
   // slot where that is at the signature.
-  const gu = memberUnitAtTy(d, if dstTy >= 0 { dstTy } else { repTyOf(dst) })
-  if gu >= 0 { return gu }
-  const own = fnStmtsPosOf(d)
   // The closure's signature is its destination type's where that is a function, since a closure
   // rep is shared by every signature.
   const tk = if dstTy >= 0 { cloNameSigKeyTy(dstTy) } else { "" }
   const want = if tk != "" { tk } else { cloNameSigKeyTy(repTyOf(dst)) }
+  const gu = memberUnitAtTy(d, if dstTy >= 0 { dstTy } else { repTyOf(dst) })
+  const own = if gu >= 0 { gu } else { fnStmtsPosOf(d) }
   return if want == "" || cloSigKeyExt(own) == want { own } else { -1 }
 }
 
@@ -27360,7 +27385,7 @@ function tagCrossInto(b: i32[], v0: Opnd, dst: i32, dstTy: i32, at: i32): Opnd {
   for d in ms {
     const fe = tagCloMemberFe(d, at, dst, dstTy)
     const j = if fe < 0 && toClo { tagCloMemberConv(d, dst, dstTy) } else { -1 }
-    fes.push(if j >= 0 { fnStmtsPosOf(d) } else { fe })
+    fes.push(if j >= 0 { fnrepConvFe(j) } else { fe })
     convs.push(j)
   }
   const r: Rhs = if toClo { { tcV: o, tcFns: ms, tcFes: fes, tcConv: convs, tcAt: at, tcTy: st, tcBox: nul } } else { { ckV: o, ckFns: ms, ckTy: st, ckNul: nul, ckBox: k != TAG_CROSS_TO_ID } }
@@ -27376,9 +27401,12 @@ function tagCrossInto(b: i32[], v0: Opnd, dst: i32, dstTy: i32, at: i32): Opnd {
 // Whether an atom at rep `src`, the value of literal-union node `at`, decodes to its member string
 // at string rep `dst` (`atomToStr`): a decode that may write `null` only into a nullable string,
 // and a `K | null` only where the plan writes no null.
-function atomStrTakes(src: i32, dst: i32, at: i32): boolean {
+function atomStrTakes(v: Opnd, src: i32, dst: i32, at: i32): boolean {
   const fits = atomAtStr(src, dst) || atomNullable(src) && repPrim(dst) == "str"
-  if !fits || at < 0 || !exprIsLitAtom(at, ibFnIx) { return false }
+  if !fits { return false }
+  if at < 0 || !exprIsLitAtom(at, ibFnIx) {
+    return atomAtStr(src, dst) && atomVarLitTy(v) >= 0
+  }
   return strNullable(dst) || !atomStrPlanOf(at, ibFnIx, false).apNul
 }
 
