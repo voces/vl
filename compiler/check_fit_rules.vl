@@ -456,6 +456,7 @@ import {
   joinArmTail,
   joinFloatLitTails,
   joinTys,
+  memberOfWriteIn,
   retWitnessJoin,
   retWitnessLit,
   sameVariantTy,
@@ -541,6 +542,7 @@ import {
   cUserTypesVer,
   cVariantMemberTyIxSet,
   cVariantMemberTyIxs,
+  flatBrandName,
   genAppRowOf,
   litBaseTy,
   litUnionAliasNameOfTy,
@@ -551,6 +553,7 @@ import {
   mkMapTy,
   mkNullableTy,
   mkObjTy,
+  newBrandName,
   nhInnerOpen,
   nomNameOfTy,
   nwTyIxs,
@@ -619,7 +622,6 @@ import {
   fieldStorageEq,
   listJoinStorageDiffers,
   listPairNeedsCopy,
-  numNearer,
   objFieldNameSetsEq,
   recAdLanding,
   recDeclaredRowOf,
@@ -1786,7 +1788,11 @@ function recArmOfChk(ms: i32[], chk: i32): i32 {
 export function nomLitAdopts(srcExpr: i32, srcTy: i32, dstTy: i32) {
   if nwTyIxs.length == 0 { return false }
   if srcExpr < 0 { return false }
-  if !exprIsBrandAdoptingLiteral(srcExpr) || lbiIsInlined(srcExpr) {
+  // A fresh record builds a `flat` type's value: a brand is erased at run time (spec T4.8).
+  const flatFresh = flatBrandName(nomNameOfTy(nonNulTyOf(dstTy)))
+    && recLitOnlyDeclOf(srcExpr) >= 0
+  if !(exprIsBrandAdoptingLiteral(srcExpr) || flatFresh)
+    || lbiIsInlined(srcExpr) {
     return false
   }
   nomLitRelaxSet(nomLitRelax + 1)
@@ -12526,41 +12532,175 @@ function tyMutual(a: i32, b: i32): boolean {
   return assignable(a, b) && assignable(b, a)
 }
 
-// The list member of union `u` the array literal `ix` is built at: the one whose element type
-// each element has exactly, else the nearest each element fits (spec T3.1), else the first list
-// member, looking through `| null` and nested unions (a recursive alias's union holds itself that
-// way); -1 for none.
+// The list member of union `u` array literal `ix` is built at (`listLitChoice` over the list
+// members it fits), looking through `| null` and nested unions (a recursive alias's union holds
+// itself that way); -1 where it fits none, -2 where no member is selected.
 export function listLitUnionArm(u: i32, ix: i32): i32 {
-  const own = listLitExactArm(u, ix)
-  if own >= 0 { return own }
-  const fit = listLitNearestArm(u, ix)
-  if fit >= 0 { return fit }
-  return listMemberIn(u, ix, 2, 6)
+  const fits: i32[] = []
+  listMembersFitting(u, ix, true, [], fits)
+  if fits.length > 0 { return listLitChoice(fits, ix) }
+  const all: i32[] = []
+  listMembersFitting(u, ix, false, [], all)
+  return listLitAdaptOne(all, ix)
 }
 
-// The list member of union `u` array literal `ix` lands in when no member is its own (spec T3.1):
-// of those each element fits, the one whose element is nearest (`listElemNearer`); -1 for none.
-// The one choice every delivery of a list literal into a union reads.
-export function listLitNearestArm(u: i32, ix: i32): i32 {
+// `listLitUnionArm` over member list `ms`, without looking into a nested union.
+export function listLitMemberOf(ms: i32[], ix: i32): i32 {
   const fits: i32[] = []
-  listMembersFitting(u, ix, [], fits)
-  return listNearestMember(fits)
-}
-
-// `listLitNearestArm` over the members `ms` themselves, not looking into nested unions.
-export function listLitNearestMember(ms: i32[], ix: i32): i32 {
-  const fits: i32[] = []
+  const all: i32[] = []
   for m in ms {
-    if m >= 0 && tyAt(m) is TyArray && arrLitFitsList(ix, m, false, 6) {
+    if m >= 0 && tyAt(m) is TyArray {
+      all.push(m)
+      if arrLitFitsList(ix, m, false, 6) { fits.push(m) }
+    }
+  }
+  return if fits.length > 0 { listLitChoice(fits, ix) } else { listLitAdaptOne(all, ix) }
+}
+
+// Whether list literal `ix` is delivered into list member `m` by adaptation (the checker's
+// `assignableExpr`, asked quietly); installed by the checker pass.
+export let listLitAdaptsFn: (ix: i32, m: i32) => boolean = listLitAdaptsNone
+
+function listLitAdaptsNone(_ix: i32, _m: i32): boolean { return false }
+
+// Of list members `ms` none of which array literal `ix` fits by its elements, the only one it
+// adapts into (an int literal into `u8[]`); -1 where none or several do.
+function listLitAdaptOne(ms: i32[], ix: i32): i32 {
+  let one = -1
+  for m in ms {
+    if listLitAdaptsFn(ix, m) {
+      if one >= 0 { return -1 }
+      one = m
+    }
+  }
+  return one
+}
+
+// Whether array literal `ix`, delivered into union `u`, fits several list members of concrete
+// element type and its elements select none of them (T3.1: such a list has no member).
+export function listLitUnselected(u: i32, ix: i32): boolean {
+  const e = nodeAt(parenPeelIx(ix))
+  if !(e is ArrayLit) || holdsEmptyListLit(ix) { return false }
+  const fits: i32[] = []
+  listMembersFitting(u, ix, true, [], fits)
+  for m in fits {
+    if tyHasTyVar(m) { return false }
+  }
+  return fits.length > 1 && listLitChoice(fits, ix) == -2
+}
+
+// Of list members `fits`, the one array literal `ix` lands in (spec T3.1): the only one, else
+// the one its own type is, else the one each element's member choice selects, as a list lands
+// where its element would; -1 for none, -2 where none is selected.
+function listLitChoice(fits: i32[], ix: i32): i32 {
+  if fits.length < 2 { return if fits.length == 1 { fits[0] } else { -1 } }
+  const own = liveNodeTyOf(parenPeelIx(ix))
+  for m in fits {
+    if tyEq(own, m) { return m }
+  }
+  const es: i32[] = []
+  for m in fits { es.push(tyArrayElemIx(m)) }
+  const c = listElemsMember(es, ix)
+  let i = 0
+  while i < es.length {
+    if es[i] == c { return fits[i] }
+    i = i + 1
+  }
+  return -2
+}
+
+// The member of element types `es` every element of array literal `ix` lands in: a spread by its
+// element type, any other by `valueMemberOf`; -1 where an element selects none or two disagree.
+function listElemsMember(es: i32[], ix: i32): i32 {
+  const e = nodeAt(parenPeelIx(ix))
+  if !(e is ArrayLit) { return -1 }
+  let one = -1
+  for el0 in e.arrElems {
+    const sp = nodeAt(el0)
+    const c = if sp is Spread { memberOfWriteIn(es, tyArrayElemIx(liveNodeTyOf(sp.spdArg))) } else { valueMemberOf(es, parenPeelIx(el0)) }
+    if c < 0 || one >= 0 && c != one { return -1 }
+    one = c
+  }
+  return one
+}
+
+// Whether `el` is a record literal of plain `name: value` fields.
+function objLitPlainAt(el: i32): boolean {
+  const n = nodeAt(el)
+  return n is ObjLit && objLitFieldsPlain(n)
+}
+
+// The record member of `es` record literal `el` lands on: the only one it fits, else the one each
+// field's value selects among the fitting members' field types; -1 where none or several do.
+function objLitMemberOf(es: i32[], el: i32): i32 {
+  const o = nodeAt(el)
+  if !(o is ObjLit) { return -1 }
+  const fits: i32[] = []
+  for m in es {
+    if m >= 0 && tyAt(m) is TyObj && elemFitsTy(el, m, false, 6) {
       fits.push(m)
     }
   }
-  return listNearestMember(fits)
+  if fits.length < 2 { return if fits.length == 1 { fits[0] } else { -1 } }
+  let pick = -1
+  for m in fits {
+    if objFieldsSelect(o, m, fits) {
+      if pick >= 0 { return -1 }
+      pick = m
+    }
+  }
+  return pick
 }
 
-// Every list member of union `u` each element of array literal `ix` fits, in member order,
-// looking through `| null` and nested unions, each union once (`seen`).
-function listMembersFitting(u: i32, ix: i32, seen: i32[], out: i32[]) {
+// Whether each field value of `o` selects record `m`'s field type among `fits`' field types there.
+function objFieldsSelect(o: ObjLit, m: i32, fits: i32[]): boolean {
+  const mo = tyAt(m)
+  if !(mo is TyObj) { return false }
+  for f in o.objFields {
+    const fi = nodeAt(f)
+    if fi is FieldInit {
+      const fts: i32[] = []
+      for c in fits {
+        const co = tyAt(c)
+        if co is TyObj { fts.push(objFieldType(co, fi.fiName)) }
+      }
+      const v = parenPeelIx(fi.fiValue)
+      const sel = valueMemberOf(fts, v)
+      if sel < 0 || !tySame(sel, objFieldType(mo, fi.fiName)) { return false }
+    }
+  }
+  return true
+}
+
+// The member of `ts` value `v` lands on: a list or record literal by its parts, any other value
+// by its literal or own type (`memberOfWriteIn`).
+function valueMemberOf(ts: i32[], v: i32): i32 {
+  if nodeAt(v) is ArrayLit { return listLitMemberOf(ts, v) }
+  if objLitPlainAt(v) { return objLitMemberOf(ts, v) }
+  const lt = litTyOfExpr(v)
+  return memberOfWriteIn(ts, if lt >= 0 { lt } else { liveNodeTyOf(v) })
+}
+
+// Whether array literal `ix` is empty or holds an empty one at some depth (T3.1 refuses it alone).
+function holdsEmptyListLit(ix: i32): boolean {
+  const e = nodeAt(parenPeelIx(ix))
+  if !(e is ArrayLit) { return false }
+  if e.arrElems.length == 0 { return true }
+  for el in e.arrElems {
+    if holdsEmptyListLit(el) { return true }
+  }
+  return false
+}
+
+// Every list member of union `u` (where `fit`, only those each element of array literal `ix`
+// fits), in member order, looking through `| null` and nested unions, each union once (`seen`).
+function listMembersFitting(
+  u: i32,
+  ix: i32,
+  fit: boolean,
+  seen: i32[],
+  out: i32[],
+) {
   const d = nonNullTy(u)
   if d < 0 || i32ListHas(seen, d) { return 0 }
   seen.push(d)
@@ -12568,49 +12708,14 @@ function listMembersFitting(u: i32, ix: i32, seen: i32[], out: i32[]) {
   if t is TyUnion {
     for m in t.uMembers {
       if m >= 0 {
-        if tyAt(m) is TyArray && arrLitFitsList(ix, m, false, 6) {
+        if tyAt(m) is TyArray && (!fit || arrLitFitsList(ix, m, false, 6)) {
           if !i32ListHas(out, m) { out.push(m) }
         }
-        listMembersFitting(m, ix, seen, out)
+        listMembersFitting(m, ix, fit, seen, out)
       }
     }
   }
   return 0
-}
-
-// The member of `ms` no other is nearer than (`listElemNearer`), the first such; -1 when empty.
-function listNearestMember(ms: i32[]): i32 {
-  for a in ms {
-    let beaten = false
-    for b in ms {
-      if b != a && listElemNearer(b, a, []) { beaten = true }
-    }
-    if !beaten { return a }
-  }
-  return -1
-}
-
-// Whether list type `a`'s element is a nearer landing than `b`'s for elements that fit both
-// (spec T3.1): a number that widens losslessly to the other, or an integer beside a float; a
-// nested list by its own element, each list type once (`seen`).
-function listElemNearer(a: i32, b: i32, seen: i32[]): boolean {
-  if i32ListHas(seen, a) { return false }
-  seen.push(a)
-  const ea = nonNullTy(tyArrayElemIx(a))
-  const eb = nonNullTy(tyArrayElemIx(b))
-  if ea < 0 || eb < 0 || ea == eb { return false }
-  if tyAt(ea) is TyArray && tyAt(eb) is TyArray {
-    return listElemNearer(ea, eb, seen)
-  }
-  return numNearer(ea, eb)
-}
-
-// The list member of union `u` array literal `ix` has exactly: its own type, else the first
-// whose element type each element has, looking through `| null` and nested unions; -1 for none.
-export function listLitExactArm(u: i32, ix: i32): i32 {
-  const self = listMemberIn(u, ix, 3, 6)
-  if self >= 0 { return self }
-  return listMemberIn(u, ix, 0, 6)
 }
 
 // The type node `ix` has: the instance's where an elaboration re-checks it, else the program's.
@@ -12621,8 +12726,8 @@ function liveNodeTyOf(ix: i32): i32 {
   return nodeTyIxOf(ix)
 }
 
-// One pass of `listLitUnionArm`: `mode` 3 asks for the literal's own type, 0 a member its
-// elements have exactly, 1 one they fit, 2 any.
+// A list member of union `u` array literal `ix` fits: `mode` 0 one its elements have exactly, 1 one
+// they fit; -1 for none. A test, not a choice.
 function listMemberIn(u: i32, ix: i32, mode: i32, depth: i32): i32 {
   const d = nonNullTy(u)
   if depth <= 0 || d < 0 { return -1 }
@@ -12631,31 +12736,11 @@ function listMemberIn(u: i32, ix: i32, mode: i32, depth: i32): i32 {
   for m in t.uMembers {
     if m >= 0 {
       if tyAt(m) is TyArray {
-        if (
-          mode == 2
-          || ((mode == 3 || mode == 0) && tyEq(liveNodeTyOf(parenPeelIx(ix)), m))
-        ) {
-          return m
-        }
-        if mode != 3 && arrLitFitsList(ix, m, mode == 0, depth) { return m }
+        if mode == 0 && tyEq(liveNodeTyOf(parenPeelIx(ix)), m) { return m }
+        if arrLitFitsList(ix, m, mode == 0, depth) { return m }
       }
       const inner = listMemberIn(m, ix, mode, depth - 1)
       if inner >= 0 { return inner }
-    }
-  }
-  return -1
-}
-
-// The list member of `ms` that array literal `ix` has exactly: its own type, else the first whose
-// element type each element has; -1 for none.
-export function listLitExactMember(ms: i32[], ix: i32): i32 {
-  const own = nodeTyIxOf(parenPeelIx(ix))
-  for m in ms {
-    if m >= 0 && tyAt(m) is TyArray && tyEq(own, m) { return m }
-  }
-  for m in ms {
-    if m >= 0 && tyAt(m) is TyArray && arrLitFitsList(ix, m, true, 6) {
-      return m
     }
   }
   return -1
@@ -12667,39 +12752,67 @@ function arrLitFitsList(ix: i32, m: i32, exact: boolean, depth: i32): boolean {
   const e = nodeAt(parenPeelIx(ix))
   const w = tyAt(m)
   if depth <= 0 || !(e is ArrayLit) || !(w is TyArray) { return false }
-  const we = nonNullTy(tyElemOf(w))
   for el0 in e.arrElems {
     const sp = nodeAt(el0)
-    const el = if sp is Spread { sp.spdArg } else { parenPeelIx(el0) }
-    const want = if sp is Spread { m } else { tyElemOf(w) }
-    const own = liveNodeTyOf(el)
-    if (
-      !(sp is Spread)
-      && nodeAt(el) is ArrayLit
-      && we >= 0
-      && tyAt(we) is TyArray
-    ) {
-      if !arrLitFitsList(el, we, exact, depth - 1) { return false }
-    } else if (
-      !(sp is Spread)
-      && nodeAt(el) is ArrayLit
-      && we >= 0
-      && tyAt(we) is TyUnion
-    ) {
-      if listMemberIn(we, el, if exact { 0 } else { 1 }, depth - 1) < 0 {
+    if sp is Spread {
+      const own = liveNodeTyOf(sp.spdArg)
+      if !(own >= 0 && (if exact { tyEq(own, m) } else { assignable(own, m) })) {
         return false
       }
-    } else {
-      const lt = if sp is Spread { -1 } else { litTyOfExpr(el) }
-      const viaLit = lt >= 0
-        && assignable(lt, want)
-        && (!exact || tyIsLitUnion(want))
-      const viaOwn = own >= 0
-        && (if exact { tyEq(own, want) } else { assignable(own, want) })
-      if !viaLit && !viaOwn { return false }
+    } else if !elemFitsTy(parenPeelIx(el0), tyElemOf(w), exact, depth) {
+      return false
     }
   }
   return true
+}
+
+// Whether element `el` fits `want`: a list literal by `arrLitFitsList` one level down (into a
+// union, some list member of it), a record literal field by field into a record, any other value
+// by its literal or own type, equal to it where `exact`.
+function elemFitsTy(el: i32, want: i32, exact: boolean, depth: i32): boolean {
+  const we = nonNullTy(want)
+  const en = nodeAt(el)
+  if en is ArrayLit && we >= 0 && tyAt(we) is TyArray {
+    return arrLitFitsList(el, we, exact, depth - 1)
+  }
+  if en is ArrayLit && we >= 0 && tyAt(we) is TyUnion {
+    return listMemberIn(we, el, if exact { 0 } else { 1 }, depth - 1) >= 0
+  }
+  const wo = if we >= 0 { tyAt(we) } else { null }
+  if en is ObjLit && wo is TyObj && objLitFieldsPlain(en) && depth > 0 {
+    if en.objFields.length != wo.objFieldNames.length { return false }
+    for f in en.objFields {
+      const fi = nodeAt(f)
+      const ft = if fi is FieldInit { objFieldType(wo, fi.fiName) } else { -1 }
+      if ft < 0
+        || !elemFitsTy(parenPeelIx(fieldValueOf(f)), ft, exact, depth - 1) {
+        return false
+      }
+    }
+    return true
+  }
+  const lt = litTyOfExpr(el)
+  const own = liveNodeTyOf(el)
+  const viaLit = lt >= 0
+    && assignable(lt, want)
+    && (!exact || tyIsLitUnion(want))
+  const viaOwn = own >= 0
+    && (if exact { tyEq(own, want) } else { assignable(own, want) })
+  return viaLit || viaOwn
+}
+
+// Whether record literal `o` spells every field as `name: value` (no spread or shorthand).
+function objLitFieldsPlain(o: ObjLit): boolean {
+  for f in o.objFields {
+    if !(nodeAt(f) is FieldInit) { return false }
+  }
+  return o.objFields.length > 0
+}
+
+// The value node of plain field `f`.
+function fieldValueOf(f: i32): i32 {
+  const fi = nodeAt(f)
+  return if fi is FieldInit { fi.fiValue } else { -1 }
 }
 
 // Whether `src` is a `null[]` element: a list literal's element, a `push`, `unshift` or `insert`
@@ -13333,7 +13446,10 @@ export function litSetMeetTy(obj: i32, chk: i32): i32 {
 // no primitive or a brand (no literal's base, T10.2), when it is already a variant, or when no
 // literal member has it as its base.
 export function litBaseMeetTy(obj: i32, chk: i32): i32 {
-  if obj < 0 || chk < 0 || !(tyAt(chk) is TyPrim) || nomNameOfTy(chk) != "" {
+  if obj < 0
+    || chk < 0
+    || !(tyAt(chk) is TyPrim)
+    || newBrandName(nomNameOfTy(chk)) {
     return -1
   }
   let base = obj
@@ -13396,11 +13512,12 @@ export function tyTestMeet(obj: i32, chk: i32): i32 {
     if f == TT_PARTLY { return -1 }
     if f == TT_COVERED { keep.push(m) }
     // A member each of whose values is a member `c` of `chk` and the reverse is `c` itself to the
-    // test. A read-only view keeps its marks: the test narrows to it, never to `chk`.
+    // test. A read-only view keeps its marks, and a brand its name: the test narrows to it.
     let own = false
     for c in cms {
       own = own
         || !tyReadViewOf(m, c)
+        && nomNameOfTy(m) == nomNameOfTy(c)
         && (tyTestIsMember(m, c)
         || tySame(m, c)
         || f == TT_COVERED && assignable(c, m))
@@ -13747,25 +13864,56 @@ export function fnUnionArmAmbiguous(x: i32, dstTy: i32): i32 {
   return 1
 }
 
+// -2 where lambda literal `x`, delivered to function union `dstTy`, has a parameter its
+// declaration left a hole (no arm selected it, T8.3), so no arm can be chosen; -4 otherwise.
+// Reached only quietly: the real pass refuses that lambda at `fnUnionArmAmbiguous`.
+export function lamUnionArm(x: i32, dstTy: i32): i32 {
+  const nx = parenPeelIx(x)
+  const f = if nx >= 0 && nx < P.nodes.length { nodeAt(nx) } else { null }
+  if !(f is FuncDecl) || f.fnName != "" { return -4 }
+  if lamArmsTaking(nonNullTy(dstTy), f).length == 0 { return -4 }
+  for pi in f.fnParams {
+    const pt = nodeTyOf(pi)
+    const pv = if pt >= 0 { tyAt(pt) } else { null }
+    if pv is TyVar && pv.tvKind == "hole" { return -2 }
+  }
+  return -4
+}
+
 // The function arms of union `t` a lambda literal `lam` could be built at, in member order: those
 // of its arity whose parameter types each annotated parameter takes and whose result an annotated
 // result fits. An un-annotated body is typed by the arm it is built at, so it selects none.
 function lamArmsTaking(t: i32, lam: FuncDecl): i32[] {
+  const ps: i32[] = []
+  for p in lam.fnParams {
+    const pn = nodeAt(p)
+    ps.push(if pn is Param && pn.parType >= 0 { nodeTyOf(p) } else { -1 })
+  }
+  return fnArmsTaking(
+    t,
+    ps,
+    if lam.fnRet >= 0 { nodeTyOf(lam.fnRet) } else { -1 },
+  )
+}
+
+// The function members of union `t0` (through `| null`) with `ps.length` parameters whose parameter types each typed
+// `ps` entry takes and whose result a typed `rt` fits (-1 entries are open), in member order.
+export function fnArmsTaking(t0: i32, ps: i32[], rt: i32): i32[] {
   const out: i32[] = []
+  const t = nonNullTy(t0)
   const d = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
   if !(d is TyUnion) { return out }
   for m in d.uMembers {
     const mf = if m >= 0 { tyAt(m) } else { null }
-    if mf is TyFunc && mf.fnParamTypes.length == lam.fnParams.length {
+    if mf is TyFunc && mf.fnParamTypes.length == ps.length {
       let takes = true
       let i = 0
-      while i < lam.fnParams.length {
-        const pn = nodeAt(lam.fnParams[i])
-        const pt = if pn is Param && pn.parType >= 0 { nodeTyOf(lam.fnParams[i]) } else { -1 }
-        if pt >= 0 && !assignable(mf.fnParamTypes[i], pt) { takes = false }
+      while i < ps.length {
+        if ps[i] >= 0 && !assignable(mf.fnParamTypes[i], ps[i]) {
+          takes = false
+        }
         i = i + 1
       }
-      const rt = if lam.fnRet >= 0 { nodeTyOf(lam.fnRet) } else { -1 }
       if rt >= 0 && !assignable(rt, mf.fnRet) { takes = false }
       if takes { out.push(m) }
     }

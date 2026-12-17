@@ -9,6 +9,7 @@ import {
   FuncDecl,
   Ident,
   IfStmt,
+  ImportDecl,
   IsExpr,
   MatchExpr,
   P,
@@ -18,7 +19,7 @@ import {
   nodeChildrenPush,
 } from "./ast"
 import { recArgRepNote, recArgRepOf } from "./check_rec_rows"
-import { cwIxCoveredLen, cwIxParent } from "./check_write_scan"
+import { cwIxCoveredLen, cwIxParent, cwIxWant } from "./check_write_scan"
 import { nodeTyIxAtFrame, nodeTyIxOf } from "./check_node_tys"
 import { parenPeelIx } from "./check_places"
 import {
@@ -29,8 +30,13 @@ import {
   tyIsPrimUnion,
   tySame,
 } from "./check_types"
-import { identDeclOf } from "./symbols"
+import { identDeclOf, nodePruned } from "./symbols"
 import { i32ListIndexOf } from "./listutil"
+import { LIVE_AT_PIN, liveDeadOf, livePinVerdictFn } from "./inst_live"
+import { TEST_MAYBE } from "./check_elab_cap"
+import { isPatTyIxOf } from "./check_list_union"
+import { joinIsVerdictFn } from "./check_relate_core"
+import { lazyHeldFns, lazyHeldUsesOf, lazyRelease } from "./lazy_check"
 import { tyIsValuePrim } from "./tyquery"
 
 const UNION_INST_CAP = 200
@@ -43,12 +49,20 @@ let unionInstNames: {[string]: i32} = Map()
 let unionInstAny = false
 // The callees of the candidates `unionInstNote` judges.
 let candFns: {[i32]: i32} = Map()
+// The members each call of a held function pins its parameters at, read by `memberPinVerdict`.
+let pinPars: i32[] = []
+let pinTys: i32[] = []
+
+// Whether union `u`'s arms store its `members` (emit's `unionArmsStoreMembers`).
+export type ArmsTest = (u: i32, members: i32[]) => boolean
+
+// Emit's arms test, which the driver installs before the lazy check runs (`unionBankArmsSet`).
+let bankArmsFn: ArmsTest = bankArmsNone
+function bankArmsNone(_u: i32, _m: i32[]): boolean { return false }
+export function unionBankArmsSet(f: ArmsTest) { bankArmsFn = f }
 
 // Notes every such argument (`recArgRepNote`); `on` is the build's optimisation switch.
-export function unionInstNote(
-  on: boolean,
-  armsStoreMembers: (u: i32, members: i32[]) => boolean,
-) {
+export function unionInstNote(on: boolean, armsStoreMembers: ArmsTest) {
   unionInstParams = Map()
   unionInstNames = Map()
   unionInstAny = false
@@ -71,11 +85,12 @@ export function unionInstNote(
   // The candidates: a tag-tested annotated parameter some direct call hands one member of a
   // union the copy can decide by the rep alone. Most programs have none and stop here.
   const cand: {[i32]: i32} = Map()
+  const none: {[i32]: i32} = Map()
   candFns = Map()
   ix = 0
   while ix < P.nodes.length {
     const c = nodeAt(ix)
-    if c is Call { noteCall(c, tested, cand, armsStoreMembers, false) }
+    if c is Call { noteCall(c, tested, none, cand, armsStoreMembers, false) }
     ix = ix + 1
   }
   if cand.length == 0 { return 0 }
@@ -88,7 +103,7 @@ export function unionInstNote(
   while ix < P.nodes.length {
     const c = nodeAt(ix)
     if c is Call && !callOverCap(c, size) {
-      noteCall(c, tested, out, armsStoreMembers, true)
+      noteCall(c, tested, out, out, armsStoreMembers, true)
     }
     ix = ix + 1
   }
@@ -163,8 +178,9 @@ function noteDecl(m: {[i32]: i32}, x: i32) {
 function noteCall(
   c: Call,
   tested: {[i32]: i32},
+  excluded: {[i32]: i32},
   marks: {[i32]: i32},
-  armsStoreMembers: (u: i32, members: i32[]) => boolean,
+  armsStoreMembers: ArmsTest,
   note: boolean,
 ) {
   if c.callFn < 0 { return 0 }
@@ -178,38 +194,19 @@ function noteCall(
   let i = 0
   while i < c.callArgs.length && i < f.fnParams.length {
     const par = f.fnParams[i]
-    const pn = nodeAt(par)
     const x = parenPeelIx(c.callArgs[i])
-    const pt = nodeTyIxOf(par)
-    const m = exactMemberOf(pt, nodeTyIxOf(x))
-    if (
-      pn is Param
-      && pn.parType >= 0
-      && pn.parRest == 0
-      && tested.has(par)
-      && !(note && marks.has(par))
-      && unionInstArgFree(x, m)
-    ) {
-      const pu = if pt >= 0 && pt < T.tys.length { tyAt(pt) } else { null }
-      if (
-        m >= 0
-        && pu is TyUnion
-        && tyIsPrimUnion(pt)
-        && armsStoreMembers(pt, pu.uMembers)
-      ) {
-        // The rep layer is asked only of such a union: a record member's rep asked before the
-        // elaboration would be fixed early.
-
-        if note {
-          recArgRepNote(x, fd, m)
-          unionInstAny = true
-          unionInstParams[par] = i
-          unionInstNames[pn.parName] = 1
-        } else {
-          marks[par] = 1
-          candFns[fd] = 1
-        }
-      }
+    const m = pinMemberOf(par, x, tested, excluded, armsStoreMembers)
+    // The rep layer is asked only of such a union: a record member's rep asked before the
+    // elaboration would be fixed early.
+    if m >= 0 && note {
+      recArgRepNote(x, fd, m)
+      unionInstAny = true
+      unionInstParams[par] = i
+      const pn = nodeAt(par)
+      if pn is Param { unionInstNames[pn.parName] = 1 }
+    } else if m >= 0 {
+      marks[par] = 1
+      candFns[fd] = 1
     }
     i = i + 1
   }
@@ -324,4 +321,188 @@ function inValuedIfArm(x: i32): boolean {
 function unionInstArgFree(x: i32, m: i32): boolean {
   const r = recArgRepOf(x)
   return r < 0 || m >= 0 && tySame(r, m)
+}
+
+// Whether `par` is an annotated, non-rest parameter, named `name` unless `name` is "".
+function annotParamNamed(par: i32, name: string): boolean {
+  const pn = nodeAt(par)
+  if !(pn is Param) || pn.parType < 0 || pn.parRest != 0 { return false }
+  return name == "" || pn.parName == name
+}
+
+// Whether function `d` may be instanced at a member of a tag-tested annotated parameter, so the
+// lazy check holds its body's references until its uses settle (lazy-check.md, demand by union
+// instance): a non-generic function of at most `UNION_INST_CAP` nodes that tests one by `is`,
+// told by name before the binder runs; the settle judges it on checked facts.
+export function unionHoldsBody(d: i32): boolean {
+  const f = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  if !(f is FuncDecl) || f.fnTyParams.length > 0 || f.fnBody < 0 {
+    return false
+  }
+  let any = false
+  for par in f.fnParams {
+    if annotParamNamed(par, "") { any = true }
+  }
+  if !any { return false }
+  const stack: i32[] = [f.fnBody]
+  let count = 0
+  let tests = false
+  while stack.length > 0 {
+    const x = stack.pop()
+    if x < 0 || x >= P.nodes.length { continue }
+    count = count + 1
+    if count > UNION_INST_CAP { return false }
+    const n = nodeAt(x)
+    if n is IsExpr {
+      const o = nodeAt(parenPeelIx(n.isObj))
+      if o is Ident {
+        for par in f.fnParams {
+          if annotParamNamed(par, o.identName) { tests = true }
+        }
+      }
+    }
+    nodeChildrenPush(x, stack)
+  }
+  return tests
+}
+
+// Releases the references held in each held function's body that some use may reach: all of them
+// unless every use is a direct call, else those live at the members some call pins (the check's
+// half of `unionInstNote`, asking emit's `armsStoreMembers`). Runs when the drain empties; true
+// when it released any.
+export function unionBankSettle(): boolean {
+  const armsStoreMembers = bankArmsFn
+  pinPars = []
+  pinTys = []
+  let any = false
+  for fd in lazyHeldFns() {
+    const dead = unionBankDeadOf(fd, armsStoreMembers)
+    if lazyRelease(fd, dead) { any = true }
+  }
+  return any
+}
+
+// The nodes of held function `fd`'s body no use of `fd` reaches, or none.
+function unionBankDeadOf(
+  fd: i32,
+  armsStoreMembers: ArmsTest,
+): {[i32]: boolean} {
+  const none: {[i32]: boolean} = Map()
+  const f = nodeAt(fd)
+  if !(f is FuncDecl) { return none }
+  cwIxWant()
+  const lim = cwIxCoveredLen()
+  // The callee half: the parameters a read or write rules out, judged once.
+  const cand: {[i32]: i32} = Map()
+  for par in f.fnParams { cand[par] = 1 }
+  const operands: {[i32]: i32} = Map()
+  const tested: {[i32]: i32} = Map()
+  const walk: i32[] = [f.fnBody]
+  while walk.length > 0 {
+    const x = walk.pop()
+    if x < 0 || x >= P.nodes.length { continue }
+    const n = nodeAt(x)
+    if n is IsExpr {
+      operands[parenPeelIx(n.isObj)] = 1
+      noteDecl(tested, n.isObj)
+    } else if n is MatchExpr {
+      operands[parenPeelIx(n.matchScrut)] = 1
+      noteDecl(tested, n.matchScrut)
+    }
+    nodeChildrenPush(x, walk)
+  }
+  const size: {[i32]: i32} = Map()
+  const out: {[i32]: i32} = Map()
+  judgeCallee(fd, cand, operands, size, out)
+  if (size[fd] ?? UNION_INST_CAP + 1) > UNION_INST_CAP { return none }
+  let dead: {[i32]: boolean} = Map()
+  let first = true
+  for site in lazyHeldUsesOf(fd) {
+    if nodePruned(site) || site >= lim { return none }
+    const c = cwIxParent[site]
+    const cn = if c >= 0 && c < lim { nodeAt(c) } else { null }
+    // An import names the function and calls nothing.
+    if cn is ImportDecl { continue }
+    if !(cn is Call) || parenPeelIx(cn.callFn) != site { return none }
+    if !(nodeAt(site) is Ident) || identDeclOf(site) != fd { return none }
+    for nm in cn.callArgNames {
+      if nm != "" { return none }
+    }
+    pinPars = []
+    pinTys = []
+    let i = 0
+    while i < cn.callArgs.length && i < f.fnParams.length {
+      const par = f.fnParams[i]
+      const m = pinMemberOf(
+        par,
+        parenPeelIx(cn.callArgs[i]),
+        tested,
+        out,
+        armsStoreMembers,
+      )
+      // The bank reads an `is` verdict at the pin only over value primitives.
+      if m >= 0 && membersValuePrim(nodeTyIxOf(par)) {
+        pinPars.push(par)
+        pinTys.push(m)
+      }
+      i = i + 1
+    }
+    if pinPars.length == 0 { return none }
+    const was = livePinVerdictFn
+    livePinVerdictFn = memberPinVerdict
+    const d = liveDeadOf(f.fnBody, -1, LIVE_AT_PIN)
+    livePinVerdictFn = was
+    if first {
+      dead = d
+      first = false
+    } else {
+      const both: {[i32]: boolean} = Map()
+      for k in dead.keys() {
+        if d[k] ?? false { both[k] = true }
+      }
+      dead = both
+    }
+  }
+  return dead
+}
+
+// Whether every member of union `u` is a value primitive.
+function membersValuePrim(u: i32): boolean {
+  const pu = tyAt(u)
+  if !(pu is TyUnion) { return false }
+  for m in pu.uMembers {
+    if !tyIsValuePrim(m) { return false }
+  }
+  return true
+}
+
+// The member argument `x` pins parameter `par` at, or -1: a tag-tested annotated parameter not in
+// `excluded`, an argument free to copy, and a primitive union whose arms store its members. Emit's
+// instance (`noteCall`) and the lazy bank (`unionBankDeadOf`) both ask it, so they pin alike.
+function pinMemberOf(
+  par: i32,
+  x: i32,
+  tested: {[i32]: i32},
+  excluded: {[i32]: i32},
+  armsStoreMembers: ArmsTest,
+): i32 {
+  const pn = nodeAt(par)
+  if !(pn is Param) || pn.parType < 0 || pn.parRest != 0 { return -1 }
+  if !tested.has(par) || excluded.has(par) { return -1 }
+  const pt = nodeTyIxOf(par)
+  const m = exactMemberOf(pt, nodeTyIxOf(x))
+  if m < 0 || !unionInstArgFree(x, m) { return -1 }
+  const pu = if pt >= 0 && pt < T.tys.length { tyAt(pt) } else { null }
+  if !(pu is TyUnion) || !tyIsPrimUnion(pt) { return -1 }
+  return if armsStoreMembers(pt, pu.uMembers) { m } else { -1 }
+}
+
+// An `is` test's verdict with its operand, a pinned parameter, at the member the call pins.
+function memberPinVerdict(ix: i32, _k: i32): i32 {
+  const n = nodeAt(ix)
+  if !(n is IsExpr) || n.isFit >= 0 { return TEST_MAYBE }
+  const q = i32ListIndexOf(pinPars, identDeclOf(parenPeelIx(n.isObj)))
+  const alt = isPatTyIxOf(ix)
+  if q < 0 || alt < 0 { return TEST_MAYBE }
+  return joinIsVerdictFn(ix, n.isObj, pinTys[q], alt, n.isVariant)
 }
