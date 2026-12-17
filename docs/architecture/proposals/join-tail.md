@@ -56,8 +56,10 @@ deliver the leaf. No leaf keeps its own copy of a fact a join recorded.
   delivery and a fold's steps read). A box delivery of a node also writes nodes past it, its exits
   (`boxExitsStamp`) and its parts (`boxPartsStamp`), which a term's fold of that node does not;
   `jtLink` records per join the nodes of its tail that do (`jtReach`, decided by `boxReaches` from
-  the sources those writers read), and a term at a union makes their writes when it is recorded,
-  each after its node folds the term.
+  the sources those writers read, when the join is linked), and a term at a union makes their
+  writes when it is recorded; each node written settles first (`boxTyStampOne`). The list taken at
+  link stands because a loop's exits (`lpExitsSet`) and a read's parts are written when that node
+  is checked, before any join enclosing it is delivered.
 - **Flattening**: `valueTailSplit`, `valueTailLeaves`, `tailValueLeaves`, `castTailLeaves` and
   `compiler/check_unconsumed.vl:joinLeavesOf` become readers that flatten by composing `joinTail`.
   No second traversal exists.
