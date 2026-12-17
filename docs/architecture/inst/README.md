@@ -41,7 +41,7 @@ define an instance.
   types, a parameter the body calls by name enters the key as the functions its argument may be
   (a called-member entry `~f.<i>`, `compiler/elab_fn_id.vl:idCalledEntries`; a forwarded parameter
   reads the enclosing key's entry), so one key, and one slot, holds one called class. A template
-  that holds a per-instance pick, encloses a function that does, or calls a function keyed so
+  that holds a per-instance pick, encloses a function that does, or names a function keyed so
   (the closure `compiler/ov_pick.vl:ovPickOf` reads) keys instances by its pins' checker types,
   because two same-shape records from different modules can carry different type-bound members,
   and one caller instance shared by two declared types calls one callee instance for both. A key binds no derived hole that the entries it keeps evaluate to the
@@ -746,6 +746,9 @@ diagnostics, reported under the gate its re-check's are.
 
 ## Prevents by construction
 
+A caller instance shared by two declared types of one layout, calling one callee instance for
+both, so that callee's per-type pick runs at the wrong type.
+
 A reader of a node's type at an instance getting the template's open type, another instance's
 type, or a join over every instance; a delivery or result position read at the frame's binding of
 a variable its call instantiates; and a template node whose type a parameter decides recorded
@@ -1187,6 +1190,14 @@ template's type is not every instance's (legacy below), beside its co-producer
   scrutinee's type, as the brand rule's is, with INST I3.
 - The instance states S7.2's kinds as `compiler/check_match.vl:matchScrutKindOk`, beside the
   template's dispatch in `checkMatchExprAtScrut`; one predicate once that dispatch reads it.
+- A compound or postfix index operator on a type parameter (`v[i] += 3`, `s += v[i]`) lowers
+  from the template's shared node, which names one declaration, so at two declared types of one
+  layout the keyed-apart instances are refused at emit. Removed when the monomorphizer resolves an
+  operator per instance at a compound index's read and write as it does at a plain one.
+- A function value read inside an instance and handed to a higher-order generic is keyed by that
+  callee's called-member entry, which spells no declared type, so the two declared types'
+  instances of a pick-holding function share one value instance. Removed when a called-member
+  entry spells the declared type of a pick-holding member, as `elabKeyOf` does for a binding.
 - T10.2's brand rule at an instance key is reported only once the program otherwise checks, since
   the keys are enumerated at elaboration. A key judges a union only where its chain of enclosing instances binds every parameter it names,
   so a nested generic called through a value that escapes its encloser is not judged. A declared generic's default key at an unwritten empty list is a guess, which
