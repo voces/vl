@@ -343,6 +343,8 @@ import {
   identAuditDrop,
   identDeclOf,
   identSet,
+  nodePruned,
+  pruneBodyRead,
 } from "./symbols"
 import { isNeverTy, isVoidTy, tyHasTyVar } from "./tyquery"
 
@@ -461,6 +463,9 @@ export function checkTailArmsAgainst(ix: i32, ret: i32) {
 // the hoisted `TyFunc` in place so every caller sees it. A base-case-less cycle has nothing to latch onto and reports "cannot infer a return type".
 export function checkFuncDeclNode(n: FuncDecl, fnIx: i32) {
   // No `break` crosses a function boundary, so the body's loops start a fresh base.
+  // A pruned body is read only once a demand unprunes it (lazy-check.md).
+  if n.fnBody >= 0 && nodePruned(n.fnBody) { return 0 }
+  pruneBodyRead(fnIx)
   const lpSaved = lpBase
   lpBaseSet(lpLabels.length)
   let r = 0
@@ -678,6 +683,19 @@ function settleBefore(n: FuncDecl, fnIx: i32, nested: boolean) {
   if nested { inferGroupFixpoint(group, true) } else { settleOne(fnIx, false) }
   quietRunEnd(run)
   quietRunDrop(run, RB_RETURNS, "settleBefore")
+  return 0
+}
+
+// The prologue of an eager check of function declaration `fnIx` (its parameters, their defaults,
+// a `self` parameter's receiver, its return), recording their types, without reading its body.
+export function fnDeclResolveSig(n: FuncDecl, fnIx: i32) {
+  const mode = fnDeclRetMode(n, fnIx)
+  const paramTys: i32[] = []
+  const paramCollapsed: boolean[] = []
+  fnDeclResolveParams(n, fnIx, n.fnParams, paramTys, paramCollapsed)
+  checkParamDefaults(n, n.fnParams, paramTys)
+  fnDeclCheckSelfParam(n, fnIx, n.fnParams, paramTys)
+  fnDeclResolveRet(n, fnIx, mode.inferring, paramTys)
   return 0
 }
 

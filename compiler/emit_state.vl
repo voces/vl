@@ -127,7 +127,7 @@ export function fnIsDead(fe: i32): boolean {
 function fnDeadNote(fe: i32) {
   if fnDeadAsked < 0 {
     fnDeadAsked = fe
-    fnDeadAskedBy = emitCurFnIx
+    fnDeadAskedBy = fc.fnIx
   }
   return 0
 }
@@ -401,21 +401,11 @@ export let emitSoftMsg = ""
 // The node `emitSoftMsg`'s refusal is anchored at, or -1.
 export let emitSoftAt = -1
 export let emitErr = ""
-// The AST node the emit failure is anchored to, or -1 for a positionless
-// (module-level) failure. `emitFuncCode` sets `emitCurFnIx` to the `FuncDecl` it is
-// lowering; `emitFail` snapshots it into `emitErrAt` on the first failure, so the
-// diagnostic points at the failing function's declaration.
-export let emitCurFnIx = -1
-// The `fnStmts` position of `emitCurFnIx`, set as one pair with it from
-// `emitCodeSection`'s loop index, so `fnStmtsPosOf` answers without scanning. Exact
-// because `fnStmts` is not written between the pair being set and the body
-// finishing, and holds each node at most once — the loop position IS the scan's answer.
-export let emitCurFnPos = -1
 // The unit position (`ir_fnrep.vl:startPosOf`) of the start body being built or emitted, which
 // frame -1 names no further; -2 outside one.
 export let emitCurStartPos = -2
 // The top-level statement (or global initializer) the synthetic start function is
-// lowering, or -1 outside it. `emitFail` prefers it over `emitCurFnIx`: the start
+// lowering, or -1 outside it. `emitFail` prefers it over `fc.fnIx`: the start
 // function has no `FuncDecl` to name, and the function cursor still points at the
 // last user body lowered — a diagnostic on the wrong function, not a missing one.
 export let emitCurStmtIx = -1
@@ -757,13 +747,21 @@ export let collectByNode = 0
 // set once by `scanExprArmLocals`; with none, the collect walk skips every expression.
 export let exprArmLocalsAny = false
 // The emitter's state for the one function body being laid out and lowered. Every frame builder
-// starts it with `fnCtxFresh()`, so no cursor or flag outlives its function.
+// starts it with `fnCtxFresh`, so no cursor or flag outlives its function.
 export type FnCtx = {
+  // The `FuncDecl` being lowered and its `fnStmts` position, or -1 outside a body. `emitFail`
+  // snapshots `fnIx`, so a failure raised in the body anchors at its declaration.
+  fnIx: i32,
+  fnPos: i32,
   // Lexical scope stack: VL `let`s are block-scoped and wasm locals are not, so each live binding
   // pairs (name, slot); `scopeFrames` marks the length at frame entry so a pop truncates back.
   scopeNames: string[],
   scopeSlots: i32[],
   scopeFrames: i32[],
+  // The stack's name index: per entry, the position of the next-outer live binding of the same
+  // name (-1 for none), and per name the position of its innermost one (D2181).
+  scopePrevSame: i32[],
+  scopeTopOf: {[string]: i32},
   // The declared-local cursor: the emit walk visits `LetDecl`s in `collectLocals`' pre-order, so
   // the n-th one emitted owns slot n without a name lookup that could find an outer binding.
   emitLetCursor: i32,
@@ -798,11 +796,15 @@ export type FnCtx = {
   fbRetExtra: i32[],
 }
 
-export function fnCtxFresh(): FnCtx {
+export function fnCtxFresh(fnIx: i32, fnPos: i32): FnCtx {
   return {
+    fnIx: fnIx,
+    fnPos: fnPos,
     scopeNames: [],
     scopeSlots: [],
     scopeFrames: [],
+    scopePrevSame: [],
+    scopeTopOf: Map(),
     emitLetCursor: 0,
     ctrlDepth: 0,
     loopContDepth: [],
@@ -824,28 +826,24 @@ export function fnCtxFresh(): FnCtx {
   }
 }
 
-export let fc: FnCtx = fnCtxFresh()
+export let fc: FnCtx = fnCtxFresh(-1, -1)
 
-// The stack's name index: per entry, the position of the next-outer live binding of the same
-// name (-1 for none), and per name the position of its innermost one. A reset that reassigns
-// the stack leaves both stale, so every read is validated against `fc.scopeNames` (D2181).
-const scopePrevSame: i32[] = []
-const scopeTopOf: {[string]: i32} = Map()
+// Empties the scope stack and its name index together, so no index entry outlives its binding.
+export function scopeStackClear() {
+  fc.scopeNames = []
+  fc.scopeSlots = []
+  fc.scopeFrames = []
+  fc.scopePrevSame = []
+  fc.scopeTopOf = Map()
+}
 
 // The stack position of `name`'s innermost live binding, or -1.
-function scopeLivePos(name: string): i32 {
-  if fc.scopeNames.length == 0 { return -1 }
-  const p = scopeTopOf[name] ?? -1
-  if p < 0 || p >= fc.scopeNames.length { return -1 }
-  if fc.scopeNames[p] != name { return -1 }
-  return p
-}
+function scopeLivePos(name: string): i32 { return fc.scopeTopOf[name] ?? -1 }
 
 // Push the binding (`name`, `slot`) onto the stack, keeping the name index. Returns 0.
 export function scopeStackPush(name: string, slot: i32) {
-  while scopePrevSame.length > fc.scopeNames.length { scopePrevSame.pop() }
-  scopePrevSame.push(scopeLivePos(name))
-  scopeTopOf[name] = fc.scopeNames.length
+  fc.scopePrevSame.push(scopeLivePos(name))
+  fc.scopeTopOf[name] = fc.scopeNames.length
   fc.scopeNames.push(name)
   fc.scopeSlots.push(slot)
   return 0
@@ -855,13 +853,10 @@ export function scopeStackPush(name: string, slot: i32) {
 export function scopeStackPop() {
   const k = fc.scopeNames.length - 1
   if k < 0 { return 0 }
-  const name = fc.scopeNames[k]
-  let prev = -1
-  if k < scopePrevSame.length { prev = scopePrevSame[k] }
-  scopeTopOf[name] = prev
+  fc.scopeTopOf[fc.scopeNames[k]] = fc.scopePrevSame[k]
   fc.scopeNames.pop()
   fc.scopeSlots.pop()
-  while scopePrevSame.length > fc.scopeNames.length { scopePrevSame.pop() }
+  fc.scopePrevSame.pop()
   return 0
 }
 
@@ -2983,12 +2978,12 @@ function fnPosPut(pos: i32[], stamp: i32[], ix: i32, at: i32) {
 }
 
 // The `fnStmts` position of the `FuncDecl` at arena index `fnIx`, or -1. The function
-// `emitCodeSection` is lowering answers from `emitCurFnPos`; any other from
+// `emitCodeSection` is lowering answers from `fc.fnPos`; any other from
 // `fnStmtsIndexOf`, which serves the scan below's answer. The scan runs only for a negative
 // `fnIx` when some slot holds a negative entry.
 export function fnStmtsPosOf(fnIx: i32) {
   if fnIx >= 0 && fnIx == instInlFnIx { return instInlFnPos }
-  if fnIx >= 0 && fnIx == emitCurFnIx { return emitCurFnPos }
+  if fnIx >= 0 && fnIx == fc.fnIx { return fc.fnPos }
   const h = fnPosHeaderOf(fnIx)
   if h >= 0 { return h }
   const hit = fnStmtsIndexOf(fnIx)
