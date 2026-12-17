@@ -126,6 +126,8 @@ let reentered: Map<i32, boolean> = Map()
 let pathTable = ""
 let pathEntry = "compileSrc"
 // Functions `--path` does not walk through, comma-separated: to find the next path once one is cut.
+let markerPath = "compiler/entry.vl"
+const lifeClass: Map<string, string> = Map()
 let pathAvoid: string[] = []
 
 function die(msg: string): i32 {
@@ -580,6 +582,9 @@ function main(argv: string[]): i32 {
     if argv[ai] == "--avoid" && ai + 1 < argv.length {
       pathAvoid = argv[ai + 1].split(","); ai = ai + 1
     }
+    if argv[ai] == "--markers" && ai + 1 < argv.length {
+      markerPath = argv[ai + 1]; ai = ai + 1
+    }
     if argv[ai] == "--tsv" && ai + 1 < argv.length {
       tsvOut = argv[ai + 1]; ai = ai + 1
     }
@@ -757,15 +762,45 @@ function main(argv: string[]): i32 {
     phaseReads.push(readSet(reach(phaseRoots[p], resetStop)))
     p = p + 1
   }
-  // The query surface: every export that is not a compile entry.
-  const queryRoots: i32[] = []
-  i = 0
-  while i < exportNames.length {
-    if indexOf(ENTRIES, exportNames[i]) < 0 { queryRoots.push(exportFns[i]) }
-    i = i + 1
+  // The query surface by class (the `// life:` marker beside each export of entry.vl): `post-build`
+  // follows any compile, `lsp` follows only a check or lint entry; setup and probe(<setter>) exports
+  // are not readers of a released table.
+  const mb = readFile(markerPath)
+  if mb is IoError { return die("cannot read " + markerPath) }
+  const mt = decodeUtf8Lossy(mb)
+  if mt is Utf8Error { return die("not utf-8: " + markerPath) }
+  for ln in mt.split("\n") {
+    const at = ln.indexOf("// life: ")
+    if at < 0 { continue }
+    const nm = ln.slice(0, at).trim().replace(",", "")
+    lifeClass.set(nm, ln.slice(at + 9, ln.length).trim())
   }
-  const queryReads = readSet(reach(queryRoots, resetStop))
-  print("query surface reads " + toString(countTrue(queryReads)) + " tables")
+  const postRoots: i32[] = []
+  const lspRoots: i32[] = []
+  let qi = 0
+  while qi < exportNames.length {
+    const c = lifeClass.get(exportNames[qi]) ?? ""
+    if c == "" && exportNames[qi].startsWith("__") { qi = qi + 1; continue }
+    if c == "" {
+      return die(
+        "export "
+          + exportNames[qi]
+          + " has no `// life:` marker in "
+          + markerPath,
+      )
+    }
+    if c == "post-build" { postRoots.push(exportFns[qi]) }
+    if c == "lsp" { lspRoots.push(exportFns[qi]) }
+    qi = qi + 1
+  }
+  const queryReads = readSet(reach(postRoots, resetStop))
+  const lspReads = readSet(reach(lspRoots, resetStop))
+  print(
+    "post-build surface reads "
+      + toString(countTrue(queryReads))
+      + " tables, lsp "
+      + toString(countTrue(lspReads)),
+  )
   if whyOn {
     let h = 0
     while h < nFns {
@@ -858,7 +893,8 @@ function main(argv: string[]): i32 {
   }
   const header = ["table"]
   for e in ENTRIES { header.push(e) }
-  header.push("query")
+  header.push("post-build")
+  header.push("lsp")
   const lines = [header.join("\t")]
   const perEntryLast: i32[][] = []
   for e in ENTRIES {
@@ -913,6 +949,7 @@ function main(argv: string[]): i32 {
     const row = [tableNames[t]]
     for l in perEntryLast { row.push(phaseName(l[t])) }
     row.push(if queryReads[t] { "yes" } else { "" })
+    row.push(if lspReads[t] { "yes" } else { "" })
     lines.push(row.join("\t"))
     t = t + 1
   }
