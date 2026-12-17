@@ -76,6 +76,77 @@ export function stSeenStackPop() {
 }
 export function stSeenStackPush(v: i32) { return stSeenStack.push(v) }
 
+// One outermost `substTyDeep` call's results by type, under its bindings and nest mode, so a
+// subtree a record reaches by two paths is substituted once. `substSeenHit` is the lowest seen
+// stack index a cycle check met in the current frame: a result that met one below its own frame
+// depends on its path and is not kept.
+let substMemo: {[i32]: i32} = Map()
+let substMemoN = 0
+let substMemoNames: string[] = []
+let substMemoTys: i32[] = []
+let substMemoMode = -1
+let substSeenHit = 0
+
+// Whether the memo serves a call under bindings `bNames`/`bTys`: an outermost call starts it, and
+// a nested call under other bindings or another nest mode neither reads nor writes it.
+export function substMemoOn(bNames: string[], bTys: i32[]): boolean {
+  if stSeenStack.length == 0 {
+    if substMemoN > 0 { substMemoClear() }
+    substMemoNames = bNames
+    substMemoTys = bTys
+    substMemoMode = substNestMode
+    substSeenHit = 0
+    return true
+  }
+  if substNestMode != substMemoMode || bNames.length != substMemoNames.length {
+    return false
+  }
+  let i = 0
+  while i < bNames.length {
+    if bNames[i] != substMemoNames[i] || bTys[i] != substMemoTys[i] {
+      return false
+    }
+    i = i + 1
+  }
+  return true
+}
+
+function substMemoClear() {
+  substMemo = Map()
+  substMemoN = 0
+  return 0
+}
+
+// The kept result for type `ty`, or -2.
+export function substMemoGet(ty: i32): i32 { return substMemo.get(ty) ?? -2 }
+
+export function substMemoKeep(ty: i32, res: i32) {
+  substMemo[ty] = res
+  substMemoN = substMemoN + 1
+  return 0
+}
+
+// Notes that a cycle check met the seen stack at index `si`.
+export function substSeenAt(si: i32) {
+  if si < substSeenHit { substSeenHit = si }
+  return 0
+}
+
+// Opens a frame at stack depth `depth`; returns the enclosing frame's lowest hit, for
+// `substSeenLeave`.
+export function substSeenEnter(depth: i32): i32 {
+  const h = substSeenHit
+  substSeenHit = depth + 1
+  return h
+}
+
+// Closes a frame: returns its lowest hit and folds it into the enclosing frame's `hit0`.
+export function substSeenLeave(hit0: i32): i32 {
+  const h = substSeenHit
+  substSeenHit = if h < hit0 { h } else { hit0 }
+  return h
+}
+
 // Type-variable rows minted since the arena's reset. Every other row is minted from
 // existing ones, so while this is 0 no arena type holds a type variable.
 export let tyVarRowsMinted = 0
@@ -929,6 +1000,11 @@ function tysFirstVarOwner(tys: i32[], depth: i32): string {
 export function substReset() {
   tyVarRowsMinted = 0
   stSeenStack = []
+  substMemoClear()
+  substMemoNames = []
+  substMemoTys = []
+  substMemoMode = -1
+  substSeenHit = 0
   nestParentOfReset()
   nestEscapeMemo = Map()
   nestLoMemo = Map()
