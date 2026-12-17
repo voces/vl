@@ -80,7 +80,8 @@ lowered:
    where the lambda has one env layout. A slot is a unit of a key where it resolves to the key and
    is the key's declaration emitted. A creation capturing nothing is its declaration's unit at any
    signature (`compiler/ir_fnrep.vl:creationUnitAt`); a creation lifted into a keyed instance's
-   frame takes its declaration's key under that instance (`keyedUnitOf`), and a capturing creation
+   frame takes its declaration's key under that instance at its parameter and result types
+   (`keyedUnitOf`), and a capturing creation
    is its lambda's unit there that takes the creation's environment: one env layout, and either no
    encloser with keyed instances or a unit lifted into the same instance's frame (`sharesEnv`,
    `compiler/env_share.vl:envShareable`). "Capturing nothing" is read from the creation record, not the

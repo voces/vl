@@ -51,6 +51,11 @@ define an instance.
   (`compiler/emit_elab.vl:elabCanon`): its base's binding decides it, so a binding that repeats
   such a hole keys the same instance. A derived hole's name determines its derivation from its
   base's name, so the hole the name minted last stands for it.
+  A generic read as a value is keyed where it lands: the destination function type's parameters
+  bind first, then its result binds each variable no parameter bound (T8.3). One binder does it
+  (`compiler/check_relate_core.vl:bindGenAtSig`), read by the checker's value check, every key
+  reader and mono's instance key, so a value whose result alone names a variable is one instance
+  per destination result.
 - **The parent.** A key of a nested declaration that reads an open encloser's type variables has,
   on its parent chain (`ekParent`), an instance of that encloser, so its free names resolve at it;
   `compiler/emit_elab.vl:elabParentForAt` gives it from the demanding frame's chain. A call
