@@ -148,9 +148,9 @@ Complete programs, their output, the refusals and what each call compiles to:
     (`compiler/check_shape_discharge.vl:testKey`), the key the re-check (`elabShapeKey`) and the
     IR builder (`elabKeyAt`) reach from the copy's;
   - the test-at-key fact for a value test `x is X` whose `x` has a type parameter's type, and for
-    a value test whose pattern names an `infer` name or a walk name (`v is F`, `null is F`), which
-    only a shape function has, so that a type test and a value test over the same name have one
-    decider. The IR builder reads this fact for such a node, and no legacy constant-`is` fold
+    a value test whose pattern names an `infer` name or a walk name (`v is F`, `null is F`; the IR
+    builder does not lower a walk name's yet), which only a shape function has, so that a type
+    test and a value test over the same name have one decider. The IR builder reads this fact for such a node, and no legacy constant-`is` fold
     runs on a node that has one;
   - not the value test whose pattern is a type parameter, nor the brand-beside-base refusal
     (T10.2) of a template union at an instance: those arise in any generic, so `inst` and N2.7
