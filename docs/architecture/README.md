@@ -134,6 +134,7 @@ line says how much.
 | [`oracle`](oracle.md) | generated well-typed programs that check must build and match the oracle | built |
 | [`gen-erase`](gen-erase.md) | the typed generator erases an annotation only where inference yields the type it intended | partial |
 | [`typeof`](typeof.md) | every `typeof x` in the standing check pass resolves to the binding type that pass gives `x`'s declaration | partial |
+| [`check-run`](check-run.md) | every table a quiet probe can leave behind is a column of one rollback family, marked, cut and checked by one walk | partial |
 | [`built-ty`](proposals/built-ty.md) | every delivery's conversion is a function of the built type and the place type | planned |
 | [`stackify`](proposals/stackify.md) | evaluation order is the order of `let`s; lowering proves no order | planned |
 | [`strict-anf`](proposals/strict-anf.md) | every operand a reader reads is an immediate, a temp bound in operand order, or a variable no later operand writes | planned |
