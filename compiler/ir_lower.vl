@@ -644,7 +644,6 @@ import {
   forInCopyOpen,
   forInHeaderHoist,
   forInListStore,
-  forInListSync,
   forInLoopClose,
   forInMapStash,
   forInPairInit,
@@ -844,6 +843,7 @@ import {
   structEqTail,
   structFieldTail,
   structUnionBoxTail,
+  svSyncRecv,
   tagDispatchIfOf,
   tagIsTail,
   tagStashTail,
@@ -2719,7 +2719,7 @@ function rhs(r: Rhs, tail: boolean) {
       if r.nuTy >= 0 {
         njConvertArm(njMembersOfTy(r.nuTy), 0, bs, to)
       } else {
-        numUnionConvertTail(r.nuAt, to, lw.irAt, bs)
+        numUnionConvertTail(r.nuAt, to, bs)
       }
     }
     RNumIntr => {
@@ -3016,7 +3016,7 @@ function rhs(r: Rhs, tail: boolean) {
     RSpread => spreadList(r)
     RMapNew => {
       leaf()
-      emitMapNew(r.mnAt, lw.irAt)
+      emitMapNew(r.mnAt)
     }
     RRawOp => rawOp(r)
     RRel => {
@@ -3154,7 +3154,7 @@ function reserveOpen(n: SRawOp, at: i32) {
   if idx < 0 || idx != declaredIndexAt(fnIx, slot) {
     return irLMiss("reserve slot")
   }
-  return listReserveOpen(s, sibs, n.srHeap, idx, slot, fnIx)
+  return listReserveOpen(s, sibs, n.srHeap, idx, slot)
 }
 
 // The statement list under `root` whose statement `pos` is `ix`, or none.
@@ -3184,22 +3184,22 @@ function lwRowRecord(
 ): i32 {
   const fnIx = lw.irAt
   if rowIn >= 0 && variant {
-    return if stash { variantStashRowAt(at, rowIn, fnIx) } else { objLitVariantLayoutAt(at, rowIn) }
+    return if stash { variantStashRowAt(at, rowIn) } else { objLitVariantLayoutAt(at, rowIn) }
   }
   if rowIn >= 0 {
     return if stash { structStashRowAt(at, rowIn) } else { objLitLayoutRowAt(at, rowIn) }
   }
   if variant {
-    return if stash { variantStashRowAt(at, objLitBuildVariantRow(at, fnIx), fnIx) } else { objLitVariantLayoutOf(at, fnIx) }
+    return if stash { variantStashRowAt(at, objLitBuildVariantRow(at, fnIx)) } else { objLitVariantLayoutOf(at) }
   }
-  return if stash { structStashRowAt(at, structIndexOfObjCtx(at, fnIx)) } else { objLitLayoutRowOf(at, fnIx) }
+  return if stash { structStashRowAt(at, structIndexOfObjCtx(at, fnIx)) } else { objLitLayoutRowOf(at) }
 }
 
 // The variant row a stashed literal at `at` is written at, row `vi`: the order stash's, else the
 // one a dropped effectful field takes (`objLitVariantDropStashAt`).
-function variantStashRowAt(at: i32, vi: i32, fnIx: i32): i32 {
+function variantStashRowAt(at: i32, vi: i32): i32 {
   const r = objLitVariantStashAt(at, vi)
-  return if r >= 0 { r } else { objLitVariantDropStashAt(at, vi, fnIx) }
+  return if r >= 0 { r } else { objLitVariantDropStashAt(at, vi) }
 }
 
 // The struct row a stashed literal at `at` is written at, row `si`: the order stash's, else the
@@ -3426,7 +3426,7 @@ function makeClo(r: RMakeClo) {
     leaf()
     // The builder held the value to the refusal its arm owes, so the core writer is legacy's bytes
     // on either arm (`emitClosureValue` is the generic refusal, then the core).
-    emitClosureValueCore(r.mcFn, lw.irAt)
+    emitClosureValueCore(r.mcFn)
   }
   if nodeAt(r.mcAt) is Ident && readOwesNonNullRecover(r.mcAt, lw.irAt) {
     fbRefAsNonNull()
@@ -3492,7 +3492,7 @@ function tagClo(r: RTagClo) {
       fbRefNullStruct()
       if closureIdsOf(fe, r.tcAt) < 0 { return -1 }
     } else {
-      emitClosureValueCore(fe, lw.irAt)
+      emitClosureValueCore(fe)
     }
     fbElse()
   }
@@ -3552,7 +3552,7 @@ function tagChainEnd(n: i32) {
 
 // `RBundlePick`: the bundle parameter, then its member's field, as `emitBundleCall` reads it.
 function bundlePick(r: RBundlePick) {
-  const pk = bundlePickOf(r.bpAt, lw.irAt)
+  const pk = bundlePickOf(r.bpAt)
   if pk.bpField < 0 { return irLMiss("bundle pick") }
   irLOpnd(r.bpV)
   fbStructGet(pk.bpHeap, pk.bpField)
@@ -3590,7 +3590,7 @@ function holderPick(r: RHolderPick) {
 
 // `RResultPick`: the returned record, then the member legacy's `emitBundleResultPick` picks.
 function resultPick(r: RResultPick) {
-  const pk = bundleResultPickOf(r.rkAt, r.rkFe, lw.irAt)
+  const pk = bundleResultPickOf(r.rkAt, r.rkFe)
   if pk.bpField < 0 { return irLMiss("result pick") }
   irLOpnd(r.rkV)
   fbStructGet(pk.bpHeap, pk.bpField)
@@ -3688,7 +3688,7 @@ function nulTestOp(r: RNulTest) {
 
 // `RListEmpty`: the list, then legacy's emptiness walk over the slots and kind its plan names.
 function listEmpty(r: RListEmpty) {
-  const p = emptyFitPlanOf(r.leAt, lw.irAt)
+  const p = emptyFitPlanOf(r.leAt)
   if r.leFit == LE_FIT_OPEN {
     if !p.efOpen { return irLMiss("list empty plan") }
     irLOpnd(r.leV)
@@ -3704,10 +3704,10 @@ function listEmpty(r: RListEmpty) {
   // A pushing arm's (`listFitShadowSet` 2) tests only until its grow row's `K[]` is stored.
   let grow = -1
   if shadow {
-    const sh = listFitShadowSet(r.leAt, p.efRecvTy, p.efDepth, lw.irAt)
+    const sh = listFitShadowSet(r.leAt, p.efRecvTy, p.efDepth)
     if sh == 2 { grow = listFitGrowOf(r.leAt, lw.irAt) }
     if sh != 1 && grow < 0 { return irLMiss("list fit shadow store") }
-    const loc = listFitShadowLocalOf(r.leAt, lw.irAt)
+    const loc = listFitShadowLocalOf(r.leAt)
     if loc < 0 { return irLMiss("list fit shadow local") }
     lw.irVars[r.leFit].vSlot = loc
   }
@@ -3818,16 +3818,14 @@ function memberEqLits(r: RLitArms, recvIx: i32) {
   let i = 0
   while i < texts.length {
     const lex = quoteLex(texts[i])
-    const a = litMemberEqArmOf(recvIx, lex, lw.irAt)
+    const a = litMemberEqArmOf(recvIx, lex)
     if a == "union" {
       if unionLitIs(r, recvIx, lex) < 0 { return -1 }
     } else if a == "str" || a == "nulStr" {
       if a == "nulStr" { nulStrMemberOpen() }
       litRecv(r)
       if a == "nulStr" { nulStrMemberGuard() }
-      if strMemberEqTail(lex, lw.irAt) < 0 {
-        return irLMiss("literal member compare")
-      }
+      if strMemberEqTail(lex) < 0 { return irLMiss("literal member compare") }
       if a == "nulStr" { nulStrMemberClose() }
     } else {
       return irLMiss("literal member " + a)
@@ -3843,7 +3841,7 @@ function memberEqLits(r: RLitArms, recvIx: i32) {
 // its tag test, the box again and its payload compare, each after the first or-ed in.
 function unionLitIs(r: RLitArms, recvIx: i32, lex: string): i32 {
   const s = unionLitIsStashSlot()
-  const p = unionLitIsPlanOf(r.liAt, recvIx, lex, lw.irAt)
+  const p = unionLitIsPlanOf(r.liAt, recvIx, lex)
   return match p.ulArm {
     "never" => {
       litRecv(r)
@@ -3855,7 +3853,7 @@ function unionLitIs(r: RLitArms, recvIx: i32, lex: string): i32 {
         if i == 0 || !p.ulOnce { litRecv(r) } else { fbLocalGet(s) }
         unionLitTagHead(p, p.ulLaks[i])
         if !p.ulOnce { litRecv(r) }
-        if unionLitPayloadTail(p.ulLaks[i], lex, lw.irAt) < 0 { return -1 }
+        if unionLitPayloadTail(p.ulLaks[i], lex) < 0 { return -1 }
         memberOrTail(i)
         i = i + 1
       }
@@ -3896,9 +3894,9 @@ function isStaged(r: RIsStaged) {
 // A bare exact `as`'s tail past its operand, as `numExactCastTail` writes it: the test, then on
 // the sad path the function's own null the builder built (`ncMiss`), returned.
 function numCastMissTail(r: RNumCast): i32 {
-  const src = numCastExactSrc(r.ncAt, lw.irAt)
+  const src = numCastExactSrc(r.ncAt)
   if src == "" { return irLMiss("as miss cast") }
-  const h = numExactCastHead(r.ncAt, src, lw.irAt)
+  const h = numExactCastHead(r.ncAt, src)
   if h != 1 { return irLMiss("as miss path") }
   irLOpnd(r.ncMiss)
   return numExactCastClose(r.ncAt, src)
@@ -3923,7 +3921,7 @@ function numIs(r: RNumIs): i32 {
   while i < pl.nlTexts.length {
     if i == 0 { irLOpnd(r.niV) }
     else if opndAgain(r.niV, n.isObj) < 0 { return -1 }
-    numLitEqTail(n.isObj, pl.nlTexts[i], i, lw.irAt)
+    numLitEqTail(n.isObj, pl.nlTexts[i], i)
     i = i + 1
   }
   return 1
@@ -4077,7 +4075,7 @@ function irFitTail(o: Opnd, isIx: i32, vi: i32, record: boolean): i32 {
     const n = nodeAt(isIx)
     if n is IsExpr {
       fitRecvIx = unwrapParen(n.isObj)
-      rc = if !record { variantRowChainTail(isIx, n, lw.irAt, vi, -1) } else if recordFitPlanOf(isIx, lw.irAt) == 1 { emitRecordFitPlaced(isIx, -1, lw.irAt) } else { irLMiss("record fit plan") - 1 }
+      rc = if !record { variantRowChainTail(isIx, n, vi, -1) } else if recordFitPlanOf(isIx, lw.irAt) == 1 { emitRecordFitPlaced(isIx, -1, lw.irAt) } else { irLMiss("record fit plan") - 1 }
     }
   }
   if fitRecvIx < 0 { irLMiss("variant chain node") }
@@ -4109,7 +4107,7 @@ function memberStepsOver(v: Opnd, at: i32, vi: i32): i32 {
   membershipOpen()
   for st in steps {
     if opndAgain(v, at) < 0 { return -1 }
-    if membershipStepTail(vi, st, lw.irAt) < 0 { return -1 }
+    if membershipStepTail(vi, st) < 0 { return -1 }
   }
   membershipClose()
   return 0
@@ -4151,7 +4149,7 @@ function asHitLitTail(r: RAsHit): i32 {
   let i = 0
   while i < texts.length {
     irLOpnd(r.ahV)
-    if boxLitPayloadIs(k, texts[i], lw.irAt) < 0 { return -1 }
+    if boxLitPayloadIs(k, texts[i]) < 0 { return -1 }
     if i > 0 { fbI32Bin(114) }
     i = i + 1
   }
@@ -4186,28 +4184,28 @@ function litRecv(r: RLitArms): i32 {
 function listIsAcross(r: RListIsAcross): i32 {
   const n = nodeAt(r.laAt)
   if !(n is IsExpr) { return irLMiss("list is across node") }
-  const p = listIsAcrossPlanOf(r.laAt, n, lw.irAt)
+  const p = listIsAcrossPlanOf(r.laAt, n)
   if !p.lpOk { return irLMiss("list is across plan") }
   irLOpnd(r.laV)
-  return listIsAcrossTail(n, sharedFieldRecvSlot(), p, lw.irAt)
+  return listIsAcrossTail(n, sharedFieldRecvSlot(), p)
 }
 
 // `RListFitIs` as `emitListFitIs` writes it: the receiver, then legacy's walk along the plan.
 function listFitIs(r: RListFitIs): i32 {
   const n = nodeAt(r.lsAt)
   if !(n is IsExpr) { return irLMiss("list fit node") }
-  const p = listFitIsPlanOf(r.lsAt, lw.irAt)
+  const p = listFitIsPlanOf(r.lsAt)
   if p.lftOk != 1 { return irLMiss("list fit plan") }
   irLOpnd(r.lsV)
-  return listFitTail(p, lw.irAt)
+  return listFitTail(p)
 }
 
 // `RListEmptyArms`: per list arm of its plan, the box variable, the arm's tag test, the box
 // again, and the arm's emptiness walk, as `emitListEmptyFitArms` writes them.
 function listEmptyArms(r: RListEmptyArms) {
-  const p0 = emptyFitPlanOf(r.lfAt, lw.irAt)
+  const p0 = emptyFitPlanOf(r.lfAt)
   if p0.efArm != "union" { return irLMiss("list empty arms plan") }
-  const p = emptyFitArmsPlanOf(r.lfAt, lw.irAt, p0.efRecvTy)
+  const p = emptyFitArmsPlanOf(r.lfAt, p0.efRecvTy)
   if p.eaWhy != "" || p.eaRepWhy != "" || !armsShadowStored(r, p, p0.efRecvTy) {
     return irLMiss("list empty arms plan")
   }
@@ -4235,8 +4233,8 @@ function armsShadowStored(
   }
   if r.lfFit < 0 || d < 0 { return r.lfFit < 0 && d < 0 }
   if r.lfFit >= lw.irVars.length { return false }
-  if listFitShadowSet(r.lfAt, recvTy, d, lw.irAt) != 1 { return false }
-  const loc = listFitShadowLocalOf(r.lfAt, lw.irAt)
+  if listFitShadowSet(r.lfAt, recvTy, d) != 1 { return false }
+  const loc = listFitShadowLocalOf(r.lfAt)
   if loc < 0 { return false }
   lw.irVars[r.lfFit].vSlot = loc
   return true
@@ -4251,10 +4249,7 @@ function boxField(r: RBoxField) {
   const idx = narrowedFieldPlain(r.bfAt, fnIx)
   if idx < 0 { return irLMiss("box field shape") }
   irLOpnd(r.bfV)
-  if (
-    narrowedMemTail(memNarrowVariantIndex(r.bfAt, fnIx), idx, r.bfAt, fnIx)
-    < 0
-  ) {
+  if (narrowedMemTail(memNarrowVariantIndex(r.bfAt, fnIx), idx, r.bfAt) < 0) {
     return irLMiss("box field unbox")
   }
   if readOwesNonNullRecover(r.bfAt, fnIx) { fbRefAsNonNull() }
@@ -4268,8 +4263,8 @@ function sharedRead(r: RSharedRead) {
   const fnIx = lw.irAt
   const vis: i32[] = []
   const fis: i32[] = []
-  const code = sharedReadPlanOf(r.srAt, fnIx, vis, fis)
-  if code < 0 || !sharedReadPlainOf(r.srAt, fnIx) {
+  const code = sharedReadPlanOf(r.srAt, vis, fis)
+  if code < 0 || !sharedReadPlainOf(r.srAt) {
     return irLMiss("shared read plan")
   }
   if sharedReadStashes(r.srAt) != r.srStash {
@@ -4298,7 +4293,7 @@ function sharedRead(r: RSharedRead) {
     lwFrames.pop()
     e = e + 1
   }
-  if sharedReadTail(code, vis, fis, r.srAt, fnIx) < 0 { return -1 }
+  if sharedReadTail(code, vis, fis, r.srAt) < 0 { return -1 }
   if readOwesNonNullRecover(r.srAt, fnIx) { fbRefAsNonNull() }
   return 0
 }
@@ -4364,10 +4359,10 @@ function sharedReadArm(
 ): i32 {
   if vi < 0 || vi >= uVarRow.length { return irLMiss("shared read arm row") }
   const mode = sharedArmModeOf(code, vi, fi)
-  if sharedArmHead(mode, code, vi, fi, r.srAt, lw.irAt) < 0 { return -1 }
+  if sharedArmHead(mode, code, vi, fi, r.srAt) < 0 { return -1 }
   if !sharedArmModeReads(mode) { return 0 }
   sharedReadRecv(r, slot)
-  return sharedArmTail(mode, code, vi, fi, r.srAt, lw.irAt)
+  return sharedArmTail(mode, code, vi, fi, r.srAt)
 }
 
 // One receiver push of shared read `r`: its stash slot's box, its global's, else its box local.
@@ -4382,8 +4377,8 @@ function setField(n: SSetField, at: i32) {
   const a = nodeAt(at)
   if !(a is BinExpr) { return irLMiss("field store node") }
   const lhs = unwrapParen(a.binLeft)
-  const arm = fieldStoreArmOf(lhs, lw.irAt)
-  const sf = if arm == "struct" { fieldStoreStructAt(lhs, lw.irAt) } else if arm == "variantParam" { fieldStoreVariantAt(lhs, lw.irAt) } else if arm == "narrowVariant" { fieldStoreNarrowedAt(lhs, lw.irAt) } else { [] }
+  const arm = fieldStoreArmOf(lhs)
+  const sf = if arm == "struct" { fieldStoreStructAt(lhs) } else if arm == "variantParam" { fieldStoreVariantAt(lhs) } else if arm == "narrowVariant" { fieldStoreNarrowedAt(lhs, lw.irAt) } else { [] }
   if sf.length != 2 { return irLMiss("field store shape") }
   irLOpnd(n.sfV)
   irLOpnd(n.sfSrc)
@@ -4391,10 +4386,8 @@ function setField(n: SSetField, at: i32) {
     if n.sfPark { return irLMiss("parked variant field store") }
     return fieldStoreVariantTail(sf[0], sf[1])
   }
-  if n.sfPark {
-    return fieldStoreParkTail(sf[0], sf[1], a.binLeft, a.binRight, lw.irAt)
-  }
-  return fieldStoreTail(sf[0], sf[1], a.binLeft, a.binRight, lw.irAt)
+  if n.sfPark { return fieldStoreParkTail(sf[0], sf[1], a.binLeft, a.binRight) }
+  return fieldStoreTail(sf[0], sf[1], a.binLeft, a.binRight)
 }
 
 // `RGetField`: the record, then legacy's field read and its recover, and the read's own recover,
@@ -4551,10 +4544,10 @@ function fieldTailAt(at: i32, m: Member, stored: boolean, o: Opnd) {
   const nvi = if vi < 0 && sf < 0 { lwRowNulVariantOfExpr(m.memObj, fnIx, o) } else { -1 }
   if nvi >= 0 {
     fbRefAsNonNull()
-    variantFieldTail(nvi, idx, at, fnIx)
+    variantFieldTail(nvi, idx, at)
   } else if vi >= 0 {
-    variantFieldTail(vi, idx, at, fnIx)
-    if !stored && variantUnionBoxTail(vi, idx, at, fnIx) < 0 {
+    variantFieldTail(vi, idx, at)
+    if !stored && variantUnionBoxTail(vi, idx, at) < 0 {
       return irLMiss("field unbox")
     }
   } else {
@@ -4611,7 +4604,7 @@ function nicheRead(r: RNicheRead) {
   if cellRead { lwIdxRowMutes.push(r.nrAt) }
   irLOpnd(r.nrV)
   if cellRead { lwIdxRowMutes.pop() }
-  const rc = emitNicheReadTail(r.nrAt, r.nrKind, lw.irAt)
+  const rc = emitNicheReadTail(r.nrAt, r.nrKind)
   if cellRead { irLIndexRow(r.nrAt, from) }
   return rc
 }
@@ -4628,7 +4621,7 @@ function armWriteStmt(n: SArmWrite, pending: i32[]) {
   const t = nodeAt(unwrapParen(a.binLeft))
   if !(t is Index) { return irLMiss("arm write target") }
   const recv = unwrapParen(t.idxArr)
-  const arms = armIndexWriteArmsOf(t, lw.irAt)
+  const arms = armIndexWriteArmsOf(t)
   if arms.length == 0 || arms.length != n.awArms.length {
     return irLMiss("arm write arms")
   }
@@ -4739,7 +4732,7 @@ function armSiteStmt(n: SArmSite, pending: i32[]) {
   if t < 0 || t >= lw.irVars.length || t >= lwStackVal.length {
     return irLMiss("arm site out")
   }
-  const arms = armSiteArmsOf(n.saAt, lw.irAt)
+  const arms = armSiteArmsOf(n.saAt)
   if arms.length != n.saArms.length || n.saOps.length < 1 {
     return irLMiss("arm site arms")
   }
@@ -4778,14 +4771,14 @@ function armSiteStmt(n: SArmSite, pending: i32[]) {
   const recvRow = if recv >= 0 && recv < P.nodes.length && nodeAt(recv) is Index { recv } else { -1 }
   let k = 0
   while k < arms.length && lwMiss == "" {
-    const loc = if glob >= 0 { armSiteGlobalArmOpen(n.saAt, glob, arms[k]) } else { armSiteArmOpen(n.saAt, bl, arms[k], lw.irAt) }
+    const loc = if glob >= 0 { armSiteGlobalArmOpen(n.saAt, glob, arms[k]) } else { armSiteArmOpen(n.saAt, bl, arms[k]) }
     if loc < 0 {
       irLMiss("arm site arm")
       break
     }
     lw.irVars[n.saVars[k]].vSlot = loc
     lwFrames.push(-1)
-    armSiteArmEnter(n.saAt, arms[k], loc, lw.irAt)
+    armSiteArmEnter(n.saAt, arms[k], loc)
     lwPayloadVars.push(n.saVars[k])
     lwPayloadRows.push(recvRow)
     body(n.saArms[k], false, t, false)
@@ -4827,7 +4820,7 @@ function armSiteGlobalArmOpen(at: i32, v: i32, m: i32): i32 {
   const t = listIsArmTag(m)
   if !(g is RGlobalGet) || t < 0 { return irLMiss("arm site global arm") }
   globalGetRhs(g)
-  armSiteArmTest(at, t, lw.irAt)
+  armSiteArmTest(at, t)
   globalGetRhs(g)
   return armSiteArmCast(m)
 }
@@ -4871,7 +4864,7 @@ function armUnbox(r: RArmUnbox) {
       0
     }
     "arm" => {
-      if emitArmUnboxAtCell(r.uaAt, lw.irAt, r.uaCellNul) < 0 {
+      if emitArmUnboxAtCell(r.uaAt, r.uaCellNul) < 0 {
         return irLMiss("arm unbox heap")
       }
       0
@@ -4884,15 +4877,15 @@ function armUnbox(r: RArmUnbox) {
 function boxContainerRead(r: RBoxNarrow, again: boolean) {
   const e = nodeAt(r.bnAt)
   if !(e is Ident) { return irLMiss("box container read node") }
-  match identListOverrideOf(e, r.bnAt, lw.irAt) {
+  match identListOverrideOf(e, r.bnAt) {
     "luOv" | "fitShadow" => {
       return irLMiss("list override")
     }
     "none" => {}
   }
   boxNarrowBox(r, again)
-  if r.bnCon == RC_MAP { return mapUnionUnboxTail(r.bnAt, lw.irAt) }
-  return refArrayUnionUnboxTail(r.bnAt, lw.irAt)
+  if r.bnCon == RC_MAP { return mapUnionUnboxTail(r.bnAt) }
+  return refArrayUnionUnboxTail(r.bnAt)
 }
 
 // `RRecover`: the nullable local, then `ref.as_non_null` where a `string | null` read recovers,
@@ -4902,7 +4895,7 @@ function recoverRead(r: RRecover) {
   // A list override (`identListOverrideOf`) reads lowering state, so it is asked here.
   const e = nodeAt(r.rcAt)
   if e is Ident {
-    match identListOverrideOf(e, r.rcAt, lw.irAt) {
+    match identListOverrideOf(e, r.rcAt) {
       "luOv" | "fitShadow" => {
         return irLMiss("list override")
       }
@@ -4923,7 +4916,7 @@ function recoverRead(r: RRecover) {
 function listNew(r: RListNew) {
   const c = nodeAt(r.lnAt)
   if !(c is Call) || c.callArgs.length != 2 { return irLMiss("array new node") }
-  const pl = arrNewPlanOf(r.lnAt, c.callArgs[1], lw.irAt)
+  const pl = arrNewPlanOf(r.lnAt, c.callArgs[1])
   if pl.anWhy != "" { return irLMiss("array new refused") }
   irLOpnd(r.lnLen)
   const slot = arrNewLenStash()
@@ -4956,7 +4949,7 @@ function simdStoreAt(at: i32): boolean {
 // `RListNewDefault`: legacy's `__array_new_default__` arm: the length and its stash, then the
 // zeroed allocation at `arrNewPlanOf`'s pair.
 function listNewDefault(r: RListNewDefault) {
-  const pl = arrNewPlanOf(r.ldAt, -1, lw.irAt)
+  const pl = arrNewPlanOf(r.ldAt, -1)
   if pl.anWhy != "" { return irLMiss("array new refused") }
   irLOpnd(r.ldLen)
   return arrNewDefaultTail(pl, arrNewLenStash())
@@ -5150,7 +5143,7 @@ function makeListGo(r: RMakeList) {
   if (
     arm != "ref"
     && arm != "str"
-    && arrLitShortWhy(r.mlAt, fnIx, arm, r.mlElems.length) == "long"
+    && arrLitShortWhy(r.mlAt, arm, r.mlElems.length) == "long"
     && !(la is ArrayLit
       && arrLitLongRouteOf(la.arrElems, fnIx, arm, lb.lbSlot) != "dataConst")
   ) {
@@ -5182,7 +5175,7 @@ function makeListGo(r: RMakeList) {
     la is ArrayLit
     && arm != "ref"
     && arm != "str"
-    && arrLitShortWhy(r.mlAt, fnIx, arm, r.mlElems.length) == "long"
+    && arrLitShortWhy(r.mlAt, arm, r.mlElems.length) == "long"
     && arrLitLongRouteOf(la.arrElems, fnIx, arm, lb.lbSlot) == "dataComputed"
   ) {
     if la.arrElems.length != r.mlElems.length {
@@ -5246,11 +5239,11 @@ function lwRowRefLitAt(r: RMakeList, fnIx: i32, lb: ListBuild): i32 {
   const sl = arrLitRefShortSlot(r.mlAt, fnIx, lb)
   const vs = if sl >= 0 { sl } else { arrLitVariantSlot(r.mlAt, fnIx, lb) }
   const ll = if vs >= 0 { vs } else { arrLitRefLongSlot(r.mlAt, fnIx, lb) }
-  const vl = if ll >= 0 { ll } else { arrLitVariantLongSlot(r.mlAt, fnIx, lb) }
+  const vl = if ll >= 0 { ll } else { arrLitVariantLongSlot(r.mlAt, lb) }
   if vl >= 0 { return vl }
   if r.mlAt < 0 || r.mlAt >= P.nodes.length { return -1 }
   const a = nodeAt(r.mlAt)
-  return if a is ArrayLit { arrLitUnionLongSlot(r.mlAt, a.arrElems, fnIx, lb) } else { -1 }
+  return if a is ArrayLit { arrLitUnionLongSlot(r.mlAt, a.arrElems, lb) } else { -1 }
 }
 
 // `for` iterable `r`'s module list at arm `arm`, as legacy's hoist (`arrLitHoistGlobal`) builds
@@ -5362,7 +5355,7 @@ function spreadList(r: RSpread) {
   let g = 0
   while g < r.spSrcs.length {
     irLOpnd(r.spSrcs[g])
-    const gs = spreadGroupStash(p, r.spAt, g, r.spGroups[g], fnIx, seq)
+    const gs = spreadGroupStash(p, r.spAt, g, r.spGroups[g], seq)
     if gs < 0 { return -1 }
     slots.push(gs)
     g = g + 1
@@ -5452,20 +5445,20 @@ function forIn(n: SForIn, pending: i32[]) {
     }
     irLSettle(pending)
     globalRead(n.xfMap, n.xfMapNonNull)
-    mapRecvRefTail(lp.mapRecv, fnIx)
-    forInMapStash(s.fiIter, fnIx, lp)
+    mapRecvRefTail(lp.mapRecv)
+    forInMapStash(s.fiIter, lp)
   } else if lp.mapRecv >= 0 {
     // A receiver read as an operand (a local, or a global the builder reads narrowed to its map)
     // is written where legacy's stash writes it, then recovered.
     cond(n.xfList, pending)
-    mapRecvRefTail(lp.mapRecv, fnIx)
-    forInMapStash(s.fiIter, fnIx, lp)
+    mapRecvRefTail(lp.mapRecv)
+    forInMapStash(s.fiIter, lp)
   } else {
     cond(n.xfList, pending)
-    if forInListSync(s.fiIter, fnIx) < 0 { return irLMiss("walk list") }
-    forInListStore(s.fiIter, fnIx, lp)
+    if svSyncRecv(s.fiIter) < 0 { return irLMiss("walk list") }
+    forInListStore(s.fiIter, lp)
   }
-  forInHeaderHoist(s, fnIx, lp)
+  forInHeaderHoist(s, lp)
   emitForInCursorInit(lp)
   // A second name is the local legacy's walk binds it at (`forInPairSlotOf`).
   const pair = s.fiVar2 != ""
@@ -5481,7 +5474,7 @@ function forIn(n: SForIn, pending: i32[]) {
   forInBreakOpen(s)
   const kb = walkFrames(n, d0)
   // The unrolled copies, each the IR's body over the element its copy binds.
-  const c = forInCopiesOf(s, fnIx, lp)
+  const c = forInCopiesOf(s, lp)
   const marks = tempMarks()
   if c != null {
     d0 = fc.ctrlDepth
@@ -5701,7 +5694,7 @@ function printOp(r: RPrint) {
   irLOpnd(r.pnV)
   if arm == "str" { return printStrTail(r.pnFlush) }
   if arm == "atom" || arm == "nulAtom" || arm == "nulLitPin" {
-    return printAtomTail(arm, c.callArgs[0], lw.irAt, r.pnFlush)
+    return printAtomTail(arm, c.callArgs[0], r.pnFlush)
   }
   return printScalarTail(arm)
 }
@@ -5756,7 +5749,7 @@ function mapGetOr(r: RMapGetOr) {
   // The scalar box: the same head, its miss arm the default delivered into `T | null`.
   if r.mgForm == 8 {
     const rk8 = coalResultKindOf(r.mgAt, fnIx)
-    if mapGetOrArmOf(rd.idxArr, e.binRight, fnIx, rk8) != "scalarBox" {
+    if mapGetOrArmOf(rd.idxArr, e.binRight, rk8) != "scalarBox" {
       return mapBuildFault("read route")
     }
     if !mapGlobalPlain(r.mgSym, "read") { return 0 }
@@ -5767,13 +5760,13 @@ function mapGetOr(r: RMapGetOr) {
     return 0
   }
   const rk = coalResultKindOf(r.mgAt, fnIx)
-  const arm = mapGetOrArmOf(rd.idxArr, e.binRight, fnIx, rk)
+  const arm = mapGetOrArmOf(rd.idxArr, e.binRight, rk)
   const want = mapGetOrFormArm(r.mgForm, arm)
   if (
     arm != want
-    || r.mgForm == 2 && !mapGetOrMvPlain(rd.idxArr, e.binRight, fnIx)
+    || r.mgForm == 2 && !mapGetOrMvPlain(rd.idxArr, e.binRight)
     || r.mgForm == 3 && mapGetOrUnionPlanAt(rd.idxArr, e.binRight, rk).muKind < 0
-    || r.mgForm == 4 && !mapGetOrNicheStash(rd.idxArr, e.binRight, fnIx)
+    || r.mgForm == 4 && !mapGetOrNicheStash(rd.idxArr, e.binRight)
     || r.mgForm == 5
       && !mapGetOrUnionBoxOf(mapRecvShapeOf(rd.idxArr, fnIx), e.binRight)
   ) {
@@ -5798,10 +5791,10 @@ function mapGetOr(r: RMapGetOr) {
       mapGetOrUnionPlanAt(rd.idxArr, e.binRight, rk),
     )
   }
-  const miss = mapGetOrHelperRoute(rd.idxArr, e.binRight, fnIx, rk)
-  const fi = mapGetHelperFnOf(rd.idxArr, fnIx, miss[0])
+  const miss = mapGetOrHelperRoute(rd.idxArr, e.binRight, rk)
+  const fi = mapGetHelperFnOf(rd.idxArr, miss[0])
   mapRecvRead(r.mgSym, r.mgNonNull, r.mgLoc)
-  mapRecvRefTail(rd.idxArr, fnIx)
+  mapRecvRefTail(rd.idxArr)
   irLOpnd(r.mgKey)
   mapRecvKeyTail(mapRecvShapeOf(rd.idxArr, fnIx))
   fbCall(fi)
@@ -5820,7 +5813,7 @@ function mapProbeHead(
   const fnIx = lw.irAt
   const sh = mapRecvShapeOf(recvIx, fnIx)
   mapRecvRead(sym, nonNull, loc)
-  mapRecvRefTail(recvIx, fnIx)
+  mapRecvRefTail(recvIx)
   irLOpnd(key)
   mapRecvKeyTail(sh)
   mapPrepProbeTail()
@@ -5850,7 +5843,7 @@ function mapGet(r: RMapGet) {
     mapProbeHead(nd.idxArr, r.mtSym, r.mtNonNull, r.mtLoc, r.mtKey)
     return emitMapGetScalarBoxTail(r.mtBox)
   }
-  const arm = mapGetArmOf(r.mtAt, fnIx)
+  const arm = mapGetArmOf(r.mtAt)
   match arm {
     "unionBox" => {
       mapProbeHead(nd.idxArr, r.mtSym, r.mtNonNull, r.mtLoc, r.mtKey)
@@ -5859,23 +5852,19 @@ function mapGet(r: RMapGet) {
       if r.mtWhole { return 0 }
     }
     "helper" => {
-      const fi = mapGetHelperFnOf(
-        nd.idxArr,
-        fnIx,
-        mapGetMissOf(nd.idxArr, fnIx),
-      )
+      const fi = mapGetHelperFnOf(nd.idxArr, mapGetMissOf(nd.idxArr))
       mapRecvRead(r.mtSym, r.mtNonNull, r.mtLoc)
-      mapRecvRefTail(nd.idxArr, fnIx)
+      mapRecvRefTail(nd.idxArr)
       irLOpnd(r.mtKey)
       mapRecvKeyTail(mapRecvShapeOf(nd.idxArr, fnIx))
       fbCall(fi)
     }
     "inline" => {
       mapProbeHead(nd.idxArr, r.mtSym, r.mtNonNull, r.mtLoc, r.mtKey)
-      emitMapGetTail(nd.idxArr, fnIx)
+      emitMapGetTail(nd.idxArr)
     }
   }
-  return emitNarrowedMapReadTail(r.mtAt, fnIx)
+  return emitNarrowedMapReadTail(r.mtAt)
 }
 
 // An inline `??` map read's head, up to the miss arm's `else`: the probe, then the `i32` read's
@@ -5949,14 +5938,14 @@ function coalMapGetOr(n: SCoalBox, e: BinExpr, pending: i32[]): i32 {
   if mp.prForm == 7 || mp.prForm == 8 {
     return coalMapScalarBox(n, e, rd, rk, pending)
   }
-  const arm = mapGetOrArmOf(rd.idxArr, e.binRight, fnIx, rk)
+  const arm = mapGetOrArmOf(rd.idxArr, e.binRight, rk)
   const want = mapGetOrFormArm(mp.prForm, arm)
   if (
     arm != want
     || want == "helper"
-    || mp.prForm == 2 && !mapGetOrMvPlain(rd.idxArr, e.binRight, fnIx)
+    || mp.prForm == 2 && !mapGetOrMvPlain(rd.idxArr, e.binRight)
     || mp.prForm == 3 && mapGetOrUnionPlanAt(rd.idxArr, e.binRight, rk).muKind < 0
-    || mp.prForm == 4 && !mapGetOrNicheStash(rd.idxArr, e.binRight, fnIx)
+    || mp.prForm == 4 && !mapGetOrNicheStash(rd.idxArr, e.binRight)
     || mp.prForm == 5
       && !mapGetOrUnionBoxOf(mapRecvShapeOf(rd.idxArr, fnIx), e.binRight)
   ) {
@@ -5998,7 +5987,7 @@ function coalMapScalarBox(
   const mp = n.cbMap
   if mp == null { return mapBuildFault("read probe") }
   const fnIx = lw.irAt
-  const routed = if mp.prForm == 7 { coalArmOf(e, n.cbAt, fnIx) == "mapScalarJoin" } else { mapGetOrArmOf(rd.idxArr, e.binRight, fnIx, rk) == "scalarBox" }
+  const routed = if mp.prForm == 7 { coalArmOf(e, n.cbAt, fnIx) == "mapScalarJoin" } else { mapGetOrArmOf(rd.idxArr, e.binRight, rk) == "scalarBox" }
   if !routed { return mapBuildFault("read route") }
   if !mapGlobalPlain(mp.prSym, "read") { return 0 }
   lwSeq = []
@@ -6025,7 +6014,7 @@ function mapOp(r: RMapOp) {
     return mapBuildFault("size node")
   }
   irLOpnd(r.mpArgs[0])
-  return mapSizeTail(m.memObj, lw.irAt)
+  return mapSizeTail(m.memObj)
 }
 
 // `RMapIter`: legacy's keys or values writer, the receiver read before each of its steps, again as
@@ -6035,8 +6024,8 @@ function mapIter(r: RMapIter) {
   if !(c is Call) || c.callFn < 0 { return mapBuildFault("iter node") }
   const m = nodeAt(c.callFn)
   if !(m is Member) { return mapBuildFault("iter node") }
-  const keys = !r.miVals || mapValuesAreKeys(m.memObj, lw.irAt)
-  const q = if keys { mapKeysFrameOf(m.memObj, lw.irAt) } else { mapValsFrameOf(m.memObj, lw.irAt) }
+  const keys = !r.miVals || mapValuesAreKeys(m.memObj)
+  const q = if keys { mapKeysFrameOf(m.memObj) } else { mapValsFrameOf(m.memObj) }
   // A receiver no read repeats is evaluated once; each step reads it from a local.
   if r.miOnce {
     const s = irOnceRefSlot(q.mqMapTy)
@@ -6059,10 +6048,9 @@ function mapIter(r: RMapIter) {
 // `RMapEq`: a scalar map read against an operand as `emitScalarMapReadOtherEq` writes it: the
 // probe, its hit and value, the operand in source order, the compare, then `!=`'s negation.
 function mapEq(r: RMapEq) {
-  const fnIx = lw.irAt
   const e = nodeAt(r.mqAt)
   if !(e is BinExpr) { return mapBuildFault("compare node") }
-  const p = scalarMapEqPlanOf(e, fnIx)
+  const p = scalarMapEqPlanOf(e)
   const rd = nodeAt(unwrapParen(p.smRead))
   if p.smArm != "read" || !(rd is Index) {
     return mapBuildFault("compare plan")
@@ -6071,7 +6059,7 @@ function mapEq(r: RMapEq) {
   const left = p.smRead == e.binLeft
   if !left { irLOpnd(r.mqOther) }
   mapProbeHead(rd.idxArr, r.mqSym, r.mqNonNull, r.mqLoc, r.mqKey)
-  if scalarMapEqReadTail(rd.idxArr, left, fnIx) < 0 { return -1 }
+  if scalarMapEqReadTail(rd.idxArr, left) < 0 { return -1 }
   if left { irLOpnd(r.mqOther) }
   scalarMapEqTail(p.smKind, left)
   if e.binOp == "!=" { fbI32Eqz() }
@@ -6084,7 +6072,7 @@ function mapHas(r: RMapHas) {
   if !mapGlobalPlain(r.mhSym, "has") { return 0 }
   const sh = mapRecvShapeOf(r.mhRecv, fnIx)
   mapRecvRead(r.mhSym, r.mhNonNull, r.mhLoc)
-  mapRecvRefTail(r.mhRecv, fnIx)
+  mapRecvRefTail(r.mhRecv)
   irLOpnd(r.mhKey)
   mapRecvKeyTail(sh)
   return mapHasTail()
@@ -6097,7 +6085,7 @@ function mapDelete(r: RMapDelete) {
   if !mapGlobalPlain(r.mdSym, "delete") { return 0 }
   const sh = mapRecvShapeOf(r.mdRecv, fnIx)
   mapRecvRead(r.mdSym, r.mdNonNull, r.mdLoc)
-  mapRecvRefTail(r.mdRecv, fnIx)
+  mapRecvRefTail(r.mdRecv)
   irLOpnd(r.mdKey)
   mapRecvKeyTail(sh)
   return mapDeleteTail()
@@ -6109,7 +6097,7 @@ function mapDelete(r: RMapDelete) {
 function mapClear(r: RMapClear) {
   if !mapGlobalPlain(r.mcSym, "clear") { return 0 }
   mapRecvRead(r.mcSym, r.mcNonNull, r.mcLoc)
-  mapRecvRefTail(r.mcRecv, lw.irAt)
+  mapRecvRefTail(r.mcRecv)
   const rc = mapClearTail(mapRecvShapeOf(r.mcRecv, lw.irAt))
   if gMapDeletes {
     pushMapRef()
@@ -6141,11 +6129,11 @@ function mapSet(r: RMapSet) {
   } else {
     mapRecvRead(r.msSym, r.msNonNull, r.msLoc)
   }
-  mapRecvRefTail(r.msRecv, fnIx)
+  mapRecvRefTail(r.msRecv)
   irLOpnd(r.msKey)
   mapRecvKeyTail(sh)
   irLOpnd(r.msVal)
-  mapSetTail(sh, mapRecvIsSet(r.msRecv, fnIx), r.msPark)
+  mapSetTail(sh, mapRecvIsSet(r.msRecv), r.msPark)
   return 0
 }
 
@@ -6206,7 +6194,7 @@ function unionConcreteEqOp(r: RUnionConcreteEq) {
   const boxIx = if r.ucSwap { n.binRight } else { n.binLeft }
   const otherIx = if r.ucSwap { n.binLeft } else { n.binRight }
   if r.ucNul { return unionNulEq(r, boxIx, otherIx) }
-  const qp = if r.ucStash { unionEqStashPlanOf(boxIx, otherIx, lw.irAt) } else { unionConcreteEqPlanOf(boxIx, otherIx, lw.irAt) }
+  const qp = if r.ucStash { unionEqStashPlanOf(boxIx, otherIx) } else { unionConcreteEqPlanOf(boxIx, otherIx) }
   if qp.uqKind < 0 { return irLMiss("union compare plan") }
   unionEqHead()
   irLOpnd(r.ucBox)
@@ -6218,7 +6206,7 @@ function unionConcreteEqOp(r: RUnionConcreteEq) {
   }
   unionEqPayloadTail(qp)
   irLOpnd(r.ucOther)
-  return unionEqCmpTail(qp, r.ucNe, lw.irAt)
+  return unionEqCmpTail(qp, r.ucNe)
 }
 
 // A union compare's box read once more: its variable, or its read written again (`opndAgain`).
@@ -6235,7 +6223,7 @@ function boxAgain(r: RUnionConcreteEq, boxIx: i32): i32 {
 // parked is read from its slot (`unionStageEffect`'s ops 4 to 6).
 function unionNulEq(r: RUnionConcreteEq, boxIx: i32, otherIx: i32): i32 {
   // The staging is the node's (`ucStage`); the plan gives only the leg, its arm and the box's `null`.
-  const np = unionEqNulPlanOf(boxIx, otherIx, false, lw.irAt)
+  const np = unionEqNulPlanOf(boxIx, otherIx, false)
   if np.unLeg == 0 { return irLMiss("union compare null plan") }
   const qp = np.unPlan
   const leg = np.unLeg
@@ -6275,10 +6263,8 @@ function unionNulEq(r: RUnionConcreteEq, boxIx: i32, otherIx: i32): i32 {
   } else {
     fbLocalGet(unionEqNulOpSlot(leg))
   }
-  if leg == 1 && unionEqAtomOperandTail(otherIx, lw.irAt) < 0 { return -1 }
-  if unionEqNulEndTail(qp, leg == 1 || leg == 3, r.ucNe, lw.irAt) < 0 {
-    return -1
-  }
+  if leg == 1 && unionEqAtomOperandTail(otherIx) < 0 { return -1 }
+  if unionEqNulEndTail(qp, leg == 1 || leg == 3, r.ucNe) < 0 { return -1 }
   if r.ucStage != 0 { unionEqStageClose() }
   return 0
 }
@@ -6308,9 +6294,9 @@ function unionStagedEq(r: RUnionStagedEq) {
   if !(n is BinExpr) { return irLMiss("union compare node") }
   const boxIx = if r.uqsSwap { n.binRight } else { n.binLeft }
   const otherIx = if r.uqsSwap { n.binLeft } else { n.binRight }
-  const qp = unionEqStagedPlanOf(boxIx, otherIx, r.uqsSwap, lw.irAt)
+  const qp = unionEqStagedPlanOf(boxIx, otherIx, r.uqsSwap)
   if qp.uqKind < 0 { return irLPlanRetry("union staged compare plan") }
-  return unionEqStagedTail(qp, r.uqsNe, lw.irAt)
+  return unionEqStagedTail(qp, r.uqsNe)
 }
 
 // `RUnionVariantEq`: legacy's variant door (`emitUnionConcreteVariantEq`): its slots, the box, the
@@ -6320,7 +6306,7 @@ function unionVariantEq(r: RUnionVariantEq) {
   if !(n is BinExpr) { return irLMiss("union compare node") }
   const boxIx = if r.uvSwap { n.binRight } else { n.binLeft }
   const otherIx = if r.uvSwap { n.binLeft } else { n.binRight }
-  const vi = unionEqVariantRowOf(boxIx, otherIx, lw.irAt)
+  const vi = unionEqVariantRowOf(boxIx, otherIx)
   if vi < 0 { return irLMiss("union variant compare row") }
   unionEqHead()
   unionVariantEqHead(vi)
@@ -6336,7 +6322,7 @@ function unionNumCrossEq(r: RUnionNumCrossEq) {
   if !(n is BinExpr) { return irLMiss("union compare node") }
   const boxIx = if r.ncSwap { n.binRight } else { n.binLeft }
   const otherIx = if r.ncSwap { n.binLeft } else { n.binRight }
-  const kas = unionNumCrossKindsOf(boxIx, otherIx, lw.irAt)
+  const kas = unionNumCrossKindsOf(boxIx, otherIx)
   if kas.length == 0 { return irLMiss("union cross-width compare arms") }
   unionEqHead()
   unionNumCrossHead(r.ncKind)
@@ -6353,7 +6339,6 @@ function numUnionBin(r: RNumUnionBin) {
   const n = nodeAt(r.nbAt)
   if n is Unary { return numUnionNeg(r, n) }
   if !(n is BinExpr) { return irLMiss("numeric union node") }
-  const fnIx = lw.irAt
   const key = numUnionStashEnter()
   let k = 0
   const sides = [n.binLeft, n.binRight]
@@ -6363,7 +6348,7 @@ function numUnionBin(r: RNumUnionBin) {
   let j = 0
   while j < 2 {
     const ix = sides[j]
-    const isU = numUnionIsUnionSide(ix, fnIx)
+    const isU = numUnionIsUnionSide(ix)
     if !isU && numUnionSideLit(ix) {
       slots.push(-2)
     } else {
@@ -6390,7 +6375,7 @@ function numUnionBin(r: RNumUnionBin) {
     }
   }
   numUnionStashLeave()
-  if numUnionBinTail(n, r.nbAt, fnIx, slots[0], slots[1]) < 0 {
+  if numUnionBinTail(n, r.nbAt, slots[0], slots[1]) < 0 {
     return irLMiss("numeric union dispatch")
   }
   return 0
@@ -6424,9 +6409,7 @@ function strToAtomTower(r: RStrToAtom) {
   let i = texts.length - 2
   while i >= 0 {
     irLOpnd(r.saReads[i])
-    if strToAtomTestTail(texts, i, lw.irAt) < 0 {
-      return irLMiss("atom tower test")
-    }
+    if strToAtomTestTail(texts, i) < 0 { return irLMiss("atom tower test") }
     i = i - 1
   }
   return 0
@@ -6438,9 +6421,7 @@ function closureEq(r: RClosureEq) {
   if !(n is BinExpr) { return irLMiss("function compare node") }
   irLOpnd(r.cqL)
   irLOpnd(r.cqR)
-  if closureEqTail(n, r.cqAt, lw.irAt) < 0 {
-    return irLMiss("function compare")
-  }
+  if closureEqTail(n, r.cqAt) < 0 { return irLMiss("function compare") }
   return 0
 }
 
@@ -6450,15 +6431,15 @@ function identityEq(r: RIdentityEq) {
   const n = nodeAt(r.ieAt)
   if !(n is BinExpr) { return irLMiss("identity compare node") }
   irLOpnd(r.ieL)
-  identityOperandTail(n.binLeft, lw.irAt)
-  if eqRouteOf(n, r.ieAt, lw.irAt) == "identMixed" {
+  identityOperandTail(n.binLeft)
+  if eqRouteOf(n, r.ieAt) == "identMixed" {
     fbLocalSet(identityArmSlot(0))
     irLOpnd(r.ieR)
-    identityOperandTail(n.binRight, lw.irAt)
+    identityOperandTail(n.binRight)
     return identityMixedTail(n)
   }
   irLOpnd(r.ieR)
-  identityOperandTail(n.binRight, lw.irAt)
+  identityOperandTail(n.binRight)
   fbRefEq()
   if n.binOp == "!=" { fbI32Eqz() }
   return 0
@@ -6810,9 +6791,7 @@ function nulNicheEq(r: RNulNicheEq) {
   irLOpnd(r.neL)
   nulNicheEqLeftTail()
   irLOpnd(r.neR)
-  if nulNicheEqRightTail(r.neAt, lw.irAt) < 0 {
-    return irLMiss("nullable compare core")
-  }
+  if nulNicheEqRightTail(r.neAt) < 0 { return irLMiss("nullable compare core") }
   irLOpnd(r.neR2)
   nulNicheEqNullTail()
   if n.binOp == "!=" { fbI32Eqz() }
@@ -6837,14 +6816,14 @@ function boxOp(r: RToBox) {
 // Whether plan `p` boxing `exprIx` builds nothing: a record arm that is its own box
 // (`armSelfBoxed`) given a record built at the arm's own heap. A wider record under the arm, or a
 // narrowed box's payload, keeps its own id and so is boxed under the arm's tag.
-export function boxPlanSelf(p: HoleBox, exprIx: i32, fnIx: i32): boolean {
+export function boxPlanSelf(p: HoleBox, exprIx: i32): boolean {
   return match p.hbArm {
     "recCopy" => armSelfAtHeap(p.hbKind, variantHeap(p.hbKind))
     "rec" | "obj" => {
       if p.hbSrc >= 0 { return armSelfAtHeap(p.hbKind, p.hbSrc) }
       // A value typed at an arm some row subtypes may be that row's record (D17977).
       if vidHeapHasSub(variantHeap(p.hbKind)) { return false }
-      const si = boxPayloadRowOf(exprIx, fnIx)
+      const si = boxPayloadRowOf(exprIx)
       si >= 0 && si < sHeapIdx.length && armSelfAtHeap(p.hbKind, sHeapIdx[si])
     }
     // An atom whose heap carries its tag and is built apart (a string) is its own box.
@@ -6857,15 +6836,15 @@ export function boxPlanSelf(p: HoleBox, exprIx: i32, fnIx: i32): boolean {
 export function holeBoxHead(p: HoleBox, exprIx: i32, fnIx: i32): i32 {
   return match p.hbArm {
     "null" => 0
-    "atom" | "atomAsStr" => if boxPlanSelf(p, exprIx, fnIx) { 0 } else { fbI32Const(scalarTagOfKind(p.hbKind)) }
+    "atom" | "atomAsStr" => if boxPlanSelf(p, exprIx) { 0 } else { fbI32Const(scalarTagOfKind(p.hbKind)) }
     "atomList" => fbI32Const(atomListArmTag())
-    "rec" | "obj" | "recCopy" => boxHead(p.hbKind, boxPlanSelf(p, exprIx, fnIx))
+    "rec" | "obj" | "recCopy" => boxHead(p.hbKind, boxPlanSelf(p, exprIx))
     "refList" | "armLit" => fbI32Const(p.hbKind)
-    "map" => mapArmBoxHead(p.hbKind, p.hbSrc, exprIx, fnIx)
-    "nulMap" => nulMapArmBoxHead(mapBoxTagOf(mapShapeAt(exprIx, fnIx), p.hbKind, exprIx, fnIx))
-    "clo" => cloArmBoxHead(p.hbKind, exprIx, fnIx)
+    "map" => mapArmBoxHead(p.hbKind, p.hbSrc, exprIx)
+    "nulMap" => nulMapArmBoxHead(mapBoxTagOf(mapShapeAt(exprIx, fnIx), p.hbKind, exprIx))
+    "clo" => cloArmBoxHead(p.hbKind, exprIx)
     "lit" => {
-      if !boxPlanSelf(p, exprIx, fnIx) { fbI32Const(scalarTagOfKind(p.hbKind)) }
+      if !boxPlanSelf(p, exprIx) { fbI32Const(scalarTagOfKind(p.hbKind)) }
       widenLitAt(exprIx, p.hbKind, fnIx)
     }
     // The niche's stash slot is taken ahead of its value, as legacy's rung takes it.
@@ -6879,15 +6858,15 @@ export function holeBoxHead(p: HoleBox, exprIx: i32, fnIx: i32): i32 {
 // What plan `p` for `exprIx` writes after its value (an `atom` plan's widening already applied).
 export function holeBoxTail(p: HoleBox, exprIx: i32, fnIx: i32): i32 {
   return match p.hbArm {
-    "rec" | "obj" | "recCopy" => recBoxNew(p.hbKind, boxPlanSelf(p, exprIx, fnIx))
+    "rec" | "obj" | "recCopy" => recBoxNew(p.hbKind, boxPlanSelf(p, exprIx))
     "null" => boxNullNew()
     "refList" | "armLit" | "map" | "clo" => boxNewDirect()
     // A value its own box is non-null as delivered: a nullable local narrowed past its null.
-    "atomAsStr" => if boxPlanSelf(p, exprIx, fnIx) { selfArmNonNull() } else { boxNewDirect() }
-    "atom" | "lit" => if boxPlanSelf(p, exprIx, fnIx) { selfArmNonNull() } else { atomBoxTail(p.hbKind) }
+    "atomAsStr" => if boxPlanSelf(p, exprIx) { selfArmNonNull() } else { boxNewDirect() }
+    "atom" | "lit" => if boxPlanSelf(p, exprIx) { selfArmNonNull() } else { atomBoxTail(p.hbKind) }
     "atomList" => atomBoxTail(p.hbKind)
     "atomStr" => atomNulStrTail(nulAtomWidenTexts(exprIx, fnIx))
-    "nulNiche" => nulNicheBoxTail(nulNicheBoxTagOf(p.hbKind, exprIx, fnIx))
+    "nulNiche" => nulNicheBoxTail(nulNicheBoxTagOf(p.hbKind, exprIx))
     "nulBool" => nulBoolBoxTail()
     "nulMap" => nulMapArmBoxTail()
     "pass" | "memberBox" | "mapScalar" | "mapBox" | "ladder" | "recRep" => 0
@@ -6940,7 +6919,7 @@ function boxOpIn(r: RToBox, p: HoleBox) {
   }
   if lead { return holeBoxTail(p, r.bxAt, fnIx) }
   // A record arm that is its own box is the value just written; no tag or box goes round it.
-  if boxPlanSelf(p, r.bxAt, fnIx) { return holeBoxTail(p, r.bxAt, fnIx) }
+  if boxPlanSelf(p, r.bxAt) { return holeBoxTail(p, r.bxAt, fnIx) }
   // A scalar's value box is its own box: the value waits in a local while its tag goes first.
   if p.hbArm == "atom" && scalarSelfBoxed(p.hbKind) {
     const vt: u8[] = [valBlockTypeOfKind(p.hbKind) as% u8]
@@ -6957,7 +6936,7 @@ function boxOpIn(r: RToBox, p: HoleBox) {
   if holeBoxHead(p, r.bxAt, fnIx) < 0 { return -1 }
   fbLocalGet(s)
   if p.hbArm == "nulMap" { return holeBoxTail(p, r.bxAt, fnIx) }
-  const self = boxPlanSelf(p, r.bxAt, fnIx)
+  const self = boxPlanSelf(p, r.bxAt)
   if p.hbArm == "rec" || p.hbArm == "obj" || p.hbArm == "recCopy" {
     return recBoxNew(p.hbKind, self)
   }
@@ -7056,17 +7035,16 @@ export function irLoopHoistOpen(
   own: i32,
   own2: i32,
 ): i32 {
-  const fnIx = lw.irAt
   let opened = 0
-  for c in loopHoistCands(condIx, bodyIx, fnIx, own, own2) {
+  for c in loopHoistCands(condIx, bodyIx, own, own2) {
     // A split view's header is in locals already.
     const hv = irReadVarOf(lw, c.hcRecv)
-    const row = if hv >= 0 && isView(hv) { -1 } else { hoistCandRow(c, condIx, bodyIx, fnIx) }
+    const row = if hv >= 0 && isView(hv) { -1 } else { hoistCandRow(c, condIx, bodyIx) }
     if row >= 0 {
       let k = 0
       while k < hoistRowReads(row) {
         if irHoistRecv(c.hcRecv) < 0 { return -1 }
-        hoistReadTail(row, k, c.hcRecv, fnIx)
+        hoistReadTail(row, k, c.hcRecv)
         k = k + 1
       }
       hoistRowMark(row)
@@ -7961,7 +7939,7 @@ function optRead(r: ROptRead) {
 
 // `optRead`'s untagged read, written `again` (its root read again from the first, `irHoistRecv`).
 function optReadGo(r: ROptRead, again: boolean): i32 {
-  const arm = optLeafArmOf(r.orAt, lw.irAt)
+  const arm = optLeafArmOf(r.orAt)
   if arm == "fail" { return irLMiss("optional read arm") }
   const m = nodeAt(r.orAt)
   if !(m is OptMember) { return irLMiss("optional read node") }
@@ -7978,10 +7956,10 @@ function optReadLinks(
 ): i32 {
   if arm != "nonNull" {
     if optChainIsNullAt(r, r.orAt, read) < 0 { return -1 }
-    emitOptLeafHead(r.orAt, lw.irAt)
+    emitOptLeafHead(r.orAt)
   }
   if optChainValueAt(r, m.omObj, read) < 0 { return -1 }
-  emitOptLeafTail(r.orAt, lw.irAt)
+  emitOptLeafTail(r.orAt)
   return 0
 }
 
@@ -7995,10 +7973,10 @@ function optChainIsNullAt(r: ROptRead, x: i32, read: boolean[]): i32 {
     return 0
   }
   if optChainIsNullAt(r, m.omObj, read) < 0 { return -1 }
-  if emitOptLinkNullOpen(x, lw.irAt) && optChainValueAt(r, m.omObj, read) < 0 {
+  if emitOptLinkNullOpen(x) && optChainValueAt(r, m.omObj, read) < 0 {
     return -1
   }
-  emitOptLinkNullClose(x, lw.irAt)
+  emitOptLinkNullClose(x)
   return 0
 }
 
@@ -8015,9 +7993,7 @@ function optChainValueAt(r: ROptRead, x: i32, read: boolean[]): i32 {
     return 0
   }
   if optChainValueAt(r, m.omObj, read) < 0 { return -1 }
-  if emitOptLinkValueTail(x, lw.irAt) < 0 {
-    return irLMiss("optional link field")
-  }
+  if emitOptLinkValueTail(x) < 0 { return irLMiss("optional link field") }
   return 0
 }
 
@@ -8036,9 +8012,9 @@ function optChainRoot(
     irLOpnd(r.orV)
     if !staged { return 0 }
     optRecvStashTee()
-    return if asRef { optRecvStashCast(x, lw.irAt) } else { 0 }
+    return if asRef { optRecvStashCast(x) } else { 0 }
   }
-  if staged { return optRecvStashGet(x, lw.irAt, asRef) }
+  if staged { return optRecvStashGet(x, asRef) }
   return opndAgain(r.orV, x)
 }
 
@@ -8403,8 +8379,8 @@ function valuedIfOpen(id: i32, n: SIf, pending: i32[]): i32 {
   // opens at the i32 blocktype the hook passes `emitIfExprAs`.
   const atomJoin = at >= 0
     && rr is RAtom
-    && atomHookArmOf(at, lw.irAt, false) == "litJoin"
-  if atomJoin && atomHookArmOf(at, lw.irAt, true) != "litJoin" {
+    && atomHookArmOf(at, false) == "litJoin"
+  if atomJoin && atomHookArmOf(at, true) != "litJoin" {
     irLMiss("atom if join raw read")
     return IF_DONE
   }
@@ -8415,7 +8391,7 @@ function valuedIfOpen(id: i32, n: SIf, pending: i32[]): i32 {
     && nodeIsBoxShaped(rr)
     && at >= 0
     && (ifJoinPlanOf(at, lw.irAt).ijArm == "union"
-    || elseLessUnionIfWhy(at, lw.irAt, lw.irVars[t].vTy) == ""
+    || elseLessUnionIfWhy(at, lw.irVars[t].vTy) == ""
     || n.siAtDst)
   // A string or reference out at a call is a tag dispatch's, which opens through `tagDispatchIfOf`.
   const strOut = (repPrim(lw.irVars[t].vRep) == "str"
@@ -8662,7 +8638,7 @@ function coalOptLeaf(n: SCoalBox, e: BinExpr, pending: i32[]): i32 {
   body(n.cbNull, false, n.cbOut, false)
   fbElse()
   if staged {
-    if optRecvStashGet(m.omObj, lw.irAt, true) < 0 { return -1 }
+    if optRecvStashGet(m.omObj, true) < 0 { return -1 }
   } else if opndAgain(n.cbL, m.omObj) < 0 {
     return -1
   }
@@ -8726,11 +8702,11 @@ function coalOptBoxLeaf(n: SCoalBox, e: BinExpr, pending: i32[]): i32 {
   const niche = exprNullableRefNiche(m.omObj, lw.irAt)
   cond(n.cbL, pending)
   fbRefIsNull()
-  if emitOptLinkNullOpen(lhsIx, lw.irAt) {
+  if emitOptLinkNullOpen(lhsIx) {
     if opndAgain(n.cbL, m.omObj) < 0 { return -1 }
     if niche { fbRefAsNonNull() }
   }
-  emitOptLinkNullClose(lhsIx, lw.irAt)
+  emitOptLinkNullClose(lhsIx)
   optBoxLeafOpen(p)
   lwFrames.push(-1)
   body(n.cbNull, false, n.cbOut, false)
@@ -8847,10 +8823,9 @@ function coalBoxArm(
 // The fused `xs.pop() ?? d`: the receiver held in its local or staged as legacy stages it, the
 // shared open, then the default writing the slotless out, and the end.
 function coalPopOr(n: SCoalBox, e: BinExpr, pending: i32[]): i32 {
-  const fnIx = lw.irAt
-  const p = popOrPlanOf(unwrapParen(e.binLeft), fnIx)
+  const p = popOrPlanOf(unwrapParen(e.binLeft))
   if p == null { return irLMiss("popOr plan") }
-  let lIdx = listOpRecvHeld(p.poRecv, fnIx, ".pop")
+  let lIdx = listOpRecvHeld(p.poRecv, ".pop")
   if lIdx == -2 { return irLMiss("popOr receiver") }
   lwSeq = []
   if lIdx >= 0 {
@@ -8858,7 +8833,7 @@ function coalPopOr(n: SCoalBox, e: BinExpr, pending: i32[]): i32 {
   } else {
     irLOpnd(n.cbL)
     const sb = listOpStageBase(p.poBase, -1)
-    stageListRecvTail(p.poRecv, fnIx, sb)
+    stageListRecvTail(p.poRecv, sb)
     lIdx = sb + 3
   }
   irLSettle(pending)
@@ -8890,7 +8865,7 @@ function coalListGetOr(n: SCoalBox, e: BinExpr, pending: i32[]): i32 {
   // A receiver legacy would stage is the builder's local (`heldInLocal`), read through the hook.
   const recvHooked = recvIx >= 0 && irGetRecvBegin(n.cbL, recvIx)
   if recvHooked { listGetRecvUnstage() }
-  const ek = listGetOrOpen(unwrapParen(e.binLeft), lw.irAt)
+  const ek = listGetOrOpen(unwrapParen(e.binLeft))
   if recvHooked { listGetRecvRelease() }
   if recvHooked { irGetRecvEnd() }
   if hooked { irGetIdxEnd() }
@@ -9237,7 +9212,7 @@ export function irLAt(): i32 { return wPos() }
 function siteArmMintAt(id: i32) {
   if !lw.irHasSiteArms { return 0 }
   const ix = irSiteArmAtOf(lw, id)
-  if ix >= 0 { strSiteArmMint(ix, lw.irAt) }
+  if ix >= 0 { strSiteArmMint(ix) }
   return 0
 }
 
@@ -10136,8 +10111,8 @@ export let irLoopCloseHook: (n: LoopOpened) => i32 = loopCloseNone
 // heap, both null equal, one null unequal, else `emitStructEqApart`'s field-wise compare.
 function structEqApart(r: RStructEq, n: BinExpr) {
   // Each side is read at its type's row.
-  const rowL = structEqApartRowOf(n.binLeft, lw.irAt)
-  const rowR = structEqApartRowOf(n.binRight, lw.irAt)
+  const rowL = structEqApartRowOf(n.binLeft)
+  const rowR = structEqApartRowOf(n.binRight)
   if rowL < 0 || rowR < 0 || rowL == rowR {
     return irLMiss("record compare fields")
   }
