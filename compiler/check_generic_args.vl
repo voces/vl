@@ -37,6 +37,7 @@ import {
   tsSubstTree,
   tsToName,
 } from "./ast"
+import { identDeclOf } from "./symbols"
 import { isReservedIntrinsicName } from "./check_intrinsics"
 import { nodeTyIxOf } from "./check_node_tys"
 import { cexLitPeel } from "./check_num_lits"
@@ -378,27 +379,10 @@ function nodeClosedGo(ix: i32, d: i32, depth: i32): boolean {
 // Under written type arguments, a function literal's un-annotated parameter becomes annotated
 // with the callee's declared parameter spelling, its type parameters replaced by the written
 // arguments: the program is then the annotated twin every later pass already lowers. Runs
-// before checking, on spellings only; a callee the arena does not name uniquely is skipped.
+// before checking, for a callee the resolver binds to a generic declaration.
 export function annotateTyArgLambdas() {
-  genDeclByName = Map()
-  // With no call writing a type argument there is nothing to annotate, and no reader of the
-  // generic-declaration index is reached (each asks with a call's written arguments).
   if !callTyArgsAny() { return 0 }
   const n0 = P.nodes.length
-  let i = 0
-  while i < n0 {
-    const d = nodeAt(i)
-    if d is FuncDecl {
-      if d.fnTyParams.length > 0 {
-        if genDeclByName.has(d.fnName) {
-          genDeclByName[d.fnName] = -1
-        } else {
-          genDeclByName[d.fnName] = i
-        }
-      }
-    }
-    i = i + 1
-  }
   let c = 0
   while c < n0 {
     const cn = nodeAt(c)
@@ -411,17 +395,13 @@ export function annotateTyArgLambdas() {
   return 0
 }
 
-// Each generic function name the program declares once, to its `FuncDecl`; -1 for a name
-// declared more than once. Filled by `annotateTyArgLambdas` for this program.
-let genDeclByName: {[string]: i32} = Map()
-
-// The one generic `FuncDecl` named `name` with `arity` type parameters, or -1.
-function uniqueGenericDeclNamed(name: string, arity: i32): i32 {
-  const ix = genDeclByName[name] ?? -1
-  if ix < 0 || ix >= P.nodes.length { return -1 }
-  const d = nodeAt(ix)
-  if d is FuncDecl {
-    if d.fnTyParams.length == arity { return ix }
+// The generic `FuncDecl` the `Ident` `ix` resolves to with `arity` type parameters, or -1.
+function genericDeclBound(ix: i32, arity: i32): i32 {
+  const d = identDeclOf(ix)
+  if d < 0 || d >= P.nodes.length { return -1 }
+  const f = nodeAt(d)
+  if f is FuncDecl {
+    if f.fnTyParams.length == arity { return d }
   }
   return -1
 }
@@ -430,7 +410,7 @@ function annotateCallLambdas(cn: Call, tas: i32[]) {
   if cn.callFn < 0 { return 0 }
   const f = nodeAt(cn.callFn)
   if !(f is Ident) { return 0 }
-  const dIx = uniqueGenericDeclNamed(f.identName, tas.length)
+  const dIx = genericDeclBound(cn.callFn, tas.length)
   if dIx < 0 { return 0 }
   const d = nodeAt(dIx)
   if !(d is FuncDecl) { return 0 }

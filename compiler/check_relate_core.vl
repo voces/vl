@@ -1,6 +1,11 @@
 import { strContains } from "./strutil"
 import { LIVE_AT_PIN, liveDeadOf, livePinVerdictFn } from "./inst_live"
-import { TEST_MAYBE, elabPinsClosed, elabPinsClosedSet } from "./check_elab_cap"
+import {
+  TEST_MAYBE,
+  elabCalleeIdsIn,
+  elabPinsClosed,
+  elabPinsClosedSet,
+} from "./check_elab_cap"
 import { elabFnSetTy } from "./check_fn_tag_facts"
 import {
   copyTableEntry,
@@ -581,7 +586,6 @@ import {
   topFnOwnerOf,
   tyIsForeignGenericSig,
   tyIsHoleGenericSig,
-  funcTySchemeDecl,
 } from "./check_subst"
 import { nullableFlatInner, substUnionNullFolded } from "./check_subst_fold"
 import { demangleName } from "./check_suggest"
@@ -15678,21 +15682,58 @@ export function resolveCallTyArgs(ix: i32, out: i32[]): boolean {
   return ok
 }
 
-// Binds the type parameters of the generic declaration callee `cfn`'s function type `ft` opens to
-// the call's explicit type arguments, in declaration order, ahead of any argument. False
-// (reported) when the callee is not generic, on a count mismatch, or an unresolvable argument.
+// Binds the type parameters of the functions callee `cfn` may hold to the call's explicit type
+// arguments, in their declared order, ahead of any argument. False (reported) when the callee is
+// not generic, its functions declare different lists, the count differs, or an argument fails.
 export function bindExplicitTyArgs(
   cfn: Node,
   cfnIx: i32,
   ix: i32,
-  ft: TyFunc,
   bNames: string[],
   bTys: i32[],
 ): boolean {
-  const named = if cfn is Ident { identFnDeclOf(cfnIx) } else { -1 }
-  const dIx = if named >= 0 && nodeAt(named) is FuncDecl { named } else { funcTySchemeDecl(ft) }
   const who = if cfn is Ident { "`" + cfn.identName + "`" } else { "this callee" }
+  // The functions the callee runs: the declaration its name binds, else its type's set.
+  const ds: i32[] = []
+  const named = if cfn is Ident { identFnDeclOf(cfnIx) } else { -1 }
+  if named >= 0 {
+    ds.push(named)
+  } else if !elabCalleeIdsIn(nodeTyIxOf(cfnIx), ds) {
+    while ds.length > 0 { ds.pop() }
+  }
+  const dIx = if ds.length > 0 { ds[0] } else { -1 }
+  // Each function the callee may hold binds by its own names, so they must declare one list.
+  for o in ds {
+    const od = nodeAt(o)
+    if od is FuncDecl
+      && strListJoin(od.fnTyParams) != strListJoin(declOwnTyParamsAt(dIx)) {
+      tyArgsTakenNote(ix)
+      tErr(
+        who
+          + " may hold functions that declare different type parameters (`"
+          + tyParamListText(declOwnTyParamsAt(dIx))
+          + "` and `"
+          + tyParamListText(od.fnTyParams)
+          + "`), so its type arguments have no one order — drop the `<…>`",
+        ix,
+      )
+      return false
+    }
+  }
   return bindDeclTyArgs(dIx, who, ix, bNames, bTys)
+}
+
+// The type parameters declaration `dIx` declares, or none.
+function declOwnTyParamsAt(dIx: i32): string[] {
+  const d = nodeAt(dIx)
+  return if d is FuncDecl { d.fnTyParams } else { NO_TY_PARAMS }
+}
+
+// `xs` joined with commas, to compare two lists by value.
+function strListJoin(xs: string[]): string {
+  let r = ""
+  for x in xs { r = r + x + "," }
+  return r
 }
 
 // `bindExplicitTyArgs` once the generic declaration `dIx` (-1: none) is known; `who` names the
@@ -15704,12 +15745,13 @@ export function bindDeclTyArgs(
   bNames: string[],
   bTys: i32[],
 ): boolean {
-  tyArgsTakenNote(ix)
   const d = if dIx >= 0 { nodeAt(dIx) } else { null }
   const tps = if d is FuncDecl { d.fnTyParams } else { NO_TY_PARAMS }
   if tps.length == 0 {
     tErr(
-      who + " is not generic, so it takes no type arguments — drop the `<…>`" + TY_ARG_READ_HINT,
+      who
+        + " is not generic, so it takes no type arguments — drop the `<…>`"
+        + TY_ARG_READ_HINT,
       ix,
     )
     return false
@@ -15740,6 +15782,7 @@ export function bindDeclTyArgs(
     bTys.push(tys[i])
     i = i + 1
   }
+  tyArgsTakenNote(ix)
   return true
 }
 
@@ -15748,14 +15791,16 @@ const NO_TY_PARAMS: string[] = []
 // The calls whose explicit type arguments a binding took (`tyArgsTakenNote`).
 let tyArgsTakenAt: i32[] = []
 
-// Notes that call `ix`'s explicit type arguments were bound, so the call does not refuse them.
+// Notes that a binding took call `ix`'s explicit type arguments, so the call does not refuse them.
 export function tyArgsTakenNote(ix: i32) {
   if !i32ListHas(tyArgsTakenAt, ix) { tyArgsTakenAt.push(ix) }
   return 0
 }
 
-// Whether call `ix`'s explicit type arguments were bound.
-export function tyArgsTaken(ix: i32): boolean { return i32ListHas(tyArgsTakenAt, ix) }
+// Whether a binding took call `ix`'s explicit type arguments.
+export function tyArgsTaken(ix: i32): boolean {
+  return i32ListHas(tyArgsTakenAt, ix)
+}
 
 // The held arms' types (`helds`) and the record-literal arms (`lits`, typed `litTys`) of a join
 // among `arms` (typed `tys`).
