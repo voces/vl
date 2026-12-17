@@ -160,6 +160,29 @@ counts 200,000 records, 40 list headers and 520 backings: pushing grows the back
 allocates no per-element box. **No gap to JS on this box**; #11303's 1.9× against Bun is not
 reproduced here. Parked; the comparator-inlining note (−O3 at 1.2×) stays in #11303.
 
+#11303's own bench, re-measured 2026-12-17 on master `0103d1569f0` (µs per call, median of 9
+rounds; node 22 and Bun 1.4.4 in-process; default build, `-O` within 5%):
+
+| case | node VL | node JS | Bun VL | Bun JS |
+| --- | ---: | ---: | ---: | ---: |
+| append 1000 interpolated records to a string | 63 | 42 | 298 | 316 |
+| push 10,000 records, `sort`, scan | 404 | 630 | 917 | 796 |
+
+- **Text:** at par on JavaScriptCore, the engine the issue measured (1.9× then). The node gap is
+  V8's rope: each `+=` makes a cons string the bench never flattens, where VL copies the bytes.
+- **Small copies:** writing a short literal part as per-byte `array.set` instead of `array.copy`
+  is engine-split, so it is not built. Measured over 20M ops, ns per op:
+
+  | bytes | V8 copy | V8 sets | JSC copy | JSC sets |
+  | ---: | ---: | ---: | ---: | ---: |
+  | 1 | 1.62 | 0.76 | 0.84 | 0.63 |
+  | 4 | 2.79 | 1.49 | 0.77 | 1.17 |
+  | 8 | 4.29 | 2.23 | 0.72 | 1.77 |
+
+  Under wasmtime, sets are faster at 1 byte and slower at 4 and 8.
+- **Records:** VL is faster than V8's JS; on JavaScriptCore the 1.15× left is the comparator's
+  `call_indirect`, the comparator-inlining note above.
+
 ## 3. Maps
 
 - **Copy-before-walk (#11206, D18114).** A `for` over `m.keys()`/`m.values()` copies the list before
@@ -185,6 +208,23 @@ seven-field objects parses in 74 µs at `-O` against `JSON.parse`'s 60 (node 22,
 removes (§9). Ablating the parser's `o[k] = v` gives 58 µs, yet 1,400 inserts into 200 maps alone run
 at par with JS objects (20 against 19 µs), so the map rep is not the gap. The walk's cost is a
 string-key map lookup per field plus union narrowing (§3, §1.3); its remedy is a typed decode.
+
+Re-measured 2026-12-17 on master `0103d1569f0` at `-O`, node 22 in-process, compute alone (4,000
+rounds of the `bench/strings/json-parse` document, minus a 0-round run of each side):
+
+| | VL | `JSON.parse` |
+| --- | ---: | ---: |
+| parse | 92 µs | 70 µs |
+| parse then walk 2 fields × 200 objects | 110 µs | 70 µs |
+| walk alone, tree parsed once | 8 µs | ~0 |
+
+- **Parse:** 1.3×. A node CPU profile puts 59% in `pValue` (object, array, number and whitespace
+  code inlined into it), 10% in `pString`, 8% in GC, 5.5% in `__map_probe__` and 5% in `eatWord`.
+- **Levers tried, no gain:** dropping the inlined `parseF64` slow path moved nothing; a tighter
+  `eatWord` gave −3%, within the ±5% noise. Neither is built.
+- **Walk:** most of the remaining gap. Typed decoding owns it: `fromJson<T>`, whose speed bar is
+  [shape-walk](../architecture/proposals/shape-walk.md) Open questions entry 14. Nothing is built
+  for the walk on the `Json` tree.
 
 ## 5. Engines
 

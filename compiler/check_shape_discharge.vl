@@ -11,11 +11,14 @@ import {
   IfStmt,
   IsExpr,
   MatchExpr,
+  Member,
   P,
   SHAPE_MATCH,
   SHAPE_REFUSE,
   SHAPE_TEST,
+  SHAPE_WALK,
   ShapeForm,
+  blockWalkOf,
   i32ToStr,
   mkIsExpr,
   nodeAt,
@@ -28,6 +31,7 @@ import {
   shapeRowTy,
   stmtAlwaysExits,
   unwrapParen,
+  walkFieldRowOf,
 } from "./ast"
 import {
   SS_ALL,
@@ -88,6 +92,7 @@ import {
   shapeValueRefsAll,
 } from "./check_shape_decl"
 import {
+  nameOrder,
   shapeArmAt,
   shapeArmSet,
   shapeInferAt,
@@ -102,6 +107,8 @@ import {
   shapePatTyOf,
   shapeRefusedFirst,
   shapeRefusedReset,
+  shapeTyHoldsFn,
+  shapeWalkFieldsSet,
 } from "./check_shape_record"
 import { shapeMatchJoinRelease } from "./check_match"
 import { nodeTyOf, nodeTyRecord } from "./check_node_tys"
@@ -134,6 +141,7 @@ import {
 } from "./check_types"
 import { tyCanonBranded } from "./emit_ty_seal"
 import { identDeclOf } from "./symbols"
+import { flatFieldOrderOfTy } from "./check_annot_resolve"
 import {
   nonNullTy,
   tyHasNullMember,
@@ -409,6 +417,10 @@ function walk(ix: i32, at: Step): boolean {
   if ix < 0 || ix >= P.nodes.length { return false }
   const n = nodeAt(ix)
   if n is FuncDecl { return false }
+  if n is Block && blockWalkOf(n) >= 0 {
+    walkFields(blockWalkOf(n), n.blkStmts[2], at)
+    return false
+  }
   if n is Block {
     for s in n.blkStmts {
       if walk(s, at) { return true }
@@ -453,6 +465,112 @@ function walk(ix: i32, at: Step): boolean {
   childCalls(ix, at)
   for c in nodeChildren(ix) { walk(c, at) }
   return stmtAlwaysExits(ix)
+}
+
+// Record `o`'s field positions in walk order (T9.12): a flat record's declaration order, else
+// ascending byte order of the names.
+function walkFieldOrder(o: TyObj, t: i32): i32[] {
+  const flat = flatFieldOrderOfTy(t)
+  if flat.length != o.objFieldNames.length { return nameOrder(o.objFieldNames) }
+  const out: i32[] = []
+  for nm in flat {
+    let i = 0
+    while i < o.objFieldNames.length && o.objFieldNames[i] != nm { i = i + 1 }
+    if i == o.objFieldNames.length { return nameOrder(o.objFieldNames) }
+    out.push(i)
+  }
+  return out
+}
+
+// A field walk at block `ix` (T9.12): the walked type's fields at the key, recorded in name
+// order, then the body walked once per field with `F` bound to its type, so each call in it is
+// followed at that field's type. The walk is refused where the type is no record, or a `new` one, and where it
+// reads a field that holds a function.
+function walkFields(ix: i32, body: i32, at: Step) {
+  const r = shapeRowOf(ix, SHAPE_WALK)
+  if r < 0 || r >= shapeRowTy.length { return 0 }
+  const t = walkSubjTy(r, at.k)
+  if t < 0 { return 0 }
+  const o = tyAt(t)
+  if !(o is TyObj) || nomNameOfTy(t) != "" {
+    const how = if o is TyObj { "a `new` type, which a walk does not open" } else { "not one" }
+    return refuseAt(
+      "`for field` walks a record, and `" + tyToStrUser(t) + "` is " + how,
+      at,
+    )
+  }
+  const names: string[] = []
+  const tys: i32[] = []
+  for i in walkFieldOrder(o, t) {
+    names.push(o.objFieldNames[i])
+    tys.push(o.objFieldTypes[i])
+  }
+  shapeWalkFieldsSet(ix, at.k, names, tys)
+  const reads = walkReadsField(body, r)
+  let i = 0
+  while i < names.length {
+    if reads && shapeTyHoldsFn(tys[i]) {
+      refuseAt(
+        "`x.[f]` at field `"
+          + names[i]
+          + "` reads a function value, which a walk does not carry yet; a walk that reads only `f.name` or `f.index` is accepted",
+        at,
+      )
+    } else {
+      const bn: string[] = []
+      const bt: i32[] = []
+      for x in at.bn { bn.push(x) }
+      for x in at.bt { bt.push(x) }
+      bn.push(shapeRowTy[r])
+      bt.push(tys[i])
+      bn.push(shapeInferName(r))
+      bt.push(tys[i])
+      const copy: Step = {
+        k: at.k,
+        call: at.call,
+        step: at.step,
+        chain: at.chain,
+        depth: at.depth,
+        done: at.done,
+        bn: bn,
+        bt: bt,
+      }
+      const mark = tpEnvNames.length
+      tpEnvPush(shapeRowTy[r], tys[i], -1)
+      walk(body, copy)
+      tpEnvTruncate(mark)
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+// The walked type of walk row `r` at key `k`, or -1 when it names no type parameter of the
+// key's declaration.
+function walkSubjTy(r: i32, k: i32): i32 {
+  if r < 0 || shapeSubjDeclOf(r) != shapeKeyDecl(k) { return -1 }
+  const fd = nodeAt(shapeKeyDecl(k))
+  if !(fd is FuncDecl) { return -1 }
+  const slot = shapeSubjSlotOf(r)
+  if slot < 0 || slot >= fd.fnTyParams.length { return -1 }
+  const nm = fd.fnTyParams[slot]
+  let i = 0
+  while i < shapeKeyNames(k).length {
+    if shapeKeyNames(k)[i] == nm { return shapeKeyTys(k)[i] }
+    i = i + 1
+  }
+  return -1
+}
+
+// Whether a field read `x.[f]` of walk row `r` stands under `ix`.
+function walkReadsField(ix: i32, r: i32): boolean {
+  if ix < 0 || ix >= P.nodes.length { return false }
+  const n = nodeAt(ix)
+  if n is Member && walkFieldRowOf(n.memProp) == r { return true }
+  for c in nodeChildren(ix) {
+    if walkReadsField(c, r) { return true }
+  }
+  return false
 }
 
 // What `infer` pattern `pat` binds at subject type `t` under key `k` (T9.11): its names' types in row order, or

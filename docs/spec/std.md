@@ -235,13 +235,22 @@ check, and errors are not ([diagnostics.md §D4.2](diagnostics.md#d4-2)).
 <a id="std2-7"></a>**STD2.7** A std module that reaches the host beyond `std:io` needs a host that provides it.
 `vl run` and `vl test` provide every std module, and `vl run --engine=node|bun|deno` (or `js`)
 every one but `std:wasm` ([STD3.8](#std3-8)). The JavaScript loader provides `std:io`, `std:time` and `std:random`, and
-refuses `std:fs`, `std:process`, `std:env`, `std:args` and `std:wasm`. A host refuses a program
-that imports a module it does not provide when the program loads, naming the module: loaded by the
-JavaScript loader, a program that imports `std:fs` is refused, naming `std:fs`.
+refuses `std:fs`, `std:process`, `std:env`, `std:args` and `std:wasm`. A program needs a module
+from the host when code it can reach calls into that module's host functions; one that imports a
+module only for a type, or only for exports that reach no host function, needs nothing from the
+host for it. Code a program can reach ([diagnostics.md D4.7](diagnostics.md#d4-7)) is at most its top-level statements, its exports and every
+function they call; a compiler may leave out code it proves never runs, and a later compiler never
+leaves out less. A host
+refuses a program that needs a module it does not provide when the program loads, naming the
+module: loaded by the JavaScript loader, a program that calls `readTextFile` from `std:fs` is
+refused, naming `std:fs`.
 
 > Why: A program that needs a file system or a process can do nothing useful without one, and a
 > refusal before it runs names the module the program asked for, not a host import it never
-> wrote.
+> wrote. A program that calls none of a module's host functions runs on any host, and declaring
+> only what it can call keeps its module small and its host requirements exact, as Zig analyses
+> only the declarations a program uses and TypeScript drops a type-only import. The reachable set
+> may only shrink, so a program that loads on a host keeps loading there.
 
 ## <a id="std3"></a>STD3. The modules
 
@@ -576,7 +585,7 @@ guest's failure is a `WasmError` whose `kind` says which: `compile`, `link`, `tr
 and is not written to the program's standard error. The instance stays usable after it.
 `dropWasm(i)` frees an instance. Using a dropped or unknown handle is a bug in the program and
 traps. `vl run` and `vl test` provide the module, and `vl run --engine=node|bun|deno` (or `js`)
-and the JavaScript loader refuse a program that imports it ([STD2.7](#std2-7)). **[planned]** A
+and the JavaScript loader refuse a program that calls into it ([STD2.7](#std2-7)). **[planned]** A
 `WasmModule` or `WasmInstance` is made only by `std:wasm`, and `7 as WasmInstance` outside it is
 refused.
 

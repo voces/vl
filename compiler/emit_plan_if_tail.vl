@@ -1,18 +1,24 @@
-// The arm-tail questions both emitters ask of an `if` chain: whether its tail yields a value, and
-// whether every arm is `null`. Each is kept per `if` once the arena is final, so an enclosing
-// `if` reads an inner one's answer where the walk would recurse into it, and a nest is scanned
-// once. It writes no bytes and imports nothing from `wasmEmit.vl` or `ir_*.vl`.
+// The tail questions both emitters ask of a join: whether an `if` chain's tail yields a value,
+// whether every arm is `null`, and which records a join's leaves are. Each is kept per join once
+// the arena is final, so an enclosing join reads an inner one's answer where the walk would
+// recurse into it, and a nest is scanned once. It writes no bytes and imports nothing from
+// `wasmEmit.vl` or `ir_*.vl`.
 // One statement's tail-value test is `emit_classify.vl`'s, installed as `tailStmtValueFn`: both
 // halves are one module (coordinator's ruling) and `emit_classify` imports the null half.
 
 import {
+  ArrayLit,
   Block,
   Ident,
   IfStmt,
+  JT_JOIN,
+  JT_LEAF,
+  MatchExpr,
   NullLit,
   P,
   arenaEpochNow,
   arenaRefWritesNow,
+  joinTail,
   nodeAt,
 } from "./ast"
 import { ifYieldsNoValue } from "./check_if_value"
@@ -32,9 +38,12 @@ import {
   memberCallYieldsValue,
 } from "./emit_nullable_rets"
 import { ifArmValueExpr } from "./emit_query"
+import { recordBaseTy } from "./emit_join_records"
 import { emitPhaseReached } from "./emit_state"
 import { holeOperandTyOf } from "./emit_ty_canon"
+import { tyEqSealed } from "./emit_ty_seal"
 import { emitPassGen, memoKeyNew, memoMoved, memoMoved3 } from "./memo"
+import { tyStepElem } from "./tyquery"
 
 function tailStmtUnset(_s: i32, _f: i32): boolean { return __trap__() }
 
@@ -51,6 +60,8 @@ let itFrAt: {[i32]: i32} = Map()
 let itBitsAt: {[i32]: i32} = Map()
 let itNulFrAt: {[i32]: i32} = Map()
 let itNulAt: {[i32]: boolean} = Map()
+// The record-base summaries kept once the arena is final.
+let jrbFinal = jrbMemoNew()
 
 // Forgets every summary: at each program's emit prologue, and when an input of `itKey` moved.
 export function ifTailSummaryReset() {
@@ -59,6 +70,7 @@ export function ifTailSummaryReset() {
   itBitsAt = Map()
   itNulFrAt = Map()
   itNulAt = Map()
+  jrbFinal = jrbMemoNew()
   return 0
 }
 
@@ -356,4 +368,143 @@ function armIsBareNull(blockIx: i32): boolean {
     return b.blkStmts.length == 1 && exprIsNullLike(b.blkStmts[0])
   }
   return false
+}
+
+// Record-base summaries per join, the frame each is read in, and the `itKey` inputs they hold
+// under. A caller that rewrites no join's tail while it asks keeps one across its asks.
+export type JrbMemo = {
+  jmAt: {[i32]: i32[]},
+  jmFr: {[i32]: i32},
+  jmKey: i32[],
+}
+
+export function jrbMemoNew(): JrbMemo {
+  return { jmAt: Map(), jmFr: Map(), jmKey: [] }
+}
+
+// Whether the value `if`, `match` or list literal `ini`, checked at `ty`, joins records into a
+// record none of its leaves is (D2731): a leaf literal would build its own row, not the join's.
+export function initJoinsWiderRecord(ini: i32, ty: i32): boolean {
+  if !emitPhaseReached("arenaFinal") {
+    return joinsWiderRecordIn(ini, ty, null)
+  }
+  return joinsWiderRecordIn(ini, ty, jrbFinal)
+}
+
+// `initJoinsWiderRecord`, its summaries kept in `memo` where one is given.
+export function joinsWiderRecordIn(
+  ini: i32,
+  ty: i32,
+  memo: JrbMemo | null,
+): boolean {
+  // A type past the arena has no record base, which answers false.
+  if ini < 0 || ty < 0 { return false }
+  const n = nodeAt(ini)
+  // The joined record is asked for first, so a statement `if` costs no walk of its chain.
+  if n is ArrayLit {
+    const base = recordBaseTy(tyStepElem(ty))
+    if base < 0 { return false }
+    if memo != null { jrbMemoFresh(memo) }
+    for e in n.arrElems {
+      if tailDiffers(e, base, memo) { return true }
+    }
+    return false
+  } else if n is IfStmt || n is MatchExpr {
+    const base = recordBaseTy(ty)
+    if base < 0 { return false }
+    if memo != null { jrbMemoFresh(memo) }
+    return tailDiffers(ini, base, memo)
+  } else {
+    return false
+  }
+}
+
+// Forgets `memo`'s summaries when an input of `itKey` differs from the one they hold under.
+function jrbMemoFresh(memo: JrbMemo) {
+  const k = memo.jmKey
+  if k.length == 0 {
+    k.push(0)
+    k.push(0)
+    k.push(0)
+    k.push(0)
+    k.push(-1)
+  }
+  if k[0] == emitPassGen
+    && k[1] == tyEmitEpoch
+    && k[2] == arenaEpochNow()
+    && k[3] == arenaRefWritesNow()
+    && k[4] == nodeTyWrites {
+    return 0
+  }
+  memo.jmAt = Map()
+  memo.jmFr = Map()
+  k[0] = emitPassGen
+  k[1] = tyEmitEpoch
+  k[2] = arenaEpochNow()
+  k[3] = arenaRefWritesNow()
+  k[4] = nodeTyWrites
+  return 0
+}
+
+// Whether a leaf of the tail at `ix` is a record other than `base`.
+function tailDiffers(ix: i32, base: i32, memo: JrbMemo | null): boolean {
+  const at = unwrapParen(ix)
+  if at < 0 || at >= P.nodes.length { return false }
+  const n = nodeAt(at)
+  if n is IfStmt || n is MatchExpr || n is Block {
+    return basesDiffer(joinRecordBases(at, memo), base)
+  }
+  const lb = leafRecordBase(at)
+  return lb >= 0 && !tyEqSealed(lb, base)
+}
+
+// Whether a record in `bases` is not `base`.
+function basesDiffer(bases: i32[], base: i32): boolean {
+  for b in bases {
+    if !tyEqSealed(b, base) { return true }
+  }
+  return false
+}
+
+// The records, nullable peeled, that the leaves of the tail at `ix` are typed in the current
+// frame, one per class of `tyEqSealed`, which is render equality: a leaf differs from a record
+// exactly when its class's first member does. Kept per `if` and `match` in `memo` for that
+// frame; an inner join's set is read in place of its tail.
+function joinRecordBases(ix: i32, memo: JrbMemo | null): i32[] {
+  const at = unwrapParen(ix)
+  const keep = at >= 0 && (nodeAt(at) is IfStmt || nodeAt(at) is MatchExpr)
+  if keep && memo != null && (memo.jmFr[at] ?? -2) == nodeTyFrameNow() {
+    const k = memo.jmAt.get(at)
+    if k != null { return k }
+  }
+  const out: i32[] = []
+  const ents: i32[] = []
+  const kinds: i32[] = []
+  joinTail(at, false, ents, kinds, null)
+  let i = 0
+  while i < ents.length {
+    if kinds[i] == JT_LEAF {
+      jrbAdd(leafRecordBase(ents[i]), out)
+    } else if kinds[i] == JT_JOIN {
+      for b in joinRecordBases(ents[i], memo) { jrbAdd(b, out) }
+    }
+    i = i + 1
+  }
+  if keep && memo != null {
+    memo.jmFr[at] = nodeTyFrameNow()
+    memo.jmAt[at] = out
+  }
+  return out
+}
+
+// The record, nullable peeled, leaf `ix` is typed in the current frame, or -1.
+function leafRecordBase(ix: i32): i32 { return recordBaseTy(nodeTyIxOf(ix)) }
+
+function jrbAdd(b: i32, out: i32[]) {
+  if b < 0 { return 0 }
+  for q in out {
+    if tyEqSealed(q, b) { return 0 }
+  }
+  out.push(b)
+  return 0
 }
