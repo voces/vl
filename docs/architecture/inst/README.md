@@ -1563,7 +1563,7 @@ template's type is not every instance's (legacy below), beside its co-producer
   instance (`elabHoleDeferred`), a co-producer of the parent fact. Removed by recording the pin's
   value place with the row and replaying it as a call's row is.
 - The made-frames backward flow does not follow field or element containment, so a value handed
-  inside a record or list traces no maker frame and keys nothing ([D19826](../../internals/inventory/D19826.md)).
+  inside a record or list traces no maker frame and keys nothing.
   Removed by following containment in `instMadeFramesOf`.
 - `instMakerKeysOf` reads a class's call from `EPL.boundSrc`, which keeps the first call only, so a
   class two calls yield reports one. Removed by reading the makers from EPL's `made` fact over the
