@@ -2,8 +2,10 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `lazy-check`
 
-**Status:** planned. The owner ruled it in (open-rulings.md "lazy-dependency-check"); the
-coordinator set its scope and ruled on-demand checking the design.
+**Status:** step 2's settling read is built (`compiler/check_calls.vl:fnSettle`); the rest is
+planned. Its gaps: the settle runs inside an open quiet run's rollback, and it stays armed after
+pass 2. The owner ruled the feature in (open-rulings.md "lazy-dependency-check"); the coordinator
+set its scope and ruled on-demand checking the design.
 
 **Spec it would change:** [diagnostics.md D4.2](../../spec/diagnostics.md#d4-2) and
 [D4.7](../../spec/diagnostics.md#d4-7): a check reports its project's errors and the errors of the
@@ -59,16 +61,17 @@ never reaches.
   by its members, each already recorded, so no settle step demands.
 - **The demand:** when `siteDeclRecord`'s site is not pruned and its declaration's body is, it
   clears the body's mask and queues the declaration; a record made by the binder, before the
-  check, can do no more. From pass 2, reading the type of an unannotated function declaration
+  check, can do no more. From pass 1.5, reading the type of an unannotated function declaration
   whose return is pending through the binding field `layerTyOf` and `slotTyAt` share
   (`compiler/check_scopes.vl`, under `declTyOf`, `moduleNameTyOf` and `narTyAtDepth`) settles it
   through `compiler/check_calls.vl:fnSettle` (unprunes and checks it first), unless it is on the
-  inference stack or its own check is in progress. The pre-passes read types only to plan, and
-  their fixpoint settles returns itself. A call holds the settle while it reads its callee and
+  inference stack or its own check is in progress. A read that only plans the check order reads
+  through `layerTyPeek`, which settles nothing. A call holds the settle while it reads its callee and
   settles after staging its argument holes, where a pre-pass hole result settles too. A function
   read as a value settles its own instance copy through the same `fnSettle`. `checkHandedFns`
   stays: it checks a handed-over body whose return is already known, which the demand covers
-  under the lazy check. A pending return settles under a quiet read too, and the settle runs
+  under the lazy check. The settling read saves and restores the checker's per-body state, as
+  `settleOne` does, and runs not quiet. A pending return settles under a quiet read too, and the settle runs
   outside the quiet run's rollback mark, so dropping the quiet run cannot discard the settled
   body's facts while its patched return stays. A read after pass 2 that finds a function still
   unchecked (the bank's interface hash included) is an internal error.
