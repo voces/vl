@@ -7,6 +7,7 @@
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { assertSeed, seedExports } from "./support/sharedInstance.ts";
+import { stageWithStd } from "./support/stdGraph.ts";
 
 type Dump = {
   rc: number;
@@ -25,9 +26,7 @@ const dump = (src: string): Dump => {
       "the seed has no rowDumpBuild export; run scripts/refresh-compiler.sh",
     );
   }
-  e.modReset();
-  e.srcReset();
-  for (const ch of src) e.srcPush(ch.codePointAt(0)!);
+  stageWithStd(e, src);
   const rc = e.compileSrc();
   const n = e.rowDumpBuild();
   let text = "";
@@ -351,3 +350,8 @@ test("row classes: two arms of one union whose literal discriminants differ are 
       );
     }
   });
+
+test("row classes: a program importing std:io compiles with its std modules staged", { skip: !assertSeed() }, () => {
+  const d = dump('import { stdout } from "std:io"\nconst x = { a: 1 }\nstdout.writeLine(x.a)\n');
+  if (d.rc !== 0) throw new Error(`want rc 0, got ${d.rc}`);
+});

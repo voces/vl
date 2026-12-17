@@ -16,7 +16,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { printImports } from "../../runtime/loader.js";
+import { ioImports, printImports } from "../../runtime/loader.js";
 import { CHAIN, CHAIN_LOGS, type Unit, VALUES, VALUES_LOGS, WITNESS, WITNESS_LOGS } from "./support/externUnits.ts";
 import { assertEq, buildFile, ROOT, SKIP, withDir } from "./support/vl.ts";
 
@@ -24,6 +24,14 @@ const CASES = join(ROOT, "tests/cases/extern");
 
 const moduleOf = (wasm: string): WebAssembly.Module =>
   new WebAssembly.Module(readFileSync(wasm) as BufferSource);
+
+/** The host's `print` and `std:io` imports, both into `logs`; `finish` takes the instance once it exists. */
+const host = (logs: string[]) => {
+  const io = ioImports((_fd, b) => {
+    for (const l of new TextDecoder().decode(b).replace(/\n$/, "").split("\n")) logs.push(l);
+  });
+  return { imports: { ...printImports((l) => logs.push(l)), ...io.imports }, finish: io.finish };
+};
 
 /** Build the fixture `entry` to a module. */
 const buildModule = (entry: string): Promise<WebAssembly.Module> =>
@@ -39,10 +47,11 @@ const buildUnits = (dir: string, units: Unit[]): string[] =>
 /** Instantiate each unit against the exports of the ones before it; the logs, in order. */
 const link = (wasms: string[]): string => {
   const logs: string[] = [];
-  const imports = printImports((l) => logs.push(l));
+  const h = host(logs);
   const ext: WebAssembly.ModuleImports = {};
   for (const w of wasms) {
-    const inst = new WebAssembly.Instance(moduleOf(w), { imports, extern: ext });
+    const inst = new WebAssembly.Instance(moduleOf(w), { imports: h.imports, extern: ext });
+    h.finish(inst);
     Object.assign(ext, inst.exports);
   }
   return logs.join(",");
@@ -64,10 +73,8 @@ test("extern: a `: void` extern is called in every statement position, in order"
   const mod = await buildModule(join(CASES, "void-result.vl"));
   const calls: number[] = [];
   // The top level runs as the start function, so instantiating IS running it.
-  new WebAssembly.Instance(mod, {
-    imports: printImports(() => {}),
-    extern: { sink: (a: number) => void calls.push(a) },
-  });
+  const h = host([]);
+  h.finish(new WebAssembly.Instance(mod, { imports: h.imports, extern: { sink: (a: number) => void calls.push(a) } }));
   assertEq(calls, [1, 2, 3, 4, 5, 6, 7, 8, 90, 11, -1], "sink calls");
 });
 
@@ -93,7 +100,8 @@ test("extern: a `: never` extern is a result-less import, and a call that return
       { name: "a", src: "export function exit(code: i32): void {\n  print(code * 10)\n}\n" },
     ]);
     const logs: string[] = [];
-    const imports = printImports((l) => logs.push(l));
+    const h = host(logs);
+    const imports = h.imports;
     const exit = new WebAssembly.Instance(moduleOf(a), { imports }).exports.exit;
     const mod = moduleOf(buildFile(join(CASES, "never-result.vl"), join(dir, "never.wasm")));
     // A result list on the import would make linking the `: void` export a LinkError.
@@ -109,7 +117,8 @@ test("extern: a `: never` extern is a result-less import, and a call that return
 test("extern: a module-scope loop variable spelled like an extern is the variable, not the import", { skip: SKIP }, async () => {
   const mod = await buildModule(join(CASES, "loop-var-shadows-extern.vl"));
   const logs: string[] = [];
-  new WebAssembly.Instance(mod, { imports: printImports((l) => logs.push(l)), extern: { g: () => 999 } });
+  const h = host(logs);
+  h.finish(new WebAssembly.Instance(mod, { imports: h.imports, extern: { g: () => 999 } }));
   assertEq(logs.join(","), "11,21,12,22,999", "logs");
 });
 
@@ -121,9 +130,9 @@ const IMPORT_UNIT = join(CASES, "global-import-from-unit.vl");
 test("extern global: an entry module's `export let` is a live global and `export const` is immutable", { skip: SKIP }, () =>
   withDir("vl-node-extern-", (dir) => {
     const logs: string[] = [];
-    const inst = new WebAssembly.Instance(moduleOf(buildFile(EXPORT_UNIT, join(dir, "a.wasm"))), {
-      imports: printImports((l) => logs.push(l)),
-    });
+    const h = host(logs);
+    const inst = new WebAssembly.Instance(moduleOf(buildFile(EXPORT_UNIT, join(dir, "a.wasm"))), { imports: h.imports });
+    h.finish(inst);
     const rax = inst.exports.rax as WebAssembly.Global;
     const width = inst.exports.width as WebAssembly.Global;
     assertEq(rax.value, 1n, "rax after start");
@@ -142,8 +151,9 @@ test("extern global: a host WebAssembly.Global is the cell — reads see host wr
     const scale = new WebAssembly.Global({ value: "f64", mutable: true }, 0.5);
     const ratio = new WebAssembly.Global({ value: "f32", mutable: true }, 0.25);
     const logs: string[] = [];
+    const h = host(logs);
     const inst = new WebAssembly.Instance(moduleOf(w), {
-      imports: printImports((l) => logs.push(l)),
+      imports: h.imports,
       extern: {
         rax,
         zf,
@@ -156,6 +166,7 @@ test("extern global: a host WebAssembly.Global is the cell — reads see host wr
         },
       },
     });
+    h.finish(inst);
     assertEq(logs.join(","), "40,41,141,150,true,16,2,0.75", "logs");
     assertEq(rax.value, 150n, "rax read back");
     assertEq(zf.value, 1, "zf read back");

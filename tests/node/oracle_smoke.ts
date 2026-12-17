@@ -8,6 +8,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { assertEq } from "./support/vl.ts";
 import { distilledExpectations, interpret, judge, judgeRecording, knownEmulations, knownRefusals } from "../../scripts/oracle/oracle.ts";
 import { grid } from "../../scripts/oracle/join-grid.ts";
 import { grid as rulingGrid } from "../../scripts/oracle/ruling-grid.ts";
@@ -23,7 +24,9 @@ function examples(): Example[] {
     for (const m of text.matchAll(/```vl(?: layout)?\n([\s\S]*?)```/g)) {
       n++;
       const src = m[1];
-      if (/refused|\btraps\b|warns|hint|parse error|@|import /.test(src)) continue;
+      // An import of `stdout` and `stderr` alone is the oracle's own (STD3.6); any other import is not. A skip is keyed by the example without it, so the key does not move with the import.
+      const body = src.replace(/^import \{ ?(?:std(?:out|err)(?:, )?)+ ?\} from "std:io"\n/gm, "");
+      if (/refused|\btraps\b|warns|hint|parse error|@|import /.test(body)) continue;
       const want: string[] = [];
       for (const l of src.split("\n")) {
         const p = /\/\/ prints (.*)$/.exec(l);
@@ -33,7 +36,7 @@ function examples(): Example[] {
         if (many) want.push(...many[1].split(/, (?:then )?/));
         else want.push(v.replace(/^(.*?), then (.*)$/, "$1\n$2"));
       }
-      if (want.length) out.push({ where: `${f}: ${src.split("\n").slice(0, 2).join(" / ")}`, src, want: want.join("\n").split("\n") });
+      if (want.length) out.push({ where: `${f}: ${body.split("\n").slice(0, 2).join(" / ")}`, src, want: want.join("\n").split("\n") });
     }
   }
   return out;
@@ -245,4 +248,15 @@ test("oracle: every `(emulated)` known/ row is open", () => {
     const head = readFileSync(new URL(`../../docs/internals/inventory/${row}.md`, import.meta.url), "utf8").split("\n")[2] ?? "";
     if (/^\*\*closed\b/.test(head)) throw new Error(`${row} is closed: delete its emulation in interp.ts and its known/ line`);
   }
+});
+
+// STD3.6: `write` sends the text, `writeLine` the text and a newline, in call order; `stderr` is not
+// the program's output; a partial line is sent at the end; `print` continues a partial line.
+test("oracle: std:io's stdout.write, writeLine and flush are the program's output", () => {
+  const o = interpret(
+    'import { stdout, stderr } from "std:io"\n' +
+      'stdout.write("a")\nstdout.write(1)\nstdout.writeLine("b")\nstderr.writeLine("x")\n' +
+      'stdout.writeLine(true)\nstdout.flush()\nstdout.write("p")\nprint("q")\nstdout.write("tail")\n',
+  );
+  assertEq([o.kind, o.out], ["ok", ["a1b", "true", "pq", "tail"]], "std:io output");
 });
