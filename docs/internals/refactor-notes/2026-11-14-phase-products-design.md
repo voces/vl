@@ -399,7 +399,7 @@ as its own row first.
 | **2. `FnCtx` in the emitter** | One `FnCtx` record holds `body`, `fnIx`, the locals, the 24 `fnUses*` flags and the five seats. It replaces `body: u8[]` (592 parameters, 304 of them as the first parameter) and the `fnIx: i32` that travels beside it. `emitDelivered`/`emitCoerced` pass the seat in the context. The two frame builders become one `FnCtx` constructor, so the asymmetry the audit reports is gone by construction. | the review's small item 8; the 29 `wasmEmit.vl` hidden globals; the frame-builder flag lists. About **−600 to −900**. | – (independent of 1) |
 | **3. `CheckRun`** | §2.2. First the cursors and the 23 families move into one record with a generic mark and drop, and each site set stays the list of families it drops ([`check-run`](../../architecture/check-run.md)). Then `monoRecheckBegin` returns a child run. | `check_rollback.vl` (594 lines down to about 150), `PRB_TABLES`, about 30 `*Truncate` and 25 `*Mark` functions, and the checker's 56 hidden globals. About **−900 to −1,300**. | Lane H stage 2 (holes leave the rows) first, since it changes 43 writers that a rollback family must otherwise cover. |
 | **4. Lifetimes are records** | Group each lifetime's tables into one record (`CheckTables`, `ElabTables`, `EmitTables`, per module or per program), so a reset is `x = fresh()`. The audit's prologue (2,193), pass (294) and frame (55) classes move first. The inner class (2,066) moves per family, and each move names the lifetime it was found to have. | most of the 195 `*Reset` functions (2,965 lines) and the hand lists (`fnTyFactsReset`'s 35). About **−1,500 to −2,000**. | Lanes S and E put new tables into these records from their first stage, not as new `let`s. |
-| **5. `Parsed` is frozen** | The checker's 50 `arenaSetNode`, 8 `arenaReplaceNode` and 184 `mk*` calls move to a lowering pass that `Resolved` owns, writing the overlay range. A debug assertion refuses a write below `n1` after resolve. | `arenaEpoch`, the edit log and the 33 epoch reads outside `ast.vl`. About **−150 to −300**. Mono's clones stay until L1. | Review medium 6 (lowering pass), if it lands first. Otherwise this step is its first slice. |
+| **5. `Parsed` is frozen** | The parser's desugarings and the checker's syntactic writes move to one lowering pass that `Resolved` owns, writing copies at or above `n1`; the type-directed writes become `Checked` columns (§3.1). A debug assertion refuses a write below `n1` after lowering. | the edit log, and the checker's epoch reads (§3.1). About **−150 to −300**. Mono's clones stay until L1. | Review medium 6 (lowering pass), if it lands first. Otherwise this step is its first slice. |
 | **6. `SymId`s** | §2.3: resolve to `SymId`, and mangle at the name writer only. | the 22 driver rename functions (726 lines), the demangle family and its 77 call sites, the `$m` readers. About **−900 to −1,200**, net of about +300 for the scope tables. | Step 5, so that resolution has a frozen arena to point into. Lane H's nominal key reads a `DeclKey` accessor, which this step re-points from `NodeId` to `SymId`. |
 | **7. The memo** | §2.4: the per-module `ModSlot` with logged inputs. The banks' reasons retire one by one, each with the witness that motivated it. | the `sk*`/`wi*` banks: 87 functions (1,870 lines) and 69 tables. About **−1,300 to −1,500**, net of about +400 for the memo. | The freeze ruling in the tree (D's implementation), and L2 for exported generics. Without L2, exported generic bodies stay an input, as Q4 says today. |
 | **8. L1's owner** | The IR builder writes `Lowered` per `InstId` (§2.1). Mono's AST clones and `fnStmts` retire into it. | counted in L1's note, not here | L1 |
@@ -407,6 +407,69 @@ as its own row first.
 Steps 1 and 2 are where the review says to start, and either can go first. Each closes a whole
 convention in one module: 15 hidden inputs on mono's one interface, and 5 seats plus 24 flags on
 the emitter's. Neither needs a change from another lane. Step 2 holds per-output state in `EmitCtx`, which is where E stage 4 puts `typeIndexOf(HeapId)`. If step 2 lands first, `EmitCtx` gains that table at E stage 4. If E stage 4 lands first, step 2 moves it in. Either order is byte-identical.
+
+### 3.1 Step 5: the lowering pass
+
+The parse tree holds the source as written, and one pass, `lowerProgram` in a new
+`compiler/lower.vl`, makes the tree the checker reads. Review medium 6 names the goal; this
+section is its first slice.
+
+**Where it sits.** At the head of `checkProgram`, where its seven syntactic passes run today
+(`shapeDeclsDetach` to `annotateTyArgLambdas`, `check_pins.vl`): after parse, `const_lets` and the
+rename, before any table is sized. It runs once per program on the merged root, as those passes do
+now, so its position relative to the rename does not move. Six of those passes scan the whole arena
+and write in place; the one pass is a single tree walk, which is where fuel stays flat.
+
+**How it writes: copy on write, never below `n1`.** `lower(ix)` returns `ix` when nothing under it
+changes. Otherwise it returns a new node at or above `n1` with lowered children, so only the spines
+above a lowered construct are copied. The checker walks the lowered root; `[n0, n1)` is never
+written. A copied node keeps its `pos`. The node-keyed side tables in `ast.vl` (call-argument names,
+template holes, type spellings, pattern fields, `valueIfAdd`, the export list) are listed in one
+registry, and the copy carries each row. One enumeration, as for the rollback families.
+
+**What moves.**
+
+| from | constructs | the faithful `Parsed` shape |
+|---|---|---|
+| the parser | `op=`, prefix and postfix `++`/`--` (the target index stored twice today) | one assignment node holding its operator |
+| | templates with holes | a template node: parts and holes |
+| | `!is`, `===`/`!==`, a match type pattern (the scrutinee index shared today) | the operator as written; a pattern node |
+| | record patterns in `let` and `for`, `break v` (sibling statements today) | a pattern node; a break holding its value |
+| | `=> e` bodies, `a?: T` | the expression body; the parameter's written type, no minted `null` |
+| `checkProgram`'s head | paren-name collapse, tail blocks as values, match-scrutinee and record-field-lambda hoists, shape-decl detach, type-argument lambda annotations | (already faithful) |
+| the checker, where no type is read | match to `if` chain, `for`-in rewrites, void-return rewrite, template rewrite, if each reads no type | (already faithful) |
+
+Staying put: the names the parser mints for block-scoped types, receiver overloads and getters
+(`P$bN`, `f@T`, `T.p`) are resolution, and step 6 deletes them. Refused forms (`**`, `new`, `[...]`
+patterns) keep their diagnostics.
+
+**Type-directed writes are not lowering.** About 35 checker sites write a node because of a type:
+literal and width pins, inferred and lambda return annotations, record-row pins, cast modes,
+function-value adaptation, intrinsic wraps. A write of one field becomes a `Checked` column read
+through one accessor per field (`letAnnOf`, `fnRetOf`, `asModeOf`). A replacement subtree is
+elaboration; it goes through `lower.vl`'s copy-on-write entry, which knows the parent. After this,
+a debug assertion in `arenaSetNode` refuses any index below `n1` once `lowerProgram` returns.
+
+**Readers of the faithful tree.** `vl fmt` parses and never lowers, so it reads `Parsed` directly.
+Its re-folding (`fmtFoldBreaks`) and its reads of the desugar markers (`binTpl`, `binCompound`,
+`isNeg`, `binIdent`, `patGenerated`, `whileBlk`) are deleted with the construct that set each one.
+The LSP's TypeScript reads no AST: it calls the checker's exports and lexes for itself. The
+checker's editor rows key occurrences by token (`check_sym_occ.vl`), so a lowered node that keeps
+its `pos` answers as today. Syntax features, such as folding and selection ranges, can read
+`Parsed`'s root from now on.
+
+**Slices,** each byte-identical on the corpus outputs, with fuel at or below the base:
+
+- **5a.** `lower.vl`, the side-table registry, and the seven head passes as one walk.
+- **5b.** One PR per parser family in the table, each deleting fmt's marker reads.
+- **5c.** Type-directed writes become columns or copy-on-write; the assertion; the epoch reads in
+  the checker (`check_nj_*`, `check_fit_rules`, `check_jt_state`, `check_num_adopt`,
+  `check_write_scan`, `check_getter_effects`, `check_node_rules`, `check_relate_core`) and the edit
+  log delete.
+
+**Not claimed.** `emit_rewrite.vl`, `json_walk.vl` and mono still rewrite the arena during emit, so
+`arenaEpoch` keeps its emit readers until L1 (or until those rewrites move into elaboration). The
+parse bank stores the faithful image, and a replayed module is lowered again.
 
 ## 4. Fit with lanes H, E and S
 
