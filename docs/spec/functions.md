@@ -229,6 +229,52 @@ print(f("s")) // refused: operator '+' is not defined for string and i32 (the bo
 > each call's own type. The refusal is the one the argument earns at the call, stating expected
 > and got, so it reports the disagreement found rather than teaching the feature.
 
+Explicit type arguments may follow any callee that is a declared generic function's name, or
+whose type is a generic function's: a member, an element, a call's result or a parenthesised
+value. They fix that function's declared type parameters in its declared order, as inference
+would have. A parameter left un-annotated ([T9.5](#t9-5)) is no declared type parameter and takes
+none. A `<…>` run is read as type arguments when it closes with `>` directly followed by `(`;
+otherwise `<` is a comparison. A callee whose type is a concrete function, or a built-in method,
+is refused, naming that it is not generic. So is a callee whose functions at the call, as flow
+narrows them ([narrowing.md §N4.1](narrowing.md#n4-1)), declare different type-parameter lists,
+since its arguments have no one order; the call's result is still typed by the whole set
+([T9.14](#t9-14)).
+
+```vl
+function id<T>(x: T): T { return x }
+function mk() { return id }
+const r = { f: id }
+const fs = [id]
+print(r.f<f64>(3) / 2.0) // prints 1.5
+print(fs[0]<string>("s")) // prints s
+print(mk()<f64>(5) / 2.0) // prints 2.5
+```
+
+```vl
+const inc = (x: i32) => x + 1
+print(inc<i32>(3)) // refused: `inc` is not generic, so it takes no type arguments
+```
+
+```vl
+function two(a: boolean, b: boolean) { print(a && b) }
+const o = { n: 1 }
+const b = 2
+const d = 3
+two(o.n<b, d>(d)) // refused: wrong number of arguments: expected 2, got 1
+```
+
+> Why: the type arguments belong to the callee's type, not its spelling, so every place that
+> holds a generic function takes them. TypeScript takes them after any callee expression; Rust
+> only on a path or a method name, and Rust, Kotlin and Swift have no generic function values, so
+> VL follows TypeScript, its parse rule included. This is a one-way door: `o.n < b, d > (d)` in a
+> call's arguments now reads as type arguments and is refused where it was two comparisons;
+> parenthesise a comparison, `(o.n < b)`. The type arguments name the parameters of the function
+> that runs, so the order check follows flow narrowing like any narrowing, and moving a write can
+> change whether it passes; the result's type, which must hold for every function the callee may
+> run, does not ([T9.14](#t9-14)). Checking the order against [T9.14](#t9-14)'s whole set would be the
+> stricter reading; it is not taken because it would refuse calls whose one function flow already
+> knows, which run correctly.
+
 <a id="t9-2"></a>**T9.2** A bound `<T: { n: i32 }>` admits only a type with a stored field `n: i32`.
 
 ```vl

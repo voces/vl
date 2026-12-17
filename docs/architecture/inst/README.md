@@ -30,6 +30,11 @@ scratch: the checker reads it only inside the check's bracket, and no checker re
 banked copy. An optional call's guarded return, a test's verdict, a delivered parameter's read
 row and a literal's rep at an instance are terms at the key like any other node's type.
 
+A call's explicit type arguments bind the type parameters of the functions its callee runs (the
+declaration its name resolves to, else the set its type carries), in their declared order, at the
+point inference binds them (`compiler/check_relate_core.vl:bindExplicitTyArgs`); a call whose
+arguments no binding took refuses them once, at `compiler/check_calls.vl:checkCallNode`.
+
 ## How it works
 
 A generic function (declared `<T>`, or un-annotated, whose holes are solved per call) is compiled
@@ -51,6 +56,11 @@ define an instance.
   (`compiler/emit_elab.vl:elabCanon`): its base's binding decides it, so a binding that repeats
   such a hole keys the same instance. A derived hole's name determines its derivation from its
   base's name, so the hole the name minted last stands for it.
+  A generic read as a value is keyed where it lands: the destination function type's parameters
+  bind first, then its result binds each variable no parameter bound (T8.3). One binder does it
+  (`compiler/check_relate_core.vl:bindGenAtSig`), read by the checker's value check and the
+  elaboration's key readers, so a value whose result alone names a variable is one instance per
+  destination result. An inference hole is decided by its base, never by a result.
 - **The parent.** A key of a nested declaration that reads an open encloser's type variables has,
   on its parent chain (`ekParent`), an instance of that encloser, so its free names resolve at it;
   `compiler/emit_elab.vl:elabParentForAt` gives it from the demanding frame's chain. A call
@@ -810,7 +820,9 @@ declaration sits, or at whichever key was walked first; and an arm's
 liveness at a key taken from a side effect of checking its condition (a diagnostic raised in it, or
 a test anywhere in it) and not from the condition's value; an instance's call handed its
 frame's unwritten collection keyed as handed a written one at the default; and a generic function
-value a call hands back typed at the call's binding of its maker's same-named parameter.
+value a call hands back typed at the call's binding of its maker's same-named parameter; and
+explicit type arguments read from a callee's spelling, bound in one of two orders a callee's
+functions declare, or dropped by a call path that binds none.
 
 ## Status and gaps
 
@@ -1432,6 +1444,14 @@ template's type is not every instance's (legacy below), beside its co-producer
   `compiler/ir_fnrep.vl:memberUnitAtTy`'s lookup by equal parameter types): two keys of one
   declaration at one set of parameter types stand where one should; removed by the same one
   builder, with one key per declaration and parameter types.
+- Gap: a key reader handed no result pin (`ret` -1: `eplRebuildLeaf`, `monoBundleNamedPin`,
+  `monoCoerceListCbArg`, the `elabHeld*` readers) takes the first key at its parameters, so a
+  value whose result alone names a variable, read where its destination's result is on another
+  node, keys another instance; removed by passing every reader the result it holds and refusing
+  a pick between keys that bind such a variable apart.
+- Legacy: mono binds the destination's result a second time (`compiler/emit_mono.vl:monoInstanceForReq`,
+  `monoBindArenaFullTys`) and keys the instance on it; removed by reading those bindings from the
+  elaboration's key, by INST I2.
 - Legacy: mono binds a call's type parameters from its arguments and pins its parameters from
   them (`compiler/emit_mono.vl:monoInstantiateCallIn`); the elaboration's key overrides a binding of
   another representation and, at a value declaration's call, re-pins the parameters naming it

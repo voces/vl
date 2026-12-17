@@ -143,7 +143,11 @@ member, and the union then never holds a value.
   `compiler/ir_union.vl:injectRecArm` for a record),
   `compiler/ir.vl:RTest` (the IR's tag compare).
 - **Member choice** (which member a value lands in, spec T3.1): the checker's, recorded on the
-  value and read by the emitter's boxing. For a list literal it is
+  value and read by the emitter's boxing. Every delivery into a union takes its member from the
+  one chooser, over the value's delivered type, whose number is the column its innermost join
+  wrote. The list literal's own ranking is a second chooser still, which the list step deletes onto
+  `writeMemberTy`: `listLitNearestArm`, `listNearestMember`, `listElemNearer`, the first picks of
+  its modes and of `listLitExactMember`. For a list literal it is
   `compiler/check_fit_rules.vl:listLitNearestArm` (`listLitNearestMember` over a member list):
   the member whose element each element has, else the nearest each fits, a lossless widening
   before a further one and an integer before a float. `listLitUnionArm` and
@@ -156,25 +160,28 @@ member, and the union then never holds a value.
   destination directly, or a list literal its element, takes that type when an arm lands on
   another member than the arms' joined number (`compiler/check_fit_rules.vl:armLandsApart`, read by
   `joinWidensAMember` for `litJoinOf` and `listElemsTakeWant`), or when an arm is itself an `if`,
-  `match` or `??` typed the destination union where the arms bank a number (`armJoinAtUnion`,
-  `joinBankNumber`, which `joinNumberBank` banks from), so each arm is delivered alone; a
+  `match` or `??` typed the destination union where a literal tail takes the join's number there
+  (`armJoinAtUnion`, `joinNumTakenAt`), so each arm is delivered alone; a
   join inside it keeps the number its hoisted twin has, and a list with a spread reads it as one
   without. The same test keeps such a join from adopting an arm at a float join or reverting an
   inner `f32` one (`joinArmsDeliveredAlone`, `litArmDeliveredAlone`); a `??` handed a union
   destination leaves its number-literal default to the join
   (`compiler/check_operators.vl:coalDefaultAlone`), so a literal
   arm keeps its own type, and the box lands it on its literal
-  member only where the checker kept that type. Whether an arm is a number literal is `numLitTailsOnly` over its value
-  tails, read alike by `joinWidensAMember`, `armLandsApart` and a list's element delivery
-  (`litArmTakesNumber`): a literal beside a typed arm takes the join's number, for a list its own
-  element join (`adoptOwnTy`), when that join is one number, or, for a list, `if` or `match` its
-  union destination types, the number banked where the destination takes it over
-  (`joinNumAt`, written once by `joinNumberBank` from `listElemsTakeWant` and `litJoinOf`: the
-  float join of the tails no literal member takes, `litOnOwnMember`, counted through inner joins,
-  blocks and `??` (`joinTailsOf`) at the one number each can deliver (`numberPartOf`), banked at
-  each literal tail that takes it). Every delivery of such a tail reads it: the list's and the
-  join's adoption walks, the arm record (`adoptJoinArmAt`) and the join's own literal walk
-  (`numLitAdoptJoin`), under an inner join that keeps its own type too. An `if` and a `match` keep
+  member only where the checker kept that type. Whether an arm is a number literal is
+  `numLitTailsOnly` over its value tails. A literal tail beside a typed arm takes its innermost
+  join's number (T3.6), which that join writes once, with no regard to any destination, into
+  `compiler/check_tp_join.vl:joinNumAt` (`joinNumSet`, keyed by the writing join, so an enclosing
+  join never rewrites it): `joinNumWrite` from `litJoinOf`, `listElemsTakeWant`, a list's and a
+  spread's element join and `floatLitJoinOf`, and the `if` float join's re-typing
+  (`joinFloatLitTails`). The number is the float join of the tails, else the one integer type wider
+  than `i32` every typed tail is, counted through inner joins, blocks and `??` (`joinTailsOf`) at
+  the one number each delivers (`numberPartOf`). Whether a tail takes it at a destination is one
+  reader, `joinNumTaken`: not at that number itself, nor onto a union holding the literal
+  (`litOnOwnMember`, T3.1). Every delivery reads it: a list element's adoption, the arm record
+  (`adoptJoinArmAt`), a tail's adoption (`adoptTailAt`), the join's own literal walk
+  (`numLitAdoptJoin`), a numeric destination (`numLitAdoptDst`) and the scalar store
+  (`writtenNumMemberKind`). An `if` and a `match` keep
   an inner join's `f32` arm by one test (`joinKeepsArmF32`). A radix literal's value is read at the width
   `compiler/check_num_lits.vl:dstIntWidth` gives its destination, a literal member wider than
   `i32` being a 64-bit place: `radixLitAdoptDst` pins it there before the join reads its arms
@@ -235,7 +242,8 @@ tag the destination reads as a different member; and a union whose members share
 held by a binding or a tag read the checker admits; and a box of numbers delivered at a number that
 one delivery site converts and another refuses. And a store and the narrowed read after it disagreeing on which
 member a written value landed in; and a value delivered as a join arm or a list element landing on
-another member than the same value delivered alone.
+another member than the same value delivered alone. And a member chosen by declaration order, by
+a widened type, or by a reader's own ranking.
 
 ## Status and gaps
 
