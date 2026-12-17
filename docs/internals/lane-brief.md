@@ -15,8 +15,8 @@ and your brief's step; nothing else up front. The coordinator's side is
   hour a time, and lanes stopped at 460k to 550k under a token limit (coordinator ruling,
   2026-12-12).
 - Before a compaction can lose it, keep what the next hour needs in the scratchpad (probes, the
-  branch, the open question), and post a handoff-style comment on #11060 at each landed PR, so
-  the record survives the session.
+  branch, the open question). The record of a landed PR is its body; the lane posts one hand-off
+  comment on #11060, of at most 15 lines, only when its brief ends.
 - To learn an inferred type, run `vl type <file> <name>` (or `--at L:C`, `--json`) instead of
   writing a probe program; it prints what hover prints. Why: a probe costs a compile and a read
   per question, and `vl type` answers from the check (coordinator ruling, 2026-12-15).
@@ -30,8 +30,19 @@ and your brief's step; nothing else up front. The coordinator's side is
 - No standalone paperwork PRs: a row or page update rides in the PR whose
   change it describes. A row is filed only for a defect no open step closes.
 - A PR that completes a #11060 step comments the tick on #11060 with its evidence.
-- Token hygiene: run gates in the background and read the summary line, not the log; write
-  census tables to the scratchpad and quote the totals.
+- **Token budget** (coordinator ruling, 2026-12-17). Why: the lanes and coordinator of 12-16
+  stopped at the account's token limit, and a measured lane spent about 94% of its tokens
+  re-reading its own context (383k a turn on average), not on tool output.
+  - Keep context small: never read a whole compiler file; read one function with
+    `grep -n` and a range of at most ~150 lines, and do not re-read a range you hold.
+  - A command that can print more than ~40 lines writes to a scratchpad file; read its exit code
+    and summary line (gates, ready-check, preflight, refresh, regress, git diff and log).
+  - No sleep loops on CI: `subscribe_pr_activity` delivers the results.
+  - Subagents: Haiku to locate code, Sonnet to draft text; each returns a conclusion of at most
+    20 lines. Edit with the Edit tool, not scripts that repeat the old and new text.
+  - A PR body is at most ~25 lines (change, `Spec:`, `Architecture:`, `Family:`, +A/-D, the
+    proof line, each required verdict in at most 3 lines); a READY is its line plus one proof
+    line; a question to the coordinator is at most 5 lines and carries the proposed answer.
 
 ## Setup (a fresh cloud session, from the checkout root)
 
