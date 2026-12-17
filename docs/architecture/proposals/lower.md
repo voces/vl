@@ -2,7 +2,7 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `lower`
 
-**Status:** planned
+**Status:** partial (step 1's first half built)
 
 **Invariant.** No record the parser built changes after the parse; every later change is a fresh
 record in a working slot or a column keyed by node.
@@ -72,8 +72,13 @@ record in a working slot or a column keyed by node.
 
 ## Status and gaps
 
-- Not built. Today the parser desugars, and `checkProgram`'s head passes write in place, some
-  through node fields that `arenaSetNode` never sees.
+- Step 1's first half is built: `lowerResolved` (`compiler/lower.vl`) calls today's head passes
+  in today's order, each its own scan; fusing them and moving the wraps after the hoists remain.
+  Paren names, tail blocks, type-argument lambdas and shape declarations write a fresh record in
+  the slot. The match hoists still move a record to a new index (`hmsBindMatchInPlace`,
+  `hmsBindOptCallInPlace`) and share literal records (`hmsCopyLeaf`); step 3 replaces them.
+- The parser still desugars, and the rename, `const_lets` and the checker's in-walk rewrites
+  still change records in place, some through fields that `arenaSetNode` never sees.
 - The emitter (`emit_rewrite.vl`) and mono still rewrite the working tree during emit, and some of
   those writes mutate records in place. Until L1 the fingerprint's window ends at check, and
   `arenaEpoch` and the edit log keep their emit and `symbols.vl` readers (accepted deviation,

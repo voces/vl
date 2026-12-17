@@ -11,6 +11,7 @@ import {
   placeSigSetCallRows,
 } from "./check_place_sig"
 import { setPinReset } from "./check_set_pins"
+import { lowerResolved } from "./lower"
 import { nodeTyPinOff } from "./check_node_tys"
 import { ckPassCause, ckPassWhy } from "./check_stats"
 // The checker's driver: one walk of the program, then the pin solvers in a fixed order, each
@@ -21,58 +22,33 @@ import { ckPassCause, ckPassWhy } from "./check_stats"
 // Last, over a program with no error, it rewrites each deep `is` site to call a generated walker
 // and checks the program once more.
 import {
-  ArrayLit,
-  AsExpr,
   BinExpr,
   Block,
   BoolLit,
-  BreakStmt,
   Call,
-  CharLit,
-  ContinueStmt,
-  ErrExpr,
-  FieldDef,
-  FieldInit,
   ForIn,
   ForRange,
   FuncDecl,
   Ident,
-  IfStmt,
-  ImportDecl,
-  Index,
-  IsExpr,
   LetDecl,
-  LoopVar,
   MatchExpr,
   Member,
   Node,
   NullLit,
   NumLit,
-  ObjLit,
-  OptMember,
   P,
   Param,
   Paren,
-  Program,
   RetStmt,
-  ShapeForm,
   Spread,
   StrLit,
-  TypeDecl,
-  TypeRef,
-  Unary,
-  UnionDecl,
-  WhileStmt,
   arenaNoteEdit,
-  arenaReplaceNode,
-  arenaSetNode,
   callHasTyArgs,
   declNameTokOf,
   fnDeclNameAt,
   hasNamedArgs,
   i32ToStr,
   insertCallTyArgs,
-  mkTailBlockIf,
   mkTypeRef,
   nodeAt,
   nodeChildren,
@@ -114,9 +90,6 @@ import { tyHasTyVar } from "./tyquery"
 import { fvaAliasConflictsAll, fvaAliasReset } from "./check_assignable"
 import { ovUnpinnedReport, recAdForcedReport } from "./check_emit_queries"
 import { checkProgramPass } from "./check_program"
-import { annotateTyArgLambdas } from "./check_generic_args"
-import { intrinsicValuesWrap } from "./check_intrinsic_values"
-import { hoistMatchScrutinees, hoistRecFieldLambdas } from "./check_match_hoist"
 import {
   callBindAdoptReps,
   recArmLitsAdopt,
@@ -210,7 +183,6 @@ import {
   symFlushPending,
 } from "./check_sym_occ"
 import { wsDecline, wsPendDecl, wsReset, wsStep } from "./check_width"
-import { shapeDeclsDetach } from "./check_shape_decl"
 import {
   slotApply,
   slotContractWords,
@@ -250,17 +222,11 @@ export function pinDeepIsHold() {
 // hole still open after it closes to its `i32` element.
 export function checkProgram(rootIx: i32) {
   // Before any pass reads a body: no pass after this one sees a shape function's.
-  shapeDeclsDetach(rootIx)
   setPinReset()
   nodeTyPinOff()
-  parenNamesCollapse()
-  tailBlocksAsValues()
-  // The resolve-time lowering, once per program and before any table is sized, so every node
-  // it mints is checked (D1991) and a re-walk starts from the lowered tree.
-  intrinsicValuesWrap(rootIx)
-  hoistMatchScrutinees(rootIx)
-  hoistRecFieldLambdas()
-  annotateTyArgLambdas()
+  // Once per program and before any table is sized, so every node it mints is checked (D1991)
+  // and a re-walk starts from the lowered tree.
+  lowerResolved(rootIx)
   // The last pass's kept functions and builds, and the arm-adoption queues, key by node index:
   // a program on a shared instance starts with none of the last program's.
   recBuildReset()
@@ -296,110 +262,6 @@ export function checkProgram(rootIx: i32) {
       rootIx,
     )
   }
-}
-
-// Overwrites each parenthesised bare name with the name itself: `(id)` is `id` wherever it stands,
-// and every pass that takes a function name as a value reads the name node (D4120). The inner
-// node it leaves unreachable becomes a `null`, so no arena scan counts a second read of the name.
-function parenNamesCollapse() {
-  let i = 0
-  while i < P.nodes.length {
-    const n = nodeAt(i)
-    if n is Paren {
-      let x = n.parInner
-      let guard = 0
-      while x >= 0 && x < P.nodes.length && nodeAt(x) is Paren && guard < 64 {
-        const q = nodeAt(x)
-        x = if q is Paren { q.parInner } else { -1 }
-        guard = guard + 1
-      }
-      if x >= 0 && x < P.nodes.length && nodeAt(x) is Ident {
-        arenaReplaceNode(i, x)
-        const orphan: Node = { nullKw: "null", pos: n.pos }
-        arenaSetNode(x, orphan)
-      }
-    }
-    i = i + 1
-  }
-  return 0
-}
-
-// Mints every bare `{ … }` ending a block as that block's value (`mkTailBlockIf`): a nested
-// block hands on its tail as an `if` or `match` arm does. A block whose value is discarded by
-// where it stands keeps its bare block, and an empty one stays the refused `{}`.
-function tailBlocksAsValues() {
-  const disc = tbvDiscarded()
-  const end = P.nodes.length
-  let i = 0
-  while i < end {
-    const n = nodeAt(i)
-    if n is Block && n.blkStmts.length > 0 && !disc[i] {
-      const last = n.blkStmts[n.blkStmts.length - 1]
-      const ln = if last >= 0 && last < end { nodeAt(last) } else { n }
-      if last != i && ln is Block && ln.blkStmts.length > 0 {
-        n.blkStmts[n.blkStmts.length - 1] = mkTailBlockIf(last, ln.pos)
-        arenaNoteEdit(i)
-      }
-    }
-    i = i + 1
-  }
-  return 0
-}
-
-// Per node, whether its value is discarded by where it stands: a statement before a block's tail,
-// a program statement, a loop body, and the tail and arms of a discarded block, `if` or `match`.
-// A parent follows its children in the parsed arena, so one pass from the end reaches each node
-// after its parent.
-function tbvDiscarded(): boolean[] {
-  const end = P.nodes.length
-  const disc: boolean[] = []
-  while disc.length < end { disc.push(false) }
-  let i = end - 1
-  while i >= 0 {
-    const n = nodeAt(i)
-    match n {
-      Program => {
-        for s in n.progStmts { tbvMark(disc, s) }
-      }
-      Block => {
-        let k = 0
-        while k < n.blkStmts.length {
-          if k < n.blkStmts.length - 1 || disc[i] {
-            tbvMark(disc, n.blkStmts[k])
-          }
-          k = k + 1
-        }
-      }
-      WhileStmt => {
-        if n.whileBlk != 1 || disc[i] { tbvMark(disc, n.whileBody) }
-      }
-      ForRange => {
-        tbvMark(disc, n.frBody)
-      }
-      ForIn => {
-        tbvMark(disc, n.fiBody)
-      }
-      IfStmt => {
-        if disc[i] {
-          tbvMark(disc, n.ifThen)
-          tbvMark(disc, n.ifElse)
-        }
-      }
-      MatchExpr => {
-        if disc[i] {
-          for b in n.matchBodies { tbvMark(disc, b) }
-        }
-      }
-      NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Call | Member | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | BreakStmt | ContinueStmt | RetStmt | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
-    }
-    i = i - 1
-  }
-  return disc
-}
-
-function tbvMark(disc: boolean[], ix: i32) {
-  if ix >= 0 && ix < disc.length { disc[ix] = true }
-  return 0
 }
 
 // `checkProgram` over a tree an earlier check of the same program already pinned, keeping
