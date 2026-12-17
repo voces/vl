@@ -25575,17 +25575,27 @@ function convertedMembersAt(fe: i32, wt: i32): i32[] {
   const d = fnStmts[fe]
   const fn = nodeAt(d)
   if !(fn is FuncDecl) { return [] }
-  const rr = resultRep(fe, fn.fnRet, d)
-  const wr = repNodeOfTy(wt)
-  const k = tagCrossOf(rr, wr)
-  if k != TAG_CROSS_TO_CLO && k != TAG_CROSS_BOX_TO_CLO { return [] }
+  const route = tagCloRoute(resultRep(fe, fn.fnRet, d), repNodeOfTy(wt), wt)
+  if route.length == 0 { return [] }
   const out: i32[] = []
   for m in tagSetMembersOfTy(tagSetTyPast(resultTy(fe, fn.fnRet, d), false)) {
-    const mf = tagCloMemberFe(m, d, wr, wt)
-    const j = if mf < 0 { tagCloMemberConv(m, wr, wt) } else { -1 }
-    out.push(if j >= 0 { fnrepConvFe(j) } else { mf })
+    out.push(tagCloMemberPick(m, d, route[0], route[1])[0])
   }
   return out
+}
+
+// The closure rep, and its type or -1, a set at rep `src` crosses into where it converts to `dst`
+// at `dstTy`, as `convertKindOf` routes it: `dst`, or a niche's inner closure (`nicheInto`); [] for
+// no crossing into a closure.
+function tagCloRoute(src: i32, dst: i32, dstTy: i32): i32[] {
+  if tagCrossToClo(tagCrossOf(src, dst)) { return [dst, dstTy] }
+  const dn = repNodeAt(dst)
+  if dn is RNullable
+    && dn.rnDisc == 1
+    && tagCrossToClo(tagCrossOf(src, dn.rnInner)) {
+    return [dn.rnInner, -1]
+  }
+  return []
 }
 
 // Before the table's thunks are collected: each member a converting thunk or conversion entry
@@ -27183,10 +27193,7 @@ const CONVERT_NUMBOX = 8
 function convertKindOf(v: Opnd, dst: i32, dstTy: i32, at: i32): i32 {
   const src = irBOpRep(v)
   if tagCrossTakes(v, dst, at) {
-    const tk = tagCrossOf(src, dst)
-    return if tk == TAG_CROSS_TO_CLO
-      || tk == TAG_CROSS_BOX_TO_CLO
-      || tk == TAG_CROSS_BOX_NN_TO_CLO { CONVERT_TAGCLO } else { CONVERT_CLOTAG }
+    return if tagCrossToClo(tagCrossOf(src, dst)) { CONVERT_TAGCLO } else { CONVERT_CLOTAG }
   }
   if cloNicheTakes(v, dst, at) { return CONVERT_NICHE }
   if src == dst || convertAsIs(src, dst, dstTy) { return CONVERT_AS_IS }
@@ -27260,6 +27267,13 @@ function cloNicheRep(r: i32): boolean {
 
 // Whether value `v`, typed at `at`, crosses into rep `dst` (`tagCrossOf`) as a member of the
 // tagged set its type carries; into a closure, every member a function legacy writes as a value.
+// Whether tag crossing `k` makes closures of a set's members.
+function tagCrossToClo(k: i32): boolean {
+  return k == TAG_CROSS_TO_CLO
+    || k == TAG_CROSS_BOX_TO_CLO
+    || k == TAG_CROSS_BOX_NN_TO_CLO
+}
+
 function tagCrossTakes(v: Opnd, dst: i32, at: i32): boolean {
   const k = tagCrossOf(irBOpRep(v), dst)
   if k == TAG_CROSS_NONE { return false }
@@ -27272,9 +27286,7 @@ function tagCrossTakes(v: Opnd, dst: i32, at: i32): boolean {
     && tagCrossTyNullable(at) {
     return false
   }
-  if k == TAG_CROSS_TO_CLO
-    || k == TAG_CROSS_BOX_TO_CLO
-    || k == TAG_CROSS_BOX_NN_TO_CLO {
+  if tagCrossToClo(k) {
     for d in ms {
       const fe = tagCloMemberFe(d, at, dst, -1)
       if fe >= 0 && closureValueCoreWhy(fe) != "" { return false }
@@ -27314,9 +27326,14 @@ function tagCloMemberConv(d: i32, dst: i32, dstTy: i32): i32 {
   return j
 }
 
-// The slot member `d`'s closure is taken at where node `at` converts a set's id into closure
-// rep `dst`: the instance the value arm at `at` pins, else its own slot when that is at `dst`'s
-// signature; -1 when neither, which the lowering refuses rather than take another instance.
+// Member `d`'s closure where a set crossing at `at` into closure rep `dst` makes one: its unit
+// (`tagCloMemberFe`), else the conversion entry calling its slot; [slot, entry or -1].
+function tagCloMemberPick(d: i32, at: i32, dst: i32, dstTy: i32): i32[] {
+  const fe = tagCloMemberFe(d, at, dst, dstTy)
+  const j = if fe < 0 { tagCloMemberConv(d, dst, dstTy) } else { -1 }
+  return [if j >= 0 { fnrepConvFe(j) } else { fe }, j]
+}
+
 // Whether node `u` is a read whose declaration is member `d` or an instance copied from it.
 function readOfMember(u: i32, d: i32): boolean {
   if u < 0 || u >= P.nodes.length || !(nodeAt(u) is Ident) { return false }
@@ -27324,6 +27341,9 @@ function readOfMember(u: i32, d: i32): boolean {
   return rd >= 0 && (rd == d || elabSrcDecl(rd) == d)
 }
 
+// The slot member `d`'s closure is taken at where node `at` converts a set's id into closure
+// rep `dst`: the instance the value arm at `at` pins, else its own slot when that is at `dst`'s
+// signature; -1 when neither, which the lowering refuses rather than take another instance.
 function tagCloMemberFe(d: i32, at: i32, dst: i32, dstTy: i32): i32 {
   const u = if at >= 0 { unwrapParen(at) } else { -1 }
   const id = if u >= 0 { fnTagValueArmFn(u, d, repTyOf(dst)) } else { -1 }
@@ -27391,10 +27411,9 @@ function tagCrossInto(b: i32[], v0: Opnd, dst: i32, dstTy: i32, at: i32): Opnd {
   const fes: i32[] = []
   const convs: i32[] = []
   for d in ms {
-    const fe = tagCloMemberFe(d, at, dst, dstTy)
-    const j = if fe < 0 && toClo { tagCloMemberConv(d, dst, dstTy) } else { -1 }
-    fes.push(if j >= 0 { fnrepConvFe(j) } else { fe })
-    convs.push(j)
+    const p = if toClo { tagCloMemberPick(d, at, dst, dstTy) } else { [tagCloMemberFe(d, at, dst, dstTy), -1] }
+    fes.push(p[0])
+    convs.push(p[1])
   }
   const r: Rhs = if toClo { { tcV: o, tcFns: ms, tcFes: fes, tcConv: convs, tcAt: at, tcTy: st, tcBox: nul } } else { { ckV: o, ckFns: ms, ckTy: st, ckNul: nul, ckBox: k != TAG_CROSS_TO_ID } }
   return irBLetTempTy(
