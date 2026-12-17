@@ -40,9 +40,11 @@ define an instance.
   parameter, in canonical order. Two calls with one solved vector share one instance. Besides the
   types, a parameter the body calls by name enters the key as the functions its argument may be
   (a called-member entry `~f.<i>`, `compiler/elab_fn_id.vl:idCalledEntries`; a forwarded parameter
-  reads the enclosing key's entry), so one key, and one slot, holds one called class. A template holding a per-instance pick keys instances by its pins'
-  checker types, because two same-shape records from different modules can carry different
-  type-bound members. A key binds no derived hole that the entries it keeps evaluate to the
+  reads the enclosing key's entry), so one key, and one slot, holds one called class. A template
+  that holds a per-instance pick, encloses a function that does, or calls a function keyed so
+  (the closure `compiler/ov_pick.vl:ovPickOf` reads) keys instances by its pins' checker types,
+  because two same-shape records from different modules can carry different type-bound members,
+  and one caller instance shared by two declared types calls one callee instance for both. A key binds no derived hole that the entries it keeps evaluate to the
   bound type, each decided in binding order against those kept so far
   (`compiler/emit_elab.vl:elabCanon`): its base's binding decides it, so a binding that repeats
   such a hole keys the same instance. A derived hole's name determines its derivation from its
