@@ -34,12 +34,11 @@ record in a working slot or a column keyed by node.
     `for` patterns, `break v`'s sink) also writes a fresh record of the enclosing block; no slot
     changes index. Every reader after it sees the shapes it sees today.
   - `lowerResolved` runs at the head of `checkProgram`, after the rename: shape declarations,
-    then one census walk. Its lists feed paren names, tail blocks, the wraps (with `bindProgram`
-    only when an intrinsic is read as a value) and the record-field hoist. The match hoist (a tree
-    walk) and the type-argument lambdas (keyed by the calls that wrote type arguments) run
-    between. A pass after the census takes its slots from the census, the edit log since it and
-    the slots minted since, so no pass rescans the arena. The hoists are syntactic and move into
-    `lowerSyntax` in step 2, which puts them ahead of the wraps, which need bindings.
+    then one census walk whose lists feed paren names, tail blocks and the wraps (with
+    `bindProgram` only when an intrinsic is read as a value), then the type-argument lambdas
+    (keyed by the calls that wrote type arguments). A pass after the census takes its slots from
+    the census and the slots minted since, so no pass rescans the arena. The hoists are syntactic
+    and run in `lowerSyntax`.
 - **Readers of `Parsed`:** `vl fmt` (it parses and never lowers), the parse image and parse bank,
   and syntax features of the editor.
 - **Writers before check:** `const_lets` (`letKw`) and the driver's rename (identifier and loop
@@ -74,8 +73,9 @@ record in a working slot or a column keyed by node.
 ## Status and gaps
 
 - Step 1 is built: `lowerResolved` (`compiler/lower.vl`) runs the head passes from one census walk.
-  The record-field hoist's slots include the edit log's since the census, a reader that goes when
-  the hoists move into `lowerSyntax`. Paren names, tail blocks, type-argument lambdas and shape
+  Until step 2 the hoists run inside it: the match hoist after the wraps, then the record-field
+  hoist, whose slots add the edit log's since the census. That read guards the set (no writer
+  between makes a block) and goes when the hoists move into `lowerSyntax`. Paren names, tail blocks, type-argument lambdas and shape
   declarations write a fresh record in the slot. The match hoists still move a record to a new index
   (`hmsBindMatchInPlace`, `hmsBindOptCallInPlace`) and share literal records (`hmsCopyLeaf`); step 3
   replaces them.
