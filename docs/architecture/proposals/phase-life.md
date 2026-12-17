@@ -74,6 +74,9 @@ savings of both, and the arithmetic are
   the generator refuse to run.
   Over-approximation is the safe side: a table lives at least as long as any phase that could
   read it. Tables are named by the seed's global-name subsection, which `--names` builds carry.
+- **Per-function emit state** has a lifetime shorter than a phase: a code entry's per-function
+  emit state is one `FnCtx`, made by `fnCtxFresh` at its frame builder, and no field is read across
+  entries (#13283 step 2).
 
 ## Entry points
 

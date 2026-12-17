@@ -929,13 +929,24 @@ const readBytes = (len: number, at: (j: number) => number): Uint8Array => {
  * leaning on an open gap. No host passes it.
  */
 export const createWasmChecker = (
-  instantiate: () => Exports | undefined,
+  instantiateSeed: () => Exports | undefined,
   wrapReader?: (read: ModuleReader) => ModuleReader,
   resolveVlRoot?: (entryKey: string) => string | undefined,
   resolveModuleRoot?: (key: string) => string,
   checkSkip = false,
   testUnsupported = false,
 ): WasmChecker => {
+  // An editor reads every std declaration (completion, hover), so each instance checks std whole:
+  // the lazy dependency check is a CLI cost cut (docs/architecture/proposals/lazy-check.md).
+  let lazyOffFor: Exports | undefined;
+  const instantiate = (): Exports | undefined => {
+    const exp = instantiateSeed();
+    if (exp !== undefined && exp !== lazyOffFor) {
+      if (typeof exp.setLazyCheck === "function") exp.setLazyCheck(0);
+      lazyOffFor = exp;
+    }
+    return exp;
+  };
   // The instance the skip was last armed on: a replaced seed starts unarmed.
   let armedExp: Exports | undefined;
   /**
