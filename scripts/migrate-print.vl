@@ -1,0 +1,700 @@
+// Rewrites every call of the ambient `print` to `stdout.writeLine`, keeping each program's output.
+// Kind: tool
+//
+//     vl run scripts/migrate-print.vl -- [--write] [--vl <exe>] [--scratch <dir>] PATH...
+//
+// Walks `*.vl` files, and the `Repro` and fenced `vl` blocks of `*.md` files. A site comes from the
+// compiler's lexer; `import { stdout } from "std:io"` is added or merged. The checker then judges
+// the rewrite: where `writeLine`'s hole refuses a site, the value's type picks io.md's step-2 row
+// (`?? "null"`, `as <base>`), and a program still refused is left as it was and listed. The
+// `@error-at` and `@trap` pins of a rewritten program move with its text. Without `--write` it
+// leaves every file as it was and reports what it would do.
+
+import {
+  IoError,
+  ensureDir,
+  listDir,
+  readTextFile,
+  removeTree,
+  writeTextFile,
+} from "std:fs"
+import { programArgs } from "std:args"
+import { stdout } from "std:io"
+import { Json, parseJson } from "std:json"
+import { runProgram } from "std:process"
+import { decodeUtf8Unchecked } from "std:bytes"
+import {
+  endsWith,
+  isAsciiAlnum,
+  join,
+  split,
+  startsWith,
+  trim,
+  trimEnd,
+  trimStart,
+} from "std:str"
+import { joinPath } from "std:path"
+import { Tok, tokenize } from "../compiler/lexer"
+import { die, isDir } from "./lib/common"
+
+const SKIP_DIRS = [
+  ".git", "node_modules", "build", "target", ".cache", "worktrees",
+]
+const HOLE = "an interpolation hole is"
+const BATCH = 200
+
+export type Edit = { at: i32, cut: i32, put: string }
+
+// One program to rewrite: where the checker reads it, where it came from (a doc's lines
+// `from..to` under `indent`, or a file when `doc` is -1), its text before and now, and why it
+// was left as it was.
+type Unit = {
+  path: string,
+  doc: i32,
+  from: i32,
+  to: i32,
+  indent: string,
+  orig: string,
+  text: string,
+  sites: i32,
+  why: string,
+}
+
+// ---- the rewrite ------------------------------------------------------------------------------
+
+// The byte where 1-based line `line` of `src` starts.
+function lineStart(src: string, line: i32): i32 {
+  let l = 1
+  let i = 0
+  while l < line && i < src.length {
+    if src[i] == '\n' { l = l + 1 }
+    i = i + 1
+  }
+  return i
+}
+
+// Whether token `i` sits inside an `import { … }` list.
+function inImport(toks: Tok[], i: i32): boolean {
+  let j = i - 1
+  while j >= 0 {
+    const k = toks[j].kind
+    if k == "RBRACE" { return false }
+    if k == "LBRACE" { return j > 0 && toks[j - 1].kind == "IMPORT" }
+    j = j - 1
+  }
+  return false
+}
+
+// The textual rewrite of `src`'s `print(` calls; none, with `u.why` set, when `src` is left whole.
+function plan(src: string, u: Unit): Edit[] {
+  const toks = tokenize(src).tokens
+  const edits: Edit[] = []
+  const siteAt: i32[] = []
+  let hasStdout = false
+  let stdoutTaken = false
+  let ioClose = -1
+  let firstImport = -1
+  let firstTok = -1
+  let i = 0
+  while i < toks.length {
+    const t = toks[i]
+    const k = t.kind
+    if firstTok < 0 && k != "NEWLINE" && k != "EOF" { firstTok = i }
+    if k == "IMPORT" {
+      if firstImport < 0 { firstImport = i }
+      if i + 1 < toks.length && toks[i + 1].kind == "LBRACE" {
+        let j = i + 2
+        let names = false
+        while j < toks.length && toks[j].kind != "RBRACE" {
+          if toks[j].kind == "IDENT" && toks[j].text == "stdout" {
+            names = true
+          }
+          j = j + 1
+        }
+        if j + 2 < toks.length && toks[j + 2].text == "\"std:io\"" {
+          ioClose = j
+          if names { hasStdout = true }
+        } else if names {
+          u.why = "imports another stdout"
+          return []
+        }
+      }
+    }
+    if k == "IDENT" && t.text == "ioOut" {
+      u.why = "binds ioOut"
+      return []
+    }
+    if k == "IDENT" && (t.text == "print" || t.text == "stdout") {
+      const prev = if i > 0 { toks[i - 1].kind } else { "" }
+      const member = prev == "DOT" || prev == "QUESTION_DOT"
+      const field = i + 1 < toks.length && toks[i + 1].kind == "COLON"
+      if !member && !field && t.text == "print" {
+        const call = i + 1 < toks.length
+          && toks[i + 1].kind == "LPAREN"
+          && prev != "FUNCTION"
+        if !call {
+          u.why = "binds or passes print"
+          return []
+        }
+        siteAt.push(t.start)
+      }
+      if !member
+        && !field
+        && t.text == "stdout"
+        && ioClose < 0
+        && !inImport(toks, i) {
+        stdoutTaken = true
+      }
+    }
+    i = i + 1
+  }
+  u.sites = siteAt.length
+  if siteAt.length == 0 { return [] }
+  // A program with its own `stdout` takes the stream under another name.
+  const name = if stdoutTaken { "ioOut" } else { "stdout" }
+  const spec = if stdoutTaken { "stdout as ioOut" } else { "stdout" }
+  for at in siteAt { edits.push({ at, cut: 5, put: name + ".writeLine" }) }
+  if !hasStdout || stdoutTaken {
+    if ioClose >= 0 {
+      let p = ioClose - 1
+      if toks[p].kind == "COMMA" { p = p - 1 }
+      edits.push(
+        { at: toks[p].start + toks[p].text.length, cut: 0, put: ", " + spec },
+      )
+    } else {
+      const anchor = if firstImport >= 0 { firstImport } else { firstTok }
+      const at = lineStart(src, toks[anchor].line)
+      edits.push(
+        { at, cut: 0, put: "import { " + spec + " } from \"std:io\"\n" },
+      )
+    }
+  }
+  return edits
+}
+
+// Whether `a` goes after `b`: by offset, and an insertion before a cut at the same offset.
+function after(a: Edit, b: Edit): boolean {
+  return a.at > b.at || a.at == b.at && a.cut > 0 && b.cut == 0
+}
+
+// `edits` in the order they apply.
+function sorted(edits: Edit[]): Edit[] {
+  const out: Edit[] = []
+  for e in edits {
+    let j = out.length
+    out.push(e)
+    while j > 0 && after(out[j - 1], e) {
+      out[j] = out[j - 1]
+      j = j - 1
+    }
+    out[j] = e
+  }
+  return out
+}
+
+// The leading digits of `s` from `i` as a number, and where they end; `n` is -1 when none.
+function digitsAt(s: string, i: i32): { n: i32, end: i32 } {
+  let n = 0
+  let j = i
+  while j < s.length && s[j] >= '0' && s[j] <= '9' {
+    n = n * 10 + (s[j] - '0')
+    j = j + 1
+  }
+  return { n: if j == i { -1 } else { n }, end: j }
+}
+
+// Where the 1-based line and 0-based column `line`:`col` of `src` lands under `es`, in order.
+function moved(
+  src: string,
+  es: Edit[],
+  line: i32,
+  col: i32,
+): { line: i32, col: i32 } {
+  let l = 1
+  let c = 0
+  let i = 0
+  let dl = 0
+  let dc = 0
+  for e in es {
+    while i < e.at && i < src.length {
+      if src[i] == '\n' {
+        l = l + 1
+        c = 0
+      } else {
+        c = c + 1
+      }
+      i = i + 1
+    }
+    const wholeLine = e.cut == 0 && c == 0 && endsWith(e.put, "\n")
+    if wholeLine && l <= line { dl = dl + 1 }
+    if !wholeLine && l == line && c < col { dc = dc + e.put.length - e.cut }
+  }
+  return { line: line + dl, col: col + dc }
+}
+
+// `src` with `edits` applied, its `@error-at` and `@trap` pins moved with the text.
+export function apply(src: string, edits: Edit[]): string {
+  const es = sorted(edits)
+  const parts: string[] = []
+  let at = 0
+  for e in es {
+    parts.push(src.slice(at, e.at))
+    parts.push(e.put)
+    at = e.at + e.cut
+  }
+  parts.push(src.slice(at, src.length))
+  const out = join(parts, "")
+  const outs: string[] = []
+  for ln in split(out, "\n") {
+    // `@error-at` counts lines from 0 and `@trap :L:C` from 1; both count columns from 0.
+    let head = ""
+    let base = 0
+    if startsWith(ln, "// @error-at ") {
+      head = "// @error-at "
+      base = 1
+    } else if startsWith(ln, "// @trap :") {
+      head = "// @trap :"
+    }
+    const d = digitsAt(ln, head.length)
+    if head == "" || d.n < 0 || d.end >= ln.length || ln[d.end] != ':' {
+      outs.push(ln)
+      continue
+    }
+    const c = digitsAt(ln, d.end + 1)
+    if c.n < 0 {
+      outs.push(ln)
+      continue
+    }
+    const m = moved(src, es, d.n + base, c.n)
+    outs.push(head + "\{m.line - base}:\{m.col}" + ln.slice(c.end, ln.length))
+  }
+  return join(outs, "\n")
+}
+
+// ---- the checker's verdict ----------------------------------------------------------------------
+
+// The argument of the rewritten call `stdout.writeLine(…)` at 1-based `line`, 0-based `col`, as
+// a token range `lo..hi` (`hi` its closing paren), or `lo` -1 when no rewritten call is there.
+function siteArg(toks: Tok[], line: i32, col: i32): { lo: i32, hi: i32 } {
+  let i = 0
+  while i + 3 < toks.length {
+    const t = toks[i]
+    const head = t.line == line
+      && t.col == col
+      && (t.text == "stdout" || t.text == "ioOut")
+    if head
+      && toks[i + 1].kind == "DOT"
+      && toks[i + 2].text == "writeLine"
+      && toks[i + 3].kind == "LPAREN" {
+      let depth = 0
+      let j = i + 3
+      while j < toks.length {
+        const k = toks[j].kind
+        if k == "LPAREN" || k == "LBRACK" || k == "LBRACE" { depth = depth + 1 }
+        if k == "RPAREN" || k == "RBRACK" || k == "RBRACE" {
+          depth = depth - 1
+          if depth == 0 { return { lo: i + 4, hi: j } }
+        }
+        j = j + 1
+      }
+      return { lo: -1, hi: -1 }
+    }
+    i = i + 1
+  }
+  return { lo: -1, hi: -1 }
+}
+
+// Whether tokens `lo..hi` read as one operand that `??` and `as` take whole.
+function operand(toks: Tok[], lo: i32, hi: i32): boolean {
+  let depth = 0
+  let j = lo
+  while j < hi {
+    const k = toks[j].kind
+    if k == "LPAREN" || k == "LBRACK" || k == "LBRACE" {
+      depth = depth + 1
+    } else if k == "RPAREN" || k == "RBRACK" || k == "RBRACE" {
+      depth = depth - 1
+    } else if depth == 0 {
+      const ok = k == "IDENT"
+        || k == "DOT"
+        || k == "QUESTION_DOT"
+        || k == "NUMBER"
+        || k == "STRING"
+        || k == "CHAR"
+        || k == "TEMPLATE"
+        || k == "TRUE"
+        || k == "FALSE"
+        || k == "NULL"
+      if !ok { return false }
+    }
+    j = j + 1
+  }
+  return true
+}
+
+// The type the hole refused, read from its message.
+function refusedType(msg: string): string {
+  const k = msg.indexOf("this one is ")
+  if k < 0 { return "" }
+  let t = msg.slice(k + 12, msg.length)
+  for stop in [" (", ", and", " —"] {
+    const s = t.indexOf(stop)
+    if s >= 0 { t = t.slice(0, s) }
+  }
+  return trim(t)
+}
+
+// The base of `type <name> = new <base>` in `src`, or "".
+function newBase(src: string, name: string): string {
+  const key = "type " + name + " = new "
+  const k = src.indexOf(key)
+  if k < 0 { return "" }
+  let j = k + key.length
+  while j < src.length && (src[j].isAsciiAlnum() || src[j] == '_') { j = j + 1 }
+  return src.slice(k + key.length, j)
+}
+
+// The edits that let the hole take the value `msg` names at `line`:`col` with `print`'s text, or
+// none when no row of io.md's table applies.
+function repairAt(src: string, line: i32, col: i32, msg: string): Edit[] {
+  const toks = tokenize(src).tokens
+  const r = siteArg(toks, line, col)
+  if r.lo < 0 || r.hi <= r.lo { return [] }
+  const t = refusedType(msg)
+  let tail = ""
+  const nullable = t == "null"
+    || endsWith(t, "| null")
+    || startsWith(t, "null |")
+  if nullable || t.indexOf("| null |") >= 0 {
+    tail = " ?? \"null\""
+  } else if msg.indexOf("`" + t + "`'s module declares no `toString") >= 0 {
+    const b = newBase(src, t)
+    if b == "" { return [] }
+    tail = " as " + b
+  } else {
+    return []
+  }
+  const last = toks[r.hi - 1]
+  const end = last.start + last.text.length
+  if operand(toks, r.lo, r.hi) { return [{ at: end, cut: 0, put: tail }] }
+  return [
+    { at: toks[r.lo].start, cut: 0, put: "(" },
+    { at: end, cut: 0, put: ")" + tail },
+  ]
+}
+
+let vlExe = "scripts/vl-host/target/release/vl"
+
+// One checker pass over `units`: a unit the hole refuses at a rewritten call takes that call's
+// repair, a unit refused in a way no repair keeps goes back to `orig`. Answers how many changed.
+function judge(units: Unit[]): i32 {
+  const byPath: Map<string, i32> = Map()
+  let i = 0
+  while i < units.length {
+    byPath[units[i].path] = i
+    i = i + 1
+  }
+  let changed = 0
+  let at = 0
+  while at < units.length {
+    const args = ["check", "--batch", "--json", "--skip-imports"]
+    let k = at
+    while k < units.length && k < at + BATCH {
+      if units[k].text != units[k].orig { args.push(units[k].path) }
+      k = k + 1
+    }
+    at = k
+    if args.length == 4 { continue }
+    const r = runProgram(vlExe, args)
+    if r is IoError { die("migrate-print: cannot run " + vlExe, 1) }
+    const outText = decodeUtf8Unchecked(r.stdout, 0, r.stdout.length)
+    for line in split(outText, "\n") {
+      if trim(line) == "" { continue }
+      const j = parseJson(line)
+      if !(j is { [string]: Json }) { continue }
+      const f = j["file"]
+      const ds = j["diagnostics"]
+      if !(f is string) || !(ds is Json[]) { continue }
+      const ix = byPath[f]
+      if ix == null { continue }
+      const u = units[ix]
+      const edits: Edit[] = []
+      let stuck = false
+      for d in ds {
+        if !(d is { [string]: Json }) { continue }
+        const sev = d["severity"]
+        const msg = d["message"]
+        const ln = d["line"]
+        const cl = d["col"]
+        if !(sev is string)
+          || sev != "error"
+          || !(msg is string)
+          || msg.indexOf(HOLE) < 0 {
+          continue
+        }
+        const es = if ln is f64 && cl is f64 { repairAt(u.text, ln as! i32, (cl as! i32) - 1, msg) } else { [] }
+        if es.length == 0 {
+          stuck = true
+          u.why = "the hole refuses `\{refusedType(msg)}`"
+        }
+        for e in es { edits.push(e) }
+      }
+      if stuck { u.text = u.orig }
+      else if edits.length > 0 { u.text = apply(u.text, edits) }
+      if stuck || edits.length > 0 {
+        changed = changed + 1
+        const w = writeTextFile(u.path, u.text)
+        if w is IoError { die("migrate-print: cannot write " + u.path, 1) }
+      }
+    }
+  }
+  return changed
+}
+
+// ---- walking the tree ---------------------------------------------------------------------------
+
+// Whether `ln` leads with the word `w`, as the inventory's `Repro` lead-in does.
+function leadsWith(ln: string, w: string): boolean {
+  const t = trimStart(ln)
+  if !startsWith(t, w) { return false }
+  if t.length == w.length { return true }
+  const c = t[w.length]
+  return !(c.isAsciiAlnum() || c == '_')
+}
+
+const units: Unit[] = []
+const docs: string[] = []
+const docText: string[] = []
+
+// Adds the program at lines `from..to` of doc `doc`, one `// file:` section, as a unit.
+function addBlock(
+  doc: i32,
+  lines: string[],
+  from: i32,
+  to: i32,
+  indent: string,
+) {
+  const body: string[] = []
+  let k = from
+  while k < to {
+    const ln = lines[k]
+    body.push(
+      if startsWith(ln, indent) { ln.slice(indent.length, ln.length) } else { "" },
+    )
+    k = k + 1
+  }
+  const src = join(body, "\n")
+  const u: Unit = {
+    path: "",
+    doc,
+    from,
+    to,
+    indent,
+    orig: src,
+    text: src,
+    sites: 0,
+    why: "",
+  }
+  const es = plan(src, u)
+  if es.length > 0 {
+    u.text = apply(src, es)
+    units.push(u)
+  } else if u.why != "" {
+    stdout.writeLine("left\t\{docs[doc]}:\{from + 1}\t\{u.why}")
+  }
+}
+
+// The programs of one Markdown file: its `Repro` blocks and fenced `vl` blocks.
+function addDoc(path: string, src: string) {
+  const doc = docs.length
+  docs.push(path)
+  docText.push(src)
+  const lines = split(src, "\n")
+  let i = 0
+  while i < lines.length {
+    const t = trimStart(lines[i])
+    let from = -1
+    let to = -1
+    let indent = "    "
+    if startsWith(t, "```vl") && trimEnd(t) == "```vl" {
+      indent = lines[i].slice(0, lines[i].length - t.length)
+      let j = i + 1
+      while j < lines.length && trim(lines[j]) != "```" { j = j + 1 }
+      from = i + 1
+      to = j
+      i = j + 1
+    } else if leadsWith(lines[i], "Repro") {
+      let j = i + 1
+      let scanned = 0
+      while j < lines.length && scanned < 6 && !startsWith(lines[j], "    ") {
+        if startsWith(lines[j], "#") { break }
+        j = j + 1
+        scanned = scanned + 1
+      }
+      let e = j
+      while e < lines.length
+        && (startsWith(lines[e], "    ") || trim(lines[e]) == "") {
+        e = e + 1
+      }
+      while e > j && trim(lines[e - 1]) == "" { e = e - 1 }
+      if e > j && startsWith(lines[j], "    ") {
+        from = j
+        to = e
+      }
+      i = if e > i + 1 { e } else { i + 1 }
+    } else {
+      i = i + 1
+    }
+    if from < 0 { continue }
+    let s = from
+    while s < to {
+      let e = s + 1
+      while e < to
+        && !startsWith(lines[e].slice(indent.length, lines[e].length), "// file: ") {
+        e = e + 1
+      }
+      addBlock(doc, lines, s, e, indent)
+      s = e
+    }
+  }
+}
+
+function visit(path: string) {
+  if isDir(path) {
+    const names = listDir(path)
+    if names is IoError { return }
+    for name in names {
+      let skip = false
+      for d in SKIP_DIRS {
+        if name == d { skip = true }
+      }
+      if !skip { visit(joinPath(path, name)) }
+    }
+    return
+  }
+  const md = endsWith(path, ".md")
+  if !md && !endsWith(path, ".vl") { return }
+  const src = readTextFile(path)
+  if !(src is string) { return }
+  if md {
+    addDoc(path, src)
+    return
+  }
+  const u: Unit = {
+    path,
+    doc: -1,
+    from: 0,
+    to: 0,
+    indent: "",
+    orig: src,
+    text: src,
+    sites: 0,
+    why: "",
+  }
+  const es = plan(src, u)
+  if es.length > 0 {
+    u.text = apply(src, es)
+    units.push(u)
+  } else if u.why != "" {
+    stdout.writeLine("left\t" + path + "\t" + u.why)
+  }
+}
+
+// Doc `doc`'s text with its rewritten blocks spliced in.
+function spliced(doc: i32): string {
+  const lines = split(docText[doc], "\n")
+  const outs: string[] = []
+  let at = 0
+  for u in units {
+    if u.doc != doc || u.text == u.orig { continue }
+    while at < u.from {
+      outs.push(lines[at])
+      at = at + 1
+    }
+    for ln in split(u.text, "\n") {
+      outs.push(if ln == "" { "" } else { u.indent + ln })
+    }
+    at = u.to
+  }
+  while at < lines.length {
+    outs.push(lines[at])
+    at = at + 1
+  }
+  return join(outs, "\n")
+}
+
+let write = false
+let scratch = ".cache/migrate-print"
+const roots: string[] = []
+const argv = programArgs()
+if argv is string[] {
+  let i = 0
+  while i < argv.length {
+    if argv[i] == "--write" {
+      write = true
+    } else if argv[i] == "--scratch" && i + 1 < argv.length {
+      scratch = argv[i + 1]
+      i = i + 1
+    } else if argv[i] == "--vl" && i + 1 < argv.length {
+      vlExe = argv[i + 1]
+      i = i + 1
+    } else {
+      roots.push(argv[i])
+    }
+    i = i + 1
+  }
+}
+if roots.length == 0 {
+  die(
+    "usage: vl run scripts/migrate-print.vl -- [--write] [--vl <exe>] [--scratch <dir>] PATH...",
+    2,
+  )
+}
+for r in roots { visit(r) }
+
+// The checker reads a `.vl` file in place, beside its sibling modules, and a doc block as a file
+// of its own in a scratch directory.
+removeTree(scratch)
+ensureDir(scratch)
+let n = 0
+for u in units {
+  if u.doc >= 0 {
+    u.path = joinPath(scratch, "b\{n}.vl")
+    n = n + 1
+  }
+  const w = writeTextFile(u.path, u.text)
+  if w is IoError { die("migrate-print: cannot write " + u.path, 1) }
+}
+let round = 0
+while round < 4 && judge(units) > 0 { round = round + 1 }
+
+let files = 0
+let sites = 0
+let left = 0
+for u in units {
+  const kept = u.text != u.orig
+  if kept {
+    sites = sites + u.sites
+  } else {
+    left = left + 1
+    const where = if u.doc >= 0 { docs[u.doc] + ":" + "\{u.from + 1}" } else { u.path }
+    stdout.writeLine("left\t" + where + "\t" + u.why)
+  }
+  if u.doc < 0 {
+    if kept { files = files + 1 }
+    if !write { writeTextFile(u.path, u.orig) }
+  }
+}
+let d = 0
+while d < docs.length {
+  const out = spliced(d)
+  if out != docText[d] {
+    files = files + 1
+    if write { writeTextFile(docs[d], out) }
+  }
+  d = d + 1
+}
+removeTree(scratch)
+stdout.writeLine(
+  "migrate-print: \{sites} sites in \{files} files; \{left} programs left as they were; \{round} repair rounds",
+)
