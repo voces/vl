@@ -1,5 +1,5 @@
-// The record-row class of a record type: the order-free key of the struct row identity the
-// emitter already keys heap twins on (`repRowKey`), read from the checked type alone, so it can be
+// The record-row class of a record type: the interned id of the struct row identity the emitter
+// already keys heap twins on (`repRowId`), read from the checked type alone, so it can be
 // asked before the elaboration, with the union literal re-lay (D1050, D14752) folded in over every
 // union the program holds, so two records share a class exactly when they build at one heap row
 // (D15152). Computed on demand and memoised per compile.
@@ -27,8 +27,9 @@ import {
 } from "./check_types"
 import { isStringTy, tyHasTyVar } from "./tyquery"
 import { fieldNameOrder } from "./check_obj_shape"
-import { repRowFieldKey, repRowKey } from "./emit_rep"
+import { repRowFieldKey, repRowId, repRowIdRelaid } from "./emit_rep"
 import { strListSameMembers } from "./listutil"
+import { i32ToStr } from "./ast"
 import { recordFieldTy } from "./emit_join_records"
 
 let rrMemo: {[i32]: string} = Map()
@@ -138,7 +139,7 @@ function rrNamesKey(names: string[]): string {
   return k
 }
 
-// The class key of record type `ty`, or "" when `ty` is not a record. An alias whose union
+// The class key of record type `ty`, `R<id>` and never a spelling, or "" when `ty` is not a record. An alias whose union
 // wraps records of one class (an intersection, or a union of one shape) answers that class.
 export function recordRowClassOf(ty: i32): string {
   if ty < 0 || ty >= T.tys.length { return "" }
@@ -205,14 +206,14 @@ function rrClassGo(ty: i32): string {
   const t = tyAt(ty)
   match t {
     TyObj => {
-      return rrArmKey(ty)
+      return "R" + i32ToStr(rrArmId(ty))
     }
     TyUnion => {
       let k = ""
       for m in t.uMembers {
         if m < 0 || m >= T.tys.length { return "" }
         if !(tyAt(m) is TyObj) { return "" }
-        const mk = repRowKey(m)
+        const mk = "R" + i32ToStr(repRowId(m))
         if k != "" && mk != k { return "" }
         k = mk
       }
@@ -225,13 +226,13 @@ function rrClassGo(ty: i32): string {
   }
 }
 
-// Record `ty`'s key with the fields the union re-lay rewrites (D1050): where an arm of any union
-// the program holds meets a sibling of the same field names whose field is another literal set, both store the
-// atom; where either is the plain `string`, both store the string. The string wins over the atom,
-// whichever union is met first. A record no re-lay touches answers `repRowKey`.
-function rrArmKey(ty: i32): string {
+// Record `ty`'s row id with the fields the union re-lay rewrites (D1050): where an arm of any union
+// the program holds meets a sibling of the same field names whose field is another literal set,
+// both store the atom; where either is the plain `string`, both store the string. The string wins
+// over the atom, whichever union is met first. A record no re-lay touches answers `repRowId`.
+function rrArmId(ty: i32): i32 {
   const t = tyAt(ty)
-  if !(t is TyObj) { return "" }
+  if !(t is TyObj) { return -1 }
   const ovr: {[string]: string} = Map()
   let any = false
   for u in rrUnionsNamed(t.objFieldNames) {
@@ -263,19 +264,7 @@ function rrArmKey(ty: i32): string {
       }
     }
   }
-  if !any { return repRowKey(ty) }
-  const ord = fieldNameOrder(t.objFieldNames)
-  let out = "{"
-  for k in ord {
-    const nm = t.objFieldNames[k]
-    const o = ovr[nm] ?? ""
-    out = out
-      + nm
-      + ":"
-      + (if o != "" { o } else { repRowFieldKey(t.objFieldTypes[k]) })
-      + ","
-  }
-  return out + "}"
+  return if any { repRowIdRelaid(ty, ovr) } else { repRowId(ty) }
 }
 
 // The rep two arms' fields of types `a` and `b` are re-laid to: "string" where a literal set
