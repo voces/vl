@@ -2,11 +2,13 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `phase-life`
 
-**Status:** planned
+**Status:** partly built: static release of the `[]`/`Map()` tables at the emit phases; poisoning and the checker/elaboration tables are the named partial
 
 **Invariant.** Every module-level table of the compiler is released at the entry of the first
 phase after the last phase of the running entry that can read it, through the one registry that
-resets it per compile, and a read of a released table traps in every build.
+resets it per compile, and a read of a released table traps in every build. Built today: a table is
+released only when a per-compile reset (the prologue or an emit pass) already clears it and no
+query export reads it; a read of a released table gives its initial value, not a trap.
 
 ## Prevents by construction
 
@@ -58,8 +60,16 @@ savings of both, and the arithmetic are
 ## Interface
 
 - **Producer:** the lifetime table, one row per (table, entry): the last phase whose static call
-  graph, from that entry, reaches a function that reads the table. It is generated at each
-  refresh, never hand-kept.
+  graph, from that entry, reaches a function that reads the table (`scripts/perf/phase-life.vl`).
+  `scripts/perf/phase-release.vl` turns it into one generated function per owner module
+  (`phaseRelease_<module>`, between `phase-life:begin`/`end`) and the dispatcher
+  `compiler/phase_release.vl`; nothing in them is hand-kept. The lifetime list joins the rollback
+  registry (`RB_FAMILIES`) on the column names its rollback walk derives.
+- **Query surface:** a `// life: <class>` marker beside every export of `compiler/entry.vl`:
+  `entry` (a compile entry), `post-build` (may follow any compile), `lsp` (follows a check or
+  lint entry only), `setup` (before a compile), `probe(<setter>)` (reads only what the named setter
+  armed). Only `post-build` exports keep a table alive past an entry; an export without a marker
+  fails the generator.
 - **Readers:** the driver, which calls the registry's release at each phase entry of the running
   entry and its full reset at compile start; every build, where a released read traps, naming
   the table.
@@ -96,12 +106,20 @@ savings of both, and the arithmetic are
 
 ## How it is checked
 
+- **Per-compile reset.** The generator releases a table only when `emitter-state-audit.vl --names`
+  classifies it as cleared by the prologue or a pass (the audit ignores the generated blocks), so a
+  release never empties state the next compile would have kept; a table with a `post-build` or `lsp`
+  reader is never released, because such an export may run on the instance after a compile.
 - **Static lifetimes.** The lifetime is the last phase whose static call graph reaches a reader,
-  so it is right for every input, not only the inputs a corpus covers. Once the registry commits
-  the table (step 2), a refresh whose generated table differs from the committed one fails, naming
-  the table; today the generator only reports.
-- **Poisoning.** Released tables trap in every build, so a defect in the generator is loud,
-  never a sentinel read.
+  so it is right for every input, not only the inputs a corpus covers. A refresh whose
+  generated functions differ from the committed ones fails (`phase-release.vl --check`, in the
+  full tier), naming the file.
+- **The arm flag.** A probe setter calls `phaseProbeArm` first; a compile on an instance whose flag
+  is set releases nothing, so a probe never reads a released table.
+- **Poisoning (not built).** A release rebinds to the table's initial value, so a reader the walk
+  missed reads an empty table, not a trap. The named partial: a `poisonList`/`poisonMap` intrinsic
+  that builds the old length over a zero-length backing makes the read trap at no read-path cost; it
+  is its own step, because it touches the rep layer.
 - **The dynamic masks** (a seed rewrite recording, per table and per field, which phases of which
   entry read it, over the corpus and each entry) only report the retention the static
   over-approximation keeps.
@@ -110,8 +128,9 @@ savings of both, and the arithmetic are
 
 ## Status and gaps
 
-The generator is built (step 1). Its lifetimes agree with the dynamic masks of the self-compile
-(nothing it releases is read later), and they release little today: the payload phase can statically re-enter the
+The generator and the release of the `[]`/`Map()` tables owned by modules `emit_sections`
+imports are built (steps 1 to 3, for those). Its lifetimes agree with the dynamic masks of the
+self-compile (nothing it releases is read later), and the rest release little today: the payload phase can statically re-enter the
 checker and elaboration (the function-rep decision, the prebuild of instances, a global cell's
 layout), so almost every checker and elaboration table can be read there on some input. The
 registry (steps 2 to 4) waits on those re-entries being deleted, which are steps of the
@@ -119,11 +138,11 @@ registry (steps 2 to 4) waits on those re-entries being deleted, which are steps
 deletion would release. The measurements and the cut list are
 [`arch-perf-2026-12.md`](../../internals/arch-perf-2026-12.md) §12.
 
-Gaps today: the generator emits one query column, the union of every non-entry export (setters
-the host calls before a compile included), not a row per (entry, declared queries); `lintGraph`
-is walked as a phase of `vl check` inside the native CLI and as part of that union for a host; the
-phase entry functions are a list in the generator, which refuses to run when a name in it matches
-no function, until step 3's release calls become the boundaries it reads; the field names of `P`
+Gaps today: tables owned by modules the driver reaches before `emit_sections` release at the driver's
+entry to `emitProgram` (`phase_release_top.vl`, phase 5 only); tables whose reset is not the prologue
+or a pass, and tables not initialised `[]` or `Map()`, are not released;
+the phase entry functions are a list in the generator, which refuses to run when a name in it
+matches no function, until the release calls become the boundaries it reads; the field names of `P`
 come from its declaration, checked against the struct type's field count and each field's kind,
 until the emitter writes field names under `--names` (step 2); and the dynamic mask
 instrument is not in the tree.
@@ -143,9 +162,9 @@ goes once FNREP's decision reads a delivered-place fact produced before the payl
 1. Generate the static lifetime table (per-function read sets and the call graph, from the
    seed). Built: `scripts/perf/phase-life.vl`.
 2. Name struct fields in `--names` builds, so the generator reads `P`'s layout from the seed.
-   Turn the per-compile reset into the registry: each `*StateReset` registers its tables with
-   their lifetime rows; `pipelineReset` calls the full release.
-3. Add the release at each phase entry of each entry, and the poisoning release.
+   Make each `*StateReset` call its module's release, so a table has one reset path.
+3. Release at each phase entry of each entry (built for `emitModule` and the payload), and add
+   the poisoning release.
 4. Re-measure the peak live set and the bytes the collector copies.
 
 The parser's token list is the largest single table whose release needs a reader change first:

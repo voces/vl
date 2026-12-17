@@ -49,6 +49,9 @@ lands the value on another.
   `retireNameNarrowing`, and `writeRetiresOwn` for a target with no storage type. A nullable
   declaration re-narrows by `writeReNarrowTy` to the declaration, the rep the emitter retires
   to, which the type-parameter arm of `retireNameNarrowing` patches back to the member written.
+  A guard the narrowing already decides pushes a layer and no row; that layer is transparent to the
+  write producers, which read the rows beneath it (`narDeclaredTyAt` with `below`), while every other
+  reader asks for the top layer's own row.
   A list literal's member is the arm it is built at
   (`compiler/check_fit_rules.vl:listLitUnionArm`), which the write reads as the value written. The
   store re-derives the member by the same order (`numNearestOf`) in
@@ -100,8 +103,18 @@ lands the value on another.
   `compiler/check_narrow_flow.vl:narJoinPaths`, merges the place facts of the paths that fall
   through, using [`value-join`](value-join.md)'s `join` as the type operator, where the construct
   ends. A path's start fact is its arm's narrowing; past a path that exits, the surviving
-  paths' facts meet below the construct. A path whose fact is an inference hole meets the other paths at that hole's pin: its instance decides what the write kept, whether the entry is a hole or concrete. A loop's zero-trip path and a labelled block a `break` leaves early are not yet paths of
-  this join; they reach a sound type through the loop and break walks today. Places are
+  paths' facts meet below the construct. A path whose fact is an inference hole meets the other paths at that hole's pin: its instance decides what the write kept, whether the entry is a hole or concrete. A loop is a construct of this join: its paths are the zero-trip path (the facts at the loop's
+  entry; absent for `while true`), the back-edge path (the body's rows, including each `continue`)
+  and each `break` path, and the loop's exit is the meet of those below the loop. A `return` path drops out; an
+  inner loop's exit feeds the outer loop's back-edge. A write on any path of a construct is joined
+  at the construct's exit by the one `narJoinPaths`, with no loop copy. A hole-typed write on the
+  back-edge meets the zero-trip fact at the hole's pin, as an arm's does: `t: i32|string = 1;
+  while .. { t = a }` stays within the narrowing for an `i32` instance and leaves it for a `string`
+  one. The join answers what holds after the loop only. What the loop-top reads see on the next
+  iteration is a retire decision made before the body is walked, and it stays with
+  `crLoopPreRetire` and `crLeavingWriteIn` (with their null-binding block and nested-loop position
+  arms) as a co-producer, to be merged into the one join. A `break` or `continue` path is not yet a path of the exit join, nor is a labelled
+  block a `break` leaves early; they reach a sound type through the break walk today. Places are
   named by `compiler/check_place_ids.vl:placeOf` alone. Facts are rows of one store
   (`compiler/check_narrow_flow.vl:applyNarrows`).
 - **Dead region:** past a join that leaves a place `never`, the rest of the enclosing block is a

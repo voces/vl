@@ -659,7 +659,7 @@ its callee pruned, so a disagreement is a loud internal error, not a silent one.
     `elabNodeTyAt` and, through `compiler/emit_elab.vl:elabNarrowTermIn`, by `readNarrowedStoreAt`,
     `compiler/emit_local_scope.vl:narrowedArmTyAt`, `narrowedStructArmVi` and mono's walk
     (`elabWalkNarrowedTy`), and graded by the census (`compiler/inst_ty_census.vl:tcGrade`).
-  - `compiler/check_operators.vl:isTestedAt` (with `compiler/check_fit_rules.vl:isTestMeetOf`
+  - `compiler/check_operators.vl:isTestedAt` (with `compiler/check_narrow_flow.vl:isTestMeetOf`
     and `isTestWideOperand`): the type an `is` test or a `match` type arm tests, the template's
     check and an instance alike; `compiler/inst_is.vl:instIsTestAt` evaluates it at a key over
     the operand's type there and the template's pattern under the key's substitution

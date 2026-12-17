@@ -20,13 +20,18 @@ import {
   Program,
   RetStmt,
   Spread,
+  declExported,
   i32ToStr,
   nodeAt,
   nodeChildren,
 } from "./ast"
-import { instCallReachAt, instCallReachFull } from "./inst_call_reach"
-import { instCallByNameDecl } from "./inst_call_reach_state"
+import {
+  instCallNamedDecl,
+  instCallReachAt,
+  instCallReachFull,
+} from "./inst_call_reach"
 import { nodeIsValueJoin, valueJoinArmValues } from "./emit_ty_canon"
+import { instInPlaceCallOf } from "./inst_call_reach_state"
 import { parenPeelIx } from "./check_places"
 import { builtinMethodRunsArgs, callArgPlaces } from "./check_callee"
 import {
@@ -89,6 +94,8 @@ let feResult: {[i32]: boolean} = Map()
 let feResultTy: {[i32]: i32} = Map()
 // Each closed declaration with a result place → its key there, `-2 - d`.
 let feClosedKey: {[i32]: i32} = Map()
+// The closed declarations: each runs once, as the frame keyed `-2 - d`.
+let feClosedFrame: {[i32]: boolean} = Map()
 let feResultRep: {[i32]: string} = Map()
 // The decision's union over places and the places made external.
 // The decision's places, one union with the IR walk's and the composition's kind
@@ -131,6 +138,10 @@ let feResultClass: {[i32]: i32} = Map()
 let feSlotClass: {[i32]: i32} = Map()
 // Each unannotated local place whose type names no set: a member moved into it is unnamed.
 let feNoSet: i32[] = []
+// Each set-less parameter place, by key, for its reach.
+let feSetlessPk: {[string]: boolean} = Map()
+// Each declared function or lambda moved into a set-less place, checked against its root's union.
+let feNoSetIn: { p: i32, m: i32 }[] = []
 // Each place a slot producer wrote as a call's argument would (`fnrepEarlyMoveSlot`).
 let feWrittenP: {[i32]: boolean} = Map()
 let feSlotWritten: {[i32]: boolean} = Map()
@@ -150,6 +161,7 @@ export function fnrepEarlyReset() {
   feResult = Map()
   feResultTy = Map()
   feClosedKey = Map()
+  feClosedFrame = Map()
   feResultRep = Map()
   fePc = pcNew()
   feNameP = Map()
@@ -176,6 +188,8 @@ export function fnrepEarlyReset() {
   feSlotClass = Map()
   feWrittenP = Map()
   feNoSet = []
+  feSetlessPk = Map()
+  feNoSetIn = []
   feSlotWritten = Map()
   feSlotRep = Map()
   return 0
@@ -327,29 +341,13 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
     while dn is FuncDecl && i < dn.fnParams.length {
       const pt = substTyDeep(nodeTyIxOf(dn.fnParams[i]), ekNames[k], ekTys[k])
       const pk = i32ToStr(k) + "|" + i32ToStr(i)
-      const fnv = pt >= 0 && elabFnSetOf(nonNullTy(pt)).length > 0
-      // A parameter holding functions at a slot is a place too, decided through its slots.
-      if fnv || pt >= 0 && fnrepEarlyHoldsHook(nonNullTy(pt)) {
-        if fnv {
-          pty[pk] = pt
-          pkK[pk] = k
-          pkI[pk] = i
-        } else {
-          feContPk[pk] = true
-        }
-        const ps = feDeclPk[dn.fnParams[i]] ?? []
-        ps.push(pk)
-        feDeclPk[dn.fnParams[i]] = ps
+      if earlyParamPlace(dn.fnParams[i], pt, pk, pty) {
+        pkK[pk] = k
+        pkI[pk] = i
       }
       i = i + 1
     }
-    // An instance whose result is a set of functions has a result place.
-    const rt = if dn is FuncDecl { elabRetOf(k) } else { -1 }
-    if rt >= 0 && fnrepEarlyHoldsHook(nonNullTy(rt)) { feResult[k] = true }
-    if rt >= 0 && elabFnSetOf(nonNullTy(rt)).length > 0 {
-      feResult[k] = true
-      feResultTy[k] = rt
-    }
+    earlyResultPlace(k, if dn is FuncDecl { elabRetOf(k) } else { -1 })
     k = k + 1
   }
   // No instance holds functions in a parameter or result: there is no class to decide.
@@ -384,21 +382,29 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
     sigPk[dk] = seen
   }
   // A declaration the elaboration keys no instance of (closed, under no open encloser) runs once:
-  // its body is a frame of its own, its parameters undecided sources, its result a place.
+  // its body is a frame of its own, its parameters undecided sources, its result a place. A
+  // literal called in place is one too where its encloser is closed: its one call types it.
   const keyed: {[i32]: boolean} = Map()
   for d in ekDecl { keyed[d] = true }
   // Each closed declaration and its body, in pairs.
   const closed: i32[] = []
+  // The same scan records each call's callee node and each identifier's declaration.
+  const callee: {[i32]: boolean} = Map()
+  const reads: i32[] = []
   let cd = 0
   while cd < P.nodes.length {
     const cn = nodeAt(cd)
+    if cn is Call { callee[parenPeelIx(cn.callFn)] = true }
+    if cn is Ident { reads.push(cd) }
     if cn is FuncDecl
       && cn.fnBody >= 0
       && !(keyed[cd] ?? false)
-      && !elabNestIsOpen(cd) {
+      && !earlyNestOpen(cd) {
       closed.push(cd)
       closed.push(cn.fnBody)
+      feClosedFrame[cd] = true
       earlyClosedResult(cd)
+      earlyClosedParams(cd, pty)
     }
     cd = cd + 1
   }
@@ -419,9 +425,27 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
   let cj = 0
   while cj + 1 < closed.length {
     feFrameDecl = closed[cj]
-    earlyFrame(written, pty, closed[cj + 1], -1, noParams)
+    earlyFrame(written, pty, closed[cj + 1], -1, earlyParamsAt(-1))
     feFrameDecl = -1
     cj = cj + 2
+  }
+  // A set-less parameter no listed call writes may be written where the decision cannot see.
+  for pk, _on in feSetlessPk {
+    if !(written[pk] ?? false) && !(feWrittenP[earlyP(pk)] ?? false) {
+      feWhy.push("fnrep early external unreached")
+      earlyExtAt(earlyP(pk), "unreached")
+    }
+  }
+  // A closed declaration read other than as a call's callee, or exported, may be called where the
+  // decision cannot see: its parameter places are external.
+  for d in earlyClosedValues(closed, callee, reads) {
+    const dn = nodeAt(d)
+    for p in if dn is FuncDecl { dn.fnParams } else { [] } {
+      for pk in feDeclPk[p] ?? [] {
+        feWhy.push("fnrep early external closed-value")
+        earlyExtAt(earlyP(pk), "closed-value")
+      }
+    }
   }
   // A place made external makes its whole class external, locals included.
   const extRoot: {[i32]: boolean} = Map()
@@ -457,6 +481,19 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
     if !(feSlotWritten[sp] ?? false) {
       feWhy.push("fnrep early external slot-unwritten")
       clsExtWhy(c, "slot-unwritten")
+    }
+  }
+  // A declared function or lambda moved into a set-less place is a member only where its class's
+  // union names it; else the class is external.
+  for e in feNoSetIn {
+    const r = pcFind(fePc, e.p)
+    let has = false
+    for c in feRootCls[r] ?? [] {
+      if i32ListHas(clsMembers(c), e.m) { has = true }
+    }
+    if !has {
+      feWhy.push("fnrep early external setless-member")
+      earlyExtAt(e.p, "setless-member")
     }
   }
   // A called class takes its decided rep only where every call through it dispatches over arms
@@ -752,7 +789,7 @@ function earlyValuePlaces(v0: i32, k: i32): i32[] {
 function earlyCallPlaces(c: i32, k: i32): i32[] {
   const out: i32[] = []
   if !(nodeAt(c) is Call) { return out }
-  const rs = earlyCallResultKeys(c, k)
+  const rs = earlyCallFrames(c, k)
   for k2 in rs {
     if !(feResult[k2] ?? false) { return out }
   }
@@ -768,9 +805,15 @@ function earlyIdentPlaces(x: i32, k: i32): i32[] {
   return out
 }
 
-// The parameters of frame `k`: its instance's declaration's, none for a frame with no key.
+// The key of frame `k`: the instance's, or `-2 - d` for closed declaration `d`'s frame.
+function earlyFrameKey(k: i32): i32 {
+  return if k >= 0 || feFrameDecl < 0 { k } else { -2 - feFrameDecl }
+}
+
+// The parameters of frame `k`: its declaration's, none for the module frame.
 function earlyParamsAt(k: i32): i32[] {
-  const dn = if k >= 0 && ekDecl[k] >= 0 && ekDecl[k] < P.nodes.length { nodeAt(ekDecl[k]) } else { null }
+  const d = if k >= 0 { ekDecl[k] } else { feFrameDecl }
+  const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
   return if dn is FuncDecl { dn.fnParams } else { [] }
 }
 
@@ -791,7 +834,7 @@ function earlyPlacesOf(x: i32, params: i32[], k: i32): string[] {
   const pj = i32ListIndexOf(params, d)
   const dd = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
   if pj >= 0 {
-    const own = i32ToStr(k) + "|" + i32ToStr(pj)
+    const own = i32ToStr(earlyFrameKey(k)) + "|" + i32ToStr(pj)
     return if strListHas(feDeclPk[d] ?? [], own) { [own] } else { [] }
   }
   if dd is LetDecl && earlyOwnDecl(d, k) {
@@ -899,7 +942,7 @@ function earlyFrame(
         for q in feDeclPk[identDeclOf(cfn)] ?? [] { held.push(earlyP(q)) }
       }
       if cfv is Call {
-        for k2 in earlyCallResultKeys(cfn, k) {
+        for k2 in earlyCallFrames(cfn, k) {
           if feResult[k2] ?? false { held.push(earlyP("R" + i32ToStr(k2))) }
         }
       }
@@ -907,10 +950,10 @@ function earlyFrame(
         feCalledP[hp] = true
         feCallsAt.push({ place: hp, call: x, k: k })
       }
-      // The arguments a reached instance's parameters take, a method call's receiver first; a
-      // call no instance reaches in full hands its arguments where no decision follows them.
-      for k2 in instCallReachFull(x, k) {
-        const kd = nodeAt(ekDecl[k2])
+      // The arguments each reached frame's parameters take, a method call's receiver first; a
+      // call some member of which reaches no frame hands its arguments where no decision follows.
+      for k2 in earlyCallFrames(x, k) {
+        const kd = nodeAt(if k2 >= 0 { ekDecl[k2] } else { -2 - k2 })
         const args = callArgPlaces(xn, x)
         let spread = false
         for a0 in args {
@@ -920,7 +963,7 @@ function earlyFrame(
         while a < args.length
           || spread && kd is FuncDecl && a < kd.fnParams.length {
           const pk2 = i32ToStr(k2) + "|" + i32ToStr(a)
-          if pty.has(pk2) || feContPk.has(pk2) {
+          if pty.has(pk2) || feContPk.has(pk2) || feSetlessPk.has(pk2) {
             written[pk2] = true
             if spread {
               feWhy.push("fnrep early external spread")
@@ -964,9 +1007,9 @@ function earlyFrame(
   return 0
 }
 
-// The result keys call `c` reaches from frame `k`: per callee member, its reached instances, or the
-// result place of a member that is a closed declaration; none when some member has neither.
-function earlyCallResultKeys(c: i32, k: i32): i32[] {
+// The frame keys call `c` reaches from frame `k`: per callee member, its reached instances, or the
+// key `-2 - m` of a member `m` that is a closed declaration; none when some member has neither.
+function earlyCallFrames(c: i32, k: i32): i32[] {
   const rs = instCallReachFull(c, k)
   const cn = nodeAt(c)
   if rs.length > 0 || !(cn is Call) { return rs }
@@ -975,7 +1018,7 @@ function earlyCallResultKeys(c: i32, k: i32): i32[] {
   const ct = if k >= 0 { elabSubstOpen(elabTplTyOf(cf), k) } else { elabTplTyOf(cf) }
   const ms: i32[] = []
   elabCalleeIdsIn(ct, ms)
-  const nd = instCallByNameDecl(c)
+  const nd = instCallNamedDecl(c)
   if ms.length == 0 && nd >= 0 { ms.push(nd) }
   const out: i32[] = []
   for m in ms {
@@ -986,7 +1029,7 @@ function earlyCallResultKeys(c: i32, k: i32): i32[] {
         if !i32ListHas(out, o) { out.push(o) }
       }
     }
-    const ck = if has { -1 } else { feClosedKey[m] ?? -1 }
+    const ck = if has || !(feClosedFrame[m] ?? false) { -1 } else { -2 - m }
     if !has && ck == -1 { return rs }
     if ck != -1 && !i32ListHas(out, ck) { out.push(ck) }
   }
@@ -997,21 +1040,118 @@ function earlyCallResultKeys(c: i32, k: i32): i32[] {
 function earlyClosedResult(d: i32) {
   const ft = nodeTyIxOf(d)
   const f = if ft >= 0 && ft < T.tys.length { tyAt(ft) } else { null }
-  const rt = if f is TyFunc { f.fnRet } else { -1 }
-  if rt < 0 { return 0 }
   const key = -2 - d
-  if fnrepEarlyHoldsHook(nonNullTy(rt)) { feResult[key] = true }
-  if elabFnSetOf(nonNullTy(rt)).length > 0 {
+  earlyResultPlace(key, if f is TyFunc { f.fnRet } else { -1 })
+  if feResult[key] ?? false { feClosedKey[d] = key }
+  return 0
+}
+
+// The closed declarations in `closed` (declaration and body pairs) read other than as a call's
+// callee, or exported; `callee` marks each call's callee node, `reads` lists the identifier nodes.
+function earlyClosedValues(
+  closed: i32[],
+  callee: {[i32]: boolean},
+  reads: i32[],
+): i32[] {
+  const isClosed: {[i32]: boolean} = Map()
+  let j = 0
+  while j + 1 < closed.length {
+    isClosed[closed[j]] = true
+    j = j + 2
+  }
+  const val: {[i32]: boolean} = Map()
+  for x in reads {
+    const d = identDeclOf(x)
+    if d >= 0 && (isClosed[d] ?? false) && !(callee[x] ?? false) {
+      val[d] = true
+    }
+  }
+  // A literal is read by node: one no call calls is a value.
+  const out: i32[] = []
+  for d, _on in isClosed {
+    const dn = nodeAt(d)
+    const lit = dn is FuncDecl && dn.fnName == "" && !(callee[d] ?? false)
+    if (val[d] ?? false) || lit || declExported(d) { out.push(d) }
+  }
+  return out
+}
+
+// Whether declaration `d` is open to the decision: open by its own types or an encloser's, except a
+// literal called in place, which is open only where its encloser is.
+function earlyNestOpen(d: i32): boolean {
+  if !elabNestIsOpen(d) { return false }
+  if instInPlaceCallOf(d) < 0 { return true }
+  const e = elabEnclOf(d)
+  return e >= 0 && earlyNestOpen(e)
+}
+
+// Makes frame `key`'s result at type `rt` a place where it holds functions: at a set, with a class
+// at that type; at a slot, decided through its slots; at an arrow naming no set, with its class's
+// members (`feNoSet`).
+function earlyResultPlace(key: i32, rt: i32) {
+  if rt < 0 { return 0 }
+  const u = nonNullTy(rt)
+  if elabFnSetOf(u).length > 0 {
     feResult[key] = true
     feResultTy[key] = rt
+  } else if fnrepEarlyHoldsHook(u) {
+    feResult[key] = true
+  } else if tyIxIsFunc(u) {
+    feResult[key] = true
+    feNoSet.push(earlyP("R" + i32ToStr(key)))
   }
-  if feResult[key] ?? false { feClosedKey[d] = key }
+  return 0
+}
+
+// Makes parameter `p` at type `pt` place `pk` where it holds functions: at a set, a place with a
+// class (in `pty`, and true); at a slot, decided through its slots; at an arrow naming no set, a
+// place whose members are its class's (`feNoSet`).
+function earlyParamPlace(
+  p: i32,
+  pt: i32,
+  pk: string,
+  pty: {[string]: i32},
+): boolean {
+  if pt < 0 { return false }
+  const u = nonNullTy(pt)
+  const fnv = elabFnSetOf(u).length > 0
+  if fnv {
+    pty[pk] = pt
+  } else if fnrepEarlyHoldsHook(u) {
+    feContPk[pk] = true
+  } else if tyIxIsFunc(u) {
+    feSetlessPk[pk] = true
+    feNoSet.push(earlyP(pk))
+  } else {
+    return false
+  }
+  const ps = feDeclPk[p] ?? []
+  ps.push(pk)
+  feDeclPk[p] = ps
+  return fnv
+}
+
+// Gives closed declaration `d`'s function-holding parameters places, `(-2 - d)|i`, at their
+// declared types.
+function earlyClosedParams(d: i32, pty: {[string]: i32}) {
+  const dn = nodeAt(d)
+  if !(dn is FuncDecl) { return 0 }
+  let i = 0
+  while i < dn.fnParams.length {
+    earlyParamPlace(
+      dn.fnParams[i],
+      nodeTyIxOf(dn.fnParams[i]),
+      i32ToStr(-2 - d) + "|" + i32ToStr(i),
+      pty,
+    )
+    i = i + 1
+  }
   return 0
 }
 
 // Marks the result place of each instance call `x` reaches from frame `k` external.
 function earlyResultsEscape(x: i32, k: i32) {
-  for k2 in earlyCallResultKeys(x, k) {
+  for k2 in earlyCallFrames(x, k) {
     if feResult[k2] ?? false {
       feWhy.push("fnrep early external result-escape")
       earlyExtAt(earlyP("R" + i32ToStr(k2)), "result-escape")
@@ -1026,13 +1166,12 @@ function earlyResultsEscape(x: i32, k: i32) {
 function earlyMove(pk: i32, v0: i32, params: i32[], k: i32) {
   const v = parenPeelIx(v0)
   const vn = if v >= 0 && v < P.nodes.length { nodeAt(v) } else { null }
-  // A declared function or lambda, by node or by name, moved into a place naming no set is a
-  // member no place names.
+  // A declared function or lambda, by node or by name, moved into a place naming no set is checked
+  // against its class's members once the classes are made.
   const vd = if vn is Ident { identDeclOf(v) } else { -1 }
   const named = vd >= 0 && vd < P.nodes.length && nodeAt(vd) is FuncDecl
   if (vn is FuncDecl || named) && i32ListHas(feNoSet, pk) {
-    feWhy.push("fnrep early external setless-member")
-    earlyExtAt(pk, "setless-member")
+    feNoSetIn.push({ p: pk, m: if named { vd } else { v } })
   }
   if vn is FuncDecl { return 0 }
   if nodeIsValueJoin(v) {

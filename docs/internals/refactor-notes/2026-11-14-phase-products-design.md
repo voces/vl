@@ -399,7 +399,7 @@ as its own row first.
 | **2. `FnCtx` in the emitter** | One `FnCtx` record holds `body`, `fnIx`, the locals, the 24 `fnUses*` flags and the five seats. It replaces `body: u8[]` (592 parameters, 304 of them as the first parameter) and the `fnIx: i32` that travels beside it. `emitDelivered`/`emitCoerced` pass the seat in the context. The two frame builders become one `FnCtx` constructor, so the asymmetry the audit reports is gone by construction. | the review's small item 8; the 29 `wasmEmit.vl` hidden globals; the frame-builder flag lists. About **−600 to −900**. | – (independent of 1) |
 | **3. `CheckRun`** | §2.2. First the cursors and the 23 families move into one record with a generic mark and drop, and each site set stays the list of families it drops ([`check-run`](../../architecture/check-run.md)). Then `monoRecheckBegin` returns a child run. | `check_rollback.vl` (594 lines down to about 150), `PRB_TABLES`, about 30 `*Truncate` and 25 `*Mark` functions, and the checker's 56 hidden globals. About **−900 to −1,300**. | Lane H stage 2 (holes leave the rows) first, since it changes 43 writers that a rollback family must otherwise cover. |
 | **4. Lifetimes are records** | Group each lifetime's tables into one record (`CheckTables`, `ElabTables`, `EmitTables`, per module or per program), so a reset is `x = fresh()`. The audit's prologue (2,193), pass (294) and frame (55) classes move first. The inner class (2,066) moves per family, and each move names the lifetime it was found to have. | most of the 195 `*Reset` functions (2,965 lines) and the hand lists (`fnTyFactsReset`'s 35). About **−1,500 to −2,000**. | Lanes S and E put new tables into these records from their first stage, not as new `let`s. |
-| **5. `Parsed` is frozen** | The checker's 50 `arenaSetNode`, 8 `arenaReplaceNode` and 184 `mk*` calls move to a lowering pass that `Resolved` owns, writing the overlay range. A debug assertion refuses a write below `n1` after resolve. | `arenaEpoch`, the edit log and the 33 epoch reads outside `ast.vl`. About **−150 to −300**. Mono's clones stay until L1. | Review medium 6 (lowering pass), if it lands first. Otherwise this step is its first slice. |
+| **5. `Parsed` is frozen** | The parser builds the source as written. `lower.vl` makes the working tree by replacing records in their slots, and the type-directed field writes become `Checked` columns (§3.1, [`lower`](../../architecture/proposals/lower.md)). A debug fingerprint refuses any write into `Parsed`. | the checker's field writes into `Parsed`; the epoch and edit-log reads whose writers move (emit's stay until L1). About **−150 to −300**. Mono's clones stay until L1. | Review medium 6 (lowering pass), if it lands first. Otherwise this step is its first slice. |
 | **6. `SymId`s** | §2.3: resolve to `SymId`, and mangle at the name writer only. | the 22 driver rename functions (726 lines), the demangle family and its 77 call sites, the `$m` readers. About **−900 to −1,200**, net of about +300 for the scope tables. | Step 5, so that resolution has a frozen arena to point into. Lane H's nominal key reads a `DeclKey` accessor, which this step re-points from `NodeId` to `SymId`. |
 | **7. The memo** | §2.4: the per-module `ModSlot` with logged inputs. The banks' reasons retire one by one, each with the witness that motivated it. | the `sk*`/`wi*` banks: 87 functions (1,870 lines) and 69 tables. About **−1,300 to −1,500**, net of about +400 for the memo. | The freeze ruling in the tree (D's implementation), and L2 for exported generics. Without L2, exported generic bodies stay an input, as Q4 says today. |
 | **8. L1's owner** | The IR builder writes `Lowered` per `InstId` (§2.1). Mono's AST clones and `fnStmts` retire into it. | counted in L1's note, not here | L1 |
@@ -407,6 +407,41 @@ as its own row first.
 Steps 1 and 2 are where the review says to start, and either can go first. Each closes a whole
 convention in one module: 15 hidden inputs on mono's one interface, and 5 seats plus 24 flags on
 the emitter's. Neither needs a change from another lane. Step 2 holds per-output state in `EmitCtx`, which is where E stage 4 puts `typeIndexOf(HeapId)`. If step 2 lands first, `EmitCtx` gains that table at E stage 4. If E stage 4 lands first, step 2 moves it in. Either order is byte-identical.
+
+### 3.1 Step 5: the lowering pass
+
+The mechanism is [`lower`](../../architecture/proposals/lower.md). The parser builds the source as
+written, and `compiler/lower.vl` makes the working tree that every later phase reads. Lowering
+replaces a node's record in its slot, so no node changes index. This is the §2 `Resolved` row's
+"`NodeId → NodeId`, overlay nodes ≥ `n1`", with the identity map. `Parsed` is the snapshot of the
+slots taken when the parse returns. Review medium 6 asks for this; step 5 is its first slice.
+
+- **What moves out of the parser** (into `lowerSyntax`, which runs at the end of the parse entry):
+  `op=` and `++`/`--`, templates with holes, `!is`, `===`/`!==`, match type patterns, record
+  patterns in `let` and `for`, `break v`, `=> e` bodies, and `a?: T`. `const_lets`, the rename and
+  `bind` all run after it, so each reads today's shapes. The names the parser mints for
+  block-scoped types, receiver overloads and getters stay until step 6.
+- **What moves out of `checkProgram`'s head** (into `lowerResolved`, one walk): the
+  arena-scanning passes, then, only when an intrinsic is read as a value, `bindProgram` and the
+  wraps.
+- **The type-directed writes:** a write of one field becomes a `Checked` column; a replacement is a
+  fresh record in the slot. The page's debug fingerprint catches any write into `Parsed`.
+- **The faithful tree's readers:** `vl fmt` (its re-folding and marker reads are deleted family by
+  family), the parse image and bank, and the editor's syntax features. The LSP's TypeScript reads
+  no AST, and the editor rows key on tokens, so the LSP is unchanged.
+
+Slices, each byte-identical on the corpus outputs, with fuel at or below the base:
+
+- **5a.** `lower.vl` and `lowerResolved`: the head passes, each in-place write a fresh record in
+  its slot, fed by one census walk.
+- **5b.** One change per parser family.
+- **5c.** Field writes become columns or fresh records (the rename's name writes and `const_lets`'
+  `letKw` among them), and the match hoists stop moving records to new indices and sharing
+  literal records; then the fingerprint; then the epoch and edit-log reads whose writers are
+  gone.
+
+Emit and mono keep rewriting until L1, so `arenaEpoch` and the edit log keep their emit and
+`symbols.vl` readers.
 
 ## 4. Fit with lanes H, E and S
 
