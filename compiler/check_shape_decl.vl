@@ -50,6 +50,7 @@ import {
   i32ToStr,
   mkBlock,
   mkErr,
+  mkFieldInit,
   mkReturn,
   mkTypeRef,
   nodeAt,
@@ -317,6 +318,14 @@ export function shapeSubjDeclOf(r: i32): i32 {
   return if r >= 0 && r < shapeSubjDecl.length { shapeSubjDecl[r] } else { -1 }
 }
 
+// The name of the type parameter shape row `r`'s subject resolves to, "" for none.
+export function shapeSubjParamName(r: i32): string {
+  const d = shapeSubjDeclOf(r)
+  const f = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  const k = shapeSubjSlotOf(r)
+  return if f is FuncDecl && k >= 0 && k < f.fnTyParams.length { f.fnTyParams[k] } else { "" }
+}
+
 export function shapeSubjSlotOf(r: i32): i32 {
   return if r >= 0 && r < shapeSubjSlot.length { shapeSubjSlot[r] } else { -1 }
 }
@@ -449,17 +458,10 @@ function shapeTplChecked(body: i32): boolean {
   if shapeHasNestedFn(body) { return false }
   const inBody: {[i32]: boolean} = Map()
   shapeSubtreeMark(body, inBody)
-  const stores: {[i32]: boolean} = Map()
-  shapeFieldStores(body, stores)
   let r = 0
   while r < shapeRowNode.length {
     if inBody[shapeRowNode[r]] ?? false {
       const k = shapeRowKind[r]
-      // A record walk and a store into a record under construction are the next slices'.
-      if k == SHAPE_REC
-        || (k == SHAPE_FIELD && (stores[shapeRowNode[r]] ?? false)) {
-        return false
-      }
       // A walk reads its fields at the key of its own function's type parameter.
       if k == SHAPE_WALK
         && (shapeSubjSlot[r] < 0
@@ -480,15 +482,6 @@ function shapeTplChecked(body: i32): boolean {
     r = r + 1
   }
   return true
-}
-
-// Marks each `x.[f]` under `ix` that is the target of an `=`.
-function shapeFieldStores(ix: i32, out: {[i32]: boolean}): i32 {
-  if ix < 0 || ix >= P.nodes.length { return 0 }
-  const n = nodeAt(ix)
-  if n is BinExpr && n.binOp == "=" { out[n.binLeft] = true }
-  for k in nodeChildren(ix) { shapeFieldStores(k, out) }
-  return 0
 }
 
 // Whether a function is nested under `ix`.
@@ -910,6 +903,8 @@ function shapeVisitStore(
     shapeErr(FIELD_MSG, mIx)
   } else if !shapeUnderConstruction(m.shA, shapeVarWalk[vi]) {
     shapeErr(READ_ONLY_MSG, mIx)
+  } else {
+    shapeFieldWalk[mIx] = shapeVarWalk[vi]
   }
   shapeVisit(m.shA, ownRow)
   return shapeVisit(rhs, ownRow)
@@ -1008,7 +1003,7 @@ function shapeFormsLower() {
         || shapeRowKind[r] == SHAPE_REFUSE
       const k = shapeRowKind[r]
       if !detached
-        && (k == SHAPE_WALK || k == SHAPE_FIELD)
+        && (k == SHAPE_WALK || k == SHAPE_REC || k == SHAPE_FIELD)
         && shapeRowOwned[r] {
         shapeWalkLower(at)
       } else if !kept || detached {
@@ -1020,9 +1015,10 @@ function shapeFormsLower() {
   return 0
 }
 
-// A checked walk becomes a block of its body that declares its two loop variables, and an
-// `x.[f]` read a member read naming its walk row (`WALK_FIELD_PREFIX`); the rows stay on the
-// nodes, so the discharge and the per-copy readers find them.
+// A checked walk becomes a block of its body that declares its two loop variables, a record
+// walk a record literal declaring them whose one field, named by its row, is the value, and an
+// `x.[f]` a member read naming its walk row (`WALK_FIELD_PREFIX`); the rows stay on the nodes,
+// so the discharge and the per-copy readers find them.
 function shapeWalkLower(at: i32) {
   const n = nodeAt(at)
   if !(n is ShapeForm) { return 0 }
@@ -1030,6 +1026,16 @@ function shapeWalkLower(at: i32) {
     const body = n.shB
     const lvs = walkLoopVarsMint(at, n.shName, nodePos(at))
     arenaSetNode(at, { blkStmts: [lvs[0], lvs[1], body], pos: nodePos(at) })
+    return 0
+  }
+  if n.shKind == SHAPE_REC {
+    const fi = mkFieldInit(
+      WALK_FIELD_PREFIX + i32ToStr(shapeRowOf(at, SHAPE_REC)),
+      n.shB,
+      nodePos(at),
+    )
+    walkLoopVarsMint(at, n.shName, nodePos(at))
+    arenaSetNode(at, { objFields: [fi], pos: nodePos(at) })
     return 0
   }
   const wr = shapeFieldWalk[at] ?? -1

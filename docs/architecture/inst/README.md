@@ -128,7 +128,7 @@ define an instance.
   variable of its entry, a parameter of the frame that only a key's binding of the entry answers
   (`instAllocSlotSubst`). Whether an allocation is per binding is decided from its node and the
   frame holding it (its own container node, or the call or read its copy is minted at), never from
-  when the frame's list was named: an un-annotated function's, whose keys carry allocation
+  when the frame's list was named: any function with keys, a declared generic's as an un-annotated one's, whose keys carry allocation
   entries, and not a container held in a call's argument through literals, fields and
   parentheses, which that delivery types, unless the delivery's destination derives from a
   parameter hole of the container's frame or one enclosing it, which only that frame's key types
