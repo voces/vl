@@ -853,8 +853,9 @@ the first `g` above prints.
 > Beside a typed `f32`, a float literal rounds to `f32` even at an `f64` destination, because its
 > hoisted twin does; write `0.1 as f64`, or make the typed arm `f64`, to keep the literal exact.
 > Prior art: a literal adopting the other value's type is Go's untyped constants (with the same
-> representability test, though Go refuses a misfit) and Swift's literal typing; Rust adopts a float
-> literal but not an integer one. Widening two typed numbers at a join is Java's and C#'s numeric
+> representability test, though Go refuses a misfit), Swift's literal typing and Rust's, where an
+> unsuffixed integer or float literal takes the type its context uniquely determines (the Rust
+> reference, "Literal expressions"). Widening two typed numbers at a join is Java's and C#'s numeric
 > promotion without its lossy pairs (`long` with `double`); Go, Swift, Rust and Kotlin refuse the mix.
 > A union where no exact conversion exists has no direct precedent; Julia comes nearest, since its
 > branches keep their own types and arithmetic dispatches on the member.

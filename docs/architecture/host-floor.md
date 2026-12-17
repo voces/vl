@@ -47,5 +47,5 @@ value the block cannot carry before the host sees it, so every host reads the sa
   hand-listed, so a new row can miss one. A host test that runs every row's std export on each
   engine would close it.
 - Child CPU time is unmeasured on the JS engines (`__proc_cpu__` answers -1, std's `null`).
-- Three `__wasm_*` rows are planned with `std:wasm`'s later steps
+- `__wasm_recorded__` is planned with `std:wasm`'s step 4
   ([`wasm-embed`](proposals/wasm-embed.md)).

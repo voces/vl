@@ -55,6 +55,17 @@ if [ -z "$BINARYEN" ] && ! BINARYEN=$(bash scripts/fetch-binaryen.sh); then
   BINARYEN="$PWD/node_modules/.bin"
 fi
 WASM_TOOLS="${VL_WASM_TOOLS-$(command -v wasm-tools || bash scripts/fetch-wasm-tools.sh)}"
+# A test that points `$VL_CACHE_DIR` at a fresh directory moves the seed's own compile cache with
+# it, and compiles the seed cold (about 26 CPU-s). CI pins `$VL_SEED_CACHE_DIR` in every job, so an
+# unset one is pinned here to the directory the host would pick (main.rs:user_cache_root, `seed/`).
+if [ -z "${VL_SEED_CACHE_DIR:-}" ]; then
+  if [ -n "${VL_CACHE_DIR:-}" ]; then SEED_ROOT="$VL_CACHE_DIR"
+  elif [ -n "${XDG_CACHE_HOME:-}" ]; then SEED_ROOT="$XDG_CACHE_HOME/vl"
+  elif [ -n "${HOME:-}" ]; then SEED_ROOT="$HOME/.cache/vl"
+  else SEED_ROOT=""
+  fi
+  [ -n "$SEED_ROOT" ] && export VL_SEED_CACHE_DIR="$SEED_ROOT/seed"
+fi
 VL_BIN="$(realpath "$VL")" VL_COMPILER_WASM="$(realpath "$SEED")" VL_TEST_TMP="$TMP/scratch" \
   VL_BINARYEN="$BINARYEN" VL_WASM_TOOLS="$WASM_TOOLS" VL_STD="$PWD/std" NO_COLOR=1 RUST_BACKTRACE=0 \
   bash -c 'mkdir -p "$VL_TEST_TMP" && exec "$VL_BIN" test "$@" --compiler "$VL_COMPILER_WASM"' sh "${ROOTS[@]}" \

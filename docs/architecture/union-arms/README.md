@@ -170,7 +170,9 @@ member, and the union then never holds a value.
   `i32` being a 64-bit place: `radixLitAdoptDst` pins it there before the join reads its arms
   (`rootWantPinned`), and `litTyOfExpr` reads the pinned width (`litWide64Of`), so `0xFFFFFFFF`
   is the member `4294967295`. A `match` pattern is pinned in the scrutinee's context the same way
-  (`compiler/check_match.vl:checkIntSetArmLit`, `compiler/check_match.vl:matchValPatCover`).
+  (`compiler/check_match.vl:checkIntSetArmLit`, `compiler/check_match.vl:matchValPatCover`), and
+  names the member of its digits read at `dstIntWidth` of the scrutinee
+  (`compiler/check_match.vl:matchIntPatKey`), a function of the two alone.
 - **Retag producer**: `compiler/ir_union.vl:unionRetagOf`, the retag a box owes between two union
   types. Reader: `compiler/ir_build.vl:unionRetagged`, which builds `compiler/ir.vl:RBoxRetag`;
   writer: `compiler/wasmEmit.vl:boxRetagPairs`, shared with a `readonly` list's element retag.
@@ -238,11 +240,6 @@ the rep, and several conversions between disciplines are missing.
   under per-arm delivery (a list or an `if` an arm of which lands alone) a literal that is no
   literal member takes no join's number. Removed when the destination read precedes every own-join
   step and per-arm delivery reads the join's number from before the destination took over.
-- A radix `match` pattern names its member by the value its digits spell
-  (`compiler/check_leaf_steps.vl:matchIntPatValue`) while its compare reads the scrutinee's
-  context (`radixLitAdoptDst`), so over a union with an `i32` member beside a wider literal member
-  the arm claims and narrows to the literal member it does not test. Removed when the member is
-  keyed from the pinned value (`litWide64Of`).
 - A bare radix literal element or field is pinned at its destination's width only where that
   destination is a union (`compiler/check_fit_rules.vl:unionPlace`); elsewhere the element-wise
   delivery pins it, and pinning it here too refuses `tests/cases/std/array-sorted.vl` at emit.
@@ -250,6 +247,13 @@ the rep, and several conversions between disciplines are missing.
 - A radix literal in an inner join is read at `i32`, not at a wide literal member, since the inner
   join is typed before the root delivers it (a float- or string-joined root alike). Removed when a
   nested join's leaves are read at their hoisted twin's width as one decision.
+- A `const` radix pattern names its member at the scrutinee's width while its compare reads the
+  binding, whose initializer was read where it was declared, so the two widths can differ. Removed
+  when S7.6 states which width a `const` radix pattern reads and its key and compare read that one.
+- The plain-integer arm check and the prefer-match hint key a radix pattern by its digits' value
+  (`compiler/check_match.vl:checkIntArmLit`, `compiler/check_match.vl:matchLitPatAdmits`), so over
+  `i32` the redundancy warning misses `0xFFFFFFFF` after `-1`. Removed when both read
+  `matchIntPatKey`.
 - A spread of a list whose elements are boxed at another union than the target's has no
   element retag (`array spread boxed`). Removed when the spread copies each element through
   `unionRetagOf`, as a list conversion does.

@@ -1,8 +1,9 @@
 // `std:wasm` on the native host (docs/architecture/proposals/wasm-embed.md, STD3.8): each export over
 // hand-encoded modules, each `WasmError` kind, a call after a trap, a trap partway through a push,
-// the read bounds, deep recursion trapping in this `vl test` worker and under `vl run`, and the
-// traps for a dropped, twice-dropped, forged and wrong-kind handle. The `--engine` refusal is
-// pinned in engine.test.vl, beside the engines it needs.
+// the read bounds, deep recursion trapping in this `vl test` worker and under `vl run`, the
+// traps for a dropped, twice-dropped, forged and wrong-kind handle, global reads, and a "program"
+// guest's streams: stdout kept as written, stdin empty, a trap's reason in its `WasmError`, and
+// exit and print answering `link`. The `--engine` refusal is pinned in engine.test.vl.
 
 import { fail, it } from "std:test"
 import {
@@ -16,6 +17,8 @@ import {
   instantiateWasm,
   pushWasmCodePoints,
   readWasmBytes,
+  readWasmGlobal,
+  wasmStdout,
 } from "std:wasm"
 import { decodeUtf8Unchecked } from "std:bytes"
 import { decodeUtf8Lossy } from "std:utf8"
@@ -75,6 +78,16 @@ const B: u8[] = [
 const C: u8[] = [
   0, 97, 115, 109, 1, 0, 0, 0, 1, 4, 1, 96, 0, 0, 3, 2, 1, 0, 8, 1, 0, 10, 5, 1,
   3, 0, 0, 11,
+]
+
+// (module (global (export "big") i64 (i64.const -5000000000))
+//   (global (export "neg") i32 (i32.const -2)) (global (export "f") f64 (f64.const 1))
+//   (func (export "fn")))
+const G: u8[] = [
+  0, 97, 115, 109, 1, 0, 0, 0, 1, 4, 1, 96, 0, 0, 3, 2, 1, 0, 6, 27, 3, 126, 0,
+  66, 128, 156, 232, 175, 109, 11, 127, 0, 65, 126, 11, 124, 0, 68, 0, 0, 0, 0,
+  0, 0, 240, 63, 11, 7, 22, 4, 3, 98, 105, 103, 3, 0, 3, 110, 101, 103, 3, 1, 1,
+  102, 3, 2, 2, 102, 110, 0, 0, 10, 4, 1, 2, 0, 11,
 ]
 
 function text<T>(v: T): string { return "\{v}" }
@@ -283,7 +296,7 @@ function program(body: string): string {
   const bs: string[] = []
   for b in A { bs.push(text(b)) }
   return "import { WasmError, WasmInstance, WasmModule, callWasm, compileWasm, dropWasm, "
-    + "instantiateWasm } from \"std:wasm\"\n"
+    + "instantiateWasm, wasmStdout } from \"std:wasm\"\n"
     + "const m = compileWasm(["
     + join(bs, ", ")
     + "]) as! WasmModule\n"
@@ -450,5 +463,177 @@ it(
       decodeUtf8Lossy(a),
       "b_done seen",
     )
+  },
+)
+
+it("std:wasm: a global reads as i64, sign-extended from i32", () => {
+  const i = fresh(G)
+  const big = i.readWasmGlobal("big")
+  if big is WasmError { fail("big: " + big.msg) }
+  expectEq("big", big, -5000000000 as i64)
+  const neg = i.readWasmGlobal("neg")
+  if neg is WasmError { fail("neg: " + neg.msg) }
+  expectEq("neg", neg, -2 as i64)
+  const a = fresh(A)
+  const g = a.readWasmGlobal("g")
+  if g is WasmError { fail("g: " + g.msg) }
+  expectEq("g", g, 7 as i64)
+  expectErr("f", globalErr(i.readWasmGlobal("f")), "export", "of type f64")
+  expectErr(
+    "fn",
+    globalErr(i.readWasmGlobal("fn")),
+    "export",
+    "is not a global",
+  )
+  expectErr(
+    "missing",
+    globalErr(i.readWasmGlobal("nope")),
+    "export",
+    "no export `nope`",
+  )
+})
+
+function globalErr(r: i64 | WasmError): i32 | WasmError | null {
+  if r is WasmError { return r }
+  return null
+}
+
+// `src` built by `vl build` into a scratch module; its bytes.
+function built(name: string, src: string): u8[] {
+  const dir = scratchDir("wasm-embed-guest-" + name)
+  const path = writeIn(dir, "g.vl", src)
+  const out = dir + "/g.wasm"
+  const r = vlEnv(
+    ["build", path, "-o", out, "--compiler", env("VL_COMPILER_WASM")],
+    [],
+  )
+  if r.code != 0 { fail("build " + name + ": " + decodeUtf8Lossy(r.stderr)) }
+  const b = readFile(out)
+  if b is IoError { fail("read " + name + ": " + b.msg) }
+  return b
+}
+
+// A "program" instance of `bytes`, or its error.
+function program2(bytes: u8[]): WasmInstance | WasmError {
+  const m = compileWasm(bytes)
+  if m is WasmError { fail("compile: " + m.msg) }
+  return m.instantiateWasm("program")
+}
+
+it(
+  "std:wasm: a program guest's stdout is kept as written, and its stdin is empty",
+  () => {
+    const b = built(
+      "streams",
+      "import { stdin, stdout } from \"std:io\"\n"
+        + "import { decodeUtf8Unchecked } from \"std:bytes\"\n"
+        + "const line = stdin.readLine()\n"
+        + "stdout.write(decodeUtf8Unchecked([255, 0, 192, 10], 0, 4))\n"
+        + "stdout.writeLine(if line == null { \"eof\" } else { \"line\" })\n",
+    )
+    const i = program2(b)
+    if i is WasmError { fail("instantiate: " + i.kind + ": " + i.msg) }
+    const want: u8[] = [255, 0, 192, 10, 101, 111, 102, 10]
+    const got = i.wasmStdout()
+    expectEq("stdout length", got.length, want.length)
+    let k = 0
+    while k < want.length {
+      expectEq("stdout byte " + text(k), got[k], want[k])
+      k = k + 1
+    }
+    const none = compileWasm(b)
+    if none is WasmError { fail(none.msg) }
+    expectErr(
+      "the std:io guest under \"none\"",
+      instErr(none.instantiateWasm("none")),
+      "link",
+      "__",
+    )
+    i.dropWasm()
+  },
+)
+
+function instErr(r: WasmInstance | WasmError): i32 | WasmError | null {
+  if r is WasmError { return r }
+  return null
+}
+
+it("std:wasm: a program guest that exits, or prints, answers link", () => {
+  const exits = built("exit", "import { exit } from \"std:process\"\nexit(3)\n")
+  expectErr(
+    "exit",
+    instErr(program2(exits)),
+    "link",
+    "the \"program\" kind does not bind",
+  )
+  const prints = built("print", "print(42)\n")
+  expectErr("print", instErr(program2(prints)), "link", "__print_i32__")
+})
+
+it(
+  "std:wasm: a program guest's trap reason is its WasmError, and nothing reaches stderr",
+  () => {
+    const b = built(
+      "trap",
+      "import { stdout } from \"std:io\"\n"
+        + "stdout.writeLine(\"before\")\n"
+        + "__trap__(\"the guest's reason\")\n",
+    )
+    const dir = scratchDir("wasm-embed-trap-host")
+    const bs: string[] = []
+    for x in b { bs.push(text(x)) }
+    const path = writeIn(
+      dir,
+      "p.vl",
+      "import { WasmError, WasmModule, compileWasm, instantiateWasm } from \"std:wasm\"\n"
+        + "const m = compileWasm(["
+        + join(bs, ", ")
+        + "]) as! WasmModule\n"
+        + "const i = m.instantiateWasm(\"program\")\n"
+        + "if i is WasmError { print(i.kind)\nprint(i.msg) }\n",
+    )
+    const r = vlEnv(
+      ["run", path, "--compiler", env("VL_COMPILER_WASM")],
+      [{ name: "NO_COLOR", value: "1" }],
+    )
+    expectEq("exit code", r.code, 0)
+    expectEq("stdout", decodeUtf8Lossy(r.stdout), "trap\nthe guest's reason\n")
+    expectEq("stderr", decodeUtf8Lossy(r.stderr), "")
+  },
+)
+
+it("std:wasm: wasmStdout on an instance made with \"none\" traps", () => {
+  expectTrap(
+    "stdout-none",
+    "const _ = i.wasmStdout()\n",
+    "not made with the \"program\" kind",
+  )
+})
+
+// (module (import "imports" "__print_char__" (func $c (param i32)))
+//   (import "imports" "__print_str_flush__" (func $f)) (import "imports" "__trap_flush__" (func $t))
+//   (func (export "p") (result i32) (call $c (i32.const 104)) (call $f) (i32.const 0))
+//   (func (export "t") (result i32) (call $c (i32.const 111)) (call $t) (unreachable)))
+const P: u8[] = [
+  0, 97, 115, 109, 1, 0, 0, 0, 1, 12, 3, 96, 0, 0, 96, 0, 1, 127, 96, 1, 127, 0,
+  2, 81, 3, 7, 105, 109, 112, 111, 114, 116, 115, 14, 95, 95, 112, 114, 105,
+  110, 116, 95, 99, 104, 97, 114, 95, 95, 0, 2, 7, 105, 109, 112, 111, 114, 116,
+  115, 19, 95, 95, 112, 114, 105, 110, 116, 95, 115, 116, 114, 95, 102, 108,
+  117, 115, 104, 95, 95, 0, 0, 7, 105, 109, 112, 111, 114, 116, 115, 14, 95, 95,
+  116, 114, 97, 112, 95, 102, 108, 117, 115, 104, 95, 95, 0, 0, 3, 3, 2, 1, 1,
+  7, 9, 2, 1, 112, 0, 3, 1, 116, 0, 4, 10, 24, 2, 11, 0, 65, 232, 0, 16, 0, 16,
+  1, 65, 0, 11, 10, 0, 65, 239, 0, 16, 0, 16, 2, 0, 11,
+]
+
+it(
+  "std:wasm: an export that prints answers link, and leaves no reason for a later trap",
+  () => {
+    const i = program2(P)
+    if i is WasmError { fail("instantiate: " + i.kind + ": " + i.msg) }
+    expectErr("p()", i.callWasm("p", []), "link", "__print_str_flush__")
+    const t = i.callWasm("t", [])
+    expectErr("t()", t, "trap", "o")
+    if t is WasmError { expectEq("t()'s message", t.msg, "o") }
+    i.dropWasm()
   },
 )
