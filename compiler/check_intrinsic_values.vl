@@ -10,7 +10,6 @@ import {
   Call,
   FuncDecl,
   Ident,
-  P,
   Param,
   Program,
   TS_NAME,
@@ -39,46 +38,21 @@ import { ambientTyOf } from "./check_scopes"
 import { TyArray, TyFunc, TyPrim, tyAt, tyElemOf, tyToStr } from "./check_types"
 import { IDENT_BUILTIN, identDeclOf } from "./symbols"
 
-// Rewrites every value-position read of an unshadowed intrinsic in the arena under `rootIx`
-// into a call-forwarding lambda; mints nodes, so it runs before the checker sizes its tables.
-export function intrinsicValuesWrap(rootIx: i32) {
+// Rewrites each of `reads` (the slots naming an intrinsic outside a callee, ascending) that is
+// unshadowed into a call-forwarding lambda; mints nodes, so it runs before the checker sizes its
+// tables.
+export function intrinsicValuesWrap(rootIx: i32, reads: i32[]) {
   ivLams = []
   ivLamNames = []
   ivLaneReads = []
   ivOffDefault = []
-  const end = P.nodes.length
-  const callee: boolean[] = []
-  let any = false
-  let i = 0
-  while i < end {
-    callee.push(false)
-    i = i + 1
-  }
-  i = 0
-  while i < end {
-    const n = nodeAt(i)
-    if n is Call && n.callFn >= 0 && n.callFn < end { callee[n.callFn] = true }
-    i = i + 1
-  }
-  i = 0
-  while i < end && !any {
-    const n = nodeAt(i)
-    if n is Ident && !callee[i] && ivIsName(n.identName) { any = true }
-    i = i + 1
-  }
-  if !any { return 0 }
+  if reads.length == 0 { return 0 }
   bindProgram(rootIx)
   ivHoisted = []
   let rebind = false
-  i = 0
-  while i < end {
+  for i in reads {
     const n = nodeAt(i)
-    if (
-      n is Ident
-      && !callee[i]
-      && ivIsName(n.identName)
-      && identDeclOf(i) == IDENT_BUILTIN
-    ) {
+    if n is Ident && ivIsName(n.identName) && identDeclOf(i) == IDENT_BUILTIN {
       if ivLaneRow(n.identName) {
         ivLaneReads.push(i)
       } else if ivIsGeneric(n.identName) {
@@ -88,7 +62,6 @@ export function intrinsicValuesWrap(rootIx: i32) {
         ivWrap(i, n)
       }
     }
-    i = i + 1
   }
   if rebind { bindProgram(rootIx) }
   return 0
@@ -182,7 +155,7 @@ export function ivSeedWidth(lam: i32, want: i32[]) {
 }
 
 // Whether `name` is an intrinsic `ivParamTys` can give a value's parameter types for.
-function ivIsName(name: string): boolean {
+export function ivIsName(name: string): boolean {
   if floatIntrArity(name) > 0 || intIntrArity(name) > 0 { return true }
   if (name == "__str_from_bytes__" || name == "__trap__" || ivIsGeneric(name)) {
     return true

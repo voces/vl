@@ -2,7 +2,7 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `lower`
 
-**Status:** partial (step 1's first half built)
+**Status:** partial (step 1 built)
 
 **Invariant.** No record the parser built changes after the parse; every later change is a fresh
 record in a working slot or a column keyed by node.
@@ -33,12 +33,13 @@ record in a working slot or a column keyed by node.
     are minted at or above `n1`. A lowering whose result is several statements (record patterns,
     `for` patterns, `break v`'s sink) also writes a fresh record of the enclosing block; no slot
     changes index. Every reader after it sees the shapes it sees today.
-  - `lowerResolved` runs at the head of `checkProgram`, after the rename, in this order: the
-    syntactic rewrites (paren names, tail blocks, the match-scrutinee and record-field-lambda
-    hoists, shape declarations, type-argument lambdas), then, only when an intrinsic is read as a
-    value, `bindProgram` and the wraps. The wraps move after the hoists safely: their lambdas are
-    annotated, and both hoists act only on unannotated parameters. It is one walk where today
-    several passes each scan the arena.
+  - `lowerResolved` runs at the head of `checkProgram`, after the rename: shape declarations,
+    then one census walk. Its lists feed paren names, tail blocks, the wraps (with `bindProgram`
+    only when an intrinsic is read as a value) and the record-field hoist. The match hoist (a tree
+    walk) and the type-argument lambdas (keyed by the calls that wrote type arguments) run
+    between. A pass after the census takes its slots from the census, the edit log since it and
+    the slots minted since, so no pass rescans the arena. The hoists are syntactic and move into
+    `lowerSyntax` in step 2, which puts them ahead of the wraps, which need bindings.
 - **Readers of `Parsed`:** `vl fmt` (it parses and never lowers), the parse image and parse bank,
   and syntax features of the editor.
 - **Writers before check:** `const_lets` (`letKw`) and the driver's rename (identifier and loop
@@ -61,8 +62,8 @@ record in a working slot or a column keyed by node.
 
 ## How it would be built
 
-1. `lower.vl`, with `lowerResolved` taking over `checkProgram`'s head passes in today's order;
-   then the passes fuse into one walk and the wraps move after the hoists.
+1. `lower.vl`, with `lowerResolved` taking over `checkProgram`'s head passes, their arena scans
+   fused into one census walk.
 2. One change per parser family: the parser's desugaring moves into `lowerSyntax`, the faithful
    kind is added, and fmt's re-folding and marker reads for that family are deleted.
 3. Field writes on shared records become columns or fresh records, among them the rename's name
@@ -72,9 +73,9 @@ record in a working slot or a column keyed by node.
 
 ## Status and gaps
 
-- Step 1's first half is built: `lowerResolved` (`compiler/lower.vl`) calls today's head passes
-  in today's order, each its own scan; fusing them and moving the wraps after the hoists remain.
-  Paren names, tail blocks, type-argument lambdas and shape declarations write a fresh record in
+- Step 1 is built: `lowerResolved` (`compiler/lower.vl`) runs the head passes from one census
+  walk. The record-field hoist's slots include the edit log's since the census, a reader that
+  goes when the hoists move into `lowerSyntax`. Paren names, tail blocks, type-argument lambdas and shape declarations write a fresh record in
   the slot. The match hoists still move a record to a new index (`hmsBindMatchInPlace`,
   `hmsBindOptCallInPlace`) and share literal records (`hmsCopyLeaf`); step 3 replaces them.
 - The parser still desugars, and the rename, `const_lets` and the checker's in-walk rewrites
