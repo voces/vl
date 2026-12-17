@@ -188,11 +188,13 @@ interruptible: one that loops does not return, and `--case-timeout` does not rea
 
 **Native host** (`scripts/vl-host/src/main.rs`). The rows join `HOST_FLOOR` beside `floor_io_write`.
 Each row is one request to the program's embed thread and one reply, with the program's thread
-waiting: one thread hop per floor call, and the per-element loops of `pushWasmCodePoints` and
+waiting: one thread hop per floor call (`wasm_embed.rs:handoff`). The per-element loops of `pushWasmCodePoints` and
 `readWasmBytes` run on the embed thread with one typed guest call per element, as `StrIn` and
 `BytesOut` do without their bulk window. A program's embed thread
 (`scripts/vl-host/src/wasm_embed.rs`) alone owns its module table, instance table and next handle,
-so no lock is held across a guest call. The reply carries the cell, which the program's floor
+so no table lock is held across a guest call. The program's link lock is held for the whole row,
+because a program's rows are sequential; a guest therefore never calls back into its own
+program's `std:wasm` rows, and an import kind that did would deadlock on that lock. The reply carries the cell, which the program's floor
 keeps, so `__wasm_error__` is answered on the program's thread with no hop. A program's thread
 ends, and its tables are freed, with its store. Each instance owns a `Store`, and a "program"
 instance a `GuestIo` its import closures share (an `Arc` of locked buffers: its standard output,
@@ -287,7 +289,11 @@ gate's own sample for a gated script and a corpus shard for a census.
 
 - **A program that does not import `std:wasm`:** nothing. The seed carries ten more
   `FS_FLOOR` entries, nine of them from steps 1 to 3.
-- **Each call:** a `std:wasm` call is one floor call plus a cell read. A code point pushed or a
+- **Each call:** a `std:wasm` call is one floor call plus a cell read. Each side of the hop polls
+  its queue, yielding its core, for an adaptive window of at most `HANDOFF_SPIN_US` before it
+  sleeps: a row that follows the previous one within that window costs no thread wake on either
+  side, and rows spaced further apart shrink the window until each side sleeps at once, a wake
+  on each side, as without polling. A code point pushed or a
   byte read is one typed guest call inside the host, with no crossing on the program's side.
   Staging a compile's sources costs about one guest call per source character, and reading the
   module back one per byte; the guest's own compile costs more than both.
