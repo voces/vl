@@ -76,7 +76,9 @@ never reaches.
   and `identFrom`; `memberDeclSet` (UFCS calls, overload and type-bound picks); `opSiteBank`
   (operator picks); `getSiteBank` (getters, resolved when the read is checked); and the template
   hole's renderer, recorded at the hole site once the hole is typed, unless the hole rewrites the
-  call away (a `string` hole); the binder's binding of the renderer demands nothing until then. A per-instance pick records its candidates when the check records the pin:
+  call away (a `string` hole) or onto the renderer of its type (an integer hole calls `std:fmt`'s
+  `toStringI64`, so it demands no float rendering); the binder's binding of the renderer demands
+  nothing until then. A per-instance pick records its candidates when the check records the pin:
   a hole-receiver overload site records every declaration in its overload row, and a hole-typed
   template hole records the renderer of each pinned type as the pin is noted; the per-instance
   pick tables (`ovInstPickDecl`, the UFCS instance picks) are written through the same writer. A

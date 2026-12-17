@@ -116,3 +116,8 @@
   a buffer and offset reads as an 8-byte store in std (`std:bytes`' `i64le`, `std:buffer`'s
   `storeI64`). `toStringInto`'s comment says "writing in place", not "allocating nothing": its
   union argument is boxed at each call.
+
+- `toStringI64(self: i64)` is `toString`'s integer text without its union. A template hole of an
+  integer type is lowered to it (`compiler/check_demands.vl:tplHoleHandled`), so the hole's
+  lazy demand reaches `renderI64` and not the float renderers `toString`'s body also calls: an
+  `i32` hole's build fell from 265.9M to 119.1M guest fuel. The name pairs with `toStringI64Into`.

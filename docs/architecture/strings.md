@@ -68,7 +68,7 @@ never has slack.
 All three take their parts through one pop prologue and read each part's backing, start and
 length through one accessor (`compiler/emit_str_parts.vl:strPartsPop`, `strPartField`), so a part
 held as a view in locals, or an integer part rendered in place, is one rule for all three. A part
-that calls `std:fmt`'s `toString` on an `i32` or `i64`, a template hole (`"\{i}"`) or the call
+that calls `std:fmt`'s `toString` or `toStringI64` on an `i32` or `i64`, a template hole (`"\{i}"`) or the call
 written out, is built as its `i64`, not as `toString`'s string: once every part has been evaluated,
 each such part is rendered left to right by `std:fmt`'s `toStringI64Into` into one module scratch
 byte list, and the chain copies its digits from there. The scratch's only writer is `strPartsPop`,
