@@ -53,6 +53,7 @@ import {
   TyNullable,
   TyObj,
   TyUnion,
+  intLitTextBaseTy,
   litBaseTy,
   numLitUnionBaseName,
   primNameStr,
@@ -1106,6 +1107,29 @@ export function dstIntWidth(dstTy: i32, depth: i32) {
   return -1
 }
 
+// The width radix lexeme `lex` delivered to `dstTy` is read at (T2.3): `dstIntWidth`'s, else 64
+// for a 32-bit pattern where the union reads the value its digits spell, which `i32` cannot hold:
+// beside an `i32` member an `i64` one does, and with no integer member a float one.
+export function radixPinWidth(lex: string, dstTy: i32): i32 {
+  const w = dstIntWidth(dstTy, 3)
+  if w != -1 || numLexRadixBits(lex) != 32 { return w }
+  const dtix = nonNullTy(dstTy)
+  if dtix < 0 || !(tyAt(dtix) is TyUnion) { return -1 }
+  const members: i32[] = []
+  flattenVariantsInto(dtix, members)
+  let i32s = false
+  let i64s = false
+  let floats = false
+  for m in members {
+    const pn = primNameOf(m)
+    if pn == "u8" { return -1 }
+    if pn == "i32" { i32s = true }
+    if pn == "i64" { i64s = true }
+    if pn == "f64" || pn == "f32" { floats = true }
+  }
+  return if (i32s && i64s) || (!i32s && floats) { 64 } else { -1 }
+}
+
 // The width an integer literal type `ix` pins as a member: 64 when it is wider than `i32` (T2.3),
 // -1 for a narrower one, 0 for any other type.
 function litMemberWidth(ix: i32): i32 {
@@ -1291,7 +1315,9 @@ export function numLitDstTy(ix: i32, dstTy: i32): i32 {
   const l = nodeAt(lix)
   if !(l is NumLit) { return -1 }
   const lex = l.numText
-  const own = if numLexIsFloat(lex) { TY_F64 } else if numLexFitsI32(lex) { TY_I32 } else { TY_I64 }
+  // The literal's own type is its value's, the minuses `cexLitPeel` passed included (T2.1).
+  const sign = if intLitIsNegated(ix) { "-" } else { "" }
+  const own = if numLexIsFloat(lex) { TY_F64 } else { intLitTextBaseTy(sign + lex) }
   const t = numDstPrim(dstTy, own)
   if t < 0 { return -1 }
   const p = numPrimOf(t)
@@ -1308,7 +1334,7 @@ export function numLitDstTy(ix: i32, dstTy: i32): i32 {
   }
   if p == TY_I64 { return t }
   if p == TY_I32 {
-    if numLexFitsI32(lex) { return t } else { return -1 }
+    if own == TY_I32 { return t } else { return -1 }
   }
   if p == TY_F32 {
     if isExactF32IntLitExpr(ix) { return t } else { return -1 }
