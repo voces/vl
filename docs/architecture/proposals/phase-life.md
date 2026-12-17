@@ -240,21 +240,29 @@ full query surface.
 
 ## What static release leaves
 
-Tables that no payload reader reaches (the static cut) are 25.9 MiB shallow at payload entry in the
-self-compile, 1.9% of its peak live set, and 10.6 MiB, 1.3%, in `wasmEmit.vl`; none is read after
-entry. The largest tables are node-indexed `i32[]` arrays (9.3 MiB each in the self-compile) that
-stay payload-reachable. About 55 MiB of the top 20 are reachable but never read after entry, which
-only a bank could release, about 4% of peak. Neither pays under the 1% rule above, so the static cut
-is not built. Tables are 319 MiB of the 1,333 MiB peak; the rest is heap those tables do not hold.
+The census counts shallow container bytes (element count times element size) at payload entry,
+for the tables the table-size probe covers and joins by name to the lifetime table; retained bytes
+and a peak delta are not measured. Tables no payload reader reaches (the static release's
+remainder: the registry already releases the `[]`/`Map()` tables that are dead by phase) are 25.9
+MiB in the self-compile (1.9% of its 1,333 MiB peak) and 10.6 MiB in `wasmEmit.vl` (1.3% of about
+827 MiB); none is read after entry. The largest tables are node-indexed `i32[]` arrays (9.3 MiB
+each in the self-compile) that stay payload-reachable; about 55 MiB of the top 20 are
+payload-reachable but run no read after entry in the self-compile (one program's trace), which
+only a bank could release, about 4% of peak. The tables the probe covers total 319 MiB of the peak,
+so the 334 MiB ceiling above (retained dead groups, not shallow table bytes) is not a subset of
+them; the rest of the peak is heap those tables do not hold, and is the open measurement. Each figure is shallow
+and 1.9% to 4%, near the 1% line, so a peak delta from `VL_GC_STATS=1` decides before either is
+built; none is built on the census alone.
 
 ## The collector shape is the second lever
 
 The copying heap sits at its cap (RSS about 4.15 GB at about 3x the 1.38 GiB peak live set)
-whatever the initial heap size, and a compile that never collects exhausts the heap, so no
-collection-free time exists. The self-compile takes about 49 s under V8 (generational: about 4.9 s,
+whatever the initial heap size, and a run with collection off (`VL_COMPILE_GC=null`) exits with the
+heap exhausted, so no collection-free time exists. The self-compile takes about 49 s under V8 (generational: about 4.9 s,
 10% of wall, in collection; 2.9 GB peak RSS) against about 68 s under wasmtime (25 copying
 collections; 4.2 GB); `wasmEmit.vl` takes 25.6 s against 31.5 s (V8 collection about 2.0 s, 8%).
-The native host's own collection share is not measured.
+The V8 share is a generational collector's and the wall difference mixes engine and collector;
+the native host's own collection share is not measured, so the size of this lever is unknown.
 Releasing tables (above) shrinks both; the collector's shape is the second lever. The checker's and
 elaboration's tables are written once and live to the compile's end, and a copying collector
 copies them on every cycle: an old space the collector does not copy (non-copying or generational)
