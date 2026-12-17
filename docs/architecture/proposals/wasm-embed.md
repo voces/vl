@@ -21,6 +21,8 @@ their contract is the error cell.
 - **A guest's failure ending the embedding program.** A trap in the guest, a module that does
   not validate and an import the host does not bind are each a value the caller narrows; none
   reaches the host's trap report or crash banner.
+- **A coverage set that depends on call order or count.** The recorder keeps a set per `i32`, so a
+  reader cannot depend on how often or in what order values arrived.
 - **A guest import set drifting from the host's.** Each import kind is defined by the host and
   linked against the guest's own declared import types, as `register_fs_imports` links the floor.
   A mismatch is a `link` error naming the import, never a wrong answer.
@@ -203,7 +205,8 @@ instance a `GuestIo` its import closures share (an `Arc` of locked buffers: its 
 a trap reason being streamed, its window), so a drop frees them with it. A "recorder" instance
 owns a `Recorder` the same way: a bit per `i32`, in 2^16-bit pages made on first use and found
 by the value's top two bytes, so a value already recorded costs two lookups and one load, with no
-lock (only the embed thread writes it). The store's data stays `()`. **Compiled code** is
+lock (only the embed thread writes it). Its pages are unbounded (up to 512 MB for adversarial
+values); accepted, because the guest is the caller's own and pages are made on first use. The store's data stays `()`. **Compiled code** is
 cached in memory per process, behind a lock that no compile holds, keyed by the bytes' SHA-256, so
 a module's code outlives the program that compiled it until the process ends. On disk, the
 resolved seed's bytes use the seed cache, as one more engine configuration in that seed's sidecar
@@ -256,8 +259,8 @@ keeps its one meaning.
   a forged handle and the wrong kind; global reads; and a "program" guest's streams (standard
   output kept byte for byte, standard input empty, a trap's reason as its message with nothing on
   standard error, `exit` and `print` answering `link`); and a "recorder" guest's set (distinct
-values in ascending order across the whole of `i32`, its start function's included, kept after
-a trap and per instance, an import of another type answering `link`).
+  values in ascending order across the whole of `i32`, its start function's included, kept after
+  a trap and per instance, an import of another type answering `link`).
 `tests/vl/engine.test.vl` pins the `--engine` refusal on each engine.
 - `floor_drift` and the shim's row test cover the rows as they cover the others.
 - Each port below is shown byte-identical to the TypeScript it replaces before that TypeScript is

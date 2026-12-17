@@ -582,8 +582,10 @@ per-byte export hand out. `readWasmGlobal(i, name)` reads an `i32` or `i64` expo
 was made, its start function included, as written; on an instance of another kind it traps.
 `wasmRecorded(i)` answers the distinct values a `"recorder"` instance's imports were called with
 since it was made, its start function included, in ascending order; how often and in what order
-they arrived is not kept; on an instance of another kind it traps. A guest's failure is a `WasmError` whose `kind` says which: `compile`, `link`, `trap`, `export` or
-`value` ([STD2.4](#std2-4)). A guest's trap is not a trap of the program
+they arrived is not kept; on an instance of another kind it traps, as a call with a dropped handle
+does: that is a bug in the program, not a guest failure. A `"recorder"` instance's imports share
+one set, and an import that is not `(i32) -> ()` answers `link`. A guest's failure is a
+`WasmError` whose `kind` says which: `compile`, `link`, `trap`, `export` or `value` ([STD2.4](#std2-4)). A guest's trap is not a trap of the program
 ([diagnostics.md §D6.1](diagnostics.md#d6-1)): the reason a `"program"` guest gives is the `msg`,
 and is not written to the program's standard error. The instance stays usable after it.
 `dropWasm(i)` frees an instance. Using a dropped or unknown handle is a bug in the program and
@@ -676,7 +678,10 @@ if m is WasmError {
   if i is WasmError {
     print(i.msg)
   } else {
-    for v in i.wasmRecorded() { print(v) } // prints 3, then 5
+    for v in i.wasmRecorded() { print(v) }
+    // prints:
+    // 3
+    // 5
   }
 }
 ```
