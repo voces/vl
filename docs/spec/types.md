@@ -261,8 +261,6 @@ const c: i64 | i32 = 0xFFFFFFFF
 print(c) // prints 4294967295
 const d: 1 | f64 = -0xFFFFFFFF
 print(d) // prints -4294967295
-const e: 4294967295 | f64 = 0x8000000000000000
-print(e) // prints -9223372036854775808
 ```
 
 ```vl

@@ -137,6 +137,9 @@ the wrong width, and one store does not join the width solve.
   read, and the node re-typing `compiler/check_num_lits.vl:numLitDstTy` (`numDstPrim`). They agree
   because both read the literal's pinned value; the step is for `numLitDstTy` to take its member
   from `writeMemberTy`.
+- A radix constant tree in a union that reads its pattern as the value its digits spell computes
+  at the pattern's 32-bit width: `litTreeWideTy` reads `radixCtxWidth` for a bare literal
+  and its negations only.
 - A float division whose divisor is written `0` under a type parameter or a hole is not warned:
   its kind is known only at the instance, and a finding raised there does not reach the report.
 
