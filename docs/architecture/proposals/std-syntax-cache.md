@@ -59,7 +59,8 @@ runs before a serve.
 
 This page cannot bring an unused import near `print`. The parse is about a tenth of an unused
 `std:fmt` build and under a twentieth of a `writeLine` build; the rest waits for step 7 together with
-`std-body-reuse`.
+`std-body-reuse`. The real win is keeping the check's products, and its path is step 5's frozen
+`Parsed`: that is what lets `Resolved`, then `Checked`, be kept the way this page keeps the parse.
 
 ## Owed before any code
 
