@@ -15124,6 +15124,11 @@ export function substTyDeep(tyIx: i32, bNames: string[], bTys: i32[]) {
     if b >= 0 { return b }
     return tyIx
   }
+  const memo = substMemoOn(bNames, bTys)
+  if memo {
+    const m = substMemo.get(tyIx)
+    if m != null { return m }
+  }
   const cyc = substCyclicApp(tyIx, bNames, bTys)
   if cyc >= 0 { return cyc }
   if substOnSeenStack(tyIx) || substSkipsForeignSig(tyIx) { return tyIx }
@@ -15134,6 +15139,9 @@ export function substTyDeep(tyIx: i32, bNames: string[], bTys: i32[]) {
     && !substSigIsSelfs(tyIx, fnTagMembers(fnTagSetOfTy(tyIx))) {
     return tyIx
   }
+  const depth = stSeenStack.length
+  const hit0 = substSeenHit
+  substSeenHit = depth + 1
   stSeenStackPush(tyIx)
   const stLen0 = T.tys.length
   let res = tyIx
@@ -15160,6 +15168,12 @@ export function substTyDeep(tyIx: i32, bNames: string[], bTys: i32[]) {
     if g2 != t.negTy { res = mkNegTy(g2) }
   }
   stSeenStackPop()
+  const hit = substSeenHit
+  substSeenHit = if hit < hit0 { hit } else { hit0 }
+  if memo && hit >= depth {
+    substMemo[tyIx] = res
+    substMemoN = substMemoN + 1
+  }
   // A value a call hands back at its own hole copies changes signature, never which function it
   // is, under that call's binding or any later one: the type minted here carries the source's set.
   if res != tyIx && res >= stLen0 && t is TyFunc {
@@ -15228,10 +15242,50 @@ export function substTyDeepOf(
 function substOnSeenStack(tyIx: i32): boolean {
   let si = stSeenStack.length - 1
   while si >= 0 {
-    if stSeenStack[si] == tyIx { return true }
+    if stSeenStack[si] == tyIx {
+      if si < substSeenHit { substSeenHit = si }
+      return true
+    }
     si = si - 1
   }
   return false
+}
+
+// One outermost `substTyDeep` call's results by type, under its bindings and nest mode: a subtree
+// a record reaches by two paths is substituted once. A result that met the seen stack below its
+// own frame (`substSeenHit`, the lowest such stack index) depends on its path and is not kept.
+let substMemo: {[i32]: i32} = Map()
+let substMemoNames: string[] = []
+let substMemoTys: i32[] = []
+let substMemoMode = -1
+let substSeenHit = 0
+let substMemoN = 0
+
+// Whether the memo serves a call under bindings `bNames`/`bTys`: an outermost call starts it, and
+// a nested call under other bindings or another nest mode neither reads nor writes it.
+function substMemoOn(bNames: string[], bTys: i32[]): boolean {
+  if stSeenStack.length == 0 {
+    if substMemoN > 0 {
+      substMemo = Map()
+      substMemoN = 0
+    }
+    substMemoNames = bNames
+    substMemoTys = bTys
+    substMemoMode = substNestMode
+    substSeenHit = 0
+    return true
+  }
+  if substNestMode != substMemoMode || bNames.length != substMemoNames.length {
+    return false
+  }
+  let i = 0
+  while i < bNames.length {
+    if bNames[i] != substMemoNames[i] || bTys[i] != substMemoTys[i] {
+      return false
+    }
+    i = i + 1
+  }
+  return true
 }
 
 // Whether substituted member `m` reaches a template allocation still open (`tyHoldsAllocName`),
