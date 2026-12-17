@@ -14,7 +14,7 @@ with status `planned`, saying what it would replace in "How it would be built", 
 | [`strict-anf`](strict-anf.md) | every operand a reader reads is an immediate, a temp bound in operand order, or a variable no later operand writes |
 | [`built-ty`](built-ty.md) | a delivery converts between the built type's rep and the place type's rep |
 | [`eq-plan`](eq-plan.md) | `==` is decided by one memoized plan the checker and the emitter both read |
-| [`list-elem-fact`](list-elem-fact.md) | each list-allocation class is "none yet" or the join of its writes |
+| [`list-elem-fact`](list-elem-fact.md) | an unannotated empty list is built open and its first write fixes its element representation; `is K[]` reads the allocation |
 | [`op-admission`](op-admission.md) | an operation is admitted by one structural relation over the type |
 | [`place-sig`](place-sig.md) | each class of function-holding places, per instance, has one member set decided at check |
 | [`views`](views.md) | a value stored at one row and read at another goes through a view, never a copy |

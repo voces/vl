@@ -11,11 +11,15 @@ and each has gaps (a binding asked rather than each value, a compound store not 
 callee's narrowing read at the joined element). Step 1 replaces them with the representation below
 and the value test; the per-instance list `is` pins go with them.
 
-**Invariant.** Three questions, three owners, none reading another's answer.
+**Invariant.** A list allocation's element representation is its own and its first write fixes it;
+`xs is K[]` reads that allocation; a list's static element type reads only declared types and
+writes. Three questions, three owners, none reading another's answer.
 
 1. **Representation (emit).** Every unannotated empty list literal is built open: its allocation
    carries an open mark (`compiler/wasmEmit.vl:arrLitMarkOf`) that the first write replaces with the
-   written element's representation. An annotated literal is built fixed to its annotation. The mark
+   written element's representation. A literal whose element type its context fixes (a binding annotation, a typed parameter, a typed
+   field, a declared return) is built fixed to that type; `listLitIsFixed`'s annotation and context
+   test stays as this one arm. The mark
    lives in the allocation, so it is per value, and neither flow- nor context-sensitive: no
    analysis decides it and none can disagree with the program's run. A non-empty literal or a fill
    fixes the element representation of its own allocation at run time; it is not a write to any
@@ -23,8 +27,7 @@ and the value test; the per-instance list `is` pins go with them.
 2. **The answer of `xs is K[]` (value test).** The test is `len == 0 || fits(element
    representation of this allocation, K)` (spec: `docs/spec/narrowing.md`, over a list: an unwritten
    list fits every list type). An open mark means unwritten, hence true. [`is-width`](is-width.md)
-   owns the emitter (its list-stored-apart invariant); operands of statically known `T[]` type may
-   fold the non-empty half at compile time. It never asks whether a write reaches the test.
+   owns the emitter (its list-stored-apart invariant); the fold of a statically known `T[]` operand is its. It never asks whether a write reaches the test.
 3. **The type of an unwritten list (check).** A write pins the element type of an unwritten list
    statically, executed or not (spec: `docs/spec/records.md` §T6.1). At the check, `xs is K[]` types
    the then-branch as `K[]` and the else-branch as the non-fitting members by declared types only;
@@ -37,15 +40,19 @@ wherever it loses sight of a write. The value test needs none and is the per-mem
 
 ## Prevents by construction
 
-Readers deriving a list's representation, or the answer to `is`, from different facts.
+An `is K[]` answer or a list's emitted representation that depends on a write an analysis cannot
+see (a binding asked rather than each value, a compound store, a callee's narrowing).
 
 ## Interface
 
 - **Producer of the representation:** the literal's own emission. The open mark is the single
   producer; a write site clears it (reallocating at the written element's representation). There
   is no class analysis feeding the answer.
-- **Reader of the mark:** the write sites and the value test. `LIST_OPEN_TEST`'s every-empty-literal
-  path becomes the only path; the capacity encoding stays as the mark.
+- **Reader of the mark:** the write sites and the value test. The `LIST_OPEN_TEST` flag is deleted
+  and its every-empty-literal behaviour is unconditional; the capacity encoding stays as the mark.
+- **Producer of the type (invariant 3):** today the check's element solve (`compiler/check_types.vl`
+  list element typing); "none yet" as a real element type is unwritten, and the check's list
+  typing module owns it when it lands.
 - **Readers of the type (invariant 3):** `for` binding, hole joins, captures, operands. None reads
   the mark.
 

@@ -34,11 +34,10 @@ producer, because a type-fitting set beside it for effects would be a second pro
 ## Interface
 
 - **Shared module** (`compiler/place_class.vl`): place interning, shared with
-  [`list-elem-fact`](list-elem-fact.md) and [`fnrep`](../fnrep/README.md). Its state is a value
+  [`fnrep`](../fnrep/README.md). Its state is a value
   (`PlaceClasses`), so the check and emit instances coexist; place-sig uses only `pcNew`,
   `pcNewPlace` and `pcKeyed`/`pcKeySet`, with its own key tags. The union-find
-  (`compiler/place_class.vl:pcJoin`, `pcFind`) is FNREP's and list-elem-fact's, which need
-  classes, not sets.
+  (`compiler/place_class.vl:pcJoin`, `pcFind`) is FNREP's, which needs classes, not sets.
 - **Producer:** today two, `compiler/check_place_sig.vl:psBuild()` (the judges' and the audit's
   build) and `psBuild(true)` through `placeSigDecisionReach` (the decision build), one when the
   Status gap closes; run before the set decision
@@ -86,7 +85,7 @@ producer, because a type-fitting set beside it for effects would be a second pro
   an exported function returns. A capture
   is the captured binding's own place, not a move. The edges live in the check analysis;
   `compiler/place_class.vl` only interns places here, and stays a symmetric union-find for FNREP's
-  storage and [`list-elem-fact`](list-elem-fact.md), which need classes, not sets.
+  storage, which needs classes, not sets.
 - **Audit:** `$VL_PLACE_SIG=1` prints `setOf` against today's per-binding sets at every call
   through a value, beside a control that walks every function at one instance. The control
   separates an instance split from a missed move only where today's answer is known. A move both
