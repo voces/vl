@@ -131,7 +131,7 @@ released in `buildCodePayload` before the prebuild (`compiler/emit_elab.vl:elabW
 behind one accessor that traps once released. The payload's two readers of it read banks taken at
 the release: each noted value's uncalled-slot answer, and the delivered place type of every
 function value at each key its body is read under (`compiler/inst_delivered.vl:instDeliveredBank`).
-A key the banks do not cover traps. The generator still reports a path into the classes, through
+A node the banks hold no place type for reads none. The generator still reports a path into the classes, through
 `instDeliveredPlace`'s branch taken before the release, which only the released flag excludes; it
 goes once FNREP's decision reads a delivered-place fact produced before the payload.
 
