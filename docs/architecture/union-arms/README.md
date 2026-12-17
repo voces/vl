@@ -150,12 +150,11 @@ member, and the union then never holds a value.
   type is, else the one every element lands its element type on; where it fits none by its
   elements, the only one it adapts into), refused where several fit and none is selected;
   `listLitUnionArm`, `listLitMemberOf` and `compiler/check_assignable.vl`'s `assignableArrLitUnion`
-  and `listArmOfUnionFit` read it, and none falls back to declaration order. A lambda literal
-  takes the one function member its annotations select (`compiler/check_fit_rules.vl:fnArmsTaking`),
-  which also types its un-annotated parameters once the annotated ones resolve
-  (`compiler/check_fn_decl.vl:lamParamsFromArm`); where several fit, or a parameter is left a hole,
-  it is refused (T8.3), at every delivery. Any other function value takes the one member it
-  converts to (`compiler/check_assignable.vl:fnUnionArmChoice`).
+  and `listArmOfUnionFit` read it, and none falls back to declaration order. A function value
+  takes the one function member its type converts to (`compiler/check_assignable.vl:fnUnionArmChoice`).
+  A lambda literal's un-annotated parameters are typed, once its annotated ones resolve, from the
+  one member those select (`compiler/check_fn_decl.vl:lamParamsFromArm`); where several fit and a
+  parameter is left a hole it is refused (T8.3), at every delivery.
   For any other written value it is `compiler/check_relate_core.vl:writeMemberTy`, which the
   [narrow](../proposals/narrow.md) write producer reads. An integer literal lands on the member
   holding it before any widening, a nested or literal union included (`memberHoldsTy`). The scalar
