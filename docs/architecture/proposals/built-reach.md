@@ -62,6 +62,14 @@ The presence scan that switches shared helpers and print imports on moves after 
 over the built set. Then `dfeFlush` and (2) are deleted, with (2)'s per-spelling
 `tplIntHoleArg` arm.
 
+**Stage C: a build-time constant decides its branch in the IR.** A build-time intrinsic
+(`__io_window__()`, `__memory_shared__()`, and the rest the emitter answers per build) gets its
+value from one producer, `compiler/mem_layout.vl`, which the IR builder reads when it builds the
+call, instead of the value appearing only at lowering (`ioArmTail`). The builder's cut reads a
+comparison of that value with a literal, directly or through a single-assignment local of it, as
+it reads a decided test, so the arm it decides is not built and its callees are not named. In
+`std:io`, `ioWindow()`'s `Buffer` fallback is then built only where no window is reserved.
+
 **One enumeration of the slots a unit names.** Lowering reads a slot through `fnIdx` or
 `fnTableSlot` only if it is in its unit's enumeration. Carriers, one step each, each deleting an
 explicit root:
@@ -97,9 +105,6 @@ explicit root:
 - A compound guard (`is` with `&&`, `||` or `!`) that the key's liveness decides is built by the
   IR builder, whose cut reads only a bare test, and its callees stay named. It closes when the
   builder reads the key's liveness.
-- A branch on a build-time constant (`__io_window__()`) becomes a constant only at lowering,
-  so its arms are built and their callees named. It closes when the builder folds a build-time
-  intrinsic and a comparison over a single-assignment local of it.
 - Minting is `inst`'s: an instance no live call enters is still minted and checked; this reach
   only stops its build.
 - Until each carrier lands, its slots are explicit roots, and a lowering-read slot missed by both
