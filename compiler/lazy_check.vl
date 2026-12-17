@@ -1,0 +1,175 @@
+// The lazy check's demand and drain (docs/architecture/proposals/lazy-check.md). A kept site's
+// reference to a function whose body is pruned unprunes and queues it, and replays every reference
+// already recorded inside it; pass 2 skips a pruned body, and the drain checks each queued body
+// pass 2 skipped. Does not import the checker.
+import {
+  BinExpr,
+  Call,
+  FuncDecl,
+  Index,
+  Member,
+  P,
+  Paren,
+  nodeAt,
+  nodeChildrenPush,
+} from "./ast"
+import {
+  declBodyPruned,
+  identDeclOf,
+  memberDeclOf,
+  nodePrunedOwner,
+  nodeUnprune,
+  pruneUseLet,
+  pruneUseLetIsLet,
+  prunedDecls,
+  siteDemandSet,
+} from "./symbols"
+
+// The bodies demanded, in order; the drain's cursor; the bodies pass 2 skipped while pruned.
+let lazyQueue: i32[] = []
+let lazyDrainAt = 0
+let lazySkipped: {[i32]: boolean} = Map()
+// The use-typed bindings a kept site reads (`pruneUseLet`).
+let lazyUseRead: {[i32]: boolean} = Map()
+// The bodies unpruned whose recorded references are still to replay.
+let lazyPending: i32[] = []
+let lazyBusy = false
+
+// Clears the queue for a new walk and installs the demand behind `siteDeclRecord`.
+export function lazyReset() {
+  lazyQueue = []
+  lazyDrainAt = 0
+  lazySkipped = Map()
+  lazyUseRead = Map()
+  lazyPending = []
+  lazyBusy = false
+  lazyWriters = Map()
+  lazyWritersBuilt = false
+  siteDemandSet(lazyDemandAt)
+  return 0
+}
+
+// Site `site` refers to declaration `decl`: a kept site demands a pruned body, and reading a
+// use-typed binding demands every body that refers to it, before or after this read.
+function lazyDemandAt(site: i32, decl: i32): i32 {
+  const owner = nodePrunedOwner(site)
+  if owner >= 0 {
+    if lazyUseRead[decl] ?? false { lazyDemand(owner) }
+    return 0
+  }
+  if pruneUseLet(decl) && !(lazyUseRead[decl] ?? false) {
+    lazyUseRead[decl] = true
+    if !lazyWritersBuilt { lazyWritersBuild() }
+    for o in lazyWriters[decl] ?? [] { lazyDemand(o) }
+  }
+  if declBodyPruned(decl) { lazyDemand(decl) }
+  return 0
+}
+
+// Per use-typed binding, the pruned functions whose bodies can decide it: any reference to a `let`,
+// or for a `const` a write through a path under it (`x.f = v`, `x.f.push(v)`), which can widen a
+// field or set its tag. Built once, by one walk of the pruned bodies, on the first read.
+let lazyWriters: {[i32]: i32[]} = Map()
+let lazyWritersBuilt = false
+
+function lazyWritersBuild() {
+  lazyWritersBuilt = true
+  const todo: i32[] = []
+  for d in prunedDecls() {
+    const fd = nodeAt(d)
+    if fd is FuncDecl && fd.fnBody >= 0 { todo.push(fd.fnBody) }
+    while todo.length > 0 {
+      const at = todo.pop()
+      if at >= 0 && at < P.nodes.length {
+        const n = nodeAt(at)
+        const r = identDeclOf(at)
+        if r >= 0 && pruneUseLetIsLet(r) { lazyWriterNote(r, d) }
+        if n is BinExpr && isAssignOp(n.binOp) {
+          lazyWriterNote(pathRoot(n.binLeft), d)
+        }
+        if n is Call && n.callFn >= 0 {
+          const cf = nodeAt(n.callFn)
+          if cf is Member { lazyWriterNote(pathRoot(cf.memObj), d) }
+        }
+        nodeChildrenPush(at, todo)
+      }
+    }
+  }
+  return 0
+}
+
+function lazyWriterNote(decl: i32, d: i32) {
+  if decl < 0 || !pruneUseLet(decl) { return 0 }
+  const l = lazyWriters[decl] ?? []
+  if l.length == 0 || l[l.length - 1] != d { l.push(d) }
+  lazyWriters[decl] = l
+  return 0
+}
+
+// Whether `op` stores into its left operand.
+function isAssignOp(op: string): boolean {
+  if op == "=" { return true }
+  if op.length < 2 || op[op.length - 1] != '=' { return false }
+  return op != "==" && op != "!=" && op != "<=" && op != ">=" && op != "==="
+}
+
+// The declaration the identifier at the root of path `ix` (`x`, `x.f`, `x[i].g`) resolves to, or -1.
+function pathRoot(ix: i32): i32 {
+  let at = ix
+  const seen: {[i32]: boolean} = Map()
+  while at >= 0 && at < P.nodes.length && !seen.has(at) {
+    seen[at] = true
+    const n = nodeAt(at)
+    if n is Member { at = n.memObj }
+    else if n is Index { at = n.idxArr }
+    else if n is Paren { at = n.parInner }
+    else { return identDeclOf(at) }
+  }
+  return -1
+}
+
+// Unprunes and queues function `d`'s body, then replays the references recorded inside it.
+export function lazyDemand(d: i32) {
+  if !declBodyPruned(d) { return 0 }
+  nodeUnprune(d)
+  lazyQueue.push(d)
+  lazyPending.push(d)
+  if lazyBusy { return 0 }
+  lazyBusy = true
+  const todo: i32[] = []
+  while lazyPending.length > 0 {
+    const fd = nodeAt(lazyPending.pop())
+    if fd is FuncDecl && fd.fnBody >= 0 {
+      todo.push(fd.fnBody)
+      while todo.length > 0 {
+        const at = todo.pop()
+        const r = identDeclOf(at)
+        if r >= 0 { lazyDemandAt(at, r) }
+        const m = memberDeclOf(at)
+        if m >= 0 { lazyDemandAt(at, m) }
+        nodeChildrenPush(at, todo)
+      }
+    }
+  }
+  lazyBusy = false
+  return 0
+}
+
+// Pass 2 skipped top-level function `d` because its body is pruned.
+export function lazySkipNote(d: i32) {
+  lazySkipped[d] = true
+  return 0
+}
+
+// The next demanded body pass 2 skipped, which the drain checks now, or -1.
+export function lazyDrainNext(): i32 {
+  while lazyDrainAt < lazyQueue.length {
+    const d = lazyQueue[lazyDrainAt]
+    lazyDrainAt = lazyDrainAt + 1
+    if lazySkipped[d] ?? false {
+      lazySkipped.delete(d)
+      return d
+    }
+  }
+  return -1
+}
