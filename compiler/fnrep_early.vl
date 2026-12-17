@@ -28,13 +28,29 @@ import { instCallReachFull } from "./inst_call_reach"
 import { nodeIsValueJoin, valueJoinArmValues } from "./emit_ty_canon"
 import { parenPeelIx } from "./check_places"
 import { builtinMethodRunsArgs, callArgPlaces } from "./check_callee"
-import { elabEnclOf, elabFnSetOf, elabNestIsOpen } from "./check_elab_cap"
+import {
+  elabEnclOf,
+  elabFnSetOf,
+  elabNestIsOpen,
+  fnTagArmMemberOf,
+  fnTagArmsAt,
+  fnTagSetOfTy,
+} from "./check_elab_cap"
 import { substTyDeep } from "./check_relate_core"
 import { tyEq } from "./check_types"
 import { nodeTyIxOf } from "./check_node_tys"
 import { fnStmts } from "./emit_state"
 import { nonNullTy } from "./tyquery"
-import { ekDecl, ekNames, ekTys, elabKeyAtPos, elabRetOf } from "./emit_elab"
+import {
+  ekDecl,
+  ekNames,
+  ekTys,
+  elabKeyAtPos,
+  elabRetOf,
+  elabSrcDecl,
+  elabSubstOpen,
+  elabTplTyOf,
+} from "./emit_elab"
 import { crBodyReads } from "./check_capture_widen"
 import { cwEnclosingFnOf } from "./check_write_scan"
 import { identDeclOf } from "./symbols"
@@ -94,6 +110,10 @@ let feClsRep: string[] = []
 let feClsCalled: {[i32]: boolean} = Map()
 // Each place the walk saw called through.
 let feCalledP: {[i32]: boolean} = Map()
+// Each call through a place, by the place: the call node and its frame's key.
+let feCallsAt: {place: i32, call: i32, k: i32}[] = []
+// The called classes some call through which the check built no arm for every member of.
+let feClsUnarmed: {[i32]: boolean} = Map()
 // Why each place, union root and class is external, for the census.
 let feExtWhy: {[i32]: string} = Map()
 let feExtWhyRoot: {[i32]: string} = Map()
@@ -138,6 +158,8 @@ export function fnrepEarlyReset() {
   feClsRep = []
   feClsCalled = Map()
   feCalledP = Map()
+  feCallsAt = []
+  feClsUnarmed = Map()
   feExtWhy = Map()
   feExtWhyRoot = Map()
   feClsWhy = Map()
@@ -207,7 +229,9 @@ function earlyClosureWhy(k: i32, i: i32): string {
   if c < 0 { return "no-class" }
   const w = feClsWhy[c] ?? ""
   if w != "" { return w }
-  if feClsCalled[c] ?? false { return "called" }
+  if (feClsCalled[c] ?? false) && (feClsUnarmed[c] ?? false) {
+    return "called-unarmed"
+  }
   return if c < feClsCaps.length && feClsCaps[c] { "capture" } else { "other" }
 }
 
@@ -410,6 +434,16 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
       }
     }
   }
+  // A called class takes its decided rep only where every call through it dispatches over arms
+  // the check built for each of its members (`earlyArmsCover`), a co-producer R4's arm move
+  // deletes (D19782).
+  for ca in feCallsAt {
+    for cc in feRootCls[pcFind(fePc, ca.place)] ?? [] {
+      if !earlyArmsCover(ca.call, ca.k, clsMembers(cc)) {
+        feClsUnarmed[cc] = true
+      }
+    }
+  }
   // Every class of a union some place of which is called through is called.
   const calledRoot: {[i32]: boolean} = Map()
   for cpl, _on in feCalledP { calledRoot[pcFind(fePc, cpl)] = true }
@@ -536,7 +570,9 @@ export function fnrepEarlyResultRep(k: i32): string {
 // A called class reads as closure until its dispatch arms are built from it (FNREP R4-6 step 3).
 function fnrepEarlyParamRep(k: i32, i: i32): string {
   const c = fnrepEarlyClassOf(k, i)
-  if c >= 0 && (feClsCalled[c] ?? false) { return "closure" }
+  if c >= 0 && (feClsCalled[c] ?? false) && (feClsUnarmed[c] ?? false) {
+    return "closure"
+  }
   return feRep[i32ToStr(k) + "|" + i32ToStr(i)] ?? ""
 }
 
@@ -576,6 +612,26 @@ export let fnrepEarlySlotReadHook: (v: i32, k: i32) => i32 = earlyNoRead
 // scope: a capture, which leaves for a closure this decision does not choose.
 function earlyCaptured(d: i32): boolean {
   return feFrameDecl >= 0 && d >= 0 && elabEnclOf(d) != feFrameDecl
+}
+
+// Whether call `c` in frame `k` dispatches over an arm the check built for each of `members`: the
+// arms of the set its callee holds at `k`.
+function earlyArmsCover(c: i32, k: i32, members: i32[]): boolean {
+  const cn = if c >= 0 && c < P.nodes.length { nodeAt(c) } else { null }
+  if !(cn is Call) { return false }
+  const ct = elabTplTyOf(parenPeelIx(cn.callFn))
+  const s = fnTagSetOfTy(if k >= 0 { elabSubstOpen(ct, k) } else { ct })
+  if s < 0 { return false }
+  const arms = fnTagArmsAt(c, s)
+  const armed: i32[] = []
+  for a in arms {
+    const d = fnTagArmMemberOf(a)
+    if d >= 0 { armed.push(elabSrcDecl(d)) }
+  }
+  for m in members {
+    if !i32ListHas(armed, elabSrcDecl(m)) { return false }
+  }
+  return members.length > 0
 }
 
 // Whether node `x`'s type in frame `k` is a set of functions.
@@ -685,9 +741,31 @@ function earlyFrame(
       // A place called at two signatures holds a bundle, not one id: its class is external.
       const cp = earlyPlaceOf(parenPeelIx(xn.callFn), params, k)
       // A place called through dispatches over arms the check built: its class is called.
-      if cp != "" { feCalledP[earlyP(cp)] = true }
+      if cp != "" {
+        feCalledP[earlyP(cp)] = true
+        feCallsAt.push({ place: earlyP(cp), call: x, k: k })
+      }
       const sp = fnrepEarlySlotReadHook(parenPeelIx(xn.callFn), k)
-      if sp >= 0 { feCalledP[sp] = true }
+      if sp >= 0 {
+        feCalledP[sp] = true
+        feCallsAt.push({ place: sp, call: x, k: k })
+      }
+      // A captured local's places, and a called call's result places, are called through too.
+      const cfn = parenPeelIx(xn.callFn)
+      const cfv = if cfn >= 0 && cfn < P.nodes.length { nodeAt(cfn) } else { null }
+      const held: i32[] = []
+      if cp == "" && cfv is Ident && earlyCaptured(identDeclOf(cfn)) {
+        for q in feDeclPk[identDeclOf(cfn)] ?? [] { held.push(earlyP(q)) }
+      }
+      if cfv is Call {
+        for k2 in instCallReachFull(cfn, k) {
+          if feResult[k2] ?? false { held.push(earlyP("R" + i32ToStr(k2))) }
+        }
+      }
+      for hp in held {
+        feCalledP[hp] = true
+        feCallsAt.push({ place: hp, call: x, k: k })
+      }
       if cp != "" {
         const sig: i32[] = []
         for a in xn.callArgs {
