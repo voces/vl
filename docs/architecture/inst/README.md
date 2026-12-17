@@ -1630,13 +1630,9 @@ template's type is not every instance's (legacy below), beside its co-producer
 - A keyed list, or a keyed union, tested by a union type (`f([])` with `x is string[] | null`)
   answers as written: the list arms test a list type only. Removed by one vacuous-fit rule read by
   every list arm.
-- A vacuous pass's narrowed read that only looks in (`.length`, `.has`) of an unwritten `Set`
-  builds an invalid module (`if x is Set<string> { print(x.length) }`), and of a `Map` a `.has` or
-  key walk is refused at emit; the list's is a fresh
-  empty list of the tested type. A read used as a value is a demand that pins the collection
-  ([`hole-infer`](../hole-infer/README.md)). Under a union test (`x is Set<string> | null`) a read
-  of the narrowed value is refused at emit. Removed by reading a look-in read of an unwritten
-  collection of any kind as a fresh empty one of the tested type, under any test.
+- Under a union test (`x is Set<string> | null`) a vacuous pass's narrowed read of an unwritten
+  collection is refused at emit; under a plain test it is a fresh empty one of the tested type
+  ([`collections`](../collections/README.md)). Removed by reading it so under any test.
 - A hole callee nested in an un-annotated or generic declaration is keyed open at its call. Its own
   `is` test still answers as written for a nested function, and is refused at emit for a lambda.
   Removed by answering a nested declaration's tests at its own key.
