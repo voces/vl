@@ -110,7 +110,11 @@ deliver the leaf. No leaf keeps its own copy of a fact a join recorded.
   nodes such as a lambda body cloned per generic instance; the pass (`emitPassGen`); `tyEmitEpoch`;
   `arenaEpochNow`; `arenaRefWritesNow`; and `nodeTyWrites`. They are served only once emit reaches
   `arenaFinal`, because before it a pass may rewrite an arm in place without a reported edit; until
-  then each call walks the tail. Emit's per-join record bases (`joinRecordBases`,
+  then each call walks the tail. The `if`'s struct row (`structIndexOfIfJoin`, `compiler/emit_classify.vl`)
+  is kept per (`if`, `fnIx`, node-type frame) under the same inputs plus the read-rep generation, the
+  generation of the tables a storage read consults (`readRepMoved`), and is not kept when a table moved
+  while it was derived, so a join's row is derived once per instance and frame, not once per enclosing
+  join. Emit's per-join record bases (`joinRecordBases`,
   `compiler/emit_plan_if_tail.vl`), the records an `if` or `match`'s leaves are typed, one per class
   of `tyEqSealed`, are read by an enclosing join in place of the inner tail, and
   `initJoinsWiderRecord` asks them for a join or a list literal's elements, `fnRetJoinsWiderRecord`
