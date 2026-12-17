@@ -95,7 +95,7 @@ let feResultTy: {[i32]: i32} = Map()
 // Each closed declaration with a result place → its key there, `-2 - d`.
 let feClosedKey: {[i32]: i32} = Map()
 // The closed declarations: each runs once, as the frame keyed `-2 - d`.
-let feClosed: {[i32]: boolean} = Map()
+let feClosedFrame: {[i32]: boolean} = Map()
 let feResultRep: {[i32]: string} = Map()
 // The decision's union over places and the places made external.
 // The decision's places, one union with the IR walk's and the composition's kind
@@ -161,7 +161,7 @@ export function fnrepEarlyReset() {
   feResult = Map()
   feResultTy = Map()
   feClosedKey = Map()
-  feClosed = Map()
+  feClosedFrame = Map()
   feResultRep = Map()
   fePc = pcNew()
   feNameP = Map()
@@ -388,16 +388,21 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
   for d in ekDecl { keyed[d] = true }
   // Each closed declaration and its body, in pairs.
   const closed: i32[] = []
+  // The same scan records each call's callee node and each identifier's declaration.
+  const callee: {[i32]: boolean} = Map()
+  const reads: i32[] = []
   let cd = 0
   while cd < P.nodes.length {
     const cn = nodeAt(cd)
+    if cn is Call { callee[parenPeelIx(cn.callFn)] = true }
+    if cn is Ident { reads.push(cd) }
     if cn is FuncDecl
       && cn.fnBody >= 0
       && !(keyed[cd] ?? false)
       && !earlyNestOpen(cd) {
       closed.push(cd)
       closed.push(cn.fnBody)
-      feClosed[cd] = true
+      feClosedFrame[cd] = true
       earlyClosedResult(cd)
       earlyClosedParams(cd, pty)
     }
@@ -433,7 +438,7 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
   }
   // A closed declaration read other than as a call's callee, or exported, may be called where the
   // decision cannot see: its parameter places are external.
-  for d in earlyClosedValues(closed) {
+  for d in earlyClosedValues(closed, callee, reads) {
     const dn = nodeAt(d)
     for p in if dn is FuncDecl { dn.fnParams } else { [] } {
       for pk in feDeclPk[p] ?? [] {
@@ -1024,7 +1029,7 @@ function earlyCallFrames(c: i32, k: i32): i32[] {
         if !i32ListHas(out, o) { out.push(o) }
       }
     }
-    const ck = if has || !(feClosed[m] ?? false) { -1 } else { -2 - m }
+    const ck = if has || !(feClosedFrame[m] ?? false) { -1 } else { -2 - m }
     if !has && ck == -1 { return rs }
     if ck != -1 && !i32ListHas(out, ck) { out.push(ck) }
   }
@@ -1042,29 +1047,24 @@ function earlyClosedResult(d: i32) {
 }
 
 // The closed declarations in `closed` (declaration and body pairs) read other than as a call's
-// callee, or exported.
-function earlyClosedValues(closed: i32[]): i32[] {
+// callee, or exported; `callee` marks each call's callee node, `reads` lists the identifier nodes.
+function earlyClosedValues(
+  closed: i32[],
+  callee: {[i32]: boolean},
+  reads: i32[],
+): i32[] {
   const isClosed: {[i32]: boolean} = Map()
   let j = 0
   while j + 1 < closed.length {
     isClosed[closed[j]] = true
     j = j + 2
   }
-  const callee: {[i32]: boolean} = Map()
-  let x = 0
-  while x < P.nodes.length {
-    const xn = nodeAt(x)
-    if xn is Call { callee[parenPeelIx(xn.callFn)] = true }
-    x = x + 1
-  }
   const val: {[i32]: boolean} = Map()
-  x = 0
-  while x < P.nodes.length {
-    const d = if nodeAt(x) is Ident { identDeclOf(x) } else { -1 }
+  for x in reads {
+    const d = identDeclOf(x)
     if d >= 0 && (isClosed[d] ?? false) && !(callee[x] ?? false) {
       val[d] = true
     }
-    x = x + 1
   }
   // A literal is read by node: one no call calls is a value.
   const out: i32[] = []
