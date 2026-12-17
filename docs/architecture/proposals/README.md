@@ -32,6 +32,7 @@ with status `planned`, saying what it would replace in "How it would be built", 
 | [`std-body-reuse`](std-body-reuse.md) | a function body is lowered once per (function, instance key, compiler version); a later compile reaching the same triple reads the stored lowering |
 | [`std-syntax-cache`](std-syntax-cache.md) | a module's parse is kept across compiles, keyed by its source, flags and the compiler, ahead of step 7's read log |
 | [`phase-life`](phase-life.md) | every compiler table is released at the entry of the phase after its last reading phase; a read after release traps |
+| [`kind-columns`](kind-columns.md) | a side table written for one node kind is indexed by that kind's branded ordinal, minted only by its producer; a bare node ix is a compile error |
 | [`recv-lookup`](recv-lookup.md) | a method call and an operator use find their declaration by one lookup |
 | [`thin-host`](thin-host.md) | every decision of `vl` no seed-free path needs is made in the seed; the host performs `CMD_*` and decides nothing |
 | [`io`](io.md) | every byte a program writes to or reads from a host stream passes through its one window, whose output is empty whenever the host has control |
