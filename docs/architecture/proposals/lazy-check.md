@@ -41,6 +41,9 @@ never reaches.
   an entry with no root. Every project body is checked, so an author sees every error in the code
   they edit. VL has no package concept; the root is the boundary it already has.
 - **Lazy:** a `std:` module, and a module under another root.
+- **An editor checks std whole.** Completion and hover read every std declaration's checked
+  facts, and a banked module holds no pruned body, so the LSP host turns the lazy check off
+  (`setLazyCheck`), and a compile with the check-skip or interface bank armed keeps every body.
 - **A `std:` entry is eager whole.** `scripts/lint-self.sh` checks every `std/` file as its own
   entry, so every std body is checked in CI.
 
