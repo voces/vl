@@ -101,14 +101,17 @@ lands the value on another.
   through, using [`value-join`](value-join.md)'s `join` as the type operator, where the construct
   ends. A path's start fact is its arm's narrowing; past a path that exits, the surviving
   paths' facts meet below the construct. A path whose fact is an inference hole meets the other paths at that hole's pin: its instance decides what the write kept, whether the entry is a hole or concrete. A loop is a construct of this join: its paths are the zero-trip path (the facts at the loop's
-  entry) and the back-edge path (the body's rows, walked once with the loop's pre-retirement
-  already applied), and the loop's exit is the meet of the two below the loop. The `if` arm join and the loop exit
-  are one `narJoinPaths` call over `armPathEnd` rows, with no loop copy: `crLeavingWriteIn`
-  stops deciding what a write inside the loop leaves, because the exit join reads the write's row.
-  A hole-typed write on the back-edge meets the zero-trip fact at the hole's pin, as an arm's does;
-  the instance then decides, so `t: i32|string = 1; while .. { t = a }` (`a` an i32 instance)
-  stays within the narrowing and a `string` instance leaves it. A labelled block a `break` leaves
-  early is not yet a path of this join; it reaches a sound type through the break walk today. Places are
+  entry; absent for `while true`), the back-edge path (the body's rows, including each `continue`)
+  and each `break` path, and the loop's exit is the meet of those below the loop. A `return` path drops out; an
+  inner loop's exit feeds the outer loop's back-edge. A write on any path of a construct is joined
+  at the construct's exit by the one `narJoinPaths`, with no loop copy. A hole-typed write on the
+  back-edge meets the zero-trip fact at the hole's pin, as an arm's does: `t: i32|string = 1;
+  while .. { t = a }` stays within the narrowing for an `i32` instance and leaves it for a `string`
+  one. The join answers what holds after the loop only. What the loop-top reads see on the next
+  iteration is a retire decision made before the body is walked, and it stays with
+  `crLoopPreRetire` and `crLeavingWriteIn` (with their null-binding block and nested-loop position
+  arms) as a co-producer. A labelled block a `break` leaves early reaches a sound type through the
+  break walk today. Places are
   named by `compiler/check_place_ids.vl:placeOf` alone. Facts are rows of one store
   (`compiler/check_narrow_flow.vl:applyNarrows`).
 - **Dead region:** past a join that leaves a place `never`, the rest of the enclosing block is a
