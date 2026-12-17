@@ -402,8 +402,8 @@ the check reads. An error in any code the check reads is shown, whether or not i
 > The flag keeps its `std` name, which every dependency was before roots, so no script that passes
 > it breaks; a second spelling for the same switch would be one too many.
 
-> Status: a module under another root is linted, the note reads "(std: modules not linted —
-> --include-std lints them)", and `--include-std` lints whole std modules (D19774).
+> Status: `--include-std` lints a dependency module whole, not only the code the check reads
+> (D19803).
 
 <a id="d4-3"></a>**D4.3** `vl build`, `vl run` and `vl test` report errors and no findings.
 
@@ -464,7 +464,6 @@ export function used(): i32 { return 1 }
 export function unused(): i32 { return "not a number" }
 // file: app/vl.json
 // file: app/main.vl
-// diverges: D19774
 import { used } from "../lib/lib"
 
 print(used()) // prints 1
@@ -510,7 +509,7 @@ print(p.show())
 imports are only of modules this rule also leaves unread, and whose exports only unreached bodies
 use, is not read.
 
-> Status: not built; every module of the graph is read whole, and every body is checked (D19774).
+> Status: the [planned] rule is not built: every module of the graph is read (lazy-check.md step 5).
 > It also needs [modules.md M7.1](modules.md#m7-1), not built: until then a body that passes an
 > imported export to a function can type that export.
 

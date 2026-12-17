@@ -487,7 +487,7 @@ no flag yet opts another prefix back in, because none exists. A prefixed
 module's lint counts nowhere: not in the error/warning tally, not in the
 `--severity` gate, not in the JSON array. A run that skipped one says so on
 stderr in both human and `--json` mode, without a count — the count would cost
-the very lint the rule saves — as `(std: modules not linted — --include-std
+the very lint the rule saves — as `(dependencies not linted — --include-std
 lints them)` or `(modules under a package prefix not linted)`.
 
 Two boundaries the rule keeps:
