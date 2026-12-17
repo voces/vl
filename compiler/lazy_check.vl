@@ -1,0 +1,105 @@
+// The lazy check's demand and drain (docs/architecture/proposals/lazy-check.md). A kept site's
+// reference to a function whose body is pruned unprunes and queues it, and replays every reference
+// already recorded inside it; pass 2 skips a pruned body, and the drain checks each queued body
+// pass 2 skipped. Does not import the checker.
+import { FuncDecl, P, nodeAt, nodeChildrenPush } from "./ast"
+import {
+  declBodyPruned,
+  identDeclOf,
+  memberDeclOf,
+  nodePrunedOwner,
+  nodeUnprune,
+  pruneUseLet,
+  siteDemandSet,
+} from "./symbols"
+
+// The bodies demanded, in order; the drain's cursor; the bodies pass 2 skipped while pruned.
+let lazyQueue: i32[] = []
+let lazyDrainAt = 0
+let lazySkipped: {[i32]: boolean} = Map()
+// The use-typed bindings a kept site reads (`pruneUseLet`).
+let lazyUseRead: {[i32]: boolean} = Map()
+// The bodies unpruned whose recorded references are still to replay.
+let lazyPending: i32[] = []
+let lazyBusy = false
+
+// Clears the queue for a new compile and installs the demand behind `siteDeclRecord`.
+export function lazyReset() {
+  lazyQueue = []
+  lazyDrainAt = 0
+  lazySkipped = Map()
+  lazyUseRead = Map()
+  lazyPending = []
+  lazyBusy = false
+  siteDemandSet(lazyDemandAt)
+  return 0
+}
+
+// Site `site` refers to declaration `decl`: a kept site demands a pruned body, and reading a
+// use-typed binding demands every body that refers to it, before or after this read.
+function lazyDemandAt(site: i32, decl: i32): i32 {
+  const owner = nodePrunedOwner(site)
+  if owner >= 0 {
+    if lazyUseRead[decl] ?? false { lazyDemand(owner) }
+    return 0
+  }
+  if pruneUseLet(decl) && !(lazyUseRead[decl] ?? false) {
+    lazyUseRead[decl] = true
+    let i = 0
+    while i < P.nodes.length {
+      if identDeclOf(i) == decl {
+        const o = nodePrunedOwner(i)
+        if o >= 0 { lazyDemand(o) }
+      }
+      i = i + 1
+    }
+  }
+  if declBodyPruned(decl) { lazyDemand(decl) }
+  return 0
+}
+
+// Unprunes and queues function `d`'s body, then replays the references recorded inside it.
+export function lazyDemand(d: i32) {
+  if !declBodyPruned(d) { return 0 }
+  nodeUnprune(d)
+  lazyQueue.push(d)
+  lazyPending.push(d)
+  if lazyBusy { return 0 }
+  lazyBusy = true
+  const todo: i32[] = []
+  while lazyPending.length > 0 {
+    const fd = nodeAt(lazyPending.pop())
+    if fd is FuncDecl && fd.fnBody >= 0 {
+      todo.push(fd.fnBody)
+      while todo.length > 0 {
+        const at = todo.pop()
+        const r = identDeclOf(at)
+        if r >= 0 { lazyDemandAt(at, r) }
+        const m = memberDeclOf(at)
+        if m >= 0 { lazyDemandAt(at, m) }
+        nodeChildrenPush(at, todo)
+      }
+    }
+  }
+  lazyBusy = false
+  return 0
+}
+
+// Pass 2 skipped top-level function `d` because its body is pruned.
+export function lazySkipNote(d: i32) {
+  lazySkipped[d] = true
+  return 0
+}
+
+// The next demanded body pass 2 skipped, which the drain checks now, or -1.
+export function lazyDrainNext(): i32 {
+  while lazyDrainAt < lazyQueue.length {
+    const d = lazyQueue[lazyDrainAt]
+    lazyDrainAt = lazyDrainAt + 1
+    if lazySkipped[d] ?? false {
+      lazySkipped.delete(d)
+      return d
+    }
+  }
+  return -1
+}

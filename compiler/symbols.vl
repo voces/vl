@@ -31,6 +31,7 @@ import {
   loopVarName,
   nodeAt,
   nodeChildren,
+  nodeChildrenPush,
   ovSiteSetOf,
   ufcsAliasInScope,
   ufcsModOfNode,
@@ -169,11 +170,128 @@ export function identDeclOf(ix: i32) {
   return identDeclIx[ix]
 }
 
+// The lazy check's mask (lazy-check.md): per node, 1 plus the top-level function whose pruned body
+// holds it, or 0. A node minted after the mask answers for the node it copies.
+let astPruned: i32[] = []
+let astPrunedAny = false
+
+// Marks every node of the body of each function declaration in `decls` pruned.
+export function nodesPrune(decls: i32[]) {
+  if astPruned.length < P.nodes.length {
+    astPruned = __array_new_default__(P.nodes.length)
+  }
+  const todo: i32[] = []
+  for d in decls {
+    const fd = nodeAt(d)
+    if fd is FuncDecl && fd.fnBody >= 0 {
+      astPrunedAny = true
+      todo.push(fd.fnBody)
+      while todo.length > 0 {
+        const at = todo.pop()
+        if at >= 0 && at < astPruned.length && astPruned[at] == 0 {
+          astPruned[at] = d + 1
+          nodeChildrenPush(at, todo)
+        }
+      }
+    }
+  }
+  return 0
+}
+
+// The top-level function whose pruned body holds node `ix`, following a copy to its origin, or -1.
+export function nodePrunedOwner(ix: i32): i32 {
+  if !astPrunedAny || ix < 0 { return -1 }
+  let at = ix
+  let n = 0
+  while at >= astPruned.length && n < 64 {
+    const t = instTemplateOf(at)
+    at = if t >= 0 { t } else { nodeSrcOf(at) }
+    if at < 0 { return -1 }
+    n = n + 1
+  }
+  if at >= astPruned.length { return -1 }
+  return astPruned[at] - 1
+}
+
+// The top-level bindings whose type comes from their uses (statements.md S2.2), the candidates a
+// kept read makes demand every body that writes or delivers them.
+let pruneUseLets: {[i32]: boolean} = Map()
+export function pruneUseLetsSet(lets: i32[]) {
+  pruneUseLets = Map()
+  for l in lets { pruneUseLets[l] = true }
+  return 0
+}
+export function pruneUseLet(d: i32): boolean { return pruneUseLets[d] ?? false }
+
+// Clears the mask for a new compile.
+export function nodePruneReset() {
+  astPruned = []
+  astPrunedAny = false
+  pruneUseLets = Map()
+  return 0
+}
+
+// Whether any body is pruned in this compile.
+export function prunedAny(): boolean { return astPrunedAny }
+
+// Whether node `ix` lies in a pruned body.
+export function nodePruned(ix: i32): boolean { return nodePrunedOwner(ix) >= 0 }
+
+// Whether declaration `d` is a function whose body is pruned.
+export function declBodyPruned(d: i32): boolean {
+  if !astPrunedAny || d < 0 || d >= P.nodes.length { return false }
+  const fd = nodeAt(d)
+  return fd is FuncDecl && fd.fnBody >= 0 && nodePruned(fd.fnBody)
+}
+
+// Clears the pruned marks of function declaration `d`'s body.
+export function nodeUnprune(d: i32) {
+  const fd = nodeAt(d)
+  if !(fd is FuncDecl) || fd.fnBody < 0 { return 0 }
+  const todo: i32[] = [fd.fnBody]
+  while todo.length > 0 {
+    const at = todo.pop()
+    if at >= 0 && at < astPruned.length && astPruned[at] != 0 {
+      astPruned[at] = 0
+      nodeChildrenPush(at, todo)
+    }
+  }
+  return 0
+}
+
+// The functions among `decls` whose bodies are pruned, their names joined, or "".
+export function prunedNames(decls: i32[]): string {
+  let out = ""
+  for d in decls {
+    if declBodyPruned(d) {
+      const fd = nodeAt(d)
+      if out != "" { out = out + "`, `" }
+      out = out + if fd is FuncDecl { fd.fnName } else { "<node>" }
+    }
+  }
+  return out
+}
+
+// The demand the checker installs (`lazy_check.vl:lazyDemandAt`): site `site` refers to `decl`.
+function siteDemandNone(_site: i32, _decl: i32): i32 { return 0 }
+let siteDemandFn: (site: i32, decl: i32) => i32 = siteDemandNone
+export function siteDemandSet(f: (site: i32, decl: i32) => i32) {
+  return siteDemandFn = f
+}
+
+// The one writer of a site's reference to a declaration (lazy-check.md): every table that maps a
+// site to a declaration records through it, so a kept site's reference demands a pruned body.
+export function siteDeclRecord(site: i32, decl: i32) {
+  if astPrunedAny && site >= 0 && decl >= 0 { siteDemandFn(site, decl) }
+  return 0
+}
+
 // Record that `Ident` `ix` resolves to declaration `declIx`.
 export function identSet(ix: i32, declIx: i32) {
   if ix < 0 { return 0 }
   while identDeclIx.length <= ix { identDeclIx.push(-1) }
   identDeclIx[ix] = declIx
+  siteDeclRecord(ix, declIx)
   if identAuditPass > 0 {
     while identWritePass.length <= ix { identWritePass.push(0) }
     identWritePass[ix] = identAuditPass
@@ -430,6 +548,7 @@ export function memberDeclSet(callIx: i32, declIx: i32) {
 // `memberDeclSet` with the method `fnIx` already known, as a copy carries it.
 function memberRecord(callIx: i32, declIx: i32, fnIx: i32) {
   if callIx < 0 || callIx >= P.nodes.length { return 0 }
+  siteDeclRecord(callIx, declIx)
   let r = memberSlotRow(callIx)
   if r < 0 {
     r = memberDecl.length

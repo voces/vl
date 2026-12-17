@@ -402,7 +402,11 @@ import {
 // index, so a reused index would read the previous program's answer), and three of
 // the eight in-place name writers (the module merge's renames below).
 import {
+  nodePruneReset,
   nodeSrcOf,
+  nodesPrune,
+  pruneUseLetsSet,
+  prunedAny,
   sidArrGet,
   sidArrPut,
   sidLookup,
@@ -411,6 +415,7 @@ import {
   sidOf,
   sidReset,
 } from "./symbols"
+import { reachFirstUnreached } from "./emit_reach_first"
 import {
   checkProgram,
   expInfSetEntryStd,
@@ -6047,6 +6052,8 @@ function modCompile(emit: i32): i32 {
   if banking && !skMute { keep = skPlan(roots, parsedToks) }
   const merged = modMergeRoots(roots, keep)
   modLastMerged = merged
+  nodePruneReset()
+  if !entryIsStdModule() { lazyStartSet(roots, merged) }
   csPreMintLocs()
   expInfSetEntryStd(entryIsStdModule())
   expInfSetReExports(reExpTarget, reExpName)
@@ -6091,6 +6098,41 @@ function modCompile(emit: i32): i32 {
     emitNameSection()
     emitSrcSection()
   }
+  return 0
+}
+
+// The lazy check's starting set (lazy-check.md): a `std:` module's function body that a reach over
+// the parse tree, rooted at every other module's statements and every std statement that is not
+// a function, leaves out is pruned. A miss costs time: the checker's demand unprunes what a kept
+// site refers to.
+function lazyStartSet(roots: i32[], merged: i32) {
+  const m = nodeAt(merged)
+  if !(m is Program) { return 0 }
+  const isStd: {[i32]: boolean} = Map()
+  let o = 0
+  while o < modOrder.length && o < roots.length {
+    if modIsStdSpec(modKeys[modOrder[o]]) {
+      const r = nodeAt(roots[o])
+      if r is Program {
+        for st in r.progStmts { isStd[st] = true }
+      }
+    }
+    o = o + 1
+  }
+  if isStd.length == 0 { return 0 }
+  const reachRoots: {[i32]: boolean} = Map()
+  const useLets: i32[] = []
+  for st in m.progStmts {
+    const nd = nodeAt(st)
+    if !isStd.has(st) || !(nd is FuncDecl) { reachRoots[st] = true }
+    if nd is LetDecl && nd.letType < 0 { useLets.push(st) }
+  }
+  const pruned: i32[] = []
+  for d in reachFirstUnreached(m.progStmts, reachRoots) {
+    if isStd.has(d) { pruned.push(d) }
+  }
+  pruneUseLetsSet(useLets)
+  nodesPrune(pruned)
   return 0
 }
 
@@ -7841,6 +7883,8 @@ function wiServe(): boolean {
 // After a whole module check with no parse errors: bank every pending target the graph holds
 // as a module other than the entry, when `wiGuard` finds its own check could not differ.
 function wiBankWhole(roots: i32[]): i32 {
+  // A module checked with a pruned body is not banked: its facts depend on the importer's reach.
+  if prunedAny() { return 0 }
   wiDirtyNow = T.diags.length > 0
   wiDiagMods = []
   const placed = !wiDirtyNow || wiDiagsPlaced()

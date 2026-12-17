@@ -8,6 +8,8 @@ import { declTyOf } from "./check_nar_store"
 import { ckDeclIx } from "./check_cursor"
 import { i32ListHas, strListHas } from "./listutil"
 import { declFnAliasSet, fnSettleLiveSet } from "./check_scopes"
+import { lazyDrainNext, lazySkipNote } from "./lazy_check"
+import { declBodyPruned } from "./symbols"
 import { exprIsCollCtorCall } from "./check_list_origin"
 import { globalInitRecordsFnSetsSet } from "./check_elab_cap"
 import {
@@ -395,6 +397,17 @@ export function checkProgramNode(n: Program) {
     if !done[j] { progCheckCalleeFirst(stmts, j, stmtAt, onCycle, done, false) }
     j = j + 1
   }
+  // The drain: each body a demand unpruned after pass 2 skipped it is checked now, loudly; a
+  // drained body may demand more.
+  let dr = lazyDrainNext()
+  while dr >= 0 {
+    const k = stmtAt[dr] ?? -1
+    if k >= 0 {
+      done[k] = false
+      progCheckCalleeFirst(stmts, k, stmtAt, onCycle, done, false)
+    }
+    dr = lazyDrainNext()
+  }
   // Pass 2 has checked every body, so no later read settles one.
   fnSettleLiveSet(false)
   // A function whose return never resolved (a genuinely base-case-less recursive
@@ -431,6 +444,8 @@ function progCheckCalleeFirst(
   eagerIn: boolean,
 ) {
   done[j] = true
+  // A pruned body is skipped; a demand queues it, and the drain checks it.
+  if declBodyPruned(stmts[j]) { return lazySkipNote(stmts[j]) }
   const eager = eagerIn || !(nodeAt(stmts[j]) is FuncDecl)
   for d in weFnRefs(stmts[j], opDeclAfter(j, stmtAt, done)) {
     const k = stmtAt[d] ?? -1
