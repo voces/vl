@@ -52,9 +52,8 @@ define an instance.
   `compiler/emit_elab.vl:elabParentForAt` gives it from the demanding frame's chain. A call
   through a value that reaches such a declaration from a frame whose chain holds none (the value
   escaped its encloser, or was handed in) keys it under every frame the value is traced to have
-  been created at (`compiler/inst_made.vl:instMadeFramesOf`). A creation the flow does not trace
-  leaves the demand unkeyed, a listed gap. The frames are the class's, not the value's: every
-  creation that flows to the call in any order.
+  been created at (`compiler/inst_made.vl:instMadeFramesOf`): the class's frames, every creation
+  that flows to the call in any order.
 - **Arm names.** A type match's arm binds `infer` names the frame's body reads (T9.11). The
   template types an `infer` name `U` as a type variable of the frame named for its pattern row
   (`compiler/check_shape_record.vl:shapeInferName`, `U` with a `$b` suffix messages strip), so
@@ -1221,8 +1220,9 @@ template's type is not every instance's (legacy below), beside its co-producer
   reaches is neither judged nor built per encloser instance. Removed by a flow edge from each arm's
   value to the join, as a `let`'s write draws one.
 - A value delivered at an annotated function-typed parameter (`elabDemandFrom` with an argument
-  node) is not recorded with a call, so the nested declaration it reaches is keyed under no
-  encloser instance. Removed by recording that delivery with the call that receives the value.
+  node), or at a type-parameter-typed parameter and called in the receiver's instance, is not
+  recorded with a call, so the nested declaration it reaches is keyed under no encloser instance.
+  Removed by recording that delivery with the call that receives the value.
 - The creation frames are may-flow (The parent, above): a `let` reassigned between two makers, or a
   generic forwarder keyed once for both, keys the call under both, so T10.2 may judge a union no
   run forms. Removed when a call's frames are read per value, flow-sensitively.
