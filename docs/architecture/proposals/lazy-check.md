@@ -2,8 +2,12 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `lazy-check`
 
-**Status:** planned. The owner ruled it in (open-rulings.md "lazy-dependency-check"); the
-coordinator set its scope and ruled on-demand checking the design.
+**Status:** step 2's settling read is built (`compiler/check_calls.vl:fnSettle`), armed from
+pass 1.5 to the end of pass 2; a read after pass 2 does not settle, and is not yet an internal
+error. Three forward-inference arms remain for step C to delete: `check_call_bounds.vl`'s pending
+bound witness, `check_narrow_flow.vl`'s pending method below a write, and
+`check_relate_core.vl:setMemberInfer`'s hole result. The rest is planned. The owner ruled the feature in (open-rulings.md "lazy-dependency-check"); the coordinator
+set its scope and ruled on-demand checking the design.
 
 **Spec it would change:** [diagnostics.md D4.2](../../spec/diagnostics.md#d4-2) and
 [D4.7](../../spec/diagnostics.md#d4-7): a check reports its project's errors and the errors of the
@@ -59,18 +63,21 @@ never reaches.
   by its members, each already recorded, so no settle step demands.
 - **The demand:** when `siteDeclRecord`'s site is not pruned and its declaration's body is, it
   clears the body's mask and queues the declaration; a record made by the binder, before the
-  check, can do no more. Reading the type of an unannotated function declaration that no check
-  has reached yet (its return pending, or a hole result from the pre-pass) through the binding
-  field `layerTyOf` and `slotTyAt` share (`compiler/check_scopes.vl`, under `declTyOf`,
-  `moduleNameTyOf` and `narTyAtDepth`) unprunes and checks it first, unless it is on the inference
-  stack. A quiet read skips only the hole-result case, as the call path does today; a pending
-  return settles under any read, and the settle runs outside the quiet run's rollback mark, so
-  dropping the quiet run cannot discard the settled body's facts while its patched return stays. The per-reader forward-inference calls (`checkNodeHook` on a `-2`
-  return, the call path's arm, `checkHandedFns`) merge into that one read, for eager and lazy code
-  alike. A call reads its callee's type through it after the call has staged its argument holes,
-  the order the call path keeps today. The settling read saves and restores the checker's
-  per-body state, as `settleOne` does, and runs not quiet; a read after pass 2 that finds a
-  function still unchecked (the bank's interface hash included) is an internal error.
+  check, can do no more. From pass 1.5, reading the type of an unannotated function declaration
+  whose return is pending through the binding field `layerTyOf` and `slotTyAt` share
+  (`compiler/check_scopes.vl`, under `declTyOf`, `moduleNameTyOf` and `narTyAtDepth`) settles it
+  through `compiler/check_calls.vl:fnSettle` (unprunes and checks it first), unless it is on the
+  inference stack or its own check is in progress. A read that only plans the check order reads
+  through `layerTyPeek`, which settles nothing. A call holds the settle while it reads its callee and
+  settles after staging its argument holes, where a pre-pass hole result settles too. A function
+  read as a value settles its own instance copy through the same `fnSettle`. `checkHandedFns`
+  stays: it checks a handed-over body whose return is already known, which the demand covers
+  under the lazy check. A pending return settles under a quiet read too, at the reader's quietness.
+  Dropping the quiet run may drop the body's facts and, for a nested function, its return; the
+  body's facts come from a loud check, its statement in pass 2 for an eager body. The settle's
+  unprune and queue entry survive a dropped quiet run, and the drain checks every queued body
+  loudly, whatever record a quiet settle left. A read after pass 2 that finds a function still
+  unchecked (the bank's interface hash included) is an internal error.
   Recording a reference to a top-level binding whose type comes from its uses
   ([statements.md S2.2](../../spec/statements.md#s2-2)) demands every body holding any recorded
   reference to it, a write or a delivery, read from a reverse index of the site tables (the one the

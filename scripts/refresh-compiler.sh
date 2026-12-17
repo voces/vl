@@ -80,6 +80,27 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# Quiet by default: one line on success, the last 20 lines and the log's path on failure. `-v`
+# (or CI=true, whose logs are the record) keeps the full output.
+if [ -z "${REFRESH_INNER:-}" ]; then
+  quiet=1; fwd=()
+  for a in "$@"; do if [ "$a" = -v ]; then quiet=0; else fwd+=("$a"); fi; done
+  if [ -n "${CI:-}" ]; then quiet=0; fi
+  export REFRESH_INNER=1
+  if [ "$quiet" = 0 ]; then exec "$0" ${fwd[@]+"${fwd[@]}"}; fi
+  rlog="$(mktemp "${TMPDIR:-/tmp}/refresh-compiler.XXXXXX.log")"
+  t0=$SECONDS
+  if "$0" ${fwd[@]+"${fwd[@]}"} > "$rlog" 2>&1; then
+    echo "$(grep '^refreshed ' "$rlog" | tail -1 | sed -E 's/^(refreshed [^ ]+ \([0-9]+ bytes\)).*/\1/') in $((SECONDS - t0)) s (log $rlog)"
+    exit 0
+  else
+    rc=$?
+    tail -20 "$rlog"
+    echo "refresh-compiler: FAILED rc=$rc after $((SECONDS - t0)) s; full log $rlog" >&2
+    exit "$rc"
+  fi
+fi
+
 VL="${VL:-scripts/vl-host/target/release/vl}"
 # A host older than this tree's host sources fails the ladder or the provenance step on a missing
 # import, which would read as the seed's fault (scripts/lib/host-stamp.sh).
