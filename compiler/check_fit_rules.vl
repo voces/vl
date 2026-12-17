@@ -297,6 +297,7 @@ import {
   gRootStmts,
   njFnIx,
   njMayPart,
+  valueIsLitOnly,
 } from "./check_nj_join"
 import { calleeNamesDecl } from "./check_hand_back"
 import {
@@ -9159,7 +9160,8 @@ export function joinConvertsAfter(x: i32, dst: i32): boolean {
   return false
 }
 
-// The tails of value join `x` into `out`, through nested joins, `??` taking both operands.
+// The tails of value join `x` into `out`, through nested joins and blocks, `??` taking both
+// operands.
 function joinTailsOf(x: i32, out: i32[]) {
   const p = parenPeelIx(x)
   if p < 0 || p >= P.nodes.length { return 0 }
@@ -9169,7 +9171,7 @@ function joinTailsOf(x: i32, out: i32[]) {
     joinTailsOf(n.binRight, out)
     return 0
   }
-  if !(n is IfStmt) && !(n is MatchExpr) {
+  if !(n is IfStmt) && !(n is MatchExpr) && !(n is Block) {
     out.push(p)
     return 0
   }
@@ -9979,13 +9981,13 @@ export function listElemsTakeWant(
   return we
 }
 
-// Whether arm `arm`, typed `t`, is an `if` or `match` typed union `jw` itself: it delivered each
-// of its arms alone.
+// Whether arm `arm`, typed `t`, is an `if`, `match` or `??` typed union `jw` itself: it delivered
+// each of its arms alone.
 function armJoinAtUnion(arm: i32, t: i32, jw: i32): boolean {
   const tail = joinArmTail(arm)
   if tail < 0 || t < 0 || t == TY_NULL { return false }
   const n = nodeAt(tail)
-  return (n is IfStmt || n is MatchExpr) && tySame(nonNullTy(t), jw)
+  return deliveryJoins(tail) && tySame(nonNullTy(t), jw)
 }
 
 // Whether a non-null arm of `tys` is a member of union `jw` but not of `join`, or, at a join the
@@ -10068,8 +10070,8 @@ function litArmTakesNumber(arm: i32, join: i32, jw: i32): i32 {
 }
 
 // Banks the number of a join whose arms `arms` (typed `tys`) its union destination `jw` takes one
-// by one: the float join (`floatLitJoinTy`) of the tails no literal member takes (spec T3.6, T3.1),
-// an arm that is itself a join counted by its own tails, at each literal tail that takes it
+// by one: the float join (`floatLitJoinTy`) of the value tails no literal member takes (spec T3.6,
+// T3.1), an arm that is itself a join counted by its own tails, at each literal tail that takes it
 // (`litArmTakesNumber`); every delivery of that tail reads it (`joinNumOf`).
 function joinNumberBank(arms: i32[], tys: i32[], jw: i32) {
   const es: i32[] = []
@@ -10091,17 +10093,37 @@ function joinBankNumber(arms: i32[], tys: i32[], jw: i32, es: i32[]): i32 {
   let i = 0
   while i < arms.length && i < tys.length {
     const tail = joinArmTail(arms[i])
-    const lv = valueTailLeaves(arms[i])
+    const lv: i32[] = []
+    joinTailsOf(arms[i], lv)
     const own = lv.length == 1 && lv[0] == tail
     for lf in if own { [tail] } else { lv } {
-      if lf >= 0 && !litOnOwnMember(u, lf) {
+      const lt = numberPartOf(if own { tys[i] } else { nodeTyOf(lf) })
+      if lf >= 0
+        && (numLitTailsOnly(lf) || isNumericPrimTy(lt))
+        && !litOnOwnMember(u, lf) {
         es.push(lf)
-        ts.push(if own { tys[i] } else { nodeTyOf(lf) })
+        ts.push(lt)
       }
     }
     i = i + 1
   }
   return floatLitJoinTy(es, ts)
+}
+
+// The one number a tail typed `t` can deliver: `t`, or its only numeric member, since its `null`
+// or other members land at their own (spec T3.6); `t` where it holds none or several.
+function numberPartOf(t: i32): i32 {
+  if t < 0 || isNumericPrimTy(t) { return t }
+  const ms: i32[] = []
+  flattenVariantsInto(t, ms)
+  let num = -1
+  for m in ms {
+    if isNumericPrimTy(m) {
+      if num >= 0 { return t }
+      num = m
+    }
+  }
+  return if num >= 0 { num } else { t }
 }
 
 // Whether an arm of `arms` is a typed value, not a number literal or a join of them
@@ -10168,6 +10190,17 @@ export function joinArmsDeliveredAlone(j: i32): boolean {
     if armLandsApart(jw, jm, lf, nodeTyOf(lf)) { return true }
   }
   return false
+}
+
+// Whether the value `if` or `match` at `j` with arms `arms` keeps the `f32` an inner join typed an
+// arm at, rather than reading it at `f64` (`f32ArmPlainTy`): its destination takes each arm
+// itself (`joinArmsDeliveredAlone`), or no arm is literal-only, so no literal widens it (spec T3.6).
+export function joinKeepsArmF32(j: i32, arms: i32[]): boolean {
+  if joinArmsDeliveredAlone(j) { return true }
+  for a in arms {
+    if valueIsLitOnly(a) { return false }
+  }
+  return true
 }
 
 // Whether `t`, or every member of it as a union, is one of `ms` by sealed identity.
