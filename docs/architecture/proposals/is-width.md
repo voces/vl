@@ -4,7 +4,7 @@
 
 **Status:** building. Built: the producer, the checker's readers, and over a box the run-time tag
 test; for brands, the relation and the decided rungs' veto. Step 3, below, lists what stays
-bounded: a list of records only partly in the set read outside a box, `match` and `as` over a
+bounded: `match` and `as` over a
 union mixing covered arms with the one a field test admits, a record brand beside a
 same-representation record at the run-time tag ladder, and the known-arm refusal of an `is` at an
 instance and of a disjoint target.
@@ -21,6 +21,21 @@ narrows to itself, never to the pattern. A list pattern `A[]` covers a list memb
 **Invariant (literal sets).** Whether `x is L`, for an integer literal set `L`, holds for a member
 is `numLitByValueMembers` over `x`'s type at the test, at an instance as at the template, whatever
 storage the value arrives in.
+
+**Invariant (lists stored apart).** `xs is L[]`, through any number of list layers, over a list whose element storage
+differs from `L`'s base (another numeric or packed width, a float, or strings against a literal
+set) answers by a loop over every element read at its stored width, wherever it is reached: a list
+layer, a union arm, a record field or a map value. `listArmFitAcrossReps` is the one producer: it peels the layers both types share and
+names the fit at the innermost list. Its readers are the member fit, the shape check, the union-arm
+plan with its arm-tag test, the list-fit lowering, and the narrowing, whose then arm keeps each
+union member that may pass at its own type. Through a record field, a map value or a union
+element the producer is read by `tyFitKind` (so by every reader of the field fit, the union-arm
+plans included) and by the member fit's element rule, and the check mints the content loop
+(`contentFitBuild`) that answers a list or map whose elements only partly fit; a `null` beside a
+container in the tested type splits at check into `x is null || x is X`. Gaps: a list of
+union-boxed elements; a test at a generic instance, since the template mints no content loop
+and its instance does not mint one either; and a container the operand partly fits beside a
+non-null kind, which is not split.
 
 **Invariant (known arm).** Over a closed operand, `is T`, `as T` and a `match` pattern `T` are
 refused at check wherever a record member of `T`, not kept apart by a brand, names every field of
@@ -41,7 +56,9 @@ An `is`, an `as`, a narrowing and a `match` that disagree about which arms are `
 narrowing that lets a place do what its own type forbids, such as a write through a read-only view. A
 value that crosses a brand through `is` at an instance, where the written-out test refuses it.
 An integer literal-set test answered by a value's storage type or a box's declared arms rather
-than the operand's type at the test. A record test or cast
+than the operand's type at the test. A test of a value held at a storage apart from the
+pattern, answered by its static type rather than its contents, at any position it is reached
+through. A record test or cast
 answered by a stored tag for a target that widens an arm (partial: an `is`
 over a hole or type-parameter operand at its instance, and a disjoint target, are not refused).
 
@@ -197,10 +214,6 @@ the same rows. A template and each instance over a box answer alike.
 - `isTestMemberAnswer` answers "no" for a member the pattern widens (a downward test), as an
   unboxed record's row does: a downward test is not yet never, since a flow join may name a
   narrower arm than the box holds;
-- a list of records whose elements are only partly in the pattern element's set, by a literal
-  field, has no per-element field test outside a box (`compiler/wasmEmit.vl:emitListRecArmFit`
-  reads a box's record-list arm only), so a lone list is refused at emit, and `tyTestMemberFit`
-  relates two such lists of different field-name sets as none;
 - a list whose element is a union or nullable of records (`({ a, b } | null)[] is ({ a } | null)[]`)
   and a map of wider records (`{[string]: { a, b }} is {[string]: { a }}`) are not covered
   (`listElemCovered` reads a record element, through nested lists, only), so the test answers

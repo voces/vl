@@ -6298,8 +6298,13 @@ function monoBindExplicitTyArgs(
   return 0
 }
 
-// Adds binding `tp` = `sp`, of type `t` (-1 for none), to the pending key suffix `monoKeyExtra`.
+// Adds binding `tp` = `sp`, of type `t` (-1 for none), to the pending key suffix `monoKeyExtra`,
+// and a closed `t` to the explicit bindings where `tp` has none there.
 function monoKeyExtraAdd(tp: string, t: i32, sp: string) {
+  if t >= 0 && !tyHasTyVar(t) && !strListHas(monoExplicitBN, tp) {
+    monoExplicitBN.push(tp)
+    monoExplicitBT.push(t)
+  }
   monoKeyExtra = monoKeyExtra + tp + "=" + sp + ";"
   monoKeyExtraN.push(tp)
   monoKeyExtraT.push(t)
@@ -6451,10 +6456,6 @@ function monoBindSeededTyParams(
       tvN.push(tp)
       tvV.push(nm)
       monoTvTyLast(tvN, tvT, t)
-      if t >= 0 && !strListHas(monoExplicitBN, tp) {
-        monoExplicitBN.push(tp)
-        monoExplicitBT.push(t)
-      }
       monoKeyExtraAdd(tp, t, nm)
     }
   }
@@ -6492,10 +6493,6 @@ function monoBindTyParamElab(
   // default where it binds, whose rep `never` takes inside a list or record (D15530).
   tvV.push(if eb == TY_NEVER { dn } else { sp })
   monoTvTyLast(tvN, tvT, eb)
-  if eb >= 0 && !strListHas(monoExplicitBN, tp) {
-    monoExplicitBN.push(tp)
-    monoExplicitBT.push(eb)
-  }
   monoKeyExtraAdd(tp, eb, sp)
   return 0
 }
@@ -10132,14 +10129,18 @@ function monoMakeInstanceGo(
     const lamTop = if callKey < 0 && monoCadIsLam(monoOrigNode[origFe]) { elabWalkTop() } else { -1 }
     // A function delivered as a value is keyed, call and value alike, by the elaboration's key for
     // the instance (architecture-target §3.4, the value half); one with none keeps mono's spelling.
-    const valueKey = if callKey < 0 && lamTop < 0 && (valueHalf || tplCall < 0) { instKeyValueTime(tplCall, calleeIx, monoOrigNode[origFe], pinTys) } else { -1 }
+    // The result the build's bindings give, which keys a value read as its parameters do where
+    // it is closed (T8.3).
+    const own = topFnOwnerOf(monoOrigNode[origFe])
+    const resPin = if fn.fnRet < 0 { -1 } else { substTyDeepOf(nodeTyIxOf(fn.fnRet), tvN, monoBuild.bindT, own) }
+    const valueKey = if callKey < 0 && lamTop < 0 && (valueHalf || tplCall < 0) { instKeyValueTime(tplCall, calleeIx, monoOrigNode[origFe], pinTys, resPin) } else { -1 }
     // A lambda built inside an instance binds at the elaboration's key for it there.
     const lamKey = if lamTop >= 0 { elabLamKeyOf(monoOrigNode[origFe]) } else { -1 }
     // Where nothing keys the build, the instance whose closed signature its pins are binds it: an
     // un-annotated function's, else a generic's at those parameter types (a value read out of a
     // container, which no delivery keys).
-    const holePinKey = if callKey < 0 && valueKey < 0 && lamKey < 0 { elabHoleKeyAtPins(monoOrigNode[origFe], pinTys) } else { -1 }
-    const pinKey = if callKey < 0 && valueKey < 0 && lamKey < 0 && holePinKey < 0 { elabMemberKeyAtTys(pinTys, monoOrigNode[origFe]) } else { holePinKey }
+    const holePinKey = if callKey < 0 && valueKey < 0 && lamKey < 0 { elabHoleKeyAtPins(monoOrigNode[origFe], pinTys, resPin) } else { -1 }
+    const pinKey = if callKey < 0 && valueKey < 0 && lamKey < 0 && holePinKey < 0 { elabMemberKeyAtTys(pinTys, resPin, monoOrigNode[origFe]) } else { holePinKey }
     // Else a declaration the checker closed has one type, its signature, which binds the build
     // where every pin is that signature's parameter.
     const closedSig = if callKey < 0 && lamTop < 0 && valueKey < 0 && pinKey < 0 { elabClosedSigAtPins(monoOrigNode[origFe], pinTys) } else { -1 }
@@ -10726,6 +10727,13 @@ function monoInstanceForReq(
         req.retWidenTy = want
       }
     }
+    // The destination's result binds what no parameter did, as `bindGenAtSig` does (T8.3), and keys
+    // the instance as a written type argument would, since no pin tells such instances apart.
+    const dr = monoFnTyRet(expTy)
+    const rb = tvN.length
+    const fr = if fn.fnRet >= 0 && dr >= 0 && !tyHasTyVar(dr) && !tyHasHole(dr) { nodeTyIxOf(fn.fnRet) } else { -1 }
+    monoBindArenaFullTys(fr, dr, fn.fnTyParams, tvN, tvV, tvT)
+    for q in rb until tvN.length { monoKeyExtraAdd(tvN[q], tvT[q], tvV[q]) }
     // A type parameter the boundary binds nothing defaults as at an inferred call, so the
     // binding's instance is the direct call's.
     monoDefaultUnboundTyParams(
@@ -18486,10 +18494,9 @@ function monoCoerceListCbArg(n: Call, ix: i32, ctx: i32): i32 {
     ]
     // The instance the elaboration keyed for this read at the set's type, not a second at its rep.
     const req = instReqAt(-1)
-    req.demandKey = instKeyValueTime(-1, ax, monoOrigNode[gfe], [tyElemOf(lt)])
-    if monoInstanceForReq(req, gfe, pn, ax, ft, qs, [tyElemOf(lt)]) < 0 {
-      return -1
-    }
+    const elt = tyElemOf(lt)
+    req.demandKey = instKeyValueTime(-1, ax, monoOrigNode[gfe], [elt], -1)
+    if monoInstanceForReq(req, gfe, pn, ax, ft, qs, [elt]) < 0 { return -1 }
   } else {
     if monoCoerceFnValueName(a, ctx, ft) < 0 { return -1 }
   }
@@ -21451,7 +21458,7 @@ function monoBundleNamedPin(
   for sg in sigs {
     const sf = tyAt(sg)
     if tyHasTyVar(sg) || !(sf is TyFunc) { return 1 }
-    if !nested && elabMemberKeyAt(d, sf.fnParamTypes) < 0 {
+    if !nested && elabMemberKeyAt(d, sf.fnParamTypes, -1) < 0 {
       return emitFailAt(
         "emitProgram: monomorphize: a generic handed as a bundle has no instance at one of its "
           + "signatures",

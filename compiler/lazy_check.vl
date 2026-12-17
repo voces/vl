@@ -2,9 +2,11 @@
 // reference to a function whose body is pruned unprunes and queues it, and replays every reference
 // already recorded inside it; pass 2 skips a pruned body, and the drain checks each queued body
 // pass 2 skipped. Does not import the checker.
+import { i32ListHas } from "./listutil"
 import {
   BinExpr,
   Call,
+  FuncDecl,
   Index,
   Member,
   P,
@@ -15,6 +17,8 @@ import {
 } from "./ast"
 import {
   declBodyPruned,
+  declHeld,
+  heldDecls,
   identDeclOf,
   memberDeclOf,
   nodePrunedOwner,
@@ -35,6 +39,16 @@ let lazyUseRead: {[i32]: boolean} = Map()
 // The bodies unpruned whose recorded references are still to replay.
 let lazyPending: i32[] = []
 let lazyBusy = false
+// Per function whose union instances may leave arms unreached, the sites in its body held back
+// from demand, each site's declarations, and the kept sites that refer to the function.
+let lazyHeld: {[i32]: i32[]} = Map()
+let lazyHeldDecls: {[i32]: i32[]} = Map()
+// The shared empty list of a held site that refers to nothing yet; never pushed to.
+const lazyHeldNone: i32[] = []
+let lazyHeldUses: {[i32]: i32[]} = Map()
+// Settles the held references once the queue empties; whether it released any (`unionBankSettle`).
+export let lazyHeldSettleFn: () => boolean = lazyHeldSettleNone
+function lazyHeldSettleNone(): boolean { return false }
 
 // Clears the queue for a new walk and installs the demand behind `siteDeclRecord`.
 export function lazyReset() {
@@ -44,6 +58,10 @@ export function lazyReset() {
   lazyUseRead = Map()
   lazyPending = []
   lazyBusy = false
+  lazyHeld = Map()
+  lazyHeldDecls = Map()
+  lazyHeldUses = Map()
+  for d in heldDecls() { lazyHoldBody(d) }
   lazyWriters = Map()
   lazyWritersBuilt = false
   siteDemandSet(lazyDemandAt)
@@ -60,13 +78,69 @@ function lazyDemandAt(site: i32, decl: i32): i32 {
     if lazyUseRead[decl] ?? false { lazyDemand(owner) }
     return 0
   }
+  const held = lazyHeldDecls.get(site)
+  if held != null && nodeAt(decl) is FuncDecl {
+    if held.length == 0 { lazyHeldDecls[site] = [decl] }
+    else if !i32ListHas(held, decl) { held.push(decl) }
+    return 0
+  }
   if pruneUseLet(decl) && !(lazyUseRead[decl] ?? false) {
     lazyUseRead[decl] = true
     if !lazyWritersBuilt { lazyWritersBuild() }
     for o in lazyWriters[decl] ?? [] { lazyDemand(o) }
   }
   if declBodyPruned(decl) { lazyDemand(decl) }
+  const uses = lazyHeldUses.get(decl)
+  if uses != null && !i32ListHas(uses, site) { uses.push(site) }
   return 0
+}
+
+// Holds the references to functions in function `d`'s body until its uses settle
+// (`lazyHeldSettleFn`): from the start for a kept one (`nodesHold`), else when it is demanded.
+function lazyHoldBody(d: i32) {
+  const body = prunableOf(d)
+  if body < 0 || lazyHeld.has(d) { return 0 }
+  const sites: i32[] = []
+  const todo: i32[] = [body]
+  while todo.length > 0 {
+    const at = todo.pop()
+    if at < 0 || at >= P.nodes.length || lazyHeldDecls.has(at) { continue }
+    sites.push(at)
+    lazyHeldDecls[at] = lazyHeldNone
+    nodeChildrenPush(at, todo)
+  }
+  lazyHeld[d] = sites
+  lazyHeldUses[d] = []
+  return 0
+}
+
+// The functions some of whose body's references are held, and the kept sites that refer to `d`.
+// Whether node `at` is in a function body whose references are still held.
+export function lazyHeldAt(at: i32): boolean { return lazyHeldDecls.has(at) }
+export function lazyHeldFns(): i32[] { return lazyHeld.keys() }
+export function lazyHeldUsesOf(d: i32): i32[] { return lazyHeldUses[d] ?? [] }
+
+// Demands every reference held in function `d`'s body at a site outside `dead`; true when it demanded any.
+export function lazyRelease(d: i32, dead: {[i32]: boolean}): boolean {
+  const sites = lazyHeld.get(d)
+  if sites == null { return false }
+  const keep: i32[] = []
+  const go: i32[] = []
+  for s in sites {
+    if dead[s] ?? false { keep.push(s) } else { go.push(s) }
+  }
+  if keep.length == 0 {
+    lazyHeld.delete(d)
+    lazyHeldUses.delete(d)
+  } else {
+    lazyHeld[d] = keep
+  }
+  for s in go {
+    const ds = lazyHeldDecls[s] ?? []
+    lazyHeldDecls.delete(s)
+    for x in ds { lazyDemandAt(s, x) }
+  }
+  return go.length > 0
 }
 
 // Per use-typed binding, the pruned functions whose bodies can decide it: any reference to a `let`,
@@ -135,6 +209,7 @@ function pathRoot(ix: i32): i32 {
 export function lazyDemand(d: i32) {
   if !declBodyPruned(d) { return 0 }
   nodeUnprune(d)
+  if declHeld(d) { lazyHoldBody(d) }
   lazyQueue.push(d)
   lazyPending.push(d)
   if lazyBusy { return 0 }
@@ -173,13 +248,15 @@ export function lazySettleTake(d: i32): boolean {
 
 // The next demanded body pass 2 skipped, which the drain checks now, or -1.
 export function lazyDrainNext(): i32 {
-  while lazyDrainAt < lazyQueue.length {
-    const d = lazyQueue[lazyDrainAt]
-    lazyDrainAt = lazyDrainAt + 1
-    if lazySkipped[d] ?? false {
-      lazySkipped.delete(d)
-      return d
+  while true {
+    while lazyDrainAt < lazyQueue.length {
+      const d = lazyQueue[lazyDrainAt]
+      lazyDrainAt = lazyDrainAt + 1
+      if lazySkipped[d] ?? false {
+        lazySkipped.delete(d)
+        return d
+      }
     }
+    if lazyHeld.length == 0 || !lazyHeldSettleFn() { return -1 }
   }
-  return -1
 }

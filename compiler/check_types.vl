@@ -594,6 +594,10 @@ export let gaAppFinite: i32[] = []
 // over the same `Ty` payload, so only `assignable`/`tyEq` and the operator rule consult the column.
 export let nwDeclNames: string[] = []
 
+// The brands that are `flat` types: identified by declaration, yet delivered to a plain record
+// as any record is (spec T4.8).
+export let nwFlatNames: string[] = []
+
 export let nwTyIxs: i32[] = []
 
 export let nwNames: string[] = []
@@ -3057,6 +3061,31 @@ export function nomNameOfTy(ix: i32) {
   return ""
 }
 
+// Whether brand `name` is a `flat` type's.
+export function flatBrandName(name: string): boolean {
+  if name == "" { return false }
+  for f in nwFlatNames {
+    if f == name { return true }
+  }
+  return false
+}
+
+// Whether a value branded `src` ("" for none) is delivered where brand `dst` is expected: the
+// same brand, or a `flat` brand reaching an unbranded type (T4.8).
+export function brandReaches(src: string, dst: string): boolean {
+  return src == dst || (dst == "" && flatBrandName(src))
+}
+
+// Whether brands `a` and `b` keep two types apart: neither reaches the other.
+export function brandsApart(a: string, b: string): boolean {
+  return !brandReaches(a, b) && !brandReaches(b, a)
+}
+
+// Whether `name` is a `new` type's brand: one no unbranded type stands in for.
+export function newBrandName(name: string): boolean {
+  return name != "" && !flatBrandName(name)
+}
+
 // The arena index of the brand named `name`, or -1.
 export function nomTyOfName(name: string): i32 {
   let i = 0
@@ -4822,12 +4851,17 @@ function tyListLeafIsStrLitUnion(ty: i32): boolean {
   return tyIsLitUnion(cur)
 }
 
-// How list arm `a` fits list type `chk` stored apart: 1 always (string literals tested as
-// `string[]`), 2 when every element is a member (a `string[]` tested as string literals, D4779),
-// 3 likewise for a `u8[]`, `i64[]`, `f32[]` or `f64[]` against numeric literals (D16970), else 0.
+// How list arm `a` fits list type `chk` stored apart, at the innermost list both nest to: 1
+// always (string literals tested as `string[]`), 2 when every element is a member (a `string[]`
+// tested as string literals, D4779), 3 likewise for a list of another numeric or storage width
+// against numeric literals (D16970), else 0.
 export function listArmFitAcrossReps(a: i32, chk: i32): i32 {
-  const ae = tyArrayElemIx(a)
-  const ce = tyArrayElemIx(chk)
+  let ae = tyArrayElemIx(a)
+  let ce = tyArrayElemIx(chk)
+  while tyArrayElemIx(ae) >= 0 && tyArrayElemIx(ce) >= 0 {
+    ae = tyArrayElemIx(ae)
+    ce = tyArrayElemIx(ce)
+  }
   if ae < 0 || ce < 0 { return 0 }
   if tyIsLitUnion(ae) && tyIsPrimNamed(ce, "string") { return 1 }
   if tyIsPrimNamed(ae, "string") && tyIsLitUnion(ce) { return 2 }
@@ -4838,6 +4872,9 @@ export function listArmFitAcrossReps(a: i32, chk: i32): i32 {
 // Whether list element type `e` is a scalar whose list keeps its own rep apart from `i32`'s.
 function listArmWideNum(e: i32): boolean {
   return tyIsPrimNamed(e, "u8")
+    || tyIsPrimNamed(e, "i8")
+    || tyIsPrimNamed(e, "u16")
+    || tyIsPrimNamed(e, "i16")
     || tyIsPrimNamed(e, "i64")
     || tyIsPrimNamed(e, "f32")
     || tyIsPrimNamed(e, "f64")

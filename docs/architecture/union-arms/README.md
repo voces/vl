@@ -145,13 +145,17 @@ member, and the union then never holds a value.
 - **Member choice** (which member a value lands in, spec T3.1): the checker's, recorded on the
   value and read by the emitter's boxing. Every delivery into a union takes its member from the
   one chooser, over the value's delivered type, whose number is the column its innermost join
-  wrote. The list literal's own ranking is a second chooser still, which the list step deletes onto
-  `writeMemberTy`: `listLitNearestArm`, `listNearestMember`, `listElemNearer`, the first picks of
-  its modes and of `listLitExactMember`. For a list literal it is
-  `compiler/check_fit_rules.vl:listLitNearestArm` (`listLitNearestMember` over a member list):
-  the member whose element each element has, else the nearest each fits, a lossless widening
-  before a further one and an integer before a float. `listLitUnionArm` and
-  `compiler/check_assignable.vl`'s `assignableArrLitUnion` and `listArmOfUnionFit` all read it.
+  wrote. A list literal's member is the one its elements select through that chooser
+  (`compiler/check_fit_rules.vl:listLitChoice`: the only list member it fits, else the one its own
+  type is, else the one every element lands its element type on; where it fits none by its
+  elements, the only one it adapts into), refused where several fit and none is selected;
+  `listLitUnionArm`, `listLitMemberOf` and `compiler/check_assignable.vl`'s `assignableArrLitUnion`
+  and `listArmOfUnionFit` read it, and none falls back to declaration order. A function value
+  takes the one function member its type converts to (`compiler/check_assignable.vl:fnUnionArmChoice`).
+  A lambda literal's un-annotated parameters are typed, once its annotated ones resolve, from the
+  one member its annotated parameters and annotated result select
+  (`compiler/check_fn_decl.vl:lamParamsFromArm`, over `compiler/check_fit_rules.vl:fnArmsTaking`); where several fit and a
+  parameter is left a hole it is refused (T8.3), at every delivery.
   For any other written value it is `compiler/check_relate_core.vl:writeMemberTy`, which the
   [narrow](../proposals/narrow.md) write producer reads. An integer literal lands on the member
   holding it before any widening, a nested or literal union included (`memberHoldsTy`). The scalar

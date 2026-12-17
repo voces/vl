@@ -318,6 +318,7 @@ import {
   RLK_REF_LIST,
   RLK_STRUCT,
   RLK_STR_LIST,
+  RLK_U8_LIST,
   RLK_V128_LIST,
   V128_LIST_KIND,
   VKind,
@@ -339,6 +340,7 @@ import {
   mvValKindAt,
   pkKindOfRow,
   pkRowOfKind,
+  pkRowOfPrim,
   pkTwinCodeOfRow,
   rlElemNullable,
   rlElemTyIx,
@@ -1036,6 +1038,11 @@ export function listIsAcrossRepsPlan(
       const slots: i32[] = []
       // A wide numeric arm's element loop reads the arm's own list, so the plan keeps its type.
       if k == LIST_ARM_WIDE { slots.push(a) }
+      // A nested arm read across reps is walked through its ref-list rows.
+      if (k == LIST_ARM_WIDE || k == LIST_ARM_STRS)
+        && !acrossArmSlots(a, chk, k, slots) {
+        return false
+      }
       // A record-list arm fits when each record does, by its fields (D16989).
       if k == 0 && recListArmFits(a, chk) {
         const rs = unMemRefArrArmSlot(a)
@@ -1144,7 +1151,9 @@ const LIST_ARM_STRS = 2
 function listArmSharedTagFit(a: i32, chk: i32, slots: i32[]): i32 {
   if tyIsLitUnion(listLeafTyOf(chk)) {
     const d = atomLeafListDepthOfTy(chk)
-    if d >= 0 && atomLeafListDepthOfTy(a) == d && atomArmSlots(a, d, slots) {
+    if d >= 0
+      && atomLeafListDepthOfTy(a) == d
+      && atomArmSlots(a, d, RLK_I32_LIST, slots) {
       return LIST_ARM_ATOMS
     }
   }
@@ -1152,7 +1161,9 @@ function listArmSharedTagFit(a: i32, chk: i32, slots: i32[]): i32 {
     return LIST_ARM_NULLS
   }
   const nd = listArmNumsDepth(a, chk)
-  if nd >= 0 && atomArmSlots(a, nd, slots) { return LIST_ARM_NUMS }
+  if nd >= 0 && atomArmSlots(a, nd, RLK_I32_LIST, slots) {
+    return LIST_ARM_NUMS
+  }
   if listArmIsNullableStrs(a, chk) { return LIST_ARM_NONNULL }
   return 0
 }
@@ -1215,10 +1226,27 @@ export function listLeafTyOf(ty: i32): i32 {
   return cur
 }
 
-// Pushes onto `slots` the reflist slot of each of the `depth` outer layers of the atom-leaf list
-// arm `a`, outermost first, as `emitListFitLoop` walks them; false when a layer is not the
-// reflist its type names.
-function atomArmSlots(a: i32, depth: i32, slots: i32[]): boolean {
+// Appends to `slots` the ref-list rows nested arm `a` is read through down to the innermost list
+// both it and `chk` nest to, for across-rep fit `k`; true at one layer. False when a row is missing.
+function acrossArmSlots(a: i32, chk: i32, k: i32, slots: i32[]): boolean {
+  let ae = tyArrayElemIx(a)
+  let ce = tyArrayElemIx(chk)
+  let d = 0
+  while tyArrayElemIx(ae) >= 0 && tyArrayElemIx(ce) >= 0 {
+    ae = tyArrayElemIx(ae)
+    ce = tyArrayElemIx(ce)
+    d = d + 1
+  }
+  if d == 0 { return true }
+  const p = tyPrimNameOf(ae)
+  const leafEk = if k == LIST_ARM_STRS { RLK_STR_LIST } else if pkRowOfPrim(p) >= 0 { RLK_U8_LIST } else if p == "i64" { RLK_I64_LIST } else if p == "f32" { RLK_F32_LIST } else if p == "f64" { RLK_F64_LIST } else { -1 }
+  return leafEk >= 0 && atomArmSlots(a, d, leafEk, slots)
+}
+
+// Pushes onto `slots` the reflist slot of each of the `depth` outer layers of list arm `a`,
+// outermost first, as `emitListFitLoop` walks them, the innermost holding `leafEk` lists; false
+// when a layer is not the reflist its type names.
+function atomArmSlots(a: i32, depth: i32, leafEk: i32, slots: i32[]): boolean {
   if depth == 0 { return true }
   let s = unMemRefArrArmSlot(a)
   let k = 0
@@ -1229,7 +1257,7 @@ function atomArmSlots(a: i32, depth: i32, slots: i32[]): boolean {
     if k < depth - 1 {
       if ek != RLK_REF_LIST { return false }
       s = rlElemInnerSlot(s)
-    } else if ek != RLK_I32_LIST {
+    } else if ek != leafEk {
       return false
     }
     k = k + 1
@@ -4127,7 +4155,12 @@ export function isPreArmOf(isIx: i32, fnIx: i32): IsPreArm {
   if tyPrimNameOf(covOp) != null && tyPrimNameOf(tested) != null && !union {
     return "prim"
   }
-  if !union && (isPinOwn(covOp, tested) || isPinUnrelated(covOp, tested)) {
+  // A test whose check minted a content fit is answered by it, not by its pin.
+  if (
+    !union
+    && nd0.isFit < 0
+    && (isPinOwn(covOp, tested) || isPinUnrelated(covOp, tested))
+  ) {
     return "pin"
   }
   return "test"
