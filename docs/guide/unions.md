@@ -12,30 +12,33 @@ type `T`. After an `if` that returns, the rest of the function sees the remainin
 `x !is T` is the negation. [Flow narrowing](narrowing.md) lists every test that narrows.
 
 ```vl
+import { stdout } from "std:io"
 function describe(x: i32 | string): string {
   if x is i32 { return "number \{x + 1}" }
   return "text of length \{x.length}"
 }
-print(describe(41)) // prints number 42
-print(describe("hi")) // prints text of length 2
+stdout.writeLine(describe(41)) // prints number 42
+stdout.writeLine(describe("hi")) // prints text of length 2
 ```
 
 `null` is tested with `==`, and each test narrows what is left:
 
 ```vl
+import { stdout } from "std:io"
 function f(x: i32 | string | null): string {
   if x == null { return "none" }
   if x is string { return x }
   return "\{x * 2}"
 }
-print(f(null)) // prints none
-print(f("s")) // prints s
-print(f(4)) // prints 8
+stdout.writeLine(f(null)) // prints none
+stdout.writeLine(f("s")) // prints s
+stdout.writeLine(f(4)) // prints 8
 ```
 
 `match` tests the members in turn, and each arm sees its own member:
 
 ```vl
+import { stdout } from "std:io"
 function f(x: i32 | string | null): string {
   return match x {
     null => "none"
@@ -43,7 +46,7 @@ function f(x: i32 | string | null): string {
     string => x
   }
 }
-print(f(1)) // prints int 2
+stdout.writeLine(f(1)) // prints int 2
 ```
 
 ## A union is a set
@@ -52,9 +55,10 @@ Member order does not matter, and a member that another member contains adds not
 `string | "err"` is `string`.
 
 ```vl
+import { stdout } from "std:io"
 const a: i32 | string = "s"
 const b: string | i32 = a
-print(b is string) // prints true
+stdout.writeLine(b is string) // prints true
 ```
 
 ## Literal unions are enumerations
@@ -64,6 +68,7 @@ enumeration, and `match` over it must cover every member. A value outside the se
 ([Literal types are closed sets](soundness.md#literal-types-are-closed-sets)).
 
 ```vl
+import { stdout } from "std:io"
 type Dir = "north" | "south" | "east" | "west"
 function turn(d: Dir): Dir {
   return match d {
@@ -73,7 +78,7 @@ function turn(d: Dir): Dir {
     "west" => "north"
   }
 }
-print(turn("north")) // prints east
+stdout.writeLine(turn("north")) // prints east
 ```
 
 ## Unions of records
@@ -82,6 +87,7 @@ Records are structural. A record type is its fields, not its name. A union of re
 different field names is told apart by those names, and `match` can name the arms:
 
 ```vl
+import { stdout } from "std:io"
 type Num = { n: i32 }
 type Add = { l: i32, r: i32 }
 function eval(e: Num | Add): i32 {
@@ -90,8 +96,8 @@ function eval(e: Num | Add): i32 {
     Add => e.l + e.r
   }
 }
-print(eval({ n: 4 })) // prints 4
-print(eval({ l: 1, r: 2 })) // prints 3
+stdout.writeLine(eval({ n: 4 })) // prints 4
+stdout.writeLine(eval({ l: 1, r: 2 })) // prints 3
 ```
 
 ### A discriminant field
@@ -101,14 +107,15 @@ When the arms have the same field names, give each a literal-typed field, by con
 same way (`if s.kind == "circle"`):
 
 ```vl
+import { stdout } from "std:io"
 type Circle = { kind: "circle", r: f64 }
 type Square = { kind: "square", r: f64 }
 function area(s: Circle | Square): f64 {
   if s is Circle { return s.r * s.r * 3 }
   return s.r * s.r
 }
-print(area({ kind: "circle", r: 1.0 })) // prints 3
-print(area({ kind: "square", r: 2.0 })) // prints 4
+stdout.writeLine(area({ kind: "circle", r: 1.0 })) // prints 3
+stdout.writeLine(area({ kind: "square", r: 2.0 })) // prints 4
 ```
 
 The answer depends on the value only. A `{ kind: "circle", r: 1.0 }` is a `Circle`
@@ -122,20 +129,21 @@ literal field form a legal union as well, and `is` tests whether each field's va
 arm. When a value fits both arms, both tests are true:
 
 ```vl
+import { stdout } from "std:io"
 type A = { v: i32 }
 type B = { v: boolean }
 function f(s: A | B): string {
   if s is A { return "A" }
   return "B"
 }
-print(f({ v: 3 })) // prints A
-print(f({ v: true })) // prints B
+stdout.writeLine(f({ v: 3 })) // prints A
+stdout.writeLine(f({ v: true })) // prints B
 
 type Wide = { v: i32 | string }
 type Text = { v: string }
 const w: Wide = { v: "hi" }
 const u: Wide | Text = w
-print(u is Text) // prints true
+stdout.writeLine(u is Text) // prints true
 ```
 
 Inside `if u is Text` over arms like these, `u.v` reads as a `string`. But `u` itself cannot
@@ -149,6 +157,7 @@ Two record types with the same fields are the same type, whatever they are calle
 is then just `A`, and both `is A` and `is B` are true of every value.
 
 ```vl
+import { stdout } from "std:io"
 type A = { x: i32 }
 type B = { x: i32 }
 function f(v: A | B): string {
@@ -156,7 +165,7 @@ function f(v: A | B): string {
   return "B"
 }
 const b: B = { x: 1 }
-print(f(b)) // prints A
+stdout.writeLine(f(b)) // prints A
 ```
 
 Records are structural, so a value carries no record of the name it was declared under.
@@ -167,6 +176,7 @@ When one arm's values are all values of another, `is` still asks about the value
 whose field happens to lie in `B`'s literal set is a `B`:
 
 ```vl
+import { stdout } from "std:io"
 type A = { x: i32 }
 type B = { x: 1 | 2 }
 function f(v: A | B): string {
@@ -174,9 +184,9 @@ function f(v: A | B): string {
   return "A"
 }
 const a: A = { x: 1 }
-print(f(a)) // prints B
+stdout.writeLine(f(a)) // prints B
 const c: A = { x: 7 }
-print(f(c)) // prints A
+stdout.writeLine(f(c)) // prints A
 ```
 
 `vl check` adds a hint at such a test, "`B` is contained in `A`, so `is B` tests the value",
@@ -185,6 +195,7 @@ because it reads a value rather than telling two kinds apart.
 Overlapping literal sets are legal too. A value in both sets is a member of both arms:
 
 ```vl
+import { stdout } from "std:io"
 type A = { k: "x" | "y" }
 type B = { k: "y" | "z" }
 function f(s: A | B): string {
@@ -192,9 +203,9 @@ function f(s: A | B): string {
   return "B"
 }
 const v: B = { k: "y" }
-print(f(v)) // prints A
+stdout.writeLine(f(v)) // prints A
 const w: B = { k: "z" }
-print(f(w)) // prints B
+stdout.writeLine(f(w)) // prints B
 ```
 
 ### A record with more fields
@@ -204,6 +215,7 @@ A record with extra fields fits a record type with fewer
 with more fields first. A `{ x, y }` value also answers `true` to `is A`:
 
 ```vl
+import { stdout } from "std:io"
 type A = { x: i32 }
 type B = { x: i32, y: i32 }
 function g(v: A | B): i32 {
@@ -211,8 +223,8 @@ function g(v: A | B): i32 {
   return v.x
 }
 const b: B = { x: 1, y: 2 }
-print(g(b)) // prints 2
-print(g({ x: 5 })) // prints 5
+stdout.writeLine(g(b)) // prints 2
+stdout.writeLine(g({ x: 5 })) // prints 5
 ```
 
 Testing `is A` first would leave nothing for the `else`, and the checker warns that the `else`
@@ -224,10 +236,11 @@ A field that every arm has can be read without narrowing first. Its type is the 
 the arms' field types.
 
 ```vl
+import { stdout } from "std:io"
 type Circle = { kind: "circle", r: f64 }
 type Square = { kind: "square", side: f64 }
 function k(s: Circle | Square): string { return s.kind }
-print(k({ kind: "square", side: 1.0 })) // prints square
+stdout.writeLine(k({ kind: "square", side: 1.0 })) // prints square
 ```
 
 ## Numbers of different types
@@ -237,10 +250,11 @@ literal have a union type. `is` tells them apart, and arithmetic works on each m
 type ([spec T3.6](../spec/types.md#t3-6)):
 
 ```vl
+import { stdout } from "std:io"
 function f(c: boolean, a: i32, b: f64) {
   const v = if c { a } else { b } // i32 | f64
-  if v is i32 { print("int") } else { print("float") }
-  print(v + 1)
+  if v is i32 { stdout.writeLine("int") } else { stdout.writeLine("float") }
+  stdout.writeLine(v + 1)
 }
 f(true, 1, 2.5)
 f(false, 1, 2.5)

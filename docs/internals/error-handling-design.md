@@ -142,10 +142,11 @@ export function read(path: string): string | IoError {
 **Consuming it — `is`-narrow, handle, continue.** The happy path falls through:
 
 ```vl
+import { stdout } from "std:io"
 function loadConfig(path: string): string {
   const raw = fs.read(path)
   if raw is IoError {
-    print("config unreadable (errno " + raw.code.toString() + "): " + raw.msg)
+    stdout.writeLine("config unreadable (errno " + raw.code.toString() + "): " + raw.msg)
     return "{}"                 // fall back to defaults
   }
   return raw                    // `raw` narrowed to `string` here

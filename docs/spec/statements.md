@@ -12,9 +12,10 @@ statements run in order when the program starts. A function declared at the top 
 visible in the whole file, above its declaration as well as below.
 
 ```vl
-print(g())
+import { stdout } from "std:io"
+stdout.writeLine(g())
 function g(): i32 { return 7 }
-print("end")
+stdout.writeLine("end")
 // prints 7, end
 ```
 
@@ -22,7 +23,8 @@ print("end")
 stand as a statement, and its value is discarded.
 
 ```vl
-const a = 1; const b = 2; print(a + b) // prints 3
+import { stdout } from "std:io"
+const a = 1; const b = 2; stdout.writeLine(a + b) // prints 3
 ```
 
 <a id="s1-3"></a>**S1.3** `return` is valid only inside a function. At the top level, directly or inside a
@@ -45,9 +47,10 @@ to a `const` is refused. A `const` fixes the binding, not the value: a field or 
 the value it holds can still be written.
 
 ```vl
+import { stdout } from "std:io"
 const p = { x: 1 }
 p.x = 5
-print(p.x) // prints 5
+stdout.writeLine(p.x) // prints 5
 ```
 
 ```vl
@@ -58,11 +61,12 @@ x = 2 // refused: cannot reassign `const` x
 A parameter is a `let`: the body may assign it, and the caller's value does not change.
 
 ```vl
+import { stdout } from "std:io"
 function f(n: i32): i32 {
   n = n * 2
   return n
 }
-print(f(4)) // prints 8
+stdout.writeLine(f(4)) // prints 8
 ```
 
 > Why: `const` and `let` mean what they mean in JavaScript and TypeScript. Rebinding a name and
@@ -81,18 +85,20 @@ const x // refused: 'x' needs a type annotation or initializer
 
 ```vl
 // diverges: D18607
+import { stdout } from "std:io"
 function g(xs: f64[]): i32 { return xs.length }
 const xs = []
 xs.push(1)
-print(g(xs)) // prints 1
+stdout.writeLine(g(xs)) // prints 1
 ```
 
 ```vl
+import { stdout } from "std:io"
 function g(xs: f64[]): i32 { return xs.length }
 function h(xs: i32[]): i32 { return xs.length }
 const xs = []
-print(g(xs))
-print(h(xs)) // refused: argument 1: expected i32[], got f64[]
+stdout.writeLine(g(xs))
+stdout.writeLine(h(xs)) // refused: argument 1: expected i32[], got f64[]
 ```
 
 > Status: such a binding takes the type of its first write or delivery: `xs.push(1)` before
@@ -114,12 +120,13 @@ would read it before its type is known. It exists so that a value chosen by bran
 annotation written ahead of it. The door is one-way: reversing it would refuse the example below.
 
 ```vl
+import { stdout } from "std:io"
 function f(c: boolean): i32 {
   let x: i32
   if c { x = 1 } else { x = 2 }
   return x
 }
-print(f(true)) // prints 1
+stdout.writeLine(f(true)) // prints 1
 ```
 
 ```vl
@@ -132,31 +139,34 @@ function f(c: boolean): i32 {
 
 ```vl
 // diverges: D18524
+import { stdout } from "std:io"
 function g(c: boolean): i32 {
   let x
   if c { x = 1 } else { x = 2 }
   return x
 }
-print(g(true)) // prints 1
+stdout.writeLine(g(true)) // prints 1
 ```
 
 ```vl
+import { stdout } from "std:io"
 type P = { x: i32 }
 function go() {
   let p: P
   const g = () => p.x
   p = { x: 7 }
-  print(g()) // prints 7
+  stdout.writeLine(g()) // prints 7
 }
 go()
 ```
 
 ```vl
+import { stdout } from "std:io"
 type P = { x: i32 }
 function go() {
   let p: P
   const g = () => p.x
-  print(g()) // traps: `p` read before it is assigned
+  stdout.writeLine(g()) // traps: `p` read before it is assigned
   p = { x: 7 }
 }
 go()
@@ -189,14 +199,16 @@ other such `let` is the first paragraph's, captures included.
   construction for now, as a walk that reads one is ([functions.md §T9.12](functions.md#t9-12)).
 
 ```vl
+import { stdout } from "std:io"
 type P = { x: i32, y: i32 }
 let p: P
 p.y = 2
 p.x = 1
-print(p.x + p.y) // prints 3
+stdout.writeLine(p.x + p.y) // prints 3
 ```
 
 ```vl
+import { stdout } from "std:io"
 type P = { x: i32, y: i32 }
 function y(keys: string[]): i32 {
   let p: P
@@ -205,8 +217,8 @@ function y(keys: string[]): i32 {
   }
   return (finish p ?? { x: 0, y: -1 }).y
 }
-print(y(["y", "x"])) // prints 2
-print(y(["x"])) // prints -1
+stdout.writeLine(y(["y", "x"])) // prints 2
+stdout.writeLine(y(["x"])) // prints -1
 ```
 
 ```vl
@@ -216,6 +228,7 @@ j.run = () => 1
 ```
 
 ```vl
+import { stdout } from "std:io"
 type P = { x: i32, y: i32 }
 const out: P[] = []
 let p: P
@@ -224,7 +237,7 @@ for i in [1, 2] {
   p.y = i * 10
   out.push(p)
 }
-print(out[0].x + out[0].y) // prints 220
+stdout.writeLine(out[0].x + out[0].y) // prints 220
 ```
 
 ```vl
@@ -276,9 +289,10 @@ is used. Each read of such a `const` is typed as the literal would be in its pla
 into it, within the kind its literal is spelled in ([types.md §T2.5](types.md#t2-5)).
 
 ```vl
+import { stdout } from "std:io"
 const N = 7
 const f: f64 = N
-print(f / 2.0) // prints 3.5
+stdout.writeLine(f / 2.0) // prints 3.5
 ```
 
 ```vl
@@ -297,8 +311,9 @@ assigned to it. A concrete function is refused, with a fix that annotates the bi
 through it is typed by [functions.md §T9.14](functions.md#t9-14).
 
 ```vl
-function inner<U>(u: U) { print(u) }
-function cI32(n: i32) { print(n) }
+import { stdout } from "std:io"
+function inner<U>(u: U) { stdout.writeLine(u) }
+function cI32(n: i32) { stdout.writeLine(n) }
 let k = inner
 k(1)
 k("s")
@@ -323,10 +338,11 @@ there are no list patterns, nested patterns, defaults or rests, and assigning to
 (`{ a } = v`) stays refused.
 
 ```vl
+import { stdout } from "std:io"
 const DIRS = [{ dx: 0, dy: 1 }, { dx: 1, dy: 0 }]
-for { dx, dy } in DIRS { print(dx + dy) } // prints 1, 1
+for { dx, dy } in DIRS { stdout.writeLine(dx + dy) } // prints 1, 1
 const { dx: ex } = DIRS[0]
-print(ex) // prints 0
+stdout.writeLine(ex) // prints 0
 ```
 
 ```vl
@@ -354,7 +370,8 @@ const [a, b] = [1, 2] // refused: there are no list patterns; a list's length is
 of the block that holds it. A read above the declaration is refused.
 
 ```vl
-print(k) // refused: `k` is used before it is assigned
+import { stdout } from "std:io"
+stdout.writeLine(k) // refused: `k` is used before it is assigned
 const k: i32 = 4
 ```
 
@@ -362,7 +379,8 @@ A `const` initialised by a bare literal is the exception: every read of it is th
 ([S2.4](#s2-4)), so it may be read above its declaration.
 
 ```vl
-print(k) // prints 4
+import { stdout } from "std:io"
+stdout.writeLine(k) // prints 4
 const k = 4
 ```
 
@@ -370,8 +388,9 @@ const k = 4
 called before that binding's initialiser has run, the read traps and names the binding.
 
 ```vl
+import { stdout } from "std:io"
 function f(): i32 { return k + 1 }
-print(f()) // traps: `k` read before its initializer ran (line 3), via f
+stdout.writeLine(f()) // traps: `k` read before its initializer ran (line 3), via f
 const k = [1, 2].length
 ```
 
@@ -385,12 +404,13 @@ an inner function may reuse an outer name, and hides the outer binding until its
 The parameters of a function and the bindings directly in its body are one scope.
 
 ```vl
+import { stdout } from "std:io"
 const x = 1
 if true {
   const x = "s"
-  print(x) // prints s
+  stdout.writeLine(x) // prints s
 }
-print(x) // prints 1
+stdout.writeLine(x) // prints 1
 ```
 
 ```vl
@@ -407,9 +427,10 @@ encloses its body, so a declaration of the same name inside the body hides it, a
 block would, and is not a redeclaration.
 
 ```vl
+import { stdout } from "std:io"
 for i in 0 until 1 {
   const i = 10
-  print(i) // prints 10
+  stdout.writeLine(i) // prints 10
 }
 ```
 
@@ -429,18 +450,20 @@ function outer(f: i32): i32 {
 an empty block, and the empty record is written `({})`.
 
 ```vl
+import { stdout } from "std:io"
 function f() {
   {
-    print(1)
+    stdout.writeLine(1)
   }
 }
 f() // prints 1
 ```
 
 ```vl
+import { stdout } from "std:io"
 function f() {
   {} // refused: an empty block does nothing; remove it
-  print(1)
+  stdout.writeLine(1)
 }
 ```
 
@@ -465,16 +488,19 @@ truthiness. Braces are required around every body. `else { … }` and `else if` 
 closing brace, on the same line or the next.
 
 ```vl
+import { stdout } from "std:io"
 const n = 2
-if n == 1 { print("a") } else if n == 2 { print("b") } else { print("c") } // prints b
+if n == 1 { stdout.writeLine("a") } else if n == 2 { stdout.writeLine("b") } else { stdout.writeLine("c") } // prints b
 ```
 
 ```vl
-if 1 { print(1) } // refused: if-condition: expected boolean, got 1
+import { stdout } from "std:io"
+if 1 { stdout.writeLine(1) } // refused: if-condition: expected boolean, got 1
 ```
 
 ```vl
-if false { print(1) } else print(2) // refused: an `else` body requires braces: `else { … }`
+import { stdout } from "std:io"
+if false { stdout.writeLine(1) } else stdout.writeLine(2) // refused: an `else` body requires braces: `else { … }`
 ```
 
 > Why: Braces are the one body spelling, so the rule a reader learns from `if c print(1)` being
@@ -488,9 +514,10 @@ if false { print(1) } else print(2) // refused: an `else` body requires braces: 
 is no `do … while`.
 
 ```vl
+import { stdout } from "std:io"
 let n = 0
 while n < 3 { n += 1 }
-print(n) // prints 3
+stdout.writeLine(n) // prints 3
 ```
 
 <a id="s5-2"></a>**S5.2** `for i in a to b { … }` counts `i` from `a` to `b` inclusive. `a until b` stops
@@ -498,14 +525,16 @@ before `b`. `step s` sets the increment, which may be negative. The bounds and t
 are `i32`, and each is evaluated once, before the first iteration.
 
 ```vl
-for i in 0 until 3 { print(i) } // prints 0, 1, 2
-for i in 0 to 6 step 2 { print(i) } // prints 0, 2, 4, 6
-for i in 3 to 0 step -1 { print(i) } // prints 3, 2, 1, 0
+import { stdout } from "std:io"
+for i in 0 until 3 { stdout.writeLine(i) } // prints 0, 1, 2
+for i in 0 to 6 step 2 { stdout.writeLine(i) } // prints 0, 2, 4, 6
+for i in 3 to 0 step -1 { stdout.writeLine(i) } // prints 3, 2, 1, 0
 ```
 
 ```vl
+import { stdout } from "std:io"
 const n: i64 = 3
-for i in 0 to n { print(i) } // refused: for-range end: expected i32, got i64
+for i in 0 to n { stdout.writeLine(i) } // refused: for-range end: expected i32, got i64
 ```
 
 > Why: `to` stays inclusive because the word reads inclusive in English, but index iteration wants
@@ -519,13 +548,15 @@ computed at run time that cannot run runs zero times. Accepting an empty constan
 one-way: refusing it later would break the `2 until 2` example below.
 
 ```vl
-for i in 3 to 0 { print(i) } // refused: this range never runs: `3 to 0` counts up (step 1) from a start above its end
+import { stdout } from "std:io"
+for i in 3 to 0 { stdout.writeLine(i) } // refused: this range never runs: `3 to 0` counts up (step 1) from a start above its end
 ```
 
 ```vl
+import { stdout } from "std:io"
 const xs = [1]
-for i in 3 until xs.length { print(i) }
-print("done") // prints done
+for i in 3 until xs.length { stdout.writeLine(i) }
+stdout.writeLine("done") // prints done
 ```
 
 > Why: A constant range that cannot run is a mistake whose wrong answer is confident and silent,
@@ -534,8 +565,9 @@ print("done") // prints done
 > empty constant range such as `a until a` is that span written out.
 
 ```vl
-for i in 2 until 2 { print(i) }
-print("done") // prints done
+import { stdout } from "std:io"
+for i in 2 until 2 { stdout.writeLine(i) }
+stdout.writeLine("done") // prints done
 ```
 
 > Status: only literal bounds and steps are checked: a bound or step that is a named constant is
@@ -548,8 +580,9 @@ print("done") // prints done
 and the next iteration steps from the assigned value.
 
 ```vl
+import { stdout } from "std:io"
 for i in 0 to 5 {
-  print(i)
+  stdout.writeLine(i)
   i = i + 2
 }
 // prints 0, 3
@@ -560,26 +593,29 @@ for i in 0 to 5 {
 read at every step, so an element pushed during the walk is visited.
 
 ```vl
-for x, i in [10, 20] { print(x + i) } // prints 10, 21
+import { stdout } from "std:io"
+for x, i in [10, 20] { stdout.writeLine(x + i) } // prints 10, 21
 ```
 
 The element variable may be assigned. The assignment does not write the list.
 
 ```vl
+import { stdout } from "std:io"
 const xs = [1, 2]
 for x in xs {
   x = x * 10
-  print(x)
+  stdout.writeLine(x)
 }
-print(xs[0])
+stdout.writeLine(xs[0])
 // prints 10, 20, 1
 ```
 
 ```vl
+import { stdout } from "std:io"
 const xs = [1, 2]
 for x in xs {
   if x == 1 { xs.push(9) }
-  print(x)
+  stdout.writeLine(x)
 }
 // prints 1, 2, 9
 ```
@@ -590,11 +626,12 @@ inserts into the collection it walks behaves like a JavaScript `Map` walk: an en
 before the walk reaches it is skipped, and an entry inserted during the walk is visited.
 
 ```vl
+import { stdout } from "std:io"
 const m = Map<string, i32>()
 m.set("a", 1)
 m.set("b", 2)
 for k in m { m.delete(k) }
-print(m.length) // prints 0
+stdout.writeLine(m.length) // prints 0
 ```
 
 > Why: Mutating a map during its own walk is common, and JavaScript `Map` already defines the answer
@@ -608,13 +645,14 @@ inserts, walk the map itself. The rule is one-way: making the walk live later wo
 the example below to print `a` and `b`.
 
 ```vl
+import { stdout } from "std:io"
 const m = Map<string, i32>()
 m.set("a", 1)
 for k in m.keys() {
   m.set("b", 2)
-  print(k) // prints a
+  stdout.writeLine(k) // prints a
 }
-print(m.length) // prints 2
+stdout.writeLine(m.length) // prints 2
 ```
 
 > Why: a returned list is a list, so one rule covers every spelling: `for k in m.keys()` and
@@ -624,14 +662,16 @@ print(m.length) // prints 2
 is the same walk kept as a list.
 
 ```vl
-for c in "ab" { print(c) } // prints 97, 98
+import { stdout } from "std:io"
+for c in "ab" { stdout.writeLine(c) } // prints 97, 98
 ```
 
 ```vl
+import { stdout } from "std:io"
 import { codePoints } from "std:str"
 
 for c in "ab".codePoints() {
-  print(c) // prints 97, 98
+  stdout.writeLine(c) // prints 97, 98
 }
 ```
 
@@ -643,10 +683,11 @@ for c in "ab".codePoints() {
 iteration. A closure created in one iteration keeps that iteration's value.
 
 ```vl
+import { stdout } from "std:io"
 const fs: (() => i32)[] = []
 for i in 0 to 2 { fs.push(() => i) }
-print(fs[0]()) // prints 0
-print(fs[2]()) // prints 2
+stdout.writeLine(fs[0]()) // prints 0
+stdout.writeLine(fs[2]()) // prints 2
 ```
 
 > Why: Closures capture variables by reference, as in JavaScript, Swift and Go, so one loop variable
@@ -660,12 +701,13 @@ refused outside a loop of the same function; a `break` in a lambda does not reac
 around the lambda.
 
 ```vl
+import { stdout } from "std:io"
 let i = 0
 while i < 6 {
   i += 1
   if i % 2 == 0 { continue }
   if i == 5 { break }
-  print(i)
+  stdout.writeLine(i)
 }
 // prints 1, 3
 ```
@@ -679,11 +721,12 @@ jump names it with the same token: `break @name`, `continue @name`. A label name
 loop or block that the jump is written inside.
 
 ```vl
+import { stdout } from "std:io"
 @outer for i in 0 until 3 {
   for j in 0 until 3 {
     if j == 1 { continue @outer }
     if i == 2 { break @outer }
-    print(i * 10 + j)
+    stdout.writeLine(i * 10 + j)
   }
 }
 // prints 0, 10
@@ -694,13 +737,14 @@ loop or block that the jump is written inside.
 labelled block is refused: inside a block, a jump names the frame it leaves.
 
 ```vl
+import { stdout } from "std:io"
 const bad = true
 @B {
-  print("a")
+  stdout.writeLine("a")
   if bad { break @B }
-  print("b")
+  stdout.writeLine("b")
 }
-print("c")
+stdout.writeLine("c")
 // prints a, c
 ```
 
@@ -728,20 +772,22 @@ expression. The type is the join of its `break` values. A `while` or `for` that 
 from `break`.
 
 ```vl
+import { stdout } from "std:io"
 const xs = [3, 12, 40]
 const found = for x in xs {
   if x > 10 { break x }
 }
-print(found) // prints 12
+stdout.writeLine(found ?? "null") // prints 12
 ```
 
 ```vl
+import { stdout } from "std:io"
 let i = 0
 const v: i32 = while true {
   i += 1
   if i == 4 { break i * 2 }
 }
-print(v) // prints 8
+stdout.writeLine(v) // prints 8
 ```
 
 ```vl
@@ -753,13 +799,14 @@ const v: i32 = while i < 9 { // refused: `v`: expected i32, got i32 | null
 ```
 
 ```vl
+import { stdout } from "std:io"
 const xs = [1, 5, 9]
 const v = @L for x in xs {
   for y in xs {
     if x * y == 45 { break @L x }
   }
 }
-print(v) // prints 5
+stdout.writeLine(v ?? "null") // prints 5
 ```
 
 > Why: A `while` or `for` whose condition fails has produced no value, and `null` is VL's absence,
@@ -780,16 +827,18 @@ every earlier arm's failing, as an `if` chain testing them in order gives them: 
 a record's literal-typed field, the record narrows with it ([narrowing.md §N2.4](narrowing.md#n2-4)).
 
 ```vl
+import { stdout } from "std:io"
 let n = 0
 function next(): i32 { n += 1; return n }
 match next() {
-  1 => print("one")
-  _ => print("other")
+  1 => stdout.writeLine("one")
+  _ => stdout.writeLine("other")
 }
-print(n) // prints one, 1
+stdout.writeLine(n) // prints one, 1
 ```
 
 ```vl
+import { stdout } from "std:io"
 type M = { kind: "m", x: i32 }
 type Q = { kind: "q" }
 type R = { kind: "r", y: i32 }
@@ -800,7 +849,7 @@ function f(c: M | Q | R): i32 {
     _ => c.y
   }
 }
-print(f({ kind: "r", y: 7 })) // prints 7
+stdout.writeLine(f({ kind: "r", y: 7 })) // prints 7
 ```
 
 ```vl
@@ -827,6 +876,7 @@ A type parameter, an `infer` name or a walk name as the scrutinee is a type matc
 ([functions.md §T9.11](functions.md#t9-11)).
 
 ```vl
+import { stdout } from "std:io"
 function f(s: string): i32 {
   return match s {
     "a" => 1
@@ -834,7 +884,7 @@ function f(s: string): i32 {
     _ => 0
   }
 }
-print(f("c")) // prints 2
+stdout.writeLine(f("c")) // prints 2
 ```
 
 ```vl
@@ -850,19 +900,21 @@ function f(x: f64): i32 {
 
 ```vl
 // diverges: D18502
+import { stdout } from "std:io"
 function f(b: boolean): i32 {
   return match b {
     true => 1,
     false => 0,
   }
 }
-print(f(true)) // prints 1
+stdout.writeLine(f(true)) // prints 1
 ```
 
 <a id="s7-3"></a>**S7.3** Over a literal union the patterns are its literals. `p | q` matches either. A
 `match` over a closed set must cover every member, or have a `_` arm.
 
 ```vl
+import { stdout } from "std:io"
 type K = "a" | "b" | "c"
 function f(k: K): i32 {
   return match k {
@@ -870,7 +922,7 @@ function f(k: K): i32 {
     "b" | "c" => 2
   }
 }
-print(f("c")) // prints 2
+stdout.writeLine(f("c")) // prints 2
 ```
 
 ```vl
@@ -889,6 +941,7 @@ members that fit `T`. `T{a, b: c}` reads
 fields into arm-local constants: `a` binds field `a`, and `c` binds field `b`.
 
 ```vl
+import { stdout } from "std:io"
 type Move = { kind: "m", x: i32, y: i32 }
 type Quit = { kind: "q" }
 type Cmd = Move | Quit
@@ -898,17 +951,18 @@ function f(c: Cmd): i32 {
     Quit => 0
   }
 }
-print(f({ kind: "m", x: 2, y: 5 })) // prints 7
+stdout.writeLine(f({ kind: "m", x: 2, y: 5 })) // prints 7
 ```
 
 ```vl
+import { stdout } from "std:io"
 function f(x: i32 | null): i32 {
   return match x {
     null => 0
     i32 => x + 1
   }
 }
-print(f(4)) // prints 5
+stdout.writeLine(f(4)) // prints 5
 ```
 
 A scrutinee a narrowing left one member of its declared union takes that member's patterns
@@ -921,14 +975,16 @@ match is refused as it is without the narrowing. Accepting such a pattern is one
 later would break the third example below.
 
 ```vl
+import { stdout } from "std:io"
 function f(x: i32 | null): i32 {
   if x == null { return 0 }
   return match x { 1 => 10, 2 => 20, _ => 30 }
 }
-print(f(2)) // prints 20
+stdout.writeLine(f(2)) // prints 20
 ```
 
 ```vl
+import { stdout } from "std:io"
 function g(n: i32): string {
   let x: i32 | string = n
   return match x {
@@ -936,10 +992,11 @@ function g(n: i32): string {
     string => "str" // warns: match pattern `string` can never match a value of type i32 here
   }
 }
-print(g(1)) // prints int
+stdout.writeLine(g(1)) // prints int
 ```
 
 ```vl
+import { stdout } from "std:io"
 function h(x: "a" | "b" | null): i32 {
   if x == null { return 0 }
   return match x {
@@ -948,7 +1005,7 @@ function h(x: "a" | "b" | null): i32 {
     _ => 2
   }
 }
-print(h("b")) // prints 2
+stdout.writeLine(h("b")) // prints 2
 ```
 
 ```vl
@@ -971,6 +1028,7 @@ function k(x: "a" | "b" | null): i32 {
 negative ones included, and the `_` arm is required. `0x10` and `16` are the same pattern.
 
 ```vl
+import { stdout } from "std:io"
 function f(n: i32): string {
   return match n {
     0x10 => "sixteen"
@@ -979,8 +1037,8 @@ function f(n: i32): string {
     _ => "other"
   }
 }
-print(f(16)) // prints sixteen
-print(f(-1)) // prints neg
+stdout.writeLine(f(16)) // prints sixteen
+stdout.writeLine(f(-1)) // prints neg
 ```
 
 ```vl
@@ -1004,6 +1062,7 @@ The door is one-way: reading `W` below at its default width would refuse the sec
 change which `i64` value `W` matches.
 
 ```vl
+import { stdout } from "std:io"
 const MAGIC = 7
 const ROOT = 9
 function f(n: i32): string {
@@ -1013,16 +1072,17 @@ function f(n: i32): string {
     _ => "?"
   }
 }
-print(f(9)) // prints root
+stdout.writeLine(f(9)) // prints root
 ```
 
 ```vl
+import { stdout } from "std:io"
 const W = 0xFFFFFFFF
 function g(h: 4294967295 | "s"): string {
   return match h { W => "wide", "s" => "s" } // W is 4294967295 here, as `0xFFFFFFFF` is
 }
-print(g(4294967295)) // prints wide
-print(W) // prints -1
+stdout.writeLine(g(4294967295)) // prints wide
+stdout.writeLine(W) // prints -1
 ```
 
 ```vl
@@ -1059,6 +1119,7 @@ Accepting a dead arm is one-way: refusing it later would break a program such as
 example below.
 
 ```vl
+import { stdout } from "std:io"
 function f(n: i32): i32 {
   return match n {
     16 => 1
@@ -1066,10 +1127,11 @@ function f(n: i32): i32 {
     _ => 3
   }
 }
-print(f(16)) // prints 1
+stdout.writeLine(f(16)) // prints 1
 ```
 
 ```vl
+import { stdout } from "std:io"
 type A = { x: i32 }
 type B = { x: i32, y: i32 }
 function f(v: A | B): i32 {
@@ -1078,10 +1140,11 @@ function f(v: A | B): i32 {
     B => v.y // warns: redundant match arm: `B` is already covered
   }
 }
-print(f({ x: 1, y: 2 })) // prints 1
+stdout.writeLine(f({ x: 1, y: 2 })) // prints 1
 ```
 
 ```vl
+import { stdout } from "std:io"
 type A = { x: i32 }
 type B = { x: i32, y: i32 }
 function f(v: A | B): i32 {
@@ -1090,10 +1153,11 @@ function f(v: A | B): i32 {
     A => v.x
   }
 }
-print(f({ x: 1, y: 2 })) // prints 2
+stdout.writeLine(f({ x: 1, y: 2 })) // prints 2
 ```
 
 ```vl
+import { stdout } from "std:io"
 function f(n: i32): i32 {
   return match n {
     _ => 0
@@ -1101,10 +1165,11 @@ function f(n: i32): i32 {
     1 => 1 // warns: redundant match arm
   }
 }
-print(f(1)) // prints 0
+stdout.writeLine(f(1)) // prints 0
 ```
 
 ```vl
+import { stdout } from "std:io"
 type D = "a" | "b"
 function f(d: D): i32 {
   return match d {
@@ -1114,7 +1179,7 @@ function f(d: D): i32 {
     _ => 3 // warns: unreachable
   }
 }
-print(f("a")) // prints 1
+stdout.writeLine(f("a")) // prints 1
 ```
 
 > Status: an arm after `_` is refused, "unreachable match arm — the `_` wildcard must be the last
@@ -1140,11 +1205,12 @@ function f(): i32 { return } // refused: return needs a value of type i32
 Code after a `return` in the same block is legal. It never runs, and `vl check` warns.
 
 ```vl
+import { stdout } from "std:io"
 function f(): i32 {
   return 1
-  print("never")
+  stdout.writeLine("never")
 }
-print(f()) // prints 1
+stdout.writeLine(f()) // prints 1
 ```
 
 <a id="s8-2"></a>**S8.2** A call to `__trap__()`, or to a function whose result is `never` (a declaration, an
@@ -1162,22 +1228,24 @@ then traps; its result is `never`. `<file>` is the module's path as `vl` was giv
 lambda, `(m: string) => panic(m)`, is one.
 
 ```vl
+import { stdout } from "std:io"
 import { panic } from "std:panic"
 
 function orElse(x: i32 | null, die: (m: string) => never): i32 {
   return x ?? die("none")
 }
-print(orElse(5, (m: string) => panic(m))) // prints 5
+stdout.writeLine(orElse(5, (m: string) => panic(m))) // prints 5
 ```
 
 ```vl
+import { stdout } from "std:io"
 import { panic } from "std:panic"
 
 function g(x: i32 | null): i32 {
   if x == null { panic("no") }
   return x
 }
-print(g(3)) // prints 3
+stdout.writeLine(g(3)) // prints 3
 ```
 
 A wrapper that should name its own caller forwards the site.
@@ -1192,7 +1260,8 @@ fail("stop") // traps
 ```
 
 ```vl
-function fail(): never { print("x") } // refused: `fail` is declared `never` but can return
+import { stdout } from "std:io"
+function fail(): never { stdout.writeLine("x") } // refused: `fail` is declared `never` but can return
 ```
 
 > Why: Only a declared `never` ends a path. Inferring it would change the type of an existing
@@ -1219,31 +1288,34 @@ from outside the block does not see the function. Visibility above the declarati
 narrowing it later would break a program such as the second example below.
 
 ```vl
+import { stdout } from "std:io"
 function outer(n: i32): i32 {
   const base = 10
   function add(k: i32): i32 { return base + k }
   return add(n)
 }
-print(outer(5)) // prints 15
+stdout.writeLine(outer(5)) // prints 15
 ```
 
 ```vl
+import { stdout } from "std:io"
 function outer(): i32 {
   const r = g()
   function g(): i32 { return 1 }
   return r
 }
-print(outer()) // prints 1
+stdout.writeLine(outer()) // prints 1
 ```
 
 ```vl
+import { stdout } from "std:io"
 function outer(): i32 {
   const r = g()
   let x = 5
   function g(): i32 { return x }
   return r
 }
-print(outer()) // traps: `x` read before its initializer ran (line 3), via g
+stdout.writeLine(outer()) // traps: `x` read before its initializer ran (line 3), via g
 ```
 
 ```vl
@@ -1263,13 +1335,14 @@ the same name. A local record type leaves the function as its shape. A local nom
 (`new`) cannot be a function's inferred return type.
 
 ```vl
+import { stdout } from "std:io"
 type P = { x: i32 }
 function f(): string {
   type P = { s: string }
   const p: P = { s: "in" }
   return p.s
 }
-print(f()) // prints in
+stdout.writeLine(f()) // prints in
 ```
 
 > Why: A named function is already legal in a body, and a declaration legal there for functions but

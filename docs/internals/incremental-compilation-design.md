@@ -404,14 +404,16 @@ struct type the emitter chose.
 
    `r.vl`:
    ```vl
+   import { stdout } from "std:io"
    export let pt = { x: 1, y: 2 }
-   export function show() { print(pt.x) }
+   export function show() { stdout.writeLine(pt.x) }
    ```
    The importer:
    ```vl
+   import { stdout } from "std:io"
    import { pt, show } from "./r"
    type W = { x: i64, y: i64 }
-   function take(w: W) { print(w.x * 4000000000) }
+   function take(w: W) { stdout.writeLine(w.x * 4000000000) }
    take(pt)
    show()
    ```
@@ -2426,12 +2428,13 @@ Today, as probed in §3.2, adoption under D3339's ruling (A) reaches across the 
 ```vl
 // r.vl
 export let pt = { x: 1, y: 2 }
-export function show() { print(pt.x) }
+export function show() { stdout.writeLine(pt.x) }
 
 // main.vl
+import { stdout } from "std:io"
 import { pt, show } from "./r"
 type W = { x: i64, y: i64 }
-function take(w: W) { print(w.x * 4000000000) }
+function take(w: W) { stdout.writeLine(w.x * 4000000000) }
 take(pt)      // today: r.vl's `pt` becomes { x: i64, y: i64 } in this graph only
 ```
 

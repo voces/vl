@@ -675,6 +675,7 @@ The four spellings (write each to a file and run the same three commands):
 
 ```vl
 // spell1.vl — one `return` of an IF-EXPRESSION.  2 box sites, 4 -> 4
+import { stdout } from "std:io"
 function boxOf(i: i32): i64 | boolean { return if i % 2 == 0 { 7 } else { true } }
 // spell2.vl — one `return` of a local assigned on two branches.  2 box sites, 4 -> 4
 function boxOf(i: i32): i64 | boolean {
@@ -693,7 +694,7 @@ function tick(n: i32): i32 {
   }
   return acc
 }
-print(tick(100))
+stdout.writeLine(tick(100))
 // spell4.vl — as spell3 with `acc = acc + 1` (tag test only).  1 box site, 2 -> 0
 ```
 
@@ -724,6 +725,7 @@ exported `tick(20000000)`, min of 7. Native timing: substitute the `$main` loop 
 
 ```vl
 // callret.vl — `vl build` TRAPS: "wasm trap: out of bounds array access"
+import { stdout } from "std:io"
 type Hit = { dist: i32 }
 type Miss = { why: i32 }
 function mkHit(v: i32): Hit { return { dist: v } }
@@ -732,7 +734,7 @@ function boxOf(i: i32): Hit | Miss {
   return { why: 1 }
 }
 const u = boxOf(0)
-print(1)
+stdout.writeLine(1)
 
 // twin6.vl — `emitProgram: ref valtype with no interned shape`
 type Cat = { n: i32 }
@@ -742,7 +744,7 @@ function pick(i: i32): Cat | Kot {
   return { n: 1 }
 }
 const a = pick(0)
-print(1)
+stdout.writeLine(1)
 ```
 
 ---

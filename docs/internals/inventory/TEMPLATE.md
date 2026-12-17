@@ -11,8 +11,9 @@ Mechanism: ir-closed (gap: lowering has no arm for an out-of-range index read)
 
 Repro:
 
+    import { stdout } from "std:io"
     const xs: i32[] = [1, 2]
-    print(xs[9])
+    stdout.writeLine(xs[9])
     // vl check: rc 0.  vl run: wasm trap, out of bounds
 
 #### Mechanism

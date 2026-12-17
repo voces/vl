@@ -13,24 +13,27 @@ Tests that narrow a type (`is`, `!= null`) are in [narrowing.md](narrowing.md).
 ```
 
 ```vl
-print(1 + 2 * 3) // prints 7
-print(10 - 4 - 3) // prints 3
-print(1 << 2 + 1) // prints 8
+import { stdout } from "std:io"
+stdout.writeLine(1 + 2 * 3) // prints 7
+stdout.writeLine(10 - 4 - 3) // prints 3
+stdout.writeLine(1 << 2 + 1) // prints 8
 ```
 
 `&`, `|` and `^` bind looser than `==`, as in C. So `6 & 3 == 2` is `6 & (3 == 2)`, and that
 is refused.
 
 ```vl
-print(6 & 3 == 2) // refused: operator '&' is not defined for i32 and boolean
+import { stdout } from "std:io"
+stdout.writeLine(6 & 3 == 2) // refused: operator '&' is not defined for i32 and boolean
 ```
 
 <a id="e1-2"></a>**E1.2** `??` and `||` share a level, and mixing them without parentheses is refused.
 
 ```vl
+import { stdout } from "std:io"
 const x: i32 | null = null
 const c = false
-print(x ?? 3 == 3 || c) // refused: unparenthesized `??` mixed with `||` — add parentheses to make the grouping explicit
+stdout.writeLine(x ?? 3 == 3 || c) // refused: unparenthesized `??` mixed with `||` — add parentheses to make the grouping explicit
 ```
 
 <a id="e1-3"></a>**E1.3** The cast operators `as`, `as?`, `as!` and `as%` bind tighter than every binary
@@ -38,9 +41,10 @@ operator. Every prefix operator (`-`, `!`, `~`, `++`, `--`) binds tighter than a
 Postfix forms bind tightest: member access, indexing, calls, `x++` and the assertion `x!`.
 
 ```vl
+import { stdout } from "std:io"
 const m: i32 = -2147483648
-print(-m as i64) // prints -2147483648
-print(-(m as i64)) // prints 2147483648
+stdout.writeLine(-m as i64) // prints -2147483648
+stdout.writeLine(-(m as i64)) // prints 2147483648
 ```
 
 In the first line `-m` is negated at `i32` and wraps, and then it is widened.
@@ -53,9 +57,10 @@ In the first line `-m` is negated at `i32` and wraps, and then it is widened.
 the whole test: `!x is T` is `!(x is T)`, and `x as T is U` is `(x as T) is U`.
 
 ```vl
+import { stdout } from "std:io"
 function f(x: i32 | string): boolean { return !x is i32 }
-print(f(1)) // prints false
-print(f("a")) // prints true
+stdout.writeLine(f(1)) // prints false
+stdout.writeLine(f("a")) // prints true
 ```
 
 A postfix `!` ([E8.8](#e8-8)) written against its operand and apart from a following `is`
@@ -63,9 +68,10 @@ A postfix `!` ([E8.8](#e8-8)) written against its operand and apart from a follo
 meant. `x !is O`, `x!is O` and `x ! is O` are the negated test.
 
 ```vl
+import { stdout } from "std:io"
 type O = { a: i32 }
 function f(x: O | null): boolean { return x !is O }
-print(f(null)) // prints true
+stdout.writeLine(f(null)) // prints true
 ```
 
 ```vl
@@ -96,25 +102,28 @@ An operand that is a union of numeric types computes at each member's own type (
 §T3.6](types.md#t3-6)).
 
 ```vl
+import { stdout } from "std:io"
 const a: i32 = 3
 const b: i64 = 4
 const c: f64 = 0.5
-print(a + b) // prints 7
-print(a + c) // prints 3.5
+stdout.writeLine(a + b) // prints 7
+stdout.writeLine(a + c) // prints 3.5
 ```
 
 ```vl
+import { stdout } from "std:io"
 const a: i64 = 3
 const b: f64 = 0.5
-print(a + b) // refused: operator '+' mixes i64 and f64
+stdout.writeLine(a + b) // refused: operator '+' mixes i64 and f64
 ```
 
 <a id="e2-3"></a>**E2.3** Integer `+`, `-` and `*` wrap on overflow. Integer `/` truncates toward zero.
 Integer `/` and `%` trap on a zero divisor and on `MIN / -1` ([types.md §T1.2](types.md#t1-2)).
 
 ```vl
+import { stdout } from "std:io"
 function div(a: i32, b: i32): i32 { return a / b }
-print(div(-7, 2)) // prints -3
+stdout.writeLine(div(-7, 2)) // prints -3
 ```
 
 > Why: Wrapping is what the Wasm add, subtract and multiply instructions do, and it is the
@@ -124,18 +133,20 @@ print(div(-7, 2)) // prints -3
 <a id="e2-4"></a>**E2.4** Float arithmetic is IEEE 754. A float division by zero gives an infinity or NaN.
 
 ```vl
+import { stdout } from "std:io"
 const z = 0.0
-print(1.0 / z) // prints Infinity
-print(0.0 / z) // prints NaN
+stdout.writeLine(1.0 / z) // prints Infinity
+stdout.writeLine(0.0 / z) // prints NaN
 ```
 
 <a id="e2-5"></a>**E2.5** `a % b` is the truncated remainder, `a - b * trunc(a / b)`. Its sign is the sign of
 the dividend. On floats it is C's `fmod`.
 
 ```vl
-print(-7 % 2) // prints -1
-print(7 % -2) // prints 1
-print(-7.5 % 2.0) // prints -1.5
+import { stdout } from "std:io"
+stdout.writeLine(-7 % 2) // prints -1
+stdout.writeLine(7 % -2) // prints 1
+stdout.writeLine(-7.5 % 2.0) // prints -1.5
 ```
 
 > Why: Integer `/` truncates toward zero, and a truncated `%` keeps `a == b * (a / b) + a % b` true
@@ -148,16 +159,18 @@ Neither operand is changed. `+` between a string and a number is refused. String
 interpolation formats a value ([lexical.md §L7.3](lexical.md#l7-3)).
 
 ```vl
-print("ab" + "cd") // prints abcd
+import { stdout } from "std:io"
+stdout.writeLine("ab" + "cd") // prints abcd
 const xs = [1, 2]
 const ys = xs + [3]
 ys.push(9)
-print(xs.length) // prints 2
-print(ys.length) // prints 4
+stdout.writeLine(xs.length) // prints 2
+stdout.writeLine(ys.length) // prints 4
 ```
 
 ```vl
-print("a" + 1) // refused: operator '+' is not defined for string and i32
+import { stdout } from "std:io"
+stdout.writeLine("a" + 1) // refused: operator '+' is not defined for string and i32
 ```
 
 <a id="e2-7"></a>**E2.7** The intrinsics `abs`, `min` and `max` keep an integer operand's width. A float
@@ -165,13 +178,14 @@ operand makes the result a float. `abs` of the minimum integer wraps to itself, 
 does.
 
 ```vl
+import { stdout } from "std:io"
 import { abs, max } from "std:math"
 
 const n: i32 = -5
-print(abs(n) / 2) // prints 2
+stdout.writeLine(abs(n) / 2) // prints 2
 const a: i64 = 5
 const b: i32 = 9
-print(max(a, b)) // prints 9
+stdout.writeLine(max(a, b)) // prints 9
 ```
 
 ## <a id="e3"></a>E3. Comparison
@@ -206,21 +220,24 @@ record. So two lists whose elements can share no value are equal only when both 
 Comparing a union's values by value rather than by member fixes a meaning: it is one-way.
 
 ```vl
-print([1, 2] == [1, 2]) // prints true
+import { stdout } from "std:io"
+stdout.writeLine([1, 2] == [1, 2]) // prints true
 const a: i32 = 3
 const b: i64 = 3
-print(a == b) // prints true
+stdout.writeLine(a == b) // prints true
 ```
 
 ```vl
-print(1 == "1") // refused: cannot compare i32 with string
+import { stdout } from "std:io"
+stdout.writeLine(1 == "1") // refused: cannot compare i32 with string
 ```
 
 A null test of a type that cannot hold `null` warns:
 
 ```vl
+import { stdout } from "std:io"
 function f(x: i32) {
-  print(x == null) // warns: `x == null` is always false here (x is i32)
+  stdout.writeLine(x == null) // warns: `x == null` is always false here (x is i32)
 }
 f(3)
 ```
@@ -229,39 +246,43 @@ An `i32[]` and a `string[]` overlap at the empty list, so they compare:
 
 ```vl
 // diverges: D18650
+import { stdout } from "std:io"
 const a: i32[] = []
 const b: string[] = []
-print(a == b) // prints true
+stdout.writeLine(a == b) // prints true
 ```
 
 ```vl
+import { stdout } from "std:io"
 const a: i64 = 3
 const b: f64 = 3.0
-print(a == b) // refused: cannot compare i64 with f64
+stdout.writeLine(a == b) // refused: cannot compare i64 with f64
 ```
 
 Two record types with different field names are refused, though a narrower one may hold a wider
 record:
 
 ```vl
+import { stdout } from "std:io"
 type P = { x: i32 }
 type Q = { x: i32, y: i32 }
 const p: P = { x: 1 }
 const q: Q = { x: 1, y: 2 }
-print(p == q) // refused: `P` and `Q` have different fields (`y`); compare the fields you mean
+stdout.writeLine(p == q) // refused: `P` and `Q` have different fields (`y`); compare the fields you mean
 ```
 
 ```vl
+import { stdout } from "std:io"
 function u(k: i32): i32[] | string[] | string {
   if k == 0 { const e: i32[] = []; return e }
   if k == 1 { const e: string[] = []; return e }
   return "s"
 }
-print(u(0) == u(1)) // prints true
+stdout.writeLine(u(0) == u(1)) // prints true
 const x: i32[] | string[] | string = [1]
 const y: i32[] | string[] | string = ["1"]
-print(x == y)       // prints false
-print(u(0) == u(2)) // prints false
+stdout.writeLine(x == y)       // prints false
+stdout.writeLine(u(0) == u(2)) // prints false
 ```
 
 Both lists in the first compare are empty, an `i32` never equals a string, and a list never
@@ -269,12 +290,13 @@ equals a string.
 
 ```vl
 // diverges: D18645
+import { stdout } from "std:io"
 function w(k: i32): i32[] | f32[] {
   if k == 0 { return [1] }
   const f: f32 = 1.0
   return [f]
 }
-print(w(0) == w(1)) // refused: operator '==' over i32[] | f32[]
+stdout.writeLine(w(0) == w(1)) // refused: operator '==' over i32[] | f32[]
 ```
 
 Comparing maps and sets regardless of order fixes a meaning: it is one-way.
@@ -304,10 +326,11 @@ Comparing maps and sets regardless of order fixes a meaning: it is one-way.
 <a id="e3-2"></a>**E3.2** A float compare follows IEEE 754. NaN is not equal to itself, and `-0.0 == 0.0`.
 
 ```vl
+import { stdout } from "std:io"
 const z = 0.0
 const n = z / z
-print(n == n) // prints false
-print(-0.0 == 0.0) // prints true
+stdout.writeLine(n == n) // prints false
+stdout.writeLine(-0.0 == 0.0) // prints true
 ```
 
 <a id="e3-3"></a>**E3.3** `<`, `<=`, `>` and `>=` compare two numbers, or two strings, literal strings and unions
@@ -318,38 +341,43 @@ code point. A `boolean` is not ordered. Comparisons do not chain, so `1 < 2 < 3`
 `boolean` with a number and is refused.
 
 ```vl
-print("Z" < "a") // prints true
-print("é" > "z") // prints true
+import { stdout } from "std:io"
+stdout.writeLine("Z" < "a") // prints true
+stdout.writeLine("é" > "z") // prints true
 ```
 
 ```vl
-print(true < false) // refused: operator '<' left operand: expected a number, got true
+import { stdout } from "std:io"
+stdout.writeLine(true < false) // refused: operator '<' left operand: expected a number, got true
 ```
 
 ```vl
+import { stdout } from "std:io"
 const a: i32 | f64 = 3
 const b: i32 | f64 = 4.5
-print(a < b) // prints true
+stdout.writeLine(a < b) // prints true
 ```
 
 ```vl
+import { stdout } from "std:io"
 function f(c: boolean): i64 | f64 {
   const a: i64 = 3
   const b: f64 = 4.5
   return if c { a } else { b }
 }
-print(f(true) < 4) // prints true
-print(f(false) < 4) // prints false
-print(f(true) == 3) // prints true
+stdout.writeLine(f(true) < 4) // prints true
+stdout.writeLine(f(false) < 4) // prints false
+stdout.writeLine(f(true) == 3) // prints true
 ```
 
 ```vl
+import { stdout } from "std:io"
 function f(c: boolean): i64 | f64 {
   const a: i64 = 3
   const b: f64 = 4.5
   return if c { a } else { b }
 }
-print(f(true) < f(false)) // refused: operator '<' over i64 | f64 and i64 | f64 mixes the members i64 and f64
+stdout.writeLine(f(true) < f(false)) // refused: operator '<' over i64 | f64 and i64 | f64 mixes the members i64 and f64
 ```
 
 > Why: Two runtime numbers of different types join as their union rather than widening, so the value
@@ -372,8 +400,9 @@ values is refused, pointing at `===` ([functions.md §T8.4](functions.md#t8-4)).
 condition must be a `boolean`.
 
 ```vl
+import { stdout } from "std:io"
 const n = 1
-if n { print(1) } // refused: if-condition: expected boolean, got 1
+if n { stdout.writeLine(1) } // refused: if-condition: expected boolean, got 1
 ```
 
 > Why: Logical operators are symbols, and `!` is the one negation token for values, types and type
@@ -383,10 +412,11 @@ if n { print(1) } // refused: if-condition: expected boolean, got 1
 the result.
 
 ```vl
-function t(s: string): boolean { print(s); return true }
-function f(s: string): boolean { print(s); return false }
-print(f("a") && t("b"))
-print(t("c") || t("d"))
+import { stdout } from "std:io"
+function t(s: string): boolean { stdout.writeLine(s); return true }
+function f(s: string): boolean { stdout.writeLine(s); return false }
+stdout.writeLine(f("a") && t("b"))
+stdout.writeLine(t("c") || t("d"))
 // prints a, false, c, true (one per line)
 ```
 
@@ -397,9 +427,10 @@ how far `?.` guards its chain in [§T5.2a](records.md#t5-2a).
 `??` binds at the loosest binary level ([E1.2](#e1-2)).
 
 ```vl
+import { stdout } from "std:io"
 type P = { name: string }
 const p: P | null = null
-print(p?.name ?? "none") // prints none
+stdout.writeLine(p?.name ?? "none") // prints none
 ```
 
 When the left side of `??` contributes no literal of its own (it is `null`, or an open hole), a
@@ -407,9 +438,10 @@ literal default is checked against the destination, as a valued `if`'s literal a
 ([E13.2](#e13-2)). The door is one-way: refusing it again would refuse `n ?? "m"` below.
 
 ```vl
+import { stdout } from "std:io"
 const n: null = null
 const r: "m" | "n" = n ?? "m" // warns: this `??` always takes its default
-print(r) // prints m
+stdout.writeLine(r) // prints m
 ```
 
 With no destination, the literal type of a `??` result is kept ([types.md §T2.7](types.md#t2-7)).
@@ -424,27 +456,31 @@ shift, which copies the sign bit. `>>>` is the logical shift, which shifts in ze
 work at the operand's own width.
 
 ```vl
-print(6 ^ 3) // prints 5
-print(~5) // prints -6
-print(-16 >> 2) // prints -4
-print(-16 >>> 28) // prints 15
+import { stdout } from "std:io"
+stdout.writeLine(6 ^ 3) // prints 5
+stdout.writeLine(~5) // prints -6
+stdout.writeLine(-16 >> 2) // prints -4
+stdout.writeLine(-16 >>> 28) // prints 15
 ```
 
 ```vl
-print(1.0 & 2) // refused: operator '&' is integer-only, got f64 and i32
+import { stdout } from "std:io"
+stdout.writeLine(1.0 & 2) // refused: operator '&' is integer-only, got f64 and i32
 ```
 
 <a id="e6-2"></a>**E6.2** A shift count that is a constant must be less than the operand's width. A count
 known only at run time is taken modulo the width.
 
 ```vl
+import { stdout } from "std:io"
 function sh(x: i32, n: i32): i32 { return x << n }
-print(sh(1, 33)) // prints 2
+stdout.writeLine(sh(1, 33)) // prints 2
 ```
 
 ```vl
+import { stdout } from "std:io"
 const x: i32 = 1
-print(x << 32) // refused: shift count 32 is out of range for an i32 operand (0 to 31)
+stdout.writeLine(x << 32) // refused: shift count 32 is out of range for an i32 operand (0 to 31)
 ```
 
 A constant count from 32 to 63 is accepted on an untyped literal operand: the tree is exact
@@ -454,11 +490,13 @@ or a literal at an `i32` destination, keeps the refusal above. The door is one-w
 again would refuse `print(1 << 40)`.
 
 ```vl
-print(1 << 40) // prints 1099511627776
+import { stdout } from "std:io"
+stdout.writeLine(1 << 40) // prints 1099511627776
 ```
 
 ```vl
-print(1 << 64) // refused: shift count 64 is out of range for an i64 operand (0 to 63)
+import { stdout } from "std:io"
+stdout.writeLine(1 << 64) // refused: shift count 64 is out of range for an i64 operand (0 to 63)
 ```
 
 > Why: Wasm takes a shift count modulo the operand's width, so a constant count at or above it
@@ -473,11 +511,12 @@ print(1 << 64) // refused: shift count 64 is out of range for an i64 operand (0 
 right-associative, so `a = b = 5` sets both.
 
 ```vl
+import { stdout } from "std:io"
 let a = 0
 let b = 0
 a = b = 5
-print(a) // prints 5
-print(b) // prints 5
+stdout.writeLine(a) // prints 5
+stdout.writeLine(b) // prints 5
 ```
 
 > Why: Assignment yields its value so a loop can assign and test in one condition, as in `while (line = next()) != ""`.
@@ -488,22 +527,24 @@ print(b) // prints 5
 The place is evaluated once, before `e`. There is no `&&=`, `||=` or `??=`.
 
 ```vl
+import { stdout } from "std:io"
 let n = 0
 function next(): i32 { n = n + 1; return 0 }
 const xs = [10, 20]
 xs[next()] += 5
-print(xs[0]) // prints 15
-print(n) // prints 1
+stdout.writeLine(xs[0]) // prints 15
+stdout.writeLine(n) // prints 1
 ```
 
 <a id="e7-3"></a>**E7.3** `++x` and `--x` add or subtract one and give the new value. `x++` and `x--` give
 the old value.
 
 ```vl
+import { stdout } from "std:io"
 let i = 1
 const j = i++
-print(j) // prints 1
-print(++i) // prints 3
+stdout.writeLine(j) // prints 1
+stdout.writeLine(++i) // prints 3
 ```
 
 ## <a id="e8"></a>E8. Casts
@@ -521,12 +562,13 @@ exception is a literal tree's `>>>` under `as%`, which acts at the target's widt
 ([E8.4](#e8-4)). The door is one-way: rounding once would change `f32bits(a)` below.
 
 ```vl
+import { stdout } from "std:io"
 import { f32bits } from "std:math"
 
 const a = 1.00000017881393432617187 as f32
 const b: f32 = 1.00000017881393432617187
-print(f32bits(a)) // prints 1065353218
-print(f32bits(b)) // prints 1065353217
+stdout.writeLine(f32bits(a)) // prints 1065353218
+stdout.writeLine(f32bits(b)) // prints 1065353217
 ```
 
 > Why: `as` converts a value; it does not annotate a literal. If the target were the operand's
@@ -547,36 +589,40 @@ A bare `as` that can fail is legal only in a function whose return type admits w
 `null`, or, over a union, the operand's other members.
 
 ```vl
+import { stdout } from "std:io"
 function q(d: f64): i32 | null { return d as? i32 }
-print(q(3.9)) // prints null
-print(q(3.0)) // prints 3
-print(q(5000000000.0)) // prints null
+stdout.writeLine(q(3.9) ?? "null") // prints null
+stdout.writeLine(q(3.0) ?? "null") // prints 3
+stdout.writeLine(q(5000000000.0) ?? "null") // prints null
 ```
 
 ```vl
+import { stdout } from "std:io"
 function half(d: f64): i32 | null {
   const n = d as i32
   return n + 1
 }
-print(half(4.0)) // prints 5
-print(half(4.5)) // prints null
+stdout.writeLine(half(4.0) ?? "null") // prints 5
+stdout.writeLine(half(4.5) ?? "null") // prints null
 ```
 
 ```vl
+import { stdout } from "std:io"
 function f(d: f64): i32 {
   return d as i32 // refused: `as i32` propagates null, which the enclosing function cannot return (it returns i32)
 }
-print(f(1.0))
+stdout.writeLine(f(1.0))
 ```
 
 A cast of a constant that can never succeed is refused, for example `3.9 as? i32`. To drop
 a fraction, round first: `trunc(x)`, `floor(x)`, `ceil(x)` or `nearest(x)`, then cast.
 
 ```vl
+import { stdout } from "std:io"
 import { floor, trunc } from "std:math"
 
-print(trunc(2.7) as! i32) // prints 2
-print(floor(-2.5) as! i32) // prints -3
+stdout.writeLine(trunc(2.7) as! i32) // prints 2
+stdout.writeLine(floor(-2.5) as! i32) // prints -3
 ```
 
 > Why: A truncating default loses the value silently, so an inexact integer cast fails like any
@@ -589,9 +635,10 @@ print(floor(-2.5) as! i32) // prints -3
 range ([types.md §T1.3](types.md#t1-3)).
 
 ```vl
+import { stdout } from "std:io"
 const v: i32 = 300
-print(v as? u8) // prints null
-print(200 as! u8) // prints 200
+stdout.writeLine((v as? u8) ?? "null") // prints null
+stdout.writeLine(200 as! u8) // prints 200
 ```
 
 > Why: An author writing `as u8` is asking for the range check that a store into a `u8` does not
@@ -603,14 +650,16 @@ cannot fail. It exists for bit-level code, such as hashing or packing a format, 
 bits are the intended result. A float operand is refused.
 
 ```vl
-print(0xb81a1aaa as% i32) // prints -1206248790
-print(300 as% u8) // prints 44
-print(-1 as% u8) // prints 255
+import { stdout } from "std:io"
+stdout.writeLine(0xb81a1aaa as% i32) // prints -1206248790
+stdout.writeLine(300 as% u8) // prints 44
+stdout.writeLine(-1 as% u8) // prints 255
 ```
 
 ```vl
+import { stdout } from "std:io"
 const f: f64 = 1.5
-print(f as% i32) // refused: `as%` wraps between integer widths, and f64 is a float
+stdout.writeLine(f as% i32) // refused: `as%` wraps between integer widths, and f64 is a float
 ```
 
 > Why: The wrap is a cast suffix rather than an intrinsic because it takes a target type, and the
@@ -626,16 +675,18 @@ the tree computes in. The door is one-way: computing at 32 bits again would chan
 `(0xFFFFFFFF / 2) as% i32` below.
 
 ```vl
-print((0xFFFFFFFF * 2) as% i64) // prints 8589934590
-print((0xFFFFFFFF / 2) as% i32) // prints 2147483647
-print((0xFFFFFFFF / 256) as% u8) // prints 255
-print((0x1FF >>> 1) as% u8) // prints 255
+import { stdout } from "std:io"
+stdout.writeLine((0xFFFFFFFF * 2) as% i64) // prints 8589934590
+stdout.writeLine((0xFFFFFFFF / 2) as% i32) // prints 2147483647
+stdout.writeLine((0xFFFFFFFF / 256) as% u8) // prints 255
+stdout.writeLine((0x1FF >>> 1) as% u8) // prints 255
 ```
 
 ```vl
+import { stdout } from "std:io"
 const t = true
-print(((if t { -1 } else { 0 }) >>> 9) as% i32) // prints 8388607
-print(((if t { -1 } else { 0xFFFFFFFF }) >>> 9) as% i32) // prints 8388607
+stdout.writeLine(((if t { -1 } else { 0 }) >>> 9) as% i32) // prints 8388607
+stdout.writeLine(((if t { -1 } else { 0xFFFFFFFF }) >>> 9) as% i32) // prints 8388607
 ```
 
 > Why: A literal tree means what a `const` holding it means, so computing a hex tree at 32 bits
@@ -648,9 +699,10 @@ This cannot fail. A number does not convert to a `boolean`, so write the compari
 mean ([types.md §T1.6](types.md#t1-6)).
 
 ```vl
+import { stdout } from "std:io"
 const b = true
-print(b as i32) // prints 1
-print(false as f64) // prints 0
+stdout.writeLine(b as i32) // prints 1
+stdout.writeLine(false as f64) // prints 0
 ```
 
 > Why: A `boolean` that silently becomes a count is the confusion a type exists to catch, so the
@@ -663,9 +715,10 @@ union of numbers to a type that every member converts to without failing (a floa
 `i64` over integer members) converts the value.
 
 ```vl
+import { stdout } from "std:io"
 function f(u: string | i32): i32 { return (u as? i32) ?? -1 }
-print(f(4)) // prints 4
-print(f("x")) // prints -1
+stdout.writeLine(f(4)) // prints 4
+stdout.writeLine(f("x")) // prints -1
 ```
 
 > Status: a cast to a set of integer literals over an operand none of whose members has the
@@ -679,6 +732,7 @@ It is for errors as values: a result `T | E` unwraps to its `T` and hands an `E`
 as Zig's `try` does. Over a bare type parameter, a miss propagates `null` as [E8.2](#e8-2) says.
 
 ```vl
+import { stdout } from "std:io"
 type ParseError = { msg: string }
 function digit(c: i32): i32 | ParseError {
   if c >= 48 && c <= 57 { return c - 48 }
@@ -691,11 +745,11 @@ function twoDigits(a: i32, b: i32): i32 | ParseError {
 }
 const ok = twoDigits(52, 50)
 if ok is i32 {
-  print(ok) // prints 42
+  stdout.writeLine(ok) // prints 42
 }
 const bad = twoDigits(52, 120)
 if bad is ParseError {
-  print(bad.msg) // prints not a digit
+  stdout.writeLine(bad.msg) // prints not a digit
 }
 ```
 
@@ -733,8 +787,9 @@ function g(a: A | null): C | null {
 parameter ([E8.2](#e8-2)); any other operand is refused.
 
 ```vl
+import { stdout } from "std:io"
 const s = "3"
-print(s as i32) // refused: `as` supports numeric conversions only
+stdout.writeLine(s as i32) // refused: `as` supports numeric conversions only
 ```
 
 A cast does nothing, and is refused, where its operand is neither a number nor a union and already
@@ -754,10 +809,11 @@ const p = r as! P // refused: `r` already fits `P` here, so the `as!` cast does 
 ```
 
 ```vl
+import { stdout } from "std:io"
 type P = { x: i32, y: i32 }
 const r = { x: 1, y: 2, z: 3 }
 const p: P = r
-print(p.x) // prints 1
+stdout.writeLine(p.x) // prints 1
 ```
 
 > Status: a union operand whose every member fits the target is accepted and typed as the operand
@@ -778,9 +834,10 @@ refused: `as?` gives `null`, `as!` traps and a bare `as` propagates, as [E8.2](#
 is one-way: refusing such an instance would refuse `size<string>` below.
 
 ```vl
+import { stdout } from "std:io"
 function size<T>(x: T): i32 { return (x as? i32) ?? 0 }
-print(size<string>("ab")) // prints 0
-print(size(5)) // prints 5
+stdout.writeLine(size<string>("ab")) // prints 0
+stdout.writeLine(size(5)) // prints 5
 ```
 
 > Why: The body is checked once against `T`, where the cast can succeed; at an instance where it
@@ -797,15 +854,17 @@ postfix form ([E1.3](#e1-3)), so it chains: `a.b!.c`, `f()!`, `xs[0]!`, `xs![0]`
 `x! as! T` asserts and then casts.
 
 ```vl
+import { stdout } from "std:io"
 type Cell = { next: Cell | null, v: i32 }
 function second(c: Cell): i32 { return c.next!.v }
-print(second({ next: { next: null, v: 2 }, v: 1 })) // prints 2
+stdout.writeLine(second({ next: { next: null, v: 2 }, v: 1 })) // prints 2
 ```
 
 ```vl
+import { stdout } from "std:io"
 function f(x: i32 | null): i32 { return x! + 1 }
-print(f(1))    // prints 2
-print(f(null)) // traps
+stdout.writeLine(f(1))    // prints 2
+stdout.writeLine(f(null)) // traps
 ```
 
 A `!` after an operand is this assertion unless `is` follows it ([E1.4](#e1-4)), and `vl fmt` writes
@@ -814,11 +873,12 @@ it against the operand. By the longest token ([lexical.md §L9.1](lexical.md#l9-
 `!` asserts the whole guarded read: `a?.b!.c` traps when `a` is `null`, as when `a.b` is.
 
 ```vl
+import { stdout } from "std:io"
 type B = { c: i32 }
 type A = { b: B | null }
 function f(a: A | null): i32 { return a?.b!.c }
-print(f({ b: { c: 4 } })) // prints 4
-print(f(null))            // traps
+stdout.writeLine(f({ b: { c: 4 } })) // prints 4
+stdout.writeLine(f(null))            // traps
 ```
 
 `x!` is a value, not a place. It does not narrow `x`, so a later read of `x` has `x`'s type again,
@@ -859,7 +919,8 @@ function g(x: i32): i32 { return x! } // warns: `x` is i32, which has no `null` 
 ```
 
 ```vl
-print(null!) // refused: this value is always `null` here
+import { stdout } from "std:io"
+stdout.writeLine(null!) // refused: this value is always `null` here
 ```
 
 The door is one-way: making `!` unchecked, or a dead `!` an error, would change or refuse the
@@ -888,14 +949,15 @@ as it would at run time; a float result never reaches an integer destination imp
 ([types.md §T2.4](types.md#t2-4)).
 
 ```vl
+import { stdout } from "std:io"
 const K = 2147483647 + 1
 const big: i64 = K
-print(big) // prints 2147483648
-print(7 / 2) // prints 3
-print(1 + 0.5) // prints 1.5
-print(0.1 + 0.2) // prints 0.30000000000000004
-print(1.5 % 0.1) // prints 0.09999999999999992
-print(1.0 / 0.0) // prints Infinity
+stdout.writeLine(big) // prints 2147483648
+stdout.writeLine(7 / 2) // prints 3
+stdout.writeLine(1 + 0.5) // prints 1.5
+stdout.writeLine(0.1 + 0.2) // prints 0.30000000000000004
+stdout.writeLine(1.5 % 0.1) // prints 0.09999999999999992
+stdout.writeLine(1.0 / 0.0) // prints Infinity
 ```
 
 ```vl
@@ -933,14 +995,16 @@ So an operand that writes a target's variable or place (`x = …`, `r.xs = …`,
 not change which value the call or the store acts on.
 
 ```vl
-function t(s: string): i32 { print(s); return 1 }
+import { stdout } from "std:io"
+function t(s: string): i32 { stdout.writeLine(s); return 1 }
 type R = { z: i32, a: i32 }
 const r: R = { z: t("z"), a: t("a") }
-print(t("x") + t("y") * t("w") + r.a)
+stdout.writeLine(t("x") + t("y") * t("w") + r.a)
 // prints z, a, x, y, w, 3 (one per line)
 ```
 
 ```vl
+import { stdout } from "std:io"
 type P = { v: i32 }
 function show(self: P, n: i32): i32 { return self.v * 10 + n }
 let xs: i32[] = [1]
@@ -955,19 +1019,20 @@ function g(): i32 {
   return 3
 }
 xs.push(f())
-print(old.length) // prints 2
-print(xs.length) // prints 1
-print(p.show(g())) // prints 13
+stdout.writeLine(old.length) // prints 2
+stdout.writeLine(xs.length) // prints 1
+stdout.writeLine(p.show(g())) // prints 13
 ```
 
 ```vl
+import { stdout } from "std:io"
 type H = { f: (n: i32) => i32 }
 let h: H = { f: (n: i32): i32 => 100 + n }
 function g(): i32 {
   h = { f: (n: i32): i32 => 200 + n }
   return 5
 }
-print(h.f(g())) // prints 105
+stdout.writeLine(h.f(g())) // prints 105
 let ys: i32[] = [4]
 const old = ys
 function k(): i32 {
@@ -975,11 +1040,12 @@ function k(): i32 {
   return 5
 }
 ys[0] = k()
-print(old[0]) // prints 5
-print(ys[0]) // prints 9
+stdout.writeLine(old[0]) // prints 5
+stdout.writeLine(ys[0]) // prints 9
 ```
 
 ```vl
+import { stdout } from "std:io"
 let xs: i32[] = [1]
 const old = xs
 let ys: i32[] = [4, 5]
@@ -988,8 +1054,8 @@ function h(n: i32): i32 {
   return n
 }
 xs.push(h(ys.pop() ?? 0))
-print(old.length) // prints 2
-print(xs.length) // prints 1
+stdout.writeLine(old.length) // prints 2
+stdout.writeLine(xs.length) // prints 1
 ```
 
 > Why: Order is guaranteed rather than unspecified, as in JavaScript, Python, Rust and Kotlin, so
@@ -1026,16 +1092,18 @@ argument, which may be left out, and is then the empty list.
 > out an optional, defaulted or rest parameter (D18761).
 
 ```vl
+import { stdout } from "std:io"
 function sum(...xs: i32[]): i32 { return xs.length }
 const s = sum
-print(sum(1, 2, 3)) // prints 3
-print(s([1, 2, 3])) // prints 3
+stdout.writeLine(sum(1, 2, 3)) // prints 3
+stdout.writeLine(s([1, 2, 3])) // prints 3
 ```
 
 ```vl
+import { stdout } from "std:io"
 function sum(...xs: i32[]): i32 { return xs.length }
 const s = sum
-print(s(1, 2, 3)) // refused: wrong number of arguments: expected 1, got 3
+stdout.writeLine(s(1, 2, 3)) // refused: wrong number of arguments: expected 1, got 3
 ```
 
 > Why: A function type has no rest form, so a value's type names the list it receives, as it names
@@ -1044,8 +1112,9 @@ print(s(1, 2, 3)) // refused: wrong number of arguments: expected 1, got 3
 > taking a list, or `s([1, 2, 3])` above stops compiling.
 
 ```vl
+import { stdout } from "std:io"
 function f(a: i32): i32 { return a }
-print(f(1, 2)) // refused: wrong number of arguments: expected 1, got 2
+stdout.writeLine(f(1, 2)) // refused: wrong number of arguments: expected 1, got 2
 ```
 
 <a id="e11-2"></a>**E11.2** Arguments may be named, `f(h: 2, w: 3)`. They work only on a call to a declared
@@ -1055,10 +1124,11 @@ named argument may not name a parameter a positional one already filled. In `x.f
 receiver is position 0.
 
 ```vl
+import { stdout } from "std:io"
 function box(w: i32, h: i32): i32 { return w * 10 + h }
-print(box(h: 2, w: 3)) // prints 32
-print(box(3, h: 2)) // prints 32
-print(box(w: 3, 2)) // prints 32
+stdout.writeLine(box(h: 2, w: 3)) // prints 32
+stdout.writeLine(box(3, h: 2)) // prints 32
+stdout.writeLine(box(w: 3, 2)) // prints 32
 ```
 
 > Why: A positional argument always lands at its written index, so it never silently moves to a
@@ -1070,17 +1140,19 @@ print(box(w: 3, 2)) // prints 32
 resolve where the function is declared, and it is evaluated at each call.
 
 ```vl
+import { stdout } from "std:io"
 const SEP = "-"
 function join2(a: string, b: string, sep: string = SEP): string {
   return a + sep + b
 }
-print(join2("a", "b")) // prints a-b
-print(join2("a", "b", "+")) // prints a+b
+stdout.writeLine(join2("a", "b")) // prints a-b
+stdout.writeLine(join2("a", "b", "+")) // prints a+b
 ```
 
 ```vl
+import { stdout } from "std:io"
 function j(a: string, b: string = a): string { return a + b } // refused: a default value must be a literal, a module-level `const`, or `__callsite__`
-print(j("x"))
+stdout.writeLine(j("x"))
 ```
 
 A function used as a value keeps its optional, defaulted and rest parameters: its type marks each
@@ -1097,21 +1169,23 @@ parameters, as a declared function does. The door is one-way: reverting would re
 
 ```vl
 // diverges: D18761
+import { stdout } from "std:io"
 function add(a: i32, b: i32 = 10): i32 { return a + b }
 const f = add
-print(f(1)) // prints 11
-print(f(1, 2)) // prints 3
+stdout.writeLine(f(1)) // prints 11
+stdout.writeLine(f(1, 2)) // prints 3
 const g: (a: i32) => i32 = add
-print(g(1)) // prints 11
+stdout.writeLine(g(1)) // prints 11
 const h = (a: i32, b: i32 = 5): i32 => a + b
-print(h(1)) // prints 6
+stdout.writeLine(h(1)) // prints 6
 ```
 
 ```vl
 // diverges: D18761
+import { stdout } from "std:io"
 function sum(...xs: i32[]): i32 { return xs.length }
 const s = sum
-print(s()) // prints 0
+stdout.writeLine(s()) // prints 0
 ```
 
 ```vl
@@ -1164,32 +1238,37 @@ are, while a free name stays imported. The door is one-way: dropping step 3 once
 refuse `xs.includes(2)` written with no import.
 
 ```vl
+import { stdout } from "std:io"
 function double(self: i32): i32 { return self * 2 }
 const n = 4
-print(n.double()) // prints 8
+stdout.writeLine(n.double()) // prints 8
 ```
 
 ```vl
+import { stdout } from "std:io"
 const xs = [1, 2, 3]
-print(includes(xs, 2)) // refused: undeclared identifier 'includes'
+stdout.writeLine(includes(xs, 2)) // refused: undeclared identifier 'includes'
 ```
 
 ```vl
+import { stdout } from "std:io"
 const x = -2.5
-print(x.abs()) // prints 2.5
-print(x.max(1.0)) // prints 1
+stdout.writeLine(x.abs()) // prints 2.5
+stdout.writeLine(x.max(1.0)) // prints 1
 ```
 
 ```vl
+import { stdout } from "std:io"
 const x = 2.0
-print(x.sin()) // refused: member access '.sin' on non-object f64 — `sin` is a free function of "std:math", not a method: call it as `sin(…)` with `import { sin } from "std:math"`
+stdout.writeLine(x.sin()) // refused: member access '.sin' on non-object f64 — `sin` is a free function of "std:math", not a method: call it as `sin(…)` with `import { sin } from "std:math"`
 ```
 
 ```vl
+import { stdout } from "std:io"
 import { includes } from "std:array"
 
 const xs = [1, 2, 3]
-print(xs.includes(2)) // prints true
+stdout.writeLine(xs.includes(2)) // prints true
 ```
 
 > Why: There is no `this`: a method is a function whose first parameter is `self`, so `x.f(a)` is
@@ -1199,18 +1278,20 @@ print(xs.includes(2)) // prints true
 > nothing.
 
 ```vl
+import { stdout } from "std:io"
 const xs = [1, 2, 3]
-print(xs.includes(2)) // prints true
+stdout.writeLine(xs.includes(2)) // prints true
 ```
 
 <a id="e11-5"></a>**E11.5** A getter is read as `v.x` with no parentheses. It is declared
 `get x(self: T): R` beside a nominal type `T` ([functions.md §T10.2](functions.md#t10-2)), and it is read-only.
 
 ```vl
+import { stdout } from "std:io"
 type Color = new i32
 get r(self: Color): i32 { return ((self as! i32) >> 16) & 255 }
 const c = 0x123456 as! Color
-print(c.r) // prints 18
+stdout.writeLine(c.r) // prints 18
 ```
 
 > Why: A getter is a declaration found through its receiver's type, never by name, so an import
@@ -1251,29 +1332,32 @@ included ([functions.md §T9.2](functions.md#t9-2)).
 > call (D18693).
 
 ```vl
+import { stdout } from "std:io"
 function tag(self: i32): string { return "fn" }
 type R = { tag: () => string }
 function show<T>(x: T): string { return x.tag() }
-print(show(3)) // prints fn
+stdout.writeLine(show(3)) // prints fn
 const r: R = { tag: () => "field" }
-print(show(r)) // prints field
+stdout.writeLine(show(r)) // prints field
 ```
 
 ```vl
+import { stdout } from "std:io"
 function slice(self: string | boolean, a: i32, b: i32): i32 { return 0 }
 const s: string = "hello"
 const u: string | boolean = "hello"
-print(s.slice(0, 2)) // prints 0
-print(u.slice(0, 2)) // prints 0
+stdout.writeLine(s.slice(0, 2)) // prints 0
+stdout.writeLine(u.slice(0, 2)) // prints 0
 function f<T>(x: T): i32 { return x.slice(0, 2) + 1 }
-print(f("hello"))    // prints 1
+stdout.writeLine(f("hello"))    // prints 1
 ```
 
 ```vl
+import { stdout } from "std:io"
 function slice<T>(self: T[], a: i32): i32 { return a + 100 }
 const xs = [1, 2, 3]
-print(xs.slice(1))         // prints 101
-print("hello".slice(1, 3)) // prints el
+stdout.writeLine(xs.slice(1))         // prints 101
+stdout.writeLine("hello".slice(1, 3)) // prints el
 ```
 
 ```vl
@@ -1283,7 +1367,8 @@ a.push(1) // refused: `push` expects 0 arguments after `self`, got 1
 ```
 
 ```vl
-function push(self: i32[], x: i32) { print("fn") }
+import { stdout } from "std:io"
+function push(self: i32[], x: i32) { stdout.writeLine("fn") }
 const s: string[] = []
 s.push("a") // refused: no method 'push' for string[] — the free function `push` takes `self: i32[]`, declared at 1:1; it shadows the built-in `push` of string[] here, so rename it to reach the built-in
 ```
@@ -1322,16 +1407,18 @@ function x(self: P): i32 { return 1 } // refused: `x` is already a field of `P`,
 ```
 
 ```vl
+import { stdout } from "std:io"
 type P = { x: i32 }
 function x(self: P | null): i32 { return 1 }
 const p: P | null = null
-print(p.x()) // prints 1
+stdout.writeLine(p.x()) // prints 1
 ```
 
 ```vl
+import { stdout } from "std:io"
 function get(self: {[i32]: i32}, k: i32): i32 { return 0 }
 const m: {[i32]: i32} = Map()
-print(m.get(5)) // prints 0
+stdout.writeLine(m.get(5)) // prints 0
 ```
 
 > Why: Such a function is not merely unused; the spelling its `self` parameter exists for can
@@ -1344,20 +1431,22 @@ print(m.get(5)) // prints 0
 reads a map and has type `V | null`, which is `null` when the key is absent.
 
 ```vl
+import { stdout } from "std:io"
 const m = Map() // {[string]: i32}, from the store below
 m["a"] = 1
-print(m["a"] ?? 0) // prints 1
-print(m["b"] ?? 0) // prints 0
+stdout.writeLine(m["a"] ?? 0) // prints 1
+stdout.writeLine(m["b"] ?? 0) // prints 0
 ```
 
 The checked read of a list is `xs.get(i)`, of type `T | null`, which is `null` when `i` is out
 of range. `xs.pop()` has type `T | null` too, and is `null` on an empty list.
 
 ```vl
+import { stdout } from "std:io"
 const xs = [1, 2]
-print(xs.get(5) ?? -1) // prints -1
+stdout.writeLine(xs.get(5) ?? -1) // prints -1
 const e: i32[] = []
-print(e.pop()) // prints null
+stdout.writeLine(e.pop() ?? "null") // prints null
 ```
 
 ```vl
@@ -1387,18 +1476,20 @@ It exists so that an accidental tail value cannot silently change a function's i
 one-way: reading it as a block later would change what running programs return.
 
 ```vl
+import { stdout } from "std:io"
 const mk = (x: i32) => { x } // an object: { x: x }
-print(mk(3).x) // prints 3
+stdout.writeLine(mk(3).x) // prints 3
 const inc = (x: i32): i32 => x + 1
-print(inc(1)) // prints 2
+stdout.writeLine(inc(1)) // prints 2
 ```
 
 ```vl
+import { stdout } from "std:io"
 function h(c: boolean): i32 | null {
   if c { return 1 }
 }
-print(h(true)) // prints 1
-print(h(false)) // prints null
+stdout.writeLine(h(true) ?? "null") // prints 1
+stdout.writeLine(h(false) ?? "null") // prints null
 ```
 
 ```vl
@@ -1419,9 +1510,10 @@ type is their join. An `if` without `else`, used as a value, has type `T | null`
 its arm's type.
 
 ```vl
+import { stdout } from "std:io"
 function f(c: boolean): string | null { return if c { "hi" } }
-print(f(true)) // prints hi
-print(f(false)) // prints null
+stdout.writeLine(f(true) ?? "null") // prints hi
+stdout.writeLine(f(false) ?? "null") // prints null
 ```
 
 > Why: An `if` with no `else` is `null` when its condition fails, so used as a value it is `T | null`
@@ -1433,8 +1525,9 @@ At a destination, each arm is checked against it, so a literal arm may take a li
 destination holds.
 
 ```vl
+import { stdout } from "std:io"
 function f(c: boolean): "a" | "b" { return if c { "a" } else { "b" } }
-print(f(false)) // prints b
+stdout.writeLine(f(false)) // prints b
 ```
 
 With no destination, a join whose arms are a value of a string-literal union `U` and string
@@ -1445,23 +1538,25 @@ literals that are all members of `U` has type `U`; a `null` arm makes it `U | nu
 widening to `string` again would refuse `pick`'s `return look` below.
 
 ```vl
+import { stdout } from "std:io"
 type Look = "knife" | "none"
 function pick(ok: boolean, l: Look): Look {
   const look = if ok { l } else { "none" }
   return look
 }
-print(pick(false, "knife")) // prints none
+stdout.writeLine(pick(false, "knife")) // prints none
 ```
 
 ```vl
 // diverges: D18711
+import { stdout } from "std:io"
 type Look = "knife" | "none"
 function pick(ok: boolean, l: Look): string {
   let s = if ok { l } else { "none" }
   s = "other"
   return s
 }
-print(pick(false, "knife")) // prints other
+stdout.writeLine(pick(false, "knife")) // prints other
 ```
 
 A binding that must hold a wider string is annotated: `let s: string = …`.
@@ -1473,6 +1568,7 @@ A binding that must hold a wider string is annotated: `let s: string = …`.
 [statements.md](statements.md).
 
 ```vl
+import { stdout } from "std:io"
 function name(n: i32): string {
   return match n {
     0 => "zero"
@@ -1480,19 +1576,20 @@ function name(n: i32): string {
     _ => "many"
   }
 }
-print(name(7)) // prints many
+stdout.writeLine(name(7)) // prints many
 ```
 
 <a id="e13-4"></a>**E13.4** `@B { … }` is a labelled block. Its value is its last expression, or the value
 given to a `break @B v` that leaves it.
 
 ```vl
+import { stdout } from "std:io"
 const d = true
 const v = @B {
   if d { break @B 1 }
   2
 }
-print(v) // prints 1
+stdout.writeLine(v) // prints 1
 ```
 
 > Why: A label is the one token `@name` at its declaration and at every jump, so `{ name: … }` is
@@ -1509,16 +1606,18 @@ It exists so that a short lambda needs no annotation. The door is one-way: makin
 parameter an error later would refuse `const g = (x) => x + 1` called at two types.
 
 ```vl
+import { stdout } from "std:io"
 function apply(f: (x: i32) => i32, v: i32): i32 { return f(v) }
-print(apply((x) => x * 2, 5)) // prints 10
+stdout.writeLine(apply((x) => x * 2, 5)) // prints 10
 const g = (x) => x + 1
-print(g(2)) // prints 3
-print(g(2.5)) // prints 3.5
+stdout.writeLine(g(2)) // prints 3
+stdout.writeLine(g(2.5)) // prints 3.5
 ```
 
 ```vl
+import { stdout } from "std:io"
 const g = (x) => x + "!"
-print(g(1)) // refused: argument 1: operator '+' is not defined for i32 and string
+stdout.writeLine(g(1)) // refused: argument 1: operator '+' is not defined for i32 and string
 ```
 
 <a id="e14-2"></a>**E14.2** A closure captures the variables it names by reference. It sees later writes,
@@ -1526,10 +1625,11 @@ and its own writes are seen outside it. A `let` declared inside a loop body is a
 variable on each iteration.
 
 ```vl
+import { stdout } from "std:io"
 let k = 1
 const g = () => k
 k = 5
-print(g()) // prints 5
+stdout.writeLine(g()) // prints 5
 ```
 
 > Why: Capture by reference is what JavaScript, Swift, Kotlin, C#, Go and Python do, and it is the
@@ -1544,21 +1644,23 @@ literal builds a new list, so a later write to it is not seen through `xs`. The 
 shallow: a record element is shared.
 
 ```vl
+import { stdout } from "std:io"
 const xs = [1, 2]
 const ys = [...xs, 3, ...xs]
 ys[0] = 9
-print(ys.length) // prints 5
-print(xs[0]) // prints 1
+stdout.writeLine(ys.length) // prints 5
+stdout.writeLine(xs[0]) // prints 1
 ```
 
 <a id="e15-2"></a>**E15.2** The element type of a list literal is the join of its elements' types and its
 spreads' element types.
 
 ```vl
+import { stdout } from "std:io"
 const xs = [1]
 const ys = ["a"]
 const c = [...xs, ...ys]
-print(c[1]) // prints a
+stdout.writeLine(c[1]) // prints a
 ```
 
 <a id="e15-3"></a>**E15.3** `...` spreads only a list. A string is refused. In a call, a spread fills only a
@@ -1566,14 +1668,16 @@ rest parameter ([functions.md §T8.2](functions.md#t8-2)). `push` takes any numb
 appends each element of `ys`.
 
 ```vl
+import { stdout } from "std:io"
 const xs = [1]
 xs.push(...[2, 3], 4)
-print(xs.length) // prints 4
+stdout.writeLine(xs.length) // prints 4
 ```
 
 ```vl
+import { stdout } from "std:io"
 function f(a: i32, b: i32): i32 { return a + b }
-print(f(...[1, 2])) // refused: `...` unpacks a list into a rest parameter, and `f` has none
+stdout.writeLine(f(...[1, 2])) // refused: `...` unpacks a list into a rest parameter, and `f` has none
 ```
 
 > Why: VL has no tuple type, so a list's length is never known at a call and nothing could check a
@@ -1584,8 +1688,9 @@ print(f(...[1, 2])) // refused: `...` unpacks a list into a rest parameter, and 
 <a id="e16-1"></a>**E16.1** `in` is part of the `for` head only. It is not a membership operator.
 
 ```vl
+import { stdout } from "std:io"
 const xs = [1, 2]
-print(1 in xs) // refused: `in` is not an operator in VL outside a `for` loop's head
+stdout.writeLine(1 in xs) // refused: `in` is not an operator in VL outside a `for` loop's head
 ```
 
 > Why: `has` already answers membership for a map and a set, and on a list `in` would have to pick
@@ -1636,21 +1741,23 @@ It exists so that a type can carry its own arithmetic, comparison or indexing, s
 `+` or a view's `[]`.
 
 ```vl
+import { stdout } from "std:io"
 type V = new { x: i32 }
 function "-"(self: V, o: V): V { return { x: self.x - o.x } }
 function "<="(self: V, o: V): boolean { return self.x <= o.x }
 function "[]"(self: V, i: i32): i32 { return self.x + i }
 const a: V = { x: 5 }
-print((a - { x: 2 }).x) // prints 3
-print(a <= { x: 9 }) // prints true
-print(a[10]) // prints 15
+stdout.writeLine((a - { x: 2 }).x) // prints 3
+stdout.writeLine(a <= { x: 9 }) // prints true
+stdout.writeLine(a[10]) // prints 15
 ```
 
 ```vl
+import { stdout } from "std:io"
 type P = { x: i32 }
 function "+"(self: P, o: P): i32 { return self.x + o.x }
 const r = { x: 5 }
-print(r + r) // prints 10
+stdout.writeLine(r + r) // prints 10
 ```
 
 ```vl
@@ -1663,16 +1770,18 @@ export function "+"(self: Money, other: Money): Money {
   return mkMoney(self.cents + other.cents)
 }
 // file: main.vl
+import { stdout } from "std:io"
 import { mkMoney } from "./money"
 
-print((mkMoney(10) + mkMoney(20)).cents) // prints 30
+stdout.writeLine((mkMoney(10) + mkMoney(20)).cents) // prints 30
 ```
 
 ```vl
+import { stdout } from "std:io"
 import { splatF32 } from "std:simd"
 
 const a = splatF32(1.5)
-print((a + a).x) // prints 3
+stdout.writeLine((a + a).x) // prints 3
 ```
 
 ```vl
@@ -1685,11 +1794,12 @@ export type Q = { x: i32 }
 export function "+"(self: Q, o: Q): i32 { return 2 }
 export function qb(): Q { return { x: 1 } }
 // file: main.vl
+import { stdout } from "std:io"
 import { pa } from "./a"
 import { qb } from "./b"
 
-print(pa() + pa()) // prints 1
-print(qb() + qb()) // prints 2
+stdout.writeLine(pa() + pa()) // prints 1
+stdout.writeLine(qb() + qb()) // prints 2
 ```
 
 ```vl
@@ -1705,8 +1815,9 @@ function "&"(self: V, o: V): V { return o } // refused: a quoted function name m
 ```
 
 ```vl
+import { stdout } from "std:io"
 function "+"(self: i32, o: i32): i32 { return 0 } // refused: operator `+` can never dispatch
-print(1 + 2)
+stdout.writeLine(1 + 2)
 ```
 
 > Why: An operator is a method spelled as a symbol, so it is found by the one lookup methods use,

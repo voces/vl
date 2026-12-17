@@ -28,9 +28,10 @@ Re-run by hand at `a36c91e3` rather than taken from the filing:
 
 ```vl
 // A16 tag collision — SILENT. vl check rc 0, vl run rc 0, prints the WRONG branch.
+import { stdout } from "std:io"
 type K = "aa" | "bb"
 const x: K | string = "zz"
-if x is K { print("WRONG: zz claimed to be K") } else { print("ok: not K") }
+if x is K { stdout.writeLine("WRONG: zz claimed to be K") } else { stdout.writeLine("ok: not K") }
 //        -> WRONG: zz claimed to be K
 ```
 
@@ -425,11 +426,12 @@ Some return `i32` and some `i64`.
 that sit beside them:
 
 ```vl
+import { stdout } from "std:io"
 import { parseHexI32, parseHexI64, toHex } from "std:fmt"
-print("ff".parseHexI32() ?? -1)   // 255
-print("0xFF".parseHexI32() ?? -1) // 255: a `0x` prefix is accepted, any case
-print(toHex(255))                 // ff
-print(toHex(-1))                  // ffffffff: two's complement at the operand's width
+stdout.writeLine("ff".parseHexI32() ?? -1)   // 255
+stdout.writeLine("0xFF".parseHexI32() ?? -1) // 255: a `0x` prefix is accepted, any case
+stdout.writeLine(toHex(255))                 // ff
+stdout.writeLine(toHex(-1))                  // ffffffff: two's complement at the operand's width
 ```
 
 (b) A radix argument on the existing parsers, `"ff".parseI32(16)`. One name per width, but

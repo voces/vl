@@ -9,8 +9,9 @@ in [types.md](types.md) [§T3.4](types.md#t3-4), and the `match` arm types in [s
 conditional operator; an `if` with an `else` is an expression and narrows as [N3.1](#n3-1) says.
 
 ```vl
+import { stdout } from "std:io"
 function f(x: i32 | null): i32 { return if x != null { x } else { 0 } }
-print(f(5)) // prints 5
+stdout.writeLine(f(5)) // prints 5
 ```
 
 ## <a id="n1"></a>N1. Places
@@ -20,12 +21,13 @@ built on one (`o.v`, `a.b.c`), or a list element at a literal index (`xs[0]`). A
 at a computed index, `xs[i]`, is not a place and does not narrow.
 
 ```vl
+import { stdout } from "std:io"
 type O = { v: i32 | null }
 function f(o: O): i32 {
   if o.v != null { return o.v + 1 }
   return 0
 }
-print(f({ v: 4 })) // prints 5
+stdout.writeLine(f({ v: 4 })) // prints 5
 ```
 
 ```vl
@@ -56,6 +58,7 @@ copy, which is delivered instead. An un-annotated binding of the narrowed place 
 declared type.
 
 ```vl
+import { stdout } from "std:io"
 type A = { x: i32 }
 type B = { x: 1 | 2 }
 const keep: B[] = []
@@ -64,7 +67,7 @@ function stash(a: A) {
 }
 stash({ x: 2 })
 stash({ x: 7 })
-print(keep.length) // prints 1
+stdout.writeLine(keep.length) // prints 1
 ```
 
 ```vl
@@ -95,11 +98,12 @@ function f(xs: i32[]): K[] {
 `null` where it fails. `x == null` is the same test reversed.
 
 ```vl
+import { stdout } from "std:io"
 function len(s: string | null): i32 {
   if s == null { return 0 }
   return s.length
 }
-print(len("abc")) // prints 3
+stdout.writeLine(len("abc")) // prints 3
 ```
 
 > Status: the failing side does not yet narrow to `null`; `x` reads at its declared type there
@@ -109,10 +113,11 @@ print(len("abc")) // prints 3
 and to the members left over where it fails. `x !is T` is the same test reversed.
 
 ```vl
+import { stdout } from "std:io"
 function f(x: i32 | string): i32 {
   return if x is i32 { x + 1 } else { x.length }
 }
-print(f("abc")) // prints 3
+stdout.writeLine(f("abc")) // prints 3
 ```
 
 `x is T` is true exactly when the value fits `T`, not when its declared type is `T`. A
@@ -121,6 +126,7 @@ fits that type's field. A record with more fields than the type fits it too
 ([types.md §T3.4](types.md#t3-4)).
 
 ```vl
+import { stdout } from "std:io"
 type A = { x: i32 }
 type B = { x: 1 | 2 }
 function f(v: A | B): string {
@@ -128,7 +134,7 @@ function f(v: A | B): string {
   return "A"
 }
 const a: A = { x: 1 }
-print(f(a)) // prints B
+stdout.writeLine(f(a)) // prints B
 ```
 
 > Why: VL's records are structural, with same-shape records one type, so an `is` that answered by
@@ -143,6 +149,7 @@ instance, and the refusal names the call. Admitting a refused test later is a wi
 door is one-way for a narrower target: refusing it would refuse `g` below.
 
 ```vl
+import { stdout } from "std:io"
 type A = { n: i32 | string }
 type B = { n: string }
 type C = { m: i32 }
@@ -152,8 +159,8 @@ function g(u: A | C): string {
 }
 const s: A | C = { n: "s" }
 const one: A | C = { n: 1 }
-print(g(s)) // prints s
-print(g(one)) // prints no
+stdout.writeLine(g(s)) // prints s
+stdout.writeLine(g(one)) // prints no
 ```
 
 ```vl
@@ -184,26 +191,29 @@ value outside it: a write through the place or any alias of it, or a call that m
 `V2 | null`. The door is one-way: reversing it would change what `q is K[]` prints below.
 
 ```vl
+import { stdout } from "std:io"
 type K = 0 | 1
 const b: i32[] = [5, 6]
 const c: i32[] = [0, 1]
 const e: i32[] = []
-print(b is K[]) // prints false
-print(c is K[]) // prints true
-print(e is K[]) // prints true
+stdout.writeLine(b is K[]) // prints false
+stdout.writeLine(c is K[]) // prints true
+stdout.writeLine(e is K[]) // prints true
 ```
 
 ```vl
+import { stdout } from "std:io"
 type K = 1 | 2
 const a: u8[] = [1, 2]
 const q: u8[] | K[] = a
-print(q is K[]) // prints true
+stdout.writeLine(q is K[]) // prints true
 ```
 
 ```vl
+import { stdout } from "std:io"
 const w: {[string]: string | null} = Map()
 w["a"] = "x"
-print(w is {[string]: string}) // prints true
+stdout.writeLine(w is {[string]: string}) // prints true
 ```
 
 ```vl
@@ -236,13 +246,14 @@ way. A compare `x == L` against one literal narrows exactly as `x is L` does, an
 its negation.
 
 ```vl
+import { stdout } from "std:io"
 type K = "a" | "b" | "c"
 function f(k: K): string {
   if k is "a" { return "A" }
   const j: "b" | "c" = k
   return j
 }
-print(f("c")) // prints c
+stdout.writeLine(f("c")) // prints c
 ```
 
 The narrowing covers the then-branch, the else-branch, the fall-through
@@ -260,13 +271,14 @@ Over a number, what `x is L` tests and what it narrows `x` to are [types.md §T3
 members whose field can hold another value.
 
 ```vl
+import { stdout } from "std:io"
 type M = { kind: "m", x: i32 }
 type Q = { kind: "q" }
 function f(c: M | Q): i32 {
   if c.kind == "m" { return c.x }
   return 0
 }
-print(f({ kind: "m", x: 6 })) // prints 6
+stdout.writeLine(f({ kind: "m", x: 6 })) // prints 6
 ```
 
 <a id="n2-5"></a>**N2.5** `!` swaps where a test's facts hold. `a && b` checks and runs `b` with `a`'s facts,
@@ -274,41 +286,45 @@ and holds the facts of both where it is true. `a || b` checks and runs `b` with 
 `a` failing, and holds the facts of both failing where it is false.
 
 ```vl
+import { stdout } from "std:io"
 type P = { y: i32 | null }
 function f(x: P | null): i32 {
   if x != null && x.y != null && x.y > 0 { return x.y }
   return 0
 }
-print(f({ y: 4 })) // prints 4
+stdout.writeLine(f({ y: 4 })) // prints 4
 ```
 
 ```vl
+import { stdout } from "std:io"
 function f(a: i32 | null, b: i32 | null): i32 {
   if a == null || b == null { return 0 }
   return a + b
 }
-print(f(2, 3)) // prints 5
+stdout.writeLine(f(2, 3)) // prints 5
 ```
 
 <a id="n2-6"></a>**N2.6** `x?.y is T` narrows `x` to non-null and `x.y` to `T` where it holds. `x?.y != null`
 narrows `x` to non-null and `x.y` to its type without `null`.
 
 ```vl
+import { stdout } from "std:io"
 type I = { y: i32 | string }
 function f(x: I | null): i32 {
   if x?.y is i32 { return x.y + 1 }
   return 0
 }
-print(f({ y: 4 })) // prints 5
+stdout.writeLine(f({ y: 4 })) // prints 5
 ```
 
 ```vl
+import { stdout } from "std:io"
 type I = { y: i32 | null }
 function f(x: I | null): i32 {
   if x?.y != null { return x.y + 1 }
   return 0
 }
-print(f({ y: 4 })) // prints 5
+stdout.writeLine(f({ y: 4 })) // prints 5
 ```
 
 <a id="n2-7"></a>**N2.7** Inside a generic function, `y is T` tests against the type `T` is instantiated at.
@@ -316,12 +332,13 @@ At a `new` type, a value of another type does not fit ([functions.md §T9.11](fu
 [T10.2](functions.md#t10-2)).
 
 ```vl
+import { stdout } from "std:io"
 function pick<T>(x: T, y: T | null): T {
   if y is T { return y }
   return x
 }
-print(pick(1, null)) // prints 1
-print(pick(1, 5)) // prints 5
+stdout.writeLine(pick(1, null)) // prints 1
+stdout.writeLine(pick(1, 5)) // prints 5
 ```
 
 ## <a id="n3"></a>N3. Where a fact holds
@@ -337,6 +354,7 @@ same way: past it, a place reads at the join of the types the paths that fall th
 a path starting from the facts its test or arm pattern gives it.
 
 ```vl
+import { stdout } from "std:io"
 type A = { kind: "a", n: i32 }
 type B = { kind: "b", s: string }
 type C = { kind: "c", z: i32 }
@@ -345,19 +363,21 @@ function f(u: A | B | C): i32 {
   if u is B { return u.s.length }
   return u.z
 }
-print(f({ kind: "c", z: 9 })) // prints 9
+stdout.writeLine(f({ kind: "c", z: 9 })) // prints 9
 ```
 
 ```vl
+import { stdout } from "std:io"
 function f(x: string | i32): i32 {
   if x is string { return 1 }
   if x is i32 { return 2 }
   return x.length
 }
-print(f(2)) // prints 2
+stdout.writeLine(f(2)) // prints 2
 ```
 
 ```vl
+import { stdout } from "std:io"
 function g(x: i32 | null): i32 {
   match x {
     null => {
@@ -367,7 +387,7 @@ function g(x: i32 | null): i32 {
   }
   return x + 1
 }
-print(g(4)) // prints 5
+stdout.writeLine(g(4)) // prints 5
 ```
 
 ```vl
@@ -383,6 +403,7 @@ function h(x: i32 | null, c: boolean): i32 {
 ```
 
 ```vl
+import { stdout } from "std:io"
 import { panic } from "std:panic"
 
 function k(x: i32 | null, y: string | null): i32 {
@@ -390,7 +411,7 @@ function k(x: i32 | null, y: string | null): i32 {
   y ?? panic("no")
   return x + y.length
 }
-print(k(1, "ab")) // prints 3
+stdout.writeLine(k(1, "ab")) // prints 3
 ```
 
 > Why: a `match` is an `if` chain over its arms ([N4.2](#n4-2)), so it reads past an exiting
@@ -398,25 +419,27 @@ print(k(1, "ab")) // prints 3
 > be refused if an exiting arm stopped dropping out of the join.
 
 ```vl
+import { stdout } from "std:io"
 const xs: (i32 | null)[] = [1, null, 3]
 let t = 0
 for x in xs {
   if x == null { continue }
   t += x
 }
-print(t) // prints 4
+stdout.writeLine(t) // prints 4
 ```
 
 <a id="n3-3"></a>**N3.3** A `while` condition's facts hold in its body, and are tested again before every
 iteration.
 
 ```vl
+import { stdout } from "std:io"
 let y: i64 | boolean = 3
 while y is i64 {
-  print(y + 1)
+  stdout.writeLine(y + 1)
   y = true
 }
-print(y)
+stdout.writeLine(y)
 // prints 4, true
 ```
 
@@ -429,10 +452,11 @@ would silently take the new member. No lint discourages it, and a test that narr
 decided costs nothing at run time (**[planned]**, D18527).
 
 ```vl
+import { stdout } from "std:io"
 type A = { kind: "a", n: i32 }
 type B = { kind: "b" }
 function f(u: A | B): i32 { return if u is A { u.n } else if u is B { 0 } }
-print(f({ kind: "a", n: 3 })) // prints 3
+stdout.writeLine(f({ kind: "a", n: 3 })) // prints 3
 ```
 
 > Status: the decided test is still emitted as a tag compare and branch (D18527).
@@ -451,19 +475,21 @@ a push stopped proving the fact. No set read is typed `T | null` today, so a set
 type yet; it binds any such read the language adds, and the door becomes one-way when one exists.
 
 ```vl
+import { stdout } from "std:io"
 function f(k: i32[]): i32 {
   if k.length > 0 { return k.pop() + 1 }
   return 0
 }
-print(f([4])) // prints 5
+stdout.writeLine(f([4])) // prints 5
 ```
 
 ```vl
+import { stdout } from "std:io"
 function g(k: i32[], v: i32): i32 {
   k.push(v)
   return k.pop() + 1
 }
-print(g([], 4)) // prints 5
+stdout.writeLine(g([], 4)) // prints 5
 ```
 
 ```vl
@@ -493,11 +519,12 @@ through the place is typed as [functions.md §T9.14](functions.md#t9-14) types i
 it where no function type is written, not by the narrowed read.
 
 ```vl
+import { stdout } from "std:io"
 let x: i64 | boolean = 3
 if x is i64 {
-  print(x + 1)
+  stdout.writeLine(x + 1)
   x = true
-  print(x)
+  stdout.writeLine(x)
 }
 // prints 4, true
 ```
@@ -527,12 +554,13 @@ past an `if` with no `else` does. The rule holds wherever the construct stands, 
 inside an expression.
 
 ```vl
+import { stdout } from "std:io"
 function f(s: string | null): i32 {
   let t = s
   if t == null { t = "fresh" }
   return t.length
 }
-print(f(null)) // prints 5
+stdout.writeLine(f(null)) // prints 5
 ```
 
 ```vl
@@ -547,6 +575,7 @@ function f(c: boolean): boolean {
 ```
 
 ```vl
+import { stdout } from "std:io"
 function g(a: i32, c: boolean): i32 {
   let t = null
   match a {
@@ -558,9 +587,9 @@ function g(a: i32, c: boolean): i32 {
   c && (t = 7) > 0
   return t ?? -1
 }
-print(g(9, false)) // prints 5
-print(g(1, true)) // prints 7
-print(g(1, false)) // prints -1
+stdout.writeLine(g(9, false)) // prints 5
+stdout.writeLine(g(1, true)) // prints 7
+stdout.writeLine(g(1, false)) // prints -1
 ```
 
 > Why: One general rule replaces special cases such as `if x == null { x = 0 }`: each path
@@ -581,24 +610,26 @@ such a function keeps the fact. Code after the call reads the place at its decla
 until a new test.
 
 ```vl
+import { stdout } from "std:io"
 let v: f64 | boolean = 1.5
 const k = () => {
   return v = true
 }
 if v is f64 {
   k()
-  print(v * 2.0) // refused: operator '*' is not defined for f64 | boolean and f64 — 'v' is no longer narrowed to f64: the call to 'k' on line 6 may reassign it
+  stdout.writeLine(v * 2.0) // refused: operator '*' is not defined for f64 | boolean and f64 — 'v' is no longer narrowed to f64: the call to 'k' on line 6 may reassign it
 }
 ```
 
 ```vl
+import { stdout } from "std:io"
 let v: f64 | boolean = 1.5
 const k = () => {
   return v = true
 }
 if v is f64 {
   k()
-  if v is f64 { print(v) } else { print("flipped") }
+  if v is f64 { stdout.writeLine(v) } else { stdout.writeLine("flipped") }
 }
 // prints flipped
 ```
@@ -629,6 +660,7 @@ function f(): i32 {
 ```
 
 ```vl
+import { stdout } from "std:io"
 let v: i32 | null = 1
 function noop(): i32 { return 3 }
 function f(): i32 {
@@ -638,7 +670,7 @@ function f(): i32 {
   }
   return 0
 }
-print(f()) // prints 2
+stdout.writeLine(f()) // prints 2
 ```
 
 A read later in the same statement as such a call is refused.
@@ -675,6 +707,7 @@ values hold, whether or not the two types store alike, so an escaping closure lo
 narrowing as it loses their paths.
 
 ```vl
+import { stdout } from "std:io"
 type O = { v: i32 | null }
 function f(o: O): i32 {
   if o.v != null {
@@ -683,7 +716,7 @@ function f(o: O): i32 {
   }
   return 0
 }
-print(f({ v: 1 })) // prints 2
+stdout.writeLine(f({ v: 1 })) // prints 2
 ```
 
 ```vl
@@ -697,6 +730,7 @@ function f(o: O): () => i32 {
 ```
 
 ```vl
+import { stdout } from "std:io"
 type A = { n: i32 | string }
 type B = { n: string }
 function f(u: A): string {
@@ -706,7 +740,7 @@ function f(u: A): string {
   }
   return "no"
 }
-print(f({ n: "s" })) // prints s
+stdout.writeLine(f({ n: "s" })) // prints s
 ```
 
 ```vl

@@ -236,9 +236,10 @@ the two cases that matter most.
 ambiguous by construction, regardless of field names. Measured, and it runs today:
 
 ```vl
+import { stdout } from "std:io"
 type U = { x: i32 } | { [string]: i32 }
 const u: U = { x: 1 }
-if u is S { print("S") }              // prints S  (RUN 2026-09-01, probe p8)
+if u is S { stdout.writeLine("S") }              // prints S  (RUN 2026-09-01, probe p8)
 ```
 This is not exotic — `{[string]: string} | Config` is what half the world's config schemas
 look like. OQ-7's ambiguity discussion names only struct-vs-struct and `{x:i32}` vs
@@ -702,13 +703,14 @@ paraphrased witness is a different program.
 
 ```vl
 // p1 / p3 / p5 / p10 — CAN VL EXPRESS AN ELM-STYLE `Decoder<T>`?  Four ablation steps.
+import { stdout } from "std:io"
 type Lex = { src: string, pos: i32 }
 
 // (p10) generic alias over a STRUCT — the control, run ISOLATED because p3's whole
 // program fails to check on its OTHER line, so p3 alone proves nothing about it:  RUNS
 type Box<T> = { v: T }
 const b: Box<i32> = { v: 5 }
-print(b.v)                                  // 5
+stdout.writeLine(b.v)                                  // 5
 
 // (p3) generic alias over a FUNCTION type — REFUSED AT CHECK:
 //   type Dec<T> = (Lex) => T
@@ -725,13 +727,14 @@ const digit: DecI = (lx: Lex) => {
 function runI(d: DecI, lx: Lex): i32 | null { return d(lx) }
 const lx: Lex = { src: "7", pos: 0 }
 const r = runI(digit, lx)
-if r == null { print("null") } else { print(r) }        // 7
+if r == null { stdout.writeLine("null") } else { stdout.writeLine(r) }        // 7
 ```
 
 ```vl
 // p4 — THE COMBINATOR CORE RUNS TODAY, with INLINE function types.
 // This is the measurement behind F10: combinator decoding needs neither field
 // enumeration nor a bound, and it is not blocked — only its named alias is.
+import { stdout } from "std:io"
 type Lex = { src: string, pos: i32 }
 function runDec<T>(d: (Lex) => T, lx: Lex): T { return d(lx) }
 function map2<A, B, C>(a: (Lex) => A, b: (Lex) => B, f: (A, B) => C, lx: Lex): C {
@@ -741,52 +744,56 @@ function map2<A, B, C>(a: (Lex) => A, b: (Lex) => B, f: (A, B) => C, lx: Lex): C
 }
 const digit = (lx: Lex) => { const c = lx.src[lx.pos]; lx.pos = lx.pos + 1; return c - 48 }
 const lx: Lex = { src: "74", pos: 0 }
-print(map2(digit, digit, (p: i32, q: i32) => p * 10 + q, lx))    // 74
+stdout.writeLine(map2(digit, digit, (p: i32, q: i32) => p * 10 + q, lx))    // 74
 ```
 
 ```vl
 // p2 — F5: stage 1's ONLY number path is parseF64, and it loses i64.
+import { stdout } from "std:io"
 import { toString, parseF64 } from "std:fmt"
 const p = parseF64("9007199254740993")      // 2^53 + 1
-if p == null { print("parse failed") } else { print(toString(p)) }   // 9007199254740992
+if p == null { stdout.writeLine("parse failed") } else { stdout.writeLine(toString(p)) }   // 9007199254740992
 const q = parseF64("9223372036854775807")   // i64 max
-if q == null { print("parse failed") } else { print(toString(q)) }   // 9223372036854776000
+if q == null { stdout.writeLine("parse failed") } else { stdout.writeLine(toString(q)) }   // 9223372036854776000
 const i: i64 = 9007199254740993
-print(toString(i))                                                   // 9007199254740993
+stdout.writeLine(toString(i))                                                   // 9007199254740993
 // `std:fmt` exports exactly toString / padLeft / parseF64 — there is no parseI64.
 ```
 
 ```vl
 // p6 / p9 — F2: an overlapping-struct union is legal, runs, and narrows BOTH ways.
 // Its JSON derivability therefore depends entirely on the unknown-field policy.
+import { stdout } from "std:io"
 type A = { x: i32 }
 type B = { x: i32, y: i32 }
 type U1 = A | B
 function which(u: U1): string { if u is B { return "B" } return "A" }
 const wide: U1 = { x: 1, y: 2 }
 const narrow: U1 = { x: 1 }
-print(which(wide))                          // B
-print(which(narrow))                        // A
+stdout.writeLine(which(wide))                          // B
+stdout.writeLine(which(narrow))                        // A
 ```
 
 ```vl
 // p7 — F4: JSON's single number type merges VL's widths. This union runs today.
+import { stdout } from "std:io"
 type N = i32 | f64
 function kind(v: N): string { if v is i32 { return "i32" } return "f64" }
 const a: N = 1
 const b: N = 1.5
-print(kind(a))                              // i32
-print(kind(b))                              // f64
+stdout.writeLine(kind(a))                              // i32
+stdout.writeLine(kind(b))                              // f64
 ```
 
 ```vl
 // p8 — F4: an open-ended MAP arm accepts every JSON object, so it overlaps
 // every struct arm in its union. Runs today.
+import { stdout } from "std:io"
 type S = { x: i32 }
 type M = { [string]: i32 }
 type U = S | M
 const u: U = { x: 1 }
-if u is S { print("S") } else { print("M") }    // S
+if u is S { stdout.writeLine("S") } else { stdout.writeLine("M") }    // S
 ```
 
 **Read from the tree, not run** (F6's hash facts): `compiler/emit_sections.vl`

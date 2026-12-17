@@ -28,10 +28,11 @@ Raised by [expressions.md §E17.1](expressions.md#e17-1).
 ("can never dispatch").
 
 ```vl
+import { stdout } from "std:io"
 type Instant = new i64
 const a = 1000 as Instant
 const b = 2000 as Instant
-print((a + b) as i64) // prints 3000
+stdout.writeLine((a + b) as i64) // prints 3000
 ```
 
 **Options.**
@@ -57,9 +58,10 @@ The `u8` element rule reads a constant the other way: a constant holding a liter
 as that literal at every read, so the two rules disagree on whether a `const` is its literal.
 
 ```vl
+import { stdout } from "std:io"
 type Meters = new f64
 const m: Meters = 1.0   // a literal at the delivery
-print(m)                // prints 1
+stdout.writeLine(m as f64)                // prints 1
 ```
 
 ```vl
@@ -94,10 +96,11 @@ to one must fit, `x as u8` is exact-or-fail as every numeric cast is, and an ele
 `i32` is refused. The reason given for the difference is cost: a range check on every store.
 
 ```vl
+import { stdout } from "std:io"
 function put(bs: u8[], v: i32) { bs[0] = v }
 const bs: u8[] = [0]
 put(bs, 300)
-print(bs[0]) // prints 44
+stdout.writeLine(bs[0]) // prints 44
 ```
 
 **Options.**
@@ -179,9 +182,10 @@ fewer are asked for, and `x is A` holds of a record with extra fields. Only `rea
 what a receiver may do with a value.
 
 ```vl
+import { stdout } from "std:io"
 type P = { x: i32 }
 function f(p: P): i32 { return p.x }
-print(f({ x: 1, y: 2 })) // prints 1
+stdout.writeLine(f({ x: 1, y: 2 })) // prints 1
 ```
 
 **Options.**
@@ -200,8 +204,9 @@ Raised by [types.md §T2.8](types.md#t2-8).
 inferred literal union grows past the literals of one join.
 
 ```vl
+import { stdout } from "std:io"
 function k(c: boolean) { return if c { "a" } else { "b" } }
-print(k(true)) // prints a
+stdout.writeLine(k(true)) // prints a
 ```
 
 **Options.**
@@ -227,11 +232,12 @@ structural records let a narrower record type stand for a wider record, and `typ
 type inference left unwritten.
 
 ```vl
+import { stdout } from "std:io"
 type User = { name: string, age: i32 }
 type Named = { name: string }
 const u: User = { name: "a", age: 3 }
 const n: Named = u
-print(n.name) // prints a
+stdout.writeLine(n.name) // prints a
 ```
 
 **Options.**
@@ -256,10 +262,11 @@ of records with a `true`/`false` field carries the fact in one value
 ([N2.4](narrowing.md#n2-4)); it waits on `true` and `false` as types (D18502).
 
 ```vl
+import { stdout } from "std:io"
 let witness = false
 let testimony: string | null = null
 if witness { testimony = "the testimony" }
-print(testimony == null) // prints true
+stdout.writeLine(testimony == null) // prints true
 ```
 
 **The owner's note, 2026-12-06.** "one value can carry type info about another value": after
@@ -286,6 +293,7 @@ tuple syntax"). A function returns several values as a record, and a spread fill
 parameter.
 
 ```vl
+import { stdout } from "std:io"
 type MinMax = { lo: i32, hi: i32 }
 function minMax(xs: i32[]): MinMax {
   let lo = xs[0]
@@ -297,8 +305,8 @@ function minMax(xs: i32[]): MinMax {
   return { lo: lo, hi: hi }
 }
 const r = minMax([3, 1, 4])
-print(r.lo) // prints 1
-print(r.hi) // prints 4
+stdout.writeLine(r.lo) // prints 1
+stdout.writeLine(r.hi) // prints 4
 ```
 
 **The owner's note, 2026-12-05.** "another reason for tuple types: storing params for a

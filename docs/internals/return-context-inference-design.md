@@ -11,11 +11,12 @@ argument to the monomorphized instance. It does not flow *backward* from the cal
 **result context** into the param.
 
 ```vl
+import { stdout } from "std:io"
 function foobar(v) {
   if v is { foo: string } then return v.foo
   return v.bar
 }
-function printString(thing: string) { print(thing) }
+function printString(thing: string) { stdout.writeLine(thing) }
 
 printString(foobar({ bar: [] }))
 ```

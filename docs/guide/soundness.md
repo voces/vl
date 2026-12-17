@@ -19,9 +19,10 @@ A parameter with no annotation is not dynamic either. Each call compiles the fun
 call's argument types, so the checks at the call are as strict as if you had written the types:
 
 ```vl
+import { stdout } from "std:io"
 function add(a, b) { return a + b }
-print(add(1, 2))
-print(add(1, "x")) // refused: operator '+' is not defined for i32 and string
+stdout.writeLine(add(1, 2))
+stdout.writeLine(add(1, "x")) // refused: operator '+' is not defined for i32 and string
 ```
 
 A type the checker has not worked out yet prints as `_` in a message. It is a slot waiting to be
@@ -29,9 +30,10 @@ filled, not a type you can write. Here `(x) => x` returns its argument, so it ca
 function that returns a `string`:
 
 ```vl
+import { stdout } from "std:io"
 function g(f: (i32) => string): string { return f(1) }
 const h = (x) => x
-print(g(h)) // refused: expected (i32) => string, got (_) => _
+stdout.writeLine(g(h)) // refused: expected (i32) => string, got (_) => _
 ```
 
 ## A nullable value is tested before use
@@ -48,6 +50,7 @@ function f(o: O): i32 { return o.v.x } // refused: member access '.x' on non-obj
 Test it with `!= null`, or read it with `?.` and supply a default with `??`:
 
 ```vl
+import { stdout } from "std:io"
 type P = { x: i32 }
 type O = { v: P | null }
 function f(o: O): i32 {
@@ -55,8 +58,8 @@ function f(o: O): i32 {
   return 0
 }
 function g(o: O): i32 { return o.v?.x ?? 0 }
-print(f({ v: { x: 3 } })) // prints 3
-print(g({ v: null })) // prints 0
+stdout.writeLine(f({ v: { x: 3 } })) // prints 3
+stdout.writeLine(g({ v: null })) // prints 0
 ```
 
 [Flow narrowing](narrowing.md) explains which tests narrow and for how long.
@@ -92,15 +95,17 @@ A union of literals, such as `"n" | "s"`, accepts only its members. That holds f
 an assignment and a comparison:
 
 ```vl
+import { stdout } from "std:io"
 type Dir = "n" | "s"
 function go(d: Dir): i32 { return if d == "n" { 1 } else { 2 } }
-print(go("e")) // refused: argument 1: expected Dir ("n" | "s"), got "e"
+stdout.writeLine(go("e")) // refused: argument 1: expected Dir ("n" | "s"), got "e"
 ```
 
 ```vl
+import { stdout } from "std:io"
 type Dir = "n" | "s"
 const d: Dir = "n"
-print(d == "e") // refused: cannot compare Dir with "e"
+stdout.writeLine(d == "e") // refused: cannot compare Dir with "e"
 ```
 
 A literal type is a string or an integer, never a float. Float equality is not a good test of
@@ -118,16 +123,18 @@ function f(x: 1 | 2.0): void {} // refused: a float literal cannot be a type: â€
 refused, because its answer is always the same. This catches typos such as `"relaese"`:
 
 ```vl
+import { stdout } from "std:io"
 const MODE = "debug"
-if MODE == "release" { print("release") } // refused: MODE is always "debug" here, so this comparison is always false
+if MODE == "release" { stdout.writeLine("release") } // refused: MODE is always "debug" here, so this comparison is always false
 ```
 
 If the constant is meant to take other values, declare them. The comparison is then an ordinary
 test:
 
 ```vl
+import { stdout } from "std:io"
 const MODE: "debug" | "release" = "debug"
-if MODE == "release" { print("release") } else { print("debug") } // prints debug
+if MODE == "release" { stdout.writeLine("release") } else { stdout.writeLine("debug") } // prints debug
 ```
 
 Declaring it `const MODE: string = "debug"` also works. A value typed `string` is never
@@ -141,7 +148,8 @@ reach it; [spec T3.7](../spec/types.md#t3-7) states the rule, and
 quietly answers `false`:
 
 ```vl
-print(1 == "a") // refused: cannot compare i32 with string
+import { stdout } from "std:io"
+stdout.writeLine(1 == "a") // refused: cannot compare i32 with string
 ```
 
 Comparing a nullable value with `null` is always allowed, and it narrows the value.
@@ -154,9 +162,10 @@ A function that only reads a list can take `readonly f64[]` instead, which accep
 ([spec T6.2](../spec/records.md#t6-2)):
 
 ```vl
+import { stdout } from "std:io"
 function sum(xs: readonly f64[]): f64 { return xs[0] + xs[1] }
 const ns: i32[] = [1, 2]
-print(sum(ns)) // prints 3
+stdout.writeLine(sum(ns)) // prints 3
 ```
 
 A list of records may be read as a list of a record with fewer fields. A write that would store
@@ -177,7 +186,8 @@ bounds and step are all constants, a range that can never run is refused, and so
 ([spec S5.3](../spec/statements.md#s5-3)):
 
 ```vl
-for i in 3 to 0 { print(i) } // refused: this range never runs: `3 to 0` counts up (step 1) from a start above its end
+import { stdout } from "std:io"
+for i in 3 to 0 { stdout.writeLine(i) } // refused: this range never runs: `3 to 0` counts up (step 1) from a start above its end
 ```
 
 Write `3 to 0 step -1` to count down. An empty range such as `0 until 0` is legal and runs zero
@@ -188,8 +198,9 @@ An inclusive range up to a list's length reads one element past the end, so it d
 warning. Write `0 until a.length`, or `for x in a`:
 
 ```vl
+import { stdout } from "std:io"
 const a = [1, 2]
-for i in 0 to a.length { print(a[i]) } // warns: use `until`
+for i in 0 to a.length { stdout.writeLine(a[i]) } // warns: use `until`
 ```
 
 ## What can still trap
@@ -206,9 +217,10 @@ output printed before it is kept. These operations trap
   `never`.
 
 ```vl
+import { stdout } from "std:io"
 function f(a: i32, b: i32): i32 { return a / b }
-print(f(4, 2)) // prints 2
-print(f(4, 0)) // traps
+stdout.writeLine(f(4, 2)) // prints 2
+stdout.writeLine(f(4, 0)) // traps
 ```
 
 Integer arithmetic does not trap on overflow; it wraps. A lookup that can miss, such as

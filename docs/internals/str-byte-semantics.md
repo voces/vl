@@ -150,9 +150,10 @@ The result is **double encoding**, measured on today's build rather than
 predicted — the UTF-8 bytes of `é` are `C3 A9` = 195, 169:
 
 ```vl
+import { stdout } from "std:io"
 const bytes: i32[] = [195, 169]
-print(fromCodePoints(bytes))          // Ã©
-print(fromCodePoints(bytes) == "é")   // false
+stdout.writeLine(fromCodePoints(bytes))          // Ã©
+stdout.writeLine(fromCodePoints(bytes) == "é")   // false
 ```
 
 So `"é→".repeat(3)` would have returned six mojibake characters, `["é"].join("·")`

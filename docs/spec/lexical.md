@@ -19,8 +19,9 @@ which attaches to the declaration that follows it (`docs/guide/doc-comments.md`)
 
 ```vl
 /// adds one
+import { stdout } from "std:io"
 function inc(x: i32): i32 { return x + 1 } // trailing comment
-print(inc(1)) // prints 2
+stdout.writeLine(inc(1)) // prints 2
 ```
 
 <a id="l2-2"></a>**L2.2** There are no block comments: VL has one comment form. `/*` is refused, with a message
@@ -69,16 +70,18 @@ identifiers elsewhere:
 | `finish` | before the name of a record under construction; `finish(` is a call ([statements.md §S2.3](statements.md#s2-3)) |
 
 ```vl
+import { stdout } from "std:io"
 let as = 6
 let to = 2
 let in = 3
-print(as + to + in) // prints 11
+stdout.writeLine(as + to + in) // prints 11
 ```
 
 ```vl
+import { stdout } from "std:io"
 type R = { readonly: i32 }
 const r: R = { readonly: 3 }
-print(r.readonly) // prints 3
+stdout.writeLine(r.readonly) // prints 3
 ```
 
 ## 4. Statement separation
@@ -88,7 +91,8 @@ print(r.readonly) // prints 3
 are refused, and `vl fmt` inserts the `;`.
 
 ```vl
-const a = 1; const b = 2; print(a + b) // prints 3
+import { stdout } from "std:io"
+const a = 1; const b = 2; stdout.writeLine(a + b) // prints 3
 ```
 
 `vl fmt` rewrites this example: it separates the two statements with `;`.
@@ -117,6 +121,7 @@ cannot begin an expression: a binary operator other than `-`, `.`, or `?.`. The 
 continues the previous expression.
 
 ```vl
+import { stdout } from "std:io"
 function doubled(self: i32): i32 { return self * 2 }
 function plusOne(self: i32): i32 { return self + 1 }
 const totalWidthOfEverything = 120
@@ -132,8 +137,8 @@ const chained = startingValue
   .plusOne()
   .doubled()
   .plusOne()
-print(remaining) // prints 270
-print(chained) // prints 31
+stdout.writeLine(remaining) // prints 270
+stdout.writeLine(chained) // prints 31
 ```
 
 > Why: The continuing tokens are exactly those that can never begin an expression, so every line
@@ -145,6 +150,7 @@ print(chained) // prints 31
 follows the `-`. A `-` touching its operand starts a new statement.
 
 ```vl
+import { stdout } from "std:io"
 function f(): i32 {
   const totalWidthOfEverything = 120
   const anotherQuiteLongMeasurement = 30
@@ -153,7 +159,7 @@ function f(): i32 {
     - totalWidthOfEverything // binary: difference is -30
   return -difference // a new statement, the block's value
 }
-print(f()) // prints 30
+stdout.writeLine(f()) // prints 30
 ```
 
 > Why: A `-x` line is a legal statement, and a block's last statement is its value, so continuing on
@@ -174,25 +180,28 @@ is whitespace.
 appear only between two digits. A leading `0` does not make a literal octal.
 
 ```vl
-print(1_000) // prints 1000
-print(017) // prints 17
-print(1__0) // refused: `_` may only separate digits in a numeric literal
+import { stdout } from "std:io"
+stdout.writeLine(1_000) // prints 1000
+stdout.writeLine(017) // prints 17
+stdout.writeLine(1__0) // refused: `_` may only separate digits in a numeric literal
 ```
 
 <a id="l5-2"></a>**L5.2** A radix literal is `0x`, `0b` or `0o` followed by digits of that base. The prefix
 letter may be either case. Its type and value follow the bit-pattern rule ([types.md §T2.3](types.md#t2-3)).
 
 ```vl
-print(0x10 + 0b11 + 0o7) // prints 26
-print(0XFF) // prints 255
+import { stdout } from "std:io"
+stdout.writeLine(0x10 + 0b11 + 0o7) // prints 26
+stdout.writeLine(0XFF) // prints 255
 ```
 
 <a id="l5-3"></a>**L5.3** A float literal has a fraction (`1.5`), an exponent (`1e3`, `2.5E-1`), or both.
 The fraction needs a digit on each side of the `.`.
 
 ```vl
-print(1.5e2) // prints 150
-print(.5) // refused: expected an expression but found DOT
+import { stdout } from "std:io"
+stdout.writeLine(1.5e2) // prints 150
+stdout.writeLine(.5) // refused: expected an expression but found DOT
 ```
 
 <a id="l5-4"></a>**L5.4** A literal's type comes from its context ([types.md §T2](types.md#t2)).
@@ -204,10 +213,11 @@ the character's Unicode code point, as an `i32`. Char literals take the same esc
 strings.
 
 ```vl
-print('a') // prints 97
-print('é') // prints 233
-print('ab') // refused: Char literal must contain exactly one character
-print('') // refused: Empty char literal
+import { stdout } from "std:io"
+stdout.writeLine('a') // prints 97
+stdout.writeLine('é') // prints 233
+stdout.writeLine('ab') // refused: Char literal must contain exactly one character
+stdout.writeLine('') // refused: Empty char literal
 ```
 
 ## 7. String literals
@@ -217,9 +227,10 @@ it is part of the string. A `\` immediately before a line break removes the brea
 next line's leading whitespace.
 
 ```vl
+import { stdout } from "std:io"
 const t = "joined \
     here"
-print(t) // prints joined here
+stdout.writeLine(t) // prints joined here
 ```
 
 > Why: The line-continuation rule is Rust's: a long literal can be laid out with the code that holds
@@ -229,16 +240,18 @@ print(t) // prints joined here
 (one to six hex digits, at most `0x10FFFF`). Any other character after `\` is refused.
 
 ```vl
-print("a\qb") // refused: Unknown escape sequence
+import { stdout } from "std:io"
+stdout.writeLine("a\qb") // refused: Unknown escape sequence
 ```
 
 <a id="l7-3"></a>**L7.3** `\{expr}` inside a string interpolates the value of `expr`. `${…}` has no meaning
 and is ordinary text.
 
 ```vl
+import { stdout } from "std:io"
 const x = 3
-print("a\{x}b") // prints a3b
-print("${x} costs $5") // prints ${x} costs $5
+stdout.writeLine("a\{x}b") // prints a3b
+stdout.writeLine("${x} costs $5") // prints ${x} costs $5
 ```
 
 > Why: The hole trigger lives in the escape namespace, as Swift's does: `\{` is otherwise an invalid
@@ -253,12 +266,13 @@ renderer of its own renders by the member the value is. Any other hole is refuse
 one included.
 
 ```vl
+import { stdout } from "std:io"
 type P = { x: i32 }
 function toString(self: P): string { return "P" }
 const p: P = { x: 1 }
-print("p=\{p}") // prints p=P
+stdout.writeLine("p=\{p}") // prints p=P
 const x: f32 = 2.5
-print("x=\{x}") // prints x=2.5
+stdout.writeLine("x=\{x}") // prints x=2.5
 ```
 
 > Why: A literal's meaning must not depend on the file's imports, so a hole is not resolved like a
@@ -271,7 +285,8 @@ as the same value at its own width: an `f32` at `f32`, an `f64` at `f64`. Render
 observable output, so this rule is one-way.
 
 ```vl
-print(0.1 as f32) // prints 0.1
+import { stdout } from "std:io"
+stdout.writeLine(0.1 as f32) // prints 0.1
 ```
 
 > Why: Rendering an `f32` at `f64` width would print `0.10000000149011612` for a value written
@@ -289,12 +304,13 @@ print(0.1 as f32) // prints 0.1
 `continue` ([statements.md](statements.md)). A bare `@` is refused.
 
 ```vl
+import { stdout } from "std:io"
 let n = 0
 @outer while n < 10 {
   n += 1
   if n == 3 { break @outer }
 }
-print(n) // prints 3
+stdout.writeLine(n) // prints 3
 ```
 
 > Why: With `name:` as a label, `{ a: { b } }` needs a rule to tell a label from an object field,
@@ -325,10 +341,11 @@ const f = (x: i32): i32 = > x + 1 // refused: the arrow is the one token `=>`: w
 <a id="l9-2"></a>**L9.2** `===` and `!==` are reference identity ([expressions.md §E3.4](expressions.md#e3-4)).
 
 ```vl
+import { stdout } from "std:io"
 const a = [1]
 const b = [1]
-print(a === b) // prints false
-print(a === a) // prints true
+stdout.writeLine(a === b) // prints false
+stdout.writeLine(a === a) // prints true
 ```
 
 > Why: `==` compares values, so asking whether two names hold the same object needs its own

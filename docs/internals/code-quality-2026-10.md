@@ -207,9 +207,10 @@ D4071):**
   invalid wasm when the destination record has a literal-typed field:
 
   ```vl
+  import { stdout } from "std:io"
   type U = { k: "a", v: i32 } | { k: "b", s: string }
   const u: U = { k: "a", v: 1, w: 2 }
-  if u.k == "a" { print("a") }
+  if u.k == "a" { stdout.writeLine("a") }
   ```
 
   `vl check` → `no errors`, rc 0; `vl run` → `type mismatch: expected (ref $type), found (ref

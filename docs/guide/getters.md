@@ -4,14 +4,15 @@ A getter is a read-only property of one of your own types: `v.x`, with no parent
 computed by a small function declared beside the type ([spec E11.5](../spec/expressions.md#e11-5)).
 
 ```vl
+import { stdout } from "std:io"
 type Color = new i32
 
 get r(self: Color): i32 { return ((self as! i32) >> 16) & 255 }
 get g(self: Color): i32 { return ((self as! i32) >> 8) & 255 }
 
 const c = 0x123456 as! Color
-print(c.r) // prints 18
-print(c.g) // prints 52
+stdout.writeLine(c.r) // prints 18
+stdout.writeLine(c.g) // prints 52
 ```
 
 A getter is declared like a `self`-function with `get` in place of `function`. `get` is a
@@ -60,10 +61,11 @@ A getter belongs to its receiver type and is found only through that type:
   value, declare it as a method instead:
 
 ```vl
+import { stdout } from "std:io"
 type Rgb = new i32
 function r(self: Rgb): i32 { return ((self as! i32) >> 16) & 255 }
 function red<T: { r(): i32 }>(t: T): i32 { return t.r() }
-print(red(0x123456 as! Rgb)) // prints 18
+stdout.writeLine(red(0x123456 as! Rgb)) // prints 18
 ```
 
 A type cannot have both a getter and a method named `x`, so this is a choice made once per
@@ -98,13 +100,14 @@ recursion, through every function it calls in turn. The compiler works this out 
 function; you write nothing.
 
 ```vl
+import { stdout } from "std:io"
 type Knob = new { raw: f64 }
 function clamp01(x: f64): f64 {
   return if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x }
 }
 get level(self: Knob): f64 { return clamp01(self.raw) }
 const k: Knob = { raw: 3.0 }
-print(k.level) // prints 1
+stdout.writeLine(k.level) // prints 1
 ```
 
 A generic function is judged at the types the call uses: `same(self.n, 3)`, with

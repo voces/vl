@@ -35,10 +35,11 @@ id. Nothing outside an object literal reads or fills a missing field.
    is used only under an expected type.
 
 ```vl
+import { stdout } from "std:io"
 type Opts = { depth: i32 = 3, name?: string }
 const o: Opts = {}
-print(o.depth) // prints 3
-print(o.name == null) // prints true
+stdout.writeLine(o.depth) // prints 3
+stdout.writeLine(o.name == null) // prints true
 ```
 
 ```vl

@@ -58,14 +58,15 @@ soundness gate is `assignable(chkTy, unionTy)` — which is true for **every** a
 narrowed binding is accepted in positions the checker otherwise rejects outright:
 
 ```vl
+import { stdout } from "std:io"
 type Name = new string
 function takesString(s: string): string { return s }
 const n: Name = "bob"
 
-print(takesString(n))              // vl check rc=1 — type error, correctly rejected
+stdout.writeLine(takesString(n))              // vl check rc=1 — type error, correctly rejected
 
 const x: Name | string = n
-if x is string { print(takesString(x)) }   // vl check rc=0, runs, prints "bob"
+if x is string { stdout.writeLine(takesString(x)) }   // vl check rc=0, runs, prints "bob"
 ```
 
 Both halves re-run by the integrator at `ec17c451`. **The union + `is` route manufactures an unwrap
@@ -304,11 +305,12 @@ type).
 One receiver, one union, one value, two spellings of the same test:
 
 ```vl
+import { stdout } from "std:io"
 type A = "x" | "y"
 type B = "z" | "w"
 function probe(u: A | B) {
-  if u is "x" { print("lit:yes") } else { print("lit:no") }       // lit:yes    ✅
-  if u is A   { print("aliasA:yes") } else { print("aliasA:no") } // aliasA:no  ❌
+  if u is "x" { stdout.writeLine("lit:yes") } else { stdout.writeLine("lit:no") }       // lit:yes    ✅
+  if u is A   { stdout.writeLine("aliasA:yes") } else { stdout.writeLine("aliasA:no") } // aliasA:no  ❌
   return 0
 }
 probe("x")
@@ -1033,10 +1035,11 @@ Calling the mis-narrowed value **traps**: `wasm trap: indirect call type mismatc
 The silent half is everything short of a call, and it is unbounded:
 
 ```vl
+import { stdout } from "std:io"
 if x is F {          // x is a (string) => i32
   const y: F = x     // prints nothing, no diagnostic
   const arr: F[] = [y]
-  print(arr.length)  // 1
+  stdout.writeLine(arr.length)  // 1
 }
 ```
 
@@ -1714,11 +1717,12 @@ invalid wasm (`type mismatch: expected (ref null $type), found (ref null $type)`
 `$type` indices wasmtime prints identically). On master, in the alias-free spelling:
 
 ```vl
+import { stdout } from "std:io"
 type S = {v: i32}
 type M = {[string]: i32}
-function fM(x: M | null) { if x != null { print(x["k"] ?? 0) } else { print("N") } }
-function useS(y: S) { print(y.v + 100) }
-function gS(x: S | null) { if x != null { useS(x) } else { print("N") } }
+function fM(x: M | null) { if x != null { stdout.writeLine(x["k"] ?? 0) } else { stdout.writeLine("N") } }
+function useS(y: S) { stdout.writeLine(y.v + 100) }
+function gS(x: S | null) { if x != null { useS(x) } else { stdout.writeLine("N") } }
 const mv: M = Map()
 mv["k"] = 7
 fM(mv)

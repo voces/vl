@@ -143,22 +143,24 @@ doubles the validation surface.
 ### 2.3 What a consumer can observe (RUN)
 
 ```vl
+import { stdout } from "std:io"
 const a = [1, 2]
 const b = a
 b.push(3)
 b[0] = 9
-print(a.length)            // 3    — aliases share growth
-print(a[0])                // 9    — and element writes
-print([1, 2] == [1, 2])    // true — list == is structural
+stdout.writeLine(a.length)            // 3    — aliases share growth
+stdout.writeLine(a[0])                // 9    — and element writes
+stdout.writeLine([1, 2] == [1, 2])    // true — list == is structural
 const m: {[string]: i32} = Map()
 const n = m
 n["x"] = 1
-print(m["x"] ?? -1)        // 1    — maps alias the same way
+stdout.writeLine(m["x"] ?? -1)        // 1    — maps alias the same way
 ```
 
 ```vl
+import { stdout } from "std:io"
 m["b"] = 2; m["a"] = 1; m["c"] = 3
-for k, v in m { print(k) }                                   // b a c: insertion order
+for k, v in m { stdout.writeLine(k) }                                   // b a c: insertion order
 for k in m { if k == "b" { m.delete("c"); m["d"] = 4 } }     // D2315: JS Map semantics
 for k, v in m { … }                                          // b=2 a=1 d=4
 const xs = [1, 2, 3]
