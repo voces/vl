@@ -163,9 +163,20 @@ renderers. The same holds for every non-generic function with such a parameter, 
 **Chosen limits.**
 - Only `std:*` bodies are held; user code is checked whole, so its diagnostics do not depend on
   which members a program uses.
-- A recursive or nested call under a held arm releases its callee in full: sound, over-demands.
+- A use is an `Ident` callee resolving to the held function. An import names it and calls
+  nothing, so it is not a use. Any other use releases the whole body: the method form
+  `n.toString()`, a re-export, a function value, a named argument. That is sound, but the
+  member is not instanced there (an open gap).
 - A union-parameter callee that passes its own union on to `toString` releases every arm, so
-  instancing is not transitive. A named argument is not a candidate, as today.
+  instancing is not transitive.
+- The pin asks emit's own arms-store test (`unionArmsStoreMembers`, through `unionBankArmsSet`).
+  The dead set still has two producers, this `liveDeadOf` and emit's fold. A disagreement reaches
+  a pruned body and is the loud internal error, not wrong code.
+- A use recorded after the last settle (a post-drain rebind, a site minted at emit) is not
+  settled: the callee stays pruned and the build fails loudly.
+- The callee-first order (`weFnRefs`) skips held nodes; a body-fact read demands its callee
+  directly. Emit's capture scan (`capRecord`) takes a pruned top-level function as module
+  scope, since a kept body may now name one in a held arm.
 
 **Invariant kept.** Emit reaches only bodies the check demanded and checked: a held site that was
 never released keeps its callee pruned, and reading a pruned body is a loud internal error.
