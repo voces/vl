@@ -228,7 +228,6 @@ import {
   tyIsNulValueUnionBox,
   tyIsNullableLitUnion,
   tyIsPrimIx,
-  tyIsPrimNamed,
   tyIsRecord,
   tyIsStructBearingUnion,
   tyIxIsFunc,
@@ -652,6 +651,7 @@ import {
   pkElemNameOfRow,
   pkKindOfRow,
   pkRowOfKind,
+  pkRowOfPrim,
   pkRowOfWrap,
   rlBackIdx,
   rlElemHeap,
@@ -4376,14 +4376,15 @@ function emitListFitStashed(
 }
 
 // How `emitListFitAt` walks list `recv` against `chk`. `lftOk`: 0 not that shape, -1 refused
-// for `lftWhy`, 1 walked over ref-list `lftSlots` to `lftScalar` elements compared as `lftLeaf`
-// with `lftLexes`; `lftNullable`, a null list is false.
+// for `lftWhy`, 1 walked over ref-list `lftSlots` to `lftScalar` elements (packed row `lftRow`)
+// compared as `lftLeaf` with `lftLexes`; `lftNullable`, a null list is false.
 export type ListFitPlan = {
   lftOk: i32,
   lftWhy: string,
   lftSlots: i32[],
   lftNullable: boolean,
   lftScalar: string,
+  lftRow: i32,
   lftLeaf: string,
   lftLexes: string[],
 }
@@ -4395,6 +4396,7 @@ function listFitPlanOf(recv: i32, chk: i32, fnIx: i32): ListFitPlan {
     lftSlots: [],
     lftNullable: false,
     lftScalar: "",
+    lftRow: 0,
     lftLeaf: "",
     lftLexes: [],
   }
@@ -4424,20 +4426,27 @@ function listFitPlanOf(recv: i32, chk: i32, fnIx: i32): ListFitPlan {
     no.lftWhy = LIST_FIT_REP_MSG
     return no
   }
-  // How an element compares with a member of `L`: at its integer base, `i64w` for an `i32`
-  // widened to `i64`, as a string, or as an atom.
+  // How an element compares with a member of `L`: at its integer or float base, `i64w` for an
+  // `i32` widened to `i64`, as a string, or as an atom.
   const numBase = numLitUnionBaseName(lit)
-  const wide = tyIntLitWideTexts(lit)
+  const wide: string[] = if scalar == "i32" || scalar == "i64" { tyIntLitWideTexts(lit) } else { [] }
   const numLexes = if wide.length > 0 { wide } else { tyNumLitMemberTexts(lit) }
   const lexes = if numLexes.length > 0 { numLexes } else { tyLitMemberTexts(lit) }
   const leaf = layers[depth]
-  const leafBase = if leaf < 0 { "" } else if numLitUnionBaseName(leaf) != "" { numLitUnionBaseName(leaf) } else { tyPrimNameOf(leaf) }
+  const leafPrim = if leaf < 0 { "" } else if numLitUnionBaseName(leaf) != "" { numLitUnionBaseName(leaf) } else { tyPrimNameOf(leaf) }
+  // A storage-width element is stored in a packed list of its row.
+  const row = pkRowOfPrim(if leaf < 0 { null } else { tyPrimNameOf(leaf) })
+  const leafBase = if row >= 0 { "u8" } else { leafPrim }
   let leafKind = ""
   if numLexes.length > 0 {
     if leaf >= 0 && leafBase != scalar {
       leafKind = ""
     } else if scalar == "i64" {
       leafKind = "i64"
+    } else if scalar == "u8" {
+      leafKind = "i32"
+    } else if scalar == "f32" || scalar == "f64" {
+      leafKind = scalar
     } else if scalar == "i32" {
       leafKind = if numBase == "i32" { "i32" } else { "i64w" }
     }
@@ -4446,7 +4455,7 @@ function listFitPlanOf(recv: i32, chk: i32, fnIx: i32): ListFitPlan {
   } else if scalar == "i32" {
     if leaf < 0 || tyLitMemberTexts(leaf).length > 0 { leafKind = "atom" }
   }
-  if leafKind == "" || lexes.length == 0 {
+  if leafKind == "" || lexes.length == 0 || scalar == "u8" && row < 0 {
     no.lftOk = -1
     no.lftWhy = "emitProgram: `is` over a list tests its elements against a literal set this element type has no compare for"
     return no
@@ -4457,6 +4466,7 @@ function listFitPlanOf(recv: i32, chk: i32, fnIx: i32): ListFitPlan {
     lftSlots: slots,
     lftNullable: nullable,
     lftScalar: scalar,
+    lftRow: row,
     lftLeaf: leafKind,
     lftLexes: lexes,
   }
@@ -4473,6 +4483,7 @@ export function listFitIsPlanOf(isIx: i32, fnIx: i32): ListFitPlan {
       lftSlots: [],
       lftNullable: false,
       lftScalar: "",
+      lftRow: 0,
       lftLeaf: "",
       lftLexes: [],
     }
@@ -4483,16 +4494,13 @@ export function listFitIsPlanOf(isIx: i32, fnIx: i32): ListFitPlan {
 
 // The walk of an `lftOk` plan over the list on the stack, leaving 1 or 0; -1 when refused.
 export function listFitTail(p: ListFitPlan, fnIx: i32): i32 {
-  const scalar = p.lftScalar
-  const scalarKind: ListKind = if scalar == "str" { "strlist" } else if scalar == "i64" { "i64list" } else { "list" }
-  const scalarV: VKind = if scalar == "str" { "str" } else if scalar == "i64" { "i64" } else { "i32" }
   if (
     emitListFitLoop(
       p.lftSlots,
       0,
       p.lftNullable,
-      scalarKind,
-      scalarV,
+      p.lftScalar,
+      p.lftRow,
       p.lftLeaf,
       p.lftLexes,
       fnIx,
@@ -4504,9 +4512,9 @@ export function listFitTail(p: ListFitPlan, fnIx: i32): i32 {
   return 1
 }
 
-// The innermost list's element rep — `i32`, `i64` or `str` — of list `recv` (rep `rep`) nested
-// as deep as `layers` says, pushing each enclosing ref list's slot onto `slots`, outermost
-// first; "" when the rep does not nest that way or disagrees with a known type in `layers`.
+// The innermost list's element rep (`i32`, `i64`, `u8`, `f32`, `f64` or `str`) of list `recv`,
+// rep `rep`, nested as deep as `layers` says, pushing each enclosing ref list's slot onto `slots`,
+// outermost first; "" when the rep does not nest that way or disagrees with a known type in `layers`.
 function listFitScalarOf(
   recv: i32,
   rep: VKind | null,
@@ -4516,10 +4524,7 @@ function listFitScalarOf(
 ): string {
   const depth = layers.length - 1
   if depth == 1 {
-    if rep == "list" { return "i32" }
-    if rep == "i64list" { return "i64" }
-    if rep == "strlist" { return "str" }
-    return ""
+    return if rep == "list" { "i32" } else if rep == "i64list" { "i64" } else if rep == "strlist" { "str" } else if rep == "u8list" { "u8" } else if rep == "f32list" { "f32" } else if rep == "f64list" { "f64" } else { "" }
   }
   if rep != "reflist" { return "" }
   let s = refListSlotOfExpr(recv, fnIx)
@@ -4536,10 +4541,7 @@ function listFitScalarOf(
       if ek != RLK_REF_LIST { return "" }
       s = rlElemInnerSlot(s)
     } else {
-      if ek == RLK_I32_LIST { return "i32" }
-      if ek == RLK_I64_LIST { return "i64" }
-      if ek == RLK_STR_LIST { return "str" }
-      return ""
+      return if ek == RLK_I32_LIST { "i32" } else if ek == RLK_I64_LIST { "i64" } else if ek == RLK_STR_LIST { "str" } else if ek == RLK_U8_LIST { "u8" } else if ek == RLK_F32_LIST { "f32" } else if ek == RLK_F64_LIST { "f64" } else { "" }
     }
     k = k + 1
   }
@@ -5662,23 +5664,25 @@ function emitListLenOnStack(kind: ListKind, slot: i32) {
 }
 
 // The fit loop over the list on the stack at nesting `at`: `slots[at]`'s ref list while `at`
-// is inside `slots`, else the `scalarKind` list. Leaves 1 when every element fits, else 0.
-// A `nullable` list leaves 0 when it is null.
+// is inside `slots`, else the `scalarKind` list (packed row `row`). Leaves 1 when every element
+// fits, else 0; a `nullable` list leaves 0 when it is null.
 function emitListFitLoop(
   slots: i32[],
   at: i32,
   nullable: boolean,
-  scalarKind: ListKind,
-  scalarV: VKind,
+  scalar: string,
+  row: i32,
   leafKind: string,
   lexes: string[],
   fnIx: i32,
 ): i32 {
+  const scalarKind: ListKind = if scalar == "str" { "strlist" } else if scalar == "i64" { "i64list" } else if scalar == "u8" { "u8list" } else if scalar == "f32" { "f32list" } else if scalar == "f64" { "f64list" } else { "list" }
+  const scalarV: VKind = if scalar == "str" { "str" } else if scalar == "i64" { "i64" } else if scalar == "u8" { "u8list" } else if scalar == "f32" { "f32" } else if scalar == "f64" { "f64" } else { "i32" }
   const inner = at < slots.length
   const kind: ListKind = if inner { "reflist" } else { scalarKind }
-  const slot = if inner { slots[at] } else { 0 }
-  const wrapTy = if inner { rlWrapIdx[slot] } else { scalarListWrap(scalarV, 0) }
-  const backTy = if inner { rlBackIdx[slot] } else { scalarListBack(scalarV, 0) }
+  const slot = if inner { slots[at] } else if scalarKind == "u8list" { row } else { 0 }
+  const wrapTy = if inner { rlWrapIdx[slot] } else { scalarListWrap(scalarV, row) }
+  const backTy = if inner { rlBackIdx[slot] } else { scalarListBack(scalarV, row) }
   const wL = listFitSlot(kind, slot, 11)
   const bL = listFitSlot(kind, slot, 3)
   const nL = listFitSlot("list", 0, 4)
@@ -5714,16 +5718,7 @@ function emitListFitLoop(
   fbArrayGet(backTy)
   if inner {
     if (
-      emitListFitLoop(
-        slots,
-        at + 1,
-        false,
-        scalarKind,
-        scalarV,
-        leafKind,
-        lexes,
-        fnIx,
-      )
+      emitListFitLoop(slots, at + 1, false, scalar, row, leafKind, lexes, fnIx)
       < 0
     ) {
       return -1
@@ -6165,23 +6160,29 @@ export function listIsAcrossTail(
   return 1
 }
 
-// Whether every element of the `u8[]`, `i64[]`, `f32[]` or `f64[]` arm `a`, whose payload is on the
-// stack, is a member of numeric literal set `leaf`, leaving 0/1 (D16970). An empty list fits.
-function emitListWideArmFit(a: i32, leaf: i32, fnIx: i32): i32 {
-  const e = tyArrayElemIx(a)
-  if emitUnionPayloadUnbox(boxTagOfTy(a)) < 0 { return -1 }
-  const nums = tyNumLitMemberTexts(leaf)
-  if tyIsPrimNamed(e, "u8") {
-    return emitListFitLoop([], 0, false, "u8list", "u8list", "i32", nums, fnIx)
-  }
-  if tyIsPrimNamed(e, "i64") {
-    return emitListFitLoop([], 0, false, "i64list", "i64", "i64", nums, fnIx)
-  }
-  if tyIsPrimNamed(e, "f32") {
-    return emitListFitLoop([], 0, false, "f32list", "f32", "f32", nums, fnIx)
-  }
-  if tyIsPrimNamed(e, "f64") {
-    return emitListFitLoop([], 0, false, "f64list", "f64", "f64", nums, fnIx)
+// Whether every element of the wide numeric list arm `plan[0]` (a storage width, `i64`, `f32` or
+// `f64` at any nesting, walked through ref-list rows `plan[1..]`), its payload on the stack, is a
+// member of numeric literal set `leaf`, leaving 0/1 (D16970). An empty list fits.
+function emitListWideArmFit(plan: i32[], leaf: i32, fnIx: i32): i32 {
+  const slots = plan.slice(1, plan.length)
+  if slots.length > 0 { fbRefCast(rlWrapIdx[slots[0]]) }
+  else if emitUnionPayloadUnbox(boxTagOfTy(plan[0])) < 0 { return -1 }
+  let e = tyArrayElemIx(plan[0])
+  while tyArrayElemIx(e) >= 0 { e = tyArrayElemIx(e) }
+  const row = pkRowOfPrim(tyPrimNameOf(e))
+  const scalar = if row >= 0 { "u8" } else { tyPrimNameOf(e) ?? "" }
+  if scalar == "u8" || scalar == "i64" || scalar == "f32" || scalar == "f64" {
+    const lk = if row >= 0 { "i32" } else { scalar }
+    return emitListFitLoop(
+      slots,
+      0,
+      false,
+      scalar,
+      row,
+      lk,
+      tyNumLitMemberTexts(leaf),
+      fnIx,
+    )
   }
   return emitFail(
     "emitProgram: a wide numeric list arm of `is` names no element kind the fit loop reads",
@@ -6281,10 +6282,7 @@ function emitListIsAcrossRepsAt(
       if k == LIST_ARM_NULLS {
         if emitUnionPayloadUnbox(7) < 0 { return -1 }
         const nulls = ["2"]
-        if (
-          emitListFitLoop([], 0, false, "list", "i32", "i32", nulls, fnIx)
-          < 0
-        ) {
+        if (emitListFitLoop([], 0, false, "i32", 0, "i32", nulls, fnIx) < 0) {
           return -1
         }
       } else if k == LIST_ARM_NUMS {
@@ -6293,13 +6291,13 @@ function emitListIsAcrossRepsAt(
         else if emitUnionPayloadUnbox(7) < 0 { return -1 }
         const nums = tyNumLitMemberTexts(chkLeaf)
         if (
-          emitListFitLoop(nslots, 0, false, "list", "i32", "i32", nums, fnIx)
+          emitListFitLoop(nslots, 0, false, "i32", 0, "i32", nums, fnIx)
           < 0
         ) {
           return -1
         }
       } else if k == LIST_ARM_WIDE {
-        if emitListWideArmFit(slotsAt[i][0], chkLeaf, fnIx) < 0 { return -1 }
+        if emitListWideArmFit(slotsAt[i], chkLeaf, fnIx) < 0 { return -1 }
       } else if k == LIST_ARM_RECS {
         if emitListRecArmFit(slotsAt[i][0], slotsAt[i][1], chk, fnIx) < 0 {
           return -1
@@ -6307,10 +6305,7 @@ function emitListIsAcrossRepsAt(
       } else if k == LIST_ARM_NONNULL {
         if emitUnionPayloadUnbox(9) < 0 { return -1 }
         const one = [""]
-        if (
-          emitListFitLoop([], 0, false, "strlist", "str", "nonnull", one, fnIx)
-          < 0
-        ) {
+        if (emitListFitLoop([], 0, false, "str", 0, "nonnull", one, fnIx) < 0) {
           return -1
         }
       } else {
@@ -6323,8 +6318,8 @@ function emitListIsAcrossRepsAt(
           slots,
           0,
           false,
-          if str { "strlist" } else { "list" },
           if str { "str" } else { "i32" },
+          0,
           if nul { "nulstr" } else if str { "str" } else { "atom" },
           lexes,
           fnIx,

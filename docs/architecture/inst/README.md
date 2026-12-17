@@ -30,6 +30,11 @@ scratch: the checker reads it only inside the check's bracket, and no checker re
 banked copy. An optional call's guarded return, a test's verdict, a delivered parameter's read
 row and a literal's rep at an instance are terms at the key like any other node's type.
 
+A call's explicit type arguments bind the type parameters of the functions its callee runs (the
+declaration its name resolves to, else the set its type carries), in their declared order, at the
+point inference binds them (`compiler/check_relate_core.vl:bindExplicitTyArgs`); a call whose
+arguments no binding took refuses them once, at `compiler/check_calls.vl:checkCallNode`.
+
 ## How it works
 
 A generic function (declared `<T>`, or un-annotated, whose holes are solved per call) is compiled
@@ -810,7 +815,9 @@ declaration sits, or at whichever key was walked first; and an arm's
 liveness at a key taken from a side effect of checking its condition (a diagnostic raised in it, or
 a test anywhere in it) and not from the condition's value; an instance's call handed its
 frame's unwritten collection keyed as handed a written one at the default; and a generic function
-value a call hands back typed at the call's binding of its maker's same-named parameter.
+value a call hands back typed at the call's binding of its maker's same-named parameter; and
+explicit type arguments read from a callee's spelling, bound in one of two orders a callee's
+functions declare, or dropped by a call path that binds none.
 
 ## Status and gaps
 

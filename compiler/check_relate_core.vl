@@ -1,6 +1,11 @@
 import { strContains } from "./strutil"
 import { LIVE_AT_PIN, liveDeadOf, livePinVerdictFn } from "./inst_live"
-import { TEST_MAYBE, elabPinsClosed, elabPinsClosedSet } from "./check_elab_cap"
+import {
+  TEST_MAYBE,
+  elabCalleeIdsIn,
+  elabPinsClosed,
+  elabPinsClosedSet,
+} from "./check_elab_cap"
 import { elabFnSetTy } from "./check_fn_tag_facts"
 import {
   copyTableEntry,
@@ -676,6 +681,7 @@ import {
   genAppNameOfTy,
   genAppRowCyclic,
   genAppRowOf,
+  listArmFitAcrossReps,
   litBaseTy,
   litMemberTy,
   litRegularTy,
@@ -5068,6 +5074,8 @@ function tyTestMemberFitGo(m: i32, chk: i32): i32 {
   if tyAt(m) is TyVar { return TT_PARTLY }
   // A list each of whose elements is covered by the pattern's element is covered (T3.4).
   if listElemCovered(m, chk) { return TT_COVERED }
+  // A list stored apart from `chk` whose elements may still fit it is tested by its elements (N2.2).
+  if listArmFitAcrossReps(m, chk) != 0 { return TT_PARTLY }
   if (
     assignable(chk, m)
     && !isWidenNotVariant(chk, m)
@@ -15680,9 +15688,9 @@ export function resolveCallTyArgs(ix: i32, out: i32[]): boolean {
   return ok
 }
 
-// Binds a generic callee's type parameters to the call's explicit type arguments, in
-// declaration order, ahead of any argument — so each argument is checked against them.
-// False (reported) on a count mismatch or an unresolvable argument. `cfnIx` is the callee.
+// Binds the type parameters of the functions callee `cfn` may hold to the call's explicit type
+// arguments, in their declared order, ahead of any argument. False (reported) when the callee is
+// not generic, its functions declare different lists, the count differs, or an argument fails.
 export function bindExplicitTyArgs(
   cfn: Node,
   cfnIx: i32,
@@ -15690,41 +15698,114 @@ export function bindExplicitTyArgs(
   bNames: string[],
   bTys: i32[],
 ): boolean {
-  if cfn is Ident {
-    const dIx = identFnDeclOf(cfnIx)
-    if dIx < 0 { return true }
-    const d = nodeAt(dIx)
-    if d is FuncDecl {
-      const tys: i32[] = []
-      if !resolveCallTyArgs(ix, tys) { return false }
-      if tys.length != d.fnTyParams.length {
-        let what = "type arguments"
-        if d.fnTyParams.length == 1 { what = "type argument" }
-        tErr(
-          "`"
-            + cfn.identName
-            + "` takes "
-            + i32ToStr(d.fnTyParams.length)
-            + " "
-            + what
-            + " (`"
-            + tyParamListText(d.fnTyParams)
-            + "`), but the call gives "
-            + i32ToStr(tys.length)
-            + TY_ARG_READ_HINT,
-          ix,
-        )
-        return false
-      }
-      let i = 0
-      while i < tys.length {
-        bNames.push(d.fnTyParams[i])
-        bTys.push(tys[i])
-        i = i + 1
-      }
+  const who = if cfn is Ident { "`" + cfn.identName + "`" } else { "this callee" }
+  // The functions the callee runs: the declaration its name binds, else its type's set.
+  const ds: i32[] = []
+  const named = if cfn is Ident { identFnDeclOf(cfnIx) } else { -1 }
+  if named >= 0 {
+    ds.push(named)
+  } else if !elabCalleeIdsIn(nodeTyIxOf(cfnIx), ds) {
+    while ds.length > 0 { ds.pop() }
+  }
+  const dIx = if ds.length > 0 { ds[0] } else { -1 }
+  // Each function the callee may hold binds by its own names, so they must declare one list.
+  for o in ds {
+    const od = nodeAt(o)
+    if od is FuncDecl
+      && strListJoin(od.fnTyParams) != strListJoin(declOwnTyParamsAt(dIx)) {
+      tyArgsTakenNote(ix)
+      tErr(
+        who
+          + " may hold functions that declare different type parameters (`"
+          + tyParamListText(declOwnTyParamsAt(dIx))
+          + "` and `"
+          + tyParamListText(od.fnTyParams)
+          + "`), so its type arguments have no one order — drop the `<…>`",
+        ix,
+      )
+      return false
     }
   }
+  return bindDeclTyArgs(dIx, who, ix, bNames, bTys)
+}
+
+// The type parameters declaration `dIx` declares, or none.
+function declOwnTyParamsAt(dIx: i32): string[] {
+  const d = nodeAt(dIx)
+  const none: string[] = []
+  return if d is FuncDecl { d.fnTyParams } else { none }
+}
+
+// `xs` joined with commas, to compare two lists by value.
+function strListJoin(xs: string[]): string {
+  let r = ""
+  for x in xs { r = r + x + "," }
+  return r
+}
+
+// `bindExplicitTyArgs` once the generic declaration `dIx` (-1: none) is known; `who` names the
+// callee in a refusal.
+export function bindDeclTyArgs(
+  dIx: i32,
+  who: string,
+  ix: i32,
+  bNames: string[],
+  bTys: i32[],
+): boolean {
+  const d = if dIx >= 0 { nodeAt(dIx) } else { null }
+  const none: string[] = []
+  const tps = if d is FuncDecl { d.fnTyParams } else { none }
+  if tps.length == 0 {
+    tErr(
+      who
+        + " is not generic, so it takes no type arguments — drop the `<…>`"
+        + TY_ARG_READ_HINT,
+      ix,
+    )
+    return false
+  }
+  const tys: i32[] = []
+  if !resolveCallTyArgs(ix, tys) { return false }
+  if tys.length != tps.length {
+    let what = "type arguments"
+    if tps.length == 1 { what = "type argument" }
+    tErr(
+      who
+        + " takes "
+        + i32ToStr(tps.length)
+        + " "
+        + what
+        + " (`"
+        + tyParamListText(tps)
+        + "`), but the call gives "
+        + i32ToStr(tys.length)
+        + TY_ARG_READ_HINT,
+      ix,
+    )
+    return false
+  }
+  let i = 0
+  while i < tys.length {
+    bNames.push(tps[i])
+    bTys.push(tys[i])
+    i = i + 1
+  }
+  tyArgsTakenNote(ix)
   return true
+}
+
+// The calls whose explicit type arguments a binding took (`tyArgsTakenNote`).
+let tyArgsTakenAt: i32[] = []
+
+// Notes that a binding took call `ix`'s explicit type arguments, so the call does not refuse them.
+export function tyArgsTakenNote(ix: i32) {
+  if !i32ListHas(tyArgsTakenAt, ix) { tyArgsTakenAt.push(ix) }
+  return 0
+}
+
+// Whether a binding took call `ix`'s explicit type arguments.
+export function tyArgsTaken(ix: i32): boolean {
+  return i32ListHas(tyArgsTakenAt, ix)
 }
 
 // The held arms' types (`helds`) and the record-literal arms (`lits`, typed `litTys`) of a join
@@ -16761,6 +16842,7 @@ export function checkRelateCoreStateReset() {
   ceCopyWatch = Map()
   ceCopyClash = []
   holeBindHeld = []
+  tyArgsTakenAt = []
   setCallRefusalAt = []
   setCallRefusalDecl = []
   setCallRefusalMsg = []

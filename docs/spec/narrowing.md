@@ -235,9 +235,8 @@ answer it.
 > Status: over a union of map types, `is` reads the member the value was delivered as, so a value
 > that fits the narrower member answers `false` (D18613). `m is {[K]: V2}` where `V2` stores like
 > `V1` (`{[string]: K}` over `{[string]: i32}`) is refused, "`is` cannot tell … yet: they share
-> one representation" (D18614). Over a bare `u8[]`, `is K[]` answers `false` though every element
-> fits (D19852). A list whose element shares a value with `K` but not its representation
-> (`f64[]` or `(i32 | null)[]` against `(0 | 1)[]`) is refused at emit (D19853).
+> one representation" (D18614). A list of nullable elements tested against a literal set
+> (`(i32 | null)[]` against `(0 | 1)[]`) is refused at emit (D19853).
 
 <a id="n2-3"></a>**N2.3** `x is L`, for a literal or a union of literals `L`, narrows a literal union the same
 way. A compare `x == L` against one literal narrows exactly as `x is L` does, and `x != L` as

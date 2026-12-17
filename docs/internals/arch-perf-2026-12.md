@@ -329,6 +329,16 @@ across two interleaved rounds: keep 57.7 and 61.5 s, both 56.6 and 58.1 s, insid
 noise. The arm frees less than §3's 421 MiB ceiling because it only empties mutable top-level
 lists: maps, records, the immutable `let`s and the lists inside `P` stay.
 
+A span table for `P.toks` does not release it either. `elabPrepare` re-enters the checker
+(`elabPrepare` <- `fvaMakerCallRows` <- `bindGenWalk` <- `bgKeyedHole` <- `checkerForce`), so every
+diagnostic and warning anchor the checker raises (`tErr*`, `mismatchData`, `fnWhoOf`, `nodeLineOf`,
+`annTextOf`, ...) still reads `P.toks`: `P.toks` is live to `payload`. About 400 of its 511 sites
+would move, the table would need kind and text as well as line and column, and `cliNext` is one
+entry for fmt, lint and diag, so the release generator cannot free it per mode. Net saving
+60 to 100 MiB, not the ~170 MiB of §3. Shrinking `Tok` is not worth it either: it is already one
+object per token (kind a shared literal, lexemes of at most 4 bytes interned), so a smaller
+`kind` saves at most ~14 MiB. The re-entry is not a row in `scripts/late-demands-baseline.txt`.
+
 ## 9. Reproducing
 
 The instruments are scratch builds, not in the tree (porting the mask run to VL is the first
