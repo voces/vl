@@ -18,7 +18,7 @@ import {
 
 // `emit_state.vl` — the emitter's shared mutable state: the output buffer (`W`),
 // WasmGC type-index globals, the collection tables, scratch-slot bases, and
-// per-function `fnUses*` flags — a leaf of declarations the emitter and its
+// the per-function `FnCtx` — a leaf of declarations the emitter and its
 // split sub-modules import and mutate in place.
 //
 // Two conventions recur below: additive gating (a type/import/table slot is
@@ -151,12 +151,6 @@ export function fnTableSlot(fe: i32): i32 {
 // The first wasm index after `n` user functions less the `fnDeadCount` reachability removes:
 // start functions, helpers and thunks follow it.
 export function fnIdxEnd(n: i32): i32 { return gImports + n - fnDeadCount }
-// The `fnStmts` slot of the user function at wasm index `idx`, the inverse of `fnIdx`.
-export function fnSlotOfIdx(idx: i32): i32 {
-  const r = idx - gImports
-  if fnLiveSlot.length == 0 { return r }
-  return if r >= 0 && r < fnLiveSlot.length { fnLiveSlot[r] } else { r + fnDeadCount }
-}
 // `true` when the program uses `print` and the named scalar (`scanPrintUse` owns
 // the trigger set). Each adds one import in the fixed order i64 -> f64 -> f32, so i64
 // is always function index 4; the f64/f32 indices vary and are recorded in
@@ -753,7 +747,7 @@ export function localFrameNote() {
 export let localUnset: i32[] = []
 // Per declared-local flag: 1 when the slot belongs to a declaration inside an if-expression arm
 // the collect walk reached in expression position, which the emitter finds by node
-// (`declSlotByNode`) rather than by `emitLetCursor`, so the cursor steps over it (D2785).
+// (`declSlotByNode`) rather than by `fc.emitLetCursor`, so the cursor steps over it (D2785).
 export let localByNode: i32[] = []
 // The first slot of each such declaration (a `let`, or a loop's run of slots), by arena node.
 export let declSlotByNode: {[i32]: i32} = Map()
@@ -762,49 +756,112 @@ export let collectByNode = 0
 // Whether this program has an if-expression outside a statement list that declares a local,
 // set once by `scanExprArmLocals`; with none, the collect walk skips every expression.
 export let exprArmLocalsAny = false
-// Lexical scope stack: wasm locals are function-scoped, but VL `let`s are
-// block-scoped, so two `let s` in disjoint branches need separate slots —
-// `addLocalSlot` never dedupes by name. `scopeNames`/`scopeSlots` pair (name, slot)
-// per live binding; `scopeFrames` marks the length at frame entry so a pop truncates back.
-export let scopeNames: string[] = []
-export let scopeSlots: i32[] = []
-export let scopeFrames: i32[] = []
+// The emitter's state for the one function body being laid out and lowered. Every frame builder
+// starts it with `fnCtxFresh()`, so no cursor or flag outlives its function.
+export type FnCtx = {
+  // Lexical scope stack: VL `let`s are block-scoped and wasm locals are not, so each live binding
+  // pairs (name, slot); `scopeFrames` marks the length at frame entry so a pop truncates back.
+  scopeNames: string[],
+  scopeSlots: i32[],
+  scopeFrames: i32[],
+  // The declared-local cursor: the emit walk visits `LetDecl`s in `collectLocals`' pre-order, so
+  // the n-th one emitted owns slot n without a name lookup that could find an outer binding.
+  emitLetCursor: i32,
+  // Open control frames at the emit cursor; a loop pushes its absolute depth and label, and a
+  // branch's `br` operand is `ctrlDepth` less the stack top.
+  ctrlDepth: i32,
+  loopContDepth: i32[],
+  loopBrkDepth: i32[],
+  loopContLabel: string[],
+  loopBrkLabel: string[],
+  // The break frames a loop's non-null value types (`WhileStmt.whileLv`): depth and result local.
+  lvFrameDepth: i32[],
+  lvFrameLocal: i32[],
+  // Whether the union-box return sink and the binding sink get frames (predictions of the layout).
+  unionSink: boolean,
+  unionLetSink: boolean,
+  // The address-const fold's scratch count (`maFoldCandidateCount`), reserved as the last frame.
+  memAddrFoldCount: i32,
+  // How many `return`s took the sink, read after the body to decide whether its exit block exists.
+  uSinkFired: i32,
+  // Whether a box the sink pair holds may be a record (`__box_new__` closes it).
+  uSinkCanon: boolean,
+  // Whether an arm of the open binding sink left a pair rather than its own box.
+  uSinkPaired: boolean,
+  // The buffer offset just past the latest `struct.new $uBoxIdx`, and past the latest `struct.new`
+  // of a heap carrying its tag (`vidHeapSet`): equal to the buffer length means still last.
+  uBoxNewEnd: i32,
+  vidBoxNewEnd: i32,
+  // Whether the box at `uBoxNewEnd` is `__box_new__`'s call, not a direct `struct.new`.
+  uBoxNewCanon: boolean,
+  // The parameter slots a lifted function hands back after its result at every exit.
+  fbRetExtra: i32[],
+}
+
+export function fnCtxFresh(): FnCtx {
+  return {
+    scopeNames: [],
+    scopeSlots: [],
+    scopeFrames: [],
+    emitLetCursor: 0,
+    ctrlDepth: 0,
+    loopContDepth: [],
+    loopBrkDepth: [],
+    loopContLabel: [],
+    loopBrkLabel: [],
+    lvFrameDepth: [],
+    lvFrameLocal: [],
+    unionSink: false,
+    unionLetSink: false,
+    memAddrFoldCount: 0,
+    uSinkFired: 0,
+    uSinkCanon: false,
+    uSinkPaired: false,
+    uBoxNewEnd: -1,
+    vidBoxNewEnd: -1,
+    uBoxNewCanon: false,
+    fbRetExtra: [],
+  }
+}
+
+export let fc: FnCtx = fnCtxFresh()
+
 // The stack's name index: per entry, the position of the next-outer live binding of the same
 // name (-1 for none), and per name the position of its innermost one. A reset that reassigns
-// the stack leaves both stale, so every read is validated against `scopeNames` (D2181).
+// the stack leaves both stale, so every read is validated against `fc.scopeNames` (D2181).
 const scopePrevSame: i32[] = []
 const scopeTopOf: {[string]: i32} = Map()
 
 // The stack position of `name`'s innermost live binding, or -1.
 function scopeLivePos(name: string): i32 {
-  if scopeNames.length == 0 { return -1 }
+  if fc.scopeNames.length == 0 { return -1 }
   const p = scopeTopOf[name] ?? -1
-  if p < 0 || p >= scopeNames.length { return -1 }
-  if scopeNames[p] != name { return -1 }
+  if p < 0 || p >= fc.scopeNames.length { return -1 }
+  if fc.scopeNames[p] != name { return -1 }
   return p
 }
 
 // Push the binding (`name`, `slot`) onto the stack, keeping the name index. Returns 0.
 export function scopeStackPush(name: string, slot: i32) {
-  while scopePrevSame.length > scopeNames.length { scopePrevSame.pop() }
+  while scopePrevSame.length > fc.scopeNames.length { scopePrevSame.pop() }
   scopePrevSame.push(scopeLivePos(name))
-  scopeTopOf[name] = scopeNames.length
-  scopeNames.push(name)
-  scopeSlots.push(slot)
+  scopeTopOf[name] = fc.scopeNames.length
+  fc.scopeNames.push(name)
+  fc.scopeSlots.push(slot)
   return 0
 }
 
 // Pop the top binding, if any, restoring its name's next-outer binding. Returns 0.
 export function scopeStackPop() {
-  const k = scopeNames.length - 1
+  const k = fc.scopeNames.length - 1
   if k < 0 { return 0 }
-  const name = scopeNames[k]
+  const name = fc.scopeNames[k]
   let prev = -1
   if k < scopePrevSame.length { prev = scopePrevSame[k] }
   scopeTopOf[name] = prev
-  scopeNames.pop()
-  scopeSlots.pop()
-  while scopePrevSame.length > scopeNames.length { scopePrevSame.pop() }
+  fc.scopeNames.pop()
+  fc.scopeSlots.pop()
+  while scopePrevSame.length > fc.scopeNames.length { scopePrevSame.pop() }
   return 0
 }
 
@@ -815,47 +872,7 @@ export function scopeStackPop() {
 export function scopeSlotOf(name: string) {
   const p = scopeLivePos(name)
   if p < 0 { return -1 }
-  return scopeSlots[p]
-}
-
-// Emit-time running declared-local slot cursor: the emit pass visits `LetDecl`s in
-// the same pre-order `collectLocals` allocated them, so the n-th one emitted owns
-// slot `n` without a name lookup — a lookup would wrongly resolve to an outer
-// same-named binding still in scope at the store site. Reset to 0 per function.
-export let emitLetCursor = 0
-// Loop control-frame tracking for `break`/`continue`: wasm branch targets are relative
-// depths, so `ctrlDepth` counts open control frames at the emit cursor. A `while` pushes
-// its absolute depth onto `loopContDepth`/`loopBrkDepth`; a branch's `br` operand is
-// `ctrlDepth - <stack top>`, and each loop carries a label in the parallel `loopBrkLabel`/`loopContLabel`.
-export let ctrlDepth = 0
-export let loopContDepth: i32[] = []
-export let loopBrkDepth: i32[] = []
-export let loopContLabel: string[] = []
-export let loopBrkLabel: string[] = []
-// The break frames typed by a loop's non-null value (`WhileStmt.whileLv`): each frame's
-// absolute depth and its result binding's wasm local, so a `break v` into it hands the value over.
-export let lvFrameDepth: i32[] = []
-export let lvFrameLocal: i32[] = []
-// Which union-box sink frames the function being laid out needs: the two frame builders start
-// each function from `fnUsesNone()`.
-export type FnUses = {
-  unionSink: boolean,
-  unionLetSink: boolean,
-}
-
-export function fnUsesNone(): FnUses {
-  return { unionSink: false, unionLetSink: false }
-}
-
-export let fnUses: FnUses = fnUsesNone()
-
-// The start function's frames: fresh, but for the two sink flags, which each caller decides
-// after this.
-export function fnUsesForStart(was: FnUses): FnUses {
-  const u = fnUsesNone()
-  u.unionSink = was.unionSink
-  u.unionLetSink = was.unionLetSink
-  return u
+  return fc.scopeSlots[p]
 }
 
 // The push-kind bit a `.push` onto packed row `row` sets: 128 for `u8`, then 1024, 2048, 4096.
@@ -867,36 +884,8 @@ export function pkPushBit(row: i32): i32 {
 // Union-box sink: a value whose rep is the shared union box, produced on two branches,
 // gets one construction site per branch — binaryen's Heap2Local scalarizes per site, so
 // two sites merging into one value melt neither and the box survives. The sink gives the
-// merge one frame (tag, payload), written once for a `return` (`fnUses.unionSink`) or a binding (`fnUses.unionLetSink`).
+// merge one frame (tag, payload), written once for a `return` (`fc.unionSink`) or a binding (`fc.unionLetSink`).
 export let unionSinkBase = 0
-// How many `return`s took the sink in the function being lowered. Reset per function;
-// read AFTER the body is lowered to decide whether the exit block is emitted at all.
-export let uSinkFired = 0
-// The buffer offset just past the most recent `struct.new $uBoxIdx` — the cursor that
-// tells the return sink the box construction is still the last thing written. A byte
-// pattern alone cannot prove this (an operand can spell any opcode); equality with the
-// current buffer length proves nothing has been written since, which is what the rewrite needs.
-export let uBoxNewEnd = -1
-// Whether the box construction at `uBoxNewEnd` is `__box_new__`'s call, not a direct `struct.new`.
-export let uBoxNewCanon = false
-// Whether a box the function's sink pair holds may be a record (`__box_new__` closes it).
-export let uSinkCanon = false
-// Whether an arm of the binding sink now open left a pair rather than its own box (`unionBoxToPairTail`).
-export let uSinkPaired = false
-// The buffer offset just past the latest `struct.new` of a heap carrying its tag (`vidHeapSet`).
-export let vidBoxNewEnd = -1
-// The tail-call cursor: the buffer offset just past the most recent call to a user function,
-// and that call's wasm function index — or, when `tailCallTable` is a table, the
-// `call_indirect`'s type index. A call still last when its function's exit is written is in
-// tail position (`emitUnionRetSink`, `emitVoidTailCall`); reset per function.
-export let tailCallEnd = -1
-export let tailCallIdx = -1
-export let tailCallTable = -1
-// Whether the armed `call_indirect`'s signature has no result, so a void caller may tail it.
-export let tailCallVoid = false
-// The buffer offset just past the write-back that follows a call to a lifted function
-// assigning captures (D3664), so a self call in tail position can still become `return_call`.
-export let liftWbEnd = -1
 // Struct-type table: a flat store keyed by struct index (`sNames`, `sFieldNames`,
 // `sFieldStoreTy`, `sHeapIdx`), rebuilt by `collectS`, empty when the program declares
 // unions instead.
@@ -2316,11 +2305,7 @@ export let mfSrcKinds: ListKind[] = []
 export let mfSrcSlots: i32[] = []
 export let mfDstKinds: ListKind[] = []
 export let mfDstSlots: i32[] = []
-// Declaration-time address-const fold: one i32 scratch local per qualifying `const p = K +
-// bounded`, counted by `maFoldCandidateCount` (wasmEmit.vl) and reserved as one EAGER frame,
-// last, so a function with none keeps its existing layout — `emitMemAddr` then reads a fold's
-// own slot with offset K instead of `p` with offset 0.
-export let fnMemAddrFoldCount = 0
+// The first slot of the address-const fold's frame (`fc.memAddrFoldCount`).
 export let maFoldScratchBase = 0
 // The capturing, un-lifted functions the frame being emitted declares directly, with their env
 // types: one `(ref null $env)` slot each from `envCacheBase` holds the env built at the first
@@ -3338,7 +3323,6 @@ export function emitStateReset() {
   sBackIdx = 0
   sTypeIdx = 0
   svViewTy = []
-  tailCallTable = -1
   uBoxIdx = 0
   uBoxPIdx = 0
   unionSinkBase = 0
