@@ -59,8 +59,8 @@ assertion reads them.
 `checkFrameEnterOwned`, which also pushes the constraints' owner) saves the return type, the
 declaration and the join's function as one value, and `checkFrameLeave` puts every one back. A
 declaration's body, an instance's re-check and a deferred argument group all enter through it, so
-no entry restores one cursor and misses another. The frame restores; it does not set every cursor
-(below).
+no entry restores one cursor and misses another. It sets the return type, the declaration and the
+join's function on entry, so a body has no cursor of its own to save.
 
 ## Gaps
 
@@ -72,12 +72,10 @@ no entry restores one cursor and misses another. The frame restores; it does not
   inferred-returns cut.
 - A write into a row below the mark is neither undone nor seen by the assertion; a length mark
   sees only appends.
-- The cursors (`inferQuiet`, `symEnabled`, `curFnDeclIx`, `cstrOwnerStack`, `njFnIx`,
-  `njFnStack`) are still module globals: the body frame holds their saved values, not the values
-  themselves. The frame sets the return type and the declaration; the join's function is set on
-  each entry's own path (the declaration body by hand, a re-check by `monoRecheckBegin`, which also
-  saves it on `njFnStack`), and the declaration body and `adoptRetLitsAt` push the constraints'
-  owner outside any frame. A child run that owns them is planned
+- The cursors (`inferQuiet`, `symEnabled`, `curFnDeclIx`, `cstrOwnerStack`, `njFnIx`) are still
+  module globals: the body frame holds their saved values, not the values themselves. The
+  declaration body and `adoptRetLitsAt` push the constraints' owner outside any frame. A child run
+  that owns them is planned
   ([phase products §2.2](../internals/refactor-notes/2026-11-14-phase-products-design.md)).
 - Tables outside the registry: the elaboration's pin notes (`RB_ELAB_PIN`, rolled back by their
   own mark) and the keyed maps the undo log replays (`check_map_undo`).
