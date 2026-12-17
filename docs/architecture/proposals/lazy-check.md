@@ -63,7 +63,9 @@ never reaches.
   has reached yet (its return pending, or a hole result from the pre-pass) through the binding
   field `layerTyOf` and `slotTyAt` share (`compiler/check_scopes.vl`, under `declTyOf`,
   `moduleNameTyOf` and `narTyAtDepth`) unprunes and checks it first, unless it is on the inference
-  stack or the read is quiet. The per-reader forward-inference calls (`checkNodeHook` on a `-2`
+  stack. A quiet read skips only the hole-result case, as the call path does today; a pending
+  return settles under any read, and the settle runs outside the quiet run's rollback mark, so
+  dropping the quiet run cannot discard the settled body's facts while its patched return stays. The per-reader forward-inference calls (`checkNodeHook` on a `-2`
   return, the call path's arm, `checkHandedFns`) merge into that one read, for eager and lazy code
   alike. A call reads its callee's type through it after the call has staged its argument holes,
   the order the call path keeps today. The settling read saves and restores the checker's
