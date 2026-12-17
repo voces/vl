@@ -1,5 +1,6 @@
 import { opSiteDecls } from "./check_callee"
 import { declBodyPruned } from "./symbols"
+import { primTyIxOfName } from "./check_decl_scan"
 // Which top-level globals join the emitter's reach as a function does, built only where reached
 // code reads them (the `global-reach` architecture page): a pure initialiser at a scalar or a
 // list of scalars. `emit_reach_first.vl:reachFirstCompute` files them by name.
@@ -32,6 +33,7 @@ import {
   NumLit,
   ObjLit,
   OptMember,
+  P,
   Param,
   Paren,
   Program,
@@ -49,9 +51,6 @@ import {
 import { nodeTyIxOf } from "./check_node_tys"
 import { tyEmitElemPrimOf, tyEmitPrimOf, tyIsArray } from "./tyquery"
 
-// Whether `ix` is an initialiser with no effect to keep: a literal, or a list, record, sign,
-// parenthesis or operator over them, where no operator dispatches to a declaration
-// (`opSiteDecls`, the checker's binding of the site).
 // Whether the lazy check's starting set is asking, before the check has typed any global.
 let rfPreCheck = false
 export function rfPreCheckSet(on: boolean) { return rfPreCheck = on }
@@ -67,16 +66,8 @@ function rfLiteralGlobal(nd: LetDecl): boolean {
       && tn[tn.length - 1] == ']'
       && tn[tn.length - 2] == '['
     const nm = if list { tn.slice(0, tn.length - 2) } else { tn }
-    if !(nm == "i32"
-        || nm == "i64"
-        || nm == "f32"
-        || nm == "f64"
-        || nm == "u8"
-        || nm == "i8"
-        || nm == "u16"
-        || nm == "i16"
-        || nm == "boolean"
-        || nm == "string") {
+    // A primitive, read off the checker's one table of them, but no void, null or v128 global.
+    if primTyIxOfName(nm) < 0 || nm == "void" || nm == "null" || nm == "v128" {
       return false
     }
   }
@@ -86,26 +77,37 @@ function rfLiteralGlobal(nd: LetDecl): boolean {
 // Whether initialiser `ix` holds only literals: a scalar literal, a negated number, or a list of
 // them. An operator over anything else is not judged before the check.
 function rfLiteralInit(ix: i32): boolean {
-  if ix < 0 { return false }
+  if ix < 0 || ix >= P.nodes.length { return false }
   const nd = nodeAt(ix)
-  if nd is NumLit
-    || nd is StrLit
-    || nd is CharLit
-    || nd is BoolLit
-    || nd is NullLit {
-    return true
-  }
-  if nd is Unary { return nd.unOp == "-" && nodeAt(nd.unArg) is NumLit }
-  if nd is Paren { return rfLiteralInit(nd.parInner) }
-  if nd is ArrayLit {
-    for e in nd.arrElems {
-      if !rfLiteralInit(e) { return false }
+  match nd {
+    NumLit | StrLit | CharLit | BoolLit | NullLit => {
+      return true
     }
-    return true
+    Unary => {
+      const a = nd.unArg
+      return nd.unOp == "-"
+        && a >= 0
+        && a < P.nodes.length
+        && nodeAt(a) is NumLit
+    }
+    Paren => {
+      return rfLiteralInit(nd.parInner)
+    }
+    ArrayLit => {
+      for e in nd.arrElems {
+        if !rfLiteralInit(e) { return false }
+      }
+      return true
+    }
+    BinExpr | ObjLit | Ident | Call | Member | OptMember | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {
+      return false
+    }
   }
-  return false
 }
 
+// Whether `ix` is an initialiser with no effect to keep: a literal, or a list, record, sign,
+// parenthesis or operator over them, where no operator dispatches to a declaration
+// (`opSiteDecls`, the checker's binding of the site).
 export function rfPureInit(ix: i32): boolean {
   if ix < 0 { return false }
   const nd = nodeAt(ix)
