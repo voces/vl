@@ -9,6 +9,7 @@
 import {
   ArrayLit,
   Block,
+  FuncDecl,
   Ident,
   IfStmt,
   JT_JOIN,
@@ -16,15 +17,19 @@ import {
   MatchExpr,
   NullLit,
   P,
+  TypeRef,
   arenaEpochNow,
   arenaRefWritesNow,
   joinTail,
   nodeAt,
 } from "./ast"
+import { recordJoinSeen } from "./check_core_state"
 import { ifYieldsNoValue } from "./check_if_value"
+import { collectRetValues } from "./check_nj_join"
 import { nodeTyFrameNow, nodeTyIxOf, nodeTyWrites } from "./check_node_tys"
 import {
   TyNullable,
+  TyObj,
   tyAt,
   tyBearsNull,
   tyEmitEpoch,
@@ -43,7 +48,7 @@ import { emitPhaseReached } from "./emit_state"
 import { holeOperandTyOf } from "./emit_ty_canon"
 import { tyEqSealed } from "./emit_ty_seal"
 import { emitPassGen, memoKeyNew, memoMoved, memoMoved3 } from "./memo"
-import { tyStepElem } from "./tyquery"
+import { tyStepElem, tyStepRet } from "./tyquery"
 
 function tailStmtUnset(_s: i32, _f: i32): boolean { return __trap__() }
 
@@ -389,6 +394,55 @@ export function initJoinsWiderRecord(ini: i32, ty: i32): boolean {
     return joinsWiderRecordIn(ini, ty, null)
   }
   return joinsWiderRecordIn(ini, ty, jrbFinal)
+}
+
+// Whether the lambda at `ix` returns a join of records wider than its tails, one of whose
+// fields is itself a record.
+export function lambdaJoinsNestedRecord(ix: i32): boolean {
+  const ln = nodeAt(ix)
+  if ln is FuncDecl {
+    // A return the author declared names its row by that declaration, and runs.
+    if ln.fnRet >= 0 {
+      const rt = nodeAt(ln.fnRet)
+      if rt is TypeRef {
+        if rt.pos >= 0 { return false }
+      }
+    }
+  } else {
+    return false
+  }
+  const rty = tyStepRet(nodeTyIxOf(ix))
+  if !fnRetJoinsWiderRecord(ix, rty) { return false }
+  const rb = recordBaseTy(rty)
+  if rb < 0 { return false }
+  const t = tyAt(rb)
+  if t is TyObj {
+    let i = 0
+    while i < t.objFieldTypes.length {
+      if recordBaseTy(t.objFieldTypes[i]) >= 0 { return true }
+      i = i + 1
+    }
+  }
+  return false
+}
+
+// Whether function `fnIx`, checked to return the record `rty`, returns a record of another
+// type anywhere: the returns join to `rty` and each must be built at its row (D2731). Each
+// return's tail is read as `initJoinsWiderRecord` reads a join's.
+export function fnRetJoinsWiderRecord(fnIx: i32, rty: i32): boolean {
+  if !recordJoinSeen() || fnIx < 0 { return false }
+  const base = recordBaseTy(rty)
+  if base < 0 { return false }
+  const fn = nodeAt(fnIx)
+  if !(fn is FuncDecl) { return false }
+  const memo = if emitPhaseReached("arenaFinal") { jrbFinal } else { null }
+  if memo != null { jrbMemoFresh(memo) }
+  const rets: i32[] = []
+  collectRetValues(fn.fnBody, rets)
+  for r in rets {
+    if tailDiffers(r, base, memo) { return true }
+  }
+  return false
 }
 
 // `initJoinsWiderRecord`, its summaries kept in `memo` where one is given.

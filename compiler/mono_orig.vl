@@ -1,0 +1,71 @@
+// `mono_orig.vl` — the pristine declaration a monomorphized instance clones, read off the
+// monomorphizer's slot registry in `emit_state.vl`, and the callee a call names as that declaration.
+import { FuncDecl, Ident, P, nodeAt } from "./ast"
+import { fnIndexOfNode } from "./emit_classify"
+import { fnStmts, monoInstFe, monoInstOrig, monoOrigNode } from "./emit_state"
+import { identDeclOf } from "./symbols"
+
+// Each `fnStmts` declaration's pristine declaration, and the slot and instance counts it holds;
+// cleared per compile (`monoOrigReset`).
+let monoOrigOfDecl: {[i32]: i32} = Map()
+let monoOrigBuiltSlots = -1
+let monoOrigBuiltInsts = -1
+
+export function monoOrigReset() {
+  monoOrigOfDecl = Map()
+  monoOrigBuiltSlots = -1
+  monoOrigBuiltInsts = -1
+  return 0
+}
+
+// The pristine pre-pass `FuncDecl` for `fnStmts` slot `fe`, or -1: the slot's own entry
+// when the pass froze one, else the origin slot's when `fe` is an appended instance.
+export function monoOrigNodeOfSlot(fe: i32): i32 {
+  if fe < 0 { return -1 }
+  if fe < monoOrigNode.length { return monoOrigNode[fe] }
+  let q = 0
+  while q < monoInstFe.length {
+    if monoInstFe[q] == fe {
+      const of = monoInstOrig[q]
+      if of >= 0 && of < monoOrigNode.length { return monoOrigNode[of] }
+      return -1
+    }
+    q = q + 1
+  }
+  return -1
+}
+
+// The pristine declaration instance `d` clones, whose parameters its shared body reads; `d` when
+// it is no instance. Read from an index rebuilt only when the slot registry has grown.
+export function monoOrigDeclOf(d: i32): i32 {
+  if fnStmts.length != monoOrigBuiltSlots
+    || monoInstFe.length != monoOrigBuiltInsts {
+    monoOrigIndex()
+  }
+  return monoOrigOfDecl[d] ?? d
+}
+
+// The declaration call callee `f` names, as `monoOrigDeclOf` answers it; -1 for a callee that is
+// not a name of a function.
+export function monoOrigCalleeOf(f: i32): i32 {
+  if !((if f >= 0 { nodeAt(f) } else { null }) is Ident) { return -1 }
+  const d0 = identDeclOf(f)
+  const fe = if d0 >= 0 { -1 } else { fnIndexOfNode(f) }
+  const d = if d0 >= 0 { d0 } else if fe >= 0 && fe < fnStmts.length { fnStmts[fe] } else { -1 }
+  const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  return if dn is FuncDecl { monoOrigDeclOf(d) } else { -1 }
+}
+
+function monoOrigIndex() {
+  monoOrigOfDecl = Map()
+  const instOrig: {[i32]: i32} = Map()
+  for fe, q in monoInstFe { instOrig[fe] = monoInstOrig[q] }
+  for x, fe in fnStmts {
+    const of = if fe < monoOrigNode.length { fe } else { instOrig[fe] ?? -1 }
+    const o = if of >= 0 && of < monoOrigNode.length { monoOrigNode[of] } else { -1 }
+    if o >= 0 { monoOrigOfDecl[x] = o }
+  }
+  monoOrigBuiltSlots = fnStmts.length
+  monoOrigBuiltInsts = monoInstFe.length
+  return 0
+}
