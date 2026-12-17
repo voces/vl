@@ -394,7 +394,9 @@ member copy's judgement and its dead set are decided once and banked:
 - the call half as each call is checked, over a union of value primitives;
 - the dead set per (callee, member) by `liveDeadOf` under `LIVE_AT_MEMBER`.
 
-The lazy demand, `unionInstNote` and the emit's reach read the bank. None of them decides again.
+The lazy demand, `unionInstNote`, the emit's reach and the copy's elaboration read the bank. None
+of them decides again. A member copy's elaboration takes its dead set from the bank, and
+`LIVE_AT_MEMBER` uses the cut rule the copy's key uses.
 
 ## Interface
 

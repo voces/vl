@@ -157,6 +157,9 @@ store their members. A member copy's re-check folds the tests it decides (`inst_
 **Mechanism: one bank, two readers.** The judgement and the dead set are produced once, by
 [inst](../inst/README.md#union-member-bank), and the lazy demand and the emit's reach only read them.
 
+0. **Every call form is a candidate.** The call half reads the callee the one writer resolved
+   (`identDeclOf`, or `memberDeclOf` for `n.toString()` and `fmt.toString(n)`), not a bare
+   identifier, so the method form is instanced like a direct call.
 1. **The judgement is banked at the check.** The callee half is decided when the callee's check
    ends, since it reads the callee's checked facts. A callee ruled out releases every held site at
    that point. The call half is decided as each call is checked, by the same predicates as today.
@@ -172,6 +175,8 @@ store their members. A member copy's re-check folds the tests it decides (`inst_
    instanced at so far. A checked call releases what it needs: an instanced call releases the
    sites live at its member. Any other use releases every held site: a non-member argument, a
    function value, a call the bank declines, or a callee ruled out.
+   Before any member is banked, every site in the callee is held. Every hold is settled when the
+   callee's check ends or before the drain empties: released, or kept dead by a member's bank.
 4. **Emit.** `dfeScan` and the reach skip a node in the slot's banked dead set. A candidate whose
    every call is instanced has no template slot.
 
@@ -184,8 +189,7 @@ in-place integer arm (`tplIntHoleArg`) stays, because it reaches `toStringI64Int
   callee in full. This over-demands but stays sound.
 - A union-parameter callee that passes its own union on to `toString` releases every arm, so
   instancing is not transitive.
-- A method-form or namespaced call (`n.toString()`, `fmt.toString(n)`) and a named argument are
-  not candidates, as today.
+- A named argument is not a candidate, as today.
 
 **Invariant kept.** Emit reaches only sites the check released, because both read one banked dead
 set. A divergence is the existing internal error on a pruned body's read.
