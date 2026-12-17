@@ -1,4 +1,11 @@
+import { elabWalkPop, elabWalkPush, elabWalkTop } from "./elab_walk_keys"
 import { elabShapeDeadInFn } from "./inst_live"
+import {
+  monoCopyEnter,
+  monoCopyLeave,
+  monoWalkOpsSet,
+  monoWalkSplice,
+} from "./mono_walk"
 import { monoListLitPinnedAt, monoSlotLoopsRetype } from "./mono_slot_loops"
 import { elabFactSoleSet } from "./elab_facts"
 import { elabBindingCalls } from "./check_write_scan"
@@ -140,7 +147,6 @@ import {
   elabValueSlotReset,
   elabValueSlotUncalled,
   elabWalkKeyOf,
-  elabWalkTop,
   elabWideTwinOf,
   elabWrittenValueTy,
   eplSigConflicts,
@@ -433,6 +439,7 @@ import {
   tsMentionsAnyName,
   ufcsAliasAtSite,
   ufcsSiteCarry,
+  walkLeadAt,
 } from "./ast"
 // Monomorphization rewrites a call's callee name on a node the arena already holds;
 // `compiler/symbols.vl` is the discipline that in-place write follows.
@@ -817,8 +824,6 @@ import {
   elabUnboundTpTy,
   elabWalkKidRet,
   elabWalkNarrowedTy,
-  elabWalkPop,
-  elabWalkPush,
   elabWalkTy,
   elabWidenedRet,
   elabWrittenSlotTy,
@@ -3102,13 +3107,8 @@ function monoTyIsObj(t: i32): boolean {
 // Records no type: the caller decides which one the new node answers.
 function monoExprRemake(ix: i32, kids: i32[]): i32 {
   const nx = monoExprMake(ix, kids)
-  if nx != ix {
-    nodeSrcNote(nx, ix)
-    recordClonedCallRetire(ix, nx)
-    narrowedFromTyCopy(ix, nx)
-  }
-  monoKeepTplHole(ix, nx)
-  return nx
+  if nx != ix { nodeSrcNote(nx, ix) }
+  return monoCloneCarry(ix, nx)
 }
 
 // A copy of call `ix` with callee `callee` and arguments `args`, keeping its argument names
@@ -3245,9 +3245,17 @@ function monoCloneBody(
   bN: string[],
   bT: i32[],
 ) {
-  const r = monoCloneBodyRaw(ix, typarams, tvN, tvV, bN, bT)
-  // A rebuilt statement keeps the narrowings its original's calls ended (D2390).
-  if r != ix { recordClonedCallRetire(ix, r) }
+  return monoCloneCarry(ix, monoCloneBodyRaw(ix, typarams, tvN, tvV, bN, bT))
+}
+
+// What clone `r` of node `ix` carries from it, for mono's clone, its remake and a field walk's
+// copies alike: the narrowings its original's calls ended (D2390) and read under, its hole mark
+// and its template call.
+function monoCloneCarry(ix: i32, r: i32): i32 {
+  if r != ix {
+    recordClonedCallRetire(ix, r)
+    narrowedFromTyCopy(ix, r)
+  }
   monoKeepTplHole(ix, r)
   monoNoteCallTpl(ix, r)
   return r
@@ -3390,6 +3398,10 @@ function monoCloneBodyRaw(
       let changed = false
       let i = 0
       while i < n.blkStmts.length {
+        // A field walk's statements, from its leading loop variables on, unroll into its copies.
+        if walkLeadAt(n.blkStmts[i]) >= 0 {
+          return monoWalkSplice(ns, ix, i, typarams, bN, bT)
+        }
         const cs = monoCloneBody(n.blkStmts[i], typarams, tvN, tvV, bN, bT)
         ns.push(cs)
         if cs != n.blkStmts[i] { changed = true }
@@ -23811,7 +23823,12 @@ function monoCoerceIfArms(n: IfStmt, ix: i32, ctx: i32): i32 {
 // instantiate every direct call to a generic function. Arguments are walked before their
 // call is classified, so an inner generic call's instance — and its now-concrete return
 // kind — is in place when the outer call's argument types are read.
-function monoWalk(ix: i32, ctx: i32) {
+function monoWalk(ix: i32, ctx: i32): i32 {
+  const pushed = monoCopyEnter(ix)
+  return monoCopyLeave(pushed, monoWalkGo(ix, ctx))
+}
+
+function monoWalkGo(ix: i32, ctx: i32) {
   // A node in an arm a type test never takes at the walked instance's key instances nothing.
   if ix < 0 || (ctx >= 0 && elabShapeDeadInFn(ix, ctx)) { return 0 }
   // A value arm instances its member where the site's value is converted to a closure.
@@ -27056,6 +27073,13 @@ function monoCloCoerceBuild(): i32 {
 // bodies are walked as they are created. Usage-gated: a program with no generic
 // declaration and no concrete higher-order function returns immediately.
 export function monomorphize(stmts: i32[]) {
+  monoWalkOpsSet(
+    monoExprKids,
+    monoExprRemake,
+    monoCloneCarry,
+    monoPinnedTyOf,
+    monoSubstLetType,
+  )
   monoTopStmts = stmts
   monoFnValReads = Map()
   monoFnValReadsBuilt = false

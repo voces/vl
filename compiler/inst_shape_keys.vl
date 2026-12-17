@@ -1,0 +1,197 @@
+// `inst_shape_keys.vl` — a shape function's keys at an instance (functions.md T9.11, T9.12): the
+// discharge's key a type test or walk reads, and each field walk's copies, minted from the
+// discharge's field list. A copy key binds the instance's names, `F` at the field's type and a
+// `$walk.<row>` entry, and is never an instance: the worklist and `ekIndex` do not hold it.
+import {
+  LoopVar,
+  Member,
+  SHAPE_MATCH,
+  SHAPE_TEST,
+  SHAPE_WALK,
+  WALK_FIELD_PREFIX,
+  i32ToStr,
+  nodeAt,
+  shapeRowNode,
+  shapeRowOf,
+  shapeRowTy,
+  walkFieldRowOf,
+} from "./ast"
+import { TY_I32 } from "./check_types"
+import { elabCapKey, elabCapNest, elabCapUnnest } from "./check_elab_cap"
+import { shapeDischargeable, shapeSubjDeclOf } from "./check_shape_decl"
+import {
+  shapeElabKeyFnSet,
+  shapeInferName,
+  shapeKeyOf,
+  shapeWalkCopyFnsSet,
+  shapeWalkNamesAt,
+  shapeWalkTysAt,
+} from "./check_shape_record"
+import {
+  ekDecl,
+  ekDone,
+  ekNames,
+  ekParent,
+  ekReach,
+  ekTys,
+  elabBankCap,
+} from "./emit_elab"
+import {
+  ekCopyAt,
+  ekCopyWalk,
+  ekWalkCopy,
+  instWalkBankFnSet,
+  instWalkPendingNote,
+  instWalkStateReset,
+} from "./inst_walk_state"
+
+// Installs the re-check's key and copy hooks, with no copy key from an earlier run.
+export function instShapeKeysInstall() {
+  instWalkStateReset()
+  instWalkBankFnSet(elabBankCap)
+  shapeElabKeyFnSet(elabShapeKey)
+  return shapeWalkCopyFnsSet(
+    elabWalkCopyCount,
+    elabWalkCopyEnter,
+    elabWalkCopyLeave,
+  )
+}
+
+// The discharge's key at instance `k` for type match or test `test`: that of the key, `k` or its
+// nearest enclosing one, that instances the declaration the test's subject resolves to.
+function elabShapeKey(k0: i32, test: i32): i32 {
+  let r = shapeRowOf(test, SHAPE_TEST)
+  if r < 0 { r = shapeRowOf(test, SHAPE_MATCH) }
+  if r < 0 { r = shapeRowOf(test, SHAPE_WALK) }
+  const subj = shapeSubjDeclOf(r)
+  if subj < 0 || !shapeDischargeable(subj) { return -1 }
+  let k = k0
+  while k >= 0 && k < ekDecl.length && ekDecl[k] != subj { k = ekParent[k] }
+  if k < 0 || k >= ekDecl.length { return -1 }
+  return shapeKeyOf(ekDecl[k], ekNames[k], ekTys[k])
+}
+
+// The key of copy `i` of walk block `walk` in instance `k`, whose field type is `ft`.
+function elabWalkCopyKey(k: i32, walk: i32, i: i32, ft: i32): i32 {
+  const tag = i32ToStr(k) + "^" + i32ToStr(walk) + "^" + i32ToStr(i)
+  const was = ekWalkCopy[tag] ?? -1
+  if was >= 0 { return was }
+  const r = shapeRowOf(walk, SHAPE_WALK)
+  if r < 0
+    || r >= shapeRowTy.length
+    || k < 0
+    || k >= ekNames.length
+    || k >= ekTys.length {
+    return -1
+  }
+  const names = ekNames[k].slice(0)
+  const tys = ekTys[k].slice(0)
+  names.push(shapeRowTy[r])
+  tys.push(ft)
+  names.push(shapeInferName(r))
+  tys.push(ft)
+  names.push(WALK_FIELD_PREFIX + i32ToStr(r))
+  tys.push(TY_I32)
+  const c = ekDecl.length
+  ekWalkCopy[tag] = c
+  ekCopyWalk[c] = walk
+  ekCopyAt[c] = i
+  ekDecl.push(walk)
+  ekNames.push(names)
+  ekTys.push(tys)
+  ekParent.push(k)
+  ekDone.push(true)
+  ekReach.push([])
+  return c
+}
+
+// Binding `bN`/`bT` of the instance being cloned with what copy key `c` adds to its instance's:
+// the walk's field type under both its spellings, and the walk's row.
+export function elabWalkCopyBind(c: i32, bN: string[], bT: i32[]): WalkBind {
+  const names = bN.slice(0)
+  const tys = bT.slice(0)
+  if c < 0 || c >= ekNames.length || c >= ekTys.length {
+    return { names: names, tys: tys }
+  }
+  const p = ekParent[c]
+  let i = if p >= 0 && p < ekNames.length { ekNames[p].length } else { ekNames[c].length }
+  while i < ekNames[c].length && i < ekTys[c].length {
+    names.push(ekNames[c][i])
+    tys.push(ekTys[c][i])
+    i = i + 1
+  }
+  return { names: names, tys: tys }
+}
+
+export type WalkBind = { names: string[], tys: i32[] }
+
+// The copy of walk block `walk` that key `k` reads under: `k` or its nearest encloser that is a
+// copy of it, -1 for none.
+function elabWalkCopyOf(walk: i32, k0: i32): i32 {
+  let k = k0
+  while k >= 0 && k < ekDecl.length && (ekCopyWalk[k] ?? -1) != walk {
+    k = ekParent[k]
+  }
+  return if k >= 0 && k < ekDecl.length { k } else { -1 }
+}
+
+// The keys of walk block `walk`'s copies in instance `k`, in the walk's order; null where the
+// discharge recorded no field list there, a compiler fault the caller reports.
+export function elabWalkCopiesAt(walk: i32, k: i32): i32[] | null {
+  const out: i32[] = []
+  const sk = elabShapeKey(k, walk)
+  if shapeWalkNamesAt(walk, sk) == null { return null }
+  const tys = shapeWalkTysAt(walk, sk)
+  let i = 0
+  while i < tys.length {
+    out.push(elabWalkCopyKey(k, walk, i, tys[i]))
+    i = i + 1
+  }
+  return out
+}
+
+// The one producer of the field a walk's `x.[f]` at member node `ix` reads under key `k`: its
+// copy's field name, "" where `k` is under no copy of its walk.
+export function elabWalkFieldAt(ix: i32, k: i32): string {
+  const n = nodeAt(ix)
+  if !(n is Member) { return "" }
+  const r = walkFieldRowOf(n.memProp)
+  if r < 0 { return "" }
+  const walk = shapeRowNode[r]
+  const c = elabWalkCopyOf(walk, k)
+  if c < 0 { return "" }
+  const names = shapeWalkNamesAt(walk, elabShapeKey(ekParent[c], walk)) ?? []
+  const i = ekCopyAt[c] ?? -1
+  return if i >= 0 && i < names.length { names[i] } else { "" }
+}
+
+// The literal loop variable `lv` of a walk (its `f.name`, slot 0, or `f.index`, slot 1) is under
+// key `k`: the copy's index in decimal, or its field name quoted; "" under no copy.
+export function elabWalkVarText(lv: i32, k: i32): string {
+  const d = nodeAt(lv)
+  if !(d is LoopVar) { return "" }
+  const c = elabWalkCopyOf(d.lvLoop, k)
+  if c < 0 { return "" }
+  const i = ekCopyAt[c] ?? -1
+  if d.lvSlot == 1 { return i32ToStr(i) }
+  const names = shapeWalkNamesAt(d.lvLoop, elabShapeKey(ekParent[c], d.lvLoop))
+    ?? []
+  return if i >= 0 && i < names.length { "\"" + names[i] + "\"" } else { "" }
+}
+
+function elabWalkCopyCount(walk: i32): i32 {
+  const names = shapeWalkNamesAt(walk, elabShapeKey(elabCapKey, walk))
+  return if names == null { -1 } else { names.length }
+}
+
+function elabWalkCopyEnter(walk: i32, i: i32): i32 {
+  const ft = shapeWalkTysAt(walk, elabShapeKey(elabCapKey, walk))[i]
+  elabCapNest(elabWalkCopyKey(elabCapKey, walk, i, ft))
+  return ft
+}
+
+function elabWalkCopyLeave(_walk: i32, _i: i32): i32 {
+  const k = elabCapKey
+  instWalkPendingNote(k, elabCapUnnest())
+  return 0
+}

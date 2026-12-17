@@ -37,6 +37,12 @@ import {
   hdJoinAt,
 } from "./check_hole_pins"
 import { i32ListHas, strListHas, strListIndexOf } from "./listutil"
+import {
+  shapeWalkCopyCountFn,
+  shapeWalkCopyEnterFn,
+  shapeWalkCopyLeaveFn,
+} from "./check_shape_record"
+import { shapeWalkEnter, shapeWalkLeave } from "./check_shape_tpl"
 import { exprIsCollCtorCall } from "./check_list_origin"
 import {
   nodeTyIx,
@@ -81,6 +87,7 @@ import {
   Paren,
   Program,
   RetStmt,
+  SHAPE_WALK,
   ShapeForm,
   Spread,
   StrLit,
@@ -91,9 +98,11 @@ import {
   WhileStmt,
   arenaSetNode,
   blockTailIsDead,
+  blockWalkOf,
   condLitTrue,
   externGlobalLinkOfNode,
   i32ToStr,
+  loopVarName,
   mkBinary,
   mkBlock,
   mkBool,
@@ -107,9 +116,11 @@ import {
   mkNum,
   mkWhile,
   nodeAt,
+  shapeRowOf,
   stmtAlwaysExits,
   tailValueLeaves,
   valueIfAdd,
+  walkLoopVars,
 } from "./ast"
 import {
   elabCapLive,
@@ -199,6 +210,7 @@ import {
   daAddNode,
   daMark,
   daMarkAssignedNode,
+  daRelease,
   daRollbackTo,
   daSplitDelta,
   daTouchedSince,
@@ -3270,4 +3282,58 @@ function tyUnscopedFirst(tys: i32[], seen: {[i32]: boolean}): string {
     if n != "" { return n }
   }
   return ""
+}
+
+// A lowered field walk at block `ix` (functions.md T9.12): at the template its body is checked
+// once, as a body that may run no time, with `F` the walk's type variable; at an instance's
+// re-check once per copy, `F` the copy's field type. `f.name` and `f.index` are its loop variables.
+export function checkShapeWalkNode(n: Block, ix: i32): i32 {
+  const w = blockWalkOf(n)
+  const r = shapeRowOf(w, SHAPE_WALK)
+  const lvs = walkLoopVars[w] ?? []
+  if r < 0 || lvs.length != 2 {
+    tErr("internal: a field walk's block lost its walk row", ix)
+    return TY_VOID
+  }
+  const body = n.blkStmts[2]
+  if !elabCapLive() { return walkBodyCheck(body, ix, r, lvs, -1) }
+  const c = shapeWalkCopyCountFn(w)
+  if c < 0 {
+    tErr(
+      "internal: the discharge recorded no field list for this walk at this instance",
+      ix,
+    )
+  }
+  let i = 0
+  while i < c {
+    walkBodyCheck(body, ix, r, lvs, shapeWalkCopyEnterFn(w, i))
+    shapeWalkCopyLeaveFn(w, i)
+    i = i + 1
+  }
+  return TY_VOID
+}
+
+function walkBodyCheck(body: i32, ix: i32, r: i32, lvs: i32[], ft: i32): i32 {
+  crLoopPreRetire(ix)
+  pushReBarrier(crLoopRdSlots.length)
+  pushScope(ix)
+  const tys = [TY_STR, TY_I32]
+  let s = 0
+  while s < 2 {
+    const nm = loopVarName(lvs[s])
+    declareDecl(lvs[s], nm, tys[s])
+    symDecl(nm, lvs[s], tys[s], 0)
+    daMarkAssignedNode(lvs[s])
+    s = s + 1
+  }
+  const da = daMark()
+  const mark = shapeWalkEnter(r, ft)
+  markValDiscard(body)
+  checkNodeHook(body)
+  shapeWalkLeave(r, mark)
+  daRollbackTo(da)
+  daRelease(da)
+  popScope()
+  popReBarrier()
+  return TY_VOID
 }

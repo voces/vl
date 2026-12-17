@@ -37,6 +37,9 @@ let sdLinkPat: {[i32]: i32} = Map()
 let sdInfer: {[i32]: {[i32]: i32[]}} = Map()
 // Per `infer` row, the type variable it binds at the template.
 let sdInferVar: {[i32]: i32} = Map()
+// Per walk block, per key, the walk's fields in T9.12's order: their names and closed types.
+let sdWalkNames: {[i32]: {[i32]: string[]}} = Map()
+let sdWalkTys: {[i32]: {[i32]: i32[]}} = Map()
 
 // The key, at elaboration instance `k`, of the shape function that declares the subject of type
 // match or test `test`; installed by the emitter for its run (`emit_elab.vl:elabRun`), so a
@@ -45,13 +48,40 @@ export let shapeElabKeyFn: (k: i32, test: i32) => i32 = shapeElabKeyNone
 
 function shapeElabKeyNone(_k: i32, _test: i32): i32 { return -1 }
 
+// An instance re-check's copies of a field walk (T9.12), which the elaboration installs: how
+// many copies walk block `walk` has at the instance (-1 outside a re-check), entering copy `i`
+// (its field type, with the copy's recording on) and leaving it.
+export let shapeWalkCopyCountFn: (walk: i32) => i32 = walkCopyNone
+export let shapeWalkCopyEnterFn: (walk: i32, i: i32) => i32 = walkCopyEnterNone
+export let shapeWalkCopyLeaveFn: (walk: i32, i: i32) => i32 = walkCopyEnterNone
+function walkCopyNone(_w: i32): i32 { return -1 }
+function walkCopyEnterNone(_w: i32, _i: i32): i32 { return -1 }
+
+export function shapeWalkCopyFnsSet(
+  count: (walk: i32) => i32,
+  enter: (walk: i32, i: i32) => i32,
+  leave: (walk: i32, i: i32) => i32,
+) {
+  shapeWalkCopyCountFn = count
+  shapeWalkCopyEnterFn = enter
+  shapeWalkCopyLeaveFn = leave
+  return 0
+}
+
 export function shapeElabKeyFnSet(f: (k: i32, test: i32) => i32) {
   shapeElabKeyFn = f
   return 0
 }
 
+// The type each walk row's `F` reads as while its body is checked, keyed by row.
+export let shapeWalkFieldTyNow: {[i32]: i32} = Map()
+
 export function shapeRecordReset() {
+  shapeWalkFieldTyNow = Map()
   shapeElabKeyFn = shapeElabKeyNone
+  shapeWalkCopyCountFn = walkCopyNone
+  shapeWalkCopyEnterFn = walkCopyEnterNone
+  shapeWalkCopyLeaveFn = walkCopyEnterNone
   skIndex = Map()
   skDecl = []
   skNames = []
@@ -63,6 +93,8 @@ export function shapeRecordReset() {
   sdLinkPat = Map()
   sdInfer = Map()
   sdInferVar = Map()
+  sdWalkNames = Map()
+  sdWalkTys = Map()
   armTpMark = []
   armView = []
   nullArmSubj = []
@@ -219,8 +251,8 @@ function tyHoldsFn(t: i32, seen: i32[]): boolean {
   return false
 }
 
-// Indices of `names` in name order.
-function nameOrder(names: string[]): i32[] {
+// Indices of `names` in name order, ascending by bytes.
+export function nameOrder(names: string[]): i32[] {
   const out: i32[] = []
   let i = 0
   while i < names.length {
@@ -293,6 +325,38 @@ export function shapeInferAt(pat: i32, k: i32): i32[] {
   if m == null { return [] }
   return m.get(k) ?? []
 }
+
+// Records walk block `walk`'s fields at key `k`, the one producer of a walk's field list.
+export function shapeWalkFieldsSet(
+  walk: i32,
+  k: i32,
+  names: string[],
+  tys: i32[],
+) {
+  const mn = sdWalkNames.get(walk) ?? Map()
+  mn[k] = names
+  sdWalkNames[walk] = mn
+  const mt = sdWalkTys.get(walk) ?? Map()
+  mt[k] = tys
+  sdWalkTys[walk] = mt
+  return 0
+}
+
+// Walk block `walk`'s field names and types at key `k`; null where the discharge recorded none.
+export function shapeWalkNamesAt(walk: i32, k: i32): string[] | null {
+  const m = sdWalkNames.get(walk)
+  if m == null { return null }
+  return m.get(k)
+}
+
+export function shapeWalkTysAt(walk: i32, k: i32): i32[] {
+  const m = sdWalkTys.get(walk)
+  if m == null { return [] }
+  return m.get(k) ?? []
+}
+
+// Whether type `t` holds a function anywhere in it (T9.12's refusal of a walk that reads one).
+export function shapeTyHoldsFn(t: i32): boolean { return tyHoldsFn(t, []) }
 
 // The type variable `infer` row `r` binds at the template, or -1 before one is made.
 export function shapeInferVarAt(r: i32): i32 { return sdInferVar[r] ?? -1 }
