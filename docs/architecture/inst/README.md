@@ -128,7 +128,7 @@ define an instance.
   variable of its entry, a parameter of the frame that only a key's binding of the entry answers
   (`instAllocSlotSubst`). Whether an allocation is per binding is decided from its node and the
   frame holding it (its own container node, or the call or read its copy is minted at), never from
-  when the frame's list was named: an un-annotated function's, whose keys carry allocation
+  when the frame's list was named: any function with keys, a declared generic's as an un-annotated one's, whose keys carry allocation
   entries, and not a container held in a call's argument through literals, fields and
   parentheses, which that delivery types, unless the delivery's destination derives from a
   parameter hole of the container's frame or one enclosing it, which only that frame's key types
@@ -591,7 +591,10 @@ diagnostics, reported under the gate its re-check's are.
     instances its row's rep keyed (`instRepRowReach`). Per declaration the first source that gives
     one wins, in the order arms, the call's own latest key, value calls, rep rows. Agreed reads take
     the reach only where it holds every function the callee's type at the frame may hold
-    (`instCallReachFull`): a reach missing a member answers for that member alone. The
+    (`instCallReachFull`): a reach missing a member answers for that member alone. A callee's
+    members are its type's own sets, through nullable and union members, never the sets its
+    parameter or result types carry; a function member carrying no set leaves the reach not full,
+    except at a call by name, whose one callee is its declaration. The
     elaboration reads it through `compiler/inst_call_reach_state.vl`'s hook. `elabCallKeyAt` is its singleton, which binds
     the variables that call seeds; `elabCallParamBoundTy` filters it by
     declaration; `compiler/inst_delivered.vl:instDeliveredAt` and the call-result arm of `elabTplTyAtIn` read it agreed at position.
@@ -959,8 +962,8 @@ template's type is not every instance's (legacy below), beside its co-producer
   a superseded value-call instance would make `elabCallParamBoundTy` answer none. Removed when
   `elabValCalls` records only a call's latest instance per declaration.
 - The functions a callee may hold are read three ways: the arm filter in `instCallReachAt` (the
-  template's tag members), `instCallReachFull` (the callee's type at the frame, its function ids and
-  tag members) and the member-count guard in `elabCallKeyAt`. Removed by one producer of the
+  template's tag members), `instCallReachFull` (the callee's type at the frame, its own sets'
+  members through nullable and union; the arm filter reads only the top-level set) and the member-count guard in `elabCallKeyAt`. Removed by one producer of the
   callee's members at a frame that all three read, `elabCallKeyAt` becoming the full reach's singleton.
 - Three readers still answer the instance a call reaches without the reach: `elabWalkKeyOf`
   (`elabCallInstFrom`, then `elabValCallInst`), `eplCallTargets` (`eplCallTarget`, then the arms,

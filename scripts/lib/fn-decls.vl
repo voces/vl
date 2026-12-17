@@ -1,10 +1,20 @@
-// Top-level declarations of a .vl source, found by line shape and bracket depth, for scripts/fn.vl.
+// Top-level declarations of a .vl source, read from the compiler's own parse, for scripts/fn.vl.
 // Kind: lib
-// Siblings: scripts/lib/common.vl (that is spawn and temp-dir helpers; this scans .vl declarations, extends none)
+// Siblings: scripts/lib/common.vl (that is spawn and temp-dir helpers; this reads .vl declarations, extends none)
 //
 //     import { Decl, declsOf } from "./lib/fn-decls"
 
-import { split, startsWith } from "std:str"
+import {
+  FuncDecl,
+  LetDecl,
+  P,
+  Program,
+  TypeDecl,
+  UnionDecl,
+  nodeEndOf,
+} from "../../compiler/ast"
+import { parseProgram } from "../../compiler/parser"
+import { vcLoadToks } from "../../compiler/tok_load"
 
 // `start` and `end` are 1-based inclusive line numbers; `end` is the last line of the body.
 export type Decl = {
@@ -15,94 +25,102 @@ export type Decl = {
   sigEnd: i32,
 }
 
-const KINDS = ["function", "const", "type", "enum", "interface", "let"]
-
-function isWord(b: i32): boolean {
-  return (b >= 48 && b <= 57)
-    || (b >= 65 && b <= 90)
-    || (b >= 97 && b <= 122)
-    || b == 95
-    || b == 36
+// The 1-based line holding byte offset `at`, by binary search over the line-start offsets.
+function lineOf(starts: i32[], at: i32): i32 {
+  let lo = 0
+  let hi = starts.length - 1
+  while lo < hi {
+    const mid = (lo + hi + 1) / 2
+    if starts[mid] <= at { lo = mid } else { hi = mid - 1 }
+  }
+  return lo + 1
 }
 
-// The kind and name of a declaration header line, or null when the line is not one.
-function header(line: string): { kind: string, name: string } | null {
-  let s = line
-  if startsWith(s, "export ") { s = s.slice(7, s.length) }
-  for k in KINDS {
-    if startsWith(s, k + " ") {
-      let i = k.length + 1
-      const from = i
-      while i < s.length && isWord(s[i]) { i = i + 1 }
-      if i == from { return null }
-      return { kind: k, name: s.slice(from, i) }
-    }
+// The index of the first token starting at or after `pos`.
+function tokAtOrAfter(pos: i32): i32 {
+  let lo = 0
+  let hi = P.toks.length
+  while lo < hi {
+    const mid = (lo + hi) / 2
+    if P.toks[mid].start < pos { lo = mid + 1 } else { hi = mid }
   }
-  return null
+  return lo
 }
 
-// Net bracket depth change of a line, ignoring string literals and `//` comments.
-function depthDelta(line: string): i32 {
-  let d = 0
-  let i = 0
-  let inStr = false
-  while i < line.length {
-    const b = line[i]
-    if inStr {
-      if b == 92 { i = i + 1 }
-      else if b == 34 { inStr = false }
-    } else if b == 34 {
-      inStr = true
-    } else if b == 47 && i + 1 < line.length && line[i + 1] == 47 {
-      return d
-    } else if b == 40 || b == 91 || b == 123 {
-      d = d + 1
-    } else if b == 41 || b == 93 || b == 125 {
-      d = d - 1
-    }
-    i = i + 1
+// The end offset of the last real token before `bound`: a declaration runs to it, so the comments
+// and blank lines before the next one are not part of it.
+function lastTokEnd(bound: i32): i32 {
+  let t = tokAtOrAfter(bound) - 1
+  while t > 0 && (P.toks[t].kind == "EOF" || P.toks[t].kind == "NEWLINE") {
+    t = t - 1
   }
-  return d
+  return P.toks[t].start + P.toks[t].text.length
+}
+
+// The offset of the `export` keyword when one directly precedes the token at `pos`, else `pos`.
+function startOf(pos: i32): i32 {
+  const lo = tokAtOrAfter(pos)
+  if lo > 0
+    && lo < P.toks.length
+    && P.toks[lo].start == pos
+    && P.toks[lo - 1].text == "export" {
+    return P.toks[lo - 1].start
+  }
+  return pos
 }
 
 // Every top-level declaration of `text`, in source order.
 export function declsOf(text: string): Decl[] {
-  const lines = split(text, "\n")
-  const out: Decl[] = []
+  const starts: i32[] = [0]
   let i = 0
-  while i < lines.length {
-    const h = header(lines[i])
-    if h == null {
-      i = i + 1
-    } else {
-      const start = i
-      let depth = depthDelta(lines[i])
-      const opened = depth > 0
-      let sigEnd = -1
-      let j = i
-      if opened && endsOpen(lines[i]) && depth == 1 { sigEnd = i }
-      while j + 1 < lines.length
-        && (depth > 0 || (!opened && startsWith(lines[j + 1], " "))) {
-        j = j + 1
-        depth = depth + depthDelta(lines[j])
-        if sigEnd < 0 && depth == 1 && endsOpen(lines[j]) { sigEnd = j }
+  while i < text.length {
+    if text[i] == 10 { starts.push(i + 1) }
+    i = i + 1
+  }
+  P.toks = []
+  P.nodes = []
+  P.diags = []
+  vcLoadToks(text)
+  const out: Decl[] = []
+  const prog = P.nodes[parseProgram()]
+  if prog is Program {
+    let k = 0
+    while k < prog.progStmts.length {
+      const ix = prog.progStmts[k]
+      const n = P.nodes[ix]
+      const bound = if k + 1 < prog.progStmts.length { startOf(P.nodes[prog.progStmts[k + 1]].pos) } else { text.length }
+      let name = ""
+      let kind = ""
+      let sigAt = -1
+      if n is FuncDecl {
+        name = n.fnName
+        kind = "function"
+        const body = P.nodes[n.fnBody]
+        sigAt = body.pos
+      } else if n is LetDecl {
+        name = n.letName
+        kind = n.letKw
+      } else if n is TypeDecl {
+        name = n.tdName
+        kind = "type"
+      } else if n is UnionDecl {
+        name = n.udName
+        kind = "type"
       }
-      if sigEnd < 0 { sigEnd = start }
-      out.push(
-        {
-          name: h.name,
-          kind: h.kind,
-          start: start + 1,
-          end: j + 1,
-          sigEnd: sigEnd + 1,
-        },
-      )
-      i = j + 1
+      if kind != "" {
+        const start = lineOf(starts, startOf(n.pos))
+        out.push(
+          {
+            name: name,
+            kind: kind,
+            start: start,
+            end: lineOf(starts, lastTokEnd(bound) - 1),
+            sigEnd: if sigAt < 0 { start } else { lineOf(starts, sigAt) },
+          },
+        )
+      }
+      k = k + 1
     }
   }
   return out
-}
-
-function endsOpen(line: string): boolean {
-  return line.length > 0 && line[line.length - 1] == 123
 }

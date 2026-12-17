@@ -4,8 +4,10 @@
 
 **Status:** partial. Built for a delivery at a closed type, a union's included
 (`compiler/check_join_tail.vl`, state in `compiler/check_jt_state.vl`), for the literal walkers'
-summaries, for a record or list adoption's walk and for emit's per-join tail answers; the steps left
-are under [How it would be built](#how-it-would-be-built). One reader is not settled yet: a literal
+summaries, for a record or list adoption's walk and for emit's per-join tail answers. A node of
+plain type (no number, no union, no call) under plain terms folds only the latest term, from
+`jtUp`'s memo (`jtUpTy`, `jtUpOdd`); a numeric, union or call node still reads every term above it.
+The steps left are under [How it would be built](#how-it-would-be-built). One reader is not settled yet: a literal
 a call builds in its callee (`callBuildsRetLits`) is stamped at the call's fold, and a check-time
 reader of that literal settles the literal, not the call; it is settled by the check's end
 (`jtDone`).
@@ -180,50 +182,23 @@ is taken before the check's builds commit (`jtDone`, then `nodeBuiltCommit`).
 
 ## How it would be built
 
-1. **`joinTail`, the terms and the chain read.** Compute `joinTail`, record each fact once per join,
-   and read the table's facts through the chain. The flattening enumerators compose `joinTail`.
-   Gate: the corpus oracle, `regress.vl`, and the `inst` box-fold cases.
-2. **The summaries.** Move each literal walker onto a summary that does not depend on the outer
-   type:
-   - `valueLitState`, onto `vloJoin`;
-   - `adoptJoinArmIn`, onto the candidates;
-   - `numInnerJoinsStamp`, onto `joinTail` (`numInnerJoinsAt`);
-   - `numLitAdoptJoin`, `numLitJoinSpineSync` and `numLitJoinKeepsTy`, onto `numAdoptSum`.
-   `numAdoptSum` stores `[t, epoch]`: the type every value and inner join under the join sat at when
-   its adoption finished, and the arena epoch then. Adoption still writes each leaf whose width
-   changes. A leaf's width moves at most the height of the numeric lattice, and an outer join skips
-   an inner join whose summary is at its type, so adoption is amortized linear.
-3. **The guard.** Scaling pairs for statement nests and value nests of `i32` and `f64` literals,
-   names, calls and record literals, each graded 200 against 50
-   (`tests/vl-scaling/scaling_shape.test.vl`).
-4. **Every link in `joinTail`.** `joinTail` takes in a loop's `break` values, a `??` left
-   operand that folds to the left and an optional read's parts, which `jtLink` and
-   `joinBankTail` add by hand today, each linked with the step a box delivery writes it by. A union
-   term then folds them, and `jtReach` goes: today each union term writes past every reached node
-   under its inner joins, one visit per reached node per level.
-5. **The residue on a nest of `return`s.** Three walks stay above linear there:
-   `compiler/check_join_tail.vl:jtFold`'s chain read (`jtUp`) per folded node,
-   `compiler/check_node_rules.vl:checkIfTail`'s exit answer for each link's else arm, and
-   `compiler/check_elab_cap.vl:fnTagJoinCountNote`'s leaf count of each tail. Each reads a
-   per-join answer in place of the walk.
-6. **The residue on a value nest.** Four walks stay above linear: each arm's delivery of every
-   candidate under its inner joins (`compiler/check_fit_rules.vl:adoptArmLeaves`, its
-   `litAtDstStorage` per candidate), the candidate walk of a join whose tail is not linked, as at
-   a generic or hole destination (`compiler/check_join_tail.vl:jtTailCands`), an arm's layout
-   test (`compiler/check_node_rules.vl:ifArmDropsLayout`, a flat walk per `if`), and the literal
-   test of each join delivered at a hole (`compiler/check_fit_rules.vl:litLeavesCtxAtHole`'s
-   `joinEndsInLit`). Each reads a per-join answer in place of the walk. A delivery at an open type
-   or a hole still stamps each node of the flat tail (`recordLeafCtxTy` outside `jtTermOk`), and
-   each stamp's literal test walks the node's flat tail (`litHoldsLitPart`): a term there would
-   carry the join its box write names, and its type, which can fill before the fold, as the
-   template read it.
+1. **The residue on a value nest.** Two walks stay above linear: the candidate walk of a join
+   whose tail is not linked, as at a generic or hole destination
+   (`compiler/check_join_tail.vl:jtTailCands`), and the literal test of each join delivered at a
+   hole (`compiler/check_fit_rules.vl:litLeavesCtxAtHole`'s `joinEndsInLit`). Each reads a
+   per-join answer in place of the walk. A delivery at an open type or a hole still stamps each
+   node of the flat tail (`recordLeafCtxTy` outside `jtTermOk`), and each stamp's literal test
+   walks the node's flat tail (`litHoldsLitPart`): a term there would carry the join its box write
+   names, and its type, which can fill before the fold, as the template read it.
 
 ## Summary contents
 
 Each literal walker keeps its own summary, because each answers a different question of the same
 tail: `numAdoptSum` holds the type the tail was adopted at, `repAdoptSum` the type and destination
 a record or list adoption delivered it at, `numWideNone` that no inner join is typed a wide
-number, `vloJoin` whether every value adapts,
+number, `vloJoin` whether every value adapts, `armAdoptSum` the destination every candidate took
+an arm's adoption at (keyed by each epoch those steps read: the arena, call targets, the record
+queues, the destination's hole fill; a leaf typed open keeps none), `layoutNone` that no leaf but a record literal is typed a record or a hole,
 the candidates which leaves a delivery treats as more than a scalar, and `slJoinTexts` the distinct
 string-literal texts a join with no destination yields. One record would hold
 fields each reader ignores and invalidate on the union of their causes.

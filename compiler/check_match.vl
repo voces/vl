@@ -91,6 +91,7 @@ import {
   heldRecJoinOf,
   isTestMeetOf,
   isTypeTy,
+  joinKeepsArmF32,
   litJoinOf,
   matchArmTally,
   matchFloatJoin,
@@ -618,7 +619,7 @@ function matchArmJoinStep(
   if matchArmExits(ix, body, armTy) { return }
   const bodyLit = armLit(armTy, body)
   mValArms.push(body)
-  mValTys.push(f32ArmPlainTy(body, armTy))
+  mValTys.push(armTy)
   j.valAcc = matchArmTally(ix, body, armTy, j.valAcc, j.lit, bodyLit)
   j.lit = j.lit && bodyLit
 }
@@ -851,9 +852,17 @@ function matchTypeJoinEnd(
 ): i32 {
   // The arms are the join's: each literal one takes its width beside another's parameter
   // (`valueJoinArmTys`), and the arms join once at those types.
+  // An arm an inner join typed `f32` reads `f64` unless the join keeps it, as an `if`'s arms do.
+  const keep = joinKeepsArmF32(ix, mValArms)
   const tails: i32[] = []
-  for a in mValArms { tails.push(oerArmTail(a)) }
-  const wTys = valueJoinArmTys(tails, mValTys, joinWantAt.get(ix) ?? -1)
+  const tallied: i32[] = []
+  const armTys: i32[] = []
+  for a, i in mValArms {
+    tails.push(oerArmTail(a))
+    tallied.push(f32ArmPlainTy(a, mValTys[i]))
+    armTys.push(if keep { mValTys[i] } else { tallied[i] })
+  }
+  const wTys = valueJoinArmTys(tails, armTys, joinWantAt.get(ix) ?? -1)
   let matchTy = -1
   let lit = true
   for t, i in wTys {
@@ -865,7 +874,7 @@ function matchTypeJoinEnd(
   // Where the walk retyped an arm, the banked value type is the walked join, as the node's is.
   let walked = false
   for t, i in wTys {
-    if t != mValTys[i] { walked = true }
+    if t != tallied[i] { walked = true }
   }
   let matchValAcc = if walked { matchTy } else { join.valAcc }
   const mlh = matchLitJoinHole(ix, mValArms, wTys)

@@ -86,6 +86,7 @@ import {
   WhileStmt,
   annTsOf,
   arenaEpochNow,
+  arenaRefWritesNow,
   callHasTyArgs,
   callTyArgsOf,
   i32ToStr,
@@ -206,6 +207,7 @@ import {
   fnLetIsWide,
   fnTagHeldRepOf,
   fnTagSetOfTy,
+  stampsHeld,
   stampsStand,
   templateMuted,
 } from "./check_elab_cap"
@@ -297,6 +299,7 @@ import {
   gRootStmts,
   njFnIx,
   njMayPart,
+  valueIsLitOnly,
 } from "./check_nj_join"
 import { calleeNamesDecl } from "./check_hand_back"
 import {
@@ -410,6 +413,7 @@ import {
   recPendHeld,
   recPendSrc,
   recPendSrcTy,
+  recQueueGen,
 } from "./check_rec_rows"
 import {
   recAtPinnedArg,
@@ -654,15 +658,19 @@ import { objSigSame } from "./check_union_arm_msgs"
 import { mkJoinUnionTy, mkUnionTy } from "./check_union_mint"
 import {
   adoptSumDropUp,
+  armAdoptSum,
   jtLinkedJoin,
   jtSettle,
+  jtSync,
   numWideNone,
   repAdoptSum,
 } from "./check_jt_state"
 import {
   jtAtomInstall,
+  jtCand,
   jtDeliverInstall,
   jtLink,
+  jtPlainInstall,
   jtReachInstall,
   jtReachInto,
   jtStepInstall,
@@ -9158,7 +9166,8 @@ export function joinConvertsAfter(x: i32, dst: i32): boolean {
   return false
 }
 
-// The tails of value join `x` into `out`, through nested joins, `??` taking both operands.
+// The tails of value join `x` into `out`, through nested joins and blocks, `??` taking both
+// operands.
 function joinTailsOf(x: i32, out: i32[]) {
   const p = parenPeelIx(x)
   if p < 0 || p >= P.nodes.length { return 0 }
@@ -9168,7 +9177,7 @@ function joinTailsOf(x: i32, out: i32[]) {
     joinTailsOf(n.binRight, out)
     return 0
   }
-  if !(n is IfStmt) && !(n is MatchExpr) {
+  if !(n is IfStmt) && !(n is MatchExpr) && !(n is Block) {
     out.push(p)
     return 0
   }
@@ -9978,13 +9987,12 @@ export function listElemsTakeWant(
   return we
 }
 
-// Whether arm `arm`, typed `t`, is an `if` or `match` typed union `jw` itself: it delivered each
-// of its arms alone.
+// Whether arm `arm`, typed `t`, is an `if`, `match` or `??` typed union `jw` itself: it delivered
+// each of its arms alone.
 function armJoinAtUnion(arm: i32, t: i32, jw: i32): boolean {
   const tail = joinArmTail(arm)
   if tail < 0 || t < 0 || t == TY_NULL { return false }
-  const n = nodeAt(tail)
-  return (n is IfStmt || n is MatchExpr) && tySame(nonNullTy(t), jw)
+  return deliveryJoins(tail) && tySame(nonNullTy(t), jw)
 }
 
 // Whether a non-null arm of `tys` is a member of union `jw` but not of `join`, or, at a join the
@@ -10067,8 +10075,8 @@ function litArmTakesNumber(arm: i32, join: i32, jw: i32): i32 {
 }
 
 // Banks the number of a join whose arms `arms` (typed `tys`) its union destination `jw` takes one
-// by one: the float join (`floatLitJoinTy`) of the tails no literal member takes (spec T3.6, T3.1),
-// an arm that is itself a join counted by its own tails, at each literal tail that takes it
+// by one: the float join (`floatLitJoinTy`) of the value tails no literal member takes (spec T3.6,
+// T3.1), an arm that is itself a join counted by its own tails, at each literal tail that takes it
 // (`litArmTakesNumber`); every delivery of that tail reads it (`joinNumOf`).
 function joinNumberBank(arms: i32[], tys: i32[], jw: i32) {
   const es: i32[] = []
@@ -10090,17 +10098,37 @@ function joinBankNumber(arms: i32[], tys: i32[], jw: i32, es: i32[]): i32 {
   let i = 0
   while i < arms.length && i < tys.length {
     const tail = joinArmTail(arms[i])
-    const lv = valueTailLeaves(arms[i])
+    const lv: i32[] = []
+    joinTailsOf(arms[i], lv)
     const own = lv.length == 1 && lv[0] == tail
     for lf in if own { [tail] } else { lv } {
-      if lf >= 0 && !litOnOwnMember(u, lf) {
+      const lt = numberPartOf(if own { tys[i] } else { nodeTyOf(lf) })
+      if lf >= 0
+        && (numLitTailsOnly(lf) || isNumericPrimTy(lt))
+        && !litOnOwnMember(u, lf) {
         es.push(lf)
-        ts.push(if own { tys[i] } else { nodeTyOf(lf) })
+        ts.push(lt)
       }
     }
     i = i + 1
   }
   return floatLitJoinTy(es, ts)
+}
+
+// The one number a tail typed `t` can deliver: `t`, or its only numeric member, since its `null`
+// or other members land at their own (spec T3.6); `t` where it holds none or several.
+function numberPartOf(t: i32): i32 {
+  if t < 0 || isNumericPrimTy(t) { return t }
+  const ms: i32[] = []
+  flattenVariantsInto(t, ms)
+  let num = -1
+  for m in ms {
+    if isNumericPrimTy(m) {
+      if num >= 0 { return t }
+      num = m
+    }
+  }
+  return if num >= 0 { num } else { t }
 }
 
 // Whether an arm of `arms` is a typed value, not a number literal or a join of them
@@ -10167,6 +10195,17 @@ export function joinArmsDeliveredAlone(j: i32): boolean {
     if armLandsApart(jw, jm, lf, nodeTyOf(lf)) { return true }
   }
   return false
+}
+
+// Whether the value `if` or `match` at `j` with arms `arms` keeps the `f32` an inner join typed an
+// arm at, rather than reading it at `f64` (`f32ArmPlainTy`): its destination takes each arm
+// itself (`joinArmsDeliveredAlone`), or no arm is literal-only, so no literal widens it (spec T3.6).
+export function joinKeepsArmF32(j: i32, arms: i32[]): boolean {
+  if joinArmsDeliveredAlone(j) { return true }
+  for a in arms {
+    if valueIsLitOnly(a) { return false }
+  }
+  return true
 }
 
 // Whether `t`, or every member of it as a union, is one of `ms` by sealed identity.
@@ -10801,20 +10840,7 @@ export function adoptArmAt(x: i32, dstTy: i32) {
 function adoptArmLeaves(x: i32, dstTy: i32, leaves: i32[]) {
   adoptLitAt(x, dstTy)
   if x < 0 || x >= P.nodes.length { return 0 }
-  jtTailCands(x, leaves)
-  for lf in leaves {
-    if lf != x { adoptLitAt(lf, dstTy) }
-    const p = cwPeelValue(lf)
-    // A call arm is delivered at the join as a name arm is: a maker's fresh record is built at the
-    // join's record, a shared one refused by the record solve (D17226).
-    if (
-      p >= 0
-      && p < P.nodes.length
-      && (nodeAt(p) is Ident || recCallBuildsFreshRecord(p))
-    ) {
-      recPend(p, nodeTyIxOf(p), dstTy, p)
-    }
-  }
+  armWalk(x, x, dstTy, null, leaves)
   return 0
 }
 
@@ -10849,9 +10875,15 @@ export function adoptJoinArmAt(x: i32, dstTy: i32, j: i32) {
   return 0
 }
 
+// `adoptArmLeaves`, then each call leaf queued at its own storage. An inner join whose summary
+// (`armAdoptSum`) stands at `armSumKey` is skipped: every step it would repeat is a no-op.
 function adoptJoinArmIn(x: i32, dstTy: i32) {
   const leaves: i32[] = []
-  adoptArmLeaves(x, dstTy, leaves)
+  adoptLitAt(x, dstTy)
+  if x >= 0 && x < P.nodes.length {
+    const key = armSumKey(dstTy)
+    if armWalk(x, x, dstTy, key, leaves) && key != null { armSumKeep(x, key) }
+  }
   for lf in leaves {
     const p = cwPeelValue(lf)
     const own = if p >= 0 && p < P.nodes.length && nodeAt(p) is Call { nodeTyIxOf(p) } else { -1 }
@@ -10860,6 +10892,82 @@ function adoptJoinArmIn(x: i32, dstTy: i32) {
     }
   }
   return 0
+}
+
+// Whether a per-join summary may be read or kept: the program's own check, where its writes
+// stand, not an instance's evaluation, a speculative check or a pin's judge.
+export function joinSumsStand(): boolean {
+  return !elabCapLive()
+    && !adoptEvalOn
+    && !templateMuted
+    && !stampsHeld
+    && litPinN.length == 0
+    && stampsStand()
+}
+
+// The key an arm adoption's summary holds at `dstTy`: the destination and each epoch its steps
+// read (arena, call targets, the record queues, the destination's hole fill); null where no
+// summary stands (`joinSumsStand`).
+function armSumKey(dstTy: i32): i32[] | null {
+  if !joinSumsStand() { return null }
+  const fill = if tyHasInferHole(dstTy) { tyMutEpoch } else { -1 }
+  return [dstTy, arenaEpochNow(), arenaRefWritesNow(), recQueueGen, fill]
+}
+
+function armSumKeep(j: i32, key: i32[]) {
+  if jtLinkedJoin(j) { armAdoptSum[j] = key }
+  return 0
+}
+
+function armSumHolds(j: i32, key: i32[] | null): boolean {
+  if key == null { return false }
+  const s = armAdoptSum.get(j) ?? null
+  if s == null { return false }
+  let i = 0
+  while i < key.length {
+    if s[i] != key[i] { return false }
+    i = i + 1
+  }
+  return true
+}
+
+// An arm's delivery steps for each candidate leaf of `x` (arm `arm`), in `jtTailCands`'s
+// order, each inner join through its summary at `key` where it holds. True where every step read
+// only linked nodes, so a write to one drops the summary: no leaf is peeled or typed open.
+function armWalk(
+  x: i32,
+  arm: i32,
+  dstTy: i32,
+  key: i32[] | null,
+  leaves: i32[],
+): boolean {
+  const ents: i32[] = []
+  const kinds: i32[] = []
+  joinTail(x, false, ents, kinds, null)
+  jtSync()
+  let ok = true
+  let i = 0
+  while i < ents.length {
+    const e = ents[i]
+    if kinds[i] == JT_LEAF {
+      if jtCand(e) {
+        leaves.push(e)
+        if e != arm { adoptLitAt(e, dstTy) }
+        const p = cwPeelValue(e)
+        const pt = if p >= 0 && p < P.nodes.length { nodeTyIxOf(p) } else { -1 }
+        if p != e || pt >= 0 && tyHasInferHole(pt) { ok = false }
+        if pt >= 0 && (nodeAt(p) is Ident || recCallBuildsFreshRecord(p)) {
+          recPend(p, pt, dstTy, p)
+        }
+      }
+    } else if kinds[i] == JT_JOIN && !armSumHolds(e, key) {
+      const sub = armWalk(e, arm, dstTy, key, leaves)
+      if sub && key != null { armSumKeep(e, key) }
+      ok = ok && sub
+    }
+    i = i + 1
+  }
+  return ok
 }
 
 // Whether hole owner `o` is a parameter hole of declaration `d`.
@@ -11410,9 +11518,24 @@ function ctxTyStampOne(ix: i32, t: i32): i32 {
   return 1
 }
 
+// Whether a join term at `t` folds as a plain step (`jtPlainInstall`): no union destination and
+// no number, so its pair step keeps the pair and it writes no box record.
+function jtTyPlain(t: i32): boolean {
+  return t >= 0 && !tyIsUnionDst(t) && numKindOfTy(t) == 0
+}
+
+// Whether node `ix` folds plain terms as the latest alone: its own type is plain (`jtTyPlain`)
+// and it is no call, whose delivery steps write at some closed types only (`callBuildsRetLits`).
+function jtNodePlain(ix: i32): boolean {
+  const c = parenPeelIx(ix)
+  return jtTyPlain(nodeTyOf(ix))
+    && !(c >= 0 && c < P.nodes.length && nodeAt(c) is Call)
+}
+
 // One delivery of node `ix` at `t` in `jtTermOk`'s domain, at the template, and the step a join
 // term folds (join-tail): the numeric pair (`numPairStamp`'s rule at the node's own type), `t` as
-// its destination with no box source, and at a union its box record.
+// its destination with no box source, and at a union its box record. `jtTyPlain` names the types
+// at which only the destination moves; a new type-dependent write here narrows it.
 function ctxTermStep(ix: i32, t: i32): i32 {
   const ty = nodeTyOf(ix)
   const uk = numUnionPairOf(ty, t)
@@ -11793,6 +11916,7 @@ export function checkFitRulesStateReset() {
   jtDeliverInstall(callDeliverFold)
   jtStepInstall(ctxTermStep)
   jtReachInstall(boxReaches)
+  jtPlainInstall(jtTyPlain, jtNodePlain)
   return 0
 }
 

@@ -192,6 +192,17 @@ function trimBlanks(s: string): string {
   return s.slice(a, b)
 }
 
+function parseDec(s: string): i64 {
+  let n: i64 = 0
+  let i = 0
+  while i < s.length {
+    const c = s[i]
+    if c >= 48 && c <= 57 { n = n * 10 + (c - 48) }
+    i = i + 1
+  }
+  return n
+}
+
 function noSpace(s: string): string {
   let out = ""
   let i = 0
@@ -794,6 +805,41 @@ function main() {
     quit(1)
   }
   const tree = subst(text(mt.stdout))
+  // CI tested master+PR as of its oldest run on this head; where neither compiler/ nor std/ has
+  // a commit on master since (with ten minutes of slack for the merge ref's age), that run already
+  // typechecked and graded this very tree, and recomputing it here is the same proof twice.
+  const ts = runLines[0].slice(0, runLines[0].indexOf(" "))
+  const since = spawn("date", ["-d", ts, "+%s"])
+  if since.code == 0 {
+    const lg = spawn(
+      "git",
+      [
+        "log",
+        "origin/master",
+        "-1",
+        "--format=%ct",
+        "--since=@\{parseDec(subst(text(since.stdout))) - 600}",
+        "--",
+        "compiler",
+        "std",
+      ],
+    )
+    if lg.code == 0 && subst(text(lg.stdout)) == "" {
+      print(
+        "LAND-OK " + sha + " (CI's run is on master's current compiler/ and std/)",
+      )
+      print("READY #" + pr + " " + sha)
+      quit(0)
+    }
+  }
+  // A tree this check already passed (a retry, or a second reader of the same pair) is not
+  // rebuilt; the key is the merged tree's own hash, so any change to either side misses.
+  const passed = "/tmp/land-check-passed." + tree
+  if exists(passed) {
+    print("LAND-OK " + sha + " (this merged tree passed an earlier check)")
+    print("READY #" + pr + " " + sha)
+    quit(0)
+  }
   extract(["archive", tree, "compiler", "std"], d)
   const base = subst(
     text(must("git", ["merge-base", "origin/master", sha]).stdout),
@@ -815,6 +861,7 @@ function main() {
   // compiler/ moved after the PR's merge base, the merged tree's compiler is built with this seed
   // and graded on the distilled corpus, which reds on a lost run or a holdout no longer refused.
   if moved { buildAndGrade(d, tree, main, pr) }
+  spawn("touch", [passed])
   print("LAND-OK " + sha)
   print("READY #" + pr + " " + sha)
   quit(0)
