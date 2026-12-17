@@ -192,6 +192,23 @@ test("row classes: D15107's no-union control, C and D share one row", { skip: !a
     }
   });
 
+// D19760: a recursive record the union literal re-lay touches and a sibling holding it share one
+// heap row, so they share one class; its self-reference keys the record un-re-laid.
+const RELAID_REC =
+  'type K = "circle" | "round"\ntype A = { kind: K, r: i32, next: A | null }\n' +
+  "type B = { kind: string, r: i32, next: A | null }\n" +
+  'function pick(n: i32): A | B {\n  if n > 0 { return { kind: "circle", r: n, next: null } }\n' +
+  '  return { kind: "x", r: n, next: null }\n}\nprint(pick(1).r)\n';
+
+test("row classes: a re-laid recursive record and its sibling share one class", { skip: !assertSeed() }, () => {
+    const d = dump(RELAID_REC);
+    const a = d.types.get("A")?.cls ?? "";
+    const b = d.types.get("B")?.cls ?? "";
+    if (a === "" || a !== b) {
+      throw new Error(`want A and B in one class, got A=${a}, B=${b}`);
+    }
+  });
+
 // D15107's class-A soundness controls: each keeps two record representations apart that differ in
 // SHAPE (a nullable field against a plain one), so the row class must keep them apart too, unlike
 // the C/D pair above, which differs only by name.

@@ -68,6 +68,9 @@ and read everywhere a value is built, moved or declared.
   `compiler/ir_lower.vl:repLocalValtype` (a declared local), `compiler/ir_verify.vl:irVerify` (the
   checks), `compiler/ir_rep.vl:placeRepAt` (a destination's rep: the row's field kid, deferred to
   [`fnrep`](../fnrep/README.md) where the place can hold a function).
+- **Row identity readers**: `compiler/record_rows.vl:recordRowClassOf` answers a record's class
+  as its interned row id (`repRowId`, or `compiler/emit_rep.vl:repRowIdRelaid` for a record the
+  union literal re-lay touches), never a spelling.
 
 ## Entry points
 
