@@ -1,4 +1,4 @@
-import { fnTagTyIsTagged } from "./check_fn_tag_facts"
+import { fnTagTyIsTagged, substTagNotes } from "./check_fn_tag_facts"
 // `fnrep_early.vl` — FNREP R4-6's early decision, in shadow: the storage class of every elaboration
 // instance's function-typed parameter, decided before mono over the elaboration's own instances
 // and the calls between them (`inst_call_reach.vl:instCallReachFull`), and its census against the IR's
@@ -28,13 +28,29 @@ import { instCallReachFull } from "./inst_call_reach"
 import { nodeIsValueJoin, valueJoinArmValues } from "./emit_ty_canon"
 import { parenPeelIx } from "./check_places"
 import { builtinMethodRunsArgs, callArgPlaces } from "./check_callee"
-import { elabEnclOf, elabFnSetOf, elabNestIsOpen } from "./check_elab_cap"
+import {
+  elabEnclOf,
+  elabFnSetOf,
+  elabNestIsOpen,
+  fnTagArmMemberOf,
+  fnTagArmsAt,
+  fnTagSetOfTy,
+} from "./check_elab_cap"
 import { substTyDeep } from "./check_relate_core"
 import { tyEq } from "./check_types"
 import { nodeTyIxOf } from "./check_node_tys"
 import { fnStmts } from "./emit_state"
 import { nonNullTy } from "./tyquery"
-import { ekDecl, ekNames, ekTys, elabKeyAtPos, elabRetOf } from "./emit_elab"
+import {
+  ekDecl,
+  ekNames,
+  ekTys,
+  elabKeyAtPos,
+  elabRetOf,
+  elabSrcDecl,
+  elabSubstOpen,
+  elabTplTyOf,
+} from "./emit_elab"
 import { crBodyReads } from "./check_capture_widen"
 import { cwEnclosingFnOf } from "./check_write_scan"
 import { identDeclOf } from "./symbols"
@@ -82,18 +98,21 @@ let feFrameParams: i32[] = []
 let feSlotTy: {[i32]: i32} = Map()
 // Each parameter place that holds functions only at its slots.
 let feContPk: {[string]: boolean} = Map()
-// The decided classes, by id: each one's union root, signature, members, capture, escape, each
-// place's own member set, and rep; and the classes of each union root, parameter, result, slot.
+// The decided classes, by id: each one's union root, signature, members, capture, escape and
+// rep; and the classes of each union root, parameter, result, slot.
 let feClsRoot: i32[] = []
 let feClsTy: i32[] = []
 let feClsMembers: i32[][] = []
 let feClsCaps: boolean[] = []
 let feClsExt: boolean[] = []
-let feClsOwnSets: {[i32]: i32[][]} = Map()
 let feClsRep: string[] = []
 let feClsCalled: {[i32]: boolean} = Map()
 // Each place the walk saw called through.
 let feCalledP: {[i32]: boolean} = Map()
+// Each call through a place, by the place: the call node and its frame's key.
+let feCallsAt: {place: i32, call: i32, k: i32}[] = []
+// The called classes some call through which the check built no arm for every member of.
+let feClsUnarmed: {[i32]: boolean} = Map()
 // Why each place, union root and class is external, for the census.
 let feExtWhy: {[i32]: string} = Map()
 let feExtWhyRoot: {[i32]: string} = Map()
@@ -134,10 +153,11 @@ export function fnrepEarlyReset() {
   feClsMembers = []
   feClsCaps = []
   feClsExt = []
-  feClsOwnSets = Map()
   feClsRep = []
   feClsCalled = Map()
   feCalledP = Map()
+  feCallsAt = []
+  feClsUnarmed = Map()
   feExtWhy = Map()
   feExtWhyRoot = Map()
   feClsWhy = Map()
@@ -168,7 +188,7 @@ function declCaptures(d: i32): boolean {
 }
 
 // The class of place `p` holding values of type `ty`: within `p`'s union, one class per signature
-// (`tyEq`, sets aside), made on first ask; its members, capture and own member sets accrue.
+// (`tyEq`, sets aside), made on first ask; its members and capture accrue.
 function earlyClassFor(p: i32, ty: i32): i32 {
   const t = nonNullTy(ty)
   const r = pcFind(fePc, p)
@@ -195,19 +215,18 @@ function earlyClassFor(p: i32, ty: i32): i32 {
       if declCaptures(m) { feClsCaps[c] = true }
     }
   }
-  const sets = feClsOwnSets[c] ?? []
-  sets.push(own)
-  feClsOwnSets[c] = sets
   return c
 }
 
 // Why parameter `i` of instance `k` is decided closure: its class's external reason, or capture.
 function earlyClosureWhy(k: i32, i: i32): string {
-  const c = earlyClassOf(k, i)
+  const c = fnrepEarlyClassOf(k, i)
   if c < 0 { return "no-class" }
   const w = feClsWhy[c] ?? ""
   if w != "" { return w }
-  if feClsCalled[c] ?? false { return "called" }
+  if (feClsCalled[c] ?? false) && (feClsUnarmed[c] ?? false) {
+    return "called-unarmed"
+  }
   return if c < feClsCaps.length && feClsCaps[c] { "capture" } else { "other" }
 }
 
@@ -400,13 +419,13 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
       clsExtWhy(c, "slot-unwritten")
     }
   }
-  // A class whose places hold different member sets ranges over members some instance's key does
-  // not name: it is external.
-  for c, own in feClsOwnSets {
-    for o in own {
-      if !i32ListSame(o, clsMembers(c)) {
-        feWhy.push("fnrep early external open-entries-differ")
-        clsExtWhy(c, "open-entries-differ")
+  // A called class takes its decided rep only where every call through it dispatches over arms
+  // the check built for each of its members (`earlyArmsCover`), a co-producer R4's arm move
+  // deletes (D19782).
+  for ca in feCallsAt {
+    for cc in feRootCls[pcFind(fePc, ca.place)] ?? [] {
+      if !earlyArmsCover(ca.call, ca.k, clsMembers(cc)) {
+        feClsUnarmed[cc] = true
       }
     }
   }
@@ -503,15 +522,42 @@ export function fnrepEarlyMoveSlot(p: i32, s: i32) {
 }
 
 // The class of parameter `i` of instance `k`: an id stable within one compile; -1 for none.
-function earlyClassOf(k: i32, i: i32): i32 {
+export function fnrepEarlyClassOf(k: i32, i: i32): i32 {
   return feClassOfPk[i32ToStr(k) + "|" + i32ToStr(i)] ?? -1
+}
+
+// The class of instance `k`'s result where it is a set of functions; -1 for none.
+export function fnrepEarlyResultClassOf(k: i32): i32 {
+  return feResultClass[k] ?? -1
+}
+
+// Class `c`'s members, ascending; none for an id out of range.
+export function fnrepEarlyClassMembers(c: i32): i32[] {
+  const out: i32[] = []
+  for m in clsMembers(c) {
+    let at = out.length
+    out.push(m)
+    while at > 0 && out[at - 1] > m {
+      out[at] = out[at - 1]
+      at = at - 1
+    }
+    out[at] = m
+  }
+  return out
+}
+
+// The rep decided for instance `k`'s result; "" where the decision holds none.
+export function fnrepEarlyResultRep(k: i32): string {
+  return feResultRep[k] ?? ""
 }
 
 // The rep decided for parameter `i` of instance `k`; "" where the decision holds none.
 // A called class reads as closure until its dispatch arms are built from it (FNREP R4-6 step 3).
 function fnrepEarlyParamRep(k: i32, i: i32): string {
-  const c = earlyClassOf(k, i)
-  if c >= 0 && (feClsCalled[c] ?? false) { return "closure" }
+  const c = fnrepEarlyClassOf(k, i)
+  if c >= 0 && (feClsCalled[c] ?? false) && (feClsUnarmed[c] ?? false) {
+    return "closure"
+  }
   return feRep[i32ToStr(k) + "|" + i32ToStr(i)] ?? ""
 }
 
@@ -551,6 +597,26 @@ export let fnrepEarlySlotReadHook: (v: i32, k: i32) => i32 = earlyNoRead
 // scope: a capture, which leaves for a closure this decision does not choose.
 function earlyCaptured(d: i32): boolean {
   return feFrameDecl >= 0 && d >= 0 && elabEnclOf(d) != feFrameDecl
+}
+
+// Whether call `c` in frame `k` dispatches over an arm the check built for each of `members`: the
+// arms of the set its callee holds at `k`.
+function earlyArmsCover(c: i32, k: i32, members: i32[]): boolean {
+  const cn = if c >= 0 && c < P.nodes.length { nodeAt(c) } else { null }
+  if !(cn is Call) { return false }
+  const ct = elabTplTyOf(parenPeelIx(cn.callFn))
+  const s = fnTagSetOfTy(if k >= 0 { elabSubstOpen(ct, k) } else { ct })
+  if s < 0 { return false }
+  const arms = fnTagArmsAt(c, s)
+  const armed: i32[] = []
+  for a in arms {
+    const d = fnTagArmMemberOf(a)
+    if d >= 0 { armed.push(elabSrcDecl(d)) }
+  }
+  for m in members {
+    if !i32ListHas(armed, elabSrcDecl(m)) { return false }
+  }
+  return members.length > 0
 }
 
 // Whether node `x`'s type in frame `k` is a set of functions.
@@ -660,9 +726,31 @@ function earlyFrame(
       // A place called at two signatures holds a bundle, not one id: its class is external.
       const cp = earlyPlaceOf(parenPeelIx(xn.callFn), params, k)
       // A place called through dispatches over arms the check built: its class is called.
-      if cp != "" { feCalledP[earlyP(cp)] = true }
+      if cp != "" {
+        feCalledP[earlyP(cp)] = true
+        feCallsAt.push({ place: earlyP(cp), call: x, k: k })
+      }
       const sp = fnrepEarlySlotReadHook(parenPeelIx(xn.callFn), k)
-      if sp >= 0 { feCalledP[sp] = true }
+      if sp >= 0 {
+        feCalledP[sp] = true
+        feCallsAt.push({ place: sp, call: x, k: k })
+      }
+      // A captured local's places, and a called call's result places, are called through too.
+      const cfn = parenPeelIx(xn.callFn)
+      const cfv = if cfn >= 0 && cfn < P.nodes.length { nodeAt(cfn) } else { null }
+      const held: i32[] = []
+      if cp == "" && cfv is Ident && earlyCaptured(identDeclOf(cfn)) {
+        for q in feDeclPk[identDeclOf(cfn)] ?? [] { held.push(earlyP(q)) }
+      }
+      if cfv is Call {
+        for k2 in instCallReachFull(cfn, k) {
+          if feResult[k2] ?? false { held.push(earlyP("R" + i32ToStr(k2))) }
+        }
+      }
+      for hp in held {
+        feCalledP[hp] = true
+        feCallsAt.push({ place: hp, call: x, k: k })
+      }
       if cp != "" {
         const sig: i32[] = []
         for a in xn.callArgs {
@@ -844,7 +932,10 @@ export function fnrepEarlyCensus(): string[] {
           + (if rep == "closure" { " why=" + earlyClosureWhy(k, i) } else { "" })
           + (if k >= 0 && fnStmts[ci] == ekDecl[k] { " site=inplace" } else { " site=clone" })
         out.push(
-          if rep == "" { "fnrep early mono unseen" } else if ids == tag { "fnrep early mono agrees" } else { "fnrep early mono differs early="
+          if rep == "" { "fnrep early mono unseen" } else if ids == tag
+            && ids
+            && pt >= 0
+            && !i32ListSame(fnrepEarlyClassMembers(fnrepEarlyClassOf(k, i)), elabFnSetOf(pt)) { "fnrep early mono members-differ" } else if ids == tag { "fnrep early mono agrees" } else { "fnrep early mono differs early="
             + rep
             + " mono="
             + (if tag { "tag" } else { "closure" })
@@ -891,6 +982,67 @@ export function fnrepEarlyCensus(): string[] {
       }
     }
     k = k + 1
+  }
+  for r in earlySubstRows() { out.push(r) }
+  return out
+}
+
+// The syntax kind of root template read `x`, for the census's no-class rows.
+function earlySubstKindOf(x: i32): string {
+  const n = if x >= 0 && x < P.nodes.length { nodeAt(x) } else { null }
+  return if n is LetDecl { "let" } else if n is FuncDecl { "function" } else if n is Param { "param" } else { earlyKindOf(n) }
+}
+
+// FNREP R4-5a's census: each answer a substitution reader's tag half decided
+// (`check_fn_tag_facts.vl:substTagNote`) against the early class of the place it reads, by
+// reason. A tagged set's value reads as an id, so the class agrees where it is decided at an id
+// over the same members; a tagged part below the place's own value is a slot this reads apart.
+function earlySubstRows(): string[] {
+  const out: string[] = []
+  for n in substTagNotes {
+    const site = n.site
+    const t = nonNullTy(n.ty)
+    const k = n.k
+    let why = ""
+    // Each class the read reaches, with the rep its reader answers (`fnrepEarlyParamRep`'s or
+    // `fnrepEarlyResultRep`'s).
+    const cs: i32[] = []
+    const reps: string[] = []
+    const whys: string[] = []
+    if n.deep > 0 || !fnTagTyIsTagged(t) {
+      why = "slot"
+    } else if site == "delivered" {
+      if k < 0 {
+        why = "no-instance"
+      } else {
+        cs.push(fnrepEarlyClassOf(k, n.i))
+        reps.push(fnrepEarlyParamRep(k, n.i))
+        whys.push(earlyClosureWhy(k, n.i))
+      }
+    } else {
+      // The root's template read of a call is the result of each instance the call reaches.
+      const x = parenPeelIx(n.ix)
+      if x >= 0 && nodeAt(x) is Call {
+        for kc in instCallReachFull(x, -1) {
+          cs.push(fnrepEarlyResultClassOf(kc))
+          reps.push(fnrepEarlyResultRep(kc))
+          whys.push("result")
+        }
+      }
+      if cs.length == 0 { why = "no-class kind=" + earlySubstKindOf(x) }
+    }
+    if why == "" {
+      const want = elabFnSetOf(t)
+      let q = 0
+      while q < cs.length {
+        const c = cs[q]
+        const rep = reps[q]
+        const w = if c < 0 { "unseen" } else if rep != "direct" && rep != "tag" { "differs early=" + rep + " why=" + whys[q] } else if !i32ListSame(fnrepEarlyClassMembers(c), want) { "members-differ" } else { "agrees" }
+        if why == "" || why == "agrees" { why = w }
+        q = q + 1
+      }
+    }
+    out.push("fnrep early subst " + site + " " + why)
   }
   return out
 }

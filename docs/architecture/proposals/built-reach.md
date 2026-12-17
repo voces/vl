@@ -2,7 +2,7 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `built-reach`
 
-**Status:** partial (Stage A built)
+**Status:** partial (Stages A and C built)
 
 **Invariant.** A function slot is built and lowered only when a root or a built unit names it.
 
@@ -33,6 +33,19 @@ Three reaches decide what a program keeps.
 The IR builder writes no body for an arm it decides, so (3) already honours decided arms: what
 is kept is right. The cost is that (2) keeps those callees, so they are built and lowered in full,
 then stubbed, and keep their type and name entries.
+
+**A build-time constant decides its branch in the IR** (Stage C, built). The intrinsics whose
+value is fixed per build and written as a constant are `__io_window__`, `__io_window_bytes__` and
+`__memory_shared__`; `compiler/mem_layout.vl:buildTimeValue` is their one producer, which
+lowering writes (`memOpTail`, `ioArmTail`) and the IR builder reads (`ir_build.vl:buildTimeImm`),
+so a call of one builds to an immediate, and the box classifier (`boxSrcFree`) reads it as one.
+`__memory_size__` is a run-time read and never folds. A `const` whose binding holds such a call's
+own value reads as it where the read is not a capture. A comparison of two `i32` immediates
+folds to a boolean immediate (`ir_inline.vl:immCmpFold`, beside `immFold`). Every position that
+reads a decided condition reads one rule, `bareConstIs`, an immediate with nothing written before
+it: an `if` in each of its forms, `&&`, `||`, `!` and a bundle choice, which builds only its
+taken arm. In `std:io`, `ioWindow()`'s `Buffer` fallback is then built only where no window is
+reserved.
 
 ## How it would be built
 
@@ -71,18 +84,6 @@ The presence scan that switches shared helpers and print imports on moves after 
 over the built set. Then `dfeFlush` and (2) are deleted, with (2)'s per-spelling
 `tplIntHoleArg` arm.
 
-**Stage C: a build-time constant decides its branch in the IR.** The intrinsics fixed per build
-are `mem_layout.vl`'s rows: `__io_window__`, `__io_window_bytes__`, `__heap_base__`,
-`__heap_limit__` and `__memory_shared__`. `__memory_size__` is a run-time read and never folds.
-A build-time intrinsic builds to an immediate, and a local bound once to an immediate reads as
-it, "bound once" being the write-site fact ([`write-sites`](write-sites.md)), not a count the
-builder keeps. The cut decides any `if` whose condition builds to an immediate, so `constBoolOf`
-and `bareConstIs`'s `condIsTest` restriction merge into that one rule. The value read at build is
-the build options' part only (`gSharedMemPages`, the heap window, `gMaxMemPages`): a built call
-is a use, so `gIoUsed` becomes "some built unit built the call", written by the build, not read
-by it. In `std:io`, `ioWindow()`'s `Buffer` fallback is then built only where no window is
-reserved.
-
 **One enumeration of the slots a unit names.** Lowering reads a slot through `fnIdx` or
 `fnTableSlot` only if it is in its unit's enumeration. Carriers, one step each, each deleting an
 explicit root:
@@ -118,6 +119,16 @@ explicit root:
   since this changes what is built, never what runs.
 
 ## Gaps
+
+- A build-time constant decides only where it builds to an immediate: a `const` of it read
+  inside a closure or at a wider rep (`const at: f64 = …`), a `const` bound to a comparison of it
+  or to another `const`, and a `match` on it are built as written.
+
+- The heap pair (`__heap_base__`, `__heap_limit__`) is fixed per build but lowers to its
+  immutable globals, so it does not fold; it folds once `buildTimeValue` answers it and lowering
+  writes the constant.
+- A module `const` bound to a literal boolean decides its `if` through `constBoolOf`, a second
+  arm beside the immediate cut, until such a `const` builds to an immediate.
 
 - Stage A's fallbacks build every slot: a slot whose prebuild declines (its names are unknown;
   removed when every unit is claimed), `$VL_INST_SHADOW`, a non-function slot, and a compile whose
