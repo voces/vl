@@ -96,7 +96,9 @@ A `flat` type is a brand over its record (`nwFlatNames`), identified by its decl
 nominal test keeps two declarations apart whatever their fields, and lets a flat brand alone reach
 an unbranded record type. Every brand reader asks one predicate family: `brandReaches` (delivery),
 `brandsApart` (equality and narrowing) and `newBrandName` (where only a `new` brand refuses a plain
-shape); a reader comparing brand names directly reintroduces `new` semantics for flat. A fresh
+shape); a reader comparing brand names directly reintroduces `new` semantics for flat. Only an
+identity reader reads `nomNameOfTy` alone: a key, a render, a getter's or `self`'s dispatch, a
+declared layout kept as declared, where a flat brand is its own type as any brand is. A fresh
 record adopts the brand (`nomLitAdopts`), and its layout constants are keyed by it (`flatDeclOfTy`),
 so a value's layout is its declaration's.
 
