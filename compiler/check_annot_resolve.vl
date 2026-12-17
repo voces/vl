@@ -172,6 +172,7 @@ import {
   mkMapTy,
   mkNullableTy,
   tvSlotSet,
+  tyArrayElemIx,
   tyAt,
   tyEq,
   tyHasHole,
@@ -1410,10 +1411,11 @@ export function fvaRefuse(at: i32, srcTy: i32, dstTy: i32, why: string) {
 }
 // ── member `o.field` ───────────────────────────────────────────────────────
 
-// `m is {[K]: V2}` over a map typed `{[K]: V1}` whose values `V2` is narrower than: decided by
-// the map's contents at runtime, true when every value is a `V2` (owner ruling, D2701). Builds
-// the loop for the caller to check and bank on the test `ix`; -1 when the pair is not one.
-export function mapFitBuild(
+// `x is C` over a map `{[K]: V1}` tested against `{[K]: V2}`, or a list whose element is a union
+// or a record tested against a list of a narrower element: decided by the contents at runtime, true when every
+// value fits (N2.2). Builds the loop for the caller to check and bank on the test `ix`; -1 when the
+// pair is not one.
+export function contentFitBuild(
   isObj: i32,
   ix: i32,
   objTy: i32,
@@ -1423,27 +1425,34 @@ export function mapFitBuild(
   if objTy < 0 || chkTy < 0 || tyHasTyVar(objTy) || tyHasTyVar(chkTy) {
     return -1
   }
-  const o = tyAt(objTy)
-  const c = tyAt(chkTy)
-  if !(o is TyMap) || !(c is TyMap) { return -1 }
-  if (
-    o.mSet == 1
-    || c.mSet == 1
-    || tyKeyOpen(o)
-    || tyValOpen(o)
-    || tyValOpen(c)
-  ) {
-    return -1
+  const oe = tyArrayElemIx(objTy)
+  const ce = tyArrayElemIx(chkTy)
+  // A list whose element is a union or a record is read element by element.
+  const isList = oe >= 0
+    && ce >= 0
+    && (tyTestMembers(oe).length > 1 || tyAt(oe) is TyObj)
+  let ov = oe
+  let cv = ce
+  if !isList {
+    const o = tyAt(objTy)
+    const c = tyAt(chkTy)
+    if !(o is TyMap) || !(c is TyMap) { return -1 }
+    if (
+      o.mSet == 1
+      || c.mSet == 1
+      || tyKeyOpen(o)
+      || tyValOpen(o)
+      || tyValOpen(c)
+      || !tyEq(tyKeyOf(o), tyKeyOf(c))
+    ) {
+      return -1
+    }
+    ov = tyValOf(o)
+    cv = tyValOf(c)
   }
-  if (
-    !tyEq(tyKeyOf(o), tyKeyOf(c))
-    || tyEq(tyValOf(o), tyValOf(c))
-    || !assignable(tyValOf(c), tyValOf(o))
-  ) {
-    return -1
-  }
-  const vroot = tyToTs(tyValOf(c))
-  if vroot < 0 || luTs(tyValOf(c)) < 0 || luTs(objTy) < 0 { return -1 }
+  if tyEq(ov, cv) || !tyTestMayFit(ov, cv) { return -1 }
+  const vroot = tyToTs(cv)
+  if vroot < 0 || luTs(cv) < 0 || luTs(objTy) < 0 { return -1 }
   const site = ix
   const recv = luDecl("const", "$mf" + i32ToStr(ix), objTy, isObj, site, pos)
   const ok = luDecl(
@@ -1454,8 +1463,10 @@ export function mapFitBuild(
     site,
     pos,
   )
-  const vals = luAt(mkMember(luRef(recv, site, pos), "values", pos), site)
-  const iter = luAt(mkCall(vals, [], pos), site)
+  const iter = if isList { luRef(recv, site, pos) } else { luAt(
+    mkCall(luAt(mkMember(luRef(recv, site, pos), "values", pos), site), [], pos),
+    site,
+  ) }
   const loop = luAt(mkForIn("$mv" + i32ToStr(ix), "", iter, -1, "", pos), site)
   if loop < 0 || loop >= P.nodes.length { return -1 }
   const ln = nodeAt(loop)
@@ -1465,7 +1476,7 @@ export function mapFitBuild(
     site,
   )
   setAnnTs(isV, vroot)
-  luIsTyPut(isV, tyValOf(c))
+  luIsTyPut(isV, cv)
   const test = luAt(mkUnary("!", isV, pos), site)
   const clear = luAt(
     mkBinary("=", luRef(ok, site, pos), mkBool(0, pos), pos),

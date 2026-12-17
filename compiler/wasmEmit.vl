@@ -4379,12 +4379,12 @@ function emitListFitStashed(
 
 // How `emitListFitAt` walks list `recv` against `chk`. `lftOk`: 0 not that shape, -1 refused
 // for `lftWhy`, 1 walked over ref-list `lftSlots` to `lftScalar` elements (packed row `lftRow`)
-// compared as `lftLeaf` with `lftLexes`; `lftNullable`, a null list is false.
+// compared as `lftLeaf` with `lftLexes`; `lftNullable`, a null list's answer, -1 when never null.
 export type ListFitPlan = {
   lftOk: i32,
   lftWhy: string,
   lftSlots: i32[],
-  lftNullable: boolean,
+  lftNullable: i32,
   lftScalar: string,
   lftRow: i32,
   lftLeaf: string,
@@ -4396,7 +4396,7 @@ function listFitPlanOf(recv: i32, chk: i32, fnIx: i32): ListFitPlan {
     lftOk: 0,
     lftWhy: "",
     lftSlots: [],
-    lftNullable: false,
+    lftNullable: -1,
     lftScalar: "",
     lftRow: 0,
     lftLeaf: "",
@@ -4404,6 +4404,7 @@ function listFitPlanOf(recv: i32, chk: i32, fnIx: i32): ListFitPlan {
   }
   // A generic receiver tests its instance's type, or only its rep where the instance names no
   // type; a nullable one is false on null.
+  if recv < 0 { return no }
   const instTy = listIsRecvTyOf(recv, fnIx)
   const nullable = nodeTyIsNullable(recv)
   const recvTy = if nullable { nonNullTy(instTy) } else { instTy }
@@ -4466,7 +4467,7 @@ function listFitPlanOf(recv: i32, chk: i32, fnIx: i32): ListFitPlan {
     lftOk: 1,
     lftWhy: "",
     lftSlots: slots,
-    lftNullable: nullable,
+    lftNullable: if nullable { 0 } else { -1 },
     lftScalar: scalar,
     lftRow: row,
     lftLeaf: leafKind,
@@ -4478,20 +4479,12 @@ function listFitPlanOf(recv: i32, chk: i32, fnIx: i32): ListFitPlan {
 // `listFitPlanOf` for `is` test `isIx`'s receiver against its tested type.
 export function listFitIsPlanOf(isIx: i32, fnIx: i32): ListFitPlan {
   const nd = nodeAt(isIx)
-  if !(nd is IsExpr) {
-    const no: ListFitPlan = {
-      lftOk: 0,
-      lftWhy: "",
-      lftSlots: [],
-      lftNullable: false,
-      lftScalar: "",
-      lftRow: 0,
-      lftLeaf: "",
-      lftLexes: [],
-    }
-    return no
-  }
-  return listFitPlanOf(nd.isObj, isVarTyIxOf(isIx), fnIx)
+  const t = isVarTyIxOf(isIx)
+  const recv = if nd is IsExpr { nd.isObj } else { -1 }
+  const p = listFitPlanOf(recv, nonNullTy(t), fnIx)
+  // A null list fits a test that admits null.
+  if p.lftNullable == 0 && tyAdmitsNull(t) { p.lftNullable = 1 }
+  return p
 }
 
 // The walk of an `lftOk` plan over the list on the stack, leaving 1 or 0; -1 when refused.
@@ -5667,11 +5660,11 @@ function emitListLenOnStack(kind: ListKind, slot: i32) {
 
 // The fit loop over the list on the stack at nesting `at`: `slots[at]`'s ref list while `at`
 // is inside `slots`, else the `scalarKind` list (packed row `row`). Leaves 1 when every element
-// fits, else 0; a `nullable` list leaves 0 when it is null.
+// fits, else 0; a null list leaves `onNull` unless that is -1.
 function emitListFitLoop(
   slots: i32[],
   at: i32,
-  nullable: boolean,
+  onNull: i32,
   scalar: string,
   row: i32,
   leafKind: string,
@@ -5690,11 +5683,11 @@ function emitListFitLoop(
   const nL = listFitSlot("list", 0, 4)
   const iL = listFitSlot("list", 0, 4)
   fbLocalSet(wL)
-  if nullable {
+  if onNull >= 0 {
     fbLocalGet(wL)
     fbRefIsNull()
     fbIf(127)
-    fbI32Const(0)
+    fbI32Const(onNull)
     fbElse()
   }
   fbLocalGet(wL)
@@ -5720,7 +5713,7 @@ function emitListFitLoop(
   fbArrayGet(backTy)
   if inner {
     if (
-      emitListFitLoop(slots, at + 1, false, scalar, row, leafKind, lexes, fnIx)
+      emitListFitLoop(slots, at + 1, -1, scalar, row, leafKind, lexes, fnIx)
       < 0
     ) {
       return -1
@@ -5739,7 +5732,7 @@ function emitListFitLoop(
   fbEnd()
   fbUnreachable()
   fbEnd()
-  if nullable { fbEnd() }
+  if onNull >= 0 { fbEnd() }
   return 0
 }
 
@@ -6178,7 +6171,7 @@ function emitListWideArmFit(plan: i32[], leaf: i32, fnIx: i32): i32 {
     return emitListFitLoop(
       slots,
       0,
-      false,
+      -1,
       scalar,
       row,
       lk,
@@ -6284,7 +6277,7 @@ function emitListIsAcrossRepsAt(
       if k == LIST_ARM_NULLS {
         if emitUnionPayloadUnbox(7) < 0 { return -1 }
         const nulls = ["2"]
-        if (emitListFitLoop([], 0, false, "i32", 0, "i32", nulls, fnIx) < 0) {
+        if (emitListFitLoop([], 0, -1, "i32", 0, "i32", nulls, fnIx) < 0) {
           return -1
         }
       } else if k == LIST_ARM_NUMS {
@@ -6292,10 +6285,7 @@ function emitListIsAcrossRepsAt(
         if nslots.length > 0 { fbRefCast(rlWrapIdx[nslots[0]]) }
         else if emitUnionPayloadUnbox(7) < 0 { return -1 }
         const nums = tyNumLitMemberTexts(chkLeaf)
-        if (
-          emitListFitLoop(nslots, 0, false, "i32", 0, "i32", nums, fnIx)
-          < 0
-        ) {
+        if (emitListFitLoop(nslots, 0, -1, "i32", 0, "i32", nums, fnIx) < 0) {
           return -1
         }
       } else if k == LIST_ARM_WIDE {
@@ -6307,7 +6297,7 @@ function emitListIsAcrossRepsAt(
       } else if k == LIST_ARM_NONNULL {
         if emitUnionPayloadUnbox(9) < 0 { return -1 }
         const one = [""]
-        if (emitListFitLoop([], 0, false, "str", 0, "nonnull", one, fnIx) < 0) {
+        if (emitListFitLoop([], 0, -1, "str", 0, "nonnull", one, fnIx) < 0) {
           return -1
         }
       } else {
@@ -6319,7 +6309,7 @@ function emitListIsAcrossRepsAt(
         const fit = emitListFitLoop(
           slots,
           0,
-          false,
+          -1,
           if str { "str" } else { "i32" },
           0,
           if nul { "nulstr" } else if str { "str" } else { "atom" },
