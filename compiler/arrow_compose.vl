@@ -136,6 +136,7 @@ let acCurQ = 0 - 1
 // How many call rows reached a callee whose binding did not close.
 let acRejects = 0
 let acRowsIn: {[i32]: i32[]} = Map()
+let acValueCallsIn: {[i32]: boolean} = Map()
 
 // The member a closure at a closed signature stands as in a join.
 const AC_CLO = 0 - 2
@@ -174,6 +175,7 @@ export function arrowComposeStateReset() {
   acDone = Map()
   acNoFnMemo = Map()
   acRowsIn = Map()
+  acValueCallsIn = Map()
   acElemSig = Map()
   acArgSets = Map()
   acMemo = Map()
@@ -191,9 +193,16 @@ export function arrowComposeStateReset() {
   return 0
 }
 
-// An instance composes the call rows its function owns and nothing else, so one owning none adds
-// nothing until a row reaches it (`acEnqueue`).
-function acHasRows(fd: i32): boolean { return (acRowsIn[fd] ?? []).length > 0 }
+// An instance composes the call rows its function owns and the calls it makes through a value
+// (`acInstFacts`), so one owning neither adds nothing until a row reaches it (`acEnqueue`).
+function acHasRows(fd: i32): boolean {
+  return (acRowsIn[fd] ?? []).length > 0 || (acValueCallsIn[fd] ?? false)
+}
+
+// Whether call `c` goes through a value, no named function: `acInstFacts` composes its facts.
+function acValueCall(c: Call): boolean {
+  return identFnDeclOf(parenPeelIx(c.callFn)) < 0
+}
 
 // Builds the composed instances and their facts from the call rows the last check left.
 export function arrowComposeBuild(rootIx: i32): i32 {
@@ -210,6 +219,7 @@ export function arrowComposeBuild(rootIx: i32): i32 {
   acArgSets = Map()
   acCurQ = 0 - 1
   acRowsIn = Map()
+  acValueCallsIn = Map()
   acRejects = 0
   acElemSig = Map()
   acNoFnMemo = Map()
@@ -227,6 +237,18 @@ export function arrowComposeBuild(rootIx: i32): i32 {
     rs.push(r)
     acRowsIn[e] = rs
     r = r + 1
+  }
+  // An intrinsic callee (`print`) has no declaration and composes no fact.
+  let c = 0
+  while c < P.nodes.length {
+    const cn = nodeAt(c)
+    if cn is Call && acValueCall(cn) {
+      const cx = parenPeelIx(cn.callFn)
+      if !(acAt(cx) is Ident) || identDeclOf(cx) >= 0 {
+        acValueCallsIn[acOwnerOf(c)] = true
+      }
+    }
+    c = c + 1
   }
   // The module scope is an instance with no binding, run first: its rows seed the composition.
   acRoot = rootIx
@@ -618,7 +640,7 @@ function acInstFacts(q: i32) {
     // The module's own functions are instances of their own; a function nested in a body is
     // typed under its encloser's binding, as a lambda is.
     if hn is FuncDecl && x != d && d < 0 && hn.fnName != "" { continue }
-    if hn is Call && identFnDeclOf(parenPeelIx(hn.callFn)) < 0 {
+    if hn is Call && acValueCall(hn) {
       const ct = acSubst(
         nodeTyIxOf(fnTagEtaValue(parenPeelIx(hn.callFn))),
         acCurNames,
@@ -1948,6 +1970,7 @@ export function phaseRelease_arrow_compose(p: i32) {
     acRooted = Map()
     acRootedElem = Map()
     acRowsIn = Map()
+    acValueCallsIn = Map()
     acTys = []
     acUp = Map()
     acUpName = Map()

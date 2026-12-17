@@ -369,7 +369,8 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     `thunkMembersTaken`. Entries close there (`fnrepConvsSeal`): after it one is only found, and a
     missing one is an internal compiler error.
   - `compiler/arrow_compose.vl:arrowComposeBuild`: the composed facts, at the check: each instance
-    the check closes, keyed by the elaboration's key routine (`emit_elab.vl:elabCanon`, through
+    the check closes (a module function once it owns a call row, makes a call through a value
+    (`acValueCall`), or a row reaches it), keyed by the elaboration's key routine (`emit_elab.vl:elabCanon`, through
     `arrow_compose.vl:arrowKeyBinding`), and per instance each call it makes through a set with
     each member's result there, into `compiler/check_arrow_facts.vl`'s composed table. A set it cannot follow is left open
     (`arrowComposedOpenNote`). Per instance it joins what each place holds over a union-find of
