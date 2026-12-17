@@ -9820,6 +9820,18 @@ export function litJoinOf(ix: i32, join: i32, arms: i32[], tys: i32[]): i32 {
   }
   if nul && assignable(join, mkNullableTy(jw)) { return -1 }
   joinByWant.set(ix, true)
+  // Its tails are its arms: an `else if` link or a nested join is a join of its own tails, and
+  // each join on the way delivers at the one number banked for them all.
+  const spine: i32[] = []
+  const leaves: i32[] = []
+  valueTailSplit(ix, spine, leaves)
+  const lts: i32[] = []
+  for lf in leaves { lts.push(nodeTyOf(lf)) }
+  joinNumberBank(ix, leaves, lts, jw)
+  const n = joinNumAt.get(ix) ?? -1
+  if n >= 0 {
+    for sp in spine { joinNumAt.set(sp, n) }
+  }
   i = 0
   while i < arms.length {
     if tys[i] != TY_NULL { joinArmDeliver(arms[i], tys[i], jw) }
@@ -10801,8 +10813,11 @@ function recCallBuildsFreshRecord(p: i32): boolean {
 // queued as an own-storage delivery too (D15653).
 export function adoptJoinArmAt(x: i32, dstTy: i32, j: i32) {
   if litArmDeliveredAlone(x, dstTy, j) { return 0 }
-  adoptEnterAt(x, dstTy, j, ADOPT_ARM)
-  adoptJoinArmIn(x, dstTy)
+  // A literal arm no literal member takes is built at the number its destination banked.
+  const at = litArmTakesNumber(x, joinNumAt.get(j) ?? -1, dstTy)
+  const d = if at >= 0 { at } else { dstTy }
+  adoptEnterAt(x, d, j, ADOPT_ARM)
+  adoptJoinArmIn(x, d)
   adoptLeave()
   return 0
 }
@@ -12589,9 +12604,14 @@ function adoptWalk(srcExpr: i32, dstTy: i32) {
       // join has not yet settled is built there too, not at the union's first list member.
       const va = if d is TyUnion { valueListArmOf(adoptOwnTy(srcExpr), dtix) } else { -1 }
       const at = if va >= 0 { va } else { dtix }
+      // A literal tail no literal member takes is built at the number its destination banked.
+      const jn = if va < 0 { joinNumAt.get(srcExpr) ?? -1 } else { -1 }
       let any = 0
       for l in valueTailLeaves(srcExpr) {
-        if l != srcExpr { any = any | recordRepTyAdopt(l, at) }
+        if l != srcExpr {
+          const ln = litArmTakesNumber(l, jn, dtix)
+          any = any | recordRepTyAdopt(l, if ln >= 0 { ln } else { at })
+        }
       }
       // A list join is stamped at the destination as delivered, whose `null` an arm may yield.
       if any != 0 && d is TyObj { adoptStamp(srcExpr, dtix) }
