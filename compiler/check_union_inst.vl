@@ -80,11 +80,12 @@ export function unionInstNote(
   // The candidates: a tag-tested annotated parameter some direct call hands one member of a
   // union the copy can decide by the rep alone. Most programs have none and stop here.
   const cand: {[i32]: i32} = Map()
+  const none: {[i32]: i32} = Map()
   candFns = Map()
   ix = 0
   while ix < P.nodes.length {
     const c = nodeAt(ix)
-    if c is Call { noteCall(c, tested, cand, armsStoreMembers, false) }
+    if c is Call { noteCall(c, tested, none, cand, armsStoreMembers, false) }
     ix = ix + 1
   }
   if cand.length == 0 { return 0 }
@@ -97,7 +98,7 @@ export function unionInstNote(
   while ix < P.nodes.length {
     const c = nodeAt(ix)
     if c is Call && !callOverCap(c, size) {
-      noteCall(c, tested, out, armsStoreMembers, true)
+      noteCall(c, tested, out, out, armsStoreMembers, true)
     }
     ix = ix + 1
   }
@@ -172,6 +173,7 @@ function noteDecl(m: {[i32]: i32}, x: i32) {
 function noteCall(
   c: Call,
   tested: {[i32]: i32},
+  excluded: {[i32]: i32},
   marks: {[i32]: i32},
   armsStoreMembers: (u: i32, members: i32[]) => boolean,
   note: boolean,
@@ -188,13 +190,7 @@ function noteCall(
   while i < c.callArgs.length && i < f.fnParams.length {
     const par = f.fnParams[i]
     const x = parenPeelIx(c.callArgs[i])
-    const m = pinMemberOf(
-      par,
-      x,
-      tested,
-      if note { marks } else { Map() },
-      armsStoreMembers,
-    )
+    const m = pinMemberOf(par, x, tested, excluded, armsStoreMembers)
     // The rep layer is asked only of such a union: a record member's rep asked before the
     // elaboration would be fixed early.
     if m >= 0 && note {
@@ -322,6 +318,13 @@ function unionInstArgFree(x: i32, m: i32): boolean {
   return r < 0 || m >= 0 && tySame(r, m)
 }
 
+// Whether `par` is an annotated, non-rest parameter, named `name` unless `name` is "".
+function annotParamNamed(par: i32, name: string): boolean {
+  const pn = nodeAt(par)
+  if !(pn is Param) || pn.parType < 0 || pn.parRest != 0 { return false }
+  return name == "" || pn.parName == name
+}
+
 // Whether function `d` may be instanced at a member of a tag-tested annotated parameter, so the
 // lazy check holds its body's references until its uses settle (lazy-check.md, demand by union
 // instance): a non-generic function of at most `UNION_INST_CAP` nodes that tests one by `is`,
@@ -331,14 +334,11 @@ export function unionHoldsBody(d: i32): boolean {
   if !(f is FuncDecl) || f.fnTyParams.length > 0 || f.fnBody < 0 {
     return false
   }
-  const names: {[string]: boolean} = Map()
+  let any = false
   for par in f.fnParams {
-    const pn = nodeAt(par)
-    if pn is Param && pn.parType >= 0 && pn.parRest == 0 {
-      names[pn.parName] = true
-    }
+    if annotParamNamed(par, "") { any = true }
   }
-  if names.length == 0 { return false }
+  if !any { return false }
   const stack: i32[] = [f.fnBody]
   let count = 0
   let tests = false
@@ -350,7 +350,11 @@ export function unionHoldsBody(d: i32): boolean {
     const n = nodeAt(x)
     if n is IsExpr {
       const o = nodeAt(parenPeelIx(n.isObj))
-      if o is Ident && names.has(o.identName) { tests = true }
+      if o is Ident {
+        for par in f.fnParams {
+          if annotParamNamed(par, o.identName) { tests = true }
+        }
+      }
     }
     nodeChildrenPush(x, stack)
   }
