@@ -358,8 +358,10 @@ construct it cannot build, and each goes with the slice named:
 - **Walk copies through the elaboration's re-check and mono's clone**, removed when the instance
   carries the copy (INST, R4-6 consumer): the copy keys' re-check banks
   (`compiler/check_elab_cap.vl:elabCapNest`, `compiler/emit_elab.vl:elabBankCap`) and mono's unroll (`monoWalkUnroll`) are
-  that consumer's to replace. A walk body holding a loop over a collection whose type names a
-  type variable is not unrolled yet, a loud emit refusal. Mono walks a copy's nodes and the IR
+  that consumer's to replace. Every binding a copy declares is the copy's own declaration, typed at
+  the copy, and the copy's reads name it (`compiler/mono_walk.vl:walkCopyGo`'s `cx.decls`; a
+  collection loop's variables through `walkLoopVarCopy`); a range loop's variable, an `i32` in
+  every copy, is shared. Mono walks a copy's nodes and the IR
   builder lowers its statements inside that copy (`compiler/mono_walk.vl:monoCopyEnter`,
   `compiler/ir_build.vl:stmtNodeIn`), and the function's key answers the entered copy's key
   there (`compiler/emit_elab.vl:elabKeyAt`, `compiler/elab_walk_keys.vl:elabCopyOr`), so a
