@@ -148,7 +148,7 @@ come from its declaration, checked against the struct type's field count and eac
 until the emitter writes field names under `--names` (step 2); and the dynamic mask
 instrument is not in the tree.
 
-One release is made by hand ahead of the registry, a chosen deviation from the registry invariant above; it moves into the registry when FNREP's decision reads a delivered-place fact. The elaboration's working state (`ElabWork`:
+One release is made by hand ahead of the registry, a chosen deviation from the registry invariant above; it moves into the registry when FNREP's decision reads a delivered-place fact (separate from releasing the checker's tables). The elaboration's working state (`ElabWork`:
 the place classes, their declaration index, the inert-type memo and the parameters' hands) is
 released in `buildCodePayload` before the prebuild (`compiler/emit_elab.vl:elabWorkRelease`),
 behind one accessor that traps once released. The payload's two readers of it read banks taken at
@@ -196,5 +196,6 @@ same release with no reader change.
 ## Open questions
 
 - Which re-entries of the checker from emit are a real need and which re-derive a fact the checker
-  already produced: only the second kind can be deleted, and only deletion shortens a sound
-  lifetime.
+  already produced. Deleting a re-entry shortens a lifetime only when no later payload sub-phase
+  reads the same table through a generic reader; otherwise a shorter lifetime needs each
+  sub-phase to read a snapshot of the checker facts it uses.
