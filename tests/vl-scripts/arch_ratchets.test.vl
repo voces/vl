@@ -481,3 +481,72 @@ it(
     }
   },
 )
+
+// CI checks a pull request out as a depth-1 merge commit; the base must still resolve there, and a
+// checkout with none says so on stderr, not by printing nothing.
+it(
+  "ci-merge-base: a depth-1 merge commit of a branch forked well behind master resolves its base",
+  () => {
+    const dir = scratchDir("ci-merge-base-shallow")
+    const up = dir + "/up"
+    if ensureDir(up + "/scripts") is IoError {
+      fail("could not make the upstream")
+    }
+    git(up, ["init", "-q", "-b", "master"])
+    git(up, ["config", "uploadpack.allowAnySHA1InWant", "true"])
+    writeIn(
+      up,
+      "scripts/ci-merge-base.sh",
+      readOrFail(root() + "/scripts/ci-merge-base.sh"),
+    )
+    git(up, ["add", "-A"])
+    git(up, ["commit", "-qm", "m0"])
+    const fork = headOf(up)
+    git(up, ["checkout", "-qb", "pr"])
+    writeIn(up, "pr.txt", "pr\n")
+    git(up, ["add", "-A"])
+    git(up, ["commit", "-qm", "pr"])
+    git(up, ["checkout", "-q", "master"])
+    git(up, ["commit", "--allow-empty", "-qm", "m1"])
+    const tip = headOf(up)
+    git(up, ["checkout", "-qb", "mergeref"])
+    git(up, ["merge", "-q", "--no-ff", "-m", "merge", "pr"])
+    const merged = headOf(up)
+    // Master moves on after GitHub built the merge: its tip is ahead of the merge's first parent.
+    git(up, ["checkout", "-q", "master"])
+    for n in ["a", "b", "c"] { git(up, ["commit", "--allow-empty", "-qm", n]) }
+    const co = dir + "/co"
+    git(
+      dir,
+      [
+        "clone",
+        "-q",
+        "--depth=1",
+        "--no-tags",
+        "file://" + up,
+        "-b",
+        "mergeref",
+        co,
+      ],
+    )
+    want(
+      trim(git(co, ["rev-parse", "--is-shallow-repository"]).out) == "true",
+      "a shallow checkout",
+      co,
+    )
+    const r = run(co, ["bash", "scripts/ci-merge-base.sh"])
+    want(r.code == 0, "exit 0", r.out)
+    want(
+      trim(r.out) == tip,
+      "the merge's first parent, behind master's tip, as the base",
+      r.out,
+    )
+    want(merged != tip && fork != tip, "a merge ahead of the fork", merged)
+    const none = run(co, ["bash", "scripts/ci-merge-base.sh", "nosuchbranch"])
+    want(
+      none.out.includes("ci-merge-base:"),
+      "a base that cannot resolve explains itself on stderr",
+      none.out,
+    )
+  },
+)
