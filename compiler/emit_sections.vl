@@ -18,7 +18,7 @@ import {
 } from "./trap_flush"
 import { genericAliasFeOf, genericAliasNote } from "./generic_alias"
 import { tplIntHoleArg, tplIntoDecl, tplIntoSlot } from "./tpl_hole"
-import { irNamedSlots } from "./ir_callgraph"
+import { irNamedSlots, irValueSlots } from "./ir_callgraph"
 import { elabSlotRefusedKey } from "./emit_elab"
 import { refusedInstBody } from "./trap_build"
 import { fnrepLeafIdAt } from "./fnrep_decided"
@@ -8108,6 +8108,16 @@ function prebuildFns(n: i32) {
   // Built reach: a slot is built only when a root or a built body names it (`built-reach`),
   // in index order, again until nothing new is named.
   const want = if gInstShadow == 0 { builtReachRoots(n) } else { filledFlags(n, true) }
+  const stemSlots: {[string]: i32[]} = Map()
+  for fe in 0 until n {
+    const fd = nodeAt(fnStmts[fe])
+    const k = if fd is FuncDecl { dfeNameStem(fd.fnName) } else { "" }
+    if k != "" {
+      const have = stemSlots[k] ?? []
+      have.push(fe)
+      stemSlots[k] = have
+    }
+  }
   const built = filledFlags(n, false)
   let more = true
   while more {
@@ -8123,6 +8133,19 @@ function prebuildFns(n: i32) {
           const named = if f != null { irNamedSlots(f) } else { allSlots(n) }
           // The members a converting thunk of this slot takes, a carrier `built-reach` lists.
           for m in thunkConvertedMembers(ci) { named.push(m) }
+          // A function value reaches every instance of its declaration (`dfeNameStem`'s class):
+          // the ones the IR takes, and every function name the body reads other than as a callee,
+          // since a set id is built from the declaration and names no slot.
+          if f != null {
+            for v in irValueSlots(f) {
+              if v >= 0 && v < n {
+                const fv = nodeAt(fnStmts[v])
+                const stem = if fv is FuncDecl { dfeNameStem(fv.fnName) } else { "" }
+                for w in stemSlots[stem] ?? [] { named.push(w) }
+              }
+            }
+          }
+          for w in valueReadSlots(fnStmts[ci], stemSlots) { named.push(w) }
           for s in named {
             if s >= 0 && s < n && !want[s] {
               want[s] = true
@@ -8148,6 +8171,26 @@ let gReachComputed = false
 
 // The stub an unreached body is written as: size 3, no locals, unreachable, end.
 const STUB_ENTRY: u8[] = [3, 0, 0, 0x0b]
+
+// The slots of every function the body of `fnIx` reads by name other than as a direct callee.
+function valueReadSlots(fnIx: i32, stemSlots: {[string]: i32[]}): i32[] {
+  const fn = nodeAt(fnIx)
+  if !(fn is FuncDecl) || fn.fnBody < 0 { return [] }
+  const callee: {[i32]: boolean} = Map()
+  const out: i32[] = []
+  const todo: i32[] = [fn.fnBody]
+  while todo.length > 0 {
+    const at = todo.pop() ?? -1
+    if at < 0 || at >= P.nodes.length { continue }
+    const nd = nodeAt(at)
+    if nd is Call { callee[nd.callFn] = true }
+    if nd is Ident && !callee.has(at) {
+      for w in stemSlots[dfeNameStem(nd.identName)] ?? [] { out.push(w) }
+    }
+    nodeChildrenPush(at, todo)
+  }
+  return out
+}
 
 // `n` flags, each `v`.
 function filledFlags(n: i32, v: boolean): boolean[] {
