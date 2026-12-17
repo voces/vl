@@ -421,8 +421,9 @@ slots taken when the parse returns. Review medium 6 asks for this; step 5 is its
   patterns in `let` and `for`, `break v`, `=> e` bodies, and `a?: T`. `const_lets`, the rename and
   `bind` all run after it, so each reads today's shapes. The names the parser mints for
   block-scoped types, receiver overloads and getters stay until step 6.
-- **What moves out of `checkProgram`'s head** (into `lowerResolved`, one walk): the six
-  arena-scanning passes, then `bindProgram`, then the intrinsic value wraps.
+- **What moves out of `checkProgram`'s head** (into `lowerResolved`, one walk): the
+  arena-scanning passes, then, only when an intrinsic is read as a value, `bindProgram` and the
+  wraps.
 - **The type-directed writes:** a write of one field becomes a `Checked` column; a replacement is a
   fresh record in the slot. The page's debug fingerprint catches any write into `Parsed`.
 - **The faithful tree's readers:** `vl fmt` (its re-folding and marker reads are deleted family by
@@ -431,10 +432,11 @@ slots taken when the parse returns. Review medium 6 asks for this; step 5 is its
 
 Slices, each byte-identical on the corpus outputs, with fuel at or below the base:
 
-- **5a.** `lower.vl` and `lowerResolved`, which fuses six arena scans into one walk.
+- **5a.** `lower.vl` and `lowerResolved`, which fuses the arena scans into one walk.
 - **5b.** One change per parser family.
-- **5c.** Field writes become columns or fresh records; then the fingerprint; then the epoch and
-  edit-log reads whose writers are gone.
+- **5c.** Field writes become columns or fresh records (the rename's name writes and `const_lets`'
+  `letKw` among them); then the fingerprint; then the epoch and edit-log reads whose writers are
+  gone.
 
 Emit and mono keep rewriting until L1, so `arenaEpoch` and the edit log keep their emit and
 `symbols.vl` readers.
