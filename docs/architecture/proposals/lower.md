@@ -22,7 +22,8 @@ record in a working slot or a column keyed by node.
   assignment holding its operator, a template with its parts and holes, the written operator for
   `!is` and `===`, a type pattern, a record pattern, a break holding its value, an expression body,
   and a parameter's written `?`. Each is its own kind, never a field or a side row on an existing
-  kind (whether in `Node` or a separate `Syn` union is open).
+  kind, a member of a `Syn` union that only `Parsed` holds, so no working slot can hold one
+  (coordinator ruling, 2026-12-17).
 - **Producer of the working tree:** `compiler/lower.vl`, through two entries.
   - `lowerSyntax` runs per module at the end of the parse entry, before `const_lets` and the
     rename. It also runs on the fragment a deep `is` parses during check. It snapshots the slots
@@ -54,8 +55,7 @@ record in a working slot or a column keyed by node.
 - A debug fingerprint is a structural digest of each module's snapshot. It is taken when
   `lowerSyntax` returns and compared when check ends (until L1). It runs on the self-compile under
   a flag, and it fails on any writer that mutated a shared record, by whatever path.
-- Under the same flag, a `lowerSyntax` post-condition: no faithful kind is left in a working slot.
-  With a `Syn` union the type gives this instead.
+- No faithful kind reaches a working slot: the arena's element type does not admit `Syn`.
 - Each slice's corpus outputs must be byte-identical, because the working tree each reader sees is
   unchanged.
 
@@ -74,8 +74,19 @@ record in a working slot or a column keyed by node.
   through node fields that `arenaSetNode` never sees.
 - The emitter (`emit_rewrite.vl`) and mono still rewrite the working tree during emit, and some of
   those writes mutate records in place. Until L1 the fingerprint's window ends at check, and
-  `arenaEpoch` and the edit log keep their emit and `symbols.vl` readers.
+  `arenaEpoch` and the edit log keep their emit and `symbols.vl` readers (accepted deviation,
+  coordinator ruling, 2026-12-17).
 - The rename and `const_lets` change parser records in place today; step 6 deletes the rename.
+  `const_lets` stays a separate walk before the rename unless a measurement shows it costs fuel
+  (coordinator ruling, 2026-12-17).
+- Tokens (`P.toks`) stay live after the parse because later modules read them. A goal: later
+  phases read spans, so tokens die when lowering ends.
+- Medium 6's design (`docs/internals/refactor-notes/2026-11-15-medium6-lowering-design.md`)
+  classed the rewrites PRE, MID and POST. Step 1 here is its 6.1. Its 6.2 put copies above `n1`,
+  which changes a node's index; a fresh record in the same slot keeps the index, so this page
+  replaces 6.2. Its 6.3 ratchet is the `arena-write-after-lower` lint with
+  `scripts/arena-write-budget-baseline.json`, which counts a fresh-record slot write like any
+  other write.
 - `lowerSyntax` runs inside the parse entry, so `vl fmt` and the extent scan pay for a lowering
   they do not read; a faithful-only parse mode for those callers is optional.
 - The names the parser mints for block-scoped types, receiver overloads and getters are
@@ -84,8 +95,6 @@ record in a working slot or a column keyed by node.
 
 ## Open questions
 
-- Are the faithful kinds members of `Node`, or a separate `Syn` union that only `Parsed` holds?
-  `Node` makes every reader say what it does with each kind. `Syn` keeps the checker's matches
-  unchanged but adds a second tree type.
-- `const_lets` is a syntactic lowering. Does it move into `lowerResolved`, or stay before the
-  rename as a writer of fresh records?
+- Does `arena-write-after-lower` count only field writes and shared records (`arenaReplaceNode`),
+  leaving a fresh record in a slot to the fingerprint? Ruled when a step-2 slice first meets the
+  budget.
