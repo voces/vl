@@ -3,11 +3,11 @@
 [Architecture](../README.md) › [Proposals](README.md) › `join-tail`
 
 **Status:** partial. Built for a delivery at a closed type that is no union
-(`compiler/check_join_tail.vl`, state in `compiler/check_jt_state.vl`) and for the literal walkers'
-summaries; the steps left are under [How it would be built](#how-it-would-be-built). One reader
-is not settled yet: a literal a call builds in its callee (`callBuildsRetLits`) is stamped at the
-call's fold, and a check-time reader of that literal settles the literal, not the call; it is
-settled by the check's end (`jtDone`).
+(`compiler/check_join_tail.vl`, state in `compiler/check_jt_state.vl`), for the literal walkers'
+summaries and for emit's per-join tail answers; the steps left are under
+[How it would be built](#how-it-would-be-built). One reader is not settled yet: a literal a call
+builds in its callee (`callBuildsRetLits`) is stamped at the call's fold, and a check-time reader
+of that literal settles the literal, not the call; it is settled by the check's end (`jtDone`).
 
 **Spec:** none new. The delivered value is unchanged; this is the checker's cost and the shape of
 the facts it records about a join's leaves.
@@ -82,6 +82,13 @@ deliver the leaf. No leaf keeps its own copy of a fact a join recorded.
   `tyEmitEpoch`; `arenaEpochNow`; `arenaRefWritesNow`; and `nodeTyWrites`. They are served only
   once emit reaches `arenaFinal`, because before it a pass may rewrite an arm in place without a
   reported edit; until then each call walks the tail.
+  Emit's per-join record bases (`joinRecordBases`, `compiler/emit_plan_if_tail.vl`), the records
+  an `if` or `match`'s leaves are typed, one per class of `tyEqSealed`, are read by an enclosing
+  join in place of the inner tail, and `initJoinsWiderRecord` asks them for a join or a list
+  literal's elements. Their key is the `if`'s without the instance: the answer reads node
+  types only, and the frame (`nodeTyFrameNow`) fixes the instance they are read under. Before `arenaFinal` they are
+  kept only in a memo the caller holds (`JrbMemo`): `collectAnnShapes` holds one across its walk
+  of the arena, which appends annotations and rows but rewrites no join's tail.
 - **The type-write hook** (`nodeTyWriteHookInstall`, `compiler/check_node_tys.vl`): before a column
   write changes node `x`'s type, `x` folds its pending terms at the old type and every join it is
   linked under drops its `numAdoptSum`. It walks `x`'s links to the outermost join, O(depth).
@@ -103,7 +110,7 @@ deliver the leaf. No leaf keeps its own copy of a fact a join recorded.
   `numAdoptSum`; `compiler/check_nj_join.vl:valueLitState` reads and stores
   `vloJoin`; `compiler/check_pins.vl:checkProgram` folds what is left (`jtSettleAll`);
   `compiler/emit_plan_if_tail.vl:ifTailIsValue` and `ifChainAllBareNull` read and store emit's
-  per-`if` summaries.
+  per-`if` summaries, and `initJoinsWiderRecord` its per-join record bases.
 
 The per-leaf facts, each one producer:
 
@@ -165,14 +172,13 @@ is taken before the check's builds commit (`jtDone`, then `nodeBuiltCommit`).
    `compiler/check_leaf_steps.vl:ljwTailSplit`, `compiler/check_num_lit_state.vl:cexWideConstNote`,
    and `compiler/check_relate_core.vl:cexJoinMisfit`, `joinLitsFitAt` and `holeRetLeaves` walk the
    tail with `tailPushIfArms`, `tailPushMatchArms` and `tailPushBlockTail`; each composes
-   `joinTail` or reads a summary. `adoptWalk`'s join arm walks the flat tail at each join it adopts.
+   `joinTail` or reads a summary. `adoptWalk`'s join arm walks the flat tail at each join it adopts,
+   and `compiler/emit_join_records.vl:fnRetJoinsWiderRecord` walks each return's flat tail where it
+   could read `joinRecordBases`.
 6. **Every link in `joinTail`.** `joinTail` takes in a loop's `break` values, a `??` left
    operand that folds to the left and an optional read's parts, which `jtLink` and
    `joinBankTail` add by hand today.
-7. **A record join's build.** Emit's `compiler/emit_join_records.vl:initJoinsWiderRecord` walks
-   each inner join again at a record destination, which dominates a nest of records at build: it
-   reads a per-join answer in place of the inner walk.
-8. **The residue on a nest of `return`s.** Three walks stay above linear there:
+7. **The residue on a nest of `return`s.** Three walks stay above linear there:
    `compiler/check_join_tail.vl:jtFold`'s chain read (`jtUp`) per folded node,
    `compiler/check_node_rules.vl:checkIfTail`'s exit answer for each link's else arm, and
    `compiler/check_elab_cap.vl:fnTagJoinCountNote`'s leaf count of each tail. Each reads a
