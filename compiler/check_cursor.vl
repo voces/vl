@@ -6,6 +6,8 @@
 // body; everything else only reads them. `cursorReset` clears them per program and
 // `tpEnvTruncate` rolls the bindings back.
 
+import { T } from "./check_types"
+
 // The `FuncDecl` node whose body is being checked, innermost last — the owner stamped onto each
 // recorded constraint. Only top-level registered decls are pushed (`fnDeclIx`), so a constraint
 // recorded inside a nested lambda is owned by the enclosing named function, which is the decl a
@@ -83,6 +85,10 @@ export let tpEnvTys: i32[] = []
 // Per entry, the declaration key whose type parameter it binds, or -1 for one that binds by name.
 export let tpEnvBinders: i32[] = []
 
+// The function whose body is being checked, re-checked at a pin or instantiated.
+export let njFnIx = -1
+export function njFnIxSet(v: i32) { return njFnIx = v }
+
 // `njFnIx` saved across each `monoRecheckBegin`/`monoRecheckEnd` pair.
 export let njFnStack: i32[] = []
 
@@ -128,6 +134,45 @@ export function tpEnvIs(names: string[], tys: i32[]): boolean {
     i = i - 1
   }
   return true
+}
+
+// The cursors a body check replaces, held as one value so leaving puts every one back: the
+// return type, the declaration, the join's function, and whether leaving pops an owner.
+export type CheckFrame = { ret: i32, declIx: i32, nj: i32, owner: boolean }
+
+// Enters the body of declaration `declIx` checked against `ret`; returns what
+// `checkFrameLeave` restores.
+export function checkFrameEnter(declIx: i32, ret: i32): CheckFrame {
+  const f: CheckFrame = {
+    ret: T.curRet,
+    declIx: curFnDeclIx,
+    nj: njFnIx,
+    owner: false,
+  }
+  T.curRet = ret
+  curFnDeclIx = declIx
+  return f
+}
+
+// `checkFrameEnter`, also pushing `owner` as the owner of the body's constraints until it leaves.
+export function checkFrameEnterOwned(
+  declIx: i32,
+  ret: i32,
+  owner: i32,
+): CheckFrame {
+  const f = checkFrameEnter(declIx, ret)
+  f.owner = true
+  cstrOwnerStack.push(owner)
+  return f
+}
+
+// Leaves the frame `checkFrameEnter` or `checkFrameEnterOwned` returned.
+export function checkFrameLeave(f: CheckFrame) {
+  if f.owner { cstrOwnerStack.pop() }
+  curFnDeclIx = f.declIx
+  njFnIxSet(f.nj)
+  T.curRet = f.ret
+  return 0
 }
 
 // Clears the owner stack, the current declaration, the quiet flag and the bindings for a new

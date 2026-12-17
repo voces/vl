@@ -701,8 +701,9 @@ function earlyArmsCover(c: i32, k: i32, members: i32[]): i32 {
   return 0
 }
 
-// Whether node `x`'s type in frame `k` is a set of functions. An unannotated `let` holding a
-// function at a type naming no set is a place too, its members its class's (`feNoSet`).
+// Whether node `x` in frame `k` is a place: its type is a set of functions, or it is a `let`, at a
+// type naming no set, unannotated holding a function or first written with a place's value
+// (`earlyValuePlaces`); its members are then its class's (`feNoSet`).
 function earlyHoldsFn(x: i32, k: i32): boolean {
   const t = nodeTyIxOf(x)
   const tk = if k >= 0 { substTyDeep(t, ekNames[k], ekTys[k]) } else { t }
@@ -713,12 +714,64 @@ function earlyHoldsFn(x: i32, k: i32): boolean {
   }
   const xn = nodeAt(x)
   const u = nonNullTy(tk)
-  if xn is LetDecl && xn.letType < 0 && tyIxIsFunc(u) {
+  if xn is LetDecl
+    && (xn.letType < 0 && tyIxIsFunc(u)
+      || earlyValuePlaces(xn.letInit, k).length > 0) {
     const lp = earlyP(earlyLocal(k, x))
     if !i32ListHas(feNoSet, lp) { feNoSet.push(lp) }
     return true
   }
   return false
+}
+
+// The places value `v` in frame `k` is: a call's reached results where each holds functions, a
+// join's arms', a function-holding parameter or local's, or a slot's; none for any other value.
+function earlyValuePlaces(v0: i32, k: i32): i32[] {
+  const out: i32[] = []
+  const v = if v0 >= 0 { parenPeelIx(v0) } else { -1 }
+  const vn = if v >= 0 && v < P.nodes.length { nodeAt(v) } else { null }
+  if vn == null || vn is FuncDecl { return out }
+  if nodeIsValueJoin(v) {
+    for arm in valueJoinArmValues(v) {
+      for p in earlyValuePlaces(arm, k) {
+        if !i32ListHas(out, p) { out.push(p) }
+      }
+    }
+    return out
+  }
+  for p in earlyCallPlaces(v, k) { out.push(p) }
+  if out.length > 0 { return out }
+  for p in earlyIdentPlaces(v, k) { out.push(p) }
+  if out.length > 0 { return out }
+  const sp = fnrepEarlySlotReadHook(v, k)
+  if sp >= 0 { out.push(sp) }
+  return out
+}
+
+// The result places call `c` in frame `k` reaches, where each holds functions; none otherwise.
+function earlyCallPlaces(c: i32, k: i32): i32[] {
+  const out: i32[] = []
+  if !(nodeAt(c) is Call) { return out }
+  const rs = earlyCallResultKeys(c, k)
+  for k2 in rs {
+    if !(feResult[k2] ?? false) { return out }
+  }
+  for k2 in rs { out.push(earlyP("R" + i32ToStr(k2))) }
+  return out
+}
+
+// The places identifier `x` in frame `k` reads: a function-holding parameter or local's; none otherwise.
+function earlyIdentPlaces(x: i32, k: i32): i32[] {
+  const out: i32[] = []
+  if !(nodeAt(x) is Ident) { return out }
+  for q in earlyPlacesOf(x, earlyParamsAt(k), k) { out.push(earlyP(q)) }
+  return out
+}
+
+// The parameters of frame `k`: its instance's declaration's, none for a frame with no key.
+function earlyParamsAt(k: i32): i32[] {
+  const dn = if k >= 0 && ekDecl[k] >= 0 && ekDecl[k] < P.nodes.length { nodeAt(ekDecl[k]) } else { null }
+  return if dn is FuncDecl { dn.fnParams } else { [] }
 }
 
 // The place of local `d` in frame `k`, noted as one of `d`'s places.
@@ -736,8 +789,14 @@ function earlyPlacesOf(x: i32, params: i32[], k: i32): string[] {
   if !(x >= 0 && x < P.nodes.length && nodeAt(x) is Ident) { return [] }
   const d = identDeclOf(x)
   const pj = i32ListIndexOf(params, d)
-  const own = if pj >= 0 { i32ToStr(k) + "|" + i32ToStr(pj) } else { "L" + i32ToStr(k) + "|" + i32ToStr(d) }
-  if earlyOwnDecl(d, k) && strListHas(feDeclPk[d] ?? [], own) { return [own] }
+  const dd = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  if pj >= 0 {
+    const own = i32ToStr(k) + "|" + i32ToStr(pj)
+    return if strListHas(feDeclPk[d] ?? [], own) { [own] } else { [] }
+  }
+  if dd is LetDecl && earlyOwnDecl(d, k) {
+    return if earlyHoldsFn(d, k) { [earlyLocal(k, d)] } else { [] }
+  }
   return earlyEnclosedPlaces(d, k)
 }
 
@@ -805,13 +864,6 @@ function earlyFrame(
     // A write to a parameter or local holding a function moves the value into its place.
     if xn is BinExpr && xn.binOp == "=" {
       const l = parenPeelIx(xn.binLeft)
-      const ld = if l >= 0 && nodeAt(l) is Ident { identDeclOf(l) } else { -1 }
-      if ld >= 0
-        && nodeAt(ld) is LetDecl
-        && earlyOwnDecl(ld, k)
-        && earlyHoldsFn(ld, k) {
-        earlyLocal(k, ld)
-      }
       for lp in earlyPlacesOf(l, params, k) {
         earlyMove(earlyP(lp), xn.binRight, params, k)
         feMoved[l] = true
@@ -987,42 +1039,15 @@ function earlyMove(pk: i32, v0: i32, params: i32[], k: i32) {
     for arm in valueJoinArmValues(v) { earlyMove(pk, arm, params, k) }
     return 0
   }
-  // A call's value is each reached instance's result: one storage with the place it moves into.
-  if vn is Call {
-    const rs = earlyCallResultKeys(v, k)
-    let all = rs.length > 0
-    for k2 in rs {
-      if !(feResult[k2] ?? false) { all = false }
-    }
-    if all {
-      feMoved[v] = true
-      for k2 in rs { earlyJoin(earlyP("R" + i32ToStr(k2)), pk) }
-      return 0
-    }
-  }
-  if vn is Ident {
-    // A captured local read here escapes where it is read, so its read stays unmoved.
-    feMoved[v] = !earlyCaptured(identDeclOf(v))
-    const d = identDeclOf(v)
-    const dd = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
-    if dd is FuncDecl { return 0 }
-    const pj = i32ListIndexOf(params, d)
-    const own = if pj >= 0 { i32ToStr(k) + "|" + i32ToStr(pj) } else if dd is LetDecl && earlyOwnDecl(d, k) { earlyLocal(k, d) } else { "" }
-    if own != "" {
-      earlyJoin(earlyP(own), pk)
-      return 0
-    }
-    const cap = earlyEnclosedPlaces(d, k)
-    if cap.length > 0 {
-      for q in cap { earlyJoin(earlyP(q), pk) }
-      return 0
-    }
-  }
-  // A slot read or a container allocation: one storage with the place the producer names.
-  const sp = fnrepEarlySlotReadHook(v, k)
-  if sp >= 0 {
-    feMoved[v] = true
-    earlyJoin(sp, pk)
+  // A captured local read here escapes where it is read, so its read stays unmoved.
+  if vn is Ident { feMoved[v] = !earlyCaptured(identDeclOf(v)) }
+  if named { return 0 }
+  // A value that is a place (a call's results, a parameter, a local, a slot): one storage with the
+  // place it moves into.
+  const ps = earlyValuePlaces(v, k)
+  if ps.length > 0 {
+    if !(vn is Ident) { feMoved[v] = true }
+    for q in ps { earlyJoin(q, pk) }
     return 0
   }
   // A call's value moved where no decision follows it takes its results there too.

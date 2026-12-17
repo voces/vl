@@ -5,8 +5,11 @@ import { optCallRetUndo } from "./check_call_resolve"
 import {
   castAtomUndo,
   ceHeldCall,
-  heldTruncate,
+  ceHeldKey,
+  ceHeldName,
+  ceHeldRow,
   rtpHeldRetCall,
+  rtpHeldRetTy,
   rtpHeldUfcs,
   rtpOpenCallIx,
 } from "./check_core_state"
@@ -27,6 +30,7 @@ import {
   njFnStack,
   quietEnter,
   quietLeave,
+  tpEnvBinders,
   tpEnvNames,
   tpEnvTruncate,
   tpEnvTys,
@@ -51,10 +55,17 @@ import {
   bndTruncate,
 } from "./check_iface"
 import {
+  ihPendFn,
+  ihPendGiven,
+  ihPendHoles,
   ihPendNodes,
-  ihPendTruncate,
+  ihPendOthers,
+  ihPendWant,
+  opPendBases,
+  opPendHint,
+  opPendHoles,
   opPendNodes,
-  opPendTruncate,
+  opPendProps,
 } from "./check_coal"
 import {
   ElabPinMark,
@@ -66,9 +77,7 @@ import {
   calleeWriteAt,
   calleeWriteGot,
   calleeWriteRow,
-  calleeWriteTruncate,
   coalHoleFn,
-  coalHoleTruncate,
   coalHoleTy,
   holeAltHoleIx,
   holeAltNames,
@@ -78,13 +87,11 @@ import {
   holeArrayDemand,
   holeMapNames,
   holeMapTys,
-  holeRowsTruncate,
   holeShapeNames,
   holeShapeTys,
 } from "./check_hole_rows"
 import {
   inferLetIx,
-  inferLetTruncate,
   inferLetTy,
   inferRetAtomCount,
   inferRetFn,
@@ -126,12 +133,9 @@ import {
   isvalMsg,
   isvalName,
   isvalTok,
-  isvalTruncate,
   isvalType,
   rcoal,
-  rcoalTruncate,
   redun,
-  redunTruncate,
   symEnabled,
 } from "./check_state"
 import {
@@ -144,7 +148,7 @@ import {
 } from "./check_tp_join"
 import { T } from "./check_types"
 import { lpValTyUndo } from "./check_null_holes"
-import { writtenRowsLen, writtenRowsTruncate } from "./check_hole_links"
+import { writtenRows } from "./check_hole_links"
 
 const RB_DIAGS = 1
 const RB_ARG = 2
@@ -167,7 +171,7 @@ const RB_DST = 8192
 const RB_CALLEE_WRITE = 16384
 const RB_DJOIN = 32768
 
-// `holeShape*`, `holeArrayDemand`, `holeMap*`, `holeAlt*` and `mintFact*`.
+// `holeShape*`, `holeArrayDemand`, `holeMap*`, `holeAlt*`, `efFact*` and the `ctn` constraints.
 const RB_HOLES = 131072
 
 // `inferRet*`, `inferStack` and `inferTentative`.
@@ -236,298 +240,409 @@ export const RB_ALL = RB_NODE_BANKS * 2 - 1
 // notes under a quiet run is kept today.
 export const RB_ELAB_PIN = RB_NODE_BANKS * 2
 
-// Every rollback-able table's length, by family; a family's mark is its keyed column's length, and
-// `undo` is the keyed maps' undo-log row (`check_map_undo`).
+// A check walk's tables at one point: the lengths each family's drop reads, in `RB_FAMILIES`
+// order, the keyed maps' undo-log row (`check_map_undo`), the node count and the pin notes.
 export type CheckMark = {
-  diags: i32,
-  argC: i32,
-  nestC: i32,
-  retC: i32,
-  letC: i32,
-  adoptC: i32,
-  narrowC: i32,
-  dstC: i32,
-  bmC: i32,
-  memC: i32,
-  ufcsC: i32,
-  isC: i32,
-  binC: i32,
-  printC: i32,
-  arrDefC: i32,
-  coalHole: i32,
-  ihPend: i32,
-  opPend: i32,
-  calleeWrite: i32,
-  written: i32,
-  dJoin: i32,
-  holeShapeNames: i32,
-  holeShapeTys: i32,
-  holeArrayDemand: i32,
-  ctnC: i32,
-  holeMap: i32,
-  holeAlt: i32,
-  inferLet: i32,
-  inferRet: i32,
-  inferStack: i32,
-  inferTentative: i32,
-  redun: i32,
-  rcoal: i32,
-  isval: i32,
-  tpEnv: i32,
-  holeTpJoin: i32,
-  mintFact: i32,
+  lens: i32[],
   undo: i32,
   nodes: i32,
   elabPin: ElabPinMark,
-  held: i32,
-  rtpOpen: i32,
-  heldUfcs: i32,
-  heldRet: i32,
-  recCons: i32,
 }
 
+// How a walk (`RbWalk`) visits a family's columns: mark its keys, record every column's length
+// for the rollback assertion, cut each column back to its key's mark, or only count them.
+const RBW_MARK = 0
+const RBW_PROBE = 1
+const RBW_CUT = 2
+const RBW_SKIP = 3
+const RBW_NAME = 4
+
+// A walk over the families' columns: the lengths `o` it writes or reads, the next key slot `k`
+// in a mark and the next column slot `i` in the assertion's lengths; a cut also reads the mark's
+// undo-log row and node count.
+type RbWalk = {
+  mode: i32,
+  o: i32[],
+  k: i32,
+  i: i32,
+  undo: i32,
+  nodes: i32,
+  names: string[],
+}
+
+// One entry of a rollback family: its site-set bit, the columns `walk` visits (`cols`, the names
+// it gives them, `keys` of them in a mark) and, for a constraint log, its `BND_*` kind (`bnd`, else
+// -1), handled by kind. `walk` lists each column once, with its name, so the mark, the cut and the
+// assertion read the same list.
+type RbFamily = {
+  bit: i32,
+  bnd: i32,
+  keys: i32,
+  cols: string[],
+  walk: (w: RbWalk) => i32,
+}
+
+function rbWalkNew(mode: i32, o: i32[]): RbWalk {
+  return { mode: mode, o: o, k: 0, i: 0, undo: 0, nodes: 0, names: [] }
+}
+
+function walkNone(_w: RbWalk): i32 { return 0 }
+
+// The entry for constraint log `k` (`BND_*`), named `name`, in family `bit`.
+function rbBnd(bit: i32, k: i32, name: string): RbFamily {
+  return { bit: bit, bnd: k, keys: 1, cols: [name], walk: walkNone }
+}
+
+// A key named `name` of length `n`: a mark keeps it, the assertion reads it. Answers its slot in
+// the mark, which the family's own cut reads.
+function rbLen(w: RbWalk, name: string, n: i32): i32 {
+  if w.mode == RBW_MARK { w.o[w.k] = n }
+  else if w.mode == RBW_PROBE { w.o[w.i] = n }
+  else if w.mode == RBW_NAME { w.names.push(name) }
+  w.k = w.k + 1
+  w.i = w.i + 1
+  return w.k - 1
+}
+
+// A column named `name` of length `n` that only the assertion reads.
+function rbSee(w: RbWalk, name: string, n: i32): i32 {
+  if w.mode == RBW_PROBE { w.o[w.i] = n }
+  else if w.mode == RBW_NAME { w.names.push(name) }
+  w.i = w.i + 1
+  return 0
+}
+
+// A key column, cut to its own mark.
+function rbKeyI(w: RbWalk, name: string, a: i32[]): i32 {
+  if w.mode == RBW_MARK {
+    w.o[w.k] = a.length
+    w.k = w.k + 1
+    return 0
+  }
+  const s = rbLen(w, name, a.length)
+  if w.mode == RBW_CUT {
+    while a.length > w.o[s] { a.pop() }
+  }
+  return 0
+}
+
+function rbKeyS(w: RbWalk, name: string, a: string[]): i32 {
+  if w.mode == RBW_MARK {
+    w.o[w.k] = a.length
+    w.k = w.k + 1
+    return 0
+  }
+  const s = rbLen(w, name, a.length)
+  if w.mode == RBW_CUT {
+    while a.length > w.o[s] { a.pop() }
+  }
+  return 0
+}
+
+// A column kept beside the key before it, cut to that key's mark. Listing one before its family's
+// first key traps when the registry loads.
+function rbColSee(w: RbWalk, name: string, n: i32): i32 {
+  if w.mode == RBW_NAME && w.k == 0 { __trap__() }
+  return rbSee(w, name, n)
+}
+
+function rbColI(w: RbWalk, name: string, a: i32[]): i32 {
+  if w.mode == RBW_MARK { return 0 }
+  rbColSee(w, name, a.length)
+  if w.mode == RBW_CUT {
+    while a.length > w.o[w.k - 1] { a.pop() }
+  }
+  return 0
+}
+
+function rbColS(w: RbWalk, name: string, a: string[]): i32 {
+  if w.mode == RBW_MARK { return 0 }
+  rbColSee(w, name, a.length)
+  if w.mode == RBW_CUT {
+    while a.length > w.o[w.k - 1] { a.pop() }
+  }
+  return 0
+}
+
+function rbColB(w: RbWalk, name: string, a: boolean[]): i32 {
+  if w.mode == RBW_MARK { return 0 }
+  rbColSee(w, name, a.length)
+  if w.mode == RBW_CUT {
+    while a.length > w.o[w.k - 1] { a.pop() }
+  }
+  return 0
+}
+
+function tpEnvWalk(w: RbWalk): i32 {
+  const k = rbLen(w, "tpEnvNames", tpEnvNames.length)
+  rbSee(w, "tpEnvTys", tpEnvTys.length)
+  rbSee(w, "tpEnvBinders", tpEnvBinders.length)
+  if w.mode == RBW_CUT { tpEnvTruncate(w.o[k]) }
+  return 0
+}
+
+function heldWalk(w: RbWalk): i32 {
+  rbKeyI(w, "ceHeldCall", ceHeldCall)
+  rbColS(w, "ceHeldName", ceHeldName)
+  rbColI(w, "ceHeldRow", ceHeldRow)
+  rbColB(w, "ceHeldKey", ceHeldKey)
+  rbKeyI(w, "rtpOpenCallIx", rtpOpenCallIx)
+  rbKeyI(w, "rtpHeldUfcs", rtpHeldUfcs)
+  rbKeyI(w, "rtpHeldRetCall", rtpHeldRetCall)
+  return rbColI(w, "rtpHeldRetTy", rtpHeldRetTy)
+}
+
+function holeRowsWalk(w: RbWalk): i32 {
+  rbKeyS(w, "holeShapeNames", holeShapeNames)
+  rbKeyI(w, "holeShapeTys", holeShapeTys)
+  rbKeyS(w, "holeArrayDemand", holeArrayDemand)
+  rbKeyS(w, "holeMapNames", holeMapNames)
+  rbColI(w, "holeMapTys", holeMapTys)
+  rbKeyS(w, "holeAltNames", holeAltNames)
+  rbColI(w, "holeAltTys", holeAltTys)
+  rbColI(w, "holeAltPreN", holeAltPreN)
+  rbColI(w, "holeAltTailN", holeAltTailN)
+  return rbColI(w, "holeAltHoleIx", holeAltHoleIx)
+}
+
+function elabFactsWalk(w: RbWalk): i32 {
+  const k = rbLen(w, "efFactScope", elabFactCount())
+  if w.mode == RBW_CUT { elabFactsTruncate(w.o[k]) }
+  return 0
+}
+
+// The pending `if` joins and `?.` reads go with a probe, which reads a module binding's hole
+// where the kept pass reads its narrowed `null`.
+function coalHoleWalk(w: RbWalk): i32 {
+  rbKeyI(w, "coalHoleTy", coalHoleTy)
+  rbColI(w, "coalHoleFn", coalHoleFn)
+  rbKeyI(w, "ihPendNodes", ihPendNodes)
+  rbColI(w, "ihPendHoles", ihPendHoles)
+  rbColI(w, "ihPendOthers", ihPendOthers)
+  rbColI(w, "ihPendGiven", ihPendGiven)
+  rbColI(w, "ihPendWant", ihPendWant)
+  rbColI(w, "ihPendFn", ihPendFn)
+  rbKeyI(w, "opPendNodes", opPendNodes)
+  rbColI(w, "opPendBases", opPendBases)
+  rbColI(w, "opPendHoles", opPendHoles)
+  rbColS(w, "opPendProps", opPendProps)
+  return rbColB(w, "opPendHint", opPendHint)
+}
+
+function calleeWriteWalk(w: RbWalk): i32 {
+  rbKeyI(w, "calleeWriteRow", calleeWriteRow)
+  rbColI(w, "calleeWriteGot", calleeWriteGot)
+  rbColI(w, "calleeWriteAt", calleeWriteAt)
+  return rbKeyI(w, "writtenRows", writtenRows)
+}
+
+function dJoinWalk(w: RbWalk): i32 {
+  const k = rbLen(w, "dJoinNode", dJoinNode.length)
+  rbSee(w, "dJoinTy", dJoinTy.length)
+  rbSee(w, "dJoinRelayed", dJoinRelayed.length)
+  if w.mode == RBW_CUT { dJoinTruncate(w.o[k], w.undo) }
+  return 0
+}
+
+function inferLetWalk(w: RbWalk): i32 {
+  rbKeyI(w, "inferLetIx", inferLetIx)
+  return rbColS(w, "inferLetTy", inferLetTy)
+}
+
+function inferWalk(w: RbWalk): i32 {
+  const k = rbLen(w, "inferRetFn", inferRetFn.length)
+  rbLen(w, "inferStack", inferStack.length)
+  rbLen(w, "inferTentative", inferTentative.length)
+  rbSee(w, "inferRetTy", inferRetTy.length)
+  rbSee(w, "inferRetTyIx", inferRetTyIx.length)
+  rbSee(w, "inferRetAtomCount", inferRetAtomCount.length)
+  rbSee(w, "inferRetLogTy", inferRetLogTy.length)
+  rbSee(w, "inferRetLogSeed", inferRetLogSeed.length)
+  rbSee(w, "inferRetLogLit", inferRetLogLit.length)
+  rbSee(w, "inferRetLogNode", inferRetLogNode.length)
+  if w.mode == RBW_CUT { inferRetTruncate(w.o[k], w.o[k + 1], w.o[k + 2]) }
+  return 0
+}
+
+function lintWalk(w: RbWalk): i32 {
+  rbKeyS(w, "redunName", redun.name)
+  rbColI(w, "redunSLine", redun.sLine)
+  rbColI(w, "redunSCol", redun.sCol)
+  rbColI(w, "redunELine", redun.eLine)
+  rbColI(w, "redunECol", redun.eCol)
+  rbColS(w, "redunType", redun.ty)
+  rbColI(w, "redunTok", redun.tok)
+  rbKeyI(w, "rcoalTok", rcoal.tok)
+  rbColI(w, "rcoalLine", rcoal.line)
+  rbColI(w, "rcoalCol", rcoal.col)
+  rbColI(w, "rcoalEnd", rcoal.end)
+  rbColS(w, "rcoalType", rcoal.ty)
+  rbColS(w, "rcoalMsg", rcoal.msg)
+  rbColS(w, "rcoalWhy", rcoal.why)
+  rbColS(w, "rcoalCode", rcoal.code)
+  rbKeyI(w, "isvalTok", isvalTok)
+  rbColI(w, "isvalLine", isvalLine)
+  rbColI(w, "isvalCol", isvalCol)
+  rbColI(w, "isvalEnd", isvalEnd)
+  rbColS(w, "isvalName", isvalName)
+  rbColS(w, "isvalType", isvalType)
+  rbColS(w, "isvalLit", isvalLit)
+  return rbColS(w, "isvalMsg", isvalMsg)
+}
+
+// The number-literal notes are keyed by the diagnostic they explain, so they drop by its mark.
+function diagsWalk(w: RbWalk): i32 {
+  const k = rbLen(w, "T.diags", T.diags.length)
+  rbLen(w, "recConsOps", recConsOpCount())
+  rbSee(w, "nlnDiag", nlnDiag.length)
+  rbSee(w, "nlnMsg", nlnMsg.length)
+  rbSee(w, "nlnText", nlnText.length)
+  rbSee(w, "nlnDecl", nlnDecl.length)
+  rbSee(w, "nlnUse", nlnUse.length)
+  rbSee(w, "nlnSlot", nlnSlot.length)
+  rbSee(w, "nlnWant", nlnWant.length)
+  rbSee(w, "nlnAnn", nlnAnn.length)
+  rbSee(w, "nlnLeaf", nlnLeaf.length)
+  rbSee(w, "nlnLeafTy", nlnLeafTy.length)
+  if w.mode == RBW_CUT {
+    while T.diags.length > w.o[k] { T.diags.pop() }
+    numLitNotesDropFrom(w.o[k])
+    recConsOpsTruncate(w.o[k + 1])
+  }
+  return 0
+}
+
+// The side columns a re-check writes on its template's nodes; nodes it minted keep theirs.
+function nodeBanksWalk(w: RbWalk): i32 {
+  const k = rbLen(w, "holeTpJoinLog", holeTpJoinLog.length)
+  if w.mode == RBW_CUT {
+    const u = w.undo
+    lpValTyUndo(u)
+    holeTpJoinTruncate(w.o[k])
+    undoReplayStrColBelow(u, UM_UFCS_SITE_TO, ufcsSiteTo, w.nodes)
+    isTyUndo(u, w.nodes)
+    asgStoreTysUndo(u, w.nodes)
+    ifValUndo(u, w.nodes)
+    callDstTyUndo(u, w.nodes)
+    castAtomUndo(u, w.nodes)
+    elabCallDeclUndo(u, w.nodes)
+    optCallRetUndo(u, w.nodes)
+  }
+  return 0
+}
+
+// The check cursors: no site drops them, so the rollback assertion alone reads them.
+function cursorsWalk(w: RbWalk): i32 {
+  rbSee(w, "njFnStack", njFnStack.length)
+  return rbSee(w, "cstrOwnerStack", cstrOwnerStack.length)
+}
+
+// Names each walked entry of `fs` (`bnd` -1) by one naming walk, so its names and key count are the
+// walk's own. Entries are literals: a call taking the walk would be cloned per walk.
+function rbNamed(fs: RbFamily[]): RbFamily[] {
+  for f in fs {
+    if f.bnd < 0 {
+      const w = rbWalkNew(RBW_NAME, [])
+      const v = f.walk
+      v(w)
+      f.keys = w.k
+      f.cols = w.names
+    }
+  }
+  return fs
+}
+
+// Every table a site can roll back, once, in rollback order. Each entry's `walk` visits its
+// columns in order: a key and then the columns kept beside it.
+const RB_FAMILIES: RbFamily[] = rbNamed(
+  [
+    { bit: RB_TP_ENV, bnd: -1, keys: 0, cols: [], walk: tpEnvWalk },
+    { bit: RB_HELD, bnd: -1, keys: 0, cols: [], walk: heldWalk },
+    { bit: RB_HOLES, bnd: -1, keys: 0, cols: [], walk: holeRowsWalk },
+    { bit: RB_HOLES, bnd: -1, keys: 0, cols: [], walk: elabFactsWalk },
+    rbBnd(RB_HOLES, BND_CTN, "ctnCstr"),
+    rbBnd(RB_BIN, BND_BIN, "binCstr"),
+    rbBnd(RB_ARG, BND_ARG, "argCstr"),
+    rbBnd(RB_PRINT, BND_PRINT, "printCstr"),
+    // The `__array_new_default__` rows are the same per-call floor as the `print` rows.
+    rbBnd(RB_PRINT, BND_ARRDEF, "arrDefCstr"),
+    rbBnd(RB_NEST, BND_NEST, "nestCstr"),
+    rbBnd(RB_IS, BND_IS, "isCstr"),
+    rbBnd(RB_RET, BND_RET, "retCstr"),
+    rbBnd(RB_LET, BND_LET, "letCstr"),
+    // An adoption row is a delivery's, rolled back with the writes.
+    rbBnd(RB_LET, BND_ADOPT, "adoptCstr"),
+    rbBnd(RB_LET, BND_NARROW, "narrowCstr"),
+    rbBnd(RB_BM, BND_BM, "bmCstr"),
+    rbBnd(RB_MEM, BND_MEM, "memCstr"),
+    rbBnd(RB_UFCS, BND_UFCS, "ufcsCstr"),
+    rbBnd(RB_DST, BND_DST, "dstCstr"),
+    { bit: RB_COAL_HOLE, bnd: -1, keys: 0, cols: [], walk: coalHoleWalk },
+    { bit: RB_CALLEE_WRITE, bnd: -1, keys: 0, cols: [], walk: calleeWriteWalk },
+    { bit: RB_DJOIN, bnd: -1, keys: 0, cols: [], walk: dJoinWalk },
+    { bit: RB_INFER_LET, bnd: -1, keys: 0, cols: [], walk: inferLetWalk },
+    { bit: RB_INFER, bnd: -1, keys: 0, cols: [], walk: inferWalk },
+    { bit: RB_LINT, bnd: -1, keys: 0, cols: [], walk: lintWalk },
+    { bit: RB_DIAGS, bnd: -1, keys: 0, cols: [], walk: diagsWalk },
+    { bit: RB_NODE_BANKS, bnd: -1, keys: 0, cols: [], walk: nodeBanksWalk },
+    { bit: 0, bnd: -1, keys: 0, cols: [], walk: cursorsWalk },
+  ],
+)
+
+// Visits entry `f` in `w`'s mode.
+function rbVisit(f: RbFamily, w: RbWalk): i32 {
+  if f.bnd < 0 {
+    const v = f.walk
+    return v(w)
+  }
+  const k = rbLen(w, f.cols[0], bndCount(f.bnd))
+  if w.mode == RBW_CUT { bndTruncate(f.bnd, w.o[k]) }
+  return 0
+}
+
+// The families' widths: `k` their keys, `i` all their columns.
+function rbWidths(): RbWalk {
+  const w = rbWalkNew(RBW_SKIP, [])
+  for f in RB_FAMILIES { rbVisit(f, w) }
+  return w
+}
+
+const RB_WIDTHS: RbWalk = rbWidths()
+
 export function checkMark(): CheckMark {
+  const w = rbWalkNew(RBW_MARK, __array_new__(RB_WIDTHS.k, 0))
+  for f in RB_FAMILIES { rbVisit(f, w) }
   return {
-    diags: T.diags.length,
-    argC: bndCount(BND_ARG),
-    nestC: bndCount(BND_NEST),
-    retC: bndCount(BND_RET),
-    letC: bndCount(BND_LET),
-    adoptC: bndCount(BND_ADOPT),
-    narrowC: bndCount(BND_NARROW),
-    dstC: bndCount(BND_DST),
-    bmC: bndCount(BND_BM),
-    memC: bndCount(BND_MEM),
-    ufcsC: bndCount(BND_UFCS),
-    isC: bndCount(BND_IS),
-    binC: bndCount(BND_BIN),
-    printC: bndCount(BND_PRINT),
-    arrDefC: bndCount(BND_ARRDEF),
-    coalHole: coalHoleTy.length,
-    ihPend: ihPendNodes.length,
-    opPend: opPendNodes.length,
-    calleeWrite: calleeWriteRow.length,
-    written: writtenRowsLen(),
-    dJoin: dJoinNode.length,
-    holeShapeNames: holeShapeNames.length,
-    holeShapeTys: holeShapeTys.length,
-    holeArrayDemand: holeArrayDemand.length,
-    ctnC: bndCount(BND_CTN),
-    holeMap: holeMapNames.length,
-    holeAlt: holeAltNames.length,
-    inferLet: inferLetIx.length,
-    inferRet: inferRetFn.length,
-    inferStack: inferStack.length,
-    inferTentative: inferTentative.length,
-    redun: redun.name.length,
-    rcoal: rcoal.tok.length,
-    isval: isvalTok.length,
-    tpEnv: tpEnvNames.length,
-    holeTpJoin: holeTpJoinLog.length,
-    mintFact: elabFactCount(),
+    lens: w.o,
     undo: undoOpen(),
     nodes: P.nodes.length,
     elabPin: elabPinMark(),
-    held: ceHeldCall.length,
-    rtpOpen: rtpOpenCallIx.length,
-    heldUfcs: rtpHeldUfcs.length,
-    heldRet: rtpHeldRetCall.length,
-    recCons: recConsOpCount(),
   }
 }
 
-// Truncates each family in `set` back to its length in `m`.
+// Truncates each family in `set` back to its lengths in `m`.
 export function checkRollback(m: CheckMark, set: i32) {
-  if (set & RB_TP_ENV) != 0 { tpEnvTruncate(m.tpEnv) }
-  if (set & RB_HELD) != 0 {
-    heldTruncate(m.held, m.rtpOpen, m.heldUfcs, m.heldRet)
-  }
-  if (set & RB_HOLES) != 0 {
-    holeRowsTruncate(
-      m.holeShapeNames,
-      m.holeShapeTys,
-      m.holeArrayDemand,
-      m.holeMap,
-      m.holeAlt,
-    )
-    elabFactsTruncate(m.mintFact)
-    bndTruncate(BND_CTN, m.ctnC)
-  }
-  if (set & RB_BIN) != 0 { bndTruncate(BND_BIN, m.binC) }
-  if (set & RB_ARG) != 0 { bndTruncate(BND_ARG, m.argC) }
-  if (set & RB_PRINT) != 0 {
-    // The `__array_new_default__` rows are the same per-call floor as the `print` rows.
-    bndTruncate(BND_PRINT, m.printC)
-    bndTruncate(BND_ARRDEF, m.arrDefC)
-  }
-  if (set & RB_NEST) != 0 { bndTruncate(BND_NEST, m.nestC) }
-  if (set & RB_IS) != 0 { bndTruncate(BND_IS, m.isC) }
-  if (set & RB_RET) != 0 { bndTruncate(BND_RET, m.retC) }
-  if (set & RB_LET) != 0 {
-    bndTruncate(BND_LET, m.letC)
-    // An adoption row is a delivery's, rolled back with the writes (`RB_CSTR` holds both).
-    bndTruncate(BND_ADOPT, m.adoptC)
-    bndTruncate(BND_NARROW, m.narrowC)
-  }
-  if (set & RB_BM) != 0 { bndTruncate(BND_BM, m.bmC) }
-  if (set & RB_MEM) != 0 { bndTruncate(BND_MEM, m.memC) }
-  if (set & RB_UFCS) != 0 { bndTruncate(BND_UFCS, m.ufcsC) }
-  if (set & RB_DST) != 0 { bndTruncate(BND_DST, m.dstC) }
-  if (set & RB_COAL_HOLE) != 0 {
-    coalHoleTruncate(m.coalHole)
-    ihPendTruncate(m.ihPend)
-    opPendTruncate(m.opPend)
-  }
-  if (set & RB_CALLEE_WRITE) != 0 {
-    calleeWriteTruncate(m.calleeWrite)
-    writtenRowsTruncate(m.written)
-  }
-  if (set & RB_DJOIN) != 0 { dJoinTruncate(m.dJoin, m.undo) }
-  if (set & RB_INFER_LET) != 0 { inferLetTruncate(m.inferLet) }
-  if (set & RB_INFER) != 0 {
-    inferRetTruncate(m.inferRet, m.inferStack, m.inferTentative)
-  }
-  if (set & RB_LINT) != 0 {
-    redunTruncate(m.redun)
-    rcoalTruncate(m.rcoal)
-    isvalTruncate(m.isval)
-  }
-  if (set & RB_DIAGS) != 0 {
-    while T.diags.length > m.diags { T.diags.pop() }
-    numLitNotesDropFrom(m.diags)
-    recConsOpsTruncate(m.recCons)
-  }
-  if (set & RB_NODE_BANKS) != 0 {
-    lpValTyUndo(m.undo)
-    holeTpJoinTruncate(m.holeTpJoin)
-    // The side columns a re-check writes on its template's nodes; nodes it minted keep theirs.
-    undoReplayStrColBelow(m.undo, UM_UFCS_SITE_TO, ufcsSiteTo, m.nodes)
-    isTyUndo(m.undo, m.nodes)
-    asgStoreTysUndo(m.undo, m.nodes)
-    ifValUndo(m.undo, m.nodes)
-    callDstTyUndo(m.undo, m.nodes)
-    castAtomUndo(m.undo, m.nodes)
-    elabCallDeclUndo(m.undo, m.nodes)
-    optCallRetUndo(m.undo, m.nodes)
+  const w = rbWalkNew(RBW_CUT, m.lens)
+  w.undo = m.undo
+  w.nodes = m.nodes
+  for f in RB_FAMILIES {
+    if (set & f.bit) == 0 { w.k = w.k + f.keys } else { rbVisit(f, w) }
   }
   if (set & RB_ELAB_PIN) != 0 { elabPinRollback(m.elabPin) }
   undoClose()
   return 0
 }
 
-const PRB_TABLES: string[] = [
-  "T.diags", "argCstr", "nestCstr", "calleeWriteRow", "calleeWriteGot",
-  "calleeWriteAt", "writtenRows", "isCstr", "retCstr", "letCstr", "bmCstr",
-  "memCstr", "ufcsCstr", "coalHoleTy", "coalHoleFn", "binCstr", "printCstr",
-  "arrDefCstr", "dJoinNode", "dJoinTy", "holeShapeNames", "holeShapeTys",
-  "holeArrayDemand", "ctnCstr", "holeMapNames", "holeMapTys", "holeAltNames",
-  "holeAltTys", "holeAltPreN", "holeAltTailN", "holeAltHoleIx", "inferLetIx",
-  "inferLetTy", "inferRetFn", "inferRetTy", "inferRetTyIx", "inferRetAtomCount",
-  "inferRetLogTy", "inferRetLogSeed", "inferRetLogLit", "inferRetLogNode",
-  "inferStack", "inferTentative", "tpEnvNames", "tpEnvTys", "redunSLine",
-  "redunSCol", "redunELine", "redunECol", "redunName", "redunType", "redunTok",
-  "redunRet", "rcoalLine", "rcoalCol", "rcoalEnd", "rcoalTok", "rcoalType",
-  "rcoalMsg", "rcoalWhy", "rcoalCode", "isvalLine", "isvalCol", "isvalEnd",
-  "isvalTok", "isvalName", "isvalType", "isvalLit", "isvalMsg", "nlnDiag",
-  "nlnMsg", "nlnText", "nlnDecl", "nlnUse", "nlnSlot", "nlnWant", "nlnAnn",
-  "nlnLeaf", "nlnLeafTy", "njFnStack", "cstrOwnerStack", "dJoinRelayed",
-  "efFactScope", "ihPendNodes", "opPendNodes", "ceHeldCall", "rtpOpenCallIx",
-  "rtpHeldUfcs", "rtpHeldRetCall", "dstCstr",
-]
-
-// The current length of each `PRB_TABLES` entry, in that order.
-function prbLens(): i32[] {
-  return [
-    T.diags.length,
-    bndCount(BND_ARG),
-    bndCount(BND_NEST),
-    calleeWriteRow.length,
-    calleeWriteGot.length,
-    calleeWriteAt.length,
-    writtenRowsLen(),
-    bndCount(BND_IS),
-    bndCount(BND_RET),
-    bndCount(BND_LET),
-    bndCount(BND_BM),
-    bndCount(BND_MEM),
-    bndCount(BND_UFCS),
-    coalHoleTy.length,
-    coalHoleFn.length,
-    bndCount(BND_BIN),
-    bndCount(BND_PRINT),
-    bndCount(BND_ARRDEF),
-    dJoinNode.length,
-    dJoinTy.length,
-    holeShapeNames.length,
-    holeShapeTys.length,
-    holeArrayDemand.length,
-    bndCount(BND_CTN),
-    holeMapNames.length,
-    holeMapTys.length,
-    holeAltNames.length,
-    holeAltTys.length,
-    holeAltPreN.length,
-    holeAltTailN.length,
-    holeAltHoleIx.length,
-    inferLetIx.length,
-    inferLetTy.length,
-    inferRetFn.length,
-    inferRetTy.length,
-    inferRetTyIx.length,
-    inferRetAtomCount.length,
-    inferRetLogTy.length,
-    inferRetLogSeed.length,
-    inferRetLogLit.length,
-    inferRetLogNode.length,
-    inferStack.length,
-    inferTentative.length,
-    tpEnvNames.length,
-    tpEnvTys.length,
-    redun.sLine.length,
-    redun.sCol.length,
-    redun.eLine.length,
-    redun.eCol.length,
-    redun.name.length,
-    redun.ty.length,
-    redun.tok.length,
-    rcoal.line.length,
-    rcoal.col.length,
-    rcoal.end.length,
-    rcoal.tok.length,
-    rcoal.ty.length,
-    rcoal.msg.length,
-    rcoal.why.length,
-    rcoal.code.length,
-    isvalLine.length,
-    isvalCol.length,
-    isvalEnd.length,
-    isvalTok.length,
-    isvalName.length,
-    isvalType.length,
-    isvalLit.length,
-    isvalMsg.length,
-    nlnDiag.length,
-    nlnMsg.length,
-    nlnText.length,
-    nlnDecl.length,
-    nlnUse.length,
-    nlnSlot.length,
-    nlnWant.length,
-    nlnAnn.length,
-    nlnLeaf.length,
-    nlnLeafTy.length,
-    njFnStack.length,
-    cstrOwnerStack.length,
-    dJoinRelayed.length,
-    elabFactCount(),
-    ihPendNodes.length,
-    opPendNodes.length,
-    ceHeldCall.length,
-    rtpOpenCallIx.length,
-    rtpHeldUfcs.length,
-    rtpHeldRetCall.length,
-    bndCount(BND_DST),
-  ]
+// Every column's length for the rollback assertion, in `cols` order.
+function rbLens(): i32[] {
+  const w = rbWalkNew(RBW_PROBE, __array_new__(RB_WIDTHS.i, 0))
+  for f in RB_FAMILIES {
+    const at = w.i
+    rbVisit(f, w)
+    // A walk whose columns depend on its mode would misname every later column.
+    if w.i - at != f.cols.length { __trap__() }
+  }
+  return w.o
 }
 
 // Off unless a host arms it (`probeRollbackArm`). Armed, each quiet probe marks every table's
@@ -605,7 +720,7 @@ export function quietRunDrop(r: QuietRun, set: i32, site: string) {
 
 // A probe begins: mark every table's length. Callers test `prbArmed` first.
 export function prbEnter() {
-  prbMarks.push(prbLens())
+  prbMarks.push(rbLens())
   return 0
 }
 
@@ -614,12 +729,21 @@ export function prbEnter() {
 export function prbLeave(site: string) {
   const m = prbMarks.pop() ?? []
   prbCount(site + " | ran")
-  const cur = prbLens()
+  const cur = rbLens()
   let i = 0
-  while i < cur.length && i < m.length {
-    if cur[i] > m[i] { prbCount(site + " | " + PRB_TABLES[i] + " | +") }
-    if cur[i] < m[i] { prbCount(site + " | " + PRB_TABLES[i] + " | -") }
-    i = i + 1
+  for f in RB_FAMILIES {
+    for name in f.cols {
+      prbMoved(site, name, cur, m, i)
+      i = i + 1
+    }
   }
+  return 0
+}
+
+// Counts a `site | name | +` (or `-`) row when entry `i` of `cur` differs from mark `m`.
+function prbMoved(site: string, name: string, cur: i32[], m: i32[], i: i32) {
+  if i >= m.length { return 0 }
+  if cur[i] > m[i] { prbCount(site + " | " + name + " | +") }
+  if cur[i] < m[i] { prbCount(site + " | " + name + " | -") }
   return 0
 }
