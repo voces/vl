@@ -33,7 +33,17 @@ row and a literal's rep at an instance are terms at the key like any other node'
 A call's explicit type arguments bind the type parameters of the functions its callee runs (the
 declaration its name resolves to, else the set its type carries), in their declared order, at the
 point inference binds them (`compiler/check_relate_core.vl:bindExplicitTyArgs`); a call whose
-arguments no binding took refuses them once, at `compiler/check_calls.vl:checkCallNode`.
+arguments no binding took refuses them once, at `compiler/check_calls.vl:checkCallNode`. An
+instantiation with no call (`f<A>`) is keyed in the same side table on the value it names. One
+producer binds and bound-checks them as a call does (`compiler/check_call_bounds.vl:tyArgsInstTy`,
+which `typeof f<A>` also reads), and the node's type is the instance, so every reader sees it
+(`compiler/check_calls.vl:instExprTy`). A name's instance is delivered at the name, as an annotated
+binding's is; one read through a field or element is related and carries the read's function set.
+The direct-call read of a `const` record's field, the write scan's held-function read and the
+type-argument binder's callee lookup decline an instantiation; the alias producers do not (Status
+and gaps). A lowering that replaces the name
+node moves the key with it, and a called one (`(f<A>)(x)`) is the call `f<A>(x)`
+(`compiler/lower.vl:parenNamesCollapse`).
 
 ## How it works
 
@@ -835,6 +845,15 @@ functions declare, or dropped by a call path that binds none.
 ## Status and gaps
 
 Partial.
+- Gap: an instantiation still open in a generic body (`id<U>`) is refused as a value, because the
+  alias producers (`identFnDeclOf`) alias its binding to the generic and a call would bind the
+  generic from its arguments; removed by delivering it at each body instance as a closed one is.
+  The three reads that decline an instantiation (`constRecFieldFnRead`, `cwHeldFnOf`,
+  `bindExplicitTyArgs`) are deleted with this step, once `identFnDeclOf`'s callers read the node's
+  type.
+- Gap: the alias producers also alias a module-level binding of a closed instance to its generic,
+  so a call re-infers a type parameter only the result names, and a global initializer has no
+  coercion for an instance delivered at a converting function type; removed with the step above.
 - Gap: a hole copy is minted per call of the frame building the value, not composed through a
   maker frame as a container copy is (`$al.<call>.<node>`): a maker returned through another
   un-annotated function, a value in a record field the maker builds and a lambda two levels deep

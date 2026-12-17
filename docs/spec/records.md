@@ -773,9 +773,9 @@ print(xs.length) // prints 1
 > contributes nothing. That a narrowed read fixes the type is one-way: reversing it changes what a
 > later `is` prints.
 
-> Status: a write outside an arm after an arm's demand of another type is refused (D19884). A user
+> Status: a write outside an arm after an arm's demand of another type is refused (D19888). A user
 > function called as `x.f()` on a narrowed unwritten collection is taken as a look-in, so it makes
-> no demand where `f(x)` does, and a later test's arm that only calls it is not refused (D19884).
+> no demand where `f(x)` does, and a later test's arm that only calls it is not refused (D19888).
 
 A read of an element nothing has written puts no constraint on a join that types a list:
 `xs[0] = if c { ys[0] } else { x }`, with `ys` an unwritten list, types `xs` as `xs[0] = x` does.
