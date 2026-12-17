@@ -53,9 +53,9 @@ define an instance.
   base's name, so the hole the name minted last stands for it.
   A generic read as a value is keyed where it lands: the destination function type's parameters
   bind first, then its result binds each variable no parameter bound (T8.3). One binder does it
-  (`compiler/check_relate_core.vl:bindGenAtSig`), read by the checker's value check, every key
-  reader and mono's instance key, so a value whose result alone names a variable is one instance
-  per destination result.
+  (`compiler/check_relate_core.vl:bindGenAtSig`), read by the checker's value check and the
+  elaboration's key readers, so a value whose result alone names a variable is one instance per
+  destination result. An inference hole is decided by its base, never by a result.
 - **The parent.** A key of a nested declaration that reads an open encloser's type variables has,
   on its parent chain (`ekParent`), an instance of that encloser, so its free names resolve at it;
   `compiler/emit_elab.vl:elabParentForAt` gives it from the demanding frame's chain. A call
@@ -1437,6 +1437,14 @@ template's type is not every instance's (legacy below), beside its co-producer
   `compiler/ir_fnrep.vl:memberUnitAtTy`'s lookup by equal parameter types): two keys of one
   declaration at one set of parameter types stand where one should; removed by the same one
   builder, with one key per declaration and parameter types.
+- Gap: a key reader handed no result pin (`ret` -1: `eplRebuildLeaf`, `monoBundleNamedPin`,
+  `monoCoerceListCbArg`, the `elabHeld*` readers) takes the first key at its parameters, so a
+  value whose result alone names a variable, read where its destination's result is on another
+  node, keys another instance; removed by passing every reader the result it holds and refusing
+  a pick between keys that bind such a variable apart.
+- Legacy: mono binds the destination's result a second time (`compiler/emit_mono.vl:monoInstanceForReq`,
+  `monoBindArenaFullTys`) and keys the instance on it; removed by reading those bindings from the
+  elaboration's key, by INST I2.
 - Legacy: mono binds a call's type parameters from its arguments and pins its parameters from
   them (`compiler/emit_mono.vl:monoInstantiateCallIn`); the elaboration's key overrides a binding of
   another representation and, at a value declaration's call, re-pins the parameters naming it
