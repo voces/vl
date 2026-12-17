@@ -118,14 +118,7 @@ never reaches.
   drained body is settled as an eager one is. No step after pass 2 records a reference to a pruned
   body (the getter rewrite re-records what `getSiteBank` demanded), and a demand after pass 2, by
   the settle steps, elaboration or the monomorphiser, is an internal error.
-- **Which scans skip the mask:** a syntax-only scan that runs before the check (the binder, the
-  mention graph, the type-parameter split scan, the default-value scan, the shape refusals) reads
-  every body, so a body unpruned by the drain is checked with the same facts as when it is eager.
-  A scan that reads check facts skips a pruned node (`reachFirstDeadAt` answers true for one). A
-  lint, beside `arena-scan-outside-pass` in `compiler/lint.vl`, refuses a loop bounded by
-  `P.nodes.length`, a parser side table or a declaration list (`getDecls`, `topUnannotFns`,
-  `fnDeclIx`, the operator lists) that neither reads `nodePruned` nor is on its list of
-  syntax-only scans.
+- **Which scans skip the mask:** every one; see [the live view](#the-live-view).
 - **The interface bank:** `compiler/driver.vl:wiBankWhole` banks a module only when none of its
   bodies is pruned at bank time. Keying the bank by the mask would serve a module checked for one
   importer to another whose reach differs; a module that is never banked is always re-checked, and
@@ -135,6 +128,44 @@ never reaches.
   (`pruneBodyRead`) is an internal error naming it (`compiler/driver.vl`, after `emitProgram`).
   Under `vl check`, the same test runs over every site table after the drain. Both assert the
   invariant; the one writer and its closure make it hold.
+
+## The live view
+
+**Status:** proposed (coordinator ruling, 2026-12-17: one demand registry for the scans before
+the check).
+
+**Family.** A pass that walks the arena, or every statement, costs every loaded line whether or
+not anything demands it. `import { PI } from "std:math"` costs 80.2M fuel to check against 1.8M
+without the import, and almost none of it is demanded code: the scans after the drain take about
+35% of it, the scans before the check about 37%, and indexes built during the check about 11%.
+
+**Mechanism.** The mask is a live view, and every walk goes through it. `compiler/symbols.vl`
+gives the one iterator: `liveNodeNext(ix)` steps a linear scan over a pruned body, and
+`liveKidsPush(ix, out)` pushes no children for one. `arena-scan-outside-pass` (`compiler/lint.vl`)
+refuses a loop bounded by `P.nodes.length`, a parser side table or a declaration list that does
+not step through the iterator; the list of syntax-only scans is deleted. A pass then takes one of
+two forms:
+1. **After the drain** (elaboration and its scans, the place-signature pins, the function tag,
+   the record pending runs): it skips pruned bodies and keeps nothing else. A body still pruned
+   after the drain is never read again, which the pruned-body guard already asserts.
+2. **Before or during the check** (the rewrite, `lowerResolved`, the shape scans, the binder, the
+   match hoist, the unconsumed scan, the write-scan index, the destination binds): its
+   whole-arena run skips pruned bodies, and its per-body work is one entry in the demand
+   registry, `lazyOnDemand(fn)` in `compiler/lazy_check.vl`. `lazyDemand` runs every entry on
+   the body it releases, before the body is queued. The registry is the only place a pass
+   states per-body work: no pass keeps its own pruned branch.
+
+**Invariant.** A demanded body is checked with the facts an eager one has: each form-2 pass has
+run over it before its check, and each form-1 pass reads only bodies the check demanded.
+
+**Chosen limits.**
+- The iterator costs a program that demands everything one mask test per node; that cost is
+  measured on the L2 self-compile at each step.
+- A form-2 pass whose result is whole-program, not per-body, re-runs from the registry entry over
+  what the released body adds.
+
+**Steps.** S1: form 1 and the lint. S2: the registry and form 2. S3: measure the `PI` probe, a
+`std:io` batch and the L2 self-compile; the capability probes do not move.
 
 ## Open questions
 
