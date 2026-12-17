@@ -16,6 +16,7 @@ import {
   Node,
   NullLit,
   P,
+  Param,
   Program,
   RetStmt,
   Spread,
@@ -29,7 +30,7 @@ import { parenPeelIx } from "./check_places"
 import { builtinMethodRunsArgs, callArgPlaces } from "./check_callee"
 import { elabFnSetOf } from "./check_elab_cap"
 import { substTyDeep } from "./check_relate_core"
-import { tyToStr } from "./check_types"
+import { tyEq } from "./check_types"
 import { nodeTyIxOf } from "./check_node_tys"
 import { fnStmts } from "./emit_state"
 import { nonNullTy } from "./tyquery"
@@ -65,7 +66,6 @@ let feMoved: {[i32]: boolean} = Map()
 let feResult: {[i32]: boolean} = Map()
 // Each result place's type, class root and decided rep.
 let feResultTy: {[i32]: i32} = Map()
-let feResultRoot: {[i32]: string} = Map()
 let feResultRep: {[i32]: string} = Map()
 // The decision's union over places and the places made external.
 // The decision's places, one union with the IR walk's and the composition's kind
@@ -80,6 +80,29 @@ let feFrameParams: i32[] = []
 let feSlotTy: {[i32]: i32} = Map()
 // Each parameter place that holds functions only at its slots.
 let feContPk: {[string]: boolean} = Map()
+// The decided classes, by id: each one's union root, signature, members, capture, escape, each
+// place's own member set, and rep; and the classes of each union root, parameter, result, slot.
+let feClsRoot: i32[] = []
+let feClsTy: i32[] = []
+let feClsMembers: i32[][] = []
+let feClsCaps: boolean[] = []
+let feClsExt: boolean[] = []
+let feClsOwnSets: {[i32]: i32[][]} = Map()
+let feClsRep: string[] = []
+let feClsCalled: {[i32]: boolean} = Map()
+// Each place the walk saw called through.
+let feCalledP: {[i32]: boolean} = Map()
+// Why each place, union root and class is external, for the census.
+let feExtWhy: {[i32]: string} = Map()
+let feExtWhyRoot: {[i32]: string} = Map()
+let feClsWhy: {[i32]: string} = Map()
+// Each declared function moved into a place, and each id-pinned class's tagged binding type.
+let feRootCls: {[i32]: i32[]} = Map()
+let feClassOfPk: {[string]: i32} = Map()
+let feResultClass: {[i32]: i32} = Map()
+let feSlotClass: {[i32]: i32} = Map()
+// The first signature each place is called at, per frame-independent place name.
+let feCallSig: {[string]: i32[]} = Map()
 // Each place a slot producer wrote as a call's argument would (`fnrepEarlyMoveSlot`).
 let feWrittenP: {[i32]: boolean} = Map()
 let feSlotWritten: {[i32]: boolean} = Map()
@@ -97,13 +120,29 @@ export function fnrepEarlyReset() {
   feMoved = Map()
   feResult = Map()
   feResultTy = Map()
-  feResultRoot = Map()
   feResultRep = Map()
   fePc = pcNew()
   feNameP = Map()
   feExt = Map()
   feSlotTy = Map()
   feContPk = Map()
+  feClsRoot = []
+  feClsTy = []
+  feClsMembers = []
+  feClsCaps = []
+  feClsExt = []
+  feClsOwnSets = Map()
+  feClsRep = []
+  feClsCalled = Map()
+  feCalledP = Map()
+  feExtWhy = Map()
+  feExtWhyRoot = Map()
+  feClsWhy = Map()
+  feRootCls = Map()
+  feClassOfPk = Map()
+  feResultClass = Map()
+  feSlotClass = Map()
+  feCallSig = Map()
   feWrittenP = Map()
   feSlotWritten = Map()
   feSlotRep = Map()
@@ -125,6 +164,102 @@ function declCaptures(d: i32): boolean {
   return false
 }
 
+// The class of place `p` holding values of type `ty`: within `p`'s union, one class per signature
+// (`tyEq`, sets aside), made on first ask; its members, capture and own member sets accrue.
+function earlyClassFor(p: i32, ty: i32): i32 {
+  const t = nonNullTy(ty)
+  const r = pcFind(fePc, p)
+  let c = -1
+  for x in feRootCls[r] ?? [] {
+    if c < 0 && tyEq(feClsTy[x], t) { c = x }
+  }
+  if c < 0 {
+    c = feClsMembers.length
+    feClsRoot.push(r)
+    feClsTy.push(t)
+    feClsMembers.push([])
+    feClsCaps.push(false)
+    feClsExt.push(false)
+    const cs = feRootCls[r] ?? []
+    cs.push(c)
+    feRootCls[r] = cs
+  }
+  const own = elabFnSetOf(t)
+  const ms = feClsMembers[c]
+  for m in own {
+    if !i32ListHas(ms, m) {
+      ms.push(m)
+      if declCaptures(m) { feClsCaps[c] = true }
+    }
+  }
+  const sets = feClsOwnSets[c] ?? []
+  sets.push(own)
+  feClsOwnSets[c] = sets
+  return c
+}
+
+// Why parameter `i` of instance `k` is decided closure: its class's external reason, or capture.
+function earlyClosureWhy(k: i32, i: i32): string {
+  const c = earlyClassOf(k, i)
+  if c < 0 { return "no-class" }
+  const w = feClsWhy[c] ?? ""
+  if w != "" { return w }
+  if feClsCalled[c] ?? false { return "called" }
+  return if c < feClsCaps.length && feClsCaps[c] { "capture" } else { "other" }
+}
+
+// Makes place `p` external for reason `why`, kept for the census.
+function earlyExtAt(p: i32, why: string) {
+  feExt[p] = true
+  if !feExtWhy.has(p) { feExtWhy[p] = why }
+  return 0
+}
+
+// Marks class `c` external for reason `why`.
+function clsExtWhy(c: i32, why: string) {
+  clsExtSet(c)
+  if (feClsWhy[c] ?? "") == "" { feClsWhy[c] = why }
+  return 0
+}
+
+// Marks class `c` external; a class id out of range marks nothing.
+function clsExtSet(c: i32) {
+  if c >= 0 && c < feClsExt.length { feClsExt[c] = true }
+  return 0
+}
+
+// Class `c`'s rep, or "" for an id out of range.
+function clsRep(c: i32): string {
+  return if c >= 0 && c < feClsRep.length { feClsRep[c] } else { "" }
+}
+
+// Class `c`'s members, or none for an id out of range.
+function clsMembers(c: i32): i32[] {
+  const none: i32[] = []
+  return if c >= 0 && c < feClsMembers.length { feClsMembers[c] } else { none }
+}
+
+// Whether `a` and `b` hold the same members, in any order.
+function i32ListSame(a: i32[], b: i32[]): boolean {
+  if a.length != b.length { return false }
+  for x in a {
+    if !i32ListHas(b, x) { return false }
+  }
+  return true
+}
+
+// Whether instances `a` and `b` of one declaration take every parameter at one type (`tyEq`).
+function earlySameSig(a: i32, b: i32): boolean {
+  const dn = if a >= 0 { nodeAt(ekDecl[a]) } else { null }
+  if !(dn is FuncDecl) || b < 0 { return false }
+  for p in dn.fnParams {
+    const ta = nonNullTy(substTyDeep(nodeTyIxOf(p), ekNames[a], ekTys[a]))
+    const tb = nonNullTy(substTyDeep(nodeTyIxOf(p), ekNames[b], ekTys[b]))
+    if !tyEq(ta, tb) { return false }
+  }
+  return true
+}
+
 // The place named `name`, made on first use.
 function earlyP(name: string): i32 {
   const got = feNameP[name] ?? -1
@@ -133,9 +268,6 @@ function earlyP(name: string): i32 {
   feNameP[name] = p
   return p
 }
-
-// The class root of place `p`, as a class key.
-function earlyRootOf(p: i32): string { return i32ToStr(pcFind(fePc, p)) }
 
 // Makes places `a` and `b` one class.
 function earlyJoin(a: i32, b: i32) {
@@ -148,8 +280,8 @@ function earlyJoin(a: i32, b: i32) {
 // own instances, in shadow: each call in an instance's body unites the places of the arguments it
 // hands on whole with the parameters of each instance it reaches (`instCallReachFull`).
 export function fnrepDecideEarly(rootIx: i32): i32 {
-  if gFnrepShadow != 1 { return 0 }
   fnrepEarlyReset()
+  if gFnrepShadow != 1 { return 0 }
   feInDecision = true
   const written: {[string]: boolean} = Map()
   // Each instance's function-typed parameter places, `k|i`, at its solved type.
@@ -188,6 +320,24 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
     }
     k = k + 1
   }
+  // A call through an id reaches a member's instance at the call's signature, so every instance of
+  // one declaration at one signature (`tyEq`, each parameter's solved type) holds each parameter
+  // as one class.
+  const sigPk: {[string]: string[]} = Map()
+  for pk, _pt in pty {
+    const kk = pkK[pk] ?? -1
+    const dk = i32ToStr(ekDecl[kk]) + "|" + i32ToStr(pkI[pk] ?? -1)
+    const seen = sigPk[dk] ?? []
+    let joined = false
+    for o in seen {
+      if !joined && earlySameSig(kk, pkK[o] ?? -1) {
+        earlyJoin(earlyP(o), earlyP(pk))
+        joined = true
+      }
+    }
+    if !joined { seen.push(pk) }
+    sigPk[dk] = seen
+  }
   // The module scope is the frame with no key; each instance's body is its own frame.
   const rn = if rootIx >= 0 && rootIx < P.nodes.length { nodeAt(rootIx) } else { null }
   const noParams: i32[] = []
@@ -202,91 +352,70 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
     }
     k = k + 1
   }
-  const members: {[string]: i32[]} = Map()
-  const caps: {[string]: boolean} = Map()
-  const extR: {[string]: boolean} = Map()
-  const rootOf: {[string]: string} = Map()
   // A place made external makes its whole class external, locals included.
-  const extRoot: {[string]: boolean} = Map()
-  for e, _on in feExt { extRoot[earlyRootOf(e)] = true }
+  const extRoot: {[i32]: boolean} = Map()
+  for e, _on in feExt {
+    extRoot[pcFind(fePc, e)] = true
+    if !feExtWhyRoot.has(pcFind(fePc, e)) {
+      feExtWhyRoot[pcFind(fePc, e)] = feExtWhy[e] ?? ""
+    }
+  }
   for pk, pt in pty {
-    // A class holds one signature: places meeting at two keep two classes.
-    const r = earlyRootOf(earlyP(pk)) + "@" + tyToStr(nonNullTy(pt))
-    rootOf[pk] = r
+    const c = earlyClassFor(earlyP(pk), pt)
+    feClassOfPk[pk] = c
     if !(written[pk] ?? false) && !(feWrittenP[earlyP(pk)] ?? false) {
       feUnreached.push(pkK[pk] ?? -1)
-      extR[r] = true
+      clsExtWhy(c, "unreached")
     }
-    if extRoot[earlyRootOf(earlyP(pk))] ?? false { extR[r] = true }
-    const cur = members[r] ?? []
-    for m in elabFnSetOf(nonNullTy(pt)) {
-      if !i32ListHas(cur, m) {
-        cur.push(m)
-        if declCaptures(m) { caps[r] = true }
-      }
-    }
-    members[r] = cur
   }
-  // Each result place's class: its own members and whatever it is united with.
   for rk, rt in feResultTy {
-    const rp = earlyP("R" + i32ToStr(rk))
-    const r = earlyRootOf(rp) + "@" + tyToStr(nonNullTy(rt))
-    if extRoot[earlyRootOf(rp)] ?? false { extR[r] = true }
-    const cur = members[r] ?? []
-    for m in elabFnSetOf(nonNullTy(rt)) {
-      if !i32ListHas(cur, m) {
-        cur.push(m)
-        if declCaptures(m) { caps[r] = true }
-      }
-    }
-    members[r] = cur
-    feResultRoot[rk] = r
+    feResultClass[rk] = earlyClassFor(earlyP("R" + i32ToStr(rk)), rt)
   }
-  for rk, r in feResultRoot {
-    feResultRep[rk] = fnrepRepOf(
-      (members[r] ?? []).length,
-      caps[r] ?? false,
-      extR[r] ?? false,
-    )
-  }
-  // Each typed slot place's class, by the parameter rule.
-  const slotRoot: {[i32]: string} = Map()
   for sp, st in feSlotTy {
-    const r = earlyRootOf(sp) + "@" + tyToStr(nonNullTy(st))
-    if extRoot[earlyRootOf(sp)] ?? false { extR[r] = true }
+    const c = earlyClassFor(sp, st)
+    feSlotClass[sp] = c
     // A slot no move writes may be written where the decision cannot see (a host, a copy).
     if !(feSlotWritten[sp] ?? false) {
       feWhy.push("fnrep early external slot-unwritten")
-      extR[r] = true
+      clsExtWhy(c, "slot-unwritten")
     }
-    const cur = members[r] ?? []
-    for m in elabFnSetOf(nonNullTy(st)) {
-      if !i32ListHas(cur, m) {
-        cur.push(m)
-        if declCaptures(m) { caps[r] = true }
+  }
+  // A class whose places hold different member sets ranges over members some instance's key does
+  // not name: it is external.
+  for c, own in feClsOwnSets {
+    for o in own {
+      if !i32ListSame(o, clsMembers(c)) {
+        feWhy.push("fnrep early external open-entries-differ")
+        clsExtWhy(c, "open-entries-differ")
       }
     }
-    members[r] = cur
-    slotRoot[sp] = r
   }
-  for sp, r in slotRoot {
-    feSlotRep[sp] = fnrepRepOf(
-      (members[r] ?? []).length,
-      caps[r] ?? false,
-      extR[r] ?? false,
+  // Every class of a union some place of which is called through is called.
+  const calledRoot: {[i32]: boolean} = Map()
+  for cpl, _on in feCalledP { calledRoot[pcFind(fePc, cpl)] = true }
+  let ci = 0
+  while ci < feClsMembers.length {
+    if calledRoot[feClsRoot[ci]] ?? false { feClsCalled[ci] = true }
+    if extRoot[feClsRoot[ci]] ?? false {
+      feClsExt[ci] = true
+      if (feClsWhy[ci] ?? "") == "" {
+        feClsWhy[ci] = feExtWhyRoot[feClsRoot[ci]] ?? ""
+      }
+    }
+    feClsRep.push(
+      fnrepRepOf(feClsMembers[ci].length, feClsCaps[ci], feClsExt[ci]),
     )
+    ci = ci + 1
   }
-  for pk, r in rootOf {
+  for rk, c in feResultClass { feResultRep[rk] = clsRep(c) }
+  for sp, c in feSlotClass { feSlotRep[sp] = clsRep(c) }
+  for pk, c in feClassOfPk {
     feComposed = feComposed + 1
-    feRep[pk] = fnrepRepOf(
-      (members[r] ?? []).length,
-      caps[r] ?? false,
-      extR[r] ?? false,
-    )
+    feRep[pk] = clsRep(c)
     const kk = pkK[pk] ?? -1
     const ii = pkI[pk] ?? -1
     const dn = if kk >= 0 { nodeAt(ekDecl[kk]) } else { null }
-    if (members[r] ?? []).length > 1
+    if clsMembers(c).length > 1
       && dn is FuncDecl
       && ii >= 0
       && ii < dn.fnParams.length
@@ -353,6 +482,19 @@ export function fnrepEarlyMoveSlot(p: i32, s: i32) {
   return 0
 }
 
+// The class of parameter `i` of instance `k`: an id stable within one compile; -1 for none.
+function earlyClassOf(k: i32, i: i32): i32 {
+  return feClassOfPk[i32ToStr(k) + "|" + i32ToStr(i)] ?? -1
+}
+
+// The rep decided for parameter `i` of instance `k`; "" where the decision holds none.
+// A called class reads as closure until its dispatch arms are built from it (FNREP R4-6 step 3).
+function fnrepEarlyParamRep(k: i32, i: i32): string {
+  const c = earlyClassOf(k, i)
+  if c >= 0 && (feClsCalled[c] ?? false) { return "closure" }
+  return feRep[i32ToStr(k) + "|" + i32ToStr(i)] ?? ""
+}
+
 // Makes places `a` and `b` one class, their slots of one name merged (`pcJoin`).
 export function fnrepEarlyUnite(a: i32, b: i32) {
   if earlyInPhase() { earlyJoin(a, b) }
@@ -363,7 +505,7 @@ export function fnrepEarlyUnite(a: i32, b: i32) {
 export function fnrepEarlyExternal(p: i32, why: string) {
   if !earlyInPhase() { return 0 }
   feWhy.push("fnrep early external " + why)
-  feExt[p] = true
+  earlyExtAt(p, why)
   return 0
 }
 
@@ -489,6 +631,35 @@ function earlyFrame(
         }
       }
       feMoved[parenPeelIx(xn.callFn)] = true
+      // A place called at two signatures holds a bundle, not one id: its class is external.
+      const cp = earlyPlaceOf(parenPeelIx(xn.callFn), params, k)
+      // A place called through dispatches over arms the check built: its class is called.
+      if cp != "" { feCalledP[earlyP(cp)] = true }
+      const sp = fnrepEarlySlotReadHook(parenPeelIx(xn.callFn), k)
+      if sp >= 0 { feCalledP[sp] = true }
+      if cp != "" {
+        const sig: i32[] = []
+        for a in xn.callArgs {
+          const at = nodeTyIxOf(a)
+          sig.push(
+            nonNullTy(
+              if k >= 0 && at >= 0 { substTyDeep(at, ekNames[k], ekTys[k]) } else { at },
+            ),
+          )
+        }
+        const had = feCallSig[cp] ?? sig
+        feCallSig[cp] = had
+        let same = had.length == sig.length
+        let q = 0
+        while same && q < sig.length {
+          if !tyEq(had[q], sig[q]) { same = false }
+          q = q + 1
+        }
+        if !same {
+          feWhy.push("fnrep early external two-signatures")
+          earlyExtAt(earlyP(cp), "two-signatures")
+        }
+      }
       // The arguments a reached instance's parameters take, a method call's receiver first; a
       // call no instance reaches in full hands its arguments where no decision follows them.
       for k2 in instCallReachFull(x, k) {
@@ -506,7 +677,7 @@ function earlyFrame(
             written[pk2] = true
             if spread {
               feWhy.push("fnrep early external spread")
-              feExt[earlyP(pk2)] = true
+              earlyExtAt(earlyP(pk2), "spread")
             } else {
               earlyMove(earlyP(pk2), args[a], params, k)
             }
@@ -526,9 +697,9 @@ function earlyFrame(
       if all.length > 0 {
         feWhy.push("fnrep early external escape")
         if strListHas(all, own) {
-          feExt[earlyP(own)] = true
+          earlyExtAt(earlyP(own), "escape")
         } else {
-          for e in all { feExt[earlyP(e)] = true }
+          for e in all { earlyExtAt(earlyP(e), "escape") }
         }
       }
     }
@@ -545,7 +716,7 @@ function earlyResultsEscape(x: i32, k: i32) {
   for k2 in instCallReachFull(x, k) {
     if feResult[k2] ?? false {
       feWhy.push("fnrep early external result-escape")
-      feExt[earlyP("R" + i32ToStr(k2))] = true
+      earlyExtAt(earlyP("R" + i32ToStr(k2)), "result-escape")
     }
   }
   return 0
@@ -602,7 +773,7 @@ function earlyMove(pk: i32, v0: i32, params: i32[], k: i32) {
   // Every other kind of node (a literal, a field or element read, an operator) is a move no rule
   // follows: its place is external.
   feWhy.push("fnrep early external other-move " + earlyKindOf(vn))
-  feExt[pk] = true
+  earlyExtAt(pk, "other-move " + earlyKindOf(vn))
   return 0
 }
 
@@ -630,16 +801,27 @@ export function fnrepEarlyCensus(): string[] {
     const fd = if k >= 0 { nodeAt(fnStmts[ci]) } else { null }
     let i = 0
     while fd is FuncDecl && i < fd.fnParams.length {
-      const pt = nonNullTy(nodeTyIxOf(fd.fnParams[i]))
-      const rep = feRep[i32ToStr(k) + "|" + i32ToStr(i)] ?? ""
+      // Mono pins a parameter on its annotation node; the parameter node keeps the declared type.
+      const pn = nodeAt(fd.fnParams[i])
+      const pt = nonNullTy(
+        if pn is Param && pn.parType >= 0 { nodeTyIxOf(pn.parType) } else { nodeTyIxOf(fd.fnParams[i]) },
+      )
+      const rep = fnrepEarlyParamRep(k, i)
       if rep != "" || pt >= 0 && elabFnSetOf(pt).length > 0 {
         const tag = pt >= 0 && (fnTagTyIsTagged(pt) || fnrepTyIsId(pt))
         const ids = rep == "direct" || rep == "tag"
+        // The elaboration's binding of the parameter, before mono pins it.
+        const dd = if k >= 0 { nodeAt(ekDecl[k]) } else { null }
+        const bt = if dd is FuncDecl && i < dd.fnParams.length { nonNullTy(substTyDeep(nodeTyIxOf(dd.fnParams[i]), ekNames[k], ekTys[k])) } else { -1 }
+        const bind = (if bt >= 0 && fnTagTyIsTagged(bt) { " bind=tag" } else { " bind=closure" })
+          + (if rep == "closure" { " why=" + earlyClosureWhy(k, i) } else { "" })
+          + (if k >= 0 && fnStmts[ci] == ekDecl[k] { " site=inplace" } else { " site=clone" })
         out.push(
           if rep == "" { "fnrep early mono unseen" } else if ids == tag { "fnrep early mono agrees" } else { "fnrep early mono differs early="
             + rep
             + " mono="
-            + (if tag { "tag" } else { "closure" }) },
+            + (if tag { "tag" } else { "closure" })
+            + bind },
         )
       }
       i = i + 1
