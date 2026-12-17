@@ -136,6 +136,47 @@ never reaches.
   Under `vl check`, the same test runs over every site table after the drain. Both assert the
   invariant; the one writer and its closure make it hold.
 
+## Proposed: demand by union instance
+
+**Family.** A call that hands a union parameter one exact member checks, demands and emits the
+arms that member cannot reach: `toString(n)` with `n: i32` checks and emits `std:fmt`'s float
+renderers (check 142.3M, build 265.9M guest fuel, against 89.3M and 97.0M for a string hole).
+The same holds for every non-generic function with such a parameter, not only `toString`.
+
+**What exists.** `compiler/check_union_inst.vl` already copies such a callee per member
+([inst](../inst/README.md), the `$rep.<i>` key). The judgement covers a parameter that is annotated,
+tag-tested and never written; a callee of at most `UNION_INST_CAP` nodes; and a prim union whose arms
+store their members. A member copy's re-check folds the tests it decides (`inst_live.vl`), and
+`elabShapeDeadAt` skips the dead arm's calls. Two gaps keep the arms alive:
+
+1. The judgement runs only at emit. Pass 2 checks the template body with every arm open, and the
+   one writer demands each arm's callees.
+2. `dfeScan` (`emit_sections.vl`) and the reach walk a kept slot's whole subtree, dead arms
+   included, so the member copy keeps `renderF64` by name.
+
+**Mechanism: one judgement, read by the demand and the emit.**
+
+1. The judgement moves from emit to the call's check, made once per call and banked. The callee
+   half (the annotation, the tag test, no write, the cap) is decided when the callee is demanded.
+   The call half is decided as the call is checked (pass 2 or the drain). Emit reads the bank
+   (`unionInstNote` becomes its reader) and never decides again.
+2. A site under an arm that tests a candidate parameter records its reference keyed by the arm,
+   not at once (`siteDeclRecord`'s writer, `lazyDemandAt`). The arm's verdict per member is the
+   one `isVerdictAt` gives the re-check. A checked call releases what it needs. An instanced call
+   releases the arms its member reaches. Any other use of the callee releases every arm: a
+   non-member argument, a function value, or a call the bank declines.
+3. The emit's reach skips a node that `elabShapeDeadAt` marks dead at the slot's key. A candidate
+   whose every call is instanced has no template slot.
+
+The template path then needs nothing of its own: a hole keeps its `toString` call and is instanced
+like any other call. **Invariant kept:** emit reaches only a site the check released, because both
+read one banked judgement. A divergence is the existing internal error on a pruned body's read.
+
+**Open for review.** Two inputs to the call half are emit-time rep facts: `armsStoreMembers` and
+`recArgRepOf`'s argument note. Either the call half is decided from the type alone for a union of
+value primitives, or the bank is filled at the end of pass 2, before the last drain, when those
+reps can be asked. The second costs a fixpoint with the drain.
+
 ## Open questions
 
 - **Not loading a module** whose exports only unreached bodies use is a second step. It applies
