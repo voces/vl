@@ -221,7 +221,8 @@ function globalInitPrePass(lets: i32[]) {
   if lets.length == 0 { return 0 }
   const r = quietRunOpen()
   for li in lets {
-    const ln = nodeAt(li)
+    // A pruned initialiser is read only once a demand unprunes it (lazy-check.md).
+    const ln = if declBodyPruned(li) { null } else { nodeAt(li) }
     // A lambda with an un-annotated parameter is marked first, as pass 2 marks it, so its
     // parameters type as inference holes rather than being fixed here (D4019).
     if ln is LetDecl && ln.letInit >= 0 && ln.letInit < P.nodes.length {
@@ -405,9 +406,15 @@ export function checkProgramNode(n: Program) {
   }
   // The drain: each body a demand unpruned after pass 2 skipped it is checked now, loudly; a
   // drained body may demand more.
+  const stmtIx: {[i32]: i32} = Map()
+  let sx = 0
+  while sx < stmts.length {
+    stmtIx[stmts[sx]] = sx
+    sx = sx + 1
+  }
   let dr = lazyDrainNext()
   while dr >= 0 {
-    const k = stmtAt[dr] ?? -1
+    const k = stmtIx[dr] ?? -1
     if k >= 0 {
       done[k] = false
       progCheckCalleeFirst(stmts, k, stmtAt, onCycle, done, false)
@@ -450,16 +457,18 @@ function progCheckCalleeFirst(
   eagerIn: boolean,
 ) {
   done[j] = true
-  // A pruned function's signature is resolved, with no type on its statement, and its body
-  // skipped; a demand queues it, and the drain checks it.
+  // A pruned declaration's body or initialiser is skipped, a function's signature resolved; a
+  // demand queues it, and the drain checks it.
   const pd = nodeAt(stmts[j])
-  if pd is FuncDecl && declBodyPruned(stmts[j]) {
-    fnDeclResolveSig(pd, stmts[j])
-    // Its statement is typed at its hoisted signature, every pass alike (one mask per compile), so
-    // a reader of the declaration's type (completion, the width-slot snapshot) sees one type.
-    // A peek: reading the binding through `layerTyOf` would settle, so check, the pruned body.
-    const sig = layerTyPeek(stmts[j])
-    if sig >= 0 { nodeTySet(stmts[j], sig) }
+  if declBodyPruned(stmts[j]) {
+    if pd is FuncDecl {
+      fnDeclResolveSig(pd, stmts[j])
+      // Its statement is typed at its hoisted signature, every pass alike (one mask per
+      // compile), so a reader of the declaration's type (completion, the width-slot snapshot)
+      // sees one type. A peek: a read through `layerTyOf` would settle, so check, the body.
+      const sig = layerTyPeek(stmts[j])
+      if sig >= 0 { nodeTySet(stmts[j], sig) }
+    }
     return lazySkipNote(stmts[j])
   }
   const eager = eagerIn || !(nodeAt(stmts[j]) is FuncDecl)
