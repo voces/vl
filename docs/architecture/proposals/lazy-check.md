@@ -19,7 +19,8 @@ set its scope and ruled on-demand checking the design.
 dependency code it reads. [D2.4](../../spec/diagnostics.md#d2-4) is unchanged: what the check
 accepts builds and runs.
 
-**Invariant.** No check fact and no emitted function is derived from a pruned body, and a body
+**Invariant.** No check fact and no emitted function or global is derived from a pruned body or
+initialiser, and a body
 stays pruned only while no kept site's reference, in any table that maps a site to a declaration,
 names its declaration.
 
@@ -49,7 +50,8 @@ never reaches.
 
 ## Interface
 
-- **The mask:** `nodesPrune` in `compiler/symbols.vl` marks every node of a function body; `nodePruned(ix)`
+- **The mask:** `nodesPrune` in `compiler/symbols.vl` marks every node of a function's body or a
+  global's initialiser (`prunableOf`); `nodePruned(ix)`
   answers it, following a minted node to the node it was copied from, and `nodeUnprune(body)`
   clears one body. Pass 2 still resolves a pruned function's signature (`fnDeclResolveSig`), so every fact a
   signature carries, such as the union rows the emitter mints from a parameter or return
@@ -57,7 +59,12 @@ never reaches.
 - **The starting set (an optimisation):** before the check, `compiler/driver.vl:modCompile` runs
   `compiler/emit_reach_first.vl:reachFirstCompute` over the merged program, reading only the parse
   tree. Its roots are every statement of an eager module and every top-level statement of a lazy
-  one that is not a function declaration. A lazy function body it does not reach is pruned. It has
+  one but a function declaration and a literal global: one whose initialiser holds only literals,
+  at a scalar or a list of scalars (`global_reach.vl:rfDroppableGlobal`, asked before the check).
+  Running such an initialiser is unobservable, so leaving it to its readers keeps
+  [modules.md M6.1](../../spec/modules.md#m6-1); an initialiser with an operator stays a root,
+  since a declared operator may run code. A lazy body or literal initialiser it does not reach is
+  pruned, and a pruned global is never built. It has
   no arm for a reference the checker picks; a miss costs time, never correctness.
 - **One writer of site references:** every table that maps a site to a declaration is written
   through `siteDeclRecord(site, decl)`: the binder's and the checker's `identSet`, `identFromDecl`
