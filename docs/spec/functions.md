@@ -235,8 +235,10 @@ value. They fix that function's declared type parameters in its declared order, 
 would have. A parameter left un-annotated ([T9.5](#t9-5)) is no declared type parameter and takes
 none. A `<…>` run is read as type arguments when it closes with `>` directly followed by `(`;
 otherwise `<` is a comparison. A callee whose type is a concrete function, or a built-in method,
-is refused, naming that it is not generic. So is a callee that may hold functions declaring
-different type-parameter lists ([T9.14](#t9-14)), since its arguments have no one order.
+is refused, naming that it is not generic. So is a callee whose functions at the call, as flow
+narrows them ([narrowing.md §N4.1](narrowing.md#n4-1)), declare different type-parameter lists,
+since its arguments have no one order; the call's result is still typed by the whole set
+([T9.14](#t9-14)).
 
 ```vl
 function id<T>(x: T): T { return x }
@@ -266,7 +268,9 @@ two(o.n < b, d > (d)) // refused: wrong number of arguments: expected 2, got 1
 > only on a path or a method name, and Rust, Kotlin and Swift have no generic function values, so
 > VL follows TypeScript, its parse rule included. This is a one-way door: `o.n < b, d > (d)` in a
 > call's arguments now reads as type arguments and is refused where it was two comparisons;
-> parenthesise a comparison, `(o.n < b)`.
+> parenthesise a comparison, `(o.n < b)`. The type arguments name the parameters of the function
+> that runs, so their order follows flow, while the result's type, which must hold for every
+> function the callee may run, does not.
 
 <a id="t9-2"></a>**T9.2** A bound `<T: { n: i32 }>` admits only a type with a stored field `n: i32`.
 
