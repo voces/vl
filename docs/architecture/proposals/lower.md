@@ -73,11 +73,12 @@ record in a working slot or a column keyed by node.
 
 ## Status and gaps
 
-- Step 1 is built: `lowerResolved` (`compiler/lower.vl`) runs the head passes from one census
-  walk. The record-field hoist's slots include the edit log's since the census, a reader that
-  goes when the hoists move into `lowerSyntax`. Paren names, tail blocks, type-argument lambdas
-  and shape declarations write a fresh record in the slot. The match hoists still move a record to a new index (`hmsBindMatchInPlace`,
-  `hmsBindOptCallInPlace`) and share literal records (`hmsCopyLeaf`); step 3 replaces them.
+- Step 1 is built: `lowerResolved` (`compiler/lower.vl`) runs the head passes from one census walk.
+  The record-field hoist's slots include the edit log's since the census, a reader that goes when
+  the hoists move into `lowerSyntax`. Paren names, tail blocks, type-argument lambdas and shape
+  declarations write a fresh record in the slot. The match hoists still move a record to a new index
+  (`hmsBindMatchInPlace`, `hmsBindOptCallInPlace`) and share literal records (`hmsCopyLeaf`); step 3
+  replaces them.
 - The parser still desugars, and the rename, `const_lets` and the checker's in-walk rewrites
   still change records in place, some through fields that `arenaSetNode` never sees.
 - The emitter (`emit_rewrite.vl`) and mono still rewrite the working tree during emit, and some of
