@@ -330,6 +330,58 @@ export function printImports(sink, trap = (reason) => console.error(reason), wri
   };
 }
 
+/**
+ * `std:io`'s write import, reading the bytes from `memory()`; fd 1 and 2 go to `write`, any other
+ * answers -8 (EBADF) with nothing written. `loadVl` and `ioImports` both use it.
+ * @param {(stream: number, bytes: Uint8Array) => void} write
+ * @param {() => WebAssembly.Memory} memory
+ * @returns {(fd: number, addr: number, len: number) => number}
+ */
+export function ioWriteImport(write, memory) {
+  return (fd, addr, len) => {
+    if (fd !== 1 && fd !== 2) return -8;
+    write(fd, new Uint8Array(memory().buffer, addr, len).slice());
+    return 0;
+  };
+}
+
+/**
+ * The `std:io` imports for a module instantiated by hand: spread `imports` next to
+ * `printImports`' rows. `bind(instance)` teaches it the module's memory and `finish(instance)`
+ * sends the bytes the module still holds in its IO window. A write made while the start function
+ * runs inside `new WebAssembly.Instance` finds no memory and throws; a program that writes
+ * before it ends (a switch between stdout and stderr, a long output) is built with `deferStart`,
+ * bound, then started.
+ * @param {(stream: number, bytes: Uint8Array) => void} write
+ * @returns {{ imports: Record<string, Function>, bind: (instance: WebAssembly.Instance) => void, finish: (instance: WebAssembly.Instance) => void }}
+ */
+export function ioImports(write) {
+  /** @type {WebAssembly.Instance | null} */
+  let inst = null;
+  const memory = () => {
+    const m = inst?.exports.memory;
+    if (!(m instanceof WebAssembly.Memory)) throw new VlLoadError("the module's memory is not reachable before `bind`");
+    return m;
+  };
+  const send = ioWriteImport(write, memory);
+  return {
+    imports: { __io_write__: send, __io_read__: () => 0, __io_terminal__: () => 0 },
+    bind(instance) {
+      inst = instance;
+    },
+    finish(instance) {
+      inst = instance;
+      const g = instance.exports.__vl_io_window__;
+      if (!(g instanceof WebAssembly.Global) || !g.value) return;
+      const dv = new DataView(memory().buffer);
+      const n = dv.getInt32(g.value, true);
+      if (n <= 0) return;
+      send(dv.getInt32(g.value + 4, true), g.value + 8, n);
+      dv.setInt32(g.value, 0, true);
+    },
+  };
+}
+
 // ── crossing ─────────────────────────────────────────────────────────────────
 
 /**
@@ -476,12 +528,7 @@ export async function load(source, options = {}) {
     },
     write,
   );
-  /** @param {number} fd @param {number} addr @param {number} len */
-  const ioWrite = (fd, addr, len) => {
-    if (fd !== 1 && fd !== 2) return -8; // EBADF: nothing written
-    write(fd, new Uint8Array(ioMem().buffer, addr, len).slice());
-    return 0;
-  };
+  const ioWrite = ioWriteImport(write, () => ioMem());
   // `std:io`'s read: the `stdin` option's bytes (none unless given), handed out in order by both
   // modes, a line through its newline or all that is left; empty is the end. Any other fd is empty.
   const input = typeof options.stdin === "string" ? enc.encode(options.stdin) : options.stdin ?? new Uint8Array(0);
