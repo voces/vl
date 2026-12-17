@@ -11502,14 +11502,17 @@ function mapFilterRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
   if cr.length < 4 { return missRhs("map callback rep") }
   const lr = repNodeAt(irBOpRep(v))
   if !(lr is RList) { return missRhs("map receiver rep") }
-  const bt = mfBackElemTy(m.memObj, lr.rlsElem)
+  // A sub-word element is read as its `i32` value.
+  const sub = repSubWord(lr.rlsElem)
+  const bt = if sub { TY_I32 } else { mfBackElemTy(m.memObj, lr.rlsElem) }
   const elem = if bt >= 0 { irVarNew(ib, repNodeOfTy(bt), bt, "local", -1) } else { irVarNew(ib, lr.rlsElem, repTyOf(lr.rlsElem), "local", -1) }
   const args: i32[] = []
   const arg = if cr[0] >= 0 { mfDeliver(args, elem, cr[0], cr[1], cb) } else { elem }
   let res = -1
   let out = -1
   const outs: i32[] = []
-  // A map delivers the callback's result, a filter the element it keeps, at the result's element rep.
+  // A map delivers the callback's result, and a filter an element read from a narrower backing, at
+  // the result's element rep.
   const dr = repNodeAt(repNodeOfTy(nodeTyAt(ix, ibFnIx)))
   if !(dr is RList) || isMap && cr[2] < 0 { return missRhs("map result rep") }
   if isMap { res = irVarNew(ib, cr[2], cr[3], "local", -1) }
@@ -11527,13 +11530,12 @@ function mapFilterRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
       ix,
     )
   } else {
-    out = mfDeliver(
-      outs,
-      if isMap { res } else { elem },
-      dr.rlsElem,
-      repTyOf(dr.rlsElem),
-      ix,
-    )
+    const src = if isMap { res } else { elem }
+    // A sub-word destination's store truncates a plain i32, as a packed field's does; a kept
+    // element read at the receiver's own element rep is stored as it is.
+    const asIs = repSubWord(dr.rlsElem) && repPrim(ib.irVars[src].vRep) == "i32"
+      || !isMap && (bt < 0 || sub)
+    out = if asIs { src } else { mfDeliver(outs, src, dr.rlsElem, repTyOf(dr.rlsElem), ix) }
   }
   if ibMiss != "" { return missRhsKept() }
   const r: Rhs = {
