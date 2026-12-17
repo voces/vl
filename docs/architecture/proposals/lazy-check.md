@@ -2,11 +2,13 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `lazy-check`
 
-**Status:** step 2's settling read is built (`compiler/check_calls.vl:fnSettle`), armed from
-pass 1.5 to the end of pass 2; a read after pass 2 does not settle, and is not yet an internal
-error. Three forward-inference arms remain for step C to delete: `check_call_bounds.vl`'s pending
-bound witness, `check_narrow_flow.vl`'s pending method below a write, and
-`check_relate_core.vl:setMemberInfer`'s hole result. The rest is planned. The owner ruled the feature in (open-rulings.md "lazy-dependency-check"); the coordinator
+**Status:** built for `std:` modules: the settling read, the one writer
+(`compiler/symbols.vl:siteDeclRecord`), the mask, the starting set, the demand
+(`compiler/lazy_check.vl`), the drain, the build guard and the bank rule. Not built: the scan lint
+(D19802, its own step), the check-mode guard over the site tables, and the internal error for a
+read or a demand after pass 2 (such a read does not settle). `setMemberInfer`
+(`check_relate_core.vl`) keeps its check of a set member's pre-pass hole result: a set member is
+always a recorded reference, so the demand has unpruned it. The owner ruled the feature in (open-rulings.md "lazy-dependency-check"); the coordinator
 set its scope and ruled on-demand checking the design.
 
 **Spec it would change:** [diagnostics.md D4.2](../../spec/diagnostics.md#d4-2) and
@@ -41,7 +43,7 @@ never reaches.
 
 ## Interface
 
-- **The mask:** `nodesPrune` in `compiler/ast.vl` marks every node of a function body; `nodePruned(ix)`
+- **The mask:** `nodesPrune` in `compiler/symbols.vl` marks every node of a function body; `nodePruned(ix)`
   answers it, following a minted node to the node it was copied from, and `nodeUnprune(body)`
   clears one body.
 - **The starting set (an optimisation):** before the check, `compiler/driver.vl:modCompile` runs
@@ -84,9 +86,11 @@ never reaches.
   closure replays), so a binding's type never depends on what its importer reaches. Unpruning a body also demands every reference
   already recorded inside it, so the demand is a closure over the recorded tables, not over write
   events: a reference the binder recorded while its body was still pruned is replayed when that
-  body is kept.
-- **The drain:** the queued bodies are checked, each at the module frame through
-  `compiler/check_fn_decl.vl:checkFuncDeclNode`, until the queue is empty. The drain ends pass 2,
+  body is kept. The replay reads the tables written before the check (`identDeclOf`, `memberDeclOf`);
+  the checker writes the others only at sites it checks, and it checks no pruned site.
+- **The drain:** pass 2 skips a top-level function whose body is pruned (`lazySkipNote`); each
+  queued body pass 2 skipped is checked as its statement, through pass 2's own
+  `progCheckCalleeFirst`, until the queue is empty. The drain ends pass 2,
   before the settle steps (open-hole defaults, the inferred-return record, the getter walk), so a
   drained body is settled as an eager one is. No step after pass 2 records a reference to a pruned
   body (the getter rewrite re-records what `getSiteBank` demanded), and a demand after pass 2, by
@@ -126,10 +130,11 @@ never reaches.
 2. The one writer of site references (moving the getter's resolution from after the check to the
    read, and the renderer pick from emit to the hole site), the one settling read of a pending
    return, then the mask, the parse-tree starting set, the demand with
-   its closure, the drain, the mask lint, the bank rule and the guards, with std lazy and
+   its closure, the drain, the bank rule and the guards, with std lazy and
    everything else eager; the prototype's reach arms for getters, renderers and bounds are deleted. The full oracle, `regress.vl` and the LSP
    suites stay result-identical.
-3. The project boundary: a module under another root is lazy.
-4. Measured on a `std:io` batch, the L2 self-compile, and a cold `vl check` of a hello-world that
+3. The scan lint (D19802).
+4. The project boundary: a module under another root is lazy.
+5. Measured on a `std:io` batch, the L2 self-compile, and a cold `vl check` of a hello-world that
    imports `std:fs`; the numbers go in the PR body.
-5. Not loading an unreached declaration-only module.
+6. Not loading an unreached declaration-only module.
