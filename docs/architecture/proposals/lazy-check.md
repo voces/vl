@@ -3,7 +3,10 @@
 [Architecture](../README.md) › [Proposals](README.md) › `lazy-check`
 
 **Status:** step 2's settling read is built (`compiler/check_calls.vl:fnSettle`), armed from
-pass 1.5 to the end of pass 2; the rest is planned. The owner ruled the feature in (open-rulings.md "lazy-dependency-check"); the coordinator
+pass 1.5 to the end of pass 2; a read after pass 2 does not settle, and is not yet an internal
+error. Three forward-inference arms remain for step C to delete: `check_call_bounds.vl`'s pending
+bound witness, `check_narrow_flow.vl`'s pending method below a write, and
+`check_relate_core.vl:setMemberInfer`'s hole result. The rest is planned. The owner ruled the feature in (open-rulings.md "lazy-dependency-check"); the coordinator
 set its scope and ruled on-demand checking the design.
 
 **Spec it would change:** [diagnostics.md D4.2](../../spec/diagnostics.md#d4-2) and
@@ -69,10 +72,11 @@ never reaches.
   settles after staging its argument holes, where a pre-pass hole result settles too. A function
   read as a value settles its own instance copy through the same `fnSettle`. `checkHandedFns`
   stays: it checks a handed-over body whose return is already known, which the demand covers
-  under the lazy check. A pending return settles under a quiet read too, at the reader's quietness, as
-  the return-inference pre-pass infers one: the settled return stays when the quiet run is
-  dropped, and the body's facts come from its own check, its statement in pass 2 for an eager
-  body and the drain for a lazy one, since the settle's unprune queues it. A read after pass 2 that finds a function still
+  under the lazy check. A pending return settles under a quiet read too, at the reader's quietness.
+  Dropping the quiet run may drop the body's facts and, for a nested function, its return; the
+  body's facts come from a loud check, its statement in pass 2 for an eager body. The settle's
+  unprune and queue entry survive a dropped quiet run, and the drain checks every queued body
+  loudly, whatever record a quiet settle left. A read after pass 2 that finds a function still
   unchecked (the bank's interface hash included) is an internal error.
   Recording a reference to a top-level binding whose type comes from its uses
   ([statements.md S2.2](../../spec/statements.md#s2-2)) demands every body holding any recorded
