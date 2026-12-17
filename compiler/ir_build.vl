@@ -3,6 +3,9 @@ import { gTrapFlushIdx } from "./trap_flush"
 import { genericAliasFeOf, genericAliasReset } from "./generic_alias"
 import { tplIntHoleArg, tplIntoSlot } from "./tpl_hole"
 import { oiOf, ovOf } from "./ir"
+import { arrElemIsNulBoolAt, arrElemIsNullUnitAt } from "./emit_lit_atoms"
+import { listElemIsBool } from "./emit_closure_sites"
+import { exprListRep, mfResultKindOf } from "./emit_classify"
 import { retStorageMismatch } from "./ret_storage"
 import { fnrepEarlyCensus } from "./fnrep_early"
 import { tagSetAtPos } from "./tag_set_at"
@@ -141,7 +144,11 @@ import {
   unionHasMapArmSlot,
   unionHasRefArrayArmSlot,
 } from "./emit_union_atoms"
-import { refArrSlotTag, unionTyMemberTys } from "./emit_map_twins"
+import {
+  refArrSlotTag,
+  unionTyHasBoxKind,
+  unionTyMemberTys,
+} from "./emit_map_twins"
 import { recFieldTyOf } from "./emit_rec_field_codes"
 import { printPlanPinNull } from "./emit_union_registry"
 import {
@@ -1203,6 +1210,7 @@ import {
 import {
   isVoidTy,
   nonNullTy,
+  tyAdmitsNull,
   tyHasTyVar,
   tyHoldsHole,
   tyMapValOf,
@@ -1242,6 +1250,8 @@ import {
 import {
   T,
   TY_BOOL,
+  TY_F32,
+  TY_F64,
   TY_I32,
   TY_I64,
   TY_NEVER,
@@ -11485,6 +11495,47 @@ function mapFilterRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
       "map callback element is an id where the callback takes a closure",
     )
   }
+  const isMap = m.memProp == "map"
+  // Each element's delivery to the callback, and a map's result's to the destination, by
+  // `irConvert` at the callback's parameter and result reps (`mfCallbackReps`).
+  const cr = mfCallbackReps(f, cb, cbFe)
+  if cr.length < 4 { return missRhs("map callback rep") }
+  const lr = repNodeAt(irBOpRep(v))
+  if !(lr is RList) { return missRhs("map receiver rep") }
+  const bt = mfBackElemTy(m.memObj, lr.rlsElem)
+  const elem = if bt >= 0 { irVarNew(ib, repNodeOfTy(bt), bt, "local", -1) } else { irVarNew(ib, lr.rlsElem, repTyOf(lr.rlsElem), "local", -1) }
+  const args: i32[] = []
+  const arg = if cr[0] >= 0 { mfDeliver(args, elem, cr[0], cr[1], cb) } else { elem }
+  let res = -1
+  let out = -1
+  const outs: i32[] = []
+  // A map delivers the callback's result, a filter the element it keeps, at the result's element rep.
+  const dr = repNodeAt(repNodeOfTy(nodeTyAt(ix, ibFnIx)))
+  if !(dr is RList) || isMap && cr[2] < 0 { return missRhs("map result rep") }
+  if isMap { res = irVarNew(ib, cr[2], cr[3], "local", -1) }
+  // A kept `null` of a `null[]` result is that list's sentinel (`nulSentinelElem`).
+  const sent = !isMap
+    && repPrim(ib.irVars[elem].vRep) == "null"
+    && mfResultKindOf(ix, ibFnIx) == "list"
+  if sent {
+    out = irVarNew(ib, repNodeOfTy(TY_I32), TY_I32, "local", -1)
+    irBNode(
+      outs,
+      { asDst: out, asSrc: oiOf(repNodeOfTy(TY_I32), 2) },
+      -1,
+      ibNoValue,
+      ix,
+    )
+  } else {
+    out = mfDeliver(
+      outs,
+      if isMap { res } else { elem },
+      dr.rlsElem,
+      repTyOf(dr.rlsElem),
+      ix,
+    )
+  }
+  if ibMiss != "" { return missRhsKept() }
   const r: Rhs = {
     hfV: v,
     hfC: f,
@@ -11496,9 +11547,64 @@ function mapFilterRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
       idCanon(unwrapParen(ix)),
     ),
     hfFe: cbFe,
-    hfIsMap: m.memProp == "map",
+    hfIsMap: isMap,
+    hfElem: elem,
+    hfArg: arg,
+    hfArgs: args,
+    hfRes: res,
+    hfOut: out,
+    hfOuts: outs,
   }
   return r
+}
+
+// Callback `f` (node `cb`, lifted as `cbFe` or -1)'s first parameter's rep and type, then its
+// result's, as the loop calls it: a lifted callee's at its own frame, a closure value's at its
+// closure rep; a parameter rep of -1 for none. [] where neither is known.
+function mfCallbackReps(f: Opnd, cb: i32, cbFe: i32): i32[] {
+  if cbFe >= 0 && cbFe < fnStmts.length {
+    const d = fnStmts[cbFe]
+    const fn = nodeAt(d)
+    if !(fn is FuncDecl) { return [] }
+    const pt = if fn.fnParams.length > 0 { paramFrameTy(fn.fnParams[0], d, cbFe) } else { -1 }
+    const rr = resultRep(cbFe, fn.fnRet, d)
+    return [if pt >= 0 { repNodeOfTy(pt) } else { -1 }, pt, rr, repTyOf(rr)]
+  }
+  if !(f is OVar) { return [] }
+  const cr = repNodeAt(irBOpRep(f))
+  const ft = tyAt(tyPeelNul(ib.irVars[f.ov].vTy))
+  if !(cr is RClosure) || !(ft is TyFunc) { return [] }
+  const p0 = cr.rcParams.length > 0 && ft.fnParamTypes.length > 0
+  return [
+    if p0 { cr.rcParams[0] } else { -1 },
+    if p0 { ft.fnParamTypes[0] } else { -1 },
+    cr.rcRet,
+    ft.fnRet,
+  ]
+}
+
+// The scalar type receiver `recv`'s backing holds its elements at where its element rep `er` is
+// a box or a nullable reference: a narrowed field's list holds the instance's narrower scalar.
+// -1 where the backing holds `er`.
+function mfBackElemTy(recv: i32, er: i32): i32 {
+  if !(heldAsBox(er) || strNullable(er) || refNullable(er)) { return -1 }
+  const k = exprListRep(recv, ibFnIx)
+  if k == "f64list" { return TY_F64 }
+  if k == "i64list" { return TY_I64 }
+  if k == "f32list" { return TY_F32 }
+  if k != "list" { return -1 }
+  if arrElemIsNullUnitAt(recv, ibFnIx) { return TY_NULL }
+  if arrElemIsNulBoolAt(recv, ibFnIx) { return mkNullableTy(TY_BOOL) }
+  return if listElemIsBool(recv, ibFnIx) { TY_BOOL } else { TY_I32 }
+}
+
+// Variable `v` delivered into a fresh local at rep `rep` (type `ty`) by `irConvert` into body `b`,
+// at node `at`; the local.
+function mfDeliver(b: i32[], v: i32, rep: i32, ty: i32, at: i32): i32 {
+  const o = irConvert(b, ovOf(v), rep, ty, at)
+  const d = irVarNew(ib, rep, ty, "local", -1)
+  irBNode(b, { asDst: d, asSrc: o }, -1, ibNoValue, at)
+  return d
 }
 
 // The closure type tagged-set callback `f` (node `cb`) crosses into at `.map`/`.filter` call `ix`:
@@ -14603,6 +14709,13 @@ function boxPlanOfRep(rep: i32, unionTy: i32): HoleBox {
   const mems: i32[] = []
   if rep < 0 || unionTy < 0 || !unionTyMemberTys(unionTy, mems) {
     return ladder
+  }
+  // A `boolean | null` niche is tested on its value: the union's null, or its bool atom.
+  if repBoolNiche(rep)
+    && unionTyHasBoxKind(unionTy, 1)
+    && tyAdmitsNull(unionTy) {
+    const nb: HoleBox = { hbArm: "nulBool", hbKind: 1, hbSrc: -1 }
+    return nb
   }
   // A literal-union atom rides under the string arm as its member text.
   if (
@@ -27393,7 +27506,8 @@ function nicheIntoTakes(v: Opnd, dst: i32, at: i32): boolean {
   const dn = repNodeAt(dst)
   if !(dn is RNullable) || irBOpRep(v) == dst { return false }
   // A literal set's id is its `K | null` niche's bits, the `-1` left for `null`.
-  if dn.rnDisc == 3 {
+  // A boolean is its `boolean | null` niche's 0 or 1, the 2 left for `null`.
+  if dn.rnDisc == 3 || dn.rnDisc == 2 {
     return irBOpRep(v) == dn.rnInner && exprPrePathWhy(at, ibFnIx) == ""
   }
   if dn.rnDisc != 1 { return false }
