@@ -228,11 +228,7 @@ reversing it would break every shared same-storage delivery, such as `show(l)` a
 > to fall back on, so a delivery is legal only where nothing it reaches writes a widened field,
 > and a handle the check cannot follow is refused.
 
-> Status: an existing record with more fields than the destination is accepted, and takes its own
-> type, so `w.x` below is the `i32` `1` (D18498).
-
 ```vl
-// diverges: D18498
 type B = { x: i32, y: i32 }
 type W = { x: f64 }
 const b: B = { x: 1, y: 2 }
