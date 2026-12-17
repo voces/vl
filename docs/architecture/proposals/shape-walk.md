@@ -438,7 +438,9 @@ construct it cannot build, and each goes with the slice named:
   subject, are still the arm's obligations; a spread or `?.` on the subject, and a narrowing
   place, are refused until they ask `tpGradualRecv`. The
   `(infer U) | null` arm is the exception T9.11 states: a value of `T` a test against `null`
-  narrows is a `U`. A match or test whose subject is an `infer` name still detaches.  A type match's
+  narrows is a `U`. A match or test whose subject is an `infer` name still detaches. A copied node the copy's
+  re-check recorded no closed type for takes mono's template pin (`compiler/mono_walk.vl:walkCopy`),
+  a second producer of its type that goes when the re-check records every copied node. A type match's
   value delivered other than as a returned value reads the match's template type, the join of
   every arm, so a call that takes another arm can be refused; removed by the match-value name
   (A match's value, above), once R4-6's delivery enumeration gives its rows one owner. A pattern whose type does not resolve fits no instance, and its
