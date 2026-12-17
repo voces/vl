@@ -140,6 +140,10 @@ explicit root:
   node carries the instance set (`RFnId`, `RMakeClo` and `RTagClo` already carry slots); that
   carrier step deletes them. `rhsEdges` also gives `RMapFilter` and `RResultPick` call edges,
   which the inliner and the SCC pass read too.
+- **Next step (architecture-reviewer's smallest change, coordinator ruling 2026-12-17):** carry the
+  instance set on the IR node: `RFnId`, `RMakeClo` and `RTagClo` already carry slots, so the
+  carrier step lists the missing member sets and `irNamedSlots` names them. The name-class
+  co-producers above are then deleted, and Stage A merges without them or a `legacy-emit-lines` rise.
 - Stage A's explicit roots: functions minted with no source (`reachFirstOrigin` below 0), the
   interpolation renderer, and the members a converting thunk of a built slot would take. A FNREP
   conversion entry decided after the worklist names members the worklist never saw; a miss fails
