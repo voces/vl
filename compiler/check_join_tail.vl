@@ -6,22 +6,18 @@ import {
   BinExpr,
   BoolLit,
   CharLit,
-  ForIn,
-  ForRange,
   JT_JOIN,
   JT_LEAF,
   NumLit,
   P,
   StrLit,
   Unary,
-  WhileStmt,
   joinTail,
   nodeAt,
 } from "./ast"
 import { nodeBoxWrites, optReadParts } from "./check_core_state"
 import {
   adoptSumDropUp,
-  jtBoxEager,
   jtCands,
   jtFoldInstall,
   jtJoinSeq,
@@ -31,6 +27,7 @@ import {
   jtOwnSeq,
   jtParent,
   jtParentGrow,
+  jtReach,
   jtSeq,
   jtSeqNext,
   jtSettle,
@@ -127,7 +124,7 @@ export function numPairStep(sk: i32, ctx: i32, pair: i32, t: i32): i32 {
 // where it has none, and an optional read's parts where the read is.
 export function jtLink(j: i32, ents: i32[], kinds: i32[]) {
   const cands: i32[] = []
-  let eager = false
+  const reach: i32[] = []
   let i = 0
   while i < ents.length {
     const e = ents[i]
@@ -135,7 +132,7 @@ export function jtLink(j: i32, ents: i32[], kinds: i32[]) {
     if kinds[i] == JT_LEAF {
       for op in optReadParts[e] ?? JT_NONE { jtLinkTo(op, j, false) }
       if jtCand(e) { cands.push(e) }
-      if jtBoxReach(e) { eager = true }
+      if jtBoxReach(e) { reach.push(e) }
     } else if kinds[i] == JT_JOIN {
       if !jtCands.has(e) {
         const es: i32[] = []
@@ -144,12 +141,12 @@ export function jtLink(j: i32, ents: i32[], kinds: i32[]) {
         jtLink(e, es, ks)
       }
       if (jtCands[e] ?? JT_NONE).length > 0 { cands.push(-2 - e) }
-      if jtBoxEager.has(e) { eager = true }
+      if (jtReach[e] ?? JT_NONE).length > 0 { reach.push(-2 - e) }
     }
     i = i + 1
   }
-  if eager { jtBoxEager[j] = true }
-  else if jtBoxEager.has(j) { jtBoxEager.delete(j) }
+  if reach.length > 0 { jtReach[j] = reach }
+  else if jtReach.has(j) { jtReach.delete(j) }
   // A tail whose one candidate entry is an inner join shares that join's list, so a chain of
   // such joins reads in one step.
   if cands.length == 1 && cands[0] <= -2 {
@@ -168,13 +165,11 @@ function jtLinkJoin(j: i32): i32 {
   return jtLink(j, ents, kinds)
 }
 
-// Whether a box delivery of leaf `x` writes nodes besides `x` that are not linked under its join:
-// a loop's exits, the left operand a `??` folds to, an optional read's parts (each stamped twice).
-function jtBoxReach(x: i32): boolean {
-  const n = nodeAt(x)
-  if n is WhileStmt || n is ForRange || n is ForIn { return true }
-  return n is BinExpr && n.binOp == "??" || optReadParts.has(x)
-}
+// Whether a box delivery of node `x` writes nodes besides `x`, installed by the checker
+// (`boxReaches`): a term folds `x` alone, so a term at a union writes past it when made.
+let jtBoxReach: (x: i32) => boolean = jtReachNone
+function jtReachNone(_x: i32): boolean { return false }
+export function jtReachInstall(f: (x: i32) => boolean) { return jtBoxReach = f }
 
 // Whether leaf `x` is a candidate (`jtCands`): anything but a scalar constant or an operator
 // result that is no assignment and no `??`. A reader acting only on those kinds does not read
@@ -194,6 +189,27 @@ export function jtCandsInto(j: i32, out: i32[]) {
   if !jtCands.has(j) { return jtTailCands(j, out) }
   for c in jtCands[j] ?? JT_NONE {
     if c <= -2 { jtCandsInto(-2 - c, out) } else { out.push(c) }
+  }
+  return 0
+}
+
+// The nodes under inner join `j` a box delivery writes past (`boxReaches`), in tail order, into
+// `out`; from `j`'s own tail where it has no link.
+export function jtReachInto(j: i32, out: i32[]) {
+  if !jtCands.has(j) {
+    const ents: i32[] = []
+    const kinds: i32[] = []
+    joinTail(j, false, ents, kinds, null)
+    let i = 0
+    while i < ents.length {
+      if kinds[i] == JT_LEAF && jtBoxReach(ents[i]) { out.push(ents[i]) }
+      if kinds[i] == JT_JOIN { jtReachInto(ents[i], out) }
+      i = i + 1
+    }
+    return 0
+  }
+  for r in jtReach[j] ?? JT_NONE {
+    if r <= -2 { jtReachInto(-2 - r, out) } else { out.push(r) }
   }
   return 0
 }
