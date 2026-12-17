@@ -157,7 +157,7 @@ that body.
   (`lazyWritersBuild`) read them inside pruned bodies. Only its per-body type work is lazy.
 - `modRewriteAll` runs before the mask exists (the reach reads what it produces); its cost goes
   with not loading a module (Open questions).
-- `lowerResolved` and `shapeDeclsDetach` mint nodes and run before any table is sized (D1991); a
+- `lowerResolved` and `shapeDeclsDetach` mint nodes and run before any table is sized; a
   registry entry may not mint, so lowering stays eager.
 - Pass 2 runs again at each re-check, each with its own drain, so a pass that runs between re-checks
   (the place-signature pins, `fnTagDecide`, the A20 return walk, whose `defaultInferredRet` settles
