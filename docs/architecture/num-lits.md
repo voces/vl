@@ -146,7 +146,9 @@ the wrong width, and one store does not join the width solve.
   because both read the literal's pinned value; the step is for `numLitDstTy` to take its member
   from `writeMemberTy`.
 - A radix tree computes at the value its digits spell only at an `f64` float context: in an `f32`
-  context, and over a 64-bit pattern in any float context, it does not.
+  context, and over a 64-bit pattern in any float context, it does not; the step is for
+  `litTreeWideTy` to read `radixFloatMember`'s member for every float context. At a float, a tree
+  whose value the float does not hold is rounded rather than refused.
 - A radix tree in a value context whose value `i64` does not hold computes at 64 bits and wraps,
   where the same tree spelled in decimals is refused.
 - A float division whose divisor is written `0` under a type parameter or a hole is not warned:
