@@ -422,6 +422,7 @@ import {
 import {
   ByteChunk,
   ByteRope,
+  FnCtx,
   HELP_BOX_ARM,
   HELP_BOX_NEW,
   HELP_BOX_PAYLOAD,
@@ -525,8 +526,6 @@ import {
   declSlotByNode,
   dfeCallee,
   dfeOn,
-  emitCurFnIx,
-  emitCurFnPos,
   emitCurStartPos,
   emitCurStmtIx,
   emitErr,
@@ -789,6 +788,7 @@ import {
   sTwin,
   sTy,
   sTyIx,
+  scopeStackClear,
   startStmtOrd,
   startStmts,
   svDstOn,
@@ -1244,9 +1244,7 @@ function localRegistryReset() {
   localUnset = []
   localByNode = []
   declSlotByNode = Map()
-  fc.scopeNames = []
-  fc.scopeSlots = []
-  fc.scopeFrames = []
+  scopeStackClear()
   return 0
 }
 
@@ -1314,9 +1312,7 @@ function paramTyUnlowered(pix: i32, tyIx: i32, fnIx: i32): boolean {
 // Empties the scope stack, the let-slot cursor and the loop control frames of the body being
 // lowered, for a lowering that restarts it.
 function emitResetScopeFrames() {
-  fc.scopeNames = []
-  fc.scopeSlots = []
-  fc.scopeFrames = []
+  scopeStackClear()
   fc.emitLetCursor = 0
   fc.ctrlDepth = 0
   fc.loopContDepth = []
@@ -1479,18 +1475,13 @@ function localFramePut(f: LocalFrame) {
   localByNode = cs[6]
   localSlotOfDecl = i32PairsMap(cs[7], cs[8])
   declSlotByNode = f.lfDeclSlotByNode ?? Map()
-  fc.scopeNames = []
-  fc.scopeSlots = []
-  fc.scopeFrames = []
+  scopeStackClear()
   return 0
 }
 
-// Points the emit cursor and the instance types at the function at `fnIx` (`fnStmts` slot `fnPos`)
-// and opens its env cache: what every entry of its frame sets first.
+// Points the instance types at the function at `fnIx` (`fnStmts` slot `fnPos`) and opens its env
+// cache: what every entry of its frame sets after `fnCtxFresh` names the body.
 function fnFrameCursor(fnIx: i32, fnPos: i32) {
-  // `emitFail` snapshots `emitCurFnIx`, so a failure raised in this body anchors at its declaration.
-  emitCurFnIx = fnIx
-  emitCurFnPos = fnPos
   // A node this body shares with another frame reads the type recorded in this one.
   nodeTyInstEnter(fnIx)
   envCacheOpen(fnPos)
@@ -1500,8 +1491,7 @@ function fnFrameCursor(fnIx: i32, fnPos: i32) {
 // The first entry of the frame of the `FuncDecl` at `fnIx`: its literals minted, its parameters
 // validated and its locals collected. Answers the declared-locals count, or -1 when one does not lay out.
 export function fnFrameFirst(fnIx: i32, fnPos: i32): i32 {
-  emitCurFnIx = fnIx
-  emitCurFnPos = fnPos
+  fc = fnCtxFresh(fnIx, fnPos)
   arrLitMintTrees([fnIx], true)
   fnFrameCursor(fnIx, fnPos)
   if paramValtypeFloor(fnIx) < 0 || buildLocals(fnIx) < 0 { return -1 }
@@ -1534,7 +1524,7 @@ export function fnFrameLayout(
   // `pushScratchBase` is their first wasm index; the inline-push sequence reads
   // `pushScratchBase`+0/+1/+2. Set before `emitStmts` so a `.push` can resolve its scratch
   // slots. One body walk (`blockPushPopBits`) classifies every `.push`/Member-`.pop` receiver once and yields all six kind flags together.
-  fc = fnCtxFresh()
+  fc = fnCtxFresh(fnIx, fnPos)
   if pr != null {
     fc.memAddrFoldCount = pr.fpFold
   } else {
@@ -1569,6 +1559,7 @@ export function slotFrameOpen(
 ): i32 {
   if lf == null { return fnFrameFirst(fnIx, fnPos) }
   preFrames.delete(fnPos)
+  fc = fnCtxFresh(fnIx, fnPos)
   fnFrameCursor(fnIx, fnPos)
   localFramePut(lf)
   return lf.lfNLocals
@@ -2163,7 +2154,7 @@ function fnDetectScratch(fnIx: i32) {
 // Starts the start function's `FnCtx`: a void body with no `FuncDecl` frame reserves no
 // address fold and no union-box sink.
 function startFnDetectFrames() {
-  fc = fnCtxFresh()
+  fc = fnCtxFresh(fc.fnIx, fc.fnPos)
   return 0
 }
 
@@ -2263,8 +2254,7 @@ function collectStartLocals() {
 // Enters start body `k`'s frame (-1 the whole start): no function frame, no instance, and the
 // unit position its decided calls are keyed at (`emitCurStartPos`).
 function startFrameEnter(k: i32) {
-  emitCurFnIx = -1
-  emitCurFnPos = -1
+  fc = fnCtxFresh(-1, -1)
   emitCurStartPos = startPosOf(k)
   return nodeTyInstEnter(-1)
 }
@@ -2430,7 +2420,7 @@ function helpFrameBody(out: u8[], body: u8[]) {
 // out after the two params, then the compare. A list or function field stages its operands
 // in those frames, so the locals vector is built as `emitFuncCode` builds one (D9962).
 function eqHelpFnCode(out: u8[], si: i32): i32 {
-  fc = fnCtxFresh()
+  fc = fnCtxFresh(fc.fnIx, fc.fnPos)
   envCacheOpen(-1)
   fbBeginFunc(2, 0)
   if irClaimEqHelp(si, out) { return 0 }
@@ -5214,14 +5204,13 @@ function emitProgramReset(rootIx: i32) {
   emitSoftAt = -1
   unclaimedMsg = ""
   unclaimedAt = -1
-  unclaimedFn = -1
+  unclaimedFc = null
   unclaimedStmt = -1
   // Fresh per program: the diagnostic anchor + the "function being lowered"
   // cursor. A failure before any function body emits leaves these -1 (positionless).
   emitErrAt = -1
   emitErrCursorAt = -1
-  emitCurFnIx = -1
-  emitCurFnPos = -1
+  fc = fnCtxFresh(-1, -1)
   nodeTyInstEnter(-1)
   emitCurStmtIx = -1
   // The VALIDATE diagnostic's function spans (D1578) — ARENA indices and offsets into
@@ -5520,7 +5509,7 @@ export function elabPrepare(rootIx: i32) {
   emitProgramReset(rootIx)
   if rootIx < 0 || !(nodeAt(rootIx) is Program) { return 0 }
   const rp = nodeAt(rootIx)
-  if rp is Program { reachFirstCompute(rp.progStmts) }
+  if rp is Program { reachFirstCompute(rp.progStmts, Map()) }
   fnTagParamWriteValsFill()
   if rp is Program { inlineConstRecArgs(rp.progStmts) }
   // The maker calls whose result one closed signature serves, banked before the elaboration runs.
@@ -5627,7 +5616,7 @@ function emitProgramRun(rootIx: i32) {
     // No floor on an empty statement list (D1080): a zero-byte or comment-only file parses to a
     // `Program` with no statements, the empty module, valid wasm and accepted by `vl check`.
     if !prepared {
-      reachFirstCompute(whole.progStmts)
+      reachFirstCompute(whole.progStmts, Map())
       fnTagParamWriteValsFill()
       inlineConstRecArgs(whole.progStmts)
       elabPrepareRun(rootIx)
@@ -8023,8 +8012,7 @@ function prebuildFns(n: i32) {
     ci = ci + 1
   }
   // No body has been emitted yet, so the cursor goes back to the program reset's -1.
-  emitCurFnIx = -1
-  emitCurFnPos = -1
+  fc = fnCtxFresh(-1, -1)
   return 0
 }
 
@@ -8080,8 +8068,7 @@ function prebuildAgain(cis: i32[]) {
     if sw.length != 3 { prebuildClone(fnStmts[ci], ci) }
     else if !instHeaderBuild(fnStmts[ci], ci, sw, "") { irRebuildLost(ci) }
   }
-  emitCurFnIx = -1
-  emitCurFnPos = -1
+  fc = fnCtxFresh(-1, -1)
   return 0
 }
 
@@ -8106,8 +8093,7 @@ function prebuildStarts() {
       k = k + 1
     }
   }
-  emitCurFnIx = -1
-  emitCurFnPos = -1
+  fc = fnCtxFresh(-1, -1)
   return 0
 }
 
@@ -8777,7 +8763,7 @@ function dfeLiveSlots(n: i32, stmts: i32[]): boolean[] {
 
 // The slots `dfeLiveSlots` kept before it rooted the minted functions that copy a tree node:
 // what references alone reach, which the reach before the elaboration must contain.
-let dfeByRef: boolean[] = []
+export let dfeByRef: boolean[] = []
 
 // Scans each queued slot's body until nothing new is kept.
 function dfeCloseOver(
@@ -9090,7 +9076,7 @@ function startUnitOf(ent: i32[]): i32 {
 // in a later function still outranks it. `unclaimedFlush` reports the first miss.
 let unclaimedMsg = ""
 let unclaimedAt = -1
-let unclaimedFn = -1
+let unclaimedFc: FnCtx | null = null
 let unclaimedStmt = -1
 
 function emitUnclaimed(unit: i32): i32 {
@@ -9098,7 +9084,7 @@ function emitUnclaimed(unit: i32): i32 {
   if refusal != "" { return emitFailAt(refusal, irDeclineAt()) }
   if unclaimedMsg != "" { return 0 }
   const what = irDeclinedFor(unit)
-  unclaimedFn = emitCurFnIx
+  unclaimedFc = fc
   unclaimedStmt = emitCurStmtIx
   if what == "" {
     unclaimedMsg = "emitProgram: the compiler cannot yet lower this code"
@@ -9113,7 +9099,7 @@ function emitUnclaimed(unit: i32): i32 {
 // The run's result once emission ends: a pending miss fails it unless an error came first.
 function unclaimedFlush(rc: i32): i32 {
   if unclaimedMsg == "" || emitFailed { return rc }
-  emitCurFnIx = unclaimedFn
+  if unclaimedFc != null { fc = unclaimedFc }
   emitCurStmtIx = unclaimedStmt
   return emitFailAt(unclaimedMsg, unclaimedAt)
 }
