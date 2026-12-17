@@ -273,8 +273,11 @@ import {
   holeLinkDstTop,
   holeLinkSrcTop,
   instAllocSlotEntry,
+  narClashRefusals,
   noteHoleNarrow,
+  noteNarClash,
   noteNarPin,
+  rowPinnedByDemandOnly,
 } from "./check_hole_links"
 import {
   HD_ARMJ,
@@ -554,6 +557,7 @@ import {
   joinVariantTys,
   judgeOptHoleHints,
   litEqNarrows,
+  narPinClash,
   narPinUseAt,
   njFixSet,
   sharedUnionFieldTy,
@@ -1750,6 +1754,13 @@ export function settleOpenUnionRows() {
     const apart = chk >= 0 && fixed && tyTestApart(vacIsRow[i], chk)
     vacArmsSettle(vacIsNode[i], vac || !apart)
     i = i + 1
+  }
+  // Two arms' demands that need the collection apart, with no write outside an arm fixing it first.
+  const cl = narClashRefusals()
+  let k = 0
+  while k + 2 < cl.length {
+    narPinClash(cl[k], cl[k + 1], cl[k + 2])
+    k = k + 3
   }
   return 0
 }
@@ -6302,6 +6313,7 @@ const IST_KEEP = 10
 const IST_REC_KEEP = 11
 const IST_OTHER = 12
 const IST_HOLE_REC = 13
+const IST_CLASH = 14
 
 // `isThenCase`'s outputs: the type the tested place as a whole narrows to (-1: it keeps its
 // type), the test after its meet with the operand, and the open member an unwritten pass pins.
@@ -6338,6 +6350,14 @@ export function isThenCase(
     isThenOpen = openM
     isThenTy = test
     return IST_OPEN_PIN
+  }
+  // A test apart from its operand only through a narrowing demand's pin: the program's end decides
+  // whether the pair is refused, so the arm reads the tested type and keeps its demand (D19235).
+  if !atInstance && !elabCapLive() && narClashApart(cur, test) {
+    neverIsSeenNote(condIx)
+    isThenOpen = cur
+    isThenTy = test
+    return IST_CLASH
   }
   // A test the operand can never pass leaves its arm nothing: the operand reads as `never`.
   if !atInstance { neverIsSeenNote(condIx) }
@@ -6402,6 +6422,16 @@ export function isThenCase(
   return IST_OTHER
 }
 
+// Whether collection `cur`, which only a narrowing demand fixed, is apart from `test` of its kind.
+function narClashApart(cur: i32, test: i32): boolean {
+  if cur < 0 || test < 0 || !rowPinnedByDemandOnly(cur) { return false }
+  const a = tyAt(cur)
+  const b = tyAt(test)
+  const kin = a is TyArray && b is TyArray
+    || a is TyMap && b is TyMap && a.mSet == b.mSet
+  return kin && tyTestApart(cur, test)
+}
+
 // Collect the narrowings that hold when `cond` is true into the parallel `places`/`tys` arrays,
 // keyed by place path: `x != null` strips x's null, `x is T` pins x to T (`is null` pins to the
 // null type), `a && b` contributes both conjuncts, `!(e)` contributes e's false narrowings, and
@@ -6447,6 +6477,10 @@ function collectThenNarrowsRaw(condIx: i32, places: i32[], tys: i32[]) {
       if c == IST_OPEN_PIN && isThenTy >= 0 {
         isThenTy = holeNarrowRow(isThenTy)
         noteNarPin(isThenTy, isThenOpen)
+      }
+      if c == IST_CLASH {
+        isThenTy = holeNarrowRow(isThenTy)
+        noteNarClash(isThenTy, isThenOpen)
       }
       // A hole narrowed to a collection: a demand through the narrowed row is the hole's.
       if (
