@@ -48,6 +48,7 @@ import {
   fnrepConvN,
   fnrepConvParamTys,
   fnrepConvRetTy,
+  fnrepConvsSeal,
   fnrepConvSet,
   fnrepDecidedSome,
   fnrepLocalAny,
@@ -25568,7 +25569,7 @@ export function thunkConvertedMembers(fe: i32): i32[] {
 }
 
 // The members a thunk converting `fe`'s result to closure type `wt` makes closures of, as its
-// conversion picks them (`tagCloMemberFe`): every member of the decided tag set crossing into it.
+// conversion picks them (`tagCrossInto`), noting each conversion entry it calls through.
 function convertedMembersAt(fe: i32, wt: i32): i32[] {
   if wt < 0 || fe < 0 || fe >= fnStmts.length { return [] }
   const d = fnStmts[fe]
@@ -25580,14 +25581,16 @@ function convertedMembersAt(fe: i32, wt: i32): i32[] {
   if k != TAG_CROSS_TO_CLO && k != TAG_CROSS_BOX_TO_CLO { return [] }
   const out: i32[] = []
   for m in tagSetMembersOfTy(tagSetTyPast(resultTy(fe, fn.fnRet, d), false)) {
-    out.push(tagCloMemberFe(m, d, wr, wt))
+    const mf = tagCloMemberFe(m, d, wr, wt)
+    const j = if mf < 0 { tagCloMemberConv(m, wr, wt) } else { -1 }
+    out.push(if j >= 0 { fnrepConvFe(j) } else { mf })
   }
   return out
 }
 
 // Before the table's thunks are collected: each member a converting thunk or conversion entry
-// makes a closure of (`convertedMembersAt`) has its address taken, as a closure creation's is,
-// and so in turn for that member's own thunk, among the first `n` slots.
+// makes a closure of (`convertedMembersAt`) has its address taken, or its own entry noted, and so
+// in turn for that member's thunk or entry, among the first `n` slots; then the entries close.
 export function thunkMembersTaken(n: i32) {
   const work: i32[] = []
   let w = 0
@@ -25596,14 +25599,15 @@ export function thunkMembersTaken(n: i32) {
     w = w + 1
   }
   let j = 0
-  while j < fnrepConvN() {
-    memberTaken(convertedMembersAt(fnrepConvFe(j), fnrepConvRetTy(j)), n, work)
-    j = j + 1
+  while j < fnrepConvN() || work.length > 0 {
+    if j < fnrepConvN() {
+      memberTaken(convertedMembersAt(fnrepConvFe(j), fnrepConvRetTy(j)), n, work)
+      j = j + 1
+    } else {
+      memberTaken(thunkConvertedMembers(work.pop() ?? -1), n, work)
+    }
   }
-  while work.length > 0 {
-    memberTaken(thunkConvertedMembers(work.pop() ?? -1), n, work)
-  }
-  return 0
+  return fnrepConvsSeal()
 }
 
 // Takes each of `ms`' address among the first `n` slots, queueing on `work` each new one with a
