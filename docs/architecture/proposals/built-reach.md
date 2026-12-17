@@ -133,6 +133,13 @@ explicit root:
 - Stage A's fallbacks build every slot: a slot whose prebuild declines (its names are unknown;
   removed when every unit is claimed), `$VL_INST_SHADOW`, a non-function slot, and a compile whose
   reach was not computed. Each is named in `builtReachRoots` or `prebuildFns`.
+- Stage A builds a superset of what the IR names, by name class: `compiler/ir_reach_names.vl` adds
+  to `irNamedSlots` the class of every function value the IR takes (`classStem`, `memberOfSlot`),
+  of every name a body reads other than as a callee (`valueReadSlots`) and of every name the start
+  and global statements spell. These four are co-producers of "what a unit names" until the IR
+  node carries the instance set (`RFnId`, `RMakeClo` and `RTagClo` already carry slots); that
+  carrier step deletes them. `rhsEdges` also gives `RMapFilter` and `RResultPick` call edges,
+  which the inliner and the SCC pass read too.
 - Stage A's explicit roots: functions minted with no source (`reachFirstOrigin` below 0), the
   interpolation renderer, and the members a converting thunk of a built slot would take. A FNREP
   conversion entry decided after the worklist names members the worklist never saw; a miss fails

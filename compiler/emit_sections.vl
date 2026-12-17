@@ -17,9 +17,18 @@ import {
   trapReasonReserve,
 } from "./trap_flush"
 import { genericAliasFeOf, genericAliasNote } from "./generic_alias"
-import { tplIntHoleArg, tplIntoDecl, tplIntoSlot } from "./tpl_hole"
 import { irNamedSlots, irValueSlots } from "./ir_callgraph"
-import { memberOfSlot } from "./ir_fnrep"
+import {
+  allSlots,
+  builtReachRoots,
+  dfeNameStem,
+  dfeReach,
+  dfeScan,
+  filledFlags,
+  reachTables,
+  reachTopLevel,
+  reachValueNamed,
+} from "./ir_reach_names"
 import { elabSlotRefusedKey } from "./emit_elab"
 import { refusedInstBody } from "./trap_build"
 import { fnrepLeafIdAt } from "./fnrep_decided"
@@ -8110,55 +8119,10 @@ function prebuildFns(n: i32) {
   instShadowTables(n)
   // Built reach: a slot is built only when a root or a built body names it (`built-reach`),
   // in index order, again until nothing new is named.
-  const want = if gInstShadow == 0 { builtReachRoots(n) } else { filledFlags(n, true) }
-  const stemSlots: {[string]: i32[]} = Map()
-  // The slots minted from each node: a lambda's lifted function, a nested declaration's.
-  const mintedFrom: {[i32]: i32[]} = Map()
-  for fe in 0 until n {
-    const o = reachFirstOrigin(fnStmts[fe])
-    const src = if o >= 0 { o } else { fnStmts[fe] }
-    const have = mintedFrom[src] ?? []
-    have.push(fe)
-    mintedFrom[src] = have
-  }
-  for fe in 0 until n {
-    const fd = nodeAt(fnStmts[fe])
-    const k = if fd is FuncDecl { classStem(fd.fnName) } else { "" }
-    if k != "" {
-      const have = stemSlots[k] ?? []
-      have.push(fe)
-      stemSlots[k] = have
-    }
-  }
-  // A value's class is also FNREP's member unit (`memberOfSlot`): an instance of a lambda made in
-  // a clone shares its template lambda's unit under another lifted name.
-  const declClass: {[i32]: i32[]} = Map()
-  for fe in 0 until n {
-    const d = memberOfSlot(fe)
-    const have = declClass[d] ?? []
-    have.push(fe)
-    declClass[d] = have
-  }
+  const want = if gInstShadow == 0 { builtReachRoots(n, gReachComputed, exportTargetSlots()) } else { filledFlags(n, true) }
+  const tables = reachTables(n)
   const built = filledFlags(n, false)
-  // Every name the top-level statements spell names its class, a superset like their scan.
-  const topWalk: i32[] = []
-  for st in startStmts { topWalk.push(st) }
-  for st in globalStmts { topWalk.push(st) }
-  while topWalk.length > 0 {
-    const at = topWalk.pop() ?? -1
-    if at < 0 || at >= P.nodes.length { continue }
-    const nd = nodeAt(at)
-    if nd is Ident {
-      for w in stemSlots[classStem(nd.identName)] ?? [] { want[w] = true }
-    }
-    nodeChildrenPush(at, topWalk)
-  }
-  // A root the top-level statements name may be used there as a value: it names its class.
-  for ci in 0 until n {
-    if want[ci] {
-      for w in declClass[memberOfSlot(ci)] ?? [] { want[w] = true }
-    }
-  }
+  reachTopLevel(want, tables)
   let more = true
   while more {
     more = false
@@ -8173,22 +8137,8 @@ function prebuildFns(n: i32) {
           const named = if f != null { irNamedSlots(f) } else { allSlots(n) }
           // The members a converting thunk of this slot takes, a carrier `built-reach` lists.
           for m in thunkConvertedMembers(ci) { named.push(m) }
-          // A function value reaches every instance of its declaration (`dfeNameStem`'s class):
-          // the ones the IR takes, and every function name the body reads other than as a callee,
-          // since a set id is built from the declaration and names no slot.
-          if f != null {
-            for v in irValueSlots(f) {
-              if v >= 0 && v < n {
-                const fv = nodeAt(fnStmts[v])
-                const stem = if fv is FuncDecl { classStem(fv.fnName) } else { "" }
-                for w in stemSlots[stem] ?? [] { named.push(w) }
-                for w in declClass[memberOfSlot(v)] ?? [] { named.push(w) }
-              }
-            }
-          }
-          for w in valueReadSlots(fnStmts[ci], stemSlots, mintedFrom) {
-            named.push(w)
-          }
+          const values = if f != null { irValueSlots(f) } else { [] }
+          for w in reachValueNamed(ci, values, n, tables) { named.push(w) }
           for s in named {
             if s >= 0 && s < n && !want[s] {
               want[s] = true
@@ -8214,118 +8164,6 @@ let gReachComputed = false
 
 // The stub an unreached body is written as: size 3, no locals, unreachable, end.
 const STUB_ENTRY: u8[] = [3, 0, 0, 0x0b]
-
-// The slots of every function the body of `fnIx` reads by name other than as a direct callee, and
-// of every function minted from a node in it (a lambda, a nested declaration), with its class.
-function valueReadSlots(
-  fnIx: i32,
-  stemSlots: {[string]: i32[]},
-  mintedFrom: {[i32]: i32[]},
-): i32[] {
-  const fn = nodeAt(fnIx)
-  if !(fn is FuncDecl) || fn.fnBody < 0 { return [] }
-  const callee: {[i32]: boolean} = Map()
-  const out: i32[] = []
-  const todo: i32[] = [fn.fnBody]
-  while todo.length > 0 {
-    const at = todo.pop() ?? -1
-    if at < 0 || at >= P.nodes.length { continue }
-    const nd = nodeAt(at)
-    if nd is Call { callee[nd.callFn] = true }
-    if nd is Ident && !callee.has(at) {
-      for w in stemSlots[classStem(nd.identName)] ?? [] { out.push(w) }
-    }
-    for w in mintedFrom[at] ?? [] {
-      const fw = nodeAt(fnStmts[w])
-      if fw is FuncDecl {
-        for x in stemSlots[classStem(fw.fnName)] ?? [] { out.push(x) }
-      }
-      out.push(w)
-    }
-    nodeChildrenPush(at, todo)
-  }
-  return out
-}
-
-// The class key of function name `name`: its stem before the first `$` (`dfeNameStem`), or, for
-// a name that starts with `$` (a compiler-minted forwarder), the name without its instance
-// suffixes (`$1`, `$2`, …).
-function classStem(name: string): string {
-  const k = dfeNameStem(name)
-  if k != "" { return k }
-  let end = name.length
-  let i = name.length - 1
-  while i > 0 {
-    const c = name.charCodeAt(i)
-    if c == 36 { end = i }
-    else if c < 48 || c > 57 { break }
-    i = i - 1
-  }
-  return name.slice(0, end)
-}
-
-// `n` flags, each `v`.
-function filledFlags(n: i32, v: boolean): boolean[] {
-  const out: boolean[] = []
-  for _ in 0 until n { out.push(v) }
-  return out
-}
-
-// Every slot `0..n`.
-function allSlots(n: i32): i32[] {
-  const out: i32[] = []
-  for ci in 0 until n { out.push(ci) }
-  return out
-}
-
-// The built reach's roots among `n` slots: the export targets, the slots the start and global
-// statements name or were minted from, the functions minted with no tree of their own, and the
-// interpolation renderer, which lowering names with no IR node (a carrier `built-reach` lists).
-function builtReachRoots(n: i32): boolean[] {
-  const live = filledFlags(n, false)
-  const byName: {[string]: i32[]} = Map()
-  const slotOf: {[i32]: i32} = Map()
-  for fe in 0 until n {
-    const d = fnStmts[fe]
-    slotOf[d] = fe
-    const fn = nodeAt(d)
-    if !(fn is FuncDecl) { return filledFlags(n, true) }
-    const k = classStem(fn.fnName)
-    if k != "" {
-      const have = byName[k] ?? []
-      have.push(fe)
-      byName[k] = have
-    }
-  }
-  const work: i32[] = []
-  if !gReachComputed { return filledFlags(n, true) }
-  // The nodes of the start and global statements: a function minted from one of them (a lambda
-  // lifted out of a top-level statement) is read by a body built at its claim, after the worklist.
-  const inTop: {[i32]: boolean} = Map()
-  const walk: i32[] = []
-  for st in startStmts { walk.push(st) }
-  for st in globalStmts { walk.push(st) }
-  while walk.length > 0 {
-    const at = walk.pop() ?? -1
-    if at >= 0 && at < P.nodes.length && !inTop.has(at) {
-      inTop[at] = true
-      nodeChildrenPush(at, walk)
-    }
-  }
-  for fe in 0 until n {
-    const d = fnStmts[fe]
-    const o = reachFirstOrigin(d)
-    if !reachFirstSeen(d) && (o < 0 || inTop.has(o)) {
-      dfeReach(live, work, fe)
-    }
-  }
-  for x in exportTargetSlots() { dfeReach(live, work, x) }
-  for st in startStmts { dfeScan(st, -1, live, work, byName, slotOf) }
-  for st in globalStmts { dfeScan(st, -1, live, work, byName, slotOf) }
-  const r = tplIntoSlot()
-  if r >= 0 && r < n { live[r] = true }
-  return live
-}
 
 // A template slot standing for its one refused key (`elabSlotRefusedKey`) is built from a header
 // whose body is that key's trap, as mono gives a refused instance it clones (`refusedInstBody`);
@@ -9138,59 +8976,6 @@ function reachFirstContain(n: i32) {
       + esc
       + "` are kept by the emitter's reach but lie outside the reach computed before the elaboration",
   )
-}
-
-// Function name `name` without the instance suffix mono appends (`id$1` is an instance of `id`).
-function dfeNameStem(name: string): string {
-  let i = 0
-  while i < name.length {
-    if name.charCodeAt(i) == 36 {
-      return name.slice(0, i) // `$`
-    }
-    i = i + 1
-  }
-  return name
-}
-
-// Marks slot `fe` kept and queues its body once.
-function dfeReach(live: boolean[], work: i32[], fe: i32) {
-  if fe < 0 || fe >= live.length || live[fe] { return 0 }
-  live[fe] = true
-  work.push(fe)
-  return 0
-}
-
-// Reaches every function the subtree at `root` names or declares, `self` (the function whose body
-// this is, or -1) excepted.
-function dfeScan(
-  root: i32,
-  self: i32,
-  live: boolean[],
-  work: i32[],
-  byName: {[string]: i32[]},
-  slotOf: {[i32]: i32},
-) {
-  const todo: i32[] = [root]
-  while todo.length > 0 {
-    const at = todo.pop() ?? -1
-    if at >= 0 && at < P.nodes.length {
-      const nd = nodeAt(at)
-      if nd is FuncDecl && at != self { dfeReach(live, work, slotOf[at] ?? -1) }
-      let name = ""
-      if nd is Ident { name = nd.identName }
-      // An integer `toString` part is built with its renderer in place (`tpl_hole.vl`).
-      if nd is Call && tplIntHoleArg(at) >= 0 {
-        dfeReach(live, work, slotOf[tplIntoDecl()] ?? -1)
-      }
-      if name != "" {
-        for fe in byName[dfeNameStem(name)] ?? [] { dfeReach(live, work, fe) }
-        const d = identDeclOf(at)
-        if d >= 0 { dfeReach(live, work, slotOf[d] ?? -1) }
-      }
-      nodeChildrenPush(at, todo)
-    }
-  }
-  return 0
 }
 
 // Start holding code entries back and recording calls.
