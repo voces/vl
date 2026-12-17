@@ -33,13 +33,15 @@ record in a working slot or a column keyed by node.
     are minted at or above `n1`. A lowering whose result is several statements (record patterns,
     `for` patterns, `break v`'s sink) also writes a fresh record of the enclosing block; no slot
     changes index. Every reader after it sees the shapes it sees today.
-  - `lowerResolved` runs at the head of `checkProgram`, after the rename: shape declarations and
-    the match hoist, then one census walk whose lists feed paren names, tail blocks, the wraps
-    (with `bindProgram` only when an intrinsic is read as a value) and the record-field hoist,
-    then the type-argument lambdas (keyed by the calls that wrote type arguments). A pass after
-    the census takes its slots from the census and the slots minted since, so no pass rescans the
-    arena. The hoists live here, not in `lowerSyntax`: which names a scrutinee may be read across
-    depends on `const_lets`' `letKw` and the rename's unique names.
+  - `lowerResolved` runs at the head of `checkProgram`, after the rename: shape declarations,
+    then one census walk whose lists feed paren names, tail blocks, the wraps (with
+    `bindProgram` only when an intrinsic is read as a value), the match hoist and the
+    record-field hoist, then the type-argument lambdas (keyed by the calls that wrote type
+    arguments). A pass after the census takes its slots from the census and the slots minted
+    since, so no pass rescans the arena; no pass between the census and a reader turns a slot
+    into a kind that reader lists. The hoists live here, not in `lowerSyntax`: which names a
+    scrutinee may be read across depends on `const_lets`' `letKw` and the rename's unique names,
+    and the match hoist reads the collapsed parens, tail blocks and wrapped intrinsics.
 - **Readers of `Parsed`:** `vl fmt` (it parses and never lowers), the parse image and parse bank,
   and syntax features of the editor.
 - **Writers before check:** `const_lets` (`letKw`) and the driver's rename (identifier and loop
