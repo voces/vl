@@ -28,7 +28,7 @@ unchanged std module, follows from it.
   diagnostic is never kept, as today.
 - **A miss is an ordinary parse.** Any module may hit; std hits most because its source is stable.
 - **Verify mode re-parses every hit and compares** until the matrix proves the key. The matrix
-  mutates one input at a time (a byte of the source, a flag, the compiler) and requires a miss.
+  mutates one input at a time (a byte of the source, the module key, the compiler) and requires a miss.
 - **It amends a stated principle.** [`README` §4](../README.md) says no fact survives from one
   compilation to the next. If accepted, §4 is amended in place, as `std-body-reuse` proposes: a
   stored fact is allowed only as a memo under a complete key whose read-through equals the rebuild.
