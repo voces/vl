@@ -41,7 +41,7 @@ the same output.
 
 <a id="d2-1"></a>**D2.1** A program is refused when it breaks a rule of the other chapters. The refusal is
 an error, reported with the line and column of the construct that broke the rule. Every
-error in the program is reported, not only the first.
+error in the code the check reads ([D4.7](#d4-7)) is reported, not only the first.
 
 ```vl
 const a: i32 = "x" // refused: `a`: expected i32, got "x"
@@ -391,12 +391,19 @@ print(x) // prints 3
 > file, no errors." and does not name the gate it failed (D4068). At `--severity warning`
 > it reads "Found 0 errors, 1 warning. (failing at severity warning)".
 
-<a id="d4-2"></a>**D4.2** A file named on the command line reports its whole module graph's errors, each
-labelled with the module it sits in. The findings of the modules it imports by a relative or
-`root:` specifier are reported with its own; `--skip-imports` does not lint those modules. A
-module imported by `std:` is not linted, and the run says so:
-"(std: modules not linted — --include-std lints them)". `--include-std` lints `std:`
-modules. An error inside any module is always shown.
+<a id="d4-2"></a>**D4.2** A file named on the command line reports the errors in the code its check
+reads ([D4.7](#d4-7)), each labelled with the module it sits in. The findings of the modules of
+its project are reported with its own; `--skip-imports` does not lint those modules. A dependency
+([D4.7](#d4-7)) is not linted, and the run says so:
+"(dependencies not linted — --include-std lints them)". `--include-std` lints the dependency code
+the check reads. An error in any code the check reads is shown, whether or not its module is linted.
+
+> Why: a dependency's findings are its own project's to act on, as Cargo caps a dependency's lints.
+> The flag keeps its `std` name, which every dependency was before roots, so no script that passes
+> it breaks; a second spelling for the same switch would be one too many.
+
+> Status: a module under another root is linted, the note reads "(std: modules not linted —
+> --include-std lints them)", and `--include-std` lints whole std modules (D19774).
 
 <a id="d4-3"></a>**D4.3** `vl build`, `vl run` and `vl test` report errors and no findings.
 
@@ -434,6 +441,78 @@ print(a)
 > the last lines), and the errors are what it must act on; a warning that explains an error is
 > read with it. `--json` is read by a tool, which sorts or filters it itself, so it
 > keeps position order.
+
+<a id="d4-7"></a>**D4.7** A check reads all of its project and, of its dependencies, at most the code
+the program can reach. The project is every module of the program (the entry and what it imports),
+other than a module of std, whose root ([modules.md M3.7](modules.md#m3-7)) is the entry's root; a
+module with no root belongs to the project of an entry with no root. A dependency is every other
+module of the program. Of a dependency, the check reads every top-level statement and
+declaration, and the body of every function the program can reach: one its reached code names, and one the compiler may choose for it by type (a method, an
+operator, a getter, a template hole's renderer, a generic bound's witness). It reads at least
+every body that can run, and every body that writes or delivers a top-level binding whose type
+comes from what it is given ([statements.md S2.2](statements.md#s2-2)) when that binding is read, so a declaration's
+type never depends on what its importer reaches ([modules.md M7.1](modules.md#m7-1)). An error in
+the body of a dependency function the program cannot reach need not be reported, and the program
+builds and runs. A module of std named as the entry is read whole.
+Adding a `vl.json` or a `.git` entry to a directory makes its modules a dependency of a project
+above it.
+
+```vl
+// file: lib/vl.json
+// file: lib/lib.vl
+export function used(): i32 { return 1 }
+export function unused(): i32 { return "not a number" }
+// file: app/vl.json
+// file: app/main.vl
+// diverges: D19774
+import { used } from "../lib/lib"
+
+print(used()) // prints 1
+```
+
+A function of the project is checked whether or not anything calls it:
+
+```vl
+function unused(): i32 { return "not a number" } // refused: return: expected i32
+print(1)
+```
+
+A dependency function the program reaches is checked, whether it is called by name or chosen by its
+type:
+
+```vl
+// file: lib/vl.json
+// file: lib/lib.vl
+export type P = { n: i32 }
+export function show(self: P): string { return 1 } // refused: return: expected string
+// file: app/vl.json
+// file: app/main.vl
+import { P } from "../lib/lib"
+
+const p: P = { n: 1 }
+print(p.show())
+```
+
+> Why: a dependency is checked whole by its own project, and std by its own CI, so checking the
+> bodies a program never calls costs every compile for nothing; an error in a body that neither
+> runs nor types a declaration the program reads cannot change what the program does, so passing
+> it costs no soundness ([D2.4](#d2-4) holds). Every imported module's top-level code runs
+> ([modules.md M6.1](modules.md#m6-1)), so every dependency module is read; only bodies that
+> neither run nor type a declaration the program reads are lazy. As Zig analyses only the
+> declarations a program references, but only across the project boundary: a project's own code is
+> checked whole, as a Rust crate is. Whether an unreached body's error is reported depends on how
+> precisely the compiler finds what is reached, so the rule promises only that it need not be; a
+> later compiler may read less, never more, so a program that checks keeps checking; for the same
+> reason the project boundary may only move toward fewer project modules, since joining roots into
+> one project would refuse programs like the first example.
+
+**[planned]** A dependency module whose top level declares only functions and types, whose
+imports are only of modules this rule also leaves unread, and whose exports only unreached bodies
+use, is not read.
+
+> Status: not built; every module of the graph is read whole, and every body is checked (D19774).
+> It also needs [modules.md M7.1](modules.md#m7-1), not built: until then a body that passes an
+> imported export to a function can type that export.
 
 ## <a id="d5"></a>D5. Exit codes
 
