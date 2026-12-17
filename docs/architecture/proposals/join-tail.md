@@ -4,8 +4,10 @@
 
 **Status:** partial. Built for a delivery at a closed type, a union's included
 (`compiler/check_join_tail.vl`, state in `compiler/check_jt_state.vl`), for the literal walkers'
-summaries, for a record or list adoption's walk and for emit's per-join tail answers; the steps left
-are under [How it would be built](#how-it-would-be-built). One reader is not settled yet: a literal
+summaries, for a record or list adoption's walk and for emit's per-join tail answers. A node of
+plain type (no number, no union, no call) under plain terms folds only the latest term, from
+`jtUp`'s memo (`jtUpTy`, `jtUpOdd`); a numeric, union or call node still reads every term above it.
+The steps left are under [How it would be built](#how-it-would-be-built). One reader is not settled yet: a literal
 a call builds in its callee (`callBuildsRetLits`) is stamped at the call's fold, and a check-time
 reader of that literal settles the literal, not the call; it is settled by the check's end
 (`jtDone`).
@@ -201,12 +203,7 @@ is taken before the check's builds commit (`jtDone`, then `nodeBuiltCommit`).
    `joinBankTail` add by hand today, each linked with the step a box delivery writes it by. A union
    term then folds them, and `jtReach` goes: today each union term writes past every reached node
    under its inner joins, one visit per reached node per level.
-5. **The residue on a nest of `return`s.** Three walks stay above linear there:
-   `compiler/check_join_tail.vl:jtFold`'s chain read (`jtUp`) per folded node,
-   `compiler/check_node_rules.vl:checkIfTail`'s exit answer for each link's else arm, and
-   `compiler/check_elab_cap.vl:fnTagJoinCountNote`'s leaf count of each tail. Each reads a
-   per-join answer in place of the walk.
-6. **The residue on a value nest.** Four walks stay above linear: each arm's delivery of every
+5. **The residue on a value nest.** Four walks stay above linear: each arm's delivery of every
    candidate under its inner joins (`compiler/check_fit_rules.vl:adoptArmLeaves`, its
    `litAtDstStorage` per candidate), the candidate walk of a join whose tail is not linked, as at
    a generic or hole destination (`compiler/check_join_tail.vl:jtTailCands`), an arm's layout

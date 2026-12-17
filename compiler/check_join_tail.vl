@@ -35,6 +35,7 @@ import {
   jtStateReset,
   jtSync,
   jtTermHead,
+  jtTermOdd,
   jtTermOne,
   jtTermPrev,
   jtTermTy,
@@ -51,12 +52,16 @@ export function checkJoinTailStateReset() {
   jtStateReset()
   jtUpLast = -1
   jtUpOne = -1
+  jtUpTy = -1
+  jtUpOdd = false
   jtFoldInstall(jtFold)
   jtLinkInstall(jtLinkJoin)
   nodeTyWriteHookInstall(jtTyChange)
   jtUpVer = Map()
   jtUpLastAt = Map()
   jtUpOneAt = Map()
+  jtUpTyAt = Map()
+  jtUpOddAt = Map()
   return 0
 }
 
@@ -67,6 +72,8 @@ export function jtDone() {
   jtUpVer = Map()
   jtUpLastAt = Map()
   jtUpOneAt = Map()
+  jtUpTyAt = Map()
+  jtUpOddAt = Map()
   return 0
 }
 
@@ -81,6 +88,19 @@ export function jtAtomInstall(f: (ix: i32) => i32) { return jtAtomFn = f }
 let jtStepFn: (ix: i32, t: i32) => i32 = jtDeliverNone
 export function jtStepInstall(f: (ix: i32, t: i32) => i32) {
   return jtStepFn = f
+}
+
+// Whether a term at type `t`, or a node typed `t`, is plain: no union destination and no number,
+// so a node's fold of plain terms is its last term's step alone. Installed by the checker.
+let jtTyPlain: (t: i32) => boolean = jtPlainNone
+let jtNodePlain: (ix: i32) => boolean = jtPlainNone
+function jtPlainNone(_x: i32): boolean { return false }
+export function jtPlainInstall(
+  ty: (t: i32) => boolean,
+  node: (ix: i32) => boolean,
+) {
+  jtTyPlain = ty
+  return jtNodePlain = node
 }
 
 // What a folded term at `t` takes besides its writes: a call's delivery steps (its adoption and the
@@ -267,6 +287,7 @@ export function jtTermAdd(j: i32, t: i32, ents: i32[]) {
   jtTermHead[j] = jtSeqNext() - 1
   const o = jtTermOne.get(j) ?? -1
   jtTermOne[j] = if o == -1 || o == t { t } else { -2 }
+  if !jtTyPlain(t) { jtTermOdd[j] = true }
   jtVerBump()
   for e in ents {
     jtTermTaken(e, j)
@@ -301,6 +322,12 @@ function jtFold(ix: i32): i32 {
     // Every term past the floor is of one type, and a term again at its own type writes nothing
     // but a box log's entry.
     tys.push(jtUpOne)
+  } else if !jtUpOdd
+    && jtUpTy >= 0
+    && !nodeBoxWrites.has(ix)
+    && jtNodePlain(ix) {
+    // Plain terms at a plain node write its destination and nothing a later one keeps.
+    tys.push(jtUpTy)
   } else {
     const seqs: i32[] = []
     jtTermsAbove(ix, floor0, seqs, tys)
@@ -342,8 +369,12 @@ function jtDeliver(ix: i32, tys: i32[]) {
 let jtUpVer: {[i32]: i32} = Map()
 let jtUpLastAt: {[i32]: i32} = Map()
 let jtUpOneAt: {[i32]: i32} = Map()
+let jtUpTyAt: {[i32]: i32} = Map()
+let jtUpOddAt: {[i32]: boolean} = Map()
 let jtUpLast = -1
 let jtUpOne = -1
+let jtUpTy = -1
+let jtUpOdd = false
 
 // Sets `jtUpLast` and `jtUpOne` for join `j` (-1 and -1 for none), from the memo where it stands,
 // each join on the way up computed once per `jtVer`.
@@ -354,24 +385,40 @@ function jtUp(j: i32): i32 {
     chain.push(x)
     x = jtParentOf(x)
   }
-  let last = if x >= 0 && jtUpKnown(x) { jtUpLastAt[x] ?? -1 } else { -1 }
-  let one = if x >= 0 && jtUpKnown(x) { jtUpOneAt[x] ?? -1 } else { -1 }
+  const known = x >= 0 && jtUpKnown(x)
+  let last = if known { jtUpLastAt[x] ?? -1 } else { -1 }
+  let one = if known { jtUpOneAt[x] ?? -1 } else { -1 }
+  let ty = if known { jtUpTyAt[x] ?? -1 } else { -1 }
+  let odd = known && (jtUpOddAt[x] ?? false)
   let i = chain.length - 1
   while i >= 0 {
     const c = chain[i]
+    const h = jtTermHead.get(c) ?? -1
     let cl = (jtTermHead.get(c) ?? -2) + 1
     let co = jtTermOne.get(c) ?? -1
+    let ct = if h >= 0 { jtTermTy[h] } else { -1 }
+    let cd = jtTermOdd.has(c)
     if last > (jtJoinSeq[c] ?? -1) {
-      if last > cl { cl = last }
+      if last > cl {
+        cl = last
+        ct = ty
+      }
       co = if co == -1 || co == one { one } else if one == -1 { co } else { -2 }
+      cd = cd || odd
     }
     jtUpPut(c, cl, co)
+    jtUpTyAt[c] = ct
+    jtUpOddAt[c] = cd
     last = cl
     one = co
+    ty = ct
+    odd = cd
     i = i - 1
   }
   jtUpLast = last
   jtUpOne = one
+  jtUpTy = ty
+  jtUpOdd = odd
   return 0
 }
 
