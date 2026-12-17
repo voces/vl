@@ -89,6 +89,8 @@ let feResult: {[i32]: boolean} = Map()
 let feResultTy: {[i32]: i32} = Map()
 // Each closed declaration with a result place → its key there, `-2 - d`.
 let feClosedKey: {[i32]: i32} = Map()
+// The closed declarations: each runs once, as the frame keyed `-2 - d`.
+let feClosed: {[i32]: boolean} = Map()
 let feResultRep: {[i32]: string} = Map()
 // The decision's union over places and the places made external.
 // The decision's places, one union with the IR walk's and the composition's kind
@@ -150,6 +152,7 @@ export function fnrepEarlyReset() {
   feResult = Map()
   feResultTy = Map()
   feClosedKey = Map()
+  feClosed = Map()
   feResultRep = Map()
   fePc = pcNew()
   feNameP = Map()
@@ -399,7 +402,9 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
       && !elabNestIsOpen(cd) {
       closed.push(cd)
       closed.push(cn.fnBody)
+      feClosed[cd] = true
       earlyClosedResult(cd)
+      earlyClosedParams(cd, pty)
     }
     cd = cd + 1
   }
@@ -420,7 +425,7 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
   let cj = 0
   while cj + 1 < closed.length {
     feFrameDecl = closed[cj]
-    earlyFrame(written, pty, closed[cj + 1], -1, noParams)
+    earlyFrame(written, pty, closed[cj + 1], -1, earlyParamsAt(-1))
     feFrameDecl = -1
     cj = cj + 2
   }
@@ -757,7 +762,7 @@ function earlyValuePlaces(v0: i32, k: i32): i32[] {
 function earlyCallPlaces(c: i32, k: i32): i32[] {
   const out: i32[] = []
   if !(nodeAt(c) is Call) { return out }
-  const rs = earlyCallResultKeys(c, k)
+  const rs = earlyCallFrames(c, k)
   for k2 in rs {
     if !(feResult[k2] ?? false) { return out }
   }
@@ -773,9 +778,15 @@ function earlyIdentPlaces(x: i32, k: i32): i32[] {
   return out
 }
 
-// The parameters of frame `k`: its instance's declaration's, none for a frame with no key.
+// The key of frame `k`: the instance's, or `-2 - d` for closed declaration `d`'s frame.
+function earlyFrameKey(k: i32): i32 {
+  return if k >= 0 || feFrameDecl < 0 { k } else { -2 - feFrameDecl }
+}
+
+// The parameters of frame `k`: its declaration's, none for the module frame.
 function earlyParamsAt(k: i32): i32[] {
-  const dn = if k >= 0 && ekDecl[k] >= 0 && ekDecl[k] < P.nodes.length { nodeAt(ekDecl[k]) } else { null }
+  const d = if k >= 0 { ekDecl[k] } else { feFrameDecl }
+  const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
   return if dn is FuncDecl { dn.fnParams } else { [] }
 }
 
@@ -796,7 +807,7 @@ function earlyPlacesOf(x: i32, params: i32[], k: i32): string[] {
   const pj = i32ListIndexOf(params, d)
   const dd = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
   if pj >= 0 {
-    const own = i32ToStr(k) + "|" + i32ToStr(pj)
+    const own = i32ToStr(earlyFrameKey(k)) + "|" + i32ToStr(pj)
     return if strListHas(feDeclPk[d] ?? [], own) { [own] } else { [] }
   }
   if dd is LetDecl && earlyOwnDecl(d, k) {
@@ -904,7 +915,7 @@ function earlyFrame(
         for q in feDeclPk[identDeclOf(cfn)] ?? [] { held.push(earlyP(q)) }
       }
       if cfv is Call {
-        for k2 in earlyCallResultKeys(cfn, k) {
+        for k2 in earlyCallFrames(cfn, k) {
           if feResult[k2] ?? false { held.push(earlyP("R" + i32ToStr(k2))) }
         }
       }
@@ -912,10 +923,10 @@ function earlyFrame(
         feCalledP[hp] = true
         feCallsAt.push({ place: hp, call: x, k: k })
       }
-      // The arguments a reached instance's parameters take, a method call's receiver first; a
-      // call no instance reaches in full hands its arguments where no decision follows them.
-      for k2 in instCallReachFull(x, k) {
-        const kd = nodeAt(ekDecl[k2])
+      // The arguments each reached frame's parameters take, a method call's receiver first; a
+      // call some member of which reaches no frame hands its arguments where no decision follows.
+      for k2 in earlyCallFrames(x, k) {
+        const kd = nodeAt(if k2 >= 0 { ekDecl[k2] } else { -2 - k2 })
         const args = callArgPlaces(xn, x)
         let spread = false
         for a0 in args {
@@ -969,9 +980,9 @@ function earlyFrame(
   return 0
 }
 
-// The result keys call `c` reaches from frame `k`: per callee member, its reached instances, or the
-// result place of a member that is a closed declaration; none when some member has neither.
-function earlyCallResultKeys(c: i32, k: i32): i32[] {
+// The frame keys call `c` reaches from frame `k`: per callee member, its reached instances, or the
+// key `-2 - m` of a member `m` that is a closed declaration; none when some member has neither.
+function earlyCallFrames(c: i32, k: i32): i32[] {
   const rs = instCallReachFull(c, k)
   const cn = nodeAt(c)
   if rs.length > 0 || !(cn is Call) { return rs }
@@ -991,7 +1002,7 @@ function earlyCallResultKeys(c: i32, k: i32): i32[] {
         if !i32ListHas(out, o) { out.push(o) }
       }
     }
-    const ck = if has { -1 } else { feClosedKey[m] ?? -1 }
+    const ck = if has || !(feClosed[m] ?? false) { -1 } else { -2 - m }
     if !has && ck == -1 { return rs }
     if ck != -1 && !i32ListHas(out, ck) { out.push(ck) }
   }
@@ -1014,9 +1025,30 @@ function earlyClosedResult(d: i32) {
   return 0
 }
 
+// Gives closed declaration `d`'s function-holding parameters places, `(-2 - d)|i`, at their
+// declared types.
+function earlyClosedParams(d: i32, pty: {[string]: i32}) {
+  const dn = nodeAt(d)
+  if !(dn is FuncDecl) { return 0 }
+  let i = 0
+  while i < dn.fnParams.length {
+    const pt = nodeTyIxOf(dn.fnParams[i])
+    const pk = i32ToStr(-2 - d) + "|" + i32ToStr(i)
+    const fnv = pt >= 0 && elabFnSetOf(nonNullTy(pt)).length > 0
+    if fnv || pt >= 0 && fnrepEarlyHoldsHook(nonNullTy(pt)) {
+      if fnv { pty[pk] = pt } else { feContPk[pk] = true }
+      const ps = feDeclPk[dn.fnParams[i]] ?? []
+      ps.push(pk)
+      feDeclPk[dn.fnParams[i]] = ps
+    }
+    i = i + 1
+  }
+  return 0
+}
+
 // Marks the result place of each instance call `x` reaches from frame `k` external.
 function earlyResultsEscape(x: i32, k: i32) {
-  for k2 in earlyCallResultKeys(x, k) {
+  for k2 in earlyCallFrames(x, k) {
     if feResult[k2] ?? false {
       feWhy.push("fnrep early external result-escape")
       earlyExtAt(earlyP("R" + i32ToStr(k2)), "result-escape")
