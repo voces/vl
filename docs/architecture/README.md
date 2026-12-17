@@ -148,7 +148,7 @@ line says how much.
 | [`assign`](proposals/assign.md) | whether a value may be delivered to a place is one check-time relation over the type pair and freshness | planned |
 | [`narrow`](proposals/narrow.md) | every read of a place reads the one narrowing fact a test or a write produced; coverage reads it too | planned |
 | [`arm-lead`](proposals/arm-lead.md) | a record's row leads with every arm it is delivered at, boxed or bare | planned |
-| [`lower`](proposals/lower.md) | no record the parser built changes after the parse; every later change is a fresh record in a working slot or a column keyed by node | planned |
+| [`lower`](proposals/lower.md) | no record the parser built changes after the parse; every later change is a fresh record in a working slot or a column keyed by node | partial |
 | [`is-width`](proposals/is-width.md) | record `is` holds of every arm assignable to the pattern, one set every reader asks | planned |
 | [`join-tail`](proposals/join-tail.md) | a join's tail is delivered through the join, once: one tail traversal, logs at one term per join | partial |
 | [`value-join`](proposals/value-join.md) | one join for every joining construct; one contextual rule for a literal against a union | planned |
