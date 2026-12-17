@@ -61,18 +61,23 @@ still come from (2), and nothing moves in `emitModule`'s order.
 **Stage B: index only what is built.** `fnLiveSet` moves after the worklist, so an unbuilt slot
 gets no index, type entry or name. The dependencies that run between `fnLiveSet` and the build
 today are listed and cleared first: the frame layout's `localStructIdx`, the type indices
-(`mAssignTypeIndices`), `gInitMods` for the start bodies, and the global and export sections.
+(`mAssignTypeIndices`), `gInitMods` for the start bodies, the heap window (`setHeapWindow`),
+and the global and export sections.
 The presence scan that switches shared helpers and print imports on moves after the worklist,
 over the built set. Then `dfeFlush` and (2) are deleted, with (2)'s per-spelling
 `tplIntHoleArg` arm.
 
-**Stage C: a build-time constant decides its branch in the IR.** A build-time intrinsic
-(`__io_window__()`, `__memory_shared__()`, and the rest the emitter answers per build) gets its
-value from one producer, `compiler/mem_layout.vl`, which the IR builder reads when it builds the
-call, instead of the value appearing only at lowering (`ioArmTail`). The builder's cut reads a
-comparison of that value with a literal, directly or through a single-assignment local of it, as
-it reads a decided test, so the arm it decides is not built and its callees are not named. In
-`std:io`, `ioWindow()`'s `Buffer` fallback is then built only where no window is reserved.
+**Stage C: a build-time constant decides its branch in the IR.** The intrinsics fixed per build
+are `mem_layout.vl`'s rows: `__io_window__`, `__io_window_bytes__`, `__heap_base__`,
+`__heap_limit__` and `__memory_shared__`. `__memory_size__` is a run-time read and never folds.
+A build-time intrinsic builds to an immediate, and a local bound once to an immediate reads as
+it, "bound once" being the write-site fact ([`write-sites`](write-sites.md)), not a count the
+builder keeps. The cut decides any `if` whose condition builds to an immediate, so `constBoolOf`
+and `bareConstIs`'s `condIsTest` restriction merge into that one rule. The value read at build is
+the build options' part only (`gSharedMemPages`, the heap window, `gMaxMemPages`): a built call
+is a use, so `gIoUsed` becomes "some built unit built the call", written by the build, not read
+by it. In `std:io`, `ioWindow()`'s `Buffer` fallback is then built only where no window is
+reserved.
 
 **One enumeration of the slots a unit names.** Lowering reads a slot through `fnIdx` or
 `fnTableSlot` only if it is in its unit's enumeration. Carriers, one step each, each deleting an
@@ -94,6 +99,8 @@ explicit root:
 - **Producer:** `compiler/emit_sections.vl:prebuildFns`, a worklist over built units.
 - **Readers:** placement and lowering (`fnIdx`, `fnTableSlot`); after Stage B, `fnLiveSet` and
   `nameUserFns`.
+- **Read:** a build-time intrinsic's value is `compiler/mem_layout.vl`'s, the same at build and
+  at lowering (`ioArmTail`).
 - **Read:** the built IR's named slots (`compiler/ir_build.vl`). The decided arms are the IR
   builder's: it reads the key's liveness ([`inst`](../inst/README.md)) once the shape-walk step
   lands, and this reach follows whatever the builder builds.
