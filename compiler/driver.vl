@@ -127,6 +127,7 @@ import {
   fnOwnResultKind,
   memImported,
   sidKeyedTablesReset,
+  unionArmsStoreMembers,
 } from "./emit_sections"
 import {
   ABI_GEN,
@@ -405,8 +406,10 @@ import {
 // index, so a reused index would read the previous program's answer), and three of
 // the eight in-place name writers (the module merge's renames below).
 import {
+  declBodyPruned,
   nodePruneReset,
   nodeSrcOf,
+  nodesHold,
   nodesPrune,
   prunableOf,
   pruneUseLetsSet,
@@ -425,7 +428,8 @@ import {
   reachFirstLive,
   reachFirstReset,
 } from "./emit_reach_first"
-import { rfDeclName, rfPreCheckSet } from "./global_reach"
+import { rfDeclName, rfHeldSet, rfPreCheckSet } from "./global_reach"
+import { unionBankArmsSet, unionHoldsBody } from "./check_union_inst"
 import {
   checkProgram,
   expInfSetEntryStd,
@@ -6187,8 +6191,17 @@ function lazyStartSet(roots: i32[], merged: i32) {
     // (T2.5's width, adopted records, held functions), so every writer of a read one is checked.
     if nd is LetDecl { useLets.push(st) }
   }
+  // A std function a union member's instance may specialise holds its body's references to
+  // functions (lazy-check.md, demand by union instance), so the reach does not follow them.
+  const held: {[i32]: boolean} = Map()
+  for st in m.progStmts {
+    if isStd.has(st) && unionHoldsBody(st) { held[st] = true }
+  }
+  rfHeldSet(held)
+  unionBankArmsSet(unionArmsStoreMembers)
   const pruned: i32[] = []
   reachFirstCompute(m.progStmts, reachRoots)
+  rfHeldSet(Map())
   rfPreCheckSet(false)
   const live: {[i32]: boolean} = Map()
   for st in reachFirstLive(m.progStmts) { live[st] = true }
@@ -6203,6 +6216,11 @@ function lazyStartSet(roots: i32[], merged: i32) {
   }
   pruneUseLetsSet(useLets)
   nodesPrune(pruned)
+  const kept: i32[] = []
+  for st in held.keys() {
+    if !declBodyPruned(st) { kept.push(st) }
+  }
+  nodesHold(held, kept)
   return 0
 }
 
