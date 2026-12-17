@@ -1217,15 +1217,15 @@ template's type is not every instance's (legacy below), beside its co-producer
   program's and is judged. Removed when a declared generic's default key is the program's as a
   hole function's is.
 - A call through a value whose creation `instMadeFramesOf` does not trace (a value `if` or `match`
-  choosing between two maker calls, D19754) keeps its demand unkeyed, so a nested declaration it
+  choosing between two maker calls) keeps its demand unkeyed, so a nested declaration it
   reaches is neither judged nor built per encloser instance. Removed by a flow edge from each arm's
   value to the join, as a `let`'s write draws one.
 - A value delivered at an annotated function-typed parameter (`elabDemandFrom` with an argument
-  node, D19756) is not recorded with a call, so the nested declaration it reaches is keyed under no
+  node) is not recorded with a call, so the nested declaration it reaches is keyed under no
   encloser instance. Removed by recording that delivery with the call that receives the value.
 - The creation frames are may-flow (The parent, above): a `let` reassigned between two makers, or a
   generic forwarder keyed once for both, keys the call under both, so T10.2 may judge a union no
-  run forms (D19757). Removed when a call's frames are read per value, flow-sensitively.
+  run forms. Removed when a call's frames are read per value, flow-sensitively.
 - `compiler/emit_elab.vl:elabHandedNote` keys a nested declaration an instance's call row reaches
   off its encloser chain under the callers that hand the value on, a second producer of that
   demand's frames beside `compiler/inst_made.vl`, which the same row also feeds. Removed by
