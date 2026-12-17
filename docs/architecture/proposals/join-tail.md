@@ -85,7 +85,8 @@ deliver the leaf. No leaf keeps its own copy of a fact a join recorded.
   Emit's per-join record bases (`joinRecordBases`, `compiler/emit_plan_if_tail.vl`), the records
   an `if` or `match`'s leaves are typed, one per class of `tyEqSealed`, are read by an enclosing
   join in place of the inner tail, and `initJoinsWiderRecord` asks them for a join or a list
-  literal's elements. Their key is the `if`'s without the instance. Before `arenaFinal` they are
+  literal's elements. Their key is the `if`'s without the instance: the answer reads node
+  types only, and the frame (`nodeTyFrameNow`) fixes the instance they are read under. Before `arenaFinal` they are
   kept only in a memo the caller holds (`JrbMemo`): `collectAnnShapes` holds one across its walk
   of the arena, which appends annotations and rows but rewrites no join's tail.
 - **The type-write hook** (`nodeTyWriteHookInstall`, `compiler/check_node_tys.vl`): before a column
@@ -171,7 +172,9 @@ is taken before the check's builds commit (`jtDone`, then `nodeBuiltCommit`).
    `compiler/check_leaf_steps.vl:ljwTailSplit`, `compiler/check_num_lit_state.vl:cexWideConstNote`,
    and `compiler/check_relate_core.vl:cexJoinMisfit`, `joinLitsFitAt` and `holeRetLeaves` walk the
    tail with `tailPushIfArms`, `tailPushMatchArms` and `tailPushBlockTail`; each composes
-   `joinTail` or reads a summary. `adoptWalk`'s join arm walks the flat tail at each join it adopts.
+   `joinTail` or reads a summary. `adoptWalk`'s join arm walks the flat tail at each join it adopts,
+   and `compiler/emit_join_records.vl:fnRetJoinsWiderRecord` walks each return's flat tail where it
+   could read `joinRecordBases`.
 6. **Every link in `joinTail`.** `joinTail` takes in a loop's `break` values, a `??` left
    operand that folds to the left and an optional read's parts, which `jtLink` and
    `joinBankTail` add by hand today.
