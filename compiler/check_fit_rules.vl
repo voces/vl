@@ -10808,20 +10808,7 @@ export function adoptArmAt(x: i32, dstTy: i32) {
 function adoptArmLeaves(x: i32, dstTy: i32, leaves: i32[]) {
   adoptLitAt(x, dstTy)
   if x < 0 || x >= P.nodes.length { return 0 }
-  jtTailCands(x, leaves)
-  for lf in leaves {
-    if lf != x { adoptLitAt(lf, dstTy) }
-    const p = cwPeelValue(lf)
-    // A call arm is delivered at the join as a name arm is: a maker's fresh record is built at the
-    // join's record, a shared one refused by the record solve (D17226).
-    if (
-      p >= 0
-      && p < P.nodes.length
-      && (nodeAt(p) is Ident || recCallBuildsFreshRecord(p))
-    ) {
-      recPend(p, nodeTyIxOf(p), dstTy, p)
-    }
-  }
+  armWalk(x, x, dstTy, null, leaves)
   return 0
 }
 
@@ -10875,18 +10862,22 @@ function adoptJoinArmIn(x: i32, dstTy: i32) {
   return 0
 }
 
+// Whether a per-join summary may be read or kept: the program's own check, where its writes
+// stand, not an instance's evaluation, a speculative check or a pin's judge.
+export function joinSumsStand(): boolean {
+  return !elabCapLive()
+    && !adoptEvalOn
+    && !templateMuted
+    && !stampsHeld
+    && litPinN.length == 0
+    && stampsStand()
+}
+
 // The key an arm adoption's summary holds at `dstTy`: the destination and each epoch its steps
-// read (arena, call targets, the record queues, and a hole's fill). Null where a step writes
-// only for the moment: an instance's evaluation, a speculative check or a pin's judge.
+// read (arena, call targets, the record queues, the destination's hole fill); null where no
+// summary stands (`joinSumsStand`).
 function armSumKey(dstTy: i32): i32[] | null {
-  if elabCapLive()
-    || adoptEvalOn
-    || templateMuted
-    || stampsHeld
-    || litPinN.length > 0 {
-    return null
-  }
-  if !stampsStand() { return null }
+  if !joinSumsStand() { return null }
   const fill = if tyHasInferHole(dstTy) { tyMutEpoch } else { -1 }
   return [dstTy, arenaEpochNow(), arenaRefWritesNow(), recQueueGen, fill]
 }
@@ -10908,9 +10899,9 @@ function armSumHolds(j: i32, key: i32[] | null): boolean {
   return true
 }
 
-// `adoptArmLeaves`'s steps for each candidate leaf of `x` (arm `arm`), `jtTailCands`'s order,
-// each inner join through its summary where it holds. True where every step read only linked
-// nodes, so a write to one drops the summary: no leaf is peeled to another node.
+// An arm's delivery steps for each candidate leaf of `x` (arm `arm`), in `jtTailCands`'s
+// order, each inner join through its summary at `key` where it holds. True where every step read
+// only linked nodes, so a write to one drops the summary: no leaf is peeled or typed open.
 function armWalk(
   x: i32,
   arm: i32,
@@ -10931,7 +10922,7 @@ function armWalk(
         leaves.push(e)
         if e != arm { adoptLitAt(e, dstTy) }
         const p = cwPeelValue(e)
-        if p != e { ok = false }
+        if p != e || tyHasInferHole(nodeTyIxOf(e)) { ok = false }
         if (
           p >= 0
           && p < P.nodes.length

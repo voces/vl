@@ -198,12 +198,7 @@ is taken before the check's builds commit (`jtDone`, then `nodeBuiltCommit`).
 3. **The guard.** Scaling pairs for statement nests and value nests of `i32` and `f64` literals,
    names, calls and record literals, each graded 200 against 50
    (`tests/vl-scaling/scaling_shape.test.vl`).
-4. **Every link in `joinTail`.** `joinTail` takes in a loop's `break` values, a `??` left
-   operand that folds to the left and an optional read's parts, which `jtLink` and
-   `joinBankTail` add by hand today, each linked with the step a box delivery writes it by. A union
-   term then folds them, and `jtReach` goes: today each union term writes past every reached node
-   under its inner joins, one visit per reached node per level.
-5. **The residue on a value nest.** Two walks stay above linear: the candidate walk of a join
+4. **The residue on a value nest.** Two walks stay above linear: the candidate walk of a join
    whose tail is not linked, as at a generic or hole destination
    (`compiler/check_join_tail.vl:jtTailCands`), and the literal test of each join delivered at a
    hole (`compiler/check_fit_rules.vl:litLeavesCtxAtHole`'s `joinEndsInLit`). Each reads a
@@ -219,7 +214,7 @@ tail: `numAdoptSum` holds the type the tail was adopted at, `repAdoptSum` the ty
 a record or list adoption delivered it at, `numWideNone` that no inner join is typed a wide
 number, `vloJoin` whether every value adapts, `armAdoptSum` the destination every candidate took
 an arm's adoption at (keyed by each epoch those steps read: the arena, call targets, the record
-queues, a hole's fill), `layoutNone` that no leaf but a record literal is typed a record or a hole,
+queues, the destination's hole fill; a leaf typed open keeps none), `layoutNone` that no leaf but a record literal is typed a record or a hole,
 the candidates which leaves a delivery treats as more than a scalar, and `slJoinTexts` the distinct
 string-literal texts a join with no destination yields. One record would hold
 fields each reader ignores and invalidate on the union of their causes.
