@@ -71,6 +71,11 @@ primitive promises is stated once.
 
 ## 2. Patterns to be critical of
 
+**Refused outright, not a deviation (owner, 2026-12-17):** a body that avoids the idiomatic
+spelling for a compile-cost reason, such as hand-rolled digits for an interpolation, or
+dropping an import because it loads slowly. Send the cost to the compiler instead
+(CLAUDE.md, "std and the compiler are idiomatic VL").
+
 Each is **allowed with a stated reason** — and §4 decides WHERE that reason lives. A
 deviation a CALLER can see keeps its one line in the module header (`std:buffer`'s
 LIFO/dangling contract, `std:fs`'s non-`self`-first spelling, `std:str`'s ASCII-only
