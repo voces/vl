@@ -155,7 +155,9 @@ member, and the union then never holds a value.
   after a write (`compiler/check_narrow_flow.vl:writtenValueNarrowTy`). A join handed a union
   destination directly, or a list literal its element, takes that type when an arm lands on
   another member than the arms' joined number (`compiler/check_fit_rules.vl:armLandsApart`, read by
-  `joinWidensAMember` for `litJoinOf` and `listElemsTakeWant`), so each arm is delivered alone; a
+  `joinWidensAMember` for `litJoinOf` and `listElemsTakeWant`), or when an arm is itself an `if` or
+  `match` typed the destination union where the arms bank a number (`armJoinAtUnion`,
+  `joinBankNumber`, which `joinNumberBank` banks from), so each arm is delivered alone; a
   join inside it keeps the number its hoisted twin has, and a list with a spread reads it as one
   without. The same test keeps such a join from adopting an arm at a float join or reverting an
   inner `f32` one (`joinArmsDeliveredAlone`, `litArmDeliveredAlone`); a `??` handed a union
@@ -165,9 +167,12 @@ member, and the union then never holds a value.
   member only where the checker kept that type. Whether an arm is a number literal is `numLitTailsOnly` over its value
   tails, read alike by `joinWidensAMember`, `armLandsApart` and a list's element delivery
   (`litArmTakesNumber`): a literal beside a typed arm takes the join's number, for a list its own
-  element join (`adoptOwnTy`), when that join is one number, or, for a list its union destination
-  types, the number banked where the destination takes it over (`joinNumAt`, written by
-  `joinNumberBank`: the float join of the elements no literal member takes, `litOnOwnMember`). A radix literal's value is read at the width
+  element join (`adoptOwnTy`), when that join is one number, or, for a list, `if` or `match` its
+  union destination types, the number banked where the destination takes it over
+  (`joinNumAt`, written once by `joinNumberBank` from `listElemsTakeWant` and `litJoinOf`: the
+  float join of the tails no literal member takes, `litOnOwnMember`, banked at each literal tail
+  that takes it). Every delivery of such a tail reads it: the list's and the join's adoption
+  walks, the arm record (`adoptJoinArmAt`) and the join's own literal walk (`numLitAdoptJoin`). A radix literal's value is read at the width
   `compiler/check_num_lits.vl:dstIntWidth` gives its destination, a literal member wider than
   `i32` being a 64-bit place: `radixLitAdoptDst` pins it there before the join reads its arms
   (`rootWantPinned`), and `litTyOfExpr` reads the pinned width (`litWide64Of`), so `0xFFFFFFFF`
@@ -243,10 +248,6 @@ the rep, and several conversions between disciplines are missing.
   (`numLitListParamJoin`); its per-element delivery takes the join's number only when the join is
   one number (`litArmTakesNumber`), so not beside a non-number element nor a nullable one.
   Removed when the destination read precedes every own-join step.
-- An `if` or `match` typed at its union destination (`litJoinOf`) banks no join's number, and
-  neither its IR box (`compiler/ir_build.vl:unionIfArm`) nor its arm record (`adoptJoinArmAt`)
-  reads one, so a literal arm that is no literal member keeps its own type. Removed when
-  `litJoinOf` calls `joinNumberBank` and both readers read `joinNumAt`.
 - A bare radix literal element or field is pinned at its destination's width only where that
   destination is a union (`compiler/check_fit_rules.vl:unionPlace`); elsewhere the element-wise
   delivery pins it, and pinning it here too refuses `tests/cases/std/array-sorted.vl` at emit.

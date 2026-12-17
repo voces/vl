@@ -1,7 +1,8 @@
 // `inst_sig_demand.vl` — the per-signature instance demand: each call-signature key the
 // elaboration made for a hole lambda has a unit, so a member of a function-value class has its
 // instance at every signature its class is called at (`docs/architecture/fnrep`).
-import { elabKeyCalls } from "./elab_reach_state"
+import { elabCallKeys, elabKeyCalls } from "./elab_reach_state"
+import { fnTagCallArms } from "./check_elab_cap"
 import { Call, FuncDecl, Ident, P, i32ToStr, nodeAt, unwrapParen } from "./ast"
 import { identDeclOf } from "./symbols"
 import { arrowHolePrefix } from "./check_arrow_facts"
@@ -13,6 +14,7 @@ import {
   elabKeyAtPos,
   elabKeyCheckParamTys,
   elabKeyIsCand,
+  elabOwnBindsAlike,
   elabSrcDecl,
 } from "./emit_elab"
 import { envKeyed, envShareable } from "./env_share"
@@ -76,17 +78,52 @@ export function instSigDemands(nDecl: i32): SigDemand[] {
   return out
 }
 
-// Whether a site other than a direct call naming key `k`'s declaration reached `k`: a call through
-// a value, a conversion, or a reference to the declaration (`elabKeyCalls`).
+// Whether a site other than a direct call naming key `k`'s declaration reached `k`: a conversion,
+// a reference to the declaration, or a call through a value that may enter `k` (`valueCallEnters`).
 function reachedByReference(k: i32): boolean {
   for x in elabKeyCalls[k] ?? [] {
     const n = if x >= 0 && x < P.nodes.length { nodeAt(x) } else { null }
     if !(n is Call) { return true }
     const cf = if n.callFn >= 0 { unwrapParen(n.callFn) } else { -1 }
     const cd = if cf >= 0 && nodeAt(cf) is Ident { identDeclOf(cf) } else { -1 }
-    if elabSrcDecl(cd) != ekDecl[k] { return true }
+    if elabSrcDecl(cd) != ekDecl[k] && valueCallEnters(x, k) { return true }
   }
   return false
+}
+
+// Whether value call `x` may enter key `k`: not where, from every frame it keyed `k` in, its built
+// dispatch arms (`fnTagCallArms`) serve `k`'s declaration at keys none of which binds alike to `k`.
+function valueCallEnters(x: i32, k: i32): boolean {
+  const row = elabCallKeys[x] ?? []
+  const arms = fnTagCallArms(x)
+  let framed = false
+  let i = 0
+  while i + 1 < row.length {
+    if row[i + 1] == k {
+      if !armsServeElsewhere(arms, row[i], k) { return true }
+      framed = true
+    }
+    i = i + 2
+  }
+  return !framed
+}
+
+// Whether calls `arms` key `k`'s declaration from frame `fr`, at no key bound alike to `k`.
+function armsServeElsewhere(arms: i32[], fr: i32, k: i32): boolean {
+  let other = false
+  for a in arms {
+    const ar = elabCallKeys[a] ?? []
+    let i = 0
+    while i + 1 < ar.length {
+      const r = ar[i + 1]
+      if ar[i] == fr && r >= 0 && ekDecl[r] == ekDecl[k] {
+        if r == k || elabOwnBindsAlike(r, k) { return false }
+        other = true
+      }
+      i = i + 2
+    }
+  }
+  return other
 }
 
 // Whether another key of key `k`'s declaration, at the same parameter types, has a unit in `slotAt`.

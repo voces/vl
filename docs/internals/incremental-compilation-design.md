@@ -461,7 +461,9 @@ at most the 5 s that `vl check` costs. The build's other 22 s is only reachable 
 - every cache in §4.
 
 **Ruled:**
-- record adoption across a module boundary (Q1, B): it crosses, and S5 tracks importer demands;
+- record adoption across a module boundary (Q1, B; owner, 2026-10-07): it crosses, so the
+  per-module check cache (#13283, step 7) keys a module on the inputs it read, its importers'
+  deliveries among them;
 - exported signatures are not frozen at the module boundary (Q4, A): S5's interface hash
   includes the bodies of exported generics and of exports with an inferred return.
 
