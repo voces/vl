@@ -38,11 +38,15 @@ instead of the code it wrote.
   type, and a load re-interns. Functions, globals, union tags, the string pool and table slots stay
   symbolic in the stored IR and are numbered at emit, because a program-order id may not be held by
   a stored value. An instance's identity is the hash of its generic's `SymId`, its body hash and
-  its type arguments' content hashes. The natural producer is the step that writes `Lowered` per
+  its type arguments' content hashes. A `SymId`'s ordinal is assigned from the declaration's own
+  content, not its position, so inserting an unrelated declaration leaves it unchanged; the
+  structural type hash includes a named type's declaring-module `SymId`, so same-named types from
+  two modules cannot collide. The natural producer is the step that writes `Lowered` per
   instance.
-- **A hit and a rebuild are identical because the key is the complete read set.** A read outside the
-  wall traps ([`phase-life`](phase-life.md)), so a body cannot depend on an unlogged input. Verify
-  mode rebuilds every hit and compares, which checks the wall; the matrix mutates one input at a time
+- **A hit and a rebuild are identical because the key is the complete read set, once the wall
+  exists.** A read outside the wall traps (the wall is owed below; [`phase-life`](phase-life.md)
+  today traps only reads after a phase boundary), so a body cannot depend on an unlogged input. Verify
+  mode rebuilds every hit and compares, which checks the wall, and stays on until the wall is proven; the matrix mutates one input at a time
   (a callee's body, a flag, a type argument, an address-taken use) and requires a miss.
 - **A miss rebuilds and emits the same diagnostics.** A refusal or lint a body raises on a miss is part
   of the entry and is replayed on a hit, so a cold and a warm compile print the same.
@@ -78,7 +82,9 @@ std bodies stays until the check skips them. Wall time is not assumed proportion
 
 ## Steps
 
-1. Land the read log and the `SymId` and content-hash ids from the phase-products plan; this page adds
+1. Land (see the [phase-products design](../../internals/refactor-notes/2026-11-14-phase-products-design.md); its read log and ids are unbuilt) the read log and the `SymId` and content-hash ids from the phase-products plan; this page adds
    no key of its own.
-2. A read-through store of `Lowered` with verify mode on, reached by the general path for any module.
-3. Measure the `std:io` set; the reading names which of the lowering and the check moved.
+2. A read-through store of `Lowered` with verify mode on, reached by the general path for any module;
+   gated on owed item 2.
+3. Measure the `std:io` set; the reading names which of the lowering and the check moved, the cost of the log itself, and
+   the miss rate (a coarse hash makes spurious misses; a per-read hash may cost more than it saves).
