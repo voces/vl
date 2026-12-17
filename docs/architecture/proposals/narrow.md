@@ -100,8 +100,15 @@ lands the value on another.
   `compiler/check_narrow_flow.vl:narJoinPaths`, merges the place facts of the paths that fall
   through, using [`value-join`](value-join.md)'s `join` as the type operator, where the construct
   ends. A path's start fact is its arm's narrowing; past a path that exits, the surviving
-  paths' facts meet below the construct. A path whose fact is an inference hole meets the other paths at that hole's pin: its instance decides what the write kept, whether the entry is a hole or concrete. A loop's zero-trip path and a labelled block a `break` leaves early are not yet paths of
-  this join; they reach a sound type through the loop and break walks today. Places are
+  paths' facts meet below the construct. A path whose fact is an inference hole meets the other paths at that hole's pin: its instance decides what the write kept, whether the entry is a hole or concrete. A loop is a construct of this join: its paths are the zero-trip path (the facts at the loop's
+  entry) and the back-edge path (the body's rows, walked once with the loop's pre-retirement
+  already applied), and the loop's exit is the meet of the two below the loop. The `if` arm join and the loop exit
+  are one `narJoinPaths` call over `armPathEnd` rows, with no loop copy: `crLeavingWriteIn`
+  stops deciding what a write inside the loop leaves, because the exit join reads the write's row.
+  A hole-typed write on the back-edge meets the zero-trip fact at the hole's pin, as an arm's does;
+  the instance then decides, so `t: i32|string = 1; while .. { t = a }` (`a` an i32 instance)
+  stays within the narrowing and a `string` instance leaves it. A labelled block a `break` leaves
+  early is not yet a path of this join; it reaches a sound type through the break walk today. Places are
   named by `compiler/check_place_ids.vl:placeOf` alone. Facts are rows of one store
   (`compiler/check_narrow_flow.vl:applyNarrows`).
 - **Dead region:** past a join that leaves a place `never`, the rest of the enclosing block is a
