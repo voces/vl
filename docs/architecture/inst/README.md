@@ -586,7 +586,8 @@ diagnostics, reported under the gate its re-check's are.
     per declaration where they bind alike, read from four recorded sources: a call naming its callee (by name, or a
     function literal called in place) reads its keyed callee (`elabCallInstFrom`, from `elabCallKeys`, which also holds each instance a call demanded,
     `compiler/elab_reach_state.vl:elabReachRecord`, so a value call that builds an instance reads its own
-    reach), and a literal no call key names reads its instances under the frame (`elabKidsAt`); a tagged set's arms' recorded instances; the
+    reach, and each instance of a literal keyed under a frame, recorded with the call that calls it in place,
+    `compiler/inst_call_reach_state.vl:instInPlaceCallOf`); a tagged set's arms' recorded instances; the
     value calls the frame ran (`elabValCalls`) and the call's own keys there; at the root, the
     instances its row's rep keyed (`instRepRowReach`). Per declaration the first source that gives
     one wins, in the order arms, the call's own latest key, value calls, rep rows. Agreed reads take
