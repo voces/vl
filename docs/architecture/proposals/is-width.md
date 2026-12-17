@@ -62,7 +62,8 @@ over a hole or type-parameter operand at its instance, and a disjoint target, ar
   by `compiler/emit_plan_union.vl:isPreArmOf`, whose `apart` rung answers "never" before any other.
 - **Meet producer:** `compiler/check_narrow_flow.vl:isTestMeetOf`, the type a test is banked at,
   after the members the relation rules out are dropped. Read by the narrowing, the checker's
-  verdict, `match`, and the instance path (`compiler/inst_is.vl`).
+  verdict, `match`, and the instance path (`compiler/inst_is.vl`). The narrowing's face still
+  meets the unpruned pattern (`isNarrowMeetOf`), so it can be wider than what reaches it.
 - **By-value producer:** `compiler/tyquery.vl:numLitByValueMembers`, the members of an operand
   that test an integer literal set by value and keep their own type where it holds (T3.3). Read by
   the narrowing (`compiler/check_narrow_flow.vl:numLitValueHolders`), the cast
@@ -127,8 +128,7 @@ union or nullable, then the leaf pair at every shared position; a `null` member 
 tested type that bears no null. The meet the test is banked at
 (`compiler/check_narrow_flow.vl:isTestMeetOf`) first drops each member of a tested union or
 nullable that the relation says no operand member can be, so every reader tests only the members
-left (the narrowing's face included), and a brand nested in a dropped member is not read as its
-base. The emitter's `apart` rung decides
+left, and a brand nested in a dropped member is not read as its base. The emitter's `apart` rung decides
 on that fact before its other rungs, which keep their own structural tests; `fits`, whose cover
 test does not see a brand beside its base across a tested union, also vetoes on the relation.
 A brand is never a literal type's base, so no literal-meet rung
@@ -222,6 +222,9 @@ the same rows. A template and each instance over a box answer alike.
 - the run-time tag ladder over a union operand holding a structural supertype of a record brand's
   base with the brand's representation reads both members at one tag, so that member holds as the
   brand;
+- the narrowing's face meets the pattern as written, not the members the relation leaves: a
+  record member pruned to alone faces as kept where the written union faced as fields, so the
+  face reads the pruned meet only once its case choice agrees for both;
 - the decided rungs keep their own tests (`tyUnionCovers`, the pin tests) after the brand rung,
   since the relation is not yet a sound decider for an empty list, a function set or an `i64`
   literal set; and `compiler/emit_plan_union.vl:monoStaticIsResult` decides by its own equality
