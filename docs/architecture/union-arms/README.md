@@ -165,7 +165,9 @@ member, and the union then never holds a value.
   member only where the checker kept that type. Whether an arm is a number literal is `numLitTailsOnly` over its value
   tails, read alike by `joinWidensAMember`, `armLandsApart` and a list's element delivery
   (`litArmTakesNumber`): a literal beside a typed arm takes the join's number, for a list its own
-  element join (`adoptOwnTy`), when that join is one number. A radix literal's value is read at the width
+  element join (`adoptOwnTy`), when that join is one number, or, for a list its union destination
+  types, the number banked where the destination takes it over (`joinNumAt`, written by
+  `joinNumberBank`: the float join of the elements no literal member takes, `litOnOwnMember`). A radix literal's value is read at the width
   `compiler/check_num_lits.vl:dstIntWidth` gives its destination, a literal member wider than
   `i32` being a 64-bit place: `radixLitAdoptDst` pins it there before the join reads its arms
   (`rootWantPinned`), and `litTyOfExpr` reads the pinned width (`litWide64Of`), so `0xFFFFFFFF`
@@ -240,9 +242,10 @@ the rep, and several conversions between disciplines are missing.
   part (`compiler/check_fit_rules.vl:listJoinApart`) and before no type-parameter join
   (`numLitListParamJoin`); its per-element delivery takes the join's number only when the join is
   one number (`litArmTakesNumber`), so not beside a non-number element nor a nullable one, and
-  under per-arm delivery (a list or an `if` an arm of which lands alone) a literal that is no
-  literal member takes no join's number. Removed when the destination read precedes every own-join
-  step and per-arm delivery reads the join's number from before the destination took over.
+  under per-arm delivery of an `if` or `match` an arm of which lands alone a literal that is no
+  literal member takes no join's number: the IR's union-`if` box (`compiler/ir_build.vl:unionIfArm`)
+  does not read `joinNumAt`. Removed when the destination read precedes every own-join step and
+  every per-arm delivery reads `joinNumAt`.
 - A bare radix literal element or field is pinned at its destination's width only where that
   destination is a union (`compiler/check_fit_rules.vl:unionPlace`); elsewhere the element-wise
   delivery pins it, and pinning it here too refuses `tests/cases/std/array-sorted.vl` at emit.
