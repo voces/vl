@@ -117,6 +117,7 @@ import {
   shapeRowTy,
 } from "./ast"
 import {
+  dfeByRef,
   elabPrepare,
   emitNameSection,
   emitProgram,
@@ -151,6 +152,7 @@ import {
   srcmapSetKeys,
 } from "./srcmap"
 import {
+  emitFail,
   ropeAt,
   ropeReset,
   ropeSeek,
@@ -173,6 +175,7 @@ import {
   emitFnSpanStart,
   emitFnSpanTag,
   fnDispNames,
+  fnStmts,
   gEmitNames,
   gEmitSrcMap,
   globalStmts,
@@ -407,6 +410,7 @@ import {
   nodesPrune,
   pruneUseLetsSet,
   prunedAny,
+  prunedKeptNames,
   sidArrGet,
   sidArrPut,
   sidLookup,
@@ -415,7 +419,11 @@ import {
   sidOf,
   sidReset,
 } from "./symbols"
-import { reachFirstUnreached } from "./emit_reach_first"
+import {
+  reachFirstCompute,
+  reachFirstLive,
+  reachFirstReset,
+} from "./emit_reach_first"
 import {
   checkProgram,
   expInfSetEntryStd,
@@ -1387,6 +1395,8 @@ function pipelineReset(): i32 {
   lvValuesReset()
   vrIndexReset()
   monoColsReset()
+  // The lazy check's mask is this program's alone; `modCompile` builds it after the merge.
+  nodePruneReset()
   initChecker()
   return 0
 }
@@ -6089,6 +6099,16 @@ function modCompile(emit: i32): i32 {
     // the build as any check error does.
     if T.diags.length > owed { return 2 }
     const rc = emitProgram(merged)
+    // The lazy check's guard: no function the module keeps has a body the check never read.
+    const unread = if prunedAny() { prunedKeptNames(fnStmts, dfeByRef) } else { "" }
+    if unread != "" {
+      emitFail(
+        "emitProgram: internal: function(s) `"
+          + unread
+          + "` are kept but never checked",
+      )
+      return 3
+    }
     if rc < 0 && owed == 0 {
       while T.diags.length > 0 { T.diags.pop() }
       return 3
@@ -6128,8 +6148,14 @@ function lazyStartSet(roots: i32[], merged: i32) {
     if nd is LetDecl && nd.letKw == "let" && nd.letType < 0 { useLets.push(st) }
   }
   const pruned: i32[] = []
-  for d in reachFirstUnreached(m.progStmts, reachRoots) {
-    if isStd.has(d) { pruned.push(d) }
+  reachFirstCompute(m.progStmts, reachRoots)
+  const live: {[i32]: boolean} = Map()
+  for st in reachFirstLive(m.progStmts) { live[st] = true }
+  reachFirstReset()
+  for st in m.progStmts {
+    if isStd.has(st) && !live.has(st) && nodeAt(st) is FuncDecl {
+      pruned.push(st)
+    }
   }
   pruneUseLetsSet(useLets)
   nodesPrune(pruned)

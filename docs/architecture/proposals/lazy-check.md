@@ -5,7 +5,7 @@
 **Status:** built for `std:` modules: the settling read, the one writer
 (`compiler/symbols.vl:siteDeclRecord`), the mask, the starting set, the demand
 (`compiler/lazy_check.vl`), the drain, the build guard and the bank rule. Not built: the scan lint
-(D19802, its own step), the check-mode guard over the site tables, and the internal error for a
+(its own step), the check-mode guard over the site tables, and the internal error for a
 read or a demand after pass 2 (such a read does not settle). `setMemberInfer`
 (`check_relate_core.vl`) keeps its check of a set member's pre-pass hole result: a set member is
 always a recorded reference, so the demand has unpruned it. The owner ruled the feature in (open-rulings.md "lazy-dependency-check"); the coordinator
@@ -47,7 +47,7 @@ never reaches.
   answers it, following a minted node to the node it was copied from, and `nodeUnprune(body)`
   clears one body. Pass 2 still resolves a pruned function's signature (`fnDeclResolveSig`), so every fact a
   signature carries, such as the union rows the emitter mints from a parameter or return
-  annotation, is the eager one's whatever was pruned.
+  annotation, is the eager one's whatever is pruned.
 - **The starting set (an optimisation):** before the check, `compiler/driver.vl:modCompile` runs
   `compiler/emit_reach_first.vl:reachFirstCompute` over the merged program, reading only the parse
   tree. Its roots are every statement of an eager module and every top-level statement of a lazy
@@ -130,7 +130,7 @@ never reaches.
    its closure, the drain, the bank rule and the guards, with std lazy and
    everything else eager; the prototype's reach arms for getters, renderers and bounds are deleted. The full oracle, `regress.vl` and the LSP
    suites stay result-identical.
-2. The scan lint (D19802).
+2. The scan lint.
 3. The project boundary: a module under another root is lazy.
 4. Measured on a `std:io` batch, the L2 self-compile, and a cold `vl check` of a hello-world that
    imports `std:fs`; the numbers go in the PR body.
