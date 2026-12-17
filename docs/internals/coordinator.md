@@ -63,8 +63,8 @@ Put the readings in the lane table's header so the next update shows the delta.
   row housekeeping, orphan landings, splits, cleanup) and measured-perf lanes; Haiku for Explore
   subagents, and a Haiku or Sonnet subagent for drafting digest entries, so the coordinator's
   context holds conclusions, not diffs. Every lane prompt is built from one common section kept
-  in the coordinator's scratchpad, and lists the live lanes' session ids; the coordinator re-sends
-  the ids when a successor starts.
+  in the coordinator's scratchpad and carries lane-brief's token budget; lanes find each other's
+  session ids in the lane table, so the coordinator re-sends nothing when a lane starts.
 - **The brief** names the lane's step or family, the files it owns, its inventory id range, and
   the first PR. It says: read `CLAUDE.md` and `lane-brief.md`; trace the work to the spec
   and the architecture (spec, page and code may land in one PR); a #11060 lane is told the
