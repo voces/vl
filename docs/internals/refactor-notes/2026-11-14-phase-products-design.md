@@ -432,10 +432,13 @@ slots taken when the parse returns. Review medium 6 asks for this; step 5 is its
 
 Slices, each byte-identical on the corpus outputs, with fuel at or below the base:
 
-- **5a.** `lower.vl` and `lowerResolved`, which fuses the arena scans into one walk.
+- **5a.** `lower.vl` and `lowerResolved` calling today's head passes in today's order, each
+  in-place write a fresh record in its slot. Then the scans fuse into one walk and the wraps
+  move after the hoists.
 - **5b.** One change per parser family.
 - **5c.** Field writes become columns or fresh records (the rename's name writes and `const_lets`'
-  `letKw` among them); then the fingerprint; then the epoch and edit-log reads whose writers are
+  `letKw` among them), and the match hoists stop moving records to new indices and sharing
+  literal records; then the fingerprint; then the epoch and edit-log reads whose writers are
   gone.
 
 Emit and mono keep rewriting until L1, so `arenaEpoch` and the edit log keep their emit and

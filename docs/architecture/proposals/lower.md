@@ -61,11 +61,13 @@ record in a working slot or a column keyed by node.
 
 ## How it would be built
 
-1. `lower.vl`, with `lowerResolved` taking over `checkProgram`'s head passes.
+1. `lower.vl`, with `lowerResolved` taking over `checkProgram`'s head passes in today's order;
+   then the passes fuse into one walk and the wraps move after the hoists.
 2. One change per parser family: the parser's desugaring moves into `lowerSyntax`, the faithful
    kind is added, and fmt's re-folding and marker reads for that family are deleted.
 3. Field writes on shared records become columns or fresh records, among them the rename's name
-   writes and `const_lets`' `letKw`; then the fingerprint is added.
+   writes and `const_lets`' `letKw`, and the match hoists' moves and shared literals become fresh
+   records in place; then the fingerprint is added.
    Each change deletes the epoch and edit-log reads whose writers it removed.
 
 ## Status and gaps
