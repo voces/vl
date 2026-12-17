@@ -9826,18 +9826,11 @@ export function litJoinOf(ix: i32, join: i32, arms: i32[], tys: i32[]): i32 {
   }
   if nul && assignable(join, mkNullableTy(jw)) { return -1 }
   joinByWant.set(ix, true)
-  // Its tails are its arms: an `else if` link or a nested join is a join of its own tails, and
-  // each join on the way delivers at the one number banked for them all.
-  const spine: i32[] = []
-  const leaves: i32[] = []
-  valueTailSplit(ix, spine, leaves)
+  // Its tails are its arms: an `else if` link or a nested join is a join of its own tails.
+  const leaves = valueTailLeaves(ix)
   const lts: i32[] = []
   for lf in leaves { lts.push(nodeTyOf(lf)) }
   joinNumberBank(ix, leaves, lts, jw)
-  const n = joinNumAt.get(ix) ?? -1
-  if n >= 0 {
-    for sp in spine { joinNumAt.set(sp, n) }
-  }
   i = 0
   while i < arms.length {
     if tys[i] != TY_NULL { joinArmDeliver(arms[i], tys[i], jw) }
@@ -10062,7 +10055,8 @@ function litArmTakesNumber(arm: i32, join: i32, jw: i32): i32 {
 
 // Banks the number of join `ix`, whose arms `arms` (typed `tys`) its union destination `jw` takes
 // one by one: the float join (`floatLitJoinTy`) of the arms no literal member takes (spec T3.6,
-// T3.1). Asked where the destination takes the join over, before any arm is delivered.
+// T3.1), at `ix` and at each literal tail that takes it (`litArmTakesNumber`), which every
+// delivery of that tail reads. Asked where the destination takes the join over.
 function joinNumberBank(ix: i32, arms: i32[], tys: i32[], jw: i32) {
   const u = if jw >= 0 { nonNullTy(jw) } else { -1 }
   if u < 0 || u >= T.tys.length || !(tyAt(u) is TyUnion) { return 0 }
@@ -10078,7 +10072,11 @@ function joinNumberBank(ix: i32, arms: i32[], tys: i32[], jw: i32) {
     i = i + 1
   }
   const n = floatLitJoinTy(es, ts)
-  if n >= 0 { joinNumAt.set(ix, n) }
+  if n < 0 { return 0 }
+  joinNumAt.set(ix, n)
+  for a in arms {
+    if litArmTakesNumber(a, n, u) >= 0 { joinNumAt.set(joinArmTail(a), n) }
+  }
   return 0
 }
 
@@ -10820,7 +10818,7 @@ function recCallBuildsFreshRecord(p: i32): boolean {
 export function adoptJoinArmAt(x: i32, dstTy: i32, j: i32) {
   if litArmDeliveredAlone(x, dstTy, j) { return 0 }
   // A literal arm no literal member takes is built at the number its destination banked.
-  const at = litArmTakesNumber(x, joinNumAt.get(j) ?? -1, dstTy)
+  const at = joinNumAt.get(joinArmTail(x)) ?? -1
   const d = if at >= 0 { at } else { dstTy }
   adoptEnterAt(x, d, j, ADOPT_ARM)
   adoptJoinArmIn(x, d)
@@ -12569,8 +12567,6 @@ function adoptWalk(srcExpr: i32, dstTy: i32) {
           const ownL = adoptOwnTy(srcExpr)
           const ownA = if ownL >= 0 && ownL < T.tys.length { tyAt(ownL) } else { null }
           const own = if ownA is TyArray && hasTypedArm(e.arrElems) { tyElemOf(ownA) } else { -1 }
-          // A list its union destination types reads the join's number its takeover banked.
-          const join = joinNumAt.get(srcExpr) ?? own
           let i = 0
           while i < e.arrElems.length {
             // A spread element's source list is delivered to the whole list's type.
@@ -12578,7 +12574,10 @@ function adoptWalk(srcExpr: i32, dstTy: i32) {
             if el is Spread {
               recordRepTyAdopt(el.spdArg, dtix)
             } else {
-              const at = litArmTakesNumber(e.arrElems[i], join, tyElemOf(d))
+              // A literal element takes the number its destination's takeover banked for it, else
+              // the list's own element join.
+              const at = joinNumAt.get(joinArmTail(e.arrElems[i]))
+                ?? litArmTakesNumber(e.arrElems[i], own, tyElemOf(d))
               recordRepTyAdopt(
                 e.arrElems[i],
                 if at >= 0 { at } else { tyElemOf(d) },
@@ -12619,12 +12618,9 @@ function adoptWalk(srcExpr: i32, dstTy: i32) {
       // join has not yet settled is built there too, not at the union's first list member.
       const va = if d is TyUnion { valueListArmOf(adoptOwnTy(srcExpr), dtix) } else { -1 }
       const at = if va >= 0 { va } else { dtix }
-      // A literal tail no literal member takes the number its destination banked.
-      const jn = if d is TyUnion && va < 0 { joinNumAt.get(srcExpr) ?? -1 } else { -1 }
       const w: AdoptTail = {
         atAt: at,
         atDst: dstTy,
-        atNum: jn,
         atSum: !(d is TyUnion)
           && !elabCapLive()
           && !adoptEvalOn
@@ -12692,13 +12688,12 @@ function adoptWalk(srcExpr: i32, dstTy: i32) {
   return 0
 }
 
-// A join adoption's walk (`adoptTailAt`): the type its values take, the destination asked, the
-// join number banked for it (`joinNumAt`) or -1, whether an inner join's summary (`repAdoptSum`) may stand for its tail, the `if`s and
+// A join adoption's walk (`adoptTailAt`): the type its values take, the destination asked,
+// whether an inner join's summary (`repAdoptSum`) may stand for its tail, the `if`s and
 // `match`es walked, and the inner joins passed over whose summary stamped no value.
 type AdoptTail = {
   atAt: i32,
   atDst: i32,
-  atNum: i32,
   atSum: boolean,
   atSpine: i32[],
   atBare: i32[],
@@ -12718,7 +12713,8 @@ function adoptTailAt(x: i32, w: AdoptTail): i32 {
     const e = ents[i]
     if kinds[i] == JT_LEAF {
       if e != x {
-        const ln = litArmTakesNumber(e, w.atNum, w.atDst)
+        // A literal tail takes the number its destination's takeover banked for it.
+        const ln = joinNumAt.get(e) ?? -1
         any = any | recordRepTyAdopt(e, if ln >= 0 { ln } else { w.atAt })
       }
     } else if kinds[i] == JT_JOIN {
