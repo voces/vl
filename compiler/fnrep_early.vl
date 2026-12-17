@@ -28,7 +28,7 @@ import { instCallReachFull } from "./inst_call_reach"
 import { nodeIsValueJoin, valueJoinArmValues } from "./emit_ty_canon"
 import { parenPeelIx } from "./check_places"
 import { builtinMethodRunsArgs, callArgPlaces } from "./check_callee"
-import { elabFnSetOf } from "./check_elab_cap"
+import { elabEnclOf, elabFnSetOf, elabNestIsOpen } from "./check_elab_cap"
 import { substTyDeep } from "./check_relate_core"
 import { tyEq } from "./check_types"
 import { nodeTyIxOf } from "./check_node_tys"
@@ -60,6 +60,8 @@ let feUnreached: i32[] = []
 let feSlotDecl: {[i32]: boolean} = Map()
 // Each parameter or local declaration holding a function: its places, one per frame.
 let feDeclPk: {[i32]: string[]} = Map()
+// The closed declaration whose body is the frame being walked; -1 for the module and instances.
+let feFrameDecl = -1
 // The identifier reads a listed move or a call's callee consumes; any other read of a place escapes.
 let feMoved: {[i32]: boolean} = Map()
 // The instances whose result is a set of functions: each has a result place, `R<k>`.
@@ -110,6 +112,7 @@ let feSlotRep: {[i32]: string} = Map()
 
 // Clears the early decision, once per program.
 export function fnrepEarlyReset() {
+  feFrameDecl = -1
   feRep = Map()
   feTwoCalled = []
   feComposed = 0
@@ -352,6 +355,23 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
     }
     k = k + 1
   }
+  // A declaration the elaboration keys no instance of (closed, under no open encloser) runs once:
+  // its body is a frame of its own, its parameters undecided sources.
+  const keyed: {[i32]: boolean} = Map()
+  for d in ekDecl { keyed[d] = true }
+  let cd = 0
+  while cd < P.nodes.length {
+    const cn = nodeAt(cd)
+    if cn is FuncDecl
+      && cn.fnBody >= 0
+      && !(keyed[cd] ?? false)
+      && !elabNestIsOpen(cd) {
+      feFrameDecl = cd
+      earlyFrame(written, pty, cn.fnBody, -1, noParams)
+      feFrameDecl = -1
+    }
+    cd = cd + 1
+  }
   // A place made external makes its whole class external, locals included.
   const extRoot: {[i32]: boolean} = Map()
   for e, _on in feExt {
@@ -527,6 +547,12 @@ export let fnrepEarlyHoldsHook: (t: i32) => boolean = earlyNoSlots
 // container place; -1 where it is neither.
 export let fnrepEarlySlotReadHook: (v: i32, k: i32) => i32 = earlyNoRead
 
+// Whether declaration `d`, read in the closed frame being walked, belongs to another function's
+// scope: a capture, which leaves for a closure this decision does not choose.
+function earlyCaptured(d: i32): boolean {
+  return feFrameDecl >= 0 && d >= 0 && elabEnclOf(d) != feFrameDecl
+}
+
 // Whether node `x`'s type in frame `k` is a set of functions.
 function earlyHoldsFn(x: i32, k: i32): boolean {
   const t = nodeTyIxOf(x)
@@ -552,7 +578,7 @@ function earlyPlaceOf(x: i32, params: i32[], k: i32): string {
   const d = identDeclOf(x)
   const pj = i32ListIndexOf(params, d)
   const own = if pj >= 0 { i32ToStr(k) + "|" + i32ToStr(pj) } else { "L" + i32ToStr(k) + "|" + i32ToStr(d) }
-  return if strListHas(feDeclPk[d] ?? [], own) { own } else { "" }
+  return if !earlyCaptured(d) && strListHas(feDeclPk[d] ?? [], own) { own } else { "" }
 }
 
 // The syntax kind of moved value `n`, for the census's reason rows.
@@ -747,12 +773,13 @@ function earlyMove(pk: i32, v0: i32, params: i32[], k: i32) {
     }
   }
   if vn is Ident {
-    feMoved[v] = true
+    // A captured local read here escapes where it is read, so its read stays unmoved.
+    feMoved[v] = !earlyCaptured(identDeclOf(v))
     const d = identDeclOf(v)
     const dd = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
     if dd is FuncDecl { return 0 }
     const pj = i32ListIndexOf(params, d)
-    const own = if pj >= 0 { i32ToStr(k) + "|" + i32ToStr(pj) } else if dd is LetDecl { earlyLocal(k, d) } else { "" }
+    const own = if pj >= 0 { i32ToStr(k) + "|" + i32ToStr(pj) } else if dd is LetDecl && !earlyCaptured(d) { earlyLocal(k, d) } else { "" }
     if own != "" {
       earlyJoin(earlyP(own), pk)
       return 0
