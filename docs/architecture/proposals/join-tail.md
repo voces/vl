@@ -182,23 +182,7 @@ is taken before the check's builds commit (`jtDone`, then `nodeBuiltCommit`).
 
 ## How it would be built
 
-1. **`joinTail`, the terms and the chain read.** Compute `joinTail`, record each fact once per join,
-   and read the table's facts through the chain. The flattening enumerators compose `joinTail`.
-   Gate: the corpus oracle, `regress.vl`, and the `inst` box-fold cases.
-2. **The summaries.** Move each literal walker onto a summary that does not depend on the outer
-   type:
-   - `valueLitState`, onto `vloJoin`;
-   - `adoptJoinArmIn`, onto the candidates;
-   - `numInnerJoinsStamp`, onto `joinTail` (`numInnerJoinsAt`);
-   - `numLitAdoptJoin`, `numLitJoinSpineSync` and `numLitJoinKeepsTy`, onto `numAdoptSum`.
-   `numAdoptSum` stores `[t, epoch]`: the type every value and inner join under the join sat at when
-   its adoption finished, and the arena epoch then. Adoption still writes each leaf whose width
-   changes. A leaf's width moves at most the height of the numeric lattice, and an outer join skips
-   an inner join whose summary is at its type, so adoption is amortized linear.
-3. **The guard.** Scaling pairs for statement nests and value nests of `i32` and `f64` literals,
-   names, calls and record literals, each graded 200 against 50
-   (`tests/vl-scaling/scaling_shape.test.vl`).
-4. **The residue on a value nest.** Two walks stay above linear: the candidate walk of a join
+1. **The residue on a value nest.** Two walks stay above linear: the candidate walk of a join
    whose tail is not linked, as at a generic or hole destination
    (`compiler/check_join_tail.vl:jtTailCands`), and the literal test of each join delivered at a
    hole (`compiler/check_fit_rules.vl:litLeavesCtxAtHole`'s `joinEndsInLit`). Each reads a
