@@ -247,7 +247,9 @@ import {
   listLitUnionArm,
   listNarrowsElemsOnly,
   listUnionWidest,
+  litBaseMeetTy,
   litJoinOf,
+  litPrimMeetTy,
   litSetMeetTy,
   numExitsStamp,
   numSlotStamp,
@@ -5916,7 +5918,7 @@ function isThenFaceCore(cur: i32, t0: i32): i32 {
   if part >= 0 { return part }
   const fh = numLitValueHolders(cur, t0)
   if fh >= 0 { return fh }
-  return isThenFaceOf(cur, t0, isTestMeetOf(cur, t0))
+  return isThenFaceOf(cur, t0, isTestMeetOf(cur, t0, ""))
 }
 
 // `isThenFaceCore` past the part-fit and float-holder cases, the test's meet `meet` (-1 for none)
@@ -5963,13 +5965,6 @@ function isThenFaceAt(cur: i32, t: i32, c: i32): i32 {
 function nonNullFaceOf(cur: i32): i32 {
   const nn = nonNullNarrowTy(cur)
   return if nn >= 0 { nn } else { cur }
-}
-
-// What `x is t` tests an `x` of type `cur` against: the overlap of a literal set or the members
-// the test meets, -1 when neither (the test is against `t` itself).
-function isTestMeetOf(cur: i32, t: i32): i32 {
-  const lit = litSetMeetTy(cur, t)
-  return if lit >= 0 { lit } else { tyTestMeet(cur, t) }
 }
 
 // Whether `t` names a string literal set, stored as an atom.
@@ -6359,8 +6354,7 @@ export function isThenCase(
     return IST_FLOAT_INT
   }
   // An overlapping literal set narrows to the overlap, as `checkIsExprNode` tests it.
-  let meet = litSetMeetTy(cur, test)
-  if meet < 0 { meet = tyTestMeet(cur, test) }
+  const meet = isTestMeetOf(cur, test, "")
   const chk = if meet >= 0 { meet } else { test }
   isThenChk = chk
   // A test the operand's type is a member of is always true and narrows nothing (D3360).
@@ -6605,16 +6599,20 @@ function isFloatIntPair(f: i32, n: i32): boolean {
 
 // Whether no member of operand type `op` can be a `t` because their nominal brands differ (T10.2):
 // a tested brand judged whole, else each member of a tested union or nullable, else the pair at
-// every depth. A value crosses a brand only through `as`, so such a test never holds.
+// every depth, a `null` member out of a `t` bearing none. A value crosses a brand only through
+// `as`, so such a test never holds.
 export function isTestBrandApart(op: i32, t: i32): boolean {
   if op < 0 || op >= T.tys.length || t < 0 || t >= T.tys.length { return false }
   const ms: i32[] = []
   flattenVariantsInto(op, ms)
   if ms.length == 0 { return false }
+  // A `null` member is out of a `t` that bears no null; some other member must be apart.
+  let any = false
   for m in ms {
-    if !isTestMemberBrandApart(m, t, []) { return false }
+    if isTestMemberBrandApart(m, t, []) { any = true }
+    else if !isNullTy(m) || tyBearsNull(t) { return false }
   }
-  return true
+  return any
 }
 
 function isTestMemberBrandApart(m: i32, t: i32, path: i32[]): boolean {
@@ -6648,6 +6646,43 @@ function isTestLeafBrandsApart(m: i32, t: i32): boolean {
     return false
   }
   return tySame(m, t) && tyBrandsDiffer(m, t, [])
+}
+
+// The meet `is` test against `chkTy` tests over operand type `objTy`, -1 for none: a tested member
+// no operand member can be dropped first (T10.2 for a brand over its base), then a literal set that
+// only overlaps the operand tests as the overlap (D2205), a base scalar the literal members it is
+// the base of (D3522), else the member or members `chkTy` contains.
+export function isTestMeetOf(objTy: i32, chkTy: i32, variant: string): i32 {
+  const kept = isTestHeldMembers(objTy, chkTy)
+  if kept != chkTy {
+    const m = isTestMeetOf(objTy, kept, variant)
+    return if m == -1 { kept } else { m }
+  }
+  let meet = litSetMeetTy(objTy, chkTy)
+  if meet == -1 && variant != "null" { meet = litBaseMeetTy(objTy, chkTy) }
+  if meet == -1 { meet = litPrimMeetTy(objTy, chkTy) }
+  return if meet == -1 { tyTestMeet(objTy, chkTy) } else { meet }
+}
+
+// `chk` without each member of a tested union or nullable that `isTestAnswer` says no member of
+// `obj` can be; `chk` itself when none is dropped, or every one (the test is then decided never),
+// or when `chk` is a brand, which is judged whole.
+function isTestHeldMembers(obj: i32, chk: i32): i32 {
+  if obj < 0 || chk < 0 || chk >= T.tys.length || nomNameOfTy(chk) != "" {
+    return chk
+  }
+  const ct = tyAt(chk)
+  if !(ct is TyNullable) && !(ct is TyUnion && litSetBaseTy(chk) < 0) {
+    return chk
+  }
+  const cms: i32[] = []
+  flattenVariantsInto(chk, cms)
+  const keep: i32[] = []
+  for c in cms {
+    if isTestAnswer(obj, c) != 0 { keep.push(c) }
+  }
+  if keep.length == 0 || keep.length == cms.length { return chk }
+  return if keep.length == 1 { keep[0] } else { mkUnionTy(keep) }
 }
 
 // `isTestAnswer` for one member `m` of the operand against `t`.
