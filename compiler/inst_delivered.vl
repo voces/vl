@@ -19,6 +19,7 @@ import { elabTyAtPath } from "./elab_slot"
 import {
   ekDecl,
   elabCallOwnerOf,
+  elabFrameKeyOf,
   elabGenTyOf,
   elabPathTo,
   elabRepBindingOf,
@@ -29,6 +30,7 @@ import {
   litTyUnfixed,
 } from "./emit_elab"
 import { instCallReachFull } from "./inst_call_reach"
+import { fnStmts } from "./emit_state"
 import { elabDeliveredHook, elabGenAtHook } from "./inst_delivered_state"
 import { identDeclOf, nodeSrcOf } from "./symbols"
 import { tySameSealed } from "./emit_ty_seal"
@@ -139,44 +141,65 @@ function instDeliveredPlace(x: i32, k: i32): i32 {
   return if t >= 0 && elabTyClosed(t) && !tyHasHole(t) { t } else { -1 }
 }
 
-// Per instance, each function value of its body at the signature its place class is called at
-// there (`eplValueTy`), banked before the classes are released and before any re-type, so every
-// read sees the types from before the re-type, whatever order the re-type runs in.
-let instPlaceBank: {[i32]: i32}[] = []
+// Per instance key, each function value's place type there (`eplValueTy`, -1 included), banked
+// before the classes are released and before any re-type, so every read sees the types from before
+// the re-type, whatever order the re-type runs in.
+let instPlaceBank: {[i32]: {[i32]: i32}} = Map()
 
-// Banks `eplValueTy` for every function-typed value in each instance's body: the payload reads
-// `instDeliveredPlace` after the elaboration's working state is released (`elabWorkRelease`).
+// Banks `instPlaceBank` over every node the payload can ask at a key: each instance's template body
+// at its key, and each emitted function's body at the key its nodes are read under, mono's copies
+// included. The payload reads `instDeliveredPlace` after the classes are released.
 export function instDeliveredBank() {
-  instPlaceBank = []
+  instPlaceBank = Map()
   let k = 0
   while k < ekDecl.length {
-    const row: {[i32]: i32} = Map()
-    const todo: i32[] = [ekDecl[k]]
-    while todo.length > 0 {
-      const x = todo.pop()
-      if x >= 0 && x < P.nodes.length {
-        const xt = nodeTyIxOf(x)
-        if xt >= 0
-          && xt < T.tys.length
-          && tyAt(xt) is TyFunc
-          && !(nodeAt(x) is FuncDecl) {
-          const v = eplValueTy(x, k)
-          if v >= 0 { row[x] = v }
-        }
-        nodeChildrenPush(x, todo)
-      }
-    }
-    instPlaceBank.push(row)
+    instPlaceBankWalk(ekDecl[k], -1, k)
     k = k + 1
+  }
+  for f in fnStmts { instPlaceBankWalk(f, f, -1) }
+  return 0
+}
+
+// Banks the function values under `root` at key `k`, or, for `fnIx` >= 0, at each one's frame key in
+// emitted function `fnIx`.
+function instPlaceBankWalk(root: i32, fnIx: i32, k: i32) {
+  const todo: i32[] = [root]
+  while todo.length > 0 {
+    const x = todo.pop()
+    if x >= 0 && x < P.nodes.length {
+      const xt = nodeTyIxOf(x)
+      // A function's declaration, or a read of one by name, is its own instance and never asked.
+      const xn = nodeAt(x)
+      const d = if xn is Ident { identDeclOf(x) } else { -1 }
+      const own = xn is FuncDecl || d >= 0 && nodeAt(d) is FuncDecl
+      if !own && xt >= 0 && xt < T.tys.length && tyAt(xt) is TyFunc {
+        const kk = if fnIx >= 0 { elabFrameKeyOf(x, fnIx) } else { k }
+        if kk >= 0 {
+          const row = instPlaceBank.get(kk) ?? Map()
+          if !row.has(x) { row[x] = eplValueTy(x, kk) }
+          instPlaceBank[kk] = row
+        }
+      }
+      nodeChildrenPush(x, todo)
+    }
   }
   return 0
 }
 
-// Value `x`'s banked place type in instance `k`, -1 for none; an instance the bank did not cover
-// traps, since its classes are gone.
+// Clears the bank for the next compile.
+export function instDeliveredReset() {
+  instPlaceBank = Map()
+  return 0
+}
+
+// Value `x`'s banked place type at key `k`; a pair the bank did not cover traps, since the classes
+// that would answer it are gone.
 function instPlaceBanked(x: i32, k: i32): i32 {
-  if k >= instPlaceBank.length { return __trap__() }
-  return instPlaceBank[k][x] ?? -1
+  const row = instPlaceBank.get(k)
+  if row == null { return __trap__() }
+  const t = row.get(x)
+  if t == null { return __trap__() }
+  return t
 }
 
 // Parameter `i` of instance `kc` at `path` within it, where it closes given the tag decision; -1 otherwise.
