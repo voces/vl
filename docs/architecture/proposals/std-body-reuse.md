@@ -34,7 +34,8 @@ instead of the code it wrote.
   address-taken versus direct-call; the compile mode; and the compiler's identity.
 - **The value is `Lowered`, not wasm bytes.** Every operand in `Lowered` is a session id, so
   serialising it is separate compilation. Symbols are the phase-products plan's
-  `SymId` (module key hash, local ordinal). A type is the content hash of its interned structural
+  `SymId`, proposed for the symbol-id step as (module key hash, local ordinal). A type is the content
+  hash of its interned structural
   type, and a load re-interns. Functions, globals, union tags, the string pool and table slots stay
   symbolic in the stored IR and are numbered at emit, because a program-order id may not be held by
   a stored value. An instance's identity is the hash of its generic's `SymId`, its body hash and
@@ -44,7 +45,7 @@ instead of the code it wrote.
   two modules cannot collide. The natural producer is the step that writes `Lowered` per
   instance.
 - **A hit and a rebuild are identical because the key is the complete read set, once the wall
-  exists.** A read outside the wall traps (the wall is owed below; [`phase-life`](phase-life.md)
+  exists.** A read outside the wall must trap; that trap is owed with the wall below ([`phase-life`](phase-life.md)
   today traps only reads after a phase boundary), so a body cannot depend on an unlogged input. Verify
   mode rebuilds every hit and compares, which checks the wall, and stays on until the wall is proven; the matrix mutates one input at a time
   (a callee's body, a flag, a type argument, an address-taken use) and requires a miss.
@@ -82,7 +83,8 @@ std bodies stays until the check skips them. Wall time is not assumed proportion
 
 ## Steps
 
-1. Land (see the [phase-products design](../../internals/refactor-notes/2026-11-14-phase-products-design.md); its read log and ids are unbuilt) the read log and the `SymId` and content-hash ids from the phase-products plan; this page adds
+1. Land (see the [phase-products design](../../internals/refactor-notes/2026-11-14-phase-products-design.md); its read log and ids are unbuilt) the read log and the `SymId`; the content-hash type ids come from the type interner, which must survive a restart.
+   This page adds
    no key of its own.
 2. A read-through store of `Lowered` with verify mode on, reached by the general path for any module;
    gated on owed item 2.
