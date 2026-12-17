@@ -1,3 +1,4 @@
+import { buildTimeValue } from "./mem_layout"
 import { gTrapFlushIdx } from "./trap_flush"
 import { genericAliasFeOf, genericAliasReset } from "./generic_alias"
 import { tplIntHoleArg, tplIntoSlot } from "./tpl_hole"
@@ -112,6 +113,7 @@ import {
   ftValueConvertKind,
 } from "./check_fn_tag"
 import {
+  immCmpFold,
   immFold,
   irInlineCalls,
   irInlineFnCacheReset,
@@ -5939,7 +5941,7 @@ function localVarAt(w: i32): i32 {
 // Whether condition `condIx`, built onto `b` from length `at`, is the bare constant `is` legacy's
 // `staticIsGuard` reads back: an immediate with nothing written before it.
 function bareConstIs(c: Opnd, condIx: i32, b: i32[], at: i32): boolean {
-  return c is OImm && b.length == at && condIsTest(condIx)
+  return c is OImm && b.length == at
 }
 
 // Whether condition `ix` is an `is` test or its negation, the shapes `staticIsGuard` reads back.
@@ -7136,6 +7138,11 @@ function identRead(b: i32[], n: Ident, ix: i32, rep: i32, cell: boolean): Opnd {
     }
     const fo: Opnd = ovOf(fv)
     return fo
+  }
+  // A `const` bound to a build-time intrinsic reads as its value (`built-reach` Stage C).
+  if dn is LetDecl && dn.letKw == "const" && dn.letInit >= 0 {
+    const bt = buildTimeImm(unwrapParen(dn.letInit))
+    if bt != null { return oiOf(rep, bt.oiBits) }
   }
   const w = localIndexOf(ibFnIx, ix)
   // A walk's element is its loop's; a fragment inside a walk it did not build reads the element's
@@ -19604,6 +19611,8 @@ export function irBExpr(b: i32[], ix: i32): Opnd { return exprAt(b, ix, false) }
 // The value of `ix`; `cell` where a delivery builds it, so a local read may take its cell's rep.
 function exprAt(b: i32[], ix: i32, cell: boolean): Opnd {
   if ibMiss != "" || ix < 0 { return irBMiss("no node") }
+  const bt = buildTimeImm(ix)
+  if bt != null { return bt }
   if ibAsgCapWant[ix] ?? false { return asgCapture(b, ix, cell) }
   if ibStagedVar >= 0 && ix == isRecvStagedIx { return stagedRecvRead(ix) }
   if ibArmRecvVar >= 0 {
@@ -19618,6 +19627,16 @@ function exprAt(b: i32[], ix: i32, cell: boolean): Opnd {
   const pre = exprPrePathWhy(ix, ibFnIx)
   if pre == "pre-path coercion" { return coerced(b, ix, cell) }
   return exprAtPre(b, ix, cell, pre)
+}
+
+// A call of a build-time intrinsic (`mem_layout.vl:buildTimeValue`) builds to its value, so a test
+// of it decides its `if` here (`built-reach` Stage C); null for any other node.
+function buildTimeImm(ix: i32): OImm | null {
+  const c = nodeAt(ix)
+  if !(c is Call) || !memOpCallNamed(c, ibFnIx) { return null }
+  const v = buildTimeValue(memOpPlanOf(c).moArm)
+  if v < 0 { return null }
+  return oiOf(exprRepOf(ix), v as i64)
 }
 
 // The source list of list copy `ix` (a readonly view's, or a spread's) where the decision holds the
@@ -20416,7 +20435,7 @@ function exprAtPre(b: i32[], ix: i32, cell: boolean, pre: string): Opnd {
         repTyOf(orep),
       )
     }
-    const fk = immFold(p, sl, r1)
+    const fk = immFold(p, sl, r1) ?? immCmpFold(p, sl, r1, rep)
     if fk != null { return fk }
     return irBLetTemp(b, { poOp: p, poArgs: [sl, r1] }, ix, rep)
   }
