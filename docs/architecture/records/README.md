@@ -62,7 +62,7 @@ asks for a copy of a record another name can reach.
    destination's fields and storage plus its own extras (`compiler/check_rec_drop.vl:recDropKeptTy`),
    and width (items 4 and 5) delivers that record: the width and slot rounds run again after the
    literal round (`compiler/check_pins.vl:checkProgramResumed`). Where that delivery's re-check
-   refuses, the binding adopts at the destination alone and drops the extras (gap: D19845). A fresh call
+   refuses, the binding adopts at the destination alone and drops the extras, an open gap. A fresh call
    result is copied field by field into the destination's row: at the same field set with
    different storage by `compiler/check_fit_rules.vl:recSitesLandAt` (its storage test is
    `compiler/check_fit_rules.vl:recCopyNarrows`), and at another row, width included, by
