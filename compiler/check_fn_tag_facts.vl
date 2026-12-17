@@ -25,6 +25,7 @@ import {
 } from "./check_types"
 import { nonNullTy, tyHasTyVar } from "./tyquery"
 import { testFault } from "./test_fault"
+import { i32ToStr } from "./ast"
 
 // The set id a function type's values may be, by type index.
 export let elabFnSetTy: {[i32]: i32} = Map()
@@ -90,9 +91,18 @@ export function fnTagUnionHoldsFn(t: i32): boolean {
 // Whether type `t` is closed given the tag decision: every part it leaves open is a set's value,
 // a tagged set's its member's i32 id and an untagged one's a closure a call keys at its own
 // signature. A storage reader takes `fnTagStoredTyOf`, which leaves the untagged one open.
-export function tyClosedGivenTags(t: i32): boolean {
+export function tyClosedGivenTags(t: i32): boolean { return tyClosedGo(t, true) }
+
+// Whether `t` closes only because a part of it is a tagged set's value: the tag half of a
+// substitution reader's answer, which FNREP R4-5a moves onto the early class.
+export function tyClosedByTags(t: i32): boolean {
+  return tyClosedGo(t, true) && !tyClosedGo(t, false)
+}
+
+// `tyClosedGivenTags`, reading a tagged set's value as closed only where `tags`.
+function tyClosedGo(t: i32, tags: boolean): boolean {
   if t < 0 || t >= T.tys.length { return false }
-  if fnTagTyIsTagged(t) || !tyHasTyVar(t) && !tyHasInferHole(t) { return true }
+  if tags && fnTagTyIsTagged(t) || !tyHasTyVar(t) && !tyHasInferHole(t) { return true }
   const o = tyAt(t)
   // A set's function type is held as an id or as a closure, which a call keys at its own signature.
   if o is TyFunc && (elabFnSetTy[t] ?? -1) >= 0 && !tyHasInferHole(t) {
@@ -101,21 +111,45 @@ export function tyClosedGivenTags(t: i32): boolean {
   match o {
     TyObj => {
       for ft in o.objFieldTypes {
-        if !tyClosedGivenTags(ft) { return false }
+        if !tyClosedGo(ft, tags) { return false }
       }
       return true
     }
     TyArray => {
-      return tyClosedGivenTags(tyElemOf(o))
+      return tyClosedGo(tyElemOf(o), tags)
     }
     TyNullable => {
-      return tyClosedGivenTags(o.nInner)
+      return tyClosedGo(o.nInner, tags)
     }
     // An untagged open function, union, map or variable is open whatever the tags decide.
     TyPrim | TyErr | TyFunc | TyUnion | TyMap | TyVar | TyLit | TyNeg => {
       return false
     }
   }
+}
+
+// Each answer a substitution reader's tag half decided, for FNREP R4-5a's census: the site
+// ("delivered" or "tpl"), instance, parameter index, path depth, type and node; -1 where none.
+export let substTagSite: string[] = []
+export let substTagK: i32[] = []
+export let substTagI: i32[] = []
+export let substTagDeep: i32[] = []
+export let substTagTy: i32[] = []
+export let substTagNode: i32[] = []
+let substTagSeen: {[string]: boolean} = Map()
+
+// Notes one tag-half answer, once per site, instance, parameter, depth, type and node.
+export function substTagNote(site: string, k: i32, i: i32, deep: i32, t: i32, ix: i32) {
+  const key = site + "|" + i32ToStr(k) + "|" + i32ToStr(i) + "|" + i32ToStr(deep) + "|" + i32ToStr(t) + "|" + i32ToStr(ix)
+  if substTagSeen[key] ?? false { return 0 }
+  substTagSeen[key] = true
+  substTagSite.push(site)
+  substTagK.push(k)
+  substTagI.push(i)
+  substTagDeep.push(deep)
+  substTagTy.push(t)
+  substTagNode.push(ix)
+  return 0
 }
 
 // The calls `fvaListSetCopy` built, each a list of a set copied through adapters, by node.
@@ -125,8 +159,15 @@ let fvaListCopied: {[i32]: boolean} = Map()
 // elides one whose source and copy it decides at one storage.
 let fvaListDecided: {[i32]: boolean} = Map()
 
-// Forgets every copy, at the start of a compile, whose arena is parsed afresh.
+// Forgets every copy and tag-half answer, at the start of a compile, whose arena is parsed afresh.
 export function fvaListCopyReset() {
+  substTagSite = []
+  substTagK = []
+  substTagI = []
+  substTagDeep = []
+  substTagTy = []
+  substTagNode = []
+  substTagSeen = Map()
   fvaListDecided = Map()
   return fvaListCopied = Map()
 }
