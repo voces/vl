@@ -5,7 +5,7 @@
 **Status:** proposed; nothing built. The "Cache std" track of #13283, ahead of its step 7.
 
 **Invariant.** A module's syntax products have one producer each (the parse, the binder's resolution
-of its names, the write scan, the match hoist). A kept product is a memo of that producer. A read
+of its names, the match hoist). A kept product is a memo of that producer. A read
 through it returns exactly what a rebuild returns for the same key, at the indices the rebuild would
 assign.
 
@@ -17,8 +17,9 @@ this is the only part of std's per-module work whose inputs can be named in full
 ## How it works
 
 - **The key is [`std-body-reuse`](std-body-reuse.md)'s model, read conservatively.** That page keys a
-  product by the log of what its producer read. Before step 7 there is no log. These four producers
-  read only parse trees, so the module's **source closure** covers every input they read. The closure
+  product by the log of what its producer read. Before step 7 there is no log. These three producers
+  read only parse trees and their imports' names (the phase-products design's `Parsed` and
+  `Resolved`), so the module's **source closure** covers every input they read. The closure
   is the content hash of the module's source and of every module it imports, transitively, plus the
   compiler's identity and the compile flags the parse reads. A syntax pass reads nothing a check
   writes, which is what makes the closure complete. A product whose producer reads a checked fact is
@@ -26,7 +27,10 @@ this is the only part of std's per-module work whose inputs can be named in full
 - **The store is the parse bank, persisted.** `compiler/parse_bank.vl` already keeps one module's
   parse per (module key, source) on a reused instance, and replays it with every index moved onto the
   current arena ends. This page writes that bank to disk under the closure key, and extends the same
-  relocation to the binder's rows, the write scan's index and the match hoist's rewrites. A row
+  relocation to the binder's rows and the match hoist's rewrites. A product is taken after the
+  merge's rewrite and before the check's in-place rewrites (the paren collapse, `const` lets), which
+  run on every compile, a hit included; so step 5's overlay does not change what is relocated. The
+  bank's lifetime is the phase-products design's `Session` record (step 4), not a new module `let`. A row
   naming another module's node relocates by that module's base, which the closure fixes. Step 6's
   `SymId` later replaces the relocation; the key is unchanged.
 - **A miss is an ordinary compile.** Any module may hit, std or not, as on `std-body-reuse`. Std
@@ -37,6 +41,9 @@ this is the only part of std's per-module work whose inputs can be named in full
 
 ## What must wait for step 7
 
+- **The write scan.** Its columns (`cwIx*`) are `Checked` in the phase-products design: it reads
+  node types, and the checker writes its index.
+
 - **Checked top-level facts:** an export's type, an inferred return, a `let`'s width (statements.md
   S2.2), a record a delivery adopts (incremental-compilation-design §3.3, Q1 B), a holder's function
   tag. These read the importer's code, so the source closure does not cover them, and caching them
@@ -46,15 +53,15 @@ this is the only part of std's per-module work whose inputs can be named in full
 ## The measured ceiling
 
 Guest fuel, a `vl build` with the cache off, on the lazy check's branch (`lazy-check` steps B and C).
-The cacheable share is parse, rewrite, binder, write scan and match hoist.
+The cacheable share is parse, rewrite, binder and match hoist.
 
 | program | build | cacheable here | after step 7 |
 |---|---|---|---|
-| unused `import { toString } from "std:fmt"` | 93.5M | about 33M | the rest: check facts about 30M, elaboration about 23M, emit about 9M |
-| `stdout.writeLine("hi")` | 395M | about 30M (parse 14.6M, rewrite 5.2M, binder 6.4M, plus the scans) | check about 100M, elaboration about 73M, emit and the rest |
+| unused `import { toString } from "std:fmt"` | 93.5M | about 22M (parse 9.7M, rewrite 3.1M, binder 3.8M, match hoist 5.2M) | the rest: the write scan about 11M, check facts about 25M, elaboration about 23M, emit about 9M |
+| `stdout.writeLine("hi")` | 395M | about 26M (parse 14.6M, rewrite 5.2M, binder 6.4M, plus the match hoist) | check about 100M, elaboration about 73M, emit and the rest |
 | `print("hi")` | 2.0M | none | none |
 
-This page alone cannot bring an unused import near `print`. It removes about a third of an unused
+This page alone cannot bring an unused import near `print`. It removes under a quarter of an unused
 `std:fmt` build and under a tenth of a `writeLine` build. The rest is step 7 together with
 `std-body-reuse`.
 
@@ -71,6 +78,5 @@ This page alone cannot bring an unused import near `print`. It removes about a t
 ## Steps
 
 1. Persist the parse bank under the closure key, with verify mode on. Measure the parse share.
-2. Bank the binder's rows, the write scan's index and the match hoist's rewrites beside it, through
-   the same relocation.
-3. At step 7, move the key onto the read log and add the checked top-level facts.
+2. Bank the binder's rows and the match hoist's rewrites beside it, through the same relocation.
+3. At step 7, move the key onto the read log and add the write scan and the checked top-level facts.
