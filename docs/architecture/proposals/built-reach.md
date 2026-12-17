@@ -2,7 +2,7 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `built-reach`
 
-**Status:** planned
+**Status:** partial (Stage A built)
 
 **Invariant.** A function slot is built and lowered only when a root or a built unit names it.
 
@@ -54,7 +54,11 @@ still come from (2), and nothing moves in `emitModule`'s order.
    An unbuilt slot is marked as such beside `fnLiveRank`; `fnIdx` and `tableEntryFnIdx` note a
    read of it through `fnDeadNote`, so `raiseDeadAsk` fails the compile. An identity read
    (`fnTableSlot(cloDeclOf(fe))`, `cloDeclConstTail`) is exempt: it needs a table slot, not a body.
-4. The FNREP decision and rebuild run over the built set. A rebuild that names a slot outside it
+4. Builds run in index order, again until nothing new is named, so a slot first named by a later
+   slot is built after it, and inlining (which reads only callees built so far) does not inline it
+   there. Output is unchanged; bytes and fuel may move, and that is accepted as the cost of
+   building only what is named.
+5. The FNREP decision and rebuild run over the built set. A rebuild that names a slot outside it
    fails the compile (`irRebuildLost`'s channel); a later step feeds such edges back into the
    worklist if one ever appears.
 
@@ -114,6 +118,14 @@ explicit root:
   since this changes what is built, never what runs.
 
 ## Gaps
+
+- Stage A's fallbacks build every slot: a slot whose prebuild declines (its names are unknown;
+  removed when every unit is claimed), `$VL_INST_SHADOW`, a non-function slot, and a compile whose
+  reach was not computed. Each is named in `builtReachRoots` or `prebuildFns`.
+- Stage A's explicit roots: functions minted with no source (`reachFirstOrigin` below 0), the
+  interpolation renderer, and the members a converting thunk of a built slot would take. A FNREP
+  conversion entry decided after the worklist names members the worklist never saw; a miss fails
+  the compile loudly.
 
 - A compound guard (`is` with `&&`, `||` or `!`) that the key's liveness decides is built by the
   IR builder, whose cut reads only a bare test, and its callees stay named. It closes when the

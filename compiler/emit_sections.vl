@@ -132,6 +132,7 @@ import {
   irRebuildBegin,
   irRebuildEnd,
   irKeptOf,
+  thunkConvertedMembers,
   irRebuildLost,
   irShadowBegin,
   irStartKept,
@@ -574,6 +575,7 @@ import {
   fnIdxEnd,
   fnIndexBySid,
   fnIsDead,
+  fnIdxQuiet,
   fnIsUnbuilt,
   fnLiveSet,
   fnUnbuiltSet,
@@ -3390,8 +3392,8 @@ function nameUserFns(n: i32) {
   let fi = 0
   while fi < n {
     const fn = nodeAt(fnStmts[fi])
-    if fn is FuncDecl && !fnIsDead(fi) && !fnIsUnbuilt(fi) {
-      wULEB(fnIdx(fi))
+    if fn is FuncDecl && !fnIsDead(fi) {
+      wULEB(fnIdxQuiet(fi))
       wName(fnSymName(fi))
     }
     fi = fi + 1
@@ -3931,6 +3933,8 @@ function emitModule(_stmts: i32[]) {
   const n = fnStmts.length
   // Every index below counts only the functions reachability keeps.
   fnLiveSet(dfeLiveSlots(n, _stmts))
+  // Whether this compile computed the reach: the containment check below disarms it.
+  gReachComputed = reachFirstArmed()
   if reachFirstContain(n) < 0 { return -1 }
 
   // ── start-function model (non-const module-global initializers) ──
@@ -4139,10 +4143,11 @@ function raiseDeadAsk(who: string): i32 {
   if fnDeadAsked < 0 { return 0 }
   emitSoftFail = false
   const by = if who != "" { who } else if fnDeadAskedBy >= 0 { "lowering `" + fnSymName(fnStmtsPosOf(fnDeadAskedBy)) + "`" } else { "lowering `the start function`" }
+  const why = if fnIsUnbuilt(fnDeadAsked) { "` was left unbuilt by the built reach, but " } else { "` was removed as unreachable, but " }
   return emitFail(
     "internal compiler error: `"
       + fnSymName(fnDeadAsked)
-      + "` was removed as unreachable, but "
+      + why
       + by
       + " refers to it",
   )
@@ -8116,6 +8121,8 @@ function prebuildFns(n: i32) {
           const f = irKeptOf(ci)
           // A slot with no kept IR names what no enumeration knows: keep every slot.
           const named = if f != null { irNamedSlots(f) } else { allSlots(n) }
+          // The members a converting thunk of this slot takes, a carrier `built-reach` lists.
+          for m in thunkConvertedMembers(ci) { named.push(m) }
           for s in named {
             if s >= 0 && s < n && !want[s] {
               want[s] = true
@@ -8136,6 +8143,12 @@ function prebuildFns(n: i32) {
   return 0
 }
 
+// Whether this compile's reach was computed before `emitModule` checked its containment.
+let gReachComputed = false
+
+// The stub an unreached body is written as: size 3, no locals, unreachable, end.
+const STUB_ENTRY: u8[] = [3, 0, 0, 0x0b]
+
 // `n` flags, each `v`.
 function filledFlags(n: i32, v: boolean): boolean[] {
   const out: boolean[] = []
@@ -8151,8 +8164,8 @@ function allSlots(n: i32): i32[] {
 }
 
 // The built reach's roots among `n` slots: the export targets, the slots the start and global
-// statements name, the functions minted with no tree of their own, and the interpolation
-// renderer, which lowering names with no IR node (a carrier `built-reach` lists).
+// statements name or were minted from, the functions minted with no tree of their own, and the
+// interpolation renderer, which lowering names with no IR node (a carrier `built-reach` lists).
 function builtReachRoots(n: i32): boolean[] {
   const live = filledFlags(n, false)
   const byName: {[string]: i32[]} = Map()
@@ -8170,10 +8183,25 @@ function builtReachRoots(n: i32): boolean[] {
     }
   }
   const work: i32[] = []
-  for fe in 0 until n {
-    if reachFirstArmed() && !reachFirstSeen(fnStmts[fe]) { dfeReach(live, work, fe) }
+  if !gReachComputed { return filledFlags(n, true) }
+  // The nodes of the start and global statements: a function minted from one of them (a lambda
+  // lifted out of a top-level statement) is read by a body built at its claim, after the worklist.
+  const inTop: {[i32]: boolean} = Map()
+  const walk: i32[] = []
+  for st in startStmts { walk.push(st) }
+  for st in globalStmts { walk.push(st) }
+  while walk.length > 0 {
+    const at = walk.pop() ?? -1
+    if at >= 0 && at < P.nodes.length && !inTop.has(at) {
+      inTop[at] = true
+      nodeChildrenPush(at, walk)
+    }
   }
-  if !reachFirstArmed() { return filledFlags(n, true) }
+  for fe in 0 until n {
+    const d = fnStmts[fe]
+    const o = reachFirstOrigin(d)
+    if !reachFirstSeen(d) && (o < 0 || inTop.has(o)) { dfeReach(live, work, fe) }
+  }
   for x in exportTargetSlots() { dfeReach(live, work, x) }
   for st in startStmts { dfeScan(st, -1, live, work, byName, slotOf) }
   for st in globalStmts { dfeScan(st, -1, live, work, byName, slotOf) }
@@ -8708,8 +8736,9 @@ function buildCodePayload(
     // span cannot name a different function than the code it brackets. Payload-relative
     // until `writeCodeSection` places the payload in the module.
     const rows = emitFnSpanStart.length
-    // An unbuilt slot keeps its index as a stub: size 3, no locals, unreachable, end.
-    const entry: u8[] = if fnIsUnbuilt(ci) { [3, 0, 0, 0x0b] } else { [] }
+    // An unbuilt slot keeps its index as a stub.
+    const entry: u8[] = []
+    if fnIsUnbuilt(ci) { for b in STUB_ENTRY { entry.push(b) } }
     if !fnIsUnbuilt(ci) && emitSlotCode(entry, ci) < 0 { return -1 }
     placeCodeEntry(codePayload, entry, rows, fnStmts[ci], ci, 0, "")
     ci = ci + 1
@@ -9116,7 +9145,8 @@ function dfeFlush(code: ByteRope, n: i32) {
         emitFnSpanEnd[r] = 0
         r = r + 1
       }
-      const stub: u8[] = [3, 0, 0, 0x0b] // size 3: no locals, unreachable, end
+      const stub: u8[] = []
+      for b in STUB_ENTRY { stub.push(b) }
       placeCodeEntryRows(
         code,
         stub,
