@@ -11,7 +11,8 @@ discharged at each closed call, and built per instance, the re-check and the IR 
 the arm, and the `infer` binding, the discharge records (slice 1c-1). A list `infer` or `string`
 arm reads its subject through the pattern, and a map or set `infer` arm dispatches (the arm
 bound). A field walk runs at each instance, once per field, each copy a key of the check and,
-from mono on, its own nodes (slice 1c-2a).
+from mono on, its own nodes (slice 1c-2a). A walk stores `r.[f] = v` into a record under
+construction of its type, and a record walk builds a value of it (slice 1c-2b).
 Such a function named as a value is discharged at the vector its delivery binds, and the shape
 calls in its body follow as a call's do. The rest is refused as not built yet. The staging paths, and the slice that
 removes each, are under [Staging](#staging).
@@ -339,12 +340,12 @@ Complete programs, their output, the refusals and what each call compiles to:
 
 Slice 1a builds the declaration half only. Each path below exists so that no later pass meets a
 construct it cannot build, and each goes with the slice named:
-- **The detach**, for a shape function with a record walk, a store into a record under
-  construction, a type match or test on a walk name, a walk over an `infer` name or a bounded
-  type parameter, an `infer` pattern in a type test, or a bounded subject of its own, removed by
-  1c-2b, 1c-2c and the T9.13 PR; one whose own constructs are type matches and tests over an
-  unbounded type parameter, with `infer` arms in its matches, and walks over one that read
-  `x.[f]`, `f.name` and `f.index`, is checked at its template (1c-1, 1c-2a):
+- **The detach**, for a shape function with a type match or test on a walk name, a walk over an
+  `infer` name or a bounded type parameter, an `infer` pattern in a type test, or a bounded
+  subject of its own, removed by 1c-2c and the T9.13 PR; one whose own constructs are type
+  matches and tests over an unbounded type parameter, with `infer` arms in its matches, and walks
+  and record walks over one that read `x.[f]`, `f.name` and `f.index` and store `r.[f] = v`, is
+  checked at its template (1c-1, 1c-2a, 1c-2b):
   - such a function keeps a stub body, so no pass reads its own;
   - a result it leaves out stands in as its first type parameter, so a call adds no refusal of
     its own;
@@ -362,7 +363,12 @@ construct it cannot build, and each goes with the slice named:
   builder lowers its statements inside that copy (`compiler/mono_walk.vl:monoCopyEnter`,
   `compiler/ir_build.vl:stmtNodeIn`), and the function's key answers the entered copy's key
   there (`compiler/emit_elab.vl:elabKeyAt`, `compiler/elab_walk_keys.vl:elabCopyOr`), so a
-  reader keyed by the function alone reads the copy; both go with the copy.
+  reader keyed by the function alone reads the copy; both go with the copy. A record walk is a
+  record literal whose one field, named by its row, is the value (`compiler/ast.vl:objWalkRowOf`),
+  which mono unrolls into a record literal of its copies' values
+  (`compiler/mono_walk.vl:monoWalkRecord`). Mono clones an arm no instance at the key takes too,
+  so the discharge records no copies there for a walk its walk did not reach
+  (`compiler/check_shape_discharge.vl:recordRest`).
 - **A type test or cast whose written type names an `infer` name** is refused at the
   declaration (`compiler/check_shape_decl.vl:shapeInferTyArgs`): the discharge records no
   test-at-key fact for it yet. A written type argument naming one runs: the key binds
@@ -396,6 +402,13 @@ construct it cannot build, and each goes with the slice named:
   only the recorded arm, but the record-shape interning reads every arm, so a record literal of
   the subject in an arm no instance takes (`string => …, _ => { b: x.a }` at `string`) is a loud
   emit reject. Removed by those passes reading liveness from the record.
+- **A walked record under construction at the template.** A `let r: T` the function walks is a
+  record under construction whose fields only an instance names
+  (`compiler/check_rec_cons.vl:rcWalkedParam`): at the template its store `r.[f] = v` assigns no
+  named field, so no use but `finish r` reads it there, and each copy's re-check stores, reads and
+  refuses by the copy's field (`rcProp`). The IR builder reads a clone's facts at the node the
+  check saw (`recConsKindAt` through `idCanon`). Removed with the copies, when the instance
+  carries them.
 - **What the record under construction does not build yet.** The check keeps per-field definite
   assignment, the refusals and `finish r : R | null`, and records each operation
   (`compiler/check_rec_cons.vl`); the IR builder lowers it as the Readers bullet says
