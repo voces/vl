@@ -1,3 +1,4 @@
+import { buildTimeValue } from "./mem_layout"
 import { gTrapFlushIdx } from "./trap_flush"
 import { genericAliasFeOf, genericAliasReset } from "./generic_alias"
 import { tplIntHoleArg, tplIntoSlot } from "./tpl_hole"
@@ -112,6 +113,7 @@ import {
   ftValueConvertKind,
 } from "./check_fn_tag"
 import {
+  immCmpFold,
   immFold,
   irInlineCalls,
   irInlineFnCacheReset,
@@ -5936,19 +5938,10 @@ function localVarAt(w: i32): i32 {
   return ib.irLocalAt[w] ?? -1
 }
 
-// Whether condition `condIx`, built onto `b` from length `at`, is the bare constant `is` legacy's
-// `staticIsGuard` reads back: an immediate with nothing written before it.
-function bareConstIs(c: Opnd, condIx: i32, b: i32[], at: i32): boolean {
-  return c is OImm && b.length == at && condIsTest(condIx)
-}
-
-// Whether condition `ix` is an `is` test or its negation, the shapes `staticIsGuard` reads back.
-function condIsTest(ix: i32): boolean {
-  const c = nodeAt(unwrapParen(ix))
-  if c is Unary {
-    return c.unOp == "!" && nodeAt(unwrapParen(c.unArg)) is IsExpr
-  }
-  return c is IsExpr
+// Whether a condition built onto `b` from length `at` is an immediate with nothing written before
+// it: the one decided condition the cut reads (`built-reach` Stage C).
+function bareConstIs(c: Opnd, b: i32[], at: i32): boolean {
+  return c is OImm && b.length == at
 }
 
 // A value `if`: a join temp at `rep` each arm's one value is delivered into (`ifArm`), so an
@@ -6013,7 +6006,7 @@ function ifValueJoin(b: i32[], n0: IfStmt, ix0: i32, rep: i32, ty0: i32): Opnd {
     if ibMiss != "" || irBOpRep(c) != ibBool { return irBMiss("if condition") }
     // A decided `is` writes the arm it rules out as `unreachable`, never lowering a value typed at a
     // type the pin excludes; a literal `true` rules out its `else` block.
-    dk = if c is OImm && bareConstIs(c, n.ifCond, cb, cat) { if c.oiBits != 0 { 1 } else { 0 } } else { -1 }
+    dk = if c is OImm && bareConstIs(c, cb, cat) { if c.oiBits != 0 { 1 } else { 0 } } else { -1 }
     if ix == ix0 {
       ty = if ty0 >= 0 { ty0 } else { byteHeld(rowlessRecordTy(ix, nodeTyAt(ix, ibFnIx), rep)) }
       if placeHeldOpen(exprPlace(ix0), ty, rep) {
@@ -6307,11 +6300,8 @@ function unionIfLink(
   const cat = b.length
   const c = irBExpr(b, n.ifCond)
   if ibMiss != "" || irBOpRep(c) != ibBool { return irBMiss("if condition") }
-  // A constant condition is one legacy decides off its bytes and writes a dead arm for
-  // (`staticValueIfCond`): a decided `is` kills its then when `false`, and it or a literal `true`
-  // kills its block `else`. Any other constant is written as built, both arms live.
-  const decided = bareConstIs(c, n.ifCond, b, cat)
-    || condFoldsTrue(n.ifCond, ibFnIx)
+  // A decided condition (`bareConstIs`), or one that folds `true`, builds only its taken arm.
+  const decided = bareConstIs(c, b, cat) || condFoldsTrue(n.ifCond, ibFnIx)
   const dk = if c is OImm && n.ifElse >= 0 && decided { if c.oiBits != 0 { 1 } else { 0 } } else { -1 }
   const t = irVarNew(ib, rep, ty, "local", -1)
   let thenB: i32[] = []
@@ -6469,10 +6459,9 @@ function refIfLink(
   const cat = b.length
   const c = irBExpr(b, n.ifCond)
   if ibMiss != "" || irBOpRep(c) != ibBool { return irBMiss("if condition") }
-  // A constant condition legacy decides off its bytes, writing a dead arm for it: a decided `is`
-  // (`staticValueIfCond`) kills its then when `false`, its block `else` when `true`. An else-less
-  // link's `else` is the join's null whatever the condition.
-  const dk = if c is OImm && bareConstIs(c, n.ifCond, b, cat) { if c.oiBits != 0 { 1 } else { 0 } } else { -1 }
+  // A decided condition (`bareConstIs`) builds only its taken arm. An else-less link's `else` is the
+  // join's null whatever the condition.
+  const dk = if c is OImm && bareConstIs(c, b, cat) { if c.oiBits != 0 { 1 } else { 0 } } else { -1 }
   const t = irVarNew(ib, rep, ty, "local", -1)
   let thenB: i32[] = []
   if dk == 0 {
@@ -6966,9 +6955,8 @@ function shortCircuit(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
   const lat = b.length
   const l = irBExpr(b, n.binLeft)
   if ibMiss != "" || irBOpRep(l) != ibBool { return irBMiss("logical operand") }
-  // Legacy reads a constant `is` back off its bytes and writes the right side as `unreachable`
-  // where the constant rules it out: under a decided `&&` false or `||` true.
-  const decided = bareConstIs(l, n.binLeft, b, lat)
+  // A decided left side (`bareConstIs`) rules the right side out under `&&` false or `||` true.
+  const decided = bareConstIs(l, b, lat)
   const on = l is OImm && l.oiBits != 0
   const rhsLive = !decided || (n.binOp == "&&") == on
   const ty = outTyOf(ix, rep)
@@ -7136,6 +7124,12 @@ function identRead(b: i32[], n: Ident, ix: i32, rep: i32, cell: boolean): Opnd {
     }
     const fo: Opnd = ovOf(fv)
     return fo
+  }
+  // A `const` whose binding holds a build-time intrinsic's own value reads as it (`built-reach`
+  // Stage C); one delivered at another rep is read as its binding delivered it.
+  if dn is LetDecl && dn.letKw == "const" && dn.letInit >= 0 {
+    const bt = buildTimeImm(unwrapParen(dn.letInit))
+    if bt != null && bt.oiRep == rep { return bt }
   }
   const w = localIndexOf(ibFnIx, ix)
   // A walk's element is its loop's; a fragment inside a walk it did not build reads the element's
@@ -9432,7 +9426,16 @@ function bundleChoiceRec(
   const cat = b.length
   const c = irBExpr(b, n.ifCond)
   if ibMiss != "" || irBOpRep(c) != ibBool { return irBMiss("if condition") }
-  if bareConstIs(c, n.ifCond, b, cat) { return irBMiss("decided is condition") }
+  // A decided condition builds its taken arm alone, as the cut does everywhere else.
+  if c is OImm && bareConstIs(c, b, cat) {
+    return bundleChoiceRec(
+      b,
+      if c.oiBits != 0 { n.ifThen } else { n.ifElse },
+      sigs,
+      si,
+      rty,
+    )
+  }
   const rep = repNodeOfTy(rty)
   const t = irVarNew(ib, rep, rty, "local", -1)
   const thenB: i32[] = []
@@ -14677,6 +14680,8 @@ function boxSrcFree(ix: i32): boolean {
   if ix < 0 { return false }
   // A creation built as its member's id allocates nothing.
   if fnrepLeafIdAtPos(ix, ibFnPos) >= 0 { return true }
+  // A build-time intrinsic builds to an immediate (`buildTimeImm`), as the builder reads it.
+  if buildTimeImm(ix) != null { return true }
   const e = nodeAt(ix)
   if e is Paren { return boxSrcFree(e.parInner) }
   if e is BinExpr && e.binOp != "=" {
@@ -19604,6 +19609,8 @@ export function irBExpr(b: i32[], ix: i32): Opnd { return exprAt(b, ix, false) }
 // The value of `ix`; `cell` where a delivery builds it, so a local read may take its cell's rep.
 function exprAt(b: i32[], ix: i32, cell: boolean): Opnd {
   if ibMiss != "" || ix < 0 { return irBMiss("no node") }
+  const bt = buildTimeImm(ix)
+  if bt != null { return bt }
   if ibAsgCapWant[ix] ?? false { return asgCapture(b, ix, cell) }
   if ibStagedVar >= 0 && ix == isRecvStagedIx { return stagedRecvRead(ix) }
   if ibArmRecvVar >= 0 {
@@ -19618,6 +19625,18 @@ function exprAt(b: i32[], ix: i32, cell: boolean): Opnd {
   const pre = exprPrePathWhy(ix, ibFnIx)
   if pre == "pre-path coercion" { return coerced(b, ix, cell) }
   return exprAtPre(b, ix, cell, pre)
+}
+
+// A call of a build-time intrinsic (`mem_layout.vl:buildTimeValue`) builds to its value, so a test
+// of it decides its `if` here (`built-reach` Stage C); null for any other node.
+function buildTimeImm(ix: i32): OImm | null {
+  const c = nodeAt(ix)
+  if !(c is Call) || !memOpCallNamed(c, ibFnIx) { return null }
+  const pl = memOpPlanOf(c)
+  if pl.moFail != "" { return null }
+  const v = buildTimeValue(pl.moArm)
+  if v < 0 { return null }
+  return oiOf(exprRepOf(ix), v as i64)
 }
 
 // The source list of list copy `ix` (a readonly view's, or a spread's) where the decision holds the
@@ -20081,8 +20100,8 @@ function exprAtPre(b: i32[], ix: i32, cell: boolean, pre: string): Opnd {
     const a = irBExpr(b, n.unArg)
     if ibMiss != "" { return a }
     if irBOpRep(a) != rep { return irBMiss("operand coercion") }
-    // A constant `is` under `!` is the one constant legacy reads back and negates (D2957).
-    if a is OImm && n.unOp == "!" && bareConstIs(a, n.unArg, b, aat) {
+    // A decided operand under `!` is negated here (`bareConstIs`, D2957).
+    if a is OImm && n.unOp == "!" && bareConstIs(a, b, aat) {
       const nb: i64 = if a.oiBits != 0 { 0 } else { 1 }
       const o: Opnd = oiOf(rep, nb)
       return o
@@ -20416,7 +20435,7 @@ function exprAtPre(b: i32[], ix: i32, cell: boolean, pre: string): Opnd {
         repTyOf(orep),
       )
     }
-    const fk = immFold(p, sl, r1)
+    const fk = immFold(p, sl, r1) ?? immCmpFold(p, sl, r1, rep)
     if fk != null { return fk }
     return irBLetTemp(b, { poOp: p, poArgs: [sl, r1] }, ix, rep)
   }
@@ -23843,11 +23862,11 @@ function ifChain(b: i32[], ix: i32) {
     const cat = out.length
     const c = if decided { no } else { irBExpr(out, n.ifCond) }
     if ibMiss != "" || irBOpRep(c) != ibBool { return skip("condition") }
-    // Another constant `is` legacy decides off its bytes (`staticIsGuard`): a `false` writes no
-    // then arm, a `true` no else. One that ends its block cuts the rest, which is legacy's.
+    // A decided condition (`bareConstIs`): a `false` builds no then arm, a `true` no else. One that
+    // ends its block cuts the rest.
     // A test of a module `const` bound to a literal boolean writes only the arm it selects (D18253).
     const kc = if decided { -1 } else { constBoolOf(n.ifCond) }
-    const k = if kc >= 0 { kc } else if !decided && c is OImm && bareConstIs(c, n.ifCond, out, cat) { if c.oiBits != 0 { 1 } else { 0 } } else { -1 }
+    const k = if kc >= 0 { kc } else if !decided && c is OImm && bareConstIs(c, out, cat) { if c.oiBits != 0 { 1 } else { 0 } } else { -1 }
     // A head guard the instance decides true cuts even where its test is written
     // (`monoStaticIsGuardOf`); a later link decided true is built as written, its arm ending
     // the block at run time.
@@ -24781,9 +24800,8 @@ function tailIf(b: i32[], ix: i32) {
   const cat = b.length
   const c = if decided { no } else { irBExpr(b, n.ifCond) }
   if ibMiss != "" || irBOpRep(c) != ibBool { return skip("condition") }
-  // Another constant `is` legacy decides off its bytes (`emitGuardCond`): a `false` writes no
-  // then arm, a `true` no `else`.
-  const k = if !decided && c is OImm && bareConstIs(c, n.ifCond, b, cat) { if c.oiBits != 0 { 1 } else { 0 } } else { -1 }
+  // A decided condition (`bareConstIs`): a `false` builds no then arm, a `true` no `else`.
+  const k = if !decided && c is OImm && bareConstIs(c, b, cat) { if c.oiBits != 0 { 1 } else { 0 } } else { -1 }
   const thenB = if decided || k == 0 { [] } else { tailArm(n.ifThen) }
   // An else-less link writes no `else` (`emitIfLinkTail`); what falls through is its caller's pad.
   const elseB: i32[] = []
