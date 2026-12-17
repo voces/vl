@@ -48,6 +48,7 @@ import {
   Unary,
   UnionDecl,
   WhileStmt,
+  callHasTyArgs,
   nodeAt,
   typeofOpText,
   typeofSigFnOf,
@@ -84,7 +85,15 @@ import {
   tyValOf,
   tyVarOwnerOf,
 } from "./check_types"
-import { nameToTy, nameToTyAt, tErr, tsToTy } from "./check_relate_core"
+import {
+  bindDeclTyArgs,
+  bindExplicitTyArgs,
+  nameToTy,
+  nameToTyAt,
+  substTyDeep,
+  tErr,
+  tsToTy,
+} from "./check_relate_core"
 import { numLexIsFloat } from "./emit_bignum"
 import { lbiInitLit } from "./check_num_lit_state"
 import { tyHasTyVar } from "./tyquery"
@@ -138,6 +147,8 @@ export function typeofPassReset() {
 export function typeofTy(op: i32, ro: boolean): i32 {
   if op < 0 || op >= P.nodes.length { return TY_ERR }
   let t = typeofOperandTy(op)
+  // A root name binds its type arguments where it is answered; a field path holds no generic.
+  if t != TY_ERR && !(nodeAt(op) is Ident) { t = typeofInstTy(op, t) }
   const rd = typeofRootDecl(op)
   if t != TY_ERR && typeofOpenVar(t, rd, [], false) {
     return typeofRefuse(op, typeofGenericMsg(op))
@@ -171,6 +182,23 @@ export function typeofTy(op: i32, ro: boolean): i32 {
   }
   toLast[op] = t
   return t
+}
+
+// Operand `op`'s type `t` at the instance its type arguments bind (`typeof f<A>`), else `t`;
+// `TY_ERR` once they are refused (T11.3).
+function typeofInstTy(op: i32, t: i32): i32 {
+  if t < 0 || t == TY_ERR || !callHasTyArgs(op) { return t }
+  if toRefused[op] ?? false { return TY_ERR }
+  const bNames: string[] = []
+  const bTys: i32[] = []
+  const n = nodeAt(op)
+  // A root name binds by its declaration (the alias path never checks it); a field path, by type.
+  const ok = if n is Ident { bindDeclTyArgs(identDeclOf(op), "`" + n.identName + "`", op, bNames, bTys) } else { bindExplicitTyArgs(n, op, t, op, bNames, bTys) }
+  if !ok {
+    toRefused[op] = true
+    return TY_ERR
+  }
+  return substTyDeep(t, bNames, bTys)
 }
 
 // Whether operand `op` stands in a named nested function's signature, which binds before its
@@ -264,7 +292,7 @@ function typeofRootTy(op: i32, name: string): i32 {
   if dn is Param && dn.parType >= 0 {
     return typeofAnnTy(op, d, name, dn.parType)
   }
-  if dn is FuncDecl && dn.fnTyParams.length > 0 {
+  if dn is FuncDecl && dn.fnTyParams.length > 0 && !callHasTyArgs(op) {
     return typeofRefuse(op, typeofGenericMsg(op))
   }
   if typeofConstNoLitTy(dn) {
@@ -288,7 +316,7 @@ function typeofRootTy(op: i32, name: string): i32 {
     toSiteSeen.push(typeofStoreTy(op, name, dn))
     return TY_ERR
   }
-  let t = typeofStoreTy(op, name, dn)
+  let t = typeofInstTy(op, typeofStoreTy(op, name, dn))
   // A bound answer is a copy of its spelled type, never the binding's own row: a write through
   // the `typeof` place must not choose the binding's type (spec T11.4), nor an inferred return
   // fill with this very place. A type holding a variable is shared, since no write fills one; a
@@ -611,6 +639,7 @@ export function typeofVerify(late: boolean): boolean {
     if n is Ident { nm = n.identName }
     let fin = typeofStoreTy(op, nm, nodeAt(d))
     if fin < 0 { fin = toSiteSeen[i] }
+    fin = typeofInstTy(op, fin)
     if (fin < 0 || fin == TY_ERR) && nodeAt(d) is Param {
       typeofRefuse(
         op,

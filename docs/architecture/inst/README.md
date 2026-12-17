@@ -33,7 +33,10 @@ row and a literal's rep at an instance are terms at the key like any other node'
 A call's explicit type arguments bind the type parameters of the functions its callee runs (the
 declaration its name resolves to, else the set its type carries), in their declared order, at the
 point inference binds them (`compiler/check_relate_core.vl:bindExplicitTyArgs`); a call whose
-arguments no binding took refuses them once, at `compiler/check_calls.vl:checkCallNode`.
+arguments no binding took refuses them once, at `compiler/check_calls.vl:checkCallNode`. An
+instantiation with no call (`f<A>`) is keyed in the same side table on the value it names; its
+read binds them the same way and is delivered to the bound type through `assignableExpr`, as a
+destination's annotation would deliver it (`compiler/check_calls.vl:instExprTy`).
 
 ## How it works
 
