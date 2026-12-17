@@ -48,7 +48,7 @@ import {
   mkBareBlockIf,
   mkBlock,
   mkFieldInit,
-  mkForInCopy,
+  mkForIn,
   mkForRange,
   mkIdent,
   mkIf,
@@ -303,6 +303,15 @@ function copyOf(orig: i32, copy: i32): i32 {
   return copy
 }
 
+// Binds the copy's loop variable `nd` for the template's `d`, typed at the copy.
+function walkLoopVarCopy(d: i32, nd: i32, cx: WalkCx) {
+  if d < 0 || nd < 0 { return 0 }
+  nodeSrcNote(nd, d)
+  nodeTyRecord(nd, ops.pinTy(d, cx.bN, cx.bT))
+  cx.decls[d] = nd
+  return 0
+}
+
 function walkCopyGo(ix: i32, cx: WalkCx): i32 {
   const n = nodeAt(ix)
   if n is Ident {
@@ -370,9 +379,7 @@ function walkCopyGo(ix: i32, cx: WalkCx): i32 {
     return mkWhileAs(n, cond, walkCopy(n.whileBody, cx))
   }
   if n is RetStmt { return mkReturn(walkCopy(n.retArg, cx), n.pos) }
-  // A range loop's variable is an i32 in every copy, and a collection loop's variables share one
-  // type in every copy where the collection's type names no type variable, so the copies share
-  // their bindings.
+  // A range loop's variable is an i32 in every copy, so the copies share it.
   if n is ForRange {
     const from = walkCopy(n.frFrom, cx)
     const to = walkCopy(n.frTo, cx)
@@ -383,13 +390,20 @@ function walkCopyGo(ix: i32, cx: WalkCx): i32 {
       mkForRange(n.frVar, from, to, step, n.frExcl, body, n.frLabel, n.pos),
     )
   }
-  if n is ForIn && !tyHasTyVar(nodeTyIxOf(n.fiIter)) {
-    const iter = walkCopy(n.fiIter, cx)
-    return copyOf(ix, mkForInCopy(n, iter, walkCopy(n.fiBody, cx)))
+  // A collection loop's variables take the copy's element type, so each copy declares its own.
+  if n is ForIn {
+    const nf = mkForIn(n.fiVar, n.fiVar2, walkCopy(n.fiIter, cx), -1, n.fiLabel, n.pos)
+    const fl = nodeAt(nf)
+    if fl is ForIn {
+      walkLoopVarCopy(n.fiDecl1, fl.fiDecl1, cx)
+      walkLoopVarCopy(n.fiDecl2, fl.fiDecl2, cx)
+      fl.fiBody = walkCopy(n.fiBody, cx)
+    }
+    return copyOf(ix, nf)
   }
-  if n is ForIn || n is MatchExpr || n is FuncDecl {
+  if n is MatchExpr || n is FuncDecl {
     emitFail(
-      "emitProgram: a field walk's body holding a loop over a collection typed by a type variable, a match mono still sees or a function is not unrolled yet",
+      "emitProgram: a field walk's body holding a match mono still sees or a function is not unrolled yet",
     )
     return ix
   }
