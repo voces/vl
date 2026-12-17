@@ -6,7 +6,7 @@ import {
   optStepNote,
   optStepOwes,
 } from "./check_opt_chain"
-import { checkBoundsAtCall } from "./check_call_bounds"
+import { checkBoundsAtCall, tyArgsInstTy } from "./check_call_bounds"
 import {
   KIND_LIST,
   argMismatchErr,
@@ -188,6 +188,7 @@ import {
   elabDefaultRowNote,
   elabFnFieldWidened,
   elabFnSetOf,
+  elabFnSetTyMint,
   elabFnSetTyMintSet,
   elabFnSetWidenSource,
   elabHoleDeclOf,
@@ -237,6 +238,7 @@ import {
   ckCalleeIxSet,
   cycleBreakCount,
   cycleBreakCountSet,
+  fvaBuilt,
   gTestUnsupported,
   globalBeforeDecl,
   inferObserved,
@@ -1703,7 +1705,9 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
   // Explicit type arguments bind first, so every argument is checked against them.
   const explicitTa = callHasTyArgs(ix)
   if explicitTa {
-    if !bindExplicitTyArgs(cfn, n.callFn, ix, bNames, bTys) { return TY_ERR }
+    if !bindExplicitTyArgs(cfn, n.callFn, nodeTyIxOf(n.callFn), ix, bNames, bTys) {
+      return TY_ERR
+    }
   }
   bindCalleeScopeTyParams(ix, cfn, n.callFn, ft, bNames, bTys)
   if !explicitTa { bindTemplateRow(ix, bNames, bTys) }
@@ -5659,6 +5663,32 @@ function listElemsWritten(ix: i32): boolean {
   return cwSlotWrittenValues(cwBindingOf(ix), ["[]"], vals, ats) != 0
 }
 
+// The type of value `ix`, read at type `t`, that an instantiation `f<A, B>` names with no call, or
+// TY_ERR (T9.1). A name's instance is delivered at the name, as an annotated binding's is; a
+// field's or element's carries the read's function set. A read the delivery already rewrote into
+// an adapter is that type.
+export function instExprTy(ix: i32, t: i32): i32 {
+  tyArgsTakenNote(ix)
+  if fvaBuilt[ix] ?? false { return t }
+  if t == TY_ERR { return t }
+  const n = nodeAt(ix)
+  const who = if n is Ident { "`" + n.identName + "`" } else { "" }
+  const inst = tyArgsInstTy(ix, t, -1, who)
+  if inst == TY_ERR { return TY_ERR }
+  if tyHasTyVar(inst) {
+    tErr(
+      "an instantiation at the enclosing function's type parameters is not a value here; annotate "
+        + "the destination with its function type instead",
+      ix,
+    )
+    return TY_ERR
+  }
+  if n is Ident {
+    return if assignableExpr(ix, t, inst) { inst } else { TY_ERR }
+  }
+  return if assignable(t, inst) { elabFnSetTyMint(inst, elabFnSetOf(t)) } else { TY_ERR }
+}
+
 // A call expression, dispatched on the callee's shape: a member callee to
 // `checkMemberCallNode`, a bare identifier to `checkUnimplementedIntrinsicCall` and
 // `checkBuiltinIdentCall`, a function-typed value to `checkCallOnFuncTy`. The type-answering
@@ -6018,6 +6048,8 @@ function constRecFieldFnRead(m: i32): i32 {
     if f is FieldInit && f.fiName == mn.memProp {
       const v = parenPeelIx(f.fiValue)
       if v < 0 || v >= P.nodes.length || !(nodeAt(v) is Ident) { return -1 }
+      // An instantiation (`id<f64>`) is called at its own type, not as its generic.
+      if callHasTyArgs(v) { return -1 }
       const fd = identFnDeclOf(v)
       if fd < 0 || fd >= P.nodes.length || !(nodeAt(fd) is FuncDecl) {
         return -1
