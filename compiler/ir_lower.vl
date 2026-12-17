@@ -2,6 +2,7 @@ import { constBoxInitHeap } from "./const_init"
 import { emitCurSrcIx } from "./src_cursor"
 import { oiOf, ovOf } from "./ir"
 import { cloDeclOf } from "./wasmEmit"
+import { irInlFnOf } from "./ir_inline"
 import {
   strViewCacheSlot,
   strViewFill,
@@ -1070,6 +1071,7 @@ import {
   emitFnSpanKind,
   emitFnSpanNode,
   emitFnSpanStart,
+  emitInlFrameSet,
   emitRootIx,
   emitSoftFail,
   emitSoftMsg,
@@ -7431,7 +7433,7 @@ function body(b0: i32[], tail0: boolean, out0: i32, keepTop: boolean): i32[] {
         if k == IF_NOT {
           node(id, pending, tl, if i == b.length - 1 { fo[top] } else { -1 })
         }
-        lw.irAt = wasAt
+        inlFrame(wasAt)
         if k == IF_ELSE || k == IF_VALUED {
           const n = lw.irNodes[id]
           if n is SIf {
@@ -7469,7 +7471,7 @@ function body(b0: i32[], tail0: boolean, out0: i32, keepTop: boolean): i32[] {
       srcAtNode(ifId)
       const wasAt = inlStmtEnter(ifId)
       ifClose(ifId, k, fp[top - 1])
-      lw.irAt = wasAt
+      inlFrame(wasAt)
       spanClose(ifId)
       fi[top - 1] = fi[top - 1] + 1
     }
@@ -7486,14 +7488,12 @@ function pendingOnStack(pending: i32[]): boolean {
   return false
 }
 
-// Sets the function index statement `id` lowers under, a copied statement's callee's, and answers
-// the index it replaced.
+// Enters the frame statement `id` lowers under, a copied statement's callee's, and answers the
+// slot it replaced, for `inlFrame` to restore.
 function inlStmtEnter(id: i32): i32 {
-  const was = lw.irAt
-  if lw.irInlOwn >= 0 {
-    const at = lw.irInlStmt[id] ?? -1
-    if at >= 0 { lw.irAt = at }
-  }
+  const was = lwInlPos
+  const at = if lw.irInlOwn >= 0 { lw.irInlStmt[id] ?? -1 } else { -1 }
+  if at >= 0 { inlFrame(at) }
   return was
 }
 
@@ -7813,11 +7813,10 @@ function nodeNow(id: i32, pending: i32[], tail: boolean, armOut: i32) {
       }
       // A store leaves nothing; a discarded load leaves its value, which legacy drops.
       if r is RMemAccess {
-        // An inlined copy lowers under its callee's function index.
-        const was = lw.irAt
-        if lw.irInlOwn >= 0 { lw.irAt = inlAtOf(lw.irInlEff[id] ?? -1) }
+        // An inlined copy lowers under its callee's frame.
+        const was = inlFrame(lw.irInlEff[id] ?? -1)
         memAccess(r)
-        lw.irAt = was
+        inlFrame(was)
         irLSettle(pending)
         if r.mmArgs.length == 1 { fbDrop() }
         return 0
@@ -8319,17 +8318,27 @@ function liveCountIn(vs: i32[]): i32 {
 }
 
 // Temp `v`'s definition written where an inlined copy may be among the temps: each lowers
-// under its callee's function index.
+// under its callee's frame.
 function tempRhsWriteInl(v: i32) {
-  const was = lw.irAt
-  lw.irAt = inlAtOf(lw.irInlTemp[v] ?? -1)
+  const was = inlFrame(lw.irInlTemp[v] ?? -1)
   tempRhsWrite(v)
-  lw.irAt = was
+  inlFrame(was)
   return 0
 }
 
-// The function index a node lowers under: its copy's callee `at`, or the function's own for -1.
-function inlAtOf(at: i32): i32 { return if at >= 0 { at } else { lw.irInlOwn } }
+// The callee slot of the inlined copy being lowered, or -1 for the function's own nodes.
+let lwInlPos = -1
+
+// Lowers what follows under copy slot `pos`'s frame, its function index and slot, or the
+// function's own for -1; answers the slot it replaced. A function with no copy keeps its own.
+function inlFrame(pos: i32): i32 {
+  const was = lwInlPos
+  if lw.irInlOwn < 0 { return was }
+  lwInlPos = pos
+  lw.irAt = if pos >= 0 { irInlFnOf(pos) } else { lw.irInlOwn }
+  emitInlFrameSet(if pos >= 0 { lw.irAt } else { -1 }, pos)
+  return was
+}
 
 // Writes temp `v`'s definition, its heap type the destination a row built for it fits
 // (`lwRowBuilt`).

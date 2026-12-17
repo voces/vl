@@ -124,6 +124,7 @@ function inlineOn(): boolean { return gOptimized == 0 || memLowFoldFits(0) }
 // Keeps function `f`, just claimed at `fnStmts` slot `pos`, when it is a leaf.
 export function irLeafNote(pos: i32, f: IrFn) {
   if pos < 0 || !inlineOn() { return 0 }
+  f.irPos = pos
   const r = leafRoot(f)
   if r < 0 {
     if genCost(f) >= 0 {
@@ -588,7 +589,7 @@ function inlineAt(f: IrFn, bd: IlBody, i: i32): boolean {
         g.irNodeRep[d],
         g.irNodeAt[d],
       )
-      f.irInlTemp[t] = g.irAt
+      f.irInlTemp[t] = g.irPos
       // A copy read before any argument temp goes just before the next one, or the call.
       const at = if cursor >= 0 { cursor + 1 } else { nextArgIndex(f, bd, cp, reads, v, i) }
       const list = bd.ibBefore[at] ?? []
@@ -609,10 +610,10 @@ function copyEnd(f: IrFn, callId: i32, cp: IlCopy, callee: i32): boolean {
   const endRhs = copyRhs(cp, leafRhs(g, root))
   if cn is SLet {
     f.irNodes[callId] = { lDst: cn.lDst, lRhs: endRhs }
-    f.irInlTemp[cn.lDst] = g.irAt
+    f.irInlTemp[cn.lDst] = g.irPos
   } else {
     f.irNodes[callId] = { efRhs: endRhs }
-    f.irInlEff[callId] = g.irAt
+    f.irInlEff[callId] = g.irPos
   }
   // A returned value's node is its temp's let.
   const endDef = endNode(g, root)
@@ -634,17 +635,17 @@ function oneModule(callAt: i32, callee: i32, g: IrFn): boolean {
 }
 
 // Whether every copy `g` holds came from a function whose body unfolds; a copy's origin is its
-// declaration's node (`irAt`).
+// callee's slot.
 function copiesUnfold(g: IrFn): boolean {
   if g.irInlOwn < 0 { return true }
   for k, d in g.irInlStmt {
-    if d < 0 || !bodyUnfolds(d) { return false }
+    if d < 0 || !bodyUnfolds(irInlFnOf(d)) { return false }
   }
   for k, d in g.irInlEff {
-    if d < 0 || !bodyUnfolds(d) { return false }
+    if d < 0 || !bodyUnfolds(irInlFnOf(d)) { return false }
   }
   for k, d in g.irInlTemp {
-    if d < 0 || !bodyUnfolds(d) { return false }
+    if d < 0 || !bodyUnfolds(irInlFnOf(d)) { return false }
   }
   return true
 }
@@ -681,7 +682,7 @@ function copyUnordered(
       list.push(
         irNodeNew(f, nodeCopy, g.irNodeTy[d], g.irNodeRep[d], g.irNodeAt[d]),
       )
-      f.irInlTemp[t] = g.irAt
+      f.irInlTemp[t] = g.irPos
     }
   }
   bd.ibBefore[i] = list
@@ -877,7 +878,13 @@ function accessOf(f: IrFn, id: i32): RMemAccess | null {
 // The function index temp `v` of `f` lowers under: an inlined copy's callee, else `f`'s own.
 function tempAt(f: IrFn, v: i32): i32 {
   const at = f.irInlTemp[v] ?? -1
-  return if at >= 0 { at } else { f.irAt }
+  return if at >= 0 { irInlFnOf(at) } else { f.irAt }
+}
+
+// The function index the leaf claimed at slot `pos` lowers under, or -1.
+export function irInlFnOf(pos: i32): i32 {
+  const g = ilLeaf[pos] ?? null
+  return if g == null { -1 } else { g.irAt }
 }
 
 // Folds the accesses of body `b` in place; answers how many.
@@ -1383,8 +1390,7 @@ function genAssigned(g: IrFn, b: i32[], into: {[i32]: boolean}) {
   return 0
 }
 
-// The function index node `id` of `g` lowers under: the callee a copy in `g` came from, else
-// `g`'s own.
+// The slot node `id` of `g` lowers under: the callee a copy in `g` came from, else `g`'s own.
 function genOrigin(g: IrFn, id: i32): i32 {
   const st = g.irInlStmt[id] ?? -1
   if st >= 0 { return st }
@@ -1420,7 +1426,7 @@ function genOrigin(g: IrFn, id: i32): i32 {
       STrap => -1
   }
   const t = if v >= 0 { g.irInlTemp[v] ?? -1 } else { -1 }
-  return if t >= 0 { t } else { g.irAt }
+  return if t >= 0 { t } else { g.irPos }
 }
 
 // The caller operand callee operand `o` reads in copy `cp`: a temp or local's copy, a parameter's
