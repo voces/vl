@@ -514,6 +514,9 @@ import { pgrNoteCall, pgrSelfGrowAt } from "./check_poly_growth"
 import {
   calleeDeclParams,
   calleeFnDeclOf,
+  fnInCheck,
+  fnSettleHoldPop,
+  fnSettleHoldPush,
   identBindsNonFn,
   identConstDeclOf,
   identDepthOf,
@@ -1495,6 +1498,38 @@ function fnInferredUnchecked(dIx: i32): boolean {
   return d is FuncDecl && d.fnRet < 0 && nodeTyOf(dIx) < 0
 }
 
+// The settling read's body (`check_scopes.vl:fnSettleSet`): function declaration `dIx`, read at
+// type `ty`, is checked now when its return is pending, or, outside a quiet run, still the
+// pre-pass hole of a body no check has reached; unless it is on the in-progress stack, where an
+// in-cycle read contributes TY_ERR so the root can detect the cycle.
+export function fnSettle(dIx: i32, ty: i32): i32 {
+  if ty < 0 || ty >= T.tys.length { return 0 }
+  const ft = tyAt(ty)
+  if ft is TyFunc { return fnSettleFt(dIx, ft, false) }
+  return 0
+}
+
+// The declaration call `n`, of callee node `cfn`, settles and its callee read holds: the function its `Ident`
+// callee's scope resolves, so a nested function shadowing its encloser's name is the one; -1 else.
+function callSettleDeclOf(n: Call, cfn: Node): i32 {
+  if !(cfn is Ident) { return -1 }
+  const sd = identFnDeclOf(n.callFn)
+  return if sd >= 0 { sd } else { fnDeclIx[cfn.identName] ?? -1 }
+}
+
+function fnSettleFt(dIx: i32, ft: TyFunc, atCall: boolean): i32 {
+  if dIx < 0 || dIx >= P.nodes.length { return 0 }
+  if !(ft.fnRet == -2
+      || (atCall && !inferQuiet && ft.fnRet >= 0 && tyHasHole(ft.fnRet))) {
+    return 0
+  }
+  if !(nodeAt(dIx) is FuncDecl) { return 0 }
+  if ft.fnRet != -2 && !fnInferredUnchecked(dIx) { return 0 }
+  if onInferStack(fnInferKey(dIx)) || fnInCheck(dIx) { return 0 }
+  checkNodeHook(dIx)
+  return 0
+}
+
 // Checks each un-annotated top-level function argument `a` hands over, bare, in a list or
 // record literal or through a `const`, that no check has reached yet: the callee's result at this
 // call reads it, as a forward call reads its callee's (D16369).
@@ -1572,26 +1607,10 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
       }
     }
   }
-  // A pending (-2) or pre-pass hole result (D16369) of an un-annotated callee is inferred now by
-  // checking its FuncDecl, which patches this TyFunc in place, unless it is on the in-progress
-  // stack: an in-cycle call contributes TY_ERR so the root can detect the cycle.
-  if ft.fnRet == -2 || (!inferQuiet && ft.fnRet >= 0 && tyHasHole(ft.fnRet)) {
-    if cfn is Ident {
-      // The declaration the call's scope resolves, so a nested function shadowing its
-      // encloser's name is inferred, not the encloser; a block's function a call reaches
-      // before its statement is inferred the same way.
-      const sd = identFnDeclOf(n.callFn)
-      const dIx = if sd >= 0 { sd } else { fnDeclIx[cfn.identName] ?? -1 }
-      const key = if dIx >= 0 { fnInferKey(dIx) } else { cfn.identName }
-      if (
-        !onInferStack(key)
-        && dIx >= 0
-        && (ft.fnRet == -2 || fnInferredUnchecked(dIx))
-      ) {
-        checkNodeHook(dIx)
-      }
-    }
-  }
+  // The callee's read held its settle (`fnSettleHoldPush`): it settles here, once the call has
+  // staged its arguments, at the declaration the call's scope resolves, so a nested function
+  // shadowing its encloser's name is inferred, not the encloser.
+  fnSettleFt(callSettleDeclOf(n, cfn), ft, true)
   let retTy = ft.fnRet
   // A call of a cycle member whose return is still the `TY_ERR` its break left is re-recorded
   // at that member's published return.
@@ -6181,7 +6200,10 @@ function checkCallNodeGo(n: Call, ix: i32) {
   }
   const savedCallee = ckCalleeIx
   ckCalleeIxSet(n.callFn)
+  const hold = callSettleDeclOf(n, cfn)
+  fnSettleHoldPush(hold)
   const fnTy0 = checkNodeHook(n.callFn)
+  fnSettleHoldPop()
   ckCalleeIxSet(savedCallee)
   // A union of inference holes is called as the one hole each pin answers, as it is read; a `?.`
   // callee off a hole is its hole beside `null`, called as the hole the guard leaves (`OP_CALL_OPT_PIN`).

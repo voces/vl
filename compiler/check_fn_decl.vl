@@ -269,6 +269,8 @@ import {
   declDepthOf,
   declLayerSharedBy,
   declareDecl,
+  fnCheckingPop,
+  fnCheckingPush,
   scopeHideAbove,
   scopeHideEnter,
   scopeHideLeave,
@@ -462,6 +464,7 @@ export function checkFuncDeclNode(n: FuncDecl, fnIx: i32) {
   const lpSaved = lpBase
   lpBaseSet(lpLabels.length)
   let r = 0
+  fnCheckingPush(fnIx)
   if n.fnName != "" {
     const wsDiags = T.diags.length
     // A top-level declaration sees the module frame whoever asks for it: pass 2, or a caller's
@@ -473,7 +476,9 @@ export function checkFuncDeclNode(n: FuncDecl, fnIx: i32) {
       // Reached before its statement (a forward call): its return settles under its own block's
       // frame, and its statement checks the body for real.
       lpBaseSet(lpSaved)
-      return nestedSettleAhead(n, fnIx, at)
+      const ahead = nestedSettleAhead(n, fnIx, at)
+      fnCheckingPop()
+      return ahead
     }
     if isTop { hid = scopeHideEnter() }
     if n.fnRet < 0 { settleBefore(n, fnIx, !isTop) }
@@ -487,6 +492,7 @@ export function checkFuncDeclNode(n: FuncDecl, fnIx: i32) {
     r = checkFuncDeclNodeReal(n, fnIx)
     lamCheckDepth = lamCheckDepth - 1
   }
+  fnCheckingPop()
   lpBaseSet(lpSaved)
   return r
 }
@@ -1259,11 +1265,13 @@ function fnDeclResolveRet(
   } else if (
     n.fnName != ""
     && (fnDeclIx[n.fnName] ?? -1) != fnIx
-    && (declDepthOf(fnIx) < 0 || declDepthOf(fnIx) == T.frames.length - 1)
+    && (declDepthOf(fnIx) < 0
+      || (declDepthOf(fnIx) == T.frames.length - 1 && atOwnStmt(fnIx)))
   ) {
     // A nested named function binds its signature, its parameters as solved, before its body, so
-    // a self-call resolves and `finishInferredReturn` patches it. Reached from a deeper frame (a
-    // forward call), it keeps its block's binding.
+    // a self-call resolves and `finishInferredReturn` patches it. Reached ahead of its statement
+    // (a forward call, from its own block or a deeper frame), it keeps the hoisted binding the
+    // caller read, which the settle then patches.
     declareDecl(fnIx, n.fnName, mkFuncTy(paramTys, nestedSettledRet(fnIx)))
   }
   return ret

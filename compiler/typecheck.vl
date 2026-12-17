@@ -72,6 +72,7 @@ import {
   externLinkOf,
   isDefaultGlobalRef,
   nodeAt,
+  objWalkRowOf,
   ovModOfNode,
   ovSetMod,
 } from "./ast"
@@ -82,7 +83,7 @@ import {
 } from "./check_access"
 import { lpOn } from "./check_bind_rows"
 import { ovNoteFnValue } from "./check_call_resolve"
-import { checkCallNode, noteParamReadRow } from "./check_calls"
+import { checkCallNode, fnSettle, noteParamReadRow } from "./check_calls"
 import { crCapLossAny, crRows } from "./check_capture_rows"
 import { crIsNamedCall } from "./check_capture_walks"
 import { checkArrayLitNode, checkObjLitNode } from "./check_container_lits"
@@ -128,7 +129,6 @@ import {
 } from "./check_fit_rules"
 import { checkFuncDeclNode, lateLetTy } from "./check_fn_decl"
 import { noteExitFirstLet } from "./check_if_value"
-import { onInferStack } from "./check_infer_rows"
 import {
   modClashNames,
   retTailPos,
@@ -187,6 +187,7 @@ import {
   checkIfStmtNode,
   checkLetDeclNodeIn,
   checkRetStmtNode,
+  checkShapeRecNode,
   checkShapeWalkNode,
   checkWhileStmtNode,
   letDeclBoundRecord,
@@ -487,17 +488,9 @@ function checkIdentNode(n: Ident, ix: i32): i32 {
   if ix != ckCalleeIx && identDepthOf(ix, n.identName) == 0 {
     if fnDeclIx.has(n.identName) { wsValueRead[n.identName] = true }
   }
-  // A pending function read as a value is inferred first, as a call to it would be.
-  if (
-    ix != ckCalleeIx
-    && ty < T.tys.length
-    && identDepthOf(ix, n.identName) == 0
-  ) {
-    const ft = tyAt(ty)
-    if ft is TyFunc && ft.fnRet == -2 && !onInferStack(n.identName) {
-      const dIx = fnDeclIx[n.identName] ?? -1
-      if dIx >= 0 { checkNode(dIx) }
-    }
+  // A function read as a value at its own copy settles that copy, as the binding's read does.
+  if ix != ckCalleeIx && identDepthOf(ix, n.identName) == 0 {
+    fnSettle(fnDeclIx[n.identName] ?? -1, ty)
   }
   return ty
 }
@@ -622,6 +615,8 @@ function checkNodeReal(ix: i32) {
       return checkIndexNode(n, ix)
     }
     ObjLit => {
+      const wr = objWalkRowOf(ix)
+      if wr >= 0 { return checkShapeRecNode(n, ix, wr) }
       return checkObjLitNode(n, ix)
     }
     IsExpr => {

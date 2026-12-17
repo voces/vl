@@ -2,8 +2,8 @@
 
 - **Which clause admits it.** `docs/internals/std-design.md` D2 (b), "anything the toolchain itself
   drives": the census and diff instruments and the seed-driving suites load the seed in-process
-  (`docs/architecture/proposals/wasm-embed-consumers.md`). D19612 is the row; it stays open until
-  the design's step 4, because its scope is all five instruments. `compiler/lint.vl`'s `stdFloor`
+  (`docs/architecture/proposals/wasm-embed-consumers.md`). D19612 was the row; step 4 closes it,
+  its scope being all five instruments. `compiler/lint.vl`'s `stdFloor`
   lists `wasm` on the coordinator's 2026-12-16 ruling, which accepted the design and its four-step
   build.
 - **Step 1's surface.** `compileWasm`, `instantiateWasm` with the "none" kind, `callWasm`,
@@ -18,9 +18,18 @@
   family and `__trap_flush__` that `vl build` still declares are bound as one arm
   (`bind_print_until_io_step2`), which io's step 2 deletes: a print answers `link` at its first
   call, so `bench-fuel.vl`'s benchmarks, which print, stay on `alloc-census.ts` until then.
-- **Nine floor rows.** `__wasm_compile__`, `__wasm_instantiate__`, `__wasm_call__`,
-  `__wasm_push__`, `__wasm_read__`, `__wasm_global__`, `__wasm_stdout__`, `__wasm_drop__` and
-  `__wasm_error__`. A row answers one value,
+- **Step 4's surface.** `WasmImportKind` widens to `"none" | "recorder" | "program"`, with
+  `wasmRecorded` and its row `__wasm_recorded__` (`(i32) => u8[]`, the set as little-endian
+  `i32`s, ascending). `instantiateWasm` matches the kind exhaustively, so a fourth kind is a
+  check error in std, not a silent `0`. The set is a bit per `i32` in pages made on first use, so
+  a value already recorded costs two lookups and a load: the first build, under a lock and a
+  hash map, cost `fn-coverage` about twice the TypeScript's CPU per program, and this one less
+  than it. `fn-coverage.vl` ports `fn-coverage.ts`, byte-identical in every mode; the TypeScript
+  stays for the default population, where the guest engine's slower run of the largest compiles
+  costs the VL about a quarter more CPU.
+- **Ten floor rows.** `__wasm_compile__`, `__wasm_instantiate__`, `__wasm_call__`,
+  `__wasm_push__`, `__wasm_read__`, `__wasm_global__`, `__wasm_recorded__`, `__wasm_stdout__`,
+  `__wasm_drop__` and `__wasm_error__`. A row answers one value,
   so its outcome sits in a per-program cell that `__wasm_error__` reads: empty after a success,
   else a kind byte and the message. Kind 0 is a misuse (an unknown, dropped or wrong-kind handle,
   or an unknown import kind) and std calls `__trap__` with its message (STD2.4); 1 to 5 are
