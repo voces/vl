@@ -2,11 +2,16 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `lazy-check`
 
-**Status:** step 2's settling read is built (`compiler/check_calls.vl:fnSettle`), armed from
-pass 1.5 to the end of pass 2; a read after pass 2 does not settle, and is not yet an internal
-error. Three forward-inference arms remain for step C to delete: `check_call_bounds.vl`'s pending
-bound witness, `check_narrow_flow.vl`'s pending method below a write, and
-`check_relate_core.vl:setMemberInfer`'s hole result. The rest is planned. The owner ruled the feature in (open-rulings.md "lazy-dependency-check"); the coordinator
+**Status:** built for `std:` modules: the settling read, the mask, the starting set, the demand
+(`compiler/lazy_check.vl`), the drain, the build guard and the bank rule; the one writer
+(`compiler/symbols.vl:siteDeclRecord`) in part. Not built: the scan lint (its own step); the
+check-mode guard over the site tables; the internal error for a read or a demand after pass 2
+(such a read does not settle, and the build guard names a body it leaves unread); a hole-receiver
+overload site recording its whole row (only `ovInstNote`'s pick is recorded); the settle steps'
+candidate picks; an integer template hole whose type closes after pass 2. `getSiteBank`'s one
+caller records beside it, since `check_places.vl` imports only `ast.vl`. `setMemberInfer`
+(`check_relate_core.vl`) keeps its check of a set member's pre-pass hole result: a set member is
+always a recorded reference, so the demand has unpruned it. The owner ruled the feature in (open-rulings.md "lazy-dependency-check"); the coordinator
 set its scope and ruled on-demand checking the design.
 
 **Spec it would change:** [diagnostics.md D4.2](../../spec/diagnostics.md#d4-2) and
@@ -36,14 +41,19 @@ never reaches.
   an entry with no root. Every project body is checked, so an author sees every error in the code
   they edit. VL has no package concept; the root is the boundary it already has.
 - **Lazy:** a `std:` module, and a module under another root.
+- **An editor checks std whole.** Completion and hover read every std declaration's checked
+  facts, and a banked module holds no pruned body, so the LSP host turns the lazy check off
+  (`setLazyCheck`), and a compile with the check-skip or interface bank armed keeps every body.
 - **A `std:` entry is eager whole.** `scripts/lint-self.sh` checks every `std/` file as its own
   entry, so every std body is checked in CI.
 
 ## Interface
 
-- **The mask:** `nodesPrune` in `compiler/ast.vl` marks every node of a function body; `nodePruned(ix)`
+- **The mask:** `nodesPrune` in `compiler/symbols.vl` marks every node of a function body; `nodePruned(ix)`
   answers it, following a minted node to the node it was copied from, and `nodeUnprune(body)`
-  clears one body.
+  clears one body. Pass 2 still resolves a pruned function's signature (`fnDeclResolveSig`), so every fact a
+  signature carries, such as the union rows the emitter mints from a parameter or return
+  annotation, is the eager one's whatever is pruned.
 - **The starting set (an optimisation):** before the check, `compiler/driver.vl:modCompile` runs
   `compiler/emit_reach_first.vl:reachFirstCompute` over the merged program, reading only the parse
   tree. Its roots are every statement of an eager module and every top-level statement of a lazy
@@ -78,15 +88,19 @@ never reaches.
   unprune and queue entry survive a dropped quiet run, and the drain checks every queued body
   loudly, whatever record a quiet settle left. A read after pass 2 that finds a function still
   unchecked (the bank's interface hash included) is an internal error.
-  Recording a reference to a top-level binding whose type comes from its uses
-  ([statements.md S2.2](../../spec/statements.md#s2-2)) demands every body holding any recorded
-  reference to it, a write or a delivery, read from a reverse index of the site tables (the one the
-  closure replays), so a binding's type never depends on what its importer reaches. Unpruning a body also demands every reference
+  Recording a reference to a top-level binding demands every body that can decide it: for a
+  `let`, whose type comes from its uses ([statements.md S2.2](../../spec/statements.md#s2-2)),
+  every body that refers to it; for a `const`, every body that writes a path under it, which can
+  widen a field or set its function tag. The bodies come from one index of the pruned bodies,
+  built on the first such read (`lazy_check.vl:lazyWritersBuild`), so a binding's type never
+  depends on what its importer reaches. Unpruning a body also demands every reference
   already recorded inside it, so the demand is a closure over the recorded tables, not over write
   events: a reference the binder recorded while its body was still pruned is replayed when that
-  body is kept.
-- **The drain:** the queued bodies are checked, each at the module frame through
-  `compiler/check_fn_decl.vl:checkFuncDeclNode`, until the queue is empty. The drain ends pass 2,
+  body is kept. The replay reads the tables written before the check (`identDeclOf`, `memberDeclOf`);
+  the checker writes the others only at sites it checks, and it checks no pruned site.
+- **The drain:** pass 2 skips a top-level function whose body is pruned (`lazySkipNote`); each
+  queued body pass 2 skipped is checked as its statement, through pass 2's own
+  `progCheckCalleeFirst`, until the queue is empty. The drain ends pass 2,
   before the settle steps (open-hole defaults, the inferred-return record, the getter walk), so a
   drained body is settled as an eager one is. No step after pass 2 records a reference to a pruned
   body (the getter rewrite re-records what `getSiteBank` demanded), and a demand after pass 2, by
@@ -103,18 +117,14 @@ never reaches.
   bodies is pruned at bank time. Keying the bank by the mask would serve a module checked for one
   importer to another whose reach differs; a module that is never banked is always re-checked, and
   lazily, so not banking it is the simpler rule.
-- **The guards:** under every build, a function in the final function list, after elaboration and
-  monomorphisation, whose body is pruned (following copies to their origin) is an internal error
-  naming it. Under `vl check`, the
-  same test runs over every site table after the drain. Both assert the invariant; the one writer
-  and its closure make it hold.
+- **The guards:** under every build, a function the emitter's reach keeps (`dfeByRef`), followed
+  through copies to its declaration, that the driver pruned and no check has read since
+  (`pruneBodyRead`) is an internal error naming it (`compiler/driver.vl`, after `emitProgram`).
+  Under `vl check`, the same test runs over every site table after the drain. Both assert the
+  invariant; the one writer and its closure make it hold.
 
 ## Open questions
 
-- **Rows from types, not from checked bodies.** The emitter takes the struct row of a kept
-  signature's type from facts left by checking a body that builds a value of it. With those bodies
-  pruned, a kept parameter of that type has no row. The emitter should take every row a kept
-  signature names from the type. It lands as its own fix first.
 - **Not loading a module** whose exports only unreached bodies use is a second step. It applies
   only to a module whose top level declares only functions and types and whose imports are only
   of modules it also leaves unread, since
@@ -122,13 +132,13 @@ never reaches.
 
 ## How it would be built
 
-1. Rows from types (above), as its own change.
-2. The one writer of site references (moving the getter's resolution from after the check to the
+1. The one writer of site references (moving the getter's resolution from after the check to the
    read, and the renderer pick from emit to the hole site), the one settling read of a pending
    return, then the mask, the parse-tree starting set, the demand with
-   its closure, the drain, the mask lint, the bank rule and the guards, with std lazy and
+   its closure, the drain, the bank rule and the guards, with std lazy and
    everything else eager; the prototype's reach arms for getters, renderers and bounds are deleted. The full oracle, `regress.vl` and the LSP
    suites stay result-identical.
+2. The scan lint.
 3. The project boundary: a module under another root is lazy.
 4. Measured on a `std:io` batch, the L2 self-compile, and a cold `vl check` of a hello-world that
    imports `std:fs`; the numbers go in the PR body.
