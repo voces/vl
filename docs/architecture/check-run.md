@@ -5,7 +5,8 @@
 **Status:** partial
 
 **Invariant.** Every table a quiet probe can leave behind is a column of one rollback family,
-marked, cut and checked by one walk, and every cursor a body replaces is put back by one leave.
+marked, cut and checked by one walk, and the return type, the declaration and the join's function
+a body replaces are put back by one leave.
 
 ## Prevents by construction
 
@@ -16,8 +17,8 @@ marked, cut and checked by one walk, and every cursor a body replaces is put bac
 - A column cut to the wrong key: a kept column cuts to the key before it, and one listed before
   its family's first key traps when the registry loads.
 - A family no site set mentions: the families are one list, and each rollback walks all of them.
-- A body check that returns with an enclosing body's cursor half-restored: every cursor a body
-  replaces is saved in one `CheckFrame` and put back by one leave.
+- A body check that returns with an enclosing body's frame cursors half-restored: the three are
+  saved in one `CheckFrame` and put back by one leave.
 
 ## How it works
 
@@ -59,8 +60,8 @@ assertion reads them.
 `checkFrameEnterOwned`, which also pushes the constraints' owner) saves the return type, the
 declaration and the join's function as one value, and `checkFrameLeave` puts every one back. A
 declaration's body, an instance's re-check and a deferred argument group all enter through it, so
-no entry restores one cursor and misses another. The frame restores; it does not set every cursor
-(below).
+no entry restores one cursor and misses another. It also sets all three on entry, the join's
+function being the declaration itself, so no entry sets one by hand.
 
 ## Gaps
 
@@ -72,13 +73,14 @@ no entry restores one cursor and misses another. The frame restores; it does not
   inferred-returns cut.
 - A write into a row below the mark is neither undone nor seen by the assertion; a length mark
   sees only appends.
-- The cursors (`inferQuiet`, `symEnabled`, `curFnDeclIx`, `cstrOwnerStack`, `njFnIx`,
-  `njFnStack`) are still module globals: the body frame holds their saved values, not the values
-  themselves. The frame sets the return type and the declaration; the join's function is set on
-  each entry's own path (the declaration body by hand, a re-check by `monoRecheckBegin`, which also
-  saves it on `njFnStack`), and the declaration body and `adoptRetLitsAt` push the constraints'
-  owner outside any frame. A child run that owns them is planned
+- The cursors (`inferQuiet`, `symEnabled`, `curFnDeclIx`, `cstrOwnerStack`, `njFnIx`) are still
+  module globals: the body frame holds their saved values, not the values themselves. The
+  declaration body and `adoptRetLitsAt` push the constraints' owner outside any frame. A child run
+  that owns them is planned
   ([phase products §2.2](../internals/refactor-notes/2026-11-14-phase-products-design.md)).
+- The declaration body saves `inRetArg`, `curFnEscName`, `curFnOwner` and `curFnBareRetVoid` in
+  its own `FnBodyFrame`, outside the `CheckFrame`; an instance re-check and a deferred group leave
+  them at the encloser's values. The same child run removes them.
 - Tables outside the registry: the elaboration's pin notes (`RB_ELAB_PIN`, rolled back by their
   own mark) and the keyed maps the undo log replays (`check_map_undo`).
 
