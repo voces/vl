@@ -764,6 +764,10 @@ export type FnCtx = {
   scopeNames: string[],
   scopeSlots: i32[],
   scopeFrames: i32[],
+  // The stack's name index: per entry, the position of the next-outer live binding of the same
+  // name (-1 for none), and per name the position of its innermost one (D2181).
+  scopePrevSame: i32[],
+  scopeTopOf: {[string]: i32},
   // The declared-local cursor: the emit walk visits `LetDecl`s in `collectLocals`' pre-order, so
   // the n-th one emitted owns slot n without a name lookup that could find an outer binding.
   emitLetCursor: i32,
@@ -803,6 +807,8 @@ export function fnCtxFresh(): FnCtx {
     scopeNames: [],
     scopeSlots: [],
     scopeFrames: [],
+    scopePrevSame: [],
+    scopeTopOf: Map(),
     emitLetCursor: 0,
     ctrlDepth: 0,
     loopContDepth: [],
@@ -826,26 +832,22 @@ export function fnCtxFresh(): FnCtx {
 
 export let fc: FnCtx = fnCtxFresh()
 
-// The stack's name index: per entry, the position of the next-outer live binding of the same
-// name (-1 for none), and per name the position of its innermost one. A reset that reassigns
-// the stack leaves both stale, so every read is validated against `fc.scopeNames` (D2181).
-const scopePrevSame: i32[] = []
-const scopeTopOf: {[string]: i32} = Map()
+// Empties the scope stack and its name index together, so no index entry outlives its binding.
+export function scopeStackClear() {
+  fc.scopeNames = []
+  fc.scopeSlots = []
+  fc.scopeFrames = []
+  fc.scopePrevSame = []
+  fc.scopeTopOf = Map()
+}
 
 // The stack position of `name`'s innermost live binding, or -1.
-function scopeLivePos(name: string): i32 {
-  if fc.scopeNames.length == 0 { return -1 }
-  const p = scopeTopOf[name] ?? -1
-  if p < 0 || p >= fc.scopeNames.length { return -1 }
-  if fc.scopeNames[p] != name { return -1 }
-  return p
-}
+function scopeLivePos(name: string): i32 { return fc.scopeTopOf[name] ?? -1 }
 
 // Push the binding (`name`, `slot`) onto the stack, keeping the name index. Returns 0.
 export function scopeStackPush(name: string, slot: i32) {
-  while scopePrevSame.length > fc.scopeNames.length { scopePrevSame.pop() }
-  scopePrevSame.push(scopeLivePos(name))
-  scopeTopOf[name] = fc.scopeNames.length
+  fc.scopePrevSame.push(scopeLivePos(name))
+  fc.scopeTopOf[name] = fc.scopeNames.length
   fc.scopeNames.push(name)
   fc.scopeSlots.push(slot)
   return 0
@@ -855,13 +857,10 @@ export function scopeStackPush(name: string, slot: i32) {
 export function scopeStackPop() {
   const k = fc.scopeNames.length - 1
   if k < 0 { return 0 }
-  const name = fc.scopeNames[k]
-  let prev = -1
-  if k < scopePrevSame.length { prev = scopePrevSame[k] }
-  scopeTopOf[name] = prev
+  fc.scopeTopOf[fc.scopeNames[k]] = fc.scopePrevSame[k]
   fc.scopeNames.pop()
   fc.scopeSlots.pop()
-  while scopePrevSame.length > fc.scopeNames.length { scopePrevSame.pop() }
+  fc.scopePrevSame.pop()
   return 0
 }
 
