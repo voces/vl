@@ -175,7 +175,10 @@ function f(a: A): boolean {
 > cast is refused (D19099).
 
 Over a list, `xs is K[]` is true when every element fits `K`, at every nesting depth, whatever
-list type stores the elements; an empty list fits every list type. Over a map typed
+list type stores the elements. An empty list fits `K[]` unless an annotation or a write fixed its
+element to a type that shares no value with `K`: an unwritten one fits every list type
+([records.md §T6.1](records.md#t6-1)), and one whose element is fixed is `K[]` by that element,
+not by the declared type of the place that holds it. Over a map typed
 `{[K]: V1}`, `m is {[K]: V2}` with `V2` narrower than `V1` is true when every value is a `V2`,
 whatever map type stores the values, a union of map types included; an empty map passes. Where
 the test holds, elements and values read at the narrowed type until a write that may store a
@@ -191,6 +194,8 @@ const e: i32[] = []
 print(b is K[]) // prints false
 print(c is K[]) // prints true
 print(e is K[]) // prints true
+const s: string[] = []
+print(s is K[]) // prints false
 ```
 
 ```vl
@@ -221,15 +226,17 @@ function f(xs: i32[]): i32 {
 The test costs a loop over the elements or values, paid only where the static types cannot
 answer it.
 
-> Why: A list or map fits a type when its contents do, as a record fits when its fields do. How
-> a list is stored never decides the answer. The narrowing ends at the first write that might add
+> Why: A list or map fits a type when its contents do, as a record fits when its fields do. The
+> elements decide, not how they are stored. An empty list has no elements, so its element type is
+> the only evidence: one an annotation or write fixed holds only that type's values and cannot
+> become a `K[]` it shares no value with, and an unwritten one holds no type, so every test passes. The narrowing ends at the first write that might add
 > a non-`K`, and where the checker cannot tell whether a write reaches the container it ends too.
 
 > Status: over a union of map types, `is` reads the member the value was delivered as, so a value
 > that fits the narrower member answers `false` (D18613). `m is {[K]: V2}` where `V2` stores like
 > `V1` (`{[string]: K}` over `{[string]: i32}`) is refused, "`is` cannot tell … yet: they share
-> one representation" (D18614). Over a union of list types, `is K[]` on an empty list stored as another
-> list type reads the member and answers `false` (D18648).
+> one representation" (D18614). A list of nullable elements tested against a literal set
+> (`(i32 | null)[]` against `(0 | 1)[]`) is refused at emit (D19853).
 
 <a id="n2-3"></a>**N2.3** `x is L`, for a literal or a union of literals `L`, narrows a literal union the same
 way. A compare `x == L` against one literal narrows exactly as `x is L` does, and `x != L` as

@@ -2,7 +2,7 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `lower`
 
-**Status:** planned
+**Status:** partial (step 1 built)
 
 **Invariant.** No record the parser built changes after the parse; every later change is a fresh
 record in a working slot or a column keyed by node.
@@ -33,12 +33,16 @@ record in a working slot or a column keyed by node.
     are minted at or above `n1`. A lowering whose result is several statements (record patterns,
     `for` patterns, `break v`'s sink) also writes a fresh record of the enclosing block; no slot
     changes index. Every reader after it sees the shapes it sees today.
-  - `lowerResolved` runs at the head of `checkProgram`, after the rename, in this order: the
-    syntactic rewrites (paren names, tail blocks, the match-scrutinee and record-field-lambda
-    hoists, shape declarations, type-argument lambdas), then, only when an intrinsic is read as a
-    value, `bindProgram` and the wraps. The wraps move after the hoists safely: their lambdas are
-    annotated, and both hoists act only on unannotated parameters. It is one walk where today
-    several passes each scan the arena.
+  - `lowerResolved` runs at the head of `checkProgram`, after the rename: shape declarations,
+    then one census walk whose lists feed paren names, tail blocks, the wraps (with
+    `bindProgram` only when an intrinsic is read as a value) and the record-field hoist; the
+    match hoist runs between and walks the tree from the root, and the type-argument lambdas
+    (keyed by the calls that wrote type arguments) run last. A pass after the census takes its
+    slots from the census and the slots minted since, so no pass rescans the arena; no pass
+    between the census and a reader turns a slot into a kind that reader lists, except a slot
+    the census already hands it (a collapsed paren becomes a name). The hoists live here, not in `lowerSyntax`: which names a
+    scrutinee may be read across depends on `const_lets`' `letKw` and the rename's unique names,
+    and the match hoist reads the collapsed parens, tail blocks and wrapped intrinsics.
 - **Readers of `Parsed`:** `vl fmt` (it parses and never lowers), the parse image and parse bank,
   and syntax features of the editor.
 - **Writers before check:** `const_lets` (`letKw`) and the driver's rename (identifier and loop
@@ -61,8 +65,8 @@ record in a working slot or a column keyed by node.
 
 ## How it would be built
 
-1. `lower.vl`, with `lowerResolved` taking over `checkProgram`'s head passes in today's order;
-   then the passes fuse into one walk and the wraps move after the hoists.
+1. `lower.vl`, with `lowerResolved` taking over `checkProgram`'s head passes, their arena scans
+   fused into one census walk.
 2. One change per parser family: the parser's desugaring moves into `lowerSyntax`, the faithful
    kind is added, and fmt's re-folding and marker reads for that family are deleted.
 3. Field writes on shared records become columns or fresh records, among them the rename's name
@@ -72,13 +76,17 @@ record in a working slot or a column keyed by node.
 
 ## Status and gaps
 
-- Not built. Today the parser desugars, and `checkProgram`'s head passes write in place, some
-  through node fields that `arenaSetNode` never sees.
+- Step 1 is built: `lowerResolved` (`compiler/lower.vl`) runs the head passes from one census walk.
+  Paren names, tail blocks, type-argument lambdas and shape declarations write a fresh record in
+  the slot. The match hoists still move a record to a new index (`hmsBindMatchInPlace`,
+  `hmsBindOptCallInPlace`) and share literal records (`hmsCopyLeaf`); step 3 replaces them.
+- The parser still desugars, and the rename, `const_lets` and the checker's in-walk rewrites
+  still change records in place, some through fields that `arenaSetNode` never sees.
 - The emitter (`emit_rewrite.vl`) and mono still rewrite the working tree during emit, and some of
   those writes mutate records in place. Until L1 the fingerprint's window ends at check, and
   `arenaEpoch` and the edit log keep their emit and `symbols.vl` readers (accepted deviation,
   coordinator ruling, 2026-12-17).
-- The rename and `const_lets` change parser records in place today; step 6 deletes the rename.
+- The rename and `const_lets` change parser records in place today; step 3 replaces those writes.
   `const_lets` stays a separate walk before the rename unless a measurement shows it costs fuel
   (coordinator ruling, 2026-12-17).
 - Tokens (`P.toks`) stay live after the parse because later modules read them. A goal: later

@@ -5,8 +5,9 @@
 **Status:** building. Built: the producer, the checker's readers, and over a box the run-time tag
 test; for brands, the relation and the decided rungs' veto. Step 3, below, lists what stays
 bounded: a list of records only partly in the set read outside a box, `match` and `as` over a
-union mixing covered arms with the one a field test admits, a brand at the run-time tag ladder,
-and the known-arm refusal of an `is` at an instance and of a disjoint target.
+union mixing covered arms with the one a field test admits, a record brand beside a
+same-representation record at the run-time tag ladder, and the known-arm refusal of an `is` at an
+instance and of a disjoint target.
 
 **Invariant.** `x is A` over records answers from one set per pattern `A`, keyed by runtime tag:
 every module variant assignable to `A` (width included), plus each whose fields only meet `A`'s
@@ -20,6 +21,15 @@ narrows to itself, never to the pattern. A list pattern `A[]` covers a list memb
 **Invariant (literal sets).** Whether `x is L`, for an integer literal set `L`, holds for a member
 is `numLitByValueMembers` over `x`'s type at the test, at an instance as at the template, whatever
 storage the value arrives in.
+
+**Invariant (lists stored apart).** `xs is L[]`, through any number of list layers, over a list whose element storage
+differs from `L`'s base (another numeric or packed width, a float, or strings against a literal
+set) answers by a loop over every element read at its stored width, whether the list is bare or a
+union arm. `listArmFitAcrossReps` is the one producer: it peels the layers both types share and
+names the fit at the innermost list. Its readers are the member fit, the shape check, the union-arm
+plan with its arm-tag test, and the list-fit lowering. Gaps: a list of union-boxed elements, and a
+list stored apart reached through a record field, a map value or a union element, whose fit readers
+do not yet consult the producer.
 
 **Invariant (known arm).** Over a closed operand, `is T`, `as T` and a `match` pattern `T` are
 refused at check wherever a record member of `T`, not kept apart by a brand, names every field of
@@ -59,6 +69,10 @@ over a hole or type-parameter operand at its instance, and a disjoint target, ar
   `tyBrandsDiffer`, which walks every position both types share and ends a recursive type at its
   cycle. Read by `isTestMemberAnswer` as its brand rung and
   by `compiler/emit_plan_union.vl:isPreArmOf`, whose `apart` rung answers "never" before any other.
+- **Meet producer:** `compiler/check_narrow_flow.vl:isTestMeetOf`, the type a test is banked at,
+  after the members the relation rules out are dropped. Read by the narrowing, the checker's
+  verdict, `match`, and the instance path (`compiler/inst_is.vl`). The narrowing's face still
+  meets the unpruned pattern (`isNarrowMeetOf`), so it can be wider than what reaches it.
 - **By-value producer:** `compiler/tyquery.vl:numLitByValueMembers`, the members of an operand
   that test an integer literal set by value and keep their own type where it holds (T3.3). Read by
   the narrowing (`compiler/check_narrow_flow.vl:numLitValueHolders`), the cast
@@ -119,7 +133,11 @@ A tested union mixing kinds is the disjunction of one test per kind (T3.4), mint
 record rung and no rung takes a mixed pattern.
 
 **Brands.** A tested brand is judged whole before its shape is split, then each member of a tested
-union or nullable, then the leaf pair at every shared position. The emitter's `apart` rung decides
+union or nullable, then the leaf pair at every shared position; a `null` member is out of a
+tested type that bears no null. The meet the test is banked at
+(`compiler/check_narrow_flow.vl:isTestMeetOf`) first drops each member of a tested union or
+nullable that the relation says no operand member can be, so every reader tests only the members
+left, and a brand nested in a dropped member is not read as its base. The emitter's `apart` rung decides
 on that fact before its other rungs, which keep their own structural tests; `fits`, whose cover
 test does not see a brand beside its base across a tested union, also vetoes on the relation.
 A brand is never a literal type's base, so no literal-meet rung
@@ -210,8 +228,12 @@ the same rows. A template and each instance over a box answer alike.
   (`testedRecordMembers`), and the arm's narrowing to the mixed pattern is not read through the set
   by a field read; a list member is not split, since the split's `$ls` copy is decided
   apart by its list element fact;
-- the run-time tag ladder over a union operand that mixes a member a brand keeps apart with one the
-  test admits reads a brand's tag as its base's, so a base member holds as the brand;
+- the run-time tag ladder over a union operand holding a structural supertype of a record brand's
+  base with the brand's representation reads both members at one tag, so that member holds as the
+  brand;
+- the narrowing's face meets the pattern as written, not the members the relation leaves: a
+  record member pruned to alone faces as kept where the written union faced as fields, so the
+  face reads the pruned meet only once its case choice agrees for both;
 - the decided rungs keep their own tests (`tyUnionCovers`, the pin tests) after the brand rung,
   since the relation is not yet a sound decider for an empty list, a function set or an `i64`
   literal set; and `compiler/emit_plan_union.vl:monoStaticIsResult` decides by its own equality

@@ -113,7 +113,7 @@ identical on fixpoint seeds.
 
 | step | what | prerequisite | estimate (net compiler lines) |
 |---|---|---|---|
-| **6.1** | `lowerResolved(root)`: the 5 PRE drivers move under one function owned by `Resolved`, run once per module; `checkProgramAgain` stops re-running them | none | about −20 to +20. Same code, one driver; the idempotence re-runs go. It lands only at ≤0 net, otherwise it folds into 6.3 |
+| **6.1** | `lowerResolved(root)`: the 5 PRE drivers move under one function owned by `Resolved`, run once per module; `checkProgramAgain` stops re-running them | none | about −20 to +20. Same code, one driver; the idempotence re-runs go. Built as [`lower`](../../architecture/proposals/lower.md) step 1 |
 | **6.2** | PRE's 18 overwrites become copy-on-write above `n1` | 6.1 | +40 to +80 (an ancestor-copy helper; each site takes a parent path) |
 | **6.3** | a ratchet: count the writes below `n1` after the PRE passes, field writes included, against a budget baseline that may only fall (like `scan-budget-baseline.json`). It becomes a refusal when the count reaches zero | none | +20 |
 | **6.4** | the between-pass pins become `CheckRun` facts read by the re-walk (13 functions) | step 3 (landed) | unmeasured; needs a per-function design |

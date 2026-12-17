@@ -425,8 +425,8 @@ export type RDeadNever = { dnAt: i32, dnPad: boolean, dnRead: Opnd[] }
 // Atom `rgV` as the `K | null` (discipline 3) that holds it: the same i32, so no bytes.
 export type RRetag = { rgV: Opnd }
 // Atom `sxV`, or its `K | null`, as the string, or `string | null`, legacy's atom decode writes
-// for delivery node `sxAt` (`emitAtomToStr`).
-export type RAtomStr = { sxV: Opnd, sxAt: i32 }
+// for delivery node `sxAt` (`emitAtomToStr`), or where that is -1, at literal union `sxTy`'s members.
+export type RAtomStr = { sxV: Opnd, sxAt: i32, sxTy: i32 }
 // The `null` legacy builds where node `nuAt` is delivered: the null `nuOwn` names (`nullOwnAt`),
 // a `K | null` sentinel or a `string | null`'s typed null. `nuRead`, when given, is a null-unit
 // place read written for its effect and dropped first, where the null is read.
@@ -578,6 +578,16 @@ export type RMapFilter = {
   hfFe: i32,
   // A `.map`, not a `.filter`.
   hfIsMap: boolean,
+  // Each step: the element bound to `hfElem` at the list's element rep, `hfArgs` assigning it to
+  // `hfArg` at the callback's parameter rep; `hfOuts` assigning the stored value (a `.map`'s result,
+  // bound to `hfRes`, or the kept element) to `hfOut` at the destination's element rep; a kept
+  // element read at the receiver's own rep is `hfOut` itself. Each body converts by `irConvert`.
+  hfElem: i32,
+  hfArg: i32,
+  hfArgs: i32[],
+  hfRes: i32,
+  hfOut: i32,
+  hfOuts: i32[],
 }
 // A list `.slice` of list `scV` at call `scAt` over its bounds `scArgs` (start, then an optional end).
 export type RListSlice = { scV: Opnd, scArgs: Opnd[], scAt: i32 }
@@ -2366,6 +2376,16 @@ export function repWhat(r: i32): string {
   }
 }
 
+// A `.map`/`.filter`'s per-element bodies, pushed as `irPushBodies` pushes a statement's.
+function mapFilterBodies(r: Rhs, bodies: i32[][], pos: i32[]) {
+  if !(r is RMapFilter) { return 0 }
+  bodies.push(r.hfOuts)
+  pos.push(0)
+  bodies.push(r.hfArgs)
+  pos.push(0)
+  return 0
+}
+
 // Pushes the bodies node `id` holds onto the walk, last first, so they are walked in order.
 export function irPushBodies(f: IrFn, id: i32, bodies: i32[][], pos: i32[]) {
   if id < 0 || id >= f.irNodes.length { return 0 }
@@ -2429,14 +2449,14 @@ export function irPushBodies(f: IrFn, id: i32, bodies: i32[][], pos: i32[]) {
         k = k - 1
       }
     }
+    SLet => mapFilterBodies(n.lRhs, bodies, pos)
+    SEffect => mapFilterBodies(n.efRhs, bodies, pos)
     SAssign |
       SBoundsCheck |
       SBr |
       SCellSet |
       SDrop |
-      SEffect |
       SGlobalSet |
-      SLet |
       SListSet |
       SRawOp |
       SReturn |
@@ -2630,6 +2650,7 @@ export function irRhsWrites(r: Rhs): i32[] {
     RIsStaged => [r.stVar]
     RListEmpty => if r.leFit >= 0 { [r.leFit] } else { [] }
     RListEmptyArms => if r.lfFit >= 0 { [r.lfFit] } else { [] }
+    RMapFilter => if r.hfRes >= 0 { [r.hfElem, r.hfRes] } else { [r.hfElem] }
     // these kinds write only their destination
     RAfterEffects |
       RArmUnbox |
@@ -2697,7 +2718,6 @@ export function irRhsWrites(r: Rhs): i32[] {
       RMapClear |
       RMapDelete |
       RMapEq |
-      RMapFilter |
       RMapGet |
       RMapGetOr |
       RMapHas |
