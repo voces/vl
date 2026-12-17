@@ -27,7 +27,8 @@ differs from `L`'s base (another numeric or packed width, a float, or strings ag
 set) answers by a loop over every element read at its stored width, whether the list is bare or a
 union arm. `listArmFitAcrossReps` is the one producer: it peels the layers both types share and
 names the fit at the innermost list. Its readers are the member fit, the shape check, the union-arm
-plan with its arm-tag test, and the list-fit lowering. Gaps: a list of union-boxed elements, and a
+plan with its arm-tag test, the list-fit lowering, and the narrowing, whose then arm keeps each
+union member that may pass at its own type. Gaps: a list of union-boxed elements, and a
 list stored apart reached through a record field, a map value or a union element, whose fit readers
 do not yet consult the producer.
 
