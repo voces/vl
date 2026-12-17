@@ -35,6 +35,7 @@ import {
   joinTailP,
   joinTailParens,
   nodeAt,
+  tailValueLeaves,
 } from "./ast"
 import { inferQuiet } from "./check_cursor"
 import { joinNumOf, tpGradualMember, tyDeliveryHole } from "./check_tp_join"
@@ -51,8 +52,8 @@ import { nodeTyIx, nodeTyOf } from "./check_node_tys"
 import {
   binFloatOperandPair,
   binIntOnlyOp,
+  binShiftOp,
   cexCountBelow,
-  cexLitPeel,
   cmpF32LitAdopts,
   isExactF64IntLitExpr,
   isF32AdoptingLitExpr,
@@ -449,16 +450,35 @@ function litTreeAdoptLeaf(ix: i32, ty: i32): i32 {
 // `const a: i64 = 3 << 32` computes at 64 bits rather than wrapping at 32 first, and the operand
 // beside a wide one takes that one's, so `x + (1 << 40)` over an `i64` adds 2^40 (D2709).
 // Answers the adopted type, or -1; a speculative check answers without recording.
+// Pins each radix leaf of literal tree `ix` that `dstTy` reads at 64 bits (T2.3): the tree
+// computes at the width of the leaves it joins, whatever type it takes. A shift count is no leaf.
+function litTreeRadixPin(ix: i32, dstTy: i32) {
+  const e = nodeAt(ix)
+  if e is NumLit {
+    if radixPinWidth(e.numText, dstTy) == 64 { litWide64SetAt(ix, true) }
+    return 0
+  }
+  if e is Paren { return litTreeRadixPin(e.parInner, dstTy) }
+  if e is Unary { return litTreeRadixPin(e.unArg, dstTy) }
+  if e is BinExpr {
+    litTreeRadixPin(e.binLeft, dstTy)
+    if binShiftOp(e.binOp) { return 0 }
+    return litTreeRadixPin(e.binRight, dstTy)
+  }
+  const tails: i32[] = []
+  tailValueLeaves(ix, tails)
+  for t in tails {
+    if t != ix { litTreeRadixPin(t, dstTy) }
+  }
+  return 0
+}
+
 export function litTreeAdoptDst(ix: i32, dstTy: i32): i32 {
   if ix < 0 { return -1 }
   const ty = litTreeWideTy(ix, dstTy)
   if adoptUnrecorded() { return ty }
-  // A negated radix literal is that literal's value negated, its pattern read at the width the
-  // destination reads it at (T2.3), whatever type the negation takes.
-  const lk = cexLitPeel(ix)
-  const ln = if lk >= 0 && lk != parenPeelIx(ix) { nodeAt(lk) } else { null }
-  if ln is NumLit && radixPinWidth(ln.numText, dstTy) == 64 {
-    litWide64SetAt(lk, true)
+  if litTreeOps(ix) >= 0 && !(nodeAt(parenPeelIx(ix)) is NumLit) {
+    litTreeRadixPin(ix, dstTy)
   }
   if ty < 0 { return ty }
   return litTreeAdopt(ix, ty)
@@ -551,10 +571,6 @@ function f32TreeNone(): i32 { return -1 }
 export function litTreeTyOf(ix: i32): i32 {
   if ix >= 0 { return sparseGet(litTreeTy, ix) }
   return -1
-}
-
-export function binShiftOp(op: string): boolean {
-  return op == "<<" || op == ">>" || op == ">>>"
 }
 
 // The values a delivery of `srcExpr` hands over: the value itself, or every tail of a value

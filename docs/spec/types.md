@@ -241,16 +241,19 @@ print(x as f64) // prints 1.0000001192092896
 of 32 bits or fewer is the `i32` with those bits. In an `i64` context it is the
 zero-extended value. A wider pattern is `i64`. A radix literal in a float context is the
 value its digits spell. A union with an `i32` member and no `i64` member is an `i32` context,
-even beside a literal member wider than `i32`; one with no `i32` member and an `i64` member or an
-integer literal member wider than `i32` is an `i64` context; one with both an `i32` and an `i64`
-member reads the value its digits spell, which lands at `i64` where `i32` cannot hold it ([T3.1](#t3-1)); one that is none of these (no `i32` or `i64` member and no integer literal
-member wider than `i32`) and has a float member is a float context. A negated radix literal is that
-value negated. The door is one-way: reading `0xFFFFFFFF` at the literal member would change what
-`print(a)` prints below, and reading a float-context union's radix literal as a pattern would
-change what `print(d)` prints. At a float destination or beside a float the float must hold that
-value exactly, as it must a decimal integer literal; only `as f32` / `as f64` rounds it. A
-radix constant tree read at an `f64` computes at 64 bits, with integer division, and then
-converts.
+even beside a literal member wider than `i32`; one with no `i32` or `i64` member and a float
+member is a float context, even beside an integer literal member wider than `i32`; one with no
+`i32` member and an `i64` member, or with no integer or float member and an integer literal member
+wider than `i32`, is an `i64` context; one with both an `i32` and an `i64` member reads the value
+its digits spell, which lands at `i64` where `i32` cannot hold it ([T3.1](#t3-1)). A negated radix
+literal is that value negated. The door is one-way: reading `0xFFFFFFFF` at the literal member
+would change what `print(a)` prints below, and reading a float-context union's radix literal as a
+pattern would change what `print(d)` prints. At a float destination or beside a float the float
+must hold that value exactly, as it must a decimal integer literal, and a value it does not hold
+is refused (`not exact at f64`); only `as f32` / `as f64` rounds it. A radix constant tree
+computes at the width of the leaves it joins, never narrower: read at a float, or beside both an
+`i32` and an `i64` member with a leaf whose value needs `i64`, it computes at 64 bits, with
+integer division, and then lands as its value does.
 
 ```vl
 const a: 4294967295 | i32 = 0xFFFFFFFF
@@ -261,10 +264,14 @@ const c: i64 | i32 = 0xFFFFFFFF
 print(c) // prints 4294967295
 const d: 1 | f64 = -0xFFFFFFFF
 print(d) // prints -4294967295
+const e: i64 | i32 = 0xFFFFFFFF + 1
+print(e) // prints 4294967296
+const h: 4294967295 | f64 = 0x8000000000000000
+print(h) // prints 9223372036854776000
 ```
 
 ```vl
-const g: 1 | f64 = 0xFFFFFFFFFFFFFFFF // refused: `g`: expected 1 | f64, got 0xFFFFFFFFFFFFFFFF
+const g: 1 | f64 = 0xFFFFFFFFFFFFFFFF // refused: constant 18446744073709551615 is not exact at f64
 ```
 
 ```vl
