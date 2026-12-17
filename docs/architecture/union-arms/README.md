@@ -148,7 +148,6 @@ member, and the union then never holds a value.
   wrote. A list literal's member is the one its elements select through that chooser
   (`compiler/check_fit_rules.vl:listLitChoice`: the only list member it fits, else the one its own
   type is, else the one every element lands its element type on; where it fits none by its
-<<<<<<< HEAD
   elements, the only one it adapts into, else the only one whose element range holds its integer
   literals, `compiler/check_literals.vl:intLitHeldBy`), refused where several fit and none is selected;
   `listLitUnionArm`, `listLitMemberOf` and `compiler/check_assignable.vl`'s `assignableArrLitUnion`
@@ -159,12 +158,6 @@ member, and the union then never holds a value.
   agrees with `fnUnionArmChoice` on a typed function value; a closure boxed into a union is tagged at
   that member too (`compiler/wasmEmit.vl:cloArmBoxHead`). A trial of an open function at a member it
   does not fit binds nothing (`compiler/check_relate_core.vl:genericFnAssignable` rolls its pins back).
-=======
-  elements, the only one it adapts into), refused where several fit and none is selected;
-  `listLitUnionArm`, `listLitMemberOf` and `compiler/check_assignable.vl`'s `assignableArrLitUnion`
-  and `listArmOfUnionFit` read it, and none falls back to declaration order. A function value
-  takes the one function member its type converts to (`compiler/check_assignable.vl:fnUnionArmChoice`).
->>>>>>> origin/master
   A lambda literal's un-annotated parameters are typed, once its annotated ones resolve, from the
   one member its annotated parameters and annotated result select
   (`compiler/check_fn_decl.vl:lamParamsFromArm`, over `compiler/check_fit_rules.vl:fnArmsTaking`); where several fit and a

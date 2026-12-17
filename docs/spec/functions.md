@@ -166,10 +166,6 @@ print(pick(true)(1)) // prints 2
 > request. A lambda's body cannot pick the member, because checking it at each member would make
 > the choice depend on which members its body happens to type-check at.
 
-> Status: a lambda in a record field or a list element takes the first member it fits (D18657),
-> and an annotated lambda is checked against the first member with its parameter count, so
-> `(x: i32) => x + 1` is refused when the members are swapped (D18658).
-
 > Status: a call through a union of annotated function types is refused as "called value is not
 > a function", where every member takes the call's arguments (`pick(true)(3)` over
 > `a(x: i32): i32` and `b(x: i64): i64`) and where one does not, which [T9.14](#t9-14) refuses naming the
