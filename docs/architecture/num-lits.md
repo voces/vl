@@ -71,7 +71,10 @@ from the folded literal's text, so no second rounding happens in codegen.
   `compiler/check_fit_rules.vl:cexTryFold` (a tree's folded value),
   `compiler/check_fit_rules.vl:cexZeroDivisorCheck` (a `/` or `%` by a constant zero divisor),
   `compiler/ir_inline.vl:immFold` (a kept tree's value at its width, over immediates),
-  `compiler/check_fit_rules.vl:cexDeliver` (admission at a width).
+  `compiler/check_fit_rules.vl:cexDeliver` (admission at a width),
+  `compiler/check_types.vl:intLitTextBaseTy` (a literal's base type, its sign included),
+  `compiler/check_num_lits.vl:radixPinWidth` (the width a radix pattern is read at, through
+  `radixCtxWidth` for a union's context).
 - **Readers** (consume it): the assignability and call checks through
   `compiler/check_ty_relate.vl:numWidens`; the store hook
   `compiler/check_assignable.vl:intKindStoreDemand` and its judge
@@ -129,6 +132,14 @@ the wrong width, and one store does not join the width solve.
   [`inst`](inst/README.md)).
 - The record- and list-copy fit rule (`compiler/check_fit_rules.vl:recNumWidens`) keeps its own
   widening edge list instead of reading `numWidensName`, so the lattice has two producers.
+- Two producers choose the union member a numeric literal is stored at: the checker's
+  `compiler/check_relate_core.vl:writeMemberTy`, which the emitter's box and the flow narrowing
+  read, and the node re-typing `compiler/check_num_lits.vl:numLitDstTy` (`numDstPrim`). They agree
+  because both read the literal's pinned value; the step is for `numLitDstTy` to take its member
+  from `writeMemberTy`.
+- A radix constant tree in a union that reads its pattern as the value its digits spell computes
+  at the pattern's 32-bit width: `litTreeWideTy` reads `radixCtxWidth` for a bare literal
+  and its negations only.
 - A float division whose divisor is written `0` under a type parameter or a hole is not warned:
   its kind is known only at the instance, and a finding raised there does not reach the report.
 
