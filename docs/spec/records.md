@@ -493,7 +493,7 @@ function k(c: boolean, p: { f: i32 }, b: f64) {
 > [T3.6](types.md#t3-6) keeps as `i32 | f64`, two records take the wider one: a union field would
 > make every read of it test the stored type, while widening the fresh arm costs nothing, and an
 > arm that is not fresh is refused rather than joined so that a shared record is never re-typed.
-> Where neither fits the other, the fields join as their values would. T3.6 governs bare
+> Where neither fits the other, the fields join as their values would. [T3.6](types.md#t3-6) governs bare
 > numbers only; that it does not reach record fields is a coordinator ruling (2026-12-17, from
 > D18985). The door is one-way: keeping `{ f: a }` and `{ f: b }` at
 > `{f: i32 | f64}` would change what `x is f64` prints above. A lambda and a named function are
