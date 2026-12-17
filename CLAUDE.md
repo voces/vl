@@ -269,6 +269,15 @@ Why: [evidence](docs/internals/working-rules-evidence.md#after-editing-compiler)
 
 Why: [evidence](docs/internals/working-rules-evidence.md#comments).
 
+## Reading the tree — the tools, not grep and sed (coordinator ruling, 2026-12-17)
+
+* A declaration: `vl run scripts/fn.vl -- --sig <file> <name>` (header and range), `-- <file> <name>`
+  (its body), `-- --list <file> [<prefix>]`; its callers: `-- --calls <name> [<dir>]`. An inferred
+  type: `vl type <file> <name>` (or `--at L:C`). Use `grep`/`sed -n` only for what these cannot
+  answer (text in comments, a string, a pattern across declarations).
+* Why: a lane's reads are its largest token cost, and `grep -A30` plus `sed -n` reads more than the
+  one declaration asked for; a measured window had 0 tool calls against about 360 hand reads.
+
 ## Claims about the tree
 
 * **Re-run a doc's own witness before scheduling, briefing, or quoting from it — verbatim**, never a
