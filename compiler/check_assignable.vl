@@ -342,10 +342,8 @@ import {
   joinConvertsAfter,
   listArmAmbiguityWhy,
   listFieldWidenDst,
-  listLitExactArm,
-  listLitExactMember,
-  listLitNearestArm,
-  listLitNearestMember,
+  listLitMemberOf,
+  listLitUnionArm,
   litAtDstStorage,
   litBoxesAtDst,
   litElemSrcTy,
@@ -3183,28 +3181,30 @@ function assignableLitExpr(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
 }
 
 // The list member of union `dstTy` that the list literal `srcExpr` is delivered to: its own type
-// if a member, else the nearest it fits (spec T3.1), else the first list member it fits, looking
-// through `| null` and nested unions;
-// -1 where `srcExpr` is no list literal or no member takes it. Asked quietly, records nothing.
+// if a member, else the one `listLitUnionArm` chooses, else the only list member it adapts into,
+// looking through `| null` and nested unions; -1 where `srcExpr` is no list literal or no member
+// is chosen. Asked quietly, records nothing.
 function listArmOfUnionFit(srcExpr: i32, srcTy: i32, dstTy: i32): i32 {
   if !(nodeAt(parenPeelIx(srcExpr)) is ArrayLit) { return -1 }
-  const own = listArmIn(srcExpr, srcTy, dstTy, true, [])
+  const own = listArmIn(srcExpr, srcTy, dstTy, true, [], [])
   if own >= 0 { return own }
-  const ex = listLitExactArm(dstTy, srcExpr)
-  if ex >= 0 { return ex }
-  const nr = listLitNearestArm(dstTy, srcExpr)
-  if nr >= 0 && assignableExpr(srcExpr, srcTy, nr) { return nr }
-  return listArmIn(srcExpr, srcTy, dstTy, false, [])
+  const c = listLitUnionArm(dstTy, srcExpr)
+  if c >= 0 && assignableExpr(srcExpr, srcTy, c) { return c }
+  if c == -2 { return -1 }
+  const fits: i32[] = []
+  listArmIn(srcExpr, srcTy, dstTy, false, [], fits)
+  return if fits.length == 1 { fits[0] } else { -1 }
 }
 
-// One pass of `listArmOfUnionFit`: `exact` asks for `srcTy` itself, else the first list member
-// `srcExpr` fits. Each nested union is searched once (`seen`).
+// One pass of `listArmOfUnionFit`: `exact` asks for `srcTy` itself; else -1, with every list
+// member `srcExpr` adapts into pushed to `fits`. Each nested union is searched once (`seen`).
 function listArmIn(
   srcExpr: i32,
   srcTy: i32,
   dstTy: i32,
   exact: boolean,
   seen: i32[],
+  fits: i32[],
 ): i32 {
   const d = nonNullTy(dstTy)
   if d < 0 || i32ListHas(seen, d) { return -1 }
@@ -3214,10 +3214,13 @@ function listArmIn(
   for m in u.uMembers {
     if m >= 0 {
       if exact && (m == srcTy || tyEq(m, srcTy)) { return m }
-      if !exact && tyAt(m) is TyArray && assignableExpr(srcExpr, srcTy, m) {
-        return m
+      if !exact
+        && tyAt(m) is TyArray
+        && !i32ListHas(fits, m)
+        && assignableExpr(srcExpr, srcTy, m) {
+        fits.push(m)
       }
-      const inner = listArmIn(srcExpr, srcTy, m, exact, seen)
+      const inner = listArmIn(srcExpr, srcTy, m, exact, seen, fits)
       if inner >= 0 { return inner }
     }
   }
@@ -3740,20 +3743,23 @@ function assignableArrLitElems(
   return ok
 }
 
-// An array literal delivered into the union `d`: the list arm whose elements it has exactly, else
-// the nearest it fits (spec T3.1), else the first it adapts into, is recorded on the literal (`[1,
-// 2]` into `f64[] | i32[]` is an `i32[]`). False when no arm adapts.
+// An array literal delivered into the union `d`: the list arm `listLitMemberOf` chooses (spec T3.1),
+// else, where the literal fits none by its elements, the only arm it adapts into, is recorded on
+// the literal. False when none is chosen, or none or several adapt (T3.1: order picks none).
 function assignableArrLitUnion(srcExpr: i32, srcTy: i32, d: TyUnion): boolean {
-  const ex = listLitExactMember(d.uMembers, srcExpr)
-  if ex >= 0 && assignableArrLitArm(srcExpr, srcTy, ex) { return true }
-  const nr = listLitNearestMember(d.uMembers, srcExpr)
-  if nr >= 0 && assignableArrLitArm(srcExpr, srcTy, nr) { return true }
+  const c = listLitMemberOf(d.uMembers, srcExpr)
+  if c >= 0 && assignableArrLitArm(srcExpr, srcTy, c) { return true }
+  if c == -2 { return false }
+  const fits: i32[] = []
   for m in d.uMembers {
-    if m >= 0 && tyAt(m) is TyArray && assignableArrLitArm(srcExpr, srcTy, m) {
-      return true
+    if m >= 0 && tyAt(m) is TyArray {
+      bareBraceSpecSet(bareBraceSpec + 1)
+      const ok = assignableExpr(srcExpr, srcTy, m)
+      bareBraceSpecSet(bareBraceSpec - 1)
+      if ok { fits.push(m) }
     }
   }
-  return false
+  return fits.length == 1 && assignableArrLitArm(srcExpr, srcTy, fits[0])
 }
 
 // Delivers list literal `srcExpr` to list arm `m`, recording the arm as its type where it fits.
@@ -7972,7 +7978,9 @@ export function fvaAdapt(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
   const d = tyAt(dt)
   const s = tyAt(srcTy)
   if s is TyFunc && d is TyUnion {
-    // A function delivered into a union lands in the one function arm it converts to.
+    // A function delivered into a union lands in the one function arm it converts to; one with an
+    // un-annotated parameter that several arms take is refused as at every delivery (T8.3).
+    if !inferQuiet && fnUnionArmAmbiguous(srcExpr, dt) > 0 { return true }
     const arm = fvaUnionArm(d, srcTy)
     if arm >= 0 { return fvaAdapt(srcExpr, srcTy, arm) }
     if arm == -2 {

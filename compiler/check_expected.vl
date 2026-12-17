@@ -21,6 +21,7 @@ import {
   Node,
   ObjLit,
   P,
+  Param,
   Paren,
   RetStmt,
   Spread,
@@ -32,6 +33,7 @@ import {
   tailValueLeaves,
 } from "./ast"
 import { ivSeedWidth } from "./check_intrinsic_values"
+import { nodeTyOf } from "./check_node_tys"
 import { ufcsRecvExpr } from "./check_overload"
 import { parenPeelIx } from "./check_places"
 import { identFnDeclOf } from "./check_scopes"
@@ -51,6 +53,7 @@ import {
   tyAt,
   tyElemOf,
   tyIsHole,
+  tySame,
 } from "./check_types"
 import { joinLeavesOf } from "./check_unconsumed"
 import { fnDeclIx } from "./check_write_scan"
@@ -225,10 +228,9 @@ export function seedExpected(exprIx: i32, expectedTy: i32) {
         seedExpected(lambdaBodyTail(en.fnBody), et.fnRet)
       } else if et is TyUnion {
         // A lambda flowing into a union with a bare-closure arm (`f: (() => i64) | {w:i32}`):
-        // seed it against the arity-matching function arm, so `() => 5` widens to `() => i64` and
-        // adopts the union. Without it the lambda infers its own `() => i32` and the assignment
-        // is a loud type error. Arity-matched, so a wrong-arity arm falls to assignability.
-        const arm = unionFuncArmForArity(et, en.fnParams.length)
+        // seed it against the only function arm its arity and annotations name, so `() => 5` widens
+        // to `() => i64` and adopts the union. Two such arms seed none; the delivery chooses (T8.3).
+        const arm = lamSeedArm(et, en)
         if arm >= 0 {
           // With one function arm the arm is the lambda's only destination; with several, a guess.
           const guess = unionFuncArmCount(et) > 1
@@ -459,4 +461,37 @@ function unionFuncArmCount(u: TyUnion): i32 {
     if m >= 0 && m < T.tys.length && tyAt(m) is TyFunc { k = k + 1 }
   }
   return k
+}
+
+// The function arm of union `u` lambda `lam` is seeded against: the only one of its arity whose
+// parameter and result types equal each annotation `lam` writes; -1 where none or several are.
+function lamSeedArm(u: TyUnion, lam: FuncDecl): i32 {
+  const one = unionFuncArmForArity(u, lam.fnParams.length)
+  if one >= 0 { return one }
+  let hit = -1
+  for m in u.uMembers {
+    const mf = if m >= 0 { tyAt(m) } else { null }
+    if mf is TyFunc
+      && mf.fnParamTypes.length == lam.fnParams.length
+      && lamWrites(mf, lam) {
+      if hit >= 0 { return -1 }
+      hit = m
+    }
+  }
+  return hit
+}
+
+// Whether every annotation lambda `lam` writes, parameter or result, is `f`'s type there.
+function lamWrites(f: TyFunc, lam: FuncDecl): boolean {
+  let i = 0
+  while i < lam.fnParams.length {
+    const pn = nodeAt(lam.fnParams[i])
+    if pn is Param
+      && pn.parType >= 0
+      && !tySame(nodeTyOf(lam.fnParams[i]), f.fnParamTypes[i]) {
+      return false
+    }
+    i = i + 1
+  }
+  return lam.fnRet < 0 || tySame(nodeTyOf(lam.fnRet), f.fnRet)
 }
