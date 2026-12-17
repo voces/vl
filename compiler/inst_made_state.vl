@@ -1,0 +1,100 @@
+// `inst_made_state.vl` — below `emit_elab.vl`: the call through a value a demand comes from, the
+// demands the elaboration met with no encloser instance on the demanding frame's chain, and the
+// per-class creation frames the place layer notes; `inst_made.vl` replays the demands under the
+// frames a value was created at and installs the replay (`instMadeInstall`).
+import { i32ListEq, i32ListHas, i32PairsHas, strListEq } from "./listutil"
+
+// The call through a value the next demand comes from, -1 for any other; `elabEnqueueAt` takes it.
+export let instDemandVia = -1
+
+// The recorded demands: declaration, bindings, set sources, the call and the call's frame.
+export let instOrphanD: i32[] = []
+export let instOrphanN: string[][] = []
+export let instOrphanT: i32[][] = []
+export let instOrphanS: i32[][] = []
+export let instOrphanVia: i32[] = []
+export let instOrphanFrom: i32[] = []
+
+// Replays the recorded demands; nothing until `inst_made.vl` is installed.
+export let instOrphanReplayHook: () => i32 = instOrphanReplayNone
+
+function instOrphanReplayNone(): i32 { return 0 }
+
+// Clears every recorded demand, for a fresh elaboration run.
+export function instOrphanReset() {
+  instDemandVia = -1
+  instOrphanD = []
+  instOrphanN = []
+  instOrphanT = []
+  instOrphanS = []
+  instOrphanVia = []
+  instOrphanFrom = []
+  return 0
+}
+
+// Records demand `decl` at `names`/`tys` from frame `from` when call `via` made it; -1, the
+// demand's own answer (no instance yet).
+export function instOrphanNote(
+  decl: i32,
+  names: string[],
+  tys: i32[],
+  setSrc: i32[],
+  via: i32,
+  from: i32,
+): i32 {
+  if via < 0 { return -1 }
+  for d, i in instOrphanD {
+    if (
+      d == decl
+      && instOrphanVia[i] == via
+      && instOrphanFrom[i] == from
+      && strListEq(instOrphanN[i], names)
+      && i32ListEq(instOrphanT[i], tys)
+    ) {
+      return -1
+    }
+  }
+  instOrphanD.push(decl)
+  instOrphanN.push(names)
+  instOrphanT.push(tys)
+  instOrphanS.push(setSrc)
+  instOrphanVia.push(via)
+  instOrphanFrom.push(from)
+  return -1
+}
+
+// Records in `made` that class `p` holds a value of function `d` created at frame key `k`.
+export function instMadeNote(made: i32[][], p: i32, d: i32, k: i32) {
+  if p < 0 || p >= made.length || d < 0 || i32PairsHas(made[p], d, k) {
+    return 0
+  }
+  made[p].push(d)
+  made[p].push(k)
+  return 0
+}
+
+// Moves class `b`'s creation frames in `made` onto class `a`, which `b` merged into.
+export function instMadeMerge(made: i32[][], a: i32, b: i32) {
+  let i = 0
+  while i + 1 < made[b].length {
+    instMadeNote(made, a, made[b][i], made[b][i + 1])
+    i = i + 2
+  }
+  made[b] = []
+  return 0
+}
+
+// Records parameter class `dst` in `wide`, once: an argument edge reached it at every instance of
+// its callee.
+export function instWideNote(wide: i32[], dst: i32) {
+  if dst >= 0 && !i32ListHas(wide, dst) { wide.push(dst) }
+  return 0
+}
+
+// The call `instDemandVia` names, cleared for the next demand; -1 under `ambient`, a demand the
+// elaboration makes as a guess, a candidate or a representative, which no replay makes real.
+export function instDemandTake(ambient: boolean): i32 {
+  const v = if ambient { -1 } else { instDemandVia }
+  instDemandVia = -1
+  return v
+}
