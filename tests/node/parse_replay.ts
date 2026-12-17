@@ -19,6 +19,7 @@ import { readFileSync } from "node:fs";
 import process from "node:process";
 import { test } from "node:test";
 import { COMPILER as TREE_COMPILER, exists, ROOT } from "./support/tree.ts";
+import { stageGraph } from "./support/stdGraph.ts";
 
 // `VL_PARSE_REPLAY_COMPILER` grades another seed (the mutation check uses it).
 const COMPILER = process.env.VL_PARSE_REPLAY_COMPILER ?? TREE_COMPILER;
@@ -192,9 +193,6 @@ const EDIT: [string, string] = [
   "\nexport function pbReplayEdit(n: i32): i32 { return n + 1 }\n",
 ];
 
-const push = (fn: (cp: number) => number, text: string) => {
-  for (const b of new TextEncoder().encode(text)) fn(b);
-};
 const readStr = (len: number, at: (j: number) => number) => {
   const b = new Uint8Array(len);
   for (let j = 0; j < len; j++) b[j] = at(j);
@@ -252,30 +250,13 @@ const symRows = (exp: Exports): string => {
 };
 
 const run = (exp: Exports, g: Graph, mode: Mode): Step => {
-  exp.modReset();
-  const commit = (key: string, src: string) => {
-    push(exp.modKeyPush, key);
-    push(exp.modSrcPush, src);
-    exp.modCommit(1);
-  };
-  commit(g.entryKey, g.entry);
-  for (;;) {
-    const n = exp.modPendingCount();
-    if (n === 0) break;
-    const keys: string[] = [];
-    for (let i = 0; i < n; i++) {
-      keys.push(readStr(exp.modPendingLen(i), (j) => exp.modPendingAt(i, j)));
+  stageGraph(exp, g.entryKey, g.entry, (k) => {
+    const src = g.dep(k);
+    if (src === undefined) {
+      throw new Error(`graph ${g.name}: no source for ${k}`);
     }
-    for (const k of keys) {
-      const src = g.dep(k);
-      if (src === undefined) {
-        throw new Error(`graph ${g.name}: no source for ${k}`);
-      }
-      commit(k, src);
-    }
-  }
-  exp.srcReset();
-  push(exp.srcPush, g.entry);
+    return src;
+  });
   const t0 = performance.now();
   const rc = mode === "emit"
     ? exp.compileSrc()

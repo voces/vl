@@ -18,6 +18,7 @@ import { readFileSync } from "node:fs";
 import process from "node:process";
 import { test } from "node:test";
 import { exists } from "./support/tree.ts";
+import { stageGraph } from "./support/stdGraph.ts";
 
 // `VL_PARSE_IMAGE_COMPILER` grades another tooling compiler, for the before/after of a change to
 // the parse.
@@ -135,9 +136,6 @@ const GRAPHS: { name: string; entry: string; deps: Record<string, string> }[] =
     },
   ];
 
-const push = (fn: (cp: number) => number, text: string) => {
-  for (const b of new TextEncoder().encode(text)) fn(b);
-};
 const readStr = (len: number, at: (j: number) => number) => {
   const b = new Uint8Array(len);
   for (let j = 0; j < len; j++) b[j] = at(j);
@@ -151,30 +149,13 @@ const imagesOf = (
   g: (typeof GRAPHS)[number],
 ): Map<string, string> => {
   exp.parseImageArm(mode);
-  exp.modReset();
-  const commit = (key: string, src: string) => {
-    push(exp.modKeyPush, key);
-    push(exp.modSrcPush, src);
-    exp.modCommit(1);
-  };
-  commit("/proj/main.vl", g.entry);
-  for (;;) {
-    const n = exp.modPendingCount();
-    if (n === 0) break;
-    const keys: string[] = [];
-    for (let i = 0; i < n; i++) {
-      keys.push(readStr(exp.modPendingLen(i), (j) => exp.modPendingAt(i, j)));
+  stageGraph(exp, "/proj/main.vl", g.entry, (k) => {
+    const src = g.deps[k];
+    if (src === undefined) {
+      throw new Error(`graph ${g.name}: unexpected import key ${k}`);
     }
-    for (const k of keys) {
-      const src = g.deps[k];
-      if (src === undefined) {
-        throw new Error(`graph ${g.name}: unexpected import key ${k}`);
-      }
-      commit(k, src);
-    }
-  }
-  exp.srcReset();
-  push(exp.srcPush, g.entry);
+    return src;
+  });
   exp.checkSrc();
   const out = new Map<string, string>();
   for (let i = 0; i < exp.parseImageCount(); i++) {
