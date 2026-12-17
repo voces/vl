@@ -399,6 +399,8 @@ its project are reported with its own; `--skip-imports` does not lint those modu
 the check reads. An error in any code the check reads is shown, whether or not its module is linted.
 
 > Why: a dependency's findings are its own project's to act on, as Cargo caps a dependency's lints.
+> The flag keeps its `std` name, which every dependency was before roots, so no script that passes
+> it breaks; a second spelling for the same switch would be one too many.
 
 > Status: a module under another root is linted, the note reads "(std: modules not linted —
 > --include-std lints them)", and `--include-std` lints whole std modules (D19774).
@@ -441,14 +443,14 @@ print(a)
 > keeps position order.
 
 <a id="d4-7"></a>**D4.7** A check reads all of its project and, of its dependencies, at most the code
-the program can reach. The project is every module, other than a module of std, whose root
-([modules.md M3.7](modules.md#m3-7)) is the entry's root; a module with no root belongs to the project of an entry with no root. A
-dependency is a module of std, or a module under another root. Of a dependency, the check reads
-every top-level statement and declaration, and the body of every function the program can reach:
-one its reached code calls by name, and one the compiler may choose for it by type (a method, an
+the program can reach. The project is every module of the program (the entry and what it imports),
+other than a module of std, whose root ([modules.md M3.7](modules.md#m3-7)) is the entry's root; a
+module with no root belongs to the project of an entry with no root. A dependency is every other
+module of the program. Of a dependency, the check reads every top-level statement and
+declaration, and the body of every function the program can reach: one its reached code names, and one the compiler may choose for it by type (a method, an
 operator, a getter, a template hole's renderer, a generic bound's witness). It reads at least
-every body that can run, and every body that writes a top-level binding whose type comes from its
-writes ([statements.md S2.2](statements.md#s2-2)) when that binding is read, so a declaration's
+every body that can run, and every body that writes or delivers a top-level binding whose type
+comes from what it is given ([statements.md S2.2](statements.md#s2-2)) when that binding is read, so a declaration's
 type never depends on what its importer reaches ([modules.md M7.1](modules.md#m7-1)). An error in
 the body of a dependency function the program cannot reach need not be reported, and the program
 builds and runs. A module of std named as the entry is read whole.
@@ -500,12 +502,16 @@ print(p.show())
 > declarations a program references, but only across the project boundary: a project's own code is
 > checked whole, as a Rust crate is. Whether an unreached body's error is reported depends on how
 > precisely the compiler finds what is reached, so the rule promises only that it need not be; a
-> later compiler may read less, never more, so a program that checks keeps checking.
+> later compiler may read less, never more, so a program that checks keeps checking; for the same
+reason the project boundary may only move toward fewer project modules, since joining roots into
+one project would refuse programs like the first example.
 
-**[planned]** A dependency module whose top level is declarations alone, and which only unreached
-bodies import, is not read.
+**[planned]** A dependency module whose top level declares only functions and types, and whose
+exports only unreached bodies use, is not read.
 
 > Status: not built; every module of the graph is read whole, and every body is checked (D19774).
+> It also needs [modules.md M7.1](modules.md#m7-1), not built: until then a body that passes an
+> imported export to a function can type that export.
 
 ## <a id="d5"></a>D5. Exit codes
 

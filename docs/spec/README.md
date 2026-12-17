@@ -37,7 +37,8 @@ A change to a rule here is reviewed against the languages in
 ## Conventions
 
 **Normative words.** *Must*, *is*, and *is refused* state the rule. A program that breaks a
-rule is refused by `vl check` with an error, unless the rule says it traps at run time.
+rule is refused by `vl check` with an error, unless the rule says it traps at run time, or the
+break is in a dependency body the program cannot reach ([diagnostics.md D4.7](diagnostics.md#d4-7)).
 
 **Examples.** Every example in these chapters runs against the current compiler in CI
 (`tests/vl-scripts/spec_examples.test.vl`). `// prints` gives the program's whole output. `// refused:` quotes the
