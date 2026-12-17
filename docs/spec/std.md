@@ -654,11 +654,12 @@ import { WasmError, compileWasm, instantiateWasm, wasmRecorded } from "std:wasm"
 // (module (import "env" "log" (func $log (param i32)))
 //   (func $s (call $log (i32.const 5)) (call $log (i32.const 3)) (call $log (i32.const 5)))
 //   (start $s))
-const m = compileWasm([
-  0, 97, 115, 109, 1, 0, 0, 0, 1, 8, 2, 96, 1, 127, 0, 96, 0, 0, 2, 11, 1, 3, 101, 110, 118, 3,
-  108, 111, 103, 0, 0, 3, 2, 1, 1, 8, 1, 1, 10, 16, 1, 14, 0, 65, 5, 16, 0, 65, 3, 16, 0, 65, 5,
-  16, 0, 11,
-])
+const bytes: u8[] = [
+  0, 97, 115, 109, 1, 0, 0, 0, 1, 8, 2, 96, 1, 127, 0, 96, 0, 0, 2, 11, 1, 3,
+  101, 110, 118, 3, 108, 111, 103, 0, 0, 3, 2, 1, 1, 8, 1, 1, 10, 16, 1, 14, 0,
+  65, 5, 16, 0, 65, 3, 16, 0, 65, 5, 16, 0, 11,
+]
+const m = compileWasm(bytes)
 if m is WasmError {
   print(m.msg)
 } else {
