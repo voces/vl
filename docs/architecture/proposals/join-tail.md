@@ -201,11 +201,10 @@ is taken before the check's builds commit (`jtDone`, then `nodeBuiltCommit`).
    `joinBankTail` add by hand today, each linked with the step a box delivery writes it by. A union
    term then folds them, and `jtReach` goes: today each union term writes past every reached node
    under its inner joins, one visit per reached node per level.
-5. **The residue on a nest of `return`s.** Three walks stay above linear there:
-   `compiler/check_join_tail.vl:jtFold`'s chain read (`jtUp`) per folded node,
-   `compiler/check_node_rules.vl:checkIfTail`'s exit answer for each link's else arm, and
-   `compiler/check_elab_cap.vl:fnTagJoinCountNote`'s leaf count of each tail. Each reads a
-   per-join answer in place of the walk.
+5. **The fold's chain read.** `jtFold` reads every term above a folded node (`jtTermsAbove`) where
+   the terms are of several types. A node of plain type (no number, no union) under plain terms
+   takes only the latest term's step, read from `jtUp`'s memo (`jtUpTy`, and `jtUpOdd` from each
+   join's `jtTermOdd`); a numeric or union node there still reads every term above it.
 6. **The residue on a value nest.** Four walks stay above linear: each arm's delivery of every
    candidate under its inner joins (`compiler/check_fit_rules.vl:adoptArmLeaves`, its
    `litAtDstStorage` per candidate), the candidate walk of a join whose tail is not linked, as at
