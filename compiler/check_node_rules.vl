@@ -30,6 +30,8 @@ import {
   IfStmt,
   Index,
   IsExpr,
+  JT_JOIN,
+  JT_LEAF,
   LetDecl,
   MC_RUNG_FIELD,
   Member,
@@ -37,6 +39,7 @@ import {
   ObjLit,
   P,
   annTsOf,
+  arenaEpochNow,
   declNameTokOf,
   exprJoinsArms,
   externGlobalLinkOfNode,
@@ -44,6 +47,7 @@ import {
   i32ToStr,
   isBareBlockIf,
   isBinOpDecl,
+  joinTail,
   markCallNever,
   nodeAt,
   opDeclLabelBin,
@@ -52,6 +56,7 @@ import {
   ufcsModOfNode,
   unwrapParen,
 } from "./ast"
+import { jtLinkedJoin, layoutNone } from "./check_jt_state"
 import { mapKeyUnsupportedErr } from "./check_annot_resolve"
 import {
   fsbCallArgTys,
@@ -261,6 +266,7 @@ import {
   tyAt,
   tyBearsNull,
   tyEq,
+  tyHasInferHole,
   tyMentionsTyVarNamed,
   tyToStr,
 } from "./check_types"
@@ -1754,21 +1760,40 @@ function noteExitLinkArms(ix: i32) {
 // floor, as a binding of it is: an existing record of another layout is refused (D15872).
 function ifArmDropsLayout(arm: i32, j: i32) {
   if arm < 0 || j < 0 || j >= T.tys.length || !(tyAt(j) is TyObj) { return 0 }
-  for leaf in valueTailLeaves(arm) {
-    const lt = nodeTyOf(leaf)
-    if (
-      lt >= 0
-      && lt != j
-      && lt < T.tys.length
-      && tyAt(lt) is TyObj
-      && !(nodeAt(leaf) is ObjLit)
-    ) {
-      if objShapeAdapterlessAt(leaf, lt, j) {
-        objShapeAdapterlessErr(leaf, lt, j)
+  layoutWalk(arm, j)
+  return 0
+}
+
+// `ifArmDropsLayout` over the leaves of `x`, an inner join skipped where its `layoutNone` stands.
+// True where no leaf but a record literal is typed a record or a hole.
+function layoutWalk(x: i32, j: i32): boolean {
+  const ents: i32[] = []
+  const kinds: i32[] = []
+  joinTail(x, false, ents, kinds, null)
+  const live = elabCapLive()
+  let none = true
+  let i = 0
+  while i < ents.length {
+    const e = ents[i]
+    if kinds[i] == JT_LEAF {
+      const lt = nodeTyOf(e)
+      if lt >= 0 && lt < T.tys.length && !(nodeAt(e) is ObjLit) {
+        if tyAt(lt) is TyObj || tyHasInferHole(lt) { none = false }
+        if lt != j && tyAt(lt) is TyObj && objShapeAdapterlessAt(e, lt, j) {
+          objShapeAdapterlessErr(e, lt, j)
+        }
+      }
+    } else if kinds[i] == JT_JOIN {
+      const linked = !live && jtLinkedJoin(e)
+      if !linked || (layoutNone.get(e) ?? -1) != arenaEpochNow() {
+        const sub = layoutWalk(e, j)
+        if sub && linked { layoutNone[e] = arenaEpochNow() }
+        none = none && sub
       }
     }
+    i = i + 1
   }
-  return 0
+  return none
 }
 
 // ── explicit numeric cast `x as T` ──────────────────────────────────────────

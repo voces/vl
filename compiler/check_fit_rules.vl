@@ -86,6 +86,7 @@ import {
   WhileStmt,
   annTsOf,
   arenaEpochNow,
+  arenaRefWritesNow,
   callHasTyArgs,
   callTyArgsOf,
   i32ToStr,
@@ -206,6 +207,7 @@ import {
   fnLetIsWide,
   fnTagHeldRepOf,
   fnTagSetOfTy,
+  stampsHeld,
   stampsStand,
   templateMuted,
 } from "./check_elab_cap"
@@ -410,6 +412,7 @@ import {
   recPendHeld,
   recPendSrc,
   recPendSrcTy,
+  recQueueGen,
 } from "./check_rec_rows"
 import {
   recAtPinnedArg,
@@ -654,13 +657,16 @@ import { objSigSame } from "./check_union_arm_msgs"
 import { mkJoinUnionTy, mkUnionTy } from "./check_union_mint"
 import {
   adoptSumDropUp,
+  armAdoptSum,
   jtLinkedJoin,
   jtSettle,
+  jtSync,
   numWideNone,
   repAdoptSum,
 } from "./check_jt_state"
 import {
   jtAtomInstall,
+  jtCand,
   jtDeliverInstall,
   jtLink,
   jtPlainInstall,
@@ -10850,9 +10856,15 @@ export function adoptJoinArmAt(x: i32, dstTy: i32, j: i32) {
   return 0
 }
 
+// `adoptArmLeaves`, then each call leaf queued at its own storage. An inner join whose summary
+// (`armAdoptSum`) stands at `armSumKey` is skipped: every step it would repeat is a no-op.
 function adoptJoinArmIn(x: i32, dstTy: i32) {
   const leaves: i32[] = []
-  adoptArmLeaves(x, dstTy, leaves)
+  adoptLitAt(x, dstTy)
+  if x >= 0 && x < P.nodes.length {
+    const key = armSumKey(dstTy)
+    if armWalk(x, x, dstTy, key, leaves) && key != null { armSumKeep(x, key) }
+  }
   for lf in leaves {
     const p = cwPeelValue(lf)
     const own = if p >= 0 && p < P.nodes.length && nodeAt(p) is Call { nodeTyIxOf(p) } else { -1 }
@@ -10861,6 +10873,81 @@ function adoptJoinArmIn(x: i32, dstTy: i32) {
     }
   }
   return 0
+}
+
+// The key an arm adoption's summary holds at `dstTy`: the destination and each epoch its steps
+// read (arena, call targets, the record queues, and a hole's fill). Null where a step writes
+// only for the moment: an instance's evaluation, a speculative check or a pin's judge.
+function armSumKey(dstTy: i32): i32[] | null {
+  if elabCapLive()
+    || adoptEvalOn
+    || templateMuted
+    || stampsHeld
+    || litPinN.length > 0 {
+    return null
+  }
+  if !stampsStand() { return null }
+  const fill = if tyHasInferHole(dstTy) { tyMutEpoch } else { -1 }
+  return [dstTy, arenaEpochNow(), arenaRefWritesNow(), recQueueGen, fill]
+}
+
+function armSumKeep(j: i32, key: i32[]) {
+  if jtLinkedJoin(j) { armAdoptSum[j] = key }
+  return 0
+}
+
+function armSumHolds(j: i32, key: i32[] | null): boolean {
+  if key == null { return false }
+  const s = armAdoptSum.get(j) ?? null
+  if s == null { return false }
+  let i = 0
+  while i < key.length {
+    if s[i] != key[i] { return false }
+    i = i + 1
+  }
+  return true
+}
+
+// `adoptArmLeaves`'s steps for each candidate leaf of `x` (arm `arm`), `jtTailCands`'s order,
+// each inner join through its summary where it holds. True where every step read only linked
+// nodes, so a write to one drops the summary: no leaf is peeled to another node.
+function armWalk(
+  x: i32,
+  arm: i32,
+  dstTy: i32,
+  key: i32[] | null,
+  leaves: i32[],
+): boolean {
+  const ents: i32[] = []
+  const kinds: i32[] = []
+  joinTail(x, false, ents, kinds, null)
+  jtSync()
+  let ok = true
+  let i = 0
+  while i < ents.length {
+    const e = ents[i]
+    if kinds[i] == JT_LEAF {
+      if jtCand(e) {
+        leaves.push(e)
+        if e != arm { adoptLitAt(e, dstTy) }
+        const p = cwPeelValue(e)
+        if p != e { ok = false }
+        if (
+          p >= 0
+          && p < P.nodes.length
+          && (nodeAt(p) is Ident || recCallBuildsFreshRecord(p))
+        ) {
+          recPend(p, nodeTyIxOf(p), dstTy, p)
+        }
+      }
+    } else if kinds[i] == JT_JOIN && !armSumHolds(e, key) {
+      const sub = armWalk(e, arm, dstTy, key, leaves)
+      if sub && key != null { armSumKeep(e, key) }
+      ok = ok && sub
+    }
+    i = i + 1
+  }
+  return ok
 }
 
 // Whether hole owner `o` is a parameter hole of declaration `d`.
