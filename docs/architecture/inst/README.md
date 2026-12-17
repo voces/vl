@@ -586,10 +586,11 @@ diagnostics, reported under the gate its re-check's are.
     the key, a disagreement kept, not hidden. Every key text is spelled through
     `compiler/emit_elab.vl:elabKeyStrUnder`, so a lookup reads the key a demand minted.
   - `compiler/inst_call_reach.vl:instCallReachAt`: the instances a call reaches from a frame's key, one
-    per declaration where they bind alike, read from four recorded sources: a call by name's keyed
-    callee (`elabCallInstFrom`, from `elabCallKeys`, which also holds each instance a call demanded,
+    per declaration where they bind alike, read from four recorded sources: a call naming its callee (by name, or a
+    function literal called in place) reads its keyed callee (`elabCallInstFrom`, from `elabCallKeys`, which also holds each instance a call demanded,
     `compiler/elab_reach_state.vl:elabReachRecord`, so a value call that builds an instance reads its own
-    reach); a tagged set's arms' recorded instances; the
+    reach, and each instance of a literal keyed under a frame, recorded with the call that calls it in place,
+    `compiler/inst_call_reach_state.vl:instInPlaceCallOf`); a tagged set's arms' recorded instances; the
     value calls the frame ran (`elabValCalls`) and the call's own keys there; at the root, the
     instances its row's rep keyed (`instRepRowReach`). Per declaration the first source that gives
     one wins, in the order arms, the call's own latest key, value calls, rep rows. Agreed reads take
@@ -597,7 +598,7 @@ diagnostics, reported under the gate its re-check's are.
     (`instCallReachFull`): a reach missing a member answers for that member alone. A callee's
     members are its type's own sets, through nullable and union members, never the sets its
     parameter or result types carry; a function member carrying no set leaves the reach not full,
-    except at a call by name, whose one callee is its declaration. The
+    except at a call naming its callee, whose one callee is its declaration. The
     elaboration reads it through `compiler/inst_call_reach_state.vl`'s hook. `elabCallKeyAt` is its singleton, which binds
     the variables that call seeds; `elabCallParamBoundTy` filters it by
     declaration; `compiler/inst_delivered.vl:instDeliveredAt` and the call-result arm of `elabTplTyAtIn` read it agreed at position.
