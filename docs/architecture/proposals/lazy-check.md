@@ -10,17 +10,20 @@ coordinator set its scope and ruled on-demand checking the design.
 dependency code it reads. [D2.4](../../spec/diagnostics.md#d2-4) is unchanged: what the check
 accepts builds and runs.
 
-**Invariant.** No pass reads a pruned body, and a body is pruned only while nothing outside the
-pruned set refers to its declaration.
+**Invariant.** No check fact and no emitted function is derived from a pruned body, and a body
+stays pruned only while no kept site's reference, in any table that maps a site to a declaration,
+names its declaration.
 
 ## Prevents by construction
 
-A body the program can run, or a signature the program reads, that was never checked. Every
-reference the checker makes to a declaration, spelled in the source or minted by the checker
-(a getter for `.prop`, a template hole's renderer, a bound's witness, an overload or operator
-pick, an instantiation), goes through one binder; binding a pruned declaration checks its body
-first. So a skipped body cannot be called, copied, or have its inferred return read. As a
-consequence, a compile stops paying to check dependency code it never reaches.
+A body the program can run, or a signature the program reads, that was never checked. Every way a
+site comes to refer to a declaration, spelled in the source or picked by the checker (a call by
+name, a UFCS call, an overload or operator pick, a getter for `.prop`, a template hole's renderer,
+a bound's witness, an instantiation), is recorded through one writer; recording a reference from a
+kept site to a pruned declaration checks that body, and everything already recorded inside it,
+first. So a skipped body cannot be called, copied, or have its inferred return read, whatever the
+reach before the check found. As a consequence, a compile stops paying to check dependency code it
+never reaches.
 
 ## Scope
 
@@ -35,36 +38,46 @@ consequence, a compile stops paying to check dependency code it never reaches.
 ## Interface
 
 - **The mask:** `compiler/ast.vl:nodesPrune` marks every node of a function body; `nodePruned(ix)`
-  answers it and `nodeUnprune(body)` clears one body. Declarations, signatures and every other
-  statement stay, so name lookup, "did you mean" notes and completion see the whole dependency.
-- **The starting set (a hint, not a proof):** before the check, `compiler/driver.vl:modCompile`
-  runs `compiler/emit_reach_first.vl:reachFirstCompute` over the merged program in a conservative
-  mode that reads only the parse tree: no check fact, no binder table. Its roots are every
-  statement of an eager module and every top-level statement of a lazy one that is not a function
-  declaration. A lazy function body it does not reach is pruned. A miss here costs time, never
-  correctness: the demand below picks it up.
-- **The demand:** `compiler/symbols.vl:identSet` and `identFromDecl` (every binding the checker or
-  the binder makes, minted or spelled) and `compiler/check_scopes.vl:moduleNameTyOf` (a signature
-  read by name) call `lazyDemand(decl)`. When the referring node is not pruned and the declaration's
-  body is, it clears the body's mask and queues the declaration. A reference made from inside a
-  pruned body demands nothing.
-- **The drain:** the checker's pass 2 checks the queue after the program's statements, each body at
-  the module frame through `compiler/check_fn_decl.vl:checkFuncDeclNode`, until the queue is
-  empty. A return inferred on demand needs no queue: the existing forward-call path (the one D5650
-  fixed) enters `checkFuncDeclNode`, which now unprunes before it checks. So an inferred return a
-  kept signature reads is settled before it is read, whether or not the reach found it.
-- **Readers of the mask:** `checkFuncDeclNode` skips a pruned body; every scan of the whole arena
-  skips a pruned node (`reachFirstDeadAt` answers true for one, and the checker's scans test
-  `nodePruned`). A lint, beside `arena-scan-outside-pass` in `compiler/lint.vl`, refuses a loop
-  bounded by `P.nodes.length` or a parser side table that neither reads `nodePruned` nor is on its
-  list of scans that only run before pruning or only over kept roots.
+  answers it, following a minted node to the node it was copied from, and `nodeUnprune(body)`
+  clears one body.
+- **The starting set (an optimisation):** before the check, `compiler/driver.vl:modCompile` runs
+  `compiler/emit_reach_first.vl:reachFirstCompute` over the merged program, reading only the parse
+  tree. Its roots are every statement of an eager module and every top-level statement of a lazy
+  one that is not a function declaration. A lazy function body it does not reach is pruned. It has
+  no arm for a reference the checker picks; a miss costs time, never correctness.
+- **One writer of site references:** every table that maps a site to a declaration is written
+  through `siteDeclRecord(site, decl)`: the binder's and the checker's `identSet`, `identFromDecl`
+  and `identFrom`; `memberDeclSet` (UFCS calls, overload and type-bound picks); `opSiteBank`
+  (operator picks); `getSiteBank` (getters, which today record a name and resolve it after the
+  check); and the template hole's renderer, which is picked at check time at the hole site instead
+  of by name at emit.
+- **The demand:** when `siteDeclRecord`'s site is not pruned and its declaration's body is, it
+  clears the body's mask and queues the declaration. Unpruning a body also demands every reference
+  already recorded inside it, so the demand is a closure over the recorded tables, not over write
+  events: a reference the binder recorded while its body was still pruned is replayed when that
+  body is kept.
+- **The drain:** the queued bodies are checked, each at the module frame through
+  `compiler/check_fn_decl.vl:checkFuncDeclNode`, until the queue is empty. The drain runs to a
+  fixpoint after the last checker step that can record a reference (the getter rewrite included);
+  a demand raised after it, by the emitter or the monomorphiser, is an internal error. A return
+  inferred while a caller is checked needs no queue: the forward-inference path enters
+  `checkFuncDeclNode`, which unprunes before it checks.
+- **Which scans skip the mask:** a syntax-only scan that runs before the check (the binder, the
+  mention graph, the type-parameter split scan, the default-value scan, the shape refusals) reads
+  every body, so a body unpruned by the drain is checked with the same facts as when it is eager.
+  A scan that reads check facts skips a pruned node (`reachFirstDeadAt` answers true for one). A
+  lint, beside `arena-scan-outside-pass` in `compiler/lint.vl`, refuses a loop bounded by
+  `P.nodes.length`, a parser side table or a declaration list (`getDecls`, `topUnannotFns`,
+  `fnDeclIx`, the operator lists) that neither reads `nodePruned` nor is on its list of
+  syntax-only scans.
 - **The interface bank:** `compiler/driver.vl:wiBankWhole` banks a module only when none of its
   bodies is pruned at bank time. Keying the bank by the mask would serve a module checked for one
-  importer to another whose reach differs, and needs the mask in the key; a module with a pruned
-  body is cheap to re-check lazily, so not banking it is the simpler rule.
-- **The guard:** after the check, under `vl check` and every build, the driver scans the binder's
-  tables once: a kept node whose binding names a declaration with a pruned body is an internal
-  error naming both. It asserts the invariant; the demand makes it hold.
+  importer to another whose reach differs; a module that is never banked is always re-checked, and
+  lazily, so not banking it is the simpler rule.
+- **The guards:** under every build, a kept function the emitter's reach reaches whose body is
+  pruned (following copies to their origin) is an internal error naming it. Under `vl check`, the
+  same test runs over every site table after the drain. Both assert the invariant; the one writer
+  and its closure make it hold.
 
 ## Open questions
 
@@ -79,8 +92,9 @@ consequence, a compile stops paying to check dependency code it never reaches.
 ## How it would be built
 
 1. Rows from types (above), as its own change.
-2. The mask, the conservative starting set, the demand and drain, the mask lint, the bank rule and
-   the guard, with std lazy and everything else eager. The full oracle, `regress.vl` and the LSP
+2. The one writer of site references, then the mask, the parse-tree starting set, the demand with
+   its closure, the drain, the mask lint, the bank rule and the guards, with std lazy and
+   everything else eager; the prototype's reach arms for getters, renderers and bounds are deleted. The full oracle, `regress.vl` and the LSP
    suites stay result-identical.
 3. The project boundary: a module under another root is lazy.
 4. Measured on a `std:io` batch, the L2 self-compile, and a cold `vl check` of a hello-world that
