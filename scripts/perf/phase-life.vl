@@ -7,6 +7,7 @@
 //     vl build compiler/entry.vl --names -o names.wasm --compiler build/vl-compiler.wasm
 //     vl run scripts/perf/phase-life.vl -- names.wasm [--tsv out.tsv] [--holds [--sizes s.tsv]]
 //     vl run scripts/perf/phase-life.vl -- names.wasm --path <entry> <table> [--avoid f,g]
+//     vl run scripts/perf/phase-life.vl -- names.wasm --holds --cut f,g
 //
 // A table is a named user global or a field of the parser's `P`. A phase reads its whole closure
 // (to the per-compile reset); driver code is walked per path, charging a read at the level reached;
@@ -14,6 +15,8 @@
 // does not model (exception handlers, a supertype, a round cap), so no lifetime is too short.
 // `--holds` groups the tables the native path keeps to the payload phase or later by the first
 // call on the shortest path to a reader; `--sizes` (`name<TAB>bytes`, from a heap walk) sums them.
+// `--cut f,g` prices deleting those functions: their reads and callees stop counting, so the
+// table counts show what the deletion would release (a hold moves to the next reader, not away).
 
 import { IoError, readFile, writeTextFile } from "std:fs"
 import { programArgs } from "std:args"
@@ -129,6 +132,7 @@ let pathEntry = "compileSrc"
 let markerPath = "compiler/entry.vl"
 const lifeClass: Map<string, string> = Map()
 let pathAvoid: string[] = []
+let cutFns: string[] = []
 
 function die(msg: string): i32 {
   print(msg)
@@ -582,6 +586,9 @@ function main(argv: string[]): i32 {
     if argv[ai] == "--avoid" && ai + 1 < argv.length {
       pathAvoid = argv[ai + 1].split(","); ai = ai + 1
     }
+    if argv[ai] == "--cut" && ai + 1 < argv.length {
+      cutFns = argv[ai + 1].split(","); ai = ai + 1
+    }
     if argv[ai] == "--markers" && ai + 1 < argv.length {
       markerPath = argv[ai + 1]; ai = ai + 1
     }
@@ -750,6 +757,7 @@ function main(argv: string[]): i32 {
   let rf = 0
   while rf < nFns {
     const bn = baseName(fnNames[rf])
+    if indexOf(cutFns, bn) >= 0 { resetStop[rf] = true }
     if bn == "pipelineReset" {
       isPhaseFn[rf] = true; resetStop[rf] = true; nResets = nResets + 1
     }

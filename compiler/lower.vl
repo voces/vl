@@ -44,8 +44,6 @@ import {
   Unary,
   UnionDecl,
   WhileStmt,
-  arenaEditCount,
-  arenaEditSlotAt,
   arenaSetNode,
   mkTailBlockIf,
   nodeAt,
@@ -72,10 +70,9 @@ export function lowerResolved(rootIx: i32) {
 
 // What one reverse walk of `[0, end)` finds for the passes after it, each list ascending.
 // `fl` holds per slot bit 1 when its value is discarded where it stands, bit 2 when a call names
-// it as its callee. `edits` is the edit log's length when the walk ran.
+// it as its callee.
 type LowerCensus = {
   end: i32,
-  edits: i32,
   fl: i32[],
   parens: i32[],
   blocks: i32[],
@@ -143,7 +140,6 @@ function lowerCensus(): LowerCensus {
   }
   return {
     end: end,
-    edits: arenaEditCount(),
     fl: fl,
     parens: lcReversed(parens),
     blocks: lcReversed(blocks),
@@ -168,7 +164,8 @@ function lcReversed(a: i32[]): i32[] {
 
 // The intrinsic names read as values, ascending: the census's names and the collapsed
 // parentheses, then the slots minted since the census, each not a callee and still a name.
-// Exact because no pass between the census and here writes a Call or Ident below `c.end`.
+// Exact because no pass since the census writes a Call or Ident below `c.end`, but for the
+// collapsed parentheses, which the census lists.
 function lowerIntrinsicReads(c: LowerCensus): i32[] {
   const now = P.nodes.length
   while c.fl.length < now { c.fl.push(0) }
@@ -201,35 +198,11 @@ function lcPushRead(c: LowerCensus, out: i32[], ix: i32) {
   return 0
 }
 
-// Every slot that holds a program or block now, ascending: the census's, the slots an edit since
-// the census turned into one, and the slots minted since.
+// Every slot that holds a program or block now, ascending: the census's still blocks, and the
+// slots minted since. No pass between the census and here writes a block into another slot.
 function lowerBlocksNow(c: LowerCensus): i32[] {
-  const extra: i32[] = []
-  let k = c.edits
-  while k < arenaEditCount() {
-    const s = arenaEditSlotAt(k)
-    if s >= 0 && s < c.end && lcIsBlock(s) {
-      let at = extra.length
-      while at > 0 && extra[at - 1] > s { at = at - 1 }
-      if at == 0 || extra[at - 1] != s {
-        extra.push(s)
-        let q = extra.length - 1
-        while q > at {
-          extra[q] = extra[q - 1]
-          q = q - 1
-        }
-        extra[at] = s
-      }
-    }
-    k = k + 1
-  }
   const out: i32[] = []
-  let a = 0
-  let b = 0
-  while a < c.blocks.length || b < extra.length {
-    const x = if b >= extra.length || (a < c.blocks.length && c.blocks[a] < extra[b]) { c.blocks[a] } else { extra[b] }
-    if a < c.blocks.length && c.blocks[a] == x { a = a + 1 }
-    if b < extra.length && extra[b] == x { b = b + 1 }
+  for x in c.blocks {
     if lcIsBlock(x) { out.push(x) }
   }
   let j = c.end
