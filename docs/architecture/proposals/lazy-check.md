@@ -8,7 +8,8 @@
 check-mode guard over the site tables; the internal error for a read or a demand after pass 2
 (such a read does not settle, and the build guard names a body it leaves unread); a hole-receiver
 overload site recording its whole row (only `ovInstNote`'s pick is recorded); the settle steps'
-candidate picks; an integer template hole whose type closes after pass 2. `getSiteBank`'s one
+candidate picks; an integer template hole whose type closes after pass 2; the summary readers other than
+`fnWriteShapes` (`fnWriteEffects`, the escape and capture summaries) do not settle yet. `getSiteBank`'s one
 caller records beside it, since `check_places.vl` imports only `ast.vl`. `setMemberInfer`
 (`check_relate_core.vl`) keeps its check of a set member's pre-pass hole result: a set member is
 always a recorded reference, so the demand has unpruned it. The owner ruled the feature in (open-rulings.md "lazy-dependency-check"); the coordinator
@@ -94,7 +95,7 @@ never reaches.
   settles after staging its argument holes, where a pre-pass hole result settles too. A function
   read as a value settles its own instance copy through the same `fnSettle`. `checkHandedFns`
   stays: it checks a handed-over body whose return is already known, which the demand covers
-  under the lazy check. A pending return settles under a quiet read too, at the reader's quietness. Reading a body's write summary (`check_write_effects.vl:fnWriteShapes`) settles a demanded body pass 2 skipped whatever its return (`check_scopes.vl:fnBodySettle`): the walk reads the calls the check resolves, so an unchecked body's summary would be opaque.
+  under the lazy check. A pending return settles under a quiet read too, at the reader's quietness. A read of a body's check facts settles a demanded body pass 2 skipped, whatever its return (`check_scopes.vl:fnBodySettle`): a summary walks the calls the check resolves, so an unchecked body's summary would be opaque.
   Dropping the quiet run may drop the body's facts and, for a nested function, its return; the
   body's facts come from a loud check, its statement in pass 2 for an eager body. The settle's
   unprune and queue entry survive a dropped quiet run, and the drain checks every queued body
