@@ -60,10 +60,10 @@ export function interpret(src: string, fuel = 2_000_000, emulate: string[] = [],
       if (found) pins = found;
     }
     lastInterp = it;
-    return { kind: "ok", out: it.out, msg: "" };
+    return { kind: "ok", out: it.lines(), msg: "" };
   } catch (e) {
-    if (e instanceof Trap) return { kind: "trap", out: it.out, msg: e.message };
-    if (e instanceof TypeFault) return { kind: "fault", out: it.out, msg: e.message };
+    if (e instanceof Trap) return { kind: "trap", out: it.lines(), msg: e.message };
+    if (e instanceof TypeFault) return { kind: "fault", out: it.lines(), msg: e.message };
     if (e instanceof Unsupported) return { kind: "unsupported", out: it.out, msg: e.message };
     if (e instanceof RangeError) return { kind: "unsupported", out: it.out, msg: "host stack: " + e.message };
     // Anything else is a defect in the oracle itself: say so, never a verdict about VL.
