@@ -8,7 +8,7 @@ oracle lacks a rule the compiler implements by a ruling, `spec:` the spec is sil
 filed row, `pin:` a wrong pin). A `msg:` family is grouped by the oracle's fault message, not by
 an ablation.
 
-Thirteen families are filed; every other `@run` case the oracle runs agrees with its pin. A new divergence is
+Fifteen families are filed; every other `@run` case the oracle runs agrees with its pin. A new divergence is
 delta-debugged to a minimal witness (a line stays removed only while VL still runs and the
 oracle's fault message holds) and confirmed by a one-line probe before its family is named.
 
@@ -28,6 +28,7 @@ oracle's fault message holds) and confirmed by a one-line probe before its famil
 | `lit-union-value-member` | a value typed a literal union (`a: 1 \| 2`) delivered to a union holding those literals and a number (`1 \| 2 \| f64`), directly or as a join arm, stays on its literal member, so `is 1` is true; the oracle carries no static type on a plain integer, so it converts it to `f64` | T3.1 | `unions/join-arm-and-list-element-land-on-their-own-member.vl` |
 | `list-element-join-typed` | a float literal list element beside an element a numeric join typed (`[0.1, if c { h() } else { 1 }]` with `h(): f32`, or `[0.1, v]` with `v` bound from that `if`) adopts the join's `f32` into `1 \| f64 \| f32`, so `is f32` is true; the oracle adopts beside a call or its binding (`[0.1, h()]`), and beside the same `v` in an `if` arm, but not as a list element beside a join's value, nor beside an inner `match` or a `??` arm. Oracle gap, VL correct | T3.6 | `unions/literal-element-beside-destination-typed-join-takes-join-number.vl` |
 | `write-narrows-to-value` | a write narrows the place to the value's type (N4.1), so an `i32` written under an `is f64` guard the narrowing already decides reads `x is i32` true; the oracle keeps the number at the narrowed arm | N4.1, D18790 | `narrowing/decided-guard-write-retires-outer-narrowing.vl` |
+| `list-literal-member-choice` | a list literal delivered into a union of list members lands on the member its elements select, whatever the member order (`[1]` into `i64[] \| K[]` is `K[]`, into `f64[] \| (i32 \| string)[]` is `(i32 \| string)[]`); the oracle builds it at the first list member it fits. Oracle gap, VL correct | T3.1, D18792 | `narrowing/list-literal-lands-on-the-member-its-elements-select.vl` |
 
 ## Scope: what the oracle skips on purpose
 
