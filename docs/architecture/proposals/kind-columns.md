@@ -42,8 +42,14 @@ Measured (the table-size instrument, at the payload entry): 20 node-arena-sized 
    and the move loop at `symbols.vl:593`, which iterates ordinals and so needs an ordinal→ix
    inverse (one `i32[]` over `Ident`s, 3 MiB) or a node-order loop; `srcDeclOf`. Producers:
    `identDeclSet`, `lcSrcNote`.
-5. **Later groups.** The declaration tables (`LetDecl | Param | FuncDecl | LoopVar`, about 190k) take a
-   `DeclOrd` the same way; the no-usable-kind tables (`astPruned`, `cwIxUpAux`, `nodeBoxTyIx`,
+5. **Later groups.** The declaration tables with few rows (`lckHead` 7k, `envDeclTop` 34k) and the
+   frame-local ones written for a few node kinds (`cwIxDHead` 159k over declarations, `cwIxObj` 170k
+   over `Member | Index`) are the same keyed `Col`, each read and written through its own accessor
+   as before; a keyed `Col` over about 190k rows still costs under half the arena-sized column. A
+   `DeclOrd` (dense, about 0.8 MiB a table) would save about 2.5 MiB more a table and is not taken:
+   `declNameTok` is also keyed by `TypeDecl`, `UnionDecl` and `ForIn`, is owned by the parser and
+   rolled back by the `vcEp` pop, and the two byte tables (`cwDeclFiled`, `mfrLitState`, 2.4 MiB
+   each) cost less dense than as maps; all three stay dense. The no-usable-kind tables (`astPruned`, `cwIxUpAux`, `nodeBoxTyIx`,
    `nodeRepTyIx`) are one keyed `Col` of ix to a packed row, since each has at most 37k entries.
    The string ones (`ufcsSiteTo`, `arrLitCommitName`, `optCallRetName`) are `{[i32]: string}` maps
    whose rollback is one `(id, key, old)` undo row, `undoSetStrMap`; an absent key reads `""`.
