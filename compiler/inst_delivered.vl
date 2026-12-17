@@ -4,7 +4,8 @@
 // template reader asks it through `elabDeliveredHook` (`inst_delivered_state.vl`), which
 // `instDeliveredInstall` sets before each run.
 
-import { Call, FuncDecl, Ident, P, nodeAt } from "./ast"
+import { elabWorkReleased } from "./elab_work"
+import { Call, FuncDecl, Ident, P, nodeAt, nodeChildrenPush } from "./ast"
 import {
   elabTyClosed,
   fnTagHeldRepOf,
@@ -14,11 +15,12 @@ import {
 import { fnTagTyIsTagged, tyClosedGivenTagsAt } from "./check_fn_tag_facts"
 import { nodeTyIxOf } from "./check_node_tys"
 import { parenPeelIx } from "./check_places"
-import { T, TyFunc, tyAt, tyHasHole } from "./check_types"
+import { T, TyFunc, TyVar, tyAt, tyHasHole } from "./check_types"
 import { elabTyAtPath } from "./elab_slot"
 import {
   ekDecl,
   elabCallOwnerOf,
+  elabFrameKeyOf,
   elabGenTyOf,
   elabPathTo,
   elabRepBindingOf,
@@ -28,6 +30,7 @@ import {
   litTyUnfixed,
 } from "./emit_elab"
 import { instCallReachFull } from "./inst_call_reach"
+import { fnStmts } from "./emit_state"
 import { elabDeliveredHook, elabGenAtHook } from "./inst_delivered_state"
 import { identDeclOf, nodeSrcOf } from "./symbols"
 import { tySameSealed } from "./emit_ty_seal"
@@ -120,22 +123,102 @@ function instDeliveredGen(ix: i32, k: i32, t: i32): i32 {
 // instance `k`; -1 for a function's own declaration or read by name (its instance is its own) and
 // for a tagged set's value, whose rep is its member's id however its signature closes.
 function instDeliveredPlace(x: i32, k: i32): i32 {
-  if k < 0 || x < 0 || x >= P.nodes.length || nodeAt(x) is FuncDecl {
-    return -1
-  }
-  const xn = nodeAt(x)
-  const d = if xn is Ident { identDeclOf(x) } else { -1 }
-  if d >= 0 && nodeAt(d) is FuncDecl { return -1 }
-  // Only a function value: a list, record, map or nullable holding one keeps its holders' reps.
+  if k < 0 || !instPlaceAsked(x) { return -1 }
   const xt = nodeTyIxOf(x)
-  if xt < 0 || xt >= T.tys.length || !(tyAt(xt) is TyFunc) { return -1 }
   if fnTagTyIsTagged(xt)
     || fnTagSetIsTagged(fnTagSetOfTy(xt))
     || fnTagHeldRepOf(x) >= 0 {
     return -1
   }
-  const t = eplValueTy(x, k)
+  const t = if elabWorkReleased() { instPlaceBanked(x, k) } else { eplValueTy(x, k) }
   return if t >= 0 && elabTyClosed(t) && !tyHasHole(t) { t } else { -1 }
+}
+
+// Whether `instDeliveredPlace` reads node `x`'s place class: a function value, other than a
+// function's declaration or a read of one by name (its instance is its own). A list, record, map or
+// nullable holding one keeps its holders' reps. The bank covers exactly these nodes.
+function instPlaceAsked(x: i32): boolean { return instPlaceTyped(x, false) }
+
+// `instPlaceAsked`, or, with `open`, also a node of an open type variable, which the re-type later
+// closes to a function.
+function instPlaceTyped(x: i32, open: boolean): boolean {
+  if x < 0 || x >= P.nodes.length { return false }
+  const xn = nodeAt(x)
+  if xn is FuncDecl { return false }
+  const d = if xn is Ident { identDeclOf(x) } else { -1 }
+  if d >= 0 && nodeAt(d) is FuncDecl { return false }
+  const xt = nodeTyIxOf(x)
+  if xt < 0 || xt >= T.tys.length { return false }
+  return tyAt(xt) is TyFunc || (open && tyAt(xt) is TyVar)
+}
+
+// Per instance key, each function value's place type there (`eplValueTy`, -1 included), banked
+// before the classes are released and before any re-type, so every read sees the types from before
+// the re-type, whatever order the re-type runs in.
+let instPlaceBank: {[i32]: {[i32]: i32}} = Map()
+
+// Banks `instPlaceBank` over every node the payload can ask at a key: each instance's template body
+// at its key, and each emitted function's body at the key its nodes are read under, mono's copies
+// included. The payload reads `instDeliveredPlace` after the classes are released.
+export function instDeliveredBank() {
+  instPlaceBank = Map()
+  instPlaceCands = Map()
+  let k = 0
+  while k < ekDecl.length {
+    for x in instPlaceCandsOf(ekDecl[k]) { instPlaceBankAt(x, k) }
+    k = k + 1
+  }
+  for f in fnStmts {
+    for x in instPlaceCandsOf(f) { instPlaceBankAt(x, elabFrameKeyOf(x, f)) }
+  }
+  instPlaceCands = Map()
+  return 0
+}
+
+// The nodes under `root` a place type can be asked of, found once per root: instances share a
+// template's body, and each key banks the same nodes.
+let instPlaceCands: {[i32]: i32[]} = Map()
+
+function instPlaceCandsOf(root: i32): i32[] {
+  const have = instPlaceCands.get(root)
+  if have != null { return have }
+  const out: i32[] = []
+  const todo: i32[] = [root]
+  while todo.length > 0 {
+    const x = todo.pop()
+    if x >= 0 && x < P.nodes.length {
+      if instPlaceTyped(x, true) { out.push(x) }
+      nodeChildrenPush(x, todo)
+    }
+  }
+  instPlaceCands[root] = out
+  return out
+}
+
+// Banks node `x`'s place type at key `kk` where it has one. A node absent from the bank has none, so
+// a read needs no per-node guess of what is asked.
+function instPlaceBankAt(x: i32, kk: i32) {
+  if kk < 0 { return 0 }
+  const t = eplValueTy(x, kk)
+  if t >= 0 {
+    const row = instPlaceBank.get(kk) ?? Map()
+    if !row.has(x) { row[x] = t }
+    instPlaceBank[kk] = row
+  }
+  return 0
+}
+
+// Clears the bank for the next compile.
+export function instDeliveredReset() {
+  instPlaceBank = Map()
+  instPlaceCands = Map()
+  return 0
+}
+
+// Value `x`'s banked place type at key `k`, -1 where the classes gave it none.
+function instPlaceBanked(x: i32, k: i32): i32 {
+  const row = instPlaceBank.get(k)
+  return if row == null { -1 } else { row.get(x) ?? -1 }
 }
 
 // Parameter `i` of instance `kc` at `path` within it, where it closes given the tag decision; -1 otherwise.
