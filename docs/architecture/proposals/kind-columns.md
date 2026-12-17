@@ -16,7 +16,7 @@ carry, and a reader that indexes such a table with the wrong kind of key and rea
 
 ## How it would be built
 
-Measured (`scripts/perf/table-sizes.vl`, payload entry): 20 node-arena-sized tables hold about
+Measured (the table-size instrument, at the payload entry): 20 node-arena-sized tables hold about
 150 MiB and are written for one to three node variants. The first group, `identDeclIx` and
 `lcSrcDecl`, is written for `Ident` only (765,672 of the arena) and is about 18.6 MiB dense.
 `narrowedFromTyIx` and `narrowedArmTyIx` are written by path reads (`Member`/`Index`) and by
