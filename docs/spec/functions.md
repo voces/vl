@@ -260,7 +260,7 @@ function two(a: boolean, b: boolean) { print(a && b) }
 const o = { n: 1 }
 const b = 2
 const d = 3
-two(o.n < b, d > (d)) // refused: wrong number of arguments: expected 2, got 1
+two(o.n<b, d>(d)) // refused: wrong number of arguments: expected 2, got 1
 ```
 
 > Why: the type arguments belong to the callee's type, not its spelling, so every place that
@@ -271,7 +271,7 @@ two(o.n < b, d > (d)) // refused: wrong number of arguments: expected 2, got 1
 > parenthesise a comparison, `(o.n < b)`. The type arguments name the parameters of the function
 > that runs, so the order check follows flow narrowing like any narrowing, and moving a write can
 > change whether it passes; the result's type, which must hold for every function the callee may
-> run, does not ([T9.14](#t9-14)). Checking the order against T9.14's whole set would be the
+> run, does not ([T9.14](#t9-14)). Checking the order against [T9.14](#t9-14)'s whole set would be the
 > stricter reading; it is not taken because it would refuse calls whose one function flow already
 > knows, which run correctly.
 
