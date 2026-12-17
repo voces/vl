@@ -11,6 +11,7 @@
 
 import { padStart } from "std:str"
 import { decodeUtf8Unchecked } from "std:bytes"
+import { decimalI64, toStringI64Into } from "std:decimal"
 import {
   __abs__ as abs,
   __clz__ as clz,
@@ -23,119 +24,7 @@ import {
 // functions, not second copies, so importing `split` from either reaches one
 // implementation.
 export { join, repeat, split } from "std:str"
-
-// Scratch for the integer renderers: twenty bytes hold any i64, sign included.
-const digitBuf: u8[] = [
-  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-]
-
-// Writes any i64's digits, i64 min included, at the end of `digitBuf`; answers their start.
-// The callers route a value above i32 min that fits 32 bits to `i32Into`.
-function i64Digits(n: i64): i32 {
-  // The accumulator works in the NEGATIVE range, the half wide enough to hold i64 min.
-  const zero: i64 = 0
-  let m = n
-  if m > 0 { m = zero - m }
-  let p = 20
-  while m < 0 {
-    p = p - 1
-    digitBuf[p] = 48 - ((m % 10) as% i32)
-    m = m / 10
-  }
-  if n == 0 {
-    p = 19
-    digitBuf[p] = 48
-  }
-  if n < 0 {
-    p = p - 1
-    digitBuf[p] = 45
-  }
-  return p
-}
-
-function renderI64(n: i64) {
-  // A value that fits 32 bits divides in 32 bits, the cheaper division.
-  if n > I32_MIN_WIDE && n <= I32_MAX_WIDE {
-    const m = n as% i32
-    let p = digitsBack(if m < 0 { 0 - m } else { m }, digitBuf, 20)
-    if m < 0 {
-      p = p - 1
-      digitBuf[p] = 45
-    }
-    return decodeUtf8Unchecked(digitBuf, p, 20 - p)
-  }
-  const p = i64Digits(n)
-  // ASCII digits and `-` only.
-  return decodeUtf8Unchecked(digitBuf, p, 20 - p)
-}
-
-// `toStringInto`'s text for an integer, allocating nothing: written at `dst[dstOff]`, answering
-// the END offset. An `i32` widens. The text is at most 20 bytes; a negative `dstOff`, or a range
-// past `dst`'s end, traps.
-export function toStringI64Into(self: i64, dst: u8[], dstOff: i32): i32 {
-  if self > I32_MIN_WIDE && self <= I32_MAX_WIDE {
-    return i32Into(self as% i32, dst, dstOff)
-  }
-  const s = i64Digits(self)
-  let i = s
-  let q = dstOff
-  while i < 20 {
-    dst[q] = digitBuf[i]
-    q = q + 1
-    i = i + 1
-  }
-  return q
-}
-
-// `n`'s digits written straight into `dst[p]`; `n` is above i32 min. Answers the end.
-function i32Into(n: i32, dst: u8[], p: i32): i32 {
-  if n < 0 {
-    dst[p] = 45
-    const end = p + 1 + decLen(0 - n)
-    digitsBack(0 - n, dst, end)
-    return end
-  }
-  const end = p + decLen(n)
-  digitsBack(n, dst, end)
-  return end
-}
-
-// A non-negative `m0`'s digits, two per division, ending just before `dst[end]`; answers their start.
-function digitsBack(m0: i32, dst: u8[], end: i32): i32 {
-  let m = m0
-  let k = end
-  while m >= 100 {
-    const q = m / 100
-    const r = m - q * 100
-    const hi = r / 10
-    m = q
-    k = k - 2
-    dst[k] = 48 + hi
-    dst[k + 1] = 48 + (r - hi * 10)
-  }
-  if m >= 10 {
-    const hi = m / 10
-    dst[k - 2] = 48 + hi
-    dst[k - 1] = 48 + (m - hi * 10)
-    return k - 2
-  }
-  dst[k - 1] = 48 + m
-  return k - 1
-}
-
-// How many decimal digits a non-negative `m` has.
-function decLen(m: i32): i32 {
-  if m < 10 { return 1 }
-  if m < 100 { return 2 }
-  if m < 1000 { return 3 }
-  if m < 10000 { return 4 }
-  if m < 100000 { return 5 }
-  if m < 1000000 { return 6 }
-  if m < 10000000 { return 7 }
-  if m < 100000000 { return 8 }
-  if m < 1000000000 { return 9 }
-  return 10
-}
+export { toStringI64Into } from "std:decimal"
 
 // The ASCII `s` written at `dst[p]`; answers the position after it.
 function asciiInto(s: string, dst: u8[], p: i32): i32 {
@@ -158,11 +47,11 @@ export function toString(self: i32 | i64 | boolean | f64 | f32) {
   }
   if self is i32 {
     const wide: i64 = self
-    return renderI64(wide)
+    return decimalI64(wide)
   }
   if self is f64 { return renderF64(self) }
   if self is f32 { return renderF32(self) }
-  return renderI64(self)
+  return decimalI64(self)
 }
 
 // `toString(self)`'s exact text, written in place as bytes at `dst[dstOff]`.
@@ -983,9 +872,9 @@ function f64Into(x: f64, dst: u8[], p: i32): i32 {
 }
 
 function renderF64(x: f64): string {
-  // A whole value decodes straight from `digitBuf`, skipping `f64Into`'s copy.
+  // A whole value renders as the integer it is, skipping `f64Into`'s copy.
   const ax = abs(x)
-  if ax < 9007199254740992.0 && floor(ax) == ax { return renderI64(x as! i64) }
+  if ax < 9007199254740992.0 && floor(ax) == ax { return decimalI64(x as! i64) }
   // ASCII digits, letters, `-`, `.` and `e` only.
   return decodeUtf8Unchecked(f64Buf, 0, f64Into(x, f64Buf, 0))
 }
@@ -1051,10 +940,10 @@ function bnToDecimal(a: i64[]): string {
   if bnIsZero(a) { return "0" }
   const chunks: i64[] = []
   while !bnIsZero(a) { chunks.push(bnDivSmallInto(a, 1000000000)) }
-  let out = renderI64(chunks[chunks.length - 1])
+  let out = decimalI64(chunks[chunks.length - 1])
   let i = chunks.length - 2
   while i >= 0 {
-    out = out + padStart(renderI64(chunks[i]), 9, "0")
+    out = out + padStart(decimalI64(chunks[i]), 9, "0")
     i = i - 1
   }
   return out
