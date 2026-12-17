@@ -38,6 +38,7 @@ with status `planned`, saying what it would replace in "How it would be built", 
 | [`join-tail`](join-tail.md) | a join's tail is delivered through the join, once; no tail walk descends into an inner join's tail |
 | [`entry-env`](entry-env.md) | every address-taken unit is reached from the table only through its entry, which forwards the closure's environment and converts the result |
 | [`write-sites`](write-sites.md) | every write to a place reaches every analysis that reads writes, through one enumeration of write sites and of the expressions that carry a value to them |
+| [`built-reach`](built-reach.md) | a slot is built and lowered only when a root or a built body reaches it, by a call or a function value |
 | [`shape-walk`](shape-walk.md) | a shape function compiles to ordinary `inst` instances: its type match is decided at the key, an untaken arm is dead there, and a field walk is one sub-key per field |
 | [`field-defaults`](field-defaults.md) | a field's default is part of the record type's structure, read only by an object literal |
 | [`findings`](findings.md) | a finding is decided once, by the phase that decides the fact its condition reads, and its severity is a function of its code |
