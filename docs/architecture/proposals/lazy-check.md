@@ -48,20 +48,23 @@ never reaches.
 - **One writer of site references:** every table that maps a site to a declaration is written
   through `siteDeclRecord(site, decl)`: the binder's and the checker's `identSet`, `identFromDecl`
   and `identFrom`; `memberDeclSet` (UFCS calls, overload and type-bound picks); `opSiteBank`
-  (operator picks); `getSiteBank` (getters, which today record a name and resolve it after the
-  check); and the template hole's renderer, which is picked at check time at the hole site instead
-  of by name at emit. A per-instance pick records its candidates when the check records the pin:
+  (operator picks); `getSiteBank` (getters, resolved when the read is checked); and the template
+  hole's renderer, picked at check time at the hole site. A per-instance pick records its candidates when the check records the pin:
   a hole-receiver overload site records every declaration in its overload row, and a hole-typed
   template hole records the renderer of each pinned type as the pin is noted; the per-instance
   pick tables (`ovInstPickDecl`, the UFCS instance picks) are written through the same writer. A
-  pick records before it reads the declaration's type.
+  hole-typed pick site also records, in pass 2, the candidates for every type a settle step may
+  default that hole to (a finite set), so no settle step demands.
 - **The demand:** when `siteDeclRecord`'s site is not pruned and its declaration's body is, it
-  clears the body's mask. A declaration whose return is inferred and still pending is checked at
-  once, before `siteDeclRecord` returns, so no reader sees a pending return; the per-reader
-  forward-inference calls (`checkNodeHook` on a `-2` return) become dead and are deleted. Any other
-  declaration is queued. Recording a read of a top-level binding whose type comes from its writes
-  ([statements.md S2.2](../../spec/statements.md#s2-2)) demands every body the binder recorded a
-  write to it in, so a binding's type never depends on what its importer reaches. Unpruning a body also demands every reference
+  clears the body's mask and queues the declaration; a record made by the binder, before the
+  check, can do no more. Reading the type of a function declaration whose return is pending
+  (`compiler/check_scopes.vl:layerTyOf`, under `declTyOf` and `moduleNameTyOf`) unprunes and
+  checks it first, unless it is on the inference stack; the per-reader forward-inference calls
+  (`checkNodeHook` on a `-2` return) merge into that one read, for eager and lazy code alike.
+  Recording a reference to a top-level binding whose type comes from its uses
+  ([statements.md S2.2](../../spec/statements.md#s2-2)) demands every body holding any recorded
+  reference to it, a write or a delivery, read from a reverse index of the site tables (the one the
+  closure replays), so a binding's type never depends on what its importer reaches. Unpruning a body also demands every reference
   already recorded inside it, so the demand is a closure over the recorded tables, not over write
   events: a reference the binder recorded while its body was still pruned is replayed when that
   body is kept.
@@ -102,7 +105,9 @@ never reaches.
 ## How it would be built
 
 1. Rows from types (above), as its own change.
-2. The one writer of site references, then the mask, the parse-tree starting set, the demand with
+2. The one writer of site references (moving the getter's resolution from after the check to the
+   read, and the renderer pick from emit to the hole site), the one settling read of a pending
+   return, then the mask, the parse-tree starting set, the demand with
    its closure, the drain, the mask lint, the bank rule and the guards, with std lazy and
    everything else eager; the prototype's reach arms for getters, renderers and bounds are deleted. The full oracle, `regress.vl` and the LSP
    suites stay result-identical.
