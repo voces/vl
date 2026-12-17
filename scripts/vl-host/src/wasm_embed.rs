@@ -1,7 +1,9 @@
 //! `std:wasm`'s guest engine (docs/architecture/proposals/wasm-embed.md). One engine and one
 //! compiled-module cache per process; each program's guests run on an embed thread of its own,
 //! which alone owns that program's module and instance tables. A floor row is one request to it
-//! and one reply, carrying the row's value and its error cell.
+//! and one reply, carrying the row's value and its error cell. A "program" guest's imports are
+//! this file's own `std:io` handlers over a buffer the guest's closures share, never the program
+//! host's: no guest write reaches process exit, the process's stdin or `vl run`'s thread-locals.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc;
@@ -15,6 +17,10 @@ const LINK: u8 = 2;
 const TRAP: u8 = 3;
 const EXPORT: u8 = 4;
 const VALUE: u8 = 5;
+
+/// `instantiateWasm`'s import kinds, as std passes them.
+const KIND_NONE: i32 = 0;
+const KIND_PROGRAM: i32 = 2;
 
 /// The longest `readWasmBytes` answer: 2^30 bytes.
 const READ_MAX: i32 = 1 << 30;
@@ -47,12 +53,18 @@ pub(crate) enum Req {
         at: Vec<u8>,
         args: Vec<u8>,
     },
+    Global {
+        inst: i32,
+        name: Vec<u8>,
+    },
+    Stdout(i32),
     Drop(i32),
 }
 
 /// What a row answers to the program.
 pub(crate) enum Out {
     I32(i32),
+    I64(i64),
     Bytes(Vec<u8>),
 }
 
@@ -173,7 +185,31 @@ fn guest_engine() -> Result<Engine> {
 struct Guest {
     store: Store<()>,
     inst: Instance,
+    /// A "program" guest's standard streams; `None` for "none".
+    io: Option<Arc<GuestIo>>,
 }
+
+/// A "program" guest's side of `std:io`, shared by its import closures: the standard output it
+/// wrote, a trap reason being streamed, and its IO window once a host call has shown it. Only the
+/// embed thread touches it; the locks are for the closures' `Send + Sync`.
+#[derive(Default)]
+struct GuestIo {
+    out: Mutex<Vec<u8>>,
+    reason: Mutex<Vec<u8>>,
+    win: Mutex<Option<crate::IoWin>>,
+}
+
+/// A guest's call of an import the kind leaves unbound: answered as `link`, naming it.
+#[derive(Debug)]
+struct Unbound(String);
+
+impl std::fmt::Display for Unbound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unbound {}
 
 /// One program's guests. Handles come from one counter that starts at 1 and never reuses a value.
 #[derive(Default)]
@@ -227,8 +263,27 @@ fn fail(kind: u8, msg: &str, out: Out) -> Reply {
 /// The failure value each row answers beside its cell.
 fn none_of(req: &Req) -> Out {
     match req {
-        Req::Read { .. } => Out::Bytes(Vec::new()),
+        Req::Read { .. } | Req::Stdout(_) => Out::Bytes(Vec::new()),
+        Req::Global { .. } => Out::I64(0),
         _ => Out::I32(-1),
+    }
+}
+
+/// A failed guest call's reply: `link` for an unbound import it called, else `trap`, whose message
+/// is the reason the guest streamed before trapping when it streamed one.
+fn guest_fail(g: &Guest, e: &Error, out: Out) -> Reply {
+    if e.downcast_ref::<Unbound>().is_some() {
+        return fail(LINK, &first_line(e), out);
+    }
+    fail(TRAP, &trap_msg(g.io.as_deref(), e), out)
+}
+
+/// A trap's message: the guest's streamed reason, taken, or the trap's first line.
+fn trap_msg(io: Option<&GuestIo>, e: &Error) -> String {
+    let reason = io.map(|io| std::mem::take(&mut *io.reason.lock().unwrap()));
+    match reason {
+        Some(r) if !r.is_empty() => String::from_utf8_lossy(&r).into_owned(),
+        _ => first_line(e),
     }
 }
 
@@ -255,19 +310,24 @@ fn shape_is(ty: &FuncType, n: usize, results: &[usize]) -> bool {
         && ty.results().all(|r| matches!(r, ValType::I32))
 }
 
+/// A value type as `i32`.
+fn render_ty(t: &ValType) -> &'static str {
+    match t {
+        ValType::I32 => "i32",
+        ValType::I64 => "i64",
+        ValType::F32 => "f32",
+        ValType::F64 => "f64",
+        ValType::V128 => "v128",
+        ValType::Ref(_) => "ref",
+    }
+}
+
 /// A function type as `(i32, i32) -> i32`.
 fn render(ty: &FuncType) -> String {
     let list = |it: &mut dyn Iterator<Item = ValType>| {
-        it.map(|t| match t {
-            ValType::I32 => "i32".to_string(),
-            ValType::I64 => "i64".to_string(),
-            ValType::F32 => "f32".to_string(),
-            ValType::F64 => "f64".to_string(),
-            ValType::V128 => "v128".to_string(),
-            ValType::Ref(_) => "ref".to_string(),
-        })
-        .collect::<Vec<_>>()
-        .join(", ")
+        it.map(|t| render_ty(&t))
+            .collect::<Vec<_>>()
+            .join(", ")
     };
     format!(
         "({}) -> ({})",
@@ -292,11 +352,11 @@ impl Embed {
                 args,
                 want,
             } => match self.guest(inst) {
-                Ok(g) => call(g, &name, &i32s(&args), want),
+                Ok(g) => drained(g, |g| call(g, &name, &i32s(&args), want)),
                 Err(r) => r.with(none),
             },
             Req::Push { inst, name, text } => match self.guest(inst) {
-                Ok(g) => push(g, &name, &text),
+                Ok(g) => drained(g, |g| push(g, &name, &text)),
                 Err(r) => r.with(none),
             },
             Req::Read {
@@ -305,7 +365,19 @@ impl Embed {
                 at,
                 args,
             } => match self.guest(inst) {
-                Ok(g) => read(g, &len, &at, &i32s(&args)),
+                Ok(g) => drained(g, |g| read(g, &len, &at, &i32s(&args))),
+                Err(r) => r.with(none),
+            },
+            Req::Global { inst, name } => match self.guest(inst) {
+                Ok(g) => global(g, &name),
+                Err(r) => r.with(none),
+            },
+            Req::Stdout(h) => match self.guest(h) {
+                Ok(Guest { io: Some(io), .. }) => ok(Out::Bytes(io.out.lock().unwrap().clone())),
+                Ok(_) => Misuse(format!(
+                    "std:wasm: instance {h} was not made with the \"program\" kind, so it keeps no output"
+                ))
+                .with(none),
                 Err(r) => r.with(none),
             },
             Req::Drop(h) => {
@@ -391,7 +463,7 @@ impl Embed {
     }
 
     fn instantiate(&mut self, engine: &Engine, module: i32, kind: i32) -> Reply {
-        if kind != 0 {
+        if kind != KIND_NONE && kind != KIND_PROGRAM {
             return fail(
                 MISUSE,
                 &format!("std:wasm: import kind {kind} is unknown to this host"),
@@ -416,11 +488,15 @@ impl Embed {
                 );
             }
         };
-        if let Some(i) = m.imports().next() {
+        let shown = if kind == KIND_NONE { "none" } else { "program" };
+        let bound = |module: &str, name: &str| {
+            kind == KIND_PROGRAM && module == "imports" && PROGRAM_IMPORTS.contains(&name)
+        };
+        if let Some(i) = m.imports().find(|i| !bound(i.module(), i.name())) {
             return fail(
                 LINK,
                 &format!(
-                    "the module imports `{}.{}`, which the \"none\" kind does not bind",
+                    "the module imports `{}.{}`, which the \"{shown}\" kind does not bind",
                     i.module(),
                     i.name()
                 ),
@@ -428,7 +504,12 @@ impl Embed {
             );
         }
         let mut store = Store::new(engine, ());
-        let inst = match Instance::new(&mut store, &m, &[]) {
+        let io = (kind == KIND_PROGRAM).then(|| Arc::new(GuestIo::default()));
+        let made = match &io {
+            None => Instance::new(&mut store, &m, &[]),
+            Some(io) => program_linker(engine, io).and_then(|l| l.instantiate(&mut store, &m)),
+        };
+        let inst = match made {
             Ok(i) => i,
             Err(e) => {
                 let kind = if e.downcast_ref::<Trap>().is_some() {
@@ -436,12 +517,25 @@ impl Embed {
                 } else {
                     LINK
                 };
+                // What the start function left in its window goes out (its stdout is lost with
+                // the instance; its stderr is passed through).
+                if let Some(io) = &io {
+                    let w = io.win.lock().unwrap().take();
+                    if let Some(w) = w {
+                        drain(&mut store, &w, io);
+                    }
+                    if kind == TRAP {
+                        return fail(TRAP, &trap_msg(Some(io), &e), Out::I32(-1));
+                    }
+                }
                 return fail(kind, &first_line(&e), Out::I32(-1));
             }
         };
+        let mut guest = Guest { store, inst, io };
+        drain_guest(&mut guest);
         match self.issue() {
             Ok(h) => {
-                self.tables.insts.insert(h, Guest { store, inst });
+                self.tables.insts.insert(h, guest);
                 ok(Out::I32(h))
             }
             Err(m) => m.with(Out::I32(-1)),
@@ -544,7 +638,7 @@ fn call(g: &mut Guest, name: &[u8], args: &[i32], want: i32) -> Reply {
     let mut results = vec![Val::I32(0); want];
     match f.call(&mut g.store, &params, &mut results) {
         Ok(()) => ok(Out::I32(results.first().and_then(Val::i32).unwrap_or(0))),
-        Err(e) => fail(TRAP, &first_line(&e), Out::I32(-1)),
+        Err(e) => guest_fail(g, &e, Out::I32(-1)),
     }
 }
 
@@ -580,7 +674,7 @@ fn push(g: &mut Guest, name: &[u8], text: &[u8]) -> Reply {
     };
     match r {
         Ok(()) => ok(Out::I32(0)),
-        Err(e) => fail(TRAP, &first_line(&e), Out::I32(-1)),
+        Err(e) => guest_fail(g, &e, Out::I32(-1)),
     }
 }
 
@@ -625,7 +719,7 @@ fn read(g: &mut Guest, len: &[u8], at: &[u8], args: &[i32]) -> Reply {
     let mut params: Vec<Val> = args.iter().map(|a| Val::I32(*a)).collect();
     let mut one = [Val::I32(0)];
     if let Err(e) = lf.call(&mut g.store, &params, &mut one) {
-        return fail(TRAP, &first_line(&e), none());
+        return guest_fail(g, &e, none());
     }
     let count = one[0].i32().unwrap_or(-1);
     if !(0..=READ_MAX).contains(&count) {
@@ -675,7 +769,184 @@ fn read(g: &mut Guest, len: &[u8], at: &[u8], args: &[i32]) -> Reply {
             let msg = format!("`{aname}` answered {b} at {j}, not a byte from 0 to 255");
             fail(VALUE, &msg, none())
         }
-        Err(e) => fail(TRAP, &first_line(&e), none()),
+        Err(e) => guest_fail(g, &e, none()),
+    }
+}
+
+/// Exported global `name`'s value, an `i32` sign-extended, or the `export` failure naming it.
+fn global(g: &mut Guest, name: &[u8]) -> Reply {
+    let shown = String::from_utf8_lossy(name).into_owned();
+    let found = std::str::from_utf8(name)
+        .ok()
+        .and_then(|n| g.inst.get_export(&mut g.store, n));
+    let msg = match found {
+        Some(Extern::Global(gl)) => match gl.get(&mut g.store) {
+            Val::I32(v) => return ok(Out::I64(i64::from(v))),
+            Val::I64(v) => return ok(Out::I64(v)),
+            v => format!(
+                "export `{shown}` is a global of type {}, not i32 or i64",
+                render_ty(&v.ty(&g.store).unwrap_or(ValType::I32))
+            ),
+        },
+        Some(_) => format!("export `{shown}` is not a global"),
+        None => format!("the module has no export `{shown}`"),
+    };
+    fail(EXPORT, &msg, Out::I64(0))
+}
+
+/// `f` on `g`, then what a "program" guest left in its IO window sent on. A trap reason a
+/// previous call streamed but never flushed (its print answered `link`) is dropped first.
+fn drained(g: &mut Guest, f: impl FnOnce(&mut Guest) -> Reply) -> Reply {
+    if let Some(io) = &g.io {
+        io.reason.lock().unwrap().clear();
+    }
+    let r = f(g);
+    drain_guest(g);
+    r
+}
+
+/// The imports a "program" guest may declare. The `__print_*` and `__trap_flush__` rows are
+/// bound only until io's step 2 deletes them (`bind_print_until_io_step2`).
+const PROGRAM_IMPORTS: &[&str] = &[
+    "__io_write__",
+    "__io_read__",
+    "__io_terminal__",
+    "__print_i32__",
+    "__print_i64__",
+    "__print_f32__",
+    "__print_f64__",
+    "__print_bool__",
+    "__print_char__",
+    "__print_str_flush__",
+    "__trap_flush__",
+];
+
+/// The "program" kind's imports over `io`: `std:io`'s three rows, standard input empty, standard
+/// output kept in `io.out` as written, standard error passed through to this process's. Every
+/// row but `__io_write__` first drains the guest's window, as the program host's floor does.
+fn program_linker(engine: &Engine, io: &Arc<GuestIo>) -> Result<Linker<()>> {
+    let mut l: Linker<()> = Linker::new(engine);
+    let s = io.clone();
+    l.func_wrap(
+        "imports",
+        "__io_write__",
+        move |mut c: Caller<'_, ()>, fd: i32, addr: i32, len: i32| -> i32 {
+            let Some(m) = crate::GuestMem::of(c.get_export("memory")) else {
+                return -crate::wasi::EBADF;
+            };
+            let bytes = m
+                .read(&c, addr.max(0) as usize, len.max(0) as usize)
+                .unwrap_or_default();
+            send(&s, fd, &bytes)
+        },
+    )?;
+    let s = io.clone();
+    l.func_wrap(
+        "imports",
+        "__io_read__",
+        move |mut c: Caller<'_, ()>, _fd: i32, _addr: i32, _cap: i32| -> i32 {
+            drain_caller(&mut c, &s);
+            0
+        },
+    )?;
+    let s = io.clone();
+    l.func_wrap(
+        "imports",
+        "__io_terminal__",
+        move |mut c: Caller<'_, ()>, _fd: i32| -> i32 {
+            drain_caller(&mut c, &s);
+            0
+        },
+    )?;
+    bind_print_until_io_step2(&mut l, io)?;
+    Ok(l)
+}
+
+/// The print family a module `vl build` writes still imports (io's step 2 deletes it, and
+/// this arm with it): a trap's reason streams through `__print_char__` to `__trap_flush__` and
+/// becomes the `trap`'s message, nothing written; a print answers `link`, naming its row.
+fn bind_print_until_io_step2(l: &mut Linker<()>, io: &Arc<GuestIo>) -> Result<()> {
+    fn unbound(name: &str) -> Error {
+        Error::new(Unbound(format!(
+            "the guest called `imports.{name}`, which the \"program\" kind does not bind: \
+             a guest writes through std:io"
+        )))
+    }
+    l.func_wrap("imports", "__print_i32__", |_: i32| -> Result<()> {
+        Err(unbound("__print_i32__"))
+    })?;
+    l.func_wrap("imports", "__print_i64__", |_: i64| -> Result<()> {
+        Err(unbound("__print_i64__"))
+    })?;
+    l.func_wrap("imports", "__print_f32__", |_: f32| -> Result<()> {
+        Err(unbound("__print_f32__"))
+    })?;
+    l.func_wrap("imports", "__print_f64__", |_: f64| -> Result<()> {
+        Err(unbound("__print_f64__"))
+    })?;
+    l.func_wrap("imports", "__print_bool__", |_: i32| -> Result<()> {
+        Err(unbound("__print_bool__"))
+    })?;
+    l.func_wrap("imports", "__print_str_flush__", || -> Result<()> {
+        Err(unbound("__print_str_flush__"))
+    })?;
+    let s = io.clone();
+    l.func_wrap("imports", "__print_char__", move |b: i32| {
+        s.reason.lock().unwrap().push(b as u8);
+    })?;
+    let s = io.clone();
+    l.func_wrap("imports", "__trap_flush__", move |mut c: Caller<'_, ()>| {
+        drain_caller(&mut c, &s);
+    })?;
+    Ok(())
+}
+
+/// `bytes` on the guest's stream `fd`: stdout into its buffer as written, stderr to this
+/// process's after its stdout is flushed. 0, -errno, or -EBADF for any other stream. Never ends
+/// the process: a failed stderr write is the guest's errno.
+fn send(io: &GuestIo, fd: i32, bytes: &[u8]) -> i32 {
+    use std::io::Write;
+    match fd {
+        1 => {
+            io.out.lock().unwrap().extend_from_slice(bytes);
+            0
+        }
+        2 => {
+            let _ = std::io::stdout().flush();
+            match std::io::stderr().write_all(bytes) {
+                Ok(()) => 0,
+                Err(e) => -crate::wasi_errno(&e),
+            }
+        }
+        _ => -crate::wasi::EBADF,
+    }
+}
+
+/// The calling guest's window, kept for a trap in its start function, then drained.
+fn drain_caller(c: &mut Caller<'_, ()>, io: &GuestIo) {
+    let Some(w) = crate::io_win(c.get_export("memory"), c.get_export("__vl_io_window__")) else {
+        return;
+    };
+    *io.win.lock().unwrap() = Some(w.clone());
+    drain(c, &w, io);
+}
+
+/// A "program" guest's window drained, read from its instance.
+fn drain_guest(g: &mut Guest) {
+    let Some(io) = g.io.clone() else { return };
+    let w = crate::io_win(
+        g.inst.get_export(&mut g.store, "memory"),
+        g.inst.get_export(&mut g.store, "__vl_io_window__"),
+    );
+    if let Some(w) = w {
+        drain(&mut g.store, &w, &io);
+    }
+}
+
+/// What window `w` holds, decoded and cleared by the program host's own reader, sent on.
+fn drain(cx: impl AsContextMut, w: &crate::IoWin, io: &GuestIo) {
+    if let Some((stream, bytes)) = crate::io_take(cx, w) {
+        let _ = send(io, stream, &bytes);
     }
 }
 

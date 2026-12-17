@@ -146,6 +146,9 @@ as `empty<i32>()`.
 cannot place, and it cannot fail, so unlike TypeScript's `as` it asserts nothing the checker
 does not prove.
 
+**Ruled (owner, 2026-12-16): not `as`.** `as` stays a conversion, including on a bare literal;
+if (a) is taken it gets its own keyword.
+
 ### <a id="q22"></a>Q22. A block as an expression
 
 Raised by [expressions.md §E13.2](expressions.md#e13-2).

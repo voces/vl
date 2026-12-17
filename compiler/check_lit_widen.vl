@@ -1,0 +1,85 @@
+// `check_lit_widen.vl` — a type with each numeric literal widened to its base, deeply: the type a
+// monomorphizer pin spells a literal-typed binding at.
+import {
+  T,
+  TyArray,
+  TyErr,
+  TyFunc,
+  TyLit,
+  TyMap,
+  TyNeg,
+  TyNullable,
+  TyObj,
+  TyPrim,
+  TyUnion,
+  TyVar,
+  mkArrayTy,
+  mkNullableTy,
+  mkObjTy,
+  tyAt,
+  tyElemOf,
+} from "./check_types"
+import { litMembersBaseTy } from "./check_literals"
+import { joinTys } from "./check_relate_core"
+
+// `t` with each numeric literal widened to its base, through unions, nullables, list elements and
+// record fields: the type a monomorphizer pin spells such a binding at, which lowers alike (a
+// string literal union does not: it is an atom). `t` itself when nothing widens.
+export function tyLitBaseDeep(t: i32, depth: i32): i32 {
+  if t < 0 || t >= T.tys.length || depth <= 0 { return t }
+  const lb = litMembersBaseTy(t)
+  if lb != t { return lb }
+  const ty = tyAt(t)
+  match ty {
+    TyUnion => {
+      let acc = -1
+      let changed = false
+      for m in ty.uMembers {
+        const w = tyLitBaseDeep(m, depth - 1)
+        if w != m { changed = true }
+        acc = if acc < 0 { w } else { joinTys(acc, w) }
+      }
+      return if changed && acc >= 0 { acc } else { t }
+    }
+    TyNullable => {
+      const w = tyLitBaseDeep(ty.nInner, depth - 1)
+      return if w != ty.nInner { mkNullableTy(w) } else { t }
+    }
+    TyArray => {
+      const w = tyLitBaseDeep(tyElemOf(ty), depth - 1)
+      return if w != tyElemOf(ty) { mkArrayTy(w) } else { t }
+    }
+    // A literal widened above; a map or function type is pinned as written.
+    TyPrim => {
+      return t
+    }
+    TyErr => {
+      return t
+    }
+    TyObj => {
+      const fs: i32[] = []
+      let changed = false
+      for ft in ty.objFieldTypes {
+        const w = tyLitBaseDeep(ft, depth - 1)
+        if w != ft { changed = true }
+        fs.push(w)
+      }
+      return if changed { mkObjTy(ty.objFieldNames, fs) } else { t }
+    }
+    TyFunc => {
+      return t
+    }
+    TyMap => {
+      return t
+    }
+    TyVar => {
+      return t
+    }
+    TyLit => {
+      return t
+    }
+    TyNeg => {
+      return t
+    }
+  }
+}

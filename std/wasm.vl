@@ -3,10 +3,11 @@
 //     import { WasmError, callWasm, compileWasm, dropWasm, instantiateWasm } from "std:wasm"
 //
 // Needs the native vl host: vl run and vl test provide it; vl run --engine=node|bun|deno and the
-// JavaScript loader refuse the program at load. A call takes and answers `i32`s; text goes in one
-// code point per call, bytes come out one per call. Handles are plain numbers, so a forged one can
-// reach another live instance of this program; a dropped or unknown one traps. Not here: other
-// value types, a guest's memory or tables, listing exports, imports written in VL, threads.
+// JavaScript loader refuse at load a program that calls into it. A call takes and answers
+// `i32`s; text goes in one code point per call, bytes come out one per call. Handles are plain
+// numbers, so a forged one can reach another live instance of this program; a dropped or
+// unknown one traps. Not here: value types other than `i32` in a call (a global reads as
+// `i64`), a guest's memory or tables, listing exports, imports written in VL, threads.
 
 // A compiled module. Only `compileWasm` makes a live one; a value forged with `as` names no
 // module, or a module this program compiled. A module is never freed: it lives until the program
@@ -17,9 +18,11 @@ export type WasmModule = new i32
 // forged value names none, or a live instance this program made.
 export type WasmInstance = new i32
 
-// How an instance's imports are bound. "none": the module imports nothing; a module that imports
-// anything answers `link`, naming the import.
-export type WasmImportKind = "none"
+// How an instance's imports are bound. "none": the module imports nothing. "program": the guest's
+// `std:io` streams, with standard input empty, standard output kept for `wasmStdout`, standard
+// error passed through; its print and exit are not bound. Any other import answers `link`,
+// naming it, at instantiation or at its first call.
+export type WasmImportKind = "none" | "program"
 
 // Why a call failed: the bytes are not a module, an import is not bound, the guest trapped, the
 // export is missing or not of the shape asked, or a value does not fit.
@@ -65,13 +68,16 @@ export function compileWasm(self: u8[]): WasmModule | WasmError {
 
 // A new instance of `self`, with its imports bound as `imports` says and its start function run.
 // `link` names an import the kind does not bind. `trap` is a trap in the start function: no
-// instance is made.
+// instance is made, and what it wrote to standard output is lost.
 export function instantiateWasm(
   self: WasmModule,
   imports: WasmImportKind,
 ): WasmInstance | WasmError {
-  const _ = imports
-  const h = __wasm_instantiate__(self as i32, 0)
+  const kind = match imports {
+    "none" => 0
+    "program" => 2
+  }
+  const h = __wasm_instantiate__(self as i32, kind)
   const e = lastError()
   if e is WasmError { return e }
   return h as WasmInstance
@@ -124,6 +130,26 @@ export function readWasmBytes(
   const b = __wasm_read__(self as i32, len.bytes(), at.bytes(), argBlock(args))
   const e = lastError()
   if e is WasmError { return e }
+  return b
+}
+
+// The current value of exported global `name`, sign-extended if it is an `i32`; `export` for a
+// name that is no global, or a global of another type.
+export function readWasmGlobal(
+  self: WasmInstance,
+  name: string,
+): i64 | WasmError {
+  const v = __wasm_global__(self as i32, name.bytes())
+  const e = lastError()
+  if e is WasmError { return e }
+  return v
+}
+
+// The bytes a "program" instance wrote to standard output since it was made, its start function
+// included, as written. Traps on an instance made with another kind.
+export function wasmStdout(self: WasmInstance): u8[] {
+  const b = __wasm_stdout__(self as i32)
+  const _e = lastError()
   return b
 }
 

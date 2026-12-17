@@ -47,6 +47,13 @@ define an instance.
   (`compiler/emit_elab.vl:elabCanon`): its base's binding decides it, so a binding that repeats
   such a hole keys the same instance. A derived hole's name determines its derivation from its
   base's name, so the hole the name minted last stands for it.
+- **The parent.** A key of a nested declaration that reads an open encloser's type variables has,
+  on its parent chain (`ekParent`), an instance of that encloser, so its free names resolve at it;
+  `compiler/emit_elab.vl:elabParentForAt` gives it from the demanding frame's chain. A call
+  through a value that reaches such a declaration from a frame whose chain holds none (the value
+  escaped its encloser, or was handed in) keys it under every frame the value is traced to have
+  been created at (`compiler/inst_made.vl:instMadeFramesOf`): the class's frames, every creation
+  that flows to the call in any order.
 - **Arm names.** A type match's arm binds `infer` names the frame's body reads (T9.11). The
   template types an `infer` name `U` as a type variable of the frame named for its pattern row
   (`compiler/check_shape_record.vl:shapeInferName`, `U` with a `$b` suffix messages strip), so
@@ -378,6 +385,18 @@ diagnostics, reported under the gate its re-check's are.
 ## Interface
 
 - **Producers** (write the fact):
+  - `compiler/emit_elab.vl:elabParentForAt`: a key's parent, from the demanding frame's chain.
+    Where it answers that no instance of the open encloser is on the chain, a demand a call
+    through a value makes (`compiler/inst_made_state.vl:instDemandVia`, set by `elabSetCallRows`'
+    member, `elabDemandFrom` and a root call row and taken by `elabEnqueueAt`; an instance's call
+    row notes its own) is recorded (`instOrphanNote`) and replayed by `compiler/inst_made.vl`
+    under each frame `instMadeFramesOf` traces: the backward flow of the callee expression's class
+    (a name, an index or a member) to the classes holding a value of the declaration and the frame
+    it was created at (EPL's `made`, noted where a named function is read as a value or a lambda
+    placed), stopping at an argument edge `eplCallTargets` fans out to every instance of its callee
+    (`wideDst`). A demand made under a guess, a candidate or a representative, ambient or in its
+    frame (`elabFrameReal`), is not replayed; nor is one another reader makes (a delivery at
+    parameter types, a credit, a hole copy's replay).
   - `compiler/inst_copy_table.vl:copyTableNote`, through `check_relate_core.vl:instCopySiteNote`:
     the one record of each copy a call mints (`instFreshOf`), its minting call, the entry it copies
     and, for a built value's hole, its name (`copyTableIsHole`). Read by `elabHoleDeclOf` and by
@@ -743,6 +762,10 @@ diagnostics, reported under the gate its re-check's are.
   independence from the previous compile.
 
 ## Prevents by construction
+
+A nested declaration's instance, reached through a value its encloser made, keyed with that
+encloser's bindings open, so a judgement at its key is skipped or one encloser instance's clone
+runs at another's binding.
 
 A reader of a node's type at an instance getting the template's open type, another instance's
 type, or a join over every instance; a delivery or result position read at the frame's binding of
@@ -1186,11 +1209,27 @@ template's type is not every instance's (legacy below), beside its co-producer
 - The instance states S7.2's kinds as `compiler/check_match.vl:matchScrutKindOk`, beside the
   template's dispatch in `checkMatchExprAtScrut`; one predicate once that dispatch reads it.
 - T10.2's brand rule at an instance key is reported only once the program otherwise checks, since
-  the keys are enumerated at elaboration. A key judges a union only where its chain of enclosing instances binds every parameter it names,
-  so a nested generic called through a value that escapes its encloser is not judged. A declared generic's default key at an unwritten empty list is a guess, which
-  reports nothing, where a hole function's is the program's and is judged. Removed when a nested
-  instance's key carries its encloser's bindings, and
-  a declared generic's default key is the program's as a hole function's is.
+  the keys are enumerated at elaboration. A key judges a union only where its chain of enclosing
+  instances binds every parameter it names; a nested generic called through a value its encloser
+  made is keyed under the traced creation frames (The parent, above). A declared generic's default
+  key at an unwritten empty list is a guess, which reports nothing, where a hole function's is the
+  program's and is judged. Removed when a declared generic's default key is the program's as a
+  hole function's is.
+- A call through a value whose creation `instMadeFramesOf` does not trace (a value `if` or `match`
+  choosing between two maker calls) keeps its demand unkeyed, so a nested declaration it
+  reaches is neither judged nor built per encloser instance. Removed by a flow edge from each arm's
+  value to the join, as a `let`'s write draws one.
+- A value delivered at an annotated function-typed parameter (`elabDemandFrom` with an argument
+  node), or at a type-parameter-typed parameter and called in the receiver's instance, is not
+  recorded with a call, so the nested declaration it reaches is keyed under no encloser instance.
+  Removed by recording that delivery with the call that receives the value.
+- The creation frames are may-flow (The parent, above): a `let` reassigned between two makers, or a
+  generic forwarder keyed once for both, keys the call under both, so T10.2 may judge a union no
+  run forms. Removed when a call's frames are read per value, flow-sensitively.
+- `compiler/emit_elab.vl:elabHandedNote` keys a nested declaration an instance's call row reaches
+  off its encloser chain under the callers that hand the value on, a second producer of that
+  demand's frames beside `compiler/inst_made.vl`, which the same row also feeds. Removed by
+  deleting the caller walk once the replay covers its rows.
 - An instance's body is checked once, by its units (`instFrameCheck`), in the bracket
   `compiler/check_assignable.vl:monoRecheckBegin` opens without walking the body. Its gaps:
   - A `Map()` or `Set()` is answered at its copy only as a call's argument; elsewhere its unit
@@ -1504,7 +1543,8 @@ template's type is not every instance's (legacy below), beside its co-producer
   signature (`elabMemberCallSig`) still gets no pins through a forwarder, and is refused. Two instances of the holding function at two maker instances key both lambdas, but
   the second closure signature does not reach the `$fnsig` pool.
 - `instMakerKeysOf` reads a class's call from `EPL.boundSrc`, which keeps the first call only, so a
-  class two calls yield reports one. Removed by one EPL query over the backward flow edges' values.
+  class two calls yield reports one. Removed by reading the makers from EPL's `made` fact over the
+  backward flow, as `instMadeFramesOf` does.
 - `elabArgCallBind` reads a direct call argument at its own instance's result, not the class's
   instances: a call's class can reach instances its value never holds. Removed with the query
   above, once it answers per value rather than per class.

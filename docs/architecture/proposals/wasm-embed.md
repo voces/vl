@@ -2,11 +2,10 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `wasm-embed`
 
-**Status:** partial. Step 1 is built: `std:wasm` with the "none" kind, its seven floor rows on the
-native host, and the census and suites it ported; step 2's differential is ported on it. Steps 3
-and 4 are planned, so `wasmGlobal`,
-`wasmRecorded`, `wasmStdout` and the other two kinds are not exported, and the instruments that need
-them stay TypeScript. Children: [consumers](wasm-embed-consumers.md).
+**Status:** partial. Steps 1 to 3 are built: `std:wasm` with the "none" and "program" kinds,
+`readWasmGlobal` and `wasmStdout`, nine floor rows on the native host, and the census, differential
+and suites they ported. Step 4 is planned, so `wasmRecorded` and the "recorder" kind are not
+exported, and `fn-coverage` stays TypeScript. Children: [consumers](wasm-embed-consumers.md).
 
 **Invariant.** Every `std:wasm` handle names at most one guest for the program's run, and every
 failure of a guest under a `std:wasm` call reaches the caller as a `WasmError` value, never as a
@@ -64,9 +63,10 @@ export type WasmModule = new i32
 export type WasmInstance = new i32
 
 // How an instance's imports are bound. "none": the module imports nothing. "recorder": every
-// import is an `(i32) -> ()` function that records its argument. "program": what `vl run` gives
-// a `vl build` module, without file, process, environment or argument access; a module that
-// needs those answers `link`.
+// import is an `(i32) -> ()` function that records its argument. "program": the guest's `std:io`
+// streams, with standard input empty, standard output kept for `wasmStdout`, standard error
+// passed through; its print and exit are not bound. Any other import answers `link`, naming it,
+// at instantiation or at its first call.
 export type WasmImportKind = "none" | "recorder" | "program"
 
 // Why a call failed: the bytes are not a module, an import is not bound, the guest trapped, the
@@ -104,14 +104,14 @@ export function readWasmBytes(self: WasmInstance, len: string, at: string, args:
 
 // The current value of exported global `name`, sign-extended if it is an `i32`; `export` for a
 // name that is no global, or a global of another type.
-export function wasmGlobal(self: WasmInstance, name: string): i64 | WasmError
+export function readWasmGlobal(self: WasmInstance, name: string): i64 | WasmError
 
 // The distinct values a "recorder" instance's imports received since it was made, ascending.
 // Traps on an instance bound otherwise.
 export function wasmRecorded(self: WasmInstance): i32[]
 
 // The bytes a "program" instance wrote to standard output since it was made, its start function
-// included. Its standard error goes to this program's. Traps on an instance bound otherwise.
+// included, as written. Traps on an instance made with another kind.
 export function wasmStdout(self: WasmInstance): u8[]
 
 // Frees `self` and its state. Using it afterwards traps, and so does dropping it again.
@@ -135,9 +135,13 @@ heap the size of a compile, and a corpus run makes an instance per program.
 
 **Imports.** No import calls VL. A guest's call back into the program would re-enter the
 program's store from inside a host call, and a VL closure has no form the host can call: `vl-abi`
-has no function crossing kind. The recorder is a sparse set over all of `i32`. "program" is the
-import set `runtime/loader.js` gives a module: print and `std:io`, with standard output kept,
-standard input empty and standard error passed through, plus the default externs.
+has no function crossing kind. The recorder is a sparse set over all of `i32`. "program" is
+`std:io`'s three rows (`__io_write__`, `__io_read__`, `__io_terminal__`) and the drain of the
+guest's `__vl_io_window__`: standard output kept as written, standard input at its end, standard
+error passed through to this process's. It binds no file, process, environment, argument,
+extern or nested `std:wasm` import, so a module that declares one answers `link` at
+instantiation. A guest's trap reason becomes the `trap`'s message, never this process's standard
+error. A guest's `print` is not bound.
 
 ## The rule
 
@@ -192,8 +196,10 @@ so no table lock is held across a guest call. The program's link lock is held fo
 because a program's rows are sequential; a guest therefore never calls back into its own
 program's `std:wasm` rows, and an import kind that did would deadlock on that lock. The reply carries the cell, which the program's floor
 keeps, so `__wasm_error__` is answered on the program's thread with no hop. A program's thread
-ends, and its tables are freed, with its store. Each instance owns a `Store` whose data holds its
-recorder set and output buffer (steps 3 and 4), so a drop frees all three. **Compiled code** is
+ends, and its tables are freed, with its store. Each instance owns a `Store`, and a "program"
+instance a `GuestIo` its import closures share (an `Arc` of locked buffers: its standard output,
+a trap reason being streamed, its window), so a drop frees them with it. The store's data stays
+`()`. With step 4 the recorder's set joins it. **Compiled code** is
 cached in memory per process, behind a lock that no compile holds, keyed by the bytes' SHA-256, so
 a module's code outlives the program that compiled it until the process ends. On disk, the
 resolved seed's bytes use the seed cache, as one more engine configuration in that seed's sidecar
@@ -209,9 +215,15 @@ backtrace, so a trap at the stack cap walks no frames. A call is `Func::call`, c
 the export's own `FuncType`. A trap returns as `Err`; the embed thread renders its first line into
 the cell and the row returns `Ok`, so the program never unwinds. The host's own two failures, an
 engine that cannot be built and an embed thread that cannot start or has stopped, trap the
-program. "recorder" links every import to one `Func::wrap` closure over the store's set;
-"program" links the guest through `instantiate_program`'s print and `std:io` handlers with the
-store's buffer as the output sink.
+program. "recorder" links every import to one `Func::wrap` closure over the store's set.
+"program" links the guest through `wasm_embed.rs:program_linker`, its own handlers, never
+`instantiate_program`'s: those end the process on a failed stdout write or `__proc_exit__`, read
+the process's stdin, colour and decode output, report a trap's reason on the process's standard
+error, arm `vl run`'s profile and fuel, and keep a running start's window and carried output in
+thread-locals. A guest's handlers touch only its `GuestIo`, so no guest write ends the process
+and nothing of a guest's reaches this process but its standard error. The window is drained
+before every import but `__io_write__`, as the floor does, and after the start function and
+every call.
 
 **JavaScript hosts.** The plain loader (`runtime/loader.js:load`), and with it the playground and
 the LSP, refuses a module that imports a floor row before it runs. Its `FLOOR` pattern gains
@@ -225,7 +237,7 @@ keeps its one meaning.
 
 - `compiler/check_intrinsics.vl:fsIntrinsicSlot`: the floor table the rows join.
 - `scripts/vl-host/src/main.rs:register_fs_imports`: links the floor rows a module declares.
-- `scripts/vl-host/src/main.rs:instantiate_program`: the print and `std:io` handlers "program" reuses.
+- `scripts/vl-host/src/wasm_embed.rs:program_linker`: the "program" kind's `std:io` handlers.
 - `scripts/vl-host/src/main.rs:cached_module`: the disk cache the resolved seed's guest module shares.
 - `scripts/vl-host/src/main.rs:cached_user_module`: the disk cache every other guest module uses.
 - `scripts/vl-host/src/wasm_embed.rs`: the guest engine, its thread and the per-program tables.
@@ -235,8 +247,9 @@ keeps its one meaning.
 - `tests/vl/wasm_embed.test.vl` drives each export over hand-encoded modules. It covers each
   `WasmError` kind once, a call after a trap, a trap partway through a push, the read bounds, deep
   recursion trapping in a `vl test` worker and under `vl run`, and the traps for a dropped handle,
-  a forged handle and the wrong kind. Steps 3 and 4 add a recorder's set and a "program" module's
-  output and globals. `tests/vl/engine.test.vl` pins the `--engine` refusal on each engine.
+  a forged handle and the wrong kind; global reads; and a "program" guest's streams (standard
+  output kept byte for byte, standard input empty, a trap's reason as its message with nothing on
+  standard error, `exit` and `print` answering `link`). Step 4 adds a recorder's set. `tests/vl/engine.test.vl` pins the `--engine` refusal on each engine.
 - `floor_drift` and the shim's row test cover the rows as they cover the others.
 - Each port below is shown byte-identical to the TypeScript it replaces before that TypeScript is
   deleted.
@@ -245,7 +258,8 @@ keeps its one meaning.
 
 - Values other than `i32` in a call, `i64` beyond a global read, or `f32` and `f64` at all.
 - A guest's linear memory, tables or GC heap, read or written; shared memory and threads.
-- Listing a module's imports or exports, custom sections included.
+- Listing a module's imports or exports, custom sections included: a caller holds the bytes it
+  compiled, and reads its sections from them (`alloc-census-run` finds its counters so).
 - Imports written in VL, or any import kind beyond the three.
 - A time limit or fuel limit on a guest.
 - The component model, WASI for the guest, or a module loaded from a URL.
@@ -260,8 +274,10 @@ Each step lands its exports together with the consumer that needs them.
    import-free seed suites ([consumers](wasm-embed-consumers.md) names those still to port).
 2. `shared-instance-diff` and `shared_instance_diff`. Their `--jobs` mode starts its shards at
    once, which `std:process` cannot do yet; until it can, `sh` starts the shards.
-3. `wasmGlobal` and "program" with `wasmStdout`: `alloc-census` in both modes, after which its
-   callers (`self-compile-time.sh`, `bench-fuel.vl` and the CI job) switch to the VL script.
+3. `readWasmGlobal` and "program" with `wasmStdout`: `alloc-census-run` in both modes, after which
+   its suite switches to it. `self-compile-time.sh` (and the CI job) switches when the VL census
+   costs no more CPU than the TypeScript's. `bench-fuel.vl` stays on `alloc-census.ts` while its benchmarks print, which "program"
+   answers `link`; it switches when they write through `std:io` ([`io`](io.md)'s step 2).
 4. "recorder" and `wasmRecorded`: `fn-coverage`, whose `--jobs` waits on starting processes
    concurrently, as step 2's does.
 
@@ -272,7 +288,7 @@ gate's own sample for a gated script and a corpus shard for a census.
 ## Cost
 
 - **A program that does not import `std:wasm`:** nothing. The seed carries ten more
-  `FS_FLOOR` entries, seven of them from step 1.
+  `FS_FLOOR` entries, nine of them from steps 1 to 3.
 - **Each call:** a `std:wasm` call is one floor call plus a cell read. Each side of the hop polls
   its queue, yielding its core, for an adaptive window of at most `HANDOFF_SPIN_US` before it
   sleeps: a row that follows the previous one within that window costs no thread wake on either
@@ -297,6 +313,13 @@ gate's own sample for a gated script and a corpus shard for a census.
 - **Reusing a slot after a drop:** rejected, because a stale handle would reach a newer guest.
 - **A `handle` error kind:** rejected, because using a dropped handle is a bug in the program, and
   STD2.4 keeps bugs out of error values.
+
+## Gaps
+
+- `wasm_embed.rs:bind_print_until_io_step2` links `print`'s rows and `__trap_flush__`, which a
+  module `vl build` writes still declares: a trap's reason streams through `__print_char__` to
+  the `trap`'s message, and a print answers `link` at its first call. [`io`](io.md)'s step 2
+  deletes the rows, and this arm with them.
 
 ## Open questions
 

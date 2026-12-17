@@ -684,19 +684,20 @@ temporary.
 
 ### script-stderr — how does a VL program say something that is not its output? — RULED, coordinator 2026-12-16
 
-Ruled by the coordinator (the owner may overrule): the stream form. `std:io` exports
-`type Stream = new i32` with the values `stdout` and `stderr`, and `write<T>(self: Stream, v: T)`
-and `writeLine<T>(self: Stream, v: T)`, called as `stderr.writeLine(x)`; the API's names were
-chosen by the coordinator. It replaces the line-only `eprint`. A
-value is rendered as an interpolation hole renders it, so there is no second formatting rule. It
-is a std export, not an ambient builtin, so the ambient set shrinks as M5.3 wants. Its writes
-are held in an IO window and sent as `__io_write__(stream, addr, len)`, one of three host-floor
-rows (with `__io_read__` and `__io_terminal__`) declared only by a program that imports
-`std:io`, so a program that never writes pays nothing
-([`io`](../architecture/proposals/io.md)). Its module is `std:io`, not
-`std:process`, because the use scan declares a std module's floor rows per imported module and
-`std:process`'s include spawning, which the plain JS loader cannot serve. The contract is
-[std.md STD3.6](../spec/std.md#std3-6). The full open entry, with the options weighed:
+Ruled by the coordinator (the owner may overrule): the stream form. `std:io` exports `type Stream =
+new i32` with the values `stdout` and `stderr`, and `write<T>(self: Stream, v: T)` and
+`writeLine<T>(self: Stream, v: T)`, called as `stderr.writeLine(x)`; the API's names were chosen by
+the coordinator. It replaces the line-only `eprint`. A value is rendered as an interpolation hole
+renders it, so there is no second formatting rule. It is a std export, not an ambient builtin, so
+the ambient set shrinks as M5.3 wants. Its writes are held in an IO window and sent as
+`__io_write__(stream, addr, len)`, one of three host-floor rows (with `__io_read__` and
+`__io_terminal__`) declared only by a program whose reachable code calls them, so a program that
+never writes pays nothing ([`io`](../architecture/proposals/io.md)). Its module is `std:io`, not
+`std:process`, because the streams, their window and stdin are one concern, and `std:process` also
+holds spawning, which the plain JS loader cannot serve (coordinator, 2026-12-17: the per-module
+floor premise was removed by D19705's per-export reachability; the placement stands on cohesion).
+The contract is [std.md STD3.6](../spec/std.md#std3-6).
+The full open entry, with the options weighed:
 [open-rulings.md at `867f3fb978dd`, line 685](https://github.com/voces/vl/blob/867f3fb978dd690ad7a212bd3cd1d15aa6f0c40b/docs/internals/open-rulings.md?plain=1#L685).
 
 ### fs-directory-mutation — may a VL program make, empty or remove a directory? — CLOSED as shipped, coordinator 2026-12-04
@@ -916,6 +917,16 @@ Full entry: [open-rulings.md at `0136e6f99b47`, line 1811](https://github.com/vo
 ### `-O`/`-O3` without `wasm-opt` — RULED 2026-08-03, shipped as #1339
 
 Full entry: [open-rulings.md at `0136e6f99b47`, line 1817](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L1817).
+
+### `lazy-dependency-check` — may the compiler skip checking code a program never reaches? — RULED 2026-12-17 by the owner: yes
+
+Ruled by the owner, given to the coordinator in its session: early "tree-shaking" before the check
+is wanted because it benefits every user. A function body nothing reaches need not be checked, and
+an imported module whose only users are unreached functions need not be loaded (module A defines
+`f1` and `f2`, `f1` alone imports B, a program using only `f2` ignores B). Illegal code in an
+unreached body passing the check is accepted. The reach must still over-approximate: anything the
+program can call, including a call the compiler chooses by type, is checked. Scope, the spec rule
+and the mechanism are the coordinator's to set (D19758, D19759).
 
 ### `getF32At(base, length, i)` — SHIPPED 2026-08-24; the standing recommendation against it rested on a premise that had since been refuted
 

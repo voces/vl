@@ -515,10 +515,11 @@ on separate runners, a stale shard table. Fix these first, because they cost no 
   `ci-native` 328, `filed witnesses` 205 and `distilled corpus` 96 CPU-s at the top.
 * **CI: the critical path behind `seed`.** After #5253 that is about 78 s, on the native
   shard that holds the GC headroom test.
-* **A `vl test` root splits past its line (coordinator ruling, 2026-12-04).** The `tests/vl` 55 and
+* **A `vl test` root splits past its line (coordinator ruling, 2026-12-04).** The `tests/vl` 81 and
   `tests/vl-opt` 70 CPU-s lines are split triggers, not caps: past one (or a standalone wall past
   ~60 s on the 4-core box) the root splits by subject into another root and `checks` step, in a PR
-  of its own.
+  of its own. The `tests/vl` line is 81 (coordinator ruling, 2026-12-16): its 55 was read on local
+  runs that compiled the seed cold, which CI never pays, and #13255 measures CI's cost.
 * **The repo's own scripts and ratchets are `tests/vl-scripts` (coordinator ruled, 2026-12-04).**
   `tests/vl` passed its 55 CPU-s line on a quiet reading, so it split by subject: the suites of
   `scripts/` tools and ratchets (the Python ports, the lint and phase-state ratchets, the queue,

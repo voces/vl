@@ -49,6 +49,19 @@ after `--wat` (a broken module is the one worth disassembling), and leaves the f
 the exit code is the signal, not a missing file. `--no-validate` turns the check off. The
 opt-out is an exact-string match, so a misspelled flag still validates.
 
+## `vl check --codegen`
+
+`vl check` type-checks and lints; it generates no code unless asked. `--codegen` also runs the
+emitter and hands the module to the engine's validator, so a clean check promises the program
+loads. Checking one file with the compile cache on, the validated module is stored where
+`vl run` and `vl build` of that file look, so the next run or build of the unchanged program is a
+cache hit. Any flag but `--concise` and `--severity=` (`--compiler` included) stores nothing for
+them.
+
+> Why opt-in (owner ruling, 2026-12-16): every emit refusal is an open row, so what a codegen
+> check catches beyond `vl check` should shrink to compiler bugs, which the corpus and CI test;
+> a default check 1.4 to 3.5 times slower does not pay for that.
+
 ## Exit codes
 
 | code | meaning |

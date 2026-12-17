@@ -235,13 +235,22 @@ check, and errors are not ([diagnostics.md §D4.2](diagnostics.md#d4-2)).
 <a id="std2-7"></a>**STD2.7** A std module that reaches the host beyond `std:io` needs a host that provides it.
 `vl run` and `vl test` provide every std module, and `vl run --engine=node|bun|deno` (or `js`)
 every one but `std:wasm` ([STD3.8](#std3-8)). The JavaScript loader provides `std:io`, `std:time` and `std:random`, and
-refuses `std:fs`, `std:process`, `std:env`, `std:args` and `std:wasm`. A host refuses a program
-that imports a module it does not provide when the program loads, naming the module: loaded by the
-JavaScript loader, a program that imports `std:fs` is refused, naming `std:fs`.
+refuses `std:fs`, `std:process`, `std:env`, `std:args` and `std:wasm`. A program needs a module
+from the host when code it can reach calls into that module's host functions; one that imports a
+module only for a type, or only for exports that reach no host function, needs nothing from the
+host for it. Code a program can reach is at most its top-level statements, its exports and every
+function they call; a compiler may leave out code it proves never runs, and a later compiler never
+leaves out less. A host
+refuses a program that needs a module it does not provide when the program loads, naming the
+module: loaded by the JavaScript loader, a program that calls `readTextFile` from `std:fs` is
+refused, naming `std:fs`.
 
 > Why: A program that needs a file system or a process can do nothing useful without one, and a
 > refusal before it runs names the module the program asked for, not a host import it never
-> wrote.
+> wrote. A program that calls none of a module's host functions runs on any host, and declaring
+> only what it can call keeps its module small and its host requirements exact, as Zig analyses
+> only the declarations a program uses and TypeScript drops a type-only import. The reachable set
+> may only shrink, so a program that loads on a host keeps loading there.
 
 ## <a id="std3"></a>STD3. The modules
 
@@ -276,7 +285,7 @@ marked *(type)* is a type; *(re)* means the module re-exports it from the module
 | `std:time` | the host's wall clock and monotonic clock | `now`; `nowMillis`, `monotonicNanos` *(host imports)*; `Instant`, `Duration` *(re, std:date)* |
 | `std:utf16` | strings as UTF-16 code units, and back | `Utf16Error` *(type)*, `utf16Length`, `encodeUtf16`, `decodeUtf16`, `decodeUtf16Lossy` |
 | `std:utf8` | strings as UTF-8 bytes, and back | `Utf8Error` *(type)*, `utf8Length`, `encodeUtf8`, `decodeUtf8`, `decodeUtf8At`, `decodeUtf8Lossy` |
-| `std:wasm` | a WebAssembly module loaded into this program ([STD3.8](#std3-8)) | `WasmModule`, `WasmInstance`, `WasmImportKind`, `WasmErrorKind`, `WasmError` *(types)*; `compileWasm`, `instantiateWasm`, `callWasm`, `callWasmVoid`, `pushWasmCodePoints`, `readWasmBytes`, `dropWasm` |
+| `std:wasm` | a WebAssembly module loaded into this program ([STD3.8](#std3-8)) | `WasmModule`, `WasmInstance`, `WasmImportKind`, `WasmErrorKind`, `WasmError` *(types)*; `compileWasm`, `instantiateWasm`, `callWasm`, `callWasmVoid`, `pushWasmCodePoints`, `readWasmBytes`, `readWasmGlobal`, `wasmStdout`, `dropWasm` |
 
 <a id="std3-1"></a>**STD3.1** Two std modules may export functions of one name when their first parameters are
 disjoint. A program may import both, and a method call picks by the receiver.
@@ -559,19 +568,26 @@ const t: string = stdin.readLine() // refused: `t`: expected string, got string 
 <a id="std3-8"></a>**STD3.8** `std:wasm` loads a WebAssembly module into the running program and calls its
 exports. `compileWasm(bytes)` validates and compiles a module. `instantiateWasm(m, kind)` makes
 an instance with its own state and runs its start function, with its imports bound as the kind
-says: `"none"`, or **[planned]** `"recorder"` or `"program"`. A trap in the start function
-answers `trap`; no instance is made, and what it wrote to standard output is lost.
-`callWasm(i, name, args)` calls an export that takes only `i32`s and answers one `i32`;
-`callWasmVoid` calls one that answers nothing. `pushWasmCodePoints(i, name, text)` calls a
-one-`i32` export once per code point of `text`. `readWasmBytes(i, len, at, args)` collects the
-bytes that a length export and a per-byte export hand out. **[planned]** `wasmGlobal(i, name)`
-reads an `i32` or `i64` exported global. A guest's failure is a `WasmError` whose `kind` says
-which: `compile`, `link`, `trap`, `export` or `value` ([STD2.4](#std2-4)). A guest's trap is not a
-trap of the program ([diagnostics.md §D6.1](diagnostics.md#d6-1)), and the instance stays usable
-after it. `dropWasm(i)` frees an instance. Using a dropped or unknown handle is a bug in the
-program and traps. `vl run` and `vl test` provide the module, and `vl run --engine=node|bun|deno` (or
-`js`) and the JavaScript loader refuse a program that imports it ([STD2.7](#std2-7)). **[planned]** A `WasmModule` or
-`WasmInstance` is made only by `std:wasm`, and `7 as WasmInstance` outside it is refused.
+says: `"none"` binds nothing; `"program"` binds the guest's `std:io` streams: standard input is
+empty, standard output is kept, and standard error passes through to the program's; **[planned]**
+`"recorder"`. An import the kind does not bind answers `link`, naming it, at instantiation or, for
+one the kind links but refuses, at its first call. A trap in the start function answers `trap`;
+no instance is made, and what it wrote to standard output is lost. `callWasm(i, name, args)`
+calls an export that takes only `i32`s and answers one `i32`; `callWasmVoid` calls one that
+answers nothing. `pushWasmCodePoints(i, name, text)` calls a one-`i32` export once per code point
+of `text`. `readWasmBytes(i, len, at, args)` collects the bytes that a length export and a
+per-byte export hand out. `readWasmGlobal(i, name)` reads an `i32` or `i64` exported global as an
+`i64`. `wasmStdout(i)` answers the bytes a `"program"` instance wrote to standard output since it
+was made, its start function included, as written; on an instance of another kind it traps. A
+guest's failure is a `WasmError` whose `kind` says which: `compile`, `link`, `trap`, `export` or
+`value` ([STD2.4](#std2-4)). A guest's trap is not a trap of the program
+([diagnostics.md §D6.1](diagnostics.md#d6-1)): the reason a `"program"` guest gives is the `msg`,
+and is not written to the program's standard error. The instance stays usable after it.
+`dropWasm(i)` frees an instance. Using a dropped or unknown handle is a bug in the program and
+traps. `vl run` and `vl test` provide the module, and `vl run --engine=node|bun|deno` (or `js`)
+and the JavaScript loader refuse a program that calls into it ([STD2.7](#std2-7)). **[planned]** A
+`WasmModule` or `WasmInstance` is made only by `std:wasm`, and `7 as WasmInstance` outside it is
+refused.
 
 ```vl
 import { WasmError, callWasm, compileWasm, instantiateWasm } from "std:wasm"
@@ -600,6 +616,45 @@ if bad is WasmError { print(bad.kind) } // prints compile
 ```
 
 ```vl
+import {
+  WasmError,
+  compileWasm,
+  instantiateWasm,
+  readWasmGlobal,
+  wasmStdout,
+} from "std:wasm"
+
+// A guest whose start function writes "hi\n" to standard output, with an exported `i64` global:
+// (module (import "imports" "__io_write__" (func $w (param i32 i32 i32) (result i32)))
+//   (memory (export "memory") 1) (data (i32.const 0) "hi\n")
+//   (global (export "count") i64 (i64.const 7))
+//   (func $s (drop (call $w (i32.const 1) (i32.const 0) (i32.const 3)))) (start $s))
+const bytes: u8[] = [
+  0, 97, 115, 109, 1, 0, 0, 0, 1, 11, 2, 96, 3, 127, 127, 127, 1, 127, 96, 0, 0,
+  2, 24, 1, 7, 105, 109, 112, 111, 114, 116, 115, 12, 95, 95, 105, 111, 95, 119,
+  114, 105, 116, 101, 95, 95, 0, 0, 3, 2, 1, 1, 5, 3, 1, 0, 1, 6, 6, 1, 126, 0,
+  66, 7, 11, 7, 18, 2, 6, 109, 101, 109, 111, 114, 121, 2, 0, 5, 99, 111, 117,
+  110, 116, 3, 0, 8, 1, 1, 10, 13, 1, 11, 0, 65, 1, 65, 0, 65, 3, 16, 0, 26, 11,
+  11, 9, 1, 0, 65, 0, 11, 3, 104, 105, 10,
+]
+const m = compileWasm(bytes)
+if m is WasmError {
+  print(m.msg)
+} else {
+  const i = m.instantiateWasm("program")
+  if i is WasmError {
+    print(i.msg)
+  } else {
+    print(i.wasmStdout().length) // prints 3
+    const c = i.readWasmGlobal("count")
+    if c is WasmError { print(c.msg) } else { print(c) } // prints 7
+  }
+  const n = m.instantiateWasm("none")
+  if n is WasmError { print(n.kind) } // prints link
+}
+```
+
+```vl
 import { WasmInstance, callWasm } from "std:wasm"
 
 function answer(i: WasmInstance): i32 {
@@ -607,15 +662,19 @@ function answer(i: WasmInstance): i32 {
 }
 ```
 
-> Status: `WasmImportKind` is `"none"` alone and `wasmGlobal` is not exported yet; the planned
-> kinds and the global read land with the instruments that need them (D19612). A forged handle is
-> admitted today, as a forged `Stream` is (D19671).
+> Status: `"recorder"` is not in `WasmImportKind` yet (D19612). Until `print` is removed
+> (the `io` design's step 2), a module `vl build` writes still imports
+> `print`'s rows; `"program"` links them so the module links, a guest's `print` answers `link` at
+> its first call, not at instantiation, and a guest's `__trap__` reason reaches the `msg` through
+> them. A forged handle is admitted today, as a forged `Stream` is (D19671).
 
 > Why: The compiler's own tools drive the seed through its exports, and a guest's failure is a
 > value, one-way for an instance that stays usable after a trap, because a tool that drives a
 > compiler over a corpus records a trap and goes on. `pushWasmCodePoints`, `readWasmBytes` and
 > "program" do what `callWasm` and `runProgram` cannot do in one step: move a whole text or
-> module across, and read a built program's globals after its run. A trap in a start function
+> module across, and read a built program's globals after its run. A "program" guest's empty
+> standard input and its standard output kept from its start function on are one-way: a guest
+> that reads input, or a caller that drains output as it comes, needs a kind of its own. A trap in a start function
 > loses the instance, as it does under `vl run`, because deferring the start would add a second
 > producer of the loader's start rewrite (if it is ever deferred, the emitter writes the body as
 > an export).

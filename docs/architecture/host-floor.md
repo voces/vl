@@ -16,7 +16,10 @@ does not serve, naming the module the row's prefix names. A row's prefix names i
 
 **One producer.** `FS_FLOOR` is the table. The checker and emitter read it through the
 `fsIntrinsic*` predicates; import indices are assigned over the slots a compile uses, so a row's
-position in the table is not part of any emitted module. `build.rs` reads the same table into
+position in the table is not part of any emitted module. A compile uses a slot when a call in
+code the reach keeps names it: `scanPrintUse` skips every node `reachFirstDeadAt` reports, so a
+program declares exactly the rows its reachable code calls, never a row of an imported module's
+unreached export ([STD2.7](../spec/std.md#std2-7)). `build.rs` reads the same table into
 `FLOOR_SIGS` for the native host.
 
 **The readers.** `HOST_FLOOR` in `scripts/vl-host/src/main.rs` (name, handler), the shim's
@@ -44,5 +47,5 @@ value the block cannot carry before the host sees it, so every host reads the sa
   hand-listed, so a new row can miss one. A host test that runs every row's std export on each
   engine would close it.
 - Child CPU time is unmeasured on the JS engines (`__proc_cpu__` answers -1, std's `null`).
-- Three `__wasm_*` rows are planned with `std:wasm`'s later steps
+- `__wasm_recorded__` is planned with `std:wasm`'s step 4
   ([`wasm-embed`](proposals/wasm-embed.md)).
