@@ -34,6 +34,7 @@ import {
   elabNestIsOpen,
   fnTagArmMemberOf,
   fnTagArmsAt,
+  fnTagMembers,
   fnTagSetOfTy,
 } from "./check_elab_cap"
 import { substTyDeep } from "./check_relate_core"
@@ -113,6 +114,8 @@ let feCalledP: {[i32]: boolean} = Map()
 let feCallsAt: {place: i32, call: i32, k: i32}[] = []
 // The called classes some call through which the check built no arm for every member of.
 let feClsUnarmed: {[i32]: boolean} = Map()
+// The called classes some call through which names a member outside the class: a class defect.
+let feClsOutside: i32[] = []
 // Why each place, union root and class is external, for the census.
 let feExtWhy: {[i32]: string} = Map()
 let feExtWhyRoot: {[i32]: string} = Map()
@@ -158,6 +161,7 @@ export function fnrepEarlyReset() {
   feCalledP = Map()
   feCallsAt = []
   feClsUnarmed = Map()
+  feClsOutside = []
   feExtWhy = Map()
   feExtWhyRoot = Map()
   feClsWhy = Map()
@@ -224,6 +228,9 @@ function earlyClosureWhy(k: i32, i: i32): string {
   if c < 0 { return "no-class" }
   const w = feClsWhy[c] ?? ""
   if w != "" { return w }
+  if (feClsCalled[c] ?? false) && i32ListHas(feClsOutside, c) {
+    return "callee-outside-class"
+  }
   if (feClsCalled[c] ?? false) && (feClsUnarmed[c] ?? false) {
     return "called-unarmed"
   }
@@ -438,9 +445,9 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
   // deletes (D19782).
   for ca in feCallsAt {
     for cc in feRootCls[pcFind(fePc, ca.place)] ?? [] {
-      if !earlyArmsCover(ca.call, ca.k, clsMembers(cc)) {
-        feClsUnarmed[cc] = true
-      }
+      const cov = earlyArmsCover(ca.call, ca.k, clsMembers(cc))
+      if cov != 0 { feClsUnarmed[cc] = true }
+      if cov == 2 && !i32ListHas(feClsOutside, cc) { feClsOutside.push(cc) }
     }
   }
   // Every class of a union some place of which is called through is called.
@@ -613,24 +620,35 @@ function earlyCaptured(d: i32): boolean {
   return feFrameDecl >= 0 && d >= 0 && elabEnclOf(d) != feFrameDecl
 }
 
-// Whether call `c` in frame `k` dispatches over an arm the check built for each of `members`: the
-// arms of the set its callee holds at `k`.
-function earlyArmsCover(c: i32, k: i32, members: i32[]): boolean {
+// How call `c` in frame `k` covers class members `members`: 0 where the check built an arm for
+// each member of the set its callee holds at `k` and that set is within the class, 1 where an arm
+// is missing (or no set is known), 2 where the set names a member outside the class.
+function earlyArmsCover(c: i32, k: i32, members: i32[]): i32 {
   const cn = if c >= 0 && c < P.nodes.length { nodeAt(c) } else { null }
-  if !(cn is Call) { return false }
+  if !(cn is Call) { return 1 }
   const ct = elabTplTyOf(parenPeelIx(cn.callFn))
   const s = fnTagSetOfTy(if k >= 0 { elabSubstOpen(ct, k) } else { ct })
-  if s < 0 { return false }
-  const arms = fnTagArmsAt(c, s)
+  if s < 0 { return 1 }
   const armed: i32[] = []
-  for a in arms {
+  for a in fnTagArmsAt(c, s) {
     const d = fnTagArmMemberOf(a)
     if d >= 0 { armed.push(elabSrcDecl(d)) }
   }
-  for m in members {
-    if !i32ListHas(armed, elabSrcDecl(m)) { return false }
+  const want = fnTagMembers(s)
+  if want.length == 0 || members.length == 0 { return 1 }
+  for m in want {
+    if !i32ListHas(armed, elabSrcDecl(m)) { return 1 }
   }
-  return members.length > 0
+  const cls: i32[] = []
+  for cm in members { cls.push(elabSrcDecl(cm)) }
+  for m in want {
+    if !i32ListHas(cls, elabSrcDecl(m)) { return 2 }
+  }
+  // A narrower set is the call's id numbering over the class: the members-differ readers'.
+  if want.length < members.length {
+    feWhy.push("fnrep early members-differ call")
+  }
+  return 0
 }
 
 // Whether node `x`'s type in frame `k` is a set of functions. An unannotated `let` holding a
