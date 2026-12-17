@@ -194,6 +194,7 @@ import {
   adoptLeave,
   adoptOwnTy,
   adoptOwnTyHook,
+  adoptUnrecorded,
   coerceRecordOpen,
   elabCapLive,
   elabCapTy,
@@ -649,7 +650,12 @@ import {
 } from "./check_type_shape"
 import { objSigSame } from "./check_union_arm_msgs"
 import { mkJoinUnionTy, mkUnionTy } from "./check_union_mint"
-import { jtSettle } from "./check_jt_state"
+import {
+  adoptSumDropUp,
+  jtLinkedJoin,
+  jtSettle,
+  repAdoptSum,
+} from "./check_jt_state"
 import {
   jtAtomInstall,
   jtDeliverInstall,
@@ -11866,8 +11872,16 @@ function repStamp(ix: i32, t: i32): i32 {
   }
   if templateMuted { return 1 }
   while nodeRepTyIx.length <= ix { nodeRepTyIx.push(-1) }
+  stampMoved(ix, nodeRepTyIx[ix], t)
   nodeRepTyIx[ix] = t
   return 1
+}
+
+// Before node `ix`'s stamp moves from `was` to `t`: a change drops the adoption summary of each
+// join it is delivered through, as a type write does; a restamp at the same type drops none.
+function stampMoved(ix: i32, was: i32, t: i32): i32 {
+  if was == t || was >= 0 && tySame(was, t) { return 0 }
+  return adoptSumDropUp(ix)
 }
 
 // Records `t` as the type node `ix` is built at by making it the node's type, marked built at its
@@ -11895,6 +11909,7 @@ function builtTyStamp(ix: i32, t: i32): i32 {
     )
   }
   nodeBuiltAtDst[ix] = true
+  stampMoved(ix, was, t)
   nodeBuiltTy[ix] = t
   nodeTySetGrow(ix, t)
   return 1
@@ -12557,18 +12572,28 @@ function adoptWalk(srcExpr: i32, dstTy: i32) {
       // join has not yet settled is built there too, not at the union's first list member.
       const va = if d is TyUnion { valueListArmOf(adoptOwnTy(srcExpr), dtix) } else { -1 }
       const at = if va >= 0 { va } else { dtix }
-      let any = 0
-      for l in valueTailLeaves(srcExpr) {
-        if l != srcExpr { any = any | recordRepTyAdopt(l, at) }
+      const w: AdoptTail = {
+        atAt: at,
+        atDst: dstTy,
+        atSum: !(d is TyUnion)
+          && !elabCapLive()
+          && !adoptEvalOn
+          && !adoptUnrecorded()
+          && jtTermOk(at),
+        atSpine: [],
+        atBare: [],
       }
+      const any = adoptTailAt(srcExpr, w)
       // A list join is stamped at the destination as delivered, whose `null` an arm may yield.
       if any != 0 && d is TyObj { adoptStamp(srcExpr, dtix) }
       if any != 0 && d is TyArray {
-        // Each join on the spine yields the same value, so each is built there too.
-        const spine: i32[] = []
-        const leaves: i32[] = []
-        valueTailSplit(srcExpr, spine, leaves)
-        for j in spine { adoptStamp(j, dstTy) }
+        // Each join on the spine yields the same value, so each is built there too; a join whose
+        // summary stamped no value stamped no spine either.
+        for j in w.atBare {
+          const leaves: i32[] = []
+          valueTailSplit(j, w.atSpine, leaves)
+        }
+        for j in w.atSpine { adoptStamp(j, dstTy) }
         adoptStamp(srcExpr, dstTy)
       }
       return any
@@ -12615,6 +12640,54 @@ function adoptWalk(srcExpr: i32, dstTy: i32) {
     StrLit | CharLit | BoolLit | Member | OptMember | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Program | FieldDef | TypeDecl | FieldInit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | ImportDecl | Spread | LoopVar | ShapeForm => {}
   }
   return 0
+}
+
+// A join adoption's walk (`adoptTailAt`): the type its values take, the destination asked,
+// whether an inner join's summary (`repAdoptSum`) may stand for its tail, the `if`s and
+// `match`es walked, and the inner joins passed over whose summary stamped no value.
+type AdoptTail = {
+  atAt: i32,
+  atDst: i32,
+  atSum: boolean,
+  atSpine: i32[],
+  atBare: i32[],
+}
+
+// Adopts each value of join `x`'s direct tail (`joinTail`) at `w.atAt`, an inner join through its
+// summary where one stands at the walk's types, else through its own tail, which then keeps one.
+// Each `if` and `match` walked goes to `w.atSpine`, in the flat walk's order. 1 where it stamped.
+function adoptTailAt(x: i32, w: AdoptTail): i32 {
+  const ents: i32[] = []
+  const kinds: i32[] = []
+  joinTail(x, false, ents, kinds, null)
+  if !(nodeAt(x) is Block) { w.atSpine.push(x) }
+  let any = 0
+  let i = 0
+  while i < ents.length {
+    const e = ents[i]
+    if kinds[i] == JT_LEAF {
+      if e != x { any = any | recordRepTyAdopt(e, w.atAt) }
+    } else if kinds[i] == JT_JOIN {
+      const s = if w.atSum { repAdoptSum.get(e) ?? null } else { null }
+      if s != null
+        && s[0] == w.atAt
+        && s[1] == w.atDst
+        && s[2] == arenaEpochNow() {
+        if s[3] == 0 { w.atBare.push(e) }
+        any = any | s[3]
+      } else {
+        const a = adoptTailAt(e, w)
+        if w.atSum && jtLinkedJoin(e) {
+          repAdoptSum[e] = [w.atAt, w.atDst, arenaEpochNow(), a]
+        }
+        any = any | a
+      }
+    } else {
+      w.atSpine.push(e)
+    }
+    i = i + 1
+  }
+  return any
 }
 
 // Whether call `c`, delivered at `dst`, is built there: its callee is an un-annotated, non-generic

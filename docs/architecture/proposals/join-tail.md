@@ -4,10 +4,11 @@
 
 **Status:** partial. Built for a delivery at a closed type that is no union
 (`compiler/check_join_tail.vl`, state in `compiler/check_jt_state.vl`), for the literal walkers'
-summaries and for emit's per-join tail answers; the steps left are under
-[How it would be built](#how-it-would-be-built). One reader is not settled yet: a literal a call
-builds in its callee (`callBuildsRetLits`) is stamped at the call's fold, and a check-time reader
-of that literal settles the literal, not the call; it is settled by the check's end (`jtDone`).
+summaries, for a record or list adoption's walk and for emit's per-join tail answers; the steps left
+are under [How it would be built](#how-it-would-be-built). One reader is not settled yet: a literal
+a call builds in its callee (`callBuildsRetLits`) is stamped at the call's fold, and a check-time
+reader of that literal settles the literal, not the call; it is settled by the check's end
+(`jtDone`).
 
 **Spec:** none new. The delivered value is unchanged; this is the checker's cost and the shape of
 the facts it records about a join's leaves.
@@ -45,7 +46,7 @@ deliver the leaf. No leaf keeps its own copy of a fact a join recorded.
   between a leaf and its joins are structural; no gate decides them. The other links a value passes
   through, a loop's `break` values (`lpExitsOf`), a `??` left operand that folds to the left
   (`coalFoldsToLeft`) and an optional read's parts (`optReadParts`), are added by `jtLink` and
-  `compiler/check_unconsumed.vl:joinBankTail` today, not by `joinTail` (step 6).
+  `compiler/check_unconsumed.vl:joinBankTail` today, not by `joinTail` (step 5).
 - **Join terms**: each join records one term per fact at its own type, under the gates today's
   stamp applies (`litPinN`, `stampsStand`, `templateMuted`, `elabCapLive`, `stampsHeld`). A link
   with no recorded term is skipped by readers. An `else if` link records its own type, which
@@ -68,36 +69,51 @@ deliver the leaf. No leaf keeps its own copy of a fact a join recorded.
 - **Summaries**, each keyed by the arena epoch it was computed at, so a rewrite of the arena
   invalidates it: `numAdoptSum[j] = [t, epoch]`, join `j`'s tail adopted with every value and inner
   join at `t`, stored only on a join whose tail is linked (`jtLinkedJoin`), and read by an enclosing
-  join's `numLitAdoptJoin` in place of `j`'s tail; `vloJoin[j]`, `valueLitState` of a join or
-  `else if` link, read by an enclosing join and by each link of a chain in place of its tail;
-  its walk (`joinTailKnown`) does not expand a link that holds one, so a chain costs one walk.
+  join's `numLitAdoptJoin` in place of `j`'s tail; `vloJoin[j]`, `valueLitState` of a join or `else
+  if` link, read by an enclosing join and by each link of a chain in place of its tail; its walk
+  (`joinTailKnown`) does not expand a link that holds one, so a chain costs one walk.
   `valueLitState` also reads the binding in scope for a name leaf (`lbiBindTop`), the module scan
-  and a call's operator row. The epoch is the whole key on the condition that each is fixed for a
-  node within a round: a caller asks about a join only from the walk that holds the join's scope.
-  Emit's per-`if` summaries, `compiler/emit_plan_if_tail.vl:ifTailIsValue` (with the else-less
-  then arm's and the all-member-values answers beside it) and `ifChainAllBareNull`, are read by an
+  and a call's operator row. `repAdoptSum[j] = [t, d, epoch, any]`, join `j`'s tail adopted by a
+  record or list adoption (`adoptWalk`) with each value at `t` for destination `d`, and whether a
+  value took a stamp, which says the walk that stored it stamped `j`'s spine too where `d` is a
+  list; it is stored and read only at a closed type that is no union (`jtTermOk`), on a linked join,
+  in the program's own recorded check (not under `adoptUnrecorded`, where the walk writes no
+  stamp), and dropped with `numAdoptSum`. `repAdoptSum` stands only while the walk that stored it
+  was the last write to each leaf's stamp: a stamp write that changes a linked node's stamp drops
+  it as a type write does. A hit skips each leaf's `ctxTyStamp`, the adoption-log entries the leaf
+  would add and `heldListElemAdopt`. That is sound because the enclosing join's own `ctxTyStamp`
+  still records its term, which each leaf folds with its destination and delivery steps; the log
+  keeps the last entry per leaf and kind, and no whole-log reader depends on the count
+  (`adoptTermsOf` groups the last entry per leaf and kind, `ftDeliveriesNew` asks only whether a
+  call has an `ADOPT_CALL` entry); and `heldListElemAdopt` rewrites a fresh `const`'s list, read
+  nowhere but at the leaf, at the type the stored walk wrote. The epoch is the whole key on the condition that each is fixed for
+  a node within a round: a caller asks about a join only from the walk that holds the join's scope.
+  Emit's per-`if` summaries, `compiler/emit_plan_if_tail.vl:ifTailIsValue` (with the else-less then
+  arm's and the all-member-values answers beside it) and `ifChainAllBareNull`, are read by an
   enclosing `if`'s walk in place of the inner one's. Their key is the `if`; the instance asked
   (`fnIx`, `ifTailIsValue` only); the node-type frame read (`nodeTyFrameNow`), since frames share
-  nodes such as a lambda body cloned per generic instance; the pass (`emitPassGen`);
-  `tyEmitEpoch`; `arenaEpochNow`; `arenaRefWritesNow`; and `nodeTyWrites`. They are served only
-  once emit reaches `arenaFinal`, because before it a pass may rewrite an arm in place without a
-  reported edit; until then each call walks the tail.
-  Emit's per-join record bases (`joinRecordBases`, `compiler/emit_plan_if_tail.vl`), the records
-  an `if` or `match`'s leaves are typed, one per class of `tyEqSealed`, are read by an enclosing
-  join in place of the inner tail, and `initJoinsWiderRecord` asks them for a join or a list
-  literal's elements. Their key is the `if`'s without the instance: the answer reads node
-  types only, and the frame (`nodeTyFrameNow`) fixes the instance they are read under. Before `arenaFinal` they are
-  kept only in a memo the caller holds (`JrbMemo`): `collectAnnShapes` holds one across its walk
-  of the arena, which appends annotations and rows but rewrites no join's tail.
+  nodes such as a lambda body cloned per generic instance; the pass (`emitPassGen`); `tyEmitEpoch`;
+  `arenaEpochNow`; `arenaRefWritesNow`; and `nodeTyWrites`. They are served only once emit reaches
+  `arenaFinal`, because before it a pass may rewrite an arm in place without a reported edit; until
+  then each call walks the tail. Emit's per-join record bases (`joinRecordBases`,
+  `compiler/emit_plan_if_tail.vl`), the records an `if` or `match`'s leaves are typed, one per class
+  of `tyEqSealed`, are read by an enclosing join in place of the inner tail, and
+  `initJoinsWiderRecord` asks them for a join or a list literal's elements, `fnRetJoinsWiderRecord`
+  for each `return`'s value. Their key is the `if`'s without the instance: the answer reads node
+  types only, and the frame (`nodeTyFrameNow`) fixes the instance they are read under. Before
+  `arenaFinal` they are kept only in a memo the caller holds (`JrbMemo`): `collectAnnShapes` holds
+  one across its walk of the arena, which appends annotations and rows but rewrites no join's tail.
 - **The type-write hook** (`nodeTyWriteHookInstall`, `compiler/check_node_tys.vl`): before a column
   write changes node `x`'s type, `x` folds its pending terms at the old type and every join it is
-  linked under drops its `numAdoptSum`. It walks `x`'s links to the outermost join, O(depth).
-- **Links and the arena**: links, terms and `numAdoptSum` are per check round (`jtReset`). After
-  a rewrite of the arena (`arenaEpochNow` moved), the next delivery or read folds every linked
-  node and drops the links (`jtSync`), since a rewrite may move a node out of its join's tail; the
-  next delivery links again, and a candidate read of a join whose link was dropped reads its own
-  tail (`jtCandsInto`). A fold after the rewrite re-stamps the atom source from the node now in
-  the slot, which is the node emit reads.
+  linked under drops its `numAdoptSum` and `repAdoptSum` (`adoptSumDropUp`). A stamp write
+  (`repStamp`, `builtTyStamp`, through `stampMoved`) that changes `x`'s stamp drops the same; a
+  restamp at the same type drops none. It walks `x`'s links to the outermost join, O(depth).
+- **Links and the arena**: links, terms, `numAdoptSum` and `repAdoptSum` are per check round
+  (`jtReset`). After a rewrite of the arena (`arenaEpochNow` moved), the next delivery or read folds
+  every linked node and drops the links (`jtSync`), since a rewrite may move a node out of its
+  join's tail; the next delivery links again, and a candidate read of a join whose link was dropped
+  reads its own tail (`jtCandsInto`). A fold after the rewrite re-stamps the atom source from the
+  node now in the slot, which is the node emit reads.
 - **Entry points**: `compiler/check_fit_rules.vl:recordLeafCtxTy` links a join's tail and records
   the term (`joinTermAt`) where `jtTermOk`; `compiler/check_join_tail.vl:jtTermWrite` is the
   per-term step, and `jtTermOk` is exactly its domain, which `ctxTyStampOne` writes through too;
@@ -107,10 +123,12 @@ deliver the leaf. No leaf keeps its own copy of a fact a join recorded.
   built readers of `compiler/check_core_state.vl`), and `jtDeliveriesSettle` folds every node
   before a reader of the whole log (`ftDeliveriesNew`, `adoptTermsOf`);
   `compiler/check_num_adopt.vl:numLitAdoptJoin` links a join it adopts and reads and stores
-  `numAdoptSum`; `compiler/check_nj_join.vl:valueLitState` reads and stores
+  `numAdoptSum`; `compiler/check_fit_rules.vl:adoptTailAt`, `adoptWalk`'s walk of a join, reads
+  and stores `repAdoptSum`; `compiler/check_nj_join.vl:valueLitState` reads and stores
   `vloJoin`; `compiler/check_pins.vl:checkProgram` folds what is left (`jtSettleAll`);
   `compiler/emit_plan_if_tail.vl:ifTailIsValue` and `ifChainAllBareNull` read and store emit's
-  per-`if` summaries, and `initJoinsWiderRecord` its per-join record bases.
+  per-`if` summaries, and `initJoinsWiderRecord` and `fnRetJoinsWiderRecord` its per-join record
+  bases.
 
 The per-leaf facts, each one producer:
 
@@ -167,27 +185,27 @@ is taken before the check's builds commit (`jtDone`, then `nodeBuiltCommit`).
 4. **Box, open and hole destinations.** A delivery at a union, an open type or a hole still stamps
    each node of the flat tail (`recordLeafCtxTy` outside `jtTermOk`), and `numInnerJoinsAt` still
    recurses through every inner join per union join: these become terms on the box write log.
-5. **The remaining tail walkers.** `compiler/check_elab_cap.vl:fnTagJoinKids` and
-   `elabRetLeavesOf`, `compiler/check_expected.vl:seedCallDstLeaves`,
-   `compiler/check_leaf_steps.vl:ljwTailSplit`, `compiler/check_num_lit_state.vl:cexWideConstNote`,
-   and `compiler/check_relate_core.vl:cexJoinMisfit`, `joinLitsFitAt` and `holeRetLeaves` walk the
-   tail with `tailPushIfArms`, `tailPushMatchArms` and `tailPushBlockTail`; each composes
-   `joinTail` or reads a summary. `adoptWalk`'s join arm walks the flat tail at each join it adopts,
-   and `compiler/emit_join_records.vl:fnRetJoinsWiderRecord` walks each return's flat tail where it
-   could read `joinRecordBases`.
-6. **Every link in `joinTail`.** `joinTail` takes in a loop's `break` values, a `??` left
+5. **Every link in `joinTail`.** `joinTail` takes in a loop's `break` values, a `??` left
    operand that folds to the left and an optional read's parts, which `jtLink` and
    `joinBankTail` add by hand today.
-7. **The residue on a nest of `return`s.** Three walks stay above linear there:
+6. **The residue on a nest of `return`s.** Three walks stay above linear there:
    `compiler/check_join_tail.vl:jtFold`'s chain read (`jtUp`) per folded node,
    `compiler/check_node_rules.vl:checkIfTail`'s exit answer for each link's else arm, and
    `compiler/check_elab_cap.vl:fnTagJoinCountNote`'s leaf count of each tail. Each reads a
    per-join answer in place of the walk.
+7. **The residue on a value nest.** Four walks stay above linear: each arm's delivery of every
+   candidate under its inner joins (`compiler/check_fit_rules.vl:adoptArmLeaves`, its
+   `litAtDstStorage` per candidate), the candidate walk of a join whose tail is not linked, as at
+   a generic or hole destination (`compiler/check_join_tail.vl:jtTailCands`), an arm's layout
+   test (`compiler/check_node_rules.vl:ifArmDropsLayout`, a flat walk per `if`), and the literal
+   test of each join delivered at a hole (`compiler/check_fit_rules.vl:litLeavesCtxAtHole`'s
+   `joinEndsInLit`). Each reads a per-join answer in place of the walk.
 
 ## Summary contents
 
 Each literal walker keeps its own summary, because each answers a different question of the same
-tail: `numAdoptSum` holds the type the tail was adopted at, `vloJoin` whether every value adapts,
+tail: `numAdoptSum` holds the type the tail was adopted at, `repAdoptSum` the type and destination
+a record or list adoption delivered it at, `vloJoin` whether every value adapts,
 the candidates which leaves a delivery treats as more than a scalar, and `slJoinTexts` the distinct
 string-literal texts a join with no destination yields. One record would hold
 fields each reader ignores and invalidate on the union of their causes.
