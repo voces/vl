@@ -17,7 +17,8 @@ import {
   trapReasonReserve,
 } from "./trap_flush"
 import { genericAliasFeOf, genericAliasNote } from "./generic_alias"
-import { tplIntHoleArg, tplIntoDecl } from "./tpl_hole"
+import { tplIntHoleArg, tplIntoDecl, tplIntoSlot } from "./tpl_hole"
+import { irNamedSlots } from "./ir_callgraph"
 import { elabSlotRefusedKey } from "./emit_elab"
 import { refusedInstBody } from "./trap_build"
 import { fnrepLeafIdAt } from "./fnrep_decided"
@@ -130,6 +131,7 @@ import {
   irPrebuildStart,
   irRebuildBegin,
   irRebuildEnd,
+  irKeptOf,
   irRebuildLost,
   irShadowBegin,
   irStartKept,
@@ -572,7 +574,9 @@ import {
   fnIdxEnd,
   fnIndexBySid,
   fnIsDead,
+  fnIsUnbuilt,
   fnLiveSet,
+  fnUnbuiltSet,
   fnMemAddrFoldCount,
   fnNestUsed,
   fnParent,
@@ -3386,7 +3390,7 @@ function nameUserFns(n: i32) {
   let fi = 0
   while fi < n {
     const fn = nodeAt(fnStmts[fi])
-    if fn is FuncDecl && !fnIsDead(fi) {
+    if fn is FuncDecl && !fnIsDead(fi) && !fnIsUnbuilt(fi) {
       wULEB(fnIdx(fi))
       wName(fnSymName(fi))
     }
@@ -8060,7 +8064,7 @@ function elemRunEnd(s: i32, n: i32): i32 {
     // A removed function has no index to fill its entry with, so no run crosses one (D18233).
     let g = e
     while g < nxt {
-      if fnIsDead(g) { return e }
+      if fnIsDead(g) || fnIsUnbuilt(g) { return e }
       g = g + 1
     }
     e = nxt + 1
@@ -8096,15 +8100,86 @@ function prebuildFns(n: i32) {
   }
   instSlotTable(n)
   instShadowTables(n)
-  let ci = 0
-  while ci < n {
-    if !refusedSlotBuild(ci) { prebuildSlot(fnStmts[ci], ci) }
-    ci = ci + 1
+  // Built reach: a slot is built only when a root or a built body names it (`built-reach`),
+  // in index order, again until nothing new is named.
+  const want = if gInstShadow == 0 { builtReachRoots(n) } else { filledFlags(n, true) }
+  const built = filledFlags(n, false)
+  let more = true
+  while more {
+    more = false
+    let ci = 0
+    while ci < n {
+      if want[ci] && !built[ci] {
+        built[ci] = true
+        if !fnIsDead(ci) {
+          if !refusedSlotBuild(ci) { prebuildSlot(fnStmts[ci], ci) }
+          const f = irKeptOf(ci)
+          // A slot with no kept IR names what no enumeration knows: keep every slot.
+          const named = if f != null { irNamedSlots(f) } else { allSlots(n) }
+          for s in named {
+            if s >= 0 && s < n && !want[s] {
+              want[s] = true
+              if s < ci { more = true }
+            }
+          }
+        }
+      }
+      ci = ci + 1
+    }
   }
+  const unbuilt = filledFlags(n, false)
+  for ci in 0 until n { unbuilt[ci] = !built[ci] && !fnIsDead(ci) }
+  fnUnbuiltSet(unbuilt)
   // No body has been emitted yet, so the cursor goes back to the program reset's -1.
   emitCurFnIx = -1
   emitCurFnPos = -1
   return 0
+}
+
+// `n` flags, each `v`.
+function filledFlags(n: i32, v: boolean): boolean[] {
+  const out: boolean[] = []
+  for _ in 0 until n { out.push(v) }
+  return out
+}
+
+// Every slot `0..n`.
+function allSlots(n: i32): i32[] {
+  const out: i32[] = []
+  for ci in 0 until n { out.push(ci) }
+  return out
+}
+
+// The built reach's roots among `n` slots: the export targets, the slots the start and global
+// statements name, the functions minted with no tree of their own, and the interpolation
+// renderer, which lowering names with no IR node (a carrier `built-reach` lists).
+function builtReachRoots(n: i32): boolean[] {
+  const live = filledFlags(n, false)
+  const byName: {[string]: i32[]} = Map()
+  const slotOf: {[i32]: i32} = Map()
+  for fe in 0 until n {
+    const d = fnStmts[fe]
+    slotOf[d] = fe
+    const fn = nodeAt(d)
+    if !(fn is FuncDecl) { return filledFlags(n, true) }
+    const k = dfeNameStem(fn.fnName)
+    if k != "" {
+      const have = byName[k] ?? []
+      have.push(fe)
+      byName[k] = have
+    }
+  }
+  const work: i32[] = []
+  for fe in 0 until n {
+    if reachFirstArmed() && !reachFirstSeen(fnStmts[fe]) { dfeReach(live, work, fe) }
+  }
+  if !reachFirstArmed() { return filledFlags(n, true) }
+  for x in exportTargetSlots() { dfeReach(live, work, x) }
+  for st in startStmts { dfeScan(st, -1, live, work, byName, slotOf) }
+  for st in globalStmts { dfeScan(st, -1, live, work, byName, slotOf) }
+  const r = tplIntoSlot()
+  if r >= 0 && r < n { live[r] = true }
+  return live
 }
 
 // A template slot standing for its one refused key (`elabSlotRefusedKey`) is built from a header
@@ -8148,13 +8223,30 @@ function prebuildClone(fnIx: i32, ci: i32) {
   return 0
 }
 
+// A rebuild that names a slot the built reach left unbuilt fails the compile (`built-reach`).
+function rebuildNamesBuilt(cis: i32[]) {
+  for ci in cis {
+    const f = irKeptOf(ci)
+    if f == null { continue }
+    for s in irNamedSlots(f) {
+      if fnIsUnbuilt(s) {
+        emitSoftFail = false
+        emitFail(
+          "internal compiler error: the rebuild of `" + fnSymName(ci) + "` names `"
+            + fnSymName(s) + "`, which the built reach left unbuilt",
+        )
+      }
+    }
+  }
+}
+
 // FNREP R2a: each re-typed function built again, in a frame laid out again, from the copy its
 // prebuild built (the one the walk saw): its recorded header, else its clone. A switched slot's
 // clone is never the walk's, so a header that declines is an error (`irRebuildLost`). The start
 // bodies are built at their claims.
 function prebuildAgain(cis: i32[]) {
   for ci in cis {
-    if ci < 0 || ci >= fnStmts.length || fnIsDead(ci) { continue }
+    if ci < 0 || ci >= fnStmts.length || fnIsDead(ci) || fnIsUnbuilt(ci) { continue }
     const sw = instSwitched.get(ci) ?? []
     if sw.length != 3 { prebuildClone(fnStmts[ci], ci) }
     else if !instHeaderBuild(fnStmts[ci], ci, sw, "") { irRebuildLost(ci) }
@@ -8595,6 +8687,7 @@ function buildCodePayload(
     const rb = irFnrepRebuildUnits()
     irRebuildBegin(rb)
     prebuildAgain(rb)
+    rebuildNamesBuilt(rb)
     const ice = irRebuildEnd(rb, irFnrepCallers())
     if ice != "" {
       emitSoftFail = false
@@ -8615,8 +8708,9 @@ function buildCodePayload(
     // span cannot name a different function than the code it brackets. Payload-relative
     // until `writeCodeSection` places the payload in the module.
     const rows = emitFnSpanStart.length
-    const entry: u8[] = []
-    if emitSlotCode(entry, ci) < 0 { return -1 }
+    // An unbuilt slot keeps its index as a stub: size 3, no locals, unreachable, end.
+    const entry: u8[] = if fnIsUnbuilt(ci) { [3, 0, 0, 0x0b] } else { [] }
+    if !fnIsUnbuilt(ci) && emitSlotCode(entry, ci) < 0 { return -1 }
     placeCodeEntry(codePayload, entry, rows, fnStmts[ci], ci, 0, "")
     ci = ci + 1
   }
