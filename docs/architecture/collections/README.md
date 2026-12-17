@@ -43,7 +43,8 @@ map-only rule beside a list rule would be two producers of one fact.
    nothing and answers 0, so the loop's own checks run.
 5. An empty literal that nothing ever writes is marked open by a negative capacity
    (`LIST_OPEN_CAP`, decided by `listLitIsOpen`), so a later `is K[]` can still accept it. A read of
-   an unwritten list, set or map narrowed to another type (`unwrittenCollReadRow`) is a fresh empty
+   an unwritten list, set or map narrowed to another type (`unwrittenCollReadRow`, asked per unit
+   through `unwrittenReadRowIn`) is a fresh empty
    one of that type (`RFreshEmpty`), and a walk of it runs no iteration: nothing writes the stored
    one, so no program can tell them apart. Every map type of one kind shares a rep, so a reader of
    map storage asks that fact, never a rep mismatch.
