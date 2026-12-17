@@ -133,9 +133,10 @@ imports are built (steps 1 to 3, for those). Its lifetimes agree with the dynami
 self-compile (nothing it releases is read later), and the rest release little today: the payload phase can statically re-enter the
 checker and elaboration (the function-rep decision, the prebuild of instances, a global cell's
 layout), so almost every checker and elaboration table can be read there on some input. The
-registry (steps 2 to 4) waits on those re-entries being deleted, which are steps of the
-[`fnrep`](../fnrep/README.md) and [`inst`](../inst/README.md) mechanisms; `--holds` lists what each
-deletion would release. The measurements and the cut list are
+registry (steps 2 to 4) cannot release them by deleting those re-entries: a hold moves to the next
+payload sub-phase, which reads the checker through generic readers (`phase-life.vl --holds --cut`
+prices a deletion). Releasing them needs each payload sub-phase to read a snapshot of the checker
+facts it uses, which is a design of its own. The measurements and the cut list are
 [`arch-perf-2026-12.md`](../../internals/arch-perf-2026-12.md) §12.
 
 Gaps today: tables owned by modules the driver reaches before `emit_sections` release at the driver's
@@ -147,7 +148,7 @@ come from its declaration, checked against the struct type's field count and eac
 until the emitter writes field names under `--names` (step 2); and the dynamic mask
 instrument is not in the tree.
 
-One release is made by hand ahead of the registry, a chosen deviation from the registry invariant above; it moves into the registry when FNREP's decision reads a delivered-place fact. The elaboration's working state (`ElabWork`:
+One release is made by hand ahead of the registry, a chosen deviation from the registry invariant above; it moves into the registry when FNREP's decision reads a delivered-place fact (separate from releasing the checker's tables). The elaboration's working state (`ElabWork`:
 the place classes, their declaration index, the inert-type memo and the parameters' hands) is
 released in `buildCodePayload` before the prebuild (`compiler/emit_elab.vl:elabWorkRelease`),
 behind one accessor that traps once released. The payload's two readers of it read banks taken at
@@ -195,5 +196,6 @@ same release with no reader change.
 ## Open questions
 
 - Which re-entries of the checker from emit are a real need and which re-derive a fact the checker
-  already produced: only the second kind can be deleted, and only deletion shortens a sound
-  lifetime.
+  already produced. Deleting a re-entry shortens a lifetime only when no later payload sub-phase
+  reads the same table through a generic reader; otherwise a shorter lifetime needs each
+  sub-phase to read a snapshot of the checker facts it uses.
