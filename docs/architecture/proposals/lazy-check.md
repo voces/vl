@@ -8,7 +8,8 @@
 check-mode guard over the site tables; the internal error for a read or a demand after pass 2
 (such a read does not settle, and the build guard names a body it leaves unread); a hole-receiver
 overload site recording its whole row (only `ovInstNote`'s pick is recorded); the settle steps'
-candidate picks; an integer template hole whose type closes after pass 2. `getSiteBank`'s one
+candidate picks; an integer template hole whose type closes after pass 2; a pruned body's
+write through a field of a kept top-level `const` (only a top-level `let`'s writers are demanded). `getSiteBank`'s one
 caller records beside it, since `check_places.vl` imports only `ast.vl`. `setMemberInfer`
 (`check_relate_core.vl`) keeps its check of a set member's pre-pass hole result: a set member is
 always a recorded reference, so the demand has unpruned it. The owner ruled the feature in (open-rulings.md "lazy-dependency-check"); the coordinator
