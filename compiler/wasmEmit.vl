@@ -517,7 +517,6 @@ import {
   fnInstOrigin,
   fnNestUsed,
   fnParent,
-  fnSlotOfIdx,
   fnStmts,
   fnTableSlot,
   fsIdxAt,
@@ -690,9 +689,7 @@ import {
   synthNullBoxIdx,
   synthSitePairAvailable,
   synthSitePairIdx,
-  tailCallTable,
   uBoxIdx,
-  uBoxNewCanon,
   uBoxPIdx,
   uDeclared,
   uFieldCount,
@@ -728,7 +725,6 @@ import {
   fbBrOnNonNull,
   fbBrOnNull,
   fbCall,
-  fbCallIndirect,
   fbDrop,
   fbElse,
   fbEnd,
@@ -793,8 +789,6 @@ import {
   fbRefTest,
   fbRefValtype,
   fbReturn,
-  fbReturnCall,
-  fbReturnCallIndirect,
   fbSelect,
   fbSelectRef,
   fbStrBack,
@@ -8246,7 +8240,7 @@ export function boxNew(self: boolean): i32 {
   }
   fbCall(helpBoxNewFn())
   fc.uBoxNewEnd = wPos()
-  uBoxNewCanon = true
+  fc.uBoxNewCanon = true
   return 0
 }
 // After a box's tag and a payload no record is (a scalar's value box, a string, list, map,
@@ -8255,7 +8249,7 @@ export function boxNew(self: boolean): i32 {
 // (`scripts/box-direct-check.vl` checks a built module).
 export function boxNewDirect(): i32 {
   fbStructNew(uBoxPIdx)
-  uBoxNewCanon = false
+  fc.uBoxNewCanon = false
   return 0
 }
 // After a box's tag and a value-atom payload of kind `k`: a scalar's value box, its own box with
@@ -8320,7 +8314,7 @@ export function recBoxNew(vi: i32, self: boolean): i32 {
   fbCall(helpBoxArmFn(vi))
   // The builder calls `__box_new__` from a tail body, which dead-function elimination never reads.
   if dfeOn { dfeCallee.push(helpBoxNewFn()) }
-  uBoxNewCanon = true
+  fc.uBoxNewCanon = true
   return 0
 }
 // A sink's one box from its pair, for every sink close: built directly unless a box it holds may
@@ -27740,87 +27734,9 @@ export function retRefusedWhy(retArg: i32, fnIx: i32): string {
 function unionBoxNewBytes() {
   const probe: u8[] = []
   const prev = wTarget(probe)
-  if uBoxNewCanon { fbCall(helpBoxNewFn()) } else { fbStructNew(uBoxPIdx) }
+  if fc.uBoxNewCanon { fbCall(helpBoxNewFn()) } else { fbStructNew(uBoxPIdx) }
   wTarget(prev)
   return probe
-}
-
-// The exact bytes the armed tail-call cursor's call wrote, produced BY its encoder into a
-// scratch buffer — the `unionBoxNewBytes` discipline, so the tail-call peephole's pattern
-// cannot drift from the instruction it matches if an index's ULEB width changes.
-function tailCallBytes() {
-  const probe: u8[] = []
-  const prev = wTarget(probe)
-  if tailCallTable < 0 {
-    fbCall(fc.tailCallIdx)
-  } else {
-    fbCallIndirect(fc.tailCallIdx, tailCallTable)
-  }
-  wTarget(prev)
-  return probe
-}
-
-// Whether the armed call's bytes end `back` bytes before the write cursor.
-function tailCallEndsAt(back: i32) {
-  const pat = tailCallBytes()
-  const np = pat.length
-  let i = 0
-  while i < np {
-    if wPeekBack(back + i) != pat[np - 1 - i] { return false }
-    i = i + 1
-  }
-  return true
-}
-
-// Unwrite the armed call, `back` bytes before the cursor, together with those bytes, and write
-// its tail form in their place; disarms the cursor.
-function tailCallRewrite(back: i32) {
-  wDropBack(back + tailCallBytes().length)
-  if tailCallTable < 0 {
-    fbReturnCall(fc.tailCallIdx) // 0x12 return_call
-  } else {
-    fbReturnCallIndirect(fc.tailCallIdx, tailCallTable) // 0x13 return_call_indirect
-  }
-  fc.tailCallEnd = -1
-  fc.tailCallIdx = -1
-  return 0
-}
-
-// Rewrite a trailing call into its tail form, reporting whether it fired. A call whose bytes
-// are still the last thing written when `return` terminates is in tail position by
-// construction. Validity needs no result-type check, since a tail call imposes the same
-// subtyping `return` already does; the one break is arity, so a void caller is declined here.
-function emitTailCallRet(fnIx: i32) {
-  if fc.fbRetExtra.length > 0 { return emitLiftSelfTailRet(fnIx) }
-  if fc.tailCallIdx < 0 || fc.tailCallEnd != wLen() { return false }
-  if !tailCallEndsAt(0) { return false }
-  const fnPos = fnStmtsPosOf(fnIx)
-  if fnPos < 0 { return false }
-  if fRetVoid[fnPos] == 1 { return false }
-  tailCallRewrite(0)
-  return true
-}
-
-// The tail-call rewrite at a void function's exit: the explicit `return f()` and the trailing
-// call statement, and the end of a tail-position `if` arm. Only a call to a void callee that
-// hands nothing back qualifies, since `return` tolerates a leftover result and a tail call
-// does not (D4654, D4655, D4680).
-export function emitVoidTailCall(fnIx: i32) {
-  if fc.fbRetExtra.length > 0 { return false }
-  if fc.tailCallIdx < 0 || fc.tailCallEnd != wLen() { return false }
-  const fnPos = fnStmtsPosOf(fnIx)
-  if fnPos < 0 || fnPos >= fRetVoid.length || fRetVoid[fnPos] != 1 {
-    return false
-  }
-  if tailCallTable >= 0 {
-    if !fc.tailCallVoid || !tailCallEndsAt(0) { return false }
-    tailCallRewrite(0)
-    return true
-  }
-  if !voidTailCallee(fnSlotOfIdx(fc.tailCallIdx)) { return false }
-  if !tailCallEndsAt(0) { return false }
-  tailCallRewrite(0)
-  return true
 }
 
 // Whether a void function's tail call to callee `pos` may take its tail form: the callee returns
@@ -27832,25 +27748,10 @@ export function voidTailCallee(pos: i32): boolean {
     && cloLiftWriteCount(pos) == 0
 }
 
-// The tail-call rewrite in a lifted function that hands captures back: only a call to itself
-// returns what the function itself would, so its write-back is dropped with it (D3664).
-function emitLiftSelfTailRet(fnIx: i32) {
-  if fc.unionSink || fc.tailCallIdx < 0 || fc.tailCallEnd < 0 { return false }
-  if tailCallTable >= 0 || fc.liftWbEnd != wLen() { return false }
-  const fnPos = fnStmtsPosOf(fnIx)
-  if fnPos < 0 || fc.tailCallIdx != fnIdx(fnPos) { return false }
-  const wb = wLen() - fc.tailCallEnd
-  if !tailCallEndsAt(wb) { return false }
-  tailCallRewrite(wb)
-  fc.liftWbEnd = -1
-  return true
-}
-
-// Terminate a return in function-result position: the ordinary `return`, the tail-call
-// rewrite when the result is a direct call, or — for a union-box-returning function
-// taking the sink — the two `local.set`s and branch to the exit block. A peephole: when
+// Terminate a return in function-result position: the ordinary `return`, or — for a
+// union-box-returning function taking the sink — the two `local.set`s and branch to the exit block. A peephole: when
 // the last instruction written is `struct.new $uBox`, popping its operands into the exit locals is observably identical.
-export function emitUnionRetSink(fnIx: i32) {
+export function emitUnionRetSink() {
   if fc.unionSink {
     if uBoxNewIsLast() {
       uBoxSinkToPair()
@@ -27859,7 +27760,6 @@ export function emitUnionRetSink(fnIx: i32) {
       return 0
     }
   }
-  if emitTailCallRet(fnIx) { return 0 }
   fbReturn() // 0x0f return
   return 0
 }
@@ -27885,7 +27785,7 @@ export function uBoxNewIsLast() {
 // restoring the wasm stack to before the box's operands pushed. Valid only immediately
 // after `uBoxNewIsLast()` answers true.
 export function uBoxSinkToPair() {
-  if uBoxNewCanon { fc.uSinkCanon = true }
+  if fc.uBoxNewCanon { fc.uSinkCanon = true }
   wDropBack(unionBoxNewBytes().length)
   fbLocalSet(unionSinkBase + 1) // the anyref payload — top of stack
   fbLocalSet(unionSinkBase) // the i32 tag — beneath it
