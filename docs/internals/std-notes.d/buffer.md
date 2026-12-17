@@ -152,3 +152,7 @@
   the `tests/vl-opt` loop shapes are unchanged at every rung.
 - `std:test`'s `vltAbort` keeps a bare `__trap__()`: the runner reads the recorded message back
   after the trap and reports it, so a reason on the print sinks would print it twice.
+- The trap messages build with `+` and a private `dec`, not template holes (D19759). A template
+  hole makes its module import `std:fmt` at token time, before any hole's type is known, so every
+  `vl check` that imported `std:buffer` also checked `std:fmt`. Plain `+` keeps the text identical:
+  an uncached check of `import { Buffer } from "std:buffer"` went from about 87 ms to 36 ms.
