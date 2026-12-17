@@ -6,23 +6,26 @@ import { primIsSubWord, primNameOf } from "./tyquery"
 import {
   Block,
   Call,
+  FieldInit,
   FuncDecl,
   Ident,
   IfStmt,
   IsExpr,
   MatchExpr,
   Member,
+  ObjLit,
   P,
   SHAPE_MATCH,
+  SHAPE_REC,
   SHAPE_REFUSE,
   SHAPE_TEST,
-  SHAPE_WALK,
   ShapeForm,
   blockWalkOf,
   i32ToStr,
   mkIsExpr,
   nodeAt,
   nodeChildren,
+  objWalkRowOf,
   shapeInferRows,
   shapeNullInferPat,
   shapeRowKind,
@@ -32,6 +35,7 @@ import {
   stmtAlwaysExits,
   unwrapParen,
   walkFieldRowOf,
+  walkRowOf,
 } from "./ast"
 import {
   SS_ALL,
@@ -109,6 +113,7 @@ import {
   shapeRefusedReset,
   shapeTyHoldsFn,
   shapeWalkFieldsSet,
+  shapeWalkNamesAt,
 } from "./check_shape_record"
 import { shapeMatchJoinRelease } from "./check_match"
 import { nodeTyOf, nodeTyRecord } from "./check_node_tys"
@@ -362,6 +367,11 @@ function recordRest(ix: i32, k: i32) {
   if n is IsExpr && tr >= 0 && shapeSubjDeclOf(tr) == d {
     armDecided(ix, k, testTaken(ix, k))
   }
+  // A walk the key's walk did not reach is in an arm no instance at the key takes: no copies.
+  const wr = walkRowOf(ix)
+  if wr >= 0 && shapeSubjDeclOf(wr) == d && shapeWalkNamesAt(ix, k) == null {
+    shapeWalkFieldsSet(ix, k, [], [])
+  }
   const mr = shapeRowOf(ix, SHAPE_MATCH)
   if n is MatchExpr && mr >= 0 && shapeSubjDeclOf(mr) == d {
     armDecided(ix, k, matchTaken(n, ix, k))
@@ -419,6 +429,11 @@ function walk(ix: i32, at: Step): boolean {
   if n is FuncDecl { return false }
   if n is Block && blockWalkOf(n) >= 0 {
     walkFields(blockWalkOf(n), n.blkStmts[2], at)
+    return false
+  }
+  if n is ObjLit && objWalkRowOf(n) >= 0 {
+    const fi = nodeAt(n.objFields[0])
+    if fi is FieldInit { walkFields(ix, fi.fiValue, at) }
     return false
   }
   if n is Block {
@@ -487,7 +502,7 @@ function walkFieldOrder(o: TyObj, t: i32): i32[] {
 // followed at that field's type. The walk is refused where the type is no record, or a `new` one, and where it
 // reads a field that holds a function.
 function walkFields(ix: i32, body: i32, at: Step) {
-  const r = shapeRowOf(ix, SHAPE_WALK)
+  const r = walkRowOf(ix)
   if r < 0 || r >= shapeRowTy.length { return 0 }
   const t = walkSubjTy(r, at.k)
   if t < 0 { return 0 }
@@ -506,7 +521,8 @@ function walkFields(ix: i32, body: i32, at: Step) {
     tys.push(o.objFieldTypes[i])
   }
   shapeWalkFieldsSet(ix, at.k, names, tys)
-  const reads = walkReadsField(body, r)
+  // A record walk builds every field.
+  const reads = shapeRowKind[r] == SHAPE_REC || walkReadsField(body, r)
   let i = 0
   while i < names.length {
     if reads && shapeTyHoldsFn(tys[i]) {

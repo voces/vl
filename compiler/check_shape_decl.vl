@@ -50,6 +50,7 @@ import {
   i32ToStr,
   mkBlock,
   mkErr,
+  mkFieldInit,
   mkReturn,
   mkTypeRef,
   nodeAt,
@@ -453,8 +454,6 @@ function shapeTplChecked(body: i32): boolean {
   while r < shapeRowNode.length {
     if inBody[shapeRowNode[r]] ?? false {
       const k = shapeRowKind[r]
-      // A record walk is the next slice's.
-      if k == SHAPE_REC { return false }
       // A walk reads its fields at the key of its own function's type parameter.
       if k == SHAPE_WALK
         && (shapeSubjSlot[r] < 0
@@ -996,7 +995,7 @@ function shapeFormsLower() {
         || shapeRowKind[r] == SHAPE_REFUSE
       const k = shapeRowKind[r]
       if !detached
-        && (k == SHAPE_WALK || k == SHAPE_FIELD)
+        && (k == SHAPE_WALK || k == SHAPE_REC || k == SHAPE_FIELD)
         && shapeRowOwned[r] {
         shapeWalkLower(at)
       } else if !kept || detached {
@@ -1008,9 +1007,10 @@ function shapeFormsLower() {
   return 0
 }
 
-// A checked walk becomes a block of its body that declares its two loop variables, and an
-// `x.[f]` read a member read naming its walk row (`WALK_FIELD_PREFIX`); the rows stay on the
-// nodes, so the discharge and the per-copy readers find them.
+// A checked walk becomes a block of its body that declares its two loop variables, a record
+// walk a record literal declaring them whose one field, named by its row, is the value, and an
+// `x.[f]` a member read naming its walk row (`WALK_FIELD_PREFIX`); the rows stay on the nodes,
+// so the discharge and the per-copy readers find them.
 function shapeWalkLower(at: i32) {
   const n = nodeAt(at)
   if !(n is ShapeForm) { return 0 }
@@ -1018,6 +1018,16 @@ function shapeWalkLower(at: i32) {
     const body = n.shB
     const lvs = walkLoopVarsMint(at, n.shName, nodePos(at))
     arenaSetNode(at, { blkStmts: [lvs[0], lvs[1], body], pos: nodePos(at) })
+    return 0
+  }
+  if n.shKind == SHAPE_REC {
+    const fi = mkFieldInit(
+      WALK_FIELD_PREFIX + i32ToStr(shapeRowOf(at, SHAPE_REC)),
+      n.shB,
+      nodePos(at),
+    )
+    walkLoopVarsMint(at, n.shName, nodePos(at))
+    arenaSetNode(at, { objFields: [fi], pos: nodePos(at) })
     return 0
   }
   const wr = shapeFieldWalk[at] ?? -1

@@ -42,7 +42,11 @@ import {
   shapeWalkCopyEnterFn,
   shapeWalkCopyLeaveFn,
 } from "./check_shape_record"
-import { shapeWalkEnter, shapeWalkLeave } from "./check_shape_tpl"
+import {
+  shapeWalkEnter,
+  shapeWalkFieldTy,
+  shapeWalkLeave,
+} from "./check_shape_tpl"
 import { exprIsCollCtorCall } from "./check_list_origin"
 import {
   nodeTyIx,
@@ -117,6 +121,7 @@ import {
   mkWhile,
   nodeAt,
   shapeRowOf,
+  shapeRowSubj,
   stmtAlwaysExits,
   tailValueLeaves,
   valueIfAdd,
@@ -203,6 +208,7 @@ import {
   quietEnter,
   quietLeave,
   tpEnvNames,
+  tpEnvTyOfName,
   tpEnvTys,
 } from "./check_cursor"
 import { lamBindNamePut, letDeclFnPut, wrDstDeclPut } from "./check_decl_scan"
@@ -3314,6 +3320,67 @@ export function checkShapeWalkNode(n: Block, ix: i32): i32 {
 }
 
 function walkBodyCheck(body: i32, ix: i32, r: i32, lvs: i32[], ft: i32): i32 {
+  const da = walkScopeEnter(ix, lvs)
+  const mark = shapeWalkEnter(r, ft)
+  markValDiscard(body)
+  checkNodeHook(body)
+  shapeWalkLeave(r, mark)
+  return walkScopeLeave(da)
+}
+
+// A lowered record walk at literal `ix` (T9.12): its value checked as a walk's body is, each
+// time delivered to `F`; the literal is a value of the walked type.
+export function checkShapeRecNode(n: ObjLit, ix: i32, r: i32): i32 {
+  const lvs = walkLoopVars[ix] ?? []
+  const fi = if n.objFields.length == 1 { nodeAt(n.objFields[0]) } else { null }
+  if lvs.length != 2 || !(fi is FieldInit) {
+    tErr("internal: a record walk's literal lost its walk", ix)
+    return TY_ERR
+  }
+  const t = tpEnvTyOfName(shapeRowSubj[r])
+  if !elabCapLive() {
+    walkValueCheck(fi.fiValue, ix, r, lvs, -1)
+    return t
+  }
+  const c = shapeWalkCopyCountFn(ix)
+  if c < 0 {
+    tErr(
+      "internal: the discharge recorded no field list for this walk at this instance",
+      ix,
+    )
+  }
+  let i = 0
+  while i < c {
+    walkValueCheck(fi.fiValue, ix, r, lvs, shapeWalkCopyEnterFn(ix, i))
+    shapeWalkCopyLeaveFn(ix, i)
+    i = i + 1
+  }
+  return t
+}
+
+function walkValueCheck(v: i32, ix: i32, r: i32, lvs: i32[], ft0: i32): i32 {
+  const da = walkScopeEnter(ix, lvs)
+  const mark = shapeWalkEnter(r, ft0)
+  const ft = shapeWalkFieldTy(r)
+  seedExpected(v, ft)
+  const got = checkNodeHook(v)
+  if !assignable(got, ft) {
+    tErrWant(
+      explainStore("", "the record walk's field", -1, v, got, ft),
+      v,
+      ft,
+      mismatchData(ft),
+    )
+  } else {
+    noteLetCstr(got, ft, v, "")
+  }
+  shapeWalkLeave(r, mark)
+  return walkScopeLeave(da)
+}
+
+// Opens walk `ix`'s scope, declaring its loop variables `lvs`, `f.name` and `f.index`; returns
+// the definite-assignment mark `walkScopeLeave` rolls back to, as a body that may run no time.
+function walkScopeEnter(ix: i32, lvs: i32[]): i32 {
   crLoopPreRetire(ix)
   pushReBarrier(crLoopRdSlots.length)
   pushScope(ix)
@@ -3326,11 +3393,10 @@ function walkBodyCheck(body: i32, ix: i32, r: i32, lvs: i32[], ft: i32): i32 {
     daMarkAssignedNode(lvs[s])
     s = s + 1
   }
-  const da = daMark()
-  const mark = shapeWalkEnter(r, ft)
-  markValDiscard(body)
-  checkNodeHook(body)
-  shapeWalkLeave(r, mark)
+  return daMark()
+}
+
+function walkScopeLeave(da: i32): i32 {
   daRollbackTo(da)
   daRelease(da)
   popScope()
