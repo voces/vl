@@ -28264,12 +28264,16 @@ function monoFrameNameUnread(fe: i32, target: string, calls: boolean): boolean {
   const writeVal: i32[] = []
   const writeTo: string[] = []
   const callees: i32[] = []
+  // The binding the lambda is written to, and the bindings the frame declares.
+  let outerTo = ""
+  const ownLets: string[] = []
   for ix in seen {
     const ai = monoAliasInitOf(ix)
     if ai >= 0 { aliasInit.push(ai) }
     // A list literal's element is read only as far as the binding it initializes is (D16820).
     const ld = nodeAt(ix)
     if ld is LetDecl {
+      ownLets.push(ld.letName)
       // A `let` holds its lambdas as a `const` does: its init and each write (D17848).
       if ld.letInit == node && ld.letKw == "let" && ld.letType < 0 {
         name = ld.letName
@@ -28291,6 +28295,16 @@ function monoFrameNameUnread(fe: i32, target: string, calls: boolean): boolean {
       } else {
         callees.push(nd.callFn)
       }
+    } else if nd is ForIn {
+      // A loop reads its iterable's elements, or a map's keys and values, into its variables,
+      // as a write would.
+      const rn = monoReadNameNode(nd.fiIter)
+      for fv in [nd.fiVar, nd.fiVar2] {
+        if rn >= 0 && fv != "" {
+          writeVal.push(rn)
+          writeTo.push(fv)
+        }
+      }
     } else if nd is BinExpr {
       if nd.binOp == "=" {
         let tname = monoIdentNameOf(nd.binLeft)
@@ -28311,6 +28325,7 @@ function monoFrameNameUnread(fe: i32, target: string, calls: boolean): boolean {
             const tdn = if td >= 0 && td < P.nodes.length { nodeAt(td) } else { null }
             if tdn is LetDecl && tdn.letKw == "let" && tdn.letType < 0 {
               name = tname
+              outerTo = tname
             }
           }
         }
@@ -28318,6 +28333,8 @@ function monoFrameNameUnread(fe: i32, target: string, calls: boolean): boolean {
     }
   }
   if name == "" { return false }
+  // A binding the frame does not declare is read where it is declared, beyond this walk.
+  if outerTo != "" && !strListHas(ownLets, outerTo) { return false }
   const visiting: string[] = []
   if target != "" { name = target }
   // A read of a frame-level binding that a nearer binding shadows reads that one (D3843).
@@ -28336,27 +28353,26 @@ function monoFrameNameUnread(fe: i32, target: string, calls: boolean): boolean {
     }
     i = i + 1
   }
-  if calls {
-    return !monoNameCalled(
-      name,
-      reads,
-      aliasInit,
-      lhs,
-      writeVal,
-      writeTo,
-      callees,
-      visiting,
-    )
+  const lg: MonoLedger = {
+    lgSeen: reads,
+    lgAlias: aliasInit,
+    lgLhs: lhs,
+    lgWriteVal: writeVal,
+    lgWriteTo: writeTo,
+    lgCallees: callees,
   }
-  return monoNameUnread(
-    name,
-    reads,
-    aliasInit,
-    lhs,
-    writeVal,
-    writeTo,
-    visiting,
-  )
+  return if calls { !monoNameCalled(name, lg, visiting) } else { monoNameUnread(name, lg, visiting) }
+}
+
+// A frame's reads (`lgSeen`), the alias initializers and assignment targets among them, each
+// written value beside the binding it is written to, and the callees.
+type MonoLedger = {
+  lgSeen: i32[],
+  lgAlias: i32[],
+  lgLhs: i32[],
+  lgWriteVal: i32[],
+  lgWriteTo: string[],
+  lgCallees: i32[],
 }
 
 // Pushes the children of node `ix`, walked under shadow list `sh`, each with the list it is
@@ -28442,50 +28458,48 @@ function monoFnDeclName(st: i32): string {
 // or is written into. `visiting` is the path walked; past 64 links it answers "called".
 function monoNameCalled(
   name: string,
-  seen: i32[],
-  aliasInit: i32[],
-  lhs: i32[],
-  writeVal: i32[],
-  writeTo: string[],
-  callees: i32[],
+  lg: MonoLedger,
   visiting: string[],
 ): boolean {
   if strListHas(visiting, name) { return false }
   if visiting.length > 64 { return true }
   visiting.push(name)
-  for ix in seen {
-    if monoIdentNameOf(ix) == name && !i32ListHas(lhs, ix) {
-      if i32ListHas(callees, ix) { return true }
-      let owner = ""
-      if i32ListHas(aliasInit, ix) {
-        owner = monoAliasOwnerName(ix, seen)
-      } else {
-        let w = 0
-        while w < writeVal.length {
-          if writeVal[w] == ix { owner = writeTo[w] }
-          w = w + 1
-        }
-      }
-      if owner != "" {
-        if (
-          monoNameCalled(
-            owner,
-            seen,
-            aliasInit,
-            lhs,
-            writeVal,
-            writeTo,
-            callees,
-            visiting,
-          )
-        ) {
-          return true
-        }
-      }
+  for ix in lg.lgSeen {
+    if monoIdentNameOf(ix) == name && !i32ListHas(lg.lgLhs, ix) {
+      if i32ListHas(lg.lgCallees, ix) { return true }
+      const owner = monoReadOwner(ix, lg)
+      if owner != "" && monoNameCalled(owner, lg, visiting) { return true }
     }
   }
   visiting.pop()
   return false
+}
+
+// The binding a read `ix` among `lgSeen` seeds or is written into, or "".
+function monoReadOwner(ix: i32, lg: MonoLedger): string {
+  // An alias seeds the binding whose initializer, or list literal holding it, is the read.
+  if i32ListHas(lg.lgAlias, ix) {
+    for sx in lg.lgSeen {
+      const nd = nodeAt(sx)
+      if nd is LetDecl {
+        let li = nd.letInit
+        const ce = monoGeneratedCellElem(li)
+        if ce >= 0 { li = ce }
+        if li >= 0 && (li == ix || monoReadNameNode(li) == ix) {
+          return nd.letName
+        }
+        for el in monoArrayElems(li) {
+          if ce < 0 && monoReadNameNode(el) == ix { return nd.letName }
+        }
+      }
+    }
+    return ""
+  }
+  let owner = ""
+  for v, w in lg.lgWriteVal {
+    if v == ix { owner = lg.lgWriteTo[w] }
+  }
+  return owner
 }
 
 // The name node the initializer of the un-annotated binding node `ix` reads when it is a bare
@@ -28517,60 +28531,22 @@ function monoReadNameNode(ix: i32): i32 {
 // itself unread by the same test. `visiting` is the path walked; past 64 links it answers "read".
 function monoNameUnread(
   name: string,
-  seen: i32[],
-  aliasInit: i32[],
-  lhs: i32[],
-  writeVal: i32[],
-  writeTo: string[],
+  lg: MonoLedger,
   visiting: string[],
 ): boolean {
   // A binding read only along a cycle back to itself is read by nothing outside it.
   if strListHas(visiting, name) { return true }
   if visiting.length > 64 { return false }
   visiting.push(name)
-  for ix in seen {
-    if monoIdentNameOf(ix) == name && !i32ListHas(lhs, ix) {
-      let owner = ""
-      if i32ListHas(aliasInit, ix) {
-        owner = monoAliasOwnerName(ix, seen)
-      } else {
-        let w = 0
-        while w < writeVal.length {
-          if writeVal[w] == ix { owner = writeTo[w] }
-          w = w + 1
-        }
-      }
-      if owner == "" { return false }
-      if (
-        !monoNameUnread(owner, seen, aliasInit, lhs, writeVal, writeTo, visiting)
-      ) {
-        return false
-      }
+  for ix in lg.lgSeen {
+    if monoIdentNameOf(ix) == name && !i32ListHas(lg.lgLhs, ix) {
+      const owner = monoReadOwner(ix, lg)
+      if owner == "" || !monoNameUnread(owner, lg, visiting) { return false }
     }
   }
   // Off the path again: a second read reaching the same binding is no cycle.
   visiting.pop()
   return true
-}
-
-// The name of the binding among `seen` whose initializer is node `init`, or a list literal
-// holding it, or "".
-function monoAliasOwnerName(init: i32, seen: i32[]): string {
-  for ix in seen {
-    const nd = nodeAt(ix)
-    if nd is LetDecl {
-      let li = nd.letInit
-      const ce = monoGeneratedCellElem(li)
-      if ce >= 0 { li = ce }
-      if li >= 0 && (li == init || monoReadNameNode(li) == init) {
-        return nd.letName
-      }
-      for el in monoArrayElems(li) {
-        if ce < 0 && monoReadNameNode(el) == init { return nd.letName }
-      }
-    }
-  }
-  return ""
 }
 
 // The name of the un-annotated `const` node `ix` declares with initializer `init`, or "".
@@ -28629,3 +28605,65 @@ function monoRetListRowName(ty: i32): string {
   if rn == "" { return "" }
   return rn + suffix
 }
+
+// phase-life:begin (generated by scripts/perf/phase-release.vl --write): each table here has no reader at or after
+// the phase it is released at, and no post-build query reads it.
+export function phaseRelease_emit_mono(p: i32) {
+  if p == 6 {
+    cadPendClones = []
+    cadPendRows = []
+    cadWalkFn = []
+    mdaAsg = Map()
+    monoActiveDepth = []
+    monoAliasCallDecl = Map()
+    monoBindCalled = Map()
+    monoBundleKeyTys = Map()
+    monoBundleReads = []
+    monoCellCoercedSig = Map()
+    monoCellWrites = Map()
+    monoCgcAliasScope = []
+    monoCgcGenAliasDecls = []
+    monoCgcGenAliasNames = []
+    monoChoiceBindDecl = []
+    monoChoiceBindFr = []
+    monoChoiceBindGen = []
+    monoChoiceBindTy = []
+    monoDeclWrites = Map()
+    monoDeliveredArgs = []
+    monoElemInst = Map()
+    monoElemWrites = Map()
+    monoFieldWrites = Map()
+    monoFnFieldTwinRow = Map()
+    monoFnValReads = Map()
+    monoFramedPushes = Map()
+    monoHoleLamSlots = Map()
+    monoInertArgAt = []
+    monoInertArgFe = []
+    monoInstEk = Map()
+    monoInstPins = Map()
+    monoKeyRow = Map()
+    monoLamCallCallees = []
+    monoLamPinN = []
+    monoLamPinT = []
+    monoListStores = Map()
+    monoNoRename = []
+    monoOpenLamD = []
+    monoOpenLamT = []
+    monoPinHoleN = []
+    monoPinHoleT = []
+    monoProgLamNames = []
+    monoProgLetBySid = []
+    monoProgNames = Map()
+    monoReachStmts = []
+    monoRetDeliveredAt = Map()
+    monoRetWidenFns = Map()
+    monoStampElemAt = []
+    monoStampElemCtx = []
+    monoStampElemLit = []
+    monoStampElemTy = []
+    monoTopStmts = []
+    monoTypedKeys = Map()
+    monoWriteOrder = []
+  }
+}
+// phase-life:end

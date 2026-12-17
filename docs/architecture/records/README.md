@@ -57,7 +57,12 @@ asks for a copy of a record another name can reach.
    existing record and judges them once per pass (`recRunPending`). An existing record delivered
    where the destination stores a field differently (`fieldStorageEq`) is refused, with the
    copy-it-yourself fix named; a fresh literal, a list literal and its elements at any depth included,
-   is built at its destination's row (`compiler/ir_build.vl:freshRouteOf`), and a fresh call
+   is built at its destination's row (`compiler/ir_build.vl:freshRouteOf`). A fresh literal keeps
+   its extra fields (spec T4.3, T4.6): one with fields its destination lacks is built at the
+   destination's fields and storage plus its own extras (`compiler/check_rec_drop.vl:recDropKeptTy`),
+   and width (items 4 and 5) delivers that record: the width and slot rounds run again after the
+   literal round (`compiler/check_pins.vl:checkProgramResumed`). Where that delivery's re-check
+   refuses, the binding adopts at the destination alone and drops the extras, an open gap. A fresh call
    result is copied field by field into the destination's row: at the same field set with
    different storage by `compiler/check_fit_rules.vl:recSitesLandAt` (its storage test is
    `compiler/check_fit_rules.vl:recCopyNarrows`), and at another row, width included, by

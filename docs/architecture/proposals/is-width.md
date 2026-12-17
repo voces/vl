@@ -6,8 +6,8 @@
 test; for brands, the relation and the decided rungs' veto. Step 3, below, lists what stays
 bounded: a list of records only partly in the set read outside a box, `match` and `as` over a
 union mixing covered arms with the one a field test admits, a record brand beside a
-same-representation record at the run-time tag ladder, a brand at a literal-typed operand, and the
-known-arm refusal of an `is` at an instance and of a disjoint target.
+same-representation record at the run-time tag ladder, and the known-arm refusal of an `is` at an
+instance and of a disjoint target.
 
 **Invariant.** `x is A` over records answers from one set per pattern `A`, keyed by runtime tag:
 every module variant assignable to `A` (width included), plus each whose fields only meet `A`'s
@@ -131,6 +131,8 @@ left (the narrowing's face included), and a brand nested in a dropped member is 
 base. The emitter's `apart` rung decides
 on that fact before its other rungs, which keep their own structural tests; `fits`, whose cover
 test does not see a brand beside its base across a tested union, also vetoes on the relation.
+A brand is never a literal type's base, so no literal-meet rung
+(`compiler/check_fit_rules.vl:litBaseMeetTy`) equates a literal's base with a tested brand.
 Each reader asks the set. The delivered-at arm choice still decides which arm a value is stored as
 when it fits more than one, and `is` reads that stored arm's membership in the set.
 
@@ -220,7 +222,6 @@ the same rows. A template and each instance over a box answer alike.
 - the run-time tag ladder over a union operand holding a structural supertype of a record brand's
   base with the brand's representation reads both members at one tag, so that member holds as the
   brand;
-- a literal-typed operand is re-answered after the decided rung, without the relation;
 - the decided rungs keep their own tests (`tyUnionCovers`, the pin tests) after the brand rung,
   since the relation is not yet a sound decider for an empty list, a function set or an `i64`
   literal set; and `compiler/emit_plan_union.vl:monoStaticIsResult` decides by its own equality
