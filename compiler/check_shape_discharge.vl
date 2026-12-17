@@ -31,6 +31,7 @@ import {
   shapeRowKind,
   shapeRowNode,
   shapeRowOf,
+  shapeRowSubj,
   shapeRowTy,
   stmtAlwaysExits,
   unwrapParen,
@@ -421,6 +422,17 @@ type Step = {
   bt: i32[],
 }
 
+// The key type test or match `ix` is decided at in step `at`: the step's, or for a subject that
+// is a walk name, the key of the copy `at` is in.
+function testKey(ix: i32, kind: i32, at: Step): i32 {
+  const subj = shapeSubjDeclOf(shapeRowOf(ix, kind))
+  const wr = walkRowOf(subj)
+  if wr < 0 { return at.k }
+  let i = at.bn.length - 1
+  while i >= 0 && at.bn[i] != shapeRowTy[wr] { i = i - 1 }
+  return if i >= 0 { shapeKeyOf(subj, [shapeRowTy[wr]], [at.bt[i]]) } else { at.k }
+}
+
 // Walks node `ix` of the body at step `at` as its instance runs it; whether control never passes
 // it.
 function walk(ix: i32, at: Step): boolean {
@@ -446,7 +458,8 @@ function walk(ix: i32, at: Step): boolean {
   if n is IfStmt {
     const c = unwrapParen(n.ifCond)
     if shapeRowOf(c, SHAPE_TEST) >= 0 {
-      const taken = armDecided(c, k, testTaken(c, k))
+      const tk = testKey(c, SHAPE_TEST, at)
+      const taken = armDecided(c, tk, testTaken(c, tk))
       if taken < 0 { return false }
       const body = if taken == 0 { n.ifThen } else { n.ifElse }
       if body < 0 { return false }
@@ -454,9 +467,10 @@ function walk(ix: i32, at: Step): boolean {
     }
   }
   if n is MatchExpr && shapeRowOf(ix, SHAPE_MATCH) >= 0 {
-    const taken = armDecided(ix, k, matchTaken(n, ix, k))
+    const mk = testKey(ix, SHAPE_MATCH, at)
+    const taken = armDecided(ix, mk, matchTaken(n, ix, mk))
     if taken < 0 {
-      if subjTy(ix, SHAPE_MATCH, k) == TY_NEVER {
+      if subjTy(ix, SHAPE_MATCH, mk) == TY_NEVER {
         refuseAt(
           "no arm of `" + declName(shapeKeyDecl(k)) + "`'s match accepts `never`",
           at,
@@ -465,7 +479,7 @@ function walk(ix: i32, at: Step): boolean {
       return true
     }
     const pat = n.matchPats[n.matchArmStart[taken]]
-    const inArm = armStep(pat, subjTy(ix, SHAPE_MATCH, k), at)
+    const inArm = armStep(pat, subjTy(ix, SHAPE_MATCH, mk), mk, at)
     // The arm's `infer` names resolve in its body as the types they bind at this key.
     const mark = tpEnvNames.length
     let i = at.bn.length
@@ -555,6 +569,7 @@ function walkFields(ix: i32, body: i32, at: Step) {
       tpEnvPush(shapeRowTy[r], tys[i], -1)
       walk(body, copy)
       tpEnvTruncate(mark)
+      recordRest(body, shapeKeyOf(ix, [shapeRowTy[r]], [tys[i]]))
     }
     i = i + 1
   }
@@ -662,12 +677,12 @@ function subWordRefuse(rows: i32[], got: i32[], at: Step) {
 
 // Step `at` inside the arm whose pattern is `pat`, over subject type `t`: the names the pattern
 // binds with `infer` added to its bindings, each recorded at the key for the instance's readers.
-function armStep(pat: i32, t: i32, at: Step): Step {
+function armStep(pat: i32, t: i32, k: i32, at: Step): Step {
   const rows = shapeInferRows(pat)
-  const got = if rows.length > 0 { inferPatBind(pat, t, at.k) } else { null }
+  const got = if rows.length > 0 { inferPatBind(pat, t, k) } else { null }
   if got == null { return at }
   if !shapeNullInferPat(pat) { subWordRefuse(rows, got, at) }
-  shapeInferSet(pat, at.k, got)
+  shapeInferSet(pat, k, got)
   const bn: string[] = []
   const bt: i32[] = []
   for x in at.bn { bn.push(x) }
@@ -739,10 +754,10 @@ function subjTy(ix: i32, kind: i32, k: i32): i32 {
   const r = shapeRowOf(ix, kind)
   if r < 0 || shapeSubjDeclOf(r) != shapeKeyDecl(k) { return -1 }
   const fd = nodeAt(shapeKeyDecl(k))
-  if !(fd is FuncDecl) { return -1 }
   const slot = shapeSubjSlotOf(r)
-  if slot < 0 || slot >= fd.fnTyParams.length { return -1 }
-  const nm = fd.fnTyParams[slot]
+  const own = fd is FuncDecl && slot >= 0 && slot < fd.fnTyParams.length
+  const nm = if fd is FuncDecl && own { fd.fnTyParams[slot] } else { shapeRowSubj[r] }
+  if !own && walkRowOf(shapeKeyDecl(k)) < 0 { return -1 }
   let i = 0
   while i < shapeKeyNames(k).length {
     if shapeKeyNames(k)[i] == nm { return shapeKeyTys(k)[i] }

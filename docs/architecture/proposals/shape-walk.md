@@ -12,7 +12,8 @@ the arm, and the `infer` binding, the discharge records (slice 1c-1). A list `in
 arm reads its subject through the pattern, and a map or set `infer` arm dispatches (the arm
 bound). A field walk runs at each instance, once per field, each copy a key of the check and,
 from mono on, its own nodes (slice 1c-2a). A walk stores `r.[f] = v` into a record under
-construction of its type, and a record walk builds a value of it (slice 1c-2b).
+construction of its type, and a record walk builds a value of it (slice 1c-2b). A type match
+or test on a walk name is decided per copy (slice 1c-2c).
 Such a function named as a value is discharged at the vector its delivery binds, and the shape
 calls in its body follow as a call's do. The rest is refused as not built yet. The staging paths, and the slice that
 removes each, are under [Staging](#staging).
@@ -143,7 +144,9 @@ Complete programs, their output, the refusals and what each call compiles to:
   call outside every shape function, whose type arguments are closed. The discharge runs there and
   follows the chain, and a refusal is reported along it. It is the one producer of these facts:
   - the arm or branch each type test takes, and the `infer` bindings it makes, including a match
-    on a walk name, decided per `$walk` entry;
+    on a walk name, decided per `$walk` entry: keyed by the walk at its field's type
+    (`compiler/check_shape_discharge.vl:testKey`), the key the re-check (`elabShapeKey`) and the
+    IR builder (`elabKeyAt`) reach from the copy's;
   - the test-at-key fact for a value test `x is X` whose `x` has a type parameter's type, and for
     a value test whose pattern names an `infer` name or a walk name (`v is F`, `null is F`), which
     only a shape function has, so that a type test and a value test over the same name have one
@@ -272,7 +275,11 @@ Complete programs, their output, the refusals and what each call compiles to:
     (`compiler/symbols.vl:nodeCopyKeyNote`), a later copy of it inherits that (`nodeSrcNote`),
     mono walks it at the copy's key, and the emitter reads the elaboration at that key
     (`compiler/emit_elab.vl:elabFrameKeyOf`). So after mono no node stands for two copies, and every
-    fact a reader asks of the node at its key is a per-copy fact.
+    fact a reader asks of the node at its key is a per-copy fact. A copied node's type is the one
+    the copy's re-check recorded where that closes (`compiler/emit_elab.vl:elabTplTyAtIn`,
+    `compiler/mono_walk.vl:copyRecTy`), so a type match's value is its taken arm's at each copy;
+    a type test is the one node the copies share, and the IR builder decides it at the copy it
+    builds inside, which a copied statement or value enters (`compiler/ir_build.vl:exprAt`).
   - T9.12 refuses a lambda and a nested function in a walk body, so no emitted function needs a
     key per entry.
 - **Readers.**
@@ -340,12 +347,12 @@ Complete programs, their output, the refusals and what each call compiles to:
 
 Slice 1a builds the declaration half only. Each path below exists so that no later pass meets a
 construct it cannot build, and each goes with the slice named:
-- **The detach**, for a shape function with a type match or test on a walk name, a walk over an
-  `infer` name or a bounded type parameter, an `infer` pattern in a type test, or a bounded
-  subject of its own, removed by 1c-2c and the T9.13 PR; one whose own constructs are type
-  matches and tests over an unbounded type parameter, with `infer` arms in its matches, and walks
-  and record walks over one that read `x.[f]`, `f.name` and `f.index` and store `r.[f] = v`, is
-  checked at its template (1c-1, 1c-2a, 1c-2b):
+- **The detach**, for a shape function with a walk over an `infer` name or a bounded type
+  parameter, an `infer` pattern in a type test, or a bounded subject of its own, removed by the
+  T9.13 PR; one whose own constructs are type matches and tests over an unbounded type parameter
+  or a walk name, with `infer` arms in its matches, and walks and record walks over one that read
+  `x.[f]`, `f.name` and `f.index` and store `r.[f] = v`, is checked at its template (1c-1, 1c-2a,
+  1c-2b, 1c-2c):
   - such a function keeps a stub body, so no pass reads its own;
   - a result it leaves out stands in as its first type parameter, so a call adds no refusal of
     its own;
@@ -431,8 +438,7 @@ construct it cannot build, and each goes with the slice named:
   subject, are still the arm's obligations; a spread or `?.` on the subject, and a narrowing
   place, are refused until they ask `tpGradualRecv`. The
   `(infer U) | null` arm is the exception T9.11 states: a value of `T` a test against `null`
-  narrows is a `U`. A match or test whose subject is no type parameter of the function (an `infer`
-  or walk name) still detaches.  A type match's
+  narrows is a `U`. A match or test whose subject is an `infer` name still detaches.  A type match's
   value delivered other than as a returned value reads the match's template type, the join of
   every arm, so a call that takes another arm can be refused; removed by the match-value name
   (A match's value, above), once R4-6's delivery enumeration gives its rows one owner. A pattern whose type does not resolve fits no instance, and its
