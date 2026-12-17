@@ -147,7 +147,7 @@ with per-body work has no whole-arena loop of its own and no pruned branch; the 
 `arena-scan-outside-pass` (`compiler/lint.vl`) refuses either outside `lazy_check.vl`. A pass
 that runs after the last re-check (`checkProgramAgain`, `checkProgramResumed`) and the drop reads
 only bodies the check demanded, so it walks the live view and registers nothing: a demand after
-pass 2 is an internal error (`liveFreeze` at `elabPrepare`, reported by the driver).
+pass 2 is an internal error (the driver calls `liveFreeze` before `elabPrepare` and reports the demand).
 
 **Invariant.** Every per-body fact a pass derives exists for a body exactly when the check reads
 that body.
