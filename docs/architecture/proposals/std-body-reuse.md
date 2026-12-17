@@ -2,8 +2,7 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `std-body-reuse`
 
-**Status:** proposed; nothing built. The key below is incomplete until the module-relative id scheme
-is settled (see Owed).
+**Status:** proposed; nothing built.
 
 **Invariant.** The lowering of a function body has one producer, the lowering itself. A store of
 lowerings is a memo of that producer: a read through it returns exactly what a rebuild returns for
@@ -24,21 +23,27 @@ instead of the code it wrote.
   so this page alone does not shorten the check. Skipping the check for a hit body is
   [`lazy-check`](lazy-check.md)'s and the per-module memo's to decide, and the key must then carry what
   they read.
-- **The key is the complete input of the lowering.** One list, each member read by name: the body's own
-  source hash; the content hash of every dependency the body calls into, transitively, because the
-  body is lowered against their signatures, representations, function-storage decisions and inline
-  choices; the instance's binding of each type parameter as a content hash, never an interned id
-  and never type text (a body whose holes are typed from its caller is keyed by that typing);
-  whether the function is address-taken or direct-call only, which decides its table slot and
-  closure representation; the compile mode (optimisation level, fuel instrumentation, target
-  flags); and the compiler's own identity. A key that omits an input is the one defect class this
-  mechanism has, so the verify mode below grades the key, not only the value.
-- **The value is relocatable.** Stored ids are module-relative: symbols, and also type ids, global
-  indices and instance hashes, which are per-compile today. A value that holds a per-compile id is
-  not storable; the page owes the scheme before any step builds.
-- **A hit and a rebuild are byte-identical, checked.** Verify mode rebuilds every hit and compares; the
-  matrix mutates one input at a time (a callee's body, a flag, a type argument, an address-taken use)
-  and requires a miss.
+- **The key is the transcript of the lowering's reads.** Every product the lowering reads while
+  building a body goes through the accessor wall, and the key is the log of those reads, each with
+  its content hash. A stored body is reused when none of its logged inputs changed hash, the same
+  rule the phase-products plan gives its product reuse. No list of inputs is written down, so no
+  input can be left off it. The log covers what a hand list would miss: the module's other uses of an
+  unannotated `let`, which type it; record adoption from importers' deliveries, which makes a body
+  importer-dependent until the export-freeze ruling; function-storage holder decisions made by other
+  bodies; the callee closure's signatures and representations; type arguments as content hashes;
+  address-taken versus direct-call; the compile mode; and the compiler's identity.
+- **The value is `Lowered`, not wasm bytes.** Every operand in `Lowered` is a session id, so
+  serialising it is separate compilation. Symbols are the phase-products plan's
+  `SymId` (module key hash, local ordinal). A type is the content hash of its interned structural
+  type, and a load re-interns. Functions, globals, union tags, the string pool and table slots stay
+  symbolic in the stored IR and are numbered at emit, because a program-order id may not be held by
+  a stored value. An instance's identity is the hash of its generic's `SymId`, its body hash and
+  its type arguments' content hashes. The natural producer is the step that writes `Lowered` per
+  instance.
+- **A hit and a rebuild are identical because the key is the complete read set.** A read outside the
+  wall traps ([`phase-life`](phase-life.md)), so a body cannot depend on an unlogged input. Verify
+  mode rebuilds every hit and compares, which checks the wall; the matrix mutates one input at a time
+  (a callee's body, a flag, a type argument, an address-taken use) and requires a miss.
 - **A miss rebuilds and emits the same diagnostics.** A refusal or lint a body raises on a miss is part
   of the entry and is replayed on a hit, so a cold and a warm compile print the same.
 - **One mechanism, every module, no list.** User code and std use the same store; there is no set of
@@ -63,16 +68,17 @@ std bodies stays until the check skips them. Wall time is not assumed proportion
 
 ## Owed before any code
 
-1. The module-relative id scheme for type ids, globals and instance hashes (the symbol-id work of the
-   phase-products plan covers symbols only).
+1. The accessor wall covering every read the lowering makes, with the read log as its output; the
+   export-freeze ruling for importer-dependent bodies.
 2. The rendered-spelling key family gone, or step 2 gated on it: a store keyed over type text is a
    second producer of type identity.
 3. Store location, growth, eviction and concurrent writers: a coordinator ruling.
-4. Acceptance rows: the class "a wrong body served because the key misses an input", each witness one of
+4. Acceptance rows: the class "a wrong body served because a read was not logged", each witness one of
    the mutations above.
 
 ## Steps
 
-1. Agree the key list and the id scheme with the phase-products plan; record both here.
-2. A read-through store with verify mode on, reached by the general path for any module.
+1. Land the read log and the `SymId` and content-hash ids from the phase-products plan; this page adds
+   no key of its own.
+2. A read-through store of `Lowered` with verify mode on, reached by the general path for any module.
 3. Measure the `std:io` set; the reading names which of the lowering and the check moved.
