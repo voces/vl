@@ -211,8 +211,12 @@ that body.
 - `lowerResolved` and `shapeDeclsDetach` mint nodes and run before any table is sized; a
   registry entry may not mint, so lowering stays eager.
 - Pass 2 runs again at each re-check, each with its own drain, so a pass that runs between re-checks
-  (the place-signature pins, `fnTagDecide`, the A20 return walk, whose `defaultInferredRet` settles
-  types) joins only once it keeps nothing across a re-check.
+  (`fnTagDecide`, the A20 return walk, whose `defaultInferredRet` settles types) joins only once it
+  keeps nothing across a re-check. The place sets (`check_place_sig.vl:psBuild`) have joined: each
+  build starts empty and reads no pruned body (a pruned function reached by a call edge is opaque,
+  as at a module boundary). The mask only shrinks, and only while a pass runs (its walk or its
+  drain); the set pins only grow, and `judge` runs again after every re-check, so a pin built
+  before a demand is widened by the next round.
 
 **Steps.** S1: the passes after the last re-check (every elaboration scan, `anyLitUnionUsed`,
 the function-value maker rows) walk the live view; the lint is unchanged. S2: `lazyPass`, the
