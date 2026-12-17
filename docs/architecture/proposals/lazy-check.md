@@ -54,13 +54,21 @@ never reaches.
   template hole records the renderer of each pinned type as the pin is noted; the per-instance
   pick tables (`ovInstPickDecl`, the UFCS instance picks) are written through the same writer. A
   hole-typed pick site also records, in pass 2, the candidates for every type a settle step may
-  default that hole to (a finite set), so no settle step demands.
+  close that hole to: the numeric defaults, the `null` and empty-collection defaults, and each type
+  the hole was pinned to in pass 2. A type a settle step makes by joining them renders and picks
+  by its members, each already recorded, so no settle step demands.
 - **The demand:** when `siteDeclRecord`'s site is not pruned and its declaration's body is, it
   clears the body's mask and queues the declaration; a record made by the binder, before the
-  check, can do no more. Reading the type of a function declaration whose return is pending
-  (`compiler/check_scopes.vl:layerTyOf`, under `declTyOf` and `moduleNameTyOf`) unprunes and
-  checks it first, unless it is on the inference stack; the per-reader forward-inference calls
-  (`checkNodeHook` on a `-2` return) merge into that one read, for eager and lazy code alike.
+  check, can do no more. Reading the type of an unannotated function declaration that no check
+  has reached yet (its return pending, or a hole result from the pre-pass) through the binding
+  field `layerTyOf` and `slotTyAt` share (`compiler/check_scopes.vl`, under `declTyOf`,
+  `moduleNameTyOf` and `narTyAtDepth`) unprunes and checks it first, unless it is on the inference
+  stack or the read is quiet. The per-reader forward-inference calls (`checkNodeHook` on a `-2`
+  return, the call path's arm, `checkHandedFns`) merge into that one read, for eager and lazy code
+  alike. A call reads its callee's type through it after the call has staged its argument holes,
+  the order the call path keeps today. The settling read saves and restores the checker's
+  per-body state, as `settleOne` does, and runs not quiet; a read after pass 2 that finds a
+  function still unchecked (the bank's interface hash included) is an internal error.
   Recording a reference to a top-level binding whose type comes from its uses
   ([statements.md S2.2](../../spec/statements.md#s2-2)) demands every body holding any recorded
   reference to it, a write or a delivery, read from a reverse index of the site tables (the one the
