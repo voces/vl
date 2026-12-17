@@ -27,6 +27,7 @@ with status `planned`, saying what it would replace in "How it would be built", 
 | [`call-bind`](call-bind.md) | a call's binding of arguments to parameters is decided once at check; an omitted parameter is filled by the function the call reaches |
 | [`is-width`](is-width.md) | record `is` holds of every arm assignable to the pattern, one set every reader asks |
 | [`arm-lead`](arm-lead.md) | a record's row leads with every arm it is delivered at, boxed or bare |
+| [`lower`](lower.md) | no record the parser built changes after the parse; every later change is a fresh record in a working slot or a column keyed by node |
 | [`scope`](scope.md) | every name use resolves to one binding from the scope chain, the ambient names outermost |
 | [`std-body-reuse`](std-body-reuse.md) | a function body is lowered once per (function, instance key, compiler version); a later compile reaching the same triple reads the stored lowering |
 | [`std-syntax-cache`](std-syntax-cache.md) | a module's parse is kept across compiles, keyed by its source, flags and the compiler, ahead of step 7's read log |
