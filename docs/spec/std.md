@@ -238,8 +238,9 @@ every one but `std:wasm` ([STD3.8](#std3-8)). The JavaScript loader provides `st
 refuses `std:fs`, `std:process`, `std:env`, `std:args` and `std:wasm`. A program needs a module
 from the host when code it can reach calls into that module's host functions; one that imports a
 module only for a type, or only for exports that reach no host function, needs nothing from the
-host for it. Code a program can reach is at least its top-level statements, its exports and every
-function they call; a compiler may leave out more code it proves never runs, never less. A host
+host for it. Code a program can reach is at most its top-level statements, its exports and every
+function they call; a compiler may leave out code it proves never runs, and a later compiler never
+leaves out less. A host
 refuses a program that needs a module it does not provide when the program loads, naming the
 module: loaded by the JavaScript loader, a program that calls `readTextFile` from `std:fs` is
 refused, naming `std:fs`.
