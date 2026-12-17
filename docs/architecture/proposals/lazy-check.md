@@ -154,28 +154,41 @@ store their members. A member copy's re-check folds the tests it decides (`inst_
 2. `dfeScan` (`emit_sections.vl`) and the reach walk a kept slot's whole subtree, dead arms
    included, so the member copy keeps `renderF64` by name.
 
-**Mechanism: one judgement, read by the demand and the emit.**
+**Mechanism: one bank, two readers.** The judgement and the dead set are produced once, by
+[inst](../inst/README.md#union-member-bank), and the lazy demand and the emit's reach only read them.
 
-1. The judgement moves from emit to the call's check, made once per call and banked. The callee
-   half (the annotation, the tag test, no write, the cap) is decided when the callee is demanded.
-   The call half is decided as the call is checked (pass 2 or the drain). Emit reads the bank
-   (`unionInstNote` becomes its reader) and never decides again.
-2. A site under an arm that tests a candidate parameter records its reference keyed by the arm,
-   not at once (`siteDeclRecord`'s writer, `lazyDemandAt`). The arm's verdict per member is the
-   one `isVerdictAt` gives the re-check. A checked call releases what it needs. An instanced call
-   releases the arms its member reaches. Any other use of the callee releases every arm: a
-   non-member argument, a function value, or a call the bank declines.
-3. The emit's reach skips a node that `elabShapeDeadAt` marks dead at the slot's key. A candidate
-   whose every call is instanced has no template slot.
+1. **The judgement is banked at the check.** The callee half is decided when the callee's check
+   ends, since it reads the callee's checked facts. A callee ruled out releases every held site at
+   that point. The call half is decided as each call is checked, by the same predicates as today.
+   They are restricted to a union of value primitives: there `unionArmsStoreMembers` asks only
+   primitive reps, which may be asked early, and `recArgRepOf` holds no note. `unionInstNote`
+   (and `unionInstRenote` on each re-check) reads the bank and never re-decides.
+2. **The dead set comes from the liveness mechanism.** `inst_live.vl:liveDeadOf` gets a verdict
+   rule `LIVE_AT_MEMBER` beside `LIVE_AT_PIN`: `isVerdictAt` with the parameter pinned to the
+   member. So a block's statements after an exiting chain, a narrowed `else`, and the arms of a
+   `match` once the mechanism folds one, are dead exactly when emit finds them dead. The set is
+   banked per (callee, member).
+3. **Demand.** `lazyDemandAt` holds a site that lies in the dead set of every member the callee is
+   instanced at so far. A checked call releases what it needs: an instanced call releases the
+   sites live at its member. Any other use releases every held site: a non-member argument, a
+   function value, a call the bank declines, or a callee ruled out.
+4. **Emit.** `dfeScan` and the reach skip a node in the slot's banked dead set. A candidate whose
+   every call is instanced has no template slot.
 
-The template path then needs nothing of its own: a hole keeps its `toString` call and is instanced
-like any other call. **Invariant kept:** emit reaches only a site the check released, because both
-read one banked judgement. A divergence is the existing internal error on a pruned body's read.
+A template hole keeps its `toString` call and is instanced like any other call. The chain's
+in-place integer arm (`tplIntHoleArg`) stays, because it reaches `toStringInto`'s writer, not
+`toString`.
 
-**Open for review.** Two inputs to the call half are emit-time rep facts: `armsStoreMembers` and
-`recArgRepOf`'s argument note. Either the call half is decided from the type alone for a union of
-value primitives, or the bank is filled at the end of pass 2, before the last drain, when those
-reps can be asked. The second costs a fixpoint with the drain.
+**Chosen limits.**
+- A recursive or nested call under a held arm is checked in the template, so it releases its
+  callee in full. This over-demands but stays sound.
+- A union-parameter callee that passes its own union on to `toString` releases every arm, so
+  instancing is not transitive.
+- A method-form or namespaced call (`n.toString()`, `fmt.toString(n)`) and a named argument are
+  not candidates, as today.
+
+**Invariant kept.** Emit reaches only sites the check released, because both read one banked dead
+set. A divergence is the existing internal error on a pruned body's read.
 
 ## Open questions
 

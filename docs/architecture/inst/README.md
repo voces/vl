@@ -386,6 +386,16 @@ entries it inherits its encloser's), and a type parameter is one by its declarat
 its name, so a join of two parameters named alike of two declarations is their union. The refusal is one more of the instance's
 diagnostics, reported under the gate its re-check's are.
 
+### Union-member bank
+
+Proposed ([lazy-check.md](../proposals/lazy-check.md#proposed-demand-by-union-instance)). A union
+member copy's judgement and its dead set are decided once and banked:
+- the callee half when the callee's check ends;
+- the call half as each call is checked, over a union of value primitives;
+- the dead set per (callee, member) by `liveDeadOf` under `LIVE_AT_MEMBER`.
+
+The lazy demand, `unionInstNote` and the emit's reach read the bank. None of them decides again.
+
 ## Interface
 
 - **Producers** (write the fact):
