@@ -158,11 +158,13 @@ import {
   cbExpectedFor,
   cbExpectedRetFor,
   cbExpectedRetHeld,
+  cbUnionFor,
   cbWantsValue,
   seedExpected,
 } from "./check_expected"
 import {
   constrainEmptyExpr,
+  fnArmsTaking,
   inferRetF32Join,
   inferRetJoin,
   recordCtxTy,
@@ -1154,6 +1156,10 @@ function fnDeclResolveParams(
   // node index, so a composite's many lambdas each read their own — no single-shot leak.
   const cbExpect = cbExpectedFor(fnIx)
   const cbExpectUsable = cbExpect.length == params.length
+  // A lambda delivered to a union with several arms of its arity types an open parameter from
+  // the arm its annotated parameters select (T8.3), once they resolve; one none selects is a hole.
+  const cu = if n.fnName == "" { cbUnionFor(fnIx) } else { -1 }
+  const later: i32[] = []
   let pi = 0
   while pi < params.length {
     const pNode = nodeAt(params[pi])
@@ -1184,6 +1190,8 @@ function fnDeclResolveParams(
           // A minted intrinsic lambda's width came from its destination (D15569).
           if pi == 0 && ivSeedMovedWidth(fnIx) { cbSeedUsedSet(cbSeedUsed + 1) }
         }
+      } else if cu >= 0 && !(cbExpectUsable && cbExpect[pi] >= 0) {
+        later.push(pi)
       } else if cbExpectUsable && cbExpect[pi] >= 0 {
         // Contextual inference: the expected callback type pins this un-annotated param
         // (`xs.map(function(n) …)` over `i32[]` ⇒ `n: i32`). The seed is the only source of
@@ -1225,6 +1233,42 @@ function fnDeclResolveParams(
     paramTys.push(pt)
     paramCollapsed.push(ptCollapsed)
     pi = pi + 1
+  }
+  if later.length > 0 { lamParamsFromArm(fnIx, cu, params, paramTys, later) }
+  return 0
+}
+
+// Types parameters `later` of lambda `fnIx`, delivered to union `cu`, from the one arm of `cu`
+// its other parameters take (`fnArmsTaking`), else as holes; `paramTys` holds the others.
+function lamParamsFromArm(
+  fnIx: i32,
+  cu: i32,
+  params: i32[],
+  paramTys: i32[],
+  later: i32[],
+) {
+  const ps: i32[] = []
+  let i = 0
+  while i < paramTys.length {
+    ps.push(if i32ListHas(later, i) { -1 } else { paramTys[i] })
+    i = i + 1
+  }
+  const arms = fnArmsTaking(cu, ps, -1)
+  const af = if arms.length == 1 { tyAt(arms[0]) } else { null }
+  for pi in later {
+    let pt = TY_ERR
+    if af is TyFunc {
+      pt = af.fnParamTypes[pi]
+      cbSeedUsedSet(cbSeedUsed + 1)
+    } else {
+      if !isValBindLambda(fnIx) { noteValBindLambda(fnIx) }
+      const ln = paramHoleName("", fnIx, pi)
+      pt = mkTyVarOwned(ln, ln)
+    }
+    if !inferQuiet && pt >= 0 && params[pi] < nodeTyIx.length {
+      nodeTySet(params[pi], pt)
+    }
+    paramTys[pi] = pt
   }
   return 0
 }

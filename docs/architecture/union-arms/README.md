@@ -150,10 +150,12 @@ member, and the union then never holds a value.
   type is, else the one every element lands its element type on; where it fits none by its
   elements, the only one it adapts into), refused where several fit and none is selected;
   `listLitUnionArm`, `listLitMemberOf` and `compiler/check_assignable.vl`'s `assignableArrLitUnion`
-  and `listArmOfUnionFit` read it, and none falls back to declaration order. A function value takes
-  the one function member it converts to (`compiler/check_assignable.vl:fnUnionArmChoice`), and a
-  lambda is refused (T8.3) where an un-annotated parameter fits several, at a record field and
-  list element as at every other delivery.
+  and `listArmOfUnionFit` read it, and none falls back to declaration order. A lambda literal
+  takes the one function member its annotations select (`compiler/check_fit_rules.vl:fnArmsTaking`),
+  which also types its un-annotated parameters once the annotated ones resolve
+  (`compiler/check_fn_decl.vl:lamParamsFromArm`); where several fit, or a parameter is left a hole,
+  it is refused (T8.3), at every delivery. Any other function value takes the one member it
+  converts to (`compiler/check_assignable.vl:fnUnionArmChoice`).
   For any other written value it is `compiler/check_relate_core.vl:writeMemberTy`, which the
   [narrow](../proposals/narrow.md) write producer reads. An integer literal lands on the member
   holding it before any widening, a nested or literal union included (`memberHoldsTy`). The scalar
@@ -272,10 +274,6 @@ the rep, and several conversions between disciplines are missing.
   (`compiler/check_match.vl:checkIntArmLit`, `compiler/check_match.vl:matchLitPatAdmits`), so over
   `i32` the redundancy warning misses `0xFFFFFFFF` after `-1`. Removed when both read
   `matchIntPatKey`.
-- A lambda delivered into a function union with several members of its arity is seeded before
-  its annotations resolve, so with only the parameter types those members share
-  (`compiler/check_expected.vl:sharedArmParams`), not with the member `fnUnionArmChoice` picks.
-  Removed when the seed reads the chooser's member.
 - A spread of a list whose elements are boxed at another union than the target's has no
   element retag (`array spread boxed`). Removed when the spread copies each element through
   `unionRetagOf`, as a list conversion does.
