@@ -390,6 +390,11 @@ if [ -z "$PRBASE" ] && [ -n "$BASEREF" ] && [ "$BASEREF" != none ]; then
     PRBASE=""
   fi
 fi
+if [ -z "$PRBASE" ] && { [ -z "$BASEREF" ] || [ "$BASEREF" = none ]; } \
+  && [ "${GITHUB_EVENT_NAME:-}" = pull_request ]; then
+  echo "L2 self-compile fuel: CANNOT MEASURE, this pull request's checkout has no merge-base with origin/master (ci-merge-base.sh's stderr above says why); not graded on the ledgered baseline"
+  exit 2
+fi
 if [ -z "$PRBASE" ]; then
   PRBASE="$BASE"; PRFROM="ledgered baseline (no base master to measure)"
 fi

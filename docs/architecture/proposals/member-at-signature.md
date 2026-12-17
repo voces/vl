@@ -75,7 +75,7 @@ signature to borrow: written at one member's, it reaches the others at their own
   field (its call plan, `fnrepCallPlan`, whose id the call takes when it is built and whose
   contents the decision writes after, since a unit's IR is built before the decision; a plan whose
   key is not at the `$fnsig` type the call was built at is an internal error; a list method's
-  loop, `compiler/wasmEmit.vl:mfLoopTail`, reads it the same way):
+  loop, `compiler/ir_lower_ref.vl:mfLoopTail`, reads it the same way):
   `compiler/fnrep_conv.vl:callRefBundleTail` tests the
   closure for `$closure_k` and reads entry `i`, else its `id`. A value no recorded creation made
   (a cell's, legacy's `emitClosureValueCore`, a named function's id) is the plain `$closure`, so
