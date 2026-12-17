@@ -352,16 +352,19 @@ define an instance.
   dead-test warning nor the impossible-test finding is raised, and the tested type is recorded as
   written. A node's type there is its instance's, and an instance's dead arm is folded from its
   own operand type (`compiler/emit_plan_union.vl:monoStaticIsResult`).
-- **A test the contents decide at the key.** Where the test's rule at the key reads the values a
-  container holds (a map or list operand its pattern only partly fits, with a `null` beside it or
-  a record field holding one), the instance reads them through the check the concrete test mints,
-  by the same builder (`compiler/check_annot_resolve.vl:contentFitBuild` and the record-field fit
-  builder), never a second one. It is minted once per test and operand type at the key, once the
-  instance's walk is banked and outside the re-check that is rolled back, as a function of its own over
-  a parameter typed at the key, and checked like written-out code; the elaboration's node column
-  and call tables grow to it, and the instance's clone of the test calls it with its operand
-  (`compiler/emit_mono.vl:monoReIsExpr`). So a test reads the same values at an instance as where its
-  type is written out, and an instance that cannot mint it refuses the test at its check.
+- **A test the contents decide at the key.** Where the builder chain `checkIsExprAt` tries, with
+  its guards (`compiler/check_operators.vl`), mints a check at the key's operand and pattern types,
+  the instance reads the values through that check, never a second builder or ordering. It is
+  minted once per test, operand type and pattern type at the key, after the instance's walk is
+  banked (`elabBankCap`), into a table keyed by the key and never the template node's own `isFit`.
+  It takes the form of a new root declaration over a parameter typed at the key, checked like written-out code
+  (not quiet, the capture off), so it re-checks no template body. The instance's clone of the test
+  calls it with its operand (`compiler/emit_mono.vl:monoReIsExpr`), and a fit's operand is read from the
+  fit as stored, whatever its shape. The readers that judge a test at a binding answer MAYBE where
+  that predicate holds, as they do for a template fit; the narrowed face stays `instIsTestAt`'s. So
+  a test reads the same values at an instance as where its type is written out. A test the chain
+  cannot mint for at the key is refused at the instance's check where one runs, else at emit, and
+  is never answered by its types.
 - **A literal's build type.** The type a literal is built at, its rep, is decided by an adoption
   at its destination. The template's check records each adoption it makes outside another as a
   term: the value, the destination it was handed before any union arm is chosen, and the entry

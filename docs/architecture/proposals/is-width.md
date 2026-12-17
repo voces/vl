@@ -36,7 +36,8 @@ container in the tested type splits at check into `x is null || x is X`. Gaps: a
 union-boxed elements; a test at a generic instance, since the template mints no content loop
 and its instance does not mint one either, so the instance's check refuses a test the contents
 decide (`compiler/check_operators.vl:checkIsExprAt`, by `contentFitDecides`, the builder's own
-predicate) until the instance mints the content check at its key; and a container the operand
+predicate) until the instance mints the content check at its key ([inst](../inst/README.md), "A test
+the contents decide at the key"); and a container the operand
 partly fits beside a non-null kind, which is not split.
 
 **Invariant (known arm).** Over a closed operand, `is T`, `as T` and a `match` pattern `T` are
