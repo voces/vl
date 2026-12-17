@@ -352,6 +352,16 @@ define an instance.
   dead-test warning nor the impossible-test finding is raised, and the tested type is recorded as
   written. A node's type there is its instance's, and an instance's dead arm is folded from its
   own operand type (`compiler/emit_plan_union.vl:monoStaticIsResult`).
+- **A test the contents decide at the key.** Where the test's rule at the key reads the values a
+  container holds (a map or list operand its pattern only partly fits, with a `null` beside it or
+  a record field holding one), the instance reads them through the check the concrete test mints,
+  by the same builder (`compiler/check_annot_resolve.vl:contentFitBuild` and the record-field fit
+  builder), never a second one. It is minted once per test and operand type at the key, once the
+  instance's walk is banked and outside the re-check that is rolled back, as a function of its own over
+  a parameter typed at the key, and checked like written-out code; the elaboration's node column
+  and call tables grow to it, and the instance's clone of the test calls it with its operand
+  (`compiler/emit_mono.vl:monoReIsExpr`). So a test reads the same values at an instance as where its
+  type is written out, and an instance that cannot mint it refuses the test at its check.
 - **A literal's build type.** The type a literal is built at, its rep, is decided by an adoption
   at its destination. The template's check records each adoption it makes outside another as a
   term: the value, the destination it was handed before any union arm is chosen, and the entry
