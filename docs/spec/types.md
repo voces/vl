@@ -721,10 +721,8 @@ the conversion is exact for every member. Arithmetic on a numeric union is speci
 > Status: an `f32` beside a float literal `f32` cannot hold keeps `f32` as a member:
 > `if c { x } else { 1e40 }` with `x: f32` is `f32 | f64`, not `f64` (D18742).
 >
-> Status: a list literal's float element beside a typed `f32` element, delivered to `f64[]`,
-> keeps its own `f64` (D19750).
-> A literal arm that is no literal member, beside a typed arm and an arm delivered alone, keeps
-> its own type (`[0.1, x32(), 1]` into `(1 | f64 | f32)[]` lands `0.1` at `f64`) (D19751).
+> Status: a literal arm that is no literal member, beside a typed arm and an arm delivered alone,
+> keeps its own type (`[0.1, x32(), 1]` into `(1 | f64 | f32)[]` lands `0.1` at `f64`) (D19751).
 
 ```vl
 function run(r: f64 | null, k: i32) {
