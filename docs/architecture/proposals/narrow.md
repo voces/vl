@@ -110,8 +110,9 @@ lands the value on another.
   one. The join answers what holds after the loop only. What the loop-top reads see on the next
   iteration is a retire decision made before the body is walked, and it stays with
   `crLoopPreRetire` and `crLeavingWriteIn` (with their null-binding block and nested-loop position
-  arms) as a co-producer. A labelled block a `break` leaves early reaches a sound type through the
-  break walk today. Places are
+  arms) as a co-producer, merged into the one join by [D19844](../../internals/inventory/D19844.md). A `break` or `continue` path
+  is not yet a path of the exit join ([D19843](../../internals/inventory/D19843.md)), nor is a labelled
+  block a `break` leaves early; they reach a sound type through the break walk today. Places are
   named by `compiler/check_place_ids.vl:placeOf` alone. Facts are rows of one store
   (`compiler/check_narrow_flow.vl:applyNarrows`).
 - **Dead region:** past a join that leaves a place `never`, the rest of the enclosing block is a
