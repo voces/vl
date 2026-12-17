@@ -251,13 +251,20 @@ export function nodesPrune(decls: i32[]) {
   return 0
 }
 
-// The node `ix` copies, followed to one the mask covers, or -1 when it copies none.
+// The node `ix` copies, followed to one the mask covers, or -1 when it copies none. A one-step
+// chain cannot cycle, so the seen set is made from the second step on.
+const maskSeenNone: {[i32]: boolean} = Map()
 function maskOrigin(ix: i32): i32 {
   let at = ix
-  const seen: {[i32]: boolean} = Map()
+  let seen = maskSeenNone
+  let steps = 0
   while at >= astPrunedLen {
-    if seen.has(at) { return -1 }
-    seen[at] = true
+    if steps == 1 { seen = Map() }
+    if steps > 0 {
+      if seen.has(at) { return -1 }
+      seen[at] = true
+    }
+    steps = steps + 1
     const t = instTemplateOf(at)
     at = if t >= 0 { t } else { nodeSrcOf(at) }
     if at < 0 { return -1 }
@@ -304,6 +311,7 @@ export function nodePruneReset() {
   astPrunedDecls = []
   astPrunedRead = Map()
   pruneUseLets = Map()
+  liveFlags = []
   return 0
 }
 
@@ -316,6 +324,21 @@ export function prunedDecls(): i32[] { return astPrunedDecls }
 // Whether node `ix` lies in a pruned body.
 export function nodePruned(ix: i32): boolean { return nodePrunedOwner(ix) >= 0 }
 
+// The first node at or after `ix` outside every pruned body, or the arena's length: the live view
+// a pass after the last re-check walks (lazy-check.md, the live view).
+// Each node's answer is computed once (`liveFlags`, 1 when pruned); an unprune clears them.
+export function liveNodeNext(ix: i32): i32 {
+  let at = if ix < 0 { 0 } else { ix }
+  if !astPrunedAny { return at }
+  const n = P.nodes.length
+  while liveFlags.length < n {
+    liveFlags.push(if nodePruned(liveFlags.length) { 1 } else { 0 })
+  }
+  while at < n && liveFlags[at] == 1 { at = at + 1 }
+  return at
+}
+let liveFlags: i32[] = []
+
 // Whether declaration `d`'s body or initialiser (`prunableOf`) is pruned.
 export function declBodyPruned(d: i32): boolean {
   if !astPrunedAny { return false }
@@ -325,6 +348,7 @@ export function declBodyPruned(d: i32): boolean {
 
 // Clears the pruned marks of declaration `d`'s body or initialiser.
 export function nodeUnprune(d: i32) {
+  liveFlags = []
   const body = prunableOf(d)
   if body < 0 { return 0 }
   const todo: i32[] = [body]
