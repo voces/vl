@@ -421,8 +421,7 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     the node's source (`idCanon`); the frame's type only where neither decided the node.
     A function value's delivered place type, which the template reader under it asks, is read at
     the types from before any re-type (`compiler/inst_delivered.vl:instDeliveredBank`, banked
-    before the decision), so the decision does not depend on the order values are re-typed in
-    (coordinator ruling, 2026-12-17, as the mechanism's owner of record).
+    before the decision), so the decision does not depend on the order values are re-typed in.
   - `compiler/fnrep_state.vl:fnrepParamTyOf`, through `compiler/fnrep_decided.vl:fnrepParamDeclTy`:
     the IR builder's parameter type (`compiler/ir_build.vl:paramCheckedTy`) and the type of its reads
     in a keyed unit (`compiler/ir_build.vl:decidedLetReadTy`), on the callee's side and at each
