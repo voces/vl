@@ -4,91 +4,107 @@
 
 **Status:** planned
 
-**Invariant.** A function slot is given an index, built and lowered only when a root or a built
-body reaches it: by a call the IR builder writes, or by a function value it takes. What a body
-reaches is read from the body as built, so an arm an instance decides, a branch a build-time
-constant decides, and an instance minted with no live call all reach nothing.
+**Invariant.** A function slot is built and lowered only when a root or a built unit names it.
+
+Naming is the enumeration below: a call the IR builder writes, a function value it takes, or a
+slot the unit's lowering reads, carried on the IR node that demands it. Whatever the IR builder
+does not build, an arm an instance decides or an instance no live call enters, therefore names
+nothing.
 
 ## Prevents by construction
 
-- A callee reached only from an arm an instance decides false is emitted and lowered:
-  `show<T>`'s `string` instance keeps `heavyA` and `heavyB`, and `stdout.writeLine("hi")` lowers all
-  of `std:fmt`'s number rendering.
-- An instance the monomorphizer's call walk mints with no live call and no function value is
-  built and lowered.
-- A second reach disagreeing with the code: what is kept is what the built bodies name, so the
-  internal error for a lowered call to a removed slot (`raiseDeadAsk`) cannot fire for a slot this
-  reach dropped.
+A function no built unit or root names, by a call, a value or a lowering-read slot, being built,
+lowered, typed or named in the module.
 
 ## How it works today
 
-Three reaches decide what a program keeps, and none reads a decided arm.
+Three reaches decide what a program keeps.
 
 1. `compiler/emit_reach_first.vl:reachFirstCompute` keeps top-level declarations by name, before
    the elaboration ([`global-reach`](../global-reach.md)).
 2. `compiler/emit_sections.vl:dfeLiveSlots` runs in `emitModule` over the final `fnStmts`,
-   instances included, again by name and by `identDeclOf`, walking every child node. Its answer
-   fixes every user function's index (`fnLiveSet`, `compiler/emit_state.vl`) before
-   `prebuildFns` builds the IR of every slot it kept.
-3. `dfeFlush` reads the calls in the lowered bytes (`fbCall` edges) at every optimisation level,
-   and replaces an unreached body by an `unreachable` stub, keeping its index, its type entry and
-   its name. The body was lowered in full first.
+   instances included, by name and by `identDeclOf`, walking every child node, and roots every
+   minted function. Its answer fixes every user function's index (`fnLiveSet`,
+   `compiler/emit_state.vl`) before `prebuildFns` builds the IR of every slot it kept.
+3. `dfeFlush` reads the calls in the lowered bytes at every optimisation level and replaces each
+   unreached held entry (user slots, shared and tail helpers, thunks) by an `unreachable` stub
+   that keeps its index, type entry and name.
 
-The IR builder already writes no body for an arm an instance decides
-(`compiler/ir_build.vl`'s decided-guard cut over `monoStaticIsResult`, `isDecidedFalse` and
-`constBoolOf`). The callee stays live by name all the same, so (2) keeps it and it is built and
-lowered; (3) only stubs it afterwards.
+The IR builder writes no body for an arm it decides, so (3) already honours decided arms: what
+is kept is right. The cost is that (2) keeps those callees, so they are built and lowered in full,
+then stubbed, and keep their type and name entries.
 
 ## How it would be built
 
-**One worklist over built bodies, before any index.** The IR builder never reads a function
-index (a call carries its callee's slot, `caCallee`; the index is read at lowering, `fnIdx`), so
-building can move ahead of `fnLiveSet`:
+**Stage A: build only what is named.** `prebuildFns` becomes a worklist where it stands. Indices
+still come from (2), and nothing moves in `emitModule`'s order.
 
-1. The candidates are (2)'s answer, unchanged, as an upper bound.
-2. The roots are (3)'s roots: the start and init bodies, the export targets, the host-boundary
-   helpers, and every slot whose value the start or a global initialiser takes. The start and
-   init bodies are built here, not at their claims, so their calls and values are read from IR too.
-3. A slot leaves the worklist built: `prebuildSlot` as today. Its built body's call callees and
-   function-value slots (each `ref.func`, table entry and closure lift the builder writes) are
-   queued if they are candidates and not yet built.
-4. When the worklist is empty, `fnLiveSet` takes the built set. Indices, the FNREP decision and
-   rebuild, and lowering run as today, over that set.
+1. The roots:
+   - the export targets and the host-boundary helpers, as in (3);
+   - every slot the start and init statements name, from (2)'s `dfeScan` over `startStmts` and
+     `globalStmts`. This is a chosen superset: those bodies are built at their claims, after the
+     worklist;
+   - every address-taken slot and its table entry, as in (3);
+   - until its carrier lands (below), each lowering-read slot the IR does not name.
+2. A slot leaves the worklist built (`prebuildSlot`, as today). The slots its built IR names are
+   queued.
+3. A slot of (2)'s answer the worklist never reached is not built. At placement it is written as
+   the same `unreachable` stub `dfeFlush` writes today, so its index stays valid.
+4. The FNREP decision and rebuild run over the built set. A rebuild that names a slot outside it
+   fails the compile (`irRebuildLost`'s channel); a later step feeds such edges back into the
+   worklist if one ever appears.
 
-**What it supersedes.** `dfeFlush` (3) is deleted: no slot reaches lowering unless a built body
-or a root reached it, so the byte reach finds nothing more to stub. `dfeLiveSlots` (2) is kept
-only as the candidate bound until the worklist's roots are shown to equal its tops, then deleted.
+**Stage B: index only what is built.** `fnLiveSet` moves after the worklist, so an unbuilt slot
+gets no index, type entry or name. The dependencies that run between `fnLiveSet` and the build
+today are listed and cleared first: the frame layout's `localStructIdx`, the type indices
+(`mAssignTypeIndices`), `gInitMods` for the start bodies, and the global and export sections.
+The presence scan that switches shared helpers and print imports on moves after the worklist,
+over the built set. Then `dfeFlush` and (2) are deleted, with (2)'s per-spelling
+`tplIntHoleArg` arm.
 
-**Units lowering demands.** Tail helpers, closure thunks and conversion thunks are placed after
-the user functions and are not user slots. Where a helper calls a user slot (a renderer, a
-declared `==`), the IR node that demands the helper names that slot as a value, so the worklist
-reaches it. A helper that calls a slot its demanding node does not name is the one way this can
-disagree with the code; it fails the compile loudly through `raiseDeadAsk`, never silently.
+**One enumeration of the slots a unit names.** Lowering reads a slot through `fnIdx` or
+`fnTableSlot` only if it is in its unit's enumeration. Carriers, one step each, each deleting an
+explicit root:
+
+- the interpolation renderer: `RStrOp` carries the renderer slot it calls (`tplIntoSlot`), where
+  it carries only `soHoles` today;
+- a minted equality core: the eq node carries its core slot (`eqgCoreFeOfSlot`);
+- tag-set closure members: the converting creation carries its member set
+  (`thunkMembersTaken`, `tagCloMemberFe`);
+- an identity id (`fnTableSlot(cloDeclOf(fe))`): it needs a table slot, not a body, so it is
+  reached as an id;
+- a const global closure (`renderGlobalEntries`, `gSynthArg`): its initialiser is a root.
 
 ## Interface
 
-- **Producer:** `compiler/emit_sections.vl:prebuildFns`, a worklist over the built bodies (to be
-  renamed `buildReach`).
-- **Readers:** `fnLiveSet` and every reader of `fnIdx`/`fnIsDead`; `nameUserFns` (`--names`).
-- **Read:** the built IR's call and value edges (`compiler/ir_build.vl`).
+- **Producer:** `compiler/emit_sections.vl:prebuildFns`, a worklist over built units.
+- **Readers:** placement and lowering (`fnIdx`, `fnTableSlot`); after Stage B, `fnLiveSet` and
+  `nameUserFns`.
+- **Read:** the built IR's named slots (`compiler/ir_build.vl`). The decided arms are the IR
+  builder's: it reads the key's liveness ([`inst`](../inst/README.md)) once the shape-walk step
+  lands, and this reach follows whatever the builder builds.
 
 ## How it would be checked
 
-- The `show<T>` repro: `--names` lists no `heavyA` or `heavyB`.
-- The dead-instance cells of the monomorphizer's call walk: no dead instance is named or built.
-- `stdout.writeLine("hi")` and `stdout.writeLine(n)` at the default build: function counts and
-  bytes before and after (66 functions, 6,831 B and 7,199 B today).
-- The corpus oracle, regress, the witnesses and the self-compile fixpoint unchanged in output;
-  the L2 self-compile fuel and heap before and after.
+- The `show<T>` repro (a generic whose `string` instance decides its other arms): the dead
+  callees are not built, and after Stage B not named.
+- The dead-instance cells of the monomorphizer's call walk: not built.
+- The corpus oracle, regress, the witnesses and the self-compile fixpoint unchanged in output,
+  since this changes what is built, never what runs.
 
 ## Gaps
 
-- A slot whose value a unit lowering demands, named by no IR node, is reached only after the fact
-  (`raiseDeadAsk`, loud).
-- The top-level reach (1) still goes by name before the elaboration; this page narrows what
-  (2) keeps, not what the elaboration checks (DX's lazy std checking owns that).
+- A compound guard (`is` with `&&`, `||` or `!`) that the key's liveness decides is built by the
+  IR builder, whose cut reads only a bare test, and its callees stay named. It closes when the
+  builder reads the key's liveness.
+- A branch on a build-time constant (`__io_window__()`) becomes a constant only at lowering,
+  so its arms are built and their callees named. It closes when the builder folds a build-time
+  intrinsic and a comparison over a single-assignment local of it.
+- Minting is `inst`'s: an instance no live call enters is still minted and checked; this reach
+  only stops its build.
+- Until each carrier lands, its slots are explicit roots, and a lowering-read slot missed by both
+  fails the compile loudly (`raiseDeadAsk`).
 
 ## Open questions
 
-- Whether the start and init bodies can be built before `mAssignTypeIndices` and the dry type
-  section, which run between `fnLiveSet` and `buildCodePayload` today.
+None.
