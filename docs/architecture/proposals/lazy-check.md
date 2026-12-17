@@ -2,82 +2,87 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `lazy-check`
 
-**Status:** planned. Ruled in by the owner (open-rulings.md "lazy-dependency-check", 2026-12-17);
-its scope by the coordinator. A prototype is on `claude/dx-lazy-dep-check`. On the 150-cell
-`std:io` batch of D19758 its output matches master's and the batch takes 13.22 s against 16.15 s.
+**Status:** planned. The owner ruled it in (open-rulings.md "lazy-dependency-check"); the
+coordinator set its scope and ruled on-demand checking the design.
 
-**Spec it would change:** [diagnostics.md D4.2](../../spec/diagnostics.md#d4-2) reports "its whole
-module graph's errors"; under this page it reports its project's errors and the errors of the
-dependency code it reaches, as [D4.7](../../spec/diagnostics.md#d4-7) states (spec-reviewer applies).
-[D2.4](../../spec/diagnostics.md#d2-4) is unchanged: what the check accepts builds and runs.
+**Spec it would change:** [diagnostics.md D4.2](../../spec/diagnostics.md#d4-2) and
+[D4.7](../../spec/diagnostics.md#d4-7): a check reports its project's errors and the errors of the
+dependency code it reads. [D2.4](../../spec/diagnostics.md#d2-4) is unchanged: what the check
+accepts builds and runs.
 
-**Invariant.** A dependency's function body is checked exactly when something the program runs or
-the compiler may choose can reach it; a body left out is read by no pass.
+**Invariant.** No pass reads a pruned body, and a body is pruned only while nothing outside the
+pruned set refers to its declaration.
 
 ## Prevents by construction
 
-A program that pays, in every compile, to check dependency code it never calls (D19758, D19759:
-`std:fs` +88 ms, `std:io` +64 ms on a 16 ms baseline); and, through the one mask every pass reads,
-a pass that reads a body the check left out (a stray shape row reported as an error, a write
-scan that meets unresolved names).
+A body the program can run, or a signature the program reads, that was never checked. Every
+reference the checker makes to a declaration, spelled in the source or minted by the checker
+(a getter for `.prop`, a template hole's renderer, a bound's witness, an overload or operator
+pick, an instantiation), goes through one binder; binding a pruned declaration checks its body
+first. So a skipped body cannot be called, copied, or have its inferred return read. As a
+consequence, a compile stops paying to check dependency code it never reaches.
 
 ## Scope
 
-- **Eager:** the project, which is every module whose root ([modules.md M3.7](../../spec/modules.md#m3-7):
+- **Eager:** the project, every module whose root ([modules.md M3.7](../../spec/modules.md#m3-7):
   the nearest `vl.json` or `.git`) is the entry's. A module with no root belongs to the project of
-  an entry with no root. Every body of the project is checked, so an author sees every error in the
-  code they edit. VL has no package concept today; the root is the boundary it already has.
+  an entry with no root. Every project body is checked, so an author sees every error in the code
+  they edit. VL has no package concept; the root is the boundary it already has.
 - **Lazy:** a `std:` module, and a module under another root.
-- **A `std:` entry is eager whole**, and `scripts/lint-self.sh` checks every `std/` file as its own
+- **A `std:` entry is eager whole.** `scripts/lint-self.sh` checks every `std/` file as its own
   entry, so every std body is checked in CI.
 
 ## Interface
 
-- **Producer, the reach:** `compiler/emit_reach_first.vl:reachFirstCompute`, run once over the merged
-  program before the check (`compiler/driver.vl:modCompile`, after `modMergeRoots`). Its roots:
-  every statement of an eager module, every top-level statement that is not a function or pure
-  global, and the entry's exports. A reached node reaches every top-level declaration whose name
-  stem it spells, as today. Three calls the source does not spell are rooted where the reach meets
-  their cause:
-  - a getter, named `Recv.prop`, is also filed under `prop`, so a read of `.prop` reaches it;
-  - a reached `toString` stem reaches `toStringI64Into`, which a template hole picks by its
-    operand's type;
-  - a reached generic's bounds (`compiler/ast.vl:fnTpBoundAnns`) reach every member they name, the
-    witnesses `compiler/check_call_bounds.vl:witnessOf` resolves.
-  A stem shared by several declarations reaches all of them, so the reach over-approximates every
-  overload, home method, operator and renderer pick.
-- **Producer, the mask:** `compiler/ast.vl:nodesPrune` marks every node of each lazy module's
-  unreached function body; `nodePruned(ix)` answers it. Declarations, signatures and every other
+- **The mask:** `compiler/ast.vl:nodesPrune` marks every node of a function body; `nodePruned(ix)`
+  answers it and `nodeUnprune(body)` clears one body. Declarations, signatures and every other
   statement stay, so name lookup, "did you mean" notes and completion see the whole dependency.
-- **Readers:**
-  - `compiler/check_fn_decl.vl:checkFuncDeclNode` returns at once for a pruned body; its hoisted
-    signature stands.
-  - Every scan of the whole arena skips a pruned node, as the emitter's scans skip what its own reach
-    leaves out: `compiler/emit_reach_first.vl:reachFirstDeadAt` answers true for one. The checker's
-    scans: `compiler/check_write_scan.vl:cwIxBuild` and `compiler/check_shape_decl.vl:shapeUnownedRows`
-    in the prototype; every scan the `arena-scan-outside-pass` lint lists is audited for it.
-- **Guard:** `compiler/driver.vl` refuses, as an internal error naming the function, an emitted
-  function whose body is pruned (`emitProgramRun`). It is the check that the reach before the check
-  is a superset of the reach after it.
+- **The starting set (a hint, not a proof):** before the check, `compiler/driver.vl:modCompile`
+  runs `compiler/emit_reach_first.vl:reachFirstCompute` over the merged program in a conservative
+  mode that reads only the parse tree: no check fact, no binder table. Its roots are every
+  statement of an eager module and every top-level statement of a lazy one that is not a function
+  declaration. A lazy function body it does not reach is pruned. A miss here costs time, never
+  correctness: the demand below picks it up.
+- **The demand:** `compiler/symbols.vl:identSet` and `identFromDecl` (every binding the checker or
+  the binder makes, minted or spelled) and `compiler/check_scopes.vl:moduleNameTyOf` (a signature
+  read by name) call `lazyDemand(decl)`. When the referring node is not pruned and the declaration's
+  body is, it clears the body's mask and queues the declaration. A reference made from inside a
+  pruned body demands nothing.
+- **The drain:** the checker's pass 2 checks the queue after the program's statements, each body at
+  the module frame through `compiler/check_fn_decl.vl:checkFuncDeclNode`, until the queue is
+  empty. A return inferred on demand needs no queue: the existing forward-call path (the one D5650
+  fixed) enters `checkFuncDeclNode`, which now unprunes before it checks. So an inferred return a
+  kept signature reads is settled before it is read, whether or not the reach found it.
+- **Readers of the mask:** `checkFuncDeclNode` skips a pruned body; every scan of the whole arena
+  skips a pruned node (`reachFirstDeadAt` answers true for one, and the checker's scans test
+  `nodePruned`). A lint, beside `arena-scan-outside-pass` in `compiler/lint.vl`, refuses a loop
+  bounded by `P.nodes.length` or a parser side table that neither reads `nodePruned` nor is on its
+  list of scans that only run before pruning or only over kept roots.
+- **The interface bank:** `compiler/driver.vl:wiBankWhole` banks a module only when none of its
+  bodies is pruned at bank time. Keying the bank by the mask would serve a module checked for one
+  importer to another whose reach differs, and needs the mask in the key; a module with a pruned
+  body is cheap to re-check lazily, so not banking it is the simpler rule.
+- **The guard:** after the check, under `vl check` and every build, the driver scans the binder's
+  tables once: a kept node whose binding names a declaration with a pruned body is an internal
+  error naming both. It asserts the invariant; the demand makes it hold.
 
 ## Open questions
 
 - **Rows from types, not from checked bodies.** The emitter takes the struct row of a kept
-  function's signature type from facts a body's check leaves. `std:fs` `writeFile` keeps
-  `std:buffer`'s `getF32(self: F32View, …)` through the `[]` stem, and with the bodies that build an
-  `F32View` pruned, its parameter has no row ("ref valtype with no interned shape"). The fix belongs
-  to the emitter: every type a kept signature names gets its row from the type. Until it lands, the
-  full oracle is not result-identical.
-- **Not loading a module** whose every importer is unreached (the ruling's second clause) is a
-  second step. It applies only to a module with no top-level statement but declarations, since
+  signature's type from facts left by checking a body that builds a value of it. With those bodies
+  pruned, a kept parameter of that type has no row. The emitter should take every row a kept
+  signature names from the type. It lands as its own fix first.
+- **Not loading a module** whose every importer is unreached is a second step. It applies only to
+  a module whose top level is declarations alone, since
   [modules.md M6.1](../../spec/modules.md#m6-1) runs every imported module's top-level code first.
 
 ## How it would be built
 
-1. The reach before the check, its three roots, the mask and its readers, and the guard, with std
-   lazy and everything else eager.
-2. Rows from types (above), then the full oracle, `regress.vl` and the LSP suites result-identical.
+1. Rows from types (above), as its own change.
+2. The mask, the conservative starting set, the demand and drain, the mask lint, the bank rule and
+   the guard, with std lazy and everything else eager. The full oracle, `regress.vl` and the LSP
+   suites stay result-identical.
 3. The project boundary: a module under another root is lazy.
-4. Measured on the 150-cell `std:io` batch, the L2 self-compile and a cold `vl check` of a
-   hello-world importing `std:fs` (106 → 70 ms in the prototype).
+4. Measured on a `std:io` batch, the L2 self-compile, and a cold `vl check` of a hello-world that
+   imports `std:fs`; the numbers go in the PR body.
 5. Not loading an unreached declaration-only module.
