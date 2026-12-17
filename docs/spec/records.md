@@ -452,6 +452,56 @@ print(q.x + 1)
 > type, with no adaptor and no run-time view. `readonly R` is sugar for marking every field, and
 > one shallow rule for every container keeps `readonly` meaning the same thing wherever it stands.
 
+<a id="t4-10"></a>**T4.10** Two records that meet at a join (the join forms of [T3.6](types.md#t3-6)) with no
+destination have the type of one of them where the other's type can be delivered to it
+([T4.5](#t4-5), [T4.6](#t4-6)), judged by the two types alone with freshness aside, and each arm is delivered to that type, so an arm that is not
+fresh and stores a field differently is refused as [T4.5](#t4-5) refuses it. With `a: i32` and
+`b: f64`, `{ f: a }` beside `{ f: b }` is `{f: f64}`. Otherwise two records with the same field
+names and no literal field to tell them apart are one record of their fields' joins
+([T3.6](types.md#t3-6)): with `c: i64`, `{ f: c }` beside `{ f: b }` is `{f: i64 | f64}`. Any
+other two records are the members of a union. A function's instance joins its returns at its
+key's types by this rule wherever the function is written, so a lambda with hole parameters
+and a named function with the same body have one result type ([functions.md §T9.5](functions.md#t9-5)).
+
+```vl
+// diverges: D19372
+function named(c: boolean, a, b) {
+  if c { return { f: a } }
+  return { f: b }
+}
+const lam = (c: boolean, a, b) => {
+  if c { return { f: a } }
+  return { f: b }
+}
+const r = named(true, 1, 2.5)
+const s = lam(true, 1, 2.5)
+const x = r.f
+const y = s.f
+if x is f64 { print(2) } else { print(1) } // prints 2
+if y is f64 { print(2) } else { print(1) } // prints 2
+```
+
+```vl
+function k(c: boolean, p: { f: i32 }, b: f64) {
+  const r = if c { p } else { { f: b } } // refused: {f: i32} is not {f: f64}: they store field `f` differently (`i32` into `f64`), and a record is shared, not copied, so only a fresh record widens
+  print(r.f)
+}
+```
+
+> Why: A fresh record adopts the type it is delivered to, so a join whose arms fit one record
+> takes it, and a read of the joined field has one layout. Unlike two bare numbers, which
+> [T3.6](types.md#t3-6) keeps as `i32 | f64`, two records take the wider one: a union field would
+> make every read of it test the stored type, while widening the fresh arm costs nothing, and an
+> arm that is not fresh is refused rather than joined so that a shared record is never re-typed.
+> Where neither fits the other, the fields join as their values would. T3.6 governs bare
+> numbers only; that it does not reach record fields is a coordinator ruling (2026-12-17, from
+> D18985). The door is one-way: keeping `{ f: a }` and `{ f: b }` at
+> `{f: i32 | f64}` would change what `x is f64` prints above. A lambda and a named function are
+> one body, so the spelling of the function never changes its result type.
+>
+> Status: a lambda with hole parameters keeps two records whose fields differ apart, as
+> `{f: i32 | f64}`, so `y is f64` above prints `1`; the named function prints `2` (D19372).
+
 ## <a id="t5"></a>T5. Nullability
 
 <a id="t5-1"></a>**T5.1** `T | null` is the type of an optional `T`. Every operator, member access and call on
