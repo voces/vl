@@ -84,7 +84,7 @@ under [Rules](#rules).
 | `syntax` ([to propose](#to-propose)) | [L1.1](../spec/lexical.md#l1-1), [L1.2](../spec/lexical.md#l1-2), [L2.1](../spec/lexical.md#l2-1), [L2.2](../spec/lexical.md#l2-2), [L3.1](../spec/lexical.md#l3-1), [L3.2](../spec/lexical.md#l3-2), [L3.3](../spec/lexical.md#l3-3), [L4.2](../spec/lexical.md#l4-2), [L4.3](../spec/lexical.md#l4-3), [L4.4](../spec/lexical.md#l4-4), [L5.1](../spec/lexical.md#l5-1), [L5.2](../spec/lexical.md#l5-2), [L5.3](../spec/lexical.md#l5-3), [L6.1](../spec/lexical.md#l6-1), [L7.1](../spec/lexical.md#l7-1), [L7.2](../spec/lexical.md#l7-2), [L7.4](../spec/lexical.md#l7-4), [L8.1](../spec/lexical.md#l8-1), [L9.1](../spec/lexical.md#l9-1), [T6.3](../spec/records.md#t6-3), [T6.4](../spec/records.md#t6-4), [E1.1](../spec/expressions.md#e1-1), [E1.2](../spec/expressions.md#e1-2), [E1.3](../spec/expressions.md#e1-3), [E1.4](../spec/expressions.md#e1-4), [E1.5](../spec/expressions.md#e1-5), [E16.1](../spec/expressions.md#e16-1), [E16.2](../spec/expressions.md#e16-2), [E16.3](../spec/expressions.md#e16-3), [E17.3](../spec/expressions.md#e17-3), [S1.1](../spec/statements.md#s1-1), [S1.2](../spec/statements.md#s1-2), [S3.5](../spec/statements.md#s3-5), [D2.2](../spec/diagnostics.md#d2-2) |
 | [`ty-canon`](ty-canon.md) | [T3.5](../spec/types.md#t3-5), [T8.1](../spec/functions.md#t8-1), [T9.4](../spec/functions.md#t9-4), [T10.1](../spec/functions.md#t10-1), [T10.2](../spec/functions.md#t10-2) |
 | [`union-arms`](union-arms/README.md) | [T3.1](../spec/types.md#t3-1), [T3.2](../spec/types.md#t3-2), [T3.3](../spec/types.md#t3-3), [T3.4](../spec/types.md#t3-4), [T5.1](../spec/records.md#t5-1), [E8.6](../spec/expressions.md#e8-6) |
-| [`value-join`](proposals/value-join.md) | [T3.6](../spec/types.md#t3-6), [T5.2](../spec/records.md#t5-2), [E5.1](../spec/expressions.md#e5-1), [E13.1](../spec/expressions.md#e13-1), [E13.2](../spec/expressions.md#e13-2), [E13.3](../spec/expressions.md#e13-3), [E13.4](../spec/expressions.md#e13-4), [S6.4](../spec/statements.md#s6-4) |
+| [`value-join`](proposals/value-join.md) | [T3.6](../spec/types.md#t3-6), [T4.10](../spec/records.md#t4-10), [T5.2](../spec/records.md#t5-2), [E5.1](../spec/expressions.md#e5-1), [E13.1](../spec/expressions.md#e13-1), [E13.2](../spec/expressions.md#e13-2), [E13.3](../spec/expressions.md#e13-3), [E13.4](../spec/expressions.md#e13-4), [S6.4](../spec/statements.md#s6-4) |
 | [`wasm-embed`](proposals/wasm-embed.md) | [STD3.8](../spec/std.md#std3-8) |
 
 ## <a id="rules"></a>Rules
@@ -149,6 +149,7 @@ By rule, in spec order.
 | [T4.7](../spec/records.md#t4-7) | [`rep`](rep/README.md) | partial |
 | [T4.8](../spec/records.md#t4-8) | [`records`](records/README.md) | owned |
 | [T4.9](../spec/records.md#t4-9) | [`assign`](proposals/assign.md) | planned |
+| [T4.10](../spec/records.md#t4-10) | [`value-join`](proposals/value-join.md) | planned |
 | [T5.1](../spec/records.md#t5-1) | [`union-arms`](union-arms/README.md) | owned |
 | [T5.2](../spec/records.md#t5-2) | [`value-join`](proposals/value-join.md) | planned |
 | [T5.2a](../spec/records.md#t5-2a) | [`op-admission`](proposals/op-admission.md) | planned |
