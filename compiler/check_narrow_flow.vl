@@ -565,6 +565,7 @@ import {
   tyMayHoldTy,
   tyTestApart,
   tyTestMemberFit,
+  tyTestMembers,
   widenLitTy,
   writeMemberTy,
 } from "./check_relate_core"
@@ -677,6 +678,7 @@ import {
   TyVar,
   addTy,
   brandsApart,
+  listArmFitAcrossReps,
   mkListRowApart,
   mkNullableTy,
   nhInnerOpen,
@@ -6583,16 +6585,40 @@ function isTestKindOf(ty: i32): i32 {
   }
 }
 
+// Into `keep`, each member of `obj` that may pass test `chk` when some member is a list stored
+// apart from some member of `chk`; nothing when `obj` has one member or one is covered by `chk`,
+// since the then arm narrows to the covered member and the list-fit lowering reads the rest.
+function listApartHoldersInto(obj: i32, chk: i32, keep: i32[]) {
+  const ms = tyTestMembers(obj)
+  if ms.length < 2 { return }
+  const cs = tyTestMembers(chk)
+  const may: i32[] = []
+  let apart = false
+  for m in ms {
+    const f = tyTestMemberFit(m, chk)
+    if f == TT_COVERED { return }
+    if f != TT_NONE { may.push(m) }
+    for c in cs {
+      if listArmFitAcrossReps(m, c) != 0 { apart = true }
+    }
+  }
+  if apart {
+    for m in may { keep.push(m) }
+  }
+}
+
 // Whether operand `obj`'s members testing integer literals `chk` by value are floats, the literal
 // converted to the float (`tyFloatIntLitTest`, D3689).
 export function isFloatIntLitTest(obj: i32, chk: i32): boolean {
   return tyFloatIntLitTest(obj, chk)
 }
 
-// The members of `obj` that test integer literal set `chk` by value and keep their own type in
-// the tested branch (`numLitByValueMembers`), as one type; -1 for none.
+// The members of `obj` that test `chk` by value and keep their own type in the tested branch, as
+// one type; -1 for none: those `numLitByValueMembers` names, or each member that may pass a list
+// test when one is a list stored apart from `chk` (`listArmFitAcrossReps`).
 export function numLitValueHolders(obj: i32, chk: i32): i32 {
   const keep = numLitByValueMembers(obj, chk)
+  if keep.length == 0 { listApartHoldersInto(obj, chk, keep) }
   if keep.length == 0 { return -1 }
   if keep.length == 1 { return keep[0] }
   return mkUnionTy(keep)
