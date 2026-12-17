@@ -3,7 +3,7 @@
 // value calls the frame ran, the call's own keys there, and at the root the instances its row's
 // rep keyed. The elaboration reads it through `inst_call_reach_state.vl`'s hooks.
 import { elabCallKeys } from "./elab_reach_state"
-import { Call, P, nodeAt } from "./ast"
+import { Call, FuncDecl, P, nodeAt } from "./ast"
 import {
   elabCalleeIdsIn,
   fnTagCallArms,
@@ -17,6 +17,7 @@ import {
   ekDecl,
   elabCallInstFrom,
   elabGuessKeys,
+  elabKidsAt,
   elabOwnBindsAlike,
   elabResultOf,
   elabSrcDecl,
@@ -40,16 +41,22 @@ export function instCallReachInstall() {
 }
 
 // The instances call `c` reaches from frame key `k`, one per declaration where they bind alike:
-// a call by name, its keyed callee; a call through a value, per declaration the first of its
-// tagged arms' recorded instances, the call's own latest key under `k`, the value calls `k`'s body
-// ran, and at the root the instances its row's rep keyed.
+// a call naming its callee (by name, or a literal called in place), its keyed callee; a call
+// through a value, per declaration the first of its tagged arms' recorded instances, the call's
+// own latest key under `k`, the value calls `k`'s body ran, and at the root the instances its
+// row's rep keyed.
 export function instCallReachAt(c: i32, k: i32): i32[] {
   const out: i32[] = []
   const cn = if c >= 0 && c < P.nodes.length { nodeAt(c) } else { null }
   if !(cn is Call) { return out }
   const cf = parenPeelIx(cn.callFn)
-  if instCallByNameDecl(c) >= 0 {
+  // A call naming its one callee: its keyed callee; a function literal called in place that the
+  // elaboration keyed no call to, its instances under `k`.
+  if instCallNamedDecl(c) >= 0 {
     instReachAdd(out, elabCallInstFrom(c, k), [])
+    if out.length == 0 && nodeAt(cf) is FuncDecl {
+      for r in elabKidsAt(cf, k) { instReachAdd(out, r, []) }
+    }
     return out
   }
   // A tagged set's arms are calls by name: each arm's recorded instances of its set's members.
@@ -100,7 +107,7 @@ export function instCallReachFull(c: i32, k: i32): i32[] {
   const cf = parenPeelIx(cn.callFn)
   const ct = if k >= 0 { elabSubstOpen(elabTplTyOf(cf), k) } else { elabTplTyOf(cf) }
   const ms: i32[] = []
-  if !elabCalleeIdsIn(ct, ms) && instCallByNameDecl(c) < 0 { return none }
+  if !elabCalleeIdsIn(ct, ms) && instCallNamedDecl(c) < 0 { return none }
   for m in ms {
     let has = false
     for o in r {
@@ -109,6 +116,16 @@ export function instCallReachFull(c: i32, k: i32): i32[] {
     if !has { return none }
   }
   return r
+}
+
+// The one declaration call `c` names: its callee by name, or the function literal it calls in
+// place; -1 for a call through a value.
+function instCallNamedDecl(c: i32): i32 {
+  const d = instCallByNameDecl(c)
+  if d >= 0 { return d }
+  const cn = nodeAt(c)
+  const cf = if cn is Call { parenPeelIx(cn.callFn) } else { -1 }
+  return if cf >= 0 && nodeAt(cf) is FuncDecl { cf } else { -1 }
 }
 
 // Adds instance `r` to reach `out` unless it is none, one an earlier source's declaration in
