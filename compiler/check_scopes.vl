@@ -66,6 +66,10 @@ let scopeHidEntry: i32[] = []
 // Empties the scope chain and every table beside it, for a new program.
 export function scopesReset() {
   T.frames = []
+  fnSettleFn = fnSettleNone
+  fnSettleLive = false
+  fnSettleHolds = []
+  fnChecking = []
   scopeDeclLog = []
   scopeHidEntry = []
   envLogSlot = []
@@ -211,7 +215,42 @@ function slotLayerAt(s: i32, d: i32) {
 export function slotTyAt(s: i32, d: i32) {
   const e = slotLayerAt(s, d)
   if e < 0 { return -1 }
+  if fnSettleLive && !fnSettleHeld(s) { fnSettleFn(s, envLogTy[e]) }
   return envLogTy[e]
+}
+
+// The settling read (lazy-check.md): reading the type of an unannotated function no check has
+// reached yet checks it first. The checker installs it and arms it from pass 1.5; a call holds
+// it while it reads its callee, and settles after staging its arguments.
+function fnSettleNone(_decl: i32, _ty: i32): i32 { return 0 }
+let fnSettleFn: (decl: i32, ty: i32) => i32 = fnSettleNone
+let fnSettleLive = false
+// The declarations a call holds while it reads its callee, innermost last.
+let fnSettleHolds: i32[] = []
+export function fnSettleSet(f: (decl: i32, ty: i32) => i32) {
+  return fnSettleFn = f
+}
+export function fnSettleLiveSet(v: boolean) { return fnSettleLive = v }
+export function fnSettleHoldPush(d: i32) { return fnSettleHolds.push(d) }
+export function fnSettleHoldPop() { return fnSettleHolds.pop() }
+function fnSettleHeld(d: i32): boolean {
+  if d < 0 { return false }
+  for h in fnSettleHolds {
+    if h == d { return true }
+  }
+  return false
+}
+
+// The function declarations whose check is in progress, innermost last: a read of one inside its
+// own check reads it as is (`check_fn_decl.vl:checkFuncDeclNode` pushes and pops).
+let fnChecking: i32[] = []
+export function fnCheckingPush(d: i32) { return fnChecking.push(d) }
+export function fnCheckingPop() { return fnChecking.pop() }
+export function fnInCheck(d: i32): boolean {
+  for x in fnChecking {
+    if x == d { return true }
+  }
+  return false
 }
 
 // The storage type under slot `s`'s live layers, before any narrowing, or -1 when nothing binds
@@ -383,11 +422,20 @@ export function scopeBindsNonFnNamed(name: string): boolean {
   return false
 }
 
-// The type declaration `decl`'s innermost scope layer holds, or -1 when no live frame binds it.
-// A narrowed read asks `declTyOf` (check_nar_store.vl), which prefers the narrowing's row.
+// `layerTyOf` for a planning read: the type as it stands, settling nothing.
+export function layerTyPeek(decl: i32) {
+  const e = envSlotTop(decl)
+  if e < 0 { return -1 }
+  return envLogTy[e]
+}
+
+// The type declaration `decl`'s innermost scope layer holds, or -1 when no live frame binds it;
+// a pending function settles first (`fnSettleSet`). A narrowed read asks `declTyOf`
+// (check_nar_store.vl), which prefers the narrowing's row.
 export function layerTyOf(decl: i32) {
   const e = envSlotTop(decl)
   if e < 0 { return -1 }
+  if fnSettleLive && !fnSettleHeld(decl) { fnSettleFn(decl, envLogTy[e]) }
   return envLogTy[e]
 }
 
@@ -675,7 +723,7 @@ export function calleeDeclParams(calleeIx: i32) {
 // Whether the `Ident` `ix` spelled `name` reads a user binding that shadows a numeric intrinsic.
 export function identIntrShadowed(ix: i32, name: string) {
   if (fnDeclIx[name] ?? -1) >= 0 { return true }
-  return layerTyOf(identSlotOf(ix, name)) >= 0
+  return layerTyPeek(identSlotOf(ix, name)) >= 0
 }
 
 // The module-level `FuncDecl` named `raw` (or its merged `raw$m<m>`), or -1.

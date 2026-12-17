@@ -143,15 +143,18 @@ source of truth, this is a copy of it.
 | `string-concat-sites.vl` | Counts the two O(n²) string-concatenation shapes in `compiler/*.vl` + `std/*.vl`. | |
 | `vl-fixed-cost.sh` | The FIXED cost of one `vl` process: argv-only, a warm `.cwasm` deserialize, and a cold JIT of the seed. | |
 
-## Which functions a corpus never runs: `scripts/fn-coverage.ts`
+## Which functions a corpus never runs: `scripts/fn-coverage.vl` and `.ts`
 
 Exact, not sampled. It instruments a `--names` seed with binaryen's `--log-execution`, drives
-`compileSrc` over each program from Deno with the module graph loaded, and lists the functions no
-logged id fired in, by module:
+`compileSrc` over each program with the module graph loaded, and lists the functions no logged id
+fired in, by module. The VL script drives the seed as a `std:wasm` "recorder" guest, the
+TypeScript under Node; their output is byte-identical. Over the default population the
+TypeScript costs about a quarter less CPU, so it runs that; with `--matrix` the VL costs no more,
+so it runs that. Run the VL from the checkout root:
 
     vl build compiler/entry.vl --names -o /tmp/names.wasm
     node scripts/fn-coverage.ts --names /tmp/names.wasm --jobs 4 --out /tmp/never.json
-    node scripts/fn-coverage.ts --names /tmp/names.wasm --matrix --jobs 4
+    vl run scripts/fn-coverage.vl -- --names /tmp/names.wasm --matrix --jobs 4
 
 `--matrix` adds the capability-matrix templates' cell programs, generated with
 `capability-matrix.vl --generate` (written, not graded); the tree holds those only as templates.

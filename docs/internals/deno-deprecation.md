@@ -80,16 +80,17 @@ must load a wasm module in-process and call its exports or read its globals, whi
 ([D19612](inventory/D19612.md)); it is deleted when nothing runs it and no doc names it as a current
 tool. Node means Node 24, the one version CI pins (#12050).
 
-The two that remain both load the seed in-process, both are live, and each ports to VL with the
-`std:wasm` step that serves it (`docs/architecture/proposals/wasm-embed.md`; D19612). The pin-guard
+The two that remain both load the seed in-process and both are live; each has its VL port
+(`docs/architecture/proposals/wasm-embed.md`), and stays where the port costs more. The pin-guard
 and probe-rollback censuses are VL (`std:wasm` step 1), and so are the shared-instance differential
-(step 2) and the allocation census (`alloc-census-run.vl`, step 3), which the L2 tripwire takes
-up once it costs no more than the TypeScript's.
+(step 2), the allocation census (`alloc-census-run.vl`, step 3), which the L2 tripwire takes up
+once it costs no more than the TypeScript's, and the coverage instrument (`fn-coverage.vl`, step
+4), which `--matrix` runs.
 
 | Script | Runs it | Needs from the module |
 |---|---|---|
 | `scripts/alloc-census.ts` | `self-compile-time.sh` (CI L2 tripwire), until the VL census costs no more; `bench-fuel.vl` (the `bench fuel` row), whose benchmarks print, which a "program" guest answers `link` | the `__ac_*` counter globals after a run (coordinator ruling, 2026-12-06: a print import would move the counted function indices) |
-| `scripts/fn-coverage.ts` | by hand; `profiling-the-compiler.md` | the `--log-execution` import, supplied by the host |
+| `scripts/fn-coverage.ts` | by hand over the default population (`profiling-the-compiler.md`), where `fn-coverage.vl` costs about a quarter more CPU: the guest engine runs the largest compiles of the unoptimized `--names` seed slower than V8 (coordinator ruling: a caller switches when the port costs no more CPU or memory) | the `--log-execution` import, supplied by the host |
 
 Shell scripts follow the same rule ("all code that can be VL is VL"). Two kinds wait:
 - CI jobs without vl: `ci-needs.sh`, `ci-verdict.sh`, `early-base-status.sh`, `ci-merge-base.sh`,
@@ -155,3 +156,27 @@ and must not import a Node API.
 The Node files are therefore the 33 Node-only files plus the 19 "both" files; the `tsc` row checks
 them with `@types/node` Node 24, and no file in either list is ported to VL because each is host
 glue, the editor's contract or the independent oracle.
+
+## Queued: the rendered-key census
+
+A brief for a later lane. A VL census in the style of `scripts/render-parse-census.vl`, run over
+all of `compiler/` comment-stripped, that keeps out the family of compiler keys built from
+rendered type spellings: such a key grows exponentially with type nesting
+([D19760](inventory/D19760.md), [D9771](inventory/D9771.md)). It finds three things:
+
+1. **Key sinks.** Within one function, a listed renderer's result reaching `m[x]`,
+   `.get`/`.set`/`.has(x)`, an operand of `==` or `!=`, or a local built with `+` that then reaches
+   one of those. The renderers are the census's `RENDERERS` and `DISPLAY_RENDERERS`, plus
+   `repRowKey`, `repRowFieldKey`, `repCanonKey`, `repElemKey`, `repMvValKey`, `recordRowClassOf`,
+   `typeRowClassOf`, `elabCanonStr`, `elabBindStr`, `utkMemberText` and the `monoPinSpell*`
+   family. A one-step callee summary catches a key returned through a helper (`elabKeyOf` into
+   `ekIndex`).
+2. **Type-recursive string builders.** A `(ty: i32) => string` function that concatenates while
+   recursing through `objFieldTypes`, `fnParamTypes`, `uMembers`, `tyElemOf`, `tyValOf` or
+   `nInner`.
+3. **An allowlist** for sinks that are messages or emitted names, not keys.
+
+It measures the change's base, as the architecture ratchets do: no committed baseline, and a rise
+is named in an entry under `scripts/ratchet-ledger.d/`. It needs a kill-matrix note
+(`scripts/kill-matrix/`), and its PR shows it flagging D19760's own site, `esRow[key]` with
+`key = esShape(...)` in `compiler/fnrep_early_slots.vl`.

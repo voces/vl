@@ -567,7 +567,13 @@ import {
   substCtxLeave,
   substCtxNow,
   substCtxSelf,
+  substMemoGet,
+  substMemoKeep,
+  substMemoOn,
   substNestMode,
+  substSeenAt,
+  substSeenEnter,
+  substSeenLeave,
   substSelfOwner,
   substSigIsSelfs,
   substSkipsForeignSig,
@@ -15124,6 +15130,11 @@ export function substTyDeep(tyIx: i32, bNames: string[], bTys: i32[]) {
     if b >= 0 { return b }
     return tyIx
   }
+  const memo = substMemoOn(bNames, bTys)
+  if memo {
+    const m = substMemoGet(tyIx)
+    if m != -2 { return m }
+  }
   const cyc = substCyclicApp(tyIx, bNames, bTys)
   if cyc >= 0 { return cyc }
   if substOnSeenStack(tyIx) || substSkipsForeignSig(tyIx) { return tyIx }
@@ -15134,6 +15145,8 @@ export function substTyDeep(tyIx: i32, bNames: string[], bTys: i32[]) {
     && !substSigIsSelfs(tyIx, fnTagMembers(fnTagSetOfTy(tyIx))) {
     return tyIx
   }
+  const depth = stSeenStack.length
+  const hit0 = substSeenEnter(depth)
   stSeenStackPush(tyIx)
   const stLen0 = T.tys.length
   let res = tyIx
@@ -15160,6 +15173,7 @@ export function substTyDeep(tyIx: i32, bNames: string[], bTys: i32[]) {
     if g2 != t.negTy { res = mkNegTy(g2) }
   }
   stSeenStackPop()
+  if substSeenLeave(hit0) >= depth && memo { substMemoKeep(tyIx, res) }
   // A value a call hands back at its own hole copies changes signature, never which function it
   // is, under that call's binding or any later one: the type minted here carries the source's set.
   if res != tyIx && res >= stLen0 && t is TyFunc {
@@ -15228,7 +15242,10 @@ export function substTyDeepOf(
 function substOnSeenStack(tyIx: i32): boolean {
   let si = stSeenStack.length - 1
   while si >= 0 {
-    if stSeenStack[si] == tyIx { return true }
+    if stSeenStack[si] == tyIx {
+      substSeenAt(si)
+      return true
+    }
     si = si - 1
   }
   return false
@@ -15547,15 +15564,8 @@ function substUnionRebuild(ms: i32[], out3: i32[]): i32 {
 export function opSelfFnKeyFor(op: string, lt: i32, site: i32): string {
   const nm = opDeclFor(op, lt, site)
   if nm == "" { return "" }
-  const fnTy = declTyOf(fnDeclIx[nm] ?? -1)
-  if fnTy < 0 { return "" }
-  const preFt = tyAt(fnTy)
-  if preFt is TyFunc {
-    if preFt.fnRet == -2 && !onInferStack(nm) {
-      const dIx = fnDeclIx[nm] ?? -1
-      if dIx >= 0 { checkerForceFn(0, dIx, -1, -1) }
-    }
-  }
+  // The read settles a pending return, so a use ahead of the declaration reads a real type.
+  declTyOf(fnDeclIx[nm] ?? -1)
   return nm
 }
 
