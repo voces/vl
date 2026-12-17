@@ -226,14 +226,18 @@ function f(xs: i32[]): i32 {
 The test costs a loop over the elements or values, paid only where the static types cannot
 answer it.
 
-> Why: A list or map fits a type when its contents do, as a record fits when its fields do. How
-> a list is stored never decides the answer. The narrowing ends at the first write that might add
+> Why: A list or map fits a type when its contents do, as a record fits when its fields do. The
+> elements decide, not how they are stored. An empty list has no elements, so its element type is
+> the only evidence: one an annotation or write fixed holds only that type's values and cannot
+> become a `K[]` it shares no value with, and an unwritten one holds no type, so every test passes. The narrowing ends at the first write that might add
 > a non-`K`, and where the checker cannot tell whether a write reaches the container it ends too.
 
 > Status: over a union of map types, `is` reads the member the value was delivered as, so a value
 > that fits the narrower member answers `false` (D18613). `m is {[K]: V2}` where `V2` stores like
 > `V1` (`{[string]: K}` over `{[string]: i32}`) is refused, "`is` cannot tell … yet: they share
-> one representation" (D18614).
+> one representation" (D18614). Over a bare `u8[]`, `is K[]` answers `false` though every element
+> fits (D19852). A list whose element shares a value with `K` but not its representation
+> (`f64[]` or `(i32 | null)[]` against `(0 | 1)[]`) is refused at emit (D19853).
 
 <a id="n2-3"></a>**N2.3** `x is L`, for a literal or a union of literals `L`, narrows a literal union the same
 way. A compare `x == L` against one literal narrows exactly as `x is L` does, and `x != L` as
