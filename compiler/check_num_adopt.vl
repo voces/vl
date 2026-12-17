@@ -66,10 +66,17 @@ import {
   radixLitCastFloatTy,
   radixLitTreeAt,
   radixPinWidth,
+  radixTreeAtI64,
 } from "./check_num_lits"
 import { parenPeelIx } from "./check_places"
-import { cexEvalAt, cexKeptF32Tree } from "./check_num_lit_state"
-import { cexDecText, cexOk } from "./const_exact"
+import { cexEvalAt, cexKeptF32Tree, cexRewrite } from "./check_num_lit_state"
+import {
+  Cex,
+  cexAtRadixValue,
+  cexDecText,
+  cexFitsSigned,
+  cexOk,
+} from "./const_exact"
 import { numLexFitsI32, numLexIsFloat } from "./emit_bignum"
 import { mixesNumeric, numWidens, widerNumeric } from "./check_ty_relate"
 import {
@@ -473,10 +480,25 @@ function litTreeRadixPin(ix: i32, dstTy: i32) {
   return 0
 }
 
+// The value of radix tree `ix` read in `dstTy`'s value context, its leaves the values their digits
+// spell (T2.3), or null where the tree is not one or has no constant value in `i64`. The tree
+// folds into that value's literal (E9.1), which lands on the member it selects (T3.1).
+function radixTreeValue(ix: i32, dstTy: i32): Cex | null {
+  if !radixTreeAtI64(ix, dstTy) { return null }
+  cexAtRadixValue(true)
+  const v = cexEvalAt(ix, 0)
+  cexAtRadixValue(false)
+  if !cexOk(v) || v.cxFloat || !cexFitsSigned(v, 64) { return null }
+  return v
+}
+
 export function litTreeAdoptDst(ix: i32, dstTy: i32): i32 {
   if ix < 0 { return -1 }
-  const ty = litTreeWideTy(ix, dstTy)
+  let ty = litTreeWideTy(ix, dstTy)
+  const v = radixTreeValue(ix, dstTy)
+  if v != null && cexFitsSigned(v, 32) { ty = -1 }
   if adoptUnrecorded() { return ty }
+  if v != null { cexRewrite(ix, v) }
   if litTreeOps(ix) >= 0 && !(nodeAt(parenPeelIx(ix)) is NumLit) {
     litTreeRadixPin(ix, dstTy)
   }

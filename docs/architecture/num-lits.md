@@ -76,7 +76,11 @@ from the folded literal's text, so no second rounding happens in codegen.
   `compiler/check_num_lits.vl:radixPinWidth` (the width a radix pattern is read at, through
   `radixCtxWidth` for a union's context and `radixFloatMember` for its float context), the one
   width a radix tree also computes at (`radixTreeAtI64`, read by `litTreeWideTy`, and
-  `compiler/check_num_adopt.vl:litTreeRadixPin` pinning each leaf).
+  `compiler/check_num_adopt.vl:litTreeRadixPin` pinning each leaf);
+  `compiler/check_num_adopt.vl:litTreeAdoptDst` (a radix tree in a value context folded into the
+  literal of its value, its leaves read as values under `cexAtRadixValue`);
+  `compiler/check_num_lits.vl:numIntMemberIn` (whether a union is a float context for an integer
+  literal, which `radixFloatMember` and `writeMemberTy`'s float landing both read).
 - **Readers** (consume it): the assignability and call checks through
   `compiler/check_ty_relate.vl:numWidens`; the store hook
   `compiler/check_assignable.vl:intKindStoreDemand` and its judge
@@ -141,6 +145,10 @@ the wrong width, and one store does not join the width solve.
   read, and the node re-typing `compiler/check_num_lits.vl:numLitDstTy` (`numDstPrim`). They agree
   because both read the literal's pinned value; the step is for `numLitDstTy` to take its member
   from `writeMemberTy`.
+- A radix tree computes at the value its digits spell only at an `f64` float context: in an `f32`
+  context, and over a 64-bit pattern in any float context, it does not.
+- A radix tree in a value context whose value `i64` does not hold computes at 64 bits and wraps,
+  where the same tree spelled in decimals is refused.
 - A float division whose divisor is written `0` under a type parameter or a hole is not warned:
   its kind is known only at the instance, and a finding raised there does not reach the report.
 

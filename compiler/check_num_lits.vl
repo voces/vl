@@ -1138,25 +1138,34 @@ export function radixFloatMember(dstTy: i32): i32 {
   if dtix < 0 || !(tyAt(dtix) is TyUnion) { return -1 }
   const members: i32[] = []
   flattenVariantsInto(dtix, members)
+  if numIntMemberIn(members) { return -1 }
   let ft = -1
   for m in members {
     const pn = primNameOf(m)
-    if pn == "i32" || pn == "i64" || pn == "u8" { return -1 }
     if pn == "f64" { ft = TY_F64 }
     if pn == "f32" && ft < 0 { ft = TY_F32 }
   }
   return ft
 }
 
+// Whether flattened union `members` hold an integer type, which makes the union no float context
+// for an integer literal (T2.2, T2.3).
+export function numIntMemberIn(members: i32[]): boolean {
+  for m in members {
+    const pn = primNameOf(m)
+    if pn == "i32" || pn == "i64" || pn == "u8" { return true }
+  }
+  return false
+}
+
 export function binShiftOp(op: string): boolean {
   return op == "<<" || op == ">>" || op == ">>>"
 }
 
-// Whether literal tree `ix` computes at `i64` at `dstTy`: a union that reads a 32-bit pattern as
-// the value its digits spell, beside an `i64` member, where a leaf's signed value needs `i64`
-// (T2.3, T3.1). A tree computes at the width of the leaves it joins.
-function radixTreeAtI64(ix: i32, dstTy: i32): boolean {
-  if radixCtxWidth(dstTy) != 64 || !radixLeafAtI64(ix, false) { return false }
+// Whether radix tree `ix` computes at 64 bits at `dstTy`, a context that reads a 32-bit pattern as
+// the value its digits spell, beside an `i64` member (T2.3); its value then selects the member.
+export function radixTreeAtI64(ix: i32, dstTy: i32): boolean {
+  if radixCtxWidth(dstTy) != 64 || !litTreeHasRadix(ix) { return false }
   const members: i32[] = []
   flattenVariantsInto(nonNullTy(dstTy), members)
   for m in members {
@@ -1165,36 +1174,13 @@ function radixTreeAtI64(ix: i32, dstTy: i32): boolean {
   return false
 }
 
-// Whether a 32-bit radix leaf of tree `ix`, negated when `neg`, spells a value only `i64` holds.
-function radixLeafAtI64(ix: i32, neg: boolean): boolean {
-  if ix < 0 || ix >= P.nodes.length { return false }
-  const e = nodeAt(ix)
-  if e is NumLit {
-    if numLexRadixBits(e.numText) != 32 { return false }
-    const sign = if neg { "-" } else { "" }
-    return intLitTextBaseTy(sign + radixLexemeAtI64(e.numText)) == TY_I64
-  }
-  if e is Paren { return radixLeafAtI64(e.parInner, neg) }
-  if e is Unary { return radixLeafAtI64(e.unArg, e.unOp == "-" && !neg) }
-  if e is BinExpr {
-    if radixLeafAtI64(e.binLeft, false) { return true }
-    return !binShiftOp(e.binOp) && radixLeafAtI64(e.binRight, false)
-  }
-  const tails: i32[] = []
-  tailValueLeaves(ix, tails)
-  for t in tails {
-    if t != ix && radixLeafAtI64(t, false) { return true }
-  }
-  return false
-}
-
 // The width a 32-bit radix pattern delivered to `dstTy` is read at (T2.3): `dstIntWidth`'s (64 at a
 // wide literal member), else 64 where a union reads the value its digits spell, which `i32` cannot
 // hold: beside an `i32` member an `i64` one does; with neither, a float.
 export function radixCtxWidth(dstTy: i32): i32 {
+  if radixFloatMember(dstTy) >= 0 { return 64 }
   const w = dstIntWidth(dstTy, 3)
   if w != -1 { return w }
-  if radixFloatMember(dstTy) >= 0 { return 64 }
   const dtix = nonNullTy(dstTy)
   if dtix < 0 || !(tyAt(dtix) is TyUnion) { return -1 }
   const members: i32[] = []
