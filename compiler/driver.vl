@@ -408,6 +408,7 @@ import {
   nodePruneReset,
   nodeSrcOf,
   nodesPrune,
+  prunableOf,
   pruneUseLetsSet,
   prunedAny,
   prunedKeptNames,
@@ -424,6 +425,7 @@ import {
   reachFirstLive,
   reachFirstReset,
 } from "./emit_reach_first"
+import { rfDeclName, rfPreCheckSet } from "./global_reach"
 import {
   checkProgram,
   expInfSetEntryStd,
@@ -6152,21 +6154,37 @@ function lazyStartSet(roots: i32[], merged: i32) {
   }
   if isStd.length == 0 { return 0 }
   const reachRoots: {[i32]: boolean} = Map()
+  rfPreCheckSet(true)
   const useLets: i32[] = []
   for st in m.progStmts {
     const nd = nodeAt(st)
-    if !isStd.has(st) || !(nd is FuncDecl) { reachRoots[st] = true }
+    // The merge may mint a statement in place of a module's own (a renamed binding): its first
+    // token still names the module it came from.
+    if !isStd.has(st) {
+      const mo = modOfTok(nodeStartTok(st))
+      if mo >= 0 && mo < modKeys.length && modIsStdSpec(modKeys[mo]) {
+        isStd[st] = true
+      }
+    }
+    // A std global with a pure initialiser is reached by its readers alone (`rfDeclName`, the
+    // global-reach page); any other std statement runs on import (modules.md M6.1), so is a root.
+    const quiet = nd is FuncDecl || nd is LetDecl && rfDeclName(st) != ""
+    if !isStd.has(st) || !quiet { reachRoots[st] = true }
     // A top-level binding is decided by its writes, a `let`'s own and any path under a `const`
     // (T2.5's width, adopted records, held functions), so every writer of a read one is checked.
     if nd is LetDecl { useLets.push(st) }
   }
   const pruned: i32[] = []
   reachFirstCompute(m.progStmts, reachRoots)
+  rfPreCheckSet(false)
   const live: {[i32]: boolean} = Map()
   for st in reachFirstLive(m.progStmts) { live[st] = true }
   reachFirstReset()
   for st in m.progStmts {
-    if isStd.has(st) && !live.has(st) && nodeAt(st) is FuncDecl {
+    if isStd.has(st)
+      && !live.has(st)
+      && !reachRoots.has(st)
+      && prunableOf(st) >= 0 {
       pruned.push(st)
     }
   }
