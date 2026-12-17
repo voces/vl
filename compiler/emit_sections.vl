@@ -520,7 +520,6 @@ import {
   cloSigKeys,
   cloSigTwin,
   cloStructIdx,
-  ctrlDepth,
   curBuf,
   curBufGen,
   declSlotByNode,
@@ -540,7 +539,6 @@ import {
   emitFnSpanPos,
   emitFnSpanStart,
   emitFnSpanTag,
-  emitLetCursor,
   emitPhaseSet,
   emitRootIx,
   emitSoftAt,
@@ -557,6 +555,7 @@ import {
   fa32TypeIdx,
   fa64Ty,
   fa64TypeIdx,
+  fc,
   fl128Ty,
   fl32Ty,
   fl32TypeIdx,
@@ -566,6 +565,7 @@ import {
   fmSeenFns,
   fmtScratchLen,
   fnAddrTakenAt,
+  fnCtxFresh,
   fnDeadAsked,
   fnDeadAskedBy,
   fnDeadCount,
@@ -575,15 +575,11 @@ import {
   fnIndexBySid,
   fnIsDead,
   fnLiveSet,
-  fnMemAddrFoldCount,
   fnNestUsed,
   fnParent,
   fnStmts,
   fnStmtsPosOf,
   fnTableSlot,
-  fnUses,
-  fnUsesForStart,
-  fnUsesNone,
   fnValUsed,
   fsIdxAt,
   fsImportCount,
@@ -719,7 +715,6 @@ import {
   il64TypeIdx,
   lTy,
   lTypeIdx,
-  liftWbEnd,
   localByNode,
   localDeclIx,
   localFrameNote,
@@ -730,12 +725,6 @@ import {
   localSlotOfDecl,
   localStructIdx,
   localUnset,
-  loopBrkDepth,
-  loopBrkLabel,
-  loopContDepth,
-  loopContLabel,
-  lvFrameDepth,
-  lvFrameLocal,
   mAllocKind,
   mAllocSlot,
   mAllocType,
@@ -800,9 +789,6 @@ import {
   sTwin,
   sTy,
   sTyIx,
-  scopeFrames,
-  scopeNames,
-  scopeSlots,
   startStmtOrd,
   startStmts,
   svDstOn,
@@ -811,17 +797,10 @@ import {
   svViewTy,
   synthFmtScratchReset,
   synthNullBoxReset,
-  tailCallEnd,
-  tailCallIdx,
-  tailCallVoid,
   uBoxIdx,
-  uBoxNewEnd,
   uBoxPIdx,
   uFieldCount,
   uFieldStart,
-  uSinkCanon,
-  uSinkFired,
-  uSinkPaired,
   uTags,
   uVarRow,
   uVarTyIx,
@@ -839,7 +818,6 @@ import {
   vbI32Idx,
   vbI64Idx,
   vbV128Idx,
-  vidBoxNewEnd,
   wStray,
 } from "./emit_state"
 import {
@@ -877,7 +855,6 @@ import {
   fbRefNullValtype,
   fbRefValtype,
   fbResvDefault,
-  fbRetExtra,
   fbReturnCall,
   fbStrHead,
   fbStrNew,
@@ -1268,9 +1245,9 @@ function localRegistryReset() {
   localUnset = []
   localByNode = []
   declSlotByNode = Map()
-  scopeNames = []
-  scopeSlots = []
-  scopeFrames = []
+  fc.scopeNames = []
+  fc.scopeSlots = []
+  fc.scopeFrames = []
   return 0
 }
 
@@ -1335,43 +1312,29 @@ function paramTyUnlowered(pix: i32, tyIx: i32, fnIx: i32): boolean {
 // per local — one run per declared local and per scratch slot — so the run total equals the
 // local count. The run helpers stream straight to `curBuf` (bind it with `wTarget` first); each emits the `1` count then a valtype.
 
-// Clears the per-function scratch flags and slot lists `emitFuncCode` sets before laying out a
-// body.
-function resetFnScratchFlags() {
-  fnUses = fnUsesNone()
-  // Recomputed unconditionally by `fnDetectScratch` below (never OR'd), so this reset is
-  // defensive rather than load-bearing.
-  fnMemAddrFoldCount = 0
-}
-
-// Resets the emit-time scope stack, the let-slot cursor and the loop control frames, so a
-// previous function's open frames never leak into the next body.
+// Empties the scope stack, the let-slot cursor and the loop control frames of the body being
+// lowered, for a lowering that restarts it.
 function emitResetScopeFrames() {
-  // Reset the emit-time scope stack + slot cursor; `emitFuncBody` re-walks the body
-  // in collect's pre-order, so the n-th `LetDecl` it emits re-derives declared-local
-  // slot `n` and binds it for in-scope resolution.
-  scopeNames = []
-  scopeSlots = []
-  scopeFrames = []
-  emitLetCursor = 0
-  // Reset the loop control-frame tracking (`break`/`continue` branch-depth state)
-  // so a previous function's open frames never leak into this one.
-  ctrlDepth = 0
-  loopContDepth = []
-  loopBrkDepth = []
-  loopContLabel = []
-  loopBrkLabel = []
-  if lvFrameDepth.length > 0 { lvFrameDepth = [] }
-  if lvFrameLocal.length > 0 { lvFrameLocal = [] }
+  fc.scopeNames = []
+  fc.scopeSlots = []
+  fc.scopeFrames = []
+  fc.emitLetCursor = 0
+  fc.ctrlDepth = 0
+  fc.loopContDepth = []
+  fc.loopBrkDepth = []
+  fc.loopContLabel = []
+  fc.loopBrkLabel = []
+  if fc.lvFrameDepth.length > 0 { fc.lvFrameDepth = [] }
+  if fc.lvFrameLocal.length > 0 { fc.lvFrameLocal = [] }
 }
 
-// Seeds `fbRetExtra` with the local of every capture a lifted function at `fnPos` assigns, so
+// Seeds `fc.fbRetExtra` with the local of every capture a lifted function at `fnPos` assigns, so
 // each of its exits hands them back (D3664).
 function fbSeedRetExtra(fnPos: i32) {
-  fbRetExtra = []
+  fc.fbRetExtra = []
   let rxi = 0
   while rxi < cloLiftWriteCount(fnPos) {
-    fbRetExtra.push(1 + cloLiftWriteCapAt(fnPos, rxi))
+    fc.fbRetExtra.push(1 + cloLiftWriteCapAt(fnPos, rxi))
     rxi = rxi + 1
   }
 }
@@ -1395,7 +1358,7 @@ function emitFallThroughPad(fnBody: i32, fnIx: i32, fnPos: i32): i32 {
       // Inside the sink's exit block this fall-through value cannot simply be left on
       // the stack for the function `end` — the block is void. It terminates like any
       // other exit: sunk when it built a box, a plain `return` otherwise.
-      if uSinkFired > 0 { emitUnionRetSink(fnIx) }
+      if fc.uSinkFired > 0 { emitUnionRetSink(fnIx) }
     } else {
       fbUnreachable() // 0x00 unreachable (dead padding for the result type)
     }
@@ -1517,9 +1480,9 @@ function localFramePut(f: LocalFrame) {
   localByNode = cs[6]
   localSlotOfDecl = i32PairsMap(cs[7], cs[8])
   declSlotByNode = f.lfDeclSlotByNode ?? Map()
-  scopeNames = []
-  scopeSlots = []
-  scopeFrames = []
+  fc.scopeNames = []
+  fc.scopeSlots = []
+  fc.scopeFrames = []
   return 0
 }
 
@@ -1552,9 +1515,9 @@ type FramePreds = { fpFold: i32, fpUnionSink: boolean, fpUnionLetSink: boolean }
 
 export function framePredsNow(): FramePreds {
   const pr: FramePreds = {
-    fpFold: fnMemAddrFoldCount,
-    fpUnionSink: fnUses.unionSink,
-    fpUnionLetSink: fnUses.unionLetSink,
+    fpFold: fc.memAddrFoldCount,
+    fpUnionSink: fc.unionSink,
+    fpUnionLetSink: fc.unionLetSink,
   }
   return pr
 }
@@ -1572,39 +1535,28 @@ export function fnFrameLayout(
   // `pushScratchBase` is their first wasm index; the inline-push sequence reads
   // `pushScratchBase`+0/+1/+2. Set before `emitStmts` so a `.push` can resolve its scratch
   // slots. One body walk (`blockPushPopBits`) classifies every `.push`/Member-`.pop` receiver once and yields all six kind flags together.
-  resetFnScratchFlags()
+  fc = fnCtxFresh()
   if pr != null {
-    fnMemAddrFoldCount = pr.fpFold
+    fc.memAddrFoldCount = pr.fpFold
   } else {
     fnDetectScratch(fnIx)
   }
   // Union-box sink: reserve the shared tag/payload pair when this function's result is the box
   // and it has two or more exits (the return sink), or it binds a union box from an if-expression
   // (the binding sink). The frame must be laid out before the body (a `local.set` needs the
-  // index), so both are predictions; `uSinkFired` records what the return path actually did.
+  // index), so both are predictions; `fc.uSinkFired` records what the return path actually did.
   if pr != null {
-    fnUses.unionSink = pr.fpUnionSink
-    fnUses.unionLetSink = pr.fpUnionLetSink
+    fc.unionSink = pr.fpUnionSink
+    fc.unionLetSink = pr.fpUnionLetSink
   } else {
-    fnUses.unionSink = fnUnionRetSinkOk(fnIx)
-    fnUses.unionLetSink = fnUnionLetSinkOk(fnIx)
+    fc.unionSink = fnUnionRetSinkOk(fnIx)
+    fc.unionLetSink = fnUnionLetSinkOk(fnIx)
   }
-  uSinkFired = 0
-  uSinkCanon = false
-  uSinkPaired = false
-  uBoxNewEnd = -1
-  vidBoxNewEnd = -1
-  tailCallEnd = -1
-  tailCallIdx = -1
-  tailCallVoid = false
-  liftWbEnd = -1
   fbSeedRetExtra(fnPos)
   // Lays out every scratch frame after the params + declared locals via the FuncBuilder cursor,
   // which sets each eager frame's base from one running offset in frame order. Scratch frames
   // land after the params and the hidden env param (local 0) when a function value exists module-wide, so the cursor starts past `envSlotShift`.
   fbBeginFunc(fn.fnParams.length + envSlotShift(fnIx), nLocals)
-  // Both the IR's lowering and legacy's start from empty scope and loop frames.
-  emitResetScopeFrames()
   return 0
 }
 
@@ -1680,14 +1632,14 @@ function emitFuncCode(out: u8[], fnIx: i32, fnPos: i32) {
     // ONE place, so they cannot desync from the frame layout above.
     if fbEmitLocalsVec(body, nLocals) < 0 { return -1 }
     // The return sink's single exit block, opened around the whole body so every sunk `return`'s
-    // `br <ctrlDepth>` lands on it. Emitted only when a `return` actually sank — otherwise the
+    // `br <fc.ctrlDepth>` lands on it. Emitted only when a `return` actually sank — otherwise the
     // body holds no branch to it and the block would be dead weight.
-    if uSinkFired > 0 {
+    if fc.uSinkFired > 0 {
       const blkPrev = wTarget(body)
       fbBlock(64) // 0x02 block, 0x40 void blocktype
-      // Not counted: `br <ctrlDepth>` names this block from inside the body, so the fall-through
+      // Not counted: `br <fc.ctrlDepth>` names this block from inside the body, so the fall-through
       // sink emitted below must see the depth the body closed at.
-      ctrlDepth = ctrlDepth - 1
+      fc.ctrlDepth = fc.ctrlDepth - 1
       wTarget(blkPrev)
     }
     // Where `bodyExpr` lands INSIDE the body: the locals vector, plus the sink's block
@@ -1701,14 +1653,14 @@ function emitFuncCode(out: u8[], fnIx: i32, fnPos: i32) {
     // Close the sink's exit block and perform the function's ONE box construction, whose
     // operands every sunk `return` has already written. Falling off the function `end`
     // with it on the stack is the result.
-    if uSinkFired > 0 {
+    if fc.uSinkFired > 0 {
       fbEnd() // 0x0b end — the exit block
       fbLocalGet(unionSinkBase)
       fbLocalGet(unionSinkBase + 1)
       sinkBoxNew()
     }
     fbPushRetExtra()
-    fbRetExtra = []
+    fc.fbRetExtra = []
     fbEnd() // 0x0b end
     wTarget(endPrev)
     // Stream the size-prefixed code entry onto `out` (this entry's own buffer, which
@@ -2207,21 +2159,15 @@ function fnDetectScratch(fnIx: i32) {
   if fn is FuncDecl {
     // Declaration-time address fold: a pure recount over `localDeclIx` (already built by
     // `buildLocals` above).
-    fnMemAddrFoldCount = maFoldCandidateCount(fnIx)
+    fc.memAddrFoldCount = maFoldCandidateCount(fnIx)
   }
   return 0
 }
 
-// Clears every start-function scratch flag, then detects the frames its body needs over the
-// non-const global inits and the top-level statements — the start-fn analogue of
-// `emitFuncCode`'s per-function detection, setting the same `fnUses*` flags for the shared frame
-// layout.
+// Starts the start function's `FnCtx`: a void body with no `FuncDecl` frame reserves no
+// address fold and no union-box sink.
 function startFnDetectFrames() {
-  // The declaration-time address fold is scoped to a real `FuncDecl` frame
-  // (`emitLetDeclStmt` declines it whenever `fnIx < 0`), so the start function always
-  // reserves zero — reset here rather than left holding the last regular function's count.
-  fnMemAddrFoldCount = 0
-  fnUses = fnUsesForStart(fnUses)
+  fc = fnCtxFresh()
   return 0
 }
 
@@ -2392,13 +2338,6 @@ function emitStartBodyCode(out: u8[], k: i32) {
   if k < 0 {
     if !strAccStartTake() { strAccScanStart() }
   }
-  // The start function is void, so it has no union-box return to sink, and its top-level
-  // bindings take neither sink; clear the flags the last user function left set, or
-  // `fbBeginFunc`/`fbLocalsCount`/`fbEmitLocalsVec` would each reserve a frame for it.
-  fnUses.unionSink = false
-  fnUses.unionLetSink = false
-  uSinkFired = 0
-  uSinkCanon = false
   envCacheOpen(-1)
   // A start body whose prebuild kept its IR reopens the frame that build left.
   const lf = startFrameKept(k, nStartLocals)
@@ -2410,7 +2349,7 @@ function emitStartBodyCode(out: u8[], k: i32) {
   // A start body the IR claims (the single start, or init function `k`) has its code entry
   // written by the lowering, in the frame laid out above, and legacy's does not run.
   const startUnit = startUnitOf(ent)
-  startFrameReset()
+  emitResetScopeFrames()
   const order: i32[] = []
   const orderGi: i32[] = []
   startIrOrder(ent, order, orderGi)
@@ -2435,22 +2374,6 @@ function startFrameKept(k: i32, nStartLocals: i32): LocalFrame | null {
   if lf != null && irStartKept(k) && lf.lfNLocals == nStartLocals { return lf }
   irStartKeptDrop(k)
   return null
-}
-
-// Empties the emit-time scope and loop bookkeeping before the start body is lowered.
-function startFrameReset() {
-  scopeNames = []
-  scopeSlots = []
-  scopeFrames = []
-  emitLetCursor = 0
-  ctrlDepth = 0
-  loopContDepth = []
-  loopBrkDepth = []
-  loopContLabel = []
-  loopBrkLabel = []
-  if lvFrameDepth.length > 0 { lvFrameDepth = [] }
-  if lvFrameLocal.length > 0 { lvFrameLocal = [] }
-  return 0
 }
 
 // The start body's top-level order over the window `startWalkWindows` set: global `gi` as `gi`,
@@ -2511,10 +2434,8 @@ function helpFrameBody(out: u8[], body: u8[]) {
 // out after the two params, then the compare. A list or function field stages its operands
 // in those frames, so the locals vector is built as `emitFuncCode` builds one (D9962).
 function eqHelpFnCode(out: u8[], si: i32): i32 {
-  resetFnScratchFlags()
+  fc = fnCtxFresh()
   envCacheOpen(-1)
-  fnUses.unionSink = false
-  fnUses.unionLetSink = false
   fbBeginFunc(2, 0)
   if irClaimEqHelp(si, out) { return 0 }
   const code = eqHelpFnBody(si)
@@ -8204,14 +8125,10 @@ function prebuildStartBody(k: i32) {
     strAccScanStart()
     strAccStartKeep()
   }
-  fnUses.unionSink = false
-  fnUses.unionLetSink = false
-  uSinkFired = 0
-  uSinkCanon = false
   envCacheOpen(-1)
   fbBeginFunc(0, nStartLocals)
   const ent = startMergeOrder()
-  startFrameReset()
+  emitResetScopeFrames()
   const order: i32[] = []
   const orderGi: i32[] = []
   startIrOrder(ent, order, orderGi)

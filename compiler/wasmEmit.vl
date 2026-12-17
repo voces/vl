@@ -483,13 +483,11 @@ import {
   coalDeadJoinIfs,
   coalLinkChains,
   coalNullTestIfs,
-  ctrlDepth,
   curBuf,
   dfeCallee,
   dfeOn,
   emitCurFnPos,
   emitFailed,
-  emitLetCursor,
   emitRootIx,
   envCacheBase,
   envCacheFes,
@@ -503,6 +501,7 @@ import {
   fa32TypeIdx,
   fa64Ty,
   fa64TypeIdx,
+  fc,
   fitGrowLocal,
   fitGrowTy,
   fitShLocal,
@@ -521,7 +520,6 @@ import {
   fnSlotOfIdx,
   fnStmts,
   fnTableSlot,
-  fnUses,
   fsIdxAt,
   gCellIdx,
   gConstExprEmit,
@@ -621,7 +619,6 @@ import {
   liBack,
   liKinds,
   liSlots,
-  liftWbEnd,
   listFitStoodIn,
   listFitStoodTy,
   listGetDepth,
@@ -634,10 +631,6 @@ import {
   listIdxScratchBase,
   localDeclIx,
   localIsRef,
-  loopBrkDepth,
-  loopBrkLabel,
-  loopContDepth,
-  loopContLabel,
   mIntMonoArmUsed,
   mapScratchBase,
   markFnAddrTaken,
@@ -697,20 +690,13 @@ import {
   synthNullBoxIdx,
   synthSitePairAvailable,
   synthSitePairIdx,
-  tailCallEnd,
-  tailCallIdx,
   tailCallTable,
-  tailCallVoid,
   uBoxIdx,
   uBoxNewCanon,
-  uBoxNewEnd,
   uBoxPIdx,
   uDeclared,
   uFieldCount,
   uFieldStart,
-  uSinkCanon,
-  uSinkFired,
-  uSinkPaired,
   uTags,
   uVarRow,
   uVarTyIx,
@@ -720,7 +706,6 @@ import {
   unionSinkBase,
   variantHeap,
   variantRowOf,
-  vidBoxNewEnd,
 } from "./emit_state"
 import {
   catBackIdxOf,
@@ -807,7 +792,6 @@ import {
   fbRefNullValtype,
   fbRefTest,
   fbRefValtype,
-  fbRetExtra,
   fbReturn,
   fbReturnCall,
   fbReturnCallIndirect,
@@ -8261,7 +8245,7 @@ export function boxNew(self: boolean): i32 {
     return boxNewDirect()
   }
   fbCall(helpBoxNewFn())
-  uBoxNewEnd = wPos()
+  fc.uBoxNewEnd = wPos()
   uBoxNewCanon = true
   return 0
 }
@@ -8340,9 +8324,9 @@ export function recBoxNew(vi: i32, self: boolean): i32 {
   return 0
 }
 // A sink's one box from its pair, for every sink close: built directly unless a box it holds may
-// be a record (`uSinkCanon`).
+// be a record (`fc.uSinkCanon`).
 export function sinkBoxNew(): i32 {
-  if uSinkCanon { return boxNew(false) }
+  if fc.uSinkCanon { return boxNew(false) }
   return boxNewDirect()
 }
 
@@ -20034,21 +20018,21 @@ function unionIfArmBoxes(valIx: i32, fnIx: i32) {
 // the box parked in the binding's local `idx` and its tag and payload read into the pair.
 export function unionBoxToPairTail(idx: i32) {
   // An arm that is its own box is kept whole, its tag read beside it for a pair the close may build.
-  if vidBoxNewEnd == wLen() {
+  if fc.vidBoxNewEnd == wLen() {
     fbLocalTee(idx)
     fbLocalSet(unionSinkBase + 1)
     fbLocalGet(idx)
     fbStructGet(uBoxIdx, 0)
     fbLocalSet(unionSinkBase)
-    uSinkCanon = true
+    fc.uSinkCanon = true
     return 0
   }
-  uSinkPaired = true
+  fc.uSinkPaired = true
   if uBoxNewIsLast() {
     uBoxSinkToPair()
     return 0
   }
-  uSinkCanon = true
+  fc.uSinkCanon = true
   fbLocalSet(idx)
   fbLocalGet(idx)
   fbStructGet(uBoxIdx, 0) // field 0: tag
@@ -20062,7 +20046,7 @@ export function unionBoxToPairTail(idx: i32) {
 // The rep's NULL into the sink pair (the else-less false path): the null tag and the
 // unread payload slot, written directly rather than through a box the merge would discard.
 export function emitUnionNullToPair() {
-  uSinkPaired = true
+  fc.uSinkPaired = true
   fbI32Const(nullBoxTag())
   fbLocalSet(unionSinkBase)
   fbRefNullNone() // the payload slot is unread under the null tag
@@ -20072,8 +20056,8 @@ export function emitUnionNullToPair() {
 
 // After a binding sink's `if`: the binding's one box built from the sink pair into local `idx`.
 export function unionLetSinkClose(idx: i32) {
-  const paired = uSinkPaired
-  uSinkPaired = false
+  const paired = fc.uSinkPaired
+  fc.uSinkPaired = false
   // Every arm its own box: the box the arm built is the binding's.
   if !paired {
     fbLocalGet(unionSinkBase + 1)
@@ -27768,9 +27752,9 @@ function tailCallBytes() {
   const probe: u8[] = []
   const prev = wTarget(probe)
   if tailCallTable < 0 {
-    fbCall(tailCallIdx)
+    fbCall(fc.tailCallIdx)
   } else {
-    fbCallIndirect(tailCallIdx, tailCallTable)
+    fbCallIndirect(fc.tailCallIdx, tailCallTable)
   }
   wTarget(prev)
   return probe
@@ -27793,12 +27777,12 @@ function tailCallEndsAt(back: i32) {
 function tailCallRewrite(back: i32) {
   wDropBack(back + tailCallBytes().length)
   if tailCallTable < 0 {
-    fbReturnCall(tailCallIdx) // 0x12 return_call
+    fbReturnCall(fc.tailCallIdx) // 0x12 return_call
   } else {
-    fbReturnCallIndirect(tailCallIdx, tailCallTable) // 0x13 return_call_indirect
+    fbReturnCallIndirect(fc.tailCallIdx, tailCallTable) // 0x13 return_call_indirect
   }
-  tailCallEnd = -1
-  tailCallIdx = -1
+  fc.tailCallEnd = -1
+  fc.tailCallIdx = -1
   return 0
 }
 
@@ -27807,8 +27791,8 @@ function tailCallRewrite(back: i32) {
 // construction. Validity needs no result-type check, since a tail call imposes the same
 // subtyping `return` already does; the one break is arity, so a void caller is declined here.
 function emitTailCallRet(fnIx: i32) {
-  if fbRetExtra.length > 0 { return emitLiftSelfTailRet(fnIx) }
-  if tailCallIdx < 0 || tailCallEnd != wLen() { return false }
+  if fc.fbRetExtra.length > 0 { return emitLiftSelfTailRet(fnIx) }
+  if fc.tailCallIdx < 0 || fc.tailCallEnd != wLen() { return false }
   if !tailCallEndsAt(0) { return false }
   const fnPos = fnStmtsPosOf(fnIx)
   if fnPos < 0 { return false }
@@ -27822,18 +27806,18 @@ function emitTailCallRet(fnIx: i32) {
 // hands nothing back qualifies, since `return` tolerates a leftover result and a tail call
 // does not (D4654, D4655, D4680).
 export function emitVoidTailCall(fnIx: i32) {
-  if fbRetExtra.length > 0 { return false }
-  if tailCallIdx < 0 || tailCallEnd != wLen() { return false }
+  if fc.fbRetExtra.length > 0 { return false }
+  if fc.tailCallIdx < 0 || fc.tailCallEnd != wLen() { return false }
   const fnPos = fnStmtsPosOf(fnIx)
   if fnPos < 0 || fnPos >= fRetVoid.length || fRetVoid[fnPos] != 1 {
     return false
   }
   if tailCallTable >= 0 {
-    if !tailCallVoid || !tailCallEndsAt(0) { return false }
+    if !fc.tailCallVoid || !tailCallEndsAt(0) { return false }
     tailCallRewrite(0)
     return true
   }
-  if !voidTailCallee(fnSlotOfIdx(tailCallIdx)) { return false }
+  if !voidTailCallee(fnSlotOfIdx(fc.tailCallIdx)) { return false }
   if !tailCallEndsAt(0) { return false }
   tailCallRewrite(0)
   return true
@@ -27851,14 +27835,14 @@ export function voidTailCallee(pos: i32): boolean {
 // The tail-call rewrite in a lifted function that hands captures back: only a call to itself
 // returns what the function itself would, so its write-back is dropped with it (D3664).
 function emitLiftSelfTailRet(fnIx: i32) {
-  if fnUses.unionSink || tailCallIdx < 0 || tailCallEnd < 0 { return false }
-  if tailCallTable >= 0 || liftWbEnd != wLen() { return false }
+  if fc.unionSink || fc.tailCallIdx < 0 || fc.tailCallEnd < 0 { return false }
+  if tailCallTable >= 0 || fc.liftWbEnd != wLen() { return false }
   const fnPos = fnStmtsPosOf(fnIx)
-  if fnPos < 0 || tailCallIdx != fnIdx(fnPos) { return false }
-  const wb = wLen() - tailCallEnd
+  if fnPos < 0 || fc.tailCallIdx != fnIdx(fnPos) { return false }
+  const wb = wLen() - fc.tailCallEnd
   if !tailCallEndsAt(wb) { return false }
   tailCallRewrite(wb)
-  liftWbEnd = -1
+  fc.liftWbEnd = -1
   return true
 }
 
@@ -27867,11 +27851,11 @@ function emitLiftSelfTailRet(fnIx: i32) {
 // taking the sink — the two `local.set`s and branch to the exit block. A peephole: when
 // the last instruction written is `struct.new $uBox`, popping its operands into the exit locals is observably identical.
 export function emitUnionRetSink(fnIx: i32) {
-  if fnUses.unionSink {
+  if fc.unionSink {
     if uBoxNewIsLast() {
       uBoxSinkToPair()
-      fbBr(ctrlDepth) // 0x0c br to the function's single exit block
-      uSinkFired = uSinkFired + 1
+      fbBr(fc.ctrlDepth) // 0x0c br to the function's single exit block
+      fc.uSinkFired = fc.uSinkFired + 1
       return 0
     }
   }
@@ -27885,7 +27869,7 @@ export function emitUnionRetSink(fnIx: i32) {
 // in field order? Both conditions are load-bearing: the cursor alone admits nothing-written-
 // since, the byte pattern alone admits a false match (an operand can spell any opcode).
 export function uBoxNewIsLast() {
-  if uBoxNewEnd != wLen() { return false }
+  if fc.uBoxNewEnd != wLen() { return false }
   const pat = unionBoxNewBytes()
   const np = pat.length
   let ok = true
@@ -27901,7 +27885,7 @@ export function uBoxNewIsLast() {
 // restoring the wasm stack to before the box's operands pushed. Valid only immediately
 // after `uBoxNewIsLast()` answers true.
 export function uBoxSinkToPair() {
-  if uBoxNewCanon { uSinkCanon = true }
+  if uBoxNewCanon { fc.uSinkCanon = true }
   wDropBack(unionBoxNewBytes().length)
   fbLocalSet(unionSinkBase + 1) // the anyref payload — top of stack
   fbLocalSet(unionSinkBase) // the i32 tag — beneath it
@@ -27913,7 +27897,7 @@ export function uBoxSinkToPair() {
 // which is built at that number as its hoisted twin builds it (D3571; owner ruling, D3657).
 // Runtime tails alone keep their members (D3656).
 function retIfIsOneNumber(ifIx: i32, fnIx: i32): boolean {
-  if !fnUses.unionSink || ifIx < 0 || ifIx >= P.nodes.length { return false }
+  if !fc.unionSink || ifIx < 0 || ifIx >= P.nodes.length { return false }
   if !ifJoinAdaptsScalar(ifIx, fnIx) { return false }
   for lf in valueTailLeaves(ifIx) {
     if cexLitPeel(lf) >= 0 { return true }
@@ -29237,8 +29221,8 @@ function emitForInStep(lp: ForInLoop) {
 // A walk's break block, which every `break` out of it targets.
 export function forInBreakOpen(s: ForIn) {
   fbBlock(64) // 0x02 block, void
-  loopBrkDepth.push(ctrlDepth)
-  loopBrkLabel.push(s.fiLabel)
+  fc.loopBrkDepth.push(fc.ctrlDepth)
+  fc.loopBrkLabel.push(s.fiLabel)
   return 0
 }
 
@@ -29246,16 +29230,16 @@ export function forInBreakOpen(s: ForIn) {
 export function forInRolledOpen(s: ForIn, lp: ForInLoop): i32 {
   const elemRecover = forInElemRecovers(lp.ek)
   fbLoop(64) // 0x03 loop, void
-  loopContDepth.push(ctrlDepth)
-  loopContLabel.push(s.fiLabel)
+  fc.loopContDepth.push(fc.ctrlDepth)
+  fc.loopContLabel.push(s.fiLabel)
   emitForInExitTest(lp)
   const fiSeq = emitForInTombstoneSkip(lp)
   if emitForInBind(lp, elemRecover) < 0 { return -2 }
   // Same INNER continue block as for-range: `continue` must still increment.
   if blockHasContinueFor(s.fiBody, s.fiLabel, false) {
     fbBlock(64) // continue block
-    loopContDepth.push(ctrlDepth)
-    loopContLabel.push(s.fiLabel)
+    fc.loopContDepth.push(fc.ctrlDepth)
+    fc.loopContLabel.push(s.fiLabel)
   }
   return fiSeq
 }
@@ -29265,18 +29249,18 @@ export function forInRolledOpen(s: ForIn, lp: ForInLoop): i32 {
 export function forInLoopClose(s: ForIn, lp: ForInLoop, fiSeq: i32): i32 {
   if blockHasContinueFor(s.fiBody, s.fiLabel, false) {
     fbEnd() // end continue block — `continue` lands here
-    loopContDepth.pop()
-    loopContLabel.pop()
+    fc.loopContDepth.pop()
+    fc.loopContLabel.pop()
   }
   if fiSeq >= 0 { emitForInMapResync(lp.fiMap, lp.iIdx, fiSeq, lp.mwShape) }
   emitForInStep(lp)
   fbBr(0) // continue loop
   fbEnd() // end loop
-  loopContDepth.pop()
-  loopContLabel.pop()
+  fc.loopContDepth.pop()
+  fc.loopContLabel.pop()
   fbEnd() // end block
-  loopBrkDepth.pop()
-  loopBrkLabel.pop()
+  fc.loopBrkDepth.pop()
+  fc.loopBrkLabel.pop()
   return 0
 }
 
@@ -29755,13 +29739,13 @@ export function forInCopiesHead(c: ForInCopies) {
   fbLocalGet(limSlot)
   fbI32Bin(78)  // 0x4e i32.ge_s
   fbBrIf(1)     // leave the main loop
-  c.cur0 = emitLetCursor
+  c.cur0 = fc.emitLetCursor
   return 0
 }
 
 // Copy `k` up to its body: the element at `cursor + k` bound, then its continue block if any.
 export function forInCopyOpen(s: ForIn, c: ForInCopies, k: i32) {
-  emitLetCursor = c.cur0
+  fc.emitLetCursor = c.cur0
   fbLocalGet(c.back)
   fbLocalGet(c.cursor)
   if k > 0 {
@@ -29773,8 +29757,8 @@ export function forInCopyOpen(s: ForIn, c: ForInCopies, k: i32) {
   fbLocalSet(c.v)
   if c.hasCont {
     fbBlock(64) // this copy's continue block
-    loopContDepth.push(ctrlDepth)
-    loopContLabel.push(s.fiLabel)
+    fc.loopContDepth.push(fc.ctrlDepth)
+    fc.loopContLabel.push(s.fiLabel)
   }
   return 0
 }
@@ -29783,15 +29767,15 @@ export function forInCopyOpen(s: ForIn, c: ForInCopies, k: i32) {
 export function forInCopyClose(c: ForInCopies) {
   if c.hasCont {
     fbEnd()
-    loopContDepth.pop()
-    loopContLabel.pop()
+    fc.loopContDepth.pop()
+    fc.loopContLabel.pop()
   }
   return 0
 }
 
 // The unrolled trips' loop after the last copy: the cursor stepped a trip, the back-branch, ends.
 export function forInCopiesTail(c: ForInCopies) {
-  emitLetCursor = c.cur0
+  fc.emitLetCursor = c.cur0
   fbLocalGet(c.cursor)
   fbI32Const(PARTIAL_UNROLL_COPIES)
   fbI32Bin(106) // 0x6a i32.add

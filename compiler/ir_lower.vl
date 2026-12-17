@@ -1065,7 +1065,6 @@ import {
   callRefDepth,
   cloCellIdx,
   cloStructIdx,
-  ctrlDepth,
   dfeCallee,
   emitFnSpanEnd,
   emitFnSpanKind,
@@ -1079,11 +1078,11 @@ import {
   fRetVoid,
   fbEagerScratch,
   fbFrameParams,
+  fc,
   fnIdx,
   fnStmts,
   fnStmtsPosOf,
   fnTableSlot,
-  fnUses,
   fnValUsed,
   gCellIdx,
   gConstExprEmit,
@@ -1098,24 +1097,18 @@ import {
   listIdxScratchBase,
   localIsRef,
   localStructIdx,
-  loopBrkDepth,
-  loopBrkLabel,
-  loopContDepth,
-  loopContLabel,
   markFnAddrTaken,
   rlWrapIdx,
   sHeapIdx,
   sTy,
   synthConstRefIdx,
   uBoxIdx,
-  uBoxNewEnd,
   uDeclared,
   uFieldCount,
   uVarRow,
   uVarTyIx,
   unionSinkBase,
   variantHeap,
-  vidBoxNewEnd,
 } from "./emit_state"
 import { listRepHeaps } from "./ir_eq"
 import { ListBuild } from "./emit_ref_list_kinds"
@@ -2233,7 +2226,7 @@ function tempSlotSet(v: i32, s: i32): boolean {
   while lwTempSlot.length <= v { lwTempSlot.push(-1) }
   lwTempSlot[v] = s
   while lwTempDepth.length <= v { lwTempDepth.push(0) }
-  lwTempDepth[v] = ctrlDepth
+  lwTempDepth[v] = fc.ctrlDepth
   return true
 }
 
@@ -2335,7 +2328,7 @@ export function irLOpnd(o: Opnd) {
         if !takeUse(v) { return irLMiss("non-stack temp: used twice") }
         const ts = tempSlotOf(v)
         if ts >= 0 {
-          if ctrlDepth > lwTempDepth[v] { lwTempSkipped.push(v) }
+          if fc.ctrlDepth > lwTempDepth[v] { lwTempSkipped.push(v) }
           return tempLocalRead(v)
         }
         tempOpenNote(v)
@@ -5483,19 +5476,19 @@ function forIn(n: SForIn, pending: i32[]) {
   if h < 0 { return irLMiss("walk hoists") }
   scopeBind(s.fiVar, vSlot)
   if pair { scopeBind(s.fiVar2, forInPairSlotOf(vSlot)) }
-  let d0 = ctrlDepth
+  let d0 = fc.ctrlDepth
   forInBreakOpen(s)
   const kb = walkFrames(n, d0)
   // The unrolled copies, each the IR's body over the element its copy binds.
   const c = forInCopiesOf(s, fnIx, lp)
   const marks = tempMarks()
   if c != null {
-    d0 = ctrlDepth
+    d0 = fc.ctrlDepth
     forInCopiesHead(c)
     const kh = walkFrames(n, d0)
     let k = 0
     while k < forInCopyCount() {
-      d0 = ctrlDepth
+      d0 = fc.ctrlDepth
       forInCopyOpen(s, c, k)
       const kc = walkFrames(n, d0)
       tempMarksRestore(marks)
@@ -5507,7 +5500,7 @@ function forIn(n: SForIn, pending: i32[]) {
     framesPop(kh)
     forInCopiesTail(c)
   }
-  d0 = ctrlDepth
+  d0 = fc.ctrlDepth
   const seq = forInRolledOpen(s, lp)
   if seq == -2 { return irLMiss("walk loop") }
   const kr = walkFrames(n, d0)
@@ -5549,11 +5542,11 @@ function forInListUnion(n: SForIn, pending: i32[]) {
   if h < 0 { return irLMiss("walk hoists") }
   scopeBind(s.fiVar, vSlot)
   if pair { scopeBind(s.fiVar2, forInPairSlotOf(vSlot)) }
-  const d0 = ctrlDepth
+  const d0 = fc.ctrlDepth
   forInBreakOpen(s)
   fbLoop(64) // 0x03 loop, void
-  loopContDepth.push(ctrlDepth)
-  loopContLabel.push(s.fiLabel)
+  fc.loopContDepth.push(fc.ctrlDepth)
+  fc.loopContLabel.push(s.fiLabel)
   const k = walkFrames(n, d0)
   fbLocalGet(iIdx)
   luForLenChain(lIdx, lp.lbPlan, 0)
@@ -5575,11 +5568,11 @@ function forInListUnion(n: SForIn, pending: i32[]) {
   framesPop(k)
   fbBr(0)
   fbEnd()
-  loopContDepth.pop()
-  loopContLabel.pop()
+  fc.loopContDepth.pop()
+  fc.loopContLabel.pop()
   fbEnd()
-  loopBrkDepth.pop()
-  loopBrkLabel.pop()
+  fc.loopBrkDepth.pop()
+  fc.loopBrkLabel.pop()
   loopHoistClose(h)
   if pair { scopeUnbind() }
   scopeUnbind()
@@ -5595,10 +5588,10 @@ function walkFrames(n: SForIn, d0: i32): i32 {
 // Pushes a frame for each block legacy opened past depth `d0`: its innermost break block and
 // continue target carry labels `brk` and `cont`. Returns the count, for `framesPop`.
 function loopFrames(brk: i32, cont: i32, d0: i32): i32 {
-  const brkAt = if loopBrkDepth.length > 0 { loopBrkDepth[loopBrkDepth.length - 1] } else { -1 }
-  const contAt = if loopContDepth.length > 0 { loopContDepth[loopContDepth.length - 1] } else { -1 }
+  const brkAt = if fc.loopBrkDepth.length > 0 { fc.loopBrkDepth[fc.loopBrkDepth.length - 1] } else { -1 }
+  const contAt = if fc.loopContDepth.length > 0 { fc.loopContDepth[fc.loopContDepth.length - 1] } else { -1 }
   let k = 0
-  while d0 + k < ctrlDepth {
+  while d0 + k < fc.ctrlDepth {
     const at = d0 + 1 + k
     lwFrames.push(
       if at == brkAt { brk } else if at == contAt { cont } else { -1 },
@@ -6985,10 +6978,10 @@ function constBoxOp(r: RToBox, p: HoleBox): i32 {
   const fnIx = lw.irAt
   leaf()
   // The body's box cursors, kept while the scratch sets its own.
-  const uEnd0 = uBoxNewEnd
-  const vidEnd0 = vidBoxNewEnd
-  uBoxNewEnd = -1
-  vidBoxNewEnd = -1
+  const uEnd0 = fc.uBoxNewEnd
+  const vidEnd0 = fc.vidBoxNewEnd
+  fc.uBoxNewEnd = -1
+  fc.vidBoxNewEnd = -1
   const init: u8[] = []
   const prev = wTarget(init)
   let rc = holeBoxHead(p, r.bxAt, fnIx)
@@ -6998,21 +6991,21 @@ function constBoxOp(r: RToBox, p: HoleBox): i32 {
   }
   if rc >= 0 && lwMiss == "" { rc = holeBoxTail(p, r.bxAt, fnIx) }
   wTarget(prev)
-  const uSet = uBoxNewEnd == init.length
-  const vidSet = vidBoxNewEnd == init.length
-  uBoxNewEnd = uEnd0
-  vidBoxNewEnd = vidEnd0
+  const uSet = fc.uBoxNewEnd == init.length
+  const vidSet = fc.vidBoxNewEnd == init.length
+  fc.uBoxNewEnd = uEnd0
+  fc.vidBoxNewEnd = vidEnd0
   if rc < 0 || lwMiss != "" { return -1 }
   const h = constBoxInitHeap(init)
   const g = if h >= 0 { synthConstRefIdx(h, init) } else { -1 }
   if g < 0 {
     wBytes(init)
-    if uSet { uBoxNewEnd = wPos() }
-    if vidSet { vidBoxNewEnd = wPos() }
+    if uSet { fc.uBoxNewEnd = wPos() }
+    if vidSet { fc.vidBoxNewEnd = wPos() }
     return 0
   }
   fbGlobalGet(g)
-  if vidHeapIs(h) { vidBoxNewEnd = wPos() }
+  if vidHeapIs(h) { fc.vidBoxNewEnd = wPos() }
   return 0
 }
 
@@ -7373,7 +7366,7 @@ function liftSelfTail(c: RCall): boolean {
   return lw.irRetExtra.length > 0
     && c.caWb.length > 0
     && c.caCallee == fnStmtsPosOf(lw.irAt)
-    && !fnUses.unionSink
+    && !fc.unionSink
 }
 
 // 0 for a closure call's right-hand side, which a return takes in its tail form too; -1 else.
@@ -8084,7 +8077,7 @@ function intSwitch(n: SIntSwitch, pending: i32[], tail: boolean, at: i32) {
   const lo = n.isLo
   if !switchFrameOpen(t, at) { return 0 }
   lwFrames.push(-1)
-  const endDepth = ctrlDepth
+  const endDepth = fc.ctrlDepth
   let k = 0
   while k <= m {
     fbBlock(64)
@@ -8113,7 +8106,7 @@ function intSwitch(n: SIntSwitch, pending: i32[], tail: boolean, at: i32) {
     fbEnd()
     lwFrames.pop()
     body(a, armTail, t, false)
-    fbBr(ctrlDepth - endDepth)
+    fbBr(fc.ctrlDepth - endDepth)
   }
   fbEnd()
   lwFrames.pop()
@@ -9160,7 +9153,7 @@ function retAfterEffectsTail(v: Opnd, pending: i32[]): boolean {
 // union return sink pops a box built here into the sink pair and branches to the exit block
 // wrapped round the body, and anything else returns.
 function sinkExit() {
-  if fnUses.unionSink && uBoxNewIsLast() {
+  if fc.unionSink && uBoxNewIsLast() {
     uBoxSinkToPair()
     fbBr(lwFrames.length)
     lwSinkFired = lwSinkFired + 1
@@ -9458,7 +9451,7 @@ function lowerBody(f: IrFn, ctx: GlobalCtx) {
 
 function lowerBodyAt(f: IrFn, ctx: GlobalCtx) {
   lwReset(f, ctx, [])
-  uBoxNewEnd = -1
+  fc.uBoxNewEnd = -1
   // The builders keep the emitter's control depth; it goes back as found.
   const prev = wTarget(lwBuf)
   const valued = !repIsNoValue(f.irRetRep)
@@ -9486,7 +9479,7 @@ function lowerBodyAt(f: IrFn, ctx: GlobalCtx) {
   wTarget(prev)
   // Every frame a builder opened is closed, so the one depth not given back is the function's
   // own `end`'s, which opened none.
-  ctrlDepth = ctrlDepth + 1
+  fc.ctrlDepth = fc.ctrlDepth + 1
   return 0
 }
 
@@ -9778,8 +9771,8 @@ export function irLowerFragment(
   const src0 = emitCurSrcIx
   const callees0 = dfeCallee.length
   const heads0 = vidHeadsMark()
-  const box0 = uBoxNewEnd
-  const depth0 = ctrlDepth
+  const box0 = fc.uBoxNewEnd
+  const depth0 = fc.ctrlDepth
   const cur = wTarget([])
   wTarget(cur)
   const at = cur.length
@@ -9797,7 +9790,7 @@ export function irLowerFragment(
     while cur.length > at { cur.pop() }
     while dfeCallee.length > callees0 { dfeCallee.pop() }
     vidHeadsReset(heads0)
-    ctrlDepth = depth0
+    fc.ctrlDepth = depth0
     lwReset(f, ctx, cur)
     fragmentBody(f.irBody, out)
   }
@@ -9805,19 +9798,19 @@ export function irLowerFragment(
   lwTempWriting.pop()
   softMiss(f.irName)
   if lwSinkFired > 0 { irLMiss("fragment return") }
-  if ctrlDepth != depth0 { irLMiss("fragment control depth") }
+  if fc.ctrlDepth != depth0 { irLMiss("fragment control depth") }
   const why = lwMiss
   if why == "" && probe {
     while dfeCallee.length > callees0 { dfeCallee.pop() }
     vidHeadsReset(heads0)
-    uBoxNewEnd = box0
+    fc.uBoxNewEnd = box0
   } else if why == "" {
     fragmentRows(fnPos)
   } else {
     while cur.length > at { cur.pop() }
     while dfeCallee.length > callees0 { dfeCallee.pop() }
     vidHeadsReset(heads0)
-    ctrlDepth = depth0
+    fc.ctrlDepth = depth0
   }
   lwRestore(sv)
   emitCurSrcIx = src0
@@ -9969,7 +9962,7 @@ export function irLowerEqHelper(f: IrFn, out: u8[]): string {
 // so a callee index it read is current. "" when written, else the miss, with nothing written.
 export function irLowerHelper(f: IrFn, out: u8[]): string {
   if !f.irHelper { return "not a helper" }
-  fnUses.unionSink = false
+  fc.unionSink = false
   lwNoTempLocals = true
   lowerBody(f, lwGlobalCtx)
   lwNoTempLocals = false
