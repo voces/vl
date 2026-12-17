@@ -132,7 +132,9 @@ never reaches.
 
 ## The live view
 
-**Status:** proposed (coordinator ruling, 2026-12-17: one demand registry for per-body work).
+**Status:** partial, S1 built (coordinator ruling, 2026-12-17: one demand registry for per-body work).
+Until S2, `liveNodeNext` has three callers outside `lazyPass` (`elabRun`, `anyLitUnionUsed`,
+`fvaMakerCallRows`), and `elabRun` still sizes `elabGenTy` over the whole arena.
 
 **Family.** A pass that walks the arena, or every statement, costs every loaded line whether or
 not anything demands it. `import { PI } from "std:math"` costs 80.2M fuel to check against 1.8M
@@ -145,7 +147,7 @@ with per-body work has no whole-arena loop of its own and no pruned branch; the 
 `arena-scan-outside-pass` (`compiler/lint.vl`) refuses either outside `lazy_check.vl`. A pass
 that runs after the last re-check (`checkProgramAgain`, `checkProgramResumed`) and the drop reads
 only bodies the check demanded, so it walks the live view and registers nothing: a demand after
-pass 2 is already an internal error.
+pass 2 is an internal error (`liveFreeze` at `elabPrepare`, reported by the driver).
 
 **Invariant.** Every per-body fact a pass derives exists for a body exactly when the check reads
 that body.
