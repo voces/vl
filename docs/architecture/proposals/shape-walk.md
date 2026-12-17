@@ -358,9 +358,10 @@ construct it cannot build, and each goes with the slice named:
   carries the copy (INST, R4-6 consumer): the copy keys' re-check banks
   (`compiler/check_elab_cap.vl:elabCapNest`, `compiler/emit_elab.vl:elabBankCap`) and mono's unroll (`monoWalkUnroll`) are
   that consumer's to replace. A walk body holding a loop over a collection whose type names a
-  type variable is not unrolled yet, a loud emit refusal. The IR builder lowers a copy's statements inside
-  that copy (`compiler/ir_build.vl:stmtNodeIn`), and the function's key answers the entered copy's
-  key there (`compiler/emit_elab.vl:elabKeyAt`, `compiler/elab_walk_keys.vl:elabCopyOr`), so a
+  type variable is not unrolled yet, a loud emit refusal. Mono walks a copy's nodes and the IR
+  builder lowers its statements inside that copy (`compiler/mono_walk.vl:monoCopyEnter`,
+  `compiler/ir_build.vl:stmtNodeIn`), and the function's key answers the entered copy's key
+  there (`compiler/emit_elab.vl:elabKeyAt`, `compiler/elab_walk_keys.vl:elabCopyOr`), so a
   reader keyed by the function alone reads the copy; both go with the copy.
 - **A type test or cast whose written type names an `infer` name** is refused at the
   declaration (`compiler/check_shape_decl.vl:shapeInferTyArgs`): the discharge records no
