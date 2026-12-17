@@ -35,8 +35,9 @@ asks for a copy of a record another name can reach.
 2. **Field order.** `rowFieldOrder` lays fields out by name. A row whose type leads with a union
    arm puts that arm's fields first, in the arm's order, and the rest by name after them, so the
    arm is a prefix of the row.
-3. **Lookup by type.** `structIndexOfTy` finds a type's row and `recordHeapOfTy` its heap, with a
-   `new` brand erased to its base. A union arm is a reference to its record's row, not a second
+3. **Lookup by type.** `structIndexOfTy` finds a type's row and `recordHeapOfTy` its heap. A row
+   or arm is recorded at the type's own index, a brand's included; a brand with none of its own
+   is erased to its base. A union arm is a reference to its record's row, not a second
    layout ([union-arms](../union-arms/README.md)): each arm's record is interned at its own row
    when the unions are collected, so a record of its type met later finds that row. An unadopted record literal is stored at the one
    declared record it is narrower than and stores alike, decided by one checker query
@@ -91,6 +92,14 @@ A `flat` record is an ordinary record to the emitter. Its declared byte layout (
 no padding) applies only to linear-memory row views, and the checker folds its constants before
 emission.
 
+A `flat` type is a brand over its record (`nwFlatNames`), identified by its declaration: the
+nominal test keeps two declarations apart whatever their fields, and lets a flat brand alone reach
+an unbranded record type. Every brand reader asks one predicate family: `brandReaches` (delivery),
+`brandsApart` (equality and narrowing) and `newBrandName` (where only a `new` brand refuses a plain
+shape); a reader comparing brand names directly reintroduces `new` semantics for flat. A fresh
+record adopts the brand (`nomLitAdopts`), and its layout constants are keyed by it (`flatDeclOfTy`),
+so a value's layout is its declaration's.
+
 ## Interface
 
 - **Producers** (write the fact): `compiler/emit_collect.vl:collectS` (the struct table),
@@ -98,6 +107,7 @@ emission.
   `compiler/emit_plan_arm_lead.vl:rowFieldOrder` (field order),
   `compiler/emit_sections.vl:buildStructSupers` (prefix supertypes),
   `compiler/emit_rep.vl:repRowId` (a row's identity, its storage; `repRowIdSame` compares it);
+  `compiler/check_top_level.vl` (a flat declaration's brand, `nwFlatNames`);
   for a fresh copy,
   `compiler/check_fit_rules.vl:recSitesLandAt` and `compiler/check_fn_tag.vl:ftValueConvertKind`.
 - **Readers** (consume it): `compiler/emit_atom_kinds.vl:structIndexOfTy` (a type's row),
@@ -106,7 +116,9 @@ emission.
   `compiler/check_ty_relate.vl:fieldStorageEq` (the checker's storage question),
   `compiler/check_emit_queries.vl:nominalRootDeclAt` (the declared record a shape names; it walks
   `compiler/check_nj_join.vl:rootTypeDeclAts`, the root type declarations indexed per statement
-  list and arena epoch), `compiler/ir_build.vl:recFreshConvert` (the copy).
+  list and arena epoch), `compiler/ir_build.vl:recFreshConvert` (the copy),
+  `compiler/check_types.vl:brandReaches`/`brandsApart`/`newBrandName` and `compiler/check_annot_resolve.vl:flatDeclOfTy` (a
+  flat brand and its layout).
 
 ## Entry points
 
@@ -136,7 +148,9 @@ emission.
 A write through one name of a record that another name for the same record does not see. A
 scalar-replaced record whose field local is read where no set dominates it, or re-read through a
 side table that still names the record. Two records apart only in how a function leaf is stored (a
-tagged set's `i32` id or a closure), at any depth, sharing one struct row or ref-list slot.
+tagged set's `i32` id or a closure), at any depth, sharing one struct row or ref-list slot. Two
+`flat` declarations of one field set taken for one type, so a layout constant read through a join
+names whichever declaration came first.
 
 ## Status and gaps
 
