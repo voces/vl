@@ -1,0 +1,107 @@
+# A faithful parse tree and one lowering module (`lower`)
+
+[Architecture](../README.md) › [Proposals](README.md) › `lower`
+
+**Status:** partial (step 1's first half built)
+
+**Invariant.** No record the parser built changes after the parse; every later change is a fresh
+record in a working slot or a column keyed by node.
+
+## Prevents by construction
+
+- A reader that sees a desugared shape where the source wrote another: `vl fmt` re-folding
+  `break v` and reading `binCompound`, and syntax features re-deriving what the parser threw away.
+- A pass's write that is visible in another phase's tree: an in-place field write made during
+  check is seen by a later `vl fmt`, parse-bank replay or memo key on the shared arena.
+- A node whose index changes under a lowering: lowering replaces the record in the slot, so every
+  node-keyed table and every table holding node indices stays valid without a registry.
+
+## Interface
+
+- **Producer of `Parsed`:** the parser. It builds each construct in the shape it was written: an
+  assignment holding its operator, a template with its parts and holes, the written operator for
+  `!is` and `===`, a type pattern, a record pattern, a break holding its value, an expression body,
+  and a parameter's written `?`. Each is its own kind, never a field or a side row on an existing
+  kind, a member of a `Syn` union that only `Parsed` holds, so no working slot can hold one
+  (coordinator ruling, 2026-12-17).
+- **Producer of the working tree:** `compiler/lower.vl`, through two entries.
+  - `lowerSyntax` runs per module at the end of the parse entry, before `const_lets` and the
+    rename. It also runs on the fragment a deep `is` parses during check. It snapshots the slots
+    `[n0, n1)` (a pointer copy, where `n1` is `P.nodes.length` at entry). It then replaces each
+    faithful-kind slot with a fresh record of the lowered shape and the markers that shape carries
+    today (`binCompound`, `binTpl`, `isNeg`, `binIdent`, `whileBlk`, `patGenerated`). New children
+    are minted at or above `n1`. A lowering whose result is several statements (record patterns,
+    `for` patterns, `break v`'s sink) also writes a fresh record of the enclosing block; no slot
+    changes index. Every reader after it sees the shapes it sees today.
+  - `lowerResolved` runs at the head of `checkProgram`, after the rename, in this order: the
+    syntactic rewrites (paren names, tail blocks, the match-scrutinee and record-field-lambda
+    hoists, shape declarations, type-argument lambdas), then, only when an intrinsic is read as a
+    value, `bindProgram` and the wraps. The wraps move after the hoists safely: their lambdas are
+    annotated, and both hoists act only on unannotated parameters. It is one walk where today
+    several passes each scan the arena.
+- **Readers of `Parsed`:** `vl fmt` (it parses and never lowers), the parse image and parse bank,
+  and syntax features of the editor.
+- **Writers before check:** `const_lets` (`letKw`) and the driver's rename (identifier and loop
+  variable names) write fresh records into the slot, not fields of a shared record.
+- **Readers of the working tree:** `bind`, the checker, the emitter and the IR. Each reads the lowered shapes and markers it reads today, until it is moved
+  to read the faithful kind.
+- **Writes after lowering:** a write that changes one field of a node is a `Checked` column, read
+  through one accessor per field (`letAnnOf`, `fnRetOf`, `asModeOf`). A replaced subtree is a fresh
+  record in the slot, the same operation lowering uses. That includes the check-time rewrites
+  (function-value adaptation, `compiler/typecheck.vl:checkIdentNode`) and the deep-`is` splice.
+
+## How it is checked
+
+- A debug fingerprint is a structural digest of each module's snapshot. It is taken when
+  `lowerSyntax` returns and compared when check ends (until L1). It runs on the self-compile under
+  a flag, and it fails on any writer that mutated a shared record, by whatever path.
+- No faithful kind reaches a working slot: the arena's element type does not admit `Syn`.
+- Each slice's corpus outputs must be byte-identical, because the working tree each reader sees is
+  unchanged.
+
+## How it would be built
+
+1. `lower.vl`, with `lowerResolved` taking over `checkProgram`'s head passes in today's order;
+   then the passes fuse into one walk and the wraps move after the hoists.
+2. One change per parser family: the parser's desugaring moves into `lowerSyntax`, the faithful
+   kind is added, and fmt's re-folding and marker reads for that family are deleted.
+3. Field writes on shared records become columns or fresh records, among them the rename's name
+   writes and `const_lets`' `letKw`, and the match hoists' moves and shared literals become fresh
+   records in place; then the fingerprint is added.
+   Each change deletes the epoch and edit-log reads whose writers it removed.
+
+## Status and gaps
+
+- Step 1's first half is built: `lowerResolved` (`compiler/lower.vl`) calls today's head passes
+  in today's order, each its own scan; fusing them and moving the wraps after the hoists remain.
+  Paren names, tail blocks, type-argument lambdas and shape declarations write a fresh record in
+  the slot. The match hoists still move a record to a new index (`hmsBindMatchInPlace`,
+  `hmsBindOptCallInPlace`) and share literal records (`hmsCopyLeaf`); step 3 replaces them.
+- The parser still desugars, and the rename, `const_lets` and the checker's in-walk rewrites
+  still change records in place, some through fields that `arenaSetNode` never sees.
+- The emitter (`emit_rewrite.vl`) and mono still rewrite the working tree during emit, and some of
+  those writes mutate records in place. Until L1 the fingerprint's window ends at check, and
+  `arenaEpoch` and the edit log keep their emit and `symbols.vl` readers (accepted deviation,
+  coordinator ruling, 2026-12-17).
+- The rename and `const_lets` change parser records in place today; step 6 deletes the rename.
+  `const_lets` stays a separate walk before the rename unless a measurement shows it costs fuel
+  (coordinator ruling, 2026-12-17).
+- Tokens (`P.toks`) stay live after the parse because later modules read them. A goal: later
+  phases read spans, so tokens die when lowering ends.
+- Medium 6's design (`docs/internals/refactor-notes/2026-11-15-medium6-lowering-design.md`)
+  classed the rewrites PRE, MID and POST. Step 1 here is its 6.1. Its 6.2 put copies above `n1`,
+  which changes a node's index; a fresh record in the same slot keeps the index, so this page
+  replaces 6.2. Its 6.3 ratchet is the `arena-write-after-lower` lint with
+  `scripts/arena-write-budget-baseline.json`, which counts a fresh-record slot write like any
+  other write.
+- `lowerSyntax` runs inside the parse entry, so `vl fmt` and the extent scan pay for a lowering
+  they do not read; a faithful-only parse mode for those callers is optional.
+- The names the parser mints for block-scoped types, receiver overloads and getters are
+  resolution, not lowering. Symbol ids remove them.
+- A replayed parse-bank module is lowered again from its faithful image.
+
+## Open questions
+
+- Does `arena-write-after-lower` count only field writes and shared records (`arenaReplaceNode`),
+  leaving a fresh record in a slot to the fingerprint? Ruled when a step-2 slice first meets the
+  budget.

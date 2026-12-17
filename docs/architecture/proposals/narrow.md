@@ -49,6 +49,9 @@ lands the value on another.
   `retireNameNarrowing`, and `writeRetiresOwn` for a target with no storage type. A nullable
   declaration re-narrows by `writeReNarrowTy` to the declaration, the rep the emitter retires
   to, which the type-parameter arm of `retireNameNarrowing` patches back to the member written.
+  A guard the narrowing already decides pushes a layer and no row; that layer is transparent to the
+  write producers, which read the rows beneath it (`narDeclaredTyAt` with `below`), while every other
+  reader asks for the top layer's own row.
   A list literal's member is the arm it is built at
   (`compiler/check_fit_rules.vl:listLitUnionArm`), which the write reads as the value written. The
   store re-derives the member by the same order (`numNearestOf`) in

@@ -289,7 +289,12 @@ run "late demands"             env VL_BIN="$VL" "$VL" run scripts/late-demands.v
 # The architecture RATCHETS (review P2) and the phase-state census (L5): counts of code the lanes
 # retire, against the same counts at the merge-base; a rise fails unless this change's
 # scripts/ratchet-ledger.d/ entry names it.
-run "arch ratchets"            env VL_BIN="$VL" "$VL" run scripts/arch-ratchets-check.vl --compiler "$SEED" -- --compiler "$SEED"
+# The same row holds the phase-release drift check: the committed `phaseRelease_*` blocks against the
+# lifetime table of the pair's `--names` build (skipped, said so, when the pair was not built).
+run "arch ratchets"            bash -c 'env VL_BIN="$1" "$1" run scripts/arch-ratchets-check.vl --compiler "$2" -- --compiler "$2" || exit 1
+  [ -n "${SELF_COMPILE_PAIR:-}" ] || { echo "phase-release: no pair, drift check skipped"; exit 0; }
+  t=$(mktemp) && a=$(mktemp) && trap "rm -f $t $a" EXIT
+  "$1" run scripts/emitter-state-audit.vl -- --names >"$a" && "$1" run scripts/perf/phase-life.vl -- "$SELF_COMPILE_PAIR/names.wasm" --tsv "$t" >/dev/null && "$1" run scripts/perf/phase-release.vl -- "$t" --check "$a"' _ "$VL" "$SEED"
 # No Python anywhere in the tree: a tracked .py file or a python invocation in a script fails.
 run "no-python"                "$VL" run scripts/no-python.vl
 # No `emitter state` row: lane L7's invariant (`emitter-state-audit.vl --check`, 0 never-cleared)
