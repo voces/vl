@@ -28353,27 +28353,26 @@ function monoFrameNameUnread(fe: i32, target: string, calls: boolean): boolean {
     }
     i = i + 1
   }
-  if calls {
-    return !monoNameCalled(
-      name,
-      reads,
-      aliasInit,
-      lhs,
-      writeVal,
-      writeTo,
-      callees,
-      visiting,
-    )
+  const lg: MonoLedger = {
+    lgSeen: reads,
+    lgAlias: aliasInit,
+    lgLhs: lhs,
+    lgWriteVal: writeVal,
+    lgWriteTo: writeTo,
+    lgCallees: callees,
   }
-  return monoNameUnread(
-    name,
-    reads,
-    aliasInit,
-    lhs,
-    writeVal,
-    writeTo,
-    visiting,
-  )
+  return if calls { !monoNameCalled(name, lg, visiting) } else { monoNameUnread(name, lg, visiting) }
+}
+
+// A frame's reads (`lgSeen`), the alias initializers and assignment targets among them, each
+// written value beside the binding it is written to, and the callees.
+type MonoLedger = {
+  lgSeen: i32[],
+  lgAlias: i32[],
+  lgLhs: i32[],
+  lgWriteVal: i32[],
+  lgWriteTo: string[],
+  lgCallees: i32[],
 }
 
 // Pushes the children of node `ix`, walked under shadow list `sh`, each with the list it is
@@ -28459,50 +28458,48 @@ function monoFnDeclName(st: i32): string {
 // or is written into. `visiting` is the path walked; past 64 links it answers "called".
 function monoNameCalled(
   name: string,
-  seen: i32[],
-  aliasInit: i32[],
-  lhs: i32[],
-  writeVal: i32[],
-  writeTo: string[],
-  callees: i32[],
+  lg: MonoLedger,
   visiting: string[],
 ): boolean {
   if strListHas(visiting, name) { return false }
   if visiting.length > 64 { return true }
   visiting.push(name)
-  for ix in seen {
-    if monoIdentNameOf(ix) == name && !i32ListHas(lhs, ix) {
-      if i32ListHas(callees, ix) { return true }
-      let owner = ""
-      if i32ListHas(aliasInit, ix) {
-        owner = monoAliasOwnerName(ix, seen)
-      } else {
-        let w = 0
-        while w < writeVal.length {
-          if writeVal[w] == ix { owner = writeTo[w] }
-          w = w + 1
-        }
-      }
-      if owner != "" {
-        if (
-          monoNameCalled(
-            owner,
-            seen,
-            aliasInit,
-            lhs,
-            writeVal,
-            writeTo,
-            callees,
-            visiting,
-          )
-        ) {
-          return true
-        }
-      }
+  for ix in lg.lgSeen {
+    if monoIdentNameOf(ix) == name && !i32ListHas(lg.lgLhs, ix) {
+      if i32ListHas(lg.lgCallees, ix) { return true }
+      const owner = monoReadOwner(ix, lg)
+      if owner != "" && monoNameCalled(owner, lg, visiting) { return true }
     }
   }
   visiting.pop()
   return false
+}
+
+// The binding a read `ix` among `lgSeen` seeds or is written into, or "".
+function monoReadOwner(ix: i32, lg: MonoLedger): string {
+  // An alias seeds the binding whose initializer, or list literal holding it, is the read.
+  if i32ListHas(lg.lgAlias, ix) {
+    for sx in lg.lgSeen {
+      const nd = nodeAt(sx)
+      if nd is LetDecl {
+        let li = nd.letInit
+        const ce = monoGeneratedCellElem(li)
+        if ce >= 0 { li = ce }
+        if li >= 0 && (li == ix || monoReadNameNode(li) == ix) {
+          return nd.letName
+        }
+        for el in monoArrayElems(li) {
+          if ce < 0 && monoReadNameNode(el) == ix { return nd.letName }
+        }
+      }
+    }
+    return ""
+  }
+  let owner = ""
+  for v, w in lg.lgWriteVal {
+    if v == ix { owner = lg.lgWriteTo[w] }
+  }
+  return owner
 }
 
 // The name node the initializer of the un-annotated binding node `ix` reads when it is a bare
@@ -28534,60 +28531,22 @@ function monoReadNameNode(ix: i32): i32 {
 // itself unread by the same test. `visiting` is the path walked; past 64 links it answers "read".
 function monoNameUnread(
   name: string,
-  seen: i32[],
-  aliasInit: i32[],
-  lhs: i32[],
-  writeVal: i32[],
-  writeTo: string[],
+  lg: MonoLedger,
   visiting: string[],
 ): boolean {
   // A binding read only along a cycle back to itself is read by nothing outside it.
   if strListHas(visiting, name) { return true }
   if visiting.length > 64 { return false }
   visiting.push(name)
-  for ix in seen {
-    if monoIdentNameOf(ix) == name && !i32ListHas(lhs, ix) {
-      let owner = ""
-      if i32ListHas(aliasInit, ix) {
-        owner = monoAliasOwnerName(ix, seen)
-      } else {
-        let w = 0
-        while w < writeVal.length {
-          if writeVal[w] == ix { owner = writeTo[w] }
-          w = w + 1
-        }
-      }
-      if owner == "" { return false }
-      if (
-        !monoNameUnread(owner, seen, aliasInit, lhs, writeVal, writeTo, visiting)
-      ) {
-        return false
-      }
+  for ix in lg.lgSeen {
+    if monoIdentNameOf(ix) == name && !i32ListHas(lg.lgLhs, ix) {
+      const owner = monoReadOwner(ix, lg)
+      if owner == "" || !monoNameUnread(owner, lg, visiting) { return false }
     }
   }
   // Off the path again: a second read reaching the same binding is no cycle.
   visiting.pop()
   return true
-}
-
-// The name of the binding among `seen` whose initializer is node `init`, or a list literal
-// holding it, or "".
-function monoAliasOwnerName(init: i32, seen: i32[]): string {
-  for ix in seen {
-    const nd = nodeAt(ix)
-    if nd is LetDecl {
-      let li = nd.letInit
-      const ce = monoGeneratedCellElem(li)
-      if ce >= 0 { li = ce }
-      if li >= 0 && (li == init || monoReadNameNode(li) == init) {
-        return nd.letName
-      }
-      for el in monoArrayElems(li) {
-        if ce < 0 && monoReadNameNode(el) == init { return nd.letName }
-      }
-    }
-  }
-  return ""
 }
 
 // The name of the un-annotated `const` node `ix` declares with initializer `init`, or "".
