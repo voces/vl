@@ -133,9 +133,10 @@ imports are built (steps 1 to 3, for those). Its lifetimes agree with the dynami
 self-compile (nothing it releases is read later), and the rest release little today: the payload phase can statically re-enter the
 checker and elaboration (the function-rep decision, the prebuild of instances, a global cell's
 layout), so almost every checker and elaboration table can be read there on some input. The
-registry (steps 2 to 4) waits on those re-entries being deleted, which are steps of the
-[`fnrep`](../fnrep/README.md) and [`inst`](../inst/README.md) mechanisms; `--holds` lists what each
-deletion would release. The measurements and the cut list are
+registry (steps 2 to 4) cannot release them by deleting those re-entries: a hold moves to the next
+payload sub-phase, which reads the checker through generic readers (`phase-life.vl --holds --cut`
+prices a deletion). Releasing them needs each payload sub-phase to read a snapshot of the checker
+facts it uses, which is a design of its own. The measurements and the cut list are
 [`arch-perf-2026-12.md`](../../internals/arch-perf-2026-12.md) §12.
 
 Gaps today: tables owned by modules the driver reaches before `emit_sections` release at the driver's

@@ -444,6 +444,27 @@ sum to 362 MiB, the 421 MiB dead less the 55.6 MiB the static table already rele
 | `prebuildFns` | 164 | 8 | `elabGenTy`: `prebuildSlot` → (indirect) → `tyAtElabIn` → `elabNodeTy` → `elabTyIn` |
 | `collectCloThunks` | 165 | 5 | `fnSlotCallArgs`: `fnSigIdxOfFn` → `cloSigKeyExt` → `fnSigKeyOf` → … → `elabHeldFnTyIn` → `fnSlotCallArgsAt` |
 
+**Deleting a cut does not release its tables.** `phase-life.vl --holds --cut f,g` stops the named
+functions' reads and callees, as if deleted, on `5b495258af` (`cliNext`, tables held to the payload
+phase):
+
+| deleted | held tables |
+| --- | ---: |
+| nothing | 11,106 |
+| `fnrepEarlyCensus` | 11,057 |
+| the FNREP decision: `irFnrepDecide`, `fnrepEarlyCensus`, `irFnrepRetype`, `irFnrepCallPlans`, `listElemDecide`, `irFnrepConvNote`, `fnrepPinCensusTake` | 10,920 |
+| that, and `irFnrepDecideOnce`, `prebuildStarts`, `prebuildAgain`, `prebuildFns`, `irClaimConvThunk`, `renderGlobalEntries`, `collectCloThunks`, `irMemLogFnCode`, `instDeliveredBank` | 10,690 |
+
+A hold moves to the next payload sub-phase: after those deletions `emitStartFnCode` holds 5,324
+tables, `irF64RemFnCode` 1,695 (through `irNoteVerifyFacts`) and `emitSlotCode` 898, each through
+generic checker readers (`kindOf`, `substTyDeep`, `nodeAt`-style queries). The payload phase reads the checker
+throughout, so the groups above are where the walk meets a reader first, not independent re-entries
+whose deletion frees their tables. Releasing the checker's tables at its end needs each payload
+sub-phase to read a snapshot, which is a design, not a deletion.
+
+A release of the lexer's intern tables at the payload entry, built and measured (L2): peak 1,365,247 KiB against
+1,366,965 (−0.13%), fuel unchanged; the table's size in the cut list is not retention.
+
 Two holds belong to no step yet. The lexer's intern table is read by `lexInternReset`, which
 clears it in place when the CLI re-tokenizes a sibling file after the compile; a reset that
 rebinds the table instead of clearing it in place would not read it. `renderGlobalEntries` reaches
