@@ -42,17 +42,19 @@ Measured (the table-size instrument, at the payload entry): 20 node-arena-sized 
    and the move loop at `symbols.vl:593`, which iterates ordinals and so needs an ordinal→ix
    inverse (one `i32[]` over `Ident`s, 3 MiB) or a node-order loop; `srcDeclOf`. Producers:
    `identDeclSet`, `lcSrcNote`.
-5. **Later groups.** The declaration tables with few rows (`lckHead` 7k, `envDeclTop` 34k) and the
-   frame-local ones written for a few node kinds (`cwIxDHead` 159k over declarations, `cwIxObj` 170k
-   over `Member | Index`) are the same keyed `Col`, each read and written through its own accessor
-   as before; a keyed `Col` over about 190k rows still costs under half the arena-sized column. A
-   `DeclOrd` (dense, about 0.8 MiB a table) would save about 2.5 MiB more a table and is not taken:
-   `declNameTok` is also keyed by `TypeDecl`, `UnionDecl` and `ForIn`, is owned by the parser and
-   rolled back by the `vcEp` pop, and the two byte tables (`cwDeclFiled`, `mfrLitState`, 2.4 MiB
-   each) cost less dense than as maps; all three stay dense. The no-usable-kind tables (`astPruned`, `cwIxUpAux`, `nodeBoxTyIx`,
-   `nodeRepTyIx`) are one keyed `Col` of ix to a packed row, since each has at most 37k entries.
-   The string ones (`ufcsSiteTo`, `arrLitCommitName`, `optCallRetName`) are `{[i32]: string}` maps
-   whose rollback is one `(id, key, old)` undo row, `undoSetStrMap`; an absent key reads `""`.
+5. **Later groups.** `lckHead` (7k rows over `LetDecl`) is the same keyed `Col`, read and written
+   through its own accessor as before. `cwIxDHead` (159k, declarations) and `cwIxObj` (170k,
+   `Member | Index`) are frame-local, reset by `cwFrameReset`, and join it only where the PR's A/B
+   shows the peak falling by more than the fuel it costs; a table whose keyed reads outweigh its
+   bytes stays dense. These stay dense, each for its own reason: `envDeclTop` (34k rows) is the hot
+   name-resolution read, unlinked on frame pop; `declNameTok` (200k rows over eight kinds) is
+   owned by the parser and rolled back by the `vcEp` pop; `cwDeclFiled` and `mfrLitState` are byte
+   tables that cost less dense than as maps. A dense `DeclOrd` would save about 2.5 MiB more a
+   table on the four keyed candidates and is not taken: a performance choice, not a soundness one.
+   The no-usable-kind tables (`astPruned`, `cwIxUpAux`, `nodeBoxTyIx`, `nodeRepTyIx`) are one
+   keyed `Col` of ix to a packed row, since each has at most 37k entries. The string ones
+   (`ufcsSiteTo`, `arrLitCommitName`, `optCallRetName`) are `{[i32]: string}` maps whose rollback is
+   one `(id, key, old)` undo row, `undoSetStrMap`; an absent key reads `""`.
 
 Expected effect (estimates, not part of the invariant): the Ident group goes from about 18.6 MiB
 to about 6 MiB; the decl group saves about 37 MiB; the keyed group, now with the two narrowed
