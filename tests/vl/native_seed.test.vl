@@ -62,7 +62,8 @@ function show(r: ProcessOutput): string {
 
 // A tree holding the suite's seed as its working seed and an unreadable native form named by
 // SHA-256 `named`. Builds until the host has memoised the working seed's identity, which it does
-// only two seconds after the file last changed.
+// only two seconds after the file last changed; it sleeps out those seconds first, since each
+// build spent waiting costs a seed load.
 function tree(name: string, named: string): string {
   const dir = scratchDir(name)
   makeDir(dir + "/build")
@@ -71,6 +72,7 @@ function tree(name: string, named: string): string {
     fail("could not write the seed")
   }
   writeOrFail(dir + "/hello.vl", "print(7)\n")
+  runProgramWith("sleep", ["2.2"], { cwd: null, stdin: null, env: [] })
   const start = monotonicNanos()
   while readFile(dir + "/build/vl-compiler.wasm.key") is IoError {
     const r = vlAt(dir, ["build", "hello.vl", "-o", "hello.wasm"], [])
@@ -98,8 +100,16 @@ function devBuild(dir: string): boolean {
 
 const HELLO = ["build", "hello.vl", "-o", "hello.wasm"]
 
+// The tree whose native form names the working seed, made once for the tests that read it.
+let matchTree = ""
+
+function matchDir(): string {
+  if matchTree == "" { matchTree = tree("native-seed-match", seedSha()) }
+  return matchTree
+}
+
 it("compiles through the native form named by the working seed", () => {
-  const dir = tree("native-seed-match", seedSha())
+  const dir = matchDir()
   if !devBuild(dir) { return }
   if built(vlAt(dir, HELLO, [])) { fail("the native form was not chosen") }
 })
@@ -117,7 +127,7 @@ it("keeps the working seed when the native form names another", () => {
 it(
   "keeps the working seed on the small stack, in a metered run, under the opt-out, and for an explicit seed",
   () => {
-    const dir = tree("native-seed-keep", seedSha())
+    const dir = matchDir()
     if !devBuild(dir) { return }
     const small = vlAt(
       dir,
@@ -150,7 +160,7 @@ it(
 )
 
 it("hands `vl seed` the working seed, never the native form", () => {
-  const dir = tree("native-seed-v8", seedSha())
+  const dir = matchDir()
   if !devBuild(dir) { return }
   const r = vlAt(dir, ["seed"], [])
   if r.stdout.length != bytesOf(dir + "/build/vl-compiler.wasm").length {

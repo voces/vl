@@ -193,7 +193,7 @@ sources (`compiler/`, `std/`) are not listed: they report nothing on other progr
 | `dead-test` | warning | an `is` test, `==` or `match` arm that flow alone makes impossible: an earlier test's or a write's narrowing, or an arm already covered |
 | `constant-condition` | warning | an `if` or `while` whose condition is a literal boolean that makes a branch dead |
 | `divide-by-zero` | warning | a float `/` or `%` by a zero literal ([D6.3](#d6-3)) |
-| `fraction-exact-cast` | warning | `q as! T`, `T` an integer type and `q` a float that is not a constant expression, whose arithmetic (through parentheses, negation, `+`, `-`, `*` and a `const`) holds a `/` or `%`; the note names the rounding functions of [E8.2](expressions.md#e8-2) |
+| `fraction-exact-cast` | warning | `q as! T`, `T` an integer type and `q` a float that is not a constant expression, whose value as written in the module, never through a call, may hold a `/` or `%` (below); the note names the rounding functions of [E8.2](expressions.md#e8-2) |
 | `range-inclusive-length` | warning | `0 to xs.length`, one step past the last index |
 | `unconditional-recursion` | warning | a function every path of which calls itself again |
 | `unused-pure-expression` | warning | a value computed and dropped: a statement that is not the last of its block, or the last statement of a block whose value is discarded (an `if` statement's arm, a loop body), recursively (today an `if` or loop that is itself the last statement of its block or program is not walked, D18608) |
@@ -271,8 +271,13 @@ print(f(3) + y) // prints 5
 > Why: each is dead code, like `dead-test` and `constant-condition`: the operator does nothing
 > at that read, and a reader would assume it does.
 
-`fraction-exact-cast` reads the operand as written; a constant quotient is decided exactly instead
-([E8.2](expressions.md#e8-2)), and like the null-handling findings it is not reported at an
+`fraction-exact-cast` reads the operand as written in the module, never through a call. The
+operand may hold a quotient when a `/` or `%` reaches it through parentheses, negation, `+`, `-`,
+`*` or an arm of a value `if` or `match`, or through a binding: a binding never assigned may hold
+one when its initializer may, and an assigned binding when every value assigned to it may, a
+compound `x op= e` read as `x = x op (e)` ([E7.2](expressions.md#e7-2)). A read that leads back
+to a binding already being followed carries no quotient. A constant quotient is decided exactly
+instead ([E8.2](expressions.md#e8-2)), and like the null-handling findings it is not reported at an
 instance of a generic or un-annotated body.
 
 ```vl
@@ -283,13 +288,23 @@ function cells(x: f64): i32 {
 }
 function rounded(x: f64): i32 { return floor(x / 32.0) as! i32 }
 function maybe(x: f64): i32 | null { return (x / 32.0) as? i32 }
-print(cells(64.0) + rounded(40.0)) // prints 3
+function shrink(x: f64): i32 {
+  let q = x
+  q /= 4.0
+  return q as! i32 // warns: a float quotient is whole only by chance
+}
+function half(x: f64): f64 { return x / 2.0 }
+function halved(x: f64): i32 { return half(x) as! i32 } // no warning: the call carries no fact
+print(cells(64.0) + rounded(40.0) + shrink(8.0) + halved(4.0)) // prints 7
 print(maybe(40.0)) // prints null
 ```
 
 > Why: VL's integer cast is exact ([E8.1](expressions.md#e8-1)), so a quotient that other languages
 > would truncate traps here; `/` and `%` are the operators that make a fraction from whole operands,
-> and the warning names the rounding the author meant.
+> and the warning names the rounding the author meant. The fact does not cross a call because the
+> check carries no value facts across one, and a lint does not earn one. An assigned binding needs
+> every assignment to hold a quotient because which assignment reaches the cast is a flow fact the
+> finding does not track, and a warning on a quotient since overwritten would be false.
 
 > Status: a failed `x != null` test and a write of `null` do not yet narrow `x` to `null`, so
 > `dead-coalesce-left` and `dead-optional-chain` are silent there (D18722).
@@ -445,7 +460,8 @@ compiler defect.
 > `vl build`.
 
 <a id="d5-2"></a>**D5.2** A program that calls `exit(code)` from `std:process` ends at once, and `vl run`
-exits with `code`. Output printed before the call is kept.
+exits with `code`. Output printed before the call is kept. When sending its held output fails,
+the program exits with the failure's code instead ([std.md §STD3.6](std.md#std3-6)).
 
 ```vl
 import { exit } from "std:process"
@@ -460,7 +476,8 @@ print(2)
 ## <a id="d6"></a>D6. Traps
 
 <a id="d6-1"></a>**D6.1** A trap ends the program at the operation that cannot complete. It cannot be
-caught. Output printed before the trap is kept, `vl run` exits 1, and it writes to stderr
+caught. Output written before the trap is sent first; a failure to send it does not change this
+report ([std.md §STD3.6](std.md#std3-6)). `vl run` exits 1, and it writes to stderr
 the engine's reason, the VL source frames from innermost out, and a note in words. A trap a
 check raises on purpose (`as!`, `__trap__(msg)`, or a std function's checked precondition) first
 hands its reason to the host through an import of its own, apart from `print`'s: `vl run` writes

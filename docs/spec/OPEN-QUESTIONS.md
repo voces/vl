@@ -146,6 +146,9 @@ as `empty<i32>()`.
 cannot place, and it cannot fail, so unlike TypeScript's `as` it asserts nothing the checker
 does not prove.
 
+**Ruled (owner, 2026-12-16): not `as`.** `as` stays a conversion, including on a bare literal;
+if (a) is taken it gets its own keyword.
+
 ### <a id="q22"></a>Q22. A block as an expression
 
 Raised by [expressions.md §E13.2](expressions.md#e13-2).
@@ -239,35 +242,6 @@ print(n.name) // prints a
 
 **Recommendation: (a), with (b)'s `Partial` first if a program asks.** (c) makes checking slower and
 its errors harder to read, and inference already writes most of the types it would compute.
-
-### <a id="q27"></a>Q27. A program whose standard output cannot be written
-
-Raised by [std.md §STD3.6](std.md#std3-6).
-
-**Today.** `print` and `stdout.write` share one host stream. When it fails (the reader of a pipe
-has gone, or the device is full), the native host ends the program with exit 101, a code
-[diagnostics.md §D5.1](diagnostics.md#d5-1) does not list (D19675). A failed `stderr` write is dropped.
-
-```vl
-let i = 0
-while true {
-  print(i) // under `vl run f.vl | head -1`: 0 reaches head, then the program ends with exit 101
-  i = i + 1
-}
-```
-
-**Options.**
-(a) End the program with a listed exit code and no host panic, as Go's SIGPIPE exit on fd 1 does.
-The loop above stops when `head` does.
-(b) Drop the write and go on, as the JVM's `PrintStream` does. The loop above never stops.
-(c) Answer an error from the write, as Rust's `Write` and Go's `io.Writer` do. `print` would need a
-second form that answers one.
-
-**Recommendation: (a).** A producer whose consumer has gone should stop, and (a) only changes the
-exit code a program already gets; (b) turns `yes | head` into a loop that never ends, and (c)
-adds an error channel to every line a program prints.
-
-## <a id="notes"></a>Notes
 
 ### <a id="q26"></a>Q26. Facts carried by another value ("witness")
 

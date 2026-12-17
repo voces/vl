@@ -203,7 +203,7 @@ print(stdout.readAll() == "")
   assertEq(lines, ["null", "null", "0", "true", "true"], "no `stdin` is the end of input");
 });
 
-test("loader: std:io is the one floor row the loader serves itself, on line sinks in call order", { skip: SKIP }, async () => {
+test("loader: std:io is the one floor row the loader serves itself, on line sinks per stream", { skip: SKIP }, async () => {
   const bytes = build(`
 import { stderr, stdout, write, writeLine } from "std:io"
 stdout.write("a")
@@ -220,8 +220,8 @@ stdout.write("tail")
   await load(bytes, { print: (l) => events.push("out:" + l), stderr: (l) => events.push("err:" + l) });
   assertEq(
     events,
-    ["out:a1b", "out:c", "err:err é", "out:d", "out:tail", "err:e"],
-    "a partial line waits for its newline, a print or a stderr line ends stdout's, and the start's return flushes both",
+    ["out:a1b", "err:err é", "out:cd", "out:tail", "err:e"],
+    "each stream's partial line waits for that stream's newline, and the start's return flushes both",
   );
   const errs: string[] = [];
   const orig = console.error;
@@ -235,6 +235,25 @@ stderr.writeLine("to console.error")
     console.error = orig;
   }
   assertEq(errs, ["to console.error"], "stderr defaults to console.error");
+});
+
+test("loader: the write option gets each stream's bytes as written, in call order", { skip: SKIP }, async () => {
+  const bytes = build(`
+import { decodeUtf8Unchecked } from "std:bytes"
+import { stderr, stdout, write, writeLine } from "std:io"
+const b: u8[] = [65, 255]
+stdout.write("a")
+stderr.writeLine("E")
+print(decodeUtf8Unchecked(b, 0, 2))
+stdout.writeLine("c")
+`);
+  const got: string[] = [];
+  await load(bytes, { write: (fd: number, b: Uint8Array) => got.push(fd + ":" + Array.from(b).join(",")) });
+  assertEq(
+    got,
+    ["1:97", "2:69,10", "1:65,255,10", "1:99,10"],
+    "stdout's held bytes go before stderr's, and a print's string arrives as its own bytes",
+  );
 });
 
 test("loader: a std:io partial line is flushed before a trap's reason and when the start throws", { skip: SKIP }, async () => {
