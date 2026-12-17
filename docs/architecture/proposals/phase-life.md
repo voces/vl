@@ -74,6 +74,9 @@ savings of both, and the arithmetic are
   the generator refuse to run.
   Over-approximation is the safe side: a table lives at least as long as any phase that could
   read it. Tables are named by the seed's global-name subsection, which `--names` builds carry.
+- **Per-function emit state** has a lifetime shorter than a phase: a code entry's per-function
+  emit state is one `FnCtx`, made by `fnCtxFresh` at its frame builder, and no field is read across
+  entries (#13283 step 2).
 
 ## Entry points
 
@@ -88,6 +91,8 @@ savings of both, and the arithmetic are
 - `scripts/perf/phase-life.vl:main`: the lifetime generator, and with `--holds` the call path
   that holds each table to the payload phase or later.
 - `compiler/name_section.vl:nameUserGlobals`: the global-name subsection the generator reads.
+- `compiler/emit_elab.vl:elabWorkRelease` and `compiler/inst_delivered.vl:instDeliveredBank`:
+  the one release made ahead of the registry, and the bank it reads from.
 
 ## How it is checked
 
@@ -122,6 +127,16 @@ no function, until step 3's release calls become the boundaries it reads; the fi
 come from its declaration, checked against the struct type's field count and each field's kind,
 until the emitter writes field names under `--names` (step 2); and the dynamic mask
 instrument is not in the tree.
+
+One release is made by hand ahead of the registry, a chosen deviation from the registry invariant above; it moves into the registry when FNREP's decision reads a delivered-place fact. The elaboration's working state (`ElabWork`:
+the place classes, their declaration index, the inert-type memo and the parameters' hands) is
+released in `buildCodePayload` before the prebuild (`compiler/emit_elab.vl:elabWorkRelease`),
+behind one accessor that traps once released. The payload's two readers of it read banks taken at
+the release: each noted value's uncalled-slot answer, and the delivered place type of every
+function value at each key its body is read under (`compiler/inst_delivered.vl:instDeliveredBank`).
+A node the banks hold no place type for reads none. The generator still reports a path into the classes, through
+`instDeliveredPlace`'s branch taken before the release, which only the released flag excludes; it
+goes once FNREP's decision reads a delivered-place fact produced before the payload.
 
 ## How it would be built
 

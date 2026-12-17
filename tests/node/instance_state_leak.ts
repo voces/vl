@@ -60,6 +60,7 @@ import { holdoutTest } from "./support/holdouts.ts";
 import { fileURLToPath } from "node:url";
 import { nativeRun } from "./support/nativeRun.ts";
 import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
+import { stageGraph } from "./support/stdGraph.ts";
 
 const SEED = fileURLToPath(new URL("../../build/vl-compiler.wasm", import.meta.url));
 const CASES = fileURLToPath(new URL("../cases/", import.meta.url));
@@ -407,21 +408,8 @@ type Result = {
 // A program that imports is committed through the module protocol first, its `std:` modules read
 // from this checkout's std/, so its compile is the one `vl` runs.
 const STD_DIR = fileURLToPath(new URL("../../std/", import.meta.url));
-const commitModules = (exp: Exports, src: string) => {
-  const commit = (key: string, text: string) => {
-    pushString(exp.modKeyPush, key);
-    pushString(exp.modSrcPush, text);
-    exp.modCommit(1);
-  };
-  commit("entry.vl", src);
-  for (;;) {
-    const n = exp.modPendingCount();
-    if (n === 0) break;
-    const keys: string[] = [];
-    for (let i = 0; i < n; i++) keys.push(readString(exp.modPendingLen(i), (j) => exp.modPendingAt(i, j)));
-    for (const k of keys) commit(k, readFileSync(`${STD_DIR}${k.slice(4)}.vl`, "utf8"));
-  }
-};
+const commitModules = (exp: Exports, src: string) =>
+  stageGraph(exp, "entry.vl", src, (k) => readFileSync(`${STD_DIR}${k.slice(4)}.vl`, "utf8"));
 
 const compile = (exp: Exports, src: string): Result => {
   exp.modReset();
@@ -843,9 +831,6 @@ test("instance-leak: the same two directions on the raw module protocol the LSP 
       new WebAssembly.Module(readFileSync(SEED)),
       {},
     ).exports as unknown as Exports;
-    const push = (fn: (cp: number) => number, text: string) => {
-      for (const ch of text) fn(ch.codePointAt(0)!);
-    };
     const readStr = (len: number, at: (j: number) => number) => {
       const b = new Uint8Array(len);
       for (let j = 0; j < len; j++) b[j] = at(j);
@@ -854,26 +839,7 @@ test("instance-leak: the same two directions on the raw module protocol the LSP 
     // `prepare`'s shape, minus the host memo: every module is pushed in full, so this
     // grades the SEED's own cache rather than the checker's bookkeeping.
     const check = (dep: string): string => {
-      exp.modReset();
-      const commit = (key: string, src: string) => {
-        push(exp.modKeyPush, key);
-        push(exp.modSrcPush, src);
-        exp.modCommit(1);
-      };
-      commit(IMPORTER_KEY, IMPORTER);
-      for (;;) {
-        const n = exp.modPendingCount();
-        if (n === 0) break;
-        const keys: string[] = [];
-        for (let i = 0; i < n; i++) {
-          keys.push(
-            readStr(exp.modPendingLen(i), (j) => exp.modPendingAt(i, j)),
-          );
-        }
-        for (const k of keys) commit(k, dep);
-      }
-      exp.srcReset();
-      push(exp.srcPush, IMPORTER);
+      stageGraph(exp, IMPORTER_KEY, IMPORTER, () => dep);
       exp.checkSrc();
       const out: string[] = [];
       for (let i = 0; i < exp.diagCount(); i++) {

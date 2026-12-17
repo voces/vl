@@ -414,7 +414,9 @@ export function writeSig(v: Val | KV): string {
 export class Fn { decl: FnDecl; env: Env; constructor(decl: FnDecl, env: Env) { this.decl = decl; this.env = env; } }
 export class Bi { name: string; call: (args: Val[], ctx: Interp) => Val; constructor(name: string, call: (args: Val[], ctx: Interp) => Val) { this.name = name; this.call = call; } }
 export const VOID = Symbol("void");
-export type Val = number | bigint | Flt | Lit | boolean | string | null | Val[] | Rec | VMap | VSet | Fn | Bi | typeof VOID;
+// A `std:io` stream (STD3.6): `stdin`, `stdout` and `stderr` are 0, 1 and 2.
+export class StreamV { fd: number; constructor(fd: number) { this.fd = fd; } }
+export type Val = number | bigint | Flt | Lit | boolean | string | null | Val[] | Rec | VMap | VSet | Fn | Bi | StreamV | typeof VOID;
 
 class Ret { v: Val; constructor(v: Val) { this.v = v; } }
 class Brk { label: string | null; v: Val | undefined; constructor(label: string | null, v: Val | undefined = undefined) { this.label = label; this.v = v; } }
@@ -1227,6 +1229,10 @@ function bytes(s: string): Uint8Array { return utf8.encode(s); }
 
 export class Interp {
   out: string[] = [];
+  // Bytes `stdout.write` sent that no newline has ended yet; `print` and `writeLine` continue them.
+  partial = "";
+  // The program's output lines, a trailing partial one included (STD3.6: sent at the end).
+  lines(): string[] { return this.partial === "" ? this.out : [...this.out, this.partial]; }
   steps = 0;
   depth = 0;
   // The values each empty-literal site was written, from an earlier run of the same program
@@ -2377,6 +2383,8 @@ export class Interp {
       const had = env.vars.get(n.as)?.v, hb = had instanceof Bi ? had : null;
       const fm = hb && stdBiFrom.has(hb) ? this.stdModule(stdBiFrom.get(hb)!) : null;
       if (hb && fm?.fns.has(hb.name)) { env.vars.delete(n.as); env.fns.set(n.as, [...(env.fns.get(n.as) ?? []), ...fm.fns.get(hb.name)!]); }
+      const fdOf = s.from === "std:io" ? { stdin: 0, stdout: 1, stderr: 2 }[n.name as "stdin"] : undefined;
+      if (fdOf !== undefined) { env.vars.set(n.as, { v: new StreamV(fdOf), ty: null, mut: false }); continue; }
       const f = lib?.[n.name];
       if (f && !fm && !env.fns.has(n.as)) { const b = new Bi(n.name, f); stdBiFrom.set(b, s.from); env.vars.set(n.as, { v: b, ty: null, mut: false }); continue; }
       // A std name the table does not hold is read off the module's own source: its meaning is
@@ -4292,6 +4300,7 @@ export class Interp {
       // A `?.` anywhere below short-circuits the whole chain, a call through it included (D16809).
       if (recv === null && (e.f.opt || optBelow(recvE))) return null;
       if (recv instanceof Rec && recv.f.has(name)) return this.callValue(recv.f.get(name)!, e.args, env, e.line);
+      if (recv instanceof StreamV && IO_FNS[name]) return IO_FNS[name]([recv, ...this.evalArgs(e.args, env)], this);
       // E11.6: a `self`-function in scope whose declared class takes the receiver's comes before
       // the receiver's built-in method of that name (the storage operations).
       if (builtinMethod(recv, name) && !(env.lookupFns(name) ?? []).some((f) => selfClassTakes(f.decl, recv))) {
@@ -5219,7 +5228,8 @@ function installBuiltins(env: Env) {
   const def = (name: string, f: (a: Val[], c: Interp) => Val) => env.vars.set(name, { v: new Bi(name, f), ty: null, mut: false });
   def("print", (a, c) => {
     if (a.length !== 1) throw new TypeFault("print takes one argument");
-    c.out.push(c.render(a[0]));
+    c.out.push(c.partial + c.render(a[0]));
+    c.partial = "";
     return VOID;
   });
   def("__trap__", () => { throw new Trap("__trap__"); });
@@ -5315,7 +5325,32 @@ function installBuiltins(env: Env) {
   def("fromCodePoints", (a) => { if (!Array.isArray(a[0])) throw new TypeFault("fromCodePoints of " + show(a[0])); return cps(a[0]); });
 }
 
+// STD3.6: `write` sends `v`'s text, `writeLine` the text and a newline; only `stdout` is the program's
+// output, a write to `stderr` or `stdin` is dropped from it. `flush` answers nothing.
+const ioStreamArg = (a: Val[], what: string): StreamV => {
+  if (!(a[0] instanceof StreamV)) throw new Unsupported(what + " on a value that is not `stdout` or `stderr`");
+  return a[0];
+};
+const IO_FNS: Record<string, (a: Val[], c: Interp) => Val> = {
+  write: (a, c) => {
+    const st = ioStreamArg(a, "write");
+    if (a.length !== 2) throw new TypeFault("write takes a stream and one value");
+    if (st.fd === 1) c.partial += c.render(a[1]);
+    return VOID;
+  },
+  writeLine: (a, c) => {
+    const st = ioStreamArg(a, "writeLine");
+    if (a.length !== 2) throw new TypeFault("writeLine takes a stream and one value");
+    if (st.fd === 1) { c.out.push(c.partial + c.render(a[1])); c.partial = ""; }
+    return VOID;
+  },
+  flush: (a) => {
+    ioStreamArg(a, "flush");
+    return VOID;
+  },
+};
 const STD: Record<string, Record<string, (a: Val[], c: Interp) => Val>> = {
+  "std:io": IO_FNS,
   "std:array": {
     reverse: (a) => [...(a[0] as Val[])].reverse(),
     concat: (a) => [...(a[0] as Val[]), ...(a[1] as Val[])],

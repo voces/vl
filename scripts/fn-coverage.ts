@@ -24,6 +24,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { stageGraph } from "../tests/node/support/stdGraph.ts";
 
 const ARGV = process.argv.slice(2);
 const ROOT = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
@@ -50,15 +51,6 @@ const run = async (cmd: string, args: string[]) => {
   if (await exec(cmd, args) !== 0) throw new Error(`${cmd} ${args.join(" ")} failed`);
 };
 
-const push = (fn: (c: number) => number, t: string) => {
-  for (const ch of t) fn(ch.codePointAt(0)!);
-};
-
-const readStr = (len: number, at: (j: number) => number) => {
-  const b = new Uint8Array(len);
-  for (let j = 0; j < len; j++) b[j] = at(j);
-  return new TextDecoder().decode(b);
-};
 
 const readOr = (paths: string[]): string => {
   for (const p of paths) {
@@ -117,33 +109,12 @@ const worker = (
     try {
       const exp = new WebAssembly.Instance(mod, imports)
         .exports as unknown as Exports;
-      exp.modReset();
-      const commit = (key: string, src: string) => {
-        push(exp.modKeyPush, key);
-        push(exp.modSrcPush, src);
-        exp.modCommit(1);
-      };
       const src = readFileSync(f, "utf8");
       const dir = f.slice(0, f.lastIndexOf("/"));
-      commit(f, src);
-      for (let round = 0; round < 64 && exp.modPendingCount() > 0; round++) {
-        const keys: string[] = [];
-        for (let i = 0; i < exp.modPendingCount(); i++) {
-          keys.push(
-            readStr(exp.modPendingLen(i), (j) => exp.modPendingAt(i, j)),
-          );
-        }
-        for (const k of keys) {
-          commit(
-            k,
-            k.startsWith("std:")
-              ? readOr([`${ROOT}/std/${k.slice(4)}.vl`])
-              : readOr([k, `${k}.vl`, `${dir}/${k}`, `${dir}/${k}.vl`]),
-          );
-        }
-      }
-      exp.srcReset();
-      push(exp.srcPush, src);
+      stageGraph(exp, f, src, (k) =>
+        k.startsWith("std:")
+          ? readOr([`${ROOT}/std/${k.slice(4)}.vl`])
+          : readOr([k, `${k}.vl`, `${dir}/${k}`, `${dir}/${k}.vl`]));
       exp.compileSrc();
     } catch {
       threw++;

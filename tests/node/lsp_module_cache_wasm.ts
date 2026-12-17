@@ -23,6 +23,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { COMPILER, SEED_SKIP } from "./support/vl.ts";
 import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
+import { stageGraph } from "./support/stdGraph.ts";
 
 const SEED = COMPILER;
 const seedExists = !SEED_SKIP;
@@ -91,33 +92,10 @@ test("module-cache: the seed holds one slot per key however many edits arrive", 
   if (typeof exp.modCacheStat !== "function") {
     throw new Error("this seed predates `modCacheStat` — rebuild it (refresh-compiler.sh)");
   }
-  const push = (fn: (cp: number) => number, text: string) => {
-    for (const ch of text) fn(ch.codePointAt(0)!);
-  };
-  const readStr = (len: number, at: (j: number) => number) => {
-    const b = new Uint8Array(len);
-    for (let j = 0; j < len; j++) b[j] = at(j);
-    return new TextDecoder().decode(b);
-  };
   // `prepare`'s loop with every module pushed in full: this grades the SEED's storage,
   // not the host memo that usually keeps the siblings off the wire.
   const stage = (entry: string) => {
-    exp.modReset();
-    const commit = (key: string, src: string | undefined) => {
-      push(exp.modKeyPush, key);
-      if (src !== undefined) push(exp.modSrcPush, src);
-      exp.modCommit(src !== undefined ? 1 : 0);
-    };
-    commit(ENTRY_KEY, entry);
-    for (;;) {
-      const n = exp.modPendingCount();
-      if (n === 0) break;
-      const keys: string[] = [];
-      for (let i = 0; i < n; i++) {
-        keys.push(readStr(exp.modPendingLen(i), (j) => exp.modPendingAt(i, j)));
-      }
-      for (const k of keys) commit(k, read(k));
-    }
+    stageGraph(exp, ENTRY_KEY, entry, read);
   };
 
   stage(ENTRY);

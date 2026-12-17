@@ -30,6 +30,8 @@ import {
   IfStmt,
   Index,
   IsExpr,
+  JT_JOIN,
+  JT_LEAF,
   LetDecl,
   MC_RUNG_FIELD,
   Member,
@@ -37,6 +39,7 @@ import {
   ObjLit,
   P,
   annTsOf,
+  arenaEpochNow,
   declNameTokOf,
   exprJoinsArms,
   externGlobalLinkOfNode,
@@ -44,6 +47,7 @@ import {
   i32ToStr,
   isBareBlockIf,
   isBinOpDecl,
+  joinTail,
   markCallNever,
   nodeAt,
   opDeclLabelBin,
@@ -52,6 +56,7 @@ import {
   ufcsModOfNode,
   unwrapParen,
 } from "./ast"
+import { jtLinkedJoin, layoutNone } from "./check_jt_state"
 import { mapKeyUnsupportedErr } from "./check_annot_resolve"
 import {
   fsbCallArgTys,
@@ -119,6 +124,8 @@ import {
   heldRecJoinOf,
   inferRetJoin,
   joinArmsDeliveredAlone,
+  joinKeepsArmF32,
+  joinSumsStand,
   litJoinOf,
   objShapeAdapterlessAt,
   objShapeAdapterlessErr,
@@ -213,9 +220,9 @@ import {
   popScope,
 } from "./check_narrow_flow"
 import { IfChk, narClobPlace, narCompactIf } from "./check_narrow_paths"
-import { armLit, isTopLevelStmt, valueIsLitOnly } from "./check_nj_join"
+import { armLit, isTopLevelStmt } from "./check_nj_join"
 import { nodeTyIx, nodeTyIxOf, nodeTyOf, nodeTySet } from "./check_node_tys"
-import { litArmJoinHole, valueTailLeaves } from "./check_num_adopt"
+import { litArmJoinHole } from "./check_num_adopt"
 import { isLitJoinHole } from "./check_hole_pins"
 import { noteExitArm, noteExitFirst } from "./check_null_holes"
 import { bindMarkPush } from "./check_num_lit_state"
@@ -261,6 +268,7 @@ import {
   tyAt,
   tyBearsNull,
   tyEq,
+  tyHasInferHole,
   tyMentionsTyVarNamed,
   tyToStr,
 } from "./check_types"
@@ -1558,11 +1566,9 @@ function checkIfTail(
   // Two runtime arms join apart, so an arm an inner join typed `f32` keeps that type rather
   // than the `f64` a widening sibling would read it at.
   // So does every arm of a join its destination takes one by one, a literal arm beside it too.
-  const alone = joinArmsDeliveredAlone(ix)
   const f32Keep = daHasElse
     && f32JoinAdoptCount > 0
-    && (alone
-    || !valueIsLitOnly(n.ifThen) && !valueIsLitOnly(n.ifElse))
+    && joinKeepsArmF32(ix, [n.ifThen, n.ifElse])
   if (
     daHasElse
     && !bareArm
@@ -1754,21 +1760,40 @@ function noteExitLinkArms(ix: i32) {
 // floor, as a binding of it is: an existing record of another layout is refused (D15872).
 function ifArmDropsLayout(arm: i32, j: i32) {
   if arm < 0 || j < 0 || j >= T.tys.length || !(tyAt(j) is TyObj) { return 0 }
-  for leaf in valueTailLeaves(arm) {
-    const lt = nodeTyOf(leaf)
-    if (
-      lt >= 0
-      && lt != j
-      && lt < T.tys.length
-      && tyAt(lt) is TyObj
-      && !(nodeAt(leaf) is ObjLit)
-    ) {
-      if objShapeAdapterlessAt(leaf, lt, j) {
-        objShapeAdapterlessErr(leaf, lt, j)
+  layoutWalk(arm, j)
+  return 0
+}
+
+// `ifArmDropsLayout` over the leaves of `x`, an inner join skipped where its `layoutNone` stands.
+// True where no leaf but a record literal is typed a record or a hole.
+function layoutWalk(x: i32, j: i32): boolean {
+  const ents: i32[] = []
+  const kinds: i32[] = []
+  joinTail(x, false, ents, kinds, null)
+  const stand = joinSumsStand()
+  let none = true
+  let i = 0
+  while i < ents.length {
+    const e = ents[i]
+    if kinds[i] == JT_LEAF {
+      const lt = nodeTyOf(e)
+      if lt >= 0 && lt < T.tys.length && !(nodeAt(e) is ObjLit) {
+        if tyAt(lt) is TyObj || tyHasInferHole(lt) { none = false }
+        if lt != j && tyAt(lt) is TyObj && objShapeAdapterlessAt(e, lt, j) {
+          objShapeAdapterlessErr(e, lt, j)
+        }
+      }
+    } else if kinds[i] == JT_JOIN {
+      const linked = stand && jtLinkedJoin(e)
+      if !linked || (layoutNone.get(e) ?? -1) != arenaEpochNow() {
+        const sub = layoutWalk(e, j)
+        if sub && linked { layoutNone[e] = arenaEpochNow() }
+        none = none && sub
       }
     }
+    i = i + 1
   }
-  return 0
+  return none
 }
 
 // ── explicit numeric cast `x as T` ──────────────────────────────────────────
