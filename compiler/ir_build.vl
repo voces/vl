@@ -3,6 +3,9 @@ import { gTrapFlushIdx } from "./trap_flush"
 import { genericAliasFeOf, genericAliasReset } from "./generic_alias"
 import { tplIntHoleArg, tplIntoSlot } from "./tpl_hole"
 import { oiOf, ovOf } from "./ir"
+import { arrElemIsNulBoolAt, arrElemIsNullUnitAt } from "./emit_lit_atoms"
+import { listElemIsBool } from "./emit_closure_sites"
+import { exprListRep, mfResultKindOf } from "./emit_classify"
 import { retStorageMismatch } from "./ret_storage"
 import { fnrepEarlyCensus } from "./fnrep_early"
 import { tagSetAtPos } from "./tag_set_at"
@@ -49,6 +52,7 @@ import {
   fnrepConvParamTys,
   fnrepConvRetTy,
   fnrepConvSet,
+  fnrepConvsSeal,
   fnrepDecidedSome,
   fnrepLocalAny,
   fnrepLocalTyOf,
@@ -141,7 +145,11 @@ import {
   unionHasMapArmSlot,
   unionHasRefArrayArmSlot,
 } from "./emit_union_atoms"
-import { refArrSlotTag, unionTyMemberTys } from "./emit_map_twins"
+import {
+  refArrSlotTag,
+  unionTyHasBoxKind,
+  unionTyMemberTys,
+} from "./emit_map_twins"
 import { recFieldTyOf } from "./emit_rec_field_codes"
 import { printPlanPinNull } from "./emit_union_registry"
 import {
@@ -1203,6 +1211,7 @@ import {
 import {
   isVoidTy,
   nonNullTy,
+  tyAdmitsNull,
   tyHasTyVar,
   tyHoldsHole,
   tyMapValOf,
@@ -1242,6 +1251,8 @@ import {
 import {
   T,
   TY_BOOL,
+  TY_F32,
+  TY_F64,
   TY_I32,
   TY_I64,
   TY_NEVER,
@@ -11485,12 +11496,55 @@ function mapFilterRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
     if b.length != at { return missRhs("map callback env read") }
   }
   const cbFe = mfCallbackFe(c.callArgs[0], ibFnIx)
+  const isMap = m.memProp == "map"
+  // Each element's delivery to the callback, and a map's result's to the destination, by
+  // `irConvert` at the callback's parameter and result reps (`mfCallbackReps`).
+  const cr = mfCallbackReps(f, cbFe)
+  const lr = repNodeAt(irBOpRep(v))
+  const dr = repNodeAt(repNodeOfTy(nodeTyAt(ix, ibFnIx)))
   // An element held as a set's id is no closure the callback's parameter could take.
-  if mfElemIdIntoClosure(v, cb) {
-    return missRhs(
-      "map callback element is an id where the callback takes a closure",
-    )
+  const repWhy = if mfElemIdIntoClosure(v, cb) { "map callback element is an id where the callback takes a closure" } else { "map receiver rep" }
+  if repWhy != "map receiver rep"
+    || cr.length < 4
+    || !(lr is RList)
+    || !(dr is RList)
+    || isMap && cr[2] < 0 {
+    return missRhs(repWhy)
   }
+  // A sub-word element is read as its `i32` value.
+  const sub = repSubWord(lr.rlsElem)
+  const bt = if sub { TY_I32 } else { mfBackElemTy(m.memObj, lr.rlsElem) }
+  const elem = if bt >= 0 { irVarNew(ib, repNodeOfTy(bt), bt, "local", -1) } else { irVarNew(ib, lr.rlsElem, repTyOf(lr.rlsElem), "local", -1) }
+  const args: i32[] = []
+  const arg = if cr[0] >= 0 { mfDeliver(args, elem, cr[0], cr[1], cb) } else { elem }
+  let res = -1
+  let out = -1
+  const outs: i32[] = []
+  // A map delivers the callback's result, and a filter an element read from a narrower backing, at
+  // the result's element rep.
+  if isMap { res = irVarNew(ib, cr[2], cr[3], "local", -1) }
+  // A kept `null` of a `null[]` result is that list's sentinel (`nulSentinelElem`).
+  const sent = !isMap
+    && repPrim(ib.irVars[elem].vRep) == "null"
+    && mfResultKindOf(ix, ibFnIx) == "list"
+  if sent {
+    out = irVarNew(ib, repNodeOfTy(TY_I32), TY_I32, "local", -1)
+    irBNode(
+      outs,
+      { asDst: out, asSrc: oiOf(repNodeOfTy(TY_I32), 2) },
+      -1,
+      ibNoValue,
+      ix,
+    )
+  } else {
+    const src = if isMap { res } else { elem }
+    // A sub-word destination's store truncates a plain i32, as a packed field's does; a kept
+    // element read at the receiver's own element rep is stored as it is.
+    const asIs = repSubWord(dr.rlsElem) && repPrim(ib.irVars[src].vRep) == "i32"
+      || !isMap && (bt < 0 || sub)
+    out = if asIs { src } else { mfDeliver(outs, src, dr.rlsElem, repTyOf(dr.rlsElem), ix) }
+  }
+  if ibMiss != "" { return missRhsKept() }
   const r: Rhs = {
     hfV: v,
     hfC: f,
@@ -11502,9 +11556,64 @@ function mapFilterRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
       idCanon(unwrapParen(ix)),
     ),
     hfFe: cbFe,
-    hfIsMap: m.memProp == "map",
+    hfIsMap: isMap,
+    hfElem: elem,
+    hfArg: arg,
+    hfArgs: args,
+    hfRes: res,
+    hfOut: out,
+    hfOuts: outs,
   }
   return r
+}
+
+// Callback `f` (lifted as `cbFe` or -1)'s first parameter's rep and type, then its
+// result's, as the loop calls it: a lifted callee's at its own frame, a closure value's at its
+// closure rep; a parameter rep of -1 for none. [] where neither is known.
+function mfCallbackReps(f: Opnd, cbFe: i32): i32[] {
+  if cbFe >= 0 && cbFe < fnStmts.length {
+    const d = fnStmts[cbFe]
+    const fn = nodeAt(d)
+    if !(fn is FuncDecl) { return [] }
+    const pt = if fn.fnParams.length > 0 { paramFrameTy(fn.fnParams[0], d, cbFe) } else { -1 }
+    const rr = resultRep(cbFe, fn.fnRet, d)
+    return [if pt >= 0 { repNodeOfTy(pt) } else { -1 }, pt, rr, repTyOf(rr)]
+  }
+  if !(f is OVar) || f.ov < 0 || f.ov >= ib.irVars.length { return [] }
+  const cr = repNodeAt(irBOpRep(f))
+  const ft = tyAt(tyPeelNul(ib.irVars[f.ov].vTy))
+  if !(cr is RClosure) || !(ft is TyFunc) { return [] }
+  const p0 = cr.rcParams.length > 0 && ft.fnParamTypes.length > 0
+  return [
+    if p0 { cr.rcParams[0] } else { -1 },
+    if p0 { ft.fnParamTypes[0] } else { -1 },
+    cr.rcRet,
+    ft.fnRet,
+  ]
+}
+
+// The scalar type receiver `recv`'s backing holds its elements at where its element rep `er` is
+// a box or a nullable reference: a narrowed field's list holds the instance's narrower scalar.
+// -1 where the backing holds `er`.
+function mfBackElemTy(recv: i32, er: i32): i32 {
+  if !(heldAsBox(er) || strNullable(er) || refNullable(er)) { return -1 }
+  const k = exprListRep(recv, ibFnIx)
+  if k == "f64list" { return TY_F64 }
+  if k == "i64list" { return TY_I64 }
+  if k == "f32list" { return TY_F32 }
+  if k != "list" { return -1 }
+  if arrElemIsNullUnitAt(recv, ibFnIx) { return TY_NULL }
+  if arrElemIsNulBoolAt(recv, ibFnIx) { return mkNullableTy(TY_BOOL) }
+  return if listElemIsBool(recv, ibFnIx) { TY_BOOL } else { TY_I32 }
+}
+
+// Variable `v` delivered into a fresh local at rep `rep` (type `ty`) by `irConvert` into body `b`,
+// at node `at`; the local.
+function mfDeliver(b: i32[], v: i32, rep: i32, ty: i32, at: i32): i32 {
+  const o = irConvert(b, ovOf(v), rep, ty, at)
+  const d = irVarNew(ib, rep, ty, "local", -1)
+  irBNode(b, { asDst: d, asSrc: o }, -1, ibNoValue, at)
+  return d
 }
 
 // The closure type tagged-set callback `f` (node `cb`) crosses into at `.map`/`.filter` call `ix`:
@@ -14625,6 +14734,13 @@ function boxPlanOfRep(rep: i32, unionTy: i32): HoleBox {
   const mems: i32[] = []
   if rep < 0 || unionTy < 0 || !unionTyMemberTys(unionTy, mems) {
     return ladder
+  }
+  // A `boolean | null` niche is tested on its value: the union's null, or its bool atom.
+  if repBoolNiche(rep)
+    && unionTyHasBoxKind(unionTy, 1)
+    && tyAdmitsNull(unionTy) {
+    const nb: HoleBox = { hbArm: "nulBool", hbKind: 1, hbSrc: -1 }
+    return nb
   }
   // A literal-union atom rides under the string arm as its member text.
   if (
@@ -25573,26 +25689,38 @@ export function thunkConvertedMembers(fe: i32): i32[] {
 }
 
 // The members a thunk converting `fe`'s result to closure type `wt` makes closures of, as its
-// conversion picks them (`tagCloMemberFe`): every member of the decided tag set crossing into it.
+// conversion picks them (`tagCrossInto`), noting each conversion entry it calls through.
 function convertedMembersAt(fe: i32, wt: i32): i32[] {
   if wt < 0 || fe < 0 || fe >= fnStmts.length { return [] }
   const d = fnStmts[fe]
   const fn = nodeAt(d)
   if !(fn is FuncDecl) { return [] }
-  const rr = resultRep(fe, fn.fnRet, d)
-  const wr = repNodeOfTy(wt)
-  const k = tagCrossOf(rr, wr)
-  if k != TAG_CROSS_TO_CLO && k != TAG_CROSS_BOX_TO_CLO { return [] }
+  const route = tagCloRoute(resultRep(fe, fn.fnRet, d), repNodeOfTy(wt), wt)
+  if route.length == 0 { return [] }
   const out: i32[] = []
   for m in tagSetMembersOfTy(tagSetTyPast(resultTy(fe, fn.fnRet, d), false)) {
-    out.push(tagCloMemberFe(m, d, wr, wt))
+    out.push(tagCloMemberPick(m, d, route[0], route[1])[0])
   }
   return out
 }
 
+// The closure rep, and its type or -1, a set at rep `src` crosses into where it converts to `dst`
+// at `dstTy`, as `convertKindOf` routes it: `dst`, or a niche's inner closure (`nicheInto`); [] for
+// no crossing into a closure.
+function tagCloRoute(src: i32, dst: i32, dstTy: i32): i32[] {
+  if tagCrossToClo(tagCrossOf(src, dst)) { return [dst, dstTy] }
+  const dn = repNodeAt(dst)
+  if dn is RNullable
+    && dn.rnDisc == 1
+    && tagCrossToClo(tagCrossOf(src, dn.rnInner)) {
+    return [dn.rnInner, -1]
+  }
+  return []
+}
+
 // Before the table's thunks are collected: each member a converting thunk or conversion entry
-// makes a closure of (`convertedMembersAt`) has its address taken, as a closure creation's is,
-// and so in turn for that member's own thunk, among the first `n` slots.
+// makes a closure of (`convertedMembersAt`) has its address taken, or its own entry noted, and so
+// in turn for that member's thunk or entry, among the first `n` slots; then the entries close.
 export function thunkMembersTaken(n: i32) {
   const work: i32[] = []
   let w = 0
@@ -25601,14 +25729,19 @@ export function thunkMembersTaken(n: i32) {
     w = w + 1
   }
   let j = 0
-  while j < fnrepConvN() {
-    memberTaken(convertedMembersAt(fnrepConvFe(j), fnrepConvRetTy(j)), n, work)
-    j = j + 1
+  while j < fnrepConvN() || work.length > 0 {
+    if j < fnrepConvN() {
+      memberTaken(
+        convertedMembersAt(fnrepConvFe(j), fnrepConvRetTy(j)),
+        n,
+        work,
+      )
+      j = j + 1
+    } else {
+      memberTaken(thunkConvertedMembers(work.pop() ?? -1), n, work)
+    }
   }
-  while work.length > 0 {
-    memberTaken(thunkConvertedMembers(work.pop() ?? -1), n, work)
-  }
-  return 0
+  return fnrepConvsSeal()
 }
 
 // Takes each of `ms`' address among the first `n` slots, queueing on `work` each new one with a
@@ -27180,10 +27313,7 @@ const CONVERT_NUMBOX = 8
 function convertKindOf(v: Opnd, dst: i32, dstTy: i32, at: i32): i32 {
   const src = irBOpRep(v)
   if tagCrossTakes(v, dst, at) {
-    const tk = tagCrossOf(src, dst)
-    return if tk == TAG_CROSS_TO_CLO
-      || tk == TAG_CROSS_BOX_TO_CLO
-      || tk == TAG_CROSS_BOX_NN_TO_CLO { CONVERT_TAGCLO } else { CONVERT_CLOTAG }
+    return if tagCrossToClo(tagCrossOf(src, dst)) { CONVERT_TAGCLO } else { CONVERT_CLOTAG }
   }
   if cloNicheTakes(v, dst, at) { return CONVERT_NICHE }
   if src == dst || convertAsIs(src, dst, dstTy) { return CONVERT_AS_IS }
@@ -27257,6 +27387,13 @@ function cloNicheRep(r: i32): boolean {
 
 // Whether value `v`, typed at `at`, crosses into rep `dst` (`tagCrossOf`) as a member of the
 // tagged set its type carries; into a closure, every member a function legacy writes as a value.
+// Whether tag crossing `k` makes closures of a set's members.
+function tagCrossToClo(k: i32): boolean {
+  return k == TAG_CROSS_TO_CLO
+    || k == TAG_CROSS_BOX_TO_CLO
+    || k == TAG_CROSS_BOX_NN_TO_CLO
+}
+
 function tagCrossTakes(v: Opnd, dst: i32, at: i32): boolean {
   const k = tagCrossOf(irBOpRep(v), dst)
   if k == TAG_CROSS_NONE { return false }
@@ -27269,9 +27406,7 @@ function tagCrossTakes(v: Opnd, dst: i32, at: i32): boolean {
     && tagCrossTyNullable(at) {
     return false
   }
-  if k == TAG_CROSS_TO_CLO
-    || k == TAG_CROSS_BOX_TO_CLO
-    || k == TAG_CROSS_BOX_NN_TO_CLO {
+  if tagCrossToClo(k) {
     for d in ms {
       const fe = tagCloMemberFe(d, at, dst, -1)
       if fe >= 0 && closureValueCoreWhy(fe) != "" { return false }
@@ -27301,12 +27436,24 @@ function tagCloMemberConv(d: i32, dst: i32, dstTy: i32): i32 {
     || !assignable(own, t) {
     return -1
   }
-  return fnrepConvSet(fe, key, f.fnParamTypes, f.fnRet)
+  const j = fnrepConvSet(fe, key, f.fnParamTypes, f.fnRet)
+  // Once the entries close (`thunkMembersTaken`) this finds one: an entry not noted is a fault.
+  if j < 0 {
+    emitSoftFail = false
+    const msg = "internal compiler error: a conversion entry was not noted before the entries closed"
+    if emitFail(msg) < 0 && ibMiss == "" { ibMiss = "conversion entry" }
+  }
+  return j
 }
 
-// The slot member `d`'s closure is taken at where node `at` converts a set's id into closure
-// rep `dst`: the instance the value arm at `at` pins, else its own slot when that is at `dst`'s
-// signature; -1 when neither, which the lowering refuses rather than take another instance.
+// Member `d`'s closure where a set crossing at `at` into closure rep `dst` makes one: its unit
+// (`tagCloMemberFe`), else the conversion entry calling its slot; [slot, entry or -1].
+function tagCloMemberPick(d: i32, at: i32, dst: i32, dstTy: i32): i32[] {
+  const fe = tagCloMemberFe(d, at, dst, dstTy)
+  const j = if fe < 0 { tagCloMemberConv(d, dst, dstTy) } else { -1 }
+  return [if j >= 0 { fnrepConvFe(j) } else { fe }, j]
+}
+
 // Whether node `u` is a read whose declaration is member `d` or an instance copied from it.
 function readOfMember(u: i32, d: i32): boolean {
   if u < 0 || u >= P.nodes.length || !(nodeAt(u) is Ident) { return false }
@@ -27314,6 +27461,9 @@ function readOfMember(u: i32, d: i32): boolean {
   return rd >= 0 && (rd == d || elabSrcDecl(rd) == d)
 }
 
+// The slot member `d`'s closure is taken at where node `at` converts a set's id into closure
+// rep `dst`: the instance the value arm at `at` pins, else its own slot when that is at `dst`'s
+// signature; -1 when neither, which the lowering refuses rather than take another instance.
 function tagCloMemberFe(d: i32, at: i32, dst: i32, dstTy: i32): i32 {
   const u = if at >= 0 { unwrapParen(at) } else { -1 }
   const id = if u >= 0 { fnTagValueArmFn(u, d, repTyOf(dst)) } else { -1 }
@@ -27381,10 +27531,9 @@ function tagCrossInto(b: i32[], v0: Opnd, dst: i32, dstTy: i32, at: i32): Opnd {
   const fes: i32[] = []
   const convs: i32[] = []
   for d in ms {
-    const fe = tagCloMemberFe(d, at, dst, dstTy)
-    const j = if fe < 0 && toClo { tagCloMemberConv(d, dst, dstTy) } else { -1 }
-    fes.push(if j >= 0 { fnrepConvFe(j) } else { fe })
-    convs.push(j)
+    const p = if toClo { tagCloMemberPick(d, at, dst, dstTy) } else { [tagCloMemberFe(d, at, dst, dstTy), -1] }
+    fes.push(p[0])
+    convs.push(p[1])
   }
   const r: Rhs = if toClo { { tcV: o, tcFns: ms, tcFes: fes, tcConv: convs, tcAt: at, tcTy: st, tcBox: nul } } else { { ckV: o, ckFns: ms, ckTy: st, ckNul: nul, ckBox: k != TAG_CROSS_TO_ID } }
   return irBLetTempTy(
@@ -27419,7 +27568,8 @@ function nicheIntoTakes(v: Opnd, dst: i32, at: i32): boolean {
   const dn = repNodeAt(dst)
   if !(dn is RNullable) || irBOpRep(v) == dst { return false }
   // A literal set's id is its `K | null` niche's bits, the `-1` left for `null`.
-  if dn.rnDisc == 3 {
+  // A boolean is its `boolean | null` niche's 0 or 1, the 2 left for `null`.
+  if dn.rnDisc == 3 || dn.rnDisc == 2 {
     return irBOpRep(v) == dn.rnInner && exprPrePathWhy(at, ibFnIx) == ""
   }
   if dn.rnDisc != 1 { return false }

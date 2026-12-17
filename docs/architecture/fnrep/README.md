@@ -363,7 +363,11 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     whose decided entry is its binding's storage, not the narrowing. An undo restores the type, the container's first type
     last.
   - `compiler/ir_fnrep.vl:irFnrepConvNote` (`compiler/fnrep_state.vl:fnrepConvSet`): the
-    conversion entry a Closure creation stores when its class calls it at another signature.
+    conversion entry a Closure creation stores when its class calls it at another signature; and
+    `compiler/ir_build.vl:tagCloMemberConv`, the entry a set member crossing into a closure calls
+    through, at a body's crossing and, for a converting thunk's result, at
+    `thunkMembersTaken`. Entries close there (`fnrepConvsSeal`): after it one is only found, and a
+    missing one is an internal compiler error.
   - `compiler/arrow_compose.vl:arrowComposeBuild`: the composed facts, at the check: each instance
     the check closes, keyed by the elaboration's key routine (`emit_elab.vl:elabCanon`, through
     `arrow_compose.vl:arrowKeyBinding`), and per instance each call it makes through a set with
@@ -960,8 +964,9 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   at that result takes that twin, not the conversion. Removed by FNREP R4-1b's call half, which
   deletes the twin; R4 does not close while it remains.
 - The table's thunks are collected before any thunk body is built, so a converting thunk's
-  members are taken from `compiler/ir_build.vl:thunkConvertedMembers`, which `buildThunk` decides
-  from, not from the marks its lowering makes (`thunkMembersTaken`). A conversion thunk
+  members, and the conversion entries they call through, are taken from
+  `compiler/ir_build.vl:thunkConvertedMembers` on the route and pick its crossing takes
+  (`tagCloRoute`, `tagCloMemberPick`), not from the marks its lowering makes (`thunkMembersTaken`). A conversion thunk
   (member-at-signature) is covered only because its target is a closure thunk's target, or held
   when it carries the env. A member with no instance at the closure's signature
   (`tagCloMemberFe` -1) fails the compile loudly at the conversion. Removed when thunks are

@@ -20,6 +20,8 @@ and your brief's step; nothing else up front. The coordinator's side is
 - To learn an inferred type, run `vl type <file> <name>` (or `--at L:C`, `--json`) instead of
   writing a probe program; it prints what hover prints. Why: a probe costs a compile and a read
   per question, and `vl type` answers from the check (coordinator ruling, 2026-12-15).
+- To read a declaration or find its callers, run `scripts/fn.vl` (`--sig`, `--calls`, `--list`)
+  instead of `grep -A` and `sed -n`; CLAUDE.md "Reading the tree" (coordinator ruling, 2026-12-17).
 - Never end a turn while work remains. When blocked on a tool, a permission or the coordinator,
   call `send_later` to wake in about 10 minutes and proceed on the option cheapest to reverse
   (coordinator ruling, 2026-12-07).
