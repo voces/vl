@@ -233,7 +233,7 @@ the same rows. A template and each instance over a box answer alike.
   hole operand still reaches the variant rung, which takes only all-record tests
   (`testedRecordMembers`), and the arm's narrowing to the mixed pattern is not read through the set
   by a field read; a list member is not split, since the split's `$ls` copy is decided
-  apart by its list element fact;
+  apart by the allocation's own element mark ([`list-elem-fact`](list-elem-fact.md));
 - the run-time tag ladder over a union operand holding a structural supertype of a record brand's
   base with the brand's representation reads both members at one tag, so that member holds as the
   brand;
