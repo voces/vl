@@ -22,10 +22,19 @@ import {
   elabMakerOpen,
   elabTyClosed,
 } from "./check_elab_cap"
-import { genAppRowOf, structNameOfTy, tyHasInferHole } from "./check_types"
+import { lamRetClosedOf } from "./check_rec_rows"
+import {
+  genAppRowOf,
+  structNameOfTy,
+  tyHasHole,
+  tyHasInferHole,
+} from "./check_types"
 import {
   ekDecl,
+  ekNames,
+  ekParent,
   ekRetWide,
+  ekTys,
   elabKidsAt,
   elabReadRowAt,
   elabRetOf,
@@ -56,6 +65,7 @@ let instAdoptDeclared = false
 // The declarations an instance key is of, by node.
 let instAdoptDecls: {[i32]: boolean} = Map()
 let instAdoptDeclsN = -1
+let instAdoptDeclsCount = 0
 // The write index is asked for once: asked again mid-run it re-covers the nodes the run minted.
 let instAdoptIxReady = false
 
@@ -70,6 +80,7 @@ export function instAdoptInstall() {
   adoptOwnTyHookSet(instAdoptOwnTy)
   instAdoptDecls = Map()
   instAdoptDeclsN = -1
+  instAdoptDeclsCount = 0
   instAdoptIxReady = false
   instAdoptReps = Map()
   instAdoptBanked = Map()
@@ -85,6 +96,7 @@ export function instAdoptStateReset() {
   instAdoptBanked = Map()
   instAdoptDecls = Map()
   instAdoptDeclsN = -1
+  instAdoptDeclsCount = 0
   instHeldReps = Map()
   return 0
 }
@@ -140,7 +152,7 @@ function instAdoptBank(k: i32): i32 {
   // The run's end: the key first carries the allocation entries its run solved.
   instRunEntriesHook(k)
   const terms: i32[] = []
-  for i in adoptTermsOf(ekDecl[k], ekDecl.length) {
+  for i in adoptTermsOf(ekDecl[k], ekDecl.length, instAdoptDeclsFresh()) {
     if instAdoptWalkedAt(adoptTermSrc[i], k) { terms.push(i) }
   }
   if terms.length == 0 { return instValueKeysAt(k, ekDecl[k]) }
@@ -172,14 +184,26 @@ function instAdoptOwnAnon(ix: i32, k: i32, t: i32): boolean {
     && genAppRowOf(t) < 0
 }
 
-// The declarations enclosing node `x`, innermost first, `x` itself included: each node an
-// instance key is of, a lambda included.
-function instAdoptOwners(x: i32): i32[] {
+// Brings `instAdoptDecls` up to the keys made so far; returns how many declarations it holds.
+function instAdoptDeclsFresh(): i32 {
   if instAdoptDeclsN != ekDecl.length {
     instAdoptDeclsN = ekDecl.length
     instAdoptDecls = Map()
-    for d in ekDecl { instAdoptDecls[d] = true }
+    instAdoptDeclsCount = 0
+    for d in ekDecl {
+      if !(instAdoptDecls[d] ?? false) {
+        instAdoptDecls[d] = true
+        instAdoptDeclsCount = instAdoptDeclsCount + 1
+      }
+    }
   }
+  return instAdoptDeclsCount
+}
+
+// The declarations enclosing node `x`, innermost first, `x` itself included: each node an
+// instance key is of, a lambda included.
+function instAdoptOwners(x: i32): i32[] {
+  instAdoptDeclsFresh()
   if !instAdoptIxReady {
     instAdoptIxReady = true
     cwIxWant()
@@ -225,7 +249,10 @@ function instAdoptDstOf(i: i32): i32 {
   const own = dn < 0 || (ret && dn == ekDecl[k])
   const nt = if own { -1 } else { tyAt(dn, k) }
   const at = if ret { tyStepRet(nt) } else { nt }
-  return if at >= 0 { at } else { elabSubstClosed(t, k) }
+  // A hole template's own result is its values joined at the key, as its calls are typed.
+  const hole = at < 0 && ret && dn == ekDecl[k] && tyHasHole(t)
+  const hr = if hole { lamRetClosedOf(ekDecl[k], k, ekNames, ekTys, ekParent) } else { -1 }
+  return if at >= 0 { at } else if hr >= 0 { hr } else { elabSubstClosed(t, k) }
 }
 
 // The wider result instance `k0`, demanded by call `c` under `top`, is built returning: `slotRet`,

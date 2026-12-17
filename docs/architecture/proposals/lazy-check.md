@@ -8,7 +8,8 @@
 check-mode guard over the site tables; the internal error for a read or a demand after pass 2
 (such a read does not settle, and the build guard names a body it leaves unread); a hole-receiver
 overload site recording its whole row (only `ovInstNote`'s pick is recorded); the settle steps'
-candidate picks; an integer template hole whose type closes after pass 2. `getSiteBank`'s one
+candidate picks; an integer template hole whose type closes after pass 2; the summary readers other than
+`fnWriteShapes` (`fnWriteEffects`, the escape and capture summaries) do not settle yet. `getSiteBank`'s one
 caller records beside it, since `check_places.vl` imports only `ast.vl`. `setMemberInfer`
 (`check_relate_core.vl`) keeps its check of a set member's pre-pass hole result: a set member is
 always a recorded reference, so the demand has unpruned it. The owner ruled the feature in (open-rulings.md "lazy-dependency-check"); the coordinator
@@ -65,12 +66,17 @@ never reaches.
   [modules.md M6.1](../../spec/modules.md#m6-1); an initialiser with an operator stays a root,
   since a declared operator may run code. A lazy body or literal initialiser it does not reach is
   pruned, and a pruned global is never built. It has
-  no arm for a reference the checker picks; a miss costs time, never correctness.
+  no arm for a reference the checker picks; a miss costs time, never correctness. It does not
+  follow a template's renderer name: the renderer is a reference only a hole that keeps its call
+  makes ([lexical.md L7.3a](../../spec/lexical.md#l7-3a)), so the hole site records it. After the
+  check, the same reach drops each declaration whose body is still pruned, so a spelled name
+  reaches only code the check saw.
 - **One writer of site references:** every table that maps a site to a declaration is written
   through `siteDeclRecord(site, decl)`: the binder's and the checker's `identSet`, `identFromDecl`
   and `identFrom`; `memberDeclSet` (UFCS calls, overload and type-bound picks); `opSiteBank`
   (operator picks); `getSiteBank` (getters, resolved when the read is checked); and the template
-  hole's renderer, picked at check time at the hole site. A per-instance pick records its candidates when the check records the pin:
+  hole's renderer, recorded at the hole site once the hole is typed, unless the hole rewrites the
+  call away (a `string` hole); the binder's binding of the renderer demands nothing until then. A per-instance pick records its candidates when the check records the pin:
   a hole-receiver overload site records every declaration in its overload row, and a hole-typed
   template hole records the renderer of each pinned type as the pin is noted; the per-instance
   pick tables (`ovInstPickDecl`, the UFCS instance picks) are written through the same writer. A
@@ -89,7 +95,7 @@ never reaches.
   settles after staging its argument holes, where a pre-pass hole result settles too. A function
   read as a value settles its own instance copy through the same `fnSettle`. `checkHandedFns`
   stays: it checks a handed-over body whose return is already known, which the demand covers
-  under the lazy check. A pending return settles under a quiet read too, at the reader's quietness.
+  under the lazy check. A pending return settles under a quiet read too, at the reader's quietness. A read of a body's check facts settles a demanded body pass 2 skipped, whatever its return (`check_scopes.vl:fnBodySettle`): a summary walks the calls the check resolves, so an unchecked body's summary would be opaque.
   Dropping the quiet run may drop the body's facts and, for a nested function, its return; the
   body's facts come from a loud check, its statement in pass 2 for an eager body. The settle's
   unprune and queue entry survive a dropped quiet run, and the drain checks every queued body

@@ -102,7 +102,9 @@ import {
   nodeAt,
   nodeChildren,
   nodeIsTplHole,
+  nodeIsTplRender,
   restParamIndex,
+  tplRenderTyped,
   tsMentionsAnyName,
   ufcsSiteCarry,
   unwrapParen,
@@ -268,6 +270,7 @@ import {
   cstrOwnerStack,
   curFnDeclIx,
   inferQuiet,
+  njFnIx,
   tpEnvNames,
   tpEnvTys,
 } from "./check_cursor"
@@ -409,7 +412,6 @@ import {
 } from "./check_narrow_flow"
 import { oerIsOpenRead } from "./check_asg_rows"
 import { noteHoleArgNullRead } from "./check_narrow_paths"
-import { njFnIx } from "./check_nj_join"
 import {
   checkFnValueRetTyParamBound,
   checkRetTyParamBound,
@@ -669,7 +671,7 @@ import {
   siteDeclRecord,
 } from "./symbols"
 import { tplIntHoleArg, tplIntoDecl } from "./tpl_hole"
-import { lazyDemand } from "./lazy_check"
+import { lazyDemand, lazySettleTake } from "./lazy_check"
 import {
   isNullTy,
   isVoidTy,
@@ -1514,6 +1516,15 @@ export function fnSettle(dIx: i32, ty: i32): i32 {
   if ty < 0 || ty >= T.tys.length { return 0 }
   const ft = tyAt(ty)
   if ft is TyFunc { return fnSettleFt(dIx, ft, false) }
+  return 0
+}
+
+// A body fact read (`fnBodySettle`): a demanded body pass 2 skipped is checked now.
+export function fnBodySettleNow(dIx: i32): i32 {
+  if dIx < 0 || dIx >= P.nodes.length || !(nodeAt(dIx) is FuncDecl) { return 0 }
+  if onInferStack(fnInferKey(dIx)) || fnInCheck(dIx) { return 0 }
+  lazyDemand(dIx)
+  if lazySettleTake(dIx) { checkNodeHook(dIx) }
   return 0
 }
 
@@ -2442,7 +2453,14 @@ function callFtyCheckArg(
   // moment the hole's type exists, which is why the type-directed half of
   // the template lowering lives here and not in the parser's desugar.
   if nodeIsTplHole(args[i]) {
-    if tplHoleHandled(ix, n.pos, args[i], at, params[i]) { return TY_STR }
+    const str = tplHoleHandled(ix, n.pos, args[i], at, params[i])
+    // A renderer call the hole left in place reads its renderer (lexical.md L7.3a).
+    const c = nodeAt(ix)
+    if c is Call && nodeIsTplRender(c.callFn) {
+      tplRenderTyped(c.callFn)
+      siteDeclRecord(c.callFn, identDeclOf(c.callFn))
+    }
+    if str { return TY_STR }
   }
   // A hole lambda handed by name to a hole the callee never reads takes D5934's default (D6112).
   if tyIsHole(seedTy) && !(nodeAt(parenPeelIx(args[i])) is FuncDecl) {
