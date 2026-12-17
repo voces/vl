@@ -1,0 +1,141 @@
+// `inst_made.vl` — keys a nested declaration a call through a value demanded from a frame whose
+// chain holds no instance of its open encloser: under each frame traced to create the value
+// (the place layer's `made` classes), never under a frame no maker reaches. Installed
+// into the elaboration's hooks before each run (`instMadeInstall`).
+import { Call, i32ToStr, nodeAt } from "./ast"
+import { parenPeelIx } from "./check_places"
+import { cwIxReadCovered } from "./check_write_scan"
+import {
+  EPL,
+  ekDecl,
+  elabEnqueue,
+  elabFrameReal,
+  elabLamPerEncl,
+  elabParentFor,
+  elabReachNote,
+  elabSettle,
+  elabSrcDecl,
+  elabValCallNote,
+  eplAdj,
+  eplBuild,
+  eplFind,
+  eplPlaceOf,
+  eplStaleAt,
+} from "./emit_elab"
+import { instCallByNameDecl } from "./inst_call_reach_state"
+import {
+  instOrphanD,
+  instOrphanFrom,
+  instOrphanN,
+  instOrphanReplayHook,
+  instOrphanS,
+  instOrphanT,
+  instOrphanVia,
+} from "./inst_made_state"
+import { i32ListHas } from "./listutil"
+
+// Installs the replay into the elaboration; the driver's credit install calls it before each run.
+export function instMadeInstall() {
+  instOrphanReplayHook = instOrphanReplay
+  return 0
+}
+
+// The class callee expression `callee` reads at frame `k`, whatever its kind; -1 where it is not
+// a covered read.
+function instCalleePlace(callee: i32, k: i32): i32 {
+  if callee < 0 || !cwIxReadCovered(callee) { return -1 }
+  if EPL.stale {
+    eplBuild()
+    EPL.stale = false
+  }
+  EPL.k = k
+  return eplPlaceOf(callee, 0)
+}
+
+// The frame keys the value callee `callee` reads at frame `k` is created at as function `m`, each
+// one `m` keys under (`elabParentFor`), into `out`. The backward flow stops at a parameter an
+// argument edge reached at every callee instance, whose makers the flow does not tell.
+function instMadeFramesOf(callee: i32, m: i32, k: i32, out: i32[]) {
+  const p0 = instCalleePlace(callee, k)
+  if p0 < 0 { return 0 }
+  eplAdj()
+  const wide: i32[] = []
+  for w in EPL.wideDst { wide.push(eplFind(w)) }
+  const seen: i32[] = [eplFind(p0)]
+  let i = 0
+  while i < seen.length {
+    const c = seen[i]
+    let j = 0
+    while j + 1 < EPL.made[c].length {
+      const d = EPL.made[c][j]
+      const fk = EPL.made[c][j + 1]
+      if (
+        (d == m || elabSrcDecl(d) == elabSrcDecl(m))
+        && elabParentFor(m, fk) >= 0
+        && !i32ListHas(out, fk)
+      ) {
+        out.push(fk)
+      }
+      j = j + 2
+    }
+    if !i32ListHas(wide, c) {
+      for b0 in EPL.bwd[c] ?? [] {
+        const b = eplFind(b0)
+        if !i32ListHas(seen, b) { seen.push(b) }
+      }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+// Keys each recorded demand, to a fixpoint, under every frame traced to create its call's callee.
+// A by-name call, a declaration keyed per encloser instance by its own rule, and a guess,
+// candidate or representative frame are not replayed; a frame not traced keys nothing.
+function instOrphanReplay(): i32 {
+  const done: {[string]: boolean} = Map()
+  // Each round keys only demand-frame pairs not keyed before, so it ends.
+  let grew = true
+  while grew {
+    grew = false
+    const n0 = ekDecl.length
+    // The flow is drawn over every encloser instance minted so far.
+    if instOrphanD.length > 0 { eplStaleAt() }
+    for decl, i in instOrphanD {
+      const via = instOrphanVia[i]
+      const vc = nodeAt(via)
+      if vc is Call
+        && instCallByNameDecl(via) < 0
+        && !elabLamPerEncl(decl)
+        && elabFrameReal(instOrphanFrom[i]) {
+        const frames: i32[] = []
+        instMadeFramesOf(
+          parenPeelIx(vc.callFn),
+          decl,
+          instOrphanFrom[i],
+          frames,
+        )
+        for b in frames {
+          const key = i32ToStr(i) + "|" + i32ToStr(b)
+          if !(done[key] ?? false) {
+            done[key] = true
+            const mk = elabEnqueue(
+              decl,
+              instOrphanN[i],
+              instOrphanT[i],
+              b,
+              instOrphanS[i],
+            )
+            elabReachNote(instOrphanFrom[i], mk, via)
+            elabValCallNote(instOrphanFrom[i], via, mk)
+          }
+        }
+      }
+    }
+    if ekDecl.length > n0 {
+      elabSettle(n0)
+      grew = true
+    }
+  }
+  return 0
+}
