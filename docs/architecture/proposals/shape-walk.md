@@ -277,7 +277,7 @@ Complete programs, their output, the refusals and what each call compiles to:
     (`compiler/emit_elab.vl:elabFrameKeyOf`). So after mono no node stands for two copies, and every
     fact a reader asks of the node at its key is a per-copy fact. A copied node's type is the one
     the copy's re-check recorded where that closes (`compiler/emit_elab.vl:elabTplTyAtIn`,
-    `compiler/mono_walk.vl:copyRecTy`), so a type match's value is its taken arm's at each copy;
+    `compiler/mono_walk.vl:walkCopy`), so a type match's value is its taken arm's at each copy;
     a type test is the one node the copies share, and the IR builder decides it at the copy it
     builds inside, which a copied statement or value enters (`compiler/ir_build.vl:exprAt`).
   - T9.12 refuses a lambda and a nested function in a walk body, so no emitted function needs a
