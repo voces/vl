@@ -91,7 +91,12 @@ import { fnSigIsClosure } from "./emit_closure_sites"
 import { paramStructIdxOf } from "./emit_nullable_rets"
 import { fnOwnParamKind } from "./fnrep_param_kind"
 import { cloLifted } from "./ir_lift"
-import { refRepValtype, refRepValtypeAt, rlSlotKeyed } from "./ir_verify_facts"
+import {
+  atomStrPlanOfRhs,
+  refRepValtype,
+  refRepValtypeAt,
+  rlSlotKeyed,
+} from "./ir_verify_facts"
 import {
   armIdxSlot,
   irOnceRefSlot,
@@ -451,6 +456,7 @@ import {
   fbArrayLen,
   fbArrayNewDefault,
   fbArraySet,
+  fbBeginFunc,
   fbBlock,
   fbBr,
   fbBrIf,
@@ -1075,6 +1081,8 @@ import {
   emitRootIx,
   emitSoftFail,
   emitSoftMsg,
+  envCacheFes,
+  envCacheTys,
   fRetColsRead,
   fRetKind,
   fRetVoid,
@@ -2827,7 +2835,7 @@ function rhs(r: Rhs, tail: boolean) {
     }
     RAtomStr => {
       irLOpnd(r.sxV)
-      atomStrTail(atomStrPlanOf(r.sxAt, lw.irAt, false))
+      atomStrTail(atomStrPlanOfRhs(r, lw.irAt))
     }
     RAtomEq => atomEq(r)
     RAfterEffects => {
@@ -9977,17 +9985,25 @@ export function irLowerEqHelper(f: IrFn, out: u8[]): string {
 // its parameters. A helper IrFn is built and lowered in the call that writes it and never cached,
 // so a callee index it read is current. "" when written, else the miss, with nothing written.
 export function irLowerHelper(f: IrFn, out: u8[]): string {
+  return lowerHelperIn(f, out, false)
+}
+
+// `irLowerHelper` for a thunk, written between functions in a frame of its own: its scratch
+// frames (a string decode's, say) sit after its own locals, as a function's sit after its
+// declared ones.
+export function irLowerThunk(f: IrFn, out: u8[]): string {
+  return lowerHelperIn(f, out, true)
+}
+
+function lowerHelperIn(f: IrFn, out: u8[], ownFrame: boolean): string {
   if !f.irHelper { return "not a helper" }
   fc = fnCtxFresh(-1, -1)
-  lwNoTempLocals = true
-  lowerBody(f, lwGlobalCtx)
-  lwNoTempLocals = false
-  softMiss(f.irName)
   const runs: i32[] = []
   let slot = f.irParams.length
+  let slotsOk = true
   for v in f.irVars {
     if v.vKind == "local" && v.vSlot >= 0 {
-      if v.vSlot != slot { irLMiss("helper locals") }
+      if v.vSlot != slot { slotsOk = false }
       slot = slot + 1
       if runs.length > 0 && runs[runs.length - 1] == v.vRep {
         runs[runs.length - 2] = runs[runs.length - 2] + 1
@@ -9997,16 +10013,37 @@ export function irLowerHelper(f: IrFn, out: u8[]): string {
       }
     }
   }
+  // The frame counts the thunk's own locals as fixed slots, so its scratch frames follow them.
+  if ownFrame {
+    envCacheFes = []
+    envCacheTys = []
+    fbBeginFunc(slot, 0)
+  }
+  lwNoTempLocals = true
+  lowerBody(f, lwGlobalCtx)
+  lwNoTempLocals = false
+  const scratch: u8[] = []
+  if !slotsOk || ownFrame && fbEmitLocalsVec(scratch, 0) < 0 {
+    irLMiss("helper locals")
+  }
+  softMiss(f.irName)
   if lwPushed.length > 0 { irLMiss("push never consumed") }
   if lwMiss != "" { return lwMiss }
   const locals: u8[] = []
   const prev = wTarget(locals)
-  wULEB(runs.length / 2)
+  // The scratch vector's leading count is its runs', added to this one's.
+  const sc = if ownFrame { lebAt(scratch, 0) } else { [0, 0] }
+  wULEB(runs.length / 2 + sc[0])
   let i = 0
   while i < runs.length {
     wULEB(runs[i])
     helperValtype(runs[i + 1])
     i = i + 2
+  }
+  let k = sc[1]
+  while k < scratch.length {
+    wU8(scratch[k])
+    k = k + 1
   }
   wTarget(prev)
   if lwMiss != "" { return lwMiss }
@@ -10014,6 +10051,21 @@ export function irLowerHelper(f: IrFn, out: u8[]): string {
   wBytes(framed(locals))
   wTarget(p3)
   return ""
+}
+
+// The unsigned LEB128 at `at` in `b`: its value and the index just past it.
+function lebAt(b: u8[], at: i32): i32[] {
+  let v = 0
+  let sh = 0
+  let i = at
+  while i < b.length {
+    const x = b[i] as i32
+    v = v | ((x & 127) << sh)
+    i = i + 1
+    if (x & 128) == 0 { return [v, i] }
+    sh = sh + 7
+  }
+  return [v, i]
 }
 
 // Writes rep `r`'s valtype: a raw reference at its heap type, else the valtype a local of the rep
