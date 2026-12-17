@@ -144,6 +144,11 @@ function-storage class below, a box rep does not, and several paths turn a value
 - A union arm folded onto a tag-mate's heap whose record type also has a struct row on another
   heap is one type on two heaps; the row beside the value names the heap.
 - A box rep does not name its heap; the union row beside it does.
+- A list node does not name the element its backing stores where an instance's backing is
+  narrower than its type's (a hole list slot): `compiler/ir_build.vl:mfBackElemTy` re-derives it
+  from legacy predicates for `.map`/`.filter`, a `null[]` backing's `boolean | null` sentinel is
+  read as the bottom ref (`compiler/ir_lower_ref.vl:mfLoopTail`), and a kept `null` is written as
+  that sentinel beside `nulSentinelElem`. Removed when the list node names its backing element.
 - The lowering chooses a valtype per temporary through several arms (`tempRepValtype` and
   siblings) rather than one function of the rep.
 - A declared slot's valtype is not compared with its variable's rep valtype; the lowering converts
