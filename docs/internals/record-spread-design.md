@@ -163,12 +163,13 @@ result is not its `T`, the error names the SPREAD site and the instantiating cal
 ### 3.6 Shallow, said plainly
 
 ```vl
+import { stdout } from "std:io"
 type Inner = { n: i32 }
 type Outer = { a: Inner, k: i32 }
 const o: Outer = { a: { n: 1 }, k: 2 }
 const o2 = { ...o, k: 3 }
 o2.a.n = 99
-print(o.a.n)   // 99 — o and o2 share one Inner
+stdout.writeLine(o.a.n)   // 99 — o and o2 share one Inner
 ```
 
 - The hand-written copy `{ a: o.a, k: 3 }` prints `99` today (measured). A spread copies field
@@ -218,9 +219,10 @@ The lowering is one `struct.new` of the result type.
 **Aliasing.** A spread REPLACES a reference; it never updates a record. Consider:
 
 ```vl
+import { stdout } from "std:io"
 const held = pool[i]
 pool[i] = { ...pool[i], hp: 0 }
-print(held.hp)   // still the old hp: `held` keeps the stale record
+stdout.writeLine(held.hp)   // still the old hp: `held` keeps the stale record
 ```
 
 Every other holder of the old record (a local, another list, a field) still sees the old values.

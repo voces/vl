@@ -469,6 +469,7 @@ the design-level pass. The reviewer agent's verdict on it follows at the end.
 The union-dispatch witnesses cited in §5, run with `VL_STD` pinned to this tree:
 
 ```vl
+import { stdout } from "std:io"
 import { Buf, Buffer, store8 } from "std:buffer"
 function win(self: Buf, off: i32, len: i32): Buf {
   if off < 0 || len < 0 || off > self.length - len { __trap__() }
@@ -480,11 +481,11 @@ function sink(data: u8[] | Buf): i32 {
 }
 const b = Buffer(16)
 store8(b, 0, 7)
-print(sink([1, 2, 3]))      // 3
-print(sink(b))              // 1016
-print(sink(win(b, 4, 5)))   // 1005
+stdout.writeLine(sink([1, 2, 3]))      // 3
+stdout.writeLine(sink(b))              // 1016
+stdout.writeLine(sink(win(b, 4, 5)))   // 1005
 const xs: u8[] = [9, 9]
-print(sink(xs))             // 2
+stdout.writeLine(sink(xs))             // 2
 ```
 
 and, for the widening, `const f: (string, u8[]) => i32 = sink2` where `sink2` takes

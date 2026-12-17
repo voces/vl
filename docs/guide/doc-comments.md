@@ -9,8 +9,9 @@ the source, and no tool shows it anywhere else.
 ```vl
 /// Greets a person by name.
 /// The second line is part of the same block.
+import { stdout } from "std:io"
 function greet(who: string): string { return "hi " + who }
-print(greet("Ada")) // prints hi Ada
+stdout.writeLine(greet("Ada")) // prints hi Ada
 ```
 
 Hovering `greet`, at its declaration or at any call, shows both lines above the signature.
@@ -68,6 +69,7 @@ shows the types beside your text, so do not repeat them.
 ///
 /// Leading, trailing and repeated spaces start no extra word, so `"  a b "` has
 /// two words and `""` has none.
+import { stdout } from "std:io"
 function wordCount(s: string): i32 {
   let n = 0
   let inWord = false
@@ -81,5 +83,5 @@ function wordCount(s: string): i32 {
   }
   return n
 }
-print(wordCount("  a b ")) // prints 2
+stdout.writeLine(wordCount("  a b ")) // prints 2
 ```

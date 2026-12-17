@@ -146,11 +146,12 @@ contract is "one range check at view creation, then each access checks only `0 <
 This program is `vl check` clean and runs:
 
 ```vl
+import { stdout } from "std:io"
 import { Buffer, f32view, getF32 } from "std:buffer"
 const b = Buffer(16)
 const v = b.f32view(0, 4)
 v.length = 1000
-print(v.getF32(900))   // prints 0: a read 3.6 KB past a 16-byte view, and no trap
+stdout.writeLine(v.getF32(900))   // prints 0: a read 3.6 KB past a 16-byte view, and no trap
 ```
 
 This is not the same defect as ROADMAP row 35. Row 35 forges a `Buf` from a literal. Here the

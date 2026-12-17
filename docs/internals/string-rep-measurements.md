@@ -1104,9 +1104,10 @@ a `u8[]` struct field is supported, and it should land in the SAME change. Secon
 NOT this one.** Binding a bare `T` to `u8[]` is check-clean invalid wasm:
 
 ```vl
+import { stdout } from "std:io"
 function id<T>(x: T) { return x }
 const q: u8[] = [1, 2]
-print(id(q).length)
+stdout.writeLine(id(q).length)
 ```
 
 `vl check` rc 0 · `vl check --codegen`: `type mismatch: expected (ref $type), found (ref
@@ -1161,11 +1162,12 @@ after the backslash verbatim", `emit_base.vl:833`) and pushes code point 10,
 while the lexer drops both characters.
 
 ```vl
+import { stdout } from "std:io"
 function main() {
   const s = "ab\
 cd"
-  print(s.length)
-  print(s)
+  stdout.writeLine(s.length)
+  stdout.writeLine(s)
 }
 main()
 ```

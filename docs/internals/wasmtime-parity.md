@@ -82,6 +82,7 @@ deno task build probe.vl -o probe.wasm --wat
 where `probe.vl` is:
 
 ```vl
+import { stdout } from "std:io"
 type Point = { x: i32, y: i32 }
 const pts: Point[] = [ { x: 1, y: 2 }, { x: 3, y: 4 }, { x: 5, y: 6 } ]
 const label: string = "vital"
@@ -92,7 +93,7 @@ total = total + pickX(pts, 1)        // 3
 total = total + pickX(pts, 2)        // 5  -> 9
 total = total + label.length         // + 5 = 14
 total = total + label[total - 14]    // label[0] 'v' = 118 -> 132
-print(total)                         // 132
+stdout.writeLine(total)                         // 132
 ```
 
 The emitted `.wat` contains real GC ops: `struct.new $0`, `struct.get`,

@@ -217,10 +217,11 @@ Each row below was verified live against this checkout before filing (`dist/vl`,
 i32 }` as an ordinary structural record. Verified live:
 
 ```vl
+import { stdout } from "std:io"
 import { Buf, storeI32, loadI32 } from "std:buffer"
 const forged: Buf = { base: 0, length: 65536 }
 storeI32(forged, 100, 0xDEADBEEF as i32)
-print(loadI32(forged, 100))
+stdout.writeLine(loadI32(forged, 100))
 ```
 
 `vl check` accepts this with zero errors (one redundant-annotation hint); `vl run` executes

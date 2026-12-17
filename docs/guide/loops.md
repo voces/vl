@@ -8,24 +8,27 @@ precise rules are in the spec, [S5 Loops](../spec/statements.md#s5) and
 ## The three loops
 
 ```vl
+import { stdout } from "std:io"
 let n = 0
 while n < 3 { n += 1 }
-print(n) // prints 3
+stdout.writeLine(n) // prints 3
 ```
 
 `a to b` includes `b`; `a until b` stops before it. `step` sets the increment, which may be
 negative:
 
 ```vl
-for i in 0 until 3 { print(i) } // prints 0, 1, 2
-for i in 0 to 6 step 2 { print(i) } // prints 0, 2, 4, 6
-for i in 3 to 0 step -1 { print(i) } // prints 3, 2, 1, 0
+import { stdout } from "std:io"
+for i in 0 until 3 { stdout.writeLine(i) } // prints 0, 1, 2
+for i in 0 to 6 step 2 { stdout.writeLine(i) } // prints 0, 2, 4, 6
+for i in 3 to 0 step -1 { stdout.writeLine(i) } // prints 3, 2, 1, 0
 ```
 
 A for-in loop walks a list in order. `for x, i in xs` also binds the index:
 
 ```vl
-for x, i in [10, 20] { print(x + i) } // prints 10, 21
+import { stdout } from "std:io"
+for x, i in [10, 20] { stdout.writeLine(x + i) } // prints 10, 21
 ```
 
 A for-in loop also walks a map's keys (`for k, v in m` for keys and values), a `Set`'s members,
@@ -37,11 +40,12 @@ A label is one token, `@name`, spelled the same where it is declared and where a
 It goes before a `while`, a `for` or a `{`, on the same line:
 
 ```vl
+import { stdout } from "std:io"
 @outer for i in 0 until 3 {
   for j in 0 until 3 {
     if j == 1 { continue @outer } // next i
     if i == 2 { break @outer } // leave both loops
-    print(i * 10 + j)
+    stdout.writeLine(i * 10 + j)
   }
 }
 // prints 0, 10
@@ -58,9 +62,10 @@ Because a label always starts with `@`, `{ name: … }` is never a label. In an 
 branch, a `match` arm or after a lambda's `=>`, it is an object literal:
 
 ```vl
+import { stdout } from "std:io"
 const flip = true
 const p = if flip { x: 1, y: 0 } else { x: 0, y: 1 }
-print(p.x) // prints 1
+stdout.writeLine(p.x) // prints 1
 ```
 
 A JavaScript-style label, `L: while …` or `B: { … }`, is refused, and the message gives the
@@ -72,14 +77,15 @@ A JavaScript-style label, `L: while …` or `B: { … }`, is refused, and the me
 is how a forward jump is written:
 
 ```vl
+import { stdout } from "std:io"
 function load(bad: boolean, ok: boolean) {
   @B {
     if bad { break @B }
-    print("parsed")
+    stdout.writeLine("parsed")
     if !ok { break @B }
-    print("committed")
+    stdout.writeLine("committed")
   }
-  print("done") // both breaks land here
+  stdout.writeLine("done") // both breaks land here
 }
 load(false, false)
 // prints parsed, done (one per line)
@@ -106,6 +112,7 @@ leaves.
 `break v` leaves with a value, and the loop or block is then an expression:
 
 ```vl
+import { stdout } from "std:io"
 function demo(xs: i32[], n: i32) {
   const found = for x in xs {
     if x > 10 { break x }
@@ -116,8 +123,8 @@ function demo(xs: i32[], n: i32) {
     if n == 0 { break @B "zero" }
     "positive" // the last expression is the value when nothing breaks
   } // string
-  print(found)
-  print(kind)
+  stdout.writeLine(found ?? "null")
+  stdout.writeLine(kind)
 }
 demo([3, 12, 40], 5)
 // prints 12, positive (one per line)
@@ -135,12 +142,13 @@ expression too:
 - A `break` whose value is `void` is an error.
 
 ```vl
+import { stdout } from "std:io"
 let i = 0
 const v: i32 = while true {
   i += 1
   if i == 4 { break i * 2 }
 }
-print(v) // prints 8
+stdout.writeLine(v) // prints 8
 ```
 
 `break v` takes its value from the rest of the line, so a `break` followed by a newline has no

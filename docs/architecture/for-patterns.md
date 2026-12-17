@@ -19,10 +19,11 @@ to what `v.f` reads. It never constructs a type, never tests, and never fails at
 A **record pattern** `{ a, b: n }` may stand where `const`, `let` or `for` binds a name.
 
 ```vl
+import { stdout } from "std:io"
 const DIRS = [{ dx: 0, dy: 1 }, { dx: 1, dy: 0 }]
-for { dx, dy } in DIRS { print(dx + dy) } // prints 1, 1
+for { dx, dy } in DIRS { stdout.writeLine(dx + dy) } // prints 1, 1
 const { dx: ex } = DIRS[0]
-print(ex) // prints 0
+stdout.writeLine(ex) // prints 0
 ```
 
 ```vl

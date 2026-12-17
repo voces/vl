@@ -53,8 +53,9 @@ fence info `vl sketch` and is exempt; the number of sketches may not rise over t
 free-variable fragment is written as a complete program instead.
 
 ```vl
+import { stdout } from "std:io"
 const x = 0x10 + 1
-print(x) // prints 17
+stdout.writeLine(x) // prints 17
 ```
 
 **Why.** A rule whose reason is not evident from its text carries a `Why:` line: the reason in

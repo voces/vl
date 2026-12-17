@@ -19,9 +19,10 @@ wraps where it adds a contract and re-exports where it does not; the ambient set
 shrink to the language's own names ([modules.md §M5.3](modules.md#m5-3)).
 
 ```vl
+import { stdout } from "std:io"
 import { join, split } from "std:str"
 
-print(join(split("a,b,c", ","), "-")) // prints a-b-c
+stdout.writeLine(join(split("a,b,c", ","), "-")) // prints a-b-c
 ```
 
 ```vl
@@ -39,21 +40,24 @@ on a list, a string or a number from its home module ([expressions.md §E11.4](e
 [modules.md §M5.4](modules.md#m5-4)).
 
 ```vl
+import { stdout } from "std:io"
 import { Buffer } from "std:buffer"
 
 const b = Buffer(8)
 b.storeI32(0, 7)
-print(b.loadI8(0)) // prints 7
+stdout.writeLine(b.loadI8(0)) // prints 7
 ```
 
 ```vl
-print("a,b".split(",").length) // prints 2
+import { stdout } from "std:io"
+stdout.writeLine("a,b".split(",").length) // prints 2
 ```
 
 ```vl
+import { stdout } from "std:io"
 import { split } from "std:str"
 
-print("x;y".split(";").length) // prints 2
+stdout.writeLine("x;y".split(";").length) // prints 2
 ```
 
 > Why: A name callable as a method must be one the reader can find: in scope, or in the one
@@ -71,10 +75,11 @@ shadows a built-in method of its name; one found only in a std home module does 
 ([expressions.md §E11.6](expressions.md#e11-6)).
 
 ```vl
+import { stdout } from "std:io"
 import { includes } from "std:array"
 
 const xs = [1, 2, 3]
-print(xs.includes(2)) // prints true
+stdout.writeLine(xs.includes(2)) // prints true
 ```
 
 > Why: Only what VL cannot write itself is built in; everything else is ordinary std code, which
@@ -97,9 +102,10 @@ unprintable is the part a later rule may relax. **[planned]** `print` is removed
 `toString(self: T)` in its declaring module, and `null` no longer prints: a value of type `T | null` is written `e ?? "null"`.
 
 ```vl
+import { stdout } from "std:io"
 const k = 1
 const v: i32 | string = if k > 0 { 4 } else { "s" }
-print(v) // prints 4
+stdout.writeLine(v) // prints 4
 ```
 
 ```vl
@@ -149,13 +155,15 @@ The first such note is `print`'s: a call of an unbound `print` is refused with "
 removed: write `stdout.writeLine(v)` with `import { stdout } from "std:io"`".
 
 ```vl
-print(toString(42)) // refused: undeclared identifier 'toString'
+import { stdout } from "std:io"
+stdout.writeLine(toString(42)) // refused: undeclared identifier 'toString'
 ```
 
 ```vl
+import { stdout } from "std:io"
 import { toString } from "std:fmt"
 
-print(toString(42) + "!") // prints 42!
+stdout.writeLine(toString(42) + "!") // prints 42!
 ```
 
 > Why: With no deprecation, the compiler carries the cost of a removal: the generic
@@ -168,21 +176,23 @@ out of range, or a bug in std. `panic` ([statements.md §S8.2](statements.md#s8-
 design: it is how a program reports a bug of its own.
 
 ```vl
+import { stdout } from "std:io"
 import { IoError, errnoName, readTextFile } from "std:fs"
 
 const r = readTextFile("no/such/file.txt")
 if r is IoError {
-  print(errnoName(r.code)) // prints ENOENT (no such file or directory)
+  stdout.writeLine(errnoName(r.code)) // prints ENOENT (no such file or directory)
 } else {
-  print(r)
+  stdout.writeLine(r)
 }
 ```
 
 ```vl
+import { stdout } from "std:io"
 import { parseI32 } from "std:fmt"
 
-print(parseI32("42") ?? -1) // prints 42
-print(parseI32("4x") ?? -1) // prints -1
+stdout.writeLine(parseI32("42") ?? -1) // prints 42
+stdout.writeLine(parseI32("4x") ?? -1) // prints -1
 ```
 
 **[planned]** Where the caller chooses the success type through a type argument, as
@@ -191,10 +201,11 @@ print(parseI32("4x") ?? -1) // prints -1
 
 ```vl
 // diverges: D18835
+import { stdout } from "std:io"
 import { JsonError, fromJson } from "std:json"
 
 const r = fromJson<{ n: i32 }>("{\"n\": 3}")
-if r is JsonError { print(r.msg) } else { print(r.value.n) } // prints 3
+if r is JsonError { stdout.writeLine(r.msg) } else { stdout.writeLine(r.value.n) } // prints 3
 ```
 
 > Why: A missing file or a malformed number is a normal program state the caller must handle, so
@@ -218,15 +229,16 @@ also exports that type, so one import is enough to narrow the result. `std:env`,
 `std:process` and `std:args` re-export the error types of their results this way.
 
 ```vl
+import { stdout } from "std:io"
 import { IoError, getEnv } from "std:env"
 
 const v = getEnv("VL_SPEC_UNSET_NAME")
 if v is IoError {
-  print(v.code)
+  stdout.writeLine(v.code)
 } else if v == null {
-  print("unset") // prints unset
+  stdout.writeLine("unset") // prints unset
 } else {
-  print(v)
+  stdout.writeLine(v)
 }
 ```
 
@@ -296,11 +308,12 @@ marked *(type)* is a type; *(re)* means the module re-exports it from the module
 disjoint. A program may import both, and a method call picks by the receiver.
 
 ```vl
+import { stdout } from "std:io"
 import { lastIndexOf } from "std:str"
 import { lastIndexOf } from "std:array"
 
-print("abcb".lastIndexOf("b")) // prints 3
-print([1, 2, 1].lastIndexOf(1)) // prints 2
+stdout.writeLine("abcb".lastIndexOf("b")) // prints 3
+stdout.writeLine([1, 2, 1].lastIndexOf(1)) // prints 2
 ```
 
 > Why: A method call picks by the receiver's kind alone, so disjoint first parameters are never
@@ -311,9 +324,10 @@ print([1, 2, 1].lastIndexOf(1)) // prints 2
 is `std:str`'s `split` ([modules.md §M4.5](modules.md#m4-5)).
 
 ```vl
+import { stdout } from "std:io"
 import { split } from "std:fmt"
 
-print(split("a b", " ").length) // prints 2
+stdout.writeLine(split("a b", " ").length) // prints 2
 ```
 
 A second name for one operation is not kept: `std:fmt`'s `padLeft`, the older spelling of
@@ -335,19 +349,21 @@ trap. `Buffer(n)` traps when `n` is negative or the memory cannot hold `n` more 
 `bufferRelease(mark)` invalidates every buffer made after `mark`.
 
 ```vl
+import { stdout } from "std:io"
 import { Buffer, loadI32, storeI32 } from "std:buffer"
 
 const b = Buffer(8)
 storeI32(b, 4, 42)
-print(loadI32(b, 4)) // prints 42
-print(b.length) // prints 8
+stdout.writeLine(loadI32(b, 4)) // prints 42
+stdout.writeLine(b.length) // prints 8
 ```
 
 ```vl
+import { stdout } from "std:io"
 import { Buffer } from "std:buffer"
 
 const n = 0 - 1
-print(Buffer(n).length) // traps
+stdout.writeLine(Buffer(n).length) // traps
 ```
 
 > Why: Running out of the memory a build allows is a bug, as Rust and Swift treat it, not a result
@@ -382,6 +398,7 @@ empty or holds `=`, or a NUL byte in any field is `EINVAL`; a `cwd` that is miss
 directory is `ENOENT` or `ENOTDIR`.
 
 ```vl
+import { stdout } from "std:io"
 import { IoError, errnoName, runProgramWith } from "std:process"
 import { encodeUtf8 } from "std:utf8"
 
@@ -390,14 +407,14 @@ const r = runProgramWith(
   [],
   { cwd: null, stdin: encodeUtf8("hi"), env: null },
 )
-if r is IoError { print("no cat") } else { print(r.stdout.length) } // prints 2
+if r is IoError { stdout.writeLine("no cat") } else { stdout.writeLine(r.stdout.length) } // prints 2
 
 const bad = runProgramWith(
   "cat",
   [],
   { cwd: null, stdin: null, env: [{ name: "A=B", value: "x" }] },
 )
-if bad is IoError { print(errnoName(bad.code)) } // prints EINVAL (invalid argument)
+if bad is IoError { stdout.writeLine(errnoName(bad.code)) } // prints EINVAL (invalid argument)
 ```
 
 > Why: A test of another program needs to feed it input, set its environment and read what it cost,
@@ -477,9 +494,10 @@ const r = stdout.flush() // refused: `.flush(…)` returns no value (`void`), so
 ```
 
 ```vl
+import { stdout } from "std:io"
 let i = 0
 while i < 1000000 {
-  print(i)
+  stdout.writeLine(i)
   i = i + 1
 }
 ```
@@ -536,13 +554,13 @@ the kept bytes and one `Stream` type for both directions are one-way: an error a
 ```vl
 import { readAll, readLine, stdin, stdout } from "std:io"
 
-print(stdin.readLine() == null) // prints true
-print(stdin.readAll() == "") // prints true
-print(stdout.readAll() == "") // prints true
+stdout.writeLine(stdin.readLine() == null) // prints true
+stdout.writeLine(stdin.readAll() == "") // prints true
+stdout.writeLine(stdout.readAll() == "") // prints true
 ```
 
 ```vl
-import { readLine, stdin } from "std:io"
+import { readLine, stdin, stdout } from "std:io"
 
 let n = 0
 let l = stdin.readLine()
@@ -550,7 +568,7 @@ while l is string {
   n = n + 1
   l = stdin.readLine()
 }
-print(n) // prints 0
+stdout.writeLine(n) // prints 0
 ```
 
 With `a\r\n\nb` piped to it, the second program prints `3`: the lines `a`, `""` and `b`.
@@ -601,6 +619,7 @@ and the JavaScript loader refuse a program that calls into it ([STD2.7](#std2-7)
 refused.
 
 ```vl
+import { stdout } from "std:io"
 import { WasmError, callWasm, compileWasm, instantiateWasm } from "std:wasm"
 
 // (module (func (export "answer") (result i32) i32.const 42))
@@ -610,23 +629,24 @@ const bytes: u8[] = [
 ]
 const m = compileWasm(bytes)
 if m is WasmError {
-  print(m.msg)
+  stdout.writeLine(m.msg)
 } else {
   const i = m.instantiateWasm("none")
   if i is WasmError {
-    print(i.msg)
+    stdout.writeLine(i.msg)
   } else {
     const r = i.callWasm("answer", [])
-    if r is WasmError { print(r.msg) } else { print(r) } // prints 42
+    if r is WasmError { stdout.writeLine(r.msg) } else { stdout.writeLine(r) } // prints 42
     const s = i.callWasm("question", [])
-    if s is WasmError { print(s.kind) } // prints export
+    if s is WasmError { stdout.writeLine(s.kind) } // prints export
   }
 }
 const bad = compileWasm([0, 97, 115, 109])
-if bad is WasmError { print(bad.kind) } // prints compile
+if bad is WasmError { stdout.writeLine(bad.kind) } // prints compile
 ```
 
 ```vl
+import { stdout } from "std:io"
 import {
   WasmError,
   compileWasm,
@@ -650,22 +670,23 @@ const bytes: u8[] = [
 ]
 const m = compileWasm(bytes)
 if m is WasmError {
-  print(m.msg)
+  stdout.writeLine(m.msg)
 } else {
   const i = m.instantiateWasm("program")
   if i is WasmError {
-    print(i.msg)
+    stdout.writeLine(i.msg)
   } else {
-    print(i.wasmStdout().length) // prints 3
+    stdout.writeLine(i.wasmStdout().length) // prints 3
     const c = i.readWasmGlobal("count")
-    if c is WasmError { print(c.msg) } else { print(c) } // prints 7
+    if c is WasmError { stdout.writeLine(c.msg) } else { stdout.writeLine(c) } // prints 7
   }
   const n = m.instantiateWasm("none")
-  if n is WasmError { print(n.kind) } // prints link
+  if n is WasmError { stdout.writeLine(n.kind) } // prints link
 }
 ```
 
 ```vl
+import { stdout } from "std:io"
 import { WasmError, compileWasm, instantiateWasm, wasmRecorded } from "std:wasm"
 
 // (module (import "env" "log" (func $log (param i32)))
@@ -678,13 +699,13 @@ const bytes: u8[] = [
 ]
 const m = compileWasm(bytes)
 if m is WasmError {
-  print(m.msg)
+  stdout.writeLine(m.msg)
 } else {
   const i = m.instantiateWasm("recorder")
   if i is WasmError {
-    print(i.msg)
+    stdout.writeLine(i.msg)
   } else {
-    for v in i.wasmRecorded() { print(v) }
+    for v in i.wasmRecorded() { stdout.writeLine(v) }
     // prints:
     // 3
     // 5

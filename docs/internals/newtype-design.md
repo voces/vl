@@ -150,17 +150,18 @@ VARIABLE still rejects.
 > rejects — unless the unbranded side is a literal, which adopts.
 
 ```vl
+import { stdout } from "std:io"
 const a: EntityId = 1
 const b: EntityId = 2
 const s = a + b                  // OK, s: EntityId
 const t = a + 1                  // OK, t: EntityId   (literal adopts)
-print(a == b)                    // OK
-print(a == 0)                    // OK
+stdout.writeLine(a == b)                    // OK
+stdout.writeLine(a == 0)                    // OK
 let n = 3
-print(a + n)                     // REJECT — operator '+' mixes EntityId and i32
-print(a == n)                    // REJECT — cannot compare EntityId and i32
+stdout.writeLine(a + n)                     // REJECT — operator '+' mixes EntityId and i32
+stdout.writeLine(a == n)                    // REJECT — cannot compare EntityId and i32
 const p: PlayerSlot = 9
-print(a == p)                    // REJECT — cannot compare EntityId and PlayerSlot
+stdout.writeLine(a == p)                    // REJECT — cannot compare EntityId and PlayerSlot
 ```
 
 Brand preservation is not code: arithmetic already ends in `return lt`

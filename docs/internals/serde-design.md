@@ -833,13 +833,14 @@ form.
 
 ```vl
 // ILLUSTRATIVE — `serialize`/`deserialize` do not exist. Spelling is OQ-1.
+import { stdout } from "std:io"
 import { serialize, deserialize } from "std:serde"
 
 type Move = { player: i32, at: { x: f64, y: f64 }, note: string | null }
 
 const bytes = serialize(m)                 // that is the entire encoder
 const back  = deserialize<Move>(bytes)     // T | DecodeError, never a trap
-if back is DecodeError { print(back.msg) } else { apply(back) }
+if back is DecodeError { stdout.writeLine(back.msg) } else { apply(back) }
 ```
 
 **What the compiler generates, in prose.** The checker walks `Move` against the
@@ -983,6 +984,7 @@ and belong elsewhere:
 `a3.vl`; the sub-byte widths in the comment are the RULED-not-built half):
 
 ```vl
+import { stdout } from "std:io"
 import { Buffer, storeI32, storeF64, loadI32, loadF64 } from "std:buffer"
 
 // Declared field order IS the layout. Offsets are checker-folded constants.
@@ -1001,8 +1003,8 @@ function put(i: i32, id: i32, kind: i32, x: f64, y: f64) {
 }
 
 put(2, 7, 1, 1.5, -2.25)
-print(loadI32(buf, 2 * Packet.size + Packet.id))        // 7
-print(loadF64(buf, 2 * Packet.size + Packet.y))         // -2.25
+stdout.writeLine(loadI32(buf, 2 * Packet.size + Packet.id))        // 7
+stdout.writeLine(loadF64(buf, 2 * Packet.size + Packet.y))         // -2.25
 ```
 
 There is no encode step and no decode step in that program, and that is the point: the
@@ -1547,12 +1549,13 @@ success, produces a `T`-repped value. Inside the arm `r` IS a `T` — a real str
 fields, a real `string[]` — so a consumer reads `r.server.port` and never walks the tree.
 
 ```vl
+import { stdout } from "std:io"
 import { parseJson } from "std:json"
 type Cfg = { server: { host: string, port: i32 }, tags: string[], note: string | null }
 
 const doc = text.parseJson()        // Json | JsonError
 if doc is Cfg {                     // deep walk; `doc: Cfg` in the arm
-  print(doc.server.port + 1)
+  stdout.writeLine(doc.server.port + 1)
 }
 const cfg = doc as Cfg              // narrow-or-propagate, in a fn returning `… | JsonError`
 const cfg2 = doc as? Cfg            // Cfg | null
@@ -2445,9 +2448,10 @@ re-running is a paste — a paraphrased witness is a different program.
 
 ```vl
 // Numerics: i64 exact past 2^53; f32 widens; f64 shortest-round-trip.
+import { stdout } from "std:io"
 const a: i64 = 9007199254740993   // prints 9007199254740993
 const b: f32 = 0.1                // prints 0.10000000149011612
-print(0.1 + 0.2)                  // prints 0.30000000000000004
+stdout.writeLine(0.1 + 0.2)                  // prints 0.30000000000000004
 // 1e40-magnitude f64 prints "1e+40"; ~~the literal `1e300` fails to LEX
 // ("undeclared identifier 'e300'")~~ [LANDED #2173 — see round 2]; -0.0 prints "0";
 // NaN/Infinity print as those words; ~~toString(1.5) is a type error ("expects an
@@ -2456,19 +2460,20 @@ print(0.1 + 0.2)                  // prints 0.30000000000000004
 
 ```vl
 // Maps/sets: both key types; insertion order observable; Set is {[T]: boolean}.
+import { stdout } from "std:io"
 const m: { [string]: i32 } = Map()
 m["b"] = 2
 m["a"] = 1
-for k in m.keys() { print(k) }    // b, then a — insertion order
+for k in m.keys() { stdout.writeLine(k) }    // b, then a — insertion order
 const s: { [string]: boolean } = Set()
 s.add("x")
-print(s.has("x"))                 // true
+stdout.writeLine(s.has("x"))                 // true
 const bytes: u8[] = [104, 105]
-print(bytes[0])                   // 104 — u8 element reads back as i32
+stdout.writeLine(bytes[0])                   // 104 — u8 element reads back as i32
 let v = 300
 const big: u8[] = [0]
 big[0] = v
-print(big[0])                     // 44 — computed store truncates to low 8 bits
+stdout.writeLine(big[0])                     // 44 — computed store truncates to low 8 bits
 ```
 
 ```vl
@@ -2478,9 +2483,10 @@ function getR<T>(x: T): f64 { return x.r }   // REJECTED at check
 
 ```vl
 // The idiomatic JSON tree declares but is not emittable today.
+import { stdout } from "std:io"
 type Json = null | boolean | f64 | string | Json[] | { [string]: Json }
 const arr: Json = [1.5, "x"]
-if arr is string { print("?") }
+if arr is string { stdout.writeLine("?") }
 // emit error: `is` names a declared union member with no interned arm
 // representation (deferred value-union composition)
 // (and `is Json[]` is refused earlier, at check: "not a variant")
@@ -2488,9 +2494,10 @@ if arr is string { print("?") }
 
 ```vl
 // Recursive STRUCT shapes work; width subtyping is check-valid, codegen-rejected.
+import { stdout } from "std:io"
 type Tree = { v: i32, kids: Tree[] }
 const t: Tree = { v: 1, kids: [{ v: 2, kids: [] }] }
-print(t.kids[0].v)                // 2
+stdout.writeLine(t.kids[0].v)                // 2
 // ~~{code,msg} into a {msg} param: "drops the field `code` … not yet supported
 // by codegen"~~ [MOVED — see round 2's prefix rule] — decode must construct at
 // the destination shape.
@@ -2498,10 +2505,11 @@ print(t.kids[0].v)                // 2
 
 ```vl
 // Char literals are i32 code points; print refuses composites.
+import { stdout } from "std:io"
 const c = 'a'
-print(c)                          // 97
+stdout.writeLine(c)                          // 97
 const s = "a"
-print(c == s[0])                  // true
+stdout.writeLine(c == s[0])                  // true
 // print({kind:"circle", r:2.5}) is a type error naming the scalar-only surface.
 ```
 
@@ -2514,9 +2522,10 @@ refresh needed. Each block is one probe file, complete.
 // FACT 5 — the FACTORIAL grid. 28 cells: null presence x array arm x map arm x test.
 // Generator + grader: scratch `grid.py`; each cell is the two lines below over one
 // declaration, graded check-refuse / emit-refuse / compiler-trap / RUNS (never merged).
+import { stdout } from "std:io"
 type T = string /* | null */ /* | i32[] | T[] */ /* | {[string]: i32} | {[string]: T} */
 const v: T = "hello"
-if v is string { print("ok") } else { print("no") }      // or `is T[]` / `is {[string]: T}`
+if v is string { stdout.writeLine("ok") } else { stdout.writeLine("no") }      // or `is T[]` / `is {[string]: T}`
 // Totals: RUNS 12 · check-refuse 6 · emit-refuse 5 · COMPILER TRAP 7.
 // With `null`: any self-referential arm (array OR map) => emit-refuse on `is string`,
 //   check-refuse on `is <that arm>`  ("'T[]' is not a variant of string | T[] | null").
@@ -2526,8 +2535,9 @@ if v is string { print("ok") } else { print("no") }      // or `is T[]` / `is {[
 
 ```vl
 // FACT 5, MECHANISM 2 — the compiler trap, ablated. Six programs, one line each.
+import { stdout } from "std:io"
 type T = string | { [string]: T }
-print("ok")
+stdout.writeLine("ok")
 // → vl check rc 0; vl run AND vl build: "wasm trap: call stack exhausted",
 //   backtrace repeating compiler frames 1823 / 1799 / 2400.
 //   The DECLARATION alone is enough: no `is`, no binding, no use.
@@ -2543,9 +2553,10 @@ print("ok")
 ```vl
 // FACT 5 — the original probe, verbatim, UNCHANGED in outcome. Note it carries `null`,
 // which is why it lands in mechanism 1 (a loud refusal) rather than mechanism 2's trap.
+import { stdout } from "std:io"
 type Json = null | boolean | f64 | string | Json[] | { [string]: Json }
 const arr: Json = [1.5, "x"]
-if arr is string { print("?") }
+if arr is string { stdout.writeLine("?") }
 // emit: `is` names a declared union member with no interned arm representation
 //       (deferred value-union composition)
 
@@ -2561,7 +2572,7 @@ if arr is string { print("?") }
 type U = i32 | string
 const xs: U[] = [1, "a"]                        // an ARRAY of a value union: RUNS
 const e = xs[1]
-if e is string { print(e) }                     // prints "a"
+if e is string { stdout.writeLine(e) }                     // prints "a"
 // and with a struct arm, non-recursive, behind a struct field:
 //   type S = { n: i32 } ; type U2 = i32 | string | S ; type Box = { items: U2[] }
 //   const bx: Box = { items: [1, "a"] }         → RUNS
@@ -2572,11 +2583,12 @@ if e is string { print(e) }                     // prints "a"
 
 ```vl
 // FACT 4 — width subtyping: the SORTED-PREFIX rule. Three programs.
+import { stdout } from "std:io"
 type Wide = { code: i32, msg: string }
 type Pre  = { code: i32 }                       // sorted prefix of Wide
 function take(n: Pre): i32 { return n.code }
 const w: Wide = { code: 1, msg: "boom" }
-print(take(w))                                  // 1 — RUNS
+stdout.writeLine(take(w))                                  // 1 — RUNS
 
 // (2) the SAME pair with the retained field changed to `msg` — NOT a sorted prefix:
 //   type Narrow = { msg: string } ; function show(e: Narrow): string { return e.msg }
@@ -2589,16 +2601,17 @@ print(take(w))                                  // 1 — RUNS
 
 ```vl
 // FACT 6 — floats, in VL. (`toString` is std:fmt's; the builtin is retired.)
+import { stdout } from "std:io"
 import { toString, parseF64 } from "std:fmt"
-print(toString(1.5))                    // 1.5
-print(toString(0.1 + 0.2))              // 0.30000000000000004
-print(toString(-0.0))                   // 0        — ECMA-262's own rule
+stdout.writeLine(toString(1.5))                    // 1.5
+stdout.writeLine(toString(0.1 + 0.2))              // 0.30000000000000004
+stdout.writeLine(toString(-0.0))                   // 0        — ECMA-262's own rule
 const p = parseF64("0.30000000000000004")
-if p == null { print("parse failed") } else { print(p) }   // 0.30000000000000004
+if p == null { stdout.writeLine("parse failed") } else { stdout.writeLine(p) }   // 0.30000000000000004
 const q = parseF64("1e300")
-if q == null { print("parse failed") } else { print(q) }   // 1e+300
+if q == null { stdout.writeLine("parse failed") } else { stdout.writeLine(q) }   // 1e+300
 const i: i64 = 9007199254740993
-print(toString(i))                      // 9007199254740993
+stdout.writeLine(toString(i))                      // 9007199254740993
 // unimported: `print(toString(5))` → "undeclared identifier 'toString' — `toString`
 //   is not a builtin any more, it is `std:fmt`'s: add
 //   `import { toString } from "std:fmt"`"
@@ -2609,23 +2622,25 @@ print(toString(i))                      // 9007199254740993
 
 ```vl
 // FACT 6 — the lexer reads scientific notation (#2173), and specials still print.
+import { stdout } from "std:io"
 const x = 1e300
-print(x)                                // 1e+300
-print(1.5e-7)                           // 1.5e-7
-print(2E+10)                            // 20000000000
-print(-0.0)                             // 0
-print(1.0 / 0.0)                        // Infinity
-print(0.0 / 0.0)                        // NaN
-print(1e40)                             // 1e+40
+stdout.writeLine(x)                                // 1e+300
+stdout.writeLine(1.5e-7)                           // 1.5e-7
+stdout.writeLine(2E+10)                            // 20000000000
+stdout.writeLine(-0.0)                             // 0
+stdout.writeLine(1.0 / 0.0)                        // Infinity
+stdout.writeLine(0.0 / 0.0)                        // NaN
+stdout.writeLine(1e40)                             // 1e+40
 ```
 
 ```vl
 // FACT 6 — string assembly: `+` still refuses a float, a template hole does not.
+import { stdout } from "std:io"
 const x = 0.1
 const n = 42
 const i: i64 = 9007199254740993
 const b = true
-print(`f64=\{x} i32=\{n} i64=\{i} bool=\{b}`)
+stdout.writeLine(`f64=\{x} i32=\{n} i64=\{i} bool=\{b}`)
 //   → f64=0.1 i32=42 i64=9007199254740993 bool=true
 // while `const s: string = "v=" + x` is still
 //   operator '+' is not defined for string and f64
@@ -2633,52 +2648,55 @@ print(`f64=\{x} i32=\{n} i64=\{i} bool=\{b}`)
 
 ```vl
 // FACT 3 / OQ-2 — union member order carries no type identity.
+import { stdout } from "std:io"
 type A = i32 | string
 type B = string | i32
 function fromA(v: A): string { if v is string { return v } return "int" }
 function fromB(v: B): string { if v is string { return v } return "int" }
 const a: A = "hi"
 const b: B = "hi"
-print(fromB(a))                         // hi — an A passes as a B
-print(fromA(b))                         // hi — and back
+stdout.writeLine(fromB(a))                         // hi — an A passes as a B
+stdout.writeLine(fromA(b))                         // hi — and back
 const n: A = 7
-print(fromA(n))                         // int
+stdout.writeLine(fromA(n))                         // int
 ```
 
 ```vl
 // §Cycles — a real reference cycle builds and traverses. (The section's own
 // filed prerequisite: "should be MEASURED when stage 2 starts".)
+import { stdout } from "std:io"
 import { toString } from "std:fmt"
 type Node = { v: i32, next: Node | null }
 const a: Node = { v: 1, next: null }
 const b: Node = { v: 2, next: null }
 a.next = b
 b.next = a
-print(toString(a.v))                    // 1
+stdout.writeLine(toString(a.v))                    // 1
 const n = a.next
-if n == null { print("no next") } else {
-  print(toString(n.v))                  // 2
+if n == null { stdout.writeLine("no next") } else {
+  stdout.writeLine(toString(n.v))                  // 2
   const nn = n.next
-  if nn == null { print("no next2") } else { print(toString(nn.v)) }   // 1
+  if nn == null { stdout.writeLine("no next2") } else { stdout.writeLine(toString(nn.v)) }   // 1
 }
 const c: Node = { v: 3, next: null }
 c.next = c                              // self-loop
 const cn = c.next
-if cn == null { print("no self") } else { print(toString(cn.v)) }      // 3
+if cn == null { stdout.writeLine("no self") } else { stdout.writeLine(toString(cn.v)) }      // 3
 ```
 
 ```vl
 // OQ-3 — NaN payload bits ARE observable, and they propagate.
+import { stdout } from "std:io"
 import { toString } from "std:fmt"
 const computed = 0.0 / 0.0
-print(toString(f64bits(computed)))              // -2251799813685248 (0xFFF8…0000)
+stdout.writeLine(toString(f64bits(computed)))              // -2251799813685248 (0xFFF8…0000)
 const custom = f64fromBits(9221120237041090565) // 0x7FF8000000000005
-print(toString(f64bits(custom)))                // 9221120237041090565
-print(custom)                                   // NaN
+stdout.writeLine(toString(f64bits(custom)))                // 9221120237041090565
+stdout.writeLine(custom)                                   // NaN
 const prop = custom + 1.0
-print(toString(f64bits(prop)))                  // 9221120237041090565 — PROPAGATED
+stdout.writeLine(toString(f64bits(prop)))                  // 9221120237041090565 — PROPAGATED
 const neg = -1.0
-print(toString(f64bits(neg * 0.0 / 0.0)))       // -2251799813685248
+stdout.writeLine(toString(f64bits(neg * 0.0 / 0.0)))       // -2251799813685248
 ```
 
 ```sh
@@ -2694,6 +2712,7 @@ TS
 
 ```vl
 // APPROACH 1's sketch, whole — this is the program the §Approach 1 excerpt is cut from.
+import { stdout } from "std:io"
 import { toString, parseF64 } from "std:fmt"
 
 type Config = { name: string, ratio: f64, retries: i32 }
@@ -2742,13 +2761,14 @@ function decode(src: string): Config | null {
 }
 
 const src = encode({ name: "vl", ratio: 0.30000000000000004, retries: 3 })
-print(src)                              // {"name":"vl","ratio":0.30000000000000004,"retries":3}
+stdout.writeLine(src)                              // {"name":"vl","ratio":0.30000000000000004,"retries":3}
 const back = decode(src)
-if back == null { print("decode failed") } else { print(encode(back) == src) }  // true
+if back == null { stdout.writeLine("decode failed") } else { stdout.writeLine(encode(back) == src) }  // true
 ```
 
 ```vl
 // APPROACH 3's sketch, whole — flat layout constants over a Buffer.
+import { stdout } from "std:io"
 import { Buffer, storeI32, storeF64, loadI32, loadF64 } from "std:buffer"
 flat type Packet = { id: i32, kind: i32, x: f64, y: f64 }
 const buf = Buffer(Packet.size * 4)
@@ -2759,37 +2779,39 @@ function put(i: i32, id: i32, kind: i32, x: f64, y: f64) {
   storeF64(buf, at + Packet.x, x)
   storeF64(buf, at + Packet.y, y)
 }
-print(Packet.size)                      // 24
-print(Packet.x)                         // 8
+stdout.writeLine(Packet.size)                      // 24
+stdout.writeLine(Packet.x)                         // 8
 put(2, 7, 1, 1.5, -2.25)
 const at = 2 * Packet.size
-print(loadI32(buf, at + Packet.id))     // 7
-print(loadF64(buf, at + Packet.y))      // -2.25
+stdout.writeLine(loadI32(buf, at + Packet.id))     // 7
+stdout.writeLine(loadF64(buf, at + Packet.y))      // -2.25
 ```
 
 ```vl
 // std:base64 round trip (stage 0, landed).
+import { stdout } from "std:io"
 import { encodeBase64, decodeBase64 } from "std:base64"
 import { toString } from "std:fmt"
 const bytes: u8[] = [104, 105, 33]
 const s = encodeBase64(bytes)
-print(s)                                // aGkh
+stdout.writeLine(s)                                // aGkh
 const back = decodeBase64(s)
-if back is u8[] { print(toString(back.length)); print(toString(back[0])) }
-else { print("decode error") }          // 3, then 104
+if back is u8[] { stdout.writeLine(toString(back.length)); stdout.writeLine(toString(back[0])) }
+else { stdout.writeLine("decode error") }          // 3, then 104
 ```
 
 ```vl
 // `u8[] | null` — the FILED probe runs; a LITERAL return is check-clean invalid wasm.
 // filed: scripts/capability-probes/u8-list-nullable-return.vl → prints 1 then 0. RUNS.
 // the nearby spelling that does not:
+import { stdout } from "std:io"
 import { toString } from "std:fmt"
 function maybe(n: i32): u8[] | null {
   if n > 0 { return [1, 2, 3] }
   return null
 }
 const r = maybe(1)
-if r == null { print("null") } else { print(toString(r.length)) }
+if r == null { stdout.writeLine("null") } else { stdout.writeLine(toString(r.length)) }
 // `vl check` rc 0; run: Invalid input WebAssembly code … type mismatch:
 //   expected (ref null $type), found (ref $type)
 ```
@@ -2850,6 +2872,7 @@ Every cell is this template, one arm and one position substituted:
 
 ```vl
 // cells2/field__map.vl — the struct-FIELD position at the self-referential MAP arm.
+import { stdout } from "std:io"
 import { toString } from "std:fmt"
 type Json = null | boolean | f64 | string | Json[] | { [string]: Json }
 const mv: { [string]: Json } = Map()
@@ -2860,20 +2883,21 @@ const q = n.v                                  // hoist: the narrowing needs an 
 if q is { [string]: Json } {
   for k in q.keys() {
     const c = q[k]
-    if c is f64 { print("map:" + k + "=" + toString(c)) } else { print("NO-c") }
+    if c is f64 { stdout.writeLine("map:" + k + "=" + toString(c)) } else { stdout.writeLine("NO-c") }
   }
-} else { print("NO") }
+} else { stdout.writeLine("NO") }
 // RUNS → map:k=2.5
 ```
 
 ```vl
 // cells2/mapread__null.vl — the one cell whose proof needs a second question.
+import { stdout } from "std:io"
 import { toString } from "std:fmt"
 type Json = null | boolean | f64 | string | Json[] | { [string]: Json }
 const m: { [string]: Json } = Map()
 m["q"] = null
 const q = m["q"]
-if q == null { if m.has("q") { print("null") } else { print("MISS") } } else { print("NO") }
+if q == null { if m.has("q") { stdout.writeLine("null") } else { stdout.writeLine("MISS") } } else { stdout.writeLine("NO") }
 // RUNS → null   (i.e. the stored null, not the miss sentinel)
 ```
 
@@ -2885,6 +2909,7 @@ if q == null { if m.has("q") { print("null") } else { print("MISS") } } else { p
 ```vl
 // The smallest real `std:json`-shaped program the value tree admits on the
 // 2026-09-01 seed: parse a JSON document into `Json`, render it back.
+import { stdout } from "std:io"
 import { toString, parseF64 } from "std:fmt"
 
 type Json = null | boolean | f64 | string | Json[] | { [string]: Json }
@@ -3048,12 +3073,12 @@ function parse(src: string): Json {
 
 // ---------------------------------------------------------------- round trip
 const doc = "{\"a\":[1,null,\"x\"],\"b\":true,\"c\":{\"deep\":2.5}}"
-print(render(parse(doc)))
-print(render(parse("{\"esc\":\"q\\\"b\\\\c\\nd\"}")))
-print(render(parse("[]")))
-print(render(parse("{}")))
-print(render(parse("null")))
-print(render(parse("[1e3,-2.5,0]")))
+stdout.writeLine(render(parse(doc)))
+stdout.writeLine(render(parse("{\"esc\":\"q\\\"b\\\\c\\nd\"}")))
+stdout.writeLine(render(parse("[]")))
+stdout.writeLine(render(parse("{}")))
+stdout.writeLine(render(parse("null")))
+stdout.writeLine(render(parse("[1e3,-2.5,0]")))
 // {"a":[1,null,"x"],"b":true,"c":{"deep":2.5}}
 // {"esc":"q\"b\\c\nd"}
 // []
@@ -3096,6 +3121,7 @@ runs is beside it. `vl check` returns 0 for every one of these.
 
 ```vl
 // (a) INFERRED union return — an existing counted capability literal.
+import { stdout } from "std:io"
 import { toString } from "std:fmt"
 type Json = null | boolean | f64 | string | Json[] | { [string]: Json }
 function g() {
@@ -3103,7 +3129,7 @@ function g() {
   return t
 }
 const v = g()
-if v is f64 { print("f64:" + toString(v)) } else { print("NO") }
+if v is f64 { stdout.writeLine("f64:" + toString(v)) } else { stdout.writeLine("NO") }
 // → check reject: 'g' infers the union return type Json — type-valid, but an inferred
 //   return of this shape is not yet supported by codegen; annotate the return type
 // CONTROL: `function g(): Json { 2.5 }` → RUNS, prints f64:2.5.  (All six arms refuse alike.)
@@ -3111,9 +3137,10 @@ if v is f64 { print("f64:" + toString(v)) } else { print("NO") }
 
 ```vl
 // (b) a bare array literal of STRINGS at a recursive-union destination — SILENT.
+import { stdout } from "std:io"
 type K = string | K[]
 const c: K = ["x"]
-if c is K[] { for e in c { if e is string { print(e) } } }
+if c is K[] { for e in c { if e is string { stdout.writeLine(e) } } }
 // → check rc 0; run: Invalid input WebAssembly code at offset 350:
 //   type mismatch: expected (ref $type), found (ref $type)
 // CONTROLS: `const a: K[] = ["x"]` then `const c: K = a` → RUNS, prints x.
@@ -3124,9 +3151,10 @@ if c is K[] { for e in c { if e is string { print(e) } } }
 
 ```vl
 // (c) a bare NESTED array literal at a `Json` destination — loud, at three boundaries.
+import { stdout } from "std:io"
 type Json = null | boolean | f64 | string | Json[] | { [string]: Json }
 const c: Json = [[2.5]]
-print(1)
+stdout.writeLine(1)
 // → check rc 0; emitProgram: array value does not match any array member of the union
 //   (leaf-scalar widening across a nested array is unsupported)
 // Same message at the ARGUMENT boundary (`f([[2.5]])` against `f(v: Json)`) and at the
@@ -3136,11 +3164,12 @@ print(1)
 
 ```vl
 // (d) a bare array literal holding a MAP at a `Json` destination.
+import { stdout } from "std:io"
 type Json = null | boolean | f64 | string | Json[] | { [string]: Json }
 const mv: { [string]: Json } = Map()
 mv["k"] = 2.5
 const c: Json = [mv]
-print(1)
+stdout.writeLine(1)
 // → check rc 0; emitProgram: a union arm that is an array-of-map is not yet supported
 //   — use a named element type
 // CONTROL: `const a: Json[] = [mv]` then `const c: Json = a` → RUNS.
@@ -3149,11 +3178,12 @@ print(1)
 ```vl
 // (e) indexing a narrowed self-referential ARRAY arm INTO A LOCAL, when the union also
 //     carries a self-referential MAP arm.
+import { stdout } from "std:io"
 type K = f64 | K[] | { [string]: K }
 const v: K = [2.5]
 if v is K[] {
   const e = v[0]
-  if e is f64 { print(e) }
+  if e is f64 { stdout.writeLine(e) }
 }
 // → check rc 0; emitProgram: map op receiver is not a map
 // ABLATION — each of these RUNS and prints 2.5 (or 1):
@@ -3168,11 +3198,12 @@ if v is K[] {
 ```vl
 // (f) `print` of a local RE-BOUND from an `is`-narrowed REF arm — SILENT.
 //     Sibling of the closed D968, which fixed `print` of the narrowed RECEIVER.
+import { stdout } from "std:io"
 type K = f64 | string
 const v: K = "x"
 if v is string {
   const a = v
-  print(a)
+  stdout.writeLine(a)
 }
 // → check rc 0; run: Invalid input WebAssembly code at offset 312:
 //   type mismatch: expected i32, found (ref $type)
@@ -3189,10 +3220,11 @@ if v is string {
 ```vl
 // (g) an `is` narrowing applied to a struct-FIELD or ARRAY-ELEMENT receiver never
 //     reaches the emitter. FOUR messages, one mechanism.
+import { stdout } from "std:io"
 type K = f64 | K[]
 type N = { v: K }
 const n: N = { v: [2.5] }
-if n.v is K[] { for e in n.v { if e is f64 { print(e) } } }
+if n.v is K[] { for e in n.v { if e is f64 { stdout.writeLine(e) } } }
 // → check rc 0; emitProgram: unsupported for-in iterable
 //
 // The other three arms of the same mechanism:
@@ -3220,6 +3252,7 @@ what makes "one hand-written line per field, per type, forever" an artifact of t
 rather than a property of the language:
 
 ```vl
+import { stdout } from "std:io"
 import { toString } from "std:fmt"
 type Json = null | boolean | f64 | string | Json[] | { [string]: Json }
 type Circle = { r: f64, tag: string }
@@ -3242,10 +3275,10 @@ const m: { [string]: Json } = Map()
 m["r"] = 2.5
 m["tag"] = "c1"
 const c = decodeCircle(m)
-print(toString(c.r) + "/" + c.tag)              // 2.5/c1
+stdout.writeLine(toString(c.r) + "/" + c.tag)              // 2.5/c1
 
 const dec: (Json) => f64 = num                  // a first-class decoder value: RUNS
-print(toString(dec(2.5)))                       // 2.5
+stdout.writeLine(toString(dec(2.5)))                       // 2.5
 // The ALIAS spelling is what is refused, and only it:
 //   type Dec<T> = (Json) => T
 //   → unknown type 'T' within '(Json)=>T' in union 'Dec<T>'

@@ -9,18 +9,20 @@ WebAssembly (WasmGC), and the compiler is written in VL itself.
 Types are inferred. A function with no annotations works for every argument type its body accepts.
 
 ```vl
+import { stdout } from "std:io"
 function area(w, h) { return w * h }
 
 const sizes = [3, 4, 5]
 let total = 0
 for s in sizes { total += area(s, s) }
-print(total) // prints 50
-print(area(1.5, 2.0)) // prints 3
+stdout.writeLine(total) // prints 50
+stdout.writeLine(area(1.5, 2.0)) // prints 3
 ```
 
 Unions hold one of several types, and `is` narrows them. String interpolation is `"\{x}"`.
 
 ```vl
+import { stdout } from "std:io"
 type Shape = { kind: "circle", r: f64 } | { kind: "rect", w: f64, h: f64 }
 
 function area(s: Shape): f64 {
@@ -34,15 +36,16 @@ function describe(v: i32 | string | null): string {
   return "the text \{v}"
 }
 
-print(area({ kind: "rect", w: 2.0, h: 3.0 })) // prints 6
-print(describe(41)) // prints the number 42
-print(describe(null)) // prints nothing
+stdout.writeLine(area({ kind: "rect", w: 2.0, h: 3.0 })) // prints 6
+stdout.writeLine(describe(41)) // prints the number 42
+stdout.writeLine(describe(null)) // prints nothing
 ```
 
 Records are structural: any value with the right fields fits. A function whose first parameter is
 `self` can be called as a method. `new` makes a distinct type with no run-time cost.
 
 ```vl
+import { stdout } from "std:io"
 import { sqrt } from "std:math"
 
 type Point = { x: f64, y: f64 }
@@ -53,36 +56,38 @@ function len(self: { x: f64, y: f64 }): f64 {
 
 const p: Point = { x: 3.0, y: 4.0 }
 const q = { x: 6.0, y: 8.0, label: "far" }
-print(p.len()) // prints 5
-print(q.len()) // prints 10
+stdout.writeLine(p.len()) // prints 5
+stdout.writeLine(q.len()) // prints 10
 
 type UserId = new i32
 function lookup(id: UserId): string { return "user \{id as i32}" }
 const u: UserId = 7
-print(lookup(u)) // prints user 7
+stdout.writeLine(lookup(u)) // prints user 7
 ```
 
 Lists and maps work with lambdas. Methods on built-in types come from `std:` imports.
 
 ```vl
+import { stdout } from "std:io"
 import { join, toUpperAscii } from "std:str"
 
 const words = ["apple", "fig", "banana", "kiwi", "avocado"]
 const long = words.filter((w) => w.length > 3).map((w) => w.toUpperAscii())
-print(long.join(", ")) // prints APPLE, BANANA, KIWI, AVOCADO
+stdout.writeLine(long.join(", ")) // prints APPLE, BANANA, KIWI, AVOCADO
 
 const byLetter: {[string]: i32} = Map()
 for w in words {
   const first = w.slice(0, 1)
   byLetter[first] = (byLetter[first] ?? 0) + 1
 }
-print(byLetter["a"]) // prints 2
+stdout.writeLine(byLetter["a"] ?? "null") // prints 2
 ```
 
 Errors are values: return a union and let the caller narrow it. `as?` gives `null` when a
 conversion fails, and `as!` traps.
 
 ```vl
+import { stdout } from "std:io"
 import { parseF64 } from "std:fmt"
 
 type ParseError = { error: string }
@@ -97,12 +102,12 @@ function count(text: string): i32 | ParseError {
 
 for t in ["12", "twelve", "1.5"] {
   const r = count(t)
-  if r is ParseError { print(r.error) } else { print(r * 2) }
+  if r is ParseError { stdout.writeLine(r.error) } else { stdout.writeLine(r * 2) }
 }
 // prints 24
 // prints not a number: twelve
 // prints not a whole number: 1.5
-print(2.0 as! i32) // prints 2
+stdout.writeLine(2.0 as! i32) // prints 2
 ```
 
 ## Quick start

@@ -12,11 +12,12 @@ type is the exception: it is identified by its declaration ([T4.8](#t4-8)), so t
 `A | B` collapse do not join it with another type.
 
 ```vl
+import { stdout } from "std:io"
 type A = { x: i32, y: i32 }
 type B = { y: i32, x: i32 }
 const a: A = { x: 1, y: 2 }
 const b: B = a
-print(b.x) // prints 1
+stdout.writeLine(b.x) // prints 1
 ```
 
 > Why: A union member is a type, not a name, so two records of one shape are one type, and a
@@ -33,6 +34,7 @@ type E = NotFound | Denied // warns: `Denied` is the same type as `NotFound` ({m
 ```
 
 ```vl
+import { stdout } from "std:io"
 type NotFound = { msg: string }
 type Denied = { msg: string }
 function f(e: NotFound | Denied): i32 {
@@ -41,7 +43,7 @@ function f(e: NotFound | Denied): i32 {
   }
   return 0
 }
-print(f({ msg: "x" })) // prints 1
+stdout.writeLine(f({ msg: "x" })) // prints 1
 ```
 
 > Why: The warning takes the place of nominal union members: it names the case where a reader
@@ -51,11 +53,12 @@ print(f({ msg: "x" })) // prints 1
 write through one name is seen through every other.
 
 ```vl
+import { stdout } from "std:io"
 type P = { x: i32 }
 const a: P = { x: 1 }
 const b = a
 b.x = 5
-print(a.x) // prints 5
+stdout.writeLine(a.x) // prints 5
 ```
 
 <a id="t4-3"></a>**T4.3** `==` on records compares field values, recursively. Reference identity is a
@@ -67,25 +70,28 @@ type hides compares as [E3.1](expressions.md#e3-1) says; a hidden pair that
 unequal.
 
 ```vl
+import { stdout } from "std:io"
 type P = { x: i32 }
 const a: P = { x: 1 }
 const b: P = { x: 1 }
-print(a == b) // prints true
+stdout.writeLine(a == b) // prints true
 ```
 
 ```vl
+import { stdout } from "std:io"
 type P = { x: i32 }
 type W = { x: i32, z: i32 }
 const w: W = { x: 7, z: 9 }
 const p: P = w
 const q: P = { x: 7 }
-print(p == q) // prints false
+stdout.writeLine(p == q) // prints false
 ```
 
 Two flat twins ([T4.8](#t4-8)) read at one narrower type, and two records whose hidden fields
 differ only in a number's width, are equal, as they are at their own types:
 
 ```vl
+import { stdout } from "std:io"
 flat type F = { x: i32, y: i32 }
 flat type G = { x: i32, y: i32 }
 type P = { x: i32 }
@@ -93,10 +99,11 @@ const f: F = { x: 1, y: 2 }
 const g: G = { x: 1, y: 2 }
 const p: P = f
 const q: P = g
-print(p == q) // prints true
+stdout.writeLine(p == q) // prints true
 ```
 
 ```vl
+import { stdout } from "std:io"
 type P = { x: i32 }
 type A = { x: i32, z: i32 }
 type B = { x: i32, z: i64 }
@@ -104,12 +111,13 @@ const a: A = { x: 7, z: 9 }
 const b: B = { x: 7, z: 9 }
 const p: P = a
 const q: P = b
-print(p == q) // prints true
+stdout.writeLine(p == q) // prints true
 ```
 
 A hidden pair that [E3.1](expressions.md#e3-1) would refuse makes the records unequal:
 
 ```vl
+import { stdout } from "std:io"
 type B = { x: i32, z: f32 }
 type A = { x: i32, z: i32 }
 type P = { x: i32 }
@@ -117,7 +125,7 @@ const a: A = { x: 7, z: 9 }
 const b: B = { x: 7, z: 9.0 }
 const p: P = a
 const q: P = b
-print(p == q) // prints false
+stdout.writeLine(p == q) // prints false
 ```
 
 > Why: `==` compares values, as it does for numbers and strings; reference identity is a different
@@ -138,9 +146,10 @@ is that record's, not the read type's. No scaling-shape case holds it yet.
 whose type admits `null` may be left out and reads `null`. A key may appear only once.
 
 ```vl
+import { stdout } from "std:io"
 type O = { a: i32 | null, b: string | null }
 const o: O = {}
-print(o.a == null) // prints true
+stdout.writeLine(o.a == null) // prints true
 ```
 
 ```vl
@@ -164,11 +173,12 @@ source's type forbids. A parameter is never fresh, whatever its calls hand it, a
 binding that holds one.
 
 ```vl
+import { stdout } from "std:io"
 type W = { x: f64 }
 const lit = { x: 1 }
 const w: W = lit
 w.x = 0.5
-print(w.x) // prints 0.5
+stdout.writeLine(w.x) // prints 0.5
 ```
 
 ```vl
@@ -179,18 +189,20 @@ const w: W = n // refused: N is not W: they store field `x` differently (`i32` i
 ```
 
 ```vl
+import { stdout } from "std:io"
 type W = { x: f64 }
 function widen<T>(p: T): f64 {
   const w: W = p // refused: {x: i32} is not W: they store field `x` differently (`i32` into `f64`), and a record is shared, not copied, so only a fresh record widens
   return w.x
 }
-print(widen({ x: 1 }))
+stdout.writeLine(widen({ x: 1 }))
 ```
 
 ```vl
+import { stdout } from "std:io"
 type W = { x: f64 }
 function take(p: W): f64 { return p.x }
-print(take({ x: 1 })) // prints 1
+stdout.writeLine(take({ x: 1 })) // prints 1
 ```
 
 > Why: Freshness belongs to the expression at the delivery, and is not part of a type. A parameter
@@ -205,11 +217,12 @@ writes a field whose type the destination widens. Such a write is refused at the
 the write.
 
 ```vl
+import { stdout } from "std:io"
 type L = { k: 1 | 2 }
 type B = { k: i32 }
 function show(b: B): i32 { return b.k }
 const l: L = { k: 2 }
-print(show(l)) // prints 2
+stdout.writeLine(show(l)) // prints 2
 ```
 
 ```vl
@@ -249,11 +262,12 @@ fields is expected (width subtyping). The value keeps its extra fields. They are
 through the narrower type, though `==` compares them ([T4.3](#t4-3)).
 
 ```vl
+import { stdout } from "std:io"
 type Animal = { name: string }
 type Cat = { name: string, z: i32 }
 const c: Cat = { name: "tom", z: 1 }
 const a: Animal = c
-print(a.name) // prints tom
+stdout.writeLine(a.name) // prints tom
 ```
 
 The narrower binding is the record itself, at the record's own type: no copy is made, and a
@@ -269,12 +283,13 @@ Cost: one instance of a function per concrete record type delivered to its recor
 
 ```vl
 // diverges: D18544
+import { stdout } from "std:io"
 type K = { b: i32 }
 type W = { a: i32, b: i32 }
 const w: W = { a: 1, b: 2 }
 let j: K = { b: 0 }
 j = w
-print(j.b) // prints 2
+stdout.writeLine(j.b) // prints 2
 ```
 
 > Why: Specialising per concrete record keeps every write through the narrower name on the one
@@ -282,20 +297,22 @@ print(j.b) // prints 2
 > layouts becomes a view, so programs that never mix layouts pay nothing.
 
 ```vl
+import { stdout } from "std:io"
 type A = { x: i32 }
 type B = { x: i32, y: i32 }
 const b: B = { x: 1, y: 2 }
 const n: B | null = b
 const m: A | null = n
-print(m?.x ?? 0) // prints 1
+stdout.writeLine(m?.x ?? 0) // prints 1
 ```
 
 <a id="t4-7"></a>**T4.7** A record type may be recursive through a nullable field, a list or a union.
 
 ```vl
+import { stdout } from "std:io"
 type Tree = { v: i32, left: Tree | null, right: Tree | null }
 const t: Tree = { v: 1, left: { v: 2, left: null, right: null }, right: null }
-print(t.left?.v ?? 0) // prints 2
+stdout.writeLine(t.left?.v ?? 0) // prints 2
 ```
 
 <a id="t4-8"></a>**T4.8** `flat type P = { … }` declares a flat record: a record with a declared byte layout.
@@ -310,24 +327,26 @@ inlined at its own size; as a value, that field holds a shared record ([T4.2](#t
 size in bytes and `P.f` is field `f`'s offset, both `i32`.
 
 ```vl
+import { stdout } from "std:io"
 flat type TValue = { value: i64, tt: i32, pad: i32 }
 flat type Odd = { a: i32, b: i64, c: u8 }
-print(TValue.size) // prints 16
-print(TValue.tt) // prints 8
-print(Odd.b) // prints 4
-print(Odd.size) // prints 13
+stdout.writeLine(TValue.size) // prints 16
+stdout.writeLine(TValue.tt) // prints 8
+stdout.writeLine(Odd.b) // prints 4
+stdout.writeLine(Odd.size) // prints 13
 ```
 
 A buffer row is read and written field by field at those offsets. No operation moves a whole flat
 record into or out of a buffer.
 
 ```vl
+import { stdout } from "std:io"
 import { Buffer, loadI32, storeI32 } from "std:buffer"
 
 flat type TValue = { value: i64, tt: i32, pad: i32 }
 const rows = Buffer(100 * TValue.size)
 storeI32(rows, 3 * TValue.size + TValue.tt, 7)
-print(loadI32(rows, 56)) // prints 7
+stdout.writeLine(loadI32(rows, 56)) // prints 7
 ```
 
 A field is `i32`, `i64`, `f32`, `f64`, a storage width (`u8`, `i8`, `u16`, `i16`, [T1.3](types.md#t1-3)), a
@@ -346,11 +365,12 @@ delivered to a plain record type as any record is ([T4.6](#t4-6)). An alias of a
 is the same type and has its layout constants. Its values are records, shared as any record is.
 
 ```vl
+import { stdout } from "std:io"
 flat type P = { x: i32, y: i32 }
 const p: P = { x: 1, y: 2 }
 function first(v: P): i32 { return v.x }
-print(first(p)) // prints 1
-print(P.y) // prints 4
+stdout.writeLine(first(p)) // prints 1
+stdout.writeLine(P.y) // prints 4
 ```
 
 > Status: two flat types that differ only in field order are merged into one type, so a twin is
@@ -367,9 +387,10 @@ const p: P = q // refused: Q is not P
 
 ```vl
 // diverges: D18510
+import { stdout } from "std:io"
 flat type Q = { y: i32, x: i32 }
 type R = Q
-print(R.x) // prints 4
+stdout.writeLine(R.x) // prints 4
 ```
 
 > Why: No byte is inserted, so a flat record's bytes are exactly its declared fields, the layout
@@ -407,9 +428,10 @@ code holds one specialised body per delivered storage, as [T4.6](#t4-6) holds on
 
 ```vl
 // diverges: D2101
+import { stdout } from "std:io"
 type R = { readonly foo: i32 | string }
 type S = { foo: string }
-function show(r: R) { print(r.foo) }
+function show(r: R) { stdout.writeLine(r.foo) }
 const s: S = { foo: "ok" }
 show(s) // prints ok
 ```
@@ -422,8 +444,9 @@ function f(r: R) { r.foo = 2 } // refused: `foo` is read-only in R, so this func
 
 ```vl
 // diverges: D2101
+import { stdout } from "std:io"
 type R = { foo: i32 }
-function f(r: readonly R) { print(r.foo) }
+function f(r: readonly R) { stdout.writeLine(r.foo) }
 f({ foo: 1 }) // prints 1
 ```
 
@@ -438,14 +461,15 @@ function g(r: { readonly foo: i32 }) { const w: W = r } // refused: a read-only 
 
 ```vl
 // diverges: D2101
+import { stdout } from "std:io"
 const q = { x: 1 }
 const ks = [
   (p: { x: i32 | string }) => {
-    if p.x is i32 { print(p.x) }
+    if p.x is i32 { stdout.writeLine(p.x) }
   },
 ]
 ks[0](q) // refused: a function value held in a list cannot be specialised for a record stored differently
-print(q.x + 1)
+stdout.writeLine(q.x + 1)
 ```
 
 > Why: Specialising each read per delivered type keeps it as fast as a read at the record's own
@@ -460,18 +484,20 @@ a value whose type admits `null` is refused until a test removes `null` ([narrow
 non-null assertion `x!` ([expressions.md §E8.8](expressions.md#e8-8)).
 
 ```vl
+import { stdout } from "std:io"
 function len(s: string | null): i32 {
   if s == null { return 0 }
   return s.length
 }
-print(len("abc")) // prints 3
+stdout.writeLine(len("abc")) // prints 3
 ```
 
 ```vl
+import { stdout } from "std:io"
 type P = { x: i32 }
 function f(p: P | null): i32 { return p?.x ?? 0 }
-print(f(null)) // prints 0
-print(f({ x: 3 })) // prints 3
+stdout.writeLine(f(null)) // prints 0
+stdout.writeLine(f({ x: 3 })) // prints 3
 ```
 
 ```vl
@@ -488,15 +514,17 @@ is not `null` and `b` otherwise. `?.` guards `null` only, not other union member
 binding it is widened today ([T2.7](types.md#t2-7)).
 
 ```vl
+import { stdout } from "std:io"
 type P = { name: string }
 function n(p: P | null): string { return p?.name ?? "none" }
-print(n(null)) // prints none
+stdout.writeLine(n(null)) // prints none
 ```
 
 ```vl
+import { stdout } from "std:io"
 function f(x: i32 | null): i32 | string { return x ?? "none" }
-print(f(null)) // prints none
-print(f(4)) // prints 4
+stdout.writeLine(f(null)) // prints none
+stdout.writeLine(f(4)) // prints 4
 ```
 
 ```vl
@@ -517,20 +545,22 @@ function n(p: P | i32): string { return p?.name ?? "none" } // refused: member a
 always `null`. The door is one-way: refusing it would refuse `n(null)` below.
 
 ```vl
+import { stdout } from "std:io"
 type P = { n: i32 }
 function first(xs: P[]): P | null {
   return if xs.length > 0 { xs[0] } else { null }
 }
 function n<T>(v: T) { return v?.n ?? 0 }
-print(n(first([{ n: 4 }]))) // prints 4
-print(n(first([]))) // prints 0
-print(n(null)) // prints 0
+stdout.writeLine(n(first([{ n: 4 }]))) // prints 4
+stdout.writeLine(n(first([]))) // prints 0
+stdout.writeLine(n(null)) // prints 0
 ```
 
 ```vl
+import { stdout } from "std:io"
 const x = null
 const v = x?.n ?? 3 // warns: `?.n` here is always null
-print(v) // prints 3
+stdout.writeLine(v) // prints 3
 ```
 
 > Why: `?.` exists to absorb `null`, and generic code written for `R | null` must compose when
@@ -547,23 +577,26 @@ however many steps follow. A `?.` whose receiver cannot be `null` reads as `.` d
 TypeScript.
 
 ```vl
+import { stdout } from "std:io"
 type P = { xs: i32[], name: string }
 function g(p: P | null): i32 | null { return p?.xs.length }
-print(g({ xs: [1, 2], name: "a" })) // prints 2
-print(g(null)) // prints null
+stdout.writeLine(g({ xs: [1, 2], name: "a" }) ?? "null") // prints 2
+stdout.writeLine(g(null) ?? "null") // prints null
 ```
 
 ```vl
+import { stdout } from "std:io"
 type P = { xs: i32[], name: string }
 function first(p: P | null): i32 | null { return p?.xs[0] }
 function head(p: P | null): string | null { return p?.name.slice(0, 2) }
-print(first({ xs: [7], name: "abc" })) // prints 7
-print(first(null)) // prints null
-print(head({ xs: [], name: "abc" })) // prints ab
-print(head(null)) // prints null
+stdout.writeLine(first({ xs: [7], name: "abc" }) ?? "null") // prints 7
+stdout.writeLine(first(null) ?? "null") // prints null
+stdout.writeLine(head({ xs: [], name: "abc" }) ?? "null") // prints ab
+stdout.writeLine(head(null) ?? "null") // prints null
 ```
 
 ```vl
+import { stdout } from "std:io"
 type H = { fs: ((x: i32) => i32)[] }
 let calls = 0
 function arg(): i32 {
@@ -571,9 +604,9 @@ function arg(): i32 {
   return 1
 }
 function run(h: H | null): i32 | null { return h?.fs[0](arg()) }
-print(run(null)) // prints null
-print(calls) // prints 0
-print(run({ fs: [(x: i32) => x + 1] })) // prints 2
+stdout.writeLine(run(null) ?? "null") // prints null
+stdout.writeLine(calls) // prints 0
+stdout.writeLine(run({ fs: [(x: i32) => x + 1] }) ?? "null") // prints 2
 ```
 
 The guard covers only the `null` its `?.` met. A later step whose own receiver may be `null` in its
@@ -587,11 +620,12 @@ function a(r: R | null): i32 | null { return r?.qs[0].n } // refused: member acc
 ```
 
 ```vl
+import { stdout } from "std:io"
 type Q = { n: i32 }
 type R = { qs: (Q | null)[] }
 function a(r: R | null): i32 | null { return r?.qs[0]?.n }
-print(a({ qs: [null] })) // prints null
-print(a({ qs: [{ n: 3 }] })) // prints 3
+stdout.writeLine(a({ qs: [null] }) ?? "null") // prints null
+stdout.writeLine(a({ qs: [{ n: 3 }] }) ?? "null") // prints 3
 ```
 
 The chain ends at a closing parenthesis, at a binary operator, and at a postfix `!`
@@ -611,10 +645,11 @@ function f(p: P | null) { p?.xs[0] = 1 } // refused: a `?.` chain is not a place
 ```
 
 ```vl
+import { stdout } from "std:io"
 type P = { xs: i32[] }
 function g(p: P | null): i32 { return p?.xs.length ?? 0 }
-print(g(null)) // prints 0
-print(g({ xs: [4, 5, 6] })) // prints 3
+stdout.writeLine(g(null)) // prints 0
+stdout.writeLine(g({ xs: [4, 5, 6] })) // prints 3
 ```
 
 > Status: a chain whose first receiver is only ever `null` at a generic instance is refused at its
@@ -638,14 +673,16 @@ its later stores. `let x: T` with no initialiser is not nullable. It must be ass
 every path before it is read.
 
 ```vl
+import { stdout } from "std:io"
 let x = null
 x = 3
-print(x ?? 0) // prints 3
+stdout.writeLine(x ?? 0) // prints 3
 ```
 
 ```vl
+import { stdout } from "std:io"
 let x: i32
-print(x) // refused: `x` is used before it is assigned
+stdout.writeLine(x) // refused: `x` is used before it is assigned
 ```
 
 > Why: `null` alone leaves the binding's other type open, so later writes choose it and
@@ -662,14 +699,16 @@ one, its element type is open (shown `never[]`), and it fits every `is T[]`. Acc
 unwritten empty literal is one-way: refusing it later would break `const xs = []`.
 
 ```vl
+import { stdout } from "std:io"
 const xs = [1, 2]
 xs.push(3)
-print(xs.length) // prints 3
+stdout.writeLine(xs.length) // prints 3
 ```
 
 ```vl
+import { stdout } from "std:io"
 const xs = []
-print(xs.length) // prints 0
+stdout.writeLine(xs.length) // prints 0
 ```
 
 ```vl
@@ -704,29 +743,32 @@ its demands, at each call, on the unwritten collection that call hands it, direc
 list.
 
 ```vl
+import { stdout } from "std:io"
 const s = Set()
 if s is Set<string> {
   const t = s
   t.add("a")
 }
-print(s.length) // prints 1
-print(s is Set<i32>) // prints false
+stdout.writeLine(s.length) // prints 1
+stdout.writeLine(s is Set<i32>) // prints false
 ```
 
 ```vl
+import { stdout } from "std:io"
 function tag(x) {
   if x is Set<string> { x.add("a") }
 }
 const s = Set()
 tag(s)
-print(s.length) // prints 1
+stdout.writeLine(s.length) // prints 1
 ```
 
 ```vl
+import { stdout } from "std:io"
 const xs = []
-if xs is string[] { print(xs.length) } // the write below fixes `xs` first, so this arm never runs
+if xs is string[] { stdout.writeLine(xs.length) } // the write below fixes `xs` first, so this arm never runs
 xs.push(1)
-print(xs.length) // prints 1
+stdout.writeLine(xs.length) // prints 1
 ```
 
 > Why: The test promises the arm a collection of the tested type, so the arm's uses are uses at
@@ -749,11 +791,12 @@ A read of an element nothing has written puts no constraint on a join that types
 `xs[0] = if c { ys[0] } else { x }`, with `ys` an unwritten list, types `xs` as `xs[0] = x` does.
 
 ```vl
+import { stdout } from "std:io"
 const ys = []
 const c = false
 const xs = [0]
 xs[0] = if c { ys[0] } else { 5 }
-print(xs[0]) // prints 5
+stdout.writeLine(xs[0]) // prints 5
 ```
 
 `.map`, `.filter` and `std:array`'s `reduce`, `mapIndexed`, `some` and `every` read the list's
@@ -762,13 +805,14 @@ visited. An index the callback removes (by `pop` or `clear`) is skipped by `filt
 `some` and `every`, and ends `map` and `mapIndexed` with the out-of-range trap.
 
 ```vl
+import { stdout } from "std:io"
 const xs = [1, 2]
 const ys = xs.map((x) => {
   xs.push(9)
   return x
 })
-print(ys.length) // prints 2
-print(xs.length) // prints 4
+stdout.writeLine(ys.length) // prints 2
+stdout.writeLine(xs.length) // prints 4
 ```
 
 > Why: An arm that contributes nothing must not change what a program's `is` answers. A callback
@@ -786,9 +830,10 @@ be delivered where `readonly T[]` is expected when an `S` converts to a `T`. Con
 the list itself needs a copy, such as `.map`.
 
 ```vl
+import { stdout } from "std:io"
 function sum(xs: readonly f64[]): f64 { return xs[0] + xs[1] }
 const ns: i32[] = [1, 2]
-print(sum(ns)) // prints 3
+stdout.writeLine(sum(ns)) // prints 3
 ```
 
 ```vl
@@ -806,9 +851,10 @@ mutable list of read-only lists. `readonly` on a type with no slots (a primitive
 refused; on a record it marks the fields ([T4.9](#t4-9)). An alias of a list type takes `readonly` as the list does.
 
 ```vl
+import { stdout } from "std:io"
 const xs: readonly i32[][] = [[1]]
 xs[0].push(2)
-print(xs[0].length) // prints 2
+stdout.writeLine(xs[0].length) // prints 2
 ```
 
 ```vl
@@ -817,9 +863,10 @@ xs.push([2]) // refused: `.push()` writes the list, and readonly i32[][] is a re
 ```
 
 ```vl
+import { stdout } from "std:io"
 const xs: (readonly i32[])[] = [[1]]
 xs.push([2])
-print(xs.length) // prints 2
+stdout.writeLine(xs.length) // prints 2
 ```
 
 ```vl
@@ -835,9 +882,10 @@ const xs: (readonly i32)[] = [1] // refused: `readonly` describes a list — wri
 
 ```vl
 // diverges: D18512
+import { stdout } from "std:io"
 type L = i32[]
 function f(xs: readonly L): i32 { return xs[0] }
-print(f([1])) // prints 1
+stdout.writeLine(f([1])) // prints 1
 ```
 
 > Why: Lists alias, so an implicit converting copy would silently cut a callee's writes off from
@@ -868,10 +916,11 @@ spelling.
 > type is refused as an existing list's (D18612).
 
 ```vl
+import { stdout } from "std:io"
 const xs = [1, 2]
 const ys: i64[] = xs
 ys.push(5000000000)
-print(ys.length) // prints 3
+stdout.writeLine(ys.length) // prints 3
 // diverges: D18612
 ```
 
@@ -879,9 +928,10 @@ When a list fits more than one list member of a destination union, it lands in t
 element would land in ([T3.1](types.md#t3-1)).
 
 ```vl
+import { stdout } from "std:io"
 const xs: i32[] = [1, 2]
 const v: readonly f64[] | readonly i64[] = xs
-print(v is readonly i64[]) // prints true
+stdout.writeLine(v is readonly i64[]) // prints true
 ```
 
 > Why: A literal-holding binding is a literal written once and read where it is delivered, as a
@@ -907,13 +957,14 @@ type. `m[k]` is `V | null`; a missing key reads `null`. `m[k] = v` inserts or re
 `for k, v in m` walks the map in insertion order.
 
 ```vl
+import { stdout } from "std:io"
 const m = Map<string, i32>()
 m["a"] = 1
 m["b"] = 2
-print(m["a"] ?? -1) // prints 1
-print(m["z"] ?? -1) // prints -1
+stdout.writeLine(m["a"] ?? -1) // prints 1
+stdout.writeLine(m["z"] ?? -1) // prints -1
 for k, v in m {
-  print(k + "=" + "\{v}") // prints a=1, then b=2
+  stdout.writeLine(k + "=" + "\{v}") // prints a=1, then b=2
 }
 ```
 
@@ -928,14 +979,16 @@ they were added in ([expressions.md E3.1](expressions.md#e3-1)). An empty `Map()
 open as an empty list is, and its tests and narrowed uses follow [T6.1](#t6-1).
 
 ```vl
+import { stdout } from "std:io"
 const s = Set<i32>()
 s.add(1)
-print(s.has(1)) // prints true
+stdout.writeLine(s.has(1)) // prints true
 ```
 
 ```vl
+import { stdout } from "std:io"
 const s = Set<i32>()
-print(s[0]) // refused: a Set has no index — test membership with `.has(x)`
+stdout.writeLine(s[0]) // refused: a Set has no index — test membership with `.has(x)`
 ```
 
 <a id="t7-3"></a>**T7.3** A map key or set element may be any type `==` accepts: a primitive other than `u8` (a
@@ -948,17 +1001,19 @@ Every other key compares as `==` does, and a composite key (a record, a list, a 
 lost.
 
 ```vl
+import { stdout } from "std:io"
 const m = Map<f64, i32>()
 m.set(0.0, 1)
 m.set(-0.0, 2)
-print(m.length) // prints 1
+stdout.writeLine(m.length) // prints 1
 ```
 
 ```vl
+import { stdout } from "std:io"
 const s = Set<f64>()
 s.add(0.0 / 0.0)
 s.add(0.0 / 0.0)
-print(s.length) // prints 1
+stdout.writeLine(s.length) // prints 1
 ```
 
 ```vl
@@ -980,15 +1035,16 @@ const m = Map<u8, i32>() // refused: `u8` is a storage type, not a value type
 member count. Writing an existing key or adding an existing member does not change it.
 
 ```vl
+import { stdout } from "std:io"
 const m = Map<string, i32>()
 m["a"] = 1
 m["b"] = 2
 m["a"] = 3
-print(m.length) // prints 2
+stdout.writeLine(m.length) // prints 2
 const s = Set<i32>()
 s.add(4)
 s.add(4)
-print(s.length) // prints 1
+stdout.writeLine(s.length) // prints 1
 ```
 
 > Why: One name for a count across lists, maps and sets is one spelling for a reader to learn.

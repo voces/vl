@@ -273,6 +273,7 @@ How it reads:
 A nested record with a list, a map, a literal, a nullable field and an `i64`:
 
 ```vl
+import { stdout } from "std:io"
 import { JsonError, fromJson } from "std:json"
 type Order = {
   id: i64,
@@ -286,13 +287,13 @@ const r = fromJson<Order>(
 )
 if r !is JsonError {
   const o = r.value
-  print(o.id) // prints 9007199254740993
-  print(o.lines[0].qty) // prints 2
-  print(o.tags["gift"] ?? "") // prints yes
-  print(o.note ?? "none") // prints none
+  stdout.writeLine(o.id) // prints 9007199254740993
+  stdout.writeLine(o.lines[0].qty) // prints 2
+  stdout.writeLine(o.tags["gift"] ?? "") // prints yes
+  stdout.writeLine(o.note ?? "none") // prints none
 }
 const bad = fromJson<Order>("{\"id\": 1, \"kind\": \"order\", \"tags\": {}, \"extra\": 0}")
-if bad is JsonError { print(bad.kind + " " + bad.path) } // prints shape /lines
+if bad is JsonError { stdout.writeLine(bad.kind + " " + bad.path) } // prints shape /lines
 ```
 
 The `i64` keeps all its digits because it is read from its lexeme, never through `f64`. An absent
@@ -363,9 +364,10 @@ function writeKey<K>(k: K): string {
 ```
 
 ```vl
+import { stdout } from "std:io"
 import { toJson } from "std:json"
 type P = { name: string, age: i32, email: string | null }
-print(toJson<P>({ name: "ana", age: 3, email: null })) // prints {"age":3,"email":null,"name":"ana"}
+stdout.writeLine(toJson<P>({ name: "ana", age: 3, email: null })) // prints {"age":3,"email":null,"name":"ana"}
 ```
 
 The std version would also return a `JsonError` for a non-finite `f64`. That is left out here.
@@ -403,9 +405,10 @@ export function show<T>(x: T): string {
 ```
 
 ```vl
+import { stdout } from "std:io"
 type Pt = { y: i32, x: i32, tag: string | null }
 const p: Pt = { y: 2, x: 1, tag: null }
-print(show(p)) // prints { tag: null, x: 1, y: 2 }
+stdout.writeLine(show(p)) // prints { tag: null, x: 1, y: 2 }
 ```
 
 `show` is what a template hole of a record would render.
@@ -417,6 +420,7 @@ underneath ([records.md §T4.3](../../spec/records.md#t4-3)), so std exports non
 ## 4. A user-written CSV row encoder
 
 ```vl
+import { stdout } from "std:io"
 import { toString } from "std:fmt"
 import { replaceAll } from "std:str"
 
@@ -455,8 +459,8 @@ const sales: Sale[] = [
   { region: "north", units: 3, price: 2.5, note: null },
   { region: "south, east", units: 1, price: 10.0, note: "rush" },
 ]
-print(header<Sale>())
-for s in sales { print(row(s)) }
+stdout.writeLine(header<Sale>())
+for s in sales { stdout.writeLine(row(s)) }
 // prints note,price,region,units
 // prints ,2.5,north,3
 // prints rush,10,"south, east",1
@@ -465,13 +469,14 @@ for s in sales { print(row(s)) }
 ## 5. A recursive type
 
 ```vl
+import { stdout } from "std:io"
 import { JsonError, fromJson, toJson } from "std:json"
 type Tree = { label: string, kids: Tree[] }
 const t: Tree = { label: "a", kids: [{ label: "b", kids: [] }] }
 const s = toJson<Tree>(t)
-print(s) // prints {"kids":[{"kids":[],"label":"b"}],"label":"a"}
+stdout.writeLine(s) // prints {"kids":[{"kids":[],"label":"b"}],"label":"a"}
 const back = fromJson<Tree>(s)
-if back !is JsonError { print(back.value.kids[0].label) } // prints b
+if back !is JsonError { stdout.writeLine(back.value.kids[0].label) } // prints b
 ```
 
 `toJson<Tree>` walks `kids`, a part of `Tree`, and calls `toJson<Tree[]>`, whose list arm calls
@@ -485,6 +490,7 @@ A union bound states every type the body is written for, so the match is checked
 caller's own bounded type parameter may be passed on.
 
 ```vl
+import { stdout } from "std:io"
 function sum<T: i32 | f64>(xs: T[]): T {
   return match T {
     i32 => {
@@ -500,13 +506,14 @@ function sum<T: i32 | f64>(xs: T[]): T {
   }
 }
 function mean<T: i32 | f64>(xs: T[]): f64 { return (sum(xs) as f64) / (xs.length as f64) }
-print(sum([1, 2, 3])) // prints 6
-print(mean([1.0, 2.0])) // prints 1.5
+stdout.writeLine(sum([1, 2, 3])) // prints 6
+stdout.writeLine(mean([1.0, 2.0])) // prints 1.5
 ```
 
 Without a bound, a fast path for one type and a general path for the rest is a match with `_`:
 
 ```vl
+import { stdout } from "std:io"
 function describe<T>(xs: T[]): string {
   return match T {
     i32 => {
@@ -517,8 +524,8 @@ function describe<T>(xs: T[]): string {
     _ => "count " + toString(xs.length)
   }
 }
-print(describe([1, 2, 3])) // prints sum 6
-print(describe(["a", "b"])) // prints count 2
+stdout.writeLine(describe([1, 2, 3])) // prints sum 6
+stdout.writeLine(describe(["a", "b"])) // prints count 2
 ```
 
 In the `i32` arm, `s + x` types through the bound `T ≤ i32`. Under `_`, `T` has no bound, so the
@@ -529,6 +536,7 @@ dense list when `T` is `i32` and a map otherwise. Its storage does not differ: `
 both fields at every instance, since no type is computed from `T` (Q25).
 
 ```vl
+import { stdout } from "std:io"
 type Counts<T> = { dense: i32[], sparse: {[T]: i32} }
 
 function counts<T>(xs: T[]): Counts<T> {
@@ -543,8 +551,8 @@ function counts<T>(xs: T[]): Counts<T> {
   }
   return out
 }
-print(counts([2, 0, 2]).dense[2]) // prints 2
-print(counts(["a", "b", "a"]).sparse["a"] ?? 0) // prints 2
+stdout.writeLine(counts([2, 0, 2]).dense[2]) // prints 2
+stdout.writeLine(counts(["a", "b", "a"]).sparse["a"] ?? 0) // prints 2
 ```
 
 At `counts⟨i32⟩` the `else` branch is dead, so the map is built but never written. At
@@ -577,6 +585,7 @@ Matching `F` inline decides what each field adds, per field, and a field that is
 refuses the call that reaches it:
 
 ```vl
+import { stdout } from "std:io"
 function total<T>(x: T): i32 {
   let n = 0
   for field f: F in T {
@@ -587,8 +596,8 @@ function total<T>(x: T): i32 {
   }
   return n
 }
-print(total({ a: 1, b: 2 })) // prints 3
-print(total({ a: 1, s: "x" }))
+stdout.writeLine(total({ a: 1, b: 2 })) // prints 3
+stdout.writeLine(total({ a: 1, s: "x" }))
 ```
 
 ```
@@ -616,9 +625,10 @@ function value is not delivered per field yet. A walk over the names alone, such
 is not refused:
 
 ```vl
+import { stdout } from "std:io"
 import { toJson } from "std:json"
 type Job = { name: string, run: () => i32 }
-print(toJson<Job>({ name: "a", run: () => 1 }))
+stdout.writeLine(toJson<Job>({ name: "a", run: () => 1 }))
 ```
 
 ```
@@ -655,10 +665,11 @@ itself, so it is written with no marker, and an error in it is reported along th
 from the outermost call:
 
 ```vl
+import { stdout } from "std:io"
 import { toJson } from "std:json"
 function save<U>(x: U): string { return "data=" + toJson(x) }
-print(save({ n: 1 })) // prints data={"n":1}
-print(save((x: i32) => x))
+stdout.writeLine(save({ n: 1 })) // prints data={"n":1}
+stdout.writeLine(save((x: i32) => x))
 ```
 
 ```
@@ -912,11 +923,12 @@ export function fromBytes<T>(c: Cur): T | BytesError {
 ```
 
 ```vl
+import { stdout } from "std:io"
 type Point = { y: f64, x: f64, label: string | null }
 const o = newOut()
 toBytes<Point[]>(o, [{ y: 2.0, x: 1.0, label: "a" }, { y: 4.0, x: 3.0, label: null }])
 const back = fromBytes<Point[]>(cursor(o))
-if back is Point[] { print(back[1].x) } // prints 3
+if back is Point[] { stdout.writeLine(back[1].x) } // prints 3
 ```
 
 The record arm is one record walk. Its fields are read in the walk's order (T9.12), the same order

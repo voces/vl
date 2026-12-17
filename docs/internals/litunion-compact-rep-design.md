@@ -196,10 +196,11 @@ spelling.
 
 - `K | string`: both arms claim kind 2. Six lines reproduce it —
   ```vl
+  import { stdout } from "std:io"
   type K = "aa" | "bb"
   function go() {
     const x: K | string = "zz"
-    if x is K { print("K") } else { print("O") }   // prints K
+    if x is K { stdout.writeLine("K") } else { stdout.writeLine("O") }   // prints K
   }
   go()
   ```
@@ -255,9 +256,10 @@ imply the alias half is absent too.
 carrier is always a member **LITERAL** stored into the box, then `is K0` + `print` —
 
 ```vl
+import { stdout } from "std:io"
 type K0 = "0206" | "fpt" | "njx"
 const g: K0 | i64 = "fpt"
-function go() { const t0 = g; if t0 is K0 { print(t0) } else { print("OTHER") } }
+function go() { const t0 = g; if t0 is K0 { stdout.writeLine(t0) } else { stdout.writeLine("OTHER") } }
 ```
 
 — which is grid cell `S01lit_isK` composed with `S06narrow_print`, both `RUN-OK`. The
@@ -549,12 +551,13 @@ answers:
   The runtime half genuinely is free, and that is the measurement below:
 
   ```vl
+  import { stdout } from "std:io"
   type K  = "aa" | "bb"
   type KA = "aa" | "bb" | "cc" | "dd"     // what `K | K2` would flatten to
   const x: KA = "aa"
-  if x is K { print("K") } else { print("O") }   // K   ✓
+  if x is K { stdout.writeLine("K") } else { stdout.writeLine("O") }   // K   ✓
   const y: KA = "cc"
-  if y is K { print("K") } else { print("O") }   // O   ✓
+  if y is K { stdout.writeLine("K") } else { stdout.writeLine("O") }   // O   ✓
   ```
 
   `emitIs`'s `laTexts` ladder emits `id == m0 || id == m1 || …` over the TESTED type's
@@ -805,10 +808,11 @@ shows `struct.get 0 1` → `ref.cast` → `global.get` → `call <str-eq>`.
 **`K | string` collides — six lines, prints `K`:**
 
 ```vl
+import { stdout } from "std:io"
 type K = "aa" | "bb"
 function go() {
   const x: K | string = "zz"
-  if x is K { print("K") } else { print("O") }
+  if x is K { stdout.writeLine("K") } else { stdout.writeLine("O") }
 }
 go()
 ```

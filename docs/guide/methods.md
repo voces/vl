@@ -4,10 +4,11 @@
 and no `impl` block: a method is an ordinary function.
 
 ```vl
+import { stdout } from "std:io"
 function double(self: i32): i32 { return self * 2 }
 const n = 4
-print(n.double()) // prints 8
-print(double(n)) // prints 8
+stdout.writeLine(n.double()) // prints 8
+stdout.writeLine(double(n)) // prints 8
 ```
 
 A function whose first parameter has another name is not a method, and `v.f()` does not find
@@ -36,14 +37,15 @@ export type Rng = { state: i32 }
 export function rng(): Rng { return { state: 1 } }
 export function range(self: Rng, lo: i32, hi: i32): i32 { return lo }
 // file: main.vl
+import { stdout } from "std:io"
 import { rng } from "./rng"
 import { includes } from "std:array"
 
 const r = rng()
-print(r.range(1, 6)) // prints 1
+stdout.writeLine(r.range(1, 6)) // prints 1
 
 const xs: i32[] = [1, 2, 3]
-print(xs.includes(3)) // prints true
+stdout.writeLine(xs.includes(3)) // prints true
 ```
 
 `r.range` needs no import: importing the type, or getting a value of it from a call, is enough.
@@ -64,9 +66,10 @@ A `self`-function you declare or import shadows a built-in method of the same na
 binding shadows an outer one:
 
 ```vl
+import { stdout } from "std:io"
 function get(self: {[i32]: i32}, k: i32): i32 { return 0 }
 const m: {[i32]: i32} = Map()
-print(m.get(5)) // prints 0
+stdout.writeLine(m.get(5)) // prints 0
 ```
 
 A function found only through a std module never shadows a built-in, so nothing you did not
