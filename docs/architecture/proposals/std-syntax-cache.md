@@ -2,7 +2,8 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `std-syntax-cache`
 
-**Status:** proposed; nothing built. The "Cache std" track of #13283, ahead of its step 7.
+**Status:** proposed; nothing built. The phase-products plan's "Cache std" track, ahead of its
+step 7 (the memo).
 
 **Invariant.** A module's parse has one producer, the parser. A kept parse is a memo of it: a read
 through it returns exactly what a parse returns for the same key, at the indices it would assign.
@@ -15,10 +16,11 @@ unchanged std module, follows from it.
 ## How it works
 
 - **The key is a stand-in for [`std-body-reuse`](std-body-reuse.md)'s read log.** Before the log
-  exists, the parse's inputs can be listed in full: the module key, its source bytes, the compiler's
-  identity (the seed hash), and the parse flags (`parseFlagsNow`, which the parser writes and does
-  not read). The parser reads nothing else. Step 3's read log replaces the list, leaving one key
-  model.
+  exists, the parse's inputs can be listed in full: the module key, its source bytes and the
+  compiler's identity (the seed hash). The parse flags (`parseFlagsNow`) are an output, stored with
+  the parse. The parser reads nothing else that a replay does not re-apply when it serves (its place
+  in this compile: the module's extern tag, the arena and token ends). Step 3's read log replaces
+  the list, leaving one key model.
 - **The store is the parse bank, persisted.** `compiler/parse_bank.vl` already keeps one module's
   parse per (module key, source) on a reused instance, and replays it with every index moved onto the
   current arena ends. This page writes that bank to disk under the key above. Its lifetime is the
@@ -44,8 +46,8 @@ unchanged std module, follows from it.
 
 ## The measured ceiling
 
-This is a gross upper bound, not a saving. Guest fuel, a `vl build` with the cache off, measured on the
-lazy check's branch (`lazy-check` steps B and C, and PR 2's pure globals). It does not subtract
+This is a gross upper bound, not a saving. Guest fuel, a `vl build` with the cache off, measured with the
+[`lazy-check`](lazy-check.md) starting set and its pure-global rule on. It does not subtract
 the cost of loading and relocating a stored parse (`pbNode` copies every node), and the lexer still
 runs before a serve.
 
@@ -64,8 +66,10 @@ This page cannot bring an unused import near `print`. The parse is about a tenth
 1. Store location, growth, eviction and concurrent writers: one coordinator ruling, shared with
    `std-body-reuse`.
 2. The seed hash in the key, so a rebuilt compiler misses.
-3. Acceptance rows: the class "a parse served for a source it was not built from", one witness per
-   mutation above.
+3. A disk codec covering every `Node` and `PbSide` field, as `pbNode` copies them, or a reuse of
+   `compiler/parse_image.vl`'s rebased image.
+4. Acceptance rows: the class "a parse served for a source it was not built from", one witness per
+   mutation above; a parse that raised a lossless-recovery diagnostic is never stored.
 
 ## Steps
 
