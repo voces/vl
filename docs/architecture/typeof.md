@@ -91,7 +91,8 @@ named function enclosing the binding, anything a parameter holds (a parameter is
 inside its function), or a hole a function-local binding holds outside any function type (its
 enclosing function's). Any other variable (a generic function's, a lambda's own per-call hole) is
 refused, whatever the operand spelled, unless the operand's type arguments (`typeof f<A>`) bind
-it: `typeofInstTy` binds them as a call does and substitutes, before the test.
+it: `typeofInstTy` takes the instance from the producer an instantiation's value reads
+(`tyArgsInstTy`), before the test.
 
 **What it refuses, and where.** Each rule is decided once ([`refusals`](refusals.md)): the
 operand's name and field steps, and a binding whose type comes from later writes (its type has no
@@ -161,8 +162,8 @@ signature or alias, or a literal `let`, pays one re-check per round that pins, n
 - A forward chain of module bindings settles one link per re-check, within the phase's budget.
 - A named nested function's signature cannot name a local its block declares before it.
 - `typeof f<A>` (`typeofInstTy`) substitutes into a declaration's type whose inferred return is a
-  per-call hole, which never settles in a binding annotation (D19860); and a field path's type
-  arguments apply after the root binding's open-variable refusal (D19862).
+  per-call hole, which never settles in a binding annotation; and a field path's type arguments
+  apply after the root binding's open-variable refusal.
 - A cycle through a lambda initialiser is refused as "cannot infer a return type".
 - A binding whose type still holds an open element or hole is refused until `place-solve`.
 - Checker lookaheads (a sole read's destination resolved during the initialiser) answer `TY_ERR`
