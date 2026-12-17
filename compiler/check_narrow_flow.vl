@@ -124,6 +124,7 @@ import {
   unwrapParen,
 } from "./ast"
 import {
+  mapUnionMeetTy,
   recPartFitArm,
   resolveAnnot,
   resolveHoleLinks,
@@ -5912,12 +5913,14 @@ export function isThenFaceTy(cur: i32, t: i32): i32 {
 }
 
 // The type `x is t0` narrows an `x` of type `cur` to, past the open-member and never cases: the
-// one member a record test passes by its fields' values, a float holding integer literals, the
-// tested type where the value takes its storage; `cur` without `null` where it keeps the binding
-// and `cur` where the test narrows nothing.
+// one member a record test passes by its fields' values, the map members whose values it reads, a
+// float holding integer literals, the tested type where the value takes its storage; `cur` without
+// `null` where it keeps the binding and `cur` where the test narrows nothing.
 function isThenFaceCore(cur: i32, t0: i32): i32 {
   const part = recPartFitArm(cur, t0)
   if part >= 0 { return part }
+  const mu = mapUnionMeetTy(cur, t0)
+  if mu >= 0 { return mu }
   const fh = numLitValueHolders(cur, t0)
   if fh >= 0 { return fh }
   return isThenFaceOf(cur, t0, isNarrowMeetOf(cur, t0))
@@ -6296,6 +6299,7 @@ const IST_KEEP = 10
 const IST_REC_KEEP = 11
 const IST_OTHER = 12
 const IST_HOLE_REC = 13
+const IST_MAP_PART = 14
 
 // `isThenCase`'s outputs: the type the tested place as a whole narrows to (-1: it keeps its
 // type), the test after its meet with the operand, and the open member an unwritten pass pins.
@@ -6356,6 +6360,13 @@ export function isThenCase(
   if partArm >= 0 {
     isThenTy = partArm
     return IST_PART
+  }
+  // A map test whose minted check reads some member's values keeps each member that may pass at
+  // its own type, so the arm reads each member's storage as stored (`mapUnionFitBuild`).
+  const mapArms = if luIsTyOf(condIx) >= 0 { -1 } else { mapUnionMeetTy(cur, test) }
+  if mapArms >= 0 {
+    if !tySame(mapArms, cur) { isThenTy = mapArms }
+    return IST_MAP_PART
   }
   const fh = numLitValueHolders(cur, test)
   if fh >= 0 {
