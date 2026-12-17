@@ -122,8 +122,8 @@ record rung and no rung takes a mixed pattern.
 union or nullable, then the leaf pair at every shared position. The emitter's `apart` rung decides
 on that fact before its other rungs, which keep their own structural tests; `fits`, whose cover
 test does not see a brand beside its base across a tested union, also vetoes on the relation.
-The checker's literal meet does too: a brand is no literal's base, so a literal-typed operand
-is never narrowed to itself by a test of a brand over its base.
+A brand is never a literal type's base, so no literal-meet rung
+(`compiler/check_fit_rules.vl:litBaseMeetTy`) equates a literal's base with a tested brand.
 Each reader asks the set. The delivered-at arm choice still decides which arm a value is stored as
 when it fits more than one, and `is` reads that stored arm's membership in the set.
 
