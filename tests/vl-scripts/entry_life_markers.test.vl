@@ -1,0 +1,58 @@
+// Every name `compiler/entry.vl` exports carries a `// life: <class>` marker beside it, and the
+// class is one the lifetime generator (`scripts/perf/phase-life.vl`) knows; a `probe(<setter>)`
+// names a setter that entry.vl itself exports as `setup`.
+// Preflight: yes
+
+import { fail, it } from "std:test"
+import { IoError, readFile } from "std:fs"
+import { decodeUtf8Lossy } from "std:utf8"
+import { split, startsWith, trim } from "std:str"
+import { toString } from "std:fmt"
+import { Utf8Error } from "std:utf8"
+import { env } from "../vl/support/harness"
+
+const CLASSES = ["entry", "lsp", "post-build", "setup"]
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+it("every entry.vl export has a known life class", () => {
+  const b = readFile(root() + "/compiler/entry.vl")
+  if b is IoError { fail("cannot read entry.vl") }
+  const t = decodeUtf8Lossy(b)
+  if t is Utf8Error { fail("entry.vl is not utf-8") }
+  const names: string[] = []
+  const cls: string[] = []
+  let inList = false
+  for ln in split(t, "\n") {
+    if startsWith(ln, "export {") && !(ln.indexOf("}") >= 0) {
+      inList = true; continue
+    }
+    if startsWith(ln, "}") { inList = false; continue }
+    if !inList { continue }
+    const at = ln.indexOf("// life: ")
+    const nm = trim(split(ln, ",")[0])
+    if at < 0 { fail("export " + nm + " has no `// life:` marker") }
+    names.push(nm)
+    cls.push(trim(ln.slice(at + 9, ln.length)))
+  }
+  if names.length < 500 {
+    fail("entry.vl lists only " + toString(names.length) + " exports")
+  }
+  let i = 0
+  while i < names.length {
+    const c = cls[i]
+    if startsWith(c, "probe(") {
+      const setter = c.slice(6, c.length - 1)
+      const k = names.indexOf(setter)
+      if k < 0 || cls[k] != "setup" {
+        fail(names[i] + ": probe setter " + setter + " is not a `setup` export")
+      }
+    } else if CLASSES.indexOf(c) < 0 {
+      fail(names[i] + ": unknown life class " + c)
+    }
+    i = i + 1
+  }
+})
