@@ -136,63 +136,39 @@ never reaches.
   Under `vl check`, the same test runs over every site table after the drain. Both assert the
   invariant; the one writer and its closure make it hold.
 
-## Proposed: demand by union instance
+## Demand by union instance
 
 **Family.** A call that hands a union parameter one exact member checks, demands and emits the
-arms that member cannot reach: `toString(n)` with `n: i32` checks and emits `std:fmt`'s float
-renderers (check 142.3M, build 265.9M guest fuel, against 89.3M and 97.0M for a string hole).
-The same holds for every non-generic function with such a parameter, not only `toString`.
+arms that member cannot reach: `toString(n)` with `n: i32` checked and emitted `std:fmt`'s float
+renderers. The same holds for every non-generic function with such a parameter, not only `toString`.
 
-**What exists.** `compiler/check_union_inst.vl` already copies such a callee per member
-([inst](../inst/README.md), the `$rep.<i>` key). The judgement covers a parameter that is annotated,
-tag-tested and never written; a callee of at most `UNION_INST_CAP` nodes; and a prim union whose arms
-store their members. A member copy's re-check folds the tests it decides (`inst_live.vl`), and
-`elabShapeDeadAt` skips the dead arm's calls. Two gaps keep the arms alive:
+**Mechanism: hold, then settle by the member's liveness.**
 
-1. The judgement runs only at emit. Pass 2 checks the template body with every arm open, and the
-   one writer demands each arm's callees.
-2. `dfeScan` (`emit_sections.vl`) and the reach walk a kept slot's whole subtree, dead arms
-   included, so the member copy keeps `renderF64` by name.
-
-**Mechanism: one bank, two readers.** The judgement and the dead set are produced once, by
-[inst](../inst/README.md#union-member-bank), and the lazy demand and the emit's reach only read them.
-
-0. **Every call form is a candidate.** The call half reads the callee the one writer resolved
-   (`identDeclOf`, or `memberDeclOf` for `n.toString()` and `fmt.toString(n)`), not a bare
-   identifier, so the method form is instanced like a direct call.
-1. **The judgement is banked at the check.** The callee half is decided when the callee's check
-   ends, since it reads the callee's checked facts. A callee ruled out releases every held site at
-   that point. The call half is decided as each call is checked, by the same predicates as today.
-   They are restricted to a union of value primitives: there `unionArmsStoreMembers` asks only
-   primitive reps, which may be asked early, and `recArgRepOf` holds no note. `unionInstNote`
-   (and `unionInstRenote` on each re-check) reads the bank and never re-decides.
-2. **The dead set comes from the liveness mechanism.** `inst_live.vl:liveDeadOf` gets a verdict
-   rule `LIVE_AT_MEMBER` beside `LIVE_AT_PIN`: `isVerdictAt` with the parameter pinned to the
-   member. So a block's statements after an exiting chain, a narrowed `else`, and the arms of a
-   `match` once the mechanism folds one, are dead exactly when emit finds them dead. The set is
-   banked per (callee, member).
-3. **Demand.** `lazyDemandAt` holds a site that lies in the dead set of every member the callee is
-   instanced at so far. A checked call releases what it needs: an instanced call releases the
-   sites live at its member. Any other use releases every held site: a non-member argument, a
-   function value, a call the bank declines, or a callee ruled out.
-   Before any member is banked, every site in the callee is held. Every hold is settled when the
-   callee's check ends or before the drain empties: released, or kept dead by a member's bank.
-4. **Emit.** `dfeScan` and the reach skip a node in the slot's banked dead set. A candidate whose
-   every call is instanced has no template slot.
-
-A template hole keeps its `toString` call and is instanced like any other call. The chain's
-in-place integer arm (`tplIntHoleArg`) stays, because it reaches `toStringI64Into`, the in-place writer, not
-`toString`.
+1. **Hold.** A std function whose annotated parameter is an `is` operand in its body, of at most
+   `UNION_INST_CAP` nodes (`check_union_inst.vl:unionHoldsBody`, by name so it runs before bind),
+   holds its body's references. That happens from the start set for a kept one (`nodesHold`), and
+   when demanded for a pruned one. The start set's reach (`emit_reach_first.vl`) does not reach a
+   function by a name under a held body, and the callee-first order (`weFnRefs`) skips held nodes.
+   `lazyDemandAt` records a held site's declaration instead of demanding it.
+2. **Settle.** When the drain empties, `unionBankSettle` judges each held function over its kept
+   uses. Each must be a positional call whose argument pins the parameter to one value-primitive
+   member (`memberPinOf`, the predicates `unionInstNote` uses). The dead set is
+   `inst_live.vl:liveDeadOf` under `LIVE_AT_PIN`, with the `is` verdict taken at the pinned type.
+   That is the cut rule a member copy's key uses. The sites dead for every use stay held; every other site
+   is released and demands what it recorded, and the drain runs again. A use that is not such a
+   call releases the whole body.
+3. **Emit** still decides by `unionInstNote`. A body never released stays pruned, so an emit that
+   reaches it is the existing loud internal error on a pruned body's read.
 
 **Chosen limits.**
-- A recursive or nested call under a held arm is checked in the template, so it releases its
-  callee in full. This over-demands but stays sound.
+- Only `std:*` bodies are held; user code is checked whole, so its diagnostics do not depend on
+  which members a program uses.
+- A recursive or nested call under a held arm releases its callee in full: sound, over-demands.
 - A union-parameter callee that passes its own union on to `toString` releases every arm, so
-  instancing is not transitive.
-- A named argument is not a candidate, as today.
+  instancing is not transitive. A named argument is not a candidate, as today.
 
-**Invariant kept.** Emit reaches only sites the check released, because both read one banked dead
-set. A divergence is the existing internal error on a pruned body's read.
+**Invariant kept.** Emit reaches only bodies the check demanded and checked: a held site that was
+never released keeps its callee pruned, and reading a pruned body is a loud internal error.
 
 ## Open questions
 

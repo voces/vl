@@ -388,15 +388,11 @@ diagnostics, reported under the gate its re-check's are.
 
 ### Union-member bank
 
-Proposed ([lazy-check.md](../proposals/lazy-check.md#proposed-demand-by-union-instance)). A union
-member copy's judgement and its dead set are decided once and banked:
-- the callee half when the callee's check ends;
-- the call half as each call is checked, over a union of value primitives;
-- the dead set per (callee, member) by `liveDeadOf` under `LIVE_AT_MEMBER`.
-
-The lazy demand, `unionInstNote`, the emit's reach and the copy's elaboration read the bank. None
-of them decides again. A member copy's elaboration takes its dead set from the bank, and
-`LIVE_AT_MEMBER` uses the cut rule the copy's key uses.
+[lazy-check.md](../proposals/lazy-check.md#demand-by-union-instance) holds a std union-parameter
+function's references and releases, at the drain's end, only the sites live for some use's member.
+The dead set is `liveDeadOf` under `LIVE_AT_PIN` with the parameter pinned to the member, the cut
+rule a member copy's key uses. `unionInstNote` still decides at emit; a site never released keeps
+its callee pruned, so a disagreement is a loud internal error, not a silent one.
 
 ## Interface
 

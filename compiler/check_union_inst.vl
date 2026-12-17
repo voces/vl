@@ -9,6 +9,7 @@ import {
   FuncDecl,
   Ident,
   IfStmt,
+  ImportDecl,
   IsExpr,
   MatchExpr,
   P,
@@ -18,7 +19,7 @@ import {
   nodeChildrenPush,
 } from "./ast"
 import { recArgRepNote, recArgRepOf } from "./check_rec_rows"
-import { cwIxCoveredLen, cwIxParent } from "./check_write_scan"
+import { cwIxCoveredLen, cwIxParent, cwIxWant } from "./check_write_scan"
 import { nodeTyIxAtFrame, nodeTyIxOf } from "./check_node_tys"
 import { parenPeelIx } from "./check_places"
 import {
@@ -29,8 +30,13 @@ import {
   tyIsPrimUnion,
   tySame,
 } from "./check_types"
-import { identDeclOf } from "./symbols"
+import { identDeclOf, nodePruned } from "./symbols"
 import { i32ListIndexOf } from "./listutil"
+import { LIVE_AT_PIN, liveDeadOf, livePinVerdictFn } from "./inst_live"
+import { TEST_MAYBE } from "./check_elab_cap"
+import { isPatTyIxOf } from "./check_list_union"
+import { joinIsVerdictFn } from "./check_relate_core"
+import { lazyHeldFns, lazyHeldUsesOf, lazyRelease } from "./lazy_check"
 import { tyIsValuePrim } from "./tyquery"
 
 const UNION_INST_CAP = 200
@@ -43,6 +49,9 @@ let unionInstNames: {[string]: i32} = Map()
 let unionInstAny = false
 // The callees of the candidates `unionInstNote` judges.
 let candFns: {[i32]: i32} = Map()
+// The members each call of a held function pins its parameters at, read by `memberPinVerdict`.
+let pinPars: i32[] = []
+let pinTys: i32[] = []
 
 // Notes every such argument (`recArgRepNote`); `on` is the build's optimisation switch.
 export function unionInstNote(
@@ -324,4 +333,156 @@ function inValuedIfArm(x: i32): boolean {
 function unionInstArgFree(x: i32, m: i32): boolean {
   const r = recArgRepOf(x)
   return r < 0 || m >= 0 && tySame(r, m)
+}
+
+// Whether function `d` may be instanced at a member of a tag-tested annotated parameter, so the
+// lazy check holds its body's references until its uses settle (lazy-check.md, demand by union
+// instance): a non-generic function of at most `UNION_INST_CAP` nodes that tests one by `is`,
+// told by name before the binder runs; the settle judges it on checked facts.
+export function unionHoldsBody(d: i32): boolean {
+  const f = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  if !(f is FuncDecl) || f.fnTyParams.length > 0 || f.fnBody < 0 {
+    return false
+  }
+  const names: {[string]: boolean} = Map()
+  for par in f.fnParams {
+    const pn = nodeAt(par)
+    if pn is Param && pn.parType >= 0 && pn.parRest == 0 {
+      names[pn.parName] = true
+    }
+  }
+  if names.length == 0 { return false }
+  const stack: i32[] = [f.fnBody]
+  let count = 0
+  let tests = false
+  while stack.length > 0 {
+    const x = stack.pop()
+    if x < 0 || x >= P.nodes.length { continue }
+    count = count + 1
+    if count > UNION_INST_CAP { return false }
+    const n = nodeAt(x)
+    if n is IsExpr {
+      const o = nodeAt(parenPeelIx(n.isObj))
+      if o is Ident && names.has(o.identName) { tests = true }
+    }
+    nodeChildrenPush(x, stack)
+  }
+  return tests
+}
+
+// Releases the references held in each held function's body that some use may reach: all of them
+// unless every use is a direct call, else those live at the members some call pins (the check's
+// half of `unionInstNote`). Runs when the drain empties; whether any was released.
+export function unionBankSettle(): boolean {
+  let any = false
+  for fd in lazyHeldFns() {
+    const dead = unionBankDeadOf(fd)
+    if lazyRelease(fd, dead) { any = true }
+  }
+  return any
+}
+
+// The nodes of held function `fd`'s body no use of `fd` reaches, or none.
+function unionBankDeadOf(fd: i32): {[i32]: boolean} {
+  const none: {[i32]: boolean} = Map()
+  const f = nodeAt(fd)
+  if !(f is FuncDecl) { return none }
+  cwIxWant()
+  const lim = cwIxCoveredLen()
+  // The callee half: the parameters a read or write rules out, judged once.
+  const cand: {[i32]: i32} = Map()
+  for par in f.fnParams { cand[par] = 1 }
+  const operands: {[i32]: i32} = Map()
+  const tested: {[i32]: i32} = Map()
+  const walk: i32[] = [f.fnBody]
+  while walk.length > 0 {
+    const x = walk.pop()
+    if x < 0 || x >= P.nodes.length { continue }
+    const n = nodeAt(x)
+    if n is IsExpr {
+      operands[parenPeelIx(n.isObj)] = 1
+      noteDecl(tested, n.isObj)
+    } else if n is MatchExpr {
+      operands[parenPeelIx(n.matchScrut)] = 1
+      noteDecl(tested, n.matchScrut)
+    }
+    nodeChildrenPush(x, walk)
+  }
+  const size: {[i32]: i32} = Map()
+  const out: {[i32]: i32} = Map()
+  judgeCallee(fd, cand, operands, size, out)
+  if (size[fd] ?? UNION_INST_CAP + 1) > UNION_INST_CAP { return none }
+  let dead: {[i32]: boolean} = Map()
+  let first = true
+  for site in lazyHeldUsesOf(fd) {
+    if nodePruned(site) || site >= lim { return none }
+    const c = cwIxParent[site]
+    const cn = if c >= 0 && c < lim { nodeAt(c) } else { null }
+    // An import names the function and calls nothing.
+    if cn is ImportDecl { continue }
+    if !(cn is Call) || parenPeelIx(cn.callFn) != site { return none }
+    for nm in cn.callArgNames {
+      if nm != "" { return none }
+    }
+    pinPars = []
+    pinTys = []
+    let i = 0
+    while i < cn.callArgs.length && i < f.fnParams.length {
+      const par = f.fnParams[i]
+      const m = memberPinOf(par, parenPeelIx(cn.callArgs[i]), tested, out)
+      if m >= 0 {
+        pinPars.push(par)
+        pinTys.push(m)
+      }
+      i = i + 1
+    }
+    if pinPars.length == 0 { return none }
+    const was = livePinVerdictFn
+    livePinVerdictFn = memberPinVerdict
+    const d = liveDeadOf(f.fnBody, -1, LIVE_AT_PIN)
+    livePinVerdictFn = was
+    if first {
+      dead = d
+      first = false
+    } else {
+      const both: {[i32]: boolean} = Map()
+      for k in dead.keys() {
+        if d[k] ?? false { both[k] = true }
+      }
+      dead = both
+    }
+  }
+  return dead
+}
+
+// The member argument `x` pins parameter `par` at, as `noteCall` notes it for a union of value
+// primitives the callee tests and never writes; -1 else.
+function memberPinOf(
+  par: i32,
+  x: i32,
+  tested: {[i32]: i32},
+  out: {[i32]: i32},
+): i32 {
+  const pn = nodeAt(par)
+  if !(pn is Param) || pn.parType < 0 || pn.parRest != 0 { return -1 }
+  if !tested.has(par) || out.has(par) { return -1 }
+  const pt = nodeTyIxOf(par)
+  const m = exactMemberOf(pt, nodeTyIxOf(x))
+  if m < 0 || !tyIsPrimUnion(pt) || !unionInstArgFree(x, m) { return -1 }
+  const pu = tyAt(pt)
+  if !(pu is TyUnion) { return -1 }
+  for u in pu.uMembers {
+    if !tyIsValuePrim(u) { return -1 }
+  }
+  return m
+}
+
+// An `is` test's verdict with its operand, a pinned parameter, at the member the call pins.
+function memberPinVerdict(ix: i32, _k: i32): i32 {
+  const n = nodeAt(ix)
+  if !(n is IsExpr) || n.isFit >= 0 { return TEST_MAYBE }
+  const q = i32ListIndexOf(pinPars, identDeclOf(parenPeelIx(n.isObj)))
+  const alt = isPatTyIxOf(ix)
+  if q < 0 || alt < 0 { return TEST_MAYBE }
+  return joinIsVerdictFn(ix, n.isObj, pinTys[q], alt, n.isVariant)
 }
