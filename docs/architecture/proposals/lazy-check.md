@@ -8,7 +8,7 @@ its scope by the coordinator. A prototype is on `claude/dx-lazy-dep-check`. On t
 
 **Spec it would change:** [diagnostics.md D4.2](../../spec/diagnostics.md#d4-2) reports "its whole
 module graph's errors"; under this page it reports its project's errors and the errors of the
-dependency code it reaches, as a new rule D4.7 states (spec-reviewer applies).
+dependency code it reaches, as [D4.7](../../spec/diagnostics.md#d4-7) states (spec-reviewer applies).
 [D2.4](../../spec/diagnostics.md#d2-4) is unchanged: what the check accepts builds and runs.
 
 **Invariant.** A dependency's function body is checked exactly when something the program runs or

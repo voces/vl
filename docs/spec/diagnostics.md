@@ -391,12 +391,12 @@ print(x) // prints 3
 > file, no errors." and does not name the gate it failed (D4068). At `--severity warning`
 > it reads "Found 0 errors, 1 warning. (failing at severity warning)".
 
-<a id="d4-2"></a>**D4.2** A file named on the command line reports the errors of its project and of the
-dependency code it reaches ([D4.7](#d4-7)), each labelled with the module it sits in. The findings of the modules it imports by a relative or
-`root:` specifier are reported with its own; `--skip-imports` does not lint those modules. A
-module imported by `std:` is not linted, and the run says so:
-"(std: modules not linted — --include-std lints them)". `--include-std` lints `std:`
-modules. An error inside any module is always shown.
+<a id="d4-2"></a>**D4.2** A file named on the command line reports the errors in the code its check
+reads ([D4.7](#d4-7)), each labelled with the module it sits in. The findings of the modules of
+its project are reported with its own; `--skip-imports` does not lint those modules. A module
+imported by `std:` is not linted, and the run says so:
+"(std: modules not linted — --include-std lints them)". `--include-std` lints the `std:` code the
+check reads. An error in any code the check reads is shown, whether or not its module is linted.
 
 <a id="d4-3"></a>**D4.3** `vl build`, `vl run` and `vl test` report errors and no findings.
 
@@ -435,33 +435,52 @@ print(a)
 > read with it. `--json` is read by a tool, which sorts or filters it itself, so it
 > keeps position order.
 
-<a id="d4-7"></a>**D4.7** A check reads all of its project and, of its dependencies, only the code the
-program can reach. The project is every module whose root ([modules.md M3.7](modules.md#m3-7)) is
-the entry's root; a module with no root belongs to the project of an entry with no root. A
-dependency is a `std:` module or a module under another root. Of a dependency, the check reads
+<a id="d4-7"></a>**D4.7** A check reads all of its project and, of its dependencies, at most the code
+the program can reach. The project is every module whose root ([modules.md M3.7](modules.md#m3-7))
+is the entry's root; a module with no root belongs to the project of an entry with no root. A
+dependency is a module of std, or a module under another root. Of a dependency, the check reads
 every top-level statement and declaration, and the body of every function the program can reach:
 one its reached code calls by name, and one the compiler may choose for it by type (a method, an
-operator, a getter, a template hole's renderer, a generic bound's witness). An error in the body of
-a dependency function the program cannot reach is not reported, and the program builds and runs.
-A `std:` module checked as the entry is read whole.
+operator, a getter, a template hole's renderer, a generic bound's witness). It reads at least
+every body that can run. An error in the body of a dependency function the program cannot reach is
+not reported, and the program builds and runs. A module of std named as the entry is read whole.
+Adding a `vl.json` or a `.git` entry to a directory makes its modules a dependency of a project
+above it.
 
 ```vl
 // file: lib/vl.json
 // file: lib/lib.vl
 export function used(): i32 { return 1 }
-export function unused(): i32 { return "not a number" } // not reported: main never reaches it
+export function unused(): i32 { return "not a number" }
 // file: app/vl.json
 // file: app/main.vl
 import { used } from "../lib/lib"
 print(used()) // prints 1
 ```
 
+A function the program reaches is checked, whether it is called by name or chosen by its type, and
+the project's own code is checked whole:
+
+```vl
+// file: lib/vl.json
+// file: lib/lib.vl
+export type P = { n: i32 }
+export function show(self: P): string { return 1 } // refused: return: expected string
+// file: app/vl.json
+// file: app/main.vl
+import { P } from "../lib/lib"
+const p: P = { n: 1 }
+print(p.show())
+```
+
 > Why: a dependency is checked whole by its own project, and std by its own CI, so checking the
-> bodies a program never calls costs every compile for nothing (D19759). Reach includes every call
-> the compiler chooses by type, so no code that can run goes unchecked. The owner ruled that an
-> error in an unreachable dependency body passing is accepted (open-rulings.md
-> "lazy-dependency-check"). The door is one-way: a later compiler may read less of a dependency,
-> never more, so a program that checks keeps checking.
+> bodies a program never calls costs every compile for nothing; an error in a body no path of the
+> program reaches cannot run, so passing it costs no soundness ([D2.4](#d2-4) holds). Every
+> imported module's top-level code runs ([modules.md M6.1](modules.md#m6-1)), so every dependency
+> module is read; only function bodies are lazy. As Zig analyses only the declarations a program
+> references, but only across the project boundary: a project's own code is checked whole, as Rust
+> and TypeScript check theirs. The read set may only shrink, so a program that checks keeps
+> checking. The ruling is open-rulings.md "lazy-dependency-check".
 
 > Status: not built ([`lazy-check`](../architecture/proposals/lazy-check.md)). Every module of the
 > graph is read whole.
