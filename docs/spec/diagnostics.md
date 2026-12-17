@@ -503,11 +503,12 @@ print(p.show())
 > checked whole, as a Rust crate is. Whether an unreached body's error is reported depends on how
 > precisely the compiler finds what is reached, so the rule promises only that it need not be; a
 > later compiler may read less, never more, so a program that checks keeps checking; for the same
-reason the project boundary may only move toward fewer project modules, since joining roots into
-one project would refuse programs like the first example.
+> reason the project boundary may only move toward fewer project modules, since joining roots into
+> one project would refuse programs like the first example.
 
-**[planned]** A dependency module whose top level declares only functions and types, and whose
-exports only unreached bodies use, is not read.
+**[planned]** A dependency module whose top level declares only functions and types, whose
+imports are only of modules this rule also leaves unread, and whose exports only unreached bodies
+use, is not read.
 
 > Status: not built; every module of the graph is read whole, and every body is checked (D19774).
 > It also needs [modules.md M7.1](modules.md#m7-1), not built: until then a body that passes an

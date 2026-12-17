@@ -107,7 +107,8 @@ never reaches.
   pruned, a kept parameter of that type has no row. The emitter should take every row a kept
   signature names from the type. It lands as its own fix first.
 - **Not loading a module** whose exports only unreached bodies use is a second step. It applies
-  only to a module whose top level declares only functions and types, since
+  only to a module whose top level declares only functions and types and whose imports are only
+  of modules it also leaves unread, since
   [modules.md M6.1](../../spec/modules.md#m6-1) runs every imported module's top-level code first.
 
 ## How it would be built
