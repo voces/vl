@@ -15,7 +15,8 @@
 //
 // `--check` is an invariant, not a ratchet: it exits 1 naming every NEVER row, every emitter
 // inner integer register holding a per-program id (D11770) that GUARDED does not cover, and
-// every written module container (`const`, or a `let` mutated in place) nothing empties.
+// every written module container (`const`, or a `let` mutated in place) nothing empties, and
+// every write to the scope stack outside emit_state.vl's push, pop and clear.
 // `--without-reset NAME` ignores one function's clears and `--dir` audits another tree, so the
 // tests' controls can make it red. Run from the checkout root: paths are relative to it.
 
@@ -947,6 +948,59 @@ function compilerFiles(): string[] {
     if endsWith(e, ".vl") { out.push(e) }
   }
   sort(out, strLess)
+  return out
+}
+
+// The scope stack's fields: its name index is exact only while every write is
+// `scopeStackPush`, `scopeStackPop` or `scopeStackClear` in emit_state.vl (frame marks also
+// in emit_mv_slots.vl).
+const SCOPE_FIELDS = [
+  "scopeNames", "scopeSlots", "scopePrevSame", "scopeTopOf", "scopeFrames",
+]
+
+// Whether `rest`, the text after a field path, writes it: an assignment, a push or pop, or an
+// element or length store.
+function writesField(rest: string): boolean {
+  const r = lstripWs(rest)
+  if startsWith(r, "==") { return false }
+  if startsWith(r, "=") || startsWith(r, ".push(") || startsWith(r, ".pop(") {
+    return true
+  }
+  if startsWith(r, ".length =") { return true }
+  if startsWith(r, "[") {
+    const close = r.indexOf("]")
+    if close <= 0 { return false }
+    const t = lstripWs(r.slice(close + 1, r.length))
+    return startsWith(t, "=") && !startsWith(t, "==")
+  }
+  return false
+}
+
+// `fc.<field> file:line` for every write to a scope-stack field outside its owners.
+function scopeWriters(): string[] {
+  const out: string[] = []
+  for f in compilerFiles() {
+    if f == "emit_state.vl" { continue }
+    const lines = split(readSrc(cdir + "/" + f), "\n")
+    let ln = 0
+    while ln < lines.length {
+      const code = codeOf(lines[ln])
+      for fld in SCOPE_FIELDS {
+        if fld == "scopeFrames" && f == "emit_mv_slots.vl" { continue }
+        const k = "fc." + fld
+        let j = code.indexOf(k)
+        while j >= 0 {
+          const e = j + k.length
+          if (e >= code.length || !isIdChar(code[e]))
+            && writesField(code.slice(e, code.length)) {
+            out.push(k + " " + f + ":" + toString(ln + 1))
+          }
+          j = findFrom(code, k, e)
+        }
+      }
+      ln = ln + 1
+    }
+  }
   return out
 }
 
@@ -2047,11 +2101,20 @@ function main(args: readonly string[]) {
         print("  \{d.name} \{d.file}:\{d.line}")
       }
     }
-    if never.length > 0 || open.length > 0 || cn.length > 0 {
+    const sw = scopeWriters()
+    const sline = "scope-stack writers outside their owners \{sw.length}"
+    if sw.length > 0 {
+      print("emitter state invariant BROKEN: " + sline)
+      print(
+        "The scope stack's name index stays exact only while emit_state.vl's push, pop and clear write the stack (D2181).\nCall `scopeStackPush`, `scopeStackPop` or `scopeStackClear` instead:",
+      )
+      for w in sw { print("  " + w) }
+    }
+    if never.length > 0 || open.length > 0 || cn.length > 0 || sw.length > 0 {
       exit(1)
       return 0
     }
-    print(line + "; " + iline + "; " + cline)
+    print("\{line}; \{iline}; \{cline}; \{sline}")
     return 0
   }
   return report(a, hasFlag(args, "--names"))
