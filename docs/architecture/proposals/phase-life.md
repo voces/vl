@@ -125,7 +125,7 @@ come from its declaration, checked against the struct type's field count and eac
 until the emitter writes field names under `--names` (step 2); and the dynamic mask
 instrument is not in the tree.
 
-One release is made by hand ahead of the registry. The elaboration's working state (`ElabWork`:
+One release is made by hand ahead of the registry, a chosen deviation from the registry invariant above; it moves into the registry when FNREP's decision reads a delivered-place fact. The elaboration's working state (`ElabWork`:
 the place classes, their declaration index, the inert-type memo and the parameters' hands) is
 released in `buildCodePayload` before the prebuild (`compiler/emit_elab.vl:elabWorkRelease`),
 behind one accessor that traps once released. The payload's two readers of it read banks taken at
