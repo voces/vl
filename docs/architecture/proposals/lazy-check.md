@@ -176,7 +176,7 @@ store their members. A member copy's re-check folds the tests it decides (`inst_
    every call is instanced has no template slot.
 
 A template hole keeps its `toString` call and is instanced like any other call. The chain's
-in-place integer arm (`tplIntHoleArg`) stays, because it reaches `toStringInto`'s writer, not
+in-place integer arm (`tplIntHoleArg`) stays, because it reaches `toStringI64Into`, the in-place writer, not
 `toString`.
 
 **Chosen limits.**
