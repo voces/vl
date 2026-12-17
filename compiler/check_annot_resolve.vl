@@ -1462,6 +1462,25 @@ export function fvaRefuse(at: i32, srcTy: i32, dstTy: i32, why: string) {
 }
 // ── member `o.field` ───────────────────────────────────────────────────────
 
+// The one member of a union operand a container test of `chkTy` fits in part, -1 when the
+// members beside it (save `null`) are not all apart from `chkTy`, or none or two fit in part.
+function contentFitArmOf(objTy: i32, chkTy: i32): i32 {
+  const ms: i32[] = []
+  flattenVariantsInto(objTy, ms)
+  let arm = -1
+  for m in ms {
+    if m == TY_NULL { continue }
+    const f = tyTestMemberFit(m, chkTy)
+    if f == TT_PARTLY {
+      if arm >= 0 { return -1 }
+      arm = m
+    } else if f != TT_NONE {
+      return -1
+    }
+  }
+  return arm
+}
+
 // `x is C` over a map `{[K]: V1}` tested against `{[K]: V2}`, or a list tested against a list
 // whose element its elements partly fit: decided by the contents at runtime, true when every
 // value fits (N2.2). Builds the loop for the caller to check and bank on the test `ix`; -1 when the
@@ -1476,10 +1495,17 @@ export function contentFitBuild(
   if objTy < 0 || chkTy < 0 || tyHasTyVar(objTy) || tyHasTyVar(chkTy) {
     return -1
   }
-  // A null operand fits no container test, so the loop runs only on a value.
-  const inner = nonNullTy(objTy)
+  // A null operand fits no container test, so the loop runs only on a value. A union holding
+  // another non-null kind is read through its one container member, the rest fitting nothing.
+  let inner = nonNullTy(objTy)
   if inner < 0 || inner >= T.tys.length { return -1 }
-  const nullable = inner != objTy
+  let arm = -1
+  if tyAt(inner) is TyUnion {
+    arm = contentFitArmOf(objTy, chkTy)
+    if arm < 0 { return -1 }
+    inner = arm
+  }
+  const nullable = arm < 0 && inner != objTy
   const oe = tyArrayElemIx(inner)
   const ce = tyArrayElemIx(chkTy)
   // A list whose elements partly fit is read element by element, unless its leaf is a literal
@@ -1514,12 +1540,23 @@ export function contentFitBuild(
     "let",
     "$mo" + i32ToStr(ix),
     TY_BOOL,
-    if nullable { luNonNull(recv, site, pos) } else { mkBool(1, pos) },
+    if arm >= 0 {
+      luTyTest(luRef(recv, site, pos), arm, site, pos)
+    } else if nullable {
+      luNonNull(recv, site, pos)
+    } else {
+      mkBool(1, pos)
+    },
     site,
     pos,
   )
-  const iter = if isList { luRef(recv, site, pos) } else { luAt(
-    mkCall(luAt(mkMember(luRef(recv, site, pos), "values", pos), site), [], pos),
+  const own = if arm >= 0 {
+    luDecl("const", "$ma" + i32ToStr(ix), arm, luRef(recv, site, pos), site, pos)
+  } else {
+    recv
+  }
+  const iter = if isList { luRef(own, site, pos) } else { luAt(
+    mkCall(luAt(mkMember(luRef(own, site, pos), "values", pos), site), [], pos),
     site,
   ) }
   const loop = luAt(mkForIn("$mv" + i32ToStr(ix), "", iter, -1, "", pos), site)
@@ -1547,7 +1584,22 @@ export function contentFitBuild(
   const stmts: i32[] = []
   stmts.push(recv)
   stmts.push(ok)
-  stmts.push(if nullable { luIfNonNull(recv, loop, site, pos) } else { loop })
+  if arm >= 0 {
+    const armStmts: i32[] = []
+    armStmts.push(own)
+    armStmts.push(loop)
+    stmts.push(luAt(
+      mkIf(
+        luTyTest(luRef(recv, site, pos), arm, site, pos),
+        luAt(mkBlock(armStmts, pos), site),
+        -1,
+        pos,
+      ),
+      site,
+    ))
+  } else {
+    stmts.push(if nullable { luIfNonNull(recv, loop, site, pos) } else { loop })
+  }
   stmts.push(luRef(ok, site, pos))
   return luValueNode(site, stmts, pos)
 }
