@@ -229,6 +229,31 @@ print(f("s")) // refused: operator '+' is not defined for string and i32 (the bo
 > each call's own type. The refusal is the one the argument earns at the call, stating expected
 > and got, so it reports the disagreement found rather than teaching the feature.
 
+Explicit type arguments may follow any callee whose type is a generic function's: a name, a
+member, an element, a call's result or a parenthesised value. They fix that function's type
+parameters, in its declared order, as inference would have. A callee whose type is a concrete
+function, or a built-in method, is refused, naming that it is not generic.
+
+```vl
+function id<T>(x: T): T { return x }
+function mk() { return id }
+const r = { f: id }
+const fs = [id]
+print(r.f<f64>(3) / 2.0) // prints 1.5
+print(fs[0]<string>("s")) // prints s
+print(mk()<f64>(5) / 2.0) // prints 2.5
+```
+
+```vl
+const inc = (x: i32) => x + 1
+print(inc<i32>(3)) // refused: `inc` is not generic, so it takes no type arguments
+```
+
+> Why: the type arguments belong to the callee's type, not its spelling, so every place that
+> holds a generic function takes them. TypeScript's `obj.m<T>()` and Rust's `x.m::<T>()` take
+> them after any callee expression. The rule only admits calls that used to be refused, so no
+> running program changes.
+
 <a id="t9-2"></a>**T9.2** A bound `<T: { n: i32 }>` admits only a type with a stored field `n: i32`.
 
 ```vl
