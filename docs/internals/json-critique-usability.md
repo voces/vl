@@ -22,6 +22,7 @@ believing a disagreement.
 **RUNS.** `svc` · `8080` · `2` · `a` · `1.5` · `true` · `true` · `false`
 
 ```vl
+import { stdout } from "std:io"
 type Json = null | boolean | f64 | string | Json[] | { [string]: Json }
 
 // build: {"name":"svc","port":8080,"tags":["a","b"],"limits":{"cpu":1.5,"mem":null}}
@@ -41,10 +42,10 @@ const root: Json = cfg
 // read it back
 if root is { [string]: Json } {
   const name = root["name"]
-  if name is string { print(name) }
+  if name is string { stdout.writeLine(name) }
 
   const port = root["port"]
-  if port is f64 { print(port as i32) }
+  if port is f64 { stdout.writeLine(port as i32) }
 
   const tv = root["tags"]
   if tv is Json[] {
@@ -55,18 +56,18 @@ if root is { [string]: Json } {
       if t is string { out.push(t) }
       i = i + 1
     }
-    print(out.length)
-    print(out[0])
+    stdout.writeLine(out.length)
+    stdout.writeLine(out[0])
   }
 
   const lim = root["limits"]
   if lim is { [string]: Json } {
     const cpu = lim["cpu"]
-    if cpu is f64 { print(cpu) }
-    print(lim.has("mem"))     // true  — present
+    if cpu is f64 { stdout.writeLine(cpu) }
+    stdout.writeLine(lim.has("mem"))     // true  — present
     const mem = lim["mem"]
-    print(mem == null)        // true  — and null
-    print(lim.has("disk"))    // false — missing
+    stdout.writeLine(mem == null)        // true  — and null
+    stdout.writeLine(lim.has("disk"))    // false — missing
   }
 }
 ```
@@ -209,6 +210,7 @@ different spellings of it existing.
 **RUNS.** `svc` · `8080` · `2` · `a` · `1.5` · `true` · `true` · `true`
 
 ```vl
+import { stdout } from "std:io"
 function get(self: Json, key: string): Json {
   if self is { [string]: Json } {
     const v = self[key]
@@ -230,17 +232,17 @@ function at(self: Json, index: i32): Json {
 // … the same `type Json` and the same built tree as P1 …
 
 const name = root.get("name")
-if name is string { print(name) }
+if name is string { stdout.writeLine(name) }
 const port = root.get("port")
-if port is f64 { print(port as i32) }
+if port is f64 { stdout.writeLine(port as i32) }
 const tv = root.get("tags")
 if tv is Json[] { /* … P1's 9-line loop, unchanged: the helpers do not touch it … */ }
 const cpu = root.get("limits").get("cpu")   // 2 lines where P1 needed 4
-if cpu is f64 { print(cpu) }
-print(root.get("limits").get("mem") == null)    // true
-print(root.get("limits").get("disk") == null)   // true — the distinction is GONE
+if cpu is f64 { stdout.writeLine(cpu) }
+stdout.writeLine(root.get("limits").get("mem") == null)    // true
+stdout.writeLine(root.get("limits").get("disk") == null)   // true — the distinction is GONE
 const t1 = root.get("tags").at(1)
-if t1 is string { print(t1 == "b") }        // `t1 == "b"` direct is an emit refusal (F4)
+if t1 is string { stdout.writeLine(t1 == "b") }        // `t1 == "b"` direct is an emit refusal (F4)
 ```
 
 **The helpers build, chain three deep, and cost 16 one-time library lines.** They cannot be

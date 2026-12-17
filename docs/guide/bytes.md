@@ -5,12 +5,13 @@ and `std:bytes` has eight reads that take an integer out of one. It also has `ze
 which makes a zeroed `u8[]` to fill, and hex encoding.
 
 ```vl
+import { stdout } from "std:io"
 import { i32le, u16le } from "std:bytes"
 
 // A made-up header: a 2-byte version, then a 4-byte count, both low byte first.
 const b: u8[] = [3, 0, 0x10, 0x27, 0, 0]
-print(b.u16le(0)) // prints 3
-print(b.i32le(2)) // prints 10000
+stdout.writeLine(b.u16le(0)) // prints 3
+stdout.writeLine(b.i32le(2)) // prints 10000
 ```
 
 Each read takes the list first, so you can call it as a method: `b.u16le(0)`. A method call
@@ -21,13 +22,14 @@ list.
 first so that it runs on its own:
 
 ```vl
+import { stdout } from "std:io"
 import { u16le } from "std:bytes"
 import { IoError, ensureDir, readFile, removeTree, writeFile } from "std:fs"
 
 ensureDir("bytes-demo")
 writeFile("bytes-demo/v.bin", [0x34, 0x12])
 const b = readFile("bytes-demo/v.bin")
-if b is IoError { print(b.msg) } else { print(b.u16le(0)) } // prints 4660
+if b is IoError { stdout.writeLine(b.msg) } else { stdout.writeLine(b.u16le(0)) } // prints 4660
 removeTree("bytes-demo")
 ```
 
@@ -61,13 +63,14 @@ Two bytes fit in an `i32` two ways, unsigned (0 to 65535) or signed (−32768 to
 returns the whole bit pattern. A word at or above 2^31 therefore reads as a negative number:
 
 ```vl
+import { stdout } from "std:io"
 import { i16le, i32le, u16le } from "std:bytes"
 
 const b: u8[] = [0xFF, 0xFF, 0xFF, 0xFF]
-print(b.u16le(0)) // prints 65535
-print(b.i16le(0)) // prints -1
-print(b.i32le(0)) // prints -1
-print((b.i32le(0) as i64) & 0xffffffff) // prints 4294967295
+stdout.writeLine(b.u16le(0)) // prints 65535
+stdout.writeLine(b.i16le(0)) // prints -1
+stdout.writeLine(b.i32le(0)) // prints -1
+stdout.writeLine((b.i32le(0) as i64) & 0xffffffff) // prints 4294967295
 ```
 
 The last line is how to read a 32-bit field as an unsigned number, such as a file offset, a size
@@ -75,11 +78,12 @@ or an address. **Widen first, then mask.** The order matters, and getting it wro
 error:
 
 ```vl
+import { stdout } from "std:io"
 import { i32le } from "std:bytes"
 
 const b: u8[] = [0xFF, 0xFF, 0xFF, 0xFF]
-print(b.i32le(0) & 0xffffffff) // prints -1
-print((b.i32le(0) as i64) & 0xffffffff) // prints 4294967295
+stdout.writeLine(b.i32le(0) & 0xffffffff) // prints -1
+stdout.writeLine((b.i32le(0) as i64) & 0xffffffff) // prints 4294967295
 ```
 
 At `i32`, `0xffffffff` is all ones, so masking an `i32` with it changes nothing. The mask only
@@ -95,14 +99,15 @@ There is no `f32le` or `f64le`. Read the bits as an integer, then turn them into
 `f32fromBits` or `f64fromBits` (built in, no import):
 
 ```vl
+import { stdout } from "std:io"
 import { f32fromBits, f64fromBits } from "std:math"
 import { i32le, i64le } from "std:bytes"
 
 const b: u8[] = [
   0x00, 0x00, 0x80, 0x3F, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF0, 0x3F,
 ]
-print(f32fromBits(b.i32le(0))) // prints 1
-print(f64fromBits(b.i64le(4))) // prints 1
+stdout.writeLine(f32fromBits(b.i32le(0))) // prints 1
+stdout.writeLine(f64fromBits(b.i64le(4))) // prints 1
 ```
 
 `f32bits` and `f64bits` go the other way. None of the four changes a bit; they only change the
@@ -113,10 +118,11 @@ type the same 32 or 64 bits are read as.
 An offset that runs off either end of the list, past the last byte or below 0, traps:
 
 ```vl
+import { stdout } from "std:io"
 import { i32le } from "std:bytes"
 
 const b: u8[] = [1, 2, 3]
-print(b.i32le(0)) // traps
+stdout.writeLine(b.i32le(0)) // traps
 ```
 
 The message is `wasm trap: out of bounds array access`. A short read never answers `0`, because
@@ -129,10 +135,11 @@ There is no 8-bit read, because indexing already is one. A `u8[]` element reads 
 an unsigned byte needs no function. For a signed byte, shift left by 24 and back:
 
 ```vl
+import { stdout } from "std:io"
 const b: u8[] = [0xFF, 0x80, 0x7F]
-print(b[0]) // prints 255
-print((b[0] << 24) >> 24) // prints -1
-print((b[1] << 24) >> 24) // prints -128
+stdout.writeLine(b[0]) // prints 255
+stdout.writeLine((b[0] << 24) >> 24) // prints -1
+stdout.writeLine((b[1] << 24) >> 24) // prints -128
 ```
 
 ## Hex
@@ -143,13 +150,14 @@ a hex digit (a `0x` prefix or a space included). `encodeHexI32` and `encodeHexI6
 number's bit pattern as 8 or 16 digits.
 
 ```vl
+import { stdout } from "std:io"
 import { HexError, decodeHex, encodeHex, encodeHexI32 } from "std:bytes"
 
 const b: u8[] = [1, 171, 255]
-print(b.encodeHex()) // prints 01abff
-print(encodeHexI32(-1)) // prints ffffffff
+stdout.writeLine(b.encodeHex()) // prints 01abff
+stdout.writeLine(encodeHexI32(-1)) // prints ffffffff
 const d = decodeHex("0x1")
-if d is HexError { print(d.kind) } else { print(d.length) } // prints character
+if d is HexError { stdout.writeLine(d.kind) } else { stdout.writeLine(d.length) } // prints character
 ```
 
 ## What is not here

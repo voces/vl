@@ -530,6 +530,7 @@ Nothing about this is a compiler feature — it is three shipped features compos
 costs zero bytes over the hand-written spelling.**
 
 ```vl
+import { stdout } from "std:io"
 flat type TValue = { value: i64, tt: i32, pad: i32 }
 
 type RowAddr = new i32                        // the row ADDRESS, branded
@@ -542,7 +543,7 @@ function tt(self: RowAddr)            { return __load_i32__((self as i32) + TVal
 function setTt(self: RowAddr, v: i32) { __store_i32__((self as i32) + TValue.tt, v) }
 
 st[3].setTt(7)
-print(st[3].tt())        // an ADD, then an i32.load
+stdout.writeLine(st[3].tt())        // an ADD, then an i32.load
 ```
 
 Three shipped things compose, and each supplies exactly one piece:
@@ -619,9 +620,10 @@ bare `i32` address plus a per-container `slotAt` also get N+M, and they are expr
 *no* new features at all — no brand, no bracket, nothing from B14 or P1.5:
 
 ```vl
+import { stdout } from "std:io"
 function slotAt(self: Stack, i: i32): i32 { return self.base + i * TValue.size }
 function tt(addr: i32): i32 { return __load_i32__(addr + TValue.tt) }
-print(tt(slotAt(st, i)))
+stdout.writeLine(tt(slotAt(st, i)))
 ```
 
 So the fused pattern's marginal contribution over the *strongest* control is exactly two
@@ -715,9 +717,10 @@ Both were witnessed against the unmodified master compiler.
 the emitter.** `vl check` exits 0; `vl build` exits 1.
 
 ```vl
+import { stdout } from "std:io"
 function bump(x: i32, by: i32): i32 { return x + by }
 const a = 5
-print(a.bump(3))
+stdout.writeLine(a.bump(3))
 // vl check → "Checked 1 file, no errors."      rc 0
 // vl build → "emitProgram: callee is not a function name"   rc 1
 ```
@@ -902,13 +905,14 @@ binds `A` structurally in the checker and `R` nominally in the monomorphizer —
 by the layer that can actually see it.**
 
 ```vl
+import { stdout } from "std:io"
 type Rows<R, A> = { base: i32, count: i32, brand: A }
 function "[]"<R, A>(self: Rows<R, A>, i: i32): A { return self.base + i * R.size }
 
 const st: Rows<TValue, TVAddr>  = { base: 1024, count: 4, brand: 0 }
 const nd: Rows<Node, NodeAddr>  = { base: 2048, count: 4, brand: 0 }
-print(tt(st[1]))          // 42
-print(tt(nd[1]))          // argument 1: expected TVAddr, got NodeAddr
+stdout.writeLine(tt(st[1]))          // 42
+stdout.writeLine(tt(nd[1]))          // argument 1: expected TVAddr, got NodeAddr
 ```
 
 §10's shape, whole: one container, one operator, every flat record, and addresses the checker

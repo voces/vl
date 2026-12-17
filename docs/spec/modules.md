@@ -19,10 +19,11 @@ Two modules may each declare a private name, and the two do not collide.
 function helper(): i32 { return 1 }
 export function one(): i32 { return helper() }
 // file: main.vl
+import { stdout } from "std:io"
 import { one } from "./a"
 
 function helper(): i32 { return 10 }
-print(one() + helper()) // prints 11
+stdout.writeLine(one() + helper()) // prints 11
 ```
 
 <a id="m1-2"></a>**M1.2** Visibility has two levels: exported or private. There is no level between them.
@@ -42,11 +43,12 @@ export type Pt = { x: i32, y: i32 }
 export function sum(p: Pt): i32 { return p.x + p.y }
 export function first<T>(xs: T[]): T { return xs[0] }
 // file: main.vl
+import { stdout } from "std:io"
 import { Pt, first, sum } from "./geo"
 
 const p: Pt = { x: 3, y: 4 }
-print(sum(p)) // prints 7
-print(first(["a", "b"])) // prints a
+stdout.writeLine(sum(p)) // prints 7
+stdout.writeLine(first(["a", "b"])) // prints a
 ```
 
 > Why: A module's public surface is the declarations marked `export`, so it can be found by
@@ -65,11 +67,12 @@ binding as it is at the moment of the read, so a write the exporter makes to an 
 export let count = 0
 export function bump() { return count = count + 1 }
 // file: main.vl
+import { stdout } from "std:io"
 import { bump, count } from "./c"
 
 bump()
 bump()
-print(count) // prints 2
+stdout.writeLine(count) // prints 2
 ```
 
 <a id="m2-3"></a>**M2.3** An imported `const` is read-only in the importing module. An imported `let` may
@@ -91,20 +94,22 @@ K = 5 // refused: cannot reassign `const` K
 export let count = 0
 export function get(): i32 { return count }
 // file: main.vl
+import { stdout } from "std:io"
 import { count, get } from "./c"
 
 count = 5
-print(get()) // prints 5
+stdout.writeLine(get()) // prints 5
 ```
 
 ```vl
 // file: c.vl
 export const cfg = { n: 1 }
 // file: main.vl
+import { stdout } from "std:io"
 import { cfg } from "./c"
 
 cfg.n = 9
-print(cfg.n) // prints 9
+stdout.writeLine(cfg.n) // prints 9
 ```
 
 > Why: Exports are live references, as JavaScript's live bindings are, and modules routinely
@@ -120,9 +125,10 @@ write the type's name.
 type Secret = { v: i32 }
 export function make(): Secret { return { v: 4 } }
 // file: main.vl
+import { stdout } from "std:io"
 import { make } from "./r"
 
-print(make().v) // prints 4
+stdout.writeLine(make().v) // prints 4
 ```
 
 <a id="m2-5"></a>**M2.5** The entry module's exports are also the exports of the built wasm module. An
@@ -170,9 +176,10 @@ module. The name `a` is then not bound there.
 // file: geo.vl
 export function area(): i32 { return 6 }
 // file: main.vl
+import { stdout } from "std:io"
 import { area as size } from "./geo"
 
-print(size()) // prints 6
+stdout.writeLine(size()) // prints 6
 ```
 
 <a id="m3-3"></a>**M3.3** A specifier is one of:
@@ -193,9 +200,10 @@ import { A } from "../lib/a"
 
 export const B = A + 1
 // file: main.vl
+import { stdout } from "std:io"
 import { B } from "./sub/b"
 
-print(B) // prints 3
+stdout.writeLine(B) // prints 3
 ```
 
 ```vl
@@ -214,9 +222,10 @@ import { f } from "/abs/x" // refused: an absolute path is not an import specifi
 ```
 
 ```vl
+import { stdout } from "std:io"
 import { __sqrt__ } from "vl:intrinsics"
 
-print(__sqrt__(9.0)) // prints 3
+stdout.writeLine(__sqrt__(9.0)) // prints 3
 ```
 
 ```vl
@@ -239,9 +248,10 @@ This is Go's and Kotlin's placement; JavaScript, Python and Rust accept an impor
 // file: c.vl
 export function f(): i32 { return 3 }
 // file: main.vl
+import { stdout } from "std:io"
 import { f } from "./c"
 
-print(f()) // prints 3
+stdout.writeLine(f()) // prints 3
 ```
 
 ```vl layout
@@ -264,11 +274,13 @@ module ([M6.1](#m6-1)).
 
 ```vl
 // file: c.vl
-print("c ran")
+import { stdout } from "std:io"
+stdout.writeLine("c ran")
 // file: main.vl
+import { stdout } from "std:io"
 import {} from "./c"
 
-print("main")
+stdout.writeLine("main")
 // prints c ran, main
 ```
 
@@ -279,10 +291,11 @@ is reported with a warning, and the program runs.
 // file: a.vl
 export function area(): i32 { return 6 }
 // file: main.vl
+import { stdout } from "std:io"
 import { area } from "./a"
 import { area } from "./a" // warns: Duplicate import `area` from "./a" (remove one)
 
-print(area()) // prints 6
+stdout.writeLine(area()) // prints 6
 ```
 
 <a id="m3-7"></a>**M3.7** A module's root is the nearest directory, starting at the module file's
@@ -302,9 +315,10 @@ specifier is one module, run once ([M6.1](#m6-1)).
 // file: lib/geo.vl
 export function area(): i32 { return 6 }
 // file: tools/deep/main.vl
+import { stdout } from "std:io"
 import { area } from "root:lib/geo"
 
-print(area()) // prints 6
+stdout.writeLine(area()) // prints 6
 ```
 
 ```vl
@@ -335,9 +349,10 @@ export { f, f as g } from "./m2"
 
 export function h(): i32 { return f() + 1 }
 // file: main.vl
+import { stdout } from "std:io"
 import { g, h } from "./m1"
 
-print(g() + h()) // prints 7
+stdout.writeLine(g() + h()) // prints 7
 ```
 
 > Why: Binding the re-exported name locally lets one line both use and publish a name, as
@@ -412,20 +427,22 @@ export function area(): i32 { return 6 }
 // file: b.vl
 export function area(): i32 { return 7 }
 // file: main.vl
+import { stdout } from "std:io"
 import { area } from "./a"
 import { area as areaB } from "./b"
 
-print(area() + areaB()) // prints 13
+stdout.writeLine(area() + areaB()) // prints 13
 ```
 
 ```vl
 // file: a.vl
 export function area(): i32 { return 6 }
 // file: main.vl
+import { stdout } from "std:io"
 import { area as areaA } from "./a"
 
 function area(): i32 { return 1 }
-print(area() + areaA()) // prints 7
+stdout.writeLine(area() + areaA()) // prints 7
 ```
 
 > Why: A name bound to two different declarations has no single meaning. The test is on the
@@ -447,12 +464,13 @@ own. A method call on a union receiver whose members reach different candidates 
 door is one-way: overlapping unions again would refuse `show` beside `show(self: P)` below.
 
 ```vl
+import { stdout } from "std:io"
 type P = { n: i32 }
 function show(self: P): string { return "P" }
 function show(self: i32 | boolean): string { return "nb" }
 const p: P = { n: 1 }
-print(p.show()) // prints P
-print((3).show()) // prints nb
+stdout.writeLine(p.show()) // prints P
+stdout.writeLine((3).show()) // prints nb
 ```
 
 ```vl
@@ -466,11 +484,12 @@ export function size(self: string): i32 { return self.length }
 // file: l.vl
 export function size(self: i32[]): i32 { return self.length * 100 }
 // file: main.vl
+import { stdout } from "std:io"
 import { size } from "./s"
 import { size } from "./l"
 
-print("abc".size()) // prints 3
-print([1, 2].size()) // prints 200
+stdout.writeLine("abc".size()) // prints 3
+stdout.writeLine([1, 2].size()) // prints 200
 ```
 
 > Why: Std modules such as `std:str` and `std:array` need the same method names for different
@@ -486,13 +505,14 @@ outer binding.
 // file: a.vl
 export function area(): i32 { return 6 }
 // file: main.vl
+import { stdout } from "std:io"
 import { area } from "./a" // warns: Unused import `area` (remove it)
 
 function f(): i32 {
   const area = 5
   return area
 }
-print(f()) // prints 5
+stdout.writeLine(f()) // prints 5
 ```
 
 <a id="m5-3"></a>**M5.3** There is no prelude. A name is visible in a module only if the module declares
@@ -540,25 +560,29 @@ Each move refuses a program that calls the name without the new import, so each 
 refusal naming the import to add.
 
 ```vl
+import { stdout } from "std:io"
 import { divU, popcnt, sqrt } from "std:math"
 
-print(sqrt(9.0)) // prints 3
-print(popcnt(7)) // prints 3
-print(divU(-2, 2)) // prints 2147483647
+stdout.writeLine(sqrt(9.0)) // prints 3
+stdout.writeLine(popcnt(7)) // prints 3
+stdout.writeLine(divU(-2, 2)) // prints 2147483647
 ```
 
 ```vl
-print(sqrt(9.0)) // refused: undeclared identifier 'sqrt' — `sqrt` is exported by "std:math"; add `import { sqrt } from "std:math"`
+import { stdout } from "std:io"
+stdout.writeLine(sqrt(9.0)) // refused: undeclared identifier 'sqrt' — `sqrt` is exported by "std:math"; add `import { sqrt } from "std:math"`
 ```
 
 ```vl
-print(trim(" a ")) // refused: undeclared identifier 'trim' — `trim` is exported by "std:str"; add `import { trim } from "std:str"`
+import { stdout } from "std:io"
+stdout.writeLine(trim(" a ")) // refused: undeclared identifier 'trim' — `trim` is exported by "std:str"; add `import { trim } from "std:str"`
 ```
 
 ```vl
+import { stdout } from "std:io"
 import { trim } from "std:str"
 
-print(trim(" a ")) // prints a
+stdout.writeLine(trim(" a ")) // prints a
 ```
 
 > Why: `std:str` and `std:array` collide on several names, so a prelude would need type-directed
@@ -606,9 +630,10 @@ print(a.x + f()) // prints 108
 ```
 
 ```vl
+import { stdout } from "std:io"
 const i32 = 3
 const y: i32 = 4
-print(i32 + y) // prints 7
+stdout.writeLine(i32 + y) // prints 7
 ```
 
 ```vl
@@ -646,18 +671,21 @@ free call keeps its import, as the refused example shows.
 export type P = { x: i32 }
 export function twice(self: P): i32 { return self.x * 2 }
 // file: main.vl
+import { stdout } from "std:io"
 import { P } from "./geo"
 
 const p: P = { x: 3 }
-print(p.twice()) // prints 6
+stdout.writeLine(p.twice()) // prints 6
 ```
 
 ```vl
-print(" a ".trim()) // prints a
+import { stdout } from "std:io"
+stdout.writeLine(" a ".trim()) // prints a
 ```
 
 ```vl
-print(trim(" a ")) // refused: undeclared identifier 'trim' — `trim` is exported by "std:str"; add `import { trim } from "std:str"`
+import { stdout } from "std:io"
+stdout.writeLine(trim(" a ")) // refused: undeclared identifier 'trim' — `trim` is exported by "std:str"; add `import { trim } from "std:str"`
 ```
 
 > Why: Any other implicit source would make callable a name the reader cannot find in the file,
@@ -678,43 +706,51 @@ module would skip that module's top-level code.
 
 ```vl
 // file: y.vl
+import { stdout } from "std:io"
 export function fy(): i32 { return 1 }
-print("y")
+stdout.writeLine("y")
 // file: x.vl
+import { stdout } from "std:io"
 export function fx(): i32 { return 2 }
-print("x")
+stdout.writeLine("x")
 // file: main.vl
+import { stdout } from "std:io"
 import { fy } from "./y"
 import { fx } from "./x"
 
-print("main")
+stdout.writeLine("main")
 // prints y, x, main
 ```
 
 ```vl
 // file: a.vl
+import { stdout } from "std:io"
 export let n = 1
-print("a")
+stdout.writeLine("a")
 // file: b.vl
+import { stdout } from "std:io"
 import { n } from "./a"
 
 export const m = n + 1
-print("b")
+stdout.writeLine("b")
 // file: main.vl
+import { stdout } from "std:io"
 import { m } from "./b"
 
-print(m)
+stdout.writeLine(m)
 // prints a, b, 2
 ```
 
 ```vl
 // file: a.vl
-print("a runs")
+import { stdout } from "std:io"
+stdout.writeLine("a runs")
 export function f(): i32 { return 1 }
 // file: main.vl
+import { stdout } from "std:io"
 import { f } from "./a" // warns: Unused import `f`
 
-print("main")
+stdout.writeLine("main")
 // prints a runs, main
 ```
 
@@ -748,12 +784,13 @@ export function isEven(n: i32): boolean {
 }
 // file: main.vl
 // diverges: D18542
+import { stdout } from "std:io"
 import { isEven } from "./a"
 
 export function isOdd(n: i32): boolean {
   return if n == 0 { false } else { isEven(n - 1) }
 }
-print(isEven(10)) // prints true
+stdout.writeLine(isEven(10)) // prints true
 ```
 
 ```vl
@@ -763,10 +800,11 @@ import { base } from "./main"
 export const k = base + 1 // refused: a top-level initializer reads `base` across an import cycle
 // file: main.vl
 // diverges: D18542
+import { stdout } from "std:io"
 import { k } from "./a"
 
 export const base = [1].length
-print(k)
+stdout.writeLine(k)
 ```
 
 > Status: every import cycle is refused today, "Import cycle detected", at the import that closes
@@ -787,9 +825,10 @@ need. The door is one-way: reading an export through its importers again later w
 export let origin = { x: 1, y: 2 }
 export function half() { return origin.x / 2 } // () => i32, from lib.vl alone
 // file: main.vl
+import { stdout } from "std:io"
 import { half } from "./lib"
 
-print(half()) // prints 0
+stdout.writeLine(half()) // prints 0
 ```
 
 > Status: not built (ROADMAP.md, L2). An importer's use still types an export: if `main.vl` also

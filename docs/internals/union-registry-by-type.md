@@ -527,30 +527,33 @@ Left, measured:
 `t43.vl` / `t43d.vl`: the site-43 rep pair (`print(f(a))` prints `3` at both).
 
 ```vl
+import { stdout } from "std:io"
 type A = {x: i32}
 type B = {x: i32}
 function f(v: A | B): i32 { return v.x }     // t43d.vl: f(v: A), const a: A
 const a: A | B = {x: 3}
-print(f(a))
+stdout.writeLine(f(a))
 ```
 
 `lit2.vl`: the literal-union arm at both spellings (prints `false` three times).
 
 ```vl
+import { stdout } from "std:io"
 type K = "a" | "b"
 type L = "c" | "d" | "x"
 function H<A, B>(a: A, _b: B): A | B { return a }
 function Hd(a: K | L | null, _b: string): K | L | null | string { return a }
 function Kd(a: K | L | null): K | L | null { return a }
 const kl: K | L | null = "d"
-print(H(kl, "q") == null)
-print(Hd(kl, "q") == null)
-print(Kd(kl) == null)
+stdout.writeLine(H(kl, "q") == null)
+stdout.writeLine(Hd(kl, "q") == null)
+stdout.writeLine(Kd(kl) == null)
 ```
 
 `ord.vl`: member order (prints `B`, `B`, `3`, `B`).
 
 ```vl
+import { stdout } from "std:io"
 type A = { a: i32 }
 type B = { b: string }
 function f(v: A | B): string {
@@ -563,13 +566,13 @@ function g(v: B | A): string {
 }
 const x: A | B = { b: "s" }
 const y: B | A = x
-print(f(y))
-print(g(x))
+stdout.writeLine(f(y))
+stdout.writeLine(g(x))
 const n1: boolean | null | i32 = 3
 const n2: boolean | i32 | null = n1
-print(n2)
+stdout.writeLine(n2 ?? "null")
 const lst: (B | A)[] = [x, y]
-print(f(lst[0]))
+stdout.writeLine(f(lst[0]))
 ```
 
 `nullpos.vl`: one nullable value union in two orders of `null`, delivered into each other (prints
@@ -577,6 +580,7 @@ print(f(lst[0]))
 
 ```vl
 // Two orders of one nullable value union in one program, delivered into each other.
+import { stdout } from "std:io"
 function mk(k: i32): boolean | null | i32 {
   if k == 0 { return true }
   if k == 1 { return 7 }
@@ -584,7 +588,7 @@ function mk(k: i32): boolean | null | i32 {
 }
 function take(v: boolean | i32 | null): string {
   if v is i32 {
-    print(v)
+    stdout.writeLine(v)
     return "i"
   }
   if v is boolean { return "b" }
@@ -593,22 +597,22 @@ function take(v: boolean | i32 | null): string {
 function back(v: boolean | i32 | null): boolean | null | i32 { return v }
 const xs: (boolean | null | i32)[] = [mk(0), mk(1), mk(2)]
 for x in xs {
-  print(take(x))
+  stdout.writeLine(take(x))
   const y = back(x)
-  print(y == null)
-  print(take(y))
+  stdout.writeLine(y == null)
+  stdout.writeLine(take(y))
 }
 const a: null | i32 | f64 = 2.5
 const b: i32 | f64 | null = a
-if b is f64 { print(b) }
+if b is f64 { stdout.writeLine(b) }
 const c: i32 | null | f64 = null
 const d: f64 | i32 | null = c
-print(d == null)
+stdout.writeLine(d == null)
 const e: i32 | f64 | null = 3
 const f: null | f64 | i32 = e
-if f is i32 { print(f + 1) }
-print(F(0, true, 4))
-print(F(2, true, 4) == null)
+if f is i32 { stdout.writeLine(f + 1) }
+stdout.writeLine(F(0, true, 4) ?? "null")
+stdout.writeLine(F(2, true, 4) == null)
 function F<A, B>(k: i32, a: A, b: B): (A | null) | B {
   if k == 0 { return a }
   if k == 1 { return b }

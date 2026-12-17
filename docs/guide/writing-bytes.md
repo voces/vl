@@ -14,6 +14,7 @@ the sign bit (see [operators](operators.md#unsigned-shift--logical-shift-right-)
 
 ```vl
 // Little-endian words and floats: the byte order of glTF and most GPU formats.
+import { stdout } from "std:io"
 import { f32bits } from "std:math"
 
 function put32le(out: u8[], v: i32) {
@@ -26,7 +27,7 @@ function putF32le(out: u8[], x: f64) { put32le(out, f32bits(x as f32)) }
 
 const verts: u8[] = []
 for p in [0.0, 1.5, -2.25] { putF32le(verts, p) }
-print(verts.length) // prints 12
+stdout.writeLine(verts.length) // prints 12
 ```
 
 `f32bits` and `f64bits` (built in, no import) give a float's bit pattern as an `i32` or
@@ -53,6 +54,7 @@ PNG needs a CRC-32 checksum per chunk and a zlib stream for the pixels. A zlib s
 hold its data in an uncompressed ("stored") block, so a small image needs no compressor:
 
 ```vl
+import { stdout } from "std:io"
 import { IoError, writeFile } from "std:fs"
 import { encodeUtf8 } from "std:utf8"
 
@@ -126,7 +128,7 @@ chunk(png, "IHDR", ihdr)
 chunk(png, "IDAT", zlibStored(raw))
 chunk(png, "IEND", [])
 const err = writeFile("out.png", png)
-if err is IoError { print(err.msg) } else { print(png.length) }
+if err is IoError { stdout.writeLine(err.msg) } else { stdout.writeLine(png.length) }
 ```
 
 `vl run png.vl` prints `82` and leaves an 82-byte `out.png` that image viewers open. A larger

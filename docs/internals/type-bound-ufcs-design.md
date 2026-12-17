@@ -52,9 +52,10 @@ with the one-liners shown; each is under ten lines.
 value.**
 
 ```vl
+import { stdout } from "std:io"
 import { Buffer } from "std:buffer"
 const b = Buffer(16)
-print(b.length)
+stdout.writeLine(b.length)
 ```
 
 Runs, prints `16`. `Buf` was never imported — `b`'s type rides `Buffer`'s return type. This is
@@ -65,10 +66,11 @@ write an annotation**, never to hold or read from a value.
 imported, even though the compiler already knows exactly which module it lives in.**
 
 ```vl
+import { stdout } from "std:io"
 import { Buffer } from "std:buffer"
 const b = Buffer(16)
 b.storeI32(0, 42)
-print(b.loadI32(0))
+stdout.writeLine(b.loadI32(0))
 ```
 
 `vl check` rc 1:
@@ -94,10 +96,11 @@ export function add(self: Vec2, other: Vec2): Vec2 {
 }
 ```
 ```vl
+import { stdout } from "std:io"
 import { mkVec } from "./vec"
 const v = mkVec(3.0, 4.0)
 const w = mkVec(1.0, 1.0)
-print(v.add(w).x)   // ctor only, no `Vec2` import
+stdout.writeLine(v.add(w).x)   // ctor only, no `Vec2` import
 ```
 
 `v.add(w)` refuses exactly like B2 ("'add' is not imported … exported by \"./vec\""); adding
@@ -116,10 +119,11 @@ export function "+"(self: Vec2b, other: Vec2b): Vec2b {
 }
 ```
 ```vl
+import { stdout } from "std:io"
 import { mkVec2b } from "./vec2"
 const v = mkVec2b(3.0, 4.0)
 const w = mkVec2b(1.0, 1.0)
-print((v + w).x)   // no `"+"` import anywhere
+stdout.writeLine((v + w).x)   // no `"+"` import anywhere
 ```
 
 Runs, prints `2` (3 − 1) — the custom operator fires with **zero import of `"+"`**, for both a
@@ -403,18 +407,19 @@ decompose cleanly.
 
 ```vl
 // today
+import { stdout } from "std:io"
 import { Buffer, loadI32, storeI32, store8, storeBytes, loadBytes, fill } from "std:buffer"
 const b = Buffer(64)
 storeI32(b, 0, 42)
 store8(b, 4, 0xFF)
-print(loadI32(b, 0))
+stdout.writeLine(loadI32(b, 0))
 
 // with this design
 import { Buffer } from "std:buffer"
 const b = Buffer(64)
 b.storeI32(0, 42)
 b.store8(4, 0xFF)
-print(b.loadI32(0))
+stdout.writeLine(b.loadI32(0))
 ```
 
 Both compile to identical wasm (§C changes only *resolution*, never lowering — `ufcsCallTy`'s
@@ -430,9 +435,10 @@ involvement — a second concrete non-SIMD proof of §C in the same file SIMD it
 Today, a typo on an *imported* name gets nothing:
 
 ```vl
+import { stdout } from "std:io"
 import { Buffer, loadI32 } from "std:buffer"
 const b = Buffer(16)
-print(b.loadi32(0))   // typo: lowercase i
+stdout.writeLine(b.loadi32(0))   // typo: lowercase i
 ```
 ```
 no field 'loadi32' on Buf

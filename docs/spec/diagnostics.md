@@ -19,9 +19,10 @@ quotes a refusal without it.
 and no error builds and runs.
 
 ```vl
+import { stdout } from "std:io"
 let a = 4 // info: `a` is never reassigned
 const b: i32 = a * 2 // hint: redundant type annotation
-print(b) // prints 8
+stdout.writeLine(b) // prints 8
 ```
 
 <a id="d1-2"></a>**D1.2** The severities mean:
@@ -64,8 +65,9 @@ const a = (1 // refused: expected `)` but found end of input
 value is an error, not a trap.
 
 ```vl
+import { stdout } from "std:io"
 const a = 0
-print(10 / a) // refused: division by zero in a constant expression
+stdout.writeLine(10 / a) // refused: division by zero in a constant expression
 ```
 
 <a id="d2-4"></a>**D2.4** A program `vl check` accepts with no error builds and runs. A refusal that comes
@@ -89,8 +91,9 @@ prints the report indented under the file's compile failure. `vl fmt` is outside
 reports that it declined to format a file, not the program's errors.
 
 ```vl
+import { stdout } from "std:io"
 const a: i32 = "x" // refused: `a`: expected i32, got "x"
-print(a)
+stdout.writeLine(a)
 ```
 
 `vl build --concise`, `vl run --concise` and `vl check --concise` on this program each print the
@@ -106,16 +109,18 @@ expression, wherever the value is read. A function whose body ends in a statemen
 name, and its callers' errors carry no note.
 
 ```vl
+import { stdout } from "std:io"
 function make(a: i32) {
   const r = { v: a }
   r // warns: this value is discarded; did you mean `return …`?
 }
 const m = make(1) // refused: `make(…)` returns no value (`void`), so it cannot initialize `m` — `make` ends in a value with no `return`
-print(make(2).v) // refused: member access '.v' on non-object void — `make` ends in a value with no `return`
+stdout.writeLine(make(2).v) // refused: member access '.v' on non-object void — `make` ends in a value with no `return`
 ```
 
 ```vl
-function g(a: i32) { print(a) }
+import { stdout } from "std:io"
+function g(a: i32) { stdout.writeLine(a) }
 const x = g(1) // refused: `g(…)` returns no value (`void`), so it cannot initialize `x`
 ```
 
@@ -146,11 +151,13 @@ const k: FileKind = FileKind.Dir // refused: `FileKind` names a type, not a valu
 ```
 
 ```vl
-print(fromCharCode(72)) // refused: undeclared identifier 'fromCharCode' — VL builds a string from code points with `fromCodePoint(c)`
+import { stdout } from "std:io"
+stdout.writeLine(fromCharCode(72)) // refused: undeclared identifier 'fromCharCode' — VL builds a string from code points with `fromCodePoint(c)`
 ```
 
 ```vl
-print('a'.toString()) // refused: `.toString` is read on a char literal — a char literal is its code point
+import { stdout } from "std:io"
+stdout.writeLine('a'.toString()) // refused: `.toString` is read on a char literal — a char literal is its code point
 ```
 
 ```vl
@@ -159,14 +166,16 @@ const a = { x: 1 } as F // refused: `as` supports numeric conversions only; a li
 ```
 
 ```vl
+import { stdout } from "std:io"
 type F = { x: f64 }
 const a: F = { x: 1 }
-print(a.x) // prints 1
+stdout.writeLine(a.x) // prints 1
 ```
 
 ```vl
+import { stdout } from "std:io"
 flat type P = { x: i32 }
-print(P.size)
+stdout.writeLine(P.size)
 ```
 
 > Why: A reader arriving from another language writes its spelling first (an enum's member,
@@ -241,11 +250,12 @@ print(f(2) + g(2.0)) // prints 40
 ```
 
 ```vl
+import { stdout } from "std:io"
 type R = { xs: i32[] }
 const a: R = { xs: [1, 2] }
 const b: R = { xs: [1, 2] }
 const same = a == b // warns: `==` on `R` compares every element of its list field `xs`
-print(same) // prints true
+stdout.writeLine(same) // prints true
 ```
 
 > Why: An `is` test that can never match is a warning, not an error, because element types are
@@ -259,13 +269,14 @@ included, as `dead-test` does. They are not reported at an instance of a generic
 body, where the operand's type comes from its caller ([functions.md §T9.5](functions.md#t9-5)).
 
 ```vl
+import { stdout } from "std:io"
 function f(n: i32 | null): i32 {
   if n == null { return 1 }
   return n ?? 0 // warns: this `??` default is never used
 }
 const x = null
 const y = x ?? 2 // warns: this `??` always takes its default
-print(f(3) + y) // prints 5
+stdout.writeLine(f(3) + y) // prints 5
 ```
 
 > Why: each is dead code, like `dead-test` and `constant-condition`: the operator does nothing
@@ -281,6 +292,7 @@ instead ([E8.2](expressions.md#e8-2)), and like the null-handling findings it is
 instance of a generic or un-annotated body.
 
 ```vl
+import { stdout } from "std:io"
 import { floor } from "std:math"
 
 function cells(x: f64): i32 {
@@ -295,8 +307,8 @@ function shrink(x: f64): i32 {
 }
 function half(x: f64): f64 { return x / 2.0 }
 function halved(x: f64): i32 { return half(x) as! i32 } // no warning: the call carries no fact
-print(cells(64.0) + rounded(40.0) + shrink(8.0) + halved(4.0)) // prints 7
-print(maybe(40.0)) // prints null
+stdout.writeLine(cells(64.0) + rounded(40.0) + shrink(8.0) + halved(4.0)) // prints 7
+stdout.writeLine(maybe(40.0) ?? "null") // prints null
 ```
 
 > Why: VL's integer cast is exact ([E8.1](expressions.md#e8-1)), so a quotient that other languages
@@ -313,6 +325,7 @@ The set of findings may grow. A new finding is never an error, so it never refus
 program that was legal.
 
 ```vl
+import { stdout } from "std:io"
 function f(a: i32) {
   let b = a // info: `b` is never reassigned
   if b > 0 {
@@ -321,18 +334,19 @@ function f(a: i32) {
   }
   return b
 }
-print(f(1)) // prints 2
+stdout.writeLine(f(1)) // prints 2
 ```
 
 <a id="d3-2"></a>**D3.2** A name that starts with `_` is intentionally unused. An unused variable, parameter
 or function so named gets no finding.
 
 ```vl
+import { stdout } from "std:io"
 function f(_x: i32, y: i32) { // warns: Unused parameter `y`
   let _a = 1
   return 0
 }
-print(f(1, 2)) // prints 0
+stdout.writeLine(f(1, 2)) // prints 0
 ```
 
 > Why: The leading `_` already says the binding is unused on purpose; a finding that repeats it
@@ -343,10 +357,11 @@ An annotation that is part of a signature, an exported binding's or a function's
 return, is never reported: it documents the API.
 
 ```vl
+import { stdout } from "std:io"
 export const k: i32 = 1
 const j: i32 = 2 // hint: redundant type annotation: `j` is inferred as `i32`
 function g(): i32 { return 3 }
-print(k + j + g()) // prints 6
+stdout.writeLine(k + j + g()) // prints 6
 ```
 
 <a id="d3-4"></a>**D3.4** A range with `step 0` is a check error, not a finding ([statements.md §S5.3](statements.md#s5-3)), and it
@@ -359,14 +374,16 @@ annotated place shares `x`'s type, which the inferred type alone does not say. T
 still evaluated; a `type` alias names a shape with no value.
 
 ```vl
+import { stdout } from "std:io"
 const defaults = { size: 3 }
 const draft: typeof defaults = { size: 4 }
-print(draft.size) // prints 4
+stdout.writeLine(draft.size) // prints 4
 ```
 
 ```vl
+import { stdout } from "std:io"
 const unused = { size: 3 } // warns: Unused variable `unused`
-print(1) // prints 1
+stdout.writeLine(1) // prints 1
 ```
 
 > Why: An annotation that names another binding's type records a relation a later edit to that
@@ -380,8 +397,9 @@ is `error` unless `--severity <s>` sets it to `warning`, `info` or `hint`. Witho
 flag every severity is shown; with it, only the gate's severity and the ones above it.
 
 ```vl
+import { stdout } from "std:io"
 let x = 3
-print(x) // prints 3
+stdout.writeLine(x) // prints 3
 ```
 
 `vl check` on this program shows one info and exits 0. `vl check --severity info` exits 1.
@@ -429,9 +447,10 @@ it explains, when the run reports both. `--json` keeps file, line and column ord
 `vl run` and `vl test` print no findings ([D4.3](#d4-3)), so their report is the errors alone.
 
 ```vl
+import { stdout } from "std:io"
 const unused = 1
 const a: i32 = "x" // refused: `a`: expected i32, got "x"
-print(a)
+stdout.writeLine(a)
 ```
 
 `vl check --concise` on this program prints the warning for `unused`, then the error, then
@@ -465,16 +484,18 @@ export function unused(): i32 { return "not a number" }
 // file: app/vl.json
 // file: app/main.vl
 // diverges: D19774
+import { stdout } from "std:io"
 import { used } from "../lib/lib"
 
-print(used()) // prints 1
+stdout.writeLine(used()) // prints 1
 ```
 
 A function of the project is checked whether or not anything calls it:
 
 ```vl
+import { stdout } from "std:io"
 function unused(): i32 { return "not a number" } // refused: return: expected i32
-print(1)
+stdout.writeLine(1)
 ```
 
 A dependency function the program reaches is checked, whether it is called by name or chosen by its
@@ -487,10 +508,11 @@ export type P = { n: i32 }
 export function show(self: P): string { return 1 } // refused: return: expected string
 // file: app/vl.json
 // file: app/main.vl
+import { stdout } from "std:io"
 import { P } from "../lib/lib"
 
 const p: P = { n: 1 }
-print(p.show())
+stdout.writeLine(p.show())
 ```
 
 > Why: a dependency is checked whole by its own project, and std by its own CI, so checking the
@@ -543,11 +565,12 @@ exits with `code`. Output printed before the call is kept. When sending its held
 the program exits with the failure's code instead ([std.md §STD3.6](std.md#std3-6)).
 
 ```vl
+import { stdout } from "std:io"
 import { exit } from "std:process"
 
-print(1) // prints 1
+stdout.writeLine(1) // prints 1
 exit(5)
-print(2)
+stdout.writeLine(2)
 ```
 
 `vl run` on this program prints `1` and exits 5.
@@ -575,15 +598,17 @@ a module's imports itself provides it for such a module, and a module without on
 > still trap with no reason (D18727).
 
 ```vl
+import { stdout } from "std:io"
 function f(a: i32, b: i32): i32 { return a / b }
-print(1) // prints 1
-print(f(4, 0)) // traps: integer divide by zero
+stdout.writeLine(1) // prints 1
+stdout.writeLine(f(4, 0)) // traps: integer divide by zero
 ```
 
 ```vl
+import { stdout } from "std:io"
 const x: i64 = 5000000000
-print(1) // prints 1
-print(x as! i32) // traps: as! i32 at 3:13: not exact
+stdout.writeLine(1) // prints 1
+stdout.writeLine(x as! i32) // traps: as! i32 at 3:13: not exact
 ```
 
 Expected absence is a value, not a trap: a lookup that can miss returns `T | null`, and a
@@ -611,7 +636,8 @@ zero) is a warning (`divide-by-zero`): "dividing by `0.0` gives Infinity or NaN"
 or computed divisor never warns, and `std:math`'s `INFINITY` and `NAN` spell the values.
 
 ```vl
-print(1.0 / 0.0) // prints Infinity
+import { stdout } from "std:io"
+stdout.writeLine(1.0 / 0.0) // prints Infinity
 ```
 
 > Why: A literal zero divisor is almost always a mistake, and the values it gives have their own

@@ -158,7 +158,8 @@ A function that takes a call and does not fit is refused, never handed back to t
 the refusal names it, where it is declared, and the built-in it shadows:
 
 ```vl
-function push(self: i32[], x: i32) { print("fn") }
+import { stdout } from "std:io"
+function push(self: i32[], x: i32) { stdout.writeLine("fn") }
 const s: string[] = []
 s.push("a") // refused: no method 'push' for string[] — the free function `push` takes `self: i32[]`, declared at 1:1; it shadows the built-in `push` of string[] here, so rename it to reach the built-in
 ```

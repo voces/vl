@@ -6,11 +6,12 @@ declaration has no body. If the host does not supply the function, the module fa
 and the error names what is missing.
 
 ```vl
+import { stdout } from "std:io"
 extern function nowMillis(): i64
 extern function drawRect(x: i32, y: i32, w: i32, h: i32): void
 
 drawRect(0, 0, 10, 10)
-print(nowMillis() > 0)
+stdout.writeLine(nowMillis() > 0)
 ```
 
 You need no flag and no manifest file. An extern may sit in any module. The compiler puts
@@ -33,9 +34,10 @@ log(1)
 declare them yourself; import the std module that wraps them:
 
 ```vl
+import { stdout } from "std:io"
 import { monotonicNanos, nowMillis } from "std:time"
 
-print(nowMillis() > 0) // prints true
+stdout.writeLine(nowMillis() > 0) // prints true
 ```
 
 Importing anything from `std:time` declares both clocks, so a JS host that runs the module
@@ -177,12 +179,13 @@ A module can also import a wasm **global**: `extern let` for a mutable one, `ext
 an immutable one. It has a type and no initializer; whoever provides it sets its value.
 
 ```vl
+import { stdout } from "std:io"
 extern let rax: i64 // read and written by this module and by its owner
 extern const width: i32 // read only
 
 function step(): void { rax = rax + (width as i64) }
 step()
-print(rax)
+stdout.writeLine(rax)
 ```
 
 Every read and write goes straight to the imported global. If the host or another unit

@@ -67,9 +67,10 @@ Call sites of a free `print(`, counted with `grep -rhoE '(^|[^_a-zA-Z.])print\('
 The programs, run with `vl run <file>.wasm > /dev/null` and `--engine=node`:
 
 ```vl
+import { stdout } from "std:io"
 const line = "the quick brown fox jumps over the dog"
 let i = 0
-while i < 1000000 { print(line); i = i + 1 }
+while i < 1000000 { stdout.writeLine(line); i = i + 1 }
 ```
 
 The `stdout.writeLine` variants import `stdout` and `writeLine` from `std:io` and call

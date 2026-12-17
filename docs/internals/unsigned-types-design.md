@@ -84,17 +84,18 @@ loads on the 2026-10-03 seed: after `__store_i32__(64, -1)`, `__load_u32_i64__(6
 All of these were probed on the 2026-10-03 seed.
 
 ```vl
+import { stdout } from "std:io"
 const a = 0xFFFFFFFF              // no context: an i32 bit pattern
-print(a)                          // -1
-print(divU(a, 3))                 // 1431655765
-print(remU(a, 7))                 // 3
-print(a >>> 28)                   // 15
+stdout.writeLine(a)                          // -1
+stdout.writeLine(divU(a, 3))                 // 1431655765
+stdout.writeLine(remU(a, 7))                 // 3
+stdout.writeLine(a >>> 28)                   // 15
 let x = -1
-print((x as i64) & 0xFFFFFFFF)    // 4294967295   — widen first, then mask
-print(x as f64)                   // -1           — no scalar unsigned convert
+stdout.writeLine((x as i64) & 0xFFFFFFFF)    // 4294967295   — widen first, then mask
+stdout.writeLine(x as f64)                   // -1           — no scalar unsigned convert
 const big: i64 = 0xFFFFFFFFFFFFFFFF
-print(big)                        // -1, and no spelling prints 18446744073709551615
-print(divU(big, 10))              // 1844674407370955161
+stdout.writeLine(big)                        // -1, and no spelling prints 18446744073709551615
+stdout.writeLine(divU(big, 10))              // 1844674407370955161
 let v: u32 = 5                    // check error: unknown type 'u32'; did you mean 'i32'?
 ```
 
@@ -504,10 +505,11 @@ refusal is a clause-2 debt, recorded as such, and is not to be left as a silent 
    own base is check-clean invalid wasm today:
 
    ```vl
+   import { stdout } from "std:io"
    type U = new i32
    function f(c: boolean, a: U, b: i32) { return if c { a } else { b } }
    const r = f(false, 5 as U, 7)
-   print(r is U)
+   stdout.writeLine(r is U)
    ```
 
    `vl run` reports *"the emitted module failed to validate inside `f` … expected (ref $type),
@@ -594,12 +596,13 @@ U10 is 2.8, U11 is 2.9, U12 is 2.10, U13 is 2.11 and U14 is 2.12.
 
 ```vl
 // (a) yes — signedness on the type, the instruction follows it
+import { stdout } from "std:io"
 const n: u32 = 0xFFFFFFFF
-print(n / 2)            // 2147483647   (div_u)
+stdout.writeLine(n / 2)            // 2147483647   (div_u)
 
 // (b) no — keep the operations on i32 bits
 const n = 0xFFFFFFFF
-print(divU(n, 2))       // 2147483647
+stdout.writeLine(divU(n, 2))       // 2147483647
 ```
 
 **Ruled: (a), owner 2026-10-03.**
@@ -632,11 +635,12 @@ function h(x: i64): f64 { return x }          // ok — rounds silently
 
 ```vl
 // (a) unchanged: no context means i32/i64; u32 only where a use names it
-print(0xDEADBEEF)                      // -559038737
-const k: u32 = 0xDEADBEEF; print(k)    // 3735928559
+import { stdout } from "std:io"
+stdout.writeLine(0xDEADBEEF)                      // -559038737
+const k: u32 = 0xDEADBEEF; stdout.writeLine(k)    // 3735928559
 
 // (b) a top-bit radix literal with no context defaults to u32/u64
-print(0xDEADBEEF)                      // 3735928559
+stdout.writeLine(0xDEADBEEF)                      // 3735928559
 ```
 
 **Ruled: (a), owner 2026-10-03.**
@@ -669,22 +673,23 @@ The block below is not an option: it was run on 2026-10-17 with `dist/vl run` (m
 `15bd386db`), and each comment quotes what the line printed:
 
 ```vl
+import { stdout } from "std:io"
 let b: i64 = 0x7FFFFFFFFFFFFFFF
-print(b + 1)                       // -9223372036854775808   — i64 wraps
+stdout.writeLine(b + 1)                       // -9223372036854775808   — i64 wraps
 let q: i64 = -1
-print(q >> 60)                     // -1                     — shr_s
-print(q >>> 60)                    // 15                     — shr_u
-print(divU(q, 3))                  // 6148914691236517205
-print(q as% i32)                   // -1                     — low 32 bits
+stdout.writeLine(q >> 60)                     // -1                     — shr_s
+stdout.writeLine(q >>> 60)                    // 15                     — shr_u
+stdout.writeLine(divU(q, 3))                  // 6148914691236517205
+stdout.writeLine(q as% i32)                   // -1                     — low 32 bits
 let big: i64 = 9007199254740993
-print(big as f64)                  // 9007199254740992       — i64 → f64 rounds
-print(big as? f64)                 // 9007199254740992       — and as? does not refuse it
+stdout.writeLine(big as f64)                  // 9007199254740992       — i64 → f64 rounds
+stdout.writeLine(big as? f64)                 // 9007199254740992       — and as? does not refuse it
 function g(c: boolean, a: i32, x: i64) { return if c { a } else { x } }
-print(g(true, 1, 5) is i32)        // true                   — a mixed numeric join is a union
-print(__trunc_sat_f64_u_i32__(3.0e9))   // -1294967296       — the u32 bits, typed i32
+stdout.writeLine(g(true, 1, 5) is i32)        // true                   — a mixed numeric join is a union
+stdout.writeLine(__trunc_sat_f64_u_i32__(3.0e9))   // -1294967296       — the u32 bits, typed i32
 let i = 300
-print(i as% u8)                    // 44
-print(i as? u8)                    // null
+stdout.writeLine(i as% u8)                    // 44
+stdout.writeLine((i as? u8) ?? "null")                    // null
 type Rng = { state: u64 }          // unknown type 'u64' for field 'state'; did you mean 'i64'?
 ```
 
@@ -699,17 +704,18 @@ diderven's `src/rng.vl` both hash and xorshift over `i32` with `>>>`.
 a different number type, what is the result's type?
 
 ```vl
+import { stdout } from "std:io"
 function pick(c: boolean, u: u32, i: i32) { return if c { u } else { i } }
 
 // (a) a union, as the numeric-join ruling does for i32 and f64 (and i32 and i64 today)
 const r = pick(true, 7, 9)       // r: i32 | u32
-print(r is u32)                  // true
+stdout.writeLine(r is u32)                  // true
 const w: i64 = r                 // ok — every member widens to i64 exactly
 const n: i32 = r                 // error: u32 does not convert to i32 exactly — write `as`
 
 // (b) the widest exact type
 const r = pick(true, 7, 9)       // r: i64
-print(r is u32)                  // error: r is i64, not a union
+stdout.writeLine(r is u32)                  // error: r is i64, not a union
 
 // (c) refused, as Rust, Go and Zig refuse arms of different type
 function pick(c: boolean, u: u32, i: i32) { return if c { u } else { i } }
@@ -732,14 +738,15 @@ it emits `u32` registers alongside `i64` (3.5, item 5). splitmix64 (EV-001) does
 does not fit?
 
 ```vl
+import { stdout } from "std:io"
 const u: u32 = 0
 let x = u
 // (a) wrap modulo 2^32 / 2^64, as i32 and i64 do today
-print(x - 1)        // 4294967295
+stdout.writeLine(x - 1)        // 4294967295
 // (b) trap, as Swift does
-print(x - 1)        // trap: unsigned overflow
+stdout.writeLine(x - 1)        // trap: unsigned overflow
 // (c) trap in a debug build, wrap under -O, as Rust does
-print(x - 1)        // trap without -O, 4294967295 with -O
+stdout.writeLine(x - 1)        // trap without -O, 4294967295 with -O
 ```
 
 **Recommended: (a), wrap.** The determinism rulings already make `i32`/`i64` wrap, and the
@@ -758,14 +765,15 @@ eardstap and diderven all depend on wrapping multiplies; today they do it at `i3
 **Question.** Does `-u` with `u: u32` compile, and if so what does it mean?
 
 ```vl
+import { stdout } from "std:io"
 let u: u32 = 5
 // (a) refused, as Rust and Zig refuse it
-print(-u)           // error: unary '-' is not defined for u32 — write `0 - u`, which wraps
+stdout.writeLine(-u)           // error: unary '-' is not defined for u32 — write `0 - u`, which wraps
 // (b) allowed and wrapping, as Go does
-print(-u)           // 4294967291
+stdout.writeLine(-u)           // 4294967291
 // (c) refused, with a wrapping negation as its own spelling, as Zig's `-%u` is
-print(-u)           // error
-print(-%u)          // 4294967291   (a new operator)
+stdout.writeLine(-u)           // error
+stdout.writeLine(-%u)          // 4294967291   (a new operator)
 ```
 
 **Recommended: (a).** A negated unsigned value is nearly always a slip, and `0 - u` already
@@ -782,8 +790,9 @@ occur in any consumer listed in section 4, nor in eardstap or diderven.
 a value at or above 2^63. Which lowering prints a `u64`?
 
 ```vl
+import { stdout } from "std:io"
 let m: u64 = 0xFFFFFFFFFFFFFFFF
-print(m)            // every option prints 18446744073709551615; they differ in the lowering
+stdout.writeLine(m)            // every option prints 18446744073709551615; they differ in the lowering
 
 // (a) a new host import:          __print_u64__(m)
 //     the native host, the JS runtime and the playground each add it
@@ -791,7 +800,7 @@ print(m)            // every option prints 18446744073709551615; they differ in 
 //     if (m as% i64) >= 0 { __print_i64__(m) } else { print divU(m, 10), then the last digit }
 // (c) lowered through std:fmt:     print(toString(m))   — toString's domain gains u64 (U14)
 // (d) refused until one of the above is built:
-print(m)            // error: print of u64 is not built yet — print `m as% i64` or `"\{…}"`
+stdout.writeLine(m)            // error: print of u64 is not built yet — print `m as% i64` or `"\{…}"`
 ```
 
 **Recommended: (c).** It changes no host ABI and keeps one decimal renderer, and string
@@ -809,19 +818,20 @@ print through it once they are `u64`. EV-001's slice can avoid it (section 6).
 refused like the other operators, or given exact meaning?
 
 ```vl
+import { stdout } from "std:io"
 let u: u32 = 3000000000
 let i: i32 = -1
 // (a) U4's rule for every comparison, == included; a lint flags the always-true compares
-print(u < i)        // error: '<' is not defined for u32 and i32 — write `i as u32` or `u as i32`
-print(u == i)       // error, the same message
-print(u < 10)       // false   (lt_u)
-print(u >= 0)       // true, with warning: an unsigned value is always >= 0
+stdout.writeLine(u < i)        // error: '<' is not defined for u32 and i32 — write `i as u32` or `u as i32`
+stdout.writeLine(u == i)       // error, the same message
+stdout.writeLine(u < 10)       // false   (lt_u)
+stdout.writeLine(u >= 0)       // true, with warning: an unsigned value is always >= 0
 // (b) mathematically exact, as Zig and C++20 `std::cmp_less` are
-print(u < i)        // false   — compared as i64; at 64 bits, `i < 0 || i as% u64 > u`
-print(u == i)       // false
+stdout.writeLine(u < i)        // false   — compared as i64; at 64 bits, `i < 0 || i as% u64 > u`
+stdout.writeLine(u == i)       // false
 // (c) relational compares refused, `==`/`!=` allowed on the bits, as AssemblyScript does
-print(u < i)        // error
-print(u == i)       // false here, but true when u is 4294967295 and i is -1
+stdout.writeLine(u < i)        // error
+stdout.writeLine(u == i)       // false here, but true when u is 4294967295 and i is -1
 ```
 
 **Recommended: (a), with the lint.** It is U4 applied to one more family of operators,
@@ -891,15 +901,16 @@ function), and sunpa's PNG writer.
 change type?
 
 ```vl
+import { stdout } from "std:io"
 let i: i32 = -1
 let u: u32 = 7
 // (a) kept for i32/i64; accepted on u32/u64 with an info-tier hint
-print(divU(i, 3))   // 1431655765, as today
-print(divU(u, 3))   // 2 — hint: on u32 this is `u / 3`
+stdout.writeLine(divU(i, 3))   // 1431655765, as today
+stdout.writeLine(divU(u, 3))   // 2 — hint: on u32 this is `u / 3`
 // (b) deprecated
-print(divU(i, 3))   // warning: deprecated — write `(i as% u32) / 3`
+stdout.writeLine(divU(i, 3))   // warning: deprecated — write `(i as% u32) / 3`
 // (c) retyped over the unsigned types
-print(divU(i, 3))   // error: divU takes u32 — every current call breaks
+stdout.writeLine(divU(i, 3))   // error: divU takes u32 — every current call breaks
 ```
 
 **Recommended: (a).** They are the right tool for a word that carries both readings, which is
@@ -919,14 +930,15 @@ value types beside `u32`/`u64`?
 
 ```vl
 // (a) out of scope: still flat-field widths only
+import { stdout } from "std:io"
 flat type H = { kind: u16 }    // ok, as today
 let x: u16 = 5                 // error, as today
 // (b) value types that mask after every operation, as Rust, Go and Zig do
 let x: u16 = 60000
-print(x + 10000)               // 4464 — an extra `& 0xFFFF` after each operator
+stdout.writeLine(x + 10000)               // 4464 — an extra `& 0xFFFF` after each operator
 // (c) value types on an i32 rep with no masking
 let x: u16 = 60000
-print(x + 10000)               // 70000 — a u16 holding a value outside 0..65535
+stdout.writeLine(x + 10000)               // 70000 — a u16 holding a value outside 0..65535
 ```
 
 **Recommended: (a).** (c) is the value type that lies about its range, which the 2026-08-22
@@ -946,15 +958,16 @@ work at `i32` today, and neither declares a `u16`/`i16` `flat` field.
 ```vl
 let u: u32 = 7
 // (a) std:fmt and std:bytes together, each through std-api-review
+import { stdout } from "std:io"
 import { u32le, u64le } from "std:bytes"     // new
 import { parseU32, parseU64 } from "std:fmt" // new
-print("\{u}")                                // toString's domain gains u32 | u64
+stdout.writeLine("\{u}")                                // toString's domain gains u32 | u64
 // (b) only toString's domain, which interpolation and U8 (c) need; the rest waits for an ask
-print("\{u}")                                // ok
+stdout.writeLine("\{u}")                                // ok
 import { u32le } from "std:bytes"            // error: no export u32le
 // (c) leave std untouched until a consumer files an ask
 const w = (b.i32le(0) as i64) & 0xFFFFFFFF   // the glean idiom stays the spelling
-print("\{u}")                                // error: toString takes i32 | i64 | boolean | f64
+stdout.writeLine("\{u}")                                // error: toString takes i32 | i64 | boolean | f64
 ```
 
 **Recommended: (a).** Interpolation of a `u32` needs `std:fmt`, and the `std:bytes` helper is
@@ -979,6 +992,7 @@ shift, and `i64` with `>>>` has all four. This program, run the same way, prints
 reference sequence for seed 0 as signed bits (`0xE220A8397B1DCDAF`, `0x6E789E6AA1B965F4`):
 
 ```vl
+import { stdout } from "std:io"
 type Rng = { state: i64 }
 function next(r: Rng): i64 {
   r.state = r.state + 0x9E3779B97F4A7C15
@@ -988,11 +1002,11 @@ function next(r: Rng): i64 {
   return z ^ (z >>> 31)
 }
 const r: Rng = { state: 0 }
-print(next(r))                                   // -2152535657050944081
-print(next(r))                                   // 7960286522194355700
+stdout.writeLine(next(r))                                   // -2152535657050944081
+stdout.writeLine(next(r))                                   // 7960286522194355700
 const v = next(r)
-print((v >>> 11) as f64 / 9007199254740992.0)    // 0.026433771592597743
-print(v as% i32)                                 // -2146876081
+stdout.writeLine((v >>> 11) as f64 / 9007199254740992.0)    // 0.026433771592597743
+stdout.writeLine(v as% i32)                                 // -2146876081
 ```
 
 So the bits are already right. What `u64` adds is the spelling eardstap tried, `>>` instead of

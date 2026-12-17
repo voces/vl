@@ -106,6 +106,7 @@ It does not promise that the list stays the same. Another name for the same list
 change it, and the view sees the change:
 
 ```vl
+import { stdout } from "std:io"
 function total(xs: readonly i32[]): i32 {
   let s = 0
   for x in xs { s += x }
@@ -114,7 +115,7 @@ function total(xs: readonly i32[]): i32 {
 const a = [1, 2]
 const v: readonly i32[] = a
 a.push(3)
-print(total(v)) // prints 6
+stdout.writeLine(total(v)) // prints 6
 ```
 
 So `readonly` is not a snapshot. For a copy you can rely on, build a new list
@@ -135,13 +136,14 @@ browser or a GPU API, reads directly. A typed view over it (`i32view`, `f32view`
 `u16view`) reads and writes one element in O(1), with a range check:
 
 ```vl
+import { stdout } from "std:io"
 import { Buffer, bufferMark, bufferRelease, i32view } from "std:buffer"
 
 const mark = bufferMark()
 const b = Buffer(16)
 const v = b.i32view(0, 4)
 v[2] = 7
-print(v[2] + v.length) // prints 11
+stdout.writeLine(v[2] + v.length) // prints 11
 bufferRelease(mark)
 ```
 
@@ -165,6 +167,7 @@ one slot per id can replace a map: a read is a list access with no hashing. std 
 it; it is a few lines of your own code:
 
 ```vl
+import { stdout } from "std:io"
 type Obj = { a: i32, b: i32 }
 const table: (Obj | null)[] = []
 
@@ -178,9 +181,9 @@ function store(id: i32, v: Obj | null) {
 }
 
 store(3, { a: 1, b: 2 })
-print(lookup(3)?.a ?? 0) // prints 1
+stdout.writeLine(lookup(3)?.a ?? 0) // prints 1
 store(3, null) // delete: the slot stays
-print(lookup(3) == null) // prints true
+stdout.writeLine(lookup(3) == null) // prints true
 ```
 
 | operation | complexity |

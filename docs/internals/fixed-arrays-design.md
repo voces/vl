@@ -1152,10 +1152,11 @@ S0's matrix carries a payload-NaN row per placement, read back with `reinterpret
 This overrides `collections-design.md` §VL.6/§OQ.2 for this one type.
 
 ```vl
+import { stdout } from "std:io"
 let a: f64[4] = [0.0; 4]
 let b = a
 b[0] = 1.0
-print(a[0])
+stdout.writeLine(a[0])
 const xs: f64[] = [0.0];    xs[0] = 1.0     // a list: legal, as today
 const m: f64[4] = [0.0; 4]; m[0] = 1.0      // a value: refused, as `m = …` is
 ```

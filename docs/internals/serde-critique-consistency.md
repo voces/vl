@@ -49,6 +49,7 @@ a self-referential *map* arm — used as a recursive function **parameter**, `is
 every arm, renders a nested document correctly:
 
 ```vl
+import { stdout } from "std:io"
 import { toString } from "std:fmt"
 type Json = boolean | f64 | string | Json[] | { [string]: Json }
 
@@ -83,7 +84,7 @@ doc["b"] = true
 const inner: { [string]: Json } = Map()
 inner["deep"] = 2.5
 doc["c"] = inner
-print(render(doc))
+stdout.writeLine(render(doc))
 ```
 
 `vl check` rc 0; run rc 0; output **`{"a":[1,"x"],"b":true,"c":{"deep":2.5}}`**.
@@ -121,10 +122,11 @@ reports `RUNS 12 · check-refuse 6 · emit-refuse 5 · COMPILER TRAP 7`. Every c
 
 ```vl
 // POS1                                    // POS2
+import { stdout } from "std:io"
 type J = null | string | J[]               type J = null | string | J[]
 const j: J = "hi"                          function f(j: J) {
-if j is string { print(j) }                  if j is string { print(j) } else { print(0) }
-else { print(0) }                          }
+if j is string { stdout.writeLine(j) }                  if j is string { stdout.writeLine(j) } else { stdout.writeLine(0) }
+else { stdout.writeLine(0) }                          }
                                            f("hi")
 // check rc 0, run rc 0, prints "hi"       // check rc 0, EMIT REFUSES
 ```
@@ -199,10 +201,11 @@ shape"*) without connecting it to the first. The refusal catches the safe spelli
 unsafe one through, from the same file. Measured: a newtype-branded struct field runs today —
 
 ```vl
+import { stdout } from "std:io"
 type F32Base = new i32
 type F32View = { base: F32Base, length: i32 }
 const v: F32View = { base: 4 as F32Base, length: 8 }
-print(v.length)          // 8 — RUNS
+stdout.writeLine(v.length)          // 8 — RUNS
 ```
 
 — so OQ-6 makes a working program un-serializable for a reason that is not a design rule.
@@ -306,12 +309,13 @@ with the same field names and types are the SAME structural type and cannot both
 union."* Measured — they can:
 
 ```vl
+import { stdout } from "std:io"
 type A = { v: f64 }
 type B = { v: f64 }
 type U = A | B
 function pick(n: i32): U { if n == 0 { return { v: 1.0 } } return { v: 3.28 } }
 const a = pick(0)
-if a is A { print("A") } else { print("B") }     // check rc 0, RUNS, prints A
+if a is A { stdout.writeLine("A") } else { stdout.writeLine("B") }     // check rc 0, RUNS, prints A
 ```
 
 **(c) OQ-7's refusal fires on the union that works and is unreachable for the one it cites.** Its
@@ -357,11 +361,12 @@ from Rust's `{:e}` and breaks an exact decimal tie away from even, smallest witn
 **The two sections contradict each other, and the contradiction is observable in one program:**
 
 ```vl
+import { stdout } from "std:io"
 import { toString } from "std:fmt"
 const x = f64fromBits(4835952189745799117)
-print(x)                 // 2023347301156851.3     <- host print sink
-print(toString(x))       // 2023347301156851.2     <- std:fmt, ECMA-262
-print("\{x}")            // 2023347301156851.2     <- template hole
+stdout.writeLine(x)                 // 2023347301156851.3     <- host print sink
+stdout.writeLine(toString(x))       // 2023347301156851.2     <- std:fmt, ECMA-262
+stdout.writeLine("\{x}")            // 2023347301156851.2     <- template hole
 ```
 
 **`print(x)` and `print("\{x}")` render the same `f64` as different characters, today.** They are
@@ -456,9 +461,10 @@ must produce a *path* in its diagnostic ("field `run` of `Handler` is a function
 function-typed struct field is legal and running today —
 
 ```vl
+import { stdout } from "std:io"
 type Handler = { name: string, run: (i32) => i32 }
 const h: Handler = { name: "double", run: (n) => n * 2 }
-print(h.name); print(toString(h.run(21)))    // RUNS: "double", 42
+stdout.writeLine(h.name); stdout.writeLine(toString(h.run(21)))    // RUNS: "double", 42
 ```
 
 — so the predicate has real work to refuse, at every position.

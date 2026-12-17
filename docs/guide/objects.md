@@ -6,20 +6,22 @@ A `{` opens one of two things: an **object literal** (`{ name: value, … }`) or
 ## Object literals
 
 ```vl
+import { stdout } from "std:io"
 type Point = { x: i32, y: i32 }
 const p: Point = { x: 1, y: 2 }
 const q = { x: 3, y: 4 } // an anonymous record type, inferred
 const x = 5
 const s = { x, y: 0 } // `x` is short for `x: x`
-print(p.x + q.y + s.x) // prints 10
+stdout.writeLine(p.x + q.y + s.x) // prints 10
 ```
 
 A field whose type admits `null` may be left out of a literal; it holds `null`:
 
 ```vl
+import { stdout } from "std:io"
 type Opt = { id: i32, label: string | null }
 const o: Opt = { id: 1 }
-print(o.label ?? "none") // prints none
+stdout.writeLine(o.label ?? "none") // prints none
 ```
 
 ## Object or block?
@@ -32,12 +34,13 @@ print(o.label ?? "none") // prints none
   ([Loops](loops.md#labels)).
 
 ```vl
+import { stdout } from "std:io"
 const flip = true
 const p = if flip { x: 1, y: 0 } else { x: 0, y: 1 } // two objects
 const n = 2
 const m = if flip { n } else { 0 } // two blocks: `{ n }` has no `:`, so it is a block here
 const mk = (v: i32) => { v } // after `=>`, `{ v }` is the object { v: v }
-print(p.x + m + mk(3).v) // prints 6
+stdout.writeLine(p.x + m + mk(3).v) // prints 6
 ```
 
 To return an object from a function with a block body, write `return { … }`. A block body
@@ -99,9 +102,10 @@ is an empty block; to produce an empty record write ({})`). Write `({})` there t
 literal:
 
 ```vl
+import { stdout } from "std:io"
 type Cfg = { verbose: boolean | null, out: string | null }
 function pick(k: i32): Cfg | null { return if k == 0 { ({}) } else { null } }
-print(pick(0) != null) // prints true
+stdout.writeLine(pick(0) != null) // prints true
 ```
 
 The empty **body** of a construct is fine, and is how you write "do nothing":

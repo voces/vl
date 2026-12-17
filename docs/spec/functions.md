@@ -9,8 +9,9 @@ maps in [records.md](records.md).
 <a id="t8-1"></a>**T8.1** `(a: A, b: B) => R` is the type of a function that takes an `A` and a `B` and returns an `R`.
 
 ```vl
+import { stdout } from "std:io"
 function twice(f: (n: i32) => i32, x: i32): i32 { return f(f(x)) }
-print(twice((k: i32) => k + 1, 1)) // prints 3
+stdout.writeLine(twice((k: i32) => k + 1, 1)) // prints 3
 ```
 
 Parameter names in a function type are documentation only: two function types that
@@ -27,9 +28,10 @@ one list cannot name the same parameter twice; `_` may repeat. A half-named type
 `(node: i32, i32) => boolean` compiles, and once programs use one this cannot be taken back.
 
 ```vl
+import { stdout } from "std:io"
 type Visit = (node: i32, i32) => boolean
 const v: Visit = (a: i32, b: i32) => a < b
-print(v(1, 2)) // prints true
+stdout.writeLine(v(1, 2)) // prints true
 ```
 
 ```vl
@@ -62,12 +64,13 @@ collect the rest of the arguments. A call may leave out an optional or defaulted
 directly or through a function value ([expressions.md §E11.1](expressions.md#e11-1)).
 
 ```vl
+import { stdout } from "std:io"
 function add(a: i32, b: i32 = 10): i32 { return a + b }
-print(add(1)) // prints 11
-print(add(1, b: 2)) // prints 3
+stdout.writeLine(add(1)) // prints 11
+stdout.writeLine(add(1, b: 2)) // prints 3
 function sum(...xs: i32[]): i32 { return xs.length }
-print(sum(1, 2, 3)) // prints 3
-print(sum(...[4, 5])) // prints 2
+stdout.writeLine(sum(1, 2, 3)) // prints 3
+stdout.writeLine(sum(...[4, 5])) // prints 2
 ```
 
 An optional `b?: T` is `b: T | null = null`. A default `b: T = e` is evaluated at each call
@@ -92,13 +95,14 @@ of function types only through its `?` tail, it takes the member of its full ari
 if there is none ([T3.1](types.md#t3-1)). A closure sees later changes to the variables it captures.
 
 ```vl
+import { stdout } from "std:io"
 function f(x: i32 | null): i32 { return 1 }
 const g: (x: i32) => i32 | null = f // as if `(x: i32) => f(x)`
-print(g(3)) // prints 1
+stdout.writeLine(g(3) ?? "null") // prints 1
 let n = 1
 const get = () => n
 n = 2
-print(get()) // prints 2
+stdout.writeLine(get()) // prints 2
 ```
 
 A function with an un-annotated parameter, used as a union of function types, takes the
@@ -106,10 +110,11 @@ one member it fits. If it fits several it is refused ([T3.1](types.md#t3-1)); if
 mismatch is.
 
 ```vl
+import { stdout } from "std:io"
 function str(_a) { return "s" }
 type F = ((a: i32) => string) | ((a: i32) => boolean)
 const k: F = str
-print(if k is (a: i32) => string { k(1) } else { "b" }) // prints s
+stdout.writeLine(if k is (a: i32) => string { k(1) } else { "b" }) // prints s
 ```
 
 ```vl
@@ -136,14 +141,16 @@ const k: F = (_a) => "s" // refused: this function fits more than one member of 
 ```
 
 ```vl
+import { stdout } from "std:io"
 type F = ((a: i32) => string) | ((a: i32) => boolean)
 const k: F = (_a): string => "s"
-print(if k is (a: i32) => string { k(1) } else { "b" }) // prints s
+stdout.writeLine(if k is (a: i32) => string { k(1) } else { "b" }) // prints s
 ```
 
 ```vl
+import { stdout } from "std:io"
 const u: ((x: i32) => i32) | ((x: f64) => f64) = (x: i32) => x + 1
-print(u is (x: i32) => i32) // prints true
+stdout.writeLine(u is (x: i32) => i32) // prints true
 ```
 
 When an `if`, a `match`, a block or a function's returns can produce different functions and no
@@ -155,10 +162,11 @@ call's arguments. This is provisional: a function
 carries no runtime tag today, and if it gains one the `is` answer changes.
 
 ```vl
+import { stdout } from "std:io"
 function inc(x: i32): i32 { return x + 1 }
 function name(x: i32): string { return "n" }
 function pick(c: boolean) { return if c { inc } else { name } }
-print(pick(true)(1)) // prints 2
+stdout.writeLine(pick(true)(1)) // prints 2
 ```
 
 > Why: A union value holds one function, so picking among several members it fits would be
@@ -179,15 +187,17 @@ print(pick(true)(1)) // prints 2
 same function.
 
 ```vl
+import { stdout } from "std:io"
 const f = (x: i32): i32 => x + 1
 const a: ((x: i32) => i32) | null = f
-print(a == null) // prints false
-print(f === f) // prints true
+stdout.writeLine(a == null) // prints false
+stdout.writeLine(f === f) // prints true
 ```
 
 ```vl
+import { stdout } from "std:io"
 const f = (x: i32): i32 => x + 1
-print(f == f) // refused: `==` compares values, and a function has none
+stdout.writeLine(f == f) // refused: `==` compares values, and a function has none
 ```
 
 `==` is refused whenever both sides can hold a function in the same place: the values
@@ -195,8 +205,9 @@ themselves, a union member, the inside of a nullable, a record field, a list ele
 value. The error points at `===`. `u == 5` and `cb == null` stay legal.
 
 ```vl
+import { stdout } from "std:io"
 const xs = [(x: i32): i32 => x + 1]
-print(xs == xs) // refused: `==` compares values, and a list of functions has none
+stdout.writeLine(xs == xs) // refused: `==` compares values, and a list of functions has none
 ```
 
 > Why: Whether two functions behave the same cannot be decided, and comparing what they capture
@@ -210,18 +221,20 @@ arguments, and a body that is invalid at those arguments is refused at that call
 function's untaken arm is not part of the body at that call ([T9.11](#t9-11)).
 
 ```vl
+import { stdout } from "std:io"
 function id<T>(x: T): T { return x }
-print(id(3)) // prints 3
-print(id("s")) // prints s
-print(id<f64>(3)) // prints 3
+stdout.writeLine(id(3)) // prints 3
+stdout.writeLine(id("s")) // prints s
+stdout.writeLine(id<f64>(3)) // prints 3
 ```
 
 ```vl
+import { stdout } from "std:io"
 function f<T>(x: T | null): i32 {
   if x == null { return 0 }
   return x + 1
 }
-print(f("s")) // refused: operator '+' is not defined for string and i32 (the body of `f`, used at 3:10)
+stdout.writeLine(f("s")) // refused: operator '+' is not defined for string and i32 (the body of `f`, used at 3:10)
 ```
 
 > Why: An explicit `<T>` with no bound is an open hole, exactly as an unannotated parameter is, so
@@ -232,13 +245,15 @@ print(f("s")) // refused: operator '+' is not defined for string and i32 (the bo
 <a id="t9-2"></a>**T9.2** A bound `<T: { n: i32 }>` admits only a type with a stored field `n: i32`.
 
 ```vl
+import { stdout } from "std:io"
 function get<T: { n: i32 }>(x: T): i32 { return x.n }
-print(get({ n: 4, m: 1 })) // prints 4
+stdout.writeLine(get({ n: 4, m: 1 })) // prints 4
 ```
 
 ```vl
+import { stdout } from "std:io"
 function sum<T: { n: i32 }>(xs: T[]): i32 { return xs.length }
-print(sum([1, 2])) // refused: i32 does not satisfy `{n:i32}`: no field `n: i32`
+stdout.writeLine(sum([1, 2])) // refused: i32 does not satisfy `{n:i32}`: no field `n: i32`
 ```
 
 > Why: A bound member is satisfied exactly when the matching field read checks on that type, so
@@ -251,22 +266,24 @@ read where the bound is used, so `<T: { eq(T): boolean }>` takes another `T`; a 
 body is read in its own scope and cannot name the parameter.
 
 ```vl
+import { stdout } from "std:io"
 type P = { n: i32 }
 function show(self: P): string { return "P" }
 function describe<T: { show(): string }>(x: T): string { return x.show() }
 const p: P = { n: 1 }
-print(describe(p)) // prints P
+stdout.writeLine(describe(p)) // prints P
 type Q = { show: () => string }
 const q: Q = { show: () => "Q" }
-print(describe(q)) // prints Q
+stdout.writeLine(describe(q)) // prints Q
 ```
 
 ```vl
+import { stdout } from "std:io"
 type P = { m: i32 }
 function n(self: P): i32 { return 3 }
 function get<T: { n: i32 }>(x: T): i32 { return x.n }
 const p: P = { m: 1 }
-print(get(p)) // refused: P does not satisfy `{n:i32}`: no field `n: i32`
+stdout.writeLine(get(p)) // refused: P does not satisfy `{n:i32}`: no field `n: i32`
 ```
 
 A bound with a method member is not a type: it constrains a type parameter and has no values.
@@ -301,27 +318,30 @@ type and may be called at several types. A callee that calls the value itself fi
 inside that callee.
 
 ```vl
+import { stdout } from "std:io"
 function a<T>(x: T): T { return x }
 function pass<F>(f: F): F { return f }
 const p = pass(a)
-print(p(3)) // prints 3
-print(p("s")) // prints s
+stdout.writeLine(p(3)) // prints 3
+stdout.writeLine(p("s")) // prints s
 ```
 
 ```vl
+import { stdout } from "std:io"
 function a<T>(x: T): T { return x }
 function wrap<F>(f: F) { return () => f }
 const w = wrap(a)
-print(w()(3)) // prints 3
-print(w()("s")) // prints s
+stdout.writeLine(w()(3)) // prints 3
+stdout.writeLine(w()("s")) // prints s
 ```
 
 <a id="t9-4"></a>**T9.4** A type alias may take type parameters.
 
 ```vl
+import { stdout } from "std:io"
 type Pair<A, B> = { a: A, b: B }
 const p: Pair<i32, string> = { a: 1, b: "s" }
-print(p.b) // prints s
+stdout.writeLine(p.b) // prints s
 ```
 
 > Why: A generic alias is substitution: `Pair<i32, string>` is its body with each parameter
@@ -334,22 +354,25 @@ parameters take the default the hole would take at check (`i32` when unconstrain
 function is the exception ([T9.11](#t9-11)).
 
 ```vl
+import { stdout } from "std:io"
 function inc(a) { return a + 1 }
-print(inc(2)) // prints 3
-print(inc(2.5)) // prints 3.5
+stdout.writeLine(inc(2)) // prints 3
+stdout.writeLine(inc(2.5)) // prints 3.5
 const r = { f: inc }
-print(r.f(4)) // prints 5
+stdout.writeLine(r.f(4)) // prints 5
 ```
 
 ```vl
+import { stdout } from "std:io"
 function tag(a) { return a + "!" }
 const fs = { t: tag } // stored, never called: tag gets no instance; its body does not check at the i32 default (D16927), and the program still builds
-print("built") // prints built
+stdout.writeLine("built") // prints built
 ```
 
 ```vl
+import { stdout } from "std:io"
 function tag(a) { return a + "!" }
-print(tag(1)) // refused: operator '+' is not defined for i32 and string
+stdout.writeLine(tag(1)) // refused: operator '+' is not defined for i32 and string
 ```
 
 > Why: An unannotated parameter and an unbounded `<T>` are one hole, so deleting `<T>` changes what
@@ -364,6 +387,7 @@ A hole parameter assigned into a nullable place stays open, and each instance wr
 it at its own type; the place's type does not infer the parameter's.
 
 ```vl
+import { stdout } from "std:io"
 let s: string | null = null
 function g(x) {
   s = x
@@ -371,7 +395,7 @@ function g(x) {
 }
 g("abc")
 if s != null {
-  print(s.length) // prints 3
+  stdout.writeLine(s.length) // prints 3
 }
 ```
 
@@ -390,21 +414,23 @@ does not bind a hole the body also meets at another function type, or calls at a
 argument type it does not take. A declared `<T>` is never bound this way.
 
 ```vl
+import { stdout } from "std:io"
 type W = { x: f64 }
 function widen(p) {
   const w: W = p
   return w.x
 }
-print(widen({ x: 1 })) // prints 1
+stdout.writeLine(widen({ x: 1 })) // prints 1
 ```
 
 ```vl
+import { stdout } from "std:io"
 type W = { x: f64 }
 function widenT<T>(p: T): f64 {
   const w: W = p // refused: {x: i32} is not W: they store field `x` differently (`i32` into `f64`), and a record is shared, not copied, so only a fresh record widens
   return w.x
 }
-print(widenT({ x: 1 }))
+stdout.writeLine(widenT({ x: 1 }))
 ```
 
 > Why: A hole has no declared type, so the first closed place its body hands it to is the only
@@ -419,17 +445,19 @@ arguments' uses of one parameter differ only by a lossless numeric widening (`i3
 argument that only a union of type parameters admits binds every one of them to its type.
 
 ```vl
+import { stdout } from "std:io"
 function f<T>(x: T, g: (i32) => T) { return g(2) }
 const two: i32 = 2
-print(f(two, (i) => i * 1.5)) // prints 3
+stdout.writeLine(f(two, (i) => i * 1.5)) // prints 3
 function G<A, B>(v: A | B): A | B { return v }
-print(G(5)) // prints 5
+stdout.writeLine(G(5)) // prints 5
 ```
 
 ```vl
+import { stdout } from "std:io"
 function f<T>(x: T, y: T) { return y }
 const a: i64 = 2
-print(f(a, 1.5)) // refused: argument 2: expected i64, got 1.5
+stdout.writeLine(f(a, 1.5)) // refused: argument 2: expected i64, got 1.5
 ```
 
 A parameter no argument binds is bound by the call's destination. Failing that, a parameter
@@ -438,23 +466,25 @@ stays open, as a parameter a call leaves open does (below). Two uses asking two 
 refused.
 
 ```vl
+import { stdout } from "std:io"
 function gid<T>(x: T): T { return x }
 function sel<A>(f: (x: A) => A): (x: A) => A { return f }
 const k: (x: f64) => f64 = sel(gid)
-print(k(1.5)) // prints 1.5
+stdout.writeLine(k(1.5)) // prints 1.5
 function mkId<A>(): (x: A) => A { return (x: A) => x }
-print(mkId()(1.5)) // prints 1.5
+stdout.writeLine(mkId()(1.5)) // prints 1.5
 function mk<T>(): T[] { return [] }
 const p = mk()
 p.push(0.5)
-print(p.length) // prints 1
+stdout.writeLine(p.length) // prints 1
 ```
 
 ```vl
+import { stdout } from "std:io"
 function mkId<A>(): (x: A) => A { return (x: A) => x }
 const f = mkId()
-print(f("s"))
-print(f(1)) // refused: argument 1: expected string, got 1
+stdout.writeLine(f("s"))
+stdout.writeLine(f(1)) // refused: argument 1: expected string, got 1
 ```
 
 > Status: the conflict's refusal is the plain argument mismatch; it does not name the use that
@@ -473,12 +503,13 @@ An un-annotated function returning a fresh list is the same case: each call's li
 element type from that call's uses.
 
 ```vl
+import { stdout } from "std:io"
 function mk() { return [] }
 const p = mk()
 p.push(0.5)
 const q = mk()
 q.push("s")
-print(p.length + q.length) // prints 2
+stdout.writeLine(p.length + q.length) // prints 2
 ```
 
 > Why: Binding at the first use would make two declarations that differ only in parameter order
@@ -494,28 +525,31 @@ function's matched, tested or walked type parameters are not, unless a union bou
 match or test ([T9.11](#t9-11)).
 
 ```vl
+import { stdout } from "std:io"
 function add<U>(a: U, b: f64) { return a + b }
-print(add(1, 2.5)) // prints 3.5
+stdout.writeLine(add(1, 2.5)) // prints 3.5
 function getValue<U>(v: U) { return v.value }
-print(getValue({ value: 7 })) // prints 7
+stdout.writeLine(getValue({ value: 7 })) // prints 7
 ```
 
 ```vl
+import { stdout } from "std:io"
 type Showable = { show(): string }
 function describe<T: Showable>(x: T): string { return x.show() }
 function twice<U>(x: U): string { return describe(x) }
 type P = { n: i32 }
 function show(self: P): string { return "P" }
 const p: P = { n: 1 }
-print(twice(p)) // prints P
+stdout.writeLine(twice(p)) // prints P
 ```
 
 ```vl
+import { stdout } from "std:io"
 function apply<F>(f: F, x: i32) { return f(x) }
 function inc(x: i32): i32 { return x + 1 }
 function up(s: string): string { return s }
-print(apply(inc, 2)) // prints 3
-print(apply(up, 2)) // refused: `up` is passed as `F`, but `apply` calls `F` with `i32`
+stdout.writeLine(apply(inc, 2)) // prints 3
+stdout.writeLine(apply(up, 2)) // refused: `up` is passed as `F`, but `apply` calls `F` with `i32`
 ```
 
 > Why: A parameter forced to one concrete type would refuse callers the body serves; its
@@ -542,10 +576,11 @@ f<i32>(null, 2)
 ```
 
 ```vl
+import { stdout } from "std:io"
 function g<T>(u: T | null, n: i32) { // the program does not instance `g`
   if n > 0 { g<T[]>(null, n - 1) }
 }
-print(1) // prints 1
+stdout.writeLine(1) // prints 1
 ```
 
 ```vl
@@ -571,13 +606,14 @@ goes to the instance it binds, and the result is the union of those instances' r
 two such arguments are dispatched per call; past two, the call is refused.
 
 ```vl
+import { stdout } from "std:io"
 function h(c: boolean, t: string) {
   if c { return [t] }
   return [1]
 }
 function glen<T>(xs: T[]): i32 { return xs.length }
 const q = h(true, "s")
-print(glen(q)) // prints 1
+stdout.writeLine(glen(q)) // prints 1
 ```
 
 > Status: past two such arguments, the refusal says each member "would bind `A` differently",
@@ -591,23 +627,25 @@ is bound to at that call: one type per instance, polymorphic when `F` is bound t
 signature. It holds what is written to it, never another value of that type.
 
 ```vl
+import { stdout } from "std:io"
 function mid<F>(a1: F, call: (f: F) => i32): i32 {
   const b: F = a1
   return call(b)
 }
-print(mid((x: i32) => x + 1, (f) => f(2))) // prints 3
+stdout.writeLine(mid((x: i32) => x + 1, (f) => f(2))) // prints 3
 ```
 
 When `F` is bound to a concrete function type, a call through the binding at another type is
 refused.
 
 ```vl
+import { stdout } from "std:io"
 function mid<F>(a1: F, call: (f: F) => i32): i32 {
   const b: F = a1
   return call(b)
 }
 function cI32(x: i32): i32 { return x }
-print(mid(cI32, (f) => f("s"))) // refused: argument 1: expected i32, got "s"
+stdout.writeLine(mid(cI32, (f) => f("s"))) // refused: argument 1: expected i32, got "s"
 ```
 
 > Status: the refusal does not name `F`, as "`cI32` is passed as `F`, but `mid` calls `F` with
@@ -728,6 +766,7 @@ It exists so that a function directed by its argument's type, such as a codec, a
 path for one type, can be written in VL.
 
 ```vl
+import { stdout } from "std:io"
 function kind<T>(x: T): string {
   return match T {
     string => "text " + x
@@ -735,29 +774,31 @@ function kind<T>(x: T): string {
     _ => "other"
   }
 }
-print(kind("a")) // prints text a
-print(kind(2)) // prints number
-print(kind(true)) // prints other
+stdout.writeLine(kind("a")) // prints text a
+stdout.writeLine(kind(2)) // prints number
+stdout.writeLine(kind(true)) // prints other
 ```
 
 ```vl
+import { stdout } from "std:io"
 function width<T>(x: T): i32 {
   if T is i32 { return 4 }
   else if T is f64 { return 8 }
   else { return 0 }
 }
-print(width(1)) // prints 4
-print(width("s")) // prints 0
+stdout.writeLine(width(1)) // prints 4
+stdout.writeLine(width("s")) // prints 0
 ```
 
 ```vl
+import { stdout } from "std:io"
 function tag<T>(x: T): string {
   return match T {
     string => "s"
     _ => refuse "tag takes a string"
   }
 }
-print(tag(1)) // refused: tag takes a string
+stdout.writeLine(tag(1)) // refused: tag takes a string
 ```
 
 ```vl
@@ -781,17 +822,19 @@ const k: "b" = dflt() // refused: return: expected "b", got "" (the body of `dfl
 ```
 
 ```vl
+import { stdout } from "std:io"
 function put<T>(x: T, out: string[]) {
   if T is string { out.push(x) } else { out.push("?") }
 }
 const out: string[] = []
 put("a", out)
 put(1, out)
-print(out.length) // prints 2
+stdout.writeLine(out.length) // prints 2
 ```
 
 ```vl
 // diverges: D18835
+import { stdout } from "std:io"
 function kind<T>(x: T): string {
   return match T {
     string => "text"
@@ -801,10 +844,11 @@ function kind<T>(x: T): string {
 function names<U>(xs: U[]): string[] {
   return xs.map((v) => kind(v)) // `names` passes `U`: `v` has no annotation
 }
-print(names(["a"])[0]) // prints text
+stdout.writeLine(names(["a"])[0]) // prints text
 ```
 
 ```vl
+import { stdout } from "std:io"
 function tag<T>(x: T): string {
   return match T {
     string => "s"
@@ -812,31 +856,34 @@ function tag<T>(x: T): string {
   }
 }
 function wrap<U>(x: U): string { return "[" + tag(x) + "]" }
-print(wrap("a")) // prints [s]
+stdout.writeLine(wrap("a")) // prints [s]
 ```
 
 ```vl
+import { stdout } from "std:io"
 function keep<T>(x: T): T {
   return match T {
     i32 | string => x
     _ => refuse "keep takes i32 or string"
   }
 }
-print(keep("a")) // prints a
+stdout.writeLine(keep("a")) // prints a
 ```
 
 ```vl
 // diverges: D18835
+import { stdout } from "std:io"
 function double<T>(x: T): T {
   return match T {
     i32 | f64 => x * 2
     _ => refuse "double takes a number"
   }
 }
-print(double(3)) // refused: return: expected i32, got i32 | f64 (the body of `double`; T = i32); write one arm per type, or bound `T` by the union
+stdout.writeLine(double(3)) // refused: return: expected i32, got i32 | f64 (the body of `double`; T = i32); write one arm per type, or bound `T` by the union
 ```
 
 ```vl
+import { stdout } from "std:io"
 function label<T>(x: T): string {
   return match T {
     (infer U) | null => if x == null { "none" } else { label<U>(x) }
@@ -845,11 +892,12 @@ function label<T>(x: T): string {
   }
 }
 const f: (s: string | null) => string = label
-print(f("a")) // prints a
-print(f(null)) // prints none
+stdout.writeLine(f("a")) // prints a
+stdout.writeLine(f(null)) // prints none
 ```
 
 ```vl
+import { stdout } from "std:io"
 function pick<T, U>(x: T, d: U): string {
   return match T {
     (infer U) | null => if x == null { "none" } else {
@@ -860,7 +908,7 @@ function pick<T, U>(x: T, d: U): string {
   }
 }
 const a: string | null = "a"
-print(pick(a, 1)) // prints a
+stdout.writeLine(pick(a, 1)) // prints a
 ```
 
 ```vl
@@ -873,6 +921,7 @@ function twice<T>(_x: T): string {
 ```
 
 ```vl
+import { stdout } from "std:io"
 function same<T>(_x: T): string {
   return match T {
     {[K]: infer K} => "same" // `K` before its `infer` names the same binding
@@ -880,7 +929,7 @@ function same<T>(_x: T): string {
   }
 }
 const m: {[string]: string} = Map()
-print(same(m)) // prints same
+stdout.writeLine(same(m)) // prints same
 ```
 
 ```vl
@@ -896,6 +945,7 @@ const g = name // refused: a shape function is a value only where its type param
 
 ```vl
 // diverges: D18835
+import { stdout } from "std:io"
 function strings<T>(x: T): i32 {
   let n = 0
   for field f: F in T {
@@ -903,16 +953,17 @@ function strings<T>(x: T): i32 {
   }
   return n
 }
-print(strings({ a: "x", b: 1, c: "y" })) // prints 2
+stdout.writeLine(strings({ a: "x", b: 1, c: "y" })) // prints 2
 ```
 
 ```vl
+import { stdout } from "std:io"
 type Meters = new f64
 function g<T>(x: f64): T | null {
   if x is T { return x }
   return null
 }
-print(g<Meters>(1.0) == null) // prints true
+stdout.writeLine(g<Meters>(1.0) == null) // prints true
 ```
 
 > Status: partly built (D18835). A type match or type test over an unbounded type parameter is
@@ -1044,16 +1095,18 @@ The walk is refused:
 - when its body holds a lambda or a nested function declaration.
 
 ```vl
+import { stdout } from "std:io"
 function names<T>(x: T): string {
   let out = ""
   for field f: F in T { out = out + f.name }
   return out
 }
 const p: { b: i32, a: f64 } = { b: 1, a: 2.5 }
-print(names(p)) // prints ab
+stdout.writeLine(names(p)) // prints ab
 ```
 
 ```vl
+import { stdout } from "std:io"
 function zero<T>(): T {
   return match T {
     i32 => 0
@@ -1063,7 +1116,7 @@ function zero<T>(): T {
   }
 }
 const z: { n: i32, s: string } = zero()
-print(z.n) // prints 0
+stdout.writeLine(z.n) // prints 0
 ```
 
 ```vl
@@ -1077,6 +1130,7 @@ function total<T>(x: T): i32 {
 
 ```vl
 // diverges: D18835
+import { stdout } from "std:io"
 function total<T>(x: T): i32 {
   let n = 0
   for field f: F in T {
@@ -1088,20 +1142,22 @@ function total<T>(x: T): i32 {
   }
   return n
 }
-print(total({ a: 1, b: 2, s: "x" })) // prints 3
+stdout.writeLine(total({ a: 1, b: 2, s: "x" })) // prints 3
 ```
 
 ```vl
+import { stdout } from "std:io"
 function count<T>(x: T): i32 {
   let n = 0
   for field f: F in T { n = n + 1 }
   return n
 }
-print(count(3)) // refused: `for field` walks a record, and `i32` is not one
+stdout.writeLine(count(3)) // refused: `for field` walks a record, and `i32` is not one
 ```
 
 ```vl
 // diverges: D18835
+import { stdout } from "std:io"
 function fill<T>(v: i32, d: T): T {
   let r: T
   for field f: F in T {
@@ -1114,7 +1170,7 @@ function fill<T>(v: i32, d: T): T {
   }
   return (finish r ?? d)
 }
-print(fill(7, { a: 0, b: 0 }).b) // prints 7
+stdout.writeLine(fill(7, { a: 0, b: 0 }).b) // prints 7
 ```
 
 
@@ -1165,6 +1221,7 @@ checked once.
 
 ```vl
 // diverges: D18835
+import { stdout } from "std:io"
 function sum<T: i32 | f64>(xs: T[]): T {
   return match T {
     i32 => {
@@ -1179,8 +1236,8 @@ function sum<T: i32 | f64>(xs: T[]): T {
     }
   }
 }
-print(sum([1, 2, 3])) // prints 6
-print(sum([0.5, 0.25])) // prints 0.75
+stdout.writeLine(sum([1, 2, 3])) // prints 6
+stdout.writeLine(sum([0.5, 0.25])) // prints 0.75
 ```
 
 ```vl
@@ -1204,9 +1261,10 @@ function inv<T: i32 | f64>(x: T): T {
 
 ```vl
 // diverges: D18835
+import { stdout } from "std:io"
 function sum<T: i32 | f64>(x: T): T { return x }
 const v: i32 | f64 = 1
-print(sum(v)) // refused: `i32 | f64` is a union of the bound's members; the bound admits one member
+stdout.writeLine(sum(v)) // refused: `i32 | f64` is a union of the bound's members; the bound admits one member
 ```
 
 > Status: not built (D18835); a union bound is refused today ("`i32|f64` is not a bound").
@@ -1243,10 +1301,11 @@ parameter counts, as part of that function's type from its own module
 ([modules.md §M7.1](modules.md#m7-1)).
 
 ```vl
+import { stdout } from "std:io"
 function inc(a) { return a + 1 }
 function half(a) { return a / 2.0 }
 const xs = [inc, half]
-print(xs[1](3)) // prints 1.5
+stdout.writeLine(xs[1](3)) // prints 1.5
 xs.push((x) => x / 4.0)
 ```
 
@@ -1261,12 +1320,13 @@ const r: i32 = xs[0](3) // refused: `r`: expected i32
 ```
 
 ```vl
+import { stdout } from "std:io"
 function pick<A, B>(a: A, _b: B): A { return a }
 const ws = [pick]
 const n = { xs: ws }
 n.xs = [pick]
 n.xs[0] = (x, _y: string) => x // n.xs may name ws's list
-print(ws[0](4, 5)) // refused: argument 2: a function this call may run
+stdout.writeLine(ws[0](4, 5)) // refused: argument 2: a function this call may run
 ```
 
 Both halves are one-way doors, as [statements.md §S2.3](statements.md#s2-3)'s is. Typing a call
@@ -1323,7 +1383,8 @@ Which function is the initialiser is the one position that decides the seed. A w
 after a call counts the same, as in [T9.14](#t9-14).
 
 ```vl
-function inner(u) { print(u) }
+import { stdout } from "std:io"
+function inner(u) { stdout.writeLine(u) }
 function retV(v) { return v }
 let m = retV
 m = inner // refused: cannot write 'inner' to 'm'
@@ -1331,8 +1392,9 @@ m(7)
 ```
 
 ```vl
-function inner(u) { print(u) }
-function retV(v) { print("R"); return v }
+import { stdout } from "std:io"
+function inner(u) { stdout.writeLine(u) }
+function retV(v) { stdout.writeLine("R"); return v }
 let k = inner
 k = retV
 k(7) // prints R
@@ -1378,10 +1440,11 @@ A bodyless `type N` is refused. A `type` declared in a function body is scoped t
 body.
 
 ```vl
+import { stdout } from "std:io"
 type Id = i32
 const a: Id = 3
 const b: i32 = a
-print(b) // prints 3
+stdout.writeLine(b) // prints 3
 ```
 
 ```vl
@@ -1399,19 +1462,21 @@ mix two different nominal types. It exists to keep apart values that share a rep
 not a meaning, such as an id and a count, at no run-time cost. A literal is admitted directly.
 
 ```vl
+import { stdout } from "std:io"
 type Meters = new f64
 const m: Meters = 1.0
 const n: Meters = 2.0
-print(m + n) // prints 3
-print((m as f64) / 2) // prints 0.5
+stdout.writeLine((m + n) as f64) // prints 3
+stdout.writeLine((m as f64) / 2) // prints 0.5
 ```
 
 ```vl
+import { stdout } from "std:io"
 type Meters = new f64
 type Feet = new f64
 const m: Meters = 1.0
 const f: Feet = 2.0
-print(m + f) // refused: operator '+' mixes Meters and Feet
+stdout.writeLine(m + f) // refused: operator '+' mixes Meters and Feet
 ```
 
 > Why: A nominal type is a check-time brand with no run-time trace: it shares its base's
@@ -1426,9 +1491,10 @@ distinct types. Brands are erased at run time, so a union of a nominal type and 
 `is` could not tell apart, is refused.
 
 ```vl
+import { stdout } from "std:io"
 type Handle<T> = new i32
 const h: Handle<string> = 4
-print(h as i32) // prints 4
+stdout.writeLine(h as i32) // prints 4
 ```
 
 ```vl
@@ -1459,11 +1525,12 @@ in a function signature each parameter is visible to the annotations after it an
 type. A name that resolves to a type, or to nothing, is refused.
 
 ```vl
+import { stdout } from "std:io"
 const defaults = { size: 3, scale: 1.5 }
 function area(c: typeof defaults): f64 { return c.scale * 2.0 }
 let draft: typeof defaults = { size: 4, scale: 2.5 }
-print(area(draft)) // prints 5
-print(draft.size) // prints 4
+stdout.writeLine(area(draft)) // prints 5
+stdout.writeLine(draft.size) // prints 4
 ```
 
 ```vl
@@ -1502,9 +1569,10 @@ unannotated `const` of an exact constant ([T2.4](types.md#t2-4)) is its value's 
 ([statements.md §S2.3](statements.md#s2-3)).
 
 ```vl
+import { stdout } from "std:io"
 const mode = "dark"
 let m: typeof mode = "dark"
-print(m) // prints dark
+stdout.writeLine(m) // prints dark
 ```
 
 ```vl
@@ -1513,17 +1581,19 @@ let m: typeof mode = "light" // refused: `m`: expected "dark", got "light"
 ```
 
 ```vl
+import { stdout } from "std:io"
 let v: i32 | null = 3
 if v != null {
   let w: typeof v = null
-  print(w == null) // prints true
+  stdout.writeLine(w == null) // prints true
 }
 ```
 
 ```vl
+import { stdout } from "std:io"
 const cfg = { theme: "dark", size: 3 }
 function paint(t: typeof cfg.size): i32 { return t * 2 }
-print(paint(cfg.size)) // prints 6
+stdout.writeLine(paint(cfg.size)) // prints 6
 ```
 
 ```vl
@@ -1555,9 +1625,10 @@ its type there: its annotation, a type parameter included, or for an unannotated
 hole, so `function f(a) { let b: typeof a = a }` types `b` at each instance as `a` is.
 
 ```vl
+import { stdout } from "std:io"
 function add(a: i32, b: i32) { return a + b }
 const op: typeof add = (a: i32, b: i32) => a * b
-print(op(3, 4)) // prints 12
+stdout.writeLine(op(3, 4)) // prints 12
 ```
 
 ```vl
@@ -1573,12 +1644,13 @@ let h: typeof r.f = id // refused: `typeof r.f`: `r.f` holds a generic function
 ```
 
 ```vl
+import { stdout } from "std:io"
 function first(a) {
   let b: typeof a = a
   return b
 }
-print(first(3)) // prints 3
-print(first("s")) // prints s
+stdout.writeLine(first(3)) // prints 3
+stdout.writeLine(first("s")) // prints s
 ```
 
 > Status: in a signature, `typeof` of an unannotated parameter (`function g(a, b: typeof a)`) is
@@ -1603,12 +1675,13 @@ reach each other through `typeof`, at any depth inside a type. Where annotations
 its path; through an initialiser, it names the binding. `typeof f` inside the body of `f` is resolved as a recursive call to `f` is.
 
 ```vl
+import { stdout } from "std:io"
 let n = 1
 let m: typeof n = n
 function g(x: i64): i64 { return x }
-print(g(n)) // prints 1
+stdout.writeLine(g(n)) // prints 1
 const k: i64 = m
-print(k) // prints 1
+stdout.writeLine(k) // prints 1
 ```
 
 ```vl
@@ -1634,24 +1707,27 @@ arguments. Across modules, `typeof` of an imported binding is the type its modul
 else.
 
 ```vl
+import { stdout } from "std:io"
 const xs = [1, 2]
 let grid: typeof xs[] = [xs, [3]]
 let maybe: typeof xs | null = null
-print(grid.length) // prints 2
-print(maybe == null) // prints true
+stdout.writeLine(grid.length) // prints 2
+stdout.writeLine(maybe == null) // prints true
 ```
 
 ```vl
+import { stdout } from "std:io"
 const ys: i32[] = [1, 2]
 function total(v: readonly typeof ys): i32 { return v.length }
-print(total(ys)) // prints 2
+stdout.writeLine(total(ys)) // prints 2
 ```
 
 ```vl
+import { stdout } from "std:io"
 const origin = { x: 0, y: 0 }
 type Point = typeof origin
 const p: Point = { x: 3, y: 4 }
-print(p.y) // prints 4
+stdout.writeLine(p.y) // prints 4
 ```
 
 ```vl

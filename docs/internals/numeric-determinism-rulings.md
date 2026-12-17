@@ -36,8 +36,9 @@ NaN (§4).
 **Verified against `dist/vl`:**
 
 ```vl
-print(2.5 as! i32)     // traps: "as! i32 at 1:15: not exact"  (rc 1)
-print(2.5 as? i32)     // null
+import { stdout } from "std:io"
+stdout.writeLine(2.5 as! i32)     // traps: "as! i32 at 1:15: not exact"  (rc 1)
+stdout.writeLine(2.5 as? i32)     // null
 ```
 
 This matches `docs/guide/operators.md` exactly and needed no correction — the exact-or-fail
@@ -53,7 +54,8 @@ precedent that every new failure policy gets a keyboard symbol, which does not s
 Confirmed live: `as%` stays integer-width-only —
 
 ```vl
-print(2.5 as% i32)
+import { stdout } from "std:io"
+stdout.writeLine(2.5 as% i32)
 // as% wraps between integer widths, and f64 is a float
 // — use the exact family (as! traps, as? yields null)
 ```
@@ -86,8 +88,9 @@ mulI32(2147483647, 2)     // -2            (wraps)
 and at i64:
 
 ```vl
+import { stdout } from "std:io"
 const a: i64 = 9223372036854775807
-print(a + 1)               // -9223372036854775808
+stdout.writeLine(a + 1)               // -9223372036854775808
 ```
 
 **Ruling: wrap stays the default for `+`/`-`/`*` on both `i32` and `i64`, signed only** (VL has

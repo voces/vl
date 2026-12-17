@@ -265,28 +265,31 @@ the rule accepts in source order runs exactly as today.
 ### 3.3 Examples
 
 ```vl
+import { stdout } from "std:io"
 function four(): i32 { return 4 }
 function rd(): i32 { return n }
 const k = rd()        // run point: needs `n`
 const n = four()      // effect-free: moves above `const k`
-print(k)              // 4
+stdout.writeLine(k)              // 4
 ```
 
 Today this traps: "`n` read before its initializer ran (line 4), via rd".
 
 ```vl
-function four(): i32 { print("four"); return 4 }
+import { stdout } from "std:io"
+function four(): i32 { stdout.writeLine("four"); return 4 }
 function ra(): i32 { return a }
-print("start")
-print(ra())
+stdout.writeLine("start")
+stdout.writeLine(ra())
 const a = four()      // prints: never moves. Compile error, with the note naming `four`
 ```
 
 ```vl
+import { stdout } from "std:io"
 function setN() { n = 99 }
 setN()
 let n = 3 + 4         // a write before the declaration: stays an error (rule 3)
-print(n)
+stdout.writeLine(n)
 ```
 
 ### 3.4 Locals
@@ -361,8 +364,9 @@ Each question is language-visible. The recommendation is the lane's, and nothing
 and not provably reached either.
 
 ```vl
+import { stdout } from "std:io"
 function rd(): i32 { return n }
-function maybe(b: boolean) { if b { print(rd()) } }
+function maybe(b: boolean) { if b { stdout.writeLine(rd()) } }
 maybe(false)              // the read never runs, but the call is written
 let n: i32
 n = 1
@@ -382,12 +386,13 @@ reader can see.
 `let`?**
 
 ```vl
+import { stdout } from "std:io"
 let n: i32
 function fill() { n = 5 }
 fill()
 function rd() { return n }
-print(rd())    // today: traps "read before its initializer ran"
-print(n)       // today: check error "used before it is assigned"
+stdout.writeLine(rd())    // today: traps "read before its initializer ran"
+stdout.writeLine(n)       // today: check error "used before it is assigned"
 ```
 
 - (a) No. A no-initializer `let` counts as assigned only where top-level code assigns it, as the
@@ -441,9 +446,10 @@ coarse for real host bindings.
 **Q5. Does the analysis fold literal conditions?**
 
 ```vl
+import { stdout } from "std:io"
 const DEBUG = false
 function rd(): i32 { return n }
-if DEBUG { print(rd()) }      // today: guarded, runs, prints nothing
+if DEBUG { stdout.writeLine(rd()) }      // today: guarded, runs, prints nothing
 const n = 3 + four()
 function four(): i32 { return 4 }
 ```
@@ -497,9 +503,10 @@ hang happens, which is Q8.
 effects?**
 
 ```vl
+import { stdout } from "std:io"
 function rd(): i32 { return table[0] }
-print("loading")
-print(rd())
+stdout.writeLine("loading")
+stdout.writeLine(rd())
 const table = build()   // effect-free, but may trap (index, `as!`, division)
 ```
 
@@ -515,10 +522,11 @@ initializer that indexes, divides or casts with `as!`.
 **Q9. May reordering rescue a write or mutation before the declaration?**
 
 ```vl
+import { stdout } from "std:io"
 function w() { g.push(5) }
 w()
 const g = [1, 2]
-print(g.length)     // source order says 2; moving the initializer up would print 3
+stdout.writeLine(g.length)     // source order says 2; moving the initializer up would print 3
 ```
 
 - (a) No. A write or mutation before the declaration stays a compile error, which is D2654's
@@ -543,10 +551,11 @@ meant (Q7 (a)), and (b) would add a `@hint` line to every fixture that relies on
 Today, local scope is sequential:
 
 ```vl
+import { stdout } from "std:io"
 function m() {
   function a(n: i32): i32 { return if n <= 0 { 0 } else { b(n - 1) } }  // undeclared 'b'
   function b(n: i32): i32 { return a(n - 1) }
-  print(a(3))
+  stdout.writeLine(a(3))
 }
 ```
 

@@ -331,10 +331,11 @@ does not hold on its own numbers.
 Six lines, `vl check` **rc 0**, then:
 
 ```vl
+import { stdout } from "std:io"
 type Cur = { b: u8[], p: i32 }
 const bs: u8[] = [1, 2, 3]
 const c: Cur = { b: bs, p: 0 }
-print(c.b[c.p])
+stdout.writeLine(c.b[c.p])
 // vl check: "Checked 1 file, no errors."  (rc 0)
 // vl run:   emit error: emitProgram: struct field type `u8[]` has no struct-field rep
 ```
@@ -650,6 +651,7 @@ cmp p.wasm p.O3.wasm && echo "O3-NOOP — the -O3 column is a re-run of the unop
 **The record every encode/decode probe uses**, and the shared control:
 
 ```vl
+import { stdout } from "std:io"
 type Rec = {
   id: i32, name: string, kind: string, tag: string, note: string,
   a: string, b: string, c: string, count: i32, level: i32
@@ -663,7 +665,7 @@ for i in 0 to 199999 {          // NOTE: `to` is INCLUSIVE — this is 200,000 l
   r.id = i                      // varies the value so nothing is loop-invariant
   total = total + r.name.length // A0, the control: loop + struct write + sink, no encoding
 }
-print(total)                    // 16 ms. Every A-family arm replaces the middle line.
+stdout.writeLine(total)                    // 16 ms. Every A-family arm replaces the middle line.
 ```
 
 All five encoders were asserted to print the identical total (`26888890`) before any ratio was
@@ -742,11 +744,12 @@ with `,` = 104,399 bytes; 200 passes = 20,879,800 positions. C0 is the control
 **The string-semantics probe** behind finding 5:
 
 ```vl
+import { stdout } from "std:io"
 const s = "aé€"     // 1 + 2 + 3 = 6 UTF-8 bytes, 3 code points
-print(s.length)     // 6      — BYTES
-print(s[0])         // 97     — a BYTE
-print(s[1])         // 195    — the first byte of é, not a code point
-print(s.bytes()[1]) // 195    — the same byte
+stdout.writeLine(s.length)     // 6      — BYTES
+stdout.writeLine(s[0])         // 97     — a BYTE
+stdout.writeLine(s[1])         // 195    — the first byte of é, not a code point
+stdout.writeLine(s.bytes()[1]) // 195    — the same byte
 ```
 
 **`slice` vs `.bytes()`.** 1,000,000 `s.slice(0, s.length - 1)` at source lengths 1/4/16/64 KB:

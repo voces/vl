@@ -54,8 +54,9 @@ sign-extended for `i8` and `i16`. It exists so a list or flat record of small in
 or two bytes per element.
 
 ```vl
+import { stdout } from "std:io"
 const bs: u8[] = [255]
-print(bs[0] + 1) // prints 256
+stdout.writeLine(bs[0] + 1) // prints 256
 ```
 
 ```vl
@@ -63,13 +64,15 @@ let b: u8 = 1 // refused: `u8` is a storage type, not a value type
 ```
 
 ```vl
+import { stdout } from "std:io"
 function put(bs: u8[], v: i32) { bs[0] = v }
 const bs: u8[] = [0]
 put(bs, 300)
-print(bs[0]) // prints 44
+stdout.writeLine(bs[0]) // prints 44
 ```
 
 ```vl
+import { stdout } from "std:io"
 function put(a: i8[], b: u16[], v: i32) {
   a[0] = v
   b[0] = v
@@ -77,8 +80,8 @@ function put(a: i8[], b: u16[], v: i32) {
 const a: i8[] = [0]
 const b: u16[] = [0]
 put(a, b, 70200)
-print(a[0]) // prints 56
-print(b[0]) // prints 4664
+stdout.writeLine(a[0]) // prints 56
+stdout.writeLine(b[0]) // prints 4664
 ```
 
 > Why: A literal the compiler can see is out of a storage type's range is a mistake it can name,
@@ -92,8 +95,9 @@ be bound. A function value returning any type is assignable where a function ret
 there is no `void[]`, no `void | T`, no `void` field and no `void` map value.
 
 ```vl
+import { stdout } from "std:io"
 function call<T>(f: () => T): T { return f() }
-call(() => print(5)) // prints 5
+call(() => stdout.writeLine(5)) // prints 5
 ```
 
 ```vl
@@ -113,11 +117,12 @@ such as `panic(msg)` ([statements.md §S8.2](statements.md#s8-2)), or in a `whil
 contribute to the type of an `if` or `match`.
 
 ```vl
+import { stdout } from "std:io"
 import { panic } from "std:panic"
 
 function fail(msg: string): never { panic(msg) }
 function f(c: boolean): i32 { return if c { 1 } else { fail("no") } }
-print(f(true)) // prints 1
+stdout.writeLine(f(true)) // prints 1
 ```
 
 ```vl
@@ -133,10 +138,11 @@ A list whose element type is `never` holds no value, so it is empty. A read of i
 the out-of-range trap of [T6.1](records.md#t6-1), at whatever type the read is delivered to.
 
 ```vl
+import { stdout } from "std:io"
 function first<T>(xs: T[]): T { return xs[0] }
 const e = []
 const v: i32 = first(e) // traps
-print(v)
+stdout.writeLine(v)
 ```
 
 > Why: `T = never` is a correct binding for a list nothing writes, so the read checks and must
@@ -146,13 +152,15 @@ print(v)
 `0` or `1`.
 
 ```vl
+import { stdout } from "std:io"
 const b = true
-print((b as i32) + 1) // prints 2
+stdout.writeLine((b as i32) + 1) // prints 2
 ```
 
 ```vl
+import { stdout } from "std:io"
 const b = true
-print(b + 1) // refused: operator '+' is not defined for boolean and i32
+stdout.writeLine(b + 1) // refused: operator '+' is not defined for boolean and i32
 ```
 
 > Why: A boolean that silently becomes a count is the confusion a type exists to catch, so no
@@ -170,11 +178,12 @@ and a hole whose parts are; a `slice` that splits a code point, `std:bytes`'s
 `decodeUtf8(s.bytes())` checks.
 
 ```vl
+import { stdout } from "std:io"
 const s = "héllo"
-print(s.length) // prints 6
-print(s[1]) // prints 195
-print(s.slice(0, 1)) // prints h
-print(s.cpLen()) // prints 5
+stdout.writeLine(s.length) // prints 6
+stdout.writeLine(s[1]) // prints 195
+stdout.writeLine(s.slice(0, 1)) // prints h
+stdout.writeLine(s.cpLen()) // prints 5
 ```
 
 ```vl
@@ -183,8 +192,9 @@ s[0] = 65 // refused: index assignment on a string: strings are immutable
 ```
 
 ```vl
+import { stdout } from "std:io"
 const s = "abc"
-print(s[5]) // traps
+stdout.writeLine(s[5]) // traps
 ```
 
 Cost: `s.slice(a, b)` shares the string's bytes and copies none; `s.bytes()` copies them.
@@ -199,13 +209,15 @@ Cost: `s.slice(a, b)` shares the string's bytes and copies none; `s.bytes()` cop
 range and inside `i64` is `i64`. A literal outside `i64` is refused.
 
 ```vl
+import { stdout } from "std:io"
 let a = 0
 let big = 3000000000
-print(big) // prints 3000000000
+stdout.writeLine(big) // prints 3000000000
 ```
 
 ```vl
-print(9223372036854775808) // refused: integer literal … overflows i64
+import { stdout } from "std:io"
+stdout.writeLine(9223372036854775808) // refused: integer literal … overflows i64
 ```
 
 > Why: An unannotated numeric literal has its base type, not its literal type, so a numeric
@@ -217,8 +229,9 @@ in an `f32` context when `f32` holds the nearest representable value. An integer
 admitted in a float context only when the float holds it exactly.
 
 ```vl
+import { stdout } from "std:io"
 const x: f32 = 0.1
-print(x) // prints 0.1
+stdout.writeLine(x) // prints 0.1
 ```
 
 ```vl
@@ -229,8 +242,9 @@ A float literal at `f32`, written or adopted (`[0.1, x]` with `x: f32`), rounds 
 nearest `f32` to its decimal value, never through `f64`.
 
 ```vl
+import { stdout } from "std:io"
 const x: f32 = 1.000000178813934326171874999
-print(x as f64) // prints 1.0000001192092896
+stdout.writeLine(x as f64) // prints 1.0000001192092896
 ```
 
 > Why: A float literal at `f32` is the nearest `f32` to its decimal value, since requiring
@@ -250,22 +264,24 @@ radix constant tree read at an `f64` computes at 64 bits, with integer division,
 converts.
 
 ```vl
+import { stdout } from "std:io"
 const a: 4294967295 | i32 = 0xFFFFFFFF
-print(a) // prints -1
+stdout.writeLine(a) // prints -1
 const b: 4294967295 | f64 = 0xFFFFFFFF
-print(b) // prints 4294967295
+stdout.writeLine(b) // prints 4294967295
 ```
 
 ```vl
-print(0xFFFFFFFF) // prints -1
+import { stdout } from "std:io"
+stdout.writeLine(0xFFFFFFFF) // prints -1
 const m: i64 = 0xFFFFFFFF
-print(m) // prints 4294967295
-print(0x1_0000_0000) // prints 4294967296
-print(0xFF as f32) // prints 255
-print(1.5 + 0xFFFFFFFF) // prints 4294967296.5
-print(0xFFFFFFFF as f32) // prints 4294967300
+stdout.writeLine(m) // prints 4294967295
+stdout.writeLine(0x1_0000_0000) // prints 4294967296
+stdout.writeLine(0xFF as f32) // prints 255
+stdout.writeLine(1.5 + 0xFFFFFFFF) // prints 4294967296.5
+stdout.writeLine(0xFFFFFFFF as f32) // prints 4294967300
 const y: f64 = 0xFFFFFFFF / 2
-print(y) // prints 2147483647
+stdout.writeLine(y) // prints 2147483647
 ```
 
 ```vl
@@ -298,9 +314,10 @@ with `as`. The operators that build a constant are in [expressions.md](expressio
 For `typeof` of an exact constant, see [T11.2](functions.md#t11-2).
 
 ```vl
+import { stdout } from "std:io"
 const n = 1000
 const k: i32 = n
-print(k) // prints 1000
+stdout.writeLine(k) // prints 1000
 ```
 
 ```vl
@@ -329,9 +346,10 @@ float) and its uses choose only its width: a use or a store widens it within its
 at that use and leaves the binding's type alone. A store of the other kind is refused.
 
 ```vl
+import { stdout } from "std:io"
 let n = 1
 function g(x: f64): f64 { return x / 2 }
-print(g(n)) // prints 0.5
+stdout.writeLine(g(n)) // prints 0.5
 ```
 
 ```vl
@@ -342,13 +360,14 @@ n = 2.5 // refused: `n`: expected i32, got 2.5 — … — `n` is an integer (fr
 In a generic body too, a call's pin may widen such a binding within its kind but not change it.
 
 ```vl
+import { stdout } from "std:io"
 function sum(xs) {
   let t = 0
   for x in xs { t = t + x }
   return t
 }
-print(sum([1, 2])) // prints 3
-print(sum([1.5, 2.5])) // refused: an integer-spelled binding cannot take f64 — `t` is an integer (from `0`)
+stdout.writeLine(sum([1, 2])) // prints 3
+stdout.writeLine(sum([1.5, 2.5])) // refused: an integer-spelled binding cannot take f64 — `t` is an integer (from `0`)
 ```
 
 > Why: Only deliveries and stores choose a literal binding's type, never operands, because an
@@ -361,14 +380,15 @@ implicitly, at every delivery and in mixed arithmetic: `i32` to `i64`, `i32` to 
 `f32` to `f64`. Every other numeric conversion is written with `as` ([expressions.md §E8](expressions.md#e8)).
 
 ```vl
+import { stdout } from "std:io"
 const a: i32 = 3
 const b: i64 = a
 const c: f64 = a
 const d: f32 = 1.5
 const e: f64 = d
-print(b) // prints 3
-print(c) // prints 3
-print(e) // prints 1.5
+stdout.writeLine(b) // prints 3
+stdout.writeLine(c) // prints 3
+stdout.writeLine(e) // prints 1.5
 ```
 
 ```vl
@@ -394,20 +414,23 @@ its own. The door is one-way: widening again would refuse `const r: "m" | "n" = 
 
 ```vl
 // diverges: D18711
+import { stdout } from "std:io"
 function k() { return "m" }
 const r: "m" | "n" = k()
-print(r) // prints m
+stdout.writeLine(r) // prints m
 ```
 
 ```vl
 // diverges: D18711
+import { stdout } from "std:io"
 function mode() { return "debug" }
-if mode() == "relaese" { print(1) } // refused: cannot compare "debug" with "relaese"
+if mode() == "relaese" { stdout.writeLine(1) } // refused: cannot compare "debug" with "relaese"
 ```
 
 ```vl
+import { stdout } from "std:io"
 function mode(): string { return "debug" }
-if mode() == "release" { print(1) } else { print(2) } // prints 2
+if mode() == "release" { stdout.writeLine(1) } else { stdout.writeLine(2) } // prints 2
 ```
 
 > Why: A literal widened to `string` accepts any string, so a typo that the literal type would
@@ -447,10 +470,11 @@ order does not matter, a repeated member counts once, and a member contained in 
 member is absorbed by it.
 
 ```vl
+import { stdout } from "std:io"
 type R = { a: i32 }
 const x: R | i32 = 3
 const y: i32 | R = x
-print(y is i32) // prints true
+stdout.writeLine(y is i32) // prints true
 ```
 
 > Why: A union is a set of values, so an arm that adds no value adds no arm. Keeping a subsumed
@@ -472,25 +496,28 @@ and so does a join whose other arm fixes the element. The door is one-way: anoth
 change what `v is i64` and `x is 1` print below.
 
 ```vl
+import { stdout } from "std:io"
 const x: i32 = 3
 const v: i64 | f64 = x
-print(v is i64) // prints true
+stdout.writeLine(v is i64) // prints true
 ```
 
 ```vl
+import { stdout } from "std:io"
 const v: i32[] | string = []
-print(v is i32[]) // prints true
+stdout.writeLine(v is i32[]) // prints true
 ```
 
 ```vl
+import { stdout } from "std:io"
 let x: 1 | 2 | f64 = 2.5
 x = 1
-print(x is 1) // prints true
+stdout.writeLine(x is 1) // prints true
 x = 3
-print(x is f64) // prints true
+stdout.writeLine(x is f64) // prints true
 const k: i32 = 1
 x = k
-print(x is f64) // prints true
+stdout.writeLine(x is f64) // prints true
 ```
 
 ```vl
@@ -511,9 +538,10 @@ const v: i32[] | string[] = [] // refused: an empty list delivered to `i32[] | s
 are also types, each with the one value it spells. A union of literal types is VL's enumeration. There is no separate `enum`.
 
 ```vl
+import { stdout } from "std:io"
 type Dir = "n" | "s"
 function go(d: Dir): i32 { return if d == "n" { 1 } else { 2 } }
-print(go("s")) // prints 2
+stdout.writeLine(go("s")) // prints 2
 ```
 
 ```vl
@@ -532,13 +560,14 @@ A `true`/`false` field discriminates a union of records, as a literal field does
 
 ```vl
 // diverges: D18502
+import { stdout } from "std:io"
 type Sign = -1 | 0 | 1
 type Ok = { ok: true, v: i32 }
 type Err = { ok: false, e: string }
 function f(r: Ok | Err): i32 { return if r.ok { r.v } else { -1 } }
 const s: Sign = -1
-print(s) // prints -1
-print(f({ ok: true, v: 3 })) // prints 3
+stdout.writeLine(s) // prints -1
+stdout.writeLine(f({ ok: true, v: 3 })) // prints 3
 ```
 
 > Why: `{ ok: true, … } | { ok: false, … }` is the common shape of a result record and needs a
@@ -564,11 +593,12 @@ compares by value, the literal converted to the float member holding the value a
 The same holds for a set of integer literals of one type.
 
 ```vl
+import { stdout } from "std:io"
 type L = 1 | 2
 function f(x: i64 | null) {
   if x is L {
     const y: i64 = x
-    print(y)
+    stdout.writeLine(y)
   }
 }
 f(2) // prints 2
@@ -588,9 +618,10 @@ at each instance, [expressions.md §E8.7](expressions.md#e8-7)), not of the type
 it was converted to it: an `f64` passed as `i32 | f64` is the `f64` member.
 
 ```vl
+import { stdout } from "std:io"
 type L = 1 | 2
 function h(x: i32 | f64) {
-  if x is L { print("hit") } else { print("miss") }
+  if x is L { stdout.writeLine("hit") } else { stdout.writeLine("miss") }
 }
 const d: f64 = 2.0
 h(d) // prints miss
@@ -601,12 +632,13 @@ h(2) // prints hit
 > test of it over an integer is a loud emit refusal (D19079).
 
 ```vl
+import { stdout } from "std:io"
 const x: f64 = 2.0
-print(x is 2) // prints true
+stdout.writeLine(x is 2) // prints true
 const y: i32 | f64 = 2.0
-print(y is 2) // prints false
+stdout.writeLine(y is 2) // prints false
 const z: f64 = -0.0
-print(z is 0) // prints true
+stdout.writeLine(z is 0) // prints true
 ```
 
 > Why: A pattern that matched a float and narrowed it to an integer member would be unsound. The
@@ -623,19 +655,21 @@ first ([T3.3](#t3-3)). `==` compares by value per member pair instead
 can differ: a float holding `2.0` is `== 2` but not `is 2`.
 
 ```vl
+import { stdout } from "std:io"
 const y: i32 | f64 = 2.0
-print(y == 2) // prints true
-print(y is 2) // prints false
+stdout.writeLine(y == 2) // prints true
+stdout.writeLine(y is 2) // prints false
 ```
 After a true test, `x` has the narrowed type ([narrowing.md](narrowing.md)). `x !is T` is the negation.
 
 ```vl
+import { stdout } from "std:io"
 function f(x: i32 | string): i32 {
   if x is i32 { return x + 1 }
   return x.length
 }
-print(f(1)) // prints 2
-print(f("ab")) // prints 2
+stdout.writeLine(f(1)) // prints 2
+stdout.writeLine(f("ab")) // prints 2
 ```
 
 > Why: Records are structural, so `is` tests whether the value fits `T`, field by field, and never
@@ -651,6 +685,7 @@ entering a union answers at least one test. The door is one-way: reversing it wo
 `g(a1)` returns.
 
 ```vl
+import { stdout } from "std:io"
 type A = { x: i32 }
 type B = { x: i32, y: i32 }
 function g(v: A | B): i32 {
@@ -658,7 +693,7 @@ function g(v: A | B): i32 {
 }
 const b: B = { x: 1, y: 2 }
 const a1: A = b
-print(g(a1)) // prints 1
+stdout.writeLine(g(a1)) // prints 1
 ```
 
 > Why: with exact field sets, a `{ x, z }` delivered to `A` would fit no arm of `A | B`, and the
@@ -672,9 +707,10 @@ written only as the right-hand side of `!is`, or inside an intersection that nar
 literal union. A negation type in any other annotation is refused.
 
 ```vl
+import { stdout } from "std:io"
 type Small = (0 | 1 | 2) & !2
 const s: Small = 1
-print(s) // prints 1
+stdout.writeLine(s) // prints 1
 ```
 
 ```vl
@@ -722,71 +758,78 @@ the conversion is exact for every member. Arithmetic on a numeric union is speci
 > `if c { x } else { 1e40 }` with `x: f32` is `f32 | f64`, not `f64` (D18742).
 
 ```vl
+import { stdout } from "std:io"
 function run(r: f64 | null, k: i32) {
   const x: 1 | 2 | f64 = if r != null { r } else { 1 } // 1 is a member: it lands there
-  print(x is 1) // prints true
+  stdout.writeLine(x is 1) // prints true
   const y: i32 | f64 = if r != null { r } else { 7 } // 7 takes the join's f64
-  print(y is f64) // prints true
+  stdout.writeLine(y is f64) // prints true
   const z: i64 | f64 = if r != null { r } else { k } // a typed arm lands at its own member
-  print(z is i64) // prints true
+  stdout.writeLine(z is i64) // prints true
   const w: i32 | f64 = if r == null { 3 } else { 2.5 } // literal arms alone: each at its member
-  print(w is i32) // prints true
+  stdout.writeLine(w is i32) // prints true
 }
 run(null, 3)
 ```
 
 ```vl
+import { stdout } from "std:io"
 function x32(): f32 { return 1.5 }
 function run(c: boolean) {
   const a: 1 | f64 | f32 = if c { 0.1 } else { x32() } // 0.1 takes the join's f32
-  print(a is f32) // prints true
+  stdout.writeLine(a is f32) // prints true
   const b: (1 | f64 | f32)[] = [0.1, x32()]
-  print(b[0] is f32) // prints true
+  stdout.writeLine(b[0] is f32) // prints true
   const g: f64 | f32 = if c { 1e40 } else { x32() } // 1e40 does not fit f32: keeps f64
-  print(g is f64) // prints true
+  stdout.writeLine(g is f64) // prints true
 }
 run(true)
 ```
 
 ```vl
+import { stdout } from "std:io"
 function f(c: boolean, x: f32): f32 {
   const v = if c { 5 } else { x } // f32: 5 fits f32 exactly
   return v
 }
-print(f(true, 1.5)) // prints 5
+stdout.writeLine(f(true, 1.5)) // prints 5
 ```
 
 ```vl
+import { stdout } from "std:io"
 function g(x: f32): f32 {
   const v = [0.1, x] // f32[]: 0.1 adopts f32, rounding once to the nearest f32
   return v[1]
 }
-print(g(2.5)) // prints 2.5
+stdout.writeLine(g(2.5)) // prints 2.5
 ```
 
 ```vl
+import { stdout } from "std:io"
 function h(c: boolean, x: f32) {
   const v = if c { 9000000000 } else { x } // i64 | f32: f32 does not hold 9000000000 exactly
-  print(v)
+  stdout.writeLine(v)
 }
 h(true, 1.5) // prints 9000000000
 ```
 
 ```vl
+import { stdout } from "std:io"
 function k(c: boolean, x: i32) {
   const v = if c { x } else { 2.5 } // f64: 2.5 does not fit i32, and i32 converts to f64
-  print(v is f64)
+  stdout.writeLine(v is f64)
 }
 k(true, 3) // prints true
 ```
 
 ```vl
+import { stdout } from "std:io"
 function f(c: boolean, a: i32, b: f64): f64 {
   const v = if c { a } else { b }
   return v + 1
 }
-print(f(true, 1, 2.5)) // prints 2
-print(f(false, 1, 2.5)) // prints 3.5
+stdout.writeLine(f(true, 1, 2.5)) // prints 2
+stdout.writeLine(f(false, 1, 2.5)) // prints 3.5
 ```
 
 ```vl
@@ -797,24 +840,26 @@ function f(c: boolean, a: i64, b: f64): f64 {
 ```
 
 ```vl
+import { stdout } from "std:io"
 function inc(a) { return a + 1 }
 function half(a) { return a / 2.0 }
 function g() {
   const xs = [inc, half] // a call through xs is i32 | f64
-  print(xs[0](4) / 2) // prints 2
-  print(xs[1](4) / 2) // prints 1
+  stdout.writeLine(xs[0](4) / 2) // prints 2
+  stdout.writeLine(xs[1](4) / 2) // prints 1
 }
 g()
 ```
 
 ```vl
+import { stdout } from "std:io"
 function one(a) { return a + 1 }
 function two(_a) { return 2.5 }
 function g(a: i32) {
   const xs = [one, two] // two's 2.5 is a typed f64 at the call, so one's result stays i32
   const v = xs[0](a)
-  print(v is f64) // prints false
-  print(v / 2) // prints 2
+  stdout.writeLine(v is f64) // prints false
+  stdout.writeLine(v / 2) // prints 2
 }
 g(4)
 ```
@@ -866,18 +911,20 @@ the type cannot hold, which is refused, since the answer is known: the two types
 ([expressions.md §E3.1](expressions.md#e3-1)).
 
 ```vl
+import { stdout } from "std:io"
 type K = "a" | "b"
 const k: K = "a"
-print(k + "x") // prints ax
+stdout.writeLine(k + "x") // prints ax
 type N = 1 | 2
 const n: N = 2
-print(n * 3) // prints 6
+stdout.writeLine(n * 3) // prints 6
 ```
 
 ```vl
+import { stdout } from "std:io"
 type K = "a" | "b"
 const k: K = "a"
-print(k == "z") // refused: cannot compare K with "z" — not a member of the union
+stdout.writeLine(k == "z") // refused: cannot compare K with "z" — not a member of the union
 ```
 
 > Why: A literal type's values are known, so a compare against a literal it cannot hold has a

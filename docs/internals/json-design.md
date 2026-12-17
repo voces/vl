@@ -466,17 +466,18 @@ Owner's question 7 was "what?", so here is what was being asked. Walking a `Json
 narrowing at every step:
 
 ```vl
+import { stdout } from "std:io"
 import { parseJson, JsonError } from "std:json"
 
 const r = "{\"users\":[{\"name\":\"ada\"}]}".parseJson()
-if r is JsonError { print(r.msg); return }
+if r is JsonError { stdout.writeLine(r.msg); return }
 if r is { [string]: Json } {
   const users = r["users"]              // Json | null — hoist before `is` (D1009)
   if users is Json[] {
     const first = users[0]              // hoist again
     if first is { [string]: Json } {
       const name = first["name"]
-      if name is string { print(name) }
+      if name is string { stdout.writeLine(name) }
     }
   }
 }

@@ -15,10 +15,11 @@ What each operation costs is on [the cost page](costs.md).
 ## Lists
 
 ```vl
+import { stdout } from "std:io"
 const xs = [3, 1, 2]
 xs.push(4)
-print(xs.length) // prints 4
-print(xs[0]) // prints 3
+stdout.writeLine(xs.length) // prints 4
+stdout.writeLine(xs[0]) // prints 3
 ```
 
 Reading or writing past the end traps. `xs.pop()` removes the last element and `xs.clear()`
@@ -27,10 +28,11 @@ empties the list.
 `a + b` builds a new list. `map`, `filter` and `slice` also build a new list:
 
 ```vl
+import { stdout } from "std:io"
 const xs = [1, 2, 3]
 const doubled = xs.map((x) => x * 2)
-print(doubled[2]) // prints 6
-print((xs + [4]).length) // prints 4
+stdout.writeLine(doubled[2]) // prints 6
+stdout.writeLine((xs + [4]).length) // prints 4
 ```
 
 An empty `[]` takes its element type from how you use it.
@@ -41,12 +43,13 @@ An empty `[]` takes its element type from how you use it.
 `f64`.
 
 ```vl
+import { stdout } from "std:io"
 const ages = Map()
 ages["ada"] = 36
 ages["alan"] = 41
-print(ages.length) // prints 2
-print(ages["ada"] ?? 0) // prints 36
-print(ages.has("grace")) // prints false
+stdout.writeLine(ages.length) // prints 2
+stdout.writeLine(ages["ada"] ?? 0) // prints 36
+stdout.writeLine(ages.has("grace")) // prints false
 ```
 
 Reading a key gives `V | null`, because the key may be missing; `??` supplies a default.
@@ -66,10 +69,11 @@ Write the types yourself when a value can be one of several types, `null` includ
 A map is an ordinary field type:
 
 ```vl
+import { stdout } from "std:io"
 type Interner = { names: string[], index: Map<string, i32> }
 const it: Interner = { names: [], index: Map() }
 it.index.set("main", 0)
-print(it.index["main"] ?? -1) // prints 0
+stdout.writeLine(it.index["main"] ?? -1) // prints 0
 ```
 
 ## Sets
@@ -78,12 +82,13 @@ A `Set<T>` has `add`, `has`, `delete`, `clear()` and `length`, and `for x in s` 
 It has no index. A set is not a list or a map, so it does not flow into either.
 
 ```vl
+import { stdout } from "std:io"
 const seen = Set()
 seen.add("a")
 seen.add("a")
 seen.add("b")
-print(seen.length) // prints 2
-print(seen.has("b")) // prints true
+stdout.writeLine(seen.length) // prints 2
+stdout.writeLine(seen.has("b")) // prints true
 ```
 
 ## `.length` is the one size
@@ -108,12 +113,13 @@ and the hint appears only when nothing in scope has the name.
 Reach for the element first. It needs no bound and cannot run off the end:
 
 ```vl
+import { stdout } from "std:io"
 const xs = [10, 20]
-for x in xs { print(x) } // prints 10, 20 (one per line)
-for x, i in xs { print(i) } // prints 0, 1 (one per line)
+for x in xs { stdout.writeLine(x) } // prints 10, 20 (one per line)
+for x, i in xs { stdout.writeLine(i) } // prints 0, 1 (one per line)
 const m = Map()
 m["a"] = 1
-for k, v in m { print("\{k}=\{v}") } // prints a=1
+for k, v in m { stdout.writeLine("\{k}=\{v}") } // prints a=1
 ```
 
 The list form gives the value first and the index second. A map walks its keys in the order
@@ -123,8 +129,9 @@ When you need numbers rather than elements, `until` stops before its bound and `
 it:
 
 ```vl
-for i in 0 until 3 { print(i) } // prints 0, 1, 2 (one per line)
-for d in 1 to 3 { print(d) } // prints 1, 2, 3 (one per line)
+import { stdout } from "std:io"
+for i in 0 until 3 { stdout.writeLine(i) } // prints 0, 1, 2 (one per line)
+for d in 1 to 3 { stdout.writeLine(d) } // prints 1, 2, 3 (one per line)
 ```
 
 So `for i in 0 until xs.length` visits every index. `0 to xs.length` would read one past the
@@ -139,11 +146,12 @@ visited, and a `pop` ends the walk early.
 `readonly T[]` is wanted costs nothing; it is the same list.
 
 ```vl
+import { stdout } from "std:io"
 type Circle = { r: i32 }
 type Shape = Circle | { s: i32 }
 function total(xs: readonly Shape[]): i32 { return xs.length }
 const circles: Circle[] = [{ r: 7 }]
-print(total(circles)) // prints 1
+stdout.writeLine(total(circles)) // prints 1
 ```
 
 * A view refuses `push`, `pop`, `clear` and `xs[i] = v`. `map`, `filter` and `slice` still
@@ -158,10 +166,11 @@ copy, and a hidden copy would stop sharing writes with the original. So you make
 or build the list at the wider type from the start:
 
 ```vl
+import { stdout } from "std:io"
 const counts: i32[] = [1, 2]
 const scaled: f64[] = counts.map((x) => x as f64)
 const wide: f64[] = [1, 2]
-print(scaled[1] + wide[0]) // prints 3
+stdout.writeLine(scaled[1] + wide[0]) // prints 3
 ```
 
 The one exception is a read-only view, which is safe to widen because nothing writes through
@@ -179,13 +188,14 @@ it. That is why `total` above accepts a `Circle[]` for a `readonly Shape[]`.
 | `xs.push(...ys)` | appends every element of `ys` |
 
 ```vl
+import { stdout } from "std:io"
 function sum(...xs: i32[]): i32 {
   let t = 0
   for x in xs { t = t + x }
   return t
 }
 const ys = [2, 3]
-print(sum(1, ...ys)) // prints 6
+stdout.writeLine(sum(1, ...ys)) // prints 6
 ```
 
 A rest parameter comes last, and there is at most one. A spread only ever fills a rest parameter:
@@ -199,10 +209,11 @@ computed value keeps its low byte. A literal that is not a byte is refused, and 
 traps when `v` is not a byte.
 
 ```vl
+import { stdout } from "std:io"
 function store(b: u8[], v: i32): void { b.push(v) }
 const b: u8[] = [1, 2]
 store(b, 300)
-print(b[2]) // prints 44
+stdout.writeLine(b[2]) // prints 44
 ```
 
 A list literal of numbers is an `i32[]`, so annotate it to get bytes, as above.

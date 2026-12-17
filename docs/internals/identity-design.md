@@ -77,14 +77,15 @@ VL structs, arrays and maps are shared WasmGC references with **structural `==`*
 are observable today **(RUN)**:
 
 ```vl
+import { stdout } from "std:io"
 type P = { x: i32, y: i32 }
 const a: P = { x: 1, y: 2 }
 const b: P = { x: 1, y: 2 }
-print(a == b)      // true  — structural: same contents, different objects
+stdout.writeLine(a == b)      // true  — structural: same contents, different objects
 const c = a        // alias
 c.x = 9
-print(a.x)         // 9     — the write through c is visible through a
-print(a == b)      // false — a is {9,2} now, b is still {1,2}
+stdout.writeLine(a.x)         // 9     — the write through c is visible through a
+stdout.writeLine(a == b)      // false — a is {9,2} now, b is still {1,2}
 ```
 
 So *identity already exists* — a program can tell two structurally-equal objects apart by

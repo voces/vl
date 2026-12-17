@@ -31,9 +31,10 @@ whole test: `!x is T` is `!(x is T)`, and `x as T is U` is `(x as T) is U`.
 Because a prefix operator binds before a cast, the negation happens at the operand's own width:
 
 ```vl
+import { stdout } from "std:io"
 const m: i32 = -2147483648
-print(-m as i64) // prints -2147483648
-print(-(m as i64)) // prints 2147483648
+stdout.writeLine(-m as i64) // prints -2147483648
+stdout.writeLine(-(m as i64)) // prints 2147483648
 ```
 
 In the first line `-m` is negated as an `i32`, which wraps, and only then widened. A negative
@@ -64,12 +65,13 @@ true result. This is what WebAssembly's add, subtract and multiply instructions 
 Rust does in release builds. There is no warning and no trap:
 
 ```vl
+import { stdout } from "std:io"
 function addI32(a: i32, b: i32): i32 { return a + b }
-print(addI32(2147483647, 1)) // prints -2147483648
-print(addI32(-2147483648, -1)) // prints 2147483647
+stdout.writeLine(addI32(2147483647, 1)) // prints -2147483648
+stdout.writeLine(addI32(-2147483648, -1)) // prints 2147483647
 
 const a: i64 = 9223372036854775807
-print(a + 1) // prints -9223372036854775808
+stdout.writeLine(a + 1) // prints -9223372036854775808
 ```
 
 A sum of two `i32` values stays an `i32`; it does not become an `i64`. If a program needs to
@@ -79,8 +81,9 @@ detect or clamp an overflow, it writes that check itself.
 back in its width, `i32` minimum divided by `-1` (and the same for `i64`):
 
 ```vl
+import { stdout } from "std:io"
 function divI32(a: i32, b: i32): i32 { return a / b }
-print(divI32(-2147483648, -1)) // traps
+stdout.writeLine(divI32(-2147483648, -1)) // traps
 ```
 
 The intrinsics `abs`, `min` and `max` keep an integer operand's width: over `i32` they return
@@ -88,13 +91,14 @@ an `i32`. A float operand makes the result a float. `abs` of the minimum integer
 itself, as `0 - x` does:
 
 ```vl
+import { stdout } from "std:io"
 import { abs } from "std:math"
 
 const n: i32 = -5
-print(abs(n) / 2) // prints 2
+stdout.writeLine(abs(n) / 2) // prints 2
 const m: i32 = -2147483648
-print(abs(m)) // prints -2147483648
-print(abs(-2.5)) // prints 2.5
+stdout.writeLine(abs(m)) // prints -2147483648
+stdout.writeLine(abs(-2.5)) // prints 2.5
 ```
 
 ### `%` is the truncated remainder
@@ -103,10 +107,11 @@ print(abs(-2.5)) // prints 2.5
 `%` as in Rust, JavaScript and C:
 
 ```vl
-print(7 % 2) // prints 1
-print(-7 % 2) // prints -1
-print(7.5 % 2.0) // prints 1.5
-print(-7.5 % 2.0) // prints -1.5
+import { stdout } from "std:io"
+stdout.writeLine(7 % 2) // prints 1
+stdout.writeLine(-7 % 2) // prints -1
+stdout.writeLine(7.5 % 2.0) // prints 1.5
+stdout.writeLine(-7.5 % 2.0) // prints -1.5
 ```
 
 It is not the mathematical modulus. For a non-negative answer with a negative dividend, write
@@ -125,12 +130,13 @@ written there, so one `const` can be an `f32` in one place and an `i64` in anoth
 ([spec T2.4](../spec/types.md#t2-4)):
 
 ```vl
+import { stdout } from "std:io"
 const h = 0.5
 function lerp(a: f32): f32 { return a * h + 7.0 } // h is the f32 0.5 here
 const K = 7
 function take64(x: i64): i64 { return x }
-print(take64(K) * 1000000000) // prints 7000000000
-print(K * 1000000000) // prints 7000000000
+stdout.writeLine(take64(K) * 1000000000) // prints 7000000000
+stdout.writeLine(K * 1000000000) // prints 7000000000
 ```
 
 The last line works because arithmetic over constants is exact. A read that cannot hold the
@@ -143,6 +149,7 @@ literal's kind: an integer literal can widen to `i64`, a float literal to `f64`,
 never changes kind ([spec T2.5](../spec/types.md#t2-5)):
 
 ```vl
+import { stdout } from "std:io"
 function takeF64(x: f64) {}
 function demo(xs: i64[]) {
   let s = 0
@@ -151,7 +158,7 @@ function demo(xs: i64[]) {
   n = 5 // only literals: n stays an i32
   let b = 7
   takeF64(b) // converted at this call; b stays an i32
-  print(b / 2)
+  stdout.writeLine(b / 2)
 }
 demo([1]) // prints 3
 ```
@@ -167,9 +174,10 @@ operation runs in `f32`, so `x * 0.5` in `f32` code stays `f32`. JavaScript read
 `Float32Array` element as a double, so a line-by-line port can change results without a warning:
 
 ```vl
+import { stdout } from "std:io"
 const a: f32[] = [0.1]
-print((a[0] + 1e-3) as f64) // prints 0.10100000351667404
-print(a[0] as f64 + 1e-3) // prints 0.10100000149011612
+stdout.writeLine((a[0] + 1e-3) as f64) // prints 0.10100000351667404
+stdout.writeLine(a[0] as f64 + 1e-3) // prints 0.10100000149011612
 ```
 
 The first sum is computed in `f32`; the second is what JavaScript computes. To store `f32` and
@@ -220,12 +228,13 @@ it `>>` on an unsigned type. It shifts in zeros, where `>>` shifts in copies of 
 works on `i32` and `i64` at the operand's own width, and has a compound form `>>>=`.
 
 ```vl
+import { stdout } from "std:io"
 const h = -123456789
-print(h >> 13) // prints -15071
-print(h >>> 13) // prints 509217
-print((h >> 13) & 0x7ffff) // prints 509217
+stdout.writeLine(h >> 13) // prints -15071
+stdout.writeLine(h >>> 13) // prints 509217
+stdout.writeLine((h >> 13) & 0x7ffff) // prints 509217
 const big: i64 = -1
-print(big >>> 60) // prints 15
+stdout.writeLine(big >>> 60) // prints 15
 ```
 
 The third line is `>>>` written the long way: an arithmetic shift masked to its low bits. `vl
@@ -234,7 +243,8 @@ check` points this out with a hint whenever it can see the shifted value is an i
 These operators work on bit patterns, so a float operand is refused:
 
 ```vl
-print(1.0 & 2) // refused: operator '&' is integer-only, got f64 and i32
+import { stdout } from "std:io"
+stdout.writeLine(1.0 & 2) // refused: operator '&' is integer-only, got f64 and i32
 ```
 
 `%` is not in this family: a float remainder is a meaningful number, and VL computes it.
@@ -252,6 +262,7 @@ once, and the read and the write go to the same slot. This also holds for `++x` 
 with its own `"[]"` and `"[]="` operators.
 
 ```vl
+import { stdout } from "std:io"
 let flags = 0
 flags |= 4
 flags ^= 5
@@ -259,9 +270,9 @@ let h: i64 = 1
 h <<= 40
 const xs = [8, 16]
 xs[flags] >>>= 1
-print(flags) // prints 1
-print(h) // prints 1099511627776
-print(xs[1]) // prints 8
+stdout.writeLine(flags) // prints 1
+stdout.writeLine(h) // prints 1099511627776
+stdout.writeLine(xs[1]) // prints 8
 ```
 
 There is no `&&=`, `||=` or `??=`.
@@ -282,10 +293,11 @@ never fails and has its own section below.
 | `x as T` | `T` | returns `null` from the enclosing function, which must return `\| null` |
 
 ```vl
+import { stdout } from "std:io"
 function toI32(d: f64): i32 | null { return d as? i32 }
-print(toI32(3.9)) // prints null
-print(toI32(3.0)) // prints 3
-print(toI32(5000000000.0)) // prints null
+stdout.writeLine(toI32(3.9) ?? "null") // prints null
+stdout.writeLine(toI32(3.0) ?? "null") // prints 3
+stdout.writeLine(toI32(5000000000.0) ?? "null") // prints null
 ```
 
 A cast of a constant that can never succeed is refused:
@@ -299,10 +311,11 @@ A float-to-integer cast never rounds, so a fraction fails just as an out-of-rang
 fraction on purpose, round first with `trunc`, `floor`, `ceil` or `nearest`:
 
 ```vl
+import { stdout } from "std:io"
 import { floor, trunc } from "std:math"
 
-print(trunc(2.7) as! i32) // prints 2
-print(floor(-2.5) as! i32) // prints -3
+stdout.writeLine(trunc(2.7) as! i32) // prints 2
+stdout.writeLine(floor(-2.5) as! i32) // prints -3
 ```
 
 `x as u8` is the same cast with the range 0 to 255. Its result is an ordinary `i32` in that
@@ -311,9 +324,10 @@ parameter. Any number can fail it, an `i32` included, because 300 is a fine `i32
 byte:
 
 ```vl
+import { stdout } from "std:io"
 const v: i32 = 300
-print(v as? u8) // prints null
-print(200 as! u8) // prints 200
+stdout.writeLine((v as? u8) ?? "null") // prints null
+stdout.writeLine(200 as! u8) // prints 200
 ```
 
 A store into a `u8[]` without the cast keeps the low byte of a computed value: pushing a
@@ -326,12 +340,13 @@ numeric target. This cannot fail. A `boolean` is never accepted where a number i
 without the cast, and the error names the cast to write. Counting is the usual use:
 
 ```vl
+import { stdout } from "std:io"
 function count(results: boolean[]): i32 {
   let n = 0
   for ok in results { n = n + ok as i32 }
   return n
 }
-print(count([true, false, true])) // prints 2
+stdout.writeLine(count([true, false, true])) // prints 2
 ```
 
 There is no cast from a number to a `boolean`; write the comparison you mean (`n != 0`).
@@ -354,17 +369,19 @@ from the enclosing function, which makes it the way to pass an error value up to
 | `i32 as% i32`, `i64 as% i64` | unchanged |
 
 ```vl
-print(0xb81a1aaa as% i32) // prints -1206248790
-print(300 as% u8) // prints 44
-print(-1 as% u8) // prints 255
+import { stdout } from "std:io"
+stdout.writeLine(0xb81a1aaa as% i32) // prints -1206248790
+stdout.writeLine(300 as% u8) // prints 44
+stdout.writeLine(-1 as% u8) // prints 255
 ```
 
 `as%` takes integers only. A float is refused with a message naming `as!` and `as?`, the
 spellings that convert one, and so is a `boolean`, which has no width to wrap:
 
 ```vl
+import { stdout } from "std:io"
 const f: f64 = 1.5
-print(f as% i32) // refused: `as%` wraps between integer widths, and f64 is a float
+stdout.writeLine(f as% i32) // refused: `as%` wraps between integer widths, and f64 is a float
 ```
 
 A literal operand is folded, so `0xb81a1aaa as% i32` is a constant. The `%` is read as part of

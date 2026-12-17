@@ -98,11 +98,12 @@ The "program picks raw addresses, two users collide" phrasing is exact. Two inde
 assuming they own offset 0:
 
 ```vl
+import { stdout } from "std:io"
 function counterInit() { __store_i32__(0, 100) }
 function counterBump() { __store_i32__(0, __load_i32__(0) + 1); return 0 }
 function loggerStage(v: i32) { __store_i32__(0, 0); __store_i32__(4, v); __log__(0, 8) }
 counterInit(); counterBump(); loggerStage(7); counterBump()
-print(__load_i32__(0))      // → 1, not 102
+stdout.writeLine(__load_i32__(0))      // → 1, not 102
 ```
 
 The ceiling is the sharper problem. One page is 64 KiB and there is no reachable `memory.grow`, so
@@ -841,11 +842,12 @@ cover a **function parameter** or a **lambda parameter**. A parameter is therefo
 create such a local, and the exact hazard shape works correctly today:
 
 ```vl
+import { stdout } from "std:io"
 function go(__load_i32__: i32): i32 {
   const f = () => __load_i32__ + 1
   return f()
 }
-print(go(41))          // → 42, measured; an ordinary-parameter control also 42
+stdout.writeLine(go(41))          // → 42, measured; an ordinary-parameter control also 42
 ```
 
 The narrow fix would regress that program to `captured variable not found in enclosing frame`. So
@@ -1539,12 +1541,13 @@ not a detail:
 Measured before the names were chosen, single-file, no std involved:
 
 ```vl
+import { stdout } from "std:io"
 type F32View = { base: i32, count: i32 }
 type I32View = { base: i32, count: i32 }
 function readF(self: F32View, i: i32): f32 { return __load_f32__(self.base + (i << 2)) }
 __store_i32__(1024, 1065353216)          // the f32 1.0 bit pattern, written as an INTEGER
 const iv: I32View = { base: 1024, count: 1 }
-print(readF(iv, 0))                      // → 1
+stdout.writeLine(readF(iv, 0))                      // → 1
 ```
 
 `vl check` is clean. An `I32View` satisfies every `F32View` parameter and the integer bytes come
@@ -1911,13 +1914,14 @@ touched by it — `std:buffer` uses no closure fields.
    > that made route 2 the answer anyway.
 2. **A `"[]="` closure field whose body is a memory-store intrinsic stores nothing.**
    ```vl
+   import { stdout } from "std:io"
    function mkview(base: i32) {
      return { "[]": (i: i32) => __load_i32__(base + (i << 2)),
        "[]=": (i: i32, v: i32) => { __store_i32__(base + (i << 2), v) } }
    }
    const v = mkview(1024)
    v[0] = 11
-   print(__load_i32__(1024))   // 0 — the raw read, not the trap's
+   stdout.writeLine(__load_i32__(1024))   // 0 — the raw read, not the trap's
    ```
    Both the raw read and the read back through `"[]"` answer 0. The write dispatches (or does not)
    silently; no diagnostic, no trap.

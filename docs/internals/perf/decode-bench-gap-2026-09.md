@@ -147,6 +147,7 @@ empty block, and a `{}` value completes a record whose fields all admit `null`, 
 where no such record is expected ([spec T4.4](../../spec/records.md#t4-4)):
 
 ```vl
+import { stdout } from "std:io"
 type Insn = { len: i32 }
 function f(x: i32): Insn {
   const ins: Insn = { len: x }
@@ -157,7 +158,7 @@ function f(x: i32): Insn {
   }
   return ins
 }
-print(f(3).len)
+stdout.writeLine(f(3).len)
 ```
 
 ## 6 · How to reproduce
