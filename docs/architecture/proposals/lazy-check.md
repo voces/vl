@@ -170,7 +170,7 @@ renderers. The same holds for every non-generic function with such a parameter, 
 - A union-parameter callee that passes its own union on to `toString` releases every arm, so
   instancing is not transitive.
 - The member a call pins has one producer, `pinMemberOf`, which emit's `noteCall` and the bank
-  both ask, with emit's arms-store test (`unionArmsStoreMembers`, through the driver's `lazySettleStd`).
+  both ask, with emit's arms-store test (`unionArmsStoreMembers`, installed by the driver, `unionBankArmsSet`).
   The bank cuts arms at that pin with `liveDeadOf` at `LIVE_AT_PIN` (the `is` join's verdict at
   the member); the copy folds its own tests at the same member, and the pruned-body read stays
   as the assert that the two cuts agree. The bank leaves a parameter whose union has a non-value
