@@ -55,9 +55,9 @@ import {
   WhileStmt,
   nodeAt,
 } from "./ast"
-import { fbDrop } from "./emit_bytes"
+import { fbDrop, fbRefNullNone } from "./emit_bytes"
 import { coerceKindAt, recCopyRowAt } from "./emit_plan_coerce"
-import { RNullable, repNodeAt } from "./emit_rep"
+import { RNullable, repNodeAt, scalarTagOfKind } from "./emit_rep"
 import { storageReadEnter, storageReadLeave } from "./emit_elab"
 import {
   OImm,
@@ -123,10 +123,12 @@ import {
   takeThenSpill,
 } from "./ir_lower"
 import {
+  MfPlan,
   arrLenHoistOf,
   arrLenTail,
   arrSlicePlanOf,
   arrSliceTail,
+  atomArmBoxTail,
   catWidenTail,
   clearLenTail,
   clearPlanOf,
@@ -159,8 +161,6 @@ import {
   listOpStageBase,
   loopHoistClose,
   mapFilterPlanOf,
-  mfLoopTail,
-  mfRecvTail,
   nullReadDstOwnOf,
   popAnyPlanOf,
   popRefTail,
@@ -212,8 +212,11 @@ import {
   pushPlanOf,
 } from "./emit_plan_list"
 import { scalarListElemKind } from "./emit_value_sites"
+import { sigParamKindAt } from "./emit_closure_callee"
+import { listElemIsBool } from "./emit_closure_sites"
+import { cloSigTypeIdxAt } from "./emit_fn_ret_kinds"
 import { exprNullableRefArray, refListSlotOfExpr } from "./emit_classify"
-import { rlRowsMinted, rlWrapIdx, sBackTy } from "./emit_state"
+import { cloSigKeys, rlRowsMinted, rlWrapIdx, sBackTy } from "./emit_state"
 import { strEqCoreIsStr, strScrField, strViewEqFn } from "./ir_str_view_bytes"
 import { callSpillsFcpArg, exprPopBits } from "./emit_fn_scans"
 
@@ -633,7 +636,250 @@ function lowerMapFilter(r: RMapFilter): i32 {
   if bundle && fnrepPlanSig(r.hfPlan) != p.mfSig { return callPlanFault() }
   const bf = if bundle { fnrepPlanField(r.hfPlan) } else { -1 }
   const bun = if bundle { fnrepBundleTy(fnrepPlanK(r.hfPlan)) } else { -1 }
-  return mfLoopTail(p, cL, bun, bf)
+  mfBoxKind = mfBoxKindOf(p, fnIx)
+  const out = mfLoopTail(p, cL, bun, bf)
+  mfBoxKind = -1
+  return out
+}
+
+// How the current loop delivers each element to its callback: a `null[]` element as the bottom
+// ref (`mfNulUnit`, set by `mfLoopTail`), a raw scalar at the atom kind it is boxed at, else -1.
+let mfNulUnit = false
+let mfBoxKind = -1
+
+// The atom kind plan `p`'s raw scalar element is boxed at, where its callback's signature takes
+// the parameter as a union box: the instance's slot is narrower than the callback's parameter.
+function mfBoxKindOf(p: MfPlan, fnIx: i32): i32 {
+  if p.mfSrc.srcElemRef { return -1 }
+  const ek = scalarListElemKind(p.mfRecv, fnIx)
+  const ak = if ek == "i32" {
+    if listElemIsBool(p.mfRecv, fnIx) { 1 } else { 0 }
+  } else if ek == "i64" {
+    3
+  } else if ek == "f64" {
+    4
+  } else if ek == "f32" {
+    5
+  } else {
+    -1
+  }
+  if ak < 0 { return -1 }
+  let pos = 0
+  while pos < cloSigKeys.length {
+    if cloSigTypeIdxAt(pos) == p.mfSig {
+      return if sigParamKindAt(cloSigKeys[pos], 0) == "union" { ak } else { -1 }
+    }
+    pos = pos + 1
+  }
+  return -1
+}
+
+// Before the element: the tag of the box it is delivered in.
+function mfElemHead() {
+  if mfBoxKind >= 0 { fbI32Const(scalarTagOfKind(mfBoxKind)) }
+  return 0
+}
+
+// After the element: the bottom ref for a `null[]` element, or the element's box.
+function mfElemTail() {
+  if mfNulUnit {
+    fbDrop()
+    fbRefNullNone()
+  }
+  if mfBoxKind >= 0 { atomArmBoxTail(mfBoxKind, true) }
+  return 0
+}
+
+// After a `.map`/`.filter` receiver: its recovery and store, and the element seats the loop reads.
+export function mfRecvTail(p: MfPlan, fnIx: i32) {
+  // A NARROWED nullable-list receiver keeps its nullable slot at EVERY element kind;
+  // the src scratch slot is declared non-null (`fbRefRun` writes `0x64`), so recover
+  // first (checker-guarded, never traps). See `nulRecvNeedsRecover`.
+  if nulRecvNeedsRecover(p.mfRecv, fnIx) { fbRefAsNonNull() }
+  svSyncRecv(p.mfRecv, fnIx)
+  fbLocalSet(p.mfSrcL)
+  mfSrcSlot = -1
+  if p.mfSrc.srcElemRef { mfSrcSlot = p.mfSrc.srcSlot }
+  mfSvDst = svDstOfKind(scalarListElemKind(p.mfRecv, fnIx))
+  mfRvSlot = refViewRecvSlot(p.mfRecv, fnIx)
+  return 0
+}
+
+// After a `.map`/`.filter` callback's closure value is stored in `cL`: the loop and the result.
+export function mfLoopTail(p: MfPlan, cL: i32, bun: i32, bf: i32) {
+  const srcWrap = p.mfSrc.srcWrap
+  const srcBack = p.mfSrc.srcBack
+  const srcElemRef = p.mfSrc.srcElemRef
+  const dstWrap = p.mfDst.dstWrap
+  const dstBack = p.mfDst.dstBack
+  const srcL = p.mfSrcL
+  const dstL = p.mfDstL
+  const isMap = p.mfIsMap
+  const resK = p.mfResK
+  const dstSlot = p.mfDstSlot
+  const sig = p.mfSig
+  const iL = mfScr()
+  const nL = mfScr() + 1
+  const jL = mfScr() + 2
+  mfNulUnit = p.mfSrc.srcNulUnit
+  // n = src.len
+  fbLocalGet(srcL)
+  fbStructGet(srcWrap, 1) // field 1: len
+  fbLocalSet(nL)
+  // back = array.new_default <dstBack> n
+  fbLocalGet(nL)
+  fbArrayNewDefault(dstBack)
+  fbLocalSet(dstL)
+  // i = 0 (and j = 0 for filter)
+  fbI32Const(0)
+  fbLocalSet(iL)
+  if !isMap {
+    fbI32Const(0)
+    fbLocalSet(jL)
+  }
+  // block { loop { if i >= n br 1; <element step>; i++; br 0 } }
+  fbBlock(64)  // 0x02 block (void)
+  fbLoop(64)   // 0x03 loop (void)
+  fbLocalGet(iL)
+  fbLocalGet(nL)
+  fbI32Bin(78) // 0x4e i32.ge_s — i >= n?
+  fbBrIf(1)    // exit the block
+  // The length is fixed at entry; an index the callback has since cut off ends a map with
+  // the trap an `xs[i]` read raises, and is skipped by a filter (D3068).
+  fbLocalGet(iL)
+  fbLocalGet(srcL)
+  fbStructGet(srcWrap, 1)
+  fbI32Bin(78) // 0x4e i32.ge_s — i >= the current length?
+  if isMap {
+    fbIf(64)
+    emitListIdxTrapOf(srcBack, srcL, srcWrap, -1)
+    fbEnd()
+  } else {
+    fbI32Eqz()
+    fbIf(64) // the filter's step, closed after it
+  }
+  if isMap {
+    // back[i] = call_ref(clo, [elem(i)])
+    fbLocalGet(dstL)
+    fbLocalGet(iL)
+    if (
+      emitMfInvoke(cL, srcL, iL, srcWrap, srcBack, srcElemRef, sig, bun, bf)
+      < 0
+    ) {
+      return -1
+    }
+    fbArraySet(dstBack) // 0xfb 0x0e <dstBack>
+  } else {
+    // e = elem(i); if call_ref(clo, [e]): back[j] = e; j++. The element is read once, so
+    // the kept value is the one the callback tested, whatever it writes (D3060).
+    let eSlot = 0
+    if resK == "reflist" { eSlot = dstSlot }
+    const eL = listIdxValSlot(resK, eSlot)
+    if emitMfElem(srcL, iL, srcWrap, srcBack, srcElemRef) < 0 { return -1 }
+    fbLocalSet(eL)
+    fbLocalGet(cL)
+    fbStructGet(cloStructIdx, 0) // env
+    mfElemHead()
+    fbLocalGet(eL)
+    if srcElemRef { fbRefAsNonNull() }
+    mfElemTail()
+    callRefBundleTail(cL, bun, bf, sig, false)
+    fbIf(64)                     // 0x04 if (void)
+    fbLocalGet(dstL)
+    fbLocalGet(jL)
+    fbLocalGet(eL)
+    fbArraySet(dstBack)
+    fbLocalGet(jL)
+    fbI32Const(1)
+    fbI32Bin(106)                // 0x6a i32.add
+    fbLocalSet(jL)
+    fbEnd()
+    fbEnd()                      // the current-length test
+  }
+  fbLocalGet(iL)
+  fbI32Const(1)
+  fbI32Bin(106) // 0x6a i32.add
+  fbLocalSet(iL)
+  fbBr(0)       // continue the loop
+  fbEnd()       // end loop
+  fbEnd()       // end block
+  mfSrcSlot = -1
+  mfSvDst = -1
+  mfRvSlot = -1
+  // result = wrapper{ back, len, cap }: len = n (map) / j (filter), cap = n.
+  fbLocalGet(dstL)
+  if isMap { fbLocalGet(nL) } else { fbLocalGet(jL) }
+  fbLocalGet(nL)
+  fbStructNew(dstWrap)
+  return 0
+}
+
+// Push `elem(i)` — `src.backing[i]` — onto the stack (`ref.as_non_null` for a ref
+// element, surfacing the non-null struct/union box).
+function emitMfElem(
+  srcL: i32,
+  iL: i32,
+  srcWrap: i32,
+  srcBack: i32,
+  srcElemRef: boolean,
+) {
+  if mfSvDst >= 0 && !srcElemRef {
+    fbLocalGet(srcL)
+    fbLocalGet(iL)
+    fbCall(gHelpSvGet[mfSvDst])
+    return 0
+  }
+  if mfRvSlot >= 0 && srcElemRef {
+    fbLocalGet(srcL)
+    fbLocalGet(iL)
+    fbCall(refViewGetFn(mfRvSlot))
+    // A nested view's element reads as the backing holds it, so it is recovered as that read is.
+    if nvDstIdx(mfRvSlot) >= 0 { fbRefAsNonNull() }
+    if mfSrcSlot >= 0 { return emitStaleBoxRetag(mfSrcSlot) }
+    return 0
+  }
+  fbLocalGet(srcL)
+  fbStructGet(srcWrap, 0) // field 0: backing
+  fbLocalGet(iL)
+  fbArrayGet(srcBack)     // 0xfb 0x0b <srcBack>
+  if srcElemRef {
+    fbRefAsNonNull()
+    if mfSrcSlot >= 0 { return emitStaleBoxRetag(mfSrcSlot) }
+  }
+  return 0
+}
+
+// The ref-list slot `emitMfElem` reads from, for a read-side retag of its union boxes; -1 outside
+// a `.map`/`.filter` loop or where the source is not a ref list.
+let mfSrcSlot = -1
+// The view destination `emitMfElem` reads each element through, as a callback's write to the
+// source must be seen by the next read (D3028); -1 where the source cannot be a view.
+let mfSvDst = -1
+// Whether `emitMfElem`'s source may be a record-list view, read element by element (D3041).
+let mfRvSlot = -1
+
+// Invoke the callback closure (stashed in local `cL`) on `elem(i)`: push its env
+// (field 0), the element, its function index (field 1), then `call_indirect $fnsig`
+// — leaving the callback's result on the stack. This runs once per element, which is
+// why the id is an i32 load and not a funcref field's host libcall.
+function emitMfInvoke(
+  cL: i32,
+  srcL: i32,
+  iL: i32,
+  srcWrap: i32,
+  srcBack: i32,
+  srcElemRef: boolean,
+  sig: i32,
+  bun: i32,
+  bf: i32,
+) {
+  fbLocalGet(cL)
+  fbStructGet(cloStructIdx, 0) // env
+  mfElemHead()
+  emitMfElem(srcL, iL, srcWrap, srcBack, srcElemRef)
+  mfElemTail()
+  callRefBundleTail(cL, bun, bf, sig, false)
+  return 0
 }
 
 // `RListSlice`: legacy's plan, the receiver and its tail, the bounds, then legacy's copy.
