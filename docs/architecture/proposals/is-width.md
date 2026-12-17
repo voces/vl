@@ -22,6 +22,14 @@ narrows to itself, never to the pattern. A list pattern `A[]` covers a list memb
 is `numLitByValueMembers` over `x`'s type at the test, at an instance as at the template, whatever
 storage the value arrives in.
 
+**Invariant (lists stored apart).** `xs is L[]`, at any nesting, over a list whose element storage
+differs from `L`'s base (another numeric or packed width, a float, or strings against a literal
+set) answers by a loop over every element read at its stored width, whether the list is bare or a
+union arm. `listArmFitAcrossReps` is the one producer: it peels the layers both types share and
+names the fit at the innermost list. Its readers are the member fit, the shape check, the union-arm
+plan with its arm-tag test, and the list-fit lowering. A list of union-boxed elements is outside
+it.
+
 **Invariant (known arm).** Over a closed operand, `is T`, `as T` and a `match` pattern `T` are
 refused at check wherever a record member of `T`, not kept apart by a brand, names every field of
 some record arm of the operand's flow or declared type and more, and no such arm names each of its
