@@ -44,12 +44,16 @@ still come from (2), and nothing moves in `emitModule`'s order.
    - every slot the start and init statements name, from (2)'s `dfeScan` over `startStmts` and
      `globalStmts`. This is a chosen superset: those bodies are built at their claims, after the
      worklist;
-   - every address-taken slot and its table entry, as in (3);
+   - every function value the built IR takes (`RMakeClo`, `RFnId`, `RTagClo`) is named by its unit;
+     the values lowering takes on its own are the carriers below;
    - until its carrier lands (below), each lowering-read slot the IR does not name.
 2. A slot leaves the worklist built (`prebuildSlot`, as today). The slots its built IR names are
    queued.
 3. A slot of (2)'s answer the worklist never reached is not built. At placement it is written as
    the same `unreachable` stub `dfeFlush` writes today, so its index stays valid.
+   An unbuilt slot is marked as such beside `fnLiveRank`; `fnIdx` and `tableEntryFnIdx` note a
+   read of it through `fnDeadNote`, so `raiseDeadAsk` fails the compile. An identity read
+   (`fnTableSlot(cloDeclOf(fe))`, `cloDeclConstTail`) is exempt: it needs a table slot, not a body.
 4. The FNREP decision and rebuild run over the built set. A rebuild that names a slot outside it
    fails the compile (`irRebuildLost`'s channel); a later step feeds such edges back into the
    worklist if one ever appears.
@@ -82,6 +86,8 @@ explicit root:
 - an identity id (`fnTableSlot(cloDeclOf(fe))`): it needs a table slot, not a body, so it is
   reached as an id;
 - a const global closure (`renderGlobalEntries`, `gSynthArg`): its initialiser is a root.
+- a tag-set member lowering finds by its declaration (`tagClo`'s `fnStmtsPosOf(d)` for a member
+  missing from `tcFes`): the member set `RTagClo` carries is the enumeration.
 
 ## Interface
 
@@ -108,7 +114,8 @@ explicit root:
 - Minting is `inst`'s: an instance no live call enters is still minted and checked; this reach
   only stops its build.
 - Until each carrier lands, its slots are explicit roots, and a lowering-read slot missed by both
-  fails the compile loudly (`raiseDeadAsk`).
+  fails the compile loudly (`raiseDeadAsk`), in Stage A through the unbuilt mark and in Stage B
+  through the removed index.
 
 ## Open questions
 
