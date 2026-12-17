@@ -5671,6 +5671,7 @@ const HOST_FLOOR: &[(&str, FloorFn)] = &[
     ("__wasm_push__", floor_wasm_push),
     ("__wasm_read__", floor_wasm_read),
     ("__wasm_global__", floor_wasm_global),
+    ("__wasm_recorded__", floor_wasm_recorded),
     ("__wasm_stdout__", floor_wasm_stdout),
     ("__wasm_drop__", floor_wasm_drop),
     ("__wasm_error__", floor_wasm_error),
@@ -6438,6 +6439,17 @@ fn floor_wasm_global(f: &Floor, c: &mut Caller<'_, ()>, args: &[Val], results: &
         wasm_embed::Out::I64(v) => Val::I64(v),
         _ => Val::I64(0),
     };
+    Ok(())
+}
+
+/// `__wasm_recorded__(instance)` — a "recorder" guest's set as little-endian `i32`s, ascending,
+/// or EMPTY with the cell set.
+fn floor_wasm_recorded(f: &Floor, c: &mut Caller<'_, ()>, args: &[Val], results: &mut [Val]) -> Result<()> {
+    let bytes = match f.wasm.row(wasm_embed::Req::Recorded(wasm_i32(&args[0])?))? {
+        wasm_embed::Out::Bytes(b) => b,
+        _ => Vec::new(),
+    };
+    results[0] = f.u8_list(c, &bytes)?;
     Ok(())
 }
 

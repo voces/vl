@@ -276,7 +276,7 @@ marked *(type)* is a type; *(re)* means the module re-exports it from the module
 | `std:time` | the host's wall clock and monotonic clock | `now`; `nowMillis`, `monotonicNanos` *(host imports)*; `Instant`, `Duration` *(re, std:date)* |
 | `std:utf16` | strings as UTF-16 code units, and back | `Utf16Error` *(type)*, `utf16Length`, `encodeUtf16`, `decodeUtf16`, `decodeUtf16Lossy` |
 | `std:utf8` | strings as UTF-8 bytes, and back | `Utf8Error` *(type)*, `utf8Length`, `encodeUtf8`, `decodeUtf8`, `decodeUtf8At`, `decodeUtf8Lossy` |
-| `std:wasm` | a WebAssembly module loaded into this program ([STD3.8](#std3-8)) | `WasmModule`, `WasmInstance`, `WasmImportKind`, `WasmErrorKind`, `WasmError` *(types)*; `compileWasm`, `instantiateWasm`, `callWasm`, `callWasmVoid`, `pushWasmCodePoints`, `readWasmBytes`, `readWasmGlobal`, `wasmStdout`, `dropWasm` |
+| `std:wasm` | a WebAssembly module loaded into this program ([STD3.8](#std3-8)) | `WasmModule`, `WasmInstance`, `WasmImportKind`, `WasmErrorKind`, `WasmError` *(types)*; `compileWasm`, `instantiateWasm`, `callWasm`, `callWasmVoid`, `pushWasmCodePoints`, `readWasmBytes`, `readWasmGlobal`, `wasmRecorded`, `wasmStdout`, `dropWasm` |
 
 <a id="std3-1"></a>**STD3.1** Two std modules may export functions of one name when their first parameters are
 disjoint. A program may import both, and a method call picks by the receiver.
@@ -560,8 +560,9 @@ const t: string = stdin.readLine() // refused: `t`: expected string, got string 
 exports. `compileWasm(bytes)` validates and compiles a module. `instantiateWasm(m, kind)` makes
 an instance with its own state and runs its start function, with its imports bound as the kind
 says: `"none"` binds nothing; `"program"` binds the guest's `std:io` streams: standard input is
-empty, standard output is kept, and standard error passes through to the program's; **[planned]**
-`"recorder"`. An import the kind does not bind answers `link`, naming it, at instantiation or, for
+empty, standard output is kept, and standard error passes through to the program's; `"recorder"`
+binds every import, each an `(i32) -> ()` function, to record the value it is called with. An
+import the kind does not bind answers `link`, naming it, at instantiation or, for
 one the kind links but refuses, at its first call. A trap in the start function answers `trap`;
 no instance is made, and what it wrote to standard output is lost. `callWasm(i, name, args)`
 calls an export that takes only `i32`s and answers one `i32`; `callWasmVoid` calls one that
@@ -569,8 +570,10 @@ answers nothing. `pushWasmCodePoints(i, name, text)` calls a one-`i32` export on
 of `text`. `readWasmBytes(i, len, at, args)` collects the bytes that a length export and a
 per-byte export hand out. `readWasmGlobal(i, name)` reads an `i32` or `i64` exported global as an
 `i64`. `wasmStdout(i)` answers the bytes a `"program"` instance wrote to standard output since it
-was made, its start function included, as written; on an instance of another kind it traps. A
-guest's failure is a `WasmError` whose `kind` says which: `compile`, `link`, `trap`, `export` or
+was made, its start function included, as written; on an instance of another kind it traps.
+`wasmRecorded(i)` answers the distinct values a `"recorder"` instance's imports were called with
+since it was made, its start function included, in ascending order; how often and in what order
+they arrived is not kept; on an instance of another kind it traps. A guest's failure is a `WasmError` whose `kind` says which: `compile`, `link`, `trap`, `export` or
 `value` ([STD2.4](#std2-4)). A guest's trap is not a trap of the program
 ([diagnostics.md §D6.1](diagnostics.md#d6-1)): the reason a `"program"` guest gives is the `msg`,
 and is not written to the program's standard error. The instance stays usable after it.
@@ -646,6 +649,29 @@ if m is WasmError {
 ```
 
 ```vl
+import { WasmError, compileWasm, instantiateWasm, wasmRecorded } from "std:wasm"
+
+// (module (import "env" "log" (func $log (param i32)))
+//   (func $s (call $log (i32.const 5)) (call $log (i32.const 3)) (call $log (i32.const 5)))
+//   (start $s))
+const m = compileWasm([
+  0, 97, 115, 109, 1, 0, 0, 0, 1, 8, 2, 96, 1, 127, 0, 96, 0, 0, 2, 11, 1, 3, 101, 110, 118, 3,
+  108, 111, 103, 0, 0, 3, 2, 1, 1, 8, 1, 1, 10, 16, 1, 14, 0, 65, 5, 16, 0, 65, 3, 16, 0, 65, 5,
+  16, 0, 11,
+])
+if m is WasmError {
+  print(m.msg)
+} else {
+  const i = m.instantiateWasm("recorder")
+  if i is WasmError {
+    print(i.msg)
+  } else {
+    for v in i.wasmRecorded() { print(v) } // prints 3, then 5
+  }
+}
+```
+
+```vl
 import { WasmInstance, callWasm } from "std:wasm"
 
 function answer(i: WasmInstance): i32 {
@@ -653,7 +679,7 @@ function answer(i: WasmInstance): i32 {
 }
 ```
 
-> Status: `"recorder"` is not in `WasmImportKind` yet (D19612). Until `print` is removed
+> Status: until `print` is removed
 > (the `io` design's step 2), a module `vl build` writes still imports
 > `print`'s rows; `"program"` links them so the module links, a guest's `print` answers `link` at
 > its first call, not at instantiation, and a guest's `__trap__` reason reaches the `msg` through
@@ -663,7 +689,9 @@ function answer(i: WasmInstance): i32 {
 > value, one-way for an instance that stays usable after a trap, because a tool that drives a
 > compiler over a corpus records a trap and goes on. `pushWasmCodePoints`, `readWasmBytes` and
 > "program" do what `callWasm` and `runProgram` cannot do in one step: move a whole text or
-> module across, and read a built program's globals after its run. A "program" guest's empty
+> module across, and read a built program's globals after its run. A recorder keeps a set, not a
+> log, because the tool it serves asks which values arrived; a set is bounded by the values seen,
+> a log by every call. A "program" guest's empty
 > standard input and its standard output kept from its start function on are one-way: a guest
 > that reads input, or a caller that drains output as it comes, needs a kind of its own. A trap in a start function
 > loses the instance, as it does under `vl run`, because deferring the start would add a second

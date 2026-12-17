@@ -80,16 +80,17 @@ must load a wasm module in-process and call its exports or read its globals, whi
 ([D19612](inventory/D19612.md)); it is deleted when nothing runs it and no doc names it as a current
 tool. Node means Node 24, the one version CI pins (#12050).
 
-The two that remain both load the seed in-process, both are live, and each ports to VL with the
-`std:wasm` step that serves it (`docs/architecture/proposals/wasm-embed.md`; D19612). The pin-guard
+The two that remain both load the seed in-process and both are live; each has its VL port
+(`docs/architecture/proposals/wasm-embed.md`), and stays where the port costs more. The pin-guard
 and probe-rollback censuses are VL (`std:wasm` step 1), and so are the shared-instance differential
-(step 2) and the allocation census (`alloc-census-run.vl`, step 3), which the L2 tripwire takes
-up once it costs no more than the TypeScript's.
+(step 2), the allocation census (`alloc-census-run.vl`, step 3), which the L2 tripwire takes up
+once it costs no more than the TypeScript's, and the coverage instrument (`fn-coverage.vl`, step
+4), which `--matrix` runs.
 
 | Script | Runs it | Needs from the module |
 |---|---|---|
 | `scripts/alloc-census.ts` | `self-compile-time.sh` (CI L2 tripwire), until the VL census costs no more; `bench-fuel.vl` (the `bench fuel` row), whose benchmarks print, which a "program" guest answers `link` | the `__ac_*` counter globals after a run (coordinator ruling, 2026-12-06: a print import would move the counted function indices) |
-| `scripts/fn-coverage.ts` | by hand; `profiling-the-compiler.md` | the `--log-execution` import, supplied by the host |
+| `scripts/fn-coverage.ts` | by hand over the default population (`profiling-the-compiler.md`), where `fn-coverage.vl` costs about a quarter more CPU: the guest engine runs the largest compiles of the unoptimized `--names` seed slower than V8 (coordinator ruling: a caller switches when the port costs no more CPU or memory) | the `--log-execution` import, supplied by the host |
 
 Shell scripts follow the same rule ("all code that can be VL is VL"). Two kinds wait:
 - CI jobs without vl: `ci-needs.sh`, `ci-verdict.sh`, `early-base-status.sh`, `ci-merge-base.sh`,

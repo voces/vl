@@ -5,9 +5,9 @@
 // Needs the native vl host: vl run and vl test provide it; vl run --engine=node|bun|deno and the
 // JavaScript loader refuse the program at load. A call takes and answers `i32`s; text goes in one
 // code point per call, bytes come out one per call. Handles are plain numbers, so a forged one can
-// reach another live instance of this program; a dropped or unknown one traps. Not here: value
-// types other than `i32` in a call (a global reads as `i64`), a guest's memory or tables, listing
-// exports, imports written in VL, threads.
+// reach another live instance of this program; a dropped or unknown one traps. A recorder keeps
+// which values arrived, not how often or in what order. Not here: other value types in a call, a
+// guest's memory or tables, listing exports, imports written in VL, threads.
 
 // A compiled module. Only `compileWasm` makes a live one; a value forged with `as` names no
 // module, or a module this program compiled. A module is never freed: it lives until the program
@@ -18,11 +18,11 @@ export type WasmModule = new i32
 // forged value names none, or a live instance this program made.
 export type WasmInstance = new i32
 
-// How an instance's imports are bound. "none": the module imports nothing. "program": the guest's
-// `std:io` streams, with standard input empty, standard output kept for `wasmStdout`, standard
-// error passed through; its print and exit are not bound. Any other import answers `link`,
-// naming it, at instantiation or at its first call.
-export type WasmImportKind = "none" | "program"
+// How an instance's imports are bound. "none": the module imports nothing. "recorder": each
+// import is an `(i32) -> ()` that records its argument for `wasmRecorded`. "program": `std:io`,
+// standard input empty, standard output kept for `wasmStdout`, standard error passed through, no
+// print or exit. Any other import answers `link`, naming it, at instantiation or first call.
+export type WasmImportKind = "none" | "recorder" | "program"
 
 // Why a call failed: the bytes are not a module, an import is not bound, the guest trapped, the
 // export is missing or not of the shape asked, or a value does not fit.
@@ -75,6 +75,7 @@ export function instantiateWasm(
 ): WasmInstance | WasmError {
   const kind = match imports {
     "none" => 0
+    "recorder" => 1
     "program" => 2
   }
   const h = __wasm_instantiate__(self as i32, kind)
@@ -143,6 +144,25 @@ export function readWasmGlobal(
   const e = lastError()
   if e is WasmError { return e }
   return v
+}
+
+// The distinct values a "recorder" instance's imports received since it was made, its start
+// function included, ascending. Traps on an instance made with another kind.
+export function wasmRecorded(self: WasmInstance): i32[] {
+  const b = __wasm_recorded__(self as i32)
+  const _e = lastError()
+  const out: i32[] = []
+  let j = 0
+  while j + 3 < b.length {
+    out.push(
+      (b[j] as i32)
+        | ((b[j + 1] as i32) << 8)
+        | ((b[j + 2] as i32) << 16)
+        | ((b[j + 3] as i32) << 24),
+    )
+    j = j + 4
+  }
+  return out
 }
 
 // The bytes a "program" instance wrote to standard output since it was made, its start function

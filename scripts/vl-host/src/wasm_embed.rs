@@ -4,9 +4,11 @@
 //! and one reply, carrying the row's value and its error cell. A "program" guest's imports are
 //! this file's own `std:io` handlers over a buffer the guest's closures share, never the program
 //! host's: no guest write reaches process exit, the process's stdin or `vl run`'s thread-locals.
+//! A "recorder" guest's imports all share one set the same way.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use wasmtime::*;
 
@@ -20,6 +22,7 @@ const VALUE: u8 = 5;
 
 /// `instantiateWasm`'s import kinds, as std passes them.
 const KIND_NONE: i32 = 0;
+const KIND_RECORDER: i32 = 1;
 const KIND_PROGRAM: i32 = 2;
 
 /// The longest `readWasmBytes` answer: 2^30 bytes.
@@ -57,6 +60,7 @@ pub(crate) enum Req {
         inst: i32,
         name: Vec<u8>,
     },
+    Recorded(i32),
     Stdout(i32),
     Drop(i32),
 }
@@ -163,8 +167,64 @@ fn guest_engine() -> Result<Engine> {
 struct Guest {
     store: Store<()>,
     inst: Instance,
-    /// A "program" guest's standard streams; `None` for "none".
+    /// A "program" guest's standard streams; `None` for the other kinds.
     io: Option<Arc<GuestIo>>,
+    /// A "recorder" guest's set; `None` for the other kinds.
+    rec: Option<Arc<Recorder>>,
+}
+
+/// A "recorder" guest's set, shared by its import closures: a bit per `i32`, in 2^16-bit pages
+/// made on first use and found by the value's top two bytes, so a value already recorded costs
+/// two lookups and one load. Only the embed thread writes it; the atomics are for the closures'
+/// `Send + Sync`, so a bit is set by a plain load and store.
+struct Recorder {
+    top: [OnceLock<Box<[OnceLock<Box<Page>>; 256]>>; 256],
+}
+
+type Page = [AtomicU64; 1024];
+
+impl Recorder {
+    fn new() -> Recorder {
+        Recorder {
+            top: [const { OnceLock::new() }; 256],
+        }
+    }
+
+    fn insert(&self, v: i32) {
+        let u = v as u32;
+        let mid = self.top[(u >> 24) as usize].get_or_init(|| Box::new([const { OnceLock::new() }; 256]));
+        let page = mid[((u >> 16) & 255) as usize]
+            .get_or_init(|| Box::new([const { AtomicU64::new(0) }; 1024]));
+        let word = &page[((u & 0xffff) >> 6) as usize];
+        let bit = 1u64 << (u & 63);
+        let cur = word.load(Ordering::Relaxed);
+        if cur & bit == 0 {
+            word.store(cur | bit, Ordering::Relaxed);
+        }
+    }
+
+    /// The values as little-endian `i32`s, ascending: the negative ones' top bytes come first.
+    fn bytes(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        for t in (128..256).chain(0..128) {
+            let Some(mid) = self.top[t].get() else { continue };
+            for (m, page) in mid.iter().enumerate() {
+                let Some(page) = page.get() else { continue };
+                for (w, word) in page.iter().enumerate() {
+                    let mut bits = word.load(Ordering::Relaxed);
+                    while bits != 0 {
+                        let u = ((t as u32) << 24)
+                            | ((m as u32) << 16)
+                            | ((w as u32) << 6)
+                            | bits.trailing_zeros();
+                        out.extend_from_slice(&(u as i32).to_le_bytes());
+                        bits &= bits - 1;
+                    }
+                }
+            }
+        }
+        out
+    }
 }
 
 /// A "program" guest's side of `std:io`, shared by its import closures: the standard output it
@@ -238,7 +298,7 @@ fn fail(kind: u8, msg: &str, out: Out) -> Reply {
 /// The failure value each row answers beside its cell.
 fn none_of(req: &Req) -> Out {
     match req {
-        Req::Read { .. } | Req::Stdout(_) => Out::Bytes(Vec::new()),
+        Req::Read { .. } | Req::Recorded(_) | Req::Stdout(_) => Out::Bytes(Vec::new()),
         Req::Global { .. } => Out::I64(0),
         _ => Out::I32(-1),
     }
@@ -275,6 +335,11 @@ fn i32s(b: &[u8]) -> Vec<i32> {
     b.chunks_exact(4)
         .map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]]))
         .collect()
+}
+
+/// Whether `ty` is `(i32) -> ()`, the one import shape "recorder" binds.
+fn is_record_fn(ty: &FuncType) -> bool {
+    shape_is(ty, 1, &[0])
 }
 
 /// `want` `i32` results, or none, for `n` `i32` parameters: the shape a call asks of an export.
@@ -345,6 +410,14 @@ impl Embed {
             },
             Req::Global { inst, name } => match self.guest(inst) {
                 Ok(g) => global(g, &name),
+                Err(r) => r.with(none),
+            },
+            Req::Recorded(h) => match self.guest(h) {
+                Ok(Guest { rec: Some(rec), .. }) => ok(Out::Bytes(rec.bytes())),
+                Ok(_) => Misuse(format!(
+                    "std:wasm: instance {h} was not made with the \"recorder\" kind, so it records nothing"
+                ))
+                .with(none),
                 Err(r) => r.with(none),
             },
             Req::Stdout(h) => match self.guest(h) {
@@ -438,13 +511,18 @@ impl Embed {
     }
 
     fn instantiate(&mut self, engine: &Engine, module: i32, kind: i32) -> Reply {
-        if kind != KIND_NONE && kind != KIND_PROGRAM {
-            return fail(
-                MISUSE,
-                &format!("std:wasm: import kind {kind} is unknown to this host"),
-                Out::I32(-1),
-            );
-        }
+        let shown = match kind {
+            KIND_NONE => "none",
+            KIND_RECORDER => "recorder",
+            KIND_PROGRAM => "program",
+            _ => {
+                return fail(
+                    MISUSE,
+                    &format!("std:wasm: import kind {kind} is unknown to this host"),
+                    Out::I32(-1),
+                )
+            }
+        };
         let t = &self.tables;
         let m = match t.modules.get(&module) {
             Some(m) => m.clone(),
@@ -463,15 +541,21 @@ impl Embed {
                 );
             }
         };
-        let shown = if kind == KIND_NONE { "none" } else { "program" };
-        let bound = |module: &str, name: &str| {
-            kind == KIND_PROGRAM && module == "imports" && PROGRAM_IMPORTS.contains(&name)
+        let bound = |i: &ImportType<'_>| match kind {
+            KIND_RECORDER => matches!(i.ty(), ExternType::Func(f) if is_record_fn(&f)),
+            KIND_PROGRAM => i.module() == "imports" && PROGRAM_IMPORTS.contains(&i.name()),
+            _ => false,
         };
-        if let Some(i) = m.imports().find(|i| !bound(i.module(), i.name())) {
+        if let Some(i) = m.imports().find(|i| !bound(i)) {
+            let why = match (kind, i.ty()) {
+                (KIND_RECORDER, ExternType::Func(f)) => format!(": it is {}, not (i32) -> ()", render(&f)),
+                (KIND_RECORDER, _) => ": it is not a function".to_string(),
+                _ => String::new(),
+            };
             return fail(
                 LINK,
                 &format!(
-                    "the module imports `{}.{}`, which the \"{shown}\" kind does not bind",
+                    "the module imports `{}.{}`, which the \"{shown}\" kind does not bind{why}",
                     i.module(),
                     i.name()
                 ),
@@ -480,9 +564,16 @@ impl Embed {
         }
         let mut store = Store::new(engine, ());
         let io = (kind == KIND_PROGRAM).then(|| Arc::new(GuestIo::default()));
-        let made = match &io {
-            None => Instance::new(&mut store, &m, &[]),
-            Some(io) => program_linker(engine, io).and_then(|l| l.instantiate(&mut store, &m)),
+        let rec = (kind == KIND_RECORDER).then(|| Arc::new(Recorder::new()));
+        let made = match (&io, &rec) {
+            (Some(io), _) => program_linker(engine, io).and_then(|l| l.instantiate(&mut store, &m)),
+            (_, Some(rec)) => {
+                let s = rec.clone();
+                let f = Func::wrap(&mut store, move |v: i32| s.insert(v));
+                let all = vec![Extern::Func(f); m.imports().len()];
+                Instance::new(&mut store, &m, &all)
+            }
+            (None, None) => Instance::new(&mut store, &m, &[]),
         };
         let inst = match made {
             Ok(i) => i,
@@ -506,7 +597,12 @@ impl Embed {
                 return fail(kind, &first_line(&e), Out::I32(-1));
             }
         };
-        let mut guest = Guest { store, inst, io };
+        let mut guest = Guest {
+            store,
+            inst,
+            io,
+            rec,
+        };
         drain_guest(&mut guest);
         match self.issue() {
             Ok(h) => {
