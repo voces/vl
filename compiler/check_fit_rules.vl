@@ -652,17 +652,19 @@ import { objSigSame } from "./check_union_arm_msgs"
 import { mkJoinUnionTy, mkUnionTy } from "./check_union_mint"
 import {
   adoptSumDropUp,
+  jtBoxEager,
   jtLinkedJoin,
   jtSettle,
+  numWideNone,
   repAdoptSum,
 } from "./check_jt_state"
 import {
   jtAtomInstall,
   jtDeliverInstall,
   jtLink,
+  jtStepInstall,
   jtTailCands,
   jtTermAdd,
-  jtTermWrite,
   numKindOfTy,
   numPairStep,
 } from "./check_join_tail"
@@ -11133,7 +11135,9 @@ export function recordLeafCtxTy(ix: i32, t: i32): i32 {
     const kinds: i32[] = []
     joinTail(ix, false, ents, kinds, null)
     jtLink(ix, ents, kinds)
-    if jtTermGate(t) { return joinTermAt(ix, t, ents, kinds) }
+    if jtTermGate(t) && !(tyIsUnionDst(t) && jtBoxEager.has(ix)) {
+      return joinTermAt(ix, t, ents, kinds)
+    }
   }
   const spine: i32[] = []
   const leaves: i32[] = []
@@ -11148,20 +11152,19 @@ export function recordLeafCtxTy(ix: i32, t: i32): i32 {
 }
 
 // Whether a join's delivery at `t` is one term on the join (join-tail): the program's check, at a
-// closed type that is no union, where each node under the join takes it alike. Exactly the domain
-// of `jtTermWrite`, the per-term step a delivery there writes (`ctxTyStampOne`).
+// closed type, where each node under the join takes it alike. Exactly the domain of `ctxTermStep`,
+// the per-term step a delivery there writes (`ctxTyStampOne`): a closed type fills no hole later.
 function jtTermOk(t: i32): boolean {
   return !templateMuted
     && !nodeTyFrameOn()
-    && !tyIsUnionDst(t)
+    && !boxJoinWrite
     && !boxTyOpen(t)
     && tyDeliveryHole(t) < 0
 }
 
-// `recordLeafCtxTy` of join `ix` as a term: its direct tail `ents` (kinds `kinds`) is stamped, and
-// each node under an inner join folds the term, a call's delivery steps with it (`callDeliverAt`).
+// `recordLeafCtxTy` of join `ix` as a term: its direct tail `ents` (kinds `kinds`) is stamped, then
+// the term is recorded past those stamps, and each node under an inner join folds the term, a call's delivery steps with it (`callDeliverAt`).
 function joinTermAt(ix: i32, t: i32, ents: i32[], kinds: i32[]): i32 {
-  jtTermAdd(ix, t)
   let i = 0
   while i < ents.length {
     if kinds[i] != JT_LEAF { ctxTyStamp(ents[i], t) }
@@ -11172,7 +11175,7 @@ function joinTermAt(ix: i32, t: i32, ents: i32[], kinds: i32[]): i32 {
     if kinds[i] == JT_LEAF { ctxTyStamp(ents[i], t) }
     i = i + 1
   }
-  return 1
+  return jtTermAdd(ix, t, ents)
 }
 
 // Records `t` as the destination type node `ix` is delivered at, at the template; an instance
@@ -11296,15 +11299,16 @@ function joinEndsInLit(ix: i32): boolean {
 function ctxTyStampOne(ix: i32, t: i32): i32 {
   jtSettle(ix)
   const live = elabCapLive()
-  if !live && jtTermOk(t) {
-    atomSrcStamp(ix)
-    jtTermWrite(ix, t)
-    return 1
-  }
   const isBox = tyIsUnionDst(t)
   // At the template a destination open under substitution is a box an instance may make.
   const openBox = !isBox && !live && boxTyOpen(t)
   if isBox || openBox { boxExitsStamp(ix, t) }
+  if !live && jtTermOk(t) {
+    if isBox { boxPartsStamp(ix, t) }
+    atomSrcStamp(ix)
+    ctxTermStep(ix, t)
+    return 1
+  }
   atomSrcStamp(ix)
   numPairStamp(ix, t)
   if live { return 1 }
@@ -11328,6 +11332,20 @@ function ctxTyStampOne(ix: i32, t: i32): i32 {
   }
   if isBox || openBox { boxTyStamp(ix, t) }
   return 1
+}
+
+// One delivery of node `ix` at `t` in `jtTermOk`'s domain, at the template, and the step a join
+// term folds (join-tail): the numeric pair (`numPairStamp`'s rule at the node's own type), `t` as
+// its destination with no box source, and at a union its box record.
+function ctxTermStep(ix: i32, t: i32): i32 {
+  const ty = nodeTyOf(ix)
+  const uk = numUnionPairOf(ty, t)
+  const ctx = if ix < nodeCtxTyIx.length { nodeCtxTyIx[ix] } else { -1 }
+  const pair = if uk > 0 { uk } else { numPairStep(numKindOfTy(ty), ctx, nodeNumPair[ix] ?? -1, t) }
+  if pair >= 0 { nodeNumPair[ix] = pair }
+  ctxPlainWrite(ix, t)
+  if tyIsUnionDst(t) { boxRecordWrite(ix, t, -1, false) }
+  return 0
 }
 
 // Records the literal set delivered or read node `ix` holds, where its value is one: the instance's
@@ -11516,14 +11534,20 @@ export function numInnerJoinsStamp(ix: i32, t: i32): i32 {
 }
 
 // `numInnerJoinsStamp` over join `x`'s tail (`joinTail`) below `root`: each leaf takes the pair
-// into the innermost inner join or link typed a wide number, `wide` (-1 for none) above `x`.
+// into the innermost inner join or link typed a wide number, `wide` (-1 for none) above `x`. 1
+// where one under `x` is; a linked join with none is skipped while that stands (`numWideNone`).
 function numInnerJoinsAt(x: i32, root: i32, wide: i32): i32 {
+  const memo = wide < 0 && !elabCapLive() && !nodeTyFrameOn()
+  if memo && (numWideNone.get(x) ?? -1) == tyMutEpoch && jtLinkedJoin(x) {
+    return 0
+  }
   const ents: i32[] = []
   const kinds: i32[] = []
   const ends: i32[] = []
   joinTail(x, false, ents, kinds, ends)
   const upTo: i32[] = []
   const upTy: i32[] = []
+  let found = 0
   let i = 0
   while i < ents.length {
     while upTo.length > 0 && i >= upTo[upTo.length - 1] {
@@ -11537,9 +11561,11 @@ function numInnerJoinsAt(x: i32, root: i32, wide: i32): i32 {
     } else {
       const jt = numOperandTy(at)
       const jk = numKindOfTy(jt)
-      const w = if at != root && jk >= 3 && jk <= 5 { jt } else { cur }
+      const isWide = at != root && jk >= 3 && jk <= 5
+      if isWide { found = 1 }
+      const w = if isWide { jt } else { cur }
       if kinds[i] == JT_JOIN {
-        numInnerJoinsAt(at, root, w)
+        if numInnerJoinsAt(at, root, w) != 0 { found = 1 }
       } else {
         upTo.push(ends[i])
         upTy.push(w)
@@ -11547,7 +11573,8 @@ function numInnerJoinsAt(x: i32, root: i32, wide: i32): i32 {
     }
     i = i + 1
   }
-  return 0
+  if memo && found == 0 && jtLinkedJoin(x) { numWideNone[x] = tyMutEpoch }
+  return found
 }
 
 // Records the numeric pair value `ix` of type `src` (a literal read at its base) takes into slot
@@ -11688,6 +11715,7 @@ export function checkFitRulesStateReset() {
   slJoinEpoch = Map()
   jtAtomInstall(atomSrcRefold)
   jtDeliverInstall(callDeliverFold)
+  jtStepInstall(ctxTermStep)
   return 0
 }
 
@@ -11730,10 +11758,17 @@ export function recordJoinBoxTy(ix: i32, t: i32, src: i32): i32 {
 // Records union `t` as the box destination of node `ix` at the template, and of the left operand a
 // `??` folds to (`coalFoldsToLeft`), which is delivered where the `??` is.
 function boxTyStamp(ix: i32, t: i32): i32 {
+  boxPartsStamp(ix, t)
+  return boxTyStampOne(ix, t)
+}
+
+// `boxTyStamp`'s writes to nodes besides `ix` (`jtBoxReach`): an optional read's parts and the
+// left operand a `??` folds to.
+function boxPartsStamp(ix: i32, t: i32) {
   for op in optReadParts[ix] ?? [] { boxTyStampOne(op, t) }
   const n = if ix >= 0 && ix < P.nodes.length { nodeAt(ix) } else { null }
   if n is BinExpr && coalFoldsToLeft(n) { recordBoxTy(n.binLeft, t) }
-  return boxTyStampOne(ix, t)
+  return 0
 }
 
 // `boxTyStamp` for node `ix` alone, at the template: an instance folds its writes (inst), and a
@@ -11742,21 +11777,28 @@ function boxTyStamp(ix: i32, t: i32): i32 {
 // a delivery's record, keeps the record.
 function boxTyStampOne(ix: i32, t: i32): i32 {
   if elabCapLive() || templateMuted { return 1 }
+  jtSettle(ix)
+  return boxRecordWrite(ix, t, boxWriteSrc, boxJoinWrite)
+}
+
+// `boxTyStampOne`'s write of `t` to node `ix`'s box record and log, as the type of join `src` (-1
+// for none) and, where `join`, a `??` join's write; a join term's step writes it too.
+function boxRecordWrite(ix: i32, t: i32, src: i32, join: boolean): i32 {
   while nodeBoxTyIx.length <= ix { nodeBoxTyIx.push(-1) }
   const old = nodeBoxTyIx[ix]
-  boxWriteNote(ix, t, old)
+  boxWriteNote(ix, t, old, src, join)
   if !tyIsUnionDst(t) { return 1 }
-  if boxJoinWrite && old >= 0 && !(nodeBoxJoin[ix] ?? false) { return 1 }
+  if join && old >= 0 && !(nodeBoxJoin[ix] ?? false) { return 1 }
   if boxTyKeeps(old, t) { return 1 }
   nodeBoxTyIx[ix] = t
-  nodeBoxJoin[ix] = boxJoinWrite
+  nodeBoxJoin[ix] = join
   return 1
 }
 
 // Appends the template's box write `t` to node `ix`'s term, from its first write open under
-// substitution (seeded with the standing record `old`): the join node whose type it is where that
-// is open (encoded `-2 - node`), else `t`; a closed type is every instance's.
-function boxWriteNote(ix: i32, t: i32, old: i32): i32 {
+// substitution (seeded with the standing record `old`): the join node `src` whose type it is where
+// that is open (encoded `-2 - node`), else `t`; a closed type is every instance's.
+function boxWriteNote(ix: i32, t: i32, old: i32, src: i32, join: boolean): i32 {
   const had = if nodeBoxWrites.length > 0 { nodeBoxWrites.get(ix) ?? null } else { null }
   let ws: i32[] = []
   if had != null {
@@ -11768,10 +11810,8 @@ function boxWriteNote(ix: i32, t: i32, old: i32): i32 {
       ws.push(if nodeBoxJoin[ix] ?? false { 1 } else { 0 })
     }
   }
-  ws.push(
-    if boxWriteSrc >= 0 && boxTyOpen(t) { 0 - boxWriteSrc - 2 } else { t },
-  )
-  ws.push(if boxJoinWrite { 1 } else { 0 })
+  ws.push(if src >= 0 && boxTyOpen(t) { 0 - src - 2 } else { t })
+  ws.push(if join { 1 } else { 0 })
   nodeBoxWrites[ix] = ws
   return 1
 }
@@ -12579,6 +12619,7 @@ function adoptWalk(srcExpr: i32, dstTy: i32) {
           && !elabCapLive()
           && !adoptEvalOn
           && !adoptUnrecorded()
+          && !tyIsUnionDst(at)
           && jtTermOk(at),
         atSpine: [],
         atBare: [],
