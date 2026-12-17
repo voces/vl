@@ -352,6 +352,11 @@ still answer part of a hole's type.
   caller's own test, the first pins the collection, so a later test of another type answers false
   and its arm's demands are never made, where the spec refuses the pair. Removed by solving
   every demand on one collection together while forward inference reads the pinned type.
+- A lambda argument's hole parameter is typed when the call checks that argument, so the
+  argument order co-decides it: `compiler/check_generic_args.vl:argOpenMeetsTyVar` moves an
+  argument holding an open function literal at a type-variable place of its parameter after the
+  values that bind the variable. Removed when a hole lambda's parameter reads the call's solved
+  substitution, the step that also has `holeLambdaSeedTy` read the walk's rows.
 - Legacy: per-position `hole*` judges in the relate and fit rules accept, refuse or pin a delivery
   that meets a hole, beside the scheme; removed by L2 S5. `compiler/check_demands.vl:holeDemandOk`
   still judges a hole's demanded shape at a UFCS receiver and at an operator's operands, and at
