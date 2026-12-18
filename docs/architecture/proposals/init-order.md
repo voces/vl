@@ -25,7 +25,10 @@ run-time guard deciding by spelling what the checker resolved.
     `compiler/symbols.vl:siteDeclRecord`, the one site table ([`lazy-check`](lazy-check.md)):
     calls, binary and unary operators, getter reads, member calls, a template hole's renderer;
   - the body of every lambda and nested function the row creates, and every function it names as
-    a value, as edges of the same graph, so a cycle through one is one SCC.
+    a value, as edges of the same graph, so a cycle through one is one SCC. Touch edges join only
+    the touch sets; cost and the other facts close over call edges alone, so a cycle closed through
+    a lambda or a function named as a value is no recursion. A call deferred inside such a
+    component is charged when the component closes, by walking its caller once more.
 
   A top-level lambda literal is walked as a row. A local a local function or closure reads (a
   captured no-initialiser `let`, or a binding declared below a local function, S9.1) is a
@@ -55,8 +58,10 @@ run-time guard deciding by spelling what the checker resolved.
 
 ## How it would be built
 
-1. The touch-set columns in the effect walk, with the edges above; `compiler/check_touch_set.vl`'s
-   separate reach is deleted.
+1. **The touch set (built, but for the top-level lambda row).** The columns `touchRd` and
+   `touchWr` of `compiler/check_effect_rows.vl`, filled by the effect walk with the edges above;
+   `VL_TOUCH_SET=1` dumps them. The row for a top-level lambda literal comes with
+   step 2, which walks the top level.
 2. The check, in the definite-assignment walk. The emitter's guard stays until step 4.
 3. The move plan, read by the start order. A program's bytes change only when a move fires.
 4. In the next change after step 3, delete `initGuardScan`'s emission half and `igSettle`,
@@ -71,3 +76,6 @@ in the importer's time.
 
 - Whether a host that re-enters an export from inside an import called during start needs more
   than "a run reaching a user `extern` runs every export".
+- A `const` the checker folds to its value is in no read set, since no read of it remains. S3.1
+  exempts only a `const` initialised by a bare literal, and the folder also takes `const b = 2 + 3`;
+  step 2 either widens S3.1's exception to every folded `const` or keeps the binding in the set.

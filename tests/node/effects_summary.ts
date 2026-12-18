@@ -90,6 +90,10 @@ const SRC = [
   /* 65 */ "print(useRem(3.0) + (readsTable(0) + readsCount() + viaLiteral({ a: 1 }) + useOp({ q: 1 }).q) as f64)",
   /* 66 */ "function addPrintLast<T>(a: T, b: T): T { const v = a + b; print(1); v }",
   /* 67 */ "function addPrintFirst<T>(a: T, b: T): T { print(1); const v = a + b; v }",
+  /* 68 */ "function mkF(): i32 { const a = backG; const b = backM; 1 }",
+  /* 69 */ "function backG(): i32 { mkF() }",
+  /* 70 */ "function backM(): i32 { backG() }",
+  /* 71 */ "print(backM())",
   "",
 ].join("\n");
 
@@ -130,6 +134,10 @@ const WANT = [
   "viaLiteral: writes: `w.inner.a` · reads: none · allocates: yes (a struct literal at line 61) · cost: 0 steps · I/O: none",
   "addPrintLast: writes: unknown (`+` over an unbound type parameter at line 67) · reads: unknown (`+` over an unbound type parameter at line 67) · allocates: unknown (`+` over an unbound type parameter at line 67) · cost: unbounded (it applies `+` over an unbound type parameter at line 67) · I/O: `print`",
   "addPrintFirst: writes: unknown (`+` over an unbound type parameter at line 68) · reads: unknown (`+` over an unbound type parameter at line 68) · allocates: unknown (`+` over an unbound type parameter at line 68) · cost: unbounded (it calls the host function `print`) · I/O: `print`",
+  // A cycle closed through functions named as values is no recursion: the cost follows calls.
+  "mkF: writes: none · reads: none · allocates: yes (a function value at line 69) · cost: 0 steps · I/O: none",
+  "backG: writes: none · reads: none · allocates: yes (a function value at line 69, via `mkF()`) · cost: 1 step · I/O: none",
+  "backM: writes: none · reads: none · allocates: yes (a function value at line 69, via `mkF()`) · cost: 2 steps · I/O: none",
 ];
 
 test("effects summary: the dump pins every fact", { skip }, async () => {

@@ -275,6 +275,7 @@ import {
   esSetUnknown,
   esShownTy,
   esText,
+  esTouchEdge,
   esUnbound,
   gcAdd,
   gcBuiltinCall,
@@ -5800,7 +5801,9 @@ export function esRowFor(decl: i32, names: string[], tys: i32[]): i32 {
   esRows.unknown.push("")
   esRows.readLet.push("")
   esRows.readLetVia.push(-1)
-  esRows.makesLambda.push(false)
+  esRows.touchRd.push(Map())
+  esRows.touchWr.push(Map())
+  esRows.callOut.push([])
   esRows.writeLocal.push(false)
   esRows.whyVia.push(-1)
   esRows.writeVia.push(-1)
@@ -5819,6 +5822,9 @@ export function esRowFor(decl: i32, names: string[], tys: i32[]): i32 {
   return r
 }
 
+// Row `r`'s touch edge to the function declared at `d`, which it creates or names as a value.
+function esTouchEdgeTo(r: i32, d: i32) { return esTouchEdge(r, esDeclRow(d)) }
+
 // The unpinned summary row of declaration `decl`: a type parameter no call bound erases as
 // "may loop", so a generic's own row is the worst of its instances.
 export function esDeclRow(decl: i32): i32 {
@@ -5828,13 +5834,22 @@ export function esDeclRow(decl: i32): i32 {
 }
 
 // Computes row `r` once, callees first (Tarjan over the instance call graph, §C4). A row on a
-// cycle has no step bound, and every row of one cycle shares the cycle's facts.
+// call cycle has no step bound; a component's rows share the facts their calls reach.
 function esVisit(r: i32) {
   esRows.order[r] = esRows.counter
   esRows.low[r] = esRows.counter
   esRows.counter = esRows.counter + 1
   esRows.stack.push(r)
   esRows.onStack[r] = true
+  esWalkRow(r)
+  if esRows.low[r] == esRows.order[r] {
+    for m in esCloseCycle(r) { esRewalkRow(m) }
+  }
+  return 0
+}
+
+// Walks row `r`'s body once, recording its facts and its cost.
+function esWalkRow(r: i32) {
   const saveFrame = esFrame
   const saveBase = esScopeBase
   esFrame = r
@@ -5857,8 +5872,17 @@ function esVisit(r: i32) {
   esScopeBase = saveBase
   esFrame = saveFrame
   if esRows.cost[r] < c { esRows.cost[r] = c }
-  if esRows.low[r] == esRows.order[r] { esCloseCycle(r) }
   return 0
+}
+
+// Walks row `r` again once its component has closed, so a call it deferred into the component
+// is charged at the callee's final cost; its other facts are the same on the second walk.
+function esRewalkRow(r: i32) {
+  esRows.cost[r] = -1
+  esRows.why[r] = ""
+  esRows.whyVia[r] = -1
+  esRows.callOut[r] = []
+  return esWalkRow(r)
 }
 
 // The steps node `ix` of row `r`'s body costs, recording the row's facts as it goes. Every AST
@@ -5923,13 +5947,23 @@ function gcNode(r: i32, ix: i32): i32 {
   if n is CharLit { return 0 }
   if n is BoolLit { return 0 }
   if n is NullLit { return 0 }
-  if n is Ident { return gcIdent(r, n, ix) }
+  if n is Ident {
+    const fd = identDeclOf(ix)
+    if esLocalKind(n.identName) < 0
+      && fd >= 0
+      && fd < P.nodes.length
+      && nodeAt(fd) is FuncDecl {
+      esTouchEdgeTo(r, fd)
+    }
+    return gcIdent(r, n, ix)
+  }
   if n is ErrExpr { return 0 }
-  // A nested function or a lambda builds a closure; its body runs only when it is called.
+  // A nested function or a lambda builds a closure; its body runs only when it is called, so
+  // its row joins only the touch set.
   if n is FuncDecl {
     esSetAlloc(r, "a closure", ix)
-    esRows.makesLambda[r] = true
     esScopePush(n.fnName, 3)
+    esTouchEdgeTo(r, ix)
     return 0
   }
   if n is ObjLit {
@@ -6369,6 +6403,62 @@ export function esTextOfDecl(decl: i32): string {
   const d = nodeAt(decl)
   if d is FuncDecl { return demangleMsg(esText(esDeclRow(decl))) }
   return ""
+}
+
+// The names of binding declarations `ds`, sorted and comma-joined.
+function touchNames(ds: {[i32]: boolean}): string {
+  const sorted: string[] = []
+  for d in ds.keys() {
+    const n = nodeAt(d)
+    if n is LetDecl {
+      const k = n.letName
+      sorted.push(k)
+      let j = sorted.length - 1
+      while j > 0 && sorted[j - 1] > k {
+        sorted[j] = sorted[j - 1]
+        j = j - 1
+      }
+      sorted[j] = k
+    }
+  }
+  let out = ""
+  let i = 0
+  while i < sorted.length {
+    if i > 0 { out = out + "," }
+    out = out + sorted[i]
+    i = i + 1
+  }
+  return out
+}
+
+// The touch-set dump, `<fn>\tread <names>\twrite <names>[\tunknown]` per top-level function
+// (`unknown`: it calls a function value, whose touches are its escape's).
+export function touchDumpText(): string {
+  let out = ""
+  for name in fnDeclIx.keys() {
+    const ix = fnDeclIx[name] ?? -1
+    if ix >= 0 && ix < P.nodes.length {
+      const n = nodeAt(ix)
+      if n is FuncDecl {
+        const r = esDeclRow(ix)
+        if r < 0
+          || r >= esRows.touchRd.length
+          || r >= esRows.touchWr.length
+          || r >= esRows.unknown.length {
+          continue
+        }
+        out = out
+          + name
+          + "\tread "
+          + touchNames(esRows.touchRd[r])
+          + "\twrite "
+          + touchNames(esRows.touchWr[r])
+        if esRows.unknown[r] != "" { out = out + "\tunknown" }
+        out = out + "\n"
+      }
+    }
+  }
+  return out
 }
 
 // One line per top-level function and getter the entry module declares, in source order, each
