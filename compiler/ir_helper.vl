@@ -1491,6 +1491,14 @@ export function irMapProbeI32FnCode(out: u8[]): i32 {
 // An i64 key variable's pair tag, as `fbMapTagOfI64` computes it.
 function tagOfI64(key: OVar): Opnd { return raw(I32(), "tag64", -1, [key], 0) }
 
+// Float `d`'s pair tag through `bits`: its bits folded high into low first, so a short mantissa's
+// variation reaches the tag's low bits. The one place a float's bits become a tag.
+function keyBitsTag(bits: OVar, d: OVar): Opnd {
+  set(bits, raw(I64(), "bits64", -1, [d], 0))
+  set(bits, op(I64(), "xor", bits, op(I64(), "shru", bits, oiOf(I64(), 32))))
+  return tagOfI64(bits)
+}
+
 // `__map_get_<row>__(m, key)`: the probe into locals, then the i32 value of the key's entry, or
 // the row's miss value when it has none.
 export function irMapGetFnCode(out: u8[], row: i32): i32 {
@@ -3503,14 +3511,8 @@ function keyHashBare(k: i32, v: Opnd, nl: KeyNumLocals): Opnd {
     d,
     op(F64(), "add", if k == 5 { instr(F64(), 0xbb, [v]) } else { v }, f64(0.0)),
   )
-  set(nl.kbits, raw(I64(), "bits64", -1, [d], 0))
-  return raw(
-    I32(),
-    "select",
-    -1,
-    [i32(KEY_NAN_HASH), tagOfI64(nl.kbits), test("ne", d, d)],
-    0,
-  )
+  const tag = keyBitsTag(nl.kbits, d)
+  return raw(I32(), "select", -1, [i32(KEY_NAN_HASH), tag, test("ne", d, d)], 0)
 }
 
 // The number kind a member of kind `k` hashes at: a boolean and an atom id as their i32.
@@ -3615,8 +3617,7 @@ function keyHashNumFnCode(out: u8[], k: i32): i32 {
   open()
   ret(i32(KEY_NAN_HASH))
   when(nan, close())
-  set(bits, raw(I64(), "bits64", -1, [d], 0))
-  ret(tagOfI64(bits))
+  ret(keyBitsTag(bits, d))
   return finish("__key_hash_num__", out)
 }
 
