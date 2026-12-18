@@ -1596,7 +1596,8 @@ template's type is not every instance's (legacy below), beside its co-producer
   the `nokeypin` test fault (an argument built at another record row than the key's parameter, or
   whose record row names an encloser's type parameter, which the bin compares at the template, a
   type parameter no parameter names and no default binds, a binding with no nominal spelling),
-  removed by INST I2 S4b. A call the key neither pins nor sends there fails as a compiler
+  removed by INST I2 S4b. Each of S4b and S5 returns the legacy emit ratchets (`legacy-emit-lines`,
+  `frozen-fns:emit_mono.vl`) to or below S4's base. A call the key neither pins nor sends there fails as a compiler
   invariant (`monoKeyInvariant`).
 - Legacy: a function value whose read at its instance names no slot keeps mono's clone
   (`compiler/inst_ty.vl:instHeaderValueSlot` answers -1, `compiler/ir_build.vl:cloValueFeOf`
