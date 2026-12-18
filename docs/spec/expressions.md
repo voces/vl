@@ -1043,8 +1043,9 @@ print(
 `>>>` over a join shifts each path's left value at the width its straight-line spelling shifts
 at: its own width ([types.md §T2.1](types.md#t2-1)), 32 bits where `i32` holds it and 64 where
 only `i64` does, chosen by the value at run time where the paths differ, unless the tree has one.
-Where the tree's type is its own (an unannotated binding, return or element), its paths keep
-these widths. An `i64` destination, operand peer or peer arm of an `if` or `match`, `as i64`
+Where the tree's type is its own (an unannotated binding, an unannotated function's return, an
+element or field of a list or record whose type is inferred, or a type parameter inferred from
+it), its paths keep these widths. An `i64` destination, operand peer or peer arm of an `if` or `match`, `as i64`
 ([E8.1](#e8-1)), a target's width under `as%` ([E8.4](#e8-4)), a radix tree a leaf wider than 32
 bits makes `i64`, and a radix left in a float context or at a union with both `i32` and `i64`
 members ([types.md §T2.3](types.md#t2-3)) shift every path at 64 bits, as does a count that
@@ -1054,10 +1055,16 @@ reaches 32 on some path ([E6.2](#e6-2)).
 function c(): boolean { return true }
 print((if c() { -1 } else { -4294967296 }) >>> 1) // prints 2147483647
 print(((if c() { -1 } else { 0 }) >>> 10) as i64) // prints 18014398509481983
-const n: i64 | i32 = (if c() { -0x1 } else { 0 }) >>> 1
-print(n) // prints 9223372036854775807
 const m: i64 | i32 = (if c() { -1 } else { 0 }) >>> 1
 print(m) // prints 2147483647
+```
+
+A radix left at the same union takes one width whole:
+
+```vl
+function c(): boolean { return true }
+const n: i64 | i32 = (if c() { -0x1 } else { 0 }) >>> 1
+print(n) // prints 9223372036854775807
 ```
 
 Reading a join per path fixes a meaning: it is one-way, since computing the join at its type first
@@ -1089,14 +1096,16 @@ A constant shift count is still bounded ([E6.2](#e6-2)).
 > is fixed, not a quota the program raises as Zig's `@setEvalBranchQuota` is, so a program's
 > admission does not depend on a setting. A decimal
 > `>>>` keeps each value's own width; a radix tree takes one width whole ([T2.3](types.md#t2-3)).
+> A shift node takes one width for all its counts, so a count of 32 or more on any path (which a
+> 32-bit shift refuses, [E6.2](#e6-2)) shifts every path at 64 bits.
 
 > Status: a tree over a loop's or labelled block's `break` join, or over a `??`, is not read per
 > path: it is computed at its type and wraps (D20013). A tree delivered into a number union whose
 > computing width is no member of it is refused (D20059), as is one listed beside a literal
 > (D20060); a tree whose value passes `i64` on some path is refused (D20040); a tree beside a
 > typed operand, under a compound assignment, as an index, a range bound or an optional's value,
-> or read through an unannotated binding, is refused where an `i32` reads it (D20058); a `>>>` tree
-> passed as a generic argument whose parameter it infers `i64` shifts every path at 64 bits (D20063).
+> or read through an unannotated binding, is refused where an `i32` reads it (D20058); a
+> straight-line `>>>` in an `if` arm beside `null` at an `i64 | null` shifts at 32 bits (D20066).
 
 A `const` with no annotation is a constant, so each read computes at its own use type; an
 annotated `const` is one value of its annotation.

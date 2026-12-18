@@ -25,6 +25,8 @@ import {
   cexRadixTree,
   shruByValueSet,
   shruCarrier32At,
+  shruPin64At,
+  shruPin64Set,
 } from "./check_num_lit_state"
 import {
   cexCountBelow,
@@ -49,6 +51,7 @@ import {
   cexShrUCarrier,
 } from "./const_exact"
 import { nodeNumPair } from "./check_core_state"
+import { nonNullTy } from "./tyquery"
 import { tErr } from "./check_relate_core"
 import { bigBitLen, bigCmp, bigIsZero } from "./emit_bignum"
 
@@ -505,7 +508,7 @@ function cpApply(e: BinExpr, ix: i32, a: Cex, b: Cex, depth: i32): Cex {
   return cexShrUCarrier(
     a,
     b,
-    if !cpAtI64 && cpNarrow(a) && cpCountsBelow32(e) { 32 } else { 64 },
+    if !cpAtI64 && !shruPin64At(ix) && cpNarrow(a) && cpCountsBelow32(e) { 32 } else { 64 },
   )
 }
 
@@ -633,29 +636,29 @@ export function cexPathsRefuse(ix: i32): boolean {
   return true
 }
 
-// Fixes the `>>>`s of the literal tree over joins at `ix` at the type `t` its position settles
-// (E9.1): every path at 64 bits where `t` is `i64`, else each by its own value. The one writer of
-// that pick, called where a position imposes `t`: a destination, an operand or arm peer, a cast.
+// Fixes every `>>>` of the literal tree at `ix`, through its joins' value leaves, at 64 bits where
+// the type `t` its position imposes is `i64` (E9.1); any other `t` leaves each by-value pick.
 export function cexPathsSettle(ix: i32, t: i32) {
   const r = parenPeelIx(ix)
-  if r < 0
-    || !(nodeAt(r) is BinExpr || nodeAt(r) is Unary)
-    || !cexPathsOverJoin(r) {
-    return 0
-  }
-  return cpMarkShru(r, t != TY_I64)
+  if r < 0 || t != TY_I64 { return 0 }
+  return cpMarkShru(r, false)
 }
 
-// Settles each tree among the value leaves of `if` or `match` arm `arms[i]` at its peers: `i64`
-// where the join's destination `dst` (-1: none) or another arm's type `tys[j]` is `i64`.
-export function cexPathsArmsSettle(arms: i32[], tys: i32[], dst: i32) {
+// Whether the operand at `ix` is a literal tree, whose type is the enclosing tree's own and so
+// imposes no width on its peer (E9.1).
+export function cexPathsIsLit(ix: i32): boolean {
+  const r = parenPeelIx(ix)
+  return r >= 0 && cexPathsOk(cexPathsAt(r, 0))
+}
+
+// Settles each `if` or `match` arm `arms[i]` (-1: none) at 64 bits where another arm's type
+// `tys[j]` is `i64` or `i64 | null`, its peer.
+export function cexPathsArmsSettle(arms: i32[], tys: i32[]) {
   for a, i in arms {
-    let peer = dst
     for u, j in tys {
-      if j != i && u == TY_I64 { peer = TY_I64 }
-    }
-    if peer == TY_I64 && a >= 0 {
-      for l in cpLeavesOf(a) { cexPathsSettle(l, peer) }
+      if j != i && u >= 0 && nonNullTy(u) == TY_I64 {
+        cexPathsSettle(a, TY_I64)
+      }
     }
   }
   return 0
@@ -690,7 +693,6 @@ export function cexPathsDeliver(ix: i32, dst: i32): i32 {
   cexAtRadixValue(if dst == TY_F32 || dst == TY_F64 { 32 } else { 0 })
   cpAtI64 = dst == TY_I64
   const w = cpDeliverIn(ix, dst)
-  if w >= 0 { cexPathsSettle(ix, dst) }
   cpAtI64 = false
   cexAtRadixValue(prev)
   return w
@@ -856,8 +858,7 @@ export function cexPathsWidth(ix: i32, ty: i32): i32 {
   if !cexPathsOverJoin(ix) || !cexPathsOk(p) || p.cpNone || cpAnyFloat(p) {
     return ty
   }
-  const e = nodeAt(ix)
-  if e is BinExpr && e.binOp == ">>>" { cpMarkShru(ix, true) }
+  cpMarkShru(ix, !shruPin64At(ix))
   const w = cpWidthAt(ix, TY_I32)
   return if w < 0 { ty } else { w }
 }
@@ -871,9 +872,11 @@ function cpMarkShru(ix: i32, by: boolean) {
   if e is Unary { return cpMarkShru(e.unArg, by) }
   if e is BinExpr {
     if e.binOp == ">>>" && !shruCarrier32At(ix) {
+      if !by { shruPin64Set(ix) }
       shruByValueSet(
         ix,
         by
+          && !shruPin64At(ix)
           && !cexRadixTree(e.binLeft)
           && cpCountsBelow32(e)
           && cpAnyNarrow(cexPathsAt(e.binLeft, 0)),

@@ -80,12 +80,13 @@ bits, so only their operands must be held too:
 - a decimal `>>>` acts at its straight-line width, never at `W`: `T`'s carrier at an integer `T`,
   else its left operand's T2.1 width, picked at run time by the left value where the left's bounds
   straddle `i32` (E6.1), and at 64 bits where a count path reaches 32 (E6.2); its result extends
-  to `W`. `cexPathsSettle` is the one writer of that pick: every path at 64 bits where the settled
-  `T` is `i64`, else by its value. It runs where a position imposes `T` on the tree from outside:
-  a destination (`cexPathsDeliver`), an operand peer, the peer arms of an `if` or `match`
-  (`cexPathsArmsSettle`), and a cast, which writes no delivery pair. Where the tree's type is its
-  own (an unannotated binding, return or element), `cexPathsWidth`'s by-value pick stands. An
-  outer settlement fixes every `>>>` of the tree, overriding an inner peer's;
+  to `W`. A position imposing `i64` pins every `>>>` of the tree at 64 bits (`shruPin64`), and a
+  by-value pick never overrides a pin. The expected type `seedExpected` pushes down (an annotated
+  binding, return, argument, field, element or assignment, a nullable peeled) pins the tree it
+  reaches, and the tree's own check applies the pin; `cexPathsSettle` pins at a cast, an operand
+  peer and the peer arms of an `if` or `match` (`cexPathsArmsSettle`), descending the tree's
+  joins. Where the tree's type is its own (an unannotated binding, return or element, or a type
+  parameter inferred from it), `cexPathsWidth`'s by-value pick stands;
 - at a number union the root's member is picked at run time by its value, one range test over the
   member intervals `writeMemberTy` assigns, none where every root value selects one member; a root
   value past `i64` is refused there, as `W` cannot compute it;
@@ -139,9 +140,10 @@ from the folded literal's text, so no second rounding happens in codegen.
   up to `CEX_PATHS_K` and as exact extremes always), `compiler/cex_paths.vl:cexPathsDeliver` (its
   admission at a destination and the width `W` it computes at), `compiler/cex_paths.vl:cexPathsRecord`
   (the delivery's narrowing pair `i64`→`i32` at the root), `compiler/cex_paths.vl:cexPathsWidth`
-  (its type with no destination), `compiler/cex_paths.vl:cexPathsSettle` (each decimal `>>>`'s
-  width pick, `shruByValue`), `compiler/cex_paths.vl:cexPathsArmsSettle` (that pick at a join's
-  peer arms),
+  (its type with no destination), `compiler/check_expected.vl:seedExpected` (the
+  `>>>` pin, `shruPin64`, at an expected `i64`), `compiler/cex_paths.vl:cexPathsSettle` (that pin at
+  a cast or an operand peer, and each decimal `>>>`'s by-value pick, `shruByValue`),
+  `compiler/cex_paths.vl:cexPathsArmsSettle` (the pin at a join's peer arms),
   `compiler/check_fit_rules.vl:cexZeroDivisorCheck` (a `/` or `%` by a constant zero divisor),
   `compiler/ir_inline.vl:immFold` (a kept tree's value at its width, over immediates),
   `compiler/check_fit_rules.vl:cexDeliver` (admission at a width),
@@ -301,9 +303,6 @@ width solve.
   is refused where an `i32` reads it (`const k = tree` then `f(k)`). The step is for the
   operator's peer entry and those positions to call `cexPathsDeliver`, and for `cexPathsWidth` to
   type the root at its own T2.1 width.
-- A generic argument's delivery settles a `>>>` over joins at its instance type, which the tree's
-  own type inferred, so every path shifts at 64 bits where its own pick would shift some at 32.
-  The step is for the argument to settle only at a parameter type not inferred from it.
 - A tree whose operand or root passes `i64` on some path has no computing width and is refused,
   at an integer or a float destination alike.
 - Folds that still read a tree on their own path rather than through `litTreeValueAt`:
