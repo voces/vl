@@ -1587,12 +1587,14 @@ template's type is not every instance's (legacy below), beside its co-producer
   (`compiler/emit_mono.vl:monoInstantiateCallIn`), the elaboration's key overriding a binding of
   another representation (`compiler/inst_key_bind.vl:instKeyBindTy`). For a declared generic's
   call the ladder has one entry, `monoKeyLadder`, and a keyed call runs none of it; a call's
-  explicit type arguments still name its instance there (`monoBindExplicitTyArgs`). The entry is
+  explicit type arguments still name its instance there (`monoBindExplicitTyArgs`), until INST I2
+  S4b names it from the key's bindings. The entry is
   reached for two reasons only: a function value whose representation FNREP has
   not decided (`instKeyFnUndecided`: no key or no entry, a type parameter bound or open at a
   function type, a declared generic's function value at a function-typed parameter), removed by
   INST I2 S5 once FNREP decides it; and three bins the key does not yet answer, each refused under
-  the `nokeypin` test fault (an argument built at another record row than the key's parameter, a
+  the `nokeypin` test fault (an argument built at another record row than the key's parameter, or
+  whose record row names an encloser's type parameter, which the bin compares at the template, a
   type parameter no parameter names and no default binds, a binding with no nominal spelling),
   removed by INST I2 S4b. A call the key neither pins nor sends there fails as a compiler
   invariant (`monoKeyInvariant`).
