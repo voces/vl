@@ -64,7 +64,14 @@ moves to or from, decided by the early decision like any other place.
   literal at a narrower set than its binding, a container handed to a parameter at a wider set).
 - **Reader.** Nothing reads a slot's rep yet. The reader lands with R4-6 step 2, when the
   container's build reads the class's storage; until then this step changes which places are
-  composed, not which storage any container is built at.
+  composed, not which storage any container is built at. A module cell holding a container with a
+  function leaf is not read through its declared type alone. Its rows come from the held-rep
+  stamps (`fnTagHeldNote`) and from the types of its initializer's literals and its reads, and each
+  of those carries the check's set. The check types the leaf as a hole signature, so a type with a
+  newly minted set at the leaf stays open (`listTyOpen`) and names no row. So the cell's reader
+  decides the storage of the set those nodes already carry, as the tag mark does. It does not mint
+  a set onto the cell's type, and it runs before rows are collected. That is the tag mark's move
+  in step 3, not a separate reader.
 - **Chosen cost.** Every container of one shape and set in the program is one class, so one
   capturing member makes all of them closures. The IR keeps a class per allocation; splitting per
   allocation site would key container rows by site, a change to the container representation, and

@@ -59,9 +59,13 @@ import {
   fnrepPlanKind,
   fnrepResultTyOf,
   gFnrepShadow,
+  unitParamRepOf,
+  unitParamTyOf,
   unitParamsReset,
   unitParamsSet,
+  unitResultRepOf,
   unitResultSet,
+  unitResultTyOf,
 } from "./fnrep_state"
 import {
   fnrepDecidedTyAt,
@@ -12731,7 +12735,7 @@ function clearStmt(b: i32[], c: Call, ix: i32) {
   return 0
 }
 
-// Whether call `c` is a no-argument `.clear()` on a map or set, legacy's `emitMapClear` arm.
+// Whether call `c` is a no-argument `.clear()` on a map or set.
 function isMapClearStmt(c: Call): boolean {
   if c.callFn < 0 || c.callFn >= P.nodes.length || c.callArgs.length != 0 {
     return false
@@ -12741,7 +12745,7 @@ function isMapClearStmt(c: Call): boolean {
 }
 
 // A map or set `.clear()` statement: its receiver as a map operation reads it (`mapRecvLoc`), then
-// legacy's reset in place (`mapClearTail`).
+// the shape's clear helper (`mapDelTail`).
 function mapClearStmt(b: i32[], c: Call, ix: i32) {
   if c.callFn < 0 || c.callFn >= P.nodes.length {
     return skip("map clear callee")
@@ -25834,8 +25838,11 @@ function buildConvThunk(j: i32): string {
     const st = cps[i]
     const sv = irVarNew(ib, repNodeOfTy(st), st, "param", 1 + i)
     ib.irParams.push(sv)
-    const pt = paramFrameTy(fn.fnParams[i], d, fe)
-    const r = repNodeOfTy(pt)
+    // A kept target is called at its kept reps, the ones the entry's admission read
+    // (`ir_fnrep.vl:entryRepsHold`); another at its frame's.
+    const kr = unitParamRepOf(fe, i)
+    const pt = if kr >= 0 { unitParamTyOf(fe, i) } else { paramFrameTy(fn.fnParams[i], d, fe) }
+    const r = if kr >= 0 { kr } else { repNodeOfTy(pt) }
     if placeHeldOpen(paramPlace(fn.fnParams[i], d), pt, r) {
       return "conversion thunk open parameter type"
     }
@@ -25844,8 +25851,9 @@ function buildConvThunk(j: i32): string {
     if ibMiss != "" { return ibMiss }
     i = i + 1
   }
-  const rr = resultRep(fe, fn.fnRet, d)
-  const rt = resultTy(fe, fn.fnRet, d)
+  const krr = unitResultRepOf(fe)
+  const rr = if krr >= 0 { krr } else { resultRep(fe, fn.fnRet, d) }
+  const rt = if krr >= 0 { unitResultTyOf(fe) } else { resultTy(fe, fn.fnRet, d) }
   if irTyOpen(rt) && irTyOpen(repTyOf(rr)) {
     return "conversion thunk open result type"
   }
@@ -25879,6 +25887,12 @@ function buildConvThunk(j: i32): string {
   }
   const t = irVarNew(ib, rr, rt, "temp", -1)
   b.push(irNodeNew(ib, { lDst: t, lRhs: c }, rt, rr, -1))
+  // A result at the call's rep is returned as the call leaves it, holding no storage of its own.
+  if rr == wr {
+    b.push(irNodeNew(ib, { rtHas: true, rtV: ovOf(t) }, -1, ibNoValue, -1))
+    ib.irBody = b
+    return ""
+  }
   // The conversion may read the call's value more than once, so the helper's one local holds it.
   const l1 = irVarNew(ib, rr, rt, "local", ib.irParams.length)
   b.push(irNodeNew(ib, { asDst: l1, asSrc: ovOf(t) }, -1, ibNoValue, -1))

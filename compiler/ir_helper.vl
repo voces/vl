@@ -1583,6 +1583,20 @@ function setProbe(t: MapCompactTys, m: Opnd, key: Opnd, h: Opnd, slot: OVar) {
   return 0
 }
 
+// Sets `ent` to probe slot `slot`'s entry in map `m`, 0 for none: a small map's negative slot
+// carries it as `-1 - entry`, an indexed one's index holds it.
+function setEntry(t: MapCompactTys, m: Opnd, slot: OVar, ent: OVar) {
+  open()
+  set(ent, sub(i32(-1), slot))
+  const small = close()
+  open()
+  const ix = mapArr(m, t.mapTy, MF_INDEX, aTy())
+  const pos = if t.keyKind == MAP_KEY_STR { slot } else { pairEnt(slot) }
+  set(ent, aget(aTy(), ix, pos))
+  const indexed = close()
+  put(sIf(test("lt", slot, i32(0)), small, indexed, -1, true))
+}
+
 // Replaces map `m`'s entry array `f` of heap `back`, through `nb`, by one of `cap` slots holding
 // its first `count` entries.
 function regrow(
@@ -1705,18 +1719,7 @@ export function irMapSetFnCode(
     set(h, raw(I32(), "call", -1, [key], helpStrHashFn()))
   }
   setProbe(t, m, key, h, slot)
-  // A small map's negative slot carries its entry as `-1 - entry`.
-  open()
-  set(ent, sub(i32(-1), slot))
-  const small = close()
-  open()
-  const ix0 = mapArr(m, mapTy, MF_INDEX, aTy())
-  set(
-    ent,
-    aget(aTy(), ix0, if kk == MAP_KEY_STR { slot } else { pairEnt(slot) }),
-  )
-  const indexed = close()
-  put(sIf(test("lt", slot, i32(0)), small, indexed, -1, true))
+  setEntry(t, m, slot, ent)
   open()
   if !t.isSet {
     const vb = mapArr(m, mapTy, MF_VALS, t.valsBack)
@@ -1818,6 +1821,111 @@ export function irMapSetFnCode(
   const miss = close()
   put(sIf(truthy(ent), hit, miss, -1, true))
   return finish("__map_set__", out)
+}
+
+// The functype of `__map_delete_<row>__` over shape tys `t`: the map and key `irMapSetFuncType`
+// takes, answering an i32.
+export function irMapDeleteFuncType(t: MapCompactTys) {
+  wFuncTypeTag()
+  wULEB(2)
+  wParamValtype(arr(t.mapTy, false))
+  wParamValtype(mapSetKeyRep(t.keyKind))
+  wULEB(1)
+  wValI32()
+  return 0
+}
+
+// `__map_delete_<row>__(m, key)`: a map's or Set's `delete`, answering whether it removed the
+// key. Its entry is tombstoned in place, keeping its insertion position: `live` cleared, an
+// indexed integer key's pair entry set to -1 (which no probe hits), its key and value references
+// cleared so nothing dropped stays reachable, and the size dropped.
+export function irMapDeleteFnCode(out: u8[], t: MapCompactTys): i32 {
+  const mapTy = t.mapTy
+  const kk = t.keyKind
+  begin(I32())
+  const m = param(arr(mapTy, false))
+  const key = param(mapSetKeyRep(kk))
+  const slot = local(I32(), 2)
+  const ent = local(I32(), 3)
+  const h = local(I32(), 4)
+  if kk == MAP_KEY_STR {
+    set(h, raw(I32(), "call", -1, [key], helpStrHashFn()))
+  }
+  setProbe(t, m, key, h, slot)
+  setEntry(t, m, slot, ent)
+  const o = local(I32(), -1)
+  open()
+  if kk != MAP_KEY_STR {
+    open()
+    const ix = mapArr(m, mapTy, MF_INDEX, aTy())
+    eff("array.set", aTy(), [ix, pairEnt(slot), i32(-1)], 0)
+    const indexed = close()
+    when(test("ge", slot, i32(0)), indexed)
+  }
+  const lv = mapArr(m, mapTy, MF_LIVE, aTy())
+  eff("array.set", aTy(), [lv, sub(ent, i32(1)), i32(0)], 0)
+  if t.keyNull >= 0 {
+    const kb = mapArr(m, mapTy, MF_KEYS, t.keysBack)
+    const at = sub(ent, i32(1))
+    const nul = raw(arr(t.keyNull, true), "ref.null", t.keyNull, [], 0)
+    eff("array.set", t.keysBack, [kb, at, nul], 0)
+  }
+  if !t.isSet && t.valNull >= 0 {
+    const vb = mapArr(m, mapTy, MF_VALS, t.valsBack)
+    const at = sub(ent, i32(1))
+    const nul = raw(arr(t.valNull, true), "ref.null", t.valNull, [], 0)
+    eff("array.set", t.valsBack, [vb, at, nul], 0)
+  }
+  const sz = sub(field(m, mapTy, MF_SIZE, I32()), i32(1))
+  eff("struct.set", mapTy, [m, sz], MF_SIZE)
+  set(o, i32(1))
+  const hit = close()
+  open()
+  set(o, i32(0))
+  const miss = close()
+  ret(ifValue(truthy(ent), o, hit, miss))
+  return finish("__map_delete__", out)
+}
+
+// Fills map `m`'s array field `f`, of heap `heap`, over its whole length with constant `c`, or
+// with a null of heap `nul` when it is not -1.
+function fillField(m: Opnd, mapTy: i32, f: i32, heap: i32, nul: i32, c: Opnd) {
+  const a = mapArr(m, mapTy, f, heap)
+  const v = if nul >= 0 { raw(arr(nul, true), "ref.null", nul, [], 0) } else { c }
+  const n = raw(I32(), "array.len", heap, [mapArr(m, mapTy, f, heap)], 0)
+  eff("array.fill", heap, [a, i32(0), v, n], 0)
+}
+
+// The functype of `__map_clear_<row>__` over shape tys `t`: the map, answering nothing.
+export function irMapClearFuncType(t: MapCompactTys) {
+  wFuncTypeTag()
+  wULEB(1)
+  wParamValtype(arr(t.mapTy, false))
+  wULEB(0)
+  return 0
+}
+
+// `__map_clear_<row>__(m)`: a map's or Set's `clear`, in place. Every index slot is freed, the
+// key and value references cleared over their whole backings, the count and size zeroed, and with
+// entry sequences each reset to -1, so a walk whose cursor stands past the new count resyncs and
+// visits the entries inserted after the clear.
+export function irMapClearFnCode(out: u8[], t: MapCompactTys): i32 {
+  const mapTy = t.mapTy
+  begin(repNodeOfTy(TY_NEVER))
+  const m = param(arr(mapTy, false))
+  fillField(m, mapTy, MF_INDEX, aTy(), -1, i32(0))
+  if t.keyNull >= 0 {
+    fillField(m, mapTy, MF_KEYS, t.keysBack, t.keyNull, i32(0))
+  }
+  if !t.isSet && t.valNull >= 0 {
+    fillField(m, mapTy, MF_VALS, t.valsBack, t.valNull, i32(0))
+  }
+  eff("struct.set", mapTy, [m, i32(0)], MF_COUNT)
+  eff("struct.set", mapTy, [m, i32(0)], MF_SIZE)
+  if gMapDeletes {
+    fillField(m, mapTy, MF_SEQS, ia64TypeIdx, -1, oiOf(I64(), -1))
+  }
+  return finish("__map_clear__", out)
 }
 
 // Stores `entry` at the first free slot of index `idx` from `slot`, advancing `slot`; with a

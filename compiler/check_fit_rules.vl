@@ -340,6 +340,7 @@ import {
   cexNotTree,
   cexReported,
   cexRewrite,
+  cexShiftPast,
   cexTreeShape,
   lbiIsInlined,
   readsLitConst,
@@ -1210,13 +1211,44 @@ function cexDeliverValue(
   if !cexOk(v) { return false }
   if intLitIsNegated(srcExpr) { v = cexNeg(v) }
   if kind == 3 { return cexDeliverUnion(v, lit, srcExpr, dstTy) }
-  // A float constant is a float wherever it goes: its kind is its spelling's (T2.5).
-  if cexFitsAt(v, l.numText, dstTy) && (kind == 2 || !v.cxFloat) {
+  if !cexAdmitAt(v, l.numText, dstTy, srcExpr, cexFoldedFrom(lit)) {
     return false
   }
   cexReported[lit] = true
-  tErr(cexMisfitMsg(v, tyToStr(dstTy), kind == 2, cexFoldedFrom(lit)), srcExpr)
   return true
+}
+
+// Refuses constant `v`, spelled `lex` and folded from `from`, at the number type `dstTy` that does
+// not hold it, reporting at `at`; answers whether it refused.
+function cexAdmitAt(
+  v: Cex,
+  lex: string,
+  dstTy: i32,
+  at: i32,
+  from: string,
+): boolean {
+  const toFloat = dstTy == TY_F32 || dstTy == TY_F64
+  // A float constant is a float wherever it goes: its kind is its spelling's (T2.5).
+  if cexFitsAt(v, lex, dstTy) && (toFloat || !v.cxFloat) { return false }
+  tErr(cexMisfitMsg(v, tyToStr(dstTy), toFloat, from), at)
+  return true
+}
+
+// A range bound or step its names kept unfolded is admitted at `i32` by its value, as a folded
+// one is; a bound already a literal is admitted by its fold, and one whose shift is refused is not
+// read.
+export function cexDeliverBound(ix: i32): boolean {
+  const p = parenPeelIx(ix)
+  if p < 0
+    || nodeAt(p) is NumLit
+    || nodeAt(p) is Ident
+    || cexTreeShape(p, 0) != 1
+    || cexShiftPast(p, 32) {
+    return false
+  }
+  const v = cexEvalAt(p, 0)
+  if !cexOk(v) { return false }
+  return cexAdmitAt(v, "", TY_I32, ix, "")
 }
 
 // A folded tree delivered at `i32` or `i64` is refused when a shift in it counted past that width
@@ -1651,10 +1683,17 @@ export function matchFloatJoin(ix: i32, matchTy: i32): i32 {
 
 // A radix literal takes the OTHER operand's width, so `x >= 0x80000000` over an `i64` compares the
 // 64-bit pattern rather than the i32 one its digits imply. Upward only: a 32-bit peer leaves a
-// wide literal alone, so `x + 0x1_0000_0000` still widens the expression to i64.
-export function radixLitAdoptPeer64(exprIx: i32, peerTy: i32) {
-  if dstIntWidth(peerTy, 3) != 64 { return 0 }
-  return radixLitAdoptDst(exprIx, peerTy)
+// wide literal alone. Beside a float a literal tree, a join's too, is read as at that float
+// destination (T2.3). Answers the operand's new type, or -1 when it keeps its own.
+export function radixLitAdoptPeer(exprIx: i32, peerTy: i32): i32 {
+  const pn = primNameOf(nonNullTy(peerTy))
+  if (pn == "f64" || pn == "f32") && litTreeOps(exprIx) >= 1 {
+    radixLitAdoptDst(exprIx, peerTy)
+    const t = nodeTyOf(parenPeelIx(exprIx))
+    return if primNameOf(t) == pn { t } else { -1 }
+  }
+  if dstIntWidth(peerTy, 3) != 64 { return -1 }
+  return if radixLitAdoptDst(exprIx, peerTy) == 1 { TY_I64 } else { -1 }
 }
 
 // The type on the right of an `is` / `!is` test, and of a `match` type pattern, which
