@@ -1357,8 +1357,11 @@ function equal(a: Val, b: Val): boolean {
 // A written key: a constant no declared key type reached takes its default.
 function litDefault1(v: Val): Val { return v instanceof Lit ? litDefault(v) : v; }
 
+// Keys equal by the key relation (T7.3) share one string: an integral float keys as the integer
+// it equals, so a union key's `{a: 1}` and `{a: 1.0}` are one entry, and `-0.0` is `0`'s.
 function keyOf(v: Val): string {
   if (v instanceof Lit) v = litDefault(v);
+  if (v instanceof Flt && Number.isInteger(v.v)) return "n" + v.v;
   if (typeof v === "string") return "s" + v;
   if (typeof v === "number") return "n" + v;
   if (typeof v === "bigint") return "n" + v;

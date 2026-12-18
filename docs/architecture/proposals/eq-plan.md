@@ -190,20 +190,26 @@ from it, `keyCanon(K)`, so equal keys have equal hash inputs:
   one input). Strings and atoms are read as text. Lists are read by length, then by elements
   projected at the merged element type, so every empty list is one input. Records are read by
   field-name set, with fields in name order, each projected at the field type merged across the
-  members of that set. `boolean` is read as its `i32`. `null` is one fixed input. Each value class (number, string,
+  members of that set. An integer leaf at an all-integer position is `tag64` of its sign-extended
+  `i64` (`keyLeafHash`). `boolean` is read as its `i32`. `null` is one fixed input. Each value class (number, string,
   list, record, `null`) adds a fixed discriminant, which is not a tag, so classes rarely collide.
 - **Float leaves:** a float leaf is first widened to its position's kind, then canonicalised (`-0`
   to `0`, every NaN to the one NaN; `compiler/ir_helper.vl:keyHashNumFnCode` for a member or field,
   `compiler/ir_helper.vl:keyHashBare` for a bare key, where an integer key hashes its own bits),
   then read by its bits. This applies to key mode and the hash alike. The hash folds those bits
   high into low before `tag64` (`keyBitsTag`: `bits ^ bits >>> 32`, a bijection), the one place a
-  float's bits become a tag: a short mantissa leaves a tag's variation in its high bits only, and
-  the linear `h * 31 + leaf` combine of a record or list collapses it. Only the hash and the compare
+  float's bits become a tag: a short mantissa leaves a tag's variation in its high bits only. Only the hash and the compare
   canonicalise: the append stores a new key as given, at every leaf, so a stored key keeps its
   first-inserted spelling (T7.3) and no key is copied on insertion or lookup.
 - **Key mode** of a pair's `$eq`: the same recursion as `==`, with float leaves read as above.
-- **Hash:** one `$hash` per key rep, reserved before its body so a recursive type self-calls. It
-  combines `keyCanon(K)`'s inputs in order. A record is hashed over the fields of its declared
+- **Hash:** one `$hash` per key rep and mode, reserved before its body so a recursive type
+  self-calls. It combines `keyCanon(K)`'s inputs in order by `h = (rotl(h, 5) ^ leaf) * 0x9E3779B9`
+  (`keyRot`, `keyMix`), not by a linear `h * 31 + leaf`: `tag64` of a small integer is close to
+  linear in it, so a linear combine maps keys whose leaves differ by matched amounts to one hash.
+  A record or list reached through a union arm is hashed in wide mode (`KEY_OP_HASH_WIDE`), where
+  every number leaf, at every depth, reads its `f64` value, because another arm may hold an equal
+  key at another kind (`{x: 1}` and `{x: 1.0}` under `{x: i32} | {x: f64}`). Until `keyCanon` is
+  built this is a coarser input than `eqWideKind`, which equal keys still share. A record is hashed over the fields of its declared
   row. Under §E3.1's concrete-record rule, equal records share one concrete record type, so they
   read the same prefix, and a difference beyond the row is only a collision. The probe settles a
   collision with key-mode `$eq`.
@@ -223,6 +229,8 @@ from it, `keyCanon(K)`, so equal keys have equal hash inputs:
 
 ## Gaps
 
+- The hash derives its own projection (`KEY_OP_HASH_WIDE`) and key-mode `$eq` its own meet kind;
+  `keyCanon` removes both.
 - The checker's and the emitter's null-side tests are two producers of one rule (the emitter's
   also takes a `null`-unit place and an assignment into a never-filled `let x = null`); they become
   one when the null test is part of `eqPlan`. Two more read a spelling,
