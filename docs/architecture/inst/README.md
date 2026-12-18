@@ -371,6 +371,23 @@ define an instance.
   dead-test warning nor the impossible-test finding is raised, and the tested type is recorded as
   written. A node's type there is its instance's, and an instance's dead arm is folded from its
   own operand type (`compiler/emit_plan_union.vl:monoStaticIsResult`).
+- **A test the contents decide at the key.** Where the builder chain `checkIsExprAt` tries, with
+  its guards (`compiler/check_operators.vl:isFitMint`), mints a check at the key's operand and
+  pattern types, the instance reads the values through that check, never a second builder or
+  ordering. The instance's banked check notes each such test (`isFitDecides`, the chain's own
+  predicates); once elaboration's walk ends, one check is minted per test, operand type and pattern
+  type, into a table keyed by the key and never the template node's own `isFit`
+  (`compiler/inst_is.vl:instFitMintAll`). It is a new root declaration over a parameter typed at the
+  key, checked like written-out code (not quiet, the capture off), so it re-checks no template body.
+  Emit reads an instance's fit at its key (`instFitAt`); a fit's operand is read from the fit as
+  stored, whatever its shape.
+  Past the storage rung, `boxTest` asks `instFitReadsAt` (a check reads the test, or the contents
+  decide it) before any type rung and refuses one with no check; `isPreArmOf`'s pin rung and
+  `isDecidedFalse` ask it too. The other callers of `isPreArmOf` only route the test. The readers that judge a test at a binding answer MAYBE where that
+  predicate holds, as they do for a template fit; the narrowed face stays `instIsTestAt`'s. So a
+  test reads the same values at an instance as where its type is written out. A test the chain
+  cannot mint for at the key is refused at the mint, and one at a key walked after it at emit; none
+  is answered by its types.
 - **A literal's build type.** The type a literal is built at, its rep, is decided by an adoption
   at its destination. The template's check records each adoption it makes outside another as a
   term: the value, the destination it was handed before any union arm is chosen, and the entry
@@ -477,6 +494,10 @@ its callee pruned, so a disagreement is a loud internal error, not a silent one.
     (`compiler/check_fit_rules.vl:stampNullLeaves`) are not muted, because an instance's re-check
     records no null stamp at a hole callee's pin, so the pin's write is the only one.
   - `compiler/emit_elab.vl:elabRun`: enumerates instance keys.
+  - `compiler/check_elab_cap.vl:instFitPendNote`: a test an instance's banked check finds
+    decided by what the value holds (`compiler/check_annot_resolve.vl:isFitDecides`, the builders'
+    own guards), at the key's operand and pattern types; `compiler/inst_is.vl:instFitMintAll` mints
+    the chain's check for each, read by key through `instFitFnAt`.
   - `compiler/inst_is.vl:instTestVerdictAt`: each test's verdict at the key, the `is` rule
     (`compiler/check_operators.vl:isVerdictAt`) or the type test's discharged arm; folded into the key's dead
     nodes by `compiler/inst_live.vl:instLiveBank`, which `compiler/inst_live.vl:elabDeadAt` (the
@@ -723,6 +744,13 @@ its callee pruned, so a disagreement is a loud internal error, not a silent one.
     at the instance (`compiler/emit_classify.vl:joinStampedContainerTy`), a list join's as its type
     at every position (`compiler/ir_build.vl:exprTyOf`).
 - **Readers** (consume it):
+  - `compiler/inst_is.vl:instFitAt`: the content check an instance's test reads, its own fit or a
+    call of the one minted at its key, read by `compiler/ir_build.vl:boxTest`; and
+    `instFitReadsAt` (that check, or `instFitDecidesAt`), which `boxTest`,
+    `compiler/emit_plan_union.vl:isPreArmOf` and `compiler/wasmEmit.vl:isDecidedFalse` read in
+    place of a type rung. `instFitDecidesAt` re-applies
+    `isFitDecides` at emit over `elabNodeTy` and `instIsPatAt`, which must agree with the re-check's
+    operand and pattern types.
   - `compiler/check_write_scan.vl:ikOwnBindings` (a type parameter, an un-annotated parameter or
     `ikResultAlloc`): `ikGeneric`, `ikSharesEncloser`, `ikUnbound`, `ikBindsNothing`,
     `monoIsGenericDecl`, the redundant-annotation check and the function-rep hole member; the
@@ -851,9 +879,24 @@ value a call hands back typed at the call's binding of its maker's same-named pa
 explicit type arguments read from a callee's spelling, bound in one of two orders a callee's
 functions declare, or dropped by a call path that binds none.
 
+An `is` test that the contents, fields or record arm decide at an instance, answered by its types
+there, or read through a check other than the one the template's chain mints for the same types.
+
 ## Status and gaps
 
 Partial.
+- Gap: a content check is minted once elaboration's walk ends, so a key walked after it (a late
+  demand) has none and its test is refused at emit; removed by minting at each `elabBankCap`.
+- Gap: `compiler/check_match.vl` calls `recPartFitBuild` for a `match` pattern outside the builder
+  chain, so a `match` arm's fit at a key is not the chain's; removed by routing it through
+  `isFitMint`. A map beside a non-null kind is is-width's own gap.
+- Gap: an instance mono's clone builds (its body hands a generic function on at several
+  instances) rebuilds the test's operand (`compiler/emit_mono.vl:monoReIsExpr`) into a node no key
+  reads, so the test is answered by types; removed when the header carries the handed function by
+  key and the clone no longer builds.
+- Gap: a test at its storage (a narrowed receiver read as its declared box) takes the storage
+  rung's own arm, which reads the box's arm, never the check minted at the key; removed by giving
+  the storage rung the key's check over the box read.
 - Gap: an instantiation still open in a generic body (`id<U>`) is refused as a value, because the
   alias producers (`identFnDeclOf`) alias its binding to the generic and a call would bind the
   generic from its arguments; removed by delivering it at each body instance as a closed one is.
@@ -1004,12 +1047,11 @@ template's type is not every instance's (legacy below), beside its co-producer
 - A call through a tagged set also has a value-call instance per member, which the reach drops for
   a declaration its arms give (`instCallReachAt`). Removed when the value-call recorder records no
   call whose arms are tagged, making the reach a plain union.
-- The call-site type is re-decided by two readers on top of `elabNodeTyAt`, which take its answer
-  only where the template is nullable and the answer narrower, or where the two are related by
-  `elabTyWidensTo` (`compiler/emit_capture_frames.vl:callNarrowTyAt`, `callTyAt`). Removed by
-  routing a call through `elabNodeTyAt` in `scopeTyAt` and `nodeTyAt`, once a binding's held
-  type and the module's interned shapes read a wider built result (`elabRetOf`'s built row) as
-  the call does.
+- The call-site type is re-decided by one reader on top of `elabNodeTyAt`, which takes its answer
+  only where the two are related by `elabTyWidensTo` (`compiler/emit_capture_frames.vl:callTyAt`).
+  Removed by routing a call through `elabNodeTyAt` in `scopeTyAt` and `nodeTyAt`, once a
+  binding's held type and the module's interned shapes read a wider built result (`elabRetOf`'s
+  built row) as the call does.
 - Per declaration the reach prefers the call's own latest key to the value calls the frame ran, because
   a superseded value-call instance would make `elabCallParamBoundTy` answer none. Removed when
   `elabValCalls` records only a call's latest instance per declaration.
@@ -1061,6 +1103,10 @@ template's type is not every instance's (legacy below), beside its co-producer
   shares, so every call reads the template's one row, and two calls at two types are refused at
   the check, as a hole function's are not (`const f = id` and `use(id)` run). Removed when a value
   read keys its maker at the read's own copies (`compiler/check_assignable.vl:instReadAllocTy`).
+  Dropping the guard alone does not finish the corpus oracle (repro: delete `&& ikCalledOnly(fnIx)`
+  at `compiler/check_inferred_return.vl:finishInferredReturn`'s `ikResultAllocNote` call,
+  `scripts/refresh-compiler.sh`, then
+  `vl test tests/vl-oracle`).
 - Two values a frame names apart (two bindings declared with an empty container, or two copies of
   calls it makes) that meet at a join or two returns take one answer per key only where a write
   ties them, so such a frame is no maker (`instFrameNamesOneAlloc`) and its calls read the
