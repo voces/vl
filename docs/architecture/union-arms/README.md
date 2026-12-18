@@ -142,16 +142,23 @@ member, and the union then never holds a value.
   `compiler/wasmEmit.vl:armElemRowOf` (the arm a per-arm read's element enters, through
   `compiler/ir_union.vl:injectRecArm` for a record),
   `compiler/ir.vl:RTest` (the IR's tag compare).
-- **Member choice** (which member a value lands in, spec T3.1): the checker's, recorded on the
-  value and read by the emitter's boxing. Every delivery into a union takes its member from the
+- **Member choice** (which member a value lands in, spec T3.1): the checker's, recomputed by
+  each reader over the delivered type. Every delivery into a union takes its member from the
   one chooser, over the value's delivered type, whose number is the column its innermost join
   wrote. A list literal's member is the one its elements select through that chooser
   (`compiler/check_fit_rules.vl:listLitChoice`: the only list member it fits, else the one its own
   type is, else the one every element lands its element type on; where it fits none by its
-  elements, the only one it adapts into), refused where several fit and none is selected;
+  elements, the only one it adapts into, else the only one whose element range holds its integer
+  literals, `compiler/check_literals.vl:intLitHeldBy`), refused where several fit and none is selected;
   `listLitUnionArm`, `listLitMemberOf` and `compiler/check_assignable.vl`'s `assignableArrLitUnion`
   and `listArmOfUnionFit` read it, and none falls back to declaration order. A function value
-  takes the one function member its type converts to (`compiler/check_assignable.vl:fnUnionArmChoice`).
+  takes the one function member its type converts to (`compiler/check_assignable.vl:fnUnionArmChoice`);
+  the elaboration binds a delivery's function value, a generic call's hand-back included, at the
+  member `writeMemberTy` names over its delivered type (`compiler/check_relate_core.vl:writeLandTy`), which
+  agrees with `fnUnionArmChoice` on a typed function value; a closure boxed into a union is tagged at
+  that member too, and an `===` against the box reads the same one
+  (`compiler/check_relate_core.vl:writeFnArmTy`). A trial of an open function at a member it does not fit
+  binds nothing (`compiler/check_relate_core.vl:genericFnAssignable` rolls its pins back).
   A lambda literal's un-annotated parameters are typed, once its annotated ones resolve, from the
   one member its annotated parameters and annotated result select
   (`compiler/check_fn_decl.vl:lamParamsFromArm`, over `compiler/check_fit_rules.vl:fnArmsTaking`); where several fit and a
@@ -254,6 +261,9 @@ a widened type, or by a reader's own ranking.
 Partial: the layout is a function of the type, but how a site reads it is not yet a function of
 the rep, and several conversions between disciplines are missing.
 
+- Member choice is recomputed by its readers (`writeLandTy`, `writtenNumMemberKind`, `writeFnArmTy`), not read from
+  a record. Removed when the check records the member on the delivery node and every reader reads
+  it.
 - A root join whose arms join to a numeric union (`f32` beside `f64`) is not delivered arm by arm,
   since `joinWidensAMember` compares arms with the join only where the join is one number; and the
   float join's number is taken from a typed float tail before the join is typed

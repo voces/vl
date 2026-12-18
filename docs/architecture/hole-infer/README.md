@@ -213,7 +213,11 @@ of its holes.
    the value bound to each hole, a field or element hole included, meets every demand it passes
    only through an unwritten collection at once, so two that disagree are refused and one pins it
    (`narrowDemandsJudge`). A bound the call's bindings leave a hole is the caller's own, which its
-   calls make.
+   calls make. Across tests and calls the answer does not depend on order: a later test apart from
+   the collection only through a demand's pin (`rowPinnedByDemandOnly`) reads its arm at the tested
+   type (`IST_CLASH`, `compiler/check_narrow_flow.vl:isThenCase`) and keeps that arm's first demand;
+   the program's end refuses it unless a write, or a value use that hands the collection on, outside any arm fixed the row
+   (`compiler/check_hole_links.vl:narClashRefusals`). Either way the test is false at run time.
 
 7. **Null bindings.** An un-annotated binding initialised by a `null`-typed value is an
    A-infer-null hole, a nullable whose inner a later write fills. Its type is decided at one point:
@@ -348,10 +352,13 @@ still answer part of a hole's type.
   slot read of one, related by generic-function assignability inside a generic) is cut and stays
   open, so a call through it is refused at emit where the run needs the tagged id's conversion to
   the join's closure rep. Removed by FNREP's boundary conversions.
-- Narrowing demands agree within one call's solve only: across two calls, or a call and the
-  caller's own test, the first pins the collection, so a later test of another type answers false
-  and its arm's demands are never made, where the spec refuses the pair. Removed by solving
-  every demand on one collection together while forward inference reads the pinned type.
+- A demand's pin is final: a write outside any arm after it, of another type, is checked against
+  the pin and refused, where T6.1 ranks the write first; a user function called as `x.f()` is
+  taken as a look-in, so it is no demand; and any value use after the arms that is not a look-in
+  counts as fixing the row, an untyped alias (`const ys = xs`) included, so that clashing pair is
+  accepted with a dead arm where T6.1 refuses it. Removed by a pin an outside write replaces while
+  forward inference still reads it, and by telling a delivery that fixes the type from one that does
+  not.
 - A lambda argument's hole parameter is typed when the call checks that argument, so the
   argument order co-decides it: `compiler/check_generic_args.vl:argOpenMeetsTyVar` moves an
   argument holding an open function literal at a type-variable place of its parameter after the
