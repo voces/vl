@@ -86,6 +86,10 @@ from the folded literal's text, so no second rounding happens in codegen.
   `compiler/check_num_lits.vl:cexFloatMemberIn` (the float member, `f64` first, that an integer
   constant no integer member holds lands on, which `writeMemberTy`, `numLitDstTy` and
   `litTreeAdoptDst` all take);
+  `compiler/check_num_adopt.vl:numLitAdoptDst` (a literal retyped at the member `numLitDstTy`
+  chooses at its destination; each tail of a join whose tails are all integer literals is
+  delivered through it, the join typed at their members' union (`numLitArmsEachAt`), and so is a
+  `??` literal default beside a number union, as a compared literal is at its peer);
   `compiler/check_num_lit_state.vl:cexFloatUse` (a past-`i64` literal met a float that holds it
   exactly: at the `numLitAdoptDst` and `litTreeAdoptDst` retypes and the `f32` / `f64` literal
   grants in `check_assignable` and `check_operators`), read by
@@ -156,10 +160,6 @@ width solve.
   because both read the literal's pinned value and take a past-`i64` constant's float member from
   `cexFloatMemberIn`, each behind its own does-not-fit-`i64` test; the step is for `numLitDstTy` to
   take its member from `writeMemberTy`, which deletes the `numLitDstTy` and `litTreeAdoptDst` copies.
-- A past-`i64` integer literal reaching a union with an integer member through a value `if` or
-  `match` tail beside a narrower arm, a `??` right side or a comparison operand is not retyped at
-  its float member, so `cexCheckWideLits` refuses it as overflowing `i64`; the step is for the join
-  and operand seams to deliver each tail through `numLitAdoptDst`.
 - An operator peer (`litTreeAdoptPeer`) computes a radix tree beside a float operand and
   converts it without `litTreeAdoptDst`'s fold and admission, so it computes at 64 bits and
   wraps past `i64`, and a value the float does not hold is rounded rather than refused.

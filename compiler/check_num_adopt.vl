@@ -55,6 +55,7 @@ import {
   binShiftOp,
   cexCountBelow,
   cexFloatMemberAt,
+  cexLitPeel,
   cmpF32LitAdopts,
   isExactF64IntLitExpr,
   isF32AdoptingLitExpr,
@@ -1388,6 +1389,29 @@ export function numLitAdoptDeep(ix: i32, dstTy: i32): i32 {
   return numLitPartOpaque()
 }
 
+// A join whose arms are all integer literals delivers each at the member its own value selects,
+// and is typed at the union of those members (T3.6); false where an arm is no such literal.
+function numLitArmsEachAt(at: i32, dstTy: i32): boolean {
+  const lix = valueJoinAt(at)
+  if lix < 0 { return false }
+  const spine: i32[] = []
+  const leaves: i32[] = []
+  valueTailSplit(lix, spine, leaves)
+  const ms: i32[] = []
+  for lf in leaves {
+    if cexLitPeel(lf) < 0 { return false }
+    const lt = numLitDstTy(lf, dstTy)
+    if lt < 0 { return false }
+    if !i32ListHas(ms, lt) { ms.push(lt) }
+  }
+  if ms.length < 2 { return false }
+  for lf in leaves { numLitAdoptDst(lf, dstTy) }
+  const u = mkUnionTy(ms)
+  for sp in spine { adoptTyNote(sp, u) }
+  tailParensSync(at)
+  return true
+}
+
 // The tails of value join `at` delivered to `dstTy`: when every one is a literal adopting one type
 // there, the join is built at it with them (`numLitAdoptTails`, D16373); else a literal tail keeps
 // the join's own type, and only a list or record literal's parts adopt their destinations.
@@ -1399,6 +1423,7 @@ function numLitAdoptDeepJoin(at: i32, dstTy: i32) {
     numLitAdoptTails(at, t)
     return 0
   }
+  if numLitArmsEachAt(at, dstTy) { return 0 }
   for lf in valueTailLeaves(at) {
     const ln = nodeAt(lf)
     if ln is ArrayLit || ln is ObjLit { numLitAdoptPart(lf, dstTy) }
