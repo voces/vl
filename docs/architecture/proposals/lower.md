@@ -56,10 +56,13 @@ record in a working slot or a column keyed by node.
   `parseProgramFaithful` parses without lowering, for `vl fmt`; `parseProgram` is it plus
   `lowerSyntax`. The parse bank and image take the arena after `lowerSyntax`.
 - **The placeholder** is an `ErrExpr` whose `errWhat` is `syn` and whose `errAt` indexes
-  `synRecs` (-1 on a reserved slot); `synAt` and `nodeChildren` read the record through it. A new
-  `Node` kind would need an arm in every exhaustive match over `Node`, over two hundred
-  (a deviation from "no side row on an existing kind", put to the coordinator). No
-  parser read tells a placeholder from the record it stands for.
+  `synRecs` (-1 on a reserved slot); `synAt` and `nodeChildren` read the record through it. It
+  is a deviation from "no side row on an existing kind" (coordinator ruling, 2026-12-18): a new
+  `Node` kind would need an arm in each of the 215 exhaustive matches over `Node`, for a value no
+  reader past the parse entry receives. `lowerSyntax` ends with a check that traps on any slot
+  still holding a placeholder, so none escapes the parse. A slice that needs the placeholder to
+  outlive the parse makes it a `Node` kind. No parser read tells a placeholder from the record
+  it stands for.
 - **Readers of `Parsed`:** `vl fmt` (it parses and never lowers) and syntax features of the
   editor.
 - **Writers before check:** `const_lets` (`letKw`) and the driver's rename (identifier and loop
