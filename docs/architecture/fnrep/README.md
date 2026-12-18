@@ -170,6 +170,10 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
 
 - **Producers** (write the fact):
   - `compiler/ir_fnrep.vl:irFnrepDecide`: the class decision, over the walk's union-find.
+  - `compiler/check_elab_cap.vl:elabFnValNote`: each declaration a standing pass reads as a
+    function value (`elabFnValRead`), the one source `compiler/emit_collect.vl:collectCloSigs`
+    reads to give a declared function its own `$fnsig`. A node minted after the check is not
+    noted, so a rewrite that mints a value read of a declared function notes it there.
   - `compiler/fnrep_state.vl:fnrepResultSet`: the decided storage of a function's result.
   - `compiler/fnrep_state.vl:fnrepParamSet`: the decided storage of a function's parameter, by
     slot and declared index, in every unit for a parameter of one function type a decided class
