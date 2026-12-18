@@ -677,9 +677,6 @@ for i in 2 until 2 { print(i) }
 print("done") // prints done
 ```
 
-> Status: only literal bounds and steps are checked: a bound or step that is a named constant is
-> not, so `const hi = 0` then `for i in 3 to hi` runs zero times (D18601).
-
 > Why: a constant is one value wherever it is written, so `3 to hi` with `const hi = 0` is the
 > same range as `3 to 0` and gets the same answer.
 
