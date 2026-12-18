@@ -3466,6 +3466,7 @@ function mResetTypeIntern() {
   mNextType = 0
   mAllocKind = []
   mAllocSlot = []
+  cloStructIdx = -1
   fa32TypeIdx = -1
   fl32TypeIdx = -1
   fa64TypeIdx = -1
@@ -3761,8 +3762,7 @@ function rlInnerListHeap(rs: i32) {
 }
 
 // The rows below `n` that the pair assignment did not cover: each takes its twin and pair, and
-// the element heap the later passes fill, at once. A closure or typed-map element whose struct
-// is not minted fails loudly rather than back onto heap 0.
+// the element heap the later passes fill, at once.
 function rlPairsLate(n: i32): i32 {
   while rlTwin.length < n {
     const rs = rlTwin.length
@@ -3771,11 +3771,7 @@ function rlPairsLate(n: i32): i32 {
     rlInnerListHeap(rs)
     const k = rlElemKindAt(rs)
     if k == RLK_CLOSURE {
-      if fnValUsed {
-        rlElemHeap[rs] = cloStructIdx
-      } else {
-        emitFail("emitProgram: a late closure list row has no closure struct")
-      }
+      rlElemHeap[rs] = cloStructTy()
     } else if k == RLK_MAP {
       const mmv = rlMapElemValSlot(rs)
       if mmv >= 0 {
@@ -4125,27 +4121,24 @@ function rowsHoldClosureField(): boolean {
   return false
 }
 
-// Mint the closure fat-pointer struct, one `$fnsig` per value-call signature and one env struct
-// per capturing lifted function into `fnEnvIdx` (-1 for a non-capturing one), when `fnValUsed`.
+// A closure storage row needs the heap struct even when there is no indirect call
+// or constructed closure. Early and late list rows share this one mint (D20086).
+function cloStructTy(): i32 {
+  if cloStructIdx < 0 { cloStructIdx = mAllocType(TSK_CLOSURE, 0) }
+  return cloStructIdx
+}
+
+// Backfill list element heaps. Signatures and capture layouts belong to function use.
 function mAssignClosureTypes() {
-  // The function-value closure types, interned last among the heap types so no existing index
-  // shifts: the closure fat-pointer struct `{ code: (ref $fnsig), env: structref }` first, then
-  // the env-leading functype `$fnsig`, mutually recursive in one rec group. Then one env struct
-  // per capturing lifted function, capture order being field order. Only when `fnValUsed`.
   fnEnvIdx = []
-  // A row that stores a function field names the closure struct, whichever pass minted it.
   if !fnValUsed && rowsHoldClosureField() { fnValUsed = true }
+  let rcs = 0
+  while rcs < rlElemName.length {
+    if rlElemKindAt(rcs) == RLK_CLOSURE { rlElemHeap[rcs] = cloStructTy() }
+    rcs = rcs + 1
+  }
   if fnValUsed {
-    cloStructIdx = mAllocType(TSK_CLOSURE, 0)
-    // A CLOSURE-element ref-list slot (kind 5, `((i32) => i32)[]`) backs onto the closure
-    // fat-pointer struct. `cloStructIdx` is interned HERE (after the ref-pair loop above),
-    // so backfill those slots' element heap type now — the backing array `(array (mut (ref
-    // null $cloStructIdx)))` forward-references it within the shared rec group.
-    let rcs = 0
-    while rcs < rlElemName.length {
-      if rlElemKindAt(rcs) == RLK_CLOSURE { rlElemHeap[rcs] = cloStructIdx }
-      rcs = rcs + 1
-    }
+    cloStructTy()
     // One `$fnsig` functype per distinct value-call signature (`cloSigKeys`).
     cloSigBase = mNextType
     let sa = 0
@@ -4164,7 +4157,6 @@ function mAssignClosureTypes() {
     cloCellIdx = -1
     if cloCellUsed { cloCellIdx = mAllocType(TSK_CLO_CELL, 0) }
   } else {
-    cloStructIdx = mNextType
     cloSigBase = mNextType + 1
   }
   return 0
