@@ -382,8 +382,8 @@ may run the function only where the binding is already initialised.
 - A `let` with no initialiser is initialised only where top-level code assigns it; an assignment
   inside a function does not count. A `const` read as its literal ([S3.1](#s3-1)) is initialised
   from the start.
-- A top-level call of an `extern` function is a run point of every entry-module export, since the
-  host may call one back.
+- A run point that can reach a call of an `extern` function, directly or through any function it
+  calls, also runs every entry-module export, since the host may call one back.
 - Inside a function body, the rule applies the same way to a captured `let` with no initialiser
   ([S2.3](#s2-3)).
 
