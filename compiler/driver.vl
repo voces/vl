@@ -796,6 +796,48 @@ let modRenameRowSid: i32[] = []
 let modRenameKeptTo: string[][] = []
 let modRenameKeptFrom: string[][] = []
 let modRenameKeptSid: i32[][] = []
+// The front end runs over `modOrder` positions [modFrontLo, modFrontEnd()): the closure first,
+// then the rest. `modFrontHi` is -1 for "to the end". State a pass resets at its start is reset
+// only when modFrontLo == 0, so the second half accumulates onto the first.
+let modFrontLo = 0
+let modFrontHi = -1
+function modFrontEnd(): i32 {
+  return if modFrontHi >= 0 { modFrontHi } else { modOrder.length }
+}
+// By module index: whether the module's `modOrder` position lies in the current half.
+let modHalfIn: boolean[] = []
+// `ovSetMod`'s length when the current half began.
+let modFrontOvRow = 0
+// The type and function declarations the overload pass sees, kept across the halves.
+let modOvTyDecls: {[string]: i32} = Map()
+let modOvFnDecls: {[string]: i32} = Map()
+let modOvDecls: {[string]: i32} = Map()
+// The node and token counts before the current half's parse; the const-lets pass starts there.
+let modFrontNode0 = 0
+let modFrontTok0 = 0
+// How many roots `modCheckOverloads` has recorded declarations for this compile.
+let modOvScanned = 0
+// The position of each declared type's module, kept across the halves (`modTplHomes`).
+let modTplTyMod: {[string]: i32} = Map()
+function modInHalf(m: i32): boolean {
+  return m >= 0 && m < modHalfIn.length && modHalfIn[m]
+}
+// Sets the half to positions [lo, hi) (hi -1: to the end) and builds its module mask.
+function modFrontSet(lo: i32, hi: i32) {
+  modFrontLo = lo
+  modFrontHi = hi
+  modHalfIn = []
+  for _ in modKeys { modHalfIn.push(false) }
+  let p = lo
+  const end = modFrontEnd()
+  while p < end {
+    const m = modOrder[p]
+    if m >= 0 && m < modHalfIn.length { modHalfIn[m] = true }
+    p = p + 1
+  }
+  modFrontOvRow = if lo == 0 { 0 } else { ovSetMod.length }
+  return 0
+}
 // One string per merged name for the whole program, so every module's references to a
 // declaration share one string and later compares answer by identity.
 let modCanonTo: {[string]: string} = Map()
@@ -1448,7 +1490,7 @@ export function compileSrc(): i32 {
   vcLoadToksEntry(vcSource())
   const root = parseProgram()
   if vcParseBlocked() { return 1 }
-  constLetsAfterParse()
+  constLetsAfterParse(0, 0)
   // No vcEpBank: only a check's tree is replayed by the lint, and a compile never is.
   if ambientRenameSingle(root) != 0 && vcParseBlocked() { return 1 }
   csPreMintLocs()
@@ -5412,9 +5454,9 @@ function modMintKey(m: i32, name: string): string {
 }
 // Fills `modMintSets` from every module's top-level functions.
 function modMintCollect(roots: i32[]): i32 {
-  modMintSets = Map()
-  let o = 0
-  while o < roots.length && o < modOrder.length {
+  if modFrontLo == 0 { modMintSets = Map() }
+  let o = modFrontLo
+  while o < roots.length && o < modFrontEnd() {
     const r = nodeAt(roots[o])
     if r is Program {
       for si in r.progStmts {
@@ -5928,24 +5970,25 @@ function modOrderGraph(): i32 {
 
 // `modCompile`'s step 2: parses each module dependency-first into the SHARED arena, every one
 // even past a failure so one run reports every file's syntax errors. Tokens append to `P.toks`
-// and each `parseProgram` starts at its own module's first token. Returns the roots in
-// `modOrder`'s order.
-function modParseAll(): i32[] {
-  const roots: i32[] = []
-  modLoadStart = []
-  modLoadMod = []
-  // The same ranges, in the leaf both `modOfTok` and the emitter's name section read.
-  srcmapReset()
-  srcmapSetKeys(modKeys)
-  // The doc table is cleared here, not in `vcLoadToks`: that clear keys on an empty
-  // `P.toks`, and a module served from the cache never calls it, so the previous program's
-  // rows would answer this one's queries (D1863).
-  docCmtLine = []
-  docCmtText = []
-  docCmtMod = []
-  piBeginFn()
-  let o = 0
-  while o < modOrder.length {
+// and each `parseProgram` starts at its own module's first token. Appends the roots of the
+// current half to `roots`, so `roots[o]` is the root of `modOrder[o]`.
+function modParseAll(roots: i32[]) {
+  if modFrontLo == 0 {
+    modLoadStart = []
+    modLoadMod = []
+    // The same ranges, in the leaf both `modOfTok` and the emitter's name section read.
+    srcmapReset()
+    srcmapSetKeys(modKeys)
+    // The doc table is cleared here, not in `vcLoadToks`: that clear keys on an empty
+    // `P.toks`, and a module served from the cache never calls it, so the previous program's
+    // rows would answer this one's queries (D1863).
+    docCmtLine = []
+    docCmtText = []
+    docCmtMod = []
+    piBeginFn()
+  }
+  let o = modFrontLo
+  while o < modFrontEnd() {
     const m = modOrder[o]
     const piSpan = piOpenFn()
     P.pos = tokStreamLen()
@@ -5974,7 +6017,7 @@ function modParseAll(): i32[] {
     o = o + 1
   }
   vcLoadMod = 0
-  return roots
+  return 0
 }
 
 // `modCompile`'s step 2b: the reserved-name rules over each module's declarations and imports,
@@ -5982,8 +6025,8 @@ function modParseAll(): i32[] {
 // nothing left to recognise. Duplicate bindings are `modCheckOverloads`'s, after the rewrite.
 function modCheckReservedAll(roots: i32[]) {
   modImpRowsBuild()
-  let dc = 0
-  while dc < modOrder.length {
+  let dc = modFrontLo
+  while dc < modFrontEnd() {
     modCheckReservedDecls(roots[dc])
     let tEnd = tokStreamLen()
     if dc + 1 < modLoadStart.length { tEnd = modLoadStart[dc + 1] }
@@ -5996,22 +6039,26 @@ function modCheckReservedAll(roots: i32[]) {
 // top-level `self`-function is registered under its mangled name first, across ALL modules, so
 // a UFCS member-call resolves its callee through the merge.
 function modRewriteAll(roots: i32[]) {
-  ufcsAliasReset()
-  modIntrPlains = []
-  ufcsImpReset()
-  // D1571's set spans every module of ONE program, so it is cleared with the other
-  // program-scoped merge state and refilled by the collect pass below.
-  modBuiltinTyTargets = []
-  modAmbTyTargets = []
-  modAmbValTargets = []
-  modCanonTo = Map()
+  if modFrontLo == 0 {
+    ufcsAliasReset()
+    modIntrPlains = []
+    ufcsImpReset()
+    // D1571's set spans every module of ONE program, so it is cleared with the other
+    // program-scoped merge state and refilled by the collect pass below.
+    modBuiltinTyTargets = []
+    modAmbTyTargets = []
+    modAmbValTargets = []
+    modCanonTo = Map()
+  }
   modMintCollect(roots)
   modCollectSelfFns(roots)
-  const homes: i32[] = []
-  for spec in HOME_SPECS { homes.push(modHomeIx(spec)) }
-  ufcsHomeSet(homes)
-  let o2 = 0
-  while o2 < modOrder.length {
+  if modFrontLo == 0 {
+    const homes: i32[] = []
+    for spec in HOME_SPECS { homes.push(modHomeIx(spec)) }
+    ufcsHomeSet(homes)
+  }
+  let o2 = modFrontLo
+  while o2 < modFrontEnd() {
     modRenameReplay(o2)
     // D1191 — the module's own UFCS SCOPE, and its arena boundary. Both are read
     // where a UFCS name is resolved away from a banked call site, so a candidate
@@ -6037,17 +6084,20 @@ function modRewriteAll(roots: i32[]) {
 // aliasing the bare `name` onto it in the export section. A dependency's re-export is its own
 // surface; aliasing it would leak a bare dependency name into the entry's wasm ABI.
 function modResolveRootReExports() {
-  reExpName = []
-  reExpTarget = []
+  if modFrontLo == 0 {
+    reExpName = []
+    reExpTarget = []
+  }
   let re = 0
   while re < reExpMod.length {
     const rm = reExpMod[re]
     const rloc = reExpLocal[re]
     let ii2 = 0
     // A dependency's re-export (`rm != 0`) publishes to its importers, not to the ABI:
-    // start the scan already `done` so its row contributes no alias.
+    // start the scan already `done` so its row contributes no alias. A row outside the
+    // current half belongs to the other half's pass.
     let done = true
-    if rm == 0 { done = false }
+    if rm == 0 && modInHalf(rm) { done = false }
     while ii2 < impMod.length && !done {
       if impMod[ii2] == rm && impLocal[ii2] == rloc && impName[ii2] != "" {
         const dd = modIndexOfKey(impKey[ii2])
@@ -6077,7 +6127,7 @@ function modAliasRootExports() {
   }
   let rex = 0
   while rex < expMod.length {
-    if expMod[rex] == 0 && !rexSeen.has(expName[rex]) {
+    if expMod[rex] == 0 && modInHalf(0) && !rexSeen.has(expName[rex]) {
       // An exported EXTERN publishes to VL importers and not to the wasm ABI: there is no
       // local function to forward to, so an alias row would name a target the merge never
       // defines. Its own import entry is what a host sees.
@@ -6121,8 +6171,10 @@ function modMergeRoots(roots: i32[], keep: boolean[]): i32 {
 // The interface hash's token side, per module, between the rewrite and the check (`iface_hash.vl`):
 // each module's token range, the locals its imports bind, its exports, and its import edges.
 function modIfaceBegin(roots: i32[], tokEnd: i32) {
-  ihBegin(modKeys)
-  ihSetLean(wiOwnsIh && !skArmed)
+  if modFrontLo == 0 {
+    ihBegin(modKeys)
+    ihSetLean(wiOwnsIh && !skArmed)
+  }
   const visibleOf: string[][] = []
   const exportedOf: string[][] = []
   for _ in modKeys {
@@ -6146,7 +6198,7 @@ function modIfaceBegin(roots: i32[], tokEnd: i32) {
   k = 0
   while k < impMod.length {
     const to = modIndexOfKey(impKey[k])
-    if to >= 0 {
+    if to >= 0 && modInHalf(impMod[k]) {
       ihEdge(impMod[k], to)
       const nm = skImportName(k)
       if nm == "" {
@@ -6158,8 +6210,8 @@ function modIfaceBegin(roots: i32[], tokEnd: i32) {
     }
     k = k + 1
   }
-  let o = 0
-  while o < modOrder.length {
+  let o = modFrontLo
+  while o < modFrontEnd() {
     const m = modOrder[o]
     let hi = tokEnd
     if o + 1 < modLoadStart.length { hi = modLoadStart[o + 1] }
@@ -6172,8 +6224,35 @@ function modIfaceBegin(roots: i32[], tokEnd: i32) {
     ihModule(m, roots[o], modLoadStart[o], hi, visible, exported)
     o = o + 1
   }
-  ihAmbientScan()
-  if !wiOwnsIh || skArmed { ihTokDigests() }
+  // Both rebuild their tables from the whole arena and every recorded module, so only the
+  // last half runs them.
+  if modFrontHi < 0 {
+    ihAmbientScan()
+    if !wiOwnsIh || skArmed { ihTokDigests() }
+  }
+}
+
+// `modCompile`'s steps 2b to 4c over the current half, after its parse: 1 when a diagnostic
+// blocks the merge, else 0. `parseEnd` is the stream length after this half's parse.
+function modFrontPasses(roots: i32[], parseEnd: i32): i32 {
+  // The same stage-1 rule the single-source paths use, so a file does not lose
+  // type feedback merely by gaining an `import` (see `vcParseBlocked`). The
+  // quantifier spans the WHOLE graph — one lossy diagnostic in any module stops
+  // the merge for all of them, which is what the shared arena requires anyway.
+  if vcParseBlocked() { return 1 }
+  constLetsAfterParse(modFrontNode0, modFrontTok0)
+  modCheckReservedAll(roots)
+  if vcParseBlocked() { return 1 }
+  modRewriteAll(roots)
+  modTplHomes(roots)
+  // A duplicate binding is never lossless-flagged, so this stays a hard stop: a name two
+  // overlapping declarations share has no answer the checker could improve on.
+  modCheckOverloads(roots)
+  if vcParseBlocked() { return 1 }
+  if ifaceHashArmed() && wiIhWanted() { modIfaceBegin(roots, parseEnd) }
+  modResolveRootReExports()
+  modAliasRootExports()
+  return 0
 }
 
 // The whole module pipeline behind `compileSrc` (emit = 1) / `checkSrc` (0).
@@ -6192,26 +6271,41 @@ function modCompile(emit: i32): i32 {
   vcEpDrop()
   if modOrderGraph() != 0 { return 1 }
   wiLiveNow = wiLive()
-  const roots = modParseAll()
-  const parsedToks = tokStreamLen()
-  if modOneShot != 0 { modCacheClear() }
-  // The same stage-1 rule the single-source paths use, so a file does not lose
-  // type feedback merely by gaining an `import` (see `vcParseBlocked`). The
-  // quantifier spans the WHOLE graph — one lossy diagnostic in any module stops
-  // the merge for all of them, which is what the shared arena requires anyway.
-  if vcParseBlocked() { return 1 }
-  constLetsAfterParse()
-  modCheckReservedAll(roots)
-  if vcParseBlocked() { return 1 }
-  modRewriteAll(roots)
-  modTplHomes(roots)
-  // A duplicate binding is never lossless-flagged, so this stays a hard stop: a name two
-  // overlapping declarations share has no answer the checker could improve on.
-  modCheckOverloads(roots)
-  if vcParseBlocked() { return 1 }
-  if ifaceHashArmed() && wiIhWanted() { modIfaceBegin(roots, parsedToks) }
-  modResolveRootReExports()
-  modAliasRootExports()
+  const roots: i32[] = []
+  let nC = 0
+  while nC < modOrder.length && modKeyIsClosure(modKeys[modOrder[nC]]) {
+    nC = nC + 1
+  }
+  let parsedToks = 0
+  let frc = 0
+  if nC == 0 || nC >= modOrder.length {
+    modFrontSet(0, -1)
+    modParseAll(roots)
+    parsedToks = tokStreamLen()
+    if modOneShot != 0 { modCacheClear() }
+    frc = modFrontPasses(roots, parsedToks)
+  } else {
+    // The closure's front end completes before the rest's parse starts, so its minted nodes
+    // precede every rest node. A blocked closure still lets the rest parse, so one run
+    // reports every file's syntax errors.
+    modFrontSet(0, nC)
+    modParseAll(roots)
+    frc = modFrontPasses(roots, tokStreamLen())
+    // Nodes the closure minted belong to no module's scope (`ufcsModOfNode`).
+    if frc == 0 { ufcsModBoundAdd(-1, P.nodes.length - 1) }
+    modFrontSet(nC, -1)
+    modFrontNode0 = P.nodes.length
+    modFrontTok0 = tokStreamLen()
+    modParseAll(roots)
+    parsedToks = tokStreamLen()
+    if modOneShot != 0 { modCacheClear() }
+    if frc == 0 { frc = modFrontPasses(roots, parsedToks) }
+  }
+  modFrontLo = 0
+  modFrontNode0 = 0
+  modFrontTok0 = 0
+  modFrontHi = -1
+  if frc != 0 { return 1 }
   const banking = emit == 0 && skArmed && ifaceHashArmed()
   let keep: boolean[] = []
   if banking { skSelect() }
@@ -9072,9 +9166,9 @@ function modBuildRename(m: i32, root: i32): i32 {
 // merge. Runs with each module's rename map live, so `shout` registers as
 // `shout$mN`, the name the rewritten `memProp` and merged `FuncDecl` will carry.
 function modCollectSelfFns(roots: i32[]): i32 {
-  modSelfFnReset()
-  let o = 0
-  while o < roots.length {
+  if modFrontLo == 0 { modSelfFnReset() }
+  let o = modFrontLo
+  while o < roots.length && o < modFrontEnd() {
     const m = modOrder[o]
     modBuildRename(m, roots[o])
     modRenameKeep(o)
@@ -9367,13 +9461,16 @@ function modOvHeadOfTs(
 // parameter and no type parameters, declared in the module that declares `T`. A home one of
 // another shape goes to `tplHomeBad`, and one declared elsewhere to `tplNonHome*`.
 function modTplHomes(roots: i32[]): i32 {
-  tplHomeFn = Map()
-  tplHomeBad = Map()
-  tplNonHomeTy = []
-  tplNonHomeDecl = []
-  const tyMod: {[string]: i32} = Map()
-  let o = 0
-  while o < roots.length && o < modOrder.length {
+  if modFrontLo == 0 {
+    tplHomeFn = Map()
+    tplHomeBad = Map()
+    tplNonHomeTy = []
+    tplNonHomeDecl = []
+    modTplTyMod = Map()
+  }
+  const tyMod = modTplTyMod
+  let o = modFrontLo
+  while o < roots.length && o < modFrontEnd() {
     const r = nodeAt(roots[o])
     if r is Program {
       for si in r.progStmts {
@@ -9383,8 +9480,8 @@ function modTplHomes(roots: i32[]): i32 {
     }
     o = o + 1
   }
-  o = 0
-  while o < roots.length && o < modOrder.length {
+  o = modFrontLo
+  while o < roots.length && o < modFrontEnd() {
     const r = nodeAt(roots[o])
     if r is Program {
       for si in r.progStmts {
@@ -9479,15 +9576,24 @@ function modOvSiteTok(
 // and a re-export — each naming the candidates.
 function modCheckOverloads(roots: i32[]): i32 {
   const opGroups = modOpGroups(roots)
-  if ovSetMod.length == 0 && opGroups.length == 0 { return 0 }
-  const tyDecls: {[string]: i32} = Map()
-  const fnDecls: {[string]: i32} = Map()
+  let rowFrom = 0
+  if modFrontLo > 0 { rowFrom = modFrontOvRow } else { modOvScanned = 0 }
+  if ovSetMod.length == rowFrom && opGroups.length == 0 { return 0 }
+  // The three maps span the halves, and a half with sets first records every earlier
+  // half's declarations: a later half's set reads a closure type's declaration.
+  if modOvScanned == 0 {
+    modOvTyDecls = Map()
+    modOvFnDecls = Map()
+    modOvDecls = Map()
+  }
+  const tyDecls = modOvTyDecls
+  const fnDecls = modOvFnDecls
   // Every top-level declaration under the target its own module's rename row gives it
   // (`name$mN`, spelled from its name token, since a type's merged name follows the LAST row),
   // the binding site a refusal points at.
-  const decls: {[string]: i32} = Map()
-  let o = 0
-  while o < roots.length && (modOvSingle || o < modOrder.length) {
+  const decls = modOvDecls
+  let o = modOvScanned
+  while o < roots.length && (modOvSingle || o < modFrontEnd()) {
     let sfx = ""
     if !modOvSingle { sfx = modSuffixOf(modOrder[o]) }
     const r = nodeAt(roots[o])
@@ -9511,8 +9617,9 @@ function modCheckOverloads(roots: i32[]): i32 {
     }
     o = o + 1
   }
+  modOvScanned = o
   modNoteOpSets(opGroups, tyDecls, fnDecls)
-  let row = 0
+  let row = rowFrom
   while row < ovSetMod.length {
     modOvCheckSet(row, tyDecls, fnDecls, decls)
     row = row + 1
@@ -9520,7 +9627,7 @@ function modCheckOverloads(roots: i32[]): i32 {
   let re = 0
   while re < reExpMod.length && !modOvSingle {
     const rr = ovSetOf(reExpMod[re], reExpLocal[re])
-    if rr >= 0 && !ovSetBad[rr] {
+    if modInHalf(reExpMod[re]) && rr >= 0 && !ovSetBad[rr] {
       P.diags.push(
         {
           msg: "`export { "
@@ -9577,8 +9684,8 @@ type OpGroup = { m: i32, sym: string, cands: string[] }
 // Each module's operators declared more than once (expressions.md E17.1).
 function modOpGroups(roots: i32[]): OpGroup[] {
   const out: OpGroup[] = []
-  let o = 0
-  while o < roots.length && (modOvSingle || o < modOrder.length) {
+  let o = modFrontLo
+  while o < roots.length && (modOvSingle || o < modFrontEnd()) {
     let m = 0
     if !modOvSingle { m = modOrder[o] }
     const syms: string[] = []
