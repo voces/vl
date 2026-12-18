@@ -80,7 +80,8 @@ from the folded literal's text, so no second rounding happens in codegen.
   `compiler/check_num_adopt.vl:litTreeAdoptDst` (a radix tree in a value context folded into
   the literal of its value, its leaves read as values under `cexAtRadixValue`, exactly, and adopted
   at `radixFloatAt`'s float or `i64`, then admitted by `cexDeliver`, through `litTreeDeliverFn`, as a
-  decimal literal is, at every position that delivers it);
+  decimal literal is, at every position that delivers it; a negation over one leaf wider than 32
+  bits at a union with both integer members is no such tree, but that leaf's `i64` negated, as at `i64`);
   `compiler/check_num_lits.vl:numIntMemberIn` (whether a union is a float context for an integer
   literal, which `radixFloatMember` and `writeMemberTy`'s float landing both read);
   `compiler/check_num_lits.vl:cexFloatMemberIn` (the float member, `f64` first, that an integer
