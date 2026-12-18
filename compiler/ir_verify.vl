@@ -88,14 +88,11 @@ import {
   RMakeClo,
   RMakeList,
   RMakeRec,
-  RMapClear,
-  RMapDelete,
   RMapEq,
   RMapFilter,
   RMapGet,
   RMapGetOr,
-  RMapHas,
-  RMapIter,
+  RMapHelperOp,
   RMapNew,
   RMapOp,
   RMapSet,
@@ -217,7 +214,14 @@ import {
   repTyIsLoneStrLit,
   repTyOf,
 } from "./emit_rep"
-import { sHeapIdx, sSuperAt, sTwin } from "./emit_state"
+import {
+  MAP_OP_CLEAR,
+  MAP_OP_KEYS,
+  MAP_OP_VALS,
+  sHeapIdx,
+  sSuperAt,
+  sTwin,
+} from "./emit_state"
 import { wcNew, wcValIdx } from "./wasm_read"
 import {
   boxListRetag,
@@ -704,14 +708,11 @@ function rhsResultRep(r: Rhs): i32 {
       RMakeClo |
       RMakeList |
       RMakeRec |
-      RMapClear |
-      RMapDelete |
       RMapEq |
       RMapFilter |
       RMapGet |
       RMapGetOr |
-      RMapHas |
-      RMapIter |
+      RMapHelperOp |
       RMapNew |
       RMapOp |
       RMapSet |
@@ -2060,16 +2061,6 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       }
       0
     }
-    RMapIter => {
-      use(r.miV, at)
-      if !(repNodeAt(opRep(r.miV)) is RMap) {
-        return fail(2, at, "a map's keys or values are read off a map")
-      }
-      if dst >= 0 && !(repNodeAt(dst) is RList) {
-        return fail(2, at, "a map's keys or values are a list")
-      }
-      0
-    }
     RMapEq => {
       use(r.mqKey, at)
       use(r.mqOther, at)
@@ -2081,30 +2072,24 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       }
       0
     }
-    RMapHas => {
-      use(r.mhKey, at)
-      if !mapOperandOk(r.mhLoc, at) {
-        return fail(2, at, "a map has of a receiver that is no map")
+    RMapHelperOp => {
+      for a in r.hoArgs { use(a, at) }
+      if r.hoArgs.length == 0 || !mapOperandOk(r.hoArgs[0], at) {
+        return fail(2, at, "a map operation's receiver is no map")
       }
-      if dst >= 0 && dst != vfBool && dst != vfI32 {
-        return fail(2, at, "a map has is a boolean")
+      const iter = r.hoOp == MAP_OP_KEYS || r.hoOp == MAP_OP_VALS
+      if iter && dst >= 0 && !(repNodeAt(dst) is RList) {
+        return fail(2, at, "a map's keys or values are a list")
       }
-      0
-    }
-    RMapClear => {
-      if !mapOperandOk(r.mcLoc, at) {
-        return fail(2, at, "a map clear of a receiver that is no map")
+      if !iter
+        && r.hoOp != MAP_OP_CLEAR
+        && dst >= 0
+        && dst != vfBool
+        && dst != vfI32 {
+        return fail(2, at, "a map find, has or delete is a boolean")
       }
-      if dst >= 0 { return fail(2, at, "a map clear is a statement") }
-      0
-    }
-    RMapDelete => {
-      use(r.mdKey, at)
-      if !mapOperandOk(r.mdLoc, at) {
-        return fail(2, at, "a map delete of a receiver that is no map")
-      }
-      if dst >= 0 && dst != vfBool && dst != vfI32 {
-        return fail(2, at, "a map delete is a boolean")
+      if r.hoOp == MAP_OP_CLEAR && dst >= 0 {
+        return fail(2, at, "a map clear is a statement")
       }
       0
     }
@@ -3788,14 +3773,11 @@ function rhsReadsList(r: Rhs): boolean {
       RMakeClo |
       RMakeList |
       RMakeRec |
-      RMapClear |
-      RMapDelete |
       RMapEq |
       RMapFilter |
       RMapGet |
       RMapGetOr |
-      RMapHas |
-      RMapIter |
+      RMapHelperOp |
       RMapNew |
       RMapOp |
       RMapSet |

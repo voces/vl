@@ -338,14 +338,11 @@ import {
   RMakeClo,
   RMakeList,
   RMakeRec,
-  RMapClear,
-  RMapDelete,
   RMapEq,
   RMapFilter,
   RMapGet,
   RMapGetOr,
-  RMapHas,
-  RMapIter,
+  RMapHelperOp,
   RMapNew,
   RMapOp,
   RMapSet,
@@ -2721,11 +2718,8 @@ function rhs(r: Rhs, tail: boolean) {
       if r.mtBox < 0 && !r.mtTrap && r.mtRow { irLIndexRow(r.mtAt, from) }
       got
     }
-    RMapHas => mapHas(r)
-    RMapClear => irLMiss("map clear value")
-    RMapDelete => mapDelete(r)
+    RMapHelperOp => if r.hoOp == MAP_OP_CLEAR { irLMiss("map clear value") } else { mapHelperOp(r) }
     RMapEq => mapEq(r)
-    RMapIter => mapIter(r)
     RPrint => irLMiss("print value")
     RPrintOpen => irLMiss("print open value")
     RNumUnionBin => numUnionBin(r)
@@ -6020,18 +6014,6 @@ function mapOp(r: RMapOp) {
   return mapSizeTail(m.memObj, lw.irAt)
 }
 
-// `RMapIter`: the receiver, then the shape's keys or values copy. A Set's values are its keys.
-function mapIter(r: RMapIter) {
-  const c = nodeAt(r.miAt)
-  if !(c is Call) || c.callFn < 0 { return mapBuildFault("iter node") }
-  const m = nodeAt(c.callFn)
-  if !(m is Member) { return mapBuildFault("iter node") }
-  const keys = !r.miVals || mapValuesAreKeys(m.memObj, lw.irAt)
-  irLOpnd(r.miV)
-  const op = if keys { MAP_OP_KEYS } else { MAP_OP_VALS }
-  return mapOpTail(op, mapRecvShapeOf(m.memObj, lw.irAt))
-}
-
 // `RMapEq`: a scalar map read against an operand as `emitScalarMapReadOtherEq` writes it: the
 // probe, its hit and value, the operand in source order, the compare, then `!=`'s negation.
 function mapEq(r: RMapEq) {
@@ -6053,36 +6035,23 @@ function mapEq(r: RMapEq) {
   return 0
 }
 
-// `RMapHas`: the global, its recovery and the key, then the shape's find helper's entry tested
-// against 0.
-function mapHas(r: RMapHas) {
+// `RMapHelperOp`: the operands in order, the receiver recovered as non-null, then the shape's
+// helper for the op; a find is tested against 0 when `hoHit`. A Set's values are its keys.
+function mapHelperOp(r: RMapHelperOp) {
   const fnIx = lw.irAt
-  const sh = mapRecvShapeOf(r.mhRecv, fnIx)
-  irLOpnd(r.mhLoc)
-  mapRecvRefTail(r.mhRecv, fnIx)
-  irLOpnd(r.mhKey)
-  if mapOpTail(MAP_OP_FIND, sh) < 0 { return -1 }
-  fbI32Const(0)
-  fbI32Bin(71) // 0x47 i32.ne
+  const sh = mapRecvShapeOf(r.hoRecv, fnIx)
+  let i = 0
+  while i < r.hoArgs.length {
+    irLOpnd(r.hoArgs[i])
+    if i == 0 { mapRecvRefTail(r.hoRecv, fnIx) }
+    i = i + 1
+  }
+  if mapOpTail(r.hoOp, sh) < 0 { return -1 }
+  if r.hoHit {
+    fbI32Const(0)
+    fbI32Bin(71) // 0x47 i32.ne
+  }
   return 0
-}
-
-// `RMapDelete`: the global, its recovery, the key and the op context, then the shape's delete
-// helper.
-function mapDelete(r: RMapDelete) {
-  const fnIx = lw.irAt
-  const sh = mapRecvShapeOf(r.mdRecv, fnIx)
-  irLOpnd(r.mdLoc)
-  mapRecvRefTail(r.mdRecv, fnIx)
-  irLOpnd(r.mdKey)
-  return mapOpTail(MAP_OP_DELETE, sh)
-}
-
-// `RMapClear`: the global, its recovery and the op context, then the shape's clear helper.
-function mapClear(r: RMapClear) {
-  irLOpnd(r.mcLoc)
-  mapRecvRefTail(r.mcRecv, lw.irAt)
-  return mapOpTail(MAP_OP_CLEAR, mapRecvShapeOf(r.mcRecv, lw.irAt))
 }
 
 // `RMapSet`: the global, its recovery, the key and the op context, then the value and legacy's
@@ -7723,8 +7692,8 @@ function nodeNow(id: i32, pending: i32[], tail: boolean, armOut: i32) {
         irLSettle(pending)
         return 0
       }
-      if r is RMapClear {
-        mapClear(r)
+      if r is RMapHelperOp && r.hoOp == MAP_OP_CLEAR {
+        mapHelperOp(r)
         irLSettle(pending)
         return 0
       }
