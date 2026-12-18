@@ -202,9 +202,15 @@ producer, because a type-fitting set beside it for effects would be a second pro
    union or nullable of sets) is closed, as a bare set is, since the elaboration instances a set's
    members at their own calls (`ikClosedOutsideSets`). A slot's set is the union of what flows into
    it, so a member is also closed at a call it never reaches at run time, and a reader types such
-   an instance too. Left: a function-typed argument is still bound at the identity set its type
-   carries (`elabFnSetOf`, the set half's table), so the closure is not yet its own fixpoint; it
-   closes when that binding is read from the argument place's `setOf`. Built: the check's
+   an instance too. A direct call's hole parameter the instance leaves
+   open is bound at its argument's type with each function leaf carrying the members `setOf` gives
+   the argument place at that leaf's slot (`psDirectArgTys`, the binder `ikKeyIn` takes), so the
+   key spells the set the call hands. A call those sets do not yet close waits: it is keyed again
+   after each closure and wired once it closes, and only when a round queues no walk is a call
+   still open wired open, its arguments escaping. This converges: sets only grow, a call is wired
+   once, and each round either wires a call or queues a walk. Left: a map stays open as an
+   argument (D17928's rule), and the elaboration's own key readers (`check_shape_discharge.vl`)
+   still bind a function-typed argument at the identity set its type carries (`elabFnSetOf`). Built: the check's
    set-call rows come from `setOf`: `compiler/check_place_sig.vl:placeSigSetCallRows` runs before
    the set decision and notes one row per named member `setOf` gives a call through a set, over
    every instance, bound by `ikMemberBinding`. The rows still cover only the calls and arguments
