@@ -225,15 +225,16 @@ let psResInst: i32[] = []
 // A value call per call node and instance, the outer calls an argument's value call feeds, and
 // each (call, member, instance) resolved, with its latest row per (call, member).
 let psVcAt: {[string]: i32} = Map()
-// The direct calls waiting for their arguments' sets to close the callee's instance: call node,
-// callee, caller instance, argument places, whether a receiver leads, value place, and wired.
+// The direct calls keyed at their arguments' sets: call node, callee, caller instance, argument
+// places, whether a receiver leads, value place, whether wired, and the instance last wired at.
 let psPendCall: i32[] = []
 let psPendDecl: i32[] = []
 let psPendInst: i32[] = []
 let psPendVals: i32[][] = []
 let psPendRcv: boolean[] = []
 let psPendVal: i32[] = []
-let psPendDone: boolean[] = []
+let psPendWired: boolean[] = []
+let psPendCi: i32[] = []
 let psVcFeeds: {[i32]: i32[]} = Map()
 let psResRow: {[string]: i32} = Map()
 let psResLast: {[string]: i32} = Map()
@@ -354,9 +355,20 @@ function psObj(p: i32, o: i32, oi: i32) {
   return 0
 }
 
+// The name `psSlots` files slot `k` of container `o` made in instance `oi` under.
+function psSlotName(o: i32, oi: i32, k: string): string {
+  return i32ToStr(o) + "/" + i32ToStr(oi) + "/" + k
+}
+
+// The slot `k` of the container member key `m` names, if made (-1: none, or not a container).
+function psSlotOfKey(m: i64, k: string): i32 {
+  if m == PS_OPAQUE_KEY || psKeyIsFn(m) { return -1 }
+  return psSlots[psSlotName(psKeyDecl(m), psKeyInst(m), k)] ?? -1
+}
+
 // Slot `k` of container `o` made in instance `oi`, made on first use.
 function psSlot(o: i32, oi: i32, k: string): i32 {
-  const key = i32ToStr(o) + "/" + i32ToStr(oi) + "/" + k
+  const key = psSlotName(o, oi, k)
   const got = psSlots[key] ?? -1
   if got >= 0 { return got }
   const q = pcNewPlace(PS)
@@ -1305,18 +1317,19 @@ function psDirectCall(e: i32, cn: Call, d: i32, inst: i32, cur: i32): i32 {
     psDirectArgTys(cn, vs, rcv >= 0, inst),
   ) }
   psReached[d] = true
-  if psIsOpen(ci) && !cut {
-    const pv = if psInert(e) { -1 } else { psPlace(PS_VAL, e, inst) }
-    psPendCall.push(e)
-    psPendDecl.push(d)
-    psPendInst.push(inst)
-    psPendVals.push(vs)
-    psPendRcv.push(rcv >= 0)
-    psPendVal.push(pv)
-    psPendDone.push(false)
-    return pv
-  }
-  return psDirectWire(e, d, ci, cut, vs, inst, -1)
+  if cut { return psDirectWire(e, d, ci, cut, vs, inst, -1) }
+  const pv = if psInert(e) { -1 } else { psPlace(PS_VAL, e, inst) }
+  const wired = !psIsOpen(ci)
+  psPendCall.push(e)
+  psPendDecl.push(d)
+  psPendInst.push(inst)
+  psPendVals.push(vs)
+  psPendRcv.push(rcv >= 0)
+  psPendVal.push(pv)
+  psPendWired.push(wired)
+  psPendCi.push(ci)
+  if wired { psDirectWire(e, d, ci, cut, vs, inst, pv) }
+  return pv
 }
 
 // Direct call `e` of `d` in instance `inst` wired at callee instance `ci`: each argument place of
@@ -1357,14 +1370,16 @@ function psDirectWire(
   return pv
 }
 
-// Each waiting direct call keyed again with its arguments' sets as the last closure gives them;
-// one that closes is wired, and with `giveUp` one that does not is wired open. The count wired.
+// Each direct call keyed again with its arguments' sets as the last closure gives them, and wired
+// at that key when it differs from the one it was wired at; one still open waits, or with
+// `giveUp` is wired open, which is final. The count wired.
 function psPendRetry(giveUp: boolean): i32 {
   let n = 0
   let i = 0
   while i < psPendCall.length {
     const cn = nodeAt(psPendCall[i])
-    if !psPendDone[i] && cn is Call {
+    const was = psPendWired[i]
+    if cn is Call && !(was && psIsOpen(psPendCi[i])) {
       const e = psPendCall[i]
       const d = psPendDecl[i]
       const inst = psPendInst[i]
@@ -1376,9 +1391,11 @@ function psPendRetry(giveUp: boolean): i32 {
         psParentInst(inst, d),
         psDirectArgTys(cn, vs, psPendRcv[i], inst),
       )
-      if !psIsOpen(ci) || giveUp {
+      const moved = if was { ci != psPendCi[i] } else { !psIsOpen(ci) || giveUp }
+      if moved {
         if psIsOpen(ci) { psOpenCalls = psOpenCalls + 1 }
-        psPendDone[i] = true
+        psPendWired[i] = true
+        psPendCi[i] = ci
         psDirectWire(e, d, ci, false, vs, inst, psPendVal[i])
         n = n + 1
       }
@@ -1402,11 +1419,11 @@ function psDirectArgTys(cn: Call, vs: i32[], rcv: boolean, inst: i32): i32[] {
   return out
 }
 
-// Type `t` of the value at place `p`, each open function leaf carrying the members `p` holds at
-// its slot path `path` (`psPathMembers`); -1 where a part stays open.
+// Type `t` of the value at place `p`, each function leaf with a type variable carrying the members
+// `p` holds at its slot path `path` (`psPathMembers`), never a set it carried; -1: one stays open.
 function psLeafTy(t: i32, p: i32, path: string[]): i32 {
   if t < 0 || t >= T.tys.length { return -1 }
-  if ikClosedOutsideSets([t]) { return t }
+  if !tyHasTyVar(t) { return t }
   const ty = tyAt(t)
   match ty {
     TyFunc => {
@@ -1467,12 +1484,7 @@ function psPathMembers(p: i32, path: string[], at: i32, out: i32[]): boolean {
     if at == path.length {
       if psKeyIsFn(k) { psInsertAsc(out, psKeyDecl(k)) }
     } else if !psKeyIsFn(k) {
-      const q = psSlots[i32ToStr(psKeyDecl(k))
-        + "/"
-        + i32ToStr(psKeyInst(k))
-        + "/"
-        + path[at]]
-        ?? -1
+      const q = psSlotOfKey(k, path[at])
       if q >= 0 && !psPathMembers(q, path, at + 1, out) { return false }
     }
   }
@@ -1694,7 +1706,8 @@ function psBuild(openFlow: boolean = false) {
   psPendVals = []
   psPendRcv = []
   psPendVal = []
-  psPendDone = []
+  psPendWired = []
+  psPendCi = []
   psAccPlace = []
   psAccName = []
   psAccAt = []
@@ -1795,10 +1808,9 @@ function psBuild(openFlow: boolean = false) {
       u = u + 1
     }
     psClose()
-    // A waiting call its arguments' sets now close is wired; with no walk queued, the rest are
-    // wired open, then a deferred function no call closed and nothing else walked runs open.
+    // Each call is keyed again at its arguments' sets; with nothing new wired or queued, a
+    // deferred function no call closed runs open, and only then are the waiting calls wired open.
     let wired = psPendRetry(false)
-    if w >= psWorkFn.length && wired == 0 { wired = psPendRetry(true) }
     if w >= psWorkFn.length && wired == 0 {
       let j = 0
       while j < psDeferred.length {
@@ -1807,6 +1819,7 @@ function psBuild(openFlow: boolean = false) {
         j = j + 1
       }
     }
+    if w >= psWorkFn.length && wired == 0 { wired = psPendRetry(true) }
     more = w < psWorkFn.length || wired > 0
   }
   return 0
@@ -3098,8 +3111,7 @@ export function placeSigDecisionReach(): {[i32]: i32[]} {
     const at = psAccNode[a]
     const st = if at >= 0 && at < P.nodes.length { fnTagSetOfTy(nonNullTy(nodeTyIxOf(at))) } else { -1 }
     for k in if st >= 0 { psSet[psAccPlace[a]] ?? [] } else { [] } {
-      const sq = if k != PS_OPAQUE_KEY && !psKeyIsFn(k) { psSlots[i32ToStr(psKeyDecl(k)) + "/" + i32ToStr(psKeyInst(k)) + "/" + psAccName[a]]
-        ?? -1 } else { -1 }
+      const sq = psSlotOfKey(k, psAccName[a])
       if sq >= 0 {
         const l = accSets[sq] ?? []
         l.push(st)
@@ -3136,8 +3148,7 @@ export function placeSigDecisionReach(): {[i32]: i32[]} {
   while b < psAccPlace.length {
     const qs: i32[] = []
     for k in psSet[psAccPlace[b]] ?? [] {
-      const sq = if k != PS_OPAQUE_KEY && !psKeyIsFn(k) { psSlots[i32ToStr(psKeyDecl(k)) + "/" + i32ToStr(psKeyInst(k)) + "/" + psAccName[b]]
-        ?? -1 } else { -1 }
+      const sq = psSlotOfKey(k, psAccName[b])
       if sq >= 0 && !psHasI(qs, sq) { qs.push(sq) }
     }
     for sq in qs {
