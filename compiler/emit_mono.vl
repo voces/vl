@@ -20767,12 +20767,13 @@ function monoKeyLadder(
   why: string,
   bin: boolean,
 ): i32 {
-  repABNote("keyPin", "decline", why)
+  if repShadowOn { repABNote("keyPin", "decline", why) }
   if bin && testFault("nokeypin") == 1 { return monoKeyRefuse(callIx, fn, why) }
   return 0
 }
 
-// Refuses call `callIx` to `fn`, whose pins the key does not answer for reason `why`. -1.
+// Refuses call `callIx` to `fn`, whose pins the key does not answer for reason `why`, under the
+// `nokeypin` test fault; -1.
 function monoKeyRefuse(callIx: i32, fn: FuncDecl, why: string): i32 {
   emitFailAt(
     "emitProgram: the elaboration's key does not answer this call to `"
@@ -20780,6 +20781,20 @@ function monoKeyRefuse(callIx: i32, fn: FuncDecl, why: string): i32 {
       + "` ("
       + why
       + ")",
+    callIx,
+  )
+  return -1
+}
+
+// Fails call `callIx` to `fn`, whose key leaves a closed binding or parameter open for reason
+// `why`: a key reached by no declined case is closed at the caller's key (`instKeyParamTy`). -1.
+function monoKeyInvariant(callIx: i32, fn: FuncDecl, why: string): i32 {
+  emitFailAt(
+    "emitProgram: internal: the key of this call to `"
+      + fn.fnName
+      + "` leaves its "
+      + why
+      + " open",
     callIx,
   )
   return -1
@@ -20808,9 +20823,9 @@ function monoKeyPins(
   const k = elabCallInstFrom(monoCallTplOf(callIx), elabKeyAt(ctx))
   const fu = instKeyFnUndecided(k, fn, params, args, ctx)
   if fu != "" { return monoKeyLadder(callIx, fn, fu, false) }
-  const kb = instKeyClosedBinds(k, fn.fnTyParams)
+  const kb = instKeyClosedBinds(k, elabKeyAt(ctx), fn.fnTyParams)
   if kb.length != fn.fnTyParams.length {
-    return monoKeyRefuse(callIx, fn, "open binding")
+    return monoKeyInvariant(callIx, fn, "binding")
   }
   let b = 0
   while b < kb.length {
@@ -20841,15 +20856,15 @@ function monoKeyPins(
       q = q + 1
     }
     const p = nodeAt(params[i])
-    const t = if p is Param && p.parType >= 0 { instKeyParamTy(k, params[i], pos, fn.fnTyParams, kb) } else { -2 }
+    const t = if p is Param && p.parType >= 0 { instKeyParamTy(k, elabKeyAt(ctx), params[i], pos, fn.fnTyParams, kb) } else { -2 }
     if t >= 0
       && i < args.length
       && monoArgRowDiffers(args[i], ctx, t, monoCallTplOf(callIx), pos) {
       return monoKeyLadder(callIx, fn, "storage row", true)
     }
-    if t == -1 { return monoKeyRefuse(callIx, fn, "open parameter") }
+    if t == -1 { return monoKeyInvariant(callIx, fn, "parameter") }
     if t >= 0 && monoPinNominalSpelling(t) == "" {
-      return monoKeyRefuse(callIx, fn, "unspelled parameter")
+      return monoKeyInvariant(callIx, fn, "parameter spelling")
     }
     own.push(t)
     i = i + 1
@@ -20887,7 +20902,7 @@ function monoKeyPins(
     }
     i = i + 1
   }
-  repABNote("keyPin", "keyed", "")
+  if repShadowOn { repABNote("keyPin", "keyed", "") }
   return 1
 }
 
@@ -20913,9 +20928,6 @@ function monoInstantiateCallIn(origFe: i32, callIx: i32, ctx: i32) {
       // The arena type of each binding where its producer holds one, index-aligned with `tvN`
       // (`monoTvTyLast`); a binding pushed by spelling alone has -1 or no entry.
       const tvT: i32[] = []
-      // A call's explicit type arguments bind first, so every later binding reads them.
-      monoBindExplicitTyArgs(callIx, fn.fnTyParams, fn.fnParams, tvN, tvV, tvT)
-      monoPreBindNumJoin(callIx, fn.fnTyParams, tvN, tvV, tvT)
       const pinned: string[] = []
       // The arena type each pinned param denotes, parallel to `pinned`. Sourced from the
       // argument's recorded type and consumed only as a fallback where the pinned name
@@ -20950,6 +20962,21 @@ function monoInstantiateCallIn(origFe: i32, callIx: i32, ctx: i32) {
       )
       if keyed < 0 { return keyed }
       if keyed == 2 { return 0 }
+      // A call's explicit type arguments name its instance; on the ladder they bind first, so
+      // every later binding reads them, and a keyed call takes its bindings from the key alone.
+      if keyed == 1 {
+        monoBindExplicitTyArgs(callIx, fn.fnTyParams, fn.fnParams, [], [], [])
+      } else {
+        monoBindExplicitTyArgs(
+          callIx,
+          fn.fnTyParams,
+          fn.fnParams,
+          tvN,
+          tvV,
+          tvT,
+        )
+        monoPreBindNumJoin(callIx, fn.fnTyParams, tvN, tvV, tvT)
+      }
       // A keyed call with an argument built at another row returns at the instance's row, as below.
       let repArg = keyed == 1 && monoAnyArgOtherRow(params, args, ctx)
       if keyed == 0 {
