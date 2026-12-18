@@ -76,15 +76,17 @@ map-only rule beside a list rule would be two producers of one fact.
    A `set` or an `add` has one producer at every optimisation level, the shape's store helper
    `compiler/ir_helper.vl:irMapSetFnCode`, which also writes its functype: the probe, the overwrite
    or the append, the compaction an append triggers, the key's tag and stored spelling, the index
-   entry and the resize. A `delete` and a `clear` likewise each have one producer, the
-   flavor-blind shape's `compiler/ir_helper.vl:irMapDeleteFnCode` (the probe, the tombstone, the
-   cleared references, the size) and `compiler/ir_helper.vl:irMapClearFnCode` (the reset in place).
-   Each is an out-of-line call binaryen does not inline, a cost measured on
-   `bench/collections/id-table`.
+   entry and the resize. A `delete`, `clear`, find, `keys()` and `values()` each have one producer
+   per flavor-blind shape, `compiler/ir_helper.vl:irMapOpFnCode`, one helper per (`MAP_OP_*`, map
+   row): delete writes the probe, the tombstone, the cleared references and the size; clear resets
+   in place; find answers the key's entry from the shared probe body (`probeStr`, `probeI32`, `probeVal`),
+   written inline, and every `has` takes its answer there; the per-row probe helpers wrap the same
+   bodies; keys and values copy the live entries. Each is an out-of-line call
+   binaryen does not inline, a cost measured on `bench/collections/id-table`.
    The map writers read the key only through one key-side enumeration, reached from a shape only by
    `mapShapeKeyKind`: `compiler/wasmEmit.vl:cmKeyKind` and its accessors, and the dispatch on the
    key code in the probe, the append's tag, the resize, the slot position,
-   `mapKeyArmOf`, `mapGetHelperFnOf`, `mapGetHelperShape` and `mapKeysFrameOf`,
+   `mapKeyArmOf`, `mapGetHelperFnOf` and `mapGetHelperShape`,
    and a key walk's one producer `compiler/map_shapes.vl:valKeyWalkCode`, read by
    `forInVarStructIdx`, `forInBackingOf`, `declareForInLocals` and the IR walk gate;
    the value side is key-blind. A value key joins that
@@ -120,8 +122,8 @@ map-only rule beside a list rule would be two producers of one fact.
    dead entry and saves the current entry's sequence; after the body,
    if a compaction moved the entry, `__map_resync__` (`irMapResyncFnCode`) moves the cursor to just
    before the first entry with a later sequence, where JS `Map` iteration goes next.
-5. A `keys()` or `values()` head walks a copy of the entries taken at the call: a materialised
-   list, or, for a map whose value slot stores another type, a clone of its entry arrays
+5. A `keys()` or `values()` head walks a copy of the entries taken at the call: the list the
+   shape's keys or values helper (`compiler/ir_helper.vl:irMapOpFnCode`) materialises, or, for a map whose value slot stores another type, a clone of its entry arrays
    (`compiler/emit_classify.vl:forInMapSnaps`). The clone is read at the slot's rep through its own
    variable rather than typed at that rep, which would put a type the checker never gave into
    every consumer.
@@ -141,11 +143,12 @@ map-only rule beside a list rule would be two producers of one fact.
   SameValueZero helpers.
 - `compiler/ir_helper.vl:irStrHashFnCode` produces the string hash memo a string-keyed map reads.
 - **Readers** (consume it): the runtime helpers in `compiler/ir_helper.vl`
-  (`compiler/ir_helper.vl:probeStr`, `compiler/ir_helper.vl:probeI32`, the small-mode scan
+  (`compiler/ir_helper.vl:probeStr`, `compiler/ir_helper.vl:probeI32`,
+  `compiler/ir_helper.vl:probeVal`, the small-mode scan
   `compiler/ir_helper.vl:scanBegin`, `compiler/ir_helper.vl:irMapResizeFnCode`,
   `compiler/ir_helper.vl:irMapResizeIntFnCode`),
   (`compiler/ir_helper.vl:irMapGetFnCode`, `compiler/ir_helper.vl:irMapSetFnCode`,
-  `compiler/ir_helper.vl:irMapDeleteFnCode`, `compiler/ir_helper.vl:irMapClearFnCode`,
+  `compiler/ir_helper.vl:irMapOpFnCode`,
   `compiler/ir_helper.vl:irMapCompactFnCode`,
   `compiler/ir_helper.vl:irMapResyncFnCode`, `compiler/ir_helper.vl:irListGrowFnCode`,
   `compiler/ir_helper.vl:irListCopyFnCode`), and the
@@ -189,7 +192,8 @@ entry count or capacity disagreeing between the map and a list it holds: it hold
 compared or hashed by a relation other than `==`'s key mode, and two equal key types holding
 different structs. A map entry stored differently by optimisation level or shape, such as a
 tag, canonical key, compaction or growth one writer has and another lacks: one store helper per
-shape writes every append.
+shape writes every append. A find, or a keys or values copy, that differs by optimisation level or
+call site: one operation helper per shape answers each.
 
 ## Status and gaps
 
@@ -206,12 +210,13 @@ and legacy writers still emit part of the map walk.
   (`compiler/wasmEmit.vl:emitForInTombstoneSkip`, `compiler/wasmEmit.vl:emitForInMapResync`);
   removed by the TOTAL ratchets.
 - Legacy: the string, `i32`, `i64` and `f64` kinds' operations are written by legacy writers the
-  IR lowering calls (`compiler/wasmEmit.vl:emitMapGetTail`, `compiler/wasmEmit.vl:mapHasTail`,
-  `compiler/wasmEmit.vl:forInMapStash`, `compiler/wasmEmit.vl:mapListStep`,
-  `compiler/wasmEmit.vl:mapKeysFrameOf` and the `compiler/wasmEmit.vl:emitMapProbe` kind ladder),
+  IR lowering calls (`compiler/wasmEmit.vl:emitMapGetTail` and
+  `compiler/wasmEmit.vl:forInMapStash`),
   and the value-key kind dispatches from the same writers' key enumeration to `ir_helper`
   functions; removed by the TOTAL ratchets, which delete the writers and that enumeration with
   them.
+- Legacy: `compiler/ir_helper.vl:irMapGetFnCode` is a second producer of the probe and the entry;
+  removed when `compiler/wasmEmit.vl:mapGetHelperFnOf` calls the find helper and reads the value.
 - Two producers decide a value key: the checker admits by type (`compiler/check_types.vl:mapKeyRepTy`,
   meeting number members at `eqWideKind`) and the emitter claims by rep (`eqPairPlan`), checked
   for agreement by a grid over T7.3's key constructors; removed when the checker can ask the rep.

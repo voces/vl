@@ -38,7 +38,7 @@ record in a working slot or a column keyed by node.
     `for` patterns, `break v`'s sink) also writes a fresh record of the enclosing block; no slot
     changes index. Every reader after it sees the shapes it sees today.
   - `lowerResolved` runs at the head of `checkProgram`, after the rename: shape declarations,
-    then one census walk whose lists feed paren names, tail blocks, the wraps (with
+    then one census walk whose lists feed paren names, tail blocks, literal trees over one join (pushed into its tails), the wraps (with
     `bindProgram` only when an intrinsic is read as a value) and the record-field hoist; the
     match hoist runs between and walks the tree from the root, and the type-argument lambdas
     (keyed by the calls that wrote type arguments) run last. A pass after the census takes its
