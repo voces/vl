@@ -1082,8 +1082,8 @@ A constant shift count is still bounded ([E6.2](#e6-2)).
 
 > Status: a tree over a loop's or labelled block's `break` join, or over a `??`, is not read per
 > path: it is computed at its type and wraps (D20013). A tree delivered into a number union whose
-> computing width is no member of it is refused (D20052), as is one listed beside a literal
-> (D20053); a tree whose value passes `i64` on some path is refused (D20040); a tree beside a
+> computing width is no member of it is refused (D20059), as is one listed beside a literal
+> (D20060); a tree whose value passes `i64` on some path is refused (D20040); a tree beside a
 > typed operand, under a compound assignment, as an index, a range bound or an optional's value,
 > or read through an unannotated binding, is refused where an `i32` reads it (D20058).
 
