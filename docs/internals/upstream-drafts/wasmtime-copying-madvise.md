@@ -29,3 +29,11 @@ growth factor k on one 72k-line compile (`vl check`):
 
 A larger k only raises RSS at the same time; the floor is about 100 MB below today, so only
 returning idle pages lowers RSS further.
+
+**Second ask: `check_tunables` and the first heap size.** `check_tunables`
+(`engine/serialization.rs:451`) refuses to load a serialized module whose `gc_heap_initial_size`
+differs from the engine's, though `gc_heap_reservation_for_growth` is already skipped (line 343) and
+`store/gc.rs` reads the initial size only when a store is created. The size changes no compiled
+code. Cost to an embedder that sizes the first heap per workload: one full recompile of its module
+per size (13.6 s and 1.2 GB for a 41 MB seed, against 1.5 s once cached). Treating the field like
+`gc_heap_reservation_for_growth` removes it.
