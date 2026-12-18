@@ -56,10 +56,18 @@ import {
   fnTagSetOfTy,
 } from "./check_elab_cap"
 import { substTyDeep } from "./check_relate_core"
-import { T, TyFunc, tyAt, tyEq, tyIxIsFunc } from "./check_types"
+import {
+  T,
+  TyFunc,
+  TyVar,
+  tyAt,
+  tyEq,
+  tyHasInferHole,
+  tyIxIsFunc,
+} from "./check_types"
 import { nodeTyIxOf } from "./check_node_tys"
 import { fnStmts } from "./emit_state"
-import { nonNullTy } from "./tyquery"
+import { nonNullTy, tyHasTyVar } from "./tyquery"
 import {
   ekDecl,
   ekNames,
@@ -620,25 +628,66 @@ function earlyMarkCarried(pty: {[string]: i32}) {
   while g < P.nodes.length {
     const n = nodeAt(g)
     if n is LetDecl && n.letType >= 0 && n.letInit >= 0 {
-      const from: i32[] = []
-      const ti = nodeTyIxOf(n.letInit)
-      if ti >= 0 {
-        const s1 = fnTagSetOfTy(nonNullTy(ti))
-        if s1 >= 0 { from.push(s1) }
-        arrowSetsHeld(ti, from, [])
-      }
-      const to: i32[] = []
-      const tb = nodeTyIxOf(g)
-      if tb >= 0 {
-        const s2 = fnTagSetOfTy(nonNullTy(tb))
-        if s2 >= 0 { to.push(s2) }
-        arrowSetsHeld(tb, to, [])
-      }
-      for x in from {
-        if !i32ListHas(to, x) { unarmed[x] = true }
+      earlyWrittenHold(unarmed, n.letInit, g)
+    }
+    // An argument handed to a declared parameter of a written type, as a binding's value.
+    if n is Call {
+      const f = parenPeelIx(n.callFn)
+      const d = if nodeAt(f) is Ident { identDeclOf(f) } else { -1 }
+      const dn = if d >= 0 { nodeAt(d) } else { null }
+      if dn is FuncDecl {
+        let i = 0
+        while i < n.callArgs.length && i < dn.fnParams.length {
+          const pn = nodeAt(dn.fnParams[i])
+          // A parameter at a bare type variable binds the set itself.
+          const pt = nodeTyIxOf(dn.fnParams[i])
+          if pn is Param
+            && pn.parType >= 0
+            && pn.parRest != 1
+            && pt >= 0
+            && !(tyAt(nonNullTy(pt)) is TyVar) {
+            earlyWrittenHold(unarmed, n.callArgs[i], dn.fnParams[i])
+          }
+          i = i + 1
+        }
       }
     }
     g = liveNodeNext(g + 1)
+  }
+  // A member of an open signature no key instanced has no instance an id names: its set is held
+  // when its members share one type, the closure's.
+  const inst: {[i32]: boolean} = Map()
+  for d0 in ekDecl { inst[elabSrcDecl(d0)] = true }
+  for s, _id in idOf {
+    const ms = fnTagMembers(s)
+    let open = false
+    let one = true
+    for m in ms {
+      const mt = nodeTyIxOf(m)
+      if !(inst[elabSrcDecl(m)] ?? false)
+        && mt >= 0
+        && (tyHasTyVar(mt) || tyHasInferHole(mt)) {
+        open = true
+      }
+      if mt < 0 || !tyEq(mt, nodeTyIxOf(ms[0])) { one = false }
+    }
+    if open && one { unarmed[s] = true }
+  }
+  // A set within a closure set converts into it at one storage: held too.
+  for t, tid in idOf {
+    if !tid || (fnTagRepRead[t] ?? false) || (unarmed[t] ?? false) { continue }
+    const tm = fnTagMembers(t)
+    for s, sid in idOf {
+      if s != t
+        && (!sid || (fnTagRepRead[s] ?? false) || (unarmed[s] ?? false)) {
+        const sm = fnTagMembers(s)
+        let all = true
+        for m in tm {
+          if !i32ListHas(sm, m) { all = false }
+        }
+        if all { unarmed[t] = true }
+      }
+    }
   }
   for s, id in idOf {
     const read = (fnTagRepRead[s] ?? false) || (unarmed[s] ?? false)
@@ -646,6 +695,28 @@ function earlyMarkCarried(pty: {[string]: i32}) {
       for c in carOf.get(s) ?? [] { earlyHold(c) }
     }
     fnTagStorageWrite(s, id && !read)
+  }
+  return 0
+}
+
+// Marks in `out` each set value `v`'s type holds that the written type of place `w` does not.
+function earlyWrittenHold(out: {[i32]: boolean}, v: i32, w: i32) {
+  const from: i32[] = []
+  const ti = nodeTyIxOf(v)
+  if ti >= 0 {
+    const s1 = fnTagSetOfTy(nonNullTy(ti))
+    if s1 >= 0 { from.push(s1) }
+    arrowSetsHeld(ti, from, [])
+  }
+  const to: i32[] = []
+  const tb = nodeTyIxOf(w)
+  if tb >= 0 {
+    const s2 = fnTagSetOfTy(nonNullTy(tb))
+    if s2 >= 0 { to.push(s2) }
+    arrowSetsHeld(tb, to, [])
+  }
+  for x in from {
+    if !i32ListHas(to, x) { out[x] = true }
   }
   return 0
 }
