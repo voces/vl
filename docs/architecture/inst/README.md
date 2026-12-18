@@ -253,6 +253,15 @@ define an instance.
   so its liveness is banked before the units run, and a call or name in it is neither checked nor
   instanced at the key (`compiler/inst_live.vl:elabShapeDeadAt`, read by the re-check, mono's walk,
   the value keys and the per-call facts).
+- **A declared generic's call is pinned at its key.** Mono pins each type parameter of a call to
+  a declared generic at the closed binding of the callee key the call's own check recorded under
+  the caller's key (`elabCallInstFrom`), and each annotated parameter at its type at that key: the
+  key's storage entry `$rep.<i>` where it has one, else the annotation under the key's bindings
+  (`compiler/inst_key_bind.vl:instKeyParamTy`); a type parameter of an encloser that a binding or
+  annotation names is read at the caller's key. The argument's storage type the pin column carries
+  beside it is the reader's fact, read through the test the ladder shares (`monoArgPinTyAt`): it
+  decides the pin's kind and binds no type parameter. A call handed an argument built at another
+  record row returns at the instance's row.
 - **Liveness is each test's verdict at the key.** A test's verdict at key `k` is whether it never
   holds, always holds, or may hold there: a type test's arm the discharge recorded at the key, else
   an `is` test's rule over its operand and pattern at the key
@@ -891,6 +900,11 @@ there, or read through a check other than the one the template's chain mints for
 
 A test's `never` at an instance key answered one way by the arm's liveness and another by the
 emitter's rung, for any operand or pattern kind.
+
+A declared generic's instance pinned at a binding or parameter type other than the one its call's
+key gives under the caller's key, by inference from the arguments or from a type argument's
+spelling, an encloser's type parameter in a parameter's annotation included (except the calls
+the ladder keeps, Status and gaps).
 
 ## Status and gaps
 
@@ -1568,10 +1582,23 @@ template's type is not every instance's (legacy below), beside its co-producer
 - Legacy: mono binds the destination's result a second time (`compiler/emit_mono.vl:monoInstanceForReq`,
   `monoBindArenaFullTys`) and keys the instance on it; removed by reading those bindings from the
   elaboration's key, by INST I2.
-- Legacy: mono binds a call's type parameters from its arguments and pins its parameters from
-  them (`compiler/emit_mono.vl:monoInstantiateCallIn`); the elaboration's key overrides a binding of
-  another representation and, at a value declaration's call, re-pins the parameters naming it
-  (`compiler/inst_key_bind.vl:instKeyBindTy`, `instKeyRepinTys`); removed by INST I2.
+- Legacy: a declared generic's call the key does not pin takes mono's ladder, which binds its
+  type parameters from its arguments and pins its parameters from them
+  (`compiler/emit_mono.vl:monoInstantiateCallIn`), the elaboration's key overriding a binding of
+  another representation (`compiler/inst_key_bind.vl:instKeyBindTy`). For a declared generic's
+  call the ladder has one entry, `monoKeyLadder`, and a keyed call runs none of it; a call's
+  explicit type arguments still name its instance there (`monoBindExplicitTyArgs`), until INST I2
+  S4b names it from the key's bindings. The entry is
+  reached for two reasons only: a function value whose representation FNREP has
+  not decided (`instKeyFnUndecided`: no key or no entry, a type parameter bound or open at a
+  function type, a declared generic's function value at a function-typed parameter), removed by
+  INST I2 S5 once FNREP decides it; and three bins the key does not yet answer, each refused under
+  the `nokeypin` test fault (an argument built at another record row than the key's parameter, or
+  whose record row names an encloser's type parameter, which the bin compares at the template, a
+  type parameter no parameter names and no default binds, a binding with no nominal spelling),
+  removed by INST I2 S4b. Each of S4b and S5 returns the legacy emit ratchets (`legacy-emit-lines`,
+  `frozen-fns:emit_mono.vl`) to or below S4's base. A call the key neither pins nor sends there fails as a compiler
+  invariant (`monoKeyInvariant`).
 - Legacy: a function value whose read at its instance names no slot keeps mono's clone
   (`compiler/inst_ty.vl:instHeaderValueSlot` answers -1, `compiler/ir_build.vl:cloValueFeOf`
   declines); removed by INST I2.

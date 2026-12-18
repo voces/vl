@@ -695,7 +695,6 @@ import {
   luForElemChain,
   luForLenChain,
   luForWalkPlanOf,
-  mapDelTail,
   mapGetArmOf,
   mapGetHelperFnOf,
   mapGetMissOf,
@@ -720,10 +719,8 @@ import {
   mapGetOrUnionScalarPlanOf,
   mapGetOrUnionScalarTail,
   mapGetOrWidenHead,
-  mapHasTail,
-  mapKeysFrameOf,
-  mapListStep,
   mapNewShapeOf,
+  mapOpTail,
   mapPrepProbeTail,
   mapRecvIsSet,
   mapRecvKeyTail,
@@ -733,7 +730,6 @@ import {
   mapSetTail,
   mapSizeTail,
   mapUnionUnboxTail,
-  mapValsFrameOf,
   mapValuesAreKeys,
   memAccessPlanOf,
   memAccessTail,
@@ -1064,9 +1060,12 @@ import {
 import { ArrLitArm, forInLoopAt, forInPairSlotOf } from "./emit_plan_list"
 import {
   FC_F32,
-  HELP_MAP_CLEAR,
-  HELP_MAP_DELETE,
   ListKind,
+  MAP_OP_CLEAR,
+  MAP_OP_DELETE,
+  MAP_OP_FIND,
+  MAP_OP_KEYS,
+  MAP_OP_VALS,
   VKind,
   bankSpanRow,
   bankedRowsDrop,
@@ -6039,32 +6038,16 @@ function mapOp(r: RMapOp) {
   return mapSizeTail(m.memObj, lw.irAt)
 }
 
-// `RMapIter`: legacy's keys or values writer, the receiver read before each of its steps, again as
-// the builder read it (`opndAgain`), or once into a local under `miOnce`. A Set's values are its keys.
+// `RMapIter`: the receiver, then the shape's keys or values copy. A Set's values are its keys.
 function mapIter(r: RMapIter) {
   const c = nodeAt(r.miAt)
   if !(c is Call) || c.callFn < 0 { return mapBuildFault("iter node") }
   const m = nodeAt(c.callFn)
   if !(m is Member) { return mapBuildFault("iter node") }
   const keys = !r.miVals || mapValuesAreKeys(m.memObj, lw.irAt)
-  const q = if keys { mapKeysFrameOf(m.memObj, lw.irAt) } else { mapValsFrameOf(m.memObj, lw.irAt) }
-  // A receiver no read repeats is evaluated once; each step reads it from a local.
-  if r.miOnce {
-    const s = irOnceRefSlot(q.mqMapTy)
-    irLOpnd(r.miV)
-    fbLocalSet(s)
-    for step in [0, 1, 2] {
-      fbLocalGet(s)
-      mapListStep(q, step)
-    }
-    return 0
-  }
-  for step in [0, 1, 2] {
-    if step == 0 { irLOpnd(r.miV) }
-    else if opndAgain(r.miV, m.memObj) < 0 { return -1 }
-    mapListStep(q, step)
-  }
-  return 0
+  irLOpnd(r.miV)
+  const op = if keys { MAP_OP_KEYS } else { MAP_OP_VALS }
+  return mapOpTail(op, mapRecvShapeOf(m.memObj, lw.irAt))
 }
 
 // `RMapEq`: a scalar map read against an operand as `emitScalarMapReadOtherEq` writes it: the
@@ -6089,7 +6072,8 @@ function mapEq(r: RMapEq) {
   return 0
 }
 
-// `RMapHas`: the global, its recovery, the key and the op context, then legacy's probe and hit flag.
+// `RMapHas`: the global, its recovery and the key, then the shape's find helper's entry tested
+// against 0.
 function mapHas(r: RMapHas) {
   const fnIx = lw.irAt
   if !mapGlobalPlain(r.mhSym, "has") { return 0 }
@@ -6097,8 +6081,10 @@ function mapHas(r: RMapHas) {
   mapRecvRead(r.mhSym, r.mhNonNull, r.mhLoc)
   mapRecvRefTail(r.mhRecv, fnIx)
   irLOpnd(r.mhKey)
-  mapRecvKeyTail(sh)
-  return mapHasTail()
+  if mapOpTail(MAP_OP_FIND, sh) < 0 { return -1 }
+  fbI32Const(0)
+  fbI32Bin(71) // 0x47 i32.ne
+  return 0
 }
 
 // `RMapDelete`: the global, its recovery, the key and the op context, then the shape's delete
@@ -6110,7 +6096,7 @@ function mapDelete(r: RMapDelete) {
   mapRecvRead(r.mdSym, r.mdNonNull, r.mdLoc)
   mapRecvRefTail(r.mdRecv, fnIx)
   irLOpnd(r.mdKey)
-  return mapDelTail(HELP_MAP_DELETE, sh)
+  return mapOpTail(MAP_OP_DELETE, sh)
 }
 
 // `RMapClear`: the global, its recovery and the op context, then the shape's clear helper.
@@ -6118,7 +6104,7 @@ function mapClear(r: RMapClear) {
   if !mapGlobalPlain(r.mcSym, "clear") { return 0 }
   mapRecvRead(r.mcSym, r.mcNonNull, r.mcLoc)
   mapRecvRefTail(r.mcRecv, lw.irAt)
-  return mapDelTail(HELP_MAP_CLEAR, mapRecvShapeOf(r.mcRecv, lw.irAt))
+  return mapOpTail(MAP_OP_CLEAR, mapRecvShapeOf(r.mcRecv, lw.irAt))
 }
 
 // `RMapSet`: the global, its recovery, the key and the op context, then the value and legacy's

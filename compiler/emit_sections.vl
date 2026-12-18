@@ -180,12 +180,11 @@ import {
   irKeyHelpFuncType,
   irListCopyFnCode,
   irListGrowFnCode,
-  irMapClearFnCode,
-  irMapClearFuncType,
   irMapCompactFnCode,
-  irMapDeleteFnCode,
-  irMapDeleteFuncType,
   irMapGetFnCode,
+  irMapOpFnCode,
+  irMapOpFuncType,
+  irMapOpName,
   irMapProbeFnCode,
   irMapProbeI32FnCode,
   irMapResizeFnCode,
@@ -453,12 +452,9 @@ import {
   HELP_BOX_PAYLOAD,
   HELP_LIST_COPY,
   HELP_LIST_GROW,
-  HELP_MAP_CLEAR,
   HELP_MAP_COMPACT,
-  HELP_MAP_DELETE,
-  HELP_MAP_ENTRY,
-  HELP_MAP_ENTRY_I32,
   HELP_MAP_GET,
+  HELP_MAP_OP,
   HELP_MAP_PROBE,
   HELP_MAP_PROBE_I32,
   HELP_MAP_RESIZE,
@@ -474,6 +470,7 @@ import {
   HELP_UTF8_DEC,
   HELP_UTF8_ENC,
   INIT_REACH_NEVER,
+  MAP_OP_ROWS,
   MVK_STR,
   NvPair,
   PK_I16,
@@ -636,8 +633,6 @@ import {
   gHelpF64Rem,
   gHelpInitFail,
   gHelpMapCompact,
-  gHelpMapEntry,
-  gHelpMapEntryI32,
   gHelpMapProbe,
   gHelpMapProbeI32,
   gHelpMapResize,
@@ -896,9 +891,11 @@ import {
   fbValtype,
   fbVidFieldDecl,
   mapKeysBackTyOfKey,
+  mapKeysWrapTyOfKey,
   mapTypeIdxOf,
   mvValElemHeapOf,
   mvValsBackOf,
+  mvValsWrapOf,
   packedStorageOf,
   pkBackAt,
   pkWrapAt,
@@ -2604,8 +2601,10 @@ function mapSetValRepOf(sh: i32): i32 {
   return irMapSetValRep(vk, if sh < 0 { -1 } else { mvValElemHeapOf(sh) })
 }
 
-// `mapCompactTysOf` for helper-table row `row`.
-function mapRowTys(row: i32): MapCompactTys {
+// A map operation helper kind's `MAP_OP_*`, and the `mapCompactTysOf` of its map row.
+function mapOpOf(kind: i32): i32 { return (kind - HELP_MAP_OP) / MAP_OP_ROWS }
+function mapOpTys(kind: i32): MapCompactTys {
+  const row = (kind - HELP_MAP_OP) % MAP_OP_ROWS
   return mapCompactTysOf(mapRowShape(row, mvMapTypeIdx.length))
 }
 
@@ -2625,7 +2624,9 @@ function mapCompactTysOf(sh: i32): MapCompactTys {
     keyKind: keyK,
     keyNull: valKeyRefHeap(keyK),
     keysBack: keysBack,
+    keysWrap: mapKeysWrapTyOfKey(keyK),
     valsBack: valsBack,
+    valsWrap: mvValsWrapOf(sh),
     valNull: valNull,
     isSet: mapShapeIsSet(sh),
   }
@@ -3420,12 +3421,10 @@ function tailHelpFnCode(out: u8[], kind: i32): i32 {
   if kind == HELP_UTF8_ENC { return irUtf8EncFnCode(out) }
   if kind == HELP_UTF8_CPLEN { return irUtf8CpLenFnCode(out) }
   if kind == HELP_STR_BYTES { return irStrBytesFnCode(out) }
-  if kind == HELP_MAP_PROBE { return irMapProbeFnCode(out, false) }
-  if kind == HELP_MAP_ENTRY { return irMapProbeFnCode(out, true) }
-  if kind == HELP_MAP_ENTRY_I32 { return irMapProbeI32FnCode(out, true) }
+  if kind == HELP_MAP_PROBE { return irMapProbeFnCode(out) }
   if kind == HELP_MAP_RESIZE { return irMapResizeFnCode(out) }
   if kind == HELP_MAP_RESYNC { return irMapResyncFnCode(out) }
-  if kind == HELP_MAP_PROBE_I32 { return irMapProbeI32FnCode(out, false) }
+  if kind == HELP_MAP_PROBE_I32 { return irMapProbeI32FnCode(out) }
   if kind == HELP_MAP_RESIZE_INT { return irMapResizeIntFnCode(out, 0) }
   if kind == HELP_STR_INDEX_OF { return irStrIndexOfFnCode(out) }
   if keyRowOf(kind) >= 0 { return irKeyHelpFnCode(out, keyRowOf(kind)) }
@@ -3456,11 +3455,8 @@ function tailHelpFnCode(out: u8[], kind: i32): i32 {
       gGrowATy[kind - HELP_LIST_GROW],
     )
   }
-  if kind >= HELP_MAP_CLEAR {
-    return irMapClearFnCode(out, mapRowTys(kind - HELP_MAP_CLEAR))
-  }
-  if kind >= HELP_MAP_DELETE {
-    return irMapDeleteFnCode(out, mapRowTys(kind - HELP_MAP_DELETE))
+  if kind >= HELP_MAP_OP {
+    return irMapOpFnCode(out, mapOpOf(kind), mapOpTys(kind))
   }
   return irMapCompactFnCode(
     out,
@@ -3486,8 +3482,6 @@ function tailHelpName(kind: i32): string {
   if kind == HELP_MAP_RESIZE { return "__map_resize__" }
   if kind == HELP_MAP_RESYNC { return "__map_resync__" }
   if kind == HELP_MAP_PROBE_I32 { return "__map_probe_i32__" }
-  if kind == HELP_MAP_ENTRY { return "__map_entry__" }
-  if kind == HELP_MAP_ENTRY_I32 { return "__map_entry_i32__" }
   if kind == HELP_MAP_RESIZE_INT { return "__map_resize_i32__" }
   if kind == HELP_STR_INDEX_OF { return "__str_index_of__" }
   if keyRowOf(kind) >= 0 { return keyHelpFnName(keyRowOf(kind)) }
@@ -3506,11 +3500,9 @@ function tailHelpName(kind: i32): string {
   if kind >= HELP_LIST_GROW {
     return "__grow_" + i32ToStr(kind - HELP_LIST_GROW) + "__"
   }
-  if kind >= HELP_MAP_CLEAR {
-    return "__map_clear_" + i32ToStr(kind - HELP_MAP_CLEAR) + "__"
-  }
-  if kind >= HELP_MAP_DELETE {
-    return "__map_delete_" + i32ToStr(kind - HELP_MAP_DELETE) + "__"
+  if kind >= HELP_MAP_OP {
+    const row = (kind - HELP_MAP_OP) % MAP_OP_ROWS
+    return "__map_" + irMapOpName(mapOpOf(kind)) + "_" + i32ToStr(row) + "__"
   }
   return "__map_compact_" + i32ToStr(kind - HELP_MAP_COMPACT) + "__"
 }
@@ -4156,8 +4148,6 @@ function assignSharedHelperIndices(helpBase: i32) {
   gHelpMapResize = -1
   gHelpMapResizeInt = -1
   gHelpStrIndexOf = -1
-  gHelpMapEntry = -1
-  gHelpMapEntryI32 = -1
   gHelpF64Rem = -1
   let nHelpers = 0
   // The float remainder helper (D1586), last for the reason its neighbour above gives: no
@@ -7103,12 +7093,10 @@ function tailHelpFuncType(kind: i32) {
   if kind == HELP_STR_BYTES { return helpFuncType("s", "y") }
   // (keyHash, index, count, live, keysBacking, key) -> slot
   if kind == HELP_MAP_PROBE { return helpFuncType("iaiams", "i") }
-  if kind == HELP_MAP_ENTRY { return helpFuncType("iaiams", "i") }
   if kind == HELP_MAP_RESIZE { return helpFuncType("amaii", "a") }
   if kind == HELP_MAP_RESYNC { return mapResyncFuncType() }
   // (index, key, keysBacking, count, live) -> slot; (index, keysBacking, live, count) -> index'
   if kind == HELP_MAP_PROBE_I32 { return helpFuncType("aiaia", "i") }
-  if kind == HELP_MAP_ENTRY_I32 { return helpFuncType("aiaia", "i") }
   if kind == HELP_MAP_RESIZE_INT { return helpFuncType("aaai", "a") }
   if kind == HELP_STR_INDEX_OF { return helpFuncType("ss", "i") }
   if keyRowOf(kind) >= 0 { return irKeyHelpFuncType(keyRowOf(kind)) }
@@ -7117,11 +7105,8 @@ function tailHelpFuncType(kind: i32) {
   if kind >= HELP_MAP_GET { return mapGetFuncType(kind - HELP_MAP_GET) }
   if kind >= HELP_LIST_COPY { return listCopyFuncType(kind - HELP_LIST_COPY) }
   if kind >= HELP_LIST_GROW { return listGrowFuncType(kind - HELP_LIST_GROW) }
-  if kind >= HELP_MAP_CLEAR {
-    return irMapClearFuncType(mapRowTys(kind - HELP_MAP_CLEAR))
-  }
-  if kind >= HELP_MAP_DELETE {
-    return irMapDeleteFuncType(mapRowTys(kind - HELP_MAP_DELETE))
+  if kind >= HELP_MAP_OP {
+    return irMapOpFuncType(mapOpOf(kind), mapOpTys(kind))
   }
   return mapCompactFuncType(
     mapRowShape(kind - HELP_MAP_COMPACT, mvMapTypeIdx.length),
