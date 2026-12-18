@@ -62,6 +62,28 @@ instead of the code it wrote.
   store is read at a body's construction, before the phase that releases the tables a rebuild
   would have read.
 
+## The whole-program reads a body's lowering makes today
+
+Each row is a class the read log must record, and a mutation the verify matrix must cover. The
+list is the witness set, not the key: a read the log misses is a trap at the wall, not a stale hit.
+Today every emitted body carries final indices (no relocation step), so the rows marked *numbered*
+become symbolic in `Lowered` and are numbered at emit; the others are content the key carries.
+
+| class | read through | in `Lowered` |
+|---|---|---|
+| callee function index | `fnLiveRank` (whole-program reach), tail helpers minted in emission order (`tailHelpPush`) | numbered |
+| type index | `mAssignTypeIndices`, late function types, `typeOrderRun`'s module-wide reorder | numbered |
+| string, data segment, atom | `gStrPoolIx`, `gStrDataIx`, `litSegOf`, `internAtom` | numbered |
+| global | `gCellIdx` (`computeGlobalPromotion`), `synthConstRefIdx`, literal hoists | numbered |
+| table slot, thunk | `fnTableSlot`, `cloThunkOf` | numbered |
+| union tag | `uTags` (rank among the program's variants), `scalarTagOfKind` | numbered |
+| function storage | `irFnrepDecideOnce`, `irFnrepParamHolds` (every caller's arguments), `fnTagDecide`, `fnTagLeafId` | key |
+| instance | type arguments, callers' narrowed arguments (`monoNarrowedPinName`), baked callbacks | key |
+| caller-set pins | `unionInstParams` from callers' arguments, the width rewrite making a parameter generic | key |
+| callee results | `callNarrowTyAt` reads the callee instance's closed result | key |
+| inlined callees | `ir_inline` copies a callee's body | key |
+| compile mode and layout | `gOptimized`, `gLowMemUnused`, `gMapDeletes`, shape-interned record rows | key |
+
 ## What it measures, and what it cannot reach
 
 The measurements are in the PR body that carries this page. The claim they support: std demand is
@@ -77,7 +99,9 @@ std bodies stays until the check skips them. Wall time is not assumed proportion
    export-freeze ruling for importer-dependent bodies.
 2. The rendered-spelling key family gone, or step 2 gated on it: a store keyed over type text is a
    second producer of type identity.
-3. Store location, growth, eviction and concurrent writers: a coordinator ruling.
+3. Store location: a user cache directory, never the checkout; every key carries the compiler's
+   hash; a corrupt or partial entry is a miss, never an error (coordinator ruling, 2026-12-18).
+   Growth, eviction and concurrent writers are still owed.
 4. Acceptance rows: the class "a wrong body served because a read was not logged", each witness one of
    the mutations above.
 
@@ -87,6 +111,10 @@ std bodies stays until the check skips them. Wall time is not assumed proportion
    This page adds
    no key of its own.
 2. A read-through store of `Lowered` with verify mode on, reached by the general path for any module;
-   gated on owed item 2.
+   gated on owed item 2, and built only if [`std-syntax-cache`](std-syntax-cache.md)'s kept check
+   products, measured alone on a warm run, leave the lowering worth it (coordinator ruling,
+   2026-12-18: the numbered rows re-add a layer the compiler deleted, so it earns its place with
+   numbers). Expected ceiling on the 45-line `std:io` program: the IR build is about 21% of its
+   build, and the whole-program emit passes and the lowering, about 25%, still run.
 3. Measure the `std:io` set; the reading names which of the lowering and the check moved, the cost of the log itself, and
    the miss rate (a coarse hash makes spurious misses; a per-read hash may cost more than it saves).

@@ -64,8 +64,8 @@ This page cannot bring an unused import near `print`. The parse is about a tenth
 
 ## Owed before any code
 
-1. Store location, growth, eviction and concurrent writers: one coordinator ruling, shared with
-   `std-body-reuse`.
+1. Store location as ruled for `std-body-reuse` (a user cache directory, the compiler's hash in
+   every key, a corrupt or partial entry a miss); growth, eviction and concurrent writers.
 2. The seed hash in the key, so a rebuilt compiler misses.
 3. A disk codec covering every `Node` and `PbSide` field, as `pbNode` copies them, or a reuse of
    `compiler/parse_image.vl`'s rebased image.
@@ -78,3 +78,9 @@ This page cannot bring an unused import near `print`. The parse is about a tenth
    the load.
 2. At step 5, bank `Resolved` (the binder's rows, the match hoist) over the frozen `Parsed`.
 3. At step 7, move the key onto the read log and add `Checked`.
+4. Measure step 3 alone, before any of `std-body-reuse` is built: a warm second build of a
+   45-line `std:io` and `std:fmt` program and of `compiler/wasmEmit.vl`, in fuel, wall and RSS,
+   including the read of the store from disk. That reading decides whether `std-body-reuse` is
+   built (coordinator ruling, 2026-12-18). The user's bodies are 2.5% of the first program's
+   build ([perf notes §15](../../internals/arch-perf-2026-12.md)), so its ceiling is set by the
+   passes that read the whole program, not by the std share.

@@ -556,3 +556,27 @@ seed, then `scripts/perf/profile-phases.vl -- p.json --fuel <n> --weighted`: 170
   are mostly their operands' own checks. `if` nests are quadratic in depth, near-cubic for `f64`
   values (D19650); skipping an inner join's stamp is not exact, so the fix is `join-tail`.
 
+
+## 15. Emit's repeated type queries and the std share (2026-12-18)
+
+A counting probe on a scratch compiler (never the seed) reads emit's type and rep queries per
+distinct (node, frame), on a 45-line `std:io` and `std:fmt` program (`typ`) and on
+`compiler/wasmEmit.vl`:
+
+| query | typ | wasmEmit.vl | the repeats agree |
+|---|---|---|---|
+| `scopeTyAt` | 9.5× (31,936 / 3,358) | 9.6× (4,523,470 / 472,601) | every one |
+| `exprTyOf` | 2.4× | 2.1× | every one |
+| `exprRepOf` | 1.3× | 1.2× | not read |
+| `readRepOf` | 3.4× | 5.6× | not read |
+
+`callNarrowTyAt` answers 99% of `scopeTyAt`'s asks on `typ` and all of them on `wasmEmit.vl`. A
+per-frame memo saves 2.4 to 3.2% of build at most, so it is not built (coordinator ruling,
+2026-12-18): it would bind eight decided tables to stay frozen inside a frame, as §14's guarded
+memo shows.
+
+Emit is linear: about 12K fuel per output byte and 2.4M per function on both programs. The std
+share is the cost a cross-run cache addresses. `typ` builds at 387.9M against 378.1M for the
+same std reach under a 9-line `main` (check 208.1M against 204.4M), so the user's own bodies are
+2.5% of its build. The cache's mechanisms are [`std-syntax-cache`](../architecture/proposals/std-syntax-cache.md)
+and [`std-body-reuse`](../architecture/proposals/std-body-reuse.md).

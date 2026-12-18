@@ -182,23 +182,22 @@ never released keeps its callee pruned, and reading a pruned body is a loud inte
 
 ## The live view
 
-**Status:** partial, S1 built (coordinator ruling, 2026-12-17: one demand registry for per-body work).
-Until S2, `liveNodeNext` is called directly by every elaboration pass that scans the arena
-(`emit_elab.vl`, `elab_reads.vl`, `elab_stub.vl`), by `anyLitUnionUsed` and by `fvaMakerCallRows`,
-and `elabRun` still sizes `elabGenTy` over the whole arena.
+**Status:** S1 built. A demand registry for the passes before the last re-check (S2) is not
+built (coordinator ruling, 2026-12-18: its measured ceiling, below, does not pay for it).
+`liveNodeNext` is called directly by every elaboration pass that scans the arena (`emit_elab.vl`,
+`elab_reads.vl`, `elab_stub.vl`), by `anyLitUnionUsed` and by `fvaMakerCallRows`, and `elabRun`
+sizes `elabGenTy` over the whole arena.
 
 **Family.** A pass that walks the arena, or every statement, costs every loaded line whether or
 not anything demands it. `import { PI } from "std:math"` costs 80.2M fuel to check against 1.8M
 without the import, and almost none of it is demanded code.
 
-**Mechanism.** One registry is the pass: `lazyPass(fn)` in `compiler/lazy_check.vl` runs `fn` over
-every live body now and over each body `lazyDemand` releases later, before it is queued. A pass
-with per-body work has no whole-arena loop of its own and no pruned branch; the live iterator
-(`liveKidsPush`, `liveNodeNext` in `compiler/symbols.vl`) is reachable only through it, and
-`arena-scan-outside-pass` (`compiler/lint.vl`) refuses either outside `lazy_check.vl`. A pass
-that runs after the last re-check (`checkProgramAgain`, `checkProgramResumed`) and the drop reads
-only bodies the check demanded, so it walks the live view and registers nothing: a demand after
-pass 2 is an internal error (the driver calls `liveFreeze` before `elabPrepare` and reports the demand).
+**Mechanism.** The live view: the live iterator (`liveKidsPush`, `liveNodeNext` in
+`compiler/symbols.vl`) walks only nodes outside pruned bodies, and a pass that runs after the last
+re-check (`checkProgramAgain`, `checkProgramResumed`) and the drop reads only bodies the check
+demanded, so it walks the live view. A demand after pass 2 is an internal error: the driver calls
+`liveFreeze` before `elabPrepare` and reports the demand. A pass that runs before the last
+re-check is either eager (below) or, like the place sets, reads no pruned body and is re-run.
 
 **Invariant.** Every per-body fact a pass derives exists for a body exactly when the check reads
 that body.
@@ -219,9 +218,22 @@ that body.
   before a demand is widened by the next round.
 
 **Steps.** S1: the passes after the last re-check (every elaboration scan, `anyLitUnionUsed`,
-the function-value maker rows) walk the live view; the lint is unchanged. S2: `lazyPass`, the
-per-body passes, and the lint refusing the live iterator outside it. S3: each step reports the `PI` probe, a `std:io` batch and
-the L2 self-compile fuel; the capability probes do not move.
+the function-value maker rows) walk the live view; the lint is unchanged. Each step reports the
+`PI` probe, a `std:io` batch and the L2 self-compile fuel; the capability probes do not move.
+
+**Measured.** Build fuel, the place sets joining and then the mask made dense:
+
+| program | before | place sets | dense mask |
+|---|---|---|---|
+| `import { PI } from "std:math"` | 74.21M | 68.59M | 66.72M |
+| one `std:io` read (`io1`) | 207.91M | 207.91M | 204.41M |
+| the 45-line `std:io` + `std:fmt` program | | | 387.5M |
+
+On the 45-line program the build is emit 46%, the demanded check 22%, `elabPrepare` 11%, parse
+and rewrite 4%, the starting set 1.7%. `lazyPass` over the passes still eager (S2) is 3.5 to 5% of
+that build, and not loading a module (Open questions) 0 to 2%, since a typical program reaches
+`std:fmt` and `std:io` reaches `std:buffer`. The rest is demanded code, which is
+[`std-syntax-cache`](std-syntax-cache.md)'s and [`std-body-reuse`](std-body-reuse.md)'s.
 
 ## Open questions
 
