@@ -142,7 +142,8 @@ from the folded literal's text, so no second rounding happens in codegen.
 A constant whose printed value depends on the order the compiler folded, rounded and widened it.
 A binding whose numeric kind depends on which stores or instance pins reach it.
 A zero divisor refused in one spelling of a constant and accepted in another: the refusal reads the
-same evaluator as the fold.
+same evaluator as the fold. The same holds for a range's direction and zero step, which
+`checkRangeNeverRuns` reads through `cexConstI32At`.
 A literal whose member at a number union depends on the delivery position: a lone literal, a join
 tail and a `??` default each take the member `numLitDstTy` chooses for the value they hold.
 
@@ -152,6 +153,11 @@ Partial: literals and literal-spelled trees meet the invariant at every delivery
 the paths below, which still round or wrap a tree at the wrong width; one store does not join the
 width solve.
 
+- Two producers decide a range's constant bounds: `check_node_rules.vl:checkRangeNeverRuns` reads
+  `cexConstI32At`, while `check_range_var.vl:constRangeParts`, which types the loop variable and
+  drives unrolling, follows `const` declarations to literals on its own (`rvConstIs`), so
+  `0 until N + 0` is not a constant range to it. The step is for `constRangeParts` to read
+  `cexConstI32At` and for `rvConstIs` to be deleted.
 - A named constant's finite tree is folded as a double and rounded again at `f32`: the `f32`
   re-evaluation covers literal-spelled trees only, not a tree reached through a `const` name.
   A kept tree's read is a copy, but the fold sees the name, not the copy, so a sibling beside it
