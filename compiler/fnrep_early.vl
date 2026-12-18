@@ -73,7 +73,7 @@ import {
 } from "./emit_elab"
 import { crBodyReads } from "./check_capture_widen"
 import { cwEnclosingFnOf } from "./check_write_scan"
-import { identDeclOf } from "./symbols"
+import { identDeclOf, liveNodeNext } from "./symbols"
 import { fnrepParamTyOf, fnrepRepOf, gFnrepShadow } from "./fnrep_state"
 import { fnrepTyIsId } from "./fnrep_decided"
 import { instSlotOfKey } from "./inst_src"
@@ -601,9 +601,9 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
   return 0
 }
 
-// Writes each set a typed place carries: id where every class carrying it is decided id and no
-// reader has read it, else closure, with each class carrying a read set held external (r4-6.md,
-// one storage per set and the read guard).
+// Writes each set a typed place carries: id where every class carrying it is decided id, no
+// reader has read it and the record arms every call through it, else closure, with each class
+// carrying a read set held external (r4-6.md, one storage per set and the read guard).
 function earlyMarkCarried(pty: {[string]: i32}) {
   const idOf: {[i32]: boolean} = Map()
   const carOf: Map<i32, i32[]> = Map()
@@ -612,8 +612,9 @@ function earlyMarkCarried(pty: {[string]: i32}) {
     earlyCarry(idOf, carOf, p, t0)
   }
   for p, t in feSlotTy { earlyCarry(idOf, carOf, p, t) }
+  const unarmed = earlyUnarmedSets()
   for s, id in idOf {
-    const read = fnTagRepRead[s] ?? false
+    const read = (fnTagRepRead[s] ?? false) || (unarmed[s] ?? false)
     if id && read {
       for c in carOf.get(s) ?? [] { earlyHold(c) }
     }
@@ -622,9 +623,50 @@ function earlyMarkCarried(pty: {[string]: i32}) {
   return 0
 }
 
+// The sets some call through which the elaboration's record did not run at each member: their
+// arms are the record's, so such a set is held as a read one is.
+function earlyUnarmedSets(): {[i32]: boolean} {
+  const armedBy: {[i32]: i32[]} = Map()
+  for _k, vc in elabValCalls {
+    let j = 0
+    while j + 1 < vc.length {
+      const r = vc[j + 1]
+      if r >= 0 && r < ekDecl.length {
+        const a = armedBy[vc[j]] ?? []
+        a.push(elabSrcDecl(ekDecl[r]))
+        armedBy[vc[j]] = a
+      }
+      j = j + 2
+    }
+  }
+  const out: {[i32]: boolean} = Map()
+  let g = liveNodeNext(0)
+  while g < P.nodes.length {
+    const n = nodeAt(g)
+    if n is Call && n.callFn >= 0 {
+      const f = parenPeelIx(n.callFn)
+      const d = if nodeAt(f) is Ident { identDeclOf(f) } else { -1 }
+      const s = if d >= 0 && nodeAt(d) is FuncDecl { -1 } else { fnTagSetOfTy(nonNullTy(elabTplTyOf(f))) }
+      if s >= 0 {
+        const a = armedBy[g] ?? []
+        for m in fnTagMembers(s) {
+          if !i32ListHas(a, elabSrcDecl(m)) { out[s] = true }
+        }
+      }
+    }
+    g = liveNodeNext(g + 1)
+  }
+  return out
+}
+
 // Folds place `p`, typed `t0`, into `idOf`, its set staying id only while each carrier's class is
 // id, and its class into `carOf`.
-function earlyCarry(idOf: {[i32]: boolean}, carOf: Map<i32, i32[]>, p: i32, t0: i32) {
+function earlyCarry(
+  idOf: {[i32]: boolean},
+  carOf: Map<i32, i32[]>,
+  p: i32,
+  t0: i32,
+) {
   const t = if t0 >= 0 { nonNullTy(t0) } else { -1 }
   const s = if t >= 0 { elabFnSetTy[t] ?? -1 } else { -1 }
   if s < 0 { return 0 }
@@ -913,7 +955,9 @@ function earlyArmsCover(c: i32, k: i32, members: i32[]): i32 {
     let j = 0
     while j + 1 < vc.length {
       const r = vc[j + 1]
-      if vc[j] == c && r >= 0 && r < ekDecl.length { armed.push(elabSrcDecl(ekDecl[r])) }
+      if vc[j] == c && r >= 0 && r < ekDecl.length {
+        armed.push(elabSrcDecl(ekDecl[r]))
+      }
       j = j + 2
     }
   } else if s >= 0 {
