@@ -336,10 +336,7 @@ const k: i32 = 3000000000 // refused: constant 3000000000 overflows i32 — writ
 > it does not have. Java wraps here but wraps a decimal tree alike; Swift and JavaScript
 > compute in the float; Rust refuses an integer literal at a float.
 
-> Status: [E8.1](expressions.md#e8-1) gives a cast's operand no context, so a radix tree
-> under `as f32` computes at 32 bits (`(0xFFFFFFFF + 1) as f32` prints 0) and under `as f64` at 64 bits,
-> wrapping past `i64`; reading it as its value, as `0xFFFFFFFF as f32` reads a leaf, needs
-> [E8.1](expressions.md#e8-1) to list the radix exception (D19908); one beside a float operand is
+> Status: a radix constant tree beside a float operand is
 > rounded where the float does not hold its value, rather than refused (D19907); and one holding
 > `>>>` in a float context is not folded, so it is rounded at `f64` and refused as `i64` at `f32`
 > (D19928). The acceptance grid is `scripts/oracle/radix-float-grid.ts`.

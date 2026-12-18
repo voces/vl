@@ -517,8 +517,12 @@ integer type cannot fail.
 ([types.md §T2.1](types.md#t2-1), [§T2.2](types.md#t2-2)), and the cast converts that value. So
 `1.00000017881393432617187 as f32` rounds twice, to `f64` and then to `f32`, where the same
 literal at an `f32` destination rounds once from its exact value ([E9.1](#e9-1)). The one
-exception is a literal tree's `>>>` under `as%`, which acts at the target's width
-([E8.4](#e8-4)). The door is one-way: rounding once would change `f32bits(a)` below.
+exception is width: a cast gives an integer-literal tree its target's width, 64 bits under `i64`
+or `f64` and 32 bits under any other target, so `(0xFFFFFFFF + 1) as i64` is 4294967296 and
+`(0xFFFFFFFF + 1) as f32` is 0. Under a float target the width's float case is a lone radix
+literal, which is the value its digits spell, rounded once ([T2.3](types.md#t2-3)); under `as%` a
+tree's `>>>` acts at the target's width ([E8.4](#e8-4)). The door is one-way: rounding once would
+change `f32bits(a)` below, and computing a tree at 32 bits would change `print(w)`.
 
 ```vl
 import { f32bits } from "std:math"
@@ -527,11 +531,19 @@ const a = 1.00000017881393432617187 as f32
 const b: f32 = 1.00000017881393432617187
 print(f32bits(a)) // prints 1065353218
 print(f32bits(b)) // prints 1065353217
+const w = (0x7FFFFFFF + 1) as f64
+print(w) // prints 2147483648
+print((-0x1 >>> 10) as f64) // prints 18014398509481984
+print(0xFFFFFFFF as f32) // prints 4294967300
 ```
 
 > Why: `as` converts a value; it does not annotate a literal. If the target were the operand's
 > context, `300 as% u8` would make `300` an out-of-range `u8` literal, a check error, where it is a
-> conversion to 44, and one rule must hold for every cast.
+> conversion to 44, and one rule must hold for every cast. A tree's width is not a context: it
+> decides where the arithmetic wraps, not what type the literal is, and the target is the one width
+> the program names. Three rulings set it: `as i64` adopts a literal tree (D3043), a radix literal
+> under a float cast is its value (owner ruling 4.1), and a radix tree at `f64` computes at 64 bits
+> (owner ruling 4.2).
 
 <a id="e8-2"></a>**E8.2** The suffix chooses what a failed cast does: `as!` where a failure is a bug, `as?`
 where the code at the cast tests the result, and a bare `as` to hand the failure to the enclosing
