@@ -1241,6 +1241,11 @@ function equal(a: Val, b: Val): boolean {
 // A written key: a constant no declared key type reached takes its default.
 function litDefault1(v: Val): Val { return v instanceof Lit ? litDefault(v) : v; }
 
+// A key as a map or set stores it (T7.3): a bare float key's -0 as 0 and every NaN as one NaN.
+function storedKey(v: Val): Val {
+  return v instanceof Flt && (v.v === 0 || v.v !== v.v) ? new Flt(v.v === 0 ? 0 : NaN, v.w) : v;
+}
+
 function keyOf(v: Val): string {
   if (v instanceof Lit) v = litDefault(v);
   if (typeof v === "string") return "s" + v;
@@ -2309,7 +2314,7 @@ export class Interp {
       mv.m.clear();
       for (const [k, x] of es) {
         const ck = this.convert(k, r.key, env, depth + 1);
-        mv.m.set(keyOf(ck), [ck, this.convert(x, r.val, env, depth + 1)]);
+        mv.m.set(keyOf(ck), [mv.m.get(keyOf(ck))?.[0] ?? storedKey(ck), this.convert(x, r.val, env, depth + 1)]);
       }
       return mv;
     }
@@ -4275,7 +4280,7 @@ export class Interp {
         const k = this.eval(t.i, env, null);
         const key = keyOf(k);
         const old = o.m.get(key);
-        const kk = old ? old[0] : litDefault1(this.atElem(o, k, undefined, true));
+        const kk = old ? old[0] : storedKey(litDefault1(this.atElem(o, k, undefined, true)));
         const vv = this.atElem(o, v instanceof Lit && this.numUnionSlot(o) ? v : old ? adopt(old[1], v) : this.settleOne(o, this.pinLit(o, v)));
         this.wrote(o, new KV(kk, vv) as unknown as Val);
         o.m.set(key, [kk, vv]);
@@ -4573,7 +4578,7 @@ export class Interp {
         case "set": {
           const key = keyOf(a[0]);
           const old = o.m.get(key);
-          const k = old ? old[0] : litDefault1(this.atElem(o, a[0], undefined, true)), v = this.atElem(o, this.settleOne(o, this.pinLit(o, a[1])));
+          const k = old ? old[0] : storedKey(litDefault1(this.atElem(o, a[0], undefined, true))), v = this.atElem(o, this.settleOne(o, this.pinLit(o, a[1])));
           this.wrote(o, new KV(k, v) as unknown as Val);
           o.m.set(key, [k, v]);
           return VOID;
@@ -4591,7 +4596,7 @@ export class Interp {
         case "add": {
           const x = this.atElem(o, this.pinLit(o, a[0])), v = x instanceof Lit ? litDefault(x) : x;
           this.wrote(o, v);
-          o.m.set(keyOf(v), v);
+          if (!o.m.has(keyOf(v))) o.m.set(keyOf(v), storedKey(v));
           return VOID;
         }
         case "has": return o.m.has(keyOf(a[0]));
