@@ -7,7 +7,7 @@ import { SparseTable, sparseGet, sparseNew, sparseSet } from "./sparse_table"
 import { cloLiftCapN, cloLiftWrReset, cloLiftedFes } from "./ir_lift"
 import { reachFirstDeadAt } from "./emit_reach_first"
 import { instPinTysAt } from "./inst_ty"
-import { callOwnSigKeys, strsEq } from "./fnrep_call_keys"
+import { callOwnSigKeys } from "./fnrep_call_keys"
 import { arrowSortedIds } from "./check_arrow_facts"
 import { memCalleeAt } from "./check_cstr_rows"
 import { cwIxParent, cwIxReadCovered } from "./check_write_scan"
@@ -1650,11 +1650,9 @@ export function collectCloSigs() {
   // concrete lambda anywhere to intern the closure's `$fnsig`. The nullable dual of the
   // closure-arm union pass above: walk every TypeRef and intern the inner closure key, which
   // `unionArmSigKeyTy` normalizes to the call site's, at rep -1. Idempotent via `cloSigPosOfKey`.
-  const tyRefsNew: i32[] = []
   for ni in cloNodes {
     const nn = nodeAt(ni)
     if nn is TypeRef {
-      if nodeTyIsNulClosure(ni) || cloArrElemFuncTyOf(nodeTyIxOf(ni)) >= 0 { tyRefsNew.push(ni) }
       if nodeTyIsNulClosure(ni) {
         const nInnerTy = tyPeelNul(nodeTyIxOf(ni))
         // The key reads the result's rep, so a result map mints its value slot first.
@@ -1673,7 +1671,6 @@ export function collectCloSigs() {
       internCloSigOfTy(cloArrElemFuncTyOf(nodeTyIxOf(ni)))
     }
   }
-  if !i32sEq(tyRefsNew, oldTyRefs()) { return emitFail("ICE collectCloSigs T differs") }
   // The arena closure-sig walk, last so an already-interned sig keeps its slot: descend the
   // arena type of each annotation the union registration walk recorded (`cloSigWalkRoots`, the
   // safe root set rather than a blind `P.nodes` scan) and intern each reachable `TyFunc`'s
@@ -1721,7 +1718,6 @@ export function collectCloSigs() {
   // closure may be void or struct-returning, sigs the value ABI above excludes. Intern each
   // such field closure's extended key so the member-call site can `ref.cast` to the callee's
   // real functype. Only fires where the sig is not already value-eligible.
-  const objsNew: i32[] = []
   for ai in cloNodes {
     if reachFirstDeadAt(ai) { continue }
     const an = nodeAt(ai)
@@ -1733,7 +1729,6 @@ export function collectCloSigs() {
         if f is FieldInit {
           const ffe = fieldValueFeOf(f.fiValue)
           if ffe >= 0 {
-            objsNew.push(ai)
             if fnSigKeyOf(ffe) == "" { internCloSigKey(cloSigKeyExt(ffe)) }
           }
         }
@@ -1741,15 +1736,12 @@ export function collectCloSigs() {
       }
     }
   }
-  if !i32sEq(dedupAsc(objsNew), oldObjs()) { return emitFail("ICE collectCloSigs O differs") }
   // Each own signature a call is keyed at (FNREP), last, so every key above keeps its slot.
   for k in callOwnSigKeys() { internCloSigKey(k) }
   // Each call through a function value is at a closure signature in every frame its body is built
   // in, whether or not a closure of it is created where the collector looks: a set's member
   // converted to a closure at a call's signature is one (FNREP's rule decision).
-  const cks = closureCallSigKeys(cloNodes)
-  if !strsEq(cks, closureCallSigKeysOld()) { return emitFail("ICE collectCloSigs C differs") }
-  for k in cks { internCloSigKey(k) }
+  for k in closureCallSigKeys(cloNodes) { internCloSigKey(k) }
   return 0
 }
 
@@ -1778,87 +1770,6 @@ function closureCallSigKeys(cloNodes: i32[]): string[] {
         if k != "" { out.push(k) }
       }
     }
-  }
-  return out
-}
-
-function closureCallSigKeysOld(): string[] {
-  const out: string[] = []
-  const framesOf: {[i32]: i32[]} = Map()
-  for sx in fnStmts {
-    const d = elabSrcDecl(sx)
-    const fs = framesOf[d] ?? []
-    fs.push(sx)
-    framesOf[d] = fs
-  }
-  let ci = 0
-  while ci < P.nodes.length {
-    const c = nodeAt(ci)
-    if c is Call
-      && c.callFn >= 0
-      && !reachFirstDeadAt(ci)
-      && closureCallee(c.callFn) {
-      const up = elabEnclosingFn(ci)
-      const d = if up >= 0 { elabSrcDecl(up) } else { -1 }
-      const fs: i32[] = if d >= 0 { framesOf[d] ?? [] } else { [-1] }
-      for fx in fs {
-        const k = cloCallSigKey(ci, fx)
-        if k != "" { out.push(k) }
-      }
-    }
-    ci = ci + 1
-  }
-  return out
-}
-
-// The TypeRef nodes the old arena walk interned at.
-function oldTyRefs(): i32[] {
-  const out: i32[] = []
-  let ni = 0
-  while ni < P.nodes.length {
-    const nn = nodeAt(ni)
-    if nn is TypeRef {
-      if nodeTyIsNulClosure(ni) || cloArrElemFuncTyOf(nodeTyIxOf(ni)) >= 0 { out.push(ni) }
-    }
-    ni = ni + 1
-  }
-  return out
-}
-
-// The ObjLit nodes with a field closure the old arena walk interned at.
-function oldObjs(): i32[] {
-  const out: i32[] = []
-  let ai = 0
-  while ai < P.nodes.length {
-    const an = nodeAt(ai)
-    if !reachFirstDeadAt(ai) && an is ObjLit {
-      let hit = false
-      for fx in an.objFields {
-        const f = nodeAt(fx)
-        if f is FieldInit && fieldValueFeOf(f.fiValue) >= 0 { hit = true }
-      }
-      if hit { out.push(ai) }
-    }
-    ai = ai + 1
-  }
-  return out
-}
-
-function i32sEq(a: i32[], b: i32[]): boolean {
-  if a.length != b.length { return false }
-  let i = 0
-  while i < a.length {
-    if a[i] != b[i] { return false }
-    i = i + 1
-  }
-  return true
-}
-
-// `xs` ascending with repeats dropped; `xs` is already ascending.
-function dedupAsc(xs: i32[]): i32[] {
-  const out: i32[] = []
-  for x in xs {
-    if out.length == 0 || out[out.length - 1] != x { out.push(x) }
   }
   return out
 }
@@ -1913,18 +1824,23 @@ function cloHoldingNodes(): i32[] {
   return out
 }
 
-// The calls whose callee is an index node (found through the check's parent column), each call
-// the check noted at a named callee (`memCalleeAt`), and each copy of one, ascending.
+// The calls whose callee is an index node, each call the check noted at a named callee
+// (`memCalleeAt`), and each copy of one, ascending. A call is the index node's first call ancestor in
+// the check's parent column, so a rewrite that drops wrappers from the callee still finds it.
 function cloCalleeCalls(cloNodes: i32[]): i32[] {
   const m: {[i32]: i32} = Map()
   for x in cloNodes {
-    let p = if x < cwIxParent.length && cwIxReadCovered(x) { cwIxParent[x] } else { -1 }
-    while p >= 0 && p < P.nodes.length && nodeAt(p) is Paren {
-      p = if p < cwIxParent.length { cwIxParent[p] } else { -1 }
+    let p = if cwIxReadCovered(x) { cwIxParent[x] } else { -1 }
+    while cwIxReadCovered(p)
+      && !(nodeAt(p) is Call)
+      && !(nodeAt(p) is FuncDecl) {
+      p = cwIxParent[p]
     }
-    if p >= 0 && p < P.nodes.length {
+    if cwIxReadCovered(p) {
       const pc = nodeAt(p)
-      if pc is Call && pc.callFn >= 0 && unwrapParen(pc.callFn) == x { m[p] = 1 }
+      if pc is Call && pc.callFn >= 0 && unwrapParen(pc.callFn) == x {
+        m[p] = 1
+      }
     }
   }
   for x in memCalleeAt.keys() {
@@ -1935,10 +1851,7 @@ function cloCalleeCalls(cloNodes: i32[]): i32[] {
     if m.has(nodeSrcOf(c)) { m[c] = 1 }
   }
   const xs: i32[] = []
-  for k in m.keys() {
-    const c = nodeAt(k)
-    if c is Call && c.callFn >= 0 && closureCallee(c.callFn) { xs.push(k) }
-  }
+  for k in m.keys() { xs.push(k) }
   return arrowSortedIds(xs)
 }
 
