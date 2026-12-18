@@ -150,8 +150,10 @@ map-only rule beside a list rule would be two producers of one fact.
 - `compiler/ir_helper.vl:irKeyHelpFnCode` produces a value key's hash, probe, resize and
   SameValueZero helpers.
 - `compiler/ir_helper.vl:irStrHashFnCode` produces the string hash memo a string-keyed map reads.
-- `compiler/check_fit_rules.vl:deliveryFresh` produces whether a list delivery copies or views
-  (`copySafeAt`), and `compiler/ir_helper.vl:irViewRootFnCode` the list a view of any family reads
+- `compiler/check_fit_rules.vl:deliveryFresh` and `compiler/check_fit_rules.vl:sourceSettled`
+  produce the copy decision (`copySafeAt`: 1 copies, 2 views a settled source, 0 views), which
+  `compiler/wasmEmit.vl:emitScalarListConvert` reads to pick the maker and
+  `compiler/check_fit_rules.vl:scalarViewPairsSettled` to note a pair live, and `compiler/ir_helper.vl:irViewRootFnCode` the list a view of any family reads
   through; `compiler/wasmEmit.vl:identityOperandTail` reads the second for every `===` and `!==`.
 - **Readers** (consume it): the runtime helpers in `compiler/ir_helper.vl`
   (`compiler/ir_helper.vl:probeStr`, `compiler/ir_helper.vl:probeI32`,
@@ -176,8 +178,10 @@ settle steps and the nested check each evaluate that predicate, and the root's w
 A scalar view's `back` is a snapshot of `src` that whole reads (a walk, `join`) read; element and
 length reads read `src`. `__sv_sync_d__` refills it before each whole read, except for a view of
 a source nothing changes (`sourceSettled`, recorded in `copySafeAt` as 2): its snapshot is taken
-once and marked by capacity -3, and with no other view of that destination `sync` is the identity.
-So a snapshot is stale only where no handle can write its source.
+once and marked `VIEW_SETTLED_CAP`, which `sync` skips; with no live pair of that destination
+(`scalarViewLive`) `sync` is the identity. A write through any alias of the root (a view of a view,
+a parameter, a capture) sets its `covarValueWriteState`, so a snapshot is kept only where no handle
+can write its source.
 
 ## Entry points
 
@@ -236,11 +240,6 @@ and legacy writers still emit part of the map walk.
   loop body, or a function called again), and each run copies, so two views of one source compare
   unequal by `===`; removed when freshness also requires the delivery to run at most once per
   binding.
-
-- Whether a scalar view of a destination can go stale (`svLiveDst`) is set where the emitter
-  makes a maker call, so a maker first met in a body placed after the sync helpers (a thunk or a
-  tail helper) is refused rather than read stale; removed when liveness is read from the rendered
-  calls.
 
 - The view-or-copy decision is evaluated again by each reader (`scalarViewPairsSettled` at emit,
   `refListViewsSettle` at the end of the check, `nestedCopyFresh` during it, and the emitter's own
