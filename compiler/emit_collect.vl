@@ -7,7 +7,9 @@ import { SparseTable, sparseGet, sparseNew, sparseSet } from "./sparse_table"
 import { cloLiftCapN, cloLiftWrReset, cloLiftedFes } from "./ir_lift"
 import { reachFirstDeadAt } from "./emit_reach_first"
 import { instPinTysAt } from "./inst_ty"
-import { callOwnSigKeys, fnrepNotedCalls } from "./fnrep_call_keys"
+import { callOwnSigKeys } from "./fnrep_call_keys"
+import { cwIxParent, cwIxReadCovered } from "./check_write_scan"
+import { memCalleeAt } from "./check_cstr_rows"
 import { arrLitInstRowsSplit } from "./inst_lit_rows"
 import {
   PrimName,
@@ -15,6 +17,7 @@ import {
   nomNameOfTy,
   nomTyOfName,
   objTyRetyped,
+  tyClosedDeep,
   tyIsNulValueUnionBox,
   tyPathCycles,
   tyPathWith,
@@ -70,6 +73,7 @@ import {
   nodeTyArrayElemRepName,
   nodeTyBearsNull,
   nodeTyInstEnter,
+  nodeTyInstRecords,
   nodeTyIsLitUnionAlias,
   nodeTyIsNulClosure,
   nodeTyIsNulLitUnion,
@@ -1763,7 +1767,7 @@ function closureCallSigKeys(): string[] {
     fs.push(sx)
     framesOf[d] = fs
   }
-  const noted = fnrepNotedCalls()
+  const viaIdx = cloCalleeCalls()
   let ci = 0
   while ci < P.nodes.length {
     const c = nodeAt(ci)
@@ -1778,11 +1782,10 @@ function closureCallSigKeys(): string[] {
         const k = cloCallSigKey(ci, fx)
         if k != "" {
           out.push(k)
-          if !noted.has(ci) {
-            const cfTy = colAtOr(unwrapParen(c.callFn))
-            const tag = if cfTy >= 0 && repRowHoldsFn(cfTy) { " typed" } else { " untyped" }
-            const cl = if nodeSrcOf(ci) != ci { " clone" } else { "" }
-            emitFail("PROBE collectCloSigs C" + tag + cl)
+          if !viaIdx.has(ci) {
+            const cv = if cwIxReadCovered(ci) { " covered" } else { " uncovered" }
+            const cl = if nodeSrcOf(ci) >= 0 { " clone" } else { "" }
+            emitFail("PROBE collectCloSigs C" + cv + cl)
           }
         }
       }
@@ -1804,10 +1807,52 @@ function cloHoldingNodes(): i32[] {
   let i = 0
   while i < nodeTyIx.length {
     const t = nodeTyIx[i]
-    if t >= 0 && repRowHoldsFn(t) { out.push(i) }
+    if t >= 0 && cloMayHold(t) { out.push(i) }
     i = i + 1
   }
+  const recs = nodeTyInstRecords()
+  for x in recs.keys() {
+    const rs = recs[x] ?? []
+    let k = 1
+    let hit = false
+    while k < rs.length {
+      if rs[k] >= 0 && cloMayHold(rs[k]) { hit = true }
+      k = k + 2
+    }
+    const ct = colAtOr(x)
+    if hit && !(ct >= 0 && cloMayHold(ct)) { out.push(x) }
+  }
   return out
+}
+
+// The call each index node is the callee of, through the check's parent column.
+function cloCalleeCalls(): {[i32]: i32} {
+  const m: {[i32]: i32} = Map()
+  for x in cloHoldingNodes() {
+    let p = if x < cwIxParent.length && cwIxReadCovered(x) { cwIxParent[x] } else { -1 }
+    while p >= 0 && p < P.nodes.length && nodeAt(p) is Paren {
+      p = if p < cwIxParent.length { cwIxParent[p] } else { -1 }
+    }
+    if p >= 0 && p < P.nodes.length {
+      const pc = nodeAt(p)
+      if pc is Call && pc.callFn >= 0 && unwrapParen(pc.callFn) == x { m[p] = 1 }
+    }
+  }
+  for x in memCalleeAt.keys() {
+    const c = memCalleeAt[x] ?? -1
+    if c >= 0 { m[c] = 1 }
+  }
+  for c in nodeSrcCopiesList() {
+    const sc = nodeSrcOf(c)
+    if sc >= 0 && m.has(sc) { m[c] = 1 }
+  }
+  return m
+}
+
+// Whether a node settled at type `t` may hold a function: `t` holds one, or is still open (a type
+// variable or hole) and so may at an instance.
+function cloMayHold(t: i32): boolean {
+  return repRowHoldsFn(t) || !tyClosedDeep(t)
 }
 
 // Whether callee `cf` is a function value: a call result, an element or field read, or a name
