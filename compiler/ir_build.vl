@@ -22102,16 +22102,12 @@ function assignToGo(b: i32[], n: BinExpr, ix: i32) {
     // A parameter is written at its own variable, as a read of it reads it.
     const v = if lv >= 0 { lv } else if nodeAt(d) is Param { paramVarAt(w) } else { irBDeclVar(d) }
     if v < 0 { return skip("assignment coercion") }
-    // A fresh literal is built at the variable's row (`deliverFresh`).
-    const fv = deliverFresh(b, n.binRight, ib.irVars[v].vRep, ib.irVars[v].vTy)
-    const sv = fv ?? storeValue(b, n.binRight, ib.irVars[v].vRep, ix)
-    if ibMiss != "" { return 0 }
-    const src = irConvertStored(
+    const src = cellStored(
       b,
-      sv,
+      n.binRight,
       ib.irVars[v].vRep,
       ib.irVars[v].vTy,
-      n.binRight,
+      ix,
     )
     if ibMiss != "" { return 0 }
     irBNode(b, { asDst: v, asSrc: src }, -1, ibNoValue, ix)
@@ -22119,21 +22115,12 @@ function assignToGo(b: i32[], n: BinExpr, ix: i32) {
   }
   const g = globalIndexOfSid(sidOfNode(n.binLeft))
   if g < 0 || d < 0 { return skip("assignment target") }
-  // A fresh literal is built at the global's row, as at a local's (`deliverFresh`).
-  const fg = deliverFresh(
+  const src = cellStored(
     b,
     n.binRight,
     globalRep(g, d),
     repTyOf(globalRep(g, d)),
-  )
-  const val = fg ?? storeValue(b, n.binRight, globalRep(g, d), ix)
-  if ibMiss != "" { return 0 }
-  const src = irConvertStored(
-    b,
-    val,
-    globalRep(g, d),
-    repTyOf(globalRep(g, d)),
-    n.binRight,
+    ix,
   )
   if ibMiss != "" { return 0 }
   const gm = irGlobalWriteMiss(g, ibGlobalCtx())
@@ -22145,6 +22132,15 @@ function assignToGo(b: i32[], n: BinExpr, ix: i32) {
 // Assignment `at`'s value `x` at its cell's rep `rep`: delivered, or into a `null` cell, run for its
 // effect and then the bottom null at `at`, as legacy's `nulnone` store writes it
 // (`emitNulNoneForEffect`).
+// Value `x` written by `at` into a cell of rep `rep` at type `ty`, a local's or a global's: a fresh
+// literal built at the cell's row (`deliverFresh`), else the value delivered there, then converted
+// as the cell's storage owes. An initializer and an assignment store through this one conversion.
+function cellStored(b: i32[], x: i32, rep: i32, ty: i32, at: i32): Opnd {
+  const fv = deliverFresh(b, x, rep, ty)
+  const v = fv ?? storeValue(b, x, rep, at)
+  return irConvertStored(b, v, rep, ty, x)
+}
+
 function storeValue(b: i32[], x: i32, rep: i32, at: i32): Opnd {
   if repPrim(rep) != "null" { return deliver(b, x, rep, -1) }
   const e = nulNoneEffect(b, x, at, null)
@@ -26259,9 +26255,7 @@ function globalInit(b: i32[], gi: i32, gst: i32) {
   if dt >= 0 {
     const drep = globalRep(gi, gst)
     if drep < 0 { return skip("global initializer rep") }
-    const sv = storeValue(b, g.letInit, drep, gst)
-    if ibMiss != "" { return 0 }
-    const dv = irConvertStored(b, sv, drep, dt, g.letInit)
+    const dv = cellStored(b, g.letInit, drep, dt, gst)
     if ibMiss != "" { return 0 }
     const dm = irGlobalWriteMiss(gi, ibGlobalCtx())
     if dm != "" { return skip(dm) }
@@ -26718,7 +26712,7 @@ function cloInitDelivered(
   ix: i32,
   rep: i32,
 ): Opnd {
-  const v = deliverAt(b, ix, rep, scopeTyAt(gst, -1))
+  const v = cellStored(b, ix, rep, scopeTyAt(gst, -1), gst)
   if ibMiss == "" { globalNoteAt(gi, gst, rep) }
   return v
 }
