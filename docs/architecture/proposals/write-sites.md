@@ -110,8 +110,7 @@ None. It serves soundness clause 1 for two rules owned elsewhere:
   a call that may write the place included.
 - [T6.2](../../spec/records.md#t6-2): a list is a shared reference, so a `readonly` view of it sees
   every later write and is `===` to it ([E3.4](../../spec/expressions.md#e3-4)). A converting copy
-  may stand in for the view only when no other handle holds the list (`deliveryFresh`); one that
-  nothing writes is still copied today (collections, Status and gaps).
+  may stand in for the view only when no other handle holds the list (`deliveryFresh`).
 
 ## Open questions
 

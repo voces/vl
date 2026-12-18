@@ -2,7 +2,7 @@
 // elements, and the answer carried to a spilled read.
 // Does not import the checker.
 import { ArrayLit, FieldInit, ObjLit, P, nodeAt } from "./ast"
-import { covarRootFreshLocal, covarValueWriteState } from "./check_covar_write"
+import { covarRootFreshLocal } from "./check_covar_write"
 import { nodeTyIxOf } from "./check_node_tys"
 import { covarNonNullArms } from "./check_ty_relate"
 import {
@@ -15,7 +15,7 @@ import {
   tyAt,
   tyElemOf,
 } from "./check_types"
-import { cwKeyOfRoot, cwPeel } from "./check_write_scan"
+import { cwPeel } from "./check_write_scan"
 import { i32ListHas } from "./listutil"
 
 // The record element types delivered as a list of a union holding them from a source whose other
@@ -26,6 +26,9 @@ export let refViewDstTys: i32[] = []
 // The source expressions of those deliveries whose destination is `readonly`: a view serves them
 // whatever writes the source, since nothing writes through the view.
 export let refViewRoNodes: i32[] = []
+// Deliveries from a fresh `const`, three ints each (source node, record element, `readonly`
+// element or -1), whose view waits on the copy decision `refListViewsSettle` reads.
+export let refViewPending: i32[] = []
 
 // Record a record list delivered as a list of a boxed union from a root other than a fresh
 // `const` literal (`refViewSrcTys`): the emitter builds such a delivery as a view (D3041).
@@ -64,17 +67,14 @@ export function noteRefListView(srcExpr: i32, srcTy: i32, dstTy: i32) {
       if st is TyObj {
         if dt is TyUnion {
           if covarNonNullArms(dt.uMembers) < 2 { return 0 }
-          // A fresh `const` literal is copied only where nothing writes it (D3059).
+          // A fresh `const` waits on its copy decision (`refListViewsSettle`, D3059).
           if covarRootFreshLocal(srcExpr) {
-            if covarValueWriteState(cwKeyOfRoot(srcExpr)) == 0 { return 0 }
+            refViewPending.push(srcExpr)
+            refViewPending.push(se)
+            refViewPending.push(if d.aRead == 1 { de } else { -1 })
+            return 0
           }
-          if !i32ListHas(refViewSrcTys, se) { refViewSrcTys.push(se) }
-          if d.aRead == 1 && !i32ListHas(refViewRoNodes, srcExpr) {
-            refViewRoNodes.push(srcExpr)
-          }
-          if d.aRead == 1 && !i32ListHas(refViewDstTys, de) {
-            refViewDstTys.push(de)
-          }
+          refListViewTake(srcExpr, se, if d.aRead == 1 { de } else { -1 })
         }
       }
     }
@@ -126,7 +126,18 @@ export function refViewCarry(srcExpr: i32, read: i32) {
 }
 
 // Clears this module's tables (called from `initChecker`).
+// Record the delivery of `srcExpr`, a list of record `se`, as a view; `de` is the `readonly`
+// destination's element, -1 for a writable one.
+export function refListViewTake(srcExpr: i32, se: i32, de: i32) {
+  if !i32ListHas(refViewSrcTys, se) { refViewSrcTys.push(se) }
+  if de < 0 { return 0 }
+  if !i32ListHas(refViewRoNodes, srcExpr) { refViewRoNodes.push(srcExpr) }
+  if !i32ListHas(refViewDstTys, de) { refViewDstTys.push(de) }
+  return 0
+}
+
 export function refListViewReset() {
+  refViewPending = []
   refViewSrcTys = []
   refViewDstTys = []
   return refViewRoNodes = []

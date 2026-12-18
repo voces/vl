@@ -368,7 +368,6 @@ other view of it; a different list with equal elements is not.
 const ns: i32[] = [1, 2]
 const v: readonly f64[] = ns
 const w: readonly f64[] = ns
-ns[0] = 3
 const other: i32[] = [1, 2]
 print(v === ns) // prints true
 print(v === w) // prints true
@@ -381,9 +380,6 @@ print(v === other) // prints false
 > identity depend on the types a reference crossed, which [T8.4](functions.md#t8-4) rules out for functions. This fixes a
 > meaning a program can observe, so it cannot be reversed later without changing what such a
 > program prints.
-
-> Status: a list nothing writes, delivered at a wider scalar or record-union element, is copied
-> rather than viewed, so `===` finds it unequal to its source (D20044).
 
 ## <a id="e4"></a>E4. Logical operators
 

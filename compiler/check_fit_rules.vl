@@ -512,6 +512,7 @@ import {
   scalarViewPairs,
   scalarViewRoots,
 } from "./check_side_rows"
+import { refListViewTake, refViewPending } from "./check_ref_list_view"
 import {
   isvalCol,
   isvalEnd,
@@ -2264,8 +2265,8 @@ function tyIsListJoin(t: i32): boolean {
   }
 }
 
-// The values deliveries handed on, and the type each is handed on as, whose `copySafe` is asked
-// once the check is done: the write scan it reads is complete only then.
+// The values deliveries handed on, and the type each is handed on as, whose `deliveryFresh` is
+// asked once the check is done: the write scan it reads is complete only then.
 let copySafeAsked: i32[] = []
 let copySafeAskedTy: i32[] = []
 
@@ -2285,8 +2286,8 @@ export function copySafeAskedReset() {
   return 0
 }
 
-// Records `copySafe` where the emitter reads it: on each queued list, or part of a queued literal,
-// whose element its destination stores differently, or whose type is still open.
+// Records `deliveryFresh` where the emitter reads it: on each queued list, or part of a queued
+// literal, whose element its destination stores differently, or whose type is still open.
 export function copySafeRecordAll() {
   let i = 0
   while i < copySafeAsked.length && i < copySafeAskedTy.length {
@@ -2336,7 +2337,7 @@ function copySafeRecordAt(p: i32, dstTy: i32) {
   const a = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
   if a is TyVar || listTysElemDiffer(t, nonNulTyOf(listArmAt(t, d))) {
     if sparseGet(copySafeAt, p) < 0 {
-      sparseSet(copySafeAt, p, if copySafe(p) { 1 } else { 0 })
+      sparseSet(copySafeAt, p, if deliveryFresh(p) { 1 } else { 0 })
     }
   }
   return 0
@@ -7191,21 +7192,6 @@ function fnLocalFreshList(r: i32, fd: i32, seen: i32[]): boolean {
   return litBuildsFresh(init, seen)
 }
 
-// Whether a converting copy of list `x` can never go stale: nothing else holds any part of it
-// (`deliveryFresh`), or nothing writes its root, a `const` bound to a literal building every value
-// it holds, since a copy then reads what any handle reads. An inner list or record another binding
-// holds forfeits the second arm: the write state does not follow it (D16954).
-export function copySafe(x: i32): boolean {
-  if deliveryFresh(x) { return true }
-  const p = parenPeelIx(x)
-  if !covarRootFreshLocal(p) || covarValueWriteState(cwKeyOfRoot(p)) != 0 {
-    return false
-  }
-  const d = identDeclOf(p)
-  const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
-  return dn is LetDecl && litBuildsFresh(cwPeel(dn.letInit), [])
-}
-
 // Whether the list value `x` is one nothing else holds, so a converting copy of it at this
 // delivery cannot go stale: a literal building every value it holds, a fresh call, or a `const`
 // bound to such a literal and read nowhere but at `x`. Adoption's `recLitOnlyDeclOf` differs: it
@@ -9092,18 +9078,32 @@ function nestUnionArm(s: i32, d: i32): i32 {
 }
 
 // The scalar view pairs (`scalarViewPairs`) once each rooted delivery's is settled: noted when its
-// root is written or not a fresh local over the program the emitter lowers, which a store met
-// after the delivery can still make so (D18153).
+// root is written over the program the emitter lowers, which a store met after the delivery can
+// still make so (D18153), or another handle holds the list (`deliveryFresh`).
 export function scalarViewPairsSettled(): i32 {
   let i = 0
   while i + 2 < scalarViewRoots.length {
     const cx = scalarViewRoots[i]
-    if covarValueWriteState(cwKeyOfRoot(cx)) != 0 || !covarRootFreshLocal(cx) {
+    if covarValueWriteState(cwKeyOfRoot(cx)) != 0 || !deliveryFresh(cx) {
       noteScalarView(scalarViewRoots[i + 1], scalarViewRoots[i + 2])
     }
     i = i + 3
   }
   return scalarViewPairs
+}
+
+// The record-list deliveries from a fresh `const` (`refViewPending`) noted as views as the scalar
+// ones are: where a handle writes the root or another holds the list (D3041, D3059).
+export function refListViewsSettle() {
+  let i = 0
+  while i + 2 < refViewPending.length {
+    const cx = refViewPending[i]
+    if covarValueWriteState(cwKeyOfRoot(cx)) != 0 || !deliveryFresh(cx) {
+      refListViewTake(cx, refViewPending[i + 1], refViewPending[i + 2])
+    }
+    i = i + 3
+  }
+  return refViewPending = []
 }
 
 // Whether union member `m` is a list the union `dst` holds at a `readonly` list arm of wider
