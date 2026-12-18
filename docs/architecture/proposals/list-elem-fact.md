@@ -81,6 +81,16 @@ Acceptance risk, measured before it is built: deferring the default to the scope
 about 3,175 census cells from a check refusal to a check-clean emit refusal. The step re-runs that
 census on step 1's tree first and lands only if those cells do not move.
 
+Step 1b has two prerequisites, each a step of its own before it. (a) Deferred declaration typing: a
+declaration that takes its type from an element of an open row (`const z = if v.length > 0 { v[0] }
+else { 2 }`) waits and is typed once the row is pinned, `resolveOpenElemReads` extended to
+declarations; today it is refused at the declaration (`refuseOpenElemDecl`). (b) A close default that
+reaches function-return rows: an open `return []` row of a function whose caller only reads it is
+defaulted at the check's end, as a binding's row is. Measured without them, with the list arm of
+`defaultReadOnlyContainer` deleted and the close default over bindings only: 7 distilled classes
+that run today stop running (five `listelem_if_module_*` declarations, `ura_guard_h5` and
+`ura_guard_r4`), and 3,177 census cells move from a check refusal to an emit refusal.
+
 Step 2 (after step 1b names "none yet" as a real element type): the check-side answers move
 to invariant 3 and `compiler/check_operators.vl:settleListIsPins`, `compiler/check_types.vl:tyMintElem`
 with its minted-open table, `compiler/symbols.vl:listIsOpenOnly`,
