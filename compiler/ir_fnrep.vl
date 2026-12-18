@@ -362,6 +362,7 @@ import {
   tyClosedDeep,
   tyElemOf,
   tyHasHole,
+  tyIsMap,
   tyIsRecord,
   tyKeyMinted,
   tyShapeAgree,
@@ -546,6 +547,9 @@ let crMcAt: i32[] = []
 let tcCrPlace: i32[] = []
 let tcCrFe: i32[] = []
 let tcCrAt: i32[] = []
+// Each unit whose set-id conversion holds a conversion entry's index, which the entries' reset
+// (`irFnrepConvNote`) leaves stale until the unit is built again.
+let tcConvUnits: {[i32]: boolean} = Map()
 // The first creation at each creation site (`convKey` of its slot and source node).
 let crSiteFirst: {[i64]: i32} = Map()
 // Container slots at a rep that is not a closure (a tagged id's bare `i32`): every list, map or
@@ -678,6 +682,7 @@ export function irFnrepReset() {
   tcCrPlace = []
   tcCrFe = []
   tcCrAt = []
+  tcConvUnits = Map()
   crSiteFirst = Map()
   sharedSlot = Map()
   instOrigOf = Map()
@@ -2004,14 +2009,15 @@ function mapFilterMoves(
 function tagCloCreations(fnPos: i32, f: IrFn, dst: i32, r: RTagClo) {
   flowVO(fnPos, f, dst, r.tcV)
   const dP = varPlace(fnPos, f, dst)
+  for j0 in r.tcConv {
+    if j0 >= 0 && fnPos >= 0 { tcConvUnits[fnPos] = true }
+  }
   let i = 0
   while i < r.tcFes.length {
     const fe = r.tcFes[i]
-    const j = if i < r.tcConv.length { r.tcConv[i] } else { -1 }
     if dP >= 0
       && r.tcAt >= 0
       && fe >= 0
-      && j < 0
       && captureNamesOf(fe).length == 0
       && fnEnvIdxOf(fe) < 0 {
       tcCrPlace.push(dP)
@@ -7598,6 +7604,11 @@ function bundleRow(
 // entry of the member's unit at the key (`keyUnitOf`), else its own.
 export function irFnrepConvNote() {
   fnrepConvsReset()
+  const inFlip: {[i32]: boolean} = Map()
+  for u0 in flipUnits { inFlip[u0] = true }
+  for u, _x in tcConvUnits {
+    if !(inFlip[u] ?? false) { flipUnits.push(u) }
+  }
   vcField = Map()
   vcFieldK = Map()
   vcFieldSig = Map()
@@ -7623,28 +7634,39 @@ export function irFnrepConvNote() {
     if placeKind[pe] == "e" { elemOf[find(pe)] = true }
     pe = pe + 1
   }
+  // Whether class `r` is served at its call keys: decided a closure, or held at today's storage.
+  const served = (r: i32): boolean => {
+    const di = if met[r] ?? false { -1 } else { decAt[r] ?? -1 }
+    const w = whyAt[r] ?? ""
+    // A held class keeps today's storage, a closure at a closure creation.
+    const held = w.slice(0, 5) == "held-"
+    // A class the decision left undecided keeps today's storage too, and so does a class with a
+    // list element place held ahead of any rep (`held-inst`, `held-declined`): its list
+    // stores each member at the list's element type, entries included.
+    const early = held && (elemOf[r] ?? false)
+    const kept = di < 0 && (w == "" || early) && !(met[r] ?? false)
+    return !(unseen[r] ?? false) && (kept || di >= 0 && (decKind[di] == "closure" || held))
+  }
   const byClass: {[i32]: i32[]} = Map()
   let c = 0
   while c < crPlace.length {
     if crPlace[c] >= 0 && crSlot[c] >= 0 && crMcAt[c] >= 0 {
       const r = find(crPlace[c])
-      const di = if met[r] ?? false { -1 } else { decAt[r] ?? -1 }
-      const w = whyAt[r] ?? ""
-      // A held class keeps today's storage, a closure at a closure creation.
-      const held = w.slice(0, 5) == "held-"
-      // A class the decision left undecided keeps today's storage too, and so does a class with a
-      // list element place held ahead of any rep (`held-inst`, `held-declined`): its list
-      // stores each member at the list's element type, entries included.
-      const early = held && (elemOf[r] ?? false)
-      const kept = di < 0 && (w == "" || early) && !(met[r] ?? false)
-      if !(unseen[r] ?? false)
-        && (kept || di >= 0 && (decKind[di] == "closure" || held)) {
+      if served(r) {
         const cs = byClass[r] ?? []
         cs.push(c)
         byClass[r] = cs
       }
     }
     c = c + 1
+  }
+  // A class whose closures are all made by a set id's conversion (`tagCloCreations`) is served at
+  // those sites, as a class with creations is.
+  let tq = 0
+  while tq < tcCrPlace.length {
+    const r = find(tcCrPlace[tq])
+    if !byClass.has(r) && served(r) { byClass[r] = [] }
+    tq = tq + 1
   }
   const conv: {[i64]: boolean} = Map()
   const miss: {[i64]: boolean} = Map()
@@ -7724,6 +7746,22 @@ export function irFnrepConvNote() {
   for r, ks in keysOf {
     if bad[r] ?? false { continue }
     const ts = tysOf[r] ?? []
+    // A split crossing site keeps no bundle, so a class needing an entry there is not served.
+    let ts1 = 0
+    while !(bad[r] ?? false) && ts1 < tcCrPlace.length {
+      if find(tcCrPlace[ts1]) == r && (tcSplit[convKey(tcCrFe[ts1], tcCrAt[ts1])] ?? false) {
+        if rowHasEntry(tcRow(ts1, ks, ts)) { bad[r] = true }
+      }
+      ts1 = ts1 + 1
+    }
+    // A class only conversions make is not served where a key carries a map or set: the member's
+    // map storage is its place's, which an entry built at the key's type does not read.
+    if (byClass[r] ?? []).length == 0 {
+      for kt in ts {
+        if sigCarriesMap(kt) { bad[r] = true }
+      }
+    }
+    if bad[r] ?? false { continue }
     const rows: i32[][] = []
     let any = false
     for c2 in byClass[r] ?? [] {
@@ -7773,6 +7811,13 @@ export function irFnrepConvNote() {
       }
       wm = wm + 1
     }
+    let tw = 0
+    while !any && tw < tcCrPlace.length {
+      if find(tcCrPlace[tw]) == r && !(tcSplit[convKey(tcCrFe[tw], tcCrAt[tw])] ?? false) {
+        any = rowHasEntry(tcRow(tw, ks, ts))
+      }
+      tw = tw + 1
+    }
     // A class every creation of which stores its own entry at every key needs no fields.
     if !any { continue }
     if fnrepBundleTy(ks.length) < 0 {
@@ -7790,9 +7835,7 @@ export function irFnrepConvNote() {
       const fe = tcCrFe[tc]
       const site = convKey(fe, tcCrAt[tc])
       if find(tcCrPlace[tc]) == r && !(tcSplit[site] ?? false) {
-        const d = memberOfSlot(fe)
-        const own = memberOwnTyIn(d, tcCrPlace[tc], fe)
-        fnrepBundleSet(fe, tcCrAt[tc], bundleRow(d, false, fe, own, ks, ts))
+        fnrepBundleSet(fe, tcCrAt[tc], tcRow(tc, ks, ts))
       }
       tc = tc + 1
     }
@@ -7840,6 +7883,31 @@ export function irFnrepConvNote() {
   }
   convRefuse(byClass, conv, miss)
   return 0
+}
+
+// The entries set-id conversion site `tc` stores at keys `ks` typed `ts`.
+function tcRow(tc: i32, ks: string[], ts: i32[]): i32[] {
+  const fe = tcCrFe[tc]
+  const d = memberOfSlot(fe)
+  return bundleRow(d, false, fe, memberOwnTyIn(d, tcCrPlace[tc], fe), ks, ts)
+}
+
+// Whether bundle row `js` holds an entry.
+function rowHasEntry(js: i32[]): boolean {
+  for j in js {
+    if j >= 0 { return true }
+  }
+  return false
+}
+
+// Whether function type `t` takes or returns a map or set.
+function sigCarriesMap(t: i32): boolean {
+  const f = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+  if !(f is TyFunc) { return false }
+  for p in f.fnParamTypes {
+    if tyIsMap(p) { return true }
+  }
+  return tyIsMap(f.fnRet)
 }
 
 // Whether walked unit `fe`'s built parameters are all closed types.
