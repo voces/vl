@@ -61,7 +61,13 @@ source ─► lexer ─► parser ─► node arena ─► checker ────�
   (`compiler/bind.vl`), ahead of checking, writes every identifier's declaration, module bindings
   first so a forward function resolves; nothing else resolves a name, because resolving through the
   checker's scope stack as it walks would be a second, late producer of the same fact. An identifier
-  minted after binding takes its declaration from its source, never from its name.
+  minted after binding takes its declaration from its source, never from its name. Emit's shadow
+  respell (`shadowRespell`), which exists because a capture is asked by name within a frame, reads
+  the binder's shadow rows (`declShadowOf`): it respells within a function holding a closure only
+  when a binding the function binds or the closure reads hides another. It decides no binding of
+  its own; a closure reading one name at two bindings, or at none, also respells, as a safety net.
+  A rebinding in a sibling block hides nothing, so it is not respelled: captures resolve by
+  binding there.
 - **Checker** (`compiler/check*.vl`) types every node, infers un-annotated parameters
   ([`hole-infer`](hole-infer/README.md)), decides instances ([`inst`](inst/README.md)), and owns
   every design refusal ([`refusals`](refusals.md)).
@@ -183,8 +189,7 @@ program compiled by the previous seed.
   `VL_NO_HOST_IMPORTS=1`, under which the import section refuses itself when it would write any
   entry (`emitImportSection`, so no reservation escapes the check), naming the first construct the
   demand record (`compiler/host_demand.vl`) saw demand one and where it is written. This prevents
-  by construction a seed that cannot load for an import it declares. String interpolation is
-  refused before a build too (lint `compiler-no-interpolation`).
+  by construction a seed that cannot load for an import it declares.
 - **Cost and size** are gated (`scripts/self-compile-time.sh`, `scripts/seed-size.vl`). A cost
   regression appears one bootstrap step late. A seed is sized only at its fixpoint, since one
   refresh off a stale seed measures the previous compiler.

@@ -207,6 +207,7 @@ import {
   irUtf8EncFnCode,
   irViewGetFnCode,
   irViewLenFnCode,
+  irViewRootFnCode,
   irViewSyncFnCode,
   mapValKeyListOf,
 } from "./ir_helper"
@@ -654,6 +655,7 @@ import {
   gHelpUtf8CpLen,
   gHelpUtf8Dec,
   gHelpUtf8Enc,
+  gHelpViewRoot,
   gImportMemory,
   gImports,
   gInitAny,
@@ -3172,6 +3174,33 @@ function nvPlaceHelpers(codePayload: ByteRope) {
   return 0
 }
 
+// `__view_root__`'s functype: `(eqref) -> eqref`.
+function viewRootFuncType() {
+  wU8(96) // 0x60 func
+  wULEB(1)
+  wU8(99) // 0x63 (ref null eq)
+  wSLEB(-19)
+  wULEB(1)
+  wU8(99)
+  wSLEB(-19)
+  return 0
+}
+
+// Every view row of every family, the rows `__view_root__` reads through.
+function viewRootRows(): ViewRow[] {
+  const out: ViewRow[] = []
+  let d = 0
+  while d < 2 {
+    if svDstOn(d) {
+      for r in svRows(d) { out.push(r) }
+    }
+    d = d + 1
+  }
+  for r in rvRows() { out.push(r) }
+  for p in nvPairs { out.push(nvRow(p)) }
+  return out
+}
+
 // Open a nested view's destination wrapper, at ref-list row `slot`, as a type a view may subtype.
 function nvOpenParent(slot: i32) {
   if nvDstIdx(slot) < 0 { return 0 }
@@ -3234,6 +3263,7 @@ function nameMapCount(n: i32): i32 {
   count = count + svHelperCount()
   count = count + rvHelperCount()
   count = count + nvPairs.length + 3 * nvDsts.length
+  if gHelpViewRoot >= 0 { count = count + 1 }
   if gHelpAsFail >= 0 { count = count + 1 }
   if gHelpStrFromBytes >= 0 { count = count + 1 }
   if gHelpStrFill >= 0 { count = count + 1 }
@@ -3359,6 +3389,10 @@ function nameHelpers() {
   svHelperNames()
   rvHelperNames()
   nvHelperNames()
+  if gHelpViewRoot >= 0 {
+    wULEB(gHelpViewRoot)
+    wName("__view_root__")
+  }
   if gHelpAsFail >= 0 {
     wULEB(gHelpAsFail)
     wName("__as_fail__")
@@ -4198,6 +4232,12 @@ function assignSharedHelperIndices(helpBase: i32) {
   // The nested list views (D16950), after them: a maker per pair, then a sync, element and length
   // helper per destination row. They follow the scalar views, whose makers they call.
   nHelpers = nHelpers + nvReserve(helpBase + nHelpers)
+  // The view root, after every view family.
+  gHelpViewRoot = -1
+  if svDstOn(0) || svDstOn(1) || gHelpRvSync >= 0 || nvDsts.length > 0 {
+    gHelpViewRoot = helpBase + nHelpers
+    nHelpers = nHelpers + 1
+  }
   // The `as!` reason (SP-056), after them.
   gHelpAsFail = -1
   if gNeedsAsFail {
@@ -7030,6 +7070,7 @@ function tsEmitHelperFuncTypes() {
   svHelperFuncTypes()
   rvHelperFuncTypes()
   nvHelperFuncTypes()
+  if gHelpViewRoot >= 0 { viewRootFuncType() }
   if gHelpAsFail >= 0 {
     helpFuncType("iii", "") // __as_fail__: (file, line, col << 3 | domain row) -> ()
   }
@@ -8553,6 +8594,14 @@ function buildCodePayload(
   svPlaceHelpers(codePayload)
   rvPlaceHelpers(codePayload)
   nvPlaceHelpers(codePayload)
+  if gHelpViewRoot >= 0 {
+    const rows = emitFnSpanStart.length
+    const entry: u8[] = []
+    if irViewRootFnCode(entry, viewRootRows(), "__view_root__") < 0 {
+      return -1
+    }
+    placeCodeEntry(codePayload, entry, rows, -1, -1, 3, "__view_root__")
+  }
   if gHelpAsFail >= 0 {
     const rows = emitFnSpanStart.length
     const entry: u8[] = []

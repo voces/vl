@@ -11,6 +11,7 @@ import {
   ArrayLit,
   BinExpr,
   Block,
+  Ident,
   IfStmt,
   Index,
   ObjLit,
@@ -18,7 +19,14 @@ import {
   Unary,
   nodeAt,
 } from "./ast"
-import { TyArray, tyAt, tyElemOpen } from "./check_types"
+import {
+  TyArray,
+  tyAt,
+  tyElemOf,
+  tyElemOpen,
+  tyHasInferHole,
+} from "./check_types"
+import { arrElemValueTy } from "./tyquery"
 import { parenPeelIx } from "./check_places"
 import { crRows } from "./check_capture_rows"
 import { nodeTyIxOf } from "./check_node_tys"
@@ -85,6 +93,18 @@ export function asgOpenElemRowOf(tgtIx: i32) {
 export let oerNodes: i32[] = []
 let oerSeen: {[i32]: boolean} = Map()
 let oerPend: {[i32]: boolean} = Map()
+// By declaration node, the initialiser a binding typed from an open element waits on; by read
+// node, the declaration a read of such a binding waits on. Both resolved with `oerNodes`.
+export let oerDeclInit: {[i32]: i32} = Map()
+export let oerIdentOf: {[i32]: i32} = Map()
+// By such a declaration, the list its initialiser reads, quoted, for the refusal's message.
+export let oerDeclList: {[i32]: string} = Map()
+// By such a declaration, what its initialiser answered: an element's hole, which its reads hand on.
+export let oerDeclTy: {[i32]: i32} = Map()
+// The reads of such a binding a consumer that waits on an open element asked about.
+export let oerIdentClaimed: {[i32]: boolean} = Map()
+// Of those, the reads `print` takes, judged against its domain once typed.
+export let oerIdentPrinted: {[i32]: boolean} = Map()
 // By store node, the place type a store of such a value is graded against once it is pinned.
 export let oerAsgDst: {[i32]: i32} = Map()
 
@@ -92,6 +112,11 @@ export let oerAsgDst: {[i32]: i32} = Map()
 export function oerIsOpenRead(ix: i32): boolean {
   if ix < 0 { return false }
   const e = nodeAt(ix)
+  if e is Ident {
+    if !oerIdentOf.has(ix) { return false }
+    oerIdentClaimed[ix] = true
+    return true
+  }
   if !(e is Index) { return false }
   const at = nodeTyIxOf(e.idxArr)
   if at < 0 { return false }
@@ -112,6 +137,36 @@ export function oerIsPending(ix: i32): boolean {
 // an open-element read no statement has decided yet.
 export function oerDeclWaits(ix: i32, ty: i32): boolean {
   return ty < 0 && oerIsPending(ix)
+}
+
+// Whether a declaration of kind `kw` initialised from `ix`, checked to `ty`, waits for the element
+// pin: a `const` of a read of an open element, which each read of the name then waits on.
+export function oerDeclDefers(kw: string, ix: i32, ty: i32): boolean {
+  return kw == "const" && oerDeclWaits(ix, ty)
+}
+
+// The type of the binding declared at `d` once its initialiser's is decided, else -1: the one
+// derivation both a read after the pin and the close take.
+export function oerBindingTy(d: i32): i32 {
+  const init = oerDeclInit[d] ?? -1
+  if init < 0 { return -1 }
+  const t = oerDeclPinnedTy(init)
+  if t >= 0 { return t }
+  const u = nodeTyIxOf(parenPeelIx(init))
+  return if u >= 0 && !tyHasInferHole(u) { u } else { -1 }
+}
+
+// The type read `ix` of a binding waiting on the element read `init` answers now: the element's,
+// once pinned, else -1.
+export function oerDeclPinnedTy(init: i32): i32 {
+  if init < 0 { return -1 }
+  const e = nodeAt(parenPeelIx(init))
+  if !(e is Index) { return -1 }
+  const at = nodeTyIxOf(e.idxArr)
+  if at < 0 { return -1 }
+  const t = tyAt(at)
+  if t is TyArray && !tyElemOpen(t) { return arrElemValueTy(tyElemOf(t)) }
+  return -1
 }
 
 // The expression a valued `if` arm hands its join: a block arm's last statement, else the arm.
@@ -222,6 +277,12 @@ export function asgRowsReset() {
   oerNodes = []
   oerSeen = Map()
   oerPend = Map()
+  oerDeclInit = Map()
+  oerIdentOf = Map()
+  oerDeclList = Map()
+  oerDeclTy = Map()
+  oerIdentClaimed = Map()
+  oerIdentPrinted = Map()
   oerAsgDst = Map()
   oerIfTails = Map()
   bgSrcStack = []

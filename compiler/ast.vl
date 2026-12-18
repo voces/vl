@@ -81,17 +81,15 @@ export type LetDecl = { // let/const x: T = e
   pos: i32,
 }
 // A parameter `a: i32`, with `parDefault` the default expression's arena index (-1 for none).
-// `parOpt` is 1 for `a?: i32`, sugar for `a: i32 | null = null`; `parRest` is 1 for the rest
-// parameter `...xs: T[]`, whose `parType` is the list the trailing arguments pack into. Both
-// are surface markers the printer reads; downstream reads `parType` and `parDefault`.
+// `parRest` is 1 for the rest parameter `...xs: T[]`, whose `parType` is the list the trailing
+// arguments pack into. `a?: i32` lowers to this record (`OptParam`).
 export type Param = {
   parName: string,
   parType: i32,
   parDefault: i32,
-  parOpt: i32,
   parRest: i32,
   pos: i32,
-} // a: i32,  a: i32 = 0,  a?: i32,  ...xs: i32[]
+} // a: i32,  a: i32 = 0,  ...xs: i32[]
 export type TypeRef = { tyName: string, pos: i32 } // i32 (annotation)
 export type FuncDecl = {                           // function f<T?>(..): T {..}
   fnName: string,
@@ -317,6 +315,9 @@ export type ForPat = {
   fpLabel: string,
   pos: i32,
 }
+// `opName?: T` (functions.md T8.2): its slot is the `Param` of `opName: T | null = null`, the slot
+// before it that `null`. `opType` is the `T | null` annotation, its span `T`'s.
+export type OptParam = { opName: string, opType: i32, pos: i32 }
 export type Syn = CompoundAssign
   | PreIncr
   | PostIncr
@@ -328,6 +329,7 @@ export type Syn = CompoundAssign
   | ForPat
   | BreakVal
   | ExprBody
+  | OptParam
 
 // The unified node type. Declared after its members, since a union alias cannot
 // forward-reference. Discriminated with `is`.
@@ -708,7 +710,7 @@ export function synPush(s: Syn, pos: i32): i32 {
 // How many slots before its own `s`'s lowering fills: the children today's desugaring creates.
 export function synReserveOf(s: Syn): i32 {
   match s {
-    CompoundAssign => {
+    CompoundAssign | OptParam => {
       return 1
     }
     PreIncr => {
@@ -808,10 +810,32 @@ function synKids(n: ErrExpr): i32[] {
     out.push(s.bvValue)
   } else if s is ExprBody {
     out.push(s.ebExpr)
+  } else if s is OptParam {
+    out.push(s.opType)
   } else if s is TypePat {
     // none written: `tpScrut` is the match's own scrutinee child
   }
   return out
+}
+
+// The `Param` an `OptParam` at slot `ix` lowers to.
+export function optParamRecord(s: OptParam, ix: i32): Param {
+  return {
+    parName: s.opName,
+    parType: s.opType,
+    parDefault: ix - 1,
+    parRest: 0,
+    pos: s.pos,
+  }
+}
+
+// The parameter at `ix`, an `a?: T` placeholder read as its lowering: a parse-time check's view.
+export function paramAt(ix: i32): Param | null {
+  const n = P.nodes[ix]
+  if n is Param { return n }
+  const s = synAt(ix)
+  if s is OptParam { return optParamRecord(s, ix) }
+  return null
 }
 
 // Write a lowered record into a placeholder slot during the parse entry, before any reader.
@@ -3938,19 +3962,11 @@ export function letRecord(
   return { letKw: kw, letName: name, letType: ty, letInit: init, pos: pos }
 }
 
-export function mkParam(
-  name: string,
-  ty: i32,
-  dflt: i32,
-  opt: i32,
-  rest: i32,
-  pos: i32,
-) {
+export function mkParam(name: string, ty: i32, dflt: i32, rest: i32, pos: i32) {
   const n: Node = {
     parName: name,
     parType: ty,
     parDefault: dflt,
-    parOpt: opt,
     parRest: rest,
     pos: pos,
   }

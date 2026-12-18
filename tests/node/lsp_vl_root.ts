@@ -137,7 +137,7 @@ test("vlRoot: the NEAREST checkout root wins over an outer one", async () => {
 // `lintPathFor`'s answer for a fake project's own `src/compiler/x.vl` fed into the
 // same lint the editor calls on every keystroke — proving the WHOLE pipeline, not
 // just the path computation in isolation.
-test("vlRoot + wasmChecker.lint: an unrelated project's own compiler/ gets prefer-interpolation, never compiler-no-interpolation", { skip: !ENABLED }, async () => {
+test("vlRoot + wasmChecker.lint: an unrelated project's own compiler/ gets prefer-interpolation", { skip: !ENABLED }, async () => {
     const dir = await mkdtemp(join(tmpdir(), "vl_root_e2e_fake_game_"));
     resetVlRootCache();
     await mkdir(`${dir}/src/compiler`, { recursive: true });
@@ -152,10 +152,6 @@ test("vlRoot + wasmChecker.lint: an unrelated project's own compiler/ gets prefe
     }
     const checker = loadWasmChecker(COMPILER, () => {})!;
     const diags = checker.lint(source, path);
-    const forbidden = diags.filter((d) => d.code === "compiler-no-interpolation");
-    if (forbidden.length !== 0) {
-      throw new Error(`compiler-no-interpolation fired outside any VL checkout: ${JSON.stringify(forbidden)}`);
-    }
     const interp = diags.filter((d) => d.code === "prefer-interpolation");
     if (interp.length !== 1) {
       throw new Error(`want one prefer-interpolation finding (the \`+\` chain), got ${JSON.stringify(interp)}`);

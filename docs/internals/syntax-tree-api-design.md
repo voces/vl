@@ -116,8 +116,7 @@ meaning none (`compiler/ast.vl`). Five properties of that arena decide the desig
   `nodeToks[i]`, its *last* token. `nodeEndOf` joins the two into an end offset. There is
   no start-token table.
 * **The arena is partly desugared.** `a += b` is a `BinExpr` carrying a `binCompound`
-  marker. A backtick template is the `+` chain it desugared to, with `binTpl` set. `a?: T`
-  sets `parOpt`. These markers already exist because `vl fmt` needs the surface back.
+  marker. A backtick template is the `+` chain it desugared to, with `binTpl` set. These markers already exist because `vl fmt` needs the surface back.
 * **Types are strings.** An annotation is a synthetic name, and the formatter recovers type
   syntax verbatim from spans. A separate type-syntax stack (`tsMk` / `setAnnTs`) exists for
   annotations.
