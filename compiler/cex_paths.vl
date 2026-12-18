@@ -21,6 +21,8 @@ import {
   cexApplyUn,
   cexEvalAt,
   cexFoldedShiftOf,
+  shruByValueSet,
+  shruCarrier32At,
 } from "./check_num_lit_state"
 import {
   cexCountBelow,
@@ -33,13 +35,16 @@ import { TY_F32, TY_F64, TY_I32, TY_I64, tyToStr } from "./check_types"
 import {
   Cex,
   cexAdd,
+  cexAtRadixValue,
   cexError,
   cexFitsSigned,
   cexLexeme,
   cexNotConst,
   cexOfLexeme,
   cexOk,
+  cexRadixValueBits,
   cexShift,
+  cexShrUCarrier,
 } from "./const_exact"
 import { tErr } from "./check_relate_core"
 import { bigBitLen } from "./emit_bignum"
@@ -176,11 +181,13 @@ function cpAdd(p: CexPaths, v: Cex) {
 // This compile's answers of `cexPathsAt`, and the nodes over a value join.
 let cpMemo: {[i32]: CexPaths} = Map()
 let cpOverJoin: {[i32]: boolean} = Map()
+let cpNeedMemo: {[i32]: i32} = Map()
 
 // Drop this compile's node-keyed tables; the driver calls it wherever the arena resets.
 export function cexPathsReset() {
   cpMemo = Map()
   cpOverJoin = Map()
+  cpNeedMemo = Map()
   return 0
 }
 
@@ -191,11 +198,13 @@ export function cexPathsOverJoin(ix: i32): boolean {
 
 // The paths of the literal tree at `ix`, a join yielding its tails' and an operator its operands'
 // combined pairwise (E9.1).
+// A value context (`cexAtRadixValue`) reads radix leaves and `>>>` differently, so it keys the memo.
 export function cexPathsAt(ix: i32, depth: i32): CexPaths {
-  const known = cpMemo[ix]
+  const key = ix * 3 + cexRadixValueBits() / 32
+  const known = cpMemo[key]
   if known != null { return known }
   const out = cpPathsOf(ix, depth)
-  if ix >= 0 { cpMemo[ix] = out }
+  if ix >= 0 { cpMemo[key] = out }
   return out
 }
 
@@ -345,7 +354,7 @@ function cpBinary(
     const out = cpNoPaths()
     for a in l.cpVals {
       for b in r.cpVals {
-        const v = cexApplyBin(e, ix, a, b, depth)
+        const v = cpApply(e, ix, a, b, depth)
         if !cexOk(v) { return cpFail(v) }
         cpAdd(out, v)
       }
@@ -381,7 +390,7 @@ function cpBinary(
     let hi = CEX_ZERO_PATHS
     for a in cpCorners(l) {
       for b in cpCorners(r) {
-        const v = cexApplyBin(e, ix, a, b, depth)
+        const v = cpApply(e, ix, a, b, depth)
         if !cexOk(v) { return cpFail(v) }
         if first || cexCmp(v, lo) < 0 { lo = v }
         if first || cexCmp(v, hi) > 0 { hi = v }
@@ -402,6 +411,21 @@ function cpBinary(
 }
 
 // A sound hull for `%`, `&`, `|`, `^` and `>>>` over bounds; its bounds are not attained.
+// `a op b` on one path. Outside a value context `>>>` acts at its left value's width (T2.1), 32
+// bits where `i32` holds it, as the operator's own typing would.
+function cpApply(e: BinExpr, ix: i32, a: Cex, b: Cex, depth: i32): Cex {
+  if e.binOp != ">>>" || cexRadixValueBits() != 0 || shruCarrier32At(ix) {
+    return cexApplyBin(e, ix, a, b, depth)
+  }
+  return cexShrUCarrier(a, b, if cpNarrow(a) { 32 } else { 64 })
+}
+
+// Whether `i32` holds `v`, a pattern by its bits.
+function cpNarrow(v: Cex): boolean {
+  if v.cxPat { return bigBitLen(v.cxNum) <= 32 }
+  return cexFitsSigned(v, 32)
+}
+
 function cpHull(op: string, l: CexPaths, r: CexPaths): CexPaths {
   const zero = CEX_ZERO_PATHS
   let lo = zero
@@ -506,6 +530,16 @@ export function cexPathsRefuse(ix: i32): boolean {
 // width (reported). + - * << and the unary operators wrap modulo the width, so a root `dst` holds
 // is exact through them; only / % >> >>> need their operands held as well.
 export function cexPathsDeliver(ix: i32, dst: i32): i32 {
+  const prev = cexRadixValueBits()
+  const bits = if dst == TY_I64 { 64 } else if dst == TY_F32 || dst == TY_F64 { 32 } else { 0 }
+  cexAtRadixValue(bits)
+  const w = cpDeliverIn(ix, dst)
+  if w >= 0 { cpMarkShru(parenPeelIx(ix), bits != 64, 0) }
+  cexAtRadixValue(prev)
+  return w
+}
+
+function cpDeliverIn(ix: i32, dst: i32): i32 {
   const r = parenPeelIx(ix)
   if r < 0 || !(nodeAt(r) is BinExpr || nodeAt(r) is Unary) { return -1 }
   if dst != TY_I32 && dst != TY_I64 && dst != TY_F32 && dst != TY_F64 {
@@ -532,6 +566,23 @@ export function cexPathsDeliver(ix: i32, dst: i32): i32 {
   return w
 }
 
+// Whether the literal tree at `ix` over joins, under an `as%`, divides or shifts a value no `i64`
+// holds on some path, which is reported: its root wraps, but those operands do not (E8.4, E9.1).
+export function cexPathsWrapRefused(ix: i32): boolean {
+  const r = parenPeelIx(ix)
+  if r < 0 || !(nodeAt(r) is BinExpr || nodeAt(r) is Unary) { return false }
+  const prev = cexRadixValueBits()
+  cexAtRadixValue(64)
+  const p = cexPathsAt(r, 0)
+  let bad = false
+  if cexPathsOverJoin(r) && cexPathsOk(p) && !p.cpNone && !cpAnyFloat(p) {
+    bad = cpStrictNeed(r, 0) > 64
+    if bad { tErr(CEX_PATHS_PAST_I64, ix) } else { cpMarkShru(r, false, 0) }
+  }
+  cexAtRadixValue(prev)
+  return bad
+}
+
 // The refusal of a tree over joins an operand of whose / % >> >>> no `i64` holds (E9.1).
 const CEX_PATHS_PAST_I64 = "this constant over joins divides or shifts a value no i64 holds on some path, so no width computes every path: annotate the operand's width"
 
@@ -547,17 +598,52 @@ function cpAnyFloat(p: CexPaths): boolean {
 // The narrowest of `i32` and `i64`, at least `ty`, holding the root at `r` and the operands of its
 // / % >> >>>; -1 where `i64` holds none of them.
 function cpWidthAt(r: i32, ty: i32): i32 {
-  const at: i32[] = [r]
-  cpStrictOperands(r, at, 0)
+  const own = cpFitBits(cexPathsAt(r, 0))
+  const need = cpStrictNeed(r, 0)
   let bits = if ty == TY_I64 { 64 } else { 32 }
-  for n in at {
-    if bits == 32 && !cpFitsWidth(cexPathsAt(n, 0), TY_I32) { bits = 64 }
-  }
-  for n in at {
-    if !cpFitsWidth(cexPathsAt(n, 0), TY_I64) { return -1 }
-  }
-  return if bits == 64 { TY_I64 } else { TY_I32 }
+  if own > bits { bits = own }
+  if need > bits { bits = need }
+  return if bits == 32 { TY_I32 } else if bits == 64 { TY_I64 } else { -1 }
 }
+
+// The width, 32, 64 or 128 (none), holding every path of `p`.
+function cpFitBits(p: CexPaths): i32 {
+  if cpFitsWidth(p, TY_I32) { return 32 }
+  return if cpFitsWidth(p, TY_I64) { 64 } else { 128 }
+}
+
+// The widest `cpFitBits` of an operand of a / % >> >>> in the tree at `ix`, through its joins; 32
+// where there is none.
+function cpStrictNeed(ix: i32, depth: i32): i32 {
+  if ix < 0 || ix >= P.nodes.length || depth > 200 { return 32 }
+  const key = ix * 3 + cexRadixValueBits() / 32
+  const known = cpNeedMemo[key]
+  if known != null { return known }
+  let out = 32
+  const e = nodeAt(ix)
+  if e is Paren { out = cpStrictNeed(e.parInner, depth + 1) }
+  if e is Unary { out = cpStrictNeed(e.unArg, depth + 1) }
+  if e is BinExpr {
+    const op = e.binOp
+    if op == "/" || op == "%" || op == ">>" || op == ">>>" {
+      out = cpWiderOf(
+        cpFitBits(cexPathsAt(e.binLeft, 0)),
+        cpFitBits(cexPathsAt(e.binRight, 0)),
+      )
+    }
+    out = cpWiderOf(out, cpStrictNeed(e.binLeft, depth + 1))
+    out = cpWiderOf(out, cpStrictNeed(e.binRight, depth + 1))
+  }
+  if e is IfStmt || e is MatchExpr || e is Block {
+    const leaves: i32[] = []
+    tailValueLeaves(ix, leaves)
+    for l in leaves { out = cpWiderOf(out, cpStrictNeed(l, depth + 1)) }
+  }
+  cpNeedMemo[key] = out
+  return out
+}
+
+function cpWiderOf(a: i32, b: i32): i32 { return if a > b { a } else { b } }
 
 // Whether the integer type `ty` holds every path of `p`, a radix pattern by its bits.
 function cpFitsWidth(p: CexPaths, ty: i32): boolean {
@@ -574,13 +660,55 @@ function cpFitsWidth(p: CexPaths, ty: i32): boolean {
 // The type the operator at `ix`, typed `ty` from its operands, has as a literal tree over joins:
 // `i64` where `i32` holds a path of it or of a / % >> >>> operand that `i64` holds (T2.1).
 export function cexPathsWidth(ix: i32, ty: i32): i32 {
-  if ty != TY_I32 { return ty }
+  if ty != TY_I32 && ty != TY_I64 { return ty }
   const p = cexPathsAt(ix, 0)
   if !cexPathsOverJoin(ix) || !cexPathsOk(p) || p.cpNone || cpAnyFloat(p) {
     return ty
   }
+  const e = nodeAt(ix)
+  if e is BinExpr && e.binOp == ">>>" && !shruCarrier32At(ix) {
+    shruByValueSet(ix, cpAnyNarrow(cexPathsAt(e.binLeft, 0)))
+  }
+  if ty != TY_I32 { return ty }
   const w = cpWidthAt(ix, ty)
   return if w < 0 { ty } else { w }
+}
+
+// Marks each `>>>` in the tree at `ix` whose left operand `i32` holds on some path to pick its
+// width by that value at run time, where `by` (no `i64` destination fixes it); clears it otherwise.
+function cpMarkShru(ix: i32, by: boolean, depth: i32) {
+  if ix < 0 || ix >= P.nodes.length || depth > 200 { return 0 }
+  const e = nodeAt(ix)
+  if e is Paren { return cpMarkShru(e.parInner, by, depth + 1) }
+  if e is Unary { return cpMarkShru(e.unArg, by, depth + 1) }
+  if e is BinExpr {
+    if e.binOp == ">>>" && !shruCarrier32At(ix) {
+      shruByValueSet(ix, by && cpAnyNarrow(cexPathsAt(e.binLeft, 0)))
+    }
+    cpMarkShru(e.binLeft, by, depth + 1)
+    return cpMarkShru(e.binRight, by, depth + 1)
+  }
+  if e is IfStmt || e is MatchExpr || e is Block {
+    const leaves: i32[] = []
+    tailValueLeaves(ix, leaves)
+    for l in leaves { cpMarkShru(l, by, depth + 1) }
+  }
+  return 0
+}
+
+// Whether `i32` holds some path of `p`.
+function cpAnyNarrow(p: CexPaths): boolean {
+  if p.cpNone || !cexPathsOk(p) { return false }
+  if !p.cpAll {
+    return cpNarrow(p.cpLo)
+      || cpNarrow(p.cpHi)
+      || cexCmp(p.cpLo, CEX_ZERO_PATHS) < 0
+      && cexCmp(p.cpHi, CEX_ZERO_PATHS) > 0
+  }
+  for v in p.cpVals {
+    if cpNarrow(v) { return true }
+  }
+  return false
 }
 
 // Whether every integer between the bounds of `p`, past the bound on its set, is exact at the
@@ -590,29 +718,6 @@ function cpFloatDense(p: CexPaths, v: Cex, dst: i32): boolean {
   if dst == TY_F64 { return cexFitsSigned(v, 54) }
   if dst == TY_F32 { return cexFitsSigned(v, 25) }
   return true
-}
-
-// Pushes the operands of every / % >> >>> in the tree at `ix` onto `out`, through its joins.
-function cpStrictOperands(ix: i32, out: i32[], depth: i32) {
-  if ix < 0 || ix >= P.nodes.length || depth > 200 { return 0 }
-  const e = nodeAt(ix)
-  if e is Paren { return cpStrictOperands(e.parInner, out, depth + 1) }
-  if e is Unary { return cpStrictOperands(e.unArg, out, depth + 1) }
-  if e is BinExpr {
-    const op = e.binOp
-    if op == "/" || op == "%" || op == ">>" || op == ">>>" {
-      out.push(e.binLeft)
-      out.push(e.binRight)
-    }
-    cpStrictOperands(e.binLeft, out, depth + 1)
-    return cpStrictOperands(e.binRight, out, depth + 1)
-  }
-  if e is IfStmt || e is MatchExpr || e is Block {
-    const leaves: i32[] = []
-    tailValueLeaves(ix, leaves)
-    for l in leaves { cpStrictOperands(l, out, depth + 1) }
-  }
-  return 0
 }
 
 // Refuses the first shift in the tree at `ix` whose count on some path is negative or not below

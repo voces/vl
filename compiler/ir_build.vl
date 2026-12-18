@@ -1177,7 +1177,7 @@ import {
 } from "./symbols"
 import { regionSplitOf } from "./binding_regions"
 import { memOffsetLexValue } from "./check_intrinsics"
-import { shruCarrier32At } from "./check_num_lit_state"
+import { shruByValueAt, shruCarrier32At } from "./check_num_lit_state"
 import {
   charLitCp,
   exprEffectFree,
@@ -20527,6 +20527,13 @@ function exprAtPre(b: i32[], ix: i32, cell: boolean, pre: string): Opnd {
         repTyOf(orep),
       )
     }
+    if n.binOp == ">>>"
+      && !c32
+      && shruByValueAt(ix)
+      && irBOpRep(sl) == i64r
+      && irBOpRep(r1) == i64r {
+      return shruByValueIr(b, sl, r1, ix)
+    }
     const fk = immFold(p, sl, r1) ?? immCmpFold(p, sl, r1, rep)
     if fk != null { return fk }
     return irBLetTemp(b, { poOp: p, poArgs: [sl, r1] }, ix, rep)
@@ -27734,4 +27741,40 @@ function structEqApartOp(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
     ix,
     rep,
   )
+}
+
+// `l >>> r` at `i64` where the left value picks the width (`shruByValueAt`): a value `i32` holds
+// shifts its 32-bit pattern by the count's low 5 bits, any other its 64 bits. Each step is held in
+// a local, as its operands are read out of stack order.
+function shruByValueIr(b: i32[], l0: Opnd, r0: Opnd, ix: i32): Opnd {
+  const l = heldInLocal(b, l0, ix)
+  const r = heldInLocal(b, r0, ix)
+  const wide = shruStep(b, "shru", l, r, ix)
+  const nl = shruStep(b, "and", l, oiOf(repNodeOfTy(TY_I64), 0xFFFFFFFF), ix)
+  const nr = shruStep(b, "and", r, oiOf(repNodeOfTy(TY_I64), 31), ix)
+  const narrow = shruStep(b, "shru", nl, nr, ix)
+  // `i32` holds the value where its top 33 bits are all its sign: `d` is 0 exactly then, and
+  // `keep` all ones; the result is `narrow` under `keep` and `wide` elsewhere.
+  const hi = shruStep(b, "shr", l, oiOf(repNodeOfTy(TY_I64), 31), ix)
+  const sg = shruStep(b, "shr", l, oiOf(repNodeOfTy(TY_I64), 63), ix)
+  const d = shruStep(b, "xor", hi, sg, ix)
+  const nd = shruStep(b, "sub", oiOf(repNodeOfTy(TY_I64), 0), d, ix)
+  const any = shruStep(b, "or", d, nd, ix)
+  const off = shruStep(b, "shr", any, oiOf(repNodeOfTy(TY_I64), 63), ix)
+  const keep = shruStep(b, "xor", off, oiOf(repNodeOfTy(TY_I64), -1), ix)
+  const diff = shruStep(b, "xor", narrow, wide, ix)
+  const pick = shruStep(b, "and", diff, keep, ix)
+  return shruStep(b, "xor", wide, pick, ix)
+}
+
+// The `i64` operation `op` over `a` and `c`, held in a local.
+function shruStep(b: i32[], op: PrimOp, a: Opnd, c: Opnd, ix: i32): Opnd {
+  const t = irBLetTempTy(
+    b,
+    { poOp: op, poArgs: [a, c] },
+    ix,
+    repNodeOfTy(TY_I64),
+    TY_I64,
+  )
+  return heldInLocal(b, t, ix)
 }
