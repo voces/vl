@@ -139,6 +139,7 @@ import {
 } from "./ast"
 import { declIsExportedFn } from "./check_exp_obs"
 import {
+  IO_EXTERN,
   ioBound,
   ioDecl,
   ioLive,
@@ -5817,6 +5818,7 @@ export function esRowFor(decl: i32, names: string[], tys: i32[]): i32 {
   esRows.alloc.push("")
   esRows.host.push("")
   esRows.unknown.push("")
+  esRows.ext.push(false)
   esRows.readLet.push("")
   esRows.readLetVia.push(-1)
   esRows.touchRd.push(Map())
@@ -6501,6 +6503,8 @@ type IoMoves = {
   why: {[i32]: string},
   busy: {[i32]: boolean},
   said: {[i32]: boolean},
+  // Whether the export being graded is one the host may call back from the site.
+  back: boolean,
 }
 
 // Refuses each run point that can reach a binding not yet assigned there (statements.md S3.2):
@@ -6520,8 +6524,15 @@ function checkInitOrder(root: i32) {
     why: Map(),
     busy: Map(),
     said: Map(),
+    back: false,
   }
   mv.plans[root] = top
+  const exports: i32[] = []
+  for st in stmts {
+    if nodeAt(st) is FuncDecl && ufcsModOfNode(st) <= 0 && declIsExportedFn(st) {
+      exports.push(st)
+    }
+  }
   let i = 0
   while i < ioSite.length {
     const fn = ioRunTarget(ioSiteDecl(ioSite[i], ioDecl[i]))
@@ -6531,6 +6542,9 @@ function checkInitOrder(root: i32) {
       } else {
         ioDemandTop(mv, fn, ioStmt[i])
       }
+    }
+    if ioStmt[i] >= 0 && ioSitePlaced(mv, i) {
+      for x in ioReentered(i, fn, exports) { ioDemandTop(mv, x, ioStmt[i]) }
     }
     i = i + 1
   }
@@ -6542,28 +6556,39 @@ function checkInitOrder(root: i32) {
       const j = if ioStmt[i] < 0 { -1 } else { top.at[ioStmt[i]] ?? -1 }
       ioGrade(mv, fn, ioSite[i], j, ioLive[i])
     }
+    if ioStmt[i] >= 0 && ioSitePlaced(mv, i) {
+      const j = top.at[ioStmt[i]] ?? -1
+      mv.back = true
+      for x in ioReentered(i, fn, exports) { ioGrade(mv, x, ioSite[i], j, ioLive[i]) }
+      mv.back = false
+    }
     i = i + 1
   }
   const none: i32[] = []
-  let k = 0
-  while k < stmts.length {
-    const fd = nodeAt(stmts[k])
-    if fd is FuncDecl {
-      if ufcsModOfNode(stmts[k]) <= 0 && declIsExportedFn(stmts[k]) {
-        ioGrade(mv, stmts[k], -1, stmts.length, none)
-      }
-    }
-    k = k + 1
-  }
+  for x in exports { ioGrade(mv, x, -1, stmts.length, none) }
   return 0
+}
+
+// The entry-module exports run point `i`, running `fn`, may re-enter: every one when it calls
+// an `extern` or `fn` reaches such a call, since the host may call any of them back (S3.2).
+function ioReentered(i: i32, fn: i32, exports: i32[]): i32[] {
+  if ioDecl[i] == IO_EXTERN { return exports }
+  if fn < 0 { return [] }
+  const r = esDeclRow(fn)
+  if r < 0 || r >= esRows.ext.length || !esRows.ext[r] { return [] }
+  return exports
 }
 
 // Whether run point `i`, running `fn`, is graded: it runs a function, and is neither the
 // initialiser of a `const` that holds it nor a top-level statement itself.
 function ioGraded(mv: IoMoves, i: i32, fn: i32): boolean {
-  if fn < 0 || (ioBound[ioSite[i]] ?? false) || mv.top.at.has(ioSite[i]) {
-    return false
-  }
+  return fn >= 0 && ioSitePlaced(mv, i)
+}
+
+// Whether site `i` is one the order is graded at: not a `const`'s function initialiser, not a
+// declaration itself, and in a body or a top-level statement of the entry module.
+function ioSitePlaced(mv: IoMoves, i: i32): boolean {
+  if (ioBound[ioSite[i]] ?? false) || mv.top.at.has(ioSite[i]) { return false }
   return ioStmt[i] < 0 || mv.top.at.has(ioStmt[i])
 }
 
@@ -6855,8 +6880,9 @@ function ioGrade(mv: IoMoves, fn: i32, site: i32, j: i32, live: i32[]) {
   if r < 0 || r >= esRows.touchRd.length || r >= esRows.touchWr.length {
     return 0
   }
+  // A binding the run both reads and writes is reported as the write, which nothing rescues.
   for d in esRows.touchRd[r].keys() {
-    ioGradeOne(mv, d, false, fn, site, j, live)
+    if !esRows.touchWr[r].has(d) { ioGradeOne(mv, d, false, fn, site, j, live) }
   }
   for d in esRows.touchWr[r].keys() {
     ioGradeOne(mv, d, true, fn, site, j, live)
@@ -6910,6 +6936,8 @@ function ioGradeOne(
   let how = "running " + who + " here reaches it"
   if site < 0 {
     how = "the host may call the export " + who + " after the top level"
+  } else if mv.back {
+    how = "the host may call the export " + who + " back from here"
   }
   const line = esAtLine(d)
   let init = "it is initialised"
@@ -6918,7 +6946,7 @@ function ioGradeOne(
     init = "no top-level code assigns it on every path before this point"
   }
   if noInit && j < 0 {
-    init = "it is not assigned on every path before this point"
+    init = "not every path before this point assigns it"
   }
   const why = mv.why[d] ?? ""
   if !write && why != "" {
@@ -6929,7 +6957,7 @@ function ioGradeOne(
       + ld.letName
       + "` may be "
       + verb
-      + " before its initializer runs: "
+      + (if noInit { " before it is assigned: " } else { " before its initializer runs: " })
       + how
       + ", and "
       + init,
