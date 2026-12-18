@@ -121,6 +121,7 @@ import {
   MF_SEQS,
   MF_SIZE,
   MF_VALS,
+  VIEW_SETTLED_CAP,
   aTy,
   asFailFiles,
   ba8Ty,
@@ -2521,11 +2522,14 @@ function viewElem(l: ViewList): i32 {
 }
 
 // `__sv_mk_p__(src)`: a view of `src` over destination wrapper `dstWrap`, synced by `sync`.
+// `__sv_mkf_p__` is the view of a source nothing changes: synced once here, then marked settled
+// (`VIEW_SETTLED_CAP`) so `sync` keeps its snapshot.
 export function irSvMkFnCode(
   out: u8[],
   l: ViewList,
   r: ViewRow,
   sync: i32,
+  frozen: boolean,
 ): i32 {
   begin(arr(l.vlWrap, false))
   const src = param(arr(r.vrSrcWrap, true))
@@ -2550,8 +2554,17 @@ export function irSvMkFnCode(
     [bk, i32(0), i32(0), s],
     0,
   )
-  ret(raw(arr(l.vlWrap, false), "call", -1, [v], sync))
-  return finish("__sv_mk__", out)
+  if !frozen {
+    ret(raw(arr(l.vlWrap, false), "call", -1, [v], sync))
+    return finish("__sv_mk__", out)
+  }
+  const fv = local(arr(r.vrVt, false), 1)
+  const w = local(arr(l.vlWrap, false), 2)
+  set(fv, v)
+  set(w, raw(arr(l.vlWrap, false), "call", -1, [fv], sync))
+  eff("struct.set", r.vrVt, [fv, i32(VIEW_SETTLED_CAP)], 2)
+  ret(w)
+  return finish("__sv_mkf__", out)
 }
 
 function tagOf(t: i32): Opnd { return def(I32(), { rlVal: t }) }
@@ -2771,6 +2784,7 @@ function boxedRec(
 
 // `__sv_sync_d__(x)` / `__rv_sync__(x)` -> x: when `x` is a view, its snapshot refilled from its
 // source: the backing grown to the source's length when short, each element written, the length.
+// A settled view (`VIEW_SETTLED_CAP`, `__sv_mkf_p__`) keeps its snapshot.
 export function irViewSyncFnCode(
   out: u8[],
   l: ViewList,
@@ -2792,6 +2806,8 @@ export function irViewSyncFnCode(
     const c = isView(x, vt)
     open()
     set(v, viewOf(x, vt))
+    const frozen = test("eq", field(v, vt, 2, I32()), i32(VIEW_SETTLED_CAP))
+    open()
     set(s, field(v, vt, 3, arr(r.vrSrcWrap, true)))
     set(n, field(s, r.vrSrcWrap, 1, I32()))
     const short = test("lt", field(v, vt, 2, I32()), n)
@@ -2820,6 +2836,7 @@ export function irViewSyncFnCode(
     set(i, add(i, i32(1)))
     loopIn(0, close())
     eff("struct.set", vt, [v, n], 1)
+    unless(frozen, close())
     when(c, close())
     j = j + 1
   }
