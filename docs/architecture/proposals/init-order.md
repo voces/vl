@@ -27,8 +27,9 @@ run-time guard deciding by spelling what the checker resolved.
   - the body of every lambda and nested function the row creates, and every function it names as
     a value, as edges of the same graph, so a cycle through one is one SCC.
 
-  A top-level lambda literal is walked as a row. A captured no-initialiser `let` is a binding of
-  the sets like a global, keyed by its declaration. The sets span a module import cycle's members
+  A top-level lambda literal is walked as a row. A local a local function or closure reads (a
+  captured no-initialiser `let`, or a binding declared below a local function, S9.1) is a
+  binding of the sets like a global, keyed by its declaration. The sets span a module import cycle's members
   (M6.2), since keys are declarations.
 - **Producer, the check:** the definite-assignment walk (`compiler/check_definite.vl`, `daTop*` for
   the top level, the body walk for captured locals) asks, at each run point, that the run's touch
@@ -42,7 +43,9 @@ run-time guard deciding by spelling what the checker resolved.
   has no write to state it did not create, no host call and no call of a function value; its own
   needs are met there, by moves of the same rule; and no statement between writes `g` or a `let`
   the initialiser reads, by the write set. Moves are ordered by need, then source order. A failed
-  move is the refusal.
+  move is the refusal. Inside a function body the same plan moves a local declaration that a
+  local function reads (S9.1) above the body statement holding the run point; the body's
+  lowering reads it as the start order reads the top-level plan.
 - **Readers:** the start order (`compiler/emit_state.vl:startStmtOrd`,
   `compiler/emit_state.vl:globalStmtOrd`), written by `compiler/emit_collect.vl:collectFns` from
   the move plan before `compiler/emit_mono.vl:monoFlowKeepIndex` inserts into it and before
