@@ -445,7 +445,7 @@ print(rd()) // refused: `n` may be read before it is assigned
 ```vl
 function f(): i32 { return x.n * 2 }
 const x = { n: 3, g: f }
-print(x.g()) // prints 6: `f` escapes only into `x`, so it runs only once `x` is initialised
+print(x.g()) // prints 6
 ```
 
 ```vl

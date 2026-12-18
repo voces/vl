@@ -39,8 +39,8 @@ run-time guard deciding by spelling what the checker resolved.
   effect rows close, asks that the run's touch set be assigned at each one. Run points: a call or other site reference; a function value escaping (passed,
   returned, stored anywhere but a `const` only called by name, whose calls are then the run
   points); and the end of the top level, which runs every entry export. A run point whose summary
-  reaches a user `extern` function (the row's `ext` column) also runs every entry export (host
-  re-entry); `print` and other std host calls do not. A refusal names the binding, its init point and the call chain.
+  reaches an `extern` function, called or named as a value (the row's `ext` column), also runs
+  every entry export (host re-entry), std's own `extern`s included. A refusal names the binding, its init point and the call chain.
 - **Producer, the move plan:** where the check would refuse at `p` for global `g`, `g`'s
   declaration moves to before the top-level statement holding `p` when its initialiser's summary
   has no write to state it did not create, no host call and no call of a function value; its own
@@ -50,7 +50,8 @@ run-time guard deciding by spelling what the checker resolved.
   local function reads (S9.1) above the body statement holding the run point. A `const` folded to
   a constant (E9.1) is in no read set: S3.1 lets it be read above its declaration.
 - **Readers:** `compiler/emit_sections.vl:initMovesApply` puts each planned statement list
-  in run order when emission starts, so the start order (`compiler/emit_state.vl:startStmtOrd`,
+  in run order when emission starts, in place, so that every statement-list reader gets the run
+  order with no second carrier; the start order (`compiler/emit_state.vl:startStmtOrd`,
   `compiler/emit_state.vl:globalStmtOrd`), written by `compiler/emit_collect.vl:collectFns`, and
   every body's lowering read it, before `compiler/emit_mono.vl:monoFlowKeepIndex` inserts into it and before
   `compiler/emit_sections.vl` interleaves it into the per-module init windows; the M6.2 cycle
@@ -63,9 +64,14 @@ run-time guard deciding by spelling what the checker resolved.
    `touchWr` of `compiler/check_effect_rows.vl`, filled by the effect walk with the edges above;
    `VL_TOUCH_SET=1` dumps them. The row for a top-level lambda literal comes with
    step 2, which walks the top level.
-2. **The check (built).** The emitter's guard stays until step 4.
+2. **The check (partial).** The emitter's guard stays until step 4. Run points are still found by
+   node kind (`ioNoteTop`, `ioNoteMember`, `ioNoteNode`) beside the one site table, so an optional
+   call (`m?.show()`), a user `[]=` store, and a method-syntax call of a local function in a body
+   are not graded; a local of a top-level `if`, `while` or `{}` block is not graded at all. Each
+   still traps on the guard; the step closes when the run points come from the effect walk's
+   call edges and a top-level block is graded as a body.
 3. **The move plan (built).** A program's bytes change only when a move fires.
-4. In the next change after step 3, delete `initGuardScan`'s emission half and `igSettle`,
+4. Once step 2 is whole, delete `initGuardScan`'s emission half and `igSettle`,
    `__init_fail__`, the progress cell and per-binding bit (`gInitBitIdx`), and `cboxUnsetRead`'s
    trap.
 
@@ -76,4 +82,5 @@ in the importer's time.
 ## Open questions
 
 - Whether a host that re-enters an export from inside an import called during start needs more
-  than "a run reaching a user `extern` runs every export".
+  than "a run reaching an `extern` runs every export", and whether std's host-floor `extern`s
+  (`nowMillis`, `entropyU64`) should be exempt.
