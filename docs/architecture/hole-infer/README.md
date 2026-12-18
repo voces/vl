@@ -270,8 +270,10 @@ mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
     bounds in body order.
   - `compiler/check_relate_core.vl:dstPreBind`: at each call, ahead of its argument, binds a hole
     parameter at the first destination row that binds (`dstBindTy`; a union of several reps, a
-    function type met at two or called otherwise, a write into a nullable place, and a number type
-    an argument's own type meets, as an unbounded `<T>` binds from it, only check),
+    function type met at two or called otherwise, and a write into a nullable place only check;
+    a destination the argument's own type meets is a bound, and the hole binds at the argument as
+    an unbounded `<T>` does: a name declared with a type, or any argument at a number type but a
+    literal that type must give its width, `dstArgOwnHolds`),
     so the argument is delivered there as at an annotated parameter, a lambda's too; the call's
     shape reads the argument at that type (`compiler/check_hole_pins.vl:holeArgOwnTy`), and so
     does a function-holding place's call slot (`compiler/emit_elab.vl:eplArgTy`).
@@ -353,6 +355,10 @@ still answer part of a hole's type.
   slot read of one, related by generic-function assignability inside a generic) is cut and stays
   open, so a call through it is refused at emit where the run needs the tagged id's conversion to
   the join's closure rep. Removed by FNREP's boundary conversions.
+- A destination still pins a hole ahead of an argument whose own type the call cannot read before
+  checking it (a call, a field read, an un-annotated binding a later use types) at a non-number
+  destination, so such an argument is delivered at the destination where `<T>` binds at the
+  argument. Removed by binding at the checked argument and checking the destination after it.
 - A demand's pin is final: a write outside any arm after it, of another type, is checked against
   the pin and refused, where T6.1 ranks the write first; a user function called as `x.f()` is
   taken as a look-in, so it is no demand; and any value use after the arms that is not a look-in
