@@ -248,7 +248,8 @@ wider than `i32`, is an `i64` context; one with both an `i32` and an `i64` membe
 literal of 32 bits or fewer as the value its digits spell, which lands at `i64` where `i32` cannot
 hold it ([T3.1](#t3-1)), and a wider one standing alone as the `i64` with those bits, even beside a
 float member; a constant tree's leaves there are values (below). A negated radix literal is that
-value negated. The door is one-way: reading `0xFFFFFFFF` at the literal member
+value negated; a negated wider leaf at a union with both an `i32` and an `i64` member negates its
+`i64` at 64 bits, as at `i64`, so `-0x8000000000000000` there is the `i64` minimum. The door is one-way: reading `0xFFFFFFFF` at the literal member
 would change what `print(a)` prints below, reading a float-context union's radix literal as a
 pattern would change what `print(d)` prints, and reading a wider leaf at a union with both integer
 members as its value would change what `print(z)` prints. At a float destination or beside a float the float
