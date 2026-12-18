@@ -779,7 +779,7 @@ What is gated, in `scripts/self-compile-time.sh` beside fuel and on the same bas
 
 - **collections at the pinned 2 GiB heap**, past the base's + 2. One collection is about 5% of the
   allocation, so a percentage tier would red on any honest growth.
-- **the peak live set after a collection**, past +3%.
+- **the peak live set after a collection**, printed and not graded (rules-ratchets.md, 2026-12-18).
 
 Both read the same on every run of a seed. Neither is the bytes allocated. `[alloc] guest` is
 resident-set growth, which is the heap's footprint under copying: 4,011,888,640 and

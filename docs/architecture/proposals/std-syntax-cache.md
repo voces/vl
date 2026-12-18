@@ -3,7 +3,9 @@
 [Architecture](../README.md) › [Proposals](README.md) › `std-syntax-cache`
 
 **Status:** proposed; nothing built. The phase-products plan's "Cache std" track, ahead of its
-step 7 (the memo).
+step 7 (the memo). Steps 2 to 4 below wait on that plan's open steps: step 5 (the frozen `Parsed`)
+and step 7 (the read log), both held by lane L5 after the rest of its step 2 (explicit `FnCtx`);
+[architecture-target](../../internals/architecture-target-2026-10.md) carries L5's status.
 
 **Invariant.** A module's parse has one producer, the parser. A kept parse is a memo of it: a read
 through it returns exactly what a parse returns for the same key, at the indices it would assign.
@@ -64,8 +66,8 @@ This page cannot bring an unused import near `print`. The parse is about a tenth
 
 ## Owed before any code
 
-1. Store location, growth, eviction and concurrent writers: one coordinator ruling, shared with
-   `std-body-reuse`.
+1. Store location as ruled for `std-body-reuse` (a user cache directory, a corrupt or partial
+   entry a miss); growth, eviction and concurrent writers.
 2. The seed hash in the key, so a rebuilt compiler misses.
 3. A disk codec covering every `Node` and `PbSide` field, as `pbNode` copies them, or a reuse of
    `compiler/parse_image.vl`'s rebased image.
@@ -78,3 +80,9 @@ This page cannot bring an unused import near `print`. The parse is about a tenth
    the load.
 2. At step 5, bank `Resolved` (the binder's rows, the match hoist) over the frozen `Parsed`.
 3. At step 7, move the key onto the read log and add `Checked`.
+4. Measure step 3 alone, before `std-body-reuse` step 2: a warm second build of a 45-line
+   `std:io` and `std:fmt` program and of `compiler/wasmEmit.vl`, in fuel, wall and RSS, including
+   the read of the store from disk. That reading decides whether `std-body-reuse` step 2 is built
+   (coordinator ruling). The user's own bodies are a small share of such a build ([perf notes
+   §15](../../internals/arch-perf-2026-12.md)), so the ceiling is set by the passes that read the
+   whole program.

@@ -25,6 +25,10 @@ each rule is in [`working-rules-evidence.md`](working-rules-evidence.md), under 
   `scripts/self-compile-ledger.txt` (fuel, commit, PR, mechanism); a baseline the ledger's last line
   does not name reds. The coordinator rules on a drift refresh; past **+3%** cumulative it first
   attributes the rise to PRs by measurement and names that in the line ("Fuel drift", below).
+  Its peak live after a collection is printed per PR, not graded; the heap-headroom cap and the
+  allocation tier still fail. Why (coordinator ruling, 2026-12-18): three unrelated PRs (#13465,
+  #13466, #13467) read +2.85% to +3.49% at one figure (about 1,430,000 KiB against 1,382,000), while
+  #13465's live at compile end measured flat (-0.14%, 23 to 25 collections), the 2026-12-16 finding again.
 * **Architecture ratchets are gated against a measured base:** `scripts/arch-ratchets-check.vl`
   (the gate's `arch ratchets` row) runs HEAD's counters (`scripts/arch-ratchets.vl`) over the
   change's base and over its tree: `hole*` functions, `inferQuiet` references, IR decline templates,

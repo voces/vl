@@ -7,6 +7,7 @@ import {
   AsExpr,
   BinExpr,
   Call,
+  FieldInit,
   ForIn,
   ForRange,
   FuncDecl,
@@ -16,6 +17,7 @@ import {
   Member,
   Node,
   NumLit,
+  ObjLit,
   P,
   Param,
   TS_FUNC,
@@ -41,12 +43,15 @@ import { identDeclOf } from "./symbols"
 import { isReservedIntrinsicName } from "./check_intrinsics"
 import { nodeTyIxOf } from "./check_node_tys"
 import { cexLitPeel } from "./check_num_lits"
+import { lambdaBodyTail } from "./check_expected"
 import { tyHasTyVar, tyOpenOrTyVar } from "./tyquery"
 import {
   T,
   TyArray,
   TyFunc,
+  TyNullable,
   TyObj,
+  TyUnion,
   TyVar,
   objFieldType,
   tyArrayElemIx,
@@ -147,25 +152,23 @@ export function numLitArg(ix: i32): boolean {
   return l >= 0 && nodeAt(l) is NumLit
 }
 
-// Does argument `argIx`, a function literal with an un-annotated parameter (D2426) or a declared
-// generic named as a value (D2425), have an open parameter at an arrow position of `paramTy`
-// that carries a type variable?
+// Does argument `argIx` hold a function literal with an un-annotated parameter (D2426) or a
+// declared generic named as a value (D2425) at an arrow position of `paramTy` that carries a type
+// variable? The walk pairs each place of `paramTy` that can hold a function (a union member, a
+// nullable's inner, a list element, a record field, an arrow's result) with the argument part filling it.
 function argOpenMeetsTyVar(paramTy: i32, argIx: i32): boolean {
   if paramTy < 0 || paramTy >= T.tys.length { return false }
   if argIx < 0 || argIx >= P.nodes.length { return false }
   const ax = cwPeel(argIx)
   if ax < 0 || ax >= P.nodes.length { return false }
-  // A list literal is such an argument when one of its elements is, at the element type (D10204).
   const pa = tyAt(paramTy)
-  const la = nodeAt(ax)
-  if pa is TyArray && la is ArrayLit {
-    for el in la.arrElems {
-      if argOpenMeetsTyVar(tyElemOf(pa), el) { return true }
+  if pa is TyUnion {
+    for m in pa.uMembers {
+      if argOpenMeetsTyVar(m, ax) { return true }
     }
     return false
   }
-  const pt = tyAt(paramTy)
-  if !(pt is TyFunc) { return false }
+  if pa is TyNullable { return argOpenMeetsTyVar(pa.nInner, ax) }
   // A value `if`, `match` or block is such an argument when one of the values it yields is.
   const tails: i32[] = []
   tailValueLeaves(ax, tails)
@@ -175,24 +178,46 @@ function argOpenMeetsTyVar(paramTy: i32, argIx: i32): boolean {
     }
     return false
   }
+  const la = nodeAt(ax)
+  if pa is TyArray && la is ArrayLit {
+    for el in la.arrElems {
+      if argOpenMeetsTyVar(tyElemOf(pa), el) { return true }
+    }
+    return false
+  }
+  if pa is TyObj && la is ObjLit {
+    for f in la.objFields {
+      const fi = nodeAt(f)
+      if fi is FieldInit
+        && argOpenMeetsTyVar(objFieldType(pa, fi.fiName), fi.fiValue) {
+        return true
+      }
+    }
+    return false
+  }
+  if !(pa is TyFunc) { return false }
+  if la is FuncDecl
+    && la.fnName == ""
+    && argOpenMeetsTyVar(pa.fnRet, lambdaBodyTail(la.fnBody)) {
+    return true
+  }
   // A name resolves to its declaration, or to the function a binding holds (D8981), or to each a
   // re-pointed `let` may hold (D9001); any other node is its own candidate.
   let d = ax
-  const a = nodeAt(ax)
-  if a is Ident {
+  if la is Ident {
     d = cwHeldFnOf(ax)
     if d < 0 && cwFramedNode(ax) {
       if cwKeyOfRoot(ax) < 0 { return false }
       const ts = cwFnValueTargets(cwBindingOf(ax))
       for t in ts {
-        if fnOpenMeetsTyVar(pt, t) { return true }
+        if fnOpenMeetsTyVar(pa, t) { return true }
       }
-      return tyOpenMeetsTyVar(pt, argCheckedTy(ax, 0))
+      return tyOpenMeetsTyVar(pa, argCheckedTy(ax, 0))
     }
   }
-  if fnOpenMeetsTyVar(pt, d) { return true }
+  if fnOpenMeetsTyVar(pa, d) { return true }
   // A generic read out of a list, a field or a call is open by the type already checked (D10251).
-  return !(nodeAt(ax) is Ident) && tyOpenMeetsTyVar(pt, argCheckedTy(ax, 0))
+  return !(la is Ident) && tyOpenMeetsTyVar(pa, argCheckedTy(ax, 0))
 }
 
 // The type the checker already gave the value `ix` names, read through a binding's initialiser, a

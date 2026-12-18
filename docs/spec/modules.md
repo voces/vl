@@ -724,9 +724,8 @@ bindings) that refer to each other freely. No top-level statement or initialiser
 reach a value binding of another member of the same cycle, directly or through any function it
 calls; such a read is refused, naming the cycle. Naming a declared function without calling it is
 not a read. A call whose callee cannot be resolved statically counts as a read. This is the same
-check as the within-module rule ([statements.md §S3.2](statements.md#s3-2)): the init-order design's
-transitive read set spans the cycle's modules, not a
-separate mechanism. A within-module read traps today and becomes a check error when that check
+check as the within-module rule ([statements.md §S3.2](statements.md#s3-2)), whose set of bindings a
+function reaches spans the cycle's modules; it is not a separate mechanism. A within-module read traps today and becomes a check error when that check
 lands; the cycle feature waits on the same check, so until then every cycle stays refused, and
 afterwards a read across a cycle is refused exactly as a within-module read is. A top-level `const`
 initialised by a bare lambda literal (`const f = (n: i32) => …`) counts as a declaration: naming or

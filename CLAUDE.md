@@ -111,9 +111,13 @@ Why: [evidence](docs/internals/working-rules-evidence.md#std-review).
 
 ## Function-storage arms are frozen (coordinator ruling, 2026-11-30; plan #11060)
 
+* **No fix on a path a planned flip deletes** (owner, 2026-12-18), clause 1 included. A row
+  whose fix would touch code a step replaces is pinned as that step's acceptance row; the step
+  makes the new path run it, then deletes the old one. Why (owner): fixing code we plan to delete
+  is wasted work, and it slows the flip.
 * **No new holder-position, delivery-position or per-reader fallback arm** in `check_fn_tag.vl`,
-  `emit_elab.vl`, `emit_mono.vl` or `recFreshConvert*` unless the row is clause 1 (wrong value,
-  trap, invalid module). A merge of existing arms into one enumeration is allowed.
+  `emit_elab.vl`, `emit_mono.vl` or `recFreshConvert*`. A merge of existing arms into one
+  enumeration is allowed.
 * A non-clause-1 F1 or F2 row is filed parked against the step that closes it, with its
   `Family:` line (`docs/internals/soundness-architecture-review-2026-11-30.md` §6).
 * Why (coordinator's reasoning): each arm is code FNREP and INST delete, and about half of them

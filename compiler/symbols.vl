@@ -10,7 +10,6 @@
 // across compiles, so nothing may depend on an id's numeric value. The driver merges
 // modules into one arena and renames colliding top-level names; a renamed name is a
 // different string, so it interns to a different id and the merge needs no remap.
-import { SparseTable, sparseGet, sparseNew, sparseSet } from "./sparse_table"
 import {
   ArrayLit,
   AsExpr,
@@ -202,8 +201,9 @@ export function identDeclOf(ix: i32) {
 }
 
 // The lazy check's mask (lazy-check.md): per node, 1 plus the top-level function whose pruned body
-// holds it, or 0. A node minted after the mask answers for the node it copies.
-let astPruned: SparseTable = sparseNew(0)
+// holds it, or 0; dense, since most of a std importer's nodes are pruned. A node minted after the
+// mask answers for the node it copies.
+let astPruned: i32[] = []
 let astPrunedLen = 0
 let astPrunedAny = false
 // The functions whose bodies the driver pruned, in order, and those of them whose body a check
@@ -232,6 +232,7 @@ export function prunableOf(d: i32): i32 {
 // Marks every node of the body or initialiser (`prunableOf`) of each declaration in `decls` pruned.
 export function nodesPrune(decls: i32[]) {
   if astPrunedLen < P.nodes.length { astPrunedLen = P.nodes.length }
+  while astPruned.length < astPrunedLen { astPruned.push(0) }
   const todo: i32[] = []
   for d in decls {
     const body = prunableOf(d)
@@ -241,8 +242,8 @@ export function nodesPrune(decls: i32[]) {
       todo.push(body)
       while todo.length > 0 {
         const at = todo.pop()
-        if at >= 0 && at < astPrunedLen && sparseGet(astPruned, at) == 0 {
-          sparseSet(astPruned, at, d + 1)
+        if at >= 0 && at < astPruned.length && astPruned[at] == 0 {
+          astPruned[at] = d + 1
           nodeChildrenPush(at, todo)
         }
       }
@@ -276,7 +277,7 @@ function maskOrigin(ix: i32): i32 {
 export function nodePrunedOwner(ix: i32): i32 {
   if !astPrunedAny || ix < 0 { return -1 }
   const at = maskOrigin(ix)
-  return if at >= 0 { sparseGet(astPruned, at) - 1 } else { -1 }
+  return if at >= 0 && at < astPruned.length { astPruned[at] - 1 } else { -1 }
 }
 
 // A check read function `d`'s body; the build guard asks it of every pruned function it keeps.
@@ -307,7 +308,7 @@ export function pruneUseLetIsLet(d: i32): boolean {
 export function nodePruneReset() {
   astHeld = Map()
   astHeldKept = []
-  astPruned = sparseNew(0)
+  astPruned = []
   astPrunedLen = 0
   astPrunedAny = false
   astPrunedDecls = []
@@ -379,8 +380,8 @@ export function nodeUnprune(d: i32) {
   const todo: i32[] = [body]
   while todo.length > 0 {
     const at = todo.pop()
-    if at >= 0 && at < astPrunedLen && sparseGet(astPruned, at) != 0 {
-      sparseSet(astPruned, at, 0)
+    if at >= 0 && at < astPruned.length && astPruned[at] != 0 {
+      astPruned[at] = 0
       nodeChildrenPush(at, todo)
     }
   }

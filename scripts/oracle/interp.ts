@@ -2026,11 +2026,6 @@ export class Interp {
     if (t.k === "union" && arms.some((a) => a.k === "name" && a.name === "any")) return null;
     const k = v instanceof Lit ? null : numKind(v);
     if (k && names.includes(k)) return null;
-    // T2.3: beside both `i32` and `i64` a radix literal is the value its digits spell, at `i64`
-    // where `i32` cannot hold it.
-    if (v instanceof Lit && v.i !== null && typeof v.radix === "number" && v.radix > 0 && v.radix <= 32 && !v.derived && names.includes("i32") && names.includes("i64")) {
-      return v.i >= BigInt(I32_MIN) && v.i <= BigInt(I32_MAX) ? "i32" : "i64";
-    }
     if (v instanceof Lit) {
       const order = v.f !== null ? ["f64", "f32", "i32", "i64"] : ["i32", "i64", "f64", "f32", "u8"];
       for (const o of order) {
@@ -2141,6 +2136,18 @@ export class Interp {
       const m = new Lit(lm, null, 0);
       m.wideDec = lm < BigInt(I32_MIN) || lm > BigInt(I32_MAX);
       return m;
+    }
+    // T2.3: beside both `i32` and `i64` a radix literal is the value its digits spell, and a tree
+    // over one computes at 64 bits, the width of its leaves: the result is that value, a decimal.
+    if (v instanceof Lit && v.i !== null && typeof v.radix === "number" && v.radix > 0 && v.radix <= 32 && r.k === "union") {
+      let names: string[] = [];
+      try { names = this.unionArms(r, env).map((a) => this.resolve(a, env)).filter((a) => a.k === "name").map((a) => (a as { name: string }).name); } catch { /* none */ }
+      if (names.includes("i32") && names.includes("i64")) {
+        const x = wrap64(v64(v));
+        const d = new Lit(x, null, 0);
+        d.wideDec = x < BigInt(I32_MIN) || x > BigInt(I32_MAX);
+        v = d;
+      }
     }
     const nk = (v instanceof Lit || numKind(v)) ? this.numTarget(v, r, env) : null;
     if (nk) return toKind(v, nk);
@@ -2638,11 +2645,10 @@ export class Interp {
     // T2.3: a union with an `i32` member and no `i64` one is an `i32` context for a radix pattern.
     const has = (n: string) => arms.some((a) => a.k === "name" && a.name === n);
     const i32Ctx = has("i32") && !has("i64");
-    // T2.3: beside both `i32` and `i64`, or with neither, no wide literal member and a float member,
-    // a radix literal is the value its digits spell.
-    const wideLit = arms.some((a) => a.k === "lit" && typeof a.v === "bigint" && (a.v < BigInt(I32_MIN) || a.v > BigInt(I32_MAX)));
+    // T2.3: beside both `i32` and `i64`, or with neither and a float member, a radix literal is the
+    // value its digits spell.
     const floats = has("f64") || has("f32");
-    const valueCtx = (has("i32") && has("i64")) || (!has("i32") && !has("i64") && !wideLit && floats);
+    const valueCtx = (has("i32") && has("i64")) || (!has("i32") && !has("i64") && floats);
     const pat = typeof v.radix === "number" && v.radix > 0 && v.radix <= 32 && !v.derived;
     const own = pat && i32Ctx ? BigInt.asIntN(32, v.i) : v.i;
     for (const x of arms) {

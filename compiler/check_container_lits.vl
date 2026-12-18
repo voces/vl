@@ -2,7 +2,7 @@
 
 import { valueJoinArmTys } from "./check_value_join"
 import { numLitListParamJoin } from "./check_num_adopt"
-import { inferQuiet } from "./check_cursor"
+import { inferQuiet, tpEnvNames } from "./check_cursor"
 import { monoRecheckDepth } from "./check_list_union"
 import { recOpenHolePath, unresolvedHole } from "./check_leaf_steps"
 import { notePendingLit } from "./check_side_rows"
@@ -10,7 +10,9 @@ import { nodeTyIxOf } from "./check_node_tys"
 import {
   ArrayLit,
   FieldInit,
+  Ident,
   ObjLit,
+  P,
   hasSpreadItem,
   nodeAt,
   spreadArgOf,
@@ -46,6 +48,7 @@ import {
 } from "./check_fit_rules"
 import { valueIsFreshList } from "./check_nj_join"
 import { parenPeelIx } from "./check_places"
+import { identFnDeclOf } from "./check_scopes"
 import {
   neverValueSlotErr,
   objLitDupKeyErrs,
@@ -72,7 +75,9 @@ import {
   recObjLits,
   storageVarsDeclaredIn,
 } from "./check_rec_rows"
-import { storageHolderSlot } from "./check_assignable"
+import { assignableExpr, storageHolderSlot } from "./check_assignable"
+import { arrLitWantAt } from "./check_expected"
+import { assignable } from "./check_relate_core"
 import {
   T,
   TY_ERR,
@@ -81,6 +86,7 @@ import {
   TY_STR,
   TY_U8,
   TyArray,
+  TyFunc,
   TyMap,
   TyNullable,
   TyObj,
@@ -89,11 +95,12 @@ import {
   mkObjTy,
   tyAt,
   tyElemOf,
+  tyHasInferHole,
   tyHoldsObjDeep,
   tyToStr,
 } from "./check_types"
 import { i32ListHas } from "./listutil"
-import { nhOpen, primNameOf } from "./tyquery"
+import { nhOpen, primNameOf, tyHasTyVar } from "./tyquery"
 
 // The ELEMENT type a spread contributes: `...ys` over `ys: T[]` gives `T`. A `readonly` view
 // spreads too — the destination list is fresh, so nothing the view forbids is laundered.
@@ -122,7 +129,7 @@ export function spreadElemTy(spdIx: i32) {
 
 // Extracted from `checkNodeReal`'s `ArrayLit` arm (C3: thin the dispatcher).
 export function checkArrayLitNode(n: ArrayLit, ix: i32) {
-  const t = checkArrayLitNodeGo(n, ix)
+  const t = litAtFnWant(n, ix, checkArrayLitNodeGo(n, ix))
   // An empty list it holds that nothing writes takes the default at the program's end (D16879).
   const om: i32[] = [-1]
   if (
@@ -136,6 +143,45 @@ export function checkArrayLitNode(n: ArrayLit, ix: i32) {
     notePendingLit(t)
   }
   return t
+}
+
+// List literal `n` at `ix` typed `t` whose elements each name a generic declaration: the closed
+// list of function type it is delivered to (`arrLitWantAt`), as an annotated binding holds it;
+// else `t`. In a generic body, or at a want naming a type variable, each instance delivers its own.
+function litAtFnWant(n: ArrayLit, ix: i32, t: i32): i32 {
+  const w = arrLitWantAt.get(ix) ?? -1
+  if tpEnvNames.length > 0
+    || w < 0
+    || t < 0
+    || t == TY_ERR
+    || w == t
+    || tyHasInferHole(w) {
+    return t
+  }
+  for el in n.arrElems {
+    const pe = parenPeelIx(el)
+    if pe < 0
+      || pe >= P.nodes.length
+      || !(nodeAt(pe) is Ident)
+      || identFnDeclOf(pe) < 0 {
+      return t
+    }
+  }
+  const wa = tyAt(w)
+  const ta = tyAt(t)
+  if !(wa is TyArray) || !(ta is TyArray) { return t }
+  const we = tyElemOf(wa)
+  const te = tyElemOf(ta)
+  if we < 0
+    || te < 0
+    || !(tyAt(we) is TyFunc)
+    || !(tyAt(te) is TyFunc)
+    || !tyHasTyVar(te)
+    || tyHasTyVar(we) {
+    return t
+  }
+  if !assignable(t, w) || !assignableExpr(ix, t, w) { return t }
+  return w
 }
 
 function checkArrayLitNodeGo(n: ArrayLit, _ix: i32) {

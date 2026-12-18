@@ -17,18 +17,23 @@
 import { TokKind, keywordKind, tplPartStrLex } from "./lexer"
 import { vcDgFind, vcDgLine } from "./tok_load"
 import { strListHas } from "./listutil"
+import { lowerSyntax } from "./lower_syntax"
 import {
-  ForIn,
-  OptMember,
-  arenaEpochBump,
-  externAdd,
-  externGlobalAdd,
-  isBinOpFuncName,
-  mkMatch,
-  nodeAt,
-} from "./ast"
-import {
+  ARITH_CHAIN_MIN,
+  AsMode,
+  BinExpr,
+  Block,
   Call,
+  ForIn,
+  FuncDecl,
+  Ident,
+  Index,
+  Member,
+  OP_INDEX_GET,
+  OP_INDEX_SET,
+  OptMember,
+  P,
+  Param,
   SHAPE_FIELD,
   SHAPE_FINISH,
   SHAPE_INFER,
@@ -37,52 +42,6 @@ import {
   SHAPE_REFUSE,
   SHAPE_TEST,
   SHAPE_WALK,
-  callHasTyArgs,
-  exportDeclAdd,
-  getDeclAdd,
-  getDeclName,
-  setCallTyArgs,
-  shapeRowAdd,
-  shapeRowKind,
-  shapeRowNode,
-  shapeRowTy,
-  unwrapParen,
-  valueIfAdd,
-  valueIfDrop,
-} from "./ast"
-import {
-  BinExpr,
-  Block,
-  FuncDecl,
-  Ident,
-  Index,
-  Member,
-  P,
-  Tok,
-  braceNameStmts,
-  dgMarkLossless,
-  dgMarkSpanEnd,
-  mkDeclNameTok,
-  patFields,
-  patGenerated,
-  patKw,
-  patNames,
-  stmtBraceNodes,
-  stmtBraceTails,
-} from "./ast"
-// The free index-operator declaration-name encoding — the parser is where
-// `function "[]"(self: T, …)` gets the receiver-carrying name it declares under.
-import {
-  OP_INDEX_GET,
-  OP_INDEX_SET,
-  Param,
-  TypeRef,
-  i32ToStr,
-  opDeclName,
-} from "./ast"
-// The type-spelling side arena — the structure `parseTypeName` builds while it
-// recurses, recorded instead of being thrown away with the string it returns.
-import {
   TS_APP,
   TS_ARR,
   TS_ERR,
@@ -101,41 +60,30 @@ import {
   TS_PAREN,
   TS_TYPEOF,
   TS_UNION,
-  setAnnTs,
-  setBodyTyDecl,
-  setDeclBound,
-  setDeclGp,
-  setFnTpBound,
-  setUdTs,
-  tsKind,
-  tsLeaf,
-  tsMark,
-  tsMk,
-  tsMkKids,
-  tsNoteParamNames,
-  tsPop,
-  tsSetText,
-  tsTop,
-  tsTypeofAnySet,
-  tsWrap,
-} from "./ast"
-import {
-  ARITH_CHAIN_MIN,
-  AsMode,
-  TPL_RENDER_LOCAL,
-  markArithRegion,
-  markArithRuns,
+  Tok,
+  TypeRef,
+  arenaEpochBump,
+  braceNameStmts,
+  callHasTyArgs,
+  dgMarkLossless,
+  dgMarkSpanEnd,
+  exportDeclAdd,
+  externAdd,
+  externGlobalAdd,
+  getDeclAdd,
+  getDeclName,
+  i32ToStr,
+  isBinOpFuncName,
   mkArrayLit,
   mkAsExpr,
   mkBinary,
   mkBlock,
   mkBool,
   mkBreakVal,
-  mkCall,
   mkCallN,
   mkChar,
-  mkCompoundAssign,
   mkContinue,
+  mkDeclNameTok,
   mkErr,
   mkFieldDef,
   mkFieldInit,
@@ -149,6 +97,7 @@ import {
   mkIsExpr,
   mkIsExprNeg,
   mkLet,
+  mkMatch,
   mkMember,
   mkNull,
   mkNum,
@@ -156,22 +105,67 @@ import {
   mkOptMember,
   mkParam,
   mkParen,
-  mkPreIncr,
   mkProgram,
   mkRecDupField,
   mkReturn,
   mkShapeForm,
   mkSpread,
   mkStr,
-  mkTplConcat,
   mkTplHole,
-  mkTplRender,
   mkTypeDecl,
   mkTypeRef,
   mkUnary,
   mkUnionDecl,
   mkWhile,
+  nodeAt,
+  opDeclName,
+  patFields,
+  patGenerated,
+  patKw,
+  patNames,
+  setAnnTs,
+  setBodyTyDecl,
+  setCallTyArgs,
+  setDeclBound,
+  setDeclGp,
+  setFnTpBound,
+  setUdTs,
+  shapeRowAdd,
+  shapeRowKind,
+  shapeRowNode,
+  shapeRowTy,
+  stmtBraceNodes,
+  stmtBraceTails,
+  synArithRoots,
+  synPush,
+  synRecs,
+  synSlot,
+  tokCol,
+  tokKind,
+  tokLine,
+  tokStart,
+  tokStreamLen,
+  tokText,
+  tsKind,
+  tsLeaf,
+  tsMark,
+  tsMk,
+  tsMkKids,
+  tsNoteParamNames,
+  tsPop,
+  tsSetText,
+  tsTop,
+  tsTypeofAnySet,
+  tsWrap,
+  unwrapParen,
+  valueIfAdd,
+  valueIfDrop,
 } from "./ast"
+
+// The free index-operator declaration-name encoding — the parser is where
+// `function "[]"(self: T, …)` gets the receiver-carrying name it declares under.
+// The type-spelling side arena — the structure `parseTypeName` builds while it
+// recurses, recorded instead of being thrown away with the string it returns.
 
 // ── cursor primitives ────────────────────────────────────────────────────────
 
@@ -188,8 +182,8 @@ function peekKind(): TokKind { return peekTok().kind }
 // The kind of the token after the current one (one-token lookahead), for spotting a
 // two-token sequence like `=>` (`EQUAL` `GT`) without consuming. EOF past the end.
 function peek2Kind(): TokKind {
-  if P.pos + 1 >= P.toks.length { return P.toks[P.toks.length - 1].kind }
-  return P.toks[P.pos + 1].kind
+  if P.pos + 1 >= tokStreamLen() { return tokKind(tokStreamLen() - 1) }
+  return tokKind(P.pos + 1)
 }
 
 // Consumes the arrow `=>`: a `=` and a `>` with nothing between them (lexical.md L9.1). A `= >`
@@ -199,11 +193,11 @@ function expectArrow() {
   if peekKind() == "EQUAL"
     && peek2Kind() == "GT"
     && P.pos >= 0
-    && P.pos + 1 < P.toks.length {
-    const eq = P.toks[P.pos]
-    const gt = P.toks[P.pos + 1]
+    && P.pos + 1 < tokStreamLen() {
+    const eq = P.pos
+    const gt = P.pos + 1
     P.pos = P.pos + 2
-    if gt.start != eq.start + 1 {
+    if tokStart(gt) != tokStart(eq) + 1 {
       dgMarkLossless(P.diags.length)
       P.diags.push(
         {
@@ -221,7 +215,7 @@ function expectArrow() {
 // Consume and return the current token.
 function advance(): Tok {
   const t = peekTok()
-  if P.pos < P.toks.length { P.pos = P.pos + 1 }
+  if P.pos < tokStreamLen() { P.pos = P.pos + 1 }
   return t
 }
 
@@ -231,16 +225,16 @@ function advance(): Tok {
 // the multi-token lookaheads that scan ahead with raw indices.
 function kindAt(i: i32): TokKind {
   let j = i
-  if j >= P.toks.length { j = P.toks.length - 1 }
-  return P.toks[j].kind
+  if j >= tokStreamLen() { j = tokStreamLen() - 1 }
+  return tokKind(j)
 }
 
 // The lexeme of the token at absolute index `i`, clamped to the trailing EOF exactly as
 // `kindAt` clamps, for the lookaheads that must read a contextual keyword's spelling.
 function textAt(i: i32): string {
   let j = i
-  if j >= P.toks.length { j = P.toks.length - 1 }
-  return P.toks[j].text
+  if j >= tokStreamLen() { j = tokStreamLen() - 1 }
+  return tokText(j)
 }
 
 // If the current token has `kind`, consume it and return true; else leave the
@@ -286,8 +280,8 @@ function expectStmtSep(d0: i32) {
   // separator already.
   const pk = if P.pos > 0 { kindAt(P.pos - 1) } else { "EOF" }
   if pk == "NEWLINE" || pk == "SEMI" { return 0 }
-  if P.pos < 0 || P.pos >= P.toks.length { return 0 }
-  const line = P.toks[P.pos].line
+  if P.pos < 0 || P.pos >= tokStreamLen() { return 0 }
+  const line = tokLine(P.pos)
   // `stmtSepIdx` is ascending, so one cursor walks it beside the diagnostics.
   let s = 0
   let i = 0
@@ -313,7 +307,7 @@ function parseDiagLine(i: i32): i32 {
   const k = vcDgFind(i)
   if k >= 0 { return vcDgLine[k] }
   const at = P.diags[i].at
-  if at >= 0 && at < P.toks.length { return P.toks[at].line }
+  if at >= 0 && at < tokStreamLen() { return tokLine(at) }
   return 0
 }
 
@@ -725,11 +719,12 @@ function negArmPatternAt(j: i32): boolean {
 // skips only those two between tokens on a line, and a line break is a NEWLINE token, so a
 // gap before a same-line, non-NEWLINE successor is horizontal whitespace.
 function spacedAfter(j: i32): boolean {
-  if j < 0 || j + 1 >= P.toks.length { return false }
-  const t = P.toks[j]
-  const nx = P.toks[j + 1]
-  if nx.kind == "NEWLINE" || nx.kind == "EOF" { return false }
-  return nx.line == t.line && nx.start > t.start + t.text.length
+  if j < 0 || j + 1 >= tokStreamLen() { return false }
+  const t = j
+  const nx = j + 1
+  if tokKind(nx) == "NEWLINE" || tokKind(nx) == "EOF" { return false }
+  return tokLine(nx) == tokLine(t)
+    && tokStart(nx) > tokStart(t) + tokText(t).length
 }
 
 // The absolute index of the binary operator a NEWLINE run at the cursor leads to, or -1
@@ -844,15 +839,15 @@ function splitGtEq(banked: i32) {
   let tk: TokKind = "EQUAL"
   let tText = "="
   let skip = -1
-  const nx = P.toks[P.pos + 1]
-  if nx.kind == "EQUAL" && nx.start == t.start + t.text.length {
+  const nx = P.pos + 1
+  if tokKind(nx) == "EQUAL" && tokStart(nx) == t.start + t.text.length {
     tk = "EQ"
     tText = "=="
     skip = P.pos + 1
   }
   const out: Tok[] = []
   let j = 0
-  while j < P.toks.length {
+  while j < tokStreamLen() {
     const s = P.toks[j]
     if j == P.pos {
       out.push(
@@ -997,9 +992,9 @@ function btCaptureScan(): string[] {
   let depth = 0
   let i = P.pos
   let going = true
-  while going && i < P.toks.length {
-    const t = P.toks[i]
-    match t.kind {
+  while going && i < tokStreamLen() {
+    const t = i
+    match tokKind(t) {
       "EOF" => {
         going = false
       }
@@ -1012,8 +1007,8 @@ function btCaptureScan(): string[] {
       "NEWLINE" | "SEMI" => {
         if depth == 0 {
           let j = i + 1
-          while j < P.toks.length && P.toks[j].kind == "NEWLINE" { j = j + 1 }
-          if j < P.toks.length && P.toks[j].kind == "PIPE" {
+          while j < tokStreamLen() && tokKind(j) == "NEWLINE" { j = j + 1 }
+          if j < tokStreamLen() && tokKind(j) == "PIPE" {
             i = j
           } else {
             going = false
@@ -1023,7 +1018,7 @@ function btCaptureScan(): string[] {
       "IDENT" => {
         let p = 0
         while p < btTyParams.length {
-          if btTyParams[p] == t.text { seen[p] = true }
+          if btTyParams[p] == tokText(t) { seen[p] = true }
           p = p + 1
         }
       }
@@ -1234,11 +1229,11 @@ function dupNameDiag(names: string[], toks: i32[], what: string): boolean {
         if names[j] == names[i] {
           let first = ""
           const ft = toks[j]
-          if ft >= 0 && ft < P.toks.length {
+          if ft >= 0 && ft < tokStreamLen() {
             first = " — the first is at "
-              + i32ToStr(P.toks[ft].line)
+              + i32ToStr(tokLine(ft))
               + ":"
-              + i32ToStr(P.toks[ft].col + 1)
+              + i32ToStr(tokCol(ft) + 1)
           }
           P.diags.push(
             {
@@ -1805,10 +1800,9 @@ function parsePrimary() {
   return mkErr("expr", P.pos, p0)
 }
 
-// An interpolated literal, desugared here into the string concatenation it means: both
-// `` `v=\{x} ok` `` and `"v=\{x} ok"` become `"v=" + <render>(x) + " ok"`, and nothing below
-// asks which delimiter opened it. The desugar is here rather than a `TemplateLit` node kind
-// because `nodeTyIx` is sized at `checkProgram` entry, so a later-minted node reads -1 (D969).
+// An interpolated literal, kept as written (`TemplateLit`); `lowerSyntax` (`lowerTemplate`)
+// gives it the string concatenation it means, `"v=" + <render>(x) + " ok"` for both delimiters.
+// Each slot is reserved where that concatenation's node would be minted, so `nodeToks` holds.
 function parseTemplate(p0: i32) {
   const t0 = advance()
   // No hole: one `TEMPLATE` token, and the string literal it becomes keeps the
@@ -1820,7 +1814,13 @@ function parseTemplate(p0: i32) {
   // leading one, which stays so the result is a `string` concatenation and the root is
   // always a `+` to mark.
   const ops: i32[] = []
-  ops.push(mkStr(tplPartStrLex(t0.text), -1))
+  const lexes: string[] = []
+  const args: i32[] = []
+  const renders: i32[] = []
+  ops.push(synSlot(-1))
+  renders.push(-1)
+  lexes.push(tplPartStrLex(t0.text))
+  args.push(-1)
   let going = true
   while going {
     const holePos = peekTok().start
@@ -1838,11 +1838,10 @@ function parseTemplate(p0: i32) {
       hole = parseExpr()
     }
     mkTplHole(hole)
-    const args: i32[] = []
+    renders.push(synSlot(holePos))
+    ops.push(synSlot(holePos))
+    lexes.push("")
     args.push(hole)
-    const render = mkIdent(TPL_RENDER_LOCAL, holePos)
-    mkTplRender(render)
-    ops.push(mkCall(render, args, holePos))
     // The hole's expression must end at the closing `}` — the lexer only mints a `MID` or
     // `TAIL` there. Anything else is leftover input; skip to the next delimiter so one bad
     // hole does not swallow the rest of the file.
@@ -1866,25 +1865,28 @@ function parseTemplate(p0: i32) {
     } else {
       const part = advance()
       const lex = tplPartStrLex(part.text)
-      if lex != "\"\"" { ops.push(mkStr(lex, -1)) }
+      if lex != "\"\"" {
+        ops.push(synSlot(-1))
+        renders.push(-1)
+        lexes.push(lex)
+        args.push(-1)
+      }
       if part.kind == "TEMPLATE_TAIL" { going = false }
     }
   }
 
-  // Folded after the closing token is consumed, so every `+` anchors at it and
+  // Its `+` slots come after the closing token is consumed, so every `+` anchors at it and
   // the root's `[pos, nodeEndOf)` is the template's own source span.
-  let acc = ops[0]
-  let i = 1
-  while i < ops.length {
-    if i == ops.length - 1 {
-      acc = mkTplConcat(acc, ops[i], p0)
-    } else {
-      acc = mkBinary("+", acc, ops[i], p0)
-    }
-    i = i + 1
-  }
-  if ops.length > ARITH_CHAIN_MIN { markArithRegion(acc) }
-  return acc
+  return synPush(
+    {
+      tplOps: ops,
+      tplRender: renders,
+      tplLex: lexes,
+      tplArgs: args,
+      pos: p0,
+    },
+    p0,
+  )
 }
 
 // The per-argument names of the argument list `parseArgs` last completed ("" for
@@ -2188,8 +2190,8 @@ function tryCallTyArgs(instOk: boolean, inType: boolean): i32[] {
     starts.push(peekTok().start)
     names.push(parseTypeName())
     // The argument ends where its last token does, less any `>` that token still owes.
-    const lastTok = P.toks[P.pos - 1]
-    ends.push(lastTok.start + lastTok.text.length - pendingGt)
+    const lastTok = P.pos - 1
+    ends.push(tokStart(lastTok) + tokText(lastTok).length - pendingGt)
     if P.diags.length != saveDiags {
       ok = false
       going = false
@@ -2345,39 +2347,20 @@ function parsePostfix() {
       going = false
     }
   }
-  // Postfix `x++` / `x--` on a name or a place. The increment is `x = x ± 1`, but a postfix
-  // expression must yield the old value, so the assignment is wrapped in a postfix `Unary`
-  // (`"p+"`/`"p-"`): the emitter unwraps it to the plain assignment in statement position
-  // and recovers the pre-increment value in expression position.
+  // Postfix `x++` / `x--` on a name, or on a field or element place (a `?.` chain is refused
+  // later). Kept as written; `lowerSyntax` (`lowerPostIncr`) gives it its three children.
   const pk2 = peekKind()
   if pk2 == "PLUSPLUS" || pk2 == "MINUSMINUS" {
-    if node >= 0 && nodeAt(node) is Ident {
-      advance()
-      let pop = "+"
-      let pfop = "p+"
-      if pk2 == "MINUSMINUS" {
-        pop = "-"
-        pfop = "p-"
-      }
-      // The desugar's `1` literal has no source token (synthesized) → `-1`; the
-      // assignment/unary wrappers anchor at the postfix operand's start `p0`.
-      node = mkUnary(
-        pfop,
-        mkBinary("=", node, mkBinary(pop, node, mkNum("1", -1), p0), p0),
-        p0,
-      )
-    } else if (
+    if (
       node >= 0
-      && (nodeAt(node) is Member
+      && (nodeAt(node) is Ident
+        || nodeAt(node) is Member
         || nodeAt(node) is Index
         || nodeAt(node) is OptMember)
     ) {
-      // A field or element place is incremented as prefix `++` does, its place evaluated once,
-      // under the postfix wrapper that yields the old value; a `?.` chain is refused there.
       advance()
-      const incr = if pk2 == "MINUSMINUS" { "--" } else { "++" }
-      const pfop = if pk2 == "MINUSMINUS" { "p-" } else { "p+" }
-      node = mkUnary(pfop, mkPreIncr(incr, node, p0), p0)
+      const postOp = if pk2 == "MINUSMINUS" { "--" } else { "++" }
+      node = synPush({ postOp: postOp, postTarget: node, pos: p0 }, p0)
     } else {
       // Any other operand is no place: say so and consume the operator — left in the stream it
       // would silently re-parse as a prefix operator on whatever follows.
@@ -2455,13 +2438,11 @@ function parseWalkFieldAccess(obj: i32, p0: i32): i32 {
 // Whether the `!` at token `i` is written against the token before it and apart from an `is`
 // after it (`x! is O`); `x !is O` and `x!is O` are the negated test (D3585).
 function postfixBangBeforeIs(i: i32): boolean {
-  if i < 1 || i + 1 >= P.toks.length || P.toks[i + 1].kind != "IS" {
-    return false
-  }
-  const prev = P.toks[i - 1]
-  const bang = P.toks[i]
-  return prev.start + prev.text.length == bang.start
-    && bang.start + 1 < P.toks[i + 1].start
+  if i < 1 || i + 1 >= tokStreamLen() || tokKind(i + 1) != "IS" { return false }
+  const prev = i - 1
+  const bang = i
+  return tokStart(prev) + tokText(prev).length == tokStart(bang)
+    && tokStart(bang) + 1 < tokStart(i + 1)
 }
 
 // A unary operand: prefix operators over a postfix operand, then the `as` cast chain, then an
@@ -2498,15 +2479,13 @@ function parsePrefixed(): i32 {
     advance()
     return mkUnary("!", parsePrefixed(), p0)
   }
-  // Prefix `++x` / `--x` desugars to `x = x + 1` / `x = x - 1` (assignment-as-
-  // expression yields the new value - the prefix semantics exactly), tagged with
-  // the surface `++`/`--` so the printer reprints the prefix form (`mkPreIncr`).
+  // Prefix `++x` / `--x`, kept as written; `lowerSyntax` (`lowerPreIncr`) gives it two children.
   if k == "PLUSPLUS" || k == "MINUSMINUS" {
     advance()
     let incr = "++"
     if k == "MINUSMINUS" { incr = "--" }
     const itgt = parsePrefixed()
-    return mkPreIncr(incr, itgt, p0)
+    return synPush({ preOp: incr, preTarget: itgt, pos: p0 }, p0)
   }
   if k == "MINUS" {
     advance()
@@ -2699,9 +2678,9 @@ function asTargetTakesTypeArgs(head: string): boolean {
   if asPrimTypeName(head) { return false }
   let plain = false
   let i = 0
-  while i + 2 < P.toks.length {
-    if P.toks[i].kind == "TYPE" && P.toks[i + 1].text == head {
-      if P.toks[i + 2].kind == "LT" { return true }
+  while i + 2 < tokStreamLen() {
+    if tokKind(i) == "TYPE" && tokText(i + 1) == head {
+      if tokKind(i + 2) == "LT" { return true }
       plain = true
     }
     i = i + 1
@@ -2778,12 +2757,14 @@ function parseBinary(left: i32, minPrec: i32, leftPos: i32) {
       const rightPos = peekTok().start // the right operand's leading token
       const right = parseBinary(parseUnary(), nextMin, rightPos)
       if isCompoundAssign(k) {
-        // `a op= b` desugars to `a = a op (b)`, tagged with the surface op so the
-        // printer reprints `a op= b` (see `mkCompoundAssign`).
-        acc = mkCompoundAssign(
-          opText.slice(0, opText.length - 1),
-          acc,
-          right,
+        // `a op= b`, kept as written; `lowerSyntax` (`lowerCompound`) gives it its inner binary.
+        acc = synPush(
+          {
+            caOp: opText.slice(0, opText.length - 1),
+            caTarget: acc,
+            caValue: right,
+            pos: leftPos,
+          },
           leftPos,
         )
       } else {
@@ -2807,7 +2788,7 @@ function parseBinary(left: i32, minPrec: i32, leftPos: i32) {
       }
     }
   }
-  if chainN >= ARITH_CHAIN_MIN { markArithRuns(acc) }
+  if chainN >= ARITH_CHAIN_MIN { synArithRoots.push(acc) }
   return acc
 }
 
@@ -2815,10 +2796,10 @@ function parseBinary(left: i32, minPrec: i32, leftPos: i32) {
 // `**` or `**=`, else -1. A space between the two stars is a different (also invalid) program.
 function powOpTail(): i32 {
   const j = P.pos + 1
-  if j >= P.toks.length { return -1 }
-  const nk = P.toks[j].kind
+  if j >= tokStreamLen() { return -1 }
+  const nk = tokKind(j)
   if nk != "STAR" && nk != "STAREQ" { return -1 }
-  if P.toks[j].start != peekTok().start + 1 { return -1 }
+  if tokStart(j) != peekTok().start + 1 { return -1 }
   return j
 }
 
@@ -2829,9 +2810,9 @@ function parseNoPowOp(leftPos: i32) {
   const opTok = P.pos
   const tail = powOpTail()
   if tail < 0 { return mkErr("expr", opTok, leftPos) }
-  const isAssign = P.toks[tail].kind == "STAREQ"
+  const isAssign = tokKind(tail) == "STAREQ"
   let li = opTok
-  while li > 0 && P.toks[li - 1].start >= leftPos { li = li - 1 }
+  while li > 0 && tokStart(li - 1) >= leftPos { li = li - 1 }
   P.pos = tail + 1
   skipNewlines()
   const ri = P.pos
@@ -2859,12 +2840,12 @@ function parseNoPowOp(leftPos: i32) {
 // punctuation (whose token text is its lexeme), with one space wherever the source had any;
 // "" for an empty or longer range, or any other token.
 function plainSpelling(from: i32, to: i32): string {
-  if to <= from || to - from > 12 || to > P.toks.length { return "" }
+  if to <= from || to - from > 12 || to > tokStreamLen() { return "" }
   let out = ""
   let i = from
   while i < to {
-    const t = P.toks[i]
-    const k = t.kind
+    const t = i
+    const k = tokKind(t)
     const plain = k == "IDENT"
       || k == "NUMBER"
       || k == "DOT"
@@ -2877,10 +2858,10 @@ function plainSpelling(from: i32, to: i32): string {
       || k == "MINUS"
       || k == "SLASH"
     if !plain { return "" }
-    if i > from && t.start > P.toks[i - 1].start + P.toks[i - 1].text.length {
+    if i > from && tokStart(t) > tokStart(i - 1) + tokText(i - 1).length {
       out = out + " "
     }
-    out = out + t.text
+    out = out + tokText(t)
     i = i + 1
   }
   return out
@@ -2998,7 +2979,7 @@ function patBindings(kw: string, temp: string, pp: PatParse): i32[] {
   const out: i32[] = []
   let i = 0
   while i < pp.names.length {
-    const at = P.toks[pp.toks[i]].start
+    const at = tokStart(pp.toks[i])
     const rd = mkMember(mkIdent(temp, at), pp.fields[i], at)
     const li = mkLet(kw, pp.names[i], -1, rd, at)
     mkDeclNameTok(li, pp.toks[i])
@@ -5296,7 +5277,7 @@ function parseFor(label: string) {
 function atFieldWalk(i: i32): boolean {
   return kindAt(i) == "FOR"
     && kindAt(i + 1) == "IDENT"
-    && P.toks[i + 1].text == "field"
+    && tokText(i + 1) == "field"
     && kindAt(i + 2) == "IDENT"
     && kindAt(i + 3) == "COLON"
 }
@@ -5768,8 +5749,8 @@ const EXPORT_NAME_MAX_BYTES = 100000
 // Refuses the identifier at token `at` as an exported name when it is longer than engines accept,
 // since the module would build and then not load (D3375). Returns 0.
 function exportNameFits(at: i32): i32 {
-  if at < 0 || at >= P.toks.length || P.toks[at].kind != "IDENT" { return 0 }
-  const n = P.toks[at].text.length
+  if at < 0 || at >= tokStreamLen() || tokKind(at) != "IDENT" { return 0 }
+  const n = tokText(at).length
   if n <= EXPORT_NAME_MAX_BYTES { return 0 }
   P.diags.push(
     {
@@ -6093,7 +6074,7 @@ function parseImport(): i32 {
         const nm = peekTok().text
         let loc = nm
         if kindAt(P.pos + 1) == "IDENT" && kindAt(P.pos + 2) == "IDENT" {
-          if P.toks[P.pos + 1].text == "as" {
+          if tokText(P.pos + 1) == "as" {
             advance() // the source name
             advance() // `as` — the cursor lands on the local alias
             loc = peekTok().text
@@ -6140,7 +6121,7 @@ function importAliasMembers(alias: string): string[] {
   const out: string[] = []
   if alias == "" { return out }
   let i = P.pos
-  while i + 2 < P.toks.length {
+  while i + 2 < tokStreamLen() {
     // `o.S.z` reads a field named like the alias, not the namespace.
     const member = i > 0
       && (kindAt(i - 1) == "DOT" || kindAt(i - 1) == "QUESTION_DOT")
@@ -6251,8 +6232,8 @@ function skipModuleClause(what: string) {
   return 0
 }
 
-// The public entry point: parse a whole program, return the root node index.
-export function parseProgram() {
+// Parse a whole program in its written shape (`Parsed`): `vl fmt`'s entry. Returns the root.
+export function parseProgramFaithful() {
   // A fresh tree retires `driver.vl`'s parse bank: its row counts index the arena this
   // call is about to fill, and the entry's own re-parse is the case that would coincide.
   arenaEpochBump()
@@ -6352,4 +6333,13 @@ export function parseProgram() {
     hi = hi + 1
   }
   return mkProgram(stmts, p0)
+}
+
+// Parse a whole program and lower it: the entry every compile reads. Returns the root node index.
+export function parseProgram() {
+  const s0 = synRecs.length
+  const n0 = P.nodes.length
+  const root = parseProgramFaithful()
+  lowerSyntax(s0, n0)
+  return root
 }
