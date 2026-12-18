@@ -361,12 +361,20 @@ print(k) // refused: `k` is used before it is assigned
 const k: i32 = 4
 ```
 
-A `const` initialised by a bare literal is the exception: every read of it is the literal
-([S2.4](#s2-4)), so it may be read above its declaration.
+A `const` with no annotation initialised by a constant ([expressions.md §E9.1](expressions.md#e9-1))
+is the exception: every read of it is that value ([S2.4](#s2-4)), so it may be read above its
+declaration.
 
 ```vl
 print(k) // prints 4
 const k = 4
+```
+
+```vl
+function f(): i32 { return a + 1 }
+print(f()) // prints 6
+const a = b - 1
+const b = 2 * 3
 ```
 
 <a id="s3-2"></a>**S3.2** A function may read or write a top-level binding declared below it. Top-level code
@@ -382,8 +390,8 @@ may run the function only where the binding is already initialised.
 - Every call written counts, whether or not it runs; no condition is evaluated, a literal `false`
   included.
 - A `let` with no initialiser is initialised only where top-level code assigns it; an assignment
-  inside a function does not count. A `const` read as its literal ([S3.1](#s3-1)) is initialised
-  from the start.
+  inside a function does not count. A `const` S3.1 lets be read above its declaration is
+  initialised from the start.
 - A run point that can reach a call of an `extern` function, directly or through any function it
   calls, also runs every entry-module export, since the host may call one back.
 - Inside a function body, the rule applies the same way to a binding of that body that a local

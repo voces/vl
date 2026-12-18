@@ -730,8 +730,8 @@ lands; the cycle feature waits on the same check, so until then every cycle stay
 afterwards a read across a cycle is refused exactly as a within-module read is. A top-level `const`
 initialised by a bare lambda literal (`const f = (n: i32) => …`) counts as a declaration: naming or
 calling it across the cycle is treated as for a `function`, and what its body reads is still
-followed. A `const` initialised by a bare literal is read as the literal ([statements.md
-§S3.1](statements.md#s3-1)) and crosses the cycle freely. Any other initialiser makes a value
+followed. A `const` that [statements.md §S3.1](statements.md#s3-1) lets be read above its declaration
+crosses the cycle freely. Any other initialiser makes a value
 binding. The modules run in [M6.1](#m6-1)'s order, a module reached again while it is still running
 not being run again, and since nothing at the top level reads across the cycle, only the order of
 their output can be observed. Widening the rule later to full initialisation-order analysis breaks
