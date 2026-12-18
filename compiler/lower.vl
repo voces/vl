@@ -53,16 +53,18 @@ import {
 import { annotateTyArgLambdas } from "./check_generic_args"
 import { intrinsicValuesWrap, ivIsName } from "./check_intrinsic_values"
 import { hoistMatchScrutinees, hoistRecFieldLambdas } from "./check_match_hoist"
+import { joinTreeDistribute } from "./check_num_lit_state"
 import { shapeDeclsDetach } from "./check_shape_decl"
 
 // Lowers the program at `rootIx` once, after the rename: shape declarations, then one census
-// walk feeding parenthesised names, tail blocks, intrinsic values read as values and the
-// record-field hoist, with the match hoist and the type-argument lambdas between.
+// walk feeding parenthesised names, tail blocks, literal trees over a join, intrinsic values read
+// as values and the record-field hoist, with the match hoist and the type-argument lambdas between.
 export function lowerResolved(rootIx: i32) {
   shapeDeclsDetach(rootIx)
   const c = lowerCensus()
   parenNamesCollapse(c)
   tailBlocksAsValues(c)
+  joinTreesDistribute(c)
   intrinsicValuesWrap(rootIx, lowerIntrinsicReads(c))
   hoistMatchScrutinees(rootIx)
   hoistRecFieldLambdas(lowerBlocksNow(c))
@@ -80,6 +82,7 @@ type LowerCensus = {
   blocks: i32[],
   names: i32[],
   parenCalls: i32[],
+  trees: i32[],
 }
 
 // A parent follows its children in the parsed arena, so walking from the end reaches each node
@@ -92,6 +95,7 @@ function lowerCensus(): LowerCensus {
   const blocks: i32[] = []
   const names: i32[] = []
   const parenCalls: i32[] = []
+  const trees: i32[] = []
   let i = end - 1
   while i >= 0 {
     const n = nodeAt(i)
@@ -141,7 +145,10 @@ function lowerCensus(): LowerCensus {
           parenCalls.push(i)
         }
       }
-      NumLit | StrLit | CharLit | BoolLit | NullLit | Unary | BinExpr | Member | OptMember | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | BreakStmt | ContinueStmt | RetStmt | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
+      Unary | BinExpr => {
+        trees.push(i)
+      }
+      NumLit | StrLit | CharLit | BoolLit | NullLit | Member | OptMember | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | BreakStmt | ContinueStmt | RetStmt | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
     }
     i = i - 1
   }
@@ -152,6 +159,7 @@ function lowerCensus(): LowerCensus {
     blocks: lcReversed(blocks),
     names: lcReversed(names),
     parenCalls: parenCalls,
+    trees: trees,
   }
 }
 
@@ -253,6 +261,16 @@ function parenNamesCollapse(c: LowerCensus) {
   for ci in c.parenCalls {
     const cn = nodeAt(ci)
     if cn is Call && !callHasTyArgs(ci) { moveCallTyArgs(cn.callFn, ci) }
+  }
+  return 0
+}
+
+// Reads each literal tree over one `if` or `match` join per path (`joinTreeDistribute`), each
+// tree's root before its operators: the census lists them descending.
+function joinTreesDistribute(c: LowerCensus) {
+  for i in c.trees {
+    const n = nodeAt(i)
+    if n is BinExpr || n is Unary { joinTreeDistribute(i) }
   }
   return 0
 }

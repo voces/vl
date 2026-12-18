@@ -342,6 +342,8 @@ import {
   cexRewrite,
   cexShiftPast,
   cexTreeShape,
+  joinTreeJoins,
+  jtdRoots,
   lbiIsInlined,
   readsLitConst,
 } from "./check_num_lit_state"
@@ -741,14 +743,19 @@ import {
 } from "./check_write_scan"
 import {
   Cex,
+  cexAdd,
+  cexDecText,
   cexDiv,
+  cexFitsSigned,
   cexLexeme,
+  cexMul,
   cexNeg,
+  cexNotConst,
   cexOfLexeme,
   cexOk,
   cexRem,
 } from "./const_exact"
-import { numLexFitsI32, numLexRadixBits } from "./emit_bignum"
+import { numLexFitsI32, numLexIsFloat, numLexRadixBits } from "./emit_bignum"
 import { nodeLastTok } from "./fmt_util"
 import { i32ListHas, strListHas, strListIndexOf } from "./listutil"
 import { recHoleIdentityArg } from "./check_hole_identity"
@@ -1079,6 +1086,173 @@ export function cexZeroDivisorCheck(e: BinExpr, ty: i32) {
     e.binRight,
   )
   return 0
+}
+
+// The most paths `joinPathsOverflow` reads; a tree over more is refused, never computed unread.
+const JP_MAX_PATHS = 4096
+
+// Refuses each literal tree over two or more value joins of decimal integer literals where a
+// path's value, computed at the width every use settled for it, differs from the exact one (E9.1):
+// such a tree is not rewritten per path, so each path is read here as its fold would read it.
+export function joinPathsLate() {
+  const seen: {[i32]: boolean} = Map()
+  for r in jtdRoots {
+    if !(seen[r] ?? false) {
+      seen[r] = true
+      jpCheck(r, nodeTyOf(r))
+    }
+  }
+  return 0
+}
+
+function jpCheck(ix: i32, ty: i32): boolean {
+  if ix < 0 || ix >= P.nodes.length || ty < 0 { return false }
+  const p = tyScalarBasePrim(ty)
+  if p != "i32" && p != "i64" { return false }
+  const js: i32[] = []
+  if !joinTreeJoins(ix, js) || js.length < 2 { return false }
+  const arms: i32[][] = []
+  const pick: i32[] = []
+  let paths = 1
+  for j in js {
+    const ls: i32[] = []
+    tailValueLeaves(j, ls)
+    if ls.length == 0 { return false }
+    arms.push(ls)
+    pick.push(0)
+    paths = if paths > JP_MAX_PATHS { paths } else { paths * ls.length }
+  }
+  if !jpArith(ix, js) { return false }
+  if paths > JP_MAX_PATHS {
+    tErr(
+      "this constant is computed over more than 4096 paths of its `if` and `match` arms; bind one of them to a `let` first",
+      ix,
+    )
+    return true
+  }
+  // Wrapping `+ - *` keep the exact value modulo the width, so a result computed at the width
+  // differs from the exact one only where the root or a `/` or `%` operand does not fit.
+  const at: i32[] = [ix]
+  jpDivOperands(ix, js, arms, at, 0)
+  const bits = if p == "i32" { 32 } else { 64 }
+  const pn = if p == "i32" { "i32" } else { "i64" }
+  let more = true
+  while more {
+    for c in at {
+      const v = jpEval(c, js, arms, pick, 0)
+      if cexOk(v) && !v.cxFloat && !cexFitsSigned(v, bits) {
+        tErr(
+          "constant "
+            + cexDecText(v)
+            + " overflows "
+            + pn
+            + " on one path of its `if` and `match` arms",
+          c,
+        )
+        return true
+      }
+    }
+    // The next path, as an odometer over each join's tails.
+    let k = 0
+    more = false
+    while k < pick.length && !more {
+      pick[k] = pick[k] + 1
+      if pick[k] < arms[k].length { more = true } else { pick[k] = 0 }
+      k = k + 1
+    }
+  }
+  return false
+}
+
+// Whether the tree at `ix` is decimal integer literals under parentheses, `-` and the operators
+// `+ - * / %`, over the joins `js`, whose tails are such trees with no join of their own.
+function jpArith(ix: i32, js: i32[]): boolean {
+  if ix < 0 || ix >= P.nodes.length { return false }
+  const e = nodeAt(ix)
+  if e is NumLit {
+    return !numLexIsFloat(e.numText) && numLexRadixBits(e.numText) < 0
+  }
+  if e is Paren { return jpArith(e.parInner, js) }
+  if e is Unary { return e.unOp == "-" && jpArith(e.unArg, js) }
+  if e is BinExpr {
+    const op = e.binOp
+    if e.binCompound.length > 0 { return false }
+    if op != "+" && op != "-" && op != "*" && op != "/" && op != "%" {
+      return false
+    }
+    return jpArith(e.binLeft, js) && jpArith(e.binRight, js)
+  }
+  if jpJoinOf(js, ix) < 0 { return false }
+  const ls: i32[] = []
+  tailValueLeaves(ix, ls)
+  for l in ls {
+    if !jpArith(l, []) { return false }
+  }
+  return true
+}
+
+// The operands of each `/` and `%` in the `jpArith` tree at `ix`, into `at`.
+function jpDivOperands(
+  ix: i32,
+  js: i32[],
+  arms: i32[][],
+  at: i32[],
+  depth: i32,
+) {
+  const e = nodeAt(ix)
+  if e is Paren { return jpDivOperands(e.parInner, js, arms, at, depth + 1) }
+  if e is Unary { return jpDivOperands(e.unArg, js, arms, at, depth + 1) }
+  if e is BinExpr {
+    if e.binOp == "/" || e.binOp == "%" {
+      at.push(e.binLeft)
+      at.push(e.binRight)
+    }
+    jpDivOperands(e.binLeft, js, arms, at, depth + 1)
+    return jpDivOperands(e.binRight, js, arms, at, depth + 1)
+  }
+  const k = jpJoinOf(js, ix)
+  if k < 0 { return 0 }
+  for l in arms[k] { jpDivOperands(l, [], [], at, depth + 1) }
+  return 0
+}
+
+// The position of `ix` in `js`, or -1.
+function jpJoinOf(js: i32[], ix: i32): i32 {
+  let k = 0
+  while k < js.length {
+    if js[k] == ix { return k }
+    k = k + 1
+  }
+  return -1
+}
+
+// The exact value of the `jpArith` tree at `ix` on the path that takes tail `pick[k]` of `js[k]`.
+function jpEval(
+  ix: i32,
+  js: i32[],
+  arms: i32[][],
+  pick: i32[],
+  depth: i32,
+): Cex {
+  const e = nodeAt(ix)
+  if e is NumLit { return cexOfLexeme(e.numText) }
+  if e is Paren { return jpEval(e.parInner, js, arms, pick, depth + 1) }
+  if e is Unary { return cexNeg(jpEval(e.unArg, js, arms, pick, depth + 1)) }
+  if e is BinExpr {
+    const l = jpEval(e.binLeft, js, arms, pick, depth + 1)
+    if !cexOk(l) { return l }
+    const r = jpEval(e.binRight, js, arms, pick, depth + 1)
+    if !cexOk(r) { return r }
+    const op = e.binOp
+    if op == "+" { return cexAdd(l, r, false) }
+    if op == "-" { return cexAdd(l, r, true) }
+    if op == "*" { return cexMul(l, r) }
+    if op == "/" { return cexDiv(l, r) }
+    return cexRem(l, r)
+  }
+  const k = jpJoinOf(js, ix)
+  if k < 0 { return cexNotConst() }
+  return jpEval(arms[k][pick[k]], js, arms, pick, depth + 1)
 }
 
 // Warns a `/` or `%` whose divisor is written as a zero literal under parentheses and minus signs

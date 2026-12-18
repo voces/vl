@@ -15,7 +15,9 @@ import {
   FieldInit,
   FuncDecl,
   Ident,
+  IfStmt,
   LetDecl,
+  MatchExpr,
   Member,
   Node,
   NullLit,
@@ -26,6 +28,7 @@ import {
   Paren,
   StrLit,
   Unary,
+  addNode,
   arenaSetNode,
   declHasExportKw,
   i32ToStr,
@@ -37,6 +40,7 @@ import {
   mkTypeRef,
   mkUnary,
   nodeAt,
+  nodeToks,
   setAnnTs,
   tailPushBlockTail,
   tailPushIfArms,
@@ -366,8 +370,15 @@ export let lbiOccLit: {[i32]: i32} = Map()
 // The kept-tree `const` declarations some read reached as the binding rather than a copy.
 export let lbiKeptPlain: {[i32]: boolean} = Map()
 
+// The operators inside a literal tree over two or more joins, which its root's check covers.
+export let jtdInner: {[i32]: boolean} = Map()
+// The roots of such trees, read once every use has settled their width.
+export let jtdRoots: i32[] = []
+
 // Drop this compile's node-keyed tables; the driver calls it wherever the arena resets.
 export function lbiArenaReset() {
+  jtdInner = Map()
+  jtdRoots = []
   lbiSynth = Map()
   lbiHoleRoot = Map()
   lbiHoleJoin = Map()
@@ -1919,6 +1930,175 @@ function lbiCopyNode(t: i32, pos: i32): i32 {
 
 // Every other node is no literal tree, which `lbiKeptTreeOf` refused before any copy.
 function lbiNoCopy(): i32 { return -1 }
+
+// Rewrites the literal tree at `ix` over exactly one value join into that join with the tree
+// copied into each tail, so each path is a constant tree folded and admitted as written alone
+// (E9.1); the join's condition is not copied. The tree's operators and the join's old slot are
+// left as `null`s, so no later walk reads them twice. A resolve-time lowering pass.
+export function joinTreeDistribute(ix: i32): boolean {
+  const js: i32[] = []
+  if !jtdShape(ix, js) || js.length != 1 { return false }
+  const j = js[0]
+  const leaves: i32[] = []
+  tailValueLeaves(j, leaves)
+  if leaves.length == 0 { return false }
+  // Every path reads as the whole tree does only where no tail adds a float or radix literal
+  // another lacks (types.md T2.3, T3.6).
+  const kind = jtdKind(leaves[0])
+  if kind < 0 { return false }
+  for l in leaves {
+    if !jtdLeafOk(l) || jtdKind(l) != kind { return false }
+  }
+  const orphans: {[i32]: boolean} = Map()
+  jtdMarkInner(ix, orphans)
+  for l in leaves {
+    // The tail's own record moves to a fresh slot, which the copy reads in the join's place.
+    const moved = addNode(nodeAt(l))
+    if moved > 0 && moved < nodeToks.length && l < nodeToks.length {
+      nodeToks[moved] = nodeToks[l]
+    }
+    arenaSetNode(l, nodeAt(jtdCopy(ix, j, moved)))
+    joinTreeDistribute(l)
+  }
+  const pos = nodeAt(ix).pos
+  arenaSetNode(ix, nodeAt(j))
+  orphans[j] = true
+  for k in orphans.keys() {
+    const gone: Node = { nullKw: "null", pos: pos }
+    arenaSetNode(k, gone)
+  }
+  return true
+}
+
+// The value joins the tree at `ix` is written over, into `js`; false when `ix` is no such tree.
+export function joinTreeJoins(ix: i32, js: i32[]): boolean {
+  return jtdShape(ix, js)
+}
+
+// Whether `ix`, checked before its operands, is the root of a literal tree over two or more
+// joins; the operators below it are marked as covered by its check.
+export function joinTreeRoot(ix: i32): boolean {
+  if jtdInner.length > 0 && (jtdInner[ix] ?? false) { return false }
+  const js: i32[] = []
+  if !jtdShape(ix, js) || js.length < 2 { return false }
+  jtdMarkInner(ix, jtdInner)
+  jtdRoots.push(ix)
+  return true
+}
+
+// Sets the operators under `ix`, down to its joins, in `marks`.
+function jtdMarkInner(ix: i32, marks: {[i32]: boolean}) {
+  const e = nodeAt(ix)
+  const kids: i32[] = []
+  if e is Paren { kids.push(e.parInner) }
+  if e is Unary { kids.push(e.unArg) }
+  if e is BinExpr {
+    kids.push(e.binLeft)
+    kids.push(e.binRight)
+  }
+  for k in kids {
+    const c = nodeAt(k)
+    if c is BinExpr || c is Unary || c is Paren {
+      marks[k] = true
+      jtdMarkInner(k, marks)
+    }
+  }
+  return 0
+}
+
+// Whether `ix` is a tree of literals, parentheses, `-`, `~` and arithmetic operators over value
+// joins, each of which is pushed to `js`.
+function jtdShape(ix: i32, js: i32[]): boolean {
+  if ix < 0 || ix >= P.nodes.length { return false }
+  const e = nodeAt(ix)
+  if e is NumLit { return true }
+  if e is Paren { return jtdShape(e.parInner, js) }
+  if e is Unary {
+    return (e.unOp == "-" || e.unOp == "~") && jtdShape(e.unArg, js)
+  }
+  if e is BinExpr {
+    if e.binCompound.length > 0 || !lbiArithOp(e.binOp) { return false }
+    return jtdShape(e.binLeft, js) && jtdShape(e.binRight, js)
+  }
+  if e is IfStmt && e.ifElse >= 0 || e is MatchExpr {
+    js.push(ix)
+    return true
+  }
+  return jtdNotShape()
+}
+
+// Every other node, a name, a call or an `if` with no `else` among them, ends no such tree.
+function jtdNotShape(): boolean { return false }
+
+// The literals under `ix`: 1 for a float one, 2 for a radix one, or'd; -1 under any other node.
+function jtdKind(ix: i32): i32 {
+  if ix < 0 || ix >= P.nodes.length { return -1 }
+  const e = nodeAt(ix)
+  if e is NumLit {
+    if numLexIsFloat(e.numText) { return 1 }
+    if numLexRadixBits(e.numText) >= 0 { return 2 }
+    return 0
+  }
+  if e is Paren { return jtdKind(e.parInner) }
+  if e is Unary { return jtdKind(e.unArg) }
+  if e is BinExpr {
+    const l = jtdKind(e.binLeft)
+    const r = jtdKind(e.binRight)
+    if l < 0 || r < 0 { return -1 }
+    return l | r
+  }
+  if e is IfStmt || e is MatchExpr {
+    const leaves: i32[] = []
+    tailValueLeaves(ix, leaves)
+    let k = 0
+    for t in leaves {
+      const tk = jtdKind(t)
+      if tk < 0 { return -1 }
+      k = k | tk
+    }
+    return k
+  }
+  return jtdNoKind()
+}
+
+// Every other node, a name among them, whose spelling the tree does not show, has no kind.
+function jtdNoKind(): i32 { return -1 }
+
+// Whether the tail `l` is a literal tree, or a tree over one join whose tails are.
+function jtdLeafOk(l: i32): boolean {
+  if lbiLitTree(l) { return true }
+  const js: i32[] = []
+  if !jtdShape(l, js) || js.length != 1 || js[0] == l { return false }
+  const leaves: i32[] = []
+  tailValueLeaves(js[0], leaves)
+  if leaves.length == 0 { return false }
+  for k in leaves {
+    if !jtdLeafOk(k) { return false }
+  }
+  return true
+}
+
+// A fresh copy of the tree `t` with the node `from` read as `to`.
+function jtdCopy(t: i32, from: i32, to: i32): i32 {
+  if t == from { return to }
+  const e = nodeAt(t)
+  let out = -1
+  if e is NumLit {
+    out = mkNum(e.numText, e.pos)
+  } else if e is Paren {
+    out = mkParen(jtdCopy(e.parInner, from, to), e.pos)
+  } else if e is Unary {
+    out = mkUnary(e.unOp, jtdCopy(e.unArg, from, to), e.pos)
+  } else if e is BinExpr {
+    const l = jtdCopy(e.binLeft, from, to)
+    const r = jtdCopy(e.binRight, from, to)
+    out = mkBinary(e.binOp, l, r, e.pos)
+  }
+  if out > 0 && out < nodeToks.length && t < nodeToks.length {
+    nodeToks[out] = nodeToks[t]
+  }
+  return out
+}
 
 // A fresh node holding the literal `lit` (negations kept), with every node-indexed table the check
 // fills grown to cover it.
