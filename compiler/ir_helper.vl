@@ -52,6 +52,7 @@ import {
   TY_I64,
   TY_NEVER,
   eqWideKind,
+  mkArrayTy,
 } from "./check_types"
 import { cpsToUtf8, decodeStr, strToCps } from "./emit_base"
 import { litAtomMark, litAtomTextOf, litAtomsClose } from "./emit_lit_atoms"
@@ -121,8 +122,10 @@ import {
   gInitGLocs,
   gInitGNames,
   gInitReaders,
+  LBK_REF,
   gMapDeletes,
   mValKeyBack,
+  rlRowMint,
   gMapGetMiss,
   gMapGetShape,
   gMapGetStrKey,
@@ -137,7 +140,7 @@ import {
   uBoxIdx,
   uBoxPIdx,
 } from "./emit_state"
-import { MAP_KEY_F64, MAP_KEY_I64, MAP_KEY_STR, MAP_KEY_VAL } from "./check_ty_rep"
+import { MAP_KEY_F64, MAP_KEY_I64, MAP_KEY_STR, MAP_KEY_VAL, mapValKeyTyOf } from "./check_ty_rep"
 
 let hf: IrFn = irFnNew(-1, "")
 // The bodies being built, innermost last.
@@ -3313,4 +3316,41 @@ function irMapProbeValFnCode(out: u8[], i: i32): i32 {
   probeIntOr(3 + i, ix, key, kb, count, lv, slot, ent, local(I32(), 10), close())
   ret(slot)
   return finish("__map_probe_val__", out)
+}
+
+// Pushes the ref-list row, backing, wrapper and element code (`mValKeyElem`) of value key code
+// `code`'s key list onto `out`, from the list rep `$eq` reads keys at; -1 for a key with none.
+export function mapValKeyListOf(code: i32, out: i32[]): i32 {
+  const k = mapValKeyTyOf(code)
+  if k < 0 { return -1 }
+  const l = eqRepList(repNodeOfTy(mkArrayTy(k)))
+  if l < 0 || eqRepKind(l) < 0 { return -1 }
+  // A reference element's row may have no reader yet; it is minted here, as `listFitElemKind` does.
+  if eqRepKind(l) == LBK_REF && rlRowMint(k) < 0 { return -1 }
+  const e = eqRepElem(l)
+  const c = keyElemCode(e)
+  if c < -4 { return -1 }
+  out.push(eqRepSlot(l))
+  out.push(catBackIdxOf(eqRepKind(l), eqRepSlot(l)))
+  out.push(eqRepWrapIdx(l))
+  out.push(c)
+  return 0
+}
+
+// The element code of a key stored at rep `e`, as `eqReadRep` reads it: its heap for a reference,
+// else -1 i32, -2 i64, -3 f64, -4 f32; -5 for a rep it does not read.
+function keyElemCode(e: i32): i32 {
+  const n = eqRepNumKind(e)
+  if n == 3 { return -2 }
+  if n == 4 { return -3 }
+  if n == 5 { return -4 }
+  if n >= 0 { return -1 }
+  if eqRepList(e) >= 0 { return eqRepWrapIdx(eqRepList(e)) }
+  if eqRepRec(e) >= 0 { return recHeapOf(eqRepRec(e)) }
+  const h = eqParamHeap(e)
+  if h >= 0 { return h }
+  const s = eqUnionSide(e)
+  if s == 2 || s == 0 && eqRepIsStr(e) { return sTy() }
+  if s == 3 || eqSideIsAtom(s) || s == 0 && eqArmKind(e) == 1 { return -1 }
+  return -5
 }
