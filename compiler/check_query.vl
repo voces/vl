@@ -57,6 +57,11 @@ import {
   nodeAt,
   nodeToks,
   paramDefaultOf,
+  tokCol,
+  tokKind,
+  tokLine,
+  tokStreamLen,
+  tokText,
   tsFnParamNames,
   tsTypeofText,
 } from "./ast"
@@ -225,20 +230,18 @@ export function symOccTokAt(i: i32) { return symOccTokOf(i) }
 // A missing/out-of-range token degrades to 0s.
 export function symOccStartLine(i: i32) {
   const tk = symOccTokOf(i)
-  if tk >= 0 && tk < P.toks.length { return P.toks[tk].line }
+  if tk >= 0 && tk < tokStreamLen() { return tokLine(tk) }
   return 0
 }
 export function symOccStartCol(i: i32) {
   const tk = symOccTokOf(i)
-  if tk >= 0 && tk < P.toks.length { return P.toks[tk].col }
+  if tk >= 0 && tk < tokStreamLen() { return tokCol(tk) }
   return 0
 }
 export function symOccEndLine(i: i32) { return symOccStartLine(i) }
 export function symOccEndCol(i: i32) {
   const tk = symOccTokOf(i)
-  if tk >= 0 && tk < P.toks.length {
-    return P.toks[tk].col + P.toks[tk].text.length
-  }
+  if tk >= 0 && tk < tokStreamLen() { return tokCol(tk) + tokText(tk).length }
   return 0
 }
 // Whether occurrence `i`'s span covers (line, col): start inclusive, end
@@ -504,7 +507,7 @@ function symHoverRungOfTok(tk: i32): HoverAnswer {
   if cqDisplayable(f) { return { rung: HOVER_FIELD, text: f } }
   const a = symTypeAliasOfTok(tk)
   if cqDisplayable(a) { return { rung: HOVER_TYPE_NAME, text: a } }
-  const bl = builtinDetailOf(P.toks[tk].text)
+  const bl = builtinDetailOf(tokText(tk))
   if cqDisplayable(bl) { return { rung: HOVER_BUILTIN, text: bl } }
   return { rung: HOVER_NONE, text: "" }
 }
@@ -513,11 +516,11 @@ function symHoverRungOfTok(tk: i32): HoverAnswer {
 // covers; an imported module's token, or one the compiler spliced in, is not the cursor's.
 export function symWordTokAt(line: i32, col: i32): i32 {
   let i = 0
-  while i < P.toks.length {
-    const t = P.toks[i]
-    if t.line == line
-      && col >= t.col
-      && col <= t.col + t.text.length
+  while i < tokStreamLen() {
+    const t = i
+    if tokLine(t) == line
+      && col >= tokCol(t)
+      && col <= tokCol(t) + tokText(t).length
       && symIsWordTok(i) {
       return i
     }
@@ -528,9 +531,9 @@ export function symWordTokAt(line: i32, col: i32): i32 {
 // Whether token `i` is one a position query can land on: a word of the entry module the author
 // wrote (an identifier or a keyword's spelling), not one an import or the compiler supplied.
 export function symIsWordTok(i: i32): boolean {
-  const t = P.toks[i]
-  return t.text.length > 0
-    && cqWordStart(t.text[0])
+  const t = i
+  return tokText(t).length > 0
+    && cqWordStart(tokText(t)[0])
     && srcmapModOfTok(i) == 0
     && !jwTokIsGenerated(i)
 }
@@ -580,7 +583,7 @@ function symFieldTypeOfTok(tk: i32): string {
   if ty < 0 { return "" }
   const t = tyAt(ty)
   if !(t is TyObj) { return "" }
-  const name = P.toks[tk].text
+  const name = tokText(tk)
   let i = 0
   while i < t.objFieldNames.length {
     if t.objFieldNames[i] == name { return tyToStrUser(t.objFieldTypes[i]) }
@@ -790,13 +793,13 @@ function docStripSlashes(text: string) {
 // may sit above the name (`export function f`, and each on its own line is legal), and the
 // doc run has to end directly above the FIRST of them, not above the name.
 function docHeadLine(tok: i32) {
-  if tok < 0 || tok >= P.toks.length { return -1 }
+  if tok < 0 || tok >= tokStreamLen() { return -1 }
   let at = tok
   let walking = true
   while walking {
     walking = false
     if at > 0 {
-      const k = P.toks[at - 1].kind
+      const k = tokKind(at - 1)
       if (
         k == "EXPORT"
         || k == "FUNCTION"
@@ -809,7 +812,7 @@ function docHeadLine(tok: i32) {
       }
     }
   }
-  return P.toks[at].line
+  return tokLine(at)
 }
 
 // The contiguous `///` run ending directly above `line` in module `mod`, in source order
@@ -862,20 +865,20 @@ export function symDocAt(line: i32, col: i32) {
     if dtok >= 0 { return docForDeclTok(dtok) }
   }
   let i = 0
-  while i < P.toks.length {
-    const t = P.toks[i]
+  while i < tokStreamLen() {
+    const t = i
     if (
-      t.kind == "IDENT"
-      && t.line == line
-      && col >= t.col
-      && col <= t.col + t.text.length
+      tokKind(t) == "IDENT"
+      && tokLine(t) == line
+      && col >= tokCol(t)
+      && col <= tokCol(t) + tokText(t).length
     ) {
       // A name followed by `:` is in DECLARATION position — a `type`'s field — so its own
       // run answers; anything else under the cursor is read as a user type NAME.
-      if i + 1 < P.toks.length && P.toks[i + 1].kind == "COLON" {
+      if i + 1 < tokStreamLen() && tokKind(i + 1) == "COLON" {
         return docForDeclTok(i)
       }
-      return docTypeDeclRun(t.text)
+      return docTypeDeclRun(tokText(t))
     }
     i = i + 1
   }
@@ -887,9 +890,9 @@ export function symDocAt(line: i32, col: i32) {
 // one nested in the other.
 function docTypeDeclRun(name: string) {
   let i = 1
-  while i < P.toks.length {
-    const t = P.toks[i]
-    if t.kind == "IDENT" && t.text == name && P.toks[i - 1].kind == "TYPE" {
+  while i < tokStreamLen() {
+    const t = i
+    if tokKind(t) == "IDENT" && tokText(t) == name && tokKind(i - 1) == "TYPE" {
       return docForDeclTok(i)
     }
     i = i + 1
@@ -903,17 +906,17 @@ function docTypeDeclRun(name: string) {
 function tscEntryImports(name: string) {
   let i = 0
   let inImport = false
-  while i < P.toks.length {
+  while i < tokStreamLen() {
     if srcmapModOfTok(i) != 0 {
       i = i + 1
       continue
     }
-    const t = P.toks[i]
+    const t = i
     // The clause is delimited by the two keywords' LEXEMES: this is a scanner over one
     // statement shape, not a dispatch over `TokKind`, and reading them by text keeps it so.
-    if t.text == "import" { inImport = true }
-    if t.text == "from" { inImport = false }
-    if inImport && t.kind == "IDENT" && t.text == name { return true }
+    if tokText(t) == "import" { inImport = true }
+    if tokText(t) == "from" { inImport = false }
+    if inImport && tokKind(t) == "IDENT" && tokText(t) == name { return true }
     i = i + 1
   }
   return false
@@ -940,15 +943,15 @@ export function symTypeScan() {
   tsc.tok = []
   let depth = 0
   let i = 1
-  while i < P.toks.length {
-    const t = P.toks[i]
-    if t.text == "{" { depth = depth + 1 }
-    if t.text == "}" { depth = depth - 1 }
-    if t.kind == "IDENT" && P.toks[i - 1].kind == "TYPE" {
+  while i < tokStreamLen() {
+    const t = i
+    if tokText(t) == "{" { depth = depth + 1 }
+    if tokText(t) == "}" { depth = depth - 1 }
+    if tokKind(t) == "IDENT" && tokKind(i - 1) == "TYPE" {
       const own = srcmapModOfTok(i) == 0 && depth == 0
-      if own || tscEntryImports(t.text) {
-        tsc.name.push(t.text)
-        tsc.detail.push(tscDetailOf(t.text))
+      if own || tscEntryImports(tokText(t)) {
+        tsc.name.push(tokText(t))
+        tsc.detail.push(tscDetailOf(tokText(t)))
         tsc.tok.push(i)
       }
     }
@@ -1015,14 +1018,14 @@ export function symTypeAliasAt(line: i32, col: i32) {
 }
 // The rendered user `type` identifier token `tk` spells, or "".
 function symTypeAliasOfTok(tk: i32) {
-  if tk < 0 || tk >= P.toks.length || P.toks[tk].kind != "IDENT" { return "" }
-  const t = P.toks[tk]
+  if tk < 0 || tk >= tokStreamLen() || tokKind(tk) != "IDENT" { return "" }
+  const t = tk
   // A multi-module merge renames the entry's own type decls (`W` → `W$m0`), so the
   // map's key is mangled while the token still reads `W`. -1 is a clean miss.
-  let ty = cUserTypes[t.text] ?? (-1)
-  let key = t.text
+  let ty = cUserTypes[tokText(t)] ?? (-1)
+  let key = tokText(t)
   if ty < 0 {
-    key = t.text + modSuffixOf(0)
+    key = tokText(t) + modSuffixOf(0)
     ty = cUserTypes[key] ?? (-1)
   }
   if ty >= 0 { return aliasHoverStr(key, ty) }
@@ -1286,13 +1289,13 @@ function memcTypeNameTok(ty: i32) {
   let found = -1
   let n = 0
   let i = 1
-  while i < P.toks.length {
-    const t = P.toks[i]
-    if t.kind == "IDENT" && P.toks[i - 1].kind == "TYPE" {
+  while i < tokStreamLen() {
+    const t = i
+    if tokKind(t) == "IDENT" && tokKind(i - 1) == "TYPE" {
       // A multi-module merge renames the entry's own type decls, so the map's key is
       // mangled while the token still reads the source name (`symTypeAliasAt` says why).
-      let uty = cUserTypes[t.text] ?? (-1)
-      if uty < 0 { uty = cUserTypes[t.text + modSuffixOf(0)] ?? (-1) }
+      let uty = cUserTypes[tokText(t)] ?? (-1)
+      if uty < 0 { uty = cUserTypes[tokText(t) + modSuffixOf(0)] ?? (-1) }
       if uty == ty {
         n = n + 1
         found = i
@@ -1311,18 +1314,18 @@ function memcFieldTok(nameTok: i32, field: string) {
   if nameTok < 0 { return -1 }
   let depth = 0
   let i = nameTok + 1
-  while i < P.toks.length {
-    const t = P.toks[i]
+  while i < tokStreamLen() {
+    const t = i
     // The nesting is matched on the LEXEME, not the kind: this is a brace matcher over one
     // declaration, not a dispatch over `TokKind`, and reading the two braces by their text
     // keeps it from being one.
-    if t.text == "{" { depth = depth + 1 }
-    if t.text == "}" {
+    if tokText(t) == "{" { depth = depth + 1 }
+    if tokText(t) == "}" {
       depth = depth - 1
       if depth <= 0 { return -1 }
     }
-    if depth == 1 && t.kind == "IDENT" && t.text == field {
-      if i + 1 < P.toks.length && P.toks[i + 1].kind == "COLON" { return i }
+    if depth == 1 && tokKind(t) == "IDENT" && tokText(t) == field {
+      if i + 1 < tokStreamLen() && tokKind(i + 1) == "COLON" { return i }
     }
     i = i + 1
   }
@@ -1476,9 +1479,9 @@ function ufcRecvTyAt(line: i32, col: i32) {
       // spans, plus the unresolved members it never records, which a missing import makes.
       const tk = nodeToks[i]
       // The cursor is in the entry module: another module's member on the same line is not it.
-      if tk >= 0 && tk < P.toks.length && srcmapModOfTok(tk) == 0 {
-        const t = P.toks[tk]
-        if t.line == line && col >= t.col && col <= t.col + pl {
+      if tk >= 0 && tk < tokStreamLen() && srcmapModOfTok(tk) == 0 {
+        const t = tk
+        if tokLine(t) == line && col >= tokCol(t) && col <= tokCol(t) + pl {
           const rt = nodeTyIxOf(obj)
           if rt >= 0 { return rt }
         }
@@ -1708,15 +1711,15 @@ function sigSelfFnDeclOf(nm: string) {
 // End-inclusive, like every position query in this file.
 function sigIdentAt(line: i32, col: i32) {
   let i = 0
-  while i < P.toks.length {
-    const t = P.toks[i]
+  while i < tokStreamLen() {
+    const t = i
     if (
-      t.kind == "IDENT"
-      && t.line == line
-      && col >= t.col
-      && col <= t.col + t.text.length
+      tokKind(t) == "IDENT"
+      && tokLine(t) == line
+      && col >= tokCol(t)
+      && col <= tokCol(t) + tokText(t).length
     ) {
-      return t.text
+      return tokText(t)
     }
     i = i + 1
   }

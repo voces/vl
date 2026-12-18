@@ -40,8 +40,11 @@ import {
   Node,
   NullLit,
   NumLit,
+  OP_INDEX_GET,
+  OP_INDEX_SET,
   ObjLit,
   OptMember,
+  P,
   Param,
   Paren,
   Program,
@@ -56,34 +59,36 @@ import {
   UnionDecl,
   WhileStmt,
   bindAnnAt,
-  letInitAt,
-  nodeAt,
-  patGenerated,
-  unwrapParen,
-} from "./ast"
-import {
-  P,
+  brkValSeen,
   declHasExportKw,
   declNameTokOf,
   elseIfLink,
   externGlobalLinkOfNode,
+  getDeclLabel,
+  getDeclPropOf,
   i32ToStr,
+  letInitAt,
+  letWasRetyped,
+  nodeAt,
   nodeChildren,
   nodeSpineChildren,
   nodeSpineChildrenPush,
   nodeToks,
-  stmtAlwaysExits,
-  typeofOperandsAll,
-} from "./ast"
-// The free index-operator declaration-name encoding.
-import {
-  OP_INDEX_GET,
-  OP_INDEX_SET,
   opDeclLabel,
   opDeclOpOf,
   ovDeclPlain,
+  patGenerated,
+  stmtAlwaysExits,
+  tokCol,
+  tokKind,
+  tokLine,
+  tokStart,
+  tokStreamLen,
+  tokText,
+  typeofOperandsAll,
+  unwrapParen,
 } from "./ast"
-import { brkValSeen, getDeclLabel, getDeclPropOf, letWasRetyped } from "./ast"
+// The free index-operator declaration-name encoding.
 import {
   nodeLastTok,
   nodeSpanEndTok,
@@ -134,17 +139,17 @@ export function lintEndAt(i: i32) { return lintEnds[i] }
 function lintAnchorTok(ix: i32) {
   if ix >= 0 && ix < nodeToks.length {
     const tk = nodeToks[ix]
-    if tk >= 0 && tk < P.toks.length { return tk }
+    if tk >= 0 && tk < tokStreamLen() { return tk }
   }
   return -1
 }
 function lintTokLine(tk: i32) {
   if tk < 0 { return 0 }
-  return P.toks[tk].line
+  return tokLine(tk)
 }
 function lintTokCol(tk: i32) {
   if tk < 0 { return 0 }
-  return P.toks[tk].col
+  return tokCol(tk)
 }
 
 // The width of token `tk`'s lexeme on its own line — the span a token-anchored
@@ -152,7 +157,7 @@ function lintTokCol(tk: i32) {
 // newline (a template literal) is cut at the first one.
 function lintTokWidth(tk: i32) {
   if tk < 0 { return 1 }
-  const t = P.toks[tk].text
+  const t = tokText(tk)
   let i = 0
   while i < t.length {
     if t[i] == '\n' { return i }
@@ -194,7 +199,7 @@ function lintEmitAtSpan(
 // token — a declaration's name, or the `let` keyword the prefer-const fix rewrites.
 function lintEmitAtTok(code: string, msg: string, sev: string, tk: i32) {
   let t = tk
-  if t >= P.toks.length { t = -1 }
+  if t >= tokStreamLen() { t = -1 }
   const co = lintTokCol(t)
   lintEmitAtSpan(code, msg, sev, lintTokLine(t), co, co + lintTokWidth(t))
 }
@@ -810,8 +815,8 @@ function upeReport(st: i32, msg: string) {
       "unused-pure-expression",
       msg,
       "warning",
-      P.toks[first].line,
-      P.toks[first].col,
+      tokLine(first),
+      tokCol(first),
       tokFirstLineEndCol(nodeSpanEndTok(st)),
     )
   }
@@ -852,9 +857,9 @@ function upeLeadsWithMinus(ix: i32): boolean {
   if e is BinExpr { op = e.binOp != "=" && e.binTpl == 0 }
   if !op { return false }
   const first = nodeStartTok(ix)
-  if first <= 0 || first >= P.toks.length { return false }
-  if P.toks[first].text != "-" { return false }
-  return P.toks[first - 1].line < P.toks[first].line
+  if first <= 0 || first >= tokStreamLen() { return false }
+  if tokText(first) != "-" { return false }
+  return tokLine(first - 1) < tokLine(first)
 }
 
 // The reads under a discarded operator statement the check typed, by anchor byte offset: 1
@@ -945,7 +950,7 @@ function upeScalarLeaf(ix: i32): boolean {
   if !upeScalarKnown { return false }
   const tk = nodeLastTok(ix)
   if tk < 0 { return false }
-  return (upeScalarBank[P.toks[tk].start] ?? 0) == 1
+  return (upeScalarBank[tokStart(tk)] ?? 0) == 1
 }
 
 // The operator sub-language over plain scalars: a literal, a scalar read, `(e)`, unary `-` /
@@ -1365,8 +1370,8 @@ function preferFilledVisit(ix: i32) {
             + name
             + "` with one value each pass; `filled(count, value)` from `std:array` builds the list in one call",
           "hint",
-          P.toks[first].line,
-          P.toks[first].col,
+          tokLine(first),
+          tokCol(first),
           tokFirstLineEndCol(first),
         )
       }
@@ -1459,7 +1464,7 @@ function piChainIsConcat(links: i32[], head: i32) {
   while i < links.length {
     const tk = nodeLastTok(links[i])
     if tk < 0 { return false }
-    const v = piLinks[P.toks[tk].start] ?? 0
+    const v = piLinks[tokStart(tk)] ?? 0
     if v != 1 { return false }
     i = i + 1
   }
@@ -1560,8 +1565,8 @@ function preferInterpVisit(ix: i32) {
       + " pieces with `+`; "
       + fix,
     "info",
-    P.toks[first].line,
-    P.toks[first].col,
+    tokLine(first),
+    tokCol(first),
     tokFirstLineEndCol(end),
   )
   return 0
@@ -1606,14 +1611,14 @@ function piOperandSource(ix: i32) {
   const a = nodeStartTok(ix)
   const b = nodeLastTok(ix)
   if a < 0 || b < 0 || b < a { return "" }
-  const ta = P.toks[a]
-  const tb = P.toks[b]
-  if ta.line != tb.line { return "" }
-  const lo = ta.start
-  const hi = tb.start + tb.text.length
+  const ta = a
+  const tb = b
+  if tokLine(ta) != tokLine(tb) { return "" }
+  const lo = tokStart(ta)
+  const hi = tokStart(tb) + tokText(tb).length
   if lo < 0 || hi > txSource.length || hi <= lo { return "" }
   const out = txSource.slice(lo, hi)
-  if out.slice(0, ta.text.length) != ta.text { return "" }
+  if out.slice(0, tokText(ta).length) != tokText(ta) { return "" }
   return out
 }
 
@@ -1712,7 +1717,7 @@ function bacIsStrIndex(ix: i32): boolean {
   if bacStrIdxKnown {
     const tk = nodeLastTok(ix)
     if tk < 0 { return false }
-    return (bacStrIdx[P.toks[tk].start] ?? 0) == 1
+    return (bacStrIdx[tokStart(tk)] ?? 0) == 1
   }
   return ix >= 0 && ix < bacAstIdx.length && bacAstIdx[ix] == 1
 }
@@ -1832,8 +1837,8 @@ function bacReport(ix0: i32) {
     "byte-as-code-point",
     bacMsg,
     "warning",
-    P.toks[first].line,
-    P.toks[first].col,
+    tokLine(first),
+    tokCol(first),
     tokFirstLineEndCol(nodeSpanEndTok(ix)),
   )
   return 0
@@ -2366,8 +2371,8 @@ function vecReport(ix: i32, ty: string, how: string) {
       + fields
       + "` does not",
     "hint",
-    P.toks[first].line,
-    P.toks[first].col,
+    tokLine(first),
+    tokCol(first),
     tokFirstLineEndCol(nodeSpanEndTok(ix)),
   )
   return 0
@@ -2419,8 +2424,8 @@ function shiftMaskTry(shIx: i32, maskIx: i32): boolean {
         + kTxt
         + "`: `>>>` shifts in zeros where `>>` copies the sign bit",
       "hint",
-      P.toks[first].line,
-      P.toks[first].col,
+      tokLine(first),
+      tokCol(first),
       tokFirstLineEndCol(end),
     )
     return true
@@ -2544,8 +2549,8 @@ function compilerNoInterpVisit(ix: i32) {
           + "import-free, and interpolation pulls in std:fmt/std:str — write the pieces "
           + "with `+` instead",
         "warning",
-        P.toks[first].line,
-        P.toks[first].col,
+        tokLine(first),
+        tokCol(first),
         tokFirstLineEndCol(end),
       )
     }
@@ -2628,8 +2633,8 @@ function stdIntrinsicVisit(ix: i32) {
       + nm
       + "`, or write it in VL",
     "warning",
-    P.toks[first].line,
-    P.toks[first].col,
+    tokLine(first),
+    tokCol(first),
     tokFirstLineEndCol(nodeSpanEndTok(ix)),
   )
   return 0
@@ -2657,8 +2662,8 @@ function arenaSlotWriteVisit(ix: i32) {
     "this writes an arena slot directly — call `arenaSetNode(i, n)` from ast.vl, which "
       + "logs the edit that the write scan and the parse bank read",
     "warning",
-    P.toks[first].line,
-    P.toks[first].col,
+    tokLine(first),
+    tokCol(first),
     tokFirstLineEndCol(nodeSpanEndTok(ix)),
   )
   return 0
@@ -3196,8 +3201,8 @@ function identityNullTestVisit(n: BinExpr) {
   const rn = nodeAt(unwrapParen(n.binRight)) is NullLit
   if !ln && !rn { return 0 }
   const lastL = nodeLastTok(n.binLeft)
-  if lastL < 0 || lastL + 1 >= P.toks.length { return 0 }
-  const op = P.toks[lastL + 1].text
+  if lastL < 0 || lastL + 1 >= tokStreamLen() { return 0 }
+  const op = tokText(lastL + 1)
   if op != "===" && op != "!==" { return 0 }
   lintEmitAtTok(
     "identity-null-test",
@@ -3221,23 +3226,21 @@ function identityNullTestVisit(n: BinExpr) {
 function repointedReceiverRead(call: i32) {
   if call < 0 || call >= nodeToks.length { return 0 }
   let t = nodeToks[call]
-  if t < 3 || t >= P.toks.length || P.toks[t].text != ")" { return 0 }
+  if t < 3 || t >= tokStreamLen() || tokText(t) != ")" { return 0 }
   let depth = 0
   while t >= 0 {
-    const x = P.toks[t].text
+    const x = tokText(t)
     if x == ")" { depth = depth + 1 }
     if x == "(" { depth = depth - 1 }
     if depth == 0 { break }
     t = t - 1
   }
-  if t < 3 || P.toks[t - 1].kind != "IDENT" || P.toks[t - 2].text != "." {
-    return 0
-  }
-  if P.toks[t - 3].kind != "IDENT" { return 0 }
+  if t < 3 || tokKind(t - 1) != "IDENT" || tokText(t - 2) != "." { return 0 }
+  if tokKind(t - 3) != "IDENT" { return 0 }
   // As a `x.m(…)` callee reads them: the receiver read and passed on, the property read.
-  const nid = lnFind(P.toks[t - 3].text)
+  const nid = lnFind(tokText(t - 3))
   bindMarkId(nid, 0)
-  nuRead[P.toks[t - 1].text] = true
+  nuRead[tokText(t - 1)] = true
   return nuNoteIdent(-1, nid)
 }
 
@@ -3276,7 +3279,7 @@ function typeofReadsMark() {
       refNamesAdd(rn.identName)
       // The name as written: the merge may have renamed the node to its module's spelling.
       const tk = if r < nodeToks.length { nodeToks[r] } else { -1 }
-      const written = if tk >= 0 && tk < P.toks.length { P.toks[tk].text } else { rn.identName }
+      const written = if tk >= 0 && tk < tokStreamLen() { tokText(tk) } else { rn.identName }
       typeNamesAddSegments(written)
       refNamesAdd(written)
       bindMark(written, 0)
@@ -4493,7 +4496,7 @@ function nuFieldNameTok(fix: i32, name: string) {
   const tk = lintAnchorTok(fix)
   let k = tk - 1
   while k >= 0 && k > tk - 64 {
-    if P.toks[k].text == name && P.toks[k + 1].text == ":" { return k }
+    if tokText(k) == name && tokText(k + 1) == ":" { return k }
     k = k - 1
   }
   return tk

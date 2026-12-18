@@ -43,6 +43,7 @@ import {
   NumLit,
   ObjLit,
   OptMember,
+  P,
   Param,
   Paren,
   Program,
@@ -60,28 +61,32 @@ import {
   Unary,
   UnionDecl,
   WhileStmt,
+  brkValSeen,
+  callTyArgEndsOf,
+  callTyArgsOf,
+  declNameTokOf,
+  externGlobalLinkOfNode,
+  fnTpBoundOf,
+  getDeclPropOf,
+  isBodyTyDecl,
   nodeAt,
+  nodeChildren,
+  nodeEndOf,
   omDotStr,
+  opDeclOpOf,
   patFields,
   patGenerated,
   patKw,
   patNames,
+  tokKind,
+  tokLine,
+  tokStart,
+  tokStreamLen,
+  tokText,
 } from "./ast"
 import { TokKind } from "./lexer"
-import {
-  P,
-  callTyArgEndsOf,
-  callTyArgsOf,
-  externGlobalLinkOfNode,
-  isBodyTyDecl,
-  nodeEndOf,
-} from "./ast"
 // The free index-operator declaration-name encoding — the formatter prints the operator
 // back in its source spelling, not the name it declares under.
-import { getDeclPropOf, opDeclOpOf } from "./ast"
-import { declNameTokOf } from "./ast"
-import { brkValSeen, nodeChildren } from "./ast"
-import { fnTpBoundOf } from "./ast"
 import {
   binPrecOf,
   branchIsSimple,
@@ -772,26 +777,29 @@ function breakText(ix: i32, indent: i32): string {
 // `fmtWidth`, else one name per line with a trailing comma — which both wraps a long import
 // and normalizes an already-wrapped one. A non-braced form is kept verbatim.
 function fmtImport(kw: i32, pathTok: i32) {
-  const t = P.toks[kw]
-  const endTok = P.toks[pathTok]
+  const t = kw
+  const endTok = pathTok
   const afterKw = kw + 1
-  if afterKw >= P.toks.length || P.toks[afterKw].kind != "LBRACE" {
-    return fmtSrc.slice(t.start, endTok.start + endTok.text.length)
+  if afterKw >= tokStreamLen() || tokKind(afterKw) != "LBRACE" {
+    return fmtSrc.slice(tokStart(t), tokStart(endTok) + tokText(endTok).length)
   }
   // A comment inside the braces cannot ride the reflowed list — rebuilt on one
   // line, the `//` would swallow the names after it and the `} from "…"` tail
   // (and the wrapped form would tear it off its name). Keep such an import
   // verbatim, its span marked so the comments the slice reproduces are placed once.
-  if importHasComment(t.start, endTok.start) {
-    markVerbatim(t.start, endTok.start + endTok.text.length)
-    return fmtSrc.slice(t.start, endTok.start + endTok.text.length)
+  if importHasComment(tokStart(t), tokStart(endTok)) {
+    markVerbatim(tokStart(t), tokStart(endTok) + tokText(endTok).length)
+    return fmtSrc.slice(tokStart(t), tokStart(endTok) + tokText(endTok).length)
   }
   // The flat `{ … }` name list: find its closing `}` (imports never nest braces).
   let rb = afterKw + 1
-  while rb < pathTok && P.toks[rb].kind != "RBRACE" { rb = rb + 1 }
-  const lbrace = P.toks[afterKw]
-  const rbrace = P.toks[rb]
-  const inner = fmtSrc.slice(lbrace.start + lbrace.text.length, rbrace.start)
+  while rb < pathTok && tokKind(rb) != "RBRACE" { rb = rb + 1 }
+  const lbrace = afterKw
+  const rbrace = rb
+  const inner = fmtSrc.slice(
+    tokStart(lbrace) + tokText(lbrace).length,
+    tokStart(rbrace),
+  )
   // Split on top-level commas; each item (a bare name or `a as b`) is whitespace-collapsed.
   const items: string[] = []
   let cur = ""
@@ -813,8 +821,8 @@ function fmtImport(kw: i32, pathTok: i32) {
   // Case-sensitive ASCII: capitalised types/singletons (`P`, `T`, `Tok`) sort before
   // lowercase functions. An `a as b` item sorts by its full text (i.e. the source name `a`).
   fmtSortNames(items)
-  const head = t.text + " "
-  const tail = " from " + endTok.text
+  const head = tokText(t) + " "
+  const tail = " from " + tokText(endTok)
   return head
     + wrapList("{ ", items, " }", 0, dispWidth(head) + dispWidth(tail))
     + tail
@@ -906,18 +914,18 @@ function emitImports() {
   // nowhere and takes every pending comment with it; one after code is hoisted PAST that code,
   // so it may take only its own lead (D1880).
   let sawCode = false
-  while i < P.toks.length {
-    const t = P.toks[i]
+  while i < tokStreamLen() {
+    const t = i
     // An `import`, or an `export {` re-export, is hoisted; any token but a line break or the
     // end of input is code.
     let isImport = false
     let isCode = false
-    match t.kind {
+    match tokKind(t) {
       "IMPORT" => {
         isImport = true
       }
       "EXPORT" => {
-        if i + 1 < P.toks.length && P.toks[i + 1].kind == "LBRACE" {
+        if i + 1 < tokStreamLen() && tokKind(i + 1) == "LBRACE" {
           isImport = true
         } else {
           isCode = true
@@ -931,20 +939,20 @@ function emitImports() {
     if isImport {
       let j = i
       let found = -1
-      while j < P.toks.length && found < 0 {
-        if P.toks[j].kind == "STRING" { found = j }
+      while j < tokStreamLen() && found < 0 {
+        if tokKind(j) == "STRING" { found = j }
         j = j + 1
       }
       if found < 0 { return prevLine }
-      const endTok = P.toks[found]
-      const startLine = t.line
+      const endTok = found
+      const startLine = tokLine(t)
       let ownFirst = -1
       let ownLast = -1
       if sawCode {
         ownLast = importOwnLeadLast(startLine)
         if ownLast >= 0 { ownFirst = importOwnLeadFirst(ownLast) }
       }
-      let leading = peekLeadingCount(t.start)
+      let leading = peekLeadingCount(tokStart(t))
       if sawCode {
         leading = 0
         if ownLast >= 0 { leading = ownLast - ownFirst + 1 }
@@ -959,13 +967,13 @@ function emitImports() {
       if sawCode {
         if ownLast >= 0 { emitImportOwnLead(ownFirst, ownLast) }
       } else {
-        emitLeadingComments(0, t.start)
+        emitLeadingComments(0, tokStart(t))
       }
       const src = fmtImport(i, found)
       emitLine(0, src)
-      const tk = trailerAt(endTok.start + endTok.text.length)
+      const tk = trailerAt(tokStart(endTok) + tokText(endTok).length)
       if tk >= 0 { emitTrailer(0, tk) }
-      prevLine = endTok.line
+      prevLine = tokLine(endTok)
       i = found + 1
     } else {
       if isCode { sawCode = true }
@@ -992,18 +1000,18 @@ function collectExterns() {
   extRecRp = []
   extCursor = 0
   let i = 0
-  while i < P.toks.length {
-    if P.toks[i].kind == "EXTERN" {
+  while i < tokStreamLen() {
+    if tokKind(i) == "EXTERN" {
       let start = i
-      if i > 0 && P.toks[i - 1].kind == "EXPORT" { start = i - 1 }
+      if i > 0 && tokKind(i - 1) == "EXPORT" { start = i - 1 }
       let k = i
       let last = i
       let lp = -1
       let rp = -1
       let depth = 0
       let going = true
-      while going && k < P.toks.length {
-        const kind = P.toks[k].kind
+      while going && k < tokStreamLen() {
+        const kind = tokKind(k)
         let keep = true
         if kind == "LPAREN" {
           if depth == 0 { lp = k }
@@ -1038,23 +1046,28 @@ function collectExterns() {
 // per line), and the `: T` return tail. A comment inside the declaration takes the
 // verbatim path instead — collapsing it would splice the return type onto a `//` line.
 function fmtExtern(k: i32) {
-  const t = P.toks[extRecStart[k]]
-  const e = P.toks[extRecStop[k]]
-  const stop = e.start + e.text.length
+  const t = extRecStart[k]
+  const e = extRecStop[k]
+  const stop = tokStart(e) + tokText(e).length
   const lp = extRecLp[k]
   const rp = extRecRp[k]
-  if commentInCharSpan(t.start, stop) {
-    return sliceSpanFallback(t.start, stop)
+  if commentInCharSpan(tokStart(t), stop) {
+    return sliceSpanFallback(tokStart(t), stop)
   }
   // No parameter list: an `extern let`/`extern const`, or a malformed head.
   if lp < 0 || rp < 0 { return fmtExternNoParens(k) }
-  const lparen = P.toks[lp]
-  const rparen = P.toks[rp]
-  const head = collapseWs(fmtSrc.slice(t.start, lparen.start))
-  const tail = collapseWs(fmtSrc.slice(rparen.start + rparen.text.length, stop))
+  const lparen = lp
+  const rparen = rp
+  const head = collapseWs(fmtSrc.slice(tokStart(t), tokStart(lparen)))
+  const tail = collapseWs(
+    fmtSrc.slice(tokStart(rparen) + tokText(rparen).length, stop),
+  )
   const items: string[] = []
   const parts = splitTopLevel(
-    fmtSrc.slice(lparen.start + lparen.text.length, rparen.start),
+    fmtSrc.slice(
+      tokStart(lparen) + tokText(lparen).length,
+      tokStart(rparen),
+    ),
     ",",
   )
   let p = 0
@@ -1074,15 +1087,16 @@ function fmtExternNoParens(k: i32) {
   let out = ""
   let i = extRecStart[k]
   const stop = extRecStop[k]
-  while i <= stop && i < P.toks.length {
-    const tk = P.toks[i]
-    if i > extRecStart[k] && tk.kind != "COLON" {
-      const prev = P.toks[i - 1]
-      if prev.kind == "COLON" || prev.start + prev.text.length < tk.start {
+  while i <= stop && i < tokStreamLen() {
+    const tk = i
+    if i > extRecStart[k] && tokKind(tk) != "COLON" {
+      const prev = i - 1
+      if tokKind(prev) == "COLON"
+        || tokStart(prev) + tokText(prev).length < tokStart(tk) {
         out = out + " "
       }
     }
-    out = out + tk.text
+    out = out + tokText(tk)
     i = i + 1
   }
   return out
@@ -1091,25 +1105,25 @@ function fmtExternNoParens(k: i32) {
 // Whether a recovered extern is still unplaced and starts before source `line`.
 function externPendingBefore(line: i32) {
   if extCursor >= extRecStart.length { return false }
-  return P.toks[extRecStart[extCursor]].line < line
+  return tokLine(extRecStart[extCursor]) < line
 }
 
 // Emit recovered extern `k` at top level: the blank-line policy a statement gets against
 // `prevLine`, then its own leading comments, then the declaration sliced from the source.
 // Answers the new `prevLine`.
 function emitExternAt(k: i32, prevLine: i32, forceBlank: boolean) {
-  const t = P.toks[extRecStart[k]]
-  const e = P.toks[extRecStop[k]]
-  const startLine = t.line
-  const leading = peekLeadingCount(t.start)
+  const t = extRecStart[k]
+  const e = extRecStop[k]
+  const startLine = tokLine(t)
+  const leading = peekLeadingCount(tokStart(t))
   if outBuf.length > 0 {
     if forceBlank || (prevLine > 0 && startLine - prevLine > 1 + leading) {
       fmtEmitRaw("\n")
     }
   }
-  emitLeadingComments(0, t.start)
-  emitLine(0, fmtExtern(k) + trailerFor(e.start + e.text.length))
-  return e.line
+  emitLeadingComments(0, tokStart(t))
+  emitLine(0, fmtExtern(k) + trailerFor(tokStart(e) + tokText(e).length))
+  return tokLine(e)
 }
 
 // Concatenate all of `outBuf` into one exactly-sized code-point buffer,
@@ -1954,7 +1968,7 @@ function functionHeader(ix: i32, node: FuncDecl, reserved: i32) {
   // the `<` with the type-parameter list's own `<` into one token. A synthesized
   // declaration carries no name token and keeps the arena's spelling.
   const nmTok = declNameTokOf(ix)
-  if nmTok >= 0 { name = "function " + P.toks[nmTok].text }
+  if nmTok >= 0 { name = "function " + tokText(nmTok) }
   // A getter reprints its contextual keyword; its minted name carries the receiver, which the
   // `self` annotation reprints anyway.
   const gProp = getDeclPropOf(node.fnName)
@@ -2676,15 +2690,14 @@ function recoverIsType(ix: i32) {
   // `pos` not landing exactly on a token start degrades to the full scan.
   let i = tokIndexAt(start)
   if i < 0 { i = 0 }
-  while i < P.toks.length {
-    const t = P.toks[i]
-    if t.start >= stop { return "" }
+  while i < tokStreamLen() {
+    const t = i
+    if tokStart(t) >= stop { return "" }
     // A field named `is` (`r.is`, `r?.is`) is not the operator.
     const asField = i > 0
-      && (P.toks[i - 1].kind == "DOT"
-      || P.toks[i - 1].kind == "QUESTION_DOT")
-    if t.kind == "IS" && t.start >= start && !asField {
-      const afterStart = t.start + t.text.length
+      && (tokKind(i - 1) == "DOT" || tokKind(i - 1) == "QUESTION_DOT")
+    if tokKind(t) == "IS" && tokStart(t) >= start && !asField {
+      const afterStart = tokStart(t) + tokText(t).length
       return collapseWs(fmtSrc.slice(afterStart, stop))
     }
     i = i + 1
@@ -3165,8 +3178,8 @@ function loneShorthandComma(fields: i32[]) {
     let t = tokIndexAt(nodePos(fields[0]))
     if t < 0 { return false }
     t = t + 1
-    while t < P.toks.length && P.toks[t].kind == "NEWLINE" { t = t + 1 }
-    return t < P.toks.length && P.toks[t].kind == "COMMA"
+    while t < tokStreamLen() && tokKind(t) == "NEWLINE" { t = t + 1 }
+    return t < tokStreamLen() && tokKind(t) == "COMMA"
   }
   return false
 }
@@ -3208,7 +3221,7 @@ function fieldKeyText(ix: i32, name: string) {
       // (token starts are unique and ascending) instead of scanning `P.toks`
       // from 0 per quoted key.
       const i = tokIndexAt(p)
-      if i >= 0 && P.toks[i].kind == "STRING" { return P.toks[i].text }
+      if i >= 0 && tokKind(i) == "STRING" { return tokText(i) }
     }
   }
   return name
@@ -3223,11 +3236,11 @@ function elemIsScalarLit(ix: i32) {
   if first < 0 || last < first { return false }
   let t = first
   if last != first {
-    const sign = P.toks[first].text
+    const sign = tokText(first)
     if last != first + 1 || (sign != "-" && sign != "+") { return false }
     t = last
   }
-  const k = P.toks[t].kind
+  const k = tokKind(t)
   return k == "NUMBER"
     || k == "STRING"
     || k == "CHAR"
