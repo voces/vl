@@ -144,6 +144,9 @@ map-only rule beside a list rule would be two producers of one fact.
 - `compiler/ir_helper.vl:irKeyHelpFnCode` produces a value key's hash, probe, resize and
   SameValueZero helpers.
 - `compiler/ir_helper.vl:irStrHashFnCode` produces the string hash memo a string-keyed map reads.
+- `compiler/check_fit_rules.vl:copySafe` produces whether a list delivery copies or views
+  (`copySafeAt`), and `compiler/ir_helper.vl:irViewRootFnCode` the list a view of any family reads
+  through; `compiler/wasmEmit.vl:identityOperandTail` reads the second for every `===` and `!==`.
 - **Readers** (consume it): the runtime helpers in `compiler/ir_helper.vl`
   (`compiler/ir_helper.vl:probeStr`, `compiler/ir_helper.vl:probeI32`,
   `compiler/ir_helper.vl:probeVal`, the small-mode scan
@@ -160,8 +163,8 @@ map-only rule beside a list rule would be two producers of one fact.
 a record list as a list of a union holding it) is a view `{back, len, cap, src}`, a final subtype
 of the destination's wrapper. Its element and length helpers read `src`, and `__view_root__` reads
 any view as its `src` for `===` and `!==` (`identityOperandTail`). A converting copy stands in for
-the view only where no other handle holds the source (`copySafe`), since any other handle could
-see it go stale or compare its identity ([T6.2](../../spec/records.md#t6-2),
+the view where `copySafe` allows it: the source is fresh, which is unobservable, or nothing writes
+it, which still breaks identity (Status and gaps) ([T6.2](../../spec/records.md#t6-2),
 [E3.4](../../spec/expressions.md#e3-4)).
 
 ## Entry points
@@ -249,6 +252,11 @@ and legacy writers still emit part of the map walk.
   `mapShapeAt` finds the value slot by checked type, and a find that misses answers the
   string-keyed mono shape, so the two agree only where the built and checked value types share a
   slot; removed by the built-type step of TOTAL.
+- A held list nothing writes is copied, not viewed, when delivered at a wider scalar or
+  record-union element (`copySafe`'s second arm), so `===` finds the copy unequal to its source
+  ([E3.4](../../spec/expressions.md#e3-4)). Narrowing the arm to `deliveryFresh` needs the map
+  `set`, map store and `push` deliveries to note their view pairs, and every settle step to read
+  the recorded decision (`copySafeAt`) rather than evaluate it again.
 
 ## Detail
 

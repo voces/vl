@@ -362,20 +362,27 @@ map, a function value, or a nullable of one; on a scalar or a `string` they are 
 pointing at `==`. `==` on two function values is refused, pointing at `===`
 ([functions.md §T8.4](functions.md#t8-4)). A list delivered as a `readonly` list is a view of it,
 not a copy ([records.md §T6.2](records.md#t6-2)), so the view is `===` to that list and to every
-other view of it, whatever element type each reads it at.
+other view of it; a different list with equal elements is not.
 
 ```vl
 const ns: i32[] = [1, 2]
 const v: readonly f64[] = ns
-const w: readonly i64[] = ns
+const w: readonly f64[] = ns
+const other: i32[] = [1, 2]
 print(v === ns) // prints true
 print(v === w) // prints true
+print(v === other) // prints false
 ```
 
 > Why: Identity is its own operator so `==` can stay value equality. A `string` has no identity a
 > program can rely on, because sharing literals and concatenation results is the compiler's choice,
 > so `===` on it is refused and points at `==`. A view that compared unequal to its list would make
-> identity depend on the types a reference crossed, which T8.4 rules out for functions.
+> identity depend on the types a reference crossed, which T8.4 rules out for functions. This fixes a
+> meaning a program can observe, so it cannot be reversed later without changing what such a
+> program prints.
+
+> Status: a list nothing writes, delivered at a wider scalar or record-union element, is copied
+> rather than viewed, so `===` finds it unequal to its source (D20044).
 
 ## <a id="e4"></a>E4. Logical operators
 
