@@ -45,6 +45,9 @@ Two branch constructs typing the same arms differently, a literal widened into t
 
 ## How it would be built
 
+`compiler/check_inferred_return.vl:bodyTailsNever` reads the tail traversal's entries instead of
+its leaves' types, so `never` has the one producer `stmtAlwaysExits`.
+
 Parked against L2. It deletes the separate joins `compiler/check_match.vl:matchArmsJoin`,
 `compiler/check_operators.vl:coalJoinTys` (with the concrete half of `coalHoleFaceJoin`) and
 `compiler/check_fit_rules.vl:litJoinOf` (which `??`

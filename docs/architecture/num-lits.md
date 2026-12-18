@@ -42,37 +42,44 @@ tree (`lbiInlineTree`), so it computes at the read's width as the tree written t
 builder computes an operation over two float immediates at their width (`immFold`), its NaN the
 canonical quiet one, so a kept tree's bits never take the engine's NaN sign.
 A literal tree over value joins, any number of them, of any join form the one tail traversal
-lists ([join-tail](proposals/join-tail.md)), whose tails are literal trees of one kind, is read per
-path (E9.1) without copying it. At its delivery, where `cexTryFold` folds a straight-line tree,
-`cexPathsAt` evaluates it bottom-up, each node yielding its paths' values: a join the union of its
-tails', none for an arm that exits ([value-join](proposals/value-join.md)), and an operator its
-operands' values combined pairwise through `cexApplyBin`, the one operator dispatcher `cexEvalAt`
-also folds through, so a path's value, its `>>>` width and its error are the straight-line
-spelling's. A path whose fold is undecided makes the tree a kept tree, computed at its read width.
-Each node keeps its distinct values up to `CEX_PATHS_K` (E9.1 fixes the bound) and always its
-bounds: an operator monotone in each operand (`+`, `-`, `*`, unary `-` and `~`, `/` by a divisor
-of one sign, `<<`, `>>`) takes them from its operands' extreme combinations, exact while theirs
-are; `%`, `&`, `|`, `^` and `>>>` give a sound hull, and above a hull the bounds are bounds, not
-values. Past the bound a non-monotone operator is admitted only where the bounds prove it fits and
-its divisor's exclude zero, else refused naming E9.1's rule, with the hint to annotate the
-operand's width. Each distinct root value, or past the bound the root's bounds, is admitted by
+lists ([join-tail](proposals/join-tail.md)), whose tails are literal trees, is read per path (E9.1)
+without copying it, after the tails meet as T3.6 joins them. At its delivery, where `cexTryFold`
+folds a straight-line tree, `cexPathsAt` evaluates it bottom-up, each node yielding its paths'
+values: a join the union of its tails', none for an arm that exits
+([value-join](proposals/value-join.md)), and an operator, unary or binary, its operands' values
+combined pairwise through `cexApplyOp`, the one dispatcher `cexEvalAt` also folds through, so a
+path's value, its error and its farthest constant shift count are the straight-line spelling's. A
+path whose fold is undecided makes the tree a kept tree, computed at its read width.
+Each node keeps its distinct values up to `CEX_PATHS_K` (E9.1 fixes the bound), a float distinct
+by its bits (so `0.0` and `-0.0` are two), and always its bounds: an operator monotone in each
+operand (`+`, `-`, `*`, unary `-` and `~`, `/` by a divisor of one sign, `<<`, `>>`) takes them
+from its operands' extreme combinations, exact while theirs are; `%`, `&`, `|`, `^` and `>>>`
+give a sound hull, and above a hull the bounds are bounds, not values; a NaN or infinite bound
+leaves the hull unbounded. Past the bound a non-monotone operator is admitted only where the
+bounds prove it fits and its divisor's exclude zero, else refused naming E9.1's rule, with the
+hint to annotate the operand's width. Each distinct root value with its path's farthest shift
+count, or past the bound the root's bounds and the farthest count of any path, is admitted by
 `cexAdmitValue`, the value-level admission a folded literal's `cexDeliver` also calls; at a float
 destination the bounds admit only within the float's exact integers (±2^53, ±2^24), since an
 interval says nothing of a middle path's exactness.
-`cexPathsAt` is the one writer of the tree's operator and join types, the width `W` the emitter
-computes it at, once, the condition running once:
-- a decimal integer tree at an integer destination: the destination's width where every direct
-  operand of `/`, `%`, `>>` and `>>>` holds its bounds there (`+`, `-`, `*`, `<<` and the bitwise
-  operators are exact modulo the width), else `i64`, converted at the root; past `i64` refused;
-- at a number union: `i64`, the root's member picked at run time by its value with one range test,
-  the member being a function of the value alone (T3.6);
-- a decimal `>>>` whose left operand's bounds straddle `i32`: its width picked at run time by the
-  left value (E6.1);
-- a decimal integer tree at a float destination: `i32` or `i64`, the one the root's bounds hold,
-  else refused, converted once at the root;
-- a float tree: its destination's float width; a radix tree: the width it is read at, which
-  `radixLitAdoptTails` records;
-- with no destination: the T2.1 type of its widest path.
+`cexPathsAt` is the one writer of the tree's operator and join types: `numLitAdoptTails`,
+`radixLitAdoptTails` and `litTreeAdoptDst` leave the tails and operators of a tree it reads alone.
+The tree has the type `T` its position gives it: an integer destination, `as` or `as%` target or
+typed peer operand; `i64` at a number union; the T2.1 type of its widest path with no destination.
+It computes once at the width `W`, the condition running once, and converts once at the root to
+`T`:
+- a decimal tree computes at the narrowest of `i32` and `i64`, no narrower than `T`'s integer
+  carrier (`i32` at a float `T`), at which the root and every direct operand of `/`, `%`, `>>`
+  and `>>>` hold their bounds and every shift count is below the width (`+`, `-`, `*`, `<<` and
+  the bitwise operators are exact modulo it); past `i64` it is refused;
+- a decimal `>>>` acts at its straight-line width, never at `W`: `T`'s carrier at an integer `T`,
+  else its left operand's T2.1 width, picked at run time by the left value where the left's bounds
+  straddle `i32` (E6.1); its result extends to `W`;
+- at a number union the root's member is picked at run time by its value, one range test over the
+  member intervals `writeMemberTy` assigns, none where every root value selects one member; a root
+  value past `i64` is refused there, as `W` cannot compute it;
+- a float tree computes at its destination's float width; a radix tree at the width
+  `radixPinWidth` gives it.
 
 **3. Admission at the destination.** A folded tree keeps the farthest constant shift count it held
 (`cexFoldedShift`), and `cexDeliver` refuses it at an `i32` or `i64` destination whose width the
@@ -245,11 +252,9 @@ width solve.
 - `as f32` and `as f64` are not float contexts to `litTreeAdoptDst`, so a radix tree under them
   computes at 32 or 64 bits and wraps, while a decimal tree under them is folded at `i64` and
   refused past it.
-- A literal tree over two or more joins, over a join with an arm that exits (`return`, `panic`),
-  over a labelled block's or loop's `break` join, or over tails of mixed literal kinds is not
-  pushed into the join's tails: it is typed at the join's type and wraps there, or traps where a
-  path divides by a constant zero, which the one-join spelling refuses. The step is `cexPathsAt`
-  (above), which reads the `??` and `break` joins once the tail traversal lists them.
+- A literal tree over a `??` default or a loop's or labelled block's `break` values is not read
+  per path, since the tail traversal does not list those joins: it is typed at the join's type and
+  wraps there. The step is for join-tail's `joinTail` to list them.
 - Folds that still read a tree on their own path rather than through `litTreeValueAt`:
   `litTreeAdoptWrap` (`radixTreeExact` at 64 bits, wrapped by `cexWrapSigned`), the `as` arms in
   `check_operators.vl` that adopt a radix tree at `i64` under a 64-bit or wrap target,
@@ -280,10 +285,9 @@ width solve.
 
 ## Detail
 
-**`CEX_PATHS_K`.** The bound on the values a node of a literal tree over joins keeps. It is the
-largest bound at which the worst case, a sum of N joins whose tails are distinct powers of two (so
-every path's value is distinct), costs under 5% of the check time of a 2000-operator chain. The
-value and its measurement: to be recorded when built.
+**`CEX_PATHS_K`.** E9.1 fixes K = KVALUE. It was chosen because the worst case, a sum of N
+joins whose tails are distinct powers of two (every path's value distinct), cost KCOST of a
+2000-operator chain's check time at that bound (KSCRIPT).
 
 Planned level-2 topics (pages arrive when the matching docs/internals pages move here):
 - f32 literals: from `docs/internals/contextual-f32-literals-design.md`
