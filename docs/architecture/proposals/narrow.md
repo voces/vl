@@ -98,7 +98,9 @@ lands the value on another.
   is marked by its producer with the tree's member it pinned. No write that may reach the tested
   object keeps it, whatever value the write stores, a writing method or store through the place
   included; it ends before the write and the place reads that member after. The rewrite cuts its
-  copy at every such write, so the write lands on the original and later reads see it.
+  copy at every such write, so the write lands on the original and later reads see it. A record
+  pattern over a map member adds the `p[*]` entry, so a key write ends it as a list's index write
+  does.
 - **Producer (region and join):** the check walk installs a side where it dominates
   (`compiler/check_statements.vl:checkIfHead`, `compiler/check_statements.vl:checkWhileStmtNode`,
   `compiler/check_operators.vl:checkLogicalBinNode`); a `match` arm in its own scope
@@ -291,7 +293,11 @@ alias predicate with its deferred term closes it.
 Gap: a copy fact ends at every write that may reach the tested object, so a write that keeps the
 tested shape, or a store through the place followed by a read at the tested type, is refused where
 a narrowing held on the object itself would run; reading the arm from the object, with no copy,
-closes it.
+closes it. A container read out of such a copy is refused where a write may reach it (a store, a
+writing method, or passing it on), and only reading it runs; the same per-level view closes it.
+
+Gap: the deep walk finds the writes through the place it cuts at by syntax, beside the checker's
+retirements it also reads, so two deciders place one cut; the checker recording each cut closes it.
 
 Gap: where the paths that fall through mix own facts and none, a retiring write in the condition
 ends the key (`compiler/check_cr_walk.vl:crCondRetired`) instead of folding into the paths without
