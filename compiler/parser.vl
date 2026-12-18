@@ -35,6 +35,7 @@ import {
   OP_INDEX_GET,
   OP_INDEX_SET,
   OptMember,
+  OptParam,
   P,
   Param,
   RecPat,
@@ -122,6 +123,7 @@ import {
   mkWhile,
   nodeAt,
   opDeclName,
+  paramAt,
   recPatBinding,
   setAnnTs,
   setBodyTyDecl,
@@ -3689,9 +3691,9 @@ function parseOptionalParamType(name: string) {
 }
 
 // `"..."? IDENT "?"? (":" type)? ("=" expr)?` — three surface spellings, one mechanism.
-// `a?: T` is sugar for `a: T | null = null`, desugared here, so only `parOpt` records the
-// form; a default is filled in at each call site that omits the argument. `...xs: T[]` is
-// the rest parameter, which takes neither `?` nor a default; `parseParamList` places it.
+// `a?: T` is an `OptParam` that `lowerSyntax` lowers to `a: T | null = null`; a default is
+// filled in at each call site that omits the argument. `...xs: T[]` is the rest parameter,
+// which takes neither `?` nor a default; `parseParamList` places it.
 function parseParam() {
   const p0 = peekTok().start // the parameter's name token, or its `...`
   const rest = accept("ELLIPSIS")
@@ -3732,12 +3734,7 @@ function parseParam() {
   let ty = -1
   let dflt = -1
   if accept("COLON") {
-    if opt {
-      ty = parseOptionalParamType(name)
-      dflt = mkNull("null", p0)
-    } else {
-      ty = parseType()
-    }
+    if opt { ty = parseOptionalParamType(name) } else { ty = parseType() }
   } else if opt {
     P.diags.push(
       {
@@ -3771,11 +3768,15 @@ function parseParam() {
       dflt = d
     }
   }
-  let optMark = 0
-  if opt { optMark = 1 }
-  let restMark = 0
-  if rest { restMark = 1 }
-  const ix = mkParam(name, ty, dflt, optMark, restMark, p0)
+  let ix = -1
+  if opt && !rest && ty >= 0 {
+    const rec: OptParam = { opName: name, opType: ty, pos: p0 }
+    ix = synPush(rec, p0)
+  } else {
+    let restMark = 0
+    if rest { restMark = 1 }
+    ix = mkParam(name, ty, dflt, restMark, p0)
+  }
   mkDeclNameTok(ix, nameTok)
   return ix
 }
@@ -3829,7 +3830,7 @@ function dupParamCheck(params: i32[], nameToks: i32[]) {
   const names: string[] = []
   let i = 0
   while i < params.length {
-    const p = nodeAt(params[i])
+    const p = paramAt(params[i])
     if p is Param { names.push(p.parName) } else { names.push("") }
     i = i + 1
   }
@@ -3843,11 +3844,11 @@ function restPositionCheck(params: i32[]) {
   let seen = -1
   let i = 0
   while i < params.length {
-    const p = nodeAt(params[i])
+    const p = paramAt(params[i])
     if p is Param {
       if p.parRest == 1 {
         if seen >= 0 {
-          const prev = nodeAt(params[seen])
+          const prev = paramAt(params[seen])
           if prev is Param {
             P.diags.push(
               {
@@ -3861,7 +3862,7 @@ function restPositionCheck(params: i32[]) {
         }
         seen = i
       } else if seen >= 0 {
-        const first = nodeAt(params[seen])
+        const first = paramAt(params[seen])
         if first is Param {
           P.diags.push(
             {
@@ -4032,7 +4033,7 @@ function parseFuncTail(
       // is named `self`, before it consults any type, so an arity-2 declaration whose first
       // parameter is named anything else is inert at every receiver. A reject and not an open
       // question: there is no call syntax at any arity. Syntactic, so it belongs here.
-      const bp0 = nodeAt(params[0])
+      const bp0 = paramAt(params[0])
       if bp0 is Param {
         if bp0.parName != "self" {
           P.diags.push(
@@ -4110,7 +4111,7 @@ function ovAllSelfFns(stmts: i32[], nm: string): boolean {
 // `self`, else "".
 function selfAnnName(params: i32[]): string {
   if params.length == 0 { return "" }
-  const p0 = nodeAt(params[0])
+  const p0 = paramAt(params[0])
   if p0 is Param {
     if p0.parName == "self" && p0.parType >= 0 && p0.parRest == 0 {
       const tr = nodeAt(p0.parType)
@@ -4150,7 +4151,7 @@ function opSelfRecv(
   what: string,
 ): string {
   if params.length == 0 { return "" }
-  const p0 = nodeAt(params[0])
+  const p0 = paramAt(params[0])
   if !(p0 is Param) || p0.parName != "self" { return "" }
   if p0.parType < 0 {
     opSelfMissingDiag(op, nameTok, what)
@@ -4164,7 +4165,7 @@ function opSelfRecv(
 // `opSelfRecv` has refused.
 function opSelfBare(params: i32[]): boolean {
   if params.length == 0 { return false }
-  const p0 = nodeAt(params[0])
+  const p0 = paramAt(params[0])
   return p0 is Param && p0.parName == "self" && p0.parType < 0
 }
 
@@ -5825,7 +5826,7 @@ function parseGetter(exported: boolean) {
   const params = parseParamList()
   let recv = ""
   if params.length == 1 {
-    const p = nodeAt(params[0])
+    const p = paramAt(params[0])
     if p is Param {
       if p.parName == "self" && p.parType >= 0 {
         const tr = nodeAt(p.parType)
