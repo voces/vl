@@ -939,6 +939,12 @@ function litHolds(l: Lit, k: string): boolean {
 
 // Owner ruling 4.3 (T3.6): a literal joined with a typed numeric value adopts that type when it
 // fits: an integer literal when the type holds it exactly, a float literal at f32 or f64.
+// T3.6 with T2.1: beside a typed integer the join takes that integer, so an integer literal no
+// 64-bit integer holds is refused there, as it is bound to a const first.
+function refuseWideBesideInt(l: Lit, k: string | null): void {
+  if (!k || !NUMERIC.has(k) || k === "f64" || k === "f32" || l.i === null || l.radix) return;
+  if (l.i < I64_MIN || l.i > I64_MAX) throw new LitFault(`literal typed from uses: constant ${l.i} overflows i64`);
+}
 function joinFits(l: Lit, k: string): boolean {
   if (!litHolds(l, k)) return false;
   if (l.i === null || l.radix || (k !== "f32" && k !== "f64")) return true;
@@ -3466,11 +3472,14 @@ export class Interp {
   // (T3.1, T3.6), or null.
   coalFloatDefault(lit: Lit, l: Expr, env: Env): string | null {
     if (lit.i === null || lit.radix || (lit.i >= I64_MIN && lit.i <= I64_MAX)) return null;
+    const t = this.coalTarget(lit, l, env);
+    return t === "f64" || t === "f32" ? t : null;
+  }
+  // The number member of the left of `??` its literal default `lit` lands on, or null.
+  coalTarget(lit: Lit, l: Expr, env: Env): string | null {
     let dl: Ty | null = this.declTy(l, env);
     if (!dl) { try { dl = this.staticTy(l, env); } catch { dl = null; } }
-    if (!dl) return null;
-    const t = this.numTarget(lit, dl, env);
-    return t === "f64" || t === "f32" ? t : null;
+    return dl ? this.numTarget(lit, dl, env) : null;
   }
   declTy(e: Expr, env: Env): Ty | null {
     try {
@@ -3717,6 +3726,7 @@ export class Interp {
       // against i32) makes the join the wider type, and a non-null left value widens to it. A
       // destination delivers the left by its own member instead, as the `if` it spells does.
       const litR = isNumLit(e.r);
+      if (litR) { const d = this.eval(e.r, env, null) as Lit; refuseWideBesideInt(d, this.coalTarget(d, e.l, env)); }
       const l = this.eval(e.l, env, exp);
       if (l !== null) {
         const k = numKind(l);
@@ -4930,6 +4940,7 @@ export class Interp {
       // value selects, so one no `i64` holds lands on a float member (T3.1).
       const lone = (x: Expr): boolean => x.k === "int" || x.k === "float" || (x.k === "un" && x.op === "-" && lone(x.e));
       if (v instanceof Lit && v.i !== null && !v.radix && (v.i < I64_MIN || v.i > I64_MAX) && tk?.k === "expr" && lone(tk.e) && ok?.k === "expr" && (tails(ok.e) ?? []).length && tails(ok.e)!.every(lone)) return v;
+      if (v instanceof Lit) refuseWideBesideInt(v, kOther);
       if (v instanceof Lit && kOther && joinFits(v, kOther)) { try { return litTo(v, kOther); } catch { /* the join */ } }
       // A destination delivers a runtime arm by its own member (T3.6).
       return v instanceof Lit ? asJoin(v) : v;
