@@ -159,9 +159,11 @@ Guest fuel for `vl check`, with the compile cache off. Step 0's instrument re-re
      round inserted belongs to the root of the next original statement, else to the rest's.
    - A closure body that demand reaches during the rest's run is checked alone, against the
      closure's settled declarations; it never reorders the rest's statements.
-   - A pin restart re-checks the program as one root. The instance tables a restart keeps hold
-     type indices, read back in the order one root re-interns them; replaying both roots, and
-     step 2's restore, wait on those tables being keyed by more than index. No snapshot here.
+   - Noted deviation: a pin restart re-checks the program as one root. Type-index tables outlive
+     a restart (the instance tables in `check_assignable.vl`) and are read back assuming the
+     arena re-interns in the first pass's order, which checking the closure first breaks.
+     Replaying both roots, and step 2's restore, need those tables keyed by more than an index;
+     the inventory row on that family is step 2's prerequisite. No snapshot here.
    - The seal follows in the same step, in its own change: after the closure's settle, a link,
      adoption or widening recorded into a closure declaration is an internal error, because every
      body that could record one ran before it. With it this builds M7.1 for std exports.
