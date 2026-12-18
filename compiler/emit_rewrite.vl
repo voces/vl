@@ -291,6 +291,7 @@ import {
   IDENT_DROP_CBOX_READ,
   IDENT_DROP_LOOP_MOVE,
   declOrigOf,
+  declShadowingAll,
   fnParamsOfDecl,
   identAuditDrop,
   identDeclOf,
@@ -5449,6 +5450,10 @@ type ShrFrame = {
   // The names read inside a function nested in the frame, and whether there is any.
   lamNames: {[string]: i32},
   lamAny: boolean,
+  // Per name a nested function reads, the binding the resolver gave it; and whether a binding
+  // the frame binds or a nested function reads hides another (`shrShadowNote`).
+  lamDecl: {[string]: i32},
+  lamShadow: boolean,
   // Names a nested function takes as a parameter, and names such a function reads where no
   // nested function around the read takes one of that name (D3025).
   lamParams: {[string]: i32},
@@ -5463,6 +5468,8 @@ function shrFrameNew(): ShrFrame {
   return {
     lamNames: Map(),
     lamAny: false,
+    lamDecl: Map(),
+    lamShadow: false,
     lamParams: Map(),
     lamFree: Map(),
     seen: Map(),
@@ -5473,6 +5480,9 @@ function shrFrameNew(): ShrFrame {
 let shrF: ShrFrame = shrFrameNew()
 // The module's top-level bindings and function names, visible from every frame.
 let shrGlobals: {[string]: i32} = Map()
+// Per node, whether the resolver records it hiding another declaration; read once per pass. A
+// binding hidden by another is hidden from inside its own scope, which the frame's walk visits.
+let shrShadowing: boolean[] = []
 // Per source name, the spelling of its innermost open binding ("" when none is open) and the
 // frame depth that binding belongs to.
 let shrCur: {[string]: string} = Map()
@@ -5494,11 +5504,19 @@ function shrCollect(ix: i32, inFn: boolean) {
       if inFn {
         shrF.lamNames[n.identName] = 1
         shrF.lamAny = true
+        shrReadNote(n.identName, identDeclOf(cur))
       }
       return 0
     }
     let inner = inFn
-    if n is FuncDecl { inner = true }
+    shrShadowNote(cur)
+    if n is FuncDecl {
+      inner = true
+      for p in n.fnParams { shrShadowNote(p) }
+    } else if n is ForIn {
+      shrShadowNote(n.fiDecl1)
+      shrShadowNote(n.fiDecl2)
+    }
     const kids = nodeValueSpineChildren(cur)
     let i = 0
     while i < kids.length {
@@ -5506,6 +5524,24 @@ function shrCollect(ix: i32, inFn: boolean) {
       i = i + 1
     }
     cur = elseIfLink(cur)
+  }
+  return 0
+}
+
+// Notes a read of `name` inside a nested function resolving to `d`: a frame whose nested
+// functions read one name at two bindings, or at one the resolver did not give, is shadowed.
+function shrReadNote(name: string, d: i32) {
+  const prev = shrF.lamDecl[name] ?? -3
+  if d == -1 || (prev != -3 && prev != d) { shrF.lamShadow = true }
+  shrF.lamDecl[name] = d
+  shrShadowNote(d)
+  return 0
+}
+
+// Notes whether declaration `d` hides another of its name.
+function shrShadowNote(d: i32) {
+  if d >= 0 && d < shrShadowing.length && shrShadowing[d] {
+    shrF.lamShadow = true
   }
   return 0
 }
@@ -5759,10 +5795,15 @@ function shrWalk(ix: i32) {
   return 0
 }
 
-// The pass: the module frame's statements, then each top-level function, each walked only
-// when a closure inside it reads some name. Runs before any pass that asks about captures.
+// The pass: the module frame's statements, then each top-level function, each walked only when
+// a closure inside it reads some name and a binding it binds or reads shows a shadow in the
+// resolver's rows. Runs before any pass that asks about captures.
 export function shadowRespell(stmts: i32[]) {
   shrGlobals = Map()
+  shrShadowing = __array_new__(P.nodes.length, false)
+  for d in declShadowingAll() {
+    if d < shrShadowing.length { shrShadowing[d] = true }
+  }
   let gi = 0
   while gi < stmts.length {
     const g = nodeAt(stmts[gi])
@@ -5782,7 +5823,7 @@ export function shadowRespell(stmts: i32[]) {
     }
     mi = mi + 1
   }
-  if shrF.lamAny {
+  if shrF.lamAny && shrF.lamShadow {
     shrCur = Map()
     shrCurDepth = Map()
     let si = 0
@@ -5805,8 +5846,10 @@ export function shadowRespell(stmts: i32[]) {
     if fn is FuncDecl {
       shrF.lamNames = Map()
       shrF.lamAny = false
+      shrF.lamDecl = Map()
+      shrF.lamShadow = false
       shrCollect(fn.fnBody, false)
-      if shrF.lamAny {
+      if shrF.lamAny && shrF.lamShadow {
         shrCur = Map()
         shrCurDepth = Map()
         shrWalkFrame(stmts[fi])

@@ -61,7 +61,11 @@ source ─► lexer ─► parser ─► node arena ─► checker ────�
   (`compiler/bind.vl`), ahead of checking, writes every identifier's declaration, module bindings
   first so a forward function resolves; nothing else resolves a name, because resolving through the
   checker's scope stack as it walks would be a second, late producer of the same fact. An identifier
-  minted after binding takes its declaration from its source, never from its name.
+  minted after binding takes its declaration from its source, never from its name. Emit's shadow
+  respell (`shadowRespell`), which exists because a capture is asked by name within a frame, reads
+  the binder's shadow rows (`declShadowOf`): it respells within a function holding a closure only
+  when a binding the function binds or the closure reads hides or is hidden by another, or the
+  closure reads one name at two bindings; it decides no binding of its own.
 - **Checker** (`compiler/check*.vl`) types every node, infers un-annotated parameters
   ([`hole-infer`](hole-infer/README.md)), decides instances ([`inst`](inst/README.md)), and owns
   every design refusal ([`refusals`](refusals.md)).
