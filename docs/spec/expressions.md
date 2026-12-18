@@ -952,7 +952,8 @@ one value per path: an `if` or `match`, or a loop or labelled block whose every 
 one. Its conditions run once, as at run time. A path's value is the expression with the join
 replaced by that path's arm, after the arms meet as [T3.6](types.md#t3-6) joins them (an integer arm beside a float
 arm is a float), computed at the width and radix reading [types.md §T2.3](types.md#t2-3) gives
-the whole tree. A use admits each path's value as it admits a constant of that value. A `const`
+the whole tree. A use admits each path's value as it admits a constant of that value, within the
+bound on a tree's paths below. A `const`
 bound to the join, or to a tree over one, holds the value its path chose, at the type its paths'
 values take with no context ([T2.1](types.md#t2-1)): it is not a literal `const`
 ([T2.4](types.md#t2-4)), since its condition runs once.
@@ -990,12 +991,13 @@ print(a) // prints 1500000000
 An arm that exits (`return`, `panic`, a `break` or `continue` out of the join) has no value and
 adds no path. A tree over several joins has one path per combination of their arms. A use
 admits the tree when its type holds every path's value, and then computes it once: `+`, `-`, `*`,
-`<<` and the unary operators wrap modulo the width, so a root the type holds is exact through
-them, and `/`, `%`, `>>` and `>>>` compute at a width that holds their operands on every path
-(`i32`, else `i64`). A tree that divides or shifts a value no `i64` holds on some path is refused.
+`<<` and the unary operators wrap modulo the width, so a root that `i64` and the type hold is
+exact through them, and `/`, `%`, `>>` and `>>>` compute at a width that holds their operands on
+every path (`i32`, else `i64`).
 
 ```vl
 import { panic } from "std:panic"
+
 function c(): boolean { return true }
 const y: f32 = if c() { 1.5 } else { panic("x") }
 print(y) // prints 1.5
@@ -1004,8 +1006,10 @@ print(x) // prints 2147483647
 ```
 
 ```vl
+// diverges: D20040
 function c(): boolean { return true }
-const z: i64 = (if c() { 9223372036854775807 } else { 0 }) * 2 / 4 // refused: this constant over joins divides or shifts a value no i64 holds on some path, so no width computes every path: annotate the operand's width
+const z: i64 = (if c() { 9223372036854775807 } else { 0 }) * 2 / 4
+print(z) // prints 4611686018427387903
 ```
 
 A node keeps every distinct path value up to K = 8 of them, and its least and greatest always.
@@ -1013,6 +1017,28 @@ Past K, `+`, `-`, `*`, `<<`, `>>`, and `/` by a divisor of one sign are judged b
 extremes, and `%`, `&`, `|`, `^`, and `>>>` of a left operand that is never negative, by a bound
 that holds every path. Any other operator past K, and a `/` or `%` whose divisor's bounds include
 zero, is refused: annotate the operand's width.
+
+```vl
+function c(): boolean { return true }
+print(
+  ((if c() { 1 } else { 2 })
+    + (if c() { 4 } else { 8 })
+    + (if c() { 16 } else { 32 })
+    + (if c() { 64 } else { 128 }))
+    % 5,
+) // prints 0
+```
+
+```vl
+function c(): boolean { return true }
+print(
+  100
+    / ((if c() { -1 } else { 2 })
+    + (if c() { -4 } else { 8 })
+    + (if c() { -16 } else { 32 })
+    + (if c() { -64 } else { 128 })),
+) // refused: this constant over joins has more than 8 path values, and `/` over them is admitted only where the divisor's bounds exclude 0 (E9.1): annotate the operand's width
+```
 
 `>>>` over a join shifts each path's left value at its own width
 ([types.md §T2.1](types.md#t2-1)): 32 bits where `i32` holds it and 64 where only `i64` does,
@@ -1025,7 +1051,8 @@ print((if c() { -1 } else { -4294967296 }) >>> 1) // prints 2147483647
 ```
 
 Reading a join per path fixes a meaning: it is one-way, since computing the join at its type first
-would change what `print(b)` prints above.
+would change what `print(b)` prints above, and shifting at the widest arm's width what the `>>>`
+example prints.
 
 Integer division by a constant zero is refused. A float division by zero gives IEEE's
 Infinity or NaN.
@@ -1040,8 +1067,7 @@ A constant shift count is still bounded ([E6.2](#e6-2)).
 > same whether written in place or held by a `const`. Integer constants are exact, like Go's untyped
 > constants, so a value its use cannot hold is refused instead of silently wrapping, except a radix tree
 > that [types.md §T2.3](types.md#t2-3) computes at a fixed width. A branch over constants is
-> checked as its straight-line spelling is, after its arms meet ([T3.6](types.md#t3-6)), except where
-> [T2.3](types.md#t2-3) reads the whole join at its widest arm. No reference language has a constant
+> checked as its straight-line spelling is, after its arms meet ([T3.6](types.md#t3-6)). No reference language has a constant
 > chosen by a run-time condition: Go and Kotlin admit only constant operands, Rust only a constant
 > condition, and Zig's untyped integer exists only at compile time; VL judges each path because the
 > straight-line spelling of each path is already judged. Float constants
@@ -1049,13 +1075,15 @@ A constant shift count is still bounded ([E6.2](#e6-2)).
 > A tree over N joins has up to 2^N paths, so a node keeps at most K values and past K reasons over
 > bounds, which stay exact for the monotone operators; K = 8 is the largest power of two at which
 > the worst case, every path's value distinct, adds under 5% to a large program's check. Past K a
-> refusal names the operand to annotate, since an annotation ends the constant tree there. `>>>`
+> refusal names the operand to annotate, since an annotation ends the constant tree there; the bound
+> is fixed, not a quota the program raises as Zig's `@setEvalBranchQuota` is, so a program's
+> admission does not depend on a setting. `>>>`
 > keeps each value's own width because the straight-line spelling of each path shifts at it.
 
 > Status: a tree over a loop's or labelled block's `break` join, or over a `??`, is not read per
 > path: it is computed at its type and wraps (D20013). A tree delivered into a number union whose
-> computing width is no member of it, or listed beside a literal, is refused (D20052); a tree that
-> divides or shifts a value past `i64` on some path is refused (D20040).
+> computing width is no member of it is refused (D20052), as is one listed beside a literal
+> (D20053); a tree whose value passes `i64` on some path is refused (D20040).
 
 A `const` with no annotation is a constant, so each read computes at its own use type; an
 annotated `const` is one value of its annotation.

@@ -46,7 +46,8 @@ lists ([join-tail](proposals/join-tail.md)), whose tails are literal trees, is r
 without copying it, after the tails meet as T3.6 joins them. At its delivery, where `cexTryFold`
 folds a straight-line tree, `cexPathsAt` evaluates it bottom-up, each node yielding its paths'
 values: a join the union of its tails', none for an arm that exits
-([value-join](proposals/value-join.md)), and an operator, unary or binary, its operands' values
+([value-join](proposals/value-join.md)), its answers retired by a later `callNever` mark, so a
+`panic` arm typed after a first read is an exit too, and an operator, unary or binary, its operands' values
 combined pairwise through `cexApplyBin` or `cexApplyUn`, the dispatchers `cexEvalAt` also folds
 through, so a
 path's value, its error and its farthest constant shift count are the straight-line spelling's. A
@@ -78,7 +79,9 @@ bits, so only their operands must be held too:
   and `>>>` hold their bounds and every shift count is below the width; past `i64` it is refused;
 - a decimal `>>>` acts at its straight-line width, never at `W`: `T`'s carrier at an integer `T`,
   else its left operand's T2.1 width, picked at run time by the left value where the left's bounds
-  straddle `i32` (E6.1); its result extends to `W`;
+  straddle `i32` (E6.1); its result extends to `W`. `cpMarkShru` is the one writer of that
+  pick, run at the root as each position settles `T`: the tree's own check with no destination,
+  then a destination, an `i64` peer operand (`cexPathsAtPeer`) or an `as%` over it;
 - at a number union the root's member is picked at run time by its value, one range test over the
   member intervals `writeMemberTy` assigns, none where every root value selects one member; a root
   value past `i64` is refused there, as `W` cannot compute it;
@@ -89,8 +92,8 @@ The conversion from `W` to `T` is a delivery coercion, made where the root is re
 node holds `W` and the delivery's record holds `T`, as at every other delivery, and no node is
 added to the tree, so every source reader sees the tree as written. At a number `T` the record is
 the numeric pair `W`→`T` (`nodeNumPair`), the record any delivered number's conversion is read
-from, written by the delivery `cexPathsDeliver` admits, a typed peer operand's included, whose
-operator is typed from `T`, not from the root's node. A widening pair is the ordinary delivery's
+from, written by the delivery `cexPathsDeliver` admits, whose operator is typed from `T`, not from
+the root's node. A widening pair is the ordinary delivery's
 (`numPairStamp`). The one narrowing pair, `i64` to `i32`, is a wrap, exact because `T` holds the
 root: `cexPathsRecord` is its one writer, `numPairStep` keeps it against a later stamp,
 `numPairAt` does not carry it to a node the root's type flows to, and the IR's `rootNarrowed`
@@ -284,8 +287,15 @@ width solve.
   member is refused. In a list the element join adopts a sibling literal at the tree's computing
   width, so `[1, tree]` delivered to `i32[]` is refused. The step is for the record to hold the
   member pick, which `numUnionPairOf` and the list join read.
-- A tree that divides or shifts a value past `i64` on some path has no computing width and is
-  refused, as is a non-monotone operator past K values whose bounds cannot decide it.
+- Only an annotated binding's, an argument's, a return's and a field's delivery
+  (`assignableExprIn`) calls `cexPathsDeliver`. A typed peer operand, a compound assignment, an
+  index, a range bound and an optional's delivery read the root at `W`, and with no destination
+  `cexPathsWidth` types it at `W` rather than its widest path's T2.1 type, so a root `i32` holds
+  is refused where an `i32` reads it (`const k = tree` then `f(k)`). The step is for the
+  operator's peer entry and those positions to call `cexPathsDeliver`, and for `cexPathsWidth` to
+  type the root at its own T2.1 width.
+- A tree whose operand or root passes `i64` on some path has no computing width and is refused,
+  at an integer or a float destination alike.
 - Folds that still read a tree on their own path rather than through `litTreeValueAt`:
   `litTreeAdoptWrap` (`radixTreeExact` at 64 bits, wrapped by `cexWrapSigned`), the `as` arms in
   `check_operators.vl` that adopt a radix tree at `i64` under a 64-bit or wrap target,

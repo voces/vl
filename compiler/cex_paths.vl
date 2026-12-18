@@ -12,6 +12,7 @@ import {
   P,
   Paren,
   Unary,
+  callNeverWritesOf,
   i32ToStr,
   nodeAt,
   tailValueLeaves,
@@ -80,13 +81,14 @@ const CEX_ZERO_PATHS: Cex = {
 }
 
 // The message a non-monotone operator past the bound refuses with (E9.1).
-export function cexPathsPastKMsg(op: string): string {
+export function cexPathsPastKMsg(op: string, cond: string): string {
   return "this constant over joins has more than "
     + i32ToStr(CEX_PATHS_K)
     + " path values, and `"
     + op
-    + "` over them is admitted only where their bounds prove every path fits (E9.1): annotate "
-    + "the operand's width"
+    + "` over them is admitted only where "
+    + cond
+    + " (E9.1): annotate the operand's width"
 }
 
 function cpOne(v: Cex): CexPaths {
@@ -240,6 +242,16 @@ function cpAdd(p: CexPaths, v: Cex) {
 let cpMemo: {[i32]: CexPaths} = Map()
 let cpOverJoin: {[i32]: boolean} = Map()
 let cpNeedMemo: {[i32]: i32} = Map()
+// The `callNeverWritesOf` the memos hold answers for: a later mark turns an arm into an exit.
+let cpNeverN = -1
+
+// Empties the memos when a `callNever` mark came after them.
+function cpMemoFresh() {
+  if cpNeverN == callNeverWritesOf() { return 0 }
+  cexPathsReset()
+  cpNeverN = callNeverWritesOf()
+  return 0
+}
 // Whether the tree is read at an `i64` destination, where its `>>>` shifts at 64 bits (E6.1).
 let cpAtI64 = false
 
@@ -261,6 +273,7 @@ export function cexPathsOverJoin(ix: i32): boolean {
 // A value context (`cexAtRadixValue`) and an `i64` destination read `>>>` differently, so they key
 // the memo.
 export function cexPathsAt(ix: i32, depth: i32): CexPaths {
+  cpMemoFresh()
   const key = ix * 4 + (if cpAtI64 { 3 } else { cexRadixValueBits() / 32 })
   const known = cpMemo[key]
   if known != null { return known }
@@ -443,7 +456,9 @@ function cpBinary(
     && !r.cpAll
     && cexCmp(r.cpLo, CEX_ZERO_PATHS) <= 0
     && cexCmp(r.cpHi, CEX_ZERO_PATHS) >= 0 {
-    return cpFail(cexError(cexPathsPastKMsg(op)))
+    return cpFail(
+      cexError(cexPathsPastKMsg(op, "the divisor's bounds exclude 0")),
+    )
   }
   if cpMonotone(op) {
     // A divisor of one sign keeps `/` monotone; one the set still holds is read value by value.
@@ -523,7 +538,9 @@ function cpHull(op: string, l: CexPaths, r: CexPaths): CexPaths {
     lo = cexApplyShr(l.cpLo, r.cpHi)
     hi = cexApplyShr(l.cpHi, r.cpLo)
   } else {
-    return cpFail(cexError(cexPathsPastKMsg(op)))
+    return cpFail(
+      cexError(cexPathsPastKMsg(op, "their bounds prove every path fits")),
+    )
   }
   return {
     cpVals: [],
@@ -598,6 +615,13 @@ export function cexPathsRefuse(ix: i32): boolean {
   if !cpOwnPastI64(ix) { return false }
   tErr(CEX_PATHS_PAST_I64, ix)
   return true
+}
+
+// Fixes the `>>>`s of the literal tree `ix` at the width of its `i64` operator peer `peer`, as a
+// destination does: a peer is the tree's T (E9.1).
+export function cexPathsAtPeer(ix: i32, peer: i32) {
+  if peer == TY_I64 { cpMarkShru(parenPeelIx(ix), false) }
+  return 0
 }
 
 // Whether `ix` is a `/`, `%`, `>>` or `>>>` over joins one of whose operands no `i64` holds on
@@ -691,7 +715,7 @@ export function cexPathsWrapRefused(ix: i32): boolean {
 }
 
 // The refusal of a tree over joins an operand of whose / % >> >>> no `i64` holds (E9.1).
-const CEX_PATHS_PAST_I64 = "this constant over joins divides or shifts a value no i64 holds on some path, so no width computes every path: annotate the operand's width"
+const CEX_PATHS_PAST_I64 = "this constant over joins passes i64 on some path, and is computed per path only within i64 (E9.1): annotate the operand's width"
 
 // Whether a path of `p` is a float.
 function cpAnyFloat(p: CexPaths): boolean {
@@ -723,6 +747,7 @@ function cpFitBits(p: CexPaths): i32 {
 // where there is none.
 function cpStrictNeed(ix: i32): i32 {
   if ix < 0 || ix >= P.nodes.length { return 32 }
+  cpMemoFresh()
   const key = ix * 4 + (if cpAtI64 { 3 } else { cexRadixValueBits() / 32 })
   const known = cpNeedMemo[key]
   if known != null { return known }
