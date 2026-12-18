@@ -20,10 +20,10 @@ lowered, typed or named in the module.
 
 Three reaches decide what a program keeps.
 
-1. `compiler/emit_reach_first.vl:reachFirstCompute` keeps top-level declarations by name, before
+1. `compiler/emit_reach_first.vl:reachFirstCompute` keeps top-level declarations by module-keyed name, before
    the elaboration ([`global-reach`](../global-reach.md)).
 2. `compiler/emit_sections.vl:dfeLiveSlots` runs in `emitModule` over the final `fnStmts`,
-   instances included, by name and by `identDeclOf`, walking every child node, and roots every
+   instances included, by module-keyed name (as in 1) and by `identDeclOf`, walking every child node, and roots every
    minted function. Its answer fixes every user function's index (`fnLiveSet`,
    `compiler/emit_state.vl`) before `prebuildFns` builds the IR of every slot it kept.
 3. `dfeFlush` reads the calls in the lowered bytes at every optimisation level and replaces each

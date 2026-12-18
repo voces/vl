@@ -895,6 +895,70 @@ function isJoinTree(e: Expr): boolean {
   return e.k === "bin" && ["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", ">>>"].includes(e.op) && isJoinTree(e.l) && isJoinTree(e.r);
 }
 
+// E9.1: a literal tree over `if` and `match` joins has one value per path: the tree with each join
+// replaced by that path's arm. Pushing the tree into a join's tails gives each path that tree,
+// with the conditions run once. Only where each join's tails are literal trees of one kind
+// (decimal, radix, float), so the arms' meet (T3.6, T2.3) changes no tail; null otherwise.
+const perPathMemo = new WeakMap<object, Expr | null>();
+function perPathJoin(e: Expr): Expr | null {
+  if (perPathMemo.has(e)) return perPathMemo.get(e)!;
+  const OPS = ["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", ">>>"];
+  const litTree = (x: Expr): boolean => isNumLit(x) || (x.k === "un" && (x.op === "-" || x.op === "~") && litTree(x.e)) ||
+    (x.k === "bin" && OPS.includes(x.op) && litTree(x.l) && litTree(x.r));
+  const kind = (x: Expr) => (treeHas(x, "float") ? 1 : 0) | (treeHas(x, "radix") ? 2 : 0);
+  const tailOf = (b: Stmt[] | Expr | null): Expr | null => {
+    if (b === null) return null;
+    if (!Array.isArray(b)) return b;
+    const t = b.length ? b[b.length - 1] : null;
+    return t && t.k === "expr" ? t.e : null;
+  };
+  // the join's value tails, through nested joins; null when one is no literal tree
+  const tails = (j: Expr, out: Expr[]): boolean => {
+    const arms: (Stmt[] | Expr | null)[] = j.k === "if" ? [j.t, j.f] : j.k === "match" ? j.arms.map((a) => a.body) : [];
+    for (const a of arms) {
+      const t = tailOf(a);
+      if (t === null) return false;
+      if (t.k === "if" || t.k === "match") { if (!tails(t, out)) return false; } else if (litTree(t)) out.push(t); else return false;
+    }
+    return true;
+  };
+  const joins: Expr[] = [];
+  const shape = (x: Expr): boolean => {
+    if (x.k === "if" || x.k === "match") { joins.push(x); return x.k === "match" || x.f !== null; }
+    if (isNumLit(x)) return true;
+    if (x.k === "un") return (x.op === "-" || x.op === "~") && shape(x.e);
+    return x.k === "bin" && OPS.includes(x.op) && shape(x.l) && shape(x.r);
+  };
+  let r: Expr | null = null;
+  const oneKind = (jn: Expr): boolean => {
+    const ls: Expr[] = [];
+    return tails(jn, ls) && ls.length > 0 && ls.every((l) => kind(l) === kind(ls[0]));
+  };
+  // a tail tree that holds another join is read per path again when it is evaluated
+  if ((e.k === "bin" || e.k === "un") && shape(e) && joins.length >= 1 && joins.every(oneKind)) {
+    const j = joins[0];
+    const put = (x: Expr, by: Expr): Expr =>
+      x === j ? by : x.k === "un" ? { ...x, e: put(x.e, by) } : x.k === "bin" ? { ...x, l: put(x.l, by), r: put(x.r, by) } : x;
+    const into = (jn: Expr): Expr => {
+      const tail = (b: Stmt[] | Expr | null): Stmt[] | Expr | null => {
+        const t = tailOf(b);
+        if (b === null || t === null) return b;
+        const nt = t.k === "if" || t.k === "match" ? into(t) : put(e, t);
+        if (nt !== t && (t.k === "if" || t.k === "match")) nestedJoins.add(nt);
+        if (!Array.isArray(b)) return nt;
+        const last = b[b.length - 1];
+        return [...b.slice(0, -1), { ...last, e: nt } as Stmt];
+      };
+      if (jn.k === "if") return { ...jn, t: tail(jn.t) as Stmt[], f: tail(jn.f) as Stmt[] | null };
+      if (jn.k === "match") return { ...jn, arms: jn.arms.map((a) => ({ ...a, body: tail(a.body) as Expr | Stmt[] })) };
+      return jn;
+    };
+    r = into(j);
+  }
+  perPathMemo.set(e, r);
+  return r;
+}
+
 // Whether evaluating `e` again can change nothing: no call, assignment or step.
 function pure(e: Expr): boolean {
   switch (e.k) {
@@ -3297,6 +3361,8 @@ export class Interp {
         return rec;
       }
       case "un": {
+        const pp = perPathJoin(e);
+        if (pp) return this.eval(pp, env, exp);
         const v = this.eval(e.e, env, exp);
         if (e.op === "!") return !this.asBool(v, "operand of !");
         // E8.8: `x!` is its operand, or traps on `null`.
@@ -3323,7 +3389,7 @@ export class Interp {
         }
         return v;
       }
-      case "bin": return this.binary(e, env, exp);
+      case "bin": { const pp = perPathJoin(e); return pp ? this.eval(pp, env, exp) : this.binary(e, env, exp); }
       case "assign": return this.assign(e, env);
       case "incdec": {
         const target = this.freeze(e.target, env);
