@@ -751,12 +751,6 @@ import {
 import { numLexFitsI32, numLexRadixBits } from "./emit_bignum"
 import { nodeLastTok } from "./fmt_util"
 import { i32ListHas, strListHas, strListIndexOf } from "./listutil"
-import {
-  refViewCandAt,
-  refViewCandDst,
-  refViewCandSrc,
-  refViewsSet,
-} from "./check_ref_list_view"
 import { recHoleIdentityArg } from "./check_hole_identity"
 import { nameIsBareIdent, nameIsQuotedLeaf } from "./tyname"
 import {
@@ -7197,9 +7191,20 @@ function fnLocalFreshList(r: i32, fd: i32, seen: i32[]): boolean {
   return litBuildsFresh(init, seen)
 }
 
-// Whether a converting copy of list `x` is unobservable: nothing else holds any part of it
-// (`deliveryFresh`), so no other handle can read a stale element or compare identity with it (T6.2).
-export function copySafe(x: i32): boolean { return deliveryFresh(x) }
+// Whether a converting copy of list `x` can never go stale: nothing else holds any part of it
+// (`deliveryFresh`), or nothing writes its root, a `const` bound to a literal building every value
+// it holds, since a copy then reads what any handle reads. An inner list or record another binding
+// holds forfeits the second arm: the write state does not follow it (D16954).
+export function copySafe(x: i32): boolean {
+  if deliveryFresh(x) { return true }
+  const p = parenPeelIx(x)
+  if !covarRootFreshLocal(p) || covarValueWriteState(cwKeyOfRoot(p)) != 0 {
+    return false
+  }
+  const d = identDeclOf(p)
+  const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  return dn is LetDecl && litBuildsFresh(cwPeel(dn.letInit), [])
+}
 
 // Whether the list value `x` is one nothing else holds, so a converting copy of it at this
 // delivery cannot go stale: a literal building every value it holds, a fresh call, or a `const`
@@ -9086,36 +9091,19 @@ function nestUnionArm(s: i32, d: i32): i32 {
   return arm
 }
 
-// The scalar view pairs (`scalarViewPairs`) once each rooted delivery's is settled: noted unless
-// its copy is unobservable (`copySafe`) over the program the emitter lowers (D18153).
+// The scalar view pairs (`scalarViewPairs`) once each rooted delivery's is settled: noted when its
+// root is written or not a fresh local over the program the emitter lowers, which a store met
+// after the delivery can still make so (D18153).
 export function scalarViewPairsSettled(): i32 {
   let i = 0
   while i + 2 < scalarViewRoots.length {
     const cx = scalarViewRoots[i]
-    if !copySafe(cx) {
+    if covarValueWriteState(cwKeyOfRoot(cx)) != 0 || !covarRootFreshLocal(cx) {
       noteScalarView(scalarViewRoots[i + 1], scalarViewRoots[i + 2])
     }
     i = i + 3
   }
   return scalarViewPairs
-}
-
-// The record-list views (`refViewSrcTys`, `refViewDstTys`) once each delivery is settled: every
-// delivery whose copy is observable (`copySafe`) over the program the emitter lowers (D3041).
-export function refViewsSettle() {
-  const srcs: i32[] = []
-  const dsts: i32[] = []
-  let k = 0
-  while k < refViewCandAt.length {
-    if !copySafe(refViewCandAt[k]) {
-      const se = refViewCandSrc[k]
-      const de = refViewCandDst[k]
-      if !i32ListHas(srcs, se) { srcs.push(se) }
-      if de >= 0 && !i32ListHas(dsts, de) { dsts.push(de) }
-    }
-    k = k + 1
-  }
-  return refViewsSet(srcs, dsts)
 }
 
 // Whether union member `m` is a list the union `dst` holds at a `readonly` list arm of wider

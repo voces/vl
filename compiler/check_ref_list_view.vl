@@ -1,6 +1,8 @@
 // Record lists delivered as a `readonly` list of a boxed union, through literal fields and
 // elements, and the answer carried to a spilled read.
+// Does not import the checker.
 import { ArrayLit, FieldInit, ObjLit, P, nodeAt } from "./ast"
+import { covarRootFreshLocal, covarValueWriteState } from "./check_covar_write"
 import { nodeTyIxOf } from "./check_node_tys"
 import { covarNonNullArms } from "./check_ty_relate"
 import {
@@ -13,7 +15,7 @@ import {
   tyAt,
   tyElemOf,
 } from "./check_types"
-import { cwPeel } from "./check_write_scan"
+import { cwKeyOfRoot, cwPeel } from "./check_write_scan"
 import { i32ListHas } from "./listutil"
 
 // The record element types delivered as a list of a union holding them from a source whose other
@@ -24,11 +26,6 @@ export let refViewDstTys: i32[] = []
 // The source expressions of those deliveries whose destination is `readonly`: a view serves them
 // whatever writes the source, since nothing writes through the view.
 export let refViewRoNodes: i32[] = []
-// Each such delivery's source expression, element type and `readonly` destination element (-1
-// for a mutable one), before the copies are settled (`refViewsSettle`, check_fit_rules.vl).
-export let refViewCandAt: i32[] = []
-export let refViewCandSrc: i32[] = []
-export let refViewCandDst: i32[] = []
 
 // Record a record list delivered as a list of a boxed union from a root other than a fresh
 // `const` literal (`refViewSrcTys`): the emitter builds such a delivery as a view (D3041).
@@ -67,11 +64,16 @@ export function noteRefListView(srcExpr: i32, srcTy: i32, dstTy: i32) {
       if st is TyObj {
         if dt is TyUnion {
           if covarNonNullArms(dt.uMembers) < 2 { return 0 }
-          refViewCandAt.push(srcExpr)
-          refViewCandSrc.push(se)
-          refViewCandDst.push(if d.aRead == 1 { de } else { -1 })
+          // A fresh `const` literal is copied only where nothing writes it (D3059).
+          if covarRootFreshLocal(srcExpr) {
+            if covarValueWriteState(cwKeyOfRoot(srcExpr)) == 0 { return 0 }
+          }
+          if !i32ListHas(refViewSrcTys, se) { refViewSrcTys.push(se) }
           if d.aRead == 1 && !i32ListHas(refViewRoNodes, srcExpr) {
             refViewRoNodes.push(srcExpr)
+          }
+          if d.aRead == 1 && !i32ListHas(refViewDstTys, de) {
+            refViewDstTys.push(de)
           }
         }
       }
@@ -123,18 +125,9 @@ export function refViewCarry(srcExpr: i32, read: i32) {
   return 0
 }
 
-// Sets the settled record-list views: their source and `readonly` destination element types.
-export function refViewsSet(srcs: i32[], dsts: i32[]) {
-  refViewSrcTys = srcs
-  return refViewDstTys = dsts
-}
-
 // Clears this module's tables (called from `initChecker`).
 export function refListViewReset() {
   refViewSrcTys = []
   refViewDstTys = []
-  refViewCandAt = []
-  refViewCandSrc = []
-  refViewCandDst = []
   return refViewRoNodes = []
 }
