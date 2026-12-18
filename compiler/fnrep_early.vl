@@ -330,6 +330,12 @@ function earlyTwinWritten(
   return 0
 }
 
+// The one class of place `p`'s union, or -1 where it has none or several.
+function earlyUnionClass(p: i32): i32 {
+  const cs = feRootCls[pcFind(fePc, p)] ?? []
+  return if cs.length == 1 { cs[0] } else { -1 }
+}
+
 // Makes places `a` and `b` one class.
 function earlyJoin(a: i32, b: i32) {
   const merged: i32[] = []
@@ -474,14 +480,6 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
       }
     }
   }
-  // A place made external makes its whole class external, locals included.
-  const extRoot: {[i32]: boolean} = Map()
-  for e, _on in feExt {
-    extRoot[pcFind(fePc, e)] = true
-    if !feExtWhyRoot.has(pcFind(fePc, e)) {
-      feExtWhyRoot[pcFind(fePc, e)] = feExtWhy[e] ?? ""
-    }
-  }
   for pk, pt in pty {
     const c = earlyClassFor(earlyP(pk), pt)
     feClassOfPk[pk] = c
@@ -503,22 +501,25 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
     }
   }
   // A declared function or lambda moved into a set-less place is a member of its union's one
-  // class; where the union has no class or several, the class is external.
+  // class, whatever that class's signature: a union is one storage, so its members are one id
+  // numbering. Where the union has no class or several, its classes are external.
   for e in feNoSetIn {
-    const r = pcFind(fePc, e.p)
-    const cs = feRootCls[r] ?? []
-    let has = false
-    for c in cs {
-      if i32ListHas(clsMembers(c), e.m) { has = true }
+    const c = earlyUnionClass(e.p)
+    if c >= 0 && !i32ListHas(clsMembers(c), e.m) {
+      clsMembers(c).push(e.m)
+      if declCaptures(e.m) { feClsCaps[c] = true }
     }
-    if !has && cs.length == 1 {
-      clsMembers(cs[0]).push(e.m)
-      if declCaptures(e.m) { feClsCaps[cs[0]] = true }
-      has = true
-    }
-    if !has {
+    if c < 0 {
       feWhy.push("fnrep early external setless-member")
       earlyExtAt(e.p, "setless-member")
+    }
+  }
+  // A place made external makes its whole class external, locals included.
+  const extRoot: {[i32]: boolean} = Map()
+  for e, _on in feExt {
+    extRoot[pcFind(fePc, e)] = true
+    if !feExtWhyRoot.has(pcFind(fePc, e)) {
+      feExtWhyRoot[pcFind(fePc, e)] = feExtWhy[e] ?? ""
     }
   }
   // A called class takes its decided rep only where every call through it dispatches over arms
@@ -556,8 +557,8 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
   }
   // A parameter at an arrow naming no set is of its root's class where the root has one.
   for pk, _on in feSetlessPk {
-    const cs = feRootCls[pcFind(fePc, earlyP(pk))] ?? []
-    if cs.length == 1 { feClassOfPk[pk] = cs[0] }
+    const c = earlyUnionClass(earlyP(pk))
+    if c >= 0 { feClassOfPk[pk] = c }
   }
   for rk, c in feResultClass { feResultRep[rk] = clsRep(c) }
   for sp, c in feSlotClass { feSlotRep[sp] = clsRep(c) }
