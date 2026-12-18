@@ -45,11 +45,11 @@ import {
   fnrepBundleSet,
   fnrepBundleTy,
   fnrepBundleTySet,
+  fnrepBundlesReset,
   fnrepCallPlanSet,
   fnrepCallPlansClear,
   fnrepCallsReset,
   fnrepConvSet,
-  fnrepConvsReset,
   fnrepLeafSet,
   fnrepLeavesReset,
   fnrepLocalSet,
@@ -547,9 +547,6 @@ let crMcAt: i32[] = []
 let tcCrPlace: i32[] = []
 let tcCrFe: i32[] = []
 let tcCrAt: i32[] = []
-// Each unit whose set-id conversion holds a conversion entry's index, which the entries' reset
-// (`irFnrepConvNote`) leaves stale until the unit is built again.
-let tcConvUnits: {[i32]: boolean} = Map()
 // The first creation at each creation site (`convKey` of its slot and source node).
 let crSiteFirst: {[i64]: i32} = Map()
 // Container slots at a rep that is not a closure (a tagged id's bare `i32`): every list, map or
@@ -682,7 +679,6 @@ export function irFnrepReset() {
   tcCrPlace = []
   tcCrFe = []
   tcCrAt = []
-  tcConvUnits = Map()
   crSiteFirst = Map()
   sharedSlot = Map()
   instOrigOf = Map()
@@ -2009,9 +2005,6 @@ function mapFilterMoves(
 function tagCloCreations(fnPos: i32, f: IrFn, dst: i32, r: RTagClo) {
   flowVO(fnPos, f, dst, r.tcV)
   const dP = varPlace(fnPos, f, dst)
-  for j0 in r.tcConv {
-    if j0 >= 0 && fnPos >= 0 { tcConvUnits[fnPos] = true }
-  }
   let i = 0
   while i < r.tcFes.length {
     const fe = r.tcFes[i]
@@ -7574,7 +7567,8 @@ function layoutText(ks: string[], ts: i32[]): string {
 
 // A creation's entries at keys `ks` of sealed types `ts`: at each, its member's unit there as a
 // conversion entry (`fnrepConvSet`), else -1 for its own slot.
-function bundleRow(
+// The unit each key's entry would take (`keyUnitIn`), or -1; registers nothing.
+function bundleUnits(
   d: i32,
   capturing: boolean,
   fe: i32,
@@ -7583,15 +7577,35 @@ function bundleRow(
   ts: i32[],
 ): i32[] {
   const sigOk = cloSigKeyExt(fe) != "" && !cloLifted(fe)
-  const js: i32[] = []
+  const us: i32[] = []
   let i = 0
   while i < ks.length {
     const ft = tyAt(ts[i])
     const at = cloSigTypeIdxAt(cloSigPosOfKey(ks[i]))
     const ownKey = at == cloSigTypeIdxAt(cloSigPosOfKey(cloSigKeyExt(fe)))
-    const u = if !sigOk || !(ft is TyFunc) { -1 } else { keyUnitIn(d, capturing, fe, own, ts[i], ownKey) }
+    us.push(
+      if !sigOk || !(ft is TyFunc) { -1 } else { keyUnitIn(d, capturing, fe, own, ts[i], ownKey) },
+    )
+    i = i + 1
+  }
+  return us
+}
+
+function bundleRow(
+  d: i32,
+  capturing: boolean,
+  fe: i32,
+  own: i32,
+  ks: string[],
+  ts: i32[],
+): i32[] {
+  const us = bundleUnits(d, capturing, fe, own, ks, ts)
+  const js: i32[] = []
+  let i = 0
+  while i < ks.length {
+    const ft = tyAt(ts[i])
     js.push(
-      if u >= 0 && ft is TyFunc { fnrepConvSet(u, ks[i], ft.fnParamTypes, ft.fnRet) } else { -1 },
+      if us[i] >= 0 && ft is TyFunc { fnrepConvSet(us[i], ks[i], ft.fnParamTypes, ft.fnRet) } else { -1 },
     )
     i = i + 1
   }
@@ -7603,12 +7617,7 @@ function bundleRow(
 // creation one entry per key (`fnrepBundleSet`): its slot's own at its own key, else a conversion
 // entry of the member's unit at the key (`keyUnitOf`), else its own.
 export function irFnrepConvNote() {
-  fnrepConvsReset()
-  const inFlip: {[i32]: boolean} = Map()
-  for u0 in flipUnits { inFlip[u0] = true }
-  for u, _x in tcConvUnits {
-    if !(inFlip[u] ?? false) { flipUnits.push(u) }
-  }
+  fnrepBundlesReset()
   vcField = Map()
   vcFieldK = Map()
   vcFieldSig = Map()
@@ -7752,7 +7761,7 @@ export function irFnrepConvNote() {
     while !(bad[r] ?? false) && ts1 < tcCrPlace.length {
       if find(tcCrPlace[ts1]) == r
         && (tcSplit[convKey(tcCrFe[ts1], tcCrAt[ts1])] ?? false) {
-        if rowHasEntry(tcRow(ts1, ks, ts)) { bad[r] = true }
+        if tcNeeds(ts1, ks, ts) { bad[r] = true }
       }
       ts1 = ts1 + 1
     }
@@ -7817,7 +7826,7 @@ export function irFnrepConvNote() {
     while !any && tw < tcCrPlace.length {
       if find(tcCrPlace[tw]) == r
         && !(tcSplit[convKey(tcCrFe[tw], tcCrAt[tw])] ?? false) {
-        any = rowHasEntry(tcRow(tw, ks, ts))
+        any = tcNeeds(tw, ks, ts)
       }
       tw = tw + 1
     }
@@ -7895,10 +7904,12 @@ function tcRow(tc: i32, ks: string[], ts: i32[]): i32[] {
   return bundleRow(d, false, fe, memberOwnTyIn(d, tcCrPlace[tc], fe), ks, ts)
 }
 
-// Whether bundle row `js` holds an entry.
-function rowHasEntry(js: i32[]): boolean {
-  for j in js {
-    if j >= 0 { return true }
+// Whether crossing `tc` needs an entry at one of the keys `ks`/`ts`; registers nothing.
+function tcNeeds(tc: i32, ks: string[], ts: i32[]): boolean {
+  const fe = tcCrFe[tc]
+  const d = memberOfSlot(fe)
+  for u in bundleUnits(d, false, fe, memberOwnTyIn(d, tcCrPlace[tc], fe), ks, ts) {
+    if u >= 0 { return true }
   }
   return false
 }
