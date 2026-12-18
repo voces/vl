@@ -1,8 +1,10 @@
 # R4 flip worklist (notag A/B), not a PR
 
-`VL_TEST_FAULT=notag=1` makes the check tag no set (`check_fn_tag_facts.vl:fnTagStorageWrite`), so the
-only ids are the early class's parameter stores: an upper bound on the flip's fallout.
-Measured on master 1f9e2009 (consumer merged). `worklist.tsv`: file, DIFF, the notag run's last 300 bytes.
+`VL_TEST_FAULT=notag=1` makes the check tag no set (`check_elab_cap.vl:fnTagMark`), so the only ids
+are the ones FNREP decides (`fnSetDecidedTag`): an upper bound on the flip's fallout.
+Measured on master 182303a829 with the gate move (`claude/notag-gate-fntagmark`). `worklist.tsv`: file,
+DIFF, the default run's and the notag run's last 300 bytes, and for a row the gate move made fail,
+the step that owns it.
 
 Recipe (from a checkout with a fresh `build/vl-compiler.wasm`, `VL_STD=$PWD/std`):
 1. List the @run files: `grep -rl '^// @run' tests/cases --include=*.vl` (multi-file cases: their `entry.vl`).
