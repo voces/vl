@@ -179,8 +179,12 @@ program compiled by the previous seed.
   sanity program with the result, and replaces the seed only if it passes.
 - **Fixpoint.** `refresh-compiler.sh --prove-fixpoint` compiles the compiler with itself until two
   successive builds are byte-identical; a change to code generation must reach it.
-- **No host imports.** The seed loads with no host imports beyond its ABI, so `compiler/` cannot
-  use string interpolation (lint `compiler-no-interpolation`).
+- **No host imports.** The seed loads with no host imports beyond its ABI. Every build of it sets
+  `VL_NO_HOST_IMPORTS=1`, under which the import section refuses itself when it would write any
+  entry (`emitImportSection`, so no reservation escapes the check), naming the first construct the
+  demand record (`compiler/host_demand.vl`) saw demand one and where it is written. This prevents
+  by construction a seed that cannot load for an import it declares. String interpolation is
+  refused before a build too (lint `compiler-no-interpolation`).
 - **Cost and size** are gated (`scripts/self-compile-time.sh`, `scripts/seed-size.vl`). A cost
   regression appears one bootstrap step late. A seed is sized only at its fixpoint, since one
   refresh off a stale seed measures the previous compiler.

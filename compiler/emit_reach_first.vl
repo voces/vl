@@ -58,6 +58,13 @@ import {
 } from "./ast"
 import { reExpTarget } from "./emit_state"
 import { instTemplateOf, nodeSrcOf } from "./symbols"
+import {
+  rfChildrenPush,
+  rfIndexName,
+  rfLocalRead,
+  rfNameKeys,
+  rfOpenAt,
+} from "./reach_key"
 
 // Per arena node below `rfMark`: whether a reached statement's walk visited it.
 let rfSeen: u8[] = []
@@ -126,10 +133,10 @@ function rfSpelled(at: i32) {
   }
 }
 
-// Computes the reach over top-level `stmts`. Roots: every statement that is neither a function
-// declaration nor a global with a pure initialiser (`rfPureInit`), and every such declaration the
-// entry exports. A reached statement reaches each top-level function or such global whose stem one
-// of its names spells, or that an import alias it spells renames; one no reached code reads is dead.
+// Computes the reach over top-level `stmts`. Roots: each statement but a function or a pure global
+// (`rfPureInit`), and each such the entry exports. A reached name reaches what its merged name keys
+// (`modReachKey`; `byStem` holds both keys, a stem having no `$`), else each such declaration its
+// stem or an import alias names, unless it reads a local (`rfLocalRead`). The rest is dead.
 export function reachFirstCompute(stmts: i32[], roots: {[i32]: boolean}) {
   rfArmed = true
   rfMark = P.nodes.length
@@ -150,28 +157,29 @@ export function reachFirstCompute(stmts: i32[], roots: {[i32]: boolean}) {
   while i < stmts.length {
     const nd = nodeAt(stmts[i])
     const k = rfStem(rfDeclName(stmts[i]))
-    if k != "" {
-      const have = byStem[k] ?? []
-      have.push(i)
-      byStem[k] = have
-    } else if nd is ImportDecl {
-      rfAliases(nd, aliasOf)
-    }
+    if k != "" { rfIndexName(byStem, k, rfDeclName(stmts[i]), i) }
+    else if nd is ImportDecl { rfAliases(nd, aliasOf) }
     const root = k == "" || exported.has(k) || roots.has(stmts[i])
     reached.push(root || single && declExported(stmts[i]))
     if reached[i] { work.push(i) }
     i = i + 1
   }
-  // The statements a spelled name can still reach, by the name as spelled: emptied once they are,
-  // so a name met again costs one lookup.
+  // The statements a spelled name can still reach, by the name as spelled (outside and inside an
+  // open body): emptied once they are, so a name met again costs one lookup.
   const nameReach: {[string]: i32[]} = Map()
+  const openReach: {[string]: i32[]} = Map()
+  const top: {[i32]: boolean} = Map()
+  for st in stmts { top[st] = true }
   const intoAt = stmtsOf(stmts, tplIntoDecl())
   const todo: i32[] = []
+  const opens: boolean[] = []
   while work.length > 0 {
     const s = work.pop()
     todo.push(stmts[s])
+    opens.push(false)
     while todo.length > 0 {
       const at = todo.pop()
+      const open = rfOpenAt(opens, at)
       if at >= 0 && at < rfMark && rfSeen[at] == 0 {
         rfSeen[at] = 1
         // An integer `toString` part reaches the renderer it is built with in place.
@@ -179,21 +187,25 @@ export function reachFirstCompute(stmts: i32[], roots: {[i32]: boolean}) {
           rfReachStem(intoAt, reached, work)
         }
         const name = if rfRenderWaits(at) { "" } else { rfSpelled(at) }
-        if name != "" {
-          let ts = nameReach.get(name)
+        if name != "" && !rfLocalRead(at, name, top) {
+          const nr = if open { openReach } else { nameReach }
+          let ts = nr.get(name)
           if ts == null {
-            const k = rfStem(name)
+            const stem = rfStem(name)
+            const keys = rfNameKeys(byStem, name, stem, open)
             const fresh: i32[] = []
-            rfPushLive(stmts, byStem[k] ?? [], fresh)
-            for a in aliasOf[k] ?? [] {
-              rfPushLive(stmts, byStem[a] ?? [], fresh)
+            for k in keys { rfPushLive(stmts, byStem[k] ?? [], fresh) }
+            if keys[0] == stem {
+              for a in aliasOf[stem] ?? [] {
+                rfPushLive(stmts, byStem[a] ?? [], fresh)
+              }
             }
             ts = fresh
           }
           rfReachStem(rfHeldGoes(at, stmts, ts), reached, work)
-          nameReach.set(name, rfHeldWaits(at, stmts, ts))
+          nr.set(name, rfHeldWaits(at, stmts, ts))
         }
-        nodeChildrenPush(at, todo)
+        rfChildrenPush(at, todo, opens, open)
       }
     }
   }

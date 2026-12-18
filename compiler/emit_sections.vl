@@ -18,7 +18,15 @@ import {
   trapReasonReserve,
 } from "./trap_flush"
 import { genericAliasFeOf, genericAliasNote } from "./generic_alias"
-import { tplIntHoleArg, tplIntoDecl } from "./tpl_hole"
+import {
+  hostDemand,
+  hostDemandCheck,
+  hostDemandEach,
+  hostDemandPrint,
+  hostDemandReset,
+  hostDemandTrap,
+  hostFirstGuarded,
+} from "./host_demand"
 import { elabSlotRefusedKey } from "./emit_elab"
 import { refusedInstBody } from "./trap_build"
 import { fnrepLeafIdAt } from "./fnrep_decided"
@@ -921,6 +929,7 @@ import {
   wValRef,
 } from "./emit_bytes"
 import { modIdOrderNames } from "./modid"
+import { dfeNameStem, dfeReach, dfeScan, rfIndexName } from "./reach_key"
 import {
   fieldRowStorageKind,
   fieldRowsStoreAlike,
@@ -4727,9 +4736,12 @@ function scanPrintAssignImports(saw: PrintScanSaw) {
   // and the fs floor. An extern occupies an index, so a program that declares one but does not
   // print still reserves the four print entries — every host provides them already.
   if externCount() > 0 {
-    if gImports == 0 { gImports = 4 }
+    if gImports == 0 {
+      gImports = hostDemandPrint("an `extern` declaration", -1)
+    }
     let exa = 0
     while exa < externCount() {
+      hostDemand(externNameAt(exa), "an `extern` declaration", -1)
       gExtIdx[exa] = gImports
       gImports = gImports + 1
       exa = exa + 1
@@ -4744,6 +4756,7 @@ let scanSawPrint = false
 // `scanPrintUse`'s first step: every flag and table the scan writes, back to its empty state.
 function scanPrintReset() {
   gImports = 0
+  hostDemandReset()
   scanSawPrint = false
   trapFlushReset()
   mapDeleteReset()
@@ -4834,7 +4847,7 @@ function scanPrintUse() {
       }
       if asExprNumFallible(pscan) || asExprHoleNumSad(pscan) {
         if pn.asMode == "trap" {
-          gImports = 4
+          gImports = hostDemandTrap("a checked `as!`", pscan)
           gNeedsAsFail = true
         }
         if pn.asMode == "null" { registerValueUnionOfTy(65, nodeTyIxOf(pscan)) }
@@ -4843,7 +4856,7 @@ function scanPrintUse() {
     if pn is Call && pn.callFn >= 0 {
       const pcallee = nodeAt(pn.callFn)
       if pcallee is Ident {
-        scanPrintCallIntrinsic(pcallee.identName, pn.callArgs.length)
+        scanPrintCallIntrinsic(pcallee.identName, pn.callArgs.length, pscan)
       }
       // `s.bytes()` yields a `u8[]`. It is the one producer of a packed byte list that spells no
       // `u8[]` anywhere — the annotation scan matches a type, and `for b in s.bytes()` has none — so
@@ -4890,18 +4903,26 @@ function scanPrintUse() {
     || (saw.sawRemUnknown && (saw.sawF64 || saw.sawF32))
   // A guarded global read streams its reason through the print pair before the abort, as
   // `as!` does, so a program with one reserves the family (D2652).
-  if gInitAny { gImports = 4 }
+  const guarded = "a global read before its initializer runs"
+  if gInitAny {
+    gImports = hostDemandTrap(
+      guarded,
+      hostFirstGuarded(gInitGuard, globalStmts),
+    )
+  }
   mapDeleteMerge()
   scanPrintAssignImports(saw)
+  hostDemandEach(extGNames, externGlobalCount(), "an `extern` global")
+  if memImported() { hostDemand("memory", "`--import-memory`", -1) }
   return 0
 }
 
-// `scanPrintUse`'s arm for a call of the identifier `name` with `nArgs` arguments: reserves the
-// imports, memory and helpers the intrinsic it names needs. The width of a scalar it yields is
+// `scanPrintUse`'s arm for call node `at` of the identifier `name` with `nArgs` arguments: reserves
+// the imports, memory and helpers the intrinsic it names needs. The width of a scalar it yields is
 // its call node's recorded type, which the scan reads for every node.
-function scanPrintCallIntrinsic(name: string, nArgs: i32) {
+function scanPrintCallIntrinsic(name: string, nArgs: i32, at: i32) {
   if name == "print" {
-    gImports = 4
+    gImports = hostDemandPrint("`print`", at)
     scanSawPrint = true
   }
   // The linear-memory intrinsics: any store/load forces the module-defined
@@ -4936,7 +4957,8 @@ function scanPrintCallIntrinsic(name: string, nArgs: i32) {
   // and the count cannot be discovered mid-emit. `gImports = 4` pulls in the print family first; the fs imports append after it, so the section every corpus golden pins is not rewritten.
   const fslot = fsIntrinsicSlot(name)
   if fslot >= 0 {
-    gImports = 4
+    gImports = hostDemandPrint("`" + name + "`", at)
+    hostDemand(name, "`" + name + "`", at)
     if fslot < gFsUse.length { gFsUse[fslot] = 1 }
     // A slot that hands the host a linear-memory ADDRESS forces section 5 exactly as
     // `__memory_size__` below does: a program whose only memory contact is that call
@@ -4955,14 +4977,14 @@ function scanPrintCallIntrinsic(name: string, nArgs: i32) {
   if name == "__log__" {
     memUsed = true
     memLogUsed = true
-    gImports = 4
+    gImports = hostDemandPrint("`__log__`", at)
   }
   // `__trap__("reason")` streams its message through the same `__print_char__`/
   // `__print_str_flush__` pair `print(<string>)` uses, so it pulls in the 4-import print
   // family exactly as a `print(...)` call does — without an arm here the two streaming calls
   // land on user function indices, invalid wasm with `vl check` rc 0. Arity-gated: a bare `__trap__()` lowers to `unreachable` alone and streams nothing, so reserving for it would be four unused imports.
   if name == "__trap__" {
-    if nArgs == 1 { gImports = trapReasonReserve() }
+    if nArgs == 1 { gImports = trapReasonReserve(at) }
   }
   // `__str_from_bytes__` reserves its helper, and the packed pair and string types it names.
   if name == "__str_from_bytes__" { gNeedsStrFromBytes = true }
@@ -7115,6 +7137,10 @@ function emitImportSection(n: i32, typeOffset: i32, hasStart: i32) {
   // order (the call lowering hardcodes them): __print_i32__, __print_bool__,
   // __print_char__ (all `(i32)->()`), __print_str_flush__ (`()->()`).
 
+  // The refusal reads the counts this section writes, so no reservation escapes it.
+  hostDemandCheck(
+    gImports + externGlobalCount() + (if memImported() { 1 } else { 0 }),
+  )
   // An imported memory alone still needs the section; its entry trails every function import,
   // and memory imports occupy their own index space, so no function index moves.
   if gImports == 0 {
@@ -8679,10 +8705,10 @@ let dfeTag: string[] = []
 // Where the next held entry's calls begin in `dfeCallee`.
 let dfeEdgeAt = 0
 
-// The `fnStmts` slots kept, over the AST before any index is assigned. Roots: exports, functions a
-// top-level statement names, functions the compiler minted (absent from the tree `stmts`). A kept
-// body keeps each function an identifier names (by stem; operators, getters and methods are named
-// calls once rewritten) or it declares. Every slot is kept when one is no FuncDecl.
+// The `fnStmts` slots kept, over the AST before any index is assigned. Roots: exports, what a top
+// statement names, what the compiler minted (absent from the tree `stmts`). A kept body keeps what
+// it declares and each function a name keys as `reachFirstCompute` keys it (`byName` holds both
+// keys); methods and operators are named calls once rewritten. All are kept if one is no FuncDecl.
 function dfeLiveSlots(n: i32, stmts: i32[]): boolean[] {
   const live: boolean[] = []
   const byName: {[string]: i32[]} = Map()
@@ -8694,12 +8720,7 @@ function dfeLiveSlots(n: i32, stmts: i32[]): boolean[] {
     slotOf[d] = fe
     const fn = nodeAt(d)
     if fn is FuncDecl {
-      const k = dfeNameStem(fn.fnName)
-      if k != "" {
-        const have = byName[k] ?? []
-        have.push(fe)
-        byName[k] = have
-      }
+      rfIndexName(byName, dfeNameStem(fn.fnName), fn.fnName, fe)
     } else {
       all = true
     }
@@ -8739,12 +8760,15 @@ function dfeLiveSlots(n: i32, stmts: i32[]): boolean[] {
   const tops: i32[] = []
   for st in startStmts { tops.push(st) }
   for st in globalStmts { tops.push(st) }
-  for st in tops { dfeScan(st, -1, live, work, byName, slotOf) }
-  dfeCloseOver(live, work, byName, slotOf)
+  const top: {[i32]: boolean} = Map()
+  for st in globalStmts { top[st] = true }
+  const memo: {[string]: string[]} = Map()
+  for st in tops { dfeScan(st, -1, live, work, byName, slotOf, top, memo) }
+  dfeCloseOver(live, work, byName, slotOf, top, memo)
   dfeByRef = []
   for v in live { dfeByRef.push(v) }
   for fe in sourced { dfeReach(live, work, fe) }
-  dfeCloseOver(live, work, byName, slotOf)
+  dfeCloseOver(live, work, byName, slotOf, top, memo)
   return live
 }
 
@@ -8758,10 +8782,14 @@ function dfeCloseOver(
   work: i32[],
   byName: {[string]: i32[]},
   slotOf: {[i32]: i32},
+  top: {[i32]: boolean},
+  memo: {[string]: string[]},
 ) {
   while work.length > 0 {
     const fe = work.pop() ?? -1
-    if fe >= 0 { dfeScan(fnStmts[fe], fnStmts[fe], live, work, byName, slotOf) }
+    if fe >= 0 {
+      dfeScan(fnStmts[fe], fnStmts[fe], live, work, byName, slotOf, top, memo)
+    }
   }
   return 0
 }
@@ -8783,59 +8811,6 @@ function reachFirstContain(n: i32) {
       + esc
       + "` are kept by the emitter's reach but lie outside the reach computed before the elaboration",
   )
-}
-
-// Function name `name` without the instance suffix mono appends (`id$1` is an instance of `id`).
-function dfeNameStem(name: string): string {
-  let i = 0
-  while i < name.length {
-    if name.charCodeAt(i) == 36 {
-      return name.slice(0, i) // `$`
-    }
-    i = i + 1
-  }
-  return name
-}
-
-// Marks slot `fe` kept and queues its body once.
-function dfeReach(live: boolean[], work: i32[], fe: i32) {
-  if fe < 0 || fe >= live.length || live[fe] { return 0 }
-  live[fe] = true
-  work.push(fe)
-  return 0
-}
-
-// Reaches every function the subtree at `root` names or declares, `self` (the function whose body
-// this is, or -1) excepted.
-function dfeScan(
-  root: i32,
-  self: i32,
-  live: boolean[],
-  work: i32[],
-  byName: {[string]: i32[]},
-  slotOf: {[i32]: i32},
-) {
-  const todo: i32[] = [root]
-  while todo.length > 0 {
-    const at = todo.pop() ?? -1
-    if at >= 0 && at < P.nodes.length {
-      const nd = nodeAt(at)
-      if nd is FuncDecl && at != self { dfeReach(live, work, slotOf[at] ?? -1) }
-      let name = ""
-      if nd is Ident { name = nd.identName }
-      // An integer `toString` part is built with its renderer in place (`tpl_hole.vl`).
-      if nd is Call && tplIntHoleArg(at) >= 0 {
-        dfeReach(live, work, slotOf[tplIntoDecl()] ?? -1)
-      }
-      if name != "" {
-        for fe in byName[dfeNameStem(name)] ?? [] { dfeReach(live, work, fe) }
-        const d = identDeclOf(at)
-        if d >= 0 { dfeReach(live, work, slotOf[d] ?? -1) }
-      }
-      nodeChildrenPush(at, todo)
-    }
-  }
-  return 0
 }
 
 // Start holding code entries back and recording calls.
