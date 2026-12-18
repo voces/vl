@@ -11199,25 +11199,15 @@ function fromCpRhs(b: i32[], c: Call, f: Ident, ix: i32): Rhs {
   return r
 }
 
-// A SIMD load or store as legacy's arm writes it: the address along `memAddrPlanOf`'s `const` arm (an
-// immediate 0) or `rest` arm (its node), then a store's vector. Every other address arm is a miss.
+// A SIMD load or store as legacy's arm writes it: the address along `memAddrPlanOf`'s arm
+// (`addrPlanRead`), then a store's vector.
 function simdMemRhs(b: i32[], c: Call, ix: i32, row: i32): Rhs {
   const base = simdMemBase(row)
   const ap = irBAddrPlan(c, base)
   const args: Opnd[] = []
   const starts: i32[] = [b.length]
-  const ixs: i32[] = [if ap.maArm == "rest" { ap.maRest } else { ix }]
-  match ap.maArm {
-    "const" => {
-      const z: Opnd = oiOf(repNodeOfTy(TY_I32), 0)
-      args.push(z)
-    }
-    "rest" => args.push(irBExpr(b, ap.maRest))
-    "fold" => args.push(foldAddrRead(b, c))
-    "bad" | "wide" => {
-      return missRhs("simd memory address " + ap.maArm)
-    }
-  }
+  const ixs: i32[] = [addrPlanAt(ap, ix)]
+  if !addrPlanRead(b, c, ap, args) { return missRhs("simd memory address bad") }
   if base == 2 {
     starts.push(b.length)
     ixs.push(memCallArg(c, 2, 1))
@@ -16517,9 +16507,38 @@ function wideAddrRead(b: i32[], rest: i32): Opnd {
   )
 }
 
+// Pushes onto `args` the address operand memory call `c` writes along plan `ap`: an immediate 0
+// (`const`), the fold's binding (`fold`), node `maRest` (`rest`) or it wrapped (`wide`); false
+// on the `bad` arm. Every memory access, atomic and SIMD access reads its address here.
+function addrPlanRead(
+  b: i32[],
+  c: Call,
+  ap: MemAddrPlan,
+  args: Opnd[],
+): boolean {
+  match ap.maArm {
+    "const" => {
+      const z: Opnd = oiOf(repNodeOfTy(TY_I32), 0)
+      args.push(z)
+    }
+    "rest" => args.push(irBExpr(b, ap.maRest))
+    "fold" => args.push(foldAddrRead(b, c))
+    "wide" => args.push(wideAddrRead(b, ap.maRest))
+    "bad" => {
+      return false
+    }
+  }
+  return true
+}
+
+// The source node an address along plan `ap` is built from: node `maRest`, else the call `ix`.
+function addrPlanAt(ap: MemAddrPlan, ix: i32): i32 {
+  return if ap.maArm == "rest" || ap.maArm == "wide" { ap.maRest } else { ix }
+}
+
 // A linear-memory load or store of an i32 as legacy's arm writes it (`memAccessPlanOf`): the
-// address along `memAddrPlanOf`'s `const` arm (an immediate 0) or `rest` arm (its node), then a
-// store's value. A widened store value and every other address arm are named misses.
+// address along `memAddrPlanOf`'s arm (`addrPlanRead`), then a store's value. A widened store value
+// is a named miss.
 function memAccessRhs(b: i32[], c: Call, ix: i32): Rhs {
   if c.callFn < 0 || c.callFn >= P.nodes.length {
     return missRhs("memory access callee")
@@ -16536,21 +16555,8 @@ function memAccessNamed(b: i32[], c: Call, ix: i32, name: string): Rhs {
   const ap = irBAddrPlan(c, p.mxBase)
   const args: Opnd[] = []
   const starts: i32[] = [b.length]
-  const ixs: i32[] = [
-    if ap.maArm == "rest" || ap.maArm == "wide" { ap.maRest } else { ix },
-  ]
-  match ap.maArm {
-    "const" => {
-      const z: Opnd = oiOf(repNodeOfTy(TY_I32), 0)
-      args.push(z)
-    }
-    "rest" => args.push(irBExpr(b, ap.maRest))
-    "fold" => args.push(foldAddrRead(b, c))
-    "wide" => args.push(wideAddrRead(b, ap.maRest))
-    "bad" => {
-      return missRhs("memory address " + ap.maArm)
-    }
-  }
+  const ixs: i32[] = [addrPlanAt(ap, ix)]
+  if !addrPlanRead(b, c, ap, args) { return missRhs("memory address bad") }
   if p.mxBase == 2 {
     starts.push(b.length)
     ixs.push(memCallArg(c, 2, 1))
@@ -16621,21 +16627,8 @@ function atomicRhs(b: i32[], c: Call, ix: i32): Rhs {
   }
   const ap = irBAddrPlan(c, pl.apBase)
   const starts: i32[] = [b.length]
-  const ixs: i32[] = [
-    if ap.maArm == "rest" || ap.maArm == "wide" { ap.maRest } else { ix },
-  ]
-  match ap.maArm {
-    "const" => {
-      const z: Opnd = oiOf(repNodeOfTy(TY_I32), 0)
-      args.push(z)
-    }
-    "rest" => args.push(irBExpr(b, ap.maRest))
-    "fold" => args.push(foldAddrRead(b, c))
-    "wide" => args.push(wideAddrRead(b, ap.maRest))
-    "bad" => {
-      return missRhs("memory address " + ap.maArm)
-    }
-  }
+  const ixs: i32[] = [addrPlanAt(ap, ix)]
+  if !addrPlanRead(b, c, ap, args) { return missRhs("memory address bad") }
   let k = 1
   while k < pl.apBase {
     starts.push(b.length)
