@@ -2174,7 +2174,7 @@ export class Interp {
       try { names = this.unionArms(r, env).map((a) => this.resolve(a, env)).filter((a) => a.k === "name").map((a) => (a as { name: string }).name); } catch { /* none */ }
       if (names.includes("i32") && names.includes("i64")) {
         // A negated leaf wider than 32 bits is its `i64` negated at 64 bits, as at `i64`.
-        const x = v.negLone && v.radix === 64 ? wrap64(v.i) : radixValue(v);
+        const x = v.negLone && v.radix === 64 && -v.i < 1n << 64n ? wrap64(v.i) : radixValue(v);
         // A value no `i64` holds lands on a float member, as a decimal one does (T3.1).
         const floats = names.includes("f64") || names.includes("f32");
         if (x !== wrap64(x) && !floats) throw new TypeFault(`constant ${x} fits no member of i32 | i64`);
