@@ -57,9 +57,8 @@ import {
   nodeChildrenPush,
 } from "./ast"
 import { reExpTarget } from "./emit_state"
-import { identDeclOf, instTemplateOf, nodeSrcOf } from "./symbols"
-import { modReachKey } from "./modid"
-import { moduleDeclOf } from "./bind"
+import { instTemplateOf, nodeSrcOf } from "./symbols"
+import { rfChildrenPush, rfIndexName, rfNameKeys, rfOpenAt } from "./reach_key"
 
 // Per arena node below `rfMark`: whether a reached statement's walk visited it.
 let rfSeen: u8[] = []
@@ -173,8 +172,7 @@ export function reachFirstCompute(stmts: i32[], roots: {[i32]: boolean}) {
     opens.push(false)
     while todo.length > 0 {
       const at = todo.pop()
-      const open = (opens.pop() ?? false)
-        || at >= 0 && at < rfMark && rfOpenBody(at)
+      const open = rfOpenAt(opens, at)
       if at >= 0 && at < rfMark && rfSeen[at] == 0 {
         rfSeen[at] = 1
         // An integer `toString` part reaches the renderer it is built with in place.
@@ -199,8 +197,7 @@ export function reachFirstCompute(stmts: i32[], roots: {[i32]: boolean}) {
           rfReachStem(rfHeldGoes(at, stmts, ts), reached, work)
           nameReach.set(ck, rfHeldWaits(at, stmts, ts))
         }
-        nodeChildrenPush(at, todo)
-        while opens.length < todo.length { opens.push(open) }
+        rfChildrenPush(at, todo, opens, open)
       }
     }
   }
@@ -224,68 +221,6 @@ export function reachFirstCompute(stmts: i32[], roots: {[i32]: boolean}) {
     d = d + 1
   }
   return 0
-}
-
-// Files declaration index `ix` of name `name` under `stem` and its module key; an unmerged name
-// (std:fmt's `toString` hook) also under `stem$`, the open set any module's read of `stem` reaches.
-export function rfIndexName(
-  by: {[string]: i32[]},
-  stem: string,
-  name: string,
-  ix: i32,
-) {
-  const mk = modReachKey(name)
-  for k in [stem, if mk != "" || stem == "" { mk } else { stem + "$" }] {
-    if k != "" {
-      const have = by[k] ?? []
-      have.push(ix)
-      by[k] = have
-    }
-  }
-}
-
-// The keys of `by` a read of `name` at node `at` reaches: its module key and the open set `stem$`
-// when the key files a declaration and the read is not in an `open` body, else `stem`; none for a
-// local read, which names no function.
-export function rfNameKeys(
-  by: {[string]: i32[]},
-  at: i32,
-  name: string,
-  stem: string,
-  top: {[i32]: boolean},
-  open: boolean,
-): string[] {
-  if rfLocalRead(at, name, top) { return [] }
-  const mk = modReachKey(name)
-  return if !open && mk != "" && by.has(mk) { [mk, stem + "$"] } else { [stem] }
-}
-
-// Whether `d` is a generic function (a type parameter or an unannotated parameter), lambdas
-// included: the elaboration picks a name's target in its body, at any depth, per instance.
-export function rfOpenBody(d: i32): boolean {
-  const nd = nodeAt(d)
-  if !(nd is FuncDecl) { return false }
-  if nd.fnTyParams.length > 0 { return true }
-  for p in nd.fnParams {
-    const pn = nodeAt(p)
-    if pn is Param && pn.parType < 0 { return true }
-  }
-  return false
-}
-
-// Whether node `at`, spelling `name`, reads a local binding: the binder resolved it to a
-// declaration that is no function, not in `top` and not its spelling's module-frame declaration.
-// It names no function, so reaches none; a function it holds is named where its value is made.
-export function rfLocalRead(
-  at: i32,
-  name: string,
-  top: {[i32]: boolean},
-): boolean {
-  const d = identDeclOf(at)
-  if d < 0 || d >= P.nodes.length || top.has(d) || nodeAt(d) is FuncDecl {
-    return false
-  }
-  return moduleDeclOf(name) != d
 }
 
 // `stmts` without the function declarations the last reach left out, or `stmts` itself when it

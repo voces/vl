@@ -1,0 +1,90 @@
+// How the reach keys a name: a declaration is filed under its stem and its module key, and a read
+// reaches its own module's declarations plus the unmerged ones of its stem, by stem under a
+// generic or hole-typed function, and none when it reads a local. `reachFirstCompute` and the
+// emitter's `dfeLiveSlots` both look names up here, so the two reaches cannot disagree on a key.
+import { FuncDecl, P, Param, nodeAt, nodeChildrenPush } from "./ast"
+import { identDeclOf } from "./symbols"
+import { modReachKey } from "./modid"
+import { moduleDeclOf } from "./bind"
+
+// Files declaration index `ix` of name `name` under `stem` and its module key; an unmerged name
+// (std:fmt's `toString` hook) also under `stem$`, the open set any module's read of `stem` reaches.
+export function rfIndexName(
+  by: {[string]: i32[]},
+  stem: string,
+  name: string,
+  ix: i32,
+) {
+  const mk = modReachKey(name)
+  for k in [stem, if mk != "" || stem == "" { mk } else { stem + "$" }] {
+    if k != "" {
+      const have = by[k] ?? []
+      have.push(ix)
+      by[k] = have
+    }
+  }
+}
+
+// The keys of `by` a read of `name` at node `at` reaches: its module key and the open set `stem$`
+// when the key files a declaration and the read is not in an `open` body, else `stem`; none for a
+// local read, which names no function.
+export function rfNameKeys(
+  by: {[string]: i32[]},
+  at: i32,
+  name: string,
+  stem: string,
+  top: {[i32]: boolean},
+  open: boolean,
+): string[] {
+  if rfLocalRead(at, name, top) { return [] }
+  const mk = modReachKey(name)
+  return if !open && mk != "" && by.has(mk) { [mk, stem + "$"] } else { [stem] }
+}
+
+// Whether `d` is a generic function (a type parameter or an unannotated parameter), lambdas
+// included: the elaboration picks a name's target in its body, at any depth, per instance.
+export function rfOpenBody(d: i32): boolean {
+  const nd = nodeAt(d)
+  if !(nd is FuncDecl) { return false }
+  if nd.fnTyParams.length > 0 { return true }
+  for p in nd.fnParams {
+    const pn = nodeAt(p)
+    if pn is Param && pn.parType < 0 { return true }
+  }
+  return false
+}
+
+// Whether node `at`, spelling `name`, reads a local binding: the binder resolved it to a
+// declaration that is no function, not in `top` and not its spelling's module-frame declaration.
+// It names no function, so reaches none; a function it holds is named where its value is made.
+export function rfLocalRead(
+  at: i32,
+  name: string,
+  top: {[i32]: boolean},
+): boolean {
+  const d = identDeclOf(at)
+  if d < 0 || d >= P.nodes.length || top.has(d) || nodeAt(d) is FuncDecl {
+    return false
+  }
+  return moduleDeclOf(name) != d
+}
+
+// Whether the read at `at` is under an open function: its parent's answer, popped off `opens`
+// (kept level with the walk's stack), or `at` itself opening one.
+export function rfOpenAt(opens: boolean[], at: i32): boolean {
+  return (opens.pop() ?? false)
+    || at >= 0 && at < P.nodes.length && rfOpenBody(at)
+}
+
+// Pushes `at`'s children on `todo` and, level with them on `opens`, whether they are under an open
+// function.
+export function rfChildrenPush(
+  at: i32,
+  todo: i32[],
+  opens: boolean[],
+  open: boolean,
+) {
+  nodeChildrenPush(at, todo)
+  while opens.length < todo.length { opens.push(open) }
+  return 0
+}

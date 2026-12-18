@@ -21,8 +21,11 @@ import { genericAliasFeOf, genericAliasNote } from "./generic_alias"
 import {
   hostDemand,
   hostDemandCheck,
+  hostDemandEach,
   hostDemandPrint,
   hostDemandReset,
+  hostDemandTrap,
+  hostFirstGuarded,
 } from "./host_demand"
 import { tplIntHoleArg, tplIntoDecl } from "./tpl_hole"
 import { elabSlotRefusedKey } from "./emit_elab"
@@ -74,9 +77,6 @@ import {
   reachFirstReset,
   reachFirstRootReplaced,
   reachFirstSeen,
-  rfIndexName,
-  rfNameKeys,
-  rfOpenBody,
 } from "./emit_reach_first"
 import { regionsReset } from "./binding_regions"
 import { unionInstNote } from "./check_union_inst"
@@ -927,6 +927,7 @@ import {
   wValRef,
 } from "./emit_bytes"
 import { modIdOrderNames } from "./modid"
+import { rfChildrenPush, rfIndexName, rfNameKeys, rfOpenAt } from "./reach_key"
 import {
   fieldRowStorageKind,
   fieldRowsStoreAlike,
@@ -4834,8 +4835,7 @@ function scanPrintUse() {
       }
       if asExprNumFallible(pscan) || asExprHoleNumSad(pscan) {
         if pn.asMode == "trap" {
-          gImports = hostDemandPrint("a checked `as!`", pscan)
-          hostDemand("__trap_flush__", "a checked `as!`", pscan)
+          gImports = hostDemandTrap("a checked `as!`", pscan)
           gNeedsAsFail = true
         }
         if pn.asMode == "null" { registerValueUnionOfTy(65, nodeTyIxOf(pscan)) }
@@ -4891,34 +4891,18 @@ function scanPrintUse() {
     || (saw.sawRemUnknown && (saw.sawF64 || saw.sawF32))
   // A guarded global read streams its reason through the print pair before the abort, as
   // `as!` does, so a program with one reserves the family (D2652).
+  const guarded = "a global read before its initializer runs"
   if gInitAny {
-    const gAt = firstGuardedGlobal()
-    gImports = hostDemandPrint("a global read before its initializer runs", gAt)
-    hostDemand(
-      "__trap_flush__",
-      "a global read before its initializer runs",
-      gAt,
+    gImports = hostDemandTrap(
+      guarded,
+      hostFirstGuarded(gInitGuard, globalStmts),
     )
   }
   mapDeleteMerge()
   scanPrintAssignImports(saw)
-  let gx = 0
-  while gx < externGlobalCount() {
-    hostDemand(extGNames[gx], "an `extern` global", -1)
-    gx = gx + 1
-  }
+  hostDemandEach(extGNames, externGlobalCount(), "an `extern` global")
   if memImported() { hostDemand("memory", "`--import-memory`", -1) }
   return 0
-}
-
-// The first global whose read is guarded (`gInitGuard`), the node a demand for its trap names.
-function firstGuardedGlobal(): i32 {
-  let gi = 0
-  while gi < gInitGuard.length && gi < globalStmts.length {
-    if gInitGuard[gi] != 0 { return globalStmts[gi] }
-    gi = gi + 1
-  }
-  return -1
 }
 
 // `scanPrintUse`'s arm for call node `at` of the identifier `name` with `nArgs` arguments: reserves
@@ -8849,8 +8833,7 @@ function dfeScan(
   const opens: boolean[] = [false]
   while todo.length > 0 {
     const at = todo.pop() ?? -1
-    const open = (opens.pop() ?? false)
-      || at >= 0 && at < P.nodes.length && rfOpenBody(at)
+    const open = rfOpenAt(opens, at)
     if at >= 0 && at < P.nodes.length {
       const nd = nodeAt(at)
       if nd is FuncDecl && at != self { dfeReach(live, work, slotOf[at] ?? -1) }
@@ -8868,8 +8851,7 @@ function dfeScan(
         const d = identDeclOf(at)
         if d >= 0 { dfeReach(live, work, slotOf[d] ?? -1) }
       }
-      nodeChildrenPush(at, todo)
-      while opens.length < todo.length { opens.push(open) }
+      rfChildrenPush(at, todo, opens, open)
     }
   }
   return 0
