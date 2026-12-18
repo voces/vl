@@ -1061,8 +1061,8 @@ fn seed_cached(engine: &Engine, bytes: &[u8]) -> Result<Module> {
     let m = crate::cached_module(engine, sidecar.as_deref(), hit, None, None, || {
         Module::from_binary(engine, bytes)
     })?;
-    if let (Some(d), Some(p), false) = (dir.as_ref(), sidecar.as_ref(), hit) {
-        crate::prune_seed_cache(d, p, 8);
+    if let (Some(p), false) = (sidecar.as_ref(), hit) {
+        crate::prune_user_cache(p);
     }
     Ok(m)
 }
