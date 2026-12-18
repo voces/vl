@@ -258,7 +258,8 @@ has no exact value, at its left operand's width ([E6.1](expressions.md#e6-1)), 6
 radix leaf there (a radix literal read as a value has no width of its own, and 64 bits holds every radix
 literal), and then
 lands as its value does, so a value no member holds is refused;
-elsewhere, except under `as%` ([E8.4](expressions.md#e8-4)), it computes at its context's width
+elsewhere, except under `as%` ([E8.4](expressions.md#e8-4)) and as a cast's operand, which takes
+the cast's width ([E8.1](expressions.md#e8-1)), it computes at its context's width
 and wraps. That door is one-way too:
 computing at 32 bits would change what `print(e)` and `print(p)` print, and computing at 64 bits
 what `print(s)` and `print(v)` print.
