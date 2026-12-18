@@ -1,6 +1,6 @@
 # VL cross-runtime benchmark results (PRELIMINARY)
 
-Generated 2026-12-18T03:50:45 by `bench/run.sh`. **PRELIMINARY** — other work may have been on the
+Generated 2026-12-18T04:15:31 by `bench/run.sh`. **PRELIMINARY** — other work may have been on the
 machine during this sweep. Re-run `bench/run.sh` on an idle box for authoritative numbers.
 
 | | |
@@ -9,7 +9,7 @@ machine during this sweep. Re-run `bench/run.sh` on an idle box for authoritativ
 | cpu pinning | `taskset -c none` |
 | rustc | rustc 1.97.0 (2d8144b78 2026-07-07) |
 | node | v22.23.5 |
-| vl repo commit | 5e961ff287 |
+| vl repo commit | 324cb6c6da |
 | VL execution | prebuilt `.wasm` (`vl run x.wasm`); compile time is a separate column |
 | ratios | computed on **startup-subtracted** times |
 
@@ -116,6 +116,8 @@ The same program as a hand-written `.wat` over VL's data representation, bounds 
 | arrays/struct-soa | 209.9 | 860.8 | 1509.5 | 930.3 | 1.62 | 522.2 | 1049.8 | 0.50 | 492.3 | 603.0 | 0.82 |
 | collections/struct-array-scan | 239.2 | 1691.5 | 1168.3 | 1121.5 | 1.04 | 449.3 | 1302.6 | 0.34 | 467.1 | 641.5 | 0.73 |
 | strings/str-eq | 57.1 | 569.5 | 1277.9 | 1415.4 | 0.90 | 780.5 | 945.4 | 0.83 | 767.5 | 741.4 | 1.04 |
+
+No `main.wat` (too large to hand-write): strings/json-parse, strings/json-render, and every bench not listed above.
 
 ## Extra VL spellings (opt.vl / toplevel.vl / globals.vl / ...)
 
