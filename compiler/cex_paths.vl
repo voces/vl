@@ -21,6 +21,7 @@ import {
   cexApplyUn,
   cexEvalAt,
   cexFoldedShiftOf,
+  cexRadixTree,
   shruByValueSet,
   shruCarrier32At,
 } from "./check_num_lit_state"
@@ -182,6 +183,8 @@ function cpAdd(p: CexPaths, v: Cex) {
 let cpMemo: {[i32]: CexPaths} = Map()
 let cpOverJoin: {[i32]: boolean} = Map()
 let cpNeedMemo: {[i32]: i32} = Map()
+// Whether the tree is read at an `i64` destination, where its `>>>` shifts at 64 bits (E6.1).
+let cpAtI64 = false
 
 // Drop this compile's node-keyed tables; the driver calls it wherever the arena resets.
 export function cexPathsReset() {
@@ -198,9 +201,10 @@ export function cexPathsOverJoin(ix: i32): boolean {
 
 // The paths of the literal tree at `ix`, a join yielding its tails' and an operator its operands'
 // combined pairwise (E9.1).
-// A value context (`cexAtRadixValue`) reads radix leaves and `>>>` differently, so it keys the memo.
+// A value context (`cexAtRadixValue`) and an `i64` destination read `>>>` differently, so they key
+// the memo.
 export function cexPathsAt(ix: i32, depth: i32): CexPaths {
-  const key = ix * 3 + cexRadixValueBits() / 32
+  const key = ix * 4 + (if cpAtI64 { 3 } else { cexRadixValueBits() / 32 })
   const known = cpMemo[key]
   if known != null { return known }
   const out = cpPathsOf(ix, depth)
@@ -417,7 +421,7 @@ function cpApply(e: BinExpr, ix: i32, a: Cex, b: Cex, depth: i32): Cex {
   if e.binOp != ">>>" || cexRadixValueBits() != 0 || shruCarrier32At(ix) {
     return cexApplyBin(e, ix, a, b, depth)
   }
-  return cexShrUCarrier(a, b, if cpNarrow(a) { 32 } else { 64 })
+  return cexShrUCarrier(a, b, if !cpAtI64 && cpNarrow(a) { 32 } else { 64 })
 }
 
 // Whether `i32` holds `v`, a pattern by its bits.
@@ -531,10 +535,11 @@ export function cexPathsRefuse(ix: i32): boolean {
 // is exact through them; only / % >> >>> need their operands held as well.
 export function cexPathsDeliver(ix: i32, dst: i32): i32 {
   const prev = cexRadixValueBits()
-  const bits = if dst == TY_I64 { 64 } else if dst == TY_F32 || dst == TY_F64 { 32 } else { 0 }
-  cexAtRadixValue(bits)
+  cexAtRadixValue(if dst == TY_F32 || dst == TY_F64 { 32 } else { 0 })
+  cpAtI64 = dst == TY_I64
   const w = cpDeliverIn(ix, dst)
-  if w >= 0 { cpMarkShru(parenPeelIx(ix), bits != 64, 0) }
+  if w >= 0 { cpMarkShru(parenPeelIx(ix), !cpAtI64, 0) }
+  cpAtI64 = false
   cexAtRadixValue(prev)
   return w
 }
@@ -616,7 +621,7 @@ function cpFitBits(p: CexPaths): i32 {
 // where there is none.
 function cpStrictNeed(ix: i32, depth: i32): i32 {
   if ix < 0 || ix >= P.nodes.length || depth > 200 { return 32 }
-  const key = ix * 3 + cexRadixValueBits() / 32
+  const key = ix * 4 + (if cpAtI64 { 3 } else { cexRadixValueBits() / 32 })
   const known = cpNeedMemo[key]
   if known != null { return known }
   let out = 32
@@ -683,7 +688,10 @@ function cpMarkShru(ix: i32, by: boolean, depth: i32) {
   if e is Unary { return cpMarkShru(e.unArg, by, depth + 1) }
   if e is BinExpr {
     if e.binOp == ">>>" && !shruCarrier32At(ix) {
-      shruByValueSet(ix, by && cpAnyNarrow(cexPathsAt(e.binLeft, 0)))
+      shruByValueSet(
+        ix,
+        by && !cexRadixTree(e.binLeft) && cpAnyNarrow(cexPathsAt(e.binLeft, 0)),
+      )
     }
     cpMarkShru(e.binLeft, by, depth + 1)
     return cpMarkShru(e.binRight, by, depth + 1)
