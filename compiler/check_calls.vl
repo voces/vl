@@ -2402,6 +2402,49 @@ function argParamsApart(at: i32, exp: i32, param: i32): boolean {
     && (tyParamsApart(at, exp) || tyArithMeetsParam(at, exp))
 }
 
+// The type parameter only the result of argument `arg`, a generic value with no declaration typed
+// `at`, names that no parameter of its own names and parameter `param` under the bindings so far
+// leaves unbound, as its declaration's call would be judged; "" for none.
+function argValueUnbound(
+  cfn: Node,
+  arg: i32,
+  at: i32,
+  param: i32,
+  bNames: string[],
+  bTys: i32[],
+): string {
+  const av = nodeAt(parenPeelIx(arg))
+  if inferQuiet
+    || av is Ident
+    || av is Call
+    || av is FuncDecl
+    || at < 0
+    || at >= T.tys.length {
+    return ""
+  }
+  const vt = tyAt(at)
+  if !(vt is TyFunc) { return "" }
+  const tp = tyUnscopedVarFrom(vt.fnRet)
+  if tp == "" { return "" }
+  for p in vt.fnParamTypes {
+    if tyMentionsTyVarNamed(p, tp) { return "" }
+  }
+  const dN: string[] = []
+  const dT: i32[] = []
+  bindGenWalk(at, substTyDeep(param, bNames, bTys), dN, dT)
+  const k = strListIndexOf(dN, tp)
+  if k < 0 { return tp }
+  // Bound only to a type parameter of the callee no argument has bound yet, it is still open.
+  const cd = if cfn is Ident { fnDeclIx[cfn.identName] ?? -1 } else { -1 }
+  const cdn = if cd >= 0 && cd < P.nodes.length { nodeAt(cd) } else { null }
+  if cdn is FuncDecl {
+    for c in cdn.fnTyParams {
+      if !strListHas(bNames, c) && tyMentionsTyVarNamed(dT[k], c) { return tp }
+    }
+  }
+  return ""
+}
+
 // Argument `i` of an ordinary call: seeded from its parameter under the bindings so far, a hole
 // one first bound at its destination (`dstPreBind`, T9.5), checked, and bound into `bNames`/`bTys`
 // and `uNames`/`uTys`, its expected type kept in `argExp[i]`. -1 to go on; otherwise the call's own
@@ -2536,13 +2579,8 @@ function callFtyCheckArg(
   bindGenFnParamUnionArms(params[i], at, uNames, uTys)
   if tyHasTyVar(params[i]) || tyIsHole(params[i]) {
     checkFnValueRetTyParamBound(args[i], at)
-    // A generic value read off a list or a record has no declaration: its type alone is judged.
-    const av = nodeAt(parenPeelIx(args[i]))
-    const vt = if at >= 0 && at < T.tys.length { tyAt(at) } else { null }
-    if !inferQuiet && vt is TyFunc && (av is Index || av is Member) {
-      const tp = tyUnscopedVarFrom(vt.fnRet)
-      if tp != "" { rtpValueRefuse(tp, args[i]) }
-    }
+    const tp = argValueUnbound(cfn, args[i], at, params[i], bNames, bTys)
+    if tp != "" { rtpValueRefuse(tp, args[i]) }
   }
   const expected = substTyDeep(params[i], bNames, bTys)
   argExp[i] = expected

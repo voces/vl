@@ -71,10 +71,13 @@ define an instance.
   (`compiler/check_relate_core.vl:bindGenAtSig`), read by the checker's value check and the
   elaboration's key readers, so a value whose result alone names a variable is one instance per
   destination result. An inference hole is decided by its base, never by a result. A list a
-  function is read off is delivered at a list of the destination's type (`seedExpected`'s one
-  record, `arrLitWantAt`), unless that destination is a guessed parameter, which decides nothing; a
-  literal holding generic reads takes that type as its own (`check_container_lits.vl:litAtFnWant`),
-  and `compiler/emit_elab.vl:elabHeldLitDemand` mints each element's instance at it per frame key.
+  function is read off is delivered at a list of the destination's type
+  (`compiler/check_expected.vl:seedExpected`'s one record, `arrLitWantAt`), and a literal holding
+  generic reads takes that type as its own (`compiler/check_container_lits.vl:litAtFnWant`); a
+  guessed parameter, one naming a type variable its call has not bound, decides nothing. Where
+  nothing at the read binds a variable only the value's result names (no parameter of its type, no
+  destination), the read or call is refused with the direct call's sentence
+  (`compiler/check_node_rules.vl:rtpValueRefuse`).
 - **The parent.** A key of a nested declaration that reads an open encloser's type variables has,
   on its parent chain (`ekParent`), an instance of that encloser, so its free names resolve at it;
   `compiler/emit_elab.vl:elabParentForAt` gives it from the demanding frame's chain. A call
@@ -1475,7 +1478,7 @@ template's type is not every instance's (legacy below), beside its co-producer
   `compiler/ir_fnrep.vl:memberUnitAtTy`'s lookup by equal parameter types): two keys of one
   declaration at one set of parameter types stand where one should; removed by the same one
   builder, with one key per declaration and parameter types.
-- Gap: a key reader handed no result pin (`ret` -1: `monoBundleNamedPin`,
+- Gap: a key reader handed no result pin (`ret` -1: `eplRebuildLeaf`, `monoBundleNamedPin`,
   `monoCoerceListCbArg`, the `elabHeld*` readers) takes the first key at its parameters, so a
   value whose result alone names a variable, read where its destination's result is on another
   node, keys another instance; removed by passing every reader the result it holds and refusing
