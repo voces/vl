@@ -48,6 +48,7 @@ import {
   cwIxCoveredLen,
   cwIxCovers,
   cwIxParent,
+  cwKeyOfRoot,
   cwPeelValue,
   ikGeneric,
   ikOwnBindings,
@@ -202,7 +203,7 @@ import {
   nodeCtxTyIxOf,
   nodeRepStamped,
 } from "./check_core_state"
-import { covarWriteThrough } from "./check_covar_write"
+import { covarValueWriteState, covarWriteThrough } from "./check_covar_write"
 import { cstrCandAny } from "./check_cstr_probe"
 import {
   ADOPT_FIT,
@@ -578,6 +579,7 @@ import {
 } from "./check_tp_join"
 import { atCallWhereAs } from "./check_at_call"
 import {
+  covarNonNullArms,
   fvaFnMayDiffer,
   fvaNestedFnDiffers,
   litNumUnionConverts,
@@ -6180,6 +6182,49 @@ export function eqAtomListCopy(site: i32, de: i32): boolean {
 // function type `de`: `site` becomes `site.map(($e): de => $e)`, whose return delivers each element
 // through its adapter, at the source's own position. False when it is no such copy. The copy is
 // elided where FNREP decides both lists at one storage (`fvaListDecidedNote`).
+// A list whose element a `readonly` destination's union holds in a box (a closure or a map arm,
+// union-arms §5) is copied at the check, each element boxed (T6.2): 1. A source something may
+// write is refused, 2, since the copy would not see the write; 0 for any other delivery.
+function boxedArmListCopy(site: i32, srcTy: i32, d: TyArray): i32 {
+  if site < 0
+    || srcTy < 0
+    || srcTy >= T.tys.length
+    || inferQuiet
+    || monoRecheckDepth > 0 {
+    return 0
+  }
+  if d.aRead != 1
+    || fvaListCopyAt(site)
+    || nodeAt(parenPeelIx(site)) is ArrayLit {
+    return 0
+  }
+  const snn = nonNullTy(srcTy)
+  const sa = if snn >= 0 && snn < T.tys.length { tyAt(snn) } else { null }
+  if !(sa is TyArray) { return 0 }
+  const se = tyElemOf(sa)
+  const de = tyElemOf(d)
+  if se < 0 || de < 0 || se >= T.tys.length || de >= T.tys.length { return 0 }
+  if tyHoldsHole(se)
+    || tyHoldsHole(de)
+    || !(tyAt(se) is TyFunc || tyAt(se) is TyMap) {
+    return 0
+  }
+  const du = tyAt(nonNullTy(de))
+  if !(du is TyUnion) || covarNonNullArms(du.uMembers) < 2 { return 0 }
+  if covarValueWriteState(cwKeyOfRoot(site)) != 0 { return 2 }
+  const pos = nodePos(site)
+  const rt = fvaAnnot(de, site, pos)
+  if rt < 0 { return 0 }
+  const pd = luAt(mkParam("$e" + i32ToStr(site), -1, -1, 0, 0, pos), site)
+  const ps: i32[] = []
+  ps.push(pd)
+  const lam = luAt(
+    addNode(fvaLambda(ps, rt, luRef(pd, site, pos), site, pos)),
+    site,
+  )
+  return if listSiteMapCopy(site, lam, pos) { 1 } else { 0 }
+}
+
 export function fvaListSetCopy(site: i32, srcTy: i32, de: i32): boolean {
   if site < 0 || srcTy < 0 || de < 0 || inferQuiet || monoRecheckDepth > 0 {
     return false
@@ -7933,6 +7978,11 @@ export function fvaAdapt(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
   if ast >= 0 && fvaCovariantArgRep(srcExpr, ast, nonNullTy(dstTy)) {
     return false
   }
+  // A list whose element the destination's union boxes is copied, or refused where written.
+  const bxa = tyAt(nonNullTy(dstTy))
+  const bc = if bxa is TyArray { boxedArmListCopy(srcExpr, srcTy, bxa) } else { 0 }
+  if bc == 2 { covarWriteThroughErr(srcExpr, srcTy, dstTy) }
+  if bc != 0 { return true }
   if srcTy == dstTy || !tyMayHoldFn(dstTy) { return false }
   // A lambda whose every return is a fresh list or record literal is built at the destination, as
   // an annotated one is; a list never widens, so no adapter can deliver it (D16918, D16924).
