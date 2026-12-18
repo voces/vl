@@ -1409,15 +1409,17 @@ expression as their value. A function's or a lambda's block body returns a value
 unannotated function that returns a value on some paths and falls off the end on others returns
 `T | null`. An expression body (`(x) => x + 1`) is its value. After a lambda's `=>`, `{` begins
 an object literal when a valid field list follows, and a block otherwise; after a function
-signature, `{` always begins a block. A value left at a body's tail is an error
-(`missing-return`) where the function returns a value: by its return type, or, for a pure tail,
-through a `return` elsewhere in an unannotated body. A tail `if` or `match` is pure when each arm
-ends in a pure value. Anywhere else, a pure tail warns (`discarded-tail-value`). Both carry a fix
-that inserts `return`.
+signature, `{` always begins a block. A value left at a body's tail, a call included, is an
+error where the function returns a value: by its return type, or through a value `return`
+elsewhere in its body. An assignment and an `if` with no `else` are statements there, not values,
+and `const _ = e` keeps only `e`'s effect. Anywhere else, a pure expression at the tail warns
+(`discarded-tail-value`) and a call does not. Both carry a fix that inserts `return`.
 
 It exists so that an accidental tail value cannot silently change a function's inferred type: it
 cannot become the result, and it cannot be dropped from a function whose `return`s give one, which
-would widen that result to `T | null`.
+would widen that result to `T | null` and run accepted code wrongly. The refusal in a body that
+returns a value is a coordinator ruling (2026-12-18) amending the owner's hybrid return rule for
+such bodies only; a purity test would split `h(k)` from `h(k) + 1` by spelling.
 `(x) => { x }` builds a record, where TypeScript reads the same spelling as a block. The door is
 one-way: reading it as a block later would change what running programs return.
 
@@ -1449,6 +1451,15 @@ function g(k: i32) {
   k * 2 // refused: `g` returns i32 through `return`, so this value would be discarded
 }
 print(g(1))
+```
+
+```vl
+const xs: i32[] = [1, 2]
+function trim(k: i32) {
+  if k < 0 { return k }
+  const _ = xs.pop()
+}
+print(trim(1)) // prints null
 ```
 
 ```vl
