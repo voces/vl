@@ -6,7 +6,9 @@
 
 **Invariant.** Every table a quiet probe can leave behind is a column of one rollback family,
 marked, cut and checked by one walk, and the return type, the declaration and the join's function
-a body replaces are put back by one leave.
+a body replaces are put back by one leave. The opt-in families (join-tail, narrowing) hold the same
+for the columns they name; the narrowing family names its stacks by position, not by registry column,
+and the gaps below are the in-place columns it does not yet name.
 
 ## Prevents by construction
 
@@ -59,7 +61,7 @@ in `RB_ALL`: a site that needs it adds the bit beside the journal it opens.
 
 **The join-tail tables.** `RB_JOIN_TAIL` (`joinTailWalk`) puts back the tables `check_jt_state`
 holds. Every write goes through a setter there (`jtParentSet`, `jtTermHeadSet`, `jtCandsSet`, ...)
-that logs the entry it replaces while any mark is open: an in-place column (`jtParent`) and the
+that logs the entry it replaces while a mark naming the family is open: an in-place column (`jtParent`) and the
 integer and boolean maps by their key, the array-valued maps (`jtCands`, `jtReach`, `jtOwed`) by a
 copy of the old array. The append-only columns (`jtLinked`, `jtTermTy`, `jtTermPrev`) and the seq
 counter are cut by length. A cut bumps `jtVer`, which drops every memo keyed by it. A reset
