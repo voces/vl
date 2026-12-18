@@ -263,9 +263,9 @@ a widened type, or by a reader's own ranking.
 Partial: the layout is a function of the type, but how a site reads it is not yet a function of
 the rep, and several conversions between disciplines are missing.
 
-- Member choice is recomputed by its readers (`writeLandTy`, `writtenNumMemberKind`, `writeFnArmTy`), not read from
-  a record. Removed when the check records the member on the delivery node and every reader reads
-  it.
+- Member choice is recomputed by its readers (`writeLandTy`, `writtenNumMemberKind`, `writeFnArmTy`,
+  `writtenValueNarrowTy`), not read from a record. Removed when the check records the member on the
+  delivery node and every reader reads it.
 - Six readers of a union's function members still read its direct members, so they miss a
   nested union's (`fvaUnionArm`, `ftFnUnion`, the two `compiler/check_identity.vl` loops,
   `isFnArmNote`, `fvaFnArmsDiffer`). Removed when every reader enumerates function members
