@@ -41,26 +41,38 @@ at the width it is read at. A read of an un-annotated `const` holding a kept tre
 tree (`lbiInlineTree`), so it computes at the read's width as the tree written there does. The IR
 builder computes an operation over two float immediates at their width (`immFold`), its NaN the
 canonical quiet one, so a kept tree's bits never take the engine's NaN sign.
-A literal tree over value joins, any number of them and of any join form the one tail traversal
-lists ([join-tail](proposals/join-tail.md)), whose tails are literal trees of one kind, is read per path
-(E9.1) without copying it: `cexPathsAt` evaluates it bottom-up, each node yielding its paths'
-values. A join yields the union of its tails' values; an arm that always exits yields none. An
-operator combines its operands' values pairwise, by the same `cexAdd`, `cexDiv`, `cexShift` and
-the rest a straight-line tree folds with, so a path's error (overflow, a zero divisor, a shift
-count at the width) is the straight-line spelling's error and message. Each node keeps its
-distinct values while there are at most `CEX_PATHS_K` of them, and always its exact least and
-greatest value. Past the bound the set is dropped: `+`, `-`, `*` and unary `-` stay exact through
-the extremes (the operands of a tree are independent, so the result's extremes are among the
-operands' extremes' combinations), and `/`, `%`, `&`, `|`, `^`, `~` and shifts over a dropped set
-are admitted only where the interval proves every path fits and the divisor's interval excludes
-zero, else refused as the contract E9.1 states (every path must fit), with the hint to annotate the
-operand's width. The checker then picks the one width `W` the tree computes at, written as the
-type of each of its operators, and the emitter computes it once at `W`, the condition running
-once: for a decimal integer tree, the destination's integer width where every node feeding a
-`/`, `%`, `>>` or `>>>` holds its interval there (`+`, `-`, `*`, `<<` and the bitwise operators
-are exact modulo the width), else `i64`, converted at the root; a float tree at its destination's
-float width; a radix tree at the width it is read at. Every path's root value is then admitted at
-the destination by `cexDeliver`, as a straight-line tree's is.
+A literal tree over value joins, any number of them, of any join form the one tail traversal
+lists ([join-tail](proposals/join-tail.md)), whose tails are literal trees of one kind, is read per
+path (E9.1) without copying it. At its delivery, where `cexTryFold` folds a straight-line tree,
+`cexPathsAt` evaluates it bottom-up, each node yielding its paths' values: a join the union of its
+tails', none for an arm that exits ([value-join](proposals/value-join.md)), and an operator its
+operands' values combined pairwise through `cexApplyBin`, the one operator dispatcher `cexEvalAt`
+also folds through, so a path's value, its `>>>` width and its error are the straight-line
+spelling's. A path whose fold is undecided makes the tree a kept tree, computed at its read width.
+Each node keeps its distinct values up to `CEX_PATHS_K` (E9.1 fixes the bound) and always its
+bounds: an operator monotone in each operand (`+`, `-`, `*`, unary `-` and `~`, `/` by a divisor
+of one sign, `<<`, `>>`) takes them from its operands' extreme combinations, exact while theirs
+are; `%`, `&`, `|`, `^` and `>>>` give a sound hull, and above a hull the bounds are bounds, not
+values. Past the bound a non-monotone operator is admitted only where the bounds prove it fits and
+its divisor's exclude zero, else refused naming E9.1's rule, with the hint to annotate the
+operand's width. Each distinct root value, or past the bound the root's bounds, is admitted by
+`cexAdmitValue`, the value-level admission a folded literal's `cexDeliver` also calls; at a float
+destination the bounds admit only within the float's exact integers (±2^53, ±2^24), since an
+interval says nothing of a middle path's exactness.
+`cexPathsAt` is the one writer of the tree's operator and join types, the width `W` the emitter
+computes it at, once, the condition running once:
+- a decimal integer tree at an integer destination: the destination's width where every direct
+  operand of `/`, `%`, `>>` and `>>>` holds its bounds there (`+`, `-`, `*`, `<<` and the bitwise
+  operators are exact modulo the width), else `i64`, converted at the root; past `i64` refused;
+- at a number union: `i64`, the root's member picked at run time by its value with one range test,
+  the member being a function of the value alone (T3.6);
+- a decimal `>>>` whose left operand's bounds straddle `i32`: its width picked at run time by the
+  left value (E6.1);
+- a decimal integer tree at a float destination: `i32` or `i64`, the one the root's bounds hold,
+  else refused, converted once at the root;
+- a float tree: its destination's float width; a radix tree: the width it is read at, which
+  `radixLitAdoptTails` records;
+- with no destination: the T2.1 type of its widest path.
 
 **3. Admission at the destination.** A folded tree keeps the farthest constant shift count it held
 (`cexFoldedShift`), and `cexDeliver` refuses it at an `i32` or `i64` destination whose width the
@@ -233,13 +245,11 @@ width solve.
 - `as f32` and `as f64` are not float contexts to `litTreeAdoptDst`, so a radix tree under them
   computes at 32 or 64 bits and wraps, while a decimal tree under them is folded at `i64` and
   refused past it.
-- A literal tree over joins is refused where its paths' values passed `CEX_PATHS_K` and the
-  interval cannot prove a `/`, `%`, bitwise or shift operand fits, and where a decimal node feeding
-  `/`, `%`, `>>` or `>>>` leaves `i64` though every path's root fits: each path's straight-line
-  spelling runs. A tree over tails of mixed literal kinds is typed at the join's type.
-- The tail traversal does not list a `??` default or a loop's or labelled block's `break` values
-  ([join-tail](proposals/join-tail.md)), so a literal tree over one of those joins, or a `??`
-  default delivered at a number union, is typed at the join's type and wraps there.
+- A literal tree over two or more joins, over a join with an arm that exits (`return`, `panic`),
+  over a labelled block's or loop's `break` join, or over tails of mixed literal kinds is not
+  pushed into the join's tails: it is typed at the join's type and wraps there, or traps where a
+  path divides by a constant zero, which the one-join spelling refuses. The step is `cexPathsAt`
+  (above), which reads the `??` and `break` joins once the tail traversal lists them.
 - Folds that still read a tree on their own path rather than through `litTreeValueAt`:
   `litTreeAdoptWrap` (`radixTreeExact` at 64 bits, wrapped by `cexWrapSigned`), the `as` arms in
   `check_operators.vl` that adopt a radix tree at `i64` under a 64-bit or wrap target,
