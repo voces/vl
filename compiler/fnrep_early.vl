@@ -51,7 +51,6 @@ import { nodeTyIxOf } from "./check_node_tys"
 import { fnStmts } from "./emit_state"
 import { nonNullTy } from "./tyquery"
 import {
-  ekByDecl,
   ekDecl,
   ekNames,
   ekParent,
@@ -1135,14 +1134,13 @@ function earlyReachesMember(c: i32, k: i32, m: i32): boolean {
   return false
 }
 
-// The frame keys call `c` reaches from frame `k`: per callee member, its reached instances and its
-// instance at the call's argument types (`earlySigInst`), or the key `-2 - m` of a member `m` that
-// is a closed declaration; none when some member has neither.
+// The frame keys call `c` reaches from frame `k`: per callee member, its reached instances, or the
+// key `-2 - m` of a member `m` that is a closed declaration; none when some member has neither.
 function earlyCallFrames(c: i32, k: i32): i32[] {
   const rs = instCallReachFull(c, k)
   const cn = nodeAt(c)
-  if !(cn is Call) { return rs }
-  const r = if rs.length > 0 { rs } else { instCallReachAt(c, k) }
+  if rs.length > 0 || !(cn is Call) { return rs }
+  const r = instCallReachAt(c, k)
   const cf = parenPeelIx(cn.callFn)
   const ct = if k >= 0 { elabSubstOpen(elabTplTyOf(cf), k) } else { elabTplTyOf(cf) }
   const ms: i32[] = []
@@ -1150,7 +1148,6 @@ function earlyCallFrames(c: i32, k: i32): i32[] {
   const nd = instCallNamedDecl(c)
   if ms.length == 0 && nd >= 0 { ms.push(nd) }
   const out: i32[] = []
-  for o in rs { out.push(o) }
   for m in ms {
     let has = false
     for o in r {
@@ -1159,55 +1156,11 @@ function earlyCallFrames(c: i32, k: i32): i32[] {
         if !i32ListHas(out, o) { out.push(o) }
       }
     }
-    // A call reaches each member's instance at its signature, beside any twin key it recorded.
-    const sk = earlySigInst(m, cn, c, k)
-    if sk >= 0 {
-      has = true
-      if !i32ListHas(out, sk) { out.push(sk) }
-    }
     const ck = if has || !(feClosedFrame[m] ?? false) { -1 } else { -2 - m }
     if !has && ck == -1 { return rs }
     if ck != -1 && !i32ListHas(out, ck) { out.push(ck) }
   }
   return out
-}
-
-// The one instance of declaration `m` whose parameters are call `c`'s argument types in frame `k`;
-// -1 where none or several.
-function earlySigInst(m: i32, cn: Call, c: i32, k: i32): i32 {
-  const args = callArgPlaces(cn, c)
-  const ats: i32[] = []
-  for a in args {
-    const ta = elabTplTyOf(parenPeelIx(a))
-    ats.push(nonNullTy(if k >= 0 { elabSubstOpen(ta, k) } else { ta }))
-  }
-  let got = -1
-  const sm = elabSrcDecl(m)
-  // Two loops, not a `for` over an `if` of a `concat`, which miscompiles here (unfiled: D19992).
-  const cand: i32[] = []
-  for o in ekByDecl[m] ?? [] { cand.push(o) }
-  if sm != m {
-    for o in ekByDecl[sm] ?? [] { cand.push(o) }
-  }
-  for o in cand {
-    const dn = nodeAt(ekDecl[o])
-    if dn is FuncDecl && dn.fnParams.length == ats.length {
-      let same = true
-      let i = 0
-      while same && i < ats.length {
-        const pt = nonNullTy(
-          substTyDeep(nodeTyIxOf(dn.fnParams[i]), ekNames[o], ekTys[o]),
-        )
-        if !tyEq(ats[i], pt) { same = false }
-        i = i + 1
-      }
-      if same && got != o {
-        if got >= 0 { return -1 }
-        got = o
-      }
-    }
-  }
-  return got
 }
 
 // Gives closed declaration `d` a result place, keyed `-2 - d`, where its result holds functions.
