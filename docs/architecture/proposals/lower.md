@@ -26,11 +26,12 @@ record in a working slot or a column keyed by node.
   (coordinator ruling, 2026-12-17).
 - **Producer of the working tree:** `compiler/lower.vl`, through two entries.
   - `lowerSyntax` runs per module at the end of the parse entry, before `const_lets` and the
-    rename. It also runs on the fragment a deep `is` parses during check. It snapshots the slots
-    `[n0, n1)` (a pointer copy, where `n1` is `P.nodes.length` at entry). It then replaces each
-    faithful-kind slot with a fresh record of the lowered shape and the markers that shape carries
-    today (`binCompound`, `binTpl`, `isNeg`, `binIdent`, `whileBlk`, `patGenerated`). New children
-    are minted at or above `n1`. A lowering whose result is several statements (record patterns,
+    rename. It also runs on the fragment a deep `is` parses during check. It replaces each
+    placeholder slot with a fresh record of the lowered shape and the markers that shape carries
+    today (`binCompound`, `binTpl`, `isNeg`, `binIdent`, `whileBlk`, `patGenerated`). Its new
+    children go in slots the parser reserved, or at or above `n1` (`P.nodes.length` at entry) for
+    a family whose child count the parser cannot know. Only those slots change, so `Parsed` is the
+    arena's `[n0, n1)` read through `P.syn`, with no snapshot. A lowering whose result is several statements (record patterns,
     `for` patterns, `break v`'s sink) also writes a fresh record of the enclosing block; no slot
     changes index. Every reader after it sees the shapes it sees today.
   - `lowerResolved` runs at the head of `checkProgram`, after the rename: shape declarations,
@@ -43,6 +44,16 @@ record in a working slot or a column keyed by node.
     the census already hands it (a collapsed paren becomes a name). The hoists live here, not in `lowerSyntax`: which names a
     scrutinee may be read across depends on `const_lets`' `letKw` and the rename's unique names,
     and the match hoist reads the collapsed parens, tail blocks and wrapped intrinsics.
+- **Where a faithful kind lives:** a list of `Syn` records beside the arena (`synRecs`), never in
+  a slot. The parser pushes the record into a placeholder slot (a bare `ErrExpr`, a kind the
+  parser never reads), after first reserving placeholder slots for the children today's lowering
+  gives the construct (an `op=` its inner binary, a prefix `++` its literal and binary, a postfix
+  `++` those and the assignment). `lowerSyntax` walks the records the parse entry pushed, not the
+  arena, and writes each lowered record into its slot and the reserved ones. So the lowered
+  arena equals today's slot for slot, the token table included, and no `Node` kind is added.
+  `parseProgramFaithful` parses without lowering, for `vl fmt`, which finds a slot's record with
+  `synAt`; `parseProgram` is it plus `lowerSyntax`. The parse bank and image take the arena after
+  `lowerSyntax`.
 - **Readers of `Parsed`:** `vl fmt` (it parses and never lowers), the parse image and parse bank,
   and syntax features of the editor.
 - **Writers before check:** `const_lets` (`letKw`) and the driver's rename (identifier and loop

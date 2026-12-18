@@ -258,6 +258,13 @@ export type IsExpr = {
 export type AsMode = "prop" | "null" | "trap" | "wrap"
 export type AsExpr = { asObj: i32, asTy: string, asMode: AsMode, pos: i32 } // x as T
 
+// A construct in its written shape. `Parsed` holds it in `synRecs`, beside the arena; its slot
+// holds a placeholder until `lowerSyntax` writes the lowered record there (`lower.md`).
+export type CompoundAssign = { caOp: string, caTarget: i32, caValue: i32, pos: i32 } // a op= b
+export type PreIncr = { preOp: string, preTarget: i32, pos: i32 } // ++a, --a
+export type PostIncr = { postOp: string, postTarget: i32, pos: i32 } // a++, a--
+export type Syn = CompoundAssign | PreIncr | PostIncr
+
 // The unified node type. Declared after its members, since a union alias cannot
 // forward-reference. Discriminated with `is`.
 export type Node = NumLit |
@@ -592,6 +599,66 @@ export function arenaSetNode(ix: i32, n: Node) {
 // field per variant, so no node struct changes. Consumers must bounds-check: a harness
 // that resets `P.nodes` and not this leaves it misaligned, and out of range is "no span".
 export let nodeToks: i32[] = []
+
+// `Parsed`'s faithful records and, ascending, the slot each one's placeholder sits in (`lower.md`).
+export let synRecs: Syn[] = []
+export let synSlots: i32[] = []
+
+// Per-compile reset, called wherever `P.nodes = []` is.
+export function synReset() {
+  synRecs = []
+  synSlots = []
+  return 0
+}
+
+// Push `s` in its written shape: `reserve` placeholder slots for its lowering's children, then
+// its own placeholder slot, whose index is returned. A placeholder is a bare `ErrExpr`, a kind
+// the parser never reads, and `lowerSyntax` replaces every one before the parse entry returns.
+export function synPush(s: Syn, reserve: i32, pos: i32): i32 {
+  let r = 0
+  while r < reserve {
+    addNode({ errWhat: "", errAt: -1, pos: pos })
+    r = r + 1
+  }
+  const ix = addNode({ errWhat: "", errAt: -1, pos: pos })
+  synRecs.push(s)
+  synSlots.push(ix)
+  return ix
+}
+
+// The faithful record whose slot is `ix`, or null. Only `Parsed`'s readers ask: after
+// `lowerSyntax` the slot holds the lowered record.
+export function synAt(ix: i32): Syn | null {
+  let lo = 0
+  let hi = synSlots.length
+  while lo < hi {
+    const mid = (lo + hi) / 2
+    if synSlots[mid] < ix { lo = mid + 1 } else { hi = mid }
+  }
+  if lo < synSlots.length && synSlots[lo] == ix { return synRecs[lo] }
+  return null
+}
+
+// The written children of `Parsed`'s construct at `ix`; none when `ix` holds no faithful record.
+export function synKidsAt(ix: i32): i32[] {
+  const out: i32[] = []
+  const s = synAt(ix)
+  if s is CompoundAssign {
+    out.push(s.caTarget)
+    out.push(s.caValue)
+  } else if s is PreIncr {
+    out.push(s.preTarget)
+  } else if s is PostIncr {
+    out.push(s.postTarget)
+  }
+  return out
+}
+
+// Write a lowered record into a placeholder slot during the parse entry, before any reader.
+export function synFill(ix: i32, n: Node) {
+  P.nodes[ix] = n
+  return 0
+}
 
 // `declNameTok[i]` is the token index of the declaring identifier for `P.nodes[i]` when
 // that node is a declaration. `nodeToks[i]` anchors a node at its last token, the wrong
@@ -2142,6 +2209,11 @@ export function mkUnary(op: string, arg: i32, pos: i32) {
 }
 
 export function mkBinary(op: string, left: i32, right: i32, pos: i32) {
+  return addNode(binRecord(op, left, right, pos))
+}
+
+// The record `mkBinary` pushes; `lowerSyntax` writes it into a reserved slot.
+export function binRecord(op: string, left: i32, right: i32, pos: i32): Node {
   const ident = op == "===" || op == "!=="
   const n: Node = {
     binOp: if ident { op.slice(0, 2) } else { op },
@@ -2153,7 +2225,22 @@ export function mkBinary(op: string, left: i32, right: i32, pos: i32) {
     binRegion: 0,
     binIdent: if ident { 1 } else { 0 },
   }
-  return addNode(n)
+  return n
+}
+
+// An assignment `target = inner` that reprints as `compound` (`+`, `++`, ...) when not "".
+export function assignRecord(target: i32, inner: i32, compound: string, pos: i32): Node {
+  const n: Node = {
+    binOp: "=",
+    binLeft: target,
+    binRight: inner,
+    pos: pos,
+    binCompound: compound,
+    binTpl: 0,
+    binRegion: 0,
+    binIdent: 0,
+  }
+  return n
 }
 
 // The identifier a template hole's desugared call names. It is deliberately unspellable —
@@ -2565,17 +2652,7 @@ export function mkCompoundAssign(
   pos: i32,
 ) {
   const inner = mkBinary(op, target, value, pos)
-  const n: Node = {
-    binOp: "=",
-    binLeft: target,
-    binRight: inner,
-    pos: pos,
-    binCompound: op,
-    binTpl: 0,
-    binRegion: 0,
-    binIdent: 0,
-  }
-  return addNode(n)
+  return addNode(assignRecord(target, inner, op, pos))
 }
 
 // Whether `ix` is a link of a `?.` chain as written: a `?.` or guarded `.` read, or an index or
@@ -2607,17 +2684,7 @@ export function mkPreIncr(incr: string, target: i32, pos: i32) {
   let op = "+"
   if incr == "--" { op = "-" }
   const inner = mkBinary(op, target, mkNum("1", -1), pos)
-  const n: Node = {
-    binOp: "=",
-    binLeft: target,
-    binRight: inner,
-    pos: pos,
-    binCompound: incr,
-    binTpl: 0,
-    binRegion: 0,
-    binIdent: 0,
-  }
-  return addNode(n)
+  return addNode(assignRecord(target, inner, incr, pos))
 }
 
 export function mkCall(fn: i32, args: i32[], pos: i32) {
