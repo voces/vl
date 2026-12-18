@@ -70,7 +70,16 @@ define an instance.
   bind first, then its result binds each variable no parameter bound (T8.3). One binder does it
   (`compiler/check_relate_core.vl:bindGenAtSig`), read by the checker's value check and the
   elaboration's key readers, so a value whose result alone names a variable is one instance per
-  destination result. An inference hole is decided by its base, never by a result.
+  destination result. An inference hole is decided by its base, never by a result. A list a
+  function is read off is delivered at a list of the destination's type
+  (`compiler/check_expected.vl:seedExpected`'s one record, `arrLitWantAt`), and a literal whose
+  elements name generic declarations takes that type as its own (`compiler/check_container_lits.vl:litAtFnWant`); a
+  callee parameter naming a type variable decides nothing. Where
+  nothing at the read binds a variable only the value's result names (no parameter of its type, no
+  destination), the read or call is refused with the direct call's sentence
+  (`compiler/check_node_rules.vl:rtpValueRefuse`). One judge decides a generic value handed to a
+  parameter, whatever its spelling (`compiler/check_calls.vl:argFnValueJudge`), under the call's
+  bindings.
 - **The parent.** A key of a nested declaration that reads an open encloser's type variables has,
   on its parent chain (`ekParent`), an instance of that encloser, so its free names resolve at it;
   `compiler/emit_elab.vl:elabParentForAt` gives it from the demanding frame's chain. A call
@@ -1169,10 +1178,9 @@ template's type is not every instance's (legacy below), beside its co-producer
   literals) is read at the arm of its delivered type that fits it ahead of its template type,
   because the check closes the template at one call's pin (`compiler/emit_elab.vl:elabTplTyAtIn`).
   Removed when such a literal, and a list or record holding only such literals, takes a per-call
-  copy as an allocation does.
-  `compiler/emit_elab.vl:elabArgTyAt` (through `elabLitArg` and `elabArgInner`) and
-  `litOpenListTyAt`'s holder step answer the same fact for a list nested in a literal argument;
-  both are deleted when the delivered read covers every literal argument.
+  copy as an allocation does. A literal argument's own instance type is that delivered read
+  (`compiler/inst_delivered.vl:instDeliveredAt`), at the parameter it binds: for a method call,
+  the one after `self`.
 - A literal's stamp and the row the record solve notes a call built at (`callBuiltRowOf`) are
   read under the instance's key (`compiler/inst_built_row.vl`: `instStampAt`,
   `instKeyBuiltRowOf`). The record solve reads each hop's allocations through that call's row
@@ -1181,7 +1189,7 @@ template's type is not every instance's (legacy below), beside its co-producer
   the key's chain that substitution leaves in place reads as none, never at its default
   (`elabSubstClosed`, `instTyHoldsAlloc`): no key on the chain can bind it. An unbound
   allocation of the key's own chain is the frame's default (the gap above), and one a binding
-  brings in is that binding's answer. Four deviations remain:
+  brings in is that binding's answer. Three deviations remain:
   - A hole pin row is still a co-writer of a call's key, completed from the call's row or its
     frame's key before the drain reads it (`instHoleRowComplete`, sources 1 and 2, beside the
     mint's source 3 in `instKeyAllocs`); a row pinned at the root takes
@@ -1197,9 +1205,6 @@ template's type is not every instance's (legacy below), beside its co-producer
   - A stamp holding a type variable is read as the template's (`instStampAt`), because
     substituting one lost a `null` to nullable conversion. Removed when stamp substitution handles
     a generic stamp.
-  - `fn_ret_shadow.vl:frsCallsBuiltRow` co-produces an instance's built row: for a call with no
-    noted row it falls back to its own hops and the call's stamp, where `elabRetOf` takes the
-    instance's result. Removed when it reads `instKeyBuiltRowOf`.
 - A re-check at a key whose binding lacks a group entry binds it at the re-check's own copy of
   the call the entry names (`instKeyEntryTy`), a second source for the entry that the group
   replay then pins. Removed when every re-check key binds every group entry.
@@ -1474,8 +1479,27 @@ template's type is not every instance's (legacy below), beside its co-producer
 - Gap: a key reader handed no result pin (`ret` -1: `eplRebuildLeaf`, `monoBundleNamedPin`,
   `monoCoerceListCbArg`, the `elabHeld*` readers) takes the first key at its parameters, so a
   value whose result alone names a variable, read where its destination's result is on another
-  node, keys another instance; removed by passing every reader the result it holds and refusing
-  a pick between keys that bind such a variable apart.
+  node, keys another instance, so a generic body keys one element instance for every instance
+  of the body; removed by INST I3.
+- Gap: the delivery of a read's base reaches one list level at a function type, so an element
+  read off a nested list or a member read off a record literal is not delivered its destination;
+  removed by delivering a read at type D its base at the container whose read slot is D, at
+  every level.
+- Gap: a callee parameter naming a type variable an earlier argument has already bound is still
+  treated as deciding nothing for the delivery, so a list read handed there is not delivered the
+  bound type; removed by delivering at the parameter under the bindings the judge reads.
+- Gap: the value judge reads as the call's bindings only the destination's and those of the
+  parameters written before the argument, guessed from their types rather than read from the
+  binder, so a variable a later argument binds is refused; and a call through a value reads
+  "open" by name (`compiler/check_statements.vl:tyUnscopedVarFrom`), so an enclosing type
+  parameter sharing the name decides it; removed by the binder recording the argument that first
+  bound each variable, read by one open-set reader.
+- Gap: a call through a value is judged by its destination only, not held open for its result's
+  uses as a declared callee's is (`compiler/check_rtp_hold.vl:rtpHoldOpen` reads the
+  declaration); removed by holding open from the callee's type.
+- Gap: a list literal whose elements are names bound to a generic, not the declaration, is not
+  delivered its destination, since retyping it re-keys the name's one instance; removed by INST
+  I3.
 - Legacy: mono binds the destination's result a second time (`compiler/emit_mono.vl:monoInstanceForReq`,
   `monoBindArenaFullTys`) and keys the instance on it; removed by reading those bindings from the
   elaboration's key, by INST I2.

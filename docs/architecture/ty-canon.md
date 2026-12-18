@@ -95,6 +95,8 @@ not an identity.
 
 - The checker arena is not hash-consed, so a checker-side identity question depends on the
   caller choosing the right equality notion.
+  Not interning it was measured: the structural-equality family is about 4% of a self-compile's
+  fuel inclusive, and the arena is about 8 MiB, so interning would buy little in either.
 - The rep-key string render keeps spelling order where the interned id sorts, so a reader of
   the string sees two keys for one type.
 - Legacy: a tagged function set rides on the type index and neither `tySame` nor `repCanonId`

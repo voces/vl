@@ -34,10 +34,10 @@ plans included) and by the member fit's element rule, and the check mints the co
 (`contentFitBuild`) that answers a list or map whose elements only partly fit; a `null` beside a
 container in the tested type splits at check into `x is null || x is X`; a union operand with
 one container member the test partly fits, the others fitting nothing, reads that member's
-contents behind its own `is` (`contentFitArmOf`, which `recPartFitArm` duplicates but for its
+contents behind its own `is`, and an operand a write narrowed to the container is read at the
+storage it holds (`contentFitBuild`'s `storeTy`) (`contentFitArmOf`, which `recPartFitArm` duplicates but for its
 field-set test; one selector over a partial predicate merges them). Gaps: a union with two
-members the test partly fits, which is not read; an operand a later write narrowed to the container,
-which the emitter refuses; a list of
+members the test partly fits, which is not read; a list of
 union-boxed elements; a test at a generic instance, since the template mints no content loop
 and its instance does not mint one either, so the instance's check refuses a test the contents
 decide (`compiler/check_operators.vl:checkIsExprAt`, by `contentFitDecides`, the builder's own
