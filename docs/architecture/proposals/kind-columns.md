@@ -9,10 +9,18 @@ only that kind's producer can mint, so its length is that kind's population; ind
 node ix, or with another kind's ordinal, is a compile error. A table with no single kind is one
 keyed `Col`, which no bare ix reaches either.
 
+**List invariant.** A kind with an ordinal also has one list of its nodes, `identNodes[ord] = ix`,
+written only by that kind's producer, and an entry is current exactly when the
+node at `ix` is an `Ident` carrying `ord`. Iterating it visits each live `Ident` once, in ordinal
+order, which is not node order: a pass that needs node order does not read it. It is read through
+one accessor, `identNodeNext(ord): i32` (the next current entry at or after `ord` outside the
+pruned bodies, by `liveNodeNext`'s predicate); no pass tests currency or the live view itself.
+
 ## Prevents by construction
 
 A compile that holds a node-arena-sized `i32[]` for a fact only `Ident`s (or only declarations)
 carry, and a reader that indexes such a table with the wrong kind of key and reads `-1` as "no fact".
+A pass that walks the whole arena testing each node's kind to find the few of one kind.
 
 ## How it would be built
 
@@ -30,19 +38,30 @@ Measured (the table-size instrument, at the payload entry): 20 node-arena-sized 
    `mkIdent`; the node-literal sites that build an `Ident` (13) go through one `mkIdentAt(ix, …)` that
    keeps the slot's ordinal when the slot already holds an `Ident`, else mints. The only
    ix→ordinal conversion is `identOrdAt(ix): IdentOrd?`, which reads the node and returns nothing
-   for a non-`Ident`; a caller holding an ix cannot reach a column without it.
+   for a non-`Ident`; a caller holding an ix cannot reach a column without it. The producer
+   appends the ix to `identNodes` on every mint, at the arena tail or into a slot another kind held. A slot that already holds an
+   `Ident` keeps its ordinal and entry; a slot another kind replaced keeps its entry, which is no
+   longer current, and an `Ident` minted into it again takes a new ordinal and entry.
 3. **Staleness.** The ordinal is stored in the node, so appended nodes need no table resize and
    a slot replaced by another kind simply has no `IdentOrd`. An in-place `Ident`→`Ident` rewrite
    (`check_intrinsic_values.vl:291`, `check_shape_decl.vl:993`, `emit_rewrite.vl:6324`) keeps the
    ordinal and so its row, as the ix-keyed table does today; `lcSrcDecl` needs exactly that (its
    reader wants the pre-rewrite declaration). The page does not claim stale rows are prevented;
    only wrong-kind and bare-ix keys are.
-4. **Reset and readers.** The ordinal counter resets with the table (`identDeclIx = []`,
-   `symbols.vl:183`) and with the arena. Growth is on set, to the ordinal. Readers: `identDeclOf`
-   and the move loop at `symbols.vl:593`, which iterates ordinals and so needs an ordinal→ix
-   inverse (one `i32[]` over `Ident`s, 3 MiB) or a node-order loop; `srcDeclOf`. Producers:
+4. **Reset and readers.** The ordinal counter and `identNodes` reset with the table
+   (`identDeclIx = []`, `symbols.vl:183`) and with the arena, and truncate where the arena does:
+   `driver.vl:vcEpReplay` pops `P.nodes` back to `vcEpNodeN`, so it also cuts the ordinal counter,
+   `identNodes` and every ordinal-keyed table to the ordinal count banked with `vcEpNodeN`. A
+   re-minted slot's old ordinal keeps its table rows, which no node reaches. Growth is on set, to the ordinal. Readers: `identDeclOf`
+   and the move loop at `symbols.vl:593`, which iterates `identNodes` (one `i32[]` over `Ident`s,
+   3 MiB); `srcDeclOf`. Producers:
    `identDeclSet`, `lcSrcNote`.
-5. **Later groups.** `lckHead` (7k rows over `LetDecl`) is the same keyed `Col`, read and written
+5. **Walks.** A pass gated on a feature that walks the arena once testing a node's kind
+   (`emit_collect.vl:collectCloSigs`' callee and identifier census, `elab_reads.vl:mfrLitsRun`'s
+   declaration walk, and the other `liveNodeNext(0)` loops) iterates the lists of the kinds it
+   reads. Each kind a walk reads needs its own producer and list, so a group lands one kind at a
+   time and a walk moves when every kind it reads has its list.
+6. **Later groups.** `lckHead` (7k rows over `LetDecl`) is the same keyed `Col`, read and written
    through its own accessor as before. The tables with 150k or more rows stay dense, because a
    keyed `Col` that full costs about what the arena-sized column does: `cwIxDHead` (159k) and
    `cwIxObj` (170k), whose keyed forms were measured and gained next to nothing in peak for more
@@ -60,7 +79,7 @@ Measured (the table-size instrument, at the payload entry): 20 node-arena-sized 
    absent key reads `""`.
 
 Expected effect (estimates, not part of the invariant): the Ident group goes from about 18.6 MiB
-to about 6 MiB; the decl group saves about 37 MiB; the keyed group is done.
+to about 6 MiB, plus its 3 MiB list; the decl group saves about 37 MiB; the keyed group is done.
 
 ## Open questions
 
