@@ -16,6 +16,9 @@ one runtime helper per operation and shape (`ir_helper.vl`) is the only code tha
 internals. A collection value is a reference to its header, so every alias sees every write and
 every growth.
 
+A map operation's receiver is always an IR operand: a global map is read once into a temp (at the row the
+global is stored at) and the operation takes that temp, so no operation node names a global.
+
 One rule decides the row of an un-annotated list or map: every store into it (a `Map()` store, a
 list-literal element, an index store through its binding) contributes the stored value's build.
 Agreeing builds are the container's row, and builds that land apart refuse at their own row; a
