@@ -438,6 +438,7 @@ import {
   f32AdoptingOperand,
   litTreeAdoptDst,
   litTreeAdoptPeer,
+  litTreeAdoptWrap,
   litTreeHoleNote,
   litTreeTyOf,
   numCmpOp,
@@ -646,6 +647,7 @@ import {
   identDeclOf,
   listIsOpenOnly,
   listIsTestNote,
+  listTestOpenAt,
   sidOfNode,
 } from "./symbols"
 import {
@@ -2751,12 +2753,13 @@ function binRadixAdoptSides(n: BinExpr, ix: i32, op: string, sides: i32[]) {
     if radixLitAdoptPeer64(n.binLeft, rt) == 1 { lt = TY_I64 }
     if radixLitAdoptPeer64(n.binRight, lt) == 1 { rt = TY_I64 }
   }
-  // A literal tree beside an `i64` or `f64` computes at 64 bits (`litTreePeerWidth`).
-  if lt == TY_I32 && op != "??" {
+  // A literal tree beside an `i64` or `f64` computes at 64 bits (`litTreePeerWidth`); beside a
+  // float, a tree a wide leaf typed `i64` is read as its value too (T2.3).
+  if (lt == TY_I32 || (lt == TY_I64 && tyIsFloatPrim(rt))) && op != "??" {
     const lpa = litTreeAdoptPeer(n.binLeft, rt)
     if lpa >= 0 { lt = lpa }
   }
-  if rt == TY_I32 {
+  if rt == TY_I32 || (rt == TY_I64 && tyIsFloatPrim(lt)) {
     const rpa = litTreeAdoptPeer(n.binRight, lt)
     if rpa >= 0 { rt = rpa }
   }
@@ -3083,8 +3086,11 @@ export function checkCastNode(n: AsExpr, ix: i32) {
   const radixWrap = n.asMode == "wrap"
     && (radixLitTreeAt(n.asObj) || litTreeOps(n.asObj) >= 1)
   const wrapTo = target == TY_I64 || radixWrap && target == TY_I32
-  if wrapTo && arg == TY_I32 && (n.asMode != "wrap" || radixWrap) {
+  if wrapTo && arg == TY_I32 && n.asMode != "wrap" {
     if litTreeAdoptDst(n.asObj, TY_I64) >= 0 { arg = TY_I64 }
+  }
+  if wrapTo && (arg == TY_I32 || arg == TY_I64) && radixWrap {
+    if litTreeAdoptWrap(n.asObj) >= 0 { arg = TY_I64 }
   }
   // A radix tree cast to `f64` is read there, so it computes at 64 bits and converts (T2.3).
   if target == TY_F64 && arg == TY_I32 && radixLitTreeAt(n.asObj) {
@@ -4581,6 +4587,23 @@ function tyListOfTyVar(t: i32): boolean {
   return l >= 0 && tyHasTyVar(l)
 }
 
+// Whether list test `ix` at key `k` reads a fixed list that never meets `chkTy` (D16342, D18013):
+// the key's own list (a value of that key, never an open empty list), else every pin's, where no
+// open empty list reaches the test (D18397).
+function listFixedApartAt(
+  ix: i32,
+  obj: i32,
+  objTy: i32,
+  chkTy: i32,
+  decl: i32,
+  k: i32,
+): boolean {
+  if isFixedListApartAt(obj, objTy, chkTy, ix, decl, k) { return true }
+  if listTestOpenAt(ix) { return false }
+  return listIsPinNever(ix)
+    || listIsFixedReached(ix) && listApartAt(objTy, chkTy)
+}
+
 // Whether operand type `ot` holds one list, whose fixed element never meets tested list `chk`.
 function listApartAt(ot: i32, chk: i32): boolean {
   if ot < 0 || ot >= T.tys.length || tyHasHole(ot) || tyHasTyVar(ot) {
@@ -4847,12 +4870,20 @@ export function isVerdictAt(
   const ot = tyAt(objTy)
   const base = if ot is TyNullable { ot.nInner } else { objTy }
   if base < 0 { return TEST_MAYBE }
+  // At a key an unwritten collection fits every test of its kind, as `isTestedAt` reads it, and a
+  // function place's type names one member, not the choice it holds (F1c).
+  if k >= 0
+    && (tyAt(chkTy) is TyFunc || testOpenMemberAt(obj, objTy, chkTy, decl, k) >= 0) {
+    return TEST_MAYBE
+  }
   if tyTestApart(objTy, chkTy) {
-    // An empty list fits every list type, so a pinned read's list arm stays live (D4981).
+    // An empty list fits every list type, so a pinned read's list arm stays live (D4981), and at a
+    // key a list arm is dead only where the instance's list is fixed.
     const pinned = isObjReadsTyVar(obj) || fnDeclTyParamNamed(decl, variant)
-    if pinned
-      && !isFixedListApartAt(obj, objTy, chkTy, ix, decl, k)
-      && isListFitsWhenEmpty(chkTy, base) {
+    const own = if k >= 0 { tySoleListMember(objTy) } else { base }
+    if isListFitsWhenEmpty(chkTy, own)
+      && (pinned && !isFixedListApartAt(obj, objTy, chkTy, ix, decl, k)
+        || k >= 0 && !listFixedApartAt(ix, obj, objTy, chkTy, decl, k)) {
       return TEST_MAYBE
     }
     return TEST_NEVER
@@ -4864,6 +4895,19 @@ export function isVerdictAt(
 function fnDeclTyParamNamed(d: i32, name: string): boolean {
   const n = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
   return n is FuncDecl && strListIndexOf(n.fnTyParams, name) >= 0
+}
+
+// The operand's unwritten collection the test reads as fitting (D16047), or -1: the key's own
+// answer where the key says the read holds one or none, else the operand type's.
+function testOpenMemberAt(
+  obj: i32,
+  objTy: i32,
+  chkTy: i32,
+  decl: i32,
+  k: i32,
+): i32 {
+  const keyOpen = paramKeyOpenAt(obj, decl, k)
+  return if keyOpen == 1 { keyedOpenMemberOf(objTy, chkTy) } else if keyOpen == 0 { -1 } else { isOpenMemberOf(objTy, chkTy) }
 }
 
 // The type `is` test `ix` over `obj`, typed `objTy`, tests against `chkTy` (meet `meet`) at
@@ -4884,7 +4928,7 @@ export function isTestedAt(
   // says the parameter read holds one tests its member of the tested kind vacuously, and outranks
   // a fixed list another instance's call handed the test (D18218).
   const keyOpen = paramKeyOpenAt(obj, decl, k)
-  const om = if keyOpen == 1 { keyedOpenMemberOf(objTy, chkTy) } else if keyOpen == 0 { -1 } else { isOpenMemberOf(objTy, chkTy) }
+  const om = testOpenMemberAt(obj, objTy, chkTy, decl, k)
   const omRows: i32[] = []
   if om >= 0 { openMemberRows(om, omRows) }
   const keyedOpen = k >= 0 && keyOpen == 1 && om >= 0
@@ -4893,18 +4937,9 @@ export function isTestedAt(
     && tyAt(chkTy) is TyArray
     && tyAt(objTy) is TyArray
     && (keyOpen == 1 || keyOpen < 0 && listElemUnbound(objTy))
-  // An instance whose own fixed list never meets the test answers `never` (D16342, D18013).
-  if (
-    listIsPinNever(ix)
-    || isFixedListApartAt(obj, objTy, chkTy, ix, decl, k)
-    || !unwritten
-      && !keyedOpen
-      && k >= 0
-      && listIsFixedReached(ix)
-      && listApartAt(objTy, chkTy)
-  ) {
-    return TY_NEVER
-  }
+  // Without a key, a fixed list every pin settled apart answers `never` (D16342, D18013); at a key
+  // the verdict decides (`listFixedApartAt`).
+  if k < 0 && listIsPinNever(ix) { return TY_NEVER }
   // A keyed-open read that is itself the list narrows to the tested list, as the template's open
   // row does; a union's list arm is tested by its arm. A list whose element fits only through an
   // unwritten collection is not that list: it passes by that element, at any depth.

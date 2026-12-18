@@ -517,9 +517,9 @@ integer type cannot fail.
 ([types.md §T2.1](types.md#t2-1), [§T2.2](types.md#t2-2)), and the cast converts that value. So
 `1.00000017881393432617187 as f32` rounds twice, to `f64` and then to `f32`, where the same
 literal at an `f32` destination rounds once from its exact value ([E9.1](#e9-1)). The one
-exception is width. Under `as`, `as?` and `as!`, a radix constant tree (a literal tree with a radix
-leaf) computes at its target's width, 64 bits under `i64` or `f64` and 32 bits under any other
-target, so `(0xFFFFFFFF + 1) as i64` is 4294967296 and `(0x7FFFFFFF + 0x1) as? i32` is
+exception is width. Under `as`, `as?` and `as!`, a radix constant tree ([types.md §T2.3](types.md#t2-3): a literal
+tree with a radix leaf that is not only a shift's count) computes at its target's width, 64 bits
+under `i64` or `f64` or where [T2.3](types.md#t2-3) makes the tree `i64`-wide, and 32 bits under any other target, so `(0xFFFFFFFF + 1) as i64` is 4294967296 and `(0x7FFFFFFF + 0x1) as? i32` is
 -2147483648. A decimal tree stays exact ([E9.1](#e9-1)) and takes its type with no context, so one
 past `i64` is refused, as `9223372036854775808 as f64` is; its `>>>` acts at its left operand's
 width ([E6.1](#e6-1)), except under `as i64`, where every literal tree computes at 64 bits and
@@ -1409,10 +1409,20 @@ expression as their value. A function's or a lambda's block body returns a value
 unannotated function that returns a value on some paths and falls off the end on others returns
 `T | null`. An expression body (`(x) => x + 1`) is its value. After a lambda's `=>`, `{` begins
 an object literal when a valid field list follows, and a block otherwise; after a function
-signature, `{` always begins a block. A pure expression left at a body's tail, its value
-discarded, warns (`discarded-tail-value`), with a fix that inserts `return`.
+signature, `{` always begins a block. A value left at a body's tail, a call included, is an
+error where the function returns a value: by its return type, or through a value `return`
+elsewhere in its body. An assignment is a statement there, not a value; an `if` with no `else`
+is a statement whose arm's last expression is the body's tail in turn; `const _ = e` keeps only
+`e`'s effect. Anywhere else, a pure expression at the tail warns
+(`discarded-tail-value`) and a call does not. Both carry a fix that inserts `return`.
 
-It exists so that an accidental tail value cannot silently change a function's inferred type.
+It exists so that an accidental tail value cannot silently change a function's inferred type: it
+cannot become the result, and it cannot be dropped from a function whose `return`s give one, which
+would widen that result to `T | null` and run accepted code wrongly. In such bodies VL sides with
+Zig, which refuses a discarded non-void value and spells the discard `_ = e`, not with Rust,
+whose block's tail is its result, which VL's block bodies never are. The refusal in a body that
+returns a value is a coordinator ruling (2026-12-18) amending the owner's hybrid return rule for
+such bodies only; a purity test would split `h(k)` from `h(k) + 1` by spelling.
 `(x) => { x }` builds a record, where TypeScript reads the same spelling as a block. The door is
 one-way: reading it as a block later would change what running programs return.
 
@@ -1436,6 +1446,38 @@ function f(x: i32) {
   x + 1 // warns: this value is discarded; did you mean `return …`?
 }
 f(1)
+```
+
+```vl
+function g(k: i32) {
+  if k < 10 { return k }
+  k * 2 // refused: `g` returns i32 through `return`, so this value would be discarded
+}
+print(g(1))
+```
+
+```vl
+const ys = [1, 2]
+function cut(k: i32) {
+  if k < 0 { return k }
+  if k > 5 { ys.pop() } // refused: `cut` returns i32 through `return`, so this value would be discarded
+}
+print(cut(7))
+```
+
+```vl
+const xs = [1, 2]
+let n = 0
+function trim(k: i32) {
+  if k < 0 { return k }
+  const _ = xs.pop()
+}
+function count(k: i32) {
+  if k < 0 { return k }
+  n += 1
+}
+print(trim(1)) // prints null
+print(count(7)) // prints null
 ```
 
 ```vl

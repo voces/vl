@@ -106,12 +106,14 @@ record in a working slot or a column keyed by node.
 - `identityNullTestVisit` (`compiler/lint.vl`) reads identity from the operator token after
   `binLeft`, not `binIdent`; `binOp == "==="` tests in `fnrep_early.vl`, `lint.vl` and
   `lazy_check.vl` can no longer match.
-- The parser still desugars every family but `op=`, `++`/`--`, templates, `!is`, `===`/`!==`, match type patterns and `let`/`const` record patterns, and the rename, `const_lets` and the checker's in-walk rewrites
+- The parser still desugars every family but `op=`, `++`/`--`, templates, `!is`, `===`/`!==`, match type patterns, record patterns and `break v`, and the rename, `const_lets` and the checker's in-walk rewrites
   still change records in place, some through fields that `arenaSetNode` never sees.
 - The emitter (`emit_rewrite.vl`) and mono still rewrite the working tree during emit, and some of
   those writes mutate records in place. Until L1 the fingerprint's window ends at check, and
   `arenaEpoch` and the edit log keep their emit and `symbols.vl` readers (accepted deviation,
   coordinator ruling, 2026-12-17).
+- `compiler/check_init_order.vl:initMovesApply` permutes `progStmts` and `blkStmts` in place
+  before the elaboration ([`init-order`](../init-order.md)); step 3 replaces it with a fresh record in the slot.
 - The rename and `const_lets` change parser records in place today; step 3 replaces those writes.
   `const_lets` stays a separate walk before the rename unless a measurement shows it costs fuel
   (coordinator ruling, 2026-12-17).

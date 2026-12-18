@@ -43,9 +43,7 @@ import {
   PK_I8,
   PK_U16,
   PK_U8,
-  helpMapProbeF64Fn,
   helpMapProbeI32Fn,
-  helpMapProbeI64Fn,
   helpMapResizeIntFn,
   pkRowOfPrim,
   rlElemHeap,
@@ -60,12 +58,7 @@ import {
 } from "./emit_state"
 import { eqListKindOfListRep } from "./emit_list_rep"
 import { nonNullTy, tyPackedElem } from "./tyquery"
-import {
-  MAP_KEY_I32,
-  MAP_KEY_I64,
-  MAP_KEY_VAL,
-  mapValKeyTyOf,
-} from "./check_ty_rep"
+import { MAP_KEY_I32, MAP_KEY_VAL, mapValKeyTyOf } from "./check_ty_rep"
 import { catBackIdxOf, catWrapIdxOf, emitFail } from "./emit_bytes"
 import { valKeyCodesMoved, valKeyFrameSlot } from "./ir_val_key"
 import { SCRATCH_BY_KEY, scratchSlot } from "./emit_union_casts"
@@ -98,7 +91,8 @@ let gEqRepFn: i32[] = []
 
 // A map key helper's tail row, `KEY_HELP_BASE + <row>`, above every `$eq` row, by op over its
 // argument: a key rep's hash (`KEY_OP_HASH`) or key-mode compare (`KEY_OP_SAME`), a number kind's
-// hash (`KEY_OP_HASH_NUM`) or SameValueZero (`KEY_OP_FEQ`), a value key index's probe or resize.
+// hash (`KEY_OP_HASH_NUM`) or SameValueZero (`KEY_OP_FEQ`), a value key index's probe or resize,
+// a bare float key's stored spelling (`KEY_OP_CANON`).
 const KEY_HELP_BASE = 1441792
 export const KEY_OP_HASH = 0
 export const KEY_OP_PROBE = 1
@@ -106,6 +100,7 @@ export const KEY_OP_RESIZE = 2
 export const KEY_OP_FEQ = 3
 export const KEY_OP_SAME = 4
 export const KEY_OP_HASH_NUM = 5
+export const KEY_OP_CANON = 7
 export let gKeyHelpOp: i32[] = []
 export let gKeyHelpArg: i32[] = []
 let gKeyHelpFn: i32[] = []
@@ -164,14 +159,13 @@ export function helpKeyFn(op: i32, arg: i32): i32 {
 // The probe helper of a map whose keys are tagged by integer: key code `pk`, any but the string's.
 export function mapProbeFnOf(pk: i32): i32 {
   if pk == MAP_KEY_I32 { return helpMapProbeI32Fn() }
-  if pk >= MAP_KEY_VAL { return helpKeyFn(KEY_OP_PROBE, pk - MAP_KEY_VAL) }
-  return if pk == MAP_KEY_I64 { helpMapProbeI64Fn() } else { helpMapProbeF64Fn() }
+  return helpKeyFn(KEY_OP_PROBE, pk - MAP_KEY_VAL)
 }
 
 // The resize helper of a map of key code `pk`, any but the string's.
 export function mapResizeFnOf(pk: i32): i32 {
   if pk >= MAP_KEY_VAL { return helpKeyFn(KEY_OP_RESIZE, pk - MAP_KEY_VAL) }
-  return helpMapResizeIntFn(pk - MAP_KEY_I32)
+  return helpMapResizeIntFn()
 }
 
 // Slot `k` of value key code `code`'s map frame (`valKeyFrameSlot`).
@@ -193,14 +187,11 @@ export function keyHelpFnName(row: i32): string {
   return "__key_help_" + i32ToStr(row) + "__"
 }
 
-// The function index of the hash of value key index `i`'s keys.
-export function helpKeyValHashFn(i: i32): i32 {
-  const e = mapValKeyElemRep(MAP_KEY_VAL + i)
-  const k = eqRepNumKind(e)
-  if k >= 0 && k != 6 {
-    return helpKeyFn(KEY_OP_HASH_NUM, if k == 1 || k == 2 { 0 } else { k })
-  }
-  return helpKeyFn(KEY_OP_HASH, e)
+// The helper that turns value key index `i`'s key into the spelling a map stores (T7.3: a float
+// key's -0 as 0, every NaN as one NaN), or -1 for a key stored as written.
+export function keyValCanonFn(i: i32): i32 {
+  const k = eqRepNumKind(mapValKeyElemRep(MAP_KEY_VAL + i))
+  return if k == 4 || k == 5 { helpKeyFn(KEY_OP_CANON, k) } else { -1 }
 }
 
 // The map key helper row of tail helper kind `kind`, or -1.

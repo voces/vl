@@ -51,14 +51,13 @@ map-only rule beside a list rule would be two producers of one fact.
 
 **Maps and sets.**
 
-1. The key type picks the struct (`mapKeyKindOfTy`): string, `i32`, `i64` or `f64` keys each have
-   their own map struct (`mapTy`, `mapI32Ty`, `mapI64Ty`, `mapF64Ty`), with one value row per
-   value storage. A set is the map layout with its values never written. A `boolean` key
-   takes the `i32` struct. Every other key type
-   ([records.md §T7.3](../../spec/records.md#t7-3)), `f32` and nullable keys included, takes the
-   value-key kind (`MAP_KEY_VAL`): one struct per key code, whose keys backing is `K[]`'s
-   list backing, holding each key at its own type, beside the `i64` key's tag index, so `keys()`
-   copies the backing with no conversion. The key code names the key
+1. The key type picks the struct (`mapKeyKindOfTy`): string and `i32` keys each have their own
+   map struct (`mapTy`, `mapI32Ty`), with one value row per value storage. A set is the map
+   layout with its values never written. A `boolean` key takes the `i32` struct. Every other key
+   type ([records.md §T7.3](../../spec/records.md#t7-3)), `i64`, `f64`, `f32` and nullable keys
+   included, takes the value-key kind (`MAP_KEY_VAL`): one struct per key code, whose keys backing
+   is `K[]`'s list backing, holding each key at its own type, beside a (tag, entry) pair index, so
+   `keys()` copies the backing with no conversion. The key code names the key
    type: `mapKeyKindOfTy` answers `MAP_KEY_VAL` plus the key type's index in a check-side table
    that `tyEq` interns (`mapValKeyTyOf` reads it back), coded only at emit, after every pin, so
    equal key types share one code and every
@@ -72,7 +71,12 @@ map-only rule beside a list rule would be two producers of one fact.
    `emitFail`, never a fallback; a check sweeps the two for agreement. A key's tag is its `$hash`, and the probe
    confirms a tag match with the key type's key-mode `$eq`. Both come from the equality plan
    ([`eq-plan`](../proposals/eq-plan.md), "Key relation and hash"). The map stores the key as
-   delivered, so a key mutated after insertion is lost and `keys()` yields the objects inserted.
+   delivered, so a key mutated after insertion is lost and `keys()` yields the objects inserted;
+   a bare float key is stored in its canonical spelling (eq-plan, "Key relation and hash").
+   A `set` or an `add` has one producer at every optimisation level, the shape's store helper
+   `compiler/ir_helper.vl:irMapSetFnCode`, which also writes its functype: the probe, the overwrite
+   or the append, the compaction an append triggers, the key's tag and stored spelling, the index
+   entry and the resize.
    The map writers read the key only through one key-side enumeration, reached from a shape only by
    `mapShapeKeyKind`: `compiler/wasmEmit.vl:cmKeyKind` and its accessors, and the dispatch on the
    key code in the probe, the append's tag, the resize, the slot position, clear, delete,
@@ -177,7 +181,9 @@ other than insertion order, and a map operation reading a struct other than the 
 was built at because a reader with no rule for the operand fell through to a real shape. A map's
 entry count or capacity disagreeing between the map and a list it holds: it holds none. A map key
 compared or hashed by a relation other than `==`'s key mode, and two equal key types holding
-different structs.
+different structs. A map entry stored differently by optimisation level or shape, such as a
+tag, canonical key, compaction or growth one writer has and another lacks: one store helper per
+shape writes every append.
 
 ## Status and gaps
 
@@ -195,9 +201,7 @@ and legacy writers still emit part of the map walk.
   removed by the TOTAL ratchets.
 - Legacy: the string, `i32`, `i64` and `f64` kinds' operations are written by legacy writers the
   IR lowering calls (`compiler/wasmEmit.vl:emitMapGetTail`, `compiler/wasmEmit.vl:mapHasTail`,
-  `compiler/wasmEmit.vl:mapDeleteTail`, `compiler/wasmEmit.vl:mapSetTail`,
-  `compiler/wasmEmit.vl:emitMapSetStore`, `compiler/wasmEmit.vl:emitMapResize`,
-  `compiler/wasmEmit.vl:forInMapStash`, `compiler/wasmEmit.vl:mapListStep`,
+  `compiler/wasmEmit.vl:mapDeleteTail`, `compiler/wasmEmit.vl:forInMapStash`, `compiler/wasmEmit.vl:mapListStep`,
   `compiler/wasmEmit.vl:mapKeysFrameOf` and the `compiler/wasmEmit.vl:emitMapProbe` kind ladder),
   and the value-key kind dispatches from the same writers' key enumeration to `ir_helper`
   functions; removed by the TOTAL ratchets, which delete the writers and that enumeration with

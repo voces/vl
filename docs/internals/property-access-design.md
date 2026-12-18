@@ -552,7 +552,8 @@ A getter body is refused unless it is:
   included (charged as the call it is); over a parameter the call binds to nothing it is of
   unknown effect. The refusal names the fact that failed and the path to it: "calls
   `viaBump`, which writes the module `let` `count` (viaBump() → bump())". A call through a
-  function value stays refused (its effects are unknown), as does a built-in method. The
+  `const` that holds a lambda or names a function is that function's call; a call through any
+  other function value stays refused (its effects are unknown), as does a built-in method. The
   admitted intrinsics are those the emitter lowers inline to instructions whose only
   possible effect is a trap: the scalar numeric opcodes (`sqrt abs floor ceil trunc nearest min
   max copysign`, `clz ctz popcnt rotl rotr divU remU`, the unsigned compares, the four bitcasts),

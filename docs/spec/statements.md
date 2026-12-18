@@ -99,7 +99,7 @@ print(h(xs)) // refused: argument 1: expected i32[], got f64[]
 > `g(xs)` with `g(xs: f64[])` is refused, while the other order runs (D18607).
 
 <a id="s2-3"></a>**S2.3** A `let` with an annotation may omit its initialiser. It must then be assigned on
-every path before it is read. A closure may capture it before it is assigned; **[planned]** a
+every path before it is read. A closure may capture it before it is assigned; a
 run point of the closure where it may still be unassigned is refused, as at the top level ([S3.2](#s3-2)).
 Rust and Swift refuse the capture itself, which would refuse the closure example below that
 prints 7, so refusing it later is a one-way door.
@@ -152,7 +152,6 @@ go()
 ```
 
 ```vl
-// diverges: D19917
 type P = { x: i32 }
 function go() {
   let p: P
@@ -266,12 +265,10 @@ function half(): P {
 > annotation or initializer" (D18524). A record under construction over a closed record type
 > runs as this rule says; it is built where a store completes it, so each field store before
 > that tests a built bit when the record has one, and a call that reads a top-level one before
-> it is complete traps with the sentence of [S3.2](#s3-2). A function that assigns a field of a
+> it is complete is refused by [S3.2](#s3-2). A function that assigns a field of a
 > top-level one is refused as the rule says; one whose annotation is a type parameter a function walks, and
 > `r.[f] = v`, are not built yet (D18835). No scaling case holds the Cost line yet. A `readonly` field does not
 > parse yet (D2101).
-> A closure called before a captured `let` is assigned traps today, "`p` read before it is
-> assigned", where it is planned to be refused (D19917).
 
 <a id="s2-4"></a>**S2.4** An unannotated binding initialised by a numeric literal takes its type from how it
 is used. Each read of such a `const` is typed as the literal would be in its place
@@ -361,13 +358,27 @@ print(k) // refused: `k` is used before it is assigned
 const k: i32 = 4
 ```
 
-A `const` initialised by a bare literal is the exception: every read of it is the literal
-([S2.4](#s2-4)), so it may be read above its declaration.
+A top-level `const` with no annotation initialised by a constant
+([expressions.md §E9.1](expressions.md#e9-1)) is the exception: every read of it computes that value at its own use type ([E9.1](expressions.md#e9-1)), so it may be read above its
+declaration.
 
 ```vl
 print(k) // prints 4
 const k = 4
 ```
+
+```vl
+function f(): i32 { return a + 1 }
+print(f()) // prints 6
+const a = b - 1
+const b = 2 * 3
+```
+
+> Why: such a `const` has no run-time initialisation, so no order can observe it. An annotated
+> `const` is one value of its annotation rather than a literal typed at each read ([E9.1](expressions.md#e9-1)), so it is
+> initialised where it stands; unlike Go's and Rust's typed constants, it is not order-free. A
+> local `const` keeps source order, as Go's does. The door is one-way: reversing it would refuse
+> the examples above that print.
 
 <a id="s3-2"></a>**S3.2** A function may read or write a top-level binding declared below it. Top-level code
 may run the function only where the binding is already initialised.
@@ -382,10 +393,20 @@ may run the function only where the binding is already initialised.
 - Every call written counts, whether or not it runs; no condition is evaluated, a literal `false`
   included.
 - A `let` with no initialiser is initialised only where top-level code assigns it; an assignment
-  inside a function does not count. A `const` read as its literal ([S3.1](#s3-1)) is initialised
-  from the start.
+  inside a function does not count, though it is not refused either: assigning a `let` that has no
+  value yet cannot observe one. A store into part of a binding, such as a field or an element,
+  reads the binding first. A `const` [S3.1](#s3-1) lets be read above its declaration is
+  initialised from the start.
+- A function value whose only escape is into its own binding's initialiser, as a field, element
+  or tuple part of that literal at any depth and not passed to a call or stored elsewhere, can
+  run only through that binding, so the binding counts as initialised at that run point; every
+  other binding it reaches is graded there as usual.
 - A run point that can reach a call of an `extern` function, directly or through any function it
-  calls, also runs every entry-module export, since the host may call one back.
+  calls, also runs every entry-module export, since the host may call one back. An `extern` counts
+  only if its host contract may call back: no std host function does
+  ([std.md STD2.7](std.md#std2-7)), so `const t0 = nowMillis()` is not such a run point. An
+  `extern` naming a host import that a std module declares is that std function, whoever declares
+  it; any other `extern` a program declares counts.
 - Inside a function body, the rule applies the same way to a binding of that body that a local
   function or closure reads: a `let` with no initialiser ([S2.3](#s2-3)), or a binding declared
   below the local function ([S9.1](#s9-1)).
@@ -397,7 +418,6 @@ print(f()) // prints 3
 ```
 
 ```vl
-// diverges: D19917
 function f(): i32 { return k + 1 }
 function g(): i32 {
   print("g")
@@ -408,28 +428,31 @@ const k = g()
 ```
 
 ```vl
-// diverges: D19917
 function rd(): i32 { return n }
 function maybe(b: boolean) {
   if b { print(rd()) }
 }
-maybe(false) // refused: `n` may be read before its initializer runs
+maybe(false) // refused: `n` may be read before it is assigned
 let n: i32
 n = 1
 print(n)
 ```
 
 ```vl
-// diverges: D19917
 let n: i32
 function fill() { n = 5 }
 function rd(): i32 { return n }
 fill()
-print(rd()) // refused: `n` may be read before its initializer runs
+print(rd()) // refused: `n` may be read before it is assigned
 ```
 
 ```vl
-// diverges: D19917
+function f(): i32 { return x.n * 2 }
+const x = { n: 3, g: f }
+print(x.g()) // prints 6
+```
+
+```vl
 function w() { g.push(5) }
 w() // refused: `g` may be written before its initializer runs
 const g = [1, 2]
@@ -442,11 +465,16 @@ print(g.length)
 > initialisers by dependency and refuses only a cycle; Swift initialises a global lazily on first
 > access; TypeScript does not report a call before the declaration, which throws at run time. VL
 > refuses at check, then rescues by [S3.6](#s3-6). A trap on a read that only a rare path reaches
-> is the bug the check exists to prevent.
+> is the bug the check exists to prevent. Unlike Go, which counts a function named in `x`'s
+> initialiser as reading what its body reads and refuses `x` as a cycle, a function stored only in
+> `x` can run only after `x` exists, so VL accepts it. The own-literal, std-host and
+> in-function-assignment clauses are one-way doors: reversing any would refuse a program that
+> runs, such as the example that prints 6, or `const t0 = nowMillis()` above a binding an export
+> reads.
 
-> Status: **[planned]** today such a read or write passes the check and traps when it runs,
-> naming the binding: "`k` read before its initializer ran (line 8), via f". A captured local
-> read too early traps the same way, "`p` read before it is assigned" (D19917).
+> Status: a call through a field (`x.g()`) is not a run point yet, so a function stored in its
+> own binding's literal has the other bindings it reaches graded where it is stored, which
+> refuses some programs that would run (D19951).
 
 <a id="s3-3"></a>**S3.3** Two bindings of one name in one scope are refused. A binding in an inner block or
 an inner function may reuse an outer name, and hides the outer binding until its block ends.
@@ -545,14 +573,12 @@ may still move above output: the source order is refused, so there is no earlier
 keep.
 
 ```vl
-// diverges: D19917
 function f(): i32 { return k + 1 }
 print(f()) // prints 3
 const k = [1, 2].length
 ```
 
 ```vl
-// diverges: D19917
 function four(): i32 { return 4 }
 function rd(): i32 { return n }
 print("start")
@@ -569,8 +595,6 @@ print(k) // prints start, 4
 > the value the program prints, so a write stays refused. Go orders every package initialiser by
 > dependency; this rule moves only what would otherwise be refused. The door is one-way: reversing
 > it would refuse both examples above.
-
-> Status: **[planned]** nothing moves today; such a program traps (D19917).
 
 ## <a id="s4"></a>S4. `if`
 
@@ -651,9 +675,6 @@ print("done") // prints done
 for i in 2 until 2 { print(i) }
 print("done") // prints done
 ```
-
-> Status: only literal bounds and steps are checked: a bound or step that is a named constant is
-> not, so `const hi = 0` then `for i in 3 to hi` runs zero times (D18601).
 
 > Why: a constant is one value wherever it is written, so `3 to hi` with `const hi = 0` is the
 > same range as `3 to 0` and gets the same answer.
@@ -1351,14 +1372,13 @@ print(outer()) // prints 1
 ```
 
 ```vl
-// diverges: D19917
-function outer(): i32 {
+function late(): i32 {
   const r = g()
   let x = 5
   function g(): i32 { return x }
   return r
 }
-print(outer()) // prints 5
+print(late()) // prints 5
 ```
 
 ```vl
@@ -1372,9 +1392,6 @@ function outer(c: boolean): i32 {
 
 > Why: A nested function is a declaration, as a top-level one is, so it is in scope throughout its
 > block and two local functions may call each other as top-level ones can.
-
-> Status: **[planned]** a read above the binding traps today, "`x` read before its initializer
-> ran (line 4), via g" (D19917).
 
 <a id="s9-2"></a>**S9.2** A `type` declared in a block is scoped to that block and hides an outer type of
 the same name. A local record type leaves the function as its shape. A local nominal type

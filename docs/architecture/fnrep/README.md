@@ -540,8 +540,6 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
 - `compiler/ir_fnrep.vl:convRefuse`: a call of a closure class at a signature its storage does not
   hold, list storage included (a declared member at its place's element type), with no conversion
   entry there, fails the build at the call.
-- `scripts/fnrep-flip-check.vl` runs every `@run` case with the decision on and off and fails on
-  any difference outside `scripts/fnrep-shadow/flip-allow.txt`.
 - A call whose function set misses a member it receives prints a wrong value or traps, so each
   `@run` case's pinned output gates it (the corpus oracle, `regress.vl`); no shadow count does.
 - `compiler/emit_sections.vl:prebuildAgain`: a generic instance its prebuild built from its header
@@ -738,8 +736,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   keyed by the elaboration's routine (`elabCanon`), place-sig's by INST's
   (`compiler/check_inst_keys.vl:ikKeyIn`), and a value handed to a callee that writes into it is
   not followed back. Removed by FNREP R3-3, when the composition reads place-sig's classes.
-- Legacy: the decision is switched by `compiler/emit_state.vl:fnrepSwitchOn`; removed by FNREP R4-5a.
-  R4-5 is split by when a reader runs: R4-5a moves every reader after the decision onto the decided
+- R4-5 is split by when a reader runs: R4-5a moves every reader after the decision onto the decided
   tables (the id leaf, the decided type's set rep `fnrepTyIsId`, `fnrepCallStorage`) and fixes a set's storage at its mint;
   the tag halves read before the decision and `fnTagHeldRepOf` are removed by R4-6.
 - Designed: an agreeing class whose tables would change a reader's answer is held unwritten
@@ -794,7 +791,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   does the rule's per-set signature test (`ftCalledAtTwoSigs`, `ftUsedOffSig`, `ftNoOneClo`) see
   those calls. They close when the decision joins a read's slots into one set and builds a value
   call's arms at it.
-- Legacy: storage is a fact of the type (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged`), read also by the substitution reader's delivery fact (`compiler/inst_delivered.vl:instDeliveredAt`, through `tyClosedGivenTags`) and by its template answer (`compiler/emit_elab.vl:elabTplTyAtIn`), which answers a type its holes leave open only where every open part is a tagged set's value. Further readers re-read off the type what the decided class states. After the decision: `compiler/ir_build.vl:mfElemIdIntoClosure`, `compiler/ir_fnrep.vl:directCall` and `memberUnitAtTyIn`; removed by FNREP R4-5a. Before it, in mono: `compiler/emit_mono.vl:monoElemTagged`, `monoCoerceListCbArg` and `monoPinLamAtTysKey`, and in elab the per-instance slot rebuild (`compiler/emit_elab.vl:eplRebuildGo`), which keeps a tagged set whose members write their parameters' types as it stands (`compiler/check_elab_cap.vl:fnTagTyIsDeclaredSigs`) and rebuilds a tagged set of hole functions per instance; removed by FNREP R4-6.
+- Legacy: storage is a fact of the type (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged`), read also by the substitution reader's delivery fact (`compiler/inst_delivered.vl:instDeliveredAt`, through `tyClosedGivenTags`) and by its template answer (`compiler/emit_elab.vl:elabTplTyAtIn`), which answers a type its holes leave open only where every open part is a tagged set's value. Further readers re-read off the type what the decided class states. After the decision, the walk that feeds it reads the type the IR built before it: `compiler/ir_fnrep.vl:directCall` and its loop twin (`mapFilterMoves`), `memberUnitAtTyIn` and `instOf`; removed by FNREP R4-5a once a set's storage is fixed at its mint, so the type states the decided class. Before it, in mono: `compiler/emit_mono.vl:monoElemTagged`, `monoCoerceListCbArg` and `monoPinLamAtTysKey`, and in elab the per-instance slot rebuild (`compiler/emit_elab.vl:eplRebuildGo`), which keeps a tagged set whose members write their parameters' types as it stands (`compiler/check_elab_cap.vl:fnTagTyIsDeclaredSigs`) and rebuilds a tagged set of hole functions per instance; removed by FNREP R4-6.
 - A list of a function set delivered at a readonly list of a closed function type (a view), or
   spread into a list of one, is a converting copy at the check
   (`compiler/check_assignable.vl:fvaListSetCopy`, noted by

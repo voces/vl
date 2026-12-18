@@ -151,7 +151,6 @@ import {
 } from "./ir_lower"
 import {
   declName,
-  fnrepFlipOn,
   fnrepWalkOn,
   irFnrepCallers,
   irFnrepEarlyParamStore,
@@ -175,13 +174,14 @@ import {
   irListGrowFnCode,
   irMapCompactFnCode,
   irMapGetFnCode,
-  irMapProbeF64FnCode,
   irMapProbeFnCode,
   irMapProbeI32FnCode,
-  irMapProbeI64FnCode,
   irMapResizeFnCode,
   irMapResizeIntFnCode,
   irMapResyncFnCode,
+  irMapSetFnCode,
+  irMapSetFuncType,
+  irMapSetValRep,
   irMemLogFnCode,
   irStrBytesFnCode,
   irStrConcatFnCode,
@@ -446,9 +446,7 @@ import {
   HELP_MAP_ENTRY_I32,
   HELP_MAP_GET,
   HELP_MAP_PROBE,
-  HELP_MAP_PROBE_F64,
   HELP_MAP_PROBE_I32,
-  HELP_MAP_PROBE_I64,
   HELP_MAP_RESIZE,
   HELP_MAP_RESIZE_INT,
   HELP_MAP_RESYNC,
@@ -489,9 +487,7 @@ import {
   TSK_I64_ARRAY,
   TSK_I64_LIST,
   TSK_MAP,
-  TSK_MAP_F64,
   TSK_MAP_I32,
-  TSK_MAP_I64,
   TSK_MAP_VAL,
   TSK_MV_MAP,
   TSK_NV_VIEW,
@@ -629,9 +625,7 @@ import {
   gHelpMapEntry,
   gHelpMapEntryI32,
   gHelpMapProbe,
-  gHelpMapProbeF64,
   gHelpMapProbeI32,
-  gHelpMapProbeI64,
   gHelpMapResize,
   gHelpMapResizeInt,
   gHelpMapResync,
@@ -742,9 +736,7 @@ import {
   mAllocSlot,
   mAllocType,
   mNextType,
-  mStructF64Idx,
   mStructI32Idx,
-  mStructI64Idx,
   mStructIdx,
   mapDeleteMerge,
   mapDeleteNote,
@@ -1081,8 +1073,6 @@ import {
   fallThroughPadOf,
   initGuardValue,
   maFoldCandidateCount,
-  mapSetFnBody,
-  mapSetFuncType,
   sFieldStorageSlot,
   sinkBoxNew,
   strAccScanStart,
@@ -1130,7 +1120,12 @@ import {
   irShadowNote,
 } from "./ir_build"
 import { instTemplateNote, instTemplateOf } from "./symbols"
-import { fnPosIndexDrop, monoLamCloneTmpl } from "./emit_state"
+import {
+  fnPosIndexDrop,
+  helpMapCompactFn,
+  monoLamCloneTmpl,
+  mvValKindAt,
+} from "./emit_state"
 import { phaseEnter } from "./phase_release"
 import { phaseProbeIsArmed } from "./phase_life"
 import {
@@ -2588,6 +2583,12 @@ function listCopyFuncType(row: i32) {
 }
 
 // `__map_compact__`'s type indices for map shape `sh`, as `MapCompactTys` names them.
+// The rep a map store over shape `sh` takes its value at: an mv slot's kind, else i32.
+function mapSetValRepOf(sh: i32): i32 {
+  const vk = if sh < 0 { "" } else { mvValKindAt(sh) ?? "" }
+  return irMapSetValRep(vk, if sh < 0 { -1 } else { mvValElemHeapOf(sh) })
+}
+
 function mapCompactTysOf(sh: i32): MapCompactTys {
   const mapTy = mapTypeIdxOf(sh)
   const keyK = mapShapeKeyKind(sh)
@@ -3405,11 +3406,7 @@ function tailHelpFnCode(out: u8[], kind: i32): i32 {
   if kind == HELP_MAP_RESIZE { return irMapResizeFnCode(out) }
   if kind == HELP_MAP_RESYNC { return irMapResyncFnCode(out) }
   if kind == HELP_MAP_PROBE_I32 { return irMapProbeI32FnCode(out, false) }
-  if mapResizeIntOf(kind) >= 0 {
-    return irMapResizeIntFnCode(out, kind - HELP_MAP_RESIZE_INT)
-  }
-  if kind == HELP_MAP_PROBE_I64 { return irMapProbeI64FnCode(out) }
-  if kind == HELP_MAP_PROBE_F64 { return irMapProbeF64FnCode(out) }
+  if kind == HELP_MAP_RESIZE_INT { return irMapResizeIntFnCode(out, 0) }
   if kind == HELP_STR_INDEX_OF { return irStrIndexOfFnCode(out) }
   if keyRowOf(kind) >= 0 { return irKeyHelpFnCode(out, keyRowOf(kind)) }
   if eqRepRowOfKind(kind) >= 0 {
@@ -3465,11 +3462,7 @@ function tailHelpName(kind: i32): string {
   if kind == HELP_MAP_PROBE_I32 { return "__map_probe_i32__" }
   if kind == HELP_MAP_ENTRY { return "__map_entry__" }
   if kind == HELP_MAP_ENTRY_I32 { return "__map_entry_i32__" }
-  if mapResizeIntOf(kind) >= 0 {
-    return ["__map_resize_i32__", "__map_resize_i64__", "__map_resize_f64__"][mapResizeIntOf(kind)]
-  }
-  if kind == HELP_MAP_PROBE_I64 { return "__map_probe_i64__" }
-  if kind == HELP_MAP_PROBE_F64 { return "__map_probe_f64__" }
+  if kind == HELP_MAP_RESIZE_INT { return "__map_resize_i32__" }
   if kind == HELP_STR_INDEX_OF { return "__str_index_of__" }
   if keyRowOf(kind) >= 0 { return keyHelpFnName(keyRowOf(kind)) }
   if eqRepRowOfKind(kind) >= 0 {
@@ -4129,9 +4122,7 @@ function assignSharedHelperIndices(helpBase: i32) {
   gHelpMapProbe = -1
   gHelpMapProbeI32 = -1
   gHelpMapResize = -1
-  gHelpMapResizeInt = [-1, -1, -1]
-  gHelpMapProbeI64 = -1
-  gHelpMapProbeF64 = -1
+  gHelpMapResizeInt = -1
   gHelpStrIndexOf = -1
   gHelpMapEntry = -1
   gHelpMapEntryI32 = -1
@@ -4229,8 +4220,7 @@ function assignSharedHelperIndices(helpBase: i32) {
   nHelpers = nHelpers + hostHelpersPlan(helpBase + nHelpers, hxSlots, hxRes)
   // The map store helpers reserve a row per shape here (-2). Each takes its functype ordinal and
   // a function index, after every helper above and before the thunks, when a set site first
-  // calls it, so a shape no site sets costs nothing. An optimised build reserves none, so every
-  // set stores inline where binaryen can scalarise the map.
+  // calls it, so a shape no site sets costs nothing.
   gMapSetTy = []
   gMapSetTyRows = []
   gMapSetFn = []
@@ -4243,14 +4233,7 @@ function assignSharedHelperIndices(helpBase: i32) {
   gMapSetFnBase = 0
   let sr = 0
   while sr < mapShapeRowCount(mvMapTypeIdx.length) {
-    if (
-      gOptimized == 0
-      && mapShapeCompactable(mapRowShape(sr, mvMapTypeIdx.length))
-    ) {
-      gMapSetTy.push(-2)
-    } else {
-      gMapSetTy.push(-1)
-    }
+    gMapSetTy.push(-2)
     gMapSetFn.push(-1)
     sr = sr + 1
   }
@@ -5685,11 +5668,6 @@ function emitProgramRun(rootIx: i32) {
   return emitFail("emitProgram: root node is not a Program")
 }
 
-// The integer resize kind `kind` names (0 i32, 1 i64, 2 f64), or -1.
-function mapResizeIntOf(kind: i32): i32 {
-  return if kind >= HELP_MAP_RESIZE_INT && kind < HELP_MAP_RESIZE_INT + 3 { kind - HELP_MAP_RESIZE_INT } else { -1 }
-}
-
 // Emits one shared-runtime-helper functype (`0x60 func`, params, results) onto the current
 // buffer. `params`/`res` are valtype descriptor strings, one char per slot: 'i' = i32, 'a' =
 // a non-null `(ref $aTypeIdx)` i32-array ref, 's' = a non-null `(ref $sTypeIdx)` string ref,
@@ -5743,12 +5721,6 @@ function helpValtype(c: i32) {
   } else if c == 'y' {
     // 'y' = the `u8[]` WRAPPER, `(ref $bl8TypeIdx)` — `__str_bytes__`'s result.
     wSLEB(bl8Ty())
-  } else if c == 'k' {
-    // 'k' = the i64 array, `(ref $ia64TypeIdx)` — an i64-keyed map's keys backing.
-    wSLEB(ia64TypeIdx)
-  } else if c == 'd' {
-    // 'd' = the f64 array, `(ref $fa64TypeIdx)` — an f64-keyed map's keys backing.
-    wSLEB(fa64TypeIdx)
   } else {
     wSLEB(aTy())
   }
@@ -6781,8 +6753,6 @@ function tsEmitEntry(kind: i32, slot: i32) {
   if kind == TSK_STRLIST_WRAP { return tsStrListWrap() }
   if kind == TSK_MAP { return tsMapKeyed(mStructIdx, mkArrTy()) }
   if kind == TSK_MAP_I32 { return tsMapKeyed(mStructI32Idx, aTy()) }
-  if kind == TSK_MAP_I64 { return tsMapKeyed(mStructI64Idx, ia64TypeIdx) }
-  if kind == TSK_MAP_F64 { return tsMapKeyed(mStructF64Idx, fa64TypeIdx) }
   if kind == TSK_MAP_VAL {
     return tsMapKeyed(mapValTy(slot), mValKeyBackOf(slot))
   }
@@ -7059,7 +7029,8 @@ function tsEmitHelperFuncTypes() {
   }
   // In ordinal order, which is the order the set sites first called each row.
   for sfr in gMapSetTyRows {
-    mapSetFuncType(mapRowShape(sfr, mvMapTypeIdx.length))
+    const sh = mapRowShape(sfr, mvMapTypeIdx.length)
+    irMapSetFuncType(mapCompactTysOf(sh), mapSetValRepOf(sh))
   }
   let eft = 0
   while eft < gEqHelpTy.length {
@@ -7093,11 +7064,7 @@ function tailHelpFuncType(kind: i32) {
   // (index, key, keysBacking, count, live) -> slot; (index, keysBacking, live, count) -> index'
   if kind == HELP_MAP_PROBE_I32 { return helpFuncType("aiaia", "i") }
   if kind == HELP_MAP_ENTRY_I32 { return helpFuncType("aiaia", "i") }
-  if mapResizeIntOf(kind) >= 0 {
-    return helpFuncType(["aaai", "akai", "adai"][mapResizeIntOf(kind)], "a")
-  }
-  if kind == HELP_MAP_PROBE_I64 { return helpFuncType("ajkia", "i") }
-  if kind == HELP_MAP_PROBE_F64 { return helpFuncType("afdia", "i") }
+  if kind == HELP_MAP_RESIZE_INT { return helpFuncType("aaai", "a") }
   if kind == HELP_STR_INDEX_OF { return helpFuncType("ss", "i") }
   if keyRowOf(kind) >= 0 { return irKeyHelpFuncType(keyRowOf(kind)) }
   if eqRepRowOfKind(kind) >= 0 { return irEqRepFuncType(eqRepRowOfKind(kind)) }
@@ -8499,15 +8466,13 @@ function buildCodePayload(
   if hasStart == 1 && fnrepWalkOn() { prebuildStarts() }
   irFnrepDecideOnce()
   if renderGlobalEntries() < 0 { return -1 }
-  if fnrepFlipOn() {
-    const rb = irFnrepRebuildUnits()
-    irRebuildBegin(rb)
-    prebuildAgain(rb)
-    const ice = irRebuildEnd(rb, irFnrepCallers())
-    if ice != "" {
-      emitSoftFail = false
-      emitFail(ice)
-    }
+  const rb = irFnrepRebuildUnits()
+  irRebuildBegin(rb)
+  prebuildAgain(rb)
+  const ice = irRebuildEnd(rb, irFnrepCallers())
+  if ice != "" {
+    emitSoftFail = false
+    emitFail(ice)
   }
   // Each entry renders into a buffer of its own and joins the payload as one chunk, so no
   // buffer holds more than one function (D1976). `rows` marks the span rows the entry is
@@ -8615,7 +8580,12 @@ function buildCodePayload(
         tailHelpName(row - TAIL_HELP),
       )
     } else if row >= 0 {
-      helpFrameBody(entry, mapSetFnBody(mapRowShape(row, mvMapTypeIdx.length)))
+      const sh = mapRowShape(row, mvMapTypeIdx.length)
+      const cmp = helpMapCompactFn(row)
+      if irMapSetFnCode(entry, mapCompactTysOf(sh), mapSetValRepOf(sh), cmp)
+        < 0 {
+        return -1
+      }
       placeCodeEntry(codePayload, entry, rows, -1, -1, 3, mapSetFnName(row))
     } else {
       if eqHelpFnCode(entry, -1 - row) < 0 { return -1 }

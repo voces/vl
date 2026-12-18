@@ -40,6 +40,7 @@ export class Lit {
   // 64-bit reading too: `i` is the 32-bit one (ruling A: it computes at the use's width).
   w64: bigint | null = null;
   trap64 = false; // its 64-bit reading divides by zero
+  countRadix = false; // its radix leaves are only shift counts, which choose no width (T2.3)
   ex: bigint | null = null; // a radix tree's exact value, its leaves their digits' values, where `i` is not
   arm: Expr | null = null; // a join's taken float constant arm, for an f32 peer to fold again (Q9)
 
@@ -727,7 +728,7 @@ function litTo(l: Lit, k: string, cast = false): Val {
 // 64-bit reading a width-dependent operator set keeps that reading.
 function radixValue(l: Lit): bigint {
   if (l.ex !== null) return l.ex;
-  return widthDep(l) ? wrap64(v64(l)) : l.i!;
+  return widthDep(l) && !l.countRadix ? wrap64(v64(l)) : l.i!;
 }
 
 // T2.3 (owner ruling 4.1): a radix literal in a float context is the value its digits spell.
@@ -919,6 +920,24 @@ function radixShaped(e: Expr): boolean {
 
 // Whether a constant tree holds a radix literal, or a float literal.
 // A name reads the tree of the `const` it names: a local one's from `env`, else a module one's.
+// Whether a join tree has a radix leaf in any arm.
+function joinHasRadix(e: Expr): boolean {
+  if (e.k === "if") {
+    const arm = (b: Stmt[] | null) => !!b && b.length === 1 && b[0].k === "expr" && joinHasRadix(b[0].e);
+    return arm(e.t) || arm(e.f);
+  }
+  if (e.k === "un") return joinHasRadix(e.e);
+  if (e.k === "bin") return joinHasRadix(e.l) || (!SHIFTS.has(e.op) && joinHasRadix(e.r));
+  return treeHas(e, "radix");
+}
+const SHIFTS = new Set(["<<", ">>", ">>>"]);
+// T2.3: read as a value, a radix leaf outside a shift's count makes the tree 64 bits wide.
+function valueHasRadix(e: Expr): boolean {
+  if (e.k === "id") { const d = constInits.get(e.name); return !!d && valueHasRadix(d); }
+  if (e.k === "un") return valueHasRadix(e.e);
+  if (e.k === "bin") return valueHasRadix(e.l) || (!SHIFTS.has(e.op) && valueHasRadix(e.r));
+  return treeHas(e, "radix");
+}
 function treeHas(e: Expr, what: "radix" | "float", env?: Env): boolean {
   if (e.k === "int") return what === "radix" && !!e.radix;
   if (e.k === "float") return what === "float";
@@ -928,6 +947,7 @@ function treeHas(e: Expr, what: "radix" | "float", env?: Env): boolean {
 }
 const F64_TY: Ty = { k: "name", name: "f64", args: [] };
 const I64_TY: Ty = { k: "name", name: "i64", args: [] };
+const I32_TY: Ty = { k: "name", name: "i32", args: [] };
 
 function litHolds(l: Lit, k: string): boolean {
   if (l.i === null) return k === "f64" || k === "f32";
@@ -961,6 +981,8 @@ export function parseRat(s: string): [bigint, bigint] {
 
 // True while the constant tree initialising a binding annotated `f32` is evaluated (E9.1).
 let f32Fold = false
+// True while a cast's operand is evaluated, which E8.1 reads at the cast's width.
+let castOperand = false
 
 // Filed defects whose compiled reading the oracle reproduces when asked (`oracle.ts diff` asks,
 // to tell a disagreement a filed row explains from a new one). Empty for every other run.
@@ -995,6 +1017,7 @@ function radixAtWidth(op: string, a: Lit, b: Lit, expK: string | null): Lit {
   if (expK === "i32" && (a.radix === 64 || (!shift && b.radix === 64))) throw new LitFault("literal typed from uses: a pattern wider than 32 bits at i32");
   const l = new Lit(w === 64 ? at(64, v64(a), q64()) : at(32, a.i!, b.i!), null, w);
   l.derived = true;
+  l.countRadix = shift && (!a.radix || a.countRadix);
   // No use has fixed the width: keep the 64-bit reading for a use that turns out to be i64.
   if (w === 32 && !expK) {
     try {
@@ -1246,6 +1269,20 @@ function equal(a: Val, b: Val): boolean {
 
 // A written key: a constant no declared key type reached takes its default.
 function litDefault1(v: Val): Val { return v instanceof Lit ? litDefault(v) : v; }
+
+// A key as a map or set stores it (T7.3): every float leaf's -0 as 0 and every NaN as one NaN.
+// A composite key is copied only when a leaf changes.
+function storedKey(v: Val): Val {
+  if (v instanceof Flt) return v.v === 0 || v.v !== v.v ? new Flt(v.v === 0 ? 0 : NaN, v.w) : v;
+  if (typeof v === "number") return Object.is(v, -0) ? 0 : v;
+  if (v instanceof Lit) { const d = litDefault(v), c = storedKey(d); return c === d ? v : c; }
+  if (Array.isArray(v)) { const w = v.map(storedKey); return w.some((x, i) => x !== v[i]) ? w : v; }
+  if (v instanceof Rec) {
+    const w = new Map([...v.f].map(([k, x]) => [k, storedKey(x)] as [string, Val]));
+    return [...w].some(([k, x]) => x !== v.f.get(k)) ? new Rec(w) : v;
+  }
+  return v;
+}
 
 function keyOf(v: Val): string {
   if (v instanceof Lit) v = litDefault(v);
@@ -2315,7 +2352,7 @@ export class Interp {
       mv.m.clear();
       for (const [k, x] of es) {
         const ck = this.convert(k, r.key, env, depth + 1);
-        mv.m.set(keyOf(ck), [ck, this.convert(x, r.val, env, depth + 1)]);
+        mv.m.set(keyOf(ck), [mv.m.get(keyOf(ck))?.[0] ?? storedKey(ck), this.convert(x, r.val, env, depth + 1)]);
       }
       return mv;
     }
@@ -3757,7 +3794,24 @@ export class Interp {
     if (exp && ["&", "|", "^", "<<", ">>", ">>>"].includes(op)) {
       try {
         const x = this.resolve(exp, env);
-        if (x.k === "name" && (x.name === "f64" || x.name === "f32")) exp = x.name === "f64" && (isConstTree(e) || constShift(e)) && treeHas(isConstTree(e) ? e : e.l, "radix") ? I64_TY : null;
+        if (x.k === "name" && (x.name === "f64" || x.name === "f32")) {
+          // `>>>` acts at its left operand's width (T2.3, E6.1): 64 bits for a radix left, a
+          // join of radix arms included, and a decimal left's own type otherwise.
+          const shr = !castOperand && op === ">>>" && constLike(e.l) && isConstTree(e.r);
+          const src = shr ? e.l : isConstTree(e) || constShift(e) ? (isConstTree(e) ? e : e.l) : null;
+          const radix = !!src && (shr ? valueHasRadix(src) || (isJoinTree(src) && joinHasRadix(src)) : treeHas(src, "radix"));
+          // A join is no constant tree, so its 64-bit value is the float's here, as a tree's is.
+          if (x.name === "f64" && radix && shr && !isConstTree(src!)) {
+            const v = this.binary(e, env, I64_TY);
+            if (typeof v === "bigint") return new Flt(intAtFloat(v, Number(v), "f64"), 64);
+            return v;
+          }
+          if (x.name === "f64" && radix) exp = I64_TY;
+          else if (shr && isConstTree(src!)) {
+            const lv = this.eval(src!, env, null);
+            exp = lv instanceof Lit && lv.i !== null && lv.i < 0n ? (litHolds(lv, "i32") ? I32_TY : I64_TY) : null;
+          } else exp = null;
+        }
       } catch { exp = null; }
     }
     // E6.2: a constant shift count is non-negative and below the operand's width; 32 to 63 widen
@@ -4285,7 +4339,7 @@ export class Interp {
         const k = this.eval(t.i, env, null);
         const key = keyOf(k);
         const old = o.m.get(key);
-        const kk = old ? old[0] : litDefault1(this.atElem(o, k, undefined, true));
+        const kk = old ? old[0] : storedKey(litDefault1(this.atElem(o, k, undefined, true)));
         const vv = this.atElem(o, v instanceof Lit && this.numUnionSlot(o) ? v : old ? adopt(old[1], v) : this.settleOne(o, this.pinLit(o, v)));
         this.wrote(o, new KV(kk, vv) as unknown as Val);
         o.m.set(key, [kk, vv]);
@@ -4583,7 +4637,7 @@ export class Interp {
         case "set": {
           const key = keyOf(a[0]);
           const old = o.m.get(key);
-          const k = old ? old[0] : litDefault1(this.atElem(o, a[0], undefined, true)), v = this.atElem(o, this.settleOne(o, this.pinLit(o, a[1])));
+          const k = old ? old[0] : storedKey(litDefault1(this.atElem(o, a[0], undefined, true))), v = this.atElem(o, this.settleOne(o, this.pinLit(o, a[1])));
           this.wrote(o, new KV(k, v) as unknown as Val);
           o.m.set(key, [k, v]);
           return VOID;
@@ -4601,7 +4655,7 @@ export class Interp {
         case "add": {
           const x = this.atElem(o, this.pinLit(o, a[0])), v = x instanceof Lit ? litDefault(x) : x;
           this.wrote(o, v);
-          o.m.set(keyOf(v), v);
+          if (!o.m.has(keyOf(v))) o.m.set(keyOf(v), storedKey(v));
           return VOID;
         }
         case "has": return o.m.has(keyOf(a[0]));
@@ -4663,11 +4717,16 @@ export class Interp {
   }
 
   // E8.4: under `as%` to an integer target, a literal tree with an operator is
-  // computed on exact values within the i64 envelope, and `>>>` shifts the operand's
+  // computed on exact values and wrapped once by the cast (T2.3), and `>>>` shifts the operand's
   // carrier-width pattern and yields that width's unsigned value. Null where `e` is no such tree.
   wrapTree(e: Expr, env: Env, carrier: bigint): bigint | null {
+    // A read of a literal `const` is the tree written there (E9.1).
+    const held = (x: Expr): Expr | null =>
+      x.k === "id" ? (env.lookup(x.name)?.tree ?? constInits.get(x.name) ?? null) : null;
     const ops = (x: Expr): number => {
       if (x.k === "int") return 0;
+      const h = held(x);
+      if (h) return ops(h);
       if (x.k === "un") return x.op === "-" || x.op === "~" ? ops(x.e) : -1;
       if (x.k === "bin") {
         if (!["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", ">>>"].includes(x.op)) return -1;
@@ -4699,9 +4758,10 @@ export class Interp {
     const big = (v: Val): bigint | null =>
       v instanceof Lit ? v.i : typeof v === "number" ? BigInt(v) : typeof v === "bigint" ? v : null;
     const at = (x: Expr): bigint => {
-      const w = (v: bigint) => BigInt.asIntN(64, v);
       if (x.k === "int") return x.v;
-      if (x.k === "un") return x.op === "-" ? w(-at(x.e)) : w(-at(x.e) - 1n);
+      const h = held(x);
+      if (h) return at(h);
+      if (x.k === "un") return x.op === "-" ? -at(x.e) : -at(x.e) - 1n;
       if (x.k === "if") {
         const c = this.eval(x.c, env, null);
         const b = c === true ? x.t : x.f!;
@@ -4721,16 +4781,16 @@ export class Interp {
       if (x.k !== "bin") throw new Unsupported("spec gap: wrapTree leaf");
       const p = at(x.l), q = at(x.r);
       switch (x.op) {
-        case "+": return w(p + q);
-        case "-": return w(p - q);
-        case "*": return w(p * q);
-        case "/": if (q === 0n) throw new Trap("integer divide by zero"); return w(p / q);
-        case "%": if (q === 0n) throw new Trap("integer divide by zero"); return w(p % q);
-        case "&": return w(p & q);
-        case "|": return w(p | q);
-        case "^": return w(p ^ q);
-        case "<<": return w(p << q);
-        case ">>": return w(p >> q);
+        case "+": return p + q;
+        case "-": return p - q;
+        case "*": return p * q;
+        case "/": if (q === 0n) throw new Trap("integer divide by zero"); return p / q;
+        case "%": if (q === 0n) throw new Trap("integer divide by zero"); return p % q;
+        case "&": return p & q;
+        case "|": return p | q;
+        case "^": return p ^ q;
+        case "<<": return p << q;
+        case ">>": return p >> q;
         default: return BigInt.asUintN(Number(carrier), p) >> (q & (carrier - 1n));
       }
     };
@@ -4754,7 +4814,12 @@ export class Interp {
     // `as%` to any integer target applies to a radix tree's exact value, computed at i64 (D16494).
     const wrapExact = e.mode === "as%" && e.ty.k === "name" && ["i32", "u8"].includes(e.ty.name) &&
       isConstTree(e.e) && treeHas(e.e, "radix");
-    let v = this.eval(e.e, env, wrapExact ? I64_TY : wide && ((isConstTree(e.e) && treeHas(e.e, "radix")) || (!isConstTree(e.e) && constLike(e.e))) ? e.ty : null);
+    // E8.1: the operand is read at the cast's width, a `>>>` in it included.
+    const was = castOperand;
+    castOperand = true;
+    let v: Val;
+    try { v = this.eval(e.e, env, wrapExact ? I64_TY : wide && ((isConstTree(e.e) && treeHas(e.e, "radix")) || (!isConstTree(e.e) && constLike(e.e))) ? e.ty : null); }
+    finally { castOperand = was; }
     const t = this.resolve(e.ty, env);
     if (t.k !== "name" || !NUMERIC.has(t.name) || (typeof v !== "boolean" && !(v instanceof Lit) && !numKind(v))) {
       // E8.6: a cast whose operand is a union selects a member.

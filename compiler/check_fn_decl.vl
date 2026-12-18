@@ -1,6 +1,7 @@
 // A function declaration: its parameters and their defaults, the solve for un-annotated
 // parameters, its body and its return.
 
+import { ioNoteFunction } from "./check_init_order"
 import { valueJoinRetFold } from "./check_value_join"
 import { monoRecheckDepth } from "./check_list_union"
 import { selfDeclTy } from "./check_callee"
@@ -762,6 +763,7 @@ function checkFuncDeclNodeReal(n: FuncDecl, fnIx: i32) {
   // not at the declaration site, so a nested function capturing an outer still-unassigned
   // `let x` must not be flagged (the call may happen after `x` is written). The body checks in
   // its own frame, against an empty live set; `daLeaveFrame` restores the enclosing path.
+  ioNoteFunction(fnIx)
   const daSavedUnassigned = daEnterFrame()
   const savedFrame = fnDeclEnterBodyFrame(n, fnIx, ret, bareRetVoid)
   fnDeclDeclareParams(n, fnIx, params, paramTys, paramCollapsed, ret)
@@ -1804,6 +1806,7 @@ function fnDeclCheckBody(
             stmts[s],
             stTy,
             if inferring { -1 } else { ret },
+            if inferring { inferObserved } else { -1 },
             ruleTok,
           )
         }
@@ -2143,11 +2146,18 @@ function lamLitResultIn(t: i32, path: i32[]): boolean {
   }
 }
 
-// A block body's last statement: a value expression where the function returns a value is
-// refused, `null`-admitting included, since falling off would return `null` in its place; so is
-// a lambda's where its expected type wants a value. A pure one where none is wanted warns. Both
-// take a `--fix` that writes `return` before it.
-function blockTailRefuse(fnIx: i32, tl: i32, stTy: i32, ret: i32, tok: i32) {
+// A block body's value tail is refused where a value is wanted: by the return type (`null`
+// included, which falling off would return), a lambda's expected type, or a value an
+// unannotated body's `return`s observed (`obs`). Else a pure tail warns. Both take a `--fix`
+// that writes `return` before it.
+function blockTailRefuse(
+  fnIx: i32,
+  tl: i32,
+  stTy: i32,
+  ret: i32,
+  obs: i32,
+  tok: i32,
+) {
   if !blockTailIsValue(tl) || stmtAlwaysExits(tl) { return 0 }
   // A lone `{ name }` that a one-field record result wants is named by the record note instead.
   if isTailBlockIf(tl) && braceNameNote(tailBlockIfInner(tl), ret) != "" {
@@ -2167,6 +2177,11 @@ function blockTailRefuse(fnIx: i32, tl: i32, stTy: i32, ret: i32, tok: i32) {
     && (valueRet(cbExpectedRetFor(fnIx)) || cbWantsValue(fnIx))
   ) {
     msg = "this lambda is expected to return a value, but a block body returns one only through `return`: write `return` before its last expression"
+  } else if valueRet(obs) && valueRet(stTy) && tailGivesValue(tl) {
+    msg = fnWhoOf(fnIx, "`")
+      + " returns "
+      + tyToStr(obs)
+      + " through `return`, so this value would be discarded: write `return` before its last expression"
   }
   if msg != "" {
     if at >= 0 && at < tokStreamLen() {
@@ -2235,6 +2250,25 @@ function tailIsPure(t: i32): boolean {
     || n is ArrayLit
     || n is Unary
     || n is BinExpr && n.binOp != "="
+}
+
+// Whether tail `t` leaves a value, not an assignment: an `if` or `match` when an arm that falls
+// through does.
+function tailGivesValue(t: i32): boolean {
+  const n = nodeAt(parenPeelIx(t))
+  if n is IfStmt || n is MatchExpr {
+    const leaves: i32[] = []
+    tailValueLeaves(t, leaves)
+    for lf in leaves {
+      if !stmtAlwaysExits(lf)
+        && parenPeelIx(lf) != parenPeelIx(t)
+        && tailGivesValue(lf) {
+        return true
+      }
+    }
+    return false
+  }
+  return !(n is BinExpr && n.binOp == "=")
 }
 
 // Whether `t` is an `if` or `match` whose every arm that yields a value yields a pure one, so a
