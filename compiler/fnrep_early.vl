@@ -11,6 +11,7 @@ import {
   FuncDecl,
   Ident,
   Index,
+  IsExpr,
   LetDecl,
   Member,
   Node,
@@ -884,6 +885,26 @@ function earlyHoldsFn(x: i32, k: i32): boolean {
   return false
 }
 
+// Whether value `v` is a join: an `if` or `match` value, or a coalesce.
+function earlyIsJoin(v: i32): boolean {
+  const vn = nodeAt(v)
+  return nodeIsValueJoin(v) || (vn is BinExpr && vn.binOp == "??")
+}
+
+// The values join `v` takes: an `if` or `match` value's arms, a coalesce's operands but a null
+// literal, whose value is no function.
+function earlyJoinArms(v: i32): i32[] {
+  const vn = nodeAt(v)
+  const out: i32[] = []
+  if vn is BinExpr {
+    out.push(vn.binLeft)
+    if !(nodeAt(parenPeelIx(vn.binRight)) is NullLit) { out.push(vn.binRight) }
+    return out
+  }
+  for a in valueJoinArmValues(v) { out.push(a) }
+  return out
+}
+
 // The places value `v` in frame `k` is: a call's reached results where each holds functions, a
 // join's arms', a function-holding parameter or local's, or a slot's; none for any other value.
 function earlyValuePlaces(v0: i32, k: i32): i32[] {
@@ -891,8 +912,8 @@ function earlyValuePlaces(v0: i32, k: i32): i32[] {
   const v = if v0 >= 0 { parenPeelIx(v0) } else { -1 }
   const vn = if v >= 0 && v < P.nodes.length { nodeAt(v) } else { null }
   if vn == null || vn is FuncDecl { return out }
-  if nodeIsValueJoin(v) {
-    for arm in valueJoinArmValues(v) {
+  if earlyIsJoin(v) {
+    for arm in earlyJoinArms(v) {
       for p in earlyValuePlaces(arm, k) {
         if !i32ListHas(out, p) { out.push(p) }
       }
@@ -1009,7 +1030,12 @@ function earlyFrame(
     if xn is LetDecl && xn.letInit >= 0 && earlyHoldsFn(x, k) {
       earlyMove(earlyP(earlyLocal(k, x)), xn.letInit, params, k)
     }
-    // An identity or null test reads a value where it is: two places compared hold one storage.
+    // A type test reads a value where it is, at any storage: a use, not a move, unless captured.
+    if xn is IsExpr {
+      const o = parenPeelIx(xn.isObj)
+      feMoved[o] = !(nodeAt(o) is Ident && earlyCaptured(identDeclOf(o)))
+    }
+    // An identity compare reads both operands at one storage: each moves into the other's places.
     if xn is BinExpr
       && (xn.binOp == "=="
         || xn.binOp == "!="
@@ -1017,16 +1043,17 @@ function earlyFrame(
         || xn.binOp == "!==") {
       const l = parenPeelIx(xn.binLeft)
       const r = parenPeelIx(xn.binRight)
-      const lps = earlyPlacesOf(l, params, k)
-      const rps = earlyPlacesOf(r, params, k)
-      if lps.length > 0 && (rps.length > 0 || nodeAt(r) is NullLit) {
-        feMoved[l] = true
+      if earlyPlacesOf(l, params, k).length > 0 { feMoved[l] = true }
+      if earlyPlacesOf(r, params, k).length > 0 { feMoved[r] = true }
+      if !(nodeAt(r) is NullLit) {
+        for lp in earlyPlacesOf(l, params, k) {
+          earlyMove(earlyP(lp), r, params, k)
+        }
       }
-      if rps.length > 0 && (lps.length > 0 || nodeAt(l) is NullLit) {
-        feMoved[r] = true
-      }
-      for lp in lps {
-        for rp in rps { earlyJoin(earlyP(lp), earlyP(rp)) }
+      if !(nodeAt(l) is NullLit) {
+        for rp in earlyPlacesOf(r, params, k) {
+          earlyMove(earlyP(rp), l, params, k)
+        }
       }
     }
     // A write to a parameter or local holding a function moves the value into its place.
@@ -1311,8 +1338,8 @@ function earlyMove(pk: i32, v0: i32, params: i32[], k: i32) {
     feNoSetIn.push({ p: pk, m: if named { vd } else { v } })
   }
   if vn is FuncDecl { return 0 }
-  if nodeIsValueJoin(v) {
-    for arm in valueJoinArmValues(v) { earlyMove(pk, arm, params, k) }
+  if earlyIsJoin(v) {
+    for arm in earlyJoinArms(v) { earlyMove(pk, arm, params, k) }
     return 0
   }
   // A captured local read here escapes where it is read, so its read stays unmoved.
