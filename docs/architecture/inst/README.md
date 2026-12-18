@@ -1169,10 +1169,9 @@ template's type is not every instance's (legacy below), beside its co-producer
   literals) is read at the arm of its delivered type that fits it ahead of its template type,
   because the check closes the template at one call's pin (`compiler/emit_elab.vl:elabTplTyAtIn`).
   Removed when such a literal, and a list or record holding only such literals, takes a per-call
-  copy as an allocation does.
-  `compiler/emit_elab.vl:elabArgTyAt` (through `elabLitArg` and `elabArgInner`) and
-  `litOpenListTyAt`'s holder step answer the same fact for a list nested in a literal argument;
-  both are deleted when the delivered read covers every literal argument.
+  copy as an allocation does. A literal argument's own instance type is that delivered read
+  (`compiler/inst_delivered.vl:instDeliveredAt`), at the parameter it binds: for a method call,
+  the one after `self`.
 - A literal's stamp and the row the record solve notes a call built at (`callBuiltRowOf`) are
   read under the instance's key (`compiler/inst_built_row.vl`: `instStampAt`,
   `instKeyBuiltRowOf`). The record solve reads each hop's allocations through that call's row
