@@ -34,6 +34,7 @@ import {
   OptMember,
   P,
   Param,
+  RecPat,
   SHAPE_FIELD,
   SHAPE_FINISH,
   SHAPE_INFER,
@@ -136,6 +137,7 @@ import {
   stmtBraceNodes,
   stmtBraceTails,
   synArithRoots,
+  synAt,
   synPush,
   synRecs,
   synSlot,
@@ -2916,8 +2918,6 @@ export function parseExpr() {
 // ── statements ───────────────────────────────────────────────────────────────
 
 // `("let" | "const") IDENT (":" type)? ("=" expr)?`
-// The bindings a record pattern generated, waiting to follow the statement that holds it.
-let patPending: i32[] = []
 // The bindings a `for` pattern generated, waiting to open the loop's body.
 let patBodyHead: i32[] = []
 let patSerial = 0
@@ -2997,7 +2997,8 @@ function patBindings(kw: string, temp: string, pp: PatParse): i32[] {
   return out
 }
 
-// `const { a, b: n }[: T] = e`: the temporary `const` holding `e`, its bindings queued to follow.
+// `const { a, b: n }[: T] = e`, kept as written; `lowerSyntax` gives the temporary `const` holding
+// `e` and the bindings after it. Each binding's slot is reserved here, where it is anchored.
 function parseLetPattern(kw: string, p0: i32): i32 {
   const pp = parsePatternFields()
   let ty = -1
@@ -3011,11 +3012,28 @@ function parseLetPattern(kw: string, p0: i32): i32 {
     )
   }
   const temp = patTempName(pp)
-  const ix = mkLet("const", temp, ty, init, p0)
-  patKw[ix] = kw
-  patFields[ix] = pp.fields
-  patNames[ix] = pp.names
-  for b in patBindings(kw, temp, pp) { patPending.push(b) }
+  const ats: i32[] = []
+  for tk in pp.toks { ats.push(tokStart(tk)) }
+  const rec: RecPat = {
+    rpKw: kw,
+    rpTemp: temp,
+    rpFields: pp.fields,
+    rpNames: pp.names,
+    rpAt: ats,
+    rpTy: ty,
+    rpInit: init,
+    pos: p0,
+  }
+  const ix = synPush(rec, p0)
+  let i = 0
+  while i < ats.length {
+    synSlot(ats[i])
+    synSlot(ats[i])
+    const li = synSlot(ats[i])
+    mkDeclNameTok(li, pp.toks[i])
+    patGenerated[li] = true
+    i = i + 1
+  }
   return ix
 }
 
@@ -3027,14 +3045,6 @@ function patListRefusal() {
       at: P.pos,
     },
   )
-}
-
-// `stmts` with `s` and then every binding a pattern in `s` generated.
-function pushStmt(stmts: i32[], s: i32) {
-  stmts.push(s)
-  for b in patPending { stmts.push(b) }
-  patPending = []
-  return 0
 }
 
 function parseLet() {
@@ -4545,7 +4555,7 @@ function oneStmtBlock(): i32 {
   patBodyHead = []
   const ps = parseStmt()
   brkValSink = oneSink
-  pushStmt(one, ps)
+  one.push(ps)
   btDepth = btDepth - 1
   btTrimTo(btSaved)
   btBlockFloor = floorSaved
@@ -5552,7 +5562,7 @@ function parseBlock() {
       // every other token opens a statement
       "" | "IDENT" | "LABEL" | "NUMBER" | "STRING" | "CHAR" | "TEMPLATE" | "TEMPLATE_HEAD" | "TEMPLATE_MID" | "TEMPLATE_TAIL" | "ERROR" | "IF" | "IS" | "IMPORT" | "FUNCTION" | "FOR" | "FALSE" | "CONST" | "CONTINUE" | "ELSE" | "EXPORT" | "EXTERN" | "TYPE" | "TRUE" | "RETURN" | "LET" | "WHILE" | "AWAIT" | "BREAK" | "MATCH" | "NULL" | "LPAREN" | "RPAREN" | "LBRACE" | "LBRACK" | "RBRACK" | "COMMA" | "DOT" | "COLON" | "QUESTION" | "TILDE" | "PLUS" | "MINUS" | "STAR" | "SLASH" | "PERCENT" | "CARET" | "EQUAL" | "BANG" | "GT" | "LT" | "PIPE" | "AMPERSAND" | "PLUSPLUS" | "MINUSMINUS" | "PLUSEQ" | "MINUSEQ" | "STAREQ" | "SLASHEQ" | "PERCENTEQ" | "AMPEQ" | "PIPEEQ" | "CARETEQ" | "SHLEQ" | "SHREQ" | "USHREQ" | "SHL" | "AND" | "OR" | "QUESTION_DOT" | "QUESTION_QUESTION" | "EQ" | "NE" | "GE" | "LE" | "SHR" | "USHR" | "ELLIPSIS" => {
         const d0 = P.diags.length
-        pushStmt(stmts, parseStmt())
+        stmts.push(parseStmt())
         expectStmtSep(d0)
       }
     }
@@ -5893,8 +5903,13 @@ export function parseStmt() {
     if peekKind() == "LET" || peekKind() == "CONST" {
       const lx = parseLet()
       // A pattern exports the names it binds, never its temporary.
-      if (patKw[lx] ?? "") == "" { return exportDeclAdd(lx) }
-      for b in patPending { exportDeclAdd(b) }
+      const rp = synAt(lx)
+      if !(rp is RecPat) { return exportDeclAdd(lx) }
+      let bi = 0
+      while bi < rp.rpNames.length {
+        exportDeclAdd(lx + 3 * bi + 3)
+        bi = bi + 1
+      }
       return lx
     }
   }
@@ -6292,7 +6307,7 @@ export function parseProgramFaithful() {
       advance()
     } else if kwUseAt(P.pos) {
       const d0 = P.diags.length
-      pushStmt(stmts, parseStmt())
+      stmts.push(parseStmt())
       expectStmtSep(d0)
       seenCode = true
     } else if k == "IMPORT" {
@@ -6324,7 +6339,7 @@ export function parseProgramFaithful() {
       seenCode = true
     } else {
       const d0 = P.diags.length
-      pushStmt(stmts, parseStmt())
+      stmts.push(parseStmt())
       expectStmtSep(d0)
       seenCode = true
     }
