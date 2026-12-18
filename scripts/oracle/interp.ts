@@ -4747,7 +4747,8 @@ export class Interp {
     // T2.4: a constant operand takes the cast's target as its context, so `0xFFFFFFFF as i64`
     // is 4294967295; one the target cannot hold is a failed cast.
     if (v instanceof Lit && v.radix && v.lone && (k === "f64" || k === "f32")) return radixFloat(v.i!, k === "f64" ? 64 : 32, true);
-    if (v instanceof Lit && v.radix && !v.lone && k === "f32") return new Flt(Math.fround(Number(wrap64(v64(v)))), 32);
+    // T2.3: a radix tree under a float cast is a float context: its exact value, rounded once.
+    if (v instanceof Lit && v.radix && !v.lone && v.i !== null && (k === "f64" || k === "f32")) { const x = radixValue(v); return k === "f64" ? new Flt(Number(x), 64) : new Flt(bigToF32(x), 32); }
     // a radix tree as wide as i64 (a pattern over 32 bits, or a decimal leaf outside i32) is read
     // at i64 before an integer cast checks its range
     if (v instanceof Lit && v.radix && (v.radix === 64 || v.wideDec) && k !== "f64" && k !== "f32" && e.mode !== "as%") v = litTo(v, "i64");

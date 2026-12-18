@@ -81,6 +81,8 @@ from the folded literal's text, so no second rounding happens in codegen.
   the literal of its value, its leaves read as values under `cexAtRadixValue`, exactly, and adopted
   at `radixFloatAt`'s float or `i64`, then admitted by `cexDeliver`, through `litTreeDeliverFn`, as a
   decimal literal is, at every position that delivers it);
+  `compiler/check_num_adopt.vl:litTreeFoldCast` (the same fold under `as f32` or `as f64`, whose
+  literal the cast rounds once, unadmitted);
   `compiler/check_num_lits.vl:numIntMemberIn` (whether a union is a float context for an integer
   literal, which `radixFloatMember` and `writeMemberTy`'s float landing both read).
 - **Readers** (consume it): the assignability and call checks through
@@ -149,8 +151,7 @@ paths below still round a tree at the wrong width, and one store does not join t
   from `writeMemberTy`.
 - An operator peer (`litTreeAdoptPeer`) computes a radix tree beside a float operand and
   converts it without `litTreeAdoptDst`'s fold and admission, so a value the float does not hold
-  is rounded rather than refused. `as f32` and `as f64` are not float contexts to
-  `litTreeAdoptDst`, so a radix tree under them computes at 32 or 64 bits and wraps.
+  is rounded rather than refused.
 - Two producers type a join of literal tails at a float: the decimal path (`numLitAdoptDeep`)
   and `compiler/check_fit_rules.vl:radixLitAdoptTails`, needed because the seam runs
   `numLitAdoptDeep` before `litTreeAdoptDst` folds a value-context radix tree. The step is to

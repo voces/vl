@@ -621,8 +621,7 @@ A literal tree under `as% T` (literals, radix literals included, joined by opera
 of literals) is computed exactly, as a value-context constant is ([E9.1](#e9-1)), and `as% T` wraps that
 exact value. `>>>` is the exception: it acts at the carrier width of `T`
 (`i32` for `i32`, `u8`, `i8`, `u16` and `i16`; `i64` for `i64`) on the operand's two's-complement
-pattern at that width, and its result continues exactly. Exact means within the 64-bit range
-the tree computes in. The door is one-way: computing at 32 bits again would change
+pattern at that width, and its result continues exactly. The door is one-way: computing at 32 bits again would change
 `(0xFFFFFFFF / 2) as% i32` below.
 
 ```vl
@@ -642,6 +641,9 @@ print(((if t { -1 } else { 0xFFFFFFFF }) >>> 9) as% i32) // prints 8388607
 > first would make the answer depend on the operator. `>>>` has no exact value, so it takes the
 > one width the target names; reading it at the widest literal of the tree would let a literal in
 > an untaken branch change the value of the taken one.
+
+> Status: a radix tree under `as%` computes at 64 bits before it wraps, so
+> `((0x7FFFFFFFFFFFFFFF + 1) / 2) as% i64` prints -4611686018427387904 (D19932).
 
 <a id="e8-5"></a>**E8.5** A `boolean` converts to a number only through `as`: `true` is 1 and `false` is 0.
 This cannot fail. A number does not convert to a `boolean`, so write the comparison you
