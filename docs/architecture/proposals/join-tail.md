@@ -44,7 +44,11 @@ is recorded once per join, at that join's own type, and is read through the chai
 deliver the leaf. No leaf keeps its own copy of a fact a join recorded.
 
 - **`joinTail(j)`**: `j`'s direct tail, computed when `j` is first walked and ungated: its leaves,
-  its inner joins (`if`, `match`) and its `else if` links, through blocks and parens. The links
+  its inner joins (`if`, `match`) and its `else if` links, through blocks and parens. An arm whose
+  value always exits (`stmtAlwaysExits`: a `return`, a `break` or `continue`, a never-returning
+  call, `refuse`) yields no entry, as a block tail after an exiting statement yields none: no value
+  leaves the join through it, and a reader asking what values the join holds, or whether all of
+  them are literals, never reads it; a join whose arms all exit has no leaves. The links
   between a leaf and its joins are structural; no gate decides them. The other links a value passes
   through, a loop's `break` values (`lpExitsOf`), a `??` left operand that folds to the left
   (`coalFoldsToLeft`) and an optional read's parts (`optReadParts`), are not in `joinTail`: `jtLink`
