@@ -975,15 +975,18 @@ storage type, [§T1.3](types.md#t1-3)), `boolean`, `string`, a record, a list, a
 each part is itself a key type. A record with a function field is not a key, since `==` refuses
 it ([§T8.4](functions.md#t8-4)); nor are `void`, `never` and `v128`. Keys compare by the key relation: a float key
 (`f32` or `f64`) compares by SameValueZero, so every NaN is one key and `-0.0` finds `0.0`'s entry.
-Every other key compares as `==` does, and a composite key (a record, a list, a map, a set or
-`T | null`) compares component by component by the key relation. A key mutated after insertion is
-lost.
+A float key is stored canonical: `-0.0` as `0.0`, every NaN as one NaN, so `keys()` does not depend
+on which spelling was inserted first. A float nested in a composite key keeps the spelling of the
+key first inserted; equality is SameValueZero either way. Every other key compares as `==` does,
+and a composite key (a record, a list, a map, a set or `T | null`) compares component by component
+by the key relation. A key mutated after insertion is lost.
 
 ```vl
 const m = Map<f64, i32>()
 m.set(0.0, 1)
 m.set(-0.0, 2)
 print(m.length) // prints 1
+for k in m.keys() { print(1.0 / k) } // prints Infinity: the key is stored as 0.0
 ```
 
 ```vl
@@ -1007,7 +1010,10 @@ const m = Map<u8, i32>() // refused: `u8` is a storage type, not a value type
 > notion of equality; a key mutated after insertion is lost rather than re-hashed, as in Java.
 > Float keys compare by SameValueZero, as a JS `Map` does: JSON numbers are `f64`, so a document's
 > id can key a map, while `===` would make a NaN key unreachable and `Object.is` would split `0`
-> from `-0`.
+> from `-0`. A float key is stored canonical, as a JS `Map` stores `-0` as `+0`, so a map's keys
+> do not depend on insertion order. A float inside a composite key is not, because a key is the
+> caller's own value: canonicalising it would copy every such key on insertion, a cost the case
+> does not repay, so only its spelling, never its equality, depends on which key came first.
 
 <a id="t7-4"></a>**T7.4** `.length` is an `i32`: a list's element count, a map's entry count, and a set's
 member count. Writing an existing key or adding an existing member does not change it.
