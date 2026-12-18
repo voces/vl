@@ -173,6 +173,12 @@ the view only where no other handle holds the source (`deliveryFresh`); the scal
 settle steps and the nested check each evaluate that predicate, and the root's write state, again
 ([T6.2](../../spec/records.md#t6-2), [E3.4](../../spec/expressions.md#e3-4)).
 
+A scalar view's `back` is a snapshot of `src` that whole reads (a walk, `join`) read; element and
+length reads read `src`. `__sv_sync_d__` refills it before each whole read, except for a view of
+a source nothing changes (`sourceSettled`, recorded in `copySafeAt` as 2): its snapshot is taken
+once and marked by capacity -3, and with no other view of that destination `sync` is the identity.
+So a snapshot is stale only where no handle can write its source.
+
 ## Entry points
 
 - `compiler/check_ty_rep.vl:mapKeyKindOfTy`: the key kind that picks a map's struct and probe.
@@ -182,6 +188,7 @@ settle steps and the nested check each evaluate that predicate, and the root's w
 - `compiler/ir_helper.vl:irListGrowFnCode`: the grow helper a full `push` calls.
 - `compiler/ir_helper.vl:irListCopyFnCode`: the checked block copy a copy loop's prologue calls.
 - `compiler/check_fit_rules.vl:deliveryFresh`: whether a delivery may copy instead of viewing.
+- `compiler/check_fit_rules.vl:sourceSettled`: whether a view's snapshot can be taken once.
 - `compiler/ir_helper.vl:irViewRootFnCode`: the list a view of any family reads through.
 - `compiler/emit_state.vl:mapDeleteMerge`: switches the delete family on for the whole program.
 - `compiler/emit_plan_map.vl:mapShapeAt`: the shape a map operation reads, by its operand's type.
@@ -229,6 +236,11 @@ and legacy writers still emit part of the map walk.
   loop body, or a function called again), and each run copies, so two views of one source compare
   unequal by `===`; removed when freshness also requires the delivery to run at most once per
   binding.
+
+- Whether a scalar view of a destination can go stale (`svLiveDst`) is set where the emitter
+  makes a maker call, so a maker first met in a body placed after the sync helpers (a thunk or a
+  tail helper) is refused rather than read stale; removed when liveness is read from the rendered
+  calls.
 
 - The view-or-copy decision is evaluated again by each reader (`scalarViewPairsSettled` at emit,
   `refListViewsSettle` at the end of the check, `nestedCopyFresh` during it, and the emitter's own
