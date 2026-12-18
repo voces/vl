@@ -136,6 +136,27 @@ Owners and parkings are a coordinator ruling (2026-12-04).
 
 ## Backlogged: ruled, waiting to be built
 
+- **Flat types structural by default** (owner, 2026-12-18). A flat type is structural over its
+  ordered fields like a record, and `new` makes it nominal. A lane writes the T4.8 rule and
+  spec-reviewer passes it before the compiler change. Low priority.
+- **wasmtime fixes, prototyped here first** (owner, 2026-12-18). Before anything is filed
+  upstream: test whether non-null parameter types remove the array-parameter read cost; build
+  wasmtime from source and loosen the precompiled-module heap-size check if codegen does
+  not read it; prototype decommitting free GC pages and measure self-compile peak. An upstream
+  issue or PR goes to the owner first.
+- **An LLM-facing VL skill** (coordinator, 2026-12-18). An Agent Skills `SKILL.md` for writing VL:
+  the edit-check loop, token guidance, and an error reference laid out as seen / cause / write,
+  searchable by a message's plain words. Diagnostics print a pasteable fix where one exists.
+- **`--notes`** (coordinator, 2026-12-18). Names each function the IR path declined or an
+  optimiser pass gave up on, so a silent fallback is visible to a user.
+- **`vl check --only <name>`** (coordinator, 2026-12-18). Checks the named declarations and what
+  they reach, over the lazy check's demand; after mod-check 2.
+
+- **Equal-body sharing** (coordinator, 2026-12-18; after INST's substitution lands). Per-type
+  copies that differ only in the types they name lower to one body. A stress program with 64
+  types emits 1,283 functions, at most 87 of them distinct; real programs copy little, so this
+  is a compile-time and size win for generic-heavy code, not a hot path.
+
 - **Narrowing that survives indirect writes** (owner ruling 2026-11-18). An `is K[]`
   narrowing ends at any write the checker cannot rule out, including writes through aliases and
   callees it cannot see into. Tracking indirect writes precisely (alias and effect summaries) keeps
