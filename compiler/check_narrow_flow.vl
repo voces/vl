@@ -3,6 +3,7 @@ import { tyLitWidthFace, valueTailLeaves } from "./check_num_adopt"
 import {
   MW_APPENDS,
   methodWriteKind,
+  methodWrites,
   methodWritesHeldCell,
 } from "./write_sites"
 import { explainMismatch, mismatchErrAt } from "./check_mismatch"
@@ -477,6 +478,10 @@ import {
   narClobTys,
   narClobTysPush,
   narCompactIf,
+  narCopyArmFor,
+  narCopyNote,
+  narCopyRootHeld,
+  narFitCopyArmOf,
   narFitNameOf,
   narFitRetire,
   narFitSlot,
@@ -492,6 +497,7 @@ import {
   narWriteStorage,
   narrowedPathIx,
   narrowedPathTyRaw,
+  nfCopyNextSet,
   nfNames,
   nfNamesPop,
   nfNamesPush,
@@ -611,6 +617,7 @@ import {
   deadArmNote,
   deadRestNote,
   deferredDefaultAts,
+  jwSiteArmOf,
   neverIsRefusedNow,
   neverIsSeenNote,
   openKeyReadIx,
@@ -2780,6 +2787,102 @@ function callInvalidatesNarrowedPath(callIx: i32, p: i32) {
   return false
 }
 
+// Whether `cn` is a writing method on the place copy entry `slot` (key `key`) lies under: a deep
+// JSON test's arm reads a copy, so the write lands on the original the copy does not track.
+function copyMethodWrites(cn: Call, key: string, slot: i32): boolean {
+  if slot < 0 || narFitCopyArmOf(slot) < 0 || cn.callFn < 0 { return false }
+  const cf = nodeAt(cn.callFn)
+  if !(cf is Member) || !methodWrites(cf.memProp) { return false }
+  const rk = placeKeyOf(cf.memObj)
+  return rk != ""
+    && (keyHasPrefix(key, rk + "[") || keyHasPrefix(key, rk + "."))
+}
+
+// Whether call `cn` may write the tree under copy fact `slot`'s root: a callee handed it may write
+// anything below it (write shapes name cells by kind), and any other callee may hold an alias.
+function copyCallWrites(
+  cn: Call,
+  callIx: i32,
+  declIx: i32,
+  key: string,
+  slot: i32,
+): boolean {
+  if slot < 0 || declIx == -2 { return false }
+  const root = placeRootOf(key)
+  if narFitCopyArmOf(slot) < 0 && !narCopyRootHeld(root) { return false }
+  let handed = false
+  for a in cn.callArgs {
+    if copyArgRoot(a) == root { handed = true }
+  }
+  if cn.callFn >= 0 {
+    const cf = nodeAt(cn.callFn)
+    if cf is Member && copyArgRoot(cf.memObj) == root { handed = true }
+  }
+  const args = callArgPlaces(cn, callIx)
+  // A callee not handed the tree may still reach it through a global or captured alias.
+  if !handed { return callMayWriteAny(callIx) }
+  if declIx >= 0 { return weSetWrites(declWriteShapes(declIx, args)) }
+  if declIx != -1 { return true }
+  const ts = callFnValueDecls(cn)
+  if ts.length == 0 { return true }
+  for t in ts {
+    if weSetWrites(declWriteShapes(t, args)) { return true }
+  }
+  return false
+}
+
+// `copyCallWrites` for call `callIx` and the fact at `slot`, a bare name's included: a callee
+// may write the tree a `const` binding's copy is read from.
+export function copyCallHits(callIx: i32, slot: i32): boolean {
+  const cn = nodeAt(callIx)
+  if !(cn is Call) || slot < 0 || slot >= npKeys.length { return false }
+  return copyCallWrites(
+    cn,
+    callIx,
+    callDeclFnIx(cn, callIx),
+    npKeys[slot],
+    slot,
+  )
+}
+
+// The name a subscript, field or parenthesised read at `ix` is rooted at, or "".
+function copyArgRoot(ix: i32): string {
+  let cur = ix
+  while cur >= 0 {
+    const n = nodeAt(cur)
+    if n is Ident { return n.identName }
+    cur = match n {
+      Index => n.idxArr
+      Member => n.memObj
+      Paren => n.parInner
+      // No other node reads through a receiver.
+      NumLit | StrLit | CharLit | BoolLit | NullLit | Unary | BinExpr | Call | OptMember | AsExpr | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | IsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => -1
+    }
+  }
+  return ""
+}
+
+// Whether the call at `callIx` may write anything, through an argument or otherwise.
+export function callMayWriteAny(callIx: i32): boolean {
+  const cn = nodeAt(callIx)
+  if !(cn is Call) { return true }
+  const declIx = callDeclFnIx(cn, callIx)
+  if declIx == -2 { return weSetWrites(callWriteShapes(cn, callIx)) }
+  const args = callArgPlaces(cn, callIx)
+  if declIx >= 0 { return weSetWrites(declWriteShapes(declIx, args)) }
+  if declIx != -1 { return true }
+  const ts = callFnValueDecls(cn)
+  if ts.length == 0 { return true }
+  for t in ts {
+    if weSetWrites(declWriteShapes(t, args)) { return true }
+  }
+  return false
+}
+
+function weSetWrites(w: WeSet): boolean {
+  return w.opaque || w.at || w.parts.length > 0
+}
+
 function callInvalidatesReal(cn: Call, callIx: i32, p: i32) {
   const key = placeText(p)
   const declIx = callDeclFnIx(cn, callIx)
@@ -2806,6 +2909,8 @@ function callInvalidatesReal(cn: Call, callIx: i32, p: i32) {
       }
     }
   }
+  if copyMethodWrites(cn, key, narrowedPathIx(p)) { return true }
+  if copyCallWrites(cn, callIx, declIx, key, narrowedPathIx(p)) { return true }
   if declIx == -2 && pushKeepsElemOnly(cn, p) { return false }
   // An intrinsic writes only through its own effect on a receiver that may alias the path, and
   // through the function values it is handed and may run.
@@ -3109,14 +3214,18 @@ function retireAliasedNarrowings(
     }
     const own = tgtPlace >= 0
       && (npPlace[i] == tgtPlace || placeBelow(npPlace[i], tgtPlace))
-    const fam = placeBelowCell(npPlace[i], family)
+    // A deep JSON test's arm is a copy, which no write reaches, so no stored value keeps it, and
+    // a store into the tested place itself reaches the original instead.
+    const copy = narFitCopyArmOf(i) >= 0
+    const fam = !copy && placeBelowCell(npPlace[i], family)
     // A receiver no other place refers to cannot be any object on another binding's path, and a
     // root no other place refers to cannot be the receiver unless the receiver is that binding.
     // Both compare declarations, so an inner declaration of the root's name changes neither (D3307).
     const kDecl = placeDecl(npPlace[i])
     const apart = recvFresh && kDecl != recvSlot
     const skip0 = kDecl != recvSlot && crSoleRefHolds(kDecl)
-    const keeps = elemOnlyStoreKeeps(i, elemDepthOf(tgtIx), asgRhsIx(atIx), rt)
+    const keeps = !copy
+      && elemOnlyStoreKeeps(i, elemDepthOf(tgtIx), asgRhsIx(atIx), rt)
     const hits = !own
       && !fam
       && !apart
@@ -3128,6 +3237,7 @@ function retireAliasedNarrowings(
       rt,
       npPlace[i],
       npTys[i],
+      copy,
     )
     if hits && npInvBy[i] >= 0 && i >= crFnNpBase() {
       // Already retired, typically by a sibling arm's write: the kill still ends this path,
@@ -3194,6 +3304,7 @@ function aliasWriteHitsKey(
   rt: i32,
   p: i32,
   npTy: i32,
+  copy: boolean,
 ): boolean {
   const key = placeText(p)
   const steps = keySteps(key)
@@ -3206,7 +3317,7 @@ function aliasWriteHitsKey(
       && (steps[s][0] != '.' || objTysMayAlias(pres[s], recvTy))
       && !(s == 0 && skip0)
     ) {
-      if s < steps.length - 1 { return true }
+      if s < steps.length - 1 || copy { return true }
       if steps[s] == LIST_EVERY_STEP && shapeStoresWithin(shape, npTy) {
         return false
       }
@@ -4243,10 +4354,20 @@ export function narFitCompanions(p: i32, declTy: i32, nt: i32) {
     nfNamesPop()
   }
   if nt < 0 || declTy < 0 { return 0 }
+  const arm = narCopyArmFor(p, nt)
+  nfCopyNextSet(arm)
   const r = tyAt(nt)
   if r is TyObj { narFitFields(p, declTy, nt, r) }
   else if tyIsHole(declTy) { narFitHoleFace(p, gisTestedTy(nt)) }
+  const mark = nfSlots.length
   narFitElems(p, declTy, nt)
+  // A copy's arm is reached by any write to the tree, so a record pattern over a map arm takes
+  // the arm's every-value entry too.
+  const am = if arm >= 0 { tyAt(arm) } else { tyAt(nt) }
+  if arm >= 0 && nfSlots.length == mark && am is TyMap {
+    narFitEntryAt(p, placeWith(p, LIST_EVERY_STEP), tyValOf(am))
+  }
+  nfCopyNextSet(-1)
   return 0
 }
 
@@ -4265,9 +4386,14 @@ function narFitHoleFace(p: i32, chk: i32) {
 
 // The path entry `p.<field>` at `ft` that ends `p`'s narrowing with a write through it.
 function narFitEntry(p: i32, field: string, ft: i32) {
+  return narFitEntryAt(p, placeWith(p, "." + field), ft)
+}
+
+// The entry at path `key` under `p`, at `ft`.
+function narFitEntryAt(p: i32, key: i32, ft: i32) {
   nfSlotsPush(npKeys.length)
   nfNamesPush(placeText(p))
-  npKeysPush(placeWith(p, "." + field))
+  npKeysPush(key)
   npTysPush(ft)
   npInvByPush(-1)
   npEpochsPush(narFnEpoch)
@@ -4371,6 +4497,8 @@ export function narListDeliveryErr(
   const rows = elemKeyDepth(pfx)
   const slot = elemEverySlotOf(name)
   if slot < 0 || npInvBy[slot] >= 0 { return false }
+  // A copy fact's place is read through the deep walk's copy, which holds the tested type.
+  if narFitCopyArmOf(slot) >= 0 { return false }
   const key = npKeys[slot]
   const leaf = npTys[slot]
   const depth = elemKeyDepth(key) - rows
@@ -4755,7 +4883,7 @@ function crRetireHidden(hs: i32, ud: i32, callIx: i32, loopIx: i32) {
     c = -1
   }
   // The join row names this binding, which only the joins outside the shadow reach.
-  if c >= 0 && st >= 0 { crRetireAt(hs, c, false, false) }
+  if c >= 0 && st >= 0 { crRetireAt(hs, c, false, false, -1) }
   return 0
 }
 
@@ -4814,6 +4942,7 @@ export function crCaptureWiden(fnIx: i32) {
           crCapLossAny = true
         } else if (
           crElemNarrowLive(s, nm)
+          && !crElemCopyEntry(s, nm)
           && !crCallbackKeeps(fnIx, placeBare(s), nm)
         ) {
           crDeclareWidened(s, wide)
@@ -4852,6 +4981,14 @@ export function crCaptureWiden(fnIx: i32) {
     r = r + 1
   }
   return 0
+}
+
+// Whether `name`'s element entry is a deep JSON test's copy entry whose reader `crPathCapRec`
+// records: each call of it is checked against the entry, which every write to the tree ends.
+function crElemCopyEntry(s: i32, name: string): boolean {
+  const p = placeFind(s, name + LIST_EVERY_STEP)
+  const i = narrowedPathIx(p)
+  return narFitCopyArmOf(i) >= 0 && crPathCapRec(p, i)
 }
 
 // Whether the nested function `fnIx` may read a captured narrowing of slot `s` after it stopped
@@ -6598,6 +6735,8 @@ function collectThenNarrowsRaw(condIx: i32, places: i32[], tys: i32[]) {
       }
       if isThenTy >= 0 {
         pushNarrowFact(isPl, isThenTy, places, tys)
+        const copyArm = jwSiteArmOf(condIx)
+        if copyArm >= 0 { narCopyNote(placeOf(isPl), isThenTy, copyArm) }
         // A list-union rewrite's arm reads are typed per arm by its override, not by this test.
         if !inferQuiet && !elabCapLive() && c != IST_LU {
           isTestLiveNote(placeOf(isPl), isThenTy, condIx)
