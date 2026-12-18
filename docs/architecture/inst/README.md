@@ -77,7 +77,9 @@ define an instance.
   callee parameter naming a type variable decides nothing. Where
   nothing at the read binds a variable only the value's result names (no parameter of its type, no
   destination), the read or call is refused with the direct call's sentence
-  (`compiler/check_node_rules.vl:rtpValueRefuse`).
+  (`compiler/check_node_rules.vl:rtpValueRefuse`). One judge decides a generic value handed to a
+  parameter, whatever its spelling (`compiler/check_calls.vl:argFnValueJudge`), under what the
+  destination and the arguments written before it bind.
 - **The parent.** A key of a nested declaration that reads an open encloser's type variables has,
   on its parent chain (`ekParent`), an instance of that encloser, so its free names resolve at it;
   `compiler/emit_elab.vl:elabParentForAt` gives it from the demanding frame's chain. A call
@@ -1488,8 +1490,8 @@ template's type is not every instance's (legacy below), beside its co-producer
   removed by delivering a read at type D its base at the container whose read slot is D, at
   every level.
 - Gap: a callee parameter naming a type variable an earlier argument has already bound is still
-  treated as deciding nothing for the delivery, and judged under the call's bindings so far only
-  by the value judge; removed by one judge reading the call's bindings for every spelling.
+  treated as deciding nothing for the delivery, so a list read handed there is not delivered the
+  bound type; removed by delivering at the parameter under the bindings the judge reads.
 - Gap: a call through a value is judged by its destination only, not held open for its result's
   uses as a declared callee's is (`compiler/check_rtp_hold.vl:rtpHoldOpen` reads the
   declaration); removed by holding open from the callee's type.

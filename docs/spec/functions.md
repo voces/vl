@@ -537,9 +537,10 @@ print(f(1)) // refused: argument 1: expected string, got 1
 A generic function read with no call and delivered to a function type is that type's instance,
 wherever it is read from: a name, a member, an element of a stored list or of a list literal
 written in place. In a generic body each instance delivers its own. A parameter whose type names
-a type variable its call has not bound decides nothing. Such a value, called or handed to such a
-parameter, is judged by its type by the rule above, as its declaration's call is: whatever the
-callee's spelling, the same parameter is refused, never built at a default.
+a type variable that neither its call's destination nor an argument written before it binds
+decides nothing. Such a value, called or handed to such a parameter, is judged by its type by the
+rule above, as its declaration's call is: whatever the callee's spelling, the same parameter is
+refused, never built at a default.
 
 ```vl
 function nothing<A>(_x: i32): A | null { return null }
