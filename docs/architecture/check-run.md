@@ -48,6 +48,14 @@ sites that keep most families (lint notes, pinned rows) that drop would silently
 family's rows; under a drop set it is kept by default, and the armed assertion names every site
 that leaves it behind, over the programs its test reaches.
 
+**The node-type column.** `nodeTyIx` is a family of its own (`RB_NODE_TYS`, `nodeTysWalk`), put
+back from the undo log. Its one write path is `nodeTyColPut`, which logs the entry it replaces
+only while a client holds the journal open (`nodeTyJournalSet`), so a check no site rolls back
+pays one test per write. A rollback puts each node below the mark's node count back through the
+same write path, so the write hook (the join terms' fold at the old type) and the frozen type see
+it as a write; a node made after the mark keeps what was written on it, and the column is never
+shortened. `RB_ALL` does not name the family: a site that needs it adds the bit.
+
 **The quiet run.** `quietRunOpen` marks every family and turns off symbol recording and
 reporting; `quietRunEnd` restores the flags; `quietRunDrop` rolls the site's set back to the mark.
 
@@ -81,6 +89,9 @@ function being the declaration itself, so no entry sets one by hand.
 - The declaration body saves `inRetArg`, `curFnEscName`, `curFnOwner` and `curFnBareRetVoid` in
   its own `FnBodyFrame`, outside the `CheckFrame`; an instance re-check and a deferred group leave
   them at the encloser's values. The same child run removes them.
+- The node-type family leaves out the per-frame types (`nodeTyInst`, `nodeTyInstOrig`), written
+  only by the elaboration's decisions and never inside a check walk, and the narrowing state
+  (`narClob*`, `narIp*`, `narIfEnds`), which has no single mark; the loop consumer adds it.
 - Tables outside the registry: the elaboration's pin notes (`RB_ELAB_PIN`, rolled back by their
   own mark) and the keyed maps the undo log replays (`check_map_undo`).
 
