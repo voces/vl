@@ -57,7 +57,8 @@ import {
   nodeChildrenPush,
 } from "./ast"
 import { reExpTarget } from "./emit_state"
-import { instTemplateOf, nodeSrcOf } from "./symbols"
+import { identDeclOf, instTemplateOf, nodeSrcOf } from "./symbols"
+import { modReachKey } from "./modid"
 
 // Per arena node below `rfMark`: whether a reached statement's walk visited it.
 let rfSeen: u8[] = []
@@ -126,10 +127,10 @@ function rfSpelled(at: i32) {
   }
 }
 
-// Computes the reach over top-level `stmts`. Roots: every statement that is neither a function
-// declaration nor a global with a pure initialiser (`rfPureInit`), and every such declaration the
-// entry exports. A reached statement reaches each top-level function or such global whose stem one
-// of its names spells, or that an import alias it spells renames; one no reached code reads is dead.
+// Computes the reach over top-level `stmts`. Roots: each statement but a function or a pure global
+// (`rfPureInit`), and each such the entry exports. A reached name reaches what its merged name keys
+// (`modReachKey`; `byStem` holds both keys, a stem having no `$`), else each such declaration its
+// stem or an import alias names, unless it reads a local (`rfLocalRead`). The rest is dead.
 export function reachFirstCompute(stmts: i32[], roots: {[i32]: boolean}) {
   rfArmed = true
   rfMark = P.nodes.length
@@ -154,6 +155,12 @@ export function reachFirstCompute(stmts: i32[], roots: {[i32]: boolean}) {
       const have = byStem[k] ?? []
       have.push(i)
       byStem[k] = have
+      const mk = modReachKey(rfDeclName(stmts[i]))
+      if mk != "" {
+        const mine = byStem[mk] ?? []
+        mine.push(i)
+        byStem[mk] = mine
+      }
     } else if nd is ImportDecl {
       rfAliases(nd, aliasOf)
     }
@@ -165,6 +172,8 @@ export function reachFirstCompute(stmts: i32[], roots: {[i32]: boolean}) {
   // The statements a spelled name can still reach, by the name as spelled: emptied once they are,
   // so a name met again costs one lookup.
   const nameReach: {[string]: i32[]} = Map()
+  const top: {[i32]: boolean} = Map()
+  for st in stmts { top[st] = true }
   const intoAt = stmtsOf(stmts, tplIntoDecl())
   const todo: i32[] = []
   while work.length > 0 {
@@ -179,14 +188,19 @@ export function reachFirstCompute(stmts: i32[], roots: {[i32]: boolean}) {
           rfReachStem(intoAt, reached, work)
         }
         const name = if rfRenderWaits(at) { "" } else { rfSpelled(at) }
-        if name != "" {
+        if name != "" && !rfLocalRead(at, name, top) {
           let ts = nameReach.get(name)
           if ts == null {
-            const k = rfStem(name)
             const fresh: i32[] = []
-            rfPushLive(stmts, byStem[k] ?? [], fresh)
-            for a in aliasOf[k] ?? [] {
-              rfPushLive(stmts, byStem[a] ?? [], fresh)
+            const mine = byStem[modReachKey(name)] ?? []
+            if mine.length > 0 {
+              rfPushLive(stmts, mine, fresh)
+            } else {
+              const k = rfStem(name)
+              rfPushLive(stmts, byStem[k] ?? [], fresh)
+              for a in aliasOf[k] ?? [] {
+                rfPushLive(stmts, byStem[a] ?? [], fresh)
+              }
             }
             ts = fresh
           }
@@ -217,6 +231,21 @@ export function reachFirstCompute(stmts: i32[], roots: {[i32]: boolean}) {
     d = d + 1
   }
   return 0
+}
+
+// Whether node `at`, spelling `name`, reads a local binding: an unmerged name the binder resolved to
+// a `let`, parameter or loop variable outside `top`. It names no function, so reaches none by stem;
+// a function it holds is named where its value is made, which the walk visits.
+export function rfLocalRead(
+  at: i32,
+  name: string,
+  top: {[i32]: boolean},
+): boolean {
+  if modReachKey(name) != "" { return false }
+  const d = identDeclOf(at)
+  if d < 0 || d >= P.nodes.length || top.has(d) { return false }
+  const nd = nodeAt(d)
+  return nd is LetDecl || nd is Param || nd is LoopVar
 }
 
 // `stmts` without the function declarations the last reach left out, or `stmts` itself when it

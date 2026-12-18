@@ -74,6 +74,7 @@ import {
   reachFirstReset,
   reachFirstRootReplaced,
   reachFirstSeen,
+  rfLocalRead,
 } from "./emit_reach_first"
 import { regionsReset } from "./binding_regions"
 import { unionInstNote } from "./check_union_inst"
@@ -923,7 +924,7 @@ import {
   wValI32,
   wValRef,
 } from "./emit_bytes"
-import { modIdOrderNames } from "./modid"
+import { modIdOrderNames, modReachKey } from "./modid"
 import {
   fieldRowStorageKind,
   fieldRowsStoreAlike,
@@ -8702,10 +8703,10 @@ let dfeTag: string[] = []
 // Where the next held entry's calls begin in `dfeCallee`.
 let dfeEdgeAt = 0
 
-// The `fnStmts` slots kept, over the AST before any index is assigned. Roots: exports, functions a
-// top-level statement names, functions the compiler minted (absent from the tree `stmts`). A kept
-// body keeps each function an identifier names (by stem; operators, getters and methods are named
-// calls once rewritten) or it declares. Every slot is kept when one is no FuncDecl.
+// The `fnStmts` slots kept, over the AST before any index is assigned. Roots: exports, what a top
+// statement names, what the compiler minted (absent from the tree `stmts`). A kept body keeps what
+// it declares and each function a name keys as `reachFirstCompute` keys it (`byName` holds both
+// keys); methods and operators are named calls once rewritten. All are kept if one is no FuncDecl.
 function dfeLiveSlots(n: i32, stmts: i32[]): boolean[] {
   const live: boolean[] = []
   const byName: {[string]: i32[]} = Map()
@@ -8722,6 +8723,12 @@ function dfeLiveSlots(n: i32, stmts: i32[]): boolean[] {
         const have = byName[k] ?? []
         have.push(fe)
         byName[k] = have
+      }
+      const mk = modReachKey(fn.fnName)
+      if mk != "" {
+        const mine = byName[mk] ?? []
+        mine.push(fe)
+        byName[mk] = mine
       }
     } else {
       all = true
@@ -8762,12 +8769,14 @@ function dfeLiveSlots(n: i32, stmts: i32[]): boolean[] {
   const tops: i32[] = []
   for st in startStmts { tops.push(st) }
   for st in globalStmts { tops.push(st) }
-  for st in tops { dfeScan(st, -1, live, work, byName, slotOf) }
-  dfeCloseOver(live, work, byName, slotOf)
+  const top: {[i32]: boolean} = Map()
+  for st in globalStmts { top[st] = true }
+  for st in tops { dfeScan(st, -1, live, work, byName, slotOf, top) }
+  dfeCloseOver(live, work, byName, slotOf, top)
   dfeByRef = []
   for v in live { dfeByRef.push(v) }
   for fe in sourced { dfeReach(live, work, fe) }
-  dfeCloseOver(live, work, byName, slotOf)
+  dfeCloseOver(live, work, byName, slotOf, top)
   return live
 }
 
@@ -8781,10 +8790,13 @@ function dfeCloseOver(
   work: i32[],
   byName: {[string]: i32[]},
   slotOf: {[i32]: i32},
+  top: {[i32]: boolean},
 ) {
   while work.length > 0 {
     const fe = work.pop() ?? -1
-    if fe >= 0 { dfeScan(fnStmts[fe], fnStmts[fe], live, work, byName, slotOf) }
+    if fe >= 0 {
+      dfeScan(fnStmts[fe], fnStmts[fe], live, work, byName, slotOf, top)
+    }
   }
   return 0
 }
@@ -8837,6 +8849,7 @@ function dfeScan(
   work: i32[],
   byName: {[string]: i32[]},
   slotOf: {[i32]: i32},
+  top: {[i32]: boolean},
 ) {
   const todo: i32[] = [root]
   while todo.length > 0 {
@@ -8850,8 +8863,11 @@ function dfeScan(
       if nd is Call && tplIntHoleArg(at) >= 0 {
         dfeReach(live, work, slotOf[tplIntoDecl()] ?? -1)
       }
-      if name != "" {
-        for fe in byName[dfeNameStem(name)] ?? [] { dfeReach(live, work, fe) }
+      if name != "" && !rfLocalRead(at, name, top) {
+        const mine = byName[modReachKey(name)] ?? []
+        for fe in if mine.length > 0 { mine } else { byName[dfeNameStem(name)] ?? [] } {
+          dfeReach(live, work, fe)
+        }
         const d = identDeclOf(at)
         if d >= 0 { dfeReach(live, work, slotOf[d] ?? -1) }
       }

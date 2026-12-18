@@ -13,8 +13,11 @@ reads it; such a global, reached, is built exactly once, at start.
 **One reach decides what a program keeps.** Before the emitter collects anything,
 `compiler/emit_reach_first.vl:reachFirstCompute` walks the merged program's top level. Its roots
 are every statement that is not one of those declarations, and every declaration the entry
-exports. A reached statement reaches each top-level declaration whose stem one of its names
-spells, or that an import alias it spells renames; a declaration reached only from a dead one is
+exports. A reached statement reaches the top-level declarations a merged name it spells keys
+(`compiler/modid.vl:modReachKey`, the name through its `$m<id>`: that module's alone), else each
+whose stem a name spells or an import alias renames; a member, getter or operator spelling goes by
+stem, and a read the binder resolved to a local reaches none (`rfLocalRead`). The emitter's own
+reach (`dfeLiveSlots`) keys a name the same way. A declaration reached only from a dead one is
 dead too, since the walk starts only from roots. `reachFirstLive` drops the dead statements from
 the list the emitter collects from, so the global section, the start function and its per-module
 init windows never see them.
@@ -27,7 +30,7 @@ type is a scalar or a list of scalars. A global at any other type is a root,
 since its declared type can shape a record's or a union's layout that reached code reads (an
 unread `const u: R | Q = …` registers the union `R`'s row is boxed in). A reached global is a
 global as before: one cell, built once at start, so a shared mutable list is still one list. A
-read through any spelling of its name keeps it, a stem collision included, which only keeps more.
+read of its name keeps it, a stem collision with an unmerged spelling included, which only keeps more.
 
 ## Interface
 
@@ -79,6 +82,5 @@ which of them reads the dropped global's type is not yet pinned down) reads past
   that makes that registry read `reachFirstDeadAt`, or run after the reach, deletes the type
   restriction.
 - A global with a call in its initialiser is always built.
-- The reach goes by name stem, so a local spelled like a global keeps the global.
 - An optimised build's own dead-global removal (wasm-opt) overlaps this one; the default build
   relies on it alone.
