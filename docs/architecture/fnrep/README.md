@@ -587,12 +587,11 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   class and the check writes no mark (with R4-6's storage half).
 - Gap: `compiler/emit_classify.vl:letListRowMint` mints a let's list-of-lists row when its cell is
   read, because a global re-typed after the rows are final (`letBindTy` differs from the node type
-  `registerReachRows` read) misses the per-instance mint (D20042); removed by FNREP R4-6's decision
+  `registerReachRows` read) misses the per-instance mint; removed by FNREP R4-6's decision
   after elaboration, where binding types are final before rows.
 - Gap: a record whose field is a tag-open ref list is not interned by the per-instance mint
   (`compiler/tag_open_rows.vl:recTagOpenRefListField`), because
-  `compiler/emit_shape_intern.vl:iisPushFieldElem` names the field's element row at the open type
-  (D19454).
+  `compiler/emit_shape_intern.vl:iisPushFieldElem` names the field's element row at the open type.
 - A map of a map of a list of a hole function is refused at emit (`map store value type`): the
   open-slot rule walks no map past the first slot, and no value mint holds an open closure list.
 - Gap: fn-tag's read rule (`compiler/check_elab_cap.vl:fnTagReadSetsOf`) gives a written
