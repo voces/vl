@@ -1576,7 +1576,7 @@ const INFER_OUTSIDE_MSG = "`infer` binds only in the pattern of a type match or 
 let inferNames: string[] = []
 let inferPatDepth = 0
 
-// `infer E`, the cursor on `infer`: records `E` for the `IsExpr` the open pattern ends in, or
+// `infer E`, the cursor on `infer`: records `E` for the type pattern the open pattern ends in, or
 // refuses it outside every pattern. Returns `E`.
 function parseInferName(): string {
   const at = P.pos
@@ -2782,7 +2782,15 @@ function parseBinary(left: i32, minPrec: i32, leftPos: i32) {
             },
           )
         }
-        acc = mkBinary(opText, acc, right, leftPos)
+        if opText == "===" || opText == "!==" {
+          // An identity compare, kept as written; `lowerSyntax` gives it its marked `==`/`!=`.
+          acc = synPush(
+            { ieOp: opText, ieLeft: acc, ieRight: right, pos: leftPos },
+            leftPos,
+          )
+        } else {
+          acc = mkBinary(opText, acc, right, leftPos)
+        }
         chainN = chainN + 1
       }
     }
@@ -4645,7 +4653,7 @@ function parseIf() {
 // `match scrut { pat [| pat]* => body … }` — exhaustive value dispatch, reached from
 // `parsePrimary`, so a bare `match` statement is an expression statement. An arm is one or
 // more patterns joined by `|`, then `=>` and a body; arms are newline- or comma-separated.
-// The scrutinee node is threaded into the pattern parser, so a type pattern rides `x is T`.
+// The scrutinee node is threaded into the pattern parser, so a type pattern lowers to `x is T`.
 function parseMatch(): i32 {
   const p0 = peekTok().start // "match"
   advance()                  // "match"
@@ -4701,8 +4709,8 @@ function parseMatch(): i32 {
 
 // A type match's arms, the cursor on `{` after the scrutinee `scrut` naming the shape type `name`
 // (functions.md T9.11). Each arm has one pattern: `_`, the word `function`, or a whole type, so
-// `i32 | f64` is one pattern. A pattern is an `IsExpr` over `scrut`, and its `infer` names are
-// in scope in its body.
+// `i32 | f64` is one pattern. A pattern is a `TypePat` over `scrut`, which `lowerSyntax` fills
+// with `scrut is T`; its `infer` names are in scope in its body.
 function parseTypeMatch(scrut: i32, name: string, p0: i32): i32 {
   expect("LBRACE")
   skipNewlines()
@@ -4723,7 +4731,7 @@ function parseTypeMatch(scrut: i32, name: string, p0: i32): i32 {
     } else if peekKind() == "FUNCTION" {
       advance() // "function"
       const fnRoot = tsLeaf(TS_NAME, "function")
-      pat = mkIsExpr(scrut, "function", pp)
+      pat = synPush({ tpScrut: scrut, tpTy: "function", pos: pp }, pp)
       setAnnTs(pat, fnRoot)
     } else {
       const mark = inferNames.length
@@ -4731,7 +4739,7 @@ function parseTypeMatch(scrut: i32, name: string, p0: i32): i32 {
       const nm = parseTypeName()
       inferPatDepth = inferPatDepth - 1
       const root = tsPop()
-      pat = mkIsExpr(scrut, nm, pp)
+      pat = synPush({ tpScrut: scrut, tpTy: nm, pos: pp }, pp)
       setAnnTs(pat, root)
       shapeInferRows(pat, mark)
     }
@@ -4808,9 +4816,9 @@ function refuseMatchPayloadHere(pat: string) {
 }
 
 // One match arm pattern: a string literal, an integer literal, `_` (the wildcard, lexed as
-// the identifier), or a type. A type pattern is minted as a real `IsExpr` over the scrutinee
-// — exactly what `scrut is T` produces — so there is no second narrowing path, and it is
-// minted here because `isVarTyIx` and `nodeTyIx` are sized at `checkProgram` entry.
+// the identifier), or a type. A type pattern is a `TypePat` over the scrutinee, which
+// `lowerSyntax` fills with exactly what `scrut is T` produces, so there is no second narrowing
+// path; its slot is reserved here because `isVarTyIx` and `nodeTyIx` are sized at `checkProgram` entry.
 function parseMatchPattern(scrut: i32, binds: i32[]): i32 {
   const pp = peekTok().start
   if peekKind() == "STRING" {
@@ -4853,7 +4861,7 @@ function parseMatchPattern(scrut: i32, binds: i32[]): i32 {
     // `parseTypeName` (the atom leaves exactly one root, including on its error arm).
     const nm = parseTypeAtom()
     const root = tsPop()
-    const isIx = mkIsExpr(scrut, nm, pp)
+    const isIx = synPush({ tpScrut: scrut, tpTy: nm, pos: pp }, pp)
     setAnnTs(isIx, root)
     // The payload clause is parsed after the pattern node is minted and banked, so it mints no
     // type spelling of its own and `annTsNode` stays strictly increasing.

@@ -54,6 +54,7 @@ import {
   binIntOnlyOp,
   binShiftOp,
   cexCountBelow,
+  cexFloatMemberAt,
   cmpF32LitAdopts,
   isExactF64IntLitExpr,
   isF32AdoptingLitExpr,
@@ -72,7 +73,12 @@ import {
   radixTreeAtI64,
 } from "./check_num_lits"
 import { parenPeelIx } from "./check_places"
-import { cexEvalAt, cexKeptF32Tree, cexRewrite } from "./check_num_lit_state"
+import {
+  cexEvalAt,
+  cexFloatUse,
+  cexKeptF32Tree,
+  cexRewrite,
+} from "./check_num_lit_state"
 import {
   Cex,
   cexAtRadixValue,
@@ -511,7 +517,15 @@ export function litTreeAdoptDst(ix: i32, dstTy: i32): i32 {
   const v = radixTreeValue(ix, dstTy)
   if v != null {
     const ft = radixFloatAt(dstTy)
-    ty = if ft >= 0 { ft } else if cexFitsSigned(v, 32) { -1 } else { TY_I64 }
+    // A value no `i64` holds lands on a float member that holds it (T3.1).
+    const fm = if ft >= 0 || cexFitsSigned(v, 64) { -1 } else { cexFloatMemberAt(v, dstTy) }
+    ty = if ft >= 0 { ft } else if fm >= 0 { fm } else if cexFitsSigned(v, 32) { -1 } else { TY_I64 }
+  } else if ty == TY_I64 {
+    // A decimal leaf or negation chain no `i64` holds lands on a float member, as the literal does.
+    const lt = numLitDstTy(ix, dstTy)
+    if lt >= 0 && (primNameOf(lt) == "f64" || primNameOf(lt) == "f32") {
+      ty = lt
+    }
   }
   if adoptUnrecorded() { return ty }
   if v != null {
@@ -522,6 +536,7 @@ export function litTreeAdoptDst(ix: i32, dstTy: i32): i32 {
     litTreeRadixPin(ix, dstTy)
   }
   if ty < 0 { return ty }
+  if primNameOf(ty) == "f64" || primNameOf(ty) == "f32" { cexFloatUse(ix) }
   return litTreeAdopt(ix, ty)
 }
 
@@ -835,6 +850,7 @@ export function numLitAdoptDst(ix: i32, dstTy: i32): i32 {
   const at = if jn >= 0 && isNumericPrimTy(nonNullTy(dstTy)) { jn } else { dstTy }
   const t = numLitDstTy(ix, at)
   if t < 0 { return -1 }
+  if primNameOf(t) == "f64" || primNameOf(t) == "f32" { cexFloatUse(ix) }
   return numLitRetype(ix, t)
 }
 
