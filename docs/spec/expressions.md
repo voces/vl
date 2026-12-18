@@ -357,14 +357,25 @@ print(f(true) < f(false)) // refused: operator '<' over i64 | f64 and i64 | f64 
 > computes at each member's own type, so `i64 | f64` stays exact, and a pair the scalar rule refuses
 > refuses the whole operator.
 
-<a id="e3-4"></a>**E3.4** `===` and `!==` compare reference identity (one `ref.eq`). They take a record, a list, a
+<a id="e3-4"></a>**E3.4** `===` and `!==` compare reference identity. They take a record, a list, a
 map, a function value, or a nullable of one; on a scalar or a `string` they are a check error
-pointing at `==`. `==` on two function
-values is refused, pointing at `===` ([functions.md §T8.4](functions.md#t8-4)).
+pointing at `==`. `==` on two function values is refused, pointing at `===`
+([functions.md §T8.4](functions.md#t8-4)). A list delivered as a `readonly` list is a view of it,
+not a copy ([records.md §T6.2](records.md#t6-2)), so the view is `===` to that list and to every
+other view of it, whatever element type each reads it at.
+
+```vl
+const ns: i32[] = [1, 2]
+const v: readonly f64[] = ns
+const w: readonly i64[] = ns
+print(v === ns) // prints true
+print(v === w) // prints true
+```
 
 > Why: Identity is its own operator so `==` can stay value equality. A `string` has no identity a
 > program can rely on, because sharing literals and concatenation results is the compiler's choice,
-> so `===` on it is refused and points at `==`.
+> so `===` on it is refused and points at `==`. A view that compared unequal to its list would make
+> identity depend on the types a reference crossed, which T8.4 rules out for functions.
 
 ## <a id="e4"></a>E4. Logical operators
 
