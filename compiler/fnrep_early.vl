@@ -317,6 +317,25 @@ function earlyP(name: string): i32 {
   return p
 }
 
+// Marks parameter place `pk`'s twin group reached where a call writes `pk`.
+function earlyTwinWritten(
+  pk: string,
+  written: {[string]: boolean},
+  twinOf: {[string]: string},
+  out: {[string]: boolean},
+) {
+  if (written[pk] ?? false) || (feWrittenP[earlyP(pk)] ?? false) {
+    out[twinOf[pk] ?? pk] = true
+  }
+  return 0
+}
+
+// The one class of place `p`'s union, or -1 where it has none or several.
+function earlyUnionClass(p: i32): i32 {
+  const cs = feRootCls[pcFind(fePc, p)] ?? []
+  return if cs.length == 1 { cs[0] } else { -1 }
+}
+
 // Makes places `a` and `b` one class.
 function earlyJoin(a: i32, b: i32) {
   const merged: i32[] = []
@@ -342,7 +361,8 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
     while dn is FuncDecl && i < dn.fnParams.length {
       const pt = substTyDeep(nodeTyIxOf(dn.fnParams[i]), ekNames[k], ekTys[k])
       const pk = i32ToStr(k) + "|" + i32ToStr(i)
-      if earlyParamPlace(dn.fnParams[i], pt, pk, pty) {
+      if earlyParamPlace(dn.fnParams[i], pt, pk, pty)
+        || (feSetlessPk[pk] ?? false) {
         pkK[pk] = k
         pkI[pk] = i
       }
@@ -360,18 +380,22 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
   }
   // A call through an id reaches a member's instance at the call's signature, so every instance of
   // one declaration at one signature (`tyEq`, each parameter's solved type) holds each parameter
-  // as one class.
+  // at a set as one class. Parameters naming no set are twins among themselves, for reach only.
   const sigPk: {[string]: string[]} = Map()
   // Each place's signature-twin group, named by its first place.
   const twinOf: {[string]: string} = Map()
-  for pk, _pt in pty {
+  for pk, _k in pkK {
     const kk = pkK[pk] ?? -1
-    const dk = i32ToStr(ekDecl[kk]) + "|" + i32ToStr(pkI[pk] ?? -1)
+    const setless = feSetlessPk[pk] ?? false
+    const dk = (if setless { "S" } else { "" })
+      + i32ToStr(ekDecl[kk])
+      + "|"
+      + i32ToStr(pkI[pk] ?? -1)
     const seen = sigPk[dk] ?? []
     let joined = false
     for o in seen {
       if !joined && earlySameSig(kk, pkK[o] ?? -1) {
-        earlyJoin(earlyP(o), earlyP(pk))
+        if !setless { earlyJoin(earlyP(o), earlyP(pk)) }
         twinOf[pk] = o
         joined = true
       }
@@ -430,9 +454,17 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
     feFrameDecl = -1
     cj = cj + 2
   }
-  // A set-less parameter no listed call writes may be written where the decision cannot see.
+  // A place is reached where a call writes it or a signature twin of it (`earlySameSig`): an
+  // instance no call reaches takes its twin's reach, never its class's.
+  const twinWritten: {[string]: boolean} = Map()
   for pk, _on in feSetlessPk {
-    if !(written[pk] ?? false) && !(feWrittenP[earlyP(pk)] ?? false) {
+    earlyTwinWritten(pk, written, twinOf, twinWritten)
+  }
+  for pk, _pt in pty { earlyTwinWritten(pk, written, twinOf, twinWritten) }
+  // A set-less parameter no listed call writes, nor a twin's, may be written where the decision
+  // cannot see.
+  for pk, _on in feSetlessPk {
+    if !(twinWritten[twinOf[pk] ?? pk] ?? false) {
       feWhy.push("fnrep early external unreached")
       earlyExtAt(earlyP(pk), "unreached")
     }
@@ -446,22 +478,6 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
         feWhy.push("fnrep early external closed-value")
         earlyExtAt(earlyP(pk), "closed-value")
       }
-    }
-  }
-  // A place made external makes its whole class external, locals included.
-  const extRoot: {[i32]: boolean} = Map()
-  for e, _on in feExt {
-    extRoot[pcFind(fePc, e)] = true
-    if !feExtWhyRoot.has(pcFind(fePc, e)) {
-      feExtWhyRoot[pcFind(fePc, e)] = feExtWhy[e] ?? ""
-    }
-  }
-  // A place is reached where a call writes it or a signature twin of it (`earlySameSig`): an
-  // instance no call reaches takes its twin's reach, never its class's.
-  const twinWritten: {[string]: boolean} = Map()
-  for pk, _pt in pty {
-    if (written[pk] ?? false) || (feWrittenP[earlyP(pk)] ?? false) {
-      twinWritten[twinOf[pk] ?? pk] = true
     }
   }
   for pk, pt in pty {
@@ -484,17 +500,26 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
       clsExtWhy(c, "slot-unwritten")
     }
   }
-  // A declared function or lambda moved into a set-less place is a member only where its class's
-  // union names it; else the class is external.
+  // A declared function or lambda moved into a set-less place is a member of its union's one
+  // class, whatever that class's signature: a union is one storage, so its members are one id
+  // numbering. Where the union has no class or several, its classes are external.
   for e in feNoSetIn {
-    const r = pcFind(fePc, e.p)
-    let has = false
-    for c in feRootCls[r] ?? [] {
-      if i32ListHas(clsMembers(c), e.m) { has = true }
+    const c = earlyUnionClass(e.p)
+    if c >= 0 && !i32ListHas(clsMembers(c), e.m) {
+      clsMembers(c).push(e.m)
+      if declCaptures(e.m) { feClsCaps[c] = true }
     }
-    if !has {
+    if c < 0 {
       feWhy.push("fnrep early external setless-member")
       earlyExtAt(e.p, "setless-member")
+    }
+  }
+  // A place made external makes its whole class external, locals included.
+  const extRoot: {[i32]: boolean} = Map()
+  for e, _on in feExt {
+    extRoot[pcFind(fePc, e)] = true
+    if !feExtWhyRoot.has(pcFind(fePc, e)) {
+      feExtWhyRoot[pcFind(fePc, e)] = feExtWhy[e] ?? ""
     }
   }
   // A called class takes its decided rep only where every call through it dispatches over arms
@@ -529,6 +554,11 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
       fnrepRepOf(feClsMembers[ci].length, feClsCaps[ci], feClsExt[ci]),
     )
     ci = ci + 1
+  }
+  // A parameter at an arrow naming no set is of its root's class where the root has one.
+  for pk, _on in feSetlessPk {
+    const c = earlyUnionClass(earlyP(pk))
+    if c >= 0 { feClassOfPk[pk] = c }
   }
   for rk, c in feResultClass { feResultRep[rk] = clsRep(c) }
   for sp, c in feSlotClass { feSlotRep[sp] = clsRep(c) }
