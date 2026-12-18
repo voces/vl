@@ -697,8 +697,9 @@ const x: L<i32> = { v: 1, next: null }
 ```
 
 > Why: Each instance is compiled separately, and these need infinitely many. Capping the depth
-> would make whether a program runs depend on its input. A uniform representation for exactly
-> these generics would lift the refusal later. The growth is a property of instantiation, so a
+> would make whether a program runs depend on its input. A uniform representation for them is a
+> shared boxed body, which ran 2 to 13 times slower than per-type copies
+> ([`generics-model`](../architecture/proposals/generics-model.md)). The growth is a property of instantiation, so a
 > function or alias the program does not instance has nothing to refuse. Relaxing this is free;
 > withdrawing it would refuse programs that hold an unreached growing function, which compile
 > today.

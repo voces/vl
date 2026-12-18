@@ -2,11 +2,10 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `generics-model`
 
-**Status:** planned, as a study. It builds nothing. It compares two models and asks for a ruling.
-On a ruling either way the page is deleted and its reason moves to [`inst`](../inst/README.md)'s
-page (lifecycle, [Proposals](README.md)). Its measurements are in the PR body that added it.
+**Status:** ruled: per-type copies stay the only model, and INST is finished; the type-table model
+is rejected. It builds nothing. Its measurements are in the PR body that added it.
 
-**Invariant (the recommended model).** A generic function's code at an instance is its template
+**Invariant (the chosen model).** A generic function's code at an instance is its template
 lowered under the instance key.
 
 ## Prevents by construction
@@ -133,22 +132,17 @@ lowerings make returns equal results, with each callee compared after its own sh
   bodies that name different struct types do not share without erasure and casts. The PR body's
   count of equal bodies modulo type indices is therefore an upper bound.
 
-## Recommendation
+## Decision
 
 **Keep per-type copies as the only model, and finish INST.** The table model closes no row family
 that INST leaves open. It adds a second lowering and two by-hand obligations. Its shared body is
 2 to 13× slower on three kernels, so every hot generic would still be specialised. Inference is the
-same in both models, because T9.1 and T9.7 put the instance's decisions in the table. Equal-body
-sharing is worth taking for compile time and size, under the conditions above. It is a separate
-proposal, and it waits on std-body-reuse's accessor wall.
+same in both models, because T9.1 and T9.7 put the instance's decisions in the table. The
+polymorphic-recursion refusal ([T9.8](../../spec/functions.md#t9-8)) stays: a uniform
+representation for those generics is the table model's shared body, and reopening it needs a
+measurement that beats this one.
 
-## Open questions
+## Follow-ups
 
-1. **(coordinator)** Rule on the recommendation.
-2. **(coordinator)** Should equal-body sharing get its own proposal, or a section of
-   `std-body-reuse`? Either way it needs a census measurement first: the share of functions whose
-   lowering reads equal results, with layout-twin types merged.
-3. **(coordinator)** [T9.8](../../spec/functions.md#t9-8)'s `Why:` names "a uniform representation
-   for exactly these generics" as the way to lift the polymorphic-recursion refusal. A ruling of
-   copies as the only model must keep that path open (a narrow second lowering for those
-   programs), or change that `Why:` with a spec-reviewer pass.
+1. An equal-body sharing proposal, queued until INST's substitution lands: a 64-type program
+   lowers 1,283 functions to at most 87 distinct bodies.
