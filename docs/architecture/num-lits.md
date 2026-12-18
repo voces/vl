@@ -103,7 +103,10 @@ from the folded literal's text, so no second rounding happens in codegen.
   `compiler/check_assignable.vl:intKindStoreDemand` and its judge
   `compiler/check_relate_core.vl:binOpDefinedFor` (`OP_INTKIND`), whose refusal
   `compiler/check_demands.vl` words through `compiler/check_num_lits.vl:intKindNote`; the emitter's literal writers in
-  `compiler/emit_bignum.vl`; the oracle, which reads the solved adoptions as a checker-sourced
+  `compiler/emit_bignum.vl`; the range-direction check
+  `compiler/check_node_rules.vl:checkRangeNeverRuns`, which reads each bound and step through
+  `compiler/check_num_lit_state.vl:cexConstI32At` (a constant tree's value within `i32`), so a
+  named constant and its literal are the same range; the oracle, which reads the solved adoptions as a checker-sourced
   fact (see [`oracle`](oracle.md)).
 
 ## Entry points
