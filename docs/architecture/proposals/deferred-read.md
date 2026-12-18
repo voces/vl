@@ -62,13 +62,14 @@ accepted only when closed. `checkIdentNode` (the first read after the pin) and `
 declaration's refusal. A read claims its row by being queried (`oerIsOpenRead`); the consumers that wait
 on a pin are `checkPrintCall`, whose judge the close runs (`oerPrintJudge`), and
 `pinOpenReadFromDest`; a new waiting consumer adds its judge to the close.
-Not yet rows: a binding captured by a lambda or put in an object literal; an initialiser that is a call
+Not yet rows: a binding put in an object literal; an initialiser that is a call
 or a literal over an open element, whose type no row re-derives (it reaches an emit refusal, as
 before). Both need the initialiser checked again at the pin, which needs the checker state a rollback
-does not cover (narrowing, the join tail). A store to a waiting binding (`y = e`) is a row
-too: `binAsgToWaitingPlace` banks it and the close grades the stored value against `oerBindingTy`
-(`oerPlaceTy`). A function's return keeps `refuseOpenElemRet` (`list-elem-fact` step 1b).
-A lambda capturing a waiting binding gets the return refusal's wording, not the declaration's.
+does not cover (narrowing, the join tail). Every store whose place root is a waiting binding is graded at the close or refused: a store to the
+binding (`y = e`, `y += e`, `y++`, from a loop or a lambda) is a row, `binAsgToWaitingPlace` banking it
+for `oerPlaceTy`; a store through it (`y[0] = e`, `y.a = e`) refuses the declaration. A function's
+return keeps `refuseOpenElemRet` (`list-elem-fact` step 1b).
+A lambda reading a waiting binding gets the return refusal's wording, not the declaration's.
 
 Gap: `crLoopLeavingPathWrite` has a second caller, the capture check of a function value
 (`compiler/check_narrow_flow.vl:cbElemNarrowFor`), a second producer

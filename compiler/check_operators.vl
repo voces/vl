@@ -681,6 +681,7 @@ import {
   tyMapValOfHeld,
 } from "./tyquery"
 import { gwIsCompare } from "./check_getter_walk"
+import { placeRootIdent } from "./check_place_ids"
 
 // Re-binds `name` to `ty` as a layer over slot `s`; an unresolved name gets a slot of its own.
 function declareAt(s: i32, name: string, ty: i32) {
@@ -2909,13 +2910,18 @@ function binAsgWaits(n: BinExpr, ix: i32, lt: i32, rt: i32): boolean {
   return true
 }
 
-// Whether store `n` (at `ix`) writes a binding that waits on an open element: its type is the
-// pin's, so the store is banked and graded at it with the other open-element rows.
+// Whether store `n` (at `ix`) writes through a binding that waits on an open element. A store to
+// the binding itself is banked and graded at its pinned type; one through it (`y[0] = e`, `y.a =
+// e`) has no row to grade against, so the declaration is refused as at an unread binding.
 function binAsgToWaitingPlace(n: BinExpr, ix: i32): boolean {
-  const l = parenPeelIx(n.binLeft)
-  if l < 0 || !(nodeAt(l) is Ident) { return false }
-  const d = identDeclOf(l)
+  const root = placeRootIdent(n.binLeft)
+  if root < 0 { return false }
+  const d = identDeclOf(root)
   if d < 0 || !oerDeclInit.has(d) { return false }
+  if parenPeelIx(n.binLeft) != root {
+    refuseOpenElemDeferred(d)
+    return true
+  }
   oerAsgDst[ix] = OER_DST_LATE
   oerBank(ix, false, inferQuiet)
   return true
@@ -3855,6 +3861,8 @@ export function checkUnaryNode(n: Unary, ix: i32) {
   if n.unOp == "p+" || n.unOp == "p-" {
     // A numeric union's step is its `x = x + 1`, checked above; its old value is the place's own.
     if numUnionMinted && tyIsNumUnion(arg) { return arg }
+    // The step's store waits on its binding's pin: no value is read from it.
+    if arg < 0 && oerAsgDst.has(n.unArg) { return -1 }
     if !isNumeric(arg) {
       tErr(
         explainKind(
