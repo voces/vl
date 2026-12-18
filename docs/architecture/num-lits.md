@@ -158,6 +158,11 @@ width solve.
   drives unrolling, follows `const` declarations to literals on its own (`rvConstIs`), so
   `0 until N + 0` is not a constant range to it. The step is for `constRangeParts` to read
   `cexConstI32At` and for `rvConstIs` to be deleted.
+- A range's bounds and step are checked with their names kept (`lbiKeepName`), so a tree over a
+  literal `const` there is never folded and its width never checked: `0 to a + 1` with
+  `a = 2147483647` wraps where the literal spelling is refused.
+- An annotated literal `const` is no constant to `cexEvalName`, which resolves un-annotated ones
+  only, so the readers of `cexEvalAt` (a zero divisor, a range's direction) see a run-time value.
 - A named constant's finite tree is folded as a double and rounded again at `f32`: the `f32`
   re-evaluation covers literal-spelled trees only, not a tree reached through a `const` name.
   A kept tree's read is a copy, but the fold sees the name, not the copy, so a sibling beside it
