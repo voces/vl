@@ -5,7 +5,8 @@ import { fnTagReadSetsOf } from "./check_elab_cap"
 // which a held function value may run. A container is a member with a place per slot, so its
 // aliases share its slots. A place is per instance (an instance key from `ikKeyIn`), never per
 // template. A move between two modules is cut: what crosses it is opaque or escapes. Built only
-// when the host asks (`$VL_PLACE_SIG`); no reader yet.
+// when a call reads the sets or the check holds a set of functions; the resolved members are
+// the class keys (`placeSigClassKeys`), and the host's `$VL_PLACE_SIG` audit counts them.
 // Design: docs/architecture/proposals/place-sig.md.
 
 import { ikMemberBinding } from "./check_member_binding"
@@ -210,6 +211,11 @@ let psVcRes: i32[] = []
 let psVcFnTy: i32[] = []
 let psVcRaw: i32[][] = []
 let psVcInst: i32[] = []
+let psVcNode: i32[] = []
+// Each function member a value call resolved: the call's index and the member's instance there.
+let psResVc: i32[] = []
+let psResMember: i32[] = []
+let psResInst: i32[] = []
 // Each read or write of a container's slot: the container's place, the slot, and the place read
 // into or written from.
 let psAccPlace: i32[] = []
@@ -1120,7 +1126,7 @@ function psCall(e: i32, cn: Call, inst: i32, cur: i32): i32 {
   const raw: i32[] = []
   for a in cn.callArgs { raw.push(nodeTyIxOf(parenPeelIx(a))) }
   const fnTy = nonNullTy(nodeTyIxOf(parenPeelIx(cn.callFn)))
-  return psValueCall(p, args, psPlace(PS_VAL, e, inst), inst, fnTy, raw)
+  return psValueCall(p, args, psPlace(PS_VAL, e, inst), inst, fnTy, raw, e)
 }
 
 // Records a call through the value at `p` with argument places `args`, returning into `res`; its
@@ -1132,8 +1138,10 @@ function psValueCall(
   inst: i32,
   fnTy: i32,
   raw: i32[],
+  node: i32,
 ): i32 {
   if p < 0 { return res }
+  psVcNode.push(node)
   psVcCallee.push(p)
   psVcArgs.push(args)
   psVcFnTy.push(fnTy)
@@ -1238,6 +1246,7 @@ function psBuiltinCall(e: i32, cn: Call, inst: i32, cur: i32): i32 {
       inst,
       -1,
       [if elTy >= 0 { elTy } else { rty }],
+      -1,
     )
     psMove(psSlot(e, inst, "[]"), if prop == "map" { cb } else { el })
     return out
@@ -1380,6 +1389,10 @@ function psBuild(openFlow: boolean = false) {
   psVcFnTy = []
   psVcRaw = []
   psVcInst = []
+  psVcNode = []
+  psResVc = []
+  psResMember = []
+  psResInst = []
   psAccPlace = []
   psAccName = []
   psAccAt = []
@@ -1749,6 +1762,12 @@ function psResolve(c: i32, k: i64, ws: string[]) {
   if k != PS_OPAQUE_KEY && f is FuncDecl && mi != PS_INST_CUT {
     psEnqueue(m, mi)
   }
+  // An opaque supplier is a member no key closes: its row is open, so the class is refused.
+  if k == PS_OPAQUE_KEY || f is FuncDecl {
+    psResVc.push(c)
+    psResMember.push(if k == PS_OPAQUE_KEY { -1 } else { m })
+    psResInst.push(if k == PS_OPAQUE_KEY { PS_INST_CUT } else { mi })
+  }
   if (
     k == PS_OPAQUE_KEY
     || psIsOpen(mi) && !psOpenFlow
@@ -1975,6 +1994,106 @@ export function setPlaceSig(v: i32): i32 {
   return 0
 }
 
+// One function member a call through a value resolved, at the instance the walk closes it to:
+// the call; the caller's composed binding and whether it stays open; the call's argument types
+// read there and whether they close; the member and its binding, or open (member -1: an opaque
+// supplier). A built-in's callback has none.
+type PlaceSigKey = {
+  pkNode: i32,
+  pkCallerNames: string[],
+  pkCallerTys: i32[],
+  pkCallerOpen: boolean,
+  pkArgs: i32[],
+  pkSigClosed: boolean,
+  pkMember: i32,
+  pkMemberNames: string[],
+  pkMemberTys: i32[],
+  pkMemberOpen: boolean,
+}
+
+let psKeys: PlaceSigKey[] = []
+
+// The class keys the last check's set-call build resolved (bundle-at-creation step 2), one per
+// call, caller instance and member instance; a caller or member instance left open is marked so.
+function placeSigClassKeys(): PlaceSigKey[] { return psKeys }
+
+// Drops the class keys, at each compile's start.
+export function placeSigClassKeysReset() {
+  psKeys = []
+  return 0
+}
+
+// Takes this build's resolved members as the class keys.
+function psKeysTake() {
+  psKeys = []
+  const seen: {[string]: boolean} = Map()
+  let i = 0
+  while i < psResVc.length {
+    const c = psResVc[i]
+    const e = psVcNode[c]
+    const inst = psVcInst[c]
+    const m = psResMember[i]
+    const mi = psResInst[i]
+    const sk = i32ToStr(c) + ":" + i32ToStr(m) + ":" + i32ToStr(mi)
+    if e >= 0 && !(seen[sk] ?? false) {
+      seen[sk] = true
+      const cn: string[] = []
+      const ct: i32[] = []
+      psChain(inst, cn, ct)
+      const args: i32[] = []
+      for t in psVcRaw[c] { args.push(psInstTy(t, inst)) }
+      const at = ikSlotArgs(psInstTy(psVcFnTy[c], inst), args)
+      const mOpen = mi == PS_INST_CUT || psIsOpen(mi)
+      const mn: string[] = []
+      const mt: i32[] = []
+      if !mOpen { psChain(mi, mn, mt) }
+      psKeys.push(
+        {
+          pkNode: e,
+          pkCallerNames: cn,
+          pkCallerTys: ct,
+          pkCallerOpen: inst == PS_INST_CUT || psIsOpen(inst),
+          pkArgs: at,
+          pkSigClosed: ikClosedOutsideSets(at),
+          pkMember: m,
+          pkMemberNames: mn,
+          pkMemberTys: mt,
+          pkMemberOpen: mOpen,
+        },
+      )
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+// The class keys counted by what leaves a key open: an opaque supplier, its caller's instance, its
+// signature there, or its member's instance.
+function psKeysSummary(): string {
+  let keyed = 0
+  let caller = 0
+  let sig = 0
+  let member = 0
+  let opaque = 0
+  for k in placeSigClassKeys() {
+    if k.pkMember < 0 { opaque = opaque + 1 }
+    else if k.pkCallerOpen { caller = caller + 1 }
+    else if !k.pkSigClosed { sig = sig + 1 }
+    else if k.pkMemberOpen { member = member + 1 }
+    else { keyed = keyed + 1 }
+  }
+  return "class-keys keyed="
+    + i32ToStr(keyed)
+    + " caller-open="
+    + i32ToStr(caller)
+    + " sig-open="
+    + i32ToStr(sig)
+    + " member-open="
+    + i32ToStr(member)
+    + " opaque="
+    + i32ToStr(opaque)
+}
+
 // Before the set decision: builds the sets, then notes a set-call row at each call through a set
 // that hands an argument a set, one per named member `setOf` gives there over every instance,
 // its holes and type parameters bound at the argument nodes' types, which keep a set's identity.
@@ -1998,10 +2117,15 @@ export function placeSigSetCallRows() {
       }
     }
   }
-  // The sets are built only when some call reads them.
-  if calls.length == 0 { return 0 }
+  // The sets are built when some call reads them or the check holds a set at all, whose members'
+  // instances the class keys name (`placeSigClassKeys`).
+  if calls.length == 0 && fnTagSetIds().length == 0 {
+    psKeys = []
+    return 0
+  }
   psTemplate = false
   psBuild()
+  psKeysTake()
   for c in calls {
     const cn = nodeAt(c)
     if cn is Call {
@@ -3224,6 +3348,7 @@ function placeSigBuild(): i32 {
       + " walks="
       + i32ToStr(psWalks),
   )
+  psRows.push(psKeysSummary())
   let why = "opaque-why"
   for w in psSortedStrs(whyCount.keys()) {
     why = why + " " + w + "=" + i32ToStr(whyCount[w] ?? 0)
