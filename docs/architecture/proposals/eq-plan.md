@@ -173,6 +173,33 @@ case is one `$eq` per interned rep pair over the two held operands.
   lists; a box whose list members share a tag but read their elements differently; a box whose
   union holds a record arm no member names (a shape keeping its own tag, arm-lead step 4).
 
+## Key relation and hash (target, A15.2)
+
+A map key or set member compares by the key relation ([records.md §T7.3](../../spec/records.md#t7-3)):
+`==`, except that a float leaf compares by SameValueZero. The key relation and the key hash are
+two more modes of the `eqPairPlan` walk, not a second walk, so they cannot disagree with each
+other or with `==`:
+
+- **Key mode** of a pair's `$eq`: the same recursion and the same member, field and element
+  reads, but a float leaf is first canonicalised (`-0` to `0`, every NaN to the one NaN,
+  `compiler/emit_bytes.vl:fbF64KeyCanon`, which `f64` keys already use) and then compared by its
+  bits. Every other leaf compares as `==` does.
+- **Hash** of a key type: one `$hash` per key rep, minted by the same recursion and reserved before
+  its body, so a recursive type self-calls. It reads the leaves key mode reads, canonicalised the
+  same way, and combines them in order for a list (its length first) and a record (by field
+  name), and by tag then arm for a union or nullable. A record key is hashed over the fields of
+  its declared row, which every concrete record it may be holds as a prefix
+  ([§E3.1](../../spec/expressions.md#e3-1)'s concrete-record rule decides equality). Equal keys
+  therefore read equal hash inputs, and a difference in a field the row does not name is only a
+  collision, which the confirm settles.
+- **Checked by:** an oracle arm over each key type's position-matrix values, asserting that
+  `hash(a) == hash(b)` whenever the key-mode `$eq(a, b)` holds.
+- The hash is never observable: a map walks in insertion order, and no user `hash` or comparator
+  exists (no custom `==`, D46).
+- A key type whose pair `eqPairPlan` does not claim (answer -1) stays refused at the key
+  annotation until the cut that claims it. A map or set key waits on the map compare (Open
+  questions), and its hash is an order-independent combine of its entries'.
+
 ## Gaps
 
 - The checker's and the emitter's null-side tests are two producers of one rule (the emitter's
