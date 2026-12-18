@@ -1,3 +1,4 @@
+import { testFault } from "./test_fault"
 import { fnrepEarlyClassOf, fnrepEarlyParamRep } from "./fnrep_early"
 import { fnrepPinCensusNote } from "./fnrep_state"
 import { elabWalkPop, elabWalkPush, elabWalkTop } from "./elab_walk_keys"
@@ -15,7 +16,12 @@ import { elabFactSoleSet } from "./elab_facts"
 import { elabBindingCalls } from "./check_write_scan"
 import { memCalleeMark } from "./check_cstr_rows"
 import { reachFirstDeadAt } from "./emit_reach_first"
-import { instKeyBindTy, instKeyClosedBinds, instKeyParamTy, instKeyRepinTys } from "./inst_key_bind"
+import {
+  instKeyBindTy,
+  instKeyClosedBinds,
+  instKeyParamTy,
+  instKeyRepinTys,
+} from "./inst_key_bind"
 import { instIsPatAt, instIsTestAt } from "./inst_is"
 import { instSigDemands } from "./inst_sig_demand"
 import { instArgBuildTy } from "./inst_built_row"
@@ -112,6 +118,7 @@ import {
   elabArmFeOf,
   elabBindingFnSet,
   elabCallHoleParamTy,
+  elabCallInstFrom,
   elabCallParamBoundTy,
   elabCallStorageAt,
   elabCbArgSig,
@@ -151,7 +158,6 @@ import {
   elabValueSlotReset,
   elabValueSlotUncalled,
   elabWalkKeyOf,
-  elabCallInstFrom,
   elabWideTwinOf,
   elabWrittenValueTy,
   eplSigConflicts,
@@ -533,8 +539,8 @@ import {
   elemSlotKind,
   ifArmValueExpr,
   paramTypeNodeOfRead,
-  wholeSliceRecv,
   tyHasFnDeep,
+  wholeSliceRecv,
 } from "./emit_query"
 import {
   cboxDeclWritten,
@@ -20778,9 +20784,19 @@ function monoArgOtherRow(a: i32, ctx: i32, at: i32): i32 {
 
 // Whether argument `a` of a call in `ctx` is held at a record row, or a list of one, other than `t`:
 // the row its pin reads, the storage the check or the call's rep row holds it at, or its caller's.
-function monoArgRowDiffers(a: i32, ctx: i32, t: i32, tpl: i32, pos: i32): boolean {
+function monoArgRowDiffers(
+  a: i32,
+  ctx: i32,
+  t: i32,
+  tpl: i32,
+  pos: i32,
+): boolean {
   if monoRecordRowOr(t) < 0 { return false }
-  for r in [monoArgPinTyAt(a, ctx), recArgRepOf(monoArgSrcOf(a)), if pos >= 0 { callArgRepTy(tpl, pos, t) } else { -1 }] {
+  for r in [
+    monoArgPinTyAt(a, ctx),
+    recArgRepOf(monoArgSrcOf(a)),
+    if pos >= 0 { callArgRepTy(tpl, pos, t) } else { -1 },
+  ] {
     const rr = monoRecordRowOr(r)
     if rr >= 0 && !tySameSealed(rr, t) { return true }
   }
@@ -20792,7 +20808,9 @@ function monoAnyArgOtherRow(params: i32[], args: i32[], ctx: i32): boolean {
   let i = 0
   while i < args.length && i < params.length {
     const p = nodeAt(params[i])
-    if p is Param && p.parType >= 0 && monoArgOtherRow(args[i], ctx, -1) >= 0 { return true }
+    if p is Param && p.parType >= 0 && monoArgOtherRow(args[i], ctx, -1) >= 0 {
+      return true
+    }
     i = i + 1
   }
   return false
@@ -20802,6 +20820,31 @@ function monoAnyArgOtherRow(params: i32[], args: i32[], ctx: i32): boolean {
 function monoRecordRowOr(t: i32): i32 {
   const el = if t >= 0 && t < T.tys.length && tyAt(t) is TyArray { tyArrayElemIx(t) } else { t }
   return if el >= 0 && el < T.tys.length && tyAt(el) is TyObj { t } else { -1 }
+}
+
+// Whether argument `a`, read in frame `ctx`, is or holds a generic function value, whose
+// representation FNREP decides, rather than a closed or hole function.
+function monoArgGenericFnValue(a: i32, ctx: i32): boolean {
+  const ax = unwrapParen(a)
+  return monoNamesDeclaredGeneric(ax, ctx)
+}
+
+// Declines keying call `callIx` to `fn` for reason `why`: noted, and refused under the `nokeypin`
+// test fault, so the ladder's remaining calls are listed. Returns 0.
+function monoKeyDecline(callIx: i32, fn: FuncDecl, why: string): i32 {
+  repABNote("keyPin", "decline", why)
+  if testFault("nokeypin") == 1 {
+    emitFailAt(
+      "emitProgram: the elaboration's key does not answer this call to `"
+        + fn.fnName
+        + "` ("
+        + why
+        + ")",
+      callIx,
+    )
+    return -1
+  }
+  return 0
 }
 
 // A declared generic's call pinned from the elaboration's key: each type parameter at the key's
@@ -20826,16 +20869,33 @@ function monoKeyPins(
   if !(c is Call) { return 0 }
   const k = elabCallInstFrom(monoCallTplOf(callIx), elabKeyAt(ctx))
   const kb = instKeyClosedBinds(k, fn.fnTyParams)
-  if kb.length != fn.fnTyParams.length { return 0 }
+  if kb.length != fn.fnTyParams.length {
+    return monoKeyDecline(
+      callIx,
+      fn,
+      if k < 0 { "no key" } else { "open binding" },
+    )
+  }
   let b = 0
   while b < kb.length {
-    if tyHasFnDeep(kb[b], 0) || monoPinNominalSpelling(kb[b]) == "" { return 0 }
+    if tyHasFnDeep(kb[b], 0) {
+      return monoKeyDecline(callIx, fn, "function binding")
+    }
+    if monoPinNominalSpelling(kb[b]) == "" {
+      return monoKeyDecline(callIx, fn, "unspelled binding")
+    }
     let named = false
     for px in params {
       const pp = nodeAt(px)
-      if pp is Param && pp.parType >= 0 && tyMentionsTyVarNamed(nodeTyIxOf(pp.parType), fn.fnTyParams[b]) { named = true }
+      if pp is Param
+        && pp.parType >= 0
+        && tyMentionsTyVarNamed(nodeTyIxOf(pp.parType), fn.fnTyParams[b]) {
+        named = true
+      }
     }
-    if !named && !elabTpDefaulted(fn.fnBody, fn.fnTyParams[b]) { return 0 }
+    if !named && !elabTpDefaulted(fn.fnBody, fn.fnTyParams[b]) {
+      return monoKeyDecline(callIx, fn, "unbound default")
+    }
     b = b + 1
   }
   const own: i32[] = []
@@ -20849,8 +20909,18 @@ function monoKeyPins(
     }
     const p = nodeAt(params[i])
     const t = if p is Param && p.parType >= 0 { instKeyParamTy(k, params[i], pos, fn.fnTyParams, kb) } else { -2 }
-    if t >= 0 && i < args.length && monoArgRowDiffers(args[i], ctx, t, monoCallTplOf(callIx), pos) { return 0 }
-    if t == -1 || t >= 0 && (tyHasFnDeep(t, 0) || monoPinNominalSpelling(t) == "") { return 0 }
+    if t >= 0
+      && i < args.length
+      && monoArgRowDiffers(args[i], ctx, t, monoCallTplOf(callIx), pos) {
+      return monoKeyDecline(callIx, fn, "storage row")
+    }
+    if t == -1 { return monoKeyDecline(callIx, fn, "open parameter") }
+    if t >= 0 && tyHasFnDeep(t, 0) && i < args.length && monoArgGenericFnValue(args[i], ctx) {
+      return monoKeyDecline(callIx, fn, "generic function argument")
+    }
+    if t >= 0 && monoPinNominalSpelling(t) == "" {
+      return monoKeyDecline(callIx, fn, "unspelled parameter")
+    }
     own.push(t)
     i = i + 1
   }
@@ -20865,7 +20935,18 @@ function monoKeyPins(
   while i < params.length && i < args.length {
     const p = nodeAt(params[i])
     if p is Param && p.parType < 0 {
-      const hr = monoPinHoleParam(p, fn, fnStmts[origFe], params, args, i, callIx, ctx, pinned, pinTys)
+      const hr = monoPinHoleParam(
+        p,
+        fn,
+        fnStmts[origFe],
+        params,
+        args,
+        i,
+        callIx,
+        ctx,
+        pinned,
+        pinTys,
+      )
       if hr < 0 { return hr }
       if hr > 0 { return 2 }
       while pinOwn.length < pinned.length { pinOwn.push(-2) }
@@ -20876,6 +20957,7 @@ function monoKeyPins(
     }
     i = i + 1
   }
+  repABNote("keyPin", "keyed", "")
   return 1
 }
 
@@ -20922,7 +21004,20 @@ function monoInstantiateCallIn(origFe: i32, callIx: i32, ctx: i32) {
       if origFe >= 0 && origFe < monoOrigNode.length {
         oDecl = monoOrigNode[origFe]
       }
-      const keyed = monoKeyPins(origFe, callIx, ctx, fn, params, args, tvN, tvV, tvT, pinned, pinTys, pinOwn)
+      const keyed = monoKeyPins(
+        origFe,
+        callIx,
+        ctx,
+        fn,
+        params,
+        args,
+        tvN,
+        tvV,
+        tvT,
+        pinned,
+        pinTys,
+        pinOwn,
+      )
       if keyed < 0 { return keyed }
       if keyed == 2 { return 0 }
       // A keyed call with an argument built at another row returns at the instance's row, as below.
@@ -20956,7 +21051,16 @@ function monoInstantiateCallIn(origFe: i32, callIx: i32, ctx: i32) {
           ai = ai + 1
         }
         if monoCallGenFnToTyParamArrow(params, args, fn.fnTyParams, ctx) {
-          monoPreBindNonArrowArgs(origFe, callIx, fn, params, args, tvN, tvV, tvT)
+          monoPreBindNonArrowArgs(
+            origFe,
+            callIx,
+            fn,
+            params,
+            args,
+            tvN,
+            tvV,
+            tvT,
+          )
         }
         monoPreBindPastEmptyLit(
           origFe,
@@ -28781,4 +28885,3 @@ export function phaseRelease_emit_mono(p: i32) {
   }
 }
 // phase-life:end
-
