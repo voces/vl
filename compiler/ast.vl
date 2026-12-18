@@ -600,9 +600,12 @@ export function arenaSetNode(ix: i32, n: Node) {
 // that resets `P.nodes` and not this leaves it misaligned, and out of range is "no span".
 export let nodeToks: i32[] = []
 
-// `Parsed`'s faithful records and, ascending, the slot each one's placeholder sits in (`lower.md`).
+// `Parsed`'s faithful records and the slot each one's placeholder sits in (`lower.md`).
 export let synRecs: Syn[] = []
 export let synSlots: i32[] = []
+
+// The `errWhat` of a placeholder: a slot `lowerSyntax` fills, never a recovery leaf.
+const SYN_SLOT = "syn"
 
 // Per-compile reset, called wherever `P.nodes = []` is.
 export function synReset() {
@@ -612,37 +615,42 @@ export function synReset() {
 }
 
 // Push `s` in its written shape: `reserve` placeholder slots for its lowering's children, then
-// its own placeholder slot, whose index is returned. A placeholder is a bare `ErrExpr`, a kind
-// the parser never reads, and `lowerSyntax` replaces every one before the parse entry returns.
+// its own placeholder, whose `errAt` is its index in `synRecs`; returns that slot.
 export function synPush(s: Syn, reserve: i32, pos: i32): i32 {
-  let r = 0
-  while r < reserve {
-    addNode({ errWhat: "", errAt: -1, pos: pos })
-    r = r + 1
-  }
-  const ix = addNode({ errWhat: "", errAt: -1, pos: pos })
+  synReserve(reserve, pos)
+  const ix = addNode({ errWhat: SYN_SLOT, errAt: synRecs.length, pos: pos })
   synRecs.push(s)
   synSlots.push(ix)
   return ix
 }
 
-// The faithful record whose slot is `ix`, or null. Only `Parsed`'s readers ask: after
-// `lowerSyntax` the slot holds the lowered record.
-export function synAt(ix: i32): Syn | null {
-  let lo = 0
-  let hi = synSlots.length
-  while lo < hi {
-    const mid = (lo + hi) / 2
-    if synSlots[mid] < ix { lo = mid + 1 } else { hi = mid }
+// Push `k` placeholder slots that a lowering fills.
+function synReserve(k: i32, pos: i32) {
+  let r = 0
+  while r < k {
+    addNode({ errWhat: SYN_SLOT, errAt: -1, pos: pos })
+    r = r + 1
   }
-  if lo < synSlots.length && synSlots[lo] == ix { return synRecs[lo] }
+  return 0
+}
+
+// The faithful record whose placeholder is at `ix`, or null. Only `Parsed`'s readers find one:
+// `lowerSyntax` replaces every placeholder before the parse entry returns.
+export function synAt(ix: i32): Syn | null {
+  const n = P.nodes[ix]
+  if n is ErrExpr { return synOf(n) }
   return null
 }
 
-// The written children of `Parsed`'s construct at `ix`; none when `ix` holds no faithful record.
-export function synKidsAt(ix: i32): i32[] {
+function synOf(n: ErrExpr): Syn | null {
+  if n.errWhat != SYN_SLOT || n.errAt < 0 { return null }
+  return synRecs[n.errAt]
+}
+
+// The written children of a placeholder; none for a reserved slot or a recovery leaf.
+function synKids(n: ErrExpr): i32[] {
   const out: i32[] = []
-  const s = synAt(ix)
+  const s = synOf(n)
   if s is CompoundAssign {
     out.push(s.caTarget)
     out.push(s.caValue)
@@ -2681,10 +2689,21 @@ export function optChainLinkSyntaxAt(ix: i32): boolean {
 // tagged on `binCompound` with the surface `++`/`--` so the printer reprints the
 // prefix form (postfix `x++` rides a `Unary "p+"` instead; see the parser).
 export function mkPreIncr(incr: string, target: i32, pos: i32) {
-  let op = "+"
-  if incr == "--" { op = "-" }
-  const inner = mkBinary(op, target, mkNum("1", -1), pos)
-  return addNode(assignRecord(target, inner, incr, pos))
+  synReserve(3, pos)
+  const ix = P.nodes.length - 1
+  incrFill(incr, target, incr, ix, pos)
+  return ix
+}
+
+// Fill `ix - 2 .. ix` with `target = target ± 1` (the literal, the binary, the assignment),
+// the assignment marked `mark`: `++x`, and `x++`'s inner assignment.
+export function incrFill(incr: string, target: i32, mark: string, ix: i32, pos: i32) {
+  const op = if incr == "--" { "-" } else { "+" }
+  const one: Node = { numText: "1", pos: -1 }
+  synFill(ix - 2, one)
+  synFill(ix - 1, binRecord(op, target, ix - 2, pos))
+  synFill(ix, assignRecord(target, ix - 1, mark, pos))
+  return 0
 }
 
 export function mkCall(fn: i32, args: i32[], pos: i32) {
@@ -4677,8 +4696,12 @@ function nodeKidsOf(n: Node): i32[] {
     Program => {
       return n.progStmts
     }
+    // a placeholder's written children (`synKids`); a recovery leaf has none
+    ErrExpr => {
+      return synKids(n)
+    }
     // these kinds have no child slot
-    CharLit | BoolLit | NullLit | ErrExpr | BreakStmt | ContinueStmt | UnionDecl | ImportDecl => {}
+    CharLit | BoolLit | NullLit | BreakStmt | ContinueStmt | UnionDecl | ImportDecl => {}
   }
   return nodeNoKids
 }
@@ -4850,8 +4873,11 @@ function nodeKidsPush(ix: i32, out: i32[], spine: boolean): i32 {
     Program => {
       return pushAll(out, n.progStmts)
     }
+    ErrExpr => {
+      return pushAll(out, synKids(n))
+    }
     // these kinds have no child slot
-    CharLit | BoolLit | NullLit | ErrExpr | BreakStmt | ContinueStmt | UnionDecl | ImportDecl => {}
+    CharLit | BoolLit | NullLit | BreakStmt | ContinueStmt | UnionDecl | ImportDecl => {}
   }
   return 0
 }
