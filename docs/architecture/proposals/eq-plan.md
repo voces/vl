@@ -193,7 +193,7 @@ from it, `keyCanon(K)`, so equal keys have equal hash inputs:
   members of that set. `boolean` is read as its `i32`. `null` is one fixed input. Each value class (number, string,
   list, record, `null`) adds a fixed discriminant, which is not a tag, so classes rarely collide.
 - **Float leaves:** a float leaf is first widened to its position's kind, then canonicalised (`-0`
-  to `0`, every NaN to the one NaN; `compiler/emit_bytes.vl:fbF64KeyCanon`), then read by its
+  to `0`, every NaN to the one NaN; `compiler/ir_helper.vl:keyHashNumFnCode`), then read by its
   bits. This applies to key mode and the hash alike.
 - **Key mode** of a pair's `$eq`: the same recursion as `==`, with float leaves read as above.
 - **Hash:** one `$hash` per key rep, reserved before its body so a recursive type self-calls. It

@@ -119,7 +119,6 @@ import {
   dfeCallee,
   dfeOn,
   emitFnSpanStart,
-  fa64TypeIdx,
   gImports,
   gInitGLocs,
   gInitGNames,
@@ -141,13 +140,7 @@ import {
   uBoxPIdx,
 } from "./emit_state"
 import { mValKeyBackOf } from "./ir_val_key"
-import {
-  MAP_KEY_F64,
-  MAP_KEY_I64,
-  MAP_KEY_STR,
-  MAP_KEY_VAL,
-  mapValKeyTyOf,
-} from "./check_ty_rep"
+import { MAP_KEY_STR, MAP_KEY_VAL, mapValKeyTyOf } from "./check_ty_rep"
 
 let hf: IrFn = irFnNew(-1, "")
 // The bodies being built, innermost last.
@@ -1354,8 +1347,8 @@ function probeStr(
   put(sIf(isSmall, small, big, -1, true))
 }
 
-// Branches to `label` when live integer entry `ev` holds `key` (for an f64 key, its bits),
-// setting `ent` to `ev + 1`. `keyKind` is 0 for i32, 1 for i64, 2 for f64 keys.
+// Branches to `label` when live entry `ev` holds `key`, setting `ent` to `ev + 1`. `keyKind` is
+// 0 for i32 keys and 3 plus the index for a value key.
 function matchInt(
   keyKind: i32,
   lv: Opnd,
@@ -1366,11 +1359,7 @@ function matchInt(
   label: i32,
 ) {
   open()
-  const c = if keyKind >= 3 { keyValSameAt(keyKind - 3, kb, ev, key) } else { test(
-    "eq",
-    if keyKind == 0 { aget(aTy(), kb, ev) } else if keyKind == 1 { raw(I64(), "array.get", ia64TypeIdx, [kb, ev], 0) } else { raw(I64(), "bits64", -1, [raw(F64(), "array.get", fa64TypeIdx, [kb, ev], 0)], 0) },
-    key,
-  ) }
+  const c = if keyKind >= 3 { keyValSameAt(keyKind - 3, kb, ev, key) } else { test("eq", aget(aTy(), kb, ev), key) }
   open()
   set(ent, add(ev, i32(1)))
   const hit = close()
@@ -1489,90 +1478,7 @@ export function irMapProbeI32FnCode(out: u8[], entry: boolean): i32 {
   return finish("__map_probe_i32__", out)
 }
 
-// `__map_probe_i64__(index, key, keys, count, live)`: the i64-keyed probe over the pair layout.
-// The pair's tag is the top 32 bits of `key * 2^64/phi`, so a tag match is confirmed against the
-// keys.
-export function irMapProbeI64FnCode(out: u8[]): i32 {
-  begin(I32())
-  const ix = param(arr(aTy(), false))
-  const key = param(I64())
-  const kb = param(arr(ia64TypeIdx, false))
-  const count = param(I32())
-  const lv = param(arr(aTy(), false))
-  const mask = local(I32(), 5)
-  const slot = local(I32(), 6)
-  const ent = local(I32(), 7)
-  const start = local(I32(), 8)
-  const tag = local(I32(), 9)
-  open()
-  set(mask, sub(op(I32(), "shru", alen(ix), i32(1)), i32(1)))
-  set(tag, tagOfI64(key))
-  set(start, tee(slot, slotOf(tag, mask)))
-  open()
-  exitIf(eqz(tee(ent, aget(aTy(), ix, pairEnt(slot)))), 0)
-  let c = test("eq", aget(aTy(), ix, shl(slot, 1)), tag)
-  if gMapDeletes { c = test("and", c, test("gt", ent, i32(0))) }
-  const o = local(BOOL(), -1)
-  open()
-  set(
-    o,
-    test(
-      "eq",
-      raw(I64(), "array.get", ia64TypeIdx, [kb, sub(ent, i32(1))], 0),
-      key,
-    ),
-  )
-  const a = close()
-  open()
-  set(o, oiOf(BOOL(), 0))
-  exitIf(ifValue(c, o, a, close()), 0)
-  probeBackEdge(slot, mask, start, 1)
-  blockLoop(0, close())
-  probeIntOr(1, ix, key, kb, count, lv, slot, ent, local(I32(), 10), close())
-  ret(slot)
-  return finish("__map_probe_i64__", out)
-}
-
-// `__map_probe_f64__(index, key, keys, count, live)`: `__map_probe_i64__` over the key's bits.
-// The caller hands a canonical key (`fbF64KeyCanon`), so equal bits are SameValueZero.
-export function irMapProbeF64FnCode(out: u8[]): i32 {
-  begin(I32())
-  const ix = param(arr(aTy(), false))
-  const key = param(F64())
-  const kb = param(arr(fa64TypeIdx, false))
-  const count = param(I32())
-  const lv = param(arr(aTy(), false))
-  const mask = local(I32(), 5)
-  const slot = local(I32(), 6)
-  const ent = local(I32(), 7)
-  const start = local(I32(), 8)
-  const tag = local(I32(), 9)
-  const bits = local(I64(), 10)
-  set(bits, raw(I64(), "bits64", -1, [key], 0))
-  open()
-  set(mask, sub(op(I32(), "shru", alen(ix), i32(1)), i32(1)))
-  set(tag, tagOfI64(bits))
-  set(start, tee(slot, slotOf(tag, mask)))
-  open()
-  exitIf(eqz(tee(ent, aget(aTy(), ix, pairEnt(slot)))), 0)
-  let c = test("eq", aget(aTy(), ix, shl(slot, 1)), tag)
-  if gMapDeletes { c = test("and", c, test("gt", ent, i32(0))) }
-  const o = local(BOOL(), -1)
-  open()
-  const stored = raw(F64(), "array.get", fa64TypeIdx, [kb, sub(ent, i32(1))], 0)
-  set(o, test("eq", raw(I64(), "bits64", -1, [stored], 0), bits))
-  const a = close()
-  open()
-  set(o, oiOf(BOOL(), 0))
-  exitIf(ifValue(c, o, a, close()), 0)
-  probeBackEdge(slot, mask, start, 1)
-  blockLoop(0, close())
-  probeIntOr(2, ix, bits, kb, count, lv, slot, ent, local(I32(), 11), close())
-  ret(slot)
-  return finish("__map_probe_f64__", out)
-}
-
-// An i64 key variable's pair tag, through `fbMapTagOfI64`, which the inline map append also uses.
+// An i64 key variable's pair tag, as `fbMapTagOfI64` computes it.
 function tagOfI64(key: OVar): Opnd { return raw(I32(), "tag64", -1, [key], 0) }
 
 // `__map_get_<row>__(m, key)`: the probe into locals, then the i32 value of the key's entry, or
@@ -1740,11 +1646,11 @@ export function irMapResizeFnCode(out: u8[]): i32 {
 }
 
 // `__map_resize_<kind>__(index, keys, live, count)`: the integer-keyed twin over the (tag, entry)
-// pair index, each live entry placed again from its key's tag. `keyKind` is 0 for i32, 1 for i64
-// and 2 for f64 keys.
+// pair index, each live entry placed again from its key's tag. `keyKind` is 0 for i32 keys and 3
+// plus the index for a value key.
 export function irMapResizeIntFnCode(out: u8[], keyKind: i32): i32 {
   begin(arr(aTy(), false))
-  const back = if keyKind == 0 { aTy() } else if keyKind == 1 { ia64TypeIdx } else if keyKind == 2 { fa64TypeIdx } else { mValKeyBackOf(keyKind - 3) }
+  const back = if keyKind == 0 { aTy() } else { mValKeyBackOf(keyKind - 3) }
   const ix = param(arr(aTy(), false))
   const kb = param(arr(back, false))
   const lv = param(arr(aTy(), false))
@@ -1755,8 +1661,7 @@ export function irMapResizeIntFnCode(out: u8[], keyKind: i32): i32 {
   const entry = local(I32(), 7)
   const rslot = local(I32(), 8)
   const nx = local(arr(aTy(), false), 9)
-  const k64 = local(I64(), 10)
-  if keyKind >= 3 { keyNumLocalsAt(keyValRep(keyKind - 3), 11) }
+  if keyKind >= 3 { keyNumLocalsAt(keyValRep(keyKind - 3), 10) }
   const grow = indexGrows(ix, count, 4)
   open()
   set(
@@ -1771,16 +1676,8 @@ export function irMapResizeIntFnCode(out: u8[], keyKind: i32): i32 {
   if keyKind >= 3 {
     const e = keyValRep(keyKind - 3)
     set(tag, keyHashOf(e, raw(eqReadRep(e), "array.get", back, [kb, i], 0)))
-  } else if keyKind == 0 {
-    set(tag, aget(aTy(), kb, i))
   } else {
-    if keyKind == 1 {
-      set(k64, raw(I64(), "array.get", ia64TypeIdx, [kb, i], 0))
-    } else {
-      const kf = raw(F64(), "array.get", fa64TypeIdx, [kb, i], 0)
-      set(k64, raw(I64(), "bits64", -1, [kf], 0))
-    }
-    set(tag, tagOfI64(k64))
+    set(tag, aget(aTy(), kb, i))
   }
   set(rslot, slotOf(tag, mask))
   placeEntry(nx, mask, tag, entry, rslot)
@@ -1791,7 +1688,7 @@ export function irMapResizeIntFnCode(out: u8[], keyKind: i32): i32 {
   when(grow, close())
   ret(ix)
   return finish(
-    if keyKind == 0 { "__map_resize_i32__" } else if keyKind == 1 { "__map_resize_i64__" } else if keyKind == 2 { "__map_resize_f64__" } else { "__map_resize_val__" },
+    if keyKind == 0 { "__map_resize_i32__" } else { "__map_resize_val__" },
     out,
   )
 }
@@ -1855,8 +1752,9 @@ export function irMapCompactFnCode(out: u8[], t: MapCompactTys): i32 {
   const entry = local(I32(), 8)
   const idx = local(arr(aTy(), true), 9)
   const keyStr = t.keyKind == MAP_KEY_STR
-  const k64 = if t.keyKind == MAP_KEY_I64 || t.keyKind == MAP_KEY_F64 { local(I64(), 10) } else { idx }
-  if t.keyKind >= MAP_KEY_VAL { keyNumLocalsAt(keyValRep(t.keyKind - MAP_KEY_VAL), 10) }
+  if t.keyKind >= MAP_KEY_VAL {
+    keyNumLocalsAt(keyValRep(t.keyKind - MAP_KEY_VAL), 10)
+  }
   set(count, field(m, mapTy, MF_COUNT, I32()))
   open()
   exitIf(test("ge", i, count), 0)
@@ -1946,13 +1844,6 @@ export function irMapCompactFnCode(out: u8[], t: MapCompactTys): i32 {
         tag,
         keyHashOf(e, raw(eqReadRep(e), "array.get", t.keysBack, [kb, i], 0)),
       )
-    } else if t.keyKind == MAP_KEY_I64 {
-      set(k64, raw(I64(), "array.get", t.keysBack, [kb, i], 0))
-      set(tag, tagOfI64(k64))
-    } else if t.keyKind == MAP_KEY_F64 {
-      const kf = raw(F64(), "array.get", t.keysBack, [kb, i], 0)
-      set(k64, raw(I64(), "bits64", -1, [kf], 0))
-      set(tag, tagOfI64(k64))
     } else {
       set(tag, aget(t.keysBack, kb, i))
     }
@@ -3078,7 +2969,13 @@ function keyHashOf(e: i32, v: Opnd): Opnd {
   const nl = hKeyNum
   if k >= 0 && k != 6 {
     if nl != null { return keyHashBare(k, v, nl) }
-    return raw(I32(), "call", -1, [v], helpKeyFn(KEY_OP_HASH_NUM, keyNumKind(k)))
+    return raw(
+      I32(),
+      "call",
+      -1,
+      [v],
+      helpKeyFn(KEY_OP_HASH_NUM, keyNumKind(k)),
+    )
   }
   return raw(I32(), "call", -1, [v], helpKeyFn(KEY_OP_HASH, e))
 }
@@ -3111,9 +3008,18 @@ function keyHashBare(k: i32, v: Opnd, nl: KeyNumLocals): Opnd {
     return tagOfI64(nl.kbits)
   }
   const d = nl.kd
-  set(d, op(F64(), "add", if k == 5 { instr(F64(), 0xbb, [v]) } else { v }, f64(0.0)))
+  set(
+    d,
+    op(F64(), "add", if k == 5 { instr(F64(), 0xbb, [v]) } else { v }, f64(0.0)),
+  )
   set(nl.kbits, raw(I64(), "bits64", -1, [d], 0))
-  return raw(I32(), "select", -1, [i32(KEY_NAN_HASH), tagOfI64(nl.kbits), test("ne", d, d)], 0)
+  return raw(
+    I32(),
+    "select",
+    -1,
+    [i32(KEY_NAN_HASH), tagOfI64(nl.kbits), test("ne", d, d)],
+    0,
+  )
 }
 
 // The number kind a member of kind `k` hashes at: a boolean and an atom id as their i32.
@@ -3199,7 +3105,12 @@ function keyFeqFnCode(out: u8[], w: i32): i32 {
 
 // SameValueZero over floats `a` and `b`, inline: `==`, or both NaN.
 function keyFeq(a: Opnd, b: Opnd): Opnd {
-  return op(BOOL(), "or", test("eq", a, b), op(BOOL(), "and", test("ne", a, a), test("ne", b, b)))
+  return op(
+    BOOL(),
+    "or",
+    test("eq", a, b),
+    op(BOOL(), "and", test("ne", a, a), test("ne", b, b)),
+  )
 }
 
 // The hash of a number of kind `k`: its f64 value's bits with -0 as 0, every NaN alike.
@@ -3223,7 +3134,9 @@ function keyHashNumFnCode(out: u8[], k: i32): i32 {
 function keyHashKeyFnCode(out: u8[], k: i32): i32 {
   begin(I32())
   const v = param(numRep(k))
-  ret(keyHashBare(k, v, { kd: local(F64(), 1), kbits: local(I64(), 2), ksv: v }))
+  ret(
+    keyHashBare(k, v, { kd: local(F64(), 1), kbits: local(I64(), 2), ksv: v }),
+  )
   return finish("__key_hash_key__", out)
 }
 
@@ -3369,8 +3282,8 @@ function keySameFnCode(out: u8[], e: i32): i32 {
   return finish("__key_same__", out)
 }
 
-// The value-keyed probe of value key index `i`, as `irMapProbeF64FnCode` writes it with the key's
-// hash for its tag and the key relation for its match.
+// The value-keyed probe of value key index `i`: the pair index tagged by the key's hash, a tag
+// match confirmed by the key relation.
 function irMapProbeValFnCode(out: u8[], i: i32): i32 {
   const e = keyValRep(i)
   const back = mValKeyBackOf(i)
@@ -3404,18 +3317,7 @@ function irMapProbeValFnCode(out: u8[], i: i32): i32 {
   exitIf(ifValue(c, o, a, close()), 0)
   probeBackEdge(slot, mask, start, 1)
   blockLoop(0, close())
-  probeIntOr(
-    3 + i,
-    ix,
-    key,
-    kb,
-    count,
-    lv,
-    slot,
-    ent,
-    ev,
-    close(),
-  )
+  probeIntOr(3 + i, ix, key, kb, count, lv, slot, ent, ev, close())
   ret(slot)
   return finish("__map_probe_val__", out)
 }
