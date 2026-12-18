@@ -48,8 +48,9 @@ run-time guard deciding by spelling what the checker resolved.
   has no write to state it did not create, no host call and no call of a function value; its own
   needs are met there, by moves of the same rule; and no statement between writes `g` or a `let`
   the initialiser reads, by the write set. Moves are ordered by need, then source order. A failed
-  move is the refusal. Inside a function body the same plan moves a local declaration that a
-  local function reads (S9.1) above the body statement holding the run point. A `const` folded to
+  move is the refusal. Inside a function body, or a top-level block (graded as a body), the same
+  plan moves a local declaration that a local function reads (S9.1) above the statement of its
+  block holding the run point. A `const` folded to
   a constant (E9.1) is in no read set: S3.1 lets it be read above its declaration.
 - **Readers:** `compiler/check_init_order.vl:initMovesApply` puts each planned statement list
   in run order as check's last step before the elaboration (`compiler/driver.vl`), in place,
@@ -69,9 +70,10 @@ run-time guard deciding by spelling what the checker resolved.
 2. **The check (partial).** The emitter's guard stays until step 4. Run points are still found by
    node kind (`ioNoteTop`, `ioNoteMember`, `ioNoteNode`) beside the one site table, so an optional
    call (`m?.show()`), a user `[]=` store, and a method-syntax call of a local function in a body
-   are not graded; a local of a top-level `if`, `while` or `{}` block is not graded at all. Each
-   still traps on the guard; the step closes when the run points come from the effect walk's
-   call edges and a top-level block is graded as a body.
+   are not graded, and a lambda's call of a local function joins no touch set. Each still traps on
+   the guard; the step closes when the run points come from
+   the effect walk's call edges. A top-level run point grades the locals of its own statement's
+   blocks by source order, as a body's run point grades its body's.
 3. **The move plan (built).** A program's bytes change only when a move fires.
 4. Once step 2 is whole, delete `initGuardScan`'s emission half and `igSettle`,
    `__init_fail__`, the progress cell and per-binding bit (`gInitBitIdx`), and `cboxUnsetRead`'s
