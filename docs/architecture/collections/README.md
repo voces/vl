@@ -51,14 +51,13 @@ map-only rule beside a list rule would be two producers of one fact.
 
 **Maps and sets.**
 
-1. The key type picks the struct (`mapKeyKindOfTy`): string, `i32`, `i64` or `f64` keys each have
-   their own map struct (`mapTy`, `mapI32Ty`, `mapI64Ty`, `mapF64Ty`), with one value row per
-   value storage. A set is the map layout with its values never written. A `boolean` key
-   takes the `i32` struct. Every other key type
-   ([records.md §T7.3](../../spec/records.md#t7-3)), `f32` and nullable keys included, takes the
-   value-key kind (`MAP_KEY_VAL`): one struct per key code, whose keys backing is `K[]`'s
-   list backing, holding each key at its own type, beside the `i64` key's tag index, so `keys()`
-   copies the backing with no conversion. The key code names the key
+1. The key type picks the struct (`mapKeyKindOfTy`): string and `i32` keys each have their own
+   map struct (`mapTy`, `mapI32Ty`), with one value row per value storage. A set is the map
+   layout with its values never written. A `boolean` key takes the `i32` struct. Every other key
+   type ([records.md §T7.3](../../spec/records.md#t7-3)), `i64`, `f64`, `f32` and nullable keys
+   included, takes the value-key kind (`MAP_KEY_VAL`): one struct per key code, whose keys backing
+   is `K[]`'s list backing, holding each key at its own type, beside a (tag, entry) pair index, so
+   `keys()` copies the backing with no conversion. The key code names the key
    type: `mapKeyKindOfTy` answers `MAP_KEY_VAL` plus the key type's index in a check-side table
    that `tyEq` interns (`mapValKeyTyOf` reads it back), coded only at emit, after every pin, so
    equal key types share one code and every

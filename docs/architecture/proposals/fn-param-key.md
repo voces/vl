@@ -162,7 +162,7 @@ argument or its parent held.
    function-storage family (F4c) against FNREP R4. A clause-1 one is fixed here, at the
    substitution, never by a reader's fallback.
 Every parameter this closes moves into fnrep's IR decision, which `held-keyed` no longer exempts for
-it; `scripts/fnrep-flip-check.vl` reads that.
+it.
 
 Acceptance: the I3 census's open-key pairs for this fact read the closed type at the call and at
 the handed function's nodes; no program's printed output moves.

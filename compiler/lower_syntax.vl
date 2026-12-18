@@ -6,6 +6,7 @@ import {
   ARITH_CHAIN_MIN,
   Block,
   CompoundAssign,
+  ForPat,
   Ident,
   IdentEq,
   NegIs,
@@ -58,6 +59,7 @@ export function lowerSyntax(s0: i32, n0: i32) {
       NegIs => lowerNegIs(s, ix)
       IdentEq => synFill(ix, identRecord(s.ieOp.slice(0, 2), s.ieLeft, s.ieRight, s.pos))
       TypePat => synFill(ix, isRecord(s.tpScrut, s.tpTy, s.pos))
+      ForPat => lowerForPat(s, ix)
       RecPat => {
         lowerRecPat(s, ix)
         owed[ix] = s.rpNames.length
@@ -159,16 +161,76 @@ function lowerRecPat(s: RecPat, ix: i32) {
   synFill(ix, letRecord("const", s.rpTemp, s.rpTy, s.rpInit, s.pos))
   let i = 0
   while i < s.rpNames.length {
-    const b = recPatBinding(ix, i) - 2
-    const at = s.rpAt[i]
-    const id: Node = { identName: s.rpTemp, pos: at }
-    synFill(b, id)
-    const rd: Node = { memObj: b, memProp: s.rpFields[i], pos: at }
-    synFill(b + 1, rd)
-    synFill(b + 2, letRecord(s.rpKw, s.rpNames[i], -1, b + 1, at))
-    patGenerated[b + 2] = true
+    patBindFill(
+      recPatBinding(ix, i) - 2,
+      s.rpTemp,
+      s.rpFields[i],
+      s.rpKw,
+      s.rpNames[i],
+      s.rpAt[i],
+    )
     i = i + 1
   }
+  return 0
+}
+
+// A `for` pattern's loop over its temporary, whose body opens with each name's binding.
+function lowerForPat(s: ForPat, ix: i32) {
+  const head: i32[] = []
+  let i = 0
+  while i < s.fpNames.length {
+    const b = s.fpBind + 3 * i
+    patBindFill(b, s.fpTemp, s.fpFields[i], "let", s.fpNames[i], s.fpAt[i])
+    head.push(b + 2)
+    i = i + 1
+  }
+  // The parser gives every `for` body a block, a recovered one-statement body included.
+  const old = P.nodes[s.fpBody]
+  if old is Block {
+    for x in old.blkStmts { head.push(x) }
+    const blk: Node = { blkStmts: head, pos: old.pos }
+    synFill(s.fpBody, blk)
+  } else {
+    __trap__()
+  }
+  let d2 = -1
+  if s.fpVar2 != "" { d2 = ix + 2 }
+  const loop: Node = {
+    fiVar: s.fpTemp,
+    fiVar2: s.fpVar2,
+    fiDecl1: ix + 1,
+    fiDecl2: d2,
+    fiIter: s.fpIter,
+    fiBody: s.fpBody,
+    fiLabel: s.fpLabel,
+    pos: s.pos,
+  }
+  synFill(ix, loop)
+  const v1: Node = { lvLoop: ix, lvSlot: 0, pos: s.pos }
+  synFill(ix + 1, v1)
+  if d2 >= 0 {
+    const v2: Node = { lvLoop: ix, lvSlot: 1, pos: s.pos }
+    synFill(d2, v2)
+  }
+  return 0
+}
+
+// One pattern name's binding `kw name = temp.field` in slots `b..b+2` (the parser's
+// `patBindSlots`): the read's `Ident`, its `Member`, then the binding.
+function patBindFill(
+  b: i32,
+  temp: string,
+  field: string,
+  kw: string,
+  name: string,
+  at: i32,
+) {
+  const id: Node = { identName: temp, pos: at }
+  synFill(b, id)
+  const rd: Node = { memObj: b, memProp: field, pos: at }
+  synFill(b + 1, rd)
+  synFill(b + 2, letRecord(kw, name, -1, b + 1, at))
+  patGenerated[b + 2] = true
   return 0
 }
 

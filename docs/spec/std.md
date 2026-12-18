@@ -248,14 +248,17 @@ function they call; a compiler may leave out code it proves never runs, and a la
 leaves out less. A host
 refuses a program that needs a module it does not provide when the program loads, naming the
 module: loaded by the JavaScript loader, a program that calls `readTextFile` from `std:fs` is
-refused, naming `std:fs`.
+refused, naming `std:fs`. No std host function calls back into the program: each returns to its
+caller without running any of the program's exports, on every host, an embedder's included.
 
 > Why: A program that needs a file system or a process can do nothing useful without one, and a
 > refusal before it runs names the module the program asked for, not a host import it never
 > wrote. A program that calls none of a module's host functions runs on any host, and declaring
 > only what it can call keeps its module small and its host requirements exact, as Zig analyses
 > only the declarations a program uses and TypeScript drops a type-only import. The reachable set
-> may only shrink, so a program that loads on a host keeps loading there.
+> may only shrink, so a program that loads on a host keeps loading there. A host function that never
+> calls back lets start-up code call it before every binding an export reads is initialised
+> ([statements.md S3.2](statements.md#s3-2)).
 
 ## <a id="std3"></a>STD3. The modules
 

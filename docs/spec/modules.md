@@ -722,16 +722,15 @@ print("main")
 reads across it. Every module in the cycle may declare functions and types (declarations, not value
 bindings) that refer to each other freely. No top-level statement or initialiser of a member may
 reach a value binding of another member of the same cycle, directly or through any function it
-calls; such a read is refused, naming the cycle. Naming a declared function without calling it is
-not a read. A call whose callee cannot be resolved statically counts as a read. This is the same
+calls; such a read is refused, naming the cycle. Naming a declared function is
+not a read; a function value escaping is a run point as in [statements.md §S3.2](statements.md#s3-2). A call whose callee cannot be resolved statically counts as a read. This is the same
 check as the within-module rule ([statements.md §S3.2](statements.md#s3-2)), whose set of bindings a
-function reaches spans the cycle's modules; it is not a separate mechanism. A within-module read traps today and becomes a check error when that check
-lands; the cycle feature waits on the same check, so until then every cycle stays refused, and
-afterwards a read across a cycle is refused exactly as a within-module read is. A top-level `const`
+function reaches spans the cycle's modules; it is not a separate mechanism. A within-module read is refused at check; the cycle feature is not built yet
+(D18542), and once it is, a read across a cycle is refused exactly as a within-module read is. A top-level `const`
 initialised by a bare lambda literal (`const f = (n: i32) => …`) counts as a declaration: naming or
 calling it across the cycle is treated as for a `function`, and what its body reads is still
-followed. A `const` initialised by a bare literal is read as the literal ([statements.md
-§S3.1](statements.md#s3-1)) and crosses the cycle freely. Any other initialiser makes a value
+followed. A `const` that [statements.md §S3.1](statements.md#s3-1) lets be read above its declaration
+crosses the cycle freely. Any other initialiser makes a value
 binding. The modules run in [M6.1](#m6-1)'s order, a module reached again while it is still running
 not being run again, and since nothing at the top level reads across the cycle, only the order of
 their output can be observed. Widening the rule later to full initialisation-order analysis breaks

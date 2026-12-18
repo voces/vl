@@ -25,6 +25,7 @@ import {
   Block,
   Call,
   ForIn,
+  ForPat,
   FuncDecl,
   Ident,
   Index,
@@ -119,10 +120,6 @@ import {
   mkWhile,
   nodeAt,
   opDeclName,
-  patFields,
-  patGenerated,
-  patKw,
-  patNames,
   recPatBinding,
   setAnnTs,
   setBodyTyDecl,
@@ -2919,8 +2916,6 @@ export function parseExpr() {
 // ── statements ───────────────────────────────────────────────────────────────
 
 // `("let" | "const") IDENT (":" type)? ("=" expr)?`
-// The bindings a `for` pattern generated, waiting to open the loop's body.
-let patBodyHead: i32[] = []
 let patSerial = 0
 
 // A pattern's fields and the names they bind, with each name's token.
@@ -2982,22 +2977,6 @@ function patTempName(pp: PatParse): string {
   return t + " }"
 }
 
-// One binding per pattern name, `kw name = temp.field`, anchored at the name's token.
-function patBindings(kw: string, temp: string, pp: PatParse): i32[] {
-  const out: i32[] = []
-  let i = 0
-  while i < pp.names.length {
-    const at = tokStart(pp.toks[i])
-    const rd = mkMember(mkIdent(temp, at), pp.fields[i], at)
-    const li = mkLet(kw, pp.names[i], -1, rd, at)
-    mkDeclNameTok(li, pp.toks[i])
-    patGenerated[li] = true
-    out.push(li)
-    i = i + 1
-  }
-  return out
-}
-
 // `const { a, b: n }[: T] = e`, kept as written; `lowerSyntax` gives the temporary `const` holding
 // `e` and the bindings after it. Each binding's slot is reserved here, where it is anchored.
 function parseLetPattern(kw: string, p0: i32): i32 {
@@ -3028,13 +3007,19 @@ function parseLetPattern(kw: string, p0: i32): i32 {
   const ix = synPush(rec, p0)
   let i = 0
   while i < ats.length {
-    synSlot(ats[i])
-    synSlot(ats[i])
-    const li = synSlot(ats[i])
-    mkDeclNameTok(li, pp.toks[i])
+    patBindSlots(ats[i], pp.toks[i])
     i = i + 1
   }
   return ix
+}
+
+// One pattern name's 3 binding slots at `at` (`lowerSyntax`'s `patBindFill`), the binding
+// declared by name token `tk`.
+function patBindSlots(at: i32, tk: i32) {
+  synSlot(at)
+  synSlot(at)
+  mkDeclNameTok(synSlot(at), tk)
+  return 0
 }
 
 // A `[` where a binding's name goes: there are no list patterns.
@@ -4551,8 +4536,6 @@ function oneStmtBlock(): i32 {
   const one: i32[] = []
   const oneSink = brkValSink
   brkValSink = one
-  for b in patBodyHead { one.push(b) }
-  patBodyHead = []
   const ps = parseStmt()
   brkValSink = oneSink
   one.push(ps)
@@ -5265,18 +5248,42 @@ function parseFor(label: string) {
     kwTrimTo(kwSaved)
     return frix
   }
-  if patted { patBodyHead = patBindings("let", v, pat) }
+  // A pattern's bindings take their slots here, where they are anchored; `lowerSyntax` gives them.
+  let bind0 = -1
+  const ats: i32[] = []
+  if patted {
+    bind0 = P.nodes.length
+    for tk in pat.toks {
+      const at = tokStart(tk)
+      ats.push(at)
+      patBindSlots(at, tk)
+    }
+  }
   const ibody = parseBracedBody(
     "a `for` body requires braces: `for v in … { … }`",
   )
-  patBodyHead = []
   lblPop()
-  const fiix = mkForIn(v, v2, first, ibody, label, p0)
   if patted {
-    patKw[fiix] = "for"
-    patFields[fiix] = pat.fields
-    patNames[fiix] = pat.names
+    const rec: ForPat = {
+      fpTemp: v,
+      fpVar2: v2,
+      fpFields: pat.fields,
+      fpNames: pat.names,
+      fpAt: ats,
+      fpBind: bind0,
+      fpIter: first,
+      fpBody: ibody,
+      fpLabel: label,
+      pos: p0,
+    }
+    const fpix = synPush(rec, p0)
+    mkDeclNameTok(fpix, vTok)
+    mkDeclNameTok(synSlot(p0), vTok)
+    if v2 != "" { mkDeclNameTok(synSlot(p0), v2Tok) }
+    kwTrimTo(kwSaved)
+    return fpix
   }
+  const fiix = mkForIn(v, v2, first, ibody, label, p0)
   mkDeclNameTok(fiix, vTok)
   if fiix >= 0 && fiix < P.nodes.length {
     const fin = nodeAt(fiix)
@@ -5546,8 +5553,6 @@ function parseBlock() {
   const brSavedB = brDepth
   brDepth = 0
   const stmts: i32[] = []
-  for b in patBodyHead { stmts.push(b) }
-  patBodyHead = []
   const blkSink = brkValSink
   brkValSink = stmts
   let going = true

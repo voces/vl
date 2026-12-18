@@ -119,7 +119,8 @@ build_one() {
   fi
 
   echo "building $name (${target:-host}) with ${cmd[*]}" >&2
-  VL_EMBED_PRECOMPILED="$pre" "${cmd[@]}" --release --features embed-seed --manifest-path "$MANIFEST"
+  # Only the shipped binary drops its symbols; a dev or CI build keeps them for backtraces.
+  CARGO_PROFILE_RELEASE_STRIP=symbols VL_EMBED_PRECOMPILED="$pre" "${cmd[@]}" --release --features embed-seed --manifest-path "$MANIFEST"
   cp "$bin" "$OUT/$name"
   echo "wrote $OUT/$name" >&2
 }
