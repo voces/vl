@@ -243,8 +243,9 @@ and legacy writers still emit part of the map walk.
 
 - The view-or-copy decision is evaluated again by each reader (`scalarViewPairsSettled` at emit,
   `refListViewsSettle` at the end of the check, `nestedCopyFresh` during it, and the emitter's own
-  view tests), which agree only because a refused widening implies a written root; removed when
-  one decision per node is recorded in `copySafeAt` and every reader takes it.
+  view tests), which agree only because a refused widening implies a written root; where they
+  disagree, a view the settle step did not note live reads a `sync` that is the identity and goes
+  stale; removed when one decision per node is recorded in `copySafeAt` and every reader takes it.
 
 - Whether a list allocation is ever written is approximated per site (the open mark and its
   read and escape whitelists), not decided once over the program's list flows. Both marks
