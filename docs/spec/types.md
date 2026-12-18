@@ -287,10 +287,16 @@ print(1.5 + 0xFFFFFFFF) // prints 4294967296.5
 print(0xFFFFFFFF as f32) // prints 4294967300
 const y: f64 = 0xFFFFFFFF / 2
 print(y) // prints 2147483647
+const q: f32 = 0xFFFFFFFF + 1
+print(q) // prints 4294967300
 ```
 
 ```vl
 const b: f32 = 0xFFFFFFFF // refused: constant 4294967295 is not exact at f32
+```
+
+```vl
+const r: f64 = 0x7FFFFFFF * 0x7FFFFFFF // refused: constant 4611686014132420609 is not exact at f64
 ```
 
 ```vl
@@ -485,7 +491,9 @@ print(y is i32) // prints true
 A value that fits more than one member of a union lands in the member its own type selects:
 its own type, else its nearest lossless widening ([T2.6](#t2-6)), `i64` before `f64`. An integer
 literal (a negated one included) whose literal type is a member of the union, its value read in
-the union's context ([T2.3](#t2-3)), lands in that member, before any widening. A list
+the union's context ([T2.3](#t2-3)), lands in that member, before any widening. An integer
+constant that no integer member holds lands in a float member that holds it exactly
+([T2.2](#t2-2)), and in `f64` where both an `f32` and an `f64` member do. A list
 lands where its element would, and a function that fits several function members only through
 its `?` tail lands in the member of its full arity ([T8.3](functions.md#t8-3)). A value whose type selects
 none is refused: an empty list literal
@@ -493,7 +501,7 @@ delivered to a union with more than one list member, at any delivery (a binding,
 argument, a store, a field, an element), and a function with an un-annotated parameter that fits
 more than one function member ([T8.3](functions.md#t8-3)). A union with one list member takes an empty list,
 and so does a join whose other arm fixes the element. The door is one-way: another choice would
-change what `v is i64` and `x is 1` print below.
+change what `v is i64`, `x is 1` and `w is f64` print below.
 
 ```vl
 const x: i32 = 3
@@ -504,6 +512,11 @@ print(v is i64) // prints true
 ```vl
 const v: i32[] | string = []
 print(v is i32[]) // prints true
+```
+
+```vl
+const w: f32 | f64 = 2147483648
+print(w is f64) // prints true
 ```
 
 ```vl
@@ -530,6 +543,8 @@ const v: i32[] | string[] = [] // refused: an empty list delivered to `i32[] | s
 > in `1 | 2`. A typed `i32` holding 1 still widens to the `f64` member, because its type, not its
 > value, chose it ([T3.6](#t3-6)). TypeScript narrows an assigned `1` to `1` in `1 | 2 | bigint`;
 > it reduces `1 | 2 | number` to `number`, as VL absorbs `1 | 2 | i32` into `i32`.
+> An integer constant that both floats hold lands in `f64`, the default float, which loses nothing
+> and is where every float constant already lands; `f32` is a storage choice the program names.
 
 <a id="t3-2"></a>**T3.2** A string literal, an integer literal (a negated one included), `true` and `false`
 are also types, each with the one value it spells. A union of literal types is VL's enumeration. There is no separate `enum`.
