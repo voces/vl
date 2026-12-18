@@ -2,8 +2,22 @@
 // rule (`isTestedAt`) over the template's pattern and the operand's type, both
 // at the key. Nothing re-checks the test per instance (inst, "Tests decided per instance").
 
-import { nodeCopyKeyOr } from "./symbols"
-import { IsExpr, nodeAt, shapeTyTestAt } from "./ast"
+import { identFromDecl, nodeCopyKeyOr } from "./symbols"
+import {
+  FuncDecl,
+  IsExpr,
+  Program,
+  binderNameAt,
+  i32ToStr,
+  mkBlock,
+  mkCall,
+  mkFunc,
+  mkIdent,
+  mkParam,
+  mkReturn,
+  nodeAt,
+  shapeTyTestAt,
+} from "./ast"
 import { TEST_ALWAYS, TEST_MAYBE, TEST_NEVER } from "./check_elab_cap"
 import { elabShapeDeadNow, instLiveVerdictFn, liveFnKeyFn } from "./inst_live"
 import { elabDeadNowSet } from "./check_core_state"
@@ -22,6 +36,28 @@ import {
   elabSubstOpen,
 } from "./emit_elab"
 import { tyHasTyVar } from "./tyquery"
+import {
+  fvaAnnot,
+  instContentFitMsg,
+  isFitDecides,
+  luTyTest,
+} from "./check_annot_resolve"
+import {
+  instFitPendChk,
+  instFitPendIx,
+  instFitPendK,
+  instFitPendObj,
+} from "./check_elab_cap"
+import { checkNodeHook } from "./check_core_state"
+import { luAt, luGrow, luRef } from "./check_list_union"
+import { declareDecl } from "./check_scopes"
+import { hoistParamTys, hoistRetTy } from "./check_fn_decl"
+import { T, TY_BOOL, mkFuncTy } from "./check_types"
+import { tErr } from "./check_relate_core"
+import { fnDeclIx } from "./check_write_scan"
+import { nodePos } from "./fmt_util"
+import { elabErrorsFrom, elabKeyAt } from "./emit_elab"
+import { nodeTyIxOf, nodeTySet } from "./check_node_tys"
 
 // The type `is` test or `match` pattern `ix` resolves its pattern to at instance `k`: the
 // template's resolution under the key's substitution; -1 for none.
@@ -58,10 +94,26 @@ export function instTestVerdictAt(ix: i32, k: i32): i32 {
     return if arm == 0 { TEST_ALWAYS } else if arm == 1 { TEST_NEVER } else { TEST_MAYBE }
   }
   const n = nodeAt(ix)
-  if !(n is IsExpr) || !instIsOwnKey(ix, k) { return TEST_MAYBE }
+  if !(n is IsExpr) || !instIsOwnKey(ix, k) || instFitDecidesAt(ix, k) {
+    return TEST_MAYBE
+  }
   const pat = instIsPatAt(ix, k)
   const obj = elabNodeTy(n.isObj, k)
   return isVerdictAt(ix, n.isObj, obj, pat, n.isVariant, ekDecl[k], k)
+}
+
+// Whether `is` test `ix`, with no check minted at its template, is decided at instance `k` by the
+// values its container holds (`isFitDecides`), which the check minted at the key reads.
+export function instFitDecidesAt(ix: i32, k0: i32): boolean {
+  const k = nodeCopyKeyOr(ix, k0)
+  if ix < 0 || k < 0 || k >= ekDecl.length || !instIsOwnKey(ix, k) {
+    return false
+  }
+  const n = nodeAt(ix)
+  if !(n is IsExpr) || n.isFit >= 0 { return false }
+  const pat = instIsPatAt(ix, k)
+  const obj = isTestWideOperand(elabNodeTy(n.isObj, k), pat)
+  return pat >= 0 && obj >= 0 && isFitDecides(obj, pat)
 }
 
 // Makes an instance's liveness read each test's verdict at the key, and the checker and mono
@@ -86,4 +138,102 @@ function instIsOwnKey(ix: i32, k: i32): boolean {
   let d = cwEnclosingFnOf(ix)
   while d >= 0 && !ekByDecl.has(d) { d = cwEnclosingFnOf(d) }
   return d >= 0 && elabSrcDecl(d) == elabSrcDecl(ekDecl[k])
+}
+
+// The function each test the contents decide at a key reads them through, by `key:test`.
+let instFitFns: {[string]: i32} = Map()
+
+// The function test `ix` reads its contents through at key `k`, or -1 for none.
+export function instFitFnAt(ix: i32, k: i32): i32 {
+  return if k < 0 { -1 } else { instFitFns[i32ToStr(nodeCopyKeyOr(ix, k)) + ":" + i32ToStr(ix)] ?? -1 }
+}
+
+// Each call `instFitAt` built, by `function:operand`.
+let instFitCalls: {[string]: i32} = Map()
+
+// The content check test `ix` reads in function `fnIx`: its own `isFit`, else a call of the check
+// minted at the function's key on the test's operand, else -1.
+export function instFitAt(ix: i32, fnIx: i32): i32 {
+  const n = if ix >= 0 { nodeAt(ix) } else { null }
+  if !(n is IsExpr) { return -1 }
+  if n.isFit >= 0 { return n.isFit }
+  const f = instFitFnAt(ix, elabKeyAt(fnIx))
+  if f < 0 { return -1 }
+  const key = i32ToStr(f) + ":" + i32ToStr(n.isObj)
+  const have = instFitCalls[key] ?? -1
+  if have >= 0 { return have }
+  const c = instFitCallOf(f, n.isObj)
+  instFitCalls[key] = c
+  return c
+}
+
+// A call of minted check `f` on operand `obj`.
+export function instFitCallOf(f: i32, obj: i32): i32 {
+  const callee = mkIdent(binderNameAt(f), -1)
+  identFromDecl(callee, f)
+  const call = mkCall(callee, [obj], -1)
+  luGrow()
+  nodeTySet(callee, nodeTyIxOf(f))
+  nodeTySet(call, TY_BOOL)
+  return call
+}
+
+// Mints, once per test, operand type and pattern type, the function each noted test reads its
+// contents through at its key, onto program `rootIx`; a test it cannot mint for is refused.
+export function instFitMintAll(rootIx: i32) {
+  instFitFns = Map()
+  instFitCalls = Map()
+  const root = nodeAt(rootIx)
+  if !(root is Program) { return 0 }
+  const made: {[string]: i32} = Map()
+  let i = 0
+  while i < instFitPendK.length {
+    const ix = instFitPendIx[i]
+    const o = instFitPendObj[i]
+    const c = instFitPendChk[i]
+    const sig = i32ToStr(ix) + ":" + i32ToStr(o) + ":" + i32ToStr(c)
+    let f = made[sig] ?? -2
+    if f == -2 {
+      f = instFitMint(ix, o, c, i)
+      made[sig] = f
+      if f >= 0 { root.progStmts.push(f) }
+    }
+    if f >= 0 { instFitFns[i32ToStr(instFitPendK[i]) + ":" + i32ToStr(ix)] = f }
+    i = i + 1
+  }
+  return 0
+}
+
+// `function $isfit<n>($x: O): boolean { $x is C }`, test `ix` written out at operand type `O` and
+// pattern `C` and checked as such, so the builder chain mints its content check; -1, the test
+// refused, where the check raises a diagnostic or the chain mints none.
+function instFitMint(ix: i32, objTy: i32, chkTy: i32, n: i32): i32 {
+  const pos = nodePos(ix)
+  const d0 = T.diags.length
+  const pt = fvaAnnot(objTy, ix, pos)
+  const rt = fvaAnnot(TY_BOOL, ix, pos)
+  let fn = -1
+  let test = -1
+  if pt >= 0 && rt >= 0 {
+    const pd = luAt(mkParam("$x", pt, -1, 0, 0, pos), ix)
+    test = luTyTest(luRef(pd, ix, pos), chkTy, ix, pos)
+    const name = "$isfit" + i32ToStr(n)
+    const ret = luAt(mkReturn(test, pos), ix)
+    fn = luAt(
+      mkFunc(name, [], [pd], rt, luAt(mkBlock([ret], pos), ix), pos),
+      ix,
+    )
+    fnDeclIx[name] = fn
+    luGrow()
+    const fd = nodeAt(fn)
+    if fd is FuncDecl {
+      declareDecl(fn, name, mkFuncTy(hoistParamTys(fd, fn), hoistRetTy(fd, fn)))
+    }
+    checkNodeHook(fn)
+  }
+  const tn = if test >= 0 { nodeAt(test) } else { null }
+  if T.diags.length == d0 && tn is IsExpr && tn.isFit >= 0 { return fn }
+  if T.diags.length == d0 { tErr(instContentFitMsg(objTy, chkTy), ix) }
+  elabErrorsFrom(d0)
+  return -1
 }

@@ -352,6 +352,21 @@ define an instance.
   dead-test warning nor the impossible-test finding is raised, and the tested type is recorded as
   written. A node's type there is its instance's, and an instance's dead arm is folded from its
   own operand type (`compiler/emit_plan_union.vl:monoStaticIsResult`).
+- **A test the contents decide at the key.** Where the builder chain `checkIsExprAt` tries, with
+  its guards (`compiler/check_operators.vl:isFitMint`), mints a check at the key's operand and
+  pattern types, the instance reads the values through that check, never a second builder or
+  ordering. The instance's banked check notes each such test (`isFitDecides`, the chain's own
+  predicates); once elaboration's walk ends, one check is minted per test, operand type and pattern
+  type, into a table keyed by the key and never the template node's own `isFit`
+  (`compiler/inst_is.vl:instFitMintAll`). It is a new root declaration over a parameter typed at the
+  key, checked like written-out code (not quiet, the capture off), so it re-checks no template body.
+  Emit reads an instance's fit at its key (`instFitAt`), and a clone of the test calls the check
+  with its operand (`compiler/emit_mono.vl:monoReIsExpr`); a fit's operand is read from the fit as
+  stored, whatever its shape. The readers that judge a test at a binding answer MAYBE where that
+  predicate holds, as they do for a template fit; the narrowed face stays `instIsTestAt`'s. So a
+  test reads the same values at an instance as where its type is written out. A test the chain
+  cannot mint for at the key is refused at the mint, and one at a key walked after it at emit; none
+  is answered by its types.
 - **A literal's build type.** The type a literal is built at, its rep, is decided by an adoption
   at its destination. The template's check records each adoption it makes outside another as a
   term: the value, the destination it was handed before any union arm is chosen, and the entry
