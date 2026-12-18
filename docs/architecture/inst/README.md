@@ -1471,7 +1471,7 @@ template's type is not every instance's (legacy below), beside its co-producer
   `compiler/ir_fnrep.vl:memberUnitAtTy`'s lookup by equal parameter types): two keys of one
   declaration at one set of parameter types stand where one should; removed by the same one
   builder, with one key per declaration and parameter types.
-- Gap: a key reader handed no result pin (`ret` -1: `eplRebuildLeaf`, `monoBundleNamedPin`,
+- Gap: a key reader handed no result pin (`ret` -1: `monoBundleNamedPin`,
   `monoCoerceListCbArg`, the `elabHeld*` readers) takes the first key at its parameters, so a
   value whose result alone names a variable, read where its destination's result is on another
   node, keys another instance; removed by passing every reader the result it holds and refusing
