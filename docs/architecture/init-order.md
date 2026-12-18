@@ -2,7 +2,8 @@
 
 [Architecture](README.md) › `init-order`
 
-**Status:** partial: the run-time guard is still emitted (step 4).
+**Status:** partial: step 2 leaves some run points open (its list); the run-time guard is still
+emitted (step 4).
 
 **Invariant.** At every run point, every binding the run can touch is definitely assigned in the
 start order, which is source order except the declarations one check-time move plan places
@@ -65,15 +66,23 @@ run-time guard deciding by spelling what the checker resolved.
 
 1. **The touch set (built).** The columns `touchRd` and
    `touchWr` of `compiler/check_effect_rows.vl`, filled by the effect walk with the edges above;
-   `VL_TOUCH_SET=1` dumps them. The row for a top-level lambda literal comes with
-   step 2, which walks the top level.
-2. **The check (partial).** The emitter's guard stays until step 4. Run points are still found by
-   node kind (`ioNoteTop`, `ioNoteMember`, `ioNoteNode`) beside the one site table, so an optional
-   call (`m?.show()`), a user `[]=` store, and a method-syntax call of a local function in a body
-   are not graded, and a lambda's call of a local function joins no touch set. Each still traps on
-   the guard; the step closes when the run points come from
-   the effect walk's call edges. A top-level run point grades the locals of its own statement's
-   blocks by source order, as a body's run point grades its body's.
+   `VL_TOUCH_SET=1` dumps them.
+2. **The check (partial).** Run points come from the one site table: the listener
+   (`siteRunSet`) records each name and site→declaration reference top-level code makes; a member
+   call, which the binder records before the walk, is recorded again from its record
+   (`memberDeclOf`) when the walk reaches it. A called name resolves through
+   `compiler/check_escape_parts.vl:esRunTarget`, the function its binding runs, for both the run
+   point and the effect walk's call edge. A top-level run point grades the locals of its own
+   statement's blocks by source order, as a body's run point grades its body's. Open:
+   - a call through a field holding a function is graded where the function escapes, not where
+     it runs;
+   - creating a function value that reads a never-written local is not a run point;
+   - a member call is charged to the `self`-function the binder named by spelling, even when a
+     built-in method takes the call;
+   - a `const` naming an `extern` is not a host re-entry, since the re-entry is decided from the
+     spelled name;
+   - only a top-level statement that names a function is known to run nothing;
+   - the effect walk resolves a getter read's callee, and a UFCS alias's, by function name.
 3. **The move plan (built).** A program's bytes change only when a move fires.
 4. Once step 2 is whole, delete `initGuardScan`'s emission half and `igSettle`,
    `__init_fail__`, the progress cell and per-binding bit (`gInitBitIdx`), and `cboxUnsetRead`'s

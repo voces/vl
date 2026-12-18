@@ -788,6 +788,36 @@ is that footprint. The null collector, which would make it an allocation count, 
 hold the self-compile (`allocation size too large`). True allocation volume needs a counter in
 the emitted allocation path: [D17919](inventory/D17919.md).
 
+## Measured 2026-12-18 — work the compiler does that it need not (master eb5efa674c)
+
+Guest compile, `VL_PROFILE_GUEST`, std-importing programs. Everything below is a measurement, not a plan.
+
+* **Where a small std-importing program goes.** `import "std:fmt"` + hello: 65 ms against 4 ms without
+  the import; check 37.6%, emit 25.6%, `elabPrepare` 13.5%, parse 6.1%, `lazyStartSet` 2.5%.
+* **Lazy-check leaves std work on the table.** Kept-but-never-built std nodes: hello 48 of 486,
+  changelog-fold 5.4k of 10.9k, ready-check 2.2k of 7.9k, fn.vl 1.5k of 3.9k. The causes are
+  demand from a kept site (changelog-fold 18 bodies, ready-check 31, fn.vl 22), a union hold (1–2), and
+  the syntactic reach, whose roots include every user statement (63, 22, 16). Shrinking the roots alone
+  gains nothing: an unreached user function is still checked (an author sees every error in code they
+  edit), and its references unprune the same bodies. Skipping that demand is unsound where the callee
+  has an unannotated return or the caller reads its write/effect summary. An unsound hack that did skip
+  it left the emitted module byte-identical and moved whole-process build wall by 0 to 8% on the min,
+  inside the noise on the median (ready-check, changelog-fold, fn.vl). The sound version needs the
+  per-module function summaries of [`mod-check.md`](../architecture/proposals/mod-check.md).
+* **Self-compile (25.4k declarations, 2.04M nodes, 4.35 GB).** checkProgram 49.2%, emitModule 32.9%
+  (`prebuildClone` 22.3%), `runEmitPasses` 7.3%, `elabPrepare` 6.7%. `prebuildClone` repeats a key 263
+  times in 25.6k (0.2%). The hottest repeated queries cost at most 3.7% inclusive each: `unwrapParen`
+  108M calls over 2.0M distinct nodes, `tyHasTyVar` 68.5M over 83k types, `nodeTyAt` 15.7M over 1.56M.
+  A no-Paren arena is on hold: it interacts with the parser keeping the source faithfully.
+* **A per-module content-hash cache on the compiler's own edits** (443 modules, 570k lines). The 20
+  most-edited files since 12-04 have a mean 24% of modules and 40% of lines downstream (check_* edits
+  63% of lines, emit/ir edits 24%). With check and `elabPrepare` (55.9% of the self-compile) skipped
+  for unchanged modules and emit still whole-program, the saving is at most about 33% of a refresh
+  (21% for a check_* edit, 42% for an emit/ir edit), before cache decode. Blockers: 38% of exported
+  compiler functions (4,276 of 11,347) have no return annotation, so the interface hash needs bodies;
+  6,101 top-level mutable lets; the whole-program passes (write scan, function summaries, place-solve,
+  init-order, `elabPrepare`) need a per-module half and a join. The design is `mod-check.md`.
+
 ## Measured 2026-12-18 — a 72k-line unit's guest compile, by phase (D19904)
 
 `vl build` of a generated 72,083-line unit, no `-O`, plain seed, 4,053 samples; the guest compile
