@@ -85,6 +85,20 @@ bits, so only their operands must be held too:
 - a float tree computes at its destination's float width; a radix tree at the width
   `radixPinWidth` gives it.
 
+The conversion from `W` to `T` is a delivery coercion, made where the root is read: the root's
+node holds `W` and the delivery's record holds `T`, as at every other delivery, and no node is
+added to the tree, so every source reader sees the tree as written. `cexPathsDeliver` is the one
+writer of that record at every position the tree has a `T`, a typed peer operand included, whose
+operator is typed from `T`, not from the root's node. At a number `T` the record is the numeric
+pair `W`→`T` (`nodeNumPair`, read through `numPairAt` by `widenPlanOf`, `widenTo` and
+`numWidenTail`), the record any delivered number's conversion is read from; an integer `W` to a
+narrower integer `T` (`i64` to `i32` or `u8`) is a wrap, exact because `T` holds the root, and such
+a pair is minted only by `cexPathsDeliver` and admitted by its readers only at a root. At a number
+union the box record holds `T`, and the member is the one `writeMemberTy`'s intervals select for
+the root's value, chosen statically where every root value selects one, else by one range test in
+the coercion plan; `numUnionPairOf` writes no pair at such a root. An `as` or `as%` target is the
+cast itself, which reads its operand at `W`, and writes no pair.
+
 **3. Admission at the destination.** A folded tree keeps the farthest constant shift count it held
 (`cexFoldedShift`), and `cexDeliver` refuses it at an `i32` or `i64` destination whose width the
 count reaches, as the same shift over a typed operand is refused. `cexDeliver` then asks whether
