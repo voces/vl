@@ -653,6 +653,9 @@ import {
   gHelpSvGet,
   gHelpSvLen,
   gHelpSvMk,
+  gHelpSvMkFrozen,
+  gHelpSvFill,
+  svLiveDst,
   gHelpSvSync,
   gHelpUtf8CpLen,
   gHelpUtf8Dec,
@@ -2643,7 +2646,10 @@ function mapCompactTysOf(sh: i32): MapCompactTys {
 function svReserve() {
   svViewTy = [-1, -1, -1]
   gHelpSvMk = [-1, -1, -1]
+  gHelpSvMkFrozen = [-1, -1, -1]
   gHelpSvSync = [-1, -1]
+  gHelpSvFill = [-1, -1]
+  svLiveDst = [false, false]
   gHelpSvGet = [-1, -1]
   gHelpSvLen = [-1, -1]
   svPairs = 0
@@ -2693,11 +2699,11 @@ function svHelperCount(): i32 {
   let c = 0
   let p = 0
   while p < 3 {
-    if svPairOn(p) { c = c + 1 }
+    if svPairOn(p) { c = c + 2 }
     p = p + 1
   }
-  if svDstOn(0) { c = c + 3 }
-  if svDstOn(1) { c = c + 3 }
+  if svDstOn(0) { c = c + 4 }
+  if svDstOn(1) { c = c + 4 }
   return c
 }
 
@@ -2707,6 +2713,8 @@ function svHelperNames() {
     if svPairOn(p) {
       wULEB(gHelpSvMk[p])
       wName("__sv_mk_" + i32ToStr(p) + "__")
+      wULEB(gHelpSvMkFrozen[p])
+      wName("__sv_mkf_" + i32ToStr(p) + "__")
     }
     p = p + 1
   }
@@ -2719,6 +2727,8 @@ function svHelperNames() {
       wName("__sv_get_" + i32ToStr(d) + "__")
       wULEB(gHelpSvLen[d])
       wName("__sv_len_" + i32ToStr(d) + "__")
+      wULEB(gHelpSvFill[d])
+      wName("__sv_fill_" + i32ToStr(d) + "__")
     }
     d = d + 1
   }
@@ -2761,7 +2771,10 @@ function svFuncType(ps: i32[], res: i32) {
 function svHelperFuncTypes() {
   let p = 0
   while p < 3 {
-    if svPairOn(p) { svFuncType([svSrcWrap(p)], svDstWrap(svDstOf(p))) }
+    if svPairOn(p) {
+      svFuncType([svSrcWrap(p)], svDstWrap(svDstOf(p)))
+      svFuncType([svSrcWrap(p)], svDstWrap(svDstOf(p)))
+    }
     p = p + 1
   }
   let d = 0
@@ -2773,6 +2786,7 @@ function svHelperFuncTypes() {
       if d == 1 { elem = -3 }
       svFuncType([w, -1], elem)
       svFuncType([w], -1)
+      svFuncType([w], w)
     }
     d = d + 1
   }
@@ -2784,13 +2798,19 @@ function svPlaceHelpers(codePayload: ByteRope) {
   let p = 0
   while p < 3 {
     if svPairOn(p) {
-      const rows = emitFnSpanStart.length
-      const entry: u8[] = []
       const d = svDstOf(p)
+      let rows = emitFnSpanStart.length
+      const entry: u8[] = []
       if d < gHelpSvSync.length {
-        irSvMkFnCode(entry, svList(d), svRow(p), gHelpSvSync[d])
+        irSvMkFnCode(entry, svList(d), svRow(p), gHelpSvFill[d], false)
       }
       placeCodeEntry(codePayload, entry, rows, -1, -1, 3, "__sv_mk__")
+      rows = emitFnSpanStart.length
+      const fz: u8[] = []
+      if d < gHelpSvSync.length {
+        irSvMkFnCode(fz, svList(d), svRow(p), gHelpSvFill[d], true)
+      }
+      placeCodeEntry(codePayload, fz, rows, -1, -1, 3, "__sv_mkf__")
     }
     p = p + 1
   }
@@ -2798,8 +2818,10 @@ function svPlaceHelpers(codePayload: ByteRope) {
   while d < 2 {
     if svDstOn(d) {
       let rows = emitFnSpanStart.length
+      // Placed after every body, so `svLiveDst` is final.
+      const live = d < svLiveDst.length && svLiveDst[d] || nvLeafReaches(d)
       const sync: u8[] = []
-      irViewSyncFnCode(sync, svList(d), svRows(d), "__sv_sync__")
+      irViewSyncFnCode(sync, svList(d), if live { svRows(d) } else { [] }, "__sv_sync__")
       placeCodeEntry(codePayload, sync, rows, -1, -1, 3, "__sv_sync__")
       rows = emitFnSpanStart.length
       const get: u8[] = []
@@ -2809,6 +2831,10 @@ function svPlaceHelpers(codePayload: ByteRope) {
       const len: u8[] = []
       irViewLenFnCode(len, svList(d), svRows(d), "__sv_len__")
       placeCodeEntry(codePayload, len, rows, -1, -1, 3, "__sv_len__")
+      rows = emitFnSpanStart.length
+      const fill: u8[] = []
+      irViewSyncFnCode(fill, svList(d), svRows(d), "__sv_fill__")
+      placeCodeEntry(codePayload, fill, rows, -1, -1, 3, "__sv_fill__")
     }
     d = d + 1
   }
@@ -3102,6 +3128,17 @@ function nvRow(p: NvPair): ViewRow {
   return r
 }
 
+// Whether a nested view's leaf makes a scalar view read as destination `d`, which can go stale.
+function nvLeafReaches(d: i32): boolean {
+  for p in nvPairs {
+    if p.npLeaf >= 0 && svDstOf(p.npLeaf) == d { return true }
+    for lf in p.npRebox {
+      if lf.nvLeaf >= 0 && svDstOf(lf.nvLeaf) == d { return true }
+    }
+  }
+  return false
+}
+
 // The maker of scalar pair `leaf`'s view, else nested pair `inner`'s, with its result and source
 // wrappers; -1 each for none.
 function nvMakerOf(leaf: i32, inner: i32): i32[] {
@@ -3167,7 +3204,7 @@ function nvPlaceHelpers(codePayload: ByteRope) {
     const rows = emitFnSpanStart.length
     const entry: u8[] = []
     const j = nvDstIdx(p.npDst)
-    if j >= 0 { irSvMkFnCode(entry, nvList(j), nvRow(p), nvDsts[j].ndSync) }
+    if j >= 0 { irSvMkFnCode(entry, nvList(j), nvRow(p), nvDsts[j].ndSync, false) }
     placeCodeEntry(codePayload, entry, rows, -1, -1, 3, "__nv_mk__")
   }
   let j = 0
@@ -4224,7 +4261,8 @@ function assignSharedHelperIndices(helpBase: i32) {
   while svp < 3 {
     if svPairOn(svp) {
       gHelpSvMk[svp] = helpBase + nHelpers
-      nHelpers = nHelpers + 1
+      gHelpSvMkFrozen[svp] = helpBase + nHelpers + 1
+      nHelpers = nHelpers + 2
     }
     svp = svp + 1
   }
@@ -4234,7 +4272,8 @@ function assignSharedHelperIndices(helpBase: i32) {
       gHelpSvSync[svd] = helpBase + nHelpers
       gHelpSvGet[svd] = helpBase + nHelpers + 1
       gHelpSvLen[svd] = helpBase + nHelpers + 2
-      nHelpers = nHelpers + 3
+      gHelpSvFill[svd] = helpBase + nHelpers + 3
+      nHelpers = nHelpers + 4
     }
     svd = svd + 1
   }
