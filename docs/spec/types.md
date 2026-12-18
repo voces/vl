@@ -245,7 +245,9 @@ even beside a literal member wider than `i32`; one with no `i32` or `i64` member
 member is a float context, even beside an integer literal member wider than `i32`; one with no
 `i32` member and an `i64` member, or with no integer or float member and an integer literal member
 wider than `i32`, is an `i64` context; one with both an `i32` and an `i64` member reads the value
-its digits spell, which lands at `i64` where `i32` cannot hold it ([T3.1](#t3-1)). A negated radix
+its digits spell, which lands at `i64` where `i32` cannot hold it ([T3.1](#t3-1)); a radix leaf
+there is a pattern at the width of the member it lands in, so one `i32` cannot hold lands at `i64`
+even beside a float member, and `0x8000000000000000` is the `i64` -9223372036854775808. A negated radix
 literal is that value negated. The door is one-way: reading `0xFFFFFFFF` at the literal member
 would change what `print(a)` prints below, and reading a float-context union's radix literal as a
 pattern would change what `print(d)` prints. At a float destination or beside a float the float
@@ -284,6 +286,8 @@ const v: f32 = 0x7FFFFFFFFFFFFFFF + 1
 print(v) // prints 9223372000000000000
 const n: i64 | i32 = -0x1 >>> 1
 print(n) // prints 9223372036854775807
+const z: i64 | i32 | f64 = 0x8000000000000000
+print(z) // prints -9223372036854775808
 ```
 
 ```vl
@@ -578,8 +582,7 @@ const v: i32[] | string[] = [] // refused: an empty list delivered to `i32[] | s
 > `f32` is a storage choice the program names.
 
 > Status: an integer constant past `i32` that both floats hold, in a list delivered to
-> `f32[] | f64[]`, is refused (D19923); and a 64-bit radix literal past `i64` at a union with
-> `i32` and `i64` members reads as its `i64` pattern, where a tree over it reads its value (D19941).
+> `f32[] | f64[]`, is refused (D19923).
 
 <a id="t3-2"></a>**T3.2** A string literal, an integer literal (a negated one included), `true` and `false`
 are also types, each with the one value it spells. A union of literal types is VL's enumeration. There is no separate `enum`.
