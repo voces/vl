@@ -296,6 +296,21 @@ export type RecPat = {
 }
 // The slot of a record pattern's `i`th binding; its `Ident` and `Member` are the 2 slots before.
 export function recPatBinding(ix: i32, i: i32): i32 { return ix + 3 * i + 3 }
+// `for { f: n, … }[, fpVar2] in fpIter fpBody`: its slot is the loop over `fpTemp`, its loop
+// variables the slots after it; from `fpBind`, 3 slots per name hold that name's `Ident`,
+// `Member` and binding `let n = fpTemp.f`, which lowering puts at the head of `fpBody`.
+export type ForPat = {
+  fpTemp: string,
+  fpVar2: string,
+  fpFields: string[],
+  fpNames: string[],
+  fpAt: i32[],
+  fpBind: i32,
+  fpIter: i32,
+  fpBody: i32,
+  fpLabel: string,
+  pos: i32,
+}
 export type Syn = CompoundAssign
   | PreIncr
   | PostIncr
@@ -304,6 +319,7 @@ export type Syn = CompoundAssign
   | IdentEq
   | TypePat
   | RecPat
+  | ForPat
 
 // The unified node type. Declared after its members, since a union alias cannot
 // forward-reference. Discriminated with `is`.
@@ -690,7 +706,7 @@ export function synReserveOf(s: Syn): i32 {
     TemplateLit => {
       return s.tplOps.length - 2
     }
-    NegIs | IdentEq | TypePat | RecPat => {
+    NegIs | IdentEq | TypePat | RecPat | ForPat => {
       return 0
     }
   }
@@ -771,6 +787,9 @@ function synKids(n: ErrExpr): i32[] {
   } else if s is RecPat {
     if s.rpTy >= 0 { out.push(s.rpTy) }
     if s.rpInit >= 0 { out.push(s.rpInit) }
+  } else if s is ForPat {
+    out.push(s.fpIter)
+    out.push(s.fpBody)
   } else if s is TypePat {
     // none written: `tpScrut` is the match's own scrutinee child
   }
@@ -789,16 +808,9 @@ export function synFill(ix: i32, n: Node) {
 // Parallel to `P.nodes`, grown lazily, bounds-checked on read like `nodeToks`.
 export let declNameTok: i32[] = []
 
-// Record patterns (statements.md S2.6): a pattern's temporary, mapped to its source spelling, and
-// each binding it generated, which the printer leaves out.
-export let patKw: {[i32]: string} = Map()
-export let patFields: {[i32]: string[]} = Map()
-export let patNames: {[i32]: string[]} = Map()
+// Each binding a record pattern (statements.md S2.6) lowered to, which `prefer-const` skips.
 export let patGenerated: {[i32]: boolean} = Map()
 export function patReset() {
-  patKw = Map()
-  patFields = Map()
-  patNames = Map()
   patGenerated = Map()
   return 0
 }
@@ -1526,6 +1538,18 @@ export function externLinkOf(vlName: string): i32 {
   const d = extDeclIx[vlName] ?? -1
   if d < 0 || d >= extDeclLink.length { return -1 }
   return extDeclLink[d]
+}
+
+// The host imports std declares (`std:time`, `std:random`), whoever declares them; std.md STD2.7
+// promises none calls back. `cli_host_tables.test.vl` holds it to std's `extern`s and the host's.
+const STD_HOST_IMPORTS = ["nowMillis", "monotonicNanos", "entropyU64"]
+
+// Whether the host function a VL name resolves to may call one of the program's exports back
+// (statements.md S3.2): every `extern` but a std host import may.
+export function externMayCallBack(vlName: string): boolean {
+  const link = externLinkOf(vlName)
+  if link < 0 || link >= extNames.length { return false }
+  return !strListHas(STD_HOST_IMPORTS, extNames[link])
 }
 
 function extDeclIxRebuild() {

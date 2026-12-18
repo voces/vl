@@ -123,15 +123,16 @@ function copy(src: string, dst: string) {
   }
 }
 
-// The base's compiler, std and population, read by this tree's script.
-function baseReading(vl: string, seed: string, base: string) {
+// The base's compiler, std and population, read by this tree's script. Returns "" when read, or
+// the first error when this tree's seed refuses to build the base's shadow compiler (D19978).
+function baseReading(vl: string, seed: string, base: string): string {
   const cached = envOr("FNREP_HOLDS_BASE_TSV", "")
   if cached != "" {
     const st = stat(cached)
     if !(st is IoError) && st.size > 0 {
       print("fnrep-holds: the base reading from " + cached)
       copy(cached, work + "/base.tsv")
-      return
+      return ""
     }
   }
   ensureDir(work + "/tree")
@@ -178,11 +179,18 @@ function baseReading(vl: string, seed: string, base: string) {
   writeFile(work + "/base.tsv", r.stdout)
   passErr(r)
   if r.code != 0 {
+    const ls = split(decodeUtf8Lossy(r.stdout), "\n")
+    for i in 0 until ls.length - 1 {
+      if ls[i] == "fnrep-shadow: the shadow compiler failed to build:" {
+        return ls[i + 1]
+      }
+    }
     print("fnrep-holds: the base reading (" + base + ") failed")
     stdout.write(decodeUtf8Lossy(r.stdout))
     quit(1)
   }
   if cached != "" { copy(work + "/base.tsv", cached) }
+  return ""
 }
 
 function main() {
@@ -227,7 +235,7 @@ function main() {
   passErr(mk)
   if mk.code != 0 { quit(mk.code) }
   work = subst(decodeUtf8Lossy(mk.stdout))
-  baseReading(vl, seed, base)
+  const refused = baseReading(vl, seed, base)
   const h = spawn(
     vl,
     [
@@ -248,6 +256,16 @@ function main() {
     print("fnrep-holds: the head reading failed")
     stdout.write(decodeUtf8Lossy(h.stdout))
     quit(1)
+  }
+  // The head builds and the base does not under the head's seed: no base, said loudly (D19978).
+  if refused != "" {
+    print(
+      "fnrep-holds: NO BASE: rung 1 refused by this seed ("
+        + refused
+        + "); the hold ratchet is unread for "
+        + base,
+    )
+    quit(0)
   }
   // `while IFS= read -r`: every newline-ended line that is not empty.
   const en = spawn(vl, archArgs(["--entries", base]), null, [])
