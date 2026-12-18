@@ -2,7 +2,16 @@
 // reaches its own module's declarations plus the unmerged ones of its stem, by stem under a
 // generic or hole-typed function, and none when it reads a local. `reachFirstCompute` and the
 // emitter's `dfeLiveSlots` both look names up here, so the two reaches cannot disagree on a key.
-import { FuncDecl, P, Param, nodeAt, nodeChildrenPush } from "./ast"
+import {
+  Call,
+  FuncDecl,
+  Ident,
+  P,
+  Param,
+  nodeAt,
+  nodeChildrenPush,
+} from "./ast"
+import { tplIntHoleArg, tplIntoDecl } from "./tpl_hole"
 import { identDeclOf } from "./symbols"
 import { modReachKey } from "./modid"
 import { moduleDeclOf } from "./bind"
@@ -86,5 +95,64 @@ export function rfChildrenPush(
 ) {
   nodeChildrenPush(at, todo)
   while opens.length < todo.length { opens.push(open) }
+  return 0
+}
+
+// Function name `name` without the instance suffix mono appends (`id$1` is an instance of `id`).
+export function dfeNameStem(name: string): string {
+  let i = 0
+  while i < name.length {
+    if name.charCodeAt(i) == 36 {
+      return name.slice(0, i) // `$`
+    }
+    i = i + 1
+  }
+  return name
+}
+
+// Marks slot `fe` kept and queues its body once.
+export function dfeReach(live: boolean[], work: i32[], fe: i32) {
+  if fe < 0 || fe >= live.length || live[fe] { return 0 }
+  live[fe] = true
+  work.push(fe)
+  return 0
+}
+
+// Reaches every function the subtree at `root` names or declares, `self` (the function whose body
+// this is, or -1) excepted.
+export function dfeScan(
+  root: i32,
+  self: i32,
+  live: boolean[],
+  work: i32[],
+  byName: {[string]: i32[]},
+  slotOf: {[i32]: i32},
+  top: {[i32]: boolean},
+) {
+  const todo: i32[] = [root]
+  const opens: boolean[] = [false]
+  while todo.length > 0 {
+    const at = todo.pop() ?? -1
+    const open = rfOpenAt(opens, at)
+    if at >= 0 && at < P.nodes.length {
+      const nd = nodeAt(at)
+      if nd is FuncDecl && at != self { dfeReach(live, work, slotOf[at] ?? -1) }
+      let name = ""
+      if nd is Ident { name = nd.identName }
+      // An integer `toString` part is built with its renderer in place (`tpl_hole.vl`).
+      if nd is Call && tplIntHoleArg(at) >= 0 {
+        dfeReach(live, work, slotOf[tplIntoDecl()] ?? -1)
+      }
+      const keys = if name == "" { [] } else { rfNameKeys(byName, at, name, dfeNameStem(name), top, open) }
+      if keys.length > 0 {
+        for k in keys {
+          for fe in byName[k] ?? [] { dfeReach(live, work, fe) }
+        }
+        const d = identDeclOf(at)
+        if d >= 0 { dfeReach(live, work, slotOf[d] ?? -1) }
+      }
+      rfChildrenPush(at, todo, opens, open)
+    }
+  }
   return 0
 }
