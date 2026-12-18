@@ -152,6 +152,11 @@ Owners and parkings are a coordinator ruling (2026-12-04).
 - **`vl check --only <name>`** (coordinator, 2026-12-18). Checks the named declarations and what
   they reach, over the lazy check's demand; after mod-check 2.
 
+- **Equal-body sharing** (coordinator, 2026-12-18; after INST's substitution lands). Per-type
+  copies that differ only in the types they name lower to one body. A stress program with 64
+  types emits 1,283 functions, at most 87 of them distinct; real programs copy little, so this
+  is a compile-time and size win for generic-heavy code, not a hot path.
+
 - **Narrowing that survives indirect writes** (owner ruling 2026-11-18). An `is K[]`
   narrowing ends at any write the checker cannot rule out, including writes through aliases and
   callees it cannot see into. Tracking indirect writes precisely (alias and effect summaries) keeps
