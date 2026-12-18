@@ -259,14 +259,16 @@ constant tree in a context that reads a radix literal as the value its digits sp
 context, or a union with both an `i32` and an `i64` member, whatever its leaves' widths) computes exactly, as a decimal
 constant tree does ([E9.1](expressions.md#e9-1)), with integer division and with `>>>`, which
 has no exact value, at its left operand's width ([E6.1](expressions.md#e6-1)), 64 bits for a
-radix leaf of a tree there (a radix literal read as a value has no width of its own, and 64 bits holds every radix
-literal), and then
+left operand that holds a radix leaf outside a shift's count (a radix literal read as a value has no width of its own, and 64 bits holds every radix
+literal; a decimal left takes its type with no context, [T2.1](#t2-1); a join takes its widest arm's
+width, as any join does, since there is no target width to take as `as%` has), and then
 lands as its value does, so a value no member holds is refused;
 elsewhere, except under `as%` ([E8.4](expressions.md#e8-4)) and as a cast's operand, which takes
 the cast's width ([E8.1](expressions.md#e8-1)), it computes at its context's width
 and wraps. That door is one-way too:
 computing at 32 bits would change what `print(e)` and `print(p)` print, and computing at 64 bits
-what `print(s)` and `print(v)` print.
+what `print(s)` and `print(v)` print; giving a decimal left operand of `>>>` 64 bits, or a radix
+one 32, would change what `print(q)` and `print(n)` print.
 
 ```vl
 const a: 4294967295 | i32 = 0xFFFFFFFF
@@ -289,6 +291,10 @@ const v: f32 = 0x7FFFFFFFFFFFFFFF + 1
 print(v) // prints 9223372000000000000
 const n: i64 | i32 = -0x1 >>> 1
 print(n) // prints 9223372036854775807
+const q: f64 = -1 >>> 0x1
+print(q) // prints 2147483647
+const u: i64 | i32 = (-1 >> 0x1) >>> 1
+print(u) // prints 2147483647
 const z: i64 | i32 | f64 = 0x8000000000000000
 print(z) // prints -9223372036854775808
 const w: i64 | i32 | f64 = 0x7FFFFFFFFFFFFFFF + 1

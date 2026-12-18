@@ -6,7 +6,7 @@
 // std needs no Rust toolchain and one test gates both copies.
 //
 // The other: when built with `--features embed-seed`, stage the compiler seed
-// wasm into OUT_DIR so `include_bytes!(concat!(env!("OUT_DIR"), "/vl-compiler.wasm"))`
+// wasm into OUT_DIR so `include_bytes!(concat!(env!("OUT_DIR"), "/vl-compiler.wasm.zst"))`
 // in main.rs can bake it into the binary — giving a single self-contained `vl` for
 // distribution. The seed path is `$VL_EMBED_SEED`, else the repo's default
 // `build/vl-compiler.wasm` (relative to this crate). WITHOUT the feature this is a
@@ -160,7 +160,7 @@ fn main() {
         });
 
     let out =
-        PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("vl-compiler.wasm");
+        PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("vl-compiler.wasm.zst");
 
     let bytes = std::fs::read(&seed).unwrap_or_else(|e| {
         panic!(
@@ -170,7 +170,16 @@ fn main() {
             seed.display(),
         )
     });
-    std::fs::write(&out, &bytes).expect("embed-seed: staging the seed into OUT_DIR");
+    // Shipped zstd-compressed: only the compile fallback and `vl seed --precompile` read the
+    // plain bytes, so the length and SHA-256 the cache keys need are baked here instead.
+    let packed = zstd::bulk::compress(&bytes, 19).expect("embed-seed: compressing the seed");
+    std::fs::write(&out, &packed).expect("embed-seed: staging the seed into OUT_DIR");
+    let sha: String = <sha2::Sha256 as sha2::Digest>::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    println!("cargo:rustc-env=VL_SEED_LEN={}", bytes.len());
+    println!("cargo:rustc-env=VL_SEED_SHA256={sha}");
 
     // The embedded seed's identity, baked in as `$VL_SEED_KEY`, so the runtime can
     // name a compilation cache for bytes that have no path (see `seed_cache_path`).

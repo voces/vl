@@ -229,7 +229,7 @@ fn version_report() -> String {
                 .map(|b| (b.len() as u64, seed_hash(&b))),
         ),
         CompilerSource::Embedded(b) => {
-            ("embedded".to_string(), Some((b.len() as u64, seed_hash(b))))
+            ("embedded".to_string(), Some((b.len() as u64, seed_hash(b.bytes()))))
         }
     };
     out += &match seed_info {
@@ -1190,11 +1190,48 @@ fn diag_report(inst: &Instance, store: &mut Store<()>, rc: i32) -> Result<String
 #[derive(Clone)]
 enum CompilerSource {
     Path(String),
-    Embedded(&'static [u8]),
+    Embedded(&'static EmbeddedSeed),
+}
+
+/// The seed baked into this binary, zstd-compressed; its length and SHA-256 are baked beside it
+/// so the cache keys never decompress, and `bytes` decompresses once, on the compile fallback.
+pub(crate) struct EmbeddedSeed {
+    packed: &'static [u8],
+    len: usize,
+    sha: &'static str,
+    plain: std::sync::OnceLock<Vec<u8>>,
+}
+
+impl EmbeddedSeed {
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
+    pub(crate) fn sha256(&self) -> [u8; 32] {
+        let mut out = [0u8; 32];
+        for (i, o) in out.iter_mut().enumerate() {
+            *o = u8::from_str_radix(&self.sha[2 * i..2 * i + 2], 16).unwrap_or(0);
+        }
+        out
+    }
+
+    pub(crate) fn bytes(&self) -> &[u8] {
+        self.plain.get_or_init(|| {
+            zstd::bulk::decompress(self.packed, self.len).expect("the embedded seed is corrupt")
+        })
+    }
 }
 
 #[cfg(feature = "embed-seed")]
-static EMBEDDED_SEED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/vl-compiler.wasm"));
+static EMBEDDED_SEED: EmbeddedSeed = EmbeddedSeed {
+    packed: include_bytes!(concat!(env!("OUT_DIR"), "/vl-compiler.wasm.zst")),
+    len: match usize::from_str_radix(env!("VL_SEED_LEN"), 10) {
+        Ok(n) => n,
+        Err(_) => panic!("VL_SEED_LEN"),
+    },
+    sha: env!("VL_SEED_SHA256"),
+    plain: std::sync::OnceLock::new(),
+};
 
 /// The embedded seed precompiled for this target's baseline CPU (`vl seed --precompile`),
 /// empty when the release build carried none. `PRECOMPILED_MAGIC`, the seed's
@@ -1280,10 +1317,10 @@ fn precompile_seed(seed: &[u8], triple: &str, out: &str) -> Result<()> {
 }
 
 /// The compiled-in seed, present only when built with `--features embed-seed`.
-fn embedded_seed() -> Option<&'static [u8]> {
+fn embedded_seed() -> Option<&'static EmbeddedSeed> {
     #[cfg(feature = "embed-seed")]
     {
-        Some(EMBEDDED_SEED)
+        Some(&EMBEDDED_SEED)
     }
     #[cfg(not(feature = "embed-seed"))]
     {
@@ -1609,7 +1646,7 @@ fn seed_cmd(cl: &CommandLine) -> Result<()> {
         let bytes: Vec<u8> = match &source {
             CompilerSource::Path(p) => std::fs::read(p)
                 .map_err(|e| Error::from(e).context(format!("reading seed `{p}`")))?,
-            CompilerSource::Embedded(b) => b.to_vec(),
+            CompilerSource::Embedded(b) => b.bytes().to_vec(),
         };
         return precompile_seed(&bytes, triple, out);
     }
@@ -1859,7 +1896,7 @@ fn load_compiler_module(engine: &Engine, source: &CompilerSource) -> Result<Modu
                 Some(announce),
                 embedded_precompiled(),
                 || {
-                    Module::from_binary(engine, bytes)
+                    Module::from_binary(engine, bytes.bytes())
                         .map_err(|e| e.context("loading the embedded compiler seed"))
                 },
             )?
@@ -3028,7 +3065,7 @@ fn compiler_hash(source: &CompilerSource) -> Option<[u8; 32]> {
         return *h;
     }
     let h = match source {
-        CompilerSource::Embedded(bytes) => Some(sha256(bytes)),
+        CompilerSource::Embedded(bytes) => Some(bytes.sha256()),
         CompilerSource::Path(p) => seed_identity(p).ok().and_then(|ids| match ids.sha {
             Some(sha) => Some(sha),
             None => seed_bytes(p).ok().map(|b| sha256(&b)),

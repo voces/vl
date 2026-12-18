@@ -87,6 +87,7 @@ import {
   cexDecText,
   cexFitsSigned,
   cexOk,
+  cexWrapSigned,
 } from "./const_exact"
 import { numLexFitsI32, numLexIsFloat, numLexRadixBits } from "./emit_bignum"
 import { mixesNumeric, numWidens, widerNumeric } from "./check_ty_relate"
@@ -99,6 +100,7 @@ import {
   sameNumeric,
   tyHasTyVar,
   tyHoldsNonI32Num,
+  tyIsFloatPrim,
 } from "./tyquery"
 import {
   T,
@@ -487,6 +489,10 @@ function litTreeRadixPin(ix: i32, dstTy: i32) {
   return 0
 }
 
+// Whether an instance's evaluation is running: a fold there would rewrite the template's node,
+// which every instance shares, so it folds nothing.
+function instanceRecheck(): boolean { return elabCapLive() }
+
 // The value of radix tree `ix` read in `dstTy`'s value context, its leaves the values their digits
 // spell (T2.3) and computed exactly as a decimal tree is, or null where the tree is not one. The tree
 // folds into that value's literal (E9.1), which lands on the member it selects (T3.1).
@@ -498,14 +504,36 @@ function radixTreeValue(ix: i32, dstTy: i32): Cex | null {
   if radixIntValueCtx(dstTy) && numLexRadixBits(intLitLexemeOf(ix)) > 32 {
     return null
   }
-  cexAtRadixValue(true)
-  const v = cexEvalAt(ix, 0)
-  cexAtRadixValue(false)
-  if !cexOk(v) || v.cxFloat { return null }
+  const v = radixTreeExact(
+    ix,
+    if atFloat || radixIntValueCtx(dstTy) { 32 } else { 64 },
+  )
+  if v == null { return null }
   if !atFloat && !radixIntValueCtx(dstTy) && !cexFitsSigned(v, 64) {
     return null
   }
   return v
+}
+
+// The exact integer value of radix tree `ix`, its leaves the values their digits spell (T2.3,
+// E9.1), a decimal operand at `bits` (`cexAtRadixValue`), or null where it folds to none.
+function radixTreeExact(ix: i32, bits: i32): Cex | null {
+  if instanceRecheck() { return null }
+  cexAtRadixValue(bits)
+  const v = cexEvalAt(ix, 0)
+  cexAtRadixValue(0)
+  if !cexOk(v) || v.cxFloat { return null }
+  return v
+}
+
+// A literal tree under `as%` (E8.4): a radix one computes exactly and keeps its value's low 64
+// bits, folded into that `i64` literal; any other is adopted at `i64`. Answers the adopted type or -1.
+export function litTreeAdoptWrap(ix: i32): i32 {
+  const v = if ix >= 0 && radixOpTree(ix) { radixTreeExact(ix, 64) } else { null }
+  if v == null || cexFitsSigned(v, 64) { return litTreeAdoptDst(ix, TY_I64) }
+  if adoptUnrecorded() { return TY_I64 }
+  cexRewrite(ix, cexWrapSigned(v, 64))
+  return litTreeAdopt(ix, TY_I64)
 }
 
 // Admits or refuses folded literal `ix` at `dstTy` as a decimal one is: `cexDeliver`, set by
@@ -557,6 +585,10 @@ export function litTreePeerWidth(ix: i32, peer: i32): i32 {
 // type, or -1; a speculative check answers without recording.
 export function litTreeAdoptPeer(ix: i32, peer: i32): i32 {
   if ix < 0 { return -1 }
+  // Beside a float a radix tree is read as its value, as at a float destination (T2.3).
+  if tyIsFloatPrim(peer) && radixOpTree(ix) && !instanceRecheck() {
+    return litTreeAdoptDst(ix, peer)
+  }
   const ty = litTreePeerWidth(ix, peer)
   if ty < 0 || adoptUnrecorded() { return ty }
   return litTreeAdopt(ix, ty)
