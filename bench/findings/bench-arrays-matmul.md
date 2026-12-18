@@ -232,3 +232,14 @@ idiomatic spelling *is* the fastest VL spelling — the cost is entirely below t
 `bench_v8.js`, `*.asm` disassemblies, `clif/`.
 `/tmp/claude-1000/-workspace/2affa9b0-2835-43ff-8cfe-223a7861ce47/scratchpad/dumper/` — wasmtime-47
 harness that serialises a module to a `.cwasm` ELF and dumps CLIF. No repo file was modified.
+
+## Loop-invariant motion: tried and parked
+
+A block-local value-numbering and loop-invariant-motion pass over pure integer primitives
+(`i * n`, `k * n` hoisted out of the inner loop, repeated index adds merged so the second bounds
+check is proven) was built and measured, then parked. Binaryen `-O` already hoists these; under
+wasmtime matmul was flat, under V8 it was 25% slower (about 740 ms to about 920 ms, four
+alternating runs), and the plumb-shape units cost 8% (main) to 14% (tail) more compile fuel.
+The branch `claude/perf-licm` keeps the pass. It exposed no defect reachable without it: a
+temp's local is freed at its one read only because every other temp is read once, in order,
+after its definition, and only a hoisted temp is read again on a later loop trip.
