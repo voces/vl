@@ -25,10 +25,11 @@ import { OP_SHIFTFIT } from "./check_leaf_steps"
 import {
   OP_INTKIND,
   cexCountBelow,
+  cexFloatMemberIn,
   floatIntrWidth,
   numIntMemberIn,
 } from "./check_num_lits"
-import { numDecLexFitsI64, numLexFitsI32 } from "./emit_bignum"
+import { numLexFitsI32, numLexRadixBits } from "./emit_bignum"
 import { udMemberTyAt, udMemberTySet } from "./check_canon_raw"
 
 // The checker's type relation and what it is built from: `assignable`, the joins, type
@@ -630,7 +631,6 @@ import {
   containerElemClassDiffers,
   eqRefusals,
   fvaSlotMayDiffer,
-  intLexHeldBy,
   isWidenNotVariant,
   joinWidensMap,
   listJoinStorageDiffers,
@@ -849,7 +849,14 @@ import {
   ikGeneric,
   ikResultAllocReset,
 } from "./check_write_scan"
-import { cexNeg, cexNotConst, cexOfLexeme, cexOk } from "./const_exact"
+import {
+  Cex,
+  cexFitsSigned,
+  cexNeg,
+  cexNotConst,
+  cexOfLexeme,
+  cexOk,
+} from "./const_exact"
 import { numLexIsFloat } from "./emit_bignum"
 import { nodeLastTok, nodeStartTok } from "./fmt_util"
 import {
@@ -1841,11 +1848,14 @@ function unionMemberOfWrite(dcl: i32, ms: i32[], rt: i32): i32 {
       if !isNullTy(m) && memberHoldsTy(m, rt, true) { return m }
     }
     own = litPeekBaseTy(rt)
-    // A decimal literal no `i64` holds lands on a float member that holds it exactly, `f64`
-    // first (T3.1).
-    if rT.litKind == "int" && !numDecLexFitsI64(rT.litText) {
-      const fm = intLitFloatMemberOf(litLexDigits(rT.litText), ms)
-      if fm >= 0 { return fm }
+    // A decimal literal no `i64` holds lands on a float member that holds it (T3.1); a radix
+    // one is a pattern at the member it lands in (T2.3).
+    if rT.litKind == "int" && numLexRadixBits(litLexDigits(rT.litText)) < 0 {
+      const v = intLitCexOf(rT.litText)
+      if cexOk(v) && !cexFitsSigned(v, 64) {
+        const fm = cexFloatMemberIn(v, ms)
+        if fm >= 0 { return fm }
+      }
     }
   }
   const w = widenLitTy(own)
@@ -1865,7 +1875,7 @@ function unionMemberOfWrite(dcl: i32, ms: i32[], rt: i32): i32 {
   if cs.length == 0 && intLitFloatsIn(rt, ms) {
     const lt = tyAt(rt)
     if lt is TyLit {
-      const fm = intLitFloatMemberOf(litLexDigits(lt.litText), ms)
+      const fm = cexFloatMemberIn(intLitCexOf(lt.litText), ms)
       if fm >= 0 { return fm }
     }
   }
@@ -1910,19 +1920,13 @@ function intLitFloatsIn(lt: i32, members: i32[]): boolean {
   return !numIntMemberIn(ms)
 }
 
-// Literal text `s` without its sign.
-// The float member of `ms` that holds the integer lexeme `digits` exactly, `f64` first; -1 where none.
-function intLitFloatMemberOf(digits: string, ms: i32[]): i32 {
-  let f32m = -1
-  for m in ms {
-    if primNameOf(m) == "f64" && intLexHeldBy(digits, m) { return m }
-    if primNameOf(m) == "f32" && f32m < 0 && intLexHeldBy(digits, m) {
-      f32m = m
-    }
-  }
-  return f32m
+// The value integer literal text `s` spells, its sign included.
+function intLitCexOf(s: string): Cex {
+  const v = cexOfLexeme(litLexDigits(s))
+  return if s.length > 1 && s[0] == '-' { cexNeg(v) } else { v }
 }
 
+// Literal text `s` without its sign.
 function litLexDigits(s: string): string {
   return if s.length > 1 && s[0] == '-' { s.slice(1, s.length) } else { s }
 }

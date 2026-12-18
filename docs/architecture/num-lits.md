@@ -82,7 +82,10 @@ from the folded literal's text, so no second rounding happens in codegen.
   at `radixFloatAt`'s float or `i64`, then admitted by `cexDeliver`, through `litTreeDeliverFn`, as a
   decimal literal is, at every position that delivers it);
   `compiler/check_num_lits.vl:numIntMemberIn` (whether a union is a float context for an integer
-  literal, which `radixFloatMember` and `writeMemberTy`'s float landing both read).
+  literal, which `radixFloatMember` and `writeMemberTy`'s float landing both read);
+  `compiler/check_num_lits.vl:cexFloatMemberIn` (the float member, `f64` first, that an integer
+  constant no integer member holds lands on, which `writeMemberTy`, `numLitDstTy` and
+  `litTreeAdoptDst` all take; a retype onto it marks the literal's float use through `cexFloatUse`).
 - **Readers** (consume it): the assignability and call checks through
   `compiler/check_ty_relate.vl:numWidens`; the store hook
   `compiler/check_assignable.vl:intKindStoreDemand` and its judge
@@ -146,8 +149,8 @@ width solve.
 - Two producers choose the union member a numeric literal is stored at: the checker's
   `compiler/check_relate_core.vl:writeMemberTy`, which the emitter's box and the flow narrowing
   read, and the node re-typing `compiler/check_num_lits.vl:numLitDstTy` (`numDstPrim`). They agree
-  because both read the literal's pinned value; the step is for `numLitDstTy` to take its member
-  from `writeMemberTy`.
+  because both read the literal's pinned value and take a past-`i64` constant's float member from
+  `cexFloatMemberIn`; the step is for `numLitDstTy` to take its member from `writeMemberTy`.
 - An operator peer (`litTreeAdoptPeer`) computes a radix tree beside a float operand and
   converts it without `litTreeAdoptDst`'s fold and admission, so it computes at 64 bits and
   wraps past `i64`, and a value the float does not hold is rounded rather than refused.

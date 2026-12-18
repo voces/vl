@@ -244,20 +244,21 @@ value its digits spell. A union with an `i32` member and no `i64` member is an `
 even beside a literal member wider than `i32`; one with no `i32` or `i64` member and a float
 member is a float context, even beside an integer literal member wider than `i32`; one with no
 `i32` member and an `i64` member, or with no integer or float member and an integer literal member
-wider than `i32`, is an `i64` context; one with both an `i32` and an `i64` member reads the value
-its digits spell, which lands at `i64` where `i32` cannot hold it ([T3.1](#t3-1)); a radix leaf
-there is a pattern at the width of the member it lands in, so one `i32` cannot hold lands at `i64`
-even beside a float member, and `0x8000000000000000` is the `i64` -9223372036854775808. A negated radix
-literal is that value negated. The door is one-way: reading `0xFFFFFFFF` at the literal member
-would change what `print(a)` prints below, and reading a float-context union's radix literal as a
-pattern would change what `print(d)` prints. At a float destination or beside a float the float
+wider than `i32`, is an `i64` context; one with both an `i32` and an `i64` member reads a radix
+literal of 32 bits or fewer as the value its digits spell, which lands at `i64` where `i32` cannot
+hold it ([T3.1](#t3-1)), and a wider one standing alone as the `i64` with those bits, even beside a
+float member; a constant tree's leaves there are values (below). A negated radix literal is that
+value negated. The door is one-way: reading `0xFFFFFFFF` at the literal member
+would change what `print(a)` prints below, reading a float-context union's radix literal as a
+pattern would change what `print(d)` prints, and reading a wider leaf at a union with both integer
+members as its value would change what `print(z)` prints. At a float destination or beside a float the float
 must hold that value exactly, as it must a decimal integer literal, and a value it does not hold
 is refused (`not exact at f64`, or `at f32`); only `as f32` / `as f64` rounds it. A radix
 constant tree in a context that reads a radix literal as the value its digits spell (a float
-context, or a union with both an `i32` and an `i64` member) computes exactly, as a decimal
+context, or a union with both an `i32` and an `i64` member, whatever its leaves' widths) computes exactly, as a decimal
 constant tree does ([E9.1](expressions.md#e9-1)), with integer division and with `>>>`, which
 has no exact value, at its left operand's width ([E6.1](expressions.md#e6-1)), 64 bits for a
-radix leaf there (a radix literal read as a value has no width of its own, and 64 bits holds every radix
+radix leaf of a tree there (a radix literal read as a value has no width of its own, and 64 bits holds every radix
 literal), and then
 lands as its value does, so a value no member holds is refused;
 elsewhere, except under `as%` ([E8.4](expressions.md#e8-4)), it computes at its context's width
@@ -288,6 +289,8 @@ const n: i64 | i32 = -0x1 >>> 1
 print(n) // prints 9223372036854775807
 const z: i64 | i32 | f64 = 0x8000000000000000
 print(z) // prints -9223372036854775808
+const w: i64 | i32 | f64 = 0x7FFFFFFFFFFFFFFF + 1
+print(w) // prints 9223372036854776000
 ```
 
 ```vl
@@ -329,7 +332,10 @@ const k: i32 = 3000000000 // refused: constant 3000000000 overflows i32 — writ
 > literal states a value and must fit the range. A union holding both a 32-bit integer and a
 > wider literal reads the pattern at `i32`, as the integer member the programmer named, since a
 > literal member is a value the programmer may also have meant as the bits; no reference
-> language has such a union. Hex is used for integer bits, not float
+> language has such a union. Beside both integer widths only a pattern of 32 bits or fewer is
+> ambiguous between the members, so a wider literal standing alone is a pattern there, as
+> everywhere; a tree over it computes exactly, so its leaves are values, and the two differ only
+> for literals from 2^63. Hex is used for integer bits, not float
 > arithmetic, so a float context reads the value its digits spell, as C, Go and JavaScript do. A
 > union's typed members decide its context; a literal member decides only when the union has no
 > `i32`, `i64` or float member. A radix tree computes at a fixed width (32 or 64 bits) in a
@@ -339,6 +345,9 @@ const k: i32 = 3000000000 // refused: constant 3000000000 overflows i32 — writ
 > constant rather than wrapping it. Wrapping at 2^64 would give a float context a pattern meaning
 > it does not have. Java wraps here but wraps a decimal tree alike; Swift and JavaScript
 > compute in the float; Rust refuses an integer literal at a float.
+
+> Status: a negated radix literal wider than 32 bits at a union with both an `i32` and an `i64`
+> member is read as its value and refused (`-0xFFFFFFFFFFFFFFFF` there, D19942).
 
 > Status: [E8.1](expressions.md#e8-1) gives a cast's operand no context, so a radix tree
 > under `as f32` computes at 32 bits (`(0xFFFFFFFF + 1) as f32` prints 0) and under `as f64` at 64 bits,
