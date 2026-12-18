@@ -1,4 +1,10 @@
-import { fnTagTyIsTagged, substTagNotes } from "./check_fn_tag_facts"
+import {
+  elabFnSetTy,
+  fnTagStorageWrite,
+  fnTagTyIsTagged,
+  substTagNotes,
+} from "./check_fn_tag_facts"
+import { testFault } from "./test_fault"
 // `fnrep_early.vl` — FNREP R4-6's early decision: the storage class of every elaboration
 // instance's function-typed parameter, decided before mono over the elaboration's own instances
 // and the calls between them (`inst_call_reach.vl:instCallReachFull`), and its census against the IR's
@@ -585,7 +591,37 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
       feTwoCalled.push(pk)
     }
   }
+  if testFault("notag") != 0 { earlyMarkCarried(pty) }
   feInDecision = false
+  return 0
+}
+
+// Marks id storage on each set a typed place carries where every class carrying it is decided id
+// (r4-6.md, one storage per set); a place with no class at its signature keeps its set a closure.
+function earlyMarkCarried(pty: {[string]: i32}) {
+  const idOf: {[i32]: boolean} = Map()
+  for name, p in feNameP {
+    const t0 = pty[name] ?? feTodayTy[name] ?? -1
+    earlyCarry(idOf, p, t0)
+  }
+  for p, t in feSlotTy { earlyCarry(idOf, p, t) }
+  for s, id in idOf {
+    if id { fnTagStorageWrite(s, true) }
+  }
+  return 0
+}
+
+// Folds place `p`, typed `t0`, into `idOf`: its set stays id only while each carrier's class is id.
+function earlyCarry(idOf: {[i32]: boolean}, p: i32, t0: i32) {
+  const t = if t0 >= 0 { nonNullTy(t0) } else { -1 }
+  const s = if t >= 0 { elabFnSetTy[t] ?? -1 } else { -1 }
+  if s < 0 { return 0 }
+  let c = -1
+  for x in feRootCls[pcFind(fePc, p)] ?? [] {
+    if c < 0 && tyEq(feClsTy[x], t) { c = x }
+  }
+  const id = c >= 0 && earlyRepIsId(clsRep(c)) && !i32ListHas(feClsOutside, c)
+  idOf[s] = (idOf[s] ?? true) && id
   return 0
 }
 
