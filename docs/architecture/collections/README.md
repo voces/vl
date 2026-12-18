@@ -190,7 +190,8 @@ A scalar view's `back` is a snapshot of `src` that whole reads (a walk, `join`) 
 length reads read `src`. `__sv_sync_d__` refills it before each whole read, except for a view of
 a source nothing changes (`sourceSettled`, recorded in `copySafeAt` as 2): its snapshot is taken
 once and marked `VIEW_SETTLED_CAP`, which `sync` skips; with no live pair of that destination
-(`scalarViewLive`) `sync` is the identity. A write through any alias of the root (a view of a view,
+(`scalarViewLive`) `sync` is the identity. The settled maker fills that snapshot itself, so such a
+view allocates one sized array and its wrapper, as the converting copy it replaces does. A write through any alias of the root (a view of a view,
 a parameter, a capture) sets its `covarValueWriteState`, so a snapshot is kept only where no handle
 can write its source.
 
