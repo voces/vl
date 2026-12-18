@@ -270,7 +270,8 @@ mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
     bounds in body order.
   - `compiler/check_relate_core.vl:dstPreBind`: at each call, ahead of its argument, binds a hole
     parameter at the first destination row that binds (`dstBindTy`; a union of several reps, a
-    function type met at two or called otherwise, and a write into a nullable place only check),
+    function type met at two or called otherwise, a write into a nullable place, and a number type
+    an argument's own type meets, as an unbounded `<T>` binds from it, only check),
     so the argument is delivered there as at an annotated parameter, a lambda's too; the call's
     shape reads the argument at that type (`compiler/check_hole_pins.vl:holeArgOwnTy`), and so
     does a function-holding place's call slot (`compiler/emit_elab.vl:eplArgTy`).
