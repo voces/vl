@@ -63,9 +63,12 @@ import {
   numLitDstTy,
   numLitOwnTy,
   numUnionMembersOf,
+  radixFloatAt,
+  radixIntValueCtx,
   radixLitCastFloatTy,
   radixLitTreeAt,
   radixPinWidth,
+  radixTreeAtFloat,
   radixTreeAtI64,
 } from "./check_num_lits"
 import { parenPeelIx } from "./check_places"
@@ -73,6 +76,7 @@ import { cexEvalAt, cexKeptF32Tree, cexRewrite } from "./check_num_lit_state"
 import {
   Cex,
   cexAtRadixValue,
+  cexAtRadixWrap,
   cexDecText,
   cexFitsSigned,
   cexOk,
@@ -477,28 +481,45 @@ function litTreeRadixPin(ix: i32, dstTy: i32) {
 }
 
 // The value of radix tree `ix` read in `dstTy`'s value context, its leaves the values their digits
-// spell (T2.3), or null where the tree is not one or has no constant value in `i64`. The tree
+// spell (T2.3) and computed exactly as a decimal tree is, or null where the tree is not one. The tree
 // folds into that value's literal (E9.1), which lands on the member it selects (T3.1).
 function radixTreeValue(ix: i32, dstTy: i32): Cex | null {
-  if !radixTreeAtI64(ix, dstTy) { return null }
+  const atFloat = radixTreeAtFloat(ix, dstTy)
+  if !atFloat && !radixTreeAtI64(ix, dstTy) { return null }
   cexAtRadixValue(true)
+  cexAtRadixWrap(atFloat && radixFloatAt(dstTy) == TY_F64)
   const v = cexEvalAt(ix, 0)
+  cexAtRadixWrap(false)
   cexAtRadixValue(false)
-  if !cexOk(v) || v.cxFloat || !cexFitsSigned(v, 64) { return null }
+  if !cexOk(v) || v.cxFloat { return null }
+  if !atFloat && !radixIntValueCtx(dstTy) && !cexFitsSigned(v, 64) {
+    return null
+  }
   return v
 }
 
+// Admits or refuses folded literal `ix` at `dstTy` as a decimal one is: `cexDeliver`, set by
+// `checkProgram`, which this module sits below.
+export let litTreeDeliverFn: (ix: i32, dstTy: i32) => boolean = litTreeDeliverNone
+function litTreeDeliverNone(_ix: i32, _dstTy: i32): boolean { return false }
+
 // A tree of integer literals takes its destination's width, as a bare literal does, so
 // `const a: i64 = 3 << 32` computes at 64 bits rather than wrapping at 32 first, and the operand
-// beside a wide one takes that one's, so `x + (1 << 40)` over an `i64` adds 2^40 (D2709).
-// Answers the adopted type, or -1; a speculative check answers without recording.
+// beside a wide one takes that one's, so `x + (1 << 40)` over an `i64` adds 2^40 (D2709). Answers
+// the adopted type or -1; a folded value `dstTy` does not hold is refused here. Speculative: no record.
 export function litTreeAdoptDst(ix: i32, dstTy: i32): i32 {
   if ix < 0 { return -1 }
   let ty = litTreeWideTy(ix, dstTy)
   const v = radixTreeValue(ix, dstTy)
-  if v != null && cexFitsSigned(v, 32) { ty = -1 }
+  const ft = radixFloatAt(dstTy)
+  if v != null && ft >= 0 { ty = ft }
+  else if v != null && cexFitsSigned(v, 32) { ty = -1 }
+  else if v != null { ty = TY_I64 }
   if adoptUnrecorded() { return ty }
-  if v != null { cexRewrite(ix, v) }
+  if v != null {
+    cexRewrite(ix, v)
+    litTreeDeliverFn(ix, nonNullTy(dstTy))
+  }
   if litTreeOps(ix) >= 0 && !(nodeAt(parenPeelIx(ix)) is NumLit) {
     litTreeRadixPin(ix, dstTy)
   }
