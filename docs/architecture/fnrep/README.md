@@ -612,6 +612,10 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   every instance of the body. A call reaching it at a signature no unit of the member is built at
   is refused (`compiler/ir_fnrep.vl:convRefuse`). Removed by FNREP R2c, which decides the class and
   gives the member an entry at each call's key.
+- Gap: a nested slot created in two or more units outside its frame's scope is refused at
+  conversion (`compiler/ir_fnrep.vl:irFnrepConvNote`, `withinFrame`): each instance's copy of a
+  hole lambda names the template's slot, not its own. Removed by INST I3, which names each
+  instance's lambda slot at its creation.
 - Gap: `ftValueCalls` follows a call through a place read off a hole parameter only along the
   derived-hole table's place reads and results (`HDW_PLACE_RESULT`), so a value join of a place and
   the parameter (`if c { xs[0] } else { h }`) is no call of the set; folds into FNREP R4-6, whose
