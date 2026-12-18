@@ -2,8 +2,10 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `mod-check`
 
-**Status:** proposed; nothing built. It is the phase-products plan's step 7 (the memo)
-([design](../../internals/refactor-notes/2026-11-14-phase-products-design.md) §2.4), applied to
+**Status:** step 1 in part: the closure is checked and settled first, each pass. Not built: the
+seal; the closure's own lazy-check starting set, so a closure body demand reaches is still settled
+with the rest's; and a node-to-root map, so a statement is placed by position. It is the
+phase-products plan's step 7 (the memo) ([design](../../internals/refactor-notes/2026-11-14-phase-products-design.md) §2.4), applied to
 `Checked`. It is scheduled ahead of the rest of that step because the std a program imports is its
 largest repeated cost. The order of the steps and what each depends on are in § Steps.
 
@@ -148,7 +150,9 @@ Guest fuel for `vl check`, with the compile cache off. Step 0's instrument re-re
      no user module), and the rest. The program root lists the closure's statements first.
    - Each check pass checks the closure root and settles it (hole defaults, open joins, held pins),
      then checks and settles the rest's root. The tables a root's check adds to reset once per
-     pass, before the first root.
+     pass, before the first root; a root's pre-passes read only that root's declarations. A
+     table holding type indices is valid only in the type arena that filled it, which every pass
+     starts again.
    - Emit preparation reads and rewrites every node (canonical type names, synthesized
      declarations, init order, inferred-return records), so it runs once, after the last root.
    - Each pass partitions the program root's statements again. A statement that lowering or a pin
