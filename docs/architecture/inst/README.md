@@ -475,6 +475,24 @@ its callee pruned, so a disagreement is a loud internal error, not a silent one.
 ## Interface
 
 - **Producers** (write the fact):
+  - `compiler/check_calls.vl:callFtyPinCstrs` records whether the callee is a
+    value with its resolved declaration (`compiler/check_elab_cap.vl:elabCallDeclNote`).
+    Resolving an alias to one declaration does not turn the read into a direct call.
+    `compiler/emit_elab.vl:elabSetCallRows` and `elabClosedValueCallRows` read
+    `elabCallByValue` and the callee's member set in the calling frame.
+    `compiler/check_elab_cap.vl:elabCalleeSource` records the source of that set
+    on the call row. The callee supplies it except where a written binding has
+    exactly one write. There the initializer supplies the members and the
+    written type supplies the signature, including argument conversions.
+    A representative signature can erase the set. For a slot read from a
+    parameter, `compiler/elab_slot.vl:elabParamSlotOf` identifies the parameter
+    and path. The members come from that path in the binding the key records
+    before erasure (`compiler/emit_elab.vl:elabBindSetOf`). This requires a
+    binding declared by that parameter and a unique function-bearing path.
+    The join compares only the first set, so a record with another function
+    field cannot prove the path. A map alone supplies no binding set.
+    A direct dispatch arm reaches only its member even when its type carries
+    the entire set.
   - `compiler/emit_elab.vl:elabParentForAt`: a key's parent, from the demanding frame's chain.
     Where it answers that no instance of the open encloser is on the chain, a demand a call
     through a value makes (`compiler/inst_made_state.vl:instDemandVia`, set by `elabSetCallRows`'
@@ -1570,6 +1588,10 @@ template's type is not every instance's (legacy below), beside its co-producer
   (`compiler/check_fn_tag.vl:ftArmBind`), so a reader of the callee's type sees the whole set;
   `compiler/check_elab_cap.vl:elabCalleeTargets` reads the name's declaration instead. Removed when
   the arm's callee is stamped at its member's own signature, or by INST I3.
+- Legacy: `compiler/emit_elab.vl:elabSetCallRows` still selects a constant
+  list element's hole function and reads an open parameter's actual arguments
+  through `elabParamArgTargets`. INST I2 removes both selections when the
+  callee type's set records the exact functions reached in those frames.
 - Legacy: mono clones and re-checks each instance and re-runs collect passes over what it minted,
   and the IR builder builds from the clone (`compiler/emit_mono.vl:monomorphize`); removed by INST I2
   for declared generics and INST I3 for hole functions.

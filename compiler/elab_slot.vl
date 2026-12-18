@@ -21,12 +21,62 @@ import {
   TyUnion,
   tyAt,
   tyElemOf,
+  tyMayHoldFn,
   tyValOf,
 } from "./check_types"
 import { tyOfMembers } from "./check_union_mint"
-import { i32ListHas } from "./listutil"
+import { i32ListHas, i32ListIndexOf, strListIndexOf } from "./listutil"
+import { nonNullTy } from "./tyquery"
 import { identDeclOf } from "./symbols"
 import { parenPeelIx } from "./check_places"
+import { cwSlotPath } from "./check_write_scan"
+
+// The parameter supplying a slot read in `fn`, with the slot's steps in
+// `path`. A bare read or a root outside this frame answers -1.
+export function elabParamSlotOf(fn: FuncDecl, x: i32, path: string[]): i32 {
+  const steps: string[] = []
+  const root = cwSlotPath(x, steps)
+  if root < 0 || steps.length == 0 { return -1 }
+  const pi = i32ListIndexOf(fn.fnParams, identDeclOf(root))
+  if pi < 0 { return -1 }
+  for st in steps { path.push(if st == "[]" { "e" } else { "f." + st }) }
+  return pi
+}
+
+// The type at slot `path` of a value of type `t`, nullable wrappers looked through; -1 where a step
+// does not apply. A binding joined by elabSetJoin records only the first
+// nested set. To read members from it, require that the path is unique.
+export function elabSlotTyOf(
+  t: i32,
+  path: string[],
+  single: boolean = false,
+): i32 {
+  let c = t
+  for k in path {
+    c = nonNullTy(c)
+    if c < 0 || c >= T.tys.length { return -1 }
+    const ct = tyAt(c)
+    if (k == "e" || k == "v") && ct is TyArray {
+      c = tyElemOf(ct)
+    } else if (k == "e" || k == "v") && ct is TyMap {
+      c = tyValOf(ct)
+    } else if ct is TyObj && k.length > 2 && k.slice(0, 2) == "f." {
+      const i = strListIndexOf(ct.objFieldNames, k.slice(2, k.length))
+      if i < 0 { return -1 }
+      if single {
+        let j = 0
+        while j < ct.objFieldTypes.length {
+          if j != i && tyMayHoldFn(ct.objFieldTypes[j]) { return -1 }
+          j = j + 1
+        }
+      }
+      c = ct.objFieldTypes[i]
+    } else {
+      return -1
+    }
+  }
+  return nonNullTy(c)
+}
 
 // The type slot `path` of type `t0` holds (`e`, `v`, `f.<name>`, outermost first); -1 where `t0`
 // has no such slot.

@@ -47,7 +47,9 @@ import { fnrepDecidedTyAt } from "./fnrep_decided"
 import {
   callArgParamOf,
   elabListLoopIterOf,
+  elabParamSlotOf,
   elabReadSlotTy,
+  elabSlotTyOf,
   elabTyAtPath,
 } from "./elab_slot"
 import {
@@ -353,11 +355,14 @@ import { parenPeelIx } from "./check_places"
 import { calleeCallOf } from "./check_cstr_rows"
 import { tyClosedGivenTagsAt } from "./check_fn_tag_facts"
 import {
+  elabCallByValue,
   elabCallD,
   elabCallDeclOf,
   elabCallIx,
   elabCallN,
+  elabCallSource,
   elabCallT,
+  elabCalleeSource,
   elabCalleeTargets,
   elabCapBankTy,
   elabCapBegin,
@@ -4963,11 +4968,7 @@ export function elabBankCap(k: i32, decl: i32) {
       }
       elabArgRows(elabCallIx[c], elabCallD[c], cn, ct, k)
     }
-    const cx = nodeAt(elabCallIx[c])
-    if cx is Call {
-      const cft = elabCapTy[cx.callFn] ?? nodeTyIxOf(cx.callFn)
-      elabSetCallRows(elabCallIx[c], elabCallN[c], elabCallT[c], k, cft)
-    }
+    elabSetCallRows(elabCallIx[c], elabCallN[c], elabCallT[c], k, c)
     c = c + 1
   }
   elabWalkRowKey = -1
@@ -5046,18 +5047,18 @@ export function elabIsHoleFn(d: i32): boolean {
   return f is FuncDecl && f.fnTyParams.length == 0
 }
 
-// Enqueues under `from` each function the callee of call `ix` (of type `calleeTy`, or its node's
-// type for -1) may hold, bound by its signature against the call's parameter types at
-// `names`/`tys`: a call through two or more functions reaches every one. A function with
-// nothing to bind is no instance.
+// Enqueues each member of the callee's set under `from`, bound at the callee's
+// parameter types. Row `r` holds the frame's capture, -1 for a root call.
 function elabSetCallRows(
   ix: i32,
   names: string[],
   tys: i32[],
   from: i32,
-  calleeTy: i32,
+  r: i32,
 ) {
   if ix < 0 || ix >= P.nodes.length { return 0 }
+  const direct = if r >= 0 { elabCallSource[r] < 0 } else { !elabCallByValue(ix) }
+  if direct { return 0 }
   const cn = nodeAt(ix)
   if !(cn is Call) { return 0 }
   // A call through an open parameter runs what each instance binds it to: the functions the
@@ -5068,12 +5069,29 @@ function elabSetCallRows(
   const cfx = parenPeelIx(cn.callFn)
   const hd = if cfx >= 0 && cfx < P.nodes.length && nodeAt(cfx) is Ident { identDeclOf(cfx) } else { -1 }
   if hd >= 0 && elabWriteBuiltAsHolderRecord(hd) { return 0 }
-  const ct = if calleeTy >= 0 { calleeTy } else { nodeTyIxOf(cn.callFn) }
+  const t = if r >= 0 { elabCapTy[cn.callFn] ?? -1 } else { -1 }
+  const ct = nonNullTy(if t >= 0 { t } else { nodeTyIxOf(cn.callFn) })
   if ct < 0 || ct >= T.tys.length { return 0 }
   // A call through a literal list's constant element that is a hole function runs that element
   // alone (D10893); a declared generic element is instanced at every call, as mono builds it.
   const el = constListFnElemDecl(cn.callFn)
-  let all = if elabIsHoleFn(el) { [el] } else { elabCalleeTargets(cn.callFn) }
+  const src = if r >= 0 { elabCallSource[r] } else { elabCalleeSource(cn.callFn) }
+  const written = src != cn.callFn
+  let sourceTy = if !written { ct } else if from >= 0 { elabCapTy[src] ?? -1 } else { nodeTyIxOf(src) }
+  // The representative's storage signature erases the members. Its key
+  // records the source binding before that erasure, including nested slots.
+  if from >= 0
+    && (elabReprKeys[from] ?? false)
+    && fnTagSetOfTy(nonNullTy(sourceTy)) < 0 {
+    const fn = nodeAt(ekDecl[from])
+    const path: string[] = []
+    const pi = if fn is FuncDecl { elabParamSlotOf(fn, src, path) } else { -1 }
+    if fn is FuncDecl && pi >= 0 {
+      const nm = elabParamTyVarName(fn, pi)
+      sourceTy = if nm != "" { elabSlotTyOf(elabBindSetOf(from, nm), path, true) } else { -1 }
+    }
+  }
+  let all = if elabIsHoleFn(el) { [el] } else { elabFnSetOf(nonNullTy(sourceTy)) }
   if openParam {
     let own = elabParamArgTargets(from, cn.callFn)
     if own.length > 0 && own[0] < 0 { own = elabFnSetOf(ct) }
@@ -5092,16 +5110,10 @@ function elabSetCallRows(
   }
   // A call through a value has no row of its own: each generic declaration it may hold is
   // instanced at its types, a lambda keeping the instance its own context types.
-  const byValue = elabCallDeclOf(ix) < 0
-  if all.length < 2 && !byValue { return 0 }
   const ms: i32[] = []
   for m in all {
     const mn = if m >= 0 && m < P.nodes.length { nodeAt(m) } else { cn }
-    if (
-      !byValue
-      || all.length >= 2
-      || (mn is FuncDecl && !fnNameIsLambda(mn.fnName))
-    ) {
+    if (all.length >= 2 || (mn is FuncDecl && !fnNameIsLambda(mn.fnName))) {
       ms.push(m)
     }
   }
@@ -5119,6 +5131,7 @@ function elabSetCallRows(
   // Inside an instance, each member of a set, or of what an open parameter holds, binds at the
   // arguments' own types, not at the set's one signature, which another call may have fixed.
   if from >= 0
+    && !written
     && (ms.length >= 2 || openParam)
     && cn.callArgs.length == pts.length {
     let i = 0
@@ -5131,7 +5144,7 @@ function elabSetCallRows(
   }
   // A member instanced here is made where its value is stored, so that value holds the key too.
   let stored: i32[] = []
-  let storedRead = !byValue || from >= 0
+  let storedRead = from >= 0
   for m in ms {
     const sig = if m >= 0 && m < P.nodes.length { nodeTyIxOf(m) } else { -1 }
     if sig < 0 || sig >= T.tys.length { continue }
@@ -5168,7 +5181,7 @@ function elabSetCallRows(
       elabValueInstCall(from, ix, mk, openParam)
       elabValueInstViaNote(mk, from, ix)
       elabArgRows(ix, m, mn, mt, from)
-    } else if byValue && elabMemberTakesArgs(ix, sf.fnParamTypes) {
+    } else if elabMemberTakesArgs(ix, sf.fnParamTypes) {
       // A declared member with nothing to bind still types the lambdas the call hands it.
       elabArgRows(ix, m, mn, mt, from)
     }
@@ -5425,24 +5438,18 @@ function elabPlainCallArgRows(c: i32) {
 // type's parameters.
 function elabClosedValueCallRows(c: i32) {
   const cn = nodeAt(c)
-  if !(cn is Call) || elabCallDeclOf(c) >= 0 { return 0 }
-  if !elabClosedFnTy(nodeTyIxOf(cn.callFn)) { return 0 }
-  if elabCalleeStoredValues(cn.callFn).length == 0 { return 0 }
-  let open = false
-  for m in elabCalleeTargets(cn.callFn) {
+  if !(cn is Call) || !elabCallByValue(c) { return 0 }
+  const ct = nonNullTy(nodeTyIxOf(cn.callFn))
+  if !elabClosedFnTy(ct) { return 0 }
+  for m in elabFnSetOf(nonNullTy(nodeTyIxOf(elabCalleeSource(cn.callFn)))) {
     const mn = if m >= 0 && m < P.nodes.length { nodeAt(m) } else { cn }
-    if (
-      mn is FuncDecl
-      && mn.fnName != ""
-      && (mn.fnTyParams.length > 0 || elabIsHoleFn(m))
-    ) {
-      open = true
+    if mn is FuncDecl && mn.fnName != "" {
+      const none: string[] = []
+      const noTys: i32[] = []
+      return elabSetCallRows(c, none, noTys, -1, -1)
     }
   }
-  if !open { return 0 }
-  const none: string[] = []
-  const noTys: i32[] = []
-  return elabSetCallRows(c, none, noTys, -1, -1)
+  return 0
 }
 
 // The values stored at the slot callee node `callFn` reads (a field or element of a binding), as
@@ -16408,29 +16415,6 @@ export function elabRetsReachProbe(): i32 {
   if elabValueReturnsFrom(g, f2) { bits = bits + 2 }
   if elabValueReturnsFrom(g, f1) { bits = bits + 4 }
   return bits
-}
-
-// The type at slot `path` of a value of type `t`, nullable wrappers looked through; -1 where a step
-// does not apply.
-function elabSlotTyOf(t: i32, path: string[]): i32 {
-  let c = t
-  for k in path {
-    c = nonNullTy(c)
-    if c < 0 || c >= T.tys.length { return -1 }
-    const ct = tyAt(c)
-    if (k == "e" || k == "v") && ct is TyArray {
-      c = tyElemOf(ct)
-    } else if (k == "e" || k == "v") && ct is TyMap {
-      c = tyValOf(ct)
-    } else if ct is TyObj && k.length > 2 && k.slice(0, 2) == "f." {
-      const i = strListIndexOf(ct.objFieldNames, k.slice(2, k.length))
-      if i < 0 { return -1 }
-      c = ct.objFieldTypes[i]
-    } else {
-      return -1
-    }
-  }
-  return nonNullTy(c)
 }
 
 // `elabSlotHeldFns` of a slot below the binding's own value, [] for the value itself.
