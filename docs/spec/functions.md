@@ -195,8 +195,30 @@ const xs = [(x: i32): i32 => x + 1]
 print(xs == xs) // refused: `==` compares values, and a list of functions has none
 ```
 
+A function keeps its identity through every conversion ([T8.3](#t8-3)) and every move. A value
+used at another function type, passed, stored, or read back out of a list, record or map is `===`
+to the function it came from, a lambda as much as a named function. Two creations of a closure
+are two functions, even with equal captures.
+
+```vl
+function inc(x: i32): i32 { return x + 1 }
+function same(a: (x: i32) => i32 | f64, b: (x: i32) => i32 | f64): boolean {
+  return a === b
+}
+print(same(inc, inc)) // prints true
+const g: (x: i32) => i32 | f64 = inc
+print(g === inc) // prints true
+const mk = (n: i32) => (x: i32): i32 => x + n
+print(mk(1) === mk(1)) // prints false
+```
+
 > Why: Whether two functions behave the same cannot be decided, and comparing what they capture
-> would be a third kind of equality.
+> would be a third kind of equality. A conversion changes how a call reaches the function, not
+> which function it is; if it made a new one, a value would compare unequal to itself after
+> passing through a wider parameter, and identity would depend on the types a reference crossed.
+
+> Status: a lambda delivered at a wider function type compares unequal to its source, and to
+> itself delivered twice (D20035).
 
 ## <a id="t9"></a>T9. Generics
 
