@@ -37,9 +37,9 @@ per-module wasm.
    graph did, and on sunpa that is the expensive one. For that case, profile-and-cut work beats
    caching. sunpa's graph costs about 10 times the compiler's own per-line fuel.
 4. Finer reuse is per function or instance inside the one-module emit. It has two
-   prerequisites: importer-independent phase outputs and symbolic indices in the emitter. The
-   owner ruled the one known exception to importer independence (Q1, 2026-10-07): record
-   adoption keeps crossing module boundaries, so a module's cache key includes its importers' demands.
+   prerequisites: importer-independent phase outputs and symbolic indices in the emitter.
+   Exports are frozen at the module boundary ([spec M7.1](../spec/modules.md#m7-1)), so a
+   module's check takes no input from its importers.
 
 ## 1. The problem, measured
 
@@ -378,7 +378,7 @@ the same under `rules.test.vl` as under `beast.test.vl`.
 | order + rename | the order: the whole graph; the rename: M's key and the set of keys | **the rename, yes** (S5's first step); the order, no | the rename only. `$mN` was the discovery position, so an import added above M renamed everything in M. N is now a 31-bit FNV-1a hash of M's normalised key, written in decimal: a `std:` key as written, otherwise the path relative to the cwd the host stages, or absolute when M lies outside it. When two keys collide, the one that sorts later is salted until unique, so the id depends only on the SET of keys. Digits keep every `$m\d+` demangler working. `tests/vl_module_id_stable_test.ts` holds it |
 | checker: exported `let` inference | M + its imports | **yes, by rule**: "an exported `let` is typed only by its own module's uses; an importer's use is an ordinary use" ([spec T2.5](../spec/types.md#t2-5)). Probe below. | yes, after rename and arena are fixed |
 | checker: un-annotated `const` | each use site | yes: typed per use, "no cross-module effect" (same entry) | yes |
-| checker: record adoption | **the importers' deliveries** | **no**. Probe below. | ruled (Q1, B): adoption crosses the boundary, so M's result is keyed on its importers' deliveries |
+| checker: record adoption | **the importers' deliveries** | **no** today. Probe below. | yes once M7.1 is built: an importer's use never types an export ([spec M7.1](../spec/modules.md#m7-1)) |
 | checker: a generic's body | each instance's arguments | diagnostics land at the importer's call site | the generic's BODY is part of M's interface (GHC's unfoldings) |
 | A20 inferred returns | M + its imports' signatures | plausibly yes, but unproven for 1,205 bindings | after a differential test (Stage 5's gate) |
 | monomorphization | every call site in the graph | **no** by construction: the instance set is the union over importers | per instance, keyed on (generic body, type arguments) |
@@ -461,9 +461,9 @@ at most the 5 s that `vl check` costs. The build's other 22 s is only reachable 
 - every cache in §4.
 
 **Ruled:**
-- record adoption across a module boundary (Q1, B; owner, 2026-10-07): it crosses, so the
-  per-module check cache (#13283, step 7) keys a module on the inputs it read, its importers'
-  deliveries among them;
+- record adoption does not cross a module boundary ([spec M7.1](../spec/modules.md#m7-1)), so the
+  per-module check cache ([`mod-check`](../architecture/proposals/mod-check.md)) keys a module on
+  its own source and what it read from its imports;
 - exported signatures are not frozen at the module boundary (Q4, A): S5's interface hash
   includes the bodies of exported generics and of exports with an inferred return.
 
@@ -835,7 +835,7 @@ sunpa's unless stated, and anything not yet measured is marked as an estimate.
 | **S2** | The `-O` chain cache (A2 in §4.6) | 1 | up to 10.3 s of sunpa's 32.3 s `-O3` (`27e3417`) when the emitted bytes did not move | the same verify mode; the mutation matrix gains "one emitted byte" and "one `-O` flag" | the hit rate over a week of sunpa's `-O3` builds |
 | **S3** | `--watch` for `test`, `build`, `run` and `check` (§4.9), resident, polling, pool-backed | 3–5 | no per-action speed beyond S1; the loop becomes automatic, and unchanged files cost nothing | a watch session's report must equal a cold run's after each edit in a scripted edit sequence | wall time from save to report for the beast-edit case |
 | **S4** | Keep cutting compile cost on sunpa's shape (`C-compile-hotspots` and its successors) | ongoing | the only stage that speeds the compile whose input changed; headroom suggested by the 10× per-line gap | byte-identical output, which every perf PR already shows | fuel on a committed sunpa-shaped generator, beside `plumb-shape-cost.vl` |
-| **S5** | An importer-independent checker per module: stable module ids, a per-module or relocatable arena, an **interface hash** (exported signatures, exported generic bodies, exported types' shapes) computed from checker output | 10–15 | the LSP re-checks only the edited module and those whose imports' interface hash moved; `vl check` of a one-module edit goes from 4.2 s toward the edited module's share | a differential test: every module of a named population checked alone and inside N different importer graphs gives identical per-module results (types, diagnostics, pins) — the measurement §3.2 could only sample with probes; a module adopted by an importer is keyed on that importer's demands (Q1, B) | LSP latency on sunpa and on `compiler/entry.vl` |
+| **S5** | An importer-independent checker per module: stable module ids, a per-module or relocatable arena, an **interface hash** (exported signatures, exported generic bodies, exported types' shapes) computed from checker output | 10–15 | the LSP re-checks only the edited module and those whose imports' interface hash moved; `vl check` of a one-module edit goes from 4.2 s toward the edited module's share | a differential test: every module of a named population checked alone and inside N different importer graphs gives identical per-module results (types, diagnostics, pins) — the measurement §3.2 could only sample with probes | LSP latency on sunpa and on `compiler/entry.vl` |
 | **S6** | Per-function and per-instance emit reuse: the emitter writes bodies against symbolic indices (function, type, global, string, union tag) and a late pass assigns and patches them, inside the one module; cache each body keyed on its typed body and the interface hashes of what it references | months; high risk | the edited graph's compile scales with what changed: most of a 25.0 s build when one function body changes (estimate, pending S0) | cold-versus-incremental byte identity over the whole corpus and the self-compile, run continuously; the memo census's in-place-fill lesson says this is where staleness would hide | S0's split, before and after |
 | — | separate compilation and linking (plumb) | separate track | — | — | — |
 
@@ -1147,8 +1147,7 @@ parse), and merges the slot's flags. The parse is skipped.
   after the parse gets skipped only through the interface hash.
 - **Next: the interface hash.** Q4 is ruled (A), so the hash covers the bodies of exported
   generics and of exports whose return is inferred, and it may not assume any export is
-  annotated. Q1 (B) keys a module that an importer adopts records into on that importer's
-  demands. The rename and rewrite, at 1.7% of the check, are per module and are the next step a
+  annotated. The rename and rewrite, at 1.7% of the check, are per module and are the next step a
   replayed module could skip. The rest of the check (74% of the samples fall outside every
   phase the script names) waits on the hash.
 
@@ -1168,8 +1167,8 @@ probe arms it with `ifaceHashArm`, and `modCompile` then fills it in two halves:
   and parameter: write, call, member, declaration or read. A read counts too, because a global
   that only `__start__` reads is demoted to a local of start.
 - **After the check** (`ihFinish`): the checked type of every top-level binding (`lookup` and
-  `tyToStr`). This half carries Q1 (B) adoption, a record taking a wider type through an
-  importer, and every inferred signature. It also builds a deep hash over each module's
+  `tyToStr`). This half carries every inferred signature and, until M7.1 is built, a record
+  taking a wider type through an importer. It also builds a deep hash over each module's
   imports, which carries re-exports and records reached through a middle module. A separate
   span hash covers the line and column of every token outside the cuts.
 - **Soundness.** `tests/vl_iface_hash_test.ts` compiles 30 single-edit pairs over five graphs.
@@ -1212,8 +1211,8 @@ probe arms it with `ifaceHashArm`, and `modCompile` then fills it in two halves:
   The emitter is untouched.
 - **What remains before a dependent's re-check is skipped.**
   - The hash proves that a dependent's result is unchanged. It does not yet prove that the
-    edited module's own check can be served from a bank. That check consumes its importers'
-    demands: Q1 (B) adoption, D3817's inferred parameters and generic instantiations. A skip
+    edited module's own check can be served from a bank. Until M7.1 is built, that check
+    consumes its importers' demands: record adoption, D3817's inferred parameters and generic instantiations. A skip
     has to key on those demands as well.
   - Function and type index assignment is still global, which is S6.
   - Mentions are per body, not transitive. That is sound because every helper's body is in
@@ -2418,8 +2417,7 @@ caller that reads rows from a served check would need the rows banked with the m
 ### Owner questions
 
 Each question lists options with code and a recommendation. None is decided here.
-Q1 has since been ruled (B) by the owner, 2026-10-07: record adoption
-crosses module boundaries.
+Q1 is decided by the export freeze, [spec M7.1](../spec/modules.md#m7-1): option (A).
 
 **Q1. Should record adoption stop at a module boundary, as literal-binding inference does?**
 

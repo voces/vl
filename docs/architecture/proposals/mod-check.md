@@ -8,8 +8,9 @@
 largest repeated cost. The order of the steps and what each depends on are in § Steps.
 
 **Spec it rests on:** [modules.md M7.1](../../spec/modules.md#m7-1): a module's declarations are
-typed from that module alone, and an importer's use never changes them. M7.1 is built by L2's step S6,
-not yet. Serving a module's check is the door M7.1 opens. Until then, a serve that an importer's use
+typed from that module alone, and an importer's use never changes them. Step 1 builds it for the
+`std:*` modules; L2's step S6 builds it for user modules. Serving a module's check is the door M7.1
+opens. Until it is built for a module, a serve of it that an importer's use
 would have changed is a write that the uncached path makes too, never a different result (the guard,
 § How it works).
 [diagnostics.md D2.4](../../spec/diagnostics.md#d2-4) is unchanged.
@@ -136,8 +137,9 @@ Guest fuel for `vl check`, with the compile cache off. Step 0's instrument re-re
      per-module half and a program join.
    - The compile checks the entry's all-`std:` import closure as its own program, with every body
      kept, then checks the rest over it.
-   - This is the behaviour change from today's merged, lazy check, so it waits for the ruling that
-     M7.1 opens (L2 S6). Gate: the corpus and regress, read as any check-order change is.
+   - This builds M7.1 for std exports: an importer's use no longer types a std export. Step 0 counts
+     the programs it changes first, and each program that runs today and would stop running is named
+     before the step ships. Gate: the corpus and regress, read as any check-order change is.
 2. **One closure, in memory and on file.** The unit is the closure: nothing has to relocate.
    - On an instance that checks several programs (`--batch`, the LSP), the first check of a closure
      snapshots every compile-lifetime record. A later program with the same key restores a copy and
@@ -167,8 +169,6 @@ Guest fuel for `vl check`, with the compile cache off. Step 0's instrument re-re
 
 ## Open questions
 
-1. Step 1's behaviour change: may the `std:*` closure be checked as its own program before L2 S6,
-   as M7.1 built for std exports only? The export freeze that M7.1 states reversed the incremental
-   design's Q1 (B); step 0 counts the programs it changes.
-2. Step 2 serves only `std:` closures. Their source is in the key and their diagnostics are empty. For a served user dependency, is every body's error reported, or only
-   those the importer reads (diagnostics.md D4.2, D4.7)? This waits for step 3.
+1. Step 2 serves only `std:` closures. Their source is in the key and their diagnostics are empty.
+   For a served user dependency, is every body's error reported, or only those the importer reads
+   (diagnostics.md D4.2, D4.7)? This waits for step 3.
