@@ -4,68 +4,69 @@
 
 **Status:** planned. The check is one pass in source order, so a read can meet a fact the walk
 has not reached: the element type of an open list a later write pins, or whether a write later in
-a loop body ends the narrowing the loop's top reads. Each answer has its own record today: the
-open-read protocol (`compiler/check_asg_rows.vl:oerBank`, resolved by
-`compiler/check_operators.vl:resolveOpenElemReads`) for an open element, whose declarations it
-refuses (`compiler/check_node_rules.vl:refuseOpenElemDecl`); and a look-ahead scan of the loop
+a loop body ends the narrowing the loop's top reads. Today each has its own record: the open-read
+protocol (`compiler/check_asg_rows.vl:oerBank`, resolved by
+`compiler/check_operators.vl:resolveOpenElemReads`), which refuses a declaration typed from an open
+element (`compiler/check_node_rules.vl:refuseOpenElemDecl`); and a look-ahead scan of the loop
 subtree before the body is walked (`compiler/check_narrow_flow.vl:crLoopPreRetire` with
-`crLoopLeavingWrite`, `crLeavingWriteIn` and `crLoopLeavingPathWrite`) for a loop's top.
+`crLoopLeavingWrite` and `crLeavingWriteIn`). This page is the staged route to
+[`place-solve`](place-solve.md) for the element half and the mechanism for [`narrow`](narrow.md)'s
+plan to merge the loop-top retire into the one join; neither page's end state changes.
 
-**Invariant.** A read whose answer depends on a fact later in the walk is recorded with what it
-assumed, not guessed and not answered by a look-ahead; the scope that decides the fact closes the
-record and judges again exactly the recorded reads. Every dependent judgment is either recorded
-under its read or made again with it.
+**Invariant.** A read's answer does not depend on walk order: a read whose deciding fact is later
+in the walk is recorded with what it assumed, and the scope that decides the fact closes the record
+and judges again the reads recorded under it.
 
 ## Prevents by construction
 
-An answer that depends on which spelling the check met first (a declaration refused because its
-list element is pinned only below it, a narrowing ended before a loop by a second analysis that
-disagrees with the join below it), and the look-ahead scan that decides a read before the body that
-decides it exists.
+A read's answer depending on which spelling the check met first.
 
 ## Interface
 
-- **The record** (one table, the open-read bank generalised): per deferred read, the node, the
-  place or row it depends on, the fact it assumed (a type, or "open"), and the judgments recorded
-  under it (an operator, a valued `if`, a store, a declaration, a binding's later readers).
-- **Producers of a row:** a read of an open element (today); a declaration typed from one (new:
-  the binding takes the declaration's own deferred type, and its readers are rows under it); a read
-  at a loop's top of a place the loop writes (new), which assumes the entry fact.
-- **Closers:** the construct that decides the fact. An open element closes at its pin, or at the
-  check's end where the default applies once (`list-elem-fact` step 1b); a loop closes at
-  `compiler/check_narrow_flow.vl:loopRegionClose`, whose one `narJoinPaths` already meets the
-  zero-trip, back-edge, `break` and `continue` paths. A loop-top row compares its assumption with
-  the join below: equal, nothing more; unequal, the recorded judgments are made again at the joined
-  fact.
-- **Readers of the answer:** every judge of the read, through `nodeTyIxOf`; no reader asks whether
-  a row exists.
+- **The record** (the open-read bank generalised, one table): per deferred read, its node, the place
+  or row it depends on, the fact it assumed, and the judgments recorded under it (an operator, a
+  valued `if`, a store, a declaration, a binding's later readers). A target: no reader asks whether
+  a row exists (`oerIsOpenRead` and `oerPend` are such readers today).
+- **Producers of a row:** a read of an open element (today); a declaration typed from one (new: the
+  binding takes the declaration's deferred type and its readers are rows under it); a read at a
+  loop's top of a place the loop writes (new), assuming the entry fact.
+- **Closers:** an open element closes at its pin, or at the check's end where the default applies
+  once (`list-elem-fact` step 1b); a loop closes at `compiler/check_narrow_flow.vl:loopRegionClose`,
+  whose one `narJoinPaths` already meets the zero-trip, back-edge, `break` and `continue` paths. A
+  loop-top row compares its assumption with the join below.
+- **Readers of the answer:** every judge of the read, through `nodeTyIxOf`.
 
 ## How it would be built
 
-1. The declaration consumer (the first prerequisite of `list-elem-fact` step 1b): a declaration
-   whose initialiser is pending is a row, so `refuseOpenElemDecl` is deleted.
-2. The loop-top consumer: the loop's top reads of a written place assume the entry fact and are
-   rows; `crLoopPreRetire` and the subtree scans under it are deleted, except
-   `crLoopLeavingPathWrite`'s one other caller (the capture check of a function value), which stays
-   until that reader is a row too. A loop whose assumption holds costs nothing beyond the join it
-   already pays; the scans every loop pays today go.
+1. **Declaration consumer** (the first prerequisite of `list-elem-fact` step 1b, and the first
+   change): a declaration whose initialiser is pending is a row; `refuseOpenElemDecl` is deleted.
+   No walk is repeated: the rows are operators and bindings, which the resolve already judges again.
+2. **Loop consumer**, after step 1 and after the capture-check gap below is closed: the loop's top
+   reads of a written place are rows, and `crLoopPreRetire` with the subtree scans under it are
+   deleted. The look-ahead is deliberately conservative (an unknown value counts as leaving, a
+   same-named last step may alias) and the join is precise, so where the join keeps a narrowing the
+   look-ahead ended, the join's answer is the correct one and the cell is re-graded, not held.
+   Statements walked under an assumption (an `is` arm at the loop's top) cannot be recorded, so a
+   loop whose assumption fails is walked once more with the place's fact ended at the top. That
+   walk needs rollback of the first walk's diagnostics, node types and narrowing frames, which no
+   existing journal gives a loop body (`compiler/check_fn_decl.vl:fnDeclSaveInference` journals a
+   nested function's check); it is part of this step's design, and the walk is bounded to once per
+   loop, an inner loop's decision memoised so a nest is not walked 2^depth times. Whether the set of
+   loops that pay it equals the set the look-ahead fires on is measured first, not assumed.
 
-Cost: only recorded judgments are made again. Where a judgment is not one an operator-style
-record can make again (a statement walked under the assumed narrowing, such as an `is` arm at the
-loop's top), the row marks it, and a loop whose assumption fails is walked once more with the
-place's fact ended at the top, the answer the look-ahead gave. That second walk is paid only by a
-loop whose body writes the place in a way that leaves the narrowing, which is where the look-ahead
-fires today.
+Gap: `crLoopLeavingPathWrite` has a second caller, the capture check of a function value
+(`compiler/check_narrow_flow.vl`, in `fnBodyEndsPathNarrowing`'s neighbourhood), a second producer
+of "a write leaves this narrowing". It stays until that check reads a row; step 2 does not start
+before it does.
 
-Acceptance, measured on the tree before either consumer lands: the five list declarations and two
-function-return rows the close-default experiment lost still run; the census cells that moved from a
-check refusal to an emit refusal under it stay put; a loop-top read after a write that leaves its
-narrowing answers as before; and the self-compile fuel does not rise.
+Acceptance, with `vl run scripts/silent-sweep/distilled/regress.vl -- <seed>`: the distilled cells
+`listelem_if_module_unwritten`, `listelem_if_module_generic`, `listelem_if_module_hole_fn`,
+`listelem_if_module_let_unwritten`, `listelem_if_module_arms_swapped`, `ura_guard_h5` and
+`ura_guard_r4` keep running under step 1b's close default; the census classes that moved from a
+check refusal to an emit refusal under it (`a000027`, `b003260`, `b000975`, `b006050`) stay put; and
+step 2 adds a named cell for a loop-top read after a write that leaves its narrowing, plus one for
+a path place under an alias write. Self-compile fuel is the ratchet's, not an acceptance row.
 
 ## Open questions
 
-- Whether a judgment walked under an assumption (an `is` arm, a block) can be recorded without a
-  second walk. Without it the second walk above is the answer; the journal that rolls back a nested
-  declaration's check (`compiler/check_fn_decl.vl:fnDeclSaveInference`) is the candidate for undoing
-  the first one's diagnostics and tables.
-- Whether the capture check's use of `crLoopLeavingPathWrite` can be a row in the first change.
+- Whether a judgment walked under an assumption can be recorded without the second walk.
