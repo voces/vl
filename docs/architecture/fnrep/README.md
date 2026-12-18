@@ -981,9 +981,11 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - A crossing site that classes of two layouts, or two instances of one generic body, reach keeps no
   bundle, and a class that needs an entry there is not served at all. Removed when a crossing
   site's bundle is keyed by its holding unit.
-- A class only crossings make is not served where a key carries a map or set: the entry's result
-  is lowered at the type's map struct, not at its place's keyed one. Removed when map and set reps
-  are lowered per keyed place in the IR.
+- A conversion entry is admitted only where each value it converts, between the target unit's
+  built rep and the key's, carries no map or set (`compiler/ir_fnrep.vl:entryRepsHold`): a thunk's
+  own storage lowers a map at its type's struct, not at its place's keyed one. A value at the same
+  rep is returned as the call leaves it. A key refused there keeps no entry, and its call traps.
+  Removed when map and set reps are lowered per keyed place in the IR.
 - A key under an instance other than the lambda's direct encloser's is not demanded, nor a
   capturing lambda's key whose env layout has no key, nor a key no call made (a place's call outside
   a maker that wrote and called it inside), and a member with no unit at a call's signature

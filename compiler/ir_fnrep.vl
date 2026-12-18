@@ -362,7 +362,6 @@ import {
   tyClosedDeep,
   tyElemOf,
   tyHasHole,
-  tyIsMap,
   tyIsRecord,
   tyKeyMinted,
   tyShapeAgree,
@@ -565,6 +564,9 @@ export let dcArity: i32[] = []
 export let unitArity: {[i32]: i32} = Map()
 // Per walked unit, its parameters' types as built, in wasm order (captures first).
 let unitParTys: {[i32]: i32[]} = Map()
+// Per walked unit, its parameters' reps and its result's rep as built.
+let unitParReps: {[i32]: i32[]} = Map()
+let unitRetRep: {[i32]: i32} = Map()
 // Each devirtualized call's binding place, its one callee slot and its source call node: `lost`
 // reads what reaches the binding against that callee.
 export let dvPlace: i32[] = []
@@ -732,6 +734,8 @@ export function irFnrepReset() {
   vcFieldSig = Map()
   unitArity = Map()
   unitParTys = Map()
+  unitParReps = Map()
+  unitRetRep = Map()
   dvPlace = []
   dvCallee = []
   dvAt = []
@@ -3056,6 +3060,10 @@ export function irFnrepUnit(fnPos: i32, f: IrFn, declVar: {[i32]: i32}) {
   const pts: i32[] = []
   for pv in ps { pts.push(varTy(f, pv)) }
   unitParTys[fnPos] = pts
+  const prs: i32[] = []
+  for pv in ps { prs.push(varRep(f, pv)) }
+  unitParReps[fnPos] = prs
+  unitRetRep[fnPos] = f.irRetRep
   let k = 0
   while k < ps.length {
     const p = varPlace(fnPos, f, ps[k])
@@ -7583,9 +7591,8 @@ function bundleUnits(
     const ft = tyAt(ts[i])
     const at = cloSigTypeIdxAt(cloSigPosOfKey(ks[i]))
     const ownKey = at == cloSigTypeIdxAt(cloSigPosOfKey(cloSigKeyExt(fe)))
-    us.push(
-      if !sigOk || !(ft is TyFunc) { -1 } else { keyUnitIn(d, capturing, fe, own, ts[i], ownKey) },
-    )
+    const u = if !sigOk || !(ft is TyFunc) { -1 } else { keyUnitIn(d, capturing, fe, own, ts[i], ownKey) }
+    us.push(if u >= 0 && entryRepsHold(u, ts[i]) { u } else { -1 })
     i = i + 1
   }
   return us
@@ -7765,13 +7772,6 @@ export function irFnrepConvNote() {
       }
       ts1 = ts1 + 1
     }
-    // A class only conversions make is not served where a key carries a map or set: the member's
-    // map storage is its place's, which an entry built at the key's type does not read.
-    if (byClass[r] ?? []).length == 0 {
-      for kt in ts {
-        if sigCarriesMap(kt) { bad[r] = true }
-      }
-    }
     if bad[r] ?? false { continue }
     const rows: i32[][] = []
     let any = false
@@ -7914,14 +7914,44 @@ function tcNeeds(tc: i32, ks: string[], ts: i32[]): boolean {
   return false
 }
 
-// Whether function type `t` takes or returns a map or set.
-function sigCarriesMap(t: i32): boolean {
-  const f = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+// Whether a conversion entry at function type `t` may call unit `u`: where its built reps and the
+// key's differ the thunk holds the value in storage of its own, which lowers a map at its type's
+// struct, not at its place's keyed one, so neither rep may carry a map or set there.
+function entryRepsHold(u: i32, t: i32): boolean {
+  const f = tyAt(t)
   if !(f is TyFunc) { return false }
-  for p in f.fnParamTypes {
-    if tyIsMap(p) { return true }
+  if !unitParReps.has(u) { return true }
+  const rs = unitParReps[u] ?? []
+  const shift = rs.length - f.fnParamTypes.length
+  if shift < 0 { return false }
+  let i = 0
+  while i < f.fnParamTypes.length {
+    if !convHolds(rs[i + shift], repNodeOfTy(f.fnParamTypes[i])) {
+      return false
+    }
+    i = i + 1
   }
-  return tyIsMap(f.fnRet)
+  if isVoidTy(f.fnRet) { return true }
+  return convHolds(unitRetRep[u] ?? -1, repNodeOfTy(f.fnRet))
+}
+
+// Whether a value converted from rep `a` to rep `b` needs no map storage of the thunk's own.
+function convHolds(a: i32, b: i32): boolean {
+  return a == b || (!repHoldsMap(a, []) && !repHoldsMap(b, []))
+}
+
+// Whether rep `r` holds a map or set at any depth.
+function repHoldsMap(r: i32, seen: i32[]): boolean {
+  if r < 0 { return false }
+  for q in seen {
+    if q == r { return false }
+  }
+  if repNodeAt(r) is RMap { return true }
+  seen.push(r)
+  for k in repNodeKids(r) {
+    if repHoldsMap(k, seen) { return true }
+  }
+  return false
 }
 
 // Whether walked unit `fe`'s built parameters are all closed types.
