@@ -58,7 +58,13 @@ import {
 } from "./ast"
 import { reExpTarget } from "./emit_state"
 import { instTemplateOf, nodeSrcOf } from "./symbols"
-import { rfChildrenPush, rfIndexName, rfNameKeys, rfOpenAt } from "./reach_key"
+import {
+  rfChildrenPush,
+  rfIndexName,
+  rfLocalRead,
+  rfNameKeys,
+  rfOpenAt,
+} from "./reach_key"
 
 // Per arena node below `rfMark`: whether a reached statement's walk visited it.
 let rfSeen: u8[] = []
@@ -158,9 +164,10 @@ export function reachFirstCompute(stmts: i32[], roots: {[i32]: boolean}) {
     if reached[i] { work.push(i) }
     i = i + 1
   }
-  // The statements a spelled name can still reach, by the name as spelled: emptied once they are,
-  // so a name met again costs one lookup.
+  // The statements a spelled name can still reach, by the name as spelled (outside and inside an
+  // open body): emptied once they are, so a name met again costs one lookup.
   const nameReach: {[string]: i32[]} = Map()
+  const openReach: {[string]: i32[]} = Map()
   const top: {[i32]: boolean} = Map()
   for st in stmts { top[st] = true }
   const intoAt = stmtsOf(stmts, tplIntoDecl())
@@ -180,22 +187,23 @@ export function reachFirstCompute(stmts: i32[], roots: {[i32]: boolean}) {
           rfReachStem(intoAt, reached, work)
         }
         const name = if rfRenderWaits(at) { "" } else { rfSpelled(at) }
-        const keys = if name == "" { [] } else { rfNameKeys(byStem, at, name, rfStem(name), top, open) }
-        if keys.length > 0 {
-          const ck = if keys[0] == rfStem(name) { name + "$" } else { name }
-          let ts = nameReach.get(ck)
+        if name != "" && !rfLocalRead(at, name, top) {
+          const nr = if open { openReach } else { nameReach }
+          let ts = nr.get(name)
           if ts == null {
+            const stem = rfStem(name)
+            const keys = rfNameKeys(byStem, name, stem, open)
             const fresh: i32[] = []
             for k in keys { rfPushLive(stmts, byStem[k] ?? [], fresh) }
-            if keys[0] == rfStem(name) {
-              for a in aliasOf[keys[0]] ?? [] {
+            if keys[0] == stem {
+              for a in aliasOf[stem] ?? [] {
                 rfPushLive(stmts, byStem[a] ?? [], fresh)
               }
             }
             ts = fresh
           }
           rfReachStem(rfHeldGoes(at, stmts, ts), reached, work)
-          nameReach.set(ck, rfHeldWaits(at, stmts, ts))
+          nr.set(name, rfHeldWaits(at, stmts, ts))
         }
         rfChildrenPush(at, todo, opens, open)
       }

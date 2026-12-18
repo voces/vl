@@ -34,20 +34,17 @@ export function rfIndexName(
   }
 }
 
-// The keys of `by` a read of `name` at node `at` reaches: its module key and the open set `stem$`
-// when the key files a declaration and the read is not in an `open` body, else `stem`; none for a
-// local read, which names no function.
+// The keys of `by` a read of `name` (stem `stem`) reaches: its module key and the open set `stem$`
+// when the key files a declaration and the read is not in an `open` body, else `stem`. A caller
+// first rules out a local read (`rfLocalRead`) and memoises the answer per name.
 export function rfNameKeys(
   by: {[string]: i32[]},
-  at: i32,
   name: string,
   stem: string,
-  top: {[i32]: boolean},
   open: boolean,
 ): string[] {
-  if rfLocalRead(at, name, top) { return [] }
-  const mk = modReachKey(name)
-  return if !open && mk != "" && by.has(mk) { [mk, stem + "$"] } else { [stem] }
+  const mk = if open { "" } else { modReachKey(name) }
+  return if mk != "" && by.has(mk) { [mk, stem + "$"] } else { [stem] }
 }
 
 // Whether `d` is a generic function (a type parameter or an unannotated parameter), lambdas
@@ -119,7 +116,7 @@ export function dfeReach(live: boolean[], work: i32[], fe: i32) {
 }
 
 // Reaches every function the subtree at `root` names or declares, `self` (the function whose body
-// this is, or -1) excepted.
+// this is, or -1) excepted. `memo` holds each name's keys outside an open body.
 export function dfeScan(
   root: i32,
   self: i32,
@@ -128,6 +125,7 @@ export function dfeScan(
   byName: {[string]: i32[]},
   slotOf: {[i32]: i32},
   top: {[i32]: boolean},
+  memo: {[string]: string[]},
 ) {
   const todo: i32[] = [root]
   const opens: boolean[] = [false]
@@ -143,8 +141,12 @@ export function dfeScan(
       if nd is Call && tplIntHoleArg(at) >= 0 {
         dfeReach(live, work, slotOf[tplIntoDecl()] ?? -1)
       }
-      const keys = if name == "" { [] } else { rfNameKeys(byName, at, name, dfeNameStem(name), top, open) }
-      if keys.length > 0 {
+      if name != "" && !rfLocalRead(at, name, top) {
+        let keys = if open { null } else { memo.get(name) }
+        if keys == null {
+          keys = rfNameKeys(byName, name, dfeNameStem(name), open)
+          if !open { memo.set(name, keys) }
+        }
         for k in keys {
           for fe in byName[k] ?? [] { dfeReach(live, work, fe) }
         }
