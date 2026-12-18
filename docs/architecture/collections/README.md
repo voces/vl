@@ -77,7 +77,7 @@ map-only rule beside a list rule would be two producers of one fact.
    `mapShapeKeyKind`: `compiler/wasmEmit.vl:cmKeyKind` and its accessors, and the dispatch on the
    key code in the probe, the append's tag, the resize, the slot position, clear, delete,
    `mapKeyArmOf`, `mapGetHelperFnOf`, `mapGetHelperShape`, `mapKeysFrameOf` and `mapSetFuncType`,
-   and a key walk's one producer `compiler/emit_classify.vl:forInValKeyCode`, read by
+   and a key walk's one producer `compiler/ir_val_key.vl:valKeyWalkCode`, read by
    `forInVarStructIdx`, `forInBackingOf`, `declareForInLocals` and the IR walk gate;
    the value side is key-blind. A value key joins that
    enumeration, and each point only dispatches to an `ir_helper` function per key code that holds
