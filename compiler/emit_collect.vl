@@ -7,9 +7,10 @@ import { SparseTable, sparseGet, sparseNew, sparseSet } from "./sparse_table"
 import { cloLiftCapN, cloLiftWrReset, cloLiftedFes } from "./ir_lift"
 import { reachFirstDeadAt } from "./emit_reach_first"
 import { instPinTysAt } from "./inst_ty"
-import { callOwnSigKeys } from "./fnrep_call_keys"
-import { cwIxParent, cwIxReadCovered } from "./check_write_scan"
+import { callOwnSigKeys, strsEq } from "./fnrep_call_keys"
+import { arrowSortedIds } from "./check_arrow_facts"
 import { memCalleeAt } from "./check_cstr_rows"
+import { cwIxParent, cwIxReadCovered } from "./check_write_scan"
 import { arrLitInstRowsSplit } from "./inst_lit_rows"
 import {
   PrimName,
@@ -1614,8 +1615,7 @@ export function collectCloSigs() {
   for sx in fnStmts {
     valSlots.push(if declared.has(sx) && !elabFnValRead(sx) { 0 } else { 1 })
   }
-  const fnNodeSet: {[i32]: i32} = Map()
-  for x in cloHoldingNodes() { fnNodeSet[x] = 1 }
+  const cloNodes = cloHoldingNodes()
   // Closure-arm union signatures: a union with a function-type arm whose program has no
   // concrete closure of that arm's type still needs the arm's `$fnsig` interned, since the
   // narrowed call `call_indirect`s at it. `unionArmSigKeyTy` normalizes to the same key
@@ -1650,13 +1650,11 @@ export function collectCloSigs() {
   // concrete lambda anywhere to intern the closure's `$fnsig`. The nullable dual of the
   // closure-arm union pass above: walk every TypeRef and intern the inner closure key, which
   // `unionArmSigKeyTy` normalizes to the call site's, at rep -1. Idempotent via `cloSigPosOfKey`.
-  let ni = 0
-  while ni < P.nodes.length {
+  const tyRefsNew: i32[] = []
+  for ni in cloNodes {
     const nn = nodeAt(ni)
     if nn is TypeRef {
-      if (nodeTyIsNulClosure(ni) || cloArrElemFuncTyOf(nodeTyIxOf(ni)) >= 0) && !fnNodeSet.has(ni) {
-        return emitFail("PROBE collectCloSigs T")
-      }
+      if nodeTyIsNulClosure(ni) || cloArrElemFuncTyOf(nodeTyIxOf(ni)) >= 0 { tyRefsNew.push(ni) }
       if nodeTyIsNulClosure(ni) {
         const nInnerTy = tyPeelNul(nodeTyIxOf(ni))
         // The key reads the result's rep, so a result map mints its value slot first.
@@ -1674,8 +1672,8 @@ export function collectCloSigs() {
       // The array dual of the nulclosure pass above.
       internCloSigOfTy(cloArrElemFuncTyOf(nodeTyIxOf(ni)))
     }
-    ni = ni + 1
   }
+  if !i32sEq(tyRefsNew, oldTyRefs()) { return emitFail("ICE collectCloSigs T differs") }
   // The arena closure-sig walk, last so an already-interned sig keeps its slot: descend the
   // arena type of each annotation the union registration walk recorded (`cloSigWalkRoots`, the
   // safe root set rather than a blind `P.nodes` scan) and intern each reachable `TyFunc`'s
@@ -1723,12 +1721,9 @@ export function collectCloSigs() {
   // closure may be void or struct-returning, sigs the value ABI above excludes. Intern each
   // such field closure's extended key so the member-call site can `ref.cast` to the callee's
   // real functype. Only fires where the sig is not already value-eligible.
-  let ai = 0
-  while ai < P.nodes.length {
-    if reachFirstDeadAt(ai) {
-      ai = ai + 1
-      continue
-    }
+  const objsNew: i32[] = []
+  for ai in cloNodes {
+    if reachFirstDeadAt(ai) { continue }
     const an = nodeAt(ai)
     if an is ObjLit {
       const fs = an.objFields
@@ -1737,28 +1732,30 @@ export function collectCloSigs() {
         const f = nodeAt(fs[fi])
         if f is FieldInit {
           const ffe = fieldValueFeOf(f.fiValue)
-          if ffe >= 0 && !fnNodeSet.has(ai) { return emitFail("PROBE collectCloSigs O") }
           if ffe >= 0 {
+            objsNew.push(ai)
             if fnSigKeyOf(ffe) == "" { internCloSigKey(cloSigKeyExt(ffe)) }
           }
         }
         fi = fi + 1
       }
     }
-    ai = ai + 1
   }
+  if !i32sEq(dedupAsc(objsNew), oldObjs()) { return emitFail("ICE collectCloSigs O differs") }
   // Each own signature a call is keyed at (FNREP), last, so every key above keeps its slot.
   for k in callOwnSigKeys() { internCloSigKey(k) }
   // Each call through a function value is at a closure signature in every frame its body is built
   // in, whether or not a closure of it is created where the collector looks: a set's member
   // converted to a closure at a call's signature is one (FNREP's rule decision).
-  for k in closureCallSigKeys() { internCloSigKey(k) }
+  const cks = closureCallSigKeys(cloNodes)
+  if !strsEq(cks, closureCallSigKeysOld()) { return emitFail("ICE collectCloSigs C differs") }
+  for k in cks { internCloSigKey(k) }
   return 0
 }
 
 // The closure-call signature (`cloCallSigKey`) of each live call whose callee is no declared
 // function, in each frame of the declaration that holds it.
-function closureCallSigKeys(): string[] {
+function closureCallSigKeys(cloNodes: i32[]): string[] {
   const out: string[] = []
   const framesOf: {[i32]: i32[]} = Map()
   for sx in fnStmts {
@@ -1767,7 +1764,33 @@ function closureCallSigKeys(): string[] {
     fs.push(sx)
     framesOf[d] = fs
   }
-  const viaIdx = cloCalleeCalls()
+  for ci in cloCalleeCalls(cloNodes) {
+    const c = nodeAt(ci)
+    if c is Call
+      && c.callFn >= 0
+      && !reachFirstDeadAt(ci)
+      && closureCallee(c.callFn) {
+      const up = elabEnclosingFn(ci)
+      const d = if up >= 0 { elabSrcDecl(up) } else { -1 }
+      const fs: i32[] = if d >= 0 { framesOf[d] ?? [] } else { [-1] }
+      for fx in fs {
+        const k = cloCallSigKey(ci, fx)
+        if k != "" { out.push(k) }
+      }
+    }
+  }
+  return out
+}
+
+function closureCallSigKeysOld(): string[] {
+  const out: string[] = []
+  const framesOf: {[i32]: i32[]} = Map()
+  for sx in fnStmts {
+    const d = elabSrcDecl(sx)
+    const fs = framesOf[d] ?? []
+    fs.push(sx)
+    framesOf[d] = fs
+  }
   let ci = 0
   while ci < P.nodes.length {
     const c = nodeAt(ci)
@@ -1780,17 +1803,62 @@ function closureCallSigKeys(): string[] {
       const fs: i32[] = if d >= 0 { framesOf[d] ?? [] } else { [-1] }
       for fx in fs {
         const k = cloCallSigKey(ci, fx)
-        if k != "" {
-          out.push(k)
-          if !viaIdx.has(ci) {
-            const cv = if cwIxReadCovered(ci) { " covered" } else { " uncovered" }
-            const cl = if nodeSrcOf(ci) >= 0 { " clone" } else { "" }
-            emitFail("PROBE collectCloSigs C" + cv + cl)
-          }
-        }
+        if k != "" { out.push(k) }
       }
     }
     ci = ci + 1
+  }
+  return out
+}
+
+// The TypeRef nodes the old arena walk interned at.
+function oldTyRefs(): i32[] {
+  const out: i32[] = []
+  let ni = 0
+  while ni < P.nodes.length {
+    const nn = nodeAt(ni)
+    if nn is TypeRef {
+      if nodeTyIsNulClosure(ni) || cloArrElemFuncTyOf(nodeTyIxOf(ni)) >= 0 { out.push(ni) }
+    }
+    ni = ni + 1
+  }
+  return out
+}
+
+// The ObjLit nodes with a field closure the old arena walk interned at.
+function oldObjs(): i32[] {
+  const out: i32[] = []
+  let ai = 0
+  while ai < P.nodes.length {
+    const an = nodeAt(ai)
+    if !reachFirstDeadAt(ai) && an is ObjLit {
+      let hit = false
+      for fx in an.objFields {
+        const f = nodeAt(fx)
+        if f is FieldInit && fieldValueFeOf(f.fiValue) >= 0 { hit = true }
+      }
+      if hit { out.push(ai) }
+    }
+    ai = ai + 1
+  }
+  return out
+}
+
+function i32sEq(a: i32[], b: i32[]): boolean {
+  if a.length != b.length { return false }
+  let i = 0
+  while i < a.length {
+    if a[i] != b[i] { return false }
+    i = i + 1
+  }
+  return true
+}
+
+// `xs` ascending with repeats dropped; `xs` is already ascending.
+function dedupAsc(xs: i32[]): i32[] {
+  const out: i32[] = []
+  for x in xs {
+    if out.length == 0 || out[out.length - 1] != x { out.push(x) }
   }
   return out
 }
@@ -1801,34 +1869,55 @@ function colAtOr(ix: i32): i32 {
   return nodeTyIx[ix]
 }
 
-// Every node whose settled type holds a function, from the check's type column, in node order.
+// Whether a node settled at type `t` may hold a function: `t` holds one, or is still open (a type
+// variable or hole) and so may at an instance.
+function cloMayHold(t: i32): boolean {
+  return repRowHoldsFn(t) || !tyClosedDeep(t)
+}
+
+// Every node whose settled type may hold a function, in the check's type column or in a frame's
+// record of it, ascending.
 function cloHoldingNodes(): i32[] {
   const out: i32[] = []
+  const extra: i32[] = []
+  const recs = nodeTyInstRecords()
+  for x in recs.keys() {
+    const ct = colAtOr(x)
+    if !(ct >= 0 && cloMayHold(ct)) {
+      const rs = recs[x] ?? []
+      let k = 1
+      let hit = false
+      while k < rs.length {
+        if rs[k] >= 0 && cloMayHold(rs[k]) { hit = true }
+        k = k + 2
+      }
+      if hit { extra.push(x) }
+    }
+  }
+  const ex = arrowSortedIds(extra)
+  let e = 0
   let i = 0
   while i < nodeTyIx.length {
+    while e < ex.length && ex[e] < i {
+      out.push(ex[e])
+      e = e + 1
+    }
     const t = nodeTyIx[i]
     if t >= 0 && cloMayHold(t) { out.push(i) }
     i = i + 1
   }
-  const recs = nodeTyInstRecords()
-  for x in recs.keys() {
-    const rs = recs[x] ?? []
-    let k = 1
-    let hit = false
-    while k < rs.length {
-      if rs[k] >= 0 && cloMayHold(rs[k]) { hit = true }
-      k = k + 2
-    }
-    const ct = colAtOr(x)
-    if hit && !(ct >= 0 && cloMayHold(ct)) { out.push(x) }
+  while e < ex.length {
+    out.push(ex[e])
+    e = e + 1
   }
   return out
 }
 
-// The call each index node is the callee of, through the check's parent column.
-function cloCalleeCalls(): {[i32]: i32} {
+// The calls whose callee is an index node (found through the check's parent column), each call
+// the check noted at a named callee (`memCalleeAt`), and each copy of one, ascending.
+function cloCalleeCalls(cloNodes: i32[]): i32[] {
   const m: {[i32]: i32} = Map()
-  for x in cloHoldingNodes() {
+  for x in cloNodes {
     let p = if x < cwIxParent.length && cwIxReadCovered(x) { cwIxParent[x] } else { -1 }
     while p >= 0 && p < P.nodes.length && nodeAt(p) is Paren {
       p = if p < cwIxParent.length { cwIxParent[p] } else { -1 }
@@ -1843,16 +1932,14 @@ function cloCalleeCalls(): {[i32]: i32} {
     if c >= 0 { m[c] = 1 }
   }
   for c in nodeSrcCopiesList() {
-    const sc = nodeSrcOf(c)
-    if sc >= 0 && m.has(sc) { m[c] = 1 }
+    if m.has(nodeSrcOf(c)) { m[c] = 1 }
   }
-  return m
-}
-
-// Whether a node settled at type `t` may hold a function: `t` holds one, or is still open (a type
-// variable or hole) and so may at an instance.
-function cloMayHold(t: i32): boolean {
-  return repRowHoldsFn(t) || !tyClosedDeep(t)
+  const xs: i32[] = []
+  for k in m.keys() {
+    const c = nodeAt(k)
+    if c is Call && c.callFn >= 0 && closureCallee(c.callFn) { xs.push(k) }
+  }
+  return arrowSortedIds(xs)
 }
 
 // Whether callee `cf` is a function value: a call result, an element or field read, or a name
