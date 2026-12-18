@@ -295,7 +295,12 @@ function cpOwnI64(ix: i32): boolean {
   if ix < 0 || ix >= P.nodes.length { return false }
   const e = nodeAt(ix)
   if e is Paren { return cpOwnI64(e.parInner) }
-  if e is Unary { return cpOwnI64(e.unArg) }
+  if e is Unary {
+    if e.unOp == "-" && numLitOwnTy(e.unArg) == TY_I64 {
+      return cpFitBits(cexPathsAt(ix, 0)) > 32
+    }
+    return cpOwnI64(e.unArg)
+  }
   if e is BinExpr {
     return cpOwnI64(e.binLeft) || (!binShiftOp(e.binOp) && cpOwnI64(e.binRight))
   }
@@ -855,6 +860,15 @@ function cpStrictNeed(ix: i32): i32 {
   return out
 }
 
+// `cpStrictNeed` beside an operand peer whose own type is `i64` when `wide` (`cpPathsWide`).
+function cpNeedWide(ix: i32, wide: boolean): i32 {
+  if !wide || cpPeer64 { return cpStrictNeed(ix) }
+  cpPeer64 = true
+  const n = cpStrictNeed(ix)
+  cpPeer64 = false
+  return n
+}
+
 function cpStrictNeedOf(ix: i32): i32 {
   const e = nodeAt(ix)
   if e is Paren { return cpStrictNeed(e.parInner) }
@@ -871,8 +885,10 @@ function cpStrictNeedOf(ix: i32): i32 {
     if (op == "<<" || op == ">>" || op == ">>>") && !cpCountsBelow32(e) {
       out = cpWiderOf(out, 64)
     }
-    out = cpWiderOf(out, cpStrictNeed(e.binLeft))
-    return cpWiderOf(out, cpStrictNeed(e.binRight))
+    if op == ">>>" && (cpPeer64 || shruPin64At(ix)) { out = cpWiderOf(out, 64) }
+    const peer = !binShiftOp(op)
+    out = cpWiderOf(out, cpNeedWide(e.binLeft, peer && cpOwnI64(e.binRight)))
+    return cpWiderOf(out, cpNeedWide(e.binRight, peer && cpOwnI64(e.binLeft)))
   }
   if e is IfStmt || e is MatchExpr || e is Block {
     let out = 32

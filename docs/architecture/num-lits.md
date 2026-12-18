@@ -83,13 +83,16 @@ bits, so only their operands must be held too:
   to `W`. A position imposing `i64` pins every `>>>` over a join at 64 bits (`shruPin64`), and a
   by-value pick never overrides a pin. The expected type `seedExpected` pushes down (an annotated
   binding, return, argument, field, element or assignment, at `i64` or a union where an integer
-  literal lands in `i64`, a literal member taking only its own value: `intLitDstI64`) pins the tree it reaches, and the tree's own check applies the pin; a
-  straight-line tree the pin reaches in an `if` or `match` arm is adopted at `i64` there
-  (`cexPathsArmsSettle`), as at the destination itself; `cexPathsSettle` pins at a cast, an operand
-  peer and the peer arms of an `if` or `match` (`cexPathsArmsSettle`), descending the tree's
-  joins. A literal operand peer is the tree's own and imposes its own type, `i64` where a leaf only
-  `i64` holds (`cpOwnI64`), never the width `W` the tree was typed at; the paths shift its side's
-  `>>>`s at 64 bits by the same predicate, so admission and emit read one width. Where the tree's type is its own (an unannotated binding, return or element, or a type
+  literal lands in `i64`, a literal member taking only its own value: `intLitDstI64`) pins the
+  tree it reaches, and the tree's own check applies the pin; a straight-line tree the pin reaches
+  in an `if` or `match` arm is adopted at `i64` there (`cexPathsArmsSettle`), as at the
+  destination itself; `cexPathsSettle` pins at a cast and the peer arms of an `if` or `match`
+  (`cexPathsArmsSettle`), descending the tree's joins. At an operand peer `cexPathsPeerSettle`
+  pins by the peer's own type; a literal peer is the tree's own, `i64` where a leaf only `i64`
+  holds (`cpOwnI64`), never the tree's typed width `W`. The paths shift that side's `>>>`s at
+  64 bits by the same predicate, and a `>>>` the paths shift at 64 bits makes the tree compute
+  at `i64` (`cpStrictNeed`), so the emit shifts it at the width the paths did. Where the tree's
+  type is its own (an unannotated binding, return or element, or a type
   parameter inferred from it), `cexPathsWidth`'s by-value pick stands;
 - at a number union the root's member is picked at run time by its value, one range test over the
   member intervals `writeMemberTy` assigns, none where every root value selects one member; a root
