@@ -1,0 +1,100 @@
+// The nodes the `$fnsig` collection visits instead of the arena: those whose settled type may hold
+// a function, and the calls whose callee is one, read from the check's type column, frame records
+// and parent column.
+import { Call, FuncDecl, nodeAt, unwrapParen } from "./ast"
+import { arrowSortedIds } from "./check_arrow_facts"
+import { memCalleeAt } from "./check_cstr_rows"
+import { nodeTyInstRecords, nodeTyIx } from "./check_node_tys"
+import { T, tyClosedDeep } from "./check_types"
+import { cwIxParent, cwIxReadCovered } from "./check_write_scan"
+import { repRowHoldsFn } from "./emit_rep"
+import { nodeSrcCopiesList, nodeSrcOf } from "./symbols"
+
+// The type column at `ix`, or -1 past its end.
+function colAtOr(ix: i32): i32 {
+  if ix < 0 || ix >= nodeTyIx.length { return -1 }
+  return nodeTyIx[ix]
+}
+
+// Whether a node settled at type `t` may hold a function: `t` holds one, or is still open (a type
+// variable or hole) and so may at an instance. `memo` holds 1 for no and 2 for yes, per type.
+function cloMayHold(t: i32, memo: i32[]): boolean {
+  if t < 0 || t >= memo.length { return false }
+  if memo[t] == 0 {
+    memo[t] = if repRowHoldsFn(t) || !tyClosedDeep(t) { 2 } else { 1 }
+  }
+  return memo[t] == 2
+}
+
+// Every node whose settled type may hold a function, in the check's type column or in a frame's
+// record of it, ascending.
+export function cloHoldingNodes(): i32[] {
+  const out: i32[] = []
+  const extra: i32[] = []
+  const memo = __array_new__(T.tys.length, 0)
+  const recs = nodeTyInstRecords()
+  for x in recs.keys() {
+    const ct = colAtOr(x)
+    if !cloMayHold(ct, memo) {
+      const rs = recs[x] ?? []
+      let k = 1
+      let hit = false
+      while k < rs.length {
+        if cloMayHold(rs[k], memo) { hit = true }
+        k = k + 2
+      }
+      if hit { extra.push(x) }
+    }
+  }
+  const ex = arrowSortedIds(extra)
+  let e = 0
+  let i = 0
+  while i < nodeTyIx.length {
+    while e < ex.length && ex[e] < i {
+      out.push(ex[e])
+      e = e + 1
+    }
+    const t = nodeTyIx[i]
+    if t >= 0 && t < memo.length && memo[t] != 1 && cloMayHold(t, memo) {
+      out.push(i)
+    }
+    i = i + 1
+  }
+  while e < ex.length {
+    out.push(ex[e])
+    e = e + 1
+  }
+  return out
+}
+
+// The calls whose callee is an index node, each call the check noted at a named callee
+// (`memCalleeAt`), and each copy of one, ascending. An index node's call is its first call ancestor
+// in the check's parent column, so a rewrite that drops wrappers from a callee (a never-null `??`)
+// still finds it.
+export function cloCalleeCalls(cloNodes: i32[]): i32[] {
+  const m: {[i32]: i32} = Map()
+  for x in cloNodes {
+    let p = if cwIxReadCovered(x) { cwIxParent[x] } else { -1 }
+    while cwIxReadCovered(p)
+      && !(nodeAt(p) is Call)
+      && !(nodeAt(p) is FuncDecl) {
+      p = cwIxParent[p]
+    }
+    if cwIxReadCovered(p) {
+      const pc = nodeAt(p)
+      if pc is Call && pc.callFn >= 0 && unwrapParen(pc.callFn) == x {
+        m[p] = 1
+      }
+    }
+  }
+  for x in memCalleeAt.keys() {
+    const c = memCalleeAt[x] ?? -1
+    if c >= 0 { m[c] = 1 }
+  }
+  for c in nodeSrcCopiesList() {
+    if m.has(nodeSrcOf(c)) { m[c] = 1 }
+  }
+  const xs: i32[] = []
+  for k in m.keys() { xs.push(k) }
+  return arrowSortedIds(xs)
+}
