@@ -38,9 +38,13 @@ code. Cost to an embedder that sizes the first heap per workload: one full recom
 per size (13.6 s and 1.2 GB for a 41 MB seed, against 1.5 s once cached). Treating the field like
 `gc_heap_reservation_for_growth` removes it.
 
-**Third observation: a loop in a callee runs slower than the same loop inline.** A WasmGC kernel
-(two `array.get` over struct-held arrays, xor, i64 add) takes 0.93 s when its loop sits in the
-function that builds the arrays and 1.5 s when the identical loop sits in a callee, whatever the
-parameter types (`(ref $arr)`, `(ref null $arr)`, locals copies, `struct.get` inside the callee).
-The instruction sequence is the same in both; padding functions to move layout changes nothing.
-Not yet reduced to native code.
+**Third observation: one loop, two placements, 1.45 s against 1.0 s.** `wasmtime-loop-inline.wat`
+and `wasmtime-loop-callee.wat` (WasmGC, imports `imports.__print_i64__(i64)`, runs its work in a
+start function, prints 511440083968) differ only in where the loop lives: in the function that
+builds the arrays (with two explicit length checks, inline) or in a callee `$k(n r xs zs s i)`
+taking the arrays as `(ref $arr)` params (without the checks). Median of 3 on wasmtime
+52.0.0-rc.1 (default `-O`, copying collector): inline 1.00-1.04 s, callee 1.45-1.49 s. Nullable
+params, copies into locals, and `struct.get` inside the callee leave the callee at about 1.5 s;
+padding functions to move layout changes nothing. A smaller module that keeps only the loop and
+runs it inline or as a callee 1000 times ran both placements at 3.2 s, so the extra ingredient
+is not yet isolated. Native code not examined.
