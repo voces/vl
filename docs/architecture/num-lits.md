@@ -90,7 +90,8 @@ from the folded literal's text, so no second rounding happens in codegen.
   beside a float operand a literal tree is read as at that float destination by
   `compiler/check_fit_rules.vl:radixLitAdoptPeer`, a join's through `radixLitAdoptTails`, the
   join entry a float destination takes, and answers the operand's new type to the operator;
-  `litTreeAdoptPeer` reads a tree the operator still holds at an integer, never a join);
+  `litTreeAdoptPeer` reads a tree the operator still holds at an integer, which is a speculative
+  check where `radixLitAdoptDst` records nothing, or a tree it refused, never a join);
   `compiler/check_num_adopt.vl:litTreeAdoptWrap` (a radix tree under `as%` folded by the same fold
   and rewritten to its value wrapped once, `cexWrapSigned`; a wrap cannot fail, so it admits
   nothing);
@@ -120,8 +121,8 @@ from the folded literal's text, so no second rounding happens in codegen.
   `compiler/check_num_lit_state.vl:cexConstI32At` (a constant tree's value within `i32`), so a
   named constant and its literal are the same range, and `compiler/check_fit_rules.vl:cexDeliverBound`,
   which refuses a bound or step kept as names whose value `i32` does not hold, with the overflow
-message a delivery at `i32` gives (a folded one is refused by assignability instead, and one
-whose shift is refused is left to that refusal); the oracle, which reads the solved adoptions as a checker-sourced
+  message a delivery at `i32` gives (a folded one is refused by assignability instead, and one
+  whose shift is refused is left to that refusal); the oracle, which reads the solved adoptions as a checker-sourced
   fact (see [`oracle`](oracle.md)).
 
 ## Entry points
@@ -184,10 +185,17 @@ width solve.
   (`(1.0e30 * 1.0e30) / INF`) is still folded as a double.
 - A whole store of a hole into an integer-literal `let` (`s = x`) takes no part in the width
   solve, so the binding keeps its literal's default where `s = s + x` widens it.
-- A radix tree's width is fixed when a generic template is checked rather than per instance, so
-  an instance at another width reads the template's bit pattern, and an instance at a float
-  computes the tree at 64 bits and converts it without the fold and admission (where `num-lits`
-  meets [`inst`](inst/README.md)).
+- A literal tree's width is fixed when a generic template is checked rather than per instance, so
+  an instance at another width reads the template's bit pattern. Beside a type parameter or hole
+  a kept `i64` tree is typed at the template's integer width: a float instance computes a tree
+  `compiler/check_num_lit_state.vl:radixSpelledI64Tree` names at 64 bits and converts it without the fold and admission, and
+  refuses any other wide tree (`x + (-3000000000 >>> 11)`) (where `num-lits` meets
+  [`inst`](inst/README.md)).
+- Beside a float, a join of lone literal tails is delivered by `numLitAdoptPeer`, which does not
+  read it at that float as `radixLitAdoptTails` does at a float destination, so a wide one is
+  refused as a mixed pair and an inexact one is refused with that message, not as inexact. The
+  step is for the operator's peer entry to send every value join beside a float through
+  `radixLitAdoptDst`.
 - The record- and list-copy fit rule (`compiler/check_fit_rules.vl:recNumWidens`) keeps its own
   widening edge list instead of reading `numWidensName`, so the lattice has two producers.
 - Two producers choose the union member a numeric literal is stored at: the checker's
