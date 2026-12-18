@@ -5,7 +5,7 @@
 import { T, TyFunc, tyAt, tyEq } from "./check_types"
 import { nodeTyIxOf } from "./check_node_tys"
 import { substTyDeep } from "./check_relate_core"
-import { nonNullTy } from "./tyquery"
+import { nonNullTy, tyHasTyVar, tyHoldsHole } from "./tyquery"
 import { elabFnSetOf } from "./check_elab_cap"
 import { ekNames, ekTys, eplSrcHolder } from "./emit_elab"
 import {
@@ -53,7 +53,8 @@ export function fnrepDeliveredSlotNote(site: string, holder: i32, path: string[]
   const c = fnrepDeliveredSlotClass(holder, path, k)
   const head = "fnrep delivered " + site + " "
   if c < 0 {
-    fnrepCensusNote(head + (if old < 0 { "unseen both" } else { "unseen" }))
+    const why = if eplSrcHolder(holder) < 0 { "no-holder" } else if path.length == 0 { if k < 0 { "local-allk" } else { "local" } } else if k < 0 { "slot-allk" } else { "slot" }
+    fnrepCensusNote(head + (if old < 0 { "unseen both" } else { "unseen " + why }))
     return 0
   }
   const rep = fnrepEarlyClassRep(c)
@@ -63,17 +64,23 @@ export function fnrepDeliveredSlotNote(site: string, holder: i32, path: string[]
   }
   const ms = fnrepEarlyClassMembers(c)
   const want = elabFnSetOf(old)
+  // A class at an open signature (a hole, a type parameter) is closed only by its members' delivery.
+  const ct = fnrepEarlyClassTy(c)
+  const open = ct < 0 || tyHoldsHole(ct) || tyHasTyVar(ct)
   const w = if rep != "direct" && rep != "tag" {
     "differs early=" + rep
-  } else if !tyEq(fnrepEarlyClassTy(c), nonNullTy(old)) {
+  } else if open {
+    if want.length == 0 { "open-sig" } else { "open-sig set" }
+  } else if !tyEq(ct, nonNullTy(old)) {
     "sig-differs"
-  } else if !fdWithin(want, ms) {
+  } else if want.length == 0 {
+    "agrees sig"
+  } else if !fdWithin(want, ms) || !fdWithin(ms, want) {
     "members-differ"
-  } else if !fdWithin(ms, want) {
-    "members-wider"
   } else {
     "agrees"
   }
   fnrepCensusNote(head + w)
   return 0
 }
+
