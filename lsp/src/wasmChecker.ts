@@ -427,7 +427,7 @@ export type WasmChecker = {
   setTestEmitRefusal: (on: boolean) => void;
   /**
    * Compile the NEXT `compile` for `-O` (`setOptimized` on the seed): the emitter keeps map
-   * stores inline, where binaryen can scalarise them. Its bytes go on to `optimizeModule`
+   * probes and list growth inline for binaryen. Its bytes go on to `optimizeModule`
    * (`compiler/optHost.ts`). A no-op on a seed that predates the export.
    */
   setOptimized: (on: boolean) => void;

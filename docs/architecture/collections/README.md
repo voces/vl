@@ -72,6 +72,9 @@ map-only rule beside a list rule would be two producers of one fact.
    confirms a tag match with the key type's key-mode `$eq`. Both come from the equality plan
    ([`eq-plan`](../proposals/eq-plan.md), "Key relation and hash"). The map stores the key as
    delivered, so a key mutated after insertion is lost and `keys()` yields the objects inserted.
+   A `set` or an `add` has one producer at every optimisation level, the shape's store helper
+   `compiler/ir_helper.vl:irMapSetFnCode`: the probe, the overwrite or the append, the compaction
+   an append triggers, the index entry and the resize.
    The map writers read the key only through one key-side enumeration, reached from a shape only by
    `mapShapeKeyKind`: `compiler/wasmEmit.vl:cmKeyKind` and its accessors, and the dispatch on the
    key code in the probe, the append's tag, the resize, the slot position, clear, delete,
@@ -194,9 +197,7 @@ and legacy writers still emit part of the map walk.
   removed by the TOTAL ratchets.
 - Legacy: the string, `i32`, `i64` and `f64` kinds' operations are written by legacy writers the
   IR lowering calls (`compiler/wasmEmit.vl:emitMapGetTail`, `compiler/wasmEmit.vl:mapHasTail`,
-  `compiler/wasmEmit.vl:mapDeleteTail`, `compiler/wasmEmit.vl:mapSetTail`,
-  `compiler/wasmEmit.vl:emitMapSetStore`, `compiler/wasmEmit.vl:emitMapResize`,
-  `compiler/wasmEmit.vl:forInMapStash`, `compiler/wasmEmit.vl:mapListStep`,
+  `compiler/wasmEmit.vl:mapDeleteTail`, `compiler/wasmEmit.vl:forInMapStash`, `compiler/wasmEmit.vl:mapListStep`,
   `compiler/wasmEmit.vl:mapKeysFrameOf` and the `compiler/wasmEmit.vl:emitMapProbe` kind ladder),
   and the value-key kind dispatches from the same writers' key enumeration to `ir_helper`
   functions; removed by the TOTAL ratchets, which delete the writers and that enumeration with
