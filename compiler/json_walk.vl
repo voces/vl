@@ -924,14 +924,14 @@ function jwFirstTok(ix: i32): i32 {
   let cur = ix
   while cur >= 0 {
     const n = nodeAt(cur)
-    if n is Index {
-      cur = n.idxArr
-    } else if n is Member {
-      cur = n.memObj
-    } else {
+    const next = match n {
+      Index => n.idxArr
+      Member => n.memObj
       // Any other node is the target's root, so its token starts the target.
-      return nodeToks[cur]
+      NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Call | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => -1
     }
+    if next < 0 { return nodeToks[cur] }
+    cur = next
   }
   return -1
 }
@@ -1525,33 +1525,12 @@ function jwCopyUse(o: i32): i32 {
     const p = jwParent[cur]
     more = false
     if p >= 0 {
-      const pn = nodeAt(p)
-      if pn is Index && pn.idxArr == cur {
-        cur = p
+      const hit = jwReceiverWrite(cur, p)
+      if hit >= 0 { return hit }
+      const next = jwChainStep(cur, p)
+      if next >= 0 {
+        cur = next
         more = true
-      } else if pn is Paren {
-        cur = p
-        more = true
-      } else if pn is Member && pn.memObj == cur {
-        const pp = jwParent[p]
-        const cn = if pp >= 0 { nodeAt(pp) } else { nodeAt(p) }
-        if pp >= 0 && cn is Call && cn.callFn == p {
-          // A method the write table does not know is a call taking the copy as receiver.
-          if methodWrites(pn.memProp) { return p }
-          if methodWriteKind(pn.memProp) == MW_OTHER && callMayWriteAny(pp) {
-            return p
-          }
-          cur = pp
-        } else {
-          cur = p
-        }
-        more = true
-      } else if pn is BinExpr && pn.binOp != "=" && !jwCompareOp(pn.binOp) {
-        cur = p
-        more = true
-      } else {
-        // Any other parent ends the receiver chain; the use is graded below at `cur`.
-        more = false
       }
     }
   }
@@ -1582,6 +1561,39 @@ function jwCopyUse(o: i32): i32 {
   if pn is WhileStmt && pn.whileCond == cur { return -1 }
   if (pn is BinExpr && pn.binOp != "=") || pn is Unary { return -1 }
   return cur
+}
+
+// The node a read at `cur` flows into through its parent `p`, or -1 where the receiver chain ends.
+function jwChainStep(cur: i32, p: i32): i32 {
+  const pn = nodeAt(p)
+  return match pn {
+    Index => if pn.idxArr == cur { p } else { -1 }
+    Paren => p
+    Member => if pn.memObj == cur { jwPastCall(p) } else { -1 }
+    BinExpr => if pn.binOp != "=" && !jwCompareOp(pn.binOp) { p } else { -1 }
+    // Any other parent ends the receiver chain; the use is graded at `cur`.
+    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | Call | OptMember | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => -1
+  }
+}
+
+// The call member `p` is the callee of, or `p` itself.
+function jwPastCall(p: i32): i32 {
+  const pp = jwParent[p]
+  if pp < 0 { return p }
+  const cn = nodeAt(pp)
+  return if cn is Call && cn.callFn == p { pp } else { p }
+}
+
+// The method member at `p` when it calls a method that may write receiver `cur`, or -1. A
+// method the write table does not know is a call taking the copy as receiver.
+function jwReceiverWrite(cur: i32, p: i32): i32 {
+  const pn = nodeAt(p)
+  if !(pn is Member) || pn.memObj != cur { return -1 }
+  const pp = jwPastCall(p)
+  if pp == p { return -1 }
+  if methodWrites(pn.memProp) { return p }
+  if methodWriteKind(pn.memProp) == MW_OTHER && callMayWriteAny(pp) { return p }
+  return -1
 }
 
 function jwCopyJoin(name: string, o: i32, scope: i32) {
