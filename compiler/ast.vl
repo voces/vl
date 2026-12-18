@@ -299,6 +299,9 @@ export function recPatBinding(ix: i32, i: i32): i32 { return ix + 3 * i + 3 }
 // `for { f: n, … }[, fpVar2] in fpIter fpBody`: its slot is the loop over `fpTemp`, its loop
 // variables the slots after it; from `fpBind`, 3 slots per name hold that name's `Ident`,
 // `Member` and binding `let n = fpTemp.f`, which lowering puts at the head of `fpBody`.
+// `break[ @bvLabel] bvValue`: its slot is the `BreakStmt`, and lowering puts `bvValue` in its
+// statement list ahead of the statement the parser recorded (`synBrkBefore`).
+export type BreakVal = { bvKw: string, bvLabel: string, bvValue: i32, pos: i32 }
 export type ForPat = {
   fpTemp: string,
   fpVar2: string,
@@ -320,6 +323,7 @@ export type Syn = CompoundAssign
   | TypePat
   | RecPat
   | ForPat
+  | BreakVal
 
 // The unified node type. Declared after its members, since a union alias cannot
 // forward-reference. Discriminated with `is`.
@@ -660,6 +664,41 @@ export let nodeToks: i32[] = []
 export let synRecs: Syn[] = []
 export let synSlots: i32[] = []
 
+// Each `break v` value the parser put in a statement list, and, once the list is built, the
+// values that lowering puts back ahead of each statement (`synOweBreaks`).
+export let synBrkVals: {[i32]: boolean} = Map()
+export let synBrkBefore: {[i32]: i32[]} = Map()
+export let synBrkAny = false
+
+// Records `v` as a `break` value the statement list being built holds.
+export function synBrkVal(v: i32) {
+  synBrkVals[v] = true
+  synBrkAny = true
+  brkValSeen = true
+  return 0
+}
+
+// `st` without its `break v` values, each recorded as owed ahead of the statement after it.
+// A value with no statement after it, which only a recovered parse leaves, stays in place.
+export function synOweBreaks(st: i32[]): i32[] {
+  if !synBrkAny { return st }
+  const out: i32[] = []
+  let owed: i32[] = []
+  for x in st {
+    if synBrkVals[x] ?? false {
+      owed.push(x)
+    } else {
+      if owed.length > 0 {
+        synBrkBefore[x] = owed
+        owed = []
+      }
+      out.push(x)
+    }
+  }
+  for v in owed { out.push(v) }
+  return out
+}
+
 // The `errWhat` of a placeholder: a slot `lowerSyntax` fills, never a recovery leaf.
 const SYN_SLOT = "syn"
 
@@ -667,6 +706,9 @@ const SYN_SLOT = "syn"
 export function synReset() {
   synRecs = []
   synSlots = []
+  synBrkVals = Map()
+  synBrkBefore = Map()
+  synBrkAny = false
   synArithRoots = []
   return 0
 }
@@ -706,7 +748,7 @@ export function synReserveOf(s: Syn): i32 {
     TemplateLit => {
       return s.tplOps.length - 2
     }
-    NegIs | IdentEq | TypePat | RecPat | ForPat => {
+    NegIs | IdentEq | TypePat | RecPat | ForPat | BreakVal => {
       return 0
     }
   }
@@ -790,6 +832,8 @@ function synKids(n: ErrExpr): i32[] {
   } else if s is ForPat {
     out.push(s.fpIter)
     out.push(s.fpBody)
+  } else if s is BreakVal {
+    out.push(s.bvValue)
   } else if s is TypePat {
     // none written: `tpScrut` is the match's own scrutinee child
   }

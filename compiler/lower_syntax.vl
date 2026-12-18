@@ -5,6 +5,7 @@
 import {
   ARITH_CHAIN_MIN,
   Block,
+  BreakVal,
   CompoundAssign,
   ForPat,
   Ident,
@@ -34,6 +35,8 @@ import {
   recPatBinding,
   synArithClear,
   synArithRoots,
+  synBrkAny,
+  synBrkBefore,
   synFill,
   synLeftFrom,
   synRecs,
@@ -60,6 +63,15 @@ export function lowerSyntax(s0: i32, n0: i32) {
       IdentEq => synFill(ix, identRecord(s.ieOp.slice(0, 2), s.ieLeft, s.ieRight, s.pos))
       TypePat => synFill(ix, isRecord(s.tpScrut, s.tpTy, s.pos))
       ForPat => lowerForPat(s, ix)
+      BreakVal => {
+        const brk: Node = {
+          brkKw: s.bvKw,
+          brkLabel: s.bvLabel,
+          pos: s.pos,
+          brkHasVal: 1,
+        }
+        synFill(ix, brk)
+      }
       RecPat => {
         lowerRecPat(s, ix)
         owed[ix] = s.rpNames.length
@@ -68,7 +80,7 @@ export function lowerSyntax(s0: i32, n0: i32) {
     }
     i = i + 1
   }
-  if anyPat { lowerPatLists(n0, owed) }
+  if anyPat || synBrkAny { lowerStmtLists(n0, owed) }
   for r in synArithRoots { markArithRuns(r) }
   synArithClear()
   return synCheckFilled(n0)
@@ -234,21 +246,25 @@ function patBindFill(
   return 0
 }
 
-// Each statement list from `n0` that holds a record pattern, as a fresh record with the
-// pattern's bindings right after it; `owed` maps a pattern's slot to its name count.
-function lowerPatLists(n0: i32, owed: {[i32]: i32}) {
+// Each statement list from `n0` that owes statements, as a fresh record: a `break v`'s value
+// ahead of the statement the parser recorded, and a record pattern's bindings right after it
+// (`owed` maps a pattern's slot to its name count).
+function lowerStmtLists(n0: i32, owed: {[i32]: i32}) {
   let j = n0
   while j < P.nodes.length {
     const n = P.nodes[j]
     if n is Block {
-      if patListOwes(n.blkStmts, owed) {
-        const blk: Node = { blkStmts: patSpliced(n.blkStmts, owed), pos: n.pos }
+      if listOwes(n.blkStmts, owed) {
+        const blk: Node = {
+          blkStmts: listSpliced(n.blkStmts, owed),
+          pos: n.pos,
+        }
         synFill(j, blk)
       }
     } else if n is Program {
-      if patListOwes(n.progStmts, owed) {
+      if listOwes(n.progStmts, owed) {
         const prog: Node = {
-          progStmts: patSpliced(n.progStmts, owed),
+          progStmts: listSpliced(n.progStmts, owed),
           pos: n.pos,
         }
         synFill(j, prog)
@@ -259,17 +275,19 @@ function lowerPatLists(n0: i32, owed: {[i32]: i32}) {
   return 0
 }
 
-function patListOwes(st: i32[], owed: {[i32]: i32}): boolean {
+function listOwes(st: i32[], owed: {[i32]: i32}): boolean {
   for x in st {
-    if (owed[x] ?? 0) > 0 { return true }
+    if (owed[x] ?? 0) > 0 || synBrkBefore[x] != null { return true }
   }
   return false
 }
 
-// `st` with each pattern's bindings, the third slot of each name's three, after the pattern.
-function patSpliced(st: i32[], owed: {[i32]: i32}): i32[] {
+// `st` with each statement's owed `break` values before it and each pattern's bindings, the
+// third slot of each name's three, after it.
+function listSpliced(st: i32[], owed: {[i32]: i32}): i32[] {
   const out: i32[] = []
   for x in st {
+    for v in synBrkBefore[x] ?? [] { out.push(v) }
     out.push(x)
     let k = 0
     while k < (owed[x] ?? 0) {
