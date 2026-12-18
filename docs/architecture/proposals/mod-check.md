@@ -4,7 +4,8 @@
 
 **Status:** step 1 in part: the closure is checked and settled first, each pass. Not built: the
 seal; the closure's own lazy-check starting set, so a closure body demand reaches is still settled
-with the rest's; and a node-to-root map, so a statement is placed by position. It is the
+with the rest's; a node-to-root map, so a statement is placed by position; and of step 2's
+ordering prerequisite, only the parse order (the closure's modules parse first). It is the
 phase-products plan's step 7 (the memo) ([design](../../internals/refactor-notes/2026-11-14-phase-products-design.md) §2.4), applied to
 `Checked`. It is scheduled ahead of the rest of that step because the std a program imports is its
 largest repeated cost. The order of the steps and what each depends on are in § Steps.
@@ -18,10 +19,7 @@ would have changed is a write that the uncached path makes too, never a differen
 [diagnostics.md D2.4](../../spec/diagnostics.md#d2-4) is unchanged.
 
 **Invariant.** A compile that reads a kept check of a module set gets exactly what the uncached path
-produces for the same graph, and no phase writes into a kept check. The uncached path checks that
-set as a program of its own before the rest of the graph. Every body that can decide a type the set
-exports is checked in the set's own run; any other body is checked on demand against that run's
-settled declarations, so the check equals an eager one (M7.1).
+produces for the same graph, and no phase writes into a kept check.
 
 ## Prevents by construction
 
@@ -53,6 +51,10 @@ Guest fuel for `vl check`, with the compile cache off. Step 0's instrument re-re
 
 ## How it works
 
+- **The order.** The uncached path checks the kept set as a program of its own before the rest of
+  the graph. Every body that can decide a type the set exports is checked in the set's own run;
+  any other body is checked on demand against that run's settled declarations, so the check equals
+  an eager one (M7.1).
 - **The product.** `Checked(m)` lives on the `Session`'s per-module `ModSlot` (phase-products §2) and
   holds what the checker produces for module `m`:
   1. its interface, `ModIface(m)`: each export's `SymId` and type, the shapes of its exported
@@ -68,7 +70,10 @@ Guest fuel for `vl check`, with the compile cache off. Step 0's instrument re-re
   nothing an importer does is written into `Checked(m)`.
 - **The key.**
   - In step 2, a closure is keyed by each module's key with its source bytes, the seed's identity,
-    the whole compile options record (the snapshot reaches into `elabPrepare`) and `$VL_STD`.
+    the whole compile options record and `$VL_STD`, and by every other input the closure's check
+    reads before the snapshot point. The generator classifies each mode or instance global that
+    check reads (the lazy-check mode, an editor's live check, the entry's re-exports, the bank) as
+    keyed or refused, and step 2 does not arm while a refused one is set.
   - From step 3, a module is keyed by its module key, its source bytes, the seed, the flags, and for
     each import the hash of what `m`'s check read from it: the read log (phase-products §2.4).
   - Until the log exists, step 3's import half is `ModIface(i)` with its summaries, plus each
@@ -118,7 +123,8 @@ Guest fuel for `vl check`, with the compile cache off. Step 0's instrument re-re
 - **Producer:** the checker, run on the served set as its own program (the uncached path).
 - **Readers:** the importer's check and elaboration, and each whole-program join, through the
   decode (step 2) or the `ModSlot` read (step 3). Verify mode and step 3's trap check the fact.
-- **Entry point:** `compiler/driver.vl:modCompile`, before the merged check of the entry's modules.
+- **Entry point:** `compiler/check_program.vl:checkProgramPass`, the two-root branch, at each pass;
+  `compiler/driver.vl:modCompile` sets the module order and the closure's indices.
 - **Co-producer of "served" until phase-products step 7:** S5's `checkSkipArm` bank. It serves an
   edited graph's dependents from their banked diagnostics, lint sites and scalar rows. It is the
   opposite direction from this page, which serves dependencies with every fact their importer's check
@@ -179,54 +185,73 @@ Guest fuel for `vl check`, with the compile cache off. Step 0's instrument re-re
      and would stop running is named before the step ships. Cost gate: the uncached check of a
      one-import program stays within 5% of the single-root check.
 2. **One closure, decoded per program, in memory and on file.**
-   - The snapshot point is the end of the closure root's check and settle in a check pass. There
-     the first program with a given key encodes every classified record. A later program with the
-     same key decodes the closure into fresh values instead of parsing and checking it, then parses
-     and checks its own modules. Each point where the uncached path checks the closure root again,
-     a later check pass or a pin restart, decodes it again. A closure body the rest's demand
-     reaches is checked after the snapshot point, as on the uncached path, against decoded values.
+   - The snapshot point is the end of the closure root's check and settle in a program's first
+     check pass. There the closure is encoded. Every later pass and pin restart decodes it instead
+     of checking the closure root again, on the uncached path too, so a served program and an
+     uncached one differ only in where the bytes come from. A program whose key has a snapshot
+     decodes it at its first pass as well. A closure body the rest's demand reaches is checked after
+     the snapshot point against decoded values. Making the decode the uncached path's later passes
+     is a check-order change and is gated as step 1 is.
    - Decode, not a cut back to a mark: the rest's check writes below the snapshot point in every
      kind of record (memos and epochs, scope stacks it pushes and pops, per-node facts on closure
      nodes, node and type records changed in place). A fresh decode is immune to all of them; its
      cost is the closure's state, not the rest's writes.
+   - Preconditions: step 1's unbuilt parts, and the seal widened to every compile-lifetime write
+     into the closure's range after the snapshot point (a pin, an inserted statement, an adoption
+     term, a link or a widening), as an internal error. Without it a pin aimed at a closure node
+     is dropped by the next decode and re-applied every pass.
+   - Ids the key fixes. The closure's modules take a block of module indices ordered by key, ahead
+     of every user module, so a closure fact that holds a module index means the same module in
+     every program with that key. Every pre-check pass over the graph (the reserved-name and
+     rewrite passes, template homes, overloads, re-export resolution, the interface start, the
+     binder, the lazy-check starting set, the type-parameter scans) is split per root; its closure
+     half runs before the snapshot point and is classified like any record, and its rest half reads
+     the closure half after decode. The closure's minted nodes, types and symbols then precede
+     every rest id, and a decode renumbers nothing.
    - The records are classified by one generator, a VL script, that reads each global's
      declaration in source, as `phase-life`'s release scan does, and checks it against the seed's
      name section; it shares that scan but not its filters: every global the check reaches, `let`
      or `const`, whatever its initial value. It refuses to run on a global it cannot classify or a
-     name two modules declare. A record is encoded, or derivable (a memo, stamp or epoch cache),
-     which decode does not carry and instead invalidates by advancing its epoch. The per-compile
-     reset is generated from the same list, so reset and codec cannot disagree. Each
-     instance-lifetime record the closure check reads (the parse bank, for one) is classified too.
-     The quiet probes' rollback keeps its narrower families.
-   - The codec walks nested values (node, type and symbol records, structs of tables) and keeps
-     sharing: a value reached twice decodes to one value, so an in-place write through one path is
-     seen through the other, as on the uncached path. A registered record with no encoding fails to
+     name two modules declare. The class is declared at the record, never inferred:
+     1. encoded;
+     2. rebuilt eagerly at decode from encoded records (an index or intern map, so one structural
+        type keeps one id);
+     3. a memo whose content is a function of encoded state, independent of query order, dropped at
+        decode;
+     4. rebuilt by the front end every program (the import scan's tables).
+     An epoch whose stamps an encoded record holds is encoded or set past the largest encoded
+     stamp; an instance-lifetime epoch a decode invalidates (the parse bank's) advances. The
+     generator refuses an encoded record holding an id from a space the key does not fix. The
+     per-compile reset is generated from the same list. The quiet probes' rollback keeps its
+     narrower families.
+   - Sharing. One identity table spans every encoded record, so a value reached twice, from one
+     record or two, decodes to one value and an in-place write through one path is seen through the
+     other, as on the uncached path. The generator refuses a mutable type reachable from both an
+     encoded record and a record of another class. A registered record with no encoding fails to
      build.
    - Home modules are decided before the merge. Today a method call whose home module the merge
-     held out makes `modCompile` parse, merge and check again with the home merged. In step 2 the
-     import scan adds each home module whose methods a `.name(` call in the graph could reach, a
-     syntactic over-approximation, so the closure and its key are fixed before the check and the
-     rerun is deleted. A home merged but unused costs its declarations; lazy check keeps its bodies
-     pruned.
-   - Prerequisite: the snapshot point is the closure's frontier for the front-end records too. The
-     driver orders the closure's modules ahead of the rest's, parses and checks the closure, then
-     parses the rest; the uncached path uses this order too, so the closure's nodes, types and
-     symbols, minted ones included, precede every rest id and a decode renumbers nothing.
-   - The file cache is keyed by the closure's content hash: each module's key and source bytes, the
-     seed's identity, the compile options record and `$VL_STD`. A cold run writes the file only when
-     no valid one exists for its key, so the encode is paid once per std or compiler change; every
-     later run, CLI or served, decodes. A host that checks several programs (`--batch`, the LSP)
-     keeps the encoded bytes resident, not decoded values. The seed keeps its GC objects in a
-     wasmtime GC heap, so a host-side memory snapshot cannot stand in for the codec.
+     held out makes `modCompile` parse, merge and check again with every scanned home merged. In
+     step 2 the import scan merges each home module whose methods could be named by an identifier
+     after `.` or `?.` in a non-std module, called or not: a syntactic over-approximation, so the
+     closure and its key are fixed before the check and the rerun is deleted. Merging a home that
+     is unused is a change to the uncached path and is gated as step 1 is.
+   - The file cache is keyed as § The key says. A cold run writes the file only when no valid one
+     exists for its key, so the encode is paid once per std or compiler change; every later run, CLI
+     or served, decodes. A host that checks several programs (`--batch`, the LSP) keeps the encoded
+     bytes resident, not decoded values. The seed keeps its GC objects in a wasmtime GC heap, so a
+     host-side memory snapshot cannot stand in for the codec.
    - The file carries its key and a checksum, compared on load, and is written to a temp file then
      renamed, so concurrent writers cannot tear it. A load decodes into fresh values and swaps them
      in only on success. A key miss, a checksum mismatch or a decode failure leaves no partial
      restore, runs the uncached path and rewrites the file. A corrupt file is a test row.
-   - Cost: three lines, the first run (check and encode), a later cold run (file read and decode)
-     and a served program (decode). Target: a decode costs at most a fifth of the closure's check,
-     and a cold run with no file is not worse than step 1. Win: the batch row toward one closure
-     check plus 150 entry checks. Ceiling: `checkProgram` and `elabPrepare`. These are targets, not
-     measurements.
+   - Verify mode adds three checks: each decode re-encodes to its bytes; each alias pair the encode
+     recorded is `===` after decode; and a digest of each rebuilt or memo record at the uncached
+     snapshot point equals one taken after decode and rebuild.
+   - Cost: three lines, the first run (check and encode), a later cold run (file read and decodes)
+     and a served program (decodes), each with its count of passes. Target: one decode costs at
+     most a fifth of the closure's check, and a cold run with no file is not worse than step 1.
+     Win: the batch row toward one closure check plus 150 entry checks. Ceiling: `checkProgram`.
+     These are targets, not measurements.
 3. **Per module.** It needs phase-products steps 3, 5 and 6 (`CheckRun`, a frozen `Parsed`,
    `SymId`s) and lane H's session interner. `Checked(m)` lives in its `ModSlot`, in memory and in
    the file cache next to `std-syntax-cache`'s `Parsed`; any set composes from the modules it holds,
