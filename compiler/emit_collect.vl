@@ -7,7 +7,7 @@ import { SparseTable, sparseGet, sparseNew, sparseSet } from "./sparse_table"
 import { cloLiftCapN, cloLiftWrReset, cloLiftedFes } from "./ir_lift"
 import { reachFirstDeadAt } from "./emit_reach_first"
 import { instPinTysAt } from "./inst_ty"
-import { callOwnSigKeys } from "./fnrep_call_keys"
+import { callOwnSigKeys, fnrepNotedCalls } from "./fnrep_call_keys"
 import { arrLitInstRowsSplit } from "./inst_lit_rows"
 import {
   PrimName,
@@ -73,6 +73,7 @@ import {
   nodeTyIsLitUnionAlias,
   nodeTyIsNulClosure,
   nodeTyIsNulLitUnion,
+  nodeTyIx,
   nodeTyIxOf,
   nodeTyPrimName,
   nodeTyReachesClosure,
@@ -627,6 +628,7 @@ import {
   repCanonId,
   repDeclRowsPending,
   repOfTy,
+  repRowHoldsFn,
   repRowId,
   repRowOfTyStruct,
   repShadowOn,
@@ -1608,6 +1610,8 @@ export function collectCloSigs() {
   for sx in fnStmts {
     valSlots.push(if declared.has(sx) && !elabFnValRead(sx) { 0 } else { 1 })
   }
+  const fnNodeSet: {[i32]: i32} = Map()
+  for x in cloHoldingNodes() { fnNodeSet[x] = 1 }
   // Closure-arm union signatures: a union with a function-type arm whose program has no
   // concrete closure of that arm's type still needs the arm's `$fnsig` interned, since the
   // narrowed call `call_indirect`s at it. `unionArmSigKeyTy` normalizes to the same key
@@ -1646,6 +1650,9 @@ export function collectCloSigs() {
   while ni < P.nodes.length {
     const nn = nodeAt(ni)
     if nn is TypeRef {
+      if (nodeTyIsNulClosure(ni) || cloArrElemFuncTyOf(nodeTyIxOf(ni)) >= 0) && !fnNodeSet.has(ni) {
+        return emitFail("PROBE collectCloSigs T")
+      }
       if nodeTyIsNulClosure(ni) {
         const nInnerTy = tyPeelNul(nodeTyIxOf(ni))
         // The key reads the result's rep, so a result map mints its value slot first.
@@ -1726,6 +1733,7 @@ export function collectCloSigs() {
         const f = nodeAt(fs[fi])
         if f is FieldInit {
           const ffe = fieldValueFeOf(f.fiValue)
+          if ffe >= 0 && !fnNodeSet.has(ai) { return emitFail("PROBE collectCloSigs O") }
           if ffe >= 0 {
             if fnSigKeyOf(ffe) == "" { internCloSigKey(cloSigKeyExt(ffe)) }
           }
@@ -1755,6 +1763,7 @@ function closureCallSigKeys(): string[] {
     fs.push(sx)
     framesOf[d] = fs
   }
+  const noted = fnrepNotedCalls()
   let ci = 0
   while ci < P.nodes.length {
     const c = nodeAt(ci)
@@ -1767,10 +1776,36 @@ function closureCallSigKeys(): string[] {
       const fs: i32[] = if d >= 0 { framesOf[d] ?? [] } else { [-1] }
       for fx in fs {
         const k = cloCallSigKey(ci, fx)
-        if k != "" { out.push(k) }
+        if k != "" {
+          out.push(k)
+          if !noted.has(ci) {
+            const cfTy = colAtOr(unwrapParen(c.callFn))
+            const tag = if cfTy >= 0 && repRowHoldsFn(cfTy) { " typed" } else { " untyped" }
+            const cl = if nodeSrcOf(ci) != ci { " clone" } else { "" }
+            emitFail("PROBE collectCloSigs C" + tag + cl)
+          }
+        }
       }
     }
     ci = ci + 1
+  }
+  return out
+}
+
+// The type column at `ix`, or -1 past its end.
+function colAtOr(ix: i32): i32 {
+  if ix < 0 || ix >= nodeTyIx.length { return -1 }
+  return nodeTyIx[ix]
+}
+
+// Every node whose settled type holds a function, from the check's type column, in node order.
+function cloHoldingNodes(): i32[] {
+  const out: i32[] = []
+  let i = 0
+  while i < nodeTyIx.length {
+    const t = nodeTyIx[i]
+    if t >= 0 && repRowHoldsFn(t) { out.push(i) }
+    i = i + 1
   }
   return out
 }
