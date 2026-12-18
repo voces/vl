@@ -696,13 +696,12 @@ function litTo(l: Lit, k: string, cast = false): Val {
         return x;
       case "f64":
         if (l.radix && l.lone) return radixFloat(x, 64, false);
-        if (l.radix) return new Flt(Number(wrap64(v64(l))), 64); // ruling 4.2: a radix tree computes at 64 bits
+        // T2.3: a radix tree computes at 64 bits, and the float must hold its value exactly.
+        if (l.radix) { const v = wrap64(v64(l)); return new Flt(intAtFloat(v, Number(v), "f64"), 64); }
         return new Flt(intAtFloat(x, Number(x), "f64"), 64);
       case "f32":
         if (l.radix && l.lone) return radixFloat(x, 32, false);
-        // The coordinator's extension of T2.3 (2026-12-01): at f32 a radix tree computes at 64 bits,
-        // as at f64, and the result rounds to f32.
-        if (l.radix) return new Flt(Math.fround(Number(wrap64(v64(l)))), 32);
+        if (l.radix) { const v = wrap64(v64(l)); return new Flt(intAtFloat(v, Math.fround(Number(v)), "f32"), 32); }
         return new Flt(intAtFloat(x, Math.fround(Number(x)), "f32"), 32);
       case "u8": case "u16": case "u32": case "i8": case "i16": return litTo(l, "i32", cast);
     }
