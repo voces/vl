@@ -64,6 +64,7 @@ import {
   tyEq,
   tyHasInferHole,
   tyIxIsFunc,
+  tyMayHoldFn,
 } from "./check_types"
 import { nodeTyIxOf } from "./check_node_tys"
 import { fnStmts } from "./emit_state"
@@ -79,6 +80,7 @@ import {
   elabSubstOpen,
   elabTplTyOf,
   elabValCalls,
+  elabValueKeyFrom,
 } from "./emit_elab"
 import { crBodyReads } from "./check_capture_widen"
 import { cwEnclosingFnOf } from "./check_write_scan"
@@ -147,6 +149,8 @@ let feCallsAt: {place: i32, call: i32, k: i32}[] = []
 let feClsUnarmed: {[i32]: boolean} = Map()
 // The called classes some call through which names a member outside the class: a class defect.
 let feClsOutside: i32[] = []
+// Each called class's call signatures (`tyEq`, one entry each): two or more make a closure bundle.
+let feClsSigs: {[i32]: i32[]} = Map()
 // Why each place, union root and class is external, for the census.
 let feExtWhy: {[i32]: string} = Map()
 let feExtWhyRoot: {[i32]: string} = Map()
@@ -205,6 +209,7 @@ export function fnrepEarlyReset() {
   feCallsAt = []
   feClsUnarmed = Map()
   feClsOutside = []
+  feClsSigs = Map()
   feExtWhy = Map()
   feExtWhyRoot = Map()
   feClsWhy = Map()
@@ -451,10 +456,19 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
   // The same scan records each call's callee node and each identifier's declaration.
   const callee: {[i32]: boolean} = Map()
   const reads: i32[] = []
+  // The same scan marks each frame (by its declaration, -1 the module) a node of which may carry a
+  // function: a frame with none moves nothing this decision reads, and is not walked.
+  const touched: {[i32]: boolean} = Map()
+  const tyMemo: {[i32]: i32} = Map()
+  const namedCallee: {[i32]: boolean} = Map()
+  const calleeLike: i32[] = []
   let cd = 0
   while cd < P.nodes.length {
     const cn = nodeAt(cd)
     if cn is Call { callee[parenPeelIx(cn.callFn)] = true }
+    const tf = earlyNodeTouchesFn(cd, cn, tyMemo, namedCallee)
+    if tf == 1 { touched[cwEnclosingFnOf(cd)] = true }
+    if tf == 2 { calleeLike.push(cd) }
     if cn is Ident { reads.push(cd) }
     if cn is FuncDecl
       && cn.fnBody >= 0
@@ -468,16 +482,19 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
     }
     cd = cd + 1
   }
+  for x in calleeLike {
+    if !(namedCallee[x] ?? false) { touched[cwEnclosingFnOf(x)] = true }
+  }
   // The module scope is the frame with no key; each instance's body is its own frame.
   const rn = if rootIx >= 0 && rootIx < P.nodes.length { nodeAt(rootIx) } else { null }
   const noParams: i32[] = []
-  for st in if rn is Program { rn.progStmts } else { [] } {
+  for st in if rn is Program && (touched[-1] ?? false) { rn.progStmts } else { [] } {
     earlyFrame(written, pty, st, -1, noParams)
   }
   k = 0
   while k < ekDecl.length {
     const dn = if ekDecl[k] >= 0 && ekDecl[k] < P.nodes.length { nodeAt(ekDecl[k]) } else { null }
-    if dn is FuncDecl && dn.fnBody >= 0 {
+    if dn is FuncDecl && dn.fnBody >= 0 && (touched[ekDecl[k]] ?? false) {
       earlyFrame(written, pty, dn.fnBody, k, dn.fnParams)
     }
     k = k + 1
@@ -485,7 +502,9 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
   let cj = 0
   while cj + 1 < closed.length {
     feFrameDecl = closed[cj]
-    earlyFrame(written, pty, closed[cj + 1], -1, earlyParamsAt(-1))
+    if touched[closed[cj]] ?? false {
+      earlyFrame(written, pty, closed[cj + 1], -1, earlyParamsAt(-1))
+    }
     feFrameDecl = -1
     cj = cj + 2
   }
@@ -512,6 +531,24 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
       for pk in feDeclPk[p] ?? [] {
         feWhy.push("fnrep early external closed-value")
         earlyExtAt(earlyP(pk), "closed-value")
+      }
+    }
+  }
+  // A hole declaration read so is the same: each instance such a read delivers, twin or not.
+  for x in reads {
+    const d = identDeclOf(x)
+    if d >= 0 && (keyed[d] ?? false) && !(callee[x] ?? false) {
+      for kv in earlyValueKeys(x, d) {
+        const vn = nodeAt(ekDecl[kv])
+        let i = 0
+        while vn is FuncDecl && i < vn.fnParams.length {
+          const pk = i32ToStr(kv) + "|" + i32ToStr(i)
+          if pty.has(pk) || feSetlessPk.has(pk) || feContPk.has(pk) {
+            feWhy.push("fnrep early external closed-value")
+            earlyExtAt(earlyP(pk), "closed-value")
+          }
+          i = i + 1
+        }
       }
     }
   }
@@ -566,6 +603,7 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
       if cov != 0 { feClsUnarmed[cc] = true }
       if cov == 2 && !i32ListHas(feClsOutside, cc) { feClsOutside.push(cc) }
     }
+    earlyCallSig(ca.place, ca.call, ca.k)
   }
   // Every class of a union some place of which is called through is called.
   const calledRoot: {[i32]: boolean} = Map()
@@ -579,8 +617,9 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
         feClsWhy[ci] = feExtWhyRoot[feClsRoot[ci]] ?? ""
       }
     }
+    const r0 = fnrepRepOf(feClsMembers[ci].length, feClsCaps[ci], feClsExt[ci])
     feClsRep.push(
-      fnrepRepOf(feClsMembers[ci].length, feClsCaps[ci], feClsExt[ci]),
+      if r0 == "closure" && (feClsSigs[ci] ?? []).length > 1 { "bundle" } else { r0 },
     )
     ci = ci + 1
   }
@@ -790,19 +829,21 @@ function earlyCarry(
   return 0
 }
 
-// Holds class `c` external at closure, with every place of it.
+// Holds class `c` external at closure (a bundle where its calls take two signatures), with every
+// place of it.
 function earlyHold(c: i32) {
   if c < 0 || c >= feClsRep.length || !earlyRepIsId(feClsRep[c]) { return 0 }
   clsExtWhy(c, "read-before-mark")
-  feClsRep[c] = "closure"
+  const r = if (feClsSigs[c] ?? []).length > 1 { "bundle" } else { "closure" }
+  feClsRep[c] = r
   for rk, x in feResultClass {
-    if x == c { feResultRep[rk] = "closure" }
+    if x == c { feResultRep[rk] = r }
   }
   for sp, x in feSlotClass {
-    if x == c { feSlotRep[sp] = "closure" }
+    if x == c { feSlotRep[sp] = r }
   }
   for pk, x in feClassOfPk {
-    if x == c { feRep[pk] = "closure" }
+    if x == c { feRep[pk] = r }
   }
   return 0
 }
@@ -810,7 +851,7 @@ function earlyHold(c: i32) {
 // The early decision's interface (FNREP R4-6, `docs/architecture/fnrep/r4-6.md`): places are
 // `place_class.vl` places in the decision's one `PlaceClasses`; the container-slot producer acts
 // only from the walk's two hooks, inside the decision; a reader asks a decided rep after
-// `fnrepDecideEarly`: "direct", "tag", "closure" or "".
+// `fnrepDecideEarly`: "direct", "tag", "closure", "bundle" or "".
 
 // The decision's places, for the slot producer's `pcKid`/`pcKidSet` slots; read inside the hooks.
 export function fnrepEarlyPc(): PlaceClasses { return fePc }
@@ -901,8 +942,8 @@ export function fnrepEarlyParamRep(k: i32, i: i32): string {
 // The rep of parameter place `pk`'s class: closure where a call through it is unarmed.
 function earlyPkRep(pk: string): string {
   const c = feClassOfPk[pk] ?? -1
-  if c >= 0 && (feClsCalled[c] ?? false) && (feClsUnarmed[c] ?? false) {
-    return "closure"
+  if earlyClsUnarmed(c) {
+    return if (feClsSigs[c] ?? []).length > 1 { "bundle" } else { "closure" }
   }
   return feRep[pk] ?? ""
 }
@@ -946,6 +987,48 @@ export function fnrepEarlyDeclDecline(d: i32) {
     }
   }
   return 0
+}
+
+// Notes call `x` in frame `k` through place `p` at its callee's signature: on the place's class at
+// that signature, else, where the call instantiates an open one, on each class of the place.
+function earlyCallSig(p: i32, x: i32, k: i32) {
+  const xn = nodeAt(x)
+  if !(xn is Call) { return 0 }
+  const t0 = nodeTyIxOf(parenPeelIx(xn.callFn))
+  if t0 < 0 { return 0 }
+  const t = nonNullTy(
+    if k >= 0 { substTyDeep(t0, ekNames[k], ekTys[k]) } else { t0 },
+  )
+  const cs = feRootCls[pcFind(fePc, p)] ?? []
+  let at = false
+  for c in cs {
+    if tyEq(feClsTy[c], t) { at = true }
+  }
+  for c in cs {
+    if !at || tyEq(feClsTy[c], t) {
+      const sg = feClsSigs[c] ?? []
+      let seen = false
+      for u in sg {
+        if tyEq(u, t) { seen = true }
+      }
+      if !seen { sg.push(t) }
+      feClsSigs[c] = sg
+    }
+  }
+  return 0
+}
+
+// Class `c`'s call signatures where it is decided a bundle, one closure entry each; none else.
+export function fnrepEarlyBundleSigs(c: i32): i32[] {
+  const none: i32[] = []
+  const sg = feClsSigs[c] ?? none
+  return if sg.length > 1 && (clsRep(c) == "bundle" || earlyClsUnarmed(c)) { sg } else { none }
+}
+
+// Whether a call through called class `c` is unarmed: the class reads as closure until the arm
+// move builds its arms.
+function earlyClsUnarmed(c: i32): boolean {
+  return c >= 0 && (feClsCalled[c] ?? false) && (feClsUnarmed[c] ?? false)
 }
 
 function earlyRepIsId(rep: string): boolean {
@@ -1223,6 +1306,43 @@ function earlyKindOf(n: Node | null): string {
   return if n is LetDecl { "let" } else if n is RetStmt { "return" } else if n is Member { "member" } else if n is Index { "index" } else if n is Call { "call" } else if n is Ident { "local" } else if n is BinExpr { "binary" } else { "other" }
 }
 
+// Whether node `x` may carry a function into its frame: 1 when its value's type may hold one or is
+// open, or it calls a named function or method a parameter of which may; 2 for a name whose only
+// such type is its own function's, which carries none where it is a named call's callee.
+function earlyNodeTouchesFn(
+  x: i32,
+  xn: Node,
+  memo: {[i32]: i32},
+  namedCallee: {[i32]: boolean},
+): i32 {
+  if xn is Call {
+    const cf = parenPeelIx(xn.callFn)
+    const cv = nodeAt(cf)
+    const d = if cv is Ident { identDeclOf(cf) } else { -1 }
+    if cv is Member || d >= 0 && d < P.nodes.length && nodeAt(d) is FuncDecl {
+      namedCallee[cf] = true
+      const ct = nodeTyIxOf(cf)
+      const ft = if ct >= 0 && ct < T.tys.length { tyAt(ct) } else { null }
+      if !(ft is TyFunc) { return 1 }
+      for pt in ft.fnParamTypes {
+        if earlyTyTouchesFn(pt, memo) { return 1 }
+      }
+    }
+  }
+  if !earlyTyTouchesFn(nodeTyIxOf(x), memo) { return 0 }
+  return if xn is Ident || xn is Member { 2 } else { 1 }
+}
+
+// Whether a value of type `t` may hold a function: one of its parts is one, or is still open.
+function earlyTyTouchesFn(t: i32, memo: {[i32]: i32}): boolean {
+  if t < 0 { return false }
+  const m = memo[t] ?? -1
+  if m >= 0 { return m == 1 }
+  const r = tyMayHoldFn(t) || tyHasTyVar(t)
+  memo[t] = if r { 1 } else { 0 }
+  return r
+}
+
 // Walks frame `k`'s code from `body` (a nested function's body is its own frame): each call there
 // moves its arguments into the parameters of each instance it reaches.
 function earlyFrame(
@@ -1467,6 +1587,23 @@ function earlyClosedValues(
   return out
 }
 
+// The instances of keyed declaration `d` that value read `x` delivers, under each frame of its
+// encloser (`emit_elab.vl:elabValueKeyFrom`).
+function earlyValueKeys(x: i32, d: i32): i32[] {
+  const out: i32[] = []
+  const e = cwEnclosingFnOf(x)
+  const se = if e >= 0 { elabSrcDecl(e) } else { -1 }
+  let k = -1
+  while k < ekDecl.length {
+    if k < 0 || se >= 0 && elabSrcDecl(ekDecl[k]) == se {
+      const kv = elabValueKeyFrom(x, k, d)
+      if kv >= 0 && !i32ListHas(out, kv) { out.push(kv) }
+    }
+    k = k + 1
+  }
+  return out
+}
+
 // Whether declaration `d` is open to the decision: open by its own types or an encloser's, except a
 // literal called in place, which is open only where its encloser is.
 function earlyNestOpen(d: i32): boolean {
@@ -1631,7 +1768,7 @@ export function fnrepEarlyCensus(): string[] {
         const dd = if k >= 0 { nodeAt(ekDecl[k]) } else { null }
         const bt = if dd is FuncDecl && i < dd.fnParams.length { nonNullTy(substTyDeep(nodeTyIxOf(dd.fnParams[i]), ekNames[k], ekTys[k])) } else { -1 }
         const bind = (if bt >= 0 && fnTagTyIsTagged(bt) { " bind=tag" } else { " bind=closure" })
-          + (if rep == "closure" { " why=" + earlyClosureWhy(k, i) } else { "" })
+          + (if rep == "closure" || rep == "bundle" { " why=" + earlyClosureWhy(k, i) } else { "" })
           + (if k >= 0 && fnStmts[ci] == ekDecl[k] { " site=inplace" } else { " site=clone" })
         out.push(
           if rep == "" { "fnrep early mono unseen" } else if ids == tag
@@ -1658,7 +1795,7 @@ export function fnrepEarlyCensus(): string[] {
   // Each decided container slot's and instance result's rep.
   for sp, rep in feSlotRep {
     const c = feSlotClass.get(sp) ?? -1
-    const why = if rep != "closure" || c < 0 { "" } else if (feClsWhy[c] ?? "") != "" { " why=" + (feClsWhy[c] ?? "") } else if (feClsCalled[c] ?? false) && (feClsUnarmed[c] ?? false) { " why=called-unarmed" } else if c < feClsCaps.length && feClsCaps[c] { " why=capture" } else { " why=other" }
+    const why = if rep != "closure" && rep != "bundle" || c < 0 { "" } else if (feClsWhy[c] ?? "") != "" { " why=" + (feClsWhy[c] ?? "") } else if (feClsCalled[c] ?? false) && (feClsUnarmed[c] ?? false) { " why=called-unarmed" } else if c < feClsCaps.length && feClsCaps[c] { " why=capture" } else { " why=other" }
     out.push("fnrep early slot rep " + rep + why)
   }
   for _rk, rep in feResultRep { out.push("fnrep early result rep " + rep) }
