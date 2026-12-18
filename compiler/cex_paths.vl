@@ -48,10 +48,10 @@ import {
   cexShrUCarrier,
 } from "./const_exact"
 import { tErr } from "./check_relate_core"
-import { bigBitLen } from "./emit_bignum"
+import { bigBitLen, bigCmp, bigIsZero } from "./emit_bignum"
 
 // The bound on the distinct values a node keeps (E9.1).
-export const CEX_PATHS_K = 64
+export const CEX_PATHS_K = 8
 
 // A node's paths: `cpVals` holds every distinct path value while `cpAll`; `cpLo` and `cpHi` bound
 // them always, attained while `cpExact`. `cpBad` is a path's error or decline, else an ok value.
@@ -64,6 +64,8 @@ export type CexPaths = {
   cpExact: boolean,
   cpBad: Cex,
   cpNone: boolean,
+  // An index into `cpVals` by `cpKey`, built once the set outgrows a scan.
+  cpSeen: {[i32]: i32} | null,
 }
 
 const CEX_ZERO_PATHS: Cex = {
@@ -95,6 +97,7 @@ function cpOne(v: Cex): CexPaths {
     cpExact: true,
     cpBad: if cexOk(v) { CEX_ZERO_PATHS } else { v },
     cpNone: false,
+    cpSeen: null,
   }
 }
 
@@ -107,6 +110,7 @@ function cpFail(v: Cex): CexPaths {
     cpExact: false,
     cpBad: v,
     cpNone: false,
+    cpSeen: null,
   }
 }
 
@@ -119,6 +123,7 @@ function cpNoPaths(): CexPaths {
     cpExact: true,
     cpBad: CEX_ZERO_PATHS,
     cpNone: true,
+    cpSeen: null,
   }
 }
 
@@ -127,9 +132,33 @@ export function cexPathsOk(p: CexPaths): boolean { return cexOk(p.cpBad) }
 
 // The sign of `a - b`; both are exact integers or rationals, no pattern.
 function cexCmp(a: Cex, b: Cex): i32 {
+  if cpWhole(a) && cpWhole(b) {
+    const za = bigIsZero(a.cxNum)
+    const zb = bigIsZero(b.cxNum)
+    if za && zb { return 0 }
+    const na = a.cxNeg && !za
+    if na != (b.cxNeg && !zb) { return if na { -1 } else { 1 } }
+    const c = bigCmp(a.cxNum, b.cxNum)
+    return if na { 0 - c } else { c }
+  }
   const d = cexAdd(a, b, true)
   if d.cxNum.length == 1 && d.cxNum[0] == 0 { return 0 }
   return if d.cxNeg { -1 } else { 1 }
+}
+
+// Whether `v` is an integer value, not a float or a pattern.
+function cpWhole(v: Cex): boolean {
+  return !v.cxFloat && !v.cxPat && v.cxDen.length == 1 && v.cxDen[0] == 1
+}
+
+// A hash of `v` that `cexSame` values share.
+function cpKey(v: Cex): i32 {
+  let h = (if v.cxFloat { 1 } else { 0 })
+    + (if v.cxPat { 2 } else { 0 })
+    + (if v.cxNeg { 4 } else { 0 })
+  for d in v.cxNum { h = h * 31 ^ d }
+  for d in v.cxDen { h = h * 37 ^ d }
+  return h
 }
 
 // Whether `a` and `b` are one value, a float by its bits (`-0.0` is not `0.0`).
@@ -156,6 +185,14 @@ function cexSame(a: Cex, b: Cex): boolean {
 // Whether `v` orders by value: no radix pattern.
 function cexOrdered(v: Cex): boolean { return !v.cxPat }
 
+// Whether `vs` holds `v`.
+function cpHas(vs: Cex[], v: Cex): boolean {
+  for w in vs {
+    if cexSame(w, v) { return true }
+  }
+  return false
+}
+
 // Adds `v` to the set `p` builds, dropping the set past the bound; its bounds follow.
 function cpAdd(p: CexPaths, v: Cex) {
   if p.cpNone {
@@ -167,15 +204,34 @@ function cpAdd(p: CexPaths, v: Cex) {
     if cexCmp(v, p.cpHi) > 0 { p.cpHi = v }
   }
   if !p.cpAll { return 0 }
-  for w in p.cpVals {
-    if cexSame(w, v) { return 0 }
+  const seen = p.cpSeen
+  if seen != null {
+    const at = seen.get(cpKey(v)) ?? -1
+    if at >= 0 && cexSame(p.cpVals[at], v) { return 0 }
+    // A hash shared by another value: only a scan settles it.
+    if at >= 0 && cpHas(p.cpVals, v) { return 0 }
+  } else if cpHas(p.cpVals, v) {
+    return 0
   }
   if p.cpVals.length >= CEX_PATHS_K {
     p.cpAll = false
     p.cpVals = []
+    p.cpSeen = null
     return 0
   }
   p.cpVals.push(v)
+  if seen != null {
+    const k = cpKey(v)
+    if !seen.has(k) { seen[k] = p.cpVals.length - 1 }
+  } else if p.cpVals.length >= 16 {
+    const m: {[i32]: i32} = Map()
+    let i = p.cpVals.length - 1
+    while i >= 0 {
+      m[cpKey(p.cpVals[i])] = i
+      i = i - 1
+    }
+    p.cpSeen = m
+  }
   return 0
 }
 
@@ -290,6 +346,7 @@ function cpJoin(p: CexPaths, q: CexPaths) {
     }
     p.cpAll = false
     p.cpVals = []
+    p.cpSeen = null
     p.cpExact = p.cpExact && q.cpExact
     return 0
   }
@@ -322,7 +379,16 @@ function cpUnary(op: string, a: CexPaths): CexPaths {
     cpExact: a.cpExact,
     cpBad: CEX_ZERO_PATHS,
     cpNone: false,
+    cpSeen: null,
   }
+}
+
+// Whether every kept value of `p` is an integer value (`cpWhole`), so its bounds decide a range.
+function cpAllWhole(p: CexPaths): boolean {
+  for v in p.cpVals {
+    if !cpWhole(v) { return false }
+  }
+  return true
 }
 
 // The operands' candidate values: every value while the set is kept, else its bounds.
@@ -409,6 +475,7 @@ function cpBinary(
       cpExact: l.cpExact && r.cpExact,
       cpBad: CEX_ZERO_PATHS,
       cpNone: false,
+      cpSeen: null,
     }
   }
   return cpHull(op, l, r)
@@ -467,6 +534,7 @@ function cpHull(op: string, l: CexPaths, r: CexPaths): CexPaths {
     cpExact: false,
     cpBad: CEX_ZERO_PATHS,
     cpNone: false,
+    cpSeen: null,
   }
 }
 
@@ -553,7 +621,8 @@ function cpDeliverIn(ix: i32, dst: i32): i32 {
   const p = cexPathsAt(r, 0)
   if !cexPathsOverJoin(r) || !cexPathsOk(p) || p.cpNone { return -1 }
   const toFloat = dst == TY_F32 || dst == TY_F64
-  for v in cpCorners(p) {
+  const ends = if !toFloat && p.cpAll && cpAllWhole(p) { [p.cpLo, p.cpHi] } else { cpCorners(p) }
+  for v in ends {
     if !cexFitsAt(v, cexLexeme(v), dst) || !cpFloatDense(p, v, dst) {
       tErr(cexMisfitMsg(v, tyToStr(dst), toFloat, ""), ix)
       return -2
@@ -653,7 +722,7 @@ function cpWiderOf(a: i32, b: i32): i32 { return if a > b { a } else { b } }
 // Whether the integer type `ty` holds every path of `p`, a radix pattern by its bits.
 function cpFitsWidth(p: CexPaths, ty: i32): boolean {
   if p.cpNone { return true }
-  if p.cpAll {
+  if p.cpAll && !cpAllWhole(p) {
     for v in p.cpVals {
       if !cexFitsAt(v, cexLexeme(v), ty) { return false }
     }

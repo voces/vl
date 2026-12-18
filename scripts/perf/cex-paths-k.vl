@@ -10,14 +10,18 @@
 // guest fuel from `VL_FUEL=1`. The compiler must keep at least 2^max values (a scratch build with
 // `CEX_PATHS_K` raised), or the large rows measure the dropped set instead.
 
-import { writeTextFile } from "std:fs"
+import { IoError, writeTextFile } from "std:fs"
 import { exit, runProgram } from "std:process"
 import { programArgs } from "std:args"
 import { parseI32, parseI64, toFixed } from "std:fmt"
 import { padStart, split, startsWith } from "std:str"
+import { Utf8Error } from "std:utf8"
+import { decodeUtf8Unchecked } from "std:bytes"
 import { envOr, mktempDirArgs } from "../lib/common"
 
 const temps: string[] = []
+
+function text(b: u8[]): string { return decodeUtf8Unchecked(b, 0, b.length) }
 
 function die(msg: string): never {
   print("cex-paths-k: \{msg}")
@@ -62,19 +66,22 @@ function fuel(vl: string, wasm: string, path: string): i64 {
       path,
     ],
   )
-  for l in split(r.stderr + "\n" + r.stdout, "\n") {
+  if r is IoError { die("\{vl} did not start: \{r.msg}") }
+  for l in split(text(r.stderr) + "\n" + text(r.stdout), "\n") {
     if startsWith(l, "[fuel] guest: ") {
       const f = parseI64(l.slice(14, l.length).trim())
       if f is i64 { return f }
     }
   }
-  die("no `[fuel] guest:` line for \{path} (exit \{r.code})\n\{r.stderr}")
+  die("no `[fuel] guest:` line for \{path} (exit \{r.code})\n\{text(r.stderr)}")
 }
 
 let wasm = ""
 let ops = 2000
 let max = 10
-const args = programArgs()
+const argv = programArgs()
+if argv is Utf8Error { die("arguments are not UTF-8") }
+const args: string[] = argv
 let i = 0
 while i < args.length {
   const a = args[i]
@@ -88,12 +95,13 @@ while i < args.length {
 if wasm == "" { die("--compiler <wasm> is required") }
 const vl = envOr("VL", "vl")
 const mk = runProgram("mktemp", mktempDirArgs("cex-paths-k"))
+if mk is IoError { die("mktemp did not start: \{mk.msg}") }
 if mk.code != 0 { die("mktemp failed") }
-const dir = mk.stdout.trim()
+const dir = text(mk.stdout).trim()
 temps.push(dir)
 
 print(
-  "\{padStart("values", 7)} \{padStart("distinct", 14)} \{padStart("equal", 14)} \{padStart("extra", 8)}",
+  "\{padStart("values", 7, " ")} \{padStart("distinct", 14, " ")} \{padStart("equal", 14, " ")} \{padStart("extra", 8, " ")}",
 )
 let m = 2
 while m <= max {
@@ -106,7 +114,7 @@ while m <= max {
   const extra = ((fd - fe) as f64) * 100.0 / (fe as f64)
   const vals = (1 as i64) << (m as i64)
   print(
-    "\{padStart("\{vals}", 7)} \{padStart("\{fd}", 14)} \{padStart("\{fe}", 14)} \{padStart(toFixed(extra, 2), 7)}%",
+    "\{padStart("\{vals}", 7, " ")} \{padStart("\{fd}", 14, " ")} \{padStart("\{fe}", 14, " ")} \{padStart(toFixed(extra, 2), 7, " ")}%",
   )
   m = m + 1
 }
