@@ -67,7 +67,7 @@ or a literal over an open element, whose type no row re-derives (it reaches an e
 before). Both need the initialiser checked again at the pin, which needs the checker state a rollback
 does not cover (narrowing, the join tail). Every store whose place root is a waiting binding is graded at the close or refused: a store to the
 binding (`y = e`, `y += e`, `y++`, from a loop or a lambda) is a row, `binAsgToWaitingPlace` banking it
-for `oerPlaceTy`; a store through it (`y[0] = e`, `y.a = e`) refuses the declaration. A function's
+for `oerPlaceTy`; a store through it (`y[0] = e`, `y.a = e`) refuses the declaration. The store types no node, so its value used (`const z = y++`) and a right side that also waits (`y = y`) are refused. A function's
 return keeps `refuseOpenElemRet` (`list-elem-fact` step 1b).
 A lambda reading a waiting binding gets the return refusal's wording, not the declaration's.
 
