@@ -81,9 +81,10 @@ import {
 } from "./ast"
 import { tErr } from "./check_relate_core"
 import { nodeTyOf } from "./check_node_tys"
+import { callMayWriteAny } from "./check_narrow_flow"
 import { i32ListHas, strListAppend } from "./listutil"
 import { parseProgram } from "./parser"
-import { methodWrites } from "./write_sites"
+import { MW_OTHER, methodWriteKind, methodWrites } from "./write_sites"
 import { vcDgPush, vcLoadToks, vcParseBlocked } from "./tok_load"
 import {
   jwSiteArmOf,
@@ -1315,14 +1316,14 @@ function jwRewriteSite(siteIx: i32, k: i32): string {
     const args: i32[] = []
     const copyArm = jwSiteArmOf(siteIx)
     // The arm's reads after the cut are the original's, which the test leaves at its tree's
-    // member, so the test pins that member first.
+    // member, so the test pins that member after the walk: no call runs between pin and arm.
     if arm >= 0 && key != "" && copyArm >= 0 && copyArm != jwTgtRootTy[k] {
       const cp = jwCopyPlace(recvIx, tok)
       if cp < 0 { return "internal: deep `is` receiver has no copyable place" }
       args.push(cp)
       const pc = jwSetTok(mkCall(fid, args, n.pos), tok)
       const pin = jwSetTok(mkIsExpr(recvIx, jwArmSpell(copyArm), n.pos), tok)
-      const both = nodeAt(mkBinary("&&", pin, pc, n.pos))
+      const both = nodeAt(mkBinary("&&", pc, pin, n.pos))
       arenaSetNode(siteIx, both)
       return ""
     }
@@ -1531,7 +1532,11 @@ function jwCopyUse(o: i32): i32 {
         const pp = jwParent[p]
         const cn = if pp >= 0 { nodeAt(pp) } else { nodeAt(p) }
         if pp >= 0 && cn is Call && cn.callFn == p {
+          // A method the write table does not know is a call taking the copy as receiver.
           if methodWrites(pn.memProp) { return p }
+          if methodWriteKind(pn.memProp) == MW_OTHER && callMayWriteAny(pp) {
+            return p
+          }
           cur = pp
         } else {
           cur = p
@@ -1559,9 +1564,15 @@ function jwCopyUse(o: i32): i32 {
     jwCopyJoin(pn.fiVar2, o, p)
     return -1
   }
-  if pn is Block || pn is IsExpr || pn is IfStmt || pn is WhileStmt {
-    return -1
+  // A block's last statement may be its value (an `if` or lambda body), so it escapes.
+  if pn is Block {
+    return if pn.blkStmts.length > 0 && pn.blkStmts[pn.blkStmts.length - 1] == cur { cur } else { -1 }
   }
+  if pn is IsExpr { return -1 }
+  // A callee the checker finds writes nothing may take the copy.
+  if pn is Call && pn.callFn != cur && !callMayWriteAny(p) { return -1 }
+  if pn is IfStmt && pn.ifCond == cur { return -1 }
+  if pn is WhileStmt && pn.whileCond == cur { return -1 }
   if (pn is BinExpr && pn.binOp != "=") || pn is Unary { return -1 }
   return cur
 }

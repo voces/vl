@@ -294,7 +294,8 @@ Gap: a copy fact ends at every write that may reach the tested object, so a writ
 tested shape, or a store through the place followed by a read at the tested type, is refused where
 a narrowing held on the object itself would run; reading the arm from the object, with no copy,
 closes it. A container read out of such a copy is refused where a write may reach it (a store, a
-writing method, or passing it on), and only reading it runs; the same per-level view closes it.
+writing method or one the write table does not know, passing it to a callee that may write, or
+a block's value), and only reading it runs; the same per-level view closes it.
 
 Gap: the deep walk finds the writes through the place it cuts at by syntax, beside the checker's
 retirements it also reads, so two deciders place one cut; the checker recording each cut closes it.

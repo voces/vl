@@ -480,6 +480,7 @@ import {
   narCompactIf,
   narCopyArmFor,
   narCopyNote,
+  narCopyRootHeld,
   narFitCopyArmOf,
   narFitNameOf,
   narFitRetire,
@@ -2797,6 +2798,87 @@ function copyMethodWrites(cn: Call, key: string, slot: i32): boolean {
     && (keyHasPrefix(key, rk + "[") || keyHasPrefix(key, rk + "."))
 }
 
+// Whether call `cn` is handed a place under copy fact `slot`'s root and its callee may write
+// anything: write shapes name cells by kind, so a write below the copy names no step of the key.
+function copyCallWrites(
+  cn: Call,
+  callIx: i32,
+  declIx: i32,
+  key: string,
+  slot: i32,
+): boolean {
+  if slot < 0 || declIx == -2 { return false }
+  const root = placeRootOf(key)
+  if narFitCopyArmOf(slot) < 0 && !narCopyRootHeld(root) { return false }
+  let handed = false
+  for a in cn.callArgs {
+    if copyArgRoot(a) == root { handed = true }
+  }
+  if cn.callFn >= 0 {
+    const cf = nodeAt(cn.callFn)
+    if cf is Member && copyArgRoot(cf.memObj) == root { handed = true }
+  }
+  const args = callArgPlaces(cn, callIx)
+  if !handed { return false }
+  if declIx >= 0 { return weSetWrites(declWriteShapes(declIx, args)) }
+  if declIx != -1 { return true }
+  const ts = callFnValueDecls(cn)
+  if ts.length == 0 { return true }
+  for t in ts {
+    if weSetWrites(declWriteShapes(t, args)) { return true }
+  }
+  return false
+}
+
+// `copyCallWrites` for call `callIx` and the fact at `slot`, a bare name's included: a `const`
+// is never reassigned, but a callee may still write the tree its copy was read from.
+export function copyCallHits(callIx: i32, slot: i32): boolean {
+  const cn = nodeAt(callIx)
+  if !(cn is Call) || slot < 0 || slot >= npKeys.length { return false }
+  return copyCallWrites(
+    cn,
+    callIx,
+    callDeclFnIx(cn, callIx),
+    npKeys[slot],
+    slot,
+  )
+}
+
+// The name a subscript, field or parenthesised read at `ix` is rooted at, or "".
+function copyArgRoot(ix: i32): string {
+  let cur = ix
+  while cur >= 0 {
+    const n = nodeAt(cur)
+    if n is Ident { return n.identName }
+    if n is Index { cur = n.idxArr }
+    else if n is Member { cur = n.memObj }
+    else if n is Paren { cur = n.parInner }
+    else { return "" }
+  }
+  return ""
+}
+
+// Whether the call at `callIx` may write anything, through an argument or otherwise.
+export function callMayWriteAny(callIx: i32): boolean {
+  const cn = nodeAt(callIx)
+  if !(cn is Call) { return true }
+  const declIx = callDeclFnIx(cn, callIx)
+  if declIx == -2 { return weSetWrites(callWriteShapes(cn, callIx)) }
+  const args = callArgPlaces(cn, callIx)
+  if declIx >= 0 { return weSetWrites(declWriteShapes(declIx, args)) }
+  if declIx != -1 { return true }
+  const ts = callFnValueDecls(cn)
+  if ts.length == 0 { return true }
+  for t in ts {
+    if weSetWrites(declWriteShapes(t, args)) { return true }
+  }
+  return false
+}
+
+function weSetWrites(w: WeSet): boolean {
+  return w.opaque || w.at || w.parts.length > 0
+}
+
 function callInvalidatesReal(cn: Call, callIx: i32, p: i32) {
   const key = placeText(p)
   const declIx = callDeclFnIx(cn, callIx)
@@ -2824,6 +2906,7 @@ function callInvalidatesReal(cn: Call, callIx: i32, p: i32) {
     }
   }
   if copyMethodWrites(cn, key, narrowedPathIx(p)) { return true }
+  if copyCallWrites(cn, callIx, declIx, key, narrowedPathIx(p)) { return true }
   if declIx == -2 && pushKeepsElemOnly(cn, p) { return false }
   // An intrinsic writes only through its own effect on a receiver that may alias the path, and
   // through the function values it is handed and may run.
@@ -4410,6 +4493,8 @@ export function narListDeliveryErr(
   const rows = elemKeyDepth(pfx)
   const slot = elemEverySlotOf(name)
   if slot < 0 || npInvBy[slot] >= 0 { return false }
+  // A copy fact's place is read through the deep walk's copy, which holds the tested type.
+  if narFitCopyArmOf(slot) >= 0 { return false }
   const key = npKeys[slot]
   const leaf = npTys[slot]
   const depth = elemKeyDepth(key) - rows
@@ -4853,6 +4938,7 @@ export function crCaptureWiden(fnIx: i32) {
           crCapLossAny = true
         } else if (
           crElemNarrowLive(s, nm)
+          && !crElemCopyEntry(s, nm)
           && !crCallbackKeeps(fnIx, placeBare(s), nm)
         ) {
           crDeclareWidened(s, wide)
@@ -4891,6 +4977,13 @@ export function crCaptureWiden(fnIx: i32) {
     r = r + 1
   }
   return 0
+}
+
+// Whether `name`'s element entry is a deep JSON test's copy entry: a closure made in the arm
+// before its cut reads the copy, which no write reaches.
+function crElemCopyEntry(s: i32, name: string): boolean {
+  return narFitCopyArmOf(narrowedPathIx(placeFind(s, name + LIST_EVERY_STEP)))
+    >= 0
 }
 
 // Whether the nested function `fnIx` may read a captured narrowing of slot `s` after it stopped
