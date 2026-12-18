@@ -197,7 +197,7 @@ from it, `keyCanon(K)`, so equal keys have equal hash inputs:
   `compiler/ir_helper.vl:keyHashBare` for a bare key, where an integer key hashes its own bits),
   then read by its bits. This applies to key mode and the hash alike. A bare float key is also
   stored canonical (`compiler/ir_helper.vl:keyCanonFnCode`, called by the append); a float inside
-  a composite key keeps the spelling of the key first inserted (T7.3's stated limit, D19977).
+  a composite key keeps the spelling of the key first inserted (T7.3's stated limit).
 - **Key mode** of a pair's `$eq`: the same recursion as `==`, with float leaves read as above.
 - **Hash:** one `$hash` per key rep, reserved before its body so a recursive type self-calls. It
   combines `keyCanon(K)`'s inputs in order. A record is hashed over the fields of its declared

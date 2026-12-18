@@ -977,16 +977,17 @@ it ([§T8.4](functions.md#t8-4)); nor are `void`, `never` and `v128`. Keys compa
 (`f32` or `f64`) compares by SameValueZero, so every NaN is one key and `-0.0` finds `0.0`'s entry.
 A float key is stored canonical: `-0.0` as `0.0`, every NaN as one NaN, so `keys()` does not depend
 on which spelling was inserted first. A float nested in a composite key keeps the spelling of the
-key first inserted; equality is SameValueZero either way. Every other key compares as `==` does,
+key first inserted; equality is SameValueZero either way. Which spelling a nested float keeps is
+not part of this rule and may become canonical. Every other key compares as `==` does,
 and a composite key (a record, a list, a map, a set or `T | null`) compares component by component
 by the key relation. A key mutated after insertion is lost.
 
 ```vl
 const m = Map<f64, i32>()
-m.set(0.0, 1)
-m.set(-0.0, 2)
+m.set(-0.0, 1)
+m.set(0.0, 2)
 print(m.length) // prints 1
-for k in m.keys() { print(1.0 / k) } // prints Infinity: the key is stored as 0.0
+for k in m.keys() { print(1.0 / k) } // prints Infinity
 ```
 
 ```vl
