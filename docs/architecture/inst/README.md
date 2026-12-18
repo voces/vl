@@ -372,8 +372,9 @@ define an instance.
   key, checked like written-out code (not quiet, the capture off), so it re-checks no template body.
   Emit reads an instance's fit at its key (`instFitAt`); a fit's operand is read from the fit as
   stored, whatever its shape. A clone of the test on a rebuilt operand
-  (`compiler/emit_mono.vl:monoReIsExpr`) is not keyed, so it is noted (`instFitCopyNote`) and
-  refused where it is lowered. The readers that judge a test at a binding answer MAYBE where that
+  (`compiler/emit_mono.vl:monoReIsExpr`) is not keyed, so it is noted (`instFitCopyNote`). Every
+  reader asks `instFitReadsAt` (a check reads the test, or the contents decide it), never a type
+  rung, and `boxTest` refuses one with no check before any rung. The readers that judge a test at a binding answer MAYBE where that
   predicate holds, as they do for a template fit; the narrowed face stays `instIsTestAt`'s. So a
   test reads the same values at an instance as where its type is written out. A test the chain
   cannot mint for at the key is refused at the mint, and one at a key walked after it at emit; none
@@ -735,10 +736,11 @@ its callee pruned, so a disagreement is a loud internal error, not a silent one.
     at every position (`compiler/ir_build.vl:exprTyOf`).
 - **Readers** (consume it):
   - `compiler/inst_is.vl:instFitAt`: the content check an instance's test reads, its own fit or a
-    call of the one minted at its key; read by `compiler/ir_build.vl:boxTest` and `storedBoxTest`,
-    `compiler/emit_plan_union.vl:isPreArmOf` and `compiler/wasmEmit.vl:isDecidedFalse`.
-    `instFitDecidesAt`, which `boxTest` refuses by where no fit reads the test, holds for a clone
-    `monoReIsExpr` noted (`instFitCopyNote`), and otherwise re-applies
+    call of the one minted at its key, read by `compiler/ir_build.vl:boxTest`; and
+    `instFitReadsAt` (that check, or `instFitDecidesAt`), which `boxTest`, `storedBoxTest`,
+    `compiler/emit_plan_union.vl:isPreArmOf` and `compiler/wasmEmit.vl:isDecidedFalse` read in
+    place of a type rung. `instFitDecidesAt` holds for a clone `monoReIsExpr` noted
+    (`instFitCopyNote`), and otherwise re-applies
     `isFitDecides` at emit over `elabNodeTy` and `instIsPatAt`, which must agree with the re-check's
     operand and pattern types.
   - `compiler/check_write_scan.vl:ikOwnBindings` (a type parameter, an un-annotated parameter or
