@@ -61,15 +61,18 @@ can fail; a hidden temporary that captures or is captured by a user name.
 - **Producer:** the parser (`compiler/parser.vl:parseLetPattern`, `parsePatternFields`,
   `patBindings`; the `for` arm of `parseFor`). A pattern binds one temporary, spelled as the
   pattern (braces and blanks make it unnameable), and one ordinary `kw name = temp.field`
-  `LetDecl` per name, anchored at the name's token (`mkDeclNameTok`). A `const`/`let` pattern's
-  bindings follow its statement (`pushStmt`, every statement list including a recovered one-statement
-  body); a `for` pattern's bindings open the loop body. Under `export`, the bindings are exported,
+  `LetDecl` per name, anchored at the name's token (`mkDeclNameTok`). A `const`/`let` pattern is
+  kept as written (`compiler/ast.vl:RecPat`, slots by `recPatBinding`), and `lowerSyntax`
+  (`compiler/lower_syntax.vl:lowerRecPat`, `lowerPatLists`) puts its bindings after its statement
+  in every statement list, a recovered one-statement body included; a `for` pattern's bindings
+  open the loop body. Under `export`, the bindings are exported,
   never the temporary, and the driver's token scan records the bound names
   (`compiler/driver.vl:modExportPattern`).
 - **Readers:** every pass after the parser sees only the desugared bindings and field reads. The
-  one reader of the written form is `vl fmt` (`compiler/format.vl:letHeadName`, `patText`,
-  `fmtVisible`), through side tables in `compiler/ast.vl` (`patKw`, `patFields`, `patNames`,
-  `patGenerated`), reset with the declaration-token table.
+  one reader of the written form is `vl fmt` (`compiler/format.vl:letViewOf`, `patText`,
+  `fmtVisible`): a `const`/`let` pattern through its `RecPat`, a `for` pattern through side tables
+  in `compiler/ast.vl` (`patKw`, `patFields`, `patNames`, `patGenerated`), reset with the
+  declaration-token table.
 
 ## Status and gaps
 
