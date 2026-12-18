@@ -338,6 +338,7 @@ import {
   RMakeClo,
   RMakeList,
   RMakeRec,
+  RMapEntryRead,
   RMapEq,
   RMapFilter,
   RMapGet,
@@ -692,11 +693,9 @@ import {
   luForElemChain,
   luForLenChain,
   luForWalkPlanOf,
+  mapEntryValTail,
   mapGetArmOf,
-  mapGetHelperFnOf,
-  mapGetMissOf,
   mapGetOrArmOf,
-  mapGetOrHelperRoute,
   mapGetOrI32Head,
   mapGetOrI32Tail,
   mapGetOrMvHead,
@@ -1059,6 +1058,7 @@ import {
   ListKind,
   MAP_OP_CLEAR,
   VKind,
+  aTy,
   bankSpanRow,
   bankedRowsDrop,
   callRefDepth,
@@ -2714,6 +2714,7 @@ function rhs(r: Rhs, tail: boolean) {
       got
     }
     RMapHelperOp => if r.hoOp == MAP_OP_CLEAR { irLMiss("map clear value") } else { mapHelperOp(r) }
+    RMapEntryRead => mapEntryRead(r)
     RMapEq => mapEq(r)
     RPrint => irLMiss("print value")
     RPrintOpen => irLMiss("print open value")
@@ -5732,9 +5733,7 @@ function printBoxNullOp(r: RPrint, arg: i32) {
 }
 
 // `RMapGetOr`, inline: the global, its recovery, the key and the op context, then legacy's probe,
-// its plain read's head, the default and the tail. Otherwise legacy's `__map_get_<row>__` helper
-// minted first, then the global, its recovery,
-// the key and the op context, then the call, as `emitMapGetCall` writes them.
+// its plain read's head, the default and the tail.
 function mapGetOr(r: RMapGetOr) {
   const fnIx = lw.irAt
   const e = if r.mgAt >= 0 { nodeAt(r.mgAt) } else { null }
@@ -5792,14 +5791,8 @@ function mapGetOr(r: RMapGetOr) {
       mapGetOrUnionPlanAt(rd.idxArr, e.binRight, rk),
     )
   }
-  const miss = mapGetOrHelperRoute(rd.idxArr, e.binRight, fnIx, rk)
-  const fi = mapGetHelperFnOf(rd.idxArr, fnIx, miss[0])
-  irLOpnd(r.mgLoc)
-  mapRecvRefTail(rd.idxArr, fnIx)
-  irLOpnd(r.mgKey)
-  mapRecvKeyTail(mapRecvShapeOf(rd.idxArr, fnIx))
-  fbCall(fi)
-  return 0
+  // The find arm's read is built as the find and its entry read (`mapGetFound`).
+  return mapBuildFault("read route")
 }
 
 // A map read's probe: global `sym` or receiver `loc`, its ref tail, key `key`, and the probe that
@@ -5815,9 +5808,9 @@ function mapProbeHead(recvIx: i32, loc: Opnd, key: Opnd): i32 {
   return sh
 }
 
-// `RMapGet`, a bare `m[k]` by legacy's arm (`mapGetArmOf`): the global or receiver and the key
-// into `__map_get_<row>__` with the read's miss value, or the probe and its value tail; then the
-// narrowed read's tail.
+// `RMapGet`, a bare `m[k]` by legacy's arm (`mapGetArmOf`): the global or receiver and the key,
+// the probe and its value tail, then the narrowed read's tail. The helper arm is built as a find
+// and its entry read (`RMapEntryRead`).
 function mapGet(r: RMapGet) {
   const fnIx = lw.irAt
   const nd = nodeAt(r.mtAt)
@@ -5845,17 +5838,9 @@ function mapGet(r: RMapGet) {
       // The box plan's whole read writes no narrowing unbox after it.
       if r.mtWhole { return 0 }
     }
+    // Built as the find and its entry read (`mapGetFound`).
     "helper" => {
-      const fi = mapGetHelperFnOf(
-        nd.idxArr,
-        fnIx,
-        mapGetMissOf(nd.idxArr, fnIx),
-      )
-      irLOpnd(r.mtLoc)
-      mapRecvRefTail(nd.idxArr, fnIx)
-      irLOpnd(r.mtKey)
-      mapRecvKeyTail(mapRecvShapeOf(nd.idxArr, fnIx))
-      fbCall(fi)
+      return mapBuildFault("get route")
     }
     "inline" => {
       mapProbeHead(nd.idxArr, r.mtLoc, r.mtKey)
@@ -6027,6 +6012,25 @@ function mapEq(r: RMapEq) {
   if left { irLOpnd(r.mqOther) }
   scalarMapEqTail(p.smKind, left)
   if e.binOp == "!=" { fbI32Eqz() }
+  return 0
+}
+
+// `RMapEntryRead`: on a nonzero entry the receiver's value at `entry - 1`, else the miss.
+function mapEntryRead(r: RMapEntryRead) {
+  const fnIx = lw.irAt
+  const sh = mapRecvShapeOf(r.meRecv, fnIx)
+  irLOpnd(r.meEntry)
+  fbIf(127)
+  irLOpnd(r.meLoc)
+  mapRecvRefTail(r.meRecv, fnIx)
+  mapEntryValTail(sh)
+  irLOpnd(r.meEntry)
+  fbI32Const(1)
+  fbI32Bin(107) // 0x6b i32.sub
+  fbArrayGet(aTy())
+  fbElse()
+  irLOpnd(r.meMiss)
+  fbEnd()
   return 0
 }
 

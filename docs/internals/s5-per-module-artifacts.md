@@ -716,7 +716,6 @@ and, with `--low-memory-unused`, `setLowMemoryUnused`. Eight functions read the 
 | `strFillPlan` (`emit_sections.vl`) | `gOptimized` | long pooled strings fill from a passive segment | each is built inline |
 | `emitPushAppend` (`wasmEmit.vl`) | `gOptimized` | a push grows through `__grow_<row>__` | the grow is inline, where binaryen can melt or drop it |
 | `emitListIdxTrapOf` (`wasmEmit.vl`) | `gOptimized` | a failing list-index guard reads index 0 of the shared empty backing | the trap is inline, where binaryen shares it between checks of one index |
-| `mapGetHelperShape` (`wasmEmit.vl`) | `gOptimized` | a mono-valued map get, or a `?? <literal>` one, is one call of `__map_get_<row>__` | the probe and the value read stay at the site |
 | `fbPeepholes` (`emit_bytes.vl`) | `gOptimized` | the writer folds a `local.set` read straight back into a `local.tee` | the pair stays, whose shape binaryen's loop hoisting and `optMultivalue` match |
 | `inlineOn` (`ir_inline.vl`) | `gOptimized` | the IR inliner copies a small leaf into its caller | the call stays, for binaryen's inliner (D18342) |
 | `memAddrPlanWith`, `memLowFoldFits` (`wasmEmit.vl`) | `gLowMemUnused` | the address is computed, and a leaf accessor stays a call | its constant folds into the memarg, and the IR inliner copies a leaf accessor so its address folds too |

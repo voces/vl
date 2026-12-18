@@ -96,7 +96,7 @@ map-only rule beside a list rule would be two producers of one fact.
    The map writers read the key only through one key-side enumeration, reached from a shape only by
    `mapShapeKeyKind`: `compiler/wasmEmit.vl:cmKeyKind` and its accessors, and the dispatch on the
    key code in the probe, the append's tag, the resize, the slot position,
-   `mapKeyArmOf`, `mapGetHelperFnOf` and `mapGetHelperShape`,
+   `mapKeyArmOf` and `mapGetHelperShape`,
    and a key walk's one producer `compiler/map_shapes.vl:valKeyWalkCode`, read by
    `forInVarStructIdx`, `forInBackingOf`, `declareForInLocals` and the IR walk gate;
    the value side is key-blind. A value key joins that
@@ -157,7 +157,7 @@ map-only rule beside a list rule would be two producers of one fact.
   `compiler/ir_helper.vl:probeVal`, the small-mode scan
   `compiler/ir_helper.vl:scanBegin`, `compiler/ir_helper.vl:irMapResizeFnCode`,
   `compiler/ir_helper.vl:irMapResizeIntFnCode`),
-  (`compiler/ir_helper.vl:irMapGetFnCode`, `compiler/ir_helper.vl:irMapSetFnCode`,
+  (`compiler/ir_helper.vl:irMapSetFnCode`,
   `compiler/ir_helper.vl:irMapOpFnCode`,
   `compiler/ir_helper.vl:irMapCompactFnCode`,
   `compiler/ir_helper.vl:irMapResyncFnCode`, `compiler/ir_helper.vl:irListGrowFnCode`,
@@ -227,8 +227,6 @@ and legacy writers still emit part of the map walk.
   and the value-key kind dispatches from the same writers' key enumeration to `ir_helper`
   functions; removed by the TOTAL ratchets, which delete the writers and that enumeration with
   them.
-- Legacy: `compiler/ir_helper.vl:irMapGetFnCode` is a second producer of the probe and the entry;
-  removed when `compiler/wasmEmit.vl:mapGetHelperFnOf` calls the find helper and reads the value.
 - Two producers decide a value key: the checker admits by type (`compiler/check_types.vl:mapKeyRepTy`,
   meeting number members at `eqWideKind`) and the emitter claims by rep (`eqPairPlan`), checked
   for agreement by a grid over T7.3's key constructors; removed when the checker can ask the rep.

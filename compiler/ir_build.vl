@@ -349,6 +349,7 @@ import {
   RListStage,
   RMakeClo,
   RMakeRec,
+  RMapEntryRead,
   RMapGet,
   RMapHelperOp,
   RMapSet,
@@ -500,6 +501,7 @@ import {
   FieldStoreValArm,
   GlobalCtx,
   IntSwitchPlan,
+  MapGetArm,
   MapSetValArm,
   MemAddrPlan,
   NUL_STRUCT_EQ_NO_ROW,
@@ -619,6 +621,7 @@ import {
   mapGetArmOf,
   mapGetMissOf,
   mapGetOrArmOf,
+  mapGetOrHelperRoute,
   mapGetOrMvPlain,
   mapGetOrNicheStash,
   mapGetOrUnionBoxOf,
@@ -18237,7 +18240,13 @@ function mapGetOr(b: i32[], n: BinExpr, ix: i32, repIn: i32): Opnd {
     || nz
     || bx }
   if !repOk { return irBMiss("map read rep") }
-  const rcv = mapRecvKeyOf(b, rd.idxArr, rd.idxIndex, "map read receiver")
+  const rcv = mapRecvKeyHeldOf(
+    b,
+    rd.idxArr,
+    rd.idxIndex,
+    "map read receiver",
+    !inline,
+  )
   if rcv == null { return irBMiss(ibMiss) }
   // A record no row records, read off a map holding it at its storage row, is that row's record.
   rep = mapReadStoredRep(ix, rep, mapValRepOf(rcvMapRep(rcv)))
@@ -18286,6 +18295,23 @@ function mapGetOr(b: i32[], n: BinExpr, ix: i32, repIn: i32): Opnd {
     )
   }
   for id in db { b.push(id) }
+  // The helper arm's default is a constant, the entry read's miss.
+  if form == 0 {
+    const hm = mapGetOrHelperRoute(rd.idxArr, n.binRight, ibFnIx, rk)
+    if hm.length != 1 { return irBMiss("map read helper default") }
+    const ty = if rep != repIn { mapReadStoredTy(ix) } else { -1 }
+    return mapGetFound(
+      b,
+      rcv.mkLoc,
+      rcv.mkHeld,
+      rcv.mkKey,
+      rd.idxArr,
+      ix,
+      oiOf(repNodeOfTy(TY_I32), hm[0]),
+      rep,
+      ty,
+    )
+  }
   const r: Rhs = {
     mgLoc: rcv.mkLoc,
     mgKey: rcv.mkKey,
@@ -18330,7 +18356,13 @@ function mapGetAt(
   const sh = irMapRecvShapeOf(rd.idxArr, ibFnIx, ibFnPos)
   const ka = mapKeyArmOf(rd.idxArr, rd.idxIndex, ibFnIx, sh)
   if ka != "plain" && ka != "atom" { return irBMiss("map key " + ka) }
-  const rk = mapRecvKeyOf(b, rd.idxArr, rd.idxIndex, "map get receiver")
+  const rk = mapRecvKeyHeldOf(
+    b,
+    rd.idxArr,
+    rd.idxIndex,
+    "map get receiver",
+    arm == "helper" && box < 0 && !trap,
+  )
   if rk == null { return irBMiss(ibMiss) }
   const mr = irBOpRep(rk.mkLoc)
   const m = repNodeAt(mr)
@@ -18401,7 +18433,7 @@ function mapGetAt(
   const twTy = if plain || nt >= 0 { -1 } else { mapGetTwinTy(sh, m.rmVal, rep, rd.idxArr) }
   const stTy = if plain || nt >= 0 || twTy >= 0 { -1 } else { mapGetStoredTy(ix, sh, rep, m.rmVal) }
   const conv = !plain && nt < 0 && twTy < 0 && stTy < 0
-  const r: Rhs = {
+  const r: RMapGet = {
     mtLoc: rk.mkLoc,
     mtKey: rk.mkKey,
     mtAt: ix,
@@ -18465,28 +18497,93 @@ function mapGetAt(
     return irConvert(b, bv, rep, heldTy(nodeTyAt(ix, ibFnIx)), ix)
   }
   if conv {
-    const sv = irBLetTempTy(b, r, ix, m.rmVal, repTyOf(m.rmVal))
+    const sv = mapGetLet(b, r, rk.mkHeld, arm, ix, m.rmVal, repTyOf(m.rmVal))
     if ibMiss != "" { return sv }
     return irConvert(b, sv, rep, heldTy(nodeTyAt(ix, ibFnIx)), ix)
   }
-  if strMember { return irBLetTempTy(b, r, ix, repNodeOfTy(TY_STR), TY_STR) }
-  if nt >= 0 { return irBLetTempTy(b, r, ix, m.rmVal, nt) }
+  if strMember {
+    return mapGetLet(b, r, rk.mkHeld, arm, ix, repNodeOfTy(TY_STR), TY_STR)
+  }
+  if nt >= 0 { return mapGetLet(b, r, rk.mkHeld, arm, ix, m.rmVal, nt) }
   // A read of a record held at another row's record is that row's, as `mapReadStoredRep`.
-  if stTy >= 0 { return irBLetTempTy(b, r, ix, repNodeOfTy(stTy), stTy) }
+  if stTy >= 0 {
+    return mapGetLet(b, r, rk.mkHeld, arm, ix, repNodeOfTy(stTy), stTy)
+  }
   // A read at a twin of the value's rep is the value's own read, retagged.
   if twTy >= 0 {
-    const v = irBLetTempTy(b, r, ix, repNodeOfTy(twTy), twTy)
+    const v = mapGetLet(b, r, rk.mkHeld, arm, ix, repNodeOfTy(twTy), twTy)
     if ibMiss != "" { return v }
     return repTemp(b, { rgV: v }, ix, rep)
   }
-  if bk < 0 && tempTy >= 0 { return irBLetTempTy(b, r, ix, rep, tempTy) }
-  if bk < 0 { return irBLetTemp(b, r, ix, rep) }
+  if bk < 0 && tempTy >= 0 {
+    return mapGetLet(b, r, rk.mkHeld, arm, ix, rep, tempTy)
+  }
+  if bk < 0 { return mapGetLet(b, r, rk.mkHeld, arm, ix, rep, -1) }
   // The box is the union's own, typed at it where a narrowed re-read's node is the member's.
   const bt = if tempTy >= 0 { tempTy } else if sk >= 0 { nodeTyAt(ix, ibFnIx) } else { holeBoxTyAt(ix, ibFnIx) }
   if bt < 0 || repNodeOfTy(heldTy(bt)) != rep {
     return irBMiss("map get box type")
   }
-  return irBLetTempTy(b, r, ix, rep, heldTy(bt))
+  return mapGetLet(b, r, rk.mkHeld, arm, ix, rep, heldTy(bt))
+}
+
+// Bare map read `r` held at `rep` (typed at `ty`, or its own where -1): on the `helper` arm, the
+// shape's find into a local and the site read of its entry, a miss the read's empty value.
+function mapGetLet(
+  b: i32[],
+  r: RMapGet,
+  held: Opnd,
+  arm: MapGetArm,
+  ix: i32,
+  rep: i32,
+  ty: i32,
+): Opnd {
+  if arm != "helper" || r.mtBox >= 0 || r.mtTrap {
+    return if ty >= 0 { irBLetTempTy(b, r, ix, rep, ty) } else { irBLetTemp(b, r, ix, rep) }
+  }
+  const rd = nodeAt(ix)
+  if !(rd is Index) { return irBMiss("map get") }
+  const miss = oiOf(repNodeOfTy(TY_I32), mapGetMissOf(rd.idxArr, ibFnIx))
+  return mapGetFound(b, r.mtLoc, held, r.mtKey, rd.idxArr, ix, miss, rep, ty)
+}
+
+// Receiver `loc` (map node `recvIx`) and key `key` read at node `ix`: the shape's find into a
+// fresh local, then the entry's value in receiver `held`, or the i32 `miss` (`RMapEntryRead`), at
+// `rep`. `held` is a variable (`mapRecvKeyHeldOf`), since the read takes the receiver again.
+function mapGetFound(
+  b: i32[],
+  loc: Opnd,
+  held: Opnd,
+  key: Opnd,
+  recvIx: i32,
+  ix: i32,
+  miss: Opnd,
+  rep: i32,
+  ty: i32,
+): Opnd {
+  if held is OVar && held.ov >= 0 && ib.irVars[held.ov].vKind == "temp" {
+    return irBMiss("map entry read receiver temp")
+  }
+  const i32r = repNodeOfTy(TY_I32)
+  const fr: Rhs = {
+    hoOp: MAP_OP_FIND,
+    hoRecv: recvIx,
+    hoArgs: [loc, key],
+    hoAt: ix,
+    hoHit: false,
+  }
+  const ft = irBLetTempTy(b, fr, ix, i32r, TY_I32)
+  if ibMiss != "" { return ft }
+  const e = irVarNew(ib, i32r, TY_I32, "local", -1)
+  irBNode(b, { asDst: e, asSrc: ft }, -1, ibNoValue, ix)
+  if ibMiss != "" { return missKept() }
+  const er: Rhs = {
+    meLoc: held,
+    meEntry: ovOf(e),
+    meRecv: recvIx,
+    meMiss: miss,
+  }
+  return if ty >= 0 { irBLetTempTy(b, er, ix, rep, ty) } else { irBLetTemp(b, er, ix, rep) }
 }
 
 // The `V | null` type, `V` the type of an mv slot `sh`'s stored value rep `val`, where `val` is
@@ -18612,13 +18709,25 @@ function mapGlobalLet(b: i32[], recvIx: i32, g: i32): Opnd {
 }
 
 // A map operation's receiver then key, as legacy reads them: receiver operand `mkLoc`; then key `mkKey`, which must not
-// reassign the receiver. Null on a miss.
-type MapRecvKey = { mkLoc: Opnd, mkKey: Opnd }
+// reassign the receiver; `mkHeld` the receiver read again after the operation. Null on a miss.
+type MapRecvKey = { mkLoc: Opnd, mkKey: Opnd, mkHeld: Opnd }
 function mapRecvKeyOf(
   b: i32[],
   recvIx: i32,
   keyIx: i32,
   why: string,
+): MapRecvKey | null {
+  return mapRecvKeyHeldOf(b, recvIx, keyIx, why, false)
+}
+
+// `mapRecvKeyOf`; under `hold` a receiver temp is first held in a fresh local (`mkHeld`), ahead of
+// the key, for a read that takes the receiver twice (`mapGetFound`); `mkLoc` reads it below the key.
+function mapRecvKeyHeldOf(
+  b: i32[],
+  recvIx: i32,
+  keyIx: i32,
+  why: string,
+  hold: boolean,
 ): MapRecvKey | null {
   const g = mapGlobalOf(recvIx)
   const recvAt = b.length
@@ -18626,9 +18735,26 @@ function mapRecvKeyOf(
   if ibMiss != "" { return null }
   if g >= 0 { loc0 = mapGlobalLet(b, recvIx, g) }
   if ibMiss != "" { return null }
+  let spilled = false
+  if hold
+    && loc0 is OVar
+    && loc0.ov >= 0
+    && ib.irVars[loc0.ov].vKind == "temp" {
+    const lv = irVarNew(ib, irBOpRep(loc0), ib.irVars[loc0.ov].vTy, "local", -1)
+    irBNode(b, { asDst: lv, asSrc: loc0 }, -1, ibNoValue, recvIx)
+    if ibMiss != "" { return null }
+    loc0 = ovOf(lv)
+    spilled = true
+  }
   const at = b.length
   const k = mapKeyAt(b, recvIx, keyIx)
   if ibMiss != "" { return null }
+  // The held local is read below a key that holds a valued `if`, by the one lead rule.
+  if spilled {
+    const held: Opnd[] = [loc0]
+    if !stageLeadBelow(b, recvAt, at, held, recvIx) { return null }
+    return { mkLoc: held[0], mkKey: k, mkHeld: loc0 }
+  }
   // A key that assigns the receiver's local has the receiver read before it: staged below the
   // key's statements by the one lead rule.
   const lead: Opnd[] = [loc0]
@@ -18639,7 +18765,7 @@ function mapRecvKeyOf(
     return null
   }
   const loc = lead[0]
-  return { mkLoc: loc, mkKey: k }
+  return { mkLoc: loc, mkKey: k, mkHeld: loc }
 }
 
 // Map key `keyIx` of receiver `recvIx` as legacy writes it: a value key at its key type, a key the
