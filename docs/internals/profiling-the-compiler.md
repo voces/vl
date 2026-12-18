@@ -788,6 +788,28 @@ is that footprint. The null collector, which would make it an allocation count, 
 hold the self-compile (`allocation size too large`). True allocation volume needs a counter in
 the emitted allocation path: [D17919](inventory/D17919.md).
 
+## Measured 2026-12-18 — a 72k-line unit's guest compile, by phase (D19904)
+
+`vl build` of a generated 72,083-line unit, no `-O`, plain seed, 4,053 samples; the guest compile
+is 2.9 s of a 7.0 s `vl build -O`, binaryen the rest.
+
+| phase | % of samples |
+| --- | ---: |
+| `checkProgram` | 37.3 |
+| `emitModule` (80% of it `prebuildClone`, the per-function IR build) | 40.5 |
+| `elabPrepare` | 8.1 |
+| `emitProgram`, other | 7.6 |
+| host source fetch / parse / rename+rewrite | 2.0 / 2.4 / 1.2 |
+
+The profile is flat: no function is at 5% (largest self: `unwrapParen` 3.0, `irInlineCalls` 1.3,
+`nodeTyIxOf` 1.2), and the plain seed overstates `ast.vl` because `nodeAt` is not inlined there.
+Runtime helpers are 21.6% with no caller above 1.1%; growth from empty (`__grow_0__` 4.7,
+`__map_resize_i32__` 2.7) is the one cluster over 5%. A first list backing of 16 slots and a ×4
+growth factor, each in a two-stage self-built seed, moved neither time (±10% noise, build 3.15–3.75 s
+against 2.69–3.24 s for ×4) nor RSS (+1%): the cost is the copy of the node-sized columns, which
+only an exact-size hint per column would remove. `binaryen`'s inline flag (`--always-inline-max-function-size 16`)
+is 1.25 s of the 3.7 s pass 1 and buys the leaf-helper inlining the generated-code bench measures.
+
 ## Guards
 
 Four, and they fire at different moments. Profiling is what you do AFTER one of them does.
