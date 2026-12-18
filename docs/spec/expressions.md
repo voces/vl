@@ -913,7 +913,8 @@ A constant shift count is still bounded ([E6.2](#e6-2)).
 
 > Why: A read of a literal `const` is the literal written there, so a tree of literals folds the
 > same whether written in place or held by a `const`. Integer constants are exact, like Go's untyped
-> constants, so a value its use cannot hold is refused instead of silently wrapping. Float constants
+> constants, so a value its use cannot hold is refused instead of silently wrapping, except a radix tree
+> that [types.md §T2.3](types.md#t2-3) computes at a fixed width. Float constants
 > fold in IEEE at their use type, so turning a constant into a variable never changes a result.
 
 A `const` with no annotation is a constant, so each read computes at its own use type; an
