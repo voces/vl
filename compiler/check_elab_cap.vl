@@ -82,6 +82,7 @@ import {
   CW_UP_TAIL,
   cwBindingOf,
   cwBindingOnlyRead,
+  cwBoundInitOf,
   cwCalleeDeclOf,
   cwCalleeRecvOf,
   cwDeclAssigned,
@@ -219,6 +220,9 @@ export let elabCallIx: i32[] = []
 export let elabCallN: string[][] = []
 export let elabCallT: i32[][] = []
 export let elabCallD: i32[] = []
+// The value source at capture time, -1 for a direct call. Re-check rollback
+// restores the template's resolution before the instance rows are consumed.
+export let elabCallSource: i32[] = []
 
 // The record each call of an un-annotated function builds its result at, past a `null`, where it
 // is another record than the call's own, or -2 where the record solve could not tell. The record
@@ -347,6 +351,7 @@ export function elabCapBegin(depth: i32) {
   elabCallN = []
   elabCallT = []
   elabCallD = []
+  elabCallSource = []
   elabCbD = []
   elabCbX = []
   elabCbR = []
@@ -385,6 +390,7 @@ export type ElabCapSaved = {
   callN: string[][],
   callT: i32[][],
   callD: i32[],
+  callSource: i32[],
   cbD: i32[],
   cbX: i32[],
   cbR: i32[],
@@ -407,6 +413,7 @@ function elabCapSave(): ElabCapSaved {
     callN: elabCallN,
     callT: elabCallT,
     callD: elabCallD,
+    callSource: elabCallSource,
     cbD: elabCbD,
     cbX: elabCbX,
     cbR: elabCbR,
@@ -426,6 +433,7 @@ export function elabCapRestore(s: ElabCapSaved) {
   elabCallN = s.callN
   elabCallT = s.callT
   elabCallD = s.callD
+  elabCallSource = s.callSource
   elabCbD = s.cbD
   elabCbX = s.cbX
   elabCbR = s.cbR
@@ -726,8 +734,24 @@ export function elabCallNote(ix: i32, names: string[], tys: i32[]) {
   elabCallIx.push(ix)
   elabCallN.push(nm)
   elabCallT.push(ty)
-  elabCallD.push(elabCallDecl[ix] ?? -1)
+  elabCallD.push(elabCallDeclOf(ix))
+  const n = nodeAt(ix)
+  const src = if n is Call && elabCallByValue(ix) { elabCalleeSource(n.callFn) } else { -1 }
+  elabCallSource.push(src)
   return 0
+}
+
+// A written function type fixes the signature, not the member identity.
+// For a binding with one write the initializer supplies that identity.
+export function elabCalleeSource(f: i32): i32 {
+  const p = parenPeelIx(f)
+  if p < 0 || !(nodeAt(p) is Ident) { return f }
+  const d = identDeclOf(p)
+  if d < 0 { return f }
+  const n = nodeAt(d)
+  if !(n is LetDecl) || n.letType < 0 { return f }
+  const init = cwBoundInitOf(d)
+  return if init >= 0 { init } else { f }
 }
 
 // A generic declaration handed by name to a list method as its callback argument `X`, bound by
@@ -767,11 +791,13 @@ export function elabCbNote(
   return 0
 }
 
-// Each generic call's callee declaration, by call node, as the checker resolved it.
-export let elabCallDecl: {[i32]: i32} = Map()
+// A direct call stores its declaration. A value call stores -1 for no declaration,
+// or -2 - decl for a resolved alias, so undo restores both facts together.
+let elabCallDecl: {[i32]: i32} = Map()
 
-export function elabCallDeclNote(ix: i32, decl: i32) {
-  if ix >= 0 { undoSetNodeI32(UM_ELAB_CALL_DECL, elabCallDecl, ix, decl) }
+export function elabCallDeclNote(ix: i32, decl: i32, byValue: boolean = false) {
+  const entry = if byValue && decl >= 0 { -2 - decl } else { decl }
+  if ix >= 0 { undoSetNodeI32(UM_ELAB_CALL_DECL, elabCallDecl, ix, entry) }
   return 0
 }
 
@@ -787,7 +813,14 @@ export function elabCallDeclUndo(from: i32, bound: i32) {
   return 0
 }
 
-export function elabCallDeclOf(ix: i32): i32 { return elabCallDecl[ix] ?? -1 }
+export function elabCallDeclOf(ix: i32): i32 {
+  const entry = elabCallDecl[ix] ?? -1
+  return if entry < -1 { -2 - entry } else { entry }
+}
+
+export function elabCallByValue(ix: i32): boolean {
+  return (elabCallDecl[ix] ?? -1) < 0
+}
 
 // The elaboration key whose body is being re-checked, -1 in the generic pass.
 export let elabCapKey = -1
@@ -6363,6 +6396,7 @@ export function elabCapReset() {
   elabCallN = []
   elabCallT = []
   elabCallD = []
+  elabCallSource = []
   elabCallDecl = Map()
   elabCapKey = -1
   elabDefaultReachedKeys = Map()
