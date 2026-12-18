@@ -175,6 +175,10 @@ import {
   tailPushIfArms,
   tailPushMatchArms,
   tailValueLeaves,
+  tokCol,
+  tokLine,
+  tokStreamLen,
+  tokText,
   tsKidCount,
   tsKidStart,
   tsKids,
@@ -347,11 +351,13 @@ import {
   holeNarHoleOf,
   instAllocSlotEntry,
   instAllocSlotWhich,
+  narClashDemandNote,
   narPinApply,
   narPinLive,
   narPinOpensOf,
   narPinWrite,
   noteHoleLink,
+  noteOutsideFix,
   noteRowWritten,
 } from "./check_hole_links"
 import { holeSetEarlyLamNote } from "./check_hole_rows"
@@ -650,6 +656,7 @@ import {
   TDiag,
   TY_BOOL,
   TY_ERR,
+  TY_F32,
   TY_F64,
   TY_I32,
   TY_I64,
@@ -1715,6 +1722,27 @@ export function writeMemberTy(dcl: i32, rt: i32) {
   return nullableMemberOfWrite(dcl, rt)
 }
 
+// Whether a write to `t` lands by its value's type: `t` is a union, behind `| null` too.
+export function landsByValue(t: i32): boolean {
+  if t < 0 || t >= T.tys.length { return false }
+  const u = nonNullTy(t)
+  return u >= 0 && u < T.tys.length && tyAt(u) is TyUnion
+}
+
+// Destination `t` of a value typed `v`: where `t` lands by value (`landsByValue`), the member the
+// value lands in (`writeMemberTy`, T3.1), else `t`.
+export function writeLandTy(t: i32, v: i32): i32 {
+  return if landsByValue(t) { writeMemberTy(t, v) } else { t }
+}
+
+// The function member of union `u` a function value typed `own` lands on, else `own`; `none` where
+// `own` is -1. A closure's box tag and an `===` against the box both read this one member.
+export function writeFnArmTy(u: i32, own: i32, none: i32): i32 {
+  if own < 0 { return none }
+  const m = writeMemberTy(u, own)
+  return if m >= 0 && m < T.tys.length && tyAt(m) is TyFunc { m } else { own }
+}
+
 // The member of `ms` a value typed `rt` lands on by `writeMemberTy`'s rule, one equal to `rt`
 // first (a list element's members can hold each other); -1 where none does.
 export function memberOfWriteIn(ms: i32[], rt: i32): i32 {
@@ -2637,7 +2665,7 @@ export function tErrCodedData(
     // construct's subject — the diagnostics there are about the loop and the parameter.
     if n is FuncDecl || n is TypeDecl || n is UnionDecl || n is LetDecl {
       const nm = declNameTokOf(at)
-      if nm >= 0 && nm < P.toks.length {
+      if nm >= 0 && nm < tokStreamLen() {
         return tErrPushTok(msg, at, nm, code, data)
       }
     } else if n is Member || n is OptMember {
@@ -2657,15 +2685,7 @@ function tErrPushNodeSpan(msg: string, at: i32, code: string, data: string) {
   if first >= 0 {
     let end = nodeLastTok(at)
     if end < first { end = first }
-    return tErrPush(
-      msg,
-      at,
-      P.toks[first].line,
-      P.toks[first].col,
-      end,
-      code,
-      data,
-    )
+    return tErrPush(msg, at, tokLine(first), tokCol(first), end, code, data)
   }
   const last = nodeLastTok(at)
   if last >= 0 { return tErrPushTok(msg, at, last, code, data) }
@@ -2685,8 +2705,8 @@ export function tErrReraise(d: TDiag, at: i32) {
     {
       tmsg: d.tmsg,
       tat: at,
-      tline: if first >= 0 { P.toks[first].line } else { 0 },
-      tcol: if first >= 0 { P.toks[first].col } else { 0 },
+      tline: if first >= 0 { tokLine(first) } else { 0 },
+      tcol: if first >= 0 { tokCol(first) } else { 0 },
       tendTok: end,
       tcode: d.tcode,
       tdata: d.tdata,
@@ -2704,7 +2724,7 @@ export function tErrPushTok(
   code: string,
   data: string,
 ) {
-  return tErrPush(msg, at, P.toks[tk].line, P.toks[tk].col, tk, code, data)
+  return tErrPush(msg, at, tokLine(tk), tokCol(tk), tk, code, data)
 }
 
 export function tErrPush(
@@ -4066,11 +4086,21 @@ function genericSetMembers(t: i32): i32[] {
   return ms
 }
 
-// Is a generic function value of type `srcTy` (hole params or return) assignable to the concrete
-// function type `dstTy`? Instantiate it at `dstTy`'s param types, require the body's capability to
-// hold there and the substituted return to match — the per-call-site instantiation driven by the
-// target type. The permissive structural `assignable` would accept a mismatch that cannot lower.
-function genericFnAssignable(srcTy: i32, dstTy: i32) {
+// Is generic function value type `srcTy` assignable to concrete function type `dstTy`: instanced at
+// `dstTy`'s params, its body's capability holds and its result fits. An instance that does not hold
+// rolls back the pins it banked: a type it is only tried at, such as a union member it does not
+// fit, is no instance of it (T3.1).
+function genericFnAssignable(srcTy: i32, dstTy: i32): boolean {
+  const m = elabPinMark()
+  const ok = genericFnAssignableAt(srcTy, dstTy)
+  if !ok {
+    elabPinRollback(m)
+    shMemoForget()
+  }
+  return ok
+}
+
+function genericFnAssignableAt(srcTy: i32, dstTy: i32): boolean {
   const s = tyAt(srcTy)
   const d = tyAt(dstTy)
   if s is TyFunc {
@@ -4857,7 +4887,7 @@ function unknownTyPartTok(part: string, name: string, at: i32): i32 {
   let hit = -1
   let t = first
   while t <= last {
-    if P.toks[t].text == part {
+    if tokText(t) == part {
       if hit >= 0 { return -1 }
       hit = t
     }
@@ -6377,7 +6407,7 @@ function assignableGo(src: i32, dst: i32) {
 export function voidValueErr(msg: string, exprIx: i32, at: i32) {
   const tl = voidCalleeTail(exprIx)
   const tok = if tl >= 0 { stmtStartTok(nodeStartTok(tl)) } else { -1 }
-  if tok < 0 || tok >= P.toks.length { return tErr(msg, at) }
+  if tok < 0 || tok >= tokStreamLen() { return tErr(msg, at) }
   // A sentence the mismatch builders made carries the note already.
   const note = voidCalleeNote(exprIx)
   const full = if strContains(msg, note) { msg } else { msg + " — " + note }
@@ -6386,15 +6416,15 @@ export function voidValueErr(msg: string, exprIx: i32, at: i32) {
     at,
     CODE_VOID_CALLEE_RETURN,
     diagDataField("mod", i32ToStr(srcmapModOfTok(tok)))
-      + diagDataField("line", i32ToStr(P.toks[tok].line))
-      + diagDataField("col", i32ToStr(P.toks[tok].col))
+      + diagDataField("line", i32ToStr(tokLine(tok)))
+      + diagDataField("col", i32ToStr(tokCol(tok)))
       + diagDataField(
       "cause",
       i32ToStr(srcmapModOfTok(tok))
         + ":"
-        + i32ToStr(P.toks[tok].line)
+        + i32ToStr(tokLine(tok))
         + ":"
-        + i32ToStr(P.toks[tok].col),
+        + i32ToStr(tokCol(tok)),
     )
       + diagDataField("causeCode", "discarded-tail-value"),
   )
@@ -6901,7 +6931,7 @@ export function dstPreBind(
   const v = if p >= 0 && p < T.tys.length { tyAt(p) } else { null }
   if !(v is TyVar) || strListHas(bNames, v.tvName) { return false }
   const d = dstBindTy(p)
-  if d < 0 { return false }
+  if d < 0 || dstArgOwnHolds(a, d) { return false }
   bNames.push(v.tvName)
   bTys.push(d)
   if a >= 0 {
@@ -6909,6 +6939,27 @@ export function dstPreBind(
     dstArgNote(parenPeelIx(a), d)
   }
   return true
+}
+
+// Whether destination `d` is only a bound for argument `a`, which then binds the hole at its own
+// type as an unbounded `<T>`'s argument does (T9.5): a name declared with a closed type `d` holds,
+// or at a number `d` any argument but a number literal whose own type `d` does not hold.
+function dstArgOwnHolds(a: i32, d: i32): boolean {
+  const p = parenPeelIx(a)
+  if p < 0 { return false }
+  const n = nodeAt(p)
+  const dl = if n is Ident { identDeclOf(p) } else { -1 }
+  const dn = if dl >= 0 { nodeAt(dl) } else { null }
+  if n is Ident
+    && (dn is LetDecl && dn.letType >= 0 || dn is Param && dn.parType >= 0) {
+    const own = identTyOf(p, n.identName)
+    if own >= 0 && !tyHasHole(own) && !tyHasTyVar(own) && assignable(own, d) {
+      return true
+    }
+  }
+  if d != TY_I32 && d != TY_I64 && d != TY_F32 && d != TY_F64 { return false }
+  const lit = numLitOwnTy(a)
+  return lit < 0 || assignable(lit, d)
 }
 
 // Whether each parameter hole `bNames` binds to a closed type of `bTys` fits every destination
@@ -9980,6 +10031,7 @@ export function holeSlotLateRun() {
 // collection to: a demand on that collection (`narPinDemandAt`).
 export function narPinWriteAt(recv: i32, ix: i32) {
   noteRowWritten(recv)
+  if narClashDemandNote(recv, ix) { return 0 }
   return narPinDemandAt(recv, ix)
 }
 
@@ -9988,6 +10040,7 @@ export function narPinWriteAt(recv: i32, ix: i32) {
 // value. A read that only looks into a collection that is itself unwritten (`narReadLooksIn`) is
 // none, since the collection is empty forever.
 export function narPinUseAt(tgt: i32, st: i32, ix: i32) {
+  if !narReadLooksIn(ix) && narClashDemandNote(tgt, ix) { return 0 }
   const h = holeNarHoleOf(tgt)
   const own = i32ListHas(narPinOpensOf(tgt), st)
   if !own && h < 0 { return 0 }
@@ -9999,6 +10052,13 @@ export function narPinUseAt(tgt: i32, st: i32, ix: i32) {
   const clash = narPinApply(tgt, st)
   if clash > 0 { narPinClash(tgt, clash, ix) }
   return 0
+}
+
+// A read at `ix` of row `t` that no `is` test narrowed and that hands the collection on: a delivery
+// outside any arm, which fixes the row before an arm's demand (records.md T6.1).
+export function narPinOutsideUseAt(t: i32, ix: i32) {
+  if narReadLooksIn(ix) { return 0 }
+  return noteOutsideFix(t)
 }
 
 // Whether collection type `t` is itself unwritten: a list with an open or default-settled element,
@@ -10021,7 +10081,7 @@ function narPinDemandAt(recv: i32, ix: i32) {
   return 0
 }
 
-function narPinClash(need: i32, have: i32, ix: i32) {
+export function narPinClash(need: i32, have: i32, ix: i32) {
   tErr(
     "this narrowed write or use needs the collection as "
       + tyToStr(need)
@@ -16855,9 +16915,9 @@ export function dupNameErr(head: string, dupIx: i32, firstIx: i32) {
   let where = ""
   if ft >= 0 {
     where = " (first at "
-      + i32ToStr(P.toks[ft].line)
+      + i32ToStr(tokLine(ft))
       + ":"
-      + i32ToStr(P.toks[ft].col + 1)
+      + i32ToStr(tokCol(ft) + 1)
       + ")"
   }
   const msg = head + where

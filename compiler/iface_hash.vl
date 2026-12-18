@@ -27,9 +27,16 @@ import {
   TypeDecl,
   TypeRef,
   UnionDecl,
+  i32ToStr,
   nodeAt,
+  nodeChildren,
+  nodeToks,
+  tokCol,
+  tokKind,
+  tokLine,
+  tokStreamLen,
+  tokText,
 } from "./ast"
-import { i32ToStr, nodeChildren, nodeToks } from "./ast"
 import { nodeLastTok, nodeStartTok } from "./fmt_util"
 import { TokKind, isIdPart } from "./lexer"
 import {
@@ -405,12 +412,12 @@ function ihHoldsHoleLambda(ix: i32): boolean {
 
 // The token index of the `{` that opens the block whose `}` is token `close`, or -1.
 function ihOpenOf(close: i32, lo: i32): i32 {
-  if close < lo || close >= P.toks.length { return -1 }
-  if P.toks[close].kind != "RBRACE" { return -1 }
+  if close < lo || close >= tokStreamLen() { return -1 }
+  if tokKind(close) != "RBRACE" { return -1 }
   let depth = 0
   let i = close
   while i >= lo {
-    const k = P.toks[i].kind
+    const k = tokKind(i)
     const closes = k == "RBRACE"
     const opens = k == "LBRACE"
     if closes { depth = depth + 1 }
@@ -444,18 +451,18 @@ function ihIsAssignOp(k: TokKind): boolean {
 // called on it, `d` a member of something else, `r` read.
 function ihMentionKind(i: i32, hi: i32): string {
   if i > 0 {
-    const pk = P.toks[i - 1].kind
+    const pk = tokKind(i - 1)
     if pk == "DOT" || pk == "QUESTION_DOT" { return "d" }
   }
   let j = i + 1
   let path = 0
   let more = true
   while more && j < hi {
-    const k = P.toks[j].kind
+    const k = tokKind(j)
     if (
       (k == "DOT" || k == "QUESTION_DOT")
       && j + 1 < hi
-      && P.toks[j + 1].kind == "IDENT"
+      && tokKind(j + 1) == "IDENT"
     ) {
       j = j + 2
       path = path + 1
@@ -463,7 +470,7 @@ function ihMentionKind(i: i32, hi: i32): string {
       let depth = 0
       let stop = false
       while !stop && j < hi {
-        const bk = P.toks[j].kind
+        const bk = tokKind(j)
         if bk == "LBRACK" { depth = depth + 1 }
         if bk == "RBRACK" {
           depth = depth - 1
@@ -477,7 +484,7 @@ function ihMentionKind(i: i32, hi: i32): string {
     }
   }
   if j >= hi { return "r" }
-  const nk = P.toks[j].kind
+  const nk = tokKind(j)
   if ihIsAssignOp(nk) { return "w" }
   if nk == "LPAREN" {
     if path == 0 { return "c" }
@@ -498,15 +505,15 @@ function ihMentions(
   let sum = 0
   let i = lo
   while i < hi {
-    const t = P.toks[i]
-    if t.kind == "IDENT" {
-      const top = seen.has(t.text)
-      if top || strListHas(ps, t.text) {
-        const row = ihMentionKind(i, hi) + ":" + t.text
+    const t = i
+    if tokKind(t) == "IDENT" {
+      const top = seen.has(tokText(t))
+      if top || strListHas(ps, tokText(t)) {
+        const row = ihMentionKind(i, hi) + ":" + tokText(t)
         if !got.has(row) {
           got[row] = true
           sum = sum + ihMixStr(IH_SEED, row)
-          if top { ihCalls.push(t.text) }
+          if top { ihCalls.push(tokText(t)) }
         }
       }
     }
@@ -541,8 +548,8 @@ function ihTokens(
   let cut = cutLo
   let i = a
   while i < b && ihLean {
-    const t = P.toks[i]
-    if t.kind == "IDENT" && tops.has(t.text) { ihIds.push(t.text) }
+    const t = i
+    if tokKind(t) == "IDENT" && tops.has(tokText(t)) { ihIds.push(tokText(t)) }
     i = i + 1
   }
   while i < b {
@@ -552,10 +559,12 @@ function ihTokens(
       cut = -1
       i = cutHi
     } else {
-      const t = P.toks[i]
-      h = ihMixStr(h, t.text)
-      sp = ihMixInt(ihMixInt(sp, t.line), t.col)
-      if t.kind == "IDENT" && tops.has(t.text) { ihIds.push(t.text) }
+      const t = i
+      h = ihMixStr(h, tokText(t))
+      sp = ihMixInt(ihMixInt(sp, tokLine(t)), tokCol(t))
+      if tokKind(t) == "IDENT" && tops.has(tokText(t)) {
+        ihIds.push(tokText(t))
+      }
       i = i + 1
     }
   }
@@ -987,7 +996,7 @@ function ihStTable(): i32[] {
   }
   let s = -1
   let t = 0
-  while t < P.toks.length {
+  while t < tokStreamLen() {
     while s + 1 < ihStLo.length && ihStLo[s + 1] <= t { s = s + 1 }
     if s < 0 || t >= ihStHi[s] { out.push(-1) } else { out.push(s) }
     t = t + 1
@@ -1276,15 +1285,13 @@ export function ihAmbientIndexParse(): i32 {
       // The open brackets around token `t`, so a name inside `(` or `[` is not read as a field.
       const open: TokKind[] = []
       let t = ihStLo[s]
-      while t < ihStHi[s] && t < P.toks.length {
-        const w = P.toks[t].text
+      while t < ihStHi[s] && t < tokStreamLen() {
+        const w = tokText(t)
         ihIxWord(ix, w, m)
         let pk: TokKind = ""
-        if t > ihStLo[s] { pk = P.toks[t - 1].kind }
+        if t > ihStLo[s] { pk = tokKind(t - 1) }
         let nk: TokKind = ""
-        if t + 1 < ihStHi[s] && t + 1 < P.toks.length {
-          nk = P.toks[t + 1].kind
-        }
+        if t + 1 < ihStHi[s] && t + 1 < tokStreamLen() { nk = tokKind(t + 1) }
         const member = pk == "DOT" || pk == "QUESTION_DOT"
         if member { ihIxRow(ix.xMember, w, m) }
         if member && (nk == "LPAREN" || nk == "LT") { ihIxRow(ix.xCall, w, m) }
@@ -1298,7 +1305,7 @@ export function ihAmbientIndexParse(): i32 {
           || lead && ends
         const field = member || (inBrace && named)
         if field { ihIxRow(ix.xField, w, m) }
-        const tk = P.toks[t].kind
+        const tk = tokKind(t)
         if tk == "LBRACE" || tk == "LPAREN" || tk == "LBRACK" { open.push(tk) }
         if (
           (tk == "RBRACE" || tk == "RPAREN" || tk == "RBRACK")
@@ -1894,7 +1901,7 @@ function ihTokHash(a: i32, b: i32): i32 {
   let h = IH_SEED
   let i = a
   while i < b {
-    h = ihMixStr(h, P.toks[i].text)
+    h = ihMixStr(h, tokText(i))
     i = i + 1
   }
   return h
@@ -1953,9 +1960,7 @@ export function ihModule(
         continue
       }
       // The `export` before a declaration's own first token stays with it.
-      while start > at && P.toks[start - 1].kind == "EXPORT" {
-        start = start - 1
-      }
+      while start > at && tokKind(start - 1) == "EXPORT" { start = start - 1 }
       ihOrphans(m, at, start, tops)
       let kind = IH_ST_ROOT
       let merged = ""
@@ -2497,7 +2502,7 @@ function ihExpSucc(x: i32) {
         if t == ihStCutLo[x] && ihStCutHi[x] > t {
           t = ihStCutHi[x]
         } else {
-          if P.toks[t].kind == "IDENT" { ihSuccRef(m, P.toks[t].text) }
+          if tokKind(t) == "IDENT" { ihSuccRef(m, tokText(t)) }
           t = t + 1
         }
       }
@@ -2598,7 +2603,7 @@ export function ihReachOf(i: i32, o: i32): i32 {
 export function ihStKeysOf(toks: i32[]): string[] {
   const owner: i32[] = []
   let t = 0
-  while t < P.toks.length {
+  while t < tokStreamLen() {
     owner.push(-1)
     t = t + 1
   }
@@ -2667,10 +2672,10 @@ export function ihOccDigests(
       const met: {[i32]: boolean} = Map()
       const skipped: {[i32]: boolean} = Map()
       let i = ihStLo[x]
-      while i < ihStHi[x] && i < P.toks.length {
-        const t = P.toks[i]
-        if t.kind == "IDENT" {
-          for w in want[t.text] ?? [] {
+      while i < ihStHi[x] && i < tokStreamLen() {
+        const t = i
+        if tokKind(t) == "IDENT" {
+          for w in want[tokText(t)] ?? [] {
             if declOf[w] == x && !skipped.has(w) {
               skipped[w] = true
             } else if !met.has(w) {
@@ -2692,13 +2697,13 @@ export function ihOccDigests(
 // stepped by name, not through a member and not declared.
 function ihRebindsAt(i: i32, lo: i32, hi: i32): boolean {
   if i > lo {
-    const pk = P.toks[i - 1].kind
+    const pk = tokKind(i - 1)
     if pk == "PLUSPLUS" || pk == "MINUSMINUS" { return true }
     if (pk == "DOT" || pk == "QUESTION_DOT" || pk == "LET" || pk == "CONST") {
       return false
     }
   }
-  return i + 1 < hi && ihIsAssignOp(P.toks[i + 1].kind)
+  return i + 1 < hi && ihIsAssignOp(tokKind(i + 1))
 }
 
 // The spellings, as `module key + "\n" + text`, that may name top-level `name` of module `m`:
@@ -2719,8 +2724,8 @@ function ihSpellings(m: i32, name: string): string[] {
 
 // Whether statement `x` is a run of imports or re-exports rather than code.
 function ihImportRun(x: i32): boolean {
-  if ihStKind[x] != IH_ST_ROOT || ihStLo[x] >= P.toks.length { return false }
-  const k = P.toks[ihStLo[x]].kind
+  if ihStKind[x] != IH_ST_ROOT || ihStLo[x] >= tokStreamLen() { return false }
+  const k = tokKind(ihStLo[x])
   return k == "IMPORT" || k == "EXPORT"
 }
 
@@ -2794,10 +2799,10 @@ export function ihWriterDigests(
     const lo = ihStLo[x]
     const hi = ihStHi[x]
     let i = lo
-    while i < hi && i < P.toks.length {
-      const t = P.toks[i]
-      if t.kind == "IDENT" && named.has(t.text) {
-        const k = ihKeys[sm] + "\n" + t.text
+    while i < hi && i < tokStreamLen() {
+      const t = i
+      if tokKind(t) == "IDENT" && named.has(tokText(t)) {
+        const k = ihKeys[sm] + "\n" + tokText(t)
         ihListPushNew(men, k, x)
         if ihRebindsAt(i, lo, hi) { ihListPushNew(wr, k, x) }
       }
@@ -2888,8 +2893,8 @@ export function ihPosHash(a: i32, b: i32): i32 {
   let sp = IH_SEED
   let i = a
   while i < b {
-    const t = P.toks[i]
-    sp = ihMixInt(ihMixInt(sp, t.line), t.col)
+    const t = i
+    sp = ihMixInt(ihMixInt(sp, tokLine(t)), tokCol(t))
     i = i + 1
   }
   return sp

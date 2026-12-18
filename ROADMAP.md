@@ -54,11 +54,10 @@ that owns each one. The detail lives in that doc, and each fact has one home.
    error and reorder initializers.
 4. **Generated-code performance:** B-range (D4000) is open beside the IR's bounds-check pass
    (`ir_bce.vl`), and B-hint is parked on its measurement. Both are in [Track B](docs/roadmap/track-b-codegen.md).
-5. **Reference identity and equality (A15)**, after the owner reconfirms the ruling. See
-   [Track A](docs/roadmap/track-a-types.md).
+5. **Struct keys for `Map`/`Set` (A15.2), then `IdentityMap`/`IdentitySet`.** `===` and the
+   function `==` refusal are built (spec E3.4). See [Track A](docs/roadmap/track-a-types.md).
 6. **Width subtyping, the container half**, in [Track A](docs/roadmap/track-a-types.md).
-7. **Struct keys for `Map`/`Set` (A15.2)**, in [Track A](docs/roadmap/track-a-types.md).
-8. **`Buf` memory safety:** fix or accept (open-rulings §E,
+7. **`Buf` memory safety:** fix or accept (open-rulings §E,
    [Track B](docs/roadmap/track-b-codegen.md)).
 
 ## Compiler review 2026-11-29: adopted items
