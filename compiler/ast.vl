@@ -34,9 +34,9 @@ export type NullLit = { nullKw: string, pos: i32 }         // null
 export type Ident = { identName: string, pos: i32 }        // x
 export type Unary = { unOp: string, unArg: i32, pos: i32 } // !x  -x
 // `binCompound` is the surface compound-assignment operator (`+`, `%`, `>>>`, ...) for an
-// `a op= b` that desugars to `a = a op b`, else "". `binTpl` is 1 on the root `+` of the
-// concatenation a backtick template desugared to, its span covering the whole template.
-// Both are faithful-surface markers the printer reads; typecheck and emit ignore them.
+// `a op= b` lowered to `a = a op b`, else "". `binTpl` is 1 on the root `+` of the
+// concatenation a template lowered to, its span covering the whole template. The printer
+// reads the written shape instead (`Syn`); check and emit read these markers.
 export type BinExpr = {
   binOp: string,
   binLeft: i32,
@@ -269,9 +269,10 @@ export type CompoundAssign = {
 export type PreIncr = { preOp: string, preTarget: i32, pos: i32 } // ++a, --a
 export type PostIncr = { postOp: string, postTarget: i32, pos: i32 } // a++, a--
 // A template with holes: op `i` is a text part (`tplArgs[i] < 0`, lexeme `tplLex[i]`) or a
-// hole's render call; `tplOps[i]` is its slot, a call's renderer `Ident` the slot before.
+// hole's render call; `tplOps[i]` is its slot and `tplRender[i]` its renderer `Ident`'s (or -1).
 export type TemplateLit = {
   tplOps: i32[],
+  tplRender: i32[],
   tplLex: string[],
   tplArgs: i32[],
   pos: i32,
@@ -624,6 +625,17 @@ const SYN_SLOT = "syn"
 export function synReset() {
   synRecs = []
   synSlots = []
+  synArithRoots = []
+  return 0
+}
+
+// Operator chains long enough for `markArithRuns`, marked by `lowerSyntax` once the slots hold
+// records: a chain's left spine may run through a construct still in its written shape.
+export let synArithRoots: i32[] = []
+
+// Drop the recorded chains once `lowerSyntax` has marked them.
+export function synArithClear() {
+  synArithRoots = []
   return 0
 }
 
@@ -667,7 +679,7 @@ export function synSlot(pos: i32): i32 {
   return addNode({ errWhat: SYN_SLOT, errAt: -1, pos: pos })
 }
 
-// The anchor a placeholder slot was reserved with, which its lowered record keeps.
+// The anchor a placeholder slot holds, which its lowered record keeps.
 export function synSlotPos(ix: i32): i32 {
   const n = P.nodes[ix]
   if n is ErrExpr { return n.pos }
@@ -2334,12 +2346,6 @@ export function tplRenderNamesSet(toStr: string, into: string) {
   tplToStringName = toStr
   tplIntoName = into
   return 0
-}
-
-// The root `+` of a template literal's concatenation — `mkBinary` plus the
-// faithful-surface marker the printer reads (see `BinExpr.binTpl`).
-export function mkTplConcat(left: i32, right: i32, pos: i32) {
-  return addNode(tplConcatRecord(left, right, pos))
 }
 
 // A template's root `+`: the concatenation marked as the template the author wrote.
