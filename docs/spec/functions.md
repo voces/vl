@@ -543,12 +543,11 @@ callee's spelling, the same parameter is refused, never built at a default.
 
 ```vl
 function nothing<A>(_x: i32): A | null { return null }
-function k<T>(x: T) {
-  const f: (t: i32) => T | null = [nothing][0]
-  print(f(3) == null)
-}
-k(1) // prints true
-k("s") // prints true
+const f: (t: i32) => string | null = [nothing][0]
+print(f(3) == null) // prints true
+const c = f(3) == null
+const g: (t: i32) => f64 | null = (if c { [nothing] } else { [nothing] })[0]
+print(g(3) == null) // prints true
 ```
 
 ```vl
@@ -557,8 +556,9 @@ const xs = [nothing]
 print(xs[0](3) == null) // refused: cannot infer type parameter `A`: the callee's return type names it and no parameter does
 ```
 
-> Status: a read from a stored list or a member, and a call through it bound by its destination,
-> are refused at emit (D19914); a parameterless generic read at a list result builds an invalid
+> Status: in a generic body, a read off a list literal keys one instance for every instance of
+> the body, and the second traps (D19855); a read from a stored list or a member, and a call
+> through it bound by its destination, are refused at emit (D19914); a parameterless generic read at a list result builds an invalid
 > module (D19915); a call through a value does not yet hold a list or function result open for
 > its uses, and is refused (D19922).
 
