@@ -133,6 +133,8 @@ import {
   asgOpenElemRow,
   asgRhsBuiltAtPlace,
   oerBank,
+  oerDeclInit,
+  oerIdentOf,
   oerIsOpenRead,
 } from "./check_asg_rows"
 import { collBindPopTo, lpOn } from "./check_bind_rows"
@@ -1677,8 +1679,13 @@ export function asgReadElemPin(exprIx: i32, vt: i32) {
 // element `ix`, delivered whole to a closed destination type `dst`, pins that element to `dst`, so
 // the unbound default never settles it and a later write that disagrees is the check's refusal.
 export function pinOpenReadFromDest(ix: i32, dst: i32) {
-  const rx = parenPeelIx(ix)
+  let rx = parenPeelIx(ix)
   if rx < 0 || rx >= P.nodes.length || !oerIsOpenRead(rx) { return 0 }
+  // A binding typed from an element is that element's read: the pin is the element's.
+  if nodeAt(rx) is Ident {
+    rx = parenPeelIx(oerDeclInit[oerIdentOf[rx] ?? -1] ?? -1)
+  }
+  if rx < 0 { return 0 }
   const rd = nodeAt(rx)
   if !(rd is Index) { return 0 }
   return pinOpenRowFromDest(nodeTyIxOf(rd.idxArr), dst)
@@ -3392,7 +3399,8 @@ function listLitWrittenTy(tgtIx: i32, rt: i32, atIx: i32): i32 {
 
 // The type value `v`, typed `rt`, written into union `dcl` re-narrows it by: `dcl` past its null
 // where `v` is an integer literal member beside a number member, which it is stored at and not the
-// wider one (spec T3.1); `dcl` where `v` is a join whose arms land on different members; else `rt`.
+// wider one (spec T3.1); `dcl` where `v` is a join whose arms land on different members, and the
+// one member where they all land on it; else `rt`.
 function writtenValueNarrowTy(v: i32, dcl: i32, rt: i32): i32 {
   const d = if dcl >= 0 { tyAt(nonNullTy(dcl)) } else { null }
   if v < 0 || !(d is TyUnion) { return rt }
@@ -3423,7 +3431,7 @@ function writtenValueNarrowTy(v: i32, dcl: i32, rt: i32): i32 {
     if m == dcl || one >= 0 && !tySame(m, one) { return dcl }
     one = m
   }
-  return rt
+  return if isNumericPrimTy(one) && !tySame(writeMemberTy(dcl, rt), one) { one } else { rt }
 }
 
 // Whether `dcl`, nested layers flattened, holds a number member that is not a literal, which an

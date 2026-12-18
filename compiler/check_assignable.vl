@@ -1501,10 +1501,9 @@ let instAllocsProvisional = false
 export let genValueDstTy: Map<i32, i32> = Map()
 // How many calls' replays of their callee's deferred bounds (`ifaceSolveAt`) are open.
 let ifaceSolveDepth = 0
-let instArenaLen = 0
 
-// check_assignable.vl's per-compile tables back to their initial values: each is keyed by node or
-// type index, which mean another program's nodes on a shared instance (D18242).
+// check_assignable.vl's tables back to their initial values, per compile and per pin restart:
+// each is keyed or valued by node or type index, and a restart empties the type arena (D20002).
 export function checkAssignableStateReset() {
   instAllocs = Map()
   genFnDeclDst = -1
@@ -1522,7 +1521,6 @@ export function checkAssignableStateReset() {
   igcMark = []
   igcDone = Map()
   instAllocTablesReset()
-  instArenaLen = 0
   instCopyOpenCall = []
   instCopyOpenName = []
   instCopyOpenTy = []
@@ -2059,16 +2057,6 @@ function instFreshAllocsOf(fn: i32, ix: i32): InstFresh {
   if fn < 0 || fn >= P.nodes.length || ix < 0 || !(nodeAt(fn) is FuncDecl) {
     return none
   }
-  // The arena shrinks only for another program on a shared instance.
-  if T.tys.length < instArenaLen {
-    instAllocs = Map()
-    instFreshByCall = Map()
-    instHolesSig = Map()
-    instHolesOf = Map()
-    instFreshCopies = Map()
-    instAllocTablesReset()
-  }
-  instArenaLen = T.tys.length
   // A call of a declaration on the frame's chain binds each entry to the frame's own allocation,
   // which the enclosing key substitutes: it rebinds nothing, and a re-check at a key reads the
   // key's own binding of it. Its list is not final yet.
@@ -6171,7 +6159,7 @@ export function eqAtomListCopy(site: i32, de: i32): boolean {
   const pos = nodePos(site)
   const rt = fvaAnnot(de, site, pos)
   if rt < 0 { return false }
-  const pd = luAt(mkParam("$e" + i32ToStr(site), -1, -1, 0, 0, pos), site)
+  const pd = luAt(mkParam("$e" + i32ToStr(site), -1, -1, 0, pos), site)
   const ps: i32[] = []
   ps.push(pd)
   const lam = luAt(
@@ -6220,7 +6208,7 @@ export function fvaListSetCopy(site: i32, srcTy: i32, de: i32): boolean {
   // `$e` is left to `.map`, which types it at the receiver's element.
   const rt = fvaAnnot(de, site, pos)
   if rt < 0 { return false }
-  const pd = luAt(mkParam("$e" + i32ToStr(site), -1, -1, 0, 0, pos), site)
+  const pd = luAt(mkParam("$e" + i32ToStr(site), -1, -1, 0, pos), site)
   const ps: i32[] = []
   ps.push(pd)
   // A hole's element may be a set's id in an instance, so it is called through, at `de`, rather
@@ -6234,7 +6222,7 @@ export function fvaListSetCopy(site: i32, srcTy: i32, de: i32): boolean {
     while i < df.fnParamTypes.length {
       const pt = fvaAnnot(df.fnParamTypes[i], site, pos)
       if pt < 0 { return false }
-      const epd = luAt(mkParam("$c" + i32ToStr(i), pt, -1, 0, 0, pos), site)
+      const epd = luAt(mkParam("$c" + i32ToStr(i), pt, -1, 0, pos), site)
       eps.push(epd)
       eargs.push(luRef(epd, site, pos))
       i = i + 1
@@ -6335,7 +6323,7 @@ function fvaRecListMapCopy(site: i32, dr: i32, dro: TyObj): boolean {
   const pos = nodePos(site)
   const rt = fvaAnnot(dr, site, pos)
   if rt < 0 { return false }
-  const pd = luAt(mkParam("$r" + i32ToStr(site), -1, -1, 0, 0, pos), site)
+  const pd = luAt(mkParam("$r" + i32ToStr(site), -1, -1, 0, pos), site)
   const ps: i32[] = []
   ps.push(pd)
   const fs: i32[] = []
@@ -8154,7 +8142,7 @@ export function fvaAdapt(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
       return true
     }
     const pn = "$fp" + i32ToStr(i)
-    const pd = luAt(mkParam(pn, pt, -1, 0, 0, pos), site)
+    const pd = luAt(mkParam(pn, pt, -1, 0, pos), site)
     params.push(pd)
     args.push(luRef(pd, site, pos))
     // A set passed on to a closed parameter is built there too, by this same check.
@@ -8205,7 +8193,7 @@ export function fvaAdapt(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
       return true
     }
     const fv = "$fv" + i32ToStr(site)
-    fvParam = luAt(mkParam(fv, st, -1, 0, 0, pos), site)
+    fvParam = luAt(mkParam(fv, st, -1, 0, pos), site)
     callee = luRef(fvParam, site, pos)
   }
   const lam = fvaLambda(
@@ -8377,7 +8365,7 @@ function fvaAdaptCovRead(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
   while i < d.fnParamTypes.length {
     const pt = fvaAnnot(d.fnParamTypes[i], site, pos)
     if pt < 0 { return false }
-    const pd = luAt(mkParam("$fp" + i32ToStr(i), pt, -1, 0, 0, pos), site)
+    const pd = luAt(mkParam("$fp" + i32ToStr(i), pt, -1, 0, pos), site)
     params.push(pd)
     args.push(luRef(pd, site, pos))
     i = i + 1
@@ -8498,12 +8486,12 @@ function fvaAdaptNullable(
       fvaRefuse(srcExpr, srcTy, dt, "")
       return 1
     }
-    const pd = luAt(mkParam("$fp" + i32ToStr(i), pt, -1, 0, 0, pos), site)
+    const pd = luAt(mkParam("$fp" + i32ToStr(i), pt, -1, 0, pos), site)
     params.push(pd)
     args.push(luRef(pd, site, pos))
     i = i + 1
   }
-  const fvParam = luAt(mkParam("$fv" + i32ToStr(site), st, -1, 0, 0, pos), site)
+  const fvParam = luAt(mkParam("$fv" + i32ToStr(site), st, -1, 0, pos), site)
   const lam = luAt(
     addNode(
       fvaLambda(

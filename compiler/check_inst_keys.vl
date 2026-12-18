@@ -803,10 +803,13 @@ export function ikSharesEncloser(d: i32): boolean {
   return cwEnclosingFnOf(d) >= 0 && !ikOwnBindings(d)
 }
 
-// The key row `r` closes to, read inside the instance of `encFn` bound at `encNames`/`encTys`
-// (`encFn` -1: none) `depth` instances deep: "" for a callee with no per-binding instance, the
-// key with its binding in `ns`/`ts` and the callee's depth pushed on `outDepth`, or why it stays
-// open (`?unbound`, `?hole`, `?capped` past `MONO_NEST_MAX`, `?canon`).
+// No argument types: a row keyed without its call's argument places.
+const IK_NO_ARG_TYS: i32[] = []
+
+// The key row `r` closes to inside `encFn`'s instance at `encNames`/`encTys`, `depth` deep (-1:
+// none): "" for no per-binding instance, the key with its binding in `ns`/`ts` and depth on
+// `outDepth`, or why it stays open (`?unbound`, `?hole`, `?capped`, `?canon`). `argTys` binds
+// hole parameters at their arguments' types (`ikArgsBind`).
 export function ikKeyIn(
   r: i32,
   encFn: i32,
@@ -816,6 +819,7 @@ export function ikKeyIn(
   ns: string[],
   ts: i32[],
   outDepth: i32[],
+  argTys: i32[] = IK_NO_ARG_TYS,
 ): string {
   const d = instVecCalleeAt(r)
   if d < 0 || !ikGeneric(d) { return "" }
@@ -828,7 +832,7 @@ export function ikKeyIn(
     if !ikReadIn(r, encFn) || encNames.length == 0 { return "?hole" }
     const st: i32[] = []
     for t in tys { st.push(substTyDeepUnbanked(t, encNames, encTys)) }
-    if !ikClosed(st) { return "?hole" }
+    if !ikArgsBind(r, d, st, argTys) { return "?hole" }
     if depth + 1 >= MONO_NEST_MAX { return "?capped" }
     tys = st
     en = encNames
@@ -869,6 +873,34 @@ function ikRootSolved(r: i32, d: i32, tys: i32[]): i32[] {
     j = j + 1
   }
   return out
+}
+
+// Binds each of row `r`'s types `st` that is a hole parameter to its argument's type in `argTys`,
+// which must be closed outside its sets; any other type must be closed (`ikClosed`). With
+// `argTys`, a hole parameter is never read at a set its own type carries.
+function ikArgsBind(r: i32, d: i32, st: i32[], argTys: i32[]): boolean {
+  const f = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  const names = instVecNamesAt(r)
+  const prefix = if f is FuncDecl { arrowHolePrefix(f, d) } else { "" }
+  let i = 0
+  while i < st.length {
+    let hole = false
+    let b = -1
+    let a = 0
+    while f is FuncDecl && i < names.length && a < f.fnParams.length {
+      if names[i] == prefix + i32ToStr(a) {
+        hole = true
+        if a < argTys.length && ikClosedOutsideSets([argTys[a]]) {
+          b = argTys[a]
+        }
+      }
+      a = a + 1
+    }
+    if b >= 0 { st[i] = b }
+    else if hole && argTys.length > 0 || !ikClosed([st[i]]) { return false }
+    i = i + 1
+  }
+  return true
 }
 
 // Whether row `r` left one of its callee's names unbound: the check padded it with `never`, or

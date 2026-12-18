@@ -98,7 +98,7 @@ miss allocates exact-fit because slack on a miss is retained memory, not garbage
 - **Readers** (consume it): `compiler/emit_str_parts.vl:strCatTail`,
   `compiler/emit_str_parts.vl:strSiteCatTail`, `compiler/ir_lower_ref.vl:accAppendTail` (each
   through `strPartsPop`), the reach passes that keep the renderer
-  (`compiler/emit_reach_first.vl:reachFirstCompute`, `compiler/emit_sections.vl:dfeScan`) and the
+  (`compiler/emit_reach_first.vl:reachFirstCompute`, `compiler/reach_key.vl:dfeScan`) and the
   shared helpers in `compiler/ir_helper.vl`
   (`irStrHashFnCode`, `irStrEqFnCode`, `irStrEqViewFnCode`, `irStrConcatFnCode`,
   `irStrIndexOfFnCode`, `irStrBytesFnCode`), which every map key, `==`, `is` and `print` on a

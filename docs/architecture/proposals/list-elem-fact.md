@@ -84,7 +84,7 @@ census on step 1's tree first and lands only if those cells do not move.
 Step 1b has two prerequisites, each a step of its own before it. (a) Deferred declaration typing: a
 declaration that takes its type from an element of an open row (`const z = if v.length > 0 { v[0] }
 else { 2 }`) waits and is typed once the row is pinned, `resolveOpenElemReads` extended to
-declarations; today it is refused at the declaration (`refuseOpenElemDecl`). (b) A close default that
+declarations (built; a function's return keeps `refuseOpenElemRet`). (b) A close default that
 reaches function-return rows: an open `return []` row of a function whose caller only reads it is
 defaulted at the check's end, as a binding's row is. Measured without them, with the list arm of
 `defaultReadOnlyContainer` deleted and the close default over bindings only: 7 distilled classes

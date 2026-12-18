@@ -14,7 +14,8 @@ same way, as rows `fnrep-holds:<reason>`; each check reads only its own rows' li
 
 `+delta` is the exact rise against the base. `compiler-lines` takes no entry: its rows are a report
 (owner, 2026-12-08). An entry for a total (`phase-hidden`) covers its per-file `<total>:<file>` rows; a file row that rose while its total did
-not is named by its own row. `legacy-emit-lines` accepts no entry: it may only fall. An entry whose
+not is named by its own row. `legacy-emit-lines` accepts only an `ir wiring` or `transitional` entry
+(`docs/internals/rules-ratchets.md`); otherwise it may only fall. An entry whose
 row did not rise by its delta fails too. Each file is the change's own, so two changes never edit
 one line (coordinator ruling, 2026-12-05). The orchestrator folds merged entries into
 `scripts/compiler-lines-ledger.txt` with `scripts/ratchet-ledger-fold.vl`; a lane never folds.

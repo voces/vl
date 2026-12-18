@@ -35,7 +35,7 @@ acceptance are in `ROADMAP.md` A15; the rules are
    (no `f64`, no lists) was REFUSED — everything `==` accepts keys. Hash and `==` share ONE
    lowering (D1017 is why that matters). Consequences go in the `Map` header rather than
    being special-cased: the key relation is `==` made reflexive at float leaves, so a float
-   leaf is canonical (every NaN one key, `-0.0` as `0.0`) and a NaN key is found again
+   leaf compares by SameValueZero (every NaN one key, `-0.0` finds `0.0`) and a NaN key is found again
    (coordinator ruling, 2026-12-18, with the owner's leave; records.md
    [§T7.3](../spec/records.md#t7-3)), and a key mutated after insertion is lost.
 6. **`IdentityMap<K, V>` / `IdentitySet<K>` are concrete types that SATISFY `{[K]: V}`.**

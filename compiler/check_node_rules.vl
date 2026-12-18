@@ -101,7 +101,10 @@ import { noteNestCstr } from "./check_cstr_rows"
 import {
   oerArmTail,
   oerBank,
+  oerDeclInit,
+  oerDeclList,
   oerDeclWaits,
+  oerIdentOf,
   oerIfTails,
   oerIsPending,
   oerSourceRead,
@@ -118,6 +121,7 @@ import {
 } from "./check_definite"
 import {
   boundText,
+  printRefRefusal,
   rangeNeverRunsMsg,
   typeNotValueText,
 } from "./check_diag_text"
@@ -195,6 +199,7 @@ import {
   noteInferRetValue,
   noteInferRetWitness,
   objLitEarlierKey,
+  printUnionRefusal,
   retTailPosSet,
   voidSlotExemptExpr,
 } from "./check_leaf_steps"
@@ -278,6 +283,7 @@ import {
   tyEq,
   tyHasInferHole,
   tyMentionsTyVarNamed,
+  tyPrintsAsRef,
   tyToStr,
 } from "./check_types"
 import { noteWideLitNode } from "./check_wide_lits"
@@ -1047,29 +1053,25 @@ function simdLaneLitCheck(nm: string, argIx: i32, max: i32) {
   return 0
 }
 
-// How many declarations `refuseOpenElemDecl` has refused; a body that grew it reported the cause.
+// How many open-element refusals have been reported; a body that grew it reported the cause.
 export let oerDeclRefusals = 0
 
-// Refuses a declaration inferring its type from `ix`, checked to `ty`, when that waits on an
-// undecided open element (`oerDeclWaits`): `lead` says what takes the type and `own` names the
-// annotation that would decide it. False, with nothing reported, when the declaration does not wait.
-export function refuseOpenElemDecl(
-  ix: i32,
-  ty: i32,
-  lead: string,
-  own: string,
-  at: i32,
-): boolean {
-  if !oerDeclWaits(ix, ty) { return false }
-  let list = "a list"
+// The list whose element pending expression `ix` reads, quoted, else "a list".
+export function openElemListName(ix: i32): string {
   const readIx = oerSourceRead(ix)
+  const readDecl = oerIdentOf[readIx] ?? -1
+  if readDecl >= 0 { return oerDeclList[readDecl] ?? "a list" }
   if readIx >= 0 {
     const r = nodeAt(readIx)
     if r is Index {
       const recv = nodeAt(parenPeelIx(r.idxArr))
-      if recv is Ident { list = "'" + recv.identName + "'" }
+      if recv is Ident { return "'" + recv.identName + "'" }
     }
   }
+  return "a list"
+}
+
+function openElemDeclErr(list: string, lead: string, own: string, at: i32) {
   tErr(
     lead
       + " an element of "
@@ -1081,32 +1083,83 @@ export function refuseOpenElemDecl(
     at,
   )
   oerDeclRefusals = oerDeclRefusals + 1
+  return 0
+}
+
+// Judges the `print` of a binding typed from an open element once the element is pinned: the
+// domain `print` grades a decided value against.
+export function oerPrintJudge(ix: i32, t: i32) {
+  if tyPrintsAsRef(t, 24) {
+    tErr(printRefRefusal(t), ix)
+  } else {
+    const msg = printUnionRefusal(t)
+    if msg != "" { tErrUnsupported(msg, ix) }
+  }
+  return 0
+}
+
+// Refuses declaration `d`, which took its type from an open element, once a read of it asks for a
+// type before a pin: the declaration's refusal, said once.
+export function refuseOpenElemDeferred(d: i32) {
+  const init = oerDeclInit[d] ?? -1
+  if init < 0 { return 0 }
+  oerDeclInit[d] = -1
+  const n = nodeAt(d)
+  if n is LetDecl {
+    const own = "'" + n.letName + "'"
+    openElemDeclErr(
+      oerDeclList[d] ?? "a list",
+      own + " takes its type from",
+      own,
+      d,
+    )
+  }
+  return 0
+}
+
+// Refuses a `let` taking its type from an undecided open element: a later write to it has no row
+// graded against the pin. False, with nothing reported, when the initialiser does not wait.
+export function refuseOpenElemLet(
+  init: i32,
+  ty: i32,
+  name: string,
+  at: i32,
+): boolean {
+  if !oerDeclWaits(init, ty) { return false }
+  openElemDeclErr(
+    openElemListName(init),
+    "'" + name + "' takes its type from",
+    "'" + name + "'",
+    at,
+  )
   return true
 }
 
-// `refuseOpenElemDecl` for a value the function being inferred returns, naming that function.
+// Refuses a value the function being inferred returns, taken from an undecided open element
+// (`oerDeclWaits`), naming that function. False, with nothing reported, when it does not wait.
 export function refuseOpenElemRet(ix: i32, ty: i32, at: i32): boolean {
+  if !oerDeclWaits(ix, ty) { return false }
   let name = ""
   if curFnDeclIx >= 0 {
     const f = nodeAt(curFnDeclIx)
     if f is FuncDecl { name = f.fnName }
   }
   if name == "" {
-    return refuseOpenElemDecl(
-      ix,
-      ty,
+    openElemDeclErr(
+      openElemListName(ix),
       "this function returns a value taken from",
       "its return type",
       at,
     )
+  } else {
+    openElemDeclErr(
+      openElemListName(ix),
+      "'" + name + "' returns a value taken from",
+      name + "'s return type",
+      at,
+    )
   }
-  return refuseOpenElemDecl(
-    ix,
-    ty,
-    "'" + name + "' returns a value taken from",
-    name + "'s return type",
-    at,
-  )
+  return true
 }
 
 // Record a type a PENDING body produced (a `return e` or the trailing expression):

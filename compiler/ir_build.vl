@@ -178,7 +178,11 @@ import {
   lmForUnionArms,
   objLitBuildVariantRow,
 } from "./emit_classify"
-import { mapUnionForKnownArm, mapUnionForPairTy } from "./wasmEmit"
+import {
+  mapUnionForKnownArm,
+  mapUnionForPairTy,
+  mapValuesAreKeys,
+} from "./wasmEmit"
 import { asExprNumCastDomain } from "./emit_union_casts"
 import { litAtomMark, litAtomRollback } from "./emit_lit_atoms"
 import { popRecvIsList, rangeConstIs, rangeConstVal } from "./emit_plan_list"
@@ -347,9 +351,8 @@ import {
   RListStage,
   RMakeClo,
   RMakeRec,
-  RMapDelete,
   RMapGet,
-  RMapIter,
+  RMapHelperOp,
   RMapSet,
   ROptRead,
   RPrimOp,
@@ -1100,6 +1103,11 @@ import {
   FC_I32,
   LBK_REF_AT_SLOT,
   LBK_UNION,
+  MAP_OP_CLEAR,
+  MAP_OP_DELETE,
+  MAP_OP_FIND,
+  MAP_OP_KEYS,
+  MAP_OP_VALS,
   VKind,
   cboxReadsCell,
   coalLinkChainOf,
@@ -11428,12 +11436,11 @@ function mapHasRhs(b: i32[], recvIx: i32, keyIx: i32, ix: i32): Rhs {
   const rk = mapRecvKeyOf(b, recvIx, keyIx, "map has receiver")
   if rk == null { return missRhs(ibMiss) }
   const r: Rhs = {
-    mhSym: rk.mkSym,
-    mhNonNull: rk.mkNonNull,
-    mhLoc: rk.mkLoc,
-    mhRecv: recvIx,
-    mhKey: rk.mkKey,
-    mhAt: ix,
+    hoOp: MAP_OP_FIND,
+    hoRecv: recvIx,
+    hoArgs: [rk.mkLoc, rk.mkKey],
+    hoAt: ix,
+    hoHit: true,
   }
   return r
 }
@@ -11447,12 +11454,11 @@ function mapDeleteRhs(b: i32[], recvIx: i32, keyIx: i32, ix: i32): Rhs {
   const rk = mapRecvKeyOf(b, recvIx, keyIx, "map delete receiver")
   if rk == null { return missRhs(ibMiss) }
   const r: Rhs = {
-    mdSym: rk.mkSym,
-    mdNonNull: rk.mkNonNull,
-    mdLoc: rk.mkLoc,
-    mdRecv: recvIx,
-    mdKey: rk.mkKey,
-    mdAt: ix,
+    hoOp: MAP_OP_DELETE,
+    hoRecv: recvIx,
+    hoArgs: [rk.mkLoc, rk.mkKey],
+    hoAt: ix,
+    hoHit: false,
   }
   return r
 }
@@ -11682,36 +11688,23 @@ function mfLoopSig(f: Opnd, argIx: i32, cbFe: i32): i32 {
   return if pos >= 0 { cloSigTypeIdxAt(pos) } else { mfCallbackSigOf(argIx, cbFe, ibFnIx) }
 }
 
-// `m.keys()` or `m.values()` as legacy's writer takes it: the map variable as itself, or a read
-// written again as the builder read it (`recvReadsAgain`), since that writer reads its receiver
-// once per step; any other receiver is evaluated once (`miOnce`).
+// `m.keys()` or `m.values()`: the receiver, evaluated once, and the shape's copy helper.
 function mapIterRhs(b: i32[], m: Member, ix: i32): Rhs {
   if mapShapeOfExpr(m.memObj, ibFnIx) == -3 {
     return missRhs("map iter value type")
   }
-  const at = b.length
   const v = irBExpr(b, m.memObj)
   if ibMiss != "" { return missRhsKept() }
-  const temp = v is OVar && v.ov >= 0 && ib.irVars[v.ov].vKind == "temp"
-  const again = temp && recvReadsAgain(unwrapParen(m.memObj))
-  // A receiver built into a local of its own (a `??`'s or a valued `if`'s out) is read from it
-  // each step, as a variable is.
-  const own = v is OVar
-    && !temp
-    && v.ov >= 0
-    && ib.irVars[v.ov].vKind == "local"
-  if !(v is OVar) || b.length != at && !temp && !own {
-    return missRhs("map iter receiver")
-  }
   if !(repNodeAt(irBOpRep(v)) is RMap) {
     return missRhs("map iter receiver rep")
   }
-  const once = temp && !again || own && b.length != at
+  const op = if m.memProp == "values" && !mapValuesAreKeys(m.memObj, ibFnIx) { MAP_OP_VALS } else { MAP_OP_KEYS }
   const r: Rhs = {
-    miV: v,
-    miAt: ix,
-    miVals: m.memProp == "values",
-    miOnce: once,
+    hoOp: op,
+    hoRecv: m.memObj,
+    hoArgs: [v],
+    hoAt: ix,
+    hoHit: false,
   }
   return r
 }
@@ -11911,8 +11904,6 @@ function printMapScalar(b: i32[], argIx: i32, ix: i32) {
   const rk = mapRecvKeyOf(b, rd.idxArr, rd.idxIndex, "print mapScalar receiver")
   if rk == null { return skip(ibMiss) }
   const r: Rhs = {
-    mtSym: rk.mkSym,
-    mtNonNull: rk.mkNonNull,
     mtLoc: rk.mkLoc,
     mtKey: rk.mkKey,
     mtAt: ai,
@@ -12758,16 +12749,16 @@ function mapClearStmt(b: i32[], c: Call, ix: i32) {
     return skip("map clear value type")
   }
   const g = mapGlobalOf(f.memObj)
-  const loc = mapRecvLoc(b, f.memObj, g, "map clear receiver")
+  let loc = mapRecvLoc(b, f.memObj, g, "map clear receiver")
   if ibMiss != "" { return 0 }
-  const nonNull = g >= 0
-    && globalReadRecovers(sidOfNode(f.memObj), f.memObj, ibFnIx)
+  if g >= 0 { loc = mapGlobalLet(b, f.memObj, g) }
+  if ibMiss != "" { return 0 }
   const r: Rhs = {
-    mcSym: g,
-    mcNonNull: nonNull,
-    mcLoc: loc,
-    mcRecv: f.memObj,
-    mcAt: ix,
+    hoOp: MAP_OP_CLEAR,
+    hoRecv: f.memObj,
+    hoArgs: [loc],
+    hoAt: ix,
+    hoHit: false,
   }
   irBNode(b, { efRhs: r }, -1, ibNoValue, ix)
   return 0
@@ -13495,14 +13486,7 @@ function scalarMapEq(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
   if rk == null { return irBMiss(ibMiss) }
   const o = if left { scalarMapEqOther(b, p.smOther, k) } else { o1 }
   if ibMiss != "" { return o }
-  const r: Rhs = {
-    mqSym: rk.mkSym,
-    mqNonNull: rk.mkNonNull,
-    mqLoc: rk.mkLoc,
-    mqKey: rk.mkKey,
-    mqOther: o,
-    mqAt: ix,
-  }
+  const r: Rhs = { mqLoc: rk.mkLoc, mqKey: rk.mkKey, mqOther: o, mqAt: ix }
   return irBLetTemp(b, r, ix, rep)
 }
 
@@ -17735,20 +17719,13 @@ function coalMapScalarJoin(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
       dv,
       ix,
       rep,
-      {
-        prSym: rcv.mkSym,
-        prNonNull: rcv.mkNonNull,
-        prKey: rcv.mkKey,
-        prForm: 7,
-      },
+      { prKey: rcv.mkKey, prForm: 7 },
       rcv.mkLoc,
       -1,
     )
   }
   for id in db { b.push(id) }
   const r: Rhs = {
-    mgSym: rcv.mkSym,
-    mgNonNull: rcv.mkNonNull,
     mgLoc: rcv.mkLoc,
     mgKey: rcv.mkKey,
     mgAt: ix,
@@ -17789,20 +17766,13 @@ function mapGetOrScalarBox(
       dv,
       ix,
       rep,
-      {
-        prSym: rcv.mkSym,
-        prNonNull: rcv.mkNonNull,
-        prKey: rcv.mkKey,
-        prForm: 8,
-      },
+      { prKey: rcv.mkKey, prForm: 8 },
       rcv.mkLoc,
       -1,
     )
   }
   for id in db { b.push(id) }
   const r: Rhs = {
-    mgSym: rcv.mkSym,
-    mgNonNull: rcv.mkNonNull,
     mgLoc: rcv.mkLoc,
     mgKey: rcv.mkKey,
     mgAt: ix,
@@ -18088,9 +18058,7 @@ function mapGetOrBoxDefaultMiss(def: i32, vr: i32, sh: i32): string {
 }
 
 // The rep of map read receiver `rcv`: its global's cell or its operand.
-function rcvMapRep(rcv: MapRecvKey): i32 {
-  return if rcv.mkSym >= 0 { irGlobalRepOf(ib, rcv.mkSym) } else { irBOpRep(rcv.mkLoc) }
-}
+function rcvMapRep(rcv: MapRecvKey): i32 { return irBOpRep(rcv.mkLoc) }
 
 // Why a null-free union map value read under `??` at `rep` is not the plain mv arm's read, or "":
 // the read is the slot's box and the default boxes into it as `emitMapValDefault` does, never
@@ -18314,20 +18282,13 @@ function mapGetOr(b: i32[], n: BinExpr, ix: i32, repIn: i32): Opnd {
       dv,
       ix,
       rep,
-      {
-        prSym: rcv.mkSym,
-        prNonNull: rcv.mkNonNull,
-        prKey: rcv.mkKey,
-        prForm: form,
-      },
+      { prKey: rcv.mkKey, prForm: form },
       rcv.mkLoc,
       if rep != repIn { mapReadStoredTy(ix) } else { -1 },
     )
   }
   for id in db { b.push(id) }
   const r: Rhs = {
-    mgSym: rcv.mkSym,
-    mgNonNull: rcv.mkNonNull,
     mgLoc: rcv.mkLoc,
     mgKey: rcv.mkKey,
     mgAt: ix,
@@ -18373,7 +18334,7 @@ function mapGetAt(
   if ka != "plain" && ka != "atom" { return irBMiss("map key " + ka) }
   const rk = mapRecvKeyOf(b, rd.idxArr, rd.idxIndex, "map get receiver")
   if rk == null { return irBMiss(ibMiss) }
-  const mr = if rk.mkSym >= 0 { irGlobalRepOf(ib, rk.mkSym) } else { irBOpRep(rk.mkLoc) }
+  const mr = irBOpRep(rk.mkLoc)
   const m = repNodeAt(mr)
   if !(m is RMap) { return irBMiss("map get receiver rep") }
   // A union-valued map's read is its value's box, the null-tagged box on a miss. One narrowed to a
@@ -18443,8 +18404,6 @@ function mapGetAt(
   const stTy = if plain || nt >= 0 || twTy >= 0 { -1 } else { mapGetStoredTy(ix, sh, rep, m.rmVal) }
   const conv = !plain && nt < 0 && twTy < 0 && stTy < 0
   const r: Rhs = {
-    mtSym: rk.mkSym,
-    mtNonNull: rk.mkNonNull,
     mtLoc: rk.mkLoc,
     mtKey: rk.mkKey,
     mtAt: ix,
@@ -18456,8 +18415,6 @@ function mapGetAt(
   }
   if narrowTo >= 0 {
     const wr: Rhs = {
-      mtSym: rk.mkSym,
-      mtNonNull: rk.mkNonNull,
       mtLoc: rk.mkLoc,
       mtKey: rk.mkKey,
       mtAt: ix,
@@ -18496,8 +18453,6 @@ function mapGetAt(
     && tagCrossTyNullable(ix) { mapTyScalarBoxKind(repTyOf(mr)) } else { -1 }
   if ownK >= 0 {
     const br: Rhs = {
-      mtSym: rk.mkSym,
-      mtNonNull: rk.mkNonNull,
       mtLoc: rk.mkLoc,
       mtKey: rk.mkKey,
       mtAt: ix,
@@ -18646,10 +18601,21 @@ function defaultSelfContained(b: i32[], at: i32, o: Opnd): boolean {
   return n is SLet && n.lDst == o.ov
 }
 
-// A map operation's receiver then key, as legacy reads them: map global `mkSym` (recovered for
-// `mkNonNull`), or where it is -1 receiver operand `mkLoc`; then key `mkKey`, which must not
+// Map global `g` read, with the recovery its read owes, into a temp: the receiver operand of a
+// map operation on a global.
+function mapGlobalLet(b: i32[], recvIx: i32, g: i32): Opnd {
+  const rep = irGlobalRepOf(ib, g)
+  const nn = globalReadRecovers(sidOfNode(recvIx), recvIx, ibFnIx)
+  const d = identDeclOf(recvIx)
+  const held = mapSlotHeldTy(scopeTyAt(d, -1), recvIx, ibFnIx, ibFnPos)
+  const own = heldTy(outTyOf(recvIx, rep))
+  const ty = if repNodeOfTy(own) == rep { own } else { held }
+  return irBLetTempTy(b, { ggSym: g, ggNonNull: nn, ggNn: -1 }, recvIx, rep, ty)
+}
+
+// A map operation's receiver then key, as legacy reads them: receiver operand `mkLoc`; then key `mkKey`, which must not
 // reassign the receiver. Null on a miss.
-type MapRecvKey = { mkSym: i32, mkNonNull: boolean, mkLoc: Opnd, mkKey: Opnd }
+type MapRecvKey = { mkLoc: Opnd, mkKey: Opnd }
 function mapRecvKeyOf(
   b: i32[],
   recvIx: i32,
@@ -18658,7 +18624,9 @@ function mapRecvKeyOf(
 ): MapRecvKey | null {
   const g = mapGlobalOf(recvIx)
   const recvAt = b.length
-  const loc0 = mapRecvLoc(b, recvIx, g, why)
+  let loc0 = mapRecvLoc(b, recvIx, g, why)
+  if ibMiss != "" { return null }
+  if g >= 0 { loc0 = mapGlobalLet(b, recvIx, g) }
   if ibMiss != "" { return null }
   const at = b.length
   const k = mapKeyAt(b, recvIx, keyIx)
@@ -18673,9 +18641,7 @@ function mapRecvKeyOf(
     return null
   }
   const loc = lead[0]
-  const nonNull = g >= 0
-    && globalReadRecovers(sidOfNode(recvIx), recvIx, ibFnIx)
-  return { mkSym: g, mkNonNull: nonNull, mkLoc: loc, mkKey: k }
+  return { mkLoc: loc, mkKey: k }
 }
 
 // Map key `keyIx` of receiver `recvIx` as legacy writes it: a value key at its key type, a key the
@@ -18712,8 +18678,8 @@ function mapKeyAt(b: i32[], recvIx: i32, keyIx: i32): Opnd {
 // none where `g` names the global, and miss `why` for any other receiver.
 function mapRecvLoc(b: i32[], recvIx: i32, g: i32, why: string): Opnd {
   const none: Opnd = oiOf(ibNoValue, 0)
+  if recvIx < 0 || g >= 0 && irGlobalRepOf(ib, g) < 0 { return irBMiss(why) }
   if g >= 0 { return none }
-  if recvIx < 0 { return irBMiss(why) }
   const at = b.length
   const o = irBExpr(b, recvIx)
   if ibMiss != "" { return o }
@@ -20673,7 +20639,7 @@ function exprAtPre(b: i32[], ix: i32, cell: boolean, pre: string): Opnd {
     // A result the elaboration stamped at another record than its checked type is laid out at
     // that record's row (`irBNoteRow`), which its field reads read.
     // A held map's `values()` copy is the list of the row its slot holds (`heldListTyOf`).
-    const hl = if rhs is RMapIter { heldListTyOf(ix, rep) } else { -1 }
+    const hl = if rhs is RMapHelperOp && rhs.hoOp >= MAP_OP_KEYS { heldListTyOf(ix, rep) } else { -1 }
     if hl >= 0 { return irBLetTempTy(b, rhs, ix, repNodeOfTy(hl), hl) }
     const st = elabNodeRepAt(ix, ibFnIx)
     const moved = st >= 0 && st != nodeTyAt(ix, ibFnIx)
@@ -24701,7 +24667,7 @@ function stmtNodeGo(b: i32[], ix: i32, sibs: i32[], pos: i32) {
     const rhs = callRhs(b, n, ix)
     if ibMiss != "" { return 0 }
     // A discarded slice or map delete is a value legacy evaluates and drops.
-    if rhs is RListSlice || rhs is RMapDelete {
+    if (rhs is RListSlice || rhs is RMapHelperOp && rhs.hoOp == MAP_OP_DELETE) {
       const sr = exprRepOf(ix)
       if sr < 0 { return skip("slice statement rep") }
       const v = irBLetTemp(b, rhs, ix, sr)

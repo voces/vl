@@ -34,7 +34,7 @@ Every INTERNAL rule now declines unless that path is under a tree its ratchet co
 **The residual gap.** A consumer project that has its own top-level `compiler/` directory
 and runs `vl check compiler/x.vl` **relative** from its own root still gets the
 `compiler/` rules, because a relative target is trusted by spelling. Closing that with the
-staged cwd would break `tests/vl/compiler_no_interpolation.test.vl`, which pins exactly
+staged cwd would break `tests/vl/prefer_interpolation_scope.test.vl`, which pins exactly
 that relative shape from a temp root, and the real fix is not a better path heuristic but
 the mechanism in [Repo-local rules](#repo-local-rules).
 
@@ -68,7 +68,6 @@ BEFORE column is `origin/master` at 9f11c9c9f; CORRECT SCOPE is what this change
 | `float-list-as-vector` | LANGUAGE | a 2–4-element `f64[]`/`f32[]` literal returned, passed to a parameter read only at fixed indexes, or bound to a local read that way (`hint`; sunpa item b) | n/a (new) | everywhere |
 | `shift-mask-is-logical-shift` | LANGUAGE | `(x >> k) & mask` where the mask makes it exactly `x >>> k` (`hint`; sunpa item b) | n/a (new) | everywhere |
 | `prefer-interpolation` | LANGUAGE (decided) | see below; `vl check --budget scripts/interp-budget-baseline.json` holds the repo's own debt | not under `compiler/` | everywhere except `compiler/` (unchanged) |
-| `compiler-no-interpolation` | INTERNAL | the seed must load with no host imports (CLAUDE.md "After editing compiler/*.vl") | `compiler/` only | `compiler/` only (unchanged) |
 | `std-comment-audience` | INTERNAL | `docs/internals/std-api-review.md` §4; no baseline, gated at zero by `lint-self.sh` | `std/` / `std:` only | `std/` / `std:` only (unchanged) |
 | `std-intrinsic-wrapper` | INTERNAL | `docs/internals/std-api-review.md` (intrinsics); a library std module calls no intrinsic but `__trap__`; no baseline, it landed at zero | n/a (new) | `std/` / `std:` library modules only |
 | `comment-block-too-long` | INTERNAL | `docs/internals/comment-style.md` rule 2; `scripts/comment-budget-baseline.json` (targets: `compiler`) | not `std/` — **fired on consumer files** | `compiler/` only |
@@ -256,8 +255,7 @@ on the rule module's source, then the relocation of the four walks and retiremen
 Python twins as separate PRs. Roughly a week for the mechanism, then a PR per rule family.
 Open questions for the owner: the file name (`vl.json` is a placeholder — no project file
 exists today), whether an editor runs repo-declared rules before the workspace is trusted,
-and whether `compiler-no-interpolation` moves too (it is a build requirement of the seed,
-so it may belong in the build rather than the lint).
+and whether an editor shows a rule's findings before the first build.
 
 **Recommendation: (c), built in two steps.** First the `vl.json` reader with (a)'s pack
 table as a stopgap, which retires the marker-file detection and the relative-path residual

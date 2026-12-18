@@ -5,7 +5,8 @@
 **Status:** planned.
 
 **Spec:** [T8.3](../../spec/functions.md#t8-3) (a function used at another function type behaves
-exactly as a hand-written wrapper would); no new rule.
+exactly as a hand-written wrapper would) and [T8.4](../../spec/functions.md#t8-4) (it keeps its
+identity through every conversion and move); no new rule.
 
 **Invariant.** No place stores a per-signature record of a function value: a value called at
 several signatures is stored at its class's one representation ([`fnrep`](../fnrep/README.md)),

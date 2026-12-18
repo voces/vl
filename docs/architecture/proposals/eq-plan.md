@@ -195,10 +195,12 @@ from it, `keyCanon(K)`, so equal keys have equal hash inputs:
 - **Float leaves:** a float leaf is first widened to its position's kind, then canonicalised (`-0`
   to `0`, every NaN to the one NaN; `compiler/ir_helper.vl:keyHashNumFnCode` for a member or field,
   `compiler/ir_helper.vl:keyHashBare` for a bare key, where an integer key hashes its own bits),
-  then read by its bits. This applies to key mode and the hash alike. A bare float key is also
-  stored canonical (`compiler/ir_helper.vl:keyCanonFnCode`, called by the append); a float inside
-  a composite key is compared canonical, and T7.3 has it stored canonical too, which the
-  append owes: a canonical copy of a new composite key that holds a float leaf.
+  then read by its bits. This applies to key mode and the hash alike. The hash folds those bits
+  high into low before `tag64` (`keyBitsTag`: `bits ^ bits >>> 32`, a bijection), the one place a
+  float's bits become a tag: a short mantissa leaves a tag's variation in its high bits only, and
+  the linear `h * 31 + leaf` combine of a record or list collapses it. Only the hash and the compare
+  canonicalise: the append stores a new key as given, at every leaf, so a stored key keeps its
+  first-inserted spelling (T7.3) and no key is copied on insertion or lookup.
 - **Key mode** of a pair's `$eq`: the same recursion as `==`, with float leaves read as above.
 - **Hash:** one `$hash` per key rep, reserved before its body so a recursive type self-calls. It
   combines `keyCanon(K)`'s inputs in order. A record is hashed over the fields of its declared

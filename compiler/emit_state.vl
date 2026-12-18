@@ -1429,10 +1429,6 @@ export let gHelpMapResize = -1 // (index, keysBack, live, count, size) -> index'
 // The i32-keyed resize: (index, keysBack, live, count) -> index'
 export let gHelpMapResizeInt = -1
 export let gHelpStrIndexOf = -1 // (s, sub) -> i32: the first index of sub in s, or -1
-// The two probes again, answering the slot's entry (0 a miss, else position + 1) for an op that
-// reads no slot: get, has and their kin, which then skip the index read at the site.
-export let gHelpMapEntry = -1    // `__map_probe__`'s operands -> entry
-export let gHelpMapEntryI32 = -1 // `__map_probe_i32__`'s operands -> entry
 // D1586 — the float remainder intrinsic: wasm has no `f64.rem` instruction, so `a % b`
 // over floats calls this once-per-module `fmod`, gated on `gNeedsF64Rem` (`scanPrintUse`
 // sets it; the f32 slice promotes in and demotes out, so one helper serves both widths).
@@ -1506,13 +1502,15 @@ export const HELP_MAP_RESIZE = 8
 export const HELP_MAP_RESYNC = 9
 export const HELP_MAP_PROBE_I32 = 10
 export const HELP_MAP_COMPACT = 13
-// A map row's delete helper `HELP_MAP_DELETE + <map row>` and clear helper `HELP_MAP_CLEAR +
-// <map row>`; map compaction rows stay below the first, delete rows below the second.
-export const HELP_MAP_DELETE = 262144
-export const HELP_MAP_CLEAR = 393216
-// The entry-answering probes (`gHelpMapEntry*`); map clear rows stay below them.
-export const HELP_MAP_ENTRY = 524285
-export const HELP_MAP_ENTRY_I32 = 524286
+// A map row's operation helper `HELP_MAP_OP + op * MAP_OP_ROWS + <map row>`, one band per
+// `MAP_OP_*`; map compaction rows stay below the bands, and the bands below the fixed kinds.
+export const HELP_MAP_OP = 262144
+export const MAP_OP_ROWS = 32768
+export const MAP_OP_DELETE = 0
+export const MAP_OP_CLEAR = 1
+export const MAP_OP_FIND = 2
+export const MAP_OP_KEYS = 3
+export const MAP_OP_VALS = 4
 // The union payload reader (`boxPayload`); map compaction rows stay below it.
 export const HELP_BOX_PAYLOAD = 524284
 // The union box builder (`boxNew`).
@@ -1546,9 +1544,9 @@ export let gMapGetShape: i32[] = []
 export let gMapGetMiss: i32[] = []
 export let gMapGetStrKey: boolean[] = []
 let gMapGetFn: i32[] = []
-// The map rows whose delete or clear helper a site asked for, each with its function index.
-let gMapDelRows: i32[] = []
-let gMapDelFn: i32[] = []
+// The map operation helpers a site asked for, by kind, each with its function index.
+let gMapOpKinds: i32[] = []
+let gMapOpFn: i32[] = []
 
 // Forgets the grow and get rows with the tail rows they index into.
 export function growRowsReset() {
@@ -1560,23 +1558,23 @@ export function growRowsReset() {
   gMapGetMiss = []
   gMapGetStrKey = []
   gMapGetFn = []
-  gMapDelRows = []
-  gMapDelFn = []
+  gMapOpKinds = []
+  gMapOpFn = []
   return 0
 }
 
-// The function index of map row `row`'s delete helper (`HELP_MAP_DELETE`) or clear helper
-// (`HELP_MAP_CLEAR`), `base` naming which, minted on first ask.
-export function helpMapDelFn(base: i32, row: i32): i32 {
-  const kind = base + row
+// The function index of map row `row`'s helper for operation `op` (a `MAP_OP_*`), minted on
+// first ask.
+export function helpMapOpFn(op: i32, row: i32): i32 {
+  const kind = HELP_MAP_OP + op * MAP_OP_ROWS + row
   let r = 0
-  while r < gMapDelRows.length {
-    if gMapDelRows[r] == kind { return gMapDelFn[r] }
+  while r < gMapOpKinds.length {
+    if gMapOpKinds[r] == kind { return gMapOpFn[r] }
     r = r + 1
   }
-  gMapDelRows.push(kind)
+  gMapOpKinds.push(kind)
   const fi = tailHelpPush(kind)
-  gMapDelFn.push(fi)
+  gMapOpFn.push(fi)
   return fi
 }
 
@@ -1692,16 +1690,6 @@ export function helpMapProbeFn(): i32 {
   if gHelpMapProbe < 0 { gHelpMapProbe = tailHelpPush(HELP_MAP_PROBE) }
   return gHelpMapProbe
 }
-export function helpMapEntryFn(): i32 {
-  if gHelpMapEntry < 0 { gHelpMapEntry = tailHelpPush(HELP_MAP_ENTRY) }
-  return gHelpMapEntry
-}
-export function helpMapEntryI32Fn(): i32 {
-  if gHelpMapEntryI32 < 0 {
-    gHelpMapEntryI32 = tailHelpPush(HELP_MAP_ENTRY_I32)
-  }
-  return gHelpMapEntryI32
-}
 export function helpMapResizeFn(): i32 {
   if gHelpMapResize < 0 { gHelpMapResize = tailHelpPush(HELP_MAP_RESIZE) }
   return gHelpMapResize
@@ -1780,6 +1768,10 @@ export let rvSrcSlot: i32[] = []
 export let rvTag: i32[] = []
 export let rvNul: i32[] = []
 export let rvViewTy: i32[] = []
+
+// `__view_root__`, which reads a view of any family as the list it views, for an identity
+// compare (-1 unreserved).
+export let gHelpViewRoot = -1
 
 // A wider `readonly` list delivered as a view (D16950): view type `npVt` reads row `npSrc` as row
 // `npDst`, each inner list as scalar pair `npLeaf`'s view, else pair `npInner`'s, `null` where
@@ -2334,11 +2326,8 @@ export const COALCALL_FRAME = 1270
 export const REBOX_FRAME = 1280
 export const OPTRECV_FRAME = 1290
 export const LISTGET_FRAME = 1300
-// The lazy-row codes of the map key-list and value-list builders (6 slots each), the
-// `.map`/`.filter` loop's i, n and j (3), and its source wrappers and destination backings
-// (1 each, keyed by their index in `mfSrcKinds` and `mfDstKinds`).
-export const MKEYS_FRAME = 1310
-export const MVALS_FRAME = 1320
+// The lazy-row codes of the `.map`/`.filter` loop's i, n and j (3), and its source wrappers and
+// destination backings (1 each, keyed by their index in `mfSrcKinds` and `mfDstKinds`).
 export const MF_FRAME = 1330
 export const MFSRC_FRAME = 1340
 export const MFDST_FRAME = 1350
