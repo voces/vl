@@ -69,7 +69,7 @@ interval says nothing of a middle path's exactness.
 tree's operator and join types: `numLitAdoptTails`,
 `radixLitAdoptTails` and `litTreeAdoptDst` leave the tails and operators of a tree it reads alone.
 The tree has the type `T` its position gives it: an integer destination, `as` or `as%` target or,
-for the `>>>` pick only, typed peer operand (its pair reads the root at `W`, below); `i64` at a number union; the T2.1 type of its widest path with no destination.
+for the `>>>` pick only, an operand peer (its pair reads the root at `W`, below); `i64` at a number union; the T2.1 type of its widest path with no destination.
 It computes once at the width `W`, the condition running once, and converts once at the root to
 `T`. `+`, `-`, `*`, `<<`, the bitwise operators and unary `-` and `~` wrap modulo the width, so a
 root the width holds is exact through them; `/`, `%`, `>>` and `>>>` read their operands' high
@@ -77,13 +77,15 @@ bits, so only their operands must be held too:
 - a decimal tree computes at the narrowest of `i32` and `i64`, no narrower than `T`'s integer
   carrier (`i32` at a float `T`), at which the root and every direct operand of `/`, `%`, `>>`
   and `>>>` hold their bounds and every shift count is below the width; past `i64` it is refused;
-- a decimal `>>>` acts at its straight-line width, never at `W`: `T`'s carrier at an integer `T`,
+- a decimal `>>>` over a join acts at its straight-line width, never at `W`: `T`'s carrier at an integer `T`,
   else its left operand's T2.1 width, picked at run time by the left value where the left's bounds
   straddle `i32` (E6.1), and at 64 bits where a count path reaches 32 (E6.2); its result extends
-  to `W`. A position imposing `i64` pins every `>>>` of the tree at 64 bits (`shruPin64`), and a
+  to `W`. A position imposing `i64` pins every `>>>` over a join at 64 bits (`shruPin64`), and a
   by-value pick never overrides a pin. The expected type `seedExpected` pushes down (an annotated
-  binding, return, argument, field, element or assignment, a nullable peeled) pins the tree it
-  reaches, and the tree's own check applies the pin; `cexPathsSettle` pins at a cast, an operand
+  binding, return, argument, field, element or assignment, at `i64` or a union whose integer
+  literal member is `i64`) pins the tree it reaches, and the tree's own check applies the pin; a
+  straight-line tree the pin reaches in an `if` or `match` arm is adopted at `i64` there
+  (`cexPathsArmsSettle`), as at the destination itself; `cexPathsSettle` pins at a cast, an operand
   peer and the peer arms of an `if` or `match` (`cexPathsArmsSettle`), descending the tree's
   joins. Where the tree's type is its own (an unannotated binding, return or element, or a type
   parameter inferred from it), `cexPathsWidth`'s by-value pick stands;
@@ -142,8 +144,9 @@ from the folded literal's text, so no second rounding happens in codegen.
   (the delivery's narrowing pair `i64`→`i32` at the root), `compiler/cex_paths.vl:cexPathsWidth`
   (its type with no destination), `compiler/check_expected.vl:seedExpected` (the
   `>>>` pin, `shruPin64`, at an expected `i64`), `compiler/cex_paths.vl:cexPathsSettle` (that pin at
-  a cast or an operand peer, and each decimal `>>>`'s by-value pick, `shruByValue`),
-  `compiler/cex_paths.vl:cexPathsArmsSettle` (the pin at a join's peer arms),
+  a cast or an operand peer), `compiler/cex_paths.vl:cexPathsWidth` (each decimal `>>>`'s by-value
+  pick, `shruByValue`), `compiler/cex_paths.vl:cexPathsArmsSettle` (the pin at a join's peer arms,
+  and an arm's pinned straight-line tree adopted at `i64`),
   `compiler/check_fit_rules.vl:cexZeroDivisorCheck` (a `/` or `%` by a constant zero divisor),
   `compiler/ir_inline.vl:immFold` (a kept tree's value at its width, over immediates),
   `compiler/check_fit_rules.vl:cexDeliver` (admission at a width),
@@ -304,7 +307,16 @@ width solve.
   operator's peer entry and those positions to call `cexPathsDeliver`, and for `cexPathsWidth` to
   type the root at its own T2.1 width.
 - A tree whose operand or root passes `i64` on some path has no computing width and is refused,
-  at an integer or a float destination alike.
+  at an integer or a float destination alike. The refusal is read at the root's delivery only: a
+  tree in an `if` or `match` arm at an `i64` destination is delivered to the arm's join, which
+  reads no value set, so it is admitted at its own width and wraps where the same tree as the
+  initializer is refused. The step is for the arm's delivery to the join to call
+  `cexPathsDeliver` at the destination the join banks.
+- Two producers decide a straight-line `>>>`'s width inside a tree over joins: the value set
+  (`cpApply`) shifts it at its left value's width, while its operand typing, which the emit
+  follows, shifts it at the width its peers give it, `W` beside a wide join. Admission then reads
+  a value the emit does not compute. The step is for the value set to evaluate a straight-line
+  `>>>` at the width its operand typing gives it, read from one record both consult.
 - Folds that still read a tree on their own path rather than through `litTreeValueAt`:
   `litTreeAdoptWrap` (`radixTreeExact` at 64 bits, wrapped by `cexWrapSigned`), the `as` arms in
   `check_operators.vl` that adopt a radix tree at `i64` under a 64-bit or wrap target,

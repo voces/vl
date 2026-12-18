@@ -32,8 +32,10 @@ import {
   cexCountBelow,
   cexFitsAt,
   cexMisfitMsg,
+  litTreeOps,
   shiftCountMsg,
 } from "./check_num_lits"
+import { litTreeAdoptDst } from "./check_num_adopt"
 import { parenPeelIx } from "./check_places"
 import { TY_F32, TY_F64, TY_I32, TY_I64, tyToStr } from "./check_types"
 import {
@@ -636,25 +638,31 @@ export function cexPathsRefuse(ix: i32): boolean {
   return true
 }
 
-// Fixes every `>>>` of the literal tree at `ix`, through its joins' value leaves, at 64 bits where
-// the type `t` its position imposes is `i64` (E9.1); any other `t` leaves each by-value pick.
+// Fixes every `>>>` over a join in the literal tree at `ix`, through its joins' value leaves, at 64
+// bits where the type `t` its position imposes is `i64` (E9.1); any other `t` leaves each pick.
 export function cexPathsSettle(ix: i32, t: i32) {
   const r = parenPeelIx(ix)
   if r < 0 || t != TY_I64 { return 0 }
   return cpMarkShru(r, false)
 }
 
-// Whether the operand at `ix` is a literal tree, whose type is the enclosing tree's own and so
-// imposes no width on its peer (E9.1).
-export function cexPathsIsLit(ix: i32): boolean {
-  const r = parenPeelIx(ix)
-  return r >= 0 && cexPathsOk(cexPathsAt(r, 0))
-}
-
 // Settles each `if` or `match` arm `arms[i]` (-1: none) at 64 bits where another arm's type
-// `tys[j]` is `i64` or `i64 | null`, its peer.
+// `tys[j]` is `i64` or `i64 | null`, its peer; an `i32` straight-line literal tree an `i64`
+// destination pinned (`shruPin64At`) is adopted at `i64`, and `tys[i]` updated.
 export function cexPathsArmsSettle(arms: i32[], tys: i32[]) {
   for a, i in arms {
+    const r = parenPeelIx(a)
+    if (
+      r >= 0
+      && i < tys.length
+      && tys[i] == TY_I32
+      && shruPin64At(r)
+      && litTreeOps(r) >= 1
+      && !cexPathsOverJoin(r)
+    ) {
+      const t = litTreeAdoptDst(a, TY_I64)
+      if t >= 0 { tys[i] = t }
+    }
     for u, j in tys {
       if j != i && u >= 0 && nonNullTy(u) == TY_I64 {
         cexPathsSettle(a, TY_I64)
@@ -863,15 +871,16 @@ export function cexPathsWidth(ix: i32, ty: i32): i32 {
   return if w < 0 { ty } else { w }
 }
 
-// Marks each `>>>` in the tree at `ix` whose left operand `i32` holds on some path to pick its
-// width by that value at run time, where `by` (no `i64` destination fixes it); clears it otherwise.
+// Marks each `>>>` over a join in the tree at `ix` whose left operand `i32` holds on some path to
+// pick its width by that value at run time, where `by` (no `i64` destination fixes it); clears it
+// otherwise. A straight-line `>>>` keeps the width its operand's typing gives it.
 function cpMarkShru(ix: i32, by: boolean) {
   if ix < 0 || ix >= P.nodes.length { return 0 }
   const e = nodeAt(ix)
   if e is Paren { return cpMarkShru(e.parInner, by) }
   if e is Unary { return cpMarkShru(e.unArg, by) }
   if e is BinExpr {
-    if e.binOp == ">>>" && !shruCarrier32At(ix) {
+    if e.binOp == ">>>" && !shruCarrier32At(ix) && cexPathsOverJoin(e.binLeft) {
       if !by { shruPin64Set(ix) }
       shruByValueSet(
         ix,

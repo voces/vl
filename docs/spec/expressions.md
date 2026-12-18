@@ -1045,7 +1045,9 @@ at: its own width ([types.md §T2.1](types.md#t2-1)), 32 bits where `i32` holds 
 only `i64` does, chosen by the value at run time where the paths differ, unless the tree has one.
 Where the tree's type is its own (an unannotated binding, an unannotated function's return, an
 element or field of a list or record whose type is inferred, or a type parameter inferred from
-it), its paths keep these widths. An `i64` destination, operand peer or peer arm of an `if` or `match`, `as i64`
+it), its paths keep these widths. An `i64` destination (or a union whose member an integer literal
+takes is `i64`, as `i64 | null` and `i64 | string` are and `i64 | i32` is not), operand peer or peer
+arm of an `if` or `match`, `as i64`
 ([E8.1](#e8-1)), a target's width under `as%` ([E8.4](#e8-4)), a radix tree a leaf wider than 32
 bits makes `i64`, and a radix left in a float context or at a union with both `i32` and `i64`
 members ([types.md §T2.3](types.md#t2-3)) shift every path at 64 bits, as does a count that
@@ -1057,6 +1059,7 @@ print((if c() { -1 } else { -4294967296 }) >>> 1) // prints 2147483647
 print(((if c() { -1 } else { 0 }) >>> 10) as i64) // prints 18014398509481983
 const m: i64 | i32 = (if c() { -1 } else { 0 }) >>> 1
 print(m) // prints 2147483647
+print((if c() { -1 } else { -2 }) >>> 64) // refused: shift count 64 is out of range for an i64 operand (0 to 63)
 ```
 
 A radix left at the same union takes one width whole:
@@ -1068,8 +1071,8 @@ print(n) // prints 9223372036854775807
 ```
 
 Reading a join per path fixes a meaning: it is one-way, since computing the join at its type first
-would change what `print(b)` prints above, and shifting at the widest arm's width what the `>>>`
-example prints.
+would change what `print(b)` prints above, and shifting at the widest arm's width what the first `>>>`
+example's first line prints.
 
 Integer division by a constant zero is refused. A float division by zero gives IEEE's
 Infinity or NaN.
@@ -1102,10 +1105,11 @@ A constant shift count is still bounded ([E6.2](#e6-2)).
 > Status: a tree over a loop's or labelled block's `break` join, or over a `??`, is not read per
 > path: it is computed at its type and wraps (D20013). A tree delivered into a number union whose
 > computing width is no member of it is refused (D20059), as is one listed beside a literal
-> (D20060); a tree whose value passes `i64` on some path is refused (D20040); a tree beside a
-> typed operand, under a compound assignment, as an index, a range bound or an optional's value,
-> or read through an unannotated binding, is refused where an `i32` reads it (D20058); a
-> straight-line `>>>` in an `if` arm beside `null` at an `i64 | null` shifts at 32 bits (D20066).
+> (D20060); a tree whose value passes `i64` on some path is refused (D20040), and admitted and
+> wrapped in an `if` or `match` arm (D20071); a tree beside a typed operand, under a compound
+> assignment, as an index, a range bound or an optional's value, or read through an unannotated binding, is refused where an `i32` reads it (D20058); a
+> straight-line `>>>` inside a tree over joins is admitted at its left value's width and computed at
+> the tree's (D20070).
 
 A `const` with no annotation is a constant, so each read computes at its own use type; an
 annotated `const` is one value of its annotation.

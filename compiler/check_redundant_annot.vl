@@ -207,19 +207,54 @@ function inlayHoleDeepIn(ty: i32, path: i32[]): boolean {
 }
 
 // Whether a literal at `ix` takes its type from a declared destination rather than its own parts:
-// any record literal, and a list literal with a `null`, record or list literal element or a literal
-// tree over a join whose `>>>` the annotation's `i64` pins.
-function literalTypedByAnnot(ix: i32) {
-  if nodeAt(ix) is ObjLit { return true }
+// any record literal, a list literal with a `null`, record or list literal element, and a tree
+// holding a `>>>` the annotation's `i64` pins (`shruPinnedIn`; `arm`: `ix` is one of a join's tails).
+function literalTypedByAnnot(ix: i32, arm: boolean) {
+  if nodeAt(ix) is ObjLit || shruPinnedIn(ix, arm) { return true }
   for e in arrayLitElemsOf(ix) {
-    if nodeAt(e) is NullLit
-      || nodeAt(e) is ObjLit
-      || nodeAt(e) is ArrayLit
-      || (shruPin64At(e) && cexPathsOverJoin(e)) {
+    if nodeAt(e) is NullLit || nodeAt(e) is ObjLit || nodeAt(e) is ArrayLit {
       return true
     }
   }
   return false
+}
+
+// Whether a `>>>` reachable from `ix` through operands, elements and fields is pinned at 64 bits
+// (`shruPin64At`) where it would otherwise shift at its own width: over a join, or anywhere in an
+// arm's straight-line tree (`arm`), which the pin adopts at `i64`.
+function shruPinnedIn(ix: i32, arm: boolean): boolean {
+  if ix < 0 || ix >= P.nodes.length { return false }
+  const e = nodeAt(ix)
+  if e is Paren { return shruPinnedIn(e.parInner, arm) }
+  if e is Unary { return shruPinnedIn(e.unArg, arm) }
+  if e is BinExpr {
+    if e.binOp == ">>>"
+      && (arm || cexPathsOverJoin(e.binLeft))
+      && shruPin64At(ix) {
+      return true
+    }
+    return shruPinnedIn(e.binLeft, arm) || shruPinnedIn(e.binRight, arm)
+  }
+  for x in arrayLitElemsOf(ix) {
+    if shruPinnedIn(x, false) { return true }
+  }
+  for x in objLitValuesOf(ix) {
+    if shruPinnedIn(x, false) { return true }
+  }
+  return false
+}
+
+// The field values of the record literal at `ix`, or none when it is not one.
+function objLitValuesOf(ix: i32): i32[] {
+  const out: i32[] = []
+  const nd = nodeAt(ix)
+  if nd is ObjLit {
+    for f in nd.objFields {
+      const fi = nodeAt(f)
+      if fi is FieldInit { out.push(fi.fiValue) }
+    }
+  }
+  return out
 }
 
 // Whether the value the initializer `ix` yields keeps its annotated type only through what the
@@ -230,7 +265,7 @@ function initTypedByAnnot(ix: i32): boolean {
   const leaves: i32[] = []
   castTailLeaves(ix, leaves)
   for lf in leaves {
-    if literalTypedByAnnot(lf) { return true }
+    if literalTypedByAnnot(lf, leaves.length > 1) { return true }
     const n = nodeAt(lf)
     const t = nodeTyOf(lf)
     if n is ArrayLit {
