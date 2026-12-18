@@ -23,6 +23,7 @@ import {
   BreakStmt,
   Call,
   CharLit,
+  CompoundAssign,
   ContinueStmt,
   ErrExpr,
   FieldDef,
@@ -46,6 +47,8 @@ import {
   P,
   Param,
   Paren,
+  PostIncr,
+  PreIncr,
   Program,
   RetStmt,
   SHAPE_FIELD,
@@ -78,6 +81,7 @@ import {
   patGenerated,
   patKw,
   patNames,
+  synAt,
   tokKind,
   tokLine,
   tokStart,
@@ -2100,6 +2104,7 @@ function exprRender(ix: i32, indent: i32, column: i32) {
   if n is NullLit { return literalSlice(ix, "null") }
   if n is BinExpr { return renderBinary(ix, n, indent, column) }
   if n is Unary { return unary(ix, n, indent, column) }
+  if n is ErrExpr && synAt(ix) != null { return synRender(ix, indent, column) }
   if n is IsExpr { return isExpr(ix, n, indent, column) }
   if n is AsExpr { return asExpr(ix, n, indent, column) }
   if n is Member { return memberAccess(ix, n, indent, column) }
@@ -2584,46 +2589,31 @@ function emitCondHead(
   return 0
 }
 
-// An assignment `=` node. A desugared compound `a += b` or prefix `++x`/`--x`
-// carries its surface operator on the node (`binCompound`: the binary operator of a
-// compound such as `+` or `>>>`, `++`/`--` for a prefix increment), so it reprints
-// directly — no source token scan.
+// An assignment `=` node; `a op= b` and the increments are faithful kinds (`synRender`).
 function renderAssign(_ix: i32, node: BinExpr, indent: i32, column: i32) {
-  const op = node.binCompound
-  // Prefix increment `++x` / `--x`: the surface op is the whole prefix.
-  if op == "++" || op == "--" {
-    return op + expr(node.binLeft, indent, column + 2)
-  }
   const left = expr(node.binLeft, indent, column)
-  // Compound assignment: emit `<left> <op>= <addend>` where the addend is the
-  // right operand of the desugared inner arithmetic node (`a + b` → `b`).
-  if op.length > 0 {
-    let addendIx = node.binRight
-    const r = nodeAt(node.binRight)
-    if r is BinExpr { addendIx = r.binRight }
-    return left
-      + " "
-      + op
-      + "= "
-      + expr(addendIx, indent, column + dispWidth(left) + op.length + 3)
-  }
   return left
     + " = "
     + expr(node.binRight, indent, column + dispWidth(left) + 3)
 }
 
-function unary(_ix: i32, node: Unary, indent: i32, column: i32) {
-  // Postfix `x++` / `x--`: the parser models it as `Unary("p+"/"p-", (x = x+1))`.
-  // Recover the target (the inner assignment's left) and the surface operator.
-  if node.unOp == "p+" || node.unOp == "p-" {
-    let pop = "++"
-    if node.unOp == "p-" { pop = "--" }
-    if node.unArg >= 0 {
-      const inner = nodeAt(node.unArg)
-      if inner is BinExpr { return expr(inner.binLeft, indent, column) + pop }
-    }
-    return expr(node.unArg, indent, column) + pop
+// A construct the parser kept as written: `a op= b`, `++a` or `a++`.
+function synRender(ix: i32, indent: i32, column: i32) {
+  const s = synAt(ix)
+  if s is CompoundAssign {
+    const left = expr(s.caTarget, indent, column)
+    return left
+      + " "
+      + s.caOp
+      + "= "
+      + expr(s.caValue, indent, column + dispWidth(left) + s.caOp.length + 3)
   }
+  if s is PreIncr { return s.preOp + expr(s.preTarget, indent, column + 2) }
+  if s is PostIncr { return expr(s.postTarget, indent, column) + s.postOp }
+  return ""
+}
+
+function unary(_ix: i32, node: Unary, indent: i32, column: i32) {
   // Postfix `x!`, the non-null assertion: tight against its operand.
   if node.unOp == "p!" { return expr(node.unArg, indent, column) + "!" }
   // Negated type guard `x !is T`: the parser desugars it to `!(x is T)` as a
@@ -2671,8 +2661,9 @@ function asExpr(_ix: i32, node: AsExpr, indent: i32, column: i32) {
       const g = nodeAt(o.unArg)
       if g is IsExpr { bare = g.isNeg == 0 }
     }
-  } else if o is BinExpr {
-    bare = o.binCompound == "++" || o.binCompound == "--"
+  } else if o is ErrExpr {
+    const syn = synAt(node.asObj)
+    bare = syn is PreIncr || syn is PostIncr
   }
   if bare {
     return expr(node.asObj, indent, column) + kw + demangleSpelling(node.asTy)

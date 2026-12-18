@@ -17,6 +17,7 @@
 import { TokKind, keywordKind, tplPartStrLex } from "./lexer"
 import { vcDgFind, vcDgLine } from "./tok_load"
 import { strListHas } from "./listutil"
+import { lowerSyntax } from "./lower_syntax"
 import {
   ARITH_CHAIN_MIN,
   AsMode,
@@ -85,7 +86,6 @@ import {
   mkCall,
   mkCallN,
   mkChar,
-  mkCompoundAssign,
   mkContinue,
   mkDeclNameTok,
   mkErr,
@@ -109,7 +109,6 @@ import {
   mkOptMember,
   mkParam,
   mkParen,
-  mkPreIncr,
   mkProgram,
   mkRecDupField,
   mkReturn,
@@ -143,6 +142,8 @@ import {
   shapeRowTy,
   stmtBraceNodes,
   stmtBraceTails,
+  synPush,
+  synRecs,
   tokCol,
   tokKind,
   tokLine,
@@ -2343,39 +2344,20 @@ function parsePostfix() {
       going = false
     }
   }
-  // Postfix `x++` / `x--` on a name or a place. The increment is `x = x ± 1`, but a postfix
-  // expression must yield the old value, so the assignment is wrapped in a postfix `Unary`
-  // (`"p+"`/`"p-"`): the emitter unwraps it to the plain assignment in statement position
-  // and recovers the pre-increment value in expression position.
+  // Postfix `x++` / `x--` on a name, or on a field or element place (a `?.` chain is refused
+  // later). Kept as written; `lowerSyntax` (`lowerPostIncr`) gives it its three children.
   const pk2 = peekKind()
   if pk2 == "PLUSPLUS" || pk2 == "MINUSMINUS" {
-    if node >= 0 && nodeAt(node) is Ident {
-      advance()
-      let pop = "+"
-      let pfop = "p+"
-      if pk2 == "MINUSMINUS" {
-        pop = "-"
-        pfop = "p-"
-      }
-      // The desugar's `1` literal has no source token (synthesized) → `-1`; the
-      // assignment/unary wrappers anchor at the postfix operand's start `p0`.
-      node = mkUnary(
-        pfop,
-        mkBinary("=", node, mkBinary(pop, node, mkNum("1", -1), p0), p0),
-        p0,
-      )
-    } else if (
+    if (
       node >= 0
-      && (nodeAt(node) is Member
+      && (nodeAt(node) is Ident
+        || nodeAt(node) is Member
         || nodeAt(node) is Index
         || nodeAt(node) is OptMember)
     ) {
-      // A field or element place is incremented as prefix `++` does, its place evaluated once,
-      // under the postfix wrapper that yields the old value; a `?.` chain is refused there.
       advance()
-      const incr = if pk2 == "MINUSMINUS" { "--" } else { "++" }
-      const pfop = if pk2 == "MINUSMINUS" { "p-" } else { "p+" }
-      node = mkUnary(pfop, mkPreIncr(incr, node, p0), p0)
+      const postOp = if pk2 == "MINUSMINUS" { "--" } else { "++" }
+      node = synPush({ postOp: postOp, postTarget: node, pos: p0 }, p0)
     } else {
       // Any other operand is no place: say so and consume the operator — left in the stream it
       // would silently re-parse as a prefix operator on whatever follows.
@@ -2494,15 +2476,13 @@ function parsePrefixed(): i32 {
     advance()
     return mkUnary("!", parsePrefixed(), p0)
   }
-  // Prefix `++x` / `--x` desugars to `x = x + 1` / `x = x - 1` (assignment-as-
-  // expression yields the new value - the prefix semantics exactly), tagged with
-  // the surface `++`/`--` so the printer reprints the prefix form (`mkPreIncr`).
+  // Prefix `++x` / `--x`, kept as written; `lowerSyntax` (`lowerPreIncr`) gives it two children.
   if k == "PLUSPLUS" || k == "MINUSMINUS" {
     advance()
     let incr = "++"
     if k == "MINUSMINUS" { incr = "--" }
     const itgt = parsePrefixed()
-    return mkPreIncr(incr, itgt, p0)
+    return synPush({ preOp: incr, preTarget: itgt, pos: p0 }, p0)
   }
   if k == "MINUS" {
     advance()
@@ -2774,12 +2754,14 @@ function parseBinary(left: i32, minPrec: i32, leftPos: i32) {
       const rightPos = peekTok().start // the right operand's leading token
       const right = parseBinary(parseUnary(), nextMin, rightPos)
       if isCompoundAssign(k) {
-        // `a op= b` desugars to `a = a op (b)`, tagged with the surface op so the
-        // printer reprints `a op= b` (see `mkCompoundAssign`).
-        acc = mkCompoundAssign(
-          opText.slice(0, opText.length - 1),
-          acc,
-          right,
+        // `a op= b`, kept as written; `lowerSyntax` (`lowerCompound`) gives it its inner binary.
+        acc = synPush(
+          {
+            caOp: opText.slice(0, opText.length - 1),
+            caTarget: acc,
+            caValue: right,
+            pos: leftPos,
+          },
           leftPos,
         )
       } else {
@@ -6247,8 +6229,8 @@ function skipModuleClause(what: string) {
   return 0
 }
 
-// The public entry point: parse a whole program, return the root node index.
-export function parseProgram() {
+// Parse a whole program in its written shape (`Parsed`): `vl fmt`'s entry. Returns the root.
+export function parseProgramFaithful() {
   // A fresh tree retires `driver.vl`'s parse bank: its row counts index the arena this
   // call is about to fill, and the entry's own re-parse is the case that would coincide.
   arenaEpochBump()
@@ -6348,4 +6330,12 @@ export function parseProgram() {
     hi = hi + 1
   }
   return mkProgram(stmts, p0)
+}
+
+// Parse a whole program and lower it: the entry every compile reads. Returns the root node index.
+export function parseProgram() {
+  const s0 = synRecs.length
+  const root = parseProgramFaithful()
+  lowerSyntax(s0)
+  return root
 }
