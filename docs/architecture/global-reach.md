@@ -17,7 +17,8 @@ exports. A reached statement reaches the top-level declarations a merged name it
 (`compiler/modid.vl:modReachKey`, the name through its `$m<id>`: that module's alone) plus the
 unmerged ones of its stem (std:fmt's `toString` hook), else each whose stem a name spells or an
 import alias renames. A member, getter or operator spelling goes by stem, and so does every read
-in a generic body (`rfOpenBody`), where the elaboration picks a target per instance in any module.
+under a generic or hole-typed function at any depth, lambdas included (`rfOpenBody`), where the
+elaboration picks a target per instance in any module.
 A read the binder resolved to a declaration that is neither a function nor top-level reaches none
 (`rfLocalRead`). The emitter's own reach (`dfeLiveSlots`) keys a name through the same two helpers
 (`rfIndexName`, `rfNameKeys`). A declaration reached only from a dead one is
