@@ -1060,6 +1060,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 ## Detail
 
 - [`r4-6`](r4-6.md): the plan for deciding storage before mono (R4-6), from the early census.
+- [`r4-7`](r4-7.md): the plan for delivering a function value at its place's decided storage, read after the decision (R4-7).
 - [`r4-4`](r4-4.md): the plan for keying an instance by signature, with storage in the class (R4-4).
 
 Planned level-2 topics (pages arrive when the matching docs/internals pages move here):
