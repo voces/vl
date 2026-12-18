@@ -342,7 +342,8 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
     while dn is FuncDecl && i < dn.fnParams.length {
       const pt = substTyDeep(nodeTyIxOf(dn.fnParams[i]), ekNames[k], ekTys[k])
       const pk = i32ToStr(k) + "|" + i32ToStr(i)
-      if earlyParamPlace(dn.fnParams[i], pt, pk, pty) {
+      if earlyParamPlace(dn.fnParams[i], pt, pk, pty)
+        || (feSetlessPk[pk] ?? false) {
         pkK[pk] = k
         pkI[pk] = i
       }
@@ -359,12 +360,12 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
     return 0
   }
   // A call through an id reaches a member's instance at the call's signature, so every instance of
-  // one declaration at one signature (`tyEq`, each parameter's solved type) holds each parameter
-  // as one class.
+  // one declaration at one signature (`tyEq`, each parameter's solved type) holds each
+  // function-holding parameter, at a set or naming none, as one class.
   const sigPk: {[string]: string[]} = Map()
   // Each place's signature-twin group, named by its first place.
   const twinOf: {[string]: string} = Map()
-  for pk, _pt in pty {
+  for pk, _k in pkK {
     const kk = pkK[pk] ?? -1
     const dk = i32ToStr(ekDecl[kk]) + "|" + i32ToStr(pkI[pk] ?? -1)
     const seen = sigPk[dk] ?? []
@@ -430,9 +431,18 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
     feFrameDecl = -1
     cj = cj + 2
   }
-  // A set-less parameter no listed call writes may be written where the decision cannot see.
+  // A place is reached where a call writes it or a signature twin of it (`earlySameSig`): an
+  // instance no call reaches takes its twin's reach, never its class's.
+  const twinWritten: {[string]: boolean} = Map()
+  for pk, _k in pkK {
+    if (written[pk] ?? false) || (feWrittenP[earlyP(pk)] ?? false) {
+      twinWritten[twinOf[pk] ?? pk] = true
+    }
+  }
+  // A set-less parameter no listed call writes, nor a twin's, may be written where the decision
+  // cannot see.
   for pk, _on in feSetlessPk {
-    if !(written[pk] ?? false) && !(feWrittenP[earlyP(pk)] ?? false) {
+    if !(twinWritten[twinOf[pk] ?? pk] ?? false) {
       feWhy.push("fnrep early external unreached")
       earlyExtAt(earlyP(pk), "unreached")
     }
@@ -456,14 +466,6 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
       feExtWhyRoot[pcFind(fePc, e)] = feExtWhy[e] ?? ""
     }
   }
-  // A place is reached where a call writes it or a signature twin of it (`earlySameSig`): an
-  // instance no call reaches takes its twin's reach, never its class's.
-  const twinWritten: {[string]: boolean} = Map()
-  for pk, _pt in pty {
-    if (written[pk] ?? false) || (feWrittenP[earlyP(pk)] ?? false) {
-      twinWritten[twinOf[pk] ?? pk] = true
-    }
-  }
   for pk, pt in pty {
     const c = earlyClassFor(earlyP(pk), pt)
     feClassOfPk[pk] = c
@@ -484,13 +486,19 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
       clsExtWhy(c, "slot-unwritten")
     }
   }
-  // A declared function or lambda moved into a set-less place is a member only where its class's
-  // union names it; else the class is external.
+  // A declared function or lambda moved into a set-less place is a member of its union's one
+  // class; where the union has no class or several, the class is external.
   for e in feNoSetIn {
     const r = pcFind(fePc, e.p)
+    const cs = feRootCls[r] ?? []
     let has = false
-    for c in feRootCls[r] ?? [] {
+    for c in cs {
       if i32ListHas(clsMembers(c), e.m) { has = true }
+    }
+    if !has && cs.length == 1 {
+      clsMembers(cs[0]).push(e.m)
+      if declCaptures(e.m) { feClsCaps[cs[0]] = true }
+      has = true
     }
     if !has {
       feWhy.push("fnrep early external setless-member")
