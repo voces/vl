@@ -59,6 +59,7 @@ import {
   ShapeForm,
   Spread,
   StrLit,
+  TemplateLit,
   TypeDecl,
   TypeRef,
   Unary,
@@ -2438,13 +2439,7 @@ function flattenChain(
 ) {
   const n = nodeAt(ix)
   if n is BinExpr {
-    // A TEMPLATE root is not a chain link even when its `+` matches the
-    // precedence: flattening through it would print the desugared concatenation
-    // (`"a" + $tpl$render(x)`) in place of the template the author wrote. It
-    // falls through to `expr` → `renderBinary`, which slices the source.
-    const isChain = n.binOp != "="
-      && n.binTpl != 1
-      && binPrecOf(n.binOp) == prec
+    const isChain = n.binOp != "=" && binPrecOf(n.binOp) == prec
     if isChain {
       flattenChain(n.binLeft, leading, prec, indent, column, ops, txt)
       // An identity compare is an `==`/`!=` the author spelled with a third `=`.
@@ -2489,14 +2484,6 @@ function binaryChain(ix: i32, node: BinExpr, indent: i32, column: i32) {
 }
 
 function renderBinary(ix: i32, node: BinExpr, indent: i32, column: i32) {
-  // A template literal's concatenation reprints as the template the author wrote — its own
-  // source bytes, verbatim, as a string literal does. The parser gave the root `+` the
-  // template's whole span for this. The rule is the string literal's: the bytes between the
-  // delimiters are data, and a multiline template's newlines and indentation are content.
-  if node.binTpl == 1 {
-    const raw = sliceNode(ix)
-    if raw.length > 0 { return raw }
-  }
   if node.binOp == "=" { return renderAssign(ix, node, indent, column) }
   // A comment after an operator has no printer in the chain, so the expression keeps its
   // source text, as an object literal's gaps do (D3514).
@@ -2505,11 +2492,11 @@ function renderBinary(ix: i32, node: BinExpr, indent: i32, column: i32) {
 }
 
 // Whether a pending comment starts between an operand and the next one, anywhere along the
-// operator chain rooted at `ix` (template and assignment nodes print themselves).
+// operator chain rooted at `ix` (assignment nodes print themselves).
 function commentInOperatorGaps(ix: i32) {
   const n = nodeAt(ix)
   if n is BinExpr {
-    if n.binTpl == 1 || n.binOp == "=" { return false }
+    if n.binOp == "=" { return false }
     if commentInCharSpan(nodeEndOf(n.binLeft), nodePos(n.binRight)) {
       return true
     }
@@ -2610,6 +2597,9 @@ function synRender(ix: i32, indent: i32, column: i32) {
   }
   if s is PreIncr { return s.preOp + expr(s.preTarget, indent, column + 2) }
   if s is PostIncr { return expr(s.postTarget, indent, column) + s.postOp }
+  // A template reprints its own source bytes, as a string literal does: the bytes between the
+  // delimiters are data, and a multiline template's newlines and indentation are content.
+  if s is TemplateLit { return sliceNode(ix) }
   return ""
 }
 

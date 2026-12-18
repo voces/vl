@@ -42,7 +42,6 @@ import {
   SHAPE_REFUSE,
   SHAPE_TEST,
   SHAPE_WALK,
-  TPL_RENDER_LOCAL,
   TS_APP,
   TS_ARR,
   TS_ERR,
@@ -75,7 +74,6 @@ import {
   getDeclName,
   i32ToStr,
   isBinOpFuncName,
-  markArithRegion,
   markArithRuns,
   mkArrayLit,
   mkAsExpr,
@@ -83,7 +81,6 @@ import {
   mkBlock,
   mkBool,
   mkBreakVal,
-  mkCall,
   mkCallN,
   mkChar,
   mkContinue,
@@ -115,9 +112,7 @@ import {
   mkShapeForm,
   mkSpread,
   mkStr,
-  mkTplConcat,
   mkTplHole,
-  mkTplRender,
   mkTypeDecl,
   mkTypeRef,
   mkUnary,
@@ -144,6 +139,7 @@ import {
   stmtBraceTails,
   synPush,
   synRecs,
+  synSlot,
   tokCol,
   tokKind,
   tokLine,
@@ -1804,10 +1800,9 @@ function parsePrimary() {
   return mkErr("expr", P.pos, p0)
 }
 
-// An interpolated literal, desugared here into the string concatenation it means: both
-// `` `v=\{x} ok` `` and `"v=\{x} ok"` become `"v=" + <render>(x) + " ok"`, and nothing below
-// asks which delimiter opened it. The desugar is here rather than a `TemplateLit` node kind
-// because `nodeTyIx` is sized at `checkProgram` entry, so a later-minted node reads -1 (D969).
+// An interpolated literal, kept as written (`TemplateLit`); `lowerSyntax` (`lowerTemplate`)
+// gives it the string concatenation it means, `"v=" + <render>(x) + " ok"` for both delimiters.
+// Each slot is reserved where that concatenation's node would be minted, so `nodeToks` holds.
 function parseTemplate(p0: i32) {
   const t0 = advance()
   // No hole: one `TEMPLATE` token, and the string literal it becomes keeps the
@@ -1819,7 +1814,11 @@ function parseTemplate(p0: i32) {
   // leading one, which stays so the result is a `string` concatenation and the root is
   // always a `+` to mark.
   const ops: i32[] = []
-  ops.push(mkStr(tplPartStrLex(t0.text), -1))
+  const lexes: string[] = []
+  const args: i32[] = []
+  ops.push(synSlot(-1))
+  lexes.push(tplPartStrLex(t0.text))
+  args.push(-1)
   let going = true
   while going {
     const holePos = peekTok().start
@@ -1837,11 +1836,10 @@ function parseTemplate(p0: i32) {
       hole = parseExpr()
     }
     mkTplHole(hole)
-    const args: i32[] = []
+    synSlot(holePos)
+    ops.push(synSlot(holePos))
+    lexes.push("")
     args.push(hole)
-    const render = mkIdent(TPL_RENDER_LOCAL, holePos)
-    mkTplRender(render)
-    ops.push(mkCall(render, args, holePos))
     // The hole's expression must end at the closing `}` — the lexer only mints a `MID` or
     // `TAIL` there. Anything else is leftover input; skip to the next delimiter so one bad
     // hole does not swallow the rest of the file.
@@ -1865,25 +1863,18 @@ function parseTemplate(p0: i32) {
     } else {
       const part = advance()
       const lex = tplPartStrLex(part.text)
-      if lex != "\"\"" { ops.push(mkStr(lex, -1)) }
+      if lex != "\"\"" {
+        ops.push(synSlot(-1))
+        lexes.push(lex)
+        args.push(-1)
+      }
       if part.kind == "TEMPLATE_TAIL" { going = false }
     }
   }
 
-  // Folded after the closing token is consumed, so every `+` anchors at it and
+  // Its `+` slots come after the closing token is consumed, so every `+` anchors at it and
   // the root's `[pos, nodeEndOf)` is the template's own source span.
-  let acc = ops[0]
-  let i = 1
-  while i < ops.length {
-    if i == ops.length - 1 {
-      acc = mkTplConcat(acc, ops[i], p0)
-    } else {
-      acc = mkBinary("+", acc, ops[i], p0)
-    }
-    i = i + 1
-  }
-  if ops.length > ARITH_CHAIN_MIN { markArithRegion(acc) }
-  return acc
+  return synPush({ tplOps: ops, tplLex: lexes, tplArgs: args, pos: p0 }, p0)
 }
 
 // The per-argument names of the argument list `parseArgs` last completed ("" for
@@ -6335,7 +6326,8 @@ export function parseProgramFaithful() {
 // Parse a whole program and lower it: the entry every compile reads. Returns the root node index.
 export function parseProgram() {
   const s0 = synRecs.length
+  const n0 = P.nodes.length
   const root = parseProgramFaithful()
-  lowerSyntax(s0)
+  lowerSyntax(s0, n0)
   return root
 }

@@ -268,7 +268,15 @@ export type CompoundAssign = {
 } // a op= b
 export type PreIncr = { preOp: string, preTarget: i32, pos: i32 } // ++a, --a
 export type PostIncr = { postOp: string, postTarget: i32, pos: i32 } // a++, a--
-export type Syn = CompoundAssign | PreIncr | PostIncr
+// A template with holes: op `i` is a text part (`tplArgs[i] < 0`, lexeme `tplLex[i]`) or a
+// hole's render call; `tplOps[i]` is its slot, a call's renderer `Ident` the slot before.
+export type TemplateLit = {
+  tplOps: i32[],
+  tplLex: string[],
+  tplArgs: i32[],
+  pos: i32,
+}
+export type Syn = CompoundAssign | PreIncr | PostIncr | TemplateLit
 
 // The unified node type. Declared after its members, since a union alias cannot
 // forward-reference. Discriminated with `is`.
@@ -633,6 +641,7 @@ export function synPush(s: Syn, pos: i32): i32 {
 export function synReserveOf(s: Syn): i32 {
   if s is CompoundAssign { return 1 }
   if s is PreIncr { return 2 }
+  if s is TemplateLit { return s.tplOps.length - 2 }
   return 3
 }
 
@@ -640,6 +649,28 @@ export function synReserveOf(s: Syn): i32 {
 export function synIsSlot(ix: i32): boolean {
   const n = P.nodes[ix]
   if n is ErrExpr { return n.errWhat == SYN_SLOT }
+  return false
+}
+
+// Push one placeholder slot that a lowering fills, anchored at `pos`; returns it.
+export function synSlot(pos: i32): i32 {
+  return addNode({ errWhat: SYN_SLOT, errAt: -1, pos: pos })
+}
+
+// The anchor a placeholder slot was reserved with, which its lowered record keeps.
+export function synSlotPos(ix: i32): i32 {
+  const n = P.nodes[ix]
+  if n is ErrExpr { return n.pos }
+  return -1
+}
+
+// Whether any slot from `n0` still holds a placeholder.
+export function synLeftFrom(n0: i32): boolean {
+  let j = n0
+  while j < P.nodes.length {
+    if synIsSlot(j) { return true }
+    j = j + 1
+  }
   return false
 }
 
@@ -677,6 +708,10 @@ function synKids(n: ErrExpr): i32[] {
     out.push(s.preTarget)
   } else if s is PostIncr {
     out.push(s.postTarget)
+  } else if s is TemplateLit {
+    for a in s.tplArgs {
+      if a >= 0 { out.push(a) }
+    }
   }
   return out
 }
@@ -2294,6 +2329,11 @@ export function tplRenderNamesSet(toStr: string, into: string) {
 // The root `+` of a template literal's concatenation — `mkBinary` plus the
 // faithful-surface marker the printer reads (see `BinExpr.binTpl`).
 export function mkTplConcat(left: i32, right: i32, pos: i32) {
+  return addNode(tplConcatRecord(left, right, pos))
+}
+
+// A template's root `+`: the concatenation marked as the template the author wrote.
+export function tplConcatRecord(left: i32, right: i32, pos: i32): Node {
   const n: Node = {
     binOp: "+",
     binLeft: left,
@@ -2304,7 +2344,7 @@ export function mkTplConcat(left: i32, right: i32, pos: i32) {
     binRegion: 0,
     binIdent: 0,
   }
-  return addNode(n)
+  return n
 }
 
 // Parallel to `P.nodes`, grown lazily, bounds-checked on read — `nodeToks`' contract. `1`
