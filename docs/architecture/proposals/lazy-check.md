@@ -182,57 +182,43 @@ never released keeps its callee pruned, and reading a pruned body is a loud inte
 
 ## The live view
 
-**Status:** S1 built. A demand registry for the passes before the last re-check (S2) is not
-built (coordinator ruling, 2026-12-18: its measured ceiling, below, does not pay for it).
-`liveNodeNext` is called directly by every elaboration pass that scans the arena (`emit_elab.vl`,
-`elab_reads.vl`, `elab_stub.vl`), by `anyLitUnionUsed` and by `fvaMakerCallRows`, and `elabRun`
-sizes `elabGenTy` over the whole arena.
+**Status:** built for the passes after the last re-check. The passes before it are eager or
+re-run (Chosen limits). `liveNodeNext` is called directly by every elaboration pass that scans the
+arena (`emit_elab.vl`, `elab_reads.vl`, `elab_stub.vl`), by `anyLitUnionUsed` and by
+`fvaMakerCallRows`, and `elabRun` sizes `elabGenTy` over the whole arena.
 
 **Family.** A pass that walks the arena, or every statement, costs every loaded line whether or
-not anything demands it. `import { PI } from "std:math"` costs 80.2M fuel to check against 1.8M
-without the import, and almost none of it is demanded code.
+not anything demands it, and almost none of a std importer's loaded lines are demanded code.
 
-**Mechanism.** The live view: the live iterator (`liveKidsPush`, `liveNodeNext` in
-`compiler/symbols.vl`) walks only nodes outside pruned bodies, and a pass that runs after the last
-re-check (`checkProgramAgain`, `checkProgramResumed`) and the drop reads only bodies the check
-demanded, so it walks the live view. A demand after pass 2 is an internal error: the driver calls
-`liveFreeze` before `elabPrepare` and reports the demand. A pass that runs before the last
-re-check is either eager (below) or, like the place sets, reads no pruned body and is re-run.
+**Mechanism.** The live view: the live iterator (`liveNodeNext` in `compiler/symbols.vl`) walks
+only nodes outside pruned bodies, and a pass that runs after the last re-check
+(`checkProgramAgain`, `checkProgramResumed`) and the drop reads only bodies the check demanded, so
+it walks the live view. A demand after pass 2 is an internal error: the driver calls `liveFreeze`
+before `elabPrepare` and reports the demand. A pass that runs before the last re-check is either
+eager or, like the place sets, reads no pruned body and is re-run.
 
-**Invariant.** Every per-body fact a pass derives exists for a body exactly when the check reads
-that body.
+**Invariant.** Every per-body fact a pass after the last re-check derives exists for a body exactly
+when the check reads that body.
 
 **Chosen limits: eager passes.**
+- No demand registry runs the passes before the last re-check per demanded body: its ceiling is a
+  few percent of a typical `std:io` build, less than it costs ([perf notes
+  §15](../../internals/arch-perf-2026-12.md)).
 - The binder's site references are written for every body: the demand and its writer closure
   (`lazyWritersBuild`) read them inside pruned bodies. Only its per-body type work is lazy.
 - `modRewriteAll` runs before the mask exists (the reach reads what it produces); its cost goes
   with not loading a module (Open questions).
-- `lowerResolved` and `shapeDeclsDetach` mint nodes and run before any table is sized; a
-  registry entry may not mint, so lowering stays eager.
+- `lowerResolved` and `shapeDeclsDetach` mint nodes and run before any table is sized, so
+  lowering stays eager.
 - Pass 2 runs again at each re-check, each with its own drain, so a pass that runs between re-checks
-  (`fnTagDecide`, the A20 return walk, whose `defaultInferredRet` settles types) joins only once it
-  keeps nothing across a re-check. The place sets (`check_place_sig.vl:psBuild`) have joined: each
-  build starts empty and reads no pruned body (a pruned function reached by a call edge is opaque,
-  as at a module boundary). The mask only shrinks, and only while a pass runs (its walk or its
-  drain); the set pins only grow, and `judge` runs again after every re-check, so a pin built
-  before a demand is widened by the next round.
+  (`fnTagDecide`, the A20 return walk, whose `defaultInferredRet` settles types) reads pruned
+  bodies unless it keeps nothing across a re-check. The place sets (`check_place_sig.vl:psBuild`)
+  keep nothing: each build starts empty and reads no pruned body (a pruned function reached by a
+  call edge is opaque, as at a module boundary). The mask only shrinks, and only while a pass runs
+  (its walk or its drain); the set pins only grow, and `judge` runs again after every re-check, so
+  a pin built before a demand is widened by the next round.
 
-**Steps.** S1: the passes after the last re-check (every elaboration scan, `anyLitUnionUsed`,
-the function-value maker rows) walk the live view; the lint is unchanged. Each step reports the
-`PI` probe, a `std:io` batch and the L2 self-compile fuel; the capability probes do not move.
-
-**Measured.** Build fuel, the place sets joining and then the mask made dense:
-
-| program | before | place sets | dense mask |
-|---|---|---|---|
-| `import { PI } from "std:math"` | 74.21M | 68.59M | 66.72M |
-| one `std:io` read (`io1`) | 207.91M | 207.91M | 204.41M |
-| the 45-line `std:io` + `std:fmt` program | | | 387.5M |
-
-On the 45-line program the build is emit 46%, the demanded check 22%, `elabPrepare` 11%, parse
-and rewrite 4%, the starting set 1.7%. `lazyPass` over the passes still eager (S2) is 3.5 to 5% of
-that build, and not loading a module (Open questions) 0 to 2%, since a typical program reaches
-`std:fmt` and `std:io` reaches `std:buffer`. The rest is demanded code, which is
+What remains of a typical std importer's build is demanded code, which is
 [`std-syntax-cache`](std-syntax-cache.md)'s and [`std-body-reuse`](std-body-reuse.md)'s.
 
 ## Open questions
