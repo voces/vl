@@ -239,8 +239,8 @@ export type UnionDecl = {
   pos: i32,
   udNew: i32,
 } // type N = A | B
-// `isNeg` is 1 for a surface `x !is T` (desugared to `!(x is T)`); the printer reads it, and the
-// wrapping `Unary "!"` carries the negation. `isFit` is -1, or the content check the checker
+// `isNeg` is 1 for a surface `x !is T` (lowered to `!(x is T)`, `NegIs`); the wrapping
+// `Unary "!"` carries the negation. `isFit` is -1, or the content check the checker
 // minted for a map tested against a narrower map (D2701): a value block whose first statement
 // binds `isObj`, so it is the node's one child.
 export type IsExpr = {
@@ -277,7 +277,15 @@ export type TemplateLit = {
   tplArgs: i32[],
   pos: i32,
 }
-export type Syn = CompoundAssign | PreIncr | PostIncr | TemplateLit
+// `x !is T`: `niIs` is the slot its guard fills, `niTy` the check type's name.
+export type NegIs = { niObj: i32, niIs: i32, niTy: string, pos: i32 }
+export type IdentEq = { ieOp: string, ieLeft: i32, ieRight: i32, pos: i32 } // a === b, a !== b
+export type Syn = CompoundAssign
+  | PreIncr
+  | PostIncr
+  | TemplateLit
+  | NegIs
+  | IdentEq
 
 // The unified node type. Declared after its members, since a union alias cannot
 // forward-reference. Discriminated with `is`.
@@ -664,6 +672,9 @@ export function synReserveOf(s: Syn): i32 {
     TemplateLit => {
       return s.tplOps.length - 2
     }
+    NegIs | IdentEq => {
+      return 0
+    }
   }
 }
 
@@ -734,6 +745,11 @@ function synKids(n: ErrExpr): i32[] {
     for a in s.tplArgs {
       if a >= 0 { out.push(a) }
     }
+  } else if s is NegIs {
+    out.push(s.niObj)
+  } else if s is IdentEq {
+    out.push(s.ieLeft)
+    out.push(s.ieRight)
   }
   return out
 }
@@ -2298,16 +2314,30 @@ export function mkBinary(op: string, left: i32, right: i32, pos: i32) {
 
 // The record `mkBinary` pushes; `lowerSyntax` writes it into a reserved slot.
 export function binRecord(op: string, left: i32, right: i32, pos: i32): Node {
-  const ident = op == "===" || op == "!=="
+  return binMarked(op, left, right, pos, 0)
+}
+
+// An identity compare `==`/`!=` (`op`), marked `binIdent`, which `a === b` lowers to.
+export function identRecord(op: string, left: i32, right: i32, pos: i32): Node {
+  return binMarked(op, left, right, pos, 1)
+}
+
+function binMarked(
+  op: string,
+  left: i32,
+  right: i32,
+  pos: i32,
+  ident: i32,
+): Node {
   const n: Node = {
-    binOp: if ident { op.slice(0, 2) } else { op },
+    binOp: op,
     binLeft: left,
     binRight: right,
     pos: pos,
     binCompound: "",
     binTpl: 0,
     binRegion: 0,
-    binIdent: if ident { 1 } else { 0 },
+    binIdent: ident,
   }
   return n
 }
@@ -4339,18 +4369,13 @@ export function mkIsExpr(obj: i32, variant: string, pos: i32) {
   return addNode(n)
 }
 
-// A negated type guard `x !is T`, desugared to `!(x is T)` (a `Unary "!"` over
-// this node) for typecheck/emit's narrowing, but flagged `isNeg` so the printer
-// reprints the surface `!is` instead of `!(… is …)`.
+// The guard of a negated type test `x !is T`, under a `Unary "!"`, flagged `isNeg`.
+export function isNegRecord(obj: i32, variant: string, pos: i32): Node {
+  return { isObj: obj, isVariant: variant, pos: pos, isNeg: 1, isFit: -1 }
+}
+
 export function mkIsExprNeg(obj: i32, variant: string, pos: i32) {
-  const n: Node = {
-    isObj: obj,
-    isVariant: variant,
-    pos: pos,
-    isNeg: 1,
-    isFit: -1,
-  }
-  return addNode(n)
+  return addNode(isNegRecord(obj, variant, pos))
 }
 
 // `x as T` — an explicit numeric cast (B2). `ty` is the target type name string.

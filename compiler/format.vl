@@ -32,6 +32,7 @@ import {
   ForRange,
   FuncDecl,
   Ident,
+  IdentEq,
   IfStmt,
   ImportDecl,
   Index,
@@ -40,6 +41,7 @@ import {
   LoopVar,
   MatchExpr,
   Member,
+  NegIs,
   NullLit,
   NumLit,
   ObjLit,
@@ -94,6 +96,7 @@ import { TokKind } from "./lexer"
 // back in its source spelling, not the name it declares under.
 import {
   binPrecOf,
+  binViewOf,
   branchIsSimple,
   calleePrimary,
   codeColumnBefore,
@@ -2437,16 +2440,11 @@ function flattenChain(
   ops: string[],
   txt: string[],
 ) {
-  const n = nodeAt(ix)
-  if n is BinExpr {
-    const isChain = n.binOp != "=" && binPrecOf(n.binOp) == prec
-    if isChain {
-      flattenChain(n.binLeft, leading, prec, indent, column, ops, txt)
-      // An identity compare is an `==`/`!=` the author spelled with a third `=`.
-      const opText = if n.binIdent != 0 { n.binOp + "=" } else { n.binOp }
-      flattenChain(n.binRight, opText, prec, indent, column, ops, txt)
-      return 0
-    }
+  const v = binViewOf(ix)
+  if v != null && binPrecOf(v.bvOp) == prec {
+    flattenChain(v.bvLeft, leading, prec, indent, column, ops, txt)
+    flattenChain(v.bvRight, v.bvOp, prec, indent, column, ops, txt)
+    return 0
   }
   const r = expr(ix, indent, column)
   const wrapped = parenForChain(ix, r, prec)
@@ -2455,8 +2453,8 @@ function flattenChain(
   return 0
 }
 
-function binaryChain(ix: i32, node: BinExpr, indent: i32, column: i32) {
-  const prec = binPrecOf(node.binOp)
+function binaryChain(ix: i32, op: string, indent: i32, column: i32) {
+  const prec = binPrecOf(op)
   const ops: string[] = []
   const txt: string[] = []
   flattenChain(ix, "", prec, indent, column, ops, txt)
@@ -2485,24 +2483,23 @@ function binaryChain(ix: i32, node: BinExpr, indent: i32, column: i32) {
 
 function renderBinary(ix: i32, node: BinExpr, indent: i32, column: i32) {
   if node.binOp == "=" { return renderAssign(ix, node, indent, column) }
-  // A comment after an operator has no printer in the chain, so the expression keeps its
-  // source text, as an object literal's gaps do (D3514).
+  return writtenBinary(ix, node.binOp, indent, column)
+}
+
+// A binary operator as written, `op` its spelling. A comment after an operator has no printer
+// in the chain, so the expression keeps its source text, as an object literal's gaps do (D3514).
+function writtenBinary(ix: i32, op: string, indent: i32, column: i32) {
   if commentInOperatorGaps(ix) { return sliceFallback(ix) }
-  return binaryChain(ix, node, indent, column)
+  return binaryChain(ix, op, indent, column)
 }
 
 // Whether a pending comment starts between an operand and the next one, anywhere along the
 // operator chain rooted at `ix` (assignment nodes print themselves).
 function commentInOperatorGaps(ix: i32) {
-  const n = nodeAt(ix)
-  if n is BinExpr {
-    if n.binOp == "=" { return false }
-    if commentInCharSpan(nodeEndOf(n.binLeft), nodePos(n.binRight)) {
-      return true
-    }
-    return commentInOperatorGaps(n.binLeft) || commentInOperatorGaps(n.binRight)
-  }
-  return false
+  const v = binViewOf(ix)
+  if v == null { return false }
+  if commentInCharSpan(nodeEndOf(v.bvLeft), nodePos(v.bvRight)) { return true }
+  return commentInOperatorGaps(v.bvLeft) || commentInOperatorGaps(v.bvRight)
 }
 
 // Emit possibly-multiline `text` with only its first line indented (continuation
@@ -2523,22 +2520,19 @@ function emitFirstIndented(indent: i32, text: string) {
 // `indent`, every line but the first led by its operator; a `-` link is written `- x`, so it
 // continues (L4.3). A non-chain condition is emitted as a single (possibly wrapped) operand.
 function emitCondOperands(ix: i32, indent: i32) {
-  const n = nodeAt(ix)
-  if n is BinExpr {
-    if n.binOp != "=" {
-      const prec = binPrecOf(n.binOp)
-      const ops: string[] = []
-      const txt: string[] = []
-      flattenChain(ix, "", prec, indent, indent * 2, ops, txt)
-      let i = 0
-      while i < txt.length {
-        let head = ""
-        if i > 0 { head = ops[i] + " " }
-        emitFirstIndented(indent, head + txt[i])
-        i = i + 1
-      }
-      return 0
+  const v = binViewOf(ix)
+  if v != null {
+    const ops: string[] = []
+    const txt: string[] = []
+    flattenChain(ix, "", binPrecOf(v.bvOp), indent, indent * 2, ops, txt)
+    let i = 0
+    while i < txt.length {
+      let head = ""
+      if i > 0 { head = ops[i] + " " }
+      emitFirstIndented(indent, head + txt[i])
+      i = i + 1
     }
+    return 0
   }
   emitFirstIndented(indent, expr(ix, indent, indent * 2))
   return 0
@@ -2584,7 +2578,7 @@ function renderAssign(_ix: i32, node: BinExpr, indent: i32, column: i32) {
     + expr(node.binRight, indent, column + dispWidth(left) + 3)
 }
 
-// A construct the parser kept as written: `a op= b`, `++a` or `a++`.
+// A construct the parser kept as written: `a op= b`, `++a`, `a++`, a template, `!is` or `===`.
 function synRender(ix: i32, indent: i32, column: i32) {
   const s = synAt(ix)
   if s is CompoundAssign {
@@ -2597,6 +2591,10 @@ function synRender(ix: i32, indent: i32, column: i32) {
   }
   if s is PreIncr { return s.preOp + expr(s.preTarget, indent, column + 2) }
   if s is PostIncr { return expr(s.postTarget, indent, column) + s.postOp }
+  if s is IdentEq { return writtenBinary(ix, s.ieOp, indent, column) }
+  if s is NegIs {
+    return expr(s.niObj, indent, column) + " !is " + recoverIsType(s.niIs)
+  }
   // A template reprints its own source bytes, as a string literal does: the bytes between the
   // delimiters are data, and a multiline template's newlines and indentation are content.
   if s is TemplateLit { return sliceNode(ix) }
@@ -2606,19 +2604,6 @@ function synRender(ix: i32, indent: i32, column: i32) {
 function unary(_ix: i32, node: Unary, indent: i32, column: i32) {
   // Postfix `x!`, the non-null assertion: tight against its operand.
   if node.unOp == "p!" { return expr(node.unArg, indent, column) + "!" }
-  // Negated type guard `x !is T`: the parser desugars it to `!(x is T)` as a
-  // `Unary("!", IsExpr)` and flags the `IsExpr` (`isNeg`); reprint the surface
-  // `!is` form (a genuine prefix `!` over a plain guard keeps `isNeg == 0`).
-  if node.unOp == "!" && node.unArg >= 0 {
-    const g = nodeAt(node.unArg)
-    if g is IsExpr {
-      if g.isNeg == 1 {
-        return expr(g.isObj, indent, column)
-          + " !is "
-          + recoverIsType(node.unArg)
-      }
-    }
-  }
   // A source parenthesis is a `Paren` node and prints itself; the printer adds none, since the
   // operand it parsed binds as written (`!x is T` is `!` over the guard).
   const operand = expr(node.unArg, indent, column)
@@ -2645,12 +2630,7 @@ function asExpr(_ix: i32, node: AsExpr, indent: i32, column: i32) {
   const o = nodeAt(node.asObj)
   let bare = false
   if o is Unary {
-    // `x !is T` is a `!` over a negated guard; its surface form takes the parentheses.
     bare = true
-    if o.unArg >= 0 {
-      const g = nodeAt(o.unArg)
-      if g is IsExpr { bare = g.isNeg == 0 }
-    }
   } else if o is ErrExpr {
     const syn = synAt(node.asObj)
     bare = syn is PreIncr || syn is PostIncr
