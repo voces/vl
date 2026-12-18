@@ -3,9 +3,9 @@
 // Kind: instrument
 // Siblings: scripts/heap-census.vl and scripts/alloc-census.vl count live heap by allocation, not per named table.
 // Run by hand: when choosing a side table to shrink (docs/architecture/proposals/kind-columns.md).
-// Run: `vl run scripts/perf/table-sizes.vl -- <scratch-dir>` writes an instrumented copy of compiler/ into
-// <scratch-dir>/compiler; build it, then compile it once: `vl build compiler/entry.vl --compiler <seed>`
-// from <scratch-dir> (VL_STD=<checkout>/std) fails at the payload and prints the rows on stderr.
+// Run: `vl run scripts/perf/table-sizes.vl -- <dir> [--at elabPrepare]` writes an instrumented
+// compiler/ into <dir>; build it, then from <dir> `vl build compiler/entry.vl --compiler <seed>`
+// (VL_STD=<checkout>/std) fails at the payload, printing rows sized there or at `--at`'s entry.
 //
 // The report goes out as an emit failure at the payload entry, so no host change is needed. It
 // covers the modules `emit_sections` reaches; `bytes` is the element count times the element size
@@ -174,10 +174,13 @@ function kindFunction(astText: string): string {
 
 function main(argv: string[]): i32 {
   if argv.length < 1 {
-    print("usage: table-sizes.vl -- <scratch-dir>")
+    print(
+      "usage: table-sizes.vl -- <scratch-dir> [--at <emit_sections export>]",
+    )
     return 1
   }
   const dst = argv[0]
+  const hookFn = if argv.length >= 3 && argv[1] == "--at" { argv[2] } else { "" }
   const listing = listDir("compiler")
   if listing is IoError {
     print("run from the repository root")
@@ -216,7 +219,19 @@ function main(argv: string[]): i32 {
       const at = text.indexOf("phaseAt(6)")
       if at < 0 { print("no phaseAt(6) hook in \{SELF}"); return 1 }
       const ls = text.slice(0, at).lastIndexOf("\n") + 1
-      text = text.slice(0, ls) + "  tszReport()\n" + text.slice(ls, text.length)
+      const take = if hookFn == "" { "  tszReport()\n" } else { "" }
+      text = text.slice(0, ls)
+        + take
+        + "  tszFlush()\n"
+        + text.slice(ls, text.length)
+      if hookFn != "" {
+        const fa = text.indexOf("export function \{hookFn}(")
+        if fa < 0 { print("no function \{hookFn} in \{SELF}"); return 1 }
+        const fl = fa + text.slice(fa, text.length).indexOf("\n") + 1
+        text = text.slice(0, fl)
+          + "  tszReport()\n"
+          + text.slice(fl, text.length)
+      }
     }
     writeTextFile("\{dst}/\{src}", text)
   }
@@ -224,7 +239,7 @@ function main(argv: string[]): i32 {
   const self = read(p)
   writeTextFile(
     p,
-    "import { join as tszJoin } from \"std:str\"\n\{join(imports, "\n")}\n\{self}\nfunction tszReport() {\n  const out: string[] = []\n\{join(callers, "\n")}\n  emitFail(\"TSZ\\n\" + tszJoin(out, \"\\n\"))\n}\n",
+    "import { join as tszJoin } from \"std:str\"\n\{join(imports, "\n")}\n\{self}\nlet tszHeld = \"\"\nfunction tszReport() {\n  if tszHeld != \"\" { return 0 }\n  const out: string[] = []\n\{join(callers, "\n")}\n  tszHeld = \"TSZ\\n\" + tszJoin(out, \"\\n\")\n  return 0\n}\nfunction tszFlush() {\n  if tszHeld != \"\" { emitFail(tszHeld) }\n}\n",
   )
   print("table-sizes: \{callers.length} modules instrumented in \{dst}")
   return 0

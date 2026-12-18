@@ -17,7 +17,9 @@ would have changed is a write that the uncached path makes too, never a differen
 
 **Invariant.** A compile that reads a kept check of a module set gets exactly what the uncached path
 produces for the same graph, and no phase writes into a kept check. The uncached path checks that
-set as a program of its own before the rest of the graph, and keeps every body of it.
+set as a program of its own before the rest of the graph. Every body that can decide a type the set
+exports is checked in the set's own run; any other body is checked on demand against that run's
+settled declarations, so the check equals an eager one (M7.1).
 
 ## Prevents by construction
 
@@ -77,7 +79,8 @@ Guest fuel for `vl check`, with the compile cache off. Step 0's instrument re-re
   - Under M7.1 an importer never writes into the served set. Until then, these are the known writes:
     an importer's use typing an export (record adoption, the Status of M7.1); an importer's write to
     an exported `let` that one of `m`'s facts reads; and an instance re-check (next bullet). In step
-    2 they are harmless; each must be gone before step 3 for its module. None is the soundness argument.
+    2 they are harmless; each must be gone before step 3 for its module. None is the soundness
+    argument.
 - **Generics.**
   - The template's checked terms are in `Checked(m)`, and an instance's node type is
     `subst(templateTy(node), args)` ([`inst`](../inst/README.md)).
@@ -85,6 +88,8 @@ Guest fuel for `vl check`, with the compile cache off. Step 0's instrument re-re
     and `monoRecheckEnd` rolls back only the `RB_MONO` families. Writes outside them stay on the
     template's nodes. In step 2 they land in the importer's copy, as on the uncached path; they run
     in `elabPrepare` and emit, after the check, so step 3's trap covers every phase, not only check.
+    A closure body checked on demand after such a write can read it, so until step 3 the result
+    depends on order there.
   - Step 3 needs phase-products step 3 (`CheckRun`), where the re-check becomes a child run that
     writes instance-keyed tables only.
   - Types and names: today the checker's type arena (`checkerResetPassTables`, `T.tys`), the symbol
@@ -116,10 +121,16 @@ Guest fuel for `vl check`, with the compile cache off. Step 0's instrument re-re
   keeping `Checked` "the real win". This page is that half, and that page keeps only the parse.
 - **[`std-body-reuse`](std-body-reuse.md)** keeps `Lowered`. `vl run` and `vl build` still elaborate
   and emit the std they reach (incremental design S6).
-- **[`lazy-check`](lazy-check.md)** is off for a served set, which keeps every body: the served
-  product is checked once and serves every importer. Lazy-check stays for modules that are not served.
-  The unused-import rows above show that its starting set keeps most std bodies of an imported module.
-  Cutting that is an independent lever, and step 0 measures it first.
+- **[`lazy-check`](lazy-check.md)** changes its roots for a served set. The set's own check keeps
+  every body that can decide a type the set declares, since M7.1 settles an export's type before
+  any importer: each function with an unwritten parameter or result type, each body that refers to
+  such a declaration (a call, a lambda handed to it), each writer `lazyWritersBuild` indexes for an
+  un-annotated binding of the set, and each body that adopts into one of its containers. Any other
+  body stays pruned until demand reaches it. Then it is checked against the set's settled
+  declarations alone and decides none of them, which is why the result equals an eager check and
+  does not depend on the importer. Checking whole std modules
+  eagerly costs more than the lazy check saves, so a fully eager served set would make the
+  uncached path slower.
 - **The compile cache (S1)** keys a whole action. Each distinct program misses it.
 - **[README §4](../README.md)** says no fact survives from one compilation to the next. If this page
   is accepted, §4 is amended as `std-body-reuse` proposes: a stored fact is allowed only as a memo
@@ -133,17 +144,38 @@ Guest fuel for `vl check`, with the compile cache off. Step 0's instrument re-re
    compiles that write into the served set (the writes step 3's trap would refuse), and lists every
    compile-lifetime record the reset registry misses.
 1. **The uncached path, and each whole-program pass split.**
-   - The write scan, the function summaries, place-solve, init-order and `elabPrepare` each get a
-     per-module half and a program join.
-   - The compile checks the entry's all-`std:` import closure as its own program, with every body
-     kept, then checks the rest over it.
-   - This builds M7.1 for std exports: an importer's use no longer types a std export. Step 0 counts
-     the programs it changes first, and each program that runs today and would stop running is named
-     before the step ships. Gate: the corpus and regress, read as any check-order change is.
+   - The merge gives two roots: the closure, which is every `std:` module in the graph (std imports
+     no user module), and the rest. It allocates every closure node, type and symbol before any of
+     the rest's, so ids and node order match the snapshot-then-append of step 2.
+   - `checkProgram` splits into a session prologue and a per-root sequence, with a seal between the
+     roots. The prologue's program-wide resets (`setPinReset`, `recBuildReset`, `recKeptFnReset`,
+     `expInfReset`, `lamRetReset`, `fnTagEtaReset`, `fvaBuiltReset`, `typeofReset`, the fill-done
+     list) run once. Each pin round's restarts (`pinsRestart`, `lbiReset`, `recAdPassReset`) and the
+     post-pass steps (`recConsSettle`, `shapeDischargeRun`, `placeSigAfterCheck`, the join judge,
+     `nodeBuiltCommit`) act on the current root's rows only.
+   - The closure run keeps the bodies the lazy-check bullet names. Its pin rounds, hole defaults and
+     summaries finish before the seal. After it no closure hole is open: an importer's use is
+     checked against the settled type, and a link, adoption or widening recorded into a closure
+     declaration after the seal is an internal error, because every body that could record one ran
+     before it.
+     This builds M7.1 for std exports.
+   - In the second run, each pass reads the closure's settled tables and walks only the rest's
+     statements: name registration, signature hoisting, frame groups, return inference, the
+     constraint pre-pass, pass 2 and the pin rounds. A cycle cannot cross from the rest into the
+     closure. The write scan, the function summaries, place-solve, the global-init frame and
+     `elabPrepare` each get a per-root half and a program join.
+   - A closure body that demand reaches during the second run is checked against the closure's
+     settled declarations, never against the rest's.
+   - Step 0 counts the programs this changes, and each program that runs today and would stop
+     running is named before the step ships. Gate: the corpus and regress, read as any
+     check-order change is. Cost gate: the uncached check stays within the ratchet's tolerance,
+     measured by step 0's counters on the closure run's kept bodies.
 2. **One closure, in memory and on file.** The unit is the closure: nothing has to relocate.
    - On an instance that checks several programs (`--batch`, the LSP), the first check of a closure
-     snapshots every compile-lifetime record. A later program with the same key restores a copy and
-     checks only its own modules.
+     snapshots every compile-lifetime record at the end of the closure run. A later program with the
+     same key restores a copy and checks only its own modules. A closure body its demand reaches is
+     checked in that copy, as on the uncached path; it reads only snapshot records and its own
+     writes, since the rest's rounds restart only the rest's rows. The snapshot does not grow.
    - The list of those records is `phase-life`'s per-compile reset registry, made the single source
      of both the reset and the snapshot; phase-products step 4 (lifetimes are records) makes the
      restore `x = copy(snapshot)`. It needs `phase-life`'s registry built as an object, which today

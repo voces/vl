@@ -174,8 +174,10 @@ import {
   cexNotConst,
   cexOfLexeme,
   cexOk,
+  cexPatFits,
   cexPatternHex,
   cexRadixLeaf,
+  cexRadixValueBits,
   cexRem,
   cexShift,
   cexShrUCarrier,
@@ -1716,11 +1718,28 @@ function lbiKeptTreeDecl(decl: i32): i32 {
   return t
 }
 
+// Whether the literal tree `ix`, read as a value, holds a radix literal outside a shift's count,
+// which chooses no width.
+function cexValueHasRadix(ix: i32): boolean {
+  if ix < 0 || ix >= P.nodes.length { return false }
+  const e = nodeAt(ix)
+  if e is Ident { return cexValueHasRadix(cexNameLit(ix, e.identName)) }
+  if e is Paren { return cexValueHasRadix(e.parInner) }
+  if e is Unary { return cexValueHasRadix(e.unArg) }
+  if e is BinExpr {
+    const shift = e.binOp == "<<" || e.binOp == ">>" || e.binOp == ">>>"
+    return cexValueHasRadix(e.binLeft)
+      || (!shift && cexValueHasRadix(e.binRight))
+  }
+  return lbiTreeHasRadix(ix)
+}
+
 // Whether the literal tree `ix` holds a radix literal.
 function lbiTreeHasRadix(ix: i32): boolean {
   if ix < 0 || ix >= P.nodes.length { return false }
   const e = nodeAt(ix)
   if e is NumLit { return numLexRadixBits(e.numText) >= 0 }
+  if e is Ident { return lbiTreeHasRadix(cexNameLit(ix, e.identName)) }
   if e is Paren { return lbiTreeHasRadix(e.parInner) }
   if e is Unary { return lbiTreeHasRadix(e.unArg) }
   if e is BinExpr {
@@ -1862,9 +1881,13 @@ function cexEvalBin(e: BinExpr, ix: i32, depth: i32): Cex {
   if op == ">>>" && (shruCarrier32[ix] ?? false) {
     return cexShrUCarrier(l, r, 32)
   }
-  // Read as a value, a radix left shifts its 64-bit pattern (T2.3).
-  if op == ">>>" && cexIsAtRadixValue() && lbiTreeHasRadix(e.binLeft) {
-    return cexShrUCarrier(l, r, 64)
+  // Read as a value, `>>>` acts at its left operand's width: 64 bits for a radix left (T2.3), and
+  // a decimal left's type at the use otherwise (E6.1, E9.1), `i32` there where it holds the value.
+  if op == ">>>" && cexIsAtRadixValue() {
+    const wide = cexValueHasRadix(e.binLeft)
+      || cexRadixValueBits() == 64
+      || !cexFitsSigned(l, 32)
+    return cexShrUCarrier(l, r, if wide { 64 } else { 32 })
   }
   return cexShift(l, r, op)
 }
@@ -1931,14 +1954,35 @@ function cexWideDecLex(lex: string, neg: boolean): boolean {
 
 // A read of an un-annotated literal `const` is its literal's value.
 function cexEvalName(ix: i32, name: string, depth: i32): Cex {
-  let lit = -1
-  if cexModScan {
-    lit = lbiModLit[name] ?? -1
-  } else {
-    lit = lbiConstLitAt(ix, name)
-  }
+  const lit = cexNameLit(ix, name)
   if lit < 0 { return cexNotConst() }
   return cexEvalAt(lit, depth + 1)
+}
+
+// The value at an `i32` use of the constant integer tree at `ix` (E9.1), else null: a decimal
+// value `i32` holds, or a radix pattern of at most 32 bits read as the `i32` with those bits (T2.3).
+export function cexConstI32At(ix: i32): i32 | null {
+  if cexTreeShape(ix, 0) != 1 { return null }
+  const v = cexEvalAt(ix, 0)
+  if !cexOk(v) || v.cxFloat { return null }
+  if !(if v.cxPat { cexPatFits(v, 32) } else { cexFitsSigned(v, 32) }) {
+    return null
+  }
+  // `parseI32` keeps the low 32 bits, so a pattern's magnitude reads as its two's complement.
+  const m = parseI32(cexDecText(v))
+  return if v.cxNeg { 0 - m } else { m }
+}
+
+// The source spelling of the range bound or step at `ix`, the tree a fold rewrote included.
+export function cexWrittenText(ix: i32): string {
+  const f = cexFoldedFrom(ix)
+  return if f != "" { f } else { cexTreeText(ix, 0) }
+}
+
+// The literal tree the read `ix` of the literal `const` `name` stands for, else -1 (E9.1).
+function cexNameLit(ix: i32, name: string): i32 {
+  if cexModScan { return lbiModLit[name] ?? -1 }
+  return lbiConstLitAt(ix, name)
 }
 
 // Whether the node at `ix` has a constant tree's shape, reading no digits: 1 it has, 0 it has not,
@@ -1962,7 +2006,8 @@ export function cexTreeShape(ix: i32, depth: i32): i32 {
     if cexNotTree.length > 0 && (cexNotTree[ix] ?? false) { return 0 }
     let r = cexTreeShape(e.binLeft, depth + 1)
     if r == 1 { r = cexTreeShape(e.binRight, depth + 1) }
-    if r == 0 { cexNotTree[ix] = true }
+    // Under `lbiKeepName` a name reads as no constant, so that answer is not memoized.
+    if r == 0 && lbiKeepName == 0 { cexNotTree[ix] = true }
     return r
   }
   return cexShapeNotTree()
@@ -2522,7 +2567,7 @@ export function cexF32LexOf(ix: i32): string { return cexF32Lex[ix] ?? "" }
 
 // The source spelling of the constant tree at `ix`, rebuilt from its nodes (a tree holds only
 // these), so a refusal can name the expression a folded value came from.
-function cexTreeText(ix: i32, depth: i32): string {
+export function cexTreeText(ix: i32, depth: i32): string {
   if ix < 0 || ix >= P.nodes.length || depth > CEX_DEPTH { return "…" }
   const e = nodeAt(ix)
   if e is NumLit { return e.numText }

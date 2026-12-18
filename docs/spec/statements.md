@@ -473,8 +473,7 @@ print(g.length)
 > reads.
 
 > Status: an optional call (`m?.f()`), a user `[]=` store and a local's method-syntax call in a
-> body are not graded yet and trap at run time (D19917); a local of a top-level `if`, `while` or
-> `{}` block is not graded and reads its zero value (D19952). A call through a field (`x.g()`) is
+> body are not graded yet and trap at run time (D19917). A call through a field (`x.g()`) is
 > not a run point yet, so a function stored in its own binding's literal has the other bindings
 > it reaches graded where it is stored, which refuses some programs that would run (D19951).
 
@@ -677,9 +676,6 @@ print("done") // prints done
 for i in 2 until 2 { print(i) }
 print("done") // prints done
 ```
-
-> Status: only literal bounds and steps are checked: a bound or step that is a named constant is
-> not, so `const hi = 0` then `for i in 3 to hi` runs zero times (D18601).
 
 > Why: a constant is one value wherever it is written, so `3 to hi` with `const hi = 0` is the
 > same range as `3 to 0` and gets the same answer.

@@ -16,8 +16,6 @@ import { elabCopyEnter, elabCopyIn, elabCopyLeave } from "./elab_walk_keys"
 import {
   fnTagArmsAt as dispatchArmsAt,
   fnTagMembers as dispatchIdsOf,
-  fnTagSetIsTagged,
-  fnTagSetOfTy,
 } from "./check_elab_cap"
 import { fvaListDecidedAt } from "./check_fn_tag_facts"
 import { shapeArmAt, shapeElabKeyFn } from "./check_shape_record"
@@ -11505,7 +11503,7 @@ function mapFilterRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
   const lr = repNodeAt(irBOpRep(v))
   const dr = repNodeAt(repNodeOfTy(nodeTyAt(ix, ibFnIx)))
   // An element held as a set's id is no closure the callback's parameter could take.
-  const repWhy = if mfElemIdIntoClosure(v, cb) { "map callback element is an id where the callback takes a closure" } else { "map receiver rep" }
+  const repWhy = if mfElemIdIntoClosure(v, cr) { "map callback element is an id where the callback takes a closure" } else { "map receiver rep" }
   if repWhy != "map receiver rep"
     || cr.length < 4
     || !(lr is RList)
@@ -11658,16 +11656,14 @@ function unannotatedParamRead(x: i32): boolean {
   return pn is Param && pn.parType < 0
 }
 
-// Whether list value `v` holds its elements as ids (`i32`) while callback `cb`'s first parameter is
-// a function type held as a closure.
-function mfElemIdIntoClosure(v: Opnd, cb: i32): boolean {
+// Whether list value `v` holds its elements as ids (`i32`) while the callback's first parameter,
+// at its reps `cr` (`mfCallbackReps`), is held as a closure past its null.
+function mfElemIdIntoClosure(v: Opnd, cr: i32[]): boolean {
   const ln = repNodeAt(irBOpRep(v))
   if !(ln is RList) || repPrim(ln.rlsElem) != "i32" { return false }
-  const ct = nonNullTy(heldTy(nodeTyAt(cb, ibFnIx)))
-  const cn = if ct >= 0 { tyAt(ct) } else { null }
-  if !(cn is TyFunc) || cn.fnParamTypes.length == 0 { return false }
-  const pt = nonNullTy(cn.fnParamTypes[0])
-  return pt >= 0 && tyAt(pt) is TyFunc && !fnTagSetIsTagged(fnTagSetOfTy(pt))
+  const pn = if cr.length > 0 { repNodeAt(cr[0]) } else { null }
+  const p = if pn is RNullable { repNodeAt(pn.rnInner) } else { pn }
+  return p is RClosure
 }
 
 // The `$fnsig` type a `.map`/`.filter` loop calls built callback value `f` at: its own type at
@@ -22072,15 +22068,15 @@ function assignToGo(b: i32[], n: BinExpr, ix: i32) {
 // and a global's initializer at a closure or FNREP-decided cell store through it.
 function cellStored(b: i32[], x: i32, rep: i32, ty: i32, at: i32): Opnd {
   const fv = deliverFresh(b, x, rep, ty)
-  const v = fv ?? storeValue(b, x, rep, at)
+  const v = fv ?? storeValue(b, x, rep, ty, at)
   return irConvertStored(b, v, rep, ty, x)
 }
 
-// Assignment `at`'s value `x` at its cell's rep `rep`: delivered, or into a `null` cell, run for its
-// effect and then the bottom null at `at`, as legacy's `nulnone` store writes it
+// Assignment `at`'s value `x` at its cell's rep `rep` and type `ty`: delivered, or into a `null`
+// cell, run for its effect and then the bottom null at `at`, as legacy's `nulnone` store writes it
 // (`emitNulNoneForEffect`).
-function storeValue(b: i32[], x: i32, rep: i32, at: i32): Opnd {
-  if repPrim(rep) != "null" { return deliver(b, x, rep, -1) }
+function storeValue(b: i32[], x: i32, rep: i32, ty: i32, at: i32): Opnd {
+  if repPrim(rep) != "null" { return deliver(b, x, rep, ty) }
   const e = nulNoneEffect(b, x, at, null)
   if ibMiss != "" { return e }
   return repTemp(b, { nuAt: at, nuOwn: NULL_OWN_NONE, nuRead: [] }, at, rep)
@@ -22515,9 +22511,7 @@ function rcStore(b: i32[], n: BinExpr, t: Member, ix: i32, l: RcLow): Opnd {
   const fv = l.rlField[k]
   const dst = ib.irVars[fv].vRep
   const siteTy = structFieldBoxTy(l.rlRow, l.rlPos[k])
-  const x0 = if repPrim(dst) == "null" { storeValue(b, n.binRight, dst, ix) } else { deliver(b, n.binRight, dst, siteTy) }
-  if ibMiss != "" { return x0 }
-  const x = irConvertStored(b, x0, dst, siteTy, n.binRight)
+  const x = cellStored(b, n.binRight, dst, siteTy, ix)
   if ibMiss != "" { return x }
   irBNode(b, { asDst: fv, asSrc: x }, -1, ibNoValue, ix)
   l.rlSeen[k] = true
@@ -22542,9 +22536,7 @@ function rcStore(b: i32[], n: BinExpr, t: Member, ix: i32, l: RcLow): Opnd {
 // A whole assignment (`RC_WHOLE`) `n` at `ix`: the value is the record, built, with every bit
 // set. Yields the value stored.
 function rcWhole(b: i32[], n: BinExpr, ix: i32, l: RcLow): Opnd {
-  const x0 = storeValue(b, n.binRight, l.rlRep, ix)
-  if ibMiss != "" { return x0 }
-  const x = irConvertStored(b, x0, l.rlRep, l.rlTy, n.binRight)
+  const x = cellStored(b, n.binRight, l.rlRep, l.rlTy, ix)
   if ibMiss != "" { return x }
   irBNode(b, { asDst: l.rlRec, asSrc: x }, -1, ibNoValue, ix)
   rcGlobalWrite(b, l, ix)
@@ -26186,82 +26178,62 @@ function nulNonePayload(b: i32[], x: i32, rep: i32): Opnd {
 function globalInit(b: i32[], gi: i32, gst: i32) {
   const g = nodeAt(gst)
   if !(g is LetDecl) { return 0 }
-  // A cell FNREP decided at a function's storage holds it (`globalStorage`): its initializer is
-  // stored there as an assignment to it is, through the conversion it owes, whatever arm legacy's
-  // cell kind takes.
-  const dt = fnrepLocalTyOf(-1, idCanon(gst))
-  if dt >= 0 {
-    const drep = globalRep(gi, gst)
-    if drep < 0 { return skip("global initializer rep") }
-    const dv = cellStored(b, g.letInit, drep, dt, gst)
-    if ibMiss != "" { return 0 }
-    const dm = irGlobalWriteMiss(gi, ibGlobalCtx())
-    if dm != "" { return skip(dm) }
-    irBNode(b, { gsSym: gi, gsSrc: dv }, -1, ibNoValue, gst)
-    return 0
-  }
   const gck = globalCellKind(gst)
+  const dt = fnrepLocalTyOf(-1, idCanon(gst))
   const arm = startInitArmOf(gst, gck)
-  // A union cell is the box, its initializer boxed at the binding's union type as legacy's
-  // `emitUnionBoxOwed` writes it.
-  if arm == "unionBox" {
-    const rep = globalRep(gi, gst)
-    if rep < 0 { return skip("global initializer rep") }
-    const bv = deliver(b, g.letInit, rep, letBindingUnionTy(gst, -1))
-    if ibMiss != "" { return 0 }
-    if irBOpRep(bv) != rep { return skip("global initializer coercion") }
-    const bm = irGlobalWriteMiss(gi, ibGlobalCtx())
-    if bm != "" { return skip(bm) }
-    irBNode(b, { gsSym: gi, gsSrc: bv }, -1, ibNoValue, gst)
-    return 0
+  if dt < 0 && arm == "nulnone" {
+    return globalInitNulNone(b, gi, gst, g.letInit)
   }
-  // A bare `const t = m[k]` over a union-valued map reads the value's box past `emitExpr`, its
-  // miss the null-tagged box (`emitMapGetUnionBox`), banking no element-read row, as a local's does.
-  if arm == "mapBox" {
-    const rep = globalRep(gi, gst)
-    if rep < 0 { return skip("global initializer rep") }
-    const mv = mapGetAt(
-      b,
-      unwrapParen(g.letInit),
-      rep,
-      -1,
-      false,
-      -1,
-      false,
-      false,
-    )
-    if ibMiss != "" { return 0 }
-    if irBOpRep(mv) != rep { return skip("global initializer mapBox rep") }
-    const mm = irGlobalWriteMiss(gi, ibGlobalCtx())
-    if mm != "" { return skip(mm) }
-    irBNode(b, { gsSym: gi, gsSrc: mv }, -1, ibNoValue, gst)
-    return 0
-  }
-  if arm == "nulnone" { return globalInitNulNone(b, gi, gst, g.letInit) }
-  if arm == "alias" || arm == "holder" || arm == "atom" {
-    const rep = globalRep(gi, gst)
-    if rep < 0 { return skip("global initializer rep") }
-    const av = if arm == "alias" { globalAliasCore(b, gst, rep) } else if arm == "holder" { globalHolderPick(b, gst, g.letInit, rep) } else { deliver(b, g.letInit, rep, -1) }
-    if ibMiss != "" { return 0 }
-    if irBOpRep(av) != rep { return skip("global initializer " + arm + " rep") }
-    const am = irGlobalWriteMiss(gi, ibGlobalCtx())
-    if am != "" { return skip(am) }
-    irBNode(b, { gsSym: gi, gsSrc: av }, -1, ibNoValue, gst)
-    return 0
-  }
-  if arm != "plain" && arm != "widen" && arm != "variant" {
-    return skip("global initializer " + arm)
-  }
-  // A numeric cell's initializer is delivered widened to it, as legacy's `emitWidened` writes it,
-  // and a narrowed arm's unbox (`emitGlobalInitArmUnbox`) is the delivery's own.
-  // A bare-arm cell takes the arm's struct whatever builds it (`emitVariantCoerce`): the value is
-  // delivered at the cell's type.
-  const src = if arm == "variant" { globalInitVariant(b, gi, gst, g.letInit) } else if mapCtorOf(g.letInit) { mapNewInit(b, gi, gst, g.letInit) } else if gck == "closure" { cloInit(b, gi, gst, g.letInit) } else { globalInitValue(b, gi, gst, g.letInit) }
+  const own = dt < 0 && (arm == "plain" || arm == "widen" || arm == "variant")
+  const rep = if own { -1 } else { globalRep(gi, gst) }
+  if !own && rep < 0 { return skip("global initializer rep") }
+  const src = globalInitSrc(b, gi, gst, g.letInit, dt, gck, arm, rep)
   if ibMiss != "" { return 0 }
   const gm = irGlobalWriteMiss(gi, ibGlobalCtx())
   if gm != "" { return skip(gm) }
   irBNode(b, { gsSym: gi, gsSrc: src }, -1, ibNoValue, gst)
   return 0
+}
+
+// Global `gi`'s initializer `init` as its cell `gst` stores it: built by its start arm `arm`, then
+// converted to the cell's rep `rep` where the arm's value is another (`cellStored`'s conversion);
+// `rep` is -1 for the arms that pick their own rep.
+function globalInitSrc(
+  b: i32[],
+  gi: i32,
+  gst: i32,
+  init: i32,
+  dt: i32,
+  gck: VKind,
+  arm: string,
+  rep: i32,
+): Opnd {
+  // A cell FNREP decided at a function's storage holds it (`globalStorage`): its initializer is
+  // stored there as an assignment to it is, whatever arm legacy's cell kind takes.
+  if dt >= 0 { return cellStored(b, init, rep, dt, gst) }
+  // A numeric cell's initializer is delivered widened to it, as legacy's `emitWidened` writes it,
+  // and a narrowed arm's unbox (`emitGlobalInitArmUnbox`) is the delivery's own.
+  if arm == "plain" || arm == "widen" {
+    if mapCtorOf(init) { return mapNewInit(b, gi, gst, init) }
+    if gck == "closure" { return cloInit(b, gi, gst, init) }
+    return globalInitValue(b, gi, gst, init)
+  }
+  // A bare-arm cell takes the arm's struct whatever builds it (`emitVariantCoerce`).
+  if arm == "variant" { return globalInitVariant(b, gi, gst, init) }
+  // A union cell is the box, its initializer boxed at the binding's union type as legacy's
+  // `emitUnionBoxOwed` writes it.
+  const ut = if arm == "unionBox" { letBindingUnionTy(gst, -1) } else { -1 }
+  // A bare `const t = m[k]` over a union-valued map reads the value's box past `emitExpr`, its
+  // miss the null-tagged box (`emitMapGetUnionBox`), banking no element-read row, as a local's does.
+  const v = if arm == "unionBox" { deliver(b, init, rep, ut) } else if arm == "mapBox" { mapGetAt(b, unwrapParen(init), rep, -1, false, -1, false, false) } else if arm == "alias" { globalAliasCore(b, gst, rep) } else if arm == "holder" { globalHolderPick(b, gst, init, rep) } else { deliver(b, init, rep, -1) }
+  if ibMiss != "" || irBOpRep(v) == rep { return v }
+  return irConvertStored(
+    b,
+    v,
+    rep,
+    if ut >= 0 { ut } else { repTyOf(rep) },
+    init,
+  )
 }
 
 // Global statement `gst`'s alias of a generic function used only as a direct callee: the
