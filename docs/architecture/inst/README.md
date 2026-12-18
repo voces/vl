@@ -1181,7 +1181,7 @@ template's type is not every instance's (legacy below), beside its co-producer
   the key's chain that substitution leaves in place reads as none, never at its default
   (`elabSubstClosed`, `instTyHoldsAlloc`): no key on the chain can bind it. An unbound
   allocation of the key's own chain is the frame's default (the gap above), and one a binding
-  brings in is that binding's answer. Four deviations remain:
+  brings in is that binding's answer. Three deviations remain:
   - A hole pin row is still a co-writer of a call's key, completed from the call's row or its
     frame's key before the drain reads it (`instHoleRowComplete`, sources 1 and 2, beside the
     mint's source 3 in `instKeyAllocs`); a row pinned at the root takes
@@ -1197,9 +1197,6 @@ template's type is not every instance's (legacy below), beside its co-producer
   - A stamp holding a type variable is read as the template's (`instStampAt`), because
     substituting one lost a `null` to nullable conversion. Removed when stamp substitution handles
     a generic stamp.
-  - `fn_ret_shadow.vl:frsCallsBuiltRow` co-produces an instance's built row: for a call with no
-    noted row it falls back to its own hops and the call's stamp, where `elabRetOf` takes the
-    instance's result. Removed when it reads `instKeyBuiltRowOf`.
 - A re-check at a key whose binding lacks a group entry binds it at the re-check's own copy of
   the call the entry names (`instKeyEntryTy`), a second source for the entry that the group
   replay then pins. Removed when every re-check key binds every group entry.
