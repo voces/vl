@@ -253,8 +253,8 @@ must hold that value exactly, as it must a decimal integer literal, and a value 
 is refused (`not exact at f64`, or `at f32`); only `as f32` / `as f64` rounds it. A radix
 constant tree in a context that reads a radix literal as the value its digits spell (a float
 context, or a union with both an `i32` and an `i64` member) computes exactly, as a decimal
-constant tree does ([E9.1](expressions.md#e9-1)), with integer division, and then lands as its
-value does, so a value no member holds is refused; elsewhere it computes at its context's width
+constant tree does ([E9.1](expressions.md#e9-1)), with integer division and with `>>>`, which
+has no exact value, at 64 bits, and then lands as its value does, so a value no member holds is refused; elsewhere it computes at its context's width
 and wraps. That door is one-way too: computing at 32 bits would change what `print(e)` and
 `print(p)` print, and computing at 64 bits what `print(s)` prints.
 
@@ -324,8 +324,8 @@ const k: i32 = 3000000000 // refused: constant 3000000000 overflows i32 — writ
 > and Zig's constants and VL's decimal trees are.
 
 > Status: a radix tree under `as f32` computes at 32 bits (`(0xFFFFFFFF + 1) as f32` prints 0,
-> D19908), and one not exact at its float is rounded rather than refused in a list element, a
-> record field, a join tail and an operator peer (D19907). The acceptance grid is
+> D19908), and one beside a float operand converts at its integer width rather than computing
+> exactly (D19907). The acceptance grid is
 > `scripts/oracle/radix-float-grid.ts`.
 
 <a id="t2-4"></a>**T2.4** An unannotated `const` whose initialiser is a literal, or arithmetic over
@@ -530,7 +530,7 @@ print(w is f64) // prints true
 ```
 
 ```vl
-const u: f32 | f64 = 9007199254740993 // refused: constant 9007199254740993 is not exact at f64
+const u: f32 | f64 = 9007199254740993 // refused: `u`: expected f32 | f64, got 9007199254740993 — constant 9007199254740993 is not exact at f64
 ```
 
 ```vl

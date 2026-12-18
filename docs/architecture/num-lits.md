@@ -79,7 +79,8 @@ from the folded literal's text, so no second rounding happens in codegen.
   `compiler/check_num_adopt.vl:litTreeRadixPin` pinning each leaf);
   `compiler/check_num_adopt.vl:litTreeAdoptDst` (a radix tree in a value context folded exactly
   into the literal of its value, its leaves read as values under `cexAtRadixValue`, and adopted at
-  `radixFloatAt`'s float or `i64`; `cexDeliver` admits the folded literal as it does a decimal one);
+  `radixFloatAt`'s float or `i64`, then admitted by `cexDeliver`, through `litTreeDeliverFn`, as a
+  decimal literal is, at every position that delivers it);
   `compiler/check_num_lits.vl:numIntMemberIn` (whether a union is a float context for an integer
   literal, which `radixFloatMember` and `writeMemberTy`'s float landing both read).
 - **Readers** (consume it): the assignability and call checks through
@@ -127,8 +128,8 @@ same evaluator as the fold.
 
 ## Status and gaps
 
-Partial: literals and literal-spelled trees meet the invariant at a binding; the paths below still
-round a tree at the wrong width, and one store does not join the width solve.
+Partial: literals and literal-spelled trees meet the invariant at every delivery position; the
+paths below still round a tree at the wrong width, and one store does not join the width solve.
 
 - A named constant's finite tree is folded as a double and rounded again at `f32`: the `f32`
   re-evaluation covers literal-spelled trees only, not a tree reached through a `const` name.
@@ -146,10 +147,9 @@ round a tree at the wrong width, and one store does not join the width solve.
   read, and the node re-typing `compiler/check_num_lits.vl:numLitDstTy` (`numDstPrim`). They agree
   because both read the literal's pinned value; the step is for `numLitDstTy` to take its member
   from `writeMemberTy`.
-- Only the binding, argument and return seam of `assignable` hands a folded radix tree to
-  `cexDeliver`; a list element, a record field, a join tail and an operator peer
-  (`litTreeAdoptPeer`) convert a tree at its float without that admission, so a value the float
-  does not hold is rounded there. `as f32` is not a float context to `litTreeAdoptDst`, so a
+- An operator peer (`litTreeAdoptPeer`) computes a radix tree beside a float operand at an
+  integer width and converts, without `litTreeAdoptDst`'s exact fold and admission, so a value
+  the float does not hold is rounded and one past `i64` wraps. `as f32` is not a float context to `litTreeAdoptDst`, so a
   radix tree under it computes at 32 bits.
 - A float division whose divisor is written `0` under a type parameter or a hole is not warned:
   its kind is known only at the instance, and a finding raised there does not reach the report.
