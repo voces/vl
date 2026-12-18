@@ -70,7 +70,8 @@ run-time guard deciding by spelling what the checker resolved.
 2. **The check (partial).** The emitter's guard stays until step 4. Run points are still found by
    node kind (`ioNoteTop`, `ioNoteMember`, `ioNoteNode`) beside the one site table, so an optional
    call (`m?.show()`), a user `[]=` store, and a method-syntax call of a local function in a body
-   are not graded. Each still traps on the guard; the step closes when the run points come from
+   are not graded, and a lambda's call of a local function joins no touch set. Each still traps on
+   the guard; the step closes when the run points come from
    the effect walk's call edges. A top-level run point grades the locals of its own statement's
    blocks by source order, as a body's run point grades its body's.
 3. **The move plan (built).** A program's bytes change only when a move fires.
