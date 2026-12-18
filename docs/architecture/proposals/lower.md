@@ -63,8 +63,9 @@ record in a working slot or a column keyed by node.
   `Node` kind would need an arm in each of the 215 exhaustive matches over `Node`, for a value no
   reader past the parse entry receives. `lowerSyntax` ends with a check that traps on any slot
   the parse entry minted that still holds a placeholder, so none escapes the parse. A slice that needs the placeholder to
-  outlive the parse makes it a `Node` kind. No parser read tells a placeholder from the record
-  it stands for.
+  outlive the parse makes it a `Node` kind. No parser read decides differently on a placeholder
+  than on the record it stands for (`binOpOf` sees no operator, and its one reader tests only
+  `??`, `||` and `&&`).
 - **Readers of `Parsed`:** `vl fmt` (it parses and never lowers) and syntax features of the
   editor.
 - **Writers before check:** `const_lets` (`letKw`) and the driver's rename (identifier and loop
@@ -102,6 +103,9 @@ record in a working slot or a column keyed by node.
   Paren names, tail blocks, type-argument lambdas and shape declarations write a fresh record in
   the slot. The match hoists still move a record to a new index (`hmsBindMatchInPlace`,
   `hmsBindOptCallInPlace`) and share literal records (`hmsCopyLeaf`); step 3 replaces them.
+- `identityNullTestVisit` (`compiler/lint.vl`) reads identity from the operator token after
+  `binLeft`, not `binIdent`; `binOp == "==="` tests in `fnrep_early.vl`, `lint.vl` and
+  `lazy_check.vl` can no longer match.
 - The parser still desugars every family but `op=`, `++`/`--`, templates, `!is` and `===`/`!==`, and the rename, `const_lets` and the checker's in-walk rewrites
   still change records in place, some through fields that `arenaSetNode` never sees.
 - The emitter (`emit_rewrite.vl`) and mono still rewrite the working tree during emit, and some of
