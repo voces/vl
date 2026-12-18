@@ -1,6 +1,7 @@
 import {
   fnrepEarlyClassMembers,
   fnrepEarlyClassOf,
+  fnrepEarlyParamDecline,
   fnrepEarlyParamStoresId,
 } from "./fnrep_early"
 import {
@@ -2892,13 +2893,22 @@ function stmt(fnPos: i32, f: IrFn, id: i32, n: IrNode) {
   return 0
 }
 
-// Before any unit is built: each keyed instance's parameter whose checked type is an arrow carrying
-// no tagged set, where its early class stores ids (`fnrepEarlyParamStoresId`), is stored at a tagged
-// set of the class's members. The re-type applies them again after it clears the table.
+// Before any unit is built: each keyed instance's parameter whose early class stores ids
+// (`fnrepEarlyParamStoresId`) is stored at a tagged set of the class's members. A parameter the
+// store cannot write first declines its union (`fnrepEarlyParamDecline`), so the decision and the
+// store agree. The re-type applies the stores again after it clears the table.
 let parHolds: i32[] = []
 
 export function irFnrepEarlyParamStore(): i32 {
   parHolds = []
+  parStoreWalk(false)
+  parStoreWalk(true)
+  return parHoldsApply()
+}
+
+// Walks each keyed unit's parameters the early decision stores as ids: declines the ones the
+// store cannot write, or, with `store`, records the rest.
+function parStoreWalk(store: boolean): i32 {
   let pos = 0
   while pos < fnStmts.length {
     const fx = fnStmts[pos]
@@ -2907,23 +2917,29 @@ export function irFnrepEarlyParamStore(): i32 {
     const d = if k >= 0 && k < ekDecl.length { ekDecl[k] } else { -1 }
     const fd = if d >= 0 { nodeAt(d) } else { null }
     const fn = nodeAt(fx)
-    if fd is FuncDecl
-      && fn is FuncDecl
-      && fd.fnParams.length == fn.fnParams.length {
+    if fd is FuncDecl && fn is FuncDecl {
+      const same = elabSrcDecl(fx) == d
+        && fd.fnParams.length == fn.fnParams.length
       let i = 0
       while i < fd.fnParams.length {
-        const t = scopeTyAt(fd.fnParams[i], fx)
-        if paramSetless(t) && fnrepEarlyParamStoresId(k, i) {
-          parHolds.push(pos)
-          parHolds.push(i)
-          parHolds.push(slotLeafMint(t, earlyClassSet(fnrepEarlyClassOf(k, i))))
+        if fnrepEarlyParamStoresId(k, i) {
+          const t = if same { scopeTyAt(fd.fnParams[i], fx) } else { -1 }
+          if !paramStorable(t) {
+            fnrepEarlyParamDecline(k, i)
+          } else if store && !fnTagTyIsTagged(t) {
+            parHolds.push(pos)
+            parHolds.push(i)
+            parHolds.push(
+              slotLeafMint(t, earlyClassSet(fnrepEarlyClassOf(k, i))),
+            )
+          }
         }
         i = i + 1
       }
     }
     pos = pos + 1
   }
-  return parHoldsApply()
+  return 0
 }
 
 function parHoldsApply(): i32 {
@@ -2935,9 +2951,9 @@ function parHoldsApply(): i32 {
   return 0
 }
 
-// Whether type `t` is a closed function type carrying no tagged set.
-function paramSetless(t: i32): boolean {
-  return t >= 0 && !irTyOpen(t) && tyAt(t) is TyFunc && !fnTagTyIsTagged(t)
+// Whether type `t` is a closed function type, or one or null, the store can write at a set.
+function paramStorable(t: i32): boolean {
+  return t >= 0 && !irTyOpen(t) && tyAt(nonNullTy(t)) is TyFunc
 }
 
 // The tagged set of early class `c`'s members: the program's set of exactly them where it is

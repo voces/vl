@@ -182,10 +182,10 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     `compiler/fnrep_param_kind.vl:fnDecidedParamKind`. A held or undecided parameter and a bundle
     parameter answer at the annotation's kind (`vtKindOfParam`), today's storage; a bundle
     parameter's readers (`bundleHeldTy`, `bundlePickOf`) are the bundle record's gap below.
-  - Run before any unit is built: `compiler/ir_fnrep.vl:irFnrepEarlyParamStore`. A keyed
+  - Staging until R4-6 step 3, run before any unit is built: `compiler/ir_fnrep.vl:irFnrepEarlyParamStore`. A keyed
     instance's parameter whose checked type carries no tagged set, where its early class stores ids
-    (`compiler/fnrep_early.vl:fnrepEarlyParamStoresId`), is stored at a tagged set of that class's
-    members in `fnrepParamSet`, so the unit builds and the walk sees it. The decision overwrites it
+    (`compiler/fnrep_early.vl:fnrepEarlyParamStoresId`, which also reads each union place's checked
+    type), is stored at a tagged set of that class's members in `fnrepParamSet`, so the unit builds and the walk sees it. The decision overwrites it
     where it decides the class; an undo restores it.
   - `compiler/fnrep_state.vl:fnrepLocalSet`: the decided storage of each node the re-type writes,
     for every decided class (one that passed every hold of `compiler/ir_fnrep.vl:irFnrepRetype`,
