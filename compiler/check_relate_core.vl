@@ -651,6 +651,7 @@ import {
   TDiag,
   TY_BOOL,
   TY_ERR,
+  TY_F32,
   TY_F64,
   TY_I32,
   TY_I64,
@@ -6929,7 +6930,7 @@ export function dstPreBind(
   const v = if p >= 0 && p < T.tys.length { tyAt(p) } else { null }
   if !(v is TyVar) || strListHas(bNames, v.tvName) { return false }
   const d = dstBindTy(p)
-  if d < 0 { return false }
+  if d < 0 || dstArgOwnHolds(a, d) { return false }
   bNames.push(v.tvName)
   bTys.push(d)
   if a >= 0 {
@@ -6937,6 +6938,27 @@ export function dstPreBind(
     dstArgNote(parenPeelIx(a), d)
   }
   return true
+}
+
+// Whether destination `d` is only a bound for argument `a`, which then binds the hole at its own
+// type as an unbounded `<T>`'s argument does (T9.5): a name declared with a closed type `d` holds,
+// or at a number `d` any argument but a number literal whose own type `d` does not hold.
+function dstArgOwnHolds(a: i32, d: i32): boolean {
+  const p = parenPeelIx(a)
+  if p < 0 { return false }
+  const n = nodeAt(p)
+  const dl = if n is Ident { identDeclOf(p) } else { -1 }
+  const dn = if dl >= 0 { nodeAt(dl) } else { null }
+  if n is Ident
+    && (dn is LetDecl && dn.letType >= 0 || dn is Param && dn.parType >= 0) {
+    const own = identTyOf(p, n.identName)
+    if own >= 0 && !tyHasHole(own) && !tyHasTyVar(own) && assignable(own, d) {
+      return true
+    }
+  }
+  if d != TY_I32 && d != TY_I64 && d != TY_F32 && d != TY_F64 { return false }
+  const lit = numLitOwnTy(a)
+  return lit < 0 || assignable(lit, d)
 }
 
 // Whether each parameter hole `bNames` binds to a closed type of `bTys` fits every destination
