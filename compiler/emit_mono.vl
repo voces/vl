@@ -19,8 +19,8 @@ import { reachFirstDeadAt } from "./emit_reach_first"
 import {
   instKeyBindTy,
   instKeyClosedBinds,
+  instKeyEntryTy,
   instKeyParamTy,
-  instKeyRepinTys,
 } from "./inst_key_bind"
 import { instIsPatAt, instIsTestAt } from "./inst_is"
 import { instSigDemands } from "./inst_sig_demand"
@@ -19523,50 +19523,9 @@ function monoArgsInParamOrder(callIx: i32, declIx: i32): i32[] {
   return none
 }
 
-// Whether argument `ax` is an empty list literal, which names no element to bind a `T` from.
-function monoArgIsEmptyLit(ax: i32): boolean {
-  const n = nodeAt(unwrapParen(ax))
-  if n is ArrayLit { return n.arrElems.length == 0 }
-  return false
-}
-
 // Whether pin type `t` is a function type.
 function monoPinIsFnTy(t: i32): boolean {
   return t >= 0 && t < T.tys.length && tyAt(t) is TyFunc
-}
-
-// Binds, ahead of `monoInstantiate`'s first-use loop, each type parameter whose first use is
-// an empty list literal (`f([], d)`), from its first use that names an element: that loop
-// would bind it to the literal's `i32[]` default, which the checker never inferred (D2607).
-function monoPreBindPastEmptyLit(
-  origFe: i32,
-  callIx: i32,
-  params: i32[],
-  args: i32[],
-  typarams: string[],
-  tvN: string[],
-  tvV: string[],
-  tvT: i32[],
-) {
-  const seen: {[string]: i32} = Map()
-  let i = 0
-  while i < args.length && i < params.length {
-    const tp = monoParamBareTyParam(params[i], typarams)
-    if tp != "" && !seen.has(tp) {
-      seen[tp] = 1
-      if !strListHas(tvN, tp) && monoArgIsEmptyLit(args[i]) {
-        const et = monoElabBindTy(origFe, callIx, tp)
-        const sp = if et >= 0 { monoPinNominalSpelling(et) } else { "" }
-        if sp != "" {
-          tvN.push(tp)
-          tvV.push(sp)
-          monoTvTyLast(tvN, tvT, et)
-        }
-      }
-    }
-    i = i + 1
-  }
-  return 0
 }
 
 // `instKeyBindTy` at call `callIx` of the template in slot `origFe`.
@@ -19643,22 +19602,19 @@ function monoPinDefers(dt: i32, at: i32, typarams: string[]): boolean {
 }
 
 // Per parameter of the call being instantiated: the argument's own spelling where the union
-// parameter's substituted spelling cannot hold it, else "" (`monoPreBindPastUnionRest`).
+// parameter's substituted spelling cannot hold it, else "" (`monoUnionRestPins`).
 let monoUnionRestPin: string[] = []
 
-// Where some parameter's annotation is a union over a type parameter (`u: T | string`), binds
-// every other type-parameter annotation from its argument first, so the union only fills a
-// type parameter nothing else binds, as the checker's inference does (D2734). `decl` holds the
-// generic's declared parameter types (`monoDeclParamTys`).
-function monoPreBindPastUnionRest(
-  origFe: i32,
+// Fills `monoUnionRestPin` where some parameter's annotation is a union over a type parameter
+// (`u: T | string`), at the bindings `tvN`/`tvT` so far. `decl` holds the generic's declared
+// parameter types (`monoDeclParamTys`).
+function monoUnionRestPins(
   callIx: i32,
   params: i32[],
   args: i32[],
   typarams: string[],
   ctx: i32,
   tvN: string[],
-  tvV: string[],
   tvT: i32[],
   decl: i32[],
 ) {
@@ -19726,33 +19682,6 @@ function monoPreBindPastUnionRest(
     }
     a = a + 1
   }
-  let j = 0
-  while j < anns.length {
-    if anns[j] != "" && acts[j] != "" {
-      if !monoPinDefers(dts[j], ats[j], typarams) {
-        let pt = -1
-        if j < decl.length { pt = decl[j] }
-        if pt < 0 {
-          const pp = nodeAt(params[j])
-          if pp is Param { pt = nodeTyIxOf(pp.parType) }
-        }
-        const n0 = tvN.length
-        monoBindArenaFullTys(pt, ats[j], typarams, tvN, tvV, tvT)
-        // Each binding the walk adds takes the elaboration's binding for the call where that is closed.
-        let ek = n0
-        while ek < tvN.length && ek < tvT.length {
-          const et = elabCallBindTy(monoCallTplOf(callIx), tvN[ek])
-          const esp = if et >= 0 && et < T.tys.length && !tyHasTyVar(et) && !tyHoldsHole(et) { monoPinAnnSpelling(et) } else { "" }
-          if esp != "" {
-            tvT[ek] = et
-            if ek < tvV.length { tvV[ek] = esp }
-          }
-          ek = ek + 1
-        }
-      }
-    }
-    j = j + 1
-  }
   // A union parameter whose spelling, at the bindings above, cannot hold its argument is pinned
   // at the argument's own type, as an un-annotated parameter is, so the two reps agree.
   let k = 0
@@ -19774,29 +19703,6 @@ function monoPreBindPastUnionRest(
       }
     }
     k = k + 1
-  }
-  // Each type parameter a bare `T` parameter binds joins the call's arena bindings at the
-  // elaboration's binding, so a union parameter over `T` is minted there as an explicit type
-  // argument mints it (D2734).
-  let b = 0
-  while b < params.length && b < args.length {
-    const bp = nodeAt(params[b])
-    if bp is Param && bp.parType >= 0 {
-      const bpt = nodeTyIxOf(bp.parType)
-      const tp = monoTyParamOfTy(bpt, typarams)
-      const bare = tp != ""
-        && bpt >= 0
-        && bpt < T.tys.length
-        && tyAt(bpt) is TyVar
-      if bare && !strListHas(monoExplicitBN, tp) {
-        const et = monoElabBindTy(origFe, callIx, tp)
-        if et >= 0 {
-          monoExplicitBN.push(tp)
-          monoExplicitBT.push(et)
-        }
-      }
-    }
-    b = b + 1
   }
   return 0
 }
@@ -20822,34 +20728,66 @@ function monoRecordRowOr(t: i32): i32 {
   return if el >= 0 && el < T.tys.length && tyAt(el) is TyObj { t } else { -1 }
 }
 
-// Whether argument `a`, read in frame `ctx`, is or holds a generic function value, whose
-// representation FNREP decides, rather than a closed or hole function.
-function monoArgGenericFnValue(a: i32, ctx: i32): boolean {
-  const ax = unwrapParen(a)
-  return monoNamesDeclaredGeneric(ax, ctx)
+// Why the key leaves call `c`'s pins to the ladder until FNREP decides a function value's
+// representation, "" where it does not: the call has no key or its key no entry (a call through a
+// value), a type parameter binds or stays open at a function type, or a function-typed parameter
+// is handed a declared generic's function value.
+function instKeyFnUndecided(
+  k: i32,
+  fn: FuncDecl,
+  params: i32[],
+  args: i32[],
+  ctx: i32,
+): string {
+  if k < 0 { return "no key" }
+  for tp in fn.fnTyParams {
+    const t = instKeyEntryTy(k, tp)
+    if t < 0 || t >= T.tys.length { return "callee value" }
+    if tyHasFnDeep(t, 0) { return "function binding" }
+  }
+  let i = 0
+  while i < params.length && i < args.length {
+    const p = nodeAt(params[i])
+    if p is Param
+      && p.parType >= 0
+      && tyHasFnDeep(nodeTyIxOf(p.parType), 0)
+      && monoNamesDeclaredGeneric(unwrapParen(args[i]), ctx) {
+      return "generic function argument"
+    }
+    i = i + 1
+  }
+  return ""
 }
 
-// Declines keying call `callIx` to `fn` for reason `why`: noted, and refused under the `nokeypin`
-// test fault, so the ladder's remaining calls are listed. Returns 0.
-function monoKeyDecline(callIx: i32, fn: FuncDecl, why: string): i32 {
+// The ladder's entry for call `callIx` to `fn`, which the key does not pin for reason `why`:
+// `instKeyFnUndecided`'s, or a bin (`bin`) refused under the `nokeypin` test fault. 0, or -1 refused.
+function monoKeyLadder(
+  callIx: i32,
+  fn: FuncDecl,
+  why: string,
+  bin: boolean,
+): i32 {
   repABNote("keyPin", "decline", why)
-  if testFault("nokeypin") == 1 {
-    emitFailAt(
-      "emitProgram: the elaboration's key does not answer this call to `"
-        + fn.fnName
-        + "` ("
-        + why
-        + ")",
-      callIx,
-    )
-    return -1
-  }
+  if bin && testFault("nokeypin") == 1 { return monoKeyRefuse(callIx, fn, why) }
   return 0
 }
 
+// Refuses call `callIx` to `fn`, whose pins the key does not answer for reason `why`. -1.
+function monoKeyRefuse(callIx: i32, fn: FuncDecl, why: string): i32 {
+  emitFailAt(
+    "emitProgram: the elaboration's key does not answer this call to `"
+      + fn.fnName
+      + "` ("
+      + why
+      + ")",
+    callIx,
+  )
+  return -1
+}
+
 // A declared generic's call pinned from the elaboration's key: each type parameter at the key's
-// binding, each annotated parameter at its type at the key (`instKeyParamTy`). 1 pinned, 0 where the
-// key leaves a binding or parameter open (the arrays are untouched), 2 a deferred hole pin, <0 refused.
+// binding, each annotated parameter at its type at the key (`instKeyParamTy`). 1 pinned, 0 the
+// ladder's (`monoKeyLadder`, the arrays untouched), 2 a deferred hole pin, <0 refused.
 function monoKeyPins(
   origFe: i32,
   callIx: i32,
@@ -20868,21 +20806,16 @@ function monoKeyPins(
   const c = nodeAt(callIx)
   if !(c is Call) { return 0 }
   const k = elabCallInstFrom(monoCallTplOf(callIx), elabKeyAt(ctx))
+  const fu = instKeyFnUndecided(k, fn, params, args, ctx)
+  if fu != "" { return monoKeyLadder(callIx, fn, fu, false) }
   const kb = instKeyClosedBinds(k, fn.fnTyParams)
   if kb.length != fn.fnTyParams.length {
-    return monoKeyDecline(
-      callIx,
-      fn,
-      if k < 0 { "no key" } else { "open binding" },
-    )
+    return monoKeyRefuse(callIx, fn, "open binding")
   }
   let b = 0
   while b < kb.length {
-    if tyHasFnDeep(kb[b], 0) {
-      return monoKeyDecline(callIx, fn, "function binding")
-    }
     if monoPinNominalSpelling(kb[b]) == "" {
-      return monoKeyDecline(callIx, fn, "unspelled binding")
+      return monoKeyLadder(callIx, fn, "unspelled binding", true)
     }
     let named = false
     for px in params {
@@ -20894,7 +20827,7 @@ function monoKeyPins(
       }
     }
     if !named && !elabTpDefaulted(fn.fnBody, fn.fnTyParams[b]) {
-      return monoKeyDecline(callIx, fn, "unbound default")
+      return monoKeyLadder(callIx, fn, "unbound default", true)
     }
     b = b + 1
   }
@@ -20912,14 +20845,11 @@ function monoKeyPins(
     if t >= 0
       && i < args.length
       && monoArgRowDiffers(args[i], ctx, t, monoCallTplOf(callIx), pos) {
-      return monoKeyDecline(callIx, fn, "storage row")
+      return monoKeyLadder(callIx, fn, "storage row", true)
     }
-    if t == -1 { return monoKeyDecline(callIx, fn, "open parameter") }
-    if t >= 0 && tyHasFnDeep(t, 0) && i < args.length && monoArgGenericFnValue(args[i], ctx) {
-      return monoKeyDecline(callIx, fn, "generic function argument")
-    }
+    if t == -1 { return monoKeyRefuse(callIx, fn, "open parameter") }
     if t >= 0 && monoPinNominalSpelling(t) == "" {
-      return monoKeyDecline(callIx, fn, "unspelled parameter")
+      return monoKeyRefuse(callIx, fn, "unspelled parameter")
     }
     own.push(t)
     i = i + 1
@@ -21062,26 +20992,14 @@ function monoInstantiateCallIn(origFe: i32, callIx: i32, ctx: i32) {
             tvT,
           )
         }
-        monoPreBindPastEmptyLit(
-          origFe,
-          callIx,
-          params,
-          args,
-          fn.fnTyParams,
-          tvN,
-          tvV,
-          tvT,
-        )
         if monoTwoListArgFail(fn, params, args, ctx) < 0 { return -1 }
-        monoPreBindPastUnionRest(
-          origFe,
+        monoUnionRestPins(
           callIx,
           params,
           args,
           fn.fnTyParams,
           ctx,
           tvN,
-          tvV,
           tvT,
           declTys,
         )
@@ -21174,7 +21092,6 @@ function monoInstantiateCallIn(origFe: i32, callIx: i32, ctx: i32) {
         )
         // The elaboration's binding replaces a closed one of another representation; one of the
         // same representation keeps mono's spelling, and one mono left open stays mono's.
-        const rebound: string[] = []
         for tp in fn.fnTyParams {
           const et = monoElabBindTy(origFe, callIx, tp)
           let j = 0
@@ -21192,24 +21109,10 @@ function monoInstantiateCallIn(origFe: i32, callIx: i32, ctx: i32) {
               if sp != "" {
                 tvT[j] = et
                 tvV[j] = sp
-                rebound.push(tp)
               }
             }
             j = j + 1
           }
-        }
-        // A value declaration's call is pinned at its key's binding (D19144); another call keeps
-        // mono's pins, which may hold the storage row its argument is built at (D17641).
-        const rp = if elabDeclIsValue(oDecl) { instKeyRepinTys(params, rebound, tvN, tvT) } else { [] }
-        let ri = 0
-        while ri < rp.length && ri < pinTys.length && ri < pinOwn.length {
-          const sp = if rp[ri] >= 0 { monoClosedTyPin(rp[ri]) } else { "" }
-          if sp != "" {
-            pinned[ri] = sp
-            pinTys[ri] = rp[ri]
-            pinOwn[ri] = rp[ri]
-          }
-          ri = ri + 1
         }
       }
       monoExactPinTys(pinTys, ctx)
