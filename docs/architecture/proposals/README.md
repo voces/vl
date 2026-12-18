@@ -49,6 +49,7 @@ with status `planned`, saying what it would replace in "How it would be built", 
 | [`shape-walk`](shape-walk.md) | a shape function compiles to ordinary `inst` instances: its type match is decided at the key, an untaken arm is dead there, and a field walk is one sub-key per field |
 | [`field-defaults`](field-defaults.md) | a field's default is part of the record type's structure, read only by an object literal |
 | [`findings`](findings.md) | a finding is decided once, by the phase that decides the fact its condition reads, and its severity is a function of its code |
+| [`generics-model`](generics-model.md) | a generic is compiled per instance, as a substitution of its template; equal lowered bodies are shared, and no body takes a runtime type table (study) |
 
 ## Lifecycle
 
