@@ -74,7 +74,8 @@ order:
    (`compiler/ir_inline.vl:irInlineCalls`), address folding into memory offsets
    (`compiler/ir_inline.vl:irMemFoldAdds`), scalar replacement of local records
    (`compiler/ir_rec_sroa.vl:irRecSroa`), scalar replacement of string views
-   (`compiler/ir_str_view.vl:irStrViewSplit`), dead-code elimination (`compiler/ir_dce.vl:irDce`) and
+   (`compiler/ir_str_view.vl:irStrViewSplit`), loop-invariant motion and block-local value
+   numbering (`compiler/ir_licm.vl:irLicm`), dead-code elimination (`compiler/ir_dce.vl:irDce`) and
    bounds-check elimination (`compiler/ir_bce.vl:irBce`). The deletable and movable classes
    come from the per-op effect class ([`effects`](../effects.md)).
 
@@ -88,6 +89,29 @@ order:
    identically, and so a promise larger than binaryen's fixed 1 KiB can be used.
    `compiler/ir_bce.vl:irBce` is the one proof site for bounds and runs at every rung, so plain
    builds get the same proofs.
+
+   **Loop-invariant motion and value numbering.** Invariant: a node `irLicm` moves or merges is an
+   `RPrimOp` whose effect class (`compiler/ir_effect.vl:irRhsEffect`, the one producer of what
+   traps) is pure, and which reads no mutable state, so running it earlier, later or once instead
+   of twice changes no value, no trap and no write. One producer decides it,
+   `compiler/ir_licm.vl:irLicm`, which runs after the rewrites above and before `irDce`, `irBce`
+   and the lowering's staging, and writes only two things. A moved node's id leaves the loop's body
+   array for the body array that holds the loop, just before it. A node that repeats an earlier
+   one of the same block becomes a copy of that one's variable. A node moves when its variable has
+   one definition of any kind (`compiler/ir_defuse.vl:DuDefKind`) and every operand is a constant,
+   a variable with no definition inside the loop, or the variable of a node already moved. A node
+   merges when an earlier node of the same block has the same op and operands, that node's
+   variable has one definition, and no operand is written between the two. No node or variable is
+   created and a moved node keeps its id, so a table keyed by node id stays right. `irBce` takes an
+   index through a copy to the variable it copies, so a check on the copy is held by the fact of
+   the original, and the access after it is proven; both checks stay in the body. It prevents a
+   pure value recomputed on every trip of a loop that cannot change it, and a bounds check on an
+   index already checked in the block. A loop that runs no trip pays the one moved operation. A
+   value is not merged across blocks.
+
+   Why: a pure operation whose operands the loop never writes gives the same value on every trip,
+   so computing it per trip is cost with no effect. A division or remainder traps on a zero
+   divisor, and a loop that runs no trip must not trap, so those stay.
 
    **Unfoldings.** Invariant: every IR node a caller holds from another module's body lies in an
    unfolding of that module, which the interface hash's reading 9 covers. One producer decides

@@ -1,0 +1,298 @@
+// Loop-invariant motion and block-local value numbering over one function's IR, after the
+// rewrites of the optimise step and before `irDce` and `irBce`. A pure integer primitive whose
+// operands no write in a loop reaches, and whose variable is defined once and read only inside
+// the loop, moves to just before the loop; a primitive that repeats an earlier one of the same
+// block becomes a copy of that one's variable. Chosen in docs/architecture/ir-closed/README.md.
+import {
+  IrFn,
+  IrNode,
+  OImm,
+  OVar,
+  Opnd,
+  RCopy,
+  RPrimOp,
+  Rhs,
+  SAssign,
+  SBlock,
+  SBoundsCheck,
+  SCellSet,
+  SDrop,
+  SGlobalSet,
+  SIf,
+  SLet,
+  SListSet,
+  SLoop,
+  SSetField,
+  irPushBodies,
+  irRhsWrites,
+  ovOf,
+} from "./ir"
+import { i32ToStr } from "./ast"
+import { IrDu, irDuDefs, irDuOf, irDuParent, irDuUses } from "./ir_defuse"
+import { irEffectPure, irRhsEffect } from "./ir_effect"
+import { hiddenVars } from "./ir_rec_sroa"
+
+// The loop being hoisted from: its node, the variables its moved nodes define, and the nodes moved
+// so far in the order they were met.
+type Hoist = { hLoop: i32, hMoved: {[i32]: boolean}, hIds: i32[] }
+
+// A value `op a b` available in a block: its key and the variable holding it.
+type Avail = { avKey: string, avDst: i32, avArgs: Opnd[] }
+
+// Moves and merges in `f`; the number of nodes moved or merged.
+export function irLicm(f: IrFn): i32 {
+  if f.irPacked != null || f.irHelper { return 0 }
+  const d = irDuOf(f)
+  const hidden = hiddenVars(f)
+  let n = walkLoops(f, d, hidden, f.irBody)
+  n = n + numberBody(f, d, hidden, f.irBody)
+  return n
+}
+
+// Hoists from every loop under body `b`, inner loops first, so a node a loop receives from an inner
+// one is met by the loop's own scan.
+function walkLoops(f: IrFn, d: IrDu, hidden: {[i32]: boolean}, b: i32[]): i32 {
+  let n = 0
+  let k = 0
+  while k < b.length {
+    const id = b[k]
+    const subs: i32[][] = []
+    const pos: i32[] = []
+    irPushBodies(f, id, subs, pos)
+    for s in subs { n = n + walkLoops(f, d, hidden, s) }
+    const node = f.irNodes[id]
+    if node is SLoop {
+      const h: Hoist = { hLoop: id, hMoved: Map(), hIds: [] }
+      scanLoop(f, d, hidden, node.lpBody, h)
+      let j = 0
+      while j < h.hIds.length {
+        insertAt(b, k, h.hIds[j])
+        k = k + 1
+        j = j + 1
+      }
+      n = n + h.hIds.length
+    }
+    k = k + 1
+  }
+  return n
+}
+
+// Scans loop body `b` in order for nodes to move, through the arms of an `if` and a block but not
+// into another loop, and takes each node it moves out of its body.
+function scanLoop(
+  f: IrFn,
+  d: IrDu,
+  hidden: {[i32]: boolean},
+  b: i32[],
+  h: Hoist,
+) {
+  let k = 0
+  while k < b.length {
+    const id = b[k]
+    const node = f.irNodes[id]
+    if node is SLet && movable(f, d, hidden, node, h) {
+      removeAt(b, k)
+      h.hIds.push(id)
+      h.hMoved[node.lDst] = true
+    } else {
+      if node is SIf || node is SBlock {
+        const subs: i32[][] = []
+        const pos: i32[] = []
+        irPushBodies(f, id, subs, pos)
+        for s in subs { scanLoop(f, d, hidden, s, h) }
+      }
+      k = k + 1
+    }
+  }
+}
+
+// Whether `n` is a primitive the loop of `h` computes the same on every trip: pure, one definition
+// of its variable, every read of it inside the loop, every operand a constant, a variable the loop
+// never writes, or a variable of a node already moved.
+function movable(
+  f: IrFn,
+  d: IrDu,
+  hidden: {[i32]: boolean},
+  n: SLet,
+  h: Hoist,
+): boolean {
+  const r = n.lRhs
+  if !(r is RPrimOp) || !irEffectPure(irRhsEffect(r)) { return false }
+  if hidden[n.lDst] ?? false { return false }
+  if irDuDefs(d, n.lDst).length != 1 { return false }
+  for u in irDuUses(d, n.lDst) {
+    if !inside(d, u, h.hLoop) { return false }
+  }
+  for o in r.poArgs {
+    if !invariant(f, d, hidden, o, h) { return false }
+  }
+  return true
+}
+
+function invariant(
+  f: IrFn,
+  d: IrDu,
+  hidden: {[i32]: boolean},
+  o: Opnd,
+  h: Hoist,
+): boolean {
+  if o is OImm { return true }
+  if !(o is OVar) || o.ov < 0 { return false }
+  if h.hMoved[o.ov] ?? false { return true }
+  if hidden[o.ov] ?? false { return false }
+  for w in irDuDefs(d, o.ov) {
+    if w >= 0 && inside(d, w, h.hLoop) { return false }
+  }
+  return true
+}
+
+// Whether node `id` lies inside the body of loop `loop`.
+function inside(d: IrDu, id: i32, loop: i32): boolean {
+  let at = irDuParent(d, id)
+  while at >= 0 {
+    if at == loop { return true }
+    at = irDuParent(d, at)
+  }
+  return false
+}
+
+// Value-numbers each body under `b`: within one body, a pure primitive that repeats an earlier one
+// whose operands and variable nothing has written since becomes a copy of that variable.
+function numberBody(f: IrFn, d: IrDu, hidden: {[i32]: boolean}, b: i32[]): i32 {
+  let n = 0
+  const avail: Avail[] = []
+  let k = 0
+  while k < b.length {
+    const id = b[k]
+    const node = f.irNodes[id]
+    k = k + 1
+    const subs: i32[][] = []
+    const pos: i32[] = []
+    irPushBodies(f, id, subs, pos)
+    for s in subs { n = n + numberBody(f, d, hidden, s) }
+    if node is SLet {
+      const r = node.lRhs
+      if r is RPrimOp && numberable(d, hidden, node, r) {
+        const key = primKey(r)
+        const at = if key == "" { 0 - 1 } else { find(avail, key) }
+        if at >= 0 {
+          const cp: RCopy = { cpV: ovOf(avail[at].avDst) }
+          const merged: SLet = { lDst: node.lDst, lRhs: cp }
+          f.irNodes[id] = merged
+          n = n + 1
+        } else if key != "" && !readsHidden(r, hidden) {
+          avail.push({ avKey: key, avDst: node.lDst, avArgs: r.poArgs })
+        }
+      } else {
+        kill(avail, node.lDst)
+        for w in irRhsWrites(r) { kill(avail, w) }
+      }
+    } else if node is SAssign {
+      kill(avail, node.asDst)
+    } else if writesNoVar(node) {
+      // keeps every available value
+    } else {
+      while avail.length > 0 { avail.pop() }
+    }
+  }
+  return n
+}
+
+// Whether statement `n` writes no variable: a check, a store, or a drop.
+function writesNoVar(n: IrNode): boolean {
+  return n is SBoundsCheck
+    || n is SListSet
+    || n is SCellSet
+    || n is SGlobalSet
+    || n is SSetField
+    || n is SDrop
+}
+
+// The key of primitive `r` from its op and operands, "" when an operand is neither a variable
+// nor an immediate.
+function primKey(r: RPrimOp): string {
+  let s: string = r.poOp
+  for o in r.poArgs {
+    if o is OVar {
+      if o.ov < 0 { return "" }
+      s = s + ",v" + i32ToStr(o.ov)
+    } else if o is OImm {
+      s = s
+        + ",i"
+        + i32ToStr(o.oiRep)
+        + ":"
+        + i32ToStr(o.oiBits as% i32)
+        + ":"
+        + i32ToStr((o.oiBits / (4294967296 as i64)) as% i32)
+        + (if o.oiBits < (0 as i64) { "n" } else { "p" })
+    } else {
+      return ""
+    }
+  }
+  return s
+}
+
+// Whether `n`'s primitive `r` may take part in value numbering: pure, with one definition of a
+// variable the lowering does not stage.
+function numberable(
+  d: IrDu,
+  hidden: {[i32]: boolean},
+  n: SLet,
+  r: RPrimOp,
+): boolean {
+  return irEffectPure(irRhsEffect(r))
+    && !(hidden[n.lDst] ?? false)
+    && irDuDefs(d, n.lDst).length == 1
+}
+
+function readsHidden(r: RPrimOp, hidden: {[i32]: boolean}): boolean {
+  for o in r.poArgs {
+    if o is OVar && (hidden[o.ov] ?? false) { return true }
+  }
+  return false
+}
+
+function find(avail: Avail[], key: string): i32 {
+  let k = 0
+  while k < avail.length {
+    if avail[k].avKey == key { return k }
+    k = k + 1
+  }
+  return 0 - 1
+}
+
+// Drops every available value that reads variable `v` or is held in it.
+function kill(avail: Avail[], v: i32) {
+  let k = 0
+  while k < avail.length {
+    let hit = avail[k].avDst == v
+    for o in avail[k].avArgs {
+      if o is OVar && o.ov == v { hit = true }
+    }
+    if hit {
+      avail[k] = avail[avail.length - 1]
+      avail.pop()
+    } else {
+      k = k + 1
+    }
+  }
+}
+
+function insertAt(b: i32[], at: i32, id: i32) {
+  b.push(id)
+  let k = b.length - 1
+  while k > at {
+    b[k] = b[k - 1]
+    k = k - 1
+  }
+  b[at] = id
+}
+
+function removeAt(b: i32[], at: i32) {
+  let k = at
+  while k + 1 < b.length {
+    b[k] = b[k + 1]
+    k = k + 1
+  }
+  b.pop()
+}
