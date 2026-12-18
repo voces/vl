@@ -38,9 +38,11 @@ Measured (the table-size instrument, at the payload entry): 20 node-arena-sized 
 1. **The list (first).** `identNodes` is appended by `addNode` when the node is an `Ident`. The
    two writers that make a slot an `Ident` later, `arenaSetNode` and `arenaReplaceNode`, insert the
    ix at its sorted position (binary search; nothing when the slot already holds an `Ident`), and
-   are the only code removed by L5 step 5c. A slot an `Ident` leaves is dropped by the same
+   are the only code removed by L5 step 5c; they run once per edit, not per program node. A slot an `Ident` leaves is dropped by the same
    writers. The list resets with the arena (`P.nodes = []`) and is rebuilt by the parse bank's
-   replay (`parse_bank.vl`, which pushes banked nodes without `addNode`); `driver.vl:vcEpReplay`
+   replay on both its branches, the shared and the copied push (`parse_bank.vl`, which pushes
+   banked nodes without `addNode`), so a banked parse never holds a list an edit can change;
+   `driver.vl:vcEpReplay`
    pops `P.nodes` back to `vcEpNodeN`, so it also cuts the list to the entries below that ix.
 2. **Walks.** A pass gated on a feature that walks the arena once testing a node's kind
    (`emit_collect.vl:collectCloSigs`' callee and identifier census, `elab_reads.vl:mfrLitsRun`'s
