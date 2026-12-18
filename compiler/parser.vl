@@ -28,6 +28,7 @@ import {
   nodeAt,
 } from "./ast"
 import {
+  Call,
   SHAPE_FIELD,
   SHAPE_FINISH,
   SHAPE_INFER,
@@ -36,6 +37,7 @@ import {
   SHAPE_REFUSE,
   SHAPE_TEST,
   SHAPE_WALK,
+  callHasTyArgs,
   exportDeclAdd,
   getDeclAdd,
   getDeclName,
@@ -44,6 +46,7 @@ import {
   shapeRowKind,
   shapeRowNode,
   shapeRowTy,
+  unwrapParen,
   valueIfAdd,
   valueIfDrop,
 } from "./ast"
@@ -1607,7 +1610,7 @@ function atInfer(): boolean {
 }
 
 // The refusal of a `typeof` operand that is no name path (spec T11.1).
-const TYPEOF_OPERAND_MSG = "`typeof` takes a name or a field path (`typeof cfg.theme`), with no type arguments, call, index or `?.`"
+const TYPEOF_OPERAND_MSG = "`typeof` takes a name or a field path (`typeof cfg.theme`), with no call, index or `?.`"
 
 // Whether the next tokens open a `typeof` atom: the contextual word `typeof` before a name, so
 // a declared type named `typeof` still resolves (spec L3.3).
@@ -1634,6 +1637,11 @@ function parseTypeofAtom(inAs: boolean, tm: i32): string {
     advance() // "."
     op = mkMember(op, advance().text, p0)
     more = peekKind() == "DOT" && peek2Kind() == "IDENT"
+  }
+  // Type arguments instantiate a generic function operand (T11.3).
+  if peekKind() == "LT" && !inAs {
+    const tas = tryCallTyArgs(true, true)
+    if tas.length > 0 { setCallTyArgs(op, tas, gCallTyArgEnds) }
   }
   // An operand ends at its name path; anything that would extend it is the refusal of T11.1.
   const nk = peekKind()
@@ -2144,11 +2152,26 @@ function chainDotAfterNewlines(): i32 {
   return -1
 }
 
-// At a `<` after any postfix callee, the type arguments of `f<A, B>(x)` by TypeScript's rule: the run
-// parses as a type list, closes with `>`, and is followed directly by `(`. Otherwise cursor,
-// tokens, diagnostics and spelling stack are restored and the `<` is a comparison. Returns
-// the argument `TypeRef` nodes, or an empty list when the run is not a type-argument list.
-function tryCallTyArgs(): i32[] {
+// Whether a type-argument run with no call may end before a token of kind `k`: one that neither
+// continues an expression nor starts one, as TypeScript's instantiation expression requires.
+function tyArgsEndExpr(k: string): boolean {
+  return k == "NEWLINE"
+    || k == "EOF"
+    || k == "SEMI"
+    || k == "COMMA"
+    || k == "RPAREN"
+    || k == "RBRACK"
+    || k == "RBRACE"
+}
+
+// Whether the last `tryCallTyArgs` run ended with no call (`id<string>`), not before `(`.
+let gCallTyArgInst = false
+
+// At a `<` after a callee, type arguments by TypeScript's rule: a type list closed by `>` and then
+// `(`, or, when `instOk`, a token `tyArgsEndExpr` takes, or anything `inType` (`gCallTyArgInst`
+// for the last two). Else all parse state is restored and `<` is a comparison. Returns the
+// argument `TypeRef` nodes, or an empty list.
+function tryCallTyArgs(instOk: boolean, inType: boolean): i32[] {
   const none: i32[] = []
   const savePos = P.pos
   const saveToks = P.toks
@@ -2184,7 +2207,26 @@ function tryCallTyArgs(): i32[] {
       ok = false
     }
   }
-  if ok {
+  gCallTyArgInst = false
+  if ok && inType {
+    gCallTyArgInst = true
+    ok = P.diags.length == saveDiags
+  } else if ok
+    && pendingGt == 0
+    && P.diags.length == saveDiags
+    && peekKind() != "LPAREN" {
+    gCallTyArgInst = instOk
+      && (tyArgsEndExpr(peekKind()) || peekKind() == "DOT")
+    ok = gCallTyArgInst
+    if ok && peekKind() == "DOT" {
+      P.diags.push(
+        {
+          msg: "an instantiation `f<A>` cannot be followed by `.` — call it first, or if this was a comparison, parenthesise it: `(a < b)`",
+          at: P.pos,
+        },
+      )
+    }
+  } else if ok {
     ok = pendingGt == 0 && peekKind() == "LPAREN" && P.diags.length == saveDiags
   }
   if !ok {
@@ -2231,9 +2273,19 @@ function parsePostfix() {
       const args = parseArgs()
       node = mkCallN(node, args, gCallArgNames, p0)
     } else if k == "LT" {
-      const tas = tryCallTyArgs()
+      // An instantiation with no call is keyed on the value it names; a call's result takes none.
+      const vk = unwrapParen(node)
+      const tas = tryCallTyArgs(
+        vk >= 0
+          && vk < P.nodes.length
+          && !(nodeAt(vk) is Call)
+          && !callHasTyArgs(vk),
+        false,
+      )
       if tas.length == 0 {
         going = false
+      } else if gCallTyArgInst {
+        setCallTyArgs(vk, tas, gCallTyArgEnds)
       } else {
         // Read before the arguments: an instanced call among them overwrites the global.
         const tends = gCallTyArgEnds

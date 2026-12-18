@@ -2,9 +2,10 @@
 // parameter the call bound is resolved against its concrete type in the call site's scope. The
 // direct spelling `f(x, a)` and the member spelling `x.f(a)` both ask it (spec E11.4, T9.2).
 
-import { siteDeclRecord } from "./symbols"
+import { identDeclOf, siteDeclRecord } from "./symbols"
 import {
   FuncDecl,
+  Ident,
   fnHasTpBound,
   fnTpBoundOf,
   nodeAt,
@@ -32,11 +33,18 @@ import { boundMembersOf, cohRecord, rcwCovs } from "./check_fit_rules"
 import { getterBoundNote, getterFnFor } from "./check_getter_effects"
 import { checkBoundSubsumes } from "./check_node_rules"
 import { ovRefuseMsg } from "./check_overload"
-import { assignable, tErr } from "./check_relate_core"
+import {
+  assignable,
+  bindDeclTyArgs,
+  bindExplicitTyArgs,
+  substTyDeep,
+  tErr,
+} from "./check_relate_core"
 import { moduleNameTyOf } from "./check_scopes"
 import { tpBoundOfName } from "./check_tp_bound"
 import {
   T,
+  TY_ERR,
   TyFunc,
   TyObj,
   TyVar,
@@ -281,4 +289,19 @@ function methodBoundText(name: string, ty: i32): string {
     return name + "(" + ps + "): " + tyToStr(t.fnRet)
   }
   return name + "(): " + tyToStr(ty)
+}
+
+// The instance the type arguments keyed on value `ix` make of its generic type `t`: bound by
+// declaration `dIx` (-1: by `t`) and bound-checked as at a call; TY_ERR, reported, when they do
+// not bind. The one producer of an instantiation's type (T9.1, T11.3).
+export function tyArgsInstTy(ix: i32, t: i32, dIx: i32, who: string): i32 {
+  const bNames: string[] = []
+  const bTys: i32[] = []
+  const ok = if dIx >= 0 { bindDeclTyArgs(dIx, who, ix, bNames, bTys) } else { bindExplicitTyArgs(nodeAt(ix), ix, t, ix, bNames, bTys) }
+  if !ok { return TY_ERR }
+  const d = if dIx >= 0 { dIx } else if nodeAt(ix) is Ident { identDeclOf(ix) } else { -1 }
+  const before = T.diags.length
+  checkBoundsAtCall(who, d, bNames, bTys, ix)
+  if T.diags.length > before { return TY_ERR }
+  return substTyDeep(t, bNames, bTys)
 }

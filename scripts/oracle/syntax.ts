@@ -554,6 +554,16 @@ export class Parser {
       this.i++;
       const path = [this.ident()];
       while (this.at(".") && this.peek(1).k === "id") { this.i++; path.push(this.ident()); }
+      // `typeof f<A>` (T11.3): the instance's type arguments, erased here
+      if (this.at("<")) {
+        this.i++;
+        for (;;) {
+          if (this.at(">>")) { this.t[this.i] = { ...this.peek(), v: ">" }; this.t.splice(this.i, 0, { ...this.peek() }); }
+          if (this.eat(">")) break;
+          this.ty();
+          this.eat(",");
+        }
+      }
       return { k: "typeof", path };
     }
     const name = this.ident();
@@ -705,8 +715,9 @@ export class Parser {
         e = { k: "un", op: "p!", e };
         continue;
       }
-      if (t.v === "<" && this.looksLikeTypeArgs()) {
-        // explicit type arguments after any callee (T9.1): kept on a name, erased elsewhere
+      if (t.v === "<" && this.looksLikeTypeArgs(e.k !== "call")) {
+        // explicit type arguments before `(`, or ending an expression that is no call's result
+        // (T9.1): kept on a name, erased elsewhere
         this.i++;
         const targs: Ty[] = [];
         for (;;) {
@@ -723,7 +734,7 @@ export class Parser {
     }
   }
 
-  looksLikeTypeArgs(): boolean {
+  looksLikeTypeArgs(instOk = false): boolean {
     let j = this.i + 1, depth = 1, parens = 0;
     while (j < this.t.length && depth > 0) {
       const t = this.t[j];
@@ -740,7 +751,10 @@ export class Parser {
       else if (t.k === "id" && STMT_KEYWORDS.has(t.v)) return false;
       j++;
     }
-    return this.t[j]?.v === "(";
+    const n = this.t[j];
+    if (n?.v === "(") return true;
+    // an instantiation expression: nothing after the `>` continues the expression
+    return instOk && depth === 0 && (!n || n.k === "eof" || !!n.nl || [")", "]", "}", ",", ";"].includes(n.v));
   }
 
   isLambdaAhead(): boolean {

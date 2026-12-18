@@ -166,10 +166,6 @@ print(pick(true)(1)) // prints 2
 > request. A lambda's body cannot pick the member, because checking it at each member would make
 > the choice depend on which members its body happens to type-check at.
 
-> Status: a lambda in a record field or a list element takes the first member it fits (D18657),
-> and an annotated lambda is checked against the first member with its parameter count, so
-> `(x: i32) => x + 1` is refused when the members are swapped (D18658).
-
 > Status: a call through a union of annotated function types is refused as "called value is not
 > a function", where every member takes the call's arguments (`pick(true)(3)` over
 > `a(x: i32): i32` and `b(x: i64): i64`) and where one does not, which [T9.14](#t9-14) refuses naming the
@@ -233,9 +229,13 @@ Explicit type arguments may follow any callee that is a declared generic functio
 whose type is a generic function's: a member, an element, a call's result or a parenthesised
 value. They fix that function's declared type parameters in its declared order, as inference
 would have. A parameter left un-annotated ([T9.5](#t9-5)) is no declared type parameter and takes
-none. A `<…>` run is read as type arguments when it closes with `>` directly followed by `(`;
-otherwise `<` is a comparison. A callee whose type is a concrete function, or a built-in method,
-is refused, naming that it is not generic. So is a callee whose functions at the call, as flow
+none. A `<…>` run is read as type arguments when it closes with `>` directly followed by `(`,
+or, after anything but a call's result, by a token that cannot continue an expression (a line
+end, `)`, `]`, `}`, `,` or `;`), and refused before a `.`; otherwise `<` is a comparison. With no
+call, `f<A>` is an instantiation expression: the function value `f` reads, at the type its type
+arguments bind, as a read of `f` delivered to that type is, under the same refusals as a call's.
+A callee whose type is a concrete function, or a built-in method, is refused, naming that it is
+not generic. So is a callee whose functions at the call, as flow
 narrows them ([narrowing.md §N4.1](narrowing.md#n4-1)), declare different type-parameter lists,
 since its arguments have no one order; the call's result is still typed by the whole set
 ([T9.14](#t9-14)).
@@ -251,6 +251,19 @@ print(mk()<f64>(5) / 2.0) // prints 2.5
 ```
 
 ```vl
+function id<T>(x: T): T { return x }
+const s = id<string>
+print(s("a")) // prints a
+const fs = [id<f64>]
+print(fs[0](1.5)) // prints 1.5
+```
+
+```vl
+const inc = (x: i32) => x + 1
+const g = inc<i32> // refused: `inc` is not generic, so it takes no type arguments
+```
+
+```vl
 const inc = (x: i32) => x + 1
 print(inc<i32>(3)) // refused: `inc` is not generic, so it takes no type arguments
 ```
@@ -263,17 +276,28 @@ const d = 3
 two(o.n<b, d>(d)) // refused: wrong number of arguments: expected 2, got 1
 ```
 
-> Why: the type arguments belong to the callee's type, not its spelling, so every place that
-> holds a generic function takes them. TypeScript takes them after any callee expression; Rust
-> only on a path or a method name, and Rust, Kotlin and Swift have no generic function values, so
-> VL follows TypeScript, its parse rule included. This is a one-way door: `o.n < b, d > (d)` in a
-> call's arguments now reads as type arguments and is refused where it was two comparisons;
-> parenthesise a comparison, `(o.n < b)`. The type arguments name the parameters of the function
-> that runs, so the order check follows flow narrowing like any narrowing, and moving a write can
-> change whether it passes; the result's type, which must hold for every function the callee may
-> run, does not ([T9.14](#t9-14)). Checking the order against [T9.14](#t9-14)'s whole set would be the
-> stricter reading; it is not taken because it would refuse calls whose one function flow already
-> knows, which run correctly.
+> Why: the type arguments belong to the callee's type, not its spelling, so every place that holds a
+> generic function takes them. TypeScript takes them after any callee expression; Rust only on a
+> path or a method name, and Rust, Kotlin and Swift have no generic function values, so VL follows
+> TypeScript, its parse rule included. This is a one-way door: `o.n < b, d > (d)` in a call's
+> arguments now reads as type arguments and is refused where it was two comparisons; parenthesise a
+> comparison, `(o.n < b)`. The type arguments name the parameters of the function that runs, so the
+> order check follows flow narrowing like any narrowing, and moving a write can change whether it
+> passes; the result's type, which must hold for every function the callee may run, does not
+> ([T9.14](#t9-14)). Checking the order against [T9.14](#t9-14)'s whole set would be the stricter
+> reading; it is not taken because it would refuse calls whose one function flow already knows,
+> which run correctly. The instantiation expression is TypeScript 4.7's (Rust spells the same
+> instance `id::<i32>`), under a narrower follow set: an operator or operand after `>` keeps every
+> `a < b > c` a comparison, and a call's result takes none, a deviation whose instance an annotation
+> names instead (`const g: (x: i32) => i32 = mk()`). It names in place the instance a destination's
+> annotation otherwise chooses (`const s: (x: string) => string = id`). It is a one-way door too:
+> reversing it breaks `const s = id<string>`, and a `>` before a line end now ends a `<…>` run as
+> type arguments.
+
+> Status: an instantiation at the enclosing function's type parameters (`const f = id<U>` inside
+> `function g<U>`) is refused as a value (D19887). At module level, an instance read at a converting
+> annotation fails to build (D19874), and one whose type parameter appears only in its result is
+> refused (D19875).
 
 <a id="t9-2"></a>**T9.2** A bound `<T: { n: i32 }>` admits only a type with a stored field `n: i32`.
 
@@ -1594,7 +1618,10 @@ let n: typeof c.inner.n = 1 // refused: `typeof c.inner.n`: `c.inner` is {n: i32
 <a id="t11-3"></a>**T11.3** A `typeof` whose type holds a type variable not bound where it stands
 is refused, whatever the operand: a generic function ([T9.1](#t9-1)), a binding that keeps one's
 generic type ([T9.3](#t9-3)), a function or lambda with an unannotated parameter
-([T9.5](#t9-5)), or a record field holding one. A named function otherwise gives its function type
+([T9.5](#t9-5)), or a record field holding one. Type arguments after an operand whose type is a
+generic function's, `typeof f<A>`, bind its type parameters as at a call ([T9.1](#t9-1)), so the
+operand names that instance's function type; after any other operand they are refused. A named
+function otherwise gives its function type
 ([T8.1](#t8-1)), its return included when inferred. Inside a function, `typeof p` of a parameter is
 its type there: its annotation, a type parameter included, or for an unannotated parameter its
 hole, so `function f(a) { let b: typeof a = a }` types `b` at each instance as `a` is.
@@ -1604,6 +1631,22 @@ function add(a: i32, b: i32) { return a + b }
 const op: typeof add = (a: i32, b: i32) => a * b
 print(op(3, 4)) // prints 12
 ```
+
+```vl
+function id<T>(x: T): T { return x }
+type F = typeof id<i32>
+const g: F = id
+print(g(4)) // prints 4
+```
+
+```vl
+const x = 1
+type F = typeof x<i32> // refused: `x` is not generic, so it takes no type arguments
+```
+
+> Status: `typeof f<A>` of a generic function whose return is inferred is refused in a binding or
+> parameter annotation, though it runs in a `type` alias (D19884); `typeof r.f<A>` through a
+> binding whose type holds the generic is refused as `typeof r` (D19881).
 
 ```vl
 function id<T>(x: T): T { return x }
