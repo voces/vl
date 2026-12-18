@@ -9,6 +9,7 @@ finds every place VL is slower than it should be.
 | **node / V8** (24) | the closest peer — a JIT'd *dynamic* language | VL is statically typed and AOT-compiled. **VL losing to JS is a defect** |
 | **V8←VL** | VL's own `-O` module run under node through the shared host imports (`vl run --engine=node`) | beside the node column it separates the compiler from the engine: a gap V8←VL shares is the compiler's code, one only `vl` shows is wasmtime's |
 | **V8 TF←VL** | the same module under node with `--no-liftoff` | V8 has no on-stack replacement for wasm: a hot loop in a function called once stays in Liftoff, the baseline tier, so `V8←VL` reads Liftoff for most benches; this column reads TurboFan, what a long-running program reaches |
+| **wat**, **wat V8**, **wat TF** | a hand-written WasmGC `main.wat` (assembled with `wasm-tools parse`) over VL's data representation, bounds checks kept, run under wasmtime, node and node `--no-liftoff` | `VL / wat` on the same engine is the compiler's share of a gap; only the benches that have a `main.wat` carry it (summary section "Hand-written WasmGC baseline") |
 | **VL** | the subject | idiomatic spelling first; a hand-optimized variant only where the idiom measured slow |
 
 > The project's explicit goal is that **users must not need hacks to get good performance.**
