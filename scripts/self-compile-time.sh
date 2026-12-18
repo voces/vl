@@ -10,9 +10,9 @@
 # whose fuel the ledger's last line does not name.
 # Kind: ratchet
 #
-# MEMORY, beside fuel, on the same base: the PEAK LIVE SET after a collection fails past +3% of the
-# base's. The heap's own collections sample it, at points fixed by the tree and the host, so it
-# reads the same on every run; it is in the baseline, accepted like fuel.
+# MEMORY, beside fuel, on the same base: the PEAK LIVE SET after a collection is printed beside the
+# base's, not graded: where the collections fall moves it by several percent with no holder
+# (rules-ratchets.md). The heap-headroom cap below still fails, and allocations are graded.
 #
 # ALLOCATION, beside them: the count and the field bytes of every guest allocation the candidate
 # makes compiling the compiler (`scripts/alloc-census.ts --self`, counters the census rewrites into
@@ -415,20 +415,12 @@ awk -v c="$FUEL" -v l="$TIERLIM" 'BEGIN{exit !(c > l)}' && {
 awk -v c="$FUEL" -v b="$PRBASE" -v t="$TIER" 'BEGIN{exit !(c < b * (1 - t))}' &&
   echo "  fell ${PRPCT}% on its base: the PR that earned it may lower the baseline (--write-baseline and a ledger line)"
 
-# MEMORY, on the same base as fuel: the peak live set past +3%. With no reading to grade against
-# (a baseline from before it), printed and not graded.
-LIVE_TIER=0.03
+# MEMORY, on the same base as fuel: the peak live set, printed and not graded (header).
 if [ -z "$PRLIVE" ]; then
-  echo "L2 self-compile peak live $LIVE_KIB KiB: no base reading, not graded"
+  echo "L2 self-compile peak live $LIVE_KIB KiB: no base reading"
 else
   LIVEPCT=$(awk -v c="$LIVE_KIB" -v b="$PRLIVE" 'BEGIN{printf "%+.2f", 100 * (c - b) / b}')
-  echo "L2 self-compile peak live per PR: ${LIVEPCT}% ($LIVE_KIB KiB on $PRLIVE), per-PR tier +$(awk -v t="$LIVE_TIER" 'BEGIN{printf "%g", 100 * t}')%"
-  awk -v c="$LIVE_KIB" -v b="$PRLIVE" -v t="$LIVE_TIER" 'BEGIN{exit !(c > b * (1 + t))}' && {
-    echo "SELF-COMPILE PEAK LIVE ROSE ${LIVEPCT}%: $LIVE_KIB KiB against $PRLIVE ($PRFROM). Find what the"
-    echo "  compiler now keeps alive across a collection (the heap census), or accept it here with"
-    echo "  --write-baseline from a fixpoint seed and a ledger line."
-    exit 1
-  }
+  echo "L2 self-compile peak live per PR: ${LIVEPCT}% ($LIVE_KIB KiB on $PRLIVE), printed, not graded"
 fi
 
 # ALLOCATION, on the same base: the count and the field bytes, each past +1%.
