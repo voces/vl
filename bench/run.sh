@@ -331,6 +331,19 @@ for meta in $metas; do
         measure "$bench" "$cat_" "$nm" "vl-$v" "vl" "$EX.$v.expect" "$VL" run "$W/$v.wasm"
       fi
     done
+    # ---- hand-written WasmGC baseline (main.wat), assembled with wasm-tools -----------------
+    # `wat` runs it under wasmtime, `wat-v8` under node, `wat-tf` under node with TurboFan from
+    # the first call; VL / wat on the same engine is the compiler's share of a gap.
+    if [ -f "$d/main.wat" ] && command -v wasm-tools >/dev/null 2>&1; then
+      if build_step "$bench" "$cat_" "$nm" "wat-build" "wat" \
+           wasm-tools parse "$d/main.wat" -o "$W/main.wat.wasm"; then
+        measure "$bench" "$cat_" "$nm" "wat" "wat" "$EX.main.expect" "$VL" run "$W/main.wat.wasm"
+        [ "$have_node" = "1" ] && measure "$bench" "$cat_" "$nm" "wat-v8" "js" "$EX.main.expect" \
+          "$VL" run --engine=node "$W/main.wat.wasm"
+        [ "$have_node" = "1" ] && measure "$bench" "$cat_" "$nm" "wat-tf" "js" "$EX.main.expect" \
+          env VL_NODE="$NODE_TF" "$VL" run --engine=node "$W/main.wat.wasm"
+      fi
+    fi
   fi
 
   # ---- node ----------------------------------------------------------------

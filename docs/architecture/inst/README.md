@@ -1047,12 +1047,11 @@ template's type is not every instance's (legacy below), beside its co-producer
 - A call through a tagged set also has a value-call instance per member, which the reach drops for
   a declaration its arms give (`instCallReachAt`). Removed when the value-call recorder records no
   call whose arms are tagged, making the reach a plain union.
-- The call-site type is re-decided by two readers on top of `elabNodeTyAt`, which take its answer
-  only where the template is nullable and the answer narrower, or where the two are related by
-  `elabTyWidensTo` (`compiler/emit_capture_frames.vl:callNarrowTyAt`, `callTyAt`). Removed by
-  routing a call through `elabNodeTyAt` in `scopeTyAt` and `nodeTyAt`, once a binding's held
-  type and the module's interned shapes read a wider built result (`elabRetOf`'s built row) as
-  the call does.
+- The call-site type is re-decided by one reader on top of `elabNodeTyAt`, which takes its answer
+  only where the two are related by `elabTyWidensTo` (`compiler/emit_capture_frames.vl:callTyAt`).
+  Removed by routing a call through `elabNodeTyAt` in `scopeTyAt` and `nodeTyAt`, once a
+  binding's held type and the module's interned shapes read a wider built result (`elabRetOf`'s
+  built row) as the call does.
 - Per declaration the reach prefers the call's own latest key to the value calls the frame ran, because
   a superseded value-call instance would make `elabCallParamBoundTy` answer none. Removed when
   `elabValCalls` records only a call's latest instance per declaration.
@@ -1104,6 +1103,10 @@ template's type is not every instance's (legacy below), beside its co-producer
   shares, so every call reads the template's one row, and two calls at two types are refused at
   the check, as a hole function's are not (`const f = id` and `use(id)` run). Removed when a value
   read keys its maker at the read's own copies (`compiler/check_assignable.vl:instReadAllocTy`).
+  Dropping the guard alone does not finish the corpus oracle (repro: delete `&& ikCalledOnly(fnIx)`
+  at `compiler/check_inferred_return.vl:finishInferredReturn`'s `ikResultAllocNote` call,
+  `scripts/refresh-compiler.sh`, then
+  `vl test tests/vl-oracle`).
 - Two values a frame names apart (two bindings declared with an empty container, or two copies of
   calls it makes) that meet at a join or two returns take one answer per key only where a write
   ties them, so such a frame is no maker (`instFrameNamesOneAlloc`) and its calls read the
