@@ -661,7 +661,7 @@ print(f as% i32) // refused: `as%` wraps between integer widths, and f64 is a fl
 > folds to a constant, since a bit pattern is used as a mask, a seed or a polynomial.
 
 A literal tree under `as% T` (literals, radix literals included, joined by operators, and joins
-of literals) is computed exactly, as a value-context constant is ([E9.1](#e9-1)), and `as% T` wraps that
+of such trees, one value per path as [E9.1](#e9-1) reads them) is computed exactly, as a value-context constant is ([E9.1](#e9-1)), and `as% T` wraps that
 exact value. `>>>` is the exception: it acts at the carrier width of `T`
 (`i32` for `i32`, `u8`, `i8`, `u16` and `i16`; `i64` for `i64`) on the operand's two's-complement
 pattern at that width, and its result continues exactly. The door is one-way: computing at 32 bits again would change
@@ -947,6 +947,48 @@ print(1.0 / 0.0) // prints Infinity
 const x: i32 = 2147483647 + 1 // refused: constant 2147483648 overflows i32
 ```
 
+A join ([types.md §T3.6](types.md#t3-6)) whose every value is such an expression is one too, with
+one value per path: an `if` or `match`, or a loop or labelled block whose every `break` value is
+one. Its conditions run once, as at run time. A path's value is the expression with the join
+replaced by that path's arm, after the arms meet as [T3.6](types.md#t3-6) joins them (an integer arm beside a float
+arm is a float), computed at the width and radix reading [types.md §T2.3](types.md#t2-3) gives
+the whole tree. A use admits each path's value as it admits a constant of that value. A `const`
+bound to the join, or to a tree over one, holds the value its path chose, at the type its paths'
+values take with no context ([T2.1](types.md#t2-1)): it is not a literal `const`
+([T2.4](types.md#t2-4)), since its condition runs once.
+
+```vl
+function c(): boolean { return true }
+const a: f64 = (if c() { -3000000000 } else { 0 }) + 11
+print(a) // prints -2999999989
+const b = (if c() { 2147483647 } else { 0 }) + 1
+print(b) // prints 2147483648
+const n = 2
+print((match n { 1 => 1, _ => 9223372036854775807 }) / 2) // prints 4611686018427387903
+print((if c() { 7 } else { 2.0 }) / 2) // prints 3.5
+```
+
+```vl
+function c(): boolean { return true }
+const x: i32 = (if c() { 2147483647 } else { 0 }) + 1 // refused: constant 2147483648 overflows i32
+```
+
+```vl
+function c(): boolean { return true }
+const b = (if c() { 2147483647 } else { 0 }) + 1
+const fl: f64 = b // refused: `fl`: expected f64, got i64
+```
+
+```vl
+// diverges: D20013
+function c(): boolean { return true }
+const y = (if c() { 2147483647 } else { 0 }) + (if c() { 1 } else { 0 })
+print(y) // prints 2147483648
+```
+
+Reading a join per path fixes a meaning: it is one-way, since computing the join at its type first
+would change what `print(b)` prints above.
+
 Integer division by a constant zero is refused. A float division by zero gives IEEE's
 Infinity or NaN.
 A radix literal (`0x…`, `0b…`, `0o…`) is read as [types.md §T2.3](types.md#t2-3) says, as a
@@ -959,8 +1001,17 @@ A constant shift count is still bounded ([E6.2](#e6-2)).
 > Why: A read of a literal `const` is the literal written there, so a tree of literals folds the
 > same whether written in place or held by a `const`. Integer constants are exact, like Go's untyped
 > constants, so a value its use cannot hold is refused instead of silently wrapping, except a radix tree
-> that [types.md §T2.3](types.md#t2-3) computes at a fixed width. Float constants
+> that [types.md §T2.3](types.md#t2-3) computes at a fixed width. A branch over constants is
+> checked as its straight-line spelling is, after its arms meet ([T3.6](types.md#t3-6)), except where
+> [T2.3](types.md#t2-3) reads the whole join at its widest arm. No reference language has a constant
+> chosen by a run-time condition: Go and Kotlin admit only constant operands, Rust only a constant
+> condition, and Zig's untyped integer exists only at compile time; VL judges each path because the
+> straight-line spelling of each path is already judged. Float constants
 > fold in IEEE at their use type, so turning a constant into a variable never changes a result.
+
+> Status: a tree over two or more joins, over a join with an arm that exits (`return`, `panic`),
+> or over a loop's or labelled block's `break` join is not read per path: it is computed at its
+> type and wraps, so `y` above prints -2147483648 (D20013).
 
 A `const` with no annotation is a constant, so each read computes at its own use type; an
 annotated `const` is one value of its annotation.

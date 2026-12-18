@@ -18,6 +18,9 @@ one runtime helper per operation and shape (`ir_helper.vl`) is the only code tha
 internals. A collection value is a reference to its header, so every alias sees every write and
 every growth.
 
+A map operation's receiver is always an IR operand: a global map is read once into a temp (at the row the
+global is stored at) and the operation takes that temp, so no operation node names a global.
+
 One rule decides the row of an un-annotated list or map: every store into it (a `Map()` store, a
 list-literal element, an index store through its binding) contributes the stored value's build.
 Agreeing builds are the container's row, and builds that land apart refuse at their own row; a
@@ -85,6 +88,9 @@ map-only rule beside a list rule would be two producers of one fact.
    written inline, and every `has` takes its answer there; the per-row probe helpers wrap the same
    bodies; keys and values copy the live entries. Each is an out-of-line call
    binaryen does not inline, a cost measured on `bench/collections/id-table`.
+   A helper is one function per (op, row), named by that pair, so every module that needs the pair
+   reaches the same function. A helper with one reference in the linked program is inlined
+   (`ir-closed`, "Optimise"); otherwise it stays one out-of-line function.
    The map writers read the key only through one key-side enumeration, reached from a shape only by
    `mapShapeKeyKind`: `compiler/wasmEmit.vl:cmKeyKind` and its accessors, and the dispatch on the
    key code in the probe, the append's tag, the resize, the slot position,
@@ -216,6 +222,8 @@ call site: one operation helper per shape answers each.
 
 Partial: the layouts hold for every collection, but whether a list is written is approximated,
 and legacy writers still emit part of the map walk.
+
+- The wasm-level map-op callers (`wasmEmit.vl:mapPrepProbeTail`, `emitMapGetTail`, `forInMapStash`) still call the helper by slot, so a helper they reach is never inlined; removed when they read the IR find node. The other `HELP_*` helpers stay on the wasm-level call; each moves onto an IR call in its own step, and the last deletes the path.
 
 - Whether a list allocation is ever written is approximated per site (the open mark and its
   read and escape whitelists), not decided once over the program's list flows. Both marks
