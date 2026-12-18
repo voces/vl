@@ -8,7 +8,7 @@ oracle lacks a rule the compiler implements by a ruling, `spec:` the spec is sil
 filed row, `pin:` a wrong pin). A `msg:` family is grouped by the oracle's fault message, not by
 an ablation.
 
-Fifteen families are filed; every other `@run` case the oracle runs agrees with its pin. A new divergence is
+Sixteen families are filed; every other `@run` case the oracle runs agrees with its pin. A new divergence is
 delta-debugged to a minimal witness (a line stays removed only while VL still runs and the
 oracle's fault message holds) and confirmed by a one-line probe before its family is named.
 
@@ -29,6 +29,7 @@ oracle's fault message holds) and confirmed by a one-line probe before its famil
 | `list-element-join-typed` | a float literal list element beside an element a numeric join typed (`[0.1, if c { h() } else { 1 }]` with `h(): f32`, or `[0.1, v]` with `v` bound from that `if`) adopts the join's `f32` into `1 \| f64 \| f32`, so `is f32` is true; the oracle adopts beside a call or its binding (`[0.1, h()]`), and beside the same `v` in an `if` arm, but not as a list element beside a join's value, nor beside an inner `match` or a `??` arm. Oracle gap, VL correct | T3.6 | `unions/literal-element-beside-destination-typed-join-takes-join-number.vl` |
 | `write-narrows-to-value` | a write narrows the place to the value's type (N4.1), so an `i32` written under an `is f64` guard the narrowing already decides reads `x is i32` true; the oracle keeps the number at the narrowed arm | N4.1, D18790 | `narrowing/decided-guard-write-retires-outer-narrowing.vl` |
 | `list-literal-member-choice` | a list literal delivered into a union of list members lands on the member its elements select, whatever the member order (`[1]` into `i64[] \| K[]` is `K[]`, into `f64[] \| (i32 \| string)[]` is `(i32 \| string)[]`); the oracle builds it at the first list member it fits. Oracle gap, VL correct | T3.1, D18792 | `narrowing/list-literal-lands-on-the-member-its-elements-select.vl` |
+| `generic-value-delivery` | a generic function read with no call and delivered to a function type, as a declared binding's initializer, a list literal's element read, or an argument at a parameter an earlier argument binds, is that type's instance (`const g: (t: i32) => string \| null = [nothing][0]`, `k(i, nothing)`); the oracle binds a generic's type parameters only from a call of it, so it refuses the parameter as unbound. Oracle gap, VL correct | T9.6 | `generics/generic-value-judged-after-call-bindings.vl` |
 
 ## Scope: what the oracle skips on purpose
 

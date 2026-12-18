@@ -537,10 +537,9 @@ print(f(1)) // refused: argument 1: expected string, got 1
 A generic function read with no call and delivered to a function type is that type's instance,
 wherever it is read from: a name, a member, an element of a stored list or of a list literal
 written in place. In a generic body each instance delivers its own. A parameter whose type names
-a type variable that neither its call's destination nor an argument written before it binds
-decides nothing. Such a value, called or handed to such a parameter, is judged by its type by the
-rule above, as its declaration's call is: whatever the callee's spelling, the same parameter is
-refused, never built at a default.
+a type variable its call has not bound decides nothing. Such a value, called or handed to such a
+parameter, is judged by its type by the rule above, as its declaration's call is: whatever the
+callee's spelling, the same parameter is refused, never built at a guessed type.
 
 ```vl
 function nothing<A>(_x: i32): A | null { return null }
@@ -565,7 +564,12 @@ const f: (x: f64) => string = [gid][0] // refused: `f`: expected (x: f64) => str
 > result that is the parameter, or holds it in a union arm, a set, a map or a record field, is not
 > yet held open for its uses, and the call is refused, whatever the callee's spelling (D19926); a call through a name bound to the
 > generic is not bound by its destination or its result's uses, and is refused or built at `i32`
-> (D19927), and in a generic body such a name read at the body's type is refused (D19854).
+> (D19927), and in a generic body such a name read at the body's type is refused (D19854); a
+> type variable bound only by an argument after the value is not yet seen, and the value, called
+> or handed, is refused, whatever its spelling (D19933); a call through a value in a generic body
+> is accepted when a type parameter of the body shares the open parameter's name (D19934); and a
+> declared name handed in a generic body at a parameter the body's type binds is refused at emit
+> at the body's second instance (D19935).
 
 A parameter a call leaves open, one a union member admits whole (`v: A | i32` called with
 `5`) or one an empty `[]` meets, is `never` at that call: in the result's type, where a member
@@ -594,8 +598,7 @@ print(p.length + q.length) // prints 2
 > binding for an open parameter is `never`, which no value needs. A generic value's instance is
 > chosen by the type it is delivered to, as an annotation chooses a name's, so where it is read
 > from cannot change what runs, and a value is judged by its declaration's rule, so neither can
-> how its callee is spelled. OCaml binds such a parameter from any later use of the value, as
-> VL does. The instance rule is one-way: reversing it would refuse or re-type the first example
+> how its callee is spelled. The instance rule is one-way: reversing it would refuse or re-type the first example
 > above.
 
 <a id="t9-7"></a>**T9.7** A type parameter carries the requirements its body places on it: the operators,
