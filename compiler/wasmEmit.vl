@@ -23,7 +23,6 @@ import {
   eqRepOfRow,
   eqRepOfStorage,
   helpEqRepFn,
-  mapProbeFnOf,
   mapValKeyLocal,
 } from "./ir_eq"
 import { mapShapeAt, mapShapeOfMapAt } from "./emit_plan_map"
@@ -455,6 +454,7 @@ import {
   LIST_OPEN_CAP,
   LIST_OPEN_DEBUG,
   ListKind,
+  MAP_OP_FIND,
   PK_I16,
   PK_U16,
   PK_U8,
@@ -596,11 +596,8 @@ import {
   helpBoxNewFn,
   helpBoxPayloadFn,
   helpListGrowFn,
-  helpMapDelFn,
-  helpMapEntryFn,
-  helpMapEntryI32Fn,
   helpMapGetFn,
-  helpMapProbeFn,
+  helpMapOpFn,
   helpMapResyncFn,
   helpStrBytesFn,
   helpStrEqFn,
@@ -827,11 +824,9 @@ import {
   lhSlot,
   lhStart,
   mapKeysBackTyOfKey,
-  mapKeysWrapTyOfKey,
   mapTypeIdxOf,
   mvValElemHeapOf,
   mvValsBackOf,
-  mvValsWrapOf,
   pkBackAt,
   pkWrapAt,
   pushFieldStorage,
@@ -1294,7 +1289,6 @@ import {
   fnMvMapRefLocal,
   fnMvValStashLocal,
   fnMvValsBkLocal,
-  fnMvValsOutLocal,
   i32PushScr,
   intMinMaxStashSlot,
   lcatScr,
@@ -1304,9 +1298,7 @@ import {
   listIdxKindOf,
   listIdxWrapSlot,
   mapI32KeyLocal,
-  mapKeysScr,
   mapScr,
-  mapValsScr,
   memReadCheckerAtomKind,
   mfDstLocalFor,
   mfScr,
@@ -11599,90 +11591,6 @@ function pushMapSize() { return pushMapField(MF_SIZE) }
 // `M.seqs` (the i64 per-entry insertion sequences), present only in a module that deletes (D2315).
 function pushMapSeqs() { return pushMapField(MF_SEQS) }
 
-// The hash of the current op's string key, leaving a non-negative i32 on the stack: the FNV-1a
-// of the string in the key slot, a call into the shared `__str_hash__` helper. An i32 key is
-// never hashed here: it is its own tag in the pair index.
-function emitMapHashOf() {
-  fbLocalGet(cmKeyLocal())
-  fbCall(helpStrHashFn())
-  return 0
-}
-
-// The index position of the current op's probe slot (scratch slot 3): the slot itself in a
-// string-keyed index; in an integer-keyed one's pairs, `2 * slot + k`, the tag (`k` 0) or the
-// entry (`k` 1).
-function pushMapSlotPos(k: i32) {
-  pushMapScr(3)
-  if !cmKeyInt() { return 0 }
-  fbI32Const(1)
-  fbI32Bin(116) // 0x74 i32.shl
-  if k != 0 {
-    fbI32Const(k)
-    fbI32Bin(114) // 0x72 i32.or
-  }
-  return 0
-}
-
-// Probe: with `mapRef` (slot 0) and `keyRef` (slot 1) set, find the key's entry: a small map
-// scans its entries, an indexed one linear-probes `M.index` to the key's slot or the free one
-// ending its chain. Leaves `entry` (5), 0 for a miss, and under `-O` `slot` (3, negative for a
-// small map).
-
-// A dead entry stays a probe marker, never a hit, so delete does not break the chain (D2370).
-// The string key is hashed here, as `__map_probe__`'s first operand, on an empty operand stack so
-// no backing `struct.get` stays live across `__str_hash__`; hashing caches it in the key.
-function emitMapProbe() {
-  // `-O` keeps the slot probe and the index read at the site, the shape its map rows pin.
-  const needSlot = gOptimized != 0
-  // Push the probe's shape-agnostic components (the map struct type differs per value shape,
-  // but `index`/`hashes`/`live`/`keys` are identically typed across shapes — only these
-  // `struct.get`s stay at the call site) and call the shared helper, which returns the SLOT.
-  const pk = cmKeyKind()
-  if pk != MAP_KEY_STR {
-    pushMapIndex()
-    fbLocalGet(cmKeyLocal()) // an i32 key is its own tag; the helper hashes a wider one to its tag
-    pushMapKeysBacking()
-    pushMapCount()
-    pushMapLive()
-    if pk == MAP_KEY_I32 && !needSlot {
-      fbCall(helpMapEntryI32Fn())
-      setMapScr(5) // entry
-      return 0
-    }
-    fbCall(mapProbeFnOf(pk))
-  } else {
-    emitMapHashOf()
-    pushMapIndex()
-    pushMapCount()
-    pushMapLive()
-    pushMapKeysBacking()
-    fbLocalGet(cmKeyLocal()) // the target string key
-    if !needSlot {
-      fbCall(helpMapEntryFn())
-      setMapScr(5) // entry
-      return 0
-    }
-    fbCall(helpMapProbeFn())
-  }
-  setMapScr(3) // slot
-  // entry = the slot's entry  (0 = miss; else entry-position + 1); a small map's negative slot
-  // carries it as `-1 - entry`.
-  pushMapScr(3)
-  fbI32Const(0)
-  fbI32Bin(72) // 0x48 i32.lt_s
-  fbIf(127)
-  fbI32Const(0 - 1)
-  pushMapScr(3)
-  fbI32Bin(107) // i32.sub
-  fbElse()
-  pushMapIndex()
-  pushMapSlotPos(1)
-  fbArrayGet(aTy()) // array.get
-  fbEnd()
-  setMapScr(5) // entry
-  return 0
-}
-
 // The one home of the `-3` map-value reject. Four op sites each spelled out this verdict, two of
 // them enumerating a supported side that went stale. So the message names the remainder instead,
 // which is small and stays small: `mvValKindOfTy` lowers every scalar, litunion atom, struct,
@@ -12016,12 +11924,16 @@ export function mapGetOrI32Tail() {
   return 0
 }
 
-// A map read's probe after its receiver and key: the key into the frame, then the map ref, then
-// the probe, leaving `entry`; `emitMapPrep`'s tail.
+// A map read's probe after its receiver and key: the key and the map ref into the frame, then the
+// shape's find helper, leaving `entry` (scratch slot 5), 0 for a miss.
 export function mapPrepProbeTail() {
   fbLocalSet(cmKeyLocal())
   setMapRef()
-  return emitMapProbe()
+  pushMapRef()
+  fbLocalGet(cmKeyLocal())
+  if mapOpTail(MAP_OP_FIND, cmSlot) < 0 { return -1 }
+  setMapScr(5)
+  return 0
 }
 
 // Lower `m[k] ?? d` over a boxed value-union map value that includes null: read the box
@@ -12431,14 +12343,6 @@ export function mapScalarJoinOpen(ak: i32): i32 {
   return 0
 }
 
-// After a map has's receiver and key on the stack: the probe, then its hit flag.
-export function mapHasTail(): i32 {
-  fbLocalSet(cmKeyLocal()) // the target key
-  setMapRef()
-  if emitMapProbe() < 0 { return -1 }
-  return pushMapHitFlag()
-}
-
 // Push the current probe's hit flag, `entry != 0`. Valid after `emitMapPrep`.
 function pushMapHitFlag() {
   pushMapScr(5) // entry
@@ -12548,178 +12452,20 @@ export function scalarMapEqTail(k: i32, readLeft: boolean): i32 {
   return 0
 }
 
-// Push whether entry `iL` of the `live` array in `liveL` is live: `live[i] != 0` in a module
-// that deletes, else the constant 1 — nothing else writes `live`, so it stays empty there.
-function pushMapEntryLive(liveL: i32, iL: i32) {
-  if !gMapDeletes {
-    fbI32Const(1)
-    return 0
-  }
-  fbLocalGet(liveL)
-  fbLocalGet(iL)
-  fbArrayGet(aTy())
-  fbI32Const(0)
-  fbI32Bin(71) // 0x47 i32.ne
-  return 0
-}
-
-// The frame a keys or values writer takes before its receiver's first read, which claims its
-// scratch slots in this order: the map struct and source field, the out list's wrapper and
-// backing, and the out, source, live, cursor, write and count slots.
-export type MapListFrame = {
-  mqMapTy: i32,
-  mqField: i32,
-  mqWrap: i32,
-  mqBack: i32,
-  mqOut: i32,
-  mqSrc: i32,
-  mqLive: i32,
-  mqI: i32,
-  mqJ: i32,
-  mqCount: i32,
-}
-
-// `emitMapKeys`'s frame for map receiver `recvIx`: the keys list of the key rep.
-export function mapKeysFrameOf(recvIx: i32, fnIx: i32): MapListFrame {
-  // A Set's keys() runs on the mono machinery of its own KEY rep.
-  const shape = mapShapeFoldSet(mapShapeOfExpr(recvIx, fnIx))
-  // The KEY rep, from the mono sentinel OR the mv slot's own column — the same question
-  // `cmKeyKind` asks. A `{[i32]: string}`'s `.keys()` is an `i32[]` even though its shape
-  // is an mv slot, so this cannot key off the sentinel alone.
-  const keyK = mapShapeKeyKind(shape)
-  const mapTy = mapTypeIdxOf(shape)
-  // The KEY rep's list wrapper / backing, and — since the builder's frame slots are
-  // typed per rep — an integer frame's own out/src slots for an integer-keyed map.
-  const keysWrap = mapKeysWrapTyOfKey(keyK)
-  const keysBack = mapKeysBackTyOfKey(keyK)
-  let outBackL = mapKeysScr() + 0
-  let keysBackL = mapKeysScr() + 1
-  if keyK == MAP_KEY_I32 {
-    outBackL = mapI32KeyLocal(2)
-    keysBackL = mapI32KeyLocal(3)
-  } else if keyK >= MAP_KEY_VAL {
-    outBackL = mapValKeyLocal(keyK, 2)
-    keysBackL = mapValKeyLocal(keyK, 3)
-  }
-  const q: MapListFrame = {
-    mqMapTy: mapTy,
-    mqField: MF_KEYS,
-    mqWrap: keysWrap,
-    mqBack: keysBack,
-    mqOut: outBackL,
-    mqSrc: keysBackL,
-    mqLive: mapKeysScr() + 2,
-    mqI: mapKeysScr() + 3,
-    mqJ: mapKeysScr() + 4,
-    mqCount: mapKeysScr() + 5,
-  }
-  return q
-}
-
-// A keys or values writer after its receiver's read number `step` over frame `q`: 0 the source
-// backing, 1 the live flags, 2 the entry count, then the copy of the live entries into the out list.
-export function mapListStep(q: MapListFrame, step: i32) {
-  if step == 0 {
-    // src = recv.<keys|vals>, the source backing
-    fbStructGet(q.mqMapTy, q.mqField)
-    fbLocalSet(q.mqSrc)
-    return 0
-  }
-  if step == 1 {
-    fbStructGet(q.mqMapTy, MF_LIVE)
-    fbLocalSet(q.mqLive)
-    return 0
-  }
-  // count = recv.count  (entries INCLUDING tombstones)
-  fbStructGet(q.mqMapTy, MF_COUNT)
-  fbLocalSet(q.mqCount)
-  // out = array.new_default <backing> count (sized at count; `len` set to live j)
-  fbLocalGet(q.mqCount)
-  fbArrayNewDefault(q.mqBack)
-  fbLocalSet(q.mqOut)
-  // j = 0 ; i = 0
-  fbI32Const(0)
-  fbLocalSet(q.mqJ)
-  fbI32Const(0)
-  fbLocalSet(q.mqI)
-  // loop { if i >= count {} else { if live[i] != 0 { out[j]=src[i]; j++ } ; i++ ; br } }
-  fbLoop(64)
-  fbLocalGet(q.mqI)
-  fbLocalGet(q.mqCount)
-  fbI32Bin(78) // 0x4e i32.ge_s (i >= count → done)
-  fbIf(64)
-  // then: done (empty)
-  fbElse()
-  // if live[i] != 0  (constant true in a module that never deletes, whose `live` stays empty)
-  pushMapEntryLive(q.mqLive, q.mqI)
-  fbIf(64)
-  // out[j] = src[i]
-  fbLocalGet(q.mqOut)
-  fbLocalGet(q.mqJ)
-  fbLocalGet(q.mqSrc)
-  fbLocalGet(q.mqI)
-  fbArrayGet(q.mqBack)
-  fbArraySet(q.mqBack)
-  // j = j + 1
-  fbLocalGet(q.mqJ)
-  fbI32Const(1)
-  fbI32Bin(106) // i32.add
-  fbLocalSet(q.mqJ)
-  fbEnd() // end (live if)
-  // i = i + 1
-  fbLocalGet(q.mqI)
-  fbI32Const(1)
-  fbI32Bin(106) // i32.add
-  fbLocalSet(q.mqI)
-  fbBr(1) // → loop header (else=0, loop=1)
-  fbEnd() // end (ge_s if/else)
-  fbEnd() // end (loop)
-  // wrapper = struct.new <wrapper> (out, len=j, cap=count)
-  fbLocalGet(q.mqOut)
-  fbLocalGet(q.mqJ)
-  fbLocalGet(q.mqCount)
-  fbStructNew(q.mqWrap)
-  return 0
-}
-
 // Whether map receiver `recvIx` is a Set, whose `.values()` are its elements, its keys: for both
 // key reps, which is why the Set sentinel is a pair.
 export function mapValuesAreKeys(recvIx: i32, fnIx: i32): boolean {
   return mapShapeIsSet(mapShapeAt(recvIx, fnIx))
 }
 
-// `emitMapValues`'s frame for map receiver `recvIx`, no Set: the vals list. A mono map's frame is its
-// own `mapValsScr()`; an mv map's is its slot's out and source with the keys frame's live and cursors.
-export function mapValsFrameOf(recvIx: i32, fnIx: i32): MapListFrame {
-  const shape = mapShapeOfExpr(recvIx, fnIx)
-  const mapTy = mapTypeIdxOf(shape)
-  const valsWrap = mvValsWrapOf(shape)
-  const valsBack = mvValsBackOf(shape)
-  const mono = shape < 0
-  const base = if mono { mapValsScr() } else { mapKeysScr() }
-  const q: MapListFrame = {
-    mqMapTy: mapTy,
-    mqField: MF_VALS,
-    mqWrap: valsWrap,
-    mqBack: valsBack,
-    mqOut: if mono { mapValsScr() + 0 } else { fnMvValsOutLocal(shape) },
-    mqSrc: if mono { mapValsScr() + 1 } else { fnMvValsBkLocal(shape) },
-    mqLive: base + 2,
-    mqI: base + 3,
-    mqJ: base + 4,
-    mqCount: base + 5,
-  }
-  return q
-}
-
-// A delete (`HELP_MAP_DELETE`) or clear (`HELP_MAP_CLEAR`) over map shape `shape`, `base` naming
-// which: a call to its flavor-blind row's helper over the map and, for a delete, the key.
-export function mapDelTail(base: i32, shape: i32): i32 {
+// Map operation `op` (a `MAP_OP_*`) over map shape `shape`, after its operands: a call to its
+// flavor-blind row's helper.
+export function mapOpTail(op: i32, shape: i32): i32 {
   const row = mapShapeRow(mapShapeFoldSet(shape), mvMapTypeIdx.length)
   if row < 0 {
-    return emitFail("internal: a map delete or clear's shape has no helper row")
+    return emitFail("internal: a map operation's shape has no helper row")
   }
-  fbCall(helpMapDelFn(base, row))
+  fbCall(helpMapOpFn(op, row))
   return 0
 }
 
