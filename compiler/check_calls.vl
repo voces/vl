@@ -1,3 +1,4 @@
+import { tyUnscopedVarFrom } from "./check_statements"
 import { floatOnlyIntr } from "./check_union_mint"
 import { demangleName } from "./check_suggest"
 import {
@@ -1828,10 +1829,12 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
   // After the arguments, so a mismatched argument gets the more specific diagnostic first;
   // the answer itself is the callee's declaration, not this site's bindings.
   let rtpRefused = false
+  let rtpDeclared = false
   const fnHeld: string[] = []
   if cfn is Ident {
     let rtpDecl = fnDeclIx[cfn.identName] ?? CSTR_NODECL
     if rtpDecl == CSTR_NODECL { rtpDecl = identFnAliasOf(n.callFn) }
+    rtpDeclared = rtpDecl >= 0
     const rtpBound = if explicitTa { bNames } else { rtpHoldOpen(rtpDecl, ft.fnRet, bNames, ix) }
     // A type parameter only a function-typed result names is bound by the uses of that result.
     const rtpAll: string[] = []
@@ -2053,6 +2056,24 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
   if cRetTy != retTy { noteDeferredJoinNode(ix, retTy) }
   // A refused call's result is an error, so nothing downstream judges the unbound parameter.
   if rtpRefused { return TY_ERR }
+  // A generic value with no declaration to read is judged by its result: a type parameter left
+  // open there that the call's destination does not bind either (T9.6) is refused, as a declared
+  // callee's is.
+  const unb = if inferQuiet || explicitTa || rtpDeclared { "" } else { tyUnscopedVarFrom(cRetTy) }
+  const dst = if unb != "" { callDstTyOf(ix) } else { -1 }
+  const dN: string[] = []
+  const dT: i32[] = []
+  if dst >= 0 { bindGenWalk(cRetTy, dst, dN, dT) }
+  if unb != "" && !strListHas(dN, unb) {
+    tErr(
+      "cannot infer type parameter `"
+        + unb
+        + "`: the called function value's return type names it and nothing at the call binds it "
+        + "— annotate the destination with the type, or pass the type argument explicitly",
+      ix,
+    )
+    return TY_ERR
+  }
   return cRetTy
 }
 

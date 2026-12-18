@@ -471,7 +471,7 @@ import {
   quietDepth,
 } from "./check_cursor"
 import { monoRecheckEnd } from "./check_demands"
-import { callDstTyOf, cbExpMark, cbExpTruncate } from "./check_expected"
+import { callDstTyOf, cbExpMark, cbExpTruncate, idxLitHeldAt } from "./check_expected"
 import { rcwCallSites } from "./check_record_writes"
 import { RB_ALL, checkMark, checkRollback } from "./check_rollback"
 import {
@@ -14123,6 +14123,7 @@ function elabSlotFacts() {
     // A root call handing a storage its callee is keyed by is that instance, planned here rather
     // than demanded late by mono (D17816).
     if n is Call { elabStorageRootAt(ix, n) }
+    if n is ArrayLit && (idxLitHeldAt.get(ix) ?? false) { elabHeldLitDemand(ix, n) }
     // A call argument holding an open function is a holder, as a binding of it is (D16816). A set
     // call's arm is no node's argument: it lives off the tree, in the arm table (D17981).
     const argCall = fnTagArmMemberOf(ix) < 0
@@ -14206,6 +14207,37 @@ function elabSlotFacts() {
     if ft >= 0 { elabSlotTys[elabSlotKey(h, -1)] = ft }
   }
   elabSlotInstFacts(inst, instFn)
+  return 0
+}
+
+// Mints, in each instance of its frame, every generic function list literal `ix` holds at the
+// element type the checker delivered it at, so a read of it takes that instance.
+function elabHeldLitDemand(ix: i32, n: ArrayLit) {
+  const fd = recEnclosingFn(ix)
+  const fdn = if fd >= 0 && fd < P.nodes.length { nodeAt(fd) } else { null }
+  const ks: i32[] = []
+  if fdn is FuncDecl && elabFnInstanced(fdn) {
+    let k = 0
+    while k < ekDecl.length {
+      if ekDecl[k] == fd && !(elabGuessKeys.get(k) ?? false) { ks.push(k) }
+      k = k + 1
+    }
+  } else {
+    ks.push(-1)
+  }
+  for k in ks {
+    const lt = if k >= 0 { elabEmitNodeTy(ix, k) } else { nodeTyIxOf(ix) }
+    const la = if lt >= 0 && lt < T.tys.length { tyAt(lt) } else { null }
+    const et = if la is TyArray { tyElemOf(la) } else { -1 }
+    const ef = if et >= 0 && elabTyClosed(et) && !tyHasTyVar(et) { tyAt(et) } else { null }
+    if ef is TyFunc {
+      for e in n.arrElems {
+        const x = parenPeelIx(e)
+        const d = if x >= 0 && nodeAt(x) is Ident { identDeclOf(x) } else { -1 }
+        if d >= 0 && elabTopFn(d) && eplInstanced(d) { elabResultAtParams(d, ef.fnParamTypes, ef.fnRet) }
+      }
+    }
+  }
   return 0
 }
 
@@ -22548,6 +22580,10 @@ function eplRebuildLeaf(p: i32, t: i32, path: string[]): i32 {
   if !(cn is Call) { return -1 }
   const ps: i32[] = []
   for a in cn.callArgs { ps.push(eplArgTy(one, a)) }
+  // The call's result pins a member whose result alone names a variable.
+  const ck = eplLive().callKey[one]
+  const cr0 = if ck >= 0 { elabEmitNodeTy(eplLive().callNode[one], ck) } else { nodeTyIxOf(eplLive().callNode[one]) }
+  const cr = if elabTyClosed(cr0) { cr0 } else { -1 }
   // A copy converts nothing yet: every class whose functions reach this one is called at
   // the same signature, or the leaf stays open.
   for c in if eplLive().ownOnly { [] } else { eplReach(p, false) } {
@@ -22564,14 +22600,14 @@ function eplRebuildLeaf(p: i32, t: i32, path: string[]): i32 {
   let pin: i32[] = ps
   let pinSet = false
   for m in ms {
-    eplDemandAt(m, ps, -1)
+    eplDemandAt(m, ps, cr)
     // A member copied in from an upstream class may answer by its instance under the frame.
     const own = i32ListHas(eplLive().members[eplFind(p)], m)
     // A slot's own-calls reading takes a nested member's instance under the frame at any path.
     // A holder of one call of the member's instanced frame holds that call's instance (D16815).
     const hm = eplHolderCallMember(elabSrcDecl(m), ps)
     const mu = if hm >= 0 { hm } else if own || (path.length == 0 && !eplReadsContainer(p) && !eplLive().ownOnly) { -1 } else { eplFrameMember(elabSrcDecl(m), ps) }
-    const mk = if mu >= 0 { mu } else { elabKeyAtPins(elabSrcDecl(m), noNames, noTys, ps, -1, -1) }
+    const mk = if mu >= 0 { mu } else { elabKeyAtPins(elabSrcDecl(m), noNames, noTys, ps, cr, -1) }
     // A member whose own signature is closed at `ps` answers by it.
     const so0 = eplOwnSigAt(elabSrcDecl(m), ps)
     // Only an instance the run already holds answers; a member with instances of its own

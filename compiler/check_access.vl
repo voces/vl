@@ -8,7 +8,7 @@ import { cwIxBuild, cwIxParent, fnDeclIx } from "./check_write_scan"
 import { coalDefaultTy } from "./check_statements"
 import { unwrittenElemMsgOr } from "./check_demands"
 import { i32ListHas } from "./listutil"
-import { nodeTyIxOf } from "./check_node_tys"
+import { nodeTyIxOf, nodeTyRecord } from "./check_node_tys"
 import { callBindNote } from "./check_bind_rows"
 import { fieldNearNote } from "./check_suggest"
 import { elabCallDeclNote, elabCapLive, ownTextChecked } from "./check_elab_cap"
@@ -50,6 +50,7 @@ import {
   luTs,
 } from "./check_annot_resolve"
 import { assignableExpr } from "./check_assignable"
+import { idxLitHeldAt, idxLitWantAt } from "./check_expected"
 import { strLitRecvAt } from "./check_builtin_methods"
 import { opIdxParamTy, opSiteBank } from "./check_call_resolve"
 import { opIdxDeclared, opPickFnNote } from "./check_callee"
@@ -191,6 +192,7 @@ import {
   mkNullableTy,
   objFieldType,
   tyAt,
+  mkArrayTy,
   tyElemOf,
   tyElemOpen,
   tyIsDeclaredParam,
@@ -662,13 +664,29 @@ function coalPinOpenVal(at: TyMap, ix: i32) {
   return 0
 }
 
+// List literal `lit` of type `t`, read by `ix` at a function type `seedExpected` recorded: the
+// literal delivered at a list of that type, as a binding annotated with it holds it; else `t`.
+function idxLitDelivered(lit: i32, ix: i32, t: i32): i32 {
+  const w = idxLitWantAt.get(ix) ?? -1
+  if w < 0 || t < 0 || t == TY_ERR { return t }
+  const wl = mkArrayTy(w)
+  if !assignable(t, wl) || !assignableExpr(lit, t, wl) { return t }
+  // The template's record stands: an instance's re-check reads it through its own bindings.
+  const l = parenPeelIx(lit)
+  if !(idxLitHeldAt.get(l) ?? false) {
+    nodeTyRecord(l, wl)
+    idxLitHeldAt.set(l, true)
+  }
+  return wl
+}
+
 export function checkIndexNode(n: Index, ix: i32) {
   const arrRaw = checkNodeHook(n.idxArr)
   // An index read off a guarded chain is skipped with it (types.md T5.2a).
   if optStepOwes(n.idxArr, arrRaw) && !(luWriteTgt[ix] ?? false) {
     return optStepLower(ix, n.idxArr, arrRaw)
   }
-  const arrTy0 = strLitRecvAt(n.idxArr, arrRaw)
+  const arrTy0 = idxLitDelivered(n.idxArr, ix, strLitRecvAt(n.idxArr, arrRaw))
   const idxTy = checkNodeHook(n.idxIndex)
   // Guard the unpinned-hole receiver (`-1` — see the Member-arm note), and a receiver an
   // earlier error typed `TY_ERR`, whose indexing that error already answers.

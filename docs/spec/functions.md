@@ -534,6 +534,28 @@ print(f(1)) // refused: argument 1: expected string, got 1
 > Status: the conflict's refusal is the plain argument mismatch; it does not name the use that
 > bound the parameter (D18619).
 
+A generic function read with no call and delivered to a function type is that type's instance,
+wherever it is read from: a name, a member, an element of a stored list or of a list literal
+written in place. In a generic body each instance delivers its own. A call through such a value,
+with no declaration to read, binds from its arguments and then its destination; a parameter only
+its result names that neither binds is refused, never built at a default.
+
+```vl
+function nothing<A>(_x: i32): A | null { return null }
+function k<T>(x: T) {
+  const f: (t: i32) => T | null = [nothing][0]
+  print(f(3) == null)
+}
+k(1) // prints true
+k("s") // prints true
+```
+
+```vl
+function nothing<A>(_x: i32): A | null { return null }
+const xs = [nothing]
+print(xs[0](3) == null) // refused: cannot infer type parameter `A`: the called function value's return type names it and nothing at the call binds it
+```
+
 A parameter a call leaves open, one a union member admits whole (`v: A | i32` called with
 `5`) or one an empty `[]` meets, is `never` at that call: in the result's type, where a member
 that becomes `never` drops, and in the check of the body's return.
@@ -558,7 +580,11 @@ print(p.length + q.length) // prints 2
 > Why: Binding at the first use would make two declarations that differ only in parameter order
 > accept different programs, and the widening edges are ones every numeric context already takes.
 > A type parameter's binding comes from the facts at the call, never from a guess, and the minimal
-> binding for an open parameter is `never`, which no value needs.
+> binding for an open parameter is `never`, which no value needs. A generic value's instance is
+> chosen by the type it is delivered to, as an annotation chooses a name's, so where it is read
+> from cannot change what runs. A call through a value has no declaration whose result uses could
+> hold the parameter open, so an unbound one is refused, as Rust refuses `nothing(3)` with no
+> annotation, rather than built at a default that a later read would contradict.
 
 <a id="t9-7"></a>**T9.7** A type parameter carries the requirements its body places on it: the operators,
 fields and joins the body uses, the calls the body makes through it, and the bound of any generic
