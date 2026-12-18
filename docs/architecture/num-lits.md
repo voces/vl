@@ -195,8 +195,11 @@ width solve.
   refused past it.
 - Under `as%` a tree whose radix leaves sit in a join's tails computes at 64 bits before it
   wraps, where `litTreeAdoptWrap` folds a bare radix tree exactly.
-- In a pattern context a radix leaf fixes the whole tree's width, so a decimal sub-tree's
-  overflow wraps instead of being refused.
+- A pattern-context radix tree computes whole when written in place, but a decimal `const` it
+  reads is checked against the use's width on its own first, so the same tree held by a `const`
+  is refused where in place it wraps.
+- A decimal tree's `>>>` is not folded at a float, so its 64-bit value reaches `f64` as an `i64`
+  and is refused as lossy, where the same tree with a radix count folds and is admitted.
 - A list delivered to a union of float lists (`f32[] | f64[]`) does not reach
   `unionMemberOfWrite`'s `f64` preference.
 - Two producers type a join of literal tails at a float: the decimal path (`numLitAdoptDeep`)
