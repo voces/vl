@@ -82,8 +82,8 @@ bits, so only their operands must be held too:
   straddle `i32` (E6.1), and at 64 bits where a count path reaches 32 (E6.2); its result extends
   to `W`. A position imposing `i64` pins every `>>>` over a join at 64 bits (`shruPin64`), and a
   by-value pick never overrides a pin. The expected type `seedExpected` pushes down (an annotated
-  binding, return, argument, field, element or assignment, at `i64` or a union whose integer
-  literal member is `i64`) pins the tree it reaches, and the tree's own check applies the pin; a
+  binding, return, argument, field, element or assignment, at `i64` or a union where an integer
+  literal lands in `i64`, a literal member taking only its own value: `intLitDstI64`) pins the tree it reaches, and the tree's own check applies the pin; a
   straight-line tree the pin reaches in an `if` or `match` arm is adopted at `i64` there
   (`cexPathsArmsSettle`), as at the destination itself; `cexPathsSettle` pins at a cast, an operand
   peer and the peer arms of an `if` or `match` (`cexPathsArmsSettle`), descending the tree's

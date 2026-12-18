@@ -1045,9 +1045,9 @@ at: its own width ([types.md §T2.1](types.md#t2-1)), 32 bits where `i32` holds 
 only `i64` does, chosen by the value at run time where the paths differ, unless the tree has one.
 Where the tree's type is its own (an unannotated binding, an unannotated function's return, an
 element or field of a list or record whose type is inferred, or a type parameter inferred from
-it), its paths keep these widths. An `i64` destination (or a union whose member an integer literal
-takes is `i64`, as `i64 | null` and `i64 | string` are and `i64 | i32` is not), operand peer or peer
-arm of an `if` or `match`, `as i64`
+it), its paths keep these widths. An `i64` destination (a union is one where `-1` lands in its `i64`
+member, [types.md §T3.1](types.md#t3-1): `i64 | null`, `i64 | string` and `i64 | 7` are, `i64 | i32`
+is not), operand peer or peer arm of an `if` or `match`, `as i64`
 ([E8.1](#e8-1)), a target's width under `as%` ([E8.4](#e8-4)), a radix tree a leaf wider than 32
 bits makes `i64`, and a radix left in a float context or at a union with both `i32` and `i64`
 members ([types.md §T2.3](types.md#t2-3)) shift every path at 64 bits, as does a count that
@@ -1059,6 +1059,8 @@ print((if c() { -1 } else { -4294967296 }) >>> 1) // prints 2147483647
 print(((if c() { -1 } else { 0 }) >>> 10) as i64) // prints 18014398509481983
 const m: i64 | i32 = (if c() { -1 } else { 0 }) >>> 1
 print(m) // prints 2147483647
+const j: i64 | null = (if c() { -1 } else { 0 }) >>> 1
+print(j ?? 0) // prints 9223372036854775807
 print((if c() { -1 } else { -2 }) >>> 64) // refused: shift count 64 is out of range for an i64 operand (0 to 63)
 ```
 
@@ -1071,8 +1073,9 @@ print(n) // prints 9223372036854775807
 ```
 
 Reading a join per path fixes a meaning: it is one-way, since computing the join at its type first
-would change what `print(b)` prints above, and shifting at the widest arm's width what the first `>>>`
-example's first line prints.
+would change what `print(b)` prints above, shifting at the widest arm's width what the first `>>>`
+example's first line prints, and shifting a union destination's paths at their own width what
+`print(j ?? 0)` prints.
 
 Integer division by a constant zero is refused. A float division by zero gives IEEE's
 Infinity or NaN.
