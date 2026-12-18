@@ -1082,6 +1082,32 @@ export function recPartFitArm(objTy: i32, chkTy: i32): i32 {
   return arm
 }
 
+// The fields of `chk`, by index, whose values `recFieldFitBuild` tests over a record `objTy`; empty
+// where it mints no check.
+function recFieldFitNeeds(objTy: i32, chkTy: i32): i32[] {
+  const none: i32[] = []
+  if objTy < 0 || chkTy < 0 || tyHasTyVar(objTy) || tyHasTyVar(chkTy) {
+    return none
+  }
+  const ot = tyAt(objTy)
+  const ct = tyAt(chkTy)
+  if !(ot is TyObj) || !(ct is TyObj) || luTs(objTy) < 0 { return none }
+  if isArmSetFit(chkTy, objTy) != TT_PARTLY { return none }
+  const need: i32[] = []
+  let i = 0
+  while i < ct.objFieldNames.length {
+    const at = strListIndexOf(ot.objFieldNames, ct.objFieldNames[i])
+    if at < 0 { return none }
+    const fb = ct.objFieldTypes[i]
+    if !recFieldCovered(ot.objFieldTypes[at], fb) {
+      if luTs(fb) < 0 { return none }
+      need.push(i)
+    }
+    i = i + 1
+  }
+  return need
+}
+
 // The minted check for `x is chk` over a record `objTy` of `chk`'s fields that `chk` narrows:
 // `{ const $rf = x; $rf.f is F && ... }` over each field whose every member `F` does not
 // cover, so a nested record's field recurses through its own check. -1 for any other test.
@@ -1092,28 +1118,16 @@ export function recFieldFitBuild(
   chkTy: i32,
   pos: i32,
 ): i32 {
-  if objTy < 0 || chkTy < 0 || tyHasTyVar(objTy) || tyHasTyVar(chkTy) {
-    return -1
-  }
-  const ot = tyAt(objTy)
+  const need = recFieldFitNeeds(objTy, chkTy)
+  if need.length == 0 || chkTy < 0 { return -1 }
   const ct = tyAt(chkTy)
-  if !(ot is TyObj) || !(ct is TyObj) || luTs(objTy) < 0 { return -1 }
-  if isArmSetFit(chkTy, objTy) != TT_PARTLY { return -1 }
+  if !(ct is TyObj) { return -1 }
   const names: string[] = []
   const tys: i32[] = []
-  let i = 0
-  while i < ct.objFieldNames.length {
-    const at = strListIndexOf(ot.objFieldNames, ct.objFieldNames[i])
-    if at < 0 { return -1 }
-    const fb = ct.objFieldTypes[i]
-    if !recFieldCovered(ot.objFieldTypes[at], fb) {
-      if luTs(fb) < 0 { return -1 }
-      names.push(ct.objFieldNames[i])
-      tys.push(fb)
-    }
-    i = i + 1
+  for i in need {
+    names.push(ct.objFieldNames[i])
+    tys.push(ct.objFieldTypes[i])
   }
-  if names.length == 0 { return -1 }
   const site = ix
   const recv = luDecl("const", "$rf" + i32ToStr(ix), objTy, isObj, site, pos)
   let test = -1
@@ -1546,6 +1560,14 @@ export function instContentFitMsg(objTy: i32, chkTy: i32): string {
 // Whether `x is C` over `objTy` is decided by the contents, which `contentFitBuild` reads.
 export function contentFitDecides(objTy: i32, chkTy: i32): boolean {
   return contentFitPlanOf(objTy, chkTy).length > 0
+}
+
+// Whether `x is C` over `objTy` is decided by what the value holds, which a check the builder
+// chain mints reads: a container's contents, or the fields of a record or of a union's record arm.
+export function isFitDecides(objTy: i32, chkTy: i32): boolean {
+  return contentFitDecides(objTy, chkTy)
+    || recPartFitArm(objTy, chkTy) >= 0
+    || recFieldFitNeeds(objTy, chkTy).length > 0
 }
 
 // `x is C` over a map or list the contents decide (N2.2): the loop for the caller to check and bank
