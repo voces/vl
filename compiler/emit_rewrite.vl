@@ -291,7 +291,6 @@ import {
   IDENT_DROP_CBOX_READ,
   IDENT_DROP_LOOP_MOVE,
   declOrigOf,
-  declShadowingAll,
   fnParamsOfDecl,
   identAuditDrop,
   identDeclOf,
@@ -309,6 +308,14 @@ import {
   sidOfNode,
 } from "./symbols"
 import { i32ListHas, i32ListIndexOf, strListHas } from "./listutil"
+import {
+  ShrFrame,
+  shrCollect,
+  shrCollectParams,
+  shrFrameNew,
+  shrParamShadows,
+  shrShadowMarks,
+} from "./capture_frame"
 import { identBoundFnDeclOf } from "./check_scopes"
 import { memoKeyNew, memoMoved } from "./memo"
 import {
@@ -5445,44 +5452,9 @@ function cboxModuleFrame() {
 // So a binding that makes such a question ambiguous is respelled here, with every read it
 // denotes; `shrDeclare` states which bindings those are.
 
-// What `shrWalkFrame` knows of the frame it walks, opened fresh per frame and restored after.
-type ShrFrame = {
-  // The names read inside a function nested in the frame, and whether there is any.
-  lamNames: {[string]: i32},
-  lamAny: boolean,
-  // Per name a nested function reads, the binding the resolver gave it; and whether a binding
-  // the frame binds or a nested function reads hides another (`shrShadowNote`).
-  lamDecl: {[string]: i32},
-  lamShadow: boolean,
-  // Names a nested function takes as a parameter, and names such a function reads where no
-  // nested function around the read takes one of that name (D3025).
-  lamParams: {[string]: i32},
-  lamFree: {[string]: i32},
-  // The names the frame has bound so far, in any of its blocks.
-  seen: {[string]: i32},
-  // The one spelling the frame gives its bindings that shadow an enclosing frame's.
-  shared: {[string]: string},
-}
-
-function shrFrameNew(): ShrFrame {
-  return {
-    lamNames: Map(),
-    lamAny: false,
-    lamDecl: Map(),
-    lamShadow: false,
-    lamParams: Map(),
-    lamFree: Map(),
-    seen: Map(),
-    shared: Map(),
-  }
-}
-
 let shrF: ShrFrame = shrFrameNew()
 // The module's top-level bindings and function names, visible from every frame.
 let shrGlobals: {[string]: i32} = Map()
-// Per node, whether the resolver records it hiding another declaration; read once per pass. A
-// binding hidden by another is hidden from inside its own scope, which the frame's walk visits.
-let shrShadowing: boolean[] = []
 // Per source name, the spelling of its innermost open binding ("" when none is open) and the
 // frame depth that binding belongs to.
 let shrCur: {[string]: string} = Map()
@@ -5493,105 +5465,6 @@ const shrTrailName: string[] = []
 const shrTrailPrev: string[] = []
 const shrTrailPrevDepth: i32[] = []
 let shrSerial = 0
-
-// Records in `shrF.lamNames` every identifier under `ix` that sits inside a nested function;
-// `inFn` says whether `ix` already does. An `else if` chain is walked along its spine.
-function shrCollect(ix: i32, inFn: boolean) {
-  let cur = ix
-  while cur >= 0 && cur < P.nodes.length {
-    const n = nodeAt(cur)
-    if n is Ident {
-      if inFn {
-        shrF.lamNames[n.identName] = 1
-        shrF.lamAny = true
-        shrReadNote(n.identName, identDeclOf(cur))
-      }
-      return 0
-    }
-    let inner = inFn
-    shrShadowNote(cur)
-    if n is FuncDecl {
-      inner = true
-      for p in n.fnParams { shrShadowNote(p) }
-    } else if n is ForIn {
-      shrShadowNote(n.fiDecl1)
-      shrShadowNote(n.fiDecl2)
-    }
-    const kids = nodeValueSpineChildren(cur)
-    let i = 0
-    while i < kids.length {
-      shrCollect(kids[i], inner)
-      i = i + 1
-    }
-    cur = elseIfLink(cur)
-  }
-  return 0
-}
-
-// Notes a read of `name` inside a nested function resolving to `d`: a frame whose nested
-// functions read one name at two bindings, or at one the resolver did not give, is shadowed.
-function shrReadNote(name: string, d: i32) {
-  const prev = shrF.lamDecl[name] ?? -3
-  if d == -1 || (prev != -3 && prev != d) { shrF.lamShadow = true }
-  shrF.lamDecl[name] = d
-  shrShadowNote(d)
-  return 0
-}
-
-// Notes whether declaration `d` hides another of its name.
-function shrShadowNote(d: i32) {
-  if d >= 0 && d < shrShadowing.length && shrShadowing[d] {
-    shrF.lamShadow = true
-  }
-  return 0
-}
-
-// Records `shrF.lamParams` and `shrF.lamFree` under `ix`, where `ps` holds the parameters of the
-// nested functions around it and `inFn` says whether there is one. An `else if` chain is walked
-// along its spine.
-function shrCollectParams(ix: i32, ps: string[], inFn: boolean) {
-  let cur = ix
-  while cur >= 0 && cur < P.nodes.length {
-    const n = nodeAt(cur)
-    if n is Ident {
-      if inFn && !strListHas(ps, n.identName) { shrF.lamFree[n.identName] = 1 }
-      return 0
-    }
-    if n is FuncDecl {
-      const inner: string[] = []
-      let i = 0
-      while i < ps.length {
-        inner.push(ps[i])
-        i = i + 1
-      }
-      let pi = 0
-      while pi < n.fnParams.length {
-        const pn = nodeAt(n.fnParams[pi])
-        if pn is Param {
-          shrF.lamParams[pn.parName] = 1
-          inner.push(pn.parName)
-        }
-        pi = pi + 1
-      }
-      return shrCollectParams(n.fnBody, inner, true)
-    }
-    const kids = nodeValueSpineChildren(cur)
-    let i = 0
-    while i < kids.length {
-      shrCollectParams(kids[i], ps, inFn)
-      i = i + 1
-    }
-    cur = elseIfLink(cur)
-  }
-  return 0
-}
-
-// Whether a binding of `name` in the frame being walked is read by a nested function that
-// reaches it through another nested function taking a parameter of that name: a capture
-// forwarded by name would resolve to the parameter, so the binding needs its own spelling.
-function shrParamShadows(name: string): boolean {
-  return (shrF.lamFree[name] ?? 0) == 1 && (shrF.lamParams[name] ?? 0) == 1
-}
 
 // A fresh spelling of `name`.
 function shrMint(name: string): string {
@@ -5612,7 +5485,7 @@ function shrDeclare(name: string, respell: boolean): string {
       && (open
         || (shrF.seen[name] ?? 0) == 1
         || (shrGlobals[name] ?? 0) == 1
-        || shrParamShadows(name))
+        || shrParamShadows(shrF, name))
     ) {
       sp = shrMint(name)
     } else if (
@@ -5664,8 +5537,8 @@ function shrWalkFrame(fnIx: i32) {
   if fn is FuncDecl {
     const was = shrF
     shrF = shrFrameNew()
-    shrCollect(fn.fnBody, false)
-    shrCollectParams(fn.fnBody, [], false)
+    shrCollect(shrF, fn.fnBody, false)
+    shrCollectParams(shrF, fn.fnBody, [], false)
     shrDepth = shrDepth + 1
     const mark = shrTrailName.length
     const ps = fn.fnParams
@@ -5712,7 +5585,7 @@ function shrWalkFrame(fnIx: i32) {
 // `shrParamShadows` holds and the body is a block to seed.
 function shrParamNeedsSeed(name: string, body: i32): boolean {
   if name == "" || name == "self" { return false }
-  if !shrParamShadows(name) { return false }
+  if !shrParamShadows(shrF, name) { return false }
   if body < 0 || body >= P.nodes.length { return false }
   return nodeAt(body) is Block
 }
@@ -5800,10 +5673,7 @@ function shrWalk(ix: i32) {
 // resolver's rows. Runs before any pass that asks about captures.
 export function shadowRespell(stmts: i32[]) {
   shrGlobals = Map()
-  shrShadowing = __array_new__(P.nodes.length, false)
-  for d in declShadowingAll() {
-    if d < shrShadowing.length { shrShadowing[d] = true }
-  }
+  shrShadowMarks()
   let gi = 0
   while gi < stmts.length {
     const g = nodeAt(stmts[gi])
@@ -5818,8 +5688,8 @@ export function shadowRespell(stmts: i32[]) {
   let mi = 0
   while mi < stmts.length {
     if nodeAt(stmts[mi]) !is FuncDecl {
-      shrCollect(stmts[mi], false)
-      shrCollectParams(stmts[mi], [], false)
+      shrCollect(shrF, stmts[mi], false)
+      shrCollectParams(shrF, stmts[mi], [], false)
     }
     mi = mi + 1
   }
@@ -5848,7 +5718,7 @@ export function shadowRespell(stmts: i32[]) {
       shrF.lamAny = false
       shrF.lamDecl = Map()
       shrF.lamShadow = false
-      shrCollect(fn.fnBody, false)
+      shrCollect(shrF, fn.fnBody, false)
       if shrF.lamAny && shrF.lamShadow {
         shrCur = Map()
         shrCurDepth = Map()

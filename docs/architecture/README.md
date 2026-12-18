@@ -64,8 +64,10 @@ source ─► lexer ─► parser ─► node arena ─► checker ────�
   minted after binding takes its declaration from its source, never from its name. Emit's shadow
   respell (`shadowRespell`), which exists because a capture is asked by name within a frame, reads
   the binder's shadow rows (`declShadowOf`): it respells within a function holding a closure only
-  when a binding the function binds or the closure reads hides or is hidden by another, or the
-  closure reads one name at two bindings; it decides no binding of its own.
+  when a binding the function binds or the closure reads hides another. It decides no binding of
+  its own; a closure reading one name at two bindings, or at none, also respells, as a safety net.
+  A rebinding in a sibling block hides nothing, so it is not respelled: captures resolve by
+  binding there.
 - **Checker** (`compiler/check*.vl`) types every node, infers un-annotated parameters
   ([`hole-infer`](hole-infer/README.md)), decides instances ([`inst`](inst/README.md)), and owns
   every design refusal ([`refusals`](refusals.md)).
