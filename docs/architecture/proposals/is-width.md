@@ -32,12 +32,16 @@ union member that may pass at its own type. Through a record field, a map value 
 element the producer is read by `tyFitKind` (so by every reader of the field fit, the union-arm
 plans included) and by the member fit's element rule, and the check mints the content loop
 (`contentFitBuild`) that answers a list or map whose elements only partly fit; a `null` beside a
-container in the tested type splits at check into `x is null || x is X`. Gaps: a list of
+container in the tested type splits at check into `x is null || x is X`; a union operand with
+one container member the test partly fits, the others fitting nothing, reads that member's
+contents behind its own `is`, and an operand a write narrowed to the container is read at the
+storage it holds (`contentFitBuild`'s `storeTy`) (`contentFitArmOf`, which `recPartFitArm` duplicates but for its
+field-set test; one selector over a partial predicate merges them). Gaps: a union with two
+members the test partly fits, which is not read; a list of
 union-boxed elements; a test at a generic instance, since the template mints no content loop
 and its instance does not mint one either, so the instance's check refuses a test the contents
 decide (`compiler/check_operators.vl:checkIsExprAt`, by `contentFitDecides`, the builder's own
-predicate) until the instance mints the content check at its key; and a container the operand
-partly fits beside a non-null kind, which is not split.
+predicate) until the instance mints the content check at its key.
 
 **Invariant (known arm).** Over a closed operand, `is T`, `as T` and a `match` pattern `T` are
 refused at check wherever a record member of `T`, not kept apart by a brand, names every field of

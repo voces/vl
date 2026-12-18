@@ -3,7 +3,9 @@
 [Architecture](../README.md) › [Proposals](README.md) › `std-syntax-cache`
 
 **Status:** proposed; nothing built. The phase-products plan's "Cache std" track, ahead of its
-step 7 (the memo).
+step 7 (the memo). Steps 2 to 4 below wait on that plan's open steps: step 5 (the frozen `Parsed`)
+and step 7 (the read log), both held by lane L5 after the rest of its step 2 (explicit `FnCtx`);
+[architecture-target](../../internals/architecture-target-2026-10.md) carries L5's status.
 
 **Invariant.** A module's parse has one producer, the parser. A kept parse is a memo of it: a read
 through it returns exactly what a parse returns for the same key, at the indices it would assign.

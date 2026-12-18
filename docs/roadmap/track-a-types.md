@@ -48,19 +48,12 @@ rules there apply here, and `tests/vl-scripts/roadmap_honest.test.vl` gates this
   `@log` cannot pin a program that exits 0 and prints the wrong output.
 - **A13. Operator-constraint inference.** Two gaps: the stored-closure operator case (`vec + vec` via
   a `+` field), and the E7 `any` rendering in these diagnostics. Re-probe before scheduling.
-- **A15. Reference identity and equality.** The 2026-09-01 ruling is unbuilt, and a later diagnostic
-  (DV-1214) tells users "VL has no `===`". The owner reconfirms the ruling first (open-rulings §E).
-  Then:
-  1. `===` and `!==` become `ref.eq` on reference reps, and `==` on a function becomes a check
-     error. The acceptance is a value table, inside and outside an `is` guard:
-     - the same object is true;
-     - equal objects are false;
-     - values across union arms are false;
-     - `null === null` is true.
-  2. Struct keys for `Map`/`Set` (A15.2), refused today with "A P-keyed Map isn't supported yet". A
+- **A15. Reference identity and equality.** Ruled (owner, 2026-09-01, reconfirmed 2026-11-13); `===`,
+  `!==` and the function `==` refusal are built (spec E3.4, `docs/spec/expressions.md`). Left:
+  1. Struct keys for `Map`/`Set` (A15.2), refused today with "A P-keyed Map isn't supported yet". A
      key is eligible when it is `==`-comparable. Hash and `==` share one lowering, and `-0.0` folds
      into `0.0`.
-  3. `IdentityMap` and `IdentitySet` in std, after item 1 (std-api-reviewer).
+  2. `IdentityMap` and `IdentitySet` in std (std-api-reviewer).
 
   The self-host struct/function-value equality remainder could not be verified: confirm it, then
   delete it.
