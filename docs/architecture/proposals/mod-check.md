@@ -4,28 +4,28 @@
 
 **Status:** proposed; nothing built. It is the phase-products plan's step 7 (the memo)
 ([design](../../internals/refactor-notes/2026-11-14-phase-products-design.md) §2.4), applied to
-`Checked` and scheduled ahead of the rest of that step, because the std a program imports is its
-largest repeated cost. Its step 1 needs that plan's step 4 (lifetimes are records). Steps 2 and 3
-need its steps 5 and 6 (a frozen `Parsed`, `SymId`s) and L2's [modules.md M7.1](../../spec/modules.md#m7-1).
+`Checked`. It is scheduled ahead of the rest of that step because the std a program imports is its
+largest repeated cost. The order of the steps and what each depends on are in § Steps.
 
-**Spec it rests on:** [M7.1](../../spec/modules.md#m7-1): a module's declarations are typed from
-that module alone, and an importer's use never changes them. Its Status says this is not built: an
-importer's use still types an export. Until it is built, each channel through which an importer
-still types an export declines a serve (§ How it works). [diagnostics.md D2.4](../../spec/diagnostics.md#d2-4)
-is unchanged.
+**Spec it rests on:** [modules.md M7.1](../../spec/modules.md#m7-1): a module's declarations are
+typed from that module alone, and an importer's use never changes them. M7.1 is built by L2's step S6,
+not yet. Serving a module's check is the door M7.1 opens. Until then, a serve that an importer's use
+would have changed is a miss (the fingerprint, § How it works), never a different result.
+[diagnostics.md D2.4](../../spec/diagnostics.md#d2-4) is unchanged.
 
-**Invariant.** A module's check has one producer: the checker, run on that module. A kept check is
-a memo of it. A compile that reads it gets exactly the diagnostics, hint rows, node facts and
-emitted bytes that a fresh check of the same graph produces.
+**Invariant.** A compile that reads a kept check of a module set gets exactly what the uncached path
+produces for the same graph, and no phase writes into a kept check. The uncached path checks that
+set as a program of its own before the rest of the graph, and keeps every body of it.
 
 ## Prevents by construction
 
-A program that re-pays for the std it imports. Today a compile checks every module of its import
-graph as one merged program, so each program re-checks the std it reaches.
+A check served for a graph it was not built from: a kept fact, diagnostic or emitted byte that
+differs from what the uncached path produces. The cost cut follows from it: a program no longer
+re-pays for the std it imports.
 
 ## The cost it removes
 
-Guest fuel, `vl check`, with the compile cache off, on master `08dd325d1b`:
+Guest fuel for `vl check`, with the compile cache off. Step 0's instrument re-reads this table.
 
 | program | check fuel | 150 such cells, one `--batch` | 150 cells, separate runs |
 |---|---|---|---|
@@ -34,104 +34,130 @@ Guest fuel, `vl check`, with the compile cache off, on master `08dd325d1b`:
 | `import { stdout } from "std:io"`, unused | 157.8M | — | — |
 | `import { Buf } from "std:buffer"`, unused | 104.3M | — | — |
 
-An unused import costs 73% of a `writeLine` program, and four `writeLine` instances cost 5.6M more
-than one. Almost all of the cost does not depend on the importer. A guest profile of the unused
-`std:io` check puts 77% of the check in the merged `checkProgram` and 11% in loading, parsing and
-renaming. 38% of the run is std function bodies (`fnDeclCheckBody`), and 20% is `elabPrepare`, which
-runs inside `vl check` too. A `--batch` shares nothing between cells (185M per cell), so the 150 cells
-re-check `std:io`, `std:buffer` and `std:fmt` 150 times.
+- An unused import costs 73% of a `writeLine` program, and three more `writeLine` instances add
+  5.6M. Almost none of the cost depends on the importer.
+- In a guest profile of the unused `std:io` check, the merged `checkProgram` takes 77% of the
+  check. Loading, parsing and renaming take 11%.
+- Of the whole run, std function bodies (`fnDeclCheckBody`) take 38%. `elabPrepare` takes 20%; it
+  runs inside `vl check` too (`compiler/driver.vl:modCompile`).
+- A `--batch` shares nothing between cells: each costs 185M.
 
 ## How it works
 
-- **The product.** `Checked(m)`, on the `Session`'s per-module `ModSlot` (phase-products §2), holds
-  what the checker produces for module `m`:
-  1. its interface, `ModIface(m)`: each export's `SymId` and type, the shapes of its exported types,
-     and each un-annotated export's L2 `Iface` (its scheme and bounds);
+- **The product.** `Checked(m)` lives on the `Session`'s per-module `ModSlot` (phase-products §2) and
+  holds what the checker produces for module `m`:
+  1. its interface, `ModIface(m)`: each export's `SymId` and type, the shapes of its exported
+     types, each un-annotated export's L2 `Iface`, and each exported function's write, effect,
+     escape and capture summaries;
   2. the node facts later phases read for `m`'s nodes: node types, pins, call bindings, narrowing,
-     and the site tables lazy-check records;
+     and lazy-check's site tables;
   3. `m`'s findings: diagnostics, hint rows and lint sites;
-  4. `m`'s contributions to whole-program facts: the writes to its places, and its functions' write,
-     effect, escape and capture summaries;
-  5. `m`'s instantiation demands: the instance keys `(template, TyId vector)` that its own bodies
-     demand at closed types.
+  4. `m`'s per-module half of each whole-program pass, which the program joins (§ Steps, step 1);
+  5. `m`'s instantiation demands: the instance keys that `m`'s own bodies demand at closed types.
 - **What is not in it.** An instance that an importer demands of `m`'s generic belongs to the
-  importer's program product (`Elaborated`), keyed by its `InstId`. So does any whole-program join
-  over `m`'s contributions and the importers'. Under M7.1 nothing an importer does is written into
-  `Checked(m)`.
-- **The key.** `m`'s module key, its source bytes, the seed's identity, and the check flags that
-  reach `m`. For each import `i`, the key adds the hash of what `m`'s check read from `i`: its read log
-  (phase-products §2.4). Until that log exists, the import half is `ModIface(i)`'s hash (S5's
-  interface hash), and verify mode guards it. An edit to an import's body that leaves its interface
-  unchanged therefore keeps `m`'s check, as an OCaml `.cmi` does.
-- **What crosses the boundary.** From `m` to an importer: `ModIface(m)`, then node facts and
-  contributions for elaboration. From an importer to `m`: nothing under M7.1. Three channels cross
-  today, and each one's producer declines the serve when its target lies in a served module:
-  - an importer's use typing an export (record adoption, the Status of M7.1);
-  - an importer's write to an exported `let` that one of `m`'s own facts read, where it should have
-    read the program-level join;
-  - a reference that unprunes a lazy body. A served module checks every body once, so a served
-    `m` has nothing left to unprune.
+  importer's `Elaborated`, keyed by its `InstId`, and so does each whole-program join. Under M7.1
+  nothing an importer does is written into `Checked(m)`.
+- **The key.**
+  - In step 2, a closure is keyed by the source bytes of every module in it, the seed's identity,
+    the check flags and `$VL_STD`.
+  - From step 3, a module is keyed by its module key, its source bytes, the seed, the flags, and for
+    each import the hash of what `m`'s check read from it: the read log (phase-products §2.4).
+  - Until the log exists, step 3's import half is `ModIface(i)` with its summaries, plus each
+    reason in §2.4's table that the bank keys today. Only with the summaries in the interface does a
+    body edit that leaves an import's interface unchanged keep `m`'s check, as an OCaml `.cmi` does.
+- **The guard is a construction, not a list.**
+  - In step 2 a restore reloads ordinary records. So when the importer's check ends, each restored
+    record's fingerprint is compared with the one taken at the snapshot. Any change is a miss, and
+    the compile reruns on the uncached path.
+  - From step 3 a served `ModSlot` is read-only, and a write to one is an internal error, the way
+    [`phase-life`](phase-life.md) traps a read after release.
+  - Under M7.1 the guard is expected never to fire. Until then, these are the known reasons it
+    fires: an importer's use typing an export (record adoption, the Status of M7.1); an importer's
+    write to an exported `let` that one of `m`'s facts reads; and an instance re-check (next bullet).
+    Each reason goes at the step that removes it. None is the soundness argument.
+- **Generics.**
+  - The template's checked terms are in `Checked(m)`, and an instance's node type is
+    `subst(templateTy(node), args)` ([`inst`](../inst/README.md)).
+  - Today an instance re-check (`monoRecheckBegin`) checks the template's own nodes in a quiet run,
+    and `monoRecheckEnd` rolls back only the `RB_MONO` families. Writes outside them stay on the
+    template's nodes, so in step 2 the fingerprint catches them as a miss.
+  - Step 3 needs phase-products step 3 (`CheckRun`), where the re-check becomes a child run that
+    writes instance-keyed tables only.
+  - Types and names: today the type identity table and the symbol space restart for every compile,
+    and mid-compile (`compiler/emit_rep.vl:hcReset`). So step 2's snapshot includes the type arena and
+    the symbol space, and the importer's ids are minted after the restored ones.
+  - Ids shared by modules across programs need lane H's session-lifetime interner (phase-products
+    §2.1). A stored product writes its types in [`ty-canon`](../ty-canon.md)'s canonical form and its
+    names as `SymId`s.
+- **Verify mode** compares every serve with the uncached path: diagnostics, hint rows and the built
+  module's bytes, like with like. CI runs it on the whole corpus, with each cell served from a shared
+  std product.
 
-  Unknown channels are caught by the differential gate below, not assumed away.
-- **Generics.** The template's checked terms are in `Checked(m)`. An instance's node type is
-  `subst(templateTy(node), args)` ([`inst`](../inst/README.md)), computed in the importer's
-  `Elaborated`. An instance re-check (`bindTemplateRow`) writes only instance-keyed tables. A served
-  `ModSlot` is read-only, and a write to one is an internal error, the way
-  [`phase-life`](phase-life.md) traps a read after release. Instance keys hold session `TyId`s, so
-  two programs in one instance share them. A stored product writes its types in
-  [`ty-canon`](../ty-canon.md)'s canonical form and its names as `SymId`s.
-- **A miss is an ordinary check.** Verify mode re-checks every serve and compares diagnostics, hint
-  rows and the built module's bytes. CI runs it on the whole corpus, with each cell served from a
-  shared std product.
+## Interface
+
+- **Producer:** the checker, run on the served set as its own program (the uncached path).
+- **Readers:** the restore (step 2) or the `ModSlot` read (step 3); the fingerprint guard; verify
+  mode; and each whole-program join.
+- **Entry point:** `compiler/driver.vl:modCompile`, before the merged check of the entry's modules.
+- **Co-producer of "served" until phase-products step 7:** S5's `checkSkipArm` bank. It serves an
+  edited graph's dependents from their banked diagnostics, lint sites and scalar rows. It is the
+  opposite direction from this page, which serves dependencies with every fact their importer's check
+  reads. Step 2 does not arm while the bank is armed. Phase-products step 7 deletes the bank, and
+  this page adds nothing to it.
 
 ## Fit with what exists
 
-- **S5's served check** (`checkSkipArm`, the sk/wi banks) serves an edited graph's dependents, and
-  banks their diagnostics only. This page serves a graph's dependencies with every fact the
-  importer's check reads. Phase-products step 7 deletes the banks, so this page adds nothing to them.
 - **[`std-syntax-cache`](std-syntax-cache.md)** keeps `Parsed`, and its measured ceiling calls
-  keeping `Checked` "the real win". This page is that half. Its step 3 (add `Checked`) moves here.
-- **[`std-body-reuse`](std-body-reuse.md)** keeps `Lowered`. `vl run` and `vl build` still pay for
-  elaborating and emitting the std they reach (incremental design S6). This page serves `vl check`
-  and the check half of every compile.
-- **[`lazy-check`](lazy-check.md)** stays for a miss and for modules that are not served. The
-  unused-import rows above show that its starting set keeps most std bodies of an imported module.
-  Cutting that is an independent lever, and it is measured before step 1.
-- **The compile cache (S1)** keys a whole action. Each distinct program misses it, so it is no help here.
+  keeping `Checked` "the real win". This page is that half, and that page keeps only the parse.
+- **[`std-body-reuse`](std-body-reuse.md)** keeps `Lowered`. `vl run` and `vl build` still elaborate
+  and emit the std they reach (incremental design S6).
+- **[`lazy-check`](lazy-check.md)** is off for a served set, which keeps every body: the served
+  product is checked once and serves every importer. Lazy-check stays for modules that are not served.
+  The unused-import rows above show that its starting set keeps most std bodies of an imported module.
+  Cutting that is an independent lever, and step 0 measures it first.
+- **The compile cache (S1)** keys a whole action. Each distinct program misses it.
 - **[README §4](../README.md)** says no fact survives from one compilation to the next. If this page
   is accepted, §4 is amended as `std-body-reuse` proposes: a stored fact is allowed only as a memo
   under a complete key, and a read through it equals the rebuild.
 
 ## Steps
 
-0. **The instrument.** `scripts/perf/mod-check-cost.vl` reports the table above: the 150 `std:io` and
-   `print` cells as one `--batch` and as separate runs, in fuel and wall time. It also reports L2
-   self-compile fuel and peak live after a collection in the batch. It also lists the bodies
-   lazy-check's starting set keeps for an unused import.
-1. **In memory, one import closure.** On an instance that checks several programs (`--batch`, the
-   LSP), the first check of an import closure made only of `std:` modules runs that closure as its
-   own program. At its end the instance snapshots every compile-lifetime record (phase-products
-   step 4 makes a reset `x = fresh()`, and a restore `x = copy(snapshot)`). A later program with the
-   same closure key restores the snapshot and checks only its own modules. Each whole-program pass
-   gets a per-module half and a join, so the passes do not walk std again. The unit is the closure,
-   not the module, because no product is relocatable before `SymId`s exist. Gate: verify mode over the
-   corpus, with 0 mismatches. Win: the batch row should fall toward one closure check plus 150 entry
-   checks. That is a target, not a measurement.
-2. **In memory, per module.** After phase-products steps 5 and 6, `Checked(m)` lives in its
-   `ModSlot` and any closure composes from the modules it holds. The closure snapshot is deleted.
-3. **The file cache.** `Checked(m)` and `std-syntax-cache`'s `Parsed` are stored under the key, and a
-   fresh instance loads them. This is the step that serves separate runs, and so the 150-cell CI
-   row. The seed keeps its GC objects in a wasmtime GC heap, so a host-side memory snapshot cannot
-   stand in for a codec.
+0. **The instrument.** `scripts/perf/mod-check-cost.vl` reports the table above. It adds L2
+   self-compile fuel, the batch's peak live after a collection, and the bodies lazy-check's
+   starting set keeps for an unused import.
+1. **The uncached path, and each whole-program pass split.**
+   - The write scan, the function summaries, place-solve, init-order and `elabPrepare` each get a
+     per-module half and a program join.
+   - The compile checks the entry's all-`std:` import closure as its own program, with every body
+     kept, then checks the rest over it.
+   - This is the behaviour change from today's merged, lazy check, so it waits for the ruling that
+     M7.1 opens (L2 S6). Gate: the corpus and regress, read as any check-order change is.
+2. **In memory, one closure.**
+   - On an instance that checks several programs (`--batch`, the LSP), the first check of a closure
+     snapshots every compile-lifetime record. A later program with the same key restores it and
+     checks only its own modules, under the fingerprint guard.
+   - It needs the list of those records. Phase-products step 4 (lifetimes are records) makes a
+     restore `x = copy(snapshot)`.
+   - Before that, `phase-life`'s per-compile reset registry is the list, if it is complete. Step 0
+     checks that: a record the registry misses is a record that survives a reset today.
+   - Win: the batch row toward one closure check plus 150 entry checks. Ceiling: `checkProgram` and
+     `elabPrepare`. This is a target, not a measurement.
+3. **In memory, per module.** It needs phase-products steps 3, 5 and 6 (`CheckRun`, a frozen
+   `Parsed`, `SymId`s) and lane H's session interner. `Checked(m)` lives in its `ModSlot`, any set
+   composes from the modules it holds, and the closure snapshot is deleted.
+4. **The file cache.** `Checked(m)` and `std-syntax-cache`'s `Parsed` are stored under the key, and a
+   fresh instance loads them. This is the step that serves separate runs. The seed keeps its GC objects
+   in a wasmtime GC heap, so a host-side memory snapshot cannot stand in for a codec.
 
 ## Open questions
 
-1. Is the owner's Q1 (B) of the incremental design (record adoption crosses module boundaries)
-   superseded by M7.1? This page assumes it is, and keys `Checked(m)` without importer demands.
-2. Step 1's unit: a closure snapshot now (recommended: nothing has to relocate), or wait for the
-   per-module `ModSlot` of step 2?
-3. Step 1 serves only `std:` closures. Their diagnostics are empty, and their source changes only
-   with the seed or `$VL_STD`. Does a served user dependency report all of its bodies' errors, or only
-   those the importer reads? That is diagnostics.md D4.2 and D4.7, and the question waits for step 2.
-4. The CI row the coordinator measured is separate runs, and only step 3 serves those. Should step 3
-   come before step 1, given that a test file is a fresh instance under the test-isolation ruling?
+1. Confirm that Q1 (B) of the incremental design, record adoption across modules, is retired at L2
+   S6. Ruling D of the export-freeze census and spec M7.1 both came after it.
+2. Step 2's unit: a closure snapshot as soon as the record list exists (recommended: nothing has to
+   relocate), or wait for step 3's per-module `ModSlot`?
+3. Step 2 serves only `std:` closures. Their diagnostics are empty, and their source changes only
+   with the seed or `$VL_STD`. For a served user dependency, is every body's error reported, or only
+   those the importer reads (diagnostics.md D4.2, D4.7)? This waits for step 3.
+4. Under the test-isolation ruling each test file is a fresh instance. So only step 4 serves the
+   separate-run CI row that motivates this page, and steps 2 and 3 serve `--batch` and the LSP.
+   Should step 4 come first, behind step 1, with its codec over the closure snapshot?
