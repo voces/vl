@@ -402,7 +402,10 @@ may run the function only where the binding is already initialised.
   run only through that binding, so the binding counts as initialised at that run point; every
   other binding it reaches is graded there as usual.
 - A run point that can reach a call of an `extern` function, directly or through any function it
-  calls, also runs every entry-module export, since the host may call one back.
+  calls, also runs every entry-module export, since the host may call one back. An `extern` counts
+  only if its host contract may call back: no std host function does
+  ([std.md STD2.7](std.md#std2-7)), so `const t0 = nowMillis()` is not such a run point, and a
+  program's own `extern` counts.
 - Inside a function body, the rule applies the same way to a binding of that body that a local
   function or closure reads: a `let` with no initialiser ([S2.3](#s2-3)), or a binding declared
   below the local function ([S9.1](#s9-1)).

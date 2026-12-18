@@ -39,8 +39,10 @@ run-time guard deciding by spelling what the checker resolved.
   effect rows close, asks that the run's touch set be assigned at each one. Run points: a call or other site reference; a function value escaping (passed,
   returned, stored anywhere but a `const` only called by name, whose calls are then the run
   points); and the end of the top level, which runs every entry export. A run point whose summary
-  reaches an `extern` function, called or named as a value (the row's `ext` column), also runs
-  every entry export (host re-entry), std's own `extern`s included. A refusal names the binding, its init point and the call chain.
+  reaches an `extern` function that may call back, called or named as a value (the row's `ext`
+  column), also runs every entry export (host re-entry). An import a std module declares never
+  calls back ([STD2.7](../spec/std.md#std2-7)), so `compiler/ast.vl:externMayCallBack` leaves it
+  out, a user's own declaration of that import included. A refusal names the binding, its init point and the call chain.
 - **Producer, the move plan:** where the check would refuse at `p` for global `g`, `g`'s
   declaration moves to before the top-level statement holding `p` when its initialiser's summary
   has no write to state it did not create, no host call and no call of a function value; its own
@@ -82,5 +84,4 @@ in the importer's time.
 ## Open questions
 
 - Whether a host that re-enters an export from inside an import called during start needs more
-  than "a run reaching an `extern` runs every export", and whether std's host-floor `extern`s
-  (`nowMillis`, `entropyU64`) should be exempt.
+  than "a run reaching an `extern` runs every export".
