@@ -506,10 +506,10 @@ const a: i64 = 2
 print(f(a, 1.5)) // refused: argument 2: expected i64, got 1.5
 ```
 
-A parameter no argument binds is bound by the call's destination. Failing that, a parameter the
-result names only inside a list it holds or a function it is, is bound by the uses of the result,
-each call separately; with no use, it stays open, as a parameter a call leaves open does (below).
-Two uses asking two types are refused. Any other parameter only the result names is refused.
+A parameter no argument binds is bound by the call's destination. Failing that, a parameter
+only the result names is bound by the uses of the result, each call separately; with no use, it
+stays open, as a parameter a call leaves open does (below). Two uses asking two types are
+refused.
 
 ```vl
 function gid<T>(x: T): T { return x }
@@ -560,7 +560,11 @@ print(xs[0](3) == null) // refused: cannot infer type parameter `A`: the callee'
 > the body, and the second traps (D19855); a read from a stored list or a member, and a call
 > through it bound by its destination, are refused at emit (D19914); a parameterless generic read at a list result builds an invalid
 > module (D19915); a call through a value does not yet hold a list or function result open for
-> its uses, and is refused (D19922).
+> its uses, and is refused, except that a function result read off a list takes uses at several
+> types and runs (D19922); a result holding the parameter in a set, map or record field is not yet
+> held open for its uses, and the call is refused (D19926); a call through a name bound to the
+> generic is not bound by its destination or its result's uses, and is refused or built at `i32`
+> (D19927), and in a generic body such a name read at the body's type is refused (D19854).
 
 A parameter a call leaves open, one a union member admits whole (`v: A | i32` called with
 `5`) or one an empty `[]` meets, is `never` at that call: in the result's type, where a member
@@ -589,10 +593,10 @@ print(p.length + q.length) // prints 2
 > binding for an open parameter is `never`, which no value needs. A generic value's instance is
 > chosen by the type it is delivered to, as an annotation chooses a name's, so where it is read
 > from cannot change what runs, and a value is judged by its declaration's rule, so neither can
-> how its callee is spelled. Rust and OCaml bind such a parameter from any later use of the
-> value; a list or function result is filled or called after the call returns, so its uses decide
-> what it holds, but any other result is built when the call returns, and a later use cannot
-> reach it. So the rest is refused rather than built at a default a later use would contradict.
+> how its callee is spelled. OCaml binds such a parameter from any later use of the value, as
+> VL does; where no use binds it, a refusal stands rather than a default a later use would
+> contradict. The instance rule is one-way: reversing it would refuse or re-type the first
+> example above; the refusal of an unbound result-only parameter is two-way.
 
 <a id="t9-7"></a>**T9.7** A type parameter carries the requirements its body places on it: the operators,
 fields and joins the body uses, the calls the body makes through it, and the bound of any generic

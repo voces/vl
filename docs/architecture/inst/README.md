@@ -74,7 +74,7 @@ define an instance.
   function is read off is delivered at a list of the destination's type
   (`compiler/check_expected.vl:seedExpected`'s one record, `arrLitWantAt`), and a literal holding
   generic reads takes that type as its own (`compiler/check_container_lits.vl:litAtFnWant`); a
-  guessed parameter, one naming a type variable its call has not bound, decides nothing. Where
+  callee parameter naming a type variable decides nothing. Where
   nothing at the read binds a variable only the value's result names (no parameter of its type, no
   destination), the read or call is refused with the direct call's sentence
   (`compiler/check_node_rules.vl:rtpValueRefuse`).
@@ -1481,8 +1481,15 @@ template's type is not every instance's (legacy below), beside its co-producer
 - Gap: a key reader handed no result pin (`ret` -1: `eplRebuildLeaf`, `monoBundleNamedPin`,
   `monoCoerceListCbArg`, the `elabHeld*` readers) takes the first key at its parameters, so a
   value whose result alone names a variable, read where its destination's result is on another
-  node, keys another instance; removed by passing every reader the result it holds and refusing
-  a pick between keys that bind such a variable apart.
+  node, keys another instance, so a generic body keys one element instance for every instance
+  of the body; removed by INST I3.
+- Gap: the delivery of a read's base reaches one list level at a function type, so an element
+  read off a nested list or a member read off a record literal is not delivered its destination;
+  removed by delivering a read at type D its base at the container whose read slot is D, at
+  every level.
+- Gap: a callee parameter naming a type variable an earlier argument has already bound is still
+  treated as deciding nothing, so a list read passed there is built at no instance; removed by
+  judging the parameter under the call's bindings so far.
 - Legacy: mono binds the destination's result a second time (`compiler/emit_mono.vl:monoInstanceForReq`,
   `monoBindArenaFullTys`) and keys the instance on it; removed by reading those bindings from the
   elaboration's key, by INST I2.
