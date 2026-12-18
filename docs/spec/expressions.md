@@ -1409,10 +1409,15 @@ expression as their value. A function's or a lambda's block body returns a value
 unannotated function that returns a value on some paths and falls off the end on others returns
 `T | null`. An expression body (`(x) => x + 1`) is its value. After a lambda's `=>`, `{` begins
 an object literal when a valid field list follows, and a block otherwise; after a function
-signature, `{` always begins a block. A pure expression left at a body's tail, its value
-discarded, warns (`discarded-tail-value`), with a fix that inserts `return`.
+signature, `{` always begins a block. A value left at a body's tail is an error
+(`missing-return`) where the function returns a value: by its return type, or, for a pure tail,
+through a `return` elsewhere in an unannotated body. A tail `if` or `match` is pure when each arm
+ends in a pure value. Anywhere else, a pure tail warns (`discarded-tail-value`). Both carry a fix
+that inserts `return`.
 
-It exists so that an accidental tail value cannot silently change a function's inferred type.
+It exists so that an accidental tail value cannot silently change a function's inferred type: it
+cannot become the result, and it cannot be dropped from a function whose `return`s give one, which
+would widen that result to `T | null`.
 `(x) => { x }` builds a record, where TypeScript reads the same spelling as a block. The door is
 one-way: reading it as a block later would change what running programs return.
 
@@ -1436,6 +1441,14 @@ function f(x: i32) {
   x + 1 // warns: this value is discarded; did you mean `return …`?
 }
 f(1)
+```
+
+```vl
+function g(k: i32) {
+  if k < 10 { return k }
+  k * 2 // refused: `g` returns i32 through `return`, so this value would be discarded
+}
+print(g(1))
 ```
 
 ```vl
