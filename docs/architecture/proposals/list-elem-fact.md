@@ -66,7 +66,16 @@ through its binding fixes the element (`compiler/wasmEmit.vl:listLitIsFixed`), a
 the join rows' tag-node reader, the emit-side open-proof walk and the `LIST_OPEN_TEST` flag.
 `compiler/check_operators.vl:listTestReturnOpen` stays until the type half.
 
-Step 2 (after the type half names "none yet" as a real element type): the check-side answers move
+Step 1b, the type half (after step 1, whose open allocation is what lets a row stay open at emit): an
+unwritten literal's element type is one open row, "none yet", shown `never`, minted by the check's
+list element solve and pinned by the first write, delivery or
+demand through any holder of the row. A holder that only reads, or copies the list to a binding that
+only reads, leaves the row open to the program's close, where the rows still open take the default
+once; `compiler/check_narrow_flow.vl:defaultReadOnlyContainer`'s eager default is deleted, so a later
+write through the original is checked against an open row and is not refused. Only the solve names
+the type; no reader asks a flow question.
+
+Step 2 (after step 1b names "none yet" as a real element type): the check-side answers move
 to invariant 3 and `compiler/check_operators.vl:settleListIsPins`, `compiler/check_types.vl:tyMintElem`
 with its minted-open table, `compiler/symbols.vl:listIsOpenOnly`,
 `compiler/check_open_join.vl:openSoloNote`, `compiler/check_narrow_flow.vl:defaultReadOnlyContainer`'s
