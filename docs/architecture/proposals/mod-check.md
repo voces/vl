@@ -161,7 +161,9 @@ Guest fuel for `vl check`, with the compile cache off. Step 0's instrument re-re
      closure's settled declarations; it never reorders the rest's statements.
    - A pin restart checks both roots again, in the same order. A table holding a type index
      resets with the arena it indexes, at a restart as at a compile's start, or keeps only the
-     entries below the arena's re-seeded prefix. No snapshot here.
+     entries below the arena's re-seeded prefix. The adoption terms are the gap: they hold type indices
+     and outlive a restart, because the next pass does not record every term again; recording
+     them each pass closes it, before step 2's restore. No snapshot here.
    - The seal follows in the same step, in its own change: after the closure's settle, a link,
      adoption or widening recorded into a closure declaration is an internal error, because every
      body that could record one ran before it. With it this builds M7.1 for std exports.
