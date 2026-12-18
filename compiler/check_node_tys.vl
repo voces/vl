@@ -109,6 +109,7 @@ import {
   nodeAt,
   unwrapParen,
 } from "./ast"
+import { UM_NODE_TY, undoLogCol, undoOldsBelow } from "./check_map_undo"
 import { identDeclOf } from "./symbols"
 
 // Typed-IR foundation: node index → resolved type-arena index, recorded for every node on the
@@ -137,9 +138,41 @@ function nodeTyColPut(ix: i32, ty: i32) {
   if ix < nodeTyFrozenLen && (nodeTyFrozenOld[ix] ?? -2) == -2 {
     nodeTyFrozenOld[ix] = old
   }
+  if nodeTyJournalOn && undoLogCol(UM_NODE_TY, ix, old) {
+    nodeTyJournalN = nodeTyJournalN + 1
+  }
   if nodeTyWriteHookOn && old != ty { nodeTyWriteHook(ix) }
   nodeTyIx[ix] = ty
   return nodeTyWrites = nodeTyWrites + 1
+}
+
+// Whether column writes are logged for a rollback (`check-run`'s node-type family), and the rows
+// logged so far. Off until a client opens it, so a check nobody rolls back pays one test per write.
+let nodeTyJournalOn = false
+export let nodeTyJournalN = 0
+export function nodeTyJournalSet(on: boolean) {
+  nodeTyJournalOn = on
+  return 0
+}
+
+export function nodeTyJournalReset() {
+  nodeTyJournalOn = false
+  nodeTyJournalN = 0
+  return 0
+}
+export function nodeTyJournalIsOn(): boolean { return nodeTyJournalOn }
+
+// Puts back each type a probe wrote on a node below `bound` since its mark, directly in the column:
+// the write hook does not run, so the restore writes nothing else and needs no log. A node made after the
+// mark keeps its own writes.
+export function nodeTyUndo(from: i32, bound: i32, rows: i32) {
+  const olds = undoOldsBelow(from, UM_NODE_TY, bound)
+  for ix in olds.keys() {
+    if ix < nodeTyIx.length { nodeTyIx[ix] = olds[ix] ?? -1 }
+  }
+  nodeTyWrites = nodeTyWrites + 1
+  nodeTyJournalN = rows
+  return 0
 }
 
 // Runs before a column write that changes a type: the join terms fold a node's pending facts at
