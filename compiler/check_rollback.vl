@@ -154,6 +154,39 @@ import {
   nodeTyUndo,
 } from "./check_node_tys"
 import { T } from "./check_types"
+import { npCutFrom, npFrames, npMarksInto } from "./check_nar_store"
+import {
+  loopExitLabels,
+  narIpAt,
+  narPathsCutFrom,
+  narPathsMarkCount,
+  narPathsMarksInto,
+} from "./check_narrow_paths"
+import {
+  crRows,
+  crRowsCutFrom,
+  crRowsMarkCount,
+  crRowsMarksInto,
+} from "./check_capture_rows"
+import {
+  jtCands,
+  jtCandsSet,
+  jtJournalClose,
+  jtJournalOpen,
+  jtLinked,
+  jtOwed,
+  jtOwedSet,
+  jtOwnSeq,
+  jtOwnSeqSet,
+  jtParent,
+  jtParentGrow,
+  jtParentSet,
+  jtResets,
+  jtSeq,
+  jtTermPrev,
+  jtTermTy,
+  jtUndo,
+} from "./check_jt_state"
 import { lpValTyUndo } from "./check_null_holes"
 import { writtenRows } from "./check_hole_links"
 import { phaseProbeArm } from "./phase_life"
@@ -253,13 +286,23 @@ export const RB_ELAB_PIN = RB_NODE_BANKS * 2
 // (`nodeTyJournalSet`). A site names it; `RB_ALL` does not, so no existing rollback changes.
 export const RB_NODE_TYS = RB_NODE_BANKS * 4
 
+// The join-tail tables (`check_jt_state`): put back from the undo log and the append-only lengths.
+// A site names it; `RB_ALL` does not, so no existing rollback changes.
+export const RB_JOIN_TAIL = RB_NODE_BANKS * 8
+
+// The narrowing state's append-only and stack columns (`npMarksInto`, `narPathsMarksInto`,
+// `crRowsMarksInto`): cut by length. A site names it; `RB_ALL` does not.
+export const RB_NARROW = RB_NODE_BANKS * 16
+
 // A check walk's tables at one point: the lengths each family's drop reads, in `RB_FAMILIES`
 // order, the keyed maps' undo-log row (`check_map_undo`), the node count and the pin notes.
 export type CheckMark = {
   lens: i32[],
+  extra: i32[],
   undo: i32,
   nodes: i32,
   elabPin: ElabPinMark,
+  want: i32,
 }
 
 // How a walk (`RbWalk`) visits a family's columns: mark its keys, record every column's length
@@ -281,6 +324,7 @@ type RbWalk = {
   undo: i32,
   nodes: i32,
   names: string[],
+  want: i32,
 }
 
 // One entry of a rollback family: its site-set bit, the columns `walk` visits (`cols`, the names
@@ -296,7 +340,7 @@ type RbFamily = {
 }
 
 function rbWalkNew(mode: i32, o: i32[]): RbWalk {
-  return { mode: mode, o: o, k: 0, i: 0, undo: 0, nodes: 0, names: [] }
+  return { mode: mode, o: o, k: 0, i: 0, undo: 0, nodes: 0, names: [], want: 0 }
 }
 
 function walkNone(_w: RbWalk): i32 { return 0 }
@@ -540,6 +584,61 @@ function nodeTysWalk(w: RbWalk): i32 {
   return 0
 }
 
+// Whether the opt-in family `bit` takes marks at this mark; its flag slot `at` tells the cut,
+// which traps on a family that never marked.
+function rbWanted(w: RbWalk, bit: i32, at: i32): boolean {
+  if w.mode == RBW_MARK && (w.want & bit) != 0 {
+    w.o[at] = 1
+    return true
+  }
+  if w.mode == RBW_CUT && w.o[at] == 0 { __trap__() }
+  return false
+}
+
+// The join-tail tables: the three append-only columns and the seq counter by length, every
+// in-place column and keyed map from the undo log. A reset between mark and cut is a defect.
+function joinTailWalk(w: RbWalk): i32 {
+  const at = w.k
+  w.k = at + 6
+  if rbWanted(w, RB_JOIN_TAIL, at) {
+    w.o[at + 1] = jtResets
+    w.o[at + 2] = jtLinked.length
+    w.o[at + 3] = jtTermTy.length
+    w.o[at + 4] = jtTermPrev.length
+    w.o[at + 5] = jtSeq
+  } else if w.mode == RBW_CUT {
+    jtUndo(
+      w.undo,
+      w.o[at + 1],
+      w.o[at + 2],
+      w.o[at + 3],
+      w.o[at + 4],
+      w.o[at + 5],
+    )
+  }
+  return 0
+}
+
+// The narrowing store, the narrowing flow's stacks and the capture rows' stacks, each after one
+// flag slot. The assertion does not count them: a quiet run that names the family leaves them
+// where they began.
+function narrowWalk(w: RbWalk): i32 {
+  const at = w.k
+  const nPaths = narPathsMarkCount()
+  const nRows = crRowsMarkCount()
+  w.k = at + 3 + nPaths + nRows
+  if rbWanted(w, RB_NARROW, at) {
+    npMarksInto(w.o, at + 1)
+    narPathsMarksInto(w.o, at + 3)
+    crRowsMarksInto(w.o, at + 3 + nPaths)
+  } else if w.mode == RBW_CUT {
+    npCutFrom(w.o, at + 1)
+    narPathsCutFrom(w.o, at + 3)
+    crRowsCutFrom(w.o, at + 3 + nPaths)
+  }
+  return 0
+}
+
 // The side columns a re-check writes on its template's nodes; nodes it minted keep theirs.
 function nodeBanksWalk(w: RbWalk): i32 {
   const k = rbLen(w, "holeTpJoinLog", holeTpJoinLog.length)
@@ -617,6 +716,28 @@ const RB_FAMILIES: RbFamily[] = rbNamed(
   ],
 )
 
+// The opt-in families, marked and cut apart from `RB_FAMILIES` (`CheckMark.extra`), so a mark that
+// names none pays nothing for them.
+const RB_OPTIN: RbFamily[] = rbNamed(
+  [
+    {
+      bit: RB_JOIN_TAIL,
+      bnd: -1,
+      keys: 0,
+      cols: [],
+      walk: joinTailWalk,
+    },
+    {
+      bit: RB_NARROW,
+      bnd: -1,
+      keys: 0,
+      cols: [],
+      walk: narrowWalk,
+    },
+  ],
+)
+const RB_OPTIN_BITS = RB_JOIN_TAIL | RB_NARROW
+
 // Every table name a family marks or drops: the lifetime lint (scripts/perf/phase-release.vl) joins on it.
 export function rbColumnNames(): string[] {
   const out: string[] = []
@@ -646,14 +767,36 @@ function rbWidths(): RbWalk {
 
 const RB_WIDTHS: RbWalk = rbWidths()
 
-export function checkMark(): CheckMark {
+function rbOptinWidth(): i32 {
+  let n = 0
+  for f in RB_OPTIN { n = n + f.keys }
+  return n
+}
+
+export function checkMark(): CheckMark { return checkMarkWith(0) }
+
+// `checkMark` that also takes the marks of the opt-in families in `want` (`RB_JOIN_TAIL`,
+// `RB_NARROW`); a rollback naming one on a mark taken without it traps.
+export function checkMarkWith(want: i32): CheckMark {
   const w = rbWalkNew(RBW_MARK, __array_new__(RB_WIDTHS.k, 0))
   for f in RB_FAMILIES { rbVisit(f, w) }
+  let extra: i32[] = []
+  if (want & RB_OPTIN_BITS) != 0 {
+    const x = rbWalkNew(RBW_MARK, __array_new__(rbOptinWidth(), 0))
+    x.want = want
+    for f in RB_OPTIN {
+      if (want & f.bit) != 0 { rbVisit(f, x) } else { x.k = x.k + f.keys }
+    }
+    extra = x.o
+  }
+  if (want & RB_JOIN_TAIL) != 0 { jtJournalOpen() }
   return {
     lens: w.o,
+    extra: extra,
     undo: undoOpen(),
     nodes: P.nodes.length,
     elabPin: elabPinMark(),
+    want: want,
   }
 }
 
@@ -665,7 +808,15 @@ export function checkRollback(m: CheckMark, set: i32) {
   for f in RB_FAMILIES {
     if (set & f.bit) == 0 { w.k = w.k + f.keys } else { rbVisit(f, w) }
   }
+  if (set & RB_OPTIN_BITS) != 0 {
+    const x = rbWalkNew(RBW_CUT, m.extra)
+    x.undo = m.undo
+    for f in RB_OPTIN {
+      if (set & f.bit) == 0 { x.k = x.k + f.keys } else { rbVisit(f, x) }
+    }
+  }
   if (set & RB_ELAB_PIN) != 0 { elabPinRollback(m.elabPin) }
+  if (m.want & RB_JOIN_TAIL) != 0 { jtJournalClose() }
   undoClose()
   return 0
 }
@@ -724,6 +875,56 @@ export function probeNodeTyRollback(open: i32) {
   nodeTySet(0, was)
   if got == was { return 1 }
   return 2
+}
+
+// Test-only, after a check: writes each kind of join-tail table under a mark and rolls back.
+// Returns 0 when every write is put back, else a bit per table left changed.
+export function probeJoinTailRollback() {
+  const seq0 = jtSeq
+  const linked0 = jtLinked.length
+  const m = checkMarkWith(RB_JOIN_TAIL)
+  jtParentGrow(3)
+  const parent0 = jtParent[3]
+  jtParentSet(3, 7)
+  jtOwnSeqSet(900001, 5)
+  jtOwedSet(900002, [1, 2])
+  jtCandsSet(900003, [4])
+  jtLinked.push(3)
+  jtTermTy.push(1)
+  jtTermPrev.push(-1)
+  checkRollback(m, RB_JOIN_TAIL)
+  let bad = 0
+  if jtParent[3] != parent0 { bad = bad | 1 }
+  if jtOwnSeq.has(900001) { bad = bad | 2 }
+  if jtOwed.has(900002) { bad = bad | 4 }
+  if jtCands.has(900003) { bad = bad | 8 }
+  if jtSeq != seq0 { bad = bad | 16 }
+  if jtLinked.length != linked0 { bad = bad | 32 }
+  return bad
+}
+
+// Test-only, after a check: pushes onto one stack of each narrowing module under a mark and rolls
+// back. Returns 0 when each is cut to its length, else a bit per stack left longer.
+export function probeNarrowRollback() {
+  const f0 = npFrames.length
+  const i0 = narIpAt.length
+  const l0 = loopExitLabels.length
+  const r0 = crRows.stmtIxs.length
+  const n0 = crRows.retNames.length
+  const m = checkMarkWith(RB_NARROW)
+  npFrames.push(0)
+  narIpAt.push(1)
+  loopExitLabels.push("x")
+  crRows.stmtIxs.push(5)
+  crRows.retNames.push("a")
+  checkRollback(m, RB_NARROW)
+  let bad = 0
+  if npFrames.length != f0 { bad = bad | 1 }
+  if narIpAt.length != i0 { bad = bad | 2 }
+  if loopExitLabels.length != l0 { bad = bad | 4 }
+  if crRows.stmtIxs.length != r0 { bad = bad | 8 }
+  if crRows.retNames.length != n0 { bad = bad | 16 }
+  return bad
 }
 
 export function probeRollbackRowCount() { return prbRowKey.length }

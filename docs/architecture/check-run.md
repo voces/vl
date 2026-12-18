@@ -6,7 +6,9 @@
 
 **Invariant.** Every table a quiet probe can leave behind is a column of one rollback family,
 marked, cut and checked by one walk, and the return type, the declaration and the join's function
-a body replaces are put back by one leave.
+a body replaces are put back by one leave. The opt-in families (join-tail, narrowing) hold the same
+for the columns they name; the narrowing family names its stacks by position, not by registry column,
+and the gaps below are the in-place columns it does not yet name.
 
 ## Prevents by construction
 
@@ -16,7 +18,7 @@ a body replaces are put back by one leave.
   names from the walk, so the names cannot drift from the columns.
 - A column cut to the wrong key: a kept column cuts to the key before it, and one listed before
   its family's first key traps when the registry loads.
-- A family no site set mentions: the families are one list, and each rollback walks all of them (the node types are the one family a site names beside its journal).
+- A family no site set mentions: the families are one list, and each rollback walks all of them (the node types, the join-tail tables and the narrowing stacks are the families a site names itself, beside what it opens).
 - A body check that returns with an enclosing body's frame cursors half-restored: the three are
   saved in one `CheckFrame` and put back by one leave.
 
@@ -57,6 +59,21 @@ directly, below the write hook, so it writes nothing else and needs no log of it
 after the mark keeps what was written on it, and the column is never shortened. The family is not
 in `RB_ALL`: a site that needs it adds the bit beside the journal it opens.
 
+**The join-tail tables.** `RB_JOIN_TAIL` (`joinTailWalk`) puts back the tables `check_jt_state`
+holds. Every write goes through a setter there (`jtParentSet`, `jtTermHeadSet`, `jtCandsSet`, ...)
+that logs the entry it replaces while a mark naming the family is open: an in-place column (`jtParent`) and the
+integer and boolean maps by their key, the array-valued maps (`jtCands`, `jtReach`, `jtOwed`) by a
+copy of the old array. The append-only columns (`jtLinked`, `jtTermTy`, `jtTermPrev`) and the seq
+counter are cut by length. A cut bumps `jtVer`, which drops every memo keyed by it. A reset
+(`jtReset`, `jtStateReset`) between the mark and the cut leaves no tables to put back and traps.
+
+**The narrowing stacks.** `RB_NARROW` (`narrowWalk`) cuts by length the narrowing store
+(`npMarksInto`/`npCutFrom`, popping each row as `popScope` does), the flow's ledgers, clobber rows, loop-exit
+stacks and re-check bases (`narPathsMarksInto`/`narPathsCutFrom`; the top loop's three place lists by their
+own length) and the capture rows' stacks (`crRowsMarksInto`/`crRowsCutFrom`; the by-name index of retired
+rows is dropped when it read past the cut). Both families sit outside `RB_ALL`, and the
+rollback assertion does not count their marks.
+
 **The quiet run.** `quietRunOpen` marks every family and turns off symbol recording and
 reporting; `quietRunEnd` restores the flags; `quietRunDrop` rolls the site's set back to the mark.
 
@@ -91,11 +108,12 @@ function being the declaration itself, so no entry sets one by hand.
   its own `FnBodyFrame`, outside the `CheckFrame`; an instance re-check and a deferred group leave
   them at the encloser's values. The same child run removes them.
 - The node-type family leaves out the per-frame types (`nodeTyInst`, `nodeTyInstOrig`), written
-  by the elaboration's decisions and the monomorphizer's emit, after the check; the join-tail
-  state (`jtParent`, `jtOwed`), which the write hook folds and the family's restore bypasses, so a
-  site that rolls back a join's nodes must roll the join back as its own family; and the narrowing
-  state (`narClob*`, `narIp*`, `narIfEnds`), which has no single mark. The loop consumer adds the
-  last two, and it is the first site to open the journal.
+  by the elaboration's decisions and the monomorphizer's emit, after the check.
+- The narrowing family cuts by length, so a write into a row below the mark is not undone: the
+  store's in-place columns (`npTys`, `npInvBy`, `npSettle`, `npCapBy`, `npKind`), the widened and
+  sole-writer slots, the capture rows' keyed maps and the clobber arrays a join replaces whole
+  stay as written. The join-tail restore does not undo what a settle wrote into node facts
+  elsewhere; those tables roll back through their own families.
 - The armed assertion cannot see the node-type family: the column is never shortened, so only its
   own probe (`probeNodeTyRollback`) checks the rollback.
 - Tables outside the registry: the elaboration's pin notes (`RB_ELAB_PIN`, rolled back by their

@@ -3,6 +3,26 @@
 // reader runs first (`jtSettle`), and the adoption summaries. The fold and the link are installed
 // by `check_join_tail.vl`. Does not import the checker.
 import { P, arenaEpochNow } from "./ast"
+import {
+  UM_JT_CANDS,
+  UM_JT_JOIN_SEQ,
+  UM_JT_OWED,
+  UM_JT_OWN_SEQ,
+  UM_JT_PARENT,
+  UM_JT_REACH,
+  UM_JT_TERM_HEAD,
+  UM_JT_TERM_ODD,
+  UM_JT_TERM_ONE,
+  undoDelArrMap,
+  undoReplayArrMap,
+  undoReplayBool,
+  undoReplayCol,
+  undoReplayI32Below,
+  undoSetArrMap,
+  undoSetBool,
+  undoSetCol,
+  undoSetI32,
+} from "./check_map_undo"
 
 // Join terms, for the round: each tail entry's join, each join's last term (seq `k + 1`) and one
 // type (-2 for several), each node's last write or fold seq, each join's candidates (`jtCand`, an
@@ -33,6 +53,125 @@ export function jtFoldInstall(f: (ix: i32) => i32) { return jtFoldFn = f }
 export let jtVer = 0
 export function jtVerBump(): i32 { return jtVer = jtVer + 1 }
 
+// Every write to a join-tail table goes through one of these, which logs the entry it replaces
+// while a mark taking the family is open, so `jtUndo` can put the tables back to a mark.
+export function jtParentSet(e: i32, j: i32) {
+  if jtLog == 0 {
+    jtParent[e] = j
+    return 0
+  }
+  return undoSetCol(UM_JT_PARENT, jtParent, e, j)
+}
+export function jtTermHeadSet(j: i32, k: i32) {
+  if jtLog == 0 {
+    jtTermHead.set(j, k)
+    return 0
+  }
+  return undoSetI32(UM_JT_TERM_HEAD, jtTermHead, j, k)
+}
+export function jtTermOneSet(j: i32, t: i32) {
+  if jtLog == 0 {
+    jtTermOne.set(j, t)
+    return 0
+  }
+  return undoSetI32(UM_JT_TERM_ONE, jtTermOne, j, t)
+}
+export function jtTermOddSet(j: i32) {
+  if jtLog == 0 {
+    jtTermOdd.set(j, true)
+    return 0
+  }
+  return undoSetBool(UM_JT_TERM_ODD, jtTermOdd, j, true)
+}
+export function jtJoinSeqSet(e: i32, k: i32) {
+  if jtLog == 0 {
+    jtJoinSeq.set(e, k)
+    return 0
+  }
+  return undoSetI32(UM_JT_JOIN_SEQ, jtJoinSeq, e, k)
+}
+export function jtOwnSeqSet(e: i32, k: i32) {
+  if jtLog == 0 {
+    jtOwnSeq.set(e, k)
+    return 0
+  }
+  return undoSetI32(UM_JT_OWN_SEQ, jtOwnSeq, e, k)
+}
+export function jtCandsSet(j: i32, a: i32[]) {
+  if jtLog == 0 {
+    jtCands.set(j, a)
+    return 0
+  }
+  return undoSetArrMap(UM_JT_CANDS, jtCands, j, a)
+}
+export function jtReachSet(j: i32, a: i32[]) {
+  if jtLog == 0 {
+    jtReach.set(j, a)
+    return 0
+  }
+  return undoSetArrMap(UM_JT_REACH, jtReach, j, a)
+}
+export function jtReachDel(j: i32) {
+  if jtLog == 0 {
+    jtReach.delete(j)
+    return 0
+  }
+  return undoDelArrMap(UM_JT_REACH, jtReach, j)
+}
+export function jtOwedSet(e: i32, a: i32[]) {
+  if jtLog == 0 {
+    jtOwed.set(e, a)
+    return 0
+  }
+  return undoSetArrMap(UM_JT_OWED, jtOwed, e, a)
+}
+export function jtOwedDel(e: i32) {
+  if jtLog == 0 {
+    jtOwed.delete(e)
+    return 0
+  }
+  return undoDelArrMap(UM_JT_OWED, jtOwed, e)
+}
+
+// The marks open that take the join-tail family: the setters log only while one is.
+let jtLog = 0
+export function jtJournalOpen() { return jtLog = jtLog + 1 }
+export function jtJournalClose() {
+  if jtLog > 0 { jtLog = jtLog - 1 }
+  return jtLog
+}
+
+// The count of resets (`jtReset`, `jtStateReset`): a rollback across one has no tables to put back.
+export let jtResets = 0
+
+// Puts every join-tail table back to a mark: the undo-log row `from`, the lengths of the three
+// append-only columns and the seq counter. A cut across a reset is a defect.
+export function jtUndo(
+  from: i32,
+  resets: i32,
+  linked: i32,
+  termTy: i32,
+  termPrev: i32,
+  seq: i32,
+) {
+  if resets != jtResets { return __trap__() }
+  undoReplayCol(from, UM_JT_PARENT, jtParent)
+  jtTermHead = undoReplayI32Below(from, UM_JT_TERM_HEAD, jtTermHead, -1)
+  jtTermOne = undoReplayI32Below(from, UM_JT_TERM_ONE, jtTermOne, -1)
+  jtTermOdd = undoReplayBool(from, UM_JT_TERM_ODD, jtTermOdd)
+  jtJoinSeq = undoReplayI32Below(from, UM_JT_JOIN_SEQ, jtJoinSeq, -1)
+  jtOwnSeq = undoReplayI32Below(from, UM_JT_OWN_SEQ, jtOwnSeq, -1)
+  undoReplayArrMap(from, UM_JT_CANDS, jtCands)
+  undoReplayArrMap(from, UM_JT_REACH, jtReach)
+  undoReplayArrMap(from, UM_JT_OWED, jtOwed)
+  while jtLinked.length > linked { jtLinked.pop() }
+  while jtTermTy.length > termTy { jtTermTy.pop() }
+  while jtTermPrev.length > termPrev { jtTermPrev.pop() }
+  jtSeq = seq
+  jtVerBump()
+  return 0
+}
+
 // Sizes the parent column to hold node `e`, once to the arena with room past it.
 export function jtParentGrow(e: i32) {
   if e < jtParent.length { return 0 }
@@ -51,6 +190,7 @@ export function jtParentGrow(e: i32) {
 export function jtReset() {
   jtEpoch = arenaEpochNow()
   jtVerBump()
+  jtResets = jtResets + 1
   if numAdoptSum.length > 0 { numAdoptSum = Map() }
   if repAdoptSum.length > 0 { repAdoptSum = Map() }
   if armAdoptSum.length > 0 { armAdoptSum = Map() }
@@ -87,6 +227,8 @@ export function jtSettleAll() {
 // Clears the parent column, the owed steps and the version, before every compile
 // (`checkJoinTailStateReset`).
 export function jtStateReset() {
+  jtResets = jtResets + 1
+  jtLog = 0
   jtParent = []
   jtOwed = Map()
   jtVer = 0
