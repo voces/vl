@@ -973,14 +973,13 @@ print(s[0]) // refused: a Set has no index — test membership with `.has(x)`
 <a id="t7-3"></a>**T7.3** A map key or set element may be any type `==` accepts: a primitive other than `u8` (a
 storage type, [§T1.3](types.md#t1-3)), `boolean`, `string`, a record, a list, a map or a set, and `T | null`, when
 each part is itself a key type. A record with a function field is not a key, since `==` refuses
-it ([§T8.4](functions.md#t8-4)); nor are `void`, `never` and `v128`. Keys compare by the key relation: a float key
-(`f32` or `f64`) compares by SameValueZero, so every NaN is one key and `-0.0` finds `0.0`'s entry.
-A float key is stored canonical: `-0.0` as `0.0`, every NaN as one NaN, so `keys()` does not depend
-on which spelling was inserted first. A float nested in a composite key keeps the spelling of the
-key first inserted; equality is SameValueZero either way. Which spelling a nested float keeps is
-not part of this rule and may become canonical. Every other key compares as `==` does,
-and a composite key (a record, a list, a map, a set or `T | null`) compares component by component
-by the key relation. A key mutated after insertion is lost.
+it ([§T8.4](functions.md#t8-4)); nor are `void`, `never` and `v128`. Keys compare by the key relation: `==`, made reflexive at
+float leaves. A float leaf (`f32` or `f64`, a bare key or a component of a composite one) is
+canonical in a map: `-0.0` as `0.0` and every NaN as one NaN, on insertion and on lookup, and
+canonical leaves compare by their bits. So every NaN is one key, `-0.0` finds `0.0`'s entry, and
+`keys()` shows `0.0` whichever spelling was inserted first. Every other leaf compares as `==`
+does, and a composite key (a record, a list, a map, a set or `T | null`) compares component by
+component by the key relation. A key mutated after insertion is lost.
 
 ```vl
 const m = Map<f64, i32>()
@@ -991,10 +990,12 @@ for k in m.keys() { print(1.0 / k) } // prints Infinity
 ```
 
 ```vl
-const s = Set<f64>()
-s.add(0.0 / 0.0)
-s.add(0.0 / 0.0)
-print(s.length) // prints 1
+const n = 0.0 / 0.0
+const m = Map<f64, i32>()
+m.set(n, 1)
+m.set(0.0 / 0.0, 2)
+print(m.get(n) ?? 0) // prints 2
+print(m.length) // prints 1
 ```
 
 ```vl
@@ -1005,16 +1006,18 @@ const m = Map<u8, i32>() // refused: `u8` is a storage type, not a value type
 > refused with "A {[i32]: i32}-keyed Map isn't supported yet" or the same sentence for its type
 > (ROADMAP A15, item 2). A key type the rule does not admit is refused with "… is refused — a
 > `Map`/`Set` key must be a value type `==` compares". A key that is a type parameter is decided at
-> each call ([functions.md §T9.1](functions.md#t9-1)).
+> each call ([functions.md §T9.1](functions.md#t9-1)). A float nested in a composite key is
+> compared canonical but stored as the key first inserted spelled it (D19977).
 
-> Why: A key is anything `==` compares, and keys compare by that relation, so a map has no second
-> notion of equality; a key mutated after insertion is lost rather than re-hashed, as in Java.
-> Float keys compare by SameValueZero, as a JS `Map` does: JSON numbers are `f64`, so a document's
-> id can key a map, while `===` would make a NaN key unreachable and `Object.is` would split `0`
-> from `-0`. A float key is stored canonical, as a JS `Map` stores `-0` as `+0`, so a map's keys
-> do not depend on insertion order. A float inside a composite key is not, because a key is the
-> caller's own value: canonicalising it would copy every such key on insertion, a cost the case
-> does not repay, so only its spelling, never its equality, depends on which key came first.
+> Why: the key relation is `==` with one chosen change, reflexivity at float leaves, as JS's
+> SameValueZero gives a `Map`: IEEE `==` would silently lose a NaN key after `m.set(k, v)` (a
+> set used to drop duplicates keeps growing, a memo cache never hits), and splitting `-0` from
+> `0`, as Java's `equals` does, is worse for numeric and JSON keys. Hash and compare cost what
+> IEEE's would, since the hash folds `-0` either way, and a new composite key holding a float
+> leaf is copied canonical on insertion, so `keys()` does not depend on insertion order while
+> other key types pay nothing. The choice is one-way, since an IEEE rule would change the second
+> example's `2` then `1`, and a key mutated after insertion is lost rather than re-hashed, as in
+> Java.
 
 <a id="t7-4"></a>**T7.4** `.length` is an `i32`: a list's element count, a map's entry count, and a set's
 member count. Writing an existing key or adding an existing member does not change it.

@@ -1270,9 +1270,18 @@ function equal(a: Val, b: Val): boolean {
 // A written key: a constant no declared key type reached takes its default.
 function litDefault1(v: Val): Val { return v instanceof Lit ? litDefault(v) : v; }
 
-// A key as a map or set stores it (T7.3): a bare float key's -0 as 0 and every NaN as one NaN.
+// A key as a map or set stores it (T7.3): every float leaf's -0 as 0 and every NaN as one NaN.
+// A composite key is copied only when a leaf changes.
 function storedKey(v: Val): Val {
-  return v instanceof Flt && (v.v === 0 || v.v !== v.v) ? new Flt(v.v === 0 ? 0 : NaN, v.w) : v;
+  if (v instanceof Flt) return v.v === 0 || v.v !== v.v ? new Flt(v.v === 0 ? 0 : NaN, v.w) : v;
+  if (typeof v === "number") return Object.is(v, -0) ? 0 : v;
+  if (v instanceof Lit) { const d = litDefault(v), c = storedKey(d); return c === d ? v : c; }
+  if (Array.isArray(v)) { const w = v.map(storedKey); return w.some((x, i) => x !== v[i]) ? w : v; }
+  if (v instanceof Rec) {
+    const w = new Map([...v.f].map(([k, x]) => [k, storedKey(x)] as [string, Val]));
+    return [...w].some(([k, x]) => x !== v.f.get(k)) ? new Rec(w) : v;
+  }
+  return v;
 }
 
 function keyOf(v: Val): string {
