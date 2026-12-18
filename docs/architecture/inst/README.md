@@ -890,10 +890,6 @@ Partial.
 - Gap: `compiler/check_match.vl` calls `recPartFitBuild` for a `match` pattern outside the builder
   chain, so a `match` arm's fit at a key is not the chain's; removed by routing it through
   `isFitMint`. A map beside a non-null kind is is-width's own gap.
-- Gap: an instance mono's clone builds (its body hands a generic function on at several
-  instances) rebuilds the test's operand (`compiler/emit_mono.vl:monoReIsExpr`) into a node no key
-  reads, so the test is answered by types; removed when the header carries the handed function by
-  key and the clone no longer builds.
 - Gap: a test at its storage (a narrowed receiver read as its declared box) takes the storage
   rung's own arm, which reads the box's arm, never the check minted at the key; removed by giving
   the storage rung the key's check over the box read.
