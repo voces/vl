@@ -18543,6 +18543,10 @@ function mapGetLet(
   }
   const rd = nodeAt(ix)
   if !(rd is Index) { return irBMiss("map get") }
+  // The entry read is the read's value as stored, so it writes no narrowing after it.
+  if narrowedMapReadOf(ix, ibFnIx).nmArm != "none" {
+    return irBMiss("map entry read narrowed")
+  }
   const miss = oiOf(repNodeOfTy(TY_I32), mapGetMissOf(rd.idxArr, ibFnIx))
   return mapGetFound(b, r.mtLoc, held, r.mtKey, rd.idxArr, ix, miss, rep, ty)
 }
@@ -18561,9 +18565,6 @@ function mapGetFound(
   rep: i32,
   ty: i32,
 ): Opnd {
-  if held is OVar && held.ov >= 0 && ib.irVars[held.ov].vKind == "temp" {
-    return irBMiss("map entry read receiver temp")
-  }
   const i32r = repNodeOfTy(TY_I32)
   const fr: Rhs = {
     hoOp: MAP_OP_FIND,
@@ -18720,7 +18721,7 @@ function mapRecvKeyOf(
   return mapRecvKeyHeldOf(b, recvIx, keyIx, why, false)
 }
 
-// `mapRecvKeyOf`; under `hold` a receiver temp is first held in a fresh local (`mkHeld`), ahead of
+// `mapRecvKeyOf`; under `hold` a receiver no slot holds is first held in a fresh local (`mkHeld`), ahead of
 // the key, for a read that takes the receiver twice (`mapGetFound`); `mkLoc` reads it below the key.
 function mapRecvKeyHeldOf(
   b: i32[],
@@ -18736,10 +18737,7 @@ function mapRecvKeyHeldOf(
   if g >= 0 { loc0 = mapGlobalLet(b, recvIx, g) }
   if ibMiss != "" { return null }
   let spilled = false
-  if hold
-    && loc0 is OVar
-    && loc0.ov >= 0
-    && ib.irVars[loc0.ov].vKind == "temp" {
+  if hold && loc0 is OVar && !readsAgain(loc0) {
     const lv = irVarNew(ib, irBOpRep(loc0), ib.irVars[loc0.ov].vTy, "local", -1)
     irBNode(b, { asDst: lv, asSrc: loc0 }, -1, ibNoValue, recvIx)
     if ibMiss != "" { return null }

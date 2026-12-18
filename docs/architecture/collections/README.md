@@ -21,7 +21,10 @@ global is stored at) and the operation takes that temp, so no operation node nam
 
 The operations that call a shape's helper (find, delete, clear, keys, values) are one node, `RMapHelperOp`,
 carrying the operation, the receiver node (which fixes the shape's row) and its operands; that node is
-the one call site of the helper for its (op, row).
+the IR's one call site of the helper for its (op, row). A map read's probe is the shape's find, and
+its value is read only by `RMapEntryRead`: the find's entry (1-based, 0 a miss) into a local, then
+the value at that entry or the read's miss. The read takes the receiver again, so a receiver no
+slot holds is first held in a local, below the key by the lead rule.
 
 One rule decides the row of an un-annotated list or map: every store into it (a `Map()` store, a
 list-literal element, an index store through its binding) contributes the stored value's build.
@@ -210,7 +213,7 @@ call site: one operation helper per shape answers each.
 Partial: the layouts hold for every collection, but whether a list is written is approximated,
 and legacy writers still emit part of the map walk.
 
-- The wasm-level map-op callers (`wasmEmit.vl:mapPrepProbeTail`, `emitMapGetTail`, `forInMapStash`) still call the helper by slot, so a helper they reach is never inlined; removed when they read the IR find node. The other `HELP_*` helpers stay on the wasm-level call; each moves onto an IR call in its own step, and the last deletes the path.
+- The wasm-level map-op callers (`wasmEmit.vl:mapPrepProbeTail`, `emitMapGetTail`, `forInMapStash`) still call the helper by slot, so a helper they reach is never inlined, and `emitMapGetTail` and `mapGetOrI32Tail` still read a found entry's value beside `RMapEntryRead`; removed when they read the IR find node and the entry read takes every map read. `RMapEntryRead` covers a value held as an `i32` with a constant miss; a value-key map, an mv slot and a computed default keep the inline read. The other `HELP_*` helpers stay on the wasm-level call; each moves onto an IR call in its own step, and the last deletes the path.
 
 - Whether a list allocation is ever written is approximated per site (the open mark and its
   read and escape whitelists), not decided once over the program's list flows. Both marks
