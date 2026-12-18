@@ -33,6 +33,12 @@ Two branch constructs typing the same arms differently, a literal widened into t
 - **Producer:** the contextual rule: a literal against a union picks its arm by discriminant
   first, then widens. A type parameter of a declaration enclosing the literal is an ordinary field
   type there; a callee's parameter is solved at the call before the arm is picked.
+- **An arm that always exits joins nothing**: a `return`, `break`, `continue`, `refuse` or
+  never-returning call (`stmtAlwaysExits`) in value position is no entry of the join's tail, as a
+  block tail after an exiting statement is none. A join with no entries is typed `never`, is no
+  literal tree and contributes no paths; a reader asking whether a body or join never yields a
+  value (`compiler/check_inferred_return.vl:bodyTailsNever`) reads "no entries", and a reader
+  asking whether every entry is a literal reads a join with none as not a literal join.
 - **Readers:** the result type of `??`, `if` (`compiler/check_if_value.vl:ifArmValTy` feeds it) and
   `match`, and through it every reader of the construct. A `??`'s left is delivered by the
   coalesce's own value delivery, never by forcing its operand node, which holds the `null`.
