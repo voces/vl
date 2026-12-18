@@ -3806,6 +3806,15 @@ export class Interp {
             if (typeof v === "bigint") return new Flt(intAtFloat(v, Number(v), "f64"), 64);
             return v;
           }
+          // A decimal left outside `i32` is `i64` (T2.3), and at an `f64` its exact value is the float's.
+          if (x.name === "f64" && shr && !radix) {
+            const lv = this.eval(src!, env, null);
+            if (lv instanceof Lit && lv.i !== null && !litHolds(lv, "i32")) {
+              const v = this.binary(e, env, I64_TY);
+              if (typeof v === "bigint") return new Flt(intAtFloat(v, Number(v), "f64"), 64);
+              return v;
+            }
+          }
           if (x.name === "f64" && radix) exp = I64_TY;
           else if (shr && isConstTree(src!)) {
             const lv = this.eval(src!, env, null);
@@ -4818,7 +4827,7 @@ export class Interp {
     const was = castOperand;
     castOperand = true;
     let v: Val;
-    try { v = this.eval(e.e, env, wrapExact ? I64_TY : wide && ((isConstTree(e.e) && treeHas(e.e, "radix")) || (!isConstTree(e.e) && constLike(e.e))) ? e.ty : null); }
+    try { v = this.eval(e.e, env, wrapExact ? I64_TY : wide && ((isConstTree(e.e) && valueHasRadix(e.e)) || (!isConstTree(e.e) && constLike(e.e))) ? e.ty : null); }
     finally { castOperand = was; }
     const t = this.resolve(e.ty, env);
     if (t.k !== "name" || !NUMERIC.has(t.name) || (typeof v !== "boolean" && !(v instanceof Lit) && !numKind(v))) {
