@@ -9,7 +9,7 @@
 //      module it imports, a std module it imports, a keyed variable, the seed, the cwd, the
 //      entry's spelling.
 //   3. Controls: an INERT variable must still HIT (a matrix that always missed would pass without
-//      it), a BYPASS variable neither hits nor stores, `VL_NO_COMPILE_CACHE` turns it off, and a
+//      it), a BYPASS variable neither hits nor stores, `VL_NO_CACHE=compile` turns it off, and a
 //      refused compile is stored and a hit prints its diagnostics and exit code.
 //   4. A damaged result is rejected, the run compiles cold and is correct, and the entry is
 //      rewritten.
@@ -59,7 +59,7 @@ function vl(
 ): Ran {
   const edits = [
     set("VL_COMPILE_CACHE", "1"),
-    set("VL_NO_COMPILE_CACHE", "0"),
+    set("VL_NO_CACHE", "0"),
     set("VL_COMPILE_CACHE_TRACE", "1"),
     set("VL_COMPILE_CACHE_VERIFY", "0"),
     set("VL_CACHE_TRACE", "1"),
@@ -133,12 +133,7 @@ it(
   "native run cache: a hit prints what the cold run printed, and compiles nothing",
   () => {
     const s = setup("hit")
-    const off = vl(
-      RUN,
-      s.p,
-      s.cache,
-      [set("VL_COMPILE_CACHE", "0"), set("VL_NO_CACHE", "1")],
-    )
+    const off = vl(RUN, s.p, s.cache, [set("VL_NO_CACHE", "1")])
     eqList("uncached", shown(off), ["0", "42\n", ""])
     const cold = vl(RUN, s.p, s.cache, NONE)
     eqList("cold trace", cold.trace, ["miss", "stored"])
@@ -153,7 +148,7 @@ it(
     eqList("verify", shown(ver), shown(off))
     // The two caches are independent: without the module cache a hit still skips the compile of the
     // program and only the Cranelift compile runs.
-    const noModule = vl(RUN, s.p, s.cache, [set("VL_NO_CACHE", "1")])
+    const noModule = vl(RUN, s.p, s.cache, [set("VL_NO_CACHE", "modules")])
     eqList("VL_NO_CACHE trace", noModule.trace, ["hit"])
     eqList("VL_NO_CACHE module", noModule.module, ["off"])
     eqList("VL_NO_CACHE", shown(noModule), shown(off))
@@ -170,7 +165,7 @@ it(
       s.p + "/main.vl",
       "import { twice } from \"./lib\"\nconst a: i32[] = []\nprint(twice(a[3]))\n",
     )
-    const off = vl(RUN, s.p, s.cache, [set("VL_COMPILE_CACHE", "0")])
+    const off = vl(RUN, s.p, s.cache, [set("VL_NO_CACHE", "compile")])
     if off.code == 0 { fail("the control did not trap: " + off.out) }
     const cold = vl(RUN, s.p, s.cache, NONE)
     eqList("cold trace", cold.trace, ["miss", "stored"])
@@ -218,7 +213,7 @@ it("native run cache: the mutation matrix: each input class misses", () => {
     } else {
       m.args = ["run", "./main.vl"]
     }
-    const offEdits = [set("VL_COMPILE_CACHE", "0")]
+    const offEdits = [set("VL_NO_CACHE", "compile")]
     for e in m.edits { offEdits.push(e) }
     const off = vl(m.args, m.cwd, s.cache, offEdits)
     const after = vl(m.args, m.cwd, s.cache, m.edits)
@@ -297,14 +292,23 @@ it(
     eqList("bypass, cold trace", bypass.trace, ["off (bypass VL_FUEL)"])
     eqStr("bypass, cold out", bypass.out, "42\n")
     eqList("bypass, cold files", files(s.cache), [])
-    const optOut = vl(RUN, s.p, s.cache, [set("VL_NO_COMPILE_CACHE", "1")])
-    eqList("opt-out trace", optOut.trace, ["off (VL_NO_COMPILE_CACHE)"])
+    const optOut = vl(RUN, s.p, s.cache, [set("VL_NO_CACHE", "compile")])
+    eqList("opt-out trace", optOut.trace, ["off (VL_NO_CACHE)"])
     eqStr("opt-out out", optOut.out, "42\n")
     eqList("opt-out files", files(s.cache), [])
+    // The old opt-out still works, and says its new name once.
+    const alias = vl(RUN, s.p, s.cache, [set("VL_NO_COMPILE_CACHE", "1")])
+    eqList("alias trace", alias.trace, ["off (VL_NO_CACHE)"])
+    if !alias.err.includes(
+        "`VL_NO_COMPILE_CACHE=1` is renamed `VL_NO_CACHE=compile`",
+      ) {
+      fail("alias: no rename line: " + alias.err)
+    }
+    eqList("alias files", files(s.cache), [])
     vl(RUN, s.p, s.cache, NONE)
     eqList(
       "inert variable",
-      vl(RUN, s.p, s.cache, [set("VL_COMPILE_CACHE_MAX_MB", "64")]).trace,
+      vl(RUN, s.p, s.cache, [set("VL_CACHE_MAX_MB", "64")]).trace,
       ["hit"],
     )
     const n = files(s.cache).length
@@ -317,7 +321,7 @@ it(
       s.p + "/main.vl",
       "import { twice } from \"./lib\"\nprint(twice(\"x\"))\n",
     )
-    const off = vl(RUN, s.p, s.cache, [set("VL_COMPILE_CACHE", "0")])
+    const off = vl(RUN, s.p, s.cache, [set("VL_NO_CACHE", "compile")])
     if off.code == 0 || !off.err.includes("error") {
       fail("the control compiled: " + off.err)
     }
@@ -359,3 +363,21 @@ it(
     eqList("the next run hits", vl(RUN, s.p, s.cache, NONE).trace, ["hit"])
   },
 )
+
+it("native run cache: one budget bounds every cache under the root", () => {
+  const s = setup("budget")
+  must("mkdir", ["-p", "-m", "700", s.cache + "/modules", s.cache + "/seed"])
+  writeOrFail(s.cache + "/modules/stale.cwasm", "x")
+  writeOrFail(s.cache + "/seed/stale.cwasm", "x")
+  const cold = vl(RUN, s.p, s.cache, [set("VL_CACHE_MAX_MB", "0")])
+  eqList("cold trace", cold.trace, ["miss", "stored"])
+  eqStr("cold out", cold.out, "42\n")
+  eqList("modules", names(s.cache + "/modules", "stale.cwasm"), [])
+  eqList("seed", names(s.cache + "/seed", "stale.cwasm"), [])
+  // The entry just stored is never its own prune's victim.
+  let kept = false
+  for n in files(s.cache) {
+    if endsWith(n, ".r") { kept = true }
+  }
+  if !kept { fail("the stored result was pruned: " + show(files(s.cache))) }
+})

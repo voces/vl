@@ -6,6 +6,7 @@ import { oiOf, ovOf } from "./ir"
 import { arrElemIsNulBoolAt, arrElemIsNullUnitAt } from "./emit_lit_atoms"
 import { listElemIsBool } from "./emit_closure_sites"
 import { exprListRep, mfResultKindOf } from "./emit_classify"
+import { valKeyWalkCode } from "./map_shapes"
 import { retStorageMismatch } from "./ret_storage"
 import { fnrepEarlyCensus } from "./fnrep_early"
 import { tagSetAtPos } from "./tag_set_at"
@@ -140,6 +141,7 @@ import {
   repIsBoxShaped,
   scalarTagOfKind,
 } from "./emit_rep"
+import { MAP_KEY_VAL, mapValKeyTyOf } from "./check_ty_rep"
 import {
   mapShapeOfTyPeeled,
   unionClosureArmTyOfTy,
@@ -890,6 +892,7 @@ import {
 } from "./wasmEmit"
 import {
   fnInPinnedInstance,
+  forInWalksMapValues,
   mapReadScalarBoxKindIn,
   mapRecvScalarBoxKindIn,
   mapTyScalarBoxKind,
@@ -916,6 +919,7 @@ import {
   RRecord,
   RUnsup,
   askRecordHeapNone,
+  mapShapeKeyKind,
   nodeMapKeyTyOf,
   repClosureOfReps,
   repDescRet,
@@ -11197,25 +11201,15 @@ function fromCpRhs(b: i32[], c: Call, f: Ident, ix: i32): Rhs {
   return r
 }
 
-// A SIMD load or store as legacy's arm writes it: the address along `memAddrPlanOf`'s `const` arm (an
-// immediate 0) or `rest` arm (its node), then a store's vector. Every other address arm is a miss.
+// A SIMD load or store as legacy's arm writes it: the address along `memAddrPlanOf`'s arm
+// (`addrPlanRead`), then a store's vector.
 function simdMemRhs(b: i32[], c: Call, ix: i32, row: i32): Rhs {
   const base = simdMemBase(row)
   const ap = irBAddrPlan(c, base)
   const args: Opnd[] = []
   const starts: i32[] = [b.length]
-  const ixs: i32[] = [if ap.maArm == "rest" { ap.maRest } else { ix }]
-  match ap.maArm {
-    "const" => {
-      const z: Opnd = oiOf(repNodeOfTy(TY_I32), 0)
-      args.push(z)
-    }
-    "rest" => args.push(irBExpr(b, ap.maRest))
-    "fold" => args.push(foldAddrRead(b, c))
-    "bad" | "wide" => {
-      return missRhs("simd memory address " + ap.maArm)
-    }
-  }
+  const ixs: i32[] = [addrPlanAt(ap, ix)]
+  if !addrPlanRead(b, c, ap, args) { return missRhs("simd memory address bad") }
   if base == 2 {
     starts.push(b.length)
     ixs.push(memCallArg(c, 2, 1))
@@ -16514,9 +16508,38 @@ function wideAddrRead(b: i32[], rest: i32): Opnd {
   )
 }
 
+// Pushes onto `args` the address operand memory call `c` writes along plan `ap`: an immediate 0
+// (`const`), the fold's binding (`fold`), node `maRest` (`rest`) or it wrapped (`wide`); false
+// on the `bad` arm. Every memory access, atomic and SIMD access reads its address here.
+function addrPlanRead(
+  b: i32[],
+  c: Call,
+  ap: MemAddrPlan,
+  args: Opnd[],
+): boolean {
+  match ap.maArm {
+    "const" => {
+      const z: Opnd = oiOf(repNodeOfTy(TY_I32), 0)
+      args.push(z)
+    }
+    "rest" => args.push(irBExpr(b, ap.maRest))
+    "fold" => args.push(foldAddrRead(b, c))
+    "wide" => args.push(wideAddrRead(b, ap.maRest))
+    "bad" => {
+      return false
+    }
+  }
+  return true
+}
+
+// The source node an address along plan `ap` is built from: node `maRest`, else the call `ix`.
+function addrPlanAt(ap: MemAddrPlan, ix: i32): i32 {
+  return if ap.maArm == "rest" || ap.maArm == "wide" { ap.maRest } else { ix }
+}
+
 // A linear-memory load or store of an i32 as legacy's arm writes it (`memAccessPlanOf`): the
-// address along `memAddrPlanOf`'s `const` arm (an immediate 0) or `rest` arm (its node), then a
-// store's value. A widened store value and every other address arm are named misses.
+// address along `memAddrPlanOf`'s arm (`addrPlanRead`), then a store's value. A widened store value
+// is a named miss.
 function memAccessRhs(b: i32[], c: Call, ix: i32): Rhs {
   if c.callFn < 0 || c.callFn >= P.nodes.length {
     return missRhs("memory access callee")
@@ -16533,21 +16556,8 @@ function memAccessNamed(b: i32[], c: Call, ix: i32, name: string): Rhs {
   const ap = irBAddrPlan(c, p.mxBase)
   const args: Opnd[] = []
   const starts: i32[] = [b.length]
-  const ixs: i32[] = [
-    if ap.maArm == "rest" || ap.maArm == "wide" { ap.maRest } else { ix },
-  ]
-  match ap.maArm {
-    "const" => {
-      const z: Opnd = oiOf(repNodeOfTy(TY_I32), 0)
-      args.push(z)
-    }
-    "rest" => args.push(irBExpr(b, ap.maRest))
-    "fold" => args.push(foldAddrRead(b, c))
-    "wide" => args.push(wideAddrRead(b, ap.maRest))
-    "bad" => {
-      return missRhs("memory address " + ap.maArm)
-    }
-  }
+  const ixs: i32[] = [addrPlanAt(ap, ix)]
+  if !addrPlanRead(b, c, ap, args) { return missRhs("memory address bad") }
   if p.mxBase == 2 {
     starts.push(b.length)
     ixs.push(memCallArg(c, 2, 1))
@@ -16618,21 +16628,8 @@ function atomicRhs(b: i32[], c: Call, ix: i32): Rhs {
   }
   const ap = irBAddrPlan(c, pl.apBase)
   const starts: i32[] = [b.length]
-  const ixs: i32[] = [
-    if ap.maArm == "rest" || ap.maArm == "wide" { ap.maRest } else { ix },
-  ]
-  match ap.maArm {
-    "const" => {
-      const z: Opnd = oiOf(repNodeOfTy(TY_I32), 0)
-      args.push(z)
-    }
-    "rest" => args.push(irBExpr(b, ap.maRest))
-    "fold" => args.push(foldAddrRead(b, c))
-    "wide" => args.push(wideAddrRead(b, ap.maRest))
-    "bad" => {
-      return missRhs("memory address " + ap.maArm)
-    }
-  }
+  const ixs: i32[] = [addrPlanAt(ap, ix)]
+  if !addrPlanRead(b, c, ap, args) { return missRhs("memory address bad") }
   let k = 1
   while k < pl.apBase {
     starts.push(b.length)
@@ -18745,6 +18742,11 @@ function mapWideTyOf(ka: string): i32 {
 // rep by the hook's arm, an atom key of a string-keyed map as its member text, else as itself.
 function mapKeyAt(b: i32[], recvIx: i32, keyIx: i32, wide: i32): Opnd {
   if wide >= 0 { return deliver(b, keyIx, repNodeOfTy(wide), wide) }
+  // A value key is delivered at its key type, the rep its probe, hash and keys list read.
+  const vk = mapShapeKeyKind(irMapRecvShapeOf(recvIx, ibFnIx, ibFnPos))
+  if vk >= MAP_KEY_VAL && mapValKeyTyOf(vk) >= 0 {
+    return deliver(b, keyIx, repNodeOfTy(mapValKeyTyOf(vk)), mapValKeyTyOf(vk))
+  }
   if exprPrePathWhy(keyIx, ibFnIx) == "pre-path atom hook" {
     const kt = nodeMapKeyTyOf(unwrapParen(recvIx))
     const r = if kt >= 0 { repNodeOfTy(kt) } else { -1 }
@@ -23103,7 +23105,10 @@ function forInStmtAt(
   const mvr = if vals && hv < 0 && (held || repNodeAt(er) is RClosure) { mapWalkValRep(if g >= 0 { irGlobalRepOf(ib, g) } else { lr }) } else { -1 }
   if mvr >= 0 && (held || repNodeAt(mvr) is RClosure) { er = mvr }
   const keyRep = if mr >= 0 && !vals { er } else { -1 }
-  if keyRep >= 0 && !mapKeyRep(keyRep) { return skip("for in map element rep") }
+  const keyCode = if keyRep >= 0 { valKeyWalkCode(mr, forInWalksMapValues(n.fiIter, ibFnIx)) } else { -1 }
+  if keyRep >= 0 && !mapKeyRep(keyRep, keyCode) {
+    return skip("for in map element rep")
+  }
   if mr >= 0 && vals && er != repNodeOfTy(TY_I32) && repPrim(er) != "str" {
     const mrep = if g >= 0 { irGlobalRepOf(ib, g) } else { irBOpRep(l) }
     if er != mapWalkValRep(mrep) { return skip("for in map element rep") }
@@ -23157,6 +23162,7 @@ function forInStmtAt(
       xfMapNonNull: mr >= 0 && globalReadRecovers(sidOfNode(mr), mr, ibFnIx),
       xfVals: vals,
       xfKeyRep: keyRep,
+      xfKeyCode: keyCode,
       xfLu: false,
     },
     -1,
@@ -23221,6 +23227,7 @@ function forInListUnion(b: i32[], n: ForIn, ix: i32) {
       xfMapNonNull: false,
       xfVals: false,
       xfKeyRep: -1,
+      xfKeyCode: -1,
       xfLu: true,
     },
     -1,

@@ -916,6 +916,8 @@ import {
   variantHeap,
   variantRowOf,
 } from "./emit_state"
+import { valKeyRow } from "./ir_val_key"
+import { valKeyWalkCode } from "./map_shapes"
 import {
   ArrNewKind,
   arrNewDefaultKind,
@@ -6462,7 +6464,11 @@ export function forInWalkKind(iterIx: i32, fnIx: i32): VKind | null {
   const k = repSigKindOfTy(t)
   if k == null { return null }
   if k == "str" { return k }
-  if k == "map" { return mapKeyListKind(tyMapKeyKind(t)) }
+  if k == "map" {
+    const kl = mapKeyListKind(tyMapKeyKind(t))
+    if kl == null { emitFail("for in: a key list the eq rep catalog declines") }
+    return kl
+  }
   return listRepOrNull(k)
 }
 
@@ -6542,6 +6548,20 @@ export function forInPairStructIdx(iterIx: i32, fnIx: i32): i32 {
 // walk reads the map's vals slot. -1 for every kind needing no slot.
 export function forInVarStructIdx(iterIx: i32, fnIx: i32): i32 {
   const fk = forInElemKind(iterIx, fnIx)
+  // A value-keyed map's key walk reads its key list, whose row names the element's. Here, not
+  // in `ir_val_key.vl`, because the `rlElem*` readers' module imports that one.
+  const vks = valKeyRow(
+    valKeyWalkCode(
+      forInMapRecv(iterIx, fnIx),
+      forInWalksMapValues(iterIx, fnIx),
+    ),
+  )
+  if vks >= 0 {
+    if fk == "struct" || fk == "nulstruct" { return rlElemStructRow(vks) }
+    if fk == "variant" || fk == "nulvariant" { return rlElemVariantRow(vks) }
+    if fk == "reflist" || fk == "nulreflist" { return rlElemInnerSlot(vks) }
+    return -1
+  }
   const e = tyRefArrElemOf(nodeTyAt(iterIx, fnIx))
   match fk {
     "struct" | "nulstruct" => {

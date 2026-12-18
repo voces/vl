@@ -147,9 +147,13 @@ import {
 } from "./check_relate_core"
 import { identConstDeclOf } from "./check_scopes"
 import { joinClashMsgSet, mkTyVarSlot } from "./check_subst"
-import { fvaFnMayDiffer } from "./check_ty_relate"
+import { fieldStorageEq, fvaFnMayDiffer } from "./check_ty_relate"
 import { flatScalarWidth } from "./check_ty_rep"
-import { flatFieldTyOf, listFitLitLeafOf } from "./check_type_shape"
+import {
+  flatFieldTyOf,
+  listFitLitLeafOf,
+  listLeafScalar,
+} from "./check_type_shape"
 import {
   T,
   TY_BOOL,
@@ -171,6 +175,7 @@ import {
   cUserTypes,
   cUserTypesVer,
   declKeyOf,
+  mapKeyOwed,
   mkArrayTy,
   mkMapTy,
   mkNullableTy,
@@ -180,6 +185,7 @@ import {
   tyAt,
   tyEq,
   tyHasHole,
+  tyIsNicheNulScalarElem,
   tyKeyOf,
   tyKeyOpen,
   tySame,
@@ -190,6 +196,7 @@ import {
   tyValOpen,
   tyVarOwner,
 } from "./check_types"
+import { jsonUnionRootIn } from "./check_json_shape"
 import { identDeclOf, sidNoteNodeName } from "./symbols"
 import {
   flattenVariantsInto,
@@ -234,8 +241,14 @@ export function resolveHoleLinks() {
 // The one wording for a key `admits(k, "key")` refuses. Both the annotation gate (`checkLetDeclNode`) and the usage-driven pin
 // (`checkInferredMapKey`) raise it, so the annotated and inferred spellings of one
 // program reject in the same channel with the same words.
-export function mapKeyUnsupportedErr(keyText: string, ctor: string, at: i32) {
-  return tErrUnsupported(mapKeyUnsupportedMsg(keyText, ctor), at)
+export function mapKeyUnsupportedErr(
+  keyText: string,
+  ctor: string,
+  k: i32,
+  at: i32,
+) {
+  const msg = mapKeyUnsupportedMsg(keyText, ctor, k)
+  return if mapKeyOwed(k) { tErrUnsupported(msg, at) } else { tErr(msg, at) }
 }
 
 // The refusal for annotation `tyName` at `at` that resolved to nothing: the unsupported-key
@@ -245,7 +258,7 @@ export function annUnresolvedErr(tyName: string, ctor: string, at: i32) {
   const keyIx = tsMapKeyNodeOf(annTsOf(at))
   const badKey = if keyIx >= 0 { tsText[keyIx] } else { "" }
   if badKey != "" && !admits(tsLeafTy(badKey), "key") {
-    return mapKeyUnsupportedErr(badKey, ctor, at)
+    return mapKeyUnsupportedErr(badKey, ctor, tsLeafTy(badKey), at)
   }
   return unknownTyErr(tyName, "", at)
 }
@@ -603,7 +616,7 @@ export function collCtorTyArgsTy(ctor: string, ix: i32) {
     return TY_ERR
   }
   if !admits(tys[0], "key") {
-    mapKeyUnsupportedErr(tyToStr(tys[0]), ctor, callTyArgsOf(ix)[0])
+    mapKeyUnsupportedErr(tyToStr(tys[0]), ctor, tys[0], callTyArgsOf(ix)[0])
     return TY_ERR
   }
   if ctor == "Set" { return mkMapTy(tys[0], TY_BOOL, 1) }
@@ -1062,24 +1075,61 @@ export function recPartFitArm(objTy: i32, chkTy: i32): i32 {
   if objTy < 0 || chkTy < 0 || tyHasTyVar(objTy) || tyHasTyVar(chkTy) {
     return -1
   }
-  const ct = tyAt(chkTy)
   const ot = tyAt(objTy)
-  if !(ct is TyObj) || !(ot is TyUnion || ot is TyNullable) { return -1 }
+  if !(tyAt(chkTy) is TyObj) || !(ot is TyUnion || ot is TyNullable) {
+    return -1
+  }
+  return partFitArmOf(objTy, chkTy, false)
+}
+
+// The one member of union `objTy` a test of `chkTy` fits in part, by what it holds, where every
+// other member save `null` never fits, or with `coveredOk` every other one fits whole; else -1.
+// The arm both the minted check and the then arm read.
+export function partFitArmOf(objTy: i32, chkTy: i32, coveredOk: boolean): i32 {
   const ms: i32[] = []
   flattenVariantsInto(objTy, ms)
   let arm = -1
+  let none = false
+  let covered = false
   for m in ms {
-    // A `null` member never fits a record.
     if m == TY_NULL { continue }
     const f = tyTestMemberFit(m, chkTy)
-    if f == TT_PARTLY && isArmSetFit(chkTy, m) == TT_PARTLY {
+    if f == TT_PARTLY && partFitOwes(m, chkTy) {
       if arm >= 0 { return -1 }
       arm = m
-    } else if f != TT_NONE {
+    } else if f == TT_NONE {
+      none = true
+    } else if coveredOk {
+      covered = true
+    } else {
       return -1
     }
   }
-  return arm
+  return if none && covered { -1 } else { arm }
+}
+
+// Whether member `m` the test partly fits holds values a `chk` does not: a record by its arm set,
+// any other kind where it does not assign.
+function partFitOwes(m: i32, chk: i32): boolean {
+  if tyAt(m) is TyObj && tyAt(chk) is TyObj {
+    return isArmSetFit(chk, m) == TT_PARTLY
+  }
+  return !assignable(m, chk)
+}
+
+// The member the then arm of `x is chk` over union `cur` reads: the record arm a field test
+// passes, or a container arm the contents decide, stored apart from `chk`, that no read at `chk`
+// converts (a map outside a JSON tree, or a list of boxed elements against a literal set); else -1.
+export function partArmThenOf(cur: i32, chk: i32): i32 {
+  const r = recPartFitArm(cur, chk)
+  if r >= 0 { return r }
+  if cur < 0 || chk < 0 || tyHasTyVar(cur) || tyHasTyVar(chk) { return -1 }
+  if !(tyAt(cur) is TyUnion) { return -1 }
+  const a = partFitArmOf(cur, chk, false)
+  if a < 0 || fieldStorageEq(a, chk) { return -1 }
+  // A JSON tree's test is the deep walk (`jsonDeepIsSite`), which reads at the pattern.
+  if tyAt(a) is TyMap { return if jsonUnionRootIn(cur) >= 0 { -1 } else { a } }
+  return if listBoxedLeafFit(a, chk) { a } else { -1 }
 }
 
 // The fields of `chk`, by index, whose values `recFieldFitBuild` tests over a record `objTy`; empty
@@ -1476,28 +1526,34 @@ export function fvaRefuse(at: i32, srcTy: i32, dstTy: i32, why: string) {
 }
 // ── member `o.field` ───────────────────────────────────────────────────────
 
-// The one member of a union operand a container test of `chkTy` fits in part, -1 when the
-// members beside it (save `null`) are not all apart from `chkTy`, or none or two fit in part.
-function contentFitArmOf(objTy: i32, chkTy: i32): i32 {
-  const ms: i32[] = []
-  flattenVariantsInto(objTy, ms)
-  let arm = -1
-  for m in ms {
-    if m == TY_NULL { continue }
-    const f = tyTestMemberFit(m, chkTy)
-    if f == TT_PARTLY && !assignable(m, chkTy) {
-      if arm >= 0 { return -1 }
-      arm = m
-    } else if f != TT_NONE {
-      return -1
-    }
-  }
-  return arm
+// Whether list `recv` tested against literal-set list `chk` holds boxed elements (a nullable or a
+// union), which the content loop reads and the list-fit lowering does not.
+export function listBoxedLeafFit(recv: i32, chk: i32): boolean {
+  const leaf: i32[] = []
+  if listFitLitLeafOf(chk, recv, leaf) < 0 { return false }
+  return !listLeafScalar(leaf[leaf.length - 1])
+}
+
+// Whether container `a`'s elements or values are `c`'s with a null held in the same slot (a
+// reference or a niche scalar), so a read at `c` reads `a`'s storage.
+function nullNicheAlike(a: i32, c: i32): boolean {
+  const at = tyAt(a)
+  const ct = tyAt(c)
+  const va = if at is TyMap { tyValOf(at) } else { tyArrayElemIx(a) }
+  const vc = if ct is TyMap { tyValOf(ct) } else { tyArrayElemIx(c) }
+  if va < 0 || vc < 0 { return false }
+  const inner = nonNullTy(va)
+  if inner < 0 || inner == va || !fieldStorageEq(inner, vc) { return false }
+  const it = tyAt(inner)
+  return tyIsNicheNulScalarElem(va)
+    || it is TyObj
+    || it is TyArray
+    || it is TyMap
 }
 
 // The content fit of `x is C` over operand type `objTy`: `[list, elementOrValue, testedOne,
-// nullable, unionArm]`, where `list` is 1 for a list read by its elements and 0 for a map read by
-// its values; empty where the test is not decided by the contents (N2.2).
+// nullable, unionArm, covered]`, where `list` is 1 for a list read by its elements and 0 for a map
+// read by its values; empty where the test is not decided by the contents (N2.2).
 function contentFitPlanOf(objTy: i32, chkTy: i32): i32[] {
   if objTy < 0 || chkTy < 0 || tyHasTyVar(objTy) || tyHasTyVar(chkTy) {
     return []
@@ -1506,18 +1562,31 @@ function contentFitPlanOf(objTy: i32, chkTy: i32): i32[] {
   // another non-null kind is read through its one container member, the rest fitting nothing.
   let inner = nonNullTy(objTy)
   if inner < 0 || inner >= T.tys.length { return [] }
+  // Where every other member fits whole, the loop reads the partly-fitting one, stored like `chkTy`
+  // or apart only by a null in the same slot, so the then arm reads it at the pattern.
   let arm = -1
+  let covered = 0
   if tyAt(inner) is TyUnion {
-    arm = contentFitArmOf(objTy, chkTy)
+    arm = partFitArmOf(objTy, chkTy, false)
+    if arm < 0 {
+      arm = partFitArmOf(objTy, chkTy, true)
+      if arm < 0
+        || !(fieldStorageEq(arm, chkTy) || nullNicheAlike(arm, chkTy)) {
+        return []
+      }
+      covered = 1
+    }
     if arm < 0 { return [] }
     inner = arm
   }
   const oe = tyArrayElemIx(inner)
   const ce = tyArrayElemIx(chkTy)
   // A list whose elements partly fit is read element by element, unless its leaf is a literal
-  // set, which the list-fit lowering compares in place.
-  const leaf: i32[] = []
-  const isList = oe >= 0 && ce >= 0 && listFitLitLeafOf(chkTy, inner, leaf) < 0
+  // set over scalars, which the list-fit lowering compares in place.
+  const isList = oe >= 0
+    && ce >= 0
+    && (listFitLitLeafOf(chkTy, inner, []) < 0
+    || listBoxedLeafFit(inner, chkTy))
   let ov = oe
   let cv = ce
   if !isList {
@@ -1544,6 +1613,7 @@ function contentFitPlanOf(objTy: i32, chkTy: i32): i32[] {
     cv,
     if arm < 0 && inner != objTy { 1 } else { 0 },
     arm,
+    covered,
   ]
 }
 
@@ -1592,6 +1662,9 @@ export function contentFitBuild(
     && tySame(nonNullTy(storeTy), nonNullTy(objTy))
   const nullable = plan[3] == 1 || nullStore
   const arm = if plan[4] < 0 && stored && !nullStore { nonNullTy(objTy) } else { plan[4] }
+  // Beside members the test fits whole, a value passes unless it is the arm and its values fail.
+  const covered = plan[5] == 1
+  const holdsNull = covered && nonNullTy(objTy) != objTy
   const recvTy = if stored { storeTy } else { objTy }
   const vroot = tyToTs(cv)
   if vroot < 0 || luTs(cv) < 0 || luTs(recvTy) < 0 { return -1 }
@@ -1601,7 +1674,7 @@ export function contentFitBuild(
     "let",
     "$mo" + i32ToStr(ix),
     TY_BOOL,
-    if arm >= 0 { luTyTest(luRef(recv, site, pos), arm, site, pos) } else if nullable { luNonNull(recv, site, pos) } else { mkBool(1, pos) },
+    if arm >= 0 && !covered { luTyTest(luRef(recv, site, pos), arm, site, pos) } else if nullable || holdsNull { luNonNull(recv, site, pos) } else { mkBool(1, pos) },
     site,
     pos,
   )

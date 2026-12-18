@@ -80,12 +80,20 @@ from the folded literal's text, so no second rounding happens in codegen.
   `compiler/check_num_adopt.vl:litTreeAdoptDst` (a radix tree in a value context folded into
   the literal of its value, its leaves read as values under `cexAtRadixValue`, exactly, and adopted
   at `radixFloatAt`'s float or `i64`, then admitted by `cexDeliver`, through `litTreeDeliverFn`, as a
-  decimal literal is, at every position that delivers it);
+  decimal literal is, at every position that delivers it; a negation over one leaf wider than 32
+  bits at a union with both integer members is no such tree, but that leaf's `i64` negated, as at `i64`);
   `compiler/check_num_lits.vl:numIntMemberIn` (whether a union is a float context for an integer
   literal, which `radixFloatMember` and `writeMemberTy`'s float landing both read);
   `compiler/check_num_lits.vl:cexFloatMemberIn` (the float member, `f64` first, that an integer
   constant no integer member holds lands on, which `writeMemberTy`, `numLitDstTy` and
   `litTreeAdoptDst` all take);
+  `compiler/check_num_adopt.vl:numLitAdoptDst` (a literal retyped at the member `numLitDstTy`
+  chooses at its destination; a join whose tails are all integer literals is delivered at the
+  union of the members each selects (`numLitArmsUnion`, through `numLitAdoptTails`), and a `??`
+  default beside a number union is delivered at that union, as a compared literal is at its peer;
+  in an operator over a number union that takes a float operand,
+  `check_operators.vl:numLitOperandAt` reads an integer literal no integer type holds as the
+  float member it lands on, so each member pair is judged against it);
   `compiler/check_num_lit_state.vl:cexFloatUse` (a past-`i64` literal met a float that holds it
   exactly: at the `numLitAdoptDst` and `litTreeAdoptDst` retypes and the `f32` / `f64` literal
   grants in `check_assignable` and `check_operators`), read by
@@ -132,6 +140,8 @@ A constant whose printed value depends on the order the compiler folded, rounded
 A binding whose numeric kind depends on which stores or instance pins reach it.
 A zero divisor refused in one spelling of a constant and accepted in another: the refusal reads the
 same evaluator as the fold.
+A literal whose member at a number union depends on the delivery position: a lone literal, a join
+tail and a `??` default each take the member `numLitDstTy` chooses for the value they hold.
 
 ## Status and gaps
 
@@ -156,10 +166,6 @@ width solve.
   because both read the literal's pinned value and take a past-`i64` constant's float member from
   `cexFloatMemberIn`, each behind its own does-not-fit-`i64` test; the step is for `numLitDstTy` to
   take its member from `writeMemberTy`, which deletes the `numLitDstTy` and `litTreeAdoptDst` copies.
-- A past-`i64` integer literal reaching a union with an integer member through a value `if` or
-  `match` tail beside a narrower arm, a `??` right side or a comparison operand is not retyped at
-  its float member, so `cexCheckWideLits` refuses it as overflowing `i64`; the step is for the join
-  and operand seams to deliver each tail through `numLitAdoptDst`.
 - An operator peer (`litTreeAdoptPeer`) computes a radix tree beside a float operand and
   converts it without `litTreeAdoptDst`'s fold and admission, so it computes at 64 bits and
   wraps past `i64`, and a value the float does not hold is rounded rather than refused.
@@ -178,6 +184,14 @@ width solve.
   and `compiler/check_fit_rules.vl:radixLitAdoptTails`, needed because the seam runs
   `numLitAdoptDeep` before `litTreeAdoptDst` folds a value-context radix tree. The step is to
   fold those trees first and delete the radix branch.
+- A past-`i64` literal `??` default reaching a number union with a float member is not delivered
+  when the `??` is typed at one integer type, so `cexCheckWideLits` refuses it; the step is for
+  `numLitAdoptDeep`'s `??` arm to deliver its default whenever the destination is a number union.
+- A `??` default and a compared literal are delivered at their peer's number union by calls in
+  `check_operators` (the equality arm's two and `numLitOperandAt`), not by the destination seam:
+  `litAtDstStorage` retypes no literal at a union, and the built-type flip
+  (`proposals/built-ty.md`) deletes the rep-stamp side table it feeds. The step is for that flip's
+  built-type producer to deliver at number unions and the calls to go.
 - `litTreeDeliverFn`'s default admits nothing and reports nothing, as its sibling late-bound
   hooks do; a pass that runs before `checkProgramPass` installs it would drop the admission.
 - A float division whose divisor is written `0` under a type parameter or a hole is not warned:
