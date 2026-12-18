@@ -1927,11 +1927,10 @@ function lbiNoCopy(): i32 { return -1 }
 // Rewrites the literal tree at `ix` over exactly one value join into that join with the tree
 // copied into each tail, so each path is a constant tree folded and admitted as written alone
 // (E9.1); the join's condition is not copied. The tree's operators and the join's old slot are
-// left as `null`s, so no later walk reads them twice. A resolve-time lowering pass.
-export function joinTreeDistribute(ix: i32): boolean {
-  const js: i32[] = []
-  if !jtdShape(ix, js) || js.length != 1 { return false }
-  const j = js[0]
+// left as `null`s, so no later walk reads them twice. `memo` is the pass's `jtdJoinOf` answers.
+export function joinTreeDistribute(ix: i32, memo: {[i32]: i32}): boolean {
+  const j = jtdJoinOf(ix, memo)
+  if j < 0 { return false }
   const leaves: i32[] = []
   tailValueLeaves(j, leaves)
   if leaves.length == 0 { return false }
@@ -1940,7 +1939,7 @@ export function joinTreeDistribute(ix: i32): boolean {
   const kind = jtdKind(leaves[0])
   if kind < 0 { return false }
   for l in leaves {
-    if !jtdLeafOk(l) || jtdKind(l) != kind { return false }
+    if !jtdLeafOk(l, memo) || jtdKind(l) != kind { return false }
   }
   const orphans: {[i32]: boolean} = Map()
   jtdMarkInner(ix, orphans)
@@ -1951,14 +1950,17 @@ export function joinTreeDistribute(ix: i32): boolean {
       nodeToks[moved] = nodeToks[l]
     }
     arenaSetNode(l, nodeAt(jtdCopy(ix, j, moved)))
-    joinTreeDistribute(l)
+    memo.delete(l)
+    joinTreeDistribute(l, memo)
   }
   const pos = nodeAt(ix).pos
   arenaSetNode(ix, nodeAt(j))
+  memo.delete(ix)
   orphans[j] = true
   for k in orphans.keys() {
     const gone: Node = { nullKw: "null", pos: pos }
     arenaSetNode(k, gone)
+    memo.delete(k)
   }
   return true
 }
@@ -1983,29 +1985,49 @@ function jtdMarkInner(ix: i32, marks: {[i32]: boolean}) {
   return 0
 }
 
-// Whether `ix` is a tree of literals, parentheses, `-`, `~` and arithmetic operators over value
-// joins, each of which is pushed to `js`.
-function jtdShape(ix: i32, js: i32[]): boolean {
-  if ix < 0 || ix >= P.nodes.length { return false }
+// The one value join under `ix`, a tree of literals, parentheses, `-`, `~` and arithmetic
+// operators over value joins: -1 where `ix` is no such tree, -2 where it has no join and -3
+// where it has several. Each operator's answer is kept in `memo`, so a pass over every
+// operator of a chain walks it once.
+function jtdJoinOf(ix: i32, memo: {[i32]: i32}): i32 {
+  if ix < 0 || ix >= P.nodes.length { return -1 }
+  const kept = memo[ix] ?? -4
+  if kept != -4 { return kept }
   const e = nodeAt(ix)
-  if e is NumLit { return true }
-  if e is Paren { return jtdShape(e.parInner, js) }
+  if e is NumLit { return -2 }
+  if e is IfStmt && e.ifElse >= 0 || e is MatchExpr { return ix }
+  if e is Paren { return jtdKeep(ix, jtdJoinOf(e.parInner, memo), memo) }
   if e is Unary {
-    return (e.unOp == "-" || e.unOp == "~") && jtdShape(e.unArg, js)
+    const ok = e.unOp == "-" || e.unOp == "~"
+    return jtdKeep(ix, if ok { jtdJoinOf(e.unArg, memo) } else { -1 }, memo)
   }
   if e is BinExpr {
-    if e.binCompound.length > 0 || !lbiArithOp(e.binOp) { return false }
-    return jtdShape(e.binLeft, js) && jtdShape(e.binRight, js)
-  }
-  if e is IfStmt && e.ifElse >= 0 || e is MatchExpr {
-    js.push(ix)
-    return true
+    if e.binCompound.length > 0 || !lbiArithOp(e.binOp) {
+      return jtdKeep(ix, -1, memo)
+    }
+    const a = jtdJoinOf(e.binLeft, memo)
+    if a == -1 { return jtdKeep(ix, -1, memo) }
+    return jtdKeep(ix, jtdJoinBoth(a, jtdJoinOf(e.binRight, memo)), memo)
   }
   return jtdNotShape()
 }
 
+// Keeps `r` as the operator `ix`'s answer and returns it.
+function jtdKeep(ix: i32, r: i32, memo: {[i32]: i32}): i32 {
+  memo[ix] = r
+  return r
+}
+
 // Every other node, a name, a call or an `if` with no `else` among them, ends no such tree.
-function jtdNotShape(): boolean { return false }
+function jtdNotShape(): i32 { return -1 }
+
+// The `jtdJoinOf` answer of an operator whose operands answer `a` and `b`.
+function jtdJoinBoth(a: i32, b: i32): i32 {
+  if a == -1 || b == -1 { return -1 }
+  if a == -2 { return b }
+  if b == -2 { return a }
+  return -3
+}
 
 // The literals under `ix`: 1 for a float one, 2 for a radix one, or'd; -1 under any other node.
 function jtdKind(ix: i32): i32 {
@@ -2042,15 +2064,15 @@ function jtdKind(ix: i32): i32 {
 function jtdNoKind(): i32 { return -1 }
 
 // Whether the tail `l` is a literal tree, or a tree over one join whose tails are.
-function jtdLeafOk(l: i32): boolean {
+function jtdLeafOk(l: i32, memo: {[i32]: i32}): boolean {
   if lbiLitTree(l) { return true }
-  const js: i32[] = []
-  if !jtdShape(l, js) || js.length != 1 || js[0] == l { return false }
+  const j = jtdJoinOf(l, memo)
+  if j < 0 || j == l { return false }
   const leaves: i32[] = []
-  tailValueLeaves(js[0], leaves)
+  tailValueLeaves(j, leaves)
   if leaves.length == 0 { return false }
   for k in leaves {
-    if !jtdLeafOk(k) { return false }
+    if !jtdLeafOk(k, memo) { return false }
   }
   return true
 }
