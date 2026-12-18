@@ -713,9 +713,8 @@ import {
   unionSinkBase,
   variantHeap,
   variantRowOf,
-  mValKeyElem,
-  mapValTy,
 } from "./emit_state"
+import { valKeyRefHeap } from "./ir_val_key"
 import {
   catBackIdxOf,
   catWrapIdxOf,
@@ -815,6 +814,7 @@ import {
   fbTakeLocalGet,
   fbUnreachable,
   fbV128ConstZero,
+  fbValKeyElemValtype,
   fbValtype,
   fbValtypeNullable,
   lbBack,
@@ -864,7 +864,6 @@ import {
   wTarget,
   wU8,
   wULEB,
-  fbValKeyElemValtype,
 } from "./emit_bytes"
 import {
   fieldRowIsNulAtom,
@@ -1318,11 +1317,11 @@ import {
   listIdxKindOf,
   listIdxWrapSlot,
   mapF64KeyLocal,
-  mapValKeyLocal,
   mapI32KeyLocal,
   mapI64KeyLocal,
   mapKeysScr,
   mapScr,
+  mapValKeyLocal,
   mapValsScr,
   memReadCheckerAtomKind,
   mfDstLocalFor,
@@ -1475,10 +1474,10 @@ import {
 } from "./tyquery"
 import {
   MAP_KEY_F64,
-  MAP_KEY_VAL,
   MAP_KEY_I32,
   MAP_KEY_I64,
   MAP_KEY_STR,
+  MAP_KEY_VAL,
   isValueUnionBox,
   mapTwinUnionMember,
   mapTyValIsBool,
@@ -11490,12 +11489,6 @@ function cmIntKeyLocal(k: i32) {
   if cmKeyKind() == MAP_KEY_F64 { return mapF64KeyLocal(k) }
   return mapI32KeyLocal(k)
 }
-// The heap of the current op's key when the keys backing holds references, else -1.
-function cmKeyRefHeap(): i32 {
-  if cmKeyKind() == MAP_KEY_STR { return sTy() }
-  if cmKeyKind() < MAP_KEY_VAL || mapValTy(cmKeyKind() - MAP_KEY_VAL) < 0 { return -1 }
-  return mValKeyElem[cmKeyKind() - MAP_KEY_VAL]
-}
 // Value key index `i`'s tag of the key in local `keyLocal`: its hash.
 function fbMapTagOfVal(i: i32, keyLocal: i32) {
   fbLocalGet(keyLocal)
@@ -11695,10 +11688,15 @@ function emitMapProbe(needSlotAsked: boolean) {
       setMapScr(5) // entry
       return 0
     }
-    if pk == MAP_KEY_I32 { fbCall(helpMapProbeI32Fn()) }
-    else if pk >= MAP_KEY_VAL { fbCall(helpKeyFn(KEY_OP_PROBE, pk - MAP_KEY_VAL)) }
-    else if pk == MAP_KEY_I64 { fbCall(helpMapProbeI64Fn()) }
-    else { fbCall(helpMapProbeF64Fn()) }
+    if pk == MAP_KEY_I32 {
+      fbCall(helpMapProbeI32Fn())
+    } else if pk >= MAP_KEY_VAL {
+      fbCall(helpKeyFn(KEY_OP_PROBE, pk - MAP_KEY_VAL))
+    } else if pk == MAP_KEY_I64 {
+      fbCall(helpMapProbeI64Fn())
+    } else {
+      fbCall(helpMapProbeF64Fn())
+    }
   } else {
     emitMapHashOf()
     pushMapIndex()
@@ -12834,10 +12832,10 @@ export function mapClearTail(shape: i32): i32 {
   fbArrayLen()
   fbArrayFill(aTy()) // index[0 .. len) = 0, every slot free
   // A ref backing is cleared over its whole length, so no dropped key or value stays reachable.
-  if cmKeyRefHeap() >= 0 {
+  if valKeyRefHeap(cmKeyKind()) >= 0 {
     pushMapKeysBacking()
     fbI32Const(0)
-    fbRefNull(cmKeyRefHeap())
+    fbRefNull(valKeyRefHeap(cmKeyKind()))
     pushMapKeysBacking()
     fbArrayLen()
     fbArrayFill(cmKeysBack())
@@ -12887,12 +12885,12 @@ export function mapDeleteTail(): i32 {
   fbI32Const(0)
   fbArraySet(aTy()) // array.set live[entry-1] = 0
   // keys.backing[entry-1] = null  (a reference key; a scalar key holds no payload)
-  if cmKeyRefHeap() >= 0 {
+  if valKeyRefHeap(cmKeyKind()) >= 0 {
     pushMapKeysBacking()
     pushMapScr(5)
     fbI32Const(1)
     fbI32Bin(107)
-    fbRefNull(cmKeyRefHeap())
+    fbRefNull(valKeyRefHeap(cmKeyKind()))
     fbArraySet(cmKeysBack())
   }
   // vals.backing[entry-1] = null  (a ref value; a scalar value holds no payload)
@@ -13174,10 +13172,15 @@ function emitMapSetStore(mslot: i32, isSet: boolean) {
   if cmKeyInt() {
     pushMapIndex()
     pushMapSlotPos(0)
-    if cmKeyKind() == MAP_KEY_I64 { fbMapTagOfI64(cmKeyLocal()) }
-    else if cmKeyKind() == MAP_KEY_F64 { fbMapTagOfF64(cmKeyLocal()) }
-    else if cmKeyKind() >= MAP_KEY_VAL { fbMapTagOfVal(cmKeyKind() - MAP_KEY_VAL, cmKeyLocal()) }
-    else { fbLocalGet(cmKeyLocal()) }
+    if cmKeyKind() == MAP_KEY_I64 {
+      fbMapTagOfI64(cmKeyLocal())
+    } else if cmKeyKind() == MAP_KEY_F64 {
+      fbMapTagOfF64(cmKeyLocal())
+    } else if cmKeyKind() >= MAP_KEY_VAL {
+      fbMapTagOfVal(cmKeyKind() - MAP_KEY_VAL, cmKeyLocal())
+    } else {
+      fbLocalGet(cmKeyLocal())
+    }
     fbArraySet(aTy()) // array.set
   }
   pushMapIndex()
