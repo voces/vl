@@ -4663,11 +4663,16 @@ export class Interp {
   }
 
   // E8.4: under `as%` to an integer target, a literal tree with an operator is
-  // computed on exact values within the i64 envelope, and `>>>` shifts the operand's
+  // computed on exact values and wrapped once by the cast (T2.3), and `>>>` shifts the operand's
   // carrier-width pattern and yields that width's unsigned value. Null where `e` is no such tree.
   wrapTree(e: Expr, env: Env, carrier: bigint): bigint | null {
+    // A read of a literal `const` is the tree written there (E9.1).
+    const held = (x: Expr): Expr | null =>
+      x.k === "id" ? (env.lookup(x.name)?.tree ?? constInits.get(x.name) ?? null) : null;
     const ops = (x: Expr): number => {
       if (x.k === "int") return 0;
+      const h = held(x);
+      if (h) return ops(h);
       if (x.k === "un") return x.op === "-" || x.op === "~" ? ops(x.e) : -1;
       if (x.k === "bin") {
         if (!["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", ">>>"].includes(x.op)) return -1;
@@ -4699,9 +4704,10 @@ export class Interp {
     const big = (v: Val): bigint | null =>
       v instanceof Lit ? v.i : typeof v === "number" ? BigInt(v) : typeof v === "bigint" ? v : null;
     const at = (x: Expr): bigint => {
-      const w = (v: bigint) => BigInt.asIntN(64, v);
       if (x.k === "int") return x.v;
-      if (x.k === "un") return x.op === "-" ? w(-at(x.e)) : w(-at(x.e) - 1n);
+      const h = held(x);
+      if (h) return at(h);
+      if (x.k === "un") return x.op === "-" ? -at(x.e) : -at(x.e) - 1n;
       if (x.k === "if") {
         const c = this.eval(x.c, env, null);
         const b = c === true ? x.t : x.f!;
@@ -4721,16 +4727,16 @@ export class Interp {
       if (x.k !== "bin") throw new Unsupported("spec gap: wrapTree leaf");
       const p = at(x.l), q = at(x.r);
       switch (x.op) {
-        case "+": return w(p + q);
-        case "-": return w(p - q);
-        case "*": return w(p * q);
-        case "/": if (q === 0n) throw new Trap("integer divide by zero"); return w(p / q);
-        case "%": if (q === 0n) throw new Trap("integer divide by zero"); return w(p % q);
-        case "&": return w(p & q);
-        case "|": return w(p | q);
-        case "^": return w(p ^ q);
-        case "<<": return w(p << q);
-        case ">>": return w(p >> q);
+        case "+": return p + q;
+        case "-": return p - q;
+        case "*": return p * q;
+        case "/": if (q === 0n) throw new Trap("integer divide by zero"); return p / q;
+        case "%": if (q === 0n) throw new Trap("integer divide by zero"); return p % q;
+        case "&": return p & q;
+        case "|": return p | q;
+        case "^": return p ^ q;
+        case "<<": return p << q;
+        case ">>": return p >> q;
         default: return BigInt.asUintN(Number(carrier), p) >> (q & (carrier - 1n));
       }
     };
