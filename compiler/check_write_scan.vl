@@ -229,6 +229,8 @@ export function cwFrameReset() {
   cwLexStores = Map()
   cwLexSlotStores = Map()
   cwLexDone = Map()
+  cwLexTailN = 0
+  cwLexTailRead = Map()
   cwFrJoins = []
   cwFrRets = []
   cwFrameOf = []
@@ -2038,12 +2040,14 @@ export function cwLetRepointFnTargets(bd: i32): i32[] {
 }
 
 // Whether the initialised `let` node `bd` declares into a frame the index files, filing once the
-// stores into its binding (`cwLexFill`) over the current arena; false when it does not.
+// stores into its binding (`cwLexFill`); false when it does not, or a node minted since the
+// index was built reads the binding.
 function cwLexScopeOk(bd: i32): boolean {
   const n = nodeAt(bd)
   if !(n is LetDecl) || n.letInit < 0 { return false }
-  cwArenaSync()
   if cwFrameOfDecl(bd) == CW_FR_UNKNOWN || cwDeclKeyOf(bd) < 0 { return false }
+  cwIxBuild()
+  if cwLexTailReads(bd) { return false }
   if !(cwLexDone.get(bd) ?? false) {
     cwLexDone.set(bd, true)
     cwLexFill(bd)
@@ -2051,11 +2055,28 @@ function cwLexScopeOk(bd: i32): boolean {
   return true
 }
 
+// Whether a node minted since the index was built reads the binding `bd` declares, which the
+// index cannot describe. The minted tail is scanned once as the arena grows.
+function cwLexTailReads(bd: i32): boolean {
+  if cwLexTailN < cwIxUpKind.length { cwLexTailN = cwIxUpKind.length }
+  while cwLexTailN < P.nodes.length {
+    const t = cwLexTailN
+    cwLexTailN = t + 1
+    if nodeAt(t) is Ident {
+      const d = identDeclOf(t)
+      if d >= 0 { cwLexTailRead[d] = true }
+    }
+  }
+  return cwLexTailRead[bd] ?? false
+}
+
 // By `let` node, the values its `x = v` writes store and the values its slot writes store; and
 // whether they have been filed.
 let cwLexSlotStores: Map<i32, i32[]> = Map()
 let cwLexStores: Map<i32, i32[]> = Map()
 let cwLexDone: Map<i32, boolean> = Map()
+let cwLexTailN = 0
+let cwLexTailRead: Map<i32, boolean> = Map()
 
 // The node `x` is an operand of, past the parentheses around `x`; -1 at the root.
 function cwLexOuter(x: i32): i32 {
