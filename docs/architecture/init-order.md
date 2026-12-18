@@ -2,7 +2,8 @@
 
 [Architecture](README.md) › `init-order`
 
-**Status:** partial: the run-time guard is still emitted (step 4).
+**Status:** partial: step 2 leaves some run points open (its list); the run-time guard is still
+emitted (step 4).
 
 **Invariant.** At every run point, every binding the run can touch is definitely assigned in the
 start order, which is source order except the declarations one check-time move plan places
@@ -72,9 +73,16 @@ run-time guard deciding by spelling what the checker resolved.
    (`memberDeclOf`) when the walk reaches it. A called name resolves through
    `compiler/check_escape_parts.vl:esRunTarget`, the function its binding runs, for both the run
    point and the effect walk's call edge. A top-level run point grades the locals of its own
-   statement's blocks by source order, as a body's run point grades its body's. Open: a call
-   through a field holding a function is graded where the function escapes, not where it runs,
-   and creating a function value that reads a never-written local is not a run point.
+   statement's blocks by source order, as a body's run point grades its body's. Open:
+   - a call through a field holding a function is graded where the function escapes, not where
+     it runs;
+   - creating a function value that reads a never-written local is not a run point;
+   - a member call is charged to the `self`-function the binder named by spelling, even when a
+     built-in method takes the call;
+   - a `const` naming an `extern` is not a host re-entry, since the re-entry is decided from the
+     spelled name;
+   - only a top-level statement that names a function is known to run nothing;
+   - the effect walk resolves a getter read's callee, and a UFCS alias's, by function name.
 3. **The move plan (built).** A program's bytes change only when a move fires.
 4. Once step 2 is whole, delete `initGuardScan`'s emission half and `igSettle`,
    `__init_fail__`, the progress cell and per-binding bit (`gInitBitIdx`), and `cboxUnsetRead`'s
