@@ -127,7 +127,7 @@ map-only rule beside a list rule would be two producers of one fact.
   `compiler/emit_plan_map.vl:mapShapeAt` (a node's map shape, off its checked type) and
   `compiler/emit_plan_map.vl:mapShapeOfMapAt` (the same read, refusing a node whose type names no
   map), and for a value key `compiler/check_ty_rep.vl:mapValKeyTyOf` (the key type of a code),
-  `compiler/emit_state.vl:mapValTy` (its map struct) and `compiler/ir_helper.vl:mapValKeyListOf`
+  `compiler/ir_val_key.vl:mapValTy` (its map struct) and `compiler/ir_helper.vl:mapValKeyListOf`
   (its key list, from the eq rep catalog).
 - `compiler/ir_helper.vl:irKeyHelpFnCode` produces a value key's hash, probe, resize and
   SameValueZero helpers.
@@ -205,7 +205,8 @@ and legacy writers still emit part of the map walk.
 - Two producers decide a value key: the checker admits by type (`compiler/check_types.vl:mapKeyRepTy`,
   meeting number members at `eqWideKind`) and the emitter claims by rep (`eqPairPlan`), checked
   for agreement by a grid over T7.3's key constructors; removed when the checker can ask the rep.
-  A brand or `readonly` view gives a key type a second code over one rep.
+  A brand or `readonly` view gives a key type a second code over one rep, since `tyEq` tells a
+  brand apart.
 - The key code still falls back to the string kind for an undecided key (`mapKeyKindOfTy`) and
   in the readers that test `!= MAP_KEY_STR` or index by code (`compiler/map_shapes.vl:mapMonoShapeOfKey`,
   `compiler/emit_map_twins.vl:mapSlotTag`, `compiler/emit_list_rep.vl:letMapKeyKind`,
