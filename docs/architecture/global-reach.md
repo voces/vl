@@ -13,8 +13,15 @@ reads it; such a global, reached, is built exactly once, at start.
 **One reach decides what a program keeps.** Before the emitter collects anything,
 `compiler/emit_reach_first.vl:reachFirstCompute` walks the merged program's top level. Its roots
 are every statement that is not one of those declarations, and every declaration the entry
-exports. A reached statement reaches each top-level declaration whose stem one of its names
-spells, or that an import alias it spells renames; a declaration reached only from a dead one is
+exports. A reached statement reaches the top-level declarations a merged name it spells keys
+(`compiler/modid.vl:modReachKey`, the name through its `$m<id>`: that module's alone) plus the
+unmerged ones of its stem (std:fmt's `toString` hook), else each whose stem a name spells or an
+import alias renames. A member, getter or operator spelling goes by stem, and so does every read
+under a generic or hole-typed function at any depth, lambdas included (`rfOpenBody`), where the
+elaboration picks a target per instance in any module.
+A read the binder resolved to a declaration that is neither a function nor top-level reaches none
+(`rfLocalRead`). The emitter's own reach (`dfeLiveSlots`) keys a name through the same two helpers
+(`compiler/reach_key.vl`: `rfIndexName`, `rfNameKeys`). A declaration reached only from a dead one is
 dead too, since the walk starts only from roots. `reachFirstLive` drops the dead statements from
 the list the emitter collects from, so the global section, the start function and its per-module
 init windows never see them.
@@ -27,7 +34,7 @@ type is a scalar or a list of scalars. A global at any other type is a root,
 since its declared type can shape a record's or a union's layout that reached code reads (an
 unread `const u: R | Q = …` registers the union `R`'s row is boxed in). A reached global is a
 global as before: one cell, built once at start, so a shared mutable list is still one list. A
-read through any spelling of its name keeps it, a stem collision included, which only keeps more.
+read of its name keeps it, a stem collision with an unmerged spelling included, which only keeps more.
 
 ## Interface
 
@@ -79,6 +86,10 @@ which of them reads the dropped global's type is not yet pinned down) reads past
   that makes that registry read `reachFirstDeadAt`, or run after the reach, deletes the type
   restriction.
 - A global with a call in its initialiser is always built.
-- The reach goes by name stem, so a local spelled like a global keeps the global.
+- A read under a generic or hole-typed function reaches by stem, every module's declarations of
+  that name, where the elaboration keeps only the instance's pick: a known over-approximation, in
+  the safe direction.
+- A member spelling reaches by stem even where the checker resolved it to a field, so `r.sorted`
+  keeps std:array's `sorted`.
 - An optimised build's own dead-global removal (wasm-opt) overlaps this one; the default build
   relies on it alone.

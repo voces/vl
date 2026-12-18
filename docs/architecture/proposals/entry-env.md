@@ -5,7 +5,8 @@
 **Status:** planned.
 
 **Spec:** [T8.3](../../spec/functions.md#t8-3) (a function used at another function type behaves
-exactly as a hand-written wrapper would); no new rule.
+exactly as a hand-written wrapper would) and [T8.4](../../spec/functions.md#t8-4) (it keeps its
+identity through every conversion and move); no new rule.
 
 **Invariant.** Every address-taken unit is reached from the table only through its entry, which
 takes the closure's environment word, passes it to the unit where the unit has one, and converts

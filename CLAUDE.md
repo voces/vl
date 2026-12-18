@@ -91,8 +91,7 @@ Why: [evidence](docs/internals/working-rules-evidence.md#std-review).
   interpolation, `std:fmt`, ordinary imports. **A change that de-idiomizes std or the compiler to
   dodge a compile-time, fuel or size cost is refused**, such as hand-rolled digits instead of
   interpolation, or avoiding an import because loading it is slow. The cost is a compiler defect:
-  fix it in the compiler, where every user gains, or file it. (`compiler/*.vl`'s
-  no-interpolation rule is the one exception, owed to the seed's no-host-imports load.)
+  fix it in the compiler, where every user gains, or file it.
 * Why (owner): if our own code cannot afford the idiomatic spelling, no user can, and a
   workaround hides the pain that should drive the compiler fix.
 
@@ -253,8 +252,8 @@ of any A/B. Why: [evidence](docs/internals/working-rules-evidence.md#vl-std).
 
 * **Run `scripts/refresh-compiler.sh` before testing**; a stale `build/vl-compiler.wasm` silently
   tests the previous compiler.
-* **`compiler/*.vl` cannot use string interpolation** (the seed must load with no host imports);
-  `compiler-no-interpolation` (`compiler/lint.vl`) refuses it at `vl check` time.
+* An `f64` interpolation hole in `compiler/*.vl` is refused at the seed build until D20041 closes
+  (coordinator ruling, 2026-12-18).
 * Lint path scoping is a bare prefix on a checkout-relative path or ""; the caller relativizes it
   (`lintScopeKeyOf`, `lsp/src/vlRoot.ts`) and stages "" when a call carries no path.
 

@@ -59,7 +59,6 @@ import { cpsToUtf8, decodeStr, strToCps } from "./emit_base"
 import { litAtomMark, litAtomTextOf, litAtomsClose } from "./emit_lit_atoms"
 import {
   EqRecCand,
-  KEY_OP_CANON,
   KEY_OP_FEQ,
   KEY_OP_HASH,
   KEY_OP_HASH_NUM,
@@ -98,7 +97,6 @@ import {
   helpEqAtomStrFn,
   helpEqRepFnAt,
   helpKeyFn,
-  keyValCanonFn,
   mapProbeFnOf,
   mapResizeFnOf,
   mapValKeyElemRep,
@@ -109,6 +107,11 @@ import {
   LBK_REF,
   LIST_OPEN_CAP,
   LIST_OPEN_DEBUG,
+  MAP_OP_CLEAR,
+  MAP_OP_DELETE,
+  MAP_OP_FIND,
+  MAP_OP_KEYS,
+  MAP_OP_VALS,
   MF_COUNT,
   MF_INDEX,
   MF_KEYS,
@@ -1428,8 +1431,8 @@ function probeI32(
 }
 
 // `__map_probe__(hash, index, count, live, keys, key)`: the string-keyed probe, answering the
-// slot, or with `entry` the slot's entry (`__map_entry__`).
-export function irMapProbeFnCode(out: u8[], entry: boolean): i32 {
+// slot.
+export function irMapProbeFnCode(out: u8[]): i32 {
   begin(I32())
   const h = param(I32())
   const ix = param(arr(aTy(), false))
@@ -1454,13 +1457,12 @@ export function irMapProbeFnCode(out: u8[], entry: boolean): i32 {
     local(I32(), 10),
     local(str(), 11),
   )
-  ret(if entry { ent } else { slot })
+  ret(slot)
   return finish("__map_probe__", out)
 }
 
-// `__map_probe_i32__(index, key, keys, count, live)`: the i32-keyed probe, answering the slot, or
-// with `entry` the pair's entry (`__map_entry_i32__`).
-export function irMapProbeI32FnCode(out: u8[], entry: boolean): i32 {
+// `__map_probe_i32__(index, key, keys, count, live)`: the i32-keyed probe, answering the slot.
+export function irMapProbeI32FnCode(out: u8[]): i32 {
   begin(I32())
   const ix = param(arr(aTy(), false))
   const key = param(I32())
@@ -1482,7 +1484,7 @@ export function irMapProbeI32FnCode(out: u8[], entry: boolean): i32 {
     local(I32(), 8),
     local(I32(), 9),
   )
-  ret(if entry { ent } else { slot })
+  ret(slot)
   return finish("__map_probe_i32__", out)
 }
 
@@ -1681,7 +1683,7 @@ export function irMapSetFuncType(t: MapCompactTys, valRep: i32) {
 
 // `__map_set_<row>__(m, key, value)`: a map's `set` or a Set's `add`. A present key's value is
 // overwritten (a Set's left alone); a new key is appended after compacting a map whose dead
-// entries outnumber its live ones by `INITIAL_CAP`, stored canonical (T7.3), and indexed, and the
+// entries outnumber its live ones by `INITIAL_CAP`, stored as given (T7.3), and indexed, and the
 // index grown by `__map_resize__`. `valRep` is the value's rep, `cmpFn` the compaction or -1.
 export function irMapSetFnCode(
   out: u8[],
@@ -1780,9 +1782,7 @@ export function irMapSetFnCode(
     eff("struct.set", mapTy, [m, nx], MF_NEXT)
   }
   const kb = mapArr(m, mapTy, MF_KEYS, t.keysBack)
-  const canon = if kk >= MAP_KEY_VAL { keyValCanonFn(vi) } else { -1 }
-  const kv = if canon >= 0 { raw(mapSetKeyRep(kk), "call", -1, [key], canon) } else { key }
-  eff("array.set", t.keysBack, [kb, count, kv], 0)
+  eff("array.set", t.keysBack, [kb, count, key], 0)
   if !t.isSet {
     growFull(m, t, MF_VALS, t.valsBack, count, cap, nv, null, null)
     const vb = mapArr(m, mapTy, MF_VALS, t.valsBack)
@@ -1823,23 +1823,139 @@ export function irMapSetFnCode(
   return finish("__map_set__", out)
 }
 
-// The functype of `__map_delete_<row>__` over shape tys `t`: the map and key `irMapSetFuncType`
-// takes, answering an i32.
-export function irMapDeleteFuncType(t: MapCompactTys) {
+// The functype of map operation `op`'s helper over shape tys `t`: the map, then for a delete or
+// a find the key `irMapSetFuncType` takes; a delete or find answers an i32, a keys or values
+// copy its list, and a clear nothing.
+export function irMapOpFuncType(op: i32, t: MapCompactTys) {
+  const keyed = op == MAP_OP_DELETE || op == MAP_OP_FIND
   wFuncTypeTag()
-  wULEB(2)
+  wULEB(if keyed { 2 } else { 1 })
   wParamValtype(arr(t.mapTy, false))
-  wParamValtype(mapSetKeyRep(t.keyKind))
+  if keyed { wParamValtype(mapSetKeyRep(t.keyKind)) }
+  if op == MAP_OP_CLEAR {
+    wULEB(0)
+    return 0
+  }
   wULEB(1)
-  wValI32()
+  if keyed { wValI32() } else { wValRef(mapListWrap(op, t), false) }
   return 0
+}
+
+// Map operation `op`'s helper name stem, as in `__map_<stem>_<row>__`.
+export function irMapOpName(op: i32): string {
+  if op == MAP_OP_DELETE { return "delete" }
+  if op == MAP_OP_CLEAR { return "clear" }
+  if op == MAP_OP_FIND { return "find" }
+  if op == MAP_OP_KEYS { return "keys" }
+  return "vals"
+}
+
+// The body of map operation `op`'s helper over shape tys `t`, one producer per operation.
+export function irMapOpFnCode(out: u8[], op: i32, t: MapCompactTys): i32 {
+  if op == MAP_OP_DELETE { return mapDeleteFnCode(out, t) }
+  if op == MAP_OP_CLEAR { return mapClearFnCode(out, t) }
+  if op == MAP_OP_FIND { return mapFindFnCode(out, t) }
+  return mapListFnCode(out, op, t)
+}
+
+// The list wrapper a keys (`MAP_OP_KEYS`) or values copy of shape tys `t` answers.
+function mapListWrap(op: i32, t: MapCompactTys): i32 {
+  return if op == MAP_OP_KEYS { t.keysWrap } else { t.valsWrap }
+}
+
+// `__map_find_<row>__(m, key)`: key `key`'s entry in map `m`, its position plus one, or 0 when
+// the map holds no such key; a read or a `has` takes its answer from there.
+function mapFindFnCode(out: u8[], t: MapCompactTys): i32 {
+  begin(I32())
+  const m = param(arr(t.mapTy, false))
+  const key = param(mapSetKeyRep(t.keyKind))
+  const ent = local(I32(), 2)
+  const slot = local(I32(), 3)
+  const mask = local(I32(), 4)
+  const start = local(I32(), 5)
+  const ev = local(I32(), 6)
+  const ix = local(arr(aTy(), true), 7)
+  const kb = local(arr(t.keysBack, true), 8)
+  const count = local(I32(), 9)
+  const lv = local(arr(aTy(), true), 10)
+  set(ix, field(m, t.mapTy, MF_INDEX, arr(aTy(), true)))
+  set(kb, field(m, t.mapTy, MF_KEYS, arr(t.keysBack, true)))
+  set(count, field(m, t.mapTy, MF_COUNT, I32()))
+  set(lv, field(m, t.mapTy, MF_LIVE, arr(aTy(), true)))
+  if t.keyKind == MAP_KEY_STR {
+    const h = local(I32(), 11)
+    set(h, raw(I32(), "call", -1, [key], helpStrHashFn()))
+    probeStr(
+      h,
+      ix,
+      count,
+      lv,
+      kb,
+      key,
+      mask,
+      slot,
+      ent,
+      start,
+      ev,
+      local(str(), 12),
+    )
+  } else if t.keyKind < MAP_KEY_VAL {
+    probeI32(ix, key, kb, count, lv, mask, slot, ent, start, ev)
+  } else {
+    const vi = t.keyKind - MAP_KEY_VAL
+    const tag = local(I32(), 11)
+    keyNumLocalsAt(keyValRep(vi), 12)
+    probeVal(vi, ix, key, kb, count, lv, mask, slot, ent, start, tag, ev)
+  }
+  ret(ent)
+  return finish("__map_find__", out)
+}
+
+// `__map_keys_<row>__(m)` and `__map_vals_<row>__(m)`: a fresh list of map `m`'s live keys or
+// values in insertion order, its capacity the entry count. With no delete in the program every
+// entry is live and the backing is copied whole.
+function mapListFnCode(out: u8[], op: i32, t: MapCompactTys): i32 {
+  const mapTy = t.mapTy
+  const vals = op == MAP_OP_VALS
+  const f = if vals { MF_VALS } else { MF_KEYS }
+  const back = if vals { t.valsBack } else { t.keysBack }
+  const wrap = mapListWrap(op, t)
+  begin(arr(wrap, false))
+  const m = param(arr(mapTy, false))
+  const count = local(I32(), 1)
+  const j = local(I32(), 2)
+  const nb = local(arr(back, false), 3)
+  const i = local(I32(), 4)
+  set(count, field(m, mapTy, MF_COUNT, I32()))
+  set(nb, raw(arr(back, false), "array.new_default", back, [count], 0))
+  if gMapDeletes {
+    open()
+    exitIf(test("ge", i, count), 0)
+    const live = truthy(
+      aget(aTy(), field(m, mapTy, MF_LIVE, arr(aTy(), true)), i),
+    )
+    open()
+    const src = field(m, mapTy, f, arr(back, true))
+    const v = raw(arr(-1, true), "array.get", back, [src, i], 0)
+    eff("array.set", back, [nb, j, v], 0)
+    set(j, add(j, i32(1)))
+    when(live, close())
+    set(i, add(i, i32(1)))
+    loopIn(0, close())
+  } else {
+    const src = field(m, mapTy, f, arr(back, true))
+    eff("array.copy", back, [nb, i32(0), src, i32(0), count], back)
+    set(j, count)
+  }
+  ret(raw(arr(wrap, false), "struct.new", wrap, [nb, j, count], 0))
+  return finish("__map_list__", out)
 }
 
 // `__map_delete_<row>__(m, key)`: a map's or Set's `delete`, answering whether it removed the
 // key. Its entry is tombstoned in place, keeping its insertion position: `live` cleared, an
 // indexed integer key's pair entry set to -1 (which no probe hits), its key and value references
 // cleared so nothing dropped stays reachable, and the size dropped.
-export function irMapDeleteFnCode(out: u8[], t: MapCompactTys): i32 {
+function mapDeleteFnCode(out: u8[], t: MapCompactTys): i32 {
   const mapTy = t.mapTy
   const kk = t.keyKind
   begin(I32())
@@ -1896,20 +2012,11 @@ function fillField(m: Opnd, mapTy: i32, f: i32, heap: i32, nul: i32, c: Opnd) {
   eff("array.fill", heap, [a, i32(0), v, n], 0)
 }
 
-// The functype of `__map_clear_<row>__` over shape tys `t`: the map, answering nothing.
-export function irMapClearFuncType(t: MapCompactTys) {
-  wFuncTypeTag()
-  wULEB(1)
-  wParamValtype(arr(t.mapTy, false))
-  wULEB(0)
-  return 0
-}
-
 // `__map_clear_<row>__(m)`: a map's or Set's `clear`, in place. Every index slot is freed, the
 // key and value references cleared over their whole backings, the count and size zeroed, and with
 // entry sequences each reset to -1, so a walk whose cursor stands past the new count resyncs and
 // visits the entries inserted after the clear.
-export function irMapClearFnCode(out: u8[], t: MapCompactTys): i32 {
+function mapClearFnCode(out: u8[], t: MapCompactTys): i32 {
   const mapTy = t.mapTy
   begin(repNodeOfTy(TY_NEVER))
   const m = param(arr(mapTy, false))
@@ -2102,7 +2209,9 @@ export type MapCompactTys = {
   keyKind: i32,
   keyNull: i32,
   keysBack: i32,
+  keysWrap: i32,
   valsBack: i32,
+  valsWrap: i32,
   valNull: i32,
   isSet: boolean,
 }
@@ -2739,6 +2848,27 @@ export function irViewGetFnCode(
     const e = raw(arr(l.vlBox, true), "array.get", l.vlBack, [own, at], 0)
     ret(raw(viewElem(l), "ref.as_non_null", l.vlBox, [e], 0))
   }
+  return finish(name, out)
+}
+
+// `__view_root__(x)`: the list view `x` reads through, or `x` itself when it is no view, so an
+// identity compare finds a view and its source one list (T6.2).
+export function irViewRootFnCode(
+  out: u8[],
+  rows: ViewRow[],
+  name: string,
+): i32 {
+  const eq = arr(-19, true)
+  begin(eq)
+  const x = param(eq)
+  for r in rows {
+    const c = isView(x, r.vrVt)
+    open()
+    const src = field(viewOf(x, r.vrVt), r.vrVt, 3, arr(r.vrSrcWrap, true))
+    ret(raw(eq, "ref.cast", -19, [src], 0))
+    when(c, close())
+  }
+  ret(x)
   return finish(name, out)
 }
 
@@ -3434,7 +3564,6 @@ export function irKeyHelpFnCode(out: u8[], row: i32): i32 {
   const arg = gKeyHelpArg[row]
   if op == KEY_OP_FEQ { return keyFeqFnCode(out, arg) }
   if op == KEY_OP_HASH_NUM { return keyHashNumFnCode(out, arg) }
-  if op == KEY_OP_CANON { return keyCanonFnCode(out, arg) }
   if op == KEY_OP_HASH { return keyHashFnCode(out, arg) }
   if op == KEY_OP_SAME { return keySameFnCode(out, arg) }
   if op == KEY_OP_PROBE { return irMapProbeValFnCode(out, arg) }
@@ -3467,12 +3596,12 @@ export function irKeyHelpFuncType(row: i32) {
     }
     return 0
   }
-  const p = if op == KEY_OP_FEQ || op == KEY_OP_HASH_NUM || op == KEY_OP_CANON { numRep(arg) } else { eqReadRep(arg) }
+  const p = if op == KEY_OP_FEQ || op == KEY_OP_HASH_NUM { numRep(arg) } else { eqReadRep(arg) }
   wULEB(if op == KEY_OP_FEQ || op == KEY_OP_SAME { 2 } else { 1 })
   wParamValtype(p)
   if op == KEY_OP_FEQ || op == KEY_OP_SAME { wParamValtype(p) }
   wULEB(1)
-  if op == KEY_OP_CANON { wParamValtype(p) } else { wValI32() }
+  wValI32()
   return 0
 }
 
@@ -3510,17 +3639,6 @@ function keyHashNumFnCode(out: u8[], k: i32): i32 {
   set(bits, raw(I64(), "bits64", -1, [d], 0))
   ret(tagOfI64(bits))
   return finish("__key_hash_num__", out)
-}
-
-// Float key `v` of kind `k` as a map stores it: -0 as 0 and every NaN as the one NaN.
-function keyCanonFnCode(out: u8[], k: i32): i32 {
-  const w = numRep(k)
-  begin(w)
-  const v = param(w)
-  const nan = oiOf(w, if k == 5 { 0x7fc00000 } else { 0x7ff8000000000000 })
-  const z = oiOf(w, 0)
-  ret(raw(w, "select", -1, [nan, op(w, "add", v, z), test("ne", v, v)], 0))
-  return finish("__key_canon__", out)
 }
 
 // The hash of a key of rep `e`: a string's own, a list's and a record's folded over their
@@ -3665,24 +3783,23 @@ function keySameFnCode(out: u8[], e: i32): i32 {
   return finish("__key_same__", out)
 }
 
-// The value-keyed probe of value key index `i`: the pair index tagged by the key's hash, a tag
-// match confirmed by the key relation.
-function irMapProbeValFnCode(out: u8[], i: i32): i32 {
+// The value-keyed probe of value key index `i` over the pair index `ix`, tagged by the key's hash
+// and confirmed by the key relation; leaves `slot` and `ent` as `probeI32` does.
+function probeVal(
+  i: i32,
+  ix: Opnd,
+  key: Opnd,
+  kb: Opnd,
+  count: Opnd,
+  lv: Opnd,
+  mask: OVar,
+  slot: OVar,
+  ent: OVar,
+  start: OVar,
+  tag: OVar,
+  ev: OVar,
+) {
   const e = keyValRep(i)
-  const back = mValKeyBackOf(i)
-  begin(I32())
-  const ix = param(arr(aTy(), false))
-  const key = param(eqReadRep(e))
-  const kb = param(arr(back, false))
-  const count = param(I32())
-  const lv = param(arr(aTy(), false))
-  const mask = local(I32(), 5)
-  const slot = local(I32(), 6)
-  const ent = local(I32(), 7)
-  const start = local(I32(), 8)
-  const tag = local(I32(), 9)
-  const ev = local(I32(), 10)
-  keyNumLocalsAt(e, 11)
   open()
   set(mask, sub(op(I32(), "shru", alen(ix), i32(1)), i32(1)))
   set(tag, keyHashOf(e, key))
@@ -3701,6 +3818,27 @@ function irMapProbeValFnCode(out: u8[], i: i32): i32 {
   probeBackEdge(slot, mask, start, 1)
   blockLoop(0, close())
   probeIntOr(3 + i, ix, key, kb, count, lv, slot, ent, ev, close())
+}
+
+// `__map_probe_val__(index, key, keys, count, live)`: the probe of value key index `i`,
+// answering the slot.
+function irMapProbeValFnCode(out: u8[], i: i32): i32 {
+  const e = keyValRep(i)
+  const back = mValKeyBackOf(i)
+  begin(I32())
+  const ix = param(arr(aTy(), false))
+  const key = param(eqReadRep(e))
+  const kb = param(arr(back, false))
+  const count = param(I32())
+  const lv = param(arr(aTy(), false))
+  const mask = local(I32(), 5)
+  const slot = local(I32(), 6)
+  const ent = local(I32(), 7)
+  const start = local(I32(), 8)
+  const tag = local(I32(), 9)
+  const ev = local(I32(), 10)
+  keyNumLocalsAt(e, 11)
+  probeVal(i, ix, key, kb, count, lv, mask, slot, ent, start, tag, ev)
   ret(slot)
   return finish("__map_probe_val__", out)
 }

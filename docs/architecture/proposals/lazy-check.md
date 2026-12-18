@@ -20,10 +20,10 @@ set its scope and ruled on-demand checking the design.
 dependency code it reads. [D2.4](../../spec/diagnostics.md#d2-4) is unchanged: what the check
 accepts builds and runs.
 
-**Invariant.** No check fact and no emitted function or global is derived from a pruned body or
-initialiser, and a body
-stays pruned only while no kept site's reference, in any table that maps a site to a declaration,
-names its declaration.
+**Invariant.** No check fact is derived from a pruned body or initialiser, and no emitted function
+or global from one no kept site demanded (`lazyUnkept`). A body stays pruned only while no site's
+reference, in any table that maps a site to a declaration, names its declaration, and fact-only
+while no kept site's does.
 
 ## Prevents by construction
 
@@ -84,6 +84,9 @@ never reaches.
   close that hole to: the numeric defaults, the `null` and empty-collection defaults, and each type
   the hole was pinned to in pass 2. A type a settle step makes by joining them renders and picks
   by its members, each already recorded, so no settle step demands.
+- **The keep predicate:** `lazy_check.vl:lazyUnkept(d)`, pruned or fact-only, is what the reach
+  after the check (`rfPushLive`) and emit's capture scan read; a fact read (`lazyDemandFact`) checks
+  a body without keeping it.
 - **The demand:** when `siteDeclRecord`'s site is not pruned and its declaration's body is, it
   clears the body's mask and queues the declaration; a record made by the binder, before the
   check, can do no more. From pass 1.5, reading the type of an unannotated function declaration
@@ -183,6 +186,29 @@ renderers. The same holds for every non-generic function with such a parameter, 
 
 **Invariant kept.** Emit reaches only bodies the check demanded and checked: a held site that was
 never released keeps its callee pruned, and reading a pruned body is a loud internal error.
+
+## Demand by a fact read
+
+**Family.** A summary read that checks a pruned body to answer a fact about it (`fnWriteShapes`
+settling a callee through `fnBodySettle`) made that body, and everything it names, part of the
+program, although no kept site calls it.
+
+**Mechanism: check without keeping.** `lazyDemandFact` checks the body the read needs, as a demand
+does, and marks it fact-only: each of its sites records the declarations it refers to
+(`lazyFactDecls`) instead of demanding them. A later demand of the same declaration from a kept
+site promotes the body (`lazyPromote`): its sites become ordinary and demand what they recorded.
+`lazyUnkept(d)` (pruned, or fact-only) is the one predicate the post-check reach
+(`global_reach.vl:rfPushLive`) and emit's capture scan read, so a fact-only body is neither
+emitted nor taken for a local capture.
+
+**Invariant kept.** Every fact the read derives comes from a checked body, and only a body a kept
+site demands is emitted; the bodies a fact-only body names stay pruned until such a demand. A
+path that kept a fact-only body without a recorded reference would emit a checked body, and any
+pruned body it names trips the build guard (`prunedKeptNames`), so it cannot run unchecked code.
+
+**Chosen limits.** Only `fnBodySettle` reads fact-only; the inferred-return read (`fnSettleFt`)
+still demands in full, so a call inside a fact-only body to an unannotated-return function keeps
+that callee. A promotion after `unionBankSettle` releases a held body's every arm.
 
 ## The live view
 

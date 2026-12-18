@@ -640,9 +640,8 @@ The removal PR has to:
 
 ### 5.4 The compiler's own uses
 
-**Interpolation is unrelated.** The compiler cannot use interpolation because the
-desugaring calls into `std:fmt`/`std:str`, and those pull in host imports. The rule is "the
-seed loads with no host imports", not "the compiler imports no std".
+**Interpolation is unrelated.** The rule is "the seed loads with no host imports", not "the
+compiler imports no std"; only an `f64` interpolation hole still demands one (D20041).
 
 The measurement (`imports.py`, each a one-function module built with `vl build`):
 
@@ -663,8 +662,6 @@ The measurement (`imports.py`, each a one-function module built with `vl build`)
   reachable. `-O` drops the unused imports, but the seed is built without it.
 - Its own exposure is small: 1 list `slice`, 0 `map`/`filter`/list `get`, 43 string search
   sites and 7 `charCodeAt`.
-- `compiler-no-interpolation` refuses only an interpolated string, so a plain std import
-  passes it.
 
 ### 5.5 Consumer notification
 
