@@ -259,7 +259,7 @@ constant tree in a context that reads a radix literal as the value its digits sp
 context, or a union with both an `i32` and an `i64` member, whatever its leaves' widths) computes exactly, as a decimal
 constant tree does ([E9.1](expressions.md#e9-1)), with integer division and with `>>>`, which
 has no exact value, at its left operand's width ([E6.1](expressions.md#e6-1)), 64 bits for a
-radix leaf of a tree there (a radix literal read as a value has no width of its own, and 64 bits holds every radix
+left operand that holds a radix leaf (a radix literal read as a value has no width of its own, and 64 bits holds every radix
 literal), and then
 lands as its value does, so a value no member holds is refused;
 elsewhere, except under `as%` ([E8.4](expressions.md#e8-4)) and as a cast's operand, which takes
@@ -289,6 +289,8 @@ const v: f32 = 0x7FFFFFFFFFFFFFFF + 1
 print(v) // prints 9223372000000000000
 const n: i64 | i32 = -0x1 >>> 1
 print(n) // prints 9223372036854775807
+const q: f64 = -1 >>> 0x1
+print(q) // prints 2147483647
 const z: i64 | i32 | f64 = 0x8000000000000000
 print(z) // prints -9223372036854775808
 const w: i64 | i32 | f64 = 0x7FFFFFFFFFFFFFFF + 1

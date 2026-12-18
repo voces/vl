@@ -919,6 +919,16 @@ function radixShaped(e: Expr): boolean {
 
 // Whether a constant tree holds a radix literal, or a float literal.
 // A name reads the tree of the `const` it names: a local one's from `env`, else a module one's.
+// Whether a join tree has a radix leaf in any arm.
+function joinHasRadix(e: Expr): boolean {
+  if (e.k === "if") {
+    const arm = (b: Stmt[] | null) => !!b && b.length === 1 && b[0].k === "expr" && joinHasRadix(b[0].e);
+    return arm(e.t) || arm(e.f);
+  }
+  if (e.k === "un") return joinHasRadix(e.e);
+  if (e.k === "bin") return joinHasRadix(e.l) || joinHasRadix(e.r);
+  return treeHas(e, "radix");
+}
 function treeHas(e: Expr, what: "radix" | "float", env?: Env): boolean {
   if (e.k === "int") return what === "radix" && !!e.radix;
   if (e.k === "float") return what === "float";
@@ -928,6 +938,7 @@ function treeHas(e: Expr, what: "radix" | "float", env?: Env): boolean {
 }
 const F64_TY: Ty = { k: "name", name: "f64", args: [] };
 const I64_TY: Ty = { k: "name", name: "i64", args: [] };
+const I32_TY: Ty = { k: "name", name: "i32", args: [] };
 
 function litHolds(l: Lit, k: string): boolean {
   if (l.i === null) return k === "f64" || k === "f32";
@@ -961,6 +972,8 @@ export function parseRat(s: string): [bigint, bigint] {
 
 // True while the constant tree initialising a binding annotated `f32` is evaluated (E9.1).
 let f32Fold = false
+// True while a cast's operand is evaluated, which E8.1 reads at the cast's width.
+let castOperand = false
 
 // Filed defects whose compiled reading the oracle reproduces when asked (`oracle.ts diff` asks,
 // to tell a disagreement a filed row explains from a new one). Empty for every other run.
@@ -3757,7 +3770,24 @@ export class Interp {
     if (exp && ["&", "|", "^", "<<", ">>", ">>>"].includes(op)) {
       try {
         const x = this.resolve(exp, env);
-        if (x.k === "name" && (x.name === "f64" || x.name === "f32")) exp = x.name === "f64" && (isConstTree(e) || constShift(e)) && treeHas(isConstTree(e) ? e : e.l, "radix") ? I64_TY : null;
+        if (x.k === "name" && (x.name === "f64" || x.name === "f32")) {
+          // `>>>` acts at its left operand's width (T2.3, E6.1): 64 bits for a radix left, a
+          // join of radix arms included, and a decimal left's own type otherwise.
+          const shr = !castOperand && op === ">>>" && constLike(e.l) && isConstTree(e.r);
+          const src = shr ? e.l : isConstTree(e) || constShift(e) ? (isConstTree(e) ? e : e.l) : null;
+          const radix = !!src && (treeHas(src, "radix") || (shr && isJoinTree(src) && joinHasRadix(src)));
+          // A join is no constant tree, so its 64-bit value is the float's here, as a tree's is.
+          if (x.name === "f64" && radix && shr && !isConstTree(src!)) {
+            const v = this.binary(e, env, I64_TY);
+            if (typeof v === "bigint") return new Flt(intAtFloat(v, Number(v), "f64"), 64);
+            return v;
+          }
+          if (x.name === "f64" && radix) exp = I64_TY;
+          else if (shr && isConstTree(src!)) {
+            const lv = this.eval(src!, env, null);
+            exp = lv instanceof Lit && lv.i !== null && lv.i < 0n ? (litHolds(lv, "i32") ? I32_TY : I64_TY) : null;
+          } else exp = null;
+        }
       } catch { exp = null; }
     }
     // E6.2: a constant shift count is non-negative and below the operand's width; 32 to 63 widen
@@ -4760,7 +4790,12 @@ export class Interp {
     // `as%` to any integer target applies to a radix tree's exact value, computed at i64 (D16494).
     const wrapExact = e.mode === "as%" && e.ty.k === "name" && ["i32", "u8"].includes(e.ty.name) &&
       isConstTree(e.e) && treeHas(e.e, "radix");
-    let v = this.eval(e.e, env, wrapExact ? I64_TY : wide && ((isConstTree(e.e) && treeHas(e.e, "radix")) || (!isConstTree(e.e) && constLike(e.e))) ? e.ty : null);
+    // E8.1: the operand is read at the cast's width, a `>>>` in it included.
+    const was = castOperand;
+    castOperand = true;
+    let v: Val;
+    try { v = this.eval(e.e, env, wrapExact ? I64_TY : wide && ((isConstTree(e.e) && treeHas(e.e, "radix")) || (!isConstTree(e.e) && constLike(e.e))) ? e.ty : null); }
+    finally { castOperand = was; }
     const t = this.resolve(e.ty, env);
     if (t.k !== "name" || !NUMERIC.has(t.name) || (typeof v !== "boolean" && !(v instanceof Lit) && !numKind(v))) {
       // E8.6: a cast whose operand is a union selects a member.
