@@ -217,7 +217,8 @@ width solve.
   refused past it.
 - A literal tree over two or more joins, over a join with an arm that exits (`return`, `panic`),
   over a labelled block's or loop's `break` join, or over tails of mixed literal kinds is not
-  pushed into the join's tails: it is typed at the join's type and wraps there. The step is for the
+  pushed into the join's tails: it is typed at the join's type and wraps there, or traps where a
+  path divides by a constant zero, which the one-join spelling refuses. The step is for the
   rewrite to distribute over the leftmost join and recurse, an exiting arm carrying no path.
 - Folds that still read a tree on their own path rather than through `litTreeValueAt`:
   `litTreeAdoptWrap` (`radixTreeExact` at 64 bits, wrapped by `cexWrapSigned`), the `as` arms in
