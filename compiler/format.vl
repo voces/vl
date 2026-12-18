@@ -52,6 +52,7 @@ import {
   PostIncr,
   PreIncr,
   Program,
+  RecPat,
   RetStmt,
   SHAPE_FIELD,
   SHAPE_FINISH,
@@ -1288,8 +1289,9 @@ function closingBrace(indent: i32) {
 // `function(x: i32) x`, which does not re-parse and trips the round-trip gate (D1644).
 function emitStatement(ix: i32, indent: i32) {
   const n = nodeAt(ix)
-  if n is LetDecl {
-    emitLet(ix, n, indent)
+  const lv = letViewOf(ix)
+  if lv != null {
+    emitLet(ix, lv, indent)
   } else if n is RetStmt {
     emitReturn(n, indent)
   } else if n is WhileStmt {
@@ -1351,17 +1353,31 @@ function emitExpressionStatement(ix: i32, indent: i32) {
   return 0
 }
 
-// How a binding's name is written: its name, or the record pattern it stands for (S2.6).
-function letHeadName(ix: i32, node: LetDecl): string {
-  const kw = patKw[ix] ?? ""
-  if kw != "" { return kw + " " + patText(ix) }
-  return node.letKw + " " + node.letName
+// A declaration as written: `kw name`, or a record pattern's `kw { … }` (S2.6), its type and value.
+type LetView = { lvHead: string, lvTy: i32, lvInit: i32 }
+
+function letViewOf(ix: i32): LetView | null {
+  const n = nodeAt(ix)
+  if n is LetDecl {
+    return {
+      lvHead: n.letKw + " " + n.letName,
+      lvTy: n.letType,
+      lvInit: n.letInit,
+    }
+  }
+  const s = synAt(ix)
+  if s is RecPat {
+    return {
+      lvHead: s.rpKw + " " + patText(s.rpFields, s.rpNames),
+      lvTy: s.rpTy,
+      lvInit: s.rpInit,
+    }
+  }
+  return null
 }
 
-// A record pattern's source spelling, `{ a, b: n }`, from the row its temporary carries.
-function patText(ix: i32): string {
-  const fs = patFields[ix] ?? []
-  const ns = patNames[ix] ?? []
+// A record pattern's source spelling, `{ a, b: n }`, from its fields and the names they bind.
+function patText(fs: string[], ns: string[]): string {
   const parts: string[] = []
   let i = 0
   while i < fs.length {
@@ -1397,15 +1413,11 @@ function fmtVisible(st: i32[]): i32[] {
   return out
 }
 
-function emitLet(ix: i32, node: LetDecl, indent: i32) {
-  let head = exportPrefix(ix) + letHeadName(ix, node)
-  if node.letType >= 0 { head = head + ": " + recoverType(node.letType) }
-  if node.letInit >= 0 {
-    const valueText = expr(
-      node.letInit,
-      indent,
-      indent * 2 + dispWidth(head) + 3,
-    )
+function emitLet(ix: i32, lv: LetView, indent: i32) {
+  let head = exportPrefix(ix) + lv.lvHead
+  if lv.lvTy >= 0 { head = head + ": " + recoverType(lv.lvTy) }
+  if lv.lvInit >= 0 {
+    const valueText = expr(lv.lvInit, indent, indent * 2 + dispWidth(head) + 3)
     emitMultiline(head + " = " + valueText, indent)
   } else {
     emitMultiline(head, indent)
@@ -1648,7 +1660,9 @@ function emitForIn(ix: i32, node: ForIn, indent: i32) {
   if node.fiLabel.length > 0 { label = "@" + node.fiLabel + " " }
   const iter = expr(node.fiIter, indent, 0)
   let vars = node.fiVar
-  if (patKw[ix] ?? "") != "" { vars = patText(ix) }
+  if (patKw[ix] ?? "") != "" {
+    vars = patText(patFields[ix] ?? [], patNames[ix] ?? [])
+  }
   if node.fiVar2 != "" { vars = vars + ", " + node.fiVar2 }
   const head = label + "for " + vars + " in " + iter
   emitLoopBody(head, node.fiBody, indent, nodeEndOf(node.fiIter))
@@ -2050,7 +2064,8 @@ function statementInline(ix: i32, indent: i32) {
     if n.contLabel.length > 0 { return "continue @" + n.contLabel }
     return "continue"
   }
-  if n is LetDecl { return letInline(ix, n, indent) }
+  const lv = letViewOf(ix)
+  if lv != null { return letInline(lv, indent) }
   if n is WhileStmt { return sliceFallback(ix) }
   if n is ForRange { return sliceFallback(ix) }
   if n is ForIn { return sliceFallback(ix) }
@@ -2062,10 +2077,10 @@ function statementInline(ix: i32, indent: i32) {
 }
 
 // Inline form of a `let`/`const` declaration (single-statement body context).
-function letInline(ix: i32, node: LetDecl, indent: i32) {
-  let head = letHeadName(ix, node)
-  if node.letType >= 0 { head = head + ": " + recoverType(node.letType) }
-  if node.letInit >= 0 { return head + " = " + expr(node.letInit, indent, 0) }
+function letInline(lv: LetView, indent: i32) {
+  let head = lv.lvHead
+  if lv.lvTy >= 0 { head = head + ": " + recoverType(lv.lvTy) }
+  if lv.lvInit >= 0 { return head + " = " + expr(lv.lvInit, indent, 0) }
   return head
 }
 
@@ -2594,6 +2609,10 @@ function synRender(ix: i32, indent: i32, column: i32) {
   if s is PostIncr { return expr(s.postTarget, indent, column) + s.postOp }
   if s is IdentEq { return writtenBinary(ix, s.ieOp, indent, column) }
   if s is TypePat { return typePatText(ix) }
+  if s is RecPat {
+    const lv = letViewOf(ix)
+    if lv != null { return letInline(lv, indent) }
+  }
   if s is NegIs {
     return expr(s.niObj, indent, column) + " !is " + recoverIsType(s.niIs)
   }

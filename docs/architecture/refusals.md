@@ -118,7 +118,10 @@ the contract (annotate the binding).
   type-mismatch sentence at a value position; its payload is `mismatchData`.
   A `void` value an un-annotated callee's discarded tail made carries that callee's note
   (diagnostics.md D2.6, `compiler/check_relate_core.vl:voidCalleeNote`) in both builders;
-  `compiler/check_relate_core.vl:voidValueErr` attaches the note's fix position, and adds the note
+  `compiler/check_relate_core.vl:voidValueErr` attaches one fix position per link of
+  `compiler/check_relate_core.vl:voidCalleeChain`, the callees whose block-body tails are each the
+  next's `void` call, ending at a tail with a value; the last link is the `cause` paired with
+  `discarded-tail-value`. It also adds the note
   to any void-read sentence the builders did not make, for a value whose type mentions `void`, at
   the raises that go through it. The note's producer finds the `void` call a value reads (through
   `??`, an un-annotated `const`, and a value `if`'s arms, nested ones included) and asks
