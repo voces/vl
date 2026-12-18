@@ -244,17 +244,29 @@ value its digits spell. A union with an `i32` member and no `i64` member is an `
 even beside a literal member wider than `i32`; one with no `i32` or `i64` member and a float
 member is a float context, even beside an integer literal member wider than `i32`; one with no
 `i32` member and an `i64` member, or with no integer or float member and an integer literal member
-wider than `i32`, is an `i64` context; one with both an `i32` and an `i64` member reads the value
-its digits spell, which lands at `i64` where `i32` cannot hold it ([T3.1](#t3-1)). A negated radix
-literal is that value negated. The door is one-way: reading `0xFFFFFFFF` at the literal member
-would change what `print(a)` prints below, and reading a float-context union's radix literal as a
-pattern would change what `print(d)` prints. At a float destination or beside a float the float
+wider than `i32`, is an `i64` context; one with both an `i32` and an `i64` member reads a radix
+literal of 32 bits or fewer as the value its digits spell, which lands at `i64` where `i32` cannot
+hold it ([T3.1](#t3-1)), and a wider one standing alone as the `i64` with those bits, even beside a
+float member; a constant tree's leaves there are values (below). A negated radix literal is that
+value negated; a negated wider leaf at a union with both an `i32` and an `i64` member negates its
+`i64` at 64 bits, as at `i64`, so `-0x8000000000000000` there is the `i64` minimum. The door is one-way: reading `0xFFFFFFFF` at the literal member
+would change what `print(a)` prints below, reading a float-context union's radix literal as a
+pattern would change what `print(d)` prints, and reading a wider leaf at a union with both integer
+members as its value would change what `print(z)` prints. At a float destination or beside a float the float
 must hold that value exactly, as it must a decimal integer literal, and a value it does not hold
 is refused (`not exact at f64`, or `at f32`); only `as f32` / `as f64` rounds it. A radix
 constant tree in a context that reads a radix literal as the value its digits spell (a float
-context, or a union with both an `i32` and an `i64` member) computes at 64 bits, with integer
-division, and then lands as its value does; elsewhere it computes at its context's width. That
-door is one-way too: computing at 32 bits would change what `print(e)` and `print(p)` print.
+context, or a union with both an `i32` and an `i64` member, whatever its leaves' widths) computes exactly, as a decimal
+constant tree does ([E9.1](expressions.md#e9-1)), with integer division and with `>>>`, which
+has no exact value, at its left operand's width ([E6.1](expressions.md#e6-1)), 64 bits for a
+radix leaf of a tree there (a radix literal read as a value has no width of its own, and 64 bits holds every radix
+literal), and then
+lands as its value does, so a value no member holds is refused;
+elsewhere, except under `as%` ([E8.4](expressions.md#e8-4)) and as a cast's operand, which takes
+the cast's width ([E8.1](expressions.md#e8-1)), it computes at its context's width
+and wraps. That door is one-way too:
+computing at 32 bits would change what `print(e)` and `print(p)` print, and computing at 64 bits
+what `print(s)` and `print(v)` print.
 
 ```vl
 const a: 4294967295 | i32 = 0xFFFFFFFF
@@ -271,6 +283,20 @@ const p: i64 | i32 = 0x7FFFFFFF * 0x7FFFFFFF
 print(p) // prints 4611686014132420609
 const h: 4294967295 | f64 = 0x8000000000000000
 print(h) // prints 9223372036854776000
+const s: f64 = 0x7FFFFFFFFFFFFFFF + 1
+print(s) // prints 9223372036854776000
+const v: f32 = 0x7FFFFFFFFFFFFFFF + 1
+print(v) // prints 9223372000000000000
+const n: i64 | i32 = -0x1 >>> 1
+print(n) // prints 9223372036854775807
+const z: i64 | i32 | f64 = 0x8000000000000000
+print(z) // prints -9223372036854775808
+const w: i64 | i32 | f64 = 0x7FFFFFFFFFFFFFFF + 1
+print(w) // prints 9223372036854776000
+```
+
+```vl
+const t: i64 | i32 = 0x7FFFFFFFFFFFFFFF + 1 // refused: constant 9223372036854775808 fits no member of i64 | i32
 ```
 
 ```vl
@@ -287,10 +313,16 @@ print(1.5 + 0xFFFFFFFF) // prints 4294967296.5
 print(0xFFFFFFFF as f32) // prints 4294967300
 const y: f64 = 0xFFFFFFFF / 2
 print(y) // prints 2147483647
+const q: f32 = 0xFFFFFFFF + 1
+print(q) // prints 4294967300
 ```
 
 ```vl
-const b: f32 = 0xFFFFFFFF // refused: constant 4294967295 is not exact at f32
+const b: f32 = 0xFFFFFFFF // refused: `b`: expected f32, got 0xFFFFFFFF — constant 4294967295 is not exact at f32
+```
+
+```vl
+const r: f64 = 0x7FFFFFFF * 0x7FFFFFFF // refused: constant 4611686014132420609 is not exact at f64
 ```
 
 ```vl
@@ -302,15 +334,27 @@ const k: i32 = 3000000000 // refused: constant 3000000000 overflows i32 — writ
 > literal states a value and must fit the range. A union holding both a 32-bit integer and a
 > wider literal reads the pattern at `i32`, as the integer member the programmer named, since a
 > literal member is a value the programmer may also have meant as the bits; no reference
-> language has such a union. Hex is used for integer bits, not float
+> language has such a union. Beside both integer widths only a pattern of 32 bits or fewer is
+> ambiguous between the members, so a wider literal standing alone is a pattern there, as
+> everywhere; a tree over it computes exactly, so its leaves are values, and the two differ only
+> for literals from 2^63. Hex is used for integer bits, not float
 > arithmetic, so a float context reads the value its digits spell, as C, Go and JavaScript do. A
 > union's typed members decide its context; a literal member decides only when the union has no
-> `i32`, `i64` or float member. Unlike Go's and Zig's exact constants, a radix tree computes at a
-> fixed width (32 or 64 bits), since a radix literal is bits.
+> `i32`, `i64` or float member. A radix tree computes at a fixed width (32 or 64 bits) in a
+> pattern context; in a value context it is a value, exact with integer division, as Go's untyped
+> constants and Zig's `comptime_int` are, and refused where its use cannot hold it exactly, as
+> VL's decimal trees and single radix leaves are ([T2.2](#t2-2)); C# refuses an overflowing
+> constant rather than wrapping it. Wrapping at 2^64 would give a float context a pattern meaning
+> it does not have. Java wraps here but wraps a decimal tree alike; Swift and JavaScript
+> compute in the float; Rust refuses an integer literal at a float.
 
-> Status: where the float does not hold the digits' value exactly, the compiler reads the
-> pattern at `as f32` and `as f64` (`0xFFFFFFFF as f32` prints -1). The acceptance grid is
-> `scripts/oracle/radix-float-grid.ts`.
+> Status: a negated radix literal wider than 32 bits at a union with both an `i32` and an `i64`
+> member is read as its value and refused (`-0xFFFFFFFFFFFFFFFF` there, D19942).
+
+> Status: a radix constant tree beside a float operand is
+> rounded where the float does not hold its value, rather than refused (D19907); and one holding
+> `>>>` in a float context is not folded, so it is rounded at `f64` and refused as `i64` at `f32`
+> (D19928). The acceptance grid is `scripts/oracle/radix-float-grid.ts`.
 
 <a id="t2-4"></a>**T2.4** An unannotated `const` whose initialiser is a literal, or arithmetic over
 literals and such `const`s, is an exact constant with no single type. Every read of it is
@@ -485,7 +529,9 @@ print(y is i32) // prints true
 A value that fits more than one member of a union lands in the member its own type selects:
 its own type, else its nearest lossless widening ([T2.6](#t2-6)), `i64` before `f64`. An integer
 literal (a negated one included) whose literal type is a member of the union, its value read in
-the union's context ([T2.3](#t2-3)), lands in that member, before any widening. A list
+the union's context ([T2.3](#t2-3)), lands in that member, before any widening. An integer
+constant, its value read in the union's context, that no integer member holds lands in a float member that holds it exactly
+([T2.2](#t2-2)), and in `f64` where both an `f32` and an `f64` member do. A list
 lands where its element would, and a function that fits several function members only through
 its `?` tail lands in the member of its full arity ([T8.3](functions.md#t8-3)). A value whose type selects
 none is refused: an empty list literal
@@ -493,7 +539,7 @@ delivered to a union with more than one list member, at any delivery (a binding,
 argument, a store, a field, an element), and a function with an un-annotated parameter that fits
 more than one function member ([T8.3](functions.md#t8-3)). A union with one list member takes an empty list,
 and so does a join whose other arm fixes the element. The door is one-way: another choice would
-change what `v is i64` and `x is 1` print below.
+change what `v is i64`, `x is 1` and `w is f64` print below.
 
 ```vl
 const x: i32 = 3
@@ -504,6 +550,15 @@ print(v is i64) // prints true
 ```vl
 const v: i32[] | string = []
 print(v is i32[]) // prints true
+```
+
+```vl
+const w: f32 | f64 = 2147483648
+print(w is f64) // prints true
+```
+
+```vl
+const u: f32 | f64 = 9007199254740993 // refused: `u`: expected f32 | f64, got 9007199254740993 — constant 9007199254740993 is not exact at f64
 ```
 
 ```vl
@@ -530,6 +585,12 @@ const v: i32[] | string[] = [] // refused: an empty list delivered to `i32[] | s
 > in `1 | 2`. A typed `i32` holding 1 still widens to the `f64` member, because its type, not its
 > value, chose it ([T3.6](#t3-6)). TypeScript narrows an assigned `1` to `1` in `1 | 2 | bigint`;
 > it reduces `1 | 2 | number` to `number`, as VL absorbs `1 | 2 | i32` into `i32`.
+> An integer constant that both floats hold lands in `f64`, the default float, which loses nothing,
+> is where a float constant delivered alone lands, and is where [T2.6](#t2-6) widens an `i32`;
+> `f32` is a storage choice the program names.
+
+> Status: an integer constant past `i32` that both floats hold, in a list delivered to
+> `f32[] | f64[]`, is refused (D19923).
 
 <a id="t3-2"></a>**T3.2** A string literal, an integer literal (a negated one included), `true` and `false`
 are also types, each with the one value it spells. A union of literal types is VL's enumeration. There is no separate `enum`.

@@ -41,6 +41,7 @@ import {
   elabNestIsOpen,
   fnTagArmMemberOf,
   fnTagArmsAt,
+  fnTagCallArms,
   fnTagMembers,
   fnTagSetOfTy,
 } from "./check_elab_cap"
@@ -502,6 +503,12 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
   for ca in feCallsAt {
     for cc in feRootCls[pcFind(fePc, ca.place)] ?? [] {
       const cov = earlyArmsCover(ca.call, ca.k, clsMembers(cc))
+      // A class of one member the call reaches is called by name, so it needs no arm.
+      if cov == 1
+        && clsMembers(cc).length == 1
+        && earlyReachesMember(ca.call, ca.k, clsMembers(cc)[0]) {
+        continue
+      }
       if cov != 0 { feClsUnarmed[cc] = true }
       if cov == 2 && !i32ListHas(feClsOutside, cc) { feClsOutside.push(cc) }
     }
@@ -721,9 +728,13 @@ function earlyArmsCover(c: i32, k: i32, members: i32[]): i32 {
   const s = fnTagSetOfTy(if k >= 0 { elabSubstOpen(ct, k) } else { ct })
   if s < 0 { return 1 }
   const armed: i32[] = []
-  for a in fnTagArmsAt(c, s) {
-    const d = fnTagArmMemberOf(a)
-    if d >= 0 { armed.push(elabSrcDecl(d)) }
+  // The arms the check built at the call's own set serve a narrower set's members ("Per key, not
+  // per set"); the arm move replaces both reads with the per-call record.
+  for arms in [fnTagArmsAt(c, s), fnTagCallArms(c)] {
+    for a in arms {
+      const d = fnTagArmMemberOf(a)
+      if d >= 0 { armed.push(elabSrcDecl(d)) }
+    }
   }
   const want = fnTagMembers(s)
   if want.length == 0 || members.length == 0 { return 1 }
@@ -1005,6 +1016,16 @@ function earlyFrame(
     }
   }
   return 0
+}
+
+// Whether call `c` in frame `k` reaches an instance of member `m`, or `m` as a closed declaration.
+function earlyReachesMember(c: i32, k: i32, m: i32): boolean {
+  const sm = elabSrcDecl(m)
+  for o in earlyCallFrames(c, k) {
+    const d = if o >= 0 { ekDecl[o] } else { -2 - o }
+    if d == m || elabSrcDecl(d) == sm { return true }
+  }
+  return false
 }
 
 // The frame keys call `c` reaches from frame `k`: per callee member, its reached instances, or the
