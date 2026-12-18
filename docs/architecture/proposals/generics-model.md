@@ -7,10 +7,7 @@ On a ruling either way the page is deleted and its reason moves to [`inst`](../i
 page (lifecycle, [Proposals](README.md)). Its measurements are in the PR body that added it.
 
 **Invariant (the recommended model).** A generic function's code at an instance is its template
-lowered under the instance key. No compiled body takes a runtime description of a type, and every
-T-dependent operation is lowered with T known. Two instances may share one body only when every
-read their lowerings make returns equal results, with each callee compared after its own sharing
-is decided.
+lowered under the instance key.
 
 ## Prevents by construction
 
@@ -23,13 +20,13 @@ is decided.
 ## The two models
 
 - **Copies, finishing INST.** An instance is `(decl, TyId[])`, and its IR is built from the
-  template under the substitution, with no clone. This is `inst`'s end state, where #11060 leaves
-  only R4 open.
+  template under the substitution, with no clone. This is `inst`'s end state, where FNREP's R4 is
+  the only step left open.
 - **Tables, the Swift style.** One body per generic function takes a table per type parameter.
   Every T-dependent step is a call through the table. A per-type copy is the body with a known
   table, folded.
 
-The owner ruled that implementation effort is not a criterion. The criteria are soundness by
+Implementation effort is not a criterion. The criteria are soundness by
 construction, compile time and memory, generated-code speed, and inference quality.
 
 ### What a table must carry in VL
@@ -118,7 +115,8 @@ instance is a substitution, not because of tables.
 
 This is the table model's one real advantage. On a generic-heavy program, copies cost several
 times the fuel and bytes of one shared body (PR body). Inside the copy model, part of that comes
-from sharing a body between instances whose lowerings read equal results. That is not a memo, as
+from sharing a body between instances: two instances share one body only when every read their
+lowerings make returns equal results, with each callee compared after its own sharing is decided. That is not a memo, as
 [`std-body-reuse`](std-body-reuse.md)'s is: it merges two keys. So it changes that page's key
 (from reads keyed by type to reads compared by result), and it is sound only on these conditions:
 
