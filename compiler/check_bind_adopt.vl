@@ -17,12 +17,16 @@ import {
   ObjLit,
   P,
   Param,
+  RetStmt,
   Spread,
   TypeRef,
   callHasTyArgs,
   i32ToStr,
   nodeAt,
+  nodeChildren,
 } from "./ast"
+import { identDeclOf } from "./symbols"
+import { isBlockBody } from "./block_body"
 import {
   IV_CALL,
   builtAtKeyNote,
@@ -30,8 +34,8 @@ import {
   callBindCount,
   callBindIxAt,
   callBindNamesAt,
-  callBindRepDeliveredAt,
   callBindRepDeliveredSet,
+  callBindRepKeyedAt,
   callBindRepKeyedSet,
   callBindRepMixedAt,
   callBindRepMixedSet,
@@ -223,19 +227,23 @@ function cbaAdoptRow(r: i32): boolean {
     && (delivered || cbaRowRepKeys(cx, callBindNamesAt(r), own, tys))
   ) {
     callBindRepKeyedSet(r)
-    // The call is that instance's, so its value is the instance's result.
+    // The call is that instance's, so its value is the instance's result; a delivered row's
+    // binding and its reads hold it as built too.
+    const kt = callKeyedRetTy(cx, nodeTyIxOf(cx))
     if delivered {
       callBindRepDeliveredSet(r)
-      const kt = callKeyedRetTy(cx, nodeTyIxOf(cx))
       if kt >= 0 { cbaStampBuiltReads(cx, kt, []) }
+    } else if kt >= 0 && (tyAt(kt) is TyObj || tyAt(kt) is TyArray) {
+      repStampKeyedCall(cx, kt)
+      builtAtKeyNote(cx, kt)
     }
   }
   cbaAdoptLits(cx, callBindNamesAt(r), tys)
   return true
 }
 
-// Whether call `ix`'s rep types `reps` can key its instance: every callee parameter whose type
-// mentions a type variable the rep row moves from `own` is rep-transparent.
+// Whether call `ix`'s rep types `reps` key its instance: a declared type parameter is bound at the
+// storage row it moves to; a moved hole keys only where every parameter it types is rep-transparent.
 function cbaRowRepKeys(
   ix: i32,
   names: string[],
@@ -255,7 +263,9 @@ function cbaRowRepKeys(
   }
   let q = 0
   while q < names.length && q < own.length && q < reps.length {
-    if !tySame(own[q], reps[q]) {
+    // A hole is typed at its binding and stored at the build (D14426).
+    const hole = names[q].length > 1 && names[q][0] == "?"[0]
+    if hole && !tySame(own[q], reps[q]) {
       let i = 0
       while i < f.fnParams.length {
         const pn: string[] = []
@@ -518,6 +528,42 @@ export function callArgRepTy(ix: i32, i: i32, ty: i32): i32 {
   return if callBindRepMixedAt(r) && cbaArgHoldsHeld(ix, i) { ty } else { rt }
 }
 
+// The types call bind row `r` keys its instance at: its rep row where the row keys there, or is
+// mixed and the callee returns no read of a parameter a literal-held binding is handed to (that
+// binding keeps its own row, so the result does too); else its own types.
+export function callBindKeyTysAt(r: i32): i32[] {
+  if callBindRepKeyedAt(r) { return callBindRepTysAt(r) }
+  if !callBindRepMixedAt(r) { return callBindTysAt(r) }
+  const ix = callBindIxAt(r)
+  if ix < 0 || ix >= P.nodes.length { return callBindTysAt(r) }
+  const cn = nodeAt(ix)
+  const decl = elabCallDeclOf(ix)
+  const f = if decl >= 0 && decl < P.nodes.length { nodeAt(decl) } else { null }
+  if !(cn is Call) || !(f is FuncDecl) { return callBindTysAt(r) }
+  let i = 0
+  while i < cn.callArgs.length && i < f.fnParams.length {
+    if cbaArgHoldsHeld(ix, i)
+      && cbaRetReads(f.fnBody, f.fnParams[i], !isBlockBody(f.fnBody)) {
+      return callBindTysAt(r)
+    }
+    i = i + 1
+  }
+  return callBindRepTysAt(r)
+}
+
+// Whether a value a `return` under `x` hands back (all of `x` where `inRet`) reads parameter `pd`.
+function cbaRetReads(x: i32, pd: i32, inRet: boolean): boolean {
+  if x < 0 || x >= P.nodes.length { return false }
+  const n = nodeAt(x)
+  if n is FuncDecl { return false }
+  if inRet && n is Ident && identDeclOf(x) == pd { return true }
+  const ret = inRet || n is RetStmt
+  for k in nodeChildren(x) {
+    if cbaRetReads(k, pd, ret) { return true }
+  }
+  return false
+}
+
 // Whether argument `i` of call `ix` is a literal holding a held binding at some reach.
 export function cbaArgHoldsHeld(ix: i32, i: i32): boolean {
   const cn = nodeAt(ix)
@@ -546,11 +592,11 @@ export function callRetRepTy(ix: i32, own: i32): i32 {
   return if recRepWidens(own, rt) { rt } else { -1 }
 }
 
-// The result generic call `ix` is built at where its one key is a delivered closure: its result
+// The result generic call `ix` is built at where its bind row keys its instance: its result
 // under the rep row, where that is not the call's own type `own`; else -1.
 export function callKeyedRetTy(ix: i32, own: i32): i32 {
   const r = callBindRowOf(ix)
-  if r < 0 || !callBindRepDeliveredAt(r) { return -1 }
+  if r < 0 || !callBindRepKeyedAt(r) { return -1 }
   const decl = elabCallDeclOf(ix)
   const sig = if decl >= 0 && decl < P.nodes.length { nodeTyIxOf(decl) } else { -1 }
   const f = if sig >= 0 && sig < T.tys.length { tyAt(sig) } else { null }
@@ -1265,6 +1311,7 @@ function cbaRow(
   // One a held binding inside a literal argument binds there marks the row mixed (D15172).
   const heldLN: string[] = []
   const heldLT: i32[] = []
+  const split: string[] = []
   let h = 0
   while h < cn.callArgs.length {
     const ha = cn.callArgs[h]
@@ -1304,7 +1351,15 @@ function cbaRow(
             && !tyMentionsErr(tys0[q])
             && (assignable(tys0[q], dT[j]) || recListRepWidens(tys0[q], dT[j]))
           ) {
-            tys[q] = dT[j]
+            // Two arguments built at different rows leave the binding where it is, mixed.
+            if strListHas(split, dN[j]) {
+            } else if !tySame(tys[q], tys0[q]) && !tySame(tys[q], dT[j]) {
+              tys[q] = tys0[q]
+              split.push(dN[j])
+              mixed[0] = true
+            } else {
+              tys[q] = dT[j]
+            }
             moved = true
             if strListHas(heldLN, dN[j]) { mixed[0] = true }
           }

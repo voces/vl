@@ -87,7 +87,6 @@ import {
   elabHeldSetBind,
   elabHeldSetBindAll,
   elabParamTyVarName,
-  elabRowTys,
   elabTyHoldsFn,
   elabValCallSetSolvedIn,
   fpkArgOfParam,
@@ -460,6 +459,7 @@ import {
 import {
   REC_REBUILT_DEPTH,
   callArgRepTy,
+  callBindKeyTysAt,
   recArgBuiltTyIn,
   recListRepWidens,
   recRebuiltLeafRow,
@@ -990,8 +990,8 @@ function elabStorageRootAt(ix: i32, c: Call) {
 }
 
 // Adds a storage entry to `names`/`tys` for each argument of `call` to `decl`, made inside
-// instance `from`, held at another storage than its readonly list parameter: the callee is
-// instanced there (D17816).
+// instance `from`, held at another storage than its readonly list parameter (D17816), or, where
+// the call's bind row is mixed, than its parameter's type at the key: the callee is instanced there.
 function elabStorageEntries(
   call: i32,
   decl: i32,
@@ -1001,13 +1001,28 @@ function elabStorageEntries(
 ) {
   const cn = if call >= 0 && call < P.nodes.length { nodeAt(call) } else { null }
   if !(cn is Call) { return 0 }
+  const r = callBindRowOf(call)
+  const dn = if decl >= 0 && decl < P.nodes.length { nodeAt(decl) } else { null }
   let ai = 0
   while ai < cn.callArgs.length {
     const nm = "$rep." + i32ToStr(ai)
     const x = parenPeelIx(cn.callArgs[ai])
     const st = elabArgStorageTy(x, from)
     const cov = st >= 0 && elabCovParamTakes(decl, ai, st)
-    const sr = if cov { st } else { unionInstArgMemberOf(decl, ai, x) }
+    const sr0 = if cov { st } else { unionInstArgMemberOf(decl, ai, x) }
+    // A mixed row's argument held at another row than its parameter's type at the key.
+    let sr = sr0
+    const pn = if sr < 0 && dn is FuncDecl && ai < dn.fnParams.length { nodeAt(dn.fnParams[ai]) } else { null }
+    if r >= 0 && callBindRepMixedAt(r) && pn is Param && pn.parType >= 0 {
+      const pt = nodeTyIxOf(pn.parType)
+      const at = callArgRepTy(
+        call,
+        ai,
+        substTyDeep(pt, callBindNamesAt(r), callBindTysAt(r)),
+      )
+      const kt = substTyDeep(pt, callBindNamesAt(r), callBindKeyTysAt(r))
+      if at >= 0 && elabTyClosed(at) && !tySameSealed(at, kt) { sr = at }
+    }
     if sr >= 0 && !strListHas(names, nm) {
       names.push(nm)
       tys.push(sr)
@@ -2112,11 +2127,15 @@ export function elabCanon(
   substDerivedDrop(names, tys)
   // A type parameter the call leaves unbound takes the type of the parameter a binding annotated
   // with it is seeded from (D6760), else defaults as the instance it emits as (D4551).
+  // An open one the call binds `never` (T9.6) takes the default too, since no read can tell.
   for tp in elabTpDefaults[decl] ?? [] {
-    if !strListHas(names, tp) {
+    const at = strListIndexOf(names, tp)
+    if at < 0 {
       const st = elabTpSeedTy(decl, tp, names, tys)
       names.push(tp)
       tys.push(if st >= 0 { st } else { elabTpDefaultTy })
+    } else if tys[at] == TY_NEVER {
+      tys[at] = elabTpDefaultTy
     }
   }
   // A string literal bound where the signature names a literal lowers as the `string` the
@@ -10465,7 +10484,7 @@ export function elabRun() {
     // A maker call's lambda an argument hands on is keyed before the row binds (an argument's own
     // call row precedes the row of the call it is handed to).
     instMakerKeyHook(ix, -1)
-    const tys = elabSetArgBind(ix, callBindNamesAt(r), elabRowTys(r), -1)
+    const tys = elabSetArgBind(ix, callBindNamesAt(r), callBindKeyTysAt(r), -1)
     elabSetCallRows(ix, callBindNamesAt(r), tys, -1, -1)
     if elabRowClosedOrSet(tys) {
       const d = elabCallDeclOf(ix)
@@ -10473,6 +10492,7 @@ export function elabRun() {
       const rt: i32[] = []
       elabRowComplete(ix, d, callBindNamesAt(r), tys, rn, rt)
       elabRowEntries(ix, d, rn, rt)
+      elabStorageEntries(ix, d, rn, rt, -1)
       openArgEntries(ix, d, rn, rt, [], [])
       instCalledEntriesHook(-1, ix, d, rn, rt)
       if elabRowByArms(ix, d) {

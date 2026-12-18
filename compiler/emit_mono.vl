@@ -21,9 +21,7 @@ import {
   instKeyBindTy,
   instKeyClosedBinds,
   instKeyFnBindingWhy,
-  instKeyHasUnboundTp,
   instKeyParamTy,
-  instRecordRowOr,
 } from "./inst_key_bind"
 import { instIsPatAt, instIsTestAt } from "./inst_is"
 import { instSigDemands } from "./inst_sig_demand"
@@ -20681,50 +20679,6 @@ function monoInstantiateCall(origFe: i32, callIx: i32, ctx: i32) {
   return r
 }
 
-// The storage row argument `a` is built at in caller `ctx` where it differs from `at` (its checker
-// type when -1), both a record or a list of records; -1 else (D17641).
-function monoArgOtherRow(a: i32, ctx: i32, at: i32): i32 {
-  const sa = monoArgSrcOf(a)
-  if sa < 0 { return -1 }
-  const br = instRecordRowOr(adoptedTyAt(sa, elabKeyAt(ctx)))
-  const t = instRecordRowOr(if at >= 0 { at } else { nodeTyIxOf(sa) })
-  return if br >= 0 && t >= 0 && !tySameSealed(br, t) { br } else { -1 }
-}
-
-// Whether argument `a` of a call in `ctx` is held at a record row, or a list of one, other than `t`:
-// the row its pin reads, the storage the check or the call's rep row holds it at, or its caller's.
-function monoArgRowDiffers(
-  a: i32,
-  ctx: i32,
-  t: i32,
-  tpl: i32,
-  pos: i32,
-): boolean {
-  if instRecordRowOr(t) < 0 { return false }
-  for r in [
-    monoArgPinTyAt(a, ctx),
-    recArgRepOf(monoArgSrcOf(a)),
-    if pos >= 0 { callArgRepTy(tpl, pos, t) } else { -1 },
-  ] {
-    const rr = instRecordRowOr(r)
-    if rr >= 0 && !tySameSealed(rr, t) { return true }
-  }
-  return monoArgOtherRow(a, ctx, t) >= 0
-}
-
-// Whether an annotated parameter of `params` is handed an argument built at another row.
-function monoAnyArgOtherRow(params: i32[], args: i32[], ctx: i32): boolean {
-  let i = 0
-  while i < args.length && i < params.length {
-    const p = nodeAt(params[i])
-    if p is Param && p.parType >= 0 && monoArgOtherRow(args[i], ctx, -1) >= 0 {
-      return true
-    }
-    i = i + 1
-  }
-  return false
-}
-
 // Why the key leaves call `c`'s pins to the ladder until FNREP decides a function value's
 // representation, "" where it does not: the call has no key or its key no entry (a call through a
 // value), a type parameter binds or stays open at a function type, or a function-typed parameter
@@ -20820,25 +20774,42 @@ function monoKeyPins(
   if kb.length != fn.fnTyParams.length {
     return monoKeyInvariant(callIx, fn, "binding")
   }
-  for t in kb {
-    if monoPinSpellOf(t) == "" {
-      return monoKeyLadder(callIx, fn, "unspelled binding", true)
-    }
+  // A binding spells as a pin does. `never` (T9.6) resolves in a result position alone, so the
+  // annotations spell the default where it binds, whose rep its slots take (D15530).
+  const kbSp: string[] = []
+  const kbV: string[] = []
+  let j0 = 0
+  while j0 < kb.length {
+    const t = kb[j0]
+    const sp = monoPinSpellOf(t)
+    const sp1 = if sp != "" { sp } else { monoPinNominalSpelling(t) }
+    const sp2 = if sp1 != "" { sp1 } else if t == TY_NEVER { "never" } else if t == TY_VOID { "void" } else { "" }
+    if sp2 == "" { return monoKeyLadder(callIx, fn, "unspelled binding", true) }
+    kbSp.push(sp2)
+    kbV.push(
+      if t == TY_NEVER { monoPinAnnSpelling(elabUnboundTpTy(-1, -1, fn.fnTyParams[j0])) } else { sp2 },
+    )
+    j0 = j0 + 1
   }
-  if instKeyHasUnboundTp(fn, params) {
-    return monoKeyLadder(callIx, fn, "unbound default", true)
-  }
+  // A parameter's type names a redeclared type parameter by its rows' renamed alias;
+  // a slot only `never` fills takes its rep.
+  const sTps: string[] = []
+  const sKb: i32[] = []
+  for tp in fn.fnTyParams { sTps.push(tp) }
+  for t in kb { sKb.push(t) }
+  monoShAliasBind(origFe, sTps, sKb)
+  const rTps: string[] = []
+  const rKb: i32[] = []
+  for tp in fn.fnTyParams { rTps.push(tp) }
+  for t in monoPinOwnTvAtRep(fn.fnTyParams, kbV, kb) { rKb.push(t) }
+  monoShAliasBind(origFe, rTps, rKb)
   const own: i32[] = []
   let i = 0
   while i < params.length {
     const pos = if i < args.length { instKeyArgPos(c.callArgs, args[i]) } else { -1 }
     const p = nodeAt(params[i])
-    const t = if p is Param && p.parType >= 0 { instKeyParamTy(k, elabKeyAt(ctx), params[i], pos, fn.fnTyParams, kb) } else { -2 }
-    if t >= 0
-      && i < args.length
-      && monoArgRowDiffers(args[i], ctx, t, monoCallTplOf(callIx), pos) {
-      return monoKeyLadder(callIx, fn, "storage row", true)
-    }
+    const t0 = if p is Param && p.parType >= 0 { instKeyParamTy(k, elabKeyAt(ctx), params[i], pos, sTps, sKb) } else { -2 }
+    const t = if t0 >= 0 && monoPinSpellOf(t0) == "" && monoPinNominalSpelling(t0) == "" { instKeyParamTy(k, elabKeyAt(ctx), params[i], pos, rTps, rKb) } else { t0 }
     if t == -1 { return monoKeyInvariant(callIx, fn, "parameter") }
     // As the ladder's pin: the naming rule where it spells, else the substituted spelling.
     if t >= 0 && monoPinSpellOf(t) == "" && monoPinNominalSpelling(t) == "" {
@@ -20847,11 +20818,21 @@ function monoKeyPins(
     own.push(t)
     i = i + 1
   }
+  // The key names the instance: a type parameter no parameter mentions keys it by its binding.
+  monoExplicitBN = []
+  monoExplicitBT = []
+  monoKeyExtra = ""
+  monoKeyExtraN = []
+  monoKeyExtraT = []
+  monoKeyExtraS = []
   let j = 0
   while j < fn.fnTyParams.length {
     tvN.push(fn.fnTyParams[j])
-    tvV.push(monoPinSpellOf(kb[j]))
+    tvV.push(kbV[j])
     tvT.push(kb[j])
+    if !elabParamsMention(params, [fn.fnTyParams[j]]) {
+      monoKeyExtraAdd(fn.fnTyParams[j], kb[j], kbSp[j])
+    }
     j = j + 1
   }
   i = 0
@@ -20943,9 +20924,7 @@ function monoInstantiateCallIn(origFe: i32, callIx: i32, ctx: i32) {
       if keyed == 2 { return 0 }
       // A call's explicit type arguments name its instance; on the ladder they bind first, so
       // every later binding reads them, and a keyed call takes its bindings from the key alone.
-      if keyed == 1 {
-        monoBindExplicitTyArgs(callIx, fn.fnTyParams, fn.fnParams, [], [], [])
-      } else {
+      if keyed == 0 {
         monoBindExplicitTyArgs(
           callIx,
           fn.fnTyParams,
@@ -20956,36 +20935,8 @@ function monoInstantiateCallIn(origFe: i32, callIx: i32, ctx: i32) {
         )
         monoPreBindNumJoin(callIx, fn.fnTyParams, tvN, tvV, tvT)
       }
-      // A keyed call with an argument built at another row returns at the instance's row, as below.
-      let repArg = keyed == 1 && monoAnyArgOtherRow(params, args, ctx)
       if keyed == 0 {
         const declTys = monoDeclParamTys(origFe, params.length)
-        // An argument built at another rep than its checker type binds the type parameters its
-        // parameter names at that rep, the storage the instance takes (D17641).
-        let ai = 0
-        while ai < args.length && ai < params.length {
-          const pp = nodeAt(params[ai])
-          const br = monoArgOtherRow(args[ai], ctx, -1)
-          if pp is Param && pp.parType >= 0 && br >= 0 {
-            const bn: string[] = []
-            const bt: i32[] = []
-            bindGenWalk(nodeTyIxOf(pp.parType), br, bn, bt)
-            let k = 0
-            while k < bn.length && k < bt.length {
-              const free = strListHas(fn.fnTyParams, bn[k])
-                && !strListHas(tvN, bn[k])
-              const sp = if free && !tyHasTyVar(bt[k]) { monoPinNominalSpelling(bt[k]) } else { "" }
-              if sp != "" {
-                tvN.push(bn[k])
-                tvV.push(sp)
-                monoTvTyLast(tvN, tvT, bt[k])
-                repArg = true
-              }
-              k = k + 1
-            }
-          }
-          ai = ai + 1
-        }
         if monoCallGenFnToTyParamArrow(params, args, fn.fnTyParams, ctx) {
           monoPreBindNonArrowArgs(
             origFe,
@@ -21166,11 +21117,6 @@ function monoInstantiateCallIn(origFe: i32, callIx: i32, ctx: i32) {
       )
       monoBakeSpecK = specKWas
       const specFe = if monoKeys.length > specKeys0 { monoInstFe[specKeys0] } else { monoLastInstFe }
-      // That instance returns at the built rep, and a reader of the call takes its result rather
-      // than the checker's (D17641).
-      const ifn = if repArg && monoLastInstFe >= 0 && monoLastInstFe < fnStmts.length { nodeAt(fnStmts[monoLastInstFe]) } else { null }
-      const irt = if ifn is FuncDecl && ifn.fnRet >= 0 { nodeTyIxOf(ifn.fnRet) } else { -1 }
-      if irt >= 0 && !tyHasTyVar(irt) { nodeTyRecord(callIx, irt) }
       elabSpecMonoSlot(specAt, specFe)
       return made
     }

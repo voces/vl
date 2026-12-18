@@ -262,6 +262,15 @@ define an instance.
   beside it is the reader's fact, read through the test the ladder shares (`monoArgPinTyAt`): it
   decides the pin's kind and binds no type parameter. A call handed an argument built at another
   record row returns at the instance's row.
+- **A call's bind row binds a moved variable once.** Where an argument is built at another record
+  row than its own type, the checker moves the variable it binds there. A declared type parameter
+  binds at that row, so the instance is keyed at it; a hole stays at its binding, its argument
+  stored at the build, unless every parameter it types only hands its value on. The row
+  is mixed where two arguments are built at different rows for one variable, which the key binds
+  at its binding, or where a literal holds a binding at its own type, which the key binds
+  at the row unless a `return` reads that literal's parameter
+  (`compiler/check_bind_adopt.vl:callBindKeyTysAt`). Each argument of a mixed row held at another
+  row than its parameter's type at the key is a `$rep.<i>` storage entry at that row.
 - **Liveness is each test's verdict at the key.** A test's verdict at key `k` is whether it never
   holds, always holds, or may hold there: a type test's arm the discharge recorded at the key, else
   an `is` test's rule over its operand and pattern at the key
@@ -537,6 +546,10 @@ its callee pruned, so a disagreement is a loud internal error, not a silent one.
     (`instDeliveryToHoleNote`, `compiler/check_calls.vl:checkCallNodeGo`).
   - `compiler/check_calls.vl:settleHeldPins`: a call that holds a per-binding list for its type
     parameter binds that parameter to the list's slot variable, which each key answers.
+  - `compiler/check_bind_adopt.vl:callBindAdoptReps`: the one decision of each generic call's
+    bind row, keyed, delivered or mixed (the rule under "A declared generic's call is pinned at
+    its key"); `callBindKeyTysAt` is the bindings the elaboration keys the call's instance at,
+    and `compiler/emit_elab.vl:elabStorageEntries` its `$rep.<i>` entries.
   - `compiler/inst_frame_keys.vl:instFrameCheck`: the one writer of an instance's call rows
     (`elabCallIx`, `elabCbD`): its body's calls checked at the key, reads answered by key except
     a function-holding binding its units declare, which their check binds.
@@ -1587,17 +1600,15 @@ template's type is not every instance's (legacy below), beside its co-producer
   (`compiler/emit_mono.vl:monoInstantiateCallIn`), the elaboration's key overriding a binding of
   another representation (`compiler/inst_key_bind.vl:instKeyBindTy`). For a declared generic's
   call the ladder has one entry, `monoKeyLadder`, and a keyed call runs none of it; a call's
-  explicit type arguments still name its instance there (`monoBindExplicitTyArgs`), until INST I2
-  S4b names it from the key's bindings. The entry is
+  explicit type arguments still name its instance there (`monoBindExplicitTyArgs`), until the
+  ladder goes. The entry is
   reached for two reasons only: a function value whose representation FNREP has
   not decided (`instKeyFnUndecided`: no key or no entry, a type parameter bound or open at a
   function type, a declared generic's function value at a function-typed parameter), removed by
-  INST I2 S5 once FNREP decides it; and three bins the key does not yet answer, each refused under
-  the `nokeypin` test fault (an argument built at another record row than the key's parameter, or
-  whose record row names an encloser's type parameter, which the bin compares at the template, a
-  type parameter no parameter names and no default binds, a binding with no nominal spelling),
-  removed by INST I2 S4b. Each of S4b and S5 returns the legacy emit ratchets (`legacy-emit-lines`,
-  `frozen-fns:emit_mono.vl`) to or below S4's base. A call the key neither pins nor sends there fails as a compiler
+  INST I2 S5 once FNREP decides it; and one bin the key does not yet answer, refused under the
+  `nokeypin` test fault: a binding with no nominal spelling (`never` and `void` spell as
+  themselves). S5 returns the legacy emit ratchets (`legacy-emit-lines`,
+  `frozen-fns:emit_mono.vl`) to or below S4b's base. A call the key neither pins nor sends there fails as a compiler
   invariant (`monoKeyInvariant`).
 - Legacy: a function value whose read at its instance names no slot keeps mono's clone
   (`compiler/inst_ty.vl:instHeaderValueSlot` answers -1, `compiler/ir_build.vl:cloValueFeOf`
