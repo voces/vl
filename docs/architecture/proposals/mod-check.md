@@ -138,7 +138,7 @@ Guest fuel for `vl check`, with the compile cache off. Step 0's instrument re-re
      kept, then checks the rest over it.
    - This is the behaviour change from today's merged, lazy check, so it waits for the ruling that
      M7.1 opens (L2 S6). Gate: the corpus and regress, read as any check-order change is.
-2. **In memory, one closure.**
+2. **One closure, in memory and on file.** The unit is the closure (coordinator ruling, 2026-12-18).
    - On an instance that checks several programs (`--batch`, the LSP), the first check of a closure
      snapshots every compile-lifetime record. A later program with the same key restores a copy and
      checks only its own modules.
@@ -147,22 +147,22 @@ Guest fuel for `vl check`, with the compile cache off. Step 0's instrument re-re
      restore `x = copy(snapshot)`. Each record step 0 finds outside the registry joins it first.
    - Win: the batch row toward one closure check plus 150 entry checks. Ceiling: `checkProgram` and
      `elabPrepare`. This is a target, not a measurement.
-3. **In memory, per module.** It needs phase-products steps 3, 5 and 6 (`CheckRun`, a frozen
-   `Parsed`, `SymId`s) and lane H's session interner. `Checked(m)` lives in its `ModSlot`, any set
-   composes from the modules it holds, and the closure snapshot is deleted.
-4. **The file cache.** `Checked(m)` and `std-syntax-cache`'s `Parsed` are stored under the key, and a
-   fresh instance loads them. This is the step that serves separate runs. The seed keeps its GC objects
-   in a wasmtime GC heap, so a host-side memory snapshot cannot stand in for a codec.
+   - The file cache over that snapshot comes in the same step, because each CLI run and each pooled
+     test file is a fresh instance (the test-isolation ruling), and separate runs are most of the
+     cost (coordinator ruling, 2026-12-18). A codec writes the snapshot under the key; a fresh
+     instance loads it, and a key miss or a load that fails to decode runs the uncached path. A
+     corrupt cache file is a test row. The seed keeps its GC objects in a wasmtime GC heap, so a
+     host-side memory snapshot cannot stand in for the codec.
+3. **Per module.** It needs phase-products steps 3, 5 and 6 (`CheckRun`, a frozen `Parsed`,
+   `SymId`s) and lane H's session interner. `Checked(m)` lives in its `ModSlot`, in memory and in
+   the file cache next to `std-syntax-cache`'s `Parsed`; any set composes from the modules it holds,
+   and the closure snapshot is deleted.
 
 ## Open questions
 
-1. Confirm that Q1 (B) of the incremental design, record adoption across modules, is retired at L2
-   S6. Ruling D of the export-freeze census and spec M7.1 both came after it.
-2. Step 2's unit: a closure snapshot as soon as the record list exists (recommended: nothing has to
-   relocate), or wait for step 3's per-module `ModSlot`?
-3. Step 2 serves only `std:` closures. Their diagnostics are empty, and their source changes only
+1. Step 1's behaviour change: may the `std:*` closure be checked as its own program before L2 S6,
+   as M7.1 built for std exports only? Exports are frozen at the module boundary (owner,
+   2026-11-15), which reversed the incremental design's Q1 (B); step 0 counts the programs it changes.
+2. Step 2 serves only `std:` closures. Their diagnostics are empty, and their source changes only
    with the seed or `$VL_STD`. For a served user dependency, is every body's error reported, or only
    those the importer reads (diagnostics.md D4.2, D4.7)? This waits for step 3.
-4. Under the test-isolation ruling each test file is a fresh instance. So only step 4 serves the
-   separate-run CI row that motivates this page, and steps 2 and 3 serve `--batch` and the LSP.
-   Should step 4 come first, behind step 1, with its codec over the closure snapshot?
