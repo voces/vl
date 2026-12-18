@@ -285,6 +285,13 @@ function globalInitPrePass(lets: i32[]) {
 // The program root: pass 0 registers `type` declarations (structs, then unions over
 // them), pass 1 hoists function signatures (call-before-decl + mutual recursion),
 // pass 2 checks every top-level statement.
+// Once per pass, before the first root: the tables each root's check adds to.
+export function progRootsBegin() {
+  cFillDoneAtSet([])
+  modClashNamesSet(Map())
+  modLetNames = Map()
+}
+
 export function checkProgramNode(n: Program) {
   const stmts = n.progStmts
   // Pass 0: registers top-level struct `type` declarations before anything else, so a struct
@@ -296,7 +303,6 @@ export function checkProgramNode(n: Program) {
   // order rather than source order — `fillTypeDeclAt` re-enters from `declaredTyOfName`
   // whenever a body names a declaration the walk has not reached, so a forward reference
   // resolves against the filled shape regardless of which declaration came first.
-  cFillDoneAtSet([])
   cFillActiveSet(true)
   // A pure string-literal union alias fills ahead of the driver, because the reference to it
   // is by member set, not by name (D1151): an inline `{ k: "a" | "b" }` reaches for the alias
@@ -347,7 +353,6 @@ export function checkProgramNode(n: Program) {
   // Initialization order still matters for straight-line top-level code — each global joins
   // the definite-assignment dead-zone here — but a function body runs at call time, so a deferred read from inside one is correctly not flagged.
   lbiScanModLits(stmts)
-  modClashNamesSet(Map())
   const phLets = progHoistValues(stmts)
   fnSettleLiveSet(true)
   globalInitPrePass(phLets)
@@ -370,7 +375,6 @@ export function checkProgramNode(n: Program) {
   // statement reaches them.
   const onCycle: {[i32]: boolean} = Map()
   for f in cycFns { onCycle[f] = true }
-  modLetNames = Map()
   // The statement index of each module binding later code decides the element of: an
   // un-annotated empty list, `Map()` or `Set()`, by name.
   const modBindAt: {[string]: i32} = Map()
@@ -419,6 +423,9 @@ export function checkProgramNode(n: Program) {
     if k >= 0 {
       done[k] = false
       progCheckCalleeFirst(stmts, k, stmtAt, onCycle, done, false)
+    } else {
+      // A std closure body the rest's run demands: checked alone, in the closure's settled context.
+      progCheckCalleeFirst([dr], 0, stmtAt, onCycle, [false], false)
     }
     dr = lazyDrainNext()
   }
