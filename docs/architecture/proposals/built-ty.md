@@ -20,6 +20,13 @@ Two writers disagreeing on the type a value was built at, so a delivery converts
   lowering needs the type to know the value is a null; a null's type and rep differ by design.
   A call whose callee hands back only list literals is built where it is delivered
   (`compiler/check_fit_rules.vl:callBuildsRetLits`, from `ctxTyStamp`), and so are those literals.
+- **List copy:** a list delivered into a list of another element is recorded at its node by the
+  template's check (`compiler/check_fit_rules.vl:copyAtLeaf`, `listCopyTyIx`) with the place type.
+  A source whose type is open records every `readonly` place, the one list type that admits
+  another element (a mutable list admits only its exact element, so it never needs a copy); each
+  instance reads the place under its key (`compiler/emit_plan_coerce.vl:listCopyArmAt`) and, where
+  its built list stores the place's element, owes nothing
+  (`compiler/wasmEmit.vl:listCopyOwesNothing`).
 - **Comparison operands:** `==` and `!=` are a symmetric delivery position; a fresh-literal operand
   adopts the other operand's type, so both reach the compare at one rep.
 - **Readers:** the rep producer (`compiler/emit_rep.vl:repOfTy`), every IR delivery through

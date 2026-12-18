@@ -18,6 +18,7 @@ with status `planned`, saying what it would replace in "How it would be built", 
 | [`op-admission`](op-admission.md) | an operation is admitted by one structural relation over the type |
 | [`place-sig`](place-sig.md) | each class of function-holding places, per instance, has one member set decided at check |
 | [`views`](views.md) | a value stored at one row and read at another goes through a view, never a copy |
+| [`deferred-read`](deferred-read.md) | a read that depends on a later fact is recorded with its assumption and judged again when the deciding scope closes |
 | [`place-solve`](place-solve.md) | every un-annotated place is solved from all its writes before any reader |
 | [`reach-writes`](reach-writes.md) | a read of a re-pointed binding sees only the writes that reach it |
 | [`value-join`](value-join.md) | one covariant join for `??`, `if` and `match`; one rule for a literal against a union |
@@ -31,6 +32,7 @@ with status `planned`, saying what it would replace in "How it would be built", 
 | [`scope`](scope.md) | every name use resolves to one binding from the scope chain, the ambient names outermost |
 | [`std-body-reuse`](std-body-reuse.md) | a function body is lowered once per (function, instance key, compiler version); a later compile reaching the same triple reads the stored lowering |
 | [`std-syntax-cache`](std-syntax-cache.md) | a module's parse is kept across compiles, keyed by its source, flags and the compiler, ahead of step 7's read log |
+| [`mod-check`](mod-check.md) | a module's check is a function of its source and what it reads from its imports; a compile reads a kept check under the same key instead of checking the module again |
 | [`phase-life`](phase-life.md) | every compiler table is released at the entry of the phase after its last reading phase; a read after release traps |
 | [`kind-columns`](kind-columns.md) | a side table written for one node kind is indexed by that kind's branded ordinal, minted only by its producer; a bare node ix is a compile error |
 | [`recv-lookup`](recv-lookup.md) | a method call and an operator use find their declaration by one lookup |

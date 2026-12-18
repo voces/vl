@@ -354,7 +354,6 @@ import {
   cexShownFrom,
   dstIntWidth,
   intLitIsNegated,
-  intLitLexemeOf,
   litTreeOps,
   numLitDstTy,
   numLitOwnTy,
@@ -609,6 +608,7 @@ import {
   tyValOf,
   tyVarOwnerOf,
   tyWideUnionMinted,
+  unionFnMembers,
 } from "./check_types"
 import { demangleName } from "./check_suggest"
 import { placeElemTy, tpBoundOfName } from "./check_tp_bound"
@@ -1544,15 +1544,13 @@ function radixLitAdoptTails(src: i32, dstTy: i32) {
   const spine: i32[] = []
   const leaves: i32[] = []
   valueTailSplit(ix, spine, leaves)
-  // At a union that reads a radix pattern at 64 bits each literal tail, negated or not, is read at
+  // At a union that reads a radix pattern at 64 bits each literal tail, a tree's too, is read at
   // its member, as the destination takes it alone (T2.3, T3.1, T3.6).
   if unionPlace(dstTy) && radixCtxWidth(dstTy) == 64 {
     let rw = 0
     for lf in leaves {
-      if intLitLexemeOf(lf) != "" {
-        const lc = radixLitAdoptDst(lf, dstTy)
-        if lc > rw { rw = lc }
-      }
+      const lc = radixLitAdoptDst(lf, dstTy)
+      if lc > rw { rw = lc }
     }
     // An inner join of pinned leaves is typed at their width, as the integer path types it.
     if rw == 1 {
@@ -1588,7 +1586,12 @@ function radixLitAdoptTails(src: i32, dstTy: i32) {
       if litTreeAdoptDst(leaves[ti], dstTy) >= 0 { treeLeaf = true }
       ti = ti + 1
     }
-    if all32 && (treeLeaf || radixLeafAmong(leaves)) { reTy = nonNullTy(dstTy) }
+    // A tree folded at the float is that float's literal, so a 64-bit join of literal tails is
+    // re-typed with it.
+    const litJoin = all32 || treeLeaf && litLeavesOnly(leaves)
+    if litJoin && (treeLeaf || radixLeafAmong(leaves)) {
+      reTy = nonNullTy(dstTy)
+    }
   } else {
     let i = 0
     while i < leaves.length {
@@ -1607,6 +1610,14 @@ function radixLitAdoptTails(src: i32, dstTy: i32) {
     tailParensSync(src)
   }
   return rc
+}
+
+// Whether every tail among `leaves` is an integer literal or an operator tree over them.
+function litLeavesOnly(leaves: i32[]): boolean {
+  for lf in leaves {
+    if litTreeOps(lf) < 0 { return false }
+  }
+  return true
 }
 
 // Whether a tail among `leaves` is a value of a 32-bit integer type, not an integer literal, an
@@ -10670,8 +10681,13 @@ function copyAtLeaf(
       const arm = nonNulTyOf(listArmAt(st, dst))
       const stn = if st >= 0 && st < T.tys.length { nonNulTyOf(st) } else { -1 }
       const stOpen = stn >= 0 && stn < T.tys.length && tyAt(stn) is TyVar
-      // Over several list arms an open source records the union; each instance takes its arm.
-      const openArm = stOpen && (arm != dst || unionListArms(dst) > 1)
+      // An open source records a readonly list destination, the one list of another
+      // element it may be viewed as, or over several list arms the union; each instance takes its
+      // arm, and owes no copy where its list stores the arm's element.
+      const armTy = if arm >= 0 && arm < T.tys.length { tyAt(arm) } else { null }
+      const armList = armTy is TyArray && armTy.aRead == 1
+      const openArm = stOpen
+        && (armList || arm != dst || unionListArms(dst) > 1)
       if coerceRecordOpen() && (openArm || listTysElemDiffer(st, arm)) {
         sparseSet(listCopyTyIx, lf, arm)
       }
@@ -13818,7 +13834,7 @@ function fnMemberIsAnswer(d: i32, t: i32): i32 {
   if tt is TyFunc { return if assignable(own, t) { 1 } else { 0 } }
   if !(tt is TyUnion) { return -1 }
   for m in tt.uMembers {
-    if m < 0 || !(tyAt(m) is TyFunc) { return -1 }
+    if m < 0 || !(tyAt(m) is TyFunc || tyAt(m) is TyUnion) { return -1 }
   }
   return if fnArmsFitting(t, own).length > 0 { 1 } else { 0 }
 }
@@ -13843,10 +13859,8 @@ export function fnArmFitOf(t: i32, src: i32): i32 {
 // The function arms of union `t` a value of type `src` is assignable to, in member order.
 function fnArmsFitting(t: i32, src: i32): i32[] {
   const out: i32[] = []
-  const d = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
-  if !(d is TyUnion) { return out }
-  for m in d.uMembers {
-    if m >= 0 && tyAt(m) is TyFunc && assignable(src, m) { out.push(m) }
+  for m in unionFnMembers(t) {
+    if assignable(src, m) { out.push(m) }
   }
   return out
 }
@@ -13918,11 +13932,8 @@ function lamArmsTaking(t: i32, lam: FuncDecl): i32[] {
 // `ps` entry takes and whose result a typed `rt` fits (-1 entries are open), in member order.
 export function fnArmsTaking(t0: i32, ps: i32[], rt: i32): i32[] {
   const out: i32[] = []
-  const t = nonNullTy(t0)
-  const d = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
-  if !(d is TyUnion) { return out }
-  for m in d.uMembers {
-    const mf = if m >= 0 { tyAt(m) } else { null }
+  for m in unionFnMembers(nonNullTy(t0)) {
+    const mf = tyAt(m)
     if mf is TyFunc && mf.fnParamTypes.length == ps.length {
       let takes = true
       let i = 0
@@ -13944,13 +13955,6 @@ export function fnArmsTaking(t0: i32, ps: i32[], rt: i32): i32[] {
 function fnArmOf(t: i32): i32 {
   const d = tyAt(t)
   if d is TyFunc { return t }
-  if !(d is TyUnion) { return -1 }
-  let found = -1
-  for m in d.uMembers {
-    if m >= 0 && tyAt(m) is TyFunc {
-      if found >= 0 { return -1 }
-      found = m
-    }
-  }
-  return found
+  const ms = unionFnMembers(t)
+  return if ms.length == 1 { ms[0] } else { -1 }
 }

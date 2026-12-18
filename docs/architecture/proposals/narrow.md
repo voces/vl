@@ -113,8 +113,13 @@ lands the value on another.
   one. The join answers what holds after the loop only. What the loop-top reads see on the next
   iteration is a retire decision made before the body is walked, and it stays with
   `crLoopPreRetire` and `crLeavingWriteIn` (with their null-binding block and nested-loop position
-  arms) as a co-producer, to be merged into the one join. A `break` or `continue` path is not yet a path of the exit join, nor is a labelled
-  block a `break` leaves early; they reach a sound type through the break walk today. Places are
+  arms) as a co-producer, to be merged into the one join. A `break` or `continue` is a path of the exit join: at the jump,
+  `loopExitJump` reads the type each bare name the body has written holds there (`placeNameTy`, the
+  narrowing in force on that path, so sibling arms' rows do not count), and `loopRegionClose` adds
+  those as a path beside the body's. Legacy, each to be replaced by the arm's own `armPathEnd` rows:
+  the jump's rows are synthesized from that name snapshot and cover bare names only, so a path place
+  (`o.f`) reaches a sound type through the break walk; a labelled block a `break` leaves early is
+  not a path of any join. Places are
   named by `compiler/check_place_ids.vl:placeOf` alone. Facts are rows of one store
   (`compiler/check_narrow_flow.vl:applyNarrows`).
 - **Dead region:** past a join that leaves a place `never`, the rest of the enclosing block is a

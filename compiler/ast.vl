@@ -34,9 +34,9 @@ export type NullLit = { nullKw: string, pos: i32 }         // null
 export type Ident = { identName: string, pos: i32 }        // x
 export type Unary = { unOp: string, unArg: i32, pos: i32 } // !x  -x
 // `binCompound` is the surface compound-assignment operator (`+`, `%`, `>>>`, ...) for an
-// `a op= b` that desugars to `a = a op b`, else "". `binTpl` is 1 on the root `+` of the
-// concatenation a backtick template desugared to, its span covering the whole template.
-// Both are faithful-surface markers the printer reads; typecheck and emit ignore them.
+// `a op= b` lowered to `a = a op b`, else "". `binTpl` is 1 on the root `+` of the
+// concatenation a template lowered to, its span covering the whole template. The printer
+// reads the written shape instead (`Syn`); check and emit read these markers.
 export type BinExpr = {
   binOp: string,
   binLeft: i32,
@@ -239,8 +239,8 @@ export type UnionDecl = {
   pos: i32,
   udNew: i32,
 } // type N = A | B
-// `isNeg` is 1 for a surface `x !is T` (desugared to `!(x is T)`); the printer reads it, and the
-// wrapping `Unary "!"` carries the negation. `isFit` is -1, or the content check the checker
+// `isNeg` is 1 for a surface `x !is T` (lowered to `!(x is T)`, `NegIs`); the wrapping
+// `Unary "!"` carries the negation. `isFit` is -1, or the content check the checker
 // minted for a map tested against a narrower map (D2701): a value block whose first statement
 // binds `isObj`, so it is the node's one child.
 export type IsExpr = {
@@ -257,6 +257,38 @@ export type IsExpr = {
 // `wrap` (`x as% T`) has none, so one node carries all four.
 export type AsMode = "prop" | "null" | "trap" | "wrap"
 export type AsExpr = { asObj: i32, asTy: string, asMode: AsMode, pos: i32 } // x as T
+
+// A construct in its written shape. `Parsed` holds it in `synRecs`, beside the arena; its slot
+// holds a placeholder until `lowerSyntax` writes the lowered record there (`lower.md`).
+export type CompoundAssign = {
+  caOp: string,
+  caTarget: i32,
+  caValue: i32,
+  pos: i32,
+} // a op= b
+export type PreIncr = { preOp: string, preTarget: i32, pos: i32 } // ++a, --a
+export type PostIncr = { postOp: string, postTarget: i32, pos: i32 } // a++, a--
+// A template with holes: op `i` is a text part (`tplArgs[i] < 0`, lexeme `tplLex[i]`) or a
+// hole's render call; `tplOps[i]` is its slot and `tplRender[i]` its renderer `Ident`'s (or -1).
+export type TemplateLit = {
+  tplOps: i32[],
+  tplRender: i32[],
+  tplLex: string[],
+  tplArgs: i32[],
+  pos: i32,
+}
+// `x !is T`: `niIs` is the slot its guard fills, `niTy` the check type's name.
+export type NegIs = { niObj: i32, niIs: i32, niTy: string, pos: i32 }
+export type IdentEq = { ieOp: string, ieLeft: i32, ieRight: i32, pos: i32 } // a === b, a !== b
+// A match arm's type pattern `T`, written without its scrutinee `tpScrut`.
+export type TypePat = { tpScrut: i32, tpTy: string, pos: i32 }
+export type Syn = CompoundAssign
+  | PreIncr
+  | PostIncr
+  | TemplateLit
+  | NegIs
+  | IdentEq
+  | TypePat
 
 // The unified node type. Declared after its members, since a union alias cannot
 // forward-reference. Discriminated with `is`.
@@ -592,6 +624,146 @@ export function arenaSetNode(ix: i32, n: Node) {
 // field per variant, so no node struct changes. Consumers must bounds-check: a harness
 // that resets `P.nodes` and not this leaves it misaligned, and out of range is "no span".
 export let nodeToks: i32[] = []
+
+// `Parsed`'s faithful records and the slot each one's placeholder sits in (`lower.md`).
+export let synRecs: Syn[] = []
+export let synSlots: i32[] = []
+
+// The `errWhat` of a placeholder: a slot `lowerSyntax` fills, never a recovery leaf.
+const SYN_SLOT = "syn"
+
+// Per-compile reset, called wherever `P.nodes = []` is.
+export function synReset() {
+  synRecs = []
+  synSlots = []
+  synArithRoots = []
+  return 0
+}
+
+// Operator chains long enough for `markArithRuns`, marked by `lowerSyntax` once the slots hold
+// records: a chain's left spine may run through a construct still in its written shape.
+export let synArithRoots: i32[] = []
+
+// Drop the recorded chains once `lowerSyntax` has marked them.
+export function synArithClear() {
+  synArithRoots = []
+  return 0
+}
+
+// Push `s` in its written shape: `synReserveOf(s)` placeholder slots for its lowering's children,
+// then its own placeholder, whose `errAt` is its index in `synRecs`; returns that slot.
+export function synPush(s: Syn, pos: i32): i32 {
+  synReserve(synReserveOf(s), pos)
+  const ix = addNode({ errWhat: SYN_SLOT, errAt: synRecs.length, pos: pos })
+  synRecs.push(s)
+  synSlots.push(ix)
+  return ix
+}
+
+// How many slots before its own `s`'s lowering fills: the children today's desugaring creates.
+export function synReserveOf(s: Syn): i32 {
+  match s {
+    CompoundAssign => {
+      return 1
+    }
+    PreIncr => {
+      return 2
+    }
+    PostIncr => {
+      return 3
+    }
+    TemplateLit => {
+      return s.tplOps.length - 2
+    }
+    NegIs | IdentEq | TypePat => {
+      return 0
+    }
+  }
+}
+
+// Whether `ix` still holds a placeholder.
+export function synIsSlot(ix: i32): boolean {
+  const n = P.nodes[ix]
+  if n is ErrExpr { return n.errWhat == SYN_SLOT }
+  return false
+}
+
+// Push one placeholder slot that a lowering fills, anchored at `pos`; returns it.
+export function synSlot(pos: i32): i32 {
+  return addNode({ errWhat: SYN_SLOT, errAt: -1, pos: pos })
+}
+
+// The anchor a placeholder slot holds, which its lowered record keeps.
+export function synSlotPos(ix: i32): i32 {
+  const n = P.nodes[ix]
+  if n is ErrExpr { return n.pos }
+  return -1
+}
+
+// Whether any slot from `n0` still holds a placeholder.
+export function synLeftFrom(n0: i32): boolean {
+  let j = n0
+  while j < P.nodes.length {
+    if synIsSlot(j) { return true }
+    j = j + 1
+  }
+  return false
+}
+
+// Push `k` placeholder slots that a lowering fills.
+function synReserve(k: i32, pos: i32) {
+  let r = 0
+  while r < k {
+    addNode({ errWhat: SYN_SLOT, errAt: -1, pos: pos })
+    r = r + 1
+  }
+  return 0
+}
+
+// The faithful record whose placeholder is at `ix`, or null. Only `Parsed`'s readers find one:
+// `lowerSyntax` replaces every placeholder before the parse entry returns.
+export function synAt(ix: i32): Syn | null {
+  const n = P.nodes[ix]
+  if n is ErrExpr { return synOf(n) }
+  return null
+}
+
+function synOf(n: ErrExpr): Syn | null {
+  if n.errWhat != SYN_SLOT || n.errAt < 0 { return null }
+  return synRecs[n.errAt]
+}
+
+// The written children of a placeholder; none for a reserved slot or a recovery leaf.
+function synKids(n: ErrExpr): i32[] {
+  const out: i32[] = []
+  const s = synOf(n)
+  if s is CompoundAssign {
+    out.push(s.caTarget)
+    out.push(s.caValue)
+  } else if s is PreIncr {
+    out.push(s.preTarget)
+  } else if s is PostIncr {
+    out.push(s.postTarget)
+  } else if s is TemplateLit {
+    for a in s.tplArgs {
+      if a >= 0 { out.push(a) }
+    }
+  } else if s is NegIs {
+    out.push(s.niObj)
+  } else if s is IdentEq {
+    out.push(s.ieLeft)
+    out.push(s.ieRight)
+  } else if s is TypePat {
+    // none written: `tpScrut` is the match's own scrutinee child
+  }
+  return out
+}
+
+// Write a lowered record into a placeholder slot during the parse entry, before any reader.
+export function synFill(ix: i32, n: Node) {
+  P.nodes[ix] = n
+  return 0
+}
 
 // `declNameTok[i]` is the token index of the declaring identifier for `P.nodes[i]` when
 // that node is a declaration. `nodeToks[i]` anchors a node at its last token, the wrong
@@ -2154,18 +2326,57 @@ export function mkUnary(op: string, arg: i32, pos: i32) {
 }
 
 export function mkBinary(op: string, left: i32, right: i32, pos: i32) {
-  const ident = op == "===" || op == "!=="
+  return addNode(binRecord(op, left, right, pos))
+}
+
+// The record `mkBinary` pushes; `lowerSyntax` writes it into a reserved slot.
+export function binRecord(op: string, left: i32, right: i32, pos: i32): Node {
+  return binMarked(op, left, right, pos, 0)
+}
+
+// An identity compare `==`/`!=` (`op`), marked `binIdent`, which `a === b` lowers to.
+export function identRecord(op: string, left: i32, right: i32, pos: i32): Node {
+  return binMarked(op, left, right, pos, 1)
+}
+
+function binMarked(
+  op: string,
+  left: i32,
+  right: i32,
+  pos: i32,
+  ident: i32,
+): Node {
   const n: Node = {
-    binOp: if ident { op.slice(0, 2) } else { op },
+    binOp: op,
     binLeft: left,
     binRight: right,
     pos: pos,
     binCompound: "",
     binTpl: 0,
     binRegion: 0,
-    binIdent: if ident { 1 } else { 0 },
+    binIdent: ident,
   }
-  return addNode(n)
+  return n
+}
+
+// An assignment `target = inner` that reprints as `compound` (`+`, `++`, ...) when not "".
+export function assignRecord(
+  target: i32,
+  inner: i32,
+  compound: string,
+  pos: i32,
+): Node {
+  const n: Node = {
+    binOp: "=",
+    binLeft: target,
+    binRight: inner,
+    pos: pos,
+    binCompound: compound,
+    binTpl: 0,
+    binRegion: 0,
+    binIdent: 0,
+  }
+  return n
 }
 
 // The identifier a template hole's desugared call names. It is deliberately unspellable —
@@ -2184,9 +2395,8 @@ export function tplRenderNamesSet(toStr: string, into: string) {
   return 0
 }
 
-// The root `+` of a template literal's concatenation — `mkBinary` plus the
-// faithful-surface marker the printer reads (see `BinExpr.binTpl`).
-export function mkTplConcat(left: i32, right: i32, pos: i32) {
+// A template's root `+`: the concatenation marked as the template the author wrote.
+export function tplConcatRecord(left: i32, right: i32, pos: i32): Node {
   const n: Node = {
     binOp: "+",
     binLeft: left,
@@ -2197,7 +2407,7 @@ export function mkTplConcat(left: i32, right: i32, pos: i32) {
     binRegion: 0,
     binIdent: 0,
   }
-  return addNode(n)
+  return n
 }
 
 // Parallel to `P.nodes`, grown lazily, bounds-checked on read — `nodeToks`' contract. `1`
@@ -2577,17 +2787,7 @@ export function mkCompoundAssign(
   pos: i32,
 ) {
   const inner = mkBinary(op, target, value, pos)
-  const n: Node = {
-    binOp: "=",
-    binLeft: target,
-    binRight: inner,
-    pos: pos,
-    binCompound: op,
-    binTpl: 0,
-    binRegion: 0,
-    binIdent: 0,
-  }
-  return addNode(n)
+  return addNode(assignRecord(target, inner, op, pos))
 }
 
 // Whether `ix` is a link of a `?.` chain as written: a `?.` or guarded `.` read, or an index or
@@ -2616,20 +2816,27 @@ export function optChainLinkSyntaxAt(ix: i32): boolean {
 // tagged on `binCompound` with the surface `++`/`--` so the printer reprints the
 // prefix form (postfix `x++` rides a `Unary "p+"` instead; see the parser).
 export function mkPreIncr(incr: string, target: i32, pos: i32) {
-  let op = "+"
-  if incr == "--" { op = "-" }
-  const inner = mkBinary(op, target, mkNum("1", -1), pos)
-  const n: Node = {
-    binOp: "=",
-    binLeft: target,
-    binRight: inner,
-    pos: pos,
-    binCompound: incr,
-    binTpl: 0,
-    binRegion: 0,
-    binIdent: 0,
-  }
-  return addNode(n)
+  synReserve(3, pos)
+  const ix = P.nodes.length - 1
+  incrFill(incr, target, incr, ix, pos)
+  return ix
+}
+
+// Fill `ix - 2 .. ix` with `target = target ± 1` (the literal, the binary, the assignment),
+// the assignment marked `mark`: `++x`, and `x++`'s inner assignment.
+export function incrFill(
+  incr: string,
+  target: i32,
+  mark: string,
+  ix: i32,
+  pos: i32,
+) {
+  const op = if incr == "--" { "-" } else { "+" }
+  const one: Node = { numText: "1", pos: -1 }
+  synFill(ix - 2, one)
+  synFill(ix - 1, binRecord(op, target, ix - 2, pos))
+  synFill(ix, assignRecord(target, ix - 1, mark, pos))
+  return 0
 }
 
 export function mkCall(fn: i32, args: i32[], pos: i32) {
@@ -4150,9 +4357,13 @@ export function isExprKid(n: IsExpr): i32 {
   return if n.isFit >= 0 { n.isFit } else { n.isObj }
 }
 
-// The operand a minted content check `fit` binds first, or -1 when `fit` is not that shape.
+// The operand a minted content check `fit` reads: the argument of a call of the check minted at an
+// instance's key, else the one it binds first; -1 when `fit` is neither shape.
 export function isFitObjOf(fit: i32): i32 {
   const v = nodeAt(fit)
+  if v is Call {
+    return if v.callArgs.length == 1 { v.callArgs[0] } else { -1 }
+  }
   if !(v is IfStmt) { return -1 }
   const tb = nodeAt(v.ifThen)
   if !(tb is Block) || tb.blkStmts.length == 0 { return -1 }
@@ -4169,28 +4380,21 @@ export function isFitSet(ix: i32, fit: i32) {
 }
 
 export function mkIsExpr(obj: i32, variant: string, pos: i32) {
-  const n: Node = {
-    isObj: obj,
-    isVariant: variant,
-    pos: pos,
-    isNeg: 0,
-    isFit: -1,
-  }
-  return addNode(n)
+  return addNode(isRecord(obj, variant, pos))
 }
 
-// A negated type guard `x !is T`, desugared to `!(x is T)` (a `Unary "!"` over
-// this node) for typecheck/emit's narrowing, but flagged `isNeg` so the printer
-// reprints the surface `!is` instead of `!(… is …)`.
+// The type test `obj is variant`, which a match arm's type pattern also lowers to.
+export function isRecord(obj: i32, variant: string, pos: i32): Node {
+  return { isObj: obj, isVariant: variant, pos: pos, isNeg: 0, isFit: -1 }
+}
+
+// The guard of a negated type test `x !is T`, under a `Unary "!"`, flagged `isNeg`.
+export function isNegRecord(obj: i32, variant: string, pos: i32): Node {
+  return { isObj: obj, isVariant: variant, pos: pos, isNeg: 1, isFit: -1 }
+}
+
 export function mkIsExprNeg(obj: i32, variant: string, pos: i32) {
-  const n: Node = {
-    isObj: obj,
-    isVariant: variant,
-    pos: pos,
-    isNeg: 1,
-    isFit: -1,
-  }
-  return addNode(n)
+  return addNode(isNegRecord(obj, variant, pos))
 }
 
 // `x as T` — an explicit numeric cast (B2). `ty` is the target type name string.
@@ -4622,8 +4826,12 @@ function nodeKidsOf(n: Node): i32[] {
     Program => {
       return n.progStmts
     }
+    // a placeholder's written children (`synKids`); a recovery leaf has none
+    ErrExpr => {
+      return synKids(n)
+    }
     // these kinds have no child slot
-    CharLit | BoolLit | NullLit | ErrExpr | BreakStmt | ContinueStmt | UnionDecl | ImportDecl => {}
+    CharLit | BoolLit | NullLit | BreakStmt | ContinueStmt | UnionDecl | ImportDecl => {}
   }
   return nodeNoKids
 }
@@ -4795,8 +5003,11 @@ function nodeKidsPush(ix: i32, out: i32[], spine: boolean): i32 {
     Program => {
       return pushAll(out, n.progStmts)
     }
+    ErrExpr => {
+      return pushAll(out, synKids(n))
+    }
     // these kinds have no child slot
-    CharLit | BoolLit | NullLit | ErrExpr | BreakStmt | ContinueStmt | UnionDecl | ImportDecl => {}
+    CharLit | BoolLit | NullLit | BreakStmt | ContinueStmt | UnionDecl | ImportDecl => {}
   }
   return 0
 }

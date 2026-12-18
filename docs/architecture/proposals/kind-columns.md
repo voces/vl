@@ -2,7 +2,7 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `kind-columns`
 
-**Status:** planned
+**Status:** not built: measured, cost ≈ prize (steps 1 and 2; see Measured)
 
 **Invariant.** A side table written for one node kind is indexed by a per-kind ordinal type that
 only that kind's producer can mint, so its length is that kind's population; indexing it with a bare
@@ -83,6 +83,23 @@ Measured (the table-size instrument, at the payload entry): 20 node-arena-sized 
 
 Expected effect (estimates, not part of the invariant): the Ident group goes from about 18.6 MiB
 to about 6 MiB, plus its 3 MiB list; the decl group saves about 37 MiB; the keyed group is done.
+
+## Measured
+
+Self-compile of `compiler/entry.vl`, L2 guest fuel against base (184.875G), peak live after a
+collection 1,379,168 KiB:
+
+* The `Ident` list with the writers marking it stale and one scan rebuilding it: +57M (+0.03%),
+  peak live +4.1 MiB. Moving the one `Ident`-only walk (`fvaMakerCallRows`' handed-on loop) onto it
+  saved 0.7M.
+* The sorted insert and shift that step 1 describes in `arenaSetNode`: +78.8G. The checker
+  rewrites `Ident` slots constantly, so an O(list) write per rewrite is not "once per edit".
+* `collectCloSigs`' census needs the `Call` list as well (its callees are `Call.callFn`), and
+  `mfrLitsRun` walks `FuncDecl` and `Param`, not `Ident`. The whole prize of the walks is about 1G,
+  so the lists net at most about 0.9G for about 0.05G of upkeep each, and a further kind does not
+  change the answer.
+
+The ordinal column shrink (steps 3 to 5) is a memory change, not a fuel one, and is unaffected.
 
 ## Open questions
 

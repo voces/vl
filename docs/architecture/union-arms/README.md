@@ -157,7 +157,8 @@ member, and the union then never holds a value.
   member `writeMemberTy` names over its delivered type (`compiler/check_relate_core.vl:writeLandTy`), which
   agrees with `fnUnionArmChoice` on a typed function value; a closure boxed into a union is tagged at
   that member too, and an `===` against the box reads the same one
-  (`compiler/check_relate_core.vl:writeFnArmTy`). A trial of an open function at a member it does not fit
+  (`compiler/check_relate_core.vl:writeFnArmTy`). The function members those readers choose among are
+  the union's taken as a set, a nested union's included (`compiler/check_types.vl:unionFnMembers`). A trial of an open function at a member it does not fit
   binds nothing (`compiler/check_relate_core.vl:genericFnAssignable` rolls its pins back).
   A lambda literal's un-annotated parameters are typed, once its annotated ones resolve, from the
   one member its annotated parameters and annotated result select
@@ -225,6 +226,7 @@ member, and the union then never holds a value.
   of an id-carrying heap with no head before it is an internal error, not a module.
 - `compiler/ir.vl:RTest`: the IR node that compares a box's tag.
 - `compiler/ir_union.vl:unionRetagOf`: the retag between two union types, from the type pair.
+- `compiler/check_types.vl:unionFnMembers`: a union's function members as a set, nested unions included.
 
 ## How it is checked
 
@@ -264,6 +266,10 @@ the rep, and several conversions between disciplines are missing.
 - Member choice is recomputed by its readers (`writeLandTy`, `writtenNumMemberKind`, `writeFnArmTy`), not read from
   a record. Removed when the check records the member on the delivery node and every reader reads
   it.
+- Six readers of a union's function members still read its direct members, so they miss a
+  nested union's (`fvaUnionArm`, `ftFnUnion`, the two `compiler/check_identity.vl` loops,
+  `isFnArmNote`, `fvaFnArmsDiffer`). Removed when every reader enumerates function members
+  through `compiler/check_types.vl:unionFnMembers`.
 - A root join whose arms join to a numeric union (`f32` beside `f64`) is not delivered arm by arm,
   since `joinWidensAMember` compares arms with the join only where the join is one number; and the
   float join's number is taken from a typed float tail before the join is typed

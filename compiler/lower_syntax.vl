@@ -1,0 +1,140 @@
+// The syntax lowering (`docs/architecture/proposals/lower.md`): the parse entry's last step.
+// The parser keeps a construct in its written shape (`Syn`, in `synRecs`) and gives it a
+// placeholder slot after the slots its lowering's children take; `lowerSyntax` writes the lowered
+// records there, so every later reader sees the arena it saw when the parser desugared.
+import {
+  ARITH_CHAIN_MIN,
+  CompoundAssign,
+  Ident,
+  IdentEq,
+  NegIs,
+  Node,
+  PostIncr,
+  PreIncr,
+  TPL_RENDER_LOCAL,
+  TemplateLit,
+  TypePat,
+  assignRecord,
+  binRecord,
+  identRecord,
+  incrFill,
+  isNegRecord,
+  isRecord,
+  markArithRegion,
+  markArithRuns,
+  mkTplRender,
+  nodeAt,
+  synArithClear,
+  synArithRoots,
+  synFill,
+  synLeftFrom,
+  synRecs,
+  synReserveOf,
+  synSlotPos,
+  synSlots,
+  tplConcatRecord,
+} from "./ast"
+
+// Lower the records `synRecs[s0..]` that this parse entry pushed into slots `n0..`.
+export function lowerSyntax(s0: i32, n0: i32) {
+  let i = s0
+  while i < synRecs.length {
+    const s = synRecs[i]
+    const ix = synSlots[i]
+    match s {
+      CompoundAssign => lowerCompound(s, ix)
+      PreIncr => lowerPreIncr(s, ix)
+      PostIncr => lowerPostIncr(s, ix)
+      TemplateLit => lowerTemplate(s, ix)
+      NegIs => lowerNegIs(s, ix)
+      IdentEq => synFill(ix, identRecord(s.ieOp.slice(0, 2), s.ieLeft, s.ieRight, s.pos))
+      TypePat => synFill(ix, isRecord(s.tpScrut, s.tpTy, s.pos))
+    }
+    i = i + 1
+  }
+  for r in synArithRoots { markArithRuns(r) }
+  synArithClear()
+  return synCheckFilled(n0)
+}
+
+// Trap if a placeholder outlives the parse entry: no later reader receives one (`lower.md`).
+function synCheckFilled(n0: i32) {
+  if synLeftFrom(n0) { return __trap__() }
+  return 0
+}
+
+// `a op= b` is `a = a op b`, marked with `op` for its readers; the target node is shared.
+function lowerCompound(s: CompoundAssign, ix: i32) {
+  synFill(ix - 1, binRecord(s.caOp, s.caTarget, s.caValue, s.pos))
+  synFill(ix, assignRecord(s.caTarget, ix - 1, s.caOp, s.pos))
+  return 0
+}
+
+// `++a` is `a = a + 1`, which yields the new value, marked `++`.
+function lowerPreIncr(s: PreIncr, ix: i32) {
+  incrFill(s.preOp, s.preTarget, s.preOp, ix, s.pos)
+  return 0
+}
+
+// `x !is T` is `!(x is T)`, the guard flagged `isNeg`.
+function lowerNegIs(s: NegIs, ix: i32) {
+  synFill(s.niIs, isNegRecord(s.niObj, s.niTy, s.pos))
+  const u: Node = { unOp: "!", unArg: s.niIs, pos: s.pos }
+  synFill(ix, u)
+  return 0
+}
+
+// `a++` is the increment under a postfix `p+`/`p-` that yields the old value. A name's
+// assignment carries no marker; a field or element place's is marked as prefix `++` is.
+function lowerPostIncr(s: PostIncr, ix: i32) {
+  const mark = if nodeAt(s.postTarget) is Ident { "" } else { s.postOp }
+  incrFill(s.postOp, s.postTarget, mark, ix - 1, s.pos)
+  const u: Node = {
+    unOp: if s.postOp == "--" { "p-" } else { "p+" },
+    unArg: ix - 1,
+    pos: s.pos,
+  }
+  synFill(ix, u)
+  return 0
+}
+
+// A template is `op0 + op1 + ...`, left-folded: a text part is a string literal and a hole is
+// `$tpl$render(e)`. Each op keeps its reserved slot's anchor; the `+` slots precede the root.
+function lowerTemplate(s: TemplateLit, ix: i32) {
+  let i = 0
+  while i < s.tplOps.length {
+    const at = s.tplOps[i]
+    if s.tplArgs[i] < 0 {
+      const str: Node = { strText: s.tplLex[i], pos: synSlotPos(at) }
+      synFill(at, str)
+    } else {
+      const holePos = synSlotPos(at)
+      const ri = s.tplRender[i]
+      const render: Node = { identName: TPL_RENDER_LOCAL, pos: holePos }
+      synFill(ri, render)
+      mkTplRender(ri)
+      const args: i32[] = [s.tplArgs[i]]
+      const names: string[] = []
+      const call: Node = {
+        callFn: ri,
+        callArgs: args,
+        callArgNames: names,
+        pos: holePos,
+      }
+      synFill(at, call)
+    }
+    i = i + 1
+  }
+  let acc = s.tplOps[0]
+  let b = ix - synReserveOf(s)
+  let k = 1
+  while k < s.tplOps.length - 1 {
+    synFill(b, binRecord("+", acc, s.tplOps[k], s.pos))
+    acc = b
+    b = b + 1
+    k = k + 1
+  }
+  synFill(ix, tplConcatRecord(acc, s.tplOps[s.tplOps.length - 1], s.pos))
+  if s.tplOps.length > ARITH_CHAIN_MIN { markArithRegion(ix) }
+  return 0
+}

@@ -371,6 +371,25 @@ export function cexIsMinI64(t: string): boolean {
   return cexOk(v) && cexFitsSigned(cexNeg(v), 64)
 }
 
+// The float member of `dstTy` an integer constant `v` no integer member holds lands on (T3.1).
+export function cexFloatMemberAt(v: Cex, dstTy: i32): i32 {
+  const members: i32[] = []
+  flattenVariantsInto(nonNullTy(dstTy), members)
+  return cexFloatMemberIn(v, members)
+}
+
+// Of `members`, the float that holds the integer constant `v` exactly, `f64` first (T3.1); -1
+// where none does.
+export function cexFloatMemberIn(v: Cex, members: i32[]): i32 {
+  let f32m = -1
+  for m in members {
+    const mp = numPrimOf(m)
+    if mp == TY_F64 && cexFitsAt(v, "", TY_F64) { return m }
+    if mp == TY_F32 && f32m < 0 && cexFitsAt(v, "", TY_F32) { f32m = m }
+  }
+  return f32m
+}
+
 // Whether the number type `ty` holds the constant `v`, whose literal is `lex`: an integer type
 // a whole value in range (a pattern by its digits), a float type an integer it holds exactly or
 // a float that stays finite there.
@@ -402,6 +421,19 @@ export function intLitMisfitAtFloat(ix: i32, ft: i32): string {
   if intLitIsNegated(ix) { v = cexNeg(v) }
   if cexFitsAt(v, lex, ft) { return "" }
   return cexMisfitMsg(v, tyToStr(ft), true, "")
+}
+
+// `intLitMisfitAtFloat` at the member of `dstTy`, a number or a union, the literal at `ix` lands
+// on: beside no `i32` or `i64` member, one no literal member holds lands on the float (T2.2).
+export function intLitMisfitAtMember(ix: i32, dstTy: i32): string {
+  const lex = intLitLexemeOf(ix)
+  if lex == "" || numLexIsFloat(lex) { return "" }
+  const sign = if intLitIsNegated(ix) { "-" } else { "" }
+  const m = numDstPrim(dstTy, intLitTextBaseTy(sign + lex))
+  return intLitMisfitAtFloat(
+    ix,
+    if m >= 0 { m } else { radixFloatMember(dstTy) },
+  )
 }
 
 // Why `v` does not fit the type named `tyName`: past its range, a fraction at an integer, or an
@@ -1112,19 +1144,54 @@ export function dstIntWidth(dstTy: i32, depth: i32) {
 }
 
 // The width radix lexeme `lex` delivered to `dstTy` is read at (T2.3): `radixCtxWidth`'s for a
-// 32-bit pattern, which alone reads differently at the two widths, else `dstIntWidth`'s.
+// 32-bit pattern, which alone reads differently at the two widths; for a wider one none where a
+// float member reads the value its digits spell (`radixFloatMember`), else `dstIntWidth`'s.
 export function radixPinWidth(lex: string, dstTy: i32): i32 {
   if numLexRadixBits(lex) == 32 { return radixCtxWidth(dstTy) }
+  if radixFloatMember(dstTy) >= 0 { return -1 }
   return dstIntWidth(dstTy, 3)
 }
 
-// Whether negation chain `ix` over 32-bit radix lexeme `lex` is an `i64` value at `dstTy`: a union
-// that reads the pattern as the value its digits spell, beside an `i64` member that holds the
-// negated value where `i32` cannot (T2.3, T3.1).
-function radixChainAtI64(ix: i32, lex: string, dstTy: i32): boolean {
-  if numLexRadixBits(lex) != 32 || radixCtxWidth(dstTy) != 64 { return false }
-  const sign = if intLitIsNegated(ix) { "-" } else { "" }
-  if intLitTextBaseTy(sign + radixLexemeAtI64(lex)) != TY_I64 { return false }
+// The float member at which union `dstTy` reads a radix literal as the value its digits spell:
+// `f64` over `f32`, in a union with no `i32`, `i64` or `u8` member (T2.3); -1 for none.
+export function radixFloatMember(dstTy: i32): i32 {
+  const dtix = nonNullTy(dstTy)
+  if dtix < 0 || !(tyAt(dtix) is TyUnion) { return -1 }
+  const members: i32[] = []
+  flattenVariantsInto(dtix, members)
+  if numIntMemberIn(members) { return -1 }
+  let ft = -1
+  for m in members {
+    const t = floatPrimTy(primNameOf(m) ?? "")
+    if t == TY_F64 || ft < 0 { ft = t }
+  }
+  return ft
+}
+
+// The float type primitive name `pn` names, or -1.
+function floatPrimTy(pn: string): i32 {
+  return if pn == "f64" { TY_F64 } else if pn == "f32" { TY_F32 } else { -1 }
+}
+
+// Whether flattened union `members` hold an integer type, which makes the union no float context
+// for an integer literal (T2.2, T2.3).
+export function numIntMemberIn(members: i32[]): boolean {
+  for m in members {
+    const pn = primNameOf(m)
+    if pn == "i32" || pn == "i64" || pn == "u8" { return true }
+  }
+  return false
+}
+
+export function binShiftOp(op: string): boolean {
+  return op == "<<" || op == ">>" || op == ">>>"
+}
+
+// Whether radix tree `ix`, an operator over a radix leaf, computes at 64 bits at `dstTy`, a context
+// that reads a 32-bit pattern as the value its digits spell, beside an `i64` member (T2.3); its
+// value then selects the member. A lone leaf is read by its pin.
+export function radixTreeAtI64(ix: i32, dstTy: i32): boolean {
+  if radixCtxWidth(dstTy) != 64 || !radixOpTree(ix) { return false }
   const members: i32[] = []
   flattenVariantsInto(nonNullTy(dstTy), members)
   for m in members {
@@ -1133,10 +1200,30 @@ function radixChainAtI64(ix: i32, lex: string, dstTy: i32): boolean {
   return false
 }
 
+// Whether `ix` is an operator, not a lone literal, over a radix leaf.
+export function radixOpTree(ix: i32): boolean {
+  const top = nodeAt(parenPeelIx(ix))
+  return (top is BinExpr || top is Unary) && litTreeHasRadix(ix)
+}
+
+// The float a radix value lands on at `dstTy`: the float `dstTy` is, else `radixFloatMember`'s.
+export function radixFloatAt(dstTy: i32): i32 {
+  const t = floatPrimTy(primNameOf(nonNullTy(dstTy)) ?? "")
+  return if t >= 0 { t } else { radixFloatMember(dstTy) }
+}
+
+// Whether `dstTy` is the integer value context of T2.3, a union with both an `i32` and an `i64` member.
+export function radixIntValueCtx(dstTy: i32): boolean {
+  return radixFloatMember(dstTy) < 0
+    && dstIntWidth(dstTy, 3) == -1
+    && radixCtxWidth(dstTy) == 64
+}
+
 // The width a 32-bit radix pattern delivered to `dstTy` is read at (T2.3): `dstIntWidth`'s (64 at a
 // wide literal member), else 64 where a union reads the value its digits spell, which `i32` cannot
 // hold: beside an `i32` member an `i64` one does; with neither, a float.
 export function radixCtxWidth(dstTy: i32): i32 {
+  if radixFloatMember(dstTy) >= 0 { return 64 }
   const w = dstIntWidth(dstTy, 3)
   if w != -1 { return w }
   const dtix = nonNullTy(dstTy)
@@ -1145,15 +1232,13 @@ export function radixCtxWidth(dstTy: i32): i32 {
   flattenVariantsInto(dtix, members)
   let i32s = false
   let i64s = false
-  let floats = false
   for m in members {
     const pn = primNameOf(m)
     if pn == "u8" { return -1 }
     i32s = i32s || pn == "i32"
     i64s = i64s || pn == "i64"
-    floats = floats || pn == "f64" || pn == "f32"
   }
-  return if (i32s && i64s) || (!i32s && floats) { 64 } else { -1 }
+  return if i32s && i64s { 64 } else { -1 }
 }
 
 // The width an integer literal type `ix` pins as a member: 64 when it is wider than `i32` (T2.3),
@@ -1306,7 +1391,8 @@ export function litTreeWideTy(ix: i32, dstTy: i32): i32 {
   if !(top is BinExpr || top is Unary) { return -1 }
   // At an `f64` a radix pattern is the number it spells, so an integer tree over one computes at
   // 64 bits, with integer division, before it converts (D16390).
-  if primNameOf(nonNullTy(dstTy)) == "f64" && litTreeHasRadix(ix) {
+  if (primNameOf(nonNullTy(dstTy)) == "f64" || radixFloatMember(dstTy) == TY_F64)
+    && litTreeHasRadix(ix) {
     return if litTreeOps(ix) >= 1 { TY_I64 } else { -1 }
   }
   if !litTreeFloatAdopts() && dstTy != TY_I64 && !litTreeDstMayWiden(dstTy) {
@@ -1320,9 +1406,7 @@ export function litTreeWideTy(ix: i32, dstTy: i32): i32 {
   if k < 0 { return -1 }
   const lex = if k == 0 { intLitLexemeOf(ix) } else { "" }
   if lex != "" && numLexRadixBits(lex) < 0 && numLexFitsI32(lex) { return -1 }
-  if dstIntWidth(dstTy, 3) == 64 || radixChainAtI64(ix, lex, dstTy) {
-    return TY_I64
-  }
+  if dstIntWidth(dstTy, 3) == 64 || radixTreeAtI64(ix, dstTy) { return TY_I64 }
   if !litTreeFloatAdopts() || k != 1 { return -1 }
   const fty = nonNullTy(dstTy)
   const pn = primNameOf(fty)
@@ -1360,6 +1444,12 @@ export function numLitDstTy(ix: i32, dstTy: i32): i32 {
   // it exactly; only `as` rounds one it does not (`radixLitCastFloatTy`, owner ruling 4.1).
   if numLexRadixBits(lex) >= 0 && (p == TY_F32 || p == TY_F64) {
     if intLitMisfitAtFloat(ix, p) == "" { return t } else { return -1 }
+  }
+  if p == TY_I64 && numLexRadixBits(lex) < 0 {
+    let v = cexOfLexeme(lex)
+    if intLitIsNegated(ix) { v = cexNeg(v) }
+    const fm = if cexOk(v) && !cexFitsSigned(v, 64) { cexFloatMemberAt(v, dstTy) } else { -1 }
+    if fm >= 0 { return fm }
   }
   if p == TY_I64 { return t }
   if p == TY_I32 {

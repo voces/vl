@@ -1,3 +1,4 @@
+import { tyUnscopedVarFrom } from "./check_statements"
 import { floatOnlyIntr } from "./check_union_mint"
 import { demangleName } from "./check_suggest"
 import {
@@ -416,11 +417,11 @@ import {
 import { oerIsOpenRead } from "./check_asg_rows"
 import { noteHoleArgNullRead } from "./check_narrow_paths"
 import {
-  checkFnValueRetTyParamBound,
   checkRetTyParamBound,
   checkSimdLaneArg,
   checkUnimplementedIntrinsicCall,
   fsbArgTysOf,
+  rtpValueRefuse,
   voidValueSlotErr,
 } from "./check_node_rules"
 import {
@@ -1738,6 +1739,9 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
   // Each argument's destination as its own turn saw it, for the literals re-delivered below.
   const argExp: i32[] = []
   while argExp.length < args.length { argExp.push(-1) }
+  // Each generic function value argument's type at a generic parameter, judged after the loop.
+  const argAt: i32[] = []
+  while argAt.length < args.length { argAt.push(-1) }
   // A type variable's uses join over numeric widening: a use wider than the first one re-checks
   // the arguments with the variable bound at the wider number (D2459).
   const b0N = bNames.slice(0, bNames.length)
@@ -1771,6 +1775,7 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
       wi = 0
       while wi < argExp.length {
         argExp[wi] = -1
+        argAt[wi] = -1
         wi = wi + 1
       }
       wPass = wPass + 1
@@ -1790,6 +1795,7 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
       uNames,
       uTys,
       argExp,
+      argAt,
     )
     if aRet >= 0 { return aRet }
     oi = oi + 1
@@ -1825,13 +1831,45 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
   if dstNames.length > 0 && !inferQuiet {
     dstRetypeLitArgs(dstNames, params, args, bNames, bTys)
   }
+  if !inferQuiet {
+    const own = calleeOwnTyParams(cfn, n.callFn)
+    let vi = 0
+    while vi < args.length && vi < params.length {
+      if argAt[vi] >= 0 {
+        const pN: string[] = []
+        const pT: i32[] = []
+        let q = 0
+        while q < bNames.length && q < bTys.length {
+          let pre = strListHas(b0N, bNames[q])
+          let j = 0
+          while !pre && j < vi {
+            pre = tyMentionsTyVarNamed(params[j], bNames[q])
+            j = j + 1
+          }
+          if pre {
+            pN.push(bNames[q])
+            pT.push(bTys[q])
+          }
+          q = q + 1
+        }
+        const open: string[] = []
+        for o in own {
+          if !strListHas(pN, o) { open.push(o) }
+        }
+        argFnValueJudge(args[vi], argAt[vi], params[vi], pN, pT, open)
+      }
+      vi = vi + 1
+    }
+  }
   // After the arguments, so a mismatched argument gets the more specific diagnostic first;
   // the answer itself is the callee's declaration, not this site's bindings.
   let rtpRefused = false
+  let rtpDeclared = false
   const fnHeld: string[] = []
   if cfn is Ident {
     let rtpDecl = fnDeclIx[cfn.identName] ?? CSTR_NODECL
     if rtpDecl == CSTR_NODECL { rtpDecl = identFnAliasOf(n.callFn) }
+    rtpDeclared = rtpDecl >= 0
     const rtpBound = if explicitTa { bNames } else { rtpHoldOpen(rtpDecl, ft.fnRet, bNames, ix) }
     // A type parameter only a function-typed result names is bound by the uses of that result.
     const rtpAll: string[] = []
@@ -2053,6 +2091,18 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
   if cRetTy != retTy { noteDeferredJoinNode(ix, retTy) }
   // A refused call's result is an error, so nothing downstream judges the unbound parameter.
   if rtpRefused { return TY_ERR }
+  // A generic value with no declaration to read is judged by its result: a type parameter left
+  // open there that the call's destination does not bind either (T9.6) is refused, as a declared
+  // callee's is.
+  const unb = if inferQuiet || explicitTa || rtpDeclared { "" } else { tyUnscopedVarFrom(cRetTy) }
+  const dst = if unb != "" { callDstTyOf(ix) } else { -1 }
+  const dN: string[] = []
+  const dT: i32[] = []
+  if dst >= 0 { bindGenWalk(cRetTy, dst, dN, dT) }
+  if unb != "" && !strListHas(dN, unb) {
+    rtpValueRefuse(unb, ix)
+    return TY_ERR
+  }
   return cRetTy
 }
 
@@ -2386,6 +2436,67 @@ function argParamsApart(at: i32, exp: i32, param: i32): boolean {
     && (tyParamsApart(at, exp) || tyArithMeetsParam(at, exp))
 }
 
+// The type parameters of generic function value type `at` that its binding to parameter `param`,
+// under the call's bindings, closes: bound to a type naming no unscoped variable and none of `open`,
+// the callee's type parameters those bindings leave open.
+function argFnValueBound(
+  at: i32,
+  param: i32,
+  bNames: string[],
+  bTys: i32[],
+  open: string[],
+): string[] {
+  const dN: string[] = []
+  const dT: i32[] = []
+  bindGenWalk(at, substTyDeep(param, bNames, bTys), dN, dT)
+  const out: string[] = []
+  let k = 0
+  while k < dN.length && k < dT.length {
+    let closed = tyUnscopedVarFrom(dT[k]) == ""
+    for o in open {
+      if tyMentionsTyVarNamed(dT[k], o) { closed = false }
+    }
+    if closed { out.push(dN[k]) }
+    k = k + 1
+  }
+  return out
+}
+
+// Argument `arg`, a generic function value typed `at` handed to `param`, judged by its declaration's
+// rule whatever its spelling (T9.6), under `bNames`/`bTys`: what the destination and the arguments
+// written before it bind, at final types; `open` as `argFnValueBound` reads it. A type parameter only
+// its result names, left open, is refused.
+function argFnValueJudge(
+  arg: i32,
+  at: i32,
+  param: i32,
+  bNames: string[],
+  bTys: i32[],
+  open: string[],
+) {
+  const pa = parenPeelIx(arg)
+  if at < 0 || at >= T.tys.length || pa < 0 || pa >= P.nodes.length { return 0 }
+  const vt = tyAt(at)
+  const av = nodeAt(pa)
+  if !(vt is TyFunc) || av is FuncDecl { return 0 }
+  const bound = argFnValueBound(at, param, bNames, bTys, open)
+  if av is Ident {
+    let d = identFnDeclOf(pa)
+    if d < 0 { d = identFnAliasOf(pa) }
+    if d >= 0 {
+      checkRetTyParamBound(d, av.identName, arg, vt.fnRet, bound)
+      return 0
+    }
+  }
+  const tp = tyUnscopedVarFrom(vt.fnRet)
+  if tp == "" || strListHas(bound, tp) { return 0 }
+  for p in vt.fnParamTypes {
+    if tyMentionsTyVarNamed(p, tp) { return 0 }
+  }
+  rtpValueRefuse(tp, arg)
+  return 0
+}
+
 // Argument `i` of an ordinary call: seeded from its parameter under the bindings so far, a hole
 // one first bound at its destination (`dstPreBind`, T9.5), checked, and bound into `bNames`/`bTys`
 // and `uNames`/`uTys`, its expected type kept in `argExp[i]`. -1 to go on; otherwise the call's own
@@ -2403,6 +2514,7 @@ function callFtyCheckArg(
   uNames: string[],
   uTys: i32[],
   argExp: i32[],
+  argAt: i32[],
 ): i32 {
   // Contextual param inference for a function-value argument: propagates the expected
   // param type into it so an un-annotated literal param infers from the signature
@@ -2518,9 +2630,7 @@ function callFtyCheckArg(
   const adopted = calleeDecl >= 0 && !i32ListHas(cstrOwnerStack, calleeDecl)
   bindGenFnRetUnionArm(params[i], at, uNames, uTys, adopted)
   bindGenFnParamUnionArms(params[i], at, uNames, uTys)
-  if tyHasTyVar(params[i]) || tyIsHole(params[i]) {
-    checkFnValueRetTyParamBound(args[i], at)
-  }
+  if tyHasTyVar(params[i]) || tyIsHole(params[i]) { argAt[i] = at }
   const expected = substTyDeep(params[i], bNames, bTys)
   argExp[i] = expected
   // An open element read handed to a closed parameter takes the parameter's type (D17734).

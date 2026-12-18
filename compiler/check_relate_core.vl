@@ -22,7 +22,13 @@ import {
 } from "./check_rollback"
 import { openListJoin } from "./check_open_join"
 import { OP_SHIFTFIT } from "./check_leaf_steps"
-import { OP_INTKIND, cexCountBelow, floatIntrWidth } from "./check_num_lits"
+import {
+  OP_INTKIND,
+  cexCountBelow,
+  cexFloatMemberIn,
+  floatIntrWidth,
+  numIntMemberIn,
+} from "./check_num_lits"
 import { numLexFitsI32, numLexRadixBits } from "./emit_bignum"
 import { udMemberTyAt, udMemberTySet } from "./check_canon_raw"
 
@@ -625,7 +631,6 @@ import {
   containerElemClassDiffers,
   eqRefusals,
   fvaSlotMayDiffer,
-  intLexHeldBy,
   isWidenNotVariant,
   joinWidensMap,
   listJoinStorageDiffers,
@@ -844,7 +849,14 @@ import {
   ikGeneric,
   ikResultAllocReset,
 } from "./check_write_scan"
-import { cexNeg, cexNotConst, cexOfLexeme, cexOk } from "./const_exact"
+import {
+  Cex,
+  cexFitsSigned,
+  cexNeg,
+  cexNotConst,
+  cexOfLexeme,
+  cexOk,
+} from "./const_exact"
 import { numLexIsFloat } from "./emit_bignum"
 import { nodeLastTok, nodeStartTok } from "./fmt_util"
 import {
@@ -1836,6 +1848,15 @@ function unionMemberOfWrite(dcl: i32, ms: i32[], rt: i32): i32 {
       if !isNullTy(m) && memberHoldsTy(m, rt, true) { return m }
     }
     own = litPeekBaseTy(rt)
+    // A decimal literal no `i64` holds lands on a float member that holds it (T3.1); a radix
+    // one is a pattern at the member it lands in (T2.3).
+    if rT.litKind == "int" && numLexRadixBits(litLexDigits(rT.litText)) < 0 {
+      const v = intLitCexOf(rT.litText)
+      if cexOk(v) && !cexFitsSigned(v, 64) {
+        const fm = cexFloatMemberIn(v, ms)
+        if fm >= 0 { return fm }
+      }
+    }
   }
   const w = widenLitTy(own)
   let i = 0
@@ -1848,15 +1869,14 @@ function unionMemberOfWrite(dcl: i32, ms: i32[], rt: i32): i32 {
   for m in ms {
     if numWidens(nb, m) { cs.push(m) }
   }
-  // Else a decimal integer literal lands on a float member that holds it exactly (T2.2).
+  // Else an integer literal lands on a float member that holds it exactly (T2.2), a radix one
+  // read as the value its digits spell beside no `i32` or `i64` member (T2.3), and on `f64`
+  // where both floats hold it (T3.1).
   if cs.length == 0 && intLitFloatsIn(rt, ms) {
     const lt = tyAt(rt)
-    for m in ms {
-      if lt is TyLit
-        && (primNameOf(m) == "f32" || primNameOf(m) == "f64")
-        && intLexHeldBy(litLexDigits(lt.litText), m) {
-        cs.push(m)
-      }
+    if lt is TyLit {
+      const fm = cexFloatMemberIn(intLitCexOf(lt.litText), ms)
+      if fm >= 0 { return fm }
     }
   }
   const near = numNearestOf(cs)
@@ -1891,18 +1911,19 @@ function unionMemberOfWrite(dcl: i32, ms: i32[], rt: i32): i32 {
 }
 
 // Whether integer literal type `lt`, written to `dcl`, may land on a float member by its value:
-// a decimal one where `dcl` holds no integer member; a radix one is a bit pattern (T2.3).
+// where `dcl` holds no `i32` or `i64` member, which reads a radix one as that value too (T2.3).
 function intLitFloatsIn(lt: i32, members: i32[]): boolean {
   const l = tyAt(lt)
   if !(l is TyLit) || l.litKind != "int" { return false }
-  if numLexRadixBits(litLexDigits(l.litText)) >= 0 { return false }
   const ms: i32[] = []
   for d in members { flattenVariantsInto(d, ms) }
-  for m in ms {
-    const pn = primNameOf(m)
-    if pn == "i32" || pn == "i64" { return false }
-  }
-  return true
+  return !numIntMemberIn(ms)
+}
+
+// The value integer literal text `s` spells, its sign included.
+function intLitCexOf(s: string): Cex {
+  const v = cexOfLexeme(litLexDigits(s))
+  return if s.length > 1 && s[0] == '-' { cexNeg(v) } else { v }
 }
 
 // Literal text `s` without its sign.

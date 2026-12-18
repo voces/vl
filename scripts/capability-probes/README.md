@@ -182,7 +182,8 @@ first marker is a free header.
                   ones: a whole program (after PRELUDE) with `__V__` the value, `__TY__` its type,
                   and `__A__` / `__LA__` the annotation `: TYPE` / `: TYPE[]` in the annotated face
                   and nothing in the other; a leading `// want: X` overrides WANT for it (one line
-                  per cell: a second is an error, so write `// want: A then B`), and
+                  per cell: a second is an error, so write `// want: A then B`),
+                  `// want-unannotated: X` overrides it in the un-annotated face, and
                   `// owed-annotated: X` grades a check refusal holding X in the annotated face
                   as OWED, a refusal the design owes, outside the graded count; `// owed: X`
                   does so in both faces

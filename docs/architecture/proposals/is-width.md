@@ -34,14 +34,12 @@ plans included) and by the member fit's element rule, and the check mints the co
 (`contentFitBuild`) that answers a list or map whose elements only partly fit; a `null` beside a
 container in the tested type splits at check into `x is null || x is X`; a union operand with
 one container member the test partly fits, the others fitting nothing, reads that member's
-contents behind its own `is` (`contentFitArmOf`, which `recPartFitArm` duplicates but for its
-field-set test; one selector over a partial predicate merges them). Gaps: a union with two
-members the test partly fits, which is not read; an operand a later write narrowed to the container,
-which the emitter refuses; a list of
-union-boxed elements; a test at a generic instance, since the template mints no content loop
-and its instance does not mint one either, so the instance's check refuses a test the contents
-decide (`compiler/check_operators.vl:checkIsExprAt`, by `contentFitDecides`, the builder's own
-predicate) until the instance mints the content check at its key.
+contents behind its own `is`, and an operand a write narrowed to the container is read at the
+storage it holds (`contentFitBuild`'s `storeTy`) (`contentFitArmOf`, which `recPartFitArm` duplicates but for its
+field-set test; one selector over a partial predicate merges them). At a generic instance the same chain mints the check at the key
+([inst](../inst/README.md), "A test the contents decide at the key"). Gaps: a union with two
+members the test partly fits, which is not read; a list of union-boxed elements; and a container
+the operand partly fits beside a non-null kind, which is not split.
 
 **Invariant (known arm).** Over a closed operand, `is T`, `as T` and a `match` pattern `T` are
 refused at check wherever a record member of `T`, not kept apart by a brand, names every field of
@@ -237,7 +235,7 @@ the same rows. A template and each instance over a box answer alike.
   hole operand still reaches the variant rung, which takes only all-record tests
   (`testedRecordMembers`), and the arm's narrowing to the mixed pattern is not read through the set
   by a field read; a list member is not split, since the split's `$ls` copy is decided
-  apart by the allocation's own element mark ([`list-elem-fact`](list-elem-fact.md));
+  apart by its list element fact;
 - the run-time tag ladder over a union operand holding a structural supertype of a record brand's
   base with the brand's representation reads both members at one tag, so that member holds as the
   brand;
