@@ -8,6 +8,7 @@ import {
   Block,
   IfStmt,
   MatchExpr,
+  NumLit,
   P,
   Paren,
   Unary,
@@ -15,12 +16,26 @@ import {
   nodeAt,
   tailValueLeaves,
 } from "./ast"
-import { cexApplyBin, cexApplyUn, cexEvalAt } from "./check_num_lit_state"
+import {
+  cexApplyBin,
+  cexApplyUn,
+  cexEvalAt,
+  cexFoldedShiftOf,
+} from "./check_num_lit_state"
+import {
+  cexCountBelow,
+  cexFitsAt,
+  cexMisfitMsg,
+  shiftCountMsg,
+} from "./check_num_lits"
+import { parenPeelIx } from "./check_places"
+import { TY_F32, TY_F64, TY_I32, TY_I64, tyToStr } from "./check_types"
 import {
   Cex,
   cexAdd,
   cexError,
   cexFitsSigned,
+  cexLexeme,
   cexNotConst,
   cexOfLexeme,
   cexOk,
@@ -484,4 +499,164 @@ export function cexPathsRefuse(ix: i32): boolean {
   if msg == "" { return false }
   tErr(msg, ix)
   return true
+}
+
+// The width the literal tree at `ix` over joins computes at when delivered into the number type
+// `dst` (E9.1): -1 where it is no such tree, -2 where a path fits no `dst` or shifts past its
+// width (reported). + - * << and the unary operators wrap modulo the width, so a root `dst` holds
+// is exact through them; only / % >> >>> need their operands held as well.
+export function cexPathsDeliver(ix: i32, dst: i32): i32 {
+  const r = parenPeelIx(ix)
+  if r < 0 || !(nodeAt(r) is BinExpr || nodeAt(r) is Unary) { return -1 }
+  if dst != TY_I32 && dst != TY_I64 && dst != TY_F32 && dst != TY_F64 {
+    return -1
+  }
+  const p = cexPathsAt(r, 0)
+  if !cexPathsOverJoin(r) || !cexPathsOk(p) || p.cpNone { return -1 }
+  const toFloat = dst == TY_F32 || dst == TY_F64
+  for v in cpCorners(p) {
+    if !cexFitsAt(v, cexLexeme(v), dst) || !cpFloatDense(p, v, dst) {
+      tErr(cexMisfitMsg(v, tyToStr(dst), toFloat, ""), ix)
+      return -2
+    }
+  }
+  if cpAnyFloat(p) { return if toFloat { dst } else { -1 } }
+  if !toFloat && cpShiftRefused(r, if dst == TY_I32 { 32 } else { 64 }, 0) {
+    return -2
+  }
+  const w = cpWidthAt(r, if toFloat { TY_I32 } else { dst })
+  if w < 0 {
+    tErr(CEX_PATHS_PAST_I64, ix)
+    return -2
+  }
+  return w
+}
+
+// The refusal of a tree over joins an operand of whose / % >> >>> no `i64` holds (E9.1).
+const CEX_PATHS_PAST_I64 = "this constant over joins divides or shifts a value no i64 holds on some path, so no width computes every path: annotate the operand's width"
+
+// Whether a path of `p` is a float.
+function cpAnyFloat(p: CexPaths): boolean {
+  if p.cpLo.cxFloat || p.cpHi.cxFloat { return true }
+  for v in p.cpVals {
+    if v.cxFloat { return true }
+  }
+  return false
+}
+
+// The narrowest of `i32` and `i64`, at least `ty`, holding the root at `r` and the operands of its
+// / % >> >>>; -1 where `i64` holds none of them.
+function cpWidthAt(r: i32, ty: i32): i32 {
+  const at: i32[] = [r]
+  cpStrictOperands(r, at, 0)
+  let bits = if ty == TY_I64 { 64 } else { 32 }
+  for n in at {
+    if bits == 32 && !cpFitsWidth(cexPathsAt(n, 0), TY_I32) { bits = 64 }
+  }
+  for n in at {
+    if !cpFitsWidth(cexPathsAt(n, 0), TY_I64) { return -1 }
+  }
+  return if bits == 64 { TY_I64 } else { TY_I32 }
+}
+
+// Whether the integer type `ty` holds every path of `p`, a radix pattern by its bits.
+function cpFitsWidth(p: CexPaths, ty: i32): boolean {
+  if p.cpNone { return true }
+  if p.cpAll {
+    for v in p.cpVals {
+      if !cexFitsAt(v, cexLexeme(v), ty) { return false }
+    }
+    return true
+  }
+  return cexPathsFitSigned(p, if ty == TY_I64 { 64 } else { 32 })
+}
+
+// The type the operator at `ix`, typed `ty` from its operands, has as a literal tree over joins:
+// `i64` where `i32` holds a path of it or of a / % >> >>> operand that `i64` holds (T2.1).
+export function cexPathsWidth(ix: i32, ty: i32): i32 {
+  if ty != TY_I32 { return ty }
+  const p = cexPathsAt(ix, 0)
+  if !cexPathsOverJoin(ix) || !cexPathsOk(p) || p.cpNone || cpAnyFloat(p) {
+    return ty
+  }
+  const w = cpWidthAt(ix, ty)
+  return if w < 0 { ty } else { w }
+}
+
+// Whether every integer between the bounds of `p`, past the bound on its set, is exact at the
+// float `dst`: within 2 to the 53 at `f64`, to the 24 at `f32`.
+function cpFloatDense(p: CexPaths, v: Cex, dst: i32): boolean {
+  if p.cpAll || v.cxFloat { return true }
+  if dst == TY_F64 { return cexFitsSigned(v, 54) }
+  if dst == TY_F32 { return cexFitsSigned(v, 25) }
+  return true
+}
+
+// Pushes the operands of every / % >> >>> in the tree at `ix` onto `out`, through its joins.
+function cpStrictOperands(ix: i32, out: i32[], depth: i32) {
+  if ix < 0 || ix >= P.nodes.length || depth > 200 { return 0 }
+  const e = nodeAt(ix)
+  if e is Paren { return cpStrictOperands(e.parInner, out, depth + 1) }
+  if e is Unary { return cpStrictOperands(e.unArg, out, depth + 1) }
+  if e is BinExpr {
+    const op = e.binOp
+    if op == "/" || op == "%" || op == ">>" || op == ">>>" {
+      out.push(e.binLeft)
+      out.push(e.binRight)
+    }
+    cpStrictOperands(e.binLeft, out, depth + 1)
+    return cpStrictOperands(e.binRight, out, depth + 1)
+  }
+  if e is IfStmt || e is MatchExpr || e is Block {
+    const leaves: i32[] = []
+    tailValueLeaves(ix, leaves)
+    for l in leaves { cpStrictOperands(l, out, depth + 1) }
+  }
+  return 0
+}
+
+// Refuses the first shift in the tree at `ix` whose count on some path is negative or not below
+// `w`, the destination's width, as its straight-line spelling is (E6.2). Answers whether it did.
+function cpShiftRefused(ix: i32, w: i32, depth: i32): boolean {
+  if ix < 0 || ix >= P.nodes.length || depth > 200 { return false }
+  const e = nodeAt(ix)
+  if e is Paren { return cpShiftRefused(e.parInner, w, depth + 1) }
+  if e is Unary { return cpShiftRefused(e.unArg, w, depth + 1) }
+  if e is BinExpr {
+    const op = e.binOp
+    if op == "<<" || op == ">>" || op == ">>>" {
+      const c = cexPathsAt(e.binRight, 0)
+      if !c.cpNone && cexPathsOk(c) && !c.cpLo.cxFloat {
+        const neg = c.cpLo.cxNeg
+        const far = if neg { c.cpLo } else { c.cpHi }
+        const lex = cexLexeme(if neg { cpNegOf(far) } else { far })
+        if neg || !cexFitsSigned(far, 32) || !cexCountBelow(lex, w) {
+          tErr(shiftCountMsg(op, lex, neg, w), ix)
+          return true
+        }
+      }
+    }
+    if cpShiftRefused(e.binLeft, w, depth + 1) { return true }
+    return cpShiftRefused(e.binRight, w, depth + 1)
+  }
+  if e is IfStmt || e is MatchExpr || e is Block {
+    const leaves: i32[] = []
+    tailValueLeaves(ix, leaves)
+    for l in leaves {
+      if cpShiftRefused(l, w, depth + 1) { return true }
+    }
+    return false
+  }
+  if e is NumLit {
+    const sh = cexFoldedShiftOf(ix)
+    if sh == null { return false }
+    if !sh.neg
+      && cexFitsSigned(cexOfLexeme(sh.lex), 32)
+      && cexCountBelow(sh.lex, w) {
+      return false
+    }
+    tErr(shiftCountMsg(sh.op, sh.lex, sh.neg, w), ix)
+    return true
+  }
+  return false
 }

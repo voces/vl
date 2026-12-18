@@ -1,0 +1,113 @@
+// What the per-path reading of a literal tree over joins (E9.1) costs the check at each set size,
+// the measurement `CEX_PATHS_K` is chosen by (docs/architecture/num-lits.md, Detail).
+// Kind: report
+// Run by hand: before changing `CEX_PATHS_K` or `compiler/cex_paths.vl`'s set operations.
+//
+//     vl run scripts/perf/cex-paths-k.vl -- --compiler <wasm> [--ops 2000] [--max 10]
+//
+// Each row checks `--ops` additions split into trees of m joins whose tails are distinct powers of
+// two (each root holds 2^m distinct values), against the same trees with equal tails (one value),
+// guest fuel from `VL_FUEL=1`. The compiler must keep at least 2^max values (a scratch build with
+// `CEX_PATHS_K` raised), or the large rows measure the dropped set instead.
+
+import { writeTextFile } from "std:fs"
+import { exit, runProgram } from "std:process"
+import { programArgs } from "std:args"
+import { parseI32, parseI64, toFixed } from "std:fmt"
+import { padStart, split, startsWith } from "std:str"
+import { envOr, mktempDirArgs } from "../lib/common"
+
+const temps: string[] = []
+
+function die(msg: string): never {
+  print("cex-paths-k: \{msg}")
+  for t in temps { runProgram("rm", ["-rf", t]) }
+  exit(1)
+}
+
+// The program of `ops` additions in trees of `m` joins; `distinct` gives join i the tails 2^i
+// and 0, else 2^i twice.
+function program(ops: i32, m: i32, distinct: boolean): string {
+  let out = "function c(): boolean { return true }\n"
+  let left = ops
+  let t = 0
+  while left > 0 {
+    let line = "const t\{t}: i64 ="
+    let i = 0
+    while i < m {
+      const p = (1 as i64) << (i as i64)
+      const other = if distinct { "0" } else { "\{p}" }
+      const sep = if i == 0 { " " } else { " + " }
+      line = line + sep + "(if c() { \{p} } else { \{other} })"
+      i = i + 1
+    }
+    out = out + line + "\nprint(t\{t})\n"
+    left = left - (m - 1)
+    t = t + 1
+  }
+  return out
+}
+
+// The guest fuel of `vl check` over the program in `path`.
+function fuel(vl: string, wasm: string, path: string): i64 {
+  const r = runProgram(
+    "env",
+    [
+      "VL_FUEL=1",
+      "VL_NO_CACHE=compile",
+      vl,
+      "check",
+      "--compiler",
+      wasm,
+      path,
+    ],
+  )
+  for l in split(r.stderr + "\n" + r.stdout, "\n") {
+    if startsWith(l, "[fuel] guest: ") {
+      const f = parseI64(l.slice(14, l.length).trim())
+      if f is i64 { return f }
+    }
+  }
+  die("no `[fuel] guest:` line for \{path} (exit \{r.code})\n\{r.stderr}")
+}
+
+let wasm = ""
+let ops = 2000
+let max = 10
+const args = programArgs()
+let i = 0
+while i < args.length {
+  const a = args[i]
+  const v = if i + 1 < args.length { args[i + 1] } else { "" }
+  if a == "--compiler" { wasm = v }
+  else if a == "--ops" { ops = parseI32(v) ?? die("--ops takes a number") }
+  else if a == "--max" { max = parseI32(v) ?? die("--max takes a number") }
+  else { die("unknown argument \{a}") }
+  i = i + 2
+}
+if wasm == "" { die("--compiler <wasm> is required") }
+const vl = envOr("VL", "vl")
+const mk = runProgram("mktemp", mktempDirArgs("cex-paths-k"))
+if mk.code != 0 { die("mktemp failed") }
+const dir = mk.stdout.trim()
+temps.push(dir)
+
+print(
+  "\{padStart("values", 7)} \{padStart("distinct", 14)} \{padStart("equal", 14)} \{padStart("extra", 8)}",
+)
+let m = 2
+while m <= max {
+  const pd = "\{dir}/d\{m}.vl"
+  const pe = "\{dir}/e\{m}.vl"
+  writeTextFile(pd, program(ops, m, true))
+  writeTextFile(pe, program(ops, m, false))
+  const fd = fuel(vl, wasm, pd)
+  const fe = fuel(vl, wasm, pe)
+  const extra = ((fd - fe) as f64) * 100.0 / (fe as f64)
+  const vals = (1 as i64) << (m as i64)
+  print(
+    "\{padStart("\{vals}", 7)} \{padStart("\{fd}", 14)} \{padStart("\{fe}", 14)} \{padStart(toFixed(extra, 2), 7)}%",
+  )
+  m = m + 1
+}
+for t in temps { runProgram("rm", ["-rf", t]) }

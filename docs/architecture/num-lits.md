@@ -47,7 +47,8 @@ without copying it, after the tails meet as T3.6 joins them. At its delivery, wh
 folds a straight-line tree, `cexPathsAt` evaluates it bottom-up, each node yielding its paths'
 values: a join the union of its tails', none for an arm that exits
 ([value-join](proposals/value-join.md)), and an operator, unary or binary, its operands' values
-combined pairwise through `cexApplyOp`, the one dispatcher `cexEvalAt` also folds through, so a
+combined pairwise through `cexApplyBin` or `cexApplyUn`, the dispatchers `cexEvalAt` also folds
+through, so a
 path's value, its error and its farthest constant shift count are the straight-line spelling's. A
 path whose fold is undecided makes the tree a kept tree, computed at its read width.
 Each node keeps its distinct values up to `CEX_PATHS_K` (E9.1 fixes the bound), a float distinct
@@ -59,19 +60,22 @@ leaves the hull unbounded. Past the bound a non-monotone operator is admitted on
 bounds prove it fits and its divisor's exclude zero, else refused naming E9.1's rule, with the
 hint to annotate the operand's width. Each distinct root value with its path's farthest shift
 count, or past the bound the root's bounds and the farthest count of any path, is admitted by
-`cexAdmitValue`, the value-level admission a folded literal's `cexDeliver` also calls; at a float
+`cexPathsDeliver` through `cexFitsAt`, the value-level test a folded literal's `cexDeliver` also
+asks; at a float
 destination the bounds admit only within the float's exact integers (±2^53, ±2^24), since an
 interval says nothing of a middle path's exactness.
-`cexPathsAt` is the one writer of the tree's operator and join types: `numLitAdoptTails`,
+`cexPathsDeliver` (at a destination) and `cexPathsWidth` (with none) are the one writer of the
+tree's operator and join types: `numLitAdoptTails`,
 `radixLitAdoptTails` and `litTreeAdoptDst` leave the tails and operators of a tree it reads alone.
 The tree has the type `T` its position gives it: an integer destination, `as` or `as%` target or
 typed peer operand; `i64` at a number union; the T2.1 type of its widest path with no destination.
 It computes once at the width `W`, the condition running once, and converts once at the root to
-`T`:
+`T`. `+`, `-`, `*`, `<<`, the bitwise operators and unary `-` and `~` wrap modulo the width, so a
+root the width holds is exact through them; `/`, `%`, `>>` and `>>>` read their operands' high
+bits, so only their operands must be held too:
 - a decimal tree computes at the narrowest of `i32` and `i64`, no narrower than `T`'s integer
   carrier (`i32` at a float `T`), at which the root and every direct operand of `/`, `%`, `>>`
-  and `>>>` hold their bounds and every shift count is below the width (`+`, `-`, `*`, `<<` and
-  the bitwise operators are exact modulo it); past `i64` it is refused;
+  and `>>>` hold their bounds and every shift count is below the width; past `i64` it is refused;
 - a decimal `>>>` acts at its straight-line width, never at `W`: `T`'s carrier at an integer `T`,
   else its left operand's T2.1 width, picked at run time by the left value where the left's bounds
   straddle `i32` (E6.1); its result extends to `W`;
@@ -108,8 +112,10 @@ from the folded literal's text, so no second rounding happens in codegen.
   `compiler/check_num_adopt.vl:numLitWidthAtPin` (a literal's width at a pin, the rule the
   concrete adoption applies),
   `compiler/check_fit_rules.vl:cexTryFold` (a tree's folded value),
-  `compiler/check_num_lit_state.vl:cexPathsAt` (a literal tree over joins: each path's value,
-  kept as a set up to `CEX_PATHS_K` and as exact extremes always, and the width `W` it computes at),
+  `compiler/cex_paths.vl:cexPathsAt` (a literal tree over joins: each path's value, kept as a set
+  up to `CEX_PATHS_K` and as exact extremes always), `compiler/cex_paths.vl:cexPathsDeliver` (its
+  admission at a destination and the width `W` it computes at), `compiler/cex_paths.vl:cexPathsWidth`
+  (its type with no destination),
   `compiler/check_fit_rules.vl:cexZeroDivisorCheck` (a `/` or `%` by a constant zero divisor),
   `compiler/ir_inline.vl:immFold` (a kept tree's value at its width, over immediates),
   `compiler/check_fit_rules.vl:cexDeliver` (admission at a width),
