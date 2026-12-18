@@ -597,23 +597,30 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
   return 0
 }
 
-// Marks id storage on each set a typed place carries where every class carrying it is decided id
-// (r4-6.md, one storage per set); a place with no class at its signature keeps its set a closure.
+// Writes each set a typed place carries: id where every class carrying it is decided id and no
+// reader has read it, else closure, with each class carrying a read set held external (r4-6.md,
+// one storage per set and the read guard).
 function earlyMarkCarried(pty: {[string]: i32}) {
   const idOf: {[i32]: boolean} = Map()
+  const carOf: Map<i32, i32[]> = Map()
   for name, p in feNameP {
     const t0 = pty[name] ?? feTodayTy[name] ?? -1
-    earlyCarry(idOf, p, t0)
+    earlyCarry(idOf, carOf, p, t0)
   }
-  for p, t in feSlotTy { earlyCarry(idOf, p, t) }
+  for p, t in feSlotTy { earlyCarry(idOf, carOf, p, t) }
   for s, id in idOf {
-    if id && !(fnTagRepRead[s] ?? false) { fnTagStorageWrite(s, true) }
+    const read = fnTagRepRead[s] ?? false
+    if id && read {
+      for c in carOf.get(s) ?? [] { earlyHold(c) }
+    }
+    fnTagStorageWrite(s, id && !read)
   }
   return 0
 }
 
-// Folds place `p`, typed `t0`, into `idOf`: its set stays id only while each carrier's class is id.
-function earlyCarry(idOf: {[i32]: boolean}, p: i32, t0: i32) {
+// Folds place `p`, typed `t0`, into `idOf`, its set staying id only while each carrier's class is
+// id, and its class into `carOf`.
+function earlyCarry(idOf: {[i32]: boolean}, carOf: Map<i32, i32[]>, p: i32, t0: i32) {
   const t = if t0 >= 0 { nonNullTy(t0) } else { -1 }
   const s = if t >= 0 { elabFnSetTy[t] ?? -1 } else { -1 }
   if s < 0 { return 0 }
@@ -623,6 +630,28 @@ function earlyCarry(idOf: {[i32]: boolean}, p: i32, t0: i32) {
   }
   const id = c >= 0 && earlyRepIsId(clsRep(c)) && !i32ListHas(feClsOutside, c)
   idOf[s] = (idOf[s] ?? true) && id
+  if c >= 0 {
+    const cs = carOf.get(s) ?? []
+    if !i32ListHas(cs, c) { cs.push(c) }
+    carOf.set(s, cs)
+  }
+  return 0
+}
+
+// Holds class `c` external at closure, with every place of it.
+function earlyHold(c: i32) {
+  if c < 0 || c >= feClsRep.length || !earlyRepIsId(feClsRep[c]) { return 0 }
+  clsExtWhy(c, "read-before-mark")
+  feClsRep[c] = "closure"
+  for rk, x in feResultClass {
+    if x == c { feResultRep[rk] = "closure" }
+  }
+  for sp, x in feSlotClass {
+    if x == c { feSlotRep[sp] = "closure" }
+  }
+  for pk, x in feClassOfPk {
+    if x == c { feRep[pk] = "closure" }
+  }
   return 0
 }
 
