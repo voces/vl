@@ -1,0 +1,487 @@
+// The per-path reading of a literal tree over value joins (expressions.md E9.1): each node's
+// values, one per distinct path value up to `CEX_PATHS_K`, and always its bounds. Operators
+// combine through the fold's own dispatchers (`cexApplyBin`, `cexApplyUn`), so a path's value and
+// error are its straight-line spelling's. See docs/architecture/num-lits.md, item 2.
+
+import {
+  BinExpr,
+  Block,
+  IfStmt,
+  MatchExpr,
+  P,
+  Paren,
+  Unary,
+  i32ToStr,
+  nodeAt,
+  tailValueLeaves,
+} from "./ast"
+import { cexApplyBin, cexApplyUn, cexEvalAt } from "./check_num_lit_state"
+import {
+  Cex,
+  cexAdd,
+  cexError,
+  cexFitsSigned,
+  cexNotConst,
+  cexOfLexeme,
+  cexOk,
+  cexShift,
+} from "./const_exact"
+import { tErr } from "./check_relate_core"
+import { bigBitLen } from "./emit_bignum"
+
+// The bound on the distinct values a node keeps (E9.1).
+export const CEX_PATHS_K = 64
+
+// A node's paths: `cpVals` holds every distinct path value while `cpAll`; `cpLo` and `cpHi` bound
+// them always, attained while `cpExact`. `cpBad` is a path's error or decline, else an ok value.
+// `cpNone` is a node with no path: a join every arm of which exits.
+export type CexPaths = {
+  cpVals: Cex[],
+  cpLo: Cex,
+  cpHi: Cex,
+  cpAll: boolean,
+  cpExact: boolean,
+  cpBad: Cex,
+  cpNone: boolean,
+}
+
+const CEX_ZERO_PATHS: Cex = {
+  cxErr: "",
+  cxNo: false,
+  cxFloat: false,
+  cxPat: false,
+  cxNeg: false,
+  cxNum: [0],
+  cxDen: [1],
+}
+
+// The message a non-monotone operator past the bound refuses with (E9.1).
+export function cexPathsPastKMsg(op: string): string {
+  return "this constant over joins has more than "
+    + i32ToStr(CEX_PATHS_K)
+    + " path values, and `"
+    + op
+    + "` over them is admitted only where their bounds prove every path fits (E9.1): annotate "
+    + "the operand's width"
+}
+
+function cpOne(v: Cex): CexPaths {
+  return {
+    cpVals: [v],
+    cpLo: v,
+    cpHi: v,
+    cpAll: true,
+    cpExact: true,
+    cpBad: if cexOk(v) { CEX_ZERO_PATHS } else { v },
+    cpNone: false,
+  }
+}
+
+function cpFail(v: Cex): CexPaths {
+  return {
+    cpVals: [],
+    cpLo: v,
+    cpHi: v,
+    cpAll: false,
+    cpExact: false,
+    cpBad: v,
+    cpNone: false,
+  }
+}
+
+function cpNoPaths(): CexPaths {
+  return {
+    cpVals: [],
+    cpLo: CEX_ZERO_PATHS,
+    cpHi: CEX_ZERO_PATHS,
+    cpAll: true,
+    cpExact: true,
+    cpBad: CEX_ZERO_PATHS,
+    cpNone: true,
+  }
+}
+
+// Whether `p` holds a value on every path rather than an error or a decline.
+export function cexPathsOk(p: CexPaths): boolean { return cexOk(p.cpBad) }
+
+// The sign of `a - b`; both are exact integers or rationals, no pattern.
+function cexCmp(a: Cex, b: Cex): i32 {
+  const d = cexAdd(a, b, true)
+  if d.cxNum.length == 1 && d.cxNum[0] == 0 { return 0 }
+  return if d.cxNeg { -1 } else { 1 }
+}
+
+// Whether `a` and `b` are one value, a float by its bits (`-0.0` is not `0.0`).
+function cexSame(a: Cex, b: Cex): boolean {
+  if a.cxFloat != b.cxFloat || a.cxPat != b.cxPat || a.cxNeg != b.cxNeg {
+    return false
+  }
+  if a.cxNum.length != b.cxNum.length || a.cxDen.length != b.cxDen.length {
+    return false
+  }
+  let i = 0
+  while i < a.cxNum.length {
+    if a.cxNum[i] != b.cxNum[i] { return false }
+    i = i + 1
+  }
+  i = 0
+  while i < a.cxDen.length {
+    if a.cxDen[i] != b.cxDen[i] { return false }
+    i = i + 1
+  }
+  return true
+}
+
+// Whether `v` orders by value: no radix pattern.
+function cexOrdered(v: Cex): boolean { return !v.cxPat }
+
+// Adds `v` to the set `p` builds, dropping the set past the bound; its bounds follow.
+function cpAdd(p: CexPaths, v: Cex) {
+  if p.cpNone {
+    p.cpNone = false
+    p.cpLo = v
+    p.cpHi = v
+  } else if cexOrdered(v) && cexOrdered(p.cpLo) {
+    if cexCmp(v, p.cpLo) < 0 { p.cpLo = v }
+    if cexCmp(v, p.cpHi) > 0 { p.cpHi = v }
+  }
+  if !p.cpAll { return 0 }
+  for w in p.cpVals {
+    if cexSame(w, v) { return 0 }
+  }
+  if p.cpVals.length >= CEX_PATHS_K {
+    p.cpAll = false
+    p.cpVals = []
+    return 0
+  }
+  p.cpVals.push(v)
+  return 0
+}
+
+// This compile's answers of `cexPathsAt`, and the nodes over a value join.
+let cpMemo: {[i32]: CexPaths} = Map()
+let cpOverJoin: {[i32]: boolean} = Map()
+
+// Drop this compile's node-keyed tables; the driver calls it wherever the arena resets.
+export function cexPathsReset() {
+  cpMemo = Map()
+  cpOverJoin = Map()
+  return 0
+}
+
+// Whether the tree at `ix`, read by `cexPathsAt`, holds a value join.
+export function cexPathsOverJoin(ix: i32): boolean {
+  return cpOverJoin[ix] ?? false
+}
+
+// The paths of the literal tree at `ix`, a join yielding its tails' and an operator its operands'
+// combined pairwise (E9.1).
+export function cexPathsAt(ix: i32, depth: i32): CexPaths {
+  const known = cpMemo[ix]
+  if known != null { return known }
+  const out = cpPathsOf(ix, depth)
+  if ix >= 0 { cpMemo[ix] = out }
+  return out
+}
+
+function cpPathsOf(ix: i32, depth: i32): CexPaths {
+  if ix < 0 || ix >= P.nodes.length || depth > 200 {
+    return cpFail(cexNotConst())
+  }
+  const e = nodeAt(ix)
+  if e is Paren {
+    const p = cexPathsAt(e.parInner, depth + 1)
+    if cexPathsOverJoin(e.parInner) { cpOverJoin[ix] = true }
+    return p
+  }
+  if e is IfStmt || e is MatchExpr || e is Block {
+    cpOverJoin[ix] = true
+    const leaves: i32[] = []
+    tailValueLeaves(ix, leaves)
+    const out = cpNoPaths()
+    for l in leaves {
+      const lp = cexPathsAt(l, depth + 1)
+      if !cexPathsOk(lp) { return lp }
+      cpJoin(out, lp)
+    }
+    return out
+  }
+  if e is Unary {
+    if e.unOp != "-" && e.unOp != "~" { return cpFail(cexNotConst()) }
+    const a = cexPathsAt(e.unArg, depth + 1)
+    if cexPathsOverJoin(e.unArg) { cpOverJoin[ix] = true }
+    return cpUnary(e.unOp, a)
+  }
+  if e is BinExpr {
+    if e.binCompound.length > 0 { return cpFail(cexNotConst()) }
+    const l = cexPathsAt(e.binLeft, depth + 1)
+    if !cexPathsOk(l) { return l }
+    const r = cexPathsAt(e.binRight, depth + 1)
+    if !cexPathsOk(r) { return r }
+    if cexPathsOverJoin(e.binLeft) || cexPathsOverJoin(e.binRight) {
+      cpOverJoin[ix] = true
+    }
+    return cpBinary(e, ix, l, r, depth)
+  }
+  return cpOne(cexEvalAt(ix, depth))
+}
+
+// The error a path of the operator at `ix` over joins raises at that operator, its operands
+// holding a value on every path; "" where there is none.
+export function cexPathsOwnError(ix: i32): string {
+  const p = cexPathsAt(ix, 0)
+  if !cexPathsOverJoin(ix) || p.cpBad.cxErr == "" { return "" }
+  const e = nodeAt(ix)
+  if e is BinExpr {
+    if !cexPathsOk(cexPathsAt(e.binLeft, 1))
+      || !cexPathsOk(cexPathsAt(e.binRight, 1)) {
+      return ""
+    }
+    return p.cpBad.cxErr
+  }
+  if e is Unary {
+    return if cexPathsOk(cexPathsAt(e.unArg, 1)) { p.cpBad.cxErr } else { "" }
+  }
+  return cpNoOwnError()
+}
+
+// A join or a leaf raises no error of its own: its paths' errors are their operators'.
+function cpNoOwnError(): string { return "" }
+
+// Joins the paths `q` into `p`.
+function cpJoin(p: CexPaths, q: CexPaths) {
+  if q.cpNone { return 0 }
+  if !q.cpAll {
+    if !p.cpNone {
+      if cexCmp(q.cpLo, p.cpLo) < 0 { p.cpLo = q.cpLo }
+      if cexCmp(q.cpHi, p.cpHi) > 0 { p.cpHi = q.cpHi }
+    } else {
+      p.cpLo = q.cpLo
+      p.cpHi = q.cpHi
+      p.cpNone = false
+    }
+    p.cpAll = false
+    p.cpVals = []
+    p.cpExact = p.cpExact && q.cpExact
+    return 0
+  }
+  for v in q.cpVals { cpAdd(p, v) }
+  return 0
+}
+
+// `op` over the paths `a`: negation and `~` reverse the order, so the bounds swap.
+function cpUnary(op: string, a: CexPaths): CexPaths {
+  if !cexPathsOk(a) || a.cpNone { return a }
+  if a.cpAll {
+    const out = cpNoPaths()
+    for v in a.cpVals {
+      const w = cexApplyUn(op, v)
+      if !cexOk(w) { return cpFail(w) }
+      cpAdd(out, w)
+    }
+    return out
+  }
+  if !cexOrdered(a.cpLo) { return cpFail(cexNotConst()) }
+  const lo = cexApplyUn(op, a.cpHi)
+  const hi = cexApplyUn(op, a.cpLo)
+  if !cexOk(lo) { return cpFail(lo) }
+  if !cexOk(hi) { return cpFail(hi) }
+  return {
+    cpVals: [],
+    cpLo: lo,
+    cpHi: hi,
+    cpAll: false,
+    cpExact: a.cpExact,
+    cpBad: CEX_ZERO_PATHS,
+    cpNone: false,
+  }
+}
+
+// The operands' candidate values: every value while the set is kept, else its bounds.
+function cpCorners(p: CexPaths): Cex[] {
+  if p.cpAll { return p.cpVals }
+  return [p.cpLo, p.cpHi]
+}
+
+// Whether `op` is monotone in each operand while the other is fixed, so the extremes over a
+// box of operands lie among its corners.
+function cpMonotone(op: string): boolean {
+  return op == "+"
+    || op == "-"
+    || op == "*"
+    || op == "/"
+    || op == "<<"
+    || op == ">>"
+}
+
+// The operator `e` over the paths `l` and `r`: pairwise while both keep their values, else from
+// the corners for a monotone operator and a hull for the rest (E9.1).
+function cpBinary(
+  e: BinExpr,
+  ix: i32,
+  l: CexPaths,
+  r: CexPaths,
+  depth: i32,
+): CexPaths {
+  if l.cpNone { return l }
+  if r.cpNone { return r }
+  const op = e.binOp
+  if l.cpAll && r.cpAll {
+    const out = cpNoPaths()
+    for a in l.cpVals {
+      for b in r.cpVals {
+        const v = cexApplyBin(e, ix, a, b, depth)
+        if !cexOk(v) { return cpFail(v) }
+        cpAdd(out, v)
+      }
+    }
+    if out.cpAll { return out }
+    // Past the bound only the extremes are kept; every pair was read, so they are attained.
+    return out
+  }
+  if !cexOrdered(l.cpLo)
+    || !cexOrdered(r.cpLo)
+    || l.cpLo.cxFloat
+    || r.cpLo.cxFloat {
+    return cpFail(cexNotConst())
+  }
+  // A divisor that spans zero past the bound may be zero on a path the set no longer holds.
+  if (op == "/" || op == "%")
+    && !r.cpAll
+    && cexCmp(r.cpLo, CEX_ZERO_PATHS) <= 0
+    && cexCmp(r.cpHi, CEX_ZERO_PATHS) >= 0 {
+    return cpFail(cexError(cexPathsPastKMsg(op)))
+  }
+  if cpMonotone(op) {
+    // A divisor of one sign keeps `/` monotone; one the set still holds is read value by value.
+    if op == "/" && r.cpAll {
+      for b in r.cpVals {
+        if b.cxNum.length == 1 && b.cxNum[0] == 0 {
+          return cpFail(cexApplyBin(e, ix, l.cpLo, b, depth))
+        }
+      }
+    }
+    let first = true
+    let lo = CEX_ZERO_PATHS
+    let hi = CEX_ZERO_PATHS
+    for a in cpCorners(l) {
+      for b in cpCorners(r) {
+        const v = cexApplyBin(e, ix, a, b, depth)
+        if !cexOk(v) { return cpFail(v) }
+        if first || cexCmp(v, lo) < 0 { lo = v }
+        if first || cexCmp(v, hi) > 0 { hi = v }
+        first = false
+      }
+    }
+    return {
+      cpVals: [],
+      cpLo: lo,
+      cpHi: hi,
+      cpAll: false,
+      cpExact: l.cpExact && r.cpExact,
+      cpBad: CEX_ZERO_PATHS,
+      cpNone: false,
+    }
+  }
+  return cpHull(op, l, r)
+}
+
+// A sound hull for `%`, `&`, `|`, `^` and `>>>` over bounds; its bounds are not attained.
+function cpHull(op: string, l: CexPaths, r: CexPaths): CexPaths {
+  const zero = CEX_ZERO_PATHS
+  let lo = zero
+  let hi = zero
+  const lNonNeg = cexCmp(l.cpLo, zero) >= 0
+  const rNonNeg = cexCmp(r.cpLo, zero) >= 0
+  if op == "%" {
+    // |l % r| < |r|, and its sign is the dividend's.
+    const m = cpMinusOne(cpMaxAbs(r))
+    lo = if lNonNeg { zero } else { cpMax(l.cpLo, cpNegOf(m)) }
+    hi = if cexCmp(l.cpHi, zero) <= 0 { zero } else { cpMin(l.cpHi, m) }
+  } else if op == "&" || op == "|" || op == "^" {
+    const b = cpBits(l) > cpBits(r)
+    const bits = if b { cpBits(l) } else { cpBits(r) }
+    const top = cpMinusOne(cpPow2(bits))
+    if lNonNeg && rNonNeg {
+      lo = zero
+      hi = if op == "&" { cpMin(l.cpHi, r.cpHi) } else { top }
+    } else {
+      lo = cpNegOf(cpPow2(bits))
+      hi = top
+    }
+  } else if op == ">>>" && lNonNeg {
+    // A left operand that is never negative shifts as `>>` does.
+    lo = cexApplyShr(l.cpLo, r.cpHi)
+    hi = cexApplyShr(l.cpHi, r.cpLo)
+  } else {
+    return cpFail(cexError(cexPathsPastKMsg(op)))
+  }
+  return {
+    cpVals: [],
+    cpLo: lo,
+    cpHi: hi,
+    cpAll: false,
+    cpExact: false,
+    cpBad: CEX_ZERO_PATHS,
+    cpNone: false,
+  }
+}
+
+function cexApplyShr(a: Cex, b: Cex): Cex {
+  const out = cexShift(a, b, ">>")
+  return if cexOk(out) { out } else { CEX_ZERO_PATHS }
+}
+
+function cpMaxAbs(p: CexPaths): Cex {
+  const a = cpAbs(p.cpLo)
+  const b = cpAbs(p.cpHi)
+  return if cexCmp(a, b) >= 0 { a } else { b }
+}
+
+function cpAbs(v: Cex): Cex { return if v.cxNeg { cpNegOf(v) } else { v } }
+
+function cpNegOf(v: Cex): Cex { return cexAdd(CEX_ZERO_PATHS, v, true) }
+
+function cpMinusOne(v: Cex): Cex { return cexAdd(v, cexOfLexeme("1"), true) }
+
+function cpMin(a: Cex, b: Cex): Cex {
+  return if cexCmp(a, b) <= 0 { a } else { b }
+}
+
+function cpMax(a: Cex, b: Cex): Cex {
+  return if cexCmp(a, b) >= 0 { a } else { b }
+}
+
+// The bits that hold the magnitude of either bound of `p`.
+function cpBits(p: CexPaths): i32 {
+  const a = bigBitLen(p.cpLo.cxNum)
+  const b = bigBitLen(p.cpHi.cxNum)
+  return if a > b { a } else { b }
+}
+
+// 2 to the `bits`.
+function cpPow2(bits: i32): Cex {
+  let v = cexOfLexeme("1")
+  let i = 0
+  const two = cexOfLexeme("2")
+  while i < bits {
+    v = cexAdd(v, v, false)
+    i = i + 1
+  }
+  return if bits >= 0 { v } else { two }
+}
+
+// Whether every path of `p` fits a signed integer of `bits` bits.
+export function cexPathsFitSigned(p: CexPaths, bits: i32): boolean {
+  if p.cpNone { return true }
+  return cexFitsSigned(p.cpLo, bits) && cexFitsSigned(p.cpHi, bits)
+}
+
+// Refuses the operator at `ix` where one of its paths over joins raises an error there (E9.1),
+// as the straight-line spelling of that path is refused. Answers whether it refused.
+export function cexPathsRefuse(ix: i32): boolean {
+  const msg = cexPathsOwnError(ix)
+  if msg == "" { return false }
+  tErr(msg, ix)
+  return true
+}
