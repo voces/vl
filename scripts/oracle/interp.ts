@@ -39,6 +39,7 @@ export class Lit {
   // 64-bit reading too: `i` is the 32-bit one (ruling A: it computes at the use's width).
   w64: bigint | null = null;
   trap64 = false; // its 64-bit reading divides by zero
+  ex: bigint | null = null; // a radix tree's exact value, its leaves their digits' values, where `i` is not
   arm: Expr | null = null; // a join's taken float constant arm, for an f32 peer to fold again (Q9)
 
   i: bigint | null;
@@ -696,13 +697,12 @@ function litTo(l: Lit, k: string, cast = false): Val {
         return x;
       case "f64":
         if (l.radix && l.lone) return radixFloat(x, 64, false);
-        if (l.radix) return new Flt(Number(wrap64(v64(l))), 64); // ruling 4.2: a radix tree computes at 64 bits
+        // T2.3: a radix tree computes exactly, and the float must hold its value exactly.
+        if (l.radix) { const v = radixValue(l); return new Flt(intAtFloat(v, Number(v), "f64"), 64); }
         return new Flt(intAtFloat(x, Number(x), "f64"), 64);
       case "f32":
         if (l.radix && l.lone) return radixFloat(x, 32, false);
-        // The coordinator's extension of T2.3 (2026-12-01): at f32 a radix tree computes at 64 bits,
-        // as at f64, and the result rounds to f32.
-        if (l.radix) return new Flt(Math.fround(Number(wrap64(v64(l)))), 32);
+        if (l.radix) { const v = radixValue(l); return new Flt(intAtFloat(v, bigToF32(v), "f32"), 32); }
         return new Flt(intAtFloat(x, Math.fround(Number(x)), "f32"), 32);
       case "u8": case "u16": case "u32": case "i8": case "i16": return litTo(l, "i32", cast);
     }
@@ -722,6 +722,13 @@ function litTo(l: Lit, k: string, cast = false): Val {
   }
   throw new TypeFault(`constant at ${k}`);
 }
+// T2.3: a radix tree in a value context is computed exactly, as a decimal tree is; a tree whose
+// 64-bit reading a width-dependent operator set keeps that reading.
+function radixValue(l: Lit): bigint {
+  if (l.ex !== null) return l.ex;
+  return widthDep(l) ? wrap64(v64(l)) : l.i!;
+}
+
 // T2.3 (owner ruling 4.1): a radix literal in a float context is the value its digits spell.
 // At a destination or a peer the float must hold it exactly, as a decimal literal must (D1890);
 // only `as f32` / `as f64` rounds. The bit-pattern reading is for integer contexts only.
@@ -816,6 +823,7 @@ function asJoin(l: Lit): Lit {
   j.wideDec = l.wideDec;
   j.w64 = l.w64;
   j.trap64 = l.trap64;
+  j.ex = l.ex;
   j.join = true;
   return j;
 }
@@ -987,8 +995,28 @@ function radixAtWidth(op: string, a: Lit, b: Lit, expK: string | null): Lit {
       l.trap64 = true;
     }
   }
+  const e = exactOp(op, exactOf(a), exactOf(b));
+  if (e !== null && e !== l.i) l.ex = e;
   return l;
 }
+
+// The exact value of radix operator `op` over exact operands, or null where it has none.
+function exactOp(op: string, x: bigint, y: bigint): bigint | null {
+  if ((op === "/" || op === "%") && y === 0n) return null;
+  if ((op === "<<" || op === ">>" || op === ">>>") && (y < 0n || y > 1024n)) return null;
+  switch (op) {
+    case "/": return x / y;
+    case "%": return x % y;
+    case "&": return x & y;
+    case "|": return x | y;
+    case "^": return x ^ y;
+    case "<<": return x << y;
+    case ">>": return x >> y;
+    case ">>>": return x >= 0n ? x >> y : null;
+  }
+  return null;
+}
+function exactOf(l: Lit): bigint { return l.ex ?? l.i!; }
 
 function litArith(op: string, a: Lit, b: Lit, expK: string | null = null): Val {
   // a radix literal meeting a float constant is the value its digits spell (T2.3); a radix tree
@@ -1001,6 +1029,7 @@ function litArith(op: string, a: Lit, b: Lit, expK: string | null = null): Val {
     // A ring operator commutes with wrapping, so it carries an operand's 64-bit reading through.
     const ring = (f: (p: bigint, q: bigint) => bigint): Lit => {
       const l = L(f(x, y));
+      if (a.ex !== null || b.ex !== null) { const e = f(exactOf(a), exactOf(b)); if (e !== l.i) l.ex = e; }
       if (widthDep(a) || widthDep(b)) {
         try { const r = f(v64(a), v64(b)); if (r !== l.i) l.w64 = r; } catch (t) { if (!(t instanceof Trap)) throw t; l.trap64 = true; }
       }
@@ -2138,12 +2167,13 @@ export class Interp {
       return m;
     }
     // T2.3: beside both `i32` and `i64` a radix literal is the value its digits spell, and a tree
-    // over one computes at 64 bits, the width of its leaves: the result is that value, a decimal.
-    if (v instanceof Lit && v.i !== null && typeof v.radix === "number" && v.radix > 0 && v.radix <= 32 && r.k === "union") {
+    // over one computes exactly, as a decimal tree does: the result is that value, a decimal.
+    if (v instanceof Lit && v.i !== null && typeof v.radix === "number" && v.radix > 0 && (v.radix <= 32 || !v.lone) && r.k === "union") {
       let names: string[] = [];
       try { names = this.unionArms(r, env).map((a) => this.resolve(a, env)).filter((a) => a.k === "name").map((a) => (a as { name: string }).name); } catch { /* none */ }
       if (names.includes("i32") && names.includes("i64")) {
-        const x = wrap64(v64(v));
+        const x = radixValue(v);
+        if (x !== wrap64(x)) throw new TypeFault(`constant ${x} fits no member of i32 | i64`);
         const d = new Lit(x, null, 0);
         d.wideDec = x < BigInt(I32_MIN) || x > BigInt(I32_MAX);
         v = d;
@@ -3222,7 +3252,7 @@ export class Interp {
         // E8.8: `x!` is its operand, or traps on `null`.
         if (e.op === "p!") { if (v === null) throw new Trap("! on null"); return v; }
         if (e.op === "-") {
-          if (v instanceof Lit && v.i !== null) { const n = new Lit(-v.i, null, v.radix); n.wideDec = e.e.k === "int" ? !v.radix && (-v.i < BigInt(I32_MIN) || -v.i > BigInt(I32_MAX)) : v.wideDec; n.join = v.join; n.w64 = v.w64 === null ? null : -v.w64; n.trap64 = v.trap64; return n; } // `-2147483648` is an i32 literal (T2.1), the minus folded in
+          if (v instanceof Lit && v.i !== null) { const n = new Lit(-v.i, null, v.radix); n.wideDec = e.e.k === "int" ? !v.radix && (-v.i < BigInt(I32_MIN) || -v.i > BigInt(I32_MAX)) : v.wideDec; n.join = v.join; n.w64 = v.w64 === null ? null : -v.w64; n.ex = v.ex === null ? null : -v.ex; n.trap64 = v.trap64; return n; } // `-2147483648` is an i32 literal (T2.1), the minus folded in
           if (v instanceof Lit) { const n = new Lit(null, -v.f!, false, v.q ? [-v.q[0], v.q[1]] : null); n.join = v.join; return n; }
           if (v instanceof Flt) return new Flt(-v.v, v.w);
           return arith("-", typeof v === "bigint" ? 0n : 0, v);
@@ -3234,6 +3264,7 @@ export class Interp {
             const n = new Lit(~v.i, null, v.radix);
             n.join = v.join; n.derived = true; n.wideDec = v.wideDec; n.trap64 = v.trap64;
             if (v.w64 !== null) n.w64 = ~v.w64;
+            if (v.ex !== null) n.ex = ~v.ex;
             return n;
           }
           if (typeof v === "number") return ~v;

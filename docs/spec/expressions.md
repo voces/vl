@@ -618,11 +618,10 @@ print(f as% i32) // refused: `as%` wraps between integer widths, and f64 is a fl
 > folds to a constant, since a bit pattern is used as a mask, a seed or a polynomial.
 
 A literal tree under `as% T` (literals, radix literals included, joined by operators, and joins
-of literals) is computed exactly, as every constant is ([E9.1](#e9-1)), and `as% T` wraps that
+of literals) is computed exactly, as a value-context constant is ([E9.1](#e9-1)), and `as% T` wraps that
 exact value. `>>>` is the exception: it acts at the carrier width of `T`
 (`i32` for `i32`, `u8`, `i8`, `u16` and `i16`; `i64` for `i64`) on the operand's two's-complement
-pattern at that width, and its result continues exactly. Exact means within the 64-bit range
-the tree computes in. The door is one-way: computing at 32 bits again would change
+pattern at that width, and its result continues exactly. The door is one-way: computing at 32 bits again would change
 `(0xFFFFFFFF / 2) as% i32` below.
 
 ```vl
@@ -642,6 +641,9 @@ print(((if t { -1 } else { 0xFFFFFFFF }) >>> 9) as% i32) // prints 8388607
 > first would make the answer depend on the operator. `>>>` has no exact value, so it takes the
 > one width the target names; reading it at the widest literal of the tree would let a literal in
 > an untaken branch change the value of the taken one.
+
+> Status: a radix tree under `as%` computes at 64 bits before it wraps, so
+> `((0x7FFFFFFFFFFFFFFF + 1) / 2) as% i64` prints -4611686018427387904 (D19932).
 
 <a id="e8-5"></a>**E8.5** A `boolean` converts to a number only through `as`: `true` is 1 and `false` is 0.
 This cannot fail. A number does not convert to a `boolean`, so write the comparison you
@@ -905,12 +907,16 @@ const x: i32 = 2147483647 + 1 // refused: constant 2147483648 overflows i32
 Integer division by a constant zero is refused. A float division by zero gives IEEE's
 Infinity or NaN.
 A radix literal (`0x…`, `0b…`, `0o…`) is read as [types.md §T2.3](types.md#t2-3) says, as a
-pattern at its use's width or as the value its digits spell, under every operator.
+pattern at its use's width or as the value its digits spell, under every operator. In a pattern
+context a radix tree computes at a fixed width and wraps
+([types.md §T2.3](types.md#t2-3)); under `as%` ([E8.4](#e8-4)) and in a value context it
+is exact, as above.
 A constant shift count is still bounded ([E6.2](#e6-2)).
 
 > Why: A read of a literal `const` is the literal written there, so a tree of literals folds the
 > same whether written in place or held by a `const`. Integer constants are exact, like Go's untyped
-> constants, so a value its use cannot hold is refused instead of silently wrapping. Float constants
+> constants, so a value its use cannot hold is refused instead of silently wrapping, except a radix tree
+> that [types.md §T2.3](types.md#t2-3) computes at a fixed width. Float constants
 > fold in IEEE at their use type, so turning a constant into a variable never changes a result.
 
 A `const` with no annotation is a constant, so each read computes at its own use type; an
