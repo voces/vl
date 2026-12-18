@@ -16,3 +16,16 @@ let an embedder choose, since a flip then pays page faults on the next fill.
 
 **Why not host-side.** The host sees only the "End copying collection" trace line, with no
 addresses, and cannot tell which half is idle.
+
+**Evidence: the growth factor is not the lever.** A fixed first heap (growth never fires) emulates a
+growth factor k on one 72k-line compile (`vl check`):
+
+| First heap | RSS | Collections | Time |
+|---|---|---|---|
+| 384 MiB (k=2) | 457 MB | 3 | 1.66–1.74 s |
+| 576 MiB (k=3) | 653 MB | 2 | 1.59–1.64 s |
+| 768 MiB (k=4) | 665 MB | 1 | 1.66–1.77 s |
+| 256 MiB, doubling (today) | 554 MB | 3 | 1.55–1.67 s |
+
+A larger k only raises RSS at the same time; the floor is about 100 MB below today, so only
+returning idle pages lowers RSS further.
