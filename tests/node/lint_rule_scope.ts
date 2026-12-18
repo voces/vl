@@ -23,7 +23,6 @@ const INTERNAL = [
   "comment-history",
   "comment-measurement-uncited",
   "comment-shouting",
-  "compiler-no-interpolation",
   "kind-ladder-incomplete",
   "literal-byte-write",
   "sentinel-index-unguarded",

@@ -53,6 +53,10 @@ function lazyHeldSettleNone(): boolean { return false }
 // ahead of the rest, whose instances decide which arms are reached.
 let lazyHeldWait = false
 export function lazyHeldWaitSet(v: boolean) { lazyHeldWait = v; return 0 }
+// Per body a fact read alone checked (`lazyDemandFact`), its sites; per such site, the
+// declarations it refers to, demanded when a kept site promotes the body.
+let lazyFact: {[i32]: i32[]} = Map()
+let lazyFactDecls: {[i32]: i32[]} = Map()
 
 // Clears the queue for a new walk and installs the demand behind `siteDeclRecord`.
 export function lazyReset() {
@@ -66,6 +70,8 @@ export function lazyReset() {
   lazyHeld = Map()
   lazyHeldDecls = Map()
   lazyHeldUses = Map()
+  lazyFact = Map()
+  lazyFactDecls = Map()
   for d in heldDecls() { lazyHoldBody(d) }
   lazyWriters = Map()
   lazyWritersBuilt = false
@@ -83,6 +89,12 @@ function lazyDemandAt(site: i32, decl: i32): i32 {
     if lazyUseRead[decl] ?? false { lazyDemand(owner) }
     return 0
   }
+  const fact = lazyFactDecls.get(site)
+  if fact != null {
+    if fact.length == 0 { lazyFactDecls[site] = [decl] }
+    else if !i32ListHas(fact, decl) { fact.push(decl) }
+    return 0
+  }
   const held = lazyHeldDecls.get(site)
   if held != null && nodeAt(decl) is FuncDecl {
     if held.length == 0 { lazyHeldDecls[site] = [decl] }
@@ -94,7 +106,7 @@ function lazyDemandAt(site: i32, decl: i32): i32 {
     if !lazyWritersBuilt { lazyWritersBuild() }
     for o in lazyWriters[decl] ?? [] { lazyDemand(o) }
   }
-  if declBodyPruned(decl) { lazyDemand(decl) }
+  lazyDemand(decl)
   const uses = lazyHeldUses.get(decl)
   if uses != null && !i32ListHas(uses, site) { uses.push(site) }
   return 0
@@ -210,9 +222,10 @@ function pathRoot(ix: i32): i32 {
   return -1
 }
 
-// Unprunes and queues function `d`'s body, then replays the references recorded inside it.
+// Unprunes and queues function `d`'s body, then replays the references recorded inside it; a
+// body a fact read alone checked is promoted instead.
 export function lazyDemand(d: i32) {
-  if !declBodyPruned(d) { return 0 }
+  if !declBodyPruned(d) { return lazyPromote(d) }
   nodeUnprune(d)
   if declHeld(d) { lazyHoldBody(d) }
   lazyQueue.push(d)
@@ -235,6 +248,43 @@ export function lazyDemand(d: i32) {
     }
   }
   lazyBusy = false
+  return 0
+}
+
+// A fact read (`fnBodySettle`) needs function `d`'s body checked, not kept: it is demanded with
+// its references recorded, and stays unkept (`lazyUnkept`) until a kept site demands it.
+export function lazyDemandFact(d: i32) {
+  const body = prunableOf(d)
+  if body < 0 || !declBodyPruned(d) { return 0 }
+  const sites: i32[] = []
+  const todo: i32[] = [body]
+  while todo.length > 0 {
+    const at = todo.pop()
+    if at < 0 || at >= P.nodes.length || lazyFactDecls.has(at) { continue }
+    sites.push(at)
+    lazyFactDecls[at] = lazyHeldNone
+    nodeChildrenPush(at, todo)
+  }
+  lazyFact[d] = sites
+  return lazyDemand(d)
+}
+
+// Whether no kept site demanded declaration `d`'s body: it is pruned, or only a fact read checked
+// it. The reach and the emitter keep no such function.
+export function lazyUnkept(d: i32): boolean {
+  return declBodyPruned(d) || lazyFact.has(d)
+}
+
+// A kept site demands function `d`, whose body a fact read alone checked: its references go.
+function lazyPromote(d: i32) {
+  const sites = lazyFact.get(d)
+  if sites == null { return 0 }
+  lazyFact.delete(d)
+  for s in sites {
+    const ds = lazyFactDecls[s] ?? []
+    lazyFactDecls.delete(s)
+    for x in ds { lazyDemandAt(s, x) }
+  }
   return 0
 }
 
