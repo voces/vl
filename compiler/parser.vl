@@ -23,8 +23,10 @@ import {
   AsMode,
   BinExpr,
   Block,
+  BreakVal,
   Call,
   ForIn,
+  ForPat,
   FuncDecl,
   Ident,
   Index,
@@ -119,10 +121,6 @@ import {
   mkWhile,
   nodeAt,
   opDeclName,
-  patFields,
-  patGenerated,
-  patKw,
-  patNames,
   recPatBinding,
   setAnnTs,
   setBodyTyDecl,
@@ -139,6 +137,7 @@ import {
   stmtBraceTails,
   synArithRoots,
   synAt,
+  synBrkVal,
   synPush,
   synRecs,
   synSlot,
@@ -2919,8 +2918,6 @@ export function parseExpr() {
 // ── statements ───────────────────────────────────────────────────────────────
 
 // `("let" | "const") IDENT (":" type)? ("=" expr)?`
-// The bindings a `for` pattern generated, waiting to open the loop's body.
-let patBodyHead: i32[] = []
 let patSerial = 0
 
 // A pattern's fields and the names they bind, with each name's token.
@@ -2982,22 +2979,6 @@ function patTempName(pp: PatParse): string {
   return t + " }"
 }
 
-// One binding per pattern name, `kw name = temp.field`, anchored at the name's token.
-function patBindings(kw: string, temp: string, pp: PatParse): i32[] {
-  const out: i32[] = []
-  let i = 0
-  while i < pp.names.length {
-    const at = tokStart(pp.toks[i])
-    const rd = mkMember(mkIdent(temp, at), pp.fields[i], at)
-    const li = mkLet(kw, pp.names[i], -1, rd, at)
-    mkDeclNameTok(li, pp.toks[i])
-    patGenerated[li] = true
-    out.push(li)
-    i = i + 1
-  }
-  return out
-}
-
 // `const { a, b: n }[: T] = e`, kept as written; `lowerSyntax` gives the temporary `const` holding
 // `e` and the bindings after it. Each binding's slot is reserved here, where it is anchored.
 function parseLetPattern(kw: string, p0: i32): i32 {
@@ -3028,13 +3009,19 @@ function parseLetPattern(kw: string, p0: i32): i32 {
   const ix = synPush(rec, p0)
   let i = 0
   while i < ats.length {
-    synSlot(ats[i])
-    synSlot(ats[i])
-    const li = synSlot(ats[i])
-    mkDeclNameTok(li, pp.toks[i])
+    patBindSlots(ats[i], pp.toks[i])
     i = i + 1
   }
   return ix
+}
+
+// One pattern name's 3 binding slots at `at` (`lowerSyntax`'s `patBindFill`), the binding
+// declared by name token `tk`.
+function patBindSlots(at: i32, tk: i32) {
+  synSlot(at)
+  synSlot(at)
+  mkDeclNameTok(synSlot(at), tk)
+  return 0
 }
 
 // A `[` where a binding's name goes: there are no list patterns.
@@ -4549,13 +4536,7 @@ function oneStmtBlock(): i32 {
   btBlockFloor = btSaved
   btDepth = btDepth + 1
   const one: i32[] = []
-  const oneSink = brkValSink
-  brkValSink = one
-  for b in patBodyHead { one.push(b) }
-  patBodyHead = []
-  const ps = parseStmt()
-  brkValSink = oneSink
-  one.push(ps)
+  one.push(parseStmt())
   btDepth = btDepth - 1
   btTrimTo(btSaved)
   btBlockFloor = floorSaved
@@ -5155,10 +5136,6 @@ function lblKindOf(name: string): i32 {
   return -1
 }
 
-// The statement list being parsed. A `break v` stands in it as its value's statement followed
-// by the break, so the value is pushed here as the break is parsed, ahead of the break itself.
-let brkValSink: i32[] = []
-
 // Whether the token at `i` ends a statement, so no operand of `break`/`continue` follows.
 function stmtEndAt(i: i32): boolean {
   const k = kindAt(i)
@@ -5265,18 +5242,42 @@ function parseFor(label: string) {
     kwTrimTo(kwSaved)
     return frix
   }
-  if patted { patBodyHead = patBindings("let", v, pat) }
+  // A pattern's bindings take their slots here, where they are anchored; `lowerSyntax` gives them.
+  let bind0 = -1
+  const ats: i32[] = []
+  if patted {
+    bind0 = P.nodes.length
+    for tk in pat.toks {
+      const at = tokStart(tk)
+      ats.push(at)
+      patBindSlots(at, tk)
+    }
+  }
   const ibody = parseBracedBody(
     "a `for` body requires braces: `for v in … { … }`",
   )
-  patBodyHead = []
   lblPop()
-  const fiix = mkForIn(v, v2, first, ibody, label, p0)
   if patted {
-    patKw[fiix] = "for"
-    patFields[fiix] = pat.fields
-    patNames[fiix] = pat.names
+    const rec: ForPat = {
+      fpTemp: v,
+      fpVar2: v2,
+      fpFields: pat.fields,
+      fpNames: pat.names,
+      fpAt: ats,
+      fpBind: bind0,
+      fpIter: first,
+      fpBody: ibody,
+      fpLabel: label,
+      pos: p0,
+    }
+    const fpix = synPush(rec, p0)
+    mkDeclNameTok(fpix, vTok)
+    mkDeclNameTok(synSlot(p0), vTok)
+    if v2 != "" { mkDeclNameTok(synSlot(p0), v2Tok) }
+    kwTrimTo(kwSaved)
+    return fpix
   }
+  const fiix = mkForIn(v, v2, first, ibody, label, p0)
   mkDeclNameTok(fiix, vTok)
   if fiix >= 0 && fiix < P.nodes.length {
     const fin = nodeAt(fiix)
@@ -5377,8 +5378,7 @@ function forDownWord(w: string): boolean {
 }
 
 // `"break" [@label] [value]` — leaves the labelled loop or block, else the innermost loop,
-// with the value when one follows on the same line. The value goes onto `brkValSink`, the
-// statement list being parsed, ahead of the break.
+// with the value when one follows on the same line.
 function parseBreak() {
   const p0 = peekTok().start // the `break` keyword
   const kw = advance()       // "break"
@@ -5410,13 +5410,18 @@ function parseBreak() {
       )
     }
   }
-  let hasVal = 0
   if !stmtEndAt(P.pos) {
     const bv = parseExpr()
-    brkValSink.push(bv)
-    hasVal = 1
+    synBrkVal()
+    const rec: BreakVal = {
+      bvKw: kw.text,
+      bvLabel: label,
+      bvValue: bv,
+      pos: p0,
+    }
+    return synPush(rec, p0)
   }
-  return mkBreakVal(kw.text, label, p0, hasVal)
+  return mkBreakVal(kw.text, label, p0, 0)
 }
 
 // `"continue" [@label]` — continues the labelled loop, else the innermost one. A labelled
@@ -5546,10 +5551,6 @@ function parseBlock() {
   const brSavedB = brDepth
   brDepth = 0
   const stmts: i32[] = []
-  for b in patBodyHead { stmts.push(b) }
-  patBodyHead = []
-  const blkSink = brkValSink
-  brkValSink = stmts
   let going = true
   while going {
     match peekKind() {
@@ -5567,7 +5568,6 @@ function parseBlock() {
       }
     }
   }
-  brkValSink = blkSink
   brDepth = brSavedB
   expectClose("RBRACE")
   btDepth = btDepth - 1
@@ -6269,10 +6269,9 @@ export function parseProgramFaithful() {
   // (malformed) parse would otherwise leave it raised and make every later
   // statement break newline-terminate at a leading operator.
   brDepth = 0
-  // The label stack and the `break` value sink are per program too.
+  // The label stack is per program too.
   lblNames = []
   lblIsBlk = []
-  brkValSink = []
   // D1045: the block-scope machinery is per program. A mint counter only has to
   // be unique within its module — the merge renames each module's top-level
   // declarations, these included, apart — and a leaked scope row from an earlier
@@ -6294,7 +6293,6 @@ export function parseProgramFaithful() {
   inferPatDepth = 0
   const p0 = peekTok().start // the first token of the source
   const stmts: i32[] = []
-  brkValSink = stmts
   // Whether a statement or declaration has been parsed: an import after one is refused, since
   // imports run before the module's code (modules.md M3.4).
   let seenCode = false

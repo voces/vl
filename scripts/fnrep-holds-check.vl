@@ -7,9 +7,9 @@
 //
 //     vl run scripts/fnrep-holds-check.vl -- [--compiler <seed.wasm>]
 //
-// The base reading builds the base's shadow compiler with this tree's seed. `$FNREP_SHADOW_COMPILER`,
-// when set, is this tree's shadow compiler, already built. `$FNREP_HOLDS_BASE_TSV`, when set, caches
-// the base reading: a non-empty file there is read instead of measuring, and an absent one is written.
+// `$FNREP_HOLDS_BASE_SEED` (the base's fixpoint), else this tree's seed, builds the base's shadow.
+// `$FNREP_SHADOW_COMPILER`, when set, is this tree's shadow compiler. `$FNREP_HOLDS_BASE_TSV` caches
+// the base reading: a non-empty file there is read instead of measuring, and an absent one written.
 // Kind: ratchet
 // Siblings: scripts/arch-ratchets-check.vl reads text counters with no compile; this reading needs a
 // shadow build per side, so it runs only where CI's fnrep-shadow job runs.
@@ -123,16 +123,16 @@ function copy(src: string, dst: string) {
   }
 }
 
-// The base's compiler, std and population, read by this tree's script. Returns "" when read, or
-// the first error when this tree's seed refuses to build the base's shadow compiler (D19978).
-function baseReading(vl: string, seed: string, base: string): string {
+// The base's compiler, std and population, read by this tree's script. Its shadow compiler is
+// built by the base's own seed when one is given: this tree's checker may refuse the base's source.
+function baseReading(vl: string, seed: string, base: string) {
   const cached = envOr("FNREP_HOLDS_BASE_TSV", "")
   if cached != "" {
     const st = stat(cached)
     if !(st is IoError) && st.size > 0 {
       print("fnrep-holds: the base reading from " + cached)
       copy(cached, work + "/base.tsv")
-      return ""
+      return
     }
   }
   ensureDir(work + "/tree")
@@ -173,24 +173,17 @@ function baseReading(vl: string, seed: string, base: string): string {
       "FNREP_SHADOW_COMPILER",
       "",
       "FNREP_SHADOW_SEED",
-      seed,
+      envOr("FNREP_HOLDS_BASE_SEED", seed),
     ],
   )
   writeFile(work + "/base.tsv", r.stdout)
   passErr(r)
   if r.code != 0 {
-    const ls = split(decodeUtf8Lossy(r.stdout), "\n")
-    for i in 0 until ls.length - 1 {
-      if ls[i] == "fnrep-shadow: the shadow compiler failed to build:" {
-        return ls[i + 1]
-      }
-    }
     print("fnrep-holds: the base reading (" + base + ") failed")
     stdout.write(decodeUtf8Lossy(r.stdout))
     quit(1)
   }
   if cached != "" { copy(work + "/base.tsv", cached) }
-  return ""
 }
 
 function main() {
@@ -235,7 +228,7 @@ function main() {
   passErr(mk)
   if mk.code != 0 { quit(mk.code) }
   work = subst(decodeUtf8Lossy(mk.stdout))
-  const refused = baseReading(vl, seed, base)
+  baseReading(vl, seed, base)
   const h = spawn(
     vl,
     [
@@ -256,16 +249,6 @@ function main() {
     print("fnrep-holds: the head reading failed")
     stdout.write(decodeUtf8Lossy(h.stdout))
     quit(1)
-  }
-  // The head builds and the base does not under the head's seed: no base, said loudly (D19978).
-  if refused != "" {
-    print(
-      "fnrep-holds: NO BASE: rung 1 refused by this seed ("
-        + refused
-        + "); the hold ratchet is unread for "
-        + base,
-    )
-    quit(0)
   }
   // `while IFS= read -r`: every newline-ended line that is not empty.
   const en = spawn(vl, archArgs(["--entries", base]), null, [])

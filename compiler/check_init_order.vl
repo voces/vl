@@ -7,11 +7,9 @@ import { daFrameDepth, daLive } from "./check_definite"
 import { ckDeclIx, curFnDeclIx } from "./check_cursor"
 import {
   Block,
-  Call,
   FuncDecl,
   Ident,
   LetDecl,
-  Member,
   P,
   Program,
   externMayCallBack,
@@ -19,6 +17,7 @@ import {
   nodeAt,
 } from "./ast"
 import { identDeclOf, siteRunSet } from "./symbols"
+import { esLocalFn, esMethodDeclOf } from "./check_escape_parts"
 import { identDepthOf } from "./check_scopes"
 
 // One row per run point: the site, the declaration it names, the top-level statement holding
@@ -57,10 +56,10 @@ function ioAtTop(): boolean {
 // Whether the walk is inside a function body or a lambda's.
 function ioInBody(): boolean { return daFrameDepth() > 0 || curFnDeclIx >= 0 }
 
-// Records a run point; `stmt` is the top-level statement holding it, or -1 inside a body.
 // The declaration recorded for a site that names an `extern` function: the host may call back.
 export const IO_EXTERN = -3
 
+// Records a run point; `stmt` is the top-level statement holding it, or -1 inside a body.
 function ioPush(site: i32, decl: i32, stmt: i32) {
   ioSite.push(site)
   ioDecl.push(decl)
@@ -104,9 +103,9 @@ export function ioNoteFunction(fnIx: i32) {
   return 0
 }
 
-// Node `ix` is checked. In top-level code a name is a run point at its declaration, and a member
-// read or a method call one whose function `checkInitOrder` resolves (`decl` -2); in a body, a
-// name of a local function or `const` is one.
+// Node `ix` is checked. In top-level code a name is a run point at its declaration, and a
+// member call one at the `self`-function the binder recorded for it before the walk; in
+// a body, a name of a local function or `const`, or a member call of a local function, is one.
 export function ioNoteNode(ix: i32) {
   if ix < 0 || ix >= P.nodes.length { return 0 }
   const ld = nodeAt(ix)
@@ -123,7 +122,10 @@ export function ioNoteNode(ix: i32) {
     if identDepthOf(ix, n.identName) <= 0 { return 0 }
     const d = identDeclOf(ix)
     if ioMayRun(d) { return ioPush(ix, d, -1) }
+    return 0
   }
+  const d = esMethodDeclOf(ix)
+  if esLocalFn(d) { return ioPush(ix, d, -1) }
   return 0
 }
 
@@ -136,19 +138,7 @@ function ioNoteTop(ix: i32) {
     }
     return ioNoteSite(ix, d)
   }
-  return ioNoteMember(ix)
-}
-
-// A member read, or else a call through a member callee, is a run point resolved later.
-function ioNoteMember(ix: i32) {
-  if nodeAt(ix) is Member { return ioPush(ix, -2, ckDeclIx) }
-  const n = nodeAt(ix)
-  if n is Call {
-    if n.callFn >= 0 && nodeAt(n.callFn) is Member {
-      return ioPush(ix, -2, ckDeclIx)
-    }
-  }
-  return 0
+  return ioNoteSite(ix, esMethodDeclOf(ix))
 }
 
 // Spends the move plan, so a second apply changes nothing.

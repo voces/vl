@@ -34,9 +34,10 @@ acceptance are in `ROADMAP.md` A15; the rules are
 5. **`Map`/`Set` keys: key-eligible = `==`-comparable.** The Rust-style field restriction
    (no `f64`, no lists) was REFUSED — everything `==` accepts keys. Hash and `==` share ONE
    lowering (D1017 is why that matters). Consequences go in the `Map` header rather than
-   being special-cased: a NaN inside a struct key is inserted and never found (IEEE; Go's
-   behaviour — JS `Map` and Java special-case NaN, VL keeps one relation), the hash folds
-   `-0.0` into `0.0` so `0.0 == -0.0` finds its entry, a key mutated after insertion is lost.
+   being special-cased: the key relation is `==` made reflexive at float leaves, so a float
+   leaf is canonical (every NaN one key, `-0.0` as `0.0`) and a NaN key is found again
+   (coordinator ruling, 2026-12-18, with the owner's leave; records.md
+   [§T7.3](../spec/records.md#t7-3)), and a key mutated after insertion is lost.
 6. **`IdentityMap<K, V>` / `IdentitySet<K>` are concrete types that SATISFY `{[K]: V}`.**
    The critics' F9 ("off the interface") was refused: the index signature is the CAPABILITY
    that both `Map` and `IdentityMap` provide, and a signature names `Map<K, V>` or

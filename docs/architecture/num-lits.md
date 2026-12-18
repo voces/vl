@@ -107,7 +107,10 @@ from the folded literal's text, so no second rounding happens in codegen.
   `compiler/check_assignable.vl:intKindStoreDemand` and its judge
   `compiler/check_relate_core.vl:binOpDefinedFor` (`OP_INTKIND`), whose refusal
   `compiler/check_demands.vl` words through `compiler/check_num_lits.vl:intKindNote`; the emitter's literal writers in
-  `compiler/emit_bignum.vl`; the oracle, which reads the solved adoptions as a checker-sourced
+  `compiler/emit_bignum.vl`; the range-direction check
+  `compiler/check_node_rules.vl:checkRangeNeverRuns`, which reads each bound and step through
+  `compiler/check_num_lit_state.vl:cexConstI32At` (a constant tree's value within `i32`), so a
+  named constant and its literal are the same range; the oracle, which reads the solved adoptions as a checker-sourced
   fact (see [`oracle`](oracle.md)).
 
 ## Entry points
@@ -143,9 +146,12 @@ from the folded literal's text, so no second rounding happens in codegen.
 A constant whose printed value depends on the order the compiler folded, rounded and widened it.
 A binding whose numeric kind depends on which stores or instance pins reach it.
 A zero divisor refused in one spelling of a constant and accepted in another: the refusal reads the
-same evaluator as the fold.
+same evaluator as the fold. The same holds for a range's direction and zero step, which
+`checkRangeNeverRuns` reads through `cexConstI32At`.
 A literal whose member at a number union depends on the delivery position: a lone literal, a join
 tail and a `??` default each take the member `numLitDstTy` chooses for the value they hold.
+A constant shift whose value depends on the radix of a count: `>>>` read as a value acts at its
+left operand's width, which the count's spelling does not choose.
 
 ## Status and gaps
 
@@ -153,6 +159,16 @@ Partial: literals and literal-spelled trees meet the invariant at every delivery
 the paths below, which still round or wrap a tree at the wrong width; one store does not join the
 width solve.
 
+- Two producers decide a range's constant bounds: `check_node_rules.vl:checkRangeNeverRuns` reads
+  `cexConstI32At`, while `check_range_var.vl:constRangeParts`, which types the loop variable and
+  drives unrolling, follows `const` declarations to literals on its own (`rvConstIs`), so
+  `0 until N + 0` is not a constant range to it. The step is for `constRangeParts` to read
+  `cexConstI32At` and for `rvConstIs` to be deleted.
+- A range's bounds and step are checked with their names kept (`lbiKeepName`), so a tree over a
+  literal `const` there is never folded and its width never checked: `0 to a + 1` with
+  `a = 2147483647` wraps where the literal spelling is refused.
+- An annotated literal `const` is no constant to `cexEvalName`, which resolves un-annotated ones
+  only, so the readers of `cexEvalAt` (a zero divisor, a range's direction) see a run-time value.
 - A named constant's finite tree is folded as a double and rounded again at `f32`: the `f32`
   re-evaluation covers literal-spelled trees only, not a tree reached through a `const` name.
   A kept tree's read is a copy, but the fold sees the name, not the copy, so a sibling beside it
@@ -179,8 +195,11 @@ width solve.
   refused past it.
 - Under `as%` a tree whose radix leaves sit in a join's tails computes at 64 bits before it
   wraps, where `litTreeAdoptWrap` folds a bare radix tree exactly.
-- In a pattern context a radix leaf fixes the whole tree's width, so a decimal sub-tree's
-  overflow wraps instead of being refused.
+- A pattern-context radix tree computes whole when written in place, but a decimal `const` it
+  reads is checked against the use's width on its own first, so the same tree held by a `const`
+  is refused where in place it wraps.
+- A decimal tree's `>>>` is not folded at a float, so its 64-bit value reaches `f64` as an `i64`
+  and is refused as lossy, where the same tree with a radix count folds and is admitted.
 - A list delivered to a union of float lists (`f32[] | f64[]`) does not reach
   `unionMemberOfWrite`'s `f64` preference.
 - Two producers type a join of literal tails at a float: the decimal path (`numLitAdoptDeep`)
@@ -199,6 +218,9 @@ width solve.
   hooks do; a pass that runs before `checkProgramPass` installs it would drop the admission.
 - A float division whose divisor is written `0` under a type parameter or a hole is not warned:
   its kind is known only at the instance, and a finding raised there does not reach the report.
+- A decimal join on the left of `>>>` whose count is a radix literal reaches the wide co-producer
+  (`radixTreeAtI64`, `litTreeWideTy`), which widens the tree to `i64` instead of acting at the
+  join's own width.
 
 ## Detail
 

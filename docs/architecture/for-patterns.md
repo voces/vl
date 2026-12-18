@@ -58,21 +58,20 @@ can fail; a hidden temporary that captures or is captured by a user name.
 
 ## Interface
 
-- **Producer:** the parser (`compiler/parser.vl:parseLetPattern`, `parsePatternFields`,
-  `patBindings`; the `for` arm of `parseFor`). A pattern binds one temporary, spelled as the
+- **Producer:** the parser (`compiler/parser.vl:parseLetPattern`, `parsePatternFields`; the
+  `for` arm of `parseFor`) keeps a pattern as written, and `lowerSyntax`
+  (`compiler/lower_syntax.vl`) lowers it. A pattern binds one temporary, spelled as the
   pattern (braces and blanks make it unnameable), and one ordinary `kw name = temp.field`
   `LetDecl` per name, anchored at the name's token (`mkDeclNameTok`). A `const`/`let` pattern is
-  kept as written (`compiler/ast.vl:RecPat`, slots by `recPatBinding`), and `lowerSyntax`
-  (`compiler/lower_syntax.vl:lowerRecPat`, `lowerPatLists`) puts its bindings after its statement
-  in every statement list, a recovered one-statement body included; a `for` pattern's bindings
-  open the loop body. Under `export`, the bindings are exported,
+  `compiler/ast.vl:RecPat` (slots by `recPatBinding`), whose bindings `lowerRecPat` and
+  `lowerStmtLists` put after its statement in every statement list, a recovered one-statement body
+  included; a `for` pattern is `ForPat`, whose bindings `lowerForPat` puts at the head of the
+  loop body. Under `export`, the bindings are exported,
   never the temporary, and the driver's token scan records the bound names
   (`compiler/driver.vl:modExportPattern`).
-- **Readers:** every pass after the parser sees only the desugared bindings and field reads. The
-  one reader of the written form is `vl fmt` (`compiler/format.vl:letViewOf`, `patText`,
-  `fmtVisible`): a `const`/`let` pattern through its `RecPat`, a `for` pattern through side tables
-  in `compiler/ast.vl` (`patKw`, `patFields`, `patNames`, `patGenerated`), reset with the
-  declaration-token table.
+- **Readers:** every pass after the parser sees only the lowered bindings and field reads. The
+  one reader of the written form is `vl fmt`, on the unlowered arena
+  (`compiler/format.vl:letViewOf`, `forViewOf`, `patText`).
 
 ## Status and gaps
 
@@ -82,13 +81,12 @@ can fail; a hidden temporary that captures or is captured by a user name.
   for a second pattern drifts across re-parses in one LSP session.
 - Lints that reason about one binding skip the generated ones (`prefer-const`, `compiler/lint.vl`).
 
-## Why the parser, not the binder
+## Why lowering, not the binder
 
 A desugar in the binder would keep one pattern node, but every pass after it would then need a
-pattern arm or a rewritten tree; desugaring where statements are built leaves the checker,
-narrowing, the emitter and the LSP's binding queries unchanged, at the cost of the side tables
-the formatter reads. The cost to watch: a formatter path that reads a block's statements without
-`fmtVisible` would print the generated bindings.
+pattern arm or a rewritten tree; lowering at the end of the parse leaves the checker, narrowing,
+the emitter and the LSP's binding queries unchanged, and the formatter reads the written form
+(`docs/architecture/proposals/lower.md`).
 
 ## Prior art
 

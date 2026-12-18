@@ -58,12 +58,14 @@ import {
   arenaSetNode,
   elseIfLink,
   i32ToStr,
+  mkBinary,
   mkBlock,
   mkBool,
   mkCall,
   mkIdent,
   mkIf,
   mkIndex,
+  mkIsExpr,
   mkLet,
   mkMember,
   mkNum,
@@ -78,10 +80,14 @@ import {
   valueIfAdd,
 } from "./ast"
 import { tErr } from "./check_relate_core"
+import { nodeTyOf } from "./check_node_tys"
+import { callMayWriteAny } from "./check_narrow_flow"
 import { i32ListHas, strListAppend } from "./listutil"
 import { parseProgram } from "./parser"
+import { MW_OTHER, methodWriteKind, methodWrites } from "./write_sites"
 import { vcDgPush, vcLoadToks, vcParseBlocked } from "./tok_load"
 import {
+  jwSiteArmOf,
   jwSiteNode,
   jwSiteTgt,
   jwTgtRecv,
@@ -105,6 +111,7 @@ import {
   TyVar,
   tyAt,
   tyElemOf,
+  tyKeyOf,
   tyToStr,
   tyValOf,
 } from "./check_types"
@@ -851,6 +858,7 @@ function jwArmWalk(ix: i32, key: string, root: string, ask: i32): boolean {
     if ask == JW_DISTURBS { return false }
   } else if n is Call {
     if ask == JW_DISTURBS && jwCallRetires(ix, key, root) { return true }
+    if ask == JW_DISTURBS && jwMethodWritesThrough(n, key) { return true }
   } else if n is LetDecl {
     if n.letName == root { return true }
   } else if n is ForIn {
@@ -863,6 +871,7 @@ function jwArmWalk(ix: i32, key: string, root: string, ask: i32): boolean {
       const lk = jwPlaceKey(n.binLeft)
       if lk == key { return true }
       if lk == root { return true }
+      if jwWritesThrough(n.binLeft, key) { return true }
     }
   }
   // An `else if` chain is walked along its spine, so its depth costs no stack (D1990).
@@ -886,6 +895,47 @@ function jwIsWriter(ix: i32, key: string, root: string): boolean {
     && jwArmWalk(ix, key, root, JW_WRITES_DEEP)
 }
 
+// Whether assignment target `ix` stores into the place's value: the narrowed arm is a copy, so
+// the store must reach the original, and the reads after it are the original's.
+function jwWritesThrough(ix: i32, key: string): boolean {
+  let cur = ix
+  while cur >= 0 {
+    const n = nodeAt(cur)
+    if n is Index { cur = n.idxArr }
+    else if n is Member { cur = n.memObj }
+    else if n is Paren { cur = n.parInner }
+    else { return false }
+    if jwPlaceKey(cur) == key { return true }
+  }
+  return false
+}
+
+// Whether call `n` is a writing method on the place or a cell under it: the arm's copy would take
+// the write, so the cut is before it.
+function jwMethodWritesThrough(n: Call, key: string): boolean {
+  if n.callFn < 0 { return false }
+  const f = nodeAt(n.callFn)
+  if !(f is Member) || !methodWrites(f.memProp) { return false }
+  return jwPlaceKey(f.memObj) == key || jwWritesThrough(f.memObj, key)
+}
+
+// The first token of assignment target `ix`.
+function jwFirstTok(ix: i32): i32 {
+  let cur = ix
+  while cur >= 0 {
+    const n = nodeAt(cur)
+    const next = match n {
+      Index => n.idxArr
+      Member => n.memObj
+      // Any other node is the target's root, so its token starts the target.
+      NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Call | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => -1
+    }
+    if next < 0 { return nodeToks[cur] }
+    cur = next
+  }
+  return -1
+}
+
 // Whether the checker ended the narrowing of the place at call `ix`.
 function jwCallRetires(ix: i32, key: string, root: string): boolean {
   let i = 0
@@ -905,10 +955,12 @@ function jwCutTok(ix: i32, key: string, root: string): i32 {
   if ix < 0 { return -1 }
   const n = nodeAt(ix)
   if n is FuncDecl { return -1 }
+  if n is Call && jwMethodWritesThrough(n, key) { return jwFirstTok(n.callFn) }
   if n is Call && jwCallRetires(ix, key, root) { return nodeToks[ix] }
   if n is BinExpr && n.binOp == "=" {
     const lk = jwPlaceKey(n.binLeft)
     if lk == key || lk == root { return nodeToks[ix] + 1 }
+    if jwWritesThrough(n.binLeft, key) { return jwFirstTok(n.binLeft) }
   }
   let best = -1
   for c in jwScopedKids(ix, root) {
@@ -1046,6 +1098,7 @@ function jwBindAfterGuard(
   if at + 1 >= b.blkStmts.length { return true }
   jwVarCtr = jwVarCtr + 1
   const vname = "__vljv" + i32ToStr(jwVarCtr)
+  jwVarPlaceOf[vname] = key
   if jwSubstStmts(b.blkStmts, at + 1, key, jwKeyRoot(key), vname) == JW_FAILED {
     return false
   }
@@ -1128,6 +1181,7 @@ function jwWrapOperand(
   if !(b is BinExpr) { return false }
   jwVarCtr = jwVarCtr + 1
   const vname = "__vljv" + i32ToStr(jwVarCtr)
+  jwVarPlaceOf[vname] = key
   const thenB = jwSetTok(mkBlock([b.binRight], -1), tok)
   if jwSubstScoped(thenB, key, jwKeyRoot(key), vname) == JW_FAILED {
     return false
@@ -1210,6 +1264,8 @@ function jwArmBlockOf(siteIx: i32): i32 {
 }
 
 let jwVarCtr = 0
+// Each copy binding `__vljv<n>` with the place it copies.
+let jwVarPlaceOf: {[string]: string} = Map()
 
 // Rewrite one recorded site. "" on success, otherwise a message that stops the compile
 // loudly — a deep `is` that cannot be routed must never fall through to the emitter,
@@ -1231,6 +1287,7 @@ function jwRewriteSite(siteIx: i32, k: i32): string {
       const root = jwKeyRoot(key)
       jwVarCtr = jwVarCtr + 1
       const vname = "__vljv" + i32ToStr(jwVarCtr)
+      jwVarPlaceOf[vname] = key
       armRan = jwSubstScoped(arm, key, root, vname)
       if armRan == JW_FAILED { return "internal: deep `is` arm is not a block" }
       const cp = jwCopyPlace(recvIx, tok)
@@ -1262,18 +1319,39 @@ function jwRewriteSite(siteIx: i32, k: i32): string {
     }
     const fid = jwSetTok(mkIdent(jwPredName(k), n.pos), tok)
     const args: i32[] = []
-    args.push(recvIx)
-    const names: string[] = []
-    const call: Node = {
-      callFn: fid,
-      callArgs: args,
-      callArgNames: names,
-      pos: n.pos,
+    const copyArm = jwSiteArmOf(siteIx)
+    // The arm's reads after the cut are the original's, which the test leaves at its tree's
+    // member, so the test pins that member after the walk: no call runs between pin and arm.
+    const pinned = arm >= 0
+      && key != ""
+      && copyArm >= 0
+      && copyArm != jwTgtRootTy[k]
+    let repl: Node = n
+    if pinned {
+      const cp = jwCopyPlace(recvIx, tok)
+      if cp < 0 { return "internal: deep `is` receiver has no copyable place" }
+      args.push(cp)
+      const pc = jwSetTok(mkCall(fid, args, n.pos), tok)
+      const pin = jwSetTok(mkIsExpr(recvIx, jwArmSpell(copyArm), n.pos), tok)
+      repl = nodeAt(mkBinary("&&", pc, pin, n.pos))
+    } else {
+      args.push(recvIx)
+      const names: string[] = []
+      repl = { callFn: fid, callArgs: args, callArgNames: names, pos: n.pos }
     }
-    arenaSetNode(siteIx, call)
+    arenaSetNode(siteIx, repl)
     return ""
   }
   return "internal: deep `is` site is not an `is` expression"
+}
+
+// Member `m` of a tree as an `is` spelling reads it: a map without the space a message puts in.
+function jwArmSpell(m: i32): string {
+  const t = tyAt(m)
+  if t is TyMap {
+    return "{[" + tyToStr(tyKeyOf(t)) + "]:" + tyToStr(tyValOf(t)) + "}"
+  }
+  return tyToStr(m)
 }
 
 // Rewrite every recorded site; returns the number of sites that refused. Each refusal
@@ -1281,6 +1359,7 @@ function jwRewriteSite(siteIx: i32, k: i32): string {
 // string, because a rewrite refusal is a fact about the program the author wrote.
 function jwRewriteAll(): i32 {
   jwVarCtr = 0
+  jwVarPlaceOf = Map()
   let bad = 0
   let s = 0
   while s < jwSiteNode.length {
@@ -1337,5 +1416,221 @@ export function jwExpand(root: i32, retCalls: i32[], retNames: string[]): i32 {
   }
   // A refusal is a positioned type error on its own `is` site.
   if jwRewriteAll() > 0 { return -1 }
+  if jwCopyEscapes(root) > 0 { return -1 }
   return genTok
+}
+
+// The copies' bindings (`__vljvN`, and each binding of a container read out of one) by name,
+// each with the place it copies, for `jwCopyEscapes`.
+let jwCopyOf: {[string]: string} = Map()
+// Each family name's scope: the node whose subtree its binding is visible in.
+let jwCopyScope: {[string]: i32} = Map()
+let jwParent: i32[] = []
+
+// Refuses each use through which a write may reach a container read out of a deep test's copy: a
+// store into it, a writing method on it, or the container passed, returned or stored elsewhere.
+// The write would land on the copy, not the tested place. Returns the number refused.
+function jwCopyEscapes(root: i32): i32 {
+  if jwVarCtr == 0 { return 0 }
+  jwParent = []
+  while jwParent.length < P.nodes.length { jwParent.push(-1) }
+  jwParentWalk(root)
+  jwCopyOf = Map()
+  jwCopyScope = Map()
+  let i = 0
+  while i < jwParent.length {
+    const d = nodeAt(i)
+    if d is LetDecl && jwParent[i] >= 0 {
+      const pl = jwVarPlaceOf[d.letName]
+      if pl != null {
+        jwCopyOf[d.letName] = pl
+        jwCopyScope[d.letName] = jwParent[i]
+      }
+    }
+    i = i + 1
+  }
+  // A binding of a container read joins the family, so the walk repeats until none joins.
+  let before = -1
+  while before != jwCopyOf.length {
+    before = jwCopyOf.length
+    jwCopyScan(false)
+  }
+  return jwCopyScan(true)
+}
+
+function jwParentWalk(ix: i32) {
+  let cur = ix
+  while cur >= 0 {
+    for c in nodeValueSpineChildren(cur) {
+      if c >= 0 && c < jwParent.length {
+        jwParent[c] = cur
+        jwParentWalk(c)
+      }
+    }
+    const nx = elseIfLink(cur)
+    if nx >= 0 && nx < jwParent.length { jwParent[nx] = cur }
+    cur = nx
+  }
+  return 0
+}
+
+// One pass of `jwCopyEscapes` over the program; the number of escapes, each refused when `raise`.
+function jwCopyScan(raise: boolean): i32 {
+  let bad = 0
+  let n = 0
+  while n < jwParent.length {
+    const d = nodeAt(n)
+    if d is Ident
+      && jwParent[n] >= 0
+      && jwCopyOf.has(d.identName)
+      && jwUnder(n, jwCopyScope[d.identName] ?? -1) {
+      const at = jwCopyUse(n)
+      if at >= 0 && raise {
+        tErr(
+          "a value read from '"
+            + jwCopyPlaceOf(d.identName)
+            + "' after a deep `is` test is a copy, so a write through it would not reach '"
+            + jwCopyPlaceOf(d.identName)
+            + "'; write through '"
+            + jwCopyPlaceOf(d.identName)
+            + "' itself",
+          at,
+        )
+        bad = bad + 1
+      }
+    }
+    n = n + 1
+  }
+  return bad
+}
+
+function jwCopyPlaceOf(name: string): string { return jwCopyOf[name] ?? name }
+
+// Whether node `n` lies in the subtree at `s`.
+function jwUnder(n: i32, s: i32): boolean {
+  let cur = n
+  while cur >= 0 {
+    if cur == s { return true }
+    cur = jwParent[cur]
+  }
+  return false
+}
+
+// The node through which a write may reach the container read at copy use `o`, or -1. A
+// binding of a container read joins the family instead.
+function jwCopyUse(o: i32): i32 {
+  let cur = o
+  let more = true
+  while more {
+    const p = jwParent[cur]
+    more = false
+    if p >= 0 {
+      const hit = jwReceiverWrite(cur, p)
+      if hit >= 0 { return hit }
+      const next = jwChainStep(cur, p)
+      if next >= 0 {
+        cur = next
+        more = true
+      }
+    }
+  }
+  const p = jwParent[cur]
+  if p < 0 { return -1 }
+  const pn = nodeAt(p)
+  if pn is BinExpr && pn.binOp == "=" && pn.binLeft == cur {
+    return if cur == o { -1 } else { p }
+  }
+  if !jwContainerTy(nodeTyOf(cur)) { return -1 }
+  return match pn {
+    LetDecl => jwCopyJoinTwo(pn.letName, "", o, jwParent[p])
+    ForIn => jwCopyJoinTwo(pn.fiVar, pn.fiVar2, o, p)
+    // A block's last statement may be its value (an `if` or lambda body), so it escapes.
+    Block => if pn.blkStmts.length > 0 && pn.blkStmts[pn.blkStmts.length - 1] == cur { cur } else { -1 }
+    IsExpr | Unary => -1
+    // A callee the checker finds writes nothing may take the copy.
+    Call => if pn.callFn != cur && !callMayWriteAny(p) { -1 } else { cur }
+    IfStmt => if pn.ifCond == cur { -1 } else { cur }
+    WhileStmt => if pn.whileCond == cur { -1 } else { cur }
+    BinExpr => if pn.binOp != "=" { -1 } else { cur }
+    // Any other parent may keep or hand on the container, so the use escapes there.
+    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Member | OptMember | Paren | ErrExpr | Param | TypeRef | FuncDecl | BreakStmt | ContinueStmt | RetStmt | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | AsExpr | ForRange | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => cur
+  }
+}
+
+// Joins the bindings `a` and `b` to copy use `o`'s family; -1, the use itself writes nothing.
+function jwCopyJoinTwo(a: string, b: string, o: i32, scope: i32): i32 {
+  jwCopyJoin(a, o, scope)
+  jwCopyJoin(b, o, scope)
+  return -1
+}
+
+// The node a read at `cur` flows into through its parent `p`, or -1 where the receiver chain ends.
+function jwChainStep(cur: i32, p: i32): i32 {
+  const pn = nodeAt(p)
+  return match pn {
+    Index => if pn.idxArr == cur { p } else { -1 }
+    Paren => p
+    Member => if pn.memObj == cur { jwPastCall(p) } else { -1 }
+    BinExpr => if pn.binOp != "=" && !jwCompareOp(pn.binOp) { p } else { -1 }
+    // Any other parent ends the receiver chain; the use is graded at `cur`.
+    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | Call | OptMember | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => -1
+  }
+}
+
+// The call member `p` is the callee of, or `p` itself.
+function jwPastCall(p: i32): i32 {
+  const pp = jwParent[p]
+  if pp < 0 { return p }
+  const cn = nodeAt(pp)
+  return if cn is Call && cn.callFn == p { pp } else { p }
+}
+
+// The method member at `p` when it calls a method that may write receiver `cur`, or -1. A
+// method the write table does not know is a call taking the copy as receiver.
+function jwReceiverWrite(cur: i32, p: i32): i32 {
+  const pn = nodeAt(p)
+  if !(pn is Member) || pn.memObj != cur { return -1 }
+  const pp = jwPastCall(p)
+  if pp == p { return -1 }
+  if methodWrites(pn.memProp) { return p }
+  if methodWriteKind(pn.memProp) == MW_OTHER && callMayWriteAny(pp) { return p }
+  return -1
+}
+
+function jwCopyJoin(name: string, o: i32, scope: i32) {
+  if name == "" || jwCopyOf.has(name) { return 0 }
+  const on = nodeAt(o)
+  const from = if on is Ident { on.identName } else { "" }
+  jwCopyOf[name] = jwCopyPlaceOf(from)
+  jwCopyScope[name] = scope
+  return 0
+}
+
+function jwCompareOp(op: string): boolean {
+  return op == "=="
+    || op == "!="
+    || op == "<"
+    || op == ">"
+    || op == "<="
+    || op == ">="
+}
+
+// Whether a value of type `t` may be a list, map or record (-1, unknown, may).
+function jwContainerTy(t: i32): boolean {
+  if t < 0 { return true }
+  const r = tyAt(t)
+  return match r {
+    TyNullable => jwContainerTy(r.nInner)
+    TyUnion => jwAnyContainer(r.uMembers)
+    // A type variable may be instantiated to a container.
+    TyMap | TyArray | TyObj | TyVar | TyErr => true
+    TyPrim | TyFunc | TyLit | TyNeg => false
+  }
+}
+
+function jwAnyContainer(ms: i32[]): boolean {
+  for m in ms {
+    if jwContainerTy(m) { return true }
+  }
+  return false
 }

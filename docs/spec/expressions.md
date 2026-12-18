@@ -517,9 +517,9 @@ integer type cannot fail.
 ([types.md §T2.1](types.md#t2-1), [§T2.2](types.md#t2-2)), and the cast converts that value. So
 `1.00000017881393432617187 as f32` rounds twice, to `f64` and then to `f32`, where the same
 literal at an `f32` destination rounds once from its exact value ([E9.1](#e9-1)). The one
-exception is width. Under `as`, `as?` and `as!`, a radix constant tree (a literal tree with a radix
-leaf) computes at its target's width, 64 bits under `i64` or `f64` and 32 bits under any other
-target, so `(0xFFFFFFFF + 1) as i64` is 4294967296 and `(0x7FFFFFFF + 0x1) as? i32` is
+exception is width. Under `as`, `as?` and `as!`, a radix constant tree ([types.md §T2.3](types.md#t2-3): a literal
+tree with a radix leaf that is not only a shift's count) computes at its target's width, 64 bits
+under `i64` or `f64` or where [T2.3](types.md#t2-3) makes the tree `i64`-wide, and 32 bits under any other target, so `(0xFFFFFFFF + 1) as i64` is 4294967296 and `(0x7FFFFFFF + 0x1) as? i32` is
 -2147483648. A decimal tree stays exact ([E9.1](#e9-1)) and takes its type with no context, so one
 past `i64` is refused, as `9223372036854775808 as f64` is; its `>>>` acts at its left operand's
 width ([E6.1](#e6-1)), except under `as i64`, where every literal tree computes at 64 bits and

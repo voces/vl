@@ -78,6 +78,7 @@ import {
   Node,
   NullLit,
   NumLit,
+  OP_INDEX_SET,
   ObjLit,
   OptMember,
   P,
@@ -266,9 +267,11 @@ import {
   esIsBareName,
   esIsBuiltLiteral,
   esIsTyVar,
+  esMemberObj,
+  esRunTarget,
   esScopePush,
   esScopeTruncate,
-  esUfcsCallee,
+  esSiteCallee,
 } from "./check_escape_parts"
 import {
   builtinCollNorm,
@@ -5723,8 +5726,8 @@ function gwConcatErr(what: string, n: BinExpr, ix: i32) {
 
 // A call: an intrinsic the contract admits, or a declared function — directly or by UFCS —
 // whose summary at this call's types writes, allocates and prints nothing and has a step bound
-// (D2136). A getter read is a `Member`, not a call; a method, an extern and a function value
-// are refused.
+// (D2136), a `const` holding one included. A getter read is a `Member`, not a call; a method,
+// an extern and any other function value are refused.
 function gwCall(n: Call, ix: i32) {
   // A callee with no node is refused as the unknown function value it is.
   if n.callFn < 0 {
@@ -5929,7 +5932,7 @@ function gcNode(r: i32, ix: i32): i32 {
   if n is Unary { return gcNode(r, n.unArg) }
   if n is AsExpr { return gcNode(r, n.asObj) }
   if n is IsExpr { return gcAdd(gcNode(r, n.isObj), gcIsLitSteps(n, ix)) }
-  if n is OptMember { return gcNode(r, n.omObj) }
+  if n is OptMember { return gcMember(r, n.omObj, ix) }
   if n is Index { return gcIndex(r, n, ix) }
   if n is LetDecl {
     const c = gcNode(r, n.letInit)
@@ -5939,7 +5942,7 @@ function gcNode(r: i32, ix: i32): i32 {
     return c
   }
   if n is RetStmt { return gcNode(r, n.retArg) }
-  if n is Member { return gcMember(r, n, ix) }
+  if n is Member { return gcMember(r, n.memObj, ix) }
   if n is BinExpr { return gcBinExpr(r, n, ix) }
   if n is Call { return gcCall(r, n, ix) }
   if n is Block {
@@ -6061,16 +6064,13 @@ function gcIndex(r: i32, n: Index, ix: i32): i32 {
   return c
 }
 
-// A member read: a getter read is a call of that getter.
-function gcMember(r: i32, n: Member, ix: i32): i32 {
-  let c = gcNode(r, n.memObj)
-  const gFn = getSiteFnOf(ix)
-  if gFn != "" {
-    const d = fnDeclIx[gFn] ?? -1
-    if d >= 0 {
-      const to = esDeclRow(d)
-      c = gcAdd(c, gcCharge(r, to))
-    }
+// A member read of object `obj`, through `.` or `?.`: a getter read is a call of that getter.
+function gcMember(r: i32, obj: i32, ix: i32): i32 {
+  let c = gcNode(r, obj)
+  const d = esSiteCallee(ix)
+  if d >= 0 {
+    const to = esDeclRow(d)
+    c = gcAdd(c, gcCharge(r, to))
   }
   return c
 }
@@ -6114,6 +6114,17 @@ const GC_TRAIL_TRIPS = 64
 // loops, a string-literal compare at the literal's length, and a user operator as a call.
 function gcBinExpr(r: i32, n: BinExpr, ix: i32): i32 {
   if n.binOp == "=" {
+    const sd = gcIndexSetDecl(r, n, ix)
+    if sd >= 0 {
+      const li = nodeAt(n.binLeft)
+      if li is Index {
+        const parts = gcAdd(gcNode(r, li.idxArr), gcNode(r, li.idxIndex))
+        esAssignWrite(r, n.binLeft)
+        const args: i32[] = [li.idxArr, li.idxIndex, n.binRight]
+        const c = gcAdd(parts, gcNode(r, n.binRight))
+        return gcAdd(c, gcCallDecl(r, sd, args, ix))
+      }
+    }
     // A bare name assigned to is written, not read; a place's object and index are read.
     let lc = 0
     if !esIsBareName(n.binLeft) { lc = gcNode(r, n.binLeft) }
@@ -6185,6 +6196,20 @@ function gcBinExpr(r: i32, n: BinExpr, ix: i32): i32 {
   return c
 }
 
+// The user `"[]="` store assignment `n` at `ix` calls, for its receiver's type as row `r` binds
+// it; -1 for a store of any other kind.
+function gcIndexSetDecl(r: i32, n: BinExpr, ix: i32): i32 {
+  const li = nodeAt(n.binLeft)
+  if !(li is Index) { return -1 }
+  const od = opDeclAtNode(ix)
+  if od >= 0 { return od }
+  const rawTy = nodeTyIxOf(li.idxArr)
+  if !esIsTyVar(rawTy) { return -1 }
+  const recvTy = esShownTy(r, rawTy)
+  if esIsTyVar(recvTy) { return -1 }
+  return fnDeclIx[opSelfFnKeyFor(OP_INDEX_SET, recvTy, ix)] ?? -1
+}
+
 // A call: its receiver and arguments, then the callee — a declared function (directly, by
 // UFCS or through a nested declaration) as a call of its summary, a built-in by what it does,
 // and anything else as a call of unknown effect.
@@ -6196,7 +6221,8 @@ function gcCall(r: i32, n: Call, ix: i32): i32 {
   }
   let c = 0
   const callee = nodeAt(n.callFn)
-  if callee is Member { c = gcNode(r, callee.memObj) }
+  const recv = esMemberObj(n.callFn)
+  if recv >= 0 { c = gcNode(r, recv) }
   let i = 0
   while i < n.callArgs.length {
     c = gcAdd(c, gcNode(r, n.callArgs[i]))
@@ -6218,7 +6244,7 @@ function gcCall(r: i32, n: Call, ix: i32): i32 {
     }
   }
   if callee is Member {
-    if !esCalleeIsField(callee) {
+    if !esCalleeIsField(n.callFn) {
       return gcAdd(c, gcBuiltinMethod(r, callee, ix))
     }
   }
@@ -6595,13 +6621,10 @@ function checkInitOrder(root: i32) {
   }
   let i = 0
   while i < ioSite.length {
-    const fn = ioRunTarget(ioSiteDecl(ioSite[i], ioDecl[i]))
+    const fn = esRunTarget(ioDecl[i])
     if ioGraded(mv, i, fn) {
-      if ioStmt[i] < 0 {
-        ioDemandBody(mv, fn, ioSite[i])
-      } else {
-        ioDemandTop(mv, fn, ioStmt[i])
-      }
+      if ioStmt[i] >= 0 { ioDemandTop(mv, fn, ioStmt[i]) }
+      ioDemandBody(mv, fn, ioSite[i])
     }
     if ioStmt[i] >= 0 && ioSitePlaced(mv, i) {
       for x in ioReentered(i, fn, exports) { ioDemandTop(mv, x, ioStmt[i]) }
@@ -6611,7 +6634,7 @@ function checkInitOrder(root: i32) {
   ioPlanSave(mv)
   i = 0
   while i < ioSite.length {
-    const fn = ioRunTarget(ioSiteDecl(ioSite[i], ioDecl[i]))
+    const fn = esRunTarget(ioDecl[i])
     if ioGraded(mv, i, fn) {
       const j = if ioStmt[i] < 0 { -1 } else { top.at[ioStmt[i]] ?? -1 }
       mv.own = ioOwnBinding(i)
@@ -6663,16 +6686,27 @@ function ioReentered(i: i32, fn: i32, exports: i32[]): i32[] {
 }
 
 // Whether run point `i`, running `fn`, is graded: it runs a function, and is neither the
-// initialiser of a `const` that holds it nor a top-level statement itself.
+// initialiser of a `const` that holds it nor a top-level function declaration.
 function ioGraded(mv: IoMoves, i: i32, fn: i32): boolean {
   return fn >= 0 && ioSitePlaced(mv, i)
 }
 
 // Whether site `i` is one the order is graded at: not a `const`'s function initialiser, not a
-// declaration itself, and in a body or a top-level statement of the entry module.
+// top-level statement that runs nothing (`ioStmtRuns`), and in a body or a top-level statement
+// of the entry module.
 function ioSitePlaced(mv: IoMoves, i: i32): boolean {
-  if (ioBound[ioSite[i]] ?? false) || mv.top.at.has(ioSite[i]) { return false }
+  const site = ioSite[i]
+  if (ioBound[site] ?? false) || mv.top.at.has(site) && !ioStmtRuns(site) {
+    return false
+  }
   return ioStmt[i] < 0 || mv.top.at.has(ioStmt[i])
+}
+
+// Whether top-level statement `st` runs what its site names: a call, an operator or a getter
+// read does, while a function declaration or a bare name only names a function.
+function ioStmtRuns(st: i32): boolean {
+  const n = nodeAt(st)
+  return !(n is FuncDecl || n is Ident)
 }
 
 function ioPlanNew(box: i32, stmts: i32[]): IoPlan {
@@ -6963,45 +6997,6 @@ function ioTokOf(ix: i32): i32 {
   return nodeToks[ix]
 }
 
-// The declaration run point `site` names: `decl`, or for a member read or a method call (`decl`
-// -2) the getter or the `self`-function it resolved to, as the effect walk charges them.
-function ioSiteDecl(site: i32, decl: i32): i32 {
-  if decl != -2 { return decl }
-  if site < 0 || site >= P.nodes.length { return -1 }
-  if nodeAt(site) is Member {
-    const g = getSiteFnOf(site)
-    if g == "" { return -1 }
-    return fnDeclIx[g] ?? -1
-  }
-  return ioMethodDecl(site)
-}
-
-// The `self`-function method call `site` resolved to, or -1 for any other node.
-function ioMethodDecl(site: i32): i32 {
-  const n = nodeAt(site)
-  if n is Call { return esUfcsCallee(n.callFn, site) }
-  return -1
-}
-
-// The function a run point at a reference to `decl` runs: the function itself, or the one a
-// `const` holds by name or as a lambda; -1 for any other binding.
-function ioRunTarget(decl: i32): i32 {
-  let d = decl
-  const seen: {[i32]: boolean} = Map()
-  while d >= 0 && d < P.nodes.length && !(seen[d] ?? false) {
-    seen[d] = true
-    const n = nodeAt(d)
-    if n is FuncDecl { return d }
-    if !(n is LetDecl) { return -1 }
-    if n.letKw != "const" || n.letInit < 0 { return -1 }
-    const init = nodeAt(n.letInit)
-    if init is FuncDecl { return n.letInit }
-    if !(init is Ident) { return -1 }
-    d = identDeclOf(n.letInit)
-  }
-  return -1
-}
-
 // Grades one run of function `fn` from statement `j` (`stmts.length` for the end of the top
 // level, -1 in a body) with `live` the no-initialiser bindings unassigned there; `site` is -1
 // for an export.
@@ -7032,7 +7027,14 @@ function ioGradeOne(
   live: i32[],
 ) {
   const k = mv.top.at[d] ?? -1
-  if (mv.said[d] ?? false) || (j < 0) != (k < 0) || d == mv.own { return 0 }
+  // A top-level run point grades a local of its own statement's blocks by source order, as a body's
+  // run point grades its body's (S3.2).
+  const byBody = j < 0
+    || k < 0
+    && j < mv.top.ord.length
+    && ioChildOf(mv.top.ord[j], d) >= 0
+  // Source order grades only bindings outside the top plan; plan order, only those in it.
+  if (mv.said[d] ?? false) || (k >= 0) == byBody || d == mv.own { return 0 }
   const ld = nodeAt(d)
   if !(ld is LetDecl) { return 0 }
   const noInit = ld.letInit < 0 && externGlobalLinkOfNode(d) < 0
@@ -7040,10 +7042,10 @@ function ioGradeOne(
   if write && noInit { return 0 }
   // A run point in a body (`j` -1) grades the bindings of the body it sits in, by source order;
   // one inside a local function runs when that function does.
-  if j < 0 && cwEnclosingFnOf(d) != cwEnclosingFnOf(site) { return 0 }
+  if byBody && cwEnclosingFnOf(d) != cwEnclosingFnOf(site) { return 0 }
   // A binding the compiler minted is placed by its builder ahead of every use.
   if symNameIsMinted(ld.letName) { return 0 }
-  let ok = if j < 0 { ioBodyBefore(mv, d, site) } else { k < j }
+  let ok = if byBody { ioBodyBefore(mv, d, site) } else { k < j }
   if ok && noInit {
     if site < 0 {
       ok = daTopAssignedAt.has(d)
@@ -7074,10 +7076,10 @@ function ioGradeOne(
   const line = esAtLine(d)
   let init = "it is initialised"
     + (if line == "" { " later in its module" } else { line })
-  if noInit && j >= 0 {
+  if noInit && !byBody {
     init = "no top-level code assigns it on every path before this point"
   }
-  if noInit && j < 0 { init = "not every path before this point assigns it" }
+  if noInit && byBody { init = "not every path before this point assigns it" }
   const why = mv.why[d] ?? ""
   if !write && why != "" {
     init = init + ", and it cannot move above here: " + why

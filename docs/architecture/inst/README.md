@@ -257,7 +257,10 @@ define an instance.
   holds, always holds, or may hold there: a type test's arm the discharge recorded at the key, else
   an `is` test's rule over its operand and pattern at the key
   (`compiler/inst_is.vl:instTestVerdictAt`, `compiler/check_operators.vl:isVerdictAt`).
-  An arm is dead at `k` exactly where its condition, folded through `!`, `&&`, `||` and parentheses
+  The emitter's `never` at `k` reads that verdict (`inst_is.vl:instIsTestAt`). An empty list
+  fits every list type, so a list test is `never` at `k` where the key's own list is fixed and
+  apart from the pattern (a value of that key, which an open empty list is not), or where every
+  pin's is and no open empty list reaches the test (`check_operators.vl:listFixedApartAt`). An arm is dead at `k` exactly where its condition, folded through `!`, `&&`, `||` and parentheses
   from those verdicts, never holds (the then arm) or always holds (the else arm and every later
   link), and a block's rest is dead after a chain every live path of which exits
   (`compiler/inst_live.vl:instLiveBank`). A diagnostic at `k` anchored at a dead node is not the
@@ -886,9 +889,18 @@ functions declare, or dropped by a call path that binds none.
 An `is` test that the contents, fields or record arm decide at an instance, answered by its types
 there, or read through a check other than the one the template's chain mints for the same types.
 
+A test's `never` at an instance key answered one way by the arm's liveness and another by the
+emitter's rung, for any operand or pattern kind.
+
 ## Status and gaps
 
 Partial.
+- Gap: the emitter's never rung (`emit_plan_union.vl:isArmOf`) also answers `never` from the
+  template's column (`settleIsNever`) and a numeric literal's (`numLitDeclNever`) at every key,
+  where the key's verdict may say `maybe`: liveness keeps an arm the rung cuts, so the answers
+  are two though neither runs a wrong arm. Removed when the rung reads only `instIsTestAt` at a key.
+- Gap: a function pattern at a key is `maybe` (`isVerdictAt`): a function place's type names one
+  member, not the choice it holds; removed by FNREP's function cells.
 - Gap: a content check is minted once elaboration's walk ends, so a key walked after it (a late
   demand) has none and its test is refused at emit; removed by minting at each `elabBankCap`.
 - Gap: `compiler/check_match.vl` calls `recPartFitBuild` for a `match` pattern outside the builder
