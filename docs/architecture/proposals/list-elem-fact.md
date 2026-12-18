@@ -74,7 +74,8 @@ copies the list to a binding that only reads, leaves the row open. The close is 
 rows still open take the default once there, so no row crosses to emit open. The list arm of
 `compiler/check_narrow_flow.vl:defaultReadOnlyContainer`, with `readOnlyDefaultRows` and
 `readsUnwrittenElem`, is deleted; its map arm stays until the map class joins. A later write through
-the original is then checked against an open row and is not refused. The `is K[]` join row (a packed
+the original is then checked against an open row and is not refused (spec: `docs/spec/statements.md`
+S2.2, an unannotated binding's type does not depend on the order of its uses). The `is K[]` join row (a packed
 `u8` or nullable list joined with an unwritten one) reads the written element through the same solve.
 Acceptance risk, measured before it is built: deferring the default to the scope's close once moved
 about 3,175 census cells from a check refusal to a check-clean emit refusal. The step re-runs that

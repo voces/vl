@@ -718,24 +718,6 @@ xs.push("a") // refused: push: expected i32, got "a"; the list's element type wa
 > its element is whatever its uses make it. It shows as `never[]` because it holds no value and
 > `never` fits every element type, so its `is T[]` answer can never be observed wrong.
 
-One open element type is shared by every holder of the list. Binding or copying an unwritten list
-fixes nothing, so a write through the original after a read-only copy still decides it, and a write
-through either holder decides it for both.
-
-```vl
-function run() {
-  const xs = []
-  const u = xs
-  print(u.length) // prints 0
-  xs.push(2.5)
-  print(xs.length) // prints 1
-}
-run()
-```
-
-> Status: the example is refused today, `push: expected i32, got 2.5`, because a read-only copy settles
-> the list at the default element at once (D18425).
-
 > `[null]` with no destination that names its element type is a check error: "a list of only
 > `null` has no element type; annotate it" (D1832).
 
