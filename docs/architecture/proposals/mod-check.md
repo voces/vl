@@ -29,8 +29,8 @@ A check served for a graph it was not built from: a kept fact, diagnostic or emi
 differs from what the uncached path produces. The cost cut follows from it: a program no longer
 re-pays for the std it imports.
 
-A restore that keeps a later program's write: a served closure that holds a fact an earlier
-program's check, elaboration or emit wrote (§ How it works, the guard).
+A served closure that holds a fact an earlier program's check, elaboration or emit wrote
+(§ How it works, the guard).
 
 ## The cost it removes
 
@@ -75,50 +75,49 @@ Guest fuel for `vl check`, with the compile cache off. Step 0's instrument re-re
     reason in §2.4's table that the bank keys today. Only with the summaries in the interface does a
     body edit that leaves an import's interface unchanged keep `m`'s check, as an OCaml `.cmi` does.
 - **The guard is a construction, not a list.**
-  - In step 2 a restore cuts every record back to its mark (§ Steps, step 2). The invariant is
-    the **mark seal**: from the mark to the restore, nothing writes below a record's mark (no
-    overwrite, no delete, no change to a nested value, no rebind of the record) except through a
-    logged write the restore undoes. A cut then yields the closure's state exactly. Equality
-    rests on the mark being complete, so one generated classification feeds the per-compile
-    reset, the mark and the codec: a record is reset only if it is also marked, by construction.
-    In verify mode the mark keeps a digest of each record's prefix and the restore compares it
-    before cutting; a mismatch, nested values included, is the mark seal's internal error. A test
-    checks a program, restores, checks it again and compares every record.
+  - In step 2 every program starts from values decoded fresh from the closure's snapshot (§ Steps,
+    step 2). The snapshot is bytes no program writes, so a write by one program's check,
+    elaboration or emit, below the snapshot point or above it, reaches only that program's decoded
+    copy. No setter, log or seal is needed, and nothing a program does is read by the next.
+  - Equality rests on the snapshot being complete: one generated classification feeds the
+    per-compile reset and the codec, so a record the reset restarts is also encoded or rebuilt at
+    decode, by construction. A test checks the closure, encodes it, decodes it in a fresh instance,
+    checks a program both ways and compares every output.
   - From step 3 a served `ModSlot` is shared and read-only, and a write to one is an internal error,
     the way [`phase-life`](phase-life.md) traps a read after release.
   - Under M7.1 an importer never writes into the served set. Until then, these are the known writes:
     an importer's use typing an export (record adoption, the Status of M7.1); an importer's write to
-    an exported `let` that one of `m`'s facts reads; and an instance re-check (next bullet). Each
-    breaks the mark seal, so before step 2 arms each is gone or logged; each must be gone before
-    step 3 for its module.
+    an exported `let` that one of `m`'s facts reads; and an instance re-check (next bullet). In step
+    2 the uncached path makes the same writes to its own copy, so a served program still equals it;
+    each must be gone before step 3 for its module.
 - **Generics.**
   - The template's checked terms are in `Checked(m)`, and an instance's node type is
     `subst(templateTy(node), args)` ([`inst`](../inst/README.md)).
   - Today an instance re-check (`monoRecheckBegin`) checks the template's own nodes in a quiet run,
     and `monoRecheckEnd` rolls back only the `RB_MONO` families. Writes outside them stay on the
-    template's nodes. In step 2 they are logged writes below the mark, which the next restore
-    undoes; they run in `elabPrepare` and emit, after the check, so the mark seal spans every phase
-    up to the restore, and step 3's trap covers every phase, not only check.
-    A closure body checked on demand after such a write can read it, so until step 3 the result
-    depends on order there.
+    template's nodes. In step 2 they reach only the program's decoded copy, as on the uncached
+    path; they run in `elabPrepare` and emit, after the check, so step 3's trap covers every phase,
+    not only check. A closure body checked on demand after such a write can read it, so until
+    step 3 the result depends on order there.
   - Step 3 needs phase-products step 3 (`CheckRun`), where the re-check becomes a child run that
     writes instance-keyed tables only.
   - Types and names: today the checker's type arena (`checkerResetPassTables`, `T.tys`), the symbol
     space (`sidReset`) and the emitter's hash-cons table (`hcReset`) restart for every compile, and
     per module in the lint graph's loop. So step 2's snapshot includes the type arena and the symbol
-    space, a restore happens at each `modCompile` start, and the importer's ids follow the restored ones.
+    space, a decode happens at each `modCompile` start, and the importer's ids follow the decoded ones.
   - Ids shared by modules across programs need lane H's session-lifetime interner (phase-products
     §2.1). A stored product writes its types in [`ty-canon`](../ty-canon.md)'s canonical form and its
     names as `SymId`s.
 - **Verify mode** compares every serve with the uncached path: diagnostics, hint rows and the built
-  module's bytes, like with like. CI runs it on the whole corpus, with each cell served from a shared
-  std product twice: from memory, and from a file a fresh instance loads.
+  module's bytes, like with like, and re-encodes each decode to compare with its bytes. CI runs it
+  on the whole corpus, with each cell served from a shared std product twice: from memory, and from
+  a file a fresh instance loads.
 
 ## Interface
 
 - **Producer:** the checker, run on the served set as its own program (the uncached path).
 - **Readers:** the importer's check and elaboration, and each whole-program join, through the
-  restore (step 2) or the `ModSlot` read (step 3). Verify mode and step 3's trap check the fact.
+  decode (step 2) or the `ModSlot` read (step 3). Verify mode and step 3's trap check the fact.
 - **Entry point:** `compiler/driver.vl:modCompile`, before the merged check of the entry's modules.
 - **Co-producer of "served" until phase-products step 7:** S5's `checkSkipArm` bank. It serves an
   edited graph's dependents from their banked diagnostics, lint sites and scalar rows. It is the
@@ -172,67 +171,62 @@ Guest fuel for `vl check`, with the compile cache off. Step 0's instrument re-re
      resets with the arena it indexes, at a restart as at a compile's start, or keeps only the
      entries below the arena's re-seeded prefix. The adoption terms are the gap: they hold type indices
      and outlive a restart, because the next pass does not record every term again; recording
-     them each pass closes it, before step 2's restore. No snapshot here.
+     them each pass closes it, before step 2's first decode. No snapshot here.
    - The declaration seal follows in the same step, in its own change: after the closure's settle, a link,
      adoption or widening recorded into a closure declaration is an internal error, because every
      body that could record one ran before it. With it this builds M7.1 for std exports.
    - Gate: the corpus and regress, read as any check-order change is; each program that runs today
      and would stop running is named before the step ships. Cost gate: the uncached check of a
      one-import program stays within 5% of the single-root check.
-2. **One closure, in memory and on file.** The unit is the closure: nothing has to relocate.
-   - On an instance that checks several programs (`--batch`, the LSP), the first check of a closure
-     marks every check-lifetime record at the end of the closure run. A later program with the
-     same key restores it and checks only its own modules. A closure body its demand reaches is
-     checked after the mark, as on the uncached path; it reads only marked records and its own
-     writes, since the rest's rounds restart only the rest's rows. A pin restart restores the same
-     mark and replays only the rest. The snapshot does not grow.
-   - The snapshot is a mark, and the restore a cut back to it. A mark holds each record's object
-     and its size; a restore rebinds each global to its marked object, then truncates it. So a
-     per-compile reset or a `phase-life` release that rebinds a global after the mark drops only
-     the binding, never the marked object. A list is marked by its length; a map by its live
-     entry count, and its cut keeps the first that many live entries in walk order (a delete above
-     the mark is allowed; a delete below it, or a sparse table set to its default, breaks the mark
-     seal); a scalar is saved by value; a struct of records is walked field by field.
-   - The records are classified by one generator that reads each global's declaration in source,
-     as `phase-life`'s release scan does, and checks it against the seed's name section; it shares
-     that scan but not its filters: every global the check reaches, `let` or `const`, whatever its
-     initial value. It refuses to run on a global it cannot classify or a
-     name two modules declare. The per-compile reset is generated from the same classification,
-     so the reset, the mark, the restore and the codec read one list; until then the generator
-     checks that every global a `*StateReset` writes is marked. Each instance-lifetime record the
-     closure check reads (the parse bank, for one) is classified too, or encoded by value: a mark
-     refers to no record outside the list. The quiet probes' rollback keeps its narrower families.
-     A restore costs the rest's writes, not the closure.
-   - The map truncation is a compiler-internal runtime helper, not a `std` export: no program
-     outside the compiler needs it, and a public one would promise a rep invariant. It is a rep
-     change, so the rep fuzz check applies.
-   - A write below the mark is logged and undone by the restore, by default: the generator emits
-     each classified record's setter with the mark guard, and a raw write to a classified global
-     outside its setter fails the generator. A closure body the rest's demand reaches writes this
-     way, so the mark seal holds and the snapshot does not grow. The guard runs on a cold compile
-     too, on the rest's writes; step 0's instrument measures it against the cold target.
-   - A record gets a per-root half instead of a log when the next program's join reuses its
-     closure entries: the write scan's names, the module globals by name and the function
-     summaries. The halves and a program join each pass, so a restored closure's halves are
-     reused.
-   - Prerequisite: the mark is the closure's frontier for the front-end records too. Today the
-     driver parses every module before the check, and lowering mints closure nodes after the
-     rest's parse nodes, so a mark at the closure's settle would keep the first program's nodes.
-     In step 2 the driver finds the graph from an import scan alone, parses and checks the
-     closure, then parses the rest; the uncached path uses this order too, so no id is renumbered
-     and the closure's nodes, types and symbols, minted ones included, precede every rest id.
-   - Win: the batch row toward one closure check plus 150 entry checks. Ceiling: `checkProgram` and
-     `elabPrepare`. This is a target, not a measurement.
-   - The file cache over that snapshot comes in the same step, because each CLI run and each pooled
-     test file is a fresh instance (the test-isolation ruling), and separate runs are most of the
-     cost. The seed keeps its GC objects in a wasmtime GC heap, so a host-side memory snapshot cannot
-     stand in for a codec.
-   - The codec's record list is the same registry: a registered record with no encoding fails to
-     build. The file carries its key and a checksum, compared on load, and is written to a temp
-     file then renamed, so concurrent writers cannot tear it.
-   - A load decodes into fresh values and swaps them in only on success. A key miss, a checksum
-     mismatch or a decode failure leaves no partial restore and runs the uncached path. A corrupt
-     cache file is a test row.
+2. **One closure, decoded per program, in memory and on file.**
+   - The snapshot point is the end of the closure root's check and settle in a check pass. There
+     the first program with a given key encodes every classified record. A later program with the
+     same key decodes the closure into fresh values instead of parsing and checking it, then parses
+     and checks its own modules. Each point where the uncached path checks the closure root again,
+     a later check pass or a pin restart, decodes it again. A closure body the rest's demand
+     reaches is checked after the snapshot point, as on the uncached path, against decoded values.
+   - Decode, not a cut back to a mark: the rest's check writes below the snapshot point in every
+     kind of record (memos and epochs, scope stacks it pushes and pops, per-node facts on closure
+     nodes, node and type records changed in place). A fresh decode is immune to all of them; its
+     cost is the closure's state, not the rest's writes.
+   - The records are classified by one generator, a VL script, that reads each global's
+     declaration in source, as `phase-life`'s release scan does, and checks it against the seed's
+     name section; it shares that scan but not its filters: every global the check reaches, `let`
+     or `const`, whatever its initial value. It refuses to run on a global it cannot classify or a
+     name two modules declare. A record is encoded, or derivable (a memo, stamp or epoch cache),
+     which decode does not carry and instead invalidates by advancing its epoch. The per-compile
+     reset is generated from the same list, so reset and codec cannot disagree. Each
+     instance-lifetime record the closure check reads (the parse bank, for one) is classified too.
+     The quiet probes' rollback keeps its narrower families.
+   - The codec walks nested values (node, type and symbol records, structs of tables) and keeps
+     sharing: a value reached twice decodes to one value, so an in-place write through one path is
+     seen through the other, as on the uncached path. A registered record with no encoding fails to
+     build.
+   - Home modules are decided before the merge. Today a method call whose home module the merge
+     held out makes `modCompile` parse, merge and check again with the home merged. In step 2 the
+     import scan adds each home module whose methods a `.name(` call in the graph could reach, a
+     syntactic over-approximation, so the closure and its key are fixed before the check and the
+     rerun is deleted. A home merged but unused costs its declarations; lazy check keeps its bodies
+     pruned.
+   - Prerequisite: the snapshot point is the closure's frontier for the front-end records too. The
+     driver orders the closure's modules ahead of the rest's, parses and checks the closure, then
+     parses the rest; the uncached path uses this order too, so the closure's nodes, types and
+     symbols, minted ones included, precede every rest id and a decode renumbers nothing.
+   - The file cache is keyed by the closure's content hash: each module's key and source bytes, the
+     seed's identity, the compile options record and `$VL_STD`. A cold run writes the file only when
+     no valid one exists for its key, so the encode is paid once per std or compiler change; every
+     later run, CLI or served, decodes. A host that checks several programs (`--batch`, the LSP)
+     keeps the encoded bytes resident, not decoded values. The seed keeps its GC objects in a
+     wasmtime GC heap, so a host-side memory snapshot cannot stand in for the codec.
+   - The file carries its key and a checksum, compared on load, and is written to a temp file then
+     renamed, so concurrent writers cannot tear it. A load decodes into fresh values and swaps them
+     in only on success. A key miss, a checksum mismatch or a decode failure leaves no partial
+     restore, runs the uncached path and rewrites the file. A corrupt file is a test row.
+   - Cost: three lines, the first run (check and encode), a later cold run (file read and decode)
+     and a served program (decode). Target: a decode costs at most a fifth of the closure's check,
+     and a cold run with no file is not worse than step 1. Win: the batch row toward one closure
+     check plus 150 entry checks. Ceiling: `checkProgram` and `elabPrepare`. These are targets, not
+     measurements.
 3. **Per module.** It needs phase-products steps 3, 5 and 6 (`CheckRun`, a frozen `Parsed`,
    `SymId`s) and lane H's session interner. `Checked(m)` lives in its `ModSlot`, in memory and in
    the file cache next to `std-syntax-cache`'s `Parsed`; any set composes from the modules it holds,
