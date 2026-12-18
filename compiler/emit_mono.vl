@@ -17,10 +17,13 @@ import { elabBindingCalls } from "./check_write_scan"
 import { memCalleeMark } from "./check_cstr_rows"
 import { reachFirstDeadAt } from "./emit_reach_first"
 import {
+  instKeyArgPos,
   instKeyBindTy,
   instKeyClosedBinds,
-  instKeyEntryTy,
+  instKeyFnBindingWhy,
+  instKeyHasUnboundTp,
   instKeyParamTy,
+  instRecordRowOr,
 } from "./inst_key_bind"
 import { instIsPatAt, instIsTestAt } from "./inst_is"
 import { instSigDemands } from "./inst_sig_demand"
@@ -20683,8 +20686,8 @@ function monoInstantiateCall(origFe: i32, callIx: i32, ctx: i32) {
 function monoArgOtherRow(a: i32, ctx: i32, at: i32): i32 {
   const sa = monoArgSrcOf(a)
   if sa < 0 { return -1 }
-  const br = monoRecordRowOr(adoptedTyAt(sa, elabKeyAt(ctx)))
-  const t = monoRecordRowOr(if at >= 0 { at } else { nodeTyIxOf(sa) })
+  const br = instRecordRowOr(adoptedTyAt(sa, elabKeyAt(ctx)))
+  const t = instRecordRowOr(if at >= 0 { at } else { nodeTyIxOf(sa) })
   return if br >= 0 && t >= 0 && !tySameSealed(br, t) { br } else { -1 }
 }
 
@@ -20697,13 +20700,13 @@ function monoArgRowDiffers(
   tpl: i32,
   pos: i32,
 ): boolean {
-  if monoRecordRowOr(t) < 0 { return false }
+  if instRecordRowOr(t) < 0 { return false }
   for r in [
     monoArgPinTyAt(a, ctx),
     recArgRepOf(monoArgSrcOf(a)),
     if pos >= 0 { callArgRepTy(tpl, pos, t) } else { -1 },
   ] {
-    const rr = monoRecordRowOr(r)
+    const rr = instRecordRowOr(r)
     if rr >= 0 && !tySameSealed(rr, t) { return true }
   }
   return monoArgOtherRow(a, ctx, t) >= 0
@@ -20722,12 +20725,6 @@ function monoAnyArgOtherRow(params: i32[], args: i32[], ctx: i32): boolean {
   return false
 }
 
-// `t` when it is a record or a list of records, else -1.
-function monoRecordRowOr(t: i32): i32 {
-  const el = if t >= 0 && t < T.tys.length && tyAt(t) is TyArray { tyArrayElemIx(t) } else { t }
-  return if el >= 0 && el < T.tys.length && tyAt(el) is TyObj { t } else { -1 }
-}
-
 // Why the key leaves call `c`'s pins to the ladder until FNREP decides a function value's
 // representation, "" where it does not: the call has no key or its key no entry (a call through a
 // value), a type parameter binds or stays open at a function type, or a function-typed parameter
@@ -20739,12 +20736,8 @@ function instKeyFnUndecided(
   args: i32[],
   ctx: i32,
 ): string {
-  if k < 0 { return "no key" }
-  for tp in fn.fnTyParams {
-    const t = instKeyEntryTy(k, tp)
-    if t < 0 || t >= T.tys.length { return "callee value" }
-    if tyHasFnDeep(t, 0) { return "function binding" }
-  }
+  const why = instKeyFnBindingWhy(k, fn.fnTyParams)
+  if why != "" { return why }
   let i = 0
   while i < params.length && i < args.length {
     const p = nodeAt(params[i])
@@ -20768,13 +20761,7 @@ function monoKeyLadder(
   bin: boolean,
 ): i32 {
   if repShadowOn { repABNote("keyPin", "decline", why) }
-  if bin && testFault("nokeypin") == 1 { return monoKeyRefuse(callIx, fn, why) }
-  return 0
-}
-
-// Refuses call `callIx` to `fn`, whose pins the key does not answer for reason `why`, under the
-// `nokeypin` test fault; -1.
-function monoKeyRefuse(callIx: i32, fn: FuncDecl, why: string): i32 {
+  if !bin || testFault("nokeypin") != 1 { return 0 }
   emitFailAt(
     "emitProgram: the elaboration's key does not answer this call to `"
       + fn.fnName
@@ -20833,34 +20820,18 @@ function monoKeyPins(
   if kb.length != fn.fnTyParams.length {
     return monoKeyInvariant(callIx, fn, "binding")
   }
-  let b = 0
-  while b < kb.length {
-    if monoPinNominalSpelling(kb[b]) == "" {
+  for t in kb {
+    if monoPinNominalSpelling(t) == "" {
       return monoKeyLadder(callIx, fn, "unspelled binding", true)
     }
-    let named = false
-    for px in params {
-      const pp = nodeAt(px)
-      if pp is Param
-        && pp.parType >= 0
-        && tyMentionsTyVarNamed(nodeTyIxOf(pp.parType), fn.fnTyParams[b]) {
-        named = true
-      }
-    }
-    if !named && !elabTpDefaulted(fn.fnBody, fn.fnTyParams[b]) {
-      return monoKeyLadder(callIx, fn, "unbound default", true)
-    }
-    b = b + 1
+  }
+  if instKeyHasUnboundTp(fn, params) {
+    return monoKeyLadder(callIx, fn, "unbound default", true)
   }
   const own: i32[] = []
   let i = 0
   while i < params.length {
-    let pos = -1
-    let q = 0
-    while q < c.callArgs.length {
-      if i < args.length && c.callArgs[q] == args[i] { pos = q }
-      q = q + 1
-    }
+    const pos = if i < args.length { instKeyArgPos(c.callArgs, args[i]) } else { -1 }
     const p = nodeAt(params[i])
     const t = if p is Param && p.parType >= 0 { instKeyParamTy(k, elabKeyAt(ctx), params[i], pos, fn.fnTyParams, kb) } else { -2 }
     if t >= 0

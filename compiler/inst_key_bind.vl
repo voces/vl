@@ -1,11 +1,19 @@
 // The binding an instance's key gives a call's type parameters, and the parameters that binding
 // pins: one producer for a declared generic instance's parameters, which mono reads. It decides
 // no key; it reads the elaboration's.
-import { Param, i32ToStr, nodeAt } from "./ast"
+import { FuncDecl, Param, i32ToStr, nodeAt } from "./ast"
 import { substTyDeep } from "./check_relate_core"
-import { T } from "./check_types"
+import {
+  T,
+  TyArray,
+  TyObj,
+  tyArrayElemIx,
+  tyAt,
+  tyMentionsTyVarNamed,
+} from "./check_types"
 import { nodeTyIxOf } from "./check_node_tys"
-import { ekNames, ekTys, elabWalkKeyOf } from "./emit_elab"
+import { ekNames, ekTys, elabTpDefaulted, elabWalkKeyOf } from "./emit_elab"
+import { tyHasFnDeep } from "./emit_query"
 import { tyHasTyVar } from "./tyquery"
 
 // The closed type the elaboration's key binds type parameter `tp` to at template call `tc` of
@@ -81,4 +89,47 @@ export function instKeyParamTy(
     ck,
   )
   return if t >= 0 && t < T.tys.length && !tyHasTyVar(t) { t } else { -1 }
+}
+
+// Why key `k` leaves a type parameter of `tps` to mono's ladder: "no key", "callee value" (an
+// entry absent) or "function binding" (bound at a function type FNREP has not decided); "" if none.
+export function instKeyFnBindingWhy(k: i32, tps: string[]): string {
+  if k < 0 { return "no key" }
+  for tp in tps {
+    const t = instKeyEntryTy(k, tp)
+    if t < 0 || t >= T.tys.length { return "callee value" }
+    if tyHasFnDeep(t, 0) { return "function binding" }
+  }
+  return ""
+}
+
+// Whether a type parameter of `fn` is named by none of its annotated `params` and bound by no
+// default, so that only the body binds it.
+export function instKeyHasUnboundTp(fn: FuncDecl, params: i32[]): boolean {
+  for tp in fn.fnTyParams {
+    let named = elabTpDefaulted(fn.fnBody, tp)
+    for px in params {
+      const p = nodeAt(px)
+      if p is Param
+        && p.parType >= 0
+        && tyMentionsTyVarNamed(nodeTyIxOf(p.parType), tp) {
+        named = true
+      }
+    }
+    if !named { return true }
+  }
+  return false
+}
+
+// The last position of argument `a` in `callArgs`; -1 if absent.
+export function instKeyArgPos(callArgs: i32[], a: i32): i32 {
+  let q = callArgs.length - 1
+  while q >= 0 && callArgs[q] != a { q = q - 1 }
+  return q
+}
+
+// `t` when it is a record or a list of records; -1 otherwise.
+export function instRecordRowOr(t: i32): i32 {
+  const el = if t >= 0 && t < T.tys.length && tyAt(t) is TyArray { tyArrayElemIx(t) } else { t }
+  return if el >= 0 && el < T.tys.length && tyAt(el) is TyObj { t } else { -1 }
 }
