@@ -697,8 +697,9 @@ function litTo(l: Lit, k: string, cast = false): Val {
         return x;
       case "f64":
         if (l.radix && l.lone) return radixFloat(x, 64, false);
-        // T2.3: a radix tree computes at 64 bits, and the float must hold its value exactly.
-        if (l.radix) { const v = radixValue(l); return new Flt(intAtFloat(v, Number(v), "f64"), 64); }
+        // T2.3 (owner ruling 4.2): a radix tree at f64 computes at 64 bits, and the float must
+        // hold that value exactly.
+        if (l.radix) { const v = wrap64(v64(l)); return new Flt(intAtFloat(v, Number(v), "f64"), 64); }
         return new Flt(intAtFloat(x, Number(x), "f64"), 64);
       case "f32":
         if (l.radix && l.lone) return radixFloat(x, 32, false);

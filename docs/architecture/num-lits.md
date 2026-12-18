@@ -77,8 +77,9 @@ from the folded literal's text, so no second rounding happens in codegen.
   `radixCtxWidth` for a union's context and `radixFloatMember` for its float context), the one
   width a radix tree also computes at (`radixTreeAtI64`, read by `litTreeWideTy`, and
   `compiler/check_num_adopt.vl:litTreeRadixPin` pinning each leaf);
-  `compiler/check_num_adopt.vl:litTreeAdoptDst` (a radix tree in a value context folded exactly
-  into the literal of its value, its leaves read as values under `cexAtRadixValue`, and adopted at
+  `compiler/check_num_adopt.vl:litTreeAdoptDst` (a radix tree in a value context folded into
+  the literal of its value, its leaves read as values under `cexAtRadixValue`, exactly or, at an
+  `f64`, at 64 bits under `cexAtRadixWrap`, and adopted at
   `radixFloatAt`'s float or `i64`, then admitted by `cexDeliver`, through `litTreeDeliverFn`, as a
   decimal literal is, at every position that delivers it);
   `compiler/check_num_lits.vl:numIntMemberIn` (whether a union is a float context for an integer
@@ -147,10 +148,14 @@ paths below still round a tree at the wrong width, and one store does not join t
   read, and the node re-typing `compiler/check_num_lits.vl:numLitDstTy` (`numDstPrim`). They agree
   because both read the literal's pinned value; the step is for `numLitDstTy` to take its member
   from `writeMemberTy`.
-- An operator peer (`litTreeAdoptPeer`) computes a radix tree beside a float operand at an
-  integer width and converts, without `litTreeAdoptDst`'s exact fold and admission, so a value
-  the float does not hold is rounded and one past `i64` wraps. `as f32` is not a float context to `litTreeAdoptDst`, so a
+- An operator peer (`litTreeAdoptPeer`) computes a radix tree beside a float operand and
+  converts it without `litTreeAdoptDst`'s fold and admission, so a value the float does not hold
+  is rounded rather than refused. `as f32` is not a float context to `litTreeAdoptDst`, so a
   radix tree under it computes at 32 bits.
+- Two producers type a join of literal tails at a float: the decimal path (`numLitAdoptDeep`)
+  and `compiler/check_fit_rules.vl:radixLitAdoptTails`, needed because the seam runs
+  `numLitAdoptDeep` before `litTreeAdoptDst` folds a value-context radix tree. The step is to
+  fold those trees first and delete the radix branch.
 - A float division whose divisor is written `0` under a type parameter or a hole is not warned:
   its kind is known only at the instance, and a finding raised there does not reach the report.
 

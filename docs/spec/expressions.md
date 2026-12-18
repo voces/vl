@@ -618,7 +618,7 @@ print(f as% i32) // refused: `as%` wraps between integer widths, and f64 is a fl
 > folds to a constant, since a bit pattern is used as a mask, a seed or a polynomial.
 
 A literal tree under `as% T` (literals, radix literals included, joined by operators, and joins
-of literals) is computed exactly, as every constant is ([E9.1](#e9-1)), and `as% T` wraps that
+of literals) is computed exactly, as a value-context constant is ([E9.1](#e9-1)), and `as% T` wraps that
 exact value. `>>>` is the exception: it acts at the carrier width of `T`
 (`i32` for `i32`, `u8`, `i8`, `u16` and `i16`; `i64` for `i64`) on the operand's two's-complement
 pattern at that width, and its result continues exactly. Exact means within the 64-bit range
@@ -906,8 +906,9 @@ Integer division by a constant zero is refused. A float division by zero gives I
 Infinity or NaN.
 A radix literal (`0x…`, `0b…`, `0o…`) is read as [types.md §T2.3](types.md#t2-3) says, as a
 pattern at its use's width or as the value its digits spell, under every operator. In a pattern
-context a radix tree computes at its use's width and wraps; in a value context it is exact, as
-above.
+context, and at an `f64`, a radix tree computes at a fixed width and wraps
+([types.md §T2.3](types.md#t2-3)); under `as%` ([E8.4](#e8-4)) and in another value context it
+is exact, as above.
 A constant shift count is still bounded ([E6.2](#e6-2)).
 
 > Why: A read of a literal `const` is the literal written there, so a tree of literals folds the
