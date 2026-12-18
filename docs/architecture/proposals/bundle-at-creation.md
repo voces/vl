@@ -72,7 +72,9 @@ flip filter, and a field place in a generic instance is held (`held-keyed`).
    demand. A class whose keys stay open there waits for INST's. Given those keys, the producer demands a generic or hole member's instance at each
    class key, and stores it as the member's entry there. The record's own instance demands
    (`elabFnValueAt`, `monoBundleNamedPin`, `monoBundlePinArg`) then have a replacement; until step
-   4 deletes them they co-produce member demands.
+   4 deletes them they co-produce member demands, and so do `placeSigSetCallRows`' template-read
+   IV_SET_CALL rows for tagged sets until this step's reader demands per caller instance from
+   `placeSigClassKeys`.
 3. **The closure for served classes.** The served column is read only by passes after the
    decision, or it is produced before mono by the same keys as step 2. Mono pins a bundle
    parameter's type before the decision runs. For a served class, every reader of `elabBundleSigs`,
