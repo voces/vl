@@ -1,3 +1,4 @@
+import { methodStores } from "./write_sites"
 import { fnTagReadSetsOf } from "./check_elab_cap"
 
 // `check_place_sig.vl` — the check-time function place sets (`place-sig`): every move in the
@@ -245,6 +246,8 @@ let psAccPlace: i32[] = []
 let psAccName: string[] = []
 let psAccAt: i32[] = []
 let psAccWrite: boolean[] = []
+// The value places of stores in a body with no closed binding, by write access.
+let psOpenWrites: {[i32]: boolean} = Map()
 // The node each write access writes at (-1 for a read).
 let psAccNode: i32[] = []
 // Slot places by container, instance and slot name; the containers handed to an unknown callee.
@@ -398,9 +401,10 @@ function psKidAt(p: i32, k: string, at: i32): i32 {
 
 // A write into slot `k` of whatever container the value at `p` holds: a fresh place that moves into
 // each such slot.
-function psKidWrite(p: i32, k: string, at: i32): i32 {
+function psKidWrite(p: i32, k: string, at: i32, openStore: boolean): i32 {
   if p < 0 { return -1 }
   const q = pcNewPlace(PS)
+  if openStore { psOpenWrites[q] = true }
   psAccess(p, k, q, true, at)
   return q
 }
@@ -937,15 +941,16 @@ function psLval(e: i32, inst: i32, cur: i32): i32 {
   const n = nodeAt(e)
   if n is Ident { return psIdent(e, inst) }
   if n is Paren { return psLval(n.parInner, inst, cur) }
+  const open = psIsOpen(inst)
   if n is Member {
-    return psKidWrite(psVal(n.memObj, inst, cur), "f:" + n.memProp, e)
+    return psKidWrite(psVal(n.memObj, inst, cur), "f:" + n.memProp, e, open)
   }
   if n is OptMember {
-    return psKidWrite(psVal(n.omObj, inst, cur), "f:" + n.omProp, e)
+    return psKidWrite(psVal(n.omObj, inst, cur), "f:" + n.omProp, e, open)
   }
   if n is Index {
     psVal(n.idxIndex, inst, cur)
-    return psKidWrite(psVal(n.idxArr, inst, cur), "[]", e)
+    return psKidWrite(psVal(n.idxArr, inst, cur), "[]", e, open)
   }
   return psVal(e, inst, cur)
 }
@@ -1579,7 +1584,10 @@ function psBuiltinCall(e: i32, cn: Call, inst: i32, cur: i32): i32 {
   // Any other built-in on it moves every argument into its elements and reads its result from
   // them: an over-reading of every container's signature.
   if open {
-    for v in vs { psMove(psKidWrite(recv, "[]", e), v) }
+    for v, i in vs {
+      const store = methodStores(prop) && i == vs.length - 1
+      psMove(psKidWrite(recv, "[]", e, store && psIsOpen(inst)), v)
+    }
     return el
   }
   const params: i32[] = []
@@ -1593,7 +1601,8 @@ function psBuiltinCall(e: i32, cn: Call, inst: i32, cur: i32): i32 {
   let i = 0
   while i < vs.length {
     if i < params.length && psIsElem(params[i], elTy) {
-      psMove(psKidWrite(recv, "[]", e), vs[i])
+      const store = methodStores(prop) && i == vs.length - 1
+      psMove(psKidWrite(recv, "[]", e, store && psIsOpen(inst)), vs[i])
     } else {
       psEscapeAt(vs[i], "builtin-unsigned")
     }
@@ -1732,6 +1741,7 @@ function psBuild() {
   psAccName = []
   psAccAt = []
   psAccWrite = []
+  psOpenWrites = Map()
   psAccNode = []
   psXmAcc = []
   psXmSlot = []
@@ -2535,6 +2545,7 @@ export function placeSigJudgeSets(): i32 {
   psObjWrittenBuild()
   psWrittenTyBuild()
   psNestedBuild()
+  const hasOpenWrite = psOpenWrites.keys().length > 0
   const lits: i32[] = []
   const litPaths: string[] = []
   const litSets: i32[][] = []
@@ -2557,25 +2568,26 @@ export function placeSigJudgeSets(): i32 {
         wrote = wrote + 1
         psMovedAt = cx
       }
-      // A callee with no set of its own, such as a loop variable in an open walk, can
-      // still read containers whose slots need all the members reaching that call.
-      const changed = !keep && !setPinHolds(ct, ms)
-      if psAnyObjWritten || changed {
+      // A read with no set of its own adds no evidence about its storage. Only a
+      // reaching store in an open body can supply a member missing from the inferred
+      // slots, where the binding's written type and the closed instances cannot.
+      const widened = !keep && fnTagSetOfTy(ct) >= 0 && !setPinHolds(ct, ms)
+      const store = !keep && fnTagSetOfTy(ct) < 0 && hasOpenWrite
+      if psAnyObjWritten || widened || store {
         // The reverse index is built once, by the first round that walks it.
         if !revBuilt {
           psRevBuild()
           revBuilt = true
         }
-        const widened = changed
-          && (fnTagSetOfTy(ct) >= 0 || psReadsSetSlots(places))
-        if !psAnyObjWritten && !widened { continue }
+        const missing = store && psReadsSetSlots(places, ms)
+        if !psAnyObjWritten && !widened && !missing { continue }
         const ol: i32[] = []
         const op: string[] = []
         const os: i32[][] = []
-        const aliased = psPinReaching(c, ms, ol, op, os)
-        if aliased { setPinMarkWritten(cx) }
+        const reach = psPinReaching(c, ms, ol, op, os)
+        if reach.aliased { setPinMarkWritten(cx) }
         // Or where the callee's pin widened the set the pass typed it at.
-        if aliased || widened {
+        if reach.aliased || widened || missing && reach.openWrite {
           let k = 0
           while k < ol.length {
             psLitPinAdd(ol[k], op[k], os[k], lits, litPaths, litSets)
@@ -2851,7 +2863,7 @@ function psRevBuild() {
 // A read without its own set can widen the slots it reads only if they already carry
 // sets. A typed function slot keeps its signature. Follow copies up to the slots,
 // once per place even in a recursive walk.
-function psReadsSetSlots(places: i32[]): boolean {
+function psReadsSetSlots(places: i32[], ms: i32[]): boolean {
   const seen: {[i32]: boolean} = Map()
   let any = false
   while places.length > 0 {
@@ -2863,13 +2875,15 @@ function psReadsSetSlots(places: i32[]): boolean {
       const o = psSlotObj[p] ?? -1
       const t = psInstTy(psSlotTyOf(p), psSlotInst[p] ?? -1)
       if (psWrittenTy[o] ?? false) || fnTagSetOfTy(t) < 0 { return false }
-      any = true
+      if !psSubset(ms, fnTagMembers(fnTagSetOfTy(t))) { any = true }
     } else if !(psCopyBind[p] ?? false) {
       for src in psRev[p] ?? [] { places.push(src) }
     }
   }
   return any
 }
+
+type PsPinReach = { aliased: boolean, openWrite: boolean }
 
 // Adds `ms` to each container (`lits`, at path `litPaths`, members `litSets`) whose value moves along
 // that path into value call `e`'s callee, the moves followed backwards and a read pushing its slot
@@ -2881,8 +2895,9 @@ function psPinReaching(
   lits: i32[],
   litPaths: string[],
   litSets: i32[][],
-): boolean {
+): PsPinReach {
   let written = false
+  let open = false
   const todo: i32[] = []
   const todoPath: string[] = []
   const seen: {[string]: boolean} = Map()
@@ -2908,6 +2923,7 @@ function psPinReaching(
     const sk = i32ToStr(x) + "|" + path
     if x >= 0 && !(seen[sk] ?? false) {
       seen[sk] = true
+      if psOpenWrites[x] ?? false { open = true }
       active[x] = true
       todo.push(-2 - x)
       todoPath.push("")
@@ -2933,7 +2949,7 @@ function psPinReaching(
       }
     }
   }
-  return written
+  return { aliased: written, openWrite: open }
 }
 
 // Whether callee `cx` is a value join (`??`, `||`, a valued `if` or `match`) of its operands.
