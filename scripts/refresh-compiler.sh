@@ -207,11 +207,13 @@ fi
 # The compiler is built from REAL `import`/`export` modules: `compiler/entry.vl`
 # re-exports the host ABI under bare names and the vl host's module fetch loop
 # resolves the graph (entry → driver → the pipeline). No sed/cat/rename glue.
+# The seed loads with no host imports, so every build of it sets VL_NO_HOST_IMPORTS=1: a
+# construct that demands one is refused by name and position (compiler/host_demand.vl).
 echo "== self-compile current compiler source with the seed =="
 # A seed that cannot compile current source is too stale (the compiler started
 # using a construct its emitter cannot lower). Fail LOUD — do not silently
 # re-enter the TS stage-0 path. The fix is an explicit break-glass re-mint.
-selfcompile() { "$VL" build compiler/entry.vl -o "$WORK/next.wasm" --compiler "$SEED"; }
+selfcompile() { VL_NO_HOST_IMPORTS=1 "$VL" build compiler/entry.vl -o "$WORK/next.wasm" --compiler "$SEED"; }
 
 # The seed's own plain fixpoint: the seed itself, or, for a working seed `--optimized` derived,
 # the fixpoint beside it. Every derived form compiles to the same bytes, so the ladder compares
@@ -337,7 +339,7 @@ if [ "$PROVE" = 1 ]; then
     echo "== next compiles the compiler =="
     rs="$(rung_seed "$WORK/next.wasm")"
     fuel_warm "$rs" next
-    "$VL" build compiler/entry.vl -o "$WORK/next2.wasm" --compiler "$rs"
+    VL_NO_HOST_IMPORTS=1 "$VL" build compiler/entry.vl -o "$WORK/next2.wasm" --compiler "$rs"
     if [ "$OPTIMIZED" = 1 ]; then
       # shellcheck disable=SC2086  # an empty $WARM_FUEL is no argument
       VL="$VL" nice -n 10 scripts/warm-seed.sh $WARM_FUEL "$WORK/next.wasm" &
@@ -358,7 +360,7 @@ if [ "$PROVE" = 1 ]; then
       echo "== next2 compiles the compiler =="
       rs="$(rung_seed "$WORK/next2.wasm")"
       fuel_warm "$rs" next2
-      "$VL" build compiler/entry.vl -o "$WORK/next3.wasm" --compiler "$rs"
+      VL_NO_HOST_IMPORTS=1 "$VL" build compiler/entry.vl -o "$WORK/next3.wasm" --compiler "$rs"
       if [ "$OPTIMIZED" = 1 ]; then
         # shellcheck disable=SC2086  # an empty $WARM_FUEL is no argument
         VL="$VL" nice -n 10 scripts/warm-seed.sh $WARM_FUEL "$WORK/next2.wasm" &
@@ -398,20 +400,6 @@ else
   echo "ERROR: the refreshed compiler misbehaves." >&2
   echo "  stdout: $out" >&2
   [ -n "$err" ] && echo "  stderr: $err" >&2
-  case "$err" in
-    *"unknown import"*)
-      # The seed loads with no host imports (it runs as a library, not a program), so
-      # this is what a compiler/*.vl source change that PULLS ONE IN looks like from
-      # here — string interpolation is the common cause (it desugars into a call
-      # needing std:fmt/std:str) but any direct `print`/`__log__`/`__trap__` use in
-      # compiler/*.vl has the same shape. `compiler-no-interpolation`
-      # (compiler/lint.vl) refuses the interpolation case at `vl check` time, before a
-      # build; run it (or scripts/lint-self.sh) over the changed compiler/*.vl files.
-      echo "  likely cause: compiler/*.vl now requires a host import the seed cannot" >&2
-      echo "  have — check recently changed compiler/*.vl files for string" >&2
-      echo "  interpolation or a direct print/__log__/__trap__ call." >&2
-      ;;
-  esac
   exit 1
 fi
 

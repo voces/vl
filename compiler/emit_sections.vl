@@ -18,6 +18,12 @@ import {
   trapReasonReserve,
 } from "./trap_flush"
 import { genericAliasFeOf, genericAliasNote } from "./generic_alias"
+import {
+  hostDemand,
+  hostDemandCheck,
+  hostDemandPrint,
+  hostDemandReset,
+} from "./host_demand"
 import { tplIntHoleArg, tplIntoDecl } from "./tpl_hole"
 import { elabSlotRefusedKey } from "./emit_elab"
 import { refusedInstBody } from "./trap_build"
@@ -4714,9 +4720,12 @@ function scanPrintAssignImports(saw: PrintScanSaw) {
   // and the fs floor. An extern occupies an index, so a program that declares one but does not
   // print still reserves the four print entries — every host provides them already.
   if externCount() > 0 {
-    if gImports == 0 { gImports = 4 }
+    if gImports == 0 {
+      gImports = hostDemandPrint("an `extern` declaration", -1)
+    }
     let exa = 0
     while exa < externCount() {
+      hostDemand(externNameAt(exa), "an `extern` declaration", -1)
       gExtIdx[exa] = gImports
       gImports = gImports + 1
       exa = exa + 1
@@ -4731,6 +4740,7 @@ let scanSawPrint = false
 // `scanPrintUse`'s first step: every flag and table the scan writes, back to its empty state.
 function scanPrintReset() {
   gImports = 0
+  hostDemandReset()
   scanSawPrint = false
   trapFlushReset()
   mapDeleteReset()
@@ -4821,7 +4831,8 @@ function scanPrintUse() {
       }
       if asExprNumFallible(pscan) || asExprHoleNumSad(pscan) {
         if pn.asMode == "trap" {
-          gImports = 4
+          gImports = hostDemandPrint("a checked `as!`", pscan)
+          hostDemand("__trap_flush__", "a checked `as!`", pscan)
           gNeedsAsFail = true
         }
         if pn.asMode == "null" { registerValueUnionOfTy(65, nodeTyIxOf(pscan)) }
@@ -4830,7 +4841,7 @@ function scanPrintUse() {
     if pn is Call && pn.callFn >= 0 {
       const pcallee = nodeAt(pn.callFn)
       if pcallee is Ident {
-        scanPrintCallIntrinsic(pcallee.identName, pn.callArgs.length)
+        scanPrintCallIntrinsic(pcallee.identName, pn.callArgs.length, pscan)
       }
       // `s.bytes()` yields a `u8[]`. It is the one producer of a packed byte list that spells no
       // `u8[]` anywhere — the annotation scan matches a type, and `for b in s.bytes()` has none — so
@@ -4877,18 +4888,43 @@ function scanPrintUse() {
     || (saw.sawRemUnknown && (saw.sawF64 || saw.sawF32))
   // A guarded global read streams its reason through the print pair before the abort, as
   // `as!` does, so a program with one reserves the family (D2652).
-  if gInitAny { gImports = 4 }
+  if gInitAny {
+    const gAt = firstGuardedGlobal()
+    gImports = hostDemandPrint("a global read before its initializer runs", gAt)
+    hostDemand(
+      "__trap_flush__",
+      "a global read before its initializer runs",
+      gAt,
+    )
+  }
   mapDeleteMerge()
   scanPrintAssignImports(saw)
+  let gx = 0
+  while gx < externGlobalCount() {
+    hostDemand(extGNames[gx], "an `extern` global", -1)
+    gx = gx + 1
+  }
+  if memImported() { hostDemand("memory", "`--import-memory`", -1) }
+  hostDemandCheck()
   return 0
 }
 
-// `scanPrintUse`'s arm for a call of the identifier `name` with `nArgs` arguments: reserves the
-// imports, memory and helpers the intrinsic it names needs. The width of a scalar it yields is
+// The first global whose read is guarded (`gInitGuard`), the node a demand for its trap names.
+function firstGuardedGlobal(): i32 {
+  let gi = 0
+  while gi < gInitGuard.length && gi < globalStmts.length {
+    if gInitGuard[gi] != 0 { return globalStmts[gi] }
+    gi = gi + 1
+  }
+  return -1
+}
+
+// `scanPrintUse`'s arm for call node `at` of the identifier `name` with `nArgs` arguments: reserves
+// the imports, memory and helpers the intrinsic it names needs. The width of a scalar it yields is
 // its call node's recorded type, which the scan reads for every node.
-function scanPrintCallIntrinsic(name: string, nArgs: i32) {
+function scanPrintCallIntrinsic(name: string, nArgs: i32, at: i32) {
   if name == "print" {
-    gImports = 4
+    gImports = hostDemandPrint("`print`", at)
     scanSawPrint = true
   }
   // The linear-memory intrinsics: any store/load forces the module-defined
@@ -4923,7 +4959,8 @@ function scanPrintCallIntrinsic(name: string, nArgs: i32) {
   // and the count cannot be discovered mid-emit. `gImports = 4` pulls in the print family first; the fs imports append after it, so the section every corpus golden pins is not rewritten.
   const fslot = fsIntrinsicSlot(name)
   if fslot >= 0 {
-    gImports = 4
+    gImports = hostDemandPrint("`" + name + "`", at)
+    hostDemand(name, "`" + name + "`", at)
     if fslot < gFsUse.length { gFsUse[fslot] = 1 }
     // A slot that hands the host a linear-memory ADDRESS forces section 5 exactly as
     // `__memory_size__` below does: a program whose only memory contact is that call
@@ -4942,14 +4979,14 @@ function scanPrintCallIntrinsic(name: string, nArgs: i32) {
   if name == "__log__" {
     memUsed = true
     memLogUsed = true
-    gImports = 4
+    gImports = hostDemandPrint("`__log__`", at)
   }
   // `__trap__("reason")` streams its message through the same `__print_char__`/
   // `__print_str_flush__` pair `print(<string>)` uses, so it pulls in the 4-import print
   // family exactly as a `print(...)` call does — without an arm here the two streaming calls
   // land on user function indices, invalid wasm with `vl check` rc 0. Arity-gated: a bare `__trap__()` lowers to `unreachable` alone and streams nothing, so reserving for it would be four unused imports.
   if name == "__trap__" {
-    if nArgs == 1 { gImports = trapReasonReserve() }
+    if nArgs == 1 { gImports = trapReasonReserve(at) }
   }
   // `__str_from_bytes__` reserves its helper, and the packed pair and string types it names.
   if name == "__str_from_bytes__" { gNeedsStrFromBytes = true }

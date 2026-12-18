@@ -1,0 +1,79 @@
+// `$VL_NO_HOST_IMPORTS=1` refuses a build whose module would import from its host, naming the
+// construct that demanded the import and where it is written (`compiler/host_demand.vl`), so a
+// compiler source change that would break the seed's no-import load fails at the build, not at
+// the load. The controls are the same programs built without the switch, and code the reach drops.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { env, runIn, scratchDir, writeIn } from "./support/harness"
+
+type Res = { code: i32, err: string }
+
+let serial = 0
+
+// `vl build` of `src`, with the switch set to `sw` ("" leaves it off).
+function build(src: string, sw: string): Res {
+  const dir = scratchDir("no-host-imports-\{serial}")
+  serial = serial + 1
+  const p = writeIn(dir, "t.vl", src)
+  const r = runIn(
+    "/",
+    [
+      "env",
+      "NO_COLOR=1",
+      "VL_NO_CACHE=1",
+      "VL_NO_HOST_IMPORTS=" + sw,
+      env("VL_BIN"),
+      "build",
+      p,
+      "-o",
+      dir + "/t.wasm",
+      "--compiler",
+      env("VL_COMPILER_WASM"),
+    ],
+  )
+  return { code: r.code, err: decodeUtf8Lossy(r.stderr) }
+}
+
+// Fails unless `src` is refused under the switch with `want` and its line, and builds without it.
+function refused(src: string, want: string, line: string) {
+  const r = build(src, "1")
+  if r.code == 0 { fail("want a refusal naming " + want + ", got rc 0") }
+  if !r.err.includes(want) || !r.err.includes("t.vl:" + line) {
+    fail("want `" + want + "` at t.vl:" + line + ", got: " + r.err)
+  }
+  const c = build(src, "")
+  if c.code != 0 { fail("without the switch, want rc 0, got: " + c.err) }
+}
+
+it("no-host-imports: `print` is refused by name and position", () => {
+  refused(
+    "const n = 2\nprint(n)\n",
+    "`print` demands the host import `__print_i32__`",
+    "2",
+  )
+})
+
+it("no-host-imports: a trap reason demands `__trap_flush__`", () => {
+  refused(
+    "export function f(n: i32): i32 {\n  if n < 0 { __trap__(\"neg\") }\n  return n\n}\n",
+    "`__trap__` with a reason demands the host import `__trap_flush__`",
+    "2",
+  )
+})
+
+it("no-host-imports: a checked `as!` is refused", () => {
+  refused(
+    "export function f(v: i64): i32 {\n  return v as! i32\n}\n",
+    "a checked `as!` demands the host import `__print_i32__`",
+    "2",
+  )
+})
+
+it("no-host-imports: code the reach drops demands nothing", () => {
+  const r = build(
+    "function unused() { print(1) }\nexport function f(n: i32): i32 { return n + 1 }\n",
+    "1",
+  )
+  if r.code != 0 { fail("want rc 0, got: " + r.err) }
+})
