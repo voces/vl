@@ -176,6 +176,8 @@ let feRootIdNow: {[i32]: boolean} = Map()
 // Each set-less parameter place of a keyed instance (not a closed declaration's).
 let feSetlessInst: {[string]: boolean} = Map()
 let feSetlessInstK: {[string]: i32} = Map()
+// Each value node's places in each frame, as the walk named them (`earlyValuePlaces`).
+let feValPlaces: {[string]: i32[]} = Map()
 
 // Clears the early decision, once per program.
 export function fnrepEarlyReset() {
@@ -227,6 +229,7 @@ export function fnrepEarlyReset() {
   feRootIdNow = Map()
   feSetlessInst = Map()
   feSetlessInstK = Map()
+  feValPlaces = Map()
   return 0
 }
 
@@ -1230,14 +1233,18 @@ function earlyValuePlaces(v0: i32, k: i32): i32[] {
         if !i32ListHas(out, p) { out.push(p) }
       }
     }
+    if feInDecision { feValPlaces[i32ToStr(k) + "@" + i32ToStr(v)] = out }
     return out
   }
   for p in earlyCallPlaces(v, k) { out.push(p) }
-  if out.length > 0 { return out }
-  for p in earlyIdentPlaces(v, k) { out.push(p) }
-  if out.length > 0 { return out }
-  const sp = fnrepEarlySlotReadHook(v, k)
-  if sp >= 0 { out.push(sp) }
+  if out.length == 0 {
+    for p in earlyIdentPlaces(v, k) { out.push(p) }
+  }
+  if out.length == 0 {
+    const sp = fnrepEarlySlotReadHook(v, k)
+    if sp >= 0 { out.push(sp) }
+  }
+  if feInDecision { feValPlaces[i32ToStr(k) + "@" + i32ToStr(v)] = out }
   return out
 }
 
@@ -1888,4 +1895,64 @@ function earlySubstRows(): string[] {
     out.push("fnrep early subst " + site + " " + why)
   }
   return out
+}
+
+// The decision's record, read after `fnrepDecideEarly` (FNREP R4-7): each reader answers from the
+// tables the decision wrote and creates no place.
+
+// The rep decided for slot place `p`; "" where the decision holds none.
+export function fnrepEarlySlotRep(p: i32): string {
+  return feSlotRep[p] ?? ""
+}
+
+// The class of slot place `p`; -1 for none.
+export function fnrepEarlySlotClassOf(p: i32): i32 {
+  return feSlotClass[p] ?? -1
+}
+
+// Class `c`'s decided rep; "" for an id out of range.
+export function fnrepEarlyClassRep(c: i32): string {
+  return clsRep(c)
+}
+
+// Class `c`'s signature, its sets aside; -1 for an id out of range.
+export function fnrepEarlyClassTy(c: i32): i32 {
+  return if c >= 0 && c < feClsTy.length { feClsTy[c] } else { -1 }
+}
+
+// The class of value node `x` in frame `k`: the class at the value's signature of each place the
+// walk recorded for it, -1 where the walk recorded none or its places are of two classes.
+export function fnrepEarlyValueClassAt(x: i32, k: i32): i32 {
+  const v = if x >= 0 { parenPeelIx(x) } else { -1 }
+  const ps = feValPlaces[i32ToStr(k) + "@" + i32ToStr(v)] ?? []
+  const t0 = if v >= 0 { nodeTyIxOf(v) } else { -1 }
+  const tk = if k >= 0 && t0 >= 0 { substTyDeep(t0, ekNames[k], ekTys[k]) } else { t0 }
+  if tk < 0 { return -1 }
+  const t = nonNullTy(tk)
+  return earlyPlacesClassAt(ps, t)
+}
+
+// The one class at signature `t` of places `ps`; -1 where one has none or they hold two.
+function earlyPlacesClassAt(ps: i32[], t: i32): i32 {
+  let c = -1
+  for p in ps {
+    let pc = -1
+    for y in feRootCls[pcFind(fePc, p)] ?? [] {
+      if pc < 0 && tyEq(feClsTy[y], t) { pc = y }
+    }
+    if pc < 0 || c >= 0 && pc != c { return -1 }
+    c = pc
+  }
+  return c
+}
+
+// The class of binding `d` in frame `k` (every frame the walk named it in where `k` is -1) at
+// signature `t`; -1 as `fnrepEarlyValueClassAt`.
+export function fnrepEarlyBindingClassAt(d: i32, k: i32, t: i32): i32 {
+  const ps: i32[] = []
+  for pk in feDeclPk[d] ?? [] {
+    const p = feNameP[pk] ?? -1
+    if p >= 0 && (k < 0 || pk == "L" + i32ToStr(k) + "|" + i32ToStr(d)) { ps.push(p) }
+  }
+  return if ps.length == 0 || t < 0 { -1 } else { earlyPlacesClassAt(ps, nonNullTy(t)) }
 }
