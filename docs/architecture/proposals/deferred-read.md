@@ -6,8 +6,8 @@
 has not reached: the element type of an open list a later write pins, or whether a write later in
 a loop body ends the narrowing the loop's top reads. Today each has its own record: the open-read
 protocol (`compiler/check_asg_rows.vl:oerBank`, resolved by
-`compiler/check_operators.vl:resolveOpenElemReads`), which refuses a declaration typed from an open
-element (`compiler/check_node_rules.vl:refuseOpenElemDecl`); and a look-ahead scan of the loop
+`compiler/check_operators.vl:resolveOpenElemReads`), which refuses a function's return typed from an open
+element (`compiler/check_node_rules.vl:refuseOpenElemRet`); and a look-ahead scan of the loop
 subtree before the body is walked (`compiler/check_narrow_flow.vl:crLoopPreRetire` with
 `crLoopLeavingWrite` and `crLeavingWriteIn`). This page is the staged route to
 [`place-solve`](place-solve.md) for the element half and the mechanism for [`narrow`](narrow.md)'s
@@ -39,7 +39,7 @@ A read's answer depending on which spelling the check met first.
 ## How it would be built
 
 1. **Declaration consumer** (the first prerequisite of `list-elem-fact` step 1b, and the first
-   change): a declaration whose initialiser is pending is a row; `refuseOpenElemDecl` is deleted.
+   change): a declaration whose initialiser is pending is a row; a declaration's refusal is the close's, said once (`refuseOpenElemDeferred`).
    No walk is repeated: the rows are operators and bindings, which the resolve already judges again.
 2. **Loop consumer**, after step 1 and after the capture-check gap below is closed: the loop's top
    reads of a written place are rows, and `crLoopPreRetire` with the subtree scans under it are
@@ -54,15 +54,19 @@ A read's answer depending on which spelling the check met first.
    loop, an inner loop's decision memoised so a nest is not walked 2^depth times. Whether the set of
    loops that pay it equals the set the look-ahead fires on is measured first, not assumed.
 
-Gap (step 1, part built): a `const` bound to a plain `Index` open read is a row. `oerBindingTy` is
-the one derivation of its type; `checkIdentNode` (the first read after the pin) and
-`resolveOpenElemReads` (the close) both write it. The close is total: every such declaration and
-read gets a type or the declaration's refusal. A read claims its row by being queried
-(`oerIsOpenRead`); the consumers that wait on a pin are `checkPrintCall`, whose judge the close runs
-(`oerPrintJudge`), and `pinOpenReadFromDest`; a new waiting consumer adds its judge to the close.
-Not yet rows: a `let`, an initialiser that is not a plain `Index` (an `if` join, an operator), and a
-binding captured by a lambda or put in an object literal; they keep `refuseOpenElemDecl`, because
-re-typing them after the pin needs a partial resolve.
+Gap (step 1, built): a `let` or `const` whose initialiser is pending (`oerDeclWaits`, whatever the
+expression) is a row. `oerBindingTy` is the one derivation of its type: the element's once pinned for
+a plain read, else the type the close gave the initialiser's own rows (operators, an `if` join),
+accepted only when closed. `checkIdentNode` (the first read after the pin) and `resolveOpenElemReads`
+(the close) both write it. The close is total: every such declaration and read gets a type or the
+declaration's refusal. A read claims its row by being queried (`oerIsOpenRead`); the consumers that wait
+on a pin are `checkPrintCall`, whose judge the close runs (`oerPrintJudge`), and
+`pinOpenReadFromDest`; a new waiting consumer adds its judge to the close.
+Not yet rows: a binding captured by a lambda or put in an object literal; an initialiser that is a call
+or a literal over an open element, whose type no row re-derives (it reaches an emit refusal, as
+before). Both need the initialiser checked again at the pin, which needs the checker state a rollback
+does not cover (narrowing, the join tail). A function's return keeps `refuseOpenElemRet`
+(`list-elem-fact` step 1b).
 
 Gap: `crLoopLeavingPathWrite` has a second caller, the capture check of a function value
 (`compiler/check_narrow_flow.vl:cbElemNarrowFor`), a second producer
