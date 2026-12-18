@@ -147,6 +147,12 @@ let feNoSetIn: { p: i32, m: i32 }[] = []
 let feWrittenP: {[i32]: boolean} = Map()
 let feSlotWritten: {[i32]: boolean} = Map()
 let feSlotRep: {[i32]: string} = Map()
+// Each named place's checked type, and per union root whether every place in it stores an id.
+let feTodayTy: {[string]: i32} = Map()
+let feRootIdNow: {[i32]: boolean} = Map()
+// Each set-less parameter place of a keyed instance (not a closed declaration's).
+let feSetlessInst: {[string]: boolean} = Map()
+let feSetlessInstK: {[string]: i32} = Map()
 
 // Clears the early decision, once per program.
 export function fnrepEarlyReset() {
@@ -193,6 +199,10 @@ export function fnrepEarlyReset() {
   feNoSetIn = []
   feSlotWritten = Map()
   feSlotRep = Map()
+  feTodayTy = Map()
+  feRootIdNow = Map()
+  feSetlessInst = Map()
+  feSetlessInstK = Map()
   return 0
 }
 
@@ -363,6 +373,10 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
       const pk = i32ToStr(k) + "|" + i32ToStr(i)
       if earlyParamPlace(dn.fnParams[i], pt, pk, pty)
         || (feSetlessPk[pk] ?? false) {
+        if feSetlessPk[pk] ?? false {
+          feSetlessInst[pk] = true
+          feSetlessInstK[pk] = k
+        }
         pkK[pk] = k
         pkI[pk] = i
       }
@@ -668,11 +682,71 @@ export function fnrepEarlyResultRep(k: i32): string {
 // The rep decided for parameter `i` of instance `k`; "" where the decision holds none.
 // A called class reads as closure until its dispatch arms are built from it (FNREP R4-6 step 3).
 export function fnrepEarlyParamRep(k: i32, i: i32): string {
-  const c = fnrepEarlyClassOf(k, i)
+  return earlyPkRep(i32ToStr(k) + "|" + i32ToStr(i))
+}
+
+// The rep of parameter place `pk`'s class: closure where a call through it is unarmed.
+function earlyPkRep(pk: string): string {
+  const c = feClassOfPk[pk] ?? -1
   if c >= 0 && (feClsCalled[c] ?? false) && (feClsUnarmed[c] ?? false) {
     return "closure"
   }
-  return feRep[i32ToStr(k) + "|" + i32ToStr(i)] ?? ""
+  return feRep[pk] ?? ""
+}
+
+// Whether set-less parameter `i` of instance `k` is stored as its class's member id: its class is
+// decided "tag" or "direct", and every place of its union is such a parameter of an instance or is
+// stored as an id at its checked type, so no move between them converts a closure to an id.
+export function fnrepEarlyParamStoresId(k: i32, i: i32): boolean {
+  const pk = i32ToStr(k) + "|" + i32ToStr(i)
+  if k < 0 || !(feSetlessPk[pk] ?? false) || !earlyRepIsId(earlyPkRep(pk)) {
+    return false
+  }
+  const r = pcFind(fePc, earlyP(pk))
+  if !feRootIdNow.has(r) {
+    let ok = true
+    for name, p in feNameP {
+      if ok && pcFind(fePc, p) == r && !earlyPlaceIdNow(name) { ok = false }
+    }
+    for p, t in feSlotTy {
+      if ok && pcFind(fePc, p) == r && !fnrepTyIsId(nonNullTy(t)) { ok = false }
+    }
+    feRootIdNow[r] = ok
+  }
+  return feRootIdNow[r] ?? false
+}
+
+// Takes set-less parameter `i` of instance `k`, which the store cannot write as an id, out of its
+// union's id storage, so no other place of the union stores an id it would convert from.
+export function fnrepEarlyParamDecline(k: i32, i: i32) {
+  const pk = i32ToStr(k) + "|" + i32ToStr(i)
+  if feSetlessPk[pk] ?? false { feRootIdNow[pcFind(fePc, earlyP(pk))] = false }
+  return 0
+}
+
+// Takes every set-less parameter of declaration `d`'s instances out of its union's id storage.
+export function fnrepEarlyDeclDecline(d: i32) {
+  for pk, _on in feSetlessInst {
+    const k = feSetlessInstK[pk] ?? -1
+    if k >= 0 && k < ekDecl.length && ekDecl[k] == d {
+      feRootIdNow[pcFind(fePc, earlyP(pk))] = false
+    }
+  }
+  return 0
+}
+
+function earlyRepIsId(rep: string): boolean {
+  return rep == "tag" || rep == "direct"
+}
+
+// Whether named place `name` stores an id once the set-less instance parameters move: it is one
+// whose class is decided id, or its checked type's set is stored as ids.
+function earlyPlaceIdNow(name: string): boolean {
+  if feSetlessPk[name] ?? false {
+    return (feSetlessInst[name] ?? false) && earlyRepIsId(earlyPkRep(name))
+  }
+  const t = feTodayTy[name] ?? -1
+  return t >= 0 && fnrepTyIsId(nonNullTy(t))
 }
 
 // Makes places `a` and `b` one class, their slots of one name merged (`pcJoin`).
@@ -861,6 +935,8 @@ function earlyParamsAt(k: i32): i32[] {
 // The place of local `d` in frame `k`, noted as one of `d`'s places.
 function earlyLocal(k: i32, d: i32): string {
   const pk = "L" + i32ToStr(k) + "|" + i32ToStr(d)
+  const t = nodeTyIxOf(d)
+  feTodayTy[pk] = if k >= 0 && t >= 0 { substTyDeep(t, ekNames[k], ekTys[k]) } else { t }
   const ps = feDeclPk[d] ?? []
   if !strListHas(ps, pk) { ps.push(pk) }
   feDeclPk[d] = ps
@@ -1141,6 +1217,7 @@ function earlyNestOpen(d: i32): boolean {
 // members (`feNoSet`).
 function earlyResultPlace(key: i32, rt: i32) {
   if rt < 0 { return 0 }
+  feTodayTy["R" + i32ToStr(key)] = rt
   const u = nonNullTy(rt)
   if elabFnSetOf(u).length > 0 {
     feResult[key] = true
@@ -1164,6 +1241,7 @@ function earlyParamPlace(
   pty: {[string]: i32},
 ): boolean {
   if pt < 0 { return false }
+  feTodayTy[pk] = pt
   const u = nonNullTy(pt)
   const fnv = elabFnSetOf(u).length > 0
   if fnv {

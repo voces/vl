@@ -1,6 +1,6 @@
 // The whole-compile file cache, stage S1 of docs/internals/incremental-compilation-design.md
-// (§4.1, §4.2). On by default outside CI: `VL_COMPILE_CACHE=0` or `VL_NO_COMPILE_CACHE=1` turns
-// it off, `$CI` set turns it off unless `VL_COMPILE_CACHE=1`.
+// (§4.1, §4.2). On by default outside CI: `VL_NO_CACHE=compile` (or `1`) turns it off, `$CI` set
+// turns it off unless `VL_COMPILE_CACHE=1`.
 //
 // An ACTION is one compile in a fresh compiler instance (`vl build`, `vl run` of a source
 // file, one pooled `vl test` file). Its key has two levels. The MANIFEST key hashes everything the host knows before
@@ -29,15 +29,11 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
-use super::{hex, private_cache_dir, prune_cache_dir, sha256, user_cache_root};
+use super::{cache_off, hex, private_cache_dir, prune_user_cache, sha256, touch_lru, user_cache_root};
 
 /// The exit code of a `VL_COMPILE_CACHE_VERIFY=1` mismatch: a cache defect, not a compiler
 /// crash (70), so the two stay separable in a report.
 pub const EXIT_CACHE_MISMATCH: i32 = 71;
-
-/// The default `$VL_COMPILE_CACHE_MAX_MB`: one large project's test run stores ~290 MiB, so a
-/// smaller bound had dev, release and test builds evicting each other.
-const DEFAULT_MAX_MB: u64 = 4096;
 
 /// The transcripts one manifest keeps, most recent first.
 const MANIFEST_KEEP: usize = 4;
@@ -219,14 +215,11 @@ fn in_ci() -> bool {
 /// Whether this process may look up and store, and which hits are re-checked cold.
 /// `Err` carries why not, for the trace.
 pub fn mode() -> Result<Verify, String> {
-    match std::env::var_os("VL_COMPILE_CACHE") {
-        Some(v) if v == "0" => return Err("VL_COMPILE_CACHE=0".to_string()),
-        Some(v) if v == "1" => {}
-        _ if in_ci() => return Err("CI".to_string()),
-        _ => {}
+    if cache_off("compile") {
+        return Err("VL_NO_CACHE".to_string());
     }
-    if env_on("VL_NO_COMPILE_CACHE") {
-        return Err("VL_NO_COMPILE_CACHE".to_string());
+    if std::env::var_os("VL_COMPILE_CACHE").is_none_or(|v| v != "1") && in_ci() {
+        return Err("CI".to_string());
     }
     if let Some(k) = std::env::vars_os()
         .map(|(k, _)| k.to_string_lossy().into_owned())
@@ -373,30 +366,6 @@ fn publish(path: &Path, bytes: &[u8]) {
     }
 }
 
-/// Make an entry young again for the LRU prune, at most once a minute.
-fn touch(path: &Path) {
-    let stale = std::fs::metadata(path)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.elapsed().ok())
-        .is_some_and(|age| age.as_secs() >= 60);
-    if stale {
-        if let Ok(f) = std::fs::OpenOptions::new().write(true).open(path) {
-            let _ = f.set_modified(std::time::SystemTime::now());
-        }
-    }
-}
-
-/// The soft size `<cache>/compile/` is pruned back to: `$VL_COMPILE_CACHE_MAX_MB` MiB,
-/// default 4096.
-fn max_bytes() -> u64 {
-    std::env::var("VL_COMPILE_CACHE_MAX_MB")
-        .ok()
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .unwrap_or(DEFAULT_MAX_MB)
-        .saturating_mul(1 << 20)
-}
-
 impl Action {
     /// The action named by `kind` and the `parts` the host knows before the guest runs (the
     /// seed's SHA-256 first, then what it stages), or `None` (traced) when the cache is off
@@ -500,8 +469,8 @@ impl Action {
                 self.trace("rejected (corrupt result)");
                 return None;
             }
-            touch(&mpath);
-            touch(&rpath);
+            touch_lru(&mpath);
+            touch_lru(&rpath);
             return Some((file[40..].to_vec(), rkey));
         }
         None
@@ -529,7 +498,7 @@ impl Action {
             text.push_str(&transcript_text(&t));
         }
         publish(&mpath, text.as_bytes());
-        prune_cache_dir(&self.dir, &rpath, &[".m", ".r"], max_bytes());
+        prune_user_cache(&rpath);
         self.trace("stored");
     }
 }
@@ -676,10 +645,15 @@ pub fn backtraces_on() -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     #[test]
-    fn default_limit_is_4096_mib() {
-        assert_eq!(DEFAULT_MAX_MB, 4096);
+    fn no_cache_scopes() {
+        use crate::no_cache_names;
+        for v in ["1", "all", "compile", "modules,compile", " compile "] {
+            assert!(no_cache_names(v, "compile"), "{v}");
+        }
+        for v in ["", "0", "modules", "compiler"] {
+            assert!(!no_cache_names(v, "compile"), "{v}");
+        }
+        assert!(no_cache_names("modules", "modules"));
     }
 }

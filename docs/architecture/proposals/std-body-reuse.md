@@ -78,7 +78,7 @@ records, and a changed one is a miss.
 | global | `gCellIdx` (`computeGlobalPromotion`), `synthConstRefIdx`, literal hoists | symbolic, numbered at emit |
 | table slot, thunk | `fnTableSlot`, `cloThunkOf` | symbolic, numbered at emit |
 | union tag | `uTags` (rank among the program's variants), `scalarTagOfKind` | symbolic, numbered at emit |
-| function storage | `irFnrepDecideOnce`, `irFnrepParamHolds` (every caller's arguments), `fnTagDecide`, `fnTagLeafId` | logged read |
+| function storage | `irFnrepDecideOnce`, `irFnrepEarlyParamStore` (every caller's arguments), `fnTagDecide`, `fnTagLeafId` | logged read |
 | instance | type arguments, callers' narrowed arguments (`monoNarrowedPinName`), baked callbacks | logged read |
 | caller-set pins | `unionInstParams` from callers' arguments, the width rewrite making a parameter generic | logged read |
 | callee results | `callTyAt` reads the callee instance's closed result | logged read |

@@ -68,7 +68,7 @@ Every `tests/*_test.ts` is `Deno.test`. A file goes where its subject is:
   checked; the net stays within +0.5 CPU-s per batch, and a port that costs more in VL than it
   saved in Deno is a finding to explain and trim. The fall is the batch's deleted Deno files as one
   invocation from the base tree under the row's environment; the rise is the receiving root
-  standalone, base against head, cold (`VL_NO_COMPILE_CACHE=1`). A root past about 55-70 CPU-s, or
+  standalone, base against head, cold (`VL_NO_CACHE=compile`). A root past about 55-70 CPU-s, or
   past ~60 s standalone wall on the 4-core box, splits by subject into another root and `checks`
   step, in a PR of its own. Each heavy file gets a one-paragraph shape with its cost before it is
   ported (`testing-strategy.md` §5).
