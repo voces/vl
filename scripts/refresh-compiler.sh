@@ -136,7 +136,7 @@ for arg in "$@"; do
   esac
 done
 # The fixpoint ladder observes each compile, so none is served from the compile cache.
-if [ "$PROVE" = 1 ]; then export VL_NO_COMPILE_CACHE=1; fi
+if [ "$PROVE" = 1 ]; then export VL_NO_CACHE=compile; fi
 
 WORK="$(mktemp -d)"
 # A background warm (the fixpoint ladder's, below) is WAITED for, never killed: killing the

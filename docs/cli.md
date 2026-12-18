@@ -145,8 +145,7 @@ A release binary has the seed built in, so it has no `build/vl-compiler.wasm` to
 `.cwasm` file beside. It caches the seed's compiled form under `$VL_CACHE_DIR`, else
 `$XDG_CACHE_HOME/vl`, else `$HOME/.cache/vl`, else `%LOCALAPPDATA%\vl`. The first run on a
 machine takes a few seconds to compile the seed; later runs start in milliseconds. The cache is
-keyed by content, repairs itself and holds a few seeds; older entries are removed as new ones
-land. Delete it and the next run rebuilds it. If the directory is not writable, `vl` still
+keyed by content and repairs itself. Delete it and the next run rebuilds it. If the directory is not writable, `vl` still
 works, only slower.
 
 The modules your programs compile to are cached the same way. `vl run x.wasm`, `vl run x.vl`,
@@ -154,9 +153,10 @@ The modules your programs compile to are cached the same way. `vl run x.wasm`, `
 in that directory, keyed on the module's bytes (SHA-256) and the engine configuration, so running
 an unchanged program again skips the compile (0.3 to 0.5 s on a 100 KB module, most of a short
 run). Each entry carries a digest the host checks before loading it; one that fails is
-recompiled and rewritten. The directory is pruned to `$VL_CACHE_MAX_MB` (default 512), least
-recently used first, at most once a minute. `VL_NO_CACHE=1` turns this cache off (the seed cache
-above is unaffected), and `VL_CACHE_TRACE=1` prints `hit`, `miss` or `rejected (…)` per module
+recompiled and rewritten. The whole cache directory (seeds, modules and compile results) is pruned
+to `$VL_CACHE_MAX_MB` (default 2048), least recently used first, at most once a minute.
+`VL_NO_CACHE=1` turns the module and compile caches off, `VL_NO_CACHE=modules` or `=compile` one of
+them (the seed cache stays on), and `VL_CACHE_TRACE=1` prints `hit`, `miss` or `rejected (…)` per module
 on stderr. On Unix, `vl` uses a cache directory only if you own it and neither group nor others
 can write it (it creates its own with mode 0700); anything else runs uncached, since a file
 planted there would be loaded as native code. On Windows the default `%LOCALAPPDATA%` is already

@@ -103,7 +103,7 @@ const nativeBuild = (path: string, v: Variant, out: string): Uint8Array => {
   if (v.lowMemory) args.push(`--low-memory-unused=${v.lowMemory}`);
   const r = command(VL, {
     args,
-    env: nativeEnv({ VL_WASM_OPT: WASM_OPT, VL_COMPILE_CACHE: "0" }),
+    env: nativeEnv({ VL_WASM_OPT: WASM_OPT, VL_NO_CACHE: "compile" }),
   });
   if (!r.success) {
     throw new Error(`vl ${args.join(" ")}: want exit 0, got ${r.code}\n${new TextDecoder().decode(r.stderr)}`);

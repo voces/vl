@@ -1,7 +1,7 @@
 # Incremental and cached compilation (lane IC)
 
-Status: **S1 and S2 built**; the cache is on by default outside CI (`VL_COMPILE_CACHE=0` or
-`VL_NO_COMPILE_CACHE=1` turns it off; `scripts/vl-host/src/compile_cache.rs`). First built opt-in
+Status: **S1 and S2 built**; the cache is on by default outside CI (`VL_NO_CACHE=compile`
+turns it off; `scripts/vl-host/src/compile_cache.rs`). First built opt-in
 (lanes CA and S2, 2026-10-07), for
 `vl build` and each pooled `vl test` file, and the `-O` chain; see §5's S1 and S2 rows and "S1 as
 built" and "S2 as built" below them. Written 2026-10-06 for
@@ -546,9 +546,9 @@ compiler instance's exports. The recorded **transcript** is, in order:
   - They exist to observe a compile. A hit would silently skip the thing being measured, and a
     store would key a result on an observation.
 - **Inert: invisible to every output.**
-  - The variables: `VL_CACHE_DIR`, `VL_CACHE_MAX_MB`, `VL_COMPILE_CACHE_MAX_MB`,
-    `VL_COMPILE_CACHE_TRACE`, `VL_NO_CACHE` and `VL_JOBS`.
-  - `VL_NO_CACHE` controls only the separate Cranelift module cache. `VL_JOBS` only sizes a
+  - The variables: `VL_CACHE_DIR`, `VL_CACHE_MAX_MB`, `VL_COMPILE_CACHE_TRACE`, `VL_NO_CACHE`,
+    `VL_JOBS`, `VL_COMPILE_CACHE` (CI's opt-in) and the warn-once alias `VL_COMPILE_CACHE_MAX_MB`.
+  - `VL_NO_CACHE` only turns caches off and changes no output. `VL_JOBS` only sizes a
     pool, and a pool's report is byte-identical to one instance's (coordinator ruling,
     2026-12-03).
 - **Keyed: every other `VL_*` variable and every `BINARYEN_*` variable,** for example
@@ -557,15 +557,14 @@ compiler instance's exports. The recorded **transcript** is, in order:
   misses.
 - The default is over-keying: a missing input is a lie, an extra one only a miss.
 
-**Names.** `VL_NO_CACHE`, `VL_CACHE_TRACE` and `VL_CACHE_MAX_MB` already belong to the
-Cranelift module cache (cli-design.md §"The user-module cache (host)"), so the compile cache
-takes its own:
+**Names.** The caches share one opt-out and one budget (cli-design.md §"The user-module cache
+(host)"): `VL_NO_CACHE` takes a scope (`compile`, `modules`, or `1` for both) and
+`VL_CACHE_MAX_MB` bounds the whole cache root. The compile cache's own:
 
 | variable | meaning |
 | --- | --- |
-| `VL_NO_COMPILE_CACHE=1` | no lookup and no store |
+| `VL_NO_CACHE=compile` | no lookup and no store |
 | `VL_COMPILE_CACHE_TRACE=1` | one stderr line per lookup |
-| `VL_COMPILE_CACHE_MAX_MB` | the prune target |
 | `VL_COMPILE_CACHE_VERIFY` | see §4.2 |
 
 `VL_CACHE_DIR` is shared, because both caches live under one root.
@@ -660,14 +659,14 @@ Each says what it compares.
      - A run under each bypass variable must neither hit nor store (`VL_COMPILE_CACHE_TRACE`
        reads `off`).
 4. **The compiler gates run with the compile cache off.**
-   - `gate.sh` and CI's compiler gates set `VL_NO_COMPILE_CACHE=1`. Otherwise a cache defect
+   - `gate.sh` and CI's compiler gates set `VL_NO_CACHE=compile`. Otherwise a cache defect
      could hide a compiler regression, and a compiler regression could be served from a cache.
      Only the cache's own test and the verify-mode agents exercise it.
    - The **Cranelift module cache is unchanged in the gates**: on, as it is today.
      - Its key is the SHA-256 of the exact wasm bytes plus the engine tag.
      - Every entry is an envelope checked before `Module::deserialize`.
      - So it cannot serve a module for bytes the compiler did not just produce.
-     - The `VL_NO_CACHE` it answers to keeps its meaning.
+     - `VL_NO_CACHE=modules` turns it off.
 
 **The guard against a new, unrecorded input.**
 - The transcript is complete only while every host-to-guest channel goes through the recording
@@ -695,8 +694,8 @@ whether that keying costs hits for nothing:
 - **On disk.**
   - Results live beside the existing `modules/` cache: `<cache dir>/compiles/`, same root,
     same 0700 ownership rule, same temp-file and rename writes.
-  - They are pruned by the same least-recently-used policy under their own soft budget,
-    `VL_COMPILE_CACHE_MAX_MB`, default 4096.
+  - They are pruned with every other cache under the root by one least-recently-used pass,
+    within the one soft budget `VL_CACHE_MAX_MB`, default 2048.
   - For scale: sunpa's unoptimized module is 1.77 MB (`27e3417`) and its manifest a few KB, so
     the default holds about 2,300 builds of that size.
 - **In memory (the watch mode).**
@@ -831,7 +830,7 @@ sunpa's unless stated, and anything not yet measured is marked as an estimate.
 | stage | what | effort | expected win | soundness gate | savings gate |
 | --- | --- | --- | --- | --- | --- |
 | **S0** | Phase marks: the guest reports parse, check, mono, emit and sections boundaries to `VL_PROFILE` (a fuel or clock stamp at each `emitProgram` pass-table step) | ½–1 | none directly; it turns §1's "≥ 80% emit" bound into a split, which decides S4 versus S6 | byte-identical output with marks on (marks are host-side reads) | it prints the split for sunpa and the self-compile |
-| **S1** | The whole-action file cache (§4.1–4.4, 4.7): host transcript, two-level key, results with replayed text, `VL_COMPILE_CACHE_VERIFY`, `VL_NO_COMPILE_CACHE`, `VL_COMPILE_CACHE_TRACE`, pruning; for `test`, `build`, `run`, `check` | 4–6 | an unchanged `vl test src/` goes from 25.7 s to under ~1 s (estimate); editing a small test file costs that file's compile; agents re-gating an unchanged tree skip repeated compiles: 3 in 4 during the trial week, when 1 hit in 4 is verified, and 19 in 20 after it | gates 1–4 of §4.2 | `VL_COMPILE_CACHE_TRACE` hit and miss counts on sunpa's edit loop, and on one agent day's harness compiles |
+| **S1** | The whole-action file cache (§4.1–4.4, 4.7): host transcript, two-level key, results with replayed text, `VL_COMPILE_CACHE_VERIFY`, `VL_NO_CACHE=compile`, `VL_COMPILE_CACHE_TRACE`, pruning; for `test`, `build`, `run`, `check` | 4–6 | an unchanged `vl test src/` goes from 25.7 s to under ~1 s (estimate); editing a small test file costs that file's compile; agents re-gating an unchanged tree skip repeated compiles: 3 in 4 during the trial week, when 1 hit in 4 is verified, and 19 in 20 after it | gates 1–4 of §4.2 | `VL_COMPILE_CACHE_TRACE` hit and miss counts on sunpa's edit loop, and on one agent day's harness compiles |
 | **S2** | The `-O` chain cache (A2 in §4.6) | 1 | up to 10.3 s of sunpa's 32.3 s `-O3` (`27e3417`) when the emitted bytes did not move | the same verify mode; the mutation matrix gains "one emitted byte" and "one `-O` flag" | the hit rate over a week of sunpa's `-O3` builds |
 | **S3** | `--watch` for `test`, `build`, `run` and `check` (§4.9), resident, polling, pool-backed | 3–5 | no per-action speed beyond S1; the loop becomes automatic, and unchanged files cost nothing | a watch session's report must equal a cold run's after each edit in a scripted edit sequence | wall time from save to report for the beast-edit case |
 | **S4** | Keep cutting compile cost on sunpa's shape (`C-compile-hotspots` and its successors) | ongoing | the only stage that speeds the compile whose input changed; headroom suggested by the 10× per-line gap | byte-identical output, which every perf PR already shows | fuel on a committed sunpa-shaped generator, beside `plumb-shape-cost.vl` |
@@ -842,16 +841,16 @@ sunpa's unless stated, and anything not yet measured is marked as an estimate.
 **S1 as built (lane CA; on by default outside CI since lane IC-8's A3).**
 `scripts/vl-host/src/compile_cache.rs`; `tests/vl/compile_cache_*.test.vl` holds gates 2 and 3
 and the unclassified-channel guard.
-- On unless `VL_COMPILE_CACHE=0`, `VL_NO_COMPILE_CACHE=1`, or `$CI` is set (not empty, `0` or
-  `false`) without `VL_COMPILE_CACHE=1` (Q2, answered A; coordinator ruling, 2026-12-03).
-  `VL_COMPILE_CACHE_TRACE`, `VL_COMPILE_CACHE_MAX_MB` and `VL_COMPILE_CACHE_VERIFY` (exit 71
+- On unless `VL_NO_CACHE` names `compile`, or `$CI` is set (not empty, `0` or `false`) without
+  `VL_COMPILE_CACHE=1` (Q2, answered A; coordinator ruling, 2026-12-03).
+  `VL_COMPILE_CACHE_TRACE` and `VL_COMPILE_CACHE_VERIFY` (exit 71
   on a mismatch) as above.
 - `VL_COMPILE_CACHE_TRACE=log` appends the trace to `<cache dir>/compile/trace.log` instead of
   stderr, and `scripts/compile-cache-stats.vl` counts it: the savings gate's "hit and miss counts
   on one agent day's harness compiles". `.claude/settings.json` sets it for agent sessions.
 - Gate 4: `gate.sh`, `native-fixpoint.vl`, `refresh-compiler.sh --prove-fixpoint` and every
-  workflow's `env:` set `VL_NO_COMPILE_CACHE=1`, and `nativeEnv` (`tests/support/tree.ts` and
-  its Node twin) does for every test spawn. The cache's own tests set it to `0`. The merge
+  workflow's `env:` set `VL_NO_CACHE=compile`, and `nativeEnv` (`tests/support/tree.ts` and
+  its Node twin) does for every test spawn. The cache's own tests set `VL_NO_CACHE=0`. The merge
   queue and PR CI therefore prove every compile cold; there is no CI cache.
   Entries live in `<cache dir>/compile/` (`<manifest key>.m`, `<result key>.r`), not
   `compiles/`. The host build id is `build.rs`'s `$VL_HOST_BUILD_ID`, printed by
@@ -914,7 +913,7 @@ well; the other three keep their saving.
   `verify sample:4@<day> selects result <key>` trace line before it names the day, so
   `VL_COMPILE_CACHE_VERIFY=sample:4@<day>` reproduces it.
 - **Reporting a mismatch:** file an inventory row (a clause-1 defect: a stale result) with
-  the mismatch message, the trace line and the command; and set `VL_NO_COMPILE_CACHE=1` in
+  the mismatch message, the trace line and the command; and set `VL_NO_CACHE=compile` in
   `.claude/settings.json`'s `env` until the fix merges, so no agent is served from the cache
   meanwhile.
 - On 2026-12-10, with no mismatch, the setting becomes `sample:20` (1 hit in 20, rotating
@@ -2463,7 +2462,7 @@ take(pt)      // today: r.vl's `pt` becomes { x: i64, y: i64 } in this graph onl
 **Q2. Should the compile cache be on by default, and where should it live?**
 
 ```sh
-vl test src/             # (A) cached by default; VL_NO_COMPILE_CACHE=1 or --no-cache opts out
+vl test src/             # (A) cached by default; VL_NO_CACHE=compile or --no-cache opts out
 vl test src/ --cache     # (B) opt-in per run
 ```
 
