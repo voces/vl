@@ -3,6 +3,7 @@
 // instance. Roots are the generic pass's closed calls; an instance's own closed calls enqueue.
 
 import { sparseSet } from "./sparse_table"
+import { testFault } from "./test_fault"
 import { elabCanonStr } from "./check_canon_key"
 import { keyDerivedEntries } from "./inst_arm_names"
 import {
@@ -5154,7 +5155,38 @@ function elabSetCallRows(
       elabArgRows(ix, m, mn, mt, from)
     }
     if from >= 0 && elabArmTakesSet(ix, m) { elabArmAt(ix, m, from, pts) }
+    else if from >= 0 && testFault("notag") != 0 && elabArmHandsSet(ix, m) {
+      elabMemberAtSet(ix, m, from, pts)
+    }
   }
+  return 0
+}
+
+// Demands under instance `from` member `m`'s instance where call `ix` hands an un-annotated
+// parameter a set of functions, at the set whatever its storage: the per-call record's walk.
+function elabMemberAtSet(ix: i32, m: i32, from: i32, pts: i32[]) {
+  const cn = nodeAt(ix)
+  const f = nodeAt(m)
+  if !(cn is Call) || !(f is FuncDecl) || cn.callArgs.length != pts.length { return 0 }
+  const pTys: i32[] = []
+  let i = 0
+  while i < pts.length {
+    const ax = parenPeelIx(cn.callArgs[i])
+    const q = if i < f.fnParams.length { nodeAt(f.fnParams[i]) } else { null }
+    const t = if ax >= 0 { nodeTyIxOf(ax) } else { -1 }
+    const w = if ax >= 0 { elabEmitNodeTy(ax, from) } else { -1 }
+    const st = if fnTagSetOfTy(t) >= 0 { t } else if fnTagSetOfTy(w) >= 0 { w } else { -1 }
+    pTys.push(if q is Param && q.parType < 0 && st >= 0 { st } else { widenLitTy(pts[i]) })
+    i = i + 1
+  }
+  if !tysClosed(pTys) { return 0 }
+  const none: string[] = []
+  const noTys: i32[] = []
+  const w = elabSiteOpen()
+  const k = elabDemandFrom(m, none, noTys, pTys, -1, from, ix)
+  elabSiteClose(w)
+  elabReachNote(from, k, ix)
+  elabValCallNote(from, ix, k)
   return 0
 }
 
@@ -11684,7 +11716,8 @@ function elabListMemberSigs() {
       continue
     }
     const s = fnTagSetOfTy(nodeTyIxOf(cf))
-    if s < 0 || fnTagSetIsTagged(s) || !fnSetHasCapturingLambda(s) { continue }
+    if s < 0 || !fnSetHasCapturingLambda(s) { continue }
+    if testFault("notag") == 0 && fnTagSetIsTagged(s) { continue }
     for m in fnTagMembers(s) {
       for ek in elabMemberEnclKeys(m) {
         const pTys = elabMemberCallSig(m, cn.callArgs, ek)
@@ -22537,6 +22570,8 @@ function eplRebuildLeaf(p: i32, t: i32, path: string[]): i32 {
     if ret >= 0 && !tySameSealed(ret, rt) { same = false }
     ret = if ret < 0 { rt } else { joinTys(ret, rt) }
   }
+  // A leaf carrying a set keeps the set's type; its closing waits for the decision.
+  if testFault("notag") != 0 && fnTagSetOfTy(t) >= 0 && fnTagMembers(fnTagSetOfTy(t)).length >= 2 { return t }
   // Members returning different types share one closure only through the tag's dispatch.
   if !same && !fnTagTyIsTagged(t) { return -1 }
   if ret < 0 || tyHasTyVar(ret) || tyHoldsHole(ret) { return -1 }

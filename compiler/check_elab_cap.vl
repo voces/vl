@@ -5425,7 +5425,6 @@ export function fnTagEtaAgain(): boolean {
 // signature names only its members' own variables, which no frame binds. A hole member's holes
 // are its caller's frame's.
 export function fnTagTyIsDeclaredSigs(t: i32): boolean {
-  if !fnTagTyIsTagged(t) { return false }
   const ms = fnTagMembers(fnTagSetOfTy(t))
   for m in ms {
     const mn = if m >= 0 && m < P.nodes.length { nodeAt(m) } else { null }
@@ -5435,7 +5434,8 @@ export function fnTagTyIsDeclaredSigs(t: i32): boolean {
       if !(pn is Param) || pn.parType < 0 { return false }
     }
   }
-  return ms.length > 0
+  // Under the mark a set's leaf keeps the set's type whatever its storage (r4-6.md, step 3a).
+  return ms.length > 0 && (testFault("notag") != 0 || fnTagTyIsTagged(t))
 }
 
 // The members of set `s`, ascending.
@@ -6049,8 +6049,9 @@ export function fnTagSetTy(s: i32): i32 {
 // is not tagged.
 export function fnTagCallArms(ix: i32): i32[] {
   const none: i32[] = []
-  if !fnTagSetIsTagged(fnTagCallSetOf(ix)) { return none }
-  return fnTagArmsRead(ix, fnTagArms[ix] ?? none)
+  // Under the mark the IR builds every arm, so none is read and no storage is asked.
+  if testFault("notag") != 0 || !fnTagSetIsTagged(fnTagCallSetOf(ix)) { return none }
+  return fnTagArms[ix] ?? none
 }
 
 // The calls that dispatch through a tagged set, in the order recorded: each boxes its members'
@@ -6070,17 +6071,17 @@ function fnTagArmsKey(ix: i32, s: i32): string {
 // The member calls built for call `ix` at tagged set `s`; [] for none, or when `s` is untagged.
 export function fnTagArmsAt(ix: i32, s: i32): i32[] {
   const none: i32[] = []
-  if s < 0 || !fnTagSetIsTagged(s) { return none }
-  if s == fnTagCallSetOf(ix) { return fnTagArmsRead(ix, fnTagArms[ix] ?? none) }
-  return fnTagArmsRead(ix, fnTagArmsBy[fnTagArmsKey(ix, s)] ?? none)
+  if s < 0 || testFault("notag") != 0 || !fnTagSetIsTagged(s) { return none }
+  if s == fnTagCallSetOf(ix) { return fnTagArms[ix] ?? none }
+  return fnTagArmsBy[fnTagArmsKey(ix, s)] ?? none
 }
 
 // The value arms built at site `ix` for set `s` at closed signature `sig`: [] for none, or when
 // `s` is untagged.
 export function fnTagValueArmsAt(ix: i32, s: i32, sig: i32): i32[] {
   const none: i32[] = []
-  if s < 0 || !fnTagSetIsTagged(s) { return none }
-  return fnTagArmsRead(ix, fnTagArmsBy[fnTagArmsKey(ix, s) + "#" + i32ToStr(sig)] ?? none)
+  if s < 0 || testFault("notag") != 0 || !fnTagSetIsTagged(s) { return none }
+  return fnTagArmsBy[fnTagArmsKey(ix, s) + "#" + i32ToStr(sig)] ?? none
 }
 
 // Whether this walk bound the member calls built for call `ix` at set `s` (`ftArmBind`); a kept
@@ -6182,16 +6183,6 @@ export function fnTagArmsAtSet(ix: i32, s: i32, arms: i32[]) {
     fnTagArmsBy[fnTagArmsKey(ix, s)] = arms
   }
   return 0
-}
-
-// The first call whose check-built arms were read under `notag`, or -1: there the IR builds every
-// arm (r4-6.md, the check's arms under the mark), so a read is an internal compiler error.
-export let fnTagNotagArm = -1
-
-// Arms `arms` read for call `ix`, noted where `notag` reads one.
-function fnTagArmsRead(ix: i32, arms: i32[]): i32[] {
-  if arms.length > 0 && fnTagNotagArm < 0 && testFault("notag") != 0 { fnTagNotagArm = ix }
-  return arms
 }
 
 // Records set `s` as tagged, with leaf `leaves[k]` naming member `ids[k]`.
@@ -6318,7 +6309,6 @@ export function fnTagUndecide() {
   fnTagged = Map()
   fnTagRepRead = Map()
   fnTagLateMove = -1
-  fnTagNotagArm = -1
   fnTagLeaf = Map()
   fnTagLeafSet = Map()
   return 0
@@ -6445,7 +6435,6 @@ export function elabCapReset() {
   fnTagRepRead = Map()
   fnTagLateMove = -1
   fnTagReadsNote(false)
-  fnTagNotagArm = -1
   fnTagHeldRep = Map()
   elabFactsReset()
   fnTagLeaf = Map()
