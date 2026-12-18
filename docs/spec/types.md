@@ -268,8 +268,8 @@ and wraps. At whichever width it computes, a radix tree is computed whole: no de
 folds, or is refused, on its own, so `(1 << 31) - 0x1` at `i32` is 2147483647, not a refused
 2147483648 less one. A radix literal that is only a shift's count makes no tree a radix tree, since
 a count chooses no width ([E6.1](expressions.md#e6-1)), so `1 << 0x1F` at `i32` is refused as
-`1 << 31` is; and a decimal leaf `i32` does not hold makes the tree `i64`-wide, as a wider pattern
-does, so `4294967296 + 0x0` at `i32` is refused. That door is one-way too:
+`1 << 31` is; and a decimal leaf `i32` does not hold makes the tree `i64`, as a wider pattern is,
+so an `i32` context refuses it whatever its value: `2147483648 - 0x1` at `i32` is refused. That door is one-way too:
 computing at 32 bits would change what `print(e)` and `print(p)` print, computing at 64 bits
 what `print(s)` and `print(v)` print, and folding a decimal part on its own would refuse `i` and `j`.
 
@@ -332,7 +332,7 @@ print((2147483647 + 1 + 0x0) as i32) // prints -2147483648
 
 ```vl
 const u: i32 = 1 << 0x1F // refused: constant 2147483648 overflows i32 — write 0x80000000 for its bit pattern
-const o: i32 = 4294967296 + 0x0 // refused: constant 4294967296 overflows i32
+const o: i32 = 2147483648 - 0x1 // refused: constant 2147483648 overflows i32 — write 0x80000000 for its bit pattern
 ```
 
 ```vl
@@ -361,7 +361,9 @@ const k: i32 = 3000000000 // refused: constant 3000000000 overflows i32 — writ
 > `i32`, `i64` or float member. A radix tree computes at a fixed width (32 or 64 bits) in a
 > pattern context, whole, as Java computes an `int` expression: the programmer who writes
 > `(1 << 31) - 0x1` has written bits that wrap, and checking its decimal part alone would refuse
-> them. A count's spelling chooses no width, so a radix count makes no pattern; in a value context it is a value, exact with integer division, as Go's untyped
+> them. A count's spelling chooses no width, so a radix count makes no pattern. A decimal leaf
+> states a value, and one `i32` cannot hold chooses the wider type, so it never wraps silently.
+> In a value context a radix tree is a value, exact with integer division, as Go's untyped
 > constants and Zig's `comptime_int` are, and refused where its use cannot hold it exactly, as
 > VL's decimal trees and single radix leaves are ([T2.2](#t2-2)); C# refuses an overflowing
 > constant rather than wrapping it. Wrapping at 2^64 would give a float context a pattern meaning
@@ -370,6 +372,11 @@ const k: i32 = 3000000000 // refused: constant 3000000000 overflows i32 — writ
 
 > Status: a negated radix literal wider than 32 bits at a union with both an `i32` and an `i64`
 > member is read as its value and refused (`-0xFFFFFFFFFFFFFFFF` there, D19942).
+
+> Status: a pattern-context radix tree over a decimal `const` checks the `const` against the
+> use's width first, so `const K = 2147483647 + 1; const x: i32 = K | 0x0` is refused where the
+> tree written in place wraps (D19986); and a radix count still changes what a float context
+> admits, `-3000000000 >>> 0xB` at `f64` folding where `-3000000000 >>> 11` is refused (D19989).
 
 > Status: a radix constant tree beside a float operand is
 > rounded where the float does not hold its value, rather than refused (D19907); and one holding
