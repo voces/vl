@@ -1009,17 +1009,15 @@ const m = Map<u8, i32>() // refused: `u8` is a storage type, not a value type
 > each call ([functions.md §T9.1](functions.md#t9-1)). A float nested in a composite key is
 > compared canonical but stored as the key first inserted spelled it (D19977).
 
-> Why (coordinator ruling, 2026-12-18, with the owner's leave): a key is anything `==` compares,
-> and the key relation is `==` with one chosen change, reflexivity at float leaves, as JS's
-> SameValueZero gives a `Map`. IEEE `==` would break `m.get(k)` after `m.set(k, v)` for a NaN
-> key, and silently: a set used to drop duplicates keeps growing, a memo cache never hits, a
-> grouping makes one group per NaN, and Go's runtime calls such entries "mostly useless".
-> Splitting `-0` from `0`, as Java's `equals` does, is worse for numeric and JSON keys, since
-> JSON numbers are `f64`. The cost equals IEEE's, whose hash must fold `-0` anyway, and one
-> structural walk serves `==` and the key relation with the leaf compare as its parameter.
-> Canonicalising on insertion keeps a map's keys independent of insertion order. The choice is
-> one-way: the second example prints `2` then `1`, which an IEEE rule would change. A key mutated
-> after insertion is lost rather than re-hashed, as in Java.
+> Why: the key relation is `==` with one chosen change, reflexivity at float leaves, as JS's
+> SameValueZero gives a `Map`: IEEE `==` would silently lose a NaN key after `m.set(k, v)` (a
+> set used to drop duplicates keeps growing, a memo cache never hits), and splitting `-0` from
+> `0`, as Java's `equals` does, is worse for numeric and JSON keys. Hash and compare cost what
+> IEEE's would, since the hash folds `-0` either way, and a new composite key holding a float
+> leaf is copied canonical on insertion, so `keys()` does not depend on insertion order while
+> other key types pay nothing. The choice is one-way, since an IEEE rule would change the second
+> example's `2` then `1`, and a key mutated after insertion is lost rather than re-hashed, as in
+> Java.
 
 <a id="t7-4"></a>**T7.4** `.length` is an `i32`: a list's element count, a map's entry count, and a set's
 member count. Writing an existing key or adding an existing member does not change it.
