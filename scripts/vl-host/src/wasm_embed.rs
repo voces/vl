@@ -671,7 +671,7 @@ fn is_seed(bytes: &[u8], sha: &[u8; 32]) -> bool {
         if s.sha.is_none() {
             s.sha = match &s.source {
                 crate::CompilerSource::Path(p) => std::fs::read(p).ok().map(|b| crate::sha256(&b)),
-                crate::CompilerSource::Embedded(b) => Some(crate::sha256(b)),
+                crate::CompilerSource::Embedded(b) => Some(b.sha256()),
             };
         }
         if s.sha.as_ref() == Some(sha) {
