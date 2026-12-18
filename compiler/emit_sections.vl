@@ -166,6 +166,8 @@ import {
   irAsFailFnCode,
   irAtomReadersRewrite,
   irEqRepFnCode,
+  irKeyHelpFnCode,
+  irKeyHelpFuncType,
   irEqRepFuncType,
   irF64RemFnCode,
   irInitFailFnCode,
@@ -197,7 +199,7 @@ import {
   irViewLenFnCode,
   irViewSyncFnCode,
 } from "./ir_helper"
-import { eqRepRowOfKind, eqRepRowsReset, eqRowRepFn } from "./ir_eq"
+import { eqRepRowOfKind, eqRepRowsReset, eqRowRepFn, keyHelpRowOfKind } from "./ir_eq"
 import { irRefInstall } from "./ir_build_ref"
 import { canonShowCanon, canonShowWritten } from "./check_canon_raw"
 import {
@@ -480,6 +482,7 @@ import {
   TSK_I64_LIST,
   TSK_MAP,
   TSK_MAP_F64,
+  TSK_MAP_VAL,
   TSK_MAP_I32,
   TSK_MAP_I64,
   TSK_MV_MAP,
@@ -732,6 +735,11 @@ import {
   mAllocType,
   mNextType,
   mStructF64Idx,
+  mStructValIdx,
+  mValKeyElem,
+  mapValTy,
+  mValKeyBack,
+  mapValKeyListFn,
   mStructI32Idx,
   mStructI64Idx,
   mStructIdx,
@@ -1083,7 +1091,8 @@ import {
 } from "./listutil"
 import { ulebWidth } from "./wasm_names"
 import { memoCompileReset, memoPassAdvance } from "./memo"
-import { MAP_KEY_F64, MAP_KEY_I64, MAP_KEY_STR } from "./check_ty_rep"
+import { MAP_KEY_STR, MAP_KEY_VAL, mapValKeyTyOf } from "./check_ty_rep"
+import { listFitElemKind } from "./emit_plan_list"
 import { daTopAssignedAt } from "./check_definite"
 import {
   instCloneKindDiff,
@@ -2583,9 +2592,8 @@ function mapCompactTysOf(sh: i32): MapCompactTys {
   }
   const t: MapCompactTys = {
     mapTy: mapTy,
-    keyStr: keyK == MAP_KEY_STR,
-    keyI64: keyK == MAP_KEY_I64,
-    keyF64: keyK == MAP_KEY_F64,
+    keyKind: keyK,
+    keyNull: if keyK == MAP_KEY_STR { sTy() } else if keyK >= MAP_KEY_VAL && mapValTy(keyK - MAP_KEY_VAL) >= 0 { mValKeyElem[keyK - MAP_KEY_VAL] } else { -1 },
     keysBack: keysBack,
     valsBack: valsBack,
     valNull: valNull,
@@ -3394,6 +3402,7 @@ function tailHelpFnCode(out: u8[], kind: i32): i32 {
   if kind == HELP_MAP_PROBE_I64 { return irMapProbeI64FnCode(out) }
   if kind == HELP_MAP_PROBE_F64 { return irMapProbeF64FnCode(out) }
   if kind == HELP_STR_INDEX_OF { return irStrIndexOfFnCode(out) }
+  if keyHelpRowOfKind(kind) >= 0 { return irKeyHelpFnCode(out, keyHelpRowOfKind(kind)) }
   if eqRepRowOfKind(kind) >= 0 {
     return irEqRepFnCode(out, eqRepRowOfKind(kind))
   }
@@ -3453,6 +3462,7 @@ function tailHelpName(kind: i32): string {
   if kind == HELP_MAP_PROBE_I64 { return "__map_probe_i64__" }
   if kind == HELP_MAP_PROBE_F64 { return "__map_probe_f64__" }
   if kind == HELP_STR_INDEX_OF { return "__str_index_of__" }
+  if keyHelpRowOfKind(kind) >= 0 { return "__key_help_" + i32ToStr(keyHelpRowOfKind(kind)) + "__" }
   if eqRepRowOfKind(kind) >= 0 {
     return "__eq_rep_" + i32ToStr(eqRepRowOfKind(kind)) + "__"
   }
@@ -5480,6 +5490,7 @@ export function emitProgram(rootIx: i32) {
   recordHeapFn = recordRowHeap
   recordHeapAllFn = recordHeapAll
   eqRowRepFn = rowRep
+  mapValKeyListFn = mapValKeyLists
   const d0 = T.diags.length
   const rc = emitProgramRun(rootIx)
   while T.diags.length > d0 { T.diags.pop() }
@@ -5490,6 +5501,26 @@ export function emitProgram(rootIx: i32) {
   }
   if rc >= 0 && rowFieldAsksCheck() < 0 { return -1 }
   return unclaimedFlush(rc)
+}
+
+// `listFitElemKind` of value key code `code`'s key type, -1 for a key with no list.
+function mapValKeyLists(code: i32, out: i32[]): i32 {
+  const k = mapValKeyTyOf(code)
+  if k < 0 { return -1 }
+  const kind = listFitElemKind(k, out)
+  if kind == null { return -1 }
+  out.push(
+    match kind {
+      "reflist" => rlElemHeap[out[0]]
+      "strlist" => sTy()
+      "i64list" => -2
+      "f64list" => -3
+      "f32list" => -4
+      "list" | "u8list" => -1
+      "v128list" => -5
+    },
+  )
+  return 0
 }
 
 // `tyEmitEpoch` at the per-program reset, where the window from `elabPrepare` (or an unprepared
@@ -6617,6 +6648,11 @@ function tsMapF64() {
   return tsMapStructBody(fa64TypeIdx, aTy())
 }
 
+function tsMapVal(i: i32) {
+  tsEntryAt(mStructValIdx[i], "value-keyed map")
+  return tsMapStructBody(mValKeyBack[i], aTy())
+}
+
 // The scalar list families, each an array then its wrapper, in the type-index allocation
 // order: f64 (Slice 4), i64, f32, then u8.
 function tsF64Array() { return tsArray(fa64TypeIdx, "f64 array", 124) }
@@ -6774,6 +6810,7 @@ function tsEmitEntry(kind: i32, slot: i32) {
   if kind == TSK_MAP_I32 { return tsMapI32() }
   if kind == TSK_MAP_I64 { return tsMapI64() }
   if kind == TSK_MAP_F64 { return tsMapF64() }
+  if kind == TSK_MAP_VAL { return tsMapVal(slot) }
   if kind == TSK_F64_ARRAY { return tsF64Array() }
   if kind == TSK_F64_LIST { return tsF64List() }
   if kind == TSK_I64_ARRAY { return tsI64Array() }
@@ -7087,6 +7124,7 @@ function tailHelpFuncType(kind: i32) {
   if kind == HELP_MAP_PROBE_I64 { return helpFuncType("ajkia", "i") }
   if kind == HELP_MAP_PROBE_F64 { return helpFuncType("afdia", "i") }
   if kind == HELP_STR_INDEX_OF { return helpFuncType("ss", "i") }
+  if keyHelpRowOfKind(kind) >= 0 { return irKeyHelpFuncType(keyHelpRowOfKind(kind)) }
   if eqRepRowOfKind(kind) >= 0 { return irEqRepFuncType(eqRepRowOfKind(kind)) }
   if kind >= HELP_BOX_ARM { return fbBoxNewFuncType(uBoxIdx) }
   if kind >= HELP_MAP_GET { return mapGetFuncType(kind - HELP_MAP_GET) }

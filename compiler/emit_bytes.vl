@@ -13,6 +13,7 @@ import {
   MAP_KEY_I32,
   MAP_KEY_I64,
   MAP_KEY_STR,
+  MAP_KEY_VAL,
 } from "./check_ty_rep"
 import { mapFixedShapeKeyKind } from "./map_shapes"
 import {
@@ -160,6 +161,10 @@ import {
   mNextType,
   maFoldScratchBase,
   mapF64Ty,
+  mapValTy,
+  mValKeyBack,
+  mValKeyWrap,
+  mValKeyElem,
   mapI32Ty,
   mapI64Ty,
   mapScratchBase,
@@ -1932,6 +1937,7 @@ export function mapStructTyOfKey(k: i32): i32 {
   if k == MAP_KEY_I64 { return mapI64Ty() }
   if k == MAP_KEY_F64 { return mapF64Ty() }
   if k == MAP_KEY_STR { return mapTy() }
+  if k >= MAP_KEY_VAL && mapValTy(k - MAP_KEY_VAL) >= 0 { return mapValTy(k - MAP_KEY_VAL) }
   return emitFail("emitProgram: a map key kind has no map struct")
 }
 
@@ -1941,7 +1947,30 @@ export function mapKeysWrapTyOfKey(k: i32): i32 {
   if k == MAP_KEY_I64 { return il64Ty() }
   if k == MAP_KEY_F64 { return fl64Ty() }
   if k == MAP_KEY_STR { return mkListTy() }
+  if k >= MAP_KEY_VAL && mapValTy(k - MAP_KEY_VAL) >= 0 { return mValKeyWrap[k - MAP_KEY_VAL] }
   return emitFail("emitProgram: a map key kind has no keys list")
+}
+
+// The valtype of value key index `i`'s key list element (`mValKeyElem`).
+export function fbValKeyElemValtype(i: i32) {
+  mapValTy(i)
+  const e = mValKeyElem[i]
+  if e >= 0 { return fbRefNullValtype(e) }
+  if e == -2 { return fbValtype("i64", -1) }
+  if e == -3 { return fbValtype("f64", -1) }
+  if e == -4 { return fbValtype("f32", -1) }
+  return fbValtype("i32", -1)
+}
+
+// One local of value key index `i`'s key list element (`mValKeyElem`).
+function fbValKeyElemRun(i: i32) {
+  mapValTy(i)
+  const e = mValKeyElem[i]
+  if e >= 0 { return fbRefNullRun(e) }
+  if e == -2 { return fbI64Run() }
+  if e == -3 { return fbF64Run() }
+  if e == -4 { return fbF32Run() }
+  return fbI32Run()
 }
 
 // The keys-list backing array of key kind `k`'s map structs, minted on first ask.
@@ -1950,6 +1979,7 @@ export function mapKeysBackTyOfKey(k: i32): i32 {
   if k == MAP_KEY_I64 { return ia64Ty() }
   if k == MAP_KEY_F64 { return fa64Ty() }
   if k == MAP_KEY_STR { return mkArrTy() }
+  if k >= MAP_KEY_VAL && mapValTy(k - MAP_KEY_VAL) >= 0 { return mValKeyBack[k - MAP_KEY_VAL] }
   return emitFail("emitProgram: a map key kind has no keys array")
 }
 
@@ -3049,6 +3079,14 @@ export function fbLazyListSlotRun(lix: i32) {
     if k == 0 { fbF64Run() }
     else if k == 4 { fbRefRun(mapF64Ty()) }
     else { fbRefRun(fa64Ty()) }
+  } else if liBack[lix] == 61 {
+    // A value-keyed map frame (`mapValKeyLocal`), keyed `8 * index + slot`, laid out as
+    // `mapI32KeyLocal`'s: the key at its list's element, three key backings, the map.
+    const i = liSlots[lix] / 8
+    const k = liSlots[lix] % 8
+    if k == 0 { fbValKeyElemRun(i) }
+    else if k == 4 { fbRefRun(mapValTy(i)) }
+    else { fbRefRun(mValKeyBack[i]) }
   } else if liBack[lix] == 40 {
     // The `.map`/`.filter` callback closure (`mfCallbackLocal`).
     fbRefRun(cloStructIdx)

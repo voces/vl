@@ -6,7 +6,8 @@ import { SparseTable, sparseGet, sparseNew, sparseSet } from "./sparse_table"
 import { fnPosHeaderOf, instInlFnIx, instInlFnPos } from "./inst_src"
 import { memoGenAdvance, memoGenNew, memoKeyNew, memoMoved } from "./memo"
 import { declOrigOf, identDeclOf } from "./symbols"
-import { MAP_INT_KEY_KINDS } from "./map_shapes"
+import { mapIntKeyKinds } from "./map_shapes"
+import { MAP_KEY_VAL } from "./check_ty_rep"
 import { fnTagHeldRepOf } from "./check_elab_cap"
 import {
   PrimName,
@@ -1269,6 +1270,17 @@ export let mStructI64Idx = -1
 // The f64-keyed twin (`{[f64]: V}`): `keys` is the f64 list over `fa64TypeIdx`, tagged as the
 // i64 key over its canonical bits.
 export let mStructF64Idx = -1
+// The value-keyed twins, one per value key code `MAP_KEY_VAL + i` at index `i`: `keys` is the
+// key type's own list (`mValKeyBack`/`mValKeyWrap`), tagged by the key's `$hash`; -1 until minted.
+export let mStructValIdx: i32[] = []
+export let mValKeyBack: i32[] = []
+export let mValKeyWrap: i32[] = []
+// Each value key list's element: its heap for a reference, else -1 i32, -2 i64, -3 f64, -4 f32.
+export let mValKeyElem: i32[] = []
+// Pushes the ref-list row, backing, wrapper and element (`mValKeyElem`'s code) of value key code
+// `code`'s key list onto `out` (`listFitElemKind`), or answers -1; installed by `emitProgram`.
+export let mapValKeyListFn: (code: i32, out: i32[]) => i32 = mapValKeyListNone
+function mapValKeyListNone(code: i32, out: i32[]): i32 { return -1 }
 // Ref-valued map table (per-(key,value) parameterization): a `{[string]: V}` whose V is
 // a reference cannot ride the monomorphic i32 `vals` list, so each distinct ref value
 // type interns its own 7-field map struct. Slot `-1` is mono i32-valued, `-2` a Set, `-3`
@@ -2610,6 +2622,28 @@ export function mapF64Ty(): i32 {
   return mStructF64Idx
 }
 
+// The struct of value key code `MAP_KEY_VAL + i`, minting it after its key list and the types
+// its other fields name on first ask; -1 for a key with no list.
+export function mapValTy(i: i32): i32 {
+  while mStructValIdx.length <= i {
+    mStructValIdx.push(-1)
+    mValKeyBack.push(-1)
+    mValKeyWrap.push(-1)
+    mValKeyElem.push(-1)
+  }
+  if mStructValIdx[i] < 0 {
+    const out: i32[] = []
+    if mapValKeyListFn(MAP_KEY_VAL + i, out) < 0 || out.length < 4 || out[3] < -4 { return -1 }
+    mValKeyBack[i] = out[1]
+    mValKeyWrap[i] = out[2]
+    mValKeyElem[i] = out[3]
+    lTy()
+    if gMapDeletes { ia64Ty() }
+    mStructValIdx[i] = mAllocType(TSK_MAP_VAL, i)
+  }
+  return mStructValIdx[i]
+}
+
 // The f32 list's backing array type, minting the backing and wrapper pair on first ask.
 export function fa32Ty(): i32 {
   if fa32TypeIdx < 0 {
@@ -2700,10 +2734,10 @@ export function mTwinCodeBase(): i32 {
 // The integer-keyed mono maps' codes, one per integer key kind, right after the map twins'; none
 // until a union holds one (`mIntMonoArmUsed`).
 export function mIntMonoCodeCount(): i32 {
-  return if mIntMonoArmUsed { MAP_INT_KEY_KINDS } else { 0 }
+  return if mIntMonoArmUsed { mapIntKeyKinds() } else { 0 }
 }
 
-// The code of the integer-keyed mono map of key kind `k` (1 for `i32`, up to `MAP_INT_KEY_KINDS`).
+// The code of the integer-keyed mono map of key kind `k` (1 for `i32`, up to `mapIntKeyKinds()`).
 export function mIntMonoCode(k: i32): i32 {
   return mTwinCodeBase() + mTwinExtra + k - 1
 }
@@ -2824,6 +2858,7 @@ export const TSK_V128_LIST = 31
 export const TSK_NV_VIEW = 32  // slot = nested view pair
 export const TSK_MAP_F64 = 33
 export const TSK_CLO_BUNDLE = 34
+export const TSK_MAP_VAL = 35  // slot = value key index
 // Every FuncDecl type-parameter name in the program (`<T, U>` declarations),
 // gathered by `collectA`'s pre-pass and consulted by `gaeArgIsTyParam`.
 export let genTyParamNames: string[] = []

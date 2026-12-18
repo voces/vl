@@ -55,6 +55,7 @@ import {
 } from "./emit_state"
 import { eqListKindOfListRep } from "./emit_list_rep"
 import { nonNullTy, tyPackedElem } from "./tyquery"
+import { MAP_KEY_VAL, mapValKeyTyOf } from "./check_ty_rep"
 import { catBackIdxOf, catWrapIdxOf } from "./emit_bytes"
 import {
   TY_F32,
@@ -76,16 +77,36 @@ import { tyRefArrElemOf } from "./emit_map_value_slots"
 const EQ_REP_BASE = 1310720
 
 // The interned (left, right) rep pairs compared out of line, one row each in the order a compare
-// first asked, and each row's function index (`helpEqRepFn`).
+// first asked, and each row's function index (`helpEqRepFn`). A key-mode row (`gEqRepKey`)
+// compares float leaves as SameValueZero (T7.3), for a map key.
 export let gEqRepL: i32[] = []
 export let gEqRepR: i32[] = []
+export let gEqRepKey: boolean[] = []
 let gEqRepFn: i32[] = []
+
+// A map key helper's tail row, `KEY_HELP_BASE + <row>`, above every `$eq` row, by op over its
+// argument: a key rep's hash (`KEY_OP_HASH`) or key-mode compare (`KEY_OP_SAME`), a number kind's
+// hash (`KEY_OP_HASH_NUM`) or SameValueZero (`KEY_OP_FEQ`), a value key index's probe or resize.
+const KEY_HELP_BASE = 1441792
+export const KEY_OP_HASH = 0
+export const KEY_OP_PROBE = 1
+export const KEY_OP_RESIZE = 2
+export const KEY_OP_FEQ = 3
+export const KEY_OP_SAME = 4
+export const KEY_OP_HASH_NUM = 5
+export let gKeyHelpOp: i32[] = []
+export let gKeyHelpArg: i32[] = []
+let gKeyHelpFn: i32[] = []
 
 // Forgets the rep pair rows, with the tail rows they index into.
 export function eqRepRowsReset() {
   gEqRepL = []
   gEqRepR = []
+  gEqRepKey = []
   gEqRepFn = []
+  gKeyHelpOp = []
+  gKeyHelpArg = []
+  gKeyHelpFn = []
   eqPlanMemo = Map()
   eqPlanSeenHits = 0
   return 0
@@ -94,16 +115,59 @@ export function eqRepRowsReset() {
 // The function index of `$eq` for rep pair (`l`, `r`), minted on first ask and reserved before
 // its body is written, so a pair reached again while it is written calls itself.
 export function helpEqRepFn(l: i32, r: i32): i32 {
+  return helpEqRepFnAt(l, r, false)
+}
+
+// `helpEqRepFn` in key mode (`gEqRepKey`) when `key`.
+export function helpEqRepFnAt(l: i32, r: i32, key: boolean): i32 {
   let k = 0
   while k < gEqRepFn.length {
-    if gEqRepL[k] == l && gEqRepR[k] == r { return gEqRepFn[k] }
+    if gEqRepL[k] == l && gEqRepR[k] == r && gEqRepKey[k] == key {
+      return gEqRepFn[k]
+    }
     k = k + 1
   }
   gEqRepL.push(l)
   gEqRepR.push(r)
+  gEqRepKey.push(key)
   const fi = tailHelpPush(EQ_REP_BASE + gEqRepFn.length)
   gEqRepFn.push(fi)
   return fi
+}
+
+// The function index of map key helper `op` (`KEY_OP_*`) over `arg`, minted on first ask.
+export function helpKeyFn(op: i32, arg: i32): i32 {
+  let k = 0
+  while k < gKeyHelpFn.length {
+    if gKeyHelpOp[k] == op && gKeyHelpArg[k] == arg { return gKeyHelpFn[k] }
+    k = k + 1
+  }
+  gKeyHelpOp.push(op)
+  gKeyHelpArg.push(arg)
+  const fi = tailHelpPush(KEY_HELP_BASE + gKeyHelpFn.length)
+  gKeyHelpFn.push(fi)
+  return fi
+}
+
+// The function index of the hash of value key index `i`'s keys.
+export function helpKeyValHashFn(i: i32): i32 {
+  const e = mapValKeyElemRep(MAP_KEY_VAL + i)
+  const k = eqRepNumKind(e)
+  if k >= 0 && k != 6 { return helpKeyFn(KEY_OP_HASH_NUM, if k == 1 || k == 2 { 0 } else { k }) }
+  return helpKeyFn(KEY_OP_HASH, e)
+}
+
+// The map key helper row of tail helper kind `kind`, or -1.
+export function keyHelpRowOfKind(kind: i32): i32 {
+  return if kind >= KEY_HELP_BASE { kind - KEY_HELP_BASE } else { -1 }
+}
+
+// The rep a key of value key code `code` is stored at: its key type's list element; -1 for a
+// scalar code or a key type with no list rep.
+export function mapValKeyElemRep(code: i32): i32 {
+  const k = mapValKeyTyOf(code)
+  if k < 0 { return -1 }
+  return eqRepElem(eqRepList(repNodeOfTy(mkArrayTy(k))))
 }
 
 // The function index of the atom-string `$eq`: an atom id beside a string, the atom first.
@@ -118,7 +182,7 @@ export function eqAtomStrPair(l: i32, r: i32): boolean {
 
 // The rep pair row of tail helper kind `kind`, or -1 for a kind of another helper.
 export function eqRepRowOfKind(kind: i32): i32 {
-  return if kind >= EQ_REP_BASE { kind - EQ_REP_BASE } else { -1 }
+  return if kind >= EQ_REP_BASE && kind < KEY_HELP_BASE { kind - EQ_REP_BASE } else { -1 }
 }
 
 // The list rep `r` is, or the list a niche-nullable `r` holds; -1 for any other rep.
