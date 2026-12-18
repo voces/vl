@@ -358,8 +358,8 @@ print(k) // refused: `k` is used before it is assigned
 const k: i32 = 4
 ```
 
-A `const` with no annotation initialised by a constant ([expressions.md §E9.1](expressions.md#e9-1))
-is the exception: every read of it is that value ([S2.4](#s2-4)), so it may be read above its
+A top-level `const` with no annotation initialised by a constant
+([expressions.md §E9.1](expressions.md#e9-1)) is the exception: every read of it is that value ([S2.4](#s2-4)), so it may be read above its
 declaration.
 
 ```vl
@@ -374,6 +374,12 @@ const a = b - 1
 const b = 2 * 3
 ```
 
+> Why: such a `const` has no run-time initialisation, so no order can observe it. An annotated
+> `const` is one value of its annotation rather than a literal typed at each read ([E9.1](expressions.md#e9-1)), so it is
+> initialised where it stands; unlike Go's and Rust's typed constants, it is not order-free. A
+> local `const` keeps source order, as Go's does. The door is one-way: reversing it would refuse
+> the examples above that print.
+
 <a id="s3-2"></a>**S3.2** A function may read or write a top-level binding declared below it. Top-level code
 may run the function only where the binding is already initialised.
 - A **run point** is where top-level code can start a function body: a call that resolves to a
@@ -387,8 +393,14 @@ may run the function only where the binding is already initialised.
 - Every call written counts, whether or not it runs; no condition is evaluated, a literal `false`
   included.
 - A `let` with no initialiser is initialised only where top-level code assigns it; an assignment
-  inside a function does not count. A `const` [S3.1](#s3-1) lets be read above its declaration is
+  inside a function does not count, though it is not refused either: assigning a `let` that has no
+  value yet cannot observe one. A store into part of a binding, such as a field or an element,
+  reads the binding first. A `const` [S3.1](#s3-1) lets be read above its declaration is
   initialised from the start.
+- A function value whose only escape is into its own binding's initialiser, as a field, element
+  or tuple part of that literal at any depth and not passed to a call or stored elsewhere, can
+  run only through that binding, so the binding counts as initialised at that run point; every
+  other binding it reaches is graded there as usual.
 - A run point that can reach a call of an `extern` function, directly or through any function it
   calls, also runs every entry-module export, since the host may call one back.
 - Inside a function body, the rule applies the same way to a binding of that body that a local
@@ -428,6 +440,12 @@ function fill() { n = 5 }
 function rd(): i32 { return n }
 fill()
 print(rd()) // refused: `n` may be read before it is assigned
+```
+
+```vl
+function f(): i32 { return x.n * 2 }
+const x = { n: 3, g: f }
+print(x.g()) // prints 6: `f` escapes only into `x`, so it runs only once `x` is initialised
 ```
 
 ```vl

@@ -6505,6 +6505,8 @@ type IoMoves = {
   said: {[i32]: boolean},
   // Whether the export being graded is one the host may call back from the site.
   back: boolean,
+  // The binding whose initializer literal the graded function value escapes into, or -1.
+  own: i32,
 }
 
 // Refuses each run point that can reach a binding not yet assigned there (statements.md S3.2):
@@ -6525,6 +6527,7 @@ function checkInitOrder(root: i32) {
     busy: Map(),
     said: Map(),
     back: false,
+    own: -1,
   }
   mv.plans[root] = top
   const exports: i32[] = []
@@ -6554,7 +6557,9 @@ function checkInitOrder(root: i32) {
     const fn = ioRunTarget(ioSiteDecl(ioSite[i], ioDecl[i]))
     if ioGraded(mv, i, fn) {
       const j = if ioStmt[i] < 0 { -1 } else { top.at[ioStmt[i]] ?? -1 }
+      mv.own = ioOwnBinding(i)
       ioGrade(mv, fn, ioSite[i], j, ioLive[i])
+      mv.own = -1
     }
     if ioStmt[i] >= 0 && ioSitePlaced(mv, i) {
       const j = top.at[ioStmt[i]] ?? -1
@@ -6827,6 +6832,43 @@ function ioNameOf(d: i32): string {
   return ""
 }
 
+// Whether `d` is a `let` with no initialiser, outside an extern.
+function ioNoInit(d: i32): boolean {
+  const ld = nodeAt(d)
+  if ld is LetDecl { return ld.letInit < 0 && externGlobalLinkOfNode(d) < 0 }
+  return false
+}
+
+// The top-level binding whose initializer literal holds run point `i` only as a field, element or
+// tuple part, nested to any depth: the function runs only through that binding (S3.2); else -1.
+function ioOwnBinding(i: i32): i32 {
+  if ioStmt[i] < 0 { return -1 }
+  const st = nodeAt(ioStmt[i])
+  if !(st is LetDecl) || st.letInit < 0 || st.letInit == ioSite[i] { return -1 }
+  if ioInLiteral(st.letInit, ioSite[i]) { return ioStmt[i] }
+  return -1
+}
+
+// Whether `site` is `ix` or a part of the record, list or tuple literal `ix`.
+function ioInLiteral(ix: i32, site: i32): boolean {
+  if ix == site { return true }
+  if ix < 0 { return false }
+  const n = nodeAt(ix)
+  if n is Paren { return ioInLiteral(n.parInner, site) }
+  if n is ArrayLit {
+    for e in n.arrElems {
+      if ioInLiteral(e, site) { return true }
+    }
+  }
+  if n is ObjLit {
+    for f in n.objFields {
+      const fi = nodeAt(f)
+      if fi is FieldInit && ioInLiteral(fi.fiValue, site) { return true }
+    }
+  }
+  return false
+}
+
 // The last source token of node `ix`; -1 for a node no token carries.
 function ioTokOf(ix: i32): i32 {
   if ix < 0 || ix >= nodeToks.length { return -1 }
@@ -6882,7 +6924,9 @@ function ioGrade(mv: IoMoves, fn: i32, site: i32, j: i32, live: i32[]) {
   }
   // A binding the run both reads and writes is reported as the write, which nothing rescues.
   for d in esRows.touchRd[r].keys() {
-    if !esRows.touchWr[r].has(d) { ioGradeOne(mv, d, false, fn, site, j, live) }
+    if !esRows.touchWr[r].has(d) || ioNoInit(d) {
+      ioGradeOne(mv, d, false, fn, site, j, live)
+    }
   }
   for d in esRows.touchWr[r].keys() {
     ioGradeOne(mv, d, true, fn, site, j, live)
@@ -6900,11 +6944,11 @@ function ioGradeOne(
   live: i32[],
 ) {
   const k = mv.top.at[d] ?? -1
-  if (mv.said[d] ?? false) || (j < 0) != (k < 0) { return 0 }
+  if (mv.said[d] ?? false) || (j < 0) != (k < 0) || d == mv.own { return 0 }
   const ld = nodeAt(d)
   if !(ld is LetDecl) { return 0 }
   const noInit = ld.letInit < 0 && externGlobalLinkOfNode(d) < 0
-  // A write to a `let` with no initialiser is its assignment; nothing runs ahead of it.
+  // Assigning a `let` with no initialiser is its assignment; a store into it is also a read.
   if write && noInit { return 0 }
   // A run point in a body (`j` -1) grades the bindings of the body it sits in, by source order;
   // one inside a local function runs when that function does.

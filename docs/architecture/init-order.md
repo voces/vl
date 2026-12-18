@@ -49,7 +49,7 @@ run-time guard deciding by spelling what the checker resolved.
   move is the refusal. Inside a function body the same plan moves a local declaration that a
   local function reads (S9.1) above the body statement holding the run point. A `const` folded to
   a constant (E9.1) is in no read set: S3.1 lets it be read above its declaration.
-- **Readers:** `compiler/check_init_order.vl:initMovesApply` puts each planned statement list
+- **Readers:** `compiler/emit_sections.vl:initMovesApply` puts each planned statement list
   in run order when emission starts, so the start order (`compiler/emit_state.vl:startStmtOrd`,
   `compiler/emit_state.vl:globalStmtOrd`), written by `compiler/emit_collect.vl:collectFns`, and
   every body's lowering read it, before `compiler/emit_mono.vl:monoFlowKeepIndex` inserts into it and before
