@@ -257,7 +257,7 @@ to a function-typed binding is legal, and calling THROUGH that binding takes a l
 **Why:** this is exactly how defaults already behave, and the mechanism is already built.
 `checkCallOnFuncTy` reads defaults from `calleeDeclParams` — the AST — and its own comment says
 *"a call through a function value has no declaration to read defaults from and keeps its
-exact-arity gate."* A rest marker lives on the `Param` node beside `parOpt` and `parDefault`, and
+exact-arity gate."* A rest marker lives on the `Param` node beside `parDefault`, and
 `TyFunc` (`{ fnParamTypes, fnRet }`) carries no parameter names, defaults or arity metadata at
 all. Making a rest part of the type would have been the first thing in that struct that is not a
 type.
@@ -296,8 +296,7 @@ view: `readonly` in, mutable out, and the conversion is a copy rather than a cla
 
 ### 4.5 `vl fmt`
 
-`...` prints where it was written, from the surface markers: `parRest` on `Param` (beside
-`parOpt`, which has the same job) and the `Spread` node's own arm in `expr()`. Because the call
+`...` prints where it was written, from the surface markers: `parRest` on `Param` and the `Spread` node's own arm in `expr()`. Because the call
 and array printers both route their items through `expr()`, one arm serves both positions.
 
 ---
