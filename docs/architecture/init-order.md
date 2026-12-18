@@ -67,15 +67,16 @@ run-time guard deciding by spelling what the checker resolved.
    `touchWr` of `compiler/check_effect_rows.vl`, filled by the effect walk with the edges above;
    `VL_TOUCH_SET=1` dumps them. The row for a top-level lambda literal comes with
    step 2, which walks the top level.
-2. **The check (partial).** The emitter's guard stays until step 4. Run points are still found by
-   node kind (`ioNoteTop`, `ioNoteMember`, `ioNoteNode`) beside the one site table, so an optional
-   call (`m?.show()`), a user `[]=` store, and a method-syntax call of a local function in a body
-   are not graded, and a lambda's call of a local function joins no touch set. Each still traps on
-   the guard; the step closes when the run points come from
-   the effect walk's call edges. A top-level run point grades the locals of its own statement's
-   blocks by source order, as a body's run point grades its body's.
+2. **The check (built).** The check records a run point at each name, and at each site that may
+   call through a member or an operator (`ioMayCall`: a `.` or `?.` read or method call, a user
+   index read or `[]=` store, a user binary operator); the grade resolves such a site's callee
+   with `compiler/check_escape_parts.vl:esSiteCallee`, the resolver the effect walk charges the
+   same site's call edge with, so a run point and its edge name one function. A called name
+   resolves to the declaration the binder gave it, so a lambda's call of an enclosing body's local
+   function is an edge. A top-level run point grades the locals of its own statement's blocks by
+   source order, as a body's run point grades its body's.
 3. **The move plan (built).** A program's bytes change only when a move fires.
-4. Once step 2 is whole, delete `initGuardScan`'s emission half and `igSettle`,
+4. Delete `initGuardScan`'s emission half and `igSettle`,
    `__init_fail__`, the progress cell and per-binding bit (`gInitBitIdx`), and `cboxUnsetRead`'s
    trap.
 
