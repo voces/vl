@@ -40,6 +40,7 @@ import {
   LoopVar,
   MatchExpr,
   Member,
+  NegIs,
   NullLit,
   NumLit,
   ObjLit,
@@ -2584,7 +2585,7 @@ function renderAssign(_ix: i32, node: BinExpr, indent: i32, column: i32) {
     + expr(node.binRight, indent, column + dispWidth(left) + 3)
 }
 
-// A construct the parser kept as written: `a op= b`, `++a` or `a++`.
+// A construct the parser kept as written: `a op= b`, `++a`, `a++`, a template or `x !is T`.
 function synRender(ix: i32, indent: i32, column: i32) {
   const s = synAt(ix)
   if s is CompoundAssign {
@@ -2597,6 +2598,9 @@ function synRender(ix: i32, indent: i32, column: i32) {
   }
   if s is PreIncr { return s.preOp + expr(s.preTarget, indent, column + 2) }
   if s is PostIncr { return expr(s.postTarget, indent, column) + s.postOp }
+  if s is NegIs {
+    return expr(s.niObj, indent, column) + " !is " + recoverIsType(s.niIs)
+  }
   // A template reprints its own source bytes, as a string literal does: the bytes between the
   // delimiters are data, and a multiline template's newlines and indentation are content.
   if s is TemplateLit { return sliceNode(ix) }
@@ -2606,19 +2610,6 @@ function synRender(ix: i32, indent: i32, column: i32) {
 function unary(_ix: i32, node: Unary, indent: i32, column: i32) {
   // Postfix `x!`, the non-null assertion: tight against its operand.
   if node.unOp == "p!" { return expr(node.unArg, indent, column) + "!" }
-  // Negated type guard `x !is T`: the parser desugars it to `!(x is T)` as a
-  // `Unary("!", IsExpr)` and flags the `IsExpr` (`isNeg`); reprint the surface
-  // `!is` form (a genuine prefix `!` over a plain guard keeps `isNeg == 0`).
-  if node.unOp == "!" && node.unArg >= 0 {
-    const g = nodeAt(node.unArg)
-    if g is IsExpr {
-      if g.isNeg == 1 {
-        return expr(g.isObj, indent, column)
-          + " !is "
-          + recoverIsType(node.unArg)
-      }
-    }
-  }
   // A source parenthesis is a `Paren` node and prints itself; the printer adds none, since the
   // operand it parsed binds as written (`!x is T` is `!` over the guard).
   const operand = expr(node.unArg, indent, column)
@@ -2645,12 +2636,7 @@ function asExpr(_ix: i32, node: AsExpr, indent: i32, column: i32) {
   const o = nodeAt(node.asObj)
   let bare = false
   if o is Unary {
-    // `x !is T` is a `!` over a negated guard; its surface form takes the parentheses.
     bare = true
-    if o.unArg >= 0 {
-      const g = nodeAt(o.unArg)
-      if g is IsExpr { bare = g.isNeg == 0 }
-    }
   } else if o is ErrExpr {
     const syn = synAt(node.asObj)
     bare = syn is PreIncr || syn is PostIncr

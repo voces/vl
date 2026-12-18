@@ -239,8 +239,8 @@ export type UnionDecl = {
   pos: i32,
   udNew: i32,
 } // type N = A | B
-// `isNeg` is 1 for a surface `x !is T` (desugared to `!(x is T)`); the printer reads it, and the
-// wrapping `Unary "!"` carries the negation. `isFit` is -1, or the content check the checker
+// `isNeg` is 1 for a surface `x !is T` (lowered to `!(x is T)`, `NegIs`); the wrapping
+// `Unary "!"` carries the negation. `isFit` is -1, or the content check the checker
 // minted for a map tested against a narrower map (D2701): a value block whose first statement
 // binds `isObj`, so it is the node's one child.
 export type IsExpr = {
@@ -277,7 +277,9 @@ export type TemplateLit = {
   tplArgs: i32[],
   pos: i32,
 }
-export type Syn = CompoundAssign | PreIncr | PostIncr | TemplateLit
+// `x !is T`: `niIs` is the slot its guard fills, `niTy` the check type's name.
+export type NegIs = { niObj: i32, niIs: i32, niTy: string, pos: i32 }
+export type Syn = CompoundAssign | PreIncr | PostIncr | TemplateLit | NegIs
 
 // The unified node type. Declared after its members, since a union alias cannot
 // forward-reference. Discriminated with `is`.
@@ -664,6 +666,9 @@ export function synReserveOf(s: Syn): i32 {
     TemplateLit => {
       return s.tplOps.length - 2
     }
+    NegIs => {
+      return 0
+    }
   }
 }
 
@@ -734,6 +739,8 @@ function synKids(n: ErrExpr): i32[] {
     for a in s.tplArgs {
       if a >= 0 { out.push(a) }
     }
+  } else if s is NegIs {
+    out.push(s.niObj)
   }
   return out
 }
@@ -4339,18 +4346,13 @@ export function mkIsExpr(obj: i32, variant: string, pos: i32) {
   return addNode(n)
 }
 
-// A negated type guard `x !is T`, desugared to `!(x is T)` (a `Unary "!"` over
-// this node) for typecheck/emit's narrowing, but flagged `isNeg` so the printer
-// reprints the surface `!is` instead of `!(… is …)`.
+// The guard of a negated type test `x !is T`, under a `Unary "!"`, flagged `isNeg`.
+export function isNegRecord(obj: i32, variant: string, pos: i32): Node {
+  return { isObj: obj, isVariant: variant, pos: pos, isNeg: 1, isFit: -1 }
+}
+
 export function mkIsExprNeg(obj: i32, variant: string, pos: i32) {
-  const n: Node = {
-    isObj: obj,
-    isVariant: variant,
-    pos: pos,
-    isNeg: 1,
-    isFit: -1,
-  }
-  return addNode(n)
+  return addNode(isNegRecord(obj, variant, pos))
 }
 
 // `x as T` — an explicit numeric cast (B2). `ty` is the target type name string.
