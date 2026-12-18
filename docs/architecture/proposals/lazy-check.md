@@ -183,8 +183,9 @@ never released keeps its callee pruned, and reading a pruned body is a loud inte
 ## The live view
 
 **Status:** partial, S1 built (coordinator ruling, 2026-12-17: one demand registry for per-body work).
-Until S2, `liveNodeNext` has three callers outside `lazyPass` (`elabRun`, `anyLitUnionUsed`,
-`fvaMakerCallRows`), and `elabRun` still sizes `elabGenTy` over the whole arena.
+Until S2, `liveNodeNext` is called directly by every elaboration pass that scans the arena
+(`emit_elab.vl`, `elab_reads.vl`, `elab_stub.vl`), by `anyLitUnionUsed` and by `fvaMakerCallRows`,
+and `elabRun` still sizes `elabGenTy` over the whole arena.
 
 **Family.** A pass that walks the arena, or every statement, costs every loaded line whether or
 not anything demands it. `import { PI } from "std:math"` costs 80.2M fuel to check against 1.8M
@@ -213,8 +214,8 @@ that body.
   (the place-signature pins, `fnTagDecide`, the A20 return walk, whose `defaultInferredRet` settles
   types) joins only once it keeps nothing across a re-check.
 
-**Steps.** S1: the passes after the last re-check (`elabRun`, `anyLitUnionUsed`, the
-function-value maker rows) walk the live view; the lint is unchanged. S2: `lazyPass`, the
+**Steps.** S1: the passes after the last re-check (every elaboration scan, `anyLitUnionUsed`,
+the function-value maker rows) walk the live view; the lint is unchanged. S2: `lazyPass`, the
 per-body passes, and the lint refusing the live iterator outside it. S3: each step reports the `PI` probe, a `std:io` batch and
 the L2 self-compile fuel; the capability probes do not move.
 
