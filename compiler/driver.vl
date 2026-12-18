@@ -1570,6 +1570,7 @@ function checkSrcOnce(): i32 {
   wiSrvRc = 0
   // Module mode (H3) — see compileSrc; `check` runs the same pipeline minus emit.
   if modKeys.length > 0 {
+    modIndexClosureFirst()
     if wiServe() { return wiSrvRc }
     const rc = modCompileHome(0)
     if rc != SK_RERUN { return rc }
@@ -4909,6 +4910,7 @@ function modHomeHeld(): boolean {
 
 // `modCompile`, again with the home modules merged when the first answer asks for them.
 function modCompileHome(emit: i32): i32 {
+  modIndexClosureFirst()
   modHomeForce = false
   const rc = modCompile(emit)
   if rc != HOME_RERUN { return rc }
@@ -5796,6 +5798,80 @@ function modBuiltinImportNote(name: string): string {
 function modKeyIsClosure(key: string): boolean {
   return modKeyIsStd(key) || key == INTR_KEY
 }
+// Renumbers the module table: the entry stays 0, the closure's modules take 1.. ordered by key,
+// and every other module follows in load order, so a closure fact's module index is fixed by
+// the closure's key (mod-check.md, step 2). Runs once the graph is loaded; a second call is a no-op.
+function modIndexClosureFirst() {
+  const n = modKeys.length
+  if n < 3 { return 0 }
+  const order: i32[] = [0]
+  let m = 1
+  while m < n {
+    if modKeyIsClosure(modKeys[m]) {
+      order.push(m)
+      let j = order.length - 1
+      while j > 1 && strLess(modKeys[order[j]], modKeys[order[j - 1]]) {
+        const t = order[j]
+        order[j] = order[j - 1]
+        order[j - 1] = t
+        j = j - 1
+      }
+    }
+    m = m + 1
+  }
+  m = 1
+  while m < n {
+    if !modKeyIsClosure(modKeys[m]) { order.push(m) }
+    m = m + 1
+  }
+  const newIx: i32[] = []
+  let same = true
+  m = 0
+  while m < n {
+    newIx.push(0)
+    if order[m] != m { same = false }
+    m = m + 1
+  }
+  if same { return 0 }
+  const keys: string[] = []
+  const srcs: string[] = []
+  const found: i32[] = []
+  modKeyIx = Map()
+  m = 0
+  while m < n {
+    const o = order[m]
+    newIx[o] = m
+    keys.push(modKeys[o])
+    srcs.push(modSrcs[o])
+    found.push(modFound[o])
+    if modKeyIx[modKeys[o]] == null { modKeyIx[modKeys[o]] = m }
+    m = m + 1
+  }
+  modKeys = keys
+  modSrcs = srcs
+  modFound = found
+  let r = 0
+  while r < impMod.length {
+    impMod[r] = newIx[impMod[r]]
+    r = r + 1
+  }
+  r = 0
+  while r < expMod.length {
+    expMod[r] = newIx[expMod[r]]
+    r = r + 1
+  }
+  r = 0
+  while r < reExpMod.length {
+    reExpMod[r] = newIx[reExpMod[r]]
+    r = r + 1
+  }
+  expOwnBy = Map()
+  expReRowsBy = Map()
+  expOwnRead = 0
+  expReRead = 0
+  return 0
+}
+
 // Moves every closure module ahead of the rest, keeping each side's order: a closure module
 // imports only closure modules, so the order stays dependency-first, and the closure's parse
 // ids precede the rest's (mod-check.md, step 2).
