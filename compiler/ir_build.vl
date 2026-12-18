@@ -6,6 +6,7 @@ import { oiOf, ovOf } from "./ir"
 import { arrElemIsNulBoolAt, arrElemIsNullUnitAt } from "./emit_lit_atoms"
 import { listElemIsBool } from "./emit_closure_sites"
 import { exprListRep, mfResultKindOf } from "./emit_classify"
+import { valKeyWalkCode } from "./map_shapes"
 import { retStorageMismatch } from "./ret_storage"
 import { fnrepEarlyCensus } from "./fnrep_early"
 import { tagSetAtPos } from "./tag_set_at"
@@ -140,6 +141,7 @@ import {
   repIsBoxShaped,
   scalarTagOfKind,
 } from "./emit_rep"
+import { MAP_KEY_VAL, mapValKeyTyOf } from "./check_ty_rep"
 import {
   mapShapeOfTyPeeled,
   unionClosureArmTyOfTy,
@@ -890,6 +892,7 @@ import {
 } from "./wasmEmit"
 import {
   fnInPinnedInstance,
+  forInWalksMapValues,
   mapReadScalarBoxKindIn,
   mapRecvScalarBoxKindIn,
   mapTyScalarBoxKind,
@@ -916,6 +919,7 @@ import {
   RRecord,
   RUnsup,
   askRecordHeapNone,
+  mapShapeKeyKind,
   nodeMapKeyTyOf,
   repClosureOfReps,
   repDescRet,
@@ -18744,6 +18748,11 @@ function mapWideTyOf(ka: string): i32 {
 // rep by the hook's arm, an atom key of a string-keyed map as its member text, else as itself.
 function mapKeyAt(b: i32[], recvIx: i32, keyIx: i32, wide: i32): Opnd {
   if wide >= 0 { return deliver(b, keyIx, repNodeOfTy(wide), wide) }
+  // A value key is delivered at its key type, the rep its probe, hash and keys list read.
+  const vk = mapShapeKeyKind(irMapRecvShapeOf(recvIx, ibFnIx, ibFnPos))
+  if vk >= MAP_KEY_VAL && mapValKeyTyOf(vk) >= 0 {
+    return deliver(b, keyIx, repNodeOfTy(mapValKeyTyOf(vk)), mapValKeyTyOf(vk))
+  }
   if exprPrePathWhy(keyIx, ibFnIx) == "pre-path atom hook" {
     const kt = nodeMapKeyTyOf(unwrapParen(recvIx))
     const r = if kt >= 0 { repNodeOfTy(kt) } else { -1 }
@@ -23102,7 +23111,10 @@ function forInStmtAt(
   const mvr = if vals && hv < 0 && (held || repNodeAt(er) is RClosure) { mapWalkValRep(if g >= 0 { irGlobalRepOf(ib, g) } else { lr }) } else { -1 }
   if mvr >= 0 && (held || repNodeAt(mvr) is RClosure) { er = mvr }
   const keyRep = if mr >= 0 && !vals { er } else { -1 }
-  if keyRep >= 0 && !mapKeyRep(keyRep) { return skip("for in map element rep") }
+  const keyCode = if keyRep >= 0 { valKeyWalkCode(mr, forInWalksMapValues(n.fiIter, ibFnIx)) } else { -1 }
+  if keyRep >= 0 && !mapKeyRep(keyRep, keyCode) {
+    return skip("for in map element rep")
+  }
   if mr >= 0 && vals && er != repNodeOfTy(TY_I32) && repPrim(er) != "str" {
     const mrep = if g >= 0 { irGlobalRepOf(ib, g) } else { irBOpRep(l) }
     if er != mapWalkValRep(mrep) { return skip("for in map element rep") }
@@ -23156,6 +23168,7 @@ function forInStmtAt(
       xfMapNonNull: mr >= 0 && globalReadRecovers(sidOfNode(mr), mr, ibFnIx),
       xfVals: vals,
       xfKeyRep: keyRep,
+      xfKeyCode: keyCode,
       xfLu: false,
     },
     -1,
@@ -23220,6 +23233,7 @@ function forInListUnion(b: i32[], n: ForIn, ix: i32) {
       xfMapNonNull: false,
       xfVals: false,
       xfKeyRep: -1,
+      xfKeyCode: -1,
       xfLu: true,
     },
     -1,

@@ -169,6 +169,8 @@ import {
   irEqRepFuncType,
   irF64RemFnCode,
   irInitFailFnCode,
+  irKeyHelpFnCode,
+  irKeyHelpFuncType,
   irListCopyFnCode,
   irListGrowFnCode,
   irMapCompactFnCode,
@@ -196,8 +198,16 @@ import {
   irViewGetFnCode,
   irViewLenFnCode,
   irViewSyncFnCode,
+  mapValKeyListOf,
 } from "./ir_helper"
-import { eqRepRowOfKind, eqRepRowsReset, eqRowRepFn } from "./ir_eq"
+import {
+  eqRepRowOfKind,
+  eqRepRowsReset,
+  eqRowRepFn,
+  keyHelpFnName,
+  keyRowOf,
+  valKeyCodesCheck,
+} from "./ir_eq"
 import { irRefInstall } from "./ir_build_ref"
 import { canonShowCanon, canonShowWritten } from "./check_canon_raw"
 import {
@@ -482,6 +492,7 @@ import {
   TSK_MAP_F64,
   TSK_MAP_I32,
   TSK_MAP_I64,
+  TSK_MAP_VAL,
   TSK_MV_MAP,
   TSK_NV_VIEW,
   TSK_REF_BACK,
@@ -824,6 +835,14 @@ import {
   wStray,
 } from "./emit_state"
 import {
+  mValKeyBackOf,
+  mapValKeyListFn,
+  mapValTy,
+  valKeyCodesFreeze,
+  valKeyEmitReset,
+  valKeyRefHeap,
+} from "./ir_val_key"
+import {
   LazyRows,
   emitFail,
   emitFailAt,
@@ -1083,7 +1102,6 @@ import {
 } from "./listutil"
 import { ulebWidth } from "./wasm_names"
 import { memoCompileReset, memoPassAdvance } from "./memo"
-import { MAP_KEY_F64, MAP_KEY_I64, MAP_KEY_STR } from "./check_ty_rep"
 import { daTopAssignedAt } from "./check_definite"
 import {
   instCloneKindDiff,
@@ -2583,9 +2601,8 @@ function mapCompactTysOf(sh: i32): MapCompactTys {
   }
   const t: MapCompactTys = {
     mapTy: mapTy,
-    keyStr: keyK == MAP_KEY_STR,
-    keyI64: keyK == MAP_KEY_I64,
-    keyF64: keyK == MAP_KEY_F64,
+    keyKind: keyK,
+    keyNull: valKeyRefHeap(keyK),
     keysBack: keysBack,
     valsBack: valsBack,
     valNull: valNull,
@@ -3394,6 +3411,7 @@ function tailHelpFnCode(out: u8[], kind: i32): i32 {
   if kind == HELP_MAP_PROBE_I64 { return irMapProbeI64FnCode(out) }
   if kind == HELP_MAP_PROBE_F64 { return irMapProbeF64FnCode(out) }
   if kind == HELP_STR_INDEX_OF { return irStrIndexOfFnCode(out) }
+  if keyRowOf(kind) >= 0 { return irKeyHelpFnCode(out, keyRowOf(kind)) }
   if eqRepRowOfKind(kind) >= 0 {
     return irEqRepFnCode(out, eqRepRowOfKind(kind))
   }
@@ -3453,6 +3471,7 @@ function tailHelpName(kind: i32): string {
   if kind == HELP_MAP_PROBE_I64 { return "__map_probe_i64__" }
   if kind == HELP_MAP_PROBE_F64 { return "__map_probe_f64__" }
   if kind == HELP_STR_INDEX_OF { return "__str_index_of__" }
+  if keyRowOf(kind) >= 0 { return keyHelpFnName(keyRowOf(kind)) }
   if eqRepRowOfKind(kind) >= 0 {
     return "__eq_rep_" + i32ToStr(eqRepRowOfKind(kind)) + "__"
   }
@@ -5112,6 +5131,7 @@ function emitProgramReset(rootIx: i32) {
   ifTailSummaryReset()
   elabCallOwnersReset()
   emitEpochAt = sealEpoch()
+  valKeyEmitReset()
   rlMvTablesReset()
   localRegistryReset()
   wasmEmitStateReset()
@@ -5481,6 +5501,7 @@ export function emitProgram(rootIx: i32) {
   recordHeapFn = recordRowHeap
   recordHeapAllFn = recordHeapAll
   eqRowRepFn = rowRep
+  mapValKeyListFn = mapValKeyListOf
   const d0 = T.diags.length
   const rc = emitProgramRun(rootIx)
   while T.diags.length > d0 { T.diags.pop() }
@@ -5489,6 +5510,7 @@ export function emitProgram(rootIx: i32) {
       "internal: an emit-phase write changed a type an emit memo may hold",
     )
   }
+  if rc >= 0 && valKeyCodesCheck() < 0 { return -1 }
   if rc >= 0 && rowFieldAsksCheck() < 0 { return -1 }
   return unclaimedFlush(rc)
 }
@@ -5637,6 +5659,7 @@ function emitProgramRun(rootIx: i32) {
       emitRootIx = liveIx
       reachFirstRootReplaced(liveIx)
     }
+    valKeyCodesFreeze()
     if runEmitPasses(stmts, liveIx) < 0 { return -1 }
     identAuditRun(stmts, fnStmts)
     // The last row has run, so nothing rewrites the arena from here on and a whole-program
@@ -6596,27 +6619,11 @@ function tsStrListWrap() {
   return tsListWrapBody(mkArrTy())
 }
 
-// The string-keyed map struct, the open-addressing rep documented at `mStructIdx`.
-function tsMap() {
-  tsEntryAt(mStructIdx, "map")
-  return tsMapStructBody(mkArrTy(), aTy())
-}
-
-function tsMapI32() {
-  tsEntryAt(mStructI32Idx, "i32-keyed map")
-  return tsMapStructBody(aTy(), aTy())
-}
-
-// The i64-keyed twin, the same struct over the i64 list wrapper, minted right after it.
-function tsMapI64() {
-  tsEntryAt(mStructI64Idx, "i64-keyed map")
-  return tsMapStructBody(ia64TypeIdx, aTy())
-}
-
-// The f64-keyed twin, over the f64 list wrapper.
-function tsMapF64() {
-  tsEntryAt(mStructF64Idx, "f64-keyed map")
-  return tsMapStructBody(fa64TypeIdx, aTy())
+// A map struct at type index `idx` (the open-addressing rep documented at `mStructIdx`), whose
+// keys live in backing `keysBack`.
+function tsMapKeyed(idx: i32, keysBack: i32) {
+  tsEntryAt(idx, "map")
+  return tsMapStructBody(keysBack, aTy())
 }
 
 // The scalar list families, each an array then its wrapper, in the type-index allocation
@@ -6772,10 +6779,13 @@ function tsEmitEntry(kind: i32, slot: i32) {
   if kind == TSK_REF_WRAP { return tsRefWrap(slot) }
   if kind == TSK_STRLIST_BACK { return tsStrListBack() }
   if kind == TSK_STRLIST_WRAP { return tsStrListWrap() }
-  if kind == TSK_MAP { return tsMap() }
-  if kind == TSK_MAP_I32 { return tsMapI32() }
-  if kind == TSK_MAP_I64 { return tsMapI64() }
-  if kind == TSK_MAP_F64 { return tsMapF64() }
+  if kind == TSK_MAP { return tsMapKeyed(mStructIdx, mkArrTy()) }
+  if kind == TSK_MAP_I32 { return tsMapKeyed(mStructI32Idx, aTy()) }
+  if kind == TSK_MAP_I64 { return tsMapKeyed(mStructI64Idx, ia64TypeIdx) }
+  if kind == TSK_MAP_F64 { return tsMapKeyed(mStructF64Idx, fa64TypeIdx) }
+  if kind == TSK_MAP_VAL {
+    return tsMapKeyed(mapValTy(slot), mValKeyBackOf(slot))
+  }
   if kind == TSK_F64_ARRAY { return tsF64Array() }
   if kind == TSK_F64_LIST { return tsF64List() }
   if kind == TSK_I64_ARRAY { return tsI64Array() }
@@ -7089,6 +7099,7 @@ function tailHelpFuncType(kind: i32) {
   if kind == HELP_MAP_PROBE_I64 { return helpFuncType("ajkia", "i") }
   if kind == HELP_MAP_PROBE_F64 { return helpFuncType("afdia", "i") }
   if kind == HELP_STR_INDEX_OF { return helpFuncType("ss", "i") }
+  if keyRowOf(kind) >= 0 { return irKeyHelpFuncType(keyRowOf(kind)) }
   if eqRepRowOfKind(kind) >= 0 { return irEqRepFuncType(eqRepRowOfKind(kind)) }
   if kind >= HELP_BOX_ARM { return fbBoxNewFuncType(uBoxIdx) }
   if kind >= HELP_MAP_GET { return mapGetFuncType(kind - HELP_MAP_GET) }
