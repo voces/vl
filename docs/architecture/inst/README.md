@@ -45,6 +45,17 @@ and gaps). A lowering that replaces the name
 node moves the key with it, and a called one (`(f<A>)(x)`) is the call `f<A>(x)`
 (`compiler/lower.vl:parenNamesCollapse`).
 
+## Why per-type copies
+
+A generic function's code at an instance is its template lowered under the instance key; no body
+takes a runtime type table. The table model (one shared body per generic, its type-dependent steps
+read from a table the caller passes) closes no row family this page leaves open, adds a second
+lowering beside this one, and its shared boxed body measured 2 to 13 times slower than the copy on
+three kernels, so every hot generic would be specialised anyway. Inference is the same in both,
+because [T9.1](../../spec/functions.md#t9-1) and [T9.7](../../spec/functions.md#t9-7) put the instance's decisions in the key. Equal-body sharing (one emitted body
+for instances whose lowering reads equal answers) is a key merge built on this page's substitution,
+not a memo, and waits until that lands.
+
 ## How it works
 
 A generic function (declared `<T>`, or un-annotated, whose holes are solved per call) is compiled
