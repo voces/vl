@@ -1911,6 +1911,43 @@ export function tyFieldTyOf(ty: i32, name: string): i32 {
   return -1
 }
 
+// The function members of union `t` taken as a set (T3.1): a member that is itself a union
+// contributes its own, at any depth; [] where `t` is no union. Read here, not flattened at
+// construction: an alias's members fill late through placeholders, so a flatten there would
+// depend on fill order.
+export function unionFnMembers(t: i32): i32[] {
+  if t < 0 || t >= T.tys.length { return [] }
+  const u = tyAt(t)
+  return if u is TyUnion { unionFnMembersOf(u) } else { [] }
+}
+
+// `unionFnMembers` of union row `u`.
+export function unionFnMembersOf(u: TyUnion): i32[] {
+  const out: i32[] = []
+  unionFnMembersInto(u, out, [])
+  return out
+}
+
+// A nested union already walked is a cycle through an alias and adds nothing.
+function unionFnMembersInto(u: TyUnion, out: i32[], walked: i32[]) {
+  for m in u.uMembers {
+    const mt = if m >= 0 && m < T.tys.length { tyAt(m) } else { null }
+    if mt is TyFunc {
+      let seen = false
+      for o in out {
+        if tySame(o, m) { seen = true }
+      }
+      if !seen { out.push(m) }
+    } else if mt is TyUnion {
+      if !i32ListHas(walked, m) {
+        walked.push(m)
+        unionFnMembersInto(mt, out, walked)
+      }
+    }
+  }
+  return 0
+}
+
 export function objFieldType(o: TyObj, name: string) {
   const i = objFieldIndexOf(o, name)
   return if i < 0 { -1 } else { o.objFieldTypes[i] }
@@ -3698,8 +3735,8 @@ function keySupports(ty: i32): boolean {
   return t is TyVar || t is TyErr || mapKeyRepTy(ty) >= 0
 }
 
-// The one home of which hash a `Map`/`Set` key takes: `string`, `i32`, `i64`, or `f64` over its
-// canonical bits (SameValueZero). Answers the arena type the keys hash as, or -1 for a key the
+// The one home of which hash a `Map`/`Set` key takes: `string`, `i32` (a `boolean` too), `i64`,
+// or `f64` over its canonical bits (SameValueZero). Answers the arena type the keys hash as, or -1 for a key the
 // rep cannot hold. The test is the LOWERING, so a newtype hashes as its base and a literal union
 // as the i32 it reps as (D1748).
 export function mapKeyRepTy(k: i32) {
@@ -3707,6 +3744,7 @@ export function mapKeyRepTy(k: i32) {
   if tyIsPrimNamed(k, "string") { return TY_STR }
   if tyIsPrimNamed(k, "i64") { return TY_I64 }
   if tyIsPrimNamed(k, "f64") { return TY_F64 }
+  if tyIsPrimNamed(k, "boolean") { return TY_I32 }
   if tyLitUnionHashesI32(k) { return TY_I32 }
   // A lone string literal is stored as its one-member set, which hashes as that set does (D16367).
   if k >= 0 && k < T.tys.length {

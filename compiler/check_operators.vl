@@ -36,8 +36,7 @@ import {
 import { arrDefRowServed, noteVacuousIs } from "./check_hole_links"
 import {
   contentFitBuild,
-  contentFitDecides,
-  instContentFitMsg,
+  isFitDecides,
   litSetSplitBuild,
   luDecl,
   luTs,
@@ -152,6 +151,7 @@ import {
   elabTyClosed,
   fnLetReadTyOf,
   fnTagSetOfTy,
+  instFitPendNote,
   isTestedTyRecord,
   ownTextChecked,
 } from "./check_elab_cap"
@@ -435,7 +435,6 @@ import {
 } from "./check_node_rules"
 import {
   binLitShape,
-  binShiftOp,
   f32AdoptingOperand,
   litTreeAdoptDst,
   litTreeAdoptPeer,
@@ -468,6 +467,7 @@ import { cexLexeme, cexOk } from "./const_exact"
 import {
   binFloatOperandPair,
   binIntOnlyOp,
+  binShiftOp,
   cexFitsAt,
   cexLitPeel,
   cexRoundFirst,
@@ -4612,11 +4612,27 @@ function isStoreWiderArm(op: i32, cur: i32): boolean {
   return false
 }
 
+// The type operand `op`'s storage holds where it is a variable a write or an earlier test narrowed,
+// else -1.
+function isOperandStoreTy(op: i32): i32 {
+  const ox = unwrapParen(op)
+  const on = if ox >= 0 { nodeAt(ox) } else { null }
+  const st = if on is Ident { identStoreTyOf(ox, on.identName) } else { -1 }
+  return if st >= 0 { st } else { operandDeclaredTy(op) }
+}
+
 // The builder chain: the check `x is chk` over `isObj`, typed `objTy`, mints to read the values it
 // holds (N2.2), unchecked, for the caller to bank on test `ix`; -1 where its types decide it. The
 // kind split is the template's: an instance's re-check mints no split.
 function isFitMint(isObj: i32, ix: i32, objTy: i32, chkTy: i32, pos: i32): i32 {
-  const mf = contentFitBuild(isObj, ix, objTy, chkTy, pos)
+  const mf = contentFitBuild(
+    isObj,
+    ix,
+    objTy,
+    chkTy,
+    isOperandStoreTy(isObj),
+    pos,
+  )
   if mf >= 0 { return mf }
   const ms = if elabCapLive() { -1 } else { litSetSplitBuild(isObj, ix, objTy, chkTy, pos) }
   if ms >= 0 { return ms }
@@ -4946,17 +4962,18 @@ function checkIsExprAt(n: IsExpr, ix: i32) {
     return TY_BOOL
   }
   objTy = wideTy
-  // At an instance, a test its types there leave to the contents has no content check to read
-  // them: refused rather than answered by the types (N2.2). A representation twin is refused below.
+  // At an instance, a test its types there leave to the contents reads them through the check the
+  // chain mints at the key (inst, "A test the contents decide at the key"). A representation twin
+  // is refused below.
   if (
     elabCapLive()
     && n.isFit < 0
     && chkTy >= 0
     && objTy >= 0
-    && contentFitDecides(objTy, chkTy)
+    && isFitDecides(objTy, chkTy)
     && mapTwinTestMsg([objTy], chkTy, "`is`") == ""
   ) {
-    tErr(instContentFitMsg(objTy, chkTy), ix)
+    instFitPendNote(ix, objTy, chkTy)
   }
   // A map tested against a narrower map is decided by its contents at runtime (D2701).
   if chkTy >= 0 && objTy >= 0 && !inferQuiet && n.isFit < 0 {

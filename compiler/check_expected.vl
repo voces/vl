@@ -17,6 +17,7 @@ import {
   FuncDecl,
   Ident,
   IfStmt,
+  Index,
   MatchExpr,
   Node,
   ObjLit,
@@ -41,17 +42,18 @@ import {
   unionObjArmForLit,
 } from "./tyquery"
 import {
-  T,
   TyArray,
   TyFunc,
   TyNullable,
   TyObj,
   TyUnion,
+  mkArrayTy,
   objFieldType,
   tyAt,
   tyElemOf,
   tyIsHole,
   tySame,
+  unionFnMembersOf,
 } from "./check_types"
 import { joinLeavesOf } from "./check_unconsumed"
 import { fnDeclIx } from "./check_write_scan"
@@ -265,6 +267,12 @@ export function seedExpected(exprIx: i32, expectedTy: i32) {
     }
   } else if en is Call {
     setCallDstTy(u, expectedTy)
+  } else if en is Index {
+    // A function read off a list reads that list delivered at a list of its type; a guessed
+    // destination (a parameter naming a type variable) decides nothing.
+    if et is TyFunc && cbSeedGuessing == 0 {
+      did = seedExpected(en.idxArr, mkArrayTy(expectedTy))
+    }
   } else if en is BinExpr {
     // A `??` banks its destination as a valued `if` does, on itself and on every join its
     // default reaches.
@@ -288,7 +296,7 @@ export function seedExpected(exprIx: i32, expectedTy: i32) {
     }
   } else if en is ArrayLit {
     if et is TyArray {
-      arrLitWantAt.set(exprIx, expectedTy)
+      arrLitWantAt.set(u, expectedTy)
       let i = 0
       while i < en.arrElems.length {
         const sp = nodeAt(en.arrElems[i])
@@ -472,19 +480,15 @@ export function cbExpTruncate(m: i32[]) {
 
 // How many of union `u`'s members are function types.
 function unionFuncArmCount(u: TyUnion): i32 {
-  let k = 0
-  for m in u.uMembers {
-    if m >= 0 && m < T.tys.length && tyAt(m) is TyFunc { k = k + 1 }
-  }
-  return k
+  return unionFnMembersOf(u).length
 }
 
 // Per position, the parameter type every function arm of union `u` with `arity` parameters
 // shares there, else -1, so a lambda is seeded whatever the arms' order; [] where no arm has it.
 function sharedArmParams(u: TyUnion, arity: i32): i32[] {
   const ps: i32[] = []
-  for m in u.uMembers {
-    const mf = if m >= 0 { tyAt(m) } else { null }
+  for m in unionFnMembersOf(u) {
+    const mf = tyAt(m)
     if mf is TyFunc && mf.fnParamTypes.length == arity {
       let i = 0
       while i < arity {

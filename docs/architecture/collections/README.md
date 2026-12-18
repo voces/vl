@@ -53,7 +53,14 @@ map-only rule beside a list rule would be two producers of one fact.
 
 1. The key type picks the struct (`mapKeyKindOfTy`): string, `i32`, `i64` or `f64` keys each have
    their own map struct (`mapTy`, `mapI32Ty`, `mapI64Ty`, `mapF64Ty`), with one value row per
-   value storage. A set is the map layout with its values never written.
+   value storage. A set is the map layout with its values never written. A `boolean` key
+   takes the `i32` struct and an `f32` key the `f64` struct, widened at the key's delivery. Every other key type
+   ([records.md §T7.3](../../spec/records.md#t7-3)) takes the value-key kind (`MAP_KEY_VAL`, target).
+   That struct holds the keys as references and uses the `i64` key's tag index. A key's tag is
+   its `$hash`, and the probe confirms a tag match with the key type's key-mode `$eq`. Both come
+   from the equality plan ([`eq-plan`](../proposals/eq-plan.md), "Key relation and hash"). The
+   map stores the key reference, so a key mutated after insertion is lost and `keys()` yields the
+   objects inserted.
 2. A map holds its keys' and values' backings directly, in insertion order: `count` is their entry
    length and the keys backing's array length their capacity; a Set's values backing is the shared
    empty one. One writer lays the struct out (`compiler/emit_sections.vl:tsMapStructBody`, its
@@ -168,4 +175,4 @@ and legacy writers still emit part of the map walk.
 
 Planned level-2 topics (pages arrive when the matching docs/internals pages move here):
 - lists: from `docs/internals/collections-representation-design.md`, `docs/internals/fixed-arrays-design.md` and `docs/internals/bulk-copy-design.md`
-- maps-and-sets: from `docs/internals/collections-representation-design.md` and `docs/internals/a15-2-struct-keys-design.md`
+- maps-and-sets: from `docs/internals/collections-representation-design.md`

@@ -517,8 +517,16 @@ integer type cannot fail.
 ([types.md §T2.1](types.md#t2-1), [§T2.2](types.md#t2-2)), and the cast converts that value. So
 `1.00000017881393432617187 as f32` rounds twice, to `f64` and then to `f32`, where the same
 literal at an `f32` destination rounds once from its exact value ([E9.1](#e9-1)). The one
-exception is a literal tree's `>>>` under `as%`, which acts at the target's width
-([E8.4](#e8-4)). The door is one-way: rounding once would change `f32bits(a)` below.
+exception is width. Under `as`, `as?` and `as!`, a radix constant tree (a literal tree with a radix
+leaf) computes at its target's width, 64 bits under `i64` or `f64` and 32 bits under any other
+target, so `(0xFFFFFFFF + 1) as i64` is 4294967296 and `(0x7FFFFFFF + 0x1) as? i32` is
+-2147483648. A decimal tree stays exact ([E9.1](#e9-1)) and takes its type with no context, so one
+past `i64` is refused, as `9223372036854775808 as f64` is; its `>>>` acts at its left operand's
+width ([E6.1](#e6-1)), except under `as i64`, where every literal tree computes at 64 bits and
+`(-1 >>> 10) as i64` is 18014398509481983. A lone radix literal under a float cast is the value its digits spell, rounded
+once ([T2.3](types.md#t2-3)). Under `as%` a tree is exact and only its `>>>` takes the target's
+width ([E8.4](#e8-4)). The door is one-way: rounding once would change `f32bits(a)` below, and
+computing a radix tree at 32 bits would change `print(w)`.
 
 ```vl
 import { f32bits } from "std:math"
@@ -527,11 +535,27 @@ const a = 1.00000017881393432617187 as f32
 const b: f32 = 1.00000017881393432617187
 print(f32bits(a)) // prints 1065353218
 print(f32bits(b)) // prints 1065353217
+const w = (0x7FFFFFFF + 1) as f64
+print(w) // prints 2147483648
+print((-0x1 >>> 10) as f64) // prints 18014398509481984
+print((-1 >>> 10) as f64) // prints 4194303
+print(0xFFFFFFFF as f32) // prints 4294967300
+```
+
+```vl
+print((2147483647 + 1) as? i32) // refused: constant 2147483648 does not fit
 ```
 
 > Why: `as` converts a value; it does not annotate a literal. If the target were the operand's
 > context, `300 as% u8` would make `300` an out-of-range `u8` literal, a check error, where it is a
-> conversion to 44, and one rule must hold for every cast.
+> conversion to 44, and one rule must hold for every cast. A radix tree is bits, so it wraps at the
+> one width the cast names, where Go and Zig compute every literal tree exactly and Rust computes it
+> at `i32` whatever the cast; a decimal tree states a value, so it stays exact as Go's does.
+
+> Status: under `as f32` a radix tree is not always read at 32 bits: `(0x7FFFFFFF + 1) as f32`
+> prints 2147483600 and `(0x7FFFFFFF * 2) as f32` 4294967300, where `(0xFFFFFFFF + 1) as f32`
+> prints 0. Whether a radix tree under a float cast should read its exact value, as the leaf does, is
+> an open question (D19908).
 
 <a id="e8-2"></a>**E8.2** The suffix chooses what a failed cast does: `as!` where a failure is a bug, `as?`
 where the code at the cast tests the result, and a bare `as` to hand the failure to the enclosing
@@ -618,11 +642,10 @@ print(f as% i32) // refused: `as%` wraps between integer widths, and f64 is a fl
 > folds to a constant, since a bit pattern is used as a mask, a seed or a polynomial.
 
 A literal tree under `as% T` (literals, radix literals included, joined by operators, and joins
-of literals) is computed exactly, as every constant is ([E9.1](#e9-1)), and `as% T` wraps that
+of literals) is computed exactly, as a value-context constant is ([E9.1](#e9-1)), and `as% T` wraps that
 exact value. `>>>` is the exception: it acts at the carrier width of `T`
 (`i32` for `i32`, `u8`, `i8`, `u16` and `i16`; `i64` for `i64`) on the operand's two's-complement
-pattern at that width, and its result continues exactly. Exact means within the 64-bit range
-the tree computes in. The door is one-way: computing at 32 bits again would change
+pattern at that width, and its result continues exactly. The door is one-way: computing at 32 bits again would change
 `(0xFFFFFFFF / 2) as% i32` below.
 
 ```vl
@@ -642,6 +665,9 @@ print(((if t { -1 } else { 0xFFFFFFFF }) >>> 9) as% i32) // prints 8388607
 > first would make the answer depend on the operator. `>>>` has no exact value, so it takes the
 > one width the target names; reading it at the widest literal of the tree would let a literal in
 > an untaken branch change the value of the taken one.
+
+> Status: a radix tree under `as%` computes at 64 bits before it wraps, so
+> `((0x7FFFFFFFFFFFFFFF + 1) / 2) as% i64` prints -4611686018427387904 (D19932).
 
 <a id="e8-5"></a>**E8.5** A `boolean` converts to a number only through `as`: `true` is 1 and `false` is 0.
 This cannot fail. A number does not convert to a `boolean`, so write the comparison you
@@ -904,13 +930,17 @@ const x: i32 = 2147483647 + 1 // refused: constant 2147483648 overflows i32
 
 Integer division by a constant zero is refused. A float division by zero gives IEEE's
 Infinity or NaN.
-A radix literal (`0x…`, `0b…`, `0o…`) is a bit pattern at its use's width under every
-operator ([types.md §T2.3](types.md#t2-3)).
+A radix literal (`0x…`, `0b…`, `0o…`) is read as [types.md §T2.3](types.md#t2-3) says, as a
+pattern at its use's width or as the value its digits spell, under every operator. In a pattern
+context a radix tree computes at a fixed width and wraps
+([types.md §T2.3](types.md#t2-3)); under `as%` ([E8.4](#e8-4)) and in a value context it
+is exact, as above.
 A constant shift count is still bounded ([E6.2](#e6-2)).
 
 > Why: A read of a literal `const` is the literal written there, so a tree of literals folds the
 > same whether written in place or held by a `const`. Integer constants are exact, like Go's untyped
-> constants, so a value its use cannot hold is refused instead of silently wrapping. Float constants
+> constants, so a value its use cannot hold is refused instead of silently wrapping, except a radix tree
+> that [types.md §T2.3](types.md#t2-3) computes at a fixed width. Float constants
 > fold in IEEE at their use type, so turning a constant into a variable never changes a result.
 
 A `const` with no annotation is a constant, so each read computes at its own use type; an

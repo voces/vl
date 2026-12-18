@@ -3,7 +3,9 @@
 [Architecture](../README.md) › [Proposals](README.md) › `std-syntax-cache`
 
 **Status:** proposed; nothing built. The phase-products plan's "Cache std" track, ahead of its
-step 7 (the memo).
+step 7 (the memo). Steps 2 to 4 below wait on that plan's open steps: step 5 (the frozen `Parsed`)
+and step 7 (the read log), both held by lane L5 after the rest of its step 2 (explicit `FnCtx`);
+[architecture-target](../../internals/architecture-target-2026-10.md) carries L5's status.
 
 **Invariant.** A module's parse has one producer, the parser. A kept parse is a memo of it: a read
 through it returns exactly what a parse returns for the same key, at the indices it would assign.
@@ -77,7 +79,7 @@ This page cannot bring an unused import near `print`. The parse is about a tenth
 1. Persist the parse bank under the key above, with verify mode on. Measure the parse share net of
    the load.
 2. At step 5, bank `Resolved` (the binder's rows, the match hoist) over the frozen `Parsed`.
-3. At step 7, move the key onto the read log and add `Checked`.
+3. At step 7, move the key onto the read log. Keeping `Checked` is [`mod-check`](mod-check.md)'s.
 4. Measure step 3 alone, before `std-body-reuse` step 2: a warm second build of a 45-line
    `std:io` and `std:fmt` program and of `compiler/wasmEmit.vl`, in fuel, wall and RSS, including
    the read of the store from disk. That reading decides whether `std-body-reuse` step 2 is built

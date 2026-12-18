@@ -272,7 +272,6 @@ import { genericAliasFeOf } from "./generic_alias"
 import {
   elabFnSetTyMintSet,
   fnSetDecidedTag,
-  fnTagArmsAt,
   fnTagLeafId,
   fnTagMembers,
   fnTagSetHolding,
@@ -299,7 +298,6 @@ import {
 import { cloSigPosOfKey, cloSigTypeIdxAt } from "./emit_fn_ret_kinds"
 import { sigKeyOfTy } from "./emit_sig_tokens"
 import { bundleSigsOfParam } from "./emit_bundle"
-import { tagSetAtPos } from "./tag_set_at"
 import {
   TSK_CLO_BUNDLE,
   cloSigKeys,
@@ -602,8 +600,6 @@ export function irFnrepReset() {
   boxedLists = []
   origIdx = Map()
   origIdxLen = -1
-  setKids = []
-  setFieldWrite = false
   decWhy = Map()
   decAgreeing = Map()
   globalReaders = Map()
@@ -1086,7 +1082,6 @@ function readKid(
 ) {
   if inert(dRep, dP) || !kidHolds(r, ty, dP) { return 0 }
   const kp = kidPlace(c, k, key)
-  if setFieldWrite { setKids.push(kp) }
   noteShape(kp, r, ty)
   if gFnrepShadow == 1 && !(repNodeAt(strip(r)) is RClosure) {
     sharedSlot[kp] = true
@@ -1110,7 +1105,6 @@ function writeKid(
   const sP = opPlace(fnPos, f, o)
   if !kidHolds(r, ty, sP) && !isTaggedId(o) { return 0 }
   const kp = kidPlace(c, k, key)
-  if setFieldWrite { setKids.push(kp) }
   noteShape(kp, r, ty)
   if gFnrepShadow == 1 && !(repNodeAt(strip(r)) is RClosure) {
     sharedSlot[kp] = true
@@ -2781,7 +2775,6 @@ function stmt(fnPos: i32, f: IrFn, id: i32, n: IrNode) {
     SEffect => rhs(fnPos, f, id, -1, n.efRhs)
     SAssign => flowVO(fnPos, f, n.asDst, n.asSrc)
     SSetField => {
-      setFieldWrite = true
       const rec = strip(irOpndRep(f, n.sfV))
       if repNodeAt(rec) is RRecord {
         fieldWrite(
@@ -2804,7 +2797,6 @@ function stmt(fnPos: i32, f: IrFn, id: i32, n: IrNode) {
           "SSetField",
         )
       }
-      setFieldWrite = false
       if n.sfPark { park(fnPos, f, n.sfSrc) }
     }
     SListSet => {
@@ -5148,7 +5140,6 @@ export function irFnrepRetype(): i32 {
   readsByDecl = Map()
   joinUp = Map()
   readsBuilt = false
-  lostGuard()
   // A set's storage is fixed before any rep reads it (`fnSetDecidedTag`): a later move is an ICE.
   if fnTagLateMove >= 0 {
     emitFailAt(
@@ -5161,93 +5152,9 @@ export function irFnrepRetype(): i32 {
   return decRetyped
 }
 
-// Field places a statement assigns after the record is built (`SSetField`), for `lostGuard`.
-let setKids: i32[] = []
-let setFieldWrite = false
-
 const SHARED_CALL_KEY_MSG = "emitProgram: internal error: two value calls FNREP keys as one dispatch are of different classes or signatures"
 
 const READER_MISS_MSG = "emitProgram: internal error: a node FNREP re-typed reads at another storage than its class's"
-
-const LOST_FIELD_MSG = "emitProgram: a function written into this record field cannot yet be dispatched at this call, which would run a function the record held before (D18427)"
-
-const LOST_MSG = "emitProgram: a function reaching this call is not among the ones its dispatch covers, which would run another function (D19407)"
-
-// A tag call through a class the decision neither re-typed nor served dispatches over its type's
-// set. A class member outside that set is a prefilter; a hit is judged by the members reaching the
-// call's callee place (`reachSets`, `reachSites`), and one outside that set would run another
-// function, so the program is refused here: a lost call is never emitted.
-function lostGuard() {
-  const fieldRoot: {[i32]: boolean} = Map()
-  for kp in setKids { fieldRoot[find(kp)] = true }
-  const decided: {[i32]: boolean} = Map()
-  for r0, w in decWhy {
-    // An agreeing class rebuilt from nothing dispatches over the set its prebuild read, which this guard checks.
-    const built = w == "retyped" && !(agreedRoots[r0] ?? false)
-    if built || w == "served-field" { decided[find(r0)] = true }
-  }
-  const msOf: {[i32]: string[]} = Map()
-  let c = 0
-  while c < crPlace.length {
-    if crDecl[c] >= 0 {
-      const r = find(crPlace[c])
-      const l = msOf[r] ?? []
-      const k = srcKey(crDecl[c])
-      if !strListHas(l, k) { l.push(k) }
-      msOf[r] = l
-    }
-    c = c + 1
-  }
-  const cand: i32[] = []
-  const todays: string[][] = []
-  let v = 0
-  while v < vcPlace.length {
-    const r = find(vcPlace[v])
-    // The members of the arms the call's own unit dispatches over (`tagSetAtPos`), not of one
-    // instance's noted set.
-    const u = vcUnit[v]
-    const fx = if u >= 0 && u < fnStmts.length { fnStmts[u] } else { -1 }
-    const s = if vcToday[v] == "tag" && !(decided[r] ?? false) && fx >= 0 { tagSetAtPos(vcAt[v], fx, u) } else { -1 }
-    const today: string[] = []
-    for a in if s >= 0 { fnTagArmsAt(vcAt[v], s) } else { [] } {
-      const an = nodeAt(a)
-      const ad = if an is Call && an.callFn >= 0 { identDeclOf(unwrapParen(an.callFn)) } else { -1 }
-      if ad >= 0 { today.push(srcKey(ad)) }
-    }
-    if today.length > 0 {
-      let miss = false
-      for m in msOf[r] ?? [] {
-        if !strListHas(today, m) { miss = true }
-      }
-      if miss {
-        cand.push(v)
-        todays.push(today)
-      }
-    }
-    v = v + 1
-  }
-  if cand.length == 0 { return 0 }
-  const gate = reachSets(true)
-  const sts: {[i32]: i32[]} = Map()
-  const slotIx: {[string]: i32} = Map()
-  const all = reachSites(sts, slotIx)
-  let i = 0
-  while i < cand.length {
-    const p = vcPlace[cand[i]]
-    // Outside a written field, a member reaching only through a container slot is not judged here.
-    const fr = fieldRoot[find(p)] ?? false
-    for ms in if fr { [gate[p] ?? [], all[p] ?? []] } else { [gate[p] ?? []] } {
-      for m in ms {
-        if m < reachKeys.length && !strListHas(todays[i], reachKeys[m]) {
-          emitFailAt(if fr { LOST_FIELD_MSG } else { LOST_MSG }, vcAt[cand[i]])
-          return 0
-        }
-      }
-    }
-    i = i + 1
-  }
-  return 0
-}
 
 // Marks each start body class places `ps` reach as touched: one holding a place, reading a
 // global place, or calling the unit of a parameter or result place.
