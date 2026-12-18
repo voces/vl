@@ -255,9 +255,13 @@ producer, because a type-fitting set beside it for effects would be a second pro
    variable in an open function, can still require a wider set on the container it reads.
    In that case `psReadsSetSlots` follows copies to the supplying slots. A known supplier
    must exist, no opaque supplier may intervene and each such slot must carry an inferred
-   set. A written signature keeps its own storage. A recursive read can prepend the same
-   field indefinitely, so `psPinReaching` stops on a place already active on that path.
-   Different acyclic paths may still reach the same place.
+   set. A written signature keeps its own storage. Widening requires both a member missing
+   from a supplying set and a store on the reverse path from a body with no closed binding.
+   For a built-in method only the value argument of a storing method (`methodStores`) is
+   such a store. A call through a generic function with no set supplies no storage evidence
+   on its own. A recursive read can prepend the same field indefinitely, so `psPinReaching`
+   stops on a place already active on that path. Different acyclic paths may still reach
+   the same place.
    That choice between `setOf` and the binding's own write scan, and the callee rungs' below,
    go when the write scan's co-producers (`cwSlotWrittenValues`, the `holeSlot*` lifts) are
    deleted. A place whose type its own writes give (a container's slot, an annotated binding,
