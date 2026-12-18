@@ -79,8 +79,9 @@ map-only rule beside a list rule would be two producers of one fact.
    entry and the resize. A `delete`, `clear`, find, `keys()` and `values()` each have one producer
    per flavor-blind shape, `compiler/ir_helper.vl:irMapOpFnCode`, one helper per (`MAP_OP_*`, map
    row): delete writes the probe, the tombstone, the cleared references and the size; clear resets
-   in place; find answers the key's entry from the shared probe (`setProbe`, `setEntry`), and every
-   `has` takes its answer there; keys and values copy the live entries. Each is an out-of-line call
+   in place; find answers the key's entry from the shared probe body (`probeStr`, `probeI32`, `probeVal`),
+   written inline, and every `has` takes its answer there; the per-row probe helpers wrap the same
+   bodies; keys and values copy the live entries. Each is an out-of-line call
    binaryen does not inline, a cost measured on `bench/collections/id-table`.
    The map writers read the key only through one key-side enumeration, reached from a shape only by
    `mapShapeKeyKind`: `compiler/wasmEmit.vl:cmKeyKind` and its accessors, and the dispatch on the
@@ -142,7 +143,8 @@ map-only rule beside a list rule would be two producers of one fact.
   SameValueZero helpers.
 - `compiler/ir_helper.vl:irStrHashFnCode` produces the string hash memo a string-keyed map reads.
 - **Readers** (consume it): the runtime helpers in `compiler/ir_helper.vl`
-  (`compiler/ir_helper.vl:probeStr`, `compiler/ir_helper.vl:probeI32`, the small-mode scan
+  (`compiler/ir_helper.vl:probeStr`, `compiler/ir_helper.vl:probeI32`,
+  `compiler/ir_helper.vl:probeVal`, the small-mode scan
   `compiler/ir_helper.vl:scanBegin`, `compiler/ir_helper.vl:irMapResizeFnCode`,
   `compiler/ir_helper.vl:irMapResizeIntFnCode`),
   (`compiler/ir_helper.vl:irMapGetFnCode`, `compiler/ir_helper.vl:irMapSetFnCode`,
