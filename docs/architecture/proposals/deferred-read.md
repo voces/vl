@@ -55,7 +55,7 @@ A read's answer depending on which spelling the check met first.
    loops that pay it equals the set the look-ahead fires on is measured first, not assumed.
 
 Gap: `crLoopLeavingPathWrite` has a second caller, the capture check of a function value
-(`compiler/check_narrow_flow.vl`, in `fnBodyEndsPathNarrowing`'s neighbourhood), a second producer
+(`compiler/check_narrow_flow.vl:cbElemNarrowFor`), a second producer
 of "a write leaves this narrowing". It stays until that check reads a row; step 2 does not start
 before it does.
 
