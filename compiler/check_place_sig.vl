@@ -221,7 +221,7 @@ let psResInst: i32[] = []
 // each (call, member, instance) resolved, with its latest row per (call, member).
 let psVcAt: {[string]: i32} = Map()
 let psVcFeeds: {[i32]: i32[]} = Map()
-let psResSeen: {[string]: boolean} = Map()
+let psResRow: {[string]: i32} = Map()
 let psResLast: {[string]: i32} = Map()
 let psResLive: boolean[] = []
 // Each read or write of a container's slot: the container's place, the slot, and the place read
@@ -1037,7 +1037,10 @@ function psArgCall(a: i32, inst: i32): i32 {
   if n is Ident {
     const d = identDeclOf(e)
     const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
-    if dn is LetDecl && dn.letKw == "const" && dn.letType < 0 && dn.letInit >= 0 {
+    if dn is LetDecl
+      && dn.letKw == "const"
+      && dn.letType < 0
+      && dn.letInit >= 0 {
       e = parenPeelIx(dn.letInit)
     }
   }
@@ -1617,7 +1620,7 @@ function psClose() {
   psResMember = []
   psResInst = []
   psResLive = []
-  psResSeen = Map()
+  psResRow = Map()
   psResLast = Map()
   psSet = Map()
   psSetHas = Map()
@@ -1823,6 +1826,15 @@ let psXmAcc: i32[] = []
 let psXmSlot: i32[] = []
 let psXmObj: i32[] = []
 
+// The calls value call `c`'s result feeds are typed by its members: resolve them again.
+function psResFeed(c: i32) {
+  for d in psVcFeeds[c] ?? [] {
+    for k2 in psSet[psVcCallee[d]] ?? [] {
+      if psKeyIsFn(k2) { psResolve(d, k2, []) }
+    }
+  }
+}
+
 // Call `c` reached by key `k`: a walked function takes the arguments into its parameters and
 // returns into the call's value; an opaque or open one returns an opaque value and is handed the
 // arguments as an unknown callee is. A container is no callee.
@@ -1838,8 +1850,21 @@ function psResolve(c: i32, k: i64, ws: string[]) {
     mi = psArgInst(c, m, psParentInst(mi, m))
   }
   const sk = i32ToStr(c) + ":" + i32ToStr(m) + ":" + i32ToStr(mi)
-  if k != PS_OPAQUE_KEY && (psResSeen[sk] ?? false) { return 0 }
-  psResSeen[sk] = true
+  // One row per (call, member, key): a member re-resolved at another instance retires the earlier
+  // row, and one resolved back at an instance it had revives that instance's row.
+  const lk = i32ToStr(c) + ":" + i32ToStr(m) + ":" + i32ToStr(psKeyInst(k))
+  if k != PS_OPAQUE_KEY && psResRow[sk] != null {
+    const r = psResRow[sk] ?? -1
+    const last = psResLast[lk] ?? -1
+    if r >= 0 && r != last {
+      if last >= 0 { psResLive[last] = false }
+      psResLive[r] = true
+      psResLast[lk] = r
+      psResFeed(c)
+    }
+    return 0
+  }
+  psResRow[sk] = -1
   if k != PS_OPAQUE_KEY && f is FuncDecl && mi != PS_INST_CUT {
     psEnqueue(m, mi)
   }
@@ -1849,16 +1874,12 @@ function psResolve(c: i32, k: i64, ws: string[]) {
     psResMember.push(if k == PS_OPAQUE_KEY { -1 } else { m })
     psResInst.push(if k == PS_OPAQUE_KEY { PS_INST_CUT } else { mi })
     psResLive.push(true)
-    // A member re-resolved at another instance retires its earlier row.
-    const lk = i32ToStr(c) + ":" + i32ToStr(m) + ":" + i32ToStr(psKeyInst(k))
-    if k != PS_OPAQUE_KEY && (psResLast[lk] ?? -1) >= 0 { psResLive[psResLast[lk] ?? 0] = false }
-    psResLast[lk] = psResVc.length - 1
-    // The calls this call's result feeds are typed by its members: resolve them again.
-    for d in psVcFeeds[c] ?? [] {
-      for k2 in psSet[psVcCallee[d]] ?? [] {
-        if psKeyIsFn(k2) { psResolve(d, k2, []) }
-      }
+    if k != PS_OPAQUE_KEY {
+      if (psResLast[lk] ?? -1) >= 0 { psResLive[psResLast[lk] ?? 0] = false }
+      psResLast[lk] = psResVc.length - 1
+      psResRow[sk] = psResVc.length - 1
     }
+    psResFeed(c)
   }
   if (
     k == PS_OPAQUE_KEY
