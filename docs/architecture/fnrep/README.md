@@ -987,7 +987,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - A conversion entry a bundle stores is admitted only where each value it converts, between the
   target unit's kept rep (`compiler/fnrep_state.vl:unitParamRepOf`, `unitResultRepOf`) and the
   key's, carries no map or set (`compiler/ir_fnrep.vl:entryRepsHold`); its thunk calls the unit at
-  those kept reps. A thunk's own storage lowers a map at its type's struct, not at its place's
+  those kept reps, and a target with no kept rep at its frame's. A thunk's own storage lowers a map at its type's struct, not at its place's
   keyed one; a value at the same rep is returned as the call leaves it. A key refused there keeps
   no entry, and its call traps. An entry `tagCloMemberConv` mints for a crossing is not judged.
   Removed when map and set reps are lowered per keyed place in the IR.
