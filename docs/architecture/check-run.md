@@ -16,7 +16,7 @@ a body replaces are put back by one leave.
   names from the walk, so the names cannot drift from the columns.
 - A column cut to the wrong key: a kept column cuts to the key before it, and one listed before
   its family's first key traps when the registry loads.
-- A family no site set mentions: the families are one list, and each rollback walks all of them.
+- A family no site set mentions: the families are one list, and each rollback walks all of them (the node types are the one family a site names beside its journal).
 - A body check that returns with an enclosing body's frame cursors half-restored: the three are
   saved in one `CheckFrame` and put back by one leave.
 
@@ -50,11 +50,12 @@ that leaves it behind, over the programs its test reaches.
 
 **The node-type column.** `nodeTyIx` is a family of its own (`RB_NODE_TYS`, `nodeTysWalk`), put
 back from the undo log. Its one write path is `nodeTyColPut`, which logs the entry it replaces
-only while a client holds the journal open (`nodeTyJournalSet`), so a check no site rolls back
-pays one test per write. A rollback puts each node below the mark's node count back through the
-same write path, so the write hook (the join terms' fold at the old type) and the frozen type see
-it as a write; a node made after the mark keeps what was written on it, and the column is never
-shortened. `RB_ALL` does not name the family: a site that needs it adds the bit.
+only while a client holds the journal open (`nodeTyJournalSet`, cleared with the column), so a
+check no site rolls back pays one test per write. The client opens the journal before the mark;
+a rollback naming the family on a mark taken with it closed traps. The restore writes the column
+directly, below the write hook, so it writes nothing else and needs no log of its own; a node made
+after the mark keeps what was written on it, and the column is never shortened. The family is not
+in `RB_ALL`: a site that needs it adds the bit beside the journal it opens.
 
 **The quiet run.** `quietRunOpen` marks every family and turns off symbol recording and
 reporting; `quietRunEnd` restores the flags; `quietRunDrop` rolls the site's set back to the mark.
@@ -90,8 +91,13 @@ function being the declaration itself, so no entry sets one by hand.
   its own `FnBodyFrame`, outside the `CheckFrame`; an instance re-check and a deferred group leave
   them at the encloser's values. The same child run removes them.
 - The node-type family leaves out the per-frame types (`nodeTyInst`, `nodeTyInstOrig`), written
-  only by the elaboration's decisions and never inside a check walk, and the narrowing state
-  (`narClob*`, `narIp*`, `narIfEnds`), which has no single mark; the loop consumer adds it.
+  by the elaboration's decisions and the monomorphizer's emit, after the check; the join-tail
+  state (`jtParent`, `jtOwed`), which the write hook folds and the family's restore bypasses, so a
+  site that rolls back a join's nodes must roll the join back as its own family; and the narrowing
+  state (`narClob*`, `narIp*`, `narIfEnds`), which has no single mark. The loop consumer adds the
+  last two, and it is the first site to open the journal.
+- The armed assertion cannot see the node-type family: the column is never shortened, so only its
+  own probe (`probeNodeTyRollback`) checks the rollback.
 - Tables outside the registry: the elaboration's pin notes (`RB_ELAB_PIN`, rolled back by their
   own mark) and the keyed maps the undo log replays (`check_map_undo`).
 
