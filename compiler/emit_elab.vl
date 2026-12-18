@@ -17559,10 +17559,8 @@ function elabCallOwnerAt(x: i32): i32 {
 // -1 for none or several. A call through a value binds only where its set has one member: a reach
 // that records one member of several is not the call's one instance.
 export function elabCallKeyAt(c: i32, k: i32): i32 {
-  const cn = nodeAt(c)
-  const cf = if cn is Call { parenPeelIx(cn.callFn) } else { -1 }
-  const cd = if cf >= 0 && nodeAt(cf) is Ident { identDeclOf(cf) } else { -1 }
-  if cd < 0 || !(nodeAt(cd) is FuncDecl) {
+  if instCallByNameDecl(c) < 0 {
+    const cf = elabCalleeOfCall(c)
     const ct = if k >= 0 { elabSubstOpen(elabTplTyOf(cf), k) } else { elabTplTyOf(cf) }
     if fnTagMembers(fnTagSetOfTy(ct)).length >= 2 { return -1 }
   }
@@ -20429,39 +20427,43 @@ export function elabCallRetTyAt(ix: i32, fnIx: i32): i32 {
 }
 
 // The instance call `ix` reaches from instance `from`'s body (the root when -1), or -1.
+// A value call may have keyed several members before a rewrite named one. A named call reaches
+// only that declaration's latest key in the frame, regardless of the other members' order.
 export function elabCallInstFrom(ix: i32, from: i32): i32 {
   const ks = elabCallKeys[ix] ?? []
+  if ks.length == 0 { return -1 }
+  const d = elabSrcDecl(instCallByNameDecl(ix))
+  let here = false
   let k = -1
   let j = 0
   while j + 1 < ks.length {
-    if ks[j] == from { k = ks[j + 1] }
+    if ks[j] == from {
+      here = true
+      if d < 0 || ekDecl[ks[j + 1]] == d { k = ks[j + 1] }
+    }
     j = j + 2
   }
-  if k >= 0 || from < 0 { return k }
+  if here || from < 0 { return k }
   // Through the refined instance, only a call it keys once, at the callee the call names now: a
   // rewrite may have renamed a value call's callee since the elaboration keyed it.
   const r = elabKeyRefines.get(from) ?? -1
   if r < 0 { return -1 }
-  let n = 0
   j = 0
   while j + 1 < ks.length {
     if ks[j] == r {
+      if k >= 0 { return -1 }
       k = ks[j + 1]
-      n = n + 1
     }
     j = j + 2
   }
-  if n != 1 { return -1 }
+  if k < 0 { return -1 }
   // A call through a value answers only where the refined instance types its callee as a set of
   // exactly the declaration `k` instances.
   if ix < 0 || ix >= P.nodes.length { return -1 }
   const c = nodeAt(ix)
   if !(c is Call) { return -1 }
   const cf = if c.callFn >= 0 { nodeAt(c.callFn) } else { nodeAt(ix) }
-  if cf is Ident {
-    const kd = nodeAt(ekDecl[k])
-    return if kd is FuncDecl && kd.fnName == cf.identName { k } else { -1 }
-  }
+  if d >= 0 || cf is Ident { return if ekDecl[k] == d { k } else { -1 } }
   const ct = elabPairIn(elabNodeTys, c.callFn, r)
   const ds: i32[] = []
   elabFnIdsIn(ct, ds, [])
@@ -23423,7 +23425,7 @@ function eplSlotParams(holder: i32, path: string[], k: i32): i32[] {
 
 // The holder the write index knows for `h0`: a capture cell's binding, and a binding an instance
 // cloned after the index its source; -1 where none is covered.
-function eplSrcHolder(h0: i32): i32 {
+export function eplSrcHolder(h0: i32): i32 {
   // A loop's value carrier the rewrite minted, or a value it minted for the loop to hand out, holds
   // what the loop's value is.
   const lc = lvCarrierLoopOf(h0)

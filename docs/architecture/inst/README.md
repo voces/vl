@@ -681,8 +681,11 @@ its callee pruned, so a disagreement is a loud internal error, not a silent one.
     `compiler/emit_elab.vl:elabKeyStrUnder`, so a lookup reads the key a demand minted.
   - `compiler/inst_call_reach.vl:instCallReachAt`: the instances a call reaches from a frame's key, one
     per declaration where they bind alike, read from four recorded sources and one match: a call naming its callee (by name, or a
-    function literal called in place) reads its keyed callee (`elabCallInstFrom`, from `elabCallKeys`, which also holds each instance a call demanded,
-    `compiler/elab_reach_state.vl:elabReachRecord`, so a value call that builds an instance reads its own
+    function literal called in place) reads its keyed callee (`elabCallInstFrom`). A name reads
+    the latest key in the frame for the declaration it names now. A rewrite may have named one
+    member after the call reached several. If the frame keyed only other members, the name has
+    no key there. The source is `elabCallKeys`, which also holds each instance a call demanded
+    (`compiler/elab_reach_state.vl:elabReachRecord`, so a value call that builds an instance reads its own
     reach, and each instance of a literal keyed under a frame, recorded with the call that calls it in place,
     `compiler/inst_call_reach_state.vl:instInPlaceCallOf`); a tagged set's arms' recorded instances; the
     value calls the frame ran (`elabValCalls`) and the call's own keys there; at the root, the
