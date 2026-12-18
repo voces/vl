@@ -184,6 +184,24 @@ renderers. The same holds for every non-generic function with such a parameter, 
 **Invariant kept.** Emit reaches only bodies the check demanded and checked: a held site that was
 never released keeps its callee pruned, and reading a pruned body is a loud internal error.
 
+## Demand by a fact read
+
+**Family.** A summary read that checks a pruned body to answer a fact about it (`fnWriteShapes`
+settling a callee through `fnBodySettle`) made that body, and everything it names, part of the
+program: a template hole's `toString` pulled in `std:fmt`'s float renderers and their print
+import although no kept site calls them (D20011).
+
+**Mechanism: check without keeping.** `lazyDemandFact` checks the body the read needs, as a demand
+does, and marks it fact-only: each of its sites records the declarations it refers to
+(`lazyFactDecls`) instead of demanding them. A later demand of the same declaration from a kept
+site promotes the body (`lazyPromote`): its sites become ordinary and demand what they recorded.
+`lazyUnkept(d)` (pruned, or fact-only) is the one predicate the post-check reach
+(`global_reach.vl:rfPushLive`) and emit's capture scan read, so a fact-only body is neither
+emitted nor taken for a local capture.
+
+**Invariant kept.** Every fact the read derives comes from a checked body, and only a body a kept
+site demands is emitted; the bodies a fact-only body names stay pruned until such a demand.
+
 ## The live view
 
 **Status:** built for the passes after the last re-check. The passes before it are eager or
