@@ -54,13 +54,15 @@ A read's answer depending on which spelling the check met first.
    loop, an inner loop's decision memoised so a nest is not walked 2^depth times. Whether the set of
    loops that pay it equals the set the look-ahead fires on is measured first, not assumed.
 
-Built so far (step 1, part): a `const` bound to a plain `Index` open read is a row. Its binding
-answers the read's raw answer until the pin, then the pinned element type (`oerBindingTy`, the one
-derivation); a read of the binding is a row under the declaration. The close is total: every such
-declaration and read gets a type or the declaration's refusal. Gaps: a `let`, and an initialiser that
-is not a plain `Index` (an `if` join, an operator), keep `refuseOpenElemDecl`, because re-typing them
-after the pin needs a partial resolve; a read claims its row by being queried (`oerIsOpenRead`), not
-by an explicit claim call, so a consumer the close does not know is refused, not defaulted.
+Gap (step 1, part built): a `const` bound to a plain `Index` open read is a row. `oerBindingTy` is
+the one derivation of its type; `checkIdentNode` (the first read after the pin) and
+`resolveOpenElemReads` (the close) both write it. The close is total: every such declaration and
+read gets a type or the declaration's refusal. A read claims its row by being queried
+(`oerIsOpenRead`); the consumers that wait on a pin are `checkPrintCall`, whose judge the close runs
+(`oerPrintJudge`), and `pinOpenReadFromDest`; a new waiting consumer adds its judge to the close.
+Not yet rows: a `let`, an initialiser that is not a plain `Index` (an `if` join, an operator), and a
+binding captured by a lambda or put in an object literal; they keep `refuseOpenElemDecl`, because
+re-typing them after the pin needs a partial resolve.
 
 Gap: `crLoopLeavingPathWrite` has a second caller, the capture check of a function value
 (`compiler/check_narrow_flow.vl:cbElemNarrowFor`), a second producer
