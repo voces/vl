@@ -8,6 +8,7 @@ import { cloLiftCapN, cloLiftWrReset, cloLiftedFes } from "./ir_lift"
 import { reachFirstDeadAt } from "./emit_reach_first"
 import { instPinTysAt } from "./inst_ty"
 import { callOwnSigKeys } from "./fnrep_call_keys"
+import { cloCalleeCalls, cloHoldingNodes } from "./fnrep_clo_index"
 import { arrLitInstRowsSplit } from "./inst_lit_rows"
 import {
   PrimName,
@@ -1608,6 +1609,7 @@ export function collectCloSigs() {
   for sx in fnStmts {
     valSlots.push(if declared.has(sx) && !elabFnValRead(sx) { 0 } else { 1 })
   }
+  const cloNodes = cloHoldingNodes()
   // Closure-arm union signatures: a union with a function-type arm whose program has no
   // concrete closure of that arm's type still needs the arm's `$fnsig` interned, since the
   // narrowed call `call_indirect`s at it. `unionArmSigKeyTy` normalizes to the same key
@@ -1642,8 +1644,7 @@ export function collectCloSigs() {
   // concrete lambda anywhere to intern the closure's `$fnsig`. The nullable dual of the
   // closure-arm union pass above: walk every TypeRef and intern the inner closure key, which
   // `unionArmSigKeyTy` normalizes to the call site's, at rep -1. Idempotent via `cloSigPosOfKey`.
-  let ni = 0
-  while ni < P.nodes.length {
+  for ni in cloNodes {
     const nn = nodeAt(ni)
     if nn is TypeRef {
       if nodeTyIsNulClosure(ni) {
@@ -1663,7 +1664,6 @@ export function collectCloSigs() {
       // The array dual of the nulclosure pass above.
       internCloSigOfTy(cloArrElemFuncTyOf(nodeTyIxOf(ni)))
     }
-    ni = ni + 1
   }
   // The arena closure-sig walk, last so an already-interned sig keeps its slot: descend the
   // arena type of each annotation the union registration walk recorded (`cloSigWalkRoots`, the
@@ -1712,12 +1712,8 @@ export function collectCloSigs() {
   // closure may be void or struct-returning, sigs the value ABI above excludes. Intern each
   // such field closure's extended key so the member-call site can `ref.cast` to the callee's
   // real functype. Only fires where the sig is not already value-eligible.
-  let ai = 0
-  while ai < P.nodes.length {
-    if reachFirstDeadAt(ai) {
-      ai = ai + 1
-      continue
-    }
+  for ai in cloNodes {
+    if reachFirstDeadAt(ai) { continue }
     const an = nodeAt(ai)
     if an is ObjLit {
       const fs = an.objFields
@@ -1733,20 +1729,19 @@ export function collectCloSigs() {
         fi = fi + 1
       }
     }
-    ai = ai + 1
   }
   // Each own signature a call is keyed at (FNREP), last, so every key above keeps its slot.
   for k in callOwnSigKeys() { internCloSigKey(k) }
   // Each call through a function value is at a closure signature in every frame its body is built
   // in, whether or not a closure of it is created where the collector looks: a set's member
   // converted to a closure at a call's signature is one (FNREP's rule decision).
-  for k in closureCallSigKeys() { internCloSigKey(k) }
+  for k in closureCallSigKeys(cloNodes) { internCloSigKey(k) }
   return 0
 }
 
 // The closure-call signature (`cloCallSigKey`) of each live call whose callee is no declared
 // function, in each frame of the declaration that holds it.
-function closureCallSigKeys(): string[] {
+function closureCallSigKeys(cloNodes: i32[]): string[] {
   const out: string[] = []
   const framesOf: {[i32]: i32[]} = Map()
   for sx in fnStmts {
@@ -1755,8 +1750,7 @@ function closureCallSigKeys(): string[] {
     fs.push(sx)
     framesOf[d] = fs
   }
-  let ci = 0
-  while ci < P.nodes.length {
+  for ci in cloCalleeCalls(cloNodes) {
     const c = nodeAt(ci)
     if c is Call
       && c.callFn >= 0
@@ -1770,7 +1764,6 @@ function closureCallSigKeys(): string[] {
         if k != "" { out.push(k) }
       }
     }
-    ci = ci + 1
   }
   return out
 }
