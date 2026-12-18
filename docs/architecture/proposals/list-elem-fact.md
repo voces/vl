@@ -24,10 +24,11 @@ writes. Three questions, three owners, none reading another's answer.
    analysis decides it and none can disagree with the program's run. A non-empty literal or a fill
    fixes the element representation of its own allocation at run time; it is not a write to any
    other allocation.
-2. **The answer of `xs is K[]` (value test).** The test is `open || (len == 0 && fixed-fits) || fits(element
-   representation of this allocation, K)` (spec: `docs/spec/narrowing.md`, over a list: an empty list
-   keeps its declared element, and an unwritten one fits every list type). An open mark means
-   unwritten, hence true; an empty fixed list is true only where its element shares a value with K. [`is-width`](is-width.md)
+2. **The answer of `xs is K[]` (value test).** The test is `open || (len == 0 ? shares(fixed
+   element, K) : fits(element representation of this allocation, K))` (spec: `docs/spec/narrowing.md`,
+   over a list: an empty list keeps its declared element, and an unwritten one fits every list type).
+   An open mark means unwritten, hence true; an empty fixed list, one emptied after a write included,
+   is true only where its element type shares a value with K. [`is-width`](is-width.md)
    owns the emitter (its list-stored-apart invariant); the fold of a statically known `T[]` operand is its. It never asks whether a write reaches the test.
 3. **The type of an unwritten list (check).** A write pins the element type of an unwritten list
    statically, executed or not (spec: `docs/spec/records.md` §T6.1). At the check, `xs is K[]` types
@@ -61,7 +62,7 @@ see (a binding asked rather than each value, a compound store, a callee's narrow
 
 Step 1 (one change): `arrLitMarkOf` marks every empty literal open unless its context or a write
 through its binding fixes the element (`compiler/wasmEmit.vl:listLitIsFixed`), and the value test
-(owned by [`is-width`](is-width.md)) answers `is K[]` for open lists. Deleted in the same change:
+(owned by [`is-width`](is-width.md)) answers `is K[]` for open lists and, by the element-shares-a-value rule, for empty fixed ones. Deleted in the same change:
 the join rows' tag-node reader, the emit-side open-proof walk and the `LIST_OPEN_TEST` flag.
 `compiler/check_operators.vl:listTestReturnOpen` stays until the type half.
 
