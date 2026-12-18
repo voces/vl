@@ -193,8 +193,10 @@ from it, `keyCanon(K)`, so equal keys have equal hash inputs:
   members of that set. `boolean` is read as its `i32`. `null` is one fixed input. Each value class (number, string,
   list, record, `null`) adds a fixed discriminant, which is not a tag, so classes rarely collide.
 - **Float leaves:** a float leaf is first widened to its position's kind, then canonicalised (`-0`
-  to `0`, every NaN to the one NaN; `compiler/ir_helper.vl:keyHashNumFnCode`), then read by its
-  bits. This applies to key mode and the hash alike.
+  to `0`, every NaN to the one NaN; `compiler/ir_helper.vl:keyHashNumFnCode` for a member or field,
+  `compiler/ir_helper.vl:keyHashBare` for a bare key, where an integer key hashes its own bits),
+  then read by its bits. This applies to key mode and the hash alike. A key is stored as first
+  inserted: canonicalising decides equality only, so a `-0` key keeps its sign in `keys()`.
 - **Key mode** of a pair's `$eq`: the same recursion as `==`, with float leaves read as above.
 - **Hash:** one `$hash` per key rep, reserved before its body so a recursive type self-calls. It
   combines `keyCanon(K)`'s inputs in order. A record is hashed over the fields of its declared
