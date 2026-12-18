@@ -141,7 +141,7 @@ Owners and parkings are a coordinator ruling (2026-12-04).
   spec-reviewer passes it before the compiler change. Low priority.
 - **wasmtime fixes, prototyped here first** (owner, 2026-12-18). Before anything is filed
   upstream: test whether non-null parameter types remove the array-parameter read cost; build
-  wasmtime from source and loosen the precompiled-module heap-size check (D19968) if codegen does
+  wasmtime from source and loosen the precompiled-module heap-size check if codegen does
   not read it; prototype decommitting free GC pages and measure self-compile peak. An upstream
   issue or PR goes to the owner first.
 - **An LLM-facing VL skill** (coordinator, 2026-12-18). An Agent Skills `SKILL.md` for writing VL:
