@@ -561,7 +561,9 @@ const n = four()
 print(k) // prints start, 4
 ```
 
-> Why: Moving only what the source order refuses keeps every accepted program's order its text,
+> Why: The rule is the ruling's own: "Initializers are also reordered at compile time wherever
+> that preserves behaviour, for globals and for locals." Moving only what the source order
+> refuses keeps every accepted program's order its text,
 > and accepts the program its author evidently meant; an initialiser with no effect has no
 > observable time, so running it early changes no output. Moving a write's target would change
 > the value the program prints, so a write stays refused. Go orders every package initialiser by
