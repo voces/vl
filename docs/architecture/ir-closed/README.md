@@ -98,8 +98,9 @@ order:
    and the lowering's staging, and writes three things. A moved node's id leaves the loop's body
    array for the body array that holds the loop, just before it. A node that repeats an earlier
    one of the same block is recorded in `IrFn.irSame` as equal to that one's variable, and its own
-   node stays. Every variable of a moved node is recorded in `IrFn.irHeld`, which the staging
-   reads to keep it in a local, since its one read may now lie a loop trip after its definition.
+   node stays. Every variable of a moved node is recorded in `IrFn.irHeld`, which the staging reads to
+   keep it in a local and the lowering reads to keep that local from a later temp, since its one
+   textual read may now run a loop trip after its definition.
    Both records are valid for the function `irLicm` ran on: the inliner copies only loop-free
    bodies (`compiler/ir_inline.vl:genNodeCost`), which hold no moved node, and drops `irSame`,
    which only withholds a proof. A node moves when its variable has
