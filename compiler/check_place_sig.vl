@@ -86,6 +86,7 @@ import {
   fnTagSetHolding,
   fnTagSetIds,
   fnTagSetOfTy,
+  fnTagSetsAsking,
   fnTagSiteCallsNote,
   fnTagSlotJoinNote,
   fnTagSlotReachNote,
@@ -1308,7 +1309,7 @@ function psDirectCall(e: i32, cn: Call, d: i32, inst: i32, cur: i32): i32 {
   }
   const vs: i32[] = []
   for a in args { vs.push(psVal(a, inst, cur)) }
-  const ci = if cut { PS_INST_OPEN } else { psCalleeInst(e, d, inst, psParentInst(inst, d), psDirectArgTys(cn, vs, inst)) }
+  const ci = if cut { PS_INST_OPEN } else { psCalleeInst(e, d, inst, psParentInst(inst, d), psDirectArgTys(cn, f, vs, inst)) }
   psReached[d] = true
   if cut { return psDirectWire(e, d, ci, cut, vs, inst, -1) }
   const pv = if psInert(e) { -1 } else { psPlace(PS_VAL, e, inst) }
@@ -1371,9 +1372,12 @@ function psPendRetry(giveUp: boolean): i32 {
   while i < psPendCall.length {
     const cn = nodeAt(psPendCall[i])
     const was = psPendWired[i]
-    if cn is Call && !(was && psIsOpen(psPendCi[i])) {
+    const d = psPendDecl[i]
+    const f = nodeAt(d)
+    if cn is Call
+      && f is FuncDecl
+      && !(was && (psIsOpen(psPendCi[i]) || !psHasHole(f))) {
       const e = psPendCall[i]
-      const d = psPendDecl[i]
       const inst = psPendInst[i]
       const vs = psPendVals[i]
       const ci = psCalleeInst(
@@ -1381,7 +1385,7 @@ function psPendRetry(giveUp: boolean): i32 {
         d,
         inst,
         psParentInst(inst, d),
-        psDirectArgTys(cn, vs, inst),
+        psDirectArgTys(cn, f, vs, inst),
       )
       const moved = if was { ci != psPendCi[i] } else { !psIsOpen(ci) || giveUp }
       if moved {
@@ -1397,22 +1401,39 @@ function psPendRetry(giveUp: boolean): i32 {
   return n
 }
 
-// Direct call `cn`'s argument types in instance `inst`, in parameter order with its receiver
-// first, each function leaf carrying the members its argument place `vs` holds at that leaf's
-// slot (-1: open).
-function psDirectArgTys(cn: Call, vs: i32[], inst: i32): i32[] {
+// Direct call `cn` to `f`: its argument types in instance `inst`, in parameter order with its
+// receiver first, read only at `f`'s un-annotated parameters (-1 elsewhere, none if it has none),
+// each function leaf carrying the members its argument place `vs` holds at that leaf's slot. The
+// sets it mints are only asked about (`fnTagSetsAsking`): a key decides nothing about them.
+function psDirectArgTys(cn: Call, f: FuncDecl, vs: i32[], inst: i32): i32[] {
+  if !psHasHole(f) { return PS_NO_ARG_TYS }
   const args: i32[] = []
   const rcv = psRecv(cn.callFn)
   if rcv >= 0 { args.push(rcv) }
   for a in cn.callArgs { args.push(a) }
   const out: i32[] = []
+  fnTagSetsAsking(true)
   let v = 0
   while v < args.length {
-    const t = psInstTy(psExprTy(args[v]), inst)
-    out.push(if v < vs.length { psLeafTy(t, vs[v], []) } else { -1 })
+    const p = if v < f.fnParams.length { nodeAt(f.fnParams[v]) } else { null }
+    if p is Param && p.parType < 0 && v < vs.length {
+      out.push(psLeafTy(psInstTy(psExprTy(args[v]), inst), vs[v], []))
+    } else {
+      out.push(-1)
+    }
     v = v + 1
   }
+  fnTagSetsAsking(false)
   return out
+}
+
+// Whether `f` has an un-annotated parameter, the only kind a call's argument types key.
+function psHasHole(f: FuncDecl): boolean {
+  for x in f.fnParams {
+    const p = nodeAt(x)
+    if p is Param && p.parType < 0 { return true }
+  }
+  return false
 }
 
 // Type `t` of the value at place `p`, each function leaf with a type variable carrying the members
