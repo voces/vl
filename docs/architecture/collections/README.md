@@ -5,7 +5,7 @@
 **Status:** partial
 
 **Invariant.** A list is a header (backing, len, cap) over a backing array typed by its element
-rep; a map or set is one struct per key kind, insertion-ordered; a map or set's shape (its struct
+rep; a map or set is one struct per key storage rep, with one value row per value storage, insertion-ordered; a map or set's shape (its struct
 and value row) is a function of its checked type, read through one reader; a walk over a map has
 JS `Map` semantics under any mutation.
 
@@ -54,13 +54,24 @@ map-only rule beside a list rule would be two producers of one fact.
 1. The key type picks the struct (`mapKeyKindOfTy`): string, `i32`, `i64` or `f64` keys each have
    their own map struct (`mapTy`, `mapI32Ty`, `mapI64Ty`, `mapF64Ty`), with one value row per
    value storage. A set is the map layout with its values never written. A `boolean` key
-   takes the `i32` struct and an `f32` key the `f64` struct, widened at the key's delivery. Every other key type
-   ([records.md §T7.3](../../spec/records.md#t7-3)) takes the value-key kind (`MAP_KEY_VAL`, target).
-   That struct holds the keys as references and uses the `i64` key's tag index. A key's tag is
-   its `$hash`, and the probe confirms a tag match with the key type's key-mode `$eq`. Both come
-   from the equality plan ([`eq-plan`](../proposals/eq-plan.md), "Key relation and hash"). The
-   map stores the key reference, so a key mutated after insertion is lost and `keys()` yields the
-   objects inserted.
+   takes the `i32` struct. Every other key type
+   ([records.md §T7.3](../../spec/records.md#t7-3)), `f32` and nullable keys included, takes the
+   value-key kind (`MAP_KEY_VAL`, target): one struct per key storage rep, whose keys backing holds
+   each key at that rep, beside the `i64` key's tag index. The key storage rep is `K[]`'s list
+   slot (`rlSlotOfTyOrTwin(K)`), so `keys()` copies the backing with no conversion. The key code
+   carries that rep (`mapKeyKindOfTy` answers `MAP_KEY_VAL` plus the rep's interned id), so every
+   identity keyed on the key code (the value slot, the struct, the list kind, the mono shape) is a
+   function of it; every switch on the key code is exhaustive and fails on a code it does not know,
+   never answering the string kind. `mapKeyRepTy` admits a value key only for the type classes
+   `eqPairPlan` claims for the self pair, and an emit-side decline at an admitted key is an
+   `emitFail`, never a fallback; a check sweeps the two for agreement. A key's tag is its `$hash`, and the probe
+   confirms a tag match with the key type's key-mode `$eq`. Both come from the equality plan
+   ([`eq-plan`](../proposals/eq-plan.md), "Key relation and hash"). The map stores the key as
+   delivered, so a key mutated after insertion is lost and `keys()` yields the objects inserted.
+   A value-key map's operations (probe, get, set, delete, resize, compaction, the walk step and `keys()`) are
+   `ir_helper` functions per key storage rep, which the IR lowering calls from the same op sites
+   (`ir_lower.vl`) that call the legacy writers for the four older kinds, behind one kind test; no
+   legacy writer has a value-key arm. A key is read back at its own rep, so no reader widens it.
 2. A map holds its keys' and values' backings directly, in insertion order: `count` is their entry
    length and the keys backing's array length their capacity; a Set's values backing is the shared
    empty one. One writer lays the struct out (`compiler/emit_sections.vl:tsMapStructBody`, its
@@ -162,6 +173,15 @@ and legacy writers still emit part of the map walk.
 - Legacy: the map walk's skip and resync are written by legacy writers the IR lowering calls
   (`compiler/wasmEmit.vl:emitForInTombstoneSkip`, `compiler/wasmEmit.vl:emitForInMapResync`);
   removed by the TOTAL ratchets.
+- Legacy: the string, `i32`, `i64` and `f64` kinds' operations are written by legacy writers the
+  IR lowering calls (`compiler/wasmEmit.vl:emitMapGetTail`, `compiler/wasmEmit.vl:mapHasTail`,
+  `compiler/wasmEmit.vl:mapDeleteTail`, `compiler/wasmEmit.vl:mapSetTail`,
+  `compiler/wasmEmit.vl:emitMapSetStore`, `compiler/wasmEmit.vl:emitMapResize`,
+  `compiler/wasmEmit.vl:forInMapStash`, `compiler/wasmEmit.vl:mapListStep`,
+  `compiler/wasmEmit.vl:mapKeysFrameOf` and the `compiler/wasmEmit.vl:emitMapProbe` kind ladder),
+  while the value-key kind's are `ir_helper` functions; removed by the TOTAL ratchets, which move
+  those four kinds onto the value-key helpers' shape (one helper per key storage rep) and delete
+  the writers and the kind test with them.
 - Legacy: `compiler/emit_classify.vl:mapShapeOfExpr` is a second, AST-keyed producer of a map's
   shape for the readers it still serves (function-valued maps held at a bundle or closure slot,
   and maps whose values are held at a built row); removed by FNREP R4 and the built-type step of
