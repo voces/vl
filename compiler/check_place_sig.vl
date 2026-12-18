@@ -5,7 +5,7 @@ import { fnTagReadSetsOf } from "./check_elab_cap"
 // which a held function value may run. A container is a member with a place per slot, so its
 // aliases share its slots. A place is per instance (an instance key from `ikKeyIn`), never per
 // template. A move between two modules is cut: what crosses it is opaque or escapes. Built only
-// when a call reads the sets or a generic function is read as a value; the resolved members are
+// when a call reads the sets or the check holds a set of functions; the resolved members are
 // the class keys (`placeSigClassKeys`), and the host's `$VL_PLACE_SIG` audit counts them.
 // Design: docs/architecture/proposals/place-sig.md.
 
@@ -1993,20 +1993,16 @@ export function setPlaceSig(v: i32): i32 {
   return 0
 }
 
-// Before the set decision: builds the sets, then notes a set-call row at each call through a set
-// that hands an argument a set, one per named member `setOf` gives there over every instance,
-// its holes and type parameters bound at the argument nodes' types, which keep a set's identity.
 // One function member a call through a value resolved, at the instance the walk closes it to:
-// the call; the caller's composed binding and whether it stays open; the call's argument and
-// result types read there and whether they close; the member and its binding, or open. A
-// built-in's callback has none.
-export type PlaceSigKey = {
+// the call; the caller's composed binding and whether it stays open; the call's argument types
+// read there and whether they close; the member and its binding, or open. A built-in's callback
+// has none.
+type PlaceSigKey = {
   pkNode: i32,
   pkCallerNames: string[],
   pkCallerTys: i32[],
   pkCallerOpen: boolean,
   pkArgs: i32[],
-  pkRes: i32,
   pkSigClosed: boolean,
   pkMember: i32,
   pkMemberNames: string[],
@@ -2018,7 +2014,7 @@ let psKeys: PlaceSigKey[] = []
 
 // The class keys the last check's set-call build resolved (bundle-at-creation step 2), one per
 // call, caller instance and member instance; a caller or member instance left open is marked so.
-export function placeSigClassKeys(): PlaceSigKey[] { return psKeys }
+function placeSigClassKeys(): PlaceSigKey[] { return psKeys }
 
 // Drops the class keys, at each compile's start.
 export function placeSigClassKeysReset() {
@@ -2057,7 +2053,6 @@ function psKeysTake() {
           pkCallerTys: ct,
           pkCallerOpen: inst == PS_INST_CUT || psIsOpen(inst),
           pkArgs: at,
-          pkRes: psInstTy(nodeTyIxOf(e), inst),
           pkSigClosed: ikClosedOutsideSets(at),
           pkMember: m,
           pkMemberNames: mn,
@@ -2078,7 +2073,7 @@ function psKeysSummary(): string {
   let caller = 0
   let sig = 0
   let member = 0
-  for k in psKeys {
+  for k in placeSigClassKeys() {
     if k.pkCallerOpen { caller = caller + 1 }
     else if !k.pkSigClosed { sig = sig + 1 }
     else if k.pkMemberOpen { member = member + 1 }
@@ -2094,31 +2089,9 @@ function psKeysSummary(): string {
     + i32ToStr(member)
 }
 
-// Whether some function with an instance per binding is read other than as a call's callee.
-function psGenericValueRead(): boolean {
-  const callee: {[i32]: boolean} = Map()
-  let i = 0
-  while i < P.nodes.length {
-    const n = nodeAt(i)
-    if n is Call { callee[parenPeelIx(n.callFn)] = true }
-    i = i + 1
-  }
-  i = 0
-  while i < P.nodes.length {
-    if !(callee[i] ?? false) && nodeAt(i) is Ident {
-      const d = identDeclOf(i)
-      if d >= 0
-        && d < P.nodes.length
-        && nodeAt(d) is FuncDecl
-        && psPerBinding(d) {
-        return true
-      }
-    }
-    i = i + 1
-  }
-  return false
-}
-
+// Before the set decision: builds the sets, then notes a set-call row at each call through a set
+// that hands an argument a set, one per named member `setOf` gives there over every instance,
+// its holes and type parameters bound at the argument nodes' types, which keep a set's identity.
 export function placeSigSetCallRows() {
   const calls: i32[] = []
   for c in fnTagCalls() {
@@ -2139,9 +2112,9 @@ export function placeSigSetCallRows() {
       }
     }
   }
-  // The sets are built when some call reads them or a generic function is read as a value, whose
+  // The sets are built when some call reads them or the check holds a set at all, whose members'
   // instances the class keys name (`placeSigClassKeys`).
-  if calls.length == 0 && !psGenericValueRead() {
+  if calls.length == 0 && fnTagSetIds().length == 0 {
     psKeys = []
     return 0
   }
