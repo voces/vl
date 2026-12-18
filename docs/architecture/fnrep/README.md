@@ -972,14 +972,25 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   with them. Conversion thunks, and closure thunks the second collect adds, are not pre-built; a
   tail helper either demands is declared with no body. Removed when tail helpers are written last
   in index space, until no demand is left.
-- A set id's conversion to a closure serves only a member it takes at its own slot capturing
-  nothing (`compiler/ir_fnrep.vl:tagCloCreations`): one taken through a conversion entry
-  (`tcConv`), or capturing through its frame (an env, `fnEnvIdxOf`), is a plain closure in a
-  Bundle class, and so is one at a site classes of two layouts reach: a call at another key then
-  traps (clause 1). Crossings are a creation list of their own, which `convRefuse`, the miss check
-  and a class's need of a Bundle do not see: a class reached only through crossings, or whose
-  literals fit every key, takes no Bundle. Removed when the crossing is recorded as a creation and
-  `convRefuse` judges only keys a call of the class reaches.
+- A set id's conversion to a closure serves each member it takes capturing nothing, through a
+  conversion entry (`tcConv`) or not, as a creation at the conversion's node
+  (`compiler/ir_fnrep.vl:tagCloCreations`), and a class only crossings make is served as one with
+  creations. A capturing member (an env, `fnEnvIdxOf`) is a plain closure in a Bundle class, so a
+  call at another key traps (clause 1), and `convRefuse` and the miss check do not judge crossings.
+  Removed when the crossing is recorded as a creation of its frame.
+- A crossing site that classes of two layouts, or two instances of one generic body, reach keeps no
+  bundle, and a class that needs an entry there is not served at all; one that needs none there
+  stays served, and its site holds the first instance's closure. Where the decision gives a
+  crossing no bundle (a split site, an unserved class), the builder's own entry
+  (`compiler/ir_build.vl:tagCloMemberPick`, `tcConv`) is stored instead. Removed when a crossing
+  site's bundle is keyed by its holding unit.
+- A conversion entry a bundle stores is admitted only where each value it converts, between the
+  target unit's kept rep (`compiler/fnrep_state.vl:unitParamRepOf`, `unitResultRepOf`) and the
+  key's, carries no map or set (`compiler/ir_fnrep.vl:entryRepsHold`); its thunk calls the unit at
+  those kept reps, and a target with no kept rep at its frame's. A thunk's own storage lowers a map at its type's struct, not at its place's
+  keyed one; a value at the same rep is returned as the call leaves it. A key refused there keeps
+  no entry, and its call traps. An entry `tagCloMemberConv` mints for a crossing is not judged.
+  Removed when map and set reps are lowered per keyed place in the IR.
 - A key under an instance other than the lambda's direct encloser's is not demanded, nor a
   capturing lambda's key whose env layout has no key, nor a key no call made (a place's call outside
   a maker that wrote and called it inside), and a member with no unit at a call's signature

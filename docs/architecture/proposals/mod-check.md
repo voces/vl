@@ -2,8 +2,10 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `mod-check`
 
-**Status:** proposed; nothing built. It is the phase-products plan's step 7 (the memo)
-([design](../../internals/refactor-notes/2026-11-14-phase-products-design.md) §2.4), applied to
+**Status:** step 1 in part: the closure is checked and settled first, each pass. Not built: the
+seal; the closure's own lazy-check starting set, so a closure body demand reaches is still settled
+with the rest's; and a node-to-root map, so a statement is placed by position. It is the
+phase-products plan's step 7 (the memo) ([design](../../internals/refactor-notes/2026-11-14-phase-products-design.md) §2.4), applied to
 `Checked`. It is scheduled ahead of the rest of that step because the std a program imports is its
 largest repeated cost. The order of the steps and what each depends on are in § Steps.
 
@@ -143,33 +145,31 @@ Guest fuel for `vl check`, with the compile cache off. Step 0's instrument re-re
    starting set keeps for an unused import. It counts, over the corpus and the 150-cell batch, the
    compiles that write into the served set (the writes step 3's trap would refuse), and lists every
    compile-lifetime record the reset registry misses.
-1. **The uncached path, and each whole-program pass split.**
+1. **The uncached path: the closure checked first.**
    - The merge gives two roots: the closure, which is every `std:` module in the graph (std imports
-     no user module), and the rest. It allocates every closure node, type and symbol before any of
-     the rest's, so ids and node order match the snapshot-then-append of step 2.
-   - `checkProgram` splits into a session prologue and a per-root sequence, with a seal between the
-     roots. The prologue's program-wide resets (`setPinReset`, `recBuildReset`, `recKeptFnReset`,
-     `expInfReset`, `lamRetReset`, `fnTagEtaReset`, `fvaBuiltReset`, `typeofReset`, the fill-done
-     list) run once. Each pin round's restarts (`pinsRestart`, `lbiReset`, `recAdPassReset`) and the
-     post-pass steps (`recConsSettle`, `shapeDischargeRun`, `placeSigAfterCheck`, the join judge,
-     `nodeBuiltCommit`) act on the current root's rows only.
-   - The closure run keeps the bodies the lazy-check bullet names. Its pin rounds, hole defaults and
-     summaries finish before the seal. After it no closure hole is open: an importer's use is
-     checked against the settled type, and a link, adoption or widening recorded into a closure
-     declaration after the seal is an internal error, because every body that could record one ran
-     before it.
-     This builds M7.1 for std exports.
-   - In the second run, each pass reads the closure's settled tables and walks only the rest's
-     statements: name registration, signature hoisting, frame groups, return inference, the
-     constraint pre-pass, pass 2 and the pin rounds. A cycle cannot cross from the rest into the
-     closure. The write scan, the function summaries, place-solve, the global-init frame and
-     `elabPrepare` each get a per-root half and a program join.
-   - A closure body that demand reaches during the second run is checked against the closure's
-     settled declarations, never against the rest's.
-   - Step 0 counts the programs this changes, and each program that runs today and would stop
-     running is named before the step ships. Gate: the corpus and regress, read as any
-     check-order change is. Cost gate: the uncached check stays within the ratchet's tolerance,
-     measured by step 0's counters on the closure run's kept bodies.
+     no user module), and the rest. The program root lists the closure's statements first.
+   - Each check pass checks the closure root and settles it (hole defaults, open joins, held pins;
+     its held union arms wait for the rest's uses), then checks and settles the rest's root. The tables a root's check adds to reset once per
+     pass, before the first root; a root's pre-passes read only that root's declarations. A
+     table holding type indices is valid only in the type arena that filled it, which every pass
+     starts again.
+   - Emit preparation reads and rewrites every node (canonical type names, synthesized
+     declarations, init order, inferred-return records), so it runs once, after the last root.
+   - Each pass partitions the program root's statements again. A statement that lowering or a pin
+     round inserted belongs to the root of the next original statement, else to the rest's.
+   - A closure body that demand reaches during the rest's run is checked alone, against the
+     closure's settled declarations; it never reorders the rest's statements.
+   - Noted deviation: a pin restart re-checks the program as one root. Type-index tables outlive
+     a restart (the instance tables in `check_assignable.vl`) and are read back assuming the
+     arena re-interns in the first pass's order, which checking the closure first breaks.
+     Replaying both roots, and step 2's restore, need those tables keyed by more than an index;
+     the inventory row on that family is step 2's prerequisite. No snapshot here.
+   - The seal follows in the same step, in its own change: after the closure's settle, a link,
+     adoption or widening recorded into a closure declaration is an internal error, because every
+     body that could record one ran before it. With it this builds M7.1 for std exports.
+   - Gate: the corpus and regress, read as any check-order change is; each program that runs today
+     and would stop running is named before the step ships. Cost gate: the uncached check of a
+     one-import program stays within 5% of the single-root check.
 2. **One closure, in memory and on file.** The unit is the closure: nothing has to relocate.
    - On an instance that checks several programs (`--batch`, the LSP), the first check of a closure
      snapshots every compile-lifetime record at the end of the closure run. A later program with the
@@ -182,6 +182,10 @@ Guest fuel for `vl check`, with the compile cache off. Step 0's instrument re-re
      is `pipelineReset` and each owner's `*StateReset`. Each record step 0 finds outside the registry
      joins it first, and so does each instance-lifetime record the closure check reads (the parse
      bank, for one), or it is encoded by value: a snapshot refers to no record outside the registry.
+   - The closure's nodes, types and symbols are allocated before any of the rest's, so ids and
+     node order match the snapshot-then-append. The write scan, the function summaries,
+     place-solve, the global-init frame and `elabPrepare` each get a per-root half and a program
+     join, so a restored closure's halves are reused.
    - Win: the batch row toward one closure check plus 150 entry checks. Ceiling: `checkProgram` and
      `elabPrepare`. This is a target, not a measurement.
    - The file cache over that snapshot comes in the same step, because each CLI run and each pooled
