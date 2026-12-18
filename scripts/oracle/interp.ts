@@ -3806,6 +3806,15 @@ export class Interp {
             if (typeof v === "bigint") return new Flt(intAtFloat(v, Number(v), "f64"), 64);
             return v;
           }
+          // A decimal left outside `i32` is `i64` (T2.3), and at an `f64` its exact value is the float's.
+          if (x.name === "f64" && shr && !radix) {
+            const lv = this.eval(src!, env, null);
+            if (lv instanceof Lit && lv.i !== null && !litHolds(lv, "i32")) {
+              const v = this.binary(e, env, I64_TY);
+              if (typeof v === "bigint") return new Flt(intAtFloat(v, Number(v), "f64"), 64);
+              return v;
+            }
+          }
           if (x.name === "f64" && radix) exp = I64_TY;
           else if (shr && isConstTree(src!)) {
             const lv = this.eval(src!, env, null);
@@ -3895,7 +3904,18 @@ export class Interp {
     const rF64 = cmpConst && treeHas(e.r, "radix") && !treeHas(e.r, "float") && treeHas(e.l, "float");
     let l: Val, r: Val;
     const rExp = arithOp && !["<<", ">>", ">>>"].includes(op) ? exp : null;
-    if (arithOp && peerTyped(e.l) && !peerTyped(e.r) && (!exp || (intExp && !["<<", ">>", ">>>"].includes(op)))) {
+    // A join of literal trees beside a float is read as at that float destination (T2.3).
+    const litJoin = (x: Expr) => arithOp && !["<<", ">>", ">>>"].includes(op) && x.k === "if" && constLike(x);
+    const floatTy = (k: string | null): Ty | null => k === "f64" || k === "f32" ? { k: "name", name: k, args: [] } : null;
+    const floatConst = (x: Expr) => isConstTree(x) && treeHas(x, "float");
+    const atFloat = (x: Expr, fTy: Ty | null): Val => fTy ? this.convert(this.eval(x, env, fTy), fTy, env) : this.eval(x, env, null);
+    if (litJoin(e.l) && floatConst(e.r) && !exp) {
+      r = this.eval(e.r, env, null);
+      l = atFloat(e.l, floatTy(numKind(r instanceof Lit ? litDefault(r) : r)));
+    } else if (litJoin(e.r) && !exp && (!peerTyped(e.l) || floatConst(e.l))) {
+      l = this.eval(e.l, env, null);
+      r = atFloat(e.r, floatTy(numKind(l instanceof Lit ? litDefault(l) : l)));
+    } else if (arithOp && peerTyped(e.l) && !peerTyped(e.r) && (!exp || (intExp && !["<<", ">>", ">>>"].includes(op)))) {
       r = this.eval(e.r, env, rExp);
       const k = numKind(r);
       const kTy: Ty | null = k ? { k: "name", name: k, args: [] } : null;
@@ -4004,7 +4024,9 @@ export class Interp {
       // E9.1: a constant tree beside an `f32` target folds in f32 arithmetic, as at run time.
       f32Fold = this.foldsAtJoin(e.e, env) && numKind(cur) === "f32";
       let rhs: Val;
-      try { rhs = this.eval(e.e, env, null); } finally { f32Fold = false; }
+      // T2.3: an integer constant tree beside an `f64` target is read at it, as beside an `f64` operand.
+      const atF64 = numKind(cur) === "f64" && isConstTree(e.e) && !treeHas(e.e, "float");
+      try { rhs = this.eval(e.e, env, atF64 ? F64_TY : null); } finally { f32Fold = false; }
       // Q9: a join's taken float constant arm beside an `f32` target folds there too.
       if (rhs instanceof Lit && rhs.f !== null && rhs.arm && numKind(cur) === "f32") {
         f32Fold = true;
@@ -4818,7 +4840,7 @@ export class Interp {
     const was = castOperand;
     castOperand = true;
     let v: Val;
-    try { v = this.eval(e.e, env, wrapExact ? I64_TY : wide && ((isConstTree(e.e) && treeHas(e.e, "radix")) || (!isConstTree(e.e) && constLike(e.e))) ? e.ty : null); }
+    try { v = this.eval(e.e, env, wrapExact ? I64_TY : wide && ((isConstTree(e.e) && valueHasRadix(e.e)) || (!isConstTree(e.e) && constLike(e.e))) ? e.ty : null); }
     finally { castOperand = was; }
     const t = this.resolve(e.ty, env);
     if (t.k !== "name" || !NUMERIC.has(t.name) || (typeof v !== "boolean" && !(v instanceof Lit) && !numKind(v))) {

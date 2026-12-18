@@ -71,11 +71,20 @@ map-only rule beside a list rule would be two producers of one fact.
    `emitFail`, never a fallback; a check sweeps the two for agreement. A key's tag is its `$hash`, and the probe
    confirms a tag match with the key type's key-mode `$eq`. Both come from the equality plan
    ([`eq-plan`](../proposals/eq-plan.md), "Key relation and hash"). The map stores the key as
-   delivered, so a key mutated after insertion is lost and `keys()` yields the objects inserted.
+   delivered, so a key mutated after insertion is lost and `keys()` yields the objects inserted;
+   a bare float key is stored in its canonical spelling (eq-plan, "Key relation and hash").
+   A `set` or an `add` has one producer at every optimisation level, the shape's store helper
+   `compiler/ir_helper.vl:irMapSetFnCode`, which also writes its functype: the probe, the overwrite
+   or the append, the compaction an append triggers, the key's tag and stored spelling, the index
+   entry and the resize. A `delete` and a `clear` likewise each have one producer, the
+   flavor-blind shape's `compiler/ir_helper.vl:irMapDeleteFnCode` (the probe, the tombstone, the
+   cleared references, the size) and `compiler/ir_helper.vl:irMapClearFnCode` (the reset in place).
+   Each is an out-of-line call binaryen does not inline, a cost measured on
+   `bench/collections/id-table`.
    The map writers read the key only through one key-side enumeration, reached from a shape only by
    `mapShapeKeyKind`: `compiler/wasmEmit.vl:cmKeyKind` and its accessors, and the dispatch on the
-   key code in the probe, the append's tag, the resize, the slot position, clear, delete,
-   `mapKeyArmOf`, `mapGetHelperFnOf`, `mapGetHelperShape`, `mapKeysFrameOf` and `mapSetFuncType`,
+   key code in the probe, the append's tag, the resize, the slot position,
+   `mapKeyArmOf`, `mapGetHelperFnOf`, `mapGetHelperShape` and `mapKeysFrameOf`,
    and a key walk's one producer `compiler/map_shapes.vl:valKeyWalkCode`, read by
    `forInVarStructIdx`, `forInBackingOf`, `declareForInLocals` and the IR walk gate;
    the value side is key-blind. A value key joins that
@@ -135,7 +144,9 @@ map-only rule beside a list rule would be two producers of one fact.
   (`compiler/ir_helper.vl:probeStr`, `compiler/ir_helper.vl:probeI32`, the small-mode scan
   `compiler/ir_helper.vl:scanBegin`, `compiler/ir_helper.vl:irMapResizeFnCode`,
   `compiler/ir_helper.vl:irMapResizeIntFnCode`),
-  (`compiler/ir_helper.vl:irMapGetFnCode`, `compiler/ir_helper.vl:irMapCompactFnCode`,
+  (`compiler/ir_helper.vl:irMapGetFnCode`, `compiler/ir_helper.vl:irMapSetFnCode`,
+  `compiler/ir_helper.vl:irMapDeleteFnCode`, `compiler/ir_helper.vl:irMapClearFnCode`,
+  `compiler/ir_helper.vl:irMapCompactFnCode`,
   `compiler/ir_helper.vl:irMapResyncFnCode`, `compiler/ir_helper.vl:irListGrowFnCode`,
   `compiler/ir_helper.vl:irListCopyFnCode`), and the
   IR lowering of the map walk.
@@ -176,7 +187,9 @@ other than insertion order, and a map operation reading a struct other than the 
 was built at because a reader with no rule for the operand fell through to a real shape. A map's
 entry count or capacity disagreeing between the map and a list it holds: it holds none. A map key
 compared or hashed by a relation other than `==`'s key mode, and two equal key types holding
-different structs.
+different structs. A map entry stored differently by optimisation level or shape, such as a
+tag, canonical key, compaction or growth one writer has and another lacks: one store helper per
+shape writes every append.
 
 ## Status and gaps
 
@@ -194,8 +207,6 @@ and legacy writers still emit part of the map walk.
   removed by the TOTAL ratchets.
 - Legacy: the string, `i32`, `i64` and `f64` kinds' operations are written by legacy writers the
   IR lowering calls (`compiler/wasmEmit.vl:emitMapGetTail`, `compiler/wasmEmit.vl:mapHasTail`,
-  `compiler/wasmEmit.vl:mapDeleteTail`, `compiler/wasmEmit.vl:mapSetTail`,
-  `compiler/wasmEmit.vl:emitMapSetStore`, `compiler/wasmEmit.vl:emitMapResize`,
   `compiler/wasmEmit.vl:forInMapStash`, `compiler/wasmEmit.vl:mapListStep`,
   `compiler/wasmEmit.vl:mapKeysFrameOf` and the `compiler/wasmEmit.vl:emitMapProbe` kind ladder),
   and the value-key kind dispatches from the same writers' key enumeration to `ir_helper`

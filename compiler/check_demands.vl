@@ -444,6 +444,7 @@ import { ubNoteArgDemand, ubOwnTpUseNote } from "./check_mismatch_notes"
 import { neKeys, neKill } from "./check_narrow_ends"
 import {
   callMayWrite,
+  copyCallHits,
   crCapRecCheck,
   crCaptureCallCheck,
   crLoopReadCheck,
@@ -518,7 +519,11 @@ import {
   moduleNameTyOf,
   scopeBindsNonFnNamed,
 } from "./check_scopes"
-import { jwRecordSite, recordTestWarning } from "./check_side_rows"
+import {
+  jwRecordSite,
+  jwSiteArmNote,
+  recordTestWarning,
+} from "./check_side_rows"
 import {
   SUBST_HOLES,
   SUBST_NESTED,
@@ -793,11 +798,12 @@ export function noteCallInvalidations(callIx: i32) {
   if npKeys.length == 0 { return 0 }
   let i = 0
   while i < npKeys.length {
-    if !placeIsPath(npPlace[i]) {
+    const copyHit = copyCallHits(callIx, i)
+    if !placeIsPath(npPlace[i]) && !copyHit {
       i = i + 1
       continue
     }
-    if callMayWrite(callIx, npPlace[i], npKeys[i]) {
+    if copyHit || callMayWrite(callIx, npPlace[i], npKeys[i]) {
       let cprev = -1
       if npInvBy[i] < 0 { cprev = npTys[i] }
       // The mark is first-cause-wins — a write's attribution outranks a call's, which is what
@@ -5436,7 +5442,23 @@ export function jsonDeepIsSite(
     return 0
   }
   jwRecordSite(ix, chkTy, jsonParamSpell(objTy, root), root)
+  jwSiteArmNote(ix, jsonCopyArm(root, chkTy))
   return 1
+}
+
+// The member of tree `root` holding every value of shape `chkTy`: its map for a map or record,
+// its list for a list, else `root` itself.
+function jsonCopyArm(root: i32, chkTy: i32): i32 {
+  // A pattern admitting null spans the null member too, so it pins no single member.
+  const c = tyAt(chkTy)
+  const wantMap = c is TyMap || c is TyObj
+  if !wantMap && !(c is TyArray) { return root }
+  for m in jsonUnionMembers(root) {
+    const t = tyAt(m)
+    if wantMap && t is TyMap { return m }
+    if !wantMap && t is TyArray { return m }
+  }
+  return root
 }
 
 // The walker's parameter, spelled through names the program already carries — the root, plus

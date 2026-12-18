@@ -51,6 +51,7 @@ import {
   TY_I32,
   TY_I64,
   TY_NEVER,
+  TY_V128,
   eqWideKind,
   mkArrayTy,
 } from "./check_types"
@@ -61,7 +62,6 @@ import {
   KEY_OP_CANON,
   KEY_OP_FEQ,
   KEY_OP_HASH,
-  KEY_OP_HASH_KEY,
   KEY_OP_HASH_NUM,
   KEY_OP_PROBE,
   KEY_OP_RESIZE,
@@ -98,6 +98,9 @@ import {
   helpEqAtomStrFn,
   helpEqRepFnAt,
   helpKeyFn,
+  keyValCanonFn,
+  mapProbeFnOf,
+  mapResizeFnOf,
   mapValKeyElemRep,
 } from "./ir_eq"
 import {
@@ -110,6 +113,7 @@ import {
   MF_INDEX,
   MF_KEYS,
   MF_LIVE,
+  MF_NEXT,
   MF_SEQS,
   MF_SIZE,
   MF_VALS,
@@ -129,6 +133,8 @@ import {
   gMapGetShape,
   gMapGetStrKey,
   helpBoxPayloadFn,
+  helpMapProbeFn,
+  helpMapResizeFn,
   helpStrEqFn,
   helpStrHashFn,
   helpUtf8DecFn,
@@ -166,6 +172,7 @@ function tyOf(r: i32): i32 {
   if r == BOOL() { return TY_BOOL }
   if r == I64() { return TY_I64 }
   if r == F32() { return TY_F32 }
+  if TY_V128 >= 0 && r == repNodeOfTy(TY_V128) { return TY_V128 }
   return -1
 }
 
@@ -1545,6 +1552,380 @@ export function irMapGetFnCode(out: u8[], row: i32): i32 {
   set(o, i32(gMapGetMiss[row]))
   ret(ifValue(has, o, a, close()))
   return finish("__map_get__", out)
+}
+
+// Field `f` of map `m`, a non-null array of heap type `heap`.
+function mapArr(m: Opnd, mapTy: i32, f: i32, heap: i32): Opnd {
+  return field(m, mapTy, f, arr(heap, false))
+}
+
+// Sets `slot` to key `key`'s probe slot in map `m` (`__map_probe__` and its integer-tagged
+// twins); a string key's hash is `h`.
+function setProbe(t: MapCompactTys, m: Opnd, key: Opnd, h: Opnd, slot: OVar) {
+  const ix = mapArr(m, t.mapTy, MF_INDEX, aTy())
+  if t.keyKind == MAP_KEY_STR {
+    const count = field(m, t.mapTy, MF_COUNT, I32())
+    const lv = mapArr(m, t.mapTy, MF_LIVE, aTy())
+    const kb = mapArr(m, t.mapTy, MF_KEYS, t.keysBack)
+    set(
+      slot,
+      raw(I32(), "call", -1, [h, ix, count, lv, kb, key], helpMapProbeFn()),
+    )
+    return 0
+  }
+  const kb = mapArr(m, t.mapTy, MF_KEYS, t.keysBack)
+  const count = field(m, t.mapTy, MF_COUNT, I32())
+  const lv = mapArr(m, t.mapTy, MF_LIVE, aTy())
+  set(
+    slot,
+    raw(I32(), "call", -1, [ix, key, kb, count, lv], mapProbeFnOf(t.keyKind)),
+  )
+  return 0
+}
+
+// Sets `ent` to probe slot `slot`'s entry in map `m`, 0 for none: a small map's negative slot
+// carries it as `-1 - entry`, an indexed one's index holds it.
+function setEntry(t: MapCompactTys, m: Opnd, slot: OVar, ent: OVar) {
+  open()
+  set(ent, sub(i32(-1), slot))
+  const small = close()
+  open()
+  const ix = mapArr(m, t.mapTy, MF_INDEX, aTy())
+  const pos = if t.keyKind == MAP_KEY_STR { slot } else { pairEnt(slot) }
+  set(ent, aget(aTy(), ix, pos))
+  const indexed = close()
+  put(sIf(test("lt", slot, i32(0)), small, indexed, -1, true))
+}
+
+// Replaces map `m`'s entry array `f` of heap `back`, through `nb`, by one of `cap` slots holding
+// its first `count` entries.
+function regrow(
+  m: Opnd,
+  mapTy: i32,
+  f: i32,
+  back: i32,
+  count: Opnd,
+  cap: Opnd,
+  nb: OVar,
+) {
+  set(nb, raw(arr(back, false), "array.new_default", back, [cap], 0))
+  eff(
+    "array.copy",
+    back,
+    [nb, i32(0), mapArr(m, mapTy, f, back), i32(0), count],
+    back,
+  )
+  eff("struct.set", mapTy, [m, nb], f)
+}
+
+// Grows map `m`'s entry array `f` (and with `live` its `live` and `seqs`) to twice its length, 8
+// from none, when its `count` entries fill it.
+function growFull(
+  m: Opnd,
+  t: MapCompactTys,
+  f: i32,
+  back: i32,
+  count: OVar,
+  cap: OVar,
+  nb: OVar,
+  live: OVar | null,
+  seqs: OVar | null,
+) {
+  const len = raw(I32(), "array.len", back, [mapArr(m, t.mapTy, f, back)], 0)
+  const full = test("eq", count, len)
+  open()
+  const o = local(I32(), -1)
+  open()
+  set(o, i32(8))
+  const a = close()
+  open()
+  set(o, shl(count, 1))
+  const b = close()
+  set(cap, ifValue(eqz(count), o, a, b))
+  regrow(m, t.mapTy, f, back, count, cap, nb)
+  if live != null && seqs != null {
+    regrow(m, t.mapTy, MF_LIVE, aTy(), count, cap, live)
+    regrow(m, t.mapTy, MF_SEQS, ia64TypeIdx, count, cap, seqs)
+  }
+  when(full, close())
+}
+
+// The rep of a map store's value: an mv slot's of kind `vk` over element heap `heap`, a mono
+// map's or a Set's (`vk` "") i32.
+export function irMapSetValRep(vk: string, heap: i32): i32 {
+  if vk == "" { return I32() }
+  if vk == "f64" { return F64() }
+  if vk == "i64" { return I64() }
+  if vk == "f32" { return F32() }
+  if vk == "v128" { return repNodeOfTy(TY_V128) }
+  return arr(heap, true)
+}
+
+// The rep of a map store's key of key kind `kk`.
+function mapSetKeyRep(kk: i32): i32 {
+  if kk == MAP_KEY_STR { return str() }
+  if kk >= MAP_KEY_VAL { return eqReadRep(keyValRep(kk - MAP_KEY_VAL)) }
+  return I32()
+}
+
+// The functype of `__map_set_<row>__` over shape tys `t` and value rep `valRep`: the same reps
+// `irMapSetFnCode` takes its parameters at.
+export function irMapSetFuncType(t: MapCompactTys, valRep: i32) {
+  wFuncTypeTag()
+  wULEB(3)
+  wParamValtype(arr(t.mapTy, false))
+  wParamValtype(mapSetKeyRep(t.keyKind))
+  wParamValtype(valRep)
+  wULEB(0)
+}
+
+// `__map_set_<row>__(m, key, value)`: a map's `set` or a Set's `add`. A present key's value is
+// overwritten (a Set's left alone); a new key is appended after compacting a map whose dead
+// entries outnumber its live ones by `INITIAL_CAP`, stored canonical (T7.3), and indexed, and the
+// index grown by `__map_resize__`. `valRep` is the value's rep, `cmpFn` the compaction or -1.
+export function irMapSetFnCode(
+  out: u8[],
+  t: MapCompactTys,
+  valRep: i32,
+  cmpFn: i32,
+): i32 {
+  const mapTy = t.mapTy
+  const kk = t.keyKind
+  const vi = kk - MAP_KEY_VAL
+  begin(repNodeOfTy(TY_NEVER))
+  const m = param(arr(mapTy, false))
+  const key = param(mapSetKeyRep(kk))
+  const v = param(valRep)
+  const slot = local(I32(), 3)
+  const ent = local(I32(), 4)
+  const count = local(I32(), 5)
+  const cap = local(I32(), 6)
+  const h = local(I32(), 7)
+  const nk = local(arr(t.keysBack, false), 8)
+  const ni = local(arr(aTy(), false), 9)
+  let next = 10
+  let nv: OVar = ni
+  if !t.isSet {
+    nv = local(arr(t.valsBack, false), next)
+    next = next + 1
+  }
+  let ns: OVar | null = null
+  if gMapDeletes {
+    ns = local(arr(ia64TypeIdx, false), next)
+    next = next + 1
+  }
+  if kk >= MAP_KEY_VAL { keyNumLocalsAt(keyValRep(vi), next) }
+  if kk == MAP_KEY_STR {
+    set(h, raw(I32(), "call", -1, [key], helpStrHashFn()))
+  }
+  setProbe(t, m, key, h, slot)
+  setEntry(t, m, slot, ent)
+  open()
+  if !t.isSet {
+    const vb = mapArr(m, mapTy, MF_VALS, t.valsBack)
+    eff("array.set", t.valsBack, [vb, sub(ent, i32(1)), v], 0)
+  }
+  const hit = close()
+  open()
+  set(count, field(m, mapTy, MF_COUNT, I32()))
+  if cmpFn >= 0 {
+    const dead = sub(count, field(m, mapTy, MF_SIZE, I32()))
+    const many = gtU(dead, add(field(m, mapTy, MF_SIZE, I32()), i32(8)))
+    open()
+    eff("call", -1, [m], cmpFn)
+    setProbe(t, m, key, h, slot)
+    set(count, field(m, mapTy, MF_COUNT, I32()))
+    when(many, close())
+  }
+  // An indexed map's slot takes the entry, beside an integer key's tag: an i32 key is its own,
+  // a value key's is its hash.
+  open()
+  if kk >= MAP_KEY_VAL { set(h, keyHashOf(keyValRep(vi), key)) }
+  if kk != MAP_KEY_STR {
+    const ixt = mapArr(m, mapTy, MF_INDEX, aTy())
+    eff(
+      "array.set",
+      aTy(),
+      [ixt, shl(slot, 1), if kk >= MAP_KEY_VAL { h } else { key }],
+      0,
+    )
+  }
+  const ixe = mapArr(m, mapTy, MF_INDEX, aTy())
+  const pos = if kk == MAP_KEY_STR { slot } else { pairEnt(slot) }
+  eff("array.set", aTy(), [ixe, pos, add(count, i32(1))], 0)
+  const place = close()
+  when(test("ge", slot, i32(0)), place)
+  growFull(
+    m,
+    t,
+    MF_KEYS,
+    t.keysBack,
+    count,
+    cap,
+    nk,
+    if gMapDeletes { ni } else { null },
+    ns,
+  )
+  if gMapDeletes {
+    const lv = mapArr(m, mapTy, MF_LIVE, aTy())
+    eff("array.set", aTy(), [lv, count, i32(1)], 0)
+    const sq = mapArr(m, mapTy, MF_SEQS, ia64TypeIdx)
+    eff(
+      "array.set",
+      ia64TypeIdx,
+      [sq, count, field(m, mapTy, MF_NEXT, I64())],
+      0,
+    )
+    const nx = op(I64(), "add", field(m, mapTy, MF_NEXT, I64()), oiOf(I64(), 1))
+    eff("struct.set", mapTy, [m, nx], MF_NEXT)
+  }
+  const kb = mapArr(m, mapTy, MF_KEYS, t.keysBack)
+  const canon = if kk >= MAP_KEY_VAL { keyValCanonFn(vi) } else { -1 }
+  const kv = if canon >= 0 { raw(mapSetKeyRep(kk), "call", -1, [key], canon) } else { key }
+  eff("array.set", t.keysBack, [kb, count, kv], 0)
+  if !t.isSet {
+    growFull(m, t, MF_VALS, t.valsBack, count, cap, nv, null, null)
+    const vb = mapArr(m, mapTy, MF_VALS, t.valsBack)
+    eff("array.set", t.valsBack, [vb, count, v], 0)
+  }
+  eff("struct.set", mapTy, [m, add(count, i32(1))], MF_COUNT)
+  eff(
+    "struct.set",
+    mapTy,
+    [m, add(field(m, mapTy, MF_SIZE, I32()), i32(1))],
+    MF_SIZE,
+  )
+  const ix = mapArr(m, mapTy, MF_INDEX, aTy())
+  const kb2 = mapArr(m, mapTy, MF_KEYS, t.keysBack)
+  const lv2 = mapArr(m, mapTy, MF_LIVE, aTy())
+  const n1 = add(count, i32(1))
+  if kk == MAP_KEY_STR {
+    const sz = field(m, mapTy, MF_SIZE, I32())
+    set(
+      ni,
+      raw(
+        arr(aTy(), false),
+        "call",
+        -1,
+        [ix, kb2, lv2, n1, sz],
+        helpMapResizeFn(),
+      ),
+    )
+  } else {
+    set(
+      ni,
+      raw(arr(aTy(), false), "call", -1, [ix, kb2, lv2, n1], mapResizeFnOf(kk)),
+    )
+  }
+  eff("struct.set", mapTy, [m, ni], MF_INDEX)
+  const miss = close()
+  put(sIf(truthy(ent), hit, miss, -1, true))
+  return finish("__map_set__", out)
+}
+
+// The functype of `__map_delete_<row>__` over shape tys `t`: the map and key `irMapSetFuncType`
+// takes, answering an i32.
+export function irMapDeleteFuncType(t: MapCompactTys) {
+  wFuncTypeTag()
+  wULEB(2)
+  wParamValtype(arr(t.mapTy, false))
+  wParamValtype(mapSetKeyRep(t.keyKind))
+  wULEB(1)
+  wValI32()
+  return 0
+}
+
+// `__map_delete_<row>__(m, key)`: a map's or Set's `delete`, answering whether it removed the
+// key. Its entry is tombstoned in place, keeping its insertion position: `live` cleared, an
+// indexed integer key's pair entry set to -1 (which no probe hits), its key and value references
+// cleared so nothing dropped stays reachable, and the size dropped.
+export function irMapDeleteFnCode(out: u8[], t: MapCompactTys): i32 {
+  const mapTy = t.mapTy
+  const kk = t.keyKind
+  begin(I32())
+  const m = param(arr(mapTy, false))
+  const key = param(mapSetKeyRep(kk))
+  const slot = local(I32(), 2)
+  const ent = local(I32(), 3)
+  const h = local(I32(), 4)
+  if kk == MAP_KEY_STR {
+    set(h, raw(I32(), "call", -1, [key], helpStrHashFn()))
+  }
+  setProbe(t, m, key, h, slot)
+  setEntry(t, m, slot, ent)
+  const o = local(I32(), -1)
+  open()
+  if kk != MAP_KEY_STR {
+    open()
+    const ix = mapArr(m, mapTy, MF_INDEX, aTy())
+    eff("array.set", aTy(), [ix, pairEnt(slot), i32(-1)], 0)
+    const indexed = close()
+    when(test("ge", slot, i32(0)), indexed)
+  }
+  const lv = mapArr(m, mapTy, MF_LIVE, aTy())
+  eff("array.set", aTy(), [lv, sub(ent, i32(1)), i32(0)], 0)
+  if t.keyNull >= 0 {
+    const kb = mapArr(m, mapTy, MF_KEYS, t.keysBack)
+    const at = sub(ent, i32(1))
+    const nul = raw(arr(t.keyNull, true), "ref.null", t.keyNull, [], 0)
+    eff("array.set", t.keysBack, [kb, at, nul], 0)
+  }
+  if !t.isSet && t.valNull >= 0 {
+    const vb = mapArr(m, mapTy, MF_VALS, t.valsBack)
+    const at = sub(ent, i32(1))
+    const nul = raw(arr(t.valNull, true), "ref.null", t.valNull, [], 0)
+    eff("array.set", t.valsBack, [vb, at, nul], 0)
+  }
+  const sz = sub(field(m, mapTy, MF_SIZE, I32()), i32(1))
+  eff("struct.set", mapTy, [m, sz], MF_SIZE)
+  set(o, i32(1))
+  const hit = close()
+  open()
+  set(o, i32(0))
+  const miss = close()
+  ret(ifValue(truthy(ent), o, hit, miss))
+  return finish("__map_delete__", out)
+}
+
+// Fills map `m`'s array field `f`, of heap `heap`, over its whole length with constant `c`, or
+// with a null of heap `nul` when it is not -1.
+function fillField(m: Opnd, mapTy: i32, f: i32, heap: i32, nul: i32, c: Opnd) {
+  const a = mapArr(m, mapTy, f, heap)
+  const v = if nul >= 0 { raw(arr(nul, true), "ref.null", nul, [], 0) } else { c }
+  const n = raw(I32(), "array.len", heap, [mapArr(m, mapTy, f, heap)], 0)
+  eff("array.fill", heap, [a, i32(0), v, n], 0)
+}
+
+// The functype of `__map_clear_<row>__` over shape tys `t`: the map, answering nothing.
+export function irMapClearFuncType(t: MapCompactTys) {
+  wFuncTypeTag()
+  wULEB(1)
+  wParamValtype(arr(t.mapTy, false))
+  wULEB(0)
+  return 0
+}
+
+// `__map_clear_<row>__(m)`: a map's or Set's `clear`, in place. Every index slot is freed, the
+// key and value references cleared over their whole backings, the count and size zeroed, and with
+// entry sequences each reset to -1, so a walk whose cursor stands past the new count resyncs and
+// visits the entries inserted after the clear.
+export function irMapClearFnCode(out: u8[], t: MapCompactTys): i32 {
+  const mapTy = t.mapTy
+  begin(repNodeOfTy(TY_NEVER))
+  const m = param(arr(mapTy, false))
+  fillField(m, mapTy, MF_INDEX, aTy(), -1, i32(0))
+  if t.keyNull >= 0 {
+    fillField(m, mapTy, MF_KEYS, t.keysBack, t.keyNull, i32(0))
+  }
+  if !t.isSet && t.valNull >= 0 {
+    fillField(m, mapTy, MF_VALS, t.valsBack, t.valNull, i32(0))
+  }
+  eff("struct.set", mapTy, [m, i32(0)], MF_COUNT)
+  eff("struct.set", mapTy, [m, i32(0)], MF_SIZE)
+  if gMapDeletes {
+    fillField(m, mapTy, MF_SEQS, ia64TypeIdx, -1, oiOf(I64(), -1))
+  }
+  return finish("__map_clear__", out)
 }
 
 // Stores `entry` at the first free slot of index `idx` from `slot`, advancing `slot`; with a
@@ -3053,7 +3434,6 @@ export function irKeyHelpFnCode(out: u8[], row: i32): i32 {
   const arg = gKeyHelpArg[row]
   if op == KEY_OP_FEQ { return keyFeqFnCode(out, arg) }
   if op == KEY_OP_HASH_NUM { return keyHashNumFnCode(out, arg) }
-  if op == KEY_OP_HASH_KEY { return keyHashKeyFnCode(out, arg) }
   if op == KEY_OP_CANON { return keyCanonFnCode(out, arg) }
   if op == KEY_OP_HASH { return keyHashFnCode(out, arg) }
   if op == KEY_OP_SAME { return keySameFnCode(out, arg) }
@@ -3087,10 +3467,7 @@ export function irKeyHelpFuncType(row: i32) {
     }
     return 0
   }
-  const p = if op == KEY_OP_FEQ
-    || op == KEY_OP_HASH_NUM
-    || op == KEY_OP_HASH_KEY
-    || op == KEY_OP_CANON { numRep(arg) } else { eqReadRep(arg) }
+  const p = if op == KEY_OP_FEQ || op == KEY_OP_HASH_NUM || op == KEY_OP_CANON { numRep(arg) } else { eqReadRep(arg) }
   wULEB(if op == KEY_OP_FEQ || op == KEY_OP_SAME { 2 } else { 1 })
   wParamValtype(p)
   if op == KEY_OP_FEQ || op == KEY_OP_SAME { wParamValtype(p) }
@@ -3133,16 +3510,6 @@ function keyHashNumFnCode(out: u8[], k: i32): i32 {
   set(bits, raw(I64(), "bits64", -1, [d], 0))
   ret(tagOfI64(bits))
   return finish("__key_hash_num__", out)
-}
-
-// The hash helper of a bare number key of kind `k` (`keyHashBare`).
-function keyHashKeyFnCode(out: u8[], k: i32): i32 {
-  begin(I32())
-  const v = param(numRep(k))
-  ret(
-    keyHashBare(k, v, { kd: local(F64(), 1), kbits: local(I64(), 2), ksv: v }),
-  )
-  return finish("__key_hash_key__", out)
 }
 
 // Float key `v` of kind `k` as a map stores it: -0 as 0 and every NaN as the one NaN.
