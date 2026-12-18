@@ -596,6 +596,7 @@ import {
   helpBoxNewFn,
   helpBoxPayloadFn,
   helpListGrowFn,
+  helpMapDelFn,
   helpMapEntryFn,
   helpMapEntryI32Fn,
   helpMapGetFn,
@@ -706,14 +707,13 @@ import {
   variantHeap,
   variantRowOf,
 } from "./emit_state"
-import { valKeyIsVal, valKeyRefHeap } from "./ir_val_key"
+import { valKeyIsVal } from "./ir_val_key"
 import {
   catBackIdxOf,
   catWrapIdxOf,
   emitFail,
   emitFailAt,
   fbArrayCopy,
-  fbArrayFill,
   fbArrayGet,
   fbArrayLen,
   fbArrayNew,
@@ -11683,15 +11683,6 @@ function emitMapProbe(needSlotAsked: boolean) {
   return 0
 }
 
-// `if slot >= 0`, around an index write a small map, whose probe slot is negative, skips.
-function emitIfIndexed() {
-  pushMapScr(3)
-  fbI32Const(0)
-  fbI32Bin(78) // 0x4e i32.ge_s
-  fbIf(64)
-  return 0
-}
-
 // The one home of the `-3` map-value reject. Four op sites each spelled out this verdict, two of
 // them enumerating a supported side that went stale. So the message names the remainder instead,
 // which is small and stays small: `mvValKindOfTy` lowers every scalar, litunion atom, struct,
@@ -12721,101 +12712,14 @@ export function mapValsFrameOf(recvIx: i32, fnIx: i32): MapListFrame {
   return q
 }
 
-// After a map ref of shape `shape` is on the stack: `m.clear()`'s reset in place, every index slot
-// freed, the keys' and values' backings cleared and every count zeroed, as `emitMapClear` writes it.
-export function mapClearTail(shape: i32): i32 {
-  cmSlot = mapShapeFoldSet(shape)
-  const mslot = cmSlot
-  setMapRef()
-  pushMapIndex()
-  fbI32Const(0)
-  fbI32Const(0)
-  pushMapIndex()
-  fbArrayLen()
-  fbArrayFill(aTy()) // index[0 .. len) = 0, every slot free
-  // A ref backing is cleared over its whole length, so no dropped key or value stays reachable.
-  if valKeyRefHeap(cmKeyKind()) >= 0 {
-    pushMapKeysBacking()
-    fbI32Const(0)
-    fbRefNull(valKeyRefHeap(cmKeyKind()))
-    pushMapKeysBacking()
-    fbArrayLen()
-    fbArrayFill(cmKeysBack())
+// A delete (`HELP_MAP_DELETE`) or clear (`HELP_MAP_CLEAR`) over map shape `shape`, `base` naming
+// which: a call to its flavor-blind row's helper over the map and, for a delete, the key.
+export function mapDelTail(base: i32, shape: i32): i32 {
+  const row = mapShapeRow(mapShapeFoldSet(shape), mvMapTypeIdx.length)
+  if row < 0 {
+    return emitFail("internal: a map delete's shape has no helper row")
   }
-  if mslot >= 0 && mvScalarValKind(mslot) == null {
-    pushMapValsBacking()
-    fbI32Const(0)
-    fbRefNull(mvValElemHeapOf(mslot))
-    pushMapValsBacking()
-    fbArrayLen()
-    fbArrayFill(cmValsBack())
-  }
-  pushMapRef()
-  fbI32Const(0)
-  fbStructSet(cmMapTy(), MF_COUNT)
-  pushMapRef()
-  fbI32Const(0)
-  fbStructSet(cmMapTy(), MF_SIZE)
-  return 0
-}
-
-// After a map delete's receiver, key and op context: the probe to the entry's slot, then the
-// tombstone and the 0 or 1 `emitMapDelete` writes.
-export function mapDeleteTail(): i32 {
-  fbLocalSet(cmKeyLocal()) // the target key
-  setMapRef()
-  if emitMapProbe(true) < 0 { return -1 }
-  const mslot = cmSlot
-  // if entry == 0 { 0 } else { tombstone ; drop refs ; size-- ; 1 }
-  pushMapScr(5) // entry
-  fbIf(127)     // if (entry != 0), 0x7f i32 blocktype
-  // an integer key's pair: entry = -1, a probe marker never hit again (a string key's slot keeps
-  // its entry, whose `live` below is what the probe tests)
-  if cmKeyInt() {
-    emitIfIndexed()
-    pushMapIndex()
-    pushMapSlotPos(1)
-    fbI32Const(0 - 1)
-    fbArraySet(aTy())
-    fbEnd()
-  }
-  // live[entry-1] = 0  (tombstone; keeps the entry's insertion-order position)
-  pushMapLive()
-  pushMapScr(5)     // entry
-  fbI32Const(1)
-  fbI32Bin(107)     // i32.sub (entry - 1)
-  fbI32Const(0)
-  fbArraySet(aTy()) // array.set live[entry-1] = 0
-  // keys.backing[entry-1] = null  (a reference key; a scalar key holds no payload)
-  if valKeyRefHeap(cmKeyKind()) >= 0 {
-    pushMapKeysBacking()
-    pushMapScr(5)
-    fbI32Const(1)
-    fbI32Bin(107)
-    fbRefNull(valKeyRefHeap(cmKeyKind()))
-    fbArraySet(cmKeysBack())
-  }
-  // vals.backing[entry-1] = null  (a ref value; a scalar value holds no payload)
-  if mslot >= 0 && mvScalarValKind(mslot) == null {
-    pushMapValsBacking()
-    pushMapScr(5)
-    fbI32Const(1)
-    fbI32Bin(107)
-    fbRefNull(mvValElemHeapOf(mslot))
-    fbArraySet(cmValsBack())
-  }
-  // size = size - 1
-  pushMapRef()  // mapRef
-  pushMapSize()
-  fbI32Const(1)
-  fbI32Bin(107) // i32.sub
-  fbStructSet(cmMapTy(), MF_SIZE)
-  // result = 1: a key is removed.
-  fbI32Const(1)
-  fbElse() // else
-  // result = 0 (absent)
-  fbI32Const(0)
-  fbEnd() // end (entry if)
+  fbCall(helpMapDelFn(base, row))
   return 0
 }
 

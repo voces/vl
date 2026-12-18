@@ -76,11 +76,13 @@ map-only rule beside a list rule would be two producers of one fact.
    A `set` or an `add` has one producer at every optimisation level, the shape's store helper
    `compiler/ir_helper.vl:irMapSetFnCode`, which also writes its functype: the probe, the overwrite
    or the append, the compaction an append triggers, the key's tag and stored spelling, the index
-   entry and the resize.
+   entry and the resize. A `delete` and a `clear` likewise each have one producer, the
+   flavor-blind shape's `compiler/ir_helper.vl:irMapDeleteFnCode` (the probe, the tombstone, the
+   cleared references, the size) and `compiler/ir_helper.vl:irMapClearFnCode` (the reset in place).
    The map writers read the key only through one key-side enumeration, reached from a shape only by
    `mapShapeKeyKind`: `compiler/wasmEmit.vl:cmKeyKind` and its accessors, and the dispatch on the
-   key code in the probe, the append's tag, the resize, the slot position, clear, delete,
-   `mapKeyArmOf`, `mapGetHelperFnOf`, `mapGetHelperShape`, `mapKeysFrameOf` and `mapSetFuncType`,
+   key code in the probe, the append's tag, the resize, the slot position,
+   `mapKeyArmOf`, `mapGetHelperFnOf`, `mapGetHelperShape` and `mapKeysFrameOf`,
    and a key walk's one producer `compiler/map_shapes.vl:valKeyWalkCode`, read by
    `forInVarStructIdx`, `forInBackingOf`, `declareForInLocals` and the IR walk gate;
    the value side is key-blind. A value key joins that
@@ -201,7 +203,7 @@ and legacy writers still emit part of the map walk.
   removed by the TOTAL ratchets.
 - Legacy: the string, `i32`, `i64` and `f64` kinds' operations are written by legacy writers the
   IR lowering calls (`compiler/wasmEmit.vl:emitMapGetTail`, `compiler/wasmEmit.vl:mapHasTail`,
-  `compiler/wasmEmit.vl:mapDeleteTail`, `compiler/wasmEmit.vl:forInMapStash`, `compiler/wasmEmit.vl:mapListStep`,
+  `compiler/wasmEmit.vl:forInMapStash`, `compiler/wasmEmit.vl:mapListStep`,
   `compiler/wasmEmit.vl:mapKeysFrameOf` and the `compiler/wasmEmit.vl:emitMapProbe` kind ladder),
   and the value-key kind dispatches from the same writers' key enumeration to `ir_helper`
   functions; removed by the TOTAL ratchets, which delete the writers and that enumeration with
