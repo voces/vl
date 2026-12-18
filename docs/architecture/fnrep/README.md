@@ -979,12 +979,17 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   call at another key traps (clause 1), and `convRefuse` and the miss check do not judge crossings.
   Removed when the crossing is recorded as a creation of its frame.
 - A crossing site that classes of two layouts, or two instances of one generic body, reach keeps no
-  bundle, and a class that needs an entry there is not served at all. Removed when a crossing
+  bundle, and a class that needs an entry there is not served at all; one that needs none there
+  stays served, and its site holds the first instance's closure. Where the decision gives a
+  crossing no bundle (a split site, an unserved class), the builder's own entry
+  (`compiler/ir_build.vl:tagCloMemberPick`, `tcConv`) is stored instead. Removed when a crossing
   site's bundle is keyed by its holding unit.
-- A conversion entry is admitted only where each value it converts, between the target unit's
-  built rep and the key's, carries no map or set (`compiler/ir_fnrep.vl:entryRepsHold`): a thunk's
-  own storage lowers a map at its type's struct, not at its place's keyed one. A value at the same
-  rep is returned as the call leaves it. A key refused there keeps no entry, and its call traps.
+- A conversion entry a bundle stores is admitted only where each value it converts, between the
+  target unit's kept rep (`compiler/fnrep_state.vl:unitParamRepOf`, `unitResultRepOf`) and the
+  key's, carries no map or set (`compiler/ir_fnrep.vl:entryRepsHold`); its thunk calls the unit at
+  those kept reps. A thunk's own storage lowers a map at its type's struct, not at its place's
+  keyed one; a value at the same rep is returned as the call leaves it. A key refused there keeps
+  no entry, and its call traps. An entry `tagCloMemberConv` mints for a crossing is not judged.
   Removed when map and set reps are lowered per keyed place in the IR.
 - A key under an instance other than the lambda's direct encloser's is not demanded, nor a
   capturing lambda's key whose env layout has no key, nor a key no call made (a place's call outside
