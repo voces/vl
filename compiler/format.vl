@@ -21,6 +21,7 @@ import {
   Block,
   BoolLit,
   BreakStmt,
+  BreakVal,
   Call,
   CharLit,
   CompoundAssign,
@@ -70,7 +71,6 @@ import {
   Unary,
   UnionDecl,
   WhileStmt,
-  brkValSeen,
   callTyArgEndsOf,
   callTyArgsOf,
   declNameTokOf,
@@ -79,7 +79,6 @@ import {
   getDeclPropOf,
   isBodyTyDecl,
   nodeAt,
-  nodeChildren,
   nodeEndOf,
   omDotStr,
   opDeclOpOf,
@@ -646,9 +645,7 @@ export function formatProgram(progRoot: i32) {
     // D1045 — a body-scoped `type` is filtered one scope in for the same reason: the parser
     // hoists it into `progStmts` and it stays at its lexical position as well.
     topPrevLine = emitImports()
-    fmtBrkVal = Map()
     exprSeen = Map()
-    fmtFoldBreaks(progRoot)
     const stmts: i32[] = []
     let fi = 0
     while fi < root.progStmts.length {
@@ -700,77 +697,18 @@ function hasMark(text: string) {
   return false
 }
 
-// `break v` parses as the value's statement followed by the break (`brkHasVal`). The printer
-// reads the two as one statement, so `fmtFoldBreaks` moves each value out of its list into
-// this map, keyed by the break node.
-let fmtBrkVal: {[i32]: i32} = Map()
-
-// Folds every `break v` under node `ix`, values included, as `fmtBrkVal` describes.
-// Walked with an explicit stack, since an `else if` chain nests thousands deep (D1990).
-function fmtFoldBreaks(root: i32) {
-  if !brkValSeen { return 0 }
-  const todo: i32[] = [root]
-  while todo.length > 0 {
-    const ix = todo.pop() ?? -1
-    if ix >= 0 && ix < P.nodes.length {
-      const kids = nodeChildren(ix)
-      let i = 0
-      while i < kids.length {
-        todo.push(kids[i])
-        i = i + 1
-      }
-      fmtFoldBlock(ix)
-    }
-  }
-  return 0
-}
-
-// Folds the `break v`s of one statement list, when `ix` is a block.
-function fmtFoldBlock(ix: i32) {
-  const n = nodeAt(ix)
-  if n is Block {
-    const st = n.blkStmts
-    const out: i32[] = []
-    let j = 0
-    while j < st.length {
-      let folded = false
-      const b = nodeAt(fmtNodeOr(st[j]))
-      if b is BreakStmt {
-        if b.brkHasVal == 1 && out.length > 0 {
-          fmtBrkVal[st[j]] = out[out.length - 1]
-          out.pop()
-          out.push(st[j])
-          folded = true
-        }
-      }
-      if !folded { out.push(st[j]) }
-      j = j + 1
-    }
-    while st.length > 0 { st.pop() }
-    let m = 0
-    while m < out.length {
-      st.push(out[m])
-      m = m + 1
-    }
-  }
-  return 0
-}
-
-// `ix` where it names an arena node, else the root (never a break).
-function fmtNodeOr(ix: i32): i32 {
-  if ix < 0 || ix >= P.nodes.length { return 0 }
-  return ix
-}
-
 // The `break` statement's text: the keyword, its `@label` and its value.
 function breakText(ix: i32, indent: i32): string {
   const n = nodeAt(ix)
   if n is BreakStmt {
-    let t = n.brkKw
-    if n.brkLabel.length > 0 { t = t + " @" + n.brkLabel }
-    const v = fmtBrkVal[ix] ?? -1
-    if v >= 0 { t = t + " " + expr(v, indent, 0) }
-    return t
+    if n.brkLabel.length > 0 { return n.brkKw + " @" + n.brkLabel }
+    return n.brkKw
+  }
+  const s = synAt(ix)
+  if s is BreakVal {
+    let t = s.bvKw
+    if s.bvLabel.length > 0 { t = t + " @" + s.bvLabel }
+    return t + " " + expr(s.bvValue, indent, 0)
   }
   return ""
 }
@@ -1294,7 +1232,7 @@ function emitStatement(ix: i32, indent: i32) {
     emitForRange(ix, n, indent)
   } else if fv != null {
     emitForIn(fv, indent)
-  } else if n is BreakStmt {
+  } else if n is BreakStmt || synAt(ix) is BreakVal {
     emitMultiline(breakText(ix, indent), indent)
   } else if n is ContinueStmt {
     emitBreakContinue(n.contKw, n.contLabel, indent)
@@ -2067,7 +2005,7 @@ function statementInline(ix: i32, indent: i32) {
     if n.retArg < 0 { return "return" }
     return "return " + expr(n.retArg, indent, 0)
   }
-  if n is BreakStmt { return breakText(ix, indent) }
+  if n is BreakStmt || synAt(ix) is BreakVal { return breakText(ix, indent) }
   if n is ContinueStmt {
     if n.contLabel.length > 0 { return "continue @" + n.contLabel }
     return "continue"
@@ -2598,7 +2536,7 @@ function renderAssign(_ix: i32, node: BinExpr, indent: i32, column: i32) {
 }
 
 // A construct the parser kept as written: `a op= b`, `++a`, `a++`, a template, `!is`, `===`,
-// a type or record pattern, or a `for` over a record pattern.
+// a type or record pattern, a `for` over a record pattern, or a `break` with a value.
 function synRender(ix: i32, indent: i32, column: i32) {
   const s = synAt(ix)
   if s is CompoundAssign {
@@ -2624,6 +2562,7 @@ function synRender(ix: i32, indent: i32, column: i32) {
   // delimiters are data, and a multiline template's newlines and indentation are content.
   if s is TemplateLit { return sliceNode(ix) }
   if s is ForPat { return loopExpr(ix, indent) }
+  if s is BreakVal { return breakText(ix, indent) }
   return ""
 }
 

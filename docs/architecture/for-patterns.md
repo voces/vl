@@ -64,7 +64,7 @@ can fail; a hidden temporary that captures or is captured by a user name.
   pattern (braces and blanks make it unnameable), and one ordinary `kw name = temp.field`
   `LetDecl` per name, anchored at the name's token (`mkDeclNameTok`). A `const`/`let` pattern is
   `compiler/ast.vl:RecPat` (slots by `recPatBinding`), whose bindings `lowerRecPat` and
-  `lowerPatLists` put after its statement in every statement list, a recovered one-statement body
+  `lowerStmtLists` put after its statement in every statement list, a recovered one-statement body
   included; a `for` pattern is `ForPat`, whose bindings `lowerForPat` puts at the head of the
   loop body. Under `export`, the bindings are exported,
   never the temporary, and the driver's token scan records the bound names
