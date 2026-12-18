@@ -551,18 +551,18 @@ print(g(3) == null) // prints true
 ```
 
 ```vl
-function nothing<A>(_x: i32): A | null { return null }
-const xs = [nothing]
-print(xs[0](3) == null) // refused: cannot infer type parameter `A`: the callee's return type names it and no parameter does
+function gid<T>(x: T): T { return x }
+const f: (x: f64) => string = [gid][0] // refused: `f`: expected (x: f64) => string, got (T) => T
 ```
 
 > Status: in a generic body, a read off a list literal keys one instance for every instance of
 > the body, and the second traps (D19855); a read from a stored list or a member, and a call
-> through it bound by its destination, are refused at emit (D19914); a parameterless generic read at a list result builds an invalid
+> through a stored list bound by its destination, are refused at emit (D19914); a parameterless generic read at a list result builds an invalid
 > module (D19915); a call through a value does not yet hold a list or function result open for
 > its uses, and is refused, except that a function result read off a list takes uses at several
-> types and runs (D19922); a result holding the parameter in a set, map or record field is not yet
-> held open for its uses, and the call is refused (D19926); a call through a name bound to the
+> types where they share `i32`'s representation, and is refused at emit otherwise (D19922); a
+> result that is the parameter, or holds it in a union arm, a set, a map or a record field, is not
+> yet held open for its uses, and the call is refused, whatever the callee's spelling (D19926); a call through a name bound to the
 > generic is not bound by its destination or its result's uses, and is refused or built at `i32`
 > (D19927), and in a generic body such a name read at the body's type is refused (D19854).
 
@@ -594,9 +594,8 @@ print(p.length + q.length) // prints 2
 > chosen by the type it is delivered to, as an annotation chooses a name's, so where it is read
 > from cannot change what runs, and a value is judged by its declaration's rule, so neither can
 > how its callee is spelled. OCaml binds such a parameter from any later use of the value, as
-> VL does; where no use binds it, a refusal stands rather than a default a later use would
-> contradict. The instance rule is one-way: reversing it would refuse or re-type the first
-> example above; the refusal of an unbound result-only parameter is two-way.
+> VL does. The instance rule is one-way: reversing it would refuse or re-type the first example
+> above.
 
 <a id="t9-7"></a>**T9.7** A type parameter carries the requirements its body places on it: the operators,
 fields and joins the body uses, the calls the body makes through it, and the bound of any generic

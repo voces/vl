@@ -72,8 +72,8 @@ define an instance.
   elaboration's key readers, so a value whose result alone names a variable is one instance per
   destination result. An inference hole is decided by its base, never by a result. A list a
   function is read off is delivered at a list of the destination's type
-  (`compiler/check_expected.vl:seedExpected`'s one record, `arrLitWantAt`), and a literal holding
-  generic reads takes that type as its own (`compiler/check_container_lits.vl:litAtFnWant`); a
+  (`compiler/check_expected.vl:seedExpected`'s one record, `arrLitWantAt`), and a literal whose
+  elements name generic declarations takes that type as its own (`compiler/check_container_lits.vl:litAtFnWant`); a
   callee parameter naming a type variable decides nothing. Where
   nothing at the read binds a variable only the value's result names (no parameter of its type, no
   destination), the read or call is refused with the direct call's sentence
@@ -1488,8 +1488,14 @@ template's type is not every instance's (legacy below), beside its co-producer
   removed by delivering a read at type D its base at the container whose read slot is D, at
   every level.
 - Gap: a callee parameter naming a type variable an earlier argument has already bound is still
-  treated as deciding nothing, so a list read passed there is built at no instance; removed by
-  judging the parameter under the call's bindings so far.
+  treated as deciding nothing for the delivery, and judged under the call's bindings so far only
+  by the value judge; removed by one judge reading the call's bindings for every spelling.
+- Gap: a call through a value is judged by its destination only, not held open for its result's
+  uses as a declared callee's is (`compiler/check_rtp_hold.vl:rtpHoldOpen` reads the
+  declaration); removed by holding open from the callee's type.
+- Gap: a list literal whose elements are names bound to a generic, not the declaration, is not
+  delivered its destination, since retyping it re-keys the name's one instance; removed by INST
+  I3.
 - Legacy: mono binds the destination's result a second time (`compiler/emit_mono.vl:monoInstanceForReq`,
   `monoBindArenaFullTys`) and keys the instance on it; removed by reading those bindings from the
   elaboration's key, by INST I2.

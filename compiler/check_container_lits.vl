@@ -3,6 +3,7 @@
 import { valueJoinArmTys } from "./check_value_join"
 import { numLitListParamJoin } from "./check_num_adopt"
 import { inferQuiet } from "./check_cursor"
+import { tyUnscopedVarFrom } from "./check_statements"
 import { monoRecheckDepth } from "./check_list_union"
 import { recOpenHolePath, unresolvedHole } from "./check_leaf_steps"
 import { notePendingLit } from "./check_side_rows"
@@ -10,7 +11,9 @@ import { nodeTyIxOf } from "./check_node_tys"
 import {
   ArrayLit,
   FieldInit,
+  Ident,
   ObjLit,
+  P,
   hasSpreadItem,
   nodeAt,
   spreadArgOf,
@@ -46,6 +49,7 @@ import {
 } from "./check_fit_rules"
 import { valueIsFreshList } from "./check_nj_join"
 import { parenPeelIx } from "./check_places"
+import { identFnDeclOf } from "./check_scopes"
 import {
   neverValueSlotErr,
   objLitDupKeyErrs,
@@ -126,7 +130,7 @@ export function spreadElemTy(spdIx: i32) {
 
 // Extracted from `checkNodeReal`'s `ArrayLit` arm (C3: thin the dispatcher).
 export function checkArrayLitNode(n: ArrayLit, ix: i32) {
-  const t = litAtFnWant(ix, checkArrayLitNodeGo(n, ix))
+  const t = litAtFnWant(n, ix, checkArrayLitNodeGo(n, ix))
   // An empty list it holds that nothing writes takes the default at the program's end (D16879).
   const om: i32[] = [-1]
   if (
@@ -142,11 +146,33 @@ export function checkArrayLitNode(n: ArrayLit, ix: i32) {
   return t
 }
 
-// List literal `ix` typed `t` whose elements are generic function reads: the decided list of
-// function type it is delivered to (`arrLitWantAt`), as an annotated binding holds it; else `t`.
-function litAtFnWant(ix: i32, t: i32): i32 {
+// Whether function type `f` names a type variable no enclosing body declares: a callee's own,
+// which a guessed destination carries and which decides nothing.
+function fnTyUnscoped(f: i32): boolean {
+  const ft = tyAt(f)
+  if !(ft is TyFunc) { return false }
+  if tyUnscopedVarFrom(ft.fnRet) != "" { return true }
+  for p in ft.fnParamTypes {
+    if tyUnscopedVarFrom(p) != "" { return true }
+  }
+  return false
+}
+
+// List literal `n` at `ix` typed `t` whose elements each name a generic declaration: the decided
+// list of function type it is delivered to (`arrLitWantAt`), as an annotated binding holds it;
+// else `t`.
+function litAtFnWant(n: ArrayLit, ix: i32, t: i32): i32 {
   const w = arrLitWantAt.get(ix) ?? -1
   if w < 0 || t < 0 || t == TY_ERR || w == t || tyHasInferHole(w) { return t }
+  for el in n.arrElems {
+    const pe = parenPeelIx(el)
+    if pe < 0
+      || pe >= P.nodes.length
+      || !(nodeAt(pe) is Ident)
+      || identFnDeclOf(pe) < 0 {
+      return t
+    }
+  }
   const wa = tyAt(w)
   const ta = tyAt(t)
   if !(wa is TyArray) || !(ta is TyArray) { return t }
@@ -156,7 +182,8 @@ function litAtFnWant(ix: i32, t: i32): i32 {
     || te < 0
     || !(tyAt(we) is TyFunc)
     || !(tyAt(te) is TyFunc)
-    || !tyHasTyVar(te) {
+    || !tyHasTyVar(te)
+    || fnTyUnscoped(we) {
     return t
   }
   if !assignable(t, w) || !assignableExpr(ix, t, w) { return t }
