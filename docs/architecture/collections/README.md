@@ -206,7 +206,8 @@ compared or hashed by a relation other than `==`'s key mode, and two equal key t
 different structs. A map entry stored differently by optimisation level or shape, such as a
 tag, canonical key, compaction or growth one writer has and another lacks: one store helper per
 shape writes every append. A find, or a keys or values copy, that differs by optimisation level or
-call site: one operation helper per shape answers each.
+call site: one operation helper per shape answers each. A map read's value that differs by
+optimisation level or call site: one find and one entry read answer each.
 
 ## Status and gaps
 
