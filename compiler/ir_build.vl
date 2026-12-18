@@ -18296,8 +18296,8 @@ function mapGetOr(b: i32[], n: BinExpr, ix: i32, repIn: i32): Opnd {
   for id in db { b.push(id) }
   // The helper arm's default is a constant, the entry read's miss.
   if form == 0 {
+    // Form 0 is the helper arm, which `mapGetOrArmOf` picks only where the route has its one value.
     const hm = mapGetOrHelperRoute(rd.idxArr, n.binRight, ibFnIx, rk)
-    if hm.length != 1 { return irBMiss("map read helper default") }
     const ty = if rep != repIn { mapReadStoredTy(ix) } else { -1 }
     return mapGetFound(
       b,
@@ -18496,58 +18496,93 @@ function mapGetAt(
     return irConvert(b, bv, rep, heldTy(nodeTyAt(ix, ibFnIx)), ix)
   }
   if conv {
-    const sv = mapGetLet(b, r, rk.mkHeld, arm, ix, m.rmVal, repTyOf(m.rmVal))
+    const sv = mapGetLet(
+      b,
+      r,
+      rk.mkHeld,
+      arm,
+      ix,
+      rd.idxArr,
+      m.rmVal,
+      repTyOf(m.rmVal),
+    )
     if ibMiss != "" { return sv }
     return irConvert(b, sv, rep, heldTy(nodeTyAt(ix, ibFnIx)), ix)
   }
   if strMember {
-    return mapGetLet(b, r, rk.mkHeld, arm, ix, repNodeOfTy(TY_STR), TY_STR)
+    return mapGetLet(
+      b,
+      r,
+      rk.mkHeld,
+      arm,
+      ix,
+      rd.idxArr,
+      repNodeOfTy(TY_STR),
+      TY_STR,
+    )
   }
-  if nt >= 0 { return mapGetLet(b, r, rk.mkHeld, arm, ix, m.rmVal, nt) }
+  if nt >= 0 {
+    return mapGetLet(b, r, rk.mkHeld, arm, ix, rd.idxArr, m.rmVal, nt)
+  }
   // A read of a record held at another row's record is that row's, as `mapReadStoredRep`.
   if stTy >= 0 {
-    return mapGetLet(b, r, rk.mkHeld, arm, ix, repNodeOfTy(stTy), stTy)
+    return mapGetLet(
+      b,
+      r,
+      rk.mkHeld,
+      arm,
+      ix,
+      rd.idxArr,
+      repNodeOfTy(stTy),
+      stTy,
+    )
   }
   // A read at a twin of the value's rep is the value's own read, retagged.
   if twTy >= 0 {
-    const v = mapGetLet(b, r, rk.mkHeld, arm, ix, repNodeOfTy(twTy), twTy)
+    const v = mapGetLet(
+      b,
+      r,
+      rk.mkHeld,
+      arm,
+      ix,
+      rd.idxArr,
+      repNodeOfTy(twTy),
+      twTy,
+    )
     if ibMiss != "" { return v }
     return repTemp(b, { rgV: v }, ix, rep)
   }
   if bk < 0 && tempTy >= 0 {
-    return mapGetLet(b, r, rk.mkHeld, arm, ix, rep, tempTy)
+    return mapGetLet(b, r, rk.mkHeld, arm, ix, rd.idxArr, rep, tempTy)
   }
-  if bk < 0 { return mapGetLet(b, r, rk.mkHeld, arm, ix, rep, -1) }
+  if bk < 0 { return mapGetLet(b, r, rk.mkHeld, arm, ix, rd.idxArr, rep, -1) }
   // The box is the union's own, typed at it where a narrowed re-read's node is the member's.
   const bt = if tempTy >= 0 { tempTy } else if sk >= 0 { nodeTyAt(ix, ibFnIx) } else { holeBoxTyAt(ix, ibFnIx) }
   if bt < 0 || repNodeOfTy(heldTy(bt)) != rep {
     return irBMiss("map get box type")
   }
-  return mapGetLet(b, r, rk.mkHeld, arm, ix, rep, heldTy(bt))
+  return mapGetLet(b, r, rk.mkHeld, arm, ix, rd.idxArr, rep, heldTy(bt))
 }
 
-// Bare map read `r` held at `rep` (typed at `ty`, or its own where -1): on the `helper` arm, the
-// shape's find into a local and the site read of its entry, a miss the read's empty value.
+// Bare map read `r` of receiver node `recvIx`, held at `rep` (typed at `ty`, or its own where -1): on
+// the `helper` arm, the shape's find into a local and the site read of its entry, a miss the read's empty value.
 function mapGetLet(
   b: i32[],
   r: RMapGet,
   held: Opnd,
   arm: MapGetArm,
   ix: i32,
+  recvIx: i32,
   rep: i32,
   ty: i32,
 ): Opnd {
   if arm != "helper" || r.mtBox >= 0 || r.mtTrap {
     return if ty >= 0 { irBLetTempTy(b, r, ix, rep, ty) } else { irBLetTemp(b, r, ix, rep) }
   }
-  const rd = nodeAt(ix)
-  if !(rd is Index) { return irBMiss("map get") }
-  // The entry read is the read's value as stored, so it writes no narrowing after it.
-  if narrowedMapReadOf(ix, ibFnIx).nmArm != "none" {
-    return irBMiss("map entry read narrowed")
-  }
-  const miss = oiOf(repNodeOfTy(TY_I32), mapGetMissOf(rd.idxArr, ibFnIx))
-  return mapGetFound(b, r.mtLoc, held, r.mtKey, rd.idxArr, ix, miss, rep, ty)
+  // The entry read is the read's value as stored, held as i32 (`RMapEntryRead`), and a read
+  // `narrowedMapReadOf` narrows has a non-scalar value, so this read owes no narrowing after it.
+  const miss = oiOf(repNodeOfTy(TY_I32), mapGetMissOf(recvIx, ibFnIx))
+  return mapGetFound(b, r.mtLoc, held, r.mtKey, recvIx, ix, miss, rep, ty)
 }
 
 // Receiver `loc` (map node `recvIx`) and key `key` read at node `ix`: the shape's find into a
@@ -18720,14 +18755,6 @@ function mapRecvKeyOf(
   return mapRecvKeyHeldOf(b, recvIx, keyIx, why, false)
 }
 
-// A fresh local of receiver `o`'s rep and type, which the entry read reads again; -1 on a miss.
-function mapRecvHeldVar(o: OVar): i32 {
-  if o.ov < 0 || o.ov >= ib.irVars.length {
-    irBMiss("map read receiver")
-    return -1
-  }
-  return irVarNew(ib, irBOpRep(o), ib.irVars[o.ov].vTy, "local", -1)
-}
 // `mapRecvKeyOf`; under `hold` a receiver no slot holds is first held in a fresh local (`mkHeld`), ahead of
 // the key, for a read that takes the receiver twice (`mapGetFound`); `mkLoc` reads it below the key.
 function mapRecvKeyHeldOf(
@@ -18744,9 +18771,8 @@ function mapRecvKeyHeldOf(
   if g >= 0 { loc0 = mapGlobalLet(b, recvIx, g) }
   if ibMiss != "" { return null }
   let spilled = false
-  if hold && loc0 is OVar && !readsAgain(loc0) {
-    const lv = mapRecvHeldVar(loc0)
-    if lv < 0 { return null }
+  if hold && loc0 is OVar && loc0.ov >= 0 && !readsAgain(loc0) {
+    const lv = irVarNew(ib, irBOpRep(loc0), ib.irVars[loc0.ov].vTy, "local", -1)
     irBNode(b, { asDst: lv, asSrc: loc0 }, -1, ibNoValue, recvIx)
     if ibMiss != "" { return null }
     loc0 = ovOf(lv)
@@ -18766,9 +18792,14 @@ function mapRecvKeyHeldOf(
   // A held receiver is copied into a fresh local there instead, since the entry read reads it again.
   const lead: Opnd[] = [loc0]
   if mapRecvReassigned(b, at, loc0) {
-    if hold && loc0 is OVar {
-      const lv = mapRecvHeldVar(loc0)
-      if lv < 0 { return null }
+    if hold && loc0 is OVar && loc0.ov >= 0 {
+      const lv = irVarNew(
+        ib,
+        irBOpRep(loc0),
+        ib.irVars[loc0.ov].vTy,
+        "local",
+        -1,
+      )
       const one: i32[] = []
       irBNode(one, { asDst: lv, asSrc: loc0 }, -1, ibNoValue, recvIx)
       if ibMiss != "" { return null }
