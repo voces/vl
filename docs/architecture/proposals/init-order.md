@@ -55,8 +55,11 @@ run-time guard deciding by spelling what the checker resolved.
 
 ## How it would be built
 
-1. **The touch set (built).** The columns `touchRd` and `touchWr` of `compiler/check_effect_rows.vl`,
-   filled by the effect walk with the edges above; `VL_TOUCH_SET=1` dumps them.
+1. **The touch set (built, but for the top-level lambda row).** The columns `touchRd` and
+   `touchWr` of `compiler/check_effect_rows.vl`, filled by the effect walk with the edges above;
+   `VL_TOUCH_SET=1` dumps them. A component closed through a touch edge joins only the touch sets
+   along it; the other facts follow calls alone. The row for a top-level lambda literal comes with
+   step 2, which walks the top level.
 2. The check, in the definite-assignment walk. The emitter's guard stays until step 4.
 3. The move plan, read by the start order. A program's bytes change only when a move fires.
 4. In the next change after step 3, delete `initGuardScan`'s emission half and `igSettle`,
@@ -71,3 +74,6 @@ in the importer's time.
 
 - Whether a host that re-enters an export from inside an import called during start needs more
   than "a run reaching a user `extern` runs every export".
+- A `const` the checker folds to its value is in no read set, since no read of it remains. S3.1
+  exempts only a `const` initialised by a bare literal, and the folder also takes `const b = 2 + 3`;
+  step 2 either widens S3.1's exception to every folded `const` or keeps the binding in the set.
