@@ -391,7 +391,7 @@ option 1 lands.
 
 Fuel counts guest instructions and misses the collector (about 20% of CPU, §2) and stalls (§1).
 The L2 row (`scripts/self-compile-time.sh`) already reports memory beside fuel: the collection
-count at the pinned heap (it fails past the base's + 2), the peak live set (+3%), and the
+count at the pinned heap (it fails past the base's + 2), the peak live set (printed, not graded), and the
 allocation count and bytes (+1%). Stalls cannot be gated: 3 of the 22 runners tried expose a PMU.
 
 Proposed, **report-only, no new gate**: the live bytes held by tables past their last reading
