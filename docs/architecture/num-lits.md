@@ -305,9 +305,11 @@ width solve.
 
 ## Detail
 
-**`CEX_PATHS_K`.** E9.1 fixes K = KVALUE. It was chosen because the worst case, a sum of N
-joins whose tails are distinct powers of two (every path's value distinct), cost KCOST of a
-2000-operator chain's check time at that bound (KSCRIPT).
+**`CEX_PATHS_K`.** E9.1 fixes K = 8: the largest power of two at which the worst case, a sum of
+joins whose tails are distinct powers of two (every path's value distinct), costs under 5% of a
+2000-operator chain's check time. It cost 3.7% at 8 values and 10.1% at 16; past the set's dedup,
+which hashes, the cost grows with the values kept, so a cheaper evaluator raises K
+(`scripts/perf/cex-paths-k.vl`, against a build with the bound raised).
 
 Planned level-2 topics (pages arrive when the matching docs/internals pages move here):
 - f32 literals: from `docs/internals/contextual-f32-literals-design.md`
