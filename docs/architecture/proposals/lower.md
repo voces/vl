@@ -106,7 +106,7 @@ record in a working slot or a column keyed by node.
 - `identityNullTestVisit` (`compiler/lint.vl`) reads identity from the operator token after
   `binLeft`, not `binIdent`; `binOp == "==="` tests in `fnrep_early.vl`, `lint.vl` and
   `lazy_check.vl` can no longer match.
-- The parser still desugars every family but `op=`, `++`/`--`, templates, `!is`, `===`/`!==`, match type patterns, record patterns and `break v`, and the rename, `const_lets` and the checker's in-walk rewrites
+- The parser still desugars every family but `op=`, `++`/`--`, templates, `!is`, `===`/`!==`, match type patterns, record patterns, `break v` and expression bodies, and the rename, `const_lets` and the checker's in-walk rewrites
   still change records in place, some through fields that `arenaSetNode` never sees.
 - The emitter (`emit_rewrite.vl`) and mono still rewrite the working tree during emit, and some of
   those writes mutate records in place. Until L1 the fingerprint's window ends at check, and
