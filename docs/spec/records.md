@@ -997,10 +997,11 @@ print(s.length) // prints 1
 const m = Map<u8, i32>() // refused: `u8` is a storage type, not a value type
 ```
 
-> Status: `string`, `boolean`, `i32`, `i64` and `f64` keys are built. Any other key type is
-> refused with "An f32-keyed Map isn't supported yet" or the same sentence for its type (ROADMAP A15,
-> item 2). A key that is a type parameter is decided at each call ([functions.md
-> §T9.1](functions.md#t9-1)).
+> Status: every key type this rule admits is built except one holding a map or a set, which is
+> refused with "A {[i32]: i32}-keyed Map isn't supported yet" or the same sentence for its type
+> (ROADMAP A15, item 2). A key type the rule does not admit is refused with "… is refused — a
+> `Map`/`Set` key must be a value type `==` compares". A key that is a type parameter is decided at
+> each call ([functions.md §T9.1](functions.md#t9-1)).
 
 > Why: A key is anything `==` compares, and keys compare by that relation, so a map has no second
 > notion of equality; a key mutated after insertion is lost rather than re-hashed, as in Java.

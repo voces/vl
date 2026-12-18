@@ -1,6 +1,7 @@
 // A function declaration: its parameters and their defaults, the solve for un-annotated
 // parameters, its body and its return.
 
+import { ioNoteFunction } from "./check_init_order"
 import { valueJoinRetFold } from "./check_value_join"
 import { monoRecheckDepth } from "./check_list_union"
 import { selfDeclTy } from "./check_callee"
@@ -762,6 +763,7 @@ function checkFuncDeclNodeReal(n: FuncDecl, fnIx: i32) {
   // not at the declaration site, so a nested function capturing an outer still-unassigned
   // `let x` must not be flagged (the call may happen after `x` is written). The body checks in
   // its own frame, against an empty live set; `daLeaveFrame` restores the enclosing path.
+  ioNoteFunction(fnIx)
   const daSavedUnassigned = daEnterFrame()
   const savedFrame = fnDeclEnterBodyFrame(n, fnIx, ret, bareRetVoid)
   fnDeclDeclareParams(n, fnIx, params, paramTys, paramCollapsed, ret)
@@ -1807,6 +1809,9 @@ function fnDeclCheckBody(
             ruleTok,
           )
         }
+        if s == stmts.length - 1 && isBlockBody(n.fnBody) {
+          returnVoidTail(stmts[s])
+        }
         // A last `is`-chain falls off the end under either rule (D1902).
         if ruleTail {
           checkTrailingChainTotal(
@@ -2180,6 +2185,22 @@ function blockTailRefuse(fnIx: i32, tl: i32, stTy: i32, ret: i32, tok: i32) {
       "this value is discarded; did you mean `return …`?",
     )
   }
+  return 0
+}
+
+// A block body's last statement `return e` whose `e` is `void` returns nothing `e` alone does not:
+// a warning, the shape a `return` written ahead of a `void` call leaves.
+function returnVoidTail(tl: i32) {
+  const r = nodeAt(tl)
+  if !(r is RetStmt) || r.retArg < 0 { return 0 }
+  const t = nodeTyOf(r.retArg)
+  if t < 0 || !isVoidTy(t) { return 0 }
+  recordTestWarningAt(
+    tl,
+    nodeStartTok(tl),
+    "return-void-value",
+    "this `return` carries a `void` value; the call alone does the same",
+  )
   return 0
 }
 

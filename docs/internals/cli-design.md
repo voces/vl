@@ -731,8 +731,8 @@ The cache dir is the embedded seed's: `$VL_CACHE_DIR` · `$XDG_CACHE_HOME/vl` ·
 
 | variable | effect |
 | --- | --- |
-| `VL_NO_CACHE=1` | no read, no write (the seed's cache is unaffected) |
-| `VL_CACHE_MAX_MB=<n>` | prune target, default 512; a soft bound, pruned at most once a minute |
+| `VL_NO_CACHE=<scopes>` | `1` or `all`: no read and no write in the module and compile caches; `modules` or `compile` (a comma list) names one; the seed's cache stays on |
+| `VL_CACHE_MAX_MB=<n>` | the one prune target for the whole cache root (seeds, `modules/`, `compile/`, `args/`), default 2048; least recently used first, a soft bound pruned at most once a minute (`prune_user_cache`); a hit refreshes its entry's mtime |
 | `VL_CACHE_TRACE=1` | one stderr line per lookup: `hit`, `miss`, `rejected (<why>)`, `off`; `vl: seed cache compile: <path>` when this run compiles the seed |
 
 On Unix the cache root and `modules/` are used only when owned by the effective uid with no
@@ -784,8 +784,10 @@ error the compiler refused it with, which a hit prints again with exit 1) under
 stages and every module the compiler was handed (incremental-compilation-design.md §4.1, S1).
 Under `-O`/`-O3` it also keeps the optimized module (and its `--source-map` map), keyed on the
 bytes the `-O` chain was given, so a hit skips the host's steps and `wasm-opt` (S2); its trace
-lines read `-O hit`, `-O miss`, …. On by default; off under `VL_COMPILE_CACHE=0`, and when
-`$CI` is set unless `VL_COMPILE_CACHE=1`.
+lines read `-O hit`, `-O miss`, …. On by default; off under `VL_NO_CACHE=compile` (or `1`), and
+when `$CI` is set unless `VL_COMPILE_CACHE=1`. `VL_NO_COMPILE_CACHE=1` and `VL_COMPILE_CACHE=0`
+still mean `VL_NO_CACHE=compile`, and `VL_COMPILE_CACHE_MAX_MB` `VL_CACHE_MAX_MB`, each with a
+one-line warning.
 
 A `vl run` of a source file is a compile-cache action, so an unchanged re-run skips the check and
 emit as well as the Cranelift compile; a miss compiles the module once, reusing the validity check's
@@ -795,8 +797,6 @@ real programs, a compile the module cache already removes on a re-run.
 
 | variable | effect |
 | --- | --- |
-| `VL_NO_COMPILE_CACHE=1` | no lookup and no store, even when enabled |
-| `VL_COMPILE_CACHE_MAX_MB=<n>` | prune target, default 4096 |
 | `VL_COMPILE_CACHE_TRACE=1` | one stderr line per lookup: `hit`, `miss`, `stored`, `verified`, `off (<why>)`, `rejected (corrupt result)` before the miss a damaged entry becomes |
 | `VL_COMPILE_CACHE_TRACE=log` | the same lines, each after its Unix second, appended to `<cache dir>/compile/trace.log` (stops at 16 MiB) instead of stderr, plus `MISMATCH result <key>` before a verify mismatch exits 71; `scripts/compile-cache-stats.vl` counts them per kind |
 | `VL_COMPILE_CACHE_VERIFY=1` | every hit also compiles cold; a difference exits **71** |

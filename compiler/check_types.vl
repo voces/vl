@@ -3736,7 +3736,7 @@ function keySupports(ty: i32): boolean {
 }
 
 // The one home of which hash a `Map`/`Set` key takes: `string`, `i32` (a `boolean` too), `i64`,
-// or `f64` over its canonical bits (SameValueZero). Answers the arena type the keys hash as, or -1 for a key the
+// `f64` over its canonical bits (SameValueZero), or the key itself for a value key. Answers the arena type the keys hash as, or -1 for a key the
 // rep cannot hold. The test is the LOWERING, so a newtype hashes as its base and a literal union
 // as the i32 it reps as (D1748).
 export function mapKeyRepTy(k: i32) {
@@ -3754,7 +3754,99 @@ export function mapKeyRepTy(k: i32) {
   // A numeric literal union over `i64` reps as that base, so it hashes as an i64 key.
   if numLitUnionBaseTy(k) == TY_I64 { return TY_I64 }
   if numLitUnionBaseTy(k) == TY_F64 { return TY_F64 }
+  // Every other key T7.3 admits is held at its own type and hashed by its key projection.
+  const seen: i32[] = []
+  if mapValKeyAdmits(k, seen, false) { return k }
   return -1
+}
+
+// The number kind two element kinds compare at (`ir_eq.vl:eqPrimNumKind`'s codes): the same one, or the lossless widening of one to
+// the other (i32 to i64 or f64, f32 to f64); -1 for any other pair.
+export function eqWideKind(a: i32, b: i32): i32 {
+  if a == b { return a }
+  if a == 0 && (b == 3 || b == 4) || a == 5 && b == 4 { return b }
+  if b == 0 && (a == 3 || a == 4) || b == 5 && a == 4 { return a }
+  return -1
+}
+
+// Whether a key T7.3 admits is refused only for the map or set it holds, a key the rep does not
+// build yet, rather than for a part `==` does not compare.
+export function mapKeyOwed(k: i32): boolean {
+  return !mapValKeyAdmits(k, [], false) && mapValKeyAdmits(k, [], true)
+}
+
+// Whether `k` is a value key (T7.3): built from numbers other than `u8`, `boolean`, strings,
+// literals, `null`, lists, records with no function field and unions of these, and with `maps`
+// maps and sets of these. Concrete only: a type variable or hole is decided at its instance.
+// `seen` guards a recursive record.
+function mapValKeyAdmits(k: i32, seen: i32[], maps: boolean): boolean {
+  if k < 0 || k >= T.tys.length { return false }
+  for s in seen {
+    if s == k { return true }
+  }
+  const t = tyAt(k)
+  return match t {
+    TyPrim => match t.primName {
+      "i32" | "i64" | "f32" | "f64" | "boolean" | "string" | "null" | "i8" | "u16" | "i16" => true
+      "void" | "never" | "u8" | "v128" => false
+    }
+    TyLit => true
+    TyArray => {
+      seen.push(k)
+      const ok = mapValKeyAdmits(tyElemOf(t), seen, maps)
+      seen.pop()
+      ok
+    }
+    TyNullable => mapValKeyAdmits(t.nInner, seen, maps)
+    TyObj => {
+      seen.push(k)
+      let ok = true
+      for f in t.objFieldTypes {
+        if ok && !mapValKeyAdmits(f, seen, maps) { ok = false }
+      }
+      seen.pop()
+      ok
+    }
+    TyUnion => {
+      let ok = true
+      for m in t.uMembers {
+        if ok && !mapValKeyAdmits(m, seen, maps) { ok = false }
+      }
+      ok && mapValKeyNumsMeet(t.uMembers)
+    }
+    TyMap => maps
+      && mapValKeyAdmits(tyKeyOf(t), seen, maps)
+      && mapValKeyAdmits(tyValOf(t), seen, maps)
+    TyFunc | TyVar | TyErr | TyNeg => false
+  }
+}
+
+// Whether every two number members of a union meet at one kind (`eqWideKind`), as the key
+// relation compares them; `i64 | f64` does not.
+function mapValKeyNumsMeet(ms: i32[]): boolean {
+  for a in ms {
+    for b in ms {
+      const ka = mapValKeyNumKind(a)
+      const kb = mapValKeyNumKind(b)
+      if ka >= 0 && kb >= 0 && eqWideKind(ka, kb) < 0 { return false }
+    }
+  }
+  return true
+}
+
+// A number type's `eqPrimNumKind` code (an integer literal its `i32`'s), or -1 for any other.
+function mapValKeyNumKind(m: i32): i32 {
+  if m < 0 || m >= T.tys.length { return -1 }
+  const t = tyAt(m)
+  if t is TyLit { return if t.litKind == "int" { 0 } else { -1 } }
+  if !(t is TyPrim) { return -1 }
+  return match t.primName {
+    "i32" | "i8" | "i16" | "u16" => 0
+    "i64" => 3
+    "f64" => 4
+    "f32" => 5
+    "boolean" | "string" | "null" | "void" | "never" | "u8" | "v128" => -1
+  }
 }
 
 // Whether every one of `ms`, at least one, supports `op`.

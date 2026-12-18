@@ -182,12 +182,11 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     `compiler/fnrep_param_kind.vl:fnDecidedParamKind`. A held or undecided parameter and a bundle
     parameter answer at the annotation's kind (`vtKindOfParam`), today's storage; a bundle
     parameter's readers (`bundleHeldTy`, `bundlePickOf`) are the bundle record's gap below.
-  - Legacy co-producer, run before any unit is built, removed by FNREP R4-6: `compiler/ir_fnrep.vl:irFnrepParamHolds`. A keyed
-    instance's parameter whose checked type carries no tagged set, whose every read is written into
-    one binding typed at tagged set S there (`compiler/check_write_scan.vl:cwParamCellOf`), and whose
-    function is read only as a positional call's callee with every hand a declared member of S
-    (`cwDirectCallArgs`), is held at S in `fnrepParamSet`: today's storage, so the unit builds and
-    the walk sees it. The decision overwrites it where it decides the class; an undo restores it.
+  - Staging until R4-6 step 3, run before any unit is built: `compiler/ir_fnrep.vl:irFnrepEarlyParamStore`. A keyed
+    instance's parameter whose checked type carries no tagged set, where its early class stores ids
+    (`compiler/fnrep_early.vl:fnrepEarlyParamStoresId`, which also reads each union place's checked
+    type), is stored at a tagged set of that class's members in `fnrepParamSet`, so the unit builds and the walk sees it. The decision overwrites it
+    where it decides the class; an undo restores it.
   - `compiler/fnrep_state.vl:fnrepLocalSet`: the decided storage of each node the re-type writes,
     for every decided class (one that passed every hold of `compiler/ir_fnrep.vl:irFnrepRetype`,
     an agreeing class included), in every frame (the module and start bodies at slot -1), by the node's source
@@ -581,8 +580,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   `ftParamOnlyCalled`, `ftCloCovers`, `ftSetOffRep`), `ftLamArgsAgree`, `ftCopyHeldSets`, the
   generic member's exception
   (`compiler/check_elab_cap.vl:fnKeyHeldNote`) and the slot-reach hold and its slot joins
-  (`fnTagSlotReaches`, `fnTagSlotJoins`; place-sig's set-less slot rule included); and
-  the pre-unit hold `compiler/ir_fnrep.vl:irFnrepParamHolds`. Each is a co-producer of the class's
+  (`fnTagSlotReaches`, `fnTagSlotJoins`; place-sig's set-less slot rule included). Each is a co-producer of the class's
   storage beside `irFnrepDecide`; removed by FNREP R4-6, when the IR decision decides every held
   class and the check writes no mark (with R4-6's storage half).
 - A map of a map of a list of a hole function is refused at emit (`map store value type`): the
@@ -725,7 +723,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   elaboration's key: removed when the decision is made before mono on check-time classes
   (R4-6/R3-3).
 - Before the decision, a function value's storage at a keyed parameter is the check's, or the
-  hold `irFnrepParamHolds` writes where the check's type carries no tagged set:
+  early class's (`irFnrepEarlyParamStore`) where the check's type carries no tagged set:
   `compiler/check_fn_tag.vl:fnTagDecide` writes it on the set the parameter's pinned type carries,
   and mono types the instance's parameter at that type (`compiler/emit_mono.vl:monoMakeInstanceParams`,
   `monoSynthPinRef`, and `monoPinRepTyOf` for an open pin). The decision writes a parameter's storage

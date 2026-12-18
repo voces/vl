@@ -137,7 +137,7 @@ const WANT = [
   // A cycle closed through functions named as values is no recursion: the cost follows calls.
   "mkF: writes: none · reads: none · allocates: yes (a function value at line 69) · cost: 0 steps · I/O: none",
   "backG: writes: none · reads: none · allocates: yes (a function value at line 69, via `mkF()`) · cost: 1 step · I/O: none",
-  "backM: writes: none · reads: none · allocates: yes (a function value at line 69, via `mkF()`) · cost: 2 steps · I/O: none",
+  "backM: writes: none · reads: none · allocates: yes (a function value at line 69, via `backG()`) · cost: 2 steps · I/O: none",
 ];
 
 test("effects summary: the dump pins every fact", { skip }, async () => {

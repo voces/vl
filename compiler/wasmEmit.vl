@@ -18,7 +18,16 @@ import {
   mapShapeRow,
   mapShapeSetToMap,
 } from "./map_shapes"
-import { armSubHeaps, eqRepOfRow, eqRepOfStorage, helpEqRepFn } from "./ir_eq"
+import {
+  armSubHeaps,
+  eqRepOfRow,
+  eqRepOfStorage,
+  helpEqRepFn,
+  helpKeyValHashFn,
+  mapProbeFnOf,
+  mapResizeFnOf,
+  mapValKeyLocal,
+} from "./ir_eq"
 import { mapShapeAt, mapShapeOfMapAt } from "./emit_plan_map"
 import {
   asGradualScalar,
@@ -593,12 +602,8 @@ import {
   helpMapEntryFn,
   helpMapEntryI32Fn,
   helpMapGetFn,
-  helpMapProbeF64Fn,
   helpMapProbeFn,
-  helpMapProbeI32Fn,
-  helpMapProbeI64Fn,
   helpMapResizeFn,
-  helpMapResizeIntFn,
   helpMapResyncFn,
   helpStrBytesFn,
   helpStrEqFn,
@@ -706,6 +711,7 @@ import {
   variantHeap,
   variantRowOf,
 } from "./emit_state"
+import { valKeyElemValtype, valKeyIsVal, valKeyRefHeap } from "./ir_val_key"
 import {
   catBackIdxOf,
   catWrapIdxOf,
@@ -1466,6 +1472,7 @@ import {
   MAP_KEY_I32,
   MAP_KEY_I64,
   MAP_KEY_STR,
+  MAP_KEY_VAL,
   isValueUnionBox,
   mapTwinUnionMember,
   mapTyValIsBool,
@@ -11472,9 +11479,15 @@ function cmKeyKind() { return mapShapeKeyKind(cmSlot) }
 function cmKeyInt() { return cmKeyKind() != MAP_KEY_STR }
 // Slot `k` of the current op's integer-key frame: the i32, i64 or f64 one.
 function cmIntKeyLocal(k: i32) {
+  if cmKeyKind() >= MAP_KEY_VAL { return mapValKeyLocal(cmKeyKind(), k) }
   if cmKeyKind() == MAP_KEY_I64 { return mapI64KeyLocal(k) }
   if cmKeyKind() == MAP_KEY_F64 { return mapF64KeyLocal(k) }
   return mapI32KeyLocal(k)
+}
+// The current op's value key tag: its hash.
+function fbMapTagOfVal() {
+  fbLocalGet(cmKeyLocal())
+  fbCall(helpKeyValHashFn(cmKeyKind() - MAP_KEY_VAL))
 }
 // The current op's keys backing heap type: the string-ref array for the string-keyed rep, the
 // i32, i64 or f64 array for an integer-keyed one.
@@ -11670,9 +11683,7 @@ function emitMapProbe(needSlotAsked: boolean) {
       setMapScr(5) // entry
       return 0
     }
-    if pk == MAP_KEY_I32 { fbCall(helpMapProbeI32Fn()) }
-    else if pk == MAP_KEY_I64 { fbCall(helpMapProbeI64Fn()) }
-    else { fbCall(helpMapProbeF64Fn()) }
+    fbCall(mapProbeFnOf(pk))
   } else {
     emitMapHashOf()
     pushMapIndex()
@@ -11818,6 +11829,8 @@ export function mapKeyArmOf(
   mshape: i32,
 ): MapKeyArm {
   const keyK = mapShapeKeyKind(mshape)
+  // A value key is lowered at its key type, which the checker proved the key is.
+  if valKeyIsVal(keyK) { return "plain" }
   if keyK == MAP_KEY_I64 {
     // An i64 key is emitted at its own width; the checker proved it is an i64.
     if exprString(keyIx, fnIx) { return "i64Str" }
@@ -12325,6 +12338,7 @@ function mapGetHelperShape(recvIx: i32, fnIx: i32): i32 {
     sh >= 0
     || mapShapeKeyKind(sh) == MAP_KEY_I64
     || mapShapeKeyKind(sh) == MAP_KEY_F64
+    || valKeyIsVal(mapShapeKeyKind(sh))
   ) {
     return 0
   }
@@ -12655,6 +12669,9 @@ export function mapKeysFrameOf(recvIx: i32, fnIx: i32): MapListFrame {
   } else if keyK == MAP_KEY_F64 {
     outBackL = mapF64KeyLocal(2)
     keysBackL = mapF64KeyLocal(3)
+  } else if keyK >= MAP_KEY_VAL {
+    outBackL = mapValKeyLocal(keyK, 2)
+    keysBackL = mapValKeyLocal(keyK, 3)
   }
   const q: MapListFrame = {
     mqMapTy: mapTy,
@@ -12778,7 +12795,7 @@ function emitMapResize() {
   pushMapLive()
   pushMapCount()
   if cmKeyInt() {
-    fbCall(helpMapResizeIntFn(cmKeyKind() - MAP_KEY_I32))
+    fbCall(mapResizeFnOf(cmKeyKind()))
   } else {
     pushMapSize()
     fbCall(helpMapResizeFn())
@@ -12800,10 +12817,10 @@ export function mapClearTail(shape: i32): i32 {
   fbArrayLen()
   fbArrayFill(aTy()) // index[0 .. len) = 0, every slot free
   // A ref backing is cleared over its whole length, so no dropped key or value stays reachable.
-  if !cmKeyInt() {
+  if valKeyRefHeap(cmKeyKind()) >= 0 {
     pushMapKeysBacking()
     fbI32Const(0)
-    fbRefNull(sTy())
+    fbRefNull(valKeyRefHeap(cmKeyKind()))
     pushMapKeysBacking()
     fbArrayLen()
     fbArrayFill(cmKeysBack())
@@ -12852,13 +12869,13 @@ export function mapDeleteTail(): i32 {
   fbI32Bin(107)     // i32.sub (entry - 1)
   fbI32Const(0)
   fbArraySet(aTy()) // array.set live[entry-1] = 0
-  // keys.backing[entry-1] = null  (a string key; an integer key holds no payload)
-  if !cmKeyInt() {
+  // keys.backing[entry-1] = null  (a reference key; a scalar key holds no payload)
+  if valKeyRefHeap(cmKeyKind()) >= 0 {
     pushMapKeysBacking()
     pushMapScr(5)
     fbI32Const(1)
     fbI32Bin(107)
-    fbRefNull(sTy())
+    fbRefNull(valKeyRefHeap(cmKeyKind()))
     fbArraySet(cmKeysBack())
   }
   // vals.backing[entry-1] = null  (a ref value; a scalar value holds no payload)
@@ -13040,6 +13057,7 @@ export function mapSetFuncType(sh: i32) {
   if k == MAP_KEY_I32 { fbValtype("i32", -1) }
   else if k == MAP_KEY_I64 { fbValtype("i64", -1) }
   else if k == MAP_KEY_F64 { fbValtype("f64", -1) }
+  else if k >= MAP_KEY_VAL { wBytes(valKeyElemValtype(k)) }
   else { fbRefValtype(sTy()) }
   if sh < 0 {
     fbValtype("i32", -1) // the mono map's value
@@ -13141,6 +13159,7 @@ function emitMapSetStore(mslot: i32, isSet: boolean) {
     pushMapSlotPos(0)
     if cmKeyKind() == MAP_KEY_I64 { fbMapTagOfI64(cmKeyLocal()) }
     else if cmKeyKind() == MAP_KEY_F64 { fbMapTagOfF64(cmKeyLocal()) }
+    else if cmKeyKind() >= MAP_KEY_VAL { fbMapTagOfVal() }
     else { fbLocalGet(cmKeyLocal()) }
     fbArraySet(aTy()) // array.set
   }
