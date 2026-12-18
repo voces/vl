@@ -173,15 +173,25 @@ Guest fuel for `vl check`, with the compile cache off. Step 0's instrument re-re
 2. **One closure, in memory and on file.** The unit is the closure: nothing has to relocate.
    - On an instance that checks several programs (`--batch`, the LSP), the first check of a closure
      snapshots every compile-lifetime record at the end of the closure run. A later program with the
-     same key restores a copy and checks only its own modules. A closure body its demand reaches is
-     checked in that copy, as on the uncached path; it reads only snapshot records and its own
-     writes, since the rest's rounds restart only the rest's rows. The snapshot does not grow.
-   - The list of those records is `phase-life`'s per-compile reset registry, made the single source
-     of both the reset and the snapshot; phase-products step 4 (lifetimes are records) makes the
-     restore `x = copy(snapshot)`. It needs `phase-life`'s registry built as an object, which today
-     is `pipelineReset` and each owner's `*StateReset`. Each record step 0 finds outside the registry
-     joins it first, and so does each instance-lifetime record the closure check reads (the parse
-     bank, for one), or it is encoded by value: a snapshot refers to no record outside the registry.
+     same key restores it and checks only its own modules. A closure body its demand reaches is
+     checked after the mark, as on the uncached path; it reads only snapshot records and its own
+     writes, since the rest's rounds restart only the rest's rows. A pin restart restores the same
+     mark and replays only the rest. The snapshot does not grow.
+   - The snapshot is a mark, and the restore a cut back to it. Every check-lifetime record is a
+     list or an insertion-ordered map, so a mark is each record's length and a cut truncates each
+     one to it: the list by length, the map by entry position. The records are `phase-life`'s
+     registry: one generated mark and one cut per owner module, from the same global-name scan
+     as its release, so a new table joins with no hand edit, and the reset, the restore and the
+     codec read one list. The quiet probes' rollback (`checkMark`, `checkRollback`) keeps its
+     narrower families. Each instance-lifetime record the closure check reads (the parse bank,
+     for one) joins the registry or is encoded by value: a mark refers to no record outside it.
+     A restore costs the rest's writes, not the closure.
+   - A cut truncates, so it is sound only if the rest writes no entry below the mark in place:
+     no overwrite, no delete, no in-place change to a closure entry's value. The seal is that
+     invariant: after the closure's settle, such a write is an internal error. A record the rest
+     and the closure both key by name or by node (the write scan's names, the function summaries)
+     gets a per-root half instead, as below. A test checks a program, restores, checks it again
+     and compares every registered record, so a write the seal misses fails it.
    - The closure's nodes, types and symbols are allocated before any of the rest's, so ids and
      node order match the snapshot-then-append. The write scan, the function summaries,
      place-solve, the global-init frame and `elabPrepare` each get a per-root half and a program
