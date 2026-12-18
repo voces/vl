@@ -182,12 +182,11 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     `compiler/fnrep_param_kind.vl:fnDecidedParamKind`. A held or undecided parameter and a bundle
     parameter answer at the annotation's kind (`vtKindOfParam`), today's storage; a bundle
     parameter's readers (`bundleHeldTy`, `bundlePickOf`) are the bundle record's gap below.
-  - Legacy co-producer, run before any unit is built, removed by FNREP R4-6: `compiler/ir_fnrep.vl:irFnrepParamHolds`. A keyed
-    instance's parameter whose checked type carries no tagged set, whose every read is written into
-    one binding typed at tagged set S there (`compiler/check_write_scan.vl:cwParamCellOf`), and whose
-    function is read only as a positional call's callee with every hand a declared member of S
-    (`cwDirectCallArgs`), is held at S in `fnrepParamSet`: today's storage, so the unit builds and
-    the walk sees it. The decision overwrites it where it decides the class; an undo restores it.
+  - Staging until R4-6 step 3, run before any unit is built: `compiler/ir_fnrep.vl:irFnrepEarlyParamStore`. A keyed
+    instance's parameter whose checked type carries no tagged set, where its early class stores ids
+    (`compiler/fnrep_early.vl:fnrepEarlyParamStoresId`, which also reads each union place's checked
+    type), is stored at a tagged set of that class's members in `fnrepParamSet`, so the unit builds and the walk sees it. The decision overwrites it
+    where it decides the class; an undo restores it.
   - `compiler/fnrep_state.vl:fnrepLocalSet`: the decided storage of each node the re-type writes,
     for every decided class (one that passed every hold of `compiler/ir_fnrep.vl:irFnrepRetype`,
     an agreeing class included), in every frame (the module and start bodies at slot -1), by the node's source
@@ -403,6 +402,10 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   - `compiler/ir_build.vl:keepBuilt`, through `compiler/fnrep_state.vl:unitParamsSet` and
     `unitResultSet`: a kept unit's parameter types and reps by declared index, and its result's
     type and rep, cleared by `compiler/ir_build.vl:irPrebuildFn`'s decline and by `irPrebuildReset`.
+  - `compiler/tag_open_rows.vl:tagOpenInstRowsMint` (from `compiler/emit_collect.vl:registerReachRows`):
+    a node typed open only in tagged sets has the rows each instance type names minted at the type
+    its ids are stored at (`rlTagOpenKeyTy`), and each such record's shape interned, before the rows
+    are final; no reader mints one.
 - **Readers** (consume it):
   - `compiler/ir_lower.vl:unitParamDeclValtype`: a kept unit's function type declares each
     parameter at the valtype its IR built the parameter at, the one its body reads: its rep's
@@ -541,8 +544,6 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
 - `compiler/ir_fnrep.vl:convRefuse`: a call of a closure class at a signature its storage does not
   hold, list storage included (a declared member at its place's element type), with no conversion
   entry there, fails the build at the call.
-- `scripts/fnrep-flip-check.vl` runs every `@run` case with the decision on and off and fails on
-  any difference outside `scripts/fnrep-shadow/flip-allow.txt`.
 - A call whose function set misses a member it receives prints a wrong value or traps, so each
   `@run` case's pinned output gates it (the corpus oracle, `regress.vl`); no shadow count does.
 - `compiler/emit_sections.vl:prebuildAgain`: a generic instance its prebuild built from its header
@@ -581,10 +582,16 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   `ftParamOnlyCalled`, `ftCloCovers`, `ftSetOffRep`), `ftLamArgsAgree`, `ftCopyHeldSets`, the
   generic member's exception
   (`compiler/check_elab_cap.vl:fnKeyHeldNote`) and the slot-reach hold and its slot joins
-  (`fnTagSlotReaches`, `fnTagSlotJoins`; place-sig's set-less slot rule included); and
-  the pre-unit hold `compiler/ir_fnrep.vl:irFnrepParamHolds`. Each is a co-producer of the class's
+  (`fnTagSlotReaches`, `fnTagSlotJoins`; place-sig's set-less slot rule included). Each is a co-producer of the class's
   storage beside `irFnrepDecide`; removed by FNREP R4-6, when the IR decision decides every held
   class and the check writes no mark (with R4-6's storage half).
+- Gap: `compiler/emit_classify.vl:letListRowMint` mints a let's list-of-lists row when its cell is
+  read, because a global re-typed after the rows are final (`letBindTy` differs from the node type
+  `registerReachRows` read) misses the per-instance mint; removed by FNREP R4-6's decision
+  after elaboration, where binding types are final before rows.
+- Gap: a record whose field is a tag-open ref list is not interned by the per-instance mint
+  (`compiler/tag_open_rows.vl:recTagOpenRefListField`), because
+  `compiler/emit_shape_intern.vl:iisPushFieldElem` names the field's element row at the open type.
 - A map of a map of a list of a hole function is refused at emit (`map store value type`): the
   open-slot rule walks no map past the first slot, and no value mint holds an open closure list.
 - Gap: fn-tag's read rule (`compiler/check_elab_cap.vl:fnTagReadSetsOf`) gives a written
@@ -605,6 +612,10 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   every instance of the body. A call reaching it at a signature no unit of the member is built at
   is refused (`compiler/ir_fnrep.vl:convRefuse`). Removed by FNREP R2c, which decides the class and
   gives the member an entry at each call's key.
+- Gap: a nested slot created in two or more units outside its frame's scope is refused at
+  conversion (`compiler/ir_fnrep.vl:irFnrepConvNote`, `withinFrame`): each instance's copy of a
+  hole lambda names the template's slot, not its own. Removed by INST I3, which names each
+  instance's lambda slot at its creation.
 - Gap: `ftValueCalls` follows a call through a place read off a hole parameter only along the
   derived-hole table's place reads and results (`HDW_PLACE_RESULT`), so a value join of a place and
   the parameter (`if c { xs[0] } else { h }`) is no call of the set; folds into FNREP R4-6, whose
@@ -725,7 +736,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   elaboration's key: removed when the decision is made before mono on check-time classes
   (R4-6/R3-3).
 - Before the decision, a function value's storage at a keyed parameter is the check's, or the
-  hold `irFnrepParamHolds` writes where the check's type carries no tagged set:
+  early class's (`irFnrepEarlyParamStore`) where the check's type carries no tagged set:
   `compiler/check_fn_tag.vl:fnTagDecide` writes it on the set the parameter's pinned type carries,
   and mono types the instance's parameter at that type (`compiler/emit_mono.vl:monoMakeInstanceParams`,
   `monoSynthPinRef`, and `monoPinRepTyOf` for an open pin). The decision writes a parameter's storage
@@ -740,8 +751,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   keyed by the elaboration's routine (`elabCanon`), place-sig's by INST's
   (`compiler/check_inst_keys.vl:ikKeyIn`), and a value handed to a callee that writes into it is
   not followed back. Removed by FNREP R3-3, when the composition reads place-sig's classes.
-- Legacy: the decision is switched by `compiler/emit_state.vl:fnrepSwitchOn`; removed by FNREP R4-5a.
-  R4-5 is split by when a reader runs: R4-5a moves every reader after the decision onto the decided
+- R4-5 is split by when a reader runs: R4-5a moves every reader after the decision onto the decided
   tables (the id leaf, the decided type's set rep `fnrepTyIsId`, `fnrepCallStorage`) and fixes a set's storage at its mint;
   the tag halves read before the decision and `fnTagHeldRepOf` are removed by R4-6.
 - Designed: an agreeing class whose tables would change a reader's answer is held unwritten
@@ -796,7 +806,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   does the rule's per-set signature test (`ftCalledAtTwoSigs`, `ftUsedOffSig`, `ftNoOneClo`) see
   those calls. They close when the decision joins a read's slots into one set and builds a value
   call's arms at it.
-- Legacy: storage is a fact of the type (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged`), read also by the substitution reader's delivery fact (`compiler/inst_delivered.vl:instDeliveredAt`, through `tyClosedGivenTags`) and by its template answer (`compiler/emit_elab.vl:elabTplTyAtIn`), which answers a type its holes leave open only where every open part is a tagged set's value. Further readers re-read off the type what the decided class states. After the decision: `compiler/ir_build.vl:mfElemIdIntoClosure`, `compiler/ir_fnrep.vl:directCall` and `memberUnitAtTyIn`; removed by FNREP R4-5a. Before it, in mono: `compiler/emit_mono.vl:monoElemTagged`, `monoCoerceListCbArg` and `monoPinLamAtTysKey`, and in elab the per-instance slot rebuild (`compiler/emit_elab.vl:eplRebuildGo`), which keeps a tagged set whose members write their parameters' types as it stands (`compiler/check_elab_cap.vl:fnTagTyIsDeclaredSigs`) and rebuilds a tagged set of hole functions per instance; removed by FNREP R4-6.
+- Legacy: storage is a fact of the type (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged`), read also by the substitution reader's delivery fact (`compiler/inst_delivered.vl:instDeliveredAt`, through `tyClosedGivenTags`) and by its template answer (`compiler/emit_elab.vl:elabTplTyAtIn`), which answers a type its holes leave open only where every open part is a tagged set's value. Further readers re-read off the type what the decided class states. After the decision, the walk that feeds it reads the type the IR built before it: `compiler/ir_fnrep.vl:directCall` and its loop twin (`mapFilterMoves`), `memberUnitAtTyIn` and `instOf`; removed by FNREP R4-5a once a set's storage is fixed at its mint, so the type states the decided class. Before it, in mono: `compiler/emit_mono.vl:monoElemTagged`, `monoCoerceListCbArg` and `monoPinLamAtTysKey`, and in elab the per-instance slot rebuild (`compiler/emit_elab.vl:eplRebuildGo`), which keeps a tagged set whose members write their parameters' types as it stands (`compiler/check_elab_cap.vl:fnTagTyIsDeclaredSigs`) and rebuilds a tagged set of hole functions per instance; removed by FNREP R4-6.
 - A list of a function set delivered at a readonly list of a closed function type (a view), or
   spread into a list of one, is a converting copy at the check
   (`compiler/check_assignable.vl:fvaListSetCopy`, noted by
@@ -977,14 +987,25 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   with them. Conversion thunks, and closure thunks the second collect adds, are not pre-built; a
   tail helper either demands is declared with no body. Removed when tail helpers are written last
   in index space, until no demand is left.
-- A set id's conversion to a closure serves only a member it takes at its own slot capturing
-  nothing (`compiler/ir_fnrep.vl:tagCloCreations`): one taken through a conversion entry
-  (`tcConv`), or capturing through its frame (an env, `fnEnvIdxOf`), is a plain closure in a
-  Bundle class, and so is one at a site classes of two layouts reach: a call at another key then
-  traps (clause 1). Crossings are a creation list of their own, which `convRefuse`, the miss check
-  and a class's need of a Bundle do not see: a class reached only through crossings, or whose
-  literals fit every key, takes no Bundle. Removed when the crossing is recorded as a creation and
-  `convRefuse` judges only keys a call of the class reaches.
+- A set id's conversion to a closure serves each member it takes capturing nothing, through a
+  conversion entry (`tcConv`) or not, as a creation at the conversion's node
+  (`compiler/ir_fnrep.vl:tagCloCreations`), and a class only crossings make is served as one with
+  creations. A capturing member (an env, `fnEnvIdxOf`) is a plain closure in a Bundle class, so a
+  call at another key traps (clause 1), and `convRefuse` and the miss check do not judge crossings.
+  Removed when the crossing is recorded as a creation of its frame.
+- A crossing site that classes of two layouts, or two instances of one generic body, reach keeps no
+  bundle, and a class that needs an entry there is not served at all; one that needs none there
+  stays served, and its site holds the first instance's closure. Where the decision gives a
+  crossing no bundle (a split site, an unserved class), the builder's own entry
+  (`compiler/ir_build.vl:tagCloMemberPick`, `tcConv`) is stored instead. Removed when a crossing
+  site's bundle is keyed by its holding unit.
+- A conversion entry a bundle stores is admitted only where each value it converts, between the
+  target unit's kept rep (`compiler/fnrep_state.vl:unitParamRepOf`, `unitResultRepOf`) and the
+  key's, carries no map or set (`compiler/ir_fnrep.vl:entryRepsHold`); its thunk calls the unit at
+  those kept reps, and a target with no kept rep at its frame's. A thunk's own storage lowers a map at its type's struct, not at its place's
+  keyed one; a value at the same rep is returned as the call leaves it. A key refused there keeps
+  no entry, and its call traps. An entry `tagCloMemberConv` mints for a crossing is not judged.
+  Removed when map and set reps are lowered per keyed place in the IR.
 - A key under an instance other than the lambda's direct encloser's is not demanded, nor a
   capturing lambda's key whose env layout has no key, nor a key no call made (a place's call outside
   a maker that wrote and called it inside), and a member with no unit at a call's signature

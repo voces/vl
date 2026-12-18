@@ -2,8 +2,8 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `place-sig`
 
-**Status:** partial: the producer runs at every check that has a call through a set, before the
-set decision; the check's set-call rows, the type of a call's callee and of the containers that
+**Status:** partial: the producer runs at every check that has a call through a set or holds any
+function set, before the set decision; the check's set-call rows, the type of a call's callee and of the containers that
 read reaches (the `judge` phase's pins), and the set-call argument and cross-module write judges
 read it, and the elaboration's set source for a plain binding's read reads the class the decision
 build gives it; the slot and `let` judges, effects and emit do not. `psBuild` builds in two modes,
@@ -102,6 +102,15 @@ producer, because a type-fitting set beside it for effects would be a second pro
   result holds the union over that instance's callers, so its class can be wider than the set the
   elaboration's key for that call holds; the elaboration states such a class only where its set is
   tagged.
+- **Class keys** (`placeSigClassKeys`, from the build before the set decision): each function
+  member a call through a value resolves, at the instance that call's row closes it to in the
+  caller's instance (step 3), with the caller's composed binding and the call's argument types
+  read there (the reader takes the result from the call it joins). A caller instance, signature or
+  member instance left open is marked open, an opaque supplier is a member row of its own, open,
+  and a built-in's callback has none. A reader joins a row by call node and caller binding, over a
+  nested caller's parents, and refuses a class with no row, with any open row, or with two rows
+  for one member at one call; it never falls back to a type read later. Module-private until its
+  reader, [`bundle-at-creation`](bundle-at-creation.md) step 2, exports it.
 - **Readers:** the tag decision, per container slot (`fnTagSlotReaches`) and its slot joins
   (`placeSigDecisionReach` → `psDecisionJoins` → `fnTagSlotJoins`); the
   check's set-call rows (`placeSigSetCallRows`); the type of a call's callee and
@@ -178,13 +187,41 @@ producer, because a type-fitting set beside it for effects would be a second pro
    argument type stands in only for a parameter that type leaves open
    (`compiler/check_elab_cap.vl:ikSlotArgs`, `ikKeyAtArgs`), read in the walking instance under
    its composed chain, so `setOf` reads no set-call row; a built-in's callback binds at the
-   receiver's element type. A type whose open parts all sit inside function sets (a record, list,
+   receiver's element type. An argument that is another value call in the same instance (directly or
+   through an unannotated `const`), typed open there, stands in at the join of its members' results
+   at their instances (T9.14, `retWitnessJoin`), and stays open while any member is open or opaque
+   (`psArgTys`); when that call resolves a member, the calls it feeds resolve again. This
+   terminates: a call's members only grow within a closure, the join is monotone in them, and each
+   (call, member, instance) resolves once per closure. A member re-resolved at another instance
+   retires its earlier row and one resolved back revives it, so the rows a reader takes are the
+   final closure's; a retired row's edges and any opaque value it added stay, which only
+   over-approximates, so a call resolved before its argument's call may stay refused. Left: the
+   call an argument is is read from its spelling (the call itself, or one unannotated `const`
+   hop, `psArgCall`); it is replaced by the calls whose result place reaches the argument's place
+   in the instance, which also covers `let`, chains, conditionals and `!`. A type whose open parts all sit inside function sets (a record, list,
    union or nullable of sets) is closed, as a bare set is, since the elaboration instances a set's
    members at their own calls (`ikClosedOutsideSets`). A slot's set is the union of what flows into
    it, so a member is also closed at a call it never reaches at run time, and a reader types such
-   an instance too. Left: a function-typed argument is still bound at the identity set its type
-   carries (`elabFnSetOf`, the set half's table), so the closure is not yet its own fixpoint; it
-   closes when that binding is read from the argument place's `setOf`. Built: the check's
+   an instance too. A direct call's hole parameter is bound at its argument's type, the
+   receiver first, each function leaf with a type variable carrying the members `setOf` gives the
+   argument place at that leaf's slot, never a set the type carried, and a leaf with no type
+   variable keying at its type (`psDirectArgTys`, the binder `ikKeyIn` takes); a hole parameter with no such binding leaves the call open, so the key spells the set
+   the call hands. Every such call is keyed again after each closure and wired again when its key
+   changes; one still open waits, and only when a round wires nothing and queues no walk, deferred
+   functions included, is it wired open, through the same wiring as an open walk, its arguments
+   escaping. This converges, and at the fixpoint each direct call's key outside Left spells its
+   arguments' sets: sets
+   only grow, so a key only widens and changes finitely often, a call wired open stays so, and
+   each round either wires a call or queues a walk. A superseded wiring's edges stay, so the
+   instance it left keeps receiving its arguments: that instance, and any live call that shares
+   its key, holds the wider sets, so `setOf` there over-approximates the key, and `psAgreed` may
+   pin a read at that wider set rather than leave it to the instance's binding. Left: a
+   map stays open as an argument, since the elaboration does not foresee its members
+   (`holeArgOpenOutsideSets`); a type parameter bound to a function type keys at the set that
+   type carries; and a root call's row keys at `elabCallSetSolved` (`ikRootSolved`), which also
+   solves the argument's signature; and a call through a value keys its member at its argument
+   types under the instance's binding (`psArgInst`, `psArgTys`), not at the argument place's
+   `setOf`. Built: the check's
    set-call rows come from `setOf`: `compiler/check_place_sig.vl:placeSigSetCallRows` runs before
    the set decision and notes one row per named member `setOf` gives a call through a set, over
    every instance, bound by `ikMemberBinding`. The rows still cover only the calls and arguments
@@ -302,8 +339,9 @@ producer, because a type-fitting set beside it for effects would be a second pro
      instances a round judges are finite too. The phase's budget is a guard: the `judge` arm of
      `pinUnsettled` refuses at the first pending demand, naming the read. (That several existing
      phases drop at a spent budget is a gap of the pin driver, not of this mechanism.)
-   - Cost: the phase runs only where some read a judge reads exists, gated as
-     `placeSigSetCallRows` is, so a program with none builds no sets and restarts nothing. A
+   - Cost: the phase runs only where some read a judge reads exists, so a program with none
+     restarts nothing; `placeSigSetCallRows` builds the sets once more wherever a function set is
+     held, for the class keys, beside the decision build. A
      slice that moves a judge reports the `pin:judge` pass causes (`ckPassCause`) on the
      self-compile and its guest fuel against its base (the L2 fuel comparison).
    - Order: the refusal-only judges move first and need no restart; the judges that note demands
@@ -403,6 +441,14 @@ producer, because a type-fitting set beside it for effects would be a second pro
 (per-instance places at a hole parameter, a field holder, a map value, an `if` result, a
 re-pointed capture, and a narrowing kept beside an unrelated writer), and
 `error-place-sig-imported-closure-writes-narrowed.vl` keeps refusing: a boundary place is opaque.
+
+## Legacy co-producers
+
+- The elaboration's own key readers (`compiler/check_shape_discharge.vl` and the
+  `$VL_INST_KEYS` shadow in `compiler/check_inst_keys.vl`) call `ikKeyIn` with no argument
+  places, so they bind a function-typed argument at the identity set its type carries
+  (`ikClosed`'s `elabFnSetOf` exemption, `ikRootSolved`). They are acceptance items of step 4's
+  deletion of `elabFnSetOf` and its readers, and are given no binder of their own.
 
 ## Open questions
 

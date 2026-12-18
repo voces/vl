@@ -30,6 +30,7 @@ import {
   TY_F64,
   TY_I32,
   TY_I64,
+  TY_STR,
   TY_V128,
   TyArray,
   TyErr,
@@ -109,21 +110,53 @@ export function tyMapKeysAgree(own: i32, pt: i32): boolean {
     && tyMapKeysAgree(tyValOf(o), tyValOf(p))
 }
 
-// The key rep of a map key type as the emitter's key kind: `MAP_KEY_STR`, `MAP_KEY_I32`,
-// `MAP_KEY_I64` or `MAP_KEY_F64`. A key the rep cannot hold answers the string kind, which is where every gate
-// that projected `mapKeyRepTy(k) == TY_I32` already sent it.
+// The key rep of a map key type as the emitter's key code: `MAP_KEY_STR`, `MAP_KEY_I32`, or
+// `MAP_KEY_VAL` plus a value key type's index among those `tyEq` tells apart, so equal key types
+// share one code. A key the rep cannot hold answers the string kind.
 export const MAP_KEY_STR = 0
 export const MAP_KEY_I32 = 1
-export const MAP_KEY_I64 = 2
-export const MAP_KEY_F64 = 3
+export const MAP_KEY_VAL = 2
 export function mapKeyKindOfTy(k: i32): i32 {
   const r = mapKeyRepTy(k)
   if r < 0 { return MAP_KEY_STR }
   if r == TY_I32 { return MAP_KEY_I32 }
-  if r == TY_I64 { return MAP_KEY_I64 }
-  if r == TY_F64 { return MAP_KEY_F64 }
-  return MAP_KEY_STR
+  if r == TY_STR { return MAP_KEY_STR }
+  let i = 0
+  while i < mapValKeyTys.length {
+    if tyEq(mapValKeyTys[i], r) { return MAP_KEY_VAL + i }
+    i = i + 1
+  }
+  mapValKeyTys.push(r)
+  return MAP_KEY_VAL + i
 }
+
+// The value key types `mapKeyKindOfTy` has coded, by index; one compilation's.
+let mapValKeyTys: i32[] = []
+
+// The key type value key code `code` stands for, or -1 for one of the four scalar codes.
+export function mapValKeyTyOf(code: i32): i32 {
+  const i = code - MAP_KEY_VAL
+  if i < 0 || i >= mapValKeyTys.length { return -1 }
+  return mapValKeyTys[i]
+}
+
+// How many value key codes `mapKeyKindOfTy` has minted.
+export function mapValKeyCount(): i32 { return mapValKeyTys.length }
+
+// Codes the key of every map and set type in the arena, so the code count is final before emit
+// lays out anything keyed on it; answers that count.
+export function mapValKeyMintAll(): i32 {
+  let i = 0
+  while i < T.tys.length {
+    const t = tyAt(i)
+    if t is TyMap { mapKeyKindOfTy(tyKeyOf(t)) }
+    i = i + 1
+  }
+  return mapValKeyTys.length
+}
+
+// Empties the value key codes with the type arena they index.
+export function mapValKeyReset() { mapValKeyTys = [] }
 
 // Whether the map rep hashes concrete key type `k`: the built table, never a type variable. An
 // admission asks `admits(k, "key")`; this answers what a concrete key is.

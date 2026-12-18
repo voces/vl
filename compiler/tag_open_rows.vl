@@ -1,0 +1,63 @@
+// `tag_open_rows.vl` — the rows a node typed open only in tagged sets names, minted per instance
+// before the registry is final (D19454): a literal built at each instance's closed type demands the
+// list and record rows that type names, as a closed node's literal does, so no reader mints one late.
+import { nodeTyIxOf } from "./check_node_tys"
+import { T, TyArray, TyObj, tyAt, tyChildrenOf } from "./check_types"
+import { tyHasTyVar, tyPeelNul } from "./tyquery"
+import { elabNodeInstTys } from "./emit_elab"
+import { monoArenaMark } from "./emit_state"
+import { rlTagOpenKeyTy } from "./emit_struct_order"
+import { structRowOfRecordTy } from "./emit_shape_rows"
+import { internShapeDeepTy } from "./emit_shape_intern"
+import { tyRefArrElemOf, unMemRefArrArmSlot } from "./emit_map_value_slots"
+import { unMemIsRefElemArray } from "./emit_union_registry"
+
+// Whether a field of record `r` is a list whose ref element is open only in tagged sets: the
+// shape names that row only once the literal building it has, so it is interned there (D19454).
+function recTagOpenRefListField(r: TyObj): boolean {
+  for f in r.objFieldTypes {
+    const ft = tyPeelNul(f)
+    const fe = if ft >= 0 && unMemIsRefElemArray(ft) { tyRefArrElemOf(ft) } else { -1 }
+    if fe >= 0 && rlTagOpenKeyTy(fe) != fe { return true }
+  }
+  return false
+}
+
+// Mints the rows type `t` and every type inside it name that are open only in tagged sets, once per
+// type (`seen`): the row of a list whose element is a list or a record, and that record's shape,
+// each at the type its ids are stored at.
+function tyTagOpenRowsMint(t: i32, seen: boolean[]) {
+  if t < 0 || t >= T.tys.length { return 0 }
+  while seen.length <= t { seen.push(false) }
+  if seen[t] { return 0 }
+  seen[t] = true
+  const kids: i32[] = []
+  tyChildrenOf(t, kids)
+  for k in kids { tyTagOpenRowsMint(k, seen) }
+  const e = if unMemIsRefElemArray(t) { tyRefArrElemOf(t) } else { -1 }
+  if e < 0 || rlTagOpenKeyTy(e) == e { return 0 }
+  const er = tyPeelNul(e)
+  if er < 0 || er >= T.tys.length { return 0 }
+  const ea = tyAt(er)
+  if !(ea is TyArray || ea is TyObj) { return 0 }
+  if ea is TyObj && structRowOfRecordTy(er) < 0 && !recTagOpenRefListField(ea) {
+    internShapeDeepTy(er)
+  }
+  unMemRefArrArmSlot(t)
+  return 0
+}
+
+// Mints, for every node whose type is open only in tagged sets, the rows each of its instance types
+// names; registerReachRows calls it before the rows are final.
+export function tagOpenInstRowsMint() {
+  const seen: boolean[] = []
+  let oi = 0
+  while oi < monoArenaMark {
+    const ot = nodeTyIxOf(oi)
+    if ot >= 0 && ot < T.tys.length && tyHasTyVar(ot) {
+      for it in elabNodeInstTys(oi) { tyTagOpenRowsMint(it, seen) }
+    }
+    oi = oi + 1
+  }
+  return 0
+}

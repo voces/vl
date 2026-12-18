@@ -61,7 +61,13 @@ source ─► lexer ─► parser ─► node arena ─► checker ────�
   (`compiler/bind.vl`), ahead of checking, writes every identifier's declaration, module bindings
   first so a forward function resolves; nothing else resolves a name, because resolving through the
   checker's scope stack as it walks would be a second, late producer of the same fact. An identifier
-  minted after binding takes its declaration from its source, never from its name.
+  minted after binding takes its declaration from its source, never from its name. Emit's shadow
+  respell (`shadowRespell`), which exists because a capture is asked by name within a frame, reads
+  the binder's shadow rows (`declShadowOf`): it respells within a function holding a closure only
+  when a binding the function binds or the closure reads hides another. It decides no binding of
+  its own; a closure reading one name at two bindings, or at none, also respells, as a safety net.
+  A rebinding in a sibling block hides nothing, so it is not respelled: captures resolve by
+  binding there.
 - **Checker** (`compiler/check*.vl`) types every node, infers un-annotated parameters
   ([`hole-infer`](hole-infer/README.md)), decides instances ([`inst`](inst/README.md)), and owns
   every design refusal ([`refusals`](refusals.md)).
@@ -135,6 +141,7 @@ line says how much.
 | [`gen-erase`](gen-erase.md) | the typed generator erases an annotation only where inference yields the type it intended | partial |
 | [`typeof`](typeof.md) | every `typeof x` in the standing check pass resolves to the binding type that pass gives `x`'s declaration | partial |
 | [`check-run`](check-run.md) | every table a quiet probe can leave behind is a column of one rollback family, marked, cut and checked by one walk | partial |
+| [`init-order`](init-order.md) | every binding a run point can touch is assigned in the start order, which one check-time move plan may change from source order | partial |
 | [`built-ty`](proposals/built-ty.md) | every delivery's conversion is a function of the built type and the place type | planned |
 | [`stackify`](proposals/stackify.md) | evaluation order is the order of `let`s; lowering proves no order | planned |
 | [`strict-anf`](proposals/strict-anf.md) | every operand a reader reads is an immediate, a temp bound in operand order, or a variable no later operand writes | planned |
@@ -145,7 +152,6 @@ line says how much.
 | [`views`](proposals/views.md) | a value stored at one row and read at another goes through a view, never a copy | planned |
 | [`place-solve`](proposals/place-solve.md) | every un-annotated place's type is solved from all its writes before any reader | planned |
 | [`reach-writes`](proposals/reach-writes.md) | a read of a re-pointed binding sees only the writes that reach it | planned |
-| [`init-order`](proposals/init-order.md) | every binding a run point can touch is assigned in the start order, which one check-time move plan may change from source order | planned |
 | [`assign`](proposals/assign.md) | whether a value may be delivered to a place is one check-time relation over the type pair and freshness | planned |
 | [`narrow`](proposals/narrow.md) | every read of a place reads the one narrowing fact a test or a write produced; coverage reads it too | planned |
 | [`arm-lead`](proposals/arm-lead.md) | a record's row leads with every arm it is delivered at, boxed or bare | planned |
@@ -179,8 +185,11 @@ program compiled by the previous seed.
   sanity program with the result, and replaces the seed only if it passes.
 - **Fixpoint.** `refresh-compiler.sh --prove-fixpoint` compiles the compiler with itself until two
   successive builds are byte-identical; a change to code generation must reach it.
-- **No host imports.** The seed loads with no host imports beyond its ABI, so `compiler/` cannot
-  use string interpolation (lint `compiler-no-interpolation`).
+- **No host imports.** The seed loads with no host imports beyond its ABI. Every build of it sets
+  `VL_NO_HOST_IMPORTS=1`, under which the import section refuses itself when it would write any
+  entry (`emitImportSection`, so no reservation escapes the check), naming the first construct the
+  demand record (`compiler/host_demand.vl`) saw demand one and where it is written. This prevents
+  by construction a seed that cannot load for an import it declares.
 - **Cost and size** are gated (`scripts/self-compile-time.sh`, `scripts/seed-size.vl`). A cost
   regression appears one bootstrap step late. A seed is sized only at its fixpoint, since one
   refresh off a stale seed measures the previous compiler.

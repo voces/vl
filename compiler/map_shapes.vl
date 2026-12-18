@@ -3,19 +3,32 @@
 // named by the two tables below and nowhere else. A key kind added to `check_ty_rep` is one
 // more column here, and every question below answers it.
 
-import { MAP_KEY_I32, MAP_KEY_STR } from "./check_ty_rep"
+import {
+  MAP_KEY_I32,
+  MAP_KEY_STR,
+  MAP_KEY_VAL,
+  mapValKeyCount,
+} from "./check_ty_rep"
+import { nodeTyMapKeyKind } from "./check_node_tys"
 
-// The mono map shape of each key kind, indexed by kind.
-const MONO_SHAPES: i32[] = [-1, -4, -6, -8]
+// The mono map shape of each scalar key kind, indexed by kind; a value key code `MAP_KEY_VAL + i`
+// takes `-10 - 2 * i`.
+const MONO_SHAPES: i32[] = [-1, -4]
 
-// The Set shape of each key kind, indexed by kind.
-const SET_SHAPES: i32[] = [-2, -5, -7, -9]
+// The Set shape of each scalar key kind, indexed by kind; a value key code's is one below its mono.
+const SET_SHAPES: i32[] = [-2, -5]
 
-// How many key kinds use the integer (tag, entry) layout: every kind but the string's.
-export const MAP_INT_KEY_KINDS = MONO_SHAPES.length - 1
+// The key kinds coded so far: the scalar kinds, then one per value key type.
+function keyKindCount(): i32 { return MAP_KEY_VAL + mapValKeyCount() }
 
-// The kind whose column of `table` holds shape `sh`, or -1.
-function shapeAt(table: i32[], sh: i32): i32 {
+// The kind whose column holds shape `sh` among the monos (`set` false) or the Sets, or -1.
+function shapeAt(set: boolean, sh: i32): i32 {
+  if sh <= -10 {
+    const i = -10 - sh
+    if (i % 2 == 1) != set { return -1 }
+    return MAP_KEY_VAL + i / 2
+  }
+  const table = if set { SET_SHAPES } else { MONO_SHAPES }
   let k = 0
   while k < table.length {
     if table[k] == sh { return k }
@@ -24,55 +37,67 @@ function shapeAt(table: i32[], sh: i32): i32 {
   return -1
 }
 
+// The shape of key kind `k` among the monos or the Sets; `k` is a coded kind.
+function shapeOf(set: boolean, k: i32): i32 {
+  if k >= MAP_KEY_VAL {
+    const m = -10 - 2 * (k - MAP_KEY_VAL)
+    return if set { m - 1 } else { m }
+  }
+  return if set { SET_SHAPES[k] } else { MONO_SHAPES[k] }
+}
+
 // The unsupported sentinel: no struct; folds to the string-keyed mono map.
 export const MAP_SHAPE_NONE = -3
 
-// The mono map shape of key kind `k`; the string-keyed one for a kind no column names.
+// How many key kinds use the integer (tag, entry) layout: every coded kind but the string's.
+export function mapIntKeyKinds(): i32 { return keyKindCount() - 1 }
+
+// The mono map shape of key kind `k`; the string-keyed one for a kind not coded.
 export function mapMonoShapeOfKey(k: i32): i32 {
-  if k < 0 || k >= MONO_SHAPES.length { return MONO_SHAPES[MAP_KEY_STR] }
-  return MONO_SHAPES[k]
+  if k < 0 || k >= keyKindCount() { return MONO_SHAPES[MAP_KEY_STR] }
+  return shapeOf(false, k)
 }
 
-// The Set shape of key kind `k`; the string-keyed one for a kind no column names.
+// The Set shape of key kind `k`; the string-keyed one for a kind not coded.
 export function mapSetShapeOfKey(k: i32): i32 {
-  if k < 0 || k >= SET_SHAPES.length { return SET_SHAPES[MAP_KEY_STR] }
-  return SET_SHAPES[k]
+  if k < 0 || k >= keyKindCount() { return SET_SHAPES[MAP_KEY_STR] }
+  return shapeOf(true, k)
 }
 
 // The key kind of fixed shape `sh`, or -1 for an mv slot or the unsupported sentinel.
 export function mapFixedShapeKeyKind(sh: i32): i32 {
   if sh >= 0 { return -1 }
-  const m = shapeAt(MONO_SHAPES, sh)
+  const m = shapeAt(false, sh)
   if m >= 0 { return m }
-  return shapeAt(SET_SHAPES, sh)
+  return shapeAt(true, sh)
 }
 
 // Whether `sh` is a Set's shape, of any key kind.
 export function mapShapeIsSet(sh: i32): boolean {
   if sh >= 0 { return false }
-  return shapeAt(SET_SHAPES, sh) >= 0
+  return shapeAt(true, sh) >= 0
 }
 
 // Whether `sh` is a mono map's shape, of any key kind: a struct no slot names.
 export function mapShapeIsMono(sh: i32): boolean {
   if sh >= 0 { return false }
-  return shapeAt(MONO_SHAPES, sh) >= 0
+  return shapeAt(false, sh) >= 0
 }
 
 // The mono map over the same key as Set shape `sh`; any other shape as it stands.
 export function mapShapeSetToMap(sh: i32): i32 {
   if sh >= 0 { return sh }
-  const k = shapeAt(SET_SHAPES, sh)
+  const k = shapeAt(true, sh)
   if k < 0 { return sh }
-  return MONO_SHAPES[k]
+  return shapeOf(false, k)
 }
 
 // The Set over the same key as mono map shape `sh`; any other shape as it stands.
 export function mapShapeOfSet(sh: i32): i32 {
   if sh >= 0 { return sh }
-  const k = shapeAt(MONO_SHAPES, sh)
+  const k = shapeAt(false, sh)
   if k < 0 { return sh }
-  return SET_SHAPES[k]
+  return shapeOf(true, k)
 }
 
 // The flavor-blind twin an op that ignores set-ness wants: a Set to its mono map, and the
@@ -83,14 +108,16 @@ export function mapShapeFoldSet(sh: i32): i32 {
 }
 
 // The helper-table row of shape `sh` over `n` mv slots, or -1: the string- and i32-keyed mono
-// maps, the slots, the other kinds' mono maps, then every kind's Set.
+// maps, the slots, those two kinds' Sets, then each other kind's mono map and its Set, so a row is
+// a function of the shape and `n` alone, never of how many kinds are coded.
 export function mapShapeRow(sh: i32, n: i32): i32 {
   if sh >= 0 { return sh + 2 }
-  const m = shapeAt(MONO_SHAPES, sh)
+  const m = shapeAt(false, sh)
   if m == MAP_KEY_STR || m == MAP_KEY_I32 { return m }
-  if m >= 0 { return n + m }
-  const s = shapeAt(SET_SHAPES, sh)
-  if s >= 0 { return n + MONO_SHAPES.length + s }
+  if m >= 0 { return n + 2 * m }
+  const s = shapeAt(true, sh)
+  if s == MAP_KEY_STR || s == MAP_KEY_I32 { return n + 2 + s }
+  if s >= 0 { return n + 2 * s + 1 }
   return -1
 }
 
@@ -98,14 +125,20 @@ export function mapShapeRow(sh: i32, n: i32): i32 {
 export function mapRowShape(r: i32, n: i32): i32 {
   if r == MAP_KEY_STR || r == MAP_KEY_I32 { return MONO_SHAPES[r] }
   if r < n + 2 { return r - 2 }
-  const m = r - n
-  if m < MONO_SHAPES.length { return MONO_SHAPES[m] }
-  const s = m - MONO_SHAPES.length
-  if s < SET_SHAPES.length { return SET_SHAPES[s] }
-  return -1
+  const q = r - n
+  if q < 4 { return SET_SHAPES[q - 2] }
+  const k = q / 2
+  if k >= keyKindCount() { return -1 }
+  return shapeOf(q % 2 == 1, k)
 }
 
 // The number of helper-table rows over `n` mv slots.
-export function mapShapeRowCount(n: i32): i32 {
-  return n + MONO_SHAPES.length + SET_SHAPES.length
+export function mapShapeRowCount(n: i32): i32 { return n + 2 * keyKindCount() }
+
+// The value key code a walk over map receiver `recv`'s keys reads (-1 for no receiver, a
+// values walk, or a map keyed otherwise).
+export function valKeyWalkCode(recv: i32, walksValues: boolean): i32 {
+  if recv < 0 || walksValues { return -1 }
+  const k = nodeTyMapKeyKind(recv)
+  return if k >= MAP_KEY_VAL { k } else { -1 }
 }

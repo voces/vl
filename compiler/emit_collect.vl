@@ -1,3 +1,4 @@
+import { tagOpenInstRowsMint } from "./tag_open_rows"
 import { nulFnIdBoxNote, nulFnIdBoxRegistered } from "./fnrep_state"
 import { nulFnIdTyNoted } from "./nul_fn_test"
 import { envTypeFor } from "./env_share"
@@ -405,7 +406,6 @@ import {
   fnStmts,
   fnValUsed,
   fnrepOriginOf,
-  fnrepSwitchOn,
   fnrepTwinOriginNote,
   fnrepTwinRowNote,
   fnrepTwinUnionUnusable,
@@ -443,9 +443,7 @@ import {
   mAllocType,
   mIntMonoArmUsed,
   mNextType,
-  mStructF64Idx,
   mStructI32Idx,
-  mStructI64Idx,
   mStructIdx,
   mTwinCodes,
   mTwinExtra,
@@ -589,6 +587,14 @@ import {
   vbV128Idx,
   vbV128Used,
 } from "./emit_state"
+import {
+  mValKeyReset,
+  valKeyIsVal,
+  valKeyRow,
+  valKeyTwinSig,
+} from "./ir_val_key"
+import { valKeyWalkCode } from "./map_shapes"
+import { forInWalksMapValues } from "./emit_ty_canon"
 import { tyRegNoteWrite, uFieldReLayNote } from "./memo"
 import {
   emitFail,
@@ -682,6 +688,7 @@ import {
   fnRetIsRecordRow,
   fnSigKeyOf,
   forInElemKind,
+  forInMapRecv,
   forInMapValsSlot,
   forInPairElemKind,
   forInPairIsMapVal,
@@ -913,9 +920,7 @@ import {
   tyStepRet,
 } from "./tyquery"
 import {
-  MAP_KEY_F64,
   MAP_KEY_I32,
-  MAP_KEY_I64,
   isValueUnionTyOr,
   nulNumScalarUnionName,
   nulNumScalarUnionRowTy,
@@ -1965,7 +1970,8 @@ function liftFnsInExpr(ix: i32, parent: i32) {
         liftFnsInExpr(stmts[i], parent)
         if named && fnStmts.length > before {
           const fsid = sidOfNode(stmts[i])
-          lfNoteBlockLocal(before, fsid, subtreeLo(stmts[0]), stmts[i], ix)
+          // The block's lowest index, not its first statement's: the start order may move one.
+          lfNoteBlockLocal(before, fsid, subtreeLo(ix), stmts[i], ix)
         }
         i = i + 1
       }
@@ -2829,11 +2835,15 @@ export function declareForInLocals(s: ForIn, fnIx: i32) {
     || fiEk == "nulmap"
   ) {
     const fiMvs = forInMapValsSlot(s.fiIter, fnIx)
-    if fiMvs >= 0 {
-      fiLs = mvValRep[fiMvs].mrSlot
-    } else {
-      fiLs = refListSlotOfExpr(s.fiIter, fnIx)
-    }
+    const fiVk = valKeyRow(
+      valKeyWalkCode(
+        forInMapRecv(s.fiIter, fnIx),
+        forInWalksMapValues(s.fiIter, fnIx),
+      ),
+    )
+    if fiMvs >= 0 { fiLs = mvValRep[fiMvs].mrSlot }
+    else if fiVk >= 0 { fiLs = fiVk }
+    else { fiLs = refListSlotOfExpr(s.fiIter, fnIx) }
   }
   // A packed walk's temp is typed at the iterable's row.
   if fiLk == "u8list" { fiLs = exprPackedRow(s.fiIter, fnIx) }
@@ -3500,8 +3510,7 @@ function mResetTypeIntern() {
   pkWrapIdx = [-1, -1, -1, -1]
   mStructIdx = -1
   mStructI32Idx = -1
-  mStructI64Idx = -1
-  mStructF64Idx = -1
+  mValKeyReset()
   strTrioReset()
   return 0
 }
@@ -3997,8 +4006,7 @@ function rlTwinSigOf(rs: i32): string {
       sig = "3:m"
       const rkk = rlElemMapKeyKind(rs)
       if rkk == MAP_KEY_I32 { sig = "3:mi32" }
-      if rkk == MAP_KEY_I64 { sig = "3:mi64" }
-      if rkk == MAP_KEY_F64 { sig = "3:mf64" }
+      if valKeyIsVal(rkk) { sig = valKeyTwinSig(rkk) }
     } else {
       sig = "3:" + i32ToStr(mvCanonRepOf(mmv))
     }
@@ -4026,6 +4034,8 @@ function rlTwinSigOf(rs: i32): string {
 function mAssignRefListPairs() {
   let rs = 0
   while rs < rlElemName.length {
+    // A pair's mint can mint a row (a value key's list), which takes its twin here, in row order.
+    if rs >= rlTwin.length { rlTwin.push(rlTwinRepOf(rs)) }
     rlPairMint(rs)
     rs = rs + 1
   }
@@ -5202,6 +5212,7 @@ export function registerReachRows(stmts: i32[]): i32 {
     }
     c = c + 1
   }
+  tagOpenInstRowsMint()
   // A type a declared instance's header reads a node at by a pin is a pin's type too.
   let ci = 0
   while ci < fnStmts.length {
@@ -5223,11 +5234,9 @@ export function registerReachRows(stmts: i32[]): i32 {
     vi = vi + 1
   }
   if nulFnBoxReach(stmts) < 0 { return -1 }
-  if fnrepSwitchOn() {
-    twinRows()
-    if twinUnions(stmts) < 0 { return -1 }
-    if twinMapValues(stmts) < 0 { return -1 }
-  }
+  twinRows()
+  if twinUnions(stmts) < 0 { return -1 }
+  if twinMapValues(stmts) < 0 { return -1 }
   if uVariants.length != before { return assignTags() }
   return 0
 }

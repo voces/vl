@@ -5,7 +5,8 @@
 **Status:** planned.
 
 **Spec:** [T8.3](../../spec/functions.md#t8-3) (a function used at another function type behaves
-exactly as a hand-written wrapper would); no new rule.
+exactly as a hand-written wrapper would) and [T8.4](../../spec/functions.md#t8-4) (it keeps its
+identity through every conversion and move); no new rule.
 
 **Invariant.** No place stores a per-signature record of a function value: a value called at
 several signatures is stored at its class's one representation ([`fnrep`](../fnrep/README.md)),
@@ -68,10 +69,13 @@ flip filter, and a field place in a generic instance is held (`held-keyed`).
    key never reaches it).
 2. **Generic and hole members.** No step re-runs mono after the decision. The class keys a member
    is demanded at are known before mono, either from the check-time classes
-   ([`place-sig`](place-sig.md)) or through INST's per-class demand; until one of them exists, this
-   step waits. Given those keys, the producer demands a generic or hole member's instance at each
+   ([`place-sig`](place-sig.md)'s class keys, `placeSigClassKeys`) or through INST's per-class
+   demand. A class whose keys stay open there waits for INST's. Given those keys, the producer demands a generic or hole member's instance at each
    class key, and stores it as the member's entry there. The record's own instance demands
-   (`elabFnValueAt`, `monoBundleNamedPin`, `monoBundlePinArg`) then have a replacement.
+   (`elabFnValueAt`, `monoBundleNamedPin`, `monoBundlePinArg`) then have a replacement; until step
+   4 deletes them they co-produce member demands, and so do `placeSigSetCallRows`' template-read
+   IV_SET_CALL rows for tagged sets until this step's reader demands per caller instance from
+   `placeSigClassKeys`.
 3. **The closure for served classes.** The served column is read only by passes after the
    decision, or it is produced before mono by the same keys as step 2. Mono pins a bundle
    parameter's type before the decision runs. For a served class, every reader of `elabBundleSigs`,

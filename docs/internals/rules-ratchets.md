@@ -46,7 +46,7 @@ each rule is in [`working-rules-evidence.md`](working-rules-evidence.md), under 
   covers its `<total>:<file>` rows, and a file row that rose under a flat total is named alone); an
   entry whose row did not rise so fails too. A red check prints each line it needs, the row and
   delta filled in and the last three columns as placeholders. `legacy-emit-lines` (`wasmEmit.vl` and the `emit_*.vl` the IR
-  does not own) accepts no entry: new semantics go in `ir_*.vl`. There is no committed baseline and
+  does not own) accepts only an `ir wiring` or `transitional` entry (below): new semantics go in `ir_*.vl`. There is no committed baseline and
   no `--write-baseline`: the conflict source was one shared committed line every compiler PR
   rewrote, and measuring the base removes it by construction (coordinator ruling, 2026-12-05;
   `scripts/compiler-lines-ledger.txt` is the folded archive, `scripts/ratchet-ledger-fold.vl` the
@@ -140,7 +140,7 @@ naming a `compiler-lines` row is ignored. Why: a small compiler is wanted, but n
 progress or a sound, performant architecture; a PR reports its +A/-D in its body instead.
 `scripts/compiler-lines-ledger.txt` keeps the folded archive of earlier entries.
 
-**`legacy-emit-lines` may only fall, with no ledger** (coordinator ruled, 2026-12-04): the code
+**`legacy-emit-lines` may only fall, except by IR wiring or a transitional step** (coordinator ruled, 2026-12-04; amended 2026-12-18): the code
 lines of `wasmEmit.vl` and every `emit_*.vl` but the ones the IR path owns (the `emit_plan_*`
 layer both emitters read, `emit_inst_key.vl`, `emit_dts.vl`, and `emit_rep.vl`, the type-to-rep
 reader, moved by a coordinator ruling on 2026-12-04 as a reclassification, not a deletion; and
@@ -151,7 +151,17 @@ reads and that calls no legacy body emitter is IR-owned). New
 semantics belong in `ir_*.vl`. Import lines are not counted (coordinator ruling, 2026-12-06):
 wiring a legacy file to an `ir_*` predicate is the intended direction. `ir-build-legacy-imports` counts only names from `wasmEmit.vl` and
 the legacy `emit_*.vl`, so an import from an `IR_OWNED` file is not a legacy import.
-An entry for this row is refused. Both sets are explicit lists in the script
+A rise is accepted only by a ledger entry whose mechanism column starts `ir wiring` and lists the arms: every
+added line dispatches to an `ir_*.vl` function or declares the slot, constant or loud refusal that call needs, with no
+new decision in the legacy file, and the PR body quotes the coordinator's OK for that PR (coordinator ruled,
+2026-12-18). A **transitional** entry (mechanism column starts `transitional`) is also accepted when the new
+producer must sit beside the legacy ladder it replaces for one step: the entry names the planned step that
+deletes the added code and the functions it deletes, that step's acceptance includes returning this row (and any
+`frozen-fns:` row the PR raised) to or below the transitional PR's base, the PR first moves every added line that
+needs no legacy internals into a non-legacy module, and the PR body quotes the coordinator's OK (coordinator ruled,
+2026-12-18). Why: refusing the rise forces a move of legacy readers that the named step deletes anyway. Any other
+entry for this row is refused. Why: a feature the legacy emitter still serves must be wired
+there until the IR owns its emit; its semantics still go in `ir_*.vl`. Both sets are explicit lists in the script
 (`LEGACY_EMIT`, `IR_OWNED`): a `compiler/emit_*.vl` in neither fails the run until it is
 classified, and moving a file between them needs a coordinator ruling named in the PR body.
 

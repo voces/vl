@@ -35,11 +35,24 @@ plans included) and by the member fit's element rule, and the check mints the co
 container in the tested type splits at check into `x is null || x is X`; a union operand with
 one container member the test partly fits, the others fitting nothing, reads that member's
 contents behind its own `is`, and an operand a write narrowed to the container is read at the
-storage it holds (`contentFitBuild`'s `storeTy`) (`contentFitArmOf`, which `recPartFitArm` duplicates but for its
-field-set test; one selector over a partial predicate merges them). At a generic instance the same chain mints the check at the key
+storage it holds (`contentFitBuild`'s `storeTy`). `partFitArmOf` is the one selector of that
+member, for a record arm and a container arm alike; the check and the narrowing both read it
+(`partArmThenOf`), so the then arm keeps a member stored apart from the pattern at its own type
+and narrows a member stored alike to the pattern, save a JSON tree, whose deep walk reads at the
+pattern. Beside container members the test covers, the content loop reads the one it partly fits
+where that member stores like the pattern or apart only by a null in the same slot (a reference
+or a niche scalar), so a covered member passes by its tag and the then arm reads at the pattern.
+A list whose literal-set leaf is not a scalar
+(a nullable or union-boxed element) is read by the content loop, not the list-fit lowering;
+`listBoxedLeafFit` is the one partition both lowerings read.
+A test the content loop answers needs no tag to tell two
+maps stored alike apart. At a generic instance the same chain mints the check at the key
 ([inst](../inst/README.md), "A test the contents decide at the key"). Gaps: a union with two
-members the test partly fits, which is not read; a list of union-boxed elements; and a container
-the operand partly fits beside a non-null kind, which is not split.
+members the test partly fits, or one it covers beside one it partly fits stored apart or beside
+one it never fits, which is not read; a
+container the operand partly fits beside a non-null kind, which is not split; a then arm read at
+the pattern over a member stored apart, which needs a view; and a `match` arm or an `as` over a
+map pair stored alike, still refused as twins.
 
 **Invariant (known arm).** Over a closed operand, `is T`, `as T` and a `match` pattern `T` are
 refused at check wherever a record member of `T`, not kept apart by a brand, names every field of

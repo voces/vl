@@ -229,7 +229,8 @@ export function cwFrameReset() {
   cwLexStores = Map()
   cwLexSlotStores = Map()
   cwLexDone = Map()
-  cwLexBailed = Map()
+  cwLexTailN = 0
+  cwLexTailRead = Map()
   cwFrJoins = []
   cwFrRets = []
   cwFrameOf = []
@@ -1597,9 +1598,8 @@ export function cwFnValueWriteOf(b: i32, decl: i32): i32 {
   return -1
 }
 
-// The functions the `let` node `bd` may hold: its initialiser and each assignment its own scope
-// resolves to it, ascending; [-1] when one is not a function or a binder this does not model
-// shadows its name. Sees the block a name is declared in, which the frames do not.
+// The functions the `let` node `bd` may hold: its initialiser and each assignment the resolver
+// binds to it, ascending; [-1] when one is not a function or its frame is not filed.
 export function cwLetFnTargets(bd: i32): i32[] {
   const bad: i32[] = [-1]
   const n = nodeAt(bd)
@@ -1623,49 +1623,6 @@ export function cwLetFnWriteTargets(bd: i32): i32[] {
   const none: i32[] = []
   for v in cwLexStores[bd] ?? none {
     if !cwFvAddValue(v, out) { return bad }
-  }
-  return out
-}
-
-// The one binding every read of parameter `p` is written into, by a `let` initializer or as an
-// assignment's right side, or -1; a call writes `p` only through an assignment, whose row refuses.
-export function cwParamCellOf(p: i32): i32 {
-  let out = -1
-  const w = cwOccWalk(p)
-  while cwOccNext(w) {
-    const kd = cwIxKind[w.row]
-    if kd == CW_OCC_BIND || kd == CW_OCC_CALL { continue }
-    const u = if kd == CW_OCC_USE { cwIxNode[w.row] } else { -1 }
-    if u < 0 || !cwIxCovers(u) { return -1 }
-    const up = cwIxUp[u]
-    const un = if up >= 0 && up < P.nodes.length { nodeAt(up) } else { null }
-    const lh = if un is BinExpr { unwrapParen(un.binLeft) } else { -1 }
-    const cell = if cwIxUpKind[u] == CW_UP_LETINIT && un is LetDecl { up } else if cwIxUpKind[u] == CW_UP_ASG_RHS && lh >= 0 && nodeAt(lh) is Ident { identDeclOf(lh) } else { -1 }
-    if cell < 0 || out >= 0 && cell != out { return -1 }
-    out = cell
-  }
-  return out
-}
-
-// The argument each call of declaration `d` hands its parameter `i`, where every read of `d` is a
-// positional call's callee that passes it; null where some read is not (a value, a method call).
-export function cwDirectCallArgs(d: i32, i: i32): i32[] | null {
-  const out: i32[] = []
-  const w = cwOccWalk(d)
-  while cwOccNext(w) {
-    const kd = cwIxKind[w.row]
-    if kd == CW_OCC_MCALL { return null }
-    const u = if kd == CW_OCC_USE { cwIxNode[w.row] } else { -1 }
-    if u < 0 { continue }
-    if !cwIxCovers(u) || cwIxUpKind[u] != CW_UP_CALLEE { return null }
-    const c = nodeAt(cwIxUp[u])
-    if !(c is Call) || hasNamedArgs(c.callArgNames) || i >= c.callArgs.length {
-      return null
-    }
-    for x in c.callArgs {
-      if nodeAt(x) is Spread { return null }
-    }
-    out.push(c.callArgs[i])
   }
   return out
 }
@@ -1993,8 +1950,7 @@ function cwValueIsNoFn(v: i32): boolean {
 }
 
 // The functions the `let` node `bd`, binding `x`, has written into its slots by `x[k] = v`,
-// `x.push(v)` and `x.set(k, v)` in its own scope; [-1] when one is not a function or the
-// scope is not modelled.
+// `x.push(v)` and `x.set(k, v)`; [-1] when one is not a function or its frame is not filed.
 export function cwLetSlotFnTargets(bd: i32): i32[] {
   const bad: i32[] = [-1]
   if !cwLexScopeOk(bd) { return bad }
@@ -2066,8 +2022,8 @@ export function cwListElemWriteFnTargets(bd: i32): i32[] {
   return out
 }
 
-// The functions the list literals the `let` node `bd` is re-pointed to hold, by `x = [..]` in
-// its own scope; [-1] when a re-point is not a literal of functions or the scope is not modelled.
+// The functions the list literals the `let` node `bd` is re-pointed to hold, by `x = [..]`;
+// [-1] when a re-point is not a literal of functions or its frame is not filed.
 export function cwLetRepointFnTargets(bd: i32): i32[] {
   const bad: i32[] = [-1]
   if !cwLexScopeOk(bd) { return bad }
@@ -2083,154 +2039,107 @@ export function cwLetRepointFnTargets(bd: i32): i32[] {
   return out
 }
 
-// Walks the frame of the initialised `let` node `bd` for its name once, filing every same-named
-// `let` the walk meets as walked; false when the frame has a binder the walk does not model.
+// Whether the initialised `let` node `bd` declares into a frame the index files, filing once the
+// stores into its binding (`cwLexFill`); false when it does not, or a node minted since the
+// index build reads the binding.
 function cwLexScopeOk(bd: i32): boolean {
   const n = nodeAt(bd)
   if !(n is LetDecl) || n.letInit < 0 { return false }
-  const nm = n.letName
-  const fr = cwFrameOfDecl(bd)
-  if fr == CW_FR_UNKNOWN || cwDeclKeyOf(bd) < 0 { return false }
+  if cwFrameOfDecl(bd) == CW_FR_UNKNOWN || cwDeclKeyOf(bd) < 0 { return false }
+  cwIxBuild()
+  if cwLexTailReads(bd) { return false }
   if !(cwLexDone.get(bd) ?? false) {
-    cwLexBail = false
-    cwLexMet = [bd]
-    if fr == CW_FR_MOD {
-      for nd in P.nodes {
-        if nd is Program { cwLexSeq(nd.progStmts, nm, -1) }
-      }
-    } else if fr >= 0 && fr < P.nodes.length {
-      const f = nodeAt(fr)
-      if f is FuncDecl { cwLexWalk(f.fnBody, nm, -1) } else { cwLexBail = true }
-    } else {
-      cwLexBail = true
-    }
-    for m in cwLexMet {
-      cwLexDone.set(m, true)
-      if cwLexBail { cwLexBailed.set(m, true) }
+    cwLexDone.set(bd, true)
+    cwLexFill(bd)
+  }
+  return true
+}
+
+// Whether a node minted after the index build reads the binding `bd` declares, which the
+// index cannot describe. The minted tail is scanned once as the arena grows.
+function cwLexTailReads(bd: i32): boolean {
+  if cwLexTailN < cwIxUpKind.length { cwLexTailN = cwIxUpKind.length }
+  while cwLexTailN < P.nodes.length {
+    const t = cwLexTailN
+    cwLexTailN = t + 1
+    if nodeAt(t) is Ident {
+      const d = identDeclOf(t)
+      if d >= 0 { cwLexTailRead[d] = true }
     }
   }
-  return !(cwLexBailed.get(bd) ?? false)
+  return cwLexTailRead[bd] ?? false
 }
 
-// Whether node `e`, parentheses peeled, reads the binding the `let` node `bd` declares.
-function cwLexReadsDecl(e: i32, bd: i32): boolean {
-  const v = unwrapParen(e)
-  if bd < 0 || v < 0 || v >= P.nodes.length { return false }
-  return nodeAt(v) is Ident && identDeclOf(v) == bd
-}
-
-// Files value `v` as written into a slot of the `let` node `bd`.
-function cwLexSlotPush(bd: i32, v: i32) {
-  const have = cwLexSlotStores[bd] ?? []
-  have.push(v)
-  cwLexSlotStores[bd] = have
-  return 0
-}
-
-// By `let` node, the values its scope's `nm = v` writes store, and the values its slot writes
-// store; by `let` node, whether its frame has been walked for its name and whether the walk met a
-// binder it does not model; and the same-named `let`s the current walk has met.
+// By `let` node, the values its `x = v` writes store and the values its slot writes store; and
+// whether they have been filed.
 let cwLexSlotStores: Map<i32, i32[]> = Map()
 let cwLexStores: Map<i32, i32[]> = Map()
 let cwLexDone: Map<i32, boolean> = Map()
-let cwLexBailed: Map<i32, boolean> = Map()
-let cwLexBail = false
-let cwLexMet: i32[] = []
+let cwLexTailN = 0
+let cwLexTailRead: Map<i32, boolean> = Map()
 
-// Walks statements `xs` in order, `cur` the `let` of `nm` in scope (-1 for another binder).
-function cwLexSeq(xs: i32[], nm: string, cur: i32) {
-  let c = cur
-  for x in xs { c = cwLexWalk(x, nm, c) }
+// The node `x` is an operand of, past the parentheses around `x`; -1 at the root.
+function cwLexOuter(x: i32): i32 {
+  let q = x
+  while q >= 0 && q < cwIxParent.length {
+    const p = cwIxParent[q]
+    if p < 0 || !(nodeAt(p) is Paren) { return p }
+    q = p
+  }
+  return -1
+}
+
+// Files the stores into the binding the `let` node `bd` declares, from the reads the resolver
+// binds to it (`identDeclOf`): `x = v`, and `x[k] = v`, `x.push(v)` and `x.set(k, v)` through
+// the read, in source order.
+function cwLexFill(bd: i32) {
+  const uses: i32[] = []
+  const w = cwOccWalk(bd)
+  while cwOccNext(w) {
+    const u = cwIxNode[w.row]
+    if cwIxKind[w.row] == CW_OCC_USE && identDeclOf(u) == bd { uses.push(u) }
+  }
+  let i = uses.length - 1
+  while i >= 0 {
+    const u = uses[i]
+    i = i - 1
+    const p = cwLexOuter(u)
+    const pn = if p >= 0 { nodeAt(p) } else { nodeAt(u) }
+    if pn is BinExpr {
+      if pn.binOp == "=" && unwrapParen(pn.binLeft) == u {
+        cwLexPush(cwLexStores, bd, pn.binRight)
+      }
+    } else if pn is Index {
+      const a = if unwrapParen(pn.idxArr) == u { cwLexOuter(p) } else { -1 }
+      const an = if a >= 0 { nodeAt(a) } else { pn }
+      if an is BinExpr {
+        if an.binOp == "=" && unwrapParen(an.binLeft) == p {
+          cwLexPush(cwLexSlotStores, bd, an.binRight)
+        }
+      }
+    } else if pn is Member {
+      const c = if unwrapParen(pn.memObj) == u { cwIxParent[p] } else { -1 }
+      const cn = if c >= 0 { nodeAt(c) } else { pn }
+      if cn is Call {
+        if cn.callFn == p && pn.memProp == "push" {
+          for a in cn.callArgs { cwLexPush(cwLexSlotStores, bd, a) }
+        } else if cn.callFn == p
+          && pn.memProp == "set"
+          && cn.callArgs.length == 2 {
+          cwLexPush(cwLexSlotStores, bd, cn.callArgs[1])
+        }
+      }
+    }
+  }
   return 0
 }
 
-// Files each `nm = v` under node `ix` against the `let` it resolves to, starting from `cur`;
-// the binding in scope after `ix`.
-function cwLexWalk(ix: i32, nm: string, cur: i32): i32 {
-  if ix < 0 || ix >= P.nodes.length { return cur }
-  const n = nodeAt(ix)
-  const kids: i32[] = []
-  let inner = cur
-  let after = cur
-  match n {
-    Block => {
-      cwLexSeq(n.blkStmts, nm, cur)
-      return cur
-    }
-    LetDecl => {
-      cwLexWalk(n.letInit, nm, cur)
-      if n.letName == nm {
-        cwLexMet.push(ix)
-        return ix
-      }
-      return cur
-    }
-    FuncDecl => {
-      if n.fnName == nm { after = -1 }
-      for p in n.fnParams {
-        const pn = nodeAt(p)
-        if pn is Param && pn.parName == nm { inner = -1 }
-      }
-      if n.fnName == nm { inner = -1 }
-      cwLexWalk(n.fnBody, nm, inner)
-      return after
-    }
-    ForIn => {
-      cwLexWalk(n.fiIter, nm, cur)
-      if n.fiVar == nm || n.fiVar2 == nm { inner = -1 }
-      cwLexWalk(n.fiBody, nm, inner)
-      return cur
-    }
-    ForRange => {
-      cwLexWalk(n.frFrom, nm, cur)
-      cwLexWalk(n.frTo, nm, cur)
-      cwLexWalk(n.frStep, nm, cur)
-      if n.frVar == nm { inner = -1 }
-      cwLexWalk(n.frBody, nm, inner)
-      return cur
-    }
-    MatchExpr => {
-      // A payload binding enters an arm only once the match is desugared.
-      for b in n.matchBinds {
-        const bn = if b >= 0 { nodeAt(b) } else { null }
-        if bn is Block {
-          for st in bn.blkStmts {
-            const sn = nodeAt(st)
-            if sn is LetDecl && sn.letName == nm { cwLexBail = true }
-          }
-        }
-      }
-      nodeChildrenPush(ix, kids)
-    }
-    BinExpr => {
-      const l = nodeAt(unwrapParen(n.binLeft))
-      if n.binOp == "=" && l is Ident && l.identName == nm && cur >= 0 {
-        const have = cwLexStores[cur] ?? []
-        have.push(n.binRight)
-        cwLexStores[cur] = have
-      }
-      if n.binOp == "=" && l is Index && cwLexReadsDecl(l.idxArr, cur) {
-        cwLexSlotPush(cur, n.binRight)
-      }
-      nodeChildrenPush(ix, kids)
-    }
-    Call => {
-      const cf = if n.callFn >= 0 { nodeAt(n.callFn) } else { null }
-      if cf is Member && cwLexReadsDecl(cf.memObj, cur) {
-        if cf.memProp == "push" {
-          for a in n.callArgs { cwLexSlotPush(cur, a) }
-        } else if cf.memProp == "set" && n.callArgs.length == 2 {
-          cwLexSlotPush(cur, n.callArgs[1])
-        }
-      }
-      nodeChildrenPush(ix, kids)
-    }
-    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | Member | OptMember | ErrExpr | Paren | Param | TypeRef | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ImportDecl | Spread | LoopVar | ShapeForm => {
-      nodeChildrenPush(ix, kids)
-    }
-  }
-  for k in kids { cwLexWalk(k, nm, cur) }
-  return cur
+// Files value `v` under `bd` in `m`.
+function cwLexPush(m: Map<i32, i32[]>, bd: i32, v: i32) {
+  const have = m[bd] ?? []
+  have.push(v)
+  m[bd] = have
+  return 0
 }
 
 // Every value stored into the binding `b` (`cwBindingOf`): its `let` initialiser and the value

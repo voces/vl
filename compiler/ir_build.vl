@@ -6,6 +6,7 @@ import { oiOf, ovOf } from "./ir"
 import { arrElemIsNulBoolAt, arrElemIsNullUnitAt } from "./emit_lit_atoms"
 import { listElemIsBool } from "./emit_closure_sites"
 import { exprListRep, mfResultKindOf } from "./emit_classify"
+import { valKeyWalkCode } from "./map_shapes"
 import { retStorageMismatch } from "./ret_storage"
 import { fnrepEarlyCensus } from "./fnrep_early"
 import { tagSetAtPos } from "./tag_set_at"
@@ -15,8 +16,6 @@ import { elabCopyEnter, elabCopyIn, elabCopyLeave } from "./elab_walk_keys"
 import {
   fnTagArmsAt as dispatchArmsAt,
   fnTagMembers as dispatchIdsOf,
-  fnTagSetIsTagged,
-  fnTagSetOfTy,
 } from "./check_elab_cap"
 import { fvaListDecidedAt } from "./check_fn_tag_facts"
 import { shapeArmAt, shapeElabKeyFn } from "./check_shape_record"
@@ -60,9 +59,13 @@ import {
   fnrepPlanKind,
   fnrepResultTyOf,
   gFnrepShadow,
+  unitParamRepOf,
+  unitParamTyOf,
   unitParamsReset,
   unitParamsSet,
+  unitResultRepOf,
   unitResultSet,
+  unitResultTyOf,
 } from "./fnrep_state"
 import {
   fnrepDecidedTyAt,
@@ -91,7 +94,6 @@ import { gIrGraph, irCgRows, irDuRows, irEffRows } from "./ir_graph_rows"
 import {
   fnrepFault,
   fnrepFinishFn,
-  fnrepFlipOn,
   fnrepWalkOn,
   irFnrepCallPlans,
   irFnrepConvNote,
@@ -140,6 +142,7 @@ import {
   repIsBoxShaped,
   scalarTagOfKind,
 } from "./emit_rep"
+import { MAP_KEY_VAL, mapValKeyTyOf } from "./check_ty_rep"
 import {
   mapShapeOfTyPeeled,
   unionClosureArmTyOfTy,
@@ -890,6 +893,7 @@ import {
 } from "./wasmEmit"
 import {
   fnInPinnedInstance,
+  forInWalksMapValues,
   mapReadScalarBoxKindIn,
   mapRecvScalarBoxKindIn,
   mapTyScalarBoxKind,
@@ -916,6 +920,7 @@ import {
   RRecord,
   RUnsup,
   askRecordHeapNone,
+  mapShapeKeyKind,
   nodeMapKeyTyOf,
   repClosureOfReps,
   repDescRet,
@@ -2029,14 +2034,12 @@ export function irFnrepDecideOnce() {
   if !fnrepWalkOn() { return 0 }
   irFnrepDecide()
   listElemDecide()
-  if fnrepFlipOn() {
-    irFnrepRetype()
-    const touched: i32[] = []
-    for k, _ks in startKept {
-      if irFnrepStartTouched(k) { touched.push(k) }
-    }
-    for k in touched { startKept.delete(k) }
+  irFnrepRetype()
+  const touched: i32[] = []
+  for k, _ks in startKept {
+    if irFnrepStartTouched(k) { touched.push(k) }
   }
+  for k in touched { startKept.delete(k) }
   irFnrepConvNote()
   irFnrepCallPlans()
   for r in fnrepEarlyCensus() { count(r) }
@@ -4310,6 +4313,8 @@ function unionEqNone(_ix: i32, _fnIx: i32): boolean { return false }
 
 function listEqNone(_ix: i32, _fnIx: i32): boolean { return false }
 function listCatNone(_ix: i32, _fnIx: i32): string { return "none" }
+
+const STR_OPERAND = "operand at string"
 
 function strBinUnset(_b: i32[], _ix: i32, _rep: i32): Opnd {
   return irBMiss(STR_OPERAND)
@@ -11195,25 +11200,15 @@ function fromCpRhs(b: i32[], c: Call, f: Ident, ix: i32): Rhs {
   return r
 }
 
-// A SIMD load or store as legacy's arm writes it: the address along `memAddrPlanOf`'s `const` arm (an
-// immediate 0) or `rest` arm (its node), then a store's vector. Every other address arm is a miss.
+// A SIMD load or store as legacy's arm writes it: the address along `memAddrPlanOf`'s arm
+// (`addrPlanRead`), then a store's vector.
 function simdMemRhs(b: i32[], c: Call, ix: i32, row: i32): Rhs {
   const base = simdMemBase(row)
   const ap = irBAddrPlan(c, base)
   const args: Opnd[] = []
   const starts: i32[] = [b.length]
-  const ixs: i32[] = [if ap.maArm == "rest" { ap.maRest } else { ix }]
-  match ap.maArm {
-    "const" => {
-      const z: Opnd = oiOf(repNodeOfTy(TY_I32), 0)
-      args.push(z)
-    }
-    "rest" => args.push(irBExpr(b, ap.maRest))
-    "fold" => args.push(foldAddrRead(b, c))
-    "bad" | "wide" => {
-      return missRhs("simd memory address " + ap.maArm)
-    }
-  }
+  const ixs: i32[] = [addrPlanAt(ap, ix)]
+  if !addrPlanRead(b, c, ap, args) { return missRhs("simd memory address bad") }
   if base == 2 {
     starts.push(b.length)
     ixs.push(memCallArg(c, 2, 1))
@@ -11427,19 +11422,10 @@ function mapHasRhs(b: i32[], recvIx: i32, keyIx: i32, ix: i32): Rhs {
   const sh = irMapRecvShapeOf(recvIx, ibFnIx, ibFnPos)
   if sh == -3 { return missRhs("map has value type") }
   const ka = mapKeyArmOf(recvIx, keyIx, ibFnIx, sh)
-  if ka != "plain" && ka != "i64" && ka != "f64" && ka != "atom" {
-    return missRhs("map key " + ka)
-  }
-  const rk = mapRecvKeyOf(b, recvIx, keyIx, "map has receiver", mapWideTyOf(ka))
+  if ka != "plain" && ka != "atom" { return missRhs("map key " + ka) }
+  const rk = mapRecvKeyOf(b, recvIx, keyIx, "map has receiver")
   if rk == null { return missRhs(ibMiss) }
-  const r: Rhs = {
-    mhSym: rk.mkSym,
-    mhNonNull: rk.mkNonNull,
-    mhLoc: rk.mkLoc,
-    mhRecv: recvIx,
-    mhKey: rk.mkKey,
-    mhAt: ix,
-  }
+  const r: Rhs = { mhLoc: rk.mkLoc, mhRecv: recvIx, mhKey: rk.mkKey, mhAt: ix }
   return r
 }
 
@@ -11448,25 +11434,10 @@ function mapDeleteRhs(b: i32[], recvIx: i32, keyIx: i32, ix: i32): Rhs {
   const sh = irMapRecvShapeOf(recvIx, ibFnIx, ibFnPos)
   if sh == -3 { return missRhs("map delete value type") }
   const ka = mapKeyArmOf(recvIx, keyIx, ibFnIx, sh)
-  if ka != "plain" && ka != "i64" && ka != "f64" && ka != "atom" {
-    return missRhs("map key " + ka)
-  }
-  const rk = mapRecvKeyOf(
-    b,
-    recvIx,
-    keyIx,
-    "map delete receiver",
-    mapWideTyOf(ka),
-  )
+  if ka != "plain" && ka != "atom" { return missRhs("map key " + ka) }
+  const rk = mapRecvKeyOf(b, recvIx, keyIx, "map delete receiver")
   if rk == null { return missRhs(ibMiss) }
-  const r: Rhs = {
-    mdSym: rk.mkSym,
-    mdNonNull: rk.mkNonNull,
-    mdLoc: rk.mkLoc,
-    mdRecv: recvIx,
-    mdKey: rk.mkKey,
-    mdAt: ix,
-  }
+  const r: Rhs = { mdLoc: rk.mkLoc, mdRecv: recvIx, mdKey: rk.mkKey, mdAt: ix }
   return r
 }
 
@@ -11522,7 +11493,7 @@ function mapFilterRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
   const lr = repNodeAt(irBOpRep(v))
   const dr = repNodeAt(repNodeOfTy(nodeTyAt(ix, ibFnIx)))
   // An element held as a set's id is no closure the callback's parameter could take.
-  const repWhy = if mfElemIdIntoClosure(v, cb) { "map callback element is an id where the callback takes a closure" } else { "map receiver rep" }
+  const repWhy = if mfElemIdIntoClosure(v, cr) { "map callback element is an id where the callback takes a closure" } else { "map receiver rep" }
   if repWhy != "map receiver rep"
     || cr.length < 4
     || !(lr is RList)
@@ -11675,16 +11646,14 @@ function unannotatedParamRead(x: i32): boolean {
   return pn is Param && pn.parType < 0
 }
 
-// Whether list value `v` holds its elements as ids (`i32`) while callback `cb`'s first parameter is
-// a function type held as a closure.
-function mfElemIdIntoClosure(v: Opnd, cb: i32): boolean {
+// Whether list value `v` holds its elements as ids (`i32`) while the callback's first parameter,
+// at its reps `cr` (`mfCallbackReps`), is held as a closure past its null.
+function mfElemIdIntoClosure(v: Opnd, cr: i32[]): boolean {
   const ln = repNodeAt(irBOpRep(v))
   if !(ln is RList) || repPrim(ln.rlsElem) != "i32" { return false }
-  const ct = nonNullTy(heldTy(nodeTyAt(cb, ibFnIx)))
-  const cn = if ct >= 0 { tyAt(ct) } else { null }
-  if !(cn is TyFunc) || cn.fnParamTypes.length == 0 { return false }
-  const pt = nonNullTy(cn.fnParamTypes[0])
-  return pt >= 0 && tyAt(pt) is TyFunc && !fnTagSetIsTagged(fnTagSetOfTy(pt))
+  const pn = if cr.length > 0 { repNodeAt(cr[0]) } else { null }
+  const p = if pn is RNullable { repNodeAt(pn.rnInner) } else { pn }
+  return p is RClosure
 }
 
 // The `$fnsig` type a `.map`/`.filter` loop calls built callback value `f` at: its own type at
@@ -11697,37 +11666,17 @@ function mfLoopSig(f: Opnd, argIx: i32, cbFe: i32): i32 {
   return if pos >= 0 { cloSigTypeIdxAt(pos) } else { mfCallbackSigOf(argIx, cbFe, ibFnIx) }
 }
 
-// `m.keys()` or `m.values()` as legacy's writer takes it: the map variable as itself, or a read
-// written again as the builder read it (`recvReadsAgain`), since that writer reads its receiver
-// once per step; any other receiver is evaluated once (`miOnce`).
+// `m.keys()` or `m.values()`: the receiver, evaluated once, and the shape's copy helper.
 function mapIterRhs(b: i32[], m: Member, ix: i32): Rhs {
   if mapShapeOfExpr(m.memObj, ibFnIx) == -3 {
     return missRhs("map iter value type")
   }
-  const at = b.length
   const v = irBExpr(b, m.memObj)
   if ibMiss != "" { return missRhsKept() }
-  const temp = v is OVar && v.ov >= 0 && ib.irVars[v.ov].vKind == "temp"
-  const again = temp && recvReadsAgain(unwrapParen(m.memObj))
-  // A receiver built into a local of its own (a `??`'s or a valued `if`'s out) is read from it
-  // each step, as a variable is.
-  const own = v is OVar
-    && !temp
-    && v.ov >= 0
-    && ib.irVars[v.ov].vKind == "local"
-  if !(v is OVar) || b.length != at && !temp && !own {
-    return missRhs("map iter receiver")
-  }
   if !(repNodeAt(irBOpRep(v)) is RMap) {
     return missRhs("map iter receiver rep")
   }
-  const once = temp && !again || own && b.length != at
-  const r: Rhs = {
-    miV: v,
-    miAt: ix,
-    miVals: m.memProp == "values",
-    miOnce: once,
-  }
+  const r: Rhs = { miV: v, miAt: ix, miVals: m.memProp == "values" }
   return r
 }
 
@@ -11922,20 +11871,10 @@ function printMapScalar(b: i32[], argIx: i32, ix: i32) {
   if !(rd is Index) { return skip("print mapScalar node") }
   const sh = irMapRecvShapeOf(rd.idxArr, ibFnIx, ibFnPos)
   const ka = mapKeyArmOf(rd.idxArr, rd.idxIndex, ibFnIx, sh)
-  if ka != "plain" && ka != "i64" && ka != "f64" {
-    return skip("print mapScalar key " + ka)
-  }
-  const rk = mapRecvKeyOf(
-    b,
-    rd.idxArr,
-    rd.idxIndex,
-    "print mapScalar receiver",
-    mapWideTyOf(ka),
-  )
+  if ka != "plain" { return skip("print mapScalar key " + ka) }
+  const rk = mapRecvKeyOf(b, rd.idxArr, rd.idxIndex, "print mapScalar receiver")
   if rk == null { return skip(ibMiss) }
   const r: Rhs = {
-    mtSym: rk.mkSym,
-    mtNonNull: rk.mkNonNull,
     mtLoc: rk.mkLoc,
     mtKey: rk.mkKey,
     mtAt: ai,
@@ -12335,9 +12274,7 @@ function mapSet(b: i32[], recv: i32, key: i32, val: i32, ix: i32) {
   if sh == -3 { return skip("map store value type") }
   if val >= 0 && heldValuesCopyAt(val, ibFnIx) { return skip(HELD_COPY_WHY) }
   const ka = mapKeyArmOf(recv, key, ibFnIx, sh)
-  if ka != "plain" && ka != "i64" && ka != "f64" && ka != "atom" {
-    return skip("map key " + ka)
-  }
+  if ka != "plain" && ka != "atom" { return skip("map key " + ka) }
   let valArm: MapSetValArm = "plain"
   if val >= 0 {
     if mapSetRefIntoMono(recv, val, ibFnIx) {
@@ -12378,7 +12315,7 @@ function mapSet(b: i32[], recv: i32, key: i32, val: i32, ix: i32) {
     return skip("map add of a non-set")
   }
   const at = b.length
-  const k = mapKeyAt(b, recv, key, mapWideTyOf(ka))
+  const k = mapKeyAt(b, recv, key)
   if ibMiss != "" { return 0 }
   const one: Opnd = oiOf(ibBool, 1)
   const vAt = b.length
@@ -12762,7 +12699,7 @@ function clearStmt(b: i32[], c: Call, ix: i32) {
   return 0
 }
 
-// Whether call `c` is a no-argument `.clear()` on a map or set, legacy's `emitMapClear` arm.
+// Whether call `c` is a no-argument `.clear()` on a map or set.
 function isMapClearStmt(c: Call): boolean {
   if c.callFn < 0 || c.callFn >= P.nodes.length || c.callArgs.length != 0 {
     return false
@@ -12772,7 +12709,7 @@ function isMapClearStmt(c: Call): boolean {
 }
 
 // A map or set `.clear()` statement: its receiver as a map operation reads it (`mapRecvLoc`), then
-// legacy's reset in place (`mapClearTail`).
+// the shape's clear helper (`mapDelTail`).
 function mapClearStmt(b: i32[], c: Call, ix: i32) {
   if c.callFn < 0 || c.callFn >= P.nodes.length {
     return skip("map clear callee")
@@ -12783,17 +12720,11 @@ function mapClearStmt(b: i32[], c: Call, ix: i32) {
     return skip("map clear value type")
   }
   const g = mapGlobalOf(f.memObj)
-  const loc = mapRecvLoc(b, f.memObj, g, "map clear receiver")
+  let loc = mapRecvLoc(b, f.memObj, g, "map clear receiver")
   if ibMiss != "" { return 0 }
-  const nonNull = g >= 0
-    && globalReadRecovers(sidOfNode(f.memObj), f.memObj, ibFnIx)
-  const r: Rhs = {
-    mcSym: g,
-    mcNonNull: nonNull,
-    mcLoc: loc,
-    mcRecv: f.memObj,
-    mcAt: ix,
-  }
+  if g >= 0 { loc = mapGlobalLet(b, f.memObj, g) }
+  if ibMiss != "" { return 0 }
+  const r: Rhs = { mcLoc: loc, mcRecv: f.memObj, mcAt: ix }
   irBNode(b, { efRhs: r }, -1, ibNoValue, ix)
   return 0
 }
@@ -13516,18 +13447,11 @@ function scalarMapEq(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
   const none: Opnd = oiOf(ibNoValue, 0)
   const o1 = if left { none } else { scalarMapEqOther(b, p.smOther, k) }
   if ibMiss != "" { return o1 }
-  const rk = mapRecvKeyOf(b, rd.idxArr, rd.idxIndex, "map compare receiver", -1)
+  const rk = mapRecvKeyOf(b, rd.idxArr, rd.idxIndex, "map compare receiver")
   if rk == null { return irBMiss(ibMiss) }
   const o = if left { scalarMapEqOther(b, p.smOther, k) } else { o1 }
   if ibMiss != "" { return o }
-  const r: Rhs = {
-    mqSym: rk.mkSym,
-    mqNonNull: rk.mkNonNull,
-    mqLoc: rk.mkLoc,
-    mqKey: rk.mkKey,
-    mqOther: o,
-    mqAt: ix,
-  }
+  const r: Rhs = { mqLoc: rk.mkLoc, mqKey: rk.mkKey, mqOther: o, mqAt: ix }
   return irBLetTemp(b, r, ix, rep)
 }
 
@@ -13675,7 +13599,6 @@ function operandWhy(ix: i32): string {
   return "operand at " + ps
 }
 
-const STR_OPERAND = "operand at string"
 const OPERAND_TYPE = "operand type"
 
 // The rep of binary `n`'s operator width (`binNumWidth`) where an operand has it and the two
@@ -16513,9 +16436,38 @@ function wideAddrRead(b: i32[], rest: i32): Opnd {
   )
 }
 
+// Pushes onto `args` the address operand memory call `c` writes along plan `ap`: an immediate 0
+// (`const`), the fold's binding (`fold`), node `maRest` (`rest`) or it wrapped (`wide`); false
+// on the `bad` arm. Every memory access, atomic and SIMD access reads its address here.
+function addrPlanRead(
+  b: i32[],
+  c: Call,
+  ap: MemAddrPlan,
+  args: Opnd[],
+): boolean {
+  match ap.maArm {
+    "const" => {
+      const z: Opnd = oiOf(repNodeOfTy(TY_I32), 0)
+      args.push(z)
+    }
+    "rest" => args.push(irBExpr(b, ap.maRest))
+    "fold" => args.push(foldAddrRead(b, c))
+    "wide" => args.push(wideAddrRead(b, ap.maRest))
+    "bad" => {
+      return false
+    }
+  }
+  return true
+}
+
+// The source node an address along plan `ap` is built from: node `maRest`, else the call `ix`.
+function addrPlanAt(ap: MemAddrPlan, ix: i32): i32 {
+  return if ap.maArm == "rest" || ap.maArm == "wide" { ap.maRest } else { ix }
+}
+
 // A linear-memory load or store of an i32 as legacy's arm writes it (`memAccessPlanOf`): the
-// address along `memAddrPlanOf`'s `const` arm (an immediate 0) or `rest` arm (its node), then a
-// store's value. A widened store value and every other address arm are named misses.
+// address along `memAddrPlanOf`'s arm (`addrPlanRead`), then a store's value. A widened store value
+// is a named miss.
 function memAccessRhs(b: i32[], c: Call, ix: i32): Rhs {
   if c.callFn < 0 || c.callFn >= P.nodes.length {
     return missRhs("memory access callee")
@@ -16532,21 +16484,8 @@ function memAccessNamed(b: i32[], c: Call, ix: i32, name: string): Rhs {
   const ap = irBAddrPlan(c, p.mxBase)
   const args: Opnd[] = []
   const starts: i32[] = [b.length]
-  const ixs: i32[] = [
-    if ap.maArm == "rest" || ap.maArm == "wide" { ap.maRest } else { ix },
-  ]
-  match ap.maArm {
-    "const" => {
-      const z: Opnd = oiOf(repNodeOfTy(TY_I32), 0)
-      args.push(z)
-    }
-    "rest" => args.push(irBExpr(b, ap.maRest))
-    "fold" => args.push(foldAddrRead(b, c))
-    "wide" => args.push(wideAddrRead(b, ap.maRest))
-    "bad" => {
-      return missRhs("memory address " + ap.maArm)
-    }
-  }
+  const ixs: i32[] = [addrPlanAt(ap, ix)]
+  if !addrPlanRead(b, c, ap, args) { return missRhs("memory address bad") }
   if p.mxBase == 2 {
     starts.push(b.length)
     ixs.push(memCallArg(c, 2, 1))
@@ -16617,21 +16556,8 @@ function atomicRhs(b: i32[], c: Call, ix: i32): Rhs {
   }
   const ap = irBAddrPlan(c, pl.apBase)
   const starts: i32[] = [b.length]
-  const ixs: i32[] = [
-    if ap.maArm == "rest" || ap.maArm == "wide" { ap.maRest } else { ix },
-  ]
-  match ap.maArm {
-    "const" => {
-      const z: Opnd = oiOf(repNodeOfTy(TY_I32), 0)
-      args.push(z)
-    }
-    "rest" => args.push(irBExpr(b, ap.maRest))
-    "fold" => args.push(foldAddrRead(b, c))
-    "wide" => args.push(wideAddrRead(b, ap.maRest))
-    "bad" => {
-      return missRhs("memory address " + ap.maArm)
-    }
-  }
+  const ixs: i32[] = [addrPlanAt(ap, ix)]
+  if !addrPlanRead(b, c, ap, args) { return missRhs("memory address bad") }
   let k = 1
   while k < pl.apBase {
     starts.push(b.length)
@@ -17743,16 +17669,8 @@ function coalMapScalarJoin(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
   if !heldAsBox(rep) { return irBMiss("coalesce mapScalarJoin rep") }
   const sh = irMapRecvShapeOf(rd.idxArr, ibFnIx, ibFnPos)
   const ka = mapKeyArmOf(rd.idxArr, rd.idxIndex, ibFnIx, sh)
-  if ka != "plain" && ka != "i64" && ka != "f64" {
-    return irBMiss("map key " + ka)
-  }
-  const rcv = mapRecvKeyOf(
-    b,
-    rd.idxArr,
-    rd.idxIndex,
-    "map read receiver",
-    mapWideTyOf(ka),
-  )
+  if ka != "plain" { return irBMiss("map key " + ka) }
+  const rcv = mapRecvKeyOf(b, rd.idxArr, rd.idxIndex, "map read receiver")
   if rcv == null { return irBMiss(ibMiss) }
   const db: i32[] = []
   const dv = deliver(db, n.binRight, rep, boxDstTyOf(n.binRight, ibFnIx))
@@ -17766,20 +17684,13 @@ function coalMapScalarJoin(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
       dv,
       ix,
       rep,
-      {
-        prSym: rcv.mkSym,
-        prNonNull: rcv.mkNonNull,
-        prKey: rcv.mkKey,
-        prForm: 7,
-      },
+      { prKey: rcv.mkKey, prForm: 7 },
       rcv.mkLoc,
       -1,
     )
   }
   for id in db { b.push(id) }
   const r: Rhs = {
-    mgSym: rcv.mkSym,
-    mgNonNull: rcv.mkNonNull,
     mgLoc: rcv.mkLoc,
     mgKey: rcv.mkKey,
     mgAt: ix,
@@ -17805,16 +17716,8 @@ function mapGetOrScalarBox(
   if !heldAsBox(rep) { return irBMiss("map read scalarBox rep") }
   const sh = irMapRecvShapeOf(rd.idxArr, ibFnIx, ibFnPos)
   const ka = mapKeyArmOf(rd.idxArr, rd.idxIndex, ibFnIx, sh)
-  if ka != "plain" && ka != "i64" && ka != "f64" && ka != "atom" {
-    return irBMiss("map key " + ka)
-  }
-  const rcv = mapRecvKeyOf(
-    b,
-    rd.idxArr,
-    rd.idxIndex,
-    "map read receiver",
-    mapWideTyOf(ka),
-  )
+  if ka != "plain" && ka != "atom" { return irBMiss("map key " + ka) }
+  const rcv = mapRecvKeyOf(b, rd.idxArr, rd.idxIndex, "map read receiver")
   if rcv == null { return irBMiss(ibMiss) }
   const db: i32[] = []
   const dv = deliver(db, n.binRight, rep, scalarBoxNullTyOf(ak))
@@ -17828,20 +17731,13 @@ function mapGetOrScalarBox(
       dv,
       ix,
       rep,
-      {
-        prSym: rcv.mkSym,
-        prNonNull: rcv.mkNonNull,
-        prKey: rcv.mkKey,
-        prForm: 8,
-      },
+      { prKey: rcv.mkKey, prForm: 8 },
       rcv.mkLoc,
       -1,
     )
   }
   for id in db { b.push(id) }
   const r: Rhs = {
-    mgSym: rcv.mkSym,
-    mgNonNull: rcv.mkNonNull,
     mgLoc: rcv.mkLoc,
     mgKey: rcv.mkKey,
     mgAt: ix,
@@ -18127,9 +18023,7 @@ function mapGetOrBoxDefaultMiss(def: i32, vr: i32, sh: i32): string {
 }
 
 // The rep of map read receiver `rcv`: its global's cell or its operand.
-function rcvMapRep(rcv: MapRecvKey): i32 {
-  return if rcv.mkSym >= 0 { irGlobalRepOf(ib, rcv.mkSym) } else { irBOpRep(rcv.mkLoc) }
-}
+function rcvMapRep(rcv: MapRecvKey): i32 { return irBOpRep(rcv.mkLoc) }
 
 // Why a null-free union map value read under `??` at `rep` is not the plain mv arm's read, or "":
 // the read is the slot's box and the default boxes into it as `emitMapValDefault` does, never
@@ -18300,9 +18194,7 @@ function mapGetOr(b: i32[], n: BinExpr, ix: i32, repIn: i32): Opnd {
     ibFnIx,
     irMapRecvShapeOf(rd.idxArr, ibFnIx, ibFnPos),
   )
-  if ka != "plain" && ka != "i64" && ka != "f64" && ka != "atom" {
-    return irBMiss("map key " + ka)
-  }
+  if ka != "plain" && ka != "atom" { return irBMiss("map key " + ka) }
   const rp = repPrim(rep)
   const uk = if uq != null { uq.muWide } else { -1 }
   const repOk = if mvu { irBAtomKindRep(uk, rep) } else if wd { irBAtomKindRep(rk, rep) } else { rp == "i32"
@@ -18312,13 +18204,7 @@ function mapGetOr(b: i32[], n: BinExpr, ix: i32, repIn: i32): Opnd {
     || nz
     || bx }
   if !repOk { return irBMiss("map read rep") }
-  const rcv = mapRecvKeyOf(
-    b,
-    rd.idxArr,
-    rd.idxIndex,
-    "map read receiver",
-    mapWideTyOf(ka),
-  )
+  const rcv = mapRecvKeyOf(b, rd.idxArr, rd.idxIndex, "map read receiver")
   if rcv == null { return irBMiss(ibMiss) }
   // A record no row records, read off a map holding it at its storage row, is that row's record.
   rep = mapReadStoredRep(ix, rep, mapValRepOf(rcvMapRep(rcv)))
@@ -18361,20 +18247,13 @@ function mapGetOr(b: i32[], n: BinExpr, ix: i32, repIn: i32): Opnd {
       dv,
       ix,
       rep,
-      {
-        prSym: rcv.mkSym,
-        prNonNull: rcv.mkNonNull,
-        prKey: rcv.mkKey,
-        prForm: form,
-      },
+      { prKey: rcv.mkKey, prForm: form },
       rcv.mkLoc,
       if rep != repIn { mapReadStoredTy(ix) } else { -1 },
     )
   }
   for id in db { b.push(id) }
   const r: Rhs = {
-    mgSym: rcv.mkSym,
-    mgNonNull: rcv.mkNonNull,
     mgLoc: rcv.mkLoc,
     mgKey: rcv.mkKey,
     mgAt: ix,
@@ -18417,18 +18296,10 @@ function mapGetAt(
   const arm = mapGetArmOf(ix, ibFnIx)
   const sh = irMapRecvShapeOf(rd.idxArr, ibFnIx, ibFnPos)
   const ka = mapKeyArmOf(rd.idxArr, rd.idxIndex, ibFnIx, sh)
-  if ka != "plain" && ka != "i64" && ka != "f64" && ka != "atom" {
-    return irBMiss("map key " + ka)
-  }
-  const rk = mapRecvKeyOf(
-    b,
-    rd.idxArr,
-    rd.idxIndex,
-    "map get receiver",
-    mapWideTyOf(ka),
-  )
+  if ka != "plain" && ka != "atom" { return irBMiss("map key " + ka) }
+  const rk = mapRecvKeyOf(b, rd.idxArr, rd.idxIndex, "map get receiver")
   if rk == null { return irBMiss(ibMiss) }
-  const mr = if rk.mkSym >= 0 { irGlobalRepOf(ib, rk.mkSym) } else { irBOpRep(rk.mkLoc) }
+  const mr = irBOpRep(rk.mkLoc)
   const m = repNodeAt(mr)
   if !(m is RMap) { return irBMiss("map get receiver rep") }
   // A union-valued map's read is its value's box, the null-tagged box on a miss. One narrowed to a
@@ -18498,8 +18369,6 @@ function mapGetAt(
   const stTy = if plain || nt >= 0 || twTy >= 0 { -1 } else { mapGetStoredTy(ix, sh, rep, m.rmVal) }
   const conv = !plain && nt < 0 && twTy < 0 && stTy < 0
   const r: Rhs = {
-    mtSym: rk.mkSym,
-    mtNonNull: rk.mkNonNull,
     mtLoc: rk.mkLoc,
     mtKey: rk.mkKey,
     mtAt: ix,
@@ -18511,8 +18380,6 @@ function mapGetAt(
   }
   if narrowTo >= 0 {
     const wr: Rhs = {
-      mtSym: rk.mkSym,
-      mtNonNull: rk.mkNonNull,
       mtLoc: rk.mkLoc,
       mtKey: rk.mkKey,
       mtAt: ix,
@@ -18551,8 +18418,6 @@ function mapGetAt(
     && tagCrossTyNullable(ix) { mapTyScalarBoxKind(repTyOf(mr)) } else { -1 }
   if ownK >= 0 {
     const br: Rhs = {
-      mtSym: rk.mkSym,
-      mtNonNull: rk.mkNonNull,
       mtLoc: rk.mkLoc,
       mtKey: rk.mkKey,
       mtAt: ix,
@@ -18701,23 +18566,35 @@ function defaultSelfContained(b: i32[], at: i32, o: Opnd): boolean {
   return n is SLet && n.lDst == o.ov
 }
 
-// A map operation's receiver then key, as legacy reads them: map global `mkSym` (recovered for
-// `mkNonNull`), or where it is -1 receiver operand `mkLoc`; then key `mkKey`, which must not
+// Map global `g` read, with the recovery its read owes, into a temp: the receiver operand of a
+// map operation on a global.
+function mapGlobalLet(b: i32[], recvIx: i32, g: i32): Opnd {
+  const rep = irGlobalRepOf(ib, g)
+  const nn = globalReadRecovers(sidOfNode(recvIx), recvIx, ibFnIx)
+  const d = identDeclOf(recvIx)
+  const held = mapSlotHeldTy(scopeTyAt(d, -1), recvIx, ibFnIx, ibFnPos)
+  const own = heldTy(outTyOf(recvIx, rep))
+  const ty = if repNodeOfTy(own) == rep { own } else { held }
+  return irBLetTempTy(b, { ggSym: g, ggNonNull: nn, ggNn: -1 }, recvIx, rep, ty)
+}
+
+// A map operation's receiver then key, as legacy reads them: receiver operand `mkLoc`; then key `mkKey`, which must not
 // reassign the receiver. Null on a miss.
-type MapRecvKey = { mkSym: i32, mkNonNull: boolean, mkLoc: Opnd, mkKey: Opnd }
+type MapRecvKey = { mkLoc: Opnd, mkKey: Opnd }
 function mapRecvKeyOf(
   b: i32[],
   recvIx: i32,
   keyIx: i32,
   why: string,
-  wide: i32,
 ): MapRecvKey | null {
   const g = mapGlobalOf(recvIx)
   const recvAt = b.length
-  const loc0 = mapRecvLoc(b, recvIx, g, why)
+  let loc0 = mapRecvLoc(b, recvIx, g, why)
+  if ibMiss != "" { return null }
+  if g >= 0 { loc0 = mapGlobalLet(b, recvIx, g) }
   if ibMiss != "" { return null }
   const at = b.length
-  const k = mapKeyAt(b, recvIx, keyIx, wide)
+  const k = mapKeyAt(b, recvIx, keyIx)
   if ibMiss != "" { return null }
   // A key that assigns the receiver's local has the receiver read before it: staged below the
   // key's statements by the one lead rule.
@@ -18729,21 +18606,18 @@ function mapRecvKeyOf(
     return null
   }
   const loc = lead[0]
-  const nonNull = g >= 0
-    && globalReadRecovers(sidOfNode(recvIx), recvIx, ibFnIx)
-  return { mkSym: g, mkNonNull: nonNull, mkLoc: loc, mkKey: k }
+  return { mkLoc: loc, mkKey: k }
 }
 
-// The scalar a map key arm `ka` is delivered at: `i64` or `f64`, else -1 for the key as itself.
-function mapWideTyOf(ka: string): i32 {
-  return if ka == "i64" { TY_I64 } else if ka == "f64" { irTyF64() } else { -1 }
-}
-
-// Map key `keyIx` of receiver `recvIx` as legacy writes it: at the scalar `wide` an `i64`- or
-// `f64`-keyed map holds (`emitScalarValue`), a key the atom hook converts at the receiver's atom key
-// rep by the hook's arm, an atom key of a string-keyed map as its member text, else as itself.
-function mapKeyAt(b: i32[], recvIx: i32, keyIx: i32, wide: i32): Opnd {
-  if wide >= 0 { return deliver(b, keyIx, repNodeOfTy(wide), wide) }
+// Map key `keyIx` of receiver `recvIx` as legacy writes it: a value key at its key type, a key the
+// atom hook converts at the receiver's atom key rep by the hook's arm, an atom key of a
+// string-keyed map as its member text, else as itself.
+function mapKeyAt(b: i32[], recvIx: i32, keyIx: i32): Opnd {
+  // A value key is delivered at its key type, the rep its probe, hash and keys list read.
+  const vk = mapShapeKeyKind(irMapRecvShapeOf(recvIx, ibFnIx, ibFnPos))
+  if vk >= MAP_KEY_VAL && mapValKeyTyOf(vk) >= 0 {
+    return deliver(b, keyIx, repNodeOfTy(mapValKeyTyOf(vk)), mapValKeyTyOf(vk))
+  }
   if exprPrePathWhy(keyIx, ibFnIx) == "pre-path atom hook" {
     const kt = nodeMapKeyTyOf(unwrapParen(recvIx))
     const r = if kt >= 0 { repNodeOfTy(kt) } else { -1 }
@@ -18769,8 +18643,8 @@ function mapKeyAt(b: i32[], recvIx: i32, keyIx: i32, wide: i32): Opnd {
 // none where `g` names the global, and miss `why` for any other receiver.
 function mapRecvLoc(b: i32[], recvIx: i32, g: i32, why: string): Opnd {
   const none: Opnd = oiOf(ibNoValue, 0)
+  if recvIx < 0 || g >= 0 && irGlobalRepOf(ib, g) < 0 { return irBMiss(why) }
   if g >= 0 { return none }
-  if recvIx < 0 { return irBMiss(why) }
   const at = b.length
   const o = irBExpr(b, recvIx)
   if ibMiss != "" { return o }
@@ -19419,7 +19293,6 @@ function dispatchSetHere(ix: i32): i32 {
 
 // The arms R2a recorded for call `ix` in the unit being built: a start body at its position.
 function flipArmsHere(ix: i32): i32[] {
-  if !fnrepFlipOn() { return [] }
   const pos = if ibFnIx >= 0 { ibFnPos } else { startPos }
   return irFnrepFlipArms(pos, unwrapParen(ix))
 }
@@ -22100,16 +21973,12 @@ function assignToGo(b: i32[], n: BinExpr, ix: i32) {
     // A parameter is written at its own variable, as a read of it reads it.
     const v = if lv >= 0 { lv } else if nodeAt(d) is Param { paramVarAt(w) } else { irBDeclVar(d) }
     if v < 0 { return skip("assignment coercion") }
-    // A fresh literal is built at the variable's row (`deliverFresh`).
-    const fv = deliverFresh(b, n.binRight, ib.irVars[v].vRep, ib.irVars[v].vTy)
-    const sv = fv ?? storeValue(b, n.binRight, ib.irVars[v].vRep, ix)
-    if ibMiss != "" { return 0 }
-    const src = irConvertStored(
+    const src = cellStored(
       b,
-      sv,
+      n.binRight,
       ib.irVars[v].vRep,
       ib.irVars[v].vTy,
-      n.binRight,
+      ix,
     )
     if ibMiss != "" { return 0 }
     irBNode(b, { asDst: v, asSrc: src }, -1, ibNoValue, ix)
@@ -22117,21 +21986,12 @@ function assignToGo(b: i32[], n: BinExpr, ix: i32) {
   }
   const g = globalIndexOfSid(sidOfNode(n.binLeft))
   if g < 0 || d < 0 { return skip("assignment target") }
-  // A fresh literal is built at the global's row, as at a local's (`deliverFresh`).
-  const fg = deliverFresh(
+  const src = cellStored(
     b,
     n.binRight,
     globalRep(g, d),
     repTyOf(globalRep(g, d)),
-  )
-  const val = fg ?? storeValue(b, n.binRight, globalRep(g, d), ix)
-  if ibMiss != "" { return 0 }
-  const src = irConvertStored(
-    b,
-    val,
-    globalRep(g, d),
-    repTyOf(globalRep(g, d)),
-    n.binRight,
+    ix,
   )
   if ibMiss != "" { return 0 }
   const gm = irGlobalWriteMiss(g, ibGlobalCtx())
@@ -22140,11 +22000,20 @@ function assignToGo(b: i32[], n: BinExpr, ix: i32) {
   return 0
 }
 
-// Assignment `at`'s value `x` at its cell's rep `rep`: delivered, or into a `null` cell, run for its
-// effect and then the bottom null at `at`, as legacy's `nulnone` store writes it
+// Value `x` written by `at` into a cell of rep `rep` at type `ty`: a fresh literal at the cell's
+// row, else the value delivered there, then converted as the cell's storage owes. An assignment
+// and a global's initializer at a closure or FNREP-decided cell store through it.
+function cellStored(b: i32[], x: i32, rep: i32, ty: i32, at: i32): Opnd {
+  const fv = deliverFresh(b, x, rep, ty)
+  const v = fv ?? storeValue(b, x, rep, ty, at)
+  return irConvertStored(b, v, rep, ty, x)
+}
+
+// Assignment `at`'s value `x` at its cell's rep `rep` and type `ty`: delivered, or into a `null`
+// cell, run for its effect and then the bottom null at `at`, as legacy's `nulnone` store writes it
 // (`emitNulNoneForEffect`).
-function storeValue(b: i32[], x: i32, rep: i32, at: i32): Opnd {
-  if repPrim(rep) != "null" { return deliver(b, x, rep, -1) }
+function storeValue(b: i32[], x: i32, rep: i32, ty: i32, at: i32): Opnd {
+  if repPrim(rep) != "null" { return deliver(b, x, rep, ty) }
   const e = nulNoneEffect(b, x, at, null)
   if ibMiss != "" { return e }
   return repTemp(b, { nuAt: at, nuOwn: NULL_OWN_NONE, nuRead: [] }, at, rep)
@@ -22579,9 +22448,7 @@ function rcStore(b: i32[], n: BinExpr, t: Member, ix: i32, l: RcLow): Opnd {
   const fv = l.rlField[k]
   const dst = ib.irVars[fv].vRep
   const siteTy = structFieldBoxTy(l.rlRow, l.rlPos[k])
-  const x0 = if repPrim(dst) == "null" { storeValue(b, n.binRight, dst, ix) } else { deliver(b, n.binRight, dst, siteTy) }
-  if ibMiss != "" { return x0 }
-  const x = irConvertStored(b, x0, dst, siteTy, n.binRight)
+  const x = cellStored(b, n.binRight, dst, siteTy, ix)
   if ibMiss != "" { return x }
   irBNode(b, { asDst: fv, asSrc: x }, -1, ibNoValue, ix)
   l.rlSeen[k] = true
@@ -22606,9 +22473,7 @@ function rcStore(b: i32[], n: BinExpr, t: Member, ix: i32, l: RcLow): Opnd {
 // A whole assignment (`RC_WHOLE`) `n` at `ix`: the value is the record, built, with every bit
 // set. Yields the value stored.
 function rcWhole(b: i32[], n: BinExpr, ix: i32, l: RcLow): Opnd {
-  const x0 = storeValue(b, n.binRight, l.rlRep, ix)
-  if ibMiss != "" { return x0 }
-  const x = irConvertStored(b, x0, l.rlRep, l.rlTy, n.binRight)
+  const x = cellStored(b, n.binRight, l.rlRep, l.rlTy, ix)
   if ibMiss != "" { return x }
   irBNode(b, { asDst: l.rlRec, asSrc: x }, -1, ibNoValue, ix)
   rcGlobalWrite(b, l, ix)
@@ -23102,7 +22967,10 @@ function forInStmtAt(
   const mvr = if vals && hv < 0 && (held || repNodeAt(er) is RClosure) { mapWalkValRep(if g >= 0 { irGlobalRepOf(ib, g) } else { lr }) } else { -1 }
   if mvr >= 0 && (held || repNodeAt(mvr) is RClosure) { er = mvr }
   const keyRep = if mr >= 0 && !vals { er } else { -1 }
-  if keyRep >= 0 && !mapKeyRep(keyRep) { return skip("for in map element rep") }
+  const keyCode = if keyRep >= 0 { valKeyWalkCode(mr, forInWalksMapValues(n.fiIter, ibFnIx)) } else { -1 }
+  if keyRep >= 0 && !mapKeyRep(keyRep, keyCode) {
+    return skip("for in map element rep")
+  }
   if mr >= 0 && vals && er != repNodeOfTy(TY_I32) && repPrim(er) != "str" {
     const mrep = if g >= 0 { irGlobalRepOf(ib, g) } else { irBOpRep(l) }
     if er != mapWalkValRep(mrep) { return skip("for in map element rep") }
@@ -23156,6 +23024,7 @@ function forInStmtAt(
       xfMapNonNull: mr >= 0 && globalReadRecovers(sidOfNode(mr), mr, ibFnIx),
       xfVals: vals,
       xfKeyRep: keyRep,
+      xfKeyCode: keyCode,
       xfLu: false,
     },
     -1,
@@ -23220,6 +23089,7 @@ function forInListUnion(b: i32[], n: ForIn, ix: i32) {
       xfMapNonNull: false,
       xfVals: false,
       xfKeyRep: -1,
+      xfKeyCode: -1,
       xfLu: true,
     },
     -1,
@@ -24759,7 +24629,7 @@ function stmtNodeGo(b: i32[], ix: i32, sibs: i32[], pos: i32) {
     irBNode(b, { dpV: v }, -1, ibNoValue, ix)
     return 0
   }
-  skip("statement")
+  return skip("statement")
 }
 
 // Value `if` `u` returned at node `at` as legacy's tail `if`, each arm's value its own exit; the
@@ -25901,8 +25771,11 @@ function buildConvThunk(j: i32): string {
     const st = cps[i]
     const sv = irVarNew(ib, repNodeOfTy(st), st, "param", 1 + i)
     ib.irParams.push(sv)
-    const pt = paramFrameTy(fn.fnParams[i], d, fe)
-    const r = repNodeOfTy(pt)
+    // A kept target is called at its kept reps, the ones the entry's admission read
+    // (`ir_fnrep.vl:entryRepsHold`); another at its frame's.
+    const kr = unitParamRepOf(fe, i)
+    const pt = if kr >= 0 { unitParamTyOf(fe, i) } else { paramFrameTy(fn.fnParams[i], d, fe) }
+    const r = if kr >= 0 { kr } else { repNodeOfTy(pt) }
     if placeHeldOpen(paramPlace(fn.fnParams[i], d), pt, r) {
       return "conversion thunk open parameter type"
     }
@@ -25911,8 +25784,9 @@ function buildConvThunk(j: i32): string {
     if ibMiss != "" { return ibMiss }
     i = i + 1
   }
-  const rr = resultRep(fe, fn.fnRet, d)
-  const rt = resultTy(fe, fn.fnRet, d)
+  const krr = unitResultRepOf(fe)
+  const rr = if krr >= 0 { krr } else { resultRep(fe, fn.fnRet, d) }
+  const rt = if krr >= 0 { unitResultTyOf(fe) } else { resultTy(fe, fn.fnRet, d) }
   if irTyOpen(rt) && irTyOpen(repTyOf(rr)) {
     return "conversion thunk open result type"
   }
@@ -25946,6 +25820,12 @@ function buildConvThunk(j: i32): string {
   }
   const t = irVarNew(ib, rr, rt, "temp", -1)
   b.push(irNodeNew(ib, { lDst: t, lRhs: c }, rt, rr, -1))
+  // A result at the call's rep is returned as the call leaves it, holding no storage of its own.
+  if rr == wr {
+    b.push(irNodeNew(ib, { rtHas: true, rtV: ovOf(t) }, -1, ibNoValue, -1))
+    ib.irBody = b
+    return ""
+  }
   // The conversion may read the call's value more than once, so the helper's one local holds it.
   const l1 = irVarNew(ib, rr, rt, "local", ib.irParams.length)
   b.push(irNodeNew(ib, { asDst: l1, asSrc: ovOf(t) }, -1, ibNoValue, -1))
@@ -26245,84 +26125,62 @@ function nulNonePayload(b: i32[], x: i32, rep: i32): Opnd {
 function globalInit(b: i32[], gi: i32, gst: i32) {
   const g = nodeAt(gst)
   if !(g is LetDecl) { return 0 }
-  // A cell FNREP decided at a function's storage holds it (`globalStorage`): its initializer is
-  // stored there as an assignment to it is, through the conversion it owes, whatever arm legacy's
-  // cell kind takes.
-  const dt = fnrepLocalTyOf(-1, idCanon(gst))
-  if dt >= 0 {
-    const drep = globalRep(gi, gst)
-    if drep < 0 { return skip("global initializer rep") }
-    const sv = storeValue(b, g.letInit, drep, gst)
-    if ibMiss != "" { return 0 }
-    const dv = irConvertStored(b, sv, drep, dt, g.letInit)
-    if ibMiss != "" { return 0 }
-    const dm = irGlobalWriteMiss(gi, ibGlobalCtx())
-    if dm != "" { return skip(dm) }
-    irBNode(b, { gsSym: gi, gsSrc: dv }, -1, ibNoValue, gst)
-    return 0
-  }
   const gck = globalCellKind(gst)
+  const dt = fnrepLocalTyOf(-1, idCanon(gst))
   const arm = startInitArmOf(gst, gck)
-  // A union cell is the box, its initializer boxed at the binding's union type as legacy's
-  // `emitUnionBoxOwed` writes it.
-  if arm == "unionBox" {
-    const rep = globalRep(gi, gst)
-    if rep < 0 { return skip("global initializer rep") }
-    const bv = deliver(b, g.letInit, rep, letBindingUnionTy(gst, -1))
-    if ibMiss != "" { return 0 }
-    if irBOpRep(bv) != rep { return skip("global initializer coercion") }
-    const bm = irGlobalWriteMiss(gi, ibGlobalCtx())
-    if bm != "" { return skip(bm) }
-    irBNode(b, { gsSym: gi, gsSrc: bv }, -1, ibNoValue, gst)
-    return 0
+  if dt < 0 && arm == "nulnone" {
+    return globalInitNulNone(b, gi, gst, g.letInit)
   }
-  // A bare `const t = m[k]` over a union-valued map reads the value's box past `emitExpr`, its
-  // miss the null-tagged box (`emitMapGetUnionBox`), banking no element-read row, as a local's does.
-  if arm == "mapBox" {
-    const rep = globalRep(gi, gst)
-    if rep < 0 { return skip("global initializer rep") }
-    const mv = mapGetAt(
-      b,
-      unwrapParen(g.letInit),
-      rep,
-      -1,
-      false,
-      -1,
-      false,
-      false,
-    )
-    if ibMiss != "" { return 0 }
-    if irBOpRep(mv) != rep { return skip("global initializer mapBox rep") }
-    const mm = irGlobalWriteMiss(gi, ibGlobalCtx())
-    if mm != "" { return skip(mm) }
-    irBNode(b, { gsSym: gi, gsSrc: mv }, -1, ibNoValue, gst)
-    return 0
-  }
-  if arm == "nulnone" { return globalInitNulNone(b, gi, gst, g.letInit) }
-  if arm == "alias" || arm == "holder" || arm == "atom" {
-    const rep = globalRep(gi, gst)
-    if rep < 0 { return skip("global initializer rep") }
-    const av = if arm == "alias" { globalAliasCore(b, gst, rep) } else if arm == "holder" { globalHolderPick(b, gst, g.letInit, rep) } else { deliver(b, g.letInit, rep, -1) }
-    if ibMiss != "" { return 0 }
-    if irBOpRep(av) != rep { return skip("global initializer " + arm + " rep") }
-    const am = irGlobalWriteMiss(gi, ibGlobalCtx())
-    if am != "" { return skip(am) }
-    irBNode(b, { gsSym: gi, gsSrc: av }, -1, ibNoValue, gst)
-    return 0
-  }
-  if arm != "plain" && arm != "widen" && arm != "variant" {
-    return skip("global initializer " + arm)
-  }
-  // A numeric cell's initializer is delivered widened to it, as legacy's `emitWidened` writes it,
-  // and a narrowed arm's unbox (`emitGlobalInitArmUnbox`) is the delivery's own.
-  // A bare-arm cell takes the arm's struct whatever builds it (`emitVariantCoerce`): the value is
-  // delivered at the cell's type.
-  const src = if arm == "variant" { globalInitVariant(b, gi, gst, g.letInit) } else if mapCtorOf(g.letInit) { mapNewInit(b, gi, gst, g.letInit) } else if gck == "closure" { cloInit(b, gi, gst, g.letInit) } else { globalInitValue(b, gi, gst, g.letInit) }
+  const own = dt < 0 && (arm == "plain" || arm == "widen" || arm == "variant")
+  const rep = if own { -1 } else { globalRep(gi, gst) }
+  if !own && rep < 0 { return skip("global initializer rep") }
+  const src = globalInitSrc(b, gi, gst, g.letInit, dt, gck, arm, rep)
   if ibMiss != "" { return 0 }
   const gm = irGlobalWriteMiss(gi, ibGlobalCtx())
   if gm != "" { return skip(gm) }
   irBNode(b, { gsSym: gi, gsSrc: src }, -1, ibNoValue, gst)
   return 0
+}
+
+// Global `gi`'s initializer `init` as its cell `gst` stores it: built by its start arm `arm`, then
+// converted to the cell's rep `rep` where the arm's value is another (`cellStored`'s conversion);
+// `rep` is -1 for the arms that pick their own rep.
+function globalInitSrc(
+  b: i32[],
+  gi: i32,
+  gst: i32,
+  init: i32,
+  dt: i32,
+  gck: VKind,
+  arm: string,
+  rep: i32,
+): Opnd {
+  // A cell FNREP decided at a function's storage holds it (`globalStorage`): its initializer is
+  // stored there as an assignment to it is, whatever arm legacy's cell kind takes.
+  if dt >= 0 { return cellStored(b, init, rep, dt, gst) }
+  // A numeric cell's initializer is delivered widened to it, as legacy's `emitWidened` writes it,
+  // and a narrowed arm's unbox (`emitGlobalInitArmUnbox`) is the delivery's own.
+  if arm == "plain" || arm == "widen" {
+    if mapCtorOf(init) { return mapNewInit(b, gi, gst, init) }
+    if gck == "closure" { return cloInit(b, gi, gst, init) }
+    return globalInitValue(b, gi, gst, init)
+  }
+  // A bare-arm cell takes the arm's struct whatever builds it (`emitVariantCoerce`).
+  if arm == "variant" { return globalInitVariant(b, gi, gst, init) }
+  // A union cell is the box, its initializer boxed at the binding's union type as legacy's
+  // `emitUnionBoxOwed` writes it.
+  const ut = if arm == "unionBox" { letBindingUnionTy(gst, -1) } else { -1 }
+  // A bare `const t = m[k]` over a union-valued map reads the value's box past `emitExpr`, its
+  // miss the null-tagged box (`emitMapGetUnionBox`), banking no element-read row, as a local's does.
+  const v = if arm == "unionBox" { deliver(b, init, rep, ut) } else if arm == "mapBox" { mapGetAt(b, unwrapParen(init), rep, -1, false, -1, false, false) } else if arm == "alias" { globalAliasCore(b, gst, rep) } else if arm == "holder" { globalHolderPick(b, gst, init, rep) } else { deliver(b, init, rep, -1) }
+  if ibMiss != "" || irBOpRep(v) == rep { return v }
+  return irConvertStored(
+    b,
+    v,
+    rep,
+    if ut >= 0 { ut } else { repTyOf(rep) },
+    init,
+  )
 }
 
 // Global statement `gst`'s alias of a generic function used only as a direct callee: the
@@ -26711,7 +26569,7 @@ function cloInitDelivered(
   ix: i32,
   rep: i32,
 ): Opnd {
-  const v = deliverAt(b, ix, rep, scopeTyAt(gst, -1))
+  const v = cellStored(b, ix, rep, scopeTyAt(gst, -1), gst)
   if ibMiss == "" { globalNoteAt(gi, gst, rep) }
   return v
 }

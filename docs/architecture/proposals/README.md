@@ -21,7 +21,6 @@ with status `planned`, saying what it would replace in "How it would be built", 
 | [`deferred-read`](deferred-read.md) | a read that depends on a later fact is recorded with its assumption and judged again when the deciding scope closes |
 | [`place-solve`](place-solve.md) | every un-annotated place is solved from all its writes before any reader |
 | [`reach-writes`](reach-writes.md) | a read of a re-pointed binding sees only the writes that reach it |
-| [`init-order`](init-order.md) | every binding a run point can touch is assigned in the start order, which one check-time move plan may change from source order |
 | [`value-join`](value-join.md) | one covariant join for `??`, `if` and `match`; one rule for a literal against a union |
 | [`assign`](assign.md) | whether a value may be delivered to a place is one relation over the type pair and freshness |
 | [`narrow`](narrow.md) | every read of a place reads the one narrowing fact a test or a write produced |

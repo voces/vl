@@ -68,7 +68,7 @@ concurrency:
 env:
   VL_ISA: x86-64-v3
   # Every compile in CI is cold (incremental-compilation-design.md §4.2, gate 4).
-  VL_NO_COMPILE_CACHE: "1"
+  VL_NO_CACHE: compile
 
 jobs:
   # A run for this PR on another head, or any run once the label comes off, is cancelled: the
@@ -946,6 +946,14 @@ jobs:
           path: holds-base.tsv
           key: fnrep-holds-base-${{ needs.plan.outputs.base }}
 
+      # The base's own fixpoint seed (the seed job's base side) builds the base's shadow: this
+      # tree's checker may refuse the base's compiler/ (D19978).
+      - uses: actions/download-artifact@v5
+        if: steps.surface.outputs.run == '1' && needs.plan.outputs.mode != 'nightly' && steps.holds-base.outputs.cache-hit != 'true'
+        with:
+          name: sweep-side-base
+          path: base-side
+
       - name: FNREP holds against the base
         if: steps.surface.outputs.run == '1' && needs.plan.outputs.mode != 'nightly'
         env:
@@ -953,7 +961,13 @@ jobs:
           FNREP_SHADOW_COMPILER: build/shadow.wasm
           FNREP_HOLDS_BASE_TSV: holds-base.tsv
           JOBS: "4"
-        run: scripts/vl-host/target/release/vl run scripts/fnrep-holds-check.vl --compiler build/vl-compiler.wasm
+        run: |
+          if [ -f base-side/side.tar.zst ]; then
+            mkdir -p sides/base && tar -I zstd -xf base-side/side.tar.zst -C sides/base --strip-components=1
+            [ "$(cat sides/base/commit)" = "$RATCHET_BASE" ] || { echo "base side is $(cat sides/base/commit), not $RATCHET_BASE"; exit 1; }
+            export FNREP_HOLDS_BASE_SEED="$PWD/sides/base/vl-compiler.wasm"
+          fi
+          scripts/vl-host/target/release/vl run scripts/fnrep-holds-check.vl --compiler build/vl-compiler.wasm
 
       - name: Save the base holds reading
         if: always() && steps.holds-base.outcome == 'success' && steps.holds-base.outputs.cache-hit != 'true' && hashFiles('holds-base.tsv') != ''

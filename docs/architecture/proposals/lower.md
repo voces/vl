@@ -38,7 +38,7 @@ record in a working slot or a column keyed by node.
     `for` patterns, `break v`'s sink) also writes a fresh record of the enclosing block; no slot
     changes index. Every reader after it sees the shapes it sees today.
   - `lowerResolved` runs at the head of `checkProgram`, after the rename: shape declarations,
-    then one census walk whose lists feed paren names, tail blocks, the wraps (with
+    then one census walk whose lists feed paren names, tail blocks, literal trees over one join (pushed into its tails), the wraps (with
     `bindProgram` only when an intrinsic is read as a value) and the record-field hoist; the
     match hoist runs between and walks the tree from the root, and the type-argument lambdas
     (keyed by the calls that wrote type arguments) run last. A pass after the census takes its
@@ -51,7 +51,8 @@ record in a working slot or a column keyed by node.
   a slot. The parser reserves a placeholder slot for each node today's lowering mints, at the
   point in the parse where it would be minted (an `op=` its inner binary, a prefix `++` its
   literal and binary, a postfix `++` those and the assignment; a template each part, each hole's
-  renderer and call between the holes, and its `+` chain after the closing token), then the
+  renderer and call between the holes, and its `+` chain after the closing token; an optional
+  parameter its `null`), then the
   construct's own slot, so the record names its slots. `lowerSyntax` walks the records
   the parse entry pushed, not the arena, and writes each lowered record into its slot and the
   reserved ones. So the lowered arena equals today's slot for slot, the token table included.
@@ -65,7 +66,10 @@ record in a working slot or a column keyed by node.
   the parse entry minted that still holds a placeholder, so none escapes the parse. A slice that needs the placeholder to
   outlive the parse makes it a `Node` kind. No parser read decides differently on a placeholder
   than on the record it stands for (`binOpOf` sees no operator, and its one reader tests only
-  `??`, `||` and `&&`).
+  `??`, `||` and `&&`), except `noteBraceName`, which reads an expression body as unbraced, as
+  written. A parser check that reads a parameter reads `paramAt`, which returns the record
+  `lowerSyntax` will write (`optParamRecord`); a second kind in a parameter slot joins that one
+  view.
 - **Readers of `Parsed`:** `vl fmt` (it parses and never lowers) and syntax features of the
   editor.
 - **Writers before check:** `const_lets` (`letKw`) and the driver's rename (identifier and loop
@@ -106,12 +110,16 @@ record in a working slot or a column keyed by node.
 - `identityNullTestVisit` (`compiler/lint.vl`) reads identity from the operator token after
   `binLeft`, not `binIdent`; `binOp == "==="` tests in `fnrep_early.vl`, `lint.vl` and
   `lazy_check.vl` can no longer match.
-- The parser still desugars every family but `op=`, `++`/`--`, templates, `!is` and `===`/`!==`, and the rename, `const_lets` and the checker's in-walk rewrites
+- The parser still desugars every family but `op=`, `++`/`--`, templates, `!is`, `===`/`!==`, match type patterns, record patterns, `break v`, expression bodies and optional parameters, and the rename, `const_lets` and the checker's in-walk rewrites
   still change records in place, some through fields that `arenaSetNode` never sees.
+- `OptParam.opType` is the `T | null` annotation, built at parse because `setAnnTs` is push-only;
+  its span is `T`'s. Step 3 builds the union in `lowerSyntax`, and `opType` becomes the written `T`.
 - The emitter (`emit_rewrite.vl`) and mono still rewrite the working tree during emit, and some of
   those writes mutate records in place. Until L1 the fingerprint's window ends at check, and
   `arenaEpoch` and the edit log keep their emit and `symbols.vl` readers (accepted deviation,
   coordinator ruling, 2026-12-17).
+- `compiler/check_init_order.vl:initMovesApply` permutes `progStmts` and `blkStmts` in place
+  before the elaboration ([`init-order`](../init-order.md)); step 3 replaces it with a fresh record in the slot.
 - The rename and `const_lets` change parser records in place today; step 3 replaces those writes.
   `const_lets` stays a separate walk before the rename unless a measurement shows it costs fuel
   (coordinator ruling, 2026-12-17).

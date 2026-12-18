@@ -3,12 +3,14 @@
 // `CliExit` and the `EXIT_*` consts, the host's `EXIT_*` consts (never a bare `process::exit(<n>)`;
 // one only the host decides needs no `cli.vl` const) and `docs/internals/cli-design.md` §Exit codes
 // list the same codes. 2. Value-taking flags:
-// `argsValueFlags` (the help scan) and `cliParseArgs` agree on which flags take a value.
+// `argsValueFlags` (the help scan) and `cliParseArgs` agree on which flags take a value. 3. Std
+// host imports: `STD_HOST_IMPORTS` (`compiler/ast.vl`), the host's `EXTERN_FNS` and std's `extern`s.
 // Preflight: yes
 
 import { fail, it } from "std:test"
 import { includes, sorted } from "std:array"
 import { indexOfFrom, join, split, startsWith, trim } from "std:str"
+import { IoError, listDir } from "std:fs"
 import { env, readOrFail } from "../vl/support/harness"
 
 function root(): string {
@@ -369,4 +371,53 @@ it("value-taking flags: argsValueFlags agrees with cliParseArgs", () => {
       scan,
     )
   }
+})
+
+// The names of the `extern function` declarations in `text`.
+function externNames(text: string): string[] {
+  const out: string[] = []
+  for l in split(text, "\n") {
+    const t = trim(l)
+    if startsWith(t, "//") { continue }
+    const at = indexOfFrom(t, "extern function ", 0)
+    if at < 0 { continue }
+    const s = at + 16
+    const e = indexOfFrom(t, "(", s)
+    if e > s { out.push(t.slice(s, e)) }
+  }
+  return uniqSorted(out)
+}
+
+// The quoted names in the first list of strings after `head` in `text`.
+function listAfter(text: string, head: string, what: string): string[] {
+  const at = indexOfFrom(text, head, 0)
+  if at < 0 { fail("no `" + head + "` in " + what) }
+  const s = indexOfFrom(text, "[\"", at)
+  const e = indexOfFrom(text, "]", s)
+  return uniqSorted(quotedAfter(text.slice(s + 1, e), "\"", false, false))
+}
+
+it("std host imports: the compiler, the host and std list one set", () => {
+  const std: string[] = []
+  const files = listDir(root() + "/std")
+  if files is IoError { fail("cannot list std/") }
+  for f in files {
+    if f.endsWith(".vl") {
+      for n in externNames(src("std/" + f)) { std.push(n) }
+    }
+  }
+  const want = uniqSorted(std)
+  if want.length == 0 {
+    fail("found no `extern function` in std; the scan is broken")
+  }
+  same(
+    "STD_HOST_IMPORTS against std's externs",
+    want,
+    listAfter(src("compiler/ast.vl"), "const STD_HOST_IMPORTS", "compiler/ast.vl"),
+  )
+  same(
+    "EXTERN_FNS against std's externs",
+    want,
+    listAfter(src("scripts/vl-host/src/main.rs"), "const EXTERN_FNS", "main.rs"),
+  )
 })

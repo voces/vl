@@ -4859,7 +4859,7 @@ function builtinCollAppTy(head: string, inner: string, appIx: i32) {
   }
   const k = argTys[0]
   if !admits(k, "key") {
-    unkTyClashSet(mapKeyUnsupportedMsg(tyToStr(k), head))
+    unkTyClashSet(mapKeyUnsupportedMsg(tyToStr(k), head, k))
     return -1
   }
   if head == "Set" { return mkMapTy(k, TY_BOOL, 1) }
@@ -6420,14 +6420,23 @@ function assignableGo(src: i32, dst: i32) {
 // further children themselves, and call back into `checkNode` — a host miscompile once
 // prohibited this shape, fixed and pinned by `union-two-visitors.vl`.
 
-// Raises `msg`, a value slot's refusal of the `void` expression `exprIx`. When the expression calls
-// an un-annotated function whose block body ends in a call it discards, the note names it and the
-// diagnostic carries where `check --fix` writes its `return`: that statement's module and position,
-// which is also the `cause` the report pairs with the discarded-tail warning there (D4.6).
+// Raises `msg`, a value slot's refusal of the `void` expression `exprIx`. When it calls an
+// un-annotated function whose block body ends in a discarded call, the note names that function and
+// the diagnostic carries a module and position per `voidCalleeChain` link for `check --fix`; the
+// last link is the `cause` paired with that tail's warning (D4.6).
 export function voidValueErr(msg: string, exprIx: i32, at: i32) {
-  const tl = voidCalleeTail(exprIx)
-  const tok = if tl >= 0 { stmtStartTok(nodeStartTok(tl)) } else { -1 }
-  if tok < 0 || tok >= tokStreamLen() { return tErr(msg, at) }
+  const chain = voidCalleeChain(exprIx)
+  let data = ""
+  let tok = -1
+  for tl in chain {
+    tok = stmtStartTok(nodeStartTok(tl))
+    if tok < 0 || tok >= tokStreamLen() { return tErr(msg, at) }
+    data = data
+      + diagDataField("mod", i32ToStr(srcmapModOfTok(tok)))
+      + diagDataField("line", i32ToStr(tokLine(tok)))
+      + diagDataField("col", i32ToStr(tokCol(tok)))
+  }
+  if tok < 0 { return tErr(msg, at) }
   // A sentence the mismatch builders made carries the note already.
   const note = voidCalleeNote(exprIx)
   const full = if strContains(msg, note) { msg } else { msg + " — " + note }
@@ -6435,9 +6444,7 @@ export function voidValueErr(msg: string, exprIx: i32, at: i32) {
     full,
     at,
     CODE_VOID_CALLEE_RETURN,
-    diagDataField("mod", i32ToStr(srcmapModOfTok(tok)))
-      + diagDataField("line", i32ToStr(tokLine(tok)))
-      + diagDataField("col", i32ToStr(tokCol(tok)))
+    data
       + diagDataField(
       "cause",
       i32ToStr(srcmapModOfTok(tok))
@@ -6566,23 +6573,41 @@ function voidCalleeName(exprIx: i32): string {
   return if nm == "?" { "" } else { nm }
 }
 
-// The last statement of the callee `voidCalleeDecl` names when it is a value its block body discards
-// (`blockTailIsValue`, the missing-return refusal's own test), or -1.
-function voidCalleeTail(exprIx: i32): i32 {
-  const d = voidCalleeDecl(exprIx)
-  if d < 0 { return -1 }
-  const fd = nodeAt(d)
-  if !(fd is FuncDecl) || fd.fnBody < 0 || fd.fnBody >= P.nodes.length {
-    return -1
+// The tails that owe a `return` for the `void` value `exprIx` to carry one: the callee's last
+// statement (`blockTailIsValue`, the missing-return refusal's own test), and while that is itself a
+// `void` call of such a callee, that callee's, to a tail with a value; empty when none has one.
+// The 64-link bound stops a walk the cycle test misses; a longer chain keeps only the note.
+function voidCalleeChain(exprIx: i32): i32[] {
+  const out: i32[] = []
+  let cur = exprIx
+  while out.length < 64 {
+    const d = voidCalleeDecl(cur)
+    if d < 0 { return [] }
+    const fd = nodeAt(d)
+    if !(fd is FuncDecl) || fd.fnBody < 0 || fd.fnBody >= P.nodes.length {
+      return []
+    }
+    if !isBlockBody(fd.fnBody) { return [] }
+    const b = nodeAt(fd.fnBody)
+    if !(b is Block) || b.blkStmts.length == 0 { return [] }
+    const tl = b.blkStmts[b.blkStmts.length - 1]
+    if !blockTailIsValue(tl) || stmtAlwaysExits(tl) { return [] }
+    for x in out {
+      if x == tl { return [] }
+    }
+    out.push(tl)
+    const t = nodeTyOf(tl)
+    if t < 0 || t == TY_ERR || t == TY_NEVER { return [] }
+    if !isVoidTy(t) { return out }
+    cur = tl
   }
-  if !isBlockBody(fd.fnBody) { return -1 }
-  const b = nodeAt(fd.fnBody)
-  if !(b is Block) || b.blkStmts.length == 0 { return -1 }
-  const tl = b.blkStmts[b.blkStmts.length - 1]
-  if !blockTailIsValue(tl) || stmtAlwaysExits(tl) { return -1 }
-  const t = nodeTyOf(tl)
-  if t < 0 || t == TY_ERR || t == TY_NEVER || isVoidTy(t) { return -1 }
-  return tl
+  return []
+}
+
+// The first of `voidCalleeChain`, or -1.
+function voidCalleeTail(exprIx: i32): i32 {
+  const c = voidCalleeChain(exprIx)
+  return if c.length > 0 { c[0] } else { -1 }
 }
 
 // Whether `lit` is a literal type that literal-bearing `other` admits: `x == "b"` at a pin that
@@ -10815,7 +10840,7 @@ function holeLamMisfitAt(
   let open = false
   for pi in f.fnParams {
     const p = nodeAt(pi)
-    if !(p is Param) || p.parRest == 1 || p.parOpt == 1 { return -1 }
+    if !(p is Param) || p.parRest == 1 { return -1 }
     if p.parType < 0 { open = true }
   }
   if !open { return -1 }
@@ -11013,9 +11038,7 @@ function holeFixedFnTyOf(v: i32, d: i32): i32 {
   if !(f is FuncDecl) || f.fnTyParams.length > 0 { return -1 }
   for pi in f.fnParams {
     const p = nodeAt(pi)
-    if !(p is Param) || p.parType < 0 || p.parRest == 1 || p.parOpt == 1 {
-      return -1
-    }
+    if !(p is Param) || p.parType < 0 || p.parRest == 1 { return -1 }
   }
   let t = nodeTyOf(parenPeelIx(v))
   if (t < 0 || t >= T.tys.length) && f.fnName != "" { t = declTyOf(d) }

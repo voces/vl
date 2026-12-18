@@ -193,8 +193,14 @@ from it, `keyCanon(K)`, so equal keys have equal hash inputs:
   members of that set. `boolean` is read as its `i32`. `null` is one fixed input. Each value class (number, string,
   list, record, `null`) adds a fixed discriminant, which is not a tag, so classes rarely collide.
 - **Float leaves:** a float leaf is first widened to its position's kind, then canonicalised (`-0`
-  to `0`, every NaN to the one NaN; `compiler/emit_bytes.vl:fbF64KeyCanon`), then read by its
-  bits. This applies to key mode and the hash alike.
+  to `0`, every NaN to the one NaN; `compiler/ir_helper.vl:keyHashNumFnCode` for a member or field,
+  `compiler/ir_helper.vl:keyHashBare` for a bare key, where an integer key hashes its own bits),
+  then read by its bits. This applies to key mode and the hash alike. The hash folds those bits
+  high into low before `tag64` (`keyBitsTag`: `bits ^ bits >>> 32`, a bijection), the one place a
+  float's bits become a tag: a short mantissa leaves a tag's variation in its high bits only, and
+  the linear `h * 31 + leaf` combine of a record or list collapses it. Only the hash and the compare
+  canonicalise: the append stores a new key as given, at every leaf, so a stored key keeps its
+  first-inserted spelling (T7.3) and no key is copied on insertion or lookup.
 - **Key mode** of a pair's `$eq`: the same recursion as `==`, with float leaves read as above.
 - **Hash:** one `$hash` per key rep, reserved before its body so a recursive type self-calls. It
   combines `keyCanon(K)`'s inputs in order. A record is hashed over the fields of its declared
@@ -203,8 +209,12 @@ from it, `keyCanon(K)`, so equal keys have equal hash inputs:
   collision with key-mode `$eq`.
 - **Checked by:** an oracle arm over each key type's position-matrix values, asserting that
   `hash(a) == hash(b)` whenever the key-mode `$eq(a, b)` holds. Its seeds include a nullable
-  record inside a list, `{a: i16} | {a: i64}`, a recursive record whose merged field type changes
-  at depth, and an atom beside a `string | null` niche.
+  record inside a list, `{a: i32} | {a: i64}`, a recursive record whose merged field type changes
+  at depth, and an atom beside a `string | null` niche. Because the hash is never observable, the
+  arm is a set of `@run` cases that reach all three hash sites (the probe, the resize's re-place and
+  compaction): per seed, at least 9 fillers first, then each key-equal pair at its two reps, growth
+  past a doubling (more than 16 live entries), then a `delete`, and every lookup, the size and the
+  walk order pinned before and after (`tests/cases/maps/value-key-hash-seeds.vl`).
 - The hash is never observable. A map walks in insertion order, and no user hash, comparator or
   custom `==` exists.
 - A key type whose self pair `eqPairPlan` does not claim (answer -1) stays refused at the key

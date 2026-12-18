@@ -38,7 +38,7 @@ export VL_IR_STRICT=1
 # Every row compiles cold: a compile-cache defect must not hide a compiler regression, nor a
 # regression be served from the cache (incremental-compilation-design.md §4.2, gate 4). The
 # cache's own tests turn it back on per spawn.
-export VL_NO_COMPILE_CACHE=1
+export VL_NO_CACHE=compile
 # scripts/compat/ stands in for a GNU tool a host lacks (macOS has no `timeout`). It goes LAST
 # on PATH, so wherever the real tool exists (Linux, CI) it still wins and nothing changes.
 export PATH="$PATH:$PWD/scripts/compat"
@@ -105,13 +105,13 @@ build_from_pair() {
 # `--fast` skips the `self-compile pair` row, so the pair's two self-compiles buy it nothing: it
 # builds the seed with refresh-compiler.sh, whose compile cache (keyed on the seed, the sources and
 # every file the compile read) makes a rebuild of the seed a lane just refreshed one compile, not
-# two plus a cold warm-up. The rows below stay cold (VL_NO_COMPILE_CACHE above).
+# two plus a cold warm-up. The rows below stay cold (VL_NO_CACHE above).
 GATE_SALT=$(sha256sum scripts/gate.sh scripts/row-cache.sh | sha256sum | cut -c1-16)
 FAST=0
 for a in "$@"; do [ "$a" = --fast ] && FAST=1; done
 if [ "${1:-}" != "--no-build" ]; then
   echo "== building the seed (everything below reads it) =="
-  if [ "$FAST" = 1 ] && env -u VL_NO_COMPILE_CACHE bash scripts/refresh-compiler.sh > "$LOGS/build.log" 2>&1; then
+  if [ "$FAST" = 1 ] && env -u VL_NO_CACHE bash scripts/refresh-compiler.sh > "$LOGS/build.log" 2>&1; then
     :
   elif [ "$FAST" = 0 ] && build_from_pair > "$LOGS/build.log" 2>&1; then
     export SELF_COMPILE_PAIR="$LOGS/pair"

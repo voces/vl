@@ -357,14 +357,33 @@ print(f(true) < f(false)) // refused: operator '<' over i64 | f64 and i64 | f64 
 > computes at each member's own type, so `i64 | f64` stays exact, and a pair the scalar rule refuses
 > refuses the whole operator.
 
-<a id="e3-4"></a>**E3.4** `===` and `!==` compare reference identity (one `ref.eq`). They take a record, a list, a
+<a id="e3-4"></a>**E3.4** `===` and `!==` compare reference identity. They take a record, a list, a
 map, a function value, or a nullable of one; on a scalar or a `string` they are a check error
-pointing at `==`. `==` on two function
-values is refused, pointing at `===` ([functions.md §T8.4](functions.md#t8-4)).
+pointing at `==`. `==` on two function values is refused, pointing at `===`
+([functions.md §T8.4](functions.md#t8-4)). A list delivered as a `readonly` list is a view of it,
+not a copy ([records.md §T6.2](records.md#t6-2)), so the view is `===` to that list and to every
+other view of it; a different list with equal elements is not.
+
+```vl
+const ns: i32[] = [1, 2]
+const v: readonly f64[] = ns
+const w: readonly f64[] = ns
+ns[0] = 3
+const other: i32[] = [1, 2]
+print(v === ns) // prints true
+print(v === w) // prints true
+print(v === other) // prints false
+```
 
 > Why: Identity is its own operator so `==` can stay value equality. A `string` has no identity a
 > program can rely on, because sharing literals and concatenation results is the compiler's choice,
-> so `===` on it is refused and points at `==`.
+> so `===` on it is refused and points at `==`. A view that compared unequal to its list would make
+> identity depend on the types a reference crossed, which [T8.4](functions.md#t8-4) rules out for functions. This fixes a
+> meaning a program can observe, so it cannot be reversed later without changing what such a
+> program prints.
+
+> Status: a list nothing writes, delivered at a wider scalar or record-union element, is copied
+> rather than viewed, so `===` finds it unequal to its source (D20044).
 
 ## <a id="e4"></a>E4. Logical operators
 
@@ -517,9 +536,9 @@ integer type cannot fail.
 ([types.md §T2.1](types.md#t2-1), [§T2.2](types.md#t2-2)), and the cast converts that value. So
 `1.00000017881393432617187 as f32` rounds twice, to `f64` and then to `f32`, where the same
 literal at an `f32` destination rounds once from its exact value ([E9.1](#e9-1)). The one
-exception is width. Under `as`, `as?` and `as!`, a radix constant tree (a literal tree with a radix
-leaf) computes at its target's width, 64 bits under `i64` or `f64` and 32 bits under any other
-target, so `(0xFFFFFFFF + 1) as i64` is 4294967296 and `(0x7FFFFFFF + 0x1) as? i32` is
+exception is width. Under `as`, `as?` and `as!`, a radix constant tree ([types.md §T2.3](types.md#t2-3): a literal
+tree with a radix leaf that is not only a shift's count) computes at its target's width, 64 bits
+under `i64` or `f64` or where [T2.3](types.md#t2-3) makes the tree `i64`-wide, and 32 bits under any other target, so `(0xFFFFFFFF + 1) as i64` is 4294967296 and `(0x7FFFFFFF + 0x1) as? i32` is
 -2147483648. A decimal tree stays exact ([E9.1](#e9-1)) and takes its type with no context, so one
 past `i64` is refused, as `9223372036854775808 as f64` is; its `>>>` acts at its left operand's
 width ([E6.1](#e6-1)), except under `as i64`, where every literal tree computes at 64 bits and
@@ -642,7 +661,7 @@ print(f as% i32) // refused: `as%` wraps between integer widths, and f64 is a fl
 > folds to a constant, since a bit pattern is used as a mask, a seed or a polynomial.
 
 A literal tree under `as% T` (literals, radix literals included, joined by operators, and joins
-of literals) is computed exactly, as a value-context constant is ([E9.1](#e9-1)), and `as% T` wraps that
+of such trees, one value per path as [E9.1](#e9-1) reads them) is computed exactly, as a value-context constant is ([E9.1](#e9-1)), and `as% T` wraps that
 exact value. `>>>` is the exception: it acts at the carrier width of `T`
 (`i32` for `i32`, `u8`, `i8`, `u16` and `i16`; `i64` for `i64`) on the operand's two's-complement
 pattern at that width, and its result continues exactly. The door is one-way: computing at 32 bits again would change
@@ -928,6 +947,48 @@ print(1.0 / 0.0) // prints Infinity
 const x: i32 = 2147483647 + 1 // refused: constant 2147483648 overflows i32
 ```
 
+A join ([types.md §T3.6](types.md#t3-6)) whose every value is such an expression is one too, with
+one value per path: an `if` or `match`, or a loop or labelled block whose every `break` value is
+one. Its conditions run once, as at run time. A path's value is the expression with the join
+replaced by that path's arm, after the arms meet as [T3.6](types.md#t3-6) joins them (an integer arm beside a float
+arm is a float), computed at the width and radix reading [types.md §T2.3](types.md#t2-3) gives
+the whole tree. A use admits each path's value as it admits a constant of that value. A `const`
+bound to the join, or to a tree over one, holds the value its path chose, at the type its paths'
+values take with no context ([T2.1](types.md#t2-1)): it is not a literal `const`
+([T2.4](types.md#t2-4)), since its condition runs once.
+
+```vl
+function c(): boolean { return true }
+const a: f64 = (if c() { -3000000000 } else { 0 }) + 11
+print(a) // prints -2999999989
+const b = (if c() { 2147483647 } else { 0 }) + 1
+print(b) // prints 2147483648
+const n = 2
+print((match n { 1 => 1, _ => 9223372036854775807 }) / 2) // prints 4611686018427387903
+print((if c() { 7 } else { 2.0 }) / 2) // prints 3.5
+```
+
+```vl
+function c(): boolean { return true }
+const x: i32 = (if c() { 2147483647 } else { 0 }) + 1 // refused: constant 2147483648 overflows i32
+```
+
+```vl
+function c(): boolean { return true }
+const b = (if c() { 2147483647 } else { 0 }) + 1
+const fl: f64 = b // refused: `fl`: expected f64, got i64
+```
+
+```vl
+// diverges: D20013
+function c(): boolean { return true }
+const y = (if c() { 2147483647 } else { 0 }) + (if c() { 1 } else { 0 })
+print(y) // prints 2147483648
+```
+
+Reading a join per path fixes a meaning: it is one-way, since computing the join at its type first
+would change what `print(b)` prints above.
+
 Integer division by a constant zero is refused. A float division by zero gives IEEE's
 Infinity or NaN.
 A radix literal (`0x…`, `0b…`, `0o…`) is read as [types.md §T2.3](types.md#t2-3) says, as a
@@ -940,8 +1001,17 @@ A constant shift count is still bounded ([E6.2](#e6-2)).
 > Why: A read of a literal `const` is the literal written there, so a tree of literals folds the
 > same whether written in place or held by a `const`. Integer constants are exact, like Go's untyped
 > constants, so a value its use cannot hold is refused instead of silently wrapping, except a radix tree
-> that [types.md §T2.3](types.md#t2-3) computes at a fixed width. Float constants
+> that [types.md §T2.3](types.md#t2-3) computes at a fixed width. A branch over constants is
+> checked as its straight-line spelling is, after its arms meet ([T3.6](types.md#t3-6)), except where
+> [T2.3](types.md#t2-3) reads the whole join at its widest arm. No reference language has a constant
+> chosen by a run-time condition: Go and Kotlin admit only constant operands, Rust only a constant
+> condition, and Zig's untyped integer exists only at compile time; VL judges each path because the
+> straight-line spelling of each path is already judged. Float constants
 > fold in IEEE at their use type, so turning a constant into a variable never changes a result.
+
+> Status: a tree over two or more joins, over a join with an arm that exits (`return`, `panic`),
+> or over a loop's or labelled block's `break` join is not read per path: it is computed at its
+> type and wraps, so `y` above prints -2147483648 (D20013).
 
 A `const` with no annotation is a constant, so each read computes at its own use type; an
 annotated `const` is one value of its annotation.
@@ -1409,10 +1479,20 @@ expression as their value. A function's or a lambda's block body returns a value
 unannotated function that returns a value on some paths and falls off the end on others returns
 `T | null`. An expression body (`(x) => x + 1`) is its value. After a lambda's `=>`, `{` begins
 an object literal when a valid field list follows, and a block otherwise; after a function
-signature, `{` always begins a block. A pure expression left at a body's tail, its value
-discarded, warns (`discarded-tail-value`), with a fix that inserts `return`.
+signature, `{` always begins a block. A value left at a body's tail, a call included, is an
+error where the function returns a value: by its return type, or through a value `return`
+elsewhere in its body. An assignment is a statement there, not a value; an `if` with no `else`
+is a statement whose arm's last expression is the body's tail in turn; `const _ = e` keeps only
+`e`'s effect. Anywhere else, a pure expression at the tail warns
+(`discarded-tail-value`) and a call does not. Both carry a fix that inserts `return`.
 
-It exists so that an accidental tail value cannot silently change a function's inferred type.
+It exists so that an accidental tail value cannot silently change a function's inferred type: it
+cannot become the result, and it cannot be dropped from a function whose `return`s give one, which
+would widen that result to `T | null` and run accepted code wrongly. In such bodies VL sides with
+Zig, which refuses a discarded non-void value and spells the discard `_ = e`, not with Rust,
+whose block's tail is its result, which VL's block bodies never are. The refusal in a body that
+returns a value is a coordinator ruling (2026-12-18) amending the owner's hybrid return rule for
+such bodies only; a purity test would split `h(k)` from `h(k) + 1` by spelling.
 `(x) => { x }` builds a record, where TypeScript reads the same spelling as a block. The door is
 one-way: reading it as a block later would change what running programs return.
 
@@ -1436,6 +1516,38 @@ function f(x: i32) {
   x + 1 // warns: this value is discarded; did you mean `return …`?
 }
 f(1)
+```
+
+```vl
+function g(k: i32) {
+  if k < 10 { return k }
+  k * 2 // refused: `g` returns i32 through `return`, so this value would be discarded
+}
+print(g(1))
+```
+
+```vl
+const ys = [1, 2]
+function cut(k: i32) {
+  if k < 0 { return k }
+  if k > 5 { ys.pop() } // refused: `cut` returns i32 through `return`, so this value would be discarded
+}
+print(cut(7))
+```
+
+```vl
+const xs = [1, 2]
+let n = 0
+function trim(k: i32) {
+  if k < 0 { return k }
+  const _ = xs.pop()
+}
+function count(k: i32) {
+  if k < 0 { return k }
+  n += 1
+}
+print(trim(1)) // prints null
+print(count(7)) // prints null
 ```
 
 ```vl

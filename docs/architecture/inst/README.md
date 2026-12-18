@@ -253,11 +253,23 @@ define an instance.
   so its liveness is banked before the units run, and a call or name in it is neither checked nor
   instanced at the key (`compiler/inst_live.vl:elabShapeDeadAt`, read by the re-check, mono's walk,
   the value keys and the per-call facts).
+- **A declared generic's call is pinned at its key.** Mono pins each type parameter of a call to
+  a declared generic at the closed binding of the callee key the call's own check recorded under
+  the caller's key (`elabCallInstFrom`), and each annotated parameter at its type at that key: the
+  key's storage entry `$rep.<i>` where it has one, else the annotation under the key's bindings
+  (`compiler/inst_key_bind.vl:instKeyParamTy`); a type parameter of an encloser that a binding or
+  annotation names is read at the caller's key. The argument's storage type the pin column carries
+  beside it is the reader's fact, read through the test the ladder shares (`monoArgPinTyAt`): it
+  decides the pin's kind and binds no type parameter. A call handed an argument built at another
+  record row returns at the instance's row.
 - **Liveness is each test's verdict at the key.** A test's verdict at key `k` is whether it never
   holds, always holds, or may hold there: a type test's arm the discharge recorded at the key, else
   an `is` test's rule over its operand and pattern at the key
   (`compiler/inst_is.vl:instTestVerdictAt`, `compiler/check_operators.vl:isVerdictAt`).
-  An arm is dead at `k` exactly where its condition, folded through `!`, `&&`, `||` and parentheses
+  The emitter's `never` at `k` reads that verdict (`inst_is.vl:instIsTestAt`). An empty list
+  fits every list type, so a list test is `never` at `k` where the key's own list is fixed and
+  apart from the pattern (a value of that key, which an open empty list is not), or where every
+  pin's is and no open empty list reaches the test (`check_operators.vl:listFixedApartAt`). An arm is dead at `k` exactly where its condition, folded through `!`, `&&`, `||` and parentheses
   from those verdicts, never holds (the then arm) or always holds (the else arm and every later
   link), and a block's rest is dead after a chain every live path of which exits
   (`compiler/inst_live.vl:instLiveBank`). A diagnostic at `k` anchored at a dead node is not the
@@ -644,14 +656,18 @@ its callee pruned, so a disagreement is a loud internal error, not a silent one.
     the key, a disagreement kept, not hidden. Every key text is spelled through
     `compiler/emit_elab.vl:elabKeyStrUnder`, so a lookup reads the key a demand minted.
   - `compiler/inst_call_reach.vl:instCallReachAt`: the instances a call reaches from a frame's key, one
-    per declaration where they bind alike, read from four recorded sources: a call naming its callee (by name, or a
+    per declaration where they bind alike, read from four recorded sources and one match: a call naming its callee (by name, or a
     function literal called in place) reads its keyed callee (`elabCallInstFrom`, from `elabCallKeys`, which also holds each instance a call demanded,
     `compiler/elab_reach_state.vl:elabReachRecord`, so a value call that builds an instance reads its own
     reach, and each instance of a literal keyed under a frame, recorded with the call that calls it in place,
     `compiler/inst_call_reach_state.vl:instInPlaceCallOf`); a tagged set's arms' recorded instances; the
     value calls the frame ran (`elabValCalls`) and the call's own keys there; at the root, the
     instances its row's rep keyed (`instRepRowReach`). Per declaration the first source that gives
-    one wins, in the order arms, the call's own latest key, value calls, rep rows. Agreed reads take
+    one wins, in the order arms, the call's own latest key, value calls, rep rows, except the
+    signature match, which is added beside them (gap below). Beside them, a
+    call through a value reaches each callee member's one instance whose parameters are its argument
+    types at the frame (`instSigInst`): alike as keys compare (`tySame`), naming the same set at
+    each function type within a parameter that names one, and none where several match. Agreed reads take
     the reach only where it holds every function the callee's type at the frame may hold
     (`instCallReachFull`): a reach missing a member answers for that member alone. A callee's
     members are its type's own sets, through nullable and union members, never the sets its
@@ -882,9 +898,23 @@ functions declare, or dropped by a call path that binds none.
 An `is` test that the contents, fields or record arm decide at an instance, answered by its types
 there, or read through a check other than the one the template's chain mints for the same types.
 
+A test's `never` at an instance key answered one way by the arm's liveness and another by the
+emitter's rung, for any operand or pattern kind.
+
+A declared generic's instance pinned at a binding or parameter type other than the one its call's
+key gives under the caller's key, by inference from the arguments or from a type argument's
+spelling, an encloser's type parameter in a parameter's annotation included (except the calls
+the ladder keeps, Status and gaps).
+
 ## Status and gaps
 
 Partial.
+- Gap: the emitter's never rung (`emit_plan_union.vl:isArmOf`) also answers `never` from the
+  template's column (`settleIsNever`) and a numeric literal's (`numLitDeclNever`) at every key,
+  where the key's verdict may say `maybe`: liveness keeps an arm the rung cuts, so the answers
+  are two though neither runs a wrong arm. Removed when the rung reads only `instIsTestAt` at a key.
+- Gap: a function pattern at a key is `maybe` (`isVerdictAt`): a function place's type names one
+  member, not the choice it holds; removed by FNREP's function cells.
 - Gap: a content check is minted once elaboration's walk ends, so a key walked after it (a late
   demand) has none and its test is refused at emit; removed by minting at each `elabBankCap`.
 - Gap: `compiler/check_match.vl` calls `recPartFitBuild` for a `match` pattern outside the builder
@@ -1052,6 +1082,9 @@ template's type is not every instance's (legacy below), beside its co-producer
   Removed by routing a call through `elabNodeTyAt` in `scopeTyAt` and `nodeTyAt`, once a
   binding's held type and the module's interned shapes read a wider built result (`elabRetOf`'s
   built row) as the call does.
+- A call through a value reaches a member's instance at its argument types beside the key an
+  earlier source gave that member, which can be a hole row's twin key at another signature
+  (`instSigInst`). Removed when R4-4 keys one instance per call.
 - Per declaration the reach prefers the call's own latest key to the value calls the frame ran, because
   a superseded value-call instance would make `elabCallParamBoundTy` answer none. Removed when
   `elabValCalls` records only a call's latest instance per declaration.
@@ -1549,10 +1582,23 @@ template's type is not every instance's (legacy below), beside its co-producer
 - Legacy: mono binds the destination's result a second time (`compiler/emit_mono.vl:monoInstanceForReq`,
   `monoBindArenaFullTys`) and keys the instance on it; removed by reading those bindings from the
   elaboration's key, by INST I2.
-- Legacy: mono binds a call's type parameters from its arguments and pins its parameters from
-  them (`compiler/emit_mono.vl:monoInstantiateCallIn`); the elaboration's key overrides a binding of
-  another representation and, at a value declaration's call, re-pins the parameters naming it
-  (`compiler/inst_key_bind.vl:instKeyBindTy`, `instKeyRepinTys`); removed by INST I2.
+- Legacy: a declared generic's call the key does not pin takes mono's ladder, which binds its
+  type parameters from its arguments and pins its parameters from them
+  (`compiler/emit_mono.vl:monoInstantiateCallIn`), the elaboration's key overriding a binding of
+  another representation (`compiler/inst_key_bind.vl:instKeyBindTy`). For a declared generic's
+  call the ladder has one entry, `monoKeyLadder`, and a keyed call runs none of it; a call's
+  explicit type arguments still name its instance there (`monoBindExplicitTyArgs`), until INST I2
+  S4b names it from the key's bindings. The entry is
+  reached for two reasons only: a function value whose representation FNREP has
+  not decided (`instKeyFnUndecided`: no key or no entry, a type parameter bound or open at a
+  function type, a declared generic's function value at a function-typed parameter), removed by
+  INST I2 S5 once FNREP decides it; and three bins the key does not yet answer, each refused under
+  the `nokeypin` test fault (an argument built at another record row than the key's parameter, or
+  whose record row names an encloser's type parameter, which the bin compares at the template, a
+  type parameter no parameter names and no default binds, a binding with no nominal spelling),
+  removed by INST I2 S4b. Each of S4b and S5 returns the legacy emit ratchets (`legacy-emit-lines`,
+  `frozen-fns:emit_mono.vl`) to or below S4's base. A call the key neither pins nor sends there fails as a compiler
+  invariant (`monoKeyInvariant`).
 - Legacy: a function value whose read at its instance names no slot keeps mono's clone
   (`compiler/inst_ty.vl:instHeaderValueSlot` answers -1, `compiler/ir_build.vl:cloValueFeOf`
   declines); removed by INST I2.

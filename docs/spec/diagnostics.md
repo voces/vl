@@ -197,7 +197,8 @@ sources (`compiler/`, `std/`) are not listed: they report nothing on other progr
 | `range-inclusive-length` | warning | `0 to xs.length`, one step past the last index |
 | `unconditional-recursion` | warning | a function every path of which calls itself again |
 | `unused-pure-expression` | warning | a value computed and dropped: a statement that is not the last of its block, or the last statement of a block whose value is discarded (an `if` statement's arm, a loop body), recursively (today an `if` or loop that is itself the last statement of its block or program is not walked, D18608) |
-| `discarded-tail-value` | warning | a pure expression left at the tail of a function's block body, its value discarded ([expressions.md §E13.1](expressions.md#e13-1)) |
+| `discarded-tail-value` | warning | a pure expression left at the tail of a function's block body that returns no value, its value discarded ([expressions.md §E13.1](expressions.md#e13-1)) |
+| `return-void-value` | warning | a block body's last statement is a `return` of a `void` value, which the bare call does alike; an earlier `return` of one is not warned |
 | `shadowed-local` | warning | a block-scoped binding hiding one of the same function |
 | `shadowed-function` | warning | a binding hiding a function the same function calls above it |
 | `byte-as-code-point` | warning | a string's byte `s[i]` passed where a code point is expected |
@@ -600,7 +601,6 @@ failure with a reason returns a union of the result and the error. A trap is for
 | integer `/` or `%` by zero, and `MIN / -1` | [types.md §T1.2](types.md#t1-2), [expressions.md §E2.3](expressions.md#e2-3) |
 | a list index out of range | [records.md §T6.1](records.md#t6-1), [expressions.md §E12.1](expressions.md#e12-1) |
 | `as!` on a value that does not fit | [expressions.md §E8](expressions.md#e8) |
-| a read or write of a module binding before its initializer ran (today only; **[planned]** refused at check, D19917) | [statements.md §S3.2](statements.md#s3-2) |
 | `x!` on `null` | [expressions.md §E8.8](expressions.md#e8-8) |
 | `panic(msg)`, `__trap__(msg)`, or a call that returns `never` | [statements.md §S8.2](statements.md#s8-2) |
 | a std function's checked precondition, such as `Buffer(n)` past the memory or `storeBytes` past a buffer's end | [std.md §STD2.4](std.md#std2-4), [std.md §STD3.3](std.md#std3-3) |

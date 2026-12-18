@@ -165,7 +165,8 @@ test("oracle: pinned regressions", () => {
     ["print(max((-1) >>> 9, min(9, 3000000000)))", "36028797018963967"],
     // 4.3: an integer arm beside a wide decimal arm is i64; a join tree is typed by its arms
     ["let c = false\nprint((if c { -9000000003 } else { -1 }) + 0xFFFFFFFF)", "4294967294"],
-    ["let c = true\nprint((if c { 2147483647 } else { 1 }) * 2)", "-2"],
+    // E9.1: a join tree has one value per path, as its straight-line twin `2147483647 * 2`
+    ["let c = true\nprint((if c { 2147483647 } else { 1 }) * 2)", "4294967294"],
     ["let c = false\nprint(((if c { 65535 } else { 0xFFFFFFFF }) * 7) + (0xFFFFFFFF + 4294967296))", "38654705656"],
     // 4.3: the join decides a radix tree arm's context before its destination (fuzz cell ar_s11_0099)
     ["let v2: i32 = 46341\nlet v3: i64 = (if (v2 == v2) { (3 + (0xFFFFFFFF << 26)) } else { max(0, 1) })\nprint(v3)", "-67108861"],

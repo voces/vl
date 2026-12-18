@@ -229,7 +229,7 @@ fn version_report() -> String {
                 .map(|b| (b.len() as u64, seed_hash(&b))),
         ),
         CompilerSource::Embedded(b) => {
-            ("embedded".to_string(), Some((b.len() as u64, seed_hash(b))))
+            ("embedded".to_string(), Some((b.len() as u64, seed_hash(b.bytes()))))
         }
     };
     out += &match seed_info {
@@ -1190,11 +1190,48 @@ fn diag_report(inst: &Instance, store: &mut Store<()>, rc: i32) -> Result<String
 #[derive(Clone)]
 enum CompilerSource {
     Path(String),
-    Embedded(&'static [u8]),
+    Embedded(&'static EmbeddedSeed),
+}
+
+/// The seed baked into this binary, zstd-compressed; its length and SHA-256 are baked beside it
+/// so the cache keys never decompress, and `bytes` decompresses once, on the compile fallback.
+pub(crate) struct EmbeddedSeed {
+    packed: &'static [u8],
+    len: usize,
+    sha: &'static str,
+    plain: std::sync::OnceLock<Vec<u8>>,
+}
+
+impl EmbeddedSeed {
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
+    pub(crate) fn sha256(&self) -> [u8; 32] {
+        let mut out = [0u8; 32];
+        for (i, o) in out.iter_mut().enumerate() {
+            *o = u8::from_str_radix(&self.sha[2 * i..2 * i + 2], 16).unwrap_or(0);
+        }
+        out
+    }
+
+    pub(crate) fn bytes(&self) -> &[u8] {
+        self.plain.get_or_init(|| {
+            zstd::bulk::decompress(self.packed, self.len).expect("the embedded seed is corrupt")
+        })
+    }
 }
 
 #[cfg(feature = "embed-seed")]
-static EMBEDDED_SEED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/vl-compiler.wasm"));
+static EMBEDDED_SEED: EmbeddedSeed = EmbeddedSeed {
+    packed: include_bytes!(concat!(env!("OUT_DIR"), "/vl-compiler.wasm.zst")),
+    len: match usize::from_str_radix(env!("VL_SEED_LEN"), 10) {
+        Ok(n) => n,
+        Err(_) => panic!("VL_SEED_LEN"),
+    },
+    sha: env!("VL_SEED_SHA256"),
+    plain: std::sync::OnceLock::new(),
+};
 
 /// The embedded seed precompiled for this target's baseline CPU (`vl seed --precompile`),
 /// empty when the release build carried none. `PRECOMPILED_MAGIC`, the seed's
@@ -1280,10 +1317,10 @@ fn precompile_seed(seed: &[u8], triple: &str, out: &str) -> Result<()> {
 }
 
 /// The compiled-in seed, present only when built with `--features embed-seed`.
-fn embedded_seed() -> Option<&'static [u8]> {
+fn embedded_seed() -> Option<&'static EmbeddedSeed> {
     #[cfg(feature = "embed-seed")]
     {
-        Some(EMBEDDED_SEED)
+        Some(&EMBEDDED_SEED)
     }
     #[cfg(not(feature = "embed-seed"))]
     {
@@ -1410,7 +1447,7 @@ fn seed_cache_path_impl(tag: &str) -> Option<std::path::PathBuf> {
         return None;
     }
     let ours = dir.join(format!("seed-{}-{tag}.cwasm", env!("VL_SEED_KEY")));
-    prune_seed_cache(&dir, &ours, 3);
+    prune_user_cache(&ours);
     Some(ours)
 }
 
@@ -1464,74 +1501,6 @@ fn private_cache_dir(dir: &std::path::Path) -> std::result::Result<(), &'static 
     #[cfg(not(unix))]
     {
         std::fs::create_dir_all(dir).map_err(|_| "cannot create it")
-    }
-}
-
-/// The SEED a cache file belongs to, read out of a `seed-<seed key>-<engine tag>.cwasm`
-/// name. One seed owns one entry per engine configuration, and they are worth exactly
-/// as long as the seed is, so pruning treats them as a unit. A name carrying no tag is
-/// its own group.
-fn seed_group_key(path: &std::path::Path) -> Option<String> {
-    let name = path.file_name()?.to_string_lossy().into_owned();
-    let stem = name.strip_prefix("seed-")?.strip_suffix(".cwasm")?;
-    Some(
-        stem.rsplit_once('-')
-            .map_or(stem, |(key, _tag)| key)
-            .to_string(),
-    )
-}
-
-/// Keep the seed cache bounded. Entries are content-keyed, so every `vl` carrying a
-/// new seed adds a group (~9 MB per engine configuration in it) and nothing retires
-/// the old ones — an upgrade treadmill would grow the user's cache dir without limit.
-///
-/// Policy: keep the `keep` most-recently-written SEEDS plus our own, delete the rest.
-/// Seeds rather than files, because one seed legitimately owns several files (one per
-/// engine configuration) and a file count would let a two-configuration workload evict
-/// a live seed on every other run — reinstating the recompile the per-configuration
-/// keying exists to remove. A COUNT rather than an age, because an entry in daily use
-/// is only ever READ — its mtime stays as old as the day it was written, so any age
-/// rule would evict exactly the entries that are working. `keep > 1` so a dev checkout
-/// and a released `vl` sharing a cache dir do not evict each other on alternate runs.
-/// Evicting a live entry is survivable regardless — the next run recompiles and
-/// republishes it — which is why every step here is best-effort and silent.
-fn prune_seed_cache(dir: &std::path::Path, ours: &std::path::Path, keep: usize) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    // Per seed: its newest mtime, and every file in it.
-    let mut seeds: Vec<(String, std::time::SystemTime, Vec<std::path::PathBuf>)> = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let (Some(key), Some(mtime)) = (
-            seed_group_key(&path),
-            entry.metadata().ok().and_then(|m| m.modified().ok()),
-        ) else {
-            continue;
-        };
-        match seeds.iter_mut().find(|(k, _, _)| *k == key) {
-            Some((_, newest, files)) => {
-                *newest = (*newest).max(mtime);
-                files.push(path);
-            }
-            None => seeds.push((key, mtime, vec![path])),
-        }
-    }
-    if seeds.len() <= keep {
-        return;
-    }
-    // Our own seed survives whatever its mtime says: `ours` has not been written yet
-    // (this runs on the way to publishing it), and the sibling entries are the other
-    // engine configurations of the very seed this process is about to use.
-    let ours_key = seed_group_key(ours);
-    seeds.sort_by(|a, b| b.1.cmp(&a.1)); // newest first
-    for (key, _, files) in seeds.into_iter().skip(keep) {
-        if Some(&key) == ours_key.as_ref() {
-            continue;
-        }
-        for path in files {
-            let _ = std::fs::remove_file(path);
-        }
     }
 }
 
@@ -1677,7 +1646,7 @@ fn seed_cmd(cl: &CommandLine) -> Result<()> {
         let bytes: Vec<u8> = match &source {
             CompilerSource::Path(p) => std::fs::read(p)
                 .map_err(|e| Error::from(e).context(format!("reading seed `{p}`")))?,
-            CompilerSource::Embedded(b) => b.to_vec(),
+            CompilerSource::Embedded(b) => b.bytes().to_vec(),
         };
         return precompile_seed(&bytes, triple, out);
     }
@@ -1927,7 +1896,7 @@ fn load_compiler_module(engine: &Engine, source: &CompilerSource) -> Result<Modu
                 Some(announce),
                 embedded_precompiled(),
                 || {
-                    Module::from_binary(engine, bytes)
+                    Module::from_binary(engine, bytes.bytes())
                         .map_err(|e| e.context("loading the embedded compiler seed"))
                 },
             )?
@@ -1970,10 +1939,8 @@ fn load_compiler_module(engine: &Engine, source: &CompilerSource) -> Result<Modu
             // Only after a MISS — the one invocation that just published a new key, and
             // so the only one that can have orphaned an old seed's entries. Keeping it
             // off the hit path keeps the warm case at zero directory reads.
-            if let (Some(d), Some(p), false) = (dir.as_ref(), sidecar.as_ref(), hit) {
-                // More than the embedded cache keeps: a development box alternates seeds
-                // (worktrees, a baseline beside a candidate), and an eviction costs seconds.
-                prune_seed_cache(d, p, 8);
+            if let (Some(p), false) = (sidecar.as_ref(), hit) {
+                prune_user_cache(p);
             }
             module
         }
@@ -2019,6 +1986,7 @@ fn cached_module(
     let load = |path: &std::path::Path| unsafe { Module::deserialize_file(engine, path) }.ok();
     if let (Some(path), true) = (cache, usable) {
         if let Some(m) = load(path) {
+            touch_lru(path);
             return Ok(m);
         }
     }
@@ -2134,7 +2102,7 @@ fn seed_compile_lock(cache: &std::path::Path) -> Option<std::fs::File> {
 // forced by where the files live and how many there are:
 //
 // * the directory is shared by every module the user ever runs, so it is BOUNDED
-//   (`module_cache_max_bytes`, least-recently-used first); and
+//   (`cache_max_bytes`, least-recently-used first, with every other cache); and
 // * an entry is wrapped in an ENVELOPE that names the wasm it came from (SHA-256),
 //   the engine configuration it was compiled under, and the SHA-256 of the artifact
 //   itself, all verified before `Module::deserialize` sees a byte. The seed's sidecar
@@ -2142,21 +2110,21 @@ fn seed_compile_lock(cache: &std::path::Path) -> Option<std::fs::File> {
 //   interrupted, concurrent and differently-versioned processes earns the check.
 //   docs/internals/cli-design.md.
 
-/// The size `<cache>/modules/` is pruned back to: `$VL_CACHE_MAX_MB` MiB, default 512.
-/// A SOFT bound — pruning runs at most once per `MODULE_CACHE_PRUNE_EVERY` (see
-/// `prune_module_cache`), so a burst of misses can overshoot it until the next pass.
-fn module_cache_max_bytes() -> u64 {
-    std::env::var("VL_CACHE_MAX_MB")
-        .ok()
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .unwrap_or(512)
+/// The soft size of the whole user cache (`modules/`, `compile/`, `args/` and the seed caches):
+/// `$VL_CACHE_MAX_MB` MiB, default 2048. Soft, because a prune pass runs at most once per
+/// `CACHE_PRUNE_EVERY`, so a burst of misses can overshoot it until the next pass.
+fn cache_max_bytes() -> u64 {
+    let mb = |k: &str| std::env::var(k).ok().and_then(|v| v.trim().parse::<u64>().ok());
+    mb("VL_CACHE_MAX_MB")
+        .or_else(|| mb("VL_COMPILE_CACHE_MAX_MB").inspect(|_| renamed_env("VL_COMPILE_CACHE_MAX_MB", "VL_CACHE_MAX_MB")))
+        .unwrap_or(2048)
         .saturating_mul(1 << 20)
 }
 
-/// The minimum interval between two prune passes over `modules/`. A pass stats every
+/// The minimum interval between two prune passes over the user cache. A pass stats every
 /// entry, and a corpus run misses thousands of times a minute; once a minute keeps the
 /// scan off the per-miss path while still bounding the directory.
-const MODULE_CACHE_PRUNE_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+const CACHE_PRUNE_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// The envelope's first bytes. Bump the digit when the layout changes; an old entry
 /// then fails the magic check and is recompiled over.
@@ -2166,11 +2134,41 @@ const MODULE_CACHE_MAGIC: &[u8; 8] = b"VLMODC01";
 /// SHA-256(artifact) · artifact length (u64 LE) · artifact.
 const MODULE_CACHE_HEADER: usize = 8 + 32 + 16 + 32 + 8;
 
-/// `$VL_NO_CACHE` (any non-empty value but `0`) turns the user-module cache off:
-/// nothing is read from or written to `modules/`. The compiler seed's own cache is
-/// not affected — without it every `vl` invocation would recompile the compiler.
-fn module_cache_disabled() -> bool {
-    std::env::var("VL_NO_CACHE").is_ok_and(|v| !v.is_empty() && v != "0")
+/// Whether `$VL_NO_CACHE` turns off the cache `scope` names: `modules` (compiled user modules) or
+/// `compile` (whole-compile results). Its value is `1` or `all` for every cache, or a comma list
+/// of scopes; empty or `0` is none. The seed's own cache is never off: without it every `vl`
+/// invocation would recompile the compiler. `VL_NO_COMPILE_CACHE=1` and `VL_COMPILE_CACHE=0`
+/// still mean `compile`, with a warning.
+pub(crate) fn cache_off(scope: &str) -> bool {
+    let named = std::env::var("VL_NO_CACHE").is_ok_and(|v| no_cache_names(&v, scope));
+    if named || scope != "compile" {
+        return named;
+    }
+    if std::env::var_os("VL_NO_COMPILE_CACHE").is_some_and(|v| !v.is_empty() && v != "0") {
+        renamed_env("VL_NO_COMPILE_CACHE=1", "VL_NO_CACHE=compile");
+        return true;
+    }
+    if std::env::var_os("VL_COMPILE_CACHE").is_some_and(|v| v == "0") {
+        renamed_env("VL_COMPILE_CACHE=0", "VL_NO_CACHE=compile");
+        return true;
+    }
+    false
+}
+
+/// Whether a `$VL_NO_CACHE` value names `scope` (`cache_off`).
+pub(crate) fn no_cache_names(v: &str, scope: &str) -> bool {
+    let v = v.trim();
+    !v.is_empty() && v != "0" && (v == "1" || v == "all" || v.split(',').any(|s| s.trim() == scope))
+}
+
+/// One stderr line per process for each renamed cache variable still in use.
+fn renamed_env(old: &str, new: &str) {
+    static SAID: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    if !said.iter().any(|s| s == old) {
+        said.push(old.to_string());
+        eprintln!("vl: `{old}` is renamed `{new}`; the old name will be removed");
+    }
 }
 
 /// `$VL_CACHE_TRACE=1`: one stderr line per user-module lookup — `hit`, `miss`,
@@ -2232,7 +2230,7 @@ fn cached_user_module(
     bytes: &[u8],
     compile: impl Fn() -> Result<Module> + Sync,
 ) -> Result<Module> {
-    if module_cache_disabled() {
+    if cache_off("modules") {
         module_cache_trace("off", None);
         return by_module_size(bytes.len(), || compile());
     }
@@ -2251,6 +2249,7 @@ fn cached_user_module(
     match read_module_cache(engine, &path, &wasm_hash, &tag) {
         Ok(module) => {
             module_cache_trace("hit", Some(&path));
+            touch_lru(&path);
             return Ok(module);
         }
         Err(Some(why)) => module_cache_trace(&format!("rejected ({why})"), Some(&path)),
@@ -2259,7 +2258,7 @@ fn cached_user_module(
     let module = by_module_size(bytes.len(), || compile())?;
     if let Ok(artifact) = module.serialize() {
         write_module_cache(&path, &wasm_hash, &tag, &artifact);
-        prune_cache_dir(&dir, &path, &[".cwasm"], module_cache_max_bytes());
+        prune_user_cache(&path);
     }
     Ok(module)
 }
@@ -2340,40 +2339,51 @@ fn write_module_cache(path: &std::path::Path, wasm_hash: &[u8; 32], tag: &str, a
     }
 }
 
-/// Bring a cache directory (`modules/`, `compile/`) back under `max` bytes by deleting
-/// the least-recently-used entries named `*<suffix>` (oldest mtime first; `ours`, just
-/// written, is never a candidate), plus temp files a killed process left behind more than
-/// an hour ago. Called only after a miss wrote an entry, so the warm path never lists the
-/// directory, and it passes unless the `.last-prune` stamp is missing or older than
-/// `MODULE_CACHE_PRUNE_EVERY`. Two processes pruning at once is harmless.
-fn prune_cache_dir(dir: &std::path::Path, ours: &std::path::Path, suffixes: &[&str], max: u64) {
-    let stamp = dir.join(".last-prune");
+/// Bring the whole user cache back under `cache_max_bytes` by deleting the least-recently-used
+/// entries (`*.cwasm`, `*.m`, `*.r`) across `modules/`, `compile/`, `args/` and the seed caches,
+/// oldest mtime first (a hit makes its entry young through `touch_lru`; `ours`, just written, is
+/// never a candidate), plus temp files a killed process left more than an hour ago. Called only
+/// after a miss wrote an entry, so the warm path never lists a directory, and it passes unless
+/// the root's `.last-prune` stamp is missing or older than `CACHE_PRUNE_EVERY`. Two processes
+/// pruning at once is harmless.
+pub(crate) fn prune_user_cache(ours: &std::path::Path) {
+    let Some(root) = user_cache_root() else { return };
+    let stamp = root.join(".last-prune");
     let recent = std::fs::metadata(&stamp)
         .and_then(|m| m.modified())
         .ok()
         .and_then(|t| t.elapsed().ok())
-        .is_some_and(|age| age < MODULE_CACHE_PRUNE_EVERY);
+        .is_some_and(|age| age < CACHE_PRUNE_EVERY);
     if recent || std::fs::write(&stamp, b"").is_err() {
         return;
     }
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
+    let mut dirs = vec![root.clone(), root.join("modules"), root.join("compile"), root.join("args"), root.join("seed")];
+    // An explicit `$VL_SEED_CACHE_DIR` outside the root is its owner's to bound (CI's is per job).
+    if let Some(d) = seed_cache_dir().filter(|d| d.starts_with(&root) && !dirs.contains(d)) {
+        dirs.push(d);
+    }
     let mut live: Vec<(std::time::SystemTime, u64, std::path::PathBuf)> = Vec::new();
-    for e in entries.flatten() {
-        let path = e.path();
-        let Ok(meta) = e.metadata() else { continue };
-        let Ok(mtime) = meta.modified() else { continue };
-        let name = e.file_name();
-        let name = name.to_string_lossy();
-        if name.ends_with(".tmp") {
-            if mtime.elapsed().is_ok_and(|a| a.as_secs() > 3600) {
-                let _ = std::fs::remove_file(&path);
+    for dir in &dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else { continue };
+        for e in entries.flatten() {
+            let path = e.path();
+            let Ok(meta) = e.metadata() else { continue };
+            let Ok(mtime) = meta.modified() else { continue };
+            if !meta.is_file() {
+                continue;
             }
-        } else if suffixes.iter().any(|s| name.ends_with(s)) && path != ours {
-            live.push((mtime, meta.len(), path));
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            if name.ends_with(".tmp") {
+                if mtime.elapsed().is_ok_and(|a| a.as_secs() > 3600) {
+                    let _ = std::fs::remove_file(&path);
+                }
+            } else if [".cwasm", ".m", ".r"].iter().any(|s| name.ends_with(s)) && path != ours {
+                live.push((mtime, meta.len(), path));
+            }
         }
     }
+    let max = cache_max_bytes();
     let ours_len = std::fs::metadata(ours).map_or(0, |m| m.len());
     let mut total: u64 = ours_len + live.iter().map(|e| e.1).sum::<u64>();
     if total <= max {
@@ -2386,6 +2396,21 @@ fn prune_cache_dir(dir: &std::path::Path, ours: &std::path::Path, suffixes: &[&s
         }
         if std::fs::remove_file(&path).is_ok() {
             total -= len;
+        }
+    }
+}
+
+/// Make a cache entry young again for `prune_user_cache`, at most once a minute: an entry in
+/// daily use is only read, so without this its mtime would stay its write time.
+pub(crate) fn touch_lru(path: &std::path::Path) {
+    let stale = std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age.as_secs() >= 60);
+    if stale {
+        if let Ok(f) = std::fs::OpenOptions::new().write(true).open(path) {
+            let _ = f.set_modified(std::time::SystemTime::now());
         }
     }
 }
@@ -3040,7 +3065,7 @@ fn compiler_hash(source: &CompilerSource) -> Option<[u8; 32]> {
         return *h;
     }
     let h = match source {
-        CompilerSource::Embedded(bytes) => Some(sha256(bytes)),
+        CompilerSource::Embedded(bytes) => Some(bytes.sha256()),
         CompilerSource::Path(p) => seed_identity(p).ok().and_then(|ids| match ids.sha {
             Some(sha) => Some(sha),
             None => seed_bytes(p).ok().map(|b| sha256(&b)),
@@ -3321,6 +3346,9 @@ struct LinkOpts {
     optimizing: bool,
     /// `--test-emit-refusal`: test harness only, the seed refuses a call to its test hooks.
     test_emit_refusal: bool,
+    /// `$VL_NO_HOST_IMPORTS=1`: the module may import nothing (the compiler seed's own build), and
+    /// the seed refuses the construct that demands an import.
+    no_host_imports: bool,
 }
 
 impl LinkOpts {
@@ -3336,6 +3364,7 @@ impl LinkOpts {
             low_memory: cl.num("low-memory"),
             optimizing: cl.has("opt"),
             test_emit_refusal: cl.has("test-emit-refusal"),
+            no_host_imports: std::env::var("VL_NO_HOST_IMPORTS").is_ok_and(|v| v == "1"),
         }
     }
 }
@@ -4334,6 +4363,13 @@ fn arm_compile(
             .get_typed_func::<i32, i32>(&mut store, "setRequireClaim")
             .map_err(|_| stale_seed_for("$VL_IR_REQUIRE_CLAIM", "setRequireClaim"))?;
         set.call(&mut store, 1)?;
+    }
+    // `$VL_NO_HOST_IMPORTS=1`: optional on an older seed, which cannot record a demand, because a
+    // refresh's first rung compiles with the previous seed; the rungs after it build with the new one.
+    if link.no_host_imports {
+        if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setNoHostImports") {
+            set.call(&mut store, 1)?;
+        }
     }
     if link.test_emit_refusal {
         let set = inst

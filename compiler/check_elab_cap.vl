@@ -166,12 +166,14 @@ import {
   tyValOf,
   tyValOpen,
 } from "./check_types"
+import { testFault } from "./test_fault"
 import { curFnDeclIx, inferQuiet, quietDepth } from "./check_cursor"
 import { monoRecheckDepth } from "./check_list_union"
 import { litPinN } from "./check_literals"
 import { identBoundFnDeclOf, identFnDeclOf } from "./check_scopes"
 import { nonNullTy, tyHasTyVar } from "./tyquery"
 import {
+  i32ListEq,
   i32ListHas,
   i32ListIndexOf,
   strListHas,
@@ -2462,6 +2464,65 @@ export function elabFnSetOf(t: i32): i32[] {
   const s = elabFnSetTy[t] ?? -1
   if s < 0 { return none }
   return fnSets[s]
+}
+
+// Whether each function type within `p` that names a set has the same set at the same position
+// in `a`, a type keyed alike with `p` (`tySame`).
+export function elabFnSetsAlike(p: i32, a: i32): boolean {
+  return elabFnSetsAlikeIn(p, a, [])
+}
+
+function elabFnSetsAlikeIn(p: i32, a: i32, path: i32[]): boolean {
+  if p < 0 || a < 0 || p == a || i32ListHas(path, p) { return true }
+  const ps = elabFnSetOf(p)
+  if ps.length > 0 && !i32ListEq(ps, elabFnSetOf(a)) { return false }
+  const pn: string[] = []
+  const an: string[] = []
+  const pk = elabTyKids(p, pn)
+  const ak = elabTyKids(a, an)
+  if pk.length != ak.length { return true }
+  path.push(p)
+  let r = true
+  let i = 0
+  while r && i < pk.length {
+    const j = if pn.length > 0 { strListIndexOf(an, pn[i]) } else { i }
+    if j >= 0 { r = elabFnSetsAlikeIn(pk[i], ak[j], path) }
+    i = i + 1
+  }
+  path.pop()
+  return r
+}
+
+// The types directly inside `t`, and for a record its field names into `names` in the same order.
+function elabTyKids(t: i32, names: string[]): i32[] {
+  const out: i32[] = []
+  const x = tyAt(t)
+  match x {
+    TyFunc => {
+      for q in x.fnParamTypes { out.push(q) }
+      out.push(x.fnRet)
+    }
+    TyArray => {
+      out.push(tyElemOf(x))
+    }
+    TyNullable => {
+      out.push(x.nInner)
+    }
+    TyMap => {
+      out.push(tyKeyOf(x))
+      out.push(tyValOf(x))
+    }
+    TyObj => {
+      for n in x.objFieldNames { names.push(n) }
+      for f in x.objFieldTypes { out.push(f) }
+    }
+    TyUnion => {
+      for m in x.uMembers { out.push(m) }
+    }
+    // A leaf holds no type.
+    TyPrim | TyErr | TyVar | TyLit | TyNeg => {}
+  }
+  return out
 }
 
 // The function declarations a callee of type `t` may be, its own sets' members through nulls and
@@ -6124,7 +6185,9 @@ export function fnTagArmsAtSet(ix: i32, s: i32, arms: i32[]) {
 
 // Records set `s` as tagged, with leaf `leaves[k]` naming member `ids[k]`.
 export function fnTagMark(s: i32, leaves: i32[], ids: i32[]) {
-  fnTagStorageWrite(s, true)
+  // `$VL_TEST_FAULT=notag=1`: the check tags no set, so every value is a closure before FNREP; a
+  // set FNREP decides (`fnSetDecidedTag`) is still tagged.
+  if testFault("notag") == 0 { fnTagStorageWrite(s, true) }
   let k = 0
   while k < leaves.length {
     fnTagLeaf[leaves[k]] = ids[k]

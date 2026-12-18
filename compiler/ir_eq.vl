@@ -2,6 +2,7 @@
 // the storage each side is read at. The answer is a function of the two reps alone, one relation
 // (`eqPairPlan`) over operands, list elements, record fields and union members; a pair it
 // declines takes legacy's compare.
+import { i32ToStr } from "./ast"
 import { listArmHeapOf } from "./emit_plan_union"
 import { i32ListHas } from "./listutil"
 import { recHeapOf } from "./ir"
@@ -42,6 +43,8 @@ import {
   PK_I8,
   PK_U16,
   PK_U8,
+  helpMapProbeI32Fn,
+  helpMapResizeIntFn,
   pkRowOfPrim,
   rlElemHeap,
   rlElemTyIx,
@@ -55,7 +58,10 @@ import {
 } from "./emit_state"
 import { eqListKindOfListRep } from "./emit_list_rep"
 import { nonNullTy, tyPackedElem } from "./tyquery"
-import { catBackIdxOf, catWrapIdxOf } from "./emit_bytes"
+import { MAP_KEY_I32, MAP_KEY_VAL, mapValKeyTyOf } from "./check_ty_rep"
+import { catBackIdxOf, catWrapIdxOf, emitFail } from "./emit_bytes"
+import { valKeyCodesMoved, valKeyFrameSlot } from "./ir_val_key"
+import { SCRATCH_BY_KEY, scratchSlot } from "./emit_union_casts"
 import {
   TY_F32,
   TY_F64,
@@ -66,6 +72,7 @@ import {
   TY_STR,
   TY_U16,
   TY_U8,
+  eqWideKind,
   mkArrayTy,
 } from "./check_types"
 import { repStructRowOfTy, rlSlotOfTyOrTwin } from "./emit_shape_rows"
@@ -75,16 +82,36 @@ import { tyRefArrElemOf } from "./emit_map_value_slots"
 const EQ_REP_BASE = 1310720
 
 // The interned (left, right) rep pairs compared out of line, one row each in the order a compare
-// first asked, and each row's function index (`helpEqRepFn`).
+// first asked, and each row's function index (`helpEqRepFn`). A key-mode row (`gEqRepKey`)
+// compares float leaves as SameValueZero (T7.3), for a map key.
 export let gEqRepL: i32[] = []
 export let gEqRepR: i32[] = []
+export let gEqRepKey: boolean[] = []
 let gEqRepFn: i32[] = []
+
+// A map key helper's tail row, `KEY_HELP_BASE + <row>`, above every `$eq` row, by op over its
+// argument: a key rep's hash (`KEY_OP_HASH`) or key-mode compare (`KEY_OP_SAME`), a number kind's
+// hash (`KEY_OP_HASH_NUM`) or SameValueZero (`KEY_OP_FEQ`), a value key index's probe or resize.
+const KEY_HELP_BASE = 1441792
+export const KEY_OP_HASH = 0
+export const KEY_OP_PROBE = 1
+export const KEY_OP_RESIZE = 2
+export const KEY_OP_FEQ = 3
+export const KEY_OP_SAME = 4
+export const KEY_OP_HASH_NUM = 5
+export let gKeyHelpOp: i32[] = []
+export let gKeyHelpArg: i32[] = []
+let gKeyHelpFn: i32[] = []
 
 // Forgets the rep pair rows, with the tail rows they index into.
 export function eqRepRowsReset() {
   gEqRepL = []
   gEqRepR = []
+  gEqRepKey = []
   gEqRepFn = []
+  gKeyHelpOp = []
+  gKeyHelpArg = []
+  gKeyHelpFn = []
   eqPlanMemo = Map()
   eqPlanSeenHits = 0
   return 0
@@ -93,16 +120,82 @@ export function eqRepRowsReset() {
 // The function index of `$eq` for rep pair (`l`, `r`), minted on first ask and reserved before
 // its body is written, so a pair reached again while it is written calls itself.
 export function helpEqRepFn(l: i32, r: i32): i32 {
+  return helpEqRepFnAt(l, r, false)
+}
+
+// `helpEqRepFn` in key mode (`gEqRepKey`) when `key`.
+export function helpEqRepFnAt(l: i32, r: i32, key: boolean): i32 {
   let k = 0
   while k < gEqRepFn.length {
-    if gEqRepL[k] == l && gEqRepR[k] == r { return gEqRepFn[k] }
+    if gEqRepL[k] == l && gEqRepR[k] == r && gEqRepKey[k] == key {
+      return gEqRepFn[k]
+    }
     k = k + 1
   }
   gEqRepL.push(l)
   gEqRepR.push(r)
+  gEqRepKey.push(key)
   const fi = tailHelpPush(EQ_REP_BASE + gEqRepFn.length)
   gEqRepFn.push(fi)
   return fi
+}
+
+// The function index of map key helper `op` (`KEY_OP_*`) over `arg`, minted on first ask.
+export function helpKeyFn(op: i32, arg: i32): i32 {
+  let k = 0
+  while k < gKeyHelpFn.length {
+    if gKeyHelpOp[k] == op && gKeyHelpArg[k] == arg { return gKeyHelpFn[k] }
+    k = k + 1
+  }
+  gKeyHelpOp.push(op)
+  gKeyHelpArg.push(arg)
+  const fi = tailHelpPush(KEY_HELP_BASE + gKeyHelpFn.length)
+  gKeyHelpFn.push(fi)
+  return fi
+}
+
+// The probe helper of a map whose keys are tagged by integer: key code `pk`, any but the string's.
+export function mapProbeFnOf(pk: i32): i32 {
+  if pk == MAP_KEY_I32 { return helpMapProbeI32Fn() }
+  return helpKeyFn(KEY_OP_PROBE, pk - MAP_KEY_VAL)
+}
+
+// The resize helper of a map of key code `pk`, any but the string's.
+export function mapResizeFnOf(pk: i32): i32 {
+  if pk >= MAP_KEY_VAL { return helpKeyFn(KEY_OP_RESIZE, pk - MAP_KEY_VAL) }
+  return helpMapResizeIntFn()
+}
+
+// Slot `k` of value key code `code`'s map frame (`valKeyFrameSlot`).
+export function mapValKeyLocal(code: i32, k: i32) {
+  return scratchSlot(61, "list", valKeyFrameSlot(code, k), SCRATCH_BY_KEY)
+}
+
+// -1 after a loud fail when a key type has been coded since `valKeyCodesFreeze`, else 0.
+export function valKeyCodesCheck(): i32 {
+  if !valKeyCodesMoved() { return 0 }
+  emitFail(
+    "internal: a value key type was coded after the key codes were laid out",
+  )
+  return -1
+}
+
+// The export name of key helper row `row`.
+export function keyHelpFnName(row: i32): string {
+  return "__key_help_" + i32ToStr(row) + "__"
+}
+
+// The map key helper row of tail helper kind `kind`, or -1.
+export function keyRowOf(kind: i32): i32 {
+  return if kind >= KEY_HELP_BASE { kind - KEY_HELP_BASE } else { -1 }
+}
+
+// The rep a key of value key code `code` is stored at: its key type's list element; -1 for a
+// scalar code or a key type with no list rep.
+export function mapValKeyElemRep(code: i32): i32 {
+  const k = mapValKeyTyOf(code)
+  if k < 0 { return -1 }
+  return eqRepElem(eqRepList(repNodeOfTy(mkArrayTy(k))))
 }
 
 // The function index of the atom-string `$eq`: an atom id beside a string, the atom first.
@@ -117,7 +210,7 @@ export function eqAtomStrPair(l: i32, r: i32): boolean {
 
 // The rep pair row of tail helper kind `kind`, or -1 for a kind of another helper.
 export function eqRepRowOfKind(kind: i32): i32 {
-  return if kind >= EQ_REP_BASE { kind - EQ_REP_BASE } else { -1 }
+  return if kind >= EQ_REP_BASE && kind < KEY_HELP_BASE { kind - EQ_REP_BASE } else { -1 }
 }
 
 // The list rep `r` is, or the list a niche-nullable `r` holds; -1 for any other rep.
@@ -164,15 +257,6 @@ function eqPrimNumKind(k: RpPrim): i32 {
     "u8" => 0
     "str" | "v128" => -1
   }
-}
-
-// The number kind two element kinds compare at: the same one, or the lossless widening of one to
-// the other (i32 to i64 or f64, f32 to f64); -1 for any other pair.
-export function eqWideKind(a: i32, b: i32): i32 {
-  if a == b { return a }
-  if a == 0 && (b == 3 || b == 4) || a == 5 && b == 4 { return b }
-  if b == 0 && (a == 3 || a == 4) || b == 5 && a == 4 { return a }
-  return -1
 }
 
 // The list kind a list of element rep `e`, of number kind `k`, is stored at.

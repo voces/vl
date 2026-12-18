@@ -3,15 +3,16 @@
 // Run by hand: before and after a mod-check step, to price what serving a kept check removes.
 // Siblings: scripts/perf/guest-profile.vl says where one check spends; this says how much the std costs.
 //
-//     vl run scripts/perf/mod-check-cost.vl -- [--cells N] [--self]
+//     vl run scripts/perf/mod-check-cost.vl -- [--cells N] [--self] [--std-types] [--oracle]
 //
 // Each row is `vl check` with the compile cache off, guest fuel from `VL_FUEL=1`. The cell rows
 // check N generated programs once as one `--batch` (fuel, wall, peak live after a collection) and
 // once as N separate runs (wall). `--self` adds the self-compile's fuel. `$VL` names the exe.
-// Not measured yet, since each needs a compiler counter: the bodies lazy-check keeps for an unused
-// import, an importer's writes into the std closure, and records outside the reset registry.
+// An unused import also reports its std bodies kept, pruned and read late (`bodies` rows).
+// `--std-types` compares the `@std:` fnty and adopt rows of each `tests/cases` file naming `std:`
+// with each std module built alone, a proxy for step 1's changes; `--oracle` times the oracle.
 
-import { IoError, writeTextFile } from "std:fs"
+import { IoError, readFile, writeTextFile } from "std:fs"
 import { exit, runProgram } from "std:process"
 import { programArgs } from "std:args"
 import { Utf8Error, decodeUtf8Lossy } from "std:utf8"
@@ -122,11 +123,178 @@ function put(path: string, src: string) {
   if w is IoError { die("cannot write \{path} (\{w.msg})") }
 }
 
+// The kept, pruned and late counts summed over the `bodies @std:` cost rows of a build's output.
+function stdBodies(text: string): i32[] {
+  const out = [0, 0, 0]
+  for line in split(text, "\n") {
+    const at = line.indexOf(": bodies @std:")
+    if at < 0 { continue }
+    const w = split(line.slice(at + 2, line.length).trim(), " ")
+    if w.length >= 8 {
+      out[0] = out[0] + (parseI32(w[3]) ?? 0)
+      out[1] = out[1] + (parseI32(w[5]) ?? 0)
+      out[2] = out[2] + (parseI32(w[7]) ?? 0)
+    }
+  }
+  return out
+}
+
+// `M line col name` and the type, for each `fnty` row of `text` whose module is `@std:M`; rows
+// with no module belong to `self`, when given.
+function fntyRows(text: string, self: string, keys: string[], tys: string[]) {
+  for line in split(text, "\n") {
+    const at = line.indexOf(": fnty ")
+    if at < 0 { continue }
+    const w = split(line.slice(at + 7, line.length).trim(), " ")
+    if w.length < 4 { continue }
+    let m = self
+    let j = 0
+    if startsWith(w[0], "@") {
+      m = if startsWith(w[0], "@std:") { w[0].slice(5, w[0].length) } else { "" }
+      j = 1
+    }
+    if m == "" || w.length < j + 4 { continue }
+    keys.push("\{m} \{w[j]} \{w[j + 1]} \{w[j + 2]}")
+    const ty: string[] = []
+    let t = j + 3
+    while t < w.length { ty.push(w[t]); t = t + 1 }
+    tys.push(unmangle(ty.join(" ")))
+  }
+}
+
+// `t` without its `$m<digits>` module suffixes, which differ between a module named by path and
+// the same module named `std:`, and without the intern ids of `#lu<digits>` literal unions.
+function unmangle(t: string): string {
+  let out = ""
+  let i = 0
+  while i < t.length {
+    if t.slice(i, i + 3) == "#lu" {
+      out = out + "#lu"
+      i = i + 3
+      while i < t.length
+        && t.slice(i, i + 1) >= "0"
+        && t.slice(i, i + 1) <= "9" {
+        i = i + 1
+      }
+      continue
+    }
+    if t.slice(i, i + 2) == "$m" {
+      let j = i + 2
+      while j < t.length
+        && t.slice(j, j + 1) >= "0"
+        && t.slice(j, j + 1) <= "9" {
+        j = j + 1
+      }
+      if j > i + 2 { i = j; continue }
+    }
+    out = out + t.slice(i, i + 1)
+    i = i + 1
+  }
+  return out
+}
+
+// Builds every corpus file naming `std:`, compares its `@std:` fnty rows (functions with an
+// unwritten type) with each module built alone, and counts: same, completed (a `_` the module alone
+// resolves), changed (another type, a row the module alone lacks, or an adoption into std).
+function stdTypeSweep() {
+  print("")
+  const g = spawn(
+    "grep",
+    ["-rlE", "from \"std:", "tests/cases", "--include=*.vl"],
+    [],
+  )
+  const files: string[] = []
+  for f in split(g.out, "\n") {
+    if f.trim() != "" { files.push(f.trim()) }
+  }
+  files.sort((a, b) => a < b)
+  const list = dir + "/files.txt"
+  put(list, files.join("\n") + "\n")
+  const jobs = envOr("JOBS", "4")
+  const sh = "o=\"$1/$(printf %s \"$2\" | tr / _).rows\"; VL_CHECK_COST=1 VL_NO_CACHE=compile \"$0\" build \"$2\" -o /dev/null > \"$o\" 2>&1; echo \"exit $?\" >> \"$o\""
+  spawn(
+    "xargs",
+    ["-P", jobs, "-a", list, "-n", "1", "bash", "-c", sh, vl, dir],
+    [],
+  )
+  const refK: string[] = []
+  const refT: string[] = []
+  const ls = spawn("ls", ["std"], [])
+  for f in split(ls.out, "\n") {
+    if !f.endsWith(".vl") { continue }
+    const m = f.slice(0, f.length - 3)
+    const r = spawn(
+      vl,
+      ["build", "std/" + f, "-o", dir + "/ref.wasm"],
+      ["VL_NO_CACHE=compile", "VL_CHECK_COST=1"],
+    )
+    if r.code != 0 && r.err.indexOf("(emit error)") < 0 {
+      die("std/\{f} alone does not check (exit \{r.code})")
+    }
+    const ks: string[] = []
+    const ts: string[] = []
+    fntyRows(r.err + "\n" + r.out, m, ks, ts)
+    let q = 0
+    while q < ks.length {
+      if startsWith(ks[q], m + " ") { refK.push(ks[q]); refT.push(ts[q]) }
+      q = q + 1
+    }
+  }
+  let same = 0
+  let completed = 0
+  let failed = 0
+  const changed: string[] = []
+  for f in files {
+    const raw = readFile(dir + "/" + f.replaceAll("/", "_") + ".rows")
+    const text = if raw is IoError { "" } else { decodeUtf8Lossy(raw) }
+    if text.indexOf("exit 0") < 0 { failed = failed + 1; continue }
+    const ks: string[] = []
+    const ts: string[] = []
+    fntyRows(text, "", ks, ts)
+    let why = if text.indexOf(": adopt kept @std:") >= 0 { "adopts into std" } else { "" }
+    let hole = false
+    let q = 0
+    while q < ks.length && why == "" {
+      let r = 0
+      while r < refK.length && refK[r] != ks[q] { r = r + 1 }
+      if r == refK.length {
+        why = "no row alone: " + ks[q]
+      } else if refT[r] != ts[q] {
+        if ts[q].indexOf("_") >= 0 && refT[r].indexOf("_") < 0 {
+          hole = true
+        } else {
+          why = ks[q] + ": " + ts[q] + " alone " + refT[r]
+        }
+      }
+      q = q + 1
+    }
+    if why != "" { changed.push(f + "  " + why) }
+    else if hole { completed = completed + 1 }
+    else { same = same + 1 }
+  }
+  row(
+    files.length.toString() + " std-importing corpus files",
+    "same",
+    "completed",
+    "changed",
+  )
+  row(
+    "  @std: fnty/adopt rows vs the module alone",
+    same.toString(),
+    completed.toString(),
+    changed.length.toString(),
+  )
+  row("  did not build (not compared)", failed.toString(), "", "")
+  for c in changed { print("    " + c) }
+}
+
 const got = programArgs()
 if got is Utf8Error { die("arguments are not UTF-8") }
 const args = got
 let cells = 150
 let self = false
+let stdTypes = false
+let oracle = false
 let i = 0
 while i < args.length {
   if args[i] == "--cells" && i + 1 < args.length {
@@ -137,13 +305,21 @@ while i < args.length {
   } else if args[i] == "--self" {
     self = true
     i = i + 1
+  } else if args[i] == "--std-types" {
+    stdTypes = true
+    i = i + 1
+  } else if args[i] == "--oracle" {
+    oracle = true
+    i = i + 1
   } else {
-    die("usage: vl run scripts/perf/mod-check-cost.vl -- [--cells N] [--self]")
+    die(
+      "usage: vl run scripts/perf/mod-check-cost.vl -- [--cells N] [--self] [--std-types] [--oracle]",
+    )
   }
 }
 
 const vl = envOr("VL", "scripts/vl-host/target/release/vl")
-const ENV = ["VL_FUEL=1", "VL_COMPILE_CACHE=0", "VL_GC_STATS=1"]
+const ENV = ["VL_FUEL=1", "VL_NO_CACHE=compile", "VL_GC_STATS=1"]
 const mk = spawn("mktemp", mktempDirArgs("mod-check-cost"), [])
 const dir = mk.out.trim()
 if mk.code != 0 || dir == "" { die("mktemp failed") }
@@ -157,6 +333,20 @@ for p in PROBES {
   const r = spawn(vl, ["check", path], ENV)
   if r.code != 0 { die("\{p.label}: check failed\n\{r.out}\{r.err}") }
   row(p.label, mfuel(fuelOf(r, p.label)), "", "")
+  if p.label.endsWith("unused import") {
+    const b = spawn(
+      vl,
+      ["build", path, "-o", dir + "/p.wasm"],
+      ["VL_NO_CACHE=compile", "VL_CHECK_COST=1"],
+    )
+    const kp = stdBodies(b.err + "\n" + b.out)
+    row(
+      "  std bodies kept / pruned / late",
+      "\{kp[0]} / \{kp[1]} / \{kp[2]}",
+      "",
+      "",
+    )
+  }
   k = k + 1
 }
 
@@ -178,7 +368,7 @@ for kind in ["print", "std:io"] {
   if b.code != 0 { die("\{kind} batch failed (exit \{b.code})") }
   let sep: i64 = 0
   for p in paths {
-    const r = spawn(vl, ["check", p], ["VL_COMPILE_CACHE=0"])
+    const r = spawn(vl, ["check", p], ["VL_NO_CACHE=compile"])
     if r.code != 0 { die("\{p}: check failed") }
     sep = sep + r.nanos
   }
@@ -197,6 +387,28 @@ if self {
   row(
     "self-compile (compiler/entry.vl)",
     mfuel(fuelOf(r, "self-compile")),
+    secs(r.nanos),
+    "",
+  )
+}
+
+if stdTypes { stdTypeSweep() }
+
+if oracle {
+  print("")
+  const r = spawn(
+    "bash",
+    [
+      "scripts/vl-test.sh",
+      vl,
+      envOr("SEED", "build/vl-compiler.wasm"),
+      "tests/vl-oracle",
+    ],
+    [],
+  )
+  row(
+    "corpus oracle (scripts/vl-test.sh tests/vl-oracle)",
+    "exit " + r.code.toString(),
     secs(r.nanos),
     "",
   )

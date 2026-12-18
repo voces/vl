@@ -55,7 +55,7 @@ and the run continues. Detail: `docs/internals/vl-test-design.md` (what shipped)
 `docs/internals/test-runner-design.md` (the charter).
 
 **Lint path scoping.** Some lint rules apply only to this repository's own `compiler/` or
-`std/` (`compiler-no-interpolation`, `std-comment-audience`). `lint.vl` matches them on a bare
+`std/` (`prefer-interpolation`, `std-comment-audience`). `lint.vl` matches them on a bare
 path prefix (`scaIsCompiler`, `scaIsStd`), set per run by `lintSetPath` and consumed once at the
 top of `lint()`. The caller makes the path checkout-relative against the checkout it actually
 resolves, or passes `""` to decline every scoped rule: the CLI relativizes against the tree

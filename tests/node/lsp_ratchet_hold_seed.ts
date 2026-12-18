@@ -184,7 +184,7 @@ test(
   },
 );
 
-// ── prefer-interpolation / compiler-no-interpolation: the path threaded THROUGH ──
+// ── prefer-interpolation: the path threaded THROUGH ──
 //
 // The critical half of this fix: `scaPath` (compiler/lint.vl) is set from the
 // path a CALLER stages, and the LSP's `lint()` never staged one at all before
@@ -242,35 +242,6 @@ test(
       throw new Error(
         `the scoping fix's premise is that ${INTERP_REL} carries an unscoped ` +
           `prefer-interpolation count when no path is staged; got only ${found}`,
-      );
-    }
-  },
-);
-
-test(
-  "ratchet-hold: compiler-no-interpolation fires in the editor for a planted interpolation under compiler/, and nowhere else",
-  { skip: !ENABLED },
-  () => {
-    invalidateRatchetBaselines();
-    const checker = loadWasmChecker(COMPILER, (m) => logs.push(m))!;
-    // Real interpolation (`\{x}`), not a `+` chain — this is the OTHER rule, the
-    // hard refusal, not the advisory one asserted above.
-    const planted = 'export function f(x: i32): string {\n  return "n=\\{x}"\n}\n';
-
-    const under = checker.lint(planted, "compiler/probe.vl");
-    const forbidden = under.filter((d) => d.code === "compiler-no-interpolation");
-    if (forbidden.length !== 1 || forbidden[0].range.start.line !== 1) {
-      throw new Error(
-        `want one compiler-no-interpolation finding at line 2 (0-based line 1), ` +
-          `got ${JSON.stringify(forbidden)}`,
-      );
-    }
-
-    const elsewhere = checker.lint(planted, "src/probe.vl");
-    const there = elsewhere.filter((d) => d.code === "compiler-no-interpolation");
-    if (there.length !== 0) {
-      throw new Error(
-        `compiler-no-interpolation fired outside compiler/: ${JSON.stringify(there)}`,
       );
     }
   },

@@ -4,24 +4,39 @@
 // records there, so every later reader sees the arena it saw when the parser desugared.
 import {
   ARITH_CHAIN_MIN,
+  Block,
+  BreakVal,
   CompoundAssign,
+  ExprBody,
+  ForPat,
   Ident,
   IdentEq,
   NegIs,
   Node,
+  OptParam,
+  P,
   PostIncr,
   PreIncr,
+  Program,
+  RecPat,
   TPL_RENDER_LOCAL,
   TemplateLit,
+  TypePat,
   assignRecord,
   binRecord,
+  exprBodyBlock,
   identRecord,
   incrFill,
   isNegRecord,
+  isRecord,
+  letRecord,
   markArithRegion,
   markArithRuns,
   mkTplRender,
   nodeAt,
+  optParamRecord,
+  patGenerated,
+  recPatBinding,
   synArithClear,
   synArithRoots,
   synFill,
@@ -35,6 +50,9 @@ import {
 
 // Lower the records `synRecs[s0..]` that this parse entry pushed into slots `n0..`.
 export function lowerSyntax(s0: i32, n0: i32) {
+  const owed: {[i32]: i32} = Map()
+  const before: {[i32]: i32} = Map()
+  let anyOwed = false
   let i = s0
   while i < synRecs.length {
     const s = synRecs[i]
@@ -46,9 +64,33 @@ export function lowerSyntax(s0: i32, n0: i32) {
       TemplateLit => lowerTemplate(s, ix)
       NegIs => lowerNegIs(s, ix)
       IdentEq => synFill(ix, identRecord(s.ieOp.slice(0, 2), s.ieLeft, s.ieRight, s.pos))
+      TypePat => synFill(ix, isRecord(s.tpScrut, s.tpTy, s.pos))
+      ForPat => lowerForPat(s, ix)
+      ExprBody => synFill(ix, exprBodyBlock(s.ebExpr))
+      OptParam => {
+        synFill(ix - 1, { nullKw: "null", pos: s.pos })
+        synFill(ix, optParamRecord(s, ix))
+      }
+      BreakVal => {
+        const brk: Node = {
+          brkKw: s.bvKw,
+          brkLabel: s.bvLabel,
+          pos: s.pos,
+          brkHasVal: 1,
+        }
+        synFill(ix, brk)
+        before[ix] = s.bvValue
+        anyOwed = true
+      }
+      RecPat => {
+        lowerRecPat(s, ix)
+        owed[ix] = s.rpNames.length
+        anyOwed = true
+      }
     }
     i = i + 1
   }
+  if anyOwed { lowerStmtLists(n0, owed, before) }
   for r in synArithRoots { markArithRuns(r) }
   synArithClear()
   return synCheckFilled(n0)
@@ -134,4 +176,143 @@ function lowerTemplate(s: TemplateLit, ix: i32) {
   synFill(ix, tplConcatRecord(acc, s.tplOps[s.tplOps.length - 1], s.pos))
   if s.tplOps.length > ARITH_CHAIN_MIN { markArithRegion(ix) }
   return 0
+}
+
+// A record pattern's temporary `const`, then per name its read `rpTemp.f` and its binding.
+function lowerRecPat(s: RecPat, ix: i32) {
+  synFill(ix, letRecord("const", s.rpTemp, s.rpTy, s.rpInit, s.pos))
+  let i = 0
+  while i < s.rpNames.length {
+    patBindFill(
+      recPatBinding(ix, i) - 2,
+      s.rpTemp,
+      s.rpFields[i],
+      s.rpKw,
+      s.rpNames[i],
+      s.rpAt[i],
+    )
+    i = i + 1
+  }
+  return 0
+}
+
+// A `for` pattern's loop over its temporary, whose body opens with each name's binding.
+function lowerForPat(s: ForPat, ix: i32) {
+  const head: i32[] = []
+  let i = 0
+  while i < s.fpNames.length {
+    const b = s.fpBind + 3 * i
+    patBindFill(b, s.fpTemp, s.fpFields[i], "let", s.fpNames[i], s.fpAt[i])
+    head.push(b + 2)
+    i = i + 1
+  }
+  // The parser gives every `for` body a block, a recovered one-statement body included.
+  const old = P.nodes[s.fpBody]
+  if old is Block {
+    for x in old.blkStmts { head.push(x) }
+    const blk: Node = { blkStmts: head, pos: old.pos }
+    synFill(s.fpBody, blk)
+  } else {
+    __trap__()
+  }
+  let d2 = -1
+  if s.fpVar2 != "" { d2 = ix + 2 }
+  const loop: Node = {
+    fiVar: s.fpTemp,
+    fiVar2: s.fpVar2,
+    fiDecl1: ix + 1,
+    fiDecl2: d2,
+    fiIter: s.fpIter,
+    fiBody: s.fpBody,
+    fiLabel: s.fpLabel,
+    pos: s.pos,
+  }
+  synFill(ix, loop)
+  const v1: Node = { lvLoop: ix, lvSlot: 0, pos: s.pos }
+  synFill(ix + 1, v1)
+  if d2 >= 0 {
+    const v2: Node = { lvLoop: ix, lvSlot: 1, pos: s.pos }
+    synFill(d2, v2)
+  }
+  return 0
+}
+
+// One pattern name's binding `kw name = temp.field` in slots `b..b+2` (the parser's
+// `patBindSlots`): the read's `Ident`, its `Member`, then the binding.
+function patBindFill(
+  b: i32,
+  temp: string,
+  field: string,
+  kw: string,
+  name: string,
+  at: i32,
+) {
+  const id: Node = { identName: temp, pos: at }
+  synFill(b, id)
+  const rd: Node = { memObj: b, memProp: field, pos: at }
+  synFill(b + 1, rd)
+  synFill(b + 2, letRecord(kw, name, -1, b + 1, at))
+  patGenerated[b + 2] = true
+  return 0
+}
+
+// Each statement list from `n0` that owes statements, as a fresh record: a `break v`'s value
+// just ahead of it (`before` maps its slot to the value), and a record pattern's bindings right
+// after it (`owed` maps a pattern's slot to its name count).
+function lowerStmtLists(n0: i32, owed: {[i32]: i32}, before: {[i32]: i32}) {
+  let j = n0
+  while j < P.nodes.length {
+    const n = P.nodes[j]
+    if n is Block {
+      if listOwes(n.blkStmts, owed, before) {
+        const blk: Node = {
+          blkStmts: listSpliced(n.blkStmts, owed, before),
+          pos: n.pos,
+        }
+        synFill(j, blk)
+      }
+    } else if n is Program {
+      if listOwes(n.progStmts, owed, before) {
+        const prog: Node = {
+          progStmts: listSpliced(n.progStmts, owed, before),
+          pos: n.pos,
+        }
+        synFill(j, prog)
+      }
+    }
+    j = j + 1
+  }
+  return 0
+}
+
+function listOwes(
+  st: i32[],
+  owed: {[i32]: i32},
+  before: {[i32]: i32},
+): boolean {
+  for x in st {
+    if (owed[x] ?? 0) > 0 || before[x] != null { return true }
+  }
+  return false
+}
+
+// `st` with each statement's owed `break` values before it and each pattern's bindings, the
+// third slot of each name's three, after it.
+function listSpliced(
+  st: i32[],
+  owed: {[i32]: i32},
+  before: {[i32]: i32},
+): i32[] {
+  const out: i32[] = []
+  for x in st {
+    const v = before[x]
+    if v != null { out.push(v) }
+    out.push(x)
+    let k = 0
+    while k < (owed[x] ?? 0) {
+      out.push(recPatBinding(x, k))
+      k = k + 1
+    }
+  }
+  return out
 }

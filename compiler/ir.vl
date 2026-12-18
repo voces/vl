@@ -8,6 +8,7 @@ import { i32ListHas, i32PairsHas } from "./listutil"
 import { P, unwrapParen } from "./ast"
 import { nodeTyAt } from "./emit_capture_frames"
 import { TyObj, tyAt, tyIsRecord } from "./check_types"
+import { MAP_KEY_VAL, mapValKeyTyOf } from "./check_ty_rep"
 import { RefJoin } from "./emit_plan_if_join"
 import {
   recordHeapOfTy,
@@ -37,6 +38,7 @@ import {
   repIsBoxShaped,
   repNodeAt,
   repNodeKids,
+  repNodeOfTy,
   repPackedRow,
   repRecordFieldNames,
   repRecordHeapCheck,
@@ -699,26 +701,22 @@ export type RPrint = {
 // (`printNulStrOpen`), placed before the operand's statements; the `RPrint` whose `pnOpened` is
 // that arm closes them. `pnOpened` is -1 for a print that opens its own.
 export type RPrintOpen = { poArm: i32 }
-// `m[k] ?? d` at `??` node `mgAt`: map global `mgSym` (recovered for `mgNonNull`), else receiver
+// `m[k] ?? d` at `??` node `mgAt`: receiver
 // `mgLoc`, key `mgKey`; by `mgForm` the default goes to `__map_get_<row>__`'s miss (0), else is `mgDef`
 // in the miss arm of: `i32` read (1), mv slot (2), `scalar | null` value's scalar (3), niche null (4),
 // nullable union's box (5), sentinel (6), boxed union join (7), scalar boxed as `T | null` (8).
 export type RMapGetOr = {
-  mgSym: i32,
-  mgNonNull: boolean,
   mgLoc: Opnd,
   mgKey: Opnd,
   mgAt: i32,
   mgForm: i32,
   mgDef: Opnd,
 }
-// A bare `m[k]` at Index `mtAt` (global `mtSym`, else receiver `mtLoc`; key `mtKey`), by
+// A bare `m[k]` at Index `mtAt` (receiver `mtLoc`, key `mtKey`), by
 // `mapGetArmOf`: `mtBox` the box plan's atom kind or -1, `mtRow` banks the element-read row,
 // `mtTrap` traps on a miss, `mtPrint` (a scalar kind or -1) prints it, and `mtWhole` reads a
 // union-valued map's box past its narrowing (`emitMapGetUnionBox`).
 export type RMapGet = {
-  mtSym: i32,
-  mtNonNull: boolean,
   mtLoc: Opnd,
   mtKey: Opnd,
   mtAt: i32,
@@ -728,52 +726,39 @@ export type RMapGet = {
   mtPrint: i32,
   mtWhole: boolean,
 }
-// `m.keys()` or, under `miVals`, `m.values()` at call `miAt` over map variable `miV`, which legacy's
-// writer reads three times (`mapListStep`): a fresh list of the live entries. Under `miOnce` the
-// receiver is a temp no read repeats, evaluated once into a local the three reads take.
+// `m.keys()` or, under `miVals`, `m.values()` at call `miAt` over map operand `miV`: a fresh list
+// of the live entries.
 export type RMapIter = {
   miV: Opnd,
   miAt: i32,
   miVals: boolean,
-  miOnce: boolean,
 }
 // A scalar map read `m[k]` against operand `mqOther` at compare node `mqAt` (`scalarMapEqPlanOf`'s
-// `read` arm): map global `mqSym` (recovered for `mqNonNull`) or receiver `mqLoc`, key `mqKey`;
+// `read` arm): receiver `mqLoc`, key `mqKey`;
 // a miss equals nothing. An i32 0 or 1.
 export type RMapEq = {
-  mqSym: i32,
-  mqNonNull: boolean,
   mqLoc: Opnd,
   mqKey: Opnd,
   mqOther: Opnd,
   mqAt: i32,
 }
-// `m.has(k)` at call `mhAt` on map global `mhSym` (receiver node `mhRecv`, recovered for
-// `mhNonNull`), or with `mhSym` -1 receiver operand `mhLoc`, key `mhKey`: legacy's probe and hit flag, an
+// `m.has(k)` at call `mhAt` on receiver operand `mhLoc` (node `mhRecv`), key `mhKey`: legacy's probe and hit flag, an
 // i32 0 or 1.
 export type RMapHas = {
-  mhSym: i32,
-  mhNonNull: boolean,
   mhLoc: Opnd,
   mhRecv: i32,
   mhKey: Opnd,
   mhAt: i32,
 }
-// `m.clear()` at call `mcAt` on map global `mcSym` (receiver node `mcRecv`, recovered for
-// `mcNonNull`), or with `mcSym` -1 receiver operand `mcLoc`: legacy's reset of the map in place.
+// `m.clear()` at call `mcAt` on receiver operand `mcLoc` (node `mcRecv`): legacy's reset of the map in place.
 export type RMapClear = {
-  mcSym: i32,
-  mcNonNull: boolean,
   mcLoc: Opnd,
   mcRecv: i32,
   mcAt: i32,
 }
-// `m.delete(k)` at call `mdAt` on map global `mdSym` (receiver node `mdRecv`, recovered for
-// `mdNonNull`), or with `mdSym` -1 receiver operand `mdLoc`, key `mdKey`: legacy's probe, the
+// `m.delete(k)` at call `mdAt` on receiver operand `mdLoc` (node `mdRecv`), key `mdKey`: legacy's probe, the
 // entry's tombstone and an i32 0 or 1.
 export type RMapDelete = {
-  mdSym: i32,
-  mdNonNull: boolean,
   mdLoc: Opnd,
   mdRecv: i32,
   mdKey: Opnd,
@@ -1053,6 +1038,8 @@ export type SForIn = {
   xfVals: boolean,
   // A keys walk's key rep, from the receiver's checked map type (a map rep holds no key), else -1.
   xfKeyRep: i32,
+  // A keys walk's value key code (`valKeyWalkCode`), else -1.
+  xfKeyCode: i32,
   // A walk of a union of lists' box (`luForWalkPlanOf`): each element read off the arm the box holds,
   // boxed into the element union or converted to the flat kind, the body written once.
   xfLu: boolean,
@@ -1133,12 +1120,10 @@ export type SCoalBox = {
   // (`listGetIdxHook`); null where legacy reads its own.
   cbIdx: Opnd | null,
 }
-// A fused map read's probe: map global `prSym` (recovered for `prNonNull`), or where it is -1 the
+// A fused map read's probe: the
 // receiver in `cbL`, key `prKey`, and `RMapGetOr`'s inline form `prForm` (1 the `i32` read, 2 mv,
 // 3 a union value's scalar, 4 a ref niche, 5 a nullable union's box).
 export type MapProbe = {
-  prSym: i32,
-  prNonNull: boolean,
   prKey: Opnd,
   prForm: i32,
 }
@@ -2304,9 +2289,10 @@ export function mapWalkValRep(m: i32): i32 {
   return if cn is RMap { cn.rmVal } else { -1 }
 }
 
-// Whether rep `r` is one a map key is held at: an `i32` or `boolean`, an `i64`, an `f64`, a string
-// or an atom.
-export function mapKeyRep(r: i32): boolean {
+// Whether rep `r` is one a map with key code `code` holds its key at: value key code `code`'s key
+// type's rep, else an `i32` or `boolean`, an `i64`, an `f64`, a string or an atom.
+export function mapKeyRep(r: i32, code: i32): boolean {
+  if code >= MAP_KEY_VAL { return r == repNodeOfTy(mapValKeyTyOf(code)) }
   const p = repPrim(r)
   return p != null
     && (p == "i32" || p == "bool" || p == "i64" || p == "f64" || p == "str")

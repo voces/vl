@@ -8,12 +8,7 @@ import { f32Bytes, f64Bytes, gIeeeOverflow } from "./emit_bignum"
 import { i32ListHas } from "./listutil"
 import { i32ToStr } from "./ast"
 import { emitCurSrcIx } from "./src_cursor"
-import {
-  MAP_KEY_F64,
-  MAP_KEY_I32,
-  MAP_KEY_I64,
-  MAP_KEY_STR,
-} from "./check_ty_rep"
+import { MAP_KEY_I32, MAP_KEY_STR, MAP_KEY_VAL } from "./check_ty_rep"
 import { mapFixedShapeKeyKind } from "./map_shapes"
 import {
   ARRNEW_FRAME,
@@ -70,8 +65,6 @@ import {
   MFDST_FRAME,
   MFSRC_FRAME,
   MF_FRAME,
-  MKEYS_FRAME,
-  MVALS_FRAME,
   NSTRPUSH_FRAME,
   OPTRECV_FRAME,
   PKPUSH_FRAME,
@@ -159,9 +152,7 @@ import {
   localUnset,
   mNextType,
   maFoldScratchBase,
-  mapF64Ty,
   mapI32Ty,
-  mapI64Ty,
   mapScratchBase,
   mapTy,
   mfDstKinds,
@@ -198,6 +189,12 @@ import {
   variantHeap,
   variantRowOf,
 } from "./emit_state"
+import {
+  mValKeyBackOf,
+  mValKeyWrapOf,
+  valKeyFrameValtype,
+  valKeyMapTy,
+} from "./ir_val_key"
 import { putSleb, putUleb, ulebWidth } from "./wasm_names"
 
 // ── wasm opcode / type-byte constants ─────────────────────────────────────────
@@ -1208,36 +1205,6 @@ export function fbMapTagOfI64(keyLocal: i32) {
   fbI32WrapI64()
   return 0
 }
-// An f64 key's pair tag: `fbMapTagOfI64` over its bits.
-export function fbMapTagOfF64(keyLocal: i32) {
-  fbLocalGet(keyLocal)
-  fbI64ReinterpretF64()
-  fbI64Const(0x9e3779b9, 0x7f4a7c15)
-  fbI32Bin(126) // 0x7e i64.mul
-  fbI64Const(0, 32)
-  fbI32Bin(136) // 0x88 i64.shr_u
-  fbI32WrapI64()
-  return 0
-}
-// Rewrites the f64 key in `keyLocal` to its canonical value, so one key has one bit pattern:
-// `-0` is `0` and every NaN the one NaN. Equal bits are then SameValueZero.
-export function fbF64KeyCanon(keyLocal: i32) {
-  fbF64Const("0")
-  fbLocalGet(keyLocal)
-  fbLocalGet(keyLocal)
-  fbF64Const("0")
-  wU8(0x61) // f64.eq
-  fbSelect()
-  fbLocalSet(keyLocal)
-  fbF64ConstBits(0x7ff8000000000000)
-  fbLocalGet(keyLocal)
-  fbLocalGet(keyLocal)
-  fbLocalGet(keyLocal)
-  wU8(0x62) // f64.ne
-  fbSelect()
-  fbLocalSet(keyLocal)
-  return 0
-}
 // i32.load: 0x28 <align-exp> <offset> — fixed four-byte align (exponent 2), offset 0.
 export function fbI32Load() {
   wU8(OP_I32_LOAD) // 0x28 i32.load
@@ -1929,27 +1896,24 @@ export function emitFailAt(msg: string, at: i32) {
 // The mono map struct of key kind `k` (`check_ty_rep`), minted on first ask.
 export function mapStructTyOfKey(k: i32): i32 {
   if k == MAP_KEY_I32 { return mapI32Ty() }
-  if k == MAP_KEY_I64 { return mapI64Ty() }
-  if k == MAP_KEY_F64 { return mapF64Ty() }
   if k == MAP_KEY_STR { return mapTy() }
+  if valKeyMapTy(k) >= 0 { return valKeyMapTy(k) }
   return emitFail("emitProgram: a map key kind has no map struct")
 }
 
 // The keys-list wrapper of key kind `k`'s map structs, minted on first ask.
 export function mapKeysWrapTyOfKey(k: i32): i32 {
   if k == MAP_KEY_I32 { return lTy() }
-  if k == MAP_KEY_I64 { return il64Ty() }
-  if k == MAP_KEY_F64 { return fl64Ty() }
   if k == MAP_KEY_STR { return mkListTy() }
+  if valKeyMapTy(k) >= 0 { return mValKeyWrapOf(k - MAP_KEY_VAL) }
   return emitFail("emitProgram: a map key kind has no keys list")
 }
 
 // The keys-list backing array of key kind `k`'s map structs, minted on first ask.
 export function mapKeysBackTyOfKey(k: i32): i32 {
   if k == MAP_KEY_I32 { return aTy() }
-  if k == MAP_KEY_I64 { return ia64Ty() }
-  if k == MAP_KEY_F64 { return fa64Ty() }
   if k == MAP_KEY_STR { return mkArrTy() }
+  if valKeyMapTy(k) >= 0 { return mValKeyBackOf(k - MAP_KEY_VAL) }
   return emitFail("emitProgram: a map key kind has no keys array")
 }
 
@@ -2701,14 +2665,6 @@ function fbListOpFrameSlotRun(code: i32, key: i32) {
   return fbI32Run()
 }
 
-// Slot `j` of the map key-list (`mapKeysScr`) or mono value-list (`mapValsScr`) builder: the out
-// and source backings, the live bitmap, then i, j and count.
-function fbMapIterSlotRun(keys: boolean, j: i32) {
-  if j < 2 { return fbRefRun(if keys { mkArrTy() } else { aTy() }) }
-  if j == 2 { return fbRefRun(aTy()) }
-  return fbI32Run()
-}
-
 // Slot `j` of push quad `code` (value, capacity, backing, receiver wrapper), `key` its packed row or
 // ref-list row: the value slot is the element's, nullable for a nullable-niche element.
 function fbPushSlotRun(code: i32, j: i32, key: i32) {
@@ -2861,8 +2817,6 @@ export function fbLazyListSlotRun(lix: i32) {
     )
   } else if liBack[lix] == ATOMSTAGE_FRAME {
     if strTrioMinted() { fbRefRun(sTy()) } else { fbI32Run() }
-  } else if liBack[lix] >= MKEYS_FRAME && liBack[lix] < MVALS_FRAME + 6 {
-    fbMapIterSlotRun(liBack[lix] < MVALS_FRAME, liBack[lix] % 10)
   } else if liBack[lix] >= MF_FRAME && liBack[lix] < MF_FRAME + 3 {
     fbI32Run()
   } else if liBack[lix] == MFSRC_FRAME || liBack[lix] == MFDST_FRAME {
@@ -3019,8 +2973,8 @@ export function fbLazyListSlotRun(lix: i32) {
   } else if liBack[lix] == 34 {
     // An mv slot's map struct (`fnMvMapRefLocal`); `liSlots` is the mv slot.
     fbRefRun(mapTypeIdxOf(liSlots[lix]))
-  } else if liBack[lix] == 35 || liBack[lix] == 37 {
-    // An mv slot's values backing (`fnMvValsBkLocal`) or `m.values()` output (`fnMvValsOutLocal`).
+  } else if liBack[lix] == 35 {
+    // An mv slot's values backing (`fnMvValsBkLocal`).
     fbRefRun(mvValsBackOf(liSlots[lix]))
   } else if liBack[lix] == 36 {
     // An mv slot's value stash (`fnMvValStashLocal`): a scalar for a numeric value, else
@@ -3037,18 +2991,10 @@ export function fbLazyListSlotRun(lix: i32) {
     if k == 0 { fbI32Run() }
     else if k == 4 { fbRefRun(mapI32Ty()) }
     else { fbRefRun(aTy()) }
-  } else if liBack[lix] == 39 {
-    // The i64-keyed map frame (`mapI64KeyLocal`): the key, three i64 backings, the map.
-    const k = liSlots[lix]
-    if k == 0 { fbI64Run() }
-    else if k == 4 { fbRefRun(mapI64Ty()) }
-    else { fbRefRun(ia64Ty()) }
-  } else if liBack[lix] == 57 {
-    // The f64-keyed map frame (`mapF64KeyLocal`): the key, three f64 backings, the map.
-    const k = liSlots[lix]
-    if k == 0 { fbF64Run() }
-    else if k == 4 { fbRefRun(mapF64Ty()) }
-    else { fbRefRun(fa64Ty()) }
+  } else if liBack[lix] == 61 {
+    // A value-keyed map frame (`mapValKeyLocal`), at `valKeyFrameSlot`.
+    fbRun()
+    wBytes(valKeyFrameValtype(liSlots[lix]))
   } else if liBack[lix] == 40 {
     // The `.map`/`.filter` callback closure (`mfCallbackLocal`).
     fbRefRun(cloStructIdx)

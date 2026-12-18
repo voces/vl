@@ -11,6 +11,7 @@ import {
   FuncDecl,
   Ident,
   Index,
+  IsExpr,
   LetDecl,
   Member,
   Node,
@@ -147,6 +148,12 @@ let feNoSetIn: { p: i32, m: i32 }[] = []
 let feWrittenP: {[i32]: boolean} = Map()
 let feSlotWritten: {[i32]: boolean} = Map()
 let feSlotRep: {[i32]: string} = Map()
+// Each named place's checked type, and per union root whether every place in it stores an id.
+let feTodayTy: {[string]: i32} = Map()
+let feRootIdNow: {[i32]: boolean} = Map()
+// Each set-less parameter place of a keyed instance (not a closed declaration's).
+let feSetlessInst: {[string]: boolean} = Map()
+let feSetlessInstK: {[string]: i32} = Map()
 
 // Clears the early decision, once per program.
 export function fnrepEarlyReset() {
@@ -193,6 +200,10 @@ export function fnrepEarlyReset() {
   feNoSetIn = []
   feSlotWritten = Map()
   feSlotRep = Map()
+  feTodayTy = Map()
+  feRootIdNow = Map()
+  feSetlessInst = Map()
+  feSetlessInstK = Map()
   return 0
 }
 
@@ -317,6 +328,25 @@ function earlyP(name: string): i32 {
   return p
 }
 
+// Marks parameter place `pk`'s twin group reached where a call writes `pk`.
+function earlyTwinWritten(
+  pk: string,
+  written: {[string]: boolean},
+  twinOf: {[string]: string},
+  out: {[string]: boolean},
+) {
+  if (written[pk] ?? false) || (feWrittenP[earlyP(pk)] ?? false) {
+    out[twinOf[pk] ?? pk] = true
+  }
+  return 0
+}
+
+// The one class of place `p`'s union, or -1 where it has none or several.
+function earlyUnionClass(p: i32): i32 {
+  const cs = feRootCls[pcFind(fePc, p)] ?? []
+  return if cs.length == 1 { cs[0] } else { -1 }
+}
+
 // Makes places `a` and `b` one class.
 function earlyJoin(a: i32, b: i32) {
   const merged: i32[] = []
@@ -342,7 +372,12 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
     while dn is FuncDecl && i < dn.fnParams.length {
       const pt = substTyDeep(nodeTyIxOf(dn.fnParams[i]), ekNames[k], ekTys[k])
       const pk = i32ToStr(k) + "|" + i32ToStr(i)
-      if earlyParamPlace(dn.fnParams[i], pt, pk, pty) {
+      if earlyParamPlace(dn.fnParams[i], pt, pk, pty)
+        || (feSetlessPk[pk] ?? false) {
+        if feSetlessPk[pk] ?? false {
+          feSetlessInst[pk] = true
+          feSetlessInstK[pk] = k
+        }
         pkK[pk] = k
         pkI[pk] = i
       }
@@ -360,18 +395,22 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
   }
   // A call through an id reaches a member's instance at the call's signature, so every instance of
   // one declaration at one signature (`tyEq`, each parameter's solved type) holds each parameter
-  // as one class.
+  // at a set as one class. Parameters naming no set are twins among themselves, for reach only.
   const sigPk: {[string]: string[]} = Map()
   // Each place's signature-twin group, named by its first place.
   const twinOf: {[string]: string} = Map()
-  for pk, _pt in pty {
+  for pk, _k in pkK {
     const kk = pkK[pk] ?? -1
-    const dk = i32ToStr(ekDecl[kk]) + "|" + i32ToStr(pkI[pk] ?? -1)
+    const setless = feSetlessPk[pk] ?? false
+    const dk = (if setless { "S" } else { "" })
+      + i32ToStr(ekDecl[kk])
+      + "|"
+      + i32ToStr(pkI[pk] ?? -1)
     const seen = sigPk[dk] ?? []
     let joined = false
     for o in seen {
       if !joined && earlySameSig(kk, pkK[o] ?? -1) {
-        earlyJoin(earlyP(o), earlyP(pk))
+        if !setless { earlyJoin(earlyP(o), earlyP(pk)) }
         twinOf[pk] = o
         joined = true
       }
@@ -430,9 +469,17 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
     feFrameDecl = -1
     cj = cj + 2
   }
-  // A set-less parameter no listed call writes may be written where the decision cannot see.
+  // A place is reached where a call writes it or a signature twin of it (`earlySameSig`): an
+  // instance no call reaches takes its twin's reach, never its class's.
+  const twinWritten: {[string]: boolean} = Map()
   for pk, _on in feSetlessPk {
-    if !(written[pk] ?? false) && !(feWrittenP[earlyP(pk)] ?? false) {
+    earlyTwinWritten(pk, written, twinOf, twinWritten)
+  }
+  for pk, _pt in pty { earlyTwinWritten(pk, written, twinOf, twinWritten) }
+  // A set-less parameter no listed call writes, nor a twin's, may be written where the decision
+  // cannot see.
+  for pk, _on in feSetlessPk {
+    if !(twinWritten[twinOf[pk] ?? pk] ?? false) {
       feWhy.push("fnrep early external unreached")
       earlyExtAt(earlyP(pk), "unreached")
     }
@@ -446,22 +493,6 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
         feWhy.push("fnrep early external closed-value")
         earlyExtAt(earlyP(pk), "closed-value")
       }
-    }
-  }
-  // A place made external makes its whole class external, locals included.
-  const extRoot: {[i32]: boolean} = Map()
-  for e, _on in feExt {
-    extRoot[pcFind(fePc, e)] = true
-    if !feExtWhyRoot.has(pcFind(fePc, e)) {
-      feExtWhyRoot[pcFind(fePc, e)] = feExtWhy[e] ?? ""
-    }
-  }
-  // A place is reached where a call writes it or a signature twin of it (`earlySameSig`): an
-  // instance no call reaches takes its twin's reach, never its class's.
-  const twinWritten: {[string]: boolean} = Map()
-  for pk, _pt in pty {
-    if (written[pk] ?? false) || (feWrittenP[earlyP(pk)] ?? false) {
-      twinWritten[twinOf[pk] ?? pk] = true
     }
   }
   for pk, pt in pty {
@@ -484,17 +515,26 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
       clsExtWhy(c, "slot-unwritten")
     }
   }
-  // A declared function or lambda moved into a set-less place is a member only where its class's
-  // union names it; else the class is external.
+  // A declared function or lambda moved into a set-less place is a member of its union's one
+  // class, whatever that class's signature: a union is one storage, so its members are one id
+  // numbering. Where the union has no class or several, its classes are external.
   for e in feNoSetIn {
-    const r = pcFind(fePc, e.p)
-    let has = false
-    for c in feRootCls[r] ?? [] {
-      if i32ListHas(clsMembers(c), e.m) { has = true }
+    const c = earlyUnionClass(e.p)
+    if c >= 0 && !i32ListHas(clsMembers(c), e.m) {
+      clsMembers(c).push(e.m)
+      if declCaptures(e.m) { feClsCaps[c] = true }
     }
-    if !has {
+    if c < 0 {
       feWhy.push("fnrep early external setless-member")
       earlyExtAt(e.p, "setless-member")
+    }
+  }
+  // A place made external makes its whole class external, locals included.
+  const extRoot: {[i32]: boolean} = Map()
+  for e, _on in feExt {
+    extRoot[pcFind(fePc, e)] = true
+    if !feExtWhyRoot.has(pcFind(fePc, e)) {
+      feExtWhyRoot[pcFind(fePc, e)] = feExtWhy[e] ?? ""
     }
   }
   // A called class takes its decided rep only where every call through it dispatches over arms
@@ -503,12 +543,6 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
   for ca in feCallsAt {
     for cc in feRootCls[pcFind(fePc, ca.place)] ?? [] {
       const cov = earlyArmsCover(ca.call, ca.k, clsMembers(cc))
-      // A class of one member the call reaches is called by name, so it needs no arm.
-      if cov == 1
-        && clsMembers(cc).length == 1
-        && earlyReachesMember(ca.call, ca.k, clsMembers(cc)[0]) {
-        continue
-      }
       if cov != 0 { feClsUnarmed[cc] = true }
       if cov == 2 && !i32ListHas(feClsOutside, cc) { feClsOutside.push(cc) }
     }
@@ -529,6 +563,11 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
       fnrepRepOf(feClsMembers[ci].length, feClsCaps[ci], feClsExt[ci]),
     )
     ci = ci + 1
+  }
+  // A parameter at an arrow naming no set is of its root's class where the root has one.
+  for pk, _on in feSetlessPk {
+    const c = earlyUnionClass(earlyP(pk))
+    if c >= 0 { feClassOfPk[pk] = c }
   }
   for rk, c in feResultClass { feResultRep[rk] = clsRep(c) }
   for sp, c in feSlotClass { feSlotRep[sp] = clsRep(c) }
@@ -638,11 +677,71 @@ export function fnrepEarlyResultRep(k: i32): string {
 // The rep decided for parameter `i` of instance `k`; "" where the decision holds none.
 // A called class reads as closure until its dispatch arms are built from it (FNREP R4-6 step 3).
 export function fnrepEarlyParamRep(k: i32, i: i32): string {
-  const c = fnrepEarlyClassOf(k, i)
+  return earlyPkRep(i32ToStr(k) + "|" + i32ToStr(i))
+}
+
+// The rep of parameter place `pk`'s class: closure where a call through it is unarmed.
+function earlyPkRep(pk: string): string {
+  const c = feClassOfPk[pk] ?? -1
   if c >= 0 && (feClsCalled[c] ?? false) && (feClsUnarmed[c] ?? false) {
     return "closure"
   }
-  return feRep[i32ToStr(k) + "|" + i32ToStr(i)] ?? ""
+  return feRep[pk] ?? ""
+}
+
+// Whether set-less parameter `i` of instance `k` is stored as its class's member id: its class is
+// decided "tag" or "direct", and every place of its union is such a parameter of an instance or is
+// stored as an id at its checked type, so no move between them converts a closure to an id.
+export function fnrepEarlyParamStoresId(k: i32, i: i32): boolean {
+  const pk = i32ToStr(k) + "|" + i32ToStr(i)
+  if k < 0 || !(feSetlessPk[pk] ?? false) || !earlyRepIsId(earlyPkRep(pk)) {
+    return false
+  }
+  const r = pcFind(fePc, earlyP(pk))
+  if !feRootIdNow.has(r) {
+    let ok = true
+    for name, p in feNameP {
+      if ok && pcFind(fePc, p) == r && !earlyPlaceIdNow(name) { ok = false }
+    }
+    for p, t in feSlotTy {
+      if ok && pcFind(fePc, p) == r && !fnrepTyIsId(nonNullTy(t)) { ok = false }
+    }
+    feRootIdNow[r] = ok
+  }
+  return feRootIdNow[r] ?? false
+}
+
+// Takes set-less parameter `i` of instance `k`, which the store cannot write as an id, out of its
+// union's id storage, so no other place of the union stores an id it would convert from.
+export function fnrepEarlyParamDecline(k: i32, i: i32) {
+  const pk = i32ToStr(k) + "|" + i32ToStr(i)
+  if feSetlessPk[pk] ?? false { feRootIdNow[pcFind(fePc, earlyP(pk))] = false }
+  return 0
+}
+
+// Takes every set-less parameter of declaration `d`'s instances out of its union's id storage.
+export function fnrepEarlyDeclDecline(d: i32) {
+  for pk, _on in feSetlessInst {
+    const k = feSetlessInstK[pk] ?? -1
+    if k >= 0 && k < ekDecl.length && ekDecl[k] == d {
+      feRootIdNow[pcFind(fePc, earlyP(pk))] = false
+    }
+  }
+  return 0
+}
+
+function earlyRepIsId(rep: string): boolean {
+  return rep == "tag" || rep == "direct"
+}
+
+// Whether named place `name` stores an id once the set-less instance parameters move: it is one
+// whose class is decided id, or its checked type's set is stored as ids.
+function earlyPlaceIdNow(name: string): boolean {
+  if feSetlessPk[name] ?? false {
+    return (feSetlessInst[name] ?? false) && earlyRepIsId(earlyPkRep(name))
+  }
+  const t = feTodayTy[name] ?? -1
+  return t >= 0 && fnrepTyIsId(nonNullTy(t))
 }
 
 // Makes places `a` and `b` one class, their slots of one name merged (`pcJoin`).
@@ -718,33 +817,47 @@ function earlyEnclosedPlaces(d: i32, k: i32): string[] {
   return feDeclPk[d] ?? []
 }
 
-// How call `c` in frame `k` covers class members `members`: 0 where the check built an arm for
-// each member of the set its callee holds at `k` and that set is within the class, 1 where an arm
-// is missing (or no set is known), 2 where the set names a member outside the class.
+// How call `c` in frame `k` covers class members `members`: 0 where it is by name (its member is
+// one it reaches and no arm names another; an elaboration key carries one set, so a value at a
+// one-member set is that member) or the check built an arm for each member of its callee's set at
+// `k`; 1 where an arm is missing or no set is known, 2 where that set names a member outside the class.
 function earlyArmsCover(c: i32, k: i32, members: i32[]): i32 {
   const cn = if c >= 0 && c < P.nodes.length { nodeAt(c) } else { null }
   if !(cn is Call) { return 1 }
   const ct = elabTplTyOf(parenPeelIx(cn.callFn))
   const s = fnTagSetOfTy(if k >= 0 { elabSubstOpen(ct, k) } else { ct })
-  if s < 0 { return 1 }
-  const armed: i32[] = []
-  // The arms the check built at the call's own set serve a narrower set's members ("Per key, not
-  // per set"); the arm move replaces both reads with the per-call record.
-  for arms in [fnTagArmsAt(c, s), fnTagCallArms(c)] {
-    for a in arms {
-      const d = fnTagArmMemberOf(a)
-      if d >= 0 { armed.push(elabSrcDecl(d)) }
-    }
-  }
-  const want = fnTagMembers(s)
-  if want.length == 0 || members.length == 0 { return 1 }
-  for m in want {
-    if !i32ListHas(armed, elabSrcDecl(m)) { return 1 }
-  }
+  if members.length == 0 { return 1 }
+  const want = if s >= 0 { fnTagMembers(s) } else { members }
+  if want.length == 0 { return 1 }
   const cls: i32[] = []
   for cm in members { cls.push(elabSrcDecl(cm)) }
   for m in want {
     if !i32ListHas(cls, elabSrcDecl(m)) { return 2 }
+  }
+  const armed: i32[] = []
+  // The arms the check built at the call's own set serve a narrower set's members ("Per key, not
+  // per set"); the arm move replaces both reads with the per-call record.
+  if s >= 0 {
+    for arms in [fnTagArmsAt(c, s), fnTagCallArms(c)] {
+      for a in arms {
+        const d = fnTagArmMemberOf(a)
+        if d >= 0 { armed.push(elabSrcDecl(d)) }
+      }
+    }
+  }
+  // The one member the call can hold: the class's, else its set's.
+  const setOne = if s >= 0 && want.length == 1 { want[0] } else { -1 }
+  const one = if members.length == 1 { members[0] } else { setOne }
+  if one >= 0 && earlyReachesMember(c, k, one) {
+    let other = false
+    for a in armed {
+      if a != elabSrcDecl(one) { other = true }
+    }
+    if !other { return 0 }
+  }
+  if s < 0 { return 1 }
+  for m in want {
+    if !i32ListHas(armed, elabSrcDecl(m)) { return 1 }
   }
   return 0
 }
@@ -772,6 +885,26 @@ function earlyHoldsFn(x: i32, k: i32): boolean {
   return false
 }
 
+// Whether value `v` is a join: an `if` or `match` value, or a coalesce.
+function earlyIsJoin(v: i32): boolean {
+  const vn = nodeAt(v)
+  return nodeIsValueJoin(v) || (vn is BinExpr && vn.binOp == "??")
+}
+
+// The values join `v` takes: an `if` or `match` value's arms, a coalesce's operands but a null
+// literal, whose value is no function.
+function earlyJoinArms(v: i32): i32[] {
+  const vn = nodeAt(v)
+  const out: i32[] = []
+  if vn is BinExpr {
+    out.push(vn.binLeft)
+    if !(nodeAt(parenPeelIx(vn.binRight)) is NullLit) { out.push(vn.binRight) }
+    return out
+  }
+  for a in valueJoinArmValues(v) { out.push(a) }
+  return out
+}
+
 // The places value `v` in frame `k` is: a call's reached results where each holds functions, a
 // join's arms', a function-holding parameter or local's, or a slot's; none for any other value.
 function earlyValuePlaces(v0: i32, k: i32): i32[] {
@@ -779,8 +912,8 @@ function earlyValuePlaces(v0: i32, k: i32): i32[] {
   const v = if v0 >= 0 { parenPeelIx(v0) } else { -1 }
   const vn = if v >= 0 && v < P.nodes.length { nodeAt(v) } else { null }
   if vn == null || vn is FuncDecl { return out }
-  if nodeIsValueJoin(v) {
-    for arm in valueJoinArmValues(v) {
+  if earlyIsJoin(v) {
+    for arm in earlyJoinArms(v) {
       for p in earlyValuePlaces(arm, k) {
         if !i32ListHas(out, p) { out.push(p) }
       }
@@ -831,6 +964,8 @@ function earlyParamsAt(k: i32): i32[] {
 // The place of local `d` in frame `k`, noted as one of `d`'s places.
 function earlyLocal(k: i32, d: i32): string {
   const pk = "L" + i32ToStr(k) + "|" + i32ToStr(d)
+  const t = nodeTyIxOf(d)
+  feTodayTy[pk] = if k >= 0 && t >= 0 { substTyDeep(t, ekNames[k], ekTys[k]) } else { t }
   const ps = feDeclPk[d] ?? []
   if !strListHas(ps, pk) { ps.push(pk) }
   feDeclPk[d] = ps
@@ -895,7 +1030,12 @@ function earlyFrame(
     if xn is LetDecl && xn.letInit >= 0 && earlyHoldsFn(x, k) {
       earlyMove(earlyP(earlyLocal(k, x)), xn.letInit, params, k)
     }
-    // An identity or null test reads a value where it is: two places compared hold one storage.
+    // A type test reads a value where it is, at any storage: a use, not a move, unless captured.
+    if xn is IsExpr {
+      const o = parenPeelIx(xn.isObj)
+      feMoved[o] = !(nodeAt(o) is Ident && earlyCaptured(identDeclOf(o)))
+    }
+    // An identity compare reads both operands at one storage: each moves into the other's places.
     if xn is BinExpr
       && (xn.binOp == "=="
         || xn.binOp == "!="
@@ -903,16 +1043,17 @@ function earlyFrame(
         || xn.binOp == "!==") {
       const l = parenPeelIx(xn.binLeft)
       const r = parenPeelIx(xn.binRight)
-      const lps = earlyPlacesOf(l, params, k)
-      const rps = earlyPlacesOf(r, params, k)
-      if lps.length > 0 && (rps.length > 0 || nodeAt(r) is NullLit) {
-        feMoved[l] = true
+      if earlyPlacesOf(l, params, k).length > 0 { feMoved[l] = true }
+      if earlyPlacesOf(r, params, k).length > 0 { feMoved[r] = true }
+      if !(nodeAt(r) is NullLit) {
+        for lp in earlyPlacesOf(l, params, k) {
+          earlyMove(earlyP(lp), r, params, k)
+        }
       }
-      if rps.length > 0 && (lps.length > 0 || nodeAt(l) is NullLit) {
-        feMoved[r] = true
-      }
-      for lp in lps {
-        for rp in rps { earlyJoin(earlyP(lp), earlyP(rp)) }
+      if !(nodeAt(l) is NullLit) {
+        for rp in earlyPlacesOf(r, params, k) {
+          earlyMove(earlyP(rp), l, params, k)
+        }
       }
     }
     // A write to a parameter or local holding a function moves the value into its place.
@@ -1111,6 +1252,7 @@ function earlyNestOpen(d: i32): boolean {
 // members (`feNoSet`).
 function earlyResultPlace(key: i32, rt: i32) {
   if rt < 0 { return 0 }
+  feTodayTy["R" + i32ToStr(key)] = rt
   const u = nonNullTy(rt)
   if elabFnSetOf(u).length > 0 {
     feResult[key] = true
@@ -1134,6 +1276,7 @@ function earlyParamPlace(
   pty: {[string]: i32},
 ): boolean {
   if pt < 0 { return false }
+  feTodayTy[pk] = pt
   const u = nonNullTy(pt)
   const fnv = elabFnSetOf(u).length > 0
   if fnv {
@@ -1195,8 +1338,8 @@ function earlyMove(pk: i32, v0: i32, params: i32[], k: i32) {
     feNoSetIn.push({ p: pk, m: if named { vd } else { v } })
   }
   if vn is FuncDecl { return 0 }
-  if nodeIsValueJoin(v) {
-    for arm in valueJoinArmValues(v) { earlyMove(pk, arm, params, k) }
+  if earlyIsJoin(v) {
+    for arm in earlyJoinArms(v) { earlyMove(pk, arm, params, k) }
     return 0
   }
   // A captured local read here escapes where it is read, so its read stays unmoved.

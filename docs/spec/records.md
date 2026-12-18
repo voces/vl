@@ -973,40 +973,52 @@ print(s[0]) // refused: a Set has no index — test membership with `.has(x)`
 <a id="t7-3"></a>**T7.3** A map key or set element may be any type `==` accepts: a primitive other than `u8` (a
 storage type, [§T1.3](types.md#t1-3)), `boolean`, `string`, a record, a list, a map or a set, and `T | null`, when
 each part is itself a key type. A record with a function field is not a key, since `==` refuses
-it ([§T8.4](functions.md#t8-4)); nor are `void`, `never` and `v128`. Keys compare by the key relation: a float key
-(`f32` or `f64`) compares by SameValueZero, so every NaN is one key and `-0.0` finds `0.0`'s entry.
-Every other key compares as `==` does, and a composite key (a record, a list, a map, a set or
-`T | null`) compares component by component by the key relation. A key mutated after insertion is
-lost.
+it ([§T8.4](functions.md#t8-4)); nor are `void`, `never` and `v128`. Keys compare by the key relation: `==`, made reflexive at
+float leaves. A float leaf (`f32` or `f64`, a bare key or a component of a composite one) compares
+by SameValueZero, so every NaN is one key and `-0.0` finds `0.0`'s entry. A stored key is the key
+as first inserted: a later equal key updates the value and does not replace the stored key, so
+`keys()` shows the first-inserted spelling. That the stored key keeps its first spelling at every
+leaf is a coordinator ruling (2026-12-18, amending the coordinator's own ruling of the same day).
+Every other leaf compares as `==` does, and a composite key (a record, a list, a map, a set or
+`T | null`) compares component by component by the key relation. A key mutated after insertion is lost.
 
 ```vl
 const m = Map<f64, i32>()
-m.set(0.0, 1)
-m.set(-0.0, 2)
+m.set(-0.0, 1)
+m.set(0.0, 2)
 print(m.length) // prints 1
+for k in m.keys() { print(1.0 / k) } // prints -Infinity
 ```
 
 ```vl
-const s = Set<f64>()
-s.add(0.0 / 0.0)
-s.add(0.0 / 0.0)
-print(s.length) // prints 1
+const n = 0.0 / 0.0
+const m = Map<f64, i32>()
+m.set(n, 1)
+m.set(0.0 / 0.0, 2)
+print(m.get(n) ?? 0) // prints 2
+print(m.length) // prints 1
 ```
 
 ```vl
 const m = Map<u8, i32>() // refused: `u8` is a storage type, not a value type
 ```
 
-> Status: `string`, `boolean`, `i32`, `i64` and `f64` keys are built. Any other key type is
-> refused with "An f32-keyed Map isn't supported yet" or the same sentence for its type (ROADMAP A15,
-> item 2). A key that is a type parameter is decided at each call ([functions.md
-> §T9.1](functions.md#t9-1)).
+> Status: every key type this rule admits is built except one holding a map or a set, which is
+> refused with "A {[i32]: i32}-keyed Map isn't supported yet" or the same sentence for its type
+> (ROADMAP A15, item 2). A key type the rule does not admit is refused with "… is refused — a
+> `Map`/`Set` key must be a value type `==` compares". A key that is a type parameter is decided at
+> each call ([functions.md §T9.1](functions.md#t9-1)).
 
-> Why: A key is anything `==` compares, and keys compare by that relation, so a map has no second
-> notion of equality; a key mutated after insertion is lost rather than re-hashed, as in Java.
-> Float keys compare by SameValueZero, as a JS `Map` does: JSON numbers are `f64`, so a document's
-> id can key a map, while `===` would make a NaN key unreachable and `Object.is` would split `0`
-> from `-0`.
+> Why: the key relation is `==` with one chosen change, reflexivity at float leaves, as JS's
+> SameValueZero gives a `Map`: IEEE `==` would silently lose a NaN key after `m.set(k, v)` (a
+> set used to drop duplicates keeps growing, a memo cache never hits), and splitting `-0` from
+> `0`, as Java's `equals` does, is worse for numeric and JSON keys. A stored key is never copied
+> or rewritten, as Python's `dict` and Java's and Rust's `HashMap` keep the first-inserted key
+> (JS rewrites only a bare `-0`, for its number-key history), so one rule holds at every leaf, a
+> key aliases the caller's value for every key type, and no key type pays for the rule. The choice is one-way,
+> since an IEEE rule would change the second example's `2` then `1`; keeping the first spelling is
+> one-way too, since a canonical store would change the first example's `-Infinity` to
+> `Infinity`. A key mutated after insertion is lost rather than re-hashed, as in Java.
 
 <a id="t7-4"></a>**T7.4** `.length` is an `i32`: a list's element count, a map's entry count, and a set's
 member count. Writing an existing key or adding an existing member does not change it.

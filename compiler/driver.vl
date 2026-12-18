@@ -1,3 +1,4 @@
+import { initMovesApply } from "./check_init_order"
 import { fnrepDecidedReset, lvValuesReset } from "./fnrep_state"
 import { findingSeverity } from "./finding_sev"
 import { vrIndexReset } from "./value_reach"
@@ -458,7 +459,13 @@ import {
   strIdxTokAt,
 } from "./check_core_state"
 import { checkNotIntrinsicImportLocal } from "./check_emit_queries"
-import { esDumpText, esTextOfDecl, touchDumpText } from "./check_program"
+import {
+  ckRootsReset,
+  ckRootsSet,
+  esDumpText,
+  esTextOfDecl,
+  touchDumpText,
+} from "./check_program"
 import { checkNotIntrinsicName } from "./check_node_rules"
 import { declNameRefusal } from "./check_core_state"
 import { isAmbientTyName, tErr } from "./check_relate_core"
@@ -1424,6 +1431,7 @@ function pipelineReset(): i32 {
   monoColsReset()
   // The lazy check's mask is this program's alone; `modCompile` builds it after the merge.
   nodePruneReset()
+  ckRootsReset()
   initChecker()
   return 0
 }
@@ -1455,6 +1463,7 @@ export function compileSrc(): i32 {
   if T.diags.length > 0 { return 2 }
   // The elaboration is the last step of check; emit builds from it, never past a check error it
   // raised.
+  initMovesApply()
   elabPrepare(root)
   if T.diags.length > 0 { return 2 }
   // A single-source program's wasm ABI is its `export`-marked functions and module
@@ -1590,6 +1599,7 @@ function checkSrcOnce(): i32 {
   if P.diags.length > 0 { return 1 }
   if T.diags.length > 0 { return 2 }
   // The elaboration is the last step of check; an error it raised is check's.
+  initMovesApply()
   elabPrepare(root)
   if T.diags.length > 0 { return 2 }
   return 0
@@ -5992,21 +6002,23 @@ function modAliasRootExports() {
 // so a dependency's top-level initializers run before its dependents', as in the host. `keep`,
 // when not empty, names by module index the modules a skipping check merges (`skPlan`).
 function modMergeRoots(roots: i32[], keep: boolean[]): i32 {
-  const allStmts: i32[] = []
+  const closure: i32[] = []
+  const rest: i32[] = []
   let o3 = 0
   while o3 < modOrder.length {
     const r = nodeAt(roots[o3])
     const kept = keep.length == 0 || keep[modOrder[o3]]
     if kept && r is Program {
-      const ss = r.progStmts
-      let q = 0
-      while q < ss.length {
-        allStmts.push(ss[q])
-        q = q + 1
-      }
+      const into = if modKeyIsStd(modKeys[modOrder[o3]]) { closure } else { rest }
+      for st in r.progStmts { into.push(st) }
     }
     o3 = o3 + 1
   }
+  const allStmts: i32[] = []
+  for st in closure { allStmts.push(st) }
+  for st in rest { allStmts.push(st) }
+  // The std closure is checked as a program of its own ahead of the rest (mod-check.md, step 1).
+  ckRootsSet(closure, rest)
   return mkProgram(allStmts, -1) // synthesized merged-module root (no source token)
 }
 
@@ -6145,6 +6157,7 @@ function modCompile(emit: i32): i32 {
   if wiLiveNow && emit == 0 && keep.length == 0 { wiBankWhole(roots) }
   // The elaboration is the last step of check; emit builds from it. From here a demand is late.
   liveFreeze()
+  initMovesApply()
   elabPrepare(merged)
   if emit != 0 {
     const owed = elabErrorCount()

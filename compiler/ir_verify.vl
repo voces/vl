@@ -368,13 +368,14 @@ function nicheRefFits(k: i32, dst: i32): boolean {
 
 // A map operation's receiver: global `sym` of a map rep, or, where `sym` is -1, a variable `loc`
 // of one, read as a use.
-// The rep of a map receiver: global `sym`'s noted rep, or operand `loc`'s.
-function mapRecvRep(sym: i32, loc: Opnd): i32 {
-  return if sym >= 0 { irGlobalRepOf(vf, sym) } else { opRep(loc) }
-}
 
 function mapRecvOk(sym: i32, loc: Opnd, at: i32): boolean {
   if sym >= 0 { return repNodeAt(irGlobalRepOf(vf, sym)) is RMap }
+  return mapOperandOk(loc, at)
+}
+
+// Whether map receiver operand `loc` is a variable of a map rep; counts as a use at `at`.
+function mapOperandOk(loc: Opnd, at: i32): boolean {
   if !(loc is OVar) || loc.ov < 0 || loc.ov >= vf.irVars.length { return false }
   use(loc, at)
   return repNodeAt(opRep(loc)) is RMap
@@ -2006,10 +2007,10 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
     }
     RMapGet => {
       use(r.mtKey, at)
-      if !mapRecvOk(r.mtSym, r.mtLoc, at) {
+      if !mapOperandOk(r.mtLoc, at) {
         return fail(2, at, "a map get of a receiver that is no map")
       }
-      const m = repNodeAt(mapRecvRep(r.mtSym, r.mtLoc))
+      const m = repNodeAt(opRep(r.mtLoc))
       // `print`'s read prints a scalar value and yields nothing.
       if r.mtPrint >= 0 {
         if !(m is RMap) || !mapPrintScalar(m.rmVal) || dst >= 0 {
@@ -2072,7 +2073,7 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
     RMapEq => {
       use(r.mqKey, at)
       use(r.mqOther, at)
-      if !mapRecvOk(r.mqSym, r.mqLoc, at) {
+      if !mapOperandOk(r.mqLoc, at) {
         return fail(2, at, "a map compare of a receiver that is no map")
       }
       if dst >= 0 && dst != vfBool && dst != vfI32 {
@@ -2082,7 +2083,7 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
     }
     RMapHas => {
       use(r.mhKey, at)
-      if !mapRecvOk(r.mhSym, r.mhLoc, at) {
+      if !mapOperandOk(r.mhLoc, at) {
         return fail(2, at, "a map has of a receiver that is no map")
       }
       if dst >= 0 && dst != vfBool && dst != vfI32 {
@@ -2091,7 +2092,7 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       0
     }
     RMapClear => {
-      if !mapRecvOk(r.mcSym, r.mcLoc, at) {
+      if !mapOperandOk(r.mcLoc, at) {
         return fail(2, at, "a map clear of a receiver that is no map")
       }
       if dst >= 0 { return fail(2, at, "a map clear is a statement") }
@@ -2099,7 +2100,7 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
     }
     RMapDelete => {
       use(r.mdKey, at)
-      if !mapRecvOk(r.mdSym, r.mdLoc, at) {
+      if !mapOperandOk(r.mdLoc, at) {
         return fail(2, at, "a map delete of a receiver that is no map")
       }
       if dst >= 0 && dst != vfBool && dst != vfI32 {
@@ -2110,7 +2111,7 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
     RMapGetOr => {
       use(r.mgKey, at)
       if r.mgForm > 0 { use(r.mgDef, at) }
-      if !mapRecvOk(r.mgSym, r.mgLoc, at) {
+      if !mapOperandOk(r.mgLoc, at) {
         return fail(2, at, "a map read of a receiver that is no map")
       }
       if dst >= 0 && r.mgForm == 0 && dst != vfI32 {
@@ -2118,7 +2119,7 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       }
       // The miss arm's default is the read's value, so it is at the read's rep; a union box's
       // default is boxed into the map's value, whose box the read is (`mapBoxReadsAt`).
-      const mgRep = if r.mgSym >= 0 { irGlobalRepOf(vf, r.mgSym) } else { opRep(r.mgLoc) }
+      const mgRep = opRep(r.mgLoc)
       const dw = if r.mgForm == 5 { mapValOf(mgRep) } else { dst }
       if r.mgForm == 5 && dst >= 0 && !mapBoxReadsAt(mgRep, dst) {
         return fail(2, at, "a map read's union box yields no value of its map")
@@ -2383,6 +2384,7 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
         dst >= 0
         && !narrowed
         && !held
+        && dst != g
         && !globalReadAtTyOrStorage(r.ggSym, dst, at)
       ) {
         return fail(
@@ -2553,7 +2555,7 @@ function endsWriting(body: i32[], out: i32, at: i32) {
   if exits(last) { return 0 }
   const n = vf.irNodes[last]
   if n is SAssign && n.asDst == out { return 0 }
-  fail(5, at, "an arm leaves v" + i32ToStr(out) + " unwritten")
+  return fail(5, at, "an arm leaves v" + i32ToStr(out) + " unwritten")
 }
 
 // Walks a nested body: the temps it defines are out of scope after it.
@@ -2661,7 +2663,7 @@ function coalOptMapFieldWhy(n: SCoalBox, id: i32): string {
   const mp = n.cbMap
   if mp == null { return "an optional map field `??` holds no probe" }
   use(mp.prKey, id)
-  if !mapRecvOk(mp.prSym, n.cbL, id) {
+  if !mapOperandOk(n.cbL, id) {
     return "an optional map field `??` reads a receiver that is no map"
   }
   const o = n.cbOut
@@ -2838,7 +2840,7 @@ function coalMapGetOrWhy(n: SCoalBox, id: i32): string {
   const mp = n.cbMap
   if mp == null { return "a fused map read holds no probe" }
   use(mp.prKey, id)
-  if !mapRecvOk(mp.prSym, n.cbL, id) {
+  if !mapOperandOk(n.cbL, id) {
     return "a map read of a receiver that is no map"
   }
   if mp.prForm < 1 || mp.prForm > 9 {
@@ -2853,41 +2855,23 @@ function coalMapGetOrWhy(n: SCoalBox, id: i32): string {
     return "a map read's plain probe yields no i32"
   }
   // The mv slot's read is the map's value as itself, so its out is at that value's rep.
-  const mr = repNodeAt(
-    if mp.prSym >= 0 { irGlobalRepOf(vf, mp.prSym) } else { opRep(n.cbL) },
-  )
+  const mr = repNodeAt(opRep(n.cbL))
   if mp.prForm == 2 && (!(mr is RMap) || mr.rmVal != vf.irVars[o].vRep) {
     return "a map read's mv slot yields no value of its map"
   }
   // A boxed nullable union's read is its box.
-  if (
-    mp.prForm == 5
-    && !mapBoxReadsAt(
-      if mp.prSym >= 0 { irGlobalRepOf(vf, mp.prSym) } else { opRep(n.cbL) },
-      vf.irVars[o].vRep,
-    )
-  ) {
+  if (mp.prForm == 5 && !mapBoxReadsAt(opRep(n.cbL), vf.irVars[o].vRep)) {
     return "a map read's union box yields no value of its map"
   }
   // A ref niche's read is its non-null value.
-  if (
-    mp.prForm == 4
-    && !mapNicheReadsAt(
-      if mp.prSym >= 0 { irGlobalRepOf(vf, mp.prSym) } else { opRep(n.cbL) },
-      vf.irVars[o].vRep,
-    )
-  ) {
+  if (mp.prForm == 4 && !mapNicheReadsAt(opRep(n.cbL), vf.irVars[o].vRep)) {
     return "a map read's niche yields no value of its map"
   }
   // A scalar join's read is a union's box, a scalar box's the boxed `T | null`, of a scalar value.
   const on = repNodeAt(vf.irVars[o].vRep)
   if (
     (mp.prForm == 7 || mp.prForm == 8)
-    && (!repIsScalar(
-      mapValOf(
-        if mp.prSym >= 0 { irGlobalRepOf(vf, mp.prSym) } else { opRep(n.cbL) },
-      ),
-    )
+    && (!repIsScalar(mapValOf(opRep(n.cbL)))
       || mp.prForm == 7 && !(on is RBox)
       || mp.prForm == 8 && !(on is RNullable && on.rnDisc == 4))
   ) {
@@ -3334,7 +3318,7 @@ function stmt(id: i32, prev: i32) {
             if vr == vfI32 || vr == vfStr { er = vr }
           }
         } else {
-          er = if mapKeyRep(n.xfKeyRep) { n.xfKeyRep } else { -1 }
+          er = if mapKeyRep(n.xfKeyRep, n.xfKeyCode) { n.xfKeyRep } else { -1 }
         }
       }
       // A union-of-lists walk reads its box, each element boxed into the variable's union or
@@ -4178,6 +4162,7 @@ export function irVerify(f: IrFn): IrVerdict {
       !untyped
       && repNodeOfTy(v.vTy) != v.vRep
       && !neverCallTemp(f, i)
+      && !heldGlobalTemp(f, i)
       && !loneLitAtom(v.vTy, v.vRep)
     ) {
       fail(3, -1, "v" + i32ToStr(i) + "'s rep is not its type's")
@@ -4347,6 +4332,19 @@ function opndsHoldVar(os: Opnd[], v: i32): boolean {
 // field keeps that literal at (`repTyIsLoneStrLit`), where a binding of it holds the string.
 function loneLitAtom(ty: i32, rep: i32): boolean {
   return repNodeAt(rep) is RAtom && repTyIsLoneStrLit(ty)
+}
+
+// Whether temp `i` holds a read of a global at the rep the global is stored at, a row its type
+// does not name (a map held at another row than its type's); the rep is the global's noted one.
+function heldGlobalTemp(f: IrFn, i: i32): boolean {
+  if f.irVars[i].vKind != "temp" { return false }
+  for n in f.irNodes {
+    if n is SLet && n.lDst == i {
+      const r = n.lRhs
+      return r is RGlobalGet && irGlobalRepOf(f, r.ggSym) == f.irVars[i].vRep
+    }
+  }
+  return false
 }
 
 // Whether variable `i` of `f` is a temp whose checker type has no value, defined by a call that

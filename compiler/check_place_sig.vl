@@ -5,7 +5,8 @@ import { fnTagReadSetsOf } from "./check_elab_cap"
 // which a held function value may run. A container is a member with a place per slot, so its
 // aliases share its slots. A place is per instance (an instance key from `ikKeyIn`), never per
 // template. A move between two modules is cut: what crosses it is opaque or escapes. Built only
-// when the host asks (`$VL_PLACE_SIG`); no reader yet.
+// when a call reads the sets or the check holds a set of functions; the resolved members are
+// the class keys (`placeSigClassKeys`), and the host's `$VL_PLACE_SIG` audit counts them.
 // Design: docs/architecture/proposals/place-sig.md.
 
 import { ikMemberBinding } from "./check_member_binding"
@@ -76,6 +77,7 @@ import {
 } from "./check_bind_rows"
 import { arrowHandsSet } from "./check_arrow_facts"
 import {
+  elabFnSetTyMint,
   fnTagBindSetNote,
   fnTagBindSetReset,
   fnTagCallSetOf,
@@ -84,6 +86,7 @@ import {
   fnTagSetHolding,
   fnTagSetIds,
   fnTagSetOfTy,
+  fnTagSetsAsking,
   fnTagSiteCallsNote,
   fnTagSlotJoinNote,
   fnTagSlotReachNote,
@@ -119,6 +122,7 @@ import {
   nodeTyPinInstall,
 } from "./check_node_tys"
 import {
+  retWitnessJoin,
   setCallArgRefuse,
   setCallRefusalNote,
   setCallRefusalReset,
@@ -157,6 +161,9 @@ import {
   TyPrim,
   TyUnion,
   TyVar,
+  mkArrayTy,
+  mkNullableTy,
+  mkObjTy,
   strLitRecvTy,
   tyAt,
   tyElemOf,
@@ -173,6 +180,7 @@ import {
   pcNewPlace,
 } from "./place_class"
 import { phaseProbeArm } from "./phase_life"
+import { mkUnionTy } from "./check_union_mint"
 
 // Place key tags: a binding, a function instance's result, an expression's value.
 const PS_BIND = 1
@@ -210,6 +218,27 @@ let psVcRes: i32[] = []
 let psVcFnTy: i32[] = []
 let psVcRaw: i32[][] = []
 let psVcInst: i32[] = []
+let psVcNode: i32[] = []
+// Each function member a value call resolved: the call's index and the member's instance there.
+let psResVc: i32[] = []
+let psResMember: i32[] = []
+let psResInst: i32[] = []
+// A value call per call node and instance, the outer calls an argument's value call feeds, and
+// each (call, member, instance) resolved, with its latest row per (call, member).
+let psVcAt: {[string]: i32} = Map()
+// The direct calls keyed at their arguments' sets: call node, callee, caller instance, argument
+// places, value place, whether wired, and the instance last wired at.
+let psPendCall: i32[] = []
+let psPendDecl: i32[] = []
+let psPendInst: i32[] = []
+let psPendVals: i32[][] = []
+let psPendVal: i32[] = []
+let psPendWired: boolean[] = []
+let psPendCi: i32[] = []
+let psVcFeeds: {[i32]: i32[]} = Map()
+let psResRow: {[string]: i32} = Map()
+let psResLast: {[string]: i32} = Map()
+let psResLive: boolean[] = []
 // Each read or write of a container's slot: the container's place, the slot, and the place read
 // into or written from.
 let psAccPlace: i32[] = []
@@ -326,9 +355,20 @@ function psObj(p: i32, o: i32, oi: i32) {
   return 0
 }
 
+// The name `psSlots` files slot `k` of container `o` made in instance `oi` under.
+function psSlotName(o: i32, oi: i32, k: string): string {
+  return i32ToStr(o) + "/" + i32ToStr(oi) + "/" + k
+}
+
+// The slot `k` of the container member key `m` names, if made (-1: none, or not a container).
+function psSlotOfKey(m: i64, k: string): i32 {
+  if m == PS_OPAQUE_KEY || psKeyIsFn(m) { return -1 }
+  return psSlots[psSlotName(psKeyDecl(m), psKeyInst(m), k)] ?? -1
+}
+
 // Slot `k` of container `o` made in instance `oi`, made on first use.
 function psSlot(o: i32, oi: i32, k: string): i32 {
-  const key = i32ToStr(o) + "/" + i32ToStr(oi) + "/" + k
+  const key = psSlotName(o, oi, k)
   const got = psSlots[key] ?? -1
   if got >= 0 { return got }
   const q = pcNewPlace(PS)
@@ -924,11 +964,20 @@ function psIdent(e: i32, inst: i32): i32 {
   return p
 }
 
+// No argument types: a call keyed without its arguments' sets.
+const PS_NO_ARG_TYS: i32[] = []
+
 // The instance callee `d`, created in instance `parent`, takes at call `e` made in instance
 // `inst`: the key its row closes to, read inside `inst` or an instance enclosing it when the row
 // is relative to a frame that instance walks, under that instance's binding composed with its
 // parents' (`psChain`), or open.
-function psCalleeInst(e: i32, d: i32, inst: i32, parent: i32): i32 {
+function psCalleeInst(
+  e: i32,
+  d: i32,
+  inst: i32,
+  parent: i32,
+  argTys: i32[] = PS_NO_ARG_TYS,
+): i32 {
   if psTemplate { return PS_INST_PLAIN }
   if !psPerBinding(d) { return parent }
   for r in psRowsAt[e] ?? [] {
@@ -953,6 +1002,7 @@ function psCalleeInst(e: i32, d: i32, inst: i32, parent: i32): i32 {
           ns,
           ts,
           od,
+          argTys,
         )
         if k.length == 0 || k[0] != 63 {
           const depth = if od.length > 0 { od[0] } else { 0 }
@@ -984,17 +1034,73 @@ function psChain(i: i32, ns: string[], ts: i32[]) {
 // instance `inst` whose callee is typed `fnTy` (-1: untyped) and arguments `raw`: bound at the
 // parameter types `fnTy` closes, an argument's type where one stays open (`ikSlotArgs`), read in
 // `inst` under its binding composed with its parents' (`psInstTy`).
-function psArgInst(fnTy: i32, raw: i32[], m: i32, inst: i32, parent: i32): i32 {
+function psArgInst(c: i32, m: i32, parent: i32): i32 {
   if psTemplate { return PS_INST_PLAIN }
   if !psPerBinding(m) { return parent }
-  const own = ikSlotArgs(fnTy, raw)
+  const fnTy = psVcFnTy[c]
+  const inst = psVcInst[c]
+  const own = ikSlotArgs(fnTy, psVcRaw[c])
   if ikClosedOutsideSets(own) { return psArgKey(m, own, -1, parent) }
   if inst <= PS_INST_CUT { return psOpenInst(m, parent) }
-  const args: i32[] = []
-  for t in raw { args.push(psInstTy(t, inst)) }
-  const at = ikSlotArgs(psInstTy(fnTy, inst), args)
+  const at = ikSlotArgs(psInstTy(fnTy, inst), psArgTys(c))
   if !ikClosedOutsideSets(at) { return psOpenInst(m, parent) }
   return psArgKey(m, at, psInstDepth[inst] ?? 0, parent)
+}
+
+// Value call `c`'s argument types in its instance. An argument that is another value call there,
+// typed open, is the join of its resolved members' results at their instances (T9.14); it stays
+// open while any member is open or opaque.
+function psArgTys(c: i32): i32[] {
+  const inst = psVcInst[c]
+  const out: i32[] = []
+  const cn = if psVcNode[c] >= 0 { nodeAt(psVcNode[c]) } else { null }
+  let i = 0
+  while i < psVcRaw[c].length {
+    let t = psInstTy(psVcRaw[c][i], inst)
+    const inner = if cn is Call && i < cn.callArgs.length { psArgCall(cn.callArgs[i], inst) } else { -1 }
+    if inner >= 0 && !ikClosedOutsideSets([t]) { t = psVcResultTy(inner, t) }
+    out.push(t)
+    i = i + 1
+  }
+  return out
+}
+
+// The value call in instance `inst` that argument `a` is, directly or through an unannotated
+// `const` it initializes; -1 for none.
+function psArgCall(a: i32, inst: i32): i32 {
+  let e = parenPeelIx(a)
+  if e < 0 || e >= P.nodes.length { return -1 }
+  const n = nodeAt(e)
+  if n is Ident {
+    const d = identDeclOf(e)
+    const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+    if dn is LetDecl
+      && dn.letKw == "const"
+      && dn.letType < 0
+      && dn.letInit >= 0 {
+      e = parenPeelIx(dn.letInit)
+    }
+  }
+  return psVcAt[i32ToStr(e) + "/" + i32ToStr(inst)] ?? -1
+}
+
+// The join of value call `c`'s live members' results at their instances, or `open` where a member
+// is open, opaque or untyped, or none is resolved.
+function psVcResultTy(c: i32, open: i32): i32 {
+  let acc = -1
+  let i = 0
+  while i < psResVc.length {
+    if psResVc[i] == c && psResLive[i] {
+      const m = psResMember[i]
+      const mi = psResInst[i]
+      if m < 0 || mi == PS_INST_CUT || psIsOpen(mi) { return open }
+      const r = psFnRet(m)
+      if r < 0 { return open }
+      acc = retWitnessJoin(acc, false, psInstTy(r, mi), false)
+    }
+    i = i + 1
+  }
+  return if acc < 0 { open } else { acc }
 }
 
 // Member `m`'s instance at closed argument types `args`, read in an instance `depth` deep (-1:
@@ -1118,9 +1224,9 @@ function psCall(e: i32, cn: Call, inst: i32, cur: i32): i32 {
   psCallInst.push(inst)
   if !psIsOpen(inst) { psCallClosed[e] = true }
   const raw: i32[] = []
-  for a in cn.callArgs { raw.push(nodeTyIxOf(parenPeelIx(a))) }
-  const fnTy = nonNullTy(nodeTyIxOf(parenPeelIx(cn.callFn)))
-  return psValueCall(p, args, psPlace(PS_VAL, e, inst), inst, fnTy, raw)
+  for a in cn.callArgs { raw.push(psExprTy(a)) }
+  const fnTy = nonNullTy(psExprTy(cn.callFn))
+  return psValueCall(p, args, psPlace(PS_VAL, e, inst), inst, fnTy, raw, e)
 }
 
 // Records a call through the value at `p` with argument places `args`, returning into `res`; its
@@ -1132,8 +1238,23 @@ function psValueCall(
   inst: i32,
   fnTy: i32,
   raw: i32[],
+  node: i32,
 ): i32 {
   if p < 0 { return res }
+  const c = psVcNode.length
+  const cn = if node >= 0 { nodeAt(node) } else { null }
+  if cn is Call {
+    for a in cn.callArgs {
+      const inner = psArgCall(a, inst)
+      if inner >= 0 {
+        const fs = psVcFeeds[inner] ?? []
+        fs.push(c)
+        psVcFeeds[inner] = fs
+      }
+    }
+    psVcAt[i32ToStr(node) + "/" + i32ToStr(inst)] = c
+  }
+  psVcNode.push(node)
   psVcCallee.push(p)
   psVcArgs.push(args)
   psVcFnTy.push(fnTy)
@@ -1169,34 +1290,240 @@ function psOpaqueVal(e: i32, inst: i32, why: string): i32 {
 }
 
 // A call of declaration `d`: each argument moves to its parameter in the instance the call takes
-// (a rest argument arrives packed as one list). A callee in another module, or an open instance,
-// is not walked: what it is handed and what it returns are opaque.
+// (a rest argument arrives packed as one list), keyed with its arguments' sets in instance `inst`
+// (`psDirectArgTys`). A callee in another module is not walked: what it is handed and what it
+// returns are opaque. A call its arguments' sets do not yet close waits for a later closure.
 function psDirectCall(e: i32, cn: Call, d: i32, inst: i32, cur: i32): i32 {
   const f = nodeAt(d)
   psDirect = psDirect + 1
   const cut = ufcsModOfNode(d) != ufcsModOfNode(e)
-  const ci = if cut { PS_INST_OPEN } else { psCalleeInst(e, d, inst, psParentInst(inst, d)) }
-  if psIsOpen(ci) && !cut { psOpenCalls = psOpenCalls + 1 }
+  const rcv = psRecv(cn.callFn)
+  const args: i32[] = []
+  if rcv >= 0 { args.push(rcv) }
+  for a in cn.callArgs { args.push(a) }
+  if !(f is FuncDecl) {
+    if !cut && psIsOpen(psCalleeInst(e, d, inst, psParentInst(inst, d))) {
+      psOpenCalls = psOpenCalls + 1
+    }
+    return psOpaqueVal(e, inst, "callee-not-fn")
+  }
+  const vs: i32[] = []
+  for a in args { vs.push(psVal(a, inst, cur)) }
+  const ci = if cut { PS_INST_OPEN } else { psCalleeInst(e, d, inst, psParentInst(inst, d), psDirectArgTys(cn, f, vs, inst)) }
+  psReached[d] = true
+  if cut { return psDirectWire(e, d, ci, cut, vs, inst, -1) }
+  const pv = if psInert(e) { -1 } else { psPlace(PS_VAL, e, inst) }
+  const wired = !psIsOpen(ci)
+  psPendCall.push(e)
+  psPendDecl.push(d)
+  psPendInst.push(inst)
+  psPendVals.push(vs)
+  psPendVal.push(pv)
+  psPendWired.push(wired)
+  psPendCi.push(ci)
+  if wired { psDirectWire(e, d, ci, cut, vs, inst, pv) }
+  return pv
+}
+
+// Direct call `e` of `d` in instance `inst` wired at callee instance `ci`: each argument place of
+// `vs` moves to its parameter, or escapes where `ci` is open and not routed; the call's value is
+// `pv` where the call waited (-1: none yet).
+function psDirectWire(
+  e: i32,
+  d: i32,
+  ci: i32,
+  cut: boolean,
+  vs: i32[],
+  inst: i32,
+  pv: i32,
+): i32 {
+  const f = nodeAt(d)
   const cutWhy = if cut { "boundary" } else { "open-instance" }
   const routed = psOpenFlow && psIsOpen(ci) && !cut
-  const args: i32[] = []
-  if psRecv(cn.callFn) >= 0 { args.push(psRecv(cn.callFn)) }
-  for a in cn.callArgs { args.push(a) }
-  if !(f is FuncDecl) { return psOpaqueVal(e, inst, "callee-not-fn") }
   let i = 0
-  while i < args.length {
-    const v = psVal(args[i], inst, cur)
-    if psIsOpen(ci) && !routed { psEscapeAt(v, cutWhy) }
-    else if i < f.fnParams.length { psMoveTo(PS_BIND, f.fnParams[i], ci, v) }
+  while i < vs.length {
+    if psIsOpen(ci) && !routed {
+      psEscapeAt(vs[i], cutWhy)
+    } else if f is FuncDecl && i < f.fnParams.length {
+      psMoveTo(PS_BIND, f.fnParams[i], ci, vs[i])
+    }
     i = i + 1
   }
-  psReached[d] = true
   // A call this module cannot close runs the open walk.
   if psIsOpen(ci) && !cut { psEnqueue(d, ci) }
-  if psIsOpen(ci) && !routed { return psOpaqueVal(e, inst, cutWhy) }
+  if psIsOpen(ci) && !routed {
+    if pv < 0 { return psOpaqueVal(e, inst, cutWhy) }
+    psOpaqueAt(pv, cutWhy)
+    return pv
+  }
   if !routed { psEnqueue(d, ci) }
-  return if psInert(e) { -1 } else { psPlace(PS_RES, d, ci) }
+  const res = if psInert(e) { -1 } else { psPlace(PS_RES, d, ci) }
+  if pv < 0 { return res }
+  psMove(pv, res)
+  return pv
 }
+
+// Keys each direct call at its arguments' sets as the last closure gives them, and wires it at
+// that key unless it is wired there already; one still open waits, or with `giveUp` is wired
+// open, which is final. The count wired.
+function psPendRetry(giveUp: boolean): i32 {
+  let n = 0
+  let i = 0
+  while i < psPendCall.length {
+    const cn = nodeAt(psPendCall[i])
+    const was = psPendWired[i]
+    const d = psPendDecl[i]
+    const f = nodeAt(d)
+    if cn is Call
+      && f is FuncDecl
+      && !(was && (psIsOpen(psPendCi[i]) || !psHasHole(f))) {
+      const e = psPendCall[i]
+      const inst = psPendInst[i]
+      const vs = psPendVals[i]
+      const ci = psCalleeInst(
+        e,
+        d,
+        inst,
+        psParentInst(inst, d),
+        psDirectArgTys(cn, f, vs, inst),
+      )
+      const moved = if was { ci != psPendCi[i] } else { !psIsOpen(ci) || giveUp }
+      if moved {
+        if psIsOpen(ci) { psOpenCalls = psOpenCalls + 1 }
+        psPendWired[i] = true
+        psPendCi[i] = ci
+        psDirectWire(e, d, ci, false, vs, inst, psPendVal[i])
+        n = n + 1
+      }
+    }
+    i = i + 1
+  }
+  return n
+}
+
+// Direct call `cn` to `f`: its argument types in instance `inst`, in parameter order with its
+// receiver first, read only at `f`'s un-annotated parameters (-1 elsewhere, none if it has none),
+// each function leaf carrying the members its argument place `vs` holds at that leaf's slot. The
+// sets it mints are only asked about (`fnTagSetsAsking`): a key decides nothing about them.
+function psDirectArgTys(cn: Call, f: FuncDecl, vs: i32[], inst: i32): i32[] {
+  if !psHasHole(f) { return PS_NO_ARG_TYS }
+  const args: i32[] = []
+  const rcv = psRecv(cn.callFn)
+  if rcv >= 0 { args.push(rcv) }
+  for a in cn.callArgs { args.push(a) }
+  const out: i32[] = []
+  fnTagSetsAsking(true)
+  let v = 0
+  while v < args.length {
+    const p = if v < f.fnParams.length { nodeAt(f.fnParams[v]) } else { null }
+    if p is Param && p.parType < 0 && v < vs.length {
+      out.push(psLeafTy(psInstTy(psExprTy(args[v]), inst), vs[v], []))
+    } else {
+      out.push(-1)
+    }
+    v = v + 1
+  }
+  fnTagSetsAsking(false)
+  return out
+}
+
+// Whether `f` has an un-annotated parameter, the only kind a call's argument types key.
+function psHasHole(f: FuncDecl): boolean {
+  for x in f.fnParams {
+    const p = nodeAt(x)
+    if p is Param && p.parType < 0 { return true }
+  }
+  return false
+}
+
+// Type `t` of the value at place `p`, each function leaf with a type variable carrying the members
+// `p` holds at its slot path `path` (`psPathMembers`), never a set it carried; -1: one stays open.
+function psLeafTy(t: i32, p: i32, path: string[]): i32 {
+  if t < 0 || t >= T.tys.length { return -1 }
+  if !tyHasTyVar(t) { return t }
+  const ty = tyAt(t)
+  match ty {
+    TyFunc => {
+      const ms: i32[] = []
+      if !psPathMembers(p, path, 0, ms) || ms.length == 0 { return -1 }
+      return elabFnSetTyMint(t, ms)
+    }
+    TyNullable => {
+      const i = psLeafTy(ty.nInner, p, path)
+      return if i < 0 { -1 } else { mkNullableTy(i) }
+    }
+    TyArray => {
+      const el = psLeafTy(tyElemOf(ty), p, psPathPlus(path, "[]"))
+      return if el < 0 { -1 } else { mkArrayTy(el) }
+    }
+    TyObj => {
+      const fts: i32[] = []
+      let j = 0
+      while j < ty.objFieldNames.length && j < ty.objFieldTypes.length {
+        const ft = psLeafTy(
+          ty.objFieldTypes[j],
+          p,
+          psPathPlus(path, "f:" + ty.objFieldNames[j]),
+        )
+        if ft < 0 { return -1 }
+        fts.push(ft)
+        j = j + 1
+      }
+      return mkObjTy(ty.objFieldNames.slice(0), fts)
+    }
+    TyUnion => {
+      const us: i32[] = []
+      for m in ty.uMembers {
+        const u = psLeafTy(m, p, path)
+        if u < 0 { return -1 }
+        us.push(u)
+      }
+      return mkUnionTy(us)
+    }
+    TyPrim | TyErr | TyMap | TyVar | TyLit | TyNeg => {
+      return -1
+    }
+  }
+}
+
+function psPathPlus(path: string[], k: string): string[] {
+  const out = path.slice(0)
+  out.push(k)
+  return out
+}
+
+// The function members the value at place `p` holds at slot path `path` from step `at`, ascending
+// into `out`, through each container `p` holds; false where an opaque supplier reaches it.
+function psPathMembers(p: i32, path: string[], at: i32, out: i32[]): boolean {
+  if p < 0 { return false }
+  for k in psSet[p] ?? [] {
+    if k == PS_OPAQUE_KEY { return false }
+    if at == path.length {
+      if psKeyIsFn(k) { psInsertAsc(out, psKeyDecl(k)) }
+    } else if !psKeyIsFn(k) {
+      const q = psSlotOfKey(k, path[at])
+      if q >= 0 && !psPathMembers(q, path, at + 1, out) { return false }
+    }
+  }
+  return true
+}
+
+function psInsertAsc(xs: i32[], x: i32) {
+  let i = 0
+  while i < xs.length && xs[i] < x { i = i + 1 }
+  if i < xs.length && xs[i] == x { return 0 }
+  xs.push(x)
+  let j = xs.length - 1
+  while j > i {
+    xs[j] = xs[j - 1]
+    j = j - 1
+  }
+  xs[i] = x
+  return 0
+}
+
+// The checked type of expression `a`, through parentheses.
+function psExprTy(a: i32): i32 { return nodeTyIxOf(parenPeelIx(a)) }
 
 // A built-in call, read from its declared signature: an argument whose parameter is the receiver's
 // element moves into its elements, a result that is the element, or a list of it, reads them, and
@@ -1238,6 +1565,7 @@ function psBuiltinCall(e: i32, cn: Call, inst: i32, cur: i32): i32 {
       inst,
       -1,
       [if elTy >= 0 { elTy } else { rty }],
+      -1,
     )
     psMove(psSlot(e, inst, "[]"), if prop == "map" { cb } else { el })
     return out
@@ -1351,12 +1679,18 @@ function psInert(e: i32): boolean {
   return t >= 0 && !psCarries(t)
 }
 
+// Function `d`'s declared result type, or -1 where `d` is not typed as a function.
+function psFnRet(d: i32): i32 {
+  const t = nodeTyIxOf(d)
+  if t < 0 || t >= T.tys.length { return -1 }
+  const ft = tyAt(t)
+  return if ft is TyFunc { ft.fnRet } else { -1 }
+}
+
 // Whether function `d`'s result type holds no function and no open part (`psCarries`).
 function psResInert(d: i32): boolean {
-  const t = nodeTyIxOf(d)
-  if t < 0 || t >= T.tys.length { return false }
-  const ft = tyAt(t)
-  return ft is TyFunc && ft.fnRet >= 0 && !psCarries(ft.fnRet)
+  const r = psFnRet(d)
+  return r >= 0 && !psCarries(r)
 }
 
 // Builds the classes over every program root, then closes each class's member set; `openFlow` is
@@ -1380,6 +1714,16 @@ function psBuild(openFlow: boolean = false) {
   psVcFnTy = []
   psVcRaw = []
   psVcInst = []
+  psVcNode = []
+  psVcAt = Map()
+  psVcFeeds = Map()
+  psPendCall = []
+  psPendDecl = []
+  psPendInst = []
+  psPendVals = []
+  psPendVal = []
+  psPendWired = []
+  psPendCi = []
   psAccPlace = []
   psAccName = []
   psAccAt = []
@@ -1480,8 +1824,10 @@ function psBuild(openFlow: boolean = false) {
       u = u + 1
     }
     psClose()
-    // A deferred function no call closed and nothing else walked runs its open walk.
-    if w >= psWorkFn.length {
+    // Each call is keyed again at its arguments' sets; with nothing new wired or queued, a
+    // deferred function no call closed runs open, and only then are the waiting calls wired open.
+    let wired = psPendRetry(false)
+    if w >= psWorkFn.length && wired == 0 {
       let j = 0
       while j < psDeferred.length {
         const d = psDeferred[j]
@@ -1489,7 +1835,8 @@ function psBuild(openFlow: boolean = false) {
         j = j + 1
       }
     }
-    more = w < psWorkFn.length
+    if w >= psWorkFn.length && wired == 0 { wired = psPendRetry(true) }
+    more = w < psWorkFn.length || wired > 0
   }
   return 0
 }
@@ -1528,6 +1875,12 @@ let psWorkKey: i64[] = []
 // each container reaches its place; a call no function reaches returns an opaque value. The result
 // does not depend on the order of the moves.
 function psClose() {
+  psResVc = []
+  psResMember = []
+  psResInst = []
+  psResLive = []
+  psResRow = Map()
+  psResLast = Map()
   psSet = Map()
   psSetHas = Map()
   psWhy = Map()
@@ -1732,6 +2085,15 @@ let psXmAcc: i32[] = []
 let psXmSlot: i32[] = []
 let psXmObj: i32[] = []
 
+// The calls value call `c`'s result feeds are typed by its members: resolve them again.
+function psResFeed(c: i32) {
+  for d in psVcFeeds[c] ?? [] {
+    for k2 in psSet[psVcCallee[d]] ?? [] {
+      if psKeyIsFn(k2) { psResolve(d, k2, []) }
+    }
+  }
+}
+
 // Call `c` reached by key `k`: a walked function takes the arguments into its parameters and
 // returns into the call's value; an opaque or open one returns an opaque value and is handed the
 // arguments as an unknown callee is. A container is no callee.
@@ -1744,10 +2106,39 @@ function psResolve(c: i32, k: i64, ws: string[]) {
   // its parent, the instance walking its enclosing frame, is read from its member key.
   let mi = psKeyInst(k)
   if k != PS_OPAQUE_KEY && psIsOpen(mi) {
-    mi = psArgInst(psVcFnTy[c], psVcRaw[c], m, psVcInst[c], psParentInst(mi, m))
+    mi = psArgInst(c, m, psParentInst(mi, m))
   }
+  const sk = i32ToStr(c) + ":" + i32ToStr(m) + ":" + i32ToStr(mi)
+  // One row per (call, member, key): a member re-resolved at another instance retires the earlier
+  // row, and one resolved back at an instance it had revives that instance's row.
+  const lk = i32ToStr(c) + ":" + i32ToStr(m) + ":" + i32ToStr(psKeyInst(k))
+  if k != PS_OPAQUE_KEY && psResRow[sk] != null {
+    const r = psResRow[sk] ?? -1
+    const last = psResLast[lk] ?? -1
+    if r >= 0 && r != last {
+      if last >= 0 { psResLive[last] = false }
+      psResLive[r] = true
+      psResLast[lk] = r
+      psResFeed(c)
+    }
+    return 0
+  }
+  psResRow[sk] = -1
   if k != PS_OPAQUE_KEY && f is FuncDecl && mi != PS_INST_CUT {
     psEnqueue(m, mi)
+  }
+  // An opaque supplier is a member no key closes: its row is open, so the class is refused.
+  if k == PS_OPAQUE_KEY || f is FuncDecl {
+    psResVc.push(c)
+    psResMember.push(if k == PS_OPAQUE_KEY { -1 } else { m })
+    psResInst.push(if k == PS_OPAQUE_KEY { PS_INST_CUT } else { mi })
+    psResLive.push(true)
+    if k != PS_OPAQUE_KEY {
+      if (psResLast[lk] ?? -1) >= 0 { psResLive[psResLast[lk] ?? 0] = false }
+      psResLast[lk] = psResVc.length - 1
+      psResRow[sk] = psResVc.length - 1
+    }
+    psResFeed(c)
   }
   if (
     k == PS_OPAQUE_KEY
@@ -1975,6 +2366,104 @@ export function setPlaceSig(v: i32): i32 {
   return 0
 }
 
+// One function member a call through a value resolved, at the instance the walk closes it to:
+// the call; the caller's composed binding and whether it stays open; the call's argument types
+// read there and whether they close; the member and its binding, or open (member -1: an opaque
+// supplier). A built-in's callback has none.
+type PlaceSigKey = {
+  pkNode: i32,
+  pkCallerNames: string[],
+  pkCallerTys: i32[],
+  pkCallerOpen: boolean,
+  pkArgs: i32[],
+  pkSigClosed: boolean,
+  pkMember: i32,
+  pkMemberNames: string[],
+  pkMemberTys: i32[],
+  pkMemberOpen: boolean,
+}
+
+let psKeys: PlaceSigKey[] = []
+
+// The class keys the last check's set-call build resolved (bundle-at-creation step 2), one per
+// call, caller instance and member instance; a caller or member instance left open is marked so.
+function placeSigClassKeys(): PlaceSigKey[] { return psKeys }
+
+// Drops the class keys, at each compile's start.
+export function placeSigClassKeysReset() {
+  psKeys = []
+  return 0
+}
+
+// Takes this build's resolved members as the class keys.
+function psKeysTake() {
+  psKeys = []
+  const seen: {[string]: boolean} = Map()
+  let i = 0
+  while i < psResVc.length {
+    const c = psResVc[i]
+    const e = psVcNode[c]
+    const inst = psVcInst[c]
+    const m = psResMember[i]
+    const mi = psResInst[i]
+    const sk = i32ToStr(c) + ":" + i32ToStr(m) + ":" + i32ToStr(mi)
+    if e >= 0 && psResLive[i] && !(seen[sk] ?? false) {
+      seen[sk] = true
+      const cn: string[] = []
+      const ct: i32[] = []
+      psChain(inst, cn, ct)
+      const at = ikSlotArgs(psInstTy(psVcFnTy[c], inst), psArgTys(c))
+      const mOpen = mi == PS_INST_CUT || psIsOpen(mi)
+      const mn: string[] = []
+      const mt: i32[] = []
+      if !mOpen { psChain(mi, mn, mt) }
+      psKeys.push(
+        {
+          pkNode: e,
+          pkCallerNames: cn,
+          pkCallerTys: ct,
+          pkCallerOpen: inst == PS_INST_CUT || psIsOpen(inst),
+          pkArgs: at,
+          pkSigClosed: ikClosedOutsideSets(at),
+          pkMember: m,
+          pkMemberNames: mn,
+          pkMemberTys: mt,
+          pkMemberOpen: mOpen,
+        },
+      )
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+// The class keys counted by what leaves a key open: an opaque supplier, its caller's instance, its
+// signature there, or its member's instance.
+function psKeysSummary(): string {
+  let keyed = 0
+  let caller = 0
+  let sig = 0
+  let member = 0
+  let opaque = 0
+  for k in placeSigClassKeys() {
+    if k.pkMember < 0 { opaque = opaque + 1 }
+    else if k.pkCallerOpen { caller = caller + 1 }
+    else if !k.pkSigClosed { sig = sig + 1 }
+    else if k.pkMemberOpen { member = member + 1 }
+    else { keyed = keyed + 1 }
+  }
+  return "class-keys keyed="
+    + i32ToStr(keyed)
+    + " caller-open="
+    + i32ToStr(caller)
+    + " sig-open="
+    + i32ToStr(sig)
+    + " member-open="
+    + i32ToStr(member)
+    + " opaque="
+    + i32ToStr(opaque)
+}
+
 // Before the set decision: builds the sets, then notes a set-call row at each call through a set
 // that hands an argument a set, one per named member `setOf` gives there over every instance,
 // its holes and type parameters bound at the argument nodes' types, which keep a set's identity.
@@ -1998,15 +2487,20 @@ export function placeSigSetCallRows() {
       }
     }
   }
-  // The sets are built only when some call reads them.
-  if calls.length == 0 { return 0 }
+  // The sets are built when some call reads them or the check holds a set at all, whose members'
+  // instances the class keys name (`placeSigClassKeys`).
+  if calls.length == 0 && fnTagSetIds().length == 0 {
+    psKeys = []
+    return 0
+  }
   psTemplate = false
   psBuild()
+  psKeysTake()
   for c in calls {
     const cn = nodeAt(c)
     if cn is Call {
       const args: i32[] = []
-      for a in cn.callArgs { args.push(nodeTyIxOf(parenPeelIx(a))) }
+      for a in cn.callArgs { args.push(psExprTy(a)) }
       for m in psCallMembers(c) {
         const f = nodeAt(m)
         const names: string[] = []
@@ -2243,9 +2737,7 @@ function psArgMisfits() {
         && !psValWritten(cn.callFn, psCallPlace[i], reads)
         && !psOneSignature(ds) {
         const pts: i32[] = []
-        for a in cn.callArgs {
-          pts.push(psInstTy(nodeTyIxOf(parenPeelIx(a)), psCallInst[i]))
-        }
+        for a in cn.callArgs { pts.push(psInstTy(psExprTy(a), psCallInst[i])) }
         setCallArgRefuse(ds, cn.callArgs, pts)
       }
     }
@@ -2635,8 +3127,7 @@ export function placeSigDecisionReach(): {[i32]: i32[]} {
     const at = psAccNode[a]
     const st = if at >= 0 && at < P.nodes.length { fnTagSetOfTy(nonNullTy(nodeTyIxOf(at))) } else { -1 }
     for k in if st >= 0 { psSet[psAccPlace[a]] ?? [] } else { [] } {
-      const sq = if k != PS_OPAQUE_KEY && !psKeyIsFn(k) { psSlots[i32ToStr(psKeyDecl(k)) + "/" + i32ToStr(psKeyInst(k)) + "/" + psAccName[a]]
-        ?? -1 } else { -1 }
+      const sq = psSlotOfKey(k, psAccName[a])
       if sq >= 0 {
         const l = accSets[sq] ?? []
         l.push(st)
@@ -2673,8 +3164,7 @@ export function placeSigDecisionReach(): {[i32]: i32[]} {
   while b < psAccPlace.length {
     const qs: i32[] = []
     for k in psSet[psAccPlace[b]] ?? [] {
-      const sq = if k != PS_OPAQUE_KEY && !psKeyIsFn(k) { psSlots[i32ToStr(psKeyDecl(k)) + "/" + i32ToStr(psKeyInst(k)) + "/" + psAccName[b]]
-        ?? -1 } else { -1 }
+      const sq = psSlotOfKey(k, psAccName[b])
       if sq >= 0 && !psHasI(qs, sq) { qs.push(sq) }
     }
     for sq in qs {
@@ -2821,7 +3311,7 @@ export function placeSigDecisionCallSets(): {[i32]: i32[]} {
     if !(cn is Call)
       || cn.callFn < 0
       || fnTagCallSetOf(c) >= 0
-      || psCalleeNotSiteCall(nonNullTy(nodeTyIxOf(parenPeelIx(cn.callFn)))) {
+      || psCalleeNotSiteCall(nonNullTy(psExprTy(cn.callFn))) {
       continue
     }
     const ps = psCallPlaces(c)
@@ -3224,6 +3714,7 @@ function placeSigBuild(): i32 {
       + " walks="
       + i32ToStr(psWalks),
   )
+  psRows.push(psKeysSummary())
   let why = "opaque-why"
   for w in psSortedStrs(whyCount.keys()) {
     why = why + " " + w + "=" + i32ToStr(whyCount[w] ?? 0)

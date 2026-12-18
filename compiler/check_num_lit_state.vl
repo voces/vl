@@ -15,7 +15,9 @@ import {
   FieldInit,
   FuncDecl,
   Ident,
+  IfStmt,
   LetDecl,
+  MatchExpr,
   Member,
   Node,
   NullLit,
@@ -26,6 +28,7 @@ import {
   Paren,
   StrLit,
   Unary,
+  addNode,
   arenaSetNode,
   declHasExportKw,
   i32ToStr,
@@ -37,6 +40,7 @@ import {
   mkTypeRef,
   mkUnary,
   nodeAt,
+  nodeToks,
   setAnnTs,
   tailPushBlockTail,
   tailPushIfArms,
@@ -95,6 +99,7 @@ import {
   LBI_UP,
   LBI_WIDE_ANY,
   LBI_WIDE_I64,
+  binShiftOp,
   cexCountBelow,
   cexFitsAt,
   cexKeepLeaf,
@@ -106,6 +111,7 @@ import {
   cexShapeNotTree,
   cexShown,
   cexWidePushOperands,
+  dstIntWidth,
   exprNegatedArg,
   intLitIsNegated,
   intLitLexemeOf,
@@ -130,6 +136,8 @@ import {
   numLitPrimTy,
   numLitText,
   numLitValuesFit,
+  radixCtxWidth,
+  radixFloatMember,
 } from "./check_num_lits"
 import { pinRefDrop, pinRefuse } from "./check_pin_refusals"
 import { parenPeelIx } from "./check_places"
@@ -138,7 +146,7 @@ import { identDepthOf, identIntrShadowed } from "./check_scopes"
 import { symEnabled, symOccTy } from "./check_state"
 import { demangleName, isIdentCharAt } from "./check_suggest"
 import { symDeclScope, symPendNode, symUse, symUseDecl } from "./check_sym_occ"
-import { nullableInnerOrNone, primNameOf } from "./tyquery"
+import { flattenVariantsInto, nonNullTy, primNameOf } from "./tyquery"
 import {
   TY_F32,
   TY_F64,
@@ -147,6 +155,7 @@ import {
   TY_NULL,
   TyArray,
   TyFunc,
+  TyNullable,
   TyUnion,
   TyVar,
   tyAt,
@@ -166,6 +175,7 @@ import {
   cexDiv,
   cexFitsSigned,
   cexIsAtF32,
+  cexIsAtRadixValue,
   cexLexeme,
   cexMul,
   cexNeg,
@@ -173,8 +183,10 @@ import {
   cexNotConst,
   cexOfLexeme,
   cexOk,
+  cexPatFits,
   cexPatternHex,
   cexRadixLeaf,
+  cexRadixValueBits,
   cexRem,
   cexShift,
   cexShrUCarrier,
@@ -1410,14 +1422,8 @@ function numLitFnParams(f: FuncDecl): string {
       if ft is TyFunc {
         if i < ft.fnParamTypes.length { pt = ft.fnParamTypes[i] }
       }
-      if pn.parOpt == 1 {
-        out = out + "?"
-        if pt >= 0 && nullableInnerOrNone(pt) >= 0 {
-          pt = nullableInnerOrNone(pt)
-        }
-      }
       if pn.parType >= 0 && pt >= 0 { out = out + ": " + tyToStr(pt) }
-      if pn.parDefault >= 0 && pn.parOpt != 1 { out = out + " = …" }
+      if pn.parDefault >= 0 { out = out + " = …" }
     }
     i = i + 1
   }
@@ -1678,8 +1684,8 @@ export function lbiInlineLit(ix: i32, lit: i32, pos: i32, name: string): i32 {
 }
 
 // The tree an un-annotated `const` declaration `decl` holds when the fold left it whole to its
-// use's width (`cexKeepWhole`), its leaves are literals, and one is a radix pattern or the tree is
-// a non-finite float one that holds at f32 (`cexKeptF32Tree`, D19657), so a read can be that tree;
+// use's width (`cexKeepWhole`), its leaves are literals, and it is an integer tree or a non-finite
+// float one that holds at f32 (`cexKeptF32Tree`, D19657), so a read can be that tree;
 // else -1. A finite float tree folds to one literal, which adopts its use's width itself.
 export function lbiKeptTreeOf(ix: i32, decl: i32): i32 {
   const t = lbiKeptTreeDecl(decl)
@@ -1711,21 +1717,142 @@ function lbiKeptTreeDecl(decl: i32): i32 {
   }
   const t = parenPeelIx(d.letInit)
   if t < 0 || cexNotTree.length == 0 || !(cexNotTree[t] ?? false) { return -1 }
-  if !lbiLitTree(t) || !(lbiTreeHasRadix(t) || cexKeptF32Tree(t)) { return -1 }
+  if !lbiLitTree(t) || !(litTreeOps(t) >= 0 || cexKeptF32Tree(t)) { return -1 }
   return t
 }
 
-// Whether the literal tree `ix` holds a radix literal.
-function lbiTreeHasRadix(ix: i32): boolean {
+// Whether the literal tree `ix` read as a value is a radix tree (T2.3): a radix leaf stands
+// outside every shift's count. A join reads its tails and a literal `const` its value.
+export function cexRadixTree(ix: i32): boolean {
+  return (cexRadixFlags(ix, 0) & 1) != 0
+}
+
+// The leaves of `cexRadixTree`: 1 a radix leaf, 4 a decimal `i32` does not hold, a negation folded
+// into it; a shift's count is no leaf.
+function cexRadixFlags(ix: i32, depth: i32): i32 {
+  if ix < 0 || ix >= P.nodes.length || depth > CEX_DEPTH { return 0 }
+  const e = nodeAt(ix)
+  if e is NumLit { return cexLexFlags(e.numText, false) }
+  if e is Paren { return cexRadixFlags(e.parInner, depth + 1) }
+  if e is Unary {
+    const a = nodeAt(parenPeelIx(e.unArg))
+    if e.unOp == "-" && a is NumLit { return cexLexFlags(a.numText, true) }
+    return cexRadixFlags(e.unArg, depth + 1)
+  }
+  if e is BinExpr {
+    const l = cexRadixFlags(e.binLeft, depth + 1)
+    if binShiftOp(e.binOp) { return l }
+    return l | cexRadixFlags(e.binRight, depth + 1)
+  }
+  if e is Ident { return cexNameFlags(ix, e.identName, depth) }
+  const tails: i32[] = []
+  tailValueLeaves(ix, tails)
+  let f = 0
+  for t in tails {
+    if t != ix { f = f | cexRadixFlags(t, depth + 1) }
+  }
+  return f
+}
+
+// `cexRadixFlags` of one literal lexeme, `neg` when a minus is folded into it.
+function cexLexFlags(lex: string, neg: boolean): i32 {
+  const b = numLexRadixBits(lex)
+  if b >= 0 { return 1 }
+  return if cexWideDecLex(lex, neg) { 4 } else { 0 }
+}
+
+// `cexRadixFlags` of a read of the literal `const` `name`: its value's (T2.4), else its tree's.
+function cexNameFlags(ix: i32, name: string, depth: i32): i32 {
+  const v = cexEvalAt(ix, depth + 1)
+  if !cexOk(v) || v.cxFloat {
+    return cexRadixFlags(cexNameLit(ix, name), depth + 1)
+  }
+  if v.cxPat { return 1 }
+  return if cexFitsSigned(v, 32) { 0 } else { 4 }
+}
+
+// Whether `ix` is an operator, not a lone literal, over a radix leaf (T2.3).
+export function radixOpTree(ix: i32): boolean {
+  const top = nodeAt(parenPeelIx(ix))
+  return (top is BinExpr || top is Unary) && cexRadixTree(ix)
+}
+
+// Whether `ix` is a tree of literals holding a radix one, which an `f64` reads at 64 bits.
+export function radixLitTreeAt(ix: i32): boolean {
+  return litTreeOps(ix) >= 1 && cexRadixTree(ix)
+}
+
+// Whether radix tree `ix`, an operator over a radix leaf, computes at 64 bits at `dstTy`, a context
+// that reads a 32-bit pattern as the value its digits spell, beside an `i64` member (T2.3); its
+// value then selects the member. A lone leaf is read by its pin.
+export function radixTreeAtI64(ix: i32, dstTy: i32): boolean {
+  if radixCtxWidth(dstTy) != 64 || !radixOpTree(ix) { return false }
+  const members: i32[] = []
+  flattenVariantsInto(nonNullTy(dstTy), members)
+  for m in members {
+    if primNameOf(m) == "i64" { return true }
+  }
+  return false
+}
+
+// Whether the literal tree at `ix` holds a radix literal anywhere, a shift count's included.
+function litTreeHasRadix(ix: i32): boolean {
   if ix < 0 || ix >= P.nodes.length { return false }
   const e = nodeAt(ix)
   if e is NumLit { return numLexRadixBits(e.numText) >= 0 }
-  if e is Paren { return lbiTreeHasRadix(e.parInner) }
-  if e is Unary { return lbiTreeHasRadix(e.unArg) }
+  if e is Paren { return litTreeHasRadix(e.parInner) }
+  if e is Unary { return litTreeHasRadix(e.unArg) }
   if e is BinExpr {
-    return lbiTreeHasRadix(e.binLeft) || lbiTreeHasRadix(e.binRight)
+    return litTreeHasRadix(e.binLeft) || litTreeHasRadix(e.binRight)
   }
-  return lbiNotLitTree()
+  const tails: i32[] = []
+  tailValueLeaves(ix, tails)
+  for t in tails {
+    if t != ix && litTreeHasRadix(t) { return true }
+  }
+  return false
+}
+
+// Whether the literal tree `ix` computes at 64 bits where it converts to an `f64` unchecked: a
+// radix tree, or a tree over a decimal that `i32` does not hold and that contains any radix
+// literal, its shift count included, whose value no fold reads (D16390).
+export function radixSpelledI64Tree(ix: i32): boolean {
+  return cexRadixTree(ix)
+    || (cexRadixFlags(ix, 0) & 4) != 0 && litTreeHasRadix(ix)
+}
+
+// The type the literal tree at `ix` computes at when delivered into `dstTy`: `i64` at a 64-bit
+// integer destination, at an `f64` over a radix leaf, or where `radixTreeAtI64` reads it; else -1,
+// the tree keeping the width its literals imply.
+export function litTreeWideTy(ix: i32, dstTy: i32): i32 {
+  if dstTy < 0 || ix < 0 { return -1 }
+  // A bare literal is not a tree, and is the common operand: reject it before reading its digits.
+  const top = nodeAt(parenPeelIx(ix))
+  if !(top is BinExpr || top is Unary) { return -1 }
+  // At an `f64` a radix pattern is the number it spells, so an integer tree over one computes at
+  // 64 bits, with integer division, before it converts (D16390).
+  if (primNameOf(nonNullTy(dstTy)) == "f64" || radixFloatMember(dstTy) == TY_F64)
+    && radixSpelledI64Tree(ix) {
+    return if litTreeOps(ix) >= 1 { TY_I64 } else { -1 }
+  }
+  if dstTy != TY_I64 && !litTreeDstMayWiden(dstTy) { return -1 }
+  // A negation chain (`k == 0` under a `-`) is a tree too: `-(-2147483648)` at an i64
+  // destination is 2^31, as the single negation there is the literal's full value. A chain over
+  // one decimal that fits i32 never wraps, so it keeps i32 and widens after; one over a join
+  // takes the width, as the join alone does (D16671).
+  const k = litTreeOps(ix)
+  if k < 0 { return -1 }
+  const lex = if k == 0 { intLitLexemeOf(ix) } else { "" }
+  if lex != "" && numLexRadixBits(lex) < 0 && numLexFitsI32(lex) { return -1 }
+  if dstIntWidth(dstTy, 3) == 64 || radixTreeAtI64(ix, dstTy) { return TY_I64 }
+  return -1
+}
+
+// Whether a destination other than a bare `i64` could still be 64 bits wide (nullable or union).
+function litTreeDstMayWiden(dstTy: i32): boolean {
+  if dstTy < 0 { return false }
+  const d = tyAt(dstTy)
+  return d is TyNullable || d is TyUnion
 }
 
 // Whether `ix` is an operator tree over numeric literals alone.
@@ -1785,6 +1912,181 @@ function lbiCopyNode(t: i32, pos: i32): i32 {
 
 // Every other node is no literal tree, which `lbiKeptTreeOf` refused before any copy.
 function lbiNoCopy(): i32 { return -1 }
+
+// Rewrites the literal tree at `ix` over exactly one value join into that join with the tree
+// copied into each tail, so each path is a constant tree folded and admitted as written alone
+// (E9.1); the join's condition is not copied. The tree's operators and the join's old slot are
+// left as `null`s, so no later walk reads them twice. `memo` is the pass's `jtdJoinOf` answers.
+export function joinTreeDistribute(ix: i32, memo: {[i32]: i32}): boolean {
+  const j = jtdJoinOf(ix, memo)
+  if j < 0 { return false }
+  const leaves: i32[] = []
+  tailValueLeaves(j, leaves)
+  if leaves.length == 0 { return false }
+  // Every path reads as the whole tree does only where no tail adds a float or radix literal
+  // another lacks (types.md T2.3, T3.6).
+  const kind = jtdKind(leaves[0])
+  if kind < 0 { return false }
+  for l in leaves {
+    if !jtdLeafOk(l, memo) || jtdKind(l) != kind { return false }
+  }
+  const orphans: {[i32]: boolean} = Map()
+  jtdMarkInner(ix, orphans)
+  for l in leaves {
+    // The tail's own record moves to a fresh slot, which the copy reads in the join's place.
+    const moved = addNode(nodeAt(l))
+    if moved > 0 && moved < nodeToks.length && l < nodeToks.length {
+      nodeToks[moved] = nodeToks[l]
+    }
+    arenaSetNode(l, nodeAt(jtdCopy(ix, j, moved)))
+    memo.delete(l)
+    joinTreeDistribute(l, memo)
+  }
+  const pos = nodeAt(ix).pos
+  arenaSetNode(ix, nodeAt(j))
+  memo.delete(ix)
+  orphans[j] = true
+  for k in orphans.keys() {
+    const gone: Node = { nullKw: "null", pos: pos }
+    arenaSetNode(k, gone)
+    memo.delete(k)
+  }
+  return true
+}
+
+// Sets the operators under `ix`, down to its joins, in `marks`.
+function jtdMarkInner(ix: i32, marks: {[i32]: boolean}) {
+  const e = nodeAt(ix)
+  const kids: i32[] = []
+  if e is Paren { kids.push(e.parInner) }
+  if e is Unary { kids.push(e.unArg) }
+  if e is BinExpr {
+    kids.push(e.binLeft)
+    kids.push(e.binRight)
+  }
+  for k in kids {
+    const c = nodeAt(k)
+    if c is BinExpr || c is Unary || c is Paren {
+      marks[k] = true
+      jtdMarkInner(k, marks)
+    }
+  }
+  return 0
+}
+
+// The one value join under `ix`, a tree of literals, parentheses, `-`, `~` and arithmetic
+// operators over value joins: -1 where `ix` is no such tree, -2 where it has no join and -3
+// where it has several. Each operator's answer is kept in `memo`, so a pass over every
+// operator of a chain walks it once.
+function jtdJoinOf(ix: i32, memo: {[i32]: i32}): i32 {
+  if ix < 0 || ix >= P.nodes.length { return -1 }
+  const kept = memo[ix] ?? -4
+  if kept != -4 { return kept }
+  const e = nodeAt(ix)
+  if e is NumLit { return -2 }
+  if e is IfStmt && e.ifElse >= 0 || e is MatchExpr { return ix }
+  if e is Paren { return jtdKeep(ix, jtdJoinOf(e.parInner, memo), memo) }
+  if e is Unary {
+    const ok = e.unOp == "-" || e.unOp == "~"
+    return jtdKeep(ix, if ok { jtdJoinOf(e.unArg, memo) } else { -1 }, memo)
+  }
+  if e is BinExpr {
+    if e.binCompound.length > 0 || !lbiArithOp(e.binOp) {
+      return jtdKeep(ix, -1, memo)
+    }
+    const a = jtdJoinOf(e.binLeft, memo)
+    if a == -1 { return jtdKeep(ix, -1, memo) }
+    return jtdKeep(ix, jtdJoinBoth(a, jtdJoinOf(e.binRight, memo)), memo)
+  }
+  return jtdNotShape()
+}
+
+// Keeps `r` as the operator `ix`'s answer and returns it.
+function jtdKeep(ix: i32, r: i32, memo: {[i32]: i32}): i32 {
+  memo[ix] = r
+  return r
+}
+
+// Every other node, a name, a call or an `if` with no `else` among them, ends no such tree.
+function jtdNotShape(): i32 { return -1 }
+
+// The `jtdJoinOf` answer of an operator whose operands answer `a` and `b`.
+function jtdJoinBoth(a: i32, b: i32): i32 {
+  if a == -1 || b == -1 { return -1 }
+  if a == -2 { return b }
+  if b == -2 { return a }
+  return -3
+}
+
+// The literals under `ix`: 1 for a float one, 2 for a radix one, or'd; -1 under any other node.
+function jtdKind(ix: i32): i32 {
+  if ix < 0 || ix >= P.nodes.length { return -1 }
+  const e = nodeAt(ix)
+  if e is NumLit {
+    if numLexIsFloat(e.numText) { return 1 }
+    if numLexRadixBits(e.numText) >= 0 { return 2 }
+    return 0
+  }
+  if e is Paren { return jtdKind(e.parInner) }
+  if e is Unary { return jtdKind(e.unArg) }
+  if e is BinExpr {
+    const l = jtdKind(e.binLeft)
+    const r = jtdKind(e.binRight)
+    if l < 0 || r < 0 { return -1 }
+    return l | r
+  }
+  if e is IfStmt || e is MatchExpr {
+    const leaves: i32[] = []
+    tailValueLeaves(ix, leaves)
+    let k = 0
+    for t in leaves {
+      const tk = jtdKind(t)
+      if tk < 0 { return -1 }
+      k = k | tk
+    }
+    return k
+  }
+  return jtdNoKind()
+}
+
+// Every other node, a name among them, whose spelling the tree does not show, has no kind.
+function jtdNoKind(): i32 { return -1 }
+
+// Whether the tail `l` is a literal tree, or a tree over one join whose tails are.
+function jtdLeafOk(l: i32, memo: {[i32]: i32}): boolean {
+  if lbiLitTree(l) { return true }
+  const j = jtdJoinOf(l, memo)
+  if j < 0 || j == l { return false }
+  const leaves: i32[] = []
+  tailValueLeaves(j, leaves)
+  if leaves.length == 0 { return false }
+  for k in leaves {
+    if !jtdLeafOk(k, memo) { return false }
+  }
+  return true
+}
+
+// A fresh copy of the tree `t` with the node `from` read as `to`.
+function jtdCopy(t: i32, from: i32, to: i32): i32 {
+  if t == from { return to }
+  const e = nodeAt(t)
+  let out = -1
+  if e is NumLit {
+    out = mkNum(e.numText, e.pos)
+  } else if e is Paren {
+    out = mkParen(jtdCopy(e.parInner, from, to), e.pos)
+  } else if e is Unary {
+    out = mkUnary(e.unOp, jtdCopy(e.unArg, from, to), e.pos)
+  } else if e is BinExpr {
+    const l = jtdCopy(e.binLeft, from, to)
+    const r = jtdCopy(e.binRight, from, to)
+    out = mkBinary(e.binOp, l, r, e.pos)
+  }
+  if out > 0 && out < nodeToks.length && t < nodeToks.length {
+    nodeToks[out] = nodeToks[t]
+  }
+  return out
+}
 
 // A fresh node holding the literal `lit` (negations kept), with every node-indexed table the check
 // fills grown to cover it.
@@ -1847,7 +2149,8 @@ function cexEvalBin(e: BinExpr, ix: i32, depth: i32): Cex {
   // the typed check computes; the fold's 32-bit pattern reading would wrap it (T2.3).
   if (
     l.cxPat != r.cxPat
-    && cexWideDecAt(if l.cxPat { e.binRight } else { e.binLeft }, depth)
+    && (cexRadixFlags(if l.cxPat { e.binRight } else { e.binLeft }, depth) & 4)
+      != 0
   ) {
     return cexNotConst()
   }
@@ -1860,6 +2163,14 @@ function cexEvalBin(e: BinExpr, ix: i32, depth: i32): Cex {
   if op == "&" || op == "|" || op == "^" { return cexBitwise(l, r, op) }
   if op == ">>>" && (shruCarrier32[ix] ?? false) {
     return cexShrUCarrier(l, r, 32)
+  }
+  // Read as a value, `>>>` acts at its left operand's width: 64 bits for a radix left (T2.3), and
+  // a decimal left's type at the use otherwise (E6.1, E9.1), `i32` there where it holds the value.
+  if op == ">>>" && cexIsAtRadixValue() {
+    const wide = cexRadixTree(e.binLeft)
+      || cexRadixValueBits() == 64
+      || !cexFitsSigned(l, 32)
+    return cexShrUCarrier(l, r, if wide { 64 } else { 32 })
   }
   return cexShift(l, r, op)
 }
@@ -1890,32 +2201,6 @@ export function shruCarrier32At(ix: i32): boolean {
   return shruCarrier32[ix] ?? false
 }
 
-// Whether the literal tree at `ix` holds a decimal outside `i32`, a negation folded into it.
-function cexWideDecAt(ix: i32, depth: i32): boolean {
-  if ix < 0 || ix >= P.nodes.length || depth > CEX_DEPTH { return false }
-  const e = nodeAt(ix)
-  if e is NumLit { return cexWideDecLex(e.numText, false) }
-  if e is Paren { return cexWideDecAt(e.parInner, depth + 1) }
-  if e is Unary {
-    const a = nodeAt(parenPeelIx(e.unArg))
-    if e.unOp == "-" && a is NumLit { return cexWideDecLex(a.numText, true) }
-    return cexWideDecAt(e.unArg, depth + 1)
-  }
-  if e is BinExpr {
-    return cexWideDecAt(e.binLeft, depth + 1)
-      || cexWideDecAt(e.binRight, depth + 1)
-  }
-  // A literal `const`'s read is its value written in place (T2.4), so its value decides.
-  if e is Ident {
-    const v = cexEvalAt(ix, depth + 1)
-    return cexOk(v) && !v.cxPat && !v.cxFloat && !cexFitsSigned(v, 32)
-  }
-  return cexNoWideLeaf()
-}
-
-// Every other node is no literal-tree node, so it spells no decimal.
-function cexNoWideLeaf(): boolean { return false }
-
 // A decimal integer lexeme outside `i32`; under a minus, `2147483648` is `i32`'s least (T2.1).
 function cexWideDecLex(lex: string, neg: boolean): boolean {
   if numLexRadixBits(lex) >= 0 || numLexIsFloat(lex) || numLexFitsI32(lex) {
@@ -1926,14 +2211,35 @@ function cexWideDecLex(lex: string, neg: boolean): boolean {
 
 // A read of an un-annotated literal `const` is its literal's value.
 function cexEvalName(ix: i32, name: string, depth: i32): Cex {
-  let lit = -1
-  if cexModScan {
-    lit = lbiModLit[name] ?? -1
-  } else {
-    lit = lbiConstLitAt(ix, name)
-  }
+  const lit = cexNameLit(ix, name)
   if lit < 0 { return cexNotConst() }
   return cexEvalAt(lit, depth + 1)
+}
+
+// The value at an `i32` use of the constant integer tree at `ix` (E9.1), else null: a decimal
+// value `i32` holds, or a radix pattern of at most 32 bits read as the `i32` with those bits (T2.3).
+export function cexConstI32At(ix: i32): i32 | null {
+  if cexTreeShape(ix, 0) != 1 { return null }
+  const v = cexEvalAt(ix, 0)
+  if !cexOk(v) || v.cxFloat { return null }
+  if !(if v.cxPat { cexPatFits(v, 32) } else { cexFitsSigned(v, 32) }) {
+    return null
+  }
+  // `parseI32` keeps the low 32 bits, so a pattern's magnitude reads as its two's complement.
+  const m = parseI32(cexDecText(v))
+  return if v.cxNeg { 0 - m } else { m }
+}
+
+// The source spelling of the range bound or step at `ix`, the tree a fold rewrote included.
+export function cexWrittenText(ix: i32): string {
+  const f = cexFoldedFrom(ix)
+  return if f != "" { f } else { cexTreeText(ix, 0) }
+}
+
+// The literal tree the read `ix` of the literal `const` `name` stands for, else -1 (E9.1).
+function cexNameLit(ix: i32, name: string): i32 {
+  if cexModScan { return lbiModLit[name] ?? -1 }
+  return lbiConstLitAt(ix, name)
 }
 
 // Whether the node at `ix` has a constant tree's shape, reading no digits: 1 it has, 0 it has not,
@@ -1957,7 +2263,8 @@ export function cexTreeShape(ix: i32, depth: i32): i32 {
     if cexNotTree.length > 0 && (cexNotTree[ix] ?? false) { return 0 }
     let r = cexTreeShape(e.binLeft, depth + 1)
     if r == 1 { r = cexTreeShape(e.binRight, depth + 1) }
-    if r == 0 { cexNotTree[ix] = true }
+    // Under `lbiKeepName` a name reads as no constant, so that answer is not memoized.
+    if r == 0 && lbiKeepName == 0 { cexNotTree[ix] = true }
     return r
   }
   return cexShapeNotTree()
@@ -2488,6 +2795,14 @@ function cexShiftIn(ix: i32, best: CexShift | null): CexShift | null {
   return out
 }
 
+// Whether a constant shift in the tree at `ix` counts negative or past width `w`, a shift its
+// own check refuses (E6.2).
+export function cexShiftPast(ix: i32, w: i32): boolean {
+  const sh = cexShiftIn(ix, null)
+  return sh != null
+    && (sh.neg || !numLexFitsI32(sh.lex) || !cexCountBelow(sh.lex, w))
+}
+
 // A width a count of `lex` reaches: one past it when it fits an i32, else past every width.
 function cexLexWidthOf(lex: string): i32 {
   if !numLexFitsI32(lex) { return 2147483647 }
@@ -2517,7 +2832,7 @@ export function cexF32LexOf(ix: i32): string { return cexF32Lex[ix] ?? "" }
 
 // The source spelling of the constant tree at `ix`, rebuilt from its nodes (a tree holds only
 // these), so a refusal can name the expression a folded value came from.
-function cexTreeText(ix: i32, depth: i32): string {
+export function cexTreeText(ix: i32, depth: i32): string {
   if ix < 0 || ix >= P.nodes.length || depth > CEX_DEPTH { return "…" }
   const e = nodeAt(ix)
   if e is NumLit { return e.numText }

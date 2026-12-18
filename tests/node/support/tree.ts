@@ -45,7 +45,7 @@ export const SEED_CACHE = env("VL_SEED_CACHE_DIR") ?? `${cacheRoot()}/seed`;
 export const nativeEnv = (extra: Record<string, string> = {}): Record<string, string> => ({
   RUST_BACKTRACE: "0",
   // Tests grade cold compiles (incremental-compilation-design.md §4.2, gate 4).
-  VL_NO_COMPILE_CACHE: "1",
+  VL_NO_CACHE: "compile",
   VL_STD: STD,
   VL_COMPILER_WASM: COMPILER,
   ...(env("VL_ISA") ? { VL_ISA: env("VL_ISA")! } : {}),

@@ -54,6 +54,12 @@ export VL_STD="${VL_STD:-$PWD/std}"
 VL="${VL:-scripts/vl-host/target/release/vl}"
 [ -x "$VL" ] || { echo "missing vl binary: $VL (cd scripts/vl-host && cargo build --release)"; exit 1; }
 [ -f build/vl-compiler.wasm ] || { echo "missing seed: build/vl-compiler.wasm (scripts/refresh-compiler.sh)"; exit 1; }
+# The lint rules and every budget count are the SEED's compiler: a seed built from other
+# compiler/*.vl grades another tree's rules and reds on a tree CI passes.
+prov="$("$VL" run scripts/seed-provenance.vl 2>&1 || true)"
+case "$prov" in
+  *DIFFER*) echo "$prov"; echo "stale seed: lint-self grades the seed's rules, not this tree's (scripts/refresh-compiler.sh)"; exit 1 ;;
+esac
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT

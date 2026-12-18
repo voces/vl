@@ -1,0 +1,173 @@
+// The run points of top-level code (statements.md S3.2, init-order.md), recorded while the
+// definite-assignment walk passes them: each site that names a function, or a function value
+// top-level code creates, with the statement it sits in and the no-initialiser module `let`s
+// still unassigned there. `checkInitOrder` grades them once every body is checked, when each
+// function's touch set is complete, and writes the move plan (S3.6) that `initMovesApply` applies.
+import { daFrameDepth, daLive } from "./check_definite"
+import { ckDeclIx, curFnDeclIx } from "./check_cursor"
+import {
+  Block,
+  FuncDecl,
+  Ident,
+  LetDecl,
+  P,
+  Program,
+  externMayCallBack,
+  fnNameIsLambda,
+  nodeAt,
+} from "./ast"
+import { identDeclOf, siteRunSet } from "./symbols"
+import { esLocalFn, esMethodDeclOf } from "./check_escape_parts"
+import { identDepthOf } from "./check_scopes"
+
+// One row per run point: the site, the declaration it names, the top-level statement holding
+// it, and the live set as it stood there (shared while unchanged).
+export let ioSite: i32[] = []
+export let ioDecl: i32[] = []
+export let ioStmt: i32[] = []
+export let ioLive: i32[][] = []
+// The initialisers of `const`s: one names or creates the function the `const` holds, and runs
+// nothing.
+export let ioBound: {[i32]: boolean} = Map()
+const ioNoLive: i32[] = []
+// The move plan: each container (the program or a block) whose statements run in another order,
+// and that order as positions in its list as written.
+export let ioPlanIn: i32[] = []
+export let ioPlanPerm: i32[][] = []
+
+// Clears the rows and installs the site listener, once per compile.
+export function initOrderReset() {
+  ioSite = []
+  ioDecl = []
+  ioStmt = []
+  ioLive = []
+  ioBound = Map()
+  ioPlanIn = []
+  ioPlanPerm = []
+  siteRunSet(ioNoteSite)
+  return 0
+}
+
+// Whether the walk is in top-level code: no body's frame is open.
+function ioAtTop(): boolean {
+  return daFrameDepth() == 0 && curFnDeclIx < 0 && ckDeclIx >= 0
+}
+
+// Whether the walk is inside a function body or a lambda's.
+function ioInBody(): boolean { return daFrameDepth() > 0 || curFnDeclIx >= 0 }
+
+// The declaration recorded for a site that names an `extern` function: the host may call back.
+export const IO_EXTERN = -3
+
+// Records a run point; `stmt` is the top-level statement holding it, or -1 inside a body.
+function ioPush(site: i32, decl: i32, stmt: i32) {
+  ioSite.push(site)
+  ioDecl.push(decl)
+  ioStmt.push(stmt)
+  if daLive.length == 0 {
+    ioLive.push(ioNoLive)
+  } else {
+    ioLive.push(daLive.slice(0, daLive.length))
+  }
+  return 0
+}
+
+// Whether initialiser `ix` only names or creates a function: a lambda or a name, which runs nothing.
+function ioHoldsFn(ix: i32): boolean {
+  const n = nodeAt(ix)
+  return n is FuncDecl || n is Ident
+}
+
+// Whether `decl` is a function, or a `const` that may hold one.
+function ioMayRun(decl: i32): boolean {
+  if decl < 0 { return false }
+  const d = nodeAt(decl)
+  if d is LetDecl { return d.letKw == "const" }
+  return d is FuncDecl
+}
+
+// The site listener: top-level site `site` names `decl`.
+export function ioNoteSite(site: i32, decl: i32): i32 {
+  if !ioAtTop() || !ioMayRun(decl) { return 0 }
+  return ioPush(site, decl, ckDeclIx)
+}
+
+// Function `fnIx` is about to be checked; a lambda is a function value the enclosing code
+// creates, which may run from here on.
+export function ioNoteFunction(fnIx: i32) {
+  const fd = nodeAt(fnIx)
+  if !(fd is FuncDecl) { return 0 }
+  if !fnNameIsLambda(fd.fnName) { return 0 }
+  if ioAtTop() { return ioPush(fnIx, fnIx, ckDeclIx) }
+  if ioInBody() { return ioPush(fnIx, fnIx, -1) }
+  return 0
+}
+
+// Node `ix` is checked. In top-level code a name is a run point at its declaration, and a
+// member call one at the `self`-function the binder recorded for it before the walk; in
+// a body, a name of a local function or `const`, or a member call of a local function, is one.
+export function ioNoteNode(ix: i32) {
+  if ix < 0 || ix >= P.nodes.length { return 0 }
+  const ld = nodeAt(ix)
+  if ld is LetDecl {
+    if ld.letKw == "const" && ld.letInit >= 0 && ioHoldsFn(ld.letInit) {
+      ioBound[ld.letInit] = true
+    }
+    return 0
+  }
+  if ioAtTop() { return ioNoteTop(ix) }
+  if !ioInBody() { return 0 }
+  const n = nodeAt(ix)
+  if n is Ident {
+    if identDepthOf(ix, n.identName) <= 0 { return 0 }
+    const d = identDeclOf(ix)
+    if ioMayRun(d) { return ioPush(ix, d, -1) }
+    return 0
+  }
+  const d = esMethodDeclOf(ix)
+  if esLocalFn(d) { return ioPush(ix, d, -1) }
+  return 0
+}
+
+function ioNoteTop(ix: i32) {
+  const n = nodeAt(ix)
+  if n is Ident {
+    const d = identDeclOf(ix)
+    if d < 0 && externMayCallBack(n.identName) {
+      return ioPush(ix, IO_EXTERN, ckDeclIx)
+    }
+    return ioNoteSite(ix, d)
+  }
+  return ioNoteSite(ix, esMethodDeclOf(ix))
+}
+
+// Spends the move plan, so a second apply changes nothing.
+// Puts each container the move plan names, the program or a block, in the order its statements
+// run, then spends the plan; the last step of check before the elaboration.
+export function initMovesApply() {
+  let k = 0
+  while k < ioPlanIn.length && k < ioPlanPerm.length {
+    const c = nodeAt(ioPlanIn[k])
+    if c is Program { ioPermute(c.progStmts, ioPlanPerm[k]) }
+    else if c is Block { ioPermute(c.blkStmts, ioPlanPerm[k]) }
+    k = k + 1
+  }
+  return ioPlanSpend()
+}
+
+function ioPermute(xs: i32[], perm: i32[]) {
+  if xs.length != perm.length { return 0 }
+  const was = xs.slice(0, xs.length)
+  let p = 0
+  while p < perm.length {
+    xs[p] = was[perm[p]]
+    p = p + 1
+  }
+  return 0
+}
+
+function ioPlanSpend() {
+  ioPlanIn = []
+  ioPlanPerm = []
+  return 0
+}

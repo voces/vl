@@ -18,7 +18,15 @@ import {
   trapReasonReserve,
 } from "./trap_flush"
 import { genericAliasFeOf, genericAliasNote } from "./generic_alias"
-import { tplIntHoleArg, tplIntoDecl } from "./tpl_hole"
+import {
+  hostDemand,
+  hostDemandCheck,
+  hostDemandEach,
+  hostDemandPrint,
+  hostDemandReset,
+  hostDemandTrap,
+  hostFirstGuarded,
+} from "./host_demand"
 import { elabSlotRefusedKey } from "./emit_elab"
 import { refusedInstBody } from "./trap_build"
 import { fnrepLeafIdAt } from "./fnrep_decided"
@@ -151,10 +159,9 @@ import {
 } from "./ir_lower"
 import {
   declName,
-  fnrepFlipOn,
   fnrepWalkOn,
   irFnrepCallers,
-  irFnrepParamHolds,
+  irFnrepEarlyParamStore,
   irFnrepRebuildUnits,
   startPosOf,
 } from "./ir_fnrep"
@@ -169,17 +176,23 @@ import {
   irEqRepFuncType,
   irF64RemFnCode,
   irInitFailFnCode,
+  irKeyHelpFnCode,
+  irKeyHelpFuncType,
   irListCopyFnCode,
   irListGrowFnCode,
   irMapCompactFnCode,
   irMapGetFnCode,
-  irMapProbeF64FnCode,
+  irMapOpFnCode,
+  irMapOpFuncType,
+  irMapOpName,
   irMapProbeFnCode,
   irMapProbeI32FnCode,
-  irMapProbeI64FnCode,
   irMapResizeFnCode,
   irMapResizeIntFnCode,
   irMapResyncFnCode,
+  irMapSetFnCode,
+  irMapSetFuncType,
+  irMapSetValRep,
   irMemLogFnCode,
   irStrBytesFnCode,
   irStrConcatFnCode,
@@ -195,9 +208,18 @@ import {
   irUtf8EncFnCode,
   irViewGetFnCode,
   irViewLenFnCode,
+  irViewRootFnCode,
   irViewSyncFnCode,
+  mapValKeyListOf,
 } from "./ir_helper"
-import { eqRepRowOfKind, eqRepRowsReset, eqRowRepFn } from "./ir_eq"
+import {
+  eqRepRowOfKind,
+  eqRepRowsReset,
+  eqRowRepFn,
+  keyHelpFnName,
+  keyRowOf,
+  valKeyCodesCheck,
+} from "./ir_eq"
 import { irRefInstall } from "./ir_build_ref"
 import { canonShowCanon, canonShowWritten } from "./check_canon_raw"
 import {
@@ -432,13 +454,10 @@ import {
   HELP_LIST_COPY,
   HELP_LIST_GROW,
   HELP_MAP_COMPACT,
-  HELP_MAP_ENTRY,
-  HELP_MAP_ENTRY_I32,
   HELP_MAP_GET,
+  HELP_MAP_OP,
   HELP_MAP_PROBE,
-  HELP_MAP_PROBE_F64,
   HELP_MAP_PROBE_I32,
-  HELP_MAP_PROBE_I64,
   HELP_MAP_RESIZE,
   HELP_MAP_RESIZE_INT,
   HELP_MAP_RESYNC,
@@ -452,6 +471,7 @@ import {
   HELP_UTF8_DEC,
   HELP_UTF8_ENC,
   INIT_REACH_NEVER,
+  MAP_OP_ROWS,
   MVK_STR,
   NvPair,
   PK_I16,
@@ -479,9 +499,8 @@ import {
   TSK_I64_ARRAY,
   TSK_I64_LIST,
   TSK_MAP,
-  TSK_MAP_F64,
   TSK_MAP_I32,
-  TSK_MAP_I64,
+  TSK_MAP_VAL,
   TSK_MV_MAP,
   TSK_NV_VIEW,
   TSK_REF_BACK,
@@ -615,12 +634,8 @@ import {
   gHelpF64Rem,
   gHelpInitFail,
   gHelpMapCompact,
-  gHelpMapEntry,
-  gHelpMapEntryI32,
   gHelpMapProbe,
-  gHelpMapProbeF64,
   gHelpMapProbeI32,
-  gHelpMapProbeI64,
   gHelpMapResize,
   gHelpMapResizeInt,
   gHelpMapResync,
@@ -642,6 +657,7 @@ import {
   gHelpUtf8CpLen,
   gHelpUtf8Dec,
   gHelpUtf8Enc,
+  gHelpViewRoot,
   gImportMemory,
   gImports,
   gInitAny,
@@ -731,9 +747,7 @@ import {
   mAllocSlot,
   mAllocType,
   mNextType,
-  mStructF64Idx,
   mStructI32Idx,
-  mStructI64Idx,
   mStructIdx,
   mapDeleteMerge,
   mapDeleteNote,
@@ -824,6 +838,14 @@ import {
   wStray,
 } from "./emit_state"
 import {
+  mValKeyBackOf,
+  mapValKeyListFn,
+  mapValTy,
+  valKeyCodesFreeze,
+  valKeyEmitReset,
+  valKeyRefHeap,
+} from "./ir_val_key"
+import {
   LazyRows,
   emitFail,
   emitFailAt,
@@ -871,9 +893,11 @@ import {
   fbValtype,
   fbVidFieldDecl,
   mapKeysBackTyOfKey,
+  mapKeysWrapTyOfKey,
   mapTypeIdxOf,
   mvValElemHeapOf,
   mvValsBackOf,
+  mvValsWrapOf,
   packedStorageOf,
   pkBackAt,
   pkWrapAt,
@@ -907,6 +931,7 @@ import {
   wValRef,
 } from "./emit_bytes"
 import { modIdOrderNames } from "./modid"
+import { dfeNameStem, dfeReach, dfeScan, rfIndexName } from "./reach_key"
 import {
   fieldRowStorageKind,
   fieldRowsStoreAlike,
@@ -1062,8 +1087,6 @@ import {
   fallThroughPadOf,
   initGuardValue,
   maFoldCandidateCount,
-  mapSetFnBody,
-  mapSetFuncType,
   sFieldStorageSlot,
   sinkBoxNew,
   strAccScanStart,
@@ -1083,7 +1106,6 @@ import {
 } from "./listutil"
 import { ulebWidth } from "./wasm_names"
 import { memoCompileReset, memoPassAdvance } from "./memo"
-import { MAP_KEY_F64, MAP_KEY_I64, MAP_KEY_STR } from "./check_ty_rep"
 import { daTopAssignedAt } from "./check_definite"
 import {
   instCloneKindDiff,
@@ -1092,6 +1114,7 @@ import {
   instHeaderLeave,
   instParamPinsNote,
   instShadowReaders,
+  instSlotTable,
   instTyOpen,
   tyAt as instTyAt,
   tyAtInstall,
@@ -1111,7 +1134,12 @@ import {
   irShadowNote,
 } from "./ir_build"
 import { instTemplateNote, instTemplateOf } from "./symbols"
-import { fnPosIndexDrop, monoLamCloneTmpl } from "./emit_state"
+import {
+  fnPosIndexDrop,
+  helpMapCompactFn,
+  monoLamCloneTmpl,
+  mvValKindAt,
+} from "./emit_state"
 import { phaseEnter } from "./phase_release"
 import { phaseProbeIsArmed } from "./phase_life"
 import {
@@ -1120,7 +1148,6 @@ import {
   gInstShadow,
   instLamCopies,
   instParamPinSet,
-  instSlotOfKey,
 } from "./inst_src"
 
 // Host opt-in for the name section (see `gEmitNames`). The driver does NOT call
@@ -2570,6 +2597,19 @@ function listCopyFuncType(row: i32) {
 }
 
 // `__map_compact__`'s type indices for map shape `sh`, as `MapCompactTys` names them.
+// The rep a map store over shape `sh` takes its value at: an mv slot's kind, else i32.
+function mapSetValRepOf(sh: i32): i32 {
+  const vk = if sh < 0 { "" } else { mvValKindAt(sh) ?? "" }
+  return irMapSetValRep(vk, if sh < 0 { -1 } else { mvValElemHeapOf(sh) })
+}
+
+// A map operation helper kind's `MAP_OP_*`, and the `mapCompactTysOf` of its map row.
+function mapOpOf(kind: i32): i32 { return (kind - HELP_MAP_OP) / MAP_OP_ROWS }
+function mapOpTys(kind: i32): MapCompactTys {
+  const row = (kind - HELP_MAP_OP) % MAP_OP_ROWS
+  return mapCompactTysOf(mapRowShape(row, mvMapTypeIdx.length))
+}
+
 function mapCompactTysOf(sh: i32): MapCompactTys {
   const mapTy = mapTypeIdxOf(sh)
   const keyK = mapShapeKeyKind(sh)
@@ -2583,11 +2623,12 @@ function mapCompactTysOf(sh: i32): MapCompactTys {
   }
   const t: MapCompactTys = {
     mapTy: mapTy,
-    keyStr: keyK == MAP_KEY_STR,
-    keyI64: keyK == MAP_KEY_I64,
-    keyF64: keyK == MAP_KEY_F64,
+    keyKind: keyK,
+    keyNull: valKeyRefHeap(keyK),
     keysBack: keysBack,
+    keysWrap: mapKeysWrapTyOfKey(keyK),
     valsBack: valsBack,
+    valsWrap: mvValsWrapOf(sh),
     valNull: valNull,
     isSet: mapShapeIsSet(sh),
   }
@@ -3148,6 +3189,33 @@ function nvPlaceHelpers(codePayload: ByteRope) {
   return 0
 }
 
+// `__view_root__`'s functype: `(eqref) -> eqref`.
+function viewRootFuncType() {
+  wU8(96) // 0x60 func
+  wULEB(1)
+  wU8(99) // 0x63 (ref null eq)
+  wSLEB(-19)
+  wULEB(1)
+  wU8(99)
+  wSLEB(-19)
+  return 0
+}
+
+// Every view row of every family, the rows `__view_root__` reads through.
+function viewRootRows(): ViewRow[] {
+  const out: ViewRow[] = []
+  let d = 0
+  while d < 2 {
+    if svDstOn(d) {
+      for r in svRows(d) { out.push(r) }
+    }
+    d = d + 1
+  }
+  for r in rvRows() { out.push(r) }
+  for p in nvPairs { out.push(nvRow(p)) }
+  return out
+}
+
 // Open a nested view's destination wrapper, at ref-list row `slot`, as a type a view may subtype.
 function nvOpenParent(slot: i32) {
   if nvDstIdx(slot) < 0 { return 0 }
@@ -3210,6 +3278,7 @@ function nameMapCount(n: i32): i32 {
   count = count + svHelperCount()
   count = count + rvHelperCount()
   count = count + nvPairs.length + 3 * nvDsts.length
+  if gHelpViewRoot >= 0 { count = count + 1 }
   if gHelpAsFail >= 0 { count = count + 1 }
   if gHelpStrFromBytes >= 0 { count = count + 1 }
   if gHelpStrFill >= 0 { count = count + 1 }
@@ -3335,6 +3404,10 @@ function nameHelpers() {
   svHelperNames()
   rvHelperNames()
   nvHelperNames()
+  if gHelpViewRoot >= 0 {
+    wULEB(gHelpViewRoot)
+    wName("__view_root__")
+  }
   if gHelpAsFail >= 0 {
     wULEB(gHelpAsFail)
     wName("__as_fail__")
@@ -3382,18 +3455,13 @@ function tailHelpFnCode(out: u8[], kind: i32): i32 {
   if kind == HELP_UTF8_ENC { return irUtf8EncFnCode(out) }
   if kind == HELP_UTF8_CPLEN { return irUtf8CpLenFnCode(out) }
   if kind == HELP_STR_BYTES { return irStrBytesFnCode(out) }
-  if kind == HELP_MAP_PROBE { return irMapProbeFnCode(out, false) }
-  if kind == HELP_MAP_ENTRY { return irMapProbeFnCode(out, true) }
-  if kind == HELP_MAP_ENTRY_I32 { return irMapProbeI32FnCode(out, true) }
+  if kind == HELP_MAP_PROBE { return irMapProbeFnCode(out) }
   if kind == HELP_MAP_RESIZE { return irMapResizeFnCode(out) }
   if kind == HELP_MAP_RESYNC { return irMapResyncFnCode(out) }
-  if kind == HELP_MAP_PROBE_I32 { return irMapProbeI32FnCode(out, false) }
-  if mapResizeIntOf(kind) >= 0 {
-    return irMapResizeIntFnCode(out, kind - HELP_MAP_RESIZE_INT)
-  }
-  if kind == HELP_MAP_PROBE_I64 { return irMapProbeI64FnCode(out) }
-  if kind == HELP_MAP_PROBE_F64 { return irMapProbeF64FnCode(out) }
+  if kind == HELP_MAP_PROBE_I32 { return irMapProbeI32FnCode(out) }
+  if kind == HELP_MAP_RESIZE_INT { return irMapResizeIntFnCode(out, 0) }
   if kind == HELP_STR_INDEX_OF { return irStrIndexOfFnCode(out) }
+  if keyRowOf(kind) >= 0 { return irKeyHelpFnCode(out, keyRowOf(kind)) }
   if eqRepRowOfKind(kind) >= 0 {
     return irEqRepFnCode(out, eqRepRowOfKind(kind))
   }
@@ -3421,6 +3489,9 @@ function tailHelpFnCode(out: u8[], kind: i32): i32 {
       gGrowATy[kind - HELP_LIST_GROW],
     )
   }
+  if kind >= HELP_MAP_OP {
+    return irMapOpFnCode(out, mapOpOf(kind), mapOpTys(kind))
+  }
   return irMapCompactFnCode(
     out,
     mapCompactTysOf(
@@ -3445,14 +3516,9 @@ function tailHelpName(kind: i32): string {
   if kind == HELP_MAP_RESIZE { return "__map_resize__" }
   if kind == HELP_MAP_RESYNC { return "__map_resync__" }
   if kind == HELP_MAP_PROBE_I32 { return "__map_probe_i32__" }
-  if kind == HELP_MAP_ENTRY { return "__map_entry__" }
-  if kind == HELP_MAP_ENTRY_I32 { return "__map_entry_i32__" }
-  if mapResizeIntOf(kind) >= 0 {
-    return ["__map_resize_i32__", "__map_resize_i64__", "__map_resize_f64__"][mapResizeIntOf(kind)]
-  }
-  if kind == HELP_MAP_PROBE_I64 { return "__map_probe_i64__" }
-  if kind == HELP_MAP_PROBE_F64 { return "__map_probe_f64__" }
+  if kind == HELP_MAP_RESIZE_INT { return "__map_resize_i32__" }
   if kind == HELP_STR_INDEX_OF { return "__str_index_of__" }
+  if keyRowOf(kind) >= 0 { return keyHelpFnName(keyRowOf(kind)) }
   if eqRepRowOfKind(kind) >= 0 {
     return "__eq_rep_" + i32ToStr(eqRepRowOfKind(kind)) + "__"
   }
@@ -3467,6 +3533,10 @@ function tailHelpName(kind: i32): string {
   }
   if kind >= HELP_LIST_GROW {
     return "__grow_" + i32ToStr(kind - HELP_LIST_GROW) + "__"
+  }
+  if kind >= HELP_MAP_OP {
+    const row = (kind - HELP_MAP_OP) % MAP_OP_ROWS
+    return "__map_" + irMapOpName(mapOpOf(kind)) + "_" + i32ToStr(row) + "__"
   }
   return "__map_compact_" + i32ToStr(kind - HELP_MAP_COMPACT) + "__"
 }
@@ -4110,12 +4180,8 @@ function assignSharedHelperIndices(helpBase: i32) {
   gHelpMapProbe = -1
   gHelpMapProbeI32 = -1
   gHelpMapResize = -1
-  gHelpMapResizeInt = [-1, -1, -1]
-  gHelpMapProbeI64 = -1
-  gHelpMapProbeF64 = -1
+  gHelpMapResizeInt = -1
   gHelpStrIndexOf = -1
-  gHelpMapEntry = -1
-  gHelpMapEntryI32 = -1
   gHelpF64Rem = -1
   let nHelpers = 0
   // The float remainder helper (D1586), last for the reason its neighbour above gives: no
@@ -4185,6 +4251,12 @@ function assignSharedHelperIndices(helpBase: i32) {
   // The nested list views (D16950), after them: a maker per pair, then a sync, element and length
   // helper per destination row. They follow the scalar views, whose makers they call.
   nHelpers = nHelpers + nvReserve(helpBase + nHelpers)
+  // The view root, after every view family.
+  gHelpViewRoot = -1
+  if svDstOn(0) || svDstOn(1) || gHelpRvSync >= 0 || nvDsts.length > 0 {
+    gHelpViewRoot = helpBase + nHelpers
+    nHelpers = nHelpers + 1
+  }
   // The `as!` reason (SP-056), after them.
   gHelpAsFail = -1
   if gNeedsAsFail {
@@ -4210,8 +4282,7 @@ function assignSharedHelperIndices(helpBase: i32) {
   nHelpers = nHelpers + hostHelpersPlan(helpBase + nHelpers, hxSlots, hxRes)
   // The map store helpers reserve a row per shape here (-2). Each takes its functype ordinal and
   // a function index, after every helper above and before the thunks, when a set site first
-  // calls it, so a shape no site sets costs nothing. An optimised build reserves none, so every
-  // set stores inline where binaryen can scalarise the map.
+  // calls it, so a shape no site sets costs nothing.
   gMapSetTy = []
   gMapSetTyRows = []
   gMapSetFn = []
@@ -4224,14 +4295,7 @@ function assignSharedHelperIndices(helpBase: i32) {
   gMapSetFnBase = 0
   let sr = 0
   while sr < mapShapeRowCount(mvMapTypeIdx.length) {
-    if (
-      gOptimized == 0
-      && mapShapeCompactable(mapRowShape(sr, mvMapTypeIdx.length))
-    ) {
-      gMapSetTy.push(-2)
-    } else {
-      gMapSetTy.push(-1)
-    }
+    gMapSetTy.push(-2)
     gMapSetFn.push(-1)
     sr = sr + 1
   }
@@ -4712,9 +4776,12 @@ function scanPrintAssignImports(saw: PrintScanSaw) {
   // and the fs floor. An extern occupies an index, so a program that declares one but does not
   // print still reserves the four print entries — every host provides them already.
   if externCount() > 0 {
-    if gImports == 0 { gImports = 4 }
+    if gImports == 0 {
+      gImports = hostDemandPrint("an `extern` declaration", -1)
+    }
     let exa = 0
     while exa < externCount() {
+      hostDemand(externNameAt(exa), "an `extern` declaration", -1)
       gExtIdx[exa] = gImports
       gImports = gImports + 1
       exa = exa + 1
@@ -4729,6 +4796,7 @@ let scanSawPrint = false
 // `scanPrintUse`'s first step: every flag and table the scan writes, back to its empty state.
 function scanPrintReset() {
   gImports = 0
+  hostDemandReset()
   scanSawPrint = false
   trapFlushReset()
   mapDeleteReset()
@@ -4819,7 +4887,7 @@ function scanPrintUse() {
       }
       if asExprNumFallible(pscan) || asExprHoleNumSad(pscan) {
         if pn.asMode == "trap" {
-          gImports = 4
+          gImports = hostDemandTrap("a checked `as!`", pscan)
           gNeedsAsFail = true
         }
         if pn.asMode == "null" { registerValueUnionOfTy(65, nodeTyIxOf(pscan)) }
@@ -4828,7 +4896,7 @@ function scanPrintUse() {
     if pn is Call && pn.callFn >= 0 {
       const pcallee = nodeAt(pn.callFn)
       if pcallee is Ident {
-        scanPrintCallIntrinsic(pcallee.identName, pn.callArgs.length)
+        scanPrintCallIntrinsic(pcallee.identName, pn.callArgs.length, pscan)
       }
       // `s.bytes()` yields a `u8[]`. It is the one producer of a packed byte list that spells no
       // `u8[]` anywhere — the annotation scan matches a type, and `for b in s.bytes()` has none — so
@@ -4875,18 +4943,26 @@ function scanPrintUse() {
     || (saw.sawRemUnknown && (saw.sawF64 || saw.sawF32))
   // A guarded global read streams its reason through the print pair before the abort, as
   // `as!` does, so a program with one reserves the family (D2652).
-  if gInitAny { gImports = 4 }
+  const guarded = "a global read before its initializer runs"
+  if gInitAny {
+    gImports = hostDemandTrap(
+      guarded,
+      hostFirstGuarded(gInitGuard, globalStmts),
+    )
+  }
   mapDeleteMerge()
   scanPrintAssignImports(saw)
+  hostDemandEach(extGNames, externGlobalCount(), "an `extern` global")
+  if memImported() { hostDemand("memory", "`--import-memory`", -1) }
   return 0
 }
 
-// `scanPrintUse`'s arm for a call of the identifier `name` with `nArgs` arguments: reserves the
-// imports, memory and helpers the intrinsic it names needs. The width of a scalar it yields is
+// `scanPrintUse`'s arm for call node `at` of the identifier `name` with `nArgs` arguments: reserves
+// the imports, memory and helpers the intrinsic it names needs. The width of a scalar it yields is
 // its call node's recorded type, which the scan reads for every node.
-function scanPrintCallIntrinsic(name: string, nArgs: i32) {
+function scanPrintCallIntrinsic(name: string, nArgs: i32, at: i32) {
   if name == "print" {
-    gImports = 4
+    gImports = hostDemandPrint("`print`", at)
     scanSawPrint = true
   }
   // The linear-memory intrinsics: any store/load forces the module-defined
@@ -4921,7 +4997,8 @@ function scanPrintCallIntrinsic(name: string, nArgs: i32) {
   // and the count cannot be discovered mid-emit. `gImports = 4` pulls in the print family first; the fs imports append after it, so the section every corpus golden pins is not rewritten.
   const fslot = fsIntrinsicSlot(name)
   if fslot >= 0 {
-    gImports = 4
+    gImports = hostDemandPrint("`" + name + "`", at)
+    hostDemand(name, "`" + name + "`", at)
     if fslot < gFsUse.length { gFsUse[fslot] = 1 }
     // A slot that hands the host a linear-memory ADDRESS forces section 5 exactly as
     // `__memory_size__` below does: a program whose only memory contact is that call
@@ -4940,14 +5017,14 @@ function scanPrintCallIntrinsic(name: string, nArgs: i32) {
   if name == "__log__" {
     memUsed = true
     memLogUsed = true
-    gImports = 4
+    gImports = hostDemandPrint("`__log__`", at)
   }
   // `__trap__("reason")` streams its message through the same `__print_char__`/
   // `__print_str_flush__` pair `print(<string>)` uses, so it pulls in the 4-import print
   // family exactly as a `print(...)` call does — without an arm here the two streaming calls
   // land on user function indices, invalid wasm with `vl check` rc 0. Arity-gated: a bare `__trap__()` lowers to `unreachable` alone and streams nothing, so reserving for it would be four unused imports.
   if name == "__trap__" {
-    if nArgs == 1 { gImports = trapReasonReserve() }
+    if nArgs == 1 { gImports = trapReasonReserve(at) }
   }
   // `__str_from_bytes__` reserves its helper, and the packed pair and string types it names.
   if name == "__str_from_bytes__" { gNeedsStrFromBytes = true }
@@ -5112,6 +5189,7 @@ function emitProgramReset(rootIx: i32) {
   ifTailSummaryReset()
   elabCallOwnersReset()
   emitEpochAt = sealEpoch()
+  valKeyEmitReset()
   rlMvTablesReset()
   localRegistryReset()
   wasmEmitStateReset()
@@ -5481,6 +5559,7 @@ export function emitProgram(rootIx: i32) {
   recordHeapFn = recordRowHeap
   recordHeapAllFn = recordHeapAll
   eqRowRepFn = rowRep
+  mapValKeyListFn = mapValKeyListOf
   const d0 = T.diags.length
   const rc = emitProgramRun(rootIx)
   while T.diags.length > d0 { T.diags.pop() }
@@ -5489,6 +5568,7 @@ export function emitProgram(rootIx: i32) {
       "internal: an emit-phase write changed a type an emit memo may hold",
     )
   }
+  if rc >= 0 && valKeyCodesCheck() < 0 { return -1 }
   if rc >= 0 && rowFieldAsksCheck() < 0 { return -1 }
   return unclaimedFlush(rc)
 }
@@ -5637,6 +5717,7 @@ function emitProgramRun(rootIx: i32) {
       emitRootIx = liveIx
       reachFirstRootReplaced(liveIx)
     }
+    valKeyCodesFreeze()
     if runEmitPasses(stmts, liveIx) < 0 { return -1 }
     identAuditRun(stmts, fnStmts)
     // The last row has run, so nothing rewrites the arena from here on and a whole-program
@@ -5660,11 +5741,6 @@ function emitProgramRun(rootIx: i32) {
     return rc
   }
   return emitFail("emitProgram: root node is not a Program")
-}
-
-// The integer resize kind `kind` names (0 i32, 1 i64, 2 f64), or -1.
-function mapResizeIntOf(kind: i32): i32 {
-  return if kind >= HELP_MAP_RESIZE_INT && kind < HELP_MAP_RESIZE_INT + 3 { kind - HELP_MAP_RESIZE_INT } else { -1 }
 }
 
 // Emits one shared-runtime-helper functype (`0x60 func`, params, results) onto the current
@@ -5720,12 +5796,6 @@ function helpValtype(c: i32) {
   } else if c == 'y' {
     // 'y' = the `u8[]` WRAPPER, `(ref $bl8TypeIdx)` — `__str_bytes__`'s result.
     wSLEB(bl8Ty())
-  } else if c == 'k' {
-    // 'k' = the i64 array, `(ref $ia64TypeIdx)` — an i64-keyed map's keys backing.
-    wSLEB(ia64TypeIdx)
-  } else if c == 'd' {
-    // 'd' = the f64 array, `(ref $fa64TypeIdx)` — an f64-keyed map's keys backing.
-    wSLEB(fa64TypeIdx)
   } else {
     wSLEB(aTy())
   }
@@ -6596,27 +6666,11 @@ function tsStrListWrap() {
   return tsListWrapBody(mkArrTy())
 }
 
-// The string-keyed map struct, the open-addressing rep documented at `mStructIdx`.
-function tsMap() {
-  tsEntryAt(mStructIdx, "map")
-  return tsMapStructBody(mkArrTy(), aTy())
-}
-
-function tsMapI32() {
-  tsEntryAt(mStructI32Idx, "i32-keyed map")
-  return tsMapStructBody(aTy(), aTy())
-}
-
-// The i64-keyed twin, the same struct over the i64 list wrapper, minted right after it.
-function tsMapI64() {
-  tsEntryAt(mStructI64Idx, "i64-keyed map")
-  return tsMapStructBody(ia64TypeIdx, aTy())
-}
-
-// The f64-keyed twin, over the f64 list wrapper.
-function tsMapF64() {
-  tsEntryAt(mStructF64Idx, "f64-keyed map")
-  return tsMapStructBody(fa64TypeIdx, aTy())
+// A map struct at type index `idx` (the open-addressing rep documented at `mStructIdx`), whose
+// keys live in backing `keysBack`.
+function tsMapKeyed(idx: i32, keysBack: i32) {
+  tsEntryAt(idx, "map")
+  return tsMapStructBody(keysBack, aTy())
 }
 
 // The scalar list families, each an array then its wrapper, in the type-index allocation
@@ -6772,10 +6826,11 @@ function tsEmitEntry(kind: i32, slot: i32) {
   if kind == TSK_REF_WRAP { return tsRefWrap(slot) }
   if kind == TSK_STRLIST_BACK { return tsStrListBack() }
   if kind == TSK_STRLIST_WRAP { return tsStrListWrap() }
-  if kind == TSK_MAP { return tsMap() }
-  if kind == TSK_MAP_I32 { return tsMapI32() }
-  if kind == TSK_MAP_I64 { return tsMapI64() }
-  if kind == TSK_MAP_F64 { return tsMapF64() }
+  if kind == TSK_MAP { return tsMapKeyed(mStructIdx, mkArrTy()) }
+  if kind == TSK_MAP_I32 { return tsMapKeyed(mStructI32Idx, aTy()) }
+  if kind == TSK_MAP_VAL {
+    return tsMapKeyed(mapValTy(slot), mValKeyBackOf(slot))
+  }
   if kind == TSK_F64_ARRAY { return tsF64Array() }
   if kind == TSK_F64_LIST { return tsF64List() }
   if kind == TSK_I64_ARRAY { return tsI64Array() }
@@ -7034,6 +7089,7 @@ function tsEmitHelperFuncTypes() {
   svHelperFuncTypes()
   rvHelperFuncTypes()
   nvHelperFuncTypes()
+  if gHelpViewRoot >= 0 { viewRootFuncType() }
   if gHelpAsFail >= 0 {
     helpFuncType("iii", "") // __as_fail__: (file, line, col << 3 | domain row) -> ()
   }
@@ -7049,7 +7105,8 @@ function tsEmitHelperFuncTypes() {
   }
   // In ordinal order, which is the order the set sites first called each row.
   for sfr in gMapSetTyRows {
-    mapSetFuncType(mapRowShape(sfr, mvMapTypeIdx.length))
+    const sh = mapRowShape(sfr, mvMapTypeIdx.length)
+    irMapSetFuncType(mapCompactTysOf(sh), mapSetValRepOf(sh))
   }
   let eft = 0
   while eft < gEqHelpTy.length {
@@ -7077,23 +7134,21 @@ function tailHelpFuncType(kind: i32) {
   if kind == HELP_STR_BYTES { return helpFuncType("s", "y") }
   // (keyHash, index, count, live, keysBacking, key) -> slot
   if kind == HELP_MAP_PROBE { return helpFuncType("iaiams", "i") }
-  if kind == HELP_MAP_ENTRY { return helpFuncType("iaiams", "i") }
   if kind == HELP_MAP_RESIZE { return helpFuncType("amaii", "a") }
   if kind == HELP_MAP_RESYNC { return mapResyncFuncType() }
   // (index, key, keysBacking, count, live) -> slot; (index, keysBacking, live, count) -> index'
   if kind == HELP_MAP_PROBE_I32 { return helpFuncType("aiaia", "i") }
-  if kind == HELP_MAP_ENTRY_I32 { return helpFuncType("aiaia", "i") }
-  if mapResizeIntOf(kind) >= 0 {
-    return helpFuncType(["aaai", "akai", "adai"][mapResizeIntOf(kind)], "a")
-  }
-  if kind == HELP_MAP_PROBE_I64 { return helpFuncType("ajkia", "i") }
-  if kind == HELP_MAP_PROBE_F64 { return helpFuncType("afdia", "i") }
+  if kind == HELP_MAP_RESIZE_INT { return helpFuncType("aaai", "a") }
   if kind == HELP_STR_INDEX_OF { return helpFuncType("ss", "i") }
+  if keyRowOf(kind) >= 0 { return irKeyHelpFuncType(keyRowOf(kind)) }
   if eqRepRowOfKind(kind) >= 0 { return irEqRepFuncType(eqRepRowOfKind(kind)) }
   if kind >= HELP_BOX_ARM { return fbBoxNewFuncType(uBoxIdx) }
   if kind >= HELP_MAP_GET { return mapGetFuncType(kind - HELP_MAP_GET) }
   if kind >= HELP_LIST_COPY { return listCopyFuncType(kind - HELP_LIST_COPY) }
   if kind >= HELP_LIST_GROW { return listGrowFuncType(kind - HELP_LIST_GROW) }
+  if kind >= HELP_MAP_OP {
+    return irMapOpFuncType(mapOpOf(kind), mapOpTys(kind))
+  }
   return mapCompactFuncType(
     mapRowShape(kind - HELP_MAP_COMPACT, mvMapTypeIdx.length),
   )
@@ -7123,6 +7178,10 @@ function emitImportSection(n: i32, typeOffset: i32, hasStart: i32) {
   // order (the call lowering hardcodes them): __print_i32__, __print_bool__,
   // __print_char__ (all `(i32)->()`), __print_str_flush__ (`()->()`).
 
+  // The refusal reads the counts this section writes, so no reservation escapes it.
+  hostDemandCheck(
+    gImports + externGlobalCount() + (if memImported() { 1 } else { 0 }),
+  )
   // An imported memory alone still needs the section; its entry trails every function import,
   // and memory imports occupy their own index space, so no function index moves.
   if gImports == 0 {
@@ -7999,7 +8058,7 @@ function fnAddrTakenRuns(n: i32): i32 {
 // `emitFuncCode` lays out for it; its registry is kept for its emission (`preFrames`).
 function prebuildFns(n: i32) {
   irPrebuildReset()
-  irFnrepParamHolds()
+  irFnrepEarlyParamStore()
   preFrames = Map()
   instHeaderReset()
   if gInstShadow != 0 { instShadowResetHook() }
@@ -8127,21 +8186,7 @@ function prebuildStartBody(k: i32) {
   return 0
 }
 
-// INST B0's tables over the program's first `n` slots: each instance key's slot, and each slot's
-// lambda copies mono lifted under it.
-// Each elaboration key's slot, the first that carries it (a lifted function carries its
-// encloser's key and comes after it), read by a call that names an instance by key.
-function instSlotTable(n: i32) {
-  instSlotOfKey = Map()
-  let ci = 0
-  while ci < n {
-    const k = elabKeyAtPos(ci)
-    if k >= 0 && !instSlotOfKey.has(k) { instSlotOfKey.set(k, ci) }
-    ci = ci + 1
-  }
-  return 0
-}
-
+// Each slot's lambda copies mono lifted under it, by the parent slot.
 function instShadowTables(n: i32) {
   instLamCopies = Map()
   let ci = 0
@@ -8502,15 +8547,13 @@ function buildCodePayload(
   if hasStart == 1 && fnrepWalkOn() { prebuildStarts() }
   irFnrepDecideOnce()
   if renderGlobalEntries() < 0 { return -1 }
-  if fnrepFlipOn() {
-    const rb = irFnrepRebuildUnits()
-    irRebuildBegin(rb)
-    prebuildAgain(rb)
-    const ice = irRebuildEnd(rb, irFnrepCallers())
-    if ice != "" {
-      emitSoftFail = false
-      emitFail(ice)
-    }
+  const rb = irFnrepRebuildUnits()
+  irRebuildBegin(rb)
+  prebuildAgain(rb)
+  const ice = irRebuildEnd(rb, irFnrepCallers())
+  if ice != "" {
+    emitSoftFail = false
+    emitFail(ice)
   }
   // Each entry renders into a buffer of its own and joins the payload as one chunk, so no
   // buffer holds more than one function (D1976). `rows` marks the span rows the entry is
@@ -8571,6 +8614,14 @@ function buildCodePayload(
   svPlaceHelpers(codePayload)
   rvPlaceHelpers(codePayload)
   nvPlaceHelpers(codePayload)
+  if gHelpViewRoot >= 0 {
+    const rows = emitFnSpanStart.length
+    const entry: u8[] = []
+    if irViewRootFnCode(entry, viewRootRows(), "__view_root__") < 0 {
+      return -1
+    }
+    placeCodeEntry(codePayload, entry, rows, -1, -1, 3, "__view_root__")
+  }
   if gHelpAsFail >= 0 {
     const rows = emitFnSpanStart.length
     const entry: u8[] = []
@@ -8618,7 +8669,12 @@ function buildCodePayload(
         tailHelpName(row - TAIL_HELP),
       )
     } else if row >= 0 {
-      helpFrameBody(entry, mapSetFnBody(mapRowShape(row, mvMapTypeIdx.length)))
+      const sh = mapRowShape(row, mvMapTypeIdx.length)
+      const cmp = helpMapCompactFn(row)
+      if irMapSetFnCode(entry, mapCompactTysOf(sh), mapSetValRepOf(sh), cmp)
+        < 0 {
+        return -1
+      }
       placeCodeEntry(codePayload, entry, rows, -1, -1, 3, mapSetFnName(row))
     } else {
       if eqHelpFnCode(entry, -1 - row) < 0 { return -1 }
@@ -8698,10 +8754,10 @@ let dfeTag: string[] = []
 // Where the next held entry's calls begin in `dfeCallee`.
 let dfeEdgeAt = 0
 
-// The `fnStmts` slots kept, over the AST before any index is assigned. Roots: exports, functions a
-// top-level statement names, functions the compiler minted (absent from the tree `stmts`). A kept
-// body keeps each function an identifier names (by stem; operators, getters and methods are named
-// calls once rewritten) or it declares. Every slot is kept when one is no FuncDecl.
+// The `fnStmts` slots kept, over the AST before any index is assigned. Roots: exports, what a top
+// statement names, what the compiler minted (absent from the tree `stmts`). A kept body keeps what
+// it declares and each function a name keys as `reachFirstCompute` keys it (`byName` holds both
+// keys); methods and operators are named calls once rewritten. All are kept if one is no FuncDecl.
 function dfeLiveSlots(n: i32, stmts: i32[]): boolean[] {
   const live: boolean[] = []
   const byName: {[string]: i32[]} = Map()
@@ -8713,12 +8769,7 @@ function dfeLiveSlots(n: i32, stmts: i32[]): boolean[] {
     slotOf[d] = fe
     const fn = nodeAt(d)
     if fn is FuncDecl {
-      const k = dfeNameStem(fn.fnName)
-      if k != "" {
-        const have = byName[k] ?? []
-        have.push(fe)
-        byName[k] = have
-      }
+      rfIndexName(byName, dfeNameStem(fn.fnName), fn.fnName, fe)
     } else {
       all = true
     }
@@ -8758,12 +8809,15 @@ function dfeLiveSlots(n: i32, stmts: i32[]): boolean[] {
   const tops: i32[] = []
   for st in startStmts { tops.push(st) }
   for st in globalStmts { tops.push(st) }
-  for st in tops { dfeScan(st, -1, live, work, byName, slotOf) }
-  dfeCloseOver(live, work, byName, slotOf)
+  const top: {[i32]: boolean} = Map()
+  for st in globalStmts { top[st] = true }
+  const memo: {[string]: string[]} = Map()
+  for st in tops { dfeScan(st, -1, live, work, byName, slotOf, top, memo) }
+  dfeCloseOver(live, work, byName, slotOf, top, memo)
   dfeByRef = []
   for v in live { dfeByRef.push(v) }
   for fe in sourced { dfeReach(live, work, fe) }
-  dfeCloseOver(live, work, byName, slotOf)
+  dfeCloseOver(live, work, byName, slotOf, top, memo)
   return live
 }
 
@@ -8777,10 +8831,14 @@ function dfeCloseOver(
   work: i32[],
   byName: {[string]: i32[]},
   slotOf: {[i32]: i32},
+  top: {[i32]: boolean},
+  memo: {[string]: string[]},
 ) {
   while work.length > 0 {
     const fe = work.pop() ?? -1
-    if fe >= 0 { dfeScan(fnStmts[fe], fnStmts[fe], live, work, byName, slotOf) }
+    if fe >= 0 {
+      dfeScan(fnStmts[fe], fnStmts[fe], live, work, byName, slotOf, top, memo)
+    }
   }
   return 0
 }
@@ -8802,59 +8860,6 @@ function reachFirstContain(n: i32) {
       + esc
       + "` are kept by the emitter's reach but lie outside the reach computed before the elaboration",
   )
-}
-
-// Function name `name` without the instance suffix mono appends (`id$1` is an instance of `id`).
-function dfeNameStem(name: string): string {
-  let i = 0
-  while i < name.length {
-    if name.charCodeAt(i) == 36 {
-      return name.slice(0, i) // `$`
-    }
-    i = i + 1
-  }
-  return name
-}
-
-// Marks slot `fe` kept and queues its body once.
-function dfeReach(live: boolean[], work: i32[], fe: i32) {
-  if fe < 0 || fe >= live.length || live[fe] { return 0 }
-  live[fe] = true
-  work.push(fe)
-  return 0
-}
-
-// Reaches every function the subtree at `root` names or declares, `self` (the function whose body
-// this is, or -1) excepted.
-function dfeScan(
-  root: i32,
-  self: i32,
-  live: boolean[],
-  work: i32[],
-  byName: {[string]: i32[]},
-  slotOf: {[i32]: i32},
-) {
-  const todo: i32[] = [root]
-  while todo.length > 0 {
-    const at = todo.pop() ?? -1
-    if at >= 0 && at < P.nodes.length {
-      const nd = nodeAt(at)
-      if nd is FuncDecl && at != self { dfeReach(live, work, slotOf[at] ?? -1) }
-      let name = ""
-      if nd is Ident { name = nd.identName }
-      // An integer `toString` part is built with its renderer in place (`tpl_hole.vl`).
-      if nd is Call && tplIntHoleArg(at) >= 0 {
-        dfeReach(live, work, slotOf[tplIntoDecl()] ?? -1)
-      }
-      if name != "" {
-        for fe in byName[dfeNameStem(name)] ?? [] { dfeReach(live, work, fe) }
-        const d = identDeclOf(at)
-        if d >= 0 { dfeReach(live, work, slotOf[d] ?? -1) }
-      }
-      nodeChildrenPush(at, todo)
-    }
-  }
-  return 0
 }
 
 // Start holding code entries back and recording calls.

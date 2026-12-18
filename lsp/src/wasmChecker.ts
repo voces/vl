@@ -427,7 +427,7 @@ export type WasmChecker = {
   setTestEmitRefusal: (on: boolean) => void;
   /**
    * Compile the NEXT `compile` for `-O` (`setOptimized` on the seed): the emitter keeps map
-   * stores inline, where binaryen can scalarise them. Its bytes go on to `optimizeModule`
+   * probes and list growth inline for binaryen. Its bytes go on to `optimizeModule`
    * (`compiler/optHost.ts`). A no-op on a seed that predates the export.
    */
   setOptimized: (on: boolean) => void;
@@ -774,8 +774,7 @@ export type WasmChecker = {
    *
    * `path`, when given, is staged into the seed's `lintSetPath` channel before
    * the pass runs — checkout-root-relative, e.g. `compiler/typecheck.vl` — so a
-   * path-scoped rule (`prefer-interpolation`'s and `compiler-no-interpolation`'s
-   * `compiler/` scoping, `std-comment-audience`'s `std/` scoping) sees the same
+   * path-scoped rule (`prefer-interpolation`'s `compiler/` scoping, `std-comment-audience`'s `std/` scoping) sees the same
    * tree the CLI does. Omitted, it is as if the file has no path: every such
    * rule declines. An older seed without the staging exports is unaffected —
    * the guard below just skips them, the same fallback the lint's other

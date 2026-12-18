@@ -5,7 +5,8 @@
 **Status:** partial
 
 **Spec:** [T8.3](../../spec/functions.md#t8-3) (a function used at another function type behaves
-exactly as a hand-written wrapper would); no new rule.
+exactly as a hand-written wrapper would) and [T8.4](../../spec/functions.md#t8-4) (it keeps its
+identity through every conversion and move); no new rule.
 
 **Invariant.** Every call through a class [`fnrep`](../fnrep/README.md) decides, holds, or leaves
 undecided at closure storage, at signature `s`,
@@ -56,8 +57,8 @@ signature to borrow: written at one member's, it reaches the others at their own
   callee operand's type as the builder typed it in the unit's own frame
   (a keyed instance's included), and only where that type names the call's `$fnsig`; never a
   place's type, since a shared container row may join unrelated record types. It gives each
-  recorded creation
-  one entry per key (`compiler/fnrep_state.vl:fnrepBundleSet`): its unit's own where `sᵢ` is its
+  recorded creation, a set id's conversion's member closure included
+  (`compiler/ir_fnrep.vl:tagCloCreations`), one entry per key (`compiler/fnrep_state.vl:fnrepBundleSet`): its unit's own where `sᵢ` is its
   key, else a conversion entry (`fnrepConvSet`) where its own type is assignable to `sᵢ`'s (T8.3),
   else, for a member whose declaration has no environment, a conversion entry to its unit at `sᵢ`,
   or, for a capturing member, to its lambda's unit at `sᵢ` that shares the creation's environment

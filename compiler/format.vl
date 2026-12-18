@@ -21,14 +21,17 @@ import {
   Block,
   BoolLit,
   BreakStmt,
+  BreakVal,
   Call,
   CharLit,
   CompoundAssign,
   ContinueStmt,
   ErrExpr,
+  ExprBody,
   FieldDef,
   FieldInit,
   ForIn,
+  ForPat,
   ForRange,
   FuncDecl,
   Ident,
@@ -46,12 +49,14 @@ import {
   NumLit,
   ObjLit,
   OptMember,
+  OptParam,
   P,
   Param,
   Paren,
   PostIncr,
   PreIncr,
   Program,
+  RecPat,
   RetStmt,
   SHAPE_FIELD,
   SHAPE_FINISH,
@@ -63,11 +68,11 @@ import {
   StrLit,
   TemplateLit,
   TypeDecl,
+  TypePat,
   TypeRef,
   Unary,
   UnionDecl,
   WhileStmt,
-  brkValSeen,
   callTyArgEndsOf,
   callTyArgsOf,
   declNameTokOf,
@@ -76,14 +81,9 @@ import {
   getDeclPropOf,
   isBodyTyDecl,
   nodeAt,
-  nodeChildren,
   nodeEndOf,
   omDotStr,
   opDeclOpOf,
-  patFields,
-  patGenerated,
-  patKw,
-  patNames,
   synAt,
   tokKind,
   tokLine,
@@ -647,20 +647,14 @@ export function formatProgram(progRoot: i32) {
     // D1045 — a body-scoped `type` is filtered one scope in for the same reason: the parser
     // hoists it into `progStmts` and it stays at its lexical position as well.
     topPrevLine = emitImports()
-    fmtBrkVal = Map()
     exprSeen = Map()
-    fmtFoldBreaks(progRoot)
     const stmts: i32[] = []
     let fi = 0
     while fi < root.progStmts.length {
       const fn = nodeAt(root.progStmts[fi])
       if !(fn is ImportDecl) {
         const fx = root.progStmts[fi]
-        if (
-          !isBodyTyDecl(fx)
-          && externGlobalLinkOfNode(fx) < 0
-          && !(patGenerated[fx] ?? false)
-        ) {
+        if (!isBodyTyDecl(fx) && externGlobalLinkOfNode(fx) < 0) {
           stmts.push(fx)
         }
       }
@@ -705,77 +699,18 @@ function hasMark(text: string) {
   return false
 }
 
-// `break v` parses as the value's statement followed by the break (`brkHasVal`). The printer
-// reads the two as one statement, so `fmtFoldBreaks` moves each value out of its list into
-// this map, keyed by the break node.
-let fmtBrkVal: {[i32]: i32} = Map()
-
-// Folds every `break v` under node `ix`, values included, as `fmtBrkVal` describes.
-// Walked with an explicit stack, since an `else if` chain nests thousands deep (D1990).
-function fmtFoldBreaks(root: i32) {
-  if !brkValSeen { return 0 }
-  const todo: i32[] = [root]
-  while todo.length > 0 {
-    const ix = todo.pop() ?? -1
-    if ix >= 0 && ix < P.nodes.length {
-      const kids = nodeChildren(ix)
-      let i = 0
-      while i < kids.length {
-        todo.push(kids[i])
-        i = i + 1
-      }
-      fmtFoldBlock(ix)
-    }
-  }
-  return 0
-}
-
-// Folds the `break v`s of one statement list, when `ix` is a block.
-function fmtFoldBlock(ix: i32) {
-  const n = nodeAt(ix)
-  if n is Block {
-    const st = fmtVisible(n.blkStmts)
-    const out: i32[] = []
-    let j = 0
-    while j < st.length {
-      let folded = false
-      const b = nodeAt(fmtNodeOr(st[j]))
-      if b is BreakStmt {
-        if b.brkHasVal == 1 && out.length > 0 {
-          fmtBrkVal[st[j]] = out[out.length - 1]
-          out.pop()
-          out.push(st[j])
-          folded = true
-        }
-      }
-      if !folded { out.push(st[j]) }
-      j = j + 1
-    }
-    while st.length > 0 { st.pop() }
-    let m = 0
-    while m < out.length {
-      st.push(out[m])
-      m = m + 1
-    }
-  }
-  return 0
-}
-
-// `ix` where it names an arena node, else the root (never a break).
-function fmtNodeOr(ix: i32): i32 {
-  if ix < 0 || ix >= P.nodes.length { return 0 }
-  return ix
-}
-
 // The `break` statement's text: the keyword, its `@label` and its value.
 function breakText(ix: i32, indent: i32): string {
   const n = nodeAt(ix)
   if n is BreakStmt {
-    let t = n.brkKw
-    if n.brkLabel.length > 0 { t = t + " @" + n.brkLabel }
-    const v = fmtBrkVal[ix] ?? -1
-    if v >= 0 { t = t + " " + expr(v, indent, 0) }
-    return t
+    if n.brkLabel.length > 0 { return n.brkKw + " @" + n.brkLabel }
+    return n.brkKw
+  }
+  const s = synAt(ix)
+  if s is BreakVal {
+    let t = s.bvKw
+    if s.bvLabel.length > 0 { t = t + " @" + s.bvLabel }
+    return t + " " + expr(s.bvValue, indent, 0)
   }
   return ""
 }
@@ -1287,17 +1222,19 @@ function closingBrace(indent: i32) {
 // `function(x: i32) x`, which does not re-parse and trips the round-trip gate (D1644).
 function emitStatement(ix: i32, indent: i32) {
   const n = nodeAt(ix)
-  if n is LetDecl {
-    emitLet(ix, n, indent)
+  const lv = letViewOf(ix)
+  const fv = forViewOf(ix)
+  if lv != null {
+    emitLet(ix, lv, indent)
   } else if n is RetStmt {
     emitReturn(n, indent)
   } else if n is WhileStmt {
     emitWhile(ix, n, indent)
   } else if n is ForRange {
     emitForRange(ix, n, indent)
-  } else if n is ForIn {
-    emitForIn(ix, n, indent)
-  } else if n is BreakStmt {
+  } else if fv != null {
+    emitForIn(fv, indent)
+  } else if n is BreakStmt || synAt(ix) is BreakVal {
     emitMultiline(breakText(ix, indent), indent)
   } else if n is ContinueStmt {
     emitBreakContinue(n.contKw, n.contLabel, indent)
@@ -1350,17 +1287,65 @@ function emitExpressionStatement(ix: i32, indent: i32) {
   return 0
 }
 
-// How a binding's name is written: its name, or the record pattern it stands for (S2.6).
-function letHeadName(ix: i32, node: LetDecl): string {
-  const kw = patKw[ix] ?? ""
-  if kw != "" { return kw + " " + patText(ix) }
-  return node.letKw + " " + node.letName
+// A declaration as written: `kw name`, or a record pattern's `kw { … }` (S2.6), its type and value.
+type LetView = { lvHead: string, lvTy: i32, lvInit: i32 }
+
+function letViewOf(ix: i32): LetView | null {
+  const n = nodeAt(ix)
+  if n is LetDecl {
+    return {
+      lvHead: n.letKw + " " + n.letName,
+      lvTy: n.letType,
+      lvInit: n.letInit,
+    }
+  }
+  const s = synAt(ix)
+  if s is RecPat {
+    return {
+      lvHead: s.rpKw + " " + patText(s.rpFields, s.rpNames),
+      lvTy: s.rpTy,
+      lvInit: s.rpInit,
+    }
+  }
+  return null
 }
 
-// A record pattern's source spelling, `{ a, b: n }`, from the row its temporary carries.
-function patText(ix: i32): string {
-  const fs = patFields[ix] ?? []
-  const ns = patNames[ix] ?? []
+// A `for … in` loop as written: its variables (a record pattern's spelling, S2.6), iterable,
+// body and label.
+type ForView = {
+  fvVars: string,
+  fvVar2: string,
+  fvIter: i32,
+  fvBody: i32,
+  fvLabel: string,
+}
+
+function forViewOf(ix: i32): ForView | null {
+  const n = nodeAt(ix)
+  if n is ForIn {
+    return {
+      fvVars: n.fiVar,
+      fvVar2: n.fiVar2,
+      fvIter: n.fiIter,
+      fvBody: n.fiBody,
+      fvLabel: n.fiLabel,
+    }
+  }
+  const s = synAt(ix)
+  if s is ForPat {
+    return {
+      fvVars: patText(s.fpFields, s.fpNames),
+      fvVar2: s.fpVar2,
+      fvIter: s.fpIter,
+      fvBody: s.fpBody,
+      fvLabel: s.fpLabel,
+    }
+  }
+  return null
+}
+
+// A record pattern's source spelling, `{ a, b: n }`, from its fields and the names they bind.
+function patText(fs: string[], ns: string[]): string {
   const parts: string[] = []
   let i = 0
   while i < fs.length {
@@ -1381,30 +1366,11 @@ function patText(ix: i32): string {
   return out + " }"
 }
 
-// `st` without the bindings a record pattern generated, which its pattern prints.
-function fmtVisible(st: i32[]): i32[] {
-  let any = false
-  for x in st {
-    if patGenerated[x] ?? false { any = true }
-  }
-  // The same list when nothing is hidden: the break-value fold reads blocks by identity.
-  if !any { return st }
-  const out: i32[] = []
-  for x in st {
-    if !(patGenerated[x] ?? false) { out.push(x) }
-  }
-  return out
-}
-
-function emitLet(ix: i32, node: LetDecl, indent: i32) {
-  let head = exportPrefix(ix) + letHeadName(ix, node)
-  if node.letType >= 0 { head = head + ": " + recoverType(node.letType) }
-  if node.letInit >= 0 {
-    const valueText = expr(
-      node.letInit,
-      indent,
-      indent * 2 + dispWidth(head) + 3,
-    )
+function emitLet(ix: i32, lv: LetView, indent: i32) {
+  let head = exportPrefix(ix) + lv.lvHead
+  if lv.lvTy >= 0 { head = head + ": " + recoverType(lv.lvTy) }
+  if lv.lvInit >= 0 {
+    const valueText = expr(lv.lvInit, indent, indent * 2 + dispWidth(head) + 3)
     emitMultiline(head + " = " + valueText, indent)
   } else {
     emitMultiline(head, indent)
@@ -1547,7 +1513,7 @@ function emitTypeOrUnionDecl(ix: i32, indent: i32, isRecord: boolean) {
 
 function emitBlockStatement(_ix: i32, node: Block, indent: i32) {
   emitLine(indent, "{")
-  emitStatements(fmtVisible(node.blkStmts), indent + 1)
+  emitStatements(node.blkStmts, indent + 1)
   closingBrace(indent)
   return 0
 }
@@ -1607,7 +1573,7 @@ function emitWhile(_ix: i32, node: WhileStmt, indent: i32) {
 function emitBlockBody(blockIx: i32, indent: i32) {
   const n = nodeAt(blockIx)
   if n is Block {
-    emitStatements(fmtVisible(n.blkStmts), indent + 1)
+    emitStatements(n.blkStmts, indent + 1)
     // Flush comments that sit inside the block after its last statement (or in an
     // empty block) but before the closing `}`. Without this they stay pending and
     // bind to the next statement emitted — e.g. a `// skip` in an empty `if` branch
@@ -1621,7 +1587,7 @@ function emitBlockBody(blockIx: i32, indent: i32) {
 function emitBareBody(blockIx: i32, indent: i32) {
   const n = nodeAt(blockIx)
   if n is Block {
-    const st = fmtVisible(n.blkStmts)
+    const st = n.blkStmts
     if st.length > 0 { emitStatement(st[0], indent) }
   }
   return 0
@@ -1642,15 +1608,14 @@ function emitForRange(_ix: i32, node: ForRange, indent: i32) {
   return 0
 }
 
-function emitForIn(ix: i32, node: ForIn, indent: i32) {
+function emitForIn(fv: ForView, indent: i32) {
   let label = ""
-  if node.fiLabel.length > 0 { label = "@" + node.fiLabel + " " }
-  const iter = expr(node.fiIter, indent, 0)
-  let vars = node.fiVar
-  if (patKw[ix] ?? "") != "" { vars = patText(ix) }
-  if node.fiVar2 != "" { vars = vars + ", " + node.fiVar2 }
+  if fv.fvLabel.length > 0 { label = "@" + fv.fvLabel + " " }
+  const iter = expr(fv.fvIter, indent, 0)
+  let vars = fv.fvVars
+  if fv.fvVar2 != "" { vars = vars + ", " + fv.fvVar2 }
   const head = label + "for " + vars + " in " + iter
-  emitLoopBody(head, node.fiBody, indent, nodeEndOf(node.fiIter))
+  emitLoopBody(head, fv.fvBody, indent, nodeEndOf(fv.fvIter))
   return 0
 }
 
@@ -1697,11 +1662,13 @@ function emitIf(ix: i32, node: IfStmt, indent: i32) {
   return 0
 }
 
-// The single inline statement of a synthesized one-statement block.
+// The single inline statement of a synthesized one-statement block, or an expression body.
 function bareBodyInline(blockIx: i32, indent: i32) {
+  const s = synAt(blockIx)
+  if s is ExprBody { return statementInline(s.ebExpr, indent) }
   const n = nodeAt(blockIx)
   if n is Block {
-    const st = fmtVisible(n.blkStmts)
+    const st = n.blkStmts
     if st.length > 0 { return statementInline(st[0], indent) }
   }
   return ""
@@ -1732,10 +1699,8 @@ function armObjectText(blockIx: i32, indent: i32): string {
   }
   const n = nodeAt(blockIx)
   if n is Block {
-    if fmtVisible(n.blkStmts).length != 1 { return "" }
-    if isRecordLiteral(fmtVisible(n.blkStmts)[0]) {
-      return expr(fmtVisible(n.blkStmts)[0], indent, 0)
-    }
+    if n.blkStmts.length != 1 { return "" }
+    if isRecordLiteral(n.blkStmts[0]) { return expr(n.blkStmts[0], indent, 0) }
   }
   return ""
 }
@@ -1762,7 +1727,7 @@ function inlineBlockBody(blockIx: i32, indent: i32) {
   return if n is Block {
     const sl = startLineOf(blockIx)
     if sl > 0 && commentInNodes(blockIx, blockIx) { return "" }
-    const st = fmtVisible(n.blkStmts)
+    const st = n.blkStmts
     if st.length == 0 { return "{}" }
     // A multi-statement body inlines only as the `;` run the author wrote on one line; the
     // caller width-checks the result. A single statement inlines regardless.
@@ -2017,17 +1982,13 @@ function functionHeader(ix: i32, node: FuncDecl, reserved: i32) {
   return prefix + paramList + ret
 }
 
-// One parameter `name: Type` (or `name` when untyped), with any default value. A
-// `name?: Type` reprints from the surface marker `parOpt`: the parser desugared the
-// annotation to `Type | null` and the default to `null`, and both are what the `?` says, so
-// neither is printed beside it. The annotation node's span still covers exactly the `Type`.
+// One parameter `name: Type` (or `name` when untyped), with any default value; an `OptParam`
+// reprints as written, its annotation's span covering exactly the `Type`.
 function paramText(ix: i32) {
+  const s = synAt(ix)
+  if s is OptParam { return s.opName + "?: " + recoverType(s.opType) }
   const n = nodeAt(ix)
   if n is Param {
-    if n.parOpt == 1 {
-      if n.parType >= 0 { return n.parName + "?: " + recoverType(n.parType) }
-      return n.parName + "?"
-    }
     let t = n.parName
     if n.parRest == 1 { t = "..." + t }
     if n.parType >= 0 { t = t + ": " + recoverType(n.parType) }
@@ -2044,15 +2005,16 @@ function statementInline(ix: i32, indent: i32) {
     if n.retArg < 0 { return "return" }
     return "return " + expr(n.retArg, indent, 0)
   }
-  if n is BreakStmt { return breakText(ix, indent) }
+  if n is BreakStmt || synAt(ix) is BreakVal { return breakText(ix, indent) }
   if n is ContinueStmt {
     if n.contLabel.length > 0 { return "continue @" + n.contLabel }
     return "continue"
   }
-  if n is LetDecl { return letInline(ix, n, indent) }
+  const lv = letViewOf(ix)
+  if lv != null { return letInline(lv, indent) }
   if n is WhileStmt { return sliceFallback(ix) }
   if n is ForRange { return sliceFallback(ix) }
-  if n is ForIn { return sliceFallback(ix) }
+  if forViewOf(ix) != null { return sliceFallback(ix) }
   if n is Block { return sliceFallback(ix) }
   // An `if` here is an expression body (`() => if …`): it takes the expression printer, whose
   // multi-line form keeps every arm's statements apart (D1998).
@@ -2061,10 +2023,10 @@ function statementInline(ix: i32, indent: i32) {
 }
 
 // Inline form of a `let`/`const` declaration (single-statement body context).
-function letInline(ix: i32, node: LetDecl, indent: i32) {
-  let head = letHeadName(ix, node)
-  if node.letType >= 0 { head = head + ": " + recoverType(node.letType) }
-  if node.letInit >= 0 { return head + " = " + expr(node.letInit, indent, 0) }
+function letInline(lv: LetView, indent: i32) {
+  let head = lv.lvHead
+  if lv.lvTy >= 0 { head = head + ": " + recoverType(lv.lvTy) }
+  if lv.lvInit >= 0 { return head + " = " + expr(lv.lvInit, indent, 0) }
   return head
 }
 
@@ -2126,7 +2088,7 @@ function exprRender(ix: i32, indent: i32, column: i32) {
   if n is Block { return blockExpr(ix, n, indent) }
   if n is MatchExpr { return matchExprFmt(ix, n, indent, column) }
   if n is ShapeForm { return shapeFormFmt(ix, n, indent, column) }
-  if n is WhileStmt || n is ForRange || n is ForIn {
+  if n is WhileStmt || n is ForRange || forViewOf(ix) != null {
     return loopExpr(ix, indent)
   }
   return sliceFallback(ix)
@@ -2167,19 +2129,19 @@ function loopExpr(ix: i32, indent: i32) {
   return inner
 }
 
-// One match arm pattern. A string literal or the `_` wildcard render as the expression they
-// are; a type pattern is an `IsExpr` the parser minted over the scrutinee and must not go
-// through `expr`, which would render the guard surface `scrut is C`. Its `[pos, end)` span
-// is exactly the type's source text, so the verbatim slice round-trips it.
+// One match arm pattern and its payload clause; a literal or `_` has no clause (`bindIx` -1).
 function matchPatFmt(patIx: i32, bindIx: i32, indent: i32) {
-  const pn = nodeAt(patIx)
-  if pn is IsExpr {
-    const raw = trimWs(recoverType(patIx))
-    if raw.length > 0 { return raw + matchBindFmt(bindIx) }
-    // No span (a synthesized pattern): the check-type name is the canonical spelling.
-    return demangleSpelling(pn.isVariant) + matchBindFmt(bindIx)
-  }
-  return expr(patIx, indent, 0)
+  return expr(patIx, indent, 0) + matchBindFmt(bindIx)
+}
+
+// A type pattern's type: its `[pos, end)` span is the type's source text, so the verbatim slice
+// round-trips it; with no span, the check-type name is the canonical spelling.
+function typePatText(ix: i32) {
+  const raw = trimWs(recoverType(ix))
+  if raw.length > 0 { return raw }
+  const s = synAt(ix)
+  if s is TypePat { return demangleSpelling(s.tpTy) }
+  return ""
 }
 
 // A pattern's payload-binding clause `{x, y: b, p: {q}}`, or "" when there is none. Rendered
@@ -2193,13 +2155,8 @@ function matchBindFmt(bindIx: i32) {
     // An empty clause is a form the parser refuses, so the printer may not put one back: the
     // group renderer would brace an empty group as `{}`, and a recovered parse still banks the
     // Block. Printing the bare pattern is what the refusal tells the author to write.
-    if fmtVisible(bn.blkStmts).length == 0 { return "" }
-    return matchBindGroupFmt(
-      fmtVisible(bn.blkStmts),
-      0,
-      fmtVisible(bn.blkStmts).length,
-      0,
-    )
+    if bn.blkStmts.length == 0 { return "" }
+    return matchBindGroupFmt(bn.blkStmts, 0, bn.blkStmts.length, 0)
   }
   return ""
 }
@@ -2578,7 +2535,9 @@ function renderAssign(_ix: i32, node: BinExpr, indent: i32, column: i32) {
     + expr(node.binRight, indent, column + dispWidth(left) + 3)
 }
 
-// A construct the parser kept as written: `a op= b`, `++a`, `a++`, a template, `!is` or `===`.
+// A construct the parser kept as written: `a op= b`, `++a`, `a++`, a template, `!is`, `===`,
+// a type or record pattern, a `for` over a record pattern, a `break` with a value, an expression
+// body or an optional parameter.
 function synRender(ix: i32, indent: i32, column: i32) {
   const s = synAt(ix)
   if s is CompoundAssign {
@@ -2592,12 +2551,21 @@ function synRender(ix: i32, indent: i32, column: i32) {
   if s is PreIncr { return s.preOp + expr(s.preTarget, indent, column + 2) }
   if s is PostIncr { return expr(s.postTarget, indent, column) + s.postOp }
   if s is IdentEq { return writtenBinary(ix, s.ieOp, indent, column) }
+  if s is TypePat { return typePatText(ix) }
+  if s is RecPat {
+    const lv = letViewOf(ix)
+    if lv != null { return letInline(lv, indent) }
+  }
   if s is NegIs {
     return expr(s.niObj, indent, column) + " !is " + recoverIsType(s.niIs)
   }
   // A template reprints its own source bytes, as a string literal does: the bytes between the
   // delimiters are data, and a multiline template's newlines and indentation are content.
   if s is TemplateLit { return sliceNode(ix) }
+  if s is ForPat { return loopExpr(ix, indent) }
+  if s is BreakVal { return breakText(ix, indent) }
+  if s is ExprBody { return bareBodyInline(ix, indent) }
+  if s is OptParam { return paramText(ix) }
   return ""
 }
 
@@ -3314,7 +3282,7 @@ function functionExpr(_ix: i32, node: FuncDecl, indent: i32, column: i32) {
     if bn is Block {
       const saved = outBuf
       outBuf = []
-      emitStatements(fmtVisible(bn.blkStmts), indent + 1)
+      emitStatements(bn.blkStmts, indent + 1)
       // Flush the comments after the body's last statement (still inside the
       // swapped buffer) so they stay within the lambda's `}` — the same
       // trailing-comment flush `emitBlockBody` does for statement blocks.
@@ -3411,7 +3379,7 @@ function ifArmHoldsRun(ix: i32): boolean {
 
 function blockStmtCount(ix: i32): i32 {
   const n = nodeAt(ix)
-  if n is Block { return fmtVisible(n.blkStmts).length }
+  if n is Block { return n.blkStmts.length }
   return 0
 }
 
@@ -3515,7 +3483,7 @@ function blockExpr(ix: i32, node: Block, indent: i32) {
   if ao != "" { return ao }
   const saved = outBuf
   outBuf = []
-  emitStatements(fmtVisible(node.blkStmts), indent + 1)
+  emitStatements(node.blkStmts, indent + 1)
   // Flush the comments after the block's last statement (still inside the
   // swapped buffer) so they stay within the closing `}` — the same
   // trailing-comment flush `emitBlockBody` does for statement blocks.
@@ -3525,9 +3493,7 @@ function blockExpr(ix: i32, node: Block, indent: i32) {
   // D1647 — an empty body is `{}`, the spelling every other empty block in the language keeps
   // (`inlineBlockBody`); the general path below renders the absent body as its own blank line.
   // A body holding only comments is NOT empty: `inner` carries them and takes that path.
-  if fmtVisible(node.blkStmts).length == 0 && rstripNl(inner).length == 0 {
-    return "{}"
-  }
+  if node.blkStmts.length == 0 && rstripNl(inner).length == 0 { return "{}" }
   // Rejoin the body once — a running `result = result + line` accumulator here is
   // O(lines²) allocation under the non-freeing GC.
   const out: string[] = []

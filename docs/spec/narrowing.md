@@ -232,11 +232,12 @@ answer it.
 > become a `K[]` it shares no value with, and an unwritten one holds no type, so every test passes. The narrowing ends at the first write that might add
 > a non-`K`, and where the checker cannot tell whether a write reaches the container it ends too.
 
-> Status: over a union of map types, `is` reads the member the value was delivered as, so a value
-> that fits the narrower member answers `false` (D18613). `m is {[K]: V2}` where `V2` stores like
-> `V1` (`{[string]: K}` over `{[string]: i32}`) is refused, "`is` cannot tell … yet: they share
-> one representation" (D18614). A list of nullable elements tested against a literal set
-> (`(i32 | null)[]` against `(0 | 1)[]`) is refused at emit (D19853).
+> Status: over a union of map types whose member holding the narrower values stores them apart
+> from `V2` other than by a null in the same slot (`{[string]: i32} | {[string]: i32 | string}`),
+> `is` reads the member the value was delivered as (D19969). Over a union member stored apart from
+> the pattern, the then arm reads at the member's own type, not at `V2` (D19955). A Json value's
+> narrowing ends at every write that may reach it, one whose value lies within the pattern
+> included (D19971).
 
 <a id="n2-3"></a>**N2.3** `x is L`, for a literal or a union of literals `L`, narrows a literal union the same
 way. A compare `x == L` against one literal narrows exactly as `x is L` does, and `x != L` as

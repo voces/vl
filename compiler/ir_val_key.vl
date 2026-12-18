@@ -1,0 +1,182 @@
+// `ir_val_key.vl`: the value-keyed map structs, one per value key code `MAP_KEY_VAL + i`, and the
+// key list each reads, as the eq rep catalog decides it (`mapValKeyListFn`, installed by
+// `emitProgram`). Legacy emit dispatches here and holds no value-key logic of its own.
+import {
+  MAP_KEY_STR,
+  MAP_KEY_VAL,
+  mapValKeyCount,
+  mapValKeyMintAll,
+} from "./check_ty_rep"
+import {
+  LBK_F32_LIST,
+  LBK_F64_LIST,
+  LBK_I32_LIST,
+  LBK_I64_LIST,
+  LBK_REF,
+  LBK_STR_LIST,
+  LBK_U8_LIST,
+  LBK_V128_LIST,
+  TSK_MAP_VAL,
+  VKind,
+  gMapDeletes,
+  ia64Ty,
+  lTy,
+  mAllocType,
+  rlBackIdx,
+  rlWrapIdx,
+  sTy,
+} from "./emit_state"
+import { putSleb } from "./wasm_names"
+import { i32ToStr } from "./ast"
+
+// Index `i`'s struct, its key list's backing and wrapper, ref-list row (-1 for a scalar list),
+// element (its heap for a reference, else -1 i32, -2 i64, -3 f64, -4 f32) and `LBK_*` kind.
+export let mStructValIdx: i32[] = []
+let mValKeyBack: i32[] = []
+let mValKeyWrap: i32[] = []
+export let mValKeyRow: i32[] = []
+export let mValKeyElem: i32[] = []
+let mValKeyKind: i32[] = []
+export function mValKeyReset() {
+  mStructValIdx = []
+  mValKeyBack = []
+  mValKeyWrap = []
+  mValKeyRow = []
+  mValKeyElem = []
+  mValKeyKind = []
+}
+// Pushes the row, backing, wrapper, element and kind of code `code`'s key list onto `out`, or
+// answers -1.
+export let mapValKeyListFn: (code: i32, out: i32[]) => i32 = mapValKeyListNone
+function mapValKeyListNone(_code: i32, _out: i32[]): i32 { return -1 }
+
+// The backing and wrapper of index `i`'s key list, read through its ref-list row when it has one,
+// since a row minted while the pairs are assigned takes its pair later.
+export function mValKeyBackOf(i: i32): i32 {
+  const r = mValKeyRow[i]
+  return if r >= 0 && r < rlBackIdx.length { rlBackIdx[r] } else { mValKeyBack[i] }
+}
+export function mValKeyWrapOf(i: i32): i32 {
+  const r = mValKeyRow[i]
+  return if r >= 0 && r < rlWrapIdx.length { rlWrapIdx[r] } else { mValKeyWrap[i] }
+}
+
+// The struct of index `i`, minting it after its key list and the types its other fields name on
+// first ask; -1 for a key with no list.
+export function mapValTy(i: i32): i32 {
+  while mStructValIdx.length <= i {
+    mStructValIdx.push(-1)
+    mValKeyBack.push(-1)
+    mValKeyWrap.push(-1)
+    mValKeyRow.push(-1)
+    mValKeyElem.push(-1)
+    mValKeyKind.push(-1)
+  }
+  if mStructValIdx[i] < 0 {
+    const out: i32[] = []
+    if mapValKeyListFn(MAP_KEY_VAL + i, out) < 0
+      || out.length < 5
+      || out[3] < -4 {
+      return -1
+    }
+    mValKeyRow[i] = out[0]
+    mValKeyBack[i] = out[1]
+    mValKeyWrap[i] = out[2]
+    mValKeyElem[i] = out[3]
+    mValKeyKind[i] = out[4]
+    lTy()
+    if gMapDeletes { ia64Ty() }
+    mStructValIdx[i] = mAllocType(TSK_MAP_VAL, i)
+  }
+  return mStructValIdx[i]
+}
+
+// The list rep of key code `code`'s key list, `eqListKindOfListRep`'s inverse; null where the
+// catalog declines it.
+export function valKeyListRep(code: i32): VKind | null {
+  if code < MAP_KEY_VAL || mapValTy(code - MAP_KEY_VAL) < 0 { return null }
+  const k = mValKeyKind[code - MAP_KEY_VAL]
+  if k == LBK_I32_LIST { return "list" }
+  if k == LBK_U8_LIST { return "u8list" }
+  if k == LBK_I64_LIST { return "i64list" }
+  if k == LBK_F32_LIST { return "f32list" }
+  if k == LBK_V128_LIST { return "v128list" }
+  if k == LBK_F64_LIST { return "f64list" }
+  if k == LBK_STR_LIST { return "strlist" }
+  if k == LBK_REF { return "reflist" }
+  return null
+}
+
+// The heap of key code `code`'s keys when its backing holds references, else -1.
+export function valKeyRefHeap(code: i32): i32 {
+  if code == MAP_KEY_STR { return sTy() }
+  if code < MAP_KEY_VAL || mapValTy(code - MAP_KEY_VAL) < 0 { return -1 }
+  return mValKeyElem[code - MAP_KEY_VAL]
+}
+
+// The struct of key code `code`, or -1 for a code that is no value key or has no key list.
+export function valKeyMapTy(code: i32): i32 {
+  return if code >= MAP_KEY_VAL { mapValTy(code - MAP_KEY_VAL) } else { -1 }
+}
+
+// The ref-list row of key code `code`'s key list, or -1.
+export function valKeyRow(code: i32): i32 {
+  return if valKeyMapTy(code) >= 0 { mValKeyRow[code - MAP_KEY_VAL] } else { -1 }
+}
+
+// The value key code count emit lays its helper rows and union code bands out at.
+let valKeyCountAt = 0
+// Forgets every value-keyed struct and the frozen count, once per compile.
+export function valKeyEmitReset() {
+  valKeyCountAt = mapValKeyCount()
+  mValKeyReset()
+}
+// Codes every map key type before the passes, freezing the count.
+export function valKeyCodesFreeze() { valKeyCountAt = mapValKeyMintAll() }
+// Whether a key type has been coded since `valKeyCodesFreeze`.
+export function valKeyCodesMoved(): boolean {
+  return mapValKeyCount() != valKeyCountAt
+}
+
+// The valtype bytes of key code `code`'s key list element: a nullable ref to its heap, else
+// the scalar the eq rep catalog stores it as.
+function valKeyElemValtype(code: i32): u8[] {
+  const out: u8[] = []
+  const e = valKeyRefHeap(code)
+  if e >= 0 { return valKeyRefBytes(0x63, e) }
+  const s = if valKeyMapTy(code) >= 0 { mValKeyElem[code - MAP_KEY_VAL] } else { -1 }
+  out.push(
+    if s == -2 { 0x7e } else if s == -3 { 0x7c } else if s == -4 { 0x7d } else { 0x7f },
+  )
+  return out
+}
+
+function valKeyRefBytes(form: i32, heap: i32): u8[] {
+  const out: u8[] = [form]
+  putSleb(out, heap)
+  return out
+}
+
+// The frame-local slot of key code `code`'s map frame slot `k`, laid out as `mapI32KeyLocal`'s.
+export function valKeyFrameSlot(code: i32, k: i32): i32 {
+  return 8 * (code - MAP_KEY_VAL) + k
+}
+
+// The valtype bytes of frame-local slot `slot` (`valKeyFrameSlot`): the key, the map, else a
+// key backing, the last two non-null refs.
+export function valKeyFrameValtype(slot: i32): u8[] {
+  const i = slot / 8
+  if slot % 8 == 0 { return valKeyElemValtype(MAP_KEY_VAL + i) }
+  return valKeyRefBytes(
+    0x64,
+    if slot % 8 == 4 { mapValTy(i) } else { mValKeyBackOf(i) },
+  )
+}
+
+// Whether map key code `code` is a value key (`MAP_KEY_VAL` plus an index).
+export function valKeyIsVal(code: i32): boolean { return code >= MAP_KEY_VAL }
+
+// The ref-list twin signature of a mono map element keyed by value key code `code`.
+export function valKeyTwinSig(code: i32): string {
+  return "3:mk" + i32ToStr(code)
+}

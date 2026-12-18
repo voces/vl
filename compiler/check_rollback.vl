@@ -145,6 +145,14 @@ import {
   holeTpJoinLog,
   holeTpJoinTruncate,
 } from "./check_tp_join"
+import {
+  nodeTyIx,
+  nodeTyJournalIsOn,
+  nodeTyJournalN,
+  nodeTyJournalSet,
+  nodeTySet,
+  nodeTyUndo,
+} from "./check_node_tys"
 import { T } from "./check_types"
 import { lpValTyUndo } from "./check_null_holes"
 import { writtenRows } from "./check_hole_links"
@@ -233,12 +241,17 @@ const RB_NODE_BANKS = 4194304
 // notes and every constraint family, which its second pass records again.
 export const RB_CALL_REJOIN = RB_DIAGS | RB_LINT | RB_CSTR
 
-// Every family but the pin notes: an elaboration leaves no row behind (`elabOne`).
+// Every family but the pin notes and the node types, which a site names beside the journal it
+// opens: an elaboration leaves no row behind (`elabOne`).
 export const RB_ALL = RB_NODE_BANKS * 2 - 1
 
 // The elaboration's pin notes (`elabPinMark`). No site set names it yet: a pin a live capture
 // notes under a quiet run is kept today.
 export const RB_ELAB_PIN = RB_NODE_BANKS * 2
+
+// The node-type column (`nodeTyIx`), put back from the journal a client opens
+// (`nodeTyJournalSet`). A site names it; `RB_ALL` does not, so no existing rollback changes.
+export const RB_NODE_TYS = RB_NODE_BANKS * 4
 
 // A check walk's tables at one point: the lengths each family's drop reads, in `RB_FAMILIES`
 // order, the keyed maps' undo-log row (`check_map_undo`), the node count and the pin notes.
@@ -512,6 +525,21 @@ function diagsWalk(w: RbWalk): i32 {
   return 0
 }
 
+// The node types a probe wrote; naming the family with the journal closed at the mark is a defect.
+function nodeTysWalk(w: RbWalk): i32 {
+  const k = rbLen(w, "nodeTyJournal", nodeTyJournalN)
+  const on = rbLen(
+    w,
+    "nodeTyJournalOn",
+    if nodeTyJournalIsOn() { 1 } else { 0 },
+  )
+  if w.mode == RBW_CUT {
+    if w.o[on] == 0 { __trap__() }
+    nodeTyUndo(w.undo, w.nodes, w.o[k])
+  }
+  return 0
+}
+
 // The side columns a re-check writes on its template's nodes; nodes it minted keep theirs.
 function nodeBanksWalk(w: RbWalk): i32 {
   const k = rbLen(w, "holeTpJoinLog", holeTpJoinLog.length)
@@ -584,6 +612,7 @@ const RB_FAMILIES: RbFamily[] = rbNamed(
     { bit: RB_LINT, bnd: -1, keys: 0, cols: [], walk: lintWalk },
     { bit: RB_DIAGS, bnd: -1, keys: 0, cols: [], walk: diagsWalk },
     { bit: RB_NODE_BANKS, bnd: -1, keys: 0, cols: [], walk: nodeBanksWalk },
+    { bit: RB_NODE_TYS, bnd: -1, keys: 0, cols: [], walk: nodeTysWalk },
     { bit: 0, bnd: -1, keys: 0, cols: [], walk: cursorsWalk },
   ],
 )
@@ -678,6 +707,23 @@ export function probeRollbackArm(on: i32) {
 export function probeRollbackSkipSet(k: i32) {
   prbSkip = k
   return 0
+}
+
+// Test-only, after a check: writes node 0's type through `nodeTySet` under a mark and rolls back.
+// Returns 1 when the write is put back, 2 when it stayed. Needs the journal open: the rollback
+// traps on a closed one.
+export function probeNodeTyRollback(open: i32) {
+  if nodeTyIx.length == 0 { return -1 }
+  const was = nodeTyIx[0]
+  nodeTyJournalSet(open != 0)
+  const m = checkMark()
+  nodeTySet(0, was + 1)
+  nodeTyJournalSet(false)
+  checkRollback(m, RB_NODE_TYS)
+  const got = nodeTyIx[0]
+  nodeTySet(0, was)
+  if got == was { return 1 }
+  return 2
 }
 
 export function probeRollbackRowCount() { return prbRowKey.length }

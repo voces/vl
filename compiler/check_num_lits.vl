@@ -53,7 +53,6 @@ import {
   TY_U8,
   TyArray,
   TyLit,
-  TyNullable,
   TyObj,
   TyUnion,
   intLitTextBaseTy,
@@ -1187,25 +1186,6 @@ export function binShiftOp(op: string): boolean {
   return op == "<<" || op == ">>" || op == ">>>"
 }
 
-// Whether radix tree `ix`, an operator over a radix leaf, computes at 64 bits at `dstTy`, a context
-// that reads a 32-bit pattern as the value its digits spell, beside an `i64` member (T2.3); its
-// value then selects the member. A lone leaf is read by its pin.
-export function radixTreeAtI64(ix: i32, dstTy: i32): boolean {
-  if radixCtxWidth(dstTy) != 64 || !radixOpTree(ix) { return false }
-  const members: i32[] = []
-  flattenVariantsInto(nonNullTy(dstTy), members)
-  for m in members {
-    if primNameOf(m) == "i64" { return true }
-  }
-  return false
-}
-
-// Whether `ix` is an operator, not a lone literal, over a radix leaf.
-export function radixOpTree(ix: i32): boolean {
-  const top = nodeAt(parenPeelIx(ix))
-  return (top is BinExpr || top is Unary) && litTreeHasRadix(ix)
-}
-
 // The float a radix value lands on at `dstTy`: the float `dstTy` is, else `radixFloatMember`'s.
 export function radixFloatAt(dstTy: i32): i32 {
   const t = floatPrimTy(primNameOf(nonNullTy(dstTy)) ?? "")
@@ -1328,29 +1308,6 @@ export function litTreeOps(ix: i32): i32 {
   return litTreeNotOne()
 }
 
-// Whether `ix` is a tree of literals holding a radix one, which an `f64` reads at 64 bits.
-export function radixLitTreeAt(ix: i32): boolean {
-  return litTreeOps(ix) >= 1 && litTreeHasRadix(ix)
-}
-
-// Whether the literal tree at `ix` holds a radix literal.
-function litTreeHasRadix(ix: i32): boolean {
-  if ix < 0 || ix >= P.nodes.length { return false }
-  const e = nodeAt(ix)
-  if e is NumLit { return numLexRadixBits(e.numText) >= 0 }
-  if e is Paren { return litTreeHasRadix(e.parInner) }
-  if e is Unary { return litTreeHasRadix(e.unArg) }
-  if e is BinExpr {
-    return litTreeHasRadix(e.binLeft) || litTreeHasRadix(e.binRight)
-  }
-  const tails: i32[] = []
-  tailValueLeaves(ix, tails)
-  for t in tails {
-    if t != ix && litTreeHasRadix(t) { return true }
-  }
-  return false
-}
-
 // Whether the node at `ix` is of a kind a literal tree is made of (its digits unread).
 function litTreeNodeKind(ix: i32): boolean {
   if ix < 0 { return false }
@@ -1366,54 +1323,6 @@ function litTreeNodeKind(ix: i32): boolean {
 
 // Every other node, a name, call or float among them, is not a tree of integer literals.
 function litTreeNotOne(): i32 { return -1 }
-
-// Whether every literal of the tree at `ix` holds its value exactly at the float `fty`.
-function litTreeLeavesExact(ix: i32, fty: i32): boolean {
-  const e = nodeAt(ix)
-  if e is Paren { return litTreeLeavesExact(e.parInner, fty) }
-  if e is Unary { return litTreeLeavesExact(e.unArg, fty) }
-  if e is BinExpr {
-    return litTreeLeavesExact(e.binLeft, fty)
-      && litTreeLeavesExact(e.binRight, fty)
-  }
-  if fty == TY_F32 { return isExactF32IntLitExpr(ix) }
-  return numLexFitsI32(intLitLexemeOf(ix)) || isExactF64IntLitExpr(ix)
-}
-
-// The type the literal tree at `ix` computes at when delivered into `dstTy`: `i64` at a 64-bit
-// integer destination, the float at an `f64` or `f32` one when float adoption is on and every
-// operator has a float form and every literal is exact there, else -1 (the tree keeps the width
-// its literals imply).
-export function litTreeWideTy(ix: i32, dstTy: i32): i32 {
-  if dstTy < 0 || ix < 0 { return -1 }
-  // A bare literal is not a tree, and is the common operand: reject it before reading its digits.
-  const top = nodeAt(parenPeelIx(ix))
-  if !(top is BinExpr || top is Unary) { return -1 }
-  // At an `f64` a radix pattern is the number it spells, so an integer tree over one computes at
-  // 64 bits, with integer division, before it converts (D16390).
-  if (primNameOf(nonNullTy(dstTy)) == "f64" || radixFloatMember(dstTy) == TY_F64)
-    && litTreeHasRadix(ix) {
-    return if litTreeOps(ix) >= 1 { TY_I64 } else { -1 }
-  }
-  if !litTreeFloatAdopts() && dstTy != TY_I64 && !litTreeDstMayWiden(dstTy) {
-    return -1
-  }
-  // A negation chain (`k == 0` under a `-`) is a tree too: `-(-2147483648)` at an i64
-  // destination is 2^31, as the single negation there is the literal's full value. A chain over
-  // one decimal that fits i32 never wraps, so it keeps i32 and widens after; one over a join
-  // takes the width, as the join alone does (D16671).
-  const k = litTreeOps(ix)
-  if k < 0 { return -1 }
-  const lex = if k == 0 { intLitLexemeOf(ix) } else { "" }
-  if lex != "" && numLexRadixBits(lex) < 0 && numLexFitsI32(lex) { return -1 }
-  if dstIntWidth(dstTy, 3) == 64 || radixTreeAtI64(ix, dstTy) { return TY_I64 }
-  if !litTreeFloatAdopts() || k != 1 { return -1 }
-  const fty = nonNullTy(dstTy)
-  const pn = primNameOf(fty)
-  if pn != "f64" && pn != "f32" { return -1 }
-  if !litTreeLeavesExact(ix, fty) { return -1 }
-  return fty
-}
 
 // The numeric primitive a bare literal delivered into `dstTy` takes as its own type: the
 // destination itself, or a union's one numeric member, when the literal holds its value exactly
@@ -1550,17 +1459,6 @@ export function numJoinPrim(t: i32): i32 {
 function numBasePrim(nm: string): i32 {
   if nm == "i32" { return TY_I32 }
   return numLitPrimTy(nm)
-}
-
-// Whether a literal tree adopts a float destination (`7 / 2` read as 3.5 at an `f64`). Off: an
-// integer constant's division truncates (spec E9.1, D2711).
-function litTreeFloatAdopts(): boolean { return false }
-
-// Whether a destination other than a bare `i64` could still be 64 bits wide (nullable or union).
-function litTreeDstMayWiden(dstTy: i32): boolean {
-  if dstTy < 0 { return false }
-  const d = tyAt(dstTy)
-  return d is TyNullable || d is TyUnion
 }
 
 // Whether `ix` is a zero integer literal (`0`, `00`, `0x0`, `-0`), bare or converted with `as`.

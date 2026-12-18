@@ -671,7 +671,7 @@ fn is_seed(bytes: &[u8], sha: &[u8; 32]) -> bool {
         if s.sha.is_none() {
             s.sha = match &s.source {
                 crate::CompilerSource::Path(p) => std::fs::read(p).ok().map(|b| crate::sha256(&b)),
-                crate::CompilerSource::Embedded(b) => Some(crate::sha256(b)),
+                crate::CompilerSource::Embedded(b) => Some(b.sha256()),
             };
         }
         if s.sha.as_ref() == Some(sha) {
@@ -1061,8 +1061,8 @@ fn seed_cached(engine: &Engine, bytes: &[u8]) -> Result<Module> {
     let m = crate::cached_module(engine, sidecar.as_deref(), hit, None, None, || {
         Module::from_binary(engine, bytes)
     })?;
-    if let (Some(d), Some(p), false) = (dir.as_ref(), sidecar.as_ref(), hit) {
-        crate::prune_seed_cache(d, p, 8);
+    if let (Some(p), false) = (sidecar.as_ref(), hit) {
+        crate::prune_user_cache(p);
     }
     Ok(m)
 }
