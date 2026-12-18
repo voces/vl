@@ -68,8 +68,8 @@ interval says nothing of a middle path's exactness.
 `cexPathsDeliver` (at a destination) and `cexPathsWidth` (with none) are the one writer of the
 tree's operator and join types: `numLitAdoptTails`,
 `radixLitAdoptTails` and `litTreeAdoptDst` leave the tails and operators of a tree it reads alone.
-The tree has the type `T` its position gives it: an integer destination, `as` or `as%` target or
-typed peer operand; `i64` at a number union; the T2.1 type of its widest path with no destination.
+The tree has the type `T` its position gives it: an integer destination, `as` or `as%` target or,
+for the `>>>` pick only, typed peer operand (its pair reads the root at `W`, below); `i64` at a number union; the T2.1 type of its widest path with no destination.
 It computes once at the width `W`, the condition running once, and converts once at the root to
 `T`. `+`, `-`, `*`, `<<`, the bitwise operators and unary `-` and `~` wrap modulo the width, so a
 root the width holds is exact through them; `/`, `%`, `>>` and `>>>` read their operands' high
@@ -79,9 +79,11 @@ bits, so only their operands must be held too:
   and `>>>` hold their bounds and every shift count is below the width; past `i64` it is refused;
 - a decimal `>>>` acts at its straight-line width, never at `W`: `T`'s carrier at an integer `T`,
   else its left operand's T2.1 width, picked at run time by the left value where the left's bounds
-  straddle `i32` (E6.1); its result extends to `W`. `cpMarkShru` is the one writer of that
-  pick, run at the root as each position settles `T`: the tree's own check with no destination,
-  then a destination, an `i64` peer operand (`cexPathsAtPeer`) or an `as%` over it;
+  straddle `i32` (E6.1); its result extends to `W`. `cexPathsSettle` is the one writer of that
+  pick: every path at 64 bits where the settled `T` is `i64`, else by its value. It runs where a
+  tree's type is recorded: the tree's own check with no destination, the delivery seam
+  (`ctxTyStampOne`, every position that stamps a context type, but an unannotated binding's
+  initializer, whose type is its own), the operator peer, and a cast, which stamps none;
 - at a number union the root's member is picked at run time by its value, one range test over the
   member intervals `writeMemberTy` assigns, none where every root value selects one member; a root
   value past `i64` is refused there, as `W` cannot compute it;
@@ -135,7 +137,8 @@ from the folded literal's text, so no second rounding happens in codegen.
   up to `CEX_PATHS_K` and as exact extremes always), `compiler/cex_paths.vl:cexPathsDeliver` (its
   admission at a destination and the width `W` it computes at), `compiler/cex_paths.vl:cexPathsRecord`
   (the delivery's narrowing pair `i64`→`i32` at the root), `compiler/cex_paths.vl:cexPathsWidth`
-  (its type with no destination),
+  (its type with no destination), `compiler/cex_paths.vl:cexPathsSettle` (each decimal `>>>`'s
+  width pick, `shruByValue`),
   `compiler/check_fit_rules.vl:cexZeroDivisorCheck` (a `/` or `%` by a constant zero divisor),
   `compiler/ir_inline.vl:immFold` (a kept tree's value at its width, over immediates),
   `compiler/check_fit_rules.vl:cexDeliver` (admission at a width),
@@ -179,7 +182,8 @@ from the folded literal's text, so no second rounding happens in codegen.
   grants in `check_assignable` and `check_operators`), read by
   `compiler/check_program.vl:cexCheckWideLits`, which refuses an unmarked one as overflowing `i64`.
 - **Readers** (consume it): the numeric pair at a tree's root through `numPairAt` (`widenPlanOf`,
-  `numWidenTail`) and, for its narrowing, `compiler/ir_build.vl:rootNarrowed`; the assignability and call checks through
+  `numWidenTail`) and, for its narrowing, `compiler/ir_build.vl:rootNarrowed`; a `>>>`'s width
+  pick through `compiler/ir_build.vl:shruByValueIr`; the assignability and call checks through
   `compiler/check_ty_relate.vl:numWidens`; the store hook
   `compiler/check_assignable.vl:intKindStoreDemand` and its judge
   `compiler/check_relate_core.vl:binOpDefinedFor` (`OP_INTKIND`), whose refusal

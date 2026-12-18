@@ -260,8 +260,8 @@ context, or a union with both an `i32` and an `i64` member, whatever its leaves'
 constant tree does ([E9.1](expressions.md#e9-1)), with integer division and with `>>>`, which
 has no exact value, at its left operand's width ([E6.1](expressions.md#e6-1)), 64 bits for a
 left operand that holds a radix leaf outside a shift's count (a radix literal read as a value has no width of its own, and 64 bits holds every radix
-literal; a decimal left takes its type with no context, [T2.1](#t2-1); a join shifts each path's value
-at that value's width, [E9.1](expressions.md#e9-1)), and then
+literal; a decimal left takes its type with no context, [T2.1](#t2-1); a decimal left over a join shifts
+each path's value at that value's width, [E9.1](expressions.md#e9-1)), and then
 lands as its value does, so a value no member holds is refused;
 elsewhere, except under `as%` ([E8.4](expressions.md#e8-4)) and as a cast's operand, which takes
 the cast's width ([E8.1](expressions.md#e8-1)), it computes at its context's width

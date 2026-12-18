@@ -1013,9 +1013,9 @@ print(z) // prints 4611686018427387903
 ```
 
 A node keeps every distinct path value up to K = 8 of them, and its least and greatest always.
-Past K, `+`, `-`, `*`, `<<`, `>>`, and `/` by a divisor of one sign are judged by their operands'
-extremes, and `%`, `&`, `|`, `^`, and `>>>` of a left operand that is never negative, by a bound
-that holds every path. Any other operator past K, and a `/` or `%` whose divisor's bounds include
+Past K, `+`, `-`, `*`, `<<`, `>>`, `/` by a divisor of one sign and the unary operators are
+judged by their operands' extremes, and `%`, `&`, `|` and `^`, and `>>>` when its left operand is
+never negative, by a bound that holds every path. Any other operator past K, and a `/` or `%` whose divisor's bounds include
 zero, is refused: annotate the operand's width.
 
 ```vl
@@ -1040,14 +1040,21 @@ print(
 ) // refused: this constant over joins has more than 8 path values, and `/` over them is admitted only where the divisor's bounds exclude 0 (E9.1): annotate the operand's width
 ```
 
-`>>>` over a join shifts each path's left value at its own width
-([types.md §T2.1](types.md#t2-1)): 32 bits where `i32` holds it and 64 where only `i64` does,
-chosen by the value at run time where the paths differ. At an `i64` destination it shifts at
-64 bits, and a radix left operand is a pattern ([types.md §T2.3](types.md#t2-3)).
+`>>>` over a join shifts each path's left value at the width its straight-line spelling shifts
+at: its own width ([types.md §T2.1](types.md#t2-1)), 32 bits where `i32` holds it and 64 where
+only `i64` does, chosen by the value at run time where the paths differ, unless the tree has one.
+An `i64` destination or operand peer, `as i64` and a radix tree under `as f64`
+([E8.1](#e8-1)), a target's width under `as%` ([E8.4](#e8-4)), and a radix left at a union with
+both `i32` and `i64` members ([types.md §T2.3](types.md#t2-3)) shift every path at 64 bits.
 
 ```vl
 function c(): boolean { return true }
 print((if c() { -1 } else { -4294967296 }) >>> 1) // prints 2147483647
+print(((if c() { -1 } else { 0 }) >>> 10) as i64) // prints 18014398509481983
+const n: i64 | i32 = (if c() { -0x1 } else { 0 }) >>> 1
+print(n) // prints 9223372036854775807
+const m: i64 | i32 = (if c() { -1 } else { 0 }) >>> 1
+print(m) // prints 2147483647
 ```
 
 Reading a join per path fixes a meaning: it is one-way, since computing the join at its type first
