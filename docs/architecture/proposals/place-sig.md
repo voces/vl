@@ -202,9 +202,26 @@ producer, because a type-fitting set beside it for effects would be a second pro
    union or nullable of sets) is closed, as a bare set is, since the elaboration instances a set's
    members at their own calls (`ikClosedOutsideSets`). A slot's set is the union of what flows into
    it, so a member is also closed at a call it never reaches at run time, and a reader types such
-   an instance too. Left: a function-typed argument is still bound at the identity set its type
-   carries (`elabFnSetOf`, the set half's table), so the closure is not yet its own fixpoint; it
-   closes when that binding is read from the argument place's `setOf`. Built: the check's
+   an instance too. A direct call's hole parameter is bound at its argument's type, the
+   receiver first, each function leaf with a type variable carrying the members `setOf` gives the
+   argument place at that leaf's slot, never a set the type carried, and a leaf with no type
+   variable keying at its type (`psDirectArgTys`, the binder `ikKeyIn` takes); a hole parameter with no such binding leaves the call open, so the key spells the set
+   the call hands. Every such call is keyed again after each closure and wired again when its key
+   changes; one still open waits, and only when a round wires nothing and queues no walk, deferred
+   functions included, is it wired open, through the same wiring as an open walk, its arguments
+   escaping. This converges, and at the fixpoint each direct call's key outside Left spells its
+   arguments' sets: sets
+   only grow, so a key only widens and changes finitely often, a call wired open stays so, and
+   each round either wires a call or queues a walk. A superseded wiring's edges stay, so the
+   instance it left keeps receiving its arguments: that instance, and any live call that shares
+   its key, holds the wider sets, so `setOf` there over-approximates the key, and `psAgreed` may
+   pin a read at that wider set rather than leave it to the instance's binding. Left: a
+   map stays open as an argument, since the elaboration does not foresee its members
+   (`holeArgOpenOutsideSets`); a type parameter bound to a function type keys at the set that
+   type carries; and a root call's row keys at `elabCallSetSolved` (`ikRootSolved`), which also
+   solves the argument's signature; and a call through a value keys its member at its argument
+   types under the instance's binding (`psArgInst`, `psArgTys`), not at the argument place's
+   `setOf`. Built: the check's
    set-call rows come from `setOf`: `compiler/check_place_sig.vl:placeSigSetCallRows` runs before
    the set decision and notes one row per named member `setOf` gives a call through a set, over
    every instance, bound by `ikMemberBinding`. The rows still cover only the calls and arguments
@@ -424,6 +441,14 @@ producer, because a type-fitting set beside it for effects would be a second pro
 (per-instance places at a hole parameter, a field holder, a map value, an `if` result, a
 re-pointed capture, and a narrowing kept beside an unrelated writer), and
 `error-place-sig-imported-closure-writes-narrowed.vl` keeps refusing: a boundary place is opaque.
+
+## Legacy co-producers
+
+- The elaboration's own key readers (`compiler/check_shape_discharge.vl` and the
+  `$VL_INST_KEYS` shadow in `compiler/check_inst_keys.vl`) call `ikKeyIn` with no argument
+  places, so they bind a function-typed argument at the identity set its type carries
+  (`ikClosed`'s `elabFnSetOf` exemption, `ikRootSolved`). They are acceptance items of step 4's
+  deletion of `elabFnSetOf` and its readers, and are given no binder of their own.
 
 ## Open questions
 
