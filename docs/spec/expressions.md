@@ -934,8 +934,9 @@ one. Its conditions run once, as at run time. A path's value is the expression w
 replaced by that path's arm, after the arms meet as [T3.6](types.md#t3-6) joins them (an integer arm beside a float
 arm is a float), computed at the width and radix reading [types.md §T2.3](types.md#t2-3) gives
 the whole tree. A use admits each path's value as it admits a constant of that value. A `const`
-bound to the join itself holds the value its path chose, typed as the join is: it is not a
-literal `const`.
+bound to the join, or to a tree over one, holds the value its path chose, at the type its paths'
+values take with no context ([T2.1](types.md#t2-1)): it is not a literal `const`
+([T2.4](types.md#t2-4)), since its condition runs once.
 
 ```vl
 function c(): boolean { return true }
@@ -951,6 +952,12 @@ print((if c() { 7 } else { 2.0 }) / 2) // prints 3.5
 ```vl
 function c(): boolean { return true }
 const x: i32 = (if c() { 2147483647 } else { 0 }) + 1 // refused: constant 2147483648 overflows i32
+```
+
+```vl
+function c(): boolean { return true }
+const b = (if c() { 2147483647 } else { 0 }) + 1
+const fl: f64 = b // refused: `fl`: expected f64, got i64
 ```
 
 ```vl
@@ -976,15 +983,16 @@ A constant shift count is still bounded ([E6.2](#e6-2)).
 > same whether written in place or held by a `const`. Integer constants are exact, like Go's untyped
 > constants, so a value its use cannot hold is refused instead of silently wrapping, except a radix tree
 > that [types.md §T2.3](types.md#t2-3) computes at a fixed width. A branch over constants is
-> checked as its straight-line spelling is, except where [T2.3](types.md#t2-3) reads the whole join at its widest
-> arm. No reference language has a constant chosen by a run-time condition: Go and Kotlin admit
-> only constant operands, and Rust only a constant condition; VL judges each path because the
+> checked as its straight-line spelling is, after its arms meet ([T3.6](types.md#t3-6)), except where
+> [T2.3](types.md#t2-3) reads the whole join at its widest arm. No reference language has a constant
+> chosen by a run-time condition: Go and Kotlin admit only constant operands, Rust only a constant
+> condition, and Zig's untyped integer exists only at compile time; VL judges each path because the
 > straight-line spelling of each path is already judged. Float constants
 > fold in IEEE at their use type, so turning a constant into a variable never changes a result.
 
-> Status: a tree over two or more joins is not read per path: it is refused where a path's value
-> computed at the tree's width differs from the exact one, so `y` above is refused. A loop's or
-> labelled block's `break` join is computed at its type and wraps (D20013).
+> Status: a tree over two or more joins, over a join with an arm that exits (`return`, `panic`),
+> or over a loop's or labelled block's `break` join is not read per path: it is computed at its
+> type and wraps, so `y` above prints -2147483648 (D20013).
 
 A `const` with no annotation is a constant, so each read computes at its own use type; an
 annotated `const` is one value of its annotation.

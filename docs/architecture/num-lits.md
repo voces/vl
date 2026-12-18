@@ -44,9 +44,7 @@ canonical quiet one, so a kept tree's bits never take the engine's NaN sign.
 A literal tree over one `if` or `match` whose tails are literal trees of one kind (decimal, radix,
 float) is rewritten by the resolve-time lowering into that join with the tree pushed into each
 tail (`joinTreeDistribute`, from `compiler/lower.vl`), so each path is a straight-line constant tree, folded and admitted by its
-value, and the condition still runs once. A tree over two or more such joins is checked once
-typed (`joinPathsLate`): every path is computed exactly, and the tree is refused where a path's
-value differs from the same tree computed at its settled width.
+value, and the condition still runs once.
 
 **3. Admission at the destination.** A folded tree keeps the farthest constant shift count it held
 (`cexFoldedShift`), and `cexDeliver` refuses it at an `i32` or `i64` destination whose width the
@@ -77,8 +75,6 @@ from the folded literal's text, so no second rounding happens in codegen.
   `compiler/check_fit_rules.vl:cexTryFold` (a tree's folded value),
   `compiler/check_num_lit_state.vl:joinTreeDistribute` (a literal tree over one join, read per
   path by pushing it into the join's tails in the resolve-time lowering),
-  `compiler/check_fit_rules.vl:joinPathsLate` (a tree over two or more joins, refused where a
-  path computed at the tree's width is not its exact value; its roots from `joinTreeRoot`),
   `compiler/check_fit_rules.vl:cexZeroDivisorCheck` (a `/` or `%` by a constant zero divisor),
   `compiler/ir_inline.vl:immFold` (a kept tree's value at its width, over immediates),
   `compiler/check_fit_rules.vl:cexDeliver` (admission at a width),
@@ -173,8 +169,8 @@ same evaluator as the fold. The same holds for a range's direction and zero step
 and a folded one meet through the same admission.
 A literal whose member at a number union depends on the delivery position: a lone literal, a join
 tail and a `??` default each take the member `numLitDstTy` chooses for the value they hold.
-A constant over a join whose value or admission depends on the path the compiler typed: each path
-is the straight-line tree, or, over several joins, is checked against it.
+A constant over one `if` or `match` join whose value or admission depends on the path the compiler
+typed: each path is the straight-line tree.
 A constant shift whose value depends on the radix of a count: `>>>` read as a value acts at its
 left operand's width, which the count's spelling does not choose.
 
@@ -219,11 +215,10 @@ width solve.
 - `as f32` and `as f64` are not float contexts to `litTreeAdoptDst`, so a radix tree under them
   computes at 32 or 64 bits and wraps, while a decimal tree under them is folded at `i64` and
   refused past it.
-- A literal tree over two or more joins, or over a labelled block's or loop's `break` join, is
-  not pushed into the join's tails. Over several `if` or `match` joins it is typed at its width
-  and refused where a path wraps there, where reading each path would admit its value; over a
-  `break` join it is typed at the join's type and wraps. The step is for the rewrite to take every
-  join form and any number of joins, and for `joinPathsLate` to be deleted.
+- A literal tree over two or more joins, over a join with an arm that exits (`return`, `panic`),
+  over a labelled block's or loop's `break` join, or over tails of mixed literal kinds is not
+  pushed into the join's tails: it is typed at the join's type and wraps there. The step is for the
+  rewrite to distribute over the leftmost join and recurse, an exiting arm carrying no path.
 - Folds that still read a tree on their own path rather than through `litTreeValueAt`:
   `litTreeAdoptWrap` (`radixTreeExact` at 64 bits, wrapped by `cexWrapSigned`), the `as` arms in
   `check_operators.vl` that adopt a radix tree at `i64` under a 64-bit or wrap target,
@@ -237,7 +232,8 @@ width solve.
 - Two producers type a join of literal tails at a float: the decimal path (`numLitAdoptDeep`)
   and `compiler/check_fit_rules.vl:radixLitAdoptTails`, needed because the seam runs
   `numLitAdoptDeep` before `litTreeAdoptDst` folds a value-context radix tree. The step is to
-  fold those trees first and delete the radix branch.
+  fold those trees first and delete the radix branch, and with it the emitter's `i64`-at-`f32`
+  widening (`compiler/emit_plan_union.vl:widenPlanOf`) of a tail the checker left at `i64`.
 - A past-`i64` literal `??` default reaching a number union with a float member is not delivered
   when the `??` is typed at one integer type, so `cexCheckWideLits` refuses it; the step is for
   `numLitAdoptDeep`'s `??` arm to deliver its default whenever the destination is a number union.
