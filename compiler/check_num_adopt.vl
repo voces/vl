@@ -87,6 +87,7 @@ import {
   cexDecText,
   cexFitsSigned,
   cexOk,
+  cexWrapSigned,
 } from "./const_exact"
 import { numLexFitsI32, numLexIsFloat, numLexRadixBits } from "./emit_bignum"
 import { mixesNumeric, numWidens, widerNumeric } from "./check_ty_relate"
@@ -99,6 +100,7 @@ import {
   sameNumeric,
   tyHasTyVar,
   tyHoldsNonI32Num,
+  tyIsFloatPrim,
 } from "./tyquery"
 import {
   T,
@@ -498,14 +500,32 @@ function radixTreeValue(ix: i32, dstTy: i32): Cex | null {
   if radixIntValueCtx(dstTy) && numLexRadixBits(intLitLexemeOf(ix)) > 32 {
     return null
   }
-  cexAtRadixValue(true)
-  const v = cexEvalAt(ix, 0)
-  cexAtRadixValue(false)
-  if !cexOk(v) || v.cxFloat { return null }
+  const v = radixTreeExact(ix)
+  if v == null { return null }
   if !atFloat && !radixIntValueCtx(dstTy) && !cexFitsSigned(v, 64) {
     return null
   }
   return v
+}
+
+// The exact integer value of radix tree `ix`, its leaves the values their digits spell (T2.3,
+// E9.1), or null where it folds to none.
+function radixTreeExact(ix: i32): Cex | null {
+  cexAtRadixValue(true)
+  const v = cexEvalAt(ix, 0)
+  cexAtRadixValue(false)
+  if !cexOk(v) || v.cxFloat { return null }
+  return v
+}
+
+// A literal tree under `as%` (E8.4): a radix one computes exactly and keeps its value's low 64
+// bits, folded into that `i64` literal; any other is adopted at `i64`. Answers the adopted type or -1.
+export function litTreeAdoptWrap(ix: i32): i32 {
+  const v = if ix >= 0 && radixOpTree(ix) { radixTreeExact(ix) } else { null }
+  if v == null || cexFitsSigned(v, 64) { return litTreeAdoptDst(ix, TY_I64) }
+  if adoptUnrecorded() { return TY_I64 }
+  cexRewrite(ix, cexWrapSigned(v, 64))
+  return litTreeAdopt(ix, TY_I64)
 }
 
 // Admits or refuses folded literal `ix` at `dstTy` as a decimal one is: `cexDeliver`, set by
@@ -557,6 +577,8 @@ export function litTreePeerWidth(ix: i32, peer: i32): i32 {
 // type, or -1; a speculative check answers without recording.
 export function litTreeAdoptPeer(ix: i32, peer: i32): i32 {
   if ix < 0 { return -1 }
+  // Beside a float a radix tree is read as its value, as at a float destination (T2.3).
+  if tyIsFloatPrim(peer) && radixOpTree(ix) { return litTreeAdoptDst(ix, peer) }
   const ty = litTreePeerWidth(ix, peer)
   if ty < 0 || adoptUnrecorded() { return ty }
   return litTreeAdopt(ix, ty)
