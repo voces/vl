@@ -2,8 +2,8 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `place-sig`
 
-**Status:** partial: the producer runs at every check that has a call through a set, before the
-set decision; the check's set-call rows, the type of a call's callee and of the containers that
+**Status:** partial: the producer runs at every check that has a call through a set or reads a
+generic function as a value, before the set decision; the check's set-call rows, the type of a call's callee and of the containers that
 read reaches (the `judge` phase's pins), and the set-call argument and cross-module write judges
 read it, and the elaboration's set source for a plain binding's read reads the class the decision
 build gives it; the slot and `let` judges, effects and emit do not. `psBuild` builds in two modes,
@@ -102,6 +102,13 @@ producer, because a type-fitting set beside it for effects would be a second pro
   result holds the union over that instance's callers, so its class can be wider than the set the
   elaboration's key for that call holds; the elaboration states such a class only where its set is
   tagged.
+- **Class keys** (`placeSigClassKeys`, from the build before the set decision): each function
+  member a call through a value resolves, at the instance that call's row closes it to in the
+  caller's instance (step 3), with the caller's composed binding and the call's argument and
+  result types read there. A caller instance, signature or member instance left open is marked
+  open, and a built-in's callback has none. A reader joins a row by call node and caller binding,
+  over a nested caller's parents, and refuses a class with no row or two; it never falls back to a
+  type read later. Reader: [`bundle-at-creation`](bundle-at-creation.md) step 2 (pending).
 - **Readers:** the tag decision, per container slot (`fnTagSlotReaches`) and its slot joins
   (`placeSigDecisionReach` → `psDecisionJoins` → `fnTagSlotJoins`); the
   check's set-call rows (`placeSigSetCallRows`); the type of a call's callee and
