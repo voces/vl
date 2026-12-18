@@ -1,6 +1,6 @@
 # Working rules: census, triage and capability work
 
-Part of the repo's working rules: binding, like `CLAUDE.md`, which points here (read it before grading, grouping or counting corpus cells, filing or closing a silent family, or narrowing a refusal).
+Part of the repo's working rules: binding, like `AGENTS.md`, which points here (read it before grading, grouping or counting corpus cells, filing or closing a silent family, or narrowing a refusal).
 Moved verbatim out of `CLAUDE.md` by a coordinator process ruling, 2026-12-04; the evidence behind
 each rule is in [`working-rules-evidence.md`](working-rules-evidence.md), under the same headings.
 

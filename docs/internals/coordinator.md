@@ -1,8 +1,11 @@
 # Coordinator: how an orchestrator session runs VL
 
 One session coordinates; lane sessions do the work. This page is the coordinator's whole procedure.
-A lane's procedure is [`lane-brief.md`](lane-brief.md); the tree's rules are [`CLAUDE.md`](../../CLAUDE.md).
+A lane's procedure is [`lane-brief.md`](lane-brief.md); the tree's rules are [`AGENTS.md`](../../AGENTS.md).
 Read those two and this page, then the lane table (below), before acting.
+
+For [R4 batches](r4-batches.md), the integrator handles one PR per batch. Use that
+procedure in place of per-lane PRs and READY. Keep the merge checks below.
 
 ## Where the state is
 
@@ -14,19 +17,31 @@ Read those two and this page, then the lane table (below), before acting.
   2026-12-11). Update it at every merge, lane start and lane end, so a successor inherits a
   map instead of orphans. It also holds the routing table: one owner per item, so a finding
   goes to one lane. Why: two lanes fixed the same trap, and one was told to file a row another
-  had filed (coordinator ruling, 2026-12-07). Find it with
-  `gh api 'repos/voces/vl/issues/11060/comments?per_page=100&page=N' -q '.[] | select(.body | startswith("Lane table")) | .id'`.
+  had filed (coordinator ruling, 2026-12-07). Use the most recently updated matching comment.
+  Older tables remain on the issue, and headings may include Markdown.
+
+  ```sh
+  gh api --paginate 'repos/voces/vl/issues/11060/comments?per_page=100' \
+    | jq -s 'add | map(select(.body | test("^(#+ *)?Lane table\\b"; "i"))) | max_by(.updated_at) | {html_url,body}'
+  ```
 - **Open work**: `gh api 'repos/voces/vl/pulls?state=open&per_page=100'`;
   `vl run scripts/inventory/ls.vl -- --status open`; `vl run scripts/capability-probes.vl -- --sites`.
 - **Open questions**: `docs/spec/OPEN-QUESTIONS.md` (language) and
-  `docs/internals/open-rulings.md` (process and design). The coordinator rules on both (CLAUDE.md,
+  `docs/internals/open-rulings.md` (process and design). The coordinator rules on both (AGENTS.md,
   "Rulings").
 
 ## Taking over
 
 1. Read the lane table, then list the open PRs. Every open PR either has a lane in the table or
    is the coordinator's. An orphan gets a lane, or is closed with a reason naming what supersedes it.
-2. Every ~30 minutes, and when taking over, check each lane session with `list_sessions`
+2. In Codex, reconcile the latest handoff, table, remote heads and open PRs before
+   taking ownership. A session on a different platform is invisible here. Keep its
+   work assigned until handoff or confirmation. Use Codex agent status and messages
+   for local lanes, with a separate checkout per writer and the lane setup
+   in [the brief](lane-brief.md). The Claude session commands below apply only
+   within that platform.
+
+   Every ~30 minutes, and when taking over, check each lane session with `list_sessions`
    (children) and `get_session`; wake a stalled lane with `send_message`. A session that is idle with its
    work merged is archived. A lane that is still running is told who the new coordinator is. A
    session `get_session` does not find (another account's, or gone) is unreachable: its PRs are
@@ -54,7 +69,7 @@ Put the readings in the lane table's header so the next update shows the delta.
   (`lane-brief.md`, "Lane life"). It then posts a handoff comment on #11060 (what landed, what is
   open, the next PR). Why: each restart cost about an hour of re-clone, rebuild and re-reading,
   and a token limit made lanes stop early (coordinator ruling, 2026-12-12).
-- Create it with `create_session` on the personal `vl` environment, with
+- On Claude, create it with `create_session` on the personal `vl` environment, with
   `source_url: https://github.com/voces/vl` (without it the session has no checkout). Its setup script installs
   Deno, the npm tools, the prebuilt host (`scripts/fetch-host.sh`), the seed and the compiler. A
   lane that starts shallow runs `git fetch --unshallow origin` first; the setup script also does
@@ -66,7 +81,7 @@ Put the readings in the lane table's header so the next update shows the delta.
   in the coordinator's scratchpad and carries lane-brief's token budget; lanes find each other's
   session ids in the lane table, so the coordinator re-sends nothing when a lane starts.
 - **The brief** names the lane's step or family, the files it owns, its inventory id range, and
-  the first PR. It says: read `CLAUDE.md` and `lane-brief.md`; trace the work to the spec
+  the first PR. It says: read `AGENTS.md` and `lane-brief.md`; trace the work to the spec
   and the architecture (spec, page and code may land in one PR); a #11060 lane is told the
   deletion metric and today's readings; send `READY #<pr> <sha>` to session `<coordinator id>`;
   do not wait idle on an answer. Briefs name files and handoff comments, not contents: the lane
@@ -76,12 +91,12 @@ Put the readings in the lane table's header so the next update shows the delta.
   split between lanes by named functions, each brief naming its own and the other's (coordinator
   ruling, 2026-12-07: the frozen files are 8,000 to 29,000 lines and #11060's critical path runs
   through all of them, so whole-file ownership serialises it). CI and process files (`.github/`, `ci-shard.sh`,
-  `gate.sh`, `CLAUDE.md`, `lane-brief.md`, this page) have one owner at a time: the coordinator or
+  `gate.sh`, `AGENTS.md`, `CLAUDE.md`, `r4-batches.md`, `lane-brief.md`, this page) have one owner at a time: the coordinator or
   the one lane it names.
 
 ## Triage: every bug, row and feature traces to the spec and the architecture
 
-Before a finding becomes work, answer the two questions in CLAUDE.md ("Direction"):
+Before a finding becomes work, answer the two questions in AGENTS.md ("Direction"):
 1. **Spec**: which `docs/spec/` rule says what the right behaviour is? If none does, the work
    adds the rule (with `spec-reviewer`), in the same PR as the code unless it needs a ruling first.
 2. **Architecture**: which mechanism (`docs/architecture/README.md` §1) owns it? For a bug, either
@@ -103,7 +118,7 @@ Lanes do not merge; the coordinator does.
 3. Run `vl run scripts/land-check.vl -- <pr>` first and read its `LAND-OK` / `LAND-NO` line by grep, not by
    `tail -1`. If it says the host stamp mismatches, run
    `git checkout --detach origin/master && scripts/fetch-host.sh`, then land-check again. Never put
-   land-check and the merge call in one command (CLAUDE.md: never a gate and a commit in one
+   land-check and the merge call in one command (AGENTS.md: never a gate and a commit in one
    command; the permission classifier also refuses it). Then merge with
    `gh api -X PUT repos/voces/vl/pulls/<n>/merge -f merge_method=squash -f sha=<sha>`
    (coordinator ruling, 2026-12-07).
@@ -132,7 +147,7 @@ does not re-run the lanes' proofs or CI's (coordinator ruling, 2026-12-09, proof
 
 A docs-only or scripts-only PR merges on green CI with no READY. **A squash that reds master is
 reverted at once**; the lane re-lands. Fix forward only when the fix is one obvious line. A READY PR
-re-merges master only when GitHub reports a conflict (CLAUDE.md, "No catch-up re-merge").
+re-merges master only when GitHub reports a conflict (AGENTS.md, "No catch-up re-merge").
 
 ## Rulings
 
@@ -145,7 +160,7 @@ cheapest to reverse later (owner).
 
 ## Keeping the prime docs evergreen
 
-`CLAUDE.md`, `AGENTS.md`, `lane-brief.md` and this page state the current procedure only. A change of
+`AGENTS.md`, `r4-batches.md`, `lane-brief.md` and this page state the current procedure only. A change of
 procedure edits them in place and deletes what it replaces (no tombstones); the PR body is the record.
 
 ## Master CI and the revert discipline

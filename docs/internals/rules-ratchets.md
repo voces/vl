@@ -1,6 +1,6 @@
 # Working rules: ratchets and cost guards
 
-Part of the repo's working rules: binding, like `CLAUDE.md`, which points here (read it when a ratchet reds, before writing any baseline, and before bisecting a cost or fuel rise).
+Part of the repo's working rules: binding, like `AGENTS.md`, which points here (read it when a ratchet reds, before writing any baseline, and before bisecting a cost or fuel rise).
 Moved verbatim out of `CLAUDE.md` by a coordinator process ruling, 2026-12-04; the evidence behind
 each rule is in [`working-rules-evidence.md`](working-rules-evidence.md), under the same headings.
 

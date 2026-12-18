@@ -53,7 +53,7 @@ or an open ruling.
   other mentions: its keyword, its operator, and the type names it uses.
 - Find who set each existing rule the change touches (read-first step 4), whether or not the PR
   says. A rule the owner set changes only with the owner's sign-off on that PR; a coordinator
-  ruling cannot silently replace an owner ruling (CLAUDE.md §Rulings). An earlier rule the change
+  ruling cannot silently replace an owner ruling (AGENTS.md §Rulings). An earlier rule the change
   departs from without saying so FAILs.
 - Check that a `Why:` line gives a reason, names no person or date, and carries no status.
 - Name each rule it touches by id.
@@ -98,7 +98,7 @@ that compiles today.
 fix, rather than a mechanism ("not supported by codegen").
 - Run the refused example and quote the message.
 - Compare it with how the error-message specialists in the list would phrase it, cited.
-- A refusal that names a mechanism FAILs. CLAUDE.md treats every emit reject as a clause-2
+- A refusal that names a mechanism FAILs. AGENTS.md treats every emit reject as a clause-2
   violation.
 
 **(g) Cost.** Graded on every rule.

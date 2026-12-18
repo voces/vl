@@ -1,6 +1,6 @@
 ---
 name: std-api-reviewer
-description: Reviews any change that adds or alters a `std/*.vl` export, for consistency with the rest of std, composability, and documentation quality. MUST be used before merging a std change — see CLAUDE.md. Takes the diff or the module path; returns ranked findings and a verdict.
+description: Reviews any change that adds or alters a `std/*.vl` export, for consistency with the rest of std, composability, and documentation quality. MUST be used before merging a std change — see AGENTS.md. Takes the diff or the module path; returns ranked findings and a verdict.
 tools: Bash, Read, Grep, Glob
 ---
 
