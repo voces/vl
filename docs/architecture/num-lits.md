@@ -74,7 +74,13 @@ from the folded literal's text, so no second rounding happens in codegen.
   `compiler/check_fit_rules.vl:cexDeliver` (admission at a width),
   `compiler/check_types.vl:intLitTextBaseTy` (a literal's base type, its sign included),
   `compiler/check_num_lits.vl:radixPinWidth` (the width a radix pattern is read at, through
-  `radixCtxWidth` for a union's context).
+  `radixCtxWidth` for a union's context and `radixFloatMember` for its float context), the one
+  width a radix tree also computes at (`radixTreeAtI64`, read by `litTreeWideTy`, and
+  `compiler/check_num_adopt.vl:litTreeRadixPin` pinning each leaf);
+  `compiler/check_num_adopt.vl:litTreeAdoptDst` (a radix tree in a value context folded into the
+  literal of its value, its leaves read as values under `cexAtRadixValue`);
+  `compiler/check_num_lits.vl:numIntMemberIn` (whether a union is a float context for an integer
+  literal, which `radixFloatMember` and `writeMemberTy`'s float landing both read).
 - **Readers** (consume it): the assignability and call checks through
   `compiler/check_ty_relate.vl:numWidens`; the store hook
   `compiler/check_assignable.vl:intKindStoreDemand` and its judge
@@ -91,6 +97,8 @@ from the folded literal's text, so no second rounding happens in codegen.
 - `compiler/check_fit_rules.vl:cexZeroDivisorCheck`: refuse an integer `/` or `%` by a constant
   zero, or warn a float one by a zero literal.
 - `compiler/check_fit_rules.vl:cexDeliver`: refuse a constant its destination type does not hold.
+- `compiler/check_num_lits.vl:intLitMisfitAtMember`: the inexactness note a union refusal adds when
+  the member an integer literal selects, or the union's float context, does not hold it.
 - `compiler/check_num_lits.vl:lbiChoose`: the lattice rule that types a literal binding from its rows.
 - `compiler/check_num_lits.vl:isF32AdoptingLitExpr`: the one predicate every `f32` literal grant asks.
 - `compiler/check_ty_relate.vl:numWidensName`: the implicit widening lattice.
@@ -137,9 +145,12 @@ the wrong width, and one store does not join the width solve.
   read, and the node re-typing `compiler/check_num_lits.vl:numLitDstTy` (`numDstPrim`). They agree
   because both read the literal's pinned value; the step is for `numLitDstTy` to take its member
   from `writeMemberTy`.
-- A radix constant tree in a union that reads its pattern as the value its digits spell computes
-  at the pattern's 32-bit width: `litTreeWideTy` reads `radixCtxWidth` for a bare literal
-  and its negations only.
+- A radix tree computes at the value its digits spell only at an `f64` float context: in an `f32`
+  context, and over a 64-bit pattern in any float context, it does not; the step is for
+  `litTreeWideTy` to read `radixFloatMember`'s member for every float context. At a float, a tree
+  whose value the float does not hold is rounded rather than refused.
+- A radix tree in a value context whose value `i64` does not hold computes at 64 bits and wraps,
+  where the same tree spelled in decimals is refused.
 - A float division whose divisor is written `0` under a type parameter or a hole is not warned:
   its kind is known only at the instance, and a finding raised there does not reach the report.
 
