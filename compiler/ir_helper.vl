@@ -62,6 +62,7 @@ import {
   KEY_OP_FEQ,
   KEY_OP_HASH,
   KEY_OP_HASH_NUM,
+  KEY_OP_HASH_WIDE,
   KEY_OP_PROBE,
   KEY_OP_RESIZE,
   KEY_OP_SAME,
@@ -3566,7 +3567,9 @@ export function irKeyHelpFnCode(out: u8[], row: i32): i32 {
   const arg = gKeyHelpArg[row]
   if op == KEY_OP_FEQ { return keyFeqFnCode(out, arg) }
   if op == KEY_OP_HASH_NUM { return keyHashNumFnCode(out, arg) }
-  if op == KEY_OP_HASH { return keyHashFnCode(out, arg) }
+  if op == KEY_OP_HASH || op == KEY_OP_HASH_WIDE {
+    return keyHashFnCode(out, arg, op == KEY_OP_HASH_WIDE)
+  }
   if op == KEY_OP_SAME { return keySameFnCode(out, arg) }
   if op == KEY_OP_PROBE { return irMapProbeValFnCode(out, arg) }
   return irMapResizeIntFnCode(out, 3 + arg)
@@ -3642,9 +3645,39 @@ function keyHashNumFnCode(out: u8[], k: i32): i32 {
   return finish("__key_hash_num__", out)
 }
 
+// A composite key's running hash `h` rotated, set back ahead of reading the next leaf (`keyMix`).
+function keyRot(h: OVar): Opnd { return instr(I32(), 0x77, [h, i32(5)]) }
+
+// Rotated hash `r` with leaf hash `leaf` folded in by xor and a multiply (FxHash's step), so no
+// linear relation between leaves makes two keys' hashes equal.
+function keyMix(r: OVar, leaf: Opnd): Opnd {
+  return op(I32(), "mul", op(I32(), "xor", r, leaf), i32(-1640531527))
+}
+
+// Whether a leaf of rep `e` in a record or list key hashes at its own integer kind: not `wide`,
+// where a union's other arms may equal it and every number hashes its f64 value.
+function keyLeafOwnInt(e: i32, wide: boolean): boolean {
+  const k = eqRepNumKind(e)
+  return !wide && k >= 0 && k < 4
+}
+
+// The hash of leaf `v` of rep `e` inside a record or list key; `bits` holds an own-kind integer.
+function keyLeafHash(e: i32, v: Opnd, wide: boolean, bits: OVar): Opnd {
+  const k = eqRepNumKind(e)
+  if keyLeafOwnInt(e, wide) {
+    set(bits, if k == 3 { v } else { instr(I64(), 0xac, [v]) })
+    return tagOfI64(bits)
+  }
+  if k >= 0 && k != 6 {
+    return raw(I32(), "call", -1, [v], helpKeyFn(KEY_OP_HASH_NUM, keyNumKind(k)))
+  }
+  const r = if wide && (eqRepList(e) >= 0 || eqRepRec(e) >= 0) { KEY_OP_HASH_WIDE } else { KEY_OP_HASH }
+  return raw(I32(), "call", -1, [v], helpKeyFn(r, e))
+}
+
 // The hash of a key of rep `e`: a string's own, a list's and a record's folded over their
 // elements and fields (by field name), a union's its member's.
-function keyHashFnCode(out: u8[], e: i32): i32 {
+function keyHashFnCode(out: u8[], e: i32, wide: boolean): i32 {
   begin(I32())
   const v = param(eqReadRep(e))
   const k = eqRepNumKind(e)
@@ -3679,14 +3712,16 @@ function keyHashFnCode(out: u8[], e: i32): i32 {
     const n = local(I32(), 2)
     const i = local(I32(), 3)
     const xs = local(arr(lb, true), 4)
+    const lbits = if keyLeafOwnInt(el, wide) { local(I64(), 5) } else { ovOf(-1) }
     set(n, field(v, lw, 1, I32()))
     set(xs, field(v, lw, 0, arr(lb, true)))
     set(h, n)
     set(i, i32(0))
     open()
     exitIf(test("ge", i, n), 0)
+    set(h, keyRot(h))
     const x = eqReadAt({ erV: xs, erHeap: lb, erAt: i, erField: -1 }, el)
-    set(h, add(keyHashOf(el, x), op(I32(), "mul", h, i32(31))))
+    set(h, keyMix(h, keyLeafHash(el, x, wide, lbits)))
     set(i, add(i, i32(1)))
     loopIn(0, close())
     ret(h)
@@ -3697,13 +3732,19 @@ function keyHashFnCode(out: u8[], e: i32): i32 {
     const hp = recHeapOf(rc)
     const row = eqRecRow(rc)
     set(h, i32(17))
+    let own = false
+    for nm in repRecordFieldNames(rc) {
+      if keyLeafOwnInt(eqRecField(rc, nm), wide) { own = true }
+    }
+    const rbits = if own { local(I64(), 2) } else { ovOf(-1) }
     for nm in keyNamesSorted(repRecordFieldNames(rc)) {
       const f = eqRecField(rc, nm)
+      set(h, keyRot(h))
       const x = eqReadAt(
         { erV: v, erHeap: hp, erAt: v, erField: sFieldIndex(row, nm) },
         f,
       )
-      set(h, add(keyHashOf(f, x), op(I32(), "mul", h, i32(31))))
+      set(h, keyMix(h, keyLeafHash(f, x, wide, rbits)))
     }
     ret(h)
     return finish("__key_hash__", out)
@@ -3728,7 +3769,7 @@ function keyHashFnCode(out: u8[], e: i32): i32 {
         ret(raw(I32(), "call", -1, [p], helpStrHashFn()))
       } else if kx == 7 || kx == 8 {
         const r = if kx == 7 { eqRepList(x) } else { eqRepRec(x) }
-        ret(raw(I32(), "call", -1, [p], helpKeyFn(KEY_OP_HASH, r)))
+        ret(raw(I32(), "call", -1, [p], helpKeyFn(KEY_OP_HASH_WIDE, r)))
       } else {
         ret(
           raw(I32(), "call", -1, [p], helpKeyFn(KEY_OP_HASH_NUM, keyNumKind(kx))),
