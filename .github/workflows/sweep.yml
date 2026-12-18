@@ -946,6 +946,14 @@ jobs:
           path: holds-base.tsv
           key: fnrep-holds-base-${{ needs.plan.outputs.base }}
 
+      # The base's own fixpoint seed (the seed job's base side) builds the base's shadow: this
+      # tree's checker may refuse the base's compiler/ (D19978).
+      - uses: actions/download-artifact@v5
+        if: steps.surface.outputs.run == '1' && needs.plan.outputs.mode != 'nightly' && steps.holds-base.outputs.cache-hit != 'true'
+        with:
+          name: sweep-side-base
+          path: base-side
+
       - name: FNREP holds against the base
         if: steps.surface.outputs.run == '1' && needs.plan.outputs.mode != 'nightly'
         env:
@@ -953,7 +961,13 @@ jobs:
           FNREP_SHADOW_COMPILER: build/shadow.wasm
           FNREP_HOLDS_BASE_TSV: holds-base.tsv
           JOBS: "4"
-        run: scripts/vl-host/target/release/vl run scripts/fnrep-holds-check.vl --compiler build/vl-compiler.wasm
+        run: |
+          if [ -f base-side/side.tar.zst ]; then
+            mkdir -p sides/base && tar -I zstd -xf base-side/side.tar.zst -C sides/base --strip-components=1
+            [ "$(cat sides/base/commit)" = "$RATCHET_BASE" ] || { echo "base side is $(cat sides/base/commit), not $RATCHET_BASE"; exit 1; }
+            export FNREP_HOLDS_BASE_SEED="$PWD/sides/base/vl-compiler.wasm"
+          fi
+          scripts/vl-host/target/release/vl run scripts/fnrep-holds-check.vl --compiler build/vl-compiler.wasm
 
       - name: Save the base holds reading
         if: always() && steps.holds-base.outcome == 'success' && steps.holds-base.outputs.cache-hit != 'true' && hashFiles('holds-base.tsv') != ''
