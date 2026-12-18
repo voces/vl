@@ -29,7 +29,6 @@ import { irNoteVerifyFacts } from "./ir_verify_facts"
 import {
   catBackIdxOf,
   emitFail,
-  mapTypeIdxOf,
   wFuncTypeTag,
   wU8,
   wULEB,
@@ -134,9 +133,6 @@ import {
   gInitGNames,
   gInitReaders,
   gMapDeletes,
-  gMapGetMiss,
-  gMapGetShape,
-  gMapGetStrKey,
   helpBoxPayloadFn,
   helpMapProbeFn,
   helpMapResizeFn,
@@ -1500,72 +1496,6 @@ function keyBitsTag(bits: OVar, d: OVar): Opnd {
   set(bits, op(I64(), "xor", bits, op(I64(), "shru", bits, oiOf(I64(), 32))))
   return tagOfI64(bits)
 }
-
-// `__map_get_<row>__(m, key)`: the probe into locals, then the i32 value of the key's entry, or
-// the row's miss value when it has none.
-export function irMapGetFnCode(out: u8[], row: i32): i32 {
-  const mTy = mapTypeIdxOf(gMapGetShape[row])
-  begin(I32())
-  const m = param(arr(mTy, true))
-  let ent: OVar = ovOf(-1)
-  if gMapGetStrKey[row] {
-    const key = param(str())
-    const h = local(I32(), 2)
-    const ix = local(arr(aTy(), true), 3)
-    const count = local(I32(), 4)
-    const lv = local(arr(aTy(), true), 5)
-    const kb = local(arr(mkArrTy(), true), 6)
-    const mask = local(I32(), 7)
-    const slot = local(I32(), 8)
-    ent = local(I32(), 9)
-    const start = local(I32(), 10)
-    set(h, raw(I32(), "call", -1, [key], helpStrHashFn()))
-    set(ix, field(m, mTy, MF_INDEX, arr(aTy(), true)))
-    set(count, field(m, mTy, MF_COUNT, I32()))
-    set(lv, field(m, mTy, MF_LIVE, arr(aTy(), true)))
-    set(kb, field(m, mTy, MF_KEYS, arr(mkArrTy(), true)))
-    probeStr(
-      h,
-      ix,
-      count,
-      lv,
-      kb,
-      key,
-      mask,
-      slot,
-      ent,
-      start,
-      local(I32(), 11),
-      local(str(), 12),
-    )
-  } else {
-    const key = param(I32())
-    const ix = local(arr(aTy(), true), 2)
-    const mask = local(I32(), 3)
-    const slot = local(I32(), 4)
-    ent = local(I32(), 5)
-    const start = local(I32(), 6)
-    const kb = local(arr(aTy(), true), 7)
-    const count = local(I32(), 8)
-    const lv = local(arr(aTy(), true), 9)
-    set(ix, field(m, mTy, MF_INDEX, arr(aTy(), true)))
-    set(kb, field(m, mTy, MF_KEYS, arr(aTy(), true)))
-    set(count, field(m, mTy, MF_COUNT, I32()))
-    set(lv, field(m, mTy, MF_LIVE, arr(aTy(), true)))
-    probeI32(ix, key, kb, count, lv, mask, slot, ent, start, local(I32(), 10))
-  }
-  const o = local(I32(), -1)
-  const has = truthy(ent)
-  open()
-  const vals = field(m, mTy, MF_VALS, arr(aTy(), true))
-  set(o, aget(aTy(), vals, sub(ent, i32(1))))
-  const a = close()
-  open()
-  set(o, i32(gMapGetMiss[row]))
-  ret(ifValue(has, o, a, close()))
-  return finish("__map_get__", out)
-}
-
 // Field `f` of map `m`, a non-null array of heap type `heap`.
 function mapArr(m: Opnd, mapTy: i32, f: i32, heap: i32): Opnd {
   return field(m, mapTy, f, arr(heap, false))
@@ -2521,9 +2451,10 @@ function viewElem(l: ViewList): i32 {
   return if l.vlF64 { F64() } else { I64() }
 }
 
-// `__sv_mk_p__(src)`: a view of `src` over destination wrapper `dstWrap`, synced by `sync`.
-// `__sv_mkf_p__` is the view of a source nothing changes: synced once here, then marked settled
-// (`VIEW_SETTLED_CAP`) so `sync` keeps its snapshot.
+// `__sv_mk_p__(src)`: a view of `src` over destination wrapper `dstWrap`, its backing sized to the
+// source's length so `sync` fills it in place. `__sv_mkf_p__` is the view of a source nothing
+// changes: filled here once and marked settled (`VIEW_SETTLED_CAP`), so `sync` keeps its snapshot
+// and the view costs one sized array and its wrapper, as a converting copy does.
 export function irSvMkFnCode(
   out: u8[],
   l: ViewList,
@@ -2533,38 +2464,61 @@ export function irSvMkFnCode(
 ): i32 {
   begin(arr(l.vlWrap, false))
   const src = param(arr(r.vrSrcWrap, true))
-  const bk = raw(
-    arr(l.vlBack, false),
-    "array.new_default",
-    l.vlBack,
-    [i32(0)],
-    0,
-  )
-  const s = raw(
-    arr(r.vrSrcWrap, false),
-    "ref.as_non_null",
-    r.vrSrcWrap,
-    [src],
-    0,
-  )
+  const s = local(arr(r.vrSrcWrap, false), 1)
+  const n = local(I32(), 2)
+  set(s, raw(arr(r.vrSrcWrap, false), "ref.as_non_null", r.vrSrcWrap, [src], 0))
+  set(n, field(s, r.vrSrcWrap, 1, I32()))
+  const sized = raw(arr(l.vlBack, false), "array.new_default", l.vlBack, [n], 0)
+  if !frozen {
+    const v = raw(
+      arr(r.vrVt, false),
+      "struct.new",
+      r.vrVt,
+      [sized, i32(0), n, s],
+      0,
+    )
+    ret(raw(arr(l.vlWrap, false), "call", -1, [v], sync))
+    return finish("__sv_mk__", out)
+  }
+  const bk = local(arr(l.vlBack, false), 3)
+  const i = local(I32(), 4)
+  set(bk, sized)
+  viewFillBack(l, r, s, bk, n, i)
   const v = raw(
     arr(r.vrVt, false),
     "struct.new",
     r.vrVt,
-    [bk, i32(0), i32(0), s],
+    [bk, n, i32(VIEW_SETTLED_CAP), s],
     0,
   )
-  if !frozen {
-    ret(raw(arr(l.vlWrap, false), "call", -1, [v], sync))
-    return finish("__sv_mk__", out)
-  }
-  const fv = local(arr(r.vrVt, false), 1)
-  const w = local(arr(l.vlWrap, false), 2)
-  set(fv, v)
-  set(w, raw(arr(l.vlWrap, false), "call", -1, [fv], sync))
-  eff("struct.set", r.vrVt, [fv, i32(VIEW_SETTLED_CAP)], 2)
-  ret(w)
+  ret(raw(arr(l.vlWrap, false), "ref.cast", l.vlWrap, [v], 0))
   return finish("__sv_mkf__", out)
+}
+
+// Writes the first `n` elements of source `s` into backing `bk` at the view's element, `i` the
+// counter: the loop a view's sync and its settled maker share.
+function viewFillBack(
+  l: ViewList,
+  r: ViewRow,
+  s: OVar,
+  bk: OVar,
+  n: OVar,
+  i: OVar,
+) {
+  set(i, i32(0))
+  open()
+  exitIf(test("ge", i, n), 0)
+  // A nullable record row's box is a valued `if`, and a union arm's box is built over its view,
+  // so the store's leading operands go first.
+  if r.vrConv < 0 && (r.vrNul || r.vrBox >= 0) {
+    const pb = raw(arr(l.vlBack, true), "push", -1, [bk], 0)
+    const pi = raw(I32(), "push", -1, [i], 0)
+    eff("array.set", l.vlBack, [pb, pi, sourceElem(l, r, s, i, false)], 0)
+  } else {
+    eff("array.set", l.vlBack, [bk, i, sourceElem(l, r, s, i, false)], 0)
+  }
+  set(i, add(i, i32(1)))
+  loopIn(0, close())
 }
 
 function tagOf(t: i32): Opnd { return def(I32(), { rlVal: t }) }
@@ -2821,20 +2775,7 @@ export function irViewSyncFnCode(
     eff("struct.set", vt, [v, n], 2)
     when(short, close())
     set(bk, field(v, vt, 0, arr(l.vlBack, true)))
-    set(i, i32(0))
-    open()
-    exitIf(test("ge", i, n), 0)
-    // A nullable record row's box is a valued `if`, and a union arm's box is built over its view,
-    // so the store's leading operands go first.
-    if r.vrConv < 0 && (r.vrNul || r.vrBox >= 0) {
-      const pb = raw(arr(l.vlBack, true), "push", -1, [bk], 0)
-      const pi = raw(I32(), "push", -1, [i], 0)
-      eff("array.set", l.vlBack, [pb, pi, sourceElem(l, r, s, i, false)], 0)
-    } else {
-      eff("array.set", l.vlBack, [bk, i, sourceElem(l, r, s, i, false)], 0)
-    }
-    set(i, add(i, i32(1)))
-    loopIn(0, close())
+    viewFillBack(l, r, s, bk, n, i)
     eff("struct.set", vt, [v, n], 1)
     unless(frozen, close())
     when(c, close())

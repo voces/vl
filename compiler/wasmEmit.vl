@@ -599,12 +599,10 @@ import {
   helpBoxNewFn,
   helpBoxPayloadFn,
   helpListGrowFn,
-  helpMapGetFn,
   helpMapOpFn,
   helpMapResyncFn,
   helpStrBytesFn,
   helpStrEqFn,
-  helpStrHashFn,
   helpStrIndexOfFn,
   helpUtf8CpLenFn,
   helpUtf8DecFn,
@@ -11720,6 +11718,13 @@ export function mapRecvShapeOf(recvIx: i32, fnIx: i32): i32 {
   return mapShapeFoldSet(sh)
 }
 
+// After a mono-valued map's receiver ref of folded shape `mshape`: its `i32` vals backing.
+export function mapEntryValTail(mshape: i32): i32 {
+  cmSlot = mshape
+  fbStructGet(cmMapTy(), MF_VALS)
+  return 0
+}
+
 // After a map op's receiver and key: the op context pinned to the receiver's folded shape
 // `mshape`, since an inner map op in the key expression clobbers it.
 export function mapRecvKeyTail(mshape: i32): i32 {
@@ -11768,7 +11773,7 @@ export function mapGetOrSentinelTail() {
 }
 
 // How `recvIx[k] ?? defIx` (`rk` the `??`'s atom kind, -1 none) reads its map: through the
-// `__map_get_<row>__` helper, widened to `rk`, at an mv slot's value, as a nullable value boxed or
+// find helper and an entry read, widened to `rk`, at an mv slot's value, as a nullable value boxed or
 // held at its null sentinel, or as the plain `i32` read with the default in its miss arm, an
 // atom-valued map's (`atom`) written as a member literal.
 export type MapGetOrArm = "helper"
@@ -12110,7 +12115,7 @@ export function narrowedMapReadOf(idxIx: i32, fnIx: i32): NarrowedMapRead {
 }
 
 // How a bare map read `m[k]` at Index node `idxIx` reads its map: a union value through its
-// null-tagged box, a mono-valued map through `__map_get_<row>__`, or the probe written inline.
+// null-tagged box, a mono-valued map through the find helper and an entry read, or the probe inline.
 export type MapGetArm = "unionBox" | "helper" | "inline"
 export function mapGetArmOf(idxIx: i32, fnIx: i32): MapGetArm {
   const ubs = mapReadNarrowableSlot(idxIx, fnIx)
@@ -12120,19 +12125,7 @@ export function mapGetArmOf(idxIx: i32, fnIx: i32): MapGetArm {
   return "inline"
 }
 
-// The function `__map_get_<row>__` reads receiver `recvIx` through with `miss` on a miss, minted
-// before the receiver and key are written, while the tail rows are still open.
-export function mapGetHelperFnOf(recvIx: i32, fnIx: i32, miss: i32): i32 {
-  const sh = mapGetHelperShape(recvIx, fnIx)
-  const strKey = mapShapeKeyKind(sh) == MAP_KEY_STR
-  if strKey {
-    helpStrHashFn()
-    helpStrEqFn()
-  }
-  return helpMapGetFn(sh, miss, strKey)
-}
-
-// `[d]` when `emitMapGetOr` reads `recvIx[k] ?? defIx` through `__map_get_<row>__` with `d` as its
+// `[d]` when `recvIx[k] ?? defIx` reads through the find helper and an entry read with `d` as its
 // miss, else []. A scalar value the `??`'s own atom kind `rk` widens is read inline.
 export function mapGetOrHelperRoute(
   recvIx: i32,
@@ -12145,7 +12138,7 @@ export function mapGetOrHelperRoute(
   return mapGetOrHelperMiss(recvIx, defIx, fnIx)
 }
 
-// `[d]` when `recvIx[k] ?? defIx` can read through `__map_get_<row>__` with `d` as its miss: a
+// `[d]` when `recvIx[k] ?? defIx` can read through the find helper with `d` as its miss: a
 // mono-valued map with no null sentinel, and a default that lowers to one `i32.const d`. Else [].
 function mapGetOrHelperMiss(recvIx: i32, defIx: i32, fnIx: i32): i32[] {
   if mapGetHelperShape(recvIx, fnIx) == 0 { return [] }
@@ -12183,11 +12176,11 @@ function mapDefaultI32Of(defIx: i32, fnIx: i32): i32[] {
   return if v < 0 { [] } else { [0 - (v as% i32)] }
 }
 
-// The mono-valued map shape a plain build reads `recvIx[k]` through `__map_get_<row>__` with, or
-// 0 to probe at the site: `-O` keeps the read inline for binaryen, an i64 key and a valued map
-// (an mv slot, `>= 0`) keep their own reads.
+// The mono-valued map shape whose `recvIx[k]` is the find helper and an entry read
+// (`RMapEntryRead`), or 0 to probe at the site: a value key and a valued map (an mv slot, `>= 0`)
+// keep their own reads.
 function mapGetHelperShape(recvIx: i32, fnIx: i32): i32 {
-  if gOptimized != 0 || !exprMap(recvIx, fnIx) { return 0 }
+  if !exprMap(recvIx, fnIx) { return 0 }
   const sh0 = mapShapeOfExpr(recvIx, fnIx)
   if sh0 == -3 { return 0 }
   const sh = mapShapeFoldSet(sh0)

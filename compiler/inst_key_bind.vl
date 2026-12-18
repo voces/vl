@@ -1,20 +1,26 @@
 // The binding an instance's key gives a call's type parameters, and the parameters that binding
 // pins: one producer for a declared generic instance's parameters, which mono reads. It decides
 // no key; it reads the elaboration's.
-import { FuncDecl, Param, i32ToStr, nodeAt } from "./ast"
+import { Param, i32ToStr, nodeAt } from "./ast"
 import { substTyDeep } from "./check_relate_core"
 import {
   T,
   TyArray,
   TyObj,
+  TyUnion,
   tyArrayElemIx,
   tyAt,
-  tyMentionsTyVarNamed,
+  tySame,
 } from "./check_types"
 import { nodeTyIxOf } from "./check_node_tys"
-import { ekNames, ekTys, elabTpDefaulted, elabWalkKeyOf } from "./emit_elab"
+import { ekNames, ekTys, elabWalkKeyOf } from "./emit_elab"
 import { tyHasFnDeep } from "./emit_query"
-import { tyHasTyVar } from "./tyquery"
+import { isNullTy, nonNullTy, tyHasNullMember, tyHasTyVar } from "./tyquery"
+import { litMembersBaseTy } from "./check_literals"
+import { callBindKeyTysAt } from "./check_bind_adopt"
+import { callBindNamesAt, callBindRowOf } from "./check_bind_rows"
+import { elabTyClosed } from "./check_elab_cap"
+import { tySameSet } from "./emit_ty_canon"
 
 // The closed type the elaboration's key binds type parameter `tp` to at template call `tc` of
 // declaration `d`, under the instance being walked; -1 for a call it did not key, or a binding
@@ -103,24 +109,6 @@ export function instKeyFnBindingWhy(k: i32, tps: string[]): string {
   return ""
 }
 
-// Whether a type parameter of `fn` is named by none of its annotated `params` and bound by no
-// default, so that only the body binds it.
-export function instKeyHasUnboundTp(fn: FuncDecl, params: i32[]): boolean {
-  for tp in fn.fnTyParams {
-    let named = elabTpDefaulted(fn.fnBody, tp)
-    for px in params {
-      const p = nodeAt(px)
-      if p is Param
-        && p.parType >= 0
-        && tyMentionsTyVarNamed(nodeTyIxOf(p.parType), tp) {
-        named = true
-      }
-    }
-    if !named { return true }
-  }
-  return false
-}
-
 // The last position of argument `a` in `callArgs`; -1 if absent.
 export function instKeyArgPos(callArgs: i32[], a: i32): i32 {
   let q = callArgs.length - 1
@@ -132,4 +120,87 @@ export function instKeyArgPos(callArgs: i32[], a: i32): i32 {
 export function instRecordRowOr(t: i32): i32 {
   const el = if t >= 0 && t < T.tys.length && tyAt(t) is TyArray { tyArrayElemIx(t) } else { t }
   return if el >= 0 && el < T.tys.length && tyAt(el) is TyObj { t } else { -1 }
+}
+
+// The first of type parameters `tps` whose binding `kb` at call `ix` differs from the closed
+// binding the call's bind row decides (`callBindKeyTysAt`), union order aside; "" where all agree.
+export function instKeyBindDisagrees(
+  ix: i32,
+  tps: string[],
+  kb: i32[],
+): string {
+  const r = callBindRowOf(ix)
+  if r < 0 { return "" }
+  const names = callBindNamesAt(r)
+  const tys = callBindKeyTysAt(r)
+  let j = 0
+  while j < tps.length && j < kb.length {
+    let q = 0
+    while q < names.length && names[q] != tps[j] { q = q + 1 }
+    // An unsolved element (not closed) and union member order are outside the comparison.
+    if q < tys.length
+      && elabTyClosed(tys[q])
+      && !tySameSet(tys[q], kb[j])
+      && !instKeyWidensRow(tys[q], kb[j]) {
+      return tps[j]
+    }
+    j = j + 1
+  }
+  return ""
+}
+
+// Whether key binding `k` is row binding `r` with each literal member at its base, or `r`
+// without `null`: the key's own widening apart from the bind row (D20065), which that row's
+// fix deletes.
+function instKeyWidensRow(r: i32, k: i32): boolean {
+  const nn = tyHasNullMember(r) && !isNullTy(r) && !tyHasNullMember(k)
+  const r1 = if nn { nonNullTy(r) } else { r }
+  return nn && tySameSet(r1, k) || instKeyLitBased(r1, k)
+}
+
+// Whether each member of `k` is a member of `r` or a literal member's base, and each member of
+// `r` is in `k` itself or by its base, with at least one literal widened.
+function instKeyLitBased(r: i32, k: i32): boolean {
+  const rm = instTyMembers(r)
+  const km = instTyMembers(k)
+  let widened = false
+  for m in rm {
+    const b = litMembersBaseTy(m)
+    if b != m { widened = true }
+    if !instTyListHas(km, m) && !instTyListHas(km, b) { return false }
+  }
+  if !widened { return false }
+  for m in km {
+    let hit = instTyListHas(rm, m)
+    for x in rm {
+      if !hit && tySame(litMembersBaseTy(x), m) { hit = true }
+    }
+    if !hit { return false }
+  }
+  return true
+}
+
+// `t`'s members, nested unions flattened.
+function instTyMembers(t: i32): i32[] {
+  const out: i32[] = []
+  instTyMembersInto(t, out)
+  return out
+}
+
+function instTyMembersInto(t: i32, out: i32[]) {
+  if t >= 0 && t < T.tys.length {
+    const u = tyAt(t)
+    if u is TyUnion {
+      for m in u.uMembers { instTyMembersInto(m, out) }
+      return
+    }
+  }
+  out.push(t)
+}
+
+function instTyListHas(xs: i32[], t: i32): boolean {
+  for x in xs {
+    if tySame(x, t) { return true }
+  }
+  return false
 }

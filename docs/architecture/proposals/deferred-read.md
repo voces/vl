@@ -54,7 +54,7 @@ A read's answer depending on which spelling the check met first.
    loop, an inner loop's decision memoised so a nest is not walked 2^depth times. Whether the set of
    loops that pay it equals the set the look-ahead fires on is measured first, not assumed.
 
-Gap (step 1, built): a `const` whose initialiser is pending (`oerDeclWaits`, whatever the
+Gap (step 1, built): a `const` or `let` whose initialiser is pending (`oerDeclWaits`, whatever the
 expression) is a row. `oerBindingTy` is the one derivation of its type: the element's once pinned for
 a plain read, else the type the close gave the initialiser's own rows (operators, an `if` join),
 accepted only when closed. `checkIdentNode` (the first read after the pin) and `resolveOpenElemReads`
@@ -62,12 +62,14 @@ accepted only when closed. `checkIdentNode` (the first read after the pin) and `
 declaration's refusal. A read claims its row by being queried (`oerIsOpenRead`); the consumers that wait
 on a pin are `checkPrintCall`, whose judge the close runs (`oerPrintJudge`), and
 `pinOpenReadFromDest`; a new waiting consumer adds its judge to the close.
-Not yet rows: a binding captured by a lambda or put in an object literal; an initialiser that is a call
+Not yet rows: a binding put in an object literal; an initialiser that is a call
 or a literal over an open element, whose type no row re-derives (it reaches an emit refusal, as
 before). Both need the initialiser checked again at the pin, which needs the checker state a rollback
-does not cover (narrowing, the join tail). A `let` keeps its refusal (`refuseOpenElemLet`) because a later write to it is no row graded against the
-pin, so it would reach an emit refusal; a function's return keeps `refuseOpenElemRet` (`list-elem-fact` step 1b).
-A lambda capturing a waiting binding gets the return refusal's wording, not the declaration's.
+does not cover (narrowing, the join tail). Every store whose place root is a waiting binding is graded at the close or refused: a store to the
+binding (`y = e`, `y += e`, `y++`, from a loop or a lambda) is a row, `binAsgToWaitingPlace` banking it
+for `oerPlaceTy`; a store through it (`y[0] = e`, `y.a = e`) refuses the declaration. The store types no node, so its value used (`const z = y++`) and a right side that also waits (`y = y`) are refused. A function's
+return keeps `refuseOpenElemRet` (`list-elem-fact` step 1b).
+A lambda reading a waiting binding gets the return refusal's wording, not the declaration's.
 
 Gap: `crLoopLeavingPathWrite` has a second caller, the capture check of a function value
 (`compiler/check_narrow_flow.vl:cbElemNarrowFor`), a second producer

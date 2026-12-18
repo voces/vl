@@ -150,7 +150,7 @@ come from its declaration, checked against the struct type's field count and eac
 until the emitter writes field names under `--names` (step 2); and the dynamic mask
 instrument is not in the tree.
 
-One release is made by hand ahead of the registry, a chosen deviation from the registry invariant above; it moves into the registry when FNREP's decision reads a delivered-place fact (separate from releasing the checker's tables). The elaboration's working state (`ElabWork`:
+One release is made by hand ahead of the registry, a chosen deviation from the registry invariant above; it moves into the registry when both its banks go: the delivered-place bank with [R4-7](../fnrep/r4-7.md)'s reader 4, which reads the early decision's record, and the uncalled-slot bank (`elabValueSlotUncalled`), which the snapshot design below extends (separate from releasing the checker's tables). The elaboration's working state (`ElabWork`:
 the place classes, their declaration index, the inert-type memo and the parameters' hands) is
 released in `buildCodePayload` before the prebuild (`compiler/emit_elab.vl:elabWorkRelease`),
 behind one accessor that traps once released. The payload's two readers of it read banks taken at
@@ -158,7 +158,7 @@ the release: each noted value's uncalled-slot answer, and the delivered place ty
 function value at each key its body is read under (`compiler/inst_delivered.vl:instDeliveredBank`).
 A node the banks hold no place type for reads none. The generator still reports a path into the classes, through
 `instDeliveredPlace`'s branch taken before the release, which only the released flag excludes; it
-goes once FNREP's decision reads a delivered-place fact produced before the payload.
+goes with the bank in [R4-7](../fnrep/r4-7.md)'s reader 4, which reads the early decision's record after the release.
 
 ## Snapshot design: the payload reads banks, not the checker
 
@@ -198,7 +198,7 @@ table it came from is released.**
 
 | group (first call from `buildCodePayload`) | dead MiB at entry | what the readers ask the checker for | bank |
 | --- | ---: | --- | --- |
-| `irFnrepDecideOnce` | 255 | delivered place of a function value, uncalled-slot answers, alias substitution (`applyGenAliasTys`, `substTyDeep`) | delivered-place bank, widened; a substituted-type bank keyed by (node, instance key) |
+| `irFnrepDecideOnce` | 255 | delivered place of a function value, uncalled-slot answers, alias substitution (`applyGenAliasTys`, `substTyDeep`) | the early decision's record ([R4-7](../fnrep/r4-7.md) reader 4), which lives until the payload's last reader, so the registry releases it after the payload; a substituted-type bank keyed by (node, instance key) |
 | `renderGlobalEntries` | 32 | held-record rows of a global cell's layout (`letCellSlot`, `recHeldDecl`), constant-fold literal facts | held-record bank keyed by global |
 | `prebuildAgain` | 18 | UFCS site targets, return-exit counts (`ufcsSiteTo`, `fnFrameLayout`) | site bank keyed by node |
 | `prebuildStarts` | 16 | statement positions and keys (`fnPosMo`, `elabKeyAt`, `fnStmtsIndexOf`) | position bank keyed by function |

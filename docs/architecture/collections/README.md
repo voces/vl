@@ -23,7 +23,10 @@ global is stored at) and the operation takes that temp, so no operation node nam
 
 The operations that call a shape's helper (find, delete, clear, keys, values) are one node, `RMapHelperOp`,
 carrying the operation, the receiver node (which fixes the shape's row) and its operands; that node is
-the one call site of the helper for its (op, row).
+the one call site of the helper for its (op, row). A map read's probe is the shape's find, and
+its value is read only by `RMapEntryRead`: the find's entry (1-based, 0 a miss) into a local, then
+the value at that entry or the read's miss. The read takes the receiver again, so a receiver no
+slot holds is first held in a local, below the key by the lead rule.
 
 One rule decides the row of an un-annotated list or map: every store into it (a `Map()` store, a
 list-literal element, an index store through its binding) contributes the stored value's build.
@@ -98,7 +101,7 @@ map-only rule beside a list rule would be two producers of one fact.
    The map writers read the key only through one key-side enumeration, reached from a shape only by
    `mapShapeKeyKind`: `compiler/wasmEmit.vl:cmKeyKind` and its accessors, and the dispatch on the
    key code in the probe, the append's tag, the resize, the slot position,
-   `mapKeyArmOf`, `mapGetHelperFnOf` and `mapGetHelperShape`,
+   `mapKeyArmOf` and `mapGetHelperShape`,
    and a key walk's one producer `compiler/map_shapes.vl:valKeyWalkCode`, read by
    `forInVarStructIdx`, `forInBackingOf`, `declareForInLocals` and the IR walk gate;
    the value side is key-blind. A value key joins that
@@ -164,7 +167,7 @@ map-only rule beside a list rule would be two producers of one fact.
   `compiler/ir_helper.vl:probeVal`, the small-mode scan
   `compiler/ir_helper.vl:scanBegin`, `compiler/ir_helper.vl:irMapResizeFnCode`,
   `compiler/ir_helper.vl:irMapResizeIntFnCode`),
-  (`compiler/ir_helper.vl:irMapGetFnCode`, `compiler/ir_helper.vl:irMapSetFnCode`,
+  (`compiler/ir_helper.vl:irMapSetFnCode`,
   `compiler/ir_helper.vl:irMapOpFnCode`,
   `compiler/ir_helper.vl:irMapCompactFnCode`,
   `compiler/ir_helper.vl:irMapResyncFnCode`, `compiler/ir_helper.vl:irListGrowFnCode`,
@@ -175,15 +178,20 @@ map-only rule beside a list rule would be two producers of one fact.
 a record list as a list of a union holding it) is a view `{back, len, cap, src}`, a final subtype
 of the destination's wrapper. Its element and length helpers read `src`, and `__view_root__` reads
 any view as its `src` for `===` and `!==` (`identityOperandTail`). A converting copy stands in for
-the view only where no other handle holds the source (`deliveryFresh`); the scalar and record
-settle steps and the nested check each evaluate that predicate, and the root's write state, again
+the view only where no other handle holds the source and the delivery runs at most once per
+binding of it (`deliveryFresh`). Running once is decided syntactically: no loop and no function
+lies between the delivery and the block that binds it (`cwRunsOncePerBind`), so a function called
+once or a labelled block still views, and adoption (`heldListElemAdopt`) shares the same gate to
+keep one producer. The scalar and record settle steps and the nested check each evaluate that
+predicate, and the root's write state, again
 ([T6.2](../../spec/records.md#t6-2), [E3.4](../../spec/expressions.md#e3-4)).
 
 A scalar view's `back` is a snapshot of `src` that whole reads (a walk, `join`) read; element and
 length reads read `src`. `__sv_sync_d__` refills it before each whole read, except for a view of
 a source nothing changes (`sourceSettled`, recorded in `copySafeAt` as 2): its snapshot is taken
 once and marked `VIEW_SETTLED_CAP`, which `sync` skips; with no live pair of that destination
-(`scalarViewLive`) `sync` is the identity. A write through any alias of the root (a view of a view,
+(`scalarViewLive`) `sync` is the identity. The settled maker fills that snapshot itself, so such a
+view allocates one sized array and its wrapper, as the converting copy it replaces does. A write through any alias of the root (a view of a view,
 a parameter, a capture) sets its `covarValueWriteState`, so a snapshot is kept only where no handle
 can write its source.
 
@@ -196,6 +204,7 @@ can write its source.
 - `compiler/ir_helper.vl:irListGrowFnCode`: the grow helper a full `push` calls.
 - `compiler/ir_helper.vl:irListCopyFnCode`: the checked block copy a copy loop's prologue calls.
 - `compiler/check_fit_rules.vl:deliveryFresh`: whether a delivery may copy instead of viewing.
+- `compiler/check_write_scan.vl:cwRunsOncePerBind`: whether a read runs at most once per binding.
 - `compiler/check_fit_rules.vl:sourceSettled`: whether a view's snapshot can be taken once.
 - `compiler/ir_helper.vl:irViewRootFnCode`: the list a view of any family reads through.
 - `compiler/emit_state.vl:mapDeleteMerge`: switches the delete family on for the whole program.
@@ -231,19 +240,15 @@ compared or hashed by a relation other than `==`'s key mode, and two equal key t
 different structs. A map entry stored differently by optimisation level or shape, such as a
 tag, canonical key, compaction or growth one writer has and another lacks: one store helper per
 shape writes every append. A find, or a keys or values copy, that differs by optimisation level or
-call site: one operation helper per shape answers each.
+call site: one operation helper per shape answers each. A map read's value that differs by
+optimisation level or call site: one find and one entry read answer each.
 
 ## Status and gaps
 
 Partial: the layouts hold for every collection, but whether a list is written is approximated,
 and legacy writers still emit part of the map walk.
 
-- The wasm-level map-op callers (`wasmEmit.vl:mapPrepProbeTail`, `emitMapGetTail`, `forInMapStash`) still call the helper by slot, so a helper they reach is never inlined; removed when they read the IR find node. The other `HELP_*` helpers stay on the wasm-level call; each moves onto an IR call in its own step, and the last deletes the path.
-
-- `deliveryFresh` admits a `const` read at one site, but that site can run more than once (a
-  loop body, or a function called again), and each run copies, so two views of one source compare
-  unequal by `===`; removed when freshness also requires the delivery to run at most once per
-  binding.
+- The wasm-level map-op callers (`wasmEmit.vl:mapPrepProbeTail`, `emitMapGetTail`, `forInMapStash`) still call the helper by slot, so a helper they reach is never inlined, and `emitMapGetTail` and `mapGetOrI32Tail` still read a found entry's value beside `RMapEntryRead`; removed when they read the IR find node and the entry read takes every map read. `RMapEntryRead` covers a value held as an `i32` with a constant miss; a value-key map, an mv slot and a computed default keep the inline read. The other `HELP_*` helpers stay on the wasm-level call; each moves onto an IR call in its own step, and the last deletes the path.
 
 - The view-or-copy decision is evaluated again by each reader (`scalarViewPairsSettled` at emit,
   `refListViewsSettle` at the end of the check, `nestedCopyFresh` during it, and the emitter's own
@@ -266,8 +271,6 @@ and legacy writers still emit part of the map walk.
   and the value-key kind dispatches from the same writers' key enumeration to `ir_helper`
   functions; removed by the TOTAL ratchets, which delete the writers and that enumeration with
   them.
-- Legacy: `compiler/ir_helper.vl:irMapGetFnCode` is a second producer of the probe and the entry;
-  removed when `compiler/wasmEmit.vl:mapGetHelperFnOf` calls the find helper and reads the value.
 - Two producers decide a value key: the checker admits by type (`compiler/check_types.vl:mapKeyRepTy`,
   meeting number members at `eqWideKind`) and the emitter claims by rep (`eqPairPlan`), checked
   for agreement by a grid over T7.3's key constructors; removed when the checker can ask the rep.

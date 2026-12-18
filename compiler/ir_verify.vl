@@ -88,6 +88,7 @@ import {
   RMakeClo,
   RMakeList,
   RMakeRec,
+  RMapEntryRead,
   RMapEq,
   RMapFilter,
   RMapGet,
@@ -708,6 +709,7 @@ function rhsResultRep(r: Rhs): i32 {
       RMakeClo |
       RMakeList |
       RMakeRec |
+      RMapEntryRead |
       RMapEq |
       RMapFilter |
       RMapGet |
@@ -2006,6 +2008,32 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       if dst >= 0 { return fail(2, at, "a map set has no value") }
       0
     }
+    RMapEntryRead => {
+      use(r.meEntry, at)
+      use(r.meMiss, at)
+      if !mapOperandOk(r.meLoc, at) {
+        return fail(2, at, "a map entry read of a receiver that is no map")
+      }
+      if !readTwiceOk(r.meLoc) || !readTwiceOk(r.meEntry) {
+        return fail(
+          2,
+          at,
+          "an entry read's receiver and entry are read again, so neither is a temp",
+        )
+      }
+      if opRep(r.meEntry) != vfI32 || opRep(r.meMiss) != vfI32 {
+        return fail(2, at, "a map entry and its miss are i32s")
+      }
+      // The miss is read inside the `else` arm, so it is an immediate.
+      if !(r.meMiss is OImm) {
+        return fail(2, at, "a map entry read's miss is an immediate")
+      }
+      // The `null` unit is a map value's i32 sentinel.
+      if dst >= 0 && !repHeldAsI32(dst) && repPrim(dst) != "null" {
+        return fail(2, at, "a map entry read is a value held as an i32")
+      }
+      0
+    }
     RMapGet => {
       use(r.mtKey, at)
       if !mapOperandOk(r.mtLoc, at) {
@@ -2095,12 +2123,13 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
     }
     RMapGetOr => {
       use(r.mgKey, at)
-      if r.mgForm > 0 { use(r.mgDef, at) }
+      use(r.mgDef, at)
       if !mapOperandOk(r.mgLoc, at) {
         return fail(2, at, "a map read of a receiver that is no map")
       }
-      if dst >= 0 && r.mgForm == 0 && dst != vfI32 {
-        return fail(2, at, "a map read through a helper is an i32")
+      // A read whose default is a constant miss is the find and an entry read (`RMapEntryRead`).
+      if r.mgForm < 1 {
+        return fail(2, at, "a map read's form is an inline one")
       }
       // The miss arm's default is the read's value, so it is at the read's rep; a union box's
       // default is boxed into the map's value, whose box the read is (`mapBoxReadsAt`).
@@ -3773,6 +3802,7 @@ function rhsReadsList(r: Rhs): boolean {
       RMakeClo |
       RMakeList |
       RMakeRec |
+      RMapEntryRead |
       RMapEq |
       RMapFilter |
       RMapGet |
@@ -4648,4 +4678,12 @@ function flipChain(at: i32, ms: i32[], us: i32[]) {
     at,
     "last arm",
   )
+}
+
+// Whether operand `o` is a variable that is not a temp, so a rep may read it more than once.
+function readTwiceOk(o: Opnd): boolean {
+  return o is OVar
+    && o.ov >= 0
+    && o.ov < vf.irVars.length
+    && vf.irVars[o.ov].vKind != "temp"
 }
