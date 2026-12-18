@@ -1,55 +1,40 @@
-// @run
-// @log 1
-// @log 9
-// @log 1
-// @log 1
-// @log 1
-// @log 1
-// @log 1
-// @log 1
-// @log 1
-// @log 1
-// @log 1
-// @log 1
-// @log 1
-// @log 7
-// @log 8
+// @error-at 148:9 `gc` may be written before its initializer runs
 // @hint redundant type annotation: `g` is inferred as `{[string]: S}`
 // @hint redundant type annotation: `h` is inferred as `{[string]: S}`
 // @hint redundant type annotation: `r3` is inferred as `{[string]: S}`
-// THE CALLER AND THE CALLEE MUST ASK ONE QUESTION about an INFERRED map return, and this
-// file is the grid where they used to answer differently. It is `silent-class-inventory.md`
-// **D30**, graduated: it was pinned here as
-// `tests/cases/soundness/xfail-miscompile-map-return-if-arm-tail-caller.vl`, the
-// `@no-instantiate` specimen `tests/vl/check_codegen.test.vl` named, and it is CLOSED.
+// The caller and the callee give one answer for an inferred map return, and this file is the
+// grid that holds them to it (D30).
 //
-// A function body's last statement may be an ASSIGNMENT, which is an expression
-// (spec E7.1) — so `function f(c) { if c { g = mkR(9) } else { … } }`
-// has a value RETURN, of a map type nobody wrote down. #1938 gave the CALLEE's result
-// valtype its map SHAPE (`inferredRetMapSlot`, via `fnAssignRetSlot`). The CALL SITE
-// resolved the same function through a DIFFERENT ladder — `mapRetExprShape(fnRetExprOf(…))`
-// — and `fnRetExprOf` reads the body's last STATEMENT, which for a tail `if` is not an
-// expression at all. It answered -1, so `collectLocals` typed the receiving `const r` at the
-// MONO `$mapStruct` while the call pushed the ref-valued one: `vl check` rc 0 and
-// `type mismatch: expected (ref null $type), found (ref $type)` from the engine.
+// A function body's last statement may be an assignment, which is an expression (expressions.md
+// E7.1), so `function f(c) { if c { g = mkR(9) } else { … } }` has a value return, of a map
+// type nobody wrote down. The callee's result valtype takes its map shape from
+// `inferredRetMapSlot` (via `fnAssignRetSlot`). The call site asks the same function
+// (`fnRetMapShapeAt` → `inferredRetMapSlot`), so the call and the binding that receives it
+// cannot name different structs. A tail `if` is not an expression, so the call site cannot
+// read the type off the body's last statement.
 //
-// The call site now asks the callee's own function (`fnRetMapShapeAt` →
-// `inferredRetMapSlot`), so the two cannot name different structs. Measured over a
-// 450-cell grid (tail shape x map value type x consumption x arm agreement x whether the
-// cells are annotated): 104 cells moved, every one `check-clean invalid wasm` → `runs`, and
-// none moved the other way. A 750-cell extension over the assignment target's STORAGE CLASS
-// (global / local / param) and five further value types moved 270 the same way.
+// The cells, section by section: the filed program; each way a caller receives the result
+// (`const`, reassigned `let`, annotated `const`, used directly, an argument, a forwarding
+// function); three controls (a mono value type, whose shapes coincide; a straight-line tail;
+// an unconsumed result); and each storage class of the assigned cell (global, local,
+// parameter), since `fnAssignCellMapShape` dispatches over it.
 //
-// WHAT THE ROW WAS WAITING ON — the cycle, and it is what the last section pins. Routing the
-// call site through `inferredRetMapSlot` opens `fnRetMapShapeAt → inferredRetMapSlot →
-// fnAssignRetSlot → fnAssignCellMapShape → letMapShapeOf → mapShapeOfExpr → fnRetMapShapeAt`:
-// an UN-ANNOTATED cell's shape is its INITIALIZER's, and an initializer that calls the very
-// function being resolved asks the question again. Measured by ABLATION: with the in-flight
-// check deleted this program fails in under 3s with `the call stack was exhausted`, and with
-// no guard machinery at all the first build of the change ran 317s on the straight-line
-// twin with no output and no diagnostic — a silent hang. The guard's answer on re-entry is
-// the CHECKER's recorded type on the call node, NOT the mono map: returning -1 there would
-// reintroduce this defect for exactly the self-referential programs the guard exists for.
+// The cycle the last section pins: resolving the call site through `inferredRetMapSlot`
+// opens `fnRetMapShapeAt → inferredRetMapSlot → fnAssignRetSlot → fnAssignCellMapShape →
+// letMapShapeOf → mapShapeOfExpr → fnRetMapShapeAt`. An un-annotated cell's shape is its
+// initializer's, and an initializer that calls the function being resolved asks the question
+// again. On re-entry the in-flight guard answers with the checker's recorded type on the call
+// node, not the mono map, so a self-referential program keeps its ref-valued shape and the
+// check terminates.
+//
+// The file is refused at check at `let gc = pick()`: `pick` can reach `fc`, which writes `gc`
+// before its initializer runs. The call under `early()` counts though it never runs, and a
+// write before the declaration is never moved (statements.md S3.2, S3.6). So the cell holds
+// the cycle to terminating and the refusal to naming `gc`; the other sections are checked but
+// not run.
+//
+// `inferred-map-return-recursion-write-before-init.vl` is the direct spelling of the same
+// write.
 type S = { a: i32 }
 
 function mkR(v: i32): {[string]: S} {
@@ -146,14 +131,14 @@ function fParam(c: boolean, m: {[string]: S}, n: {[string]: S}) {
 const rpar = fParam(true, mkR(1), mkR(2))
 print(rpar.length)
 
-// ── THE RECURSION WITNESS ─────────────────────────────────────────────────────────────
-// The cell `gc` is UN-ANNOTATED and its initializer calls `pick`, which may call `fc` — the
-// very function whose inferred map-return shape resolving `gc` requires. That is the cycle in
-// the header, and this file's job is to keep it TERMINATING and RIGHT, which is why it prints.
-// The initializer must not run `fc`, which writes `gc` before its initializer ran (D2654); the
-// direct spelling is `inferred-map-return-recursion-write-before-init.vl`. Two spellings that
-// keep the call in the initializer without running it fail: an `if` expression initializer is
-// a loud emit reject (D2663), and arms writing two different cells trap the compiler (D2662).
+// ── The recursion witness ────────────────────────────────────────────────────────────
+// The cell `gc` is un-annotated and its initializer calls `pick`, which may call `fc`, the
+// function whose inferred map-return shape resolving `gc` requires. That is the cycle in the
+// header; checking it must terminate with the right shape. Because `pick` is a written call
+// that may reach `fc`, which writes `gc`, the check refuses `let gc = pick()`: a write before
+// the declaration is never rescued (statements.md S3.2, S3.6). The direct spelling is
+// `inferred-map-return-recursion-write-before-init.vl`; arms that write two different cells
+// are D2662.
 function early() { return false }
 
 function pick() {
