@@ -37,7 +37,6 @@ import {
   wValRef,
 } from "./emit_bytes"
 import {
-  RNullable,
   RRaw,
   repNodeAt,
   repNodeOfTy,
@@ -60,7 +59,6 @@ import { cpsToUtf8, decodeStr, strToCps } from "./emit_base"
 import { litAtomMark, litAtomTextOf, litAtomsClose } from "./emit_lit_atoms"
 import {
   EqRecCand,
-  KEY_OP_CANON,
   KEY_OP_FEQ,
   KEY_OP_HASH,
   KEY_OP_HASH_NUM,
@@ -99,8 +97,6 @@ import {
   helpEqAtomStrFn,
   helpEqRepFnAt,
   helpKeyFn,
-  keyCanonFnOf,
-  keyValCanonFn,
   mapProbeFnOf,
   mapResizeFnOf,
   mapValKeyElemRep,
@@ -222,15 +218,6 @@ function param(rep: i32): OVar {
 // A local at wasm slot `slot`; -1 for a valued block's out, which stays on the stack.
 function local(rep: i32, slot: i32): OVar {
   return ovOf(irVarNew(hf, rep, tyOf(rep), "local", slot))
-}
-
-// A local at the next free wasm slot, for a builder that does not fix its slots.
-function fresh(rep: i32): OVar {
-  let slot = hf.irParams.length
-  for v in hf.irVars {
-    if v.vKind == "local" && v.vSlot >= 0 { slot = slot + 1 }
-  }
-  return local(rep, slot)
 }
 
 // A temp of rep `rep` defined by `r`, for one later use.
@@ -1696,7 +1683,7 @@ export function irMapSetFuncType(t: MapCompactTys, valRep: i32) {
 
 // `__map_set_<row>__(m, key, value)`: a map's `set` or a Set's `add`. A present key's value is
 // overwritten (a Set's left alone); a new key is appended after compacting a map whose dead
-// entries outnumber its live ones by `INITIAL_CAP`, stored canonical (T7.3), and indexed, and the
+// entries outnumber its live ones by `INITIAL_CAP`, stored as given (T7.3), and indexed, and the
 // index grown by `__map_resize__`. `valRep` is the value's rep, `cmpFn` the compaction or -1.
 export function irMapSetFnCode(
   out: u8[],
@@ -1795,9 +1782,7 @@ export function irMapSetFnCode(
     eff("struct.set", mapTy, [m, nx], MF_NEXT)
   }
   const kb = mapArr(m, mapTy, MF_KEYS, t.keysBack)
-  const canon = if kk >= MAP_KEY_VAL { keyValCanonFn(vi) } else { -1 }
-  const kv = if canon >= 0 { raw(mapSetKeyRep(kk), "call", -1, [key], canon) } else { key }
-  eff("array.set", t.keysBack, [kb, count, kv], 0)
+  eff("array.set", t.keysBack, [kb, count, key], 0)
   if !t.isSet {
     growFull(m, t, MF_VALS, t.valsBack, count, cap, nv, null, null)
     const vb = mapArr(m, mapTy, MF_VALS, t.valsBack)
@@ -3558,7 +3543,6 @@ export function irKeyHelpFnCode(out: u8[], row: i32): i32 {
   const arg = gKeyHelpArg[row]
   if op == KEY_OP_FEQ { return keyFeqFnCode(out, arg) }
   if op == KEY_OP_HASH_NUM { return keyHashNumFnCode(out, arg) }
-  if op == KEY_OP_CANON { return keyCanonFnCode(out, arg) }
   if op == KEY_OP_HASH { return keyHashFnCode(out, arg) }
   if op == KEY_OP_SAME { return keySameFnCode(out, arg) }
   if op == KEY_OP_PROBE { return irMapProbeValFnCode(out, arg) }
@@ -3596,7 +3580,7 @@ export function irKeyHelpFuncType(row: i32) {
   wParamValtype(p)
   if op == KEY_OP_FEQ || op == KEY_OP_SAME { wParamValtype(p) }
   wULEB(1)
-  if op == KEY_OP_CANON { wParamValtype(p) } else { wValI32() }
+  wValI32()
   return 0
 }
 
@@ -3634,104 +3618,6 @@ function keyHashNumFnCode(out: u8[], k: i32): i32 {
   set(bits, raw(I64(), "bits64", -1, [d], 0))
   ret(tagOfI64(bits))
   return finish("__key_hash_num__", out)
-}
-
-// Key `v` of rep `e` as a map stores it (T7.3): a float leaf's -0 as 0 and every NaN as the one
-// NaN; a list or record holding one is copied with its leaves canonical.
-function keyCanonFnCode(out: u8[], e: i32): i32 {
-  const w = eqReadRep(e)
-  begin(w)
-  const v = param(w)
-  const k = eqRepNumKind(e)
-  if k >= 0 {
-    ret(keyCanonFloat(k, v))
-    return finish("__key_canon__", out)
-  }
-  const l = eqRepList(e)
-  const rc = eqRepRec(e)
-  if l >= 0 || rc >= 0 {
-    const none = isNull(v)
-    open()
-    ret(v)
-    when(none, close())
-  }
-  if l >= 0 {
-    const lw = eqRepWrapIdx(l)
-    const lb = catBackIdxOf(eqRepKind(l), eqRepSlot(l))
-    const el = eqRepElem(l)
-    const n = local(I32(), 1)
-    const i = local(I32(), 2)
-    const xs = local(arr(lb, true), 3)
-    const nb = local(arr(lb, false), 4)
-    set(n, field(v, lw, 1, I32()))
-    set(xs, field(v, lw, 0, arr(lb, true)))
-    set(nb, raw(arr(lb, false), "array.new_default", lb, [n], 0))
-    set(i, i32(0))
-    open()
-    exitIf(test("ge", i, n), 0)
-    const x = eqReadAt({ erV: xs, erHeap: lb, erAt: i, erField: -1 }, el)
-    eff("array.set", lb, [nb, i, keyCanonOf(el, x)], 0)
-    set(i, add(i, i32(1)))
-    loopIn(0, close())
-    ret(raw(w, "struct.new", lw, [nb, n, n], 0))
-    return finish("__key_canon__", out)
-  }
-  if rc >= 0 {
-    const hp = recHeapOf(rc)
-    const row = eqRecRow(rc)
-    const names = repRecordFieldNames(rc)
-    const fs: Opnd[] = []
-    while fs.length < names.length {
-      const j = fs.length
-      for nm in names {
-        if sFieldIndex(row, nm) == j {
-          const f = eqRecField(rc, nm)
-          const x = eqReadAt({ erV: v, erHeap: hp, erAt: v, erField: j }, f)
-          fs.push(keyCanonOf(f, x))
-        }
-      }
-      if fs.length == j {
-        return emitFail(
-          "emitProgram: helper __key_canon__: a record field has no slot",
-        )
-      }
-    }
-    ret(raw(w, "struct.new", hp, fs, 0))
-    return finish("__key_canon__", out)
-  }
-  ret(v)
-  return finish("__key_canon__", out)
-}
-
-// Float `v` of number kind `k` (4 `f64`, 5 `f32`) with -0 as 0 and every NaN as the one NaN.
-function keyCanonFloat(k: i32, v: Opnd): Opnd {
-  const w = numRep(k)
-  const nan = oiOf(w, if k == 5 { 0x7fc00000 } else { 0x7ff8000000000000 })
-  return raw(
-    w,
-    "select",
-    -1,
-    [nan, op(w, "add", v, oiOf(w, 0)), test("ne", v, v)],
-    0,
-  )
-}
-
-// Value `x` read at key rep `e`, canonical: inline for a float, by `e`'s helper for a list or
-// record holding one (non-null unless `e` is nullable), else as read.
-function keyCanonOf(e: i32, x: Opnd): Opnd {
-  const k = eqRepNumKind(e)
-  if k == 4 || k == 5 {
-    const t = fresh(numRep(k))
-    set(t, x)
-    return keyCanonFloat(k, t)
-  }
-  const f = keyCanonFnOf(e)
-  if f < 0 { return x }
-  const l = eqRepList(e)
-  const h = if l >= 0 { eqRepWrapIdx(l) } else { recHeapOf(eqRepRec(e)) }
-  const c = raw(arr(h, true), "call", -1, [x], f)
-  if repNodeAt(e) is RNullable { return c }
-  return raw(arr(h, false), "ref.as_non_null", h, [c], 0)
 }
 
 // The hash of a key of rep `e`: a string's own, a list's and a record's folded over their
