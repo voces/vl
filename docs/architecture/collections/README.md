@@ -176,8 +176,11 @@ a record list as a list of a union holding it) is a view `{back, len, cap, src}`
 of the destination's wrapper. Its element and length helpers read `src`, and `__view_root__` reads
 any view as its `src` for `===` and `!==` (`identityOperandTail`). A converting copy stands in for
 the view only where no other handle holds the source and the delivery runs at most once per
-binding of it (`deliveryFresh`); the scalar and record
-settle steps and the nested check each evaluate that predicate, and the root's write state, again
+binding of it (`deliveryFresh`). Running once is decided syntactically: no loop and no function
+lies between the delivery and the block that binds it (`cwRunsOncePerBind`), so a function called
+once or a labelled block still views, and adoption (`heldListElemAdopt`) shares the same gate to
+keep one producer. The scalar and record settle steps and the nested check each evaluate that
+predicate, and the root's write state, again
 ([T6.2](../../spec/records.md#t6-2), [E3.4](../../spec/expressions.md#e3-4)).
 
 A scalar view's `back` is a snapshot of `src` that whole reads (a walk, `join`) read; element and
@@ -197,6 +200,7 @@ can write its source.
 - `compiler/ir_helper.vl:irListGrowFnCode`: the grow helper a full `push` calls.
 - `compiler/ir_helper.vl:irListCopyFnCode`: the checked block copy a copy loop's prologue calls.
 - `compiler/check_fit_rules.vl:deliveryFresh`: whether a delivery may copy instead of viewing.
+- `compiler/check_write_scan.vl:cwRunsOncePerBind`: whether a read runs at most once per binding.
 - `compiler/check_fit_rules.vl:sourceSettled`: whether a view's snapshot can be taken once.
 - `compiler/ir_helper.vl:irViewRootFnCode`: the list a view of any family reads through.
 - `compiler/emit_state.vl:mapDeleteMerge`: switches the delete family on for the whole program.
