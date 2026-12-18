@@ -26,6 +26,8 @@ import {
   rlWrapIdx,
   sTy,
 } from "./emit_state"
+import { nodeTyMapKeyKind } from "./check_node_tys"
+import { putSleb } from "./wasm_names"
 
 // Index `i`'s struct, its key list's backing and wrapper, ref-list row (-1 for a scalar list),
 // element (its heap for a reference, else -1 i32, -2 i64, -3 f64, -4 f32) and `LBK_*` kind.
@@ -136,8 +138,45 @@ export function valKeyCodesMoved(): boolean {
   return mapValKeyCount() != valKeyCountAt
 }
 
-// The scalar kind of index `i`'s key list element, for a key list of scalars.
-export function valKeyScalarKind(i: i32): VKind {
-  const e = if mapValTy(i) >= 0 { mValKeyElem[i] } else { -1 }
-  return if e == -2 { "i64" } else if e == -3 { "f64" } else if e == -4 { "f32" } else { "i32" }
+// The valtype bytes of key code `code`'s key list element: a nullable ref to its heap, else
+// the scalar the eq rep catalog stores it as.
+export function valKeyElemValtype(code: i32): u8[] {
+  const out: u8[] = []
+  const e = valKeyRefHeap(code)
+  if e >= 0 { return valKeyRefBytes(0x63, e) }
+  const s = if valKeyMapTy(code) >= 0 { mValKeyElem[code - MAP_KEY_VAL] } else { -1 }
+  out.push(
+    if s == -2 { 0x7e } else if s == -3 { 0x7c } else if s == -4 { 0x7d } else { 0x7f },
+  )
+  return out
+}
+
+function valKeyRefBytes(form: i32, heap: i32): u8[] {
+  const out: u8[] = [form]
+  putSleb(out, heap)
+  return out
+}
+
+// The frame-local slot of key code `code`'s map frame slot `k`, laid out as `mapI32KeyLocal`'s.
+export function valKeyFrameSlot(code: i32, k: i32): i32 {
+  return 8 * (code - MAP_KEY_VAL) + k
+}
+
+// The valtype bytes of frame-local slot `slot` (`valKeyFrameSlot`): the key, the map, else a
+// key backing, the last two non-null refs.
+export function valKeyFrameValtype(slot: i32): u8[] {
+  const i = slot / 8
+  if slot % 8 == 0 { return valKeyElemValtype(MAP_KEY_VAL + i) }
+  return valKeyRefBytes(
+    0x64,
+    if slot % 8 == 4 { mapValTy(i) } else { mValKeyBackOf(i) },
+  )
+}
+
+// The value key code a walk over map receiver `recv`'s keys reads (-1 for no receiver, a
+// values walk, or a map keyed otherwise).
+export function valKeyWalkCode(recv: i32, walksValues: boolean): i32 {
+  if recv < 0 || walksValues { return -1 }
+  const k = nodeTyMapKeyKind(recv)
+  return if k >= MAP_KEY_VAL { k } else { -1 }
 }
