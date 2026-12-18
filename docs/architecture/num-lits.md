@@ -89,7 +89,9 @@ from the folded literal's text, so no second rounding happens in codegen.
   `compiler/check_num_adopt.vl:numLitAdoptDst` (a literal retyped at the member `numLitDstTy`
   chooses at its destination; a join whose tails are all integer literals is delivered at the
   union of the members each selects (`numLitArmsUnion`, through `numLitAdoptTails`), and a `??`
-  default beside a number union is delivered at that union, as a compared literal is at its peer);
+  default beside a number union is delivered at that union, as a compared literal is at its peer;
+  in the number-union operator walk, `check_operators.vl:numLitOperandAt` reads an integer literal
+  that lands on a float member as that member, so each member pair is judged against it);
   `compiler/check_num_lit_state.vl:cexFloatUse` (a past-`i64` literal met a float that holds it
   exactly: at the `numLitAdoptDst` and `litTreeAdoptDst` retypes and the `f32` / `f64` literal
   grants in `check_assignable` and `check_operators`), read by
@@ -183,9 +185,11 @@ width solve.
 - A past-`i64` literal `??` default reaching a number union with a float member is not delivered
   when the `??` is typed at one integer type, so `cexCheckWideLits` refuses it; the step is for
   `numLitAdoptDeep`'s `??` arm to deliver its default whenever the destination is a number union.
-- A `??` default and a compared literal are delivered at their peer's number union by two calls
-  in `check_operators`, not by the destination seam: `litAtDstStorage` retypes no literal at a
-  union. The step is for that seam to deliver at number unions and the two calls to go.
+- A `??` default and a compared literal are delivered at their peer's number union by calls in
+  `check_operators` (the equality arm's two and `numLitOperandAt`), not by the destination seam:
+  `litAtDstStorage` retypes no literal at a union, and the built-type flip
+  (`proposals/built-ty.md`) deletes the rep-stamp side table it feeds. The step is for that flip's
+  built-type producer to deliver at number unions and the calls to go.
 - `litTreeDeliverFn`'s default admits nothing and reports nothing, as its sibling late-bound
   hooks do; a pass that runs before `checkProgramPass` installs it would drop the admission.
 - A float division whose divisor is written `0` under a type parameter or a hole is not warned:
