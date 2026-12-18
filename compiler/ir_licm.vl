@@ -34,22 +34,39 @@ import { hiddenVars } from "./ir_rec_sroa"
 // so far in the order they were met.
 type Hoist = { hLoop: i32, hMoved: {[i32]: boolean}, hIds: i32[], hVars: i32[] }
 
-// A value `op a b` available in a block: its key and the variable holding it.
-type Avail = { avKey: string, avDst: i32, avArgs: Opnd[] }
+// The values `op a b` available in a block: key to the variable holding it (-1 once dropped), and
+// per variable the keys that read or hold it, so a write drops them without a scan.
+type Span = { spIn: i32[], spOut: i32[], spT: i32 }
+
+type Avail = { avBy: {[string]: i32}, avVars: {[i32]: string[]}, avLive: i32 }
 
 // Moves and merges in `f`; the number of nodes moved or merged.
 export function irLicm(f: IrFn): i32 {
   if f.irPacked != null || f.irHelper { return 0 }
   const d = irDuOf(f)
   const hidden = hiddenVars(f)
-  let n = walkLoops(f, d, hidden, f.irBody)
+  const sp: Span = { spIn: [], spOut: [], spT: 0 }
+  let k = 0
+  while k < f.irNodes.length {
+    sp.spIn.push(0 - 1)
+    sp.spOut.push(0 - 1)
+    k = k + 1
+  }
+  span(f, sp, f.irBody)
+  let n = walkLoops(f, d, sp, hidden, f.irBody)
   n = n + numberBody(f, d, hidden, f.irBody)
   return n
 }
 
 // Hoists from every loop under body `b`, inner loops first, so a node a loop receives from an inner
 // one is met by the loop's own scan.
-function walkLoops(f: IrFn, d: IrDu, hidden: {[i32]: boolean}, b: i32[]): i32 {
+function walkLoops(
+  f: IrFn,
+  d: IrDu,
+  sp: Span,
+  hidden: {[i32]: boolean},
+  b: i32[],
+): i32 {
   let n = 0
   let k = 0
   while k < b.length {
@@ -57,16 +74,14 @@ function walkLoops(f: IrFn, d: IrDu, hidden: {[i32]: boolean}, b: i32[]): i32 {
     const subs: i32[][] = []
     const pos: i32[] = []
     irPushBodies(f, id, subs, pos)
-    for s in subs { n = n + walkLoops(f, d, hidden, s) }
+    for s in subs { n = n + walkLoops(f, d, sp, hidden, s) }
     const node = f.irNodes[id]
     if node is SLoop {
       const h: Hoist = { hLoop: id, hMoved: Map(), hIds: [], hVars: [] }
-      scanLoop(f, d, hidden, node.lpBody, h)
-      let j = 0
-      while j < h.hIds.length {
-        insertAt(b, k, h.hIds[j])
-        k = k + 1
-        j = j + 1
+      scanLoop(f, d, sp, hidden, node.lpBody, h)
+      if h.hIds.length > 0 {
+        spliceIn(b, k, h.hIds)
+        k = k + h.hIds.length
       }
       n = n + h.hIds.length
       for hv in h.hVars { f.irHeld.push(hv) }
@@ -81,28 +96,35 @@ function walkLoops(f: IrFn, d: IrDu, hidden: {[i32]: boolean}, b: i32[]): i32 {
 function scanLoop(
   f: IrFn,
   d: IrDu,
+  sp: Span,
   hidden: {[i32]: boolean},
   b: i32[],
   h: Hoist,
 ) {
-  let k = 0
-  while k < b.length {
-    const id = b[k]
+  const keep: i32[] = []
+  for id in b {
     const node = f.irNodes[id]
-    if node is SLet && movable(f, d, hidden, node, h) {
-      removeAt(b, k)
+    if node is SLet && movable(f, d, sp, hidden, node, h) {
       h.hIds.push(id)
       h.hMoved[node.lDst] = true
       h.hVars.push(node.lDst)
     } else {
+      keep.push(id)
       if node is SIf || node is SBlock {
         const subs: i32[][] = []
         const pos: i32[] = []
         irPushBodies(f, id, subs, pos)
-        for s in subs { scanLoop(f, d, hidden, s, h) }
+        for s in subs { scanLoop(f, d, sp, hidden, s, h) }
       }
+    }
+  }
+  if keep.length < b.length {
+    let k = 0
+    while k < keep.length {
+      b[k] = keep[k]
       k = k + 1
     }
+    while b.length > keep.length { b.pop() }
   }
 }
 
@@ -112,6 +134,7 @@ function scanLoop(
 function movable(
   f: IrFn,
   d: IrDu,
+  sp: Span,
   hidden: {[i32]: boolean},
   n: SLet,
   h: Hoist,
@@ -121,10 +144,10 @@ function movable(
   if hidden[n.lDst] ?? false { return false }
   if irDuDefs(d, n.lDst).length != 1 { return false }
   for u in irDuUses(d, n.lDst) {
-    if !inside(d, u, h.hLoop) { return false }
+    if !inside(sp, u, h.hLoop) { return false }
   }
   for o in r.poArgs {
-    if !invariant(f, d, hidden, o, h) { return false }
+    if !invariant(f, d, sp, hidden, o, h) { return false }
   }
   return true
 }
@@ -132,6 +155,7 @@ function movable(
 function invariant(
   f: IrFn,
   d: IrDu,
+  sp: Span,
   hidden: {[i32]: boolean},
   o: Opnd,
   h: Hoist,
@@ -141,26 +165,38 @@ function invariant(
   if h.hMoved[o.ov] ?? false { return true }
   if hidden[o.ov] ?? false { return false }
   for w in irDuDefs(d, o.ov) {
-    if w >= 0 && inside(d, w, h.hLoop) { return false }
+    if w >= 0 && inside(sp, w, h.hLoop) { return false }
   }
   return true
 }
 
-// Whether node `id` lies inside the body of loop `loop`.
-function inside(d: IrDu, id: i32, loop: i32): boolean {
-  let at = irDuParent(d, id)
-  while at >= 0 {
-    if at == loop { return true }
-    at = irDuParent(d, at)
+// Whether node `id` lies inside the body of node `loop`.
+function inside(sp: Span, id: i32, loop: i32): boolean {
+  return id >= 0
+    && id < sp.spIn.length
+    && sp.spIn[id] > sp.spIn[loop]
+    && sp.spIn[id] < sp.spOut[loop]
+}
+
+// Numbers every node of body `b` in pre-order: a node's number, and the number after its last
+// descendant.
+function span(f: IrFn, sp: Span, b: i32[]) {
+  for id in b {
+    sp.spIn[id] = sp.spT
+    sp.spT = sp.spT + 1
+    const subs: i32[][] = []
+    const pos: i32[] = []
+    irPushBodies(f, id, subs, pos)
+    for s in subs { span(f, sp, s) }
+    sp.spOut[id] = sp.spT
   }
-  return false
 }
 
 // Value-numbers each body under `b`: within one body, a pure primitive that repeats an earlier one
 // whose operands and variable nothing has written since becomes a copy of that variable.
 function numberBody(f: IrFn, d: IrDu, hidden: {[i32]: boolean}, b: i32[]): i32 {
   let n = 0
-  const avail: Avail[] = []
+  const avail: Avail = { avBy: Map(), avVars: Map(), avLive: 0 }
   let k = 0
   while k < b.length {
     const id = b[k]
@@ -174,12 +210,12 @@ function numberBody(f: IrFn, d: IrDu, hidden: {[i32]: boolean}, b: i32[]): i32 {
       const r = node.lRhs
       if r is RPrimOp && numberable(d, hidden, node, r) {
         const key = primKey(f, r)
-        const at = if key == "" { 0 - 1 } else { find(avail, key) }
+        const at = if key == "" { 0 - 1 } else { avail.avBy[key] ?? (0 - 1) }
         if at >= 0 {
-          f.irSame[node.lDst] = avail[at].avDst
+          f.irSame[node.lDst] = at
           n = n + 1
         } else if key != "" && !readsHidden(r, hidden) {
-          avail.push({ avKey: key, avDst: node.lDst, avArgs: r.poArgs })
+          add(avail, key, node.lDst, r.poArgs)
         }
       } else {
         kill(avail, node.lDst)
@@ -190,7 +226,7 @@ function numberBody(f: IrFn, d: IrDu, hidden: {[i32]: boolean}, b: i32[]): i32 {
     } else if writesNoVar(node) {
       // keeps every available value
     } else {
-      while avail.length > 0 { avail.pop() }
+      clear(avail)
     }
   }
   return n
@@ -250,47 +286,45 @@ function readsHidden(r: RPrimOp, hidden: {[i32]: boolean}): boolean {
   return false
 }
 
-function find(avail: Avail[], key: string): i32 {
-  let k = 0
-  while k < avail.length {
-    if avail[k].avKey == key { return k }
-    k = k + 1
+function add(avail: Avail, key: string, dst: i32, args: Opnd[]) {
+  avail.avBy[key] = dst
+  avail.avLive = avail.avLive + 1
+  note(avail, dst, key)
+  for o in args {
+    if o is OVar { note(avail, o.ov, key) }
   }
-  return 0 - 1
+}
+
+function note(avail: Avail, v: i32, key: string) {
+  const ks = avail.avVars[v] ?? []
+  ks.push(key)
+  avail.avVars[v] = ks
 }
 
 // Drops every available value that reads variable `v` or is held in it.
-function kill(avail: Avail[], v: i32) {
-  let k = 0
-  while k < avail.length {
-    let hit = avail[k].avDst == v
-    for o in avail[k].avArgs {
-      if o is OVar && o.ov == v { hit = true }
-    }
-    if hit {
-      avail[k] = avail[avail.length - 1]
-      avail.pop()
-    } else {
-      k = k + 1
-    }
-  }
+function kill(avail: Avail, v: i32) {
+  if avail.avLive == 0 { return }
+  const ks = avail.avVars[v] ?? []
+  for key in ks { avail.avBy[key] = 0 - 1 }
+  avail.avVars[v] = []
 }
 
-function insertAt(b: i32[], at: i32, id: i32) {
-  b.push(id)
-  let k = b.length - 1
-  while k > at {
-    b[k] = b[k - 1]
-    k = k - 1
-  }
-  b[at] = id
+function clear(avail: Avail) {
+  if avail.avLive == 0 { return }
+  avail.avBy = Map()
+  avail.avVars = Map()
+  avail.avLive = 0
 }
 
-function removeAt(b: i32[], at: i32) {
+// Puts `ids` into `b` before position `at`, in one pass.
+function spliceIn(b: i32[], at: i32, ids: i32[]) {
+  const tail: i32[] = []
   let k = at
-  while k + 1 < b.length {
-    b[k] = b[k + 1]
+  while k < b.length {
+    tail.push(b[k])
     k = k + 1
   }
-  b.pop()
+  while b.length > at { b.pop() }
+  for id in ids { b.push(id) }
+  for id in tail { b.push(id) }
 }
