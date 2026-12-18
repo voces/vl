@@ -1377,13 +1377,13 @@ print(outer()) // prints 1
 ```
 
 ```vl
-function outer(): i32 {
+function late(): i32 {
   const r = g()
   let x = 5
   function g(): i32 { return x }
   return r
 }
-print(outer()) // prints 5
+print(late()) // prints 5
 ```
 
 ```vl

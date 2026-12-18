@@ -112,8 +112,8 @@ record in a working slot or a column keyed by node.
   those writes mutate records in place. Until L1 the fingerprint's window ends at check, and
   `arenaEpoch` and the edit log keep their emit and `symbols.vl` readers (accepted deviation,
   coordinator ruling, 2026-12-17).
-- `compiler/emit_sections.vl:initMovesApply` permutes `progStmts` and `blkStmts` in place at
-  emit start ([`init-order`](../init-order.md)); step 3 replaces it with a fresh record in the slot.
+- `compiler/check_init_order.vl:initMovesApply` permutes `progStmts` and `blkStmts` in place
+  before the elaboration ([`init-order`](../init-order.md)); step 3 replaces it with a fresh record in the slot.
 - The rename and `const_lets` change parser records in place today; step 3 replaces those writes.
   `const_lets` stays a separate walk before the rename unless a measurement shows it costs fuel
   (coordinator ruling, 2026-12-17).
