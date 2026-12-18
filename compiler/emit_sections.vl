@@ -166,12 +166,11 @@ import {
   irAsFailFnCode,
   irAtomReadersRewrite,
   irEqRepFnCode,
-  irKeyHelpFnCode,
-  irKeyHelpFuncType,
-  mapValKeyListOf,
   irEqRepFuncType,
   irF64RemFnCode,
   irInitFailFnCode,
+  irKeyHelpFnCode,
+  irKeyHelpFuncType,
   irListCopyFnCode,
   irListGrowFnCode,
   irMapCompactFnCode,
@@ -199,8 +198,14 @@ import {
   irViewGetFnCode,
   irViewLenFnCode,
   irViewSyncFnCode,
+  mapValKeyListOf,
 } from "./ir_helper"
-import { eqRepRowOfKind, eqRepRowsReset, eqRowRepFn, keyHelpRowOfKind } from "./ir_eq"
+import {
+  eqRepRowOfKind,
+  eqRepRowsReset,
+  eqRowRepFn,
+  keyHelpRowOfKind,
+} from "./ir_eq"
 import { irRefInstall } from "./ir_build_ref"
 import { canonShowCanon, canonShowWritten } from "./check_canon_raw"
 import {
@@ -483,9 +488,9 @@ import {
   TSK_I64_LIST,
   TSK_MAP,
   TSK_MAP_F64,
-  TSK_MAP_VAL,
   TSK_MAP_I32,
   TSK_MAP_I64,
+  TSK_MAP_VAL,
   TSK_MV_MAP,
   TSK_NV_VIEW,
   TSK_REF_BACK,
@@ -736,17 +741,17 @@ import {
   mAllocType,
   mNextType,
   mStructF64Idx,
-  mStructValIdx,
-  mValKeyElem,
-  mapValTy,
-  mValKeyBackOf,
-  mapValKeyListFn,
   mStructI32Idx,
   mStructI64Idx,
   mStructIdx,
+  mStructValIdx,
+  mValKeyBackOf,
+  mValKeyElem,
   mapDeleteMerge,
   mapDeleteNote,
   mapDeleteReset,
+  mapValKeyListFn,
+  mapValTy,
   memLogUsed,
   memUsed,
   mkArrTy,
@@ -1092,7 +1097,13 @@ import {
 } from "./listutil"
 import { ulebWidth } from "./wasm_names"
 import { memoCompileReset, memoPassAdvance } from "./memo"
-import { MAP_KEY_STR, MAP_KEY_VAL, mapValKeyTyOf } from "./check_ty_rep"
+import {
+  MAP_KEY_STR,
+  MAP_KEY_VAL,
+  mapValKeyCount,
+  mapValKeyMintAll,
+  mapValKeyTyOf,
+} from "./check_ty_rep"
 import { daTopAssignedAt } from "./check_definite"
 import {
   instCloneKindDiff,
@@ -3402,7 +3413,9 @@ function tailHelpFnCode(out: u8[], kind: i32): i32 {
   if kind == HELP_MAP_PROBE_I64 { return irMapProbeI64FnCode(out) }
   if kind == HELP_MAP_PROBE_F64 { return irMapProbeF64FnCode(out) }
   if kind == HELP_STR_INDEX_OF { return irStrIndexOfFnCode(out) }
-  if keyHelpRowOfKind(kind) >= 0 { return irKeyHelpFnCode(out, keyHelpRowOfKind(kind)) }
+  if keyHelpRowOfKind(kind) >= 0 {
+    return irKeyHelpFnCode(out, keyHelpRowOfKind(kind))
+  }
   if eqRepRowOfKind(kind) >= 0 {
     return irEqRepFnCode(out, eqRepRowOfKind(kind))
   }
@@ -3462,7 +3475,9 @@ function tailHelpName(kind: i32): string {
   if kind == HELP_MAP_PROBE_I64 { return "__map_probe_i64__" }
   if kind == HELP_MAP_PROBE_F64 { return "__map_probe_f64__" }
   if kind == HELP_STR_INDEX_OF { return "__str_index_of__" }
-  if keyHelpRowOfKind(kind) >= 0 { return "__key_help_" + i32ToStr(keyHelpRowOfKind(kind)) + "__" }
+  if keyHelpRowOfKind(kind) >= 0 {
+    return "__key_help_" + i32ToStr(keyHelpRowOfKind(kind)) + "__"
+  }
   if eqRepRowOfKind(kind) >= 0 {
     return "__eq_rep_" + i32ToStr(eqRepRowOfKind(kind)) + "__"
   }
@@ -5122,6 +5137,7 @@ function emitProgramReset(rootIx: i32) {
   ifTailSummaryReset()
   elabCallOwnersReset()
   emitEpochAt = sealEpoch()
+  valKeyCountAt = mapValKeyCount()
   rlMvTablesReset()
   localRegistryReset()
   wasmEmitStateReset()
@@ -5499,6 +5515,11 @@ export function emitProgram(rootIx: i32) {
       "internal: an emit-phase write changed a type an emit memo may hold",
     )
   }
+  if rc >= 0 && mapValKeyCount() != valKeyCountAt {
+    return emitFail(
+      "internal: a value key type was coded after the key codes were laid out",
+    )
+  }
   if rc >= 0 && rowFieldAsksCheck() < 0 { return -1 }
   return unclaimedFlush(rc)
 }
@@ -5506,6 +5527,10 @@ export function emitProgram(rootIx: i32) {
 // `tyEmitEpoch` at the per-program reset, where the window from `elabPrepare` (or an unprepared
 // `emitProgram`) to the end of emit opens: an emit memo may hold what a write that moves it changed.
 let emitEpochAt = 0
+
+// The value key code count the passes start from (`mapValKeyMintAll`); every helper row and union
+// code band keyed on it is laid out at that count.
+let valKeyCountAt = 0
 
 // The root the elaboration last ran for at the end of check (`elabPrepare`), so emit reuses it;
 // -1 when emit has to run it itself.
@@ -5646,6 +5671,7 @@ function emitProgramRun(rootIx: i32) {
       emitRootIx = liveIx
       reachFirstRootReplaced(liveIx)
     }
+    valKeyCountAt = mapValKeyMintAll()
     if runEmitPasses(stmts, liveIx) < 0 { return -1 }
     identAuditRun(stmts, fnStmts)
     // The last row has run, so nothing rewrites the arena from here on and a whole-program
@@ -7104,7 +7130,9 @@ function tailHelpFuncType(kind: i32) {
   if kind == HELP_MAP_PROBE_I64 { return helpFuncType("ajkia", "i") }
   if kind == HELP_MAP_PROBE_F64 { return helpFuncType("afdia", "i") }
   if kind == HELP_STR_INDEX_OF { return helpFuncType("ss", "i") }
-  if keyHelpRowOfKind(kind) >= 0 { return irKeyHelpFuncType(keyHelpRowOfKind(kind)) }
+  if keyHelpRowOfKind(kind) >= 0 {
+    return irKeyHelpFuncType(keyHelpRowOfKind(kind))
+  }
   if eqRepRowOfKind(kind) >= 0 { return irEqRepFuncType(eqRepRowOfKind(kind)) }
   if kind >= HELP_BOX_ARM { return fbBoxNewFuncType(uBoxIdx) }
   if kind >= HELP_MAP_GET { return mapGetFuncType(kind - HELP_MAP_GET) }

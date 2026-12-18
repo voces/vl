@@ -58,6 +58,12 @@ import { cpsToUtf8, decodeStr, strToCps } from "./emit_base"
 import { litAtomMark, litAtomTextOf, litAtomsClose } from "./emit_lit_atoms"
 import {
   EqRecCand,
+  KEY_OP_FEQ,
+  KEY_OP_HASH,
+  KEY_OP_HASH_NUM,
+  KEY_OP_PROBE,
+  KEY_OP_RESIZE,
+  KEY_OP_SAME,
   eqArmKind,
   eqAtomStrPair,
   eqCandsCompare,
@@ -82,12 +88,6 @@ import {
   eqUnionArms,
   eqUnionPairClaimed,
   eqUnionSide,
-  KEY_OP_FEQ,
-  KEY_OP_HASH,
-  KEY_OP_HASH_NUM,
-  KEY_OP_PROBE,
-  KEY_OP_RESIZE,
-  KEY_OP_SAME,
   gEqRepKey,
   gEqRepL,
   gEqRepR,
@@ -101,6 +101,7 @@ import {
 import {
   AS_FAIL_DOMS,
   ByteChunk,
+  LBK_REF,
   LIST_OPEN_CAP,
   LIST_OPEN_DEBUG,
   MF_COUNT,
@@ -122,10 +123,7 @@ import {
   gInitGLocs,
   gInitGNames,
   gInitReaders,
-  LBK_REF,
   gMapDeletes,
-  mValKeyBackOf,
-  rlRowMint,
   gMapGetMiss,
   gMapGetShape,
   gMapGetStrKey,
@@ -134,13 +132,21 @@ import {
   helpStrHashFn,
   helpUtf8DecFn,
   ia64TypeIdx,
+  mValKeyBackOf,
   mkArrTy,
+  rlRowMint,
   sBackTy,
   sTy,
   uBoxIdx,
   uBoxPIdx,
 } from "./emit_state"
-import { MAP_KEY_F64, MAP_KEY_I64, MAP_KEY_STR, MAP_KEY_VAL, mapValKeyTyOf } from "./check_ty_rep"
+import {
+  MAP_KEY_F64,
+  MAP_KEY_I64,
+  MAP_KEY_STR,
+  MAP_KEY_VAL,
+  mapValKeyTyOf,
+} from "./check_ty_rep"
 
 let hf: IrFn = irFnNew(-1, "")
 // The bodies being built, innermost last.
@@ -1932,7 +1938,10 @@ export function irMapCompactFnCode(out: u8[], t: MapCompactTys): i32 {
     const kb = field(m, mapTy, MF_KEYS, arr(t.keysBack, true))
     if t.keyKind >= MAP_KEY_VAL {
       const e = keyValRep(t.keyKind - MAP_KEY_VAL)
-      set(tag, keyHashOf(e, raw(eqReadRep(e), "array.get", t.keysBack, [kb, i], 0)))
+      set(
+        tag,
+        keyHashOf(e, raw(eqReadRep(e), "array.get", t.keysBack, [kb, i], 0)),
+      )
     } else if t.keyKind == MAP_KEY_I64 {
       set(k64, raw(I64(), "array.get", t.keysBack, [kb, i], 0))
       set(tag, tagOfI64(k64))
@@ -2537,7 +2546,9 @@ export function irEqRepFnCode(out: u8[], row: i32): i32 {
 let eqKeyMode = false
 
 // The `$eq` a compare written now calls for child rep pair (`l`, `r`), in the current mode.
-function eqChildFn(l: i32, r: i32): i32 { return helpEqRepFnAt(l, r, eqKeyMode) }
+function eqChildFn(l: i32, r: i32): i32 {
+  return helpEqRepFnAt(l, r, eqKeyMode)
+}
 
 // Whether numbers `va` and `vb` read at kind `w` differ: by `!=`, or not SameValueZero for a float
 // in key mode.
@@ -3061,7 +3072,13 @@ function keyValRep(i: i32): i32 { return mapValKeyElemRep(MAP_KEY_VAL + i) }
 function keyHashOf(e: i32, v: Opnd): Opnd {
   const k = eqRepNumKind(e)
   if k >= 0 && k != 6 {
-    return raw(I32(), "call", -1, [v], helpKeyFn(KEY_OP_HASH_NUM, keyNumKind(k)))
+    return raw(
+      I32(),
+      "call",
+      -1,
+      [v],
+      helpKeyFn(KEY_OP_HASH_NUM, keyNumKind(k)),
+    )
   }
   return raw(I32(), "call", -1, [v], helpKeyFn(KEY_OP_HASH, e))
 }
@@ -3073,7 +3090,11 @@ function keyNumKind(k: i32): i32 { return if k == 1 || k == 2 { 0 } else { k } }
 function keyValSameAt(i: i32, kb: Opnd, ev: Opnd, key: Opnd): Opnd {
   const e = keyValRep(i)
   const stored = raw(eqReadRep(e), "array.get", mValKeyBackOf(i), [kb, ev], 0)
-  return test("ne", raw(I32(), "call", -1, [stored, key], helpKeyFn(KEY_OP_SAME, e)), i32(0))
+  return test(
+    "ne",
+    raw(I32(), "call", -1, [stored, key], helpKeyFn(KEY_OP_SAME, e)),
+    i32(0),
+  )
 }
 
 // The code of map key helper row `row` (`helpKeyFn`).
@@ -3110,7 +3131,11 @@ export function irKeyHelpFuncType(row: i32) {
       wParamValtype(I32())
     }
     wULEB(1)
-    if op == KEY_OP_PROBE { wValI32() } else { wParamValtype(arr(aTy(), false)) }
+    if op == KEY_OP_PROBE {
+      wValI32()
+    } else {
+      wParamValtype(arr(aTy(), false))
+    }
     return 0
   }
   const p = if op == KEY_OP_FEQ || op == KEY_OP_HASH_NUM { numRep(arg) } else { eqReadRep(arg) }
@@ -3172,7 +3197,15 @@ function keyHashFnCode(out: u8[], e: i32): i32 {
     when(none, close())
   }
   if eqRepIsStr(e) {
-    ret(raw(I32(), "call", -1, [raw(str(), "ref.as_non_null", -1, [v], 0)], helpStrHashFn()))
+    ret(
+      raw(
+        I32(),
+        "call",
+        -1,
+        [raw(str(), "ref.as_non_null", -1, [v], 0)],
+        helpStrHashFn(),
+      ),
+    )
     return finish("__key_hash__", out)
   }
   const h = local(I32(), 1)
@@ -3204,7 +3237,10 @@ function keyHashFnCode(out: u8[], e: i32): i32 {
     set(h, i32(17))
     for nm in keyNamesSorted(repRecordFieldNames(rc)) {
       const f = eqRecField(rc, nm)
-      const x = eqReadAt({ erV: v, erHeap: hp, erAt: v, erField: sFieldIndex(row, nm) }, f)
+      const x = eqReadAt(
+        { erV: v, erHeap: hp, erAt: v, erField: sFieldIndex(row, nm) },
+        f,
+      )
       set(h, add(keyHashOf(f, x), op(I32(), "mul", h, i32(31))))
     }
     ret(h)
@@ -3215,7 +3251,11 @@ function keyHashFnCode(out: u8[], e: i32): i32 {
   if s == 1 { set(t, field(v, uBoxIdx, 0, I32())) }
   for x in eqUnionArms(e) {
     const kx = eqArmKind(x)
-    if kx < 0 { return emitFail("emitProgram: map key helper: a key member it cannot hash") }
+    if kx < 0 {
+      return emitFail(
+        "emitProgram: map key helper: a key member it cannot hash",
+      )
+    }
     const c = eqArmHolds(s, v, t, e, x)
     open()
     if kx == 6 {
@@ -3228,7 +3268,9 @@ function keyHashFnCode(out: u8[], e: i32): i32 {
         const r = if kx == 7 { eqRepList(x) } else { eqRepRec(x) }
         ret(raw(I32(), "call", -1, [p], helpKeyFn(KEY_OP_HASH, r)))
       } else {
-        ret(raw(I32(), "call", -1, [p], helpKeyFn(KEY_OP_HASH_NUM, keyNumKind(kx))))
+        ret(
+          raw(I32(), "call", -1, [p], helpKeyFn(KEY_OP_HASH_NUM, keyNumKind(kx))),
+        )
       }
     }
     const b = close()
@@ -3313,7 +3355,18 @@ function irMapProbeValFnCode(out: u8[], i: i32): i32 {
   exitIf(ifValue(c, o, a, close()), 0)
   probeBackEdge(slot, mask, start, 1)
   blockLoop(0, close())
-  probeIntOr(3 + i, ix, key, kb, count, lv, slot, ent, local(I32(), 10), close())
+  probeIntOr(
+    3 + i,
+    ix,
+    key,
+    kb,
+    count,
+    lv,
+    slot,
+    ent,
+    local(I32(), 10),
+    close(),
+  )
   ret(slot)
   return finish("__map_probe_val__", out)
 }
@@ -3334,6 +3387,7 @@ export function mapValKeyListOf(code: i32, out: i32[]): i32 {
   out.push(catBackIdxOf(eqRepKind(l), eqRepSlot(l)))
   out.push(eqRepWrapIdx(l))
   out.push(c)
+  out.push(eqRepKind(l))
   return 0
 }
 

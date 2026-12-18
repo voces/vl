@@ -56,14 +56,17 @@ map-only rule beside a list rule would be two producers of one fact.
    value storage. A set is the map layout with its values never written. A `boolean` key
    takes the `i32` struct. Every other key type
    ([records.md §T7.3](../../spec/records.md#t7-3)), `f32` and nullable keys included, takes the
-   value-key kind (`MAP_KEY_VAL`, target): one struct per key code, whose keys backing is `K[]`'s
+   value-key kind (`MAP_KEY_VAL`): one struct per key code, whose keys backing is `K[]`'s
    list backing, holding each key at its own type, beside the `i64` key's tag index, so `keys()`
    copies the backing with no conversion. The key code names the key
    type: `mapKeyKindOfTy` answers `MAP_KEY_VAL` plus the key type's index in a check-side table
    that `tyEq` interns (`mapValKeyTyOf` reads it back), coded only at emit, after every pin, so
    equal key types share one code and every
    identity keyed on the key code (the value slot, the struct, the list kind, the mono shape) is a
-   function of it; every switch on the key code is exhaustive and fails on a code it does not know,
+   function of it. Every map and set type's key is coded before the emit passes
+   (`compiler/check_ty_rep.vl:mapValKeyMintAll`), and a code minted later is an `emitFail`, so the
+   union code bands above the integer-keyed monos are laid out at the final count; the helper rows
+   pair each kind's mono map with its Set, so no row depends on the count. Every switch on the key code is exhaustive and fails on a code it does not know,
    never answering the string kind. `mapKeyRepTy` admits a value key only for the type classes
    `eqPairPlan` claims for the self pair, and an emit-side decline at an admitted key is an
    `emitFail`, never a fallback; a check sweeps the two for agreement. A key's tag is its `$hash`, and the probe
@@ -73,7 +76,9 @@ map-only rule beside a list rule would be two producers of one fact.
    The map writers read the key only through one key-side enumeration, reached from a shape only by
    `mapShapeKeyKind`: `compiler/wasmEmit.vl:cmKeyKind` and its accessors, and the dispatch on the
    key code in the probe, the append's tag, the resize, the slot position, clear, delete,
-   `mapKeyArmOf`, `mapGetHelperFnOf`, `mapGetHelperShape`, `mapKeysFrameOf` and `mapSetFuncType`;
+   `mapKeyArmOf`, `mapGetHelperFnOf`, `mapGetHelperShape`, `mapKeysFrameOf` and `mapSetFuncType`,
+   and a key walk's one producer `compiler/emit_classify.vl:forInValKeyCode`, read by
+   `forInVarStructIdx`, `forInBackingOf`, `declareForInLocals` and the IR walk gate;
    the value side is key-blind. A value key joins that
    enumeration, and each point only dispatches to an `ir_helper` function per key code that holds
    the logic: `$hash`, the probe, the resize's re-place and compaction. A key is read back at its
@@ -121,7 +126,11 @@ map-only rule beside a list rule would be two producers of one fact.
   `compiler/emit_state.vl:mapDeleteMerge` (the delete family switch),
   `compiler/emit_plan_map.vl:mapShapeAt` (a node's map shape, off its checked type) and
   `compiler/emit_plan_map.vl:mapShapeOfMapAt` (the same read, refusing a node whose type names no
-  map).
+  map), and for a value key `compiler/check_ty_rep.vl:mapValKeyTyOf` (the key type of a code),
+  `compiler/emit_state.vl:mapValTy` (its map struct) and `compiler/ir_helper.vl:mapValKeyListOf`
+  (its key list, from the eq rep catalog).
+- `compiler/ir_helper.vl:irKeyHelpFnCode` produces a value key's hash, probe, resize and
+  SameValueZero helpers.
 - `compiler/ir_helper.vl:irStrHashFnCode` produces the string hash memo a string-keyed map reads.
 - **Readers** (consume it): the runtime helpers in `compiler/ir_helper.vl`
   (`compiler/ir_helper.vl:probeStr`, `compiler/ir_helper.vl:probeI32`, the small-mode scan
@@ -156,6 +165,9 @@ map-only rule beside a list rule would be two producers of one fact.
 - `compiler/ir_verify.vl:irVerify`: rep agreement on every element read and write, and a bounds
   check before every element access (`compiler/ir_verify_bounds.vl`).
 - `scripts/rep-fuzz-check.vl` (a gate row): rep-composition fuzz over list and map shapes.
+- The `value-key-grid` floor set (`scripts/silent-sweep/distilled/regress.vl`): each T7.3 key
+  constructor at each map position, the checker's admission against the emitter's claim; and
+  `tests/cases/maps/value-key-*.vl`.
 - Not checked mechanically yet: that every cursor-invalidating operation switches the resync on.
 
 ## Prevents by construction
@@ -163,7 +175,9 @@ map-only rule beside a list rule would be two producers of one fact.
 Two names for one list or map seeing different contents, a map walk visiting entries in an order
 other than insertion order, and a map operation reading a struct other than the one its operand
 was built at because a reader with no rule for the operand fell through to a real shape. A map's
-entry count or capacity disagreeing between the map and a list it holds: it holds none.
+entry count or capacity disagreeing between the map and a list it holds: it holds none. A map key
+compared or hashed by a relation other than `==`'s key mode, and two equal key types holding
+different structs.
 
 ## Status and gaps
 

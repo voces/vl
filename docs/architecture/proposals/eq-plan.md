@@ -203,12 +203,12 @@ from it, `keyCanon(K)`, so equal keys have equal hash inputs:
   collision with key-mode `$eq`.
 - **Checked by:** an oracle arm over each key type's position-matrix values, asserting that
   `hash(a) == hash(b)` whenever the key-mode `$eq(a, b)` holds. Its seeds include a nullable
-  record inside a list, `{a: i16} | {a: i64}`, a recursive record whose merged field type changes
+  record inside a list, `{a: i32} | {a: i64}`, a recursive record whose merged field type changes
   at depth, and an atom beside a `string | null` niche. Because the hash is never observable, the
   arm is a set of `@run` cases that reach all three hash sites (the probe, the resize's re-place and
   compaction): per seed, at least 9 fillers first, then each key-equal pair at its two reps, growth
   past a doubling (more than 16 live entries), then a `delete`, and every lookup, the size and the
-  walk order pinned before and after.
+  walk order pinned before and after (`tests/cases/maps/value-key-hash-seeds.vl`).
 - The hash is never observable. A map walks in insertion order, and no user hash, comparator or
   custom `==` exists.
 - A key type whose self pair `eqPairPlan` does not claim (answer -1) stays refused at the key
