@@ -85,7 +85,7 @@ from the folded literal's text, so no second rounding happens in codegen.
   `litTreeAdoptPeer` delivers a radix tree beside a float operand through it, at that float);
   `compiler/check_num_adopt.vl:litTreeAdoptWrap` (a radix tree under `as%` folded by the same fold
   and rewritten to its value wrapped once, `cexWrapSigned`; a wrap cannot fail, so it admits
-  nothing); an instance's re-check folds no radix tree, since the rewrite is the template's node;
+  nothing);
   `compiler/check_num_lits.vl:numIntMemberIn` (whether a union is a float context for an integer
   literal, which `radixFloatMember` and `writeMemberTy`'s float landing both read);
   `compiler/check_num_lits.vl:cexFloatMemberIn` (the float member, `f64` first, that an integer
