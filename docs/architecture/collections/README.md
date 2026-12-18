@@ -83,6 +83,12 @@ map-only rule beside a list rule would be two producers of one fact.
    written inline, and every `has` takes its answer there; the per-row probe helpers wrap the same
    bodies; keys and values copy the live entries. Each is an out-of-line call
    binaryen does not inline, a cost measured on `bench/collections/id-table`.
+   A helper is one function per (op, row), minted once and named by that pair, so every module that
+   needs the pair reaches the same function: the per-module artifacts key it by the pair, never by
+   a module-local position, and two modules asking for one pair share one body. The IR inliner
+   copies a helper into a caller when the helper has exactly one call site in the reached program
+   (counted from the final reachable IR, never a running counter), at any size, and a copied helper
+   takes no helper slot or name; a helper with two or more call sites stays one out-of-line function.
    The map writers read the key only through one key-side enumeration, reached from a shape only by
    `mapShapeKeyKind`: `compiler/wasmEmit.vl:cmKeyKind` and its accessors, and the dispatch on the
    key code in the probe, the append's tag, the resize, the slot position,
