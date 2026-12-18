@@ -29,6 +29,11 @@ A check served for a graph it was not built from: a kept fact, diagnostic or emi
 differs from what the uncached path produces. The cost cut follows from it: a program no longer
 re-pays for the std it imports.
 
+A restore that keeps a later program's write: after the closure's settle (the seal), a write
+below a record's mark (an overwrite, a delete, or an in-place change to a closure entry) is an
+internal error, so cutting every record back to its mark yields the closure's state exactly. The
+witness is a test that checks a program, restores, checks it again and compares every record.
+
 ## The cost it removes
 
 Guest fuel for `vl check`, with the compile cache off. Step 0's instrument re-reads this table.
