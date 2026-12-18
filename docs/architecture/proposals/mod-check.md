@@ -183,7 +183,7 @@ Guest fuel for `vl check`, with the compile cache off. Step 0's instrument re-re
    - On an instance that checks several programs (`--batch`, the LSP), the first check of a closure
      marks every check-lifetime record at the end of the closure run. A later program with the
      same key restores it and checks only its own modules. A closure body its demand reaches is
-     checked after the mark, as on the uncached path; it reads only snapshot records and its own
+     checked after the mark, as on the uncached path; it reads only marked records and its own
      writes, since the rest's rounds restart only the rest's rows. A pin restart restores the same
      mark and replays only the rest. The snapshot does not grow.
    - The snapshot is a mark, and the restore a cut back to it. A mark holds each record's object
@@ -193,9 +193,10 @@ Guest fuel for `vl check`, with the compile cache off. Step 0's instrument re-re
      entry count, and its cut keeps the first that many live entries in walk order (a delete above
      the mark is allowed; a delete below it, or a sparse table set to its default, breaks the mark
      seal); a scalar is saved by value; a struct of records is walked field by field.
-   - The records are classified by one generator over the seed's name section, the scan
-     `phase-life`'s release uses but not its filters: every global the check reaches, `let` or
-     `const`, whatever its initial value. It refuses to run on a global it cannot classify or a
+   - The records are classified by one generator that reads each global's declaration in source,
+     as `phase-life`'s release scan does, and checks it against the seed's name section; it shares
+     that scan but not its filters: every global the check reaches, `let` or `const`, whatever its
+     initial value. It refuses to run on a global it cannot classify or a
      name two modules declare. The per-compile reset is generated from the same classification,
      so the reset, the mark, the restore and the codec read one list; until then the generator
      checks that every global a `*StateReset` writes is marked. Each instance-lifetime record the
@@ -205,17 +206,21 @@ Guest fuel for `vl check`, with the compile cache off. Step 0's instrument re-re
    - The map truncation is a compiler-internal runtime helper, not a `std` export: no program
      outside the compiler needs it, and a public one would promise a rep invariant. It is a rep
      change, so the rep fuzz check applies.
-   - A closure body the rest's demand reaches writes node facts at closure ids, below the mark.
-     Those writes are logged (the map undo log, made general to every classified column) and the
-     restore undoes them, so the mark seal holds and the snapshot does not grow.
-   - A record gets a per-root half exactly when the mark seal fires on it over the corpus, not by
-     a hand list: the write scan's names and the module globals by name are the first. The halves
-     and a program join each pass, so a restored closure's halves are reused.
+   - A write below the mark is logged and undone by the restore, by default: the generator emits
+     each classified record's setter with the mark guard, and a raw write to a classified global
+     outside its setter fails the generator. A closure body the rest's demand reaches writes this
+     way, so the mark seal holds and the snapshot does not grow. The guard runs on a cold compile
+     too, on the rest's writes; step 0's instrument measures it against the cold target.
+   - A record gets a per-root half instead of a log when the next program's join reuses its
+     closure entries: the write scan's names, the module globals by name and the function
+     summaries. The halves and a program join each pass, so a restored closure's halves are
+     reused.
    - Prerequisite: the mark is the closure's frontier for the front-end records too. Today the
      driver parses every module before the check, and lowering mints closure nodes after the
      rest's parse nodes, so a mark at the closure's settle would keep the first program's nodes.
-     Step 2 holds each rest module's parse until the closure's settle and appends it then, so the
-     closure's nodes, types and symbols, minted ones included, precede every rest id.
+     In step 2 the driver finds the graph from an import scan alone, parses and checks the
+     closure, then parses the rest; the uncached path uses this order too, so no id is renumbered
+     and the closure's nodes, types and symbols, minted ones included, precede every rest id.
    - Win: the batch row toward one closure check plus 150 entry checks. Ceiling: `checkProgram` and
      `elabPrepare`. This is a target, not a measurement.
    - The file cache over that snapshot comes in the same step, because each CLI run and each pooled
