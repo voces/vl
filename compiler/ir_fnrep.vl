@@ -7566,6 +7566,29 @@ function layoutText(ks: string[], ts: i32[]): string {
   return lay
 }
 
+// Whether class `r` is served at its call keys: decided a closure, or held at today's storage;
+// `met`, `decAt`, `whyAt`, `elemOf` and `unseen` are `irFnrepConvNote`'s per-class tables.
+function classServed(
+  r: i32,
+  met: {[i32]: boolean},
+  decAt: {[i32]: i32},
+  whyAt: {[i32]: string},
+  elemOf: {[i32]: boolean},
+  unseen: {[i32]: boolean},
+): boolean {
+  const di = if met[r] ?? false { -1 } else { decAt[r] ?? -1 }
+  const w = whyAt[r] ?? ""
+  // A held class keeps today's storage, a closure at a closure creation.
+  const held = w.slice(0, 5) == "held-"
+  // A class the decision left undecided keeps today's storage too, and so does a class with a
+  // list element place held ahead of any rep (`held-inst`, `held-declined`): its list
+  // stores each member at the list's element type, entries included.
+  const early = held && (elemOf[r] ?? false)
+  const kept = di < 0 && (w == "" || early) && !(met[r] ?? false)
+  return !(unseen[r] ?? false)
+    && (kept || di >= 0 && (decKind[di] == "closure" || held))
+}
+
 // A creation's entries at keys `ks` of sealed types `ts`: at each, its member's unit there as a
 // conversion entry (`fnrepConvSet`), else -1 for its own slot.
 // The unit each key's entry would take (`keyUnitIn`), or -1; registers nothing.
@@ -7643,26 +7666,12 @@ export function irFnrepConvNote() {
     if placeKind[pe] == "e" { elemOf[find(pe)] = true }
     pe = pe + 1
   }
-  // Whether class `r` is served at its call keys: decided a closure, or held at today's storage.
-  const served = (r: i32): boolean => {
-    const di = if met[r] ?? false { -1 } else { decAt[r] ?? -1 }
-    const w = whyAt[r] ?? ""
-    // A held class keeps today's storage, a closure at a closure creation.
-    const held = w.slice(0, 5) == "held-"
-    // A class the decision left undecided keeps today's storage too, and so does a class with a
-    // list element place held ahead of any rep (`held-inst`, `held-declined`): its list
-    // stores each member at the list's element type, entries included.
-    const early = held && (elemOf[r] ?? false)
-    const kept = di < 0 && (w == "" || early) && !(met[r] ?? false)
-    return !(unseen[r] ?? false)
-      && (kept || di >= 0 && (decKind[di] == "closure" || held))
-  }
   const byClass: {[i32]: i32[]} = Map()
   let c = 0
   while c < crPlace.length {
     if crPlace[c] >= 0 && crSlot[c] >= 0 && crMcAt[c] >= 0 {
       const r = find(crPlace[c])
-      if served(r) {
+      if classServed(r, met, decAt, whyAt, elemOf, unseen) {
         const cs = byClass[r] ?? []
         cs.push(c)
         byClass[r] = cs
@@ -7675,7 +7684,9 @@ export function irFnrepConvNote() {
   let tq = 0
   while tq < tcCrPlace.length {
     const r = find(tcCrPlace[tq])
-    if !byClass.has(r) && served(r) { byClass[r] = [] }
+    if !byClass.has(r) && classServed(r, met, decAt, whyAt, elemOf, unseen) {
+      byClass[r] = []
+    }
     tq = tq + 1
   }
   const conv: {[i64]: boolean} = Map()
