@@ -1004,12 +1004,11 @@ template's type is not every instance's (legacy below), beside its co-producer
 - A call through a tagged set also has a value-call instance per member, which the reach drops for
   a declaration its arms give (`instCallReachAt`). Removed when the value-call recorder records no
   call whose arms are tagged, making the reach a plain union.
-- The call-site type is re-decided by two readers on top of `elabNodeTyAt`, which take its answer
-  only where the template is nullable and the answer narrower, or where the two are related by
-  `elabTyWidensTo` (`compiler/emit_capture_frames.vl:callNarrowTyAt`, `callTyAt`). Removed by
-  routing a call through `elabNodeTyAt` in `scopeTyAt` and `nodeTyAt`, once a binding's held
-  type and the module's interned shapes read a wider built result (`elabRetOf`'s built row) as
-  the call does.
+- The call-site type is re-decided by one reader on top of `elabNodeTyAt`, which takes its answer
+  only where the two are related by `elabTyWidensTo` (`compiler/emit_capture_frames.vl:callTyAt`).
+  Removed by routing a call through `elabNodeTyAt` in `scopeTyAt` and `nodeTyAt`, once a
+  binding's held type and the module's interned shapes read a wider built result (`elabRetOf`'s
+  built row) as the call does.
 - Per declaration the reach prefers the call's own latest key to the value calls the frame ran, because
   a superseded value-call instance would make `elabCallParamBoundTy` answer none. Removed when
   `elabValCalls` records only a call's latest instance per declaration.

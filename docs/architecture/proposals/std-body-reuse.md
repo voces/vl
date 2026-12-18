@@ -81,7 +81,7 @@ records, and a changed one is a miss.
 | function storage | `irFnrepDecideOnce`, `irFnrepParamHolds` (every caller's arguments), `fnTagDecide`, `fnTagLeafId` | logged read |
 | instance | type arguments, callers' narrowed arguments (`monoNarrowedPinName`), baked callbacks | logged read |
 | caller-set pins | `unionInstParams` from callers' arguments, the width rewrite making a parameter generic | logged read |
-| callee results | `callNarrowTyAt` reads the callee instance's closed result | logged read |
+| callee results | `callTyAt` reads the callee instance's closed result | logged read |
 | other bodies' summaries | `fnWriteEffects`, a record adopted from an importer's deliveries | logged read |
 | inlined callees | `ir_inline` copies a callee's body | logged read |
 | compile mode and layout | `gOptimized`, `gLowMemUnused`, `gMapDeletes`, shape-interned record rows | logged read |
