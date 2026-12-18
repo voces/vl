@@ -10,23 +10,28 @@ Only the batch gets a PR, preflight evidence and READY. No per-commit suite.
 
 ## Start once
 
-From a clean checkout after handoff, fetch origin and choose an unused name.
-Record the branch and starting SHA in the lane table. This SHA is the first
-`last`, the last rolling commit already accounted for on master.
+Use the long-lived `r4/integration` branch. Fetch origin after handoff. If the
+branch exists, reconcile it with the lane table and resume at the recorded
+`last`, the last rolling commit accounted for on master. Stop if uncertain.
+Only on first creation, from a clean checkout, run:
 
 ```sh
 git fetch origin
-roll=integration/r4
+roll=r4/integration
 last=$(git rev-parse origin/master)
 git push origin "$last:refs/heads/$roll"
 ```
 
-Keep the rolling branch linear and free of PRs. Use a fresh name and announce
-it if the branch already exists. Never force-push or reset a shared ref.
+Record the branch and starting SHA (`last`) in the lane table. Keep the branch
+linear and free of PRs. Never force-push or reset a shared ref. Before work,
+the coordinator [reserves and pushes](coordinator.md#starting-a-lane) a disjoint
+inventory ID block on this branch for each filing lane. The first pushed
+reservation wins. Include reservation commits in the next cut.
 
 ## Lane
 
-- Start a private local branch from the announced remote tip. Own disjoint
+- Set `roll=r4/integration` and start a private local branch from the fetched
+  `origin/$roll` tip. Use only the block in your brief. Own disjoint
   files or named functions. Keep each commit coherent and independently
   revertible. Include its family, spec and architecture references, targeted
   command and result in the commit. Pass any required reviewer verdict along.
@@ -78,10 +83,12 @@ git push -u origin "$batch"
   fixed. Close a failed cut and recut with a corrective commit or revert on
   the rolling branch, or take a smaller green prefix. Never drop a commit
   and advance past it. Recheck changed resolutions and renew affected reviews.
-- Follow [Merging](coordinator.md#merging) on the batch head. Only the
+- On green CI run `vl run scripts/land-check.vl -- <pr>` and send its READY
+  line with the batch proof on LAND-OK. Follow [Merging](coordinator.md#merging)
+  on that exact batch head. Only the
   coordinator merges. After confirmed squash, advance `last` to **cut**,
   even if the rolling tip moved. Record the squash SHA beside it. Resume
   from that pair after interruption, checking the PR before replaying.
-- When master has diverged enough to complicate replay, pause writers,
-  drain outstanding commits and start a fresh named branch from master.
-  Preserve unpublished work by rebasing it onto that new base.
+- If master diverges enough to complicate replay, pause writers and drain
+  outstanding commits. Reconcile any needed changes from master with their
+  owners as linear commits on `r4/integration` before writers resume.

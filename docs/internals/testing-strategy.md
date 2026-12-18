@@ -47,6 +47,13 @@ generator, oracle cases, rep-fuzz and the probes, 87%; with the corpus-level row
 fuel, allocation and heap tripwire was the only red row on 22 runs, each a real rise, so it stays
 in the fast tier for any change that reaches it.
 
+**[R4 batches](r4-batches.md)** use the long-lived `r4/integration` branch.
+Before work, the coordinator assigns and pushes a disjoint inventory ID block
+for each filing lane. The first pushed reservation wins. Lanes run the affected
+witness and a nearby control or focused test. The integrator opens one PR to
+master per cut with `full` and `sweep`, verifies the full run and handles READY.
+Only the coordinator squash-merges the checked batch head.
+
 **Records are not just tests.** Inventory witnesses (`docs/internals/inventory*/D*.md`,
 graded by `check-filed-witnesses.vl`) and corpus cells (`scripts/silent-sweep/`) are the
 record of a defect. Deleting one needs the measurement shown to the owner first.

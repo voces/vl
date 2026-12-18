@@ -4,8 +4,10 @@ This is the whole procedure for a lane. Read `AGENTS.md` once for the tree's rul
 and your brief's step; nothing else up front. The coordinator's side is
 [`coordinator.md`](coordinator.md).
 
-If assigned to [R4 batches](r4-batches.md), follow that page for testing and
-delivery. Skip Before READY and Landing. Claude session, model and notification
+If assigned to [R4 batches](r4-batches.md), run the focused tests there and
+push to the long-lived `r4/integration` branch. The integrator handles the PR
+to master and READY for the batch. Skip Before READY and Landing.
+Claude session, model and notification
 commands apply only on Claude. On Codex use the available agent messages and
 GitHub checks.
 
@@ -93,8 +95,10 @@ bookkeeping preflight's repo-meta row fails rc=127 (coordinator ruling, 2026-12-
   first, naming the functions you will touch, then proceed (coordinator ruling, 2026-12-07).
 - Hold at most three open PRs. Batch a whole class family per PR, with one mechanism per
   commit.
-- Take inventory ids only from your reserved range (`docs/internals/inventory/reserved/`). Ask the
-  coordinator for one if you have none.
+- Before starting filing work, confirm the coordinator pushed your brief's
+  disjoint inventory ID block under `docs/internals/inventory/reserved/`.
+  Use only that block. The first pushed reservation wins. Report overlaps and
+  request a new block if yours is missing, contested or exhausted.
 
 ## What not to spend on
 
@@ -189,9 +193,7 @@ ready-check does not cover these:
   that every CI run on the head is green, that GitHub reports the PR mergeable, and that master
   plus the PR typechecks. On `LAND-OK <sha>` its last line is `READY #<pr> <sha>`: send that line to the
   coordinator with one proof line (and your class delta). Lanes do not merge.
-- The coordinator merges after checking that the head is still that sha, `mergeable_state` is
-  clean and no check run is failing or pending, with
-  `gh api -X PUT repos/voces/vl/pulls/<n>/merge -f merge_method=squash -f sha=<sha>`. It watches
+- The coordinator [checks and squash-merges](coordinator.md#merging) that exact head. It watches
   master and reverts a red master push at once; the lane then re-lands.
 - No push to a PR after READY unless the coordinator asks: a push moves the head and voids the
   land-check (merge 409). Prefer unstacked PRs; the coordinator retargets a stacked PR to master

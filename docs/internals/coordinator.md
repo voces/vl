@@ -4,8 +4,10 @@ One session coordinates; lane sessions do the work. This page is the coordinator
 A lane's procedure is [`lane-brief.md`](lane-brief.md); the tree's rules are [`AGENTS.md`](../../AGENTS.md).
 Read those two and this page, then the lane table (below), before acting.
 
-For [R4 batches](r4-batches.md), the integrator handles one PR per batch. Use that
-procedure in place of per-lane PRs and READY. Keep the merge checks below.
+For [R4 batches](r4-batches.md), lanes push tested commits to the long-lived
+`r4/integration` branch. Brief them on their first change and integrator.
+The integrator handles the PR to master, proof and READY once per batch in
+place of the per-lane instructions below. Keep the merge checks below.
 
 ## Where the state is
 
@@ -80,7 +82,15 @@ Put the readings in the lane table's header so the next update shows the delta.
   context holds conclusions, not diffs. Every lane prompt is built from one common section kept
   in the coordinator's scratchpad and carries lane-brief's token budget; lanes find each other's
   session ids in the lane table, so the coordinator re-sends nothing when a lane starts.
-- **The brief** names the lane's step or family, the files it owns, its inventory id range, and
+- **Before briefing each filing lane**, fetch all origin heads, then run
+  `vl run scripts/inventory/ls.vl -- --next` and
+  `vl run scripts/inventory/ls.vl -- --reserve D<lo>-D<hi> <lane>`.
+  Commit and push the resulting `docs/internals/inventory/reserved/` file
+  before work begins. Give each lane a disjoint block in its brief and the
+  lane table. Repeat for extensions. Why: parallel lanes can pick the same
+  free ID. The first pushed reservation wins. Reassign the later block and
+  renumber affected rows and references before either change lands.
+- **The brief** names the lane's step or family, the files it owns, its inventory ID range if filing, and
   the first PR. It says: read `AGENTS.md` and `lane-brief.md`; trace the work to the spec
   and the architecture (spec, page and code may land in one PR); a #11060 lane is told the
   deletion metric and today's readings; send `READY #<pr> <sha>` to session `<coordinator id>`;
@@ -109,7 +119,7 @@ clause 1 with no step in reach, and that PR files the family.
 ## Merging
 
 Lanes do not merge; the coordinator does.
-1. A lane sends `READY #<pr> <sha>` (the last line of `vl run scripts/land-check.vl -- <pr>`) with one proof
+1. The lane or batch integrator sends `READY #<pr> <sha>` (the last line of `vl run scripts/land-check.vl -- <pr>`) with one proof
    line.
 2. Check that the head is still `<sha>`, that `mergeable_state` is `clean` or `unstable`, and that
    no check run on the head is failing or pending. If the PR is a compiler PR that adds a producer,
