@@ -1728,17 +1728,14 @@ function lbiKeptTreeDecl(decl: i32): i32 {
   return t
 }
 
-// The radix width of the literal tree `ix` read as a value (T2.3): 0 where no radix leaf stands
-// outside a shift's count, 64 where a radix leaf is wider than 32 bits or a decimal leaf `i32` does
-// not hold, else 32. A join reads its tails and a literal `const` its value.
-export function cexRadixTreeBits(ix: i32): i32 {
-  const f = cexRadixFlags(ix, 0)
-  if (f & 1) == 0 { return 0 }
-  return if (f & 6) != 0 { 64 } else { 32 }
+// Whether the literal tree `ix` read as a value is a radix tree (T2.3): a radix leaf stands
+// outside every shift's count. A join reads its tails and a literal `const` its value.
+export function cexRadixTree(ix: i32): boolean {
+  return (cexRadixFlags(ix, 0) & 1) != 0
 }
 
-// The leaves of `cexRadixTreeBits`: 1 a radix leaf, 2 one wider than 32 bits, 4 a decimal `i32`
-// does not hold, a negation folded into it; a shift's count is no leaf.
+// The leaves of `cexRadixTree`: 1 a radix leaf, 4 a decimal `i32` does not hold, a negation folded
+// into it; a shift's count is no leaf.
 function cexRadixFlags(ix: i32, depth: i32): i32 {
   if ix < 0 || ix >= P.nodes.length || depth > CEX_DEPTH { return 0 }
   const e = nodeAt(ix)
@@ -1767,7 +1764,7 @@ function cexRadixFlags(ix: i32, depth: i32): i32 {
 // `cexRadixFlags` of one literal lexeme, `neg` when a minus is folded into it.
 function cexLexFlags(lex: string, neg: boolean): i32 {
   const b = numLexRadixBits(lex)
-  if b >= 0 { return if b > 32 { 3 } else { 1 } }
+  if b >= 0 { return 1 }
   return if cexWideDecLex(lex, neg) { 4 } else { 0 }
 }
 
@@ -1777,19 +1774,19 @@ function cexNameFlags(ix: i32, name: string, depth: i32): i32 {
   if !cexOk(v) || v.cxFloat {
     return cexRadixFlags(cexNameLit(ix, name), depth + 1)
   }
-  if v.cxPat { return if cexPatFits(v, 32) { 1 } else { 3 } }
+  if v.cxPat { return 1 }
   return if cexFitsSigned(v, 32) { 0 } else { 4 }
 }
 
 // Whether `ix` is an operator, not a lone literal, over a radix leaf (T2.3).
 export function radixOpTree(ix: i32): boolean {
   const top = nodeAt(parenPeelIx(ix))
-  return (top is BinExpr || top is Unary) && cexRadixTreeBits(ix) != 0
+  return (top is BinExpr || top is Unary) && cexRadixTree(ix)
 }
 
 // Whether `ix` is a tree of literals holding a radix one, which an `f64` reads at 64 bits.
 export function radixLitTreeAt(ix: i32): boolean {
-  return litTreeOps(ix) >= 1 && cexRadixTreeBits(ix) != 0
+  return litTreeOps(ix) >= 1 && cexRadixTree(ix)
 }
 
 // Whether radix tree `ix`, an operator over a radix leaf, computes at 64 bits at `dstTy`, a context
@@ -1836,8 +1833,7 @@ export function litTreeWideTy(ix: i32, dstTy: i32): i32 {
   // So does an `i64` tree over a join spelled with any radix literal, its count's too, whose
   // value no fold reads.
   if (primNameOf(nonNullTy(dstTy)) == "f64" || radixFloatMember(dstTy) == TY_F64)
-    && (cexRadixTreeBits(ix) != 0
-      || (cexRadixFlags(ix, 0) & 4) != 0 && litTreeHasRadix(ix)) {
+    && (cexRadixTree(ix) || (cexRadixFlags(ix, 0) & 4) != 0 && litTreeHasRadix(ix)) {
     return if litTreeOps(ix) >= 1 { TY_I64 } else { -1 }
   }
   if dstTy != TY_I64 && !litTreeDstMayWiden(dstTy) { return -1 }
@@ -1997,7 +1993,7 @@ function cexEvalBin(e: BinExpr, ix: i32, depth: i32): Cex {
   // Read as a value, `>>>` acts at its left operand's width: 64 bits for a radix left (T2.3), and
   // a decimal left's type at the use otherwise (E6.1, E9.1), `i32` there where it holds the value.
   if op == ">>>" && cexIsAtRadixValue() {
-    const wide = cexRadixTreeBits(e.binLeft) != 0
+    const wide = cexRadixTree(e.binLeft)
       || cexRadixValueBits() == 64
       || !cexFitsSigned(l, 32)
     return cexShrUCarrier(l, r, if wide { 64 } else { 32 })
@@ -2623,6 +2619,14 @@ function cexShiftIn(ix: i32, best: CexShift | null): CexShift | null {
     }
   }
   return out
+}
+
+// Whether a constant shift in the tree at `ix` counts negative or past width `w`, a shift its
+// own check refuses (E6.2).
+export function cexShiftPast(ix: i32, w: i32): boolean {
+  const sh = cexShiftIn(ix, null)
+  return sh != null
+    && (sh.neg || !numLexFitsI32(sh.lex) || !cexCountBelow(sh.lex, w))
 }
 
 // A width a count of `lex` reaches: one past it when it fits an i32, else past every width.

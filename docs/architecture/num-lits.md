@@ -77,10 +77,9 @@ from the folded literal's text, so no second rounding happens in codegen.
   `radixCtxWidth` for a union's context and `radixFloatMember` for its float context), the one
   width a radix tree also computes at (`compiler/check_num_lit_state.vl:radixTreeAtI64`, read by
   `litTreeWideTy`, and `compiler/check_num_adopt.vl:litTreeRadixPin` pinning each leaf);
-  `compiler/check_num_lit_state.vl:cexRadixTreeBits` (a literal tree's radix width, 0 for no
-  radix tree, 32 or 64: a shift's count makes none, and a decimal leaf or `const` value outside
-  `i32` makes it 64; the one reading `radixOpTree`, `radixLitTreeAt`, `litTreeWideTy` and the
-  exact `>>>` take);
+  `compiler/check_num_lit_state.vl:cexRadixTree` (whether a literal tree is a radix tree: a
+  shift's count makes none; the one reading `radixOpTree`, `radixLitTreeAt`, `litTreeWideTy` and
+  the exact `>>>` take, the `>>>` reading a decimal leaf outside `i32` as 64 bits beside it);
   `compiler/check_num_adopt.vl:litTreeAdoptDst` (a literal tree in a value context folded into
   the literal of its value, its leaves read as values under `cexAtRadixValue`, exactly, and adopted
   at `radixFloatAt`'s float or `i64`, then admitted by `cexDeliver`, through `litTreeDeliverFn`, as a
@@ -88,9 +87,10 @@ from the folded literal's text, so no second rounding happens in codegen.
   tree at any value context and any integer tree at a float, which the delivery seam's `i64` test
   (`litTreeI64ReadAt`) reads too; a negation over one leaf wider than 32
   bits at a union with both integer members is no such tree, but that leaf's `i64` negated, as at `i64`;
-  `litTreeAdoptPeer` delivers a radix tree beside a float operand through it, at that float, and
-  `compiler/check_fit_rules.vl:radixLitAdoptPeer` a join of literal trees beside a float through
-  `radixLitAdoptTails`, the join entry a float destination takes);
+  beside a float operand a literal tree is read as at that float destination by
+  `compiler/check_fit_rules.vl:radixLitAdoptPeer`, a join's through `radixLitAdoptTails`, the
+  join entry a float destination takes, and answers the operand's new type to the operator;
+  `litTreeAdoptPeer` reads a tree the operator still holds at an integer, never a join);
   `compiler/check_num_adopt.vl:litTreeAdoptWrap` (a radix tree under `as%` folded by the same fold
   and rewritten to its value wrapped once, `cexWrapSigned`; a wrap cannot fail, so it admits
   nothing);
@@ -119,7 +119,9 @@ from the folded literal's text, so no second rounding happens in codegen.
   `compiler/check_node_rules.vl:checkRangeNeverRuns`, which reads each bound and step through
   `compiler/check_num_lit_state.vl:cexConstI32At` (a constant tree's value within `i32`), so a
   named constant and its literal are the same range, and `compiler/check_fit_rules.vl:cexDeliverBound`,
-  which admits a bound or step kept as names at `i32` by its value through `cexDeliver`'s judgement; the oracle, which reads the solved adoptions as a checker-sourced
+  which refuses a bound or step kept as names whose value `i32` does not hold, with the overflow
+message a delivery at `i32` gives (a folded one is refused by assignability instead, and one
+whose shift is refused is left to that refusal); the oracle, which reads the solved adoptions as a checker-sourced
   fact (see [`oracle`](oracle.md)).
 
 ## Entry points
