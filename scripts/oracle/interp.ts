@@ -229,6 +229,29 @@ const frozenTy = new WeakMap<object, Ty>();
 const meetOf = new WeakMap<object, Ty>();
 // The function value an adapter was made from: identity is the original's (A15).
 const fnOrigin = new WeakMap<Fn, Fn>();
+// A lambda that captures no local of an enclosing function is one function wherever it is
+// evaluated (T8.4): each evaluation's value takes the first one's identity.
+const lambdaOne = new WeakMap<FnDecl, Fn>();
+// Whether lambda `fn` evaluated in `env` reads a binding of a scope below the module's; a name
+// the lambda itself declares counts as a read, which only errs towards a new function.
+function capturesLocal(fn: FnDecl, env: Env): boolean {
+  const own = new Set(fn.params.map((p) => p.name));
+  const seen = new Set<object>();
+  let hit = false;
+  const walk = (o: unknown): void => {
+    if (hit || !o || typeof o !== "object" || seen.has(o)) return;
+    seen.add(o);
+    const r = o as Record<string, unknown>;
+    if (r.k === "id" && typeof r.name === "string" && !own.has(r.name)) {
+      for (let e: Env | null = env; e && e.parent?.parent; e = e.parent) {
+        if (e.vars.has(r.name) || e.fns.has(r.name) || e.pending.has(r.name)) { hit = true; return; }
+      }
+    }
+    for (const v of Array.isArray(o) ? o : Object.values(r)) walk(v);
+  };
+  walk(fn.body);
+  return hit;
+}
 // `===`: the same record or list object, the same map or set storage (a handle shares it), the
 // same function value (an adapter is its origin); `null` is itself (A15).
 function sameRef(a: Val, b: Val): boolean {
@@ -3423,7 +3446,10 @@ export class Interp {
         }
         return e.neg ? !r : r;
       }
-      case "lambda": { const f = new Fn(e.fn, fnFirstEnv(env)); this.instSite("lambda", e.fn.line, e.fn.col, f); return f; }
+      case "lambda": {
+        const f = new Fn(e.fn, fnFirstEnv(env));
+        if (!capturesLocal(e.fn, env)) { const one = lambdaOne.get(e.fn); if (one) fnOrigin.set(f, one); else lambdaOne.set(e.fn, f); }
+        this.instSite("lambda", e.fn.line, e.fn.col, f); return f; }
       case "if": {
         const c = this.asBool(this.eval(e.c, env, null), "if-condition");
         // E9.1 does not list `if`, so with no context its value is typed, not a constant.
