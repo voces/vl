@@ -520,8 +520,10 @@ literal at an `f32` destination rounds once from its exact value ([E9.1](#e9-1))
 exception is width. Under `as`, `as?` and `as!`, a radix constant tree (a literal tree with a radix
 leaf) computes at its target's width, 64 bits under `i64` or `f64` and 32 bits under any other
 target, so `(0xFFFFFFFF + 1) as i64` is 4294967296 and `(0x7FFFFFFF + 0x1) as? i32` is
--2147483648. A decimal tree stays exact ([E9.1](#e9-1)), with its `>>>` at its left operand's width
-([E6.1](#e6-1)). A lone radix literal under a float cast is the value its digits spell, rounded
+-2147483648. A decimal tree stays exact ([E9.1](#e9-1)) and takes its type with no context, so one
+past `i64` is refused, as `9223372036854775808 as f64` is; its `>>>` acts at its left operand's
+width ([E6.1](#e6-1)), except under `as i64`, where every literal tree computes at 64 bits and
+`(-1 >>> 10) as i64` is 18014398509481983. A lone radix literal under a float cast is the value its digits spell, rounded
 once ([T2.3](types.md#t2-3)). Under `as%` a tree is exact and only its `>>>` takes the target's
 width ([E8.4](#e8-4)). The door is one-way: rounding once would change `f32bits(a)` below, and
 computing a radix tree at 32 bits would change `print(w)`.
