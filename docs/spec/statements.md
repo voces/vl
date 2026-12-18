@@ -473,8 +473,7 @@ print(g.length)
 > reads.
 
 > Status: an optional call (`m?.f()`), a user `[]=` store and a local's method-syntax call in a
-> body are not graded yet and trap at run time (D19917); a local of a top-level `if`, `while` or
-> `{}` block is not graded and reads its zero value (D19952). A call through a field (`x.g()`) is
+> body are not graded yet and trap at run time (D19917). A call through a field (`x.g()`) is
 > not a run point yet, so a function stored in its own binding's literal has the other bindings
 > it reaches graded where it is stored, which refuses some programs that would run (D19951).
 
