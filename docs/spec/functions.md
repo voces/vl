@@ -82,8 +82,9 @@ parameter, and only into one.
 > program is checked.
 
 <a id="t8-3"></a>**T8.3** A function can be used as another function type when each argument of that type
-converts to the function's parameter, and the function's result converts to that type's result,
-exactly as a hand-written wrapper would. Each parameter of the type must be one the function takes
+converts to the function's parameter, and the function's result converts to that type's result;
+a call through it behaves exactly as a call through a hand-written wrapper would, and the value is
+still the function itself ([T8.4](#t8-4)). Each parameter of the type must be one the function takes
 at that position, a parameter the type marks `?` one the function marks `?`, and each parameter the
 function takes beyond the type's one it marks `?`; a call that leaves a parameter out reaches the
 function with it left out, and the function fills its own default
@@ -93,7 +94,7 @@ if there is none ([T3.1](types.md#t3-1)). A closure sees later changes to the va
 
 ```vl
 function f(x: i32 | null): i32 { return 1 }
-const g: (x: i32) => i32 | null = f // as if `(x: i32) => f(x)`
+const g: (x: i32) => i32 | null = f // a call is as if `(x: i32) => f(x)`
 print(g(3)) // prints 1
 let n = 1
 const get = () => n
@@ -197,8 +198,9 @@ print(xs == xs) // refused: `==` compares values, and a list of functions has no
 
 A function keeps its identity through every conversion ([T8.3](#t8-3)) and every move. A value
 used at another function type, passed, stored, or read back out of a list, record or map is `===`
-to the function it came from, a lambda as much as a named function. Two creations of a closure
-are two functions, even with equal captures.
+to the function it came from, a lambda as much as a named function. Each evaluation of a lambda
+that captures a variable makes a new function, even with equal captures. A lambda that captures
+nothing, or only a `const` a literal initialises, is one function wherever it is evaluated.
 
 ```vl
 function inc(x: i32): i32 { return x + 1 }
@@ -210,12 +212,17 @@ const g: (x: i32) => i32 | f64 = inc
 print(g === inc) // prints true
 const mk = (n: i32) => (x: i32): i32 => x + n
 print(mk(1) === mk(1)) // prints false
+const mk0 = () => (x: i32): i32 => x
+print(mk0() === mk0()) // prints true
 ```
 
 > Why: Whether two functions behave the same cannot be decided, and comparing what they capture
 > would be a third kind of equality. A conversion changes how a call reaches the function, not
 > which function it is; if it made a new one, a value would compare unequal to itself after
 > passing through a wider parameter, and identity would depend on the types a reference crossed.
+> A lambda that captures nothing costs no allocation; JavaScript makes a new function object at
+> each evaluation. Both halves fix a meaning a program can observe, so neither can be reversed
+> later without changing what such a program prints.
 
 > Status: a lambda delivered at a wider function type compares unequal to its source, and to
 > itself delivered twice (D20035).
