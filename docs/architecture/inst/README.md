@@ -1052,6 +1052,9 @@ template's type is not every instance's (legacy below), beside its co-producer
   shares, so every call reads the template's one row, and two calls at two types are refused at
   the check, as a hole function's are not (`const f = id` and `use(id)` run). Removed when a value
   read keys its maker at the read's own copies (`compiler/check_assignable.vl:instReadAllocTy`).
+  Dropping the guard alone does not finish the corpus oracle (repro: delete `&& ikCalledOnly(fnIx)`
+  in `compiler/check_inferred_return.vl:ikResultAllocNote`, `scripts/refresh-compiler.sh`, then
+  `vl test tests/vl-oracle`).
 - Two values a frame names apart (two bindings declared with an empty container, or two copies of
   calls it makes) that meet at a join or two returns take one answer per key only where a write
   ties them, so such a frame is no maker (`instFrameNamesOneAlloc`) and its calls read the
