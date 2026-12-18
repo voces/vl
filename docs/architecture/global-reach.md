@@ -86,6 +86,9 @@ which of them reads the dropped global's type is not yet pinned down) reads past
   that makes that registry read `reachFirstDeadAt`, or run after the reach, deletes the type
   restriction.
 - A global with a call in its initialiser is always built.
+- A read under a generic or hole-typed function reaches by stem, every module's declarations of
+  that name, where the elaboration keeps only the instance's pick: a known over-approximation, in
+  the safe direction.
 - A member spelling reaches by stem even where the checker resolved it to a field, so `r.sorted`
   keeps std:array's `sorted`.
 - An optimised build's own dead-global removal (wasm-opt) overlaps this one; the default build
