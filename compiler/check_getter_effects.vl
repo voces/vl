@@ -1067,7 +1067,8 @@ export function gcAdd(a: i32, b: i32): i32 {
 // Pops the strongly connected component rooted at `r`. Every member takes every member's touch
 // set; a member takes another's other facts only when its calls reach it, and loses its bound
 // when its calls reach itself (a cycle closed through a lambda or a named function is no call).
-export function esCloseCycle(r: i32) {
+// Answers the other members whose cost a deferred call left open, callees first, to walk again.
+export function esCloseCycle(r: i32): i32[] {
   const members: i32[] = []
   let done = false
   while !done && esRows.stack.length > 0 {
@@ -1077,27 +1078,54 @@ export function esCloseCycle(r: i32) {
     members.push(m)
     if m == r { done = true }
   }
-  if members.length < 2 { return 0 }
   const inSet: {[i32]: boolean} = Map()
   for m in members { inSet[m] = true }
   for a in members {
     for b in members { esTouchJoin(a, b) }
   }
+  const reach: {[i32]: boolean}[] = []
   for a in members {
-    const reach = esCallReach(a, inSet)
+    const ra = esCallReach(a, inSet)
+    reach.push(ra)
     for b in members {
-      if b != a && reach.has(b) { esTakeFacts(a, b) }
-    }
-    if reach.has(a) {
-      esUnbound(a, "it recurses through " + esQuoted(r), -1)
-    } else if esRows.cost[a] >= ES_UNBOUNDED && esRows.why[a] == "" {
-      esUnbound(a, "it calls back into " + esQuoted(esBackCallee(a, inSet)), -1)
+      if b != a && ra.has(b) { esTakeFacts(a, b) }
     }
   }
+  const order: i32[] = []
+  const seen: {[i32]: boolean} = Map()
+  let i = 0
+  while i < members.length {
+    const a = members[i]
+    if reach[i].has(a) {
+      esUnbound(a, "it recurses through " + esQuoted(esRecurVia(a, inSet)), -1)
+    } else {
+      esCallFirst(a, inSet, seen, order)
+    }
+    i = i + 1
+  }
+  return order
+}
+
+// Appends the members of a closed component that `a` reaches by calls and then `a`, callees
+// first, skipping those already placed; a member on a call cycle is left to its own recursion.
+function esCallFirst(
+  a: i32,
+  inSet: {[i32]: boolean},
+  seen: {[i32]: boolean},
+  out: i32[],
+) {
+  if seen.has(a) { return 0 }
+  seen[a] = true
+  for c in esRows.callOut[a] {
+    if c != a && (inSet[c] ?? false) && !esCallReach(c, inSet).has(c) {
+      esCallFirst(c, inSet, seen, out)
+    }
+  }
+  if esRows.cost[a] >= ES_UNBOUNDED && esRows.why[a] == "" { out.push(a) }
   return 0
 }
 
-// The members of `inSet` row `a`'s calls reach, through members only.
+// The calls member `a` makes within its component, through the members its calls reach.
 function esCallReach(a: i32, inSet: {[i32]: boolean}): {[i32]: boolean} {
   const seen: {[i32]: boolean} = Map()
   const work: i32[] = []
@@ -1112,10 +1140,12 @@ function esCallReach(a: i32, inSet: {[i32]: boolean}): {[i32]: boolean} {
   return seen
 }
 
-// The first member of `inSet` row `a` calls.
-function esBackCallee(a: i32, inSet: {[i32]: boolean}): i32 {
+// The first callee of recursive member `a` whose calls lead back to `a`.
+function esRecurVia(a: i32, inSet: {[i32]: boolean}): i32 {
   for c in esRows.callOut[a] {
-    if inSet[c] ?? false { return c }
+    if c == a || ((inSet[c] ?? false) && esCallReach(c, inSet).has(a)) {
+      return c
+    }
   }
   return a
 }
@@ -1328,10 +1358,9 @@ export function gcCharge(r: i32, to: i32): i32 {
     if esRows.low[r] > esRows.low[to] { esRows.low[r] = esRows.low[to] }
     esRows.gcTrail.push(to)
     esTakeFacts(r, to)
-    // Through a touch edge `to` created or named this row rather than ran it; the component's
-    // close decides from the calls alone whether this is recursion, and why it has no bound.
-    if esRows.touchDepth[r] != esRows.touchDepth[to] { return ES_UNBOUNDED }
-    return esUnbound(r, "it recurses through " + esQuoted(to), -1)
+    // Deferred: the component's close decides from its calls alone whether this is recursion,
+    // and walks the row again once the callee's cost is final.
+    return ES_UNBOUNDED
   }
   esTakeFacts(r, to)
   esRows.gcTrail.push(to)

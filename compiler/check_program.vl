@@ -239,7 +239,6 @@ import {
   esKeyIx,
   esRows,
   esScopeBase,
-  esTouchDepth,
 } from "./check_effect_rows"
 import {
   esBinOverTyVar,
@@ -5805,7 +5804,6 @@ export function esRowFor(decl: i32, names: string[], tys: i32[]): i32 {
   esRows.touchRd.push(Map())
   esRows.touchWr.push(Map())
   esRows.callOut.push([])
-  esRows.touchDepth.push(esTouchDepth)
   esRows.writeLocal.push(false)
   esRows.whyVia.push(-1)
   esRows.writeVia.push(-1)
@@ -5824,14 +5822,8 @@ export function esRowFor(decl: i32, names: string[], tys: i32[]): i32 {
   return r
 }
 
-// Row `r`'s touch edge to the function declared at `d`, which it creates or names as a value:
-// the row is walked one touch edge deeper, so a call back from it into `r` is no recursion.
-function esTouchEdgeTo(r: i32, d: i32) {
-  esTouchDepth = esTouchDepth + 1
-  const to = esDeclRow(d)
-  esTouchDepth = esTouchDepth - 1
-  return esTouchEdge(r, to)
-}
+// Row `r`'s touch edge to the function declared at `d`, which it creates or names as a value.
+function esTouchEdgeTo(r: i32, d: i32) { return esTouchEdge(r, esDeclRow(d)) }
 
 // The unpinned summary row of declaration `decl`: a type parameter no call bound erases as
 // "may loop", so a generic's own row is the worst of its instances.
@@ -5849,6 +5841,15 @@ function esVisit(r: i32) {
   esRows.counter = esRows.counter + 1
   esRows.stack.push(r)
   esRows.onStack[r] = true
+  esWalkRow(r)
+  if esRows.low[r] == esRows.order[r] {
+    for m in esCloseCycle(r) { esRewalkRow(m) }
+  }
+  return 0
+}
+
+// Walks row `r`'s body once, recording its facts and its cost.
+function esWalkRow(r: i32) {
   const saveFrame = esFrame
   const saveBase = esScopeBase
   esFrame = r
@@ -5871,8 +5872,17 @@ function esVisit(r: i32) {
   esScopeBase = saveBase
   esFrame = saveFrame
   if esRows.cost[r] < c { esRows.cost[r] = c }
-  if esRows.low[r] == esRows.order[r] { esCloseCycle(r) }
   return 0
+}
+
+// Walks row `r` again once its component has closed, so a call it deferred into the component
+// is charged at the callee's final cost; its other facts are the same on the second walk.
+function esRewalkRow(r: i32) {
+  esRows.cost[r] = -1
+  esRows.why[r] = ""
+  esRows.whyVia[r] = -1
+  esRows.callOut[r] = []
+  return esWalkRow(r)
 }
 
 // The steps node `ix` of row `r`'s body costs, recording the row's facts as it goes. Every AST
