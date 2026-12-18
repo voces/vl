@@ -368,6 +368,7 @@ other view of it; a different list with equal elements is not.
 const ns: i32[] = [1, 2]
 const v: readonly f64[] = ns
 const w: readonly f64[] = ns
+ns[0] = 3
 const other: i32[] = [1, 2]
 print(v === ns) // prints true
 print(v === w) // prints true
@@ -377,7 +378,7 @@ print(v === other) // prints false
 > Why: Identity is its own operator so `==` can stay value equality. A `string` has no identity a
 > program can rely on, because sharing literals and concatenation results is the compiler's choice,
 > so `===` on it is refused and points at `==`. A view that compared unequal to its list would make
-> identity depend on the types a reference crossed, which T8.4 rules out for functions. This fixes a
+> identity depend on the types a reference crossed, which [T8.4](functions.md#t8-4) rules out for functions. This fixes a
 > meaning a program can observe, so it cannot be reversed later without changing what such a
 > program prints.
 
