@@ -21,7 +21,7 @@ under a generic or hole-typed function at any depth, lambdas included (`rfOpenBo
 elaboration picks a target per instance in any module.
 A read the binder resolved to a declaration that is neither a function nor top-level reaches none
 (`rfLocalRead`). The emitter's own reach (`dfeLiveSlots`) keys a name through the same two helpers
-(`rfIndexName`, `rfNameKeys`). A declaration reached only from a dead one is
+(`compiler/reach_key.vl`: `rfIndexName`, `rfNameKeys`). A declaration reached only from a dead one is
 dead too, since the walk starts only from roots. `reachFirstLive` drops the dead statements from
 the list the emitter collects from, so the global section, the start function and its per-module
 init windows never see them.
