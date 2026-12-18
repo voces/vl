@@ -90,8 +90,9 @@ from the folded literal's text, so no second rounding happens in codegen.
   chooses at its destination; a join whose tails are all integer literals is delivered at the
   union of the members each selects (`numLitArmsUnion`, through `numLitAdoptTails`), and a `??`
   default beside a number union is delivered at that union, as a compared literal is at its peer;
-  in the number-union operator walk, `check_operators.vl:numLitOperandAt` reads an integer literal
-  that lands on a float member as that member, so each member pair is judged against it);
+  in a comparison over a number union, `check_operators.vl:numLitOperandAt` reads an integer
+  literal no integer type holds as the float member it lands on, so each member pair is judged
+  against it);
   `compiler/check_num_lit_state.vl:cexFloatUse` (a past-`i64` literal met a float that holds it
   exactly: at the `numLitAdoptDst` and `litTreeAdoptDst` retypes and the `f32` / `f64` literal
   grants in `check_assignable` and `check_operators`), read by
