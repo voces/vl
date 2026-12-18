@@ -118,7 +118,8 @@ never reaches.
   drained body is settled as an eager one is. No step after pass 2 records a reference to a pruned
   body (the getter rewrite re-records what `getSiteBank` demanded), and a demand after pass 2, by
   the settle steps, elaboration or the monomorphiser, is an internal error. Where the check runs
-  per root ([`mod-check`](mod-check.md)), the drain and the union settle run per root: a served
+  per root ([`mod-check`](mod-check.md)), the drain runs per root and the union settle waits for
+  the last root's drain, since a later root's instances decide which arms are reached; a served
   set's body that the rest's run demands is drained in that run's pass 2 and goes through its
   settle steps; it decides no type the set declares.
 - **Which scans skip the mask:** those [the live view](#the-live-view) puts on it; its eager

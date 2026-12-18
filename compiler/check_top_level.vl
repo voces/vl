@@ -78,11 +78,12 @@ import {
 } from "./check_core_state"
 import { crStmtEnter } from "./check_cr_walk"
 import { crAskForSet } from "./check_capture_rows"
-import { cstrCandIx, cstrPrePass } from "./check_cstr_probe"
+import { cstrCandIx, cstrPrePass, cstrProbeReset } from "./check_cstr_probe"
 import { markCtnLitBinding } from "./check_ctn_lit_bind"
 import {
   cBoundDeclsSetAt,
   cTypeDeclIxSetAt,
+  lbiModLitReset,
   lbiScanModLits,
   moduleConstIntInitSetAt,
   nwBodyScopedNamesSetAt,
@@ -198,11 +199,11 @@ import { isNeverTy, isNullTy, isVoidTy } from "./tyquery"
 // recording and the redundant-type stream suppressed, so the real check pass runs against
 // final return types. Non-cycle functions resolve in the first sweep; cycle members, which it
 // returns, iterate to a fixpoint, and what remains is genuinely base-case-less.
-function inferReturnsPrePass(cyc: i32[]): i32[] {
-  if topUnannotFns.length == 0 { return [] }
+function inferReturnsPrePass(fns: i32[], cyc: i32[]): i32[] {
+  unresolvedFnsSet([])
+  if fns.length == 0 { return [] }
   const run = quietRunOpen()
   inferGroupFixpoint(cyc, false)
-  unresolvedFnsSet([])
   let u = 0
   while u < inferTentative.length {
     unresolvedFns.push(inferTentative[u])
@@ -282,6 +283,19 @@ function globalInitPrePass(lets: i32[]) {
   return 0
 }
 
+// Every root's recursion-cycle members this pass, for a body the drain checks outside its root.
+let progOnCycle: {[i32]: boolean} = Map()
+
+// Once per pass, before the first root: the tables each root's check adds to.
+export function progRootsPassReset() {
+  lbiModLitReset()
+  cstrProbeReset()
+  progOnCycle = Map()
+  cFillDoneAtSet([])
+  modClashNamesSet(Map())
+  modLetNames = Map()
+}
+
 // The program root: pass 0 registers `type` declarations (structs, then unions over
 // them), pass 1 hoists function signatures (call-before-decl + mutual recursion),
 // pass 2 checks every top-level statement.
@@ -296,7 +310,6 @@ export function checkProgramNode(n: Program) {
   // order rather than source order — `fillTypeDeclAt` re-enters from `declaredTyOfName`
   // whenever a body names a declaration the walk has not reached, so a forward reference
   // resolves against the filled shape regardless of which declaration came first.
-  cFillDoneAtSet([])
   cFillActiveSet(true)
   // A pure string-literal union alias fills ahead of the driver, because the reference to it
   // is by member set, not by name (D1151): an inline `{ k: "a" | "b" }` reaches for the alias
@@ -327,6 +340,8 @@ export function checkProgramNode(n: Program) {
   resolveFlatLayouts(stmts)
   // Pass 1: hoist top-level function signatures so call-before-decl and mutual
   // recursion type-check.
+  // This root's un-annotated functions: an earlier root's are settled and not inferred again.
+  const ufFrom = topUnannotFns.length
   let hi = 0
   while hi < stmts.length {
     const s = nodeAt(stmts[hi])
@@ -340,21 +355,21 @@ export function checkProgramNode(n: Program) {
   }
   ckDeclIx = -1
   // The recursion groups, known before any body is checked (`inferCycleShared`).
-  const cycAll = inferCycleMembers(topUnannotFns)
-  inferFrameGroups(topUnannotFns)
+  const ownFns = topUnannotFns.slice(ufFrom, topUnannotFns.length)
+  const cycAll = inferCycleMembers(ownFns)
+  inferFrameGroups(ownFns)
   // Pass 1.5 hoists top-level value bindings (names + types) so a function body sees every
   // module-level value regardless of source order, making the module scope order-independent.
   // Initialization order still matters for straight-line top-level code — each global joins
   // the definite-assignment dead-zone here — but a function body runs at call time, so a deferred read from inside one is correctly not flagged.
   lbiScanModLits(stmts)
-  modClashNamesSet(Map())
   const phLets = progHoistValues(stmts)
   fnSettleLiveSet(true)
   globalInitPrePass(phLets)
   // Pass 1.7: return-inference pre-pass — resolve every un-annotated return (cycles
   // included, via the binding-group fixpoint) BEFORE checking bodies, so pass 2 sees
   // final return types and a recursive function needs no return annotation.
-  const cycFns = inferReturnsPrePass(cycAll)
+  const cycFns = inferReturnsPrePass(ownFns, cycAll)
   // Pass 1.9: the declarations pass 2 checks ahead of their callers (`cstrCalleeFirst`).
   cstrPrePass(stmts)
   // Pass 2: check every top-level statement (bodies included).
@@ -369,8 +384,10 @@ export function checkProgramNode(n: Program) {
   // The functions on a return-inference cycle, which keep the fixpoint's order however a
   // statement reaches them.
   const onCycle: {[i32]: boolean} = Map()
-  for f in cycFns { onCycle[f] = true }
-  modLetNames = Map()
+  for f in cycFns {
+    onCycle[f] = true
+    progOnCycle[f] = true
+  }
   // The statement index of each module binding later code decides the element of: an
   // un-annotated empty list, `Map()` or `Set()`, by name.
   const modBindAt: {[string]: i32} = Map()
@@ -419,6 +436,9 @@ export function checkProgramNode(n: Program) {
     if k >= 0 {
       done[k] = false
       progCheckCalleeFirst(stmts, k, stmtAt, onCycle, done, false)
+    } else {
+      // A std closure body the rest's run demands: checked alone, in the closure's settled context.
+      progCheckCalleeFirst([dr], 0, Map(), progOnCycle, [false], false)
     }
     dr = lazyDrainNext()
   }
