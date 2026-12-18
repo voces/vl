@@ -370,9 +370,10 @@ define an instance.
   type, into a table keyed by the key and never the template node's own `isFit`
   (`compiler/inst_is.vl:instFitMintAll`). It is a new root declaration over a parameter typed at the
   key, checked like written-out code (not quiet, the capture off), so it re-checks no template body.
-  Emit reads an instance's fit at its key (`instFitAt`), and a clone of the test calls the check
-  with its operand (`compiler/emit_mono.vl:monoReIsExpr`); a fit's operand is read from the fit as
-  stored, whatever its shape. The readers that judge a test at a binding answer MAYBE where that
+  Emit reads an instance's fit at its key (`instFitAt`); a fit's operand is read from the fit as
+  stored, whatever its shape. A clone of the test on a rebuilt operand
+  (`compiler/emit_mono.vl:monoReIsExpr`) is not keyed, so it is noted (`instFitCopyNote`) and
+  refused where it is lowered. The readers that judge a test at a binding answer MAYBE where that
   predicate holds, as they do for a template fit; the narrowed face stays `instIsTestAt`'s. So a
   test reads the same values at an instance as where its type is written out. A test the chain
   cannot mint for at the key is refused at the mint, and one at a key walked after it at emit; none
@@ -735,8 +736,9 @@ its callee pruned, so a disagreement is a loud internal error, not a silent one.
 - **Readers** (consume it):
   - `compiler/inst_is.vl:instFitAt`: the content check an instance's test reads, its own fit or a
     call of the one minted at its key; read by `compiler/ir_build.vl:boxTest` and `storedBoxTest`,
-    `compiler/emit_plan_union.vl:isPreArmOf` and `compiler/wasmEmit.vl:isDecidedFalse`, and
-    installed on a clone by `compiler/emit_mono.vl:monoReIsExpr`. `instFitDecidesAt` re-applies
+    `compiler/emit_plan_union.vl:isPreArmOf` and `compiler/wasmEmit.vl:isDecidedFalse`.
+    `instFitDecidesAt`, which `boxTest` refuses by where no fit reads the test, holds for a clone
+    `monoReIsExpr` noted (`instFitCopyNote`), and otherwise re-applies
     `isFitDecides` at emit over `elabNodeTy` and `instIsPatAt`, which must agree with the re-check's
     operand and pattern types.
   - `compiler/check_write_scan.vl:ikOwnBindings` (a type parameter, an un-annotated parameter or
@@ -878,6 +880,8 @@ Partial.
 - Gap: `compiler/check_match.vl` calls `recPartFitBuild` for a `match` pattern outside the builder
   chain, so a `match` arm's fit at a key is not the chain's; removed by routing it through
   `isFitMint`. A map beside a non-null kind is is-width's own gap (D19885).
+- Gap: an instance mono's clone builds, whose test the contents decide on a rebuilt operand, is
+  refused at emit (D19931); removed when the header builder makes the clone's rewrite.
 - Gap: an instantiation still open in a generic body (`id<U>`) is refused as a value, because the
   alias producers (`identFnDeclOf`) alias its binding to the generic and a call would bind the
   generic from its arguments; removed by delivering it at each body instance as a closed one is.
