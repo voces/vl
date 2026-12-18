@@ -4694,11 +4694,10 @@ export class Interp {
     const big = (v: Val): bigint | null =>
       v instanceof Lit ? v.i : typeof v === "number" ? BigInt(v) : typeof v === "bigint" ? v : null;
     const at = (x: Expr): bigint => {
-      const w = (v: bigint) => v;
       if (x.k === "int") return x.v;
       const h = held(x);
       if (h) return at(h);
-      if (x.k === "un") return x.op === "-" ? w(-at(x.e)) : w(-at(x.e) - 1n);
+      if (x.k === "un") return x.op === "-" ? -at(x.e) : -at(x.e) - 1n;
       if (x.k === "if") {
         const c = this.eval(x.c, env, null);
         const b = c === true ? x.t : x.f!;
@@ -4718,16 +4717,16 @@ export class Interp {
       if (x.k !== "bin") throw new Unsupported("spec gap: wrapTree leaf");
       const p = at(x.l), q = at(x.r);
       switch (x.op) {
-        case "+": return w(p + q);
-        case "-": return w(p - q);
-        case "*": return w(p * q);
-        case "/": if (q === 0n) throw new Trap("integer divide by zero"); return w(p / q);
-        case "%": if (q === 0n) throw new Trap("integer divide by zero"); return w(p % q);
-        case "&": return w(p & q);
-        case "|": return w(p | q);
-        case "^": return w(p ^ q);
-        case "<<": return w(p << q);
-        case ">>": return w(p >> q);
+        case "+": return p + q;
+        case "-": return p - q;
+        case "*": return p * q;
+        case "/": if (q === 0n) throw new Trap("integer divide by zero"); return p / q;
+        case "%": if (q === 0n) throw new Trap("integer divide by zero"); return p % q;
+        case "&": return p & q;
+        case "|": return p | q;
+        case "^": return p ^ q;
+        case "<<": return p << q;
+        case ">>": return p >> q;
         default: return BigInt.asUintN(Number(carrier), p) >> (q & (carrier - 1n));
       }
     };
