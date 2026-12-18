@@ -70,7 +70,11 @@ define an instance.
   bind first, then its result binds each variable no parameter bound (T8.3). One binder does it
   (`compiler/check_relate_core.vl:bindGenAtSig`), read by the checker's value check and the
   elaboration's key readers, so a value whose result alone names a variable is one instance per
-  destination result. An inference hole is decided by its base, never by a result.
+  destination result. An inference hole is decided by its base, never by a result. A list a
+  function is read off is delivered at a list of the destination's type (`seedExpected`'s one
+  record, `arrLitWantAt`), unless that destination is a guessed parameter, which decides nothing; a
+  literal holding generic reads takes that type as its own (`check_container_lits.vl:litAtFnWant`),
+  and `compiler/emit_elab.vl:elabHeldLitDemand` mints each element's instance at it per frame key.
 - **The parent.** A key of a nested declaration that reads an open encloser's type variables has,
   on its parent chain (`ekParent`), an instance of that encloser, so its free names resolve at it;
   `compiler/emit_elab.vl:elabParentForAt` gives it from the demanding frame's chain. A call

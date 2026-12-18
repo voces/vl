@@ -506,10 +506,10 @@ const a: i64 = 2
 print(f(a, 1.5)) // refused: argument 2: expected i64, got 1.5
 ```
 
-A parameter no argument binds is bound by the call's destination. Failing that, a parameter
-only the result names is bound by the uses of the result, each call separately; with no use, it
-stays open, as a parameter a call leaves open does (below). Two uses asking two types are
-refused.
+A parameter no argument binds is bound by the call's destination. Failing that, a parameter the
+result names only inside a list it holds or a function it is, is bound by the uses of the result,
+each call separately; with no use, it stays open, as a parameter a call leaves open does (below).
+Two uses asking two types are refused. Any other parameter only the result names is refused.
 
 ```vl
 function gid<T>(x: T): T { return x }
@@ -536,9 +536,10 @@ print(f(1)) // refused: argument 1: expected string, got 1
 
 A generic function read with no call and delivered to a function type is that type's instance,
 wherever it is read from: a name, a member, an element of a stored list or of a list literal
-written in place. In a generic body each instance delivers its own. A call through such a value,
-with no declaration to read, binds from its arguments and then its destination; a parameter only
-its result names that neither binds is refused, never built at a default.
+written in place. In a generic body each instance delivers its own. A parameter whose type names
+a type variable its call has not bound decides nothing. Such a value, called or handed to such a
+parameter, is judged by its type by the rule above, as its declaration's call is: whatever the
+callee's spelling, the same parameter is refused, never built at a default.
 
 ```vl
 function nothing<A>(_x: i32): A | null { return null }
@@ -553,8 +554,13 @@ k("s") // prints true
 ```vl
 function nothing<A>(_x: i32): A | null { return null }
 const xs = [nothing]
-print(xs[0](3) == null) // refused: cannot infer type parameter `A`: the called function value's return type names it and nothing at the call binds it
+print(xs[0](3) == null) // refused: cannot infer type parameter `A`: the callee's return type names it and no parameter does
 ```
+
+> Status: a read from a stored list or a member, and a call through it bound by its destination,
+> are refused at emit (D19914); a parameterless generic read at a list result builds an invalid
+> module (D19915); a call through a value does not yet hold a list or function result open for
+> its uses, and is refused (D19922).
 
 A parameter a call leaves open, one a union member admits whole (`v: A | i32` called with
 `5`) or one an empty `[]` meets, is `never` at that call: in the result's type, where a member
@@ -582,9 +588,11 @@ print(p.length + q.length) // prints 2
 > A type parameter's binding comes from the facts at the call, never from a guess, and the minimal
 > binding for an open parameter is `never`, which no value needs. A generic value's instance is
 > chosen by the type it is delivered to, as an annotation chooses a name's, so where it is read
-> from cannot change what runs. A call through a value has no declaration whose result uses could
-> hold the parameter open, so an unbound one is refused, as Rust refuses `nothing(3)` with no
-> annotation, rather than built at a default that a later read would contradict.
+> from cannot change what runs, and a value is judged by its declaration's rule, so neither can
+> how its callee is spelled. Rust and OCaml bind such a parameter from any later use of the
+> value; a list or function result is filled or called after the call returns, so its uses decide
+> what it holds, but any other result is built when the call returns, and a later use cannot
+> reach it. So the rest is refused rather than built at a default a later use would contradict.
 
 <a id="t9-7"></a>**T9.7** A type parameter carries the requirements its body places on it: the operators,
 fields and joins the body uses, the calls the body makes through it, and the bound of any generic
