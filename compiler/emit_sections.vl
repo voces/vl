@@ -74,7 +74,9 @@ import {
   reachFirstReset,
   reachFirstRootReplaced,
   reachFirstSeen,
-  rfLocalRead,
+  rfIndexName,
+  rfNameKeys,
+  rfOpenBody,
 } from "./emit_reach_first"
 import { regionsReset } from "./binding_regions"
 import { unionInstNote } from "./check_union_inst"
@@ -924,7 +926,7 @@ import {
   wValI32,
   wValRef,
 } from "./emit_bytes"
-import { modIdOrderNames, modReachKey } from "./modid"
+import { modIdOrderNames } from "./modid"
 import {
   fieldRowStorageKind,
   fieldRowsStoreAlike,
@@ -4906,7 +4908,6 @@ function scanPrintUse() {
     gx = gx + 1
   }
   if memImported() { hostDemand("memory", "`--import-memory`", -1) }
-  hostDemandCheck()
   return 0
 }
 
@@ -7139,6 +7140,10 @@ function emitImportSection(n: i32, typeOffset: i32, hasStart: i32) {
   // order (the call lowering hardcodes them): __print_i32__, __print_bool__,
   // __print_char__ (all `(i32)->()`), __print_str_flush__ (`()->()`).
 
+  // The refusal reads the counts this section writes, so no reservation escapes it.
+  hostDemandCheck(
+    gImports + externGlobalCount() + (if memImported() { 1 } else { 0 }),
+  )
   // An imported memory alone still needs the section; its entry trails every function import,
   // and memory imports occupy their own index space, so no function index moves.
   if gImports == 0 {
@@ -8718,18 +8723,7 @@ function dfeLiveSlots(n: i32, stmts: i32[]): boolean[] {
     slotOf[d] = fe
     const fn = nodeAt(d)
     if fn is FuncDecl {
-      const k = dfeNameStem(fn.fnName)
-      if k != "" {
-        const have = byName[k] ?? []
-        have.push(fe)
-        byName[k] = have
-      }
-      const mk = modReachKey(fn.fnName)
-      if mk != "" {
-        const mine = byName[mk] ?? []
-        mine.push(fe)
-        byName[mk] = mine
-      }
+      rfIndexName(byName, dfeNameStem(fn.fnName), fn.fnName, fe)
     } else {
       all = true
     }
@@ -8851,6 +8845,7 @@ function dfeScan(
   slotOf: {[i32]: i32},
   top: {[i32]: boolean},
 ) {
+  const open = rfOpenBody(root)
   const todo: i32[] = [root]
   while todo.length > 0 {
     const at = todo.pop() ?? -1
@@ -8863,10 +8858,10 @@ function dfeScan(
       if nd is Call && tplIntHoleArg(at) >= 0 {
         dfeReach(live, work, slotOf[tplIntoDecl()] ?? -1)
       }
-      if name != "" && !rfLocalRead(at, name, top) {
-        const mine = byName[modReachKey(name)] ?? []
-        for fe in if mine.length > 0 { mine } else { byName[dfeNameStem(name)] ?? [] } {
-          dfeReach(live, work, fe)
+      const keys = if name == "" { [] } else { rfNameKeys(byName, at, name, dfeNameStem(name), top, open) }
+      if keys.length > 0 {
+        for k in keys {
+          for fe in byName[k] ?? [] { dfeReach(live, work, fe) }
         }
         const d = identDeclOf(at)
         if d >= 0 { dfeReach(live, work, slotOf[d] ?? -1) }

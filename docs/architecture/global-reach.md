@@ -14,10 +14,13 @@ reads it; such a global, reached, is built exactly once, at start.
 `compiler/emit_reach_first.vl:reachFirstCompute` walks the merged program's top level. Its roots
 are every statement that is not one of those declarations, and every declaration the entry
 exports. A reached statement reaches the top-level declarations a merged name it spells keys
-(`compiler/modid.vl:modReachKey`, the name through its `$m<id>`: that module's alone), else each
-whose stem a name spells or an import alias renames; a member, getter or operator spelling goes by
-stem, and a read the binder resolved to a local reaches none (`rfLocalRead`). The emitter's own
-reach (`dfeLiveSlots`) keys a name the same way. A declaration reached only from a dead one is
+(`compiler/modid.vl:modReachKey`, the name through its `$m<id>`: that module's alone) plus the
+unmerged ones of its stem (std:fmt's `toString` hook), else each whose stem a name spells or an
+import alias renames. A member, getter or operator spelling goes by stem, and so does every read
+in a generic body (`rfOpenBody`), where the elaboration picks a target per instance in any module.
+A read the binder resolved to a declaration that is neither a function nor top-level reaches none
+(`rfLocalRead`). The emitter's own reach (`dfeLiveSlots`) keys a name through the same two helpers
+(`rfIndexName`, `rfNameKeys`). A declaration reached only from a dead one is
 dead too, since the walk starts only from roots. `reachFirstLive` drops the dead statements from
 the list the emitter collects from, so the global section, the start function and its per-module
 init windows never see them.
@@ -82,5 +85,7 @@ which of them reads the dropped global's type is not yet pinned down) reads past
   that makes that registry read `reachFirstDeadAt`, or run after the reach, deletes the type
   restriction.
 - A global with a call in its initialiser is always built.
+- A member spelling reaches by stem even where the checker resolved it to a field, so `r.sorted`
+  keeps std:array's `sorted`.
 - An optimised build's own dead-global removal (wasm-opt) overlaps this one; the default build
   relies on it alone.
