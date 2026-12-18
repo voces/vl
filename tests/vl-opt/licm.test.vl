@@ -1,0 +1,64 @@
+// `-O`/`-O3` LOOP-INVARIANT MOTION AND VALUE NUMBERING (compiler/ir_licm.vl): each fixture prints
+// the same lines at every rung; `dup-guard` also keeps at most one list guard per loop copy: the store at
+// the read's index is proven by the read's check.
+
+import { fail, it } from "std:test"
+import { endsWith, split } from "std:str"
+import { binaryen, mustRun, scratchDir } from "../vl/support/harness"
+import { same, show } from "./support/calls"
+import { root, vlRun } from "./support/release"
+
+const DIR = root() + "/tests/fixtures/opt-licm"
+const RUNGS = ["", "-O", "-O3"]
+
+type Case = { fx: string, out: string[], guards: i32 }
+
+const CASES: Case[] = [
+  { fx: "hoist-basic", out: ["4950"], guards: -1 },
+  { fx: "zero-trip", out: ["7", "40"], guards: -1 },
+  { fx: "nested-write", out: ["9"], guards: -1 },
+  { fx: "f64-ops", out: ["1800"], guards: -1 },
+  { fx: "dup-guard", out: ["900"], guards: 2 },
+]
+
+// A guard is a line that ends opening an `i32.ge_u` / `i32.le_u` compare.
+function guardLines(text: string): i32 {
+  let n = 0
+  for line in split(text, "\n") {
+    if endsWith(line, "(i32.ge_u") || endsWith(line, "(i32.le_u") { n = n + 1 }
+  }
+  return n
+}
+
+for c in CASES {
+  for rung in RUNGS {
+    const label = if rung == "" { "plain" } else { rung }
+    it("loop-invariant motion: \{c.fx} \{label}", () => {
+      const dir = scratchDir("licm-" + c.fx + label)
+      const out = dir + "/m.wasm"
+      const args = ["build", DIR + "/" + c.fx + ".vl"]
+      if rung != "" { args.push(rung) }
+      args.push("-o")
+      args.push(out)
+      const b = vlRun(args, [])
+      if b.code != 0 { fail(c.fx + " " + rung + ": vl build failed: " + b.err) }
+      const r = vlRun(["run", out], [])
+      const got: string[] = []
+      for l in split(r.out, "\n") {
+        if l.length > 0 { got.push(l) }
+      }
+      if r.code != 0 { fail(c.fx + " " + rung + ": exit \{r.code}: " + r.err) }
+      if !same(got, c.out) {
+        fail(c.fx + " " + rung + ": want " + show(c.out) + ", got " + show(got))
+      }
+      if c.guards >= 0 {
+        const g = guardLines(mustRun(binaryen("wasm-dis"), [out]))
+        if g > c.guards {
+          fail(
+            c.fx + " " + label + ": want at most \{c.guards} guards, got \{g}",
+          )
+        }
+      }
+    })
+  }
+}

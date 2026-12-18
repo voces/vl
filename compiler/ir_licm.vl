@@ -9,7 +9,6 @@ import {
   OImm,
   OVar,
   Opnd,
-  RCopy,
   RPrimOp,
   Rhs,
   SAssign,
@@ -25,7 +24,6 @@ import {
   SSetField,
   irPushBodies,
   irRhsWrites,
-  ovOf,
 } from "./ir"
 import { i32ToStr } from "./ast"
 import { IrDu, irDuDefs, irDuOf, irDuParent, irDuUses } from "./ir_defuse"
@@ -34,7 +32,7 @@ import { hiddenVars } from "./ir_rec_sroa"
 
 // The loop being hoisted from: its node, the variables its moved nodes define, and the nodes moved
 // so far in the order they were met.
-type Hoist = { hLoop: i32, hMoved: {[i32]: boolean}, hIds: i32[] }
+type Hoist = { hLoop: i32, hMoved: {[i32]: boolean}, hIds: i32[], hVars: i32[] }
 
 // A value `op a b` available in a block: its key and the variable holding it.
 type Avail = { avKey: string, avDst: i32, avArgs: Opnd[] }
@@ -62,7 +60,7 @@ function walkLoops(f: IrFn, d: IrDu, hidden: {[i32]: boolean}, b: i32[]): i32 {
     for s in subs { n = n + walkLoops(f, d, hidden, s) }
     const node = f.irNodes[id]
     if node is SLoop {
-      const h: Hoist = { hLoop: id, hMoved: Map(), hIds: [] }
+      const h: Hoist = { hLoop: id, hMoved: Map(), hIds: [], hVars: [] }
       scanLoop(f, d, hidden, node.lpBody, h)
       let j = 0
       while j < h.hIds.length {
@@ -71,6 +69,7 @@ function walkLoops(f: IrFn, d: IrDu, hidden: {[i32]: boolean}, b: i32[]): i32 {
         j = j + 1
       }
       n = n + h.hIds.length
+      for hv in h.hVars { f.irHeld.push(hv) }
     }
     k = k + 1
   }
@@ -94,6 +93,7 @@ function scanLoop(
       removeAt(b, k)
       h.hIds.push(id)
       h.hMoved[node.lDst] = true
+      h.hVars.push(node.lDst)
     } else {
       if node is SIf || node is SBlock {
         const subs: i32[][] = []
@@ -173,12 +173,10 @@ function numberBody(f: IrFn, d: IrDu, hidden: {[i32]: boolean}, b: i32[]): i32 {
     if node is SLet {
       const r = node.lRhs
       if r is RPrimOp && numberable(d, hidden, node, r) {
-        const key = primKey(r)
+        const key = primKey(f, r)
         const at = if key == "" { 0 - 1 } else { find(avail, key) }
         if at >= 0 {
-          const cp: RCopy = { cpV: ovOf(avail[at].avDst) }
-          const merged: SLet = { lDst: node.lDst, lRhs: cp }
-          f.irNodes[id] = merged
+          f.irSame[node.lDst] = avail[at].avDst
           n = n + 1
         } else if key != "" && !readsHidden(r, hidden) {
           avail.push({ avKey: key, avDst: node.lDst, avArgs: r.poArgs })
@@ -210,12 +208,12 @@ function writesNoVar(n: IrNode): boolean {
 
 // The key of primitive `r` from its op and operands, "" when an operand is neither a variable
 // nor an immediate.
-function primKey(r: RPrimOp): string {
+function primKey(f: IrFn, r: RPrimOp): string {
   let s: string = r.poOp
   for o in r.poArgs {
     if o is OVar {
       if o.ov < 0 { return "" }
-      s = s + ",v" + i32ToStr(o.ov)
+      s = s + ",v" + i32ToStr(f.irSame[o.ov] ?? o.ov)
     } else if o is OImm {
       s = s
         + ",i"

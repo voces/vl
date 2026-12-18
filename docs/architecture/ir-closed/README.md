@@ -95,19 +95,21 @@ order:
    traps) is pure, and which reads no mutable state, so running it earlier, later or once instead
    of twice changes no value, no trap and no write. One producer decides it,
    `compiler/ir_licm.vl:irLicm`, which runs after the rewrites above and before `irDce`, `irBce`
-   and the lowering's staging, and writes only two things. A moved node's id leaves the loop's body
+   and the lowering's staging, and writes three things. A moved node's id leaves the loop's body
    array for the body array that holds the loop, just before it. A node that repeats an earlier
-   one of the same block becomes a copy of that one's variable. A node moves when its variable has
-   one definition of any kind (`compiler/ir_defuse.vl:DuDefKind`) and every operand is a constant,
-   a variable with no definition inside the loop, or the variable of a node already moved. A node
-   merges when an earlier node of the same block has the same op and operands, that node's
-   variable has one definition, and no operand is written between the two. No node or variable is
-   created and a moved node keeps its id, so a table keyed by node id stays right. `irBce` takes an
-   index through a copy to the variable it copies, so a check on the copy is held by the fact of
-   the original, and the access after it is proven; both checks stay in the body. It prevents a
-   pure value recomputed on every trip of a loop that cannot change it, and a bounds check on an
-   index already checked in the block. A loop that runs no trip pays the one moved operation. A
-   value is not merged across blocks.
+   one of the same block is recorded in `IrFn.irSame` as equal to that one's variable, and its own
+   node stays. A variable that now waits across a loop trip or a later use is recorded in
+   `IrFn.irHeld`, which the staging reads to keep it in a local. A node moves when its variable has
+   one definition of any kind (`compiler/ir_defuse.vl:DuDefKind`), every use of it lies in the
+   loop, and every operand is a constant, a variable with no definition inside the loop, or the
+   variable of a node already moved. A node merges when an earlier node of the same block has the
+   same op and operands (each operand read through `irSame`), that node's variable has one
+   definition, and no operand is written between the two. No node or variable is created and a
+   moved node keeps its id, so a table keyed by node id stays right. `irBce` reads an index through
+   `irSame`, so a check on the repeat is held by the fact of the original and the access after it
+   is proven; both checks stay in the body. It prevents a pure value recomputed on every trip of a
+   loop that cannot change it, and a bounds check on an index already checked in the block. A loop
+   that runs no trip pays the one moved operation. A value is not merged across blocks.
 
    Why: a pure operation whose operands the loop never writes gives the same value on every trip,
    so computing it per trip is cost with no effect. A division or remainder traps on a zero
