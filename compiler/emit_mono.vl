@@ -229,6 +229,7 @@ import {
   cwIxBuild,
   cwIxCoveredLen,
   cwIxKind,
+  cwIxLeftTree,
   cwIxNode,
   cwIxParent,
   cwKeyOfDecl,
@@ -27269,15 +27270,12 @@ export function monomorphize(stmts: i32[]) {
   monoNamedTmplNode = []
   monoNamedTmplSlot = []
   let any = false
-  // Whether every generic declaration is an anonymous lambda.
-  let lamOnly = true
   let fe = 0
   while fe < fnStmts.length {
     monoOrigNode.push(fnStmts[fe])
     if monoIsGenericDecl(fnStmts[fe]) {
       monoGen.push(1)
       any = true
-      if !criFnIsAnonLambda(fe) { lamOnly = false }
     } else {
       monoGen.push(0)
     }
@@ -27287,24 +27285,24 @@ export function monomorphize(stmts: i32[]) {
   // Gated on the program actually defining one, so a generic-free, HOF-free program (the
   // compiler itself) skips the pass entirely.
   // A lambda the elaboration keyed at a list's build retypes its annotated parameter (D16764).
-  if elabCbAnnKeyedAny() {
-    any = true
-    lamOnly = false
-  }
+  const cbKeyed = elabCbAnnKeyedAny()
+  if cbKeyed { any = true }
   if !any && monoHasConcreteHOFParam() { any = true }
   if !any { return 0 }
   if monoShadowRename(fnStmts.length) < 0 { return -1 }
-  // When every generic is a lambda, the walk's only work is in a body holding a call of a
-  // concrete higher-order function, a generic lambda, a name bound to one, a tagged arm, or a
-  // value that can hold a function or is open (how a lambda's value arrives), so only such a
-  // body is walked (D16553), and the passes before the walk read only the statements holding one.
-  let reachAll = !lamOnly
+  // The walk's only work is in a body holding a call of a concrete higher-order function, a
+  // generic, a name bound to one, a tagged arm, or a value that can hold a function or is open
+  // (how a generic's value arrives), so only such a body is walked, and the passes before the
+  // walk read only the statements holding one (D20053).
+  let reachAll = cbKeyed
+  // The function slots holding a reached body, by slot: a pass before the walk may re-point a
+  // slot at a copy of its statement.
   const hofReach: {[i32]: boolean} = Map()
   // The module-scope function statements holding a reached body.
   const topReach: {[i32]: boolean} = Map()
-  if lamOnly {
-    // The names that can hold a generic lambda: each lifted lambda's own, and every `let` whose
-    // initializer is a generic lambda or one of these names, to a fixed point.
+  if !reachAll {
+    // The names that can hold a generic: each generic's own, and every `let` whose initializer
+    // is a generic lambda or one of these names, to a fixed point.
     const lamNames: {[string]: boolean} = Map()
     let lf = 0
     while lf < monoGen.length {
@@ -27358,7 +27356,8 @@ export function monomorphize(stmts: i32[]) {
     const flatTop: {[i32]: i32} = Map()
     let ni = 0
     while ni < P.nodes.length {
-      if reachFirstDeadAt(ni) {
+      // A node no statement holds that left the tree at its check is reached by no walk.
+      if reachFirstDeadAt(ni) || monoProgTopOf(ni) == -2 && cwIxLeftTree(ni) {
         ni = ni + 1
         continue
       }
@@ -27389,14 +27388,14 @@ export function monomorphize(stmts: i32[]) {
         }
         if tp >= 0 && flatTop[tp] == 2 {
           topReach[tp] = true
-          hofReach[tp] = true
+          hofReach[fnStmtsPosOf(tp)] = true
         } else {
           const fr = monoTopFrameOf(ni)
+          const cov = ni < cwIxCoveredLen()
+          const fs = if fr >= 0 { fr } else if cov { recEnclosingFn(ni) } else { -1 }
           if tp >= 0 { topReach[tp] = true }
-          else if tp < -1 { reachAll = true }
-          if fr >= 0 { hofReach[fr] = true }
-          else if ni < cwIxCoveredLen() { hofReach[recEnclosingFn(ni)] = true }
-          else { reachAll = true }
+          if tp < -1 || fr < 0 && !cov { reachAll = true }
+          if fs >= 0 { hofReach[fnStmtsPosOf(fs)] = true }
         }
       }
       ni = ni + 1
@@ -27449,7 +27448,7 @@ export function monomorphize(stmts: i32[]) {
   let fe2 = 0
   const nDecl = monoGen.length
   while fe2 < nPre {
-    if monoGen[fe2] == 0 && (reachAll || (hofReach[fnStmts[fe2]] ?? false)) {
+    if monoGen[fe2] == 0 && (reachAll || (hofReach[fe2] ?? false)) {
       if monoWalkFnBody(fnStmts[fe2]) < 0 { return -1 }
     }
     fe2 = fe2 + 1
