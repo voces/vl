@@ -5946,10 +5946,7 @@ function gcNode(r: i32, ix: i32): i32 {
     esScopeTruncate(mark)
     return c
   }
-  if n is IfStmt {
-    const arms: i32[] = [n.ifThen, n.ifElse]
-    return gcAdd(gcNode(r, n.ifCond), gcDearest(r, arms))
-  }
+  if n is IfStmt { return gcIfChain(r, n) }
   if n is MatchExpr { return gcMatch(r, n) }
   if n is WhileStmt {
     gcNode(r, n.whileCond)
@@ -6259,6 +6256,55 @@ export function esCalleeRow(r: i32, d: i32, args: i32[]): i32 {
     }
   }
   return esRowFor(d, names, tys)
+}
+
+// An `if` and its `else if` links: each condition, then the dearer of its arm and the rest of
+// the chain, keeping only the chosen arm's trail entries. It loops along the chain (D1990).
+function gcIfChain(r: i32, top: IfStmt): i32 {
+  const conds: i32[] = []
+  const thens: i32[] = []
+  const ends: i32[] = []
+  const trails: i32[][] = []
+  let cur = top
+  let last = 0
+  let more = true
+  while more {
+    conds.push(gcNode(r, cur.ifCond))
+    const m = esRows.gcTrail.length
+    thens.push(gcNode(r, cur.ifThen))
+    trails.push(esRows.gcTrail.slice(m, esRows.gcTrail.length))
+    while esRows.gcTrail.length > m { esRows.gcTrail.pop() }
+    ends.push(m)
+    more = false
+    if cur.ifElse >= 0 && cur.ifElse < P.nodes.length {
+      const e = nodeAt(cur.ifElse)
+      if e is IfStmt {
+        cur = e
+        more = true
+      }
+    }
+    if !more { last = gcNode(r, cur.ifElse) }
+  }
+  let v = last
+  let pick = -1
+  let i = conds.length - 1
+  while i >= 0 {
+    if thens[i] >= v {
+      v = thens[i]
+      pick = i
+    }
+    v = gcAdd(conds[i], v)
+    i = i - 1
+  }
+  if pick >= 0 {
+    while esRows.gcTrail.length > ends[pick] { esRows.gcTrail.pop() }
+    let k = 0
+    while k < trails[pick].length {
+      esRows.gcTrail.push(trails[pick][k])
+      k = k + 1
+    }
+  }
+  return v
 }
 
 // The dearest of alternative nodes `arms`, keeping only that arm's trail entries.
@@ -6575,9 +6621,28 @@ function checkInitOrder(root: i32) {
     }
     i = i + 1
   }
+  // The end of the top level can fail only on a no-initialiser `let` no top-level path assigns,
+  // so with none the exports' touch sets are not walked.
+  if !ioEndOpen(stmts) { return 0 }
   const none: i32[] = []
   for x in exports { ioGrade(mv, x, -1, stmts.length, none) }
   return 0
+}
+
+// Whether `stmts` declare a no-initialiser `let` that no top-level path assigns (`ioGradeOne`).
+function ioEndOpen(stmts: i32[]): boolean {
+  for st in stmts {
+    const ld = nodeAt(st)
+    if ld is LetDecl {
+      if ld.letInit < 0
+        && externGlobalLinkOfNode(st) < 0
+        && !daTopAssignedAt.has(st)
+        && !symNameIsMinted(ld.letName) {
+        return true
+      }
+    }
+  }
+  return false
 }
 
 // The entry-module exports run point `i`, running `fn`, may re-enter: every one when it calls
