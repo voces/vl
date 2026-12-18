@@ -460,6 +460,12 @@ import {
   holeElseTested,
   holeElseTestedSetAt,
   isPathKey,
+  loopExitEnds,
+  loopExitLabels,
+  loopExitLive,
+  loopExitLo,
+  loopExitPlaces,
+  loopExitTys,
   narClobDepths,
   narClobDepthsPush,
   narClobPlace,
@@ -1013,6 +1019,88 @@ export function skipRegionClose(
   for pl in places { ents.push(narHeadTy(a, pl)) }
   armPathFacts(a, 1, places, tys, ents)
   return armPathsClose(a)
+}
+
+// A loop (or labelled block, `live` false) opens at ledger row `lo`.
+export function loopExitOpen(label: string, live: boolean, lo: i32) {
+  loopExitLabels.push(label)
+  loopExitLive.push(live)
+  loopExitLo.push(lo)
+  loopExitPlaces.push([])
+  loopExitTys.push([])
+  loopExitEnds.push([])
+  return 0
+}
+
+// A `break` or `continue` labelled `label` leaves the loop it targets as a path of that loop's
+// exit: each name the loop body has written so far holds the type it reads here (spec N4.2).
+export function loopExitJump(label: string) {
+  let k = loopExitLabels.length - 1
+  while k >= 0
+    && !(loopExitLive[k] && (label == "" || loopExitLabels[k] == label)) {
+    k = k - 1
+  }
+  if k < 0 { return 0 }
+  const seen: i32[] = []
+  let i = loopExitLo[k]
+  while i < narClobPlace.length {
+    const pl = narClobPlace[i]
+    if !placeIsPath(pl) && !i32ListHas(seen, pl) {
+      seen.push(pl)
+      const t = placeNameTy(pl)
+      if t >= 0 {
+        loopExitPlaces[k].push(pl)
+        loopExitTys[k].push(t)
+      }
+    }
+    i = i + 1
+  }
+  loopExitEnds[k].push(loopExitPlaces[k].length)
+  return 0
+}
+
+// Closes a loop's region: its body, each `break` and `continue` path and the path that skips the
+// body meet at the exit join (spec N4.2). The jumps' types come after the body's rows.
+export function loopRegionClose(a: ArmPaths, depth: i32) {
+  armPathEnd(a, a.openLo, a.openIp, depth, false)
+  popScope()
+  const places = loopExitPlaces.pop() ?? []
+  const tys = loopExitTys.pop() ?? []
+  const ends = loopExitEnds.pop() ?? []
+  loopExitLabels.pop()
+  loopExitLive.pop()
+  loopExitLo.pop()
+  let from = 0
+  for e in ends {
+    const lo = narClobPlace.length
+    let j = from
+    while j < e {
+      narClobPlace.push(places[j])
+      narClobTys.push(tys[j])
+      narClobPrev.push(-1)
+      narClobDepths.push(depth)
+      narClobRetired.push(0)
+      j = j + 1
+    }
+    armPathAdd(a, lo, narClobPlace.length, depth, false)
+    a.undoLo.push(narIpAt.length)
+    a.undoHi.push(narIpAt.length)
+    from = e
+  }
+  const end = narClobPlace.length
+  armPathAdd(a, end, end, -1, false)
+  return armPathsClose(a)
+}
+
+// A labelled block closes its entry with no exit join of its own.
+export function loopExitDrop() {
+  loopExitPlaces.pop()
+  loopExitTys.pop()
+  loopExitEnds.pop()
+  loopExitLabels.pop()
+  loopExitLive.pop()
+  loopExitLo.pop()
+  return 0
 }
 
 // Joins the writes of construct `a`'s paths below it (spec N4.2): each path that falls through

@@ -79,7 +79,7 @@ This page cannot bring an unused import near `print`. The parse is about a tenth
 1. Persist the parse bank under the key above, with verify mode on. Measure the parse share net of
    the load.
 2. At step 5, bank `Resolved` (the binder's rows, the match hoist) over the frozen `Parsed`.
-3. At step 7, move the key onto the read log and add `Checked`.
+3. At step 7, move the key onto the read log. Keeping `Checked` is [`mod-check`](mod-check.md)'s.
 4. Measure step 3 alone, before `std-body-reuse` step 2: a warm second build of a 45-line
    `std:io` and `std:fmt` program and of `compiler/wasmEmit.vl`, in fuel, wall and RSS, including
    the read of the store from disk. That reading decides whether `std-body-reuse` step 2 is built
