@@ -148,8 +148,8 @@ Guest fuel for `vl check`, with the compile cache off. Step 0's instrument re-re
 1. **The uncached path: the closure checked first.**
    - The merge gives two roots: the closure, which is every `std:` module in the graph (std imports
      no user module), and the rest. The program root lists the closure's statements first.
-   - Each check pass checks the closure root and settles it (hole defaults, open joins, held pins),
-     then checks and settles the rest's root. The tables a root's check adds to reset once per
+   - Each check pass checks the closure root and settles it (hole defaults, open joins, held pins;
+     its held union arms wait for the rest's uses), then checks and settles the rest's root. The tables a root's check adds to reset once per
      pass, before the first root; a root's pre-passes read only that root's declarations. A
      table holding type indices is valid only in the type arena that filled it, which every pass
      starts again.
