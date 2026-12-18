@@ -284,7 +284,6 @@ const v: f32 = 0x7FFFFFFFFFFFFFFF + 1
 print(v) // prints 9223372000000000000
 const n: i64 | i32 = -0x1 >>> 1
 print(n) // prints 9223372036854775807
-print((0x7FFFFFFFFFFFFFFF + 1) as f64) // prints 9223372036854776000
 ```
 
 ```vl
@@ -337,8 +336,10 @@ const k: i32 = 3000000000 // refused: constant 3000000000 overflows i32 — writ
 > it does not have. Java and C wrap here but wrap a decimal tree alike; Swift and JavaScript
 > compute in the float; Rust refuses an integer literal at a float.
 
-> Status: a radix tree beside a float operand is rounded where the float does not hold its value, rather
-> than refused (D19907), and one holding `>>>` in a float context is not folded, so it is rounded
+> Status: a radix tree under `as f32` computes at 32 bits (`(0xFFFFFFFF + 1) as f32` prints 0),
+> and one under `as f64` at 64 bits, so a value past `i64` wraps (D19908); one beside a float
+> operand is rounded where the float does not hold its value, rather than refused (D19907); and
+> one holding `>>>` in a float context is not folded, so it is rounded
 > at `f64` and refused as `i64` at `f32` (D19928). The acceptance grid is
 > `scripts/oracle/radix-float-grid.ts`.
 
