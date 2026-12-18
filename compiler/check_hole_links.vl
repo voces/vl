@@ -325,7 +325,7 @@ export function holeNarHoleOf(tgt: i32): i32 {
 
 // Pins unwritten row `open` to target row `tgt`'s slots; 0, or the row it is already apart at.
 export function narPinApply(tgt: i32, open: i32): i32 {
-  return narPinOne(tgt, open)
+  return narPinDemand(tgt, open)
 }
 
 // Records that `is` target row `tgt` narrows unwritten collection row `open`.
@@ -333,6 +333,79 @@ export function noteNarPin(tgt: i32, open: i32) {
   narPinTgt.push(tgt)
   narPinOpen.push(open)
   return 0
+}
+
+// D19235: the unwritten collection rows a narrowing demand pinned, and of those the rows a write
+// outside any narrowed arm then fixed: T6.1 ranks that write first, recorded after the row closed.
+let narDemandPinned: i32[] = []
+let outsideFixedRows: i32[] = []
+// Each test apart from its operand only through a demand's pin (`IST_CLASH`): its then arm's row
+// and the pinned row. Each such arm's first demand waits for the program's end (`narClashJudge`).
+let narClashTgt: i32[] = []
+let narClashOpen: i32[] = []
+let narClashAt: i32[] = []
+
+// Whether row `r`, or a row linked to it, is in `rows`.
+function closureIn(rows: i32[], r: i32): boolean {
+  if rows.length == 0 || r < 0 || r >= T.tys.length { return false }
+  for x in holeLinkClosure(r) {
+    if i32ListHas(rows, x) { return true }
+  }
+  return false
+}
+
+// Whether a narrowing demand pinned row `r` and no write outside an arm has fixed it since.
+export function rowPinnedByDemandOnly(r: i32): boolean {
+  return closureIn(narDemandPinned, r) && !closureIn(outsideFixedRows, r)
+}
+
+// A write through row `recv`, or a value use of it, that no `is` test narrowed: it fixes a
+// demand-pinned row outside any arm.
+export function noteOutsideFix(recv: i32) {
+  if narPinOpensOf(recv).length > 0 || holeNarHoleOf(recv) >= 0 { return 0 }
+  if !closureIn(narDemandPinned, recv) { return 0 }
+  for x in holeLinkClosure(recv) {
+    if !i32ListHas(outsideFixedRows, x) { outsideFixedRows.push(x) }
+  }
+  return 0
+}
+
+// Records that clash test target row `tgt` narrows demand-pinned row `open`.
+export function noteNarClash(tgt: i32, open: i32) {
+  narClashTgt.push(tgt)
+  narClashOpen.push(open)
+  narClashAt.push(-1)
+  return 0
+}
+
+// A demand at `ix` through row `tgt`: true where `tgt` is a clash arm's row, whose first demand is
+// kept for `narClashJudge` and pins nothing.
+export function narClashDemandNote(tgt: i32, ix: i32): boolean {
+  let i = 0
+  while i < narClashTgt.length {
+    if narClashTgt[i] == tgt {
+      if narClashAt[i] < 0 && !narPinLive { narClashAt[i] = ix }
+      return true
+    }
+    i = i + 1
+  }
+  return false
+}
+
+// At the program's end: each clash arm's demand where no write outside an arm fixed the row, as
+// `[row the arm needs, row the other arm fixed, site]` triples; T6.1 refuses the pair.
+export function narClashRefusals(): i32[] {
+  const out: i32[] = []
+  let i = 0
+  while i < narClashTgt.length {
+    if narClashAt[i] >= 0 && !closureIn(outsideFixedRows, narClashOpen[i]) {
+      out.push(narClashTgt[i])
+      out.push(narClashOpen[i])
+      out.push(narClashAt[i])
+    }
+    i = i + 1
+  }
+  return out
 }
 
 // The rows vacuous `is` tests met unwritten that stayed so at the program's end (`vacIsRow`).
@@ -546,15 +619,26 @@ export function narPinOpensOf(tgt: i32): i32[] {
 // that row's element. 0 when nothing applied or every pin agrees, else the row already pinned
 // to another element, which the caller refuses as a direct second write is refused.
 export function narPinWrite(recv: i32): i32 {
+  noteOutsideFix(recv)
   let i = narPinFrom
   while i < narPinTgt.length {
     if narPinTgt[i] == recv {
-      const r = narPinOne(recv, narPinOpen[i])
+      const r = narPinDemand(recv, narPinOpen[i])
       if r != 0 { return r }
     }
     i = i + 1
   }
   return 0
+}
+
+// `narPinOne` for a narrowing demand, noting the row where it pinned an open one.
+function narPinDemand(tgt: i32, open: i32): i32 {
+  const was = tyRowOpen(open)
+  const r = narPinOne(tgt, open)
+  if r == 0 && was && !narPinLive && !i32ListHas(narDemandPinned, open) {
+    narDemandPinned.push(open)
+  }
+  return r
 }
 
 function narPinOne(tgt: i32, open: i32): i32 {
@@ -679,6 +763,11 @@ export function holeLinksReset() {
   settledRows = []
   narPinTgt = []
   narPinOpen = []
+  narDemandPinned = []
+  outsideFixedRows = []
+  narClashTgt = []
+  narClashOpen = []
+  narClashAt = []
   narPinFrom = 0
   narPinLive = false
   holeNarTgt = []

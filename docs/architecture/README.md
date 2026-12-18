@@ -139,12 +139,13 @@ line says how much.
 | [`stackify`](proposals/stackify.md) | evaluation order is the order of `let`s; lowering proves no order | planned |
 | [`strict-anf`](proposals/strict-anf.md) | every operand a reader reads is an immediate, a temp bound in operand order, or a variable no later operand writes | planned |
 | [`eq-plan`](proposals/eq-plan.md) | `==` is decided by one plan per type that checker and emitter both read | planned |
-| [`list-elem-fact`](proposals/list-elem-fact.md) | every class of list allocations is "none yet" or the join of its writes, decided once | planned |
+| [`list-elem-fact`](proposals/list-elem-fact.md) | an unannotated empty list is built open and its first write fixes its element representation; `is K[]` reads the allocation | planned |
 | [`op-admission`](proposals/op-admission.md) | an operation is admitted by one structural relation over a type's shape | planned |
 | [`place-sig`](proposals/place-sig.md) | each class of function-holding places, per instance, has one member set decided at check | planned |
 | [`views`](proposals/views.md) | a value stored at one row and read at another goes through a view, never a copy | planned |
 | [`place-solve`](proposals/place-solve.md) | every un-annotated place's type is solved from all its writes before any reader | planned |
 | [`reach-writes`](proposals/reach-writes.md) | a read of a re-pointed binding sees only the writes that reach it | planned |
+| [`init-order`](proposals/init-order.md) | every binding a run point can touch is assigned in the start order, which one check-time move plan may change from source order | planned |
 | [`assign`](proposals/assign.md) | whether a value may be delivered to a place is one check-time relation over the type pair and freshness | planned |
 | [`narrow`](proposals/narrow.md) | every read of a place reads the one narrowing fact a test or a write produced; coverage reads it too | planned |
 | [`arm-lead`](proposals/arm-lead.md) | a record's row leads with every arm it is delivered at, boxed or bare | planned |

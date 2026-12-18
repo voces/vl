@@ -475,7 +475,6 @@ import { callDstTyOf, cbExpMark, cbExpTruncate } from "./check_expected"
 import { rcwCallSites } from "./check_record_writes"
 import { RB_ALL, checkMark, checkRollback } from "./check_rollback"
 import {
-  argIsLitAggregate,
   bindOf,
   i32TyIx,
   listElemUnbound,
@@ -533,6 +532,7 @@ import {
   instLitTyKeyAnswers,
   instValueBindParams,
   joinTys,
+  landsByValue,
   linkedRowsAt,
   substDerivedDrop,
   substTyDeep,
@@ -542,6 +542,7 @@ import {
   tySubstOpen,
   tyTestApart,
   widenLitTy,
+  writeLandTy,
   writeMemberTy,
 } from "./check_relate_core"
 import { topFnOwnerOf, tyMentionsOwnVarNamed } from "./check_subst"
@@ -592,6 +593,7 @@ import {
   TyPrim,
   TyUnion,
   TyVar,
+  mapIndexReadTy,
   mkArrayTy,
   mkFuncTy,
   mkMapTy,
@@ -2036,14 +2038,14 @@ function elabBodyDeclNote(d: i32, body: i32) {
 function elabTpDefaultsPrime() {
   elabTpDefaults = Map()
   elabBodyDecl = Map()
-  let d = 0
+  let d = liveNodeNext(0)
   while d < P.nodes.length {
     const fn = nodeAt(d)
     if fn is FuncDecl {
       elabBodyDeclNote(d, fn.fnBody)
       elabTpDefaultsNote(d)
     }
-    d = d + 1
+    d = liveNodeNext(d + 1)
   }
   return 0
 }
@@ -5520,9 +5522,9 @@ function elabBindingCallArgs(d: i32): i32[] {
 function elabAnnotatedDeliveryRows(g: i32) {
   const n = nodeAt(g)
   if n is LetDecl {
-    const t = nodeTyIxOf(g)
+    const t = writeLandTy(nodeTyIxOf(g), nodeTyIxOf(n.letInit))
     if n.letType >= 0 {
-      if elabClosedFnTy(t) { elabDeliverAt(n.letInit, t) }
+      elabDeliverAt(n.letInit, t)
     } else if !elabStoredRead(n.letInit) {
       const args = elabBindingCallArgs(g)
       if args.length > 0 { elabDeliverParams(n.letInit, args, -1, []) }
@@ -5536,10 +5538,10 @@ function elabAnnotatedDeliveryRows(g: i32) {
   } else if n is FuncDecl {
     const s = nodeTyIxOf(g)
     const f = if s >= 0 && s < T.tys.length { tyAt(s) } else { tyAt(0) }
-    if f is TyFunc && elabClosedFnTy(f.fnRet) {
+    if f is TyFunc && (landsByValue(f.fnRet) || elabClosedFnTy(f.fnRet)) {
       const rets: i32[] = []
       a20RetWalk(n.fnBody, true, rets)
-      for r in rets { elabDeliverAt(r, f.fnRet) }
+      for r in rets { elabDeliverAt(r, writeLandTy(f.fnRet, nodeTyIxOf(r))) }
     }
   }
   return 0
@@ -5554,9 +5556,10 @@ function elabStoredRead(v: i32): boolean {
   return pn is Index || pn is Member
 }
 
-// `elabArgValueRows` for value `v` delivered at closed type `t`, through the values a call of a
-// function with no type parameters returns.
+// `elabArgValueRows` for value `v` delivered at type `t`, nothing unless `t` is closed, through the
+// values a call of a function with no type parameters returns.
 function elabDeliverAt(v: i32, t: i32) {
+  if !elabClosedFnTy(t) { return }
   const f = tyAt(t)
   if f is TyFunc { elabDeliverParams(v, f.fnParamTypes, f.fnRet, []) }
 }
@@ -5739,7 +5742,7 @@ function elabFactsFrom(k0: i32): i32 {
 // The conversion reach (`elabArgConvReach`) of each call outside every instance: at the top level
 // or in a declaration with no instance, read at its checked types.
 function elabRootConvReach() {
-  let x = 0
+  let x = liveNodeNext(0)
   while x < P.nodes.length {
     const c = nodeAt(x)
     const d = if c is Call || c is LetDecl { elabEnclosingFn(x) } else { -2 }
@@ -5750,7 +5753,7 @@ function elabRootConvReach() {
     if root && li >= 0 {
       elabWrittenConvReach(parenPeelIx(li), nodeTyIxOf(x), -1, 0)
     }
-    x = x + 1
+    x = liveNodeNext(x + 1)
   }
   return 0
 }
@@ -10363,8 +10366,6 @@ export function elabRun() {
   elabHoleContMemo = Map()
   elabRepRowCalls = Map()
   instCallReachReset()
-  elabLitArg = Map()
-  elabArgInner = Map()
   elabSpreadInner = Map()
   litKeptMemo = Map()
   elabAliasOf = Map()
@@ -14117,7 +14118,7 @@ function elabSlotFacts() {
   eplLate = false
   const inst: i32[] = []
   const instFn: i32[] = []
-  let ix = 0
+  let ix = liveNodeNext(0)
   while ix < P.nodes.length {
     const n = nodeAt(ix)
     // A root call handing a storage its callee is keyed by is that instance, planned here rather
@@ -14194,7 +14195,7 @@ function elabSlotFacts() {
         }
       }
     }
-    ix = ix + 1
+    ix = liveNodeNext(ix + 1)
   }
   eplDemand = false
   if ekDecl.length > n0 { elabSettle(0) }
@@ -15023,7 +15024,7 @@ function elabSoleInstFnTy(ax: i32): i32 {
 
 // The closed function type call `ix`'s value is delivered at, else -1.
 function elabClosedFnCtx(ix: i32): i32 {
-  const t = nodeCtxTyIxOf(ix)
+  const t = writeLandTy(nodeCtxTyIxOf(ix), nodeTyIxOf(ix))
   if t < 0 || t >= T.tys.length || !(tyAt(t) is TyFunc) || !elabTyClosed(t) {
     return -1
   }
@@ -16496,9 +16497,8 @@ let elabWrittenSteps: {[i32]: string[]} = Map()
 function elabWrittenSlotsNote() {
   elabWrittenHolder = Map()
   elabWrittenSteps = Map()
-  const len = cwIxCoveredLen()
-  let x = 0
-  while x < len {
+  let x = liveNodeNext(0)
+  while x < cwIxUpKind.length && x < P.nodes.length {
     if nodeAt(x) is FuncDecl && cwIxUpKind[x] != CW_UP_NONE {
       const steps: string[] = []
       const h = elabWrittenSlotWalk(x, steps)
@@ -16507,7 +16507,7 @@ function elabWrittenSlotsNote() {
         elabWrittenSteps[x] = steps
       }
     }
-    x = x + 1
+    x = liveNodeNext(x + 1)
   }
   return 0
 }
@@ -17574,8 +17574,10 @@ function elabRepReadTy(ix: i32, gen: i32, k: i32): i32 {
   if x < 0 || x >= P.nodes.length { return -1 }
   const xn = nodeAt(x)
   if elabObjOf(x) >= 0 {
-    const ob = elabObjSlotAt(x, k, false)
-    if ob < 0 || !elabRepHolds(gen, elabObjSlotTpl, ob) { return -1 }
+    const ob0 = elabObjSlotAt(x, k, false)
+    if ob0 < 0 || !elabRepHolds(gen, elabObjSlotTpl, ob0) { return -1 }
+    // A map's index read is its value or null where the template reads it so (D19868).
+    const ob = if xn is Index { mapIndexReadTy(elabTplTyOf(elabObjOf(x)), gen, ob0) } else { ob0 }
     // A union of slots is met with a closed template read: a test the binding cannot narrow (a
     // layout `is` an `A` of `A | B` may pass) still bounds the slot.
     const obt = tyAt(ob)
@@ -17591,9 +17593,8 @@ function elabRepReadTy(ix: i32, gen: i32, k: i32): i32 {
     }
     return if ms.length == 0 { -1 } else { tyOfMembers(ms) }
   }
-  const d = if xn is Param || xn is LetDecl { x } else if xn is Ident { identDeclOf(x) } else { -1 }
-  if d < 0 || d >= P.nodes.length { return -1 }
-  if !(nodeAt(d) is Param || nodeAt(d) is LetDecl) { return -1 }
+  const d = elabRepParamOf(x)
+  if d < 0 { return -1 }
   const b = elabRepBindAt(d, k, gen)
   if b < 0 || elabRepHolds(gen, elabTplTyOf(d), b) { return b }
   // A narrowing that excludes the bound member: the read is dead at this instance.
@@ -17886,7 +17887,7 @@ export function elabInstUnionArmTys(): i32[] {
   // for: a same-shape union collapses to its struct and mints none.
   const walked: {[i32]: boolean} = Map()
   const walkedWide: {[i32]: boolean} = Map()
-  let n = 0
+  let n = liveNodeNext(0)
   while n < P.nodes.length {
     // A written annotation names the box it stores at; an inferred type only where two records join.
     const wide = nodeAt(n) is TypeRef
@@ -17897,7 +17898,7 @@ export function elabInstUnionArmTys(): i32[] {
       seen,
       if wide { walkedWide } else { walked },
     )
-    n = n + 1
+    n = liveNodeNext(n + 1)
   }
   for t in elabInstSigTys() { elabUnionArmsInto(t, out, seen) }
   return out
@@ -18498,23 +18499,14 @@ function litListTyClosed(t: i32): boolean {
   return litListTyClosed(tyElemOf(a))
 }
 
-// The closed type such a literal has in `fnIx`'s instance: its own there, else the element of the
-// list literal holding it (`elabArgInner`, noted as the holder resolves); -1 where neither closes.
+// The closed type such a literal has in `fnIx`'s instance; -1 where it does not close.
 function litOpenListTyAt(ix: i32, fnIx: i32): i32 {
   const ie = elabNodeTyAt(ix, fnIx)
-  if (
-    ie >= 0
+  const closed = ie >= 0
     && !tyHasTyVar(ie)
     && !tyHasInferHole(ie)
     && litListTyClosed(ie)
-  ) {
-    return ie
-  }
-  const o = elabArgInner[ix] ?? -1
-  if o < 0 || !litTyUnfixed(o) { return -1 }
-  const ot = litOpenListTyAt(o, fnIx)
-  const oa = if ot >= 0 { tyAt(ot) } else { null }
-  return if oa is TyArray { tyElemOf(oa) } else { -1 }
+  return if closed { ie } else { -1 }
 }
 
 // The type literal `ix` (or its copy source) is built at in emitted function `fnIx`'s instance:
@@ -18531,7 +18523,6 @@ export function litRepTyAt(ix: i32, fnIx: i32): i32 {
   // A list no item of which fixes its type takes it from where it is delivered, so an
   // instance's own reading of it is where it is built, ahead of any shared stamp (D16510).
   if k >= 0 && litTyUnfixed(ix) {
-    elabArgInnerNote(ix)
     const ie = litOpenListTyAt(ix, fnIx)
     if ie >= 0 { return ie }
   }
@@ -18547,7 +18538,7 @@ export function litRepTyAt(ix: i32, fnIx: i32): i32 {
     elabSharedStampGuard(ix, fnIx, k, st)
     return st
   }
-  const pa = elabArgTyAt(ix, k)
+  const pa = if k >= 0 { elabDeliveredHook(ix, k) } else { -1 }
   if pa >= 0 { return pa }
   const sp = elabSpreadInner[ix] ?? -1
   const ht = if sp >= 0 { litRepTyAt(sp >> 1, fnIx) } else { -1 }
@@ -18736,34 +18727,6 @@ function litKeptStamp(x: i32): i32 {
   const r = litKeptRepOf(x, 8)
   if r < 0 { return 0 }
   return repStampNode(x, r)
-}
-
-// The type instance `k` delivers literal argument `ix` (or the node it copies) into: the parameter
-// its call's instance closes, or for a list nested in one, that list's element; -1 where none.
-function elabArgTyAt(ix: i32, k: i32): i32 {
-  if ix < 0 || k < 0 { return -1 }
-  let n = ix
-  if !elabLitArg.has(n) && !elabArgInner.has(n) { n = nodeSrcOf(ix) }
-  const ca = elabLitArg[n] ?? []
-  if ca.length >= 2 { return elabCallParamTyFrom(ca[0], ca[1], k) }
-  const up = elabArgInner[n] ?? -1
-  const pt = if up >= 0 { elabArgTyAt(up, k) } else { -1 }
-  if pt < 0 || pt >= T.tys.length { return -1 }
-  const p = tyAt(pt)
-  return if p is TyArray { tyElemOf(p) } else { -1 }
-}
-
-// Links each list literal nested in list literal `a`'s elements to the list holding it.
-function elabArgInnerNote(a: i32) {
-  const n = nodeAt(a)
-  if !(n is ArrayLit) { return 0 }
-  for e in n.arrElems {
-    if e >= 0 && e < P.nodes.length && nodeAt(e) is ArrayLit {
-      elabArgInner[e] = a
-      elabArgInnerNote(e)
-    }
-  }
-  return 0
 }
 
 // Links each list literal that list literal `a` holds to `a`, where `a` holds a spread or is
@@ -19056,10 +19019,6 @@ let elabValueInstKeys: {[i32]: i32[]} = Map()
 let elabValueInstVia: {[i32]: i32[]} = Map()
 // Each instance at a set's rep (`elabSetRepRow`): key → the calls whose rows it reps.
 let elabRepRowCalls: {[i32]: i32[]} = Map()
-// Each list or record literal argument of a call an instance reaches: literal → [call, position].
-let elabLitArg: {[i32]: i32[]} = Map()
-// Each list literal nested in such an argument's elements → the list literal holding it.
-let elabArgInner: {[i32]: i32} = Map()
 // Each list literal a spread-bearing list literal holds → that holder times two, plus one for a
 // spread operand.
 let elabSpreadInner: {[i32]: i32} = Map()
@@ -19742,17 +19701,6 @@ export function elabReachNote(from: i32, k: i32, ix: i32) {
     elabValueInstReach(from, ix, k)
     elabReachRecord(from, k, ix)
     for h in elabHandedCalls[k] ?? [] { elabHandedAt(h, from, ix) }
-    const cn = nodeAt(ix)
-    if cn is Call {
-      let p = 0
-      for a in cn.callArgs {
-        if argIsLitAggregate(a) {
-          elabLitArg[a] = [ix, p]
-          elabArgInnerNote(a)
-        }
-        p = p + 1
-      }
-    }
   }
   return 0
 }
@@ -21204,16 +21152,16 @@ function eplTakesFnOnce(): boolean {
 // Whether the checked program holds a lambda, or reads a named function anywhere but as a callee.
 function eplTakesFnValue(): boolean {
   const callees: {[i32]: boolean} = Map()
-  let x = 0
+  let x = liveNodeNext(0)
   while x < cwIxCoveredLen() && x < P.nodes.length {
     const n = nodeAt(x)
     if n is Call { callees.set(parenPeelIx(n.callFn), true) }
-    x = x + 1
+    x = liveNodeNext(x + 1)
   }
-  x = 0
+  x = liveNodeNext(0)
   while x < cwIxCoveredLen() && x < P.nodes.length {
     if eplNodeTakesFn(x, callees) { return true }
-    x = x + 1
+    x = liveNodeNext(x + 1)
   }
   return false
 }
@@ -21553,7 +21501,7 @@ function eplLitHolderKey(lit: i32, name: string): string {
 
 // Files each `decl|field` a whole assignment `b.field = v` re-points.
 function eplRepointsFile() {
-  let u = 0
+  let u = liveNodeNext(0)
   while u < cwIxCoveredLen() && u < P.nodes.length {
     const up = cwIxUp[u]
     if cwIxUpKind[u] == CW_UP_ASG_RHS && up >= 0 && up < P.nodes.length {
@@ -21568,7 +21516,7 @@ function eplRepointsFile() {
         )
       }
     }
-    u = u + 1
+    u = liveNodeNext(u + 1)
   }
   return 0
 }
@@ -21729,12 +21677,12 @@ function eplStepOfRecv(recv: i32): string {
 
 function eplDeclsFile() {
   elabWorkLive().declAt = []
-  let x = 0
+  let x = liveNodeNext(0)
   while x < cwIxCoveredLen() && x < P.nodes.length {
     elabWorkLive().declAt.push(
       if nodeAt(x) is Ident { identDeclOf(x) } else { -1 },
     )
-    x = x + 1
+    x = liveNodeNext(x + 1)
   }
   return 0
 }
@@ -21846,7 +21794,7 @@ function eplCallPlace(n: Call, x: i32, cf: i32): i32 {
 function eplEdges() {
   cwIxBuild()
   eplRepointsFile()
-  let u = 0
+  let u = liveNodeNext(0)
   while u < cwIxCoveredLen() && u < P.nodes.length {
     // A node nothing consumes, or a value whose closed type holds no function, draws no edge.
     if cwIxUpKind[u] != CW_UP_NONE && !eplValueInert(u) {
@@ -21867,7 +21815,7 @@ function eplEdges() {
       }
     }
     eplTyParamShare(u)
-    u = u + 1
+    u = liveNodeNext(u + 1)
   }
   eplLive().k = -1
   return 0
@@ -21921,7 +21869,7 @@ function eplLoopExitsIn(ix: i32, label: string, depth: i32, out: i32[]) {
 // A value a loop or labelled block hands out by `break v` flows to where the loop's own value goes.
 // Read from the checked tree, before any rewrite lowers the loop.
 function eplLoopExits() {
-  let x = 0
+  let x = liveNodeNext(0)
   while x < cwIxCoveredLen() && x < P.nodes.length {
     const label = eplLoopLabel(x)
     if label != null && cwIxUpKind[x] != CW_UP_NONE {
@@ -21942,7 +21890,7 @@ function eplLoopExits() {
         }
       }
     }
-    x = x + 1
+    x = liveNodeNext(x + 1)
   }
   eplLive().k = -1
   return 0
@@ -23616,12 +23564,12 @@ export function fnSetTyKeep(ct: i32, t: i32): i32 {
 // at the uncalled default where nothing calls them. Every holder read by its type follows it.
 export function elabHeldFnLitStamps() {
   const nested: {[i32]: boolean} = Map()
-  let g = 0
+  let g = liveNodeNext(0)
   while g < P.nodes.length {
     for c in elabLitKids(g, []) { nested[c] = true }
-    g = g + 1
+    g = liveNodeNext(g + 1)
   }
-  g = 0
+  g = liveNodeNext(0)
   while g < P.nodes.length {
     const n = nodeAt(g)
     const k = if n is ObjLit { elabLitFieldsOpenFns(adoptedTyAt(g, -1)) } else if n is ArrayLit || n is IfStmt || n is MatchExpr { tyOpenFnLists(adoptedTyAt(g, -1), []) } else { 0 }
@@ -23641,7 +23589,7 @@ export function elabHeldFnLitStamps() {
       const ut = if rd >= 0 { rd } else if elabTreeFnsInstanced(adoptedTyAt(g, -1), []) { -1 } else { elabUncalledFnsClosed(adoptedTyAt(g, -1), []) }
       if ut >= 0 { elabStampLitTree(g, ut) }
     }
-    g = g + 1
+    g = liveNodeNext(g + 1)
   }
   return 0
 }

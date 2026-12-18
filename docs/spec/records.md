@@ -773,13 +773,9 @@ print(xs.length) // prints 1
 > contributes nothing. That a narrowed read fixes the type is one-way: reversing it changes what a
 > later `is` prints.
 
-> Status: demands are applied in check order, not yet solved together: the first pins the
-> collection, so a later test of another type answers `false` and its arm demands nothing, and a
-> write outside an arm after an arm's demand is refused (D19235). A look-in read of a narrowed
-> unwritten `Set` builds an invalid module, and of a `Map` is refused at emit, where the list's
-> builds as a fresh empty list of the tested type, and a user function called as `x.f()` on a
-> narrowed unwritten collection is taken as a look-in, so it makes no demand where `f(x)` does
-> (D19236).
+> Status: a write outside an arm after an arm's demand of another type is refused (D19888). A user
+> function called as `x.f()` on a narrowed unwritten collection is taken as a look-in, so it makes
+> no demand where `f(x)` does, and a later test's arm that only calls it is not refused (D19888).
 
 A read of an element nothing has written puts no constraint on a join that types a list:
 `xs[0] = if c { ys[0] } else { x }`, with `ys` an unwritten list, types `xs` as `xs[0] = x` does.
@@ -1001,8 +997,8 @@ print(s.length) // prints 1
 const m = Map<u8, i32>() // refused: `u8` is a storage type, not a value type
 ```
 
-> Status: `string`, `i32`, `i64` and `f64` keys are built. Any other key type is refused with
-> "A boolean-keyed Map isn't supported yet" or the same sentence for its type (ROADMAP A15,
+> Status: `string`, `boolean`, `i32`, `i64` and `f64` keys are built. Any other key type is
+> refused with "An f32-keyed Map isn't supported yet" or the same sentence for its type (ROADMAP A15,
 > item 2). A key that is a type parameter is decided at each call ([functions.md
 > §T9.1](functions.md#t9-1)).
 

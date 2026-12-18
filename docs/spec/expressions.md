@@ -904,8 +904,8 @@ const x: i32 = 2147483647 + 1 // refused: constant 2147483648 overflows i32
 
 Integer division by a constant zero is refused. A float division by zero gives IEEE's
 Infinity or NaN.
-A radix literal (`0x…`, `0b…`, `0o…`) is a bit pattern at its use's width under every
-operator ([types.md §T2.3](types.md#t2-3)).
+A radix literal (`0x…`, `0b…`, `0o…`) is read as [types.md §T2.3](types.md#t2-3) says, as a
+pattern at its use's width or as the value its digits spell, under every operator.
 A constant shift count is still bounded ([E6.2](#e6-2)).
 
 > Why: A read of a literal `const` is the literal written there, so a tree of literals folds the

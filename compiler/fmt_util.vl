@@ -49,6 +49,13 @@ import {
   WhileStmt,
   nodeAt,
   nodeToks,
+  synAt,
+  tokCol,
+  tokKind,
+  tokLine,
+  tokStart,
+  tokStreamLen,
+  tokText,
 } from "./ast"
 
 // Two-space indent strings, memoized per depth. `emitLine` asks for one per emitted
@@ -392,10 +399,10 @@ export function isBlockNode(ix: i32) {
 // sound for a single-source pass only; a node asks `nodeStartTok` instead (D1652).
 export function tokIndexAt(pos: i32) {
   let lo = 0
-  let hi = P.toks.length - 1
+  let hi = tokStreamLen() - 1
   while lo <= hi {
     const mid = lo + (hi - lo) / 2
-    const s = P.toks[mid].start
+    const s = tokStart(mid)
     if s == pos { return mid }
     if s < pos { lo = mid + 1 } else { hi = mid - 1 }
   }
@@ -413,9 +420,9 @@ export function nodeStartTok(ix: i32) {
   // A node with a position but no anchor names no module, so the unsound search is all
   // there is to ask — which is what this answered for every node.
   if t < 0 { return tokIndexAt(sp) }
-  let prev = P.toks[t].start
+  let prev = tokStart(t)
   while t >= 0 {
-    const s = P.toks[t].start
+    const s = tokStart(t)
     if s == sp { return t }
     if s < sp || s > prev { return -1 }
     prev = s
@@ -428,7 +435,7 @@ export function nodeStartTok(ix: i32) {
 export function nodeLastTok(ix: i32) {
   if ix < 0 || ix >= nodeToks.length { return -1 }
   const tk = nodeToks[ix]
-  if tk < 0 || tk >= P.toks.length { return -1 }
+  if tk < 0 || tk >= tokStreamLen() { return -1 }
   return tk
 }
 
@@ -441,9 +448,9 @@ export function nodeSpanEndTok(ix: i32) {
   if first < 0 { return -1 }
   const last = nodeLastTok(ix)
   if last <= first { return first }
-  const line = P.toks[first].line
+  const line = tokLine(first)
   let t = first
-  while t < last && P.toks[t + 1].line == line { t = t + 1 }
+  while t < last && tokLine(t + 1) == line { t = t + 1 }
   return t
 }
 
@@ -451,12 +458,12 @@ export function nodeSpanEndTok(ix: i32) {
 // carries, which only a template literal has. `-1` for an out-of-range token, so a miss
 // cannot be read as line 1. Paired with `tokEndCol`, this is a lexeme's honest end.
 export function tokEndLine(tk: i32) {
-  if tk < 0 || tk >= P.toks.length { return -1 }
-  const t = P.toks[tk]
-  let ln = t.line
+  if tk < 0 || tk >= tokStreamLen() { return -1 }
+  const t = tk
+  let ln = tokLine(t)
   let i = 0
-  while i < t.text.length {
-    if t.text[i] == '\n' { ln = ln + 1 }
+  while i < tokText(t).length {
+    if tokText(t)[i] == '\n' { ln = ln + 1 }
     i = i + 1
   }
   return ln
@@ -466,16 +473,16 @@ export function tokEndLine(tk: i32) {
 // the lexeme's length for a one-line token, else the length of the run after its last break,
 // a column counted from the start of that later line. `-1` for an out-of-range token.
 export function tokEndCol(tk: i32) {
-  if tk < 0 || tk >= P.toks.length { return -1 }
-  const t = P.toks[tk]
+  if tk < 0 || tk >= tokStreamLen() { return -1 }
+  const t = tk
   let last = -1
   let i = 0
-  while i < t.text.length {
-    if t.text[i] == '\n' { last = i }
+  while i < tokText(t).length {
+    if tokText(t)[i] == '\n' { last = i }
     i = i + 1
   }
-  if last < 0 { return t.col + t.text.length }
-  return t.text.length - last - 1
+  if last < 0 { return tokCol(t) + tokText(t).length }
+  return tokText(t).length - last - 1
 }
 
 // The 0-based exclusive end column of token `tk` on its FIRST line: its start column plus the
@@ -483,13 +490,15 @@ export function tokEndCol(tk: i32) {
 // line, where an unclamped end would name a column on a line the span never covers.
 // `-1` for an out-of-range token.
 export function tokFirstLineEndCol(tk: i32) {
-  if tk < 0 || tk >= P.toks.length { return -1 }
-  const t = P.toks[tk]
+  if tk < 0 || tk >= tokStreamLen() { return -1 }
+  const t = tk
   let i = 0
-  while i < t.text.length && t.text[i] != '\n' && t.text[i] != '\r' {
+  while i < tokText(t).length
+    && tokText(t)[i] != '\n'
+    && tokText(t)[i] != '\r' {
     i = i + 1
   }
-  return t.col + i
+  return tokCol(t) + i
 }
 
 // `export`-modifier recovery: the parser drops `export`, so look at the token
@@ -498,7 +507,7 @@ export function exportPrefix(ix: i32) {
   const p = nodePos(ix)
   if p < 0 { return "" }
   const i = tokIndexAt(p)
-  if i > 0 && P.toks[i - 1].kind == "EXPORT" { return "export " }
+  if i > 0 && tokKind(i - 1) == "EXPORT" { return "export " }
   return ""
 }
 
@@ -587,8 +596,12 @@ export function calleePrimary(ix: i32, rendered: string) {
     Unary => {
       if n.unOp != "p!" { return "(" + rendered + ")" }
     }
+    // `a op= b`, `++a` and `a++` in their written shape are not postfix forms.
+    ErrExpr => {
+      if synAt(ix) != null { return "(" + rendered + ")" }
+    }
     // every other callee is a postfix-safe primary
-    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Call | Member | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
+    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Call | Member | OptMember | Paren | LetDecl | Param | TypeRef | FuncDecl | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
   }
   return rendered
 }

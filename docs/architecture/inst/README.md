@@ -1178,10 +1178,9 @@ template's type is not every instance's (legacy below), beside its co-producer
   literals) is read at the arm of its delivered type that fits it ahead of its template type,
   because the check closes the template at one call's pin (`compiler/emit_elab.vl:elabTplTyAtIn`).
   Removed when such a literal, and a list or record holding only such literals, takes a per-call
-  copy as an allocation does.
-  `compiler/emit_elab.vl:elabArgTyAt` (through `elabLitArg` and `elabArgInner`) and
-  `litOpenListTyAt`'s holder step answer the same fact for a list nested in a literal argument;
-  both are deleted when the delivered read covers every literal argument.
+  copy as an allocation does. A literal argument's own instance type is that delivered read
+  (`compiler/inst_delivered.vl:instDeliveredAt`), at the parameter it binds: for a method call,
+  the one after `self`.
 - A literal's stamp and the row the record solve notes a call built at (`callBuiltRowOf`) are
   read under the instance's key (`compiler/inst_built_row.vl`: `instStampAt`,
   `instKeyBuiltRowOf`). The record solve reads each hop's allocations through that call's row
@@ -1190,7 +1189,7 @@ template's type is not every instance's (legacy below), beside its co-producer
   the key's chain that substitution leaves in place reads as none, never at its default
   (`elabSubstClosed`, `instTyHoldsAlloc`): no key on the chain can bind it. An unbound
   allocation of the key's own chain is the frame's default (the gap above), and one a binding
-  brings in is that binding's answer. Four deviations remain:
+  brings in is that binding's answer. Three deviations remain:
   - A hole pin row is still a co-writer of a call's key, completed from the call's row or its
     frame's key before the drain reads it (`instHoleRowComplete`, sources 1 and 2, beside the
     mint's source 3 in `instKeyAllocs`); a row pinned at the root takes
@@ -1206,9 +1205,6 @@ template's type is not every instance's (legacy below), beside its co-producer
   - A stamp holding a type variable is read as the template's (`instStampAt`), because
     substituting one lost a `null` to nullable conversion. Removed when stamp substitution handles
     a generic stamp.
-  - `fn_ret_shadow.vl:frsCallsBuiltRow` co-produces an instance's built row: for a call with no
-    noted row it falls back to its own hops and the call's stamp, where `elabRetOf` takes the
-    instance's result. Removed when it reads `instKeyBuiltRowOf`.
 - A re-check at a key whose binding lacks a group entry binds it at the re-check's own copy of
   the call the entry names (`instKeyEntryTy`), a second source for the entry that the group
   replay then pins. Removed when every re-check key binds every group entry.

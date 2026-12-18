@@ -140,12 +140,12 @@ const SOFT_ADDED: readonly string[] = ["from", "record"];
 const SOFT: readonly string[] = (() => {
   const parser = read(PARSER);
   const found = set(
-    [...parser.matchAll(/\.text == "([a-z][a-z0-9_]*)"/g)].map((m) => m[1]),
+    [...parser.matchAll(/(?:\.text|tokText\([^()]*\)) == "([a-z][a-z0-9_]*)"/g)].map((m) => m[1]),
   );
   assert(
     found.length >= 4,
     `${PARSER}: derived only ${found.length} contextual keywords — this guard's ` +
-      `extraction is stale, not the parser (it reads \`.text == "word"\`)`,
+      `extraction is stale, not the parser (it reads \`.text == "word"\` or \`tokText(i) == "word"\`)`,
   );
   for (const x of SOFT_EXCLUDED) {
     assert(

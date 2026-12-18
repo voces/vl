@@ -1,8 +1,8 @@
-// `$VL_TOUCH_SET=1`, each top-level function's touch set (`compiler/check_touch_set.vl`): armed, a
-// compile prints one `[touch] <path>: <fn>\t<globals>[\tlambda][\tunknown]` row per function, the
-// module globals it or anything it calls reads or writes; unarmed, it prints none. The init-order
-// work (init-order-design-2026-11.md §2.1) reads these rows.
-
+// `$VL_TOUCH_SET=1`, each top-level function's touch set (the effect summary's touch columns): armed,
+// a compile prints one `[touch] <path>: <fn>\tread <names>\twrite <names>[\tunknown]` row per
+// function, the bindings it, its callees, the lambdas and nested functions it creates and the
+// functions it names as values read and write; unarmed, it prints none. The `init-order` proposal
+// (docs/architecture/proposals/init-order.md) owns the set.
 import { fail, it } from "std:test"
 import { decodeUtf8Lossy } from "std:utf8"
 import { join, split, startsWith } from "std:str"
@@ -43,16 +43,33 @@ function rows(file: string, armed: boolean): string[] {
 type Case = { src: string, want: string[] }
 
 it(
-  "touch set: armed rows give each function's touched globals; unarmed none",
+  "touch set: armed rows give each function's read and written bindings; unarmed none",
   () => {
     const cases: Case[] = [
       {
         src: "let a = 1\nlet b = 2\nfunction f() { g() }\nfunction g() { h() }\nfunction h() { a = b }\nfunction r(n: i32): i32 { return if n > 0 { r(n - 1) + a } else { b } }\nf()\nprint(r(2))\n",
-        want: ["f\ta,b", "g\ta,b", "h\ta,b", "r\ta,b"],
+        want: [
+          "f\tread b\twrite a",
+          "g\tread b\twrite a",
+          "h\tread b\twrite a",
+          "r\tread a,b\twrite ",
+        ],
       },
       {
         src: "type V = { x: i32 }\nfunction \"+\"(self: V, other: V): i32 { return self.x + other.x + k }\nfunction run(h: () => i32) { return h() }\nfunction mk() { return () => k }\nconst p: V = { x: 1 }\nconst k = p.x + 1\nprint(p + p)\nprint(run(mk()))\n",
-        want: ["+@V\tk", "run\t\tunknown", "mk\t\tlambda"],
+        want: [
+          "+@V\tread k\twrite ", "run\tread \twrite \tunknown",
+          "mk\tread k\twrite ",
+        ],
+      },
+      {
+        src: "let xs: i32[] = []\nlet n = 0\nfunction add() { xs.push(n) }\nfunction pick(): () => void { return add }\nfunction loop() { const _h = () => loop(); n = 1 }\nfunction outer(): i32 {\n  function inner(): i32 { return later + 1 }\n  const later = 4\n  return inner()\n}\nloop()\npick()()\nprint(outer() + xs.length)\n",
+        want: [
+          "add\tread n,xs\twrite xs",
+          "pick\tread n,xs\twrite xs",
+          "loop\tread \twrite n",
+          "outer\tread later\twrite ",
+        ],
       },
     ]
     const dir = scratchDir("touch-set")

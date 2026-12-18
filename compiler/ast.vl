@@ -17,6 +17,7 @@ import { strListAppend, strListHas } from "./listutil"
 // The parser's token is the lexer's `Tok`. Its stream position is its index, not a field, so
 // one lexed token object can sit in every stream that replays its module; a test stream may
 // pass zero positions, because diagnostics reach them only through `nodeToks`.
+import { TokKind } from "./lexer"
 export { Tok } from "./lexer"
 
 // One struct per node kind. An `i32` field holding a child is an arena index (`-1` for
@@ -257,6 +258,18 @@ export type IsExpr = {
 export type AsMode = "prop" | "null" | "trap" | "wrap"
 export type AsExpr = { asObj: i32, asTy: string, asMode: AsMode, pos: i32 } // x as T
 
+// A construct in its written shape. `Parsed` holds it in `synRecs`, beside the arena; its slot
+// holds a placeholder until `lowerSyntax` writes the lowered record there (`lower.md`).
+export type CompoundAssign = {
+  caOp: string,
+  caTarget: i32,
+  caValue: i32,
+  pos: i32,
+} // a op= b
+export type PreIncr = { preOp: string, preTarget: i32, pos: i32 } // ++a, --a
+export type PostIncr = { postOp: string, postTarget: i32, pos: i32 } // a++, a--
+export type Syn = CompoundAssign | PreIncr | PostIncr
+
 // The unified node type. Declared after its members, since a union alias cannot
 // forward-reference. Discriminated with `is`.
 export type Node = NumLit |
@@ -318,6 +331,16 @@ export type Parser = {
 // The single parser instance. The harness fills `P.toks`, runs the parser, and
 // reads `P.nodes` / `P.diags` back out.
 export let P: Parser = { toks: [], nodes: [], diags: [], pos: 0 }
+
+// Token reads by stream index. The stream is `P.toks`; callers name a token by its index, so the
+// storage behind these is one place.
+export function tokStreamLen(): i32 { return P.toks.length }
+export function tokKind(i: i32): TokKind { return P.toks[i].kind }
+export function tokText(i: i32): string { return P.toks[i].text }
+export function tokStart(i: i32): i32 { return P.toks[i].start }
+export function tokLine(i: i32): i32 { return P.toks[i].line }
+export function tokCol(i: i32): i32 { return P.toks[i].col }
+export function setTokText(i: i32, text: string) { P.toks[i].text = text }
 
 // The arena node at `ix`; one body holds the bounds check that an inline `P.nodes[ix]`
 // repeats at every read site.
@@ -581,6 +604,96 @@ export function arenaSetNode(ix: i32, n: Node) {
 // field per variant, so no node struct changes. Consumers must bounds-check: a harness
 // that resets `P.nodes` and not this leaves it misaligned, and out of range is "no span".
 export let nodeToks: i32[] = []
+
+// `Parsed`'s faithful records and the slot each one's placeholder sits in (`lower.md`).
+export let synRecs: Syn[] = []
+export let synSlots: i32[] = []
+
+// The `errWhat` of a placeholder: a slot `lowerSyntax` fills, never a recovery leaf.
+const SYN_SLOT = "syn"
+
+// Per-compile reset, called wherever `P.nodes = []` is.
+export function synReset() {
+  synRecs = []
+  synSlots = []
+  return 0
+}
+
+// Push `s` in its written shape: `synReserveOf(s)` placeholder slots for its lowering's children,
+// then its own placeholder, whose `errAt` is its index in `synRecs`; returns that slot.
+export function synPush(s: Syn, pos: i32): i32 {
+  synReserve(synReserveOf(s), pos)
+  const ix = addNode({ errWhat: SYN_SLOT, errAt: synRecs.length, pos: pos })
+  synRecs.push(s)
+  synSlots.push(ix)
+  return ix
+}
+
+// How many slots before its own `s`'s lowering fills: the children today's desugaring creates.
+export function synReserveOf(s: Syn): i32 {
+  match s {
+    CompoundAssign => {
+      return 1
+    }
+    PreIncr => {
+      return 2
+    }
+    PostIncr => {
+      return 3
+    }
+  }
+}
+
+// Whether `ix` still holds a placeholder.
+export function synIsSlot(ix: i32): boolean {
+  const n = P.nodes[ix]
+  if n is ErrExpr { return n.errWhat == SYN_SLOT }
+  return false
+}
+
+// Push `k` placeholder slots that a lowering fills.
+function synReserve(k: i32, pos: i32) {
+  let r = 0
+  while r < k {
+    addNode({ errWhat: SYN_SLOT, errAt: -1, pos: pos })
+    r = r + 1
+  }
+  return 0
+}
+
+// The faithful record whose placeholder is at `ix`, or null. Only `Parsed`'s readers find one:
+// `lowerSyntax` replaces every placeholder before the parse entry returns.
+export function synAt(ix: i32): Syn | null {
+  const n = P.nodes[ix]
+  if n is ErrExpr { return synOf(n) }
+  return null
+}
+
+function synOf(n: ErrExpr): Syn | null {
+  if n.errWhat != SYN_SLOT || n.errAt < 0 { return null }
+  return synRecs[n.errAt]
+}
+
+// The written children of a placeholder; none for a reserved slot or a recovery leaf.
+function synKids(n: ErrExpr): i32[] {
+  const out: i32[] = []
+  const s = synOf(n)
+  if s is CompoundAssign {
+    out.push(s.caTarget)
+    out.push(s.caValue)
+  } else if s is PreIncr {
+    out.push(s.preTarget)
+  } else if s is PostIncr {
+    out.push(s.postTarget)
+  }
+  return out
+}
+
+// Write a lowered record into a placeholder slot during the parse entry, before any reader.
+export function synFill(ix: i32, n: Node) {
+  P.nodes[ix] = n
+  return 0
+}
 
 // `declNameTok[i]` is the token index of the declaring identifier for `P.nodes[i]` when
 // that node is a declaration. `nodeToks[i]` anchors a node at its last token, the wrong
@@ -2131,6 +2244,11 @@ export function mkUnary(op: string, arg: i32, pos: i32) {
 }
 
 export function mkBinary(op: string, left: i32, right: i32, pos: i32) {
+  return addNode(binRecord(op, left, right, pos))
+}
+
+// The record `mkBinary` pushes; `lowerSyntax` writes it into a reserved slot.
+export function binRecord(op: string, left: i32, right: i32, pos: i32): Node {
   const ident = op == "===" || op == "!=="
   const n: Node = {
     binOp: if ident { op.slice(0, 2) } else { op },
@@ -2142,7 +2260,27 @@ export function mkBinary(op: string, left: i32, right: i32, pos: i32) {
     binRegion: 0,
     binIdent: if ident { 1 } else { 0 },
   }
-  return addNode(n)
+  return n
+}
+
+// An assignment `target = inner` that reprints as `compound` (`+`, `++`, ...) when not "".
+export function assignRecord(
+  target: i32,
+  inner: i32,
+  compound: string,
+  pos: i32,
+): Node {
+  const n: Node = {
+    binOp: "=",
+    binLeft: target,
+    binRight: inner,
+    pos: pos,
+    binCompound: compound,
+    binTpl: 0,
+    binRegion: 0,
+    binIdent: 0,
+  }
+  return n
 }
 
 // The identifier a template hole's desugared call names. It is deliberately unspellable —
@@ -2554,17 +2692,7 @@ export function mkCompoundAssign(
   pos: i32,
 ) {
   const inner = mkBinary(op, target, value, pos)
-  const n: Node = {
-    binOp: "=",
-    binLeft: target,
-    binRight: inner,
-    pos: pos,
-    binCompound: op,
-    binTpl: 0,
-    binRegion: 0,
-    binIdent: 0,
-  }
-  return addNode(n)
+  return addNode(assignRecord(target, inner, op, pos))
 }
 
 // Whether `ix` is a link of a `?.` chain as written: a `?.` or guarded `.` read, or an index or
@@ -2593,20 +2721,27 @@ export function optChainLinkSyntaxAt(ix: i32): boolean {
 // tagged on `binCompound` with the surface `++`/`--` so the printer reprints the
 // prefix form (postfix `x++` rides a `Unary "p+"` instead; see the parser).
 export function mkPreIncr(incr: string, target: i32, pos: i32) {
-  let op = "+"
-  if incr == "--" { op = "-" }
-  const inner = mkBinary(op, target, mkNum("1", -1), pos)
-  const n: Node = {
-    binOp: "=",
-    binLeft: target,
-    binRight: inner,
-    pos: pos,
-    binCompound: incr,
-    binTpl: 0,
-    binRegion: 0,
-    binIdent: 0,
-  }
-  return addNode(n)
+  synReserve(3, pos)
+  const ix = P.nodes.length - 1
+  incrFill(incr, target, incr, ix, pos)
+  return ix
+}
+
+// Fill `ix - 2 .. ix` with `target = target ± 1` (the literal, the binary, the assignment),
+// the assignment marked `mark`: `++x`, and `x++`'s inner assignment.
+export function incrFill(
+  incr: string,
+  target: i32,
+  mark: string,
+  ix: i32,
+  pos: i32,
+) {
+  const op = if incr == "--" { "-" } else { "+" }
+  const one: Node = { numText: "1", pos: -1 }
+  synFill(ix - 2, one)
+  synFill(ix - 1, binRecord(op, target, ix - 2, pos))
+  synFill(ix, assignRecord(target, ix - 1, mark, pos))
+  return 0
 }
 
 export function mkCall(fn: i32, args: i32[], pos: i32) {
@@ -4599,8 +4734,12 @@ function nodeKidsOf(n: Node): i32[] {
     Program => {
       return n.progStmts
     }
+    // a placeholder's written children (`synKids`); a recovery leaf has none
+    ErrExpr => {
+      return synKids(n)
+    }
     // these kinds have no child slot
-    CharLit | BoolLit | NullLit | ErrExpr | BreakStmt | ContinueStmt | UnionDecl | ImportDecl => {}
+    CharLit | BoolLit | NullLit | BreakStmt | ContinueStmt | UnionDecl | ImportDecl => {}
   }
   return nodeNoKids
 }
@@ -4772,8 +4911,11 @@ function nodeKidsPush(ix: i32, out: i32[], spine: boolean): i32 {
     Program => {
       return pushAll(out, n.progStmts)
     }
+    ErrExpr => {
+      return pushAll(out, synKids(n))
+    }
     // these kinds have no child slot
-    CharLit | BoolLit | NullLit | ErrExpr | BreakStmt | ContinueStmt | UnionDecl | ImportDecl => {}
+    CharLit | BoolLit | NullLit | BreakStmt | ContinueStmt | UnionDecl | ImportDecl => {}
   }
   return 0
 }

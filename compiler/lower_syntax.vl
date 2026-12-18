@@ -1,0 +1,76 @@
+// The syntax lowering (`docs/architecture/proposals/lower.md`): the parse entry's last step.
+// The parser keeps a construct in its written shape (`Syn`, in `synRecs`) and gives it a
+// placeholder slot after the slots its lowering's children take; `lowerSyntax` writes the lowered
+// records there, so every later reader sees the arena it saw when the parser desugared.
+import {
+  CompoundAssign,
+  Ident,
+  Node,
+  PostIncr,
+  PreIncr,
+  assignRecord,
+  binRecord,
+  incrFill,
+  nodeAt,
+  synFill,
+  synIsSlot,
+  synRecs,
+  synReserveOf,
+  synSlots,
+} from "./ast"
+
+// Lower the records `synRecs[s0..]` that this parse entry pushed.
+export function lowerSyntax(s0: i32) {
+  let i = s0
+  while i < synRecs.length {
+    const s = synRecs[i]
+    const ix = synSlots[i]
+    if s is CompoundAssign { lowerCompound(s, ix) }
+    else if s is PreIncr { lowerPreIncr(s, ix) }
+    else if s is PostIncr { lowerPostIncr(s, ix) }
+    i = i + 1
+  }
+  return synCheckFilled(s0)
+}
+
+// Trap if a placeholder outlives the parse entry: no later reader receives one (`lower.md`).
+function synCheckFilled(s0: i32) {
+  let i = s0
+  while i < synRecs.length {
+    const ix = synSlots[i]
+    let j = ix - synReserveOf(synRecs[i])
+    while j <= ix {
+      if synIsSlot(j) { return __trap__() }
+      j = j + 1
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+// `a op= b` is `a = a op b`, marked with `op` for its readers; the target node is shared.
+function lowerCompound(s: CompoundAssign, ix: i32) {
+  synFill(ix - 1, binRecord(s.caOp, s.caTarget, s.caValue, s.pos))
+  synFill(ix, assignRecord(s.caTarget, ix - 1, s.caOp, s.pos))
+  return 0
+}
+
+// `++a` is `a = a + 1`, which yields the new value, marked `++`.
+function lowerPreIncr(s: PreIncr, ix: i32) {
+  incrFill(s.preOp, s.preTarget, s.preOp, ix, s.pos)
+  return 0
+}
+
+// `a++` is the increment under a postfix `p+`/`p-` that yields the old value. A name's
+// assignment carries no marker; a field or element place's is marked as prefix `++` is.
+function lowerPostIncr(s: PostIncr, ix: i32) {
+  const mark = if nodeAt(s.postTarget) is Ident { "" } else { s.postOp }
+  incrFill(s.postOp, s.postTarget, mark, ix - 1, s.pos)
+  const u: Node = {
+    unOp: if s.postOp == "--" { "p-" } else { "p+" },
+    unArg: ix - 1,
+    pos: s.pos,
+  }
+  synFill(ix, u)
+  return 0
+}
