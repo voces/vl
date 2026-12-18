@@ -647,14 +647,18 @@ its callee pruned, so a disagreement is a loud internal error, not a silent one.
     the key, a disagreement kept, not hidden. Every key text is spelled through
     `compiler/emit_elab.vl:elabKeyStrUnder`, so a lookup reads the key a demand minted.
   - `compiler/inst_call_reach.vl:instCallReachAt`: the instances a call reaches from a frame's key, one
-    per declaration where they bind alike, read from four recorded sources: a call naming its callee (by name, or a
+    per declaration where they bind alike, read from four recorded sources and one match: a call naming its callee (by name, or a
     function literal called in place) reads its keyed callee (`elabCallInstFrom`, from `elabCallKeys`, which also holds each instance a call demanded,
     `compiler/elab_reach_state.vl:elabReachRecord`, so a value call that builds an instance reads its own
     reach, and each instance of a literal keyed under a frame, recorded with the call that calls it in place,
     `compiler/inst_call_reach_state.vl:instInPlaceCallOf`); a tagged set's arms' recorded instances; the
     value calls the frame ran (`elabValCalls`) and the call's own keys there; at the root, the
     instances its row's rep keyed (`instRepRowReach`). Per declaration the first source that gives
-    one wins, in the order arms, the call's own latest key, value calls, rep rows. Agreed reads take
+    one wins, in the order arms, the call's own latest key, value calls, rep rows, except the
+    signature match, which is added beside them (gap below). Beside them, a
+    call through a value reaches each callee member's one instance whose parameters are its argument
+    types at the frame (`instSigInst`): alike as keys compare (`tySame`), naming the same set at
+    each function type within a parameter that names one, and none where several match. Agreed reads take
     the reach only where it holds every function the callee's type at the frame may hold
     (`instCallReachFull`): a reach missing a member answers for that member alone. A callee's
     members are its type's own sets, through nullable and union members, never the sets its
@@ -1064,6 +1068,9 @@ template's type is not every instance's (legacy below), beside its co-producer
   Removed by routing a call through `elabNodeTyAt` in `scopeTyAt` and `nodeTyAt`, once a
   binding's held type and the module's interned shapes read a wider built result (`elabRetOf`'s
   built row) as the call does.
+- A call through a value reaches a member's instance at its argument types beside the key an
+  earlier source gave that member, which can be a hole row's twin key at another signature
+  (`instSigInst`). Removed when R4-4 keys one instance per call.
 - Per declaration the reach prefers the call's own latest key to the value calls the frame ran, because
   a superseded value-call instance would make `elabCallParamBoundTy` answer none. Removed when
   `elabValCalls` records only a call's latest instance per declaration.

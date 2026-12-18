@@ -587,7 +587,6 @@ import {
   callRefStash,
   cloCellReaches,
   closureEqTail,
-  cmMapTy,
   coalAtomStrClose,
   coalAtomStrOpen,
   coalAtomStrReserve,
@@ -696,8 +695,7 @@ import {
   luForElemChain,
   luForLenChain,
   luForWalkPlanOf,
-  mapClearTail,
-  mapDeleteTail,
+  mapDelTail,
   mapGetArmOf,
   mapGetHelperFnOf,
   mapGetMissOf,
@@ -805,7 +803,6 @@ import {
   printStrTail,
   printUnionTail,
   promoSlotIn,
-  pushMapRef,
   recCopyPureEmit,
   refArrayUnionUnboxTail,
   sFieldStorageSlot,
@@ -1067,8 +1064,9 @@ import {
 import { ArrLitArm, forInLoopAt, forInPairSlotOf } from "./emit_plan_list"
 import {
   FC_F32,
+  HELP_MAP_CLEAR,
+  HELP_MAP_DELETE,
   ListKind,
-  MF_SEQS,
   VKind,
   bankSpanRow,
   bankedRowsDrop,
@@ -1101,11 +1099,9 @@ import {
   gConstExprEmit,
   gHelpF64Rem,
   gIrShadow,
-  gMapDeletes,
   gTestClaimRefusal,
   globalStmts,
   helpListCopyFn,
-  ia64Ty,
   liKinds,
   listIdxScratchBase,
   localIsRef,
@@ -3513,16 +3509,16 @@ function tagClo(r: RTagClo) {
     fbI32Bin(70) // 0x46 i32.eq
     if r.tcBox { fbIfRefNul(cloStructIdx, true) } else { fbIfRef(cloStructIdx) }
     const j = if mi - 1 < r.tcConv.length { r.tcConv[mi - 1] } else { -1 }
-    if j >= 0 {
+    if fnEnvIdxOf(fe) < 0 && fnrepBundleAt(fe, r.tcAt).length > 0 {
+      // A member's closure the decision gave entries at this conversion, as a literal's.
+      fbRefNullStruct()
+      if closureIdsOf(fe, r.tcAt) < 0 { return -1 }
+    } else if j >= 0 {
       // The closure calls the member through its conversion thunk, with the member's identity.
       fbRefNullStruct()
       fbI32Const(convTableSlot(j))
       fbI32Const(fnTableSlot(cloDeclOf(fe)))
       fbStructNew(cloStructIdx)
-    } else if fnEnvIdxOf(fe) < 0 && fnrepBundleAt(fe, r.tcAt).length > 0 {
-      // A member's closure the decision gave entries at this conversion, as a literal's.
-      fbRefNullStruct()
-      if closureIdsOf(fe, r.tcAt) < 0 { return -1 }
     } else {
       emitClosureValueCore(fe, lw.irAt)
     }
@@ -6105,8 +6101,8 @@ function mapHas(r: RMapHas) {
   return mapHasTail()
 }
 
-// `RMapDelete`: the global, its recovery, the key and the op context, then legacy's probe and the
-// entry's tombstone.
+// `RMapDelete`: the global, its recovery, the key and the op context, then the shape's delete
+// helper.
 function mapDelete(r: RMapDelete) {
   const fnIx = lw.irAt
   if !mapGlobalPlain(r.mdSym, "delete") { return 0 }
@@ -6114,29 +6110,15 @@ function mapDelete(r: RMapDelete) {
   mapRecvRead(r.mdSym, r.mdNonNull, r.mdLoc)
   mapRecvRefTail(r.mdRecv, fnIx)
   irLOpnd(r.mdKey)
-  mapRecvKeyTail(sh)
-  return mapDeleteTail()
+  return mapDelTail(HELP_MAP_DELETE, sh)
 }
 
-// `RMapClear`: the global, its recovery and the op context, then legacy's reset in place. With
-// entry sequences, each is reset to -1 (no entry's), so a walk whose cursor stands past the new
-// count resyncs (`emitForInMapResync`) and visits the entries inserted after the clear.
+// `RMapClear`: the global, its recovery and the op context, then the shape's clear helper.
 function mapClear(r: RMapClear) {
   if !mapGlobalPlain(r.mcSym, "clear") { return 0 }
   mapRecvRead(r.mcSym, r.mcNonNull, r.mcLoc)
   mapRecvRefTail(r.mcRecv, lw.irAt)
-  const rc = mapClearTail(mapRecvShapeOf(r.mcRecv, lw.irAt))
-  if gMapDeletes {
-    pushMapRef()
-    fbStructGet(cmMapTy(), MF_SEQS)
-    fbI32Const(0)
-    fbI64Const(-1, -1)
-    pushMapRef()
-    fbStructGet(cmMapTy(), MF_SEQS)
-    fbArrayLen()
-    fbArrayFill(ia64Ty())
-  }
-  return rc
+  return mapDelTail(HELP_MAP_CLEAR, mapRecvShapeOf(r.mcRecv, lw.irAt))
 }
 
 // `RMapSet`: the global, its recovery, the key and the op context, then the value and legacy's
