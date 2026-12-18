@@ -556,3 +556,40 @@ seed, then `scripts/perf/profile-phases.vl -- p.json --fuel <n> --weighted`: 170
   are mostly their operands' own checks. `if` nests are quadratic in depth, near-cubic for `f64`
   values (D19650); skipping an inner join's stamp is not exact, so the fix is `join-tail`.
 
+
+## 15. Emit's repeated type queries and the std share (2026-12-18)
+
+A counting probe on a scratch compiler (never the seed) reads emit's type and rep queries per
+distinct (node, frame), on a 45-line `std:io` and `std:fmt` program (`typ`) and on
+`compiler/wasmEmit.vl`:
+
+| query | typ | wasmEmit.vl | the repeats agree |
+|---|---|---|---|
+| `scopeTyAt` | 9.5× (31,936 / 3,358) | 9.6× (4,523,470 / 472,601) | every one |
+| `exprTyOf` | 2.4× | 2.1× | every one |
+| `exprRepOf` | 1.3× | 1.2× | not read |
+| `readRepOf` | 3.4× | 5.6× | not read |
+
+`callNarrowTyAt` answers 99% of `scopeTyAt`'s asks on `typ` and all of them on `wasmEmit.vl`. A
+per-frame memo saves 2.4 to 3.2% of build at most, so it is not built (coordinator ruling):
+it would bind eight decided tables to stay frozen inside a frame, as §14's guarded
+memo shows.
+
+The lazy check's live view, measured in build fuel as the place sets stopped reading pruned
+bodies and the prune mask became a dense array:
+
+| program | before | place sets | dense mask |
+|---|---|---|---|
+| `import { PI } from "std:math"` | 74.21M | 68.59M | 66.72M |
+| one `std:io` read | 207.91M | 207.91M | 204.41M |
+
+On `typ` (387.5M) the build is emit 46%, the demanded check 22%, `elabPrepare` 11%, parse and
+rewrite 4%, the starting set 1.7%. A demand registry for the eager passes is 3.5 to 5% of that
+build at most, and not loading a module 0 to 2%, since `typ` reaches `std:fmt` and `std:io`
+reaches `std:buffer`; neither is built (coordinator ruling).
+
+Emit is linear: about 12K fuel per output byte and 2.4M per function on both programs. The std
+share is the cost a cross-run cache addresses. `typ` builds at 387.9M against 378.1M for the
+same std reach under a 9-line `main` (check 208.1M against 204.4M), so the user's own bodies are
+2.5% of its build. The cache's mechanisms are [`std-syntax-cache`](../architecture/proposals/std-syntax-cache.md)
+and [`std-body-reuse`](../architecture/proposals/std-body-reuse.md).
