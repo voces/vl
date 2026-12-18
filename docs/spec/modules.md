@@ -722,8 +722,8 @@ print("main")
 reads across it. Every module in the cycle may declare functions and types (declarations, not value
 bindings) that refer to each other freely. No top-level statement or initialiser of a member may
 reach a value binding of another member of the same cycle, directly or through any function it
-calls; such a read is refused, naming the cycle. Naming a declared function without calling it is
-not a read. A call whose callee cannot be resolved statically counts as a read. This is the same
+calls; such a read is refused, naming the cycle. Naming a declared function is
+not a read; a function value escaping is a run point as in [statements.md §S3.2](statements.md#s3-2). A call whose callee cannot be resolved statically counts as a read. This is the same
 check as the within-module rule ([statements.md §S3.2](statements.md#s3-2)), whose set of bindings a
 function reaches spans the cycle's modules; it is not a separate mechanism. A within-module read is refused at check; the cycle feature is not built yet
 (D18542), and once it is, a read across a cycle is refused exactly as a within-module read is. A top-level `const`

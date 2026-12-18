@@ -359,7 +359,7 @@ const k: i32 = 4
 ```
 
 A top-level `const` with no annotation initialised by a constant
-([expressions.md §E9.1](expressions.md#e9-1)) is the exception: every read of it is that value ([S2.4](#s2-4)), so it may be read above its
+([expressions.md §E9.1](expressions.md#e9-1)) is the exception: every read of it computes that value at its own use type ([E9.1](expressions.md#e9-1)), so it may be read above its
 declaration.
 
 ```vl
@@ -404,8 +404,9 @@ may run the function only where the binding is already initialised.
 - A run point that can reach a call of an `extern` function, directly or through any function it
   calls, also runs every entry-module export, since the host may call one back. An `extern` counts
   only if its host contract may call back: no std host function does
-  ([std.md STD2.7](std.md#std2-7)), so `const t0 = nowMillis()` is not such a run point, and a
-  program's own `extern` counts.
+  ([std.md STD2.7](std.md#std2-7)), so `const t0 = nowMillis()` is not such a run point. An
+  `extern` naming a host import that a std module declares is that std function, whoever declares
+  it; any other `extern` a program declares counts.
 - Inside a function body, the rule applies the same way to a binding of that body that a local
   function or closure reads: a `let` with no initialiser ([S2.3](#s2-3)), or a binding declared
   below the local function ([S9.1](#s9-1)).
@@ -464,7 +465,18 @@ print(g.length)
 > initialisers by dependency and refuses only a cycle; Swift initialises a global lazily on first
 > access; TypeScript does not report a call before the declaration, which throws at run time. VL
 > refuses at check, then rescues by [S3.6](#s3-6). A trap on a read that only a rare path reaches
-> is the bug the check exists to prevent.
+> is the bug the check exists to prevent. Unlike Go, which counts a function named in `x`'s
+> initialiser as reading what its body reads and refuses `x` as a cycle, a function stored only in
+> `x` can run only after `x` exists, so VL accepts it. The own-literal, std-host and
+> in-function-assignment clauses are one-way doors: reversing any would refuse a program that
+> runs, such as the example that prints 6, or `const t0 = nowMillis()` above a binding an export
+> reads.
+
+> Status: an optional call (`m?.f()`), a user `[]=` store and a local's method-syntax call in a
+> body are not graded yet and trap at run time (D19917); a local of a top-level `if`, `while` or
+> `{}` block is not graded and reads its zero value (D19952). A call through a field (`x.g()`) is
+> not a run point yet, so a function stored in its own binding's literal has the other bindings
+> it reaches graded where it is stored, which refuses some programs that would run (D19951).
 
 <a id="s3-3"></a>**S3.3** Two bindings of one name in one scope are refused. A binding in an inner block or
 an inner function may reuse an outer name, and hides the outer binding until its block ends.

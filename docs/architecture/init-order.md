@@ -40,9 +40,9 @@ run-time guard deciding by spelling what the checker resolved.
   returned, stored anywhere but a `const` only called by name, whose calls are then the run
   points); and the end of the top level, which runs every entry export. A run point whose summary
   reaches an `extern` function that may call back, called or named as a value (the row's `ext`
-  column), also runs every entry export (host re-entry). An import a std module declares never
-  calls back ([STD2.7](../spec/std.md#std2-7)), so `compiler/ast.vl:externMayCallBack` leaves it
-  out, a user's own declaration of that import included. A refusal names the binding, its init point and the call chain.
+  column), also runs every entry export (host re-entry). A std host import never calls back
+  ([STD2.7](../spec/std.md#std2-7)), so `compiler/ast.vl:externMayCallBack` leaves out every
+  `extern` naming one of `STD_HOST_IMPORTS`, whoever declares it and whether or not std is loaded. A refusal names the binding, its init point and the call chain.
 - **Producer, the move plan:** where the check would refuse at `p` for global `g`, `g`'s
   declaration moves to before the top-level statement holding `p` when its initialiser's summary
   has no write to state it did not create, no host call and no call of a function value; its own
