@@ -60,6 +60,7 @@ import {
   EqRecCand,
   KEY_OP_FEQ,
   KEY_OP_HASH,
+  KEY_OP_HASH_KEY,
   KEY_OP_HASH_NUM,
   KEY_OP_PROBE,
   KEY_OP_RESIZE,
@@ -180,6 +181,7 @@ function begin(ret: i32) {
   hf.irHelper = true
   hf.irRetTy = tyOf(ret)
   hf.irRetRep = ret
+  hKeyNum = null
   return 0
 }
 
@@ -1754,6 +1756,7 @@ export function irMapResizeIntFnCode(out: u8[], keyKind: i32): i32 {
   const rslot = local(I32(), 8)
   const nx = local(arr(aTy(), false), 9)
   const k64 = local(I64(), 10)
+  if keyKind >= 3 { keyNumLocalsAt(keyValRep(keyKind - 3), 11) }
   const grow = indexGrows(ix, count, 4)
   open()
   set(
@@ -1853,6 +1856,7 @@ export function irMapCompactFnCode(out: u8[], t: MapCompactTys): i32 {
   const idx = local(arr(aTy(), true), 9)
   const keyStr = t.keyKind == MAP_KEY_STR
   const k64 = if t.keyKind == MAP_KEY_I64 || t.keyKind == MAP_KEY_F64 { local(I64(), 10) } else { idx }
+  if t.keyKind >= MAP_KEY_VAL { keyNumLocalsAt(keyValRep(t.keyKind - MAP_KEY_VAL), 10) }
   set(count, field(m, mapTy, MF_COUNT, I32()))
   open()
   exitIf(test("ge", i, count), 0)
@@ -3071,16 +3075,45 @@ function keyValRep(i: i32): i32 { return mapValKeyElemRep(MAP_KEY_VAL + i) }
 // The hash of value `v` read at key rep `e` (`eqReadRep`).
 function keyHashOf(e: i32, v: Opnd): Opnd {
   const k = eqRepNumKind(e)
+  const nl = hKeyNum
   if k >= 0 && k != 6 {
-    return raw(
-      I32(),
-      "call",
-      -1,
-      [v],
-      helpKeyFn(KEY_OP_HASH_NUM, keyNumKind(k)),
-    )
+    if nl != null { return keyHashBare(k, v, nl) }
+    return raw(I32(), "call", -1, [v], helpKeyFn(KEY_OP_HASH_NUM, keyNumKind(k)))
   }
   return raw(I32(), "call", -1, [v], helpKeyFn(KEY_OP_HASH, e))
+}
+
+// The locals an inline number key hash and compare use (`keyNumLocalsAt`).
+type KeyNumLocals = { kd: OVar, kbits: OVar, ksv: OVar }
+
+// The current helper's `KeyNumLocals`, or null where its key hash and compare are calls.
+let hKeyNum: KeyNumLocals | null = null
+
+// Declares the number key locals at slots `base` to `base + 2` when key rep `e` is a number,
+// so `keyHashOf` and `keyValSameAt` inline it; the next free slot.
+function keyNumLocalsAt(e: i32, base: i32): i32 {
+  const k = eqRepNumKind(e)
+  if k < 0 || k == 6 { return base }
+  hKeyNum = {
+    kd: local(F64(), base),
+    kbits: local(I64(), base + 1),
+    ksv: local(numRep(k), base + 2),
+  }
+  return base + 3
+}
+
+// The hash of bare number key `v` of kind `k`, inline: an integer's i64 value, a float's bits with
+// -0 as 0 and every NaN alike. It sets locals, so it is the right side of a statement. A union
+// member hashes at `KEY_OP_HASH_NUM` instead, whose f64 value agrees across kinds.
+function keyHashBare(k: i32, v: Opnd, nl: KeyNumLocals): Opnd {
+  if k < 4 {
+    set(nl.kbits, if k == 3 { v } else { instr(I64(), 0xac, [v]) })
+    return tagOfI64(nl.kbits)
+  }
+  const d = nl.kd
+  set(d, op(F64(), "add", if k == 5 { instr(F64(), 0xbb, [v]) } else { v }, f64(0.0)))
+  set(nl.kbits, raw(I64(), "bits64", -1, [d], 0))
+  return raw(I32(), "select", -1, [i32(KEY_NAN_HASH), tagOfI64(nl.kbits), test("ne", d, d)], 0)
 }
 
 // The number kind a member of kind `k` hashes at: a boolean and an atom id as their i32.
@@ -3090,6 +3123,13 @@ function keyNumKind(k: i32): i32 { return if k == 1 || k == 2 { 0 } else { k } }
 function keyValSameAt(i: i32, kb: Opnd, ev: Opnd, key: Opnd): Opnd {
   const e = keyValRep(i)
   const stored = raw(eqReadRep(e), "array.get", mValKeyBackOf(i), [kb, ev], 0)
+  const k = eqRepNumKind(e)
+  const nl = hKeyNum
+  if nl != null && k >= 0 && k < 4 { return test("eq", stored, key) }
+  if nl != null && (k == 4 || k == 5) {
+    set(nl.ksv, stored)
+    return keyFeq(nl.ksv, key)
+  }
   return test(
     "ne",
     raw(I32(), "call", -1, [stored, key], helpKeyFn(KEY_OP_SAME, e)),
@@ -3106,6 +3146,7 @@ export function irKeyHelpFnCode(out: u8[], row: i32): i32 {
   const arg = gKeyHelpArg[row]
   if op == KEY_OP_FEQ { return keyFeqFnCode(out, arg) }
   if op == KEY_OP_HASH_NUM { return keyHashNumFnCode(out, arg) }
+  if op == KEY_OP_HASH_KEY { return keyHashKeyFnCode(out, arg) }
   if op == KEY_OP_HASH { return keyHashFnCode(out, arg) }
   if op == KEY_OP_SAME { return keySameFnCode(out, arg) }
   if op == KEY_OP_PROBE { return irMapProbeValFnCode(out, arg) }
@@ -3138,7 +3179,7 @@ export function irKeyHelpFuncType(row: i32) {
     }
     return 0
   }
-  const p = if op == KEY_OP_FEQ || op == KEY_OP_HASH_NUM { numRep(arg) } else { eqReadRep(arg) }
+  const p = if op == KEY_OP_FEQ || op == KEY_OP_HASH_NUM || op == KEY_OP_HASH_KEY { numRep(arg) } else { eqReadRep(arg) }
   wULEB(if op == KEY_OP_FEQ || op == KEY_OP_SAME { 2 } else { 1 })
   wParamValtype(p)
   if op == KEY_OP_FEQ || op == KEY_OP_SAME { wParamValtype(p) }
@@ -3152,15 +3193,13 @@ function keyFeqFnCode(out: u8[], w: i32): i32 {
   begin(BOOL())
   const a = param(numRep(w))
   const b = param(numRep(w))
-  ret(
-    op(
-      BOOL(),
-      "or",
-      test("eq", a, b),
-      op(BOOL(), "and", test("ne", a, a), test("ne", b, b)),
-    ),
-  )
+  ret(keyFeq(a, b))
   return finish("__key_feq__", out)
+}
+
+// SameValueZero over floats `a` and `b`, inline: `==`, or both NaN.
+function keyFeq(a: Opnd, b: Opnd): Opnd {
+  return op(BOOL(), "or", test("eq", a, b), op(BOOL(), "and", test("ne", a, a), test("ne", b, b)))
 }
 
 // The hash of a number of kind `k`: its f64 value's bits with -0 as 0, every NaN alike.
@@ -3178,6 +3217,14 @@ function keyHashNumFnCode(out: u8[], k: i32): i32 {
   set(bits, raw(I64(), "bits64", -1, [d], 0))
   ret(tagOfI64(bits))
   return finish("__key_hash_num__", out)
+}
+
+// The hash helper of a bare number key of kind `k` (`keyHashBare`).
+function keyHashKeyFnCode(out: u8[], k: i32): i32 {
+  begin(I32())
+  const v = param(numRep(k))
+  ret(keyHashBare(k, v, { kd: local(F64(), 1), kbits: local(I64(), 2), ksv: v }))
+  return finish("__key_hash_key__", out)
 }
 
 // The hash of a key of rep `e`: a string's own, a list's and a record's folded over their
@@ -3338,6 +3385,8 @@ function irMapProbeValFnCode(out: u8[], i: i32): i32 {
   const ent = local(I32(), 7)
   const start = local(I32(), 8)
   const tag = local(I32(), 9)
+  const ev = local(I32(), 10)
+  keyNumLocalsAt(e, 11)
   open()
   set(mask, sub(op(I32(), "shru", alen(ix), i32(1)), i32(1)))
   set(tag, keyHashOf(e, key))
@@ -3364,7 +3413,7 @@ function irMapProbeValFnCode(out: u8[], i: i32): i32 {
     lv,
     slot,
     ent,
-    local(I32(), 10),
+    ev,
     close(),
   )
   ret(slot)
