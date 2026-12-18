@@ -1,7 +1,7 @@
 import {
   fnrepEarlyClassMembers,
   fnrepEarlyClassOf,
-  fnrepEarlyParamRep,
+  fnrepEarlyParamStoresId,
 } from "./fnrep_early"
 import {
   fnTagTyIsTagged,
@@ -10,11 +10,7 @@ import {
 } from "./check_fn_tag_facts"
 import { nodeStampTy } from "./check_core_state"
 import { fnrepAssignTargetOf } from "./fnrep_decided"
-import {
-  cwDirectCallArgs,
-  cwParamCellOf,
-  ikOwnBindings,
-} from "./check_write_scan"
+import { ikOwnBindings } from "./check_write_scan"
 // FNREP R1's shadow: over every kept unit's IR, the places that hold a function value, joined by
 // the moves between them into classes, each class's members and the signatures it is called at,
 // and the rep a whole-program decision would give it, beside today's (fnrep-r1-plan). Report-only:
@@ -279,6 +275,7 @@ import {
   fnTagArmsAt,
   fnTagLeafId,
   fnTagMembers,
+  fnTagSetHolding,
   fnTagSetIsTagged,
   fnTagSetOfMembers,
   fnTagSetOfTy,
@@ -2903,15 +2900,13 @@ function stmt(fnPos: i32, f: IrFn, id: i32, n: IrNode) {
   return 0
 }
 
-// Before any unit is built: a parameter whose reads all write into one cell holding tagged set S,
-// and whose every hand is a member of S, is held at S's tag in each instance whose checked type
-// for it carries no tagged set, so each hand, a declared member, is delivered as its id. The holds
-// are found once a program; the re-type applies them again after it clears the table.
+// Before any unit is built: each keyed instance's parameter whose checked type is an arrow carrying
+// no tagged set, where its early class stores ids (`fnrepEarlyParamStoresId`), is stored at a tagged
+// set of the class's members. The re-type applies them again after it clears the table.
 let parHolds: i32[] = []
 
 export function irFnrepParamHolds(): i32 {
   parHolds = []
-  holdRows = []
   let pos = 0
   while pos < fnStmts.length {
     const fx = fnStmts[pos]
@@ -2925,16 +2920,11 @@ export function irFnrepParamHolds(): i32 {
       && fd.fnParams.length == fn.fnParams.length {
       let i = 0
       while i < fd.fnParams.length {
-        const st = paramCellTagTy(fd.fnParams[i], fx)
-        const held = st >= 0
-          && handsWithin(d, i, fnTagMembers(fnTagSetOfTy(st)))
-        if held {
+        const t = scopeTyAt(fd.fnParams[i], fx)
+        if paramSetless(t) && fnrepEarlyParamStoresId(k, i) {
           parHolds.push(pos)
           parHolds.push(i)
-          parHolds.push(st)
-        }
-        if gFnrepShadow == 1 && paramSetless(fd.fnParams[i], fx) {
-          holdCensus(k, i, if held { st } else { -1 })
+          parHolds.push(slotLeafMint(t, earlyClassSet(fnrepEarlyClassOf(k, i))))
         }
         i = i + 1
       }
@@ -2953,74 +2943,17 @@ function parHoldsApply(): i32 {
   return 0
 }
 
-// Whether parameter `p`'s type at frame `fnIx` is a closed function type carrying no tagged set.
-function paramSetless(p: i32, fnIx: i32): boolean {
-  const t = scopeTyAt(p, fnIx)
+// Whether type `t` is a closed function type carrying no tagged set.
+function paramSetless(t: i32): boolean {
   return t >= 0 && !irTyOpen(t) && tyAt(t) is TyFunc && !fnTagTyIsTagged(t)
 }
 
-// The consumer step's shadow at a set-less parameter `i` of key `k`, held at tagged type `st` or
-// not (-1): whether the early class would store it as the hold does.
-let holdRows: string[] = []
-function holdCensus(k: i32, i: i32, st: i32) {
-  const rep = fnrepEarlyParamRep(k, i)
-  const id = rep == "tag" || rep == "direct"
-  if st < 0 {
-    holdRows.push(
-      if id { "fnrep early setless moves early=" + rep } else { "fnrep early setless stays early=" + rep },
-    )
-    return 0
-  }
-  if !id {
-    holdRows.push("fnrep early hold differs early=" + rep)
-    return 0
-  }
-  const cls: i32[] = []
-  for m in fnrepEarlyClassMembers(fnrepEarlyClassOf(k, i)) {
-    cls.push(elabSrcDecl(m))
-  }
-  const want: i32[] = []
-  for m in fnTagMembers(fnTagSetOfTy(st)) { want.push(elabSrcDecl(m)) }
-  let same = cls.length == want.length
-  for m in want {
-    if !i32ListHas(cls, m) { same = false }
-  }
-  holdRows.push(
-    if same { "fnrep early hold agrees early=" + rep } else { "fnrep early hold differs early=" + rep + " why=members" },
-  )
-  return 0
-}
-
-// The consumer step's shadow rows, taken once.
-export function irFnrepHoldCensusTake(): string[] {
-  const out = holdRows
-  holdRows = []
-  return out
-}
-
-// The tagged type at frame `fnIx` of the cell every read of parameter `p` writes into, where `p`'s
-// own type there is a closed function type carrying no tagged set; else -1.
-function paramCellTagTy(p: i32, fnIx: i32): i32 {
-  const t = scopeTyAt(p, fnIx)
-  if t < 0 || irTyOpen(t) || !(tyAt(t) is TyFunc) || fnTagTyIsTagged(t) {
-    return -1
-  }
-  const cell = cwParamCellOf(p)
-  const c = if cell >= 0 { scopeTyAt(cell, fnIx) } else { -1 }
-  return if c >= 0 && fnTagTyIsTagged(c) { c } else { -1 }
-}
-
-// Whether `d` is called only by name and every argument those calls hand parameter `i` names a
-// declared function in `ms`.
-function handsWithin(d: i32, i: i32, ms: i32[]): boolean {
-  const args = cwDirectCallArgs(d, i)
-  if args == null || args.length == 0 { return false }
-  for a in args {
-    const x = unwrapParen(a)
-    const m = if x >= 0 && nodeAt(x) is Ident { identDeclOf(x) } else { -1 }
-    if m < 0 || !(nodeAt(m) is FuncDecl) || !i32ListHas(ms, m) { return false }
-  }
-  return true
+// The tagged set of early class `c`'s members: the program's set of exactly them where it is
+// tagged, else one minted tagged at the decision.
+function earlyClassSet(c: i32): i32 {
+  const ms = sortedI32(fnrepEarlyClassMembers(c))
+  const s = fnTagSetHolding(ms)
+  return if s >= 0 && fnTagSetIsTagged(s) { s } else { fnSetDecidedTag(ms, "early|" + membersKey(ms)) }
 }
 
 // The hold of parameter `i` of unit `u` back in the table, or the entry cleared where it has none:
