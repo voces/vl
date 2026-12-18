@@ -87,17 +87,19 @@ bits, so only their operands must be held too:
 
 The conversion from `W` to `T` is a delivery coercion, made where the root is read: the root's
 node holds `W` and the delivery's record holds `T`, as at every other delivery, and no node is
-added to the tree, so every source reader sees the tree as written. `cexPathsDeliver` is the one
-writer of that record at every position the tree has a `T`, a typed peer operand included, whose
-operator is typed from `T`, not from the root's node. At a number `T` the record is the numeric
-pair `W`→`T` (`nodeNumPair`, read through `numPairAt` by `widenPlanOf`, `widenTo` and
-`numWidenTail`), the record any delivered number's conversion is read from; an integer `W` to a
-narrower integer `T` (`i64` to `i32` or `u8`) is a wrap, exact because `T` holds the root, and such
-a pair is minted only by `cexPathsDeliver` and admitted by its readers only at a root. At a number
-union the box record holds `T`, and the member is the one `writeMemberTy`'s intervals select for
-the root's value, chosen statically where every root value selects one, else by one range test in
-the coercion plan; `numUnionPairOf` writes no pair at such a root. An `as` or `as%` target is the
-cast itself, which reads its operand at `W`, and writes no pair.
+added to the tree, so every source reader sees the tree as written. At a number `T` the record is
+the numeric pair `W`→`T` (`nodeNumPair`), the record any delivered number's conversion is read
+from, written by the delivery `cexPathsDeliver` admits, a typed peer operand's included, whose
+operator is typed from `T`, not from the root's node. A widening pair is the ordinary delivery's
+(`numPairStamp`). The one narrowing pair, `i64` to `i32`, is a wrap, exact because `T` holds the
+root: `cexPathsRecord` is its one writer, `numPairStep` keeps it against a later stamp,
+`numPairAt` does not carry it to a node the root's type flows to, and the IR's `rootNarrowed`
+is its one reader, which wraps the root's value once where it is built, as `RNumWiden`'s wrap, so
+every consumer of the root reads `T`. At a number union
+the box record holds `T`, and the member is the one `writeMemberTy`'s intervals select for the
+root's value, chosen statically where every root value selects one, else by one range test in the
+coercion plan; `numUnionPairOf` writes no pair at such a root. An `as` or `as%` target is the cast
+itself, which reads its operand at `W`, and writes no pair.
 
 **3. Admission at the destination.** A folded tree keeps the farthest constant shift count it held
 (`cexFoldedShift`), and `cexDeliver` refuses it at an `i32` or `i64` destination whose width the
@@ -128,7 +130,8 @@ from the folded literal's text, so no second rounding happens in codegen.
   `compiler/check_fit_rules.vl:cexTryFold` (a tree's folded value),
   `compiler/cex_paths.vl:cexPathsAt` (a literal tree over joins: each path's value, kept as a set
   up to `CEX_PATHS_K` and as exact extremes always), `compiler/cex_paths.vl:cexPathsDeliver` (its
-  admission at a destination and the width `W` it computes at), `compiler/cex_paths.vl:cexPathsWidth`
+  admission at a destination and the width `W` it computes at), `compiler/cex_paths.vl:cexPathsRecord`
+  (the delivery's narrowing pair `i64`→`i32` at the root), `compiler/cex_paths.vl:cexPathsWidth`
   (its type with no destination),
   `compiler/check_fit_rules.vl:cexZeroDivisorCheck` (a `/` or `%` by a constant zero divisor),
   `compiler/ir_inline.vl:immFold` (a kept tree's value at its width, over immediates),
@@ -172,7 +175,8 @@ from the folded literal's text, so no second rounding happens in codegen.
   exactly: at the `numLitAdoptDst` and `litTreeAdoptDst` retypes and the `f32` / `f64` literal
   grants in `check_assignable` and `check_operators`), read by
   `compiler/check_program.vl:cexCheckWideLits`, which refuses an unmarked one as overflowing `i64`.
-- **Readers** (consume it): the assignability and call checks through
+- **Readers** (consume it): the numeric pair at a tree's root through `numPairAt` (`widenPlanOf`,
+  `numWidenTail`) and, for its narrowing, `compiler/ir_build.vl:rootNarrowed`; the assignability and call checks through
   `compiler/check_ty_relate.vl:numWidens`; the store hook
   `compiler/check_assignable.vl:intKindStoreDemand` and its judge
   `compiler/check_relate_core.vl:binOpDefinedFor` (`OP_INTKIND`), whose refusal
@@ -275,6 +279,13 @@ width solve.
 - A literal tree over a `??` default or a loop's or labelled block's `break` values is not read
   per path, since the tail traversal does not list those joins: it is typed at the join's type and
   wraps there. The step is for join-tail's `joinTail` to list them.
+- A literal tree over joins delivered into a number union is not value-picked: the root's one
+  delivery record holds the narrowing or the box, not both, so a root whose computing width is no
+  member is refused. In a list the element join adopts a sibling literal at the tree's computing
+  width, so `[1, tree]` delivered to `i32[]` is refused. The step is for the record to hold the
+  member pick, which `numUnionPairOf` and the list join read.
+- A tree that divides or shifts a value past `i64` on some path has no computing width and is
+  refused, as is a non-monotone operator past K values whose bounds cannot decide it.
 - Folds that still read a tree on their own path rather than through `litTreeValueAt`:
   `litTreeAdoptWrap` (`radixTreeExact` at 64 bits, wrapped by `cexWrapSigned`), the `as` arms in
   `check_operators.vl` that adopt a radix tree at `i64` under a 64-bit or wrap target,

@@ -1,4 +1,4 @@
-import { cexPathsDeliver } from "./cex_paths"
+import { cexPathsDeliver, cexPathsRecord } from "./cex_paths"
 import { copyTableIsHole, copyTableNamed } from "./inst_copy_table"
 import { inferCycleOthers, inferCycleShared } from "./check_infer_groups"
 import { tplInstHomeOf } from "./check_overload"
@@ -352,7 +352,6 @@ import {
   litBoxesAtDst,
   litElemSrcTy,
   nomLitAdopts,
-  numCastStamp,
   objLitUndeclaredErr,
   objShapeAdapterlessAt,
   objShapeAdapterlessErr,
@@ -454,13 +453,7 @@ import { handBackArgOf } from "./check_hand_back"
 import { collectRetValues } from "./check_nj_join"
 import { declIsExportedFn } from "./check_exp_obs"
 import { fsbArgsFit, fsbBindParams } from "./check_node_rules"
-import {
-  nodeTyIx,
-  nodeTyIxOf,
-  nodeTyOf,
-  nodeTySet,
-  nodeTySetGrow,
-} from "./check_node_tys"
+import { nodeTyIx, nodeTyIxOf, nodeTyOf, nodeTySet } from "./check_node_tys"
 import {
   f32LitTailsAdopt,
   f64ExactJoinLeaves,
@@ -483,8 +476,6 @@ import {
   cexFloatUse,
   lbiHolePinInt,
   nlAsgTgt,
-  shruByValueAt,
-  shruByValueSet,
 } from "./check_num_lit_state"
 import {
   OP_INTKIND,
@@ -608,8 +599,6 @@ import {
   PrimName,
   T,
   TY_ERR,
-  TY_F32,
-  TY_F64,
   TY_I32,
   TY_I64,
   TY_NEVER,
@@ -3353,8 +3342,8 @@ function assignableExprIn(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
     // A literal tree over joins is admitted path by path and built at the width it computes at.
     const cw = cexPathsDeliver(srcExpr, dstTy)
     if cw == -2 { return true }
-    if cw >= 0 && (cw == dstTy || !elabCapLive()) {
-      cexPathsBuildAt(srcExpr, cw, dstTy)
+    if cw >= 0 {
+      if cw == dstTy || !elabCapLive() { cexPathsBuildAt(srcExpr, cw, dstTy) }
       return true
     }
     const cse = nodeAt(srcExpr)
@@ -9086,35 +9075,11 @@ export function phaseRelease_check_assignable(p: i32) {
 }
 // phase-life:end
 
-// Builds the literal tree over joins at `src` at width `w`, converted once at its root to `t`
-// where they differ: the root moves to a fresh slot under a cast to `t` left in its own (E9.1).
+// Types the literal tree over joins at `src` at width `w`; where `t` differs the root keeps `w` and
+// its delivery record holds `t` (E9.1).
 function cexPathsBuildAt(src: i32, w: i32, t: i32) {
   if adoptUnrecorded() { return 0 }
   litTreeAdopt(src, w)
-  if w == t || inferQuiet { return 0 }
-  const r = parenPeelIx(src)
-  const rn = nodeAt(r)
-  const pos = if rn is BinExpr { rn.pos } else if rn is Unary { rn.pos } else { -1 }
-  const f = addNode(rn)
-  adoptNodeTok(f, r)
-  nodeTySetGrow(f, w)
-  shruByValueSet(f, shruByValueAt(r))
-  const toFloat = t == TY_F32 || t == TY_F64
-  arenaSetNode(
-    r,
-    {
-      asObj: f,
-      asTy: tyToStr(t),
-      asMode: if toFloat { "prop" } else { "wrap" },
-      pos: pos,
-    },
-  )
-  numCastStamp(f, t, !toFloat, false)
-  let p = src
-  while p >= 0 {
-    nodeTySetGrow(p, t)
-    const pn = nodeAt(p)
-    p = if p != r && pn is Paren { pn.parInner } else { -1 }
-  }
+  if w != t && !inferQuiet { cexPathsRecord(src, w, t) }
   return 0
 }

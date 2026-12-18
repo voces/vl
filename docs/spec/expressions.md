@@ -961,10 +961,48 @@ const fl: f64 = b // refused: `fl`: expected f64, got i64
 ```
 
 ```vl
-// diverges: D20013
 function c(): boolean { return true }
 const y = (if c() { 2147483647 } else { 0 }) + (if c() { 1 } else { 0 })
 print(y) // prints 2147483648
+const a: f64 = (if c() { 3000000000 } else { 0 }) / 2
+print(a) // prints 1500000000
+```
+
+An arm that exits (`return`, `panic`, a `break` or `continue` out of the join) has no value and
+adds no path. A tree over several joins has one path per combination of their arms. A use
+admits the tree when its type holds every path's value, and then computes it once: `+`, `-`, `*`,
+`<<` and the unary operators wrap modulo the width, so a root the type holds is exact through
+them, and `/`, `%`, `>>` and `>>>` compute at a width that holds their operands on every path
+(`i32`, else `i64`). A tree that divides or shifts a value no `i64` holds on some path is refused.
+
+```vl
+import { panic } from "std:panic"
+function c(): boolean { return true }
+const y: f32 = if c() { 1.5 } else { panic("x") }
+print(y) // prints 1.5
+const x: i32 = (if c() { 2147483647 } else { 0 }) + 1 - 1
+print(x) // prints 2147483647
+```
+
+```vl
+function c(): boolean { return true }
+const z: i64 = (if c() { 9223372036854775807 } else { 0 }) * 2 / 4 // refused: this constant over joins divides or shifts a value no i64 holds on some path, so no width computes every path: annotate the operand's width
+```
+
+A node keeps every distinct path value up to K = 8 of them, and its least and greatest always.
+Past K, `+`, `-`, `*`, `<<`, `>>`, and `/` by a divisor of one sign are judged by their operands'
+extremes, and `%`, `&`, `|`, `^`, and `>>>` of a left operand that is never negative, by a bound
+that holds every path. Any other operator past K, and a `/` or `%` whose divisor's bounds include
+zero, is refused: annotate the operand's width.
+
+`>>>` over a join shifts each path's left value at its own width
+([types.md §T2.1](types.md#t2-1)): 32 bits where `i32` holds it and 64 where only `i64` does,
+chosen by the value at run time where the paths differ. At an `i64` destination it shifts at
+64 bits, and a radix left operand is a pattern ([types.md §T2.3](types.md#t2-3)).
+
+```vl
+function c(): boolean { return true }
+print((if c() { -1 } else { -4294967296 }) >>> 1) // prints 2147483647
 ```
 
 Reading a join per path fixes a meaning: it is one-way, since computing the join at its type first
@@ -989,10 +1027,16 @@ A constant shift count is still bounded ([E6.2](#e6-2)).
 > condition, and Zig's untyped integer exists only at compile time; VL judges each path because the
 > straight-line spelling of each path is already judged. Float constants
 > fold in IEEE at their use type, so turning a constant into a variable never changes a result.
+> A tree over N joins has up to 2^N paths, so a node keeps at most K values and past K reasons over
+> bounds, which stay exact for the monotone operators; K = 8 is the largest power of two at which
+> the worst case, every path's value distinct, adds under 5% to a large program's check. Past K a
+> refusal names the operand to annotate, since an annotation ends the constant tree there. `>>>`
+> keeps each value's own width because the straight-line spelling of each path shifts at it.
 
-> Status: a tree over two or more joins, over a join with an arm that exits (`return`, `panic`),
-> or over a loop's or labelled block's `break` join is not read per path: it is computed at its
-> type and wraps, so `y` above prints -2147483648 (D20013).
+> Status: a tree over a loop's or labelled block's `break` join, or over a `??`, is not read per
+> path: it is computed at its type and wraps (D20013). A tree delivered into a number union whose
+> computing width is no member of it, or listed beside a literal, is refused (D20052); a tree that
+> divides or shifts a value past `i64` on some path is refused (D20040).
 
 A `const` with no annotation is a constant, so each read computes at its own use type; an
 annotated `const` is one value of its annotation.
