@@ -41,7 +41,8 @@ import { elabFnSetOf } from "./check_elab_cap"
 import { substTyDeep } from "./check_relate_core"
 import { tyCanonSet } from "./emit_ty_seal"
 import { nonNullTy } from "./tyquery"
-import { ekDecl, ekNames, ekTys } from "./emit_elab"
+import { ekDecl, ekNames, ekTys, eplSrcHolder } from "./emit_elab"
+import { fnrepSlotCensusNote, gFnrepShadow } from "./fnrep_state"
 import { identDeclOf } from "./symbols"
 import { instCallReachFull } from "./inst_call_reach"
 import { recordRowClassOf } from "./record_rows"
@@ -65,6 +66,7 @@ import {
   fnrepEarlyResultPlace,
   fnrepEarlySlotReadHook,
   fnrepEarlySlotType,
+  fnrepEarlySlotVerdict,
   fnrepEarlySlotWriteHook,
   fnrepEarlyUnite,
 } from "./fnrep_early"
@@ -403,4 +405,49 @@ function esEscape(t0: i32, seen: i32[]) {
     }
   }
   return 0
+}
+
+// Only the function leaf has a slot. Follow the prefix through container types, then read
+// the leaf's place from its immediate container's row. A missing slot returns -1.
+function esSlotAtPath(t0: i32, path: string[]): i32 {
+  if path.length == 0 { return -1 }
+  let t = t0
+  let holder = -1
+  let step = ""
+  for s in path {
+    holder = t
+    if s == "e" {
+      step = "e"
+    } else if s == "v" {
+      step = "m"
+    } else if s.length > 2 && s.slice(0, 2) == "f." {
+      step = "f:" + s.slice(2, s.length)
+    } else {
+      return -1
+    }
+    t = esSlotTy(holder, step)
+    if t < 0 { return -1 }
+  }
+  const r = esRow[esShape(holder, [])] ?? -1
+  const pc = fnrepEarlyPc()
+  return if r < 0 { -1 } else { pcKid(pc, pcFind(pc, r), step) }
+}
+
+// Compares the delivery of a container slot. An empty path names a local binding.
+export function fnrepDeliveredSlotNote(
+  holder: i32,
+  path: string[],
+  k: i32,
+  old: i32,
+) {
+  if gFnrepShadow != 1 || path.length == 0 { return 0 }
+  const h = eplSrcHolder(holder)
+  if h < 0 {
+    return fnrepSlotCensusNote(
+      if old < 0 { "unseen both" } else { "unseen no-holder" },
+    )
+  }
+  const t = esTyAt(h, k)
+  const p = if t < 0 { -1 } else { esSlotAtPath(t, path) }
+  return fnrepSlotCensusNote(fnrepEarlySlotVerdict(p, k, old))
 }

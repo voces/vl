@@ -3,8 +3,8 @@
 [Architecture](../README.md) › [FNREP](README.md) › [R4-6](r4-6.md) › step 2b
 
 Status: partial, in shadow. Step 2b of [R4-6](r4-6.md), built in
-`compiler/fnrep_early_slots.vl`: the early decision decides container slots' classes, and no reader
-reads a slot's rep yet. It acts through the early decision's two walk hooks
+`compiler/fnrep_early_slots.vl`: the early decision decides container slots' classes. Mono compares
+them in shadow and still delivers at the elaboration's signature. The decision uses two walk hooks
 (`compiler/fnrep_early.vl`, which keeps the walk, the mono pin and the delivery switch).
 
 **Invariant.** A function value stored in a container slot is in one class with every place it
@@ -36,6 +36,11 @@ moves to or from, decided by the early decision like any other place.
   the IR keeps one element class per set. A record is keyed by its record row
   (`compiler/record_rows.vl:recordRowClassOf`) and the field's name, since one row may hold several
   record types.
+- **Delivery in shadow.** For a nonempty path, `monoSlotDeliveryTy` reports its closed answer
+  alongside the class that `fnrepDeliveredSlotNote` finds in the decision. A container holding
+  another container need not have a function slot itself. The reader follows prefix types at
+  the requested frame and looks up only the final slot in its immediate holder's row. It
+  creates no place. A missing class stays unseen. [R4-7](r4-7.md) reader 3 owns the switch.
 - **The hooks.** `fnrepEarlySlotWriteHook` runs at each node the decision's walk visits and moves
   what the node writes into a slot (`fnrepEarlyMoveInto`): a list literal's elements, a record
   literal's fields, an element or field assignment, and a storing method's argument
