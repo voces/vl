@@ -1,4 +1,9 @@
 import {
+  fnrepEarlyClassMembers,
+  fnrepEarlyClassOf,
+  fnrepEarlyParamRep,
+} from "./fnrep_early"
+import {
   fnTagTyIsTagged,
   fnTagWrittenHoldsFn,
   fvaListDecidedAt,
@@ -2906,6 +2911,7 @@ let parHolds: i32[] = []
 
 export function irFnrepParamHolds(): i32 {
   parHolds = []
+  holdRows = []
   let pos = 0
   while pos < fnStmts.length {
     const fx = fnStmts[pos]
@@ -2920,10 +2926,15 @@ export function irFnrepParamHolds(): i32 {
       let i = 0
       while i < fd.fnParams.length {
         const st = paramCellTagTy(fd.fnParams[i], fx)
-        if st >= 0 && handsWithin(d, i, fnTagMembers(fnTagSetOfTy(st))) {
+        const held = st >= 0
+          && handsWithin(d, i, fnTagMembers(fnTagSetOfTy(st)))
+        if held {
           parHolds.push(pos)
           parHolds.push(i)
           parHolds.push(st)
+        }
+        if gFnrepShadow == 1 && paramSetless(fd.fnParams[i], fx) {
+          holdCensus(k, i, if held { st } else { -1 })
         }
         i = i + 1
       }
@@ -2940,6 +2951,51 @@ function parHoldsApply(): i32 {
     j = j + 3
   }
   return 0
+}
+
+// Whether parameter `p`'s type at frame `fnIx` is a closed function type carrying no tagged set.
+function paramSetless(p: i32, fnIx: i32): boolean {
+  const t = scopeTyAt(p, fnIx)
+  return t >= 0 && !irTyOpen(t) && tyAt(t) is TyFunc && !fnTagTyIsTagged(t)
+}
+
+// The consumer step's shadow at a set-less parameter `i` of key `k`, held at tagged type `st` or
+// not (-1): whether the early class would store it as the hold does.
+let holdRows: string[] = []
+function holdCensus(k: i32, i: i32, st: i32) {
+  const rep = fnrepEarlyParamRep(k, i)
+  const id = rep == "tag" || rep == "direct"
+  if st < 0 {
+    holdRows.push(
+      if id { "fnrep early setless moves early=" + rep } else { "fnrep early setless stays early=" + rep },
+    )
+    return 0
+  }
+  if !id {
+    holdRows.push("fnrep early hold differs early=" + rep)
+    return 0
+  }
+  const cls: i32[] = []
+  for m in fnrepEarlyClassMembers(fnrepEarlyClassOf(k, i)) {
+    cls.push(elabSrcDecl(m))
+  }
+  const want: i32[] = []
+  for m in fnTagMembers(fnTagSetOfTy(st)) { want.push(elabSrcDecl(m)) }
+  let same = cls.length == want.length
+  for m in want {
+    if !i32ListHas(cls, m) { same = false }
+  }
+  holdRows.push(
+    if same { "fnrep early hold agrees early=" + rep } else { "fnrep early hold differs early=" + rep + " why=members" },
+  )
+  return 0
+}
+
+// The consumer step's shadow rows, taken once.
+export function irFnrepHoldCensusTake(): string[] {
+  const out = holdRows
+  holdRows = []
+  return out
 }
 
 // The tagged type at frame `fnIx` of the cell every read of parameter `p` writes into, where `p`'s
