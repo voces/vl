@@ -906,8 +906,8 @@ Integer division by a constant zero is refused. A float division by zero gives I
 Infinity or NaN.
 A radix literal (`0x…`, `0b…`, `0o…`) is read as [types.md §T2.3](types.md#t2-3) says, as a
 pattern at its use's width or as the value its digits spell, under every operator. In a pattern
-context, and at an `f64`, a radix tree computes at a fixed width and wraps
-([types.md §T2.3](types.md#t2-3)); under `as%` ([E8.4](#e8-4)) and in another value context it
+context a radix tree computes at a fixed width and wraps
+([types.md §T2.3](types.md#t2-3)); under `as%` ([E8.4](#e8-4)) and in a value context it
 is exact, as above.
 A constant shift count is still bounded ([E6.2](#e6-2)).
 

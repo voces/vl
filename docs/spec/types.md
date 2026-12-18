@@ -251,16 +251,16 @@ would change what `print(a)` prints below, and reading a float-context union's r
 pattern would change what `print(d)` prints. At a float destination or beside a float the float
 must hold that value exactly, as it must a decimal integer literal, and a value it does not hold
 is refused (`not exact at f64`, or `at f32`); only `as f32` / `as f64` rounds it. A radix
-constant tree read at an `f64` computes at 64 bits, with integer division, and then
-converts. In another context that reads a radix literal as the value its digits spell (an `f32`
-context, or a union with both an `i32` and an `i64` member) it computes exactly, as a decimal
+constant tree in a context that reads a radix literal as the value its digits spell (a float
+context, or a union with both an `i32` and an `i64` member) computes exactly, as a decimal
 constant tree does ([E9.1](expressions.md#e9-1)), with integer division and with `>>>`, which
 has no exact value, at its left operand's width ([E6.1](expressions.md#e6-1)), 64 bits for a
-radix leaf there (it reads at `i64`, [T3.1](#t3-1), so its shift is a 64-bit shift), and then lands as its value does, so a value no member holds is refused;
+radix leaf there (it reads at `i64`, [T3.1](#t3-1), so its shift is a 64-bit shift), and then
+lands as its value does, so a value no member holds is refused;
 elsewhere, except under `as%` ([E8.4](expressions.md#e8-4)), it computes at its context's width
 and wraps. That door is one-way too:
-computing at 32 bits would change what `print(e)` and `print(p)` print, computing exactly at an
-`f64` what `print(s)` prints, and computing at 64 bits at an `f32` what `print(v)` prints.
+computing at 32 bits would change what `print(e)` and `print(p)` print, and computing at 64 bits
+what `print(s)` and `print(v)` print.
 
 ```vl
 const a: 4294967295 | i32 = 0xFFFFFFFF
@@ -278,9 +278,7 @@ print(p) // prints 4611686014132420609
 const h: 4294967295 | f64 = 0x8000000000000000
 print(h) // prints 9223372036854776000
 const s: f64 = 0x7FFFFFFFFFFFFFFF + 1
-print(s) // prints -9223372036854776000
-const y: f64 = 0x8000000000000000 + 0
-print(y) // prints -9223372036854776000
+print(s) // prints 9223372036854776000
 const v: f32 = 0x7FFFFFFFFFFFFFFF + 1
 print(v) // prints 9223372000000000000
 const n: i64 | i32 = -0x1 >>> 1
@@ -330,13 +328,14 @@ const k: i32 = 3000000000 // refused: constant 3000000000 overflows i32 — writ
 > arithmetic, so a float context reads the value its digits spell, as C, Go and JavaScript do. A
 > union's typed members decide its context; a literal member decides only when the union has no
 > `i32`, `i64` or float member. A radix tree computes at a fixed width (32 or 64 bits) in a
-> pattern context and at an `f64`, where it is the integer arithmetic it would be at run time on
-> `i64`, then converted, so `0x7FFFFFFFFFFFFFFF + 1` at `f64` equals `(x + 1) as f64` for an `i64`
-> `x` (Go and Zig compute it exactly, TypeScript and Swift in doubles); in another value context
-> it is a value, exact as Go's and Zig's constants and VL's decimal trees are.
+> pattern context; in a value context it is a value, exact with integer division and refused
+> where its use cannot hold it, as Go's untyped constants, C#'s constant expressions and Zig's
+> `comptime_int` are and as VL's decimal trees and single radix leaves are. Wrapping at 2^64 would
+> give a float context a pattern meaning it does not have (coordinator, 2026-12-18, with the
+> owner's leave to overrule ruling 4.2).
 
-> Status: a radix tree under `as f32` computes at 32 bits (`(0xFFFFFFFF + 1) as f32` prints 0,
-> D19908), one beside a float operand is rounded where the float does not hold its value, rather
+> Status: a radix tree under `as f32` computes at 32 bits (`(0xFFFFFFFF + 1) as f32` prints 0),
+> and one under `as f64` at 64 bits, so a value past `i64` wraps (D19908), one beside a float operand is rounded where the float does not hold its value, rather
 > than refused (D19907), and one holding `>>>` in a float context is not folded, so it is rounded
 > at `f64` and refused as `i64` at `f32` (D19928). The acceptance grid is
 > `scripts/oracle/radix-float-grid.ts`.
