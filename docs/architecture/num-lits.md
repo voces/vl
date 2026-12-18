@@ -87,7 +87,9 @@ bits, so only their operands must be held too:
   straight-line tree the pin reaches in an `if` or `match` arm is adopted at `i64` there
   (`cexPathsArmsSettle`), as at the destination itself; `cexPathsSettle` pins at a cast, an operand
   peer and the peer arms of an `if` or `match` (`cexPathsArmsSettle`), descending the tree's
-  joins. Where the tree's type is its own (an unannotated binding, return or element, or a type
+  joins. A literal operand peer is the tree's own and imposes its own type, `i64` where a leaf only
+  `i64` holds (`cpOwnI64`), never the width `W` the tree was typed at; the paths shift its side's
+  `>>>`s at 64 bits by the same predicate, so admission and emit read one width. Where the tree's type is its own (an unannotated binding, return or element, or a type
   parameter inferred from it), `cexPathsWidth`'s by-value pick stands;
 - at a number union the root's member is picked at run time by its value, one range test over the
   member intervals `writeMemberTy` assigns, none where every root value selects one member; a root
@@ -144,7 +146,8 @@ from the folded literal's text, so no second rounding happens in codegen.
   (the delivery's narrowing pair `i64`→`i32` at the root), `compiler/cex_paths.vl:cexPathsWidth`
   (its type with no destination), `compiler/check_expected.vl:seedExpected` (the
   `>>>` pin, `shruPin64`, at an expected `i64`), `compiler/cex_paths.vl:cexPathsSettle` (that pin at
-  a cast or an operand peer), `compiler/cex_paths.vl:cexPathsWidth` (each decimal `>>>`'s by-value
+  a cast), `compiler/cex_paths.vl:cexPathsPeerSettle` (at an operand peer, a literal peer by its own
+  type), `compiler/cex_paths.vl:cexPathsWidth` (each decimal `>>>`'s by-value
   pick, `shruByValue`), `compiler/cex_paths.vl:cexPathsArmsSettle` (the pin at a join's peer arms,
   and an arm's pinned straight-line tree adopted at `i64`),
   `compiler/check_fit_rules.vl:cexZeroDivisorCheck` (a `/` or `%` by a constant zero divisor),
@@ -312,11 +315,6 @@ width solve.
   reads no value set, so it is admitted at its own width and wraps where the same tree as the
   initializer is refused. The step is for the arm's delivery to the join to call
   `cexPathsDeliver` at the destination the join banks.
-- Two producers decide a straight-line `>>>`'s width inside a tree over joins: the value set
-  (`cpApply`) shifts it at its left value's width, while its operand typing, which the emit
-  follows, shifts it at the width its peers give it, `W` beside a wide join. Admission then reads
-  a value the emit does not compute. The step is for the value set to evaluate a straight-line
-  `>>>` at the width its operand typing gives it, read from one record both consult.
 - Folds that still read a tree on their own path rather than through `litTreeValueAt`:
   `litTreeAdoptWrap` (`radixTreeExact` at 64 bits, wrapped by `cexWrapSigned`), the `as` arms in
   `check_operators.vl` that adopt a radix tree at `i64` under a 64-bit or wrap target,

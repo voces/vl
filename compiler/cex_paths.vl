@@ -29,10 +29,12 @@ import {
   shruPin64Set,
 } from "./check_num_lit_state"
 import {
+  binShiftOp,
   cexCountBelow,
   cexFitsAt,
   cexMisfitMsg,
   litTreeOps,
+  numLitOwnTy,
   shiftCountMsg,
 } from "./check_num_lits"
 import { litTreeAdoptDst } from "./check_num_adopt"
@@ -259,6 +261,8 @@ function cpMemoFresh() {
 }
 // Whether the tree is read at an `i64` destination, where its `>>>` shifts at 64 bits (E6.1).
 let cpAtI64 = false
+// Whether the subtree is read beside an operand peer whose own type is `i64` (`cpPathsWide`).
+let cpPeer64 = false
 
 // Drop this compile's node-keyed tables; the driver calls it wherever the arena resets.
 export function cexPathsReset() {
@@ -266,6 +270,42 @@ export function cexPathsReset() {
   cpOverJoin = Map()
   cpNeedMemo = Map()
   return 0
+}
+
+// The memo key of `ix` in the current reading: the destination and radix modes, and `cpPeer64`.
+function cpMemoKey(ix: i32): i32 {
+  const mode = if cpAtI64 { 3 } else { cexRadixValueBits() / 32 }
+  return (ix * 4 + mode) * 2 + (if cpPeer64 { 1 } else { 0 })
+}
+
+// The paths of `ix`, every `>>>` in it shifting at 64 bits where `wide`: its operand peer's own
+// type is `i64` (`cpOwnI64`), as the straight-line spelling's typing makes it.
+function cpPathsWide(ix: i32, depth: i32, wide: boolean): CexPaths {
+  if !wide || cpPeer64 { return cexPathsAt(ix, depth) }
+  cpPeer64 = true
+  const p = cexPathsAt(ix, depth)
+  cpPeer64 = false
+  return p
+}
+
+// Whether the operand `ix`'s own type is `i64` (types.md T2.1): a literal tree holding a leaf only
+// `i64` holds. The one predicate both the paths (`cpPathsWide`) and the `>>>` pin (`cpMarkShru`)
+// read, so a peer never reads the tree's typed width.
+function cpOwnI64(ix: i32): boolean {
+  if ix < 0 || ix >= P.nodes.length { return false }
+  const e = nodeAt(ix)
+  if e is Paren { return cpOwnI64(e.parInner) }
+  if e is Unary { return cpOwnI64(e.unArg) }
+  if e is BinExpr {
+    return cpOwnI64(e.binLeft) || (!binShiftOp(e.binOp) && cpOwnI64(e.binRight))
+  }
+  if e is IfStmt || e is MatchExpr || e is Block {
+    for l in cpLeavesOf(ix) {
+      if cpOwnI64(l) { return true }
+    }
+    return false
+  }
+  return numLitOwnTy(ix) == TY_I64
 }
 
 // Whether the tree at `ix`, read by `cexPathsAt`, holds a value join.
@@ -279,7 +319,7 @@ export function cexPathsOverJoin(ix: i32): boolean {
 // the memo.
 export function cexPathsAt(ix: i32, depth: i32): CexPaths {
   cpMemoFresh()
-  const key = ix * 4 + (if cpAtI64 { 3 } else { cexRadixValueBits() / 32 })
+  const key = cpMemoKey(ix)
   const known = cpMemo[key]
   if known != null { return known }
   const out = cpPathsOf(ix, depth)
@@ -315,9 +355,10 @@ function cpPathsOf(ix: i32, depth: i32): CexPaths {
   }
   if e is BinExpr {
     if e.binCompound.length > 0 { return cpFail(cexNotConst()) }
-    const l = cexPathsAt(e.binLeft, depth + 1)
+    const peer = !binShiftOp(e.binOp)
+    const l = cpPathsWide(e.binLeft, depth + 1, peer && cpOwnI64(e.binRight))
     if !cexPathsOk(l) { return l }
-    const r = cexPathsAt(e.binRight, depth + 1)
+    const r = cpPathsWide(e.binRight, depth + 1, peer && cpOwnI64(e.binLeft))
     if !cexPathsOk(r) { return r }
     if cexPathsOverJoin(e.binLeft) || cexPathsOverJoin(e.binRight) {
       cpOverJoin[ix] = true
@@ -510,7 +551,7 @@ function cpApply(e: BinExpr, ix: i32, a: Cex, b: Cex, depth: i32): Cex {
   return cexShrUCarrier(
     a,
     b,
-    if !cpAtI64 && !shruPin64At(ix) && cpNarrow(a) && cpCountsBelow32(e) { 32 } else { 64 },
+    if !cpAtI64 && !cpPeer64 && !shruPin64At(ix) && cpNarrow(a) && cpCountsBelow32(e) { 32 } else { 64 },
   )
 }
 
@@ -644,6 +685,13 @@ export function cexPathsSettle(ix: i32, t: i32) {
   const r = parenPeelIx(ix)
   if r < 0 || t != TY_I64 { return 0 }
   return cpMarkShru(r, false)
+}
+
+// Settles the operand `ix` beside its operand peer `peer` typed `peerTy`: a literal peer is the
+// tree's own and imposes its own type (`cpOwnI64`), not the tree's typed width.
+export function cexPathsPeerSettle(ix: i32, peer: i32, peerTy: i32) {
+  if litTreeOps(peer) < 0 { return cexPathsSettle(ix, peerTy) }
+  return cexPathsSettle(ix, if cpOwnI64(peer) { TY_I64 } else { TY_I32 })
 }
 
 // Settles each `if` or `match` arm `arms[i]` (-1: none) at 64 bits where another arm's type
@@ -799,7 +847,7 @@ function cpFitBits(p: CexPaths): i32 {
 function cpStrictNeed(ix: i32): i32 {
   if ix < 0 || ix >= P.nodes.length { return 32 }
   cpMemoFresh()
-  const key = ix * 4 + (if cpAtI64 { 3 } else { cexRadixValueBits() / 32 })
+  const key = cpMemoKey(ix)
   const known = cpNeedMemo[key]
   if known != null { return known }
   const out = cpStrictNeedOf(ix)
@@ -891,8 +939,9 @@ function cpMarkShru(ix: i32, by: boolean) {
           && cpAnyNarrow(cexPathsAt(e.binLeft, 0)),
       )
     }
-    cpMarkShru(e.binLeft, by)
-    return cpMarkShru(e.binRight, by)
+    const peer = !binShiftOp(e.binOp)
+    cpMarkShru(e.binLeft, by && !(peer && cpOwnI64(e.binRight)))
+    return cpMarkShru(e.binRight, by && !(peer && cpOwnI64(e.binLeft)))
   }
   if e is IfStmt || e is MatchExpr || e is Block {
     for l in cpLeavesOf(ix) { cpMarkShru(l, by) }
