@@ -21,6 +21,10 @@ every growth.
 A map operation's receiver is always an IR operand: a global map is read once into a temp (at the row the
 global is stored at) and the operation takes that temp, so no operation node names a global.
 
+The operations that call a shape's helper (find, delete, clear, keys, values) are one node, `RMapHelperOp`,
+carrying the operation, the receiver node (which fixes the shape's row) and its operands; that node is
+the one call site of the helper for its (op, row).
+
 One rule decides the row of an un-annotated list or map: every store into it (a `Map()` store, a
 list-literal element, an index store through its binding) contributes the stored value's build.
 Agreeing builds are the container's row, and builds that land apart refuse at their own row; a

@@ -176,7 +176,11 @@ import {
   lmForUnionArms,
   objLitBuildVariantRow,
 } from "./emit_classify"
-import { mapUnionForKnownArm, mapUnionForPairTy } from "./wasmEmit"
+import {
+  mapUnionForKnownArm,
+  mapUnionForPairTy,
+  mapValuesAreKeys,
+} from "./wasmEmit"
 import { asExprNumCastDomain } from "./emit_union_casts"
 import { litAtomMark, litAtomRollback } from "./emit_lit_atoms"
 import { popRecvIsList, rangeConstIs, rangeConstVal } from "./emit_plan_list"
@@ -345,9 +349,8 @@ import {
   RListStage,
   RMakeClo,
   RMakeRec,
-  RMapDelete,
   RMapGet,
-  RMapIter,
+  RMapHelperOp,
   RMapSet,
   ROptRead,
   RPrimOp,
@@ -1098,6 +1101,11 @@ import {
   FC_I32,
   LBK_REF_AT_SLOT,
   LBK_UNION,
+  MAP_OP_CLEAR,
+  MAP_OP_DELETE,
+  MAP_OP_FIND,
+  MAP_OP_KEYS,
+  MAP_OP_VALS,
   VKind,
   cboxReadsCell,
   coalLinkChainOf,
@@ -11425,7 +11433,13 @@ function mapHasRhs(b: i32[], recvIx: i32, keyIx: i32, ix: i32): Rhs {
   if ka != "plain" && ka != "atom" { return missRhs("map key " + ka) }
   const rk = mapRecvKeyOf(b, recvIx, keyIx, "map has receiver")
   if rk == null { return missRhs(ibMiss) }
-  const r: Rhs = { mhLoc: rk.mkLoc, mhRecv: recvIx, mhKey: rk.mkKey, mhAt: ix }
+  const r: Rhs = {
+    hoOp: MAP_OP_FIND,
+    hoRecv: recvIx,
+    hoArgs: [rk.mkLoc, rk.mkKey],
+    hoAt: ix,
+    hoHit: true,
+  }
   return r
 }
 
@@ -11437,7 +11451,13 @@ function mapDeleteRhs(b: i32[], recvIx: i32, keyIx: i32, ix: i32): Rhs {
   if ka != "plain" && ka != "atom" { return missRhs("map key " + ka) }
   const rk = mapRecvKeyOf(b, recvIx, keyIx, "map delete receiver")
   if rk == null { return missRhs(ibMiss) }
-  const r: Rhs = { mdLoc: rk.mkLoc, mdRecv: recvIx, mdKey: rk.mkKey, mdAt: ix }
+  const r: Rhs = {
+    hoOp: MAP_OP_DELETE,
+    hoRecv: recvIx,
+    hoArgs: [rk.mkLoc, rk.mkKey],
+    hoAt: ix,
+    hoHit: false,
+  }
   return r
 }
 
@@ -11676,7 +11696,14 @@ function mapIterRhs(b: i32[], m: Member, ix: i32): Rhs {
   if !(repNodeAt(irBOpRep(v)) is RMap) {
     return missRhs("map iter receiver rep")
   }
-  const r: Rhs = { miV: v, miAt: ix, miVals: m.memProp == "values" }
+  const op = if m.memProp == "values" && !mapValuesAreKeys(m.memObj, ibFnIx) { MAP_OP_VALS } else { MAP_OP_KEYS }
+  const r: Rhs = {
+    hoOp: op,
+    hoRecv: m.memObj,
+    hoArgs: [v],
+    hoAt: ix,
+    hoHit: false,
+  }
   return r
 }
 
@@ -12724,7 +12751,13 @@ function mapClearStmt(b: i32[], c: Call, ix: i32) {
   if ibMiss != "" { return 0 }
   if g >= 0 { loc = mapGlobalLet(b, f.memObj, g) }
   if ibMiss != "" { return 0 }
-  const r: Rhs = { mcLoc: loc, mcRecv: f.memObj, mcAt: ix }
+  const r: Rhs = {
+    hoOp: MAP_OP_CLEAR,
+    hoRecv: f.memObj,
+    hoArgs: [loc],
+    hoAt: ix,
+    hoHit: false,
+  }
   irBNode(b, { efRhs: r }, -1, ibNoValue, ix)
   return 0
 }
@@ -20573,7 +20606,7 @@ function exprAtPre(b: i32[], ix: i32, cell: boolean, pre: string): Opnd {
     // A result the elaboration stamped at another record than its checked type is laid out at
     // that record's row (`irBNoteRow`), which its field reads read.
     // A held map's `values()` copy is the list of the row its slot holds (`heldListTyOf`).
-    const hl = if rhs is RMapIter { heldListTyOf(ix, rep) } else { -1 }
+    const hl = if rhs is RMapHelperOp && rhs.hoOp >= MAP_OP_KEYS { heldListTyOf(ix, rep) } else { -1 }
     if hl >= 0 { return irBLetTempTy(b, rhs, ix, repNodeOfTy(hl), hl) }
     const st = elabNodeRepAt(ix, ibFnIx)
     const moved = st >= 0 && st != nodeTyAt(ix, ibFnIx)
@@ -24601,7 +24634,7 @@ function stmtNodeGo(b: i32[], ix: i32, sibs: i32[], pos: i32) {
     const rhs = callRhs(b, n, ix)
     if ibMiss != "" { return 0 }
     // A discarded slice or map delete is a value legacy evaluates and drops.
-    if rhs is RListSlice || rhs is RMapDelete {
+    if (rhs is RListSlice || rhs is RMapHelperOp && rhs.hoOp == MAP_OP_DELETE) {
       const sr = exprRepOf(ix)
       if sr < 0 { return skip("slice statement rep") }
       const v = irBLetTemp(b, rhs, ix, sr)
