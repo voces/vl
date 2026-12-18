@@ -86,6 +86,16 @@ order:
    taken only when that sum is below `N`, which makes the two forms the same program. The fold is
    done before binaryen so that `(p + C) as% i32` and the explicit-offset spelling build
    identically, and so a promise larger than binaryen's fixed 1 KiB can be used.
+
+   One more callee class is admitted at any size: an IR-minted operation helper (a map's find,
+   delete, clear) with exactly one reference in the linked program. The count is taken over the
+   final reachable IR plus every wasm-level reference to the helper; a helper that has a wasm-level
+   reference, or whose one call sits in a function the inliner copies, is not admitted, so a helper
+   is never both inlined and out of line. Inlining runs bottom-up, helpers last, over the
+   linked program (a per-module build sees one module's sites and counts two). The raw ops such a
+   body holds are copyable because each is a pure struct or array access, a `ref.null` or a call to
+   another helper, none reads a frame or capture; the flag is on the op, and the verifier's raw-op
+   rule (a raw op only in a helper) accepts a flagged op in any function.
    `compiler/ir_bce.vl:irBce` is the one proof site for bounds and runs at every rung, so plain
    builds get the same proofs.
 

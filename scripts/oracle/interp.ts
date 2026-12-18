@@ -229,6 +229,29 @@ const frozenTy = new WeakMap<object, Ty>();
 const meetOf = new WeakMap<object, Ty>();
 // The function value an adapter was made from: identity is the original's (A15).
 const fnOrigin = new WeakMap<Fn, Fn>();
+// A lambda that captures no local of an enclosing function is one function wherever it is
+// evaluated (T8.4): each evaluation's value takes the first one's identity.
+const lambdaOne = new WeakMap<FnDecl, Fn>();
+// Whether lambda `fn` evaluated in `env` reads a binding of a scope below the module's; a name
+// the lambda itself declares counts as a read, which only errs towards a new function.
+function capturesLocal(fn: FnDecl, env: Env): boolean {
+  const own = new Set(fn.params.map((p) => p.name));
+  const seen = new Set<object>();
+  let hit = false;
+  const walk = (o: unknown): void => {
+    if (hit || !o || typeof o !== "object" || seen.has(o)) return;
+    seen.add(o);
+    const r = o as Record<string, unknown>;
+    if (r.k === "id" && typeof r.name === "string" && !own.has(r.name)) {
+      for (let e: Env | null = env; e && e.parent?.parent; e = e.parent) {
+        if (e.vars.has(r.name) || e.fns.has(r.name) || e.pending.has(r.name)) { hit = true; return; }
+      }
+    }
+    for (const v of Array.isArray(o) ? o : Object.values(r)) walk(v);
+  };
+  walk(fn.body);
+  return hit;
+}
 // `===`: the same record or list object, the same map or set storage (a handle shares it), the
 // same function value (an adapter is its origin); `null` is itself (A15).
 function sameRef(a: Val, b: Val): boolean {
@@ -1334,20 +1357,6 @@ function equal(a: Val, b: Val): boolean {
 // A written key: a constant no declared key type reached takes its default.
 function litDefault1(v: Val): Val { return v instanceof Lit ? litDefault(v) : v; }
 
-// A key as a map or set stores it (T7.3): every float leaf's -0 as 0 and every NaN as one NaN.
-// A composite key is copied only when a leaf changes.
-function storedKey(v: Val): Val {
-  if (v instanceof Flt) return v.v === 0 || v.v !== v.v ? new Flt(v.v === 0 ? 0 : NaN, v.w) : v;
-  if (typeof v === "number") return Object.is(v, -0) ? 0 : v;
-  if (v instanceof Lit) { const d = litDefault(v), c = storedKey(d); return c === d ? v : c; }
-  if (Array.isArray(v)) { const w = v.map(storedKey); return w.some((x, i) => x !== v[i]) ? w : v; }
-  if (v instanceof Rec) {
-    const w = new Map([...v.f].map(([k, x]) => [k, storedKey(x)] as [string, Val]));
-    return [...w].some(([k, x]) => x !== v.f.get(k)) ? new Rec(w) : v;
-  }
-  return v;
-}
-
 function keyOf(v: Val): string {
   if (v instanceof Lit) v = litDefault(v);
   if (typeof v === "string") return "s" + v;
@@ -2416,7 +2425,7 @@ export class Interp {
       mv.m.clear();
       for (const [k, x] of es) {
         const ck = this.convert(k, r.key, env, depth + 1);
-        mv.m.set(keyOf(ck), [mv.m.get(keyOf(ck))?.[0] ?? storedKey(ck), this.convert(x, r.val, env, depth + 1)]);
+        mv.m.set(keyOf(ck), [mv.m.get(keyOf(ck))?.[0] ?? ck, this.convert(x, r.val, env, depth + 1)]);
       }
       return mv;
     }
@@ -3489,7 +3498,10 @@ export class Interp {
         }
         return e.neg ? !r : r;
       }
-      case "lambda": { const f = new Fn(e.fn, fnFirstEnv(env)); this.instSite("lambda", e.fn.line, e.fn.col, f); return f; }
+      case "lambda": {
+        const f = new Fn(e.fn, fnFirstEnv(env));
+        if (!capturesLocal(e.fn, env)) { const one = lambdaOne.get(e.fn); if (one) fnOrigin.set(f, one); else lambdaOne.set(e.fn, f); }
+        this.instSite("lambda", e.fn.line, e.fn.col, f); return f; }
       case "if": {
         const c = this.asBool(this.eval(e.c, env, null), "if-condition");
         // E9.1 does not list `if`, so with no context its value is typed, not a constant.
@@ -4427,7 +4439,7 @@ export class Interp {
         const k = this.eval(t.i, env, null);
         const key = keyOf(k);
         const old = o.m.get(key);
-        const kk = old ? old[0] : storedKey(litDefault1(this.atElem(o, k, undefined, true)));
+        const kk = old ? old[0] : litDefault1(this.atElem(o, k, undefined, true));
         const vv = this.atElem(o, v instanceof Lit && this.numUnionSlot(o) ? v : old ? adopt(old[1], v) : this.settleOne(o, this.pinLit(o, v)));
         this.wrote(o, new KV(kk, vv) as unknown as Val);
         o.m.set(key, [kk, vv]);
@@ -4725,7 +4737,7 @@ export class Interp {
         case "set": {
           const key = keyOf(a[0]);
           const old = o.m.get(key);
-          const k = old ? old[0] : storedKey(litDefault1(this.atElem(o, a[0], undefined, true))), v = this.atElem(o, this.settleOne(o, this.pinLit(o, a[1])));
+          const k = old ? old[0] : litDefault1(this.atElem(o, a[0], undefined, true)), v = this.atElem(o, this.settleOne(o, this.pinLit(o, a[1])));
           this.wrote(o, new KV(k, v) as unknown as Val);
           o.m.set(key, [k, v]);
           return VOID;
@@ -4743,7 +4755,7 @@ export class Interp {
         case "add": {
           const x = this.atElem(o, this.pinLit(o, a[0])), v = x instanceof Lit ? litDefault(x) : x;
           this.wrote(o, v);
-          if (!o.m.has(keyOf(v))) o.m.set(keyOf(v), storedKey(v));
+          if (!o.m.has(keyOf(v))) o.m.set(keyOf(v), v);
           return VOID;
         }
         case "has": return o.m.has(keyOf(a[0]));
