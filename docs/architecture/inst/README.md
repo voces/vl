@@ -651,10 +651,11 @@ its callee pruned, so a disagreement is a loud internal error, not a silent one.
     `compiler/inst_call_reach_state.vl:instInPlaceCallOf`); a tagged set's arms' recorded instances; the
     value calls the frame ran (`elabValCalls`) and the call's own keys there; at the root, the
     instances its row's rep keyed (`instRepRowReach`). Per declaration the first source that gives
-    one wins, in the order arms, the call's own latest key, value calls, rep rows. Beside them, a
+    one wins, in the order arms, the call's own latest key, value calls, rep rows, except the
+    signature match, which is added beside them (gap below). Beside them, a
     call through a value reaches each callee member's one instance whose parameters are its argument
-    types at the frame (`instSigInst`): alike as keys compare (`tySame`), naming the same set where
-    the parameter names one, and none where several match. Agreed reads take
+    types at the frame (`instSigInst`): alike as keys compare (`tySame`), naming the same set at
+    each function type within a parameter that names one, and none where several match. Agreed reads take
     the reach only where it holds every function the callee's type at the frame may hold
     (`instCallReachFull`): a reach missing a member answers for that member alone. A callee's
     members are its type's own sets, through nullable and union members, never the sets its

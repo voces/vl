@@ -16,6 +16,23 @@ import {
 import { nodeTyIxOf } from "./check_node_tys"
 import { parenPeelIx } from "./check_places"
 import { substTyDeep } from "./check_relate_core"
+import {
+  TyArray,
+  TyErr,
+  TyFunc,
+  TyLit,
+  TyMap,
+  TyNeg,
+  TyNullable,
+  TyObj,
+  TyPrim,
+  TyUnion,
+  TyVar,
+  tyAt,
+  tyElemOf,
+  tyKeyOf,
+  tyValOf,
+} from "./check_types"
 import { tySameSealed } from "./emit_ty_seal"
 import {
   ekByDecl,
@@ -105,8 +122,7 @@ export function instCallReachAt(c: i32, k: i32): i32[] {
 }
 
 // The one instance of member `m` whose parameters are call `c`'s argument types at `k`, keyed
-// alike (`tySameSealed`) and naming the same set where the parameter names one; -1 where none or
-// several.
+// alike (`tySameSealed`) and naming the same sets (`instSetsAlike`); -1 where none or several.
 function instSigInst(m: i32, cn: Call, c: i32, k: i32): i32 {
   const ats: i32[] = []
   for a in callArgPlaces(cn, c) {
@@ -132,9 +148,7 @@ function instSigInst(m: i32, cn: Call, c: i32, k: i32): i32 {
         const pt = nonNullTy(
           substTyDeep(nodeTyIxOf(dn.fnParams[i]), ekNames[o], ekTys[o]),
         )
-        const ps = elabFnSetOf(pt)
-        if !tySameSealed(ats[i], pt)
-          || ps.length > 0 && !i32ListEq(ps, elabFnSetOf(ats[i])) {
+        if !tySameSealed(ats[i], pt) || !instSetsAlike(pt, ats[i], []) {
           same = false
         }
         i = i + 1
@@ -146,6 +160,71 @@ function instSigInst(m: i32, cn: Call, c: i32, k: i32): i32 {
     }
   }
   return got
+}
+
+// Whether each function type within `p` that names a set has argument type `a`'s same set at the
+// same position, `a` keyed alike with `p`.
+function instSetsAlike(p: i32, a: i32, path: i32[]): boolean {
+  if p < 0 || a < 0 || p == a || i32ListHas(path, p) { return true }
+  path.push(p)
+  const x = tyAt(p)
+  const y = tyAt(a)
+  let r = true
+  match x {
+    TyFunc => {
+      const ps = elabFnSetOf(p)
+      if ps.length > 0 && !i32ListEq(ps, elabFnSetOf(a)) { r = false }
+      if y is TyFunc && x.fnParamTypes.length == y.fnParamTypes.length {
+        let i = 0
+        while r && i < x.fnParamTypes.length {
+          r = instSetsAlike(x.fnParamTypes[i], y.fnParamTypes[i], path)
+          i = i + 1
+        }
+        if r { r = instSetsAlike(x.fnRet, y.fnRet, path) }
+      }
+    }
+    TyArray => {
+      if y is TyArray { r = instSetsAlike(tyElemOf(x), tyElemOf(y), path) }
+    }
+    TyNullable => {
+      if y is TyNullable { r = instSetsAlike(x.nInner, y.nInner, path) }
+    }
+    TyMap => {
+      if y is TyMap {
+        r = instSetsAlike(tyKeyOf(x), tyKeyOf(y), path)
+          && instSetsAlike(tyValOf(x), tyValOf(y), path)
+      }
+    }
+    TyObj => {
+      if y is TyObj {
+        let i = 0
+        while r && i < x.objFieldNames.length {
+          let j = 0
+          while j < y.objFieldNames.length
+            && y.objFieldNames[j] != x.objFieldNames[i] {
+            j = j + 1
+          }
+          if j < y.objFieldTypes.length {
+            r = instSetsAlike(x.objFieldTypes[i], y.objFieldTypes[j], path)
+          }
+          i = i + 1
+        }
+      }
+    }
+    TyUnion => {
+      if y is TyUnion && x.uMembers.length == y.uMembers.length {
+        let i = 0
+        while r && i < x.uMembers.length {
+          r = instSetsAlike(x.uMembers[i], y.uMembers[i], path)
+          i = i + 1
+        }
+      }
+    }
+    // A leaf holds no function.
+    TyPrim | TyErr | TyVar | TyLit | TyNeg => {}
+  }
+  path.pop()
+  return r
 }
 
 // `instCallReachAt`, where it holds an instance of every function the callee's type at `k` may
