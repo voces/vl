@@ -62,7 +62,6 @@ import {
   KEY_OP_CANON,
   KEY_OP_FEQ,
   KEY_OP_HASH,
-  KEY_OP_HASH_KEY,
   KEY_OP_HASH_NUM,
   KEY_OP_PROBE,
   KEY_OP_RESIZE,
@@ -148,12 +147,7 @@ import {
   uBoxPIdx,
 } from "./emit_state"
 import { mValKeyBackOf } from "./ir_val_key"
-import {
-  MAP_KEY_I32,
-  MAP_KEY_STR,
-  MAP_KEY_VAL,
-  mapValKeyTyOf,
-} from "./check_ty_rep"
+import { MAP_KEY_STR, MAP_KEY_VAL, mapValKeyTyOf } from "./check_ty_rep"
 
 let hf: IrFn = irFnNew(-1, "")
 // The bodies being built, innermost last.
@@ -1653,6 +1647,24 @@ export function irMapSetValRep(vk: string, heap: i32): i32 {
   return arr(heap, true)
 }
 
+// The rep of a map store's key of key kind `kk`.
+function mapSetKeyRep(kk: i32): i32 {
+  if kk == MAP_KEY_STR { return str() }
+  if kk >= MAP_KEY_VAL { return eqReadRep(keyValRep(kk - MAP_KEY_VAL)) }
+  return I32()
+}
+
+// The functype of `__map_set_<row>__` over shape tys `t` and value rep `valRep`: the same reps
+// `irMapSetFnCode` takes its parameters at.
+export function irMapSetFuncType(t: MapCompactTys, valRep: i32) {
+  wFuncTypeTag()
+  wULEB(3)
+  wParamValtype(arr(t.mapTy, false))
+  wParamValtype(mapSetKeyRep(t.keyKind))
+  wParamValtype(valRep)
+  wULEB(0)
+}
+
 // `__map_set_<row>__(m, key, value)`: a map's `set` or a Set's `add`. A present key's value is
 // overwritten (a Set's left alone); a new key is appended after compacting a map whose dead
 // entries outnumber its live ones by `INITIAL_CAP`, stored canonical (T7.3), and indexed, and the
@@ -1668,10 +1680,7 @@ export function irMapSetFnCode(
   const vi = kk - MAP_KEY_VAL
   begin(repNodeOfTy(TY_NEVER))
   const m = param(arr(mapTy, false))
-  let keyRep = I32()
-  if kk == MAP_KEY_STR { keyRep = str() }
-  if kk >= MAP_KEY_VAL { keyRep = eqReadRep(keyValRep(vi)) }
-  const key = param(keyRep)
+  const key = param(mapSetKeyRep(kk))
   const v = param(valRep)
   const slot = local(I32(), 3)
   const ent = local(I32(), 4)
@@ -1734,7 +1743,7 @@ export function irMapSetFnCode(
     eff(
       "array.set",
       aTy(),
-      [ixt, shl(slot, 1), if kk == MAP_KEY_I32 { key } else { h }],
+      [ixt, shl(slot, 1), if kk >= MAP_KEY_VAL { h } else { key }],
       0,
     )
   }
@@ -1769,7 +1778,7 @@ export function irMapSetFnCode(
   }
   const kb = mapArr(m, mapTy, MF_KEYS, t.keysBack)
   const canon = if kk >= MAP_KEY_VAL { keyValCanonFn(vi) } else { -1 }
-  const kv = if canon >= 0 { raw(keyRep, "call", -1, [key], canon) } else { key }
+  const kv = if canon >= 0 { raw(mapSetKeyRep(kk), "call", -1, [key], canon) } else { key }
   eff("array.set", t.keysBack, [kb, count, kv], 0)
   if !t.isSet {
     growFull(m, t, MF_VALS, t.valsBack, count, cap, nv, null, null)
@@ -3317,7 +3326,6 @@ export function irKeyHelpFnCode(out: u8[], row: i32): i32 {
   const arg = gKeyHelpArg[row]
   if op == KEY_OP_FEQ { return keyFeqFnCode(out, arg) }
   if op == KEY_OP_HASH_NUM { return keyHashNumFnCode(out, arg) }
-  if op == KEY_OP_HASH_KEY { return keyHashKeyFnCode(out, arg) }
   if op == KEY_OP_CANON { return keyCanonFnCode(out, arg) }
   if op == KEY_OP_HASH { return keyHashFnCode(out, arg) }
   if op == KEY_OP_SAME { return keySameFnCode(out, arg) }
@@ -3351,10 +3359,7 @@ export function irKeyHelpFuncType(row: i32) {
     }
     return 0
   }
-  const p = if op == KEY_OP_FEQ
-    || op == KEY_OP_HASH_NUM
-    || op == KEY_OP_HASH_KEY
-    || op == KEY_OP_CANON { numRep(arg) } else { eqReadRep(arg) }
+  const p = if op == KEY_OP_FEQ || op == KEY_OP_HASH_NUM || op == KEY_OP_CANON { numRep(arg) } else { eqReadRep(arg) }
   wULEB(if op == KEY_OP_FEQ || op == KEY_OP_SAME { 2 } else { 1 })
   wParamValtype(p)
   if op == KEY_OP_FEQ || op == KEY_OP_SAME { wParamValtype(p) }
@@ -3397,16 +3402,6 @@ function keyHashNumFnCode(out: u8[], k: i32): i32 {
   set(bits, raw(I64(), "bits64", -1, [d], 0))
   ret(tagOfI64(bits))
   return finish("__key_hash_num__", out)
-}
-
-// The hash helper of a bare number key of kind `k` (`keyHashBare`).
-function keyHashKeyFnCode(out: u8[], k: i32): i32 {
-  begin(I32())
-  const v = param(numRep(k))
-  ret(
-    keyHashBare(k, v, { kd: local(F64(), 1), kbits: local(I64(), 2), ksv: v }),
-  )
-  return finish("__key_hash_key__", out)
 }
 
 // Float key `v` of kind `k` as a map stores it: -0 as 0 and every NaN as the one NaN.

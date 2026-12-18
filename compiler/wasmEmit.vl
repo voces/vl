@@ -637,7 +637,6 @@ import {
   localDeclIx,
   localIsRef,
   mIntMonoArmUsed,
-  mapScratchBase,
   markFnAddrTaken,
   mkArrTy,
   mkListTy,
@@ -12871,10 +12870,15 @@ export function mapSetValArmOf(
 // (an inner map op in the value clobbers it), then the store, through the shape's helper where
 // its row reserved one. `mset` a Set's store; `park` keeps the value for the assignment.
 export function mapSetTail(mslot: i32, mset: boolean, park: boolean): i32 {
+  if mslot == -3 {
+    return emitFail("emitProgram: a map operation's operand has no map type")
+  }
   cmSlot = mslot
   // [mapRef, key, value] are the shape's store helper's params, in order; a Set has its own.
   const setFn = mapSetFnOf(if mset { mapShapeOfSet(mslot) } else { mslot })
-  if setFn < 0 { return emitFail("emitProgram: map store has no shape row") }
+  if setFn < 0 {
+    return emitFail("internal: a map store's shape reserved no store helper")
+  }
   if park { fbLocalTee(mapSetValStashLocal(mslot)) }
   fbCall(setFn)
   if park { mapSetParked(mslot) }
@@ -12936,35 +12940,6 @@ function mapSetFnOf(sh: i32) {
     gTailFnRows.push(row)
   }
   return gMapSetFn[row]
-}
-
-// `__map_set_<row>__(m, k, v)`'s functype for map shape `sh`: the map, its key rep and the value
-// in the type a set site's value expression leaves.
-export function mapSetFuncType(sh: i32) {
-  const saved = cmSlot
-  cmSlot = mapShapeFoldSet(sh)
-  fbFuncTypeHead(3)
-  fbRefValtype(cmMapTy())
-  const k = cmKeyKind()
-  if k == MAP_KEY_I32 { fbValtype("i32", -1) }
-  else if k >= MAP_KEY_VAL { wBytes(valKeyElemValtype(k)) }
-  else { fbRefValtype(sTy()) }
-  if sh < 0 {
-    fbValtype("i32", -1) // the mono map's value
-  } else if mvValKindAt(sh) == "f64" {
-    fbValtype("f64", -1)
-  } else if mvValKindAt(sh) == "i64" {
-    fbValtype("i64", -1)
-  } else if mvValKindAt(sh) == "f32" {
-    fbValtype("f32", -1)
-  } else if mvValKindAt(sh) == "v128" {
-    fbValtype("v128", -1)
-  } else {
-    fbRefNullValtype(mvValElemHeapOf(sh)) // the vals element
-  }
-  wULEB(0)
-  cmSlot = saved
-  return 0
 }
 
 // The keys' and values' backings: `M.keys` and `M.vals` hold them directly, their entry length
@@ -28046,12 +28021,6 @@ function emitForInMapResync(mapL: i32, curL: i32, seqL: i32, shape: i32) {
   fbLocalSet(curL)
   fbEnd()      // end (if)
   return 0
-}
-
-// The compaction helper for map shape `sh` (a Set folds onto its key rep's mono map), or -1
-// when the module reserved none: nothing deletes, so no entry is ever dead (D2315).
-function mapCompactFnOf(sh: i32) {
-  return helpMapCompactFn(mapShapeRow(sh, mvMapTypeIdx.length))
 }
 
 // Does the code under `ix` assign the bare name `nm`, outside any nested function?

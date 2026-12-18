@@ -71,10 +71,12 @@ map-only rule beside a list rule would be two producers of one fact.
    `emitFail`, never a fallback; a check sweeps the two for agreement. A key's tag is its `$hash`, and the probe
    confirms a tag match with the key type's key-mode `$eq`. Both come from the equality plan
    ([`eq-plan`](../proposals/eq-plan.md), "Key relation and hash"). The map stores the key as
-   delivered, so a key mutated after insertion is lost and `keys()` yields the objects inserted.
+   delivered, so a key mutated after insertion is lost and `keys()` yields the objects inserted;
+   a bare float key is stored in its canonical spelling (eq-plan, "Key relation and hash").
    A `set` or an `add` has one producer at every optimisation level, the shape's store helper
-   `compiler/ir_helper.vl:irMapSetFnCode`: the probe, the overwrite or the append, the compaction
-   an append triggers, the index entry and the resize.
+   `compiler/ir_helper.vl:irMapSetFnCode`, which also writes its functype: the probe, the overwrite
+   or the append, the compaction an append triggers, the key's tag and stored spelling, the index
+   entry and the resize.
    The map writers read the key only through one key-side enumeration, reached from a shape only by
    `mapShapeKeyKind`: `compiler/wasmEmit.vl:cmKeyKind` and its accessors, and the dispatch on the
    key code in the probe, the append's tag, the resize, the slot position, clear, delete,
@@ -179,7 +181,9 @@ other than insertion order, and a map operation reading a struct other than the 
 was built at because a reader with no rule for the operand fell through to a real shape. A map's
 entry count or capacity disagreeing between the map and a list it holds: it holds none. A map key
 compared or hashed by a relation other than `==`'s key mode, and two equal key types holding
-different structs.
+different structs. A map entry stored differently by optimisation level or shape, such as a
+tag, canonical key, compaction or growth one writer has and another lacks: one store helper per
+shape writes every append.
 
 ## Status and gaps
 
