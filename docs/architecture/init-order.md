@@ -65,18 +65,18 @@ run-time guard deciding by spelling what the checker resolved.
 
 1. **The touch set (built).** The columns `touchRd` and
    `touchWr` of `compiler/check_effect_rows.vl`, filled by the effect walk with the edges above;
-   `VL_TOUCH_SET=1` dumps them. The row for a top-level lambda literal comes with
-   step 2, which walks the top level.
-2. **The check (built).** The check records a run point at each name, and at each site that may
-   call through a member or an operator (`ioMayCall`: a `.` or `?.` read or method call, a user
-   index read or `[]=` store, a user binary operator); the grade resolves such a site's callee
-   with `compiler/check_escape_parts.vl:esSiteCallee`, the resolver the effect walk charges the
-   same site's call edge with, so a run point and its edge name one function. A called name
-   resolves to the declaration the binder gave it, so a lambda's call of an enclosing body's local
-   function is an edge. A top-level run point grades the locals of its own statement's blocks by
-   source order, as a body's run point grades its body's.
+   `VL_TOUCH_SET=1` dumps them.
+2. **The check (partial).** Run points come from the one site table: the listener
+   (`siteRunSet`) records each name and site→declaration reference top-level code makes; a member
+   call, which the binder records before the walk, is recorded again from its record
+   (`memberDeclOf`) when the walk reaches it. A called name resolves through
+   `compiler/check_escape_parts.vl:esRunTarget`, the function its binding runs, for both the run
+   point and the effect walk's call edge. A top-level run point grades the locals of its own
+   statement's blocks by source order, as a body's run point grades its body's. Open: a call
+   through a field holding a function is graded where the function escapes, not where it runs,
+   and creating a function value that reads a never-written local is not a run point.
 3. **The move plan (built).** A program's bytes change only when a move fires.
-4. Delete `initGuardScan`'s emission half and `igSettle`,
+4. Once step 2 is whole, delete `initGuardScan`'s emission half and `igSettle`,
    `__init_fail__`, the progress cell and per-binding bit (`gInitBitIdx`), and `cboxUnsetRead`'s
    trap.
 

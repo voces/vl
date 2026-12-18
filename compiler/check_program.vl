@@ -140,7 +140,6 @@ import {
 } from "./ast"
 import { declIsExportedFn } from "./check_exp_obs"
 import {
-  IO_CALL,
   IO_EXTERN,
   ioBound,
   ioDecl,
@@ -269,6 +268,7 @@ import {
   esIsBuiltLiteral,
   esIsTyVar,
   esMemberObj,
+  esRunTarget,
   esScopePush,
   esScopeTruncate,
   esSiteCallee,
@@ -6621,7 +6621,7 @@ function checkInitOrder(root: i32) {
   }
   let i = 0
   while i < ioSite.length {
-    const fn = ioRunTarget(ioSiteDecl(ioSite[i], ioDecl[i]))
+    const fn = esRunTarget(ioDecl[i])
     if ioGraded(mv, i, fn) {
       if ioStmt[i] >= 0 { ioDemandTop(mv, fn, ioStmt[i]) }
       ioDemandBody(mv, fn, ioSite[i])
@@ -6634,7 +6634,7 @@ function checkInitOrder(root: i32) {
   ioPlanSave(mv)
   i = 0
   while i < ioSite.length {
-    const fn = ioRunTarget(ioSiteDecl(ioSite[i], ioDecl[i]))
+    const fn = esRunTarget(ioDecl[i])
     if ioGraded(mv, i, fn) {
       const j = if ioStmt[i] < 0 { -1 } else { top.at[ioStmt[i]] ?? -1 }
       mv.own = ioOwnBinding(i)
@@ -6692,14 +6692,21 @@ function ioGraded(mv: IoMoves, i: i32, fn: i32): boolean {
 }
 
 // Whether site `i` is one the order is graded at: not a `const`'s function initialiser, not a
-// declaration itself, and in a body or a top-level statement of the entry module.
+// top-level statement that runs nothing (`ioStmtRuns`), and in a body or a top-level statement
+// of the entry module.
 function ioSitePlaced(mv: IoMoves, i: i32): boolean {
   const site = ioSite[i]
-  if (ioBound[site] ?? false)
-    || mv.top.at.has(site) && nodeAt(site) is FuncDecl {
+  if (ioBound[site] ?? false) || mv.top.at.has(site) && !ioStmtRuns(site) {
     return false
   }
   return ioStmt[i] < 0 || mv.top.at.has(ioStmt[i])
+}
+
+// Whether top-level statement `st` runs what its site names: a call, an operator or a getter
+// read does, while a function declaration or a bare name only names a function.
+function ioStmtRuns(st: i32): boolean {
+  const n = nodeAt(st)
+  return !(n is FuncDecl || n is Ident)
 }
 
 function ioPlanNew(box: i32, stmts: i32[]): IoPlan {
@@ -6988,32 +6995,6 @@ function ioInList(u: i32, site: i32): boolean {
 function ioTokOf(ix: i32): i32 {
   if ix < 0 || ix >= nodeToks.length { return -1 }
   return nodeToks[ix]
-}
-
-// The declaration run point `site` names: `decl`, or for a call site (`IO_CALL`) the function
-// it calls through a member or an operator, as the effect walk charges it.
-function ioSiteDecl(site: i32, decl: i32): i32 {
-  if decl != IO_CALL { return decl }
-  return esSiteCallee(site)
-}
-
-// The function a run point at a reference to `decl` runs: the function itself, or the one a
-// `const` holds by name or as a lambda; -1 for any other binding.
-function ioRunTarget(decl: i32): i32 {
-  let d = decl
-  const seen: {[i32]: boolean} = Map()
-  while d >= 0 && d < P.nodes.length && !(seen[d] ?? false) {
-    seen[d] = true
-    const n = nodeAt(d)
-    if n is FuncDecl { return d }
-    if !(n is LetDecl) { return -1 }
-    if n.letKw != "const" || n.letInit < 0 { return -1 }
-    const init = nodeAt(n.letInit)
-    if init is FuncDecl { return n.letInit }
-    if !(init is Ident) { return -1 }
-    d = identDeclOf(n.letInit)
-  }
-  return -1
 }
 
 // Grades one run of function `fn` from statement `j` (`stmts.length` for the end of the top

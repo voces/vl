@@ -8,6 +8,7 @@ import {
   FieldInit,
   FuncDecl,
   Ident,
+  LetDecl,
   Member,
   ObjLit,
   OptMember,
@@ -33,7 +34,7 @@ import { cwPeel, declFirstParamIsSelf, fnDeclIx } from "./check_write_scan"
 import { nomErasedTyIx } from "./check_ty_rep"
 import { nodeTyIxOf } from "./check_node_tys"
 import { esRows } from "./check_effect_rows"
-import { findFnDeclIn, opDeclAtNode } from "./check_callee"
+import { opDeclAtNode } from "./check_callee"
 import { getSiteFnOf } from "./check_places"
 import { identDeclOf, memberDeclOf, methodFnOfDecl } from "./symbols"
 
@@ -125,32 +126,38 @@ export function esIsTyVar(ty: i32): boolean {
 }
 
 // The `FuncDecl` call `n` at `ix` inside `owner` reaches statically, or -1 (an extern is none).
-// `kind` binds the callee name in the owner's scope (`esLocalKind`): 3 a local function, another
-// local a function value, -1 outside: the binder's local function of an enclosing body or block,
-// else the top-level one. A member call resolves to its `self`-function (`esUfcsCallee`).
+// `kind` binds the callee name in the owner's scope (`esLocalKind`): 3 a local function, -1 a
+// binding outside the owner, which runs the function its declaration does (`esRunTarget`);
+// another local runs a value. A member call resolves to its `self`-function (`esUfcsCallee`).
 export function esCalleeDecl(owner: i32, n: Call, ix: i32, kind: i32): i32 {
   if owner < 0 || owner >= P.nodes.length { return -1 }
   if n.callFn < 0 { return -1 }
   const cf = nodeAt(n.callFn)
   if cf is Ident {
-    const nm = cf.identName
-    if externLinkOf(nm) >= 0 { return -1 }
-    if kind < 0 || kind == 3 {
-      const d = identDeclOf(n.callFn)
-      if esLocalFn(d) { return d }
-    }
-    if kind == 3 {
-      const d = nodeAt(owner)
-      if d is FuncDecl {
-        const nested = findFnDeclIn(d.fnBody, nm)
-        if nested >= 0 && nested != owner { return nested }
-      }
-      return -1
-    }
-    if kind >= 0 { return -1 }
-    return fnDeclIx[nm] ?? -1
+    if externLinkOf(cf.identName) >= 0 { return -1 }
+    if kind < 0 || kind == 3 { return esRunTarget(identDeclOf(n.callFn)) }
+    return -1
   }
   return esUfcsCallee(n.callFn, ix)
+}
+
+// The function a binding `decl` runs when called or named: the function itself, or the one a
+// `const` holds by name or as a lambda, through any chain of names; -1 for any other binding.
+export function esRunTarget(decl: i32): i32 {
+  let d = decl
+  const seen: {[i32]: boolean} = Map()
+  while d >= 0 && d < P.nodes.length && !(seen[d] ?? false) {
+    seen[d] = true
+    const n = nodeAt(d)
+    if n is FuncDecl { return d }
+    if !(n is LetDecl) { return -1 }
+    if n.letKw != "const" || n.letInit < 0 { return -1 }
+    const init = nodeAt(n.letInit)
+    if init is FuncDecl { return n.letInit }
+    if !(init is Ident) { return -1 }
+    d = identDeclOf(n.letInit)
+  }
+  return -1
 }
 
 // Whether `d` is a function a body or a block declares, not a top-level one.
