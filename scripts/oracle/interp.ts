@@ -40,6 +40,7 @@ export class Lit {
   // 64-bit reading too: `i` is the 32-bit one (ruling A: it computes at the use's width).
   w64: bigint | null = null;
   trap64 = false; // its 64-bit reading divides by zero
+  countRadix = false; // its radix leaves are only shift counts, which choose no width (T2.3)
   ex: bigint | null = null; // a radix tree's exact value, its leaves their digits' values, where `i` is not
   arm: Expr | null = null; // a join's taken float constant arm, for an f32 peer to fold again (Q9)
 
@@ -727,7 +728,7 @@ function litTo(l: Lit, k: string, cast = false): Val {
 // 64-bit reading a width-dependent operator set keeps that reading.
 function radixValue(l: Lit): bigint {
   if (l.ex !== null) return l.ex;
-  return widthDep(l) ? wrap64(v64(l)) : l.i!;
+  return widthDep(l) && !l.countRadix ? wrap64(v64(l)) : l.i!;
 }
 
 // T2.3 (owner ruling 4.1): a radix literal in a float context is the value its digits spell.
@@ -926,7 +927,15 @@ function joinHasRadix(e: Expr): boolean {
     return arm(e.t) || arm(e.f);
   }
   if (e.k === "un") return joinHasRadix(e.e);
-  if (e.k === "bin") return joinHasRadix(e.l) || joinHasRadix(e.r);
+  if (e.k === "bin") return joinHasRadix(e.l) || (!SHIFTS.has(e.op) && joinHasRadix(e.r));
+  return treeHas(e, "radix");
+}
+const SHIFTS = new Set(["<<", ">>", ">>>"]);
+// T2.3: read as a value, a radix leaf outside a shift's count makes the tree 64 bits wide.
+function valueHasRadix(e: Expr): boolean {
+  if (e.k === "id") { const d = constInits.get(e.name); return !!d && valueHasRadix(d); }
+  if (e.k === "un") return valueHasRadix(e.e);
+  if (e.k === "bin") return valueHasRadix(e.l) || (!SHIFTS.has(e.op) && valueHasRadix(e.r));
   return treeHas(e, "radix");
 }
 function treeHas(e: Expr, what: "radix" | "float", env?: Env): boolean {
@@ -1008,6 +1017,7 @@ function radixAtWidth(op: string, a: Lit, b: Lit, expK: string | null): Lit {
   if (expK === "i32" && (a.radix === 64 || (!shift && b.radix === 64))) throw new LitFault("literal typed from uses: a pattern wider than 32 bits at i32");
   const l = new Lit(w === 64 ? at(64, v64(a), q64()) : at(32, a.i!, b.i!), null, w);
   l.derived = true;
+  l.countRadix = shift && (!a.radix || a.countRadix);
   // No use has fixed the width: keep the 64-bit reading for a use that turns out to be i64.
   if (w === 32 && !expK) {
     try {
@@ -3775,7 +3785,7 @@ export class Interp {
           // join of radix arms included, and a decimal left's own type otherwise.
           const shr = !castOperand && op === ">>>" && constLike(e.l) && isConstTree(e.r);
           const src = shr ? e.l : isConstTree(e) || constShift(e) ? (isConstTree(e) ? e : e.l) : null;
-          const radix = !!src && (treeHas(src, "radix") || (shr && isJoinTree(src) && joinHasRadix(src)));
+          const radix = !!src && (shr ? valueHasRadix(src) || (isJoinTree(src) && joinHasRadix(src)) : treeHas(src, "radix"));
           // A join is no constant tree, so its 64-bit value is the float's here, as a tree's is.
           if (x.name === "f64" && radix && shr && !isConstTree(src!)) {
             const v = this.binary(e, env, I64_TY);
