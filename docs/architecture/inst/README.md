@@ -1546,6 +1546,11 @@ template's type is not every instance's (legacy below), beside its co-producer
 - Legacy: mono clones and re-checks each instance and re-runs collect passes over what it minted,
   and the IR builder builds from the clone (`compiler/emit_mono.vl:monomorphize`); removed by INST I2
   for declared generics and INST I3 for hole functions.
+- Legacy: mono's walk visits only the bodies holding a generic, a name bound to one, a concrete
+  higher-order call, a tagged arm or a function-holding or open value
+  (`compiler/emit_mono.vl:monomorphize`), and every body when the elaboration keyed a callback
+  (`elabCbAnnKeyedAny`) or a reached node was minted after the write index; its generic half goes
+  with INST I2 and I3.
 - Legacy: two producers build a hole lambda's instances, split by how it is reached: the call walk
   for a direct call, and a signature demand for a reference no unit serves
   (`compiler/inst_sig_demand.vl:instSigDemands`), which mono instances; removed by INST's one
