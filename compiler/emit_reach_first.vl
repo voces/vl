@@ -75,6 +75,19 @@ let rfDead: {[i32]: boolean} = Map()
 let rfDeadNode: u8[] = []
 // Whether any node is dead, so a minted node's origin is worth following.
 let rfAnyDead = false
+// The walk's state, kept so `reachFirstContinue` extends it: the statements by position, their
+// index by stem, the exported stems, the import aliases, whether each position is reached, the
+// top-level set, the renderers' positions, whether the program is one source, and the name memo.
+let rfStmts: i32[] = []
+let rfByStem: {[string]: i32[]} = Map()
+let rfExported: {[string]: boolean} = Map()
+let rfAliasOf: {[string]: string[]} = Map()
+let rfReached: boolean[] = []
+let rfTop: {[i32]: boolean} = Map()
+let rfIntoAt: i32[] = []
+let rfSingle = true
+let rfNameReach: {[string]: i32[]} = Map()
+let rfOpenReach: {[string]: i32[]} = Map()
 
 // Clears the last program's reach, so a reused instance keeps none of it.
 export function reachFirstReset() {
@@ -84,6 +97,16 @@ export function reachFirstReset() {
   rfDead = Map()
   rfDeadNode = []
   rfAnyDead = false
+  rfStmts = []
+  rfByStem = Map()
+  rfExported = Map()
+  rfAliasOf = Map()
+  rfReached = []
+  rfTop = Map()
+  rfIntoAt = []
+  rfSingle = true
+  rfNameReach = Map()
+  rfOpenReach = Map()
   return 0
 }
 
@@ -138,43 +161,95 @@ function rfSpelled(at: i32) {
 // (`modReachKey`; `byStem` holds both keys, a stem having no `$`), else each such declaration its
 // stem or an import alias names, unless it reads a local (`rfLocalRead`). The rest is dead.
 export function reachFirstCompute(stmts: i32[], roots: {[i32]: boolean}) {
+  reachFirstWalk(stmts, roots)
   rfArmed = true
+  return rfDeadMark(stmts)
+}
+
+// `reachFirstCompute`'s reach without marking the dead statements' nodes.
+export function reachFirstWalk(stmts: i32[], roots: {[i32]: boolean}) {
+  reachFirstReset()
+  rfWalkMore(stmts, roots)
+  rfDead = Map()
+  rfAnyDead = false
+  let d = 0
+  while d < rfStmts.length {
+    if !rfReached[d] {
+      rfAnyDead = true
+      rfDead[rfStmts[d]] = true
+    }
+    d = d + 1
+  }
+  return 0
+}
+
+// Extends the last walk with statements `more`, walking only what it had not reached; returns the
+// statements it reaches now. A statement the last walk listed keeps its position.
+export function reachFirstContinue(
+  more: i32[],
+  roots: {[i32]: boolean},
+): i32[] {
+  return rfWalkMore(more, roots)
+}
+
+// Keeps the last walk for `reachFirstContinue` while no statement reads as dead.
+export function reachFirstPause() {
+  rfDead = Map()
+  rfAnyDead = false
+  return 0
+}
+
+// Whether the last walk lists statement `st`.
+export function reachFirstLists(st: i32): boolean { return rfTop.has(st) }
+
+function rfWalkMore(more: i32[], roots: {[i32]: boolean}): i32[] {
+  if rfSeen.length == 0 { rfSeen = __array_new_default__(P.nodes.length) }
+  while rfSeen.length < P.nodes.length { rfSeen.push(0) }
   rfMark = P.nodes.length
-  rfSeen = __array_new_default__(rfMark)
-  const byStem: {[string]: i32[]} = Map()
-  const exported: {[string]: boolean} = Map()
-  const aliasOf: {[string]: string[]} = Map()
-  for t in reExpTarget { exported[rfStem(t)] = true }
-  const reached: boolean[] = []
   const work: i32[] = []
+  // A name's memo holds the statements listed when it is met; `more` may add to them.
+  if rfStmts.length > 0 {
+    rfNameReach = Map()
+    rfOpenReach = Map()
+  }
+  // A stem the entry exports reaches each statement of it, listed before or now.
+  for t in reExpTarget {
+    const k = rfStem(t)
+    if !rfExported.has(k) {
+      rfExported[k] = true
+      rfReachStem(rfByStem[k] ?? [], rfReached, work)
+    }
+  }
   // A statement list with no import is a single-source program: it stages its export table only
   // after the elaboration, and every `export`-marked function is the program's.
-  let single = true
-  for st in stmts {
-    if nodeAt(st) is ImportDecl { single = false }
+  for st in more {
+    if nodeAt(st) is ImportDecl { rfSingle = false }
   }
+  const base = rfStmts.length
   let i = 0
-  while i < stmts.length {
-    const nd = nodeAt(stmts[i])
-    const k = rfStem(rfDeclName(stmts[i]))
-    if k != "" { rfIndexName(byStem, k, rfDeclName(stmts[i]), i) }
-    else if nd is ImportDecl { rfAliases(nd, aliasOf) }
-    const root = k == "" || exported.has(k) || roots.has(stmts[i])
-    reached.push(root || single && declExported(stmts[i]))
-    if reached[i] { work.push(i) }
+  while i < more.length {
+    const st = more[i]
+    const nd = nodeAt(st)
+    rfStmts.push(st)
+    rfTop[st] = true
+    const k = rfStem(rfDeclName(st))
+    if k != "" { rfIndexName(rfByStem, k, rfDeclName(st), base + i) }
+    else if nd is ImportDecl { rfAliases(nd, rfAliasOf) }
+    const root = k == "" || rfExported.has(k) || roots.has(st)
+    rfReached.push(root || rfSingle && declExported(st))
+    if rfReached[base + i] { work.push(base + i) }
     i = i + 1
   }
+  for p in stmtsOf(more, tplIntoDecl()) { rfIntoAt.push(base + p) }
   // The statements a spelled name can still reach, by the name as spelled (outside and inside an
   // open body): emptied once they are, so a name met again costs one lookup.
-  const nameReach: {[string]: i32[]} = Map()
-  const openReach: {[string]: i32[]} = Map()
-  const top: {[i32]: boolean} = Map()
-  for st in stmts { top[st] = true }
-  const intoAt = stmtsOf(stmts, tplIntoDecl())
+  const stmts = rfStmts
+  const now: i32[] = []
   const todo: i32[] = []
   const opens: boolean[] = []
   while work.length > 0 {
     const s = work.pop()
+    now.push(stmts[s])
     todo.push(stmts[s])
     opens.push(false)
     while todo.length > 0 {
@@ -183,41 +258,42 @@ export function reachFirstCompute(stmts: i32[], roots: {[i32]: boolean}) {
       if at >= 0 && at < rfMark && rfSeen[at] == 0 {
         rfSeen[at] = 1
         // An integer `toString` part reaches the renderer it is built with in place.
-        if intoAt.length > 0 && tplIntHoleArg(at) >= 0 {
-          rfReachStem(intoAt, reached, work)
+        if rfIntoAt.length > 0 && tplIntHoleArg(at) >= 0 {
+          rfReachStem(rfIntoAt, rfReached, work)
         }
         const name = if rfRenderWaits(at) { "" } else { rfSpelled(at) }
-        if name != "" && !rfLocalRead(at, name, top) {
-          const nr = if open { openReach } else { nameReach }
+        if name != "" && !rfLocalRead(at, name, rfTop) {
+          const nr = if open { rfOpenReach } else { rfNameReach }
           let ts = nr.get(name)
           if ts == null {
             const stem = rfStem(name)
-            const keys = rfNameKeys(byStem, name, stem, open)
+            const keys = rfNameKeys(rfByStem, name, stem, open)
             const fresh: i32[] = []
-            for k in keys { rfPushLive(stmts, byStem[k] ?? [], fresh) }
+            for k in keys { rfPushLive(stmts, rfByStem[k] ?? [], fresh) }
             if keys[0] == stem {
-              for a in aliasOf[stem] ?? [] {
-                rfPushLive(stmts, byStem[a] ?? [], fresh)
+              for a in rfAliasOf[stem] ?? [] {
+                rfPushLive(stmts, rfByStem[a] ?? [], fresh)
               }
             }
             ts = fresh
           }
-          rfReachStem(rfHeldGoes(at, stmts, ts), reached, work)
+          rfReachStem(rfHeldGoes(at, stmts, ts), rfReached, work)
           nr.set(name, rfHeldWaits(at, stmts, ts))
         }
         rfChildrenPush(at, todo, opens, open)
       }
     }
   }
-  rfDead = Map()
-  rfAnyDead = false
+  return now
+}
+
+// Marks every node under a statement of `stmts` the last walk left out, unless it met the node.
+function rfDeadMark(stmts: i32[]) {
   rfDeadNode = __array_new_default__(rfMark)
-  let d = 0
-  while d < stmts.length {
-    if !reached[d] {
-      rfAnyDead = true
-      rfDead[stmts[d]] = true
-      todo.push(stmts[d])
+  const todo: i32[] = []
+  for st in stmts {
+    if rfDead.has(st) {
+      todo.push(st)
       while todo.length > 0 {
         const at = todo.pop()
         if at >= 0 && at < rfMark && rfDeadNode[at] == 0 && rfSeen[at] == 0 {
@@ -226,7 +302,6 @@ export function reachFirstCompute(stmts: i32[], roots: {[i32]: boolean}) {
         }
       }
     }
-    d = d + 1
   }
   return 0
 }

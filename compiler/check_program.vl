@@ -411,7 +411,9 @@ import {
 } from "./check_leaf_steps"
 import { exprIsCollCtorCall } from "./check_list_origin"
 import {
+  isTyColCap,
   isTyColCapSet,
+  isVarTyIxCap,
   isVarTyIxCapSet,
   isVarTyIxReset,
 } from "./check_list_union"
@@ -426,7 +428,7 @@ import {
   nameHasSep,
   partIsStrLitSet,
 } from "./check_lit_union_spell"
-import { bindProgram, bindProgramAuditDrop } from "./bind"
+import { bindProgram, bindProgramAuditDrop, bindProgramRest } from "./bind"
 import { shapeErrAt, shapeErrMsg, shapeRefsRefuse } from "./check_shape_decl"
 import { intrinsicLaneValueMsg, ivLaneReads } from "./check_intrinsic_values"
 import {
@@ -631,6 +633,7 @@ import {
   fnSettleSet,
   identIsConst,
   tyParamBareOnlyNote,
+  tyParamFnsChecked,
 } from "./check_scopes"
 import {
   tyParamOnlyBareParams,
@@ -747,7 +750,7 @@ import {
   tyToStructStr,
   tyValOf,
 } from "./check_types"
-import { ucCompute } from "./check_unconsumed"
+import { ucCompute, ucComputeRest } from "./check_unconsumed"
 import { wsPassReset } from "./check_width"
 import {
   CW_FR_UNKNOWN,
@@ -4926,6 +4929,122 @@ function settleOpenJoins() {
 }
 
 export function checkProgramPass(rootIx: i32) {
+  if ckEarlyOn { return ckPassRest(rootIx) }
+  ckPassOpen(rootIx)
+  if ckRootsOn {
+    ckRootsSplit(rootIx)
+    lazyHeldWaitSet(true)
+    checkNode(ckClosureRoot)
+    checkSettle(ckClosureRoot)
+    lazyHeldWaitSet(false)
+    // The rest's method picks may still move until its own settle.
+    cwPicksFinalSet(false)
+    checkNode(ckRestRoot)
+    checkSettle(ckRestRoot)
+    return checkFinish(rootIx)
+  }
+  checkNode(rootIx)
+  checkSettle(rootIx)
+  return checkFinish(rootIx)
+}
+
+// Whether the first pass's closure half ran and the rest's half is next, the node count then,
+// and the closure's root (`checkClosureEarly`).
+let ckEarlyOn = false
+let ckEarlyNodes = 0
+let ckEarlyRoot = -1
+export function ckEarlyPending(): boolean { return ckEarlyOn }
+export function ckEarlyFrom(): i32 { return ckEarlyNodes }
+export function ckEarlyReset() {
+  ckEarlyOn = false
+  ckEarlyNodes = 0
+  ckEarlyRoot = -1
+  return 0
+}
+
+// The first pass over the closure's root alone, before the rest is parsed, so every node, type
+// and symbol the closure's check makes precedes the rest's.
+export function checkClosureEarly(closureRoot: i32) {
+  ckPassOpen(closureRoot)
+  ckClosureRoot = closureRoot
+  lazyHeldWaitSet(true)
+  checkNode(closureRoot)
+  checkSettle(closureRoot)
+  lazyHeldWaitSet(false)
+  ckEarlyOn = true
+  ckEarlyNodes = P.nodes.length
+  ckEarlyRoot = closureRoot
+  return 0
+}
+
+// The rest of the first pass after `checkClosureEarly`: the program root `rootIx` lists the
+// closure's statements first. The tables the closure's half filled are kept and grown to the
+// rest's nodes; the binder walks the rest's statements.
+function ckPassRest(rootIx: i32) {
+  ckEarlyOn = false
+  const from = ckEarlyNodes
+  lpOnSet(brkValSeen || lblBlkSeen)
+  recDupFieldErrs()
+  for li in ivLaneReads { tErr(intrinsicLaneValueMsg(li), li) }
+  ckRootsSplit(rootIx)
+  ucComputeRest(ckRestRoot)
+  const rootN0 = nodeAt(rootIx)
+  if rootN0 is Program {
+    gRootStmtsSet(rootN0.progStmts)
+    ctnRootStmtsSet(rootN0.progStmts)
+  }
+  crRows.progRoot = rootIx
+  while nodeTyIx.length < P.nodes.length { nodeTyIx.push(-1) }
+  ckParamDefaultsNote(from)
+  if isTyColCap < P.nodes.length { isTyColCapSet(P.nodes.length) }
+  if isVarTyIxCap < P.nodes.length { isVarTyIxCapSet(P.nodes.length) }
+  const restN = nodeAt(ckRestRoot)
+  if restN is Program { bindProgramRest(rootIx, restN.progStmts) }
+  shapeDeclRefusals()
+  ckTyParamSplit(from)
+  checkExternDecls()
+  ckClosureRoot = ckEarlyRoot
+  cwPicksFinalSet(false)
+  checkNode(ckRestRoot)
+  checkSettle(ckRestRoot)
+  return checkFinish(rootIx)
+}
+
+// Marks each parameter default's expression from node `from` (`lbiDefaultExpr`).
+function ckParamDefaultsNote(from: i32) {
+  let ntz = from
+  while ntz < P.nodes.length {
+    const pn = nodeAt(ntz)
+    if pn is Param {
+      if pn.parDefault >= 0 { lbiDefaultExpr[pn.parDefault] = true }
+    }
+    ntz = ntz + 1
+  }
+  return 0
+}
+
+// A bare-only type parameter whose parameters nothing relates binds per parameter (D15401); scans
+// the nodes from `from`.
+function ckTyParamSplit(from: i32) {
+  tyParamSplitBegin()
+  let sp = from
+  while sp < P.nodes.length {
+    tyParamSplitScan(sp)
+    sp = sp + 1
+  }
+  if tyParamSplitAny() {
+    sp = from
+    while sp < P.nodes.length {
+      tyParamSplitNote(sp)
+      sp = sp + 1
+    }
+  }
+  tyParamSplitRun()
+  return 0
+}
+
+// The pass's resets, then the tables sized to the arena and the binder, over `rootIx`.
+function ckPassOpen(rootIx: i32) {
   lazyHeldSettleFn = unionBankSettle
   ckPassNote()
   recConsPassReset()
@@ -4982,7 +5101,6 @@ export function checkProgramPass(rootIx: i32) {
   narListDeclReadsSet(Map())
   cFuncPinTyIxSet(-1)
   cObjPinTyIxSet(-1)
-  let ntz = 0
   lbiDefaultExpr = Map()
   nolLitsSet([])
   u8MixLitsSet([])
@@ -4990,52 +5108,18 @@ export function checkProgramPass(rootIx: i32) {
   ulLitNSet(0)
   ulTakenSet(Map())
   nolOperandSet(Map())
-  while ntz < P.nodes.length {
-    nodeTyIx.push(-1)
-    const pn = nodeAt(ntz)
-    if pn is Param {
-      if pn.parDefault >= 0 { lbiDefaultExpr[pn.parDefault] = true }
-    }
-    ntz = ntz + 1
-  }
+  while nodeTyIx.length < P.nodes.length { nodeTyIx.push(-1) }
+  ckParamDefaultsNote(0)
   isTyColCapSet(P.nodes.length)
   isVarTyIxCapSet(P.nodes.length)
   cwPicksFinalSet(false)
   elabParamUnreadReset()
   bindProgram(rootIx)
   shapeDeclRefusals()
-  // A bare-only type parameter whose parameters nothing relates binds per parameter (D15401).
-  tyParamSplitBegin()
-  let sp = 0
-  while sp < P.nodes.length {
-    tyParamSplitScan(sp)
-    sp = sp + 1
-  }
-  if tyParamSplitAny() {
-    sp = 0
-    while sp < P.nodes.length {
-      tyParamSplitNote(sp)
-      sp = sp + 1
-    }
-  }
-  tyParamSplitRun()
+  ckTyParamSplit(0)
   checkExternDecls()
   progRootsPassReset()
-  if ckRootsOn {
-    ckRootsSplit(rootIx)
-    lazyHeldWaitSet(true)
-    checkNode(ckClosureRoot)
-    checkSettle(ckClosureRoot)
-    lazyHeldWaitSet(false)
-    // The rest's method picks may still move until its own settle.
-    cwPicksFinalSet(false)
-    checkNode(ckRestRoot)
-    checkSettle(ckRestRoot)
-    return checkFinish(rootIx)
-  }
-  checkNode(rootIx)
-  checkSettle(rootIx)
-  return checkFinish(rootIx)
+  return 0
 }
 
 // The std closure's root and the rest's, when a graph has both: each is checked and settled in
@@ -5052,6 +5136,7 @@ let ckRootsOn = false
 // Forgets the two roots and the per-root pass tables, before every compile.
 export function ckRootsReset() {
   progRootsPassReset()
+  ckEarlyReset()
   ckClosureRoot = -1
   ckRestRoot = -1
   ckClosureOf = Map()
@@ -5113,7 +5198,19 @@ function checkSettle(rootIx: i32): i32 {
   const solos = openSoloWanted()
   const joins = openJoinCount() > 0
   const listAt: i32[] = []
-  let bo = 0
+  // The closure's settle reads only its own checked declarations: the rest's are not yet in.
+  const early = rootIx == ckClosureRoot
+  if early && !joins && !solos {
+    for fx in tyParamFnsChecked() {
+      const fn = nodeAt(fx)
+      if fn is FuncDecl && nodeTyIxOf(fx) >= 0 {
+        for tp in fn.fnTyParams {
+          if tyParamOnlyBareParams(fn, tp) { tyParamBareOnlyNote(fx, tp) }
+        }
+      }
+    }
+  }
+  let bo = if early && !joins && !solos { P.nodes.length } else { 0 }
   while bo < P.nodes.length {
     if joins || solos {
       const bt = nodeTyIxOf(bo)
@@ -5124,8 +5221,7 @@ function checkSettle(rootIx: i32): i32 {
       }
     }
     const bn = nodeAt(bo)
-    // The closure's settle reads only its own checked declarations: the rest's are not yet in.
-    const later = rootIx == ckClosureRoot && nodeTyIxOf(bo) < 0
+    const later = early && nodeTyIxOf(bo) < 0
     if bn is FuncDecl && bn.fnName != "" && !later {
       for tp in bn.fnTyParams {
         if tyParamOnlyBareParams(bn, tp) { tyParamBareOnlyNote(bo, tp) }

@@ -95,7 +95,12 @@ import {
   fvaAliasReset,
 } from "./check_assignable"
 import { ovUnpinnedReport, recAdForcedReport } from "./check_emit_queries"
-import { checkProgramPass } from "./check_program"
+import {
+  checkClosureEarly,
+  checkProgramPass,
+  ckEarlyFrom,
+  ckEarlyPending,
+} from "./check_program"
 import {
   callBindAdoptReps,
   recArmLitsAdopt,
@@ -227,30 +232,12 @@ export function pinDeepIsHold() {
 // the refusals of bindings no type satisfies are reported by the last pass, and an empty-list
 // hole still open after it closes to its `i32` element.
 export function checkProgram(rootIx: i32) {
-  // Before any pass reads a body: no pass after this one sees a shape function's.
-  setPinReset()
-  nodeTyPinOff()
-  // Once per program and before any table is sized, so every node it mints is checked (D1991)
-  // and a re-walk starts from the lowered tree.
-  lowerResolved(rootIx)
-  // The last pass's kept functions and builds, and the arm-adoption queues, key by node index:
-  // a program on a shared instance starts with none of the last program's.
-  recBuildReset()
-  copySafeAskedReset()
-  recKeptFnReset()
-  recObjLitsSet([])
-  recArmListLitsSet([])
-  expInfReset()
-  lamRetReset()
-  fnTagEtaReset()
-  fvaBuiltReset()
-  recCovArgReset()
-  fvaAliasReset()
-  pinDeepIsRan = false
-  pinDeepIsOff = pinDeepIsHeld
-  pinDeepIsHeld = false
-  tyFillMisuseReset()
-  typeofReset()
+  if ckEarlyPending() {
+    // The closure's early check lowers the closure's own nodes first.
+    lowerResolved(rootIx, ckEarlyFrom())
+  } else {
+    checkProgramOpen(rootIx)
+  }
   checkProgramResumed(rootIx)
   recConsSettle()
   shapeDischargeRun()
@@ -270,16 +257,49 @@ export function checkProgram(rootIx: i32) {
   }
 }
 
+// The first pass's closure half, ahead of the rest's front end (mod-check.md, The order): the
+// next `checkProgram` continues that pass with the rest's root.
+export function checkProgramEarly(closureRoot: i32) {
+  checkProgramOpen(closureRoot)
+  checkResumedOpen()
+  ckPassCause("early")
+  return checkClosureEarly(closureRoot)
+}
+
+// The per-program resets and the lowering, before a program's first pass.
+function checkProgramOpen(rootIx: i32) {
+  // Before any pass reads a body: no pass after this one sees a shape function's.
+  setPinReset()
+  nodeTyPinOff()
+  // Once per program and before any table is sized, so every node it mints is checked (D1991)
+  // and a re-walk starts from the lowered tree.
+  lowerResolved(rootIx, 0)
+  // The last pass's kept functions and builds, and the arm-adoption queues, key by node index:
+  // a program on a shared instance starts with none of the last program's.
+  recBuildReset()
+  copySafeAskedReset()
+  recKeptFnReset()
+  recObjLitsSet([])
+  recArmListLitsSet([])
+  expInfReset()
+  lamRetReset()
+  fnTagEtaReset()
+  fvaBuiltReset()
+  recCovArgReset()
+  fvaAliasReset()
+  pinDeepIsRan = false
+  pinDeepIsOff = pinDeepIsHeld
+  pinDeepIsHeld = false
+  tyFillMisuseReset()
+  typeofReset()
+  return 0
+}
+
 // `checkProgram` over a tree an earlier check of the same program already pinned, keeping
 // D3817's rows: its annotations are written into the tree, so a fresh solve would infer nothing
 // and lose both its hints and the pins the redundancy lint reads (D5490).
 function checkProgramResumed(rootIx: i32) {
-  expObsReset()
-  lbiReset()
-  recAdReset()
-  wsReset()
-  slotReset()
-  holeSlotLateReset()
+  if !ckEarlyPending() { checkResumedOpen() }
   if ckPassWhy == "unnamed" { ckPassCause("resumed") }
   checkProgramPass(rootIx)
   holeSlotLateRun()
@@ -334,6 +354,17 @@ function checkProgramResumed(rootIx: i32) {
     ckPassCause("etaAgain")
     checkProgramResumed(rootIx)
   }
+}
+
+// The resets a resumed check makes before its first pass.
+function checkResumedOpen() {
+  expObsReset()
+  lbiReset()
+  recAdReset()
+  wsReset()
+  slotReset()
+  holeSlotLateReset()
+  return 0
 }
 
 // Writes, as explicit type arguments, the binding the uses of a call's result give a type parameter

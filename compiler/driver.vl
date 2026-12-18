@@ -415,6 +415,7 @@ import {
 // the eight in-place name writers (the module merge's renames below).
 import {
   declBodyPruned,
+  declHeld,
   liveFreeze,
   liveLateDemandOf,
   nodePruneReset,
@@ -434,14 +435,19 @@ import {
   sidReset,
 } from "./symbols"
 import {
-  reachFirstCompute,
+  reachFirstContinue,
+  reachFirstLists,
   reachFirstLive,
+  reachFirstPause,
   reachFirstReset,
+  reachFirstWalk,
 } from "./emit_reach_first"
+import { lazyDemand } from "./lazy_check"
 import { rfDeclName, rfHeldSet, rfPreCheckSet } from "./global_reach"
 import { unionBankArmsSet, unionHoldsBody } from "./check_union_inst"
 import {
   checkProgram,
+  checkProgramEarly,
   expInfSetEntryStd,
   expInfSetReExports,
   pinDeepIsHold,
@@ -460,6 +466,7 @@ import {
 } from "./check_core_state"
 import { checkNotIntrinsicImportLocal } from "./check_emit_queries"
 import {
+  ckEarlyFrom,
   ckRootsReset,
   ckRootsSet,
   esDumpText,
@@ -1493,7 +1500,7 @@ export function compileSrc(): i32 {
   constLetsAfterParse(0, 0)
   // No vcEpBank: only a check's tree is replayed by the lint, and a compile never is.
   if ambientRenameSingle(root) != 0 && vcParseBlocked() { return 1 }
-  csPreMintLocs()
+  csPreMintLocs(0)
   expInfSetEntryStd(entryIsStdModule())
   checkProgram(root)
   checkMemSharedOrigin()
@@ -1632,7 +1639,7 @@ function checkSrcOnce(): i32 {
   // Banked for the lint that pairs with this check; a compile has no lint to serve.
   vcEpBank(vcSource(), root)
   if ambientRenameSingle(root) != 0 && vcParseBlocked() { return 1 }
-  csPreMintLocs()
+  csPreMintLocs(0)
   expInfSetEntryStd(entryIsStdModule())
   checkProgram(root)
   checkMemSharedOrigin()
@@ -2471,7 +2478,7 @@ export function checkSrcSym(): i32 {
   // Banked for the lint that pairs with this check; a compile has no lint to serve.
   vcEpBank(vcSource(), root)
   if ambientRenameSingle(root) != 0 && vcParseBlocked() { return 1 }
-  csPreMintLocs()
+  csPreMintLocs(0)
   expInfSetEntryStd(entryIsStdModule())
   checkProgram(root)
   checkMemSharedOrigin()
@@ -2648,9 +2655,10 @@ function csFileOfTok(tok: i32): i32 {
 }
 
 // Mints only for a call that can reach such a default (`csMayDefault`): every other call's
-// node would be checked, sized and scanned for nothing.
-export function csPreMintLocs(): i32 {
-  paramDefaultTablesReset()
+// node would be checked, sized and scanned for nothing. Reads the calls from node `from`; an
+// earlier call that compile reads the nodes below it, and its tables are kept.
+export function csPreMintLocs(from: i32): i32 {
+  if from == 0 { paramDefaultTablesReset() }
   const fns = csCallsiteFns()
   if !csAnyDefault { return 0 }
   const plains = csCallsitePlains(fns)
@@ -2661,7 +2669,7 @@ export function csPreMintLocs(): i32 {
   const lexOfMod: string[] = []
   for _ in modKeys { lexOfMod.push("") }
   const noFileLex = csStrLexeme("")
-  let i = 0
+  let i = from
   while i < n0 {
     const n = nodeAt(i)
     if n is Call && csMayDefault(i, n, fns, plains) {
@@ -6146,16 +6154,24 @@ function modAliasRootExports() {
 
 // `modCompile`'s step 5: ONE Program concatenating the modules' statements dependency-first,
 // so a dependency's top-level initializers run before its dependents', as in the host. `keep`,
-// when not empty, names by module index the modules a skipping check merges (`skPlan`).
-function modMergeRoots(roots: i32[], keep: boolean[]): i32 {
+// when not empty, names by module index the modules a skipping check merges (`skPlan`); `early`,
+// when not -1, is the closure's root an early check lowered, standing for the closure's modules.
+function modMergeRoots(roots: i32[], keep: boolean[], early: i32): i32 {
   const closure: i32[] = []
   const rest: i32[] = []
+  if early >= 0 {
+    const er = nodeAt(early)
+    if er is Program {
+      for st in er.progStmts { closure.push(st) }
+    }
+  }
   let o3 = 0
   while o3 < modOrder.length {
     const r = nodeAt(roots[o3])
     const kept = keep.length == 0 || keep[modOrder[o3]]
-    if kept && r is Program {
-      const into = if modKeyIsClosure(modKeys[modOrder[o3]]) { closure } else { rest }
+    const inCl = modKeyIsClosure(modKeys[modOrder[o3]])
+    if kept && r is Program && !(early >= 0 && inCl) {
+      const into = if inCl { closure } else { rest }
       for st in r.progStmts { into.push(st) }
     }
     o3 = o3 + 1
@@ -6278,6 +6294,10 @@ function modCompile(emit: i32): i32 {
   }
   let parsedToks = 0
   let frc = 0
+  // The closure's half of the first pass runs before the rest's parse (mod-check.md, The
+  // order), except where a bank or a served interface decides which modules are checked.
+  const earlyOk = !skArmed && !wiLiveNow
+  let early = -1
   if nC == 0 || nC >= modOrder.length {
     modFrontSet(0, -1)
     modParseAll(roots)
@@ -6291,6 +6311,7 @@ function modCompile(emit: i32): i32 {
     modFrontSet(0, nC)
     modParseAll(roots)
     frc = modFrontPasses(roots, tokStreamLen())
+    if frc == 0 && earlyOk { early = modCheckClosureEarly(roots) }
     // Nodes the closure minted belong to no module's scope (`ufcsModOfNode`).
     if frc == 0 { ufcsModBoundAdd(-1, P.nodes.length - 1) }
     modFrontSet(nC, -1)
@@ -6310,19 +6331,18 @@ function modCompile(emit: i32): i32 {
   let keep: boolean[] = []
   if banking { skSelect() }
   if banking && !skMute { keep = skPlan(roots, parsedToks) }
-  const merged = modMergeRoots(roots, keep)
+  const merged = modMergeRoots(roots, keep, early)
   modLastMerged = merged
-  nodePruneReset()
-  // An editor's check keeps every std body: completion offers each std declaration from its
-  // checked facts, and a banked module holds no pruned body (lazy-check.md, Scope).
-  if lazyCheckOn && !skArmed && !wiLiveNow && !entryIsStdModule() {
-    lazyStartSet(roots, merged)
+  if early >= 0 {
+    if lazyOn() { lazyStartRest(merged) }
+    csPreMintLocs(ckEarlyFrom())
+    expInfSetEntryStd(entryIsStdModule())
+    expInfSetReExports(reExpTarget, reExpName)
+  } else {
+    modCheckOpen(roots, merged, 0, false)
+    recDelivArm(banking || wiLiveNow)
+    crAskArm(banking || wiLiveNow)
   }
-  csPreMintLocs()
-  expInfSetEntryStd(entryIsStdModule())
-  expInfSetReExports(reExpTarget, reExpName)
-  recDelivArm(banking || wiLiveNow)
-  crAskArm(banking || wiLiveNow)
   // A bank-served check settles only without deep `is` sites, so a walker expansion would be spent.
   if keep.length > 0 { pinDeepIsHold() }
   checkProgram(merged)
@@ -6386,11 +6406,80 @@ function modCompile(emit: i32): i32 {
   return 0
 }
 
-// The lazy check's starting set (lazy-check.md): a `std:` module's function body that a reach over
-// the parse tree, rooted at every other module's statements and every std statement that is not
-// a function, leaves out is pruned. A miss costs time: the checker's demand unprunes what a kept
-// site refers to.
-function lazyStartSet(roots: i32[], merged: i32) {
+// The merged root's steps before its check: the lazy check's mask, the call-site defaults from
+// node `from`, and the export tables the check reads.
+function modCheckOpen(roots: i32[], merged: i32, from: i32, early: boolean) {
+  nodePruneReset()
+  // An editor's check keeps every std body: completion offers each std declaration from its
+  // checked facts, and a banked module holds no pruned body (lazy-check.md, Scope).
+  if lazyOn() { lazyStartSet(roots, merged, early) }
+  csPreMintLocs(from)
+  expInfSetEntryStd(entryIsStdModule())
+  expInfSetReExports(reExpTarget, reExpName)
+  return 0
+}
+
+// The closure's half of the first check pass over the closure's roots (`roots` holds only
+// theirs), before the rest is parsed; returns the closure's root.
+function modCheckClosureEarly(roots: i32[]): i32 {
+  const cs: i32[] = []
+  for r in roots {
+    const rn = nodeAt(r)
+    if rn is Program {
+      for st in rn.progStmts { cs.push(st) }
+    }
+  }
+  const cl = mkProgram(cs, -1)
+  modCheckOpen(roots, cl, 0, true)
+  recDelivArm(false)
+  crAskArm(false)
+  checkProgramEarly(cl)
+  return cl
+}
+
+// The closure's reach (`lazyStartSet`) extended by the rest's statements of `merged`, each a root
+// unless a quiet std one; a pruned body it now reaches is demanded, as a kept site's would be.
+function lazyStartRest(merged: i32) {
+  const m = nodeAt(merged)
+  if !(m is Program) { return 0 }
+  const more: i32[] = []
+  const reachRoots: {[i32]: boolean} = Map()
+  const held: {[i32]: boolean} = Map()
+  for st in m.progStmts {
+    if reachFirstLists(st) {
+      if declHeld(st) { held[st] = true }
+    } else {
+      more.push(st)
+      const mo = modOfTok(nodeStartTok(st))
+      const std = mo >= 0 && mo < modKeys.length && modIsStdSpec(modKeys[mo])
+      const nd = nodeAt(st)
+      if !std || !(nd is FuncDecl || nd is LetDecl && rfDeclName(st) != "") {
+        reachRoots[st] = true
+      }
+      if std && declHeld(st) { held[st] = true }
+    }
+  }
+  rfPreCheckSet(true)
+  rfHeldSet(held)
+  const now = reachFirstContinue(more, reachRoots)
+  rfHeldSet(Map())
+  rfPreCheckSet(false)
+  reachFirstReset()
+  for st in now {
+    if declBodyPruned(st) { lazyDemand(st) }
+  }
+  return 0
+}
+
+function lazyOn(): boolean {
+  return lazyCheckOn && !skArmed && !wiLiveNow && !entryIsStdModule()
+}
+
+// The lazy check's starting set (lazy-check.md): a std function body that a parse-tree reach from
+// every other module's statements and every std non-function statement leaves out is pruned;
+// with `early` (the closure's half) the reach is kept for `lazyStartRest`. A miss costs time:
+// the checker's demand unprunes what a kept site refers to.
+function lazyStartSet(roots: i32[], merged: i32, early: boolean) {
   const m = nodeAt(merged)
   if !(m is Program) { return 0 }
   const isStd: {[i32]: boolean} = Map()
@@ -6435,12 +6524,12 @@ function lazyStartSet(roots: i32[], merged: i32) {
   rfHeldSet(held)
   unionBankArmsSet(unionArmsStoreMembers)
   const pruned: i32[] = []
-  reachFirstCompute(m.progStmts, reachRoots)
+  reachFirstWalk(m.progStmts, reachRoots)
   rfHeldSet(Map())
   rfPreCheckSet(false)
   const live: {[i32]: boolean} = Map()
   for st in reachFirstLive(m.progStmts) { live[st] = true }
-  reachFirstReset()
+  if early { reachFirstPause() } else { reachFirstReset() }
   for st in m.progStmts {
     if isStd.has(st)
       && !live.has(st)
