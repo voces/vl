@@ -79,6 +79,8 @@ map-only rule beside a list rule would be two producers of one fact.
    entry and the resize. A `delete` and a `clear` likewise each have one producer, the
    flavor-blind shape's `compiler/ir_helper.vl:irMapDeleteFnCode` (the probe, the tombstone, the
    cleared references, the size) and `compiler/ir_helper.vl:irMapClearFnCode` (the reset in place).
+   Each is an out-of-line call binaryen does not inline, a cost measured on
+   `bench/collections/id-table`.
    The map writers read the key only through one key-side enumeration, reached from a shape only by
    `mapShapeKeyKind`: `compiler/wasmEmit.vl:cmKeyKind` and its accessors, and the dispatch on the
    key code in the probe, the append's tag, the resize, the slot position,
@@ -142,7 +144,9 @@ map-only rule beside a list rule would be two producers of one fact.
   (`compiler/ir_helper.vl:probeStr`, `compiler/ir_helper.vl:probeI32`, the small-mode scan
   `compiler/ir_helper.vl:scanBegin`, `compiler/ir_helper.vl:irMapResizeFnCode`,
   `compiler/ir_helper.vl:irMapResizeIntFnCode`),
-  (`compiler/ir_helper.vl:irMapGetFnCode`, `compiler/ir_helper.vl:irMapCompactFnCode`,
+  (`compiler/ir_helper.vl:irMapGetFnCode`, `compiler/ir_helper.vl:irMapSetFnCode`,
+  `compiler/ir_helper.vl:irMapDeleteFnCode`, `compiler/ir_helper.vl:irMapClearFnCode`,
+  `compiler/ir_helper.vl:irMapCompactFnCode`,
   `compiler/ir_helper.vl:irMapResyncFnCode`, `compiler/ir_helper.vl:irListGrowFnCode`,
   `compiler/ir_helper.vl:irListCopyFnCode`), and the
   IR lowering of the map walk.
