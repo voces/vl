@@ -681,6 +681,7 @@ import {
   tyMapValOfHeld,
 } from "./tyquery"
 import { gwIsCompare } from "./check_getter_walk"
+import { placeRootIdent } from "./check_place_ids"
 
 // Re-binds `name` to `ty` as a layer over slot `s`; an unresolved name gets a slot of its own.
 function declareAt(s: i32, name: string, ty: i32) {
@@ -2909,6 +2910,23 @@ function binAsgWaits(n: BinExpr, ix: i32, lt: i32, rt: i32): boolean {
   return true
 }
 
+// Whether store `n` (at `ix`) writes through a binding that waits on an open element. A store to
+// the binding itself is banked and graded at its pinned type; one through it (`y[0] = e`, `y.a =
+// e`) has no row to grade against, so the declaration is refused as at an unread binding.
+function binAsgToWaitingPlace(n: BinExpr, ix: i32): boolean {
+  const root = placeRootIdent(n.binLeft)
+  if root < 0 { return false }
+  const d = identDeclOf(root)
+  if d < 0 || !oerDeclInit.has(d) { return false }
+  if parenPeelIx(n.binLeft) != root {
+    refuseOpenElemDeferred(d)
+    return true
+  }
+  oerAsgDst[ix] = OER_DST_LATE
+  oerBank(ix, false, inferQuiet)
+  return true
+}
+
 // `oerAsgDst`'s mark for a store whose place type is read once the pins are done.
 const OER_DST_LATE = -2
 
@@ -2922,6 +2940,10 @@ function oerPlaceTy(p: i32): i32 {
     const t = tyAt(row)
     if t is TyArray && !tyElemOpen(t) { return tyElemOf(t) }
     return -1
+  }
+  if l is Ident {
+    const d = identDeclOf(parenPeelIx(p))
+    if d >= 0 && oerDeclInit.has(d) { return oerBindingTy(d) }
   }
   const w = writeStorageTy(p)
   return if w >= 0 { w } else { nodeTyIxOf(p) }
@@ -3008,6 +3030,7 @@ function binTyOfSides(n: BinExpr, ix: i32, lt0: i32, rt0: i32, ltOut: i32[]) {
   }
   // Assignment: RHS must be assignable to the LHS's (already-bound) type.
   if op == "=" {
+    if binAsgToWaitingPlace(n, ix) { return -1 }
     if binAsgWaits(n, ix, lt, rt) { return -1 }
     return checkAssignBinNode(n, ix, lt, binAsgPendingRt(n, ix, lt, rt))
   }
@@ -3838,6 +3861,8 @@ export function checkUnaryNode(n: Unary, ix: i32) {
   if n.unOp == "p+" || n.unOp == "p-" {
     // A numeric union's step is its `x = x + 1`, checked above; its old value is the place's own.
     if numUnionMinted && tyIsNumUnion(arg) { return arg }
+    // The step's store waits on its binding's pin: no value is read from it.
+    if arg < 0 && oerAsgDst.has(n.unArg) { return -1 }
     if !isNumeric(arg) {
       tErr(
         explainKind(
