@@ -1781,9 +1781,13 @@ function colAtOr(ix: i32): i32 {
 }
 
 // Whether a node settled at type `t` may hold a function: `t` holds one, or is still open (a type
-// variable or hole) and so may at an instance.
-function cloMayHold(t: i32): boolean {
-  return repRowHoldsFn(t) || !tyClosedDeep(t)
+// variable or hole) and so may at an instance. `memo` holds 1 for no and 2 for yes, per type.
+function cloMayHold(t: i32, memo: i32[]): boolean {
+  if t < 0 || t >= memo.length { return false }
+  if memo[t] == 0 {
+    memo[t] = if repRowHoldsFn(t) || !tyClosedDeep(t) { 2 } else { 1 }
+  }
+  return memo[t] == 2
 }
 
 // Every node whose settled type may hold a function, in the check's type column or in a frame's
@@ -1791,15 +1795,16 @@ function cloMayHold(t: i32): boolean {
 function cloHoldingNodes(): i32[] {
   const out: i32[] = []
   const extra: i32[] = []
+  const memo = __array_new__(T.tys.length, 0)
   const recs = nodeTyInstRecords()
   for x in recs.keys() {
     const ct = colAtOr(x)
-    if !(ct >= 0 && cloMayHold(ct)) {
+    if !cloMayHold(ct, memo) {
       const rs = recs[x] ?? []
       let k = 1
       let hit = false
       while k < rs.length {
-        if rs[k] >= 0 && cloMayHold(rs[k]) { hit = true }
+        if cloMayHold(rs[k], memo) { hit = true }
         k = k + 2
       }
       if hit { extra.push(x) }
@@ -1814,7 +1819,9 @@ function cloHoldingNodes(): i32[] {
       e = e + 1
     }
     const t = nodeTyIx[i]
-    if t >= 0 && cloMayHold(t) { out.push(i) }
+    if t >= 0 && t < memo.length && memo[t] != 1 && cloMayHold(t, memo) {
+      out.push(i)
+    }
     i = i + 1
   }
   while e < ex.length {
@@ -1825,8 +1832,9 @@ function cloHoldingNodes(): i32[] {
 }
 
 // The calls whose callee is an index node, each call the check noted at a named callee
-// (`memCalleeAt`), and each copy of one, ascending. A call is the index node's first call ancestor in
-// the check's parent column, so a rewrite that drops wrappers from the callee still finds it.
+// (`memCalleeAt`), and each copy of one, ascending. An index node's call is its first call ancestor
+// in the check's parent column, so a rewrite that drops wrappers from a callee (a never-null `??`)
+// still finds it.
 function cloCalleeCalls(cloNodes: i32[]): i32[] {
   const m: {[i32]: i32} = Map()
   for x in cloNodes {
