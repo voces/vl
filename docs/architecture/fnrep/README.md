@@ -402,6 +402,10 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   - `compiler/ir_build.vl:keepBuilt`, through `compiler/fnrep_state.vl:unitParamsSet` and
     `unitResultSet`: a kept unit's parameter types and reps by declared index, and its result's
     type and rep, cleared by `compiler/ir_build.vl:irPrebuildFn`'s decline and by `irPrebuildReset`.
+  - `compiler/tag_open_rows.vl:tagOpenInstRowsMint` (from `compiler/emit_collect.vl:registerReachRows`):
+    a node typed open only in tagged sets has the rows each instance type names minted at the type
+    its ids are stored at (`rlTagOpenKeyTy`), and each such record's shape interned, before the rows
+    are final; no reader mints one.
 - **Readers** (consume it):
   - `compiler/ir_lower.vl:unitParamDeclValtype`: a kept unit's function type declares each
     parameter at the valtype its IR built the parameter at, the one its body reads: its rep's
@@ -581,6 +585,13 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   (`fnTagSlotReaches`, `fnTagSlotJoins`; place-sig's set-less slot rule included). Each is a co-producer of the class's
   storage beside `irFnrepDecide`; removed by FNREP R4-6, when the IR decision decides every held
   class and the check writes no mark (with R4-6's storage half).
+- Gap: `compiler/emit_classify.vl:letListRowMint` mints a let's list-of-lists row when its cell is
+  read, because a global re-typed after the rows are final (`letBindTy` differs from the node type
+  `registerReachRows` read) misses the per-instance mint; removed by FNREP R4-6's decision
+  after elaboration, where binding types are final before rows.
+- Gap: a record whose field is a tag-open ref list is not interned by the per-instance mint
+  (`compiler/tag_open_rows.vl:recTagOpenRefListField`), because
+  `compiler/emit_shape_intern.vl:iisPushFieldElem` names the field's element row at the open type.
 - A map of a map of a list of a hole function is refused at emit (`map store value type`): the
   open-slot rule walks no map past the first slot, and no value mint holds an open closure list.
 - Gap: fn-tag's read rule (`compiler/check_elab_cap.vl:fnTagReadSetsOf`) gives a written
@@ -601,6 +612,10 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   every instance of the body. A call reaching it at a signature no unit of the member is built at
   is refused (`compiler/ir_fnrep.vl:convRefuse`). Removed by FNREP R2c, which decides the class and
   gives the member an entry at each call's key.
+- Gap: a nested slot created in two or more units outside its frame's scope is refused at
+  conversion (`compiler/ir_fnrep.vl:irFnrepConvNote`, `withinFrame`): each instance's copy of a
+  hole lambda names the template's slot, not its own. Removed by INST I3, which names each
+  instance's lambda slot at its creation.
 - Gap: `ftValueCalls` follows a call through a place read off a hole parameter only along the
   derived-hole table's place reads and results (`HDW_PLACE_RESULT`), so a value join of a place and
   the parameter (`if c { xs[0] } else { h }`) is no call of the set; folds into FNREP R4-6, whose

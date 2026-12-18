@@ -5,7 +5,8 @@
 **Status:** partial
 
 **Spec:** [T8.3](../../spec/functions.md#t8-3) (a function used at another function type behaves
-exactly as a hand-written wrapper would); no new rule.
+exactly as a hand-written wrapper would) and [T8.4](../../spec/functions.md#t8-4) (it keeps its
+identity through every conversion and move); no new rule.
 
 **Invariant.** Every call through a class [`fnrep`](../fnrep/README.md) decides, holds, or leaves
 undecided at closure storage, at signature `s`,

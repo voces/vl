@@ -59,7 +59,6 @@ import { cpsToUtf8, decodeStr, strToCps } from "./emit_base"
 import { litAtomMark, litAtomTextOf, litAtomsClose } from "./emit_lit_atoms"
 import {
   EqRecCand,
-  KEY_OP_CANON,
   KEY_OP_FEQ,
   KEY_OP_HASH,
   KEY_OP_HASH_NUM,
@@ -98,7 +97,6 @@ import {
   helpEqAtomStrFn,
   helpEqRepFnAt,
   helpKeyFn,
-  keyValCanonFn,
   mapProbeFnOf,
   mapResizeFnOf,
   mapValKeyElemRep,
@@ -1493,6 +1491,14 @@ export function irMapProbeI32FnCode(out: u8[]): i32 {
 // An i64 key variable's pair tag, as `fbMapTagOfI64` computes it.
 function tagOfI64(key: OVar): Opnd { return raw(I32(), "tag64", -1, [key], 0) }
 
+// Float `d`'s pair tag through `bits`: its bits folded high into low first, so a short mantissa's
+// variation reaches the tag's low bits. The one place a float's bits become a tag.
+function keyBitsTag(bits: OVar, d: OVar): Opnd {
+  set(bits, raw(I64(), "bits64", -1, [d], 0))
+  set(bits, op(I64(), "xor", bits, op(I64(), "shru", bits, oiOf(I64(), 32))))
+  return tagOfI64(bits)
+}
+
 // `__map_get_<row>__(m, key)`: the probe into locals, then the i32 value of the key's entry, or
 // the row's miss value when it has none.
 export function irMapGetFnCode(out: u8[], row: i32): i32 {
@@ -1685,7 +1691,7 @@ export function irMapSetFuncType(t: MapCompactTys, valRep: i32) {
 
 // `__map_set_<row>__(m, key, value)`: a map's `set` or a Set's `add`. A present key's value is
 // overwritten (a Set's left alone); a new key is appended after compacting a map whose dead
-// entries outnumber its live ones by `INITIAL_CAP`, stored canonical (T7.3), and indexed, and the
+// entries outnumber its live ones by `INITIAL_CAP`, stored as given (T7.3), and indexed, and the
 // index grown by `__map_resize__`. `valRep` is the value's rep, `cmpFn` the compaction or -1.
 export function irMapSetFnCode(
   out: u8[],
@@ -1784,9 +1790,7 @@ export function irMapSetFnCode(
     eff("struct.set", mapTy, [m, nx], MF_NEXT)
   }
   const kb = mapArr(m, mapTy, MF_KEYS, t.keysBack)
-  const canon = if kk >= MAP_KEY_VAL { keyValCanonFn(vi) } else { -1 }
-  const kv = if canon >= 0 { raw(mapSetKeyRep(kk), "call", -1, [key], canon) } else { key }
-  eff("array.set", t.keysBack, [kb, count, kv], 0)
+  eff("array.set", t.keysBack, [kb, count, key], 0)
   if !t.isSet {
     growFull(m, t, MF_VALS, t.valsBack, count, cap, nv, null, null)
     const vb = mapArr(m, mapTy, MF_VALS, t.valsBack)
@@ -2855,6 +2859,27 @@ export function irViewGetFnCode(
   return finish(name, out)
 }
 
+// `__view_root__(x)`: the list view `x` reads through, or `x` itself when it is no view, so an
+// identity compare finds a view and its source one list (T6.2).
+export function irViewRootFnCode(
+  out: u8[],
+  rows: ViewRow[],
+  name: string,
+): i32 {
+  const eq = arr(-19, true)
+  begin(eq)
+  const x = param(eq)
+  for r in rows {
+    const c = isView(x, r.vrVt)
+    open()
+    const src = field(viewOf(x, r.vrVt), r.vrVt, 3, arr(r.vrSrcWrap, true))
+    ret(raw(eq, "ref.cast", -19, [src], 0))
+    when(c, close())
+  }
+  ret(x)
+  return finish(name, out)
+}
+
 // `__sv_len_d__(x)` / `__rv_len__(x) -> i32`: the length of `x`, its source's when it is a view.
 export function irViewLenFnCode(
   out: u8[],
@@ -3507,14 +3532,8 @@ function keyHashBare(k: i32, v: Opnd, nl: KeyNumLocals): Opnd {
     d,
     op(F64(), "add", if k == 5 { instr(F64(), 0xbb, [v]) } else { v }, f64(0.0)),
   )
-  set(nl.kbits, raw(I64(), "bits64", -1, [d], 0))
-  return raw(
-    I32(),
-    "select",
-    -1,
-    [i32(KEY_NAN_HASH), tagOfI64(nl.kbits), test("ne", d, d)],
-    0,
-  )
+  const tag = keyBitsTag(nl.kbits, d)
+  return raw(I32(), "select", -1, [i32(KEY_NAN_HASH), tag, test("ne", d, d)], 0)
 }
 
 // The number kind a member of kind `k` hashes at: a boolean and an atom id as their i32.
@@ -3547,7 +3566,6 @@ export function irKeyHelpFnCode(out: u8[], row: i32): i32 {
   const arg = gKeyHelpArg[row]
   if op == KEY_OP_FEQ { return keyFeqFnCode(out, arg) }
   if op == KEY_OP_HASH_NUM { return keyHashNumFnCode(out, arg) }
-  if op == KEY_OP_CANON { return keyCanonFnCode(out, arg) }
   if op == KEY_OP_HASH { return keyHashFnCode(out, arg) }
   if op == KEY_OP_SAME { return keySameFnCode(out, arg) }
   if op == KEY_OP_PROBE { return irMapProbeValFnCode(out, arg) }
@@ -3580,12 +3598,12 @@ export function irKeyHelpFuncType(row: i32) {
     }
     return 0
   }
-  const p = if op == KEY_OP_FEQ || op == KEY_OP_HASH_NUM || op == KEY_OP_CANON { numRep(arg) } else { eqReadRep(arg) }
+  const p = if op == KEY_OP_FEQ || op == KEY_OP_HASH_NUM { numRep(arg) } else { eqReadRep(arg) }
   wULEB(if op == KEY_OP_FEQ || op == KEY_OP_SAME { 2 } else { 1 })
   wParamValtype(p)
   if op == KEY_OP_FEQ || op == KEY_OP_SAME { wParamValtype(p) }
   wULEB(1)
-  if op == KEY_OP_CANON { wParamValtype(p) } else { wValI32() }
+  wValI32()
   return 0
 }
 
@@ -3620,20 +3638,8 @@ function keyHashNumFnCode(out: u8[], k: i32): i32 {
   open()
   ret(i32(KEY_NAN_HASH))
   when(nan, close())
-  set(bits, raw(I64(), "bits64", -1, [d], 0))
-  ret(tagOfI64(bits))
+  ret(keyBitsTag(bits, d))
   return finish("__key_hash_num__", out)
-}
-
-// Float key `v` of kind `k` as a map stores it: -0 as 0 and every NaN as the one NaN.
-function keyCanonFnCode(out: u8[], k: i32): i32 {
-  const w = numRep(k)
-  begin(w)
-  const v = param(w)
-  const nan = oiOf(w, if k == 5 { 0x7fc00000 } else { 0x7ff8000000000000 })
-  const z = oiOf(w, 0)
-  ret(raw(w, "select", -1, [nan, op(w, "add", v, z), test("ne", v, v)], 0))
-  return finish("__key_canon__", out)
 }
 
 // The hash of a key of rep `e`: a string's own, a list's and a record's folded over their

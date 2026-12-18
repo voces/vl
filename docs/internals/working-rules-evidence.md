@@ -628,11 +628,10 @@ worktree, and on BOTH arms of any A/B.
 Run `scripts/refresh-compiler.sh` before testing. The compiler is itself a VL program at
 `build/vl-compiler.wasm`, and a stale seed silently tests the previous compiler.
 
-**`compiler/*.vl` cannot use string interpolation** — it desugars to a call needing
-`std:fmt`/`std:str`, and this tree becomes the seed, which must load with no host
-imports. `compiler-no-interpolation` (`compiler/lint.vl`) refuses it at `vl check`
-time; `prefer-interpolation` never suggests it here either (`std/` and `scripts/`
-still can, and do). `compiler/lint.vl`'s own match (`scaIsCompiler`/`scaIsStd`) is
+**An `f64` interpolation hole in `compiler/*.vl`** keeps a renderer whose `as!` trap
+imports print, and this tree becomes the seed, which must load with no host imports, so
+the seed build refuses it (D20041); `prefer-interpolation` does not suggest
+interpolation here (`std/` and `scripts/` still can, and do). `compiler/lint.vl`'s own match (`scaIsCompiler`/`scaIsStd`) is
 a bare PREFIX (`compiler/`/`std/`) — it trusts the caller to have already turned a
 real target into that shape, and to have blanked one that is not — because a wider
 match (a path SEGMENT anywhere) fired on an unrelated project's own `src/compiler/`

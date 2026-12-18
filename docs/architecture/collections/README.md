@@ -5,9 +5,11 @@
 **Status:** partial
 
 **Invariant.** A list is a header (backing, len, cap) over a backing array typed by its element
-rep; a map or set is one struct per key code, with one value row per value storage, insertion-ordered; a map or set's shape (its struct
-and value row) is a function of its checked type, read through one reader; a walk over a map has
-JS `Map` semantics under any mutation.
+rep; a list delivered at a wider element type is a view of it, which every read and every identity
+compare reads through to that list; a map or set is one struct per key code, with one value row
+per value storage, insertion-ordered; a map or set's shape (its struct and value row) is a
+function of its checked type, read through one reader; a walk over a map has JS `Map` semantics
+under any mutation.
 
 ## How it works
 
@@ -15,6 +17,9 @@ The layout of a collection is decided from its checked type when its heap types 
 one runtime helper per operation and shape (`ir_helper.vl`) is the only code that touches its
 internals. A collection value is a reference to its header, so every alias sees every write and
 every growth.
+
+A map operation's receiver is always an IR operand: a global map is read once into a temp (at the row the
+global is stored at) and the operation takes that temp, so no operation node names a global.
 
 One rule decides the row of an un-annotated list or map: every store into it (a `Map()` store, a
 list-literal element, an index store through its binding) contributes the stored value's build.
@@ -83,6 +88,9 @@ map-only rule beside a list rule would be two producers of one fact.
    written inline, and every `has` takes its answer there; the per-row probe helpers wrap the same
    bodies; keys and values copy the live entries. Each is an out-of-line call
    binaryen does not inline, a cost measured on `bench/collections/id-table`.
+   A helper is one function per (op, row), named by that pair, so every module that needs the pair
+   reaches the same function. A helper with one reference in the linked program is inlined
+   (`ir-closed`, "Optimise"); otherwise it stays one out-of-line function.
    The map writers read the key only through one key-side enumeration, reached from a shape only by
    `mapShapeKeyKind`: `compiler/wasmEmit.vl:cmKeyKind` and its accessors, and the dispatch on the
    key code in the probe, the append's tag, the resize, the slot position,
@@ -142,6 +150,9 @@ map-only rule beside a list rule would be two producers of one fact.
 - `compiler/ir_helper.vl:irKeyHelpFnCode` produces a value key's hash, probe, resize and
   SameValueZero helpers.
 - `compiler/ir_helper.vl:irStrHashFnCode` produces the string hash memo a string-keyed map reads.
+- `compiler/check_fit_rules.vl:copySafe` produces whether a list delivery copies or views
+  (`copySafeAt`), and `compiler/ir_helper.vl:irViewRootFnCode` the list a view of any family reads
+  through; `compiler/wasmEmit.vl:identityOperandTail` reads the second for every `===` and `!==`.
 - **Readers** (consume it): the runtime helpers in `compiler/ir_helper.vl`
   (`compiler/ir_helper.vl:probeStr`, `compiler/ir_helper.vl:probeI32`,
   `compiler/ir_helper.vl:probeVal`, the small-mode scan
@@ -154,6 +165,14 @@ map-only rule beside a list rule would be two producers of one fact.
   `compiler/ir_helper.vl:irListCopyFnCode`), and the
   IR lowering of the map walk.
 
+**Views.** A list delivered as a list of a wider element (a `readonly` scalar or nested list, or
+a record list as a list of a union holding it) is a view `{back, len, cap, src}`, a final subtype
+of the destination's wrapper. Its element and length helpers read `src`, and `__view_root__` reads
+any view as its `src` for `===` and `!==` (`identityOperandTail`). A converting copy stands in for
+the view where `copySafe` allows it: the source is fresh, which is unobservable, or nothing writes
+it, which still breaks identity (Status and gaps) ([T6.2](../../spec/records.md#t6-2),
+[E3.4](../../spec/expressions.md#e3-4)).
+
 ## Entry points
 
 - `compiler/check_ty_rep.vl:mapKeyKindOfTy`: the key kind that picks a map's struct and probe.
@@ -162,6 +181,8 @@ map-only rule beside a list rule would be two producers of one fact.
 - `compiler/emit_shape_rows.vl:rlSlotOfTyOrTwin`: the ref-list slot of an element type.
 - `compiler/ir_helper.vl:irListGrowFnCode`: the grow helper a full `push` calls.
 - `compiler/ir_helper.vl:irListCopyFnCode`: the checked block copy a copy loop's prologue calls.
+- `compiler/check_fit_rules.vl:copySafe`: whether a delivery may copy instead of viewing.
+- `compiler/ir_helper.vl:irViewRootFnCode`: the list a view of any family reads through.
 - `compiler/emit_state.vl:mapDeleteMerge`: switches the delete family on for the whole program.
 - `compiler/emit_plan_map.vl:mapShapeAt`: the shape a map operation reads, by its operand's type.
 - `compiler/ir_helper.vl:irMapCompactFnCode`: insert-time compaction of dead entries.
@@ -175,6 +196,8 @@ map-only rule beside a list rule would be two producers of one fact.
   `tests/cases/maps/forin-walk-resync-past-an-old-entry.vl`,
   `tests/cases/maps/iteration-order.vl`, and the rest of `tests/cases/maps/`, `tests/cases/sets/`
   and `tests/cases/lists/`.
+- A view's identity: `tests/cases/arrays/readonly-view-identity.vl`, each view family against its
+  source and another view, written and unwritten.
 - `compiler/ir_verify.vl:irVerify`: rep agreement on every element read and write, and a bounds
   check before every element access (`compiler/ir_verify_bounds.vl`).
 - `scripts/rep-fuzz-check.vl` (a gate row): rep-composition fuzz over list and map shapes.
@@ -185,7 +208,7 @@ map-only rule beside a list rule would be two producers of one fact.
 
 ## Prevents by construction
 
-Two names for one list or map seeing different contents, a map walk visiting entries in an order
+Two names for one list or map seeing different contents or comparing unequal by `===`, a map walk visiting entries in an order
 other than insertion order, and a map operation reading a struct other than the one its operand
 was built at because a reader with no rule for the operand fell through to a real shape. A map's
 entry count or capacity disagreeing between the map and a list it holds: it holds none. A map key
@@ -199,6 +222,8 @@ call site: one operation helper per shape answers each.
 
 Partial: the layouts hold for every collection, but whether a list is written is approximated,
 and legacy writers still emit part of the map walk.
+
+- The wasm-level map-op callers (`wasmEmit.vl:mapPrepProbeTail`, `emitMapGetTail`, `forInMapStash`) still call the helper by slot, so a helper they reach is never inlined; removed when they read the IR find node. The other `HELP_*` helpers stay on the wasm-level call; each moves onto an IR call in its own step, and the last deletes the path.
 
 - Whether a list allocation is ever written is approximated per site (the open mark and its
   read and escape whitelists), not decided once over the program's list flows. Both marks
@@ -235,6 +260,11 @@ and legacy writers still emit part of the map walk.
   `mapShapeAt` finds the value slot by checked type, and a find that misses answers the
   string-keyed mono shape, so the two agree only where the built and checked value types share a
   slot; removed by the built-type step of TOTAL.
+- A held list nothing writes is copied, not viewed, when delivered at a wider scalar or
+  record-union element (`copySafe`'s second arm), so `===` finds the copy unequal to its source
+  ([E3.4](../../spec/expressions.md#e3-4)). Narrowing the arm to `deliveryFresh` needs the map
+  `set`, map store and `push` deliveries to note their view pairs, and every settle step to read
+  the recorded decision (`copySafeAt`) rather than evaluate it again.
 
 ## Detail
 

@@ -1,3 +1,4 @@
+import { testFault } from "./test_fault"
 import { fnrepEarlyClassOf, fnrepEarlyParamRep } from "./fnrep_early"
 import { fnrepPinCensusNote } from "./fnrep_state"
 import { elabWalkPop, elabWalkPush, elabWalkTop } from "./elab_walk_keys"
@@ -15,7 +16,15 @@ import { elabFactSoleSet } from "./elab_facts"
 import { elabBindingCalls } from "./check_write_scan"
 import { memCalleeMark } from "./check_cstr_rows"
 import { reachFirstDeadAt } from "./emit_reach_first"
-import { instKeyBindTy, instKeyRepinTys } from "./inst_key_bind"
+import {
+  instKeyArgPos,
+  instKeyBindTy,
+  instKeyClosedBinds,
+  instKeyFnBindingWhy,
+  instKeyHasUnboundTp,
+  instKeyParamTy,
+  instRecordRowOr,
+} from "./inst_key_bind"
 import { instIsPatAt, instIsTestAt } from "./inst_is"
 import { instSigDemands } from "./inst_sig_demand"
 import { instArgBuildTy } from "./inst_built_row"
@@ -112,6 +121,7 @@ import {
   elabArmFeOf,
   elabBindingFnSet,
   elabCallHoleParamTy,
+  elabCallInstFrom,
   elabCallParamBoundTy,
   elabCallStorageAt,
   elabCbArgSig,
@@ -532,6 +542,7 @@ import {
   elemSlotKind,
   ifArmValueExpr,
   paramTypeNodeOfRead,
+  tyHasFnDeep,
   wholeSliceRecv,
 } from "./emit_query"
 import {
@@ -3644,7 +3655,6 @@ function monoCloneLambdaPinned(argIx: i32, elemType: string, elemTyIx: i32) {
             p0.parName,
             synthTypeRefTy(elemType, -1, elemTyIx),
             p0.parDefault,
-            p0.parOpt,
             p0.parRest,
             p0.pos,
           )
@@ -4053,7 +4063,7 @@ function monoLamSubstParams(
         ps.push(
           monoCopyOf(
             a.fnParams[i],
-            mkParam(p.parName, nt, p.parDefault, p.parOpt, p.parRest, p.pos),
+            mkParam(p.parName, nt, p.parDefault, p.parRest, p.pos),
           ),
         )
         any = 1
@@ -4073,7 +4083,7 @@ function monoLamSubstParams(
           ps.push(
             monoCopyOf(
               a.fnParams[i],
-              mkParam(p.parName, ipn, p.parDefault, p.parOpt, p.parRest, p.pos),
+              mkParam(p.parName, ipn, p.parDefault, p.parRest, p.pos),
             ),
           )
           any = 1
@@ -9079,7 +9089,7 @@ function monoMakeInstanceParams(
       nps.push(
         monoCopyOf(
           params[pj],
-          mkParam(p3.parName, nt, p3.parDefault, p3.parOpt, p3.parRest, -1),
+          mkParam(p3.parName, nt, p3.parDefault, p3.parRest, -1),
         ),
       )
     }
@@ -12415,7 +12425,7 @@ function monoFlowReadsNote(ix: i32, lets: i32[], calls: i32[]) {
     if monoFlowTyParamGen(ix) { mfrGen[ix] = true }
   } else if n is Param {
     monoFlowReadsName(n.parName)
-    if n.parType < 0 && n.parDefault < 0 && n.parOpt == 0 && n.parRest == 0 {
+    if n.parType < 0 && n.parDefault < 0 && n.parRest == 0 {
       mfrCand[ix] = true
       lets.push(ix)
     }
@@ -19515,50 +19525,9 @@ function monoArgsInParamOrder(callIx: i32, declIx: i32): i32[] {
   return none
 }
 
-// Whether argument `ax` is an empty list literal, which names no element to bind a `T` from.
-function monoArgIsEmptyLit(ax: i32): boolean {
-  const n = nodeAt(unwrapParen(ax))
-  if n is ArrayLit { return n.arrElems.length == 0 }
-  return false
-}
-
 // Whether pin type `t` is a function type.
 function monoPinIsFnTy(t: i32): boolean {
   return t >= 0 && t < T.tys.length && tyAt(t) is TyFunc
-}
-
-// Binds, ahead of `monoInstantiate`'s first-use loop, each type parameter whose first use is
-// an empty list literal (`f([], d)`), from its first use that names an element: that loop
-// would bind it to the literal's `i32[]` default, which the checker never inferred (D2607).
-function monoPreBindPastEmptyLit(
-  origFe: i32,
-  callIx: i32,
-  params: i32[],
-  args: i32[],
-  typarams: string[],
-  tvN: string[],
-  tvV: string[],
-  tvT: i32[],
-) {
-  const seen: {[string]: i32} = Map()
-  let i = 0
-  while i < args.length && i < params.length {
-    const tp = monoParamBareTyParam(params[i], typarams)
-    if tp != "" && !seen.has(tp) {
-      seen[tp] = 1
-      if !strListHas(tvN, tp) && monoArgIsEmptyLit(args[i]) {
-        const et = monoElabBindTy(origFe, callIx, tp)
-        const sp = if et >= 0 { monoPinNominalSpelling(et) } else { "" }
-        if sp != "" {
-          tvN.push(tp)
-          tvV.push(sp)
-          monoTvTyLast(tvN, tvT, et)
-        }
-      }
-    }
-    i = i + 1
-  }
-  return 0
 }
 
 // `instKeyBindTy` at call `callIx` of the template in slot `origFe`.
@@ -19635,22 +19604,19 @@ function monoPinDefers(dt: i32, at: i32, typarams: string[]): boolean {
 }
 
 // Per parameter of the call being instantiated: the argument's own spelling where the union
-// parameter's substituted spelling cannot hold it, else "" (`monoPreBindPastUnionRest`).
+// parameter's substituted spelling cannot hold it, else "" (`monoUnionRestPins`).
 let monoUnionRestPin: string[] = []
 
-// Where some parameter's annotation is a union over a type parameter (`u: T | string`), binds
-// every other type-parameter annotation from its argument first, so the union only fills a
-// type parameter nothing else binds, as the checker's inference does (D2734). `decl` holds the
-// generic's declared parameter types (`monoDeclParamTys`).
-function monoPreBindPastUnionRest(
-  origFe: i32,
+// Fills `monoUnionRestPin` where some parameter's annotation is a union over a type parameter
+// (`u: T | string`), at the bindings `tvN`/`tvT` so far. `decl` holds the generic's declared
+// parameter types (`monoDeclParamTys`).
+function monoUnionRestPins(
   callIx: i32,
   params: i32[],
   args: i32[],
   typarams: string[],
   ctx: i32,
   tvN: string[],
-  tvV: string[],
   tvT: i32[],
   decl: i32[],
 ) {
@@ -19718,33 +19684,6 @@ function monoPreBindPastUnionRest(
     }
     a = a + 1
   }
-  let j = 0
-  while j < anns.length {
-    if anns[j] != "" && acts[j] != "" {
-      if !monoPinDefers(dts[j], ats[j], typarams) {
-        let pt = -1
-        if j < decl.length { pt = decl[j] }
-        if pt < 0 {
-          const pp = nodeAt(params[j])
-          if pp is Param { pt = nodeTyIxOf(pp.parType) }
-        }
-        const n0 = tvN.length
-        monoBindArenaFullTys(pt, ats[j], typarams, tvN, tvV, tvT)
-        // Each binding the walk adds takes the elaboration's binding for the call where that is closed.
-        let ek = n0
-        while ek < tvN.length && ek < tvT.length {
-          const et = elabCallBindTy(monoCallTplOf(callIx), tvN[ek])
-          const esp = if et >= 0 && et < T.tys.length && !tyHasTyVar(et) && !tyHoldsHole(et) { monoPinAnnSpelling(et) } else { "" }
-          if esp != "" {
-            tvT[ek] = et
-            if ek < tvV.length { tvV[ek] = esp }
-          }
-          ek = ek + 1
-        }
-      }
-    }
-    j = j + 1
-  }
   // A union parameter whose spelling, at the bindings above, cannot hold its argument is pinned
   // at the argument's own type, as an un-annotated parameter is, so the two reps agree.
   let k = 0
@@ -19766,29 +19705,6 @@ function monoPreBindPastUnionRest(
       }
     }
     k = k + 1
-  }
-  // Each type parameter a bare `T` parameter binds joins the call's arena bindings at the
-  // elaboration's binding, so a union parameter over `T` is minted there as an explicit type
-  // argument mints it (D2734).
-  let b = 0
-  while b < params.length && b < args.length {
-    const bp = nodeAt(params[b])
-    if bp is Param && bp.parType >= 0 {
-      const bpt = nodeTyIxOf(bp.parType)
-      const tp = monoTyParamOfTy(bpt, typarams)
-      const bare = tp != ""
-        && bpt >= 0
-        && bpt < T.tys.length
-        && tyAt(bpt) is TyVar
-      if bare && !strListHas(monoExplicitBN, tp) {
-        const et = monoElabBindTy(origFe, callIx, tp)
-        if et >= 0 {
-          monoExplicitBN.push(tp)
-          monoExplicitBT.push(et)
-        }
-      }
-    }
-    b = b + 1
   }
   return 0
 }
@@ -20764,6 +20680,210 @@ function monoInstantiateCall(origFe: i32, callIx: i32, ctx: i32) {
   return r
 }
 
+// The storage row argument `a` is built at in caller `ctx` where it differs from `at` (its checker
+// type when -1), both a record or a list of records; -1 else (D17641).
+function monoArgOtherRow(a: i32, ctx: i32, at: i32): i32 {
+  const sa = monoArgSrcOf(a)
+  if sa < 0 { return -1 }
+  const br = instRecordRowOr(adoptedTyAt(sa, elabKeyAt(ctx)))
+  const t = instRecordRowOr(if at >= 0 { at } else { nodeTyIxOf(sa) })
+  return if br >= 0 && t >= 0 && !tySameSealed(br, t) { br } else { -1 }
+}
+
+// Whether argument `a` of a call in `ctx` is held at a record row, or a list of one, other than `t`:
+// the row its pin reads, the storage the check or the call's rep row holds it at, or its caller's.
+function monoArgRowDiffers(
+  a: i32,
+  ctx: i32,
+  t: i32,
+  tpl: i32,
+  pos: i32,
+): boolean {
+  if instRecordRowOr(t) < 0 { return false }
+  for r in [
+    monoArgPinTyAt(a, ctx),
+    recArgRepOf(monoArgSrcOf(a)),
+    if pos >= 0 { callArgRepTy(tpl, pos, t) } else { -1 },
+  ] {
+    const rr = instRecordRowOr(r)
+    if rr >= 0 && !tySameSealed(rr, t) { return true }
+  }
+  return monoArgOtherRow(a, ctx, t) >= 0
+}
+
+// Whether an annotated parameter of `params` is handed an argument built at another row.
+function monoAnyArgOtherRow(params: i32[], args: i32[], ctx: i32): boolean {
+  let i = 0
+  while i < args.length && i < params.length {
+    const p = nodeAt(params[i])
+    if p is Param && p.parType >= 0 && monoArgOtherRow(args[i], ctx, -1) >= 0 {
+      return true
+    }
+    i = i + 1
+  }
+  return false
+}
+
+// Why the key leaves call `c`'s pins to the ladder until FNREP decides a function value's
+// representation, "" where it does not: the call has no key or its key no entry (a call through a
+// value), a type parameter binds or stays open at a function type, or a function-typed parameter
+// is handed a declared generic's function value.
+function instKeyFnUndecided(
+  k: i32,
+  fn: FuncDecl,
+  params: i32[],
+  args: i32[],
+  ctx: i32,
+): string {
+  const why = instKeyFnBindingWhy(k, fn.fnTyParams)
+  if why != "" { return why }
+  let i = 0
+  while i < params.length && i < args.length {
+    const p = nodeAt(params[i])
+    if p is Param
+      && p.parType >= 0
+      && tyHasFnDeep(nodeTyIxOf(p.parType), 0)
+      && monoNamesDeclaredGeneric(unwrapParen(args[i]), ctx) {
+      return "generic function argument"
+    }
+    i = i + 1
+  }
+  return ""
+}
+
+// The ladder's entry for call `callIx` to `fn`, which the key does not pin for reason `why`:
+// `instKeyFnUndecided`'s, or a bin (`bin`) refused under the `nokeypin` test fault. 0, or -1 refused.
+function monoKeyLadder(
+  callIx: i32,
+  fn: FuncDecl,
+  why: string,
+  bin: boolean,
+): i32 {
+  if repShadowOn { repABNote("keyPin", "decline", why) }
+  if !bin || testFault("nokeypin") != 1 { return 0 }
+  emitFailAt(
+    "emitProgram: the elaboration's key does not answer this call to `"
+      + fn.fnName
+      + "` ("
+      + why
+      + ")",
+    callIx,
+  )
+  return -1
+}
+
+// Fails call `callIx` to `fn`, whose key leaves a closed binding or parameter open for reason
+// `why`: a key reached by no declined case is closed at the caller's key (`instKeyParamTy`). -1.
+function monoKeyInvariant(callIx: i32, fn: FuncDecl, why: string): i32 {
+  emitFailAt(
+    "emitProgram: internal: the key of this call to `"
+      + fn.fnName
+      + "` leaves its "
+      + why
+      + " open",
+    callIx,
+  )
+  return -1
+}
+
+// A declared generic's call pinned from the elaboration's key: each type parameter at the key's
+// binding, each annotated parameter at its type at the key (`instKeyParamTy`). 1 pinned, 0 the
+// ladder's (`monoKeyLadder`, the arrays untouched), 2 a deferred hole pin, <0 refused.
+function monoKeyPins(
+  origFe: i32,
+  callIx: i32,
+  ctx: i32,
+  fn: FuncDecl,
+  params: i32[],
+  args: i32[],
+  tvN: string[],
+  tvV: string[],
+  tvT: i32[],
+  pinned: string[],
+  pinTys: i32[],
+  pinOwn: i32[],
+) {
+  if fn.fnTyParams.length == 0 { return 0 }
+  if callIx < 0
+    || callIx >= P.nodes.length
+    || origFe < 0
+    || origFe >= fnStmts.length {
+    return 0
+  }
+  const c = nodeAt(callIx)
+  if !(c is Call) { return 0 }
+  const k = elabCallInstFrom(monoCallTplOf(callIx), elabKeyAt(ctx))
+  const fu = instKeyFnUndecided(k, fn, params, args, ctx)
+  if fu != "" { return monoKeyLadder(callIx, fn, fu, false) }
+  const kb = instKeyClosedBinds(k, elabKeyAt(ctx), fn.fnTyParams)
+  if kb.length != fn.fnTyParams.length {
+    return monoKeyInvariant(callIx, fn, "binding")
+  }
+  for t in kb {
+    if monoPinSpellOf(t) == "" {
+      return monoKeyLadder(callIx, fn, "unspelled binding", true)
+    }
+  }
+  if instKeyHasUnboundTp(fn, params) {
+    return monoKeyLadder(callIx, fn, "unbound default", true)
+  }
+  const own: i32[] = []
+  let i = 0
+  while i < params.length {
+    const pos = if i < args.length { instKeyArgPos(c.callArgs, args[i]) } else { -1 }
+    const p = nodeAt(params[i])
+    const t = if p is Param && p.parType >= 0 { instKeyParamTy(k, elabKeyAt(ctx), params[i], pos, fn.fnTyParams, kb) } else { -2 }
+    if t >= 0
+      && i < args.length
+      && monoArgRowDiffers(args[i], ctx, t, monoCallTplOf(callIx), pos) {
+      return monoKeyLadder(callIx, fn, "storage row", true)
+    }
+    if t == -1 { return monoKeyInvariant(callIx, fn, "parameter") }
+    // As the ladder's pin: the naming rule where it spells, else the substituted spelling.
+    if t >= 0 && monoPinSpellOf(t) == "" && monoPinNominalSpelling(t) == "" {
+      return monoKeyInvariant(callIx, fn, "parameter spelling")
+    }
+    own.push(t)
+    i = i + 1
+  }
+  let j = 0
+  while j < fn.fnTyParams.length {
+    tvN.push(fn.fnTyParams[j])
+    tvV.push(monoPinSpellOf(kb[j]))
+    tvT.push(kb[j])
+    j = j + 1
+  }
+  i = 0
+  while i < params.length && i < args.length {
+    const p = nodeAt(params[i])
+    if p is Param && p.parType < 0 {
+      const hr = monoPinHoleParam(
+        p,
+        fn,
+        fnStmts[origFe],
+        params,
+        args,
+        i,
+        callIx,
+        ctx,
+        pinned,
+        pinTys,
+      )
+      if hr < 0 { return hr }
+      if hr > 0 { return 2 }
+      while pinOwn.length < pinned.length { pinOwn.push(-2) }
+    } else {
+      const ps = monoPinSpellOf(own[i])
+      pinned.push(if ps != "" { ps } else { monoPinNominalSpelling(own[i]) })
+      pinTys.push(monoArgPinTyAt(args[i], ctx))
+      pinOwn.push(own[i])
+    }
+    i = i + 1
+  }
+  if repShadowOn { repABNote("keyPin", "keyed", "") }
+  return 1
+}
+
 function monoInstantiateCallIn(origFe: i32, callIx: i32, ctx: i32) {
   const c = nodeAt(callIx)
   const fn = nodeAt(monoOrigNode[origFe])
@@ -20786,9 +20906,6 @@ function monoInstantiateCallIn(origFe: i32, callIx: i32, ctx: i32) {
       // The arena type of each binding where its producer holds one, index-aligned with `tvN`
       // (`monoTvTyLast`); a binding pushed by spelling alone has -1 or no entry.
       const tvT: i32[] = []
-      // A call's explicit type arguments bind first, so every later binding reads them.
-      monoBindExplicitTyArgs(callIx, fn.fnTyParams, fn.fnParams, tvN, tvV, tvT)
-      monoPreBindNumJoin(callIx, fn.fnTyParams, tvN, tvV, tvT)
       const pinned: string[] = []
       // The arena type each pinned param denotes, parallel to `pinned`. Sourced from the
       // argument's recorded type and consumed only as a fallback where the pinned name
@@ -20803,129 +20920,147 @@ function monoInstantiateCallIn(origFe: i32, callIx: i32, ctx: i32) {
 
       // The gate keeps the order change inert: where the argument is a concrete function
       // the two orders agree, so they differ only when one answer is a type variable.
-      const declTys = monoDeclParamTys(origFe, params.length)
-      // An argument built at another rep than its checker type binds the type parameters its
-      // parameter names at that rep, the storage the instance takes (D17641).
-      let repArg = false
-      let ai = 0
-      while ai < args.length && ai < params.length {
-        const pp = nodeAt(params[ai])
-        const sa = monoArgSrcOf(args[ai])
-        const br0 = if sa >= 0 { adoptedTyAt(sa, elabKeyAt(ctx)) } else { -1 }
-        // Only a storage row counts: a record, or a list of records, built at another record's row.
-        const bel = if br0 >= 0 && br0 < T.tys.length && tyAt(br0) is TyArray { tyArrayElemIx(br0) } else { br0 }
-        const br = if bel >= 0 && bel < T.tys.length && tyAt(bel) is TyObj { br0 } else { -1 }
-        const at0 = if sa >= 0 { nodeTyIxOf(sa) } else { -1 }
-        const ael = if at0 >= 0 && at0 < T.tys.length && tyAt(at0) is TyArray { tyArrayElemIx(at0) } else { at0 }
-        const at = if ael >= 0 && ael < T.tys.length && tyAt(ael) is TyObj { at0 } else { -1 }
-        if (
-          pp is Param
-          && pp.parType >= 0
-          && br >= 0
-          && at >= 0
-          && !tySameSealed(br, at)
-        ) {
-          const bn: string[] = []
-          const bt: i32[] = []
-          bindGenWalk(nodeTyIxOf(pp.parType), br, bn, bt)
-          let k = 0
-          while k < bn.length && k < bt.length {
-            const free = strListHas(fn.fnTyParams, bn[k])
-              && !strListHas(tvN, bn[k])
-            const sp = if free && !tyHasTyVar(bt[k]) { monoPinNominalSpelling(bt[k]) } else { "" }
-            if sp != "" {
-              tvN.push(bn[k])
-              tvV.push(sp)
-              monoTvTyLast(tvN, tvT, bt[k])
-              repArg = true
-            }
-            k = k + 1
-          }
-        }
-        ai = ai + 1
-      }
-      if monoCallGenFnToTyParamArrow(params, args, fn.fnTyParams, ctx) {
-        monoPreBindNonArrowArgs(origFe, callIx, fn, params, args, tvN, tvV, tvT)
-      }
-      monoPreBindPastEmptyLit(
-        origFe,
-        callIx,
-        params,
-        args,
-        fn.fnTyParams,
-        tvN,
-        tvV,
-        tvT,
-      )
-      if monoTwoListArgFail(fn, params, args, ctx) < 0 { return -1 }
-      monoPreBindPastUnionRest(
-        origFe,
-        callIx,
-        params,
-        args,
-        fn.fnTyParams,
-        ctx,
-        tvN,
-        tvV,
-        tvT,
-        declTys,
-      )
-      monoDefaultTyParamsOnlyGenFns(
-        fn,
-        params,
-        args,
-        ctx,
-        tvN,
-        tvV,
-        tvT,
-        callIx,
-      )
-      monoPreBindTaggedSets(callIx, fn, args, tvN, tvV, tvT)
       let oDecl = -1
       if origFe >= 0 && origFe < monoOrigNode.length {
         oDecl = monoOrigNode[origFe]
       }
-      let i = 0
-      while i < args.length {
-        const p = nodeAt(params[i])
-        if p is Param {
-          if p.parType < 0 {
-            const hr = monoPinHoleParam(
-              p,
-              fn,
-              fnStmts[origFe],
-              params,
-              args,
-              i,
-              callIx,
-              ctx,
-              pinned,
-              pinTys,
-            )
-            if hr < 0 { return hr }
-            if hr > 0 { return 0 }
-            while pinOwn.length < pinned.length { pinOwn.push(-2) }
-          } else {
-            const pr = monoPinAnnotatedParam(
-              p,
-              fn,
-              params,
-              args,
-              i,
-              callIx,
-              ctx,
-              tvN,
-              tvV,
-              tvT,
-              pinned,
-              pinTys,
-              pinOwn,
-              oDecl,
-            )
-            if pr < 0 { return pr }
+      const keyed = monoKeyPins(
+        origFe,
+        callIx,
+        ctx,
+        fn,
+        params,
+        args,
+        tvN,
+        tvV,
+        tvT,
+        pinned,
+        pinTys,
+        pinOwn,
+      )
+      if keyed < 0 { return keyed }
+      if keyed == 2 { return 0 }
+      // A call's explicit type arguments name its instance; on the ladder they bind first, so
+      // every later binding reads them, and a keyed call takes its bindings from the key alone.
+      if keyed == 1 {
+        monoBindExplicitTyArgs(callIx, fn.fnTyParams, fn.fnParams, [], [], [])
+      } else {
+        monoBindExplicitTyArgs(
+          callIx,
+          fn.fnTyParams,
+          fn.fnParams,
+          tvN,
+          tvV,
+          tvT,
+        )
+        monoPreBindNumJoin(callIx, fn.fnTyParams, tvN, tvV, tvT)
+      }
+      // A keyed call with an argument built at another row returns at the instance's row, as below.
+      let repArg = keyed == 1 && monoAnyArgOtherRow(params, args, ctx)
+      if keyed == 0 {
+        const declTys = monoDeclParamTys(origFe, params.length)
+        // An argument built at another rep than its checker type binds the type parameters its
+        // parameter names at that rep, the storage the instance takes (D17641).
+        let ai = 0
+        while ai < args.length && ai < params.length {
+          const pp = nodeAt(params[ai])
+          const br = monoArgOtherRow(args[ai], ctx, -1)
+          if pp is Param && pp.parType >= 0 && br >= 0 {
+            const bn: string[] = []
+            const bt: i32[] = []
+            bindGenWalk(nodeTyIxOf(pp.parType), br, bn, bt)
+            let k = 0
+            while k < bn.length && k < bt.length {
+              const free = strListHas(fn.fnTyParams, bn[k])
+                && !strListHas(tvN, bn[k])
+              const sp = if free && !tyHasTyVar(bt[k]) { monoPinNominalSpelling(bt[k]) } else { "" }
+              if sp != "" {
+                tvN.push(bn[k])
+                tvV.push(sp)
+                monoTvTyLast(tvN, tvT, bt[k])
+                repArg = true
+              }
+              k = k + 1
+            }
           }
+          ai = ai + 1
         }
-        i = i + 1
+        if monoCallGenFnToTyParamArrow(params, args, fn.fnTyParams, ctx) {
+          monoPreBindNonArrowArgs(
+            origFe,
+            callIx,
+            fn,
+            params,
+            args,
+            tvN,
+            tvV,
+            tvT,
+          )
+        }
+        if monoTwoListArgFail(fn, params, args, ctx) < 0 { return -1 }
+        monoUnionRestPins(
+          callIx,
+          params,
+          args,
+          fn.fnTyParams,
+          ctx,
+          tvN,
+          tvT,
+          declTys,
+        )
+        monoDefaultTyParamsOnlyGenFns(
+          fn,
+          params,
+          args,
+          ctx,
+          tvN,
+          tvV,
+          tvT,
+          callIx,
+        )
+        monoPreBindTaggedSets(callIx, fn, args, tvN, tvV, tvT)
+        let i = 0
+        while i < args.length {
+          const p = nodeAt(params[i])
+          if p is Param {
+            if p.parType < 0 {
+              const hr = monoPinHoleParam(
+                p,
+                fn,
+                fnStmts[origFe],
+                params,
+                args,
+                i,
+                callIx,
+                ctx,
+                pinned,
+                pinTys,
+              )
+              if hr < 0 { return hr }
+              if hr > 0 { return 0 }
+              while pinOwn.length < pinned.length { pinOwn.push(-2) }
+            } else {
+              const pr = monoPinAnnotatedParam(
+                p,
+                fn,
+                params,
+                args,
+                i,
+                callIx,
+                ctx,
+                tvN,
+                tvV,
+                tvT,
+                pinned,
+                pinTys,
+                pinOwn,
+                oDecl,
+              )
+              if pr < 0 { return pr }
+            }
+          }
+          i = i + 1
+        }
       }
       // Callback specialization: a known, non-capturing, non-generic function argument is
       // baked into this instance as a direct call, keyed on its identity; anything else is a
@@ -20939,64 +21074,51 @@ function monoInstantiateCallIn(origFe: i32, callIx: i32, ctx: i32) {
         ci = ci + 1
       }
       const specAt = if monoAnyBakedCallback(cbFnNames) { elabSpecDemand(callIx, ctx, monoOrigNode[origFe], args, cbFnNames) } else { -1 }
-      monoBindSeededTyParams(
-        fn,
-        monoOrigNode[origFe],
-        callIx,
-        pinned,
-        pinTys,
-        tvN,
-        tvV,
-        tvT,
-        elabSpecKeyOf(specAt),
-      )
-      monoDefaultUnboundTyParams(
-        fn.fnTyParams,
-        tvN,
-        tvV,
-        tvT,
-        fn.fnBody,
-        callIx,
-        monoOrigNode[origFe],
-      )
-      // The elaboration's binding replaces a closed one of another representation; one of the
-      // same representation keeps mono's spelling, and one mono left open stays mono's.
-      const rebound: string[] = []
-      for tp in fn.fnTyParams {
-        const et = monoElabBindTy(origFe, callIx, tp)
-        let j = 0
-        while et >= 0 && j < tvN.length && j < tvV.length && j < tvT.length {
-          const mt = tvT[j]
-          if (
-            tvN[j] == tp
-            && mt >= 0
-            && mt < T.tys.length
-            && !tyHasTyVar(mt)
-            && !tySameSealed(mt, et)
-            && repCanonId(mt) != repCanonId(et)
-          ) {
-            const sp = monoPinNominalSpelling(et)
-            if sp != "" {
-              tvT[j] = et
-              tvV[j] = sp
-              rebound.push(tp)
+      if keyed == 0 {
+        monoBindSeededTyParams(
+          fn,
+          monoOrigNode[origFe],
+          callIx,
+          pinned,
+          pinTys,
+          tvN,
+          tvV,
+          tvT,
+          elabSpecKeyOf(specAt),
+        )
+        monoDefaultUnboundTyParams(
+          fn.fnTyParams,
+          tvN,
+          tvV,
+          tvT,
+          fn.fnBody,
+          callIx,
+          monoOrigNode[origFe],
+        )
+        // The elaboration's binding replaces a closed one of another representation; one of the
+        // same representation keeps mono's spelling, and one mono left open stays mono's.
+        for tp in fn.fnTyParams {
+          const et = monoElabBindTy(origFe, callIx, tp)
+          let j = 0
+          while et >= 0 && j < tvN.length && j < tvV.length && j < tvT.length {
+            const mt = tvT[j]
+            if (
+              tvN[j] == tp
+              && mt >= 0
+              && mt < T.tys.length
+              && !tyHasTyVar(mt)
+              && !tySameSealed(mt, et)
+              && repCanonId(mt) != repCanonId(et)
+            ) {
+              const sp = monoPinNominalSpelling(et)
+              if sp != "" {
+                tvT[j] = et
+                tvV[j] = sp
+              }
             }
+            j = j + 1
           }
-          j = j + 1
         }
-      }
-      // A value declaration's call is pinned at its key's binding (D19144); another call keeps
-      // mono's pins, which may hold the storage row its argument is built at (D17641).
-      const rp = if elabDeclIsValue(oDecl) { instKeyRepinTys(params, rebound, tvN, tvT) } else { [] }
-      let ri = 0
-      while ri < rp.length && ri < pinTys.length && ri < pinOwn.length {
-        const sp = if rp[ri] >= 0 { monoClosedTyPin(rp[ri]) } else { "" }
-        if sp != "" {
-          pinned[ri] = sp
-          pinTys[ri] = rp[ri]
-          pinOwn[ri] = rp[ri]
-        }
-        ri = ri + 1
       }
       monoExactPinTys(pinTys, ctx)
       monoPinOwnClose(pinOwn, pinTys, ctx)
@@ -23046,14 +23168,7 @@ function monoSpecializeConcrete(callIx: i32, fe: i32, ctx: i32) {
         const p3 = nodeAt(params[pj])
         if p3 is Param {
           nps.push(
-            mkParam(
-              p3.parName,
-              p3.parType,
-              p3.parDefault,
-              p3.parOpt,
-              p3.parRest,
-              p3.pos,
-            ),
+            mkParam(p3.parName, p3.parType, p3.parDefault, p3.parRest, p3.pos),
           )
           identFrom(nps[nps.length - 1], params[pj])
         }
