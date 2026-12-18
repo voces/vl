@@ -373,8 +373,8 @@ define an instance.
   Emit reads an instance's fit at its key (`instFitAt`); a fit's operand is read from the fit as
   stored, whatever its shape. A clone of the test on a rebuilt operand
   (`compiler/emit_mono.vl:monoReIsExpr`) is not keyed, so it is noted (`instFitCopyNote`).
-  `boxTest` asks `instFitReadsAt` (a check reads the test, or the contents decide it) before any
-  rung and refuses one with no check; `storedBoxTest`, `isPreArmOf`'s pin rung and
+  Past the storage rung, `boxTest` asks `instFitReadsAt` (a check reads the test, or the contents
+  decide it) before any type rung and refuses one with no check; `isPreArmOf`'s pin rung and
   `isDecidedFalse` ask it too. The other callers of `isPreArmOf` only route the test. The readers that judge a test at a binding answer MAYBE where that
   predicate holds, as they do for a template fit; the narrowed face stays `instIsTestAt`'s. So a
   test reads the same values at an instance as where its type is written out. A test the chain
@@ -738,7 +738,7 @@ its callee pruned, so a disagreement is a loud internal error, not a silent one.
 - **Readers** (consume it):
   - `compiler/inst_is.vl:instFitAt`: the content check an instance's test reads, its own fit or a
     call of the one minted at its key, read by `compiler/ir_build.vl:boxTest`; and
-    `instFitReadsAt` (that check, or `instFitDecidesAt`), which `boxTest`, `storedBoxTest`,
+    `instFitReadsAt` (that check, or `instFitDecidesAt`), which `boxTest`,
     `compiler/emit_plan_union.vl:isPreArmOf` and `compiler/wasmEmit.vl:isDecidedFalse` read in
     place of a type rung. `instFitDecidesAt` holds for a clone `monoReIsExpr` noted
     (`instFitCopyNote`), and otherwise re-applies
@@ -882,9 +882,12 @@ Partial.
   demand) has none and its test is refused at emit; removed by minting at each `elabBankCap`.
 - Gap: `compiler/check_match.vl` calls `recPartFitBuild` for a `match` pattern outside the builder
   chain, so a `match` arm's fit at a key is not the chain's; removed by routing it through
-  `isFitMint`. A map beside a non-null kind is is-width's own gap (D19885).
+  `isFitMint`. A map beside a non-null kind is is-width's own gap.
 - Gap: an instance mono's clone builds, whose test the contents decide on a rebuilt operand, is
-  refused at emit (D19931); removed when the header builder makes the clone's rewrite.
+  refused at emit; removed when the header builder makes the clone's rewrite.
+- Gap: a test at its storage (a narrowed receiver read as its declared box) takes the storage
+  rung's own arm, which reads the box's arm, never the check minted at the key; removed by giving
+  the storage rung the key's check over the box read.
 - Gap: an instantiation still open in a generic body (`id<U>`) is refused as a value, because the
   alias producers (`identFnDeclOf`) alias its binding to the generic and a call would bind the
   generic from its arguments; removed by delivering it at each body instance as a closed one is.
