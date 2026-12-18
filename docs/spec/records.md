@@ -1006,8 +1006,8 @@ const m = Map<u8, i32>() // refused: `u8` is a storage type, not a value type
 > refused with "A {[i32]: i32}-keyed Map isn't supported yet" or the same sentence for its type
 > (ROADMAP A15, item 2). A key type the rule does not admit is refused with "… is refused — a
 > `Map`/`Set` key must be a value type `==` compares". A key that is a type parameter is decided at
-> each call ([functions.md §T9.1](functions.md#t9-1)). A float nested in a composite key is
-> compared canonical but stored as the key first inserted spelled it (D19977).
+> each call ([functions.md §T9.1](functions.md#t9-1)). A float that is a union member's leaf in a
+> key is compared canonical but stored as the key first inserted spelled it (D20031).
 
 > Why: the key relation is `==` with one chosen change, reflexivity at float leaves, as JS's
 > SameValueZero gives a `Map`: IEEE `==` would silently lose a NaN key after `m.set(k, v)` (a
