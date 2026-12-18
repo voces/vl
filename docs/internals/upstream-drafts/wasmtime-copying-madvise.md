@@ -37,3 +37,10 @@ differs from the engine's, though `gc_heap_reservation_for_growth` is already sk
 code. Cost to an embedder that sizes the first heap per workload: one full recompile of its module
 per size (13.6 s and 1.2 GB for a 41 MB seed, against 1.5 s once cached). Treating the field like
 `gc_heap_reservation_for_growth` removes it.
+
+**Third observation: a loop in a callee runs slower than the same loop inline.** A WasmGC kernel
+(two `array.get` over struct-held arrays, xor, i64 add) takes 0.93 s when its loop sits in the
+function that builds the arrays and 1.5 s when the identical loop sits in a callee, whatever the
+parameter types (`(ref $arr)`, `(ref null $arr)`, locals copies, `struct.get` inside the callee).
+The instruction sequence is the same in both; padding functions to move layout changes nothing.
+Not yet reduced to native code.
