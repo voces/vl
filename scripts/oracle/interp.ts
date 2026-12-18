@@ -825,6 +825,9 @@ function asJoin(l: Lit): Lit {
   j.w64 = l.w64;
   j.trap64 = l.trap64;
   j.ex = l.ex;
+  // the arm's own literal, so a use reads it as it reads that literal (T2.3)
+  j.lone = l.lone;
+  j.negLone = l.negLone;
   j.join = true;
   return j;
 }
