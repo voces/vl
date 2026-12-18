@@ -59,8 +59,8 @@ Guest fuel for `vl check`, with the compile cache off. Step 0's instrument re-re
   importer's `Elaborated`, keyed by its `InstId`, and so does each whole-program join. Under M7.1
   nothing an importer does is written into `Checked(m)`.
 - **The key.**
-  - In step 2, a closure is keyed by the source bytes of every module in it, the seed's identity,
-    the check flags and `$VL_STD`.
+  - In step 2, a closure is keyed by each module's key with its source bytes, the seed's identity,
+    the whole compile options record (the snapshot reaches into `elabPrepare`) and `$VL_STD`.
   - From step 3, a module is keyed by its module key, its source bytes, the seed, the flags, and for
     each import the hash of what `m`'s check read from it: the read log (phase-products §2.4).
   - Until the log exists, step 3's import half is `ModIface(i)` with its summaries, plus each
@@ -95,7 +95,7 @@ Guest fuel for `vl check`, with the compile cache off. Step 0's instrument re-re
     names as `SymId`s.
 - **Verify mode** compares every serve with the uncached path: diagnostics, hint rows and the built
   module's bytes, like with like. CI runs it on the whole corpus, with each cell served from a shared
-  std product.
+  std product twice: from memory, and from a file a fresh instance loads.
 
 ## Interface
 
@@ -138,21 +138,28 @@ Guest fuel for `vl check`, with the compile cache off. Step 0's instrument re-re
      kept, then checks the rest over it.
    - This is the behaviour change from today's merged, lazy check, so it waits for the ruling that
      M7.1 opens (L2 S6). Gate: the corpus and regress, read as any check-order change is.
-2. **One closure, in memory and on file.** The unit is the closure (coordinator ruling, 2026-12-18).
+2. **One closure, in memory and on file.** The unit is the closure: nothing has to relocate.
    - On an instance that checks several programs (`--batch`, the LSP), the first check of a closure
      snapshots every compile-lifetime record. A later program with the same key restores a copy and
      checks only its own modules.
    - The list of those records is `phase-life`'s per-compile reset registry, made the single source
      of both the reset and the snapshot; phase-products step 4 (lifetimes are records) makes the
-     restore `x = copy(snapshot)`. Each record step 0 finds outside the registry joins it first.
+     restore `x = copy(snapshot)`. It needs `phase-life`'s registry built as an object, which today
+     is `pipelineReset` and each owner's `*StateReset`. Each record step 0 finds outside the registry
+     joins it first, and so does each instance-lifetime record the closure check reads (the parse
+     bank, for one), or it is encoded by value: a snapshot refers to no record outside the registry.
    - Win: the batch row toward one closure check plus 150 entry checks. Ceiling: `checkProgram` and
      `elabPrepare`. This is a target, not a measurement.
    - The file cache over that snapshot comes in the same step, because each CLI run and each pooled
      test file is a fresh instance (the test-isolation ruling), and separate runs are most of the
-     cost (coordinator ruling, 2026-12-18). A codec writes the snapshot under the key; a fresh
-     instance loads it, and a key miss or a load that fails to decode runs the uncached path. A
-     corrupt cache file is a test row. The seed keeps its GC objects in a wasmtime GC heap, so a
-     host-side memory snapshot cannot stand in for the codec.
+     cost. The seed keeps its GC objects in a wasmtime GC heap, so a host-side memory snapshot cannot
+     stand in for a codec.
+   - The codec's record list is the same registry: a registered record with no encoding fails to
+     build. The file carries its key and a checksum, compared on load, and is written to a temp
+     file then renamed, so concurrent writers cannot tear it.
+   - A load decodes into fresh values and swaps them in only on success. A key miss, a checksum
+     mismatch or a decode failure leaves no partial restore and runs the uncached path. A corrupt
+     cache file is a test row.
 3. **Per module.** It needs phase-products steps 3, 5 and 6 (`CheckRun`, a frozen `Parsed`,
    `SymId`s) and lane H's session interner. `Checked(m)` lives in its `ModSlot`, in memory and in
    the file cache next to `std-syntax-cache`'s `Parsed`; any set composes from the modules it holds,
@@ -161,8 +168,7 @@ Guest fuel for `vl check`, with the compile cache off. Step 0's instrument re-re
 ## Open questions
 
 1. Step 1's behaviour change: may the `std:*` closure be checked as its own program before L2 S6,
-   as M7.1 built for std exports only? Exports are frozen at the module boundary (owner,
-   2026-11-15), which reversed the incremental design's Q1 (B); step 0 counts the programs it changes.
-2. Step 2 serves only `std:` closures. Their diagnostics are empty, and their source changes only
-   with the seed or `$VL_STD`. For a served user dependency, is every body's error reported, or only
+   as M7.1 built for std exports only? The export freeze that M7.1 states reversed the incremental
+   design's Q1 (B); step 0 counts the programs it changes.
+2. Step 2 serves only `std:` closures. Their source is in the key and their diagnostics are empty. For a served user dependency, is every body's error reported, or only
    those the importer reads (diagnostics.md D4.2, D4.7)? This waits for step 3.
