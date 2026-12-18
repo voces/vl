@@ -10,7 +10,8 @@ largest repeated cost. The order of the steps and what each depends on are in §
 **Spec it rests on:** [modules.md M7.1](../../spec/modules.md#m7-1): a module's declarations are
 typed from that module alone, and an importer's use never changes them. M7.1 is built by L2's step S6,
 not yet. Serving a module's check is the door M7.1 opens. Until then, a serve that an importer's use
-would have changed is a miss (the fingerprint, § How it works), never a different result.
+would have changed is a write that the uncached path makes too, never a different result (the guard,
+§ How it works).
 [diagnostics.md D2.4](../../spec/diagnostics.md#d2-4) is unchanged.
 
 **Invariant.** A compile that reads a kept check of a module set gets exactly what the uncached path
@@ -66,26 +67,29 @@ Guest fuel for `vl check`, with the compile cache off. Step 0's instrument re-re
     reason in §2.4's table that the bank keys today. Only with the summaries in the interface does a
     body edit that leaves an import's interface unchanged keep `m`'s check, as an OCaml `.cmi` does.
 - **The guard is a construction, not a list.**
-  - In step 2 a restore reloads ordinary records. So when the importer's check ends, each restored
-    record's fingerprint is compared with the one taken at the snapshot. Any change is a miss, and
-    the compile reruns on the uncached path.
-  - From step 3 a served `ModSlot` is read-only, and a write to one is an internal error, the way
-    [`phase-life`](phase-life.md) traps a read after release.
-  - Under M7.1 the guard is expected never to fire. Until then, these are the known reasons it
-    fires: an importer's use typing an export (record adoption, the Status of M7.1); an importer's
-    write to an exported `let` that one of `m`'s facts reads; and an instance re-check (next bullet).
-    Each reason goes at the step that removes it. None is the soundness argument.
+  - In step 2 a restore copies the snapshot (`x = copy(snapshot)`), so an importer's write lands in
+    the copy, as the uncached path makes it, and the snapshot later programs reuse is never written.
+    Equality then rests on the snapshot being complete. So one registry feeds both the per-compile
+    reset and the snapshot: a record is reset only if it is also snapshotted, by construction.
+  - From step 3 a served `ModSlot` is shared and read-only, and a write to one is an internal error,
+    the way [`phase-life`](phase-life.md) traps a read after release.
+  - Under M7.1 an importer never writes into the served set. Until then, these are the known writes:
+    an importer's use typing an export (record adoption, the Status of M7.1); an importer's write to
+    an exported `let` that one of `m`'s facts reads; and an instance re-check (next bullet). In step
+    2 they are harmless; each must be gone before step 3 for its module. None is the soundness argument.
 - **Generics.**
   - The template's checked terms are in `Checked(m)`, and an instance's node type is
     `subst(templateTy(node), args)` ([`inst`](../inst/README.md)).
   - Today an instance re-check (`monoRecheckBegin`) checks the template's own nodes in a quiet run,
     and `monoRecheckEnd` rolls back only the `RB_MONO` families. Writes outside them stay on the
-    template's nodes, so in step 2 the fingerprint catches them as a miss.
+    template's nodes. In step 2 they land in the importer's copy, as on the uncached path; they run
+    in `elabPrepare` and emit, after the check, so step 3's trap covers every phase, not only check.
   - Step 3 needs phase-products step 3 (`CheckRun`), where the re-check becomes a child run that
     writes instance-keyed tables only.
-  - Types and names: today the type identity table and the symbol space restart for every compile,
-    and mid-compile (`compiler/emit_rep.vl:hcReset`). So step 2's snapshot includes the type arena and
-    the symbol space, and the importer's ids are minted after the restored ones.
+  - Types and names: today the checker's type arena (`checkerResetPassTables`, `T.tys`), the symbol
+    space (`sidReset`) and the emitter's hash-cons table (`hcReset`) restart for every compile, and
+    per module in the lint graph's loop. So step 2's snapshot includes the type arena and the symbol
+    space, a restore happens at each `modCompile` start, and the importer's ids follow the restored ones.
   - Ids shared by modules across programs need lane H's session-lifetime interner (phase-products
     §2.1). A stored product writes its types in [`ty-canon`](../ty-canon.md)'s canonical form and its
     names as `SymId`s.
@@ -96,8 +100,8 @@ Guest fuel for `vl check`, with the compile cache off. Step 0's instrument re-re
 ## Interface
 
 - **Producer:** the checker, run on the served set as its own program (the uncached path).
-- **Readers:** the restore (step 2) or the `ModSlot` read (step 3); the fingerprint guard; verify
-  mode; and each whole-program join.
+- **Readers:** the importer's check and elaboration, and each whole-program join, through the
+  restore (step 2) or the `ModSlot` read (step 3). Verify mode and step 3's trap check the fact.
 - **Entry point:** `compiler/driver.vl:modCompile`, before the merged check of the entry's modules.
 - **Co-producer of "served" until phase-products step 7:** S5's `checkSkipArm` bank. It serves an
   edited graph's dependents from their banked diagnostics, lint sites and scalar rows. It is the
@@ -124,7 +128,9 @@ Guest fuel for `vl check`, with the compile cache off. Step 0's instrument re-re
 
 0. **The instrument.** `scripts/perf/mod-check-cost.vl` reports the table above. It adds L2
    self-compile fuel, the batch's peak live after a collection, and the bodies lazy-check's
-   starting set keeps for an unused import.
+   starting set keeps for an unused import. It counts, over the corpus and the 150-cell batch, the
+   compiles that write into the served set (the writes step 3's trap would refuse), and lists every
+   compile-lifetime record the reset registry misses.
 1. **The uncached path, and each whole-program pass split.**
    - The write scan, the function summaries, place-solve, init-order and `elabPrepare` each get a
      per-module half and a program join.
@@ -134,12 +140,11 @@ Guest fuel for `vl check`, with the compile cache off. Step 0's instrument re-re
      M7.1 opens (L2 S6). Gate: the corpus and regress, read as any check-order change is.
 2. **In memory, one closure.**
    - On an instance that checks several programs (`--batch`, the LSP), the first check of a closure
-     snapshots every compile-lifetime record. A later program with the same key restores it and
-     checks only its own modules, under the fingerprint guard.
-   - It needs the list of those records. Phase-products step 4 (lifetimes are records) makes a
-     restore `x = copy(snapshot)`.
-   - Before that, `phase-life`'s per-compile reset registry is the list, if it is complete. Step 0
-     checks that: a record the registry misses is a record that survives a reset today.
+     snapshots every compile-lifetime record. A later program with the same key restores a copy and
+     checks only its own modules.
+   - The list of those records is `phase-life`'s per-compile reset registry, made the single source
+     of both the reset and the snapshot; phase-products step 4 (lifetimes are records) makes the
+     restore `x = copy(snapshot)`. Each record step 0 finds outside the registry joins it first.
    - Win: the batch row toward one closure check plus 150 entry checks. Ceiling: `checkProgram` and
      `elabPrepare`. This is a target, not a measurement.
 3. **In memory, per module.** It needs phase-products steps 3, 5 and 6 (`CheckRun`, a frozen
