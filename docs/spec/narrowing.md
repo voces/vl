@@ -236,7 +236,8 @@ answer it.
 > from `V2` other than by a null in the same slot (`{[string]: i32} | {[string]: i32 | string}`),
 > `is` reads the member the value was delivered as (D19969). Over a union member stored apart from
 > the pattern, the then arm reads at the member's own type, not at `V2` (D19955). A Json value's
-> then arm reads a copy converted at the test, which an alias write does not reach (D19967).
+> narrowing ends at every write that may reach it, one whose value lies within the pattern
+> included (D19971).
 
 <a id="n2-3"></a>**N2.3** `x is L`, for a literal or a union of literals `L`, narrows a literal union the same
 way. A compare `x == L` against one literal narrows exactly as `x is L` does, and `x != L` as

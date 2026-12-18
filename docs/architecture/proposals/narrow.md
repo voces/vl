@@ -93,6 +93,12 @@ lands the value on another.
   In a hole or generic body the operands are open, so each of these decides "may alias" early.
   The instance's re-check, at closed types, may decide "apart", and then the template term and the
   instance disagree on one read.
+
+  A fact whose holding side binds a copy of the tested value (a JSON test the deep walk decides)
+  is marked by its producer with the tree's member it pinned. No write that may reach the tested
+  object keeps it, whatever value the write stores, a writing method or store through the place
+  included; it ends before the write and the place reads that member after. The rewrite cuts its
+  copy at every such write, so the write lands on the original and later reads see it.
 - **Producer (region and join):** the check walk installs a side where it dominates
   (`compiler/check_statements.vl:checkIfHead`, `compiler/check_statements.vl:checkWhileStmtNode`,
   `compiler/check_operators.vl:checkLogicalBinNode`); a `match` arm in its own scope
@@ -281,6 +287,11 @@ multi-pattern arm is narrower than its `if` spelling until the one test rule com
 Gap: a write through another place decides "may alias" early wherever an operand is open, so a
 hole or generic body drops a fact an instance keeps (or refuses where the instance runs); the one
 alias predicate with its deferred term closes it.
+
+Gap: a copy fact ends at every write that may reach the tested object, so a write that keeps the
+tested shape, or a store through the place followed by a read at the tested type, is refused where
+a narrowing held on the object itself would run; reading the arm from the object, with no copy,
+closes it.
 
 Gap: where the paths that fall through mix own facts and none, a retiring write in the condition
 ends the key (`compiler/check_cr_walk.vl:crCondRetired`) instead of folding into the paths without
