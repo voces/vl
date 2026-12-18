@@ -127,6 +127,7 @@ import {
   hasNamedArgs,
   i32ToStr,
   lblBlkSeen,
+  mkProgram,
   nodeAt,
   nodeChildren,
   nodeToks,
@@ -375,7 +376,7 @@ import {
   settleListIsPins,
   settleNeverIsTests,
 } from "./check_operators"
-import { lazyHeldSettleFn, lazyReset } from "./lazy_check"
+import { lazyHeldSettleFn, lazyHeldWaitSet, lazyReset } from "./lazy_check"
 import { unionBankSettle } from "./check_union_inst"
 import {
   fnBodySettleNow,
@@ -862,6 +863,7 @@ import {
   listLitAdapts,
 } from "./check_assignable"
 import { checkNode } from "./typecheck"
+import { progRootsPassReset } from "./check_top_level"
 import {
   curFnDeclIx,
   quietEnter,
@@ -5018,7 +5020,97 @@ export function checkProgramPass(rootIx: i32) {
   }
   tyParamSplitRun()
   checkExternDecls()
+  progRootsPassReset()
+  // A restart re-checks as one root: the instance tables a restart keeps are read at type
+  // indices only the one-root order re-interns.
+  if ckRootsOn && !ckRootsChecked {
+    ckRootsChecked = true
+    ckRootsSplit(rootIx)
+    lazyHeldWaitSet(true)
+    checkNode(ckClosureRoot)
+    checkSettle(ckClosureRoot)
+    lazyHeldWaitSet(false)
+    // The rest's method picks may still move until its own settle.
+    cwPicksFinalSet(false)
+    checkNode(ckRestRoot)
+    checkSettle(ckRestRoot)
+    return checkFinish(rootIx)
+  }
   checkNode(rootIx)
+  checkSettle(rootIx)
+  return checkFinish(rootIx)
+}
+
+// The std closure's root and the rest's, when a graph has both: each is checked and settled in
+// turn, so no use in the rest shapes a closure declaration (modules.md M7.1).
+let ckClosureRoot = -1
+let ckRestRoot = -1
+
+let ckClosureOf: {[i32]: boolean} = Map()
+let ckRestOf: {[i32]: boolean} = Map()
+
+// Whether this compile has two roots, and whether its first pass has checked them.
+let ckRootsOn = false
+let ckRootsChecked = false
+
+// Forgets the two roots and the per-root pass tables, before every compile.
+export function ckRootsReset() {
+  progRootsPassReset()
+  ckClosureRoot = -1
+  ckRestRoot = -1
+  ckClosureOf = Map()
+  ckRestOf = Map()
+  ckRootsOn = false
+  ckRootsChecked = false
+  return 0
+}
+
+// Records the closure's statements and the rest's; the first pass mints a root for each.
+export function ckRootsSet(closure: i32[], rest: i32[]) {
+  ckClosureRoot = -1
+  ckRestRoot = -1
+  ckClosureOf = Map()
+  ckRestOf = Map()
+  ckRootsChecked = false
+  ckRootsOn = closure.length > 0 && rest.length > 0
+  for st in closure { ckClosureOf[st] = true }
+  for st in rest { ckRestOf[st] = true }
+  return 0
+}
+
+// Partitions the program root's statements between the two roots. A statement lowering or a pin
+// round inserted belongs to the root of the next original statement, else to the rest's.
+function ckRootsSplit(rootIx: i32) {
+  const all = nodeAt(rootIx)
+  if all is Program {
+    const inCl: boolean[] = []
+    let toCl = false
+    let i = all.progStmts.length - 1
+    while i >= 0 {
+      const st = all.progStmts[i]
+      if ckClosureOf[st] ?? false { toCl = true }
+      else if ckRestOf[st] ?? false { toCl = false }
+      inCl.push(toCl)
+      i = i - 1
+    }
+    const cs: i32[] = []
+    const ws: i32[] = []
+    let j = 0
+    while j < all.progStmts.length {
+      if inCl[all.progStmts.length - 1 - j] {
+        cs.push(all.progStmts[j])
+      } else {
+        ws.push(all.progStmts[j])
+      }
+      j = j + 1
+    }
+    ckClosureRoot = mkProgram(cs, -1)
+    ckRestRoot = mkProgram(ws, -1)
+  }
+}
+
+// Settles what the check of `rootIx` left open, once every body it checked is in.
+function checkSettle(rootIx: i32): i32 {
   holeSetEarlyCallsJudge()
   // Each type parameter a named function names only as whole parameter annotations, which a
   // generic handed to two of them may pin apart (D6090); read once every body is checked.
@@ -5038,7 +5130,9 @@ export function checkProgramPass(rootIx: i32) {
       }
     }
     const bn = nodeAt(bo)
-    if bn is FuncDecl && bn.fnName != "" {
+    // The closure's settle reads only its own checked declarations: the rest's are not yet in.
+    const later = rootIx == ckClosureRoot && nodeTyIxOf(bo) < 0
+    if bn is FuncDecl && bn.fnName != "" && !later {
       for tp in bn.fnTyParams {
         if tyParamOnlyBareParams(bn, tp) { tyParamBareOnlyNote(bo, tp) }
       }
@@ -5078,6 +5172,12 @@ export function checkProgramPass(rootIx: i32) {
   adoptRootReplayLate()
   instCopyOpenDrop()
   checkCalleeWrites()
+  return 0
+}
+
+// Prepares the whole program for emit once every root is checked and settled; it reads and
+// rewrites every node, so it runs after the last root.
+function checkFinish(rootIx: i32): i32 {
   synthInlineLitUnionDecls(rootIx)
   // Rewrite literal/intersection annotation names into the emitter's runtime vocabulary —
   // membership is already enforced above; names without those constructs are untouched.

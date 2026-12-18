@@ -187,7 +187,18 @@ producer, because a type-fitting set beside it for effects would be a second pro
    argument type stands in only for a parameter that type leaves open
    (`compiler/check_elab_cap.vl:ikSlotArgs`, `ikKeyAtArgs`), read in the walking instance under
    its composed chain, so `setOf` reads no set-call row; a built-in's callback binds at the
-   receiver's element type. A type whose open parts all sit inside function sets (a record, list,
+   receiver's element type. An argument that is another value call in the same instance (directly or
+   through an unannotated `const`), typed open there, stands in at the join of its members' results
+   at their instances (T9.14, `retWitnessJoin`), and stays open while any member is open or opaque
+   (`psArgTys`); when that call resolves a member, the calls it feeds resolve again. This
+   terminates: a call's members only grow within a closure, the join is monotone in them, and each
+   (call, member, instance) resolves once per closure. A member re-resolved at another instance
+   retires its earlier row and one resolved back revives it, so the rows a reader takes are the
+   final closure's; a retired row's edges and any opaque value it added stay, which only
+   over-approximates, so a call resolved before its argument's call may stay refused. Left: the
+   call an argument is is read from its spelling (the call itself, or one unannotated `const`
+   hop, `psArgCall`); it is replaced by the calls whose result place reaches the argument's place
+   in the instance, which also covers `let`, chains, conditionals and `!`. A type whose open parts all sit inside function sets (a record, list,
    union or nullable of sets) is closed, as a bare set is, since the elaboration instances a set's
    members at their own calls (`ikClosedOutsideSets`). A slot's set is the union of what flows into
    it, so a member is also closed at a call it never reaches at run time, and a reader types such

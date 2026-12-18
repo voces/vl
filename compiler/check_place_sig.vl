@@ -120,6 +120,7 @@ import {
   nodeTyPinInstall,
 } from "./check_node_tys"
 import {
+  retWitnessJoin,
   setCallArgRefuse,
   setCallRefusalNote,
   setCallRefusalReset,
@@ -216,6 +217,13 @@ let psVcNode: i32[] = []
 let psResVc: i32[] = []
 let psResMember: i32[] = []
 let psResInst: i32[] = []
+// A value call per call node and instance, the outer calls an argument's value call feeds, and
+// each (call, member, instance) resolved, with its latest row per (call, member).
+let psVcAt: {[string]: i32} = Map()
+let psVcFeeds: {[i32]: i32[]} = Map()
+let psResRow: {[string]: i32} = Map()
+let psResLast: {[string]: i32} = Map()
+let psResLive: boolean[] = []
 // Each read or write of a container's slot: the container's place, the slot, and the place read
 // into or written from.
 let psAccPlace: i32[] = []
@@ -990,17 +998,73 @@ function psChain(i: i32, ns: string[], ts: i32[]) {
 // instance `inst` whose callee is typed `fnTy` (-1: untyped) and arguments `raw`: bound at the
 // parameter types `fnTy` closes, an argument's type where one stays open (`ikSlotArgs`), read in
 // `inst` under its binding composed with its parents' (`psInstTy`).
-function psArgInst(fnTy: i32, raw: i32[], m: i32, inst: i32, parent: i32): i32 {
+function psArgInst(c: i32, m: i32, parent: i32): i32 {
   if psTemplate { return PS_INST_PLAIN }
   if !psPerBinding(m) { return parent }
-  const own = ikSlotArgs(fnTy, raw)
+  const fnTy = psVcFnTy[c]
+  const inst = psVcInst[c]
+  const own = ikSlotArgs(fnTy, psVcRaw[c])
   if ikClosedOutsideSets(own) { return psArgKey(m, own, -1, parent) }
   if inst <= PS_INST_CUT { return psOpenInst(m, parent) }
-  const args: i32[] = []
-  for t in raw { args.push(psInstTy(t, inst)) }
-  const at = ikSlotArgs(psInstTy(fnTy, inst), args)
+  const at = ikSlotArgs(psInstTy(fnTy, inst), psArgTys(c))
   if !ikClosedOutsideSets(at) { return psOpenInst(m, parent) }
   return psArgKey(m, at, psInstDepth[inst] ?? 0, parent)
+}
+
+// Value call `c`'s argument types in its instance. An argument that is another value call there,
+// typed open, is the join of its resolved members' results at their instances (T9.14); it stays
+// open while any member is open or opaque.
+function psArgTys(c: i32): i32[] {
+  const inst = psVcInst[c]
+  const out: i32[] = []
+  const cn = if psVcNode[c] >= 0 { nodeAt(psVcNode[c]) } else { null }
+  let i = 0
+  while i < psVcRaw[c].length {
+    let t = psInstTy(psVcRaw[c][i], inst)
+    const inner = if cn is Call && i < cn.callArgs.length { psArgCall(cn.callArgs[i], inst) } else { -1 }
+    if inner >= 0 && !ikClosedOutsideSets([t]) { t = psVcResultTy(inner, t) }
+    out.push(t)
+    i = i + 1
+  }
+  return out
+}
+
+// The value call in instance `inst` that argument `a` is, directly or through an unannotated
+// `const` it initializes; -1 for none.
+function psArgCall(a: i32, inst: i32): i32 {
+  let e = parenPeelIx(a)
+  if e < 0 || e >= P.nodes.length { return -1 }
+  const n = nodeAt(e)
+  if n is Ident {
+    const d = identDeclOf(e)
+    const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+    if dn is LetDecl
+      && dn.letKw == "const"
+      && dn.letType < 0
+      && dn.letInit >= 0 {
+      e = parenPeelIx(dn.letInit)
+    }
+  }
+  return psVcAt[i32ToStr(e) + "/" + i32ToStr(inst)] ?? -1
+}
+
+// The join of value call `c`'s live members' results at their instances, or `open` where a member
+// is open, opaque or untyped, or none is resolved.
+function psVcResultTy(c: i32, open: i32): i32 {
+  let acc = -1
+  let i = 0
+  while i < psResVc.length {
+    if psResVc[i] == c && psResLive[i] {
+      const m = psResMember[i]
+      const mi = psResInst[i]
+      if m < 0 || mi == PS_INST_CUT || psIsOpen(mi) { return open }
+      const r = psFnRet(m)
+      if r < 0 { return open }
+      acc = retWitnessJoin(acc, false, psInstTy(r, mi), false)
+    }
+    i = i + 1
+  }
+  return if acc < 0 { open } else { acc }
 }
 
 // Member `m`'s instance at closed argument types `args`, read in an instance `depth` deep (-1:
@@ -1141,6 +1205,19 @@ function psValueCall(
   node: i32,
 ): i32 {
   if p < 0 { return res }
+  const c = psVcNode.length
+  const cn = if node >= 0 { nodeAt(node) } else { null }
+  if cn is Call {
+    for a in cn.callArgs {
+      const inner = psArgCall(a, inst)
+      if inner >= 0 {
+        const fs = psVcFeeds[inner] ?? []
+        fs.push(c)
+        psVcFeeds[inner] = fs
+      }
+    }
+    psVcAt[i32ToStr(node) + "/" + i32ToStr(inst)] = c
+  }
   psVcNode.push(node)
   psVcCallee.push(p)
   psVcArgs.push(args)
@@ -1360,12 +1437,18 @@ function psInert(e: i32): boolean {
   return t >= 0 && !psCarries(t)
 }
 
+// Function `d`'s declared result type, or -1 where `d` is not typed as a function.
+function psFnRet(d: i32): i32 {
+  const t = nodeTyIxOf(d)
+  if t < 0 || t >= T.tys.length { return -1 }
+  const ft = tyAt(t)
+  return if ft is TyFunc { ft.fnRet } else { -1 }
+}
+
 // Whether function `d`'s result type holds no function and no open part (`psCarries`).
 function psResInert(d: i32): boolean {
-  const t = nodeTyIxOf(d)
-  if t < 0 || t >= T.tys.length { return false }
-  const ft = tyAt(t)
-  return ft is TyFunc && ft.fnRet >= 0 && !psCarries(ft.fnRet)
+  const r = psFnRet(d)
+  return r >= 0 && !psCarries(r)
 }
 
 // Builds the classes over every program root, then closes each class's member set; `openFlow` is
@@ -1390,9 +1473,8 @@ function psBuild(openFlow: boolean = false) {
   psVcRaw = []
   psVcInst = []
   psVcNode = []
-  psResVc = []
-  psResMember = []
-  psResInst = []
+  psVcAt = Map()
+  psVcFeeds = Map()
   psAccPlace = []
   psAccName = []
   psAccAt = []
@@ -1541,6 +1623,12 @@ let psWorkKey: i64[] = []
 // each container reaches its place; a call no function reaches returns an opaque value. The result
 // does not depend on the order of the moves.
 function psClose() {
+  psResVc = []
+  psResMember = []
+  psResInst = []
+  psResLive = []
+  psResRow = Map()
+  psResLast = Map()
   psSet = Map()
   psSetHas = Map()
   psWhy = Map()
@@ -1745,6 +1833,15 @@ let psXmAcc: i32[] = []
 let psXmSlot: i32[] = []
 let psXmObj: i32[] = []
 
+// The calls value call `c`'s result feeds are typed by its members: resolve them again.
+function psResFeed(c: i32) {
+  for d in psVcFeeds[c] ?? [] {
+    for k2 in psSet[psVcCallee[d]] ?? [] {
+      if psKeyIsFn(k2) { psResolve(d, k2, []) }
+    }
+  }
+}
+
 // Call `c` reached by key `k`: a walked function takes the arguments into its parameters and
 // returns into the call's value; an opaque or open one returns an opaque value and is handed the
 // arguments as an unknown callee is. A container is no callee.
@@ -1757,8 +1854,24 @@ function psResolve(c: i32, k: i64, ws: string[]) {
   // its parent, the instance walking its enclosing frame, is read from its member key.
   let mi = psKeyInst(k)
   if k != PS_OPAQUE_KEY && psIsOpen(mi) {
-    mi = psArgInst(psVcFnTy[c], psVcRaw[c], m, psVcInst[c], psParentInst(mi, m))
+    mi = psArgInst(c, m, psParentInst(mi, m))
   }
+  const sk = i32ToStr(c) + ":" + i32ToStr(m) + ":" + i32ToStr(mi)
+  // One row per (call, member, key): a member re-resolved at another instance retires the earlier
+  // row, and one resolved back at an instance it had revives that instance's row.
+  const lk = i32ToStr(c) + ":" + i32ToStr(m) + ":" + i32ToStr(psKeyInst(k))
+  if k != PS_OPAQUE_KEY && psResRow[sk] != null {
+    const r = psResRow[sk] ?? -1
+    const last = psResLast[lk] ?? -1
+    if r >= 0 && r != last {
+      if last >= 0 { psResLive[last] = false }
+      psResLive[r] = true
+      psResLast[lk] = r
+      psResFeed(c)
+    }
+    return 0
+  }
+  psResRow[sk] = -1
   if k != PS_OPAQUE_KEY && f is FuncDecl && mi != PS_INST_CUT {
     psEnqueue(m, mi)
   }
@@ -1767,6 +1880,13 @@ function psResolve(c: i32, k: i64, ws: string[]) {
     psResVc.push(c)
     psResMember.push(if k == PS_OPAQUE_KEY { -1 } else { m })
     psResInst.push(if k == PS_OPAQUE_KEY { PS_INST_CUT } else { mi })
+    psResLive.push(true)
+    if k != PS_OPAQUE_KEY {
+      if (psResLast[lk] ?? -1) >= 0 { psResLive[psResLast[lk] ?? 0] = false }
+      psResLast[lk] = psResVc.length - 1
+      psResRow[sk] = psResVc.length - 1
+    }
+    psResFeed(c)
   }
   if (
     k == PS_OPAQUE_KEY
@@ -2035,14 +2155,12 @@ function psKeysTake() {
     const m = psResMember[i]
     const mi = psResInst[i]
     const sk = i32ToStr(c) + ":" + i32ToStr(m) + ":" + i32ToStr(mi)
-    if e >= 0 && !(seen[sk] ?? false) {
+    if e >= 0 && psResLive[i] && !(seen[sk] ?? false) {
       seen[sk] = true
       const cn: string[] = []
       const ct: i32[] = []
       psChain(inst, cn, ct)
-      const args: i32[] = []
-      for t in psVcRaw[c] { args.push(psInstTy(t, inst)) }
-      const at = ikSlotArgs(psInstTy(psVcFnTy[c], inst), args)
+      const at = ikSlotArgs(psInstTy(psVcFnTy[c], inst), psArgTys(c))
       const mOpen = mi == PS_INST_CUT || psIsOpen(mi)
       const mn: string[] = []
       const mt: i32[] = []
