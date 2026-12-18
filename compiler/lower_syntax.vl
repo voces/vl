@@ -3,24 +3,34 @@
 // placeholder slot after the slots its lowering's children take; `lowerSyntax` writes the lowered
 // records there, so every later reader sees the arena it saw when the parser desugared.
 import {
+  ARITH_CHAIN_MIN,
   CompoundAssign,
   Ident,
   Node,
   PostIncr,
   PreIncr,
+  TPL_RENDER_LOCAL,
+  TemplateLit,
   assignRecord,
   binRecord,
   incrFill,
+  markArithRegion,
+  markArithRuns,
+  mkTplRender,
   nodeAt,
+  synArithClear,
+  synArithRoots,
   synFill,
-  synIsSlot,
+  synLeftFrom,
   synRecs,
   synReserveOf,
+  synSlotPos,
   synSlots,
+  tplConcatRecord,
 } from "./ast"
 
-// Lower the records `synRecs[s0..]` that this parse entry pushed.
-export function lowerSyntax(s0: i32) {
+// Lower the records `synRecs[s0..]` that this parse entry pushed into slots `n0..`.
+export function lowerSyntax(s0: i32, n0: i32) {
   let i = s0
   while i < synRecs.length {
     const s = synRecs[i]
@@ -28,23 +38,17 @@ export function lowerSyntax(s0: i32) {
     if s is CompoundAssign { lowerCompound(s, ix) }
     else if s is PreIncr { lowerPreIncr(s, ix) }
     else if s is PostIncr { lowerPostIncr(s, ix) }
+    else if s is TemplateLit { lowerTemplate(s, ix) }
     i = i + 1
   }
-  return synCheckFilled(s0)
+  for r in synArithRoots { markArithRuns(r) }
+  synArithClear()
+  return synCheckFilled(n0)
 }
 
 // Trap if a placeholder outlives the parse entry: no later reader receives one (`lower.md`).
-function synCheckFilled(s0: i32) {
-  let i = s0
-  while i < synRecs.length {
-    const ix = synSlots[i]
-    let j = ix - synReserveOf(synRecs[i])
-    while j <= ix {
-      if synIsSlot(j) { return __trap__() }
-      j = j + 1
-    }
-    i = i + 1
-  }
+function synCheckFilled(n0: i32) {
+  if synLeftFrom(n0) { return __trap__() }
   return 0
 }
 
@@ -72,5 +76,46 @@ function lowerPostIncr(s: PostIncr, ix: i32) {
     pos: s.pos,
   }
   synFill(ix, u)
+  return 0
+}
+
+// A template is `op0 + op1 + ...`, left-folded: a text part is a string literal and a hole is
+// `$tpl$render(e)`. Each op keeps its reserved slot's anchor; the `+` slots precede the root.
+function lowerTemplate(s: TemplateLit, ix: i32) {
+  let i = 0
+  while i < s.tplOps.length {
+    const at = s.tplOps[i]
+    if s.tplArgs[i] < 0 {
+      const str: Node = { strText: s.tplLex[i], pos: synSlotPos(at) }
+      synFill(at, str)
+    } else {
+      const holePos = synSlotPos(at)
+      const ri = s.tplRender[i]
+      const render: Node = { identName: TPL_RENDER_LOCAL, pos: holePos }
+      synFill(ri, render)
+      mkTplRender(ri)
+      const args: i32[] = [s.tplArgs[i]]
+      const names: string[] = []
+      const call: Node = {
+        callFn: ri,
+        callArgs: args,
+        callArgNames: names,
+        pos: holePos,
+      }
+      synFill(at, call)
+    }
+    i = i + 1
+  }
+  let acc = s.tplOps[0]
+  let b = ix - synReserveOf(s)
+  let k = 1
+  while k < s.tplOps.length - 1 {
+    synFill(b, binRecord("+", acc, s.tplOps[k], s.pos))
+    acc = b
+    b = b + 1
+    k = k + 1
+  }
+  synFill(ix, tplConcatRecord(acc, s.tplOps[s.tplOps.length - 1], s.pos))
+  if s.tplOps.length > ARITH_CHAIN_MIN { markArithRegion(ix) }
   return 0
 }

@@ -48,9 +48,11 @@ record in a working slot or a column keyed by node.
     scrutinee may be read across depends on `const_lets`' `letKw` and the rename's unique names,
     and the match hoist reads the collapsed parens, tail blocks and wrapped intrinsics.
 - **Where a faithful kind lives:** a list of `Syn` records beside the arena (`synRecs`), never in
-  a slot. The parser gives the construct a placeholder slot, after first reserving placeholder
-  slots for the children today's lowering gives it (an `op=` its inner binary, a prefix `++` its
-  literal and binary, a postfix `++` those and the assignment). `lowerSyntax` walks the records
+  a slot. The parser reserves a placeholder slot for each node today's lowering mints, at the
+  point in the parse where it would be minted (an `op=` its inner binary, a prefix `++` its
+  literal and binary, a postfix `++` those and the assignment; a template each part, each hole's
+  renderer and call between the holes, and its `+` chain after the closing token), then the
+  construct's own slot, so the record names its slots. `lowerSyntax` walks the records
   the parse entry pushed, not the arena, and writes each lowered record into its slot and the
   reserved ones. So the lowered arena equals today's slot for slot, the token table included.
   `parseProgramFaithful` parses without lowering, for `vl fmt`; `parseProgram` is it plus
@@ -60,7 +62,7 @@ record in a working slot or a column keyed by node.
   is a deviation from "no side row on an existing kind" (coordinator ruling, 2026-12-18): a new
   `Node` kind would need an arm in each of the 215 exhaustive matches over `Node`, for a value no
   reader past the parse entry receives. `lowerSyntax` ends with a check that traps on any slot
-  still holding a placeholder, so none escapes the parse. A slice that needs the placeholder to
+  the parse entry minted that still holds a placeholder, so none escapes the parse. A slice that needs the placeholder to
   outlive the parse makes it a `Node` kind. No parser read tells a placeholder from the record
   it stands for.
 - **Readers of `Parsed`:** `vl fmt` (it parses and never lowers) and syntax features of the
@@ -100,7 +102,7 @@ record in a working slot or a column keyed by node.
   Paren names, tail blocks, type-argument lambdas and shape declarations write a fresh record in
   the slot. The match hoists still move a record to a new index (`hmsBindMatchInPlace`,
   `hmsBindOptCallInPlace`) and share literal records (`hmsCopyLeaf`); step 3 replaces them.
-- The parser still desugars every family but `op=` and `++`/`--`, and the rename, `const_lets` and the checker's in-walk rewrites
+- The parser still desugars every family but `op=`, `++`/`--` and templates, and the rename, `const_lets` and the checker's in-walk rewrites
   still change records in place, some through fields that `arenaSetNode` never sees.
 - The emitter (`emit_rewrite.vl`) and mono still rewrite the working tree during emit, and some of
   those writes mutate records in place. Until L1 the fingerprint's window ends at check, and
