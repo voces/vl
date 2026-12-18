@@ -1,7 +1,7 @@
 // Detecting which files ARE the VL checkout, so a path-scoped compiler/lint.vl rule
-// (`compiler-no-interpolation`, `prefer-interpolation`'s `compiler/` exclusion,
-// `std-comment-audience`) fires only for that tree's own `compiler/`/`std/`, never
-// for an unrelated project's directory of the same name.
+// (`prefer-interpolation`'s `compiler/` exclusion, `std-comment-audience`) fires only for
+// that tree's own `compiler/`/`std/`, never for an unrelated project's directory of the
+// same name.
 //
 // THE BUG THIS FIXES (review round 2). The editor used to relativize a document's
 // path against whatever WORKSPACE FOLDER the editor had open, then had
