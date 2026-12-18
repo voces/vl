@@ -5,9 +5,8 @@
 **Status:** partial
 
 **Invariant.** Whether `==` is defined on a type, and how it is computed, is decided by
-`eqPlan(ty)`, one memoized walk with no depth bound that both the checker and the emitter read. A map
-key compares by the same walk, with float leaves at SameValueZero, and is hashed over its
-projection `keyCanon(K)`, which key equality also reads.
+`eqPlan(ty)`, one memoized walk with no depth bound that both the checker and the emitter read,
+and a map key's equality and hash are derived from it.
 
 ## Prevents by construction
 
@@ -18,7 +17,9 @@ left to right, so nothing is lowered between them and no guard, tag test or null
 operand is written before the other is held. And a component pair judged one way at a list
 element, another at a record field and a third at a union member: one relation,
 `compiler/ir_eq.vl:eqPairPlan`, judges every pair.
-A map's key hash disagreeing with its key equality: both read `keyCanon(K)`.
+A map's key hash disagreeing with its key equality: the hash reads `keyCanon(K)`, derived from
+`eqPairPlan(K, K)`, and key-mode `$eq` is `eqPairPlan`'s own recursion; the oracle arm checks
+that they agree.
 
 ## Interface
 
@@ -180,7 +181,8 @@ case is one `$eq` per interned rep pair over the two held operands.
 
 A map key or set member compares by the key relation ([records.md §T7.3](../../spec/records.md#t7-3)):
 `==`, except that a float leaf compares by SameValueZero. Key equality and the key hash both read
-one canonical projection of the key type, `keyCanon(K)`, so equal keys have equal hash inputs:
+from `eqPairPlan(K, K)`: equality runs its recursion, and the hash reads a projection derived
+from it, `keyCanon(K)`, so equal keys have equal hash inputs:
 
 - **Projection:** `keyCanon(K)` is derived from `eqPairPlan(K, K)` and carries no tag. At each
   position, the members that can meet are merged. Numbers are read at the one kind they meet at
@@ -188,7 +190,8 @@ one canonical projection of the key type, `keyCanon(K)`, so equal keys have equa
   one input). Strings and atoms are read as text. Lists are read by length, then by elements
   projected at the merged element type, so every empty list is one input. Records are read by
   field-name set, with fields in name order, each projected at the field type merged across the
-  members of that set. `null` is one fixed input.
+  members of that set. `boolean` is read as its `i32`. `null` is one fixed input. Each value class (number, string,
+  list, record, `null`) adds a fixed discriminant, which is not a tag, so classes rarely collide.
 - **Float leaves:** a float leaf is first widened to its position's kind, then canonicalised (`-0`
   to `0`, every NaN to the one NaN; `compiler/emit_bytes.vl:fbF64KeyCanon`), then read by its
   bits. This applies to key mode and the hash alike.
@@ -199,7 +202,9 @@ one canonical projection of the key type, `keyCanon(K)`, so equal keys have equa
   read the same prefix, and a difference beyond the row is only a collision. The probe settles a
   collision with key-mode `$eq`.
 - **Checked by:** an oracle arm over each key type's position-matrix values, asserting that
-  `hash(a) == hash(b)` whenever the key-mode `$eq(a, b)` holds.
+  `hash(a) == hash(b)` whenever the key-mode `$eq(a, b)` holds. Its seeds include a nullable
+  record inside a list, `{a: i16} | {a: i64}`, a recursive record whose merged field type changes
+  at depth, and an atom beside a `string | null` niche.
 - The hash is never observable. A map walks in insertion order, and no user hash, comparator or
   custom `==` exists.
 - A key type whose self pair `eqPairPlan` does not claim (answer -1) stays refused at the key
