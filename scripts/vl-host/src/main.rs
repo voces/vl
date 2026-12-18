@@ -3346,6 +3346,9 @@ struct LinkOpts {
     optimizing: bool,
     /// `--test-emit-refusal`: test harness only, the seed refuses a call to its test hooks.
     test_emit_refusal: bool,
+    /// `$VL_NO_HOST_IMPORTS=1`: the module may import nothing (the compiler seed's own build), and
+    /// the seed refuses the construct that demands an import.
+    no_host_imports: bool,
 }
 
 impl LinkOpts {
@@ -3361,6 +3364,7 @@ impl LinkOpts {
             low_memory: cl.num("low-memory"),
             optimizing: cl.has("opt"),
             test_emit_refusal: cl.has("test-emit-refusal"),
+            no_host_imports: std::env::var("VL_NO_HOST_IMPORTS").is_ok_and(|v| v == "1"),
         }
     }
 }
@@ -4359,6 +4363,13 @@ fn arm_compile(
             .get_typed_func::<i32, i32>(&mut store, "setRequireClaim")
             .map_err(|_| stale_seed_for("$VL_IR_REQUIRE_CLAIM", "setRequireClaim"))?;
         set.call(&mut store, 1)?;
+    }
+    // `$VL_NO_HOST_IMPORTS=1`: optional on an older seed, which cannot record a demand, because a
+    // refresh's first rung compiles with the previous seed; the rungs after it build with the new one.
+    if link.no_host_imports {
+        if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setNoHostImports") {
+            set.call(&mut store, 1)?;
+        }
     }
     if link.test_emit_refusal {
         let set = inst
