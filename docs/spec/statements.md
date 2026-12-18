@@ -370,7 +370,7 @@ const k = 4
 <a id="s3-2"></a>**S3.2** A function may read or write a top-level binding declared below it. Top-level code
 may run the function only where the binding is already initialised.
 - A **run point** is where top-level code can start a function body: a call that resolves to a
-  function, an operator, a getter or a method; a function value escaping (passed, returned, or
+  function, an operator, a getter, a method or a template hole's renderer; a function value escaping (passed, returned, or
   stored anywhere but a `const` that is only called by name); and the end of the top level, after
   which the host may call any entry-module export.
 - At a run point, every top-level binding that the function, or any function it can call, reads
