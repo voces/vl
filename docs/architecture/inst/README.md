@@ -380,8 +380,7 @@ define an instance.
   (`compiler/inst_is.vl:instFitMintAll`). It is a new root declaration over a parameter typed at the
   key, checked like written-out code (not quiet, the capture off), so it re-checks no template body.
   Emit reads an instance's fit at its key (`instFitAt`); a fit's operand is read from the fit as
-  stored, whatever its shape. A clone of the test on a rebuilt operand
-  (`compiler/emit_mono.vl:monoReIsExpr`) is not keyed, so it is noted (`instFitCopyNote`).
+  stored, whatever its shape.
   Past the storage rung, `boxTest` asks `instFitReadsAt` (a check reads the test, or the contents
   decide it) before any type rung and refuses one with no check; `isPreArmOf`'s pin rung and
   `isDecidedFalse` ask it too. The other callers of `isPreArmOf` only route the test. The readers that judge a test at a binding answer MAYBE where that
@@ -749,8 +748,7 @@ its callee pruned, so a disagreement is a loud internal error, not a silent one.
     call of the one minted at its key, read by `compiler/ir_build.vl:boxTest`; and
     `instFitReadsAt` (that check, or `instFitDecidesAt`), which `boxTest`,
     `compiler/emit_plan_union.vl:isPreArmOf` and `compiler/wasmEmit.vl:isDecidedFalse` read in
-    place of a type rung. `instFitDecidesAt` holds for a clone `monoReIsExpr` noted
-    (`instFitCopyNote`), and otherwise re-applies
+    place of a type rung. `instFitDecidesAt` re-applies
     `isFitDecides` at emit over `elabNodeTy` and `instIsPatAt`, which must agree with the re-check's
     operand and pattern types.
   - `compiler/check_write_scan.vl:ikOwnBindings` (a type parameter, an un-annotated parameter or
@@ -892,8 +890,10 @@ Partial.
 - Gap: `compiler/check_match.vl` calls `recPartFitBuild` for a `match` pattern outside the builder
   chain, so a `match` arm's fit at a key is not the chain's; removed by routing it through
   `isFitMint`. A map beside a non-null kind is is-width's own gap.
-- Gap: an instance mono's clone builds, whose test the contents decide on a rebuilt operand, is
-  refused at emit; removed when the header builder makes the clone's rewrite.
+- Gap: an instance mono's clone builds (its body hands a generic function on at several
+  instances) rebuilds the test's operand (`compiler/emit_mono.vl:monoReIsExpr`) into a node no key
+  reads, so the test is answered by types; removed when the header carries the handed function by
+  key and the clone no longer builds.
 - Gap: a test at its storage (a narrowed receiver read as its declared box) takes the storage
   rung's own arm, which reads the box's arm, never the check minted at the key; removed by giving
   the storage rung the key's check over the box read.
