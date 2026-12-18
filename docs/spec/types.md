@@ -578,8 +578,8 @@ const v: i32[] | string[] = [] // refused: an empty list delivered to `i32[] | s
 > `f32` is a storage choice the program names.
 
 > Status: an integer constant past `i32` that both floats hold, in a list delivered to
-> `f32[] | f64[]`, is refused (D19923); a constant past `i64` at a union with `i32`, `i64` and a
-> float member wraps at `i64` if it is a radix tree and is refused if it is decimal (D19936).
+> `f32[] | f64[]`, is refused (D19923); and a 64-bit radix literal past `i64` at a union with
+> `i32` and `i64` members reads as its `i64` pattern, where a tree over it reads its value (D19941).
 
 <a id="t3-2"></a>**T3.2** A string literal, an integer literal (a negated one included), `true` and `false`
 are also types, each with the one value it spells. A union of literal types is VL's enumeration. There is no separate `enum`.

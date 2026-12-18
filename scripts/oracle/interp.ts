@@ -2173,7 +2173,9 @@ export class Interp {
       try { names = this.unionArms(r, env).map((a) => this.resolve(a, env)).filter((a) => a.k === "name").map((a) => (a as { name: string }).name); } catch { /* none */ }
       if (names.includes("i32") && names.includes("i64")) {
         const x = radixValue(v);
-        if (x !== wrap64(x)) throw new TypeFault(`constant ${x} fits no member of i32 | i64`);
+        // A value no `i64` holds lands on a float member, as a decimal one does (T3.1).
+        const floats = names.includes("f64") || names.includes("f32");
+        if (x !== wrap64(x) && !floats) throw new TypeFault(`constant ${x} fits no member of i32 | i64`);
         const d = new Lit(x, null, 0);
         d.wideDec = x < BigInt(I32_MIN) || x > BigInt(I32_MAX);
         v = d;
