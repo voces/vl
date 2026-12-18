@@ -3756,7 +3756,7 @@ export function mapKeyRepTy(k: i32) {
   if numLitUnionBaseTy(k) == TY_F64 { return TY_F64 }
   // Every other key T7.3 admits is held at its own type and hashed by its key projection.
   const seen: i32[] = []
-  if mapValKeyAdmits(k, seen) { return k }
+  if mapValKeyAdmits(k, seen, false) { return k }
   return -1
 }
 
@@ -3769,10 +3769,17 @@ export function eqWideKind(a: i32, b: i32): i32 {
   return -1
 }
 
+// Whether a key T7.3 admits is refused only for the map or set it holds, a key the rep does not
+// build yet, rather than for a part `==` does not compare.
+export function mapKeyOwed(k: i32): boolean {
+  return !mapValKeyAdmits(k, [], false) && mapValKeyAdmits(k, [], true)
+}
+
 // Whether `k` is a value key (T7.3): built from numbers other than `u8`, `boolean`, strings,
-// literals, `null`, lists, records with no function field and unions of these. Concrete only:
-// a type variable or hole is decided at its instance. `seen` guards a recursive record.
-function mapValKeyAdmits(k: i32, seen: i32[]): boolean {
+// literals, `null`, lists, records with no function field and unions of these, and with `maps`
+// maps and sets of these. Concrete only: a type variable or hole is decided at its instance.
+// `seen` guards a recursive record.
+function mapValKeyAdmits(k: i32, seen: i32[], maps: boolean): boolean {
   if k < 0 || k >= T.tys.length { return false }
   for s in seen {
     if s == k { return true }
@@ -3786,16 +3793,16 @@ function mapValKeyAdmits(k: i32, seen: i32[]): boolean {
     TyLit => true
     TyArray => {
       seen.push(k)
-      const ok = mapValKeyAdmits(tyElemOf(t), seen)
+      const ok = mapValKeyAdmits(tyElemOf(t), seen, maps)
       seen.pop()
       ok
     }
-    TyNullable => mapValKeyAdmits(t.nInner, seen)
+    TyNullable => mapValKeyAdmits(t.nInner, seen, maps)
     TyObj => {
       seen.push(k)
       let ok = true
       for f in t.objFieldTypes {
-        if ok && !mapValKeyAdmits(f, seen) { ok = false }
+        if ok && !mapValKeyAdmits(f, seen, maps) { ok = false }
       }
       seen.pop()
       ok
@@ -3803,11 +3810,14 @@ function mapValKeyAdmits(k: i32, seen: i32[]): boolean {
     TyUnion => {
       let ok = true
       for m in t.uMembers {
-        if ok && !mapValKeyAdmits(m, seen) { ok = false }
+        if ok && !mapValKeyAdmits(m, seen, maps) { ok = false }
       }
       ok && mapValKeyNumsMeet(t.uMembers)
     }
-    TyFunc | TyMap | TyVar | TyErr | TyNeg => false
+    TyMap => maps
+      && mapValKeyAdmits(tyKeyOf(t), seen, maps)
+      && mapValKeyAdmits(tyValOf(t), seen, maps)
+    TyFunc | TyVar | TyErr | TyNeg => false
   }
 }
 
