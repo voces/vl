@@ -1,6 +1,6 @@
 # Working rules: probes, disassembly and instrumented seeds
 
-Part of the repo's working rules: binding, like `CLAUDE.md`, which points here (read it before instrumenting the compiler, writing an emit probe, or reading wasm).
+Part of the repo's working rules: binding, like `AGENTS.md`, which points here (read it before instrumenting the compiler, writing an emit probe, or reading wasm).
 Moved verbatim out of `CLAUDE.md` by a coordinator process ruling, 2026-12-04; the evidence behind
 each rule is in [`working-rules-evidence.md`](working-rules-evidence.md), under the same headings.
 

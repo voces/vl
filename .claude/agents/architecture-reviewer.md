@@ -20,7 +20,7 @@ mechanism can.
 2. The level-1 page of every mechanism the change names or touches
    (`docs/architecture/<id>.md` or `<id>/README.md`), and any proposal it implements
    (`docs/architecture/proposals/<id>.md`).
-3. `CLAUDE.md` "Direction" (families, not rows; generalise first), and the frozen-arms rule.
+3. `AGENTS.md` "Direction" (families, not rows; generalise first), and the frozen-arms rule.
 
 ## The rubric
 

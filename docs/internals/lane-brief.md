@@ -1,8 +1,15 @@
 # Lane brief: what a lane session reads and does
 
-This is the whole procedure for a lane. Read `CLAUDE.md` once for the tree's rules, then this page
+This is the whole procedure for a lane. Read `AGENTS.md` once for the tree's rules, then this page
 and your brief's step; nothing else up front. The coordinator's side is
 [`coordinator.md`](coordinator.md).
+
+If assigned to [R4 batches](r4-batches.md), run the focused tests there and
+push to the long-lived `r4/integration` branch. The integrator handles the PR
+to master and READY for the batch. Skip Before READY and Landing.
+Claude session, model and notification
+commands apply only on Claude. On Codex use the available agent messages and
+GitHub checks.
 
 ## Lane life
 
@@ -21,11 +28,11 @@ and your brief's step; nothing else up front. The coordinator's side is
   writing a probe program; it prints what hover prints. Why: a probe costs a compile and a read
   per question, and `vl type` answers from the check (coordinator ruling, 2026-12-15).
 - To read a declaration or find its callers, run `scripts/fn.vl` (`--sig`, `--calls`, `--list`)
-  instead of `grep -A` and `sed -n`; CLAUDE.md "Reading the tree" (coordinator ruling, 2026-12-17).
+  instead of `grep -A` and `sed -n`; AGENTS.md "Reading the tree" (coordinator ruling, 2026-12-17).
 - Never end a turn while work remains. When blocked on a tool, a permission or the coordinator,
   call `send_later` to wake in about 10 minutes and proceed on the option cheapest to reverse
   (coordinator ruling, 2026-12-07).
-- Work traces to the spec and the architecture (CLAUDE.md, "Direction"); one PR may carry the
+- Work traces to the spec and the architecture (AGENTS.md, "Direction"); one PR may carry the
   rule, the page and the code. Every PR body says `Spec:` and `Architecture:`.
 - Generalize: take a single-defect fix only when it is clause 1 and blocks your step. A defect your
   step closes is cited in the step's PR, not filed as a row.
@@ -35,8 +42,11 @@ and your brief's step; nothing else up front. The coordinator's side is
 - **Token budget** (coordinator ruling, 2026-12-17). Why: the lanes and coordinator of 12-16
   stopped at the account's token limit, and a measured lane spent about 94% of its tokens
   re-reading its own context (383k a turn on average), not on tool output.
-  - Keep context small: never read a whole compiler file; read one function with
-    `grep -n` and a range of at most ~150 lines, and do not re-read a range you hold.
+  - Use `fn.vl` for a declaration and `vl type` for an inferred type. Save the
+    symbol and the conclusion. Reopen the source only when the question or revision changes.
+  - Keep the active handoff to the base SHA, owned symbols, next change, witness
+    command and result, and any blocker. Link the diff and logs. On a change of
+    family, start from that summary so unrelated investigations leave context.
   - A command that can print more than ~40 lines writes to a scratchpad file; read its exit code
     and summary line (gates, ready-check, preflight, refresh, regress, git diff and log).
   - No sleep loops on CI: `subscribe_pr_activity` delivers the results.
@@ -48,13 +58,30 @@ and your brief's step; nothing else up front. The coordinator's side is
 
 ## Setup (a fresh cloud session, from the checkout root)
 
+In a fresh main clone use Node 24, npm, Deno 2, Git, gh, jq and stable Rust
+(for the host build fallback). A shallow single-branch clone needs the other
+heads for inventory reservations and history for rulings.
+
+```sh
+git remote set-branches origin '*'
+if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+  git fetch --unshallow origin
+else
+  git fetch origin
+fi
+npm ci
+scripts/fetch-host.sh
+export PATH="$PWD/scripts/vl-host/target/release:$PWD/node_modules/.bin:$PATH"
+scripts/refresh-compiler.sh
+scripts/agent-setup.sh --host-check
+git config merge.vlcells.driver 'scripts/vl-host/target/release/vl run scripts/merge-cells.vl -- %O %A %B %P'
+npm run lsp:build
+vl run -e 'print(6 * 7)'  # expect 42
 ```
-scripts/fetch-host.sh                                   # prebuilt host, or cargo build (5 min)
-scripts/refresh-compiler.sh                             # fetches seed-latest, self-compiles
-npm ci --silent                                         # wasm-dis, wasm-opt
-deno --version || curl -fsSL https://deno.land/install.sh | sh -s -- -y
-git fetch origin master
-```
+
+In a linked worktree run `scripts/agent-setup.sh` instead, then set PATH as
+above from that root and export `VL_STD="$PWD/std"` for native probes.
+The coordinator provisions the main checkout first so the shared target exists.
 
 Re-run `scripts/refresh-compiler.sh --quick` (the edit loop warms only the engine tag it uses) after every `compiler/*.vl` edit, and before grading
 inventory rows or running `check-filed-witnesses.vl`: a stale seed grades hundreds of rows MOVED
@@ -68,8 +95,10 @@ bookkeeping preflight's repo-meta row fails rc=127 (coordinator ruling, 2026-12-
   first, naming the functions you will touch, then proceed (coordinator ruling, 2026-12-07).
 - Hold at most three open PRs. Batch a whole class family per PR, with one mechanism per
   commit.
-- Take inventory ids only from your reserved range (`docs/internals/inventory/reserved/`). Ask the
-  coordinator for one if you have none.
+- Before starting filing work, confirm the coordinator pushed your brief's
+  disjoint inventory ID block under `docs/internals/inventory/reserved/`.
+  Use only that block. The first pushed reservation wins. Report overlaps and
+  request a new block if yours is missing, contested or exhausted.
 
 ## What not to spend on
 
@@ -107,7 +136,7 @@ of these.
 
 ## What to work on
 
-Your brief names the step or family. Grade it on the instruments (CLAUDE.md, "The goal is `runs`"):
+Your brief names the step or family. Grade it on the instruments (AGENTS.md, "The goal is `runs`"):
 `scripts/capability-probes.vl`, `regress.vl`, and the open rows the step closes
 (`scripts/inventory/ls.vl -- --status open`).
 
@@ -152,7 +181,7 @@ ready-check does not cover these:
    2026-12-07).
 4. A refactor note and a `changelog.d/` entry are optional; a refactor note goes in the PR body.
    Never edit `CHANGELOG.md` or `ROADMAP.md`. A design ruling's reason goes in the spec rule or
-   architecture page it justifies (CLAUDE.md, top).
+   architecture page it justifies (AGENTS.md, top).
 
 ## Landing
 
@@ -164,9 +193,7 @@ ready-check does not cover these:
   that every CI run on the head is green, that GitHub reports the PR mergeable, and that master
   plus the PR typechecks. On `LAND-OK <sha>` its last line is `READY #<pr> <sha>`: send that line to the
   coordinator with one proof line (and your class delta). Lanes do not merge.
-- The coordinator merges after checking that the head is still that sha, `mergeable_state` is
-  clean and no check run is failing or pending, with
-  `gh api -X PUT repos/voces/vl/pulls/<n>/merge -f merge_method=squash -f sha=<sha>`. It watches
+- The coordinator [checks and squash-merges](coordinator.md#merging) that exact head. It watches
   master and reverts a red master push at once; the lane then re-lands.
 - No push to a PR after READY unless the coordinator asks: a push moves the head and voids the
   land-check (merge 409). Prefer unstacked PRs; the coordinator retargets a stacked PR to master
