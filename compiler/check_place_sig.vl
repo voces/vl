@@ -226,12 +226,11 @@ let psResInst: i32[] = []
 // each (call, member, instance) resolved, with its latest row per (call, member).
 let psVcAt: {[string]: i32} = Map()
 // The direct calls keyed at their arguments' sets: call node, callee, caller instance, argument
-// places, whether a receiver leads, value place, whether wired, and the instance last wired at.
+// places, value place, whether wired, and the instance last wired at.
 let psPendCall: i32[] = []
 let psPendDecl: i32[] = []
 let psPendInst: i32[] = []
 let psPendVals: i32[][] = []
-let psPendRcv: boolean[] = []
 let psPendVal: i32[] = []
 let psPendWired: boolean[] = []
 let psPendCi: i32[] = []
@@ -1309,13 +1308,7 @@ function psDirectCall(e: i32, cn: Call, d: i32, inst: i32, cur: i32): i32 {
   }
   const vs: i32[] = []
   for a in args { vs.push(psVal(a, inst, cur)) }
-  const ci = if cut { PS_INST_OPEN } else { psCalleeInst(
-    e,
-    d,
-    inst,
-    psParentInst(inst, d),
-    psDirectArgTys(cn, vs, rcv >= 0, inst),
-  ) }
+  const ci = if cut { PS_INST_OPEN } else { psCalleeInst(e, d, inst, psParentInst(inst, d), psDirectArgTys(cn, vs, inst)) }
   psReached[d] = true
   if cut { return psDirectWire(e, d, ci, cut, vs, inst, -1) }
   const pv = if psInert(e) { -1 } else { psPlace(PS_VAL, e, inst) }
@@ -1324,7 +1317,6 @@ function psDirectCall(e: i32, cn: Call, d: i32, inst: i32, cur: i32): i32 {
   psPendDecl.push(d)
   psPendInst.push(inst)
   psPendVals.push(vs)
-  psPendRcv.push(rcv >= 0)
   psPendVal.push(pv)
   psPendWired.push(wired)
   psPendCi.push(ci)
@@ -1389,7 +1381,7 @@ function psPendRetry(giveUp: boolean): i32 {
         d,
         inst,
         psParentInst(inst, d),
-        psDirectArgTys(cn, vs, psPendRcv[i], inst),
+        psDirectArgTys(cn, vs, inst),
       )
       const moved = if was { ci != psPendCi[i] } else { !psIsOpen(ci) || giveUp }
       if moved {
@@ -1405,16 +1397,20 @@ function psPendRetry(giveUp: boolean): i32 {
   return n
 }
 
-// Direct call `cn`'s argument types in instance `inst`, each function leaf carrying the members
-// its argument place `vs` (after the receiver, where `rcv`) holds at that leaf's slot (-1: open).
-function psDirectArgTys(cn: Call, vs: i32[], rcv: boolean, inst: i32): i32[] {
+// Direct call `cn`'s argument types in instance `inst`, in parameter order with its receiver
+// first, each function leaf carrying the members its argument place `vs` holds at that leaf's
+// slot (-1: open).
+function psDirectArgTys(cn: Call, vs: i32[], inst: i32): i32[] {
+  const args: i32[] = []
+  const rcv = psRecv(cn.callFn)
+  if rcv >= 0 { args.push(rcv) }
+  for a in cn.callArgs { args.push(a) }
   const out: i32[] = []
-  let a = 0
-  while a < cn.callArgs.length {
-    const v = a + (if rcv { 1 } else { 0 })
-    const t = psInstTy(psExprTy(cn.callArgs[a]), inst)
+  let v = 0
+  while v < args.length {
+    const t = psInstTy(psExprTy(args[v]), inst)
     out.push(if v < vs.length { psLeafTy(t, vs[v], []) } else { -1 })
-    a = a + 1
+    v = v + 1
   }
   return out
 }
@@ -1704,7 +1700,6 @@ function psBuild(openFlow: boolean = false) {
   psPendDecl = []
   psPendInst = []
   psPendVals = []
-  psPendRcv = []
   psPendVal = []
   psPendWired = []
   psPendCi = []

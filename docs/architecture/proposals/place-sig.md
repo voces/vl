@@ -202,21 +202,26 @@ producer, because a type-fitting set beside it for effects would be a second pro
    union or nullable of sets) is closed, as a bare set is, since the elaboration instances a set's
    members at their own calls (`ikClosedOutsideSets`). A slot's set is the union of what flows into
    it, so a member is also closed at a call it never reaches at run time, and a reader types such
-   an instance too. A direct call's hole parameter is bound at its argument's type,
-   each function leaf with a type variable carrying the members `setOf` gives the argument place
-   at that leaf's slot, never a set the type carried (`psDirectArgTys`, the binder `ikKeyIn`
-   takes); a hole parameter with no such binding leaves the call open, so the key spells the set
+   an instance too. A direct call's hole parameter is bound at its argument's type, the
+   receiver first, each function leaf with a type variable carrying the members `setOf` gives the
+   argument place at that leaf's slot, never a set the type carried, and a leaf with no type
+   variable keying at its type (`psDirectArgTys`, the binder `ikKeyIn` takes); a hole parameter with no such binding leaves the call open, so the key spells the set
    the call hands. Every such call is keyed again after each closure and wired again when its key
    changes; one still open waits, and only when a round wires nothing and queues no walk, deferred
    functions included, is it wired open, through the same wiring as an open walk, its arguments
-   escaping. This converges, and at the fixpoint each call's key spells its arguments' sets: sets
+   escaping. This converges, and at the fixpoint each direct call's key outside Left spells its
+   arguments' sets: sets
    only grow, so a key only widens and changes finitely often, a call wired open stays so, and
-   each round either wires a call or queues a walk. A superseded instance stays walked and its
-   edges stay, which only over-approximates: its keys name an instance no call reaches. Left: a
+   each round either wires a call or queues a walk. A superseded wiring's edges stay, so the
+   instance it left keeps receiving its arguments: that instance, and any live call that shares
+   its key, holds the wider sets, so `setOf` there over-approximates the key, and `psAgreed` may
+   pin a read at that wider set rather than leave it to the instance's binding. Left: a
    map stays open as an argument, since the elaboration does not foresee its members
    (`holeArgOpenOutsideSets`); a type parameter bound to a function type keys at the set that
    type carries; and a root call's row keys at `elabCallSetSolved` (`ikRootSolved`), which also
-   solves the argument's signature. Built: the check's
+   solves the argument's signature; and a call through a value keys its member at its argument
+   types under the instance's binding (`psArgInst`, `psArgTys`), not at the argument place's
+   `setOf`. Built: the check's
    set-call rows come from `setOf`: `compiler/check_place_sig.vl:placeSigSetCallRows` runs before
    the set decision and notes one row per named member `setOf` gives a call through a set, over
    every instance, bound by `ikMemberBinding`. The rows still cover only the calls and arguments
