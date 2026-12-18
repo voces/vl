@@ -309,7 +309,7 @@ print(q) // prints 4294967300
 ```
 
 ```vl
-const b: f32 = 0xFFFFFFFF // refused: constant 4294967295 is not exact at f32
+const b: f32 = 0xFFFFFFFF // refused: `b`: expected f32, got 0xFFFFFFFF — constant 4294967295 is not exact at f32
 ```
 
 ```vl
@@ -333,15 +333,16 @@ const k: i32 = 3000000000 // refused: constant 3000000000 overflows i32 — writ
 > constants and Zig's `comptime_int` are, and refused where its use cannot hold it exactly, as
 > VL's decimal trees and single radix leaves are ([T2.2](#t2-2)); C# refuses an overflowing
 > constant rather than wrapping it. Wrapping at 2^64 would give a float context a pattern meaning
-> it does not have. Java and C wrap here but wrap a decimal tree alike; Swift and JavaScript
+> it does not have. Java wraps here but wraps a decimal tree alike; Swift and JavaScript
 > compute in the float; Rust refuses an integer literal at a float.
 
-> Status: a radix tree under `as f32` computes at 32 bits (`(0xFFFFFFFF + 1) as f32` prints 0),
-> and one under `as f64` at 64 bits, so a value past `i64` wraps (D19908); one beside a float
-> operand is rounded where the float does not hold its value, rather than refused (D19907); and
-> one holding `>>>` in a float context is not folded, so it is rounded
-> at `f64` and refused as `i64` at `f32` (D19928). The acceptance grid is
-> `scripts/oracle/radix-float-grid.ts`.
+> Status: [E8.1](expressions.md#e8-1) gives a cast's operand no context, so a radix tree
+> under `as f32` computes at 32 bits (`(0xFFFFFFFF + 1) as f32` prints 0) and under `as f64` at 64 bits,
+> wrapping past `i64`; reading it as its value, as `0xFFFFFFFF as f32` reads a leaf, needs
+> [E8.1](expressions.md#e8-1) to list the radix exception (D19908); one beside a float operand is
+> rounded where the float does not hold its value, rather than refused (D19907); and one holding
+> `>>>` in a float context is not folded, so it is rounded at `f64` and refused as `i64` at `f32`
+> (D19928). The acceptance grid is `scripts/oracle/radix-float-grid.ts`.
 
 <a id="t2-4"></a>**T2.4** An unannotated `const` whose initialiser is a literal, or arithmetic over
 literals and such `const`s, is an exact constant with no single type. Every read of it is
@@ -576,8 +577,9 @@ const v: i32[] | string[] = [] // refused: an empty list delivered to `i32[] | s
 > is where a float constant delivered alone lands, and is where [T2.6](#t2-6) widens an `i32`;
 > `f32` is a storage choice the program names.
 
-> Status: an integer constant both floats hold, in a list delivered to `f32[] | f64[]`, is
-> refused (D19923).
+> Status: an integer constant past `i32` that both floats hold, in a list delivered to
+> `f32[] | f64[]`, is refused (D19923); a constant past `i64` at a union with `i32`, `i64` and a
+> float member wraps at `i64` if it is a radix tree and is refused if it is decimal (D19936).
 
 <a id="t3-2"></a>**T3.2** A string literal, an integer literal (a negated one included), `true` and `false`
 are also types, each with the one value it spells. A union of literal types is VL's enumeration. There is no separate `enum`.
