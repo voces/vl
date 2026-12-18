@@ -483,6 +483,10 @@ its callee pruned, so a disagreement is a loud internal error, not a silent one.
     (`compiler/check_fit_rules.vl:stampNullLeaves`) are not muted, because an instance's re-check
     records no null stamp at a hole callee's pin, so the pin's write is the only one.
   - `compiler/emit_elab.vl:elabRun`: enumerates instance keys.
+  - `compiler/check_elab_cap.vl:instFitPendNote`: a test an instance's banked check finds
+    decided by what the value holds (`compiler/check_annot_resolve.vl:isFitDecides`, the builders'
+    own guards), at the key's operand and pattern types; `compiler/inst_is.vl:instFitMintAll` mints
+    the chain's check for each, read by key through `instFitFnAt`.
   - `compiler/inst_is.vl:instTestVerdictAt`: each test's verdict at the key, the `is` rule
     (`compiler/check_operators.vl:isVerdictAt`) or the type test's discharged arm; folded into the key's dead
     nodes by `compiler/inst_live.vl:instLiveBank`, which `compiler/inst_live.vl:elabDeadAt` (the
@@ -729,6 +733,12 @@ its callee pruned, so a disagreement is a loud internal error, not a silent one.
     at the instance (`compiler/emit_classify.vl:joinStampedContainerTy`), a list join's as its type
     at every position (`compiler/ir_build.vl:exprTyOf`).
 - **Readers** (consume it):
+  - `compiler/inst_is.vl:instFitAt`: the content check an instance's test reads, its own fit or a
+    call of the one minted at its key; read by `compiler/ir_build.vl:boxTest` and `storedBoxTest`,
+    `compiler/emit_plan_union.vl:isPreArmOf` and `compiler/wasmEmit.vl:isDecidedFalse`, and
+    installed on a clone by `compiler/emit_mono.vl:monoReIsExpr`. `instFitDecidesAt` re-applies
+    `isFitDecides` at emit over `elabNodeTy` and `instIsPatAt`, which must agree with the re-check's
+    operand and pattern types.
   - `compiler/check_write_scan.vl:ikOwnBindings` (a type parameter, an un-annotated parameter or
     `ikResultAlloc`): `ikGeneric`, `ikSharesEncloser`, `ikUnbound`, `ikBindsNothing`,
     `monoIsGenericDecl`, the redundant-annotation check and the function-rep hole member; the
@@ -857,9 +867,17 @@ value a call hands back typed at the call's binding of its maker's same-named pa
 explicit type arguments read from a callee's spelling, bound in one of two orders a callee's
 functions declare, or dropped by a call path that binds none.
 
+An `is` test that the contents, fields or record arm decide at an instance, answered by its types
+there, or read through a check other than the one the template's chain mints for the same types.
+
 ## Status and gaps
 
 Partial.
+- Gap: a content check is minted once elaboration's walk ends, so a key walked after it (a late
+  demand) has none and its test is refused at emit; removed by minting at each `elabBankCap`.
+- Gap: `compiler/check_match.vl` calls `recPartFitBuild` for a `match` pattern outside the builder
+  chain, so a `match` arm's fit at a key is not the chain's; removed by routing it through
+  `isFitMint`. A map beside a non-null kind is is-width's own gap (D19885).
 - Gap: an instantiation still open in a generic body (`id<U>`) is refused as a value, because the
   alias producers (`identFnDeclOf`) alias its binding to the generic and a call would bind the
   generic from its arguments; removed by delivering it at each body instance as a closed one is.
