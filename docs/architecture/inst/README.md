@@ -257,7 +257,10 @@ define an instance.
   holds, always holds, or may hold there: a type test's arm the discharge recorded at the key, else
   an `is` test's rule over its operand and pattern at the key
   (`compiler/inst_is.vl:instTestVerdictAt`, `compiler/check_operators.vl:isVerdictAt`).
-  An arm is dead at `k` exactly where its condition, folded through `!`, `&&`, `||` and parentheses
+  The emitter's `never` at `k` is that verdict, one producer (`inst_is.vl:instIsTestAt`). An
+  empty list fits every list type, so a list test is `never` at `k` only where the instance's
+  list is fixed and apart from the pattern and no open empty list reaches the test
+  (`check_operators.vl:listFixedApartAt`). An arm is dead at `k` exactly where its condition, folded through `!`, `&&`, `||` and parentheses
   from those verdicts, never holds (the then arm) or always holds (the else arm and every later
   link), and a block's rest is dead after a chain every live path of which exits
   (`compiler/inst_live.vl:instLiveBank`). A diagnostic at `k` anchored at a dead node is not the
