@@ -101,7 +101,10 @@ import { noteNestCstr } from "./check_cstr_rows"
 import {
   oerArmTail,
   oerBank,
+  oerDeclInit,
+  oerDeclList,
   oerDeclWaits,
+  oerIdentOf,
   oerIfTails,
   oerIsPending,
   oerSourceRead,
@@ -118,6 +121,7 @@ import {
 } from "./check_definite"
 import {
   boundText,
+  printRefRefusal,
   rangeNeverRunsMsg,
   typeNotValueText,
 } from "./check_diag_text"
@@ -195,6 +199,7 @@ import {
   noteInferRetValue,
   noteInferRetWitness,
   objLitEarlierKey,
+  printUnionRefusal,
   retTailPosSet,
   voidSlotExemptExpr,
 } from "./check_leaf_steps"
@@ -274,6 +279,7 @@ import {
   tyEq,
   tyHasInferHole,
   tyMentionsTyVarNamed,
+  tyPrintsAsRef,
   tyToStr,
 } from "./check_types"
 import { noteWideLitNode } from "./check_wide_lits"
@@ -1057,15 +1063,25 @@ export function refuseOpenElemDecl(
   at: i32,
 ): boolean {
   if !oerDeclWaits(ix, ty) { return false }
-  let list = "a list"
+  openElemDeclErr(openElemListName(ix), lead, own, at)
+  return true
+}
+
+// The list whose element pending expression `ix` reads, quoted, else "a list".
+export function openElemListName(ix: i32): string {
   const readIx = oerSourceRead(ix)
   if readIx >= 0 {
     const r = nodeAt(readIx)
+    if r is Ident { return oerDeclList[oerIdentOf[readIx] ?? -1] ?? "a list" }
     if r is Index {
       const recv = nodeAt(parenPeelIx(r.idxArr))
-      if recv is Ident { list = "'" + recv.identName + "'" }
+      if recv is Ident { return "'" + recv.identName + "'" }
     }
   }
+  return "a list"
+}
+
+function openElemDeclErr(list: string, lead: string, own: string, at: i32) {
   tErr(
     lead
       + " an element of "
@@ -1077,7 +1093,38 @@ export function refuseOpenElemDecl(
     at,
   )
   oerDeclRefusals = oerDeclRefusals + 1
-  return true
+  return 0
+}
+
+// Judges the `print` of a binding typed from an open element once the element is pinned: the
+// domain `print` grades a decided value against.
+export function oerPrintJudge(ix: i32, t: i32) {
+  if tyPrintsAsRef(t, 24) {
+    tErr(printRefRefusal(t), ix)
+  } else {
+    const msg = printUnionRefusal(t)
+    if msg != "" { tErrUnsupported(msg, ix) }
+  }
+  return 0
+}
+
+// Refuses declaration `d`, which took its type from an open element, once a read of it asks for a
+// type before a pin: the refusal `refuseOpenElemDecl` gives at the declaration, said once.
+export function refuseOpenElemDeferred(d: i32) {
+  const init = oerDeclInit[d] ?? -1
+  if init < 0 { return 0 }
+  oerDeclInit[d] = -1
+  const n = nodeAt(d)
+  if n is LetDecl {
+    const own = "'" + n.letName + "'"
+    openElemDeclErr(
+      oerDeclList[d] ?? "a list",
+      own + " takes its type from",
+      own,
+      d,
+    )
+  }
+  return 0
 }
 
 // `refuseOpenElemDecl` for a value the function being inferred returns, naming that function.
