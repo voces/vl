@@ -3462,6 +3462,16 @@ export class Interp {
 
   // The declared type of an expression where a declaration names one, or null. Only the
   // spellings a literal join needs: a binding, a field of one, a call of a declared function.
+  // The float member of `l`'s declared number union an integer default no `i64` holds lands on
+  // (T3.1, T3.6), or null.
+  coalFloatDefault(lit: Lit, l: Expr, env: Env): string | null {
+    if (lit.i === null || lit.radix || (lit.i >= I64_MIN && lit.i <= I64_MAX)) return null;
+    let dl: Ty | null = this.declTy(l, env);
+    if (!dl) { try { dl = this.staticTy(l, env); } catch { dl = null; } }
+    if (!dl) return null;
+    const t = this.numTarget(lit, dl, env);
+    return t === "f64" || t === "f32" ? t : null;
+  }
   declTy(e: Expr, env: Env): Ty | null {
     try {
       if (e.k === "id") return env.lookup(e.name)?.ty ?? null;
@@ -3714,6 +3724,8 @@ export class Interp {
         if (exp && !(exp.k === "name" && exp.name === "any")) return l;
         const lit = this.eval(e.r, env, null) as Lit;
         if (joinFits(lit, k)) return l;
+        // A default that lands on the left's float member leaves the left value as it is (T3.1).
+        if (this.coalFloatDefault(lit, e.l, env)) return l;
         const dk = numKind(litDefault(lit))!;
         return WIDENS[dk]?.includes(k) || WIDENS[k]?.includes(dk) ? toKind(l, wider(dk, k)) : l;
       }
@@ -3724,6 +3736,8 @@ export class Interp {
       const dl = this.declTy(e.l, env);
       const t = dl ? this.numTarget(lit, dl, env) : null;
       if (t && joinFits(lit, t)) { try { return litTo(lit, t); } catch { /* the join widens */ } }
+      const ft = this.coalFloatDefault(lit, e.l, env);
+      if (ft) return litTo(lit, ft);
       return exp ? lit : litDefault(lit);
     }
     // A numeric context flows into both operands of arithmetic (a literal tree adopts it).
@@ -4912,6 +4926,10 @@ export class Interp {
       if (wideOther()) return litTo(v as Lit, "i64");
       // T3.1: a constant arm the destination holds as a literal member is delivered there alone.
       if (v instanceof Lit && this.litMemberOf(v, exp, env) !== null) return v;
+      // T3.6: an arm of a join whose arms are all literals is delivered at the member its own
+      // value selects, so one no `i64` holds lands on a float member (T3.1).
+      const lone = (x: Expr): boolean => x.k === "int" || x.k === "float" || (x.k === "un" && x.op === "-" && lone(x.e));
+      if (v instanceof Lit && v.i !== null && !v.radix && (v.i < I64_MIN || v.i > I64_MAX) && tk?.k === "expr" && lone(tk.e) && ok?.k === "expr" && (tails(ok.e) ?? []).length && tails(ok.e)!.every(lone)) return v;
       if (v instanceof Lit && kOther && joinFits(v, kOther)) { try { return litTo(v, kOther); } catch { /* the join */ } }
       // A destination delivers a runtime arm by its own member (T3.6).
       return v instanceof Lit ? asJoin(v) : v;

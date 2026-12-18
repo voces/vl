@@ -55,6 +55,7 @@ import {
   binShiftOp,
   cexCountBelow,
   cexFloatMemberAt,
+  cexLitPeel,
   cmpF32LitAdopts,
   intLitLexemeOf,
   isExactF64IntLitExpr,
@@ -1393,15 +1394,35 @@ export function numLitAdoptDeep(ix: i32, dstTy: i32): i32 {
   return numLitPartOpaque()
 }
 
+// The union of the members each tail of an all-literal join selects at `dstTy` (T3.6), or -1
+// where a tail is no literal or the tails select one member.
+function numLitArmsUnion(at: i32, dstTy: i32): i32 {
+  const ms: i32[] = []
+  for lf in valueTailLeaves(at) {
+    if cexLitPeel(lf) < 0 { return -1 }
+    const lt = numLitDstTy(lf, dstTy)
+    if lt < 0 { return -1 }
+    if !i32ListHas(ms, lt) { ms.push(lt) }
+  }
+  if ms.length < 2 { return -1 }
+  return mkUnionTy(ms)
+}
+
 // The tails of value join `at` delivered to `dstTy`: when every one is a literal adopting one type
-// there, the join is built at it with them (`numLitAdoptTails`, D16373); else a literal tail keeps
-// the join's own type, and only a list or record literal's parts adopt their destinations.
+// there, the join is built at it with them (`numLitAdoptTails`, D16373), and when they select
+// several members, at their union; else a literal tail keeps the join's own type, and only a list
+// or record literal's parts adopt their destinations.
 function numLitAdoptDeepJoin(at: i32, dstTy: i32) {
   // At a hole each tail takes the width each pin gives it (`numLitHoleNote`).
   numLitAdoptDst(at, dstTy)
   const t = numLitJoinDstTy(at, dstTy)
   if t >= 0 {
     numLitAdoptTails(at, t)
+    return 0
+  }
+  const u = numLitArmsUnion(at, dstTy)
+  if u >= 0 {
+    numLitAdoptTails(at, u)
     return 0
   }
   for lf in valueTailLeaves(at) {
