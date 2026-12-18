@@ -1411,13 +1411,16 @@ unannotated function that returns a value on some paths and falls off the end on
 an object literal when a valid field list follows, and a block otherwise; after a function
 signature, `{` always begins a block. A value left at a body's tail, a call included, is an
 error where the function returns a value: by its return type, or through a value `return`
-elsewhere in its body. An assignment and an `if` with no `else` are statements there, not values,
-and `const _ = e` keeps only `e`'s effect. Anywhere else, a pure expression at the tail warns
+elsewhere in its body. An assignment is a statement there, not a value; an `if` with no `else`
+is a statement whose arm's last expression is the body's tail in turn; `const _ = e` keeps only
+`e`'s effect. Anywhere else, a pure expression at the tail warns
 (`discarded-tail-value`) and a call does not. Both carry a fix that inserts `return`.
 
 It exists so that an accidental tail value cannot silently change a function's inferred type: it
 cannot become the result, and it cannot be dropped from a function whose `return`s give one, which
-would widen that result to `T | null` and run accepted code wrongly. The refusal in a body that
+would widen that result to `T | null` and run accepted code wrongly. In such bodies VL sides with
+Zig, which refuses a discarded non-void value and spells the discard `_ = e`, not with Rust,
+whose block's tail is its result, which VL's block bodies never are. The refusal in a body that
 returns a value is a coordinator ruling (2026-12-18) amending the owner's hybrid return rule for
 such bodies only; a purity test would split `h(k)` from `h(k) + 1` by spelling.
 `(x) => { x }` builds a record, where TypeScript reads the same spelling as a block. The door is
@@ -1454,12 +1457,27 @@ print(g(1))
 ```
 
 ```vl
-const xs: i32[] = [1, 2]
+const ys = [1, 2]
+function cut(k: i32) {
+  if k < 0 { return k }
+  if k > 5 { ys.pop() } // refused: `cut` returns i32 through `return`, so this value would be discarded
+}
+print(cut(7))
+```
+
+```vl
+const xs = [1, 2]
+let n = 0
 function trim(k: i32) {
   if k < 0 { return k }
   const _ = xs.pop()
 }
+function count(k: i32) {
+  if k < 0 { return k }
+  n += 1
+}
 print(trim(1)) // prints null
+print(count(7)) // prints null
 ```
 
 ```vl
