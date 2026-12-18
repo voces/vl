@@ -1013,11 +1013,12 @@ const m = Map<u8, i32>() // refused: `u8` is a storage type, not a value type
 > SameValueZero gives a `Map`: IEEE `==` would silently lose a NaN key after `m.set(k, v)` (a
 > set used to drop duplicates keeps growing, a memo cache never hits), and splitting `-0` from
 > `0`, as Java's `equals` does, is worse for numeric and JSON keys. A stored key is never copied
-> or rewritten, as Python's `dict` and Java's `HashMap` keep the first-inserted key (JS rewrites
-> only a bare `-0`, for its number-key history), so one rule holds at every leaf, a key aliases the
-> caller's value for every key type, and no key type pays for the rule. The choice is one-way,
-> since an IEEE rule would change the second example's `2` then `1`, and a key mutated after
-> insertion is lost rather than re-hashed, as in Java.
+> or rewritten, as Python's `dict` and Java's and Rust's `HashMap` keep the first-inserted key
+> (JS rewrites only a bare `-0`, for its number-key history), so one rule holds at every leaf, a
+> key aliases the caller's value for every key type, and no key type pays for the rule. The choice is one-way,
+> since an IEEE rule would change the second example's `2` then `1`; keeping the first spelling is
+> one-way too, since a canonical store would change the first example's `-Infinity` to
+> `Infinity`. A key mutated after insertion is lost rather than re-hashed, as in Java.
 
 <a id="t7-4"></a>**T7.4** `.length` is an `i32`: a list's element count, a map's entry count, and a set's
 member count. Writing an existing key or adding an existing member does not change it.
