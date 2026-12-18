@@ -198,9 +198,10 @@ print(xs == xs) // refused: `==` compares values, and a list of functions has no
 
 A function keeps its identity through every conversion ([T8.3](#t8-3)) and every move. A value
 used at another function type, passed, stored, or read back out of a list, record or map is `===`
-to the function it came from, a lambda as much as a named function. Each evaluation of a lambda
-that captures a variable makes a new function, even with equal captures. A lambda that captures
-nothing, or only a `const` a literal initialises, is one function wherever it is evaluated.
+to the function it came from, a lambda as much as a named function. A lambda that captures no
+local variable of an enclosing function is one function wherever it is evaluated; a module-level
+binding is not a capture. Each evaluation of a lambda that captures a local makes a new function,
+even with equal captures.
 
 ```vl
 function inc(x: i32): i32 { return x + 1 }
@@ -220,12 +221,14 @@ print(mk0() === mk0()) // prints true
 > would be a third kind of equality. A conversion changes how a call reaches the function, not
 > which function it is; if it made a new one, a value would compare unequal to itself after
 > passing through a wider parameter, and identity would depend on the types a reference crossed.
-> A lambda that captures nothing costs no allocation; JavaScript makes a new function object at
+> A lambda that captures no local costs no allocation; JavaScript makes a new function object at
 > each evaluation. Both halves fix a meaning a program can observe, so neither can be reversed
 > later without changing what such a program prints.
 
 > Status: a lambda delivered at a wider function type compares unequal to its source, and to
 > itself delivered twice (D20035).
+> A lambda whose only captures are local `const`s that fold to a number is one function today
+> (D20037).
 
 ## <a id="t9"></a>T9. Generics
 
