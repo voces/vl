@@ -146,6 +146,8 @@ A zero divisor refused in one spelling of a constant and accepted in another: th
 same evaluator as the fold.
 A literal whose member at a number union depends on the delivery position: a lone literal, a join
 tail and a `??` default each take the member `numLitDstTy` chooses for the value they hold.
+A constant shift whose value depends on the radix of a count: `>>>` read as a value acts at its
+left operand's width, which the count's spelling does not choose.
 
 ## Status and gaps
 
@@ -202,6 +204,9 @@ width solve.
   hooks do; a pass that runs before `checkProgramPass` installs it would drop the admission.
 - A float division whose divisor is written `0` under a type parameter or a hole is not warned:
   its kind is known only at the instance, and a finding raised there does not reach the report.
+- A decimal join on the left of `>>>` whose count is a radix literal reaches the wide co-producer
+  (`radixTreeAtI64`, `litTreeWideTy`), which widens the tree to `i64` instead of acting at the
+  join's own width.
 
 ## Detail
 

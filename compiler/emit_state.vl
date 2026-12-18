@@ -1263,12 +1263,6 @@ export let mkListIdx = -1
 // everything else is identical, so only the key hash, key compare (`i32.eq`) and the
 // keys-list type immediates differ. `mStructI32Idx` is that struct, minted on first ask (`mapI32Ty`).
 export let mStructI32Idx = -1
-// The i64-keyed twin (`{[i64]: V}`): `keys` is the i64 list over `ia64TypeIdx`, and the index
-// is the i32-keyed pair layout with a hash of the key as the pair's tag.
-export let mStructI64Idx = -1
-// The f64-keyed twin (`{[f64]: V}`): `keys` is the f64 list over `fa64TypeIdx`, tagged as the
-// i64 key over its canonical bits.
-export let mStructF64Idx = -1
 // Ref-valued map table (per-(key,value) parameterization): a `{[string]: V}` whose V is
 // a reference cannot ride the monomorphic i32 `vals` list, so each distinct ref value
 // type interns its own 7-field map struct. Slot `-1` is mono i32-valued, `-2` a Set, `-3`
@@ -1432,13 +1426,8 @@ export let gHelpMapProbe = -1  // (keyHash, index, count, live, keysBack, key) -
 // with `i32.eq`, or over the entries in small mode. A tail row, minted on first call.
 export let gHelpMapProbeI32 = -1 // (index, key, keysBack, count, live) -> probe slot
 export let gHelpMapResize = -1 // (index, keysBack, live, count, size) -> index'
-// The integer-keyed resizes by key kind less `MAP_KEY_I32`: (index, keysBack, live, count) -> index'
-export let gHelpMapResizeInt: i32[] = [-1, -1, -1]
-// The i64-keyed probe: the pair index again, whose tag is the key's hash, so a tag match is
-// confirmed against the keys backing. A tail row.
-export let gHelpMapProbeI64 = -1 // (index, key i64, keysBack, count, live) -> probe slot
-// The f64-keyed twin, tagged and compared over the key's canonical bits.
-export let gHelpMapProbeF64 = -1 // (index, key f64, keysBack, count, live) -> probe slot
+// The i32-keyed resize: (index, keysBack, live, count) -> index'
+export let gHelpMapResizeInt = -1
 export let gHelpStrIndexOf = -1 // (s, sub) -> i32: the first index of sub in s, or -1
 // The two probes again, answering the slot's entry (0 a miss, else position + 1) for an op that
 // reads no slot: get, has and their kin, which then skip the index read at the site.
@@ -1516,7 +1505,6 @@ export const HELP_MAP_PROBE = 7
 export const HELP_MAP_RESIZE = 8
 export const HELP_MAP_RESYNC = 9
 export const HELP_MAP_PROBE_I32 = 10
-export const HELP_MAP_PROBE_I64 = 12
 export const HELP_MAP_COMPACT = 13
 // The entry-answering probes (`gHelpMapEntry*`); map compaction rows stay below them.
 export const HELP_MAP_ENTRY = 524285
@@ -1525,13 +1513,11 @@ export const HELP_MAP_ENTRY_I32 = 524286
 export const HELP_BOX_PAYLOAD = 524284
 // The union box builder (`boxNew`).
 export const HELP_BOX_NEW = 524283
-// The f64-keyed map probe; map compaction rows stay below it.
-export const HELP_MAP_PROBE_F64 = 524282
 // The substring search; map compaction rows stay below it.
 export const HELP_STR_INDEX_OF = 524281
 // String equality of a view held as its fields (`strViewEqFn`).
 export const HELP_STR_EQ_VIEW = 524280
-// The integer-keyed resizes, `HELP_MAP_RESIZE_INT + <key kind less MAP_KEY_I32>`.
+// The i32-keyed resize.
 export const HELP_MAP_RESIZE_INT = 524277
 // A list grow helper `HELP_LIST_GROW + <list shape row>`.
 export const HELP_LIST_GROW = 524288
@@ -1702,23 +1688,11 @@ export function helpMapProbeI32Fn(): i32 {
   }
   return gHelpMapProbeI32
 }
-export function helpMapResizeIntFn(k: i32): i32 {
-  if gHelpMapResizeInt[k] < 0 {
-    gHelpMapResizeInt[k] = tailHelpPush(HELP_MAP_RESIZE_INT + k)
+export function helpMapResizeIntFn(): i32 {
+  if gHelpMapResizeInt < 0 {
+    gHelpMapResizeInt = tailHelpPush(HELP_MAP_RESIZE_INT)
   }
-  return gHelpMapResizeInt[k]
-}
-export function helpMapProbeI64Fn(): i32 {
-  if gHelpMapProbeI64 < 0 {
-    gHelpMapProbeI64 = tailHelpPush(HELP_MAP_PROBE_I64)
-  }
-  return gHelpMapProbeI64
-}
-export function helpMapProbeF64Fn(): i32 {
-  if gHelpMapProbeF64 < 0 {
-    gHelpMapProbeF64 = tailHelpPush(HELP_MAP_PROBE_F64)
-  }
-  return gHelpMapProbeF64
+  return gHelpMapResizeInt
 }
 // Map row `row`'s compaction helper, minted on first ask; -1 where the row reserved none. A
 // reserved row reads -2 until then.
@@ -2590,26 +2564,6 @@ export function mapI32Ty(): i32 {
   return mStructI32Idx
 }
 
-// The i64-keyed map struct, minting it after the types its fields name on first ask.
-export function mapI64Ty(): i32 {
-  if mStructI64Idx < 0 {
-    lTy()
-    ia64Ty()
-    mStructI64Idx = mAllocType(TSK_MAP_I64, 0)
-  }
-  return mStructI64Idx
-}
-
-// The f64-keyed map struct, minting it after the types its fields name on first ask.
-export function mapF64Ty(): i32 {
-  if mStructF64Idx < 0 {
-    lTy()
-    fa64Ty()
-    mStructF64Idx = mAllocType(TSK_MAP_F64, 0)
-  }
-  return mStructF64Idx
-}
-
 // The f32 list's backing array type, minting the backing and wrapper pair on first ask.
 export function fa32Ty(): i32 {
   if fa32TypeIdx < 0 {
@@ -2803,7 +2757,6 @@ export const MF_SIZE = 5
 export const MF_SEQS = 6
 export const MF_NEXT = 7
 export const TSK_MAP_I32 = 13
-export const TSK_MAP_I64 = 14
 export const TSK_F64_ARRAY = 15
 export const TSK_F64_LIST = 16
 export const TSK_I64_ARRAY = 17
@@ -2822,7 +2775,6 @@ export const TSK_CLO_CELL = 29 // the shared function-value cell
 export const TSK_V128_ARRAY = 30
 export const TSK_V128_LIST = 31
 export const TSK_NV_VIEW = 32  // slot = nested view pair
-export const TSK_MAP_F64 = 33
 export const TSK_CLO_BUNDLE = 34
 export const TSK_MAP_VAL = 35  // slot = value key index
 // Every FuncDecl type-parameter name in the program (`<T, U>` declarations),
@@ -3303,8 +3255,6 @@ export function emitStateReset() {
   lTypeIdx = -1
   listIdxScratchBase = 0
   mStructI32Idx = -1
-  mStructI64Idx = -1
-  mStructF64Idx = -1
   mStructIdx = -1
   maFoldScratchBase = 0
   envCacheBase = 0
@@ -3335,19 +3285,9 @@ export function emitStateReset() {
   return 0
 }
 
-// FNREP R2a's override (fnrep-design §4) and a test's switch (`$VL_TEST_FAULT=fnrep=<k>`): 1 on, 6
-// off whatever the default; 2 drops a flipped dispatch's first arm, 3 builds it at the second arm's
-// unit, 4 leaves the last unit out of the rebuild, 5 fails a flipped dispatch's build. Kept here
-// so row registration reads it.
-export const FNREP_FLIP = true
-
-// Whether the override runs in this build, and the test fault in force (0 for none).
-export const FNREP_OFF = 6
-export function fnrepSwitchOn(): boolean {
-  const k = testFault("fnrep")
-  if k == FNREP_OFF { return false }
-  return FNREP_FLIP || fnrepFaultNow() > 0
-}
+// FNREP's test fault (`$VL_TEST_FAULT=fnrep=<k>`), 0 for none: 2 drops a flipped dispatch's first
+// arm, 3 builds it at the second arm's unit, 4 leaves the last unit out of the rebuild, 5 fails a
+// flipped dispatch's build.
 export function fnrepFaultNow(): i32 {
   const k = testFault("fnrep")
   return if k >= 1 && k <= 5 { k } else { 0 }
