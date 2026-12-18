@@ -290,9 +290,10 @@ Gap: a write through another place decides "may alias" early wherever an operand
 hole or generic body drops a fact an instance keeps (or refuses where the instance runs); the one
 alias predicate with its deferred term closes it.
 
-Gap: a copy fact ends at every write that may reach the tested object, so a write that keeps the
-tested shape, or a store through the place followed by a read at the tested type, is refused where
-a narrowing held on the object itself would run; reading the arm from the object, with no copy,
+Gap: a copy fact ends at every write that may reach the tested object, and at every call whose
+callee may write anything (an alias the call does not name may reach the object), so a write that
+keeps the tested shape, a write to an unrelated cell, or a store through the place followed by a
+read at the tested type, is refused where a narrowing held on the object itself would run; reading the arm from the object, with no copy,
 closes it. A container read out of such a copy is refused where a write may reach it (a store, a
 writing method or one the write table does not know, passing it to a callee that may write, or
 a block's value), and only reading it runs; the same per-level view closes it.
