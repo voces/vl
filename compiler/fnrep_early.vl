@@ -86,6 +86,8 @@ let feUnreached: i32[] = []
 let feSlotDecl: {[i32]: boolean} = Map()
 // Each parameter or local declaration holding a function: its places, one per frame.
 let feDeclPk: {[i32]: string[]} = Map()
+// Only direct module bindings. A local inside a top-level block can still be captured.
+let feGlobals: {[i32]: boolean} = Map()
 // The closed declaration whose body is the frame being walked; -1 for the module and instances.
 let feFrameDecl = -1
 // The identifier reads a listed move or a call's callee consumes; any other read of a place escapes.
@@ -165,6 +167,7 @@ export function fnrepEarlyReset() {
   feUnreached = []
   feSlotDecl = Map()
   feDeclPk = Map()
+  feGlobals = Map()
   feMoved = Map()
   feResult = Map()
   feResultTy = Map()
@@ -454,6 +457,7 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
   const noParams: i32[] = []
   for st in if rn is Program { rn.progStmts } else { [] } {
     earlyFrame(written, pty, st, -1, noParams)
+    if feDeclPk.has(st) && nodeAt(st) is LetDecl { feGlobals[st] = true }
   }
   k = 0
   while k < ekDecl.length {
@@ -803,7 +807,10 @@ export let fnrepEarlySlotReadHook: (v: i32, k: i32) => i32 = earlyNoRead
 // Whether declaration `d`, read in the closed frame being walked, belongs to another function's
 // scope: a capture, which leaves for a closure this decision does not choose.
 function earlyCaptured(d: i32): boolean {
-  return feFrameDecl >= 0 && d >= 0 && elabEnclOf(d) != feFrameDecl
+  return feFrameDecl >= 0
+    && d >= 0
+    && !feGlobals.has(d)
+    && elabEnclOf(d) != feFrameDecl
 }
 
 // Whether declaration `d` read in frame `k` is that frame's own: its function's parameter or
@@ -1007,6 +1014,9 @@ function earlyPlacesOf(x: i32, params: i32[], k: i32): string[] {
     const own = i32ToStr(earlyFrameKey(k)) + "|" + i32ToStr(pj)
     return if strListHas(feDeclPk[d] ?? [], own) { [own] } else { [] }
   }
+  // The module walk precedes every function body. A global has the same
+  // storage in each instance and in a closed function that writes it.
+  if feGlobals.has(d) { return feDeclPk[d] ?? [] }
   if dd is LetDecl && earlyOwnDecl(d, k) {
     return if earlyHoldsFn(d, k) { [earlyLocal(k, d)] } else { [] }
   }
