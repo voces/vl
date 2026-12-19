@@ -51,9 +51,10 @@ moves to or from, decided by the early decision like any other place.
   first tries a direct function move, then passes the field, element or value
   type to `esStoredAlias`. List literals and storing methods use the same rule. A
   spread contributes its elements and a map's `set` contributes only the value.
-  A returned list literal also exposes any list or map it holds by reference
-  through the declared result. Each binding passed by a value arm shares
-  its cells with that written element, even if the arm erased its member set.
+  Returning a list or map binding exposes its cells at the declared result.
+  A returned list literal exposes its elements by reference at the declared
+  element type. In either case each binding passed by a value arm shares its
+  cells with that destination, even if the arm erased its member set.
   A wider list elsewhere creates no alias by itself. A written function slot
   also exposes each member through that binding. A hole pin can already have
   reached the member from the returning instance without a call site. For
