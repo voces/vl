@@ -41,14 +41,15 @@ moves to or from, decided by the early decision like any other place.
   another container need not have a function slot itself. The reader follows prefix types at
   the requested frame and looks up only the final slot in its immediate holder's row. It
   creates no place. A missing class stays unseen. [R4-7](r4-7.md) reader 3 owns the switch.
-- **Nested aliases.** A list element or map value can reference another list or map.
+- **Nested aliases.** List elements, map values and record fields can reference lists or maps.
   A spread copies the outer elements and preserves these references too. When the
   destination's element type widens the set of possible functions, the same cell can
   be visible under two different shape keys. `esAliasCells` follows matching list
   elements and map values and unites the terminal function slots. It stops when the
   types coincide, the container kinds disagree or a destination repeats. The edge
-  comes from an actual write. `esStoredAlias` uses the destination element or
-  value type for list literals, indexed assignments and storing methods. A
+  comes from an actual write. For record initializers and assignments, `esStore`
+  first tries a direct function move, then passes the field, element or value
+  type to `esStoredAlias`. List literals and storing methods use the same rule. A
   spread contributes its elements and a map's `set` contributes only the value.
   A wider list elsewhere creates no alias by itself.
 - **The hooks.** `fnrepEarlySlotWriteHook` runs at each node the decision's walk visits and moves
@@ -76,8 +77,10 @@ moves to or from, decided by the early decision like any other place.
   member, and a slot no move writes (the decision's rule) are external.
 - **Remaining alias edges.** Matching keys share a row. The writes described above
   can connect different keys. The reader step must still account for narrower
-  bindings and parameter handoffs
-  that move a nested container to a wider set.
+  bindings and parameter handoffs that move a nested container to a wider set.
+  A narrow map in a record initializer can still have a separate key when a
+  later write widens the field. A join of two records containing maps can
+  also lack a shape at emission (D20078).
 - **Reader.** Nothing reads a slot's rep yet. The reader lands with R4-6 step 2, when the
   container's build reads the class's storage; until then this step changes which places are
   composed, not which storage any container is built at. A module cell holding a container with a

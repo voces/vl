@@ -295,6 +295,13 @@ function esStoredAlias(dst: i32, v: i32, k: i32) {
   return esAliasCells(dst, src, [])
 }
 
+// A store moves a function into its slot or shares the nested value's cells.
+function esStore(rt: i32, step: string, v: i32, k: i32) {
+  const p = esFnSlot(rt, step)
+  if p >= 0 { return fnrepEarlyMoveInto(p, v) }
+  return esStoredAlias(esSlotTy(rt, step), v, k)
+}
+
 // At node `x` of frame `k`, moves each value `x` writes into a container slot into that slot: a
 // literal's elements and fields, an element or field assignment, a storing method's argument, and
 // a callback method's receiver elements into its callback's parameter.
@@ -325,23 +332,19 @@ function esWrite(x: i32, k: i32): i32 {
     const rt = esTyAt(x, k)
     for f in n.objFields {
       const fi = if f >= 0 && f < P.nodes.length { nodeAt(f) } else { null }
-      if fi is FieldInit {
-        const p = esFnSlot(rt, "f:" + fi.fiName)
-        if p >= 0 { fnrepEarlyMoveInto(p, fi.fiValue) }
-      }
+      if fi is FieldInit { esStore(rt, "f:" + fi.fiName, fi.fiValue, k) }
     }
   }
   if n is BinExpr && n.binOp == "=" {
     const l = parenPeelIx(n.binLeft)
     const ln = if l >= 0 && l < P.nodes.length { nodeAt(l) } else { null }
-    if ln is Index || ln is Member || ln is OptMember {
-      const p = esRead(l, k)
-      if p >= 0 {
-        fnrepEarlyMoveInto(p, n.binRight)
-      } else if ln is Index {
-        const rt = esTyAt(ln.idxArr, k)
-        esStoredAlias(esSlotTy(rt, esCellStep(rt)), n.binRight, k)
-      }
+    if ln is Index {
+      const rt = esTyAt(ln.idxArr, k)
+      esStore(rt, esCellStep(rt), n.binRight, k)
+    } else if ln is Member {
+      esStore(esTyAt(ln.memObj, k), "f:" + ln.memProp, n.binRight, k)
+    } else if ln is OptMember {
+      esStore(esTyAt(ln.omObj, k), "f:" + ln.omProp, n.binRight, k)
     }
   }
   if n is Call { return esCallWrites(x, n, k) }
