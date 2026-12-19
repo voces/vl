@@ -1,4 +1,11 @@
-import { elabValCallKeys } from "./elab_reach_state"
+import { cloArgumentCall } from "./fnrep_clo_index"
+import { repRowHoldsFn } from "./emit_rep"
+import {
+  elabValCallFrames,
+  elabValCallKeys,
+  elabValCallMembers,
+  elabValCallSettle,
+} from "./elab_reach_state"
 import { fnTagTyIsTagged, substTagNotes } from "./check_fn_tag_facts"
 // `fnrep_early.vl` — FNREP R4-6's early decision: the storage class of every elaboration
 // instance's function-typed parameter, decided before mono over the elaboration's own instances
@@ -24,6 +31,7 @@ import {
   RetStmt,
   Spread,
   declExported,
+  fnNameIsLambda,
   i32ToStr,
   nodeAt,
   nodeChildren,
@@ -34,7 +42,7 @@ import {
   instCallReachFull,
 } from "./inst_call_reach"
 import { nodeIsValueJoin, valueJoinArmValues } from "./emit_ty_canon"
-import { instInPlaceCallOf } from "./inst_call_reach_state"
+import { instCallByNameDecl, instInPlaceCallOf } from "./inst_call_reach_state"
 import { parenPeelIx } from "./check_places"
 import { builtinMethodRunsArgs, callArgPlaces } from "./check_callee"
 import {
@@ -54,11 +62,17 @@ import { nodeTyIxOf } from "./check_node_tys"
 import { fnStmts } from "./emit_state"
 import { nonNullTy, tyHasTyVar, tyHoldsHole } from "./tyquery"
 import {
+  ekByDecl,
   ekDecl,
   ekNames,
   ekParent,
+  ekReach,
   ekTys,
+  elabBindSetOf,
+  elabFrameReal,
   elabKeyAtPos,
+  elabOwnBindsAlike,
+  elabParentFor,
   elabRetOf,
   elabSrcDecl,
   elabSubstOpen,
@@ -214,6 +228,76 @@ export function fnrepEarlyReset() {
   feSetlessInst = Map()
   feSetlessInstK = Map()
   return 0
+}
+
+// A signature can erase the callback identities in an own binding.
+// Require the same type index and the same stated set, failing closed
+// for ambiguous sets and all callback-bearing bindings.
+function earlyChildBinds(child: i32, root: i32): boolean {
+  if !elabOwnBindsAlike(child, root) { return false }
+  for name, i in ekNames[root] {
+    const t = ekTys[root][i]
+    const st = elabBindSetOf(root, name)
+    if t != ekTys[child][i]
+      || st == -2
+      || st != elabBindSetOf(child, name)
+      || repRowHoldsFn(t) {
+      return false
+    }
+  }
+  return true
+}
+
+// A call of a parameter can name a root instance of the lambda even
+// though its closure was made inside an open frame. Only settle it when
+// the declaration has one real creator and one matching reached child.
+// The caller need not itself have a call edge (e.g. a lifted frame).
+function earlyCreatedLambda(from: i32, call: i32, key: i32): i32 {
+  if key < 0
+    || ekParent[key] >= 0
+    || !elabFrameReal(key) {
+    return key
+  }
+  const d = ekDecl[key]
+  if d < 0 || d >= P.nodes.length || ekDecl[from] < 0 { return key }
+  const member = nodeAt(d)
+  if !(member is FuncDecl)
+    || !fnNameIsLambda(member.fnName)
+    || elabEnclOf(d) < 0
+    || !declCaptures(d) {
+    return key
+  }
+  const receiver = nodeAt(ekDecl[from])
+  const callNode = nodeAt(call)
+  if !(receiver is FuncDecl) || !(callNode is Call) { return key }
+  const callee = parenPeelIx(callNode.callFn)
+  if callee < 0 || !(nodeAt(callee) is Ident) { return key }
+  const pi = i32ListIndexOf(receiver.fnParams, identDeclOf(callee))
+  if pi < 0 || instCallByNameDecl(cloArgumentCall(d, pi)) != ekDecl[from] {
+    return key
+  }
+  const set = fnTagSetOfTy(elabSubstOpen(elabTplTyOf(callee), from))
+  if set < 0 { return key }
+  const members = fnTagMembers(set)
+  if members.length != 1 || members[0] != d { return key }
+  let creator = -1
+  for k in ekByDecl[elabEnclOf(d)] ?? [] {
+    if !elabFrameReal(k) { continue }
+    if creator >= 0 && creator != k { return key }
+    creator = k
+  }
+  if creator < 0 || elabParentFor(d, creator) != creator { return key }
+  let child = -1
+  for kid in ekReach[creator] ?? [] {
+    if ekDecl[kid] == d
+      && ekParent[kid] == creator
+      && elabFrameReal(kid)
+      && earlyChildBinds(kid, key) {
+      if child >= 0 && child != kid { return key }
+      child = kid
+    }
+  }
+  return if child >= 0 { child } else { key }
 }
 
 // Whether function declaration `d` captures a binding: its body reads a local, not a function,
@@ -372,6 +456,13 @@ function earlyJoin(a: i32, b: i32) {
 // hands on whole with the parameters of each instance it reaches (`instCallReachFull`).
 export function fnrepDecideEarly(rootIx: i32): i32 {
   fnrepEarlyReset()
+  for from in elabValCallFrames() {
+    if from < 0 || !elabFrameReal(from) { continue }
+    for row, i in elabValCallMembers(from) {
+      const key = earlyCreatedLambda(from, row.call, row.key)
+      if key != row.key { elabValCallSettle(from, i, key) }
+    }
+  }
   feInDecision = true
   const written: {[string]: boolean} = Map()
   // Each instance's function-typed parameter places, `k|i`, at its solved type.
