@@ -151,3 +151,49 @@ it("fnrep: a typed map loop shares its value slot through a list alias", () => {
     fail(out + err)
   }
 })
+
+it(
+  "fnrep: adding a nested map shares its function slot through either handle",
+  () => {
+    const dir = scratchDir("fnrep-map-writes")
+    const defs = "function trip(x) { return x * 3 }\n"
+      + "function dbl(x) { return x * 2 }\n"
+      + "function app(g: (x: i32) => i32) { return g(5) }\n"
+      + "const m1 = Map(); m1[\"a\"] = trip; m1[\"b\"] = dbl\n"
+      + "const m0 = Map(); m0[\"a\"] = trip\n"
+      + "for k, f in m0 { print(app(f)) }\n"
+    const cases = [
+      "const ms = [m1]; ms.push(m0)",
+      "const ms = [m1, m1]; ms[1] = m0",
+      "const ms = Map(); ms[\"a\"] = m1; ms[\"b\"] = m0",
+      "const ms = Map(); ms.set(\"a\", m1); ms.set(\"b\", m0)",
+      "const ms = [m1]",
+    ]
+    for init, i in cases {
+      const head = if i < 2 || i == 4 { "for mm in ms" } else { "for key, mm in ms" }
+      const src = defs
+        + init
+        + "\nm0[\"c\"] = trip\n"
+        + head
+        + " { for k, f in mm { print(f(3)) } }\n"
+      const path = writeIn(dir, "store-\{i}.vl", src)
+      const r = vlEnv(
+        ["run", path, "--compiler", env("VL_COMPILER_WASM")],
+        [
+          { name: "VL_NO_CACHE", value: "compile" },
+          { name: "VL_IR_SHADOW", value: "1" },
+          { name: "VL_FNREP_SHADOW", value: "1" },
+        ],
+      )
+      const out = decodeUtf8Lossy(r.stdout)
+      const err = decodeUtf8Lossy(r.stderr)
+      // With no write the maps stay independent.
+      const want = if i == 4 { "15\n9\n6\n" } else { "15\n9\n6\n9\n9\n" }
+      const slotsOk = if i == 4 { err.includes("1\tfnrep early slot rep tag")
+        && err.includes("1\tfnrep early slot rep closure") } else { err.includes("2\tfnrep early slot rep closure") }
+      if r.code != 0 || out != want || !slotsOk {
+        fail(init + "\n" + out + err)
+      }
+    }
+  },
+)

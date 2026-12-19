@@ -286,6 +286,15 @@ function esAliasCells(dst: i32, src: i32, seen: i32[]) {
   return esAliasCells(dt, st, seen)
 }
 
+// A write copies a nested reference. Spreading contributes each source
+// element, not the collection containing it.
+function esStoredAlias(dst: i32, v: i32, k: i32) {
+  if esCellStep(dst) == "" || v < 0 || v >= P.nodes.length { return 0 }
+  const n = nodeAt(v)
+  const src = if n is Spread { esSlotTy(esTyAt(n.spdArg, k), "e") } else { esTyAt(v, k) }
+  return esAliasCells(dst, src, [])
+}
+
 // At node `x` of frame `k`, moves each value `x` writes into a container slot into that slot: a
 // literal's elements and fields, an element or field assignment, a storing method's argument, and
 // a callback method's receiver elements into its callback's parameter.
@@ -299,8 +308,7 @@ function esWrite(x: i32, k: i32): i32 {
     for e in n.arrElems {
       const en = if e >= 0 && e < P.nodes.length { nodeAt(e) } else { null }
       if p < 0 {
-        const st = if en is Spread { esSlotTy(esTyAt(en.spdArg, k), "e") } else { esTyAt(e, k) }
-        esAliasCells(dt, st, [])
+        esStoredAlias(dt, e, k)
       } else if en is Spread {
         const q = esFnSlot(esTyAt(en.spdArg, k), "e")
         if q >= 0 {
@@ -328,7 +336,12 @@ function esWrite(x: i32, k: i32): i32 {
     const ln = if l >= 0 && l < P.nodes.length { nodeAt(l) } else { null }
     if ln is Index || ln is Member || ln is OptMember {
       const p = esRead(l, k)
-      if p >= 0 { fnrepEarlyMoveInto(p, n.binRight) }
+      if p >= 0 {
+        fnrepEarlyMoveInto(p, n.binRight)
+      } else if ln is Index {
+        const rt = esTyAt(ln.idxArr, k)
+        esStoredAlias(esSlotTy(rt, esCellStep(rt)), n.binRight, k)
+      }
     }
   }
   if n is Call { return esCallWrites(x, n, k) }
@@ -349,11 +362,14 @@ function esCallWrites(x: i32, n: Call, k: i32): i32 {
   const prop = if cm is Member { cm.memProp } else { "" }
   if step != "" && methodStores(prop) && n.callArgs.length > 0 {
     const p = esFnSlot(rt, step)
-    // A map's `set` stores its last argument; a list's append stores each.
-    if p >= 0 && step == "m" {
-      fnrepEarlyMoveInto(p, n.callArgs[n.callArgs.length - 1])
-    } else if p >= 0 {
-      for a in n.callArgs { fnrepEarlyMoveInto(p, a) }
+    // A map's set stores its last argument. A list stores each element.
+    for a, i in n.callArgs {
+      if step == "m" && i != n.callArgs.length - 1 { continue }
+      if p >= 0 {
+        fnrepEarlyMoveInto(p, a)
+      } else {
+        esStoredAlias(esSlotTy(rt, step), a, k)
+      }
     }
     return 0
   }
