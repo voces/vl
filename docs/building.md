@@ -98,7 +98,7 @@ deno task install               # = npm ci
 | `npm run playground:build` / `playground:verify` | Build or verify just the playground bundle. |
 
 The whole gate is `scripts/gate.sh`; `scripts/gate.sh --fast` is the quick local check. The rules
-for changes are in [`CLAUDE.md`](../CLAUDE.md).
+for changes are in [`AGENTS.md`](../AGENTS.md).
 
 ## Editor (LSP)
 

@@ -18,7 +18,7 @@ maps the rest.
 - [`architecture/`](architecture/README.md): one page per compiler mechanism and the invariant it
   keeps.
 - [`../ROADMAP.md`](../ROADMAP.md) is the plan and [`../CHANGELOG.md`](../CHANGELOG.md) what
-  shipped. Agent instructions are [`../CLAUDE.md`](../CLAUDE.md).
+  shipped. Agent instructions are [`../AGENTS.md`](../AGENTS.md).
 - `internals/`: design records, compiler notes and contributor process, listed below.
 
 - [`internals/collections-design.md`](internals/collections-design.md) — the design record behind `T[]`, `Map` and `Set`.
