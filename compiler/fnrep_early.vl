@@ -144,8 +144,8 @@ let feSlotClass: {[i32]: i32} = Map()
 let feNoSet: i32[] = []
 // Each set-less parameter place, by key, for its reach.
 let feSetlessPk: {[string]: boolean} = Map()
-// Each declared function or lambda moved into a set-less place, checked against its root's union.
-let feNoSetIn: { p: i32, m: i32 }[] = []
+// A direct member moved into a place, resolved once the walk has joined its storage.
+let feMemberIn: { p: i32, m: i32 }[] = []
 // Each place a slot producer wrote as a call's argument would (`fnrepEarlyMoveSlot`).
 let feWrittenP: {[i32]: boolean} = Map()
 let feSlotWritten: {[i32]: boolean} = Map()
@@ -200,7 +200,7 @@ export function fnrepEarlyReset() {
   feWrittenP = Map()
   feNoSet = []
   feSetlessPk = Map()
-  feNoSetIn = []
+  feMemberIn = []
   feSlotWritten = Map()
   feSlotRep = Map()
   feTodayTy = Map()
@@ -246,15 +246,18 @@ function earlyClassFor(p: i32, ty: i32): i32 {
     cs.push(c)
     feRootCls[r] = cs
   }
-  const own = elabFnSetOf(t)
-  const ms = feClsMembers[c]
-  for m in own {
-    if !i32ListHas(ms, m) {
-      ms.push(m)
-      if declCaptures(m) { feClsCaps[c] = true }
-    }
-  }
+  for m in elabFnSetOf(t) { earlyMember(c, m) }
   return c
+}
+
+// A member supplied by the place's type or by any move into that place.
+function earlyMember(c: i32, m: i32) {
+  const ms = feClsMembers[c]
+  if !i32ListHas(ms, m) {
+    ms.push(m)
+    if declCaptures(m) { feClsCaps[c] = true }
+  }
+  return 0
 }
 
 // Why parameter `i` of instance `k` is decided closure: its class's external reason, or capture.
@@ -500,8 +503,11 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
       }
     }
   }
+  const classAt: {[i32]: i32} = Map()
   for pk, pt in pty {
-    const c = earlyClassFor(earlyP(pk), pt)
+    const p = earlyP(pk)
+    const c = earlyClassFor(p, pt)
+    classAt[p] = c
     feClassOfPk[pk] = c
     if !(twinWritten[twinOf[pk] ?? pk] ?? false) {
       feUnreached.push(pkK[pk] ?? -1)
@@ -509,10 +515,14 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
     }
   }
   for rk, rt in feResultTy {
-    feResultClass[rk] = earlyClassFor(earlyP("R" + i32ToStr(rk)), rt)
+    const p = earlyP("R" + i32ToStr(rk))
+    const c = earlyClassFor(p, rt)
+    classAt[p] = c
+    feResultClass[rk] = c
   }
   for sp, st in feSlotTy {
     const c = earlyClassFor(sp, st)
+    classAt[sp] = c
     feSlotClass[sp] = c
     // A slot no move writes may be written where the decision cannot see (a host, a copy).
     if !(feSlotWritten[sp] ?? false) {
@@ -520,16 +530,13 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
       clsExtWhy(c, "slot-unwritten")
     }
   }
-  // A declared function or lambda moved into a set-less place is a member of its union's one
-  // class, whatever that class's signature: a union is one storage, so its members are one id
-  // numbering. Where the union has no class or several, its classes are external.
-  for e in feNoSetIn {
-    const c = earlyUnionClass(e.p)
-    if c >= 0 && !i32ListHas(clsMembers(c), e.m) {
-      clsMembers(c).push(e.m)
-      if declCaptures(e.m) { feClsCaps[c] = true }
-    }
-    if c < 0 {
+  // A type's set can name the initializer but omit a later write. A direct member
+  // reaches the union's one class even then. At several signatures an untyped
+  // write has no class to name and makes the union external.
+  for e in feMemberIn {
+    const c = classAt[e.p] ?? earlyUnionClass(e.p)
+    if c >= 0 { earlyMember(c, e.m) }
+    if c < 0 && i32ListHas(feNoSet, e.p) {
       feWhy.push("fnrep early external setless-member")
       earlyExtAt(e.p, "setless-member")
     }
@@ -1364,12 +1371,12 @@ function earlyResultsEscape(x: i32, k: i32) {
 function earlyMove(pk: i32, v0: i32, params: i32[], k: i32) {
   const v = parenPeelIx(v0)
   const vn = if v >= 0 && v < P.nodes.length { nodeAt(v) } else { null }
-  // A declared function or lambda, by node or by name, moved into a place naming no set is checked
+  // A declared function or lambda, by node or by name, moved into a place is checked
   // against its class's members once the classes are made.
   const vd = if vn is Ident { identDeclOf(v) } else { -1 }
   const named = vd >= 0 && vd < P.nodes.length && nodeAt(vd) is FuncDecl
-  if (vn is FuncDecl || named) && i32ListHas(feNoSet, pk) {
-    feNoSetIn.push({ p: pk, m: if named { vd } else { v } })
+  if vn is FuncDecl || named {
+    feMemberIn.push({ p: pk, m: if named { vd } else { v } })
   }
   if vn is FuncDecl { return 0 }
   if earlyIsJoin(v) {
