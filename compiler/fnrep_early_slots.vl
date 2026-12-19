@@ -230,7 +230,7 @@ function esFnSlot(t: i32, step: string): i32 {
 }
 
 // The slot place moved value `v` reads in frame `k`, or -1: an element or field read, a method
-// returning one of its receiver's cells, or a list loop's variable.
+// returning one of its receiver's cells, or the loop binding for a list element or map value.
 function esRead(v0: i32, k: i32): i32 {
   const v = parenPeelIx(v0)
   const n = if v >= 0 && v < P.nodes.length { nodeAt(v) } else { null }
@@ -250,16 +250,40 @@ function esRead(v0: i32, k: i32): i32 {
   if n is Ident {
     const d = identDeclOf(v)
     const lv = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
-    const lo = if lv is LoopVar && lv.lvSlot == 0 { lv.lvLoop } else { -1 }
+    const lo = if lv is LoopVar { lv.lvLoop } else { -1 }
     const lp = if lo >= 0 && lo < P.nodes.length { nodeAt(lo) } else { null }
-    if lp is ForIn {
+    if lp is ForIn && lv is LoopVar {
       const it = esTyAt(lp.fiIter, k)
-      if esCellStep(it) == "e" { return esFnSlot(it, "e") }
+      // As in forInPinTy, the list index and the map key read no value cell.
+      const step = esCellStep(it)
+      if step == "e" && lv.lvSlot == 0 || step == "m" && lv.lvSlot == 1 {
+        return esFnSlot(it, step)
+      }
     }
   }
   return esNoRead(
     "any other node reads no container slot; the walk's other-move rule decides it",
   )
+}
+
+// A list literal stores each nested container by reference. Its element view and the
+// original container may have different member sets, but a write through either reaches
+// the same cell. Unite just the corresponding cell along that observed alias.
+function esAliasCells(dst: i32, src: i32, seen: i32[]) {
+  if dst == src { return 0 }
+  const step = esCellStep(dst)
+  if step == "" || step != esCellStep(src) { return 0 }
+  for t in seen {
+    if t == dst { return 0 }
+  }
+  const dt = esSlotTy(dst, step)
+  const st = esSlotTy(src, step)
+  if esIsFnTy(dt) && esIsFnTy(st) {
+    fnrepEarlyUnite(esFnSlot(dst, step), esFnSlot(src, step))
+    return 0
+  }
+  seen.push(dst)
+  return esAliasCells(dt, st, seen)
 }
 
 // At node `x` of frame `k`, moves each value `x` writes into a container slot into that slot: a
@@ -268,11 +292,16 @@ function esRead(v0: i32, k: i32): i32 {
 function esWrite(x: i32, k: i32): i32 {
   const n = if x >= 0 && x < P.nodes.length { nodeAt(x) } else { null }
   if n is ArrayLit {
-    const p = esFnSlot(esTyAt(x, k), "e")
-    if p < 0 { return 0 }
+    const t = esTyAt(x, k)
+    const p = esFnSlot(t, "e")
+    const dt = esSlotTy(t, "e")
+    if p < 0 && esCellStep(dt) == "" { return 0 }
     for e in n.arrElems {
       const en = if e >= 0 && e < P.nodes.length { nodeAt(e) } else { null }
-      if en is Spread {
+      if p < 0 {
+        const st = if en is Spread { esSlotTy(esTyAt(en.spdArg, k), "e") } else { esTyAt(e, k) }
+        esAliasCells(dt, st, [])
+      } else if en is Spread {
         const q = esFnSlot(esTyAt(en.spdArg, k), "e")
         if q >= 0 {
           fnrepEarlyUnite(p, q)
