@@ -283,6 +283,36 @@ it("fnrep: a method body adds a member to the receiver's typed slot", () => {
   }
 })
 
+it("fnrep: a written result reaches the captured container member", () => {
+  const dir = scratchDir("fnrep-return-captured")
+  const map = "  const m = Map(); m[\"x\"] = id\n"
+  const sig = "{[string]: (a: T) => T}"
+  const read = "[\"x\"]!(2.5)"
+  // Shadow mode forces the early walk even if the program has no function
+  // parameter or result place. The delivery must also work without that walk.
+  for test, i in [
+    [map, sig + "[]", "[m]", "[0]" + read],
+    [map, sig + "[][]", "[[m]]", "[0][0]" + read],
+    [map, sig, "m", read],
+    ["  const m = [id]\n", "((a: T) => T)[]", "m", "[0](2.5)"],
+  ] {
+    const src = "function outer<U>(unused: U) {\n"
+      + "  function id(a) { return a }\n"
+      + test[0]
+      + "  function give<T>(x: T): \{test[1]} { return \{test[2]} }\n"
+      + "  print(give(2.5)\{test[3]})\n"
+      + "}\nouter(\"outer\")\n"
+    const path = writeIn(dir, "captured-\{i}.vl", src)
+    const r = vlEnv(
+      ["run", path, "--compiler", env("VL_COMPILER_WASM")],
+      [{ name: "VL_NO_CACHE", value: "compile" }],
+    )
+    if r.code != 0 || decodeUtf8Lossy(r.stdout) != "2.5\n" {
+      fail(src + decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr))
+    }
+  }
+})
+
 it("fnrep: a returned list shares nested cells with its written result", () => {
   const dir = scratchDir("fnrep-return-alias")
   const src = "function id1(a) { return a }\n"
@@ -325,6 +355,82 @@ it(
         || !r.err.includes("1\tfnrep early slot rep direct") {
         fail(src + r.out + r.err)
       }
+    }
+  },
+)
+
+it("fnrep: a captured write yields its binding's function value", () => {
+  const path = "tests/cases/closures/captured-written-let-write-value-called-at-two-types.vl"
+  const r = shadowRun(path)
+  if r.code != 0
+    || r.out != "I\n1\nO\n2\nO\nx\nO\ns\nI\ntrue\nO\n4\n"
+    || !r.err.includes("2\tfnrep early result rep tag")
+    || r.err.includes("fnrep early external other-move binary")
+    || r.err.includes("fnrep early external result-escape") {
+    fail(r.out + r.err)
+  }
+})
+
+it("fnrep: a setter call ending a value arm still yields its result", () => {
+  const dir = scratchDir("fnrep-write-tail")
+  const src = writeIn(
+    dir,
+    "entry.vl",
+    "function inc<U>(x: U) { print(\"I\"); return x }\n"
+      + "function dec<V>(x: V) { print(\"D\"); return x }\n"
+      + "function use(which: boolean) {\n"
+      + "  let current = inc\n"
+      + "  const set = () => { return current = dec }\n"
+      + "  print((if which { set() } else { current })(5))\n"
+      + "  print(current(5))\n}\nuse(false)\nuse(true)\n",
+  )
+  const r = shadowRun(src)
+  if r.code != 0
+    || r.out != "I\n5\nI\n5\nD\n5\nD\n5\n"
+    || !r.err.includes("fnrep early external result-escape") {
+    fail(r.out + r.err)
+  }
+})
+
+it(
+  "fnrep: track the consumer of a captured assignment independently of its write",
+  () => {
+    const dir = scratchDir("fnrep-assignment-consumer")
+    const defs = "function inc<T>(x: T) { print(\"I\"); return x }\n"
+      + "function dec<U>(x: U) { print(\"D\"); return x }\n"
+      + "function run(which: boolean) {\n"
+      + "  let current = inc\n"
+      + "  const reset = () => { return current = inc }\n"
+      + "  const invoke = () => { "
+    const rest = " }\n  reset()\n  invoke()\n  print(current(\"s\"))\n}\n"
+    const direct = shadowRun(
+      writeIn(
+        dir,
+        "direct.vl",
+        defs + "print((current = dec)(5))" + rest + "run(true)\n",
+      ),
+    )
+    if direct.code != 0
+      || direct.out != "D\n5\nD\ns\n"
+      || !direct.err.includes("1\tfnrep early assignment callee")
+      || direct.err.includes("assignment-escape") {
+      fail(direct.out + direct.err)
+    }
+    const arm = shadowRun(
+      writeIn(
+        dir,
+        "arm.vl",
+        defs
+          + "print((if which { current = dec } else { inc })(5))"
+          + rest
+          + "run(false)\nrun(true)\n",
+      ),
+    )
+    if arm.code != 0
+      || arm.out != "I\n5\nI\ns\nD\n5\nD\ns\n"
+      || !arm.err.includes("1\tfnrep early external assignment-escape")
+      || !arm.err.includes("1\tfnrep early result rep closure") {
+      fail(arm.out + arm.err)
     }
   },
 )
