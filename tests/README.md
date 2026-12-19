@@ -42,6 +42,7 @@ pull requests in `ci-cost`.
 | --- | --- |
 | `tests/cases/<area>/*.vl` | The corpus. A file's own `// @` directives classify it; a file with none is a module part, not a case |
 | `tests/fixtures/` | Inputs for one suite (`opt-*` for the release shape, `vl-test*` for `vl test`, and so on) |
+| `tests/ir-analyses/` | Fixtures for `tests/vl/ir_analyses.test.vl` (callgraph, dce, defuse, effect) |
 | `tests/support/` | Shared helpers; not tests |
 
 ### tests/cases directives

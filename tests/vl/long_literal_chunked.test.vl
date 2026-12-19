@@ -1,0 +1,187 @@
+// Long array literals past the `array.new_fixed` operand cap (10,000 elements) with a computed
+// element: verifies both packed (i8/i16/u8/u16) chunked builds and scalar (i32/i64/f32/f64)
+// data-segment + computed-element builds across top-level, return, argument, and field positions.
+
+import { fail, it } from "std:test"
+import { join } from "std:str"
+import { build, runLogs, scratchDir, writeIn } from "./support/harness"
+
+function repeatElem(elem: string, count: i32): string {
+  const parts: string[] = []
+  let i = 0
+  while i < count {
+    parts.push(elem)
+    i = i + 1
+  }
+  return join(parts, ", ")
+}
+
+function assertLogs(name: string, src: string, want: string[]) {
+  const dir = scratchDir("long-literal-" + name)
+  const file = writeIn(dir, name + ".vl", src)
+  const wasm = build(file, dir + "/" + name + ".wasm", [])
+  const got = runLogs(wasm)
+  if got.length != want.length {
+    fail(name + ": want " + join(want, ", ") + ", got " + join(got, ", "))
+  }
+  let i = 0
+  while i < want.length {
+    if got[i] != want[i] {
+      fail(name + ": line \{i} want '" + want[i] + "', got '" + got[i] + "'")
+    }
+    i = i + 1
+  }
+}
+
+it(
+  "packed long literal with computed element builds chunked across positions",
+  () => {
+    const ones = repeatElem("1", 10000)
+    const twos = repeatElem("2", 10000)
+    const threes = repeatElem("3", 10000)
+    const src = join(
+      [
+        "type R = { v: u16[] }",
+        "let m = 3",
+        "m = m + 1",
+        "const a: i8[] = [m - 6, " + ones + "]",
+        "print(a.length)",
+        "print(a[0])",
+        "function g(k: i32): i16[] {",
+        "  return [k, " + twos + "]",
+        "}",
+        "const b = g(-3)",
+        "print(b.length)",
+        "print(b[0])",
+        "print(b[3])",
+        "function len(xs: u8[]) { return xs.length }",
+        "print(len([m + 3, " + ones + "]))",
+        "const r: R = { v: [m + 3, " + threes + "] }",
+        "print(r.v[0])",
+        "print(r.v.length)",
+        "print(r.v[2])",
+      ],
+      "\n",
+    )
+      + "\n"
+    assertLogs(
+      "chunked-arm-positions",
+      src,
+      ["10001", "-2", "10001", "-3", "2", "10001", "7", "10001", "3"],
+    )
+  },
+)
+
+it(
+  "packed u8/u16 long literal with computed element and trailing constant",
+  () => {
+    const ones = repeatElem("1", 10000)
+    const src = join(
+      [
+        "type B = { v: u8[] }",
+        "let m = 3",
+        "m = m + 1",
+        "const u: u8[] = [m, " + ones + ", 1]",
+        "print(u.length)",
+        "print(u[0])",
+        "print(u[10001])",
+        "function f(k: i32): u8[] {",
+        "  const w: u8[] = [k, " + ones + ", 7]",
+        "  return w",
+        "}",
+        "const a = f(9)",
+        "print(a.length)",
+        "print(a[0])",
+        "print(a[10001])",
+        "m = m + 1",
+        "const b: B = { v: [m, " + ones + ", 8] }",
+        "print(b.v.length)",
+        "print(b.v[0])",
+        "print(b.v[10001])",
+        "let h = 300",
+        "h = h + 1",
+        "const s: u16[] = [h, " + ones + ", 9]",
+        "print(s.length)",
+        "print(s[0])",
+        "print(s[10001])",
+      ],
+      "\n",
+    )
+      + "\n"
+    assertLogs(
+      "computed-element-chunked",
+      src,
+      [
+        "10002",
+        "4",
+        "1",
+        "10002",
+        "9",
+        "7",
+        "10002",
+        "5",
+        "8",
+        "10002",
+        "301",
+        "9",
+      ],
+    )
+  },
+)
+
+it(
+  "scalar long literal with computed element builds from segment across positions",
+  () => {
+    const ones = repeatElem("1", 10000)
+    const twosF = repeatElem("2.0", 10000)
+    const threesF = repeatElem("3.0", 10000)
+    const src = join(
+      [
+        "type R = { v: f32[] }",
+        "let m = 3",
+        "m = m + 1",
+        "const a = [m, " + ones + "]",
+        "print(a.length)",
+        "print(a[0])",
+        "function g(k: f64): f64[] {",
+        "  return [k, " + twosF + "]",
+        "}",
+        "const b = g(5.5)",
+        "print(b.length)",
+        "print(b[0])",
+        "print(b[3])",
+        "function len(xs: i64[]) { return xs.length }",
+        "print(len([(m as i64) + 3, " + ones + "]))",
+        "const r: R = { v: [(m as f32) - 1.0, " + threesF + "] }",
+        "print(r.v[0])",
+        "print(r.v.length)",
+        "print(r.v[2])",
+      ],
+      "\n",
+    )
+      + "\n"
+    assertLogs(
+      "data-computed-arm-positions",
+      src,
+      ["10001", "4", "10001", "5.5", "2", "10001", "3", "10001", "3"],
+    )
+  },
+)
+
+it(
+  "scalar long literal with computed element keeps chunked build alongside constants",
+  () => {
+    const twos = repeatElem("2", 10000)
+    const src = join(
+      [
+        "let m = 4",
+        "m = m + 1",
+        "const mixed = [m, " + twos + "]",
+        "print(mixed[0] + mixed[10000])",
+      ],
+      "\n",
+    )
+      + "\n"
+    assertLogs("widths-mixed", src, ["7"])
+  },
+)
