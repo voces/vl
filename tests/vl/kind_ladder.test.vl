@@ -226,28 +226,44 @@ function str(j: Json, key: string): string {
   return ""
 }
 
-// The rule grades `compiler/` alone (docs/internals/lint-rule-scope.md), so the fixture is
-// checked as `compiler/<file>` relative to its temp root. `msgCode` picks whose messages return.
-function lint(dir: string, file: string, msgCode: string): Hits {
-  const path = "compiler/" + file
-  const r = vlFrom(
-    dir,
+let selfLintWasm = ""
+function ensureSelfLint(): string {
+  if selfLintWasm != "" { return selfLintWasm }
+  const out = scratchDir("kl-self-lint") + "/self-lint.wasm"
+  const br = vlFrom(
+    root(),
     [
-      "check",
-      path,
-      "--severity",
-      "info",
-      "--json",
+      "build",
+      "scripts/self-lint.vl",
+      "-o",
+      out,
       "--compiler",
       env("VL_COMPILER_WASM"),
     ],
   )
+  if br.code != 0 {
+    fail(
+      "vl build scripts/self-lint.vl exited \{br.code}: "
+        + decodeUtf8Lossy(br.stderr),
+    )
+  }
+  selfLintWasm = out
+  return out
+}
+
+// The rule grades `compiler/` alone (docs/internals/lint-rule-scope.md), so the fixture is
+// checked as `compiler/<file>` relative to its temp root. `msgCode` picks whose messages return.
+function lint(dir: string, file: string, msgCode: string): Hits {
+  const path = "compiler/" + file
+  const r = vlFrom(dir, ["run", ensureSelfLint(), "--", path])
   if r.code > 1 {
-    fail("vl check " + path + " exited \{r.code}: " + decodeUtf8Lossy(r.stderr))
+    fail(
+      "self-lint " + path + " exited \{r.code}: " + decodeUtf8Lossy(r.stderr),
+    )
   }
   const all = parseJson(decodeUtf8Lossy(r.stdout))
   if !(all is Json[]) {
-    fail("vl check --json printed no array: " + decodeUtf8Lossy(r.stdout))
+    fail("self-lint --json printed no array: " + decodeUtf8Lossy(r.stdout))
   }
   const inc: i32[] = []
   const spl: i32[] = []
@@ -334,6 +350,15 @@ it(
   () => {
     const dir = scratchDir("kind-sets")
     makeDir(dir + "/compiler")
+    makeDir(dir + "/scripts")
+    const rulesB = readFile(root() + "/scripts/self-lint-rules.vl")
+    if rulesB is IoError {
+      fail("could not read scripts/self-lint-rules.vl: " + rulesB.msg)
+    }
+    const rulesW = writeFile(dir + "/scripts/self-lint-rules.vl", rulesB)
+    if rulesW is IoError {
+      fail("could not copy scripts/self-lint-rules.vl: " + rulesW.msg)
+    }
     const names = listDir(root() + "/compiler")
     if names is IoError { fail("could not list compiler/: " + names.msg) }
     for n in names {

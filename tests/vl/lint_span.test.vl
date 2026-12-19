@@ -36,29 +36,46 @@ function num(d: { [string]: Json }, k: string): i32 {
   fail("diagnostic field " + k + " is not a number")
 }
 
-// `vl check <name> --severity info --json` from `dir`; the findings in `name`.
-function check(dir: string, name: string): Diag[] {
-  const r = runIn(
-    dir,
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+let selfLintWasm = ""
+function ensureSelfLint(): string {
+  if selfLintWasm != "" { return selfLintWasm }
+  const out = scratchDir("lint-span-self-lint") + "/self-lint.wasm"
+  const br = runIn(
+    root(),
     [
       env("VL_BIN"),
-      "check",
-      name,
-      "--severity",
-      "info",
-      "--json",
+      "build",
+      "scripts/self-lint.vl",
+      "-o",
+      out,
       "--compiler",
       env("VL_COMPILER_WASM"),
     ],
   )
+  if br.code != 0 {
+    fail(
+      "vl build scripts/self-lint.vl exited \{br.code}: "
+        + decodeUtf8Lossy(br.stderr),
+    )
+  }
+  selfLintWasm = out
+  return out
+}
+
+function collectFrom(dir: string, name: string, argv: string[], out: Diag[]) {
+  const r = runIn(dir, argv)
   if r.code > 1 {
-    fail("vl check " + name + " exited \{r.code}: " + decodeUtf8Lossy(r.stderr))
+    fail("lint " + name + " exited \{r.code}: " + decodeUtf8Lossy(r.stderr))
   }
   const j = parseJson(decodeUtf8Lossy(r.stdout))
   if !(j is Json[]) {
-    fail("vl check --json: want an array, got " + decodeUtf8Lossy(r.stdout))
+    fail("lint --json: want an array, got " + decodeUtf8Lossy(r.stdout))
   }
-  const out: Diag[] = []
   for x in j {
     if x is { [string]: Json } {
       const file = str(x, "file")
@@ -75,6 +92,35 @@ function check(dir: string, name: string): Diag[] {
         )
       }
     }
+  }
+}
+
+// `vl check <name> --severity info --json` (plus `scripts/self-lint.vl` for `compiler/`
+// repo-internal rule fixtures) from `dir`; the findings in `name`.
+function check(dir: string, name: string): Diag[] {
+  const out: Diag[] = []
+  collectFrom(
+    dir,
+    name,
+    [
+      env("VL_BIN"),
+      "check",
+      name,
+      "--severity",
+      "info",
+      "--json",
+      "--compiler",
+      env("VL_COMPILER_WASM"),
+    ],
+    out,
+  )
+  if startsWith(name, "compiler/") {
+    collectFrom(
+      dir,
+      name,
+      [env("VL_BIN"), "run", ensureSelfLint(), "--", name],
+      out,
+    )
   }
   return out
 }

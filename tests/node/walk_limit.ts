@@ -9,9 +9,13 @@
 //
 // Needs only the seed: it lints through `wasmChecker.lint` with the path staged.
 
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
-import { COMPILER, exists } from "./support/tree.ts";
+import { COMPILER, exists, ROOT } from "./support/tree.ts";
+import { VL } from "./support/vl.ts";
 
 const CODE = "walk-limit";
 
@@ -60,16 +64,60 @@ function e(r: i32): i32 {
 print(a(0, 1) + b([], 0) + c(3) + d(1) + e(2))
 `;
 
-/** 1-based lines carrying the code, for `src` linted at `path`. */
-const linesAt = (path: string, src = SRC): number[] => {
-  const checker = loadWasmChecker(COMPILER, () => {})!;
-  return checker.lint(src, path)
-    .filter((d) => d.code === CODE)
-    .map((d) => d.range.start.line + 1)
-    .sort((a, b) => a - b);
+type Finding = {
+  code: string;
+  severity: string;
+  line: number;
+  col: number;
+  endCol: number;
+  message: string;
 };
 
-const SEED = exists(COMPILER);
+let selfLintWasm: string | undefined;
+const ensureSelfLint = (): string => {
+  if (selfLintWasm !== undefined) return selfLintWasm;
+  const dir = mkdtempSync(join(tmpdir(), "vl_walk_limit_bin_"));
+  const out = join(dir, "self-lint.wasm");
+  execFileSync(VL, ["build", "scripts/self-lint.vl", "-o", out, "--compiler", COMPILER], {
+    cwd: ROOT,
+    env: { ...process.env, VL_STD: `${ROOT}/std` },
+  });
+  selfLintWasm = out;
+  return out;
+};
+
+const findingsAt = (path: string, src = SRC): Finding[] => {
+  const dir = mkdtempSync(join(tmpdir(), "vl_walk_limit_"));
+  try {
+    const rel = path || "root.vl";
+    const full = join(dir, rel);
+    mkdirSync(dirname(full), { recursive: true });
+    writeFileSync(full, src);
+    let out = "";
+    try {
+      out = execFileSync(VL, ["run", ensureSelfLint(), "--", rel], {
+        cwd: dir,
+        encoding: "utf8",
+      });
+    } catch (e: unknown) {
+      const err = e as { status?: number; stdout?: string };
+      if (err.status === 1 && typeof err.stdout === "string") out = err.stdout;
+      else throw e;
+    }
+    return JSON.parse(out) as Finding[];
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+};
+
+/** 1-based lines carrying the code, for `src` linted at `path`. */
+const linesAt = (path: string, src = SRC): number[] =>
+  findingsAt(path, src)
+    .filter((d) => d.code === CODE)
+    .map((d) => d.line)
+    .sort((a, b) => a - b);
+
+const SEED = exists(COMPILER) && exists(VL);
 
 test("walk-limit: fires on literal, constant, countdown, camel-case and walk-length limits, not on a mode flag, an arithmetic bound, a sentinel exit, a computed local depth or a non-counter", { skip: !SEED }, () => {
     const got = linesAt("compiler/x.vl");
@@ -84,9 +132,8 @@ test("walk-limit: fires on literal, constant, countdown, camel-case and walk-len
 });
 
 test("walk-limit: the span covers the comparison and the message quotes it", { skip: !SEED }, () => {
-    const checker = loadWasmChecker(COMPILER, () => {})!;
-    const d = checker.lint(SRC, "compiler/x.vl").find((x) =>
-      x.code === CODE && x.range.start.line === 3
+    const d = findingsAt("compiler/x.vl").find((x) =>
+      x.code === CODE && x.line === 4
     );
     if (d === undefined) throw new Error("want a finding on line 4");
     if (d.severity !== "warning") {
@@ -95,7 +142,7 @@ test("walk-limit: the span covers the comparison and the message quotes it", { s
     if (!d.message.startsWith("`depth > 8` stops a walk")) {
       throw new Error(`message: got ${d.message}`);
     }
-    const span = [d.range.start.character, d.range.end.character];
+    const span = [d.col - 1, d.endCol - 1];
     if (JSON.stringify(span) !== JSON.stringify([5, 14])) {
       throw new Error(
         `span: want columns [5,14] (\`depth > 8\`), got ${

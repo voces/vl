@@ -148,48 +148,131 @@ function wantConsumer(where: string, codes: string[]) {
   }
 }
 
-// The in-tree placement carries every INTERNAL code, so the consumer cases cannot pass by a
-// fixture that trips nothing.
-function wantInTree(where: string, codes: string[]) {
-  const missing: string[] = []
-  for c in INTERNAL {
-    if !has(codes, c) { missing.push(c) }
-  }
-  if missing.length != 0 || !has(codes, LANGUAGE) {
-    fail(
-      where
-        + ": want every INTERNAL code and "
-        + LANGUAGE
-        + "; missing "
-        + join(missing, ", ")
-        + ", got "
-        + join(codes, ", "),
-    )
-  }
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
 }
 
+function buildSelfLint(): string {
+  const out = scratchDir("self-lint-bin") + "/self-lint.wasm"
+  const r = runIn(
+    root(),
+    [
+      env("VL_BIN"),
+      "build",
+      "scripts/self-lint.vl",
+      "-o",
+      out,
+      "--compiler",
+      env("VL_COMPILER_WASM"),
+    ],
+  )
+  if r.code != 0 {
+    fail(
+      "vl build scripts/self-lint.vl exited \{r.code}: "
+        + decodeUtf8Lossy(r.stderr),
+    )
+  }
+  return out
+}
+
+function selfLintCodes(wasm: string, cwd: string, target: string): string[] {
+  const r = runIn(cwd, [env("VL_BIN"), "run", wasm, "--", target])
+  if r.code > 1 {
+    fail(
+      "self-lint " + target + " exited \{r.code}: " + decodeUtf8Lossy(r.stderr),
+    )
+  }
+  const j = parseJson(decodeUtf8Lossy(r.stdout))
+  if !(j is Json[]) { fail("self-lint " + target + ": want a JSON array") }
+  const out: string[] = []
+  for d in j {
+    if d is { [string]: Json } {
+      const c = d.get("code")
+      if c is string { out.push(c) } else { out.push("") }
+    }
+  }
+  return out
+}
+
+const STD_FIXTURE = join(
+  [
+    "// D1042 says this arm was wrong.",
+    "export function a(n: i32): u8[] {",
+    "  const out: u8[] = __array_new_default__(n)",
+    "  return out",
+    "}",
+    "let unusedLet = 1",
+    "print(unusedLet)",
+    "",
+  ],
+  "\n",
+)
+
 it(
-  "lint rule scope (CLI): a consumer path and a foreign src/compiler/ get no INTERNAL code; compiler/ does",
+  "lint rule scope (CLI): user-facing vl check never fires INTERNAL rules even on compiler/ or std/; scripts/self-lint.vl enforces them",
   () => {
     const dir = scratchDir("lint-rule-scope")
-    for d in [dir + "/compiler", dir + "/src/compiler"] {
+    for d in [dir + "/compiler", dir + "/src/compiler", dir + "/std"] {
       if ensureDir(d) is IoError { fail("could not make " + d) }
     }
     writeIn(dir, "compiler/x.vl", FIXTURE)
     writeIn(dir, "src/compiler/x.vl", FIXTURE)
+    writeIn(dir, "std/dirty.vl", STD_FIXTURE)
     writeIn(dir, "main.vl", FIXTURE)
-    // A file outside any checkout, by absolute path: `lintScopeKeyOf` answers "".
+    // User-facing `vl check` never fires VL-internal rules — even on external `compiler/` or `std/`.
     wantConsumer("absolute main.vl", cliCodes("/", dir + "/main.vl"))
     wantConsumer(
       "absolute src/compiler/x.vl",
       cliCodes("/", dir + "/src/compiler/x.vl"),
     )
-    // Relative to its own root, the shape a consumer runs from their project.
     wantConsumer("relative main.vl", cliCodes(dir, "main.vl"))
     wantConsumer(
       "relative src/compiler/x.vl",
       cliCodes(dir, "src/compiler/x.vl"),
     )
-    wantInTree("relative compiler/x.vl", cliCodes(dir, "compiler/x.vl"))
+    wantConsumer("relative compiler/x.vl", cliCodes(dir, "compiler/x.vl"))
+    const stdCli = cliCodes(dir, "std/dirty.vl")
+    if has(stdCli, "std-comment-audience")
+      || has(stdCli, "std-intrinsic-wrapper") {
+      fail(
+        "relative std/dirty.vl leaked std-internal rule under vl check: "
+          + join(stdCli, ", "),
+      )
+    }
+    if !has(stdCli, LANGUAGE) {
+      fail("relative std/dirty.vl must still fire " + LANGUAGE)
+    }
+    // Repo-internal `scripts/self-lint.vl` enforces all INTERNAL rules on `compiler/` and `std/`.
+    const wasm = buildSelfLint()
+    const selfCompiler = selfLintCodes(wasm, dir, "compiler/x.vl")
+    const missing: string[] = []
+    for c in INTERNAL {
+      if !has(selfCompiler, c) { missing.push(c) }
+    }
+    if missing.length != 0 {
+      fail(
+        "self-lint compiler/x.vl: missing INTERNAL codes "
+          + join(missing, ", ")
+          + ", got "
+          + join(selfCompiler, ", "),
+      )
+    }
+    const selfStd = selfLintCodes(wasm, dir, "std/dirty.vl")
+    if !has(selfStd, "std-comment-audience")
+      || !has(selfStd, "std-intrinsic-wrapper") {
+      fail(
+        "self-lint std/dirty.vl: expected std-comment-audience and std-intrinsic-wrapper, got "
+          + join(selfStd, ", "),
+      )
+    }
+    if selfLintCodes(wasm, dir, "main.vl").length != 0 {
+      fail("self-lint main.vl: expected 0 findings outside compiler/ and std/")
+    }
+    if selfLintCodes(wasm, dir, "src/compiler/x.vl").length != 0 {
+      fail(
+        "self-lint src/compiler/x.vl: expected 0 findings outside top-level compiler/",
+      )
+    }
   },
 )
