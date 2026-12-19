@@ -80,7 +80,7 @@ moves to or from, decided by the early decision like any other place.
   bindings and parameter handoffs that move a nested container to a wider set.
   A narrow map in a record initializer can still have a separate key when a
   later write widens the field. A join of two records containing maps can
-  also lack a shape at emission (D20078).
+  also lack a shape at emission.
 - **Reader.** Nothing reads a slot's rep yet. The reader lands with R4-6 step 2, when the
   container's build reads the class's storage; until then this step changes which places are
   composed, not which storage any container is built at. A module cell holding a container with a
