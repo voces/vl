@@ -6,13 +6,8 @@
 function set, before the set decision; the check's set-call rows, the type of a call's callee and of the containers that
 read reaches (the `judge` phase's pins), and the set-call argument and cross-module write judges
 read it, and the elaboration's set source for a plain binding's read reads the class the decision
-build gives it; the slot and `let` judges, effects and emit do not. `psBuild` builds in two modes,
-two producers of a place's class: the judge's keeps open instances opaque, the
-decision build (`placeSigDecisionReach`, under `psOpenFlow`) routes every in-module caller into
-them, so one place can hold a set in one and an unknown supplier in the other; the slot hold
-(`fnTagSlotReaches`) and the plain binding's set (`psBindSetNote`) read the decision build, the
-judges the other. Removed when one build serves both: the judge's routes open instances too, or
-the judges read the decision build's classes.
+build gives it. The slot and `let` judges, effects and emit do not. The judges, set-call rows,
+decision and audit use the same `psBuild` rules for open calls.
 
 **Invariant.** Every function-holding place, a place being per instance (per call signature for a
 hole or generic parameter, never per template), has one member set, `setOf`, decided at check once
@@ -38,10 +33,9 @@ producer, because a type-fitting set beside it for effects would be a second pro
   (`PlaceClasses`), so the check and emit instances coexist; place-sig uses only `pcNew`,
   `pcNewPlace` and `pcKeyed`/`pcKeySet`, with its own key tags. The union-find
   (`compiler/place_class.vl:pcJoin`, `pcFind`) is FNREP's, which needs classes, not sets.
-- **Producer:** today two, `compiler/check_place_sig.vl:psBuild()` (the judges' and the audit's
-  build) and `psBuild(true)` through `placeSigDecisionReach` (the decision build), one when the
-  Status gap closes; run before the set decision
-  (`placeSigSetCallRows`), which readers see; the audit (`placeSigAfterCheck`) runs it again as the
+- **Producer.** The judges and `placeSigSetCallRows`, including `placeSigDecisionReach`,
+  run `compiler/check_place_sig.vl:psBuild()` before the set decision.
+  The audit (`placeSigAfterCheck`) runs it again as the
   check's last step, on inputs the rest of the check has since added to. It reads no set-call
   row, its own output. A walker over the checked program adds bindings, parameters, results and holder paths as
   places; every move as an edge (the rule is Orientation, below); declarations and lambdas as
@@ -54,8 +48,8 @@ producer, because a type-fitting set beside it for effects would be a second pro
   by the enclosing instance, and a reader keyed by INST joins a nested declaration's sets over its
   parents. A move between modules is cut: an
   imported or exported binding, an exported function's parameter, and what an imported function is
-  handed and returns are opaque (its body is not walked), and so is what an opaque class holds or an
-  open instance is handed or returns. A value no move gives a place is opaque, never empty. A
+  handed and returns are opaque (its body is not walked), and so is what an opaque class holds.
+  A value no move gives a place is opaque, never empty. A
   method call, `.` or `?.`, takes its callee from the checker's member order on the receiver's
   type as the walking instance's binding closes it (`compiler/check_demands.vl:memberRungAt`),
   whose `self`-function rung takes the candidate that instance picked
@@ -93,12 +87,18 @@ producer, because a type-fitting set beside it for effects would be a second pro
   where its class has another member and today's answer is open, not at all; and a call the callee
   producer reads as a direct call is not audited. Each opaque call is counted by the reason its
   class is opaque, and a reason that is a spelling the walk reads no move for is counted apart.
-- **Decision build:** before the set decision a second `psBuild` (`placeSigDecisionReach`, under
-  `psOpenFlow`) routes every in-module caller into an open instance's parameters and result, and
-  moves every argument of a built-in on a receiver an open instance leaves a type variable into its
-  elements; only a module boundary or an escape leaves a place opaque there. The judge's build keeps
-  open instances opaque, so a binding's class the elaboration states is the decision build's, which
-  can hold a set where the judge's holds an unknown supplier. A plain binding fed by an instance's
+- **Open calls.** An in-module call moves arguments to parameters and the result back to the
+  caller even when no closed instance key exists. At final wiring, `psPendRetry` separates
+  direct open walks by the argument origins in `psOpenOrigins`. Each argument contributes
+  the sorted set of its function and container source sites, including the unknown supplier.
+  This keeps two maps passed to a helper from sharing a result solely because both calls
+  stayed open. The partition is finite, even under recursion, because it contains no caller
+  chain. Different instances of the same allocation site can still share a partition.
+  New members continue along the wired edges. The partition supplies no INST key.
+  An escaped function takes opaque parameters and its result escapes.
+  When a built-in's receiver remains a type variable, `psBuiltinCall` conservatively
+  moves its arguments into the receiver's elements and reads the result from them.
+  A plain binding fed by an instance's
   result holds the union over that instance's callers, so its class can be wider than the set the
   elaboration's key for that call holds; the elaboration states such a class only where its set is
   tagged.
@@ -147,7 +147,7 @@ producer, because a type-fitting set beside it for effects would be a second pro
      type-parameter receiver) makes every method of that name take opaque parameters (`method-unresolved`);
    - a generic function reached as a value is walked at the instance each call through it
      closes it to (step 3); a call whose key stays open runs it at its open instance (per
-     creating instance for a nested one), its parameters opaque;
+     creating instance for a nested one).
 2. Built: the oriented moves, containers as members with their slots, and the closure above; it
    switches no reader. **Acceptance,** on the audit: at every audited call `setOf` is a subset of
    what a symmetric join of the moves holds, the opaque supplier counted as a member, and a call
@@ -161,8 +161,9 @@ producer, because a type-fitting set beside it for effects would be a second pro
    through the value the instance that call's own row closes it to (`ikKeyIn`'s arrow rule), and
    is walked at the open instance only when no call closes it, its open value reaches unknown
    code (its result then escapes), or a direct or value call cannot close it; another module's
-   function is never re-keyed, and stays cut. A nested declaration's open instance is per
-   instance that created it. A lambda is a declaration like any other: one with an open
+   function is never re-keyed, and stays cut. A nested declaration's open walks retain the
+   instance that created it as their lexical parent. Direct calls also distinguish argument
+   origins as described above. A lambda is a declaration like any other: one with an open
    parameter of its own takes an instance per call signature, as the elaboration instances it,
    bound at each call through it (a built-in's callback at the receiver's element type); a nested
    function or lambda with none shares its encloser's instance
@@ -208,8 +209,8 @@ producer, because a type-fitting set beside it for effects would be a second pro
    variable keying at its type (`psDirectArgTys`, the binder `ikKeyIn` takes); a hole parameter with no such binding leaves the call open, so the key spells the set
    the call hands. Every such call is keyed again after each closure and wired again when its key
    changes; one still open waits, and only when a round wires nothing and queues no walk, deferred
-   functions included, is it wired open, through the same wiring as an open walk, its arguments
-   escaping. This converges, and at the fixpoint each direct call's key outside Left spells its
+   functions included, is it wired open, with its arguments flowing to its parameters.
+   This converges, and at the fixpoint each direct call's key outside Left spells its
    arguments' sets: sets
    only grow, so a key only widens and changes finitely often, a call wired open stays so, and
    each round either wires a call or queues a walk. A superseded wiring's edges stay, so the
@@ -249,9 +250,19 @@ producer, because a type-fitting set beside it for effects would be a second pro
    the closure's moves backwards with the path still to read, a read pushing its slot onto the
    path at its receiver, and containers that share a place share their pins, since that place
    has one type. It does so where a write through a place that may hold two or more containers
-   reaches one (the alias a binding's own write scan cannot give to one container), or where the
-   callee's pin widened the pass's set; elsewhere the containers' types already hold the read's
-   set. That choice between `setOf` and the binding's own write scan, and the callee rungs' below,
+   reaches one (the alias a binding's own write scan cannot give to one container), or where
+   the call's known members differ from the pass's set. A callee with no set, such as a loop
+   variable in an open function, can still require a wider set on the container it reads.
+   In that case `psReadsSetSlots` follows copies to the supplying slots. A known supplier
+   must exist, no opaque supplier may intervene and each such slot must carry an inferred
+   set. A written signature keeps its own storage. Widening requires both a member missing
+   from a supplying set and a store on the reverse path from a body with no closed binding.
+   For a built-in method only the value argument of a storing method (`methodStores`) is
+   such a store. A call through a generic function with no set supplies no storage evidence
+   on its own. A recursive read can prepend the same field indefinitely, so `psPinReaching`
+   stops on a place already active on that path. Different acyclic paths may still reach
+   the same place.
+   That choice between `setOf` and the binding's own write scan, and the callee rungs' below,
    go when the write scan's co-producers (`cwSlotWrittenValues`, the `holeSlot*` lifts) are
    deleted. A place whose type its own writes give (a container's slot, an annotated binding,
    or a binding written after its initialiser) holds a copy of a function moved into it, so the
@@ -279,9 +290,8 @@ producer, because a type-fitting set beside it for effects would be a second pro
    an annotated binding's place, or a slot of such a container, `psWrittenTy`), where the checker
    checks the write against that type. Gaps: a list or record held in a literal and written through an
    alias is pinned at its path, but its set, whose members' results split, is left untagged, so
-   the call refuses at emit (the set decision's tag rule, FNREP); a write an open
-   instance makes reaches an opaque receiver, so it is neither judged nor pinned; a map's value
-   set comes from its stores (`elabFnMapLetTy`), which a pin does not reach; a container pin is one per node, unioned over the instances
+   the call refuses at emit (the set decision's tag rule, FNREP). A map's value
+   set comes from its stores (`elabFnMapLetTy`), which a pin does not reach. A container pin is one per node, unioned over the instances
    that read it, until the elaboration's callee rungs (`elabReadFns`) and the container read key
    their pins by instance; a demand a template call recorded at the pass's narrower set (a
    lambda checked at the binding's first signature, `compiler/check_shape_discharge.vl`) refuses
