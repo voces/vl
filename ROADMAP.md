@@ -24,8 +24,8 @@ that owns each one. The detail lives in that doc, and each fact has one home.
 
 ## Where each fact lives
 
-- **Defects:** one row each in [`docs/internals/inventory/`](docs/internals/inventory/) and
-  [`inventory-2/`](docs/internals/inventory-2/). The queue is
+- **Defects:** open rows in [`docs/internals/inventory/`](docs/internals/inventory/) (archived
+  rows in [`archive.md`](docs/internals/inventory/archive.md)). The queue is
   `vl run scripts/inventory/ls.vl -- --status open`.
 - **The architecture:** [`docs/architecture/`](docs/architecture/README.md), one spec page per
   mechanism; owners and next steps are under "Mechanisms: owners and next steps" below.

@@ -786,7 +786,7 @@ resident-set growth, which is the heap's footprint under copying: 4,011,888,640 
 4,034,621,440 on two identical runs, flat as allocation grows. The review's "4.03 GB allocated"
 is that footprint. The null collector, which would make it an allocation count, can no longer
 hold the self-compile (`allocation size too large`). True allocation volume needs a counter in
-the emitted allocation path: [D17919](inventory/D17919.md).
+the emitted allocation path: [D17919](inventory/archive.md).
 
 ## Measured 2026-12-18 — work the compiler does that it need not (master eb5efa674c)
 

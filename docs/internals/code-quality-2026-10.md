@@ -203,7 +203,7 @@ count: of nine direct-spelling probes, five were refused by the checker first.
 **New findings (re-run on 2026-10-11 against the `~/vl` `vl` binary; filed as D4070 and
 D4071):**
 
-- Clause 1, [D4070](inventory/D4070.md). An excess field in an object literal is check-clean
+- Clause 1, [D4070](inventory/archive.md). An excess field in an object literal is check-clean
   invalid wasm when the destination record has a literal-typed field:
 
   ```vl
@@ -219,7 +219,7 @@ D4071):**
   skipped for a record with a literal-typed field; where it is skipped is not located. It is
   not explained by the union-variant guard at `wasmEmit.vl:2348`, since the single-record
   spelling fails the same way.
-- Clause 2, [D4071](inventory/D4071.md). A value-`if` whose `else` ends in a statement: `const x = if c { 1 } else { let y = 2 }`
+- Clause 2, [D4071](inventory/archive.md). A value-`if` whose `else` ends in a statement: `const x = if c { 1 } else { let y = 2 }`
   in a function whose `x` is unused. `vl check` reports two warnings and rc 0; `vl run` refuses
   at emit with `if-expression arm ends in a statement, which yields no value`
   (`wasmEmit.vl:16609`). When `x` IS read, the checker already refuses (`print expects a value,

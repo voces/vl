@@ -23,13 +23,13 @@ them.
 
 | row | today | the per-node store | where it was located | evidence |
 | --- | --- | --- | --- | --- |
-| [D17797](inventory/D17797.md) | emit reject | maker literal `{f: f}` stamped at the set's id record; call `mk(inc0)`'s rep the same | `litRepTyAt`'s closed-stamp branch; the call node's `nodeRepTyIxOf` | traced (probe below) |
+| [D17797](inventory/archive.md) | emit reject | maker literal `{f: f}` stamped at the set's id record; call `mk(inc0)`'s rep the same | `litRepTyAt`'s closed-stamp branch; the call node's `nodeRepTyIxOf` | traced (probe below) |
 | [D17874](inventory/D17874.md) | check reject | maker literal stamped at one record (`recordRepTyAdopt`) | `recGenericOneInstance`, `recGenericLandsApart` | traced by I8-PREP |
 | D17887 | emit reject | hole instance keyed at the container's checker type, not its build | `cbaRow` does not read a `Map()` binding's build | traced by I8-PREP |
-| [D16213](inventory/D16213.md) | emit reject | literal `{ f: half }` stamped once (`repStampHeldRead`), two sets across instances | `mintStoreNote` marks it `-2` | traced in row |
+| [D16213](inventory/archive.md) | emit reject | literal `{ f: half }` stamped once (`repStampHeldRead`), two sets across instances | `mintStoreNote` marks it `-2` | traced in row |
 | [D5472](inventory/D5472.md) | check reject | one type row for the template literal `{ x: 1, ys: [] }` | `objFieldHolesToI32` / `calleeWrittenElem`; the clone keeps the shared row | traced in row |
-| [D16976](inventory/D16976.md) | check reject | the elaboration types a template's allocation from the template node | `instAllocsOf` excludes these | measured in row |
-| [D3286](inventory/D3286.md) | check reject | join rows banked once per `if` node | `applyArmJoins` declines `T`/hole keys | traced in row |
+| [D16976](inventory/archive.md) | check reject | the elaboration types a template's allocation from the template node | `instAllocsOf` excludes these | measured in row |
+| [D3286](inventory/archive.md) | check reject | join rows banked once per `if` node | `applyArmJoins` declines `T`/hole keys | traced in row |
 
 Probe: `generic-maker-at-two-instances-at-two-records.vl` (D17874's).
 
@@ -40,7 +40,7 @@ only if its key carries the delivered type.
 
 | row | today | the key's missing part |
 | --- | --- | --- |
-| [D16923](inventory/D16923.md) | emit reject | the result (twins share a parameter list) |
+| [D16923](inventory/archive.md) | emit reject | the result (twins share a parameter list) |
 | [D14888](inventory/D14888.md) | emit reject | the enclosing generic's instance, for a hole lambda delivered inside it |
 | [D16926](inventory/D16926.md) | emit reject | the callee it calls, re-instanced per twin |
 
@@ -48,7 +48,7 @@ Beside these, a fact the key cannot carry:
 
 | row | today | why the delivered-rep key does not close it |
 | --- | --- | --- |
-| [D17773](inventory/D17773.md) | emit reject | the map's closed slot type exists only inside mono, after the last tag decision; it needs that slot fact earlier, or a post-mono redecide (I8-PREP's probe) |
+| [D17773](inventory/archive.md) | emit reject | the map's closed slot type exists only inside mono, after the last tag decision; it needs that slot fact earlier, or a post-mono redecide (I8-PREP's probe) |
 
 ## Out of the family
 
@@ -56,9 +56,9 @@ Beside these, a fact the key cannot carry:
 | --- | --- |
 | [D14401](inventory/D14401.md) | one module-level map slot holds two instances; that needs a bundle, not a per-instance stamp |
 | [D16881](inventory/D16881.md) | a decision emit makes that `vl check` never asks (a check/emit split) |
-| [D17620](inventory/D17620.md) | the arrow facts stop at a closure call `h()` |
-| [D17885](inventory/D17885.md) | the tag decision refuses an annotation naming `T`; CENSUS owns it |
-| [D17035](inventory/D17035.md), [D17886](inventory/D17886.md) | unlocated; each row names the first measurement |
+| [D17620](inventory/archive.md) | the arrow facts stop at a closure call `h()` |
+| [D17885](inventory/archive.md) | the tag decision refuses an annotation naming `T`; CENSUS owns it |
+| [D17035](inventory/archive.md), [D17886](inventory/archive.md) | unlocated; each row names the first measurement |
 | probe `nested-fn-record-list-through-hole-param.vl` | a check refusal of a joined set's store (D16860) |
 
 **Yield:** 7 rows and 1 probe in the family, and 3 more rows if the key carries the delivered type.

@@ -995,7 +995,7 @@ ruling 2026-11-29). Both rungs shrink every module. On speed, `-O` is 0.96× and
 default build by geometric mean over the 47 benchmarks, but `-O` is more than 10% slower on seven:
 `arith/mixed-width` 2.25×, `recursion/treewalk` 2.02×, `collections/struct-array-scan` 1.40×,
 `strings/substr-search` 1.20×, `arith/bitcount` 1.19×, `arrays/struct-aos` 1.14× and
-`collections/map-i32` 1.12×. That family is [D17936](inventory/D17936.md). Nine are more than 10%
+`collections/map-i32` 1.12×. That family is [D17936](inventory/archive.md). Nine are more than 10%
 faster. The rungs are not sold as speed rungs until that row closes.
 
 `-O3` is a PROFILE, not a level passed through — its load-bearing member,

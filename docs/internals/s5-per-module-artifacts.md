@@ -641,7 +641,7 @@ fact no longer adds locals to a function that never reads them. Nothing forces a
 | `moduleHasNumCast` | program arena scan | lazy `numCastStashSlot` |
 | `moduleHasFcpSpill` | program arena scan | lazy `fcpSpillStashSlot` |
 | `moduleHasIntMinMax` | program arena scan | lazy `intMinMaxStashSlot` |
-| call-ref frame on `fnValUsed` | a slot in every function, plus the `blockHasCallRef` prediction scans | lazy `callRefNestSlot`; also closes [D3232](inventory/D3232.md), a call the scan missed |
+| call-ref frame on `fnValUsed` | a slot in every function, plus the `blockHasCallRef` prediction scans | lazy `callRefNestSlot`; also closes [D3232](inventory/archive.md), a call the scan missed |
 | map value frames on `mvValName.length` | program-wide reservation | lazy `fnMvMapRefLocal`, `fnMvValsBkLocal`, `fnMvValStashLocal`, `fnMvValsOutLocal` |
 | i32- and i64-keyed map frames on `mI32Used`, `mI64Used` | a 5-slot frame per map-using function | lazy `mapI32KeyLocal`, `mapI64KeyLocal` |
 | `.map`/`.filter` closure slot | reserved with the frame | lazy `mfCallbackLocal` |

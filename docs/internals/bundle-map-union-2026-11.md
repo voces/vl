@@ -18,7 +18,7 @@ slot type and the store was refused.
 
 ## What stage 2 adds, and what it does not change
 
-Stage 2 is [D17573](inventory/D17573.md): a value read back and called. It adds the read side only:
+Stage 2 is [D17573](inventory/archive.md): a value read back and called. It adds the read side only:
 * a `ref.test` on the box's payload against each record row;
 * then the member pick at the call's signature, as a single-record slot's read does today
   (`elabCallSigMember`).
@@ -32,7 +32,7 @@ clause-1 risk independently.
 
 ## Not covered here
 
-A plain hole lambda stored beside a bundle ([D17572](inventory/D17572.md)) has no closed type to be
+A plain hole lambda stored beside a bundle ([D17572](inventory/archive.md)) has no closed type to be
 a union member. The checker types it at the bundle's open type, so the design builds it as the
 bundle's record at the record's signatures (the producer rule of
 `bundle-record-value-2026-11.md`). That is a delivery, not storage.
