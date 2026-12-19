@@ -18,7 +18,10 @@ import {
   ObjLit,
   OptMember,
   P,
+  RetStmt,
   Spread,
+  castSiteAt,
+  castTailLeaves,
   i32ToStr,
   nodeAt,
 } from "./ast"
@@ -33,6 +36,7 @@ import {
   tyAt,
   tyElemOf,
   tyKeyOf,
+  tyMayHoldFn,
   tyValOf,
 } from "./check_types"
 import { nodeTyIxOf } from "./check_node_tys"
@@ -40,7 +44,8 @@ import { parenPeelIx } from "./check_places"
 import { elabFnSetOf } from "./check_elab_cap"
 import { substTyDeep } from "./check_relate_core"
 import { tyCanonSet } from "./emit_ty_seal"
-import { nonNullTy } from "./tyquery"
+import { nonNullTy, tyHasTyVar } from "./tyquery"
+import { cwEnclosingFnOf } from "./check_write_scan"
 import { ekDecl, ekNames, ekTys, eplSrcHolder } from "./emit_elab"
 import { fnrepSlotCensusNote, gFnrepShadow } from "./fnrep_state"
 import { identDeclOf } from "./symbols"
@@ -302,11 +307,44 @@ function esStore(rt: i32, step: string, v: i32, k: i32) {
   return esStoredAlias(esSlotTy(rt, step), v, k)
 }
 
+// A returned literal is fresh, but a list or map stored in it by reference
+// also has the result's written element type. Each arm that passes a binding
+// shares its cells with that destination, even if the branch type erased its set.
+function esWrittenReturn(x: i32, v: i32, k: i32) {
+  const d = cwEnclosingFnOf(x)
+  const fn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  if !(fn is FuncDecl) || fn.fnRet < 0 { return 0 }
+  const dst = esSlotTy(esTyAt(fn.fnRet, k), "e")
+  if dst < 0 || esCellStep(dst) == "" || tyHasTyVar(dst) || !tyMayHoldFn(dst) {
+    return 0
+  }
+  const tails: i32[] = []
+  castTailLeaves(v, tails)
+  for tail in tails {
+    const lit = nodeAt(tail)
+    if !(lit is ArrayLit) || castSiteAt(tail) { continue }
+    for e in lit.arrElems {
+      const arms: i32[] = []
+      castTailLeaves(e, arms)
+      for a in arms {
+        if !(nodeAt(a) is Ident) || castSiteAt(a) { continue }
+        const source = identDeclOf(a)
+        if source < 0 { continue }
+        // The frame cannot substitute a captured declaration's own parameters.
+        const key = if cwEnclosingFnOf(source) == d { k } else { -1 }
+        esAliasCells(dst, esTyAt(source, key), [])
+      }
+    }
+  }
+  return 0
+}
+
 // At node `x` of frame `k`, moves each value `x` writes into a container slot into that slot: a
 // literal's elements and fields, an element or field assignment, a storing method's argument, and
 // a callback method's receiver elements into its callback's parameter.
 function esWrite(x: i32, k: i32): i32 {
   const n = if x >= 0 && x < P.nodes.length { nodeAt(x) } else { null }
+  if n is RetStmt && n.retArg >= 0 { return esWrittenReturn(x, n.retArg, k) }
   if n is ArrayLit {
     const t = esTyAt(x, k)
     const p = esFnSlot(t, "e")
