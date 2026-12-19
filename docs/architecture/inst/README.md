@@ -484,6 +484,17 @@ its callee pruned, so a disagreement is a loud internal error, not a silent one.
     on the call row. The callee supplies it except where a written binding has
     exactly one write. There the initializer supplies the members and the
     written type supplies the signature, including argument conversions.
+    For a binding written again, a read's set can omit a function supplied
+    by another parameter. `compiler/check_elab_cap.vl:elabFrameWriteTargets`
+    extends a copy of that set with the initializer and assignment sources
+    in this frame. A parameter supplies the named functions handed to it
+    by this key's calls. If a source is unknown the read keeps its old set.
+    A written callback slot can erase the members entirely. In that case
+    `compiler/check_elab_cap.vl:elabFrameSlotTargets` projects the slot
+    from arguments at the calls reaching this key. Both paths require
+    positional arguments. They decline implicit receivers, named arguments,
+    rest parameters and spreads through the selected position. The existing
+    open-call resolver and the hand back to the caller are unchanged.
     A representative signature can erase the set. For a slot read from a
     parameter, `compiler/elab_slot.vl:elabParamSlotOf` identifies the parameter
     and path. The members come from that path in the binding the key records
