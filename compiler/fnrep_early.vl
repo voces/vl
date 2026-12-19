@@ -1,3 +1,4 @@
+import { elabValCallKeys } from "./elab_reach_state"
 import { fnTagTyIsTagged, substTagNotes } from "./check_fn_tag_facts"
 // `fnrep_early.vl` — FNREP R4-6's early decision: the storage class of every elaboration
 // instance's function-typed parameter, decided before mono over the elaboration's own instances
@@ -126,6 +127,9 @@ let feClsRep: string[] = []
 let feClsCalled: {[i32]: boolean} = Map()
 // Each place the walk saw called through.
 let feCalledP: {[i32]: boolean} = Map()
+// Shadow only. Snapshot the callee's members and value-call keys before
+// rewriting. The emitted slots become available only after mono.
+let feValueRows: {[string]: {want: i32[], keys: i32[]}} = Map()
 // Each call through a place, by the place: the call node and its frame's key.
 let feCallsAt: {place: i32, call: i32, k: i32}[] = []
 // The called classes some call through which the check built no arm for every member of.
@@ -189,6 +193,7 @@ export function fnrepEarlyReset() {
   feClsCalled = Map()
   feCalledP = Map()
   feCallsAt = []
+  feValueRows = Map()
   feClsUnarmed = Map()
   feClsOutside = []
   feExtWhy = Map()
@@ -868,6 +873,15 @@ function earlyArmsCover(c: i32, k: i32, members: i32[]): i32 {
   if members.length == 0 { return 1 }
   const want = if s >= 0 { fnTagMembers(s) } else { members }
   if want.length == 0 { return 1 }
+  // A call can cover several classes. Count it once per caller, using
+  // only its own set. Its class cannot supply independent evidence.
+  if gFnrepShadow == 1 {
+    const site = i32ToStr(k) + "|" + i32ToStr(c)
+    if !feValueRows.has(site) {
+      const own = if s >= 0 { want.slice(0) } else { [] }
+      feValueRows[site] = { want: own, keys: elabValCallKeys(k, c) }
+    }
+  }
   const cls: i32[] = []
   for cm in members { cls.push(elabSrcDecl(cm)) }
   for m in want {
@@ -1481,6 +1495,36 @@ function earlyMove(pk: i32, v0: i32, params: i32[], k: i32) {
   return 0
 }
 
+// Compare the callee's own set with the value-call record alone. Count
+// distinct slots per source member. This does not check the signatures
+// or establish that a later elaboration round retained every key.
+// Closed declarations need no key and are counted apart from missing rows.
+function earlyValueCover(want: i32[], keys: i32[]): string {
+  if want.length == 0 { return "setless" }
+  const members: i32[] = []
+  for m in want { members.push(elabSrcDecl(m)) }
+  for k in keys {
+    if k < 0 || k >= ekDecl.length { return "missing" }
+    if !i32ListHas(members, elabSrcDecl(ekDecl[k])) { return "outside" }
+  }
+  let closed = false
+  for m in want {
+    let slot = -1
+    for k in keys {
+      if elabSrcDecl(ekDecl[k]) != elabSrcDecl(m) { continue }
+      const next = instSlotOfKey.get(k) ?? -1
+      if next < 0 { return "no-slot" }
+      if slot >= 0 && slot != next { return "ambiguous" }
+      slot = next
+    }
+    if slot < 0 {
+      if !(feClosedFrame[m] ?? false) { return "missing" }
+      closed = true
+    }
+  }
+  return if closed { "closed" } else { "members-slotted" }
+}
+
 // The census after the IR's decision, in shadow, as row keys to count: per mono slot of an
 // elaboration instance and function-typed parameter, the IR's decided storage beside the early
 // rep; each early key two slots of differing instances share; and each early place whose class
@@ -1489,6 +1533,9 @@ export function fnrepEarlyCensus(): string[] {
   const out: string[] = []
   if gFnrepShadow != 1 { return out }
   for w in feWhy { out.push(w) }
+  for _site, row in feValueRows {
+    out.push("fnrep early value record " + earlyValueCover(row.want, row.keys))
+  }
   for uk in feUnreached {
     if (instSlotOfKey.get(uk) ?? -1) >= 0 {
       out.push(
