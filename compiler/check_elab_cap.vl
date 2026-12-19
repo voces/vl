@@ -16,6 +16,7 @@ import {
   Param,
   Paren,
   RetStmt,
+  Spread,
   TypeRef,
   annTsOf,
   callMarksCarry,
@@ -4142,6 +4143,85 @@ function elabParamPathTargets(root: i32, path: string[], out: i32[]) {
   if pd < 0 || !(nodeAt(pd) is Param) { return 0 }
   const args: i32[] = []
   if !cwParamArgs(pd, args) { return 0 }
+  return elabPathArgTargets(args, path, out)
+}
+
+// Use only positional calls. The hand back to the caller indexes
+// written arguments, so an implicit receiver cannot supply a slot.
+function elabFrameArgs(fn: FuncDecl, pi: i32, c: i32): i32[] {
+  const pn = nodeAt(fn.fnParams[pi])
+  if !(pn is Param) || pn.parRest == 1 { return [] }
+  const n = nodeAt(c)
+  if !(n is Call) || hasNamedArgs(n.callArgNames) { return [] }
+  if cwCalleeRecvOf(n.callFn) >= 0 { return [] }
+  const actual = n.callArgs
+  if pi >= actual.length { return [] }
+  let i = 0
+  while i <= pi {
+    const v = parenPeelIx(actual[i])
+    if v < 0 || nodeAt(v) is Spread { return [] }
+    i = i + 1
+  }
+  return actual
+}
+
+// Extend the captured set on a copy. Follow a stored parameter to
+// arguments of this frame only, without changing the open-call resolver.
+export function elabFrameWriteTargets(
+  fn: FuncDecl,
+  stores: i32[],
+  calls: i32[],
+  members: i32[],
+): i32[] {
+  const out = members.slice(0, members.length)
+  for v in stores {
+    if v < 0 { return members }
+    const set = elabFnSetOf(elabCapTy[v] ?? -1)
+    elabTargetsAdd(out, set)
+    const x = parenPeelIx(v)
+    const d = if x >= 0 && nodeAt(x) is Ident { identDeclOf(x) } else { -1 }
+    const pi = i32ListIndexOf(fn.fnParams, d)
+    if pi < 0 {
+      if set.length == 0 { return members }
+      continue
+    }
+    const extra: i32[] = []
+    for c in calls {
+      const actual = elabFrameArgs(fn, pi, c)
+      if actual.length == 0 { return members }
+      const d = cwFnValueDeclOf(actual[pi])
+      if d < 0 { return members }
+      if !i32ListHas(extra, d) { extra.push(d) }
+    }
+    elabTargetsAdd(out, extra)
+  }
+  return out
+}
+
+// A written parameter slot can erase every member even in an instance.
+// Only the calls reaching this frame supply its arguments.
+export function elabFrameSlotTargets(
+  fn: FuncDecl,
+  x: i32,
+  calls: i32[],
+): i32[] {
+  const path: string[] = []
+  const root = cwSlotPath(x, path)
+  if root < 0 || path.length == 0 { return [] }
+  const pi = i32ListIndexOf(fn.fnParams, identDeclOf(root))
+  if pi < 0 { return [] }
+  const args: i32[] = []
+  for c in calls {
+    const actual = elabFrameArgs(fn, pi, c)
+    if actual.length == 0 { return [] }
+    args.push(actual[pi])
+  }
+  const out: i32[] = []
+  elabPathArgTargets(args, path, out)
+  return out
+}
+
+function elabPathArgTargets(args: i32[], path: string[], out: i32[]) {
   const found: i32[] = []
   for a in args {
     const ap = parenPeelIx(a)
