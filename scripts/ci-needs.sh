@@ -16,7 +16,7 @@ shared='^(compiler/|std/|scripts/vl-host/|scripts/lib/|scripts/ci-needs\.sh$|scr
 case "$job" in
   l2) own='^(scripts/self-compile|scripts/heap-headroom\.vl$|scripts/alloc-census\.ts$)' ;;
   engine) own='^(tests/cases/|scripts/engine-parity|tests/vl/engine\.test\.vl$|tests/fixtures/engine/|tests/node/engine_shim_rmtree\.ts$)' ;;
-  sweep) own='^(\.github/workflows/sweep\.yml$|tests/cases/|tests/vl-heavy/|tests/node/|tests/vl-scripts/capability_matrix\.test\.vl$|scripts/(sweep|matrix-select|capability-|silent-sweep/|oracle/|shared-instance-diff|lib/shared-instance|row-fit|fnrep|tooling-surface|registration-census|vl-test\.sh)|docs/internals/inventory)' ;;
+  sweep) own='^(\.github/workflows/sweep\.yml$|tests/cases/|tests/vl-heavy/|tests/vl/support/harness\.vl$|tests/node/|tests/vl-scripts/capability_matrix\.test\.vl$|scripts/(sweep|matrix-select|capability-|silent-sweep/|oracle/|shared-instance-diff|lib/shared-instance|row-fit|fnrep|tooling-surface|registration-census|vl-test\.sh)|docs/internals/inventory)' ;;
   *) echo "ci-needs: unknown job $job" >&2; exit 2 ;;
 esac
 paths=$(cat)

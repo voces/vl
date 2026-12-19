@@ -2,6 +2,8 @@
 // that row even though the outer map has no function slot of its own.
 
 import { fail, it, itSkip } from "std:test"
+import { parseI32 } from "std:fmt"
+import { split, startsWith } from "std:str"
 import { getEnv } from "std:env"
 import { decodeUtf8Lossy } from "std:utf8"
 import { env, runIn } from "../vl/support/harness"
@@ -9,7 +11,11 @@ import { env, runIn } from "../vl/support/harness"
 const NAME = "FNREP shadow finds a list element inside a map value"
 const FILE = "tests/cases/closures/list-literal-of-a-parameter-function-set-into-a-map-beside-a-two-member-list-runs.vl"
 
-function body() {
+// Exercise both nesting orders. A slot found by both decisions can
+// change its verdict as the early walk learns about shared cells.
+const MAPS = "tests/cases/closures/list-of-maps-joined-in-record-param-write-read-through-loop-variable.vl"
+
+function checkSlot(file: string, expected: i32) {
   const std = env("VL_STD")
   const r = runIn(
     std.slice(0, std.length - 4),
@@ -20,7 +26,7 @@ function body() {
       "VL_NO_CACHE=compile",
       env("VL_BIN"),
       "build",
-      FILE,
+      file,
       "--compiler",
       env("VL_SHADOW_COMPILER"),
       "-o",
@@ -28,11 +34,33 @@ function body() {
     ],
   )
   const rows = decodeUtf8Lossy(r.stderr)
-  if r.code != 0
-    || !rows.includes("fnrep delivered slot open-sig")
-    || rows.includes("fnrep delivered slot unseen") {
-    fail("expected the decision's slot for the nested element\n" + rows)
+  const prefix = "[ir] " + file + ": "
+  let seen = 0
+  for line in split(rows, "\n") {
+    if !startsWith(line, prefix) { continue }
+    const fields = split(
+      line.slice(prefix.length, line.length),
+      "\tfnrep delivered slot ",
+    )
+    if fields.length != 2 { continue }
+    const n = parseI32(fields[0])
+    if !(n is i32)
+      || n <= 0
+      || startsWith(fields[1], "unseen")
+      || startsWith(fields[1], "old-none") {
+      fail("missing nested slot comparison: " + line)
+    } else {
+      seen = seen + n
+    }
   }
+  if r.code != 0 || seen != expected {
+    fail(file + ": expected \{expected} nested slot comparisons\n" + rows)
+  }
+}
+
+function body() {
+  checkSlot(FILE, 1)
+  checkSlot(MAPS, 2)
 }
 
 const shadow = getEnv("VL_SHADOW_COMPILER")
