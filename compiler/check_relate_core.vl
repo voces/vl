@@ -813,6 +813,7 @@ import {
   cwBindingWrittenValues,
   cwBoundInitOf,
   cwCalleeDeclOf,
+  cwDeclAssigned,
   cwElemCallbackRecv,
   cwEnclosingFnOf,
   cwFnValueDeclOf,
@@ -14161,6 +14162,92 @@ export function bindGenResult(fr: i32, ret: i32, names: string[], tys: i32[]) {
     i = i + 1
   }
   return 0
+}
+
+// A picker can return a record of closures. Accept its unannotated let
+// only where the checked read agrees with every source the write scan
+// followed and all those sources are named top-level generics.
+export function genericLetMembers(c: Call, ct: i32): i32[] {
+  const x = parenPeelIx(c.callFn)
+  const d = if x >= 0 && nodeAt(x) is Ident { identDeclOf(x) } else { -1 }
+  const b = if d >= 0 { nodeAt(d) } else { null }
+  if !(b is LetDecl)
+    || b.letKw != "let"
+    || b.letType >= 0
+    || !cwDeclAssigned(d) {
+    return []
+  }
+  const ms = elabFnSetOf(nonNullTy(ct))
+  if ms.length < 2 { return [] }
+  const writes = elabFnLetMembers(d)
+  if writes.length != ms.length { return [] }
+  for m in ms {
+    const f = if m >= 0 && m < P.nodes.length { nodeAt(m) } else { null }
+    if !(f is FuncDecl)
+      || f.fnTyParams.length == 0
+      || fnNameIsLambda(f.fnName)
+      || elabEnclOf(m) >= 0
+      || !i32ListHas(writes, m) {
+      return []
+    }
+  }
+  for name in c.callArgNames {
+    if name != "" { return [] }
+  }
+  for a in c.callArgs {
+    if a < 0 || nodeAt(parenPeelIx(a)) is Spread { return [] }
+  }
+  return ms
+}
+
+function callScalarTy(raw: i32): i32 {
+  const t = widenLitTy(raw)
+  if t < 0 || t == TY_VOID || t == TY_NEVER || t == TY_NULL { return -1 }
+  return if tyAt(t) is TyPrim { t } else { -1 }
+}
+
+// Check every binding of a candidate against the call's own scalar
+// arguments and result. Reject an unused or defaulted parameter, and
+// any allocation or other key entry the call does not determine.
+export function genericLetBinds(
+  m: i32,
+  sig: i32,
+  args: i32[],
+  result: i32,
+  settled: i32,
+  names: string[],
+  tys: i32[],
+): boolean {
+  const f = if sig >= 0 && sig < T.tys.length { tyAt(sig) } else { null }
+  const d = nodeAt(m)
+  const ret = callScalarTy(result)
+  if !(d is FuncDecl)
+    || !(f is TyFunc)
+    || f.fnParamTypes.length != args.length
+    || names.length != d.fnTyParams.length
+    || names.length != tys.length
+    || ret < 0
+    || settled < 0
+    || !tySame(ret, settled) {
+    return false
+  }
+  const ps: i32[] = []
+  for a, i in args {
+    const p = callScalarTy(a)
+    const pt = substTyDeep(f.fnParamTypes[i], names, tys)
+    if p < 0 || pt < 0 || !tySame(p, pt) { return false }
+    ps.push(p)
+  }
+  const ns: string[] = []
+  const ts: i32[] = []
+  bindGenAtSig(sig, ps, ret, ns, ts)
+  if ns.length != names.length { return false }
+  for name in d.fnTyParams {
+    const want = bindOf(ns, ts, name)
+    const got = bindOf(names, tys, name)
+    if want < 0 || got < 0 || !tySame(want, got) { return false }
+  }
+  return true
 }
 
 // Whether an instance binding `kn` to `kt` binds each type parameter of signature `sig` that result
