@@ -135,6 +135,7 @@ import {
   instInPlaceNote,
   instNestDeclareHook,
   instRepRowReach,
+  instValueMembers,
 } from "./inst_call_reach_state"
 import {
   elabDeadAt,
@@ -4948,6 +4949,7 @@ export function elabBankCap(k: i32, decl: i32) {
     elabCallRowInto(k, c, cn, ct0)
     // An instance's call binds a tagged set or a primed stub as a root call does.
     const ct = elabSetArgBind(elabCallIx[c], cn, ct0, k)
+    let row = -1
     // A plain function's call binds nothing unless a storage entry keys it: the root's own.
     const plainRoot = cn.length == 0
       && elabCallD[c] >= 0
@@ -4965,7 +4967,7 @@ export function elabBankCap(k: i32, decl: i32) {
         instOrphanNote(elabCallD[c], cn, ct, ct, elabCallIx[c], k)
       } else {
         // An arm is the member's direct call: keyed at its own arguments, as that call is.
-        const ck = elabEnqueueAt(
+        row = elabEnqueueAt(
           elabCallD[c],
           cn,
           ct,
@@ -4973,11 +4975,11 @@ export function elabBankCap(k: i32, decl: i32) {
           elabInstCallSetSrc(elabCallIx[c], elabCallD[c], cn, ct, k),
           true,
         )
-        elabReachNote(k, ck, elabCallIx[c])
+        elabReachNote(k, row, elabCallIx[c])
       }
       elabArgRows(elabCallIx[c], elabCallD[c], cn, ct, k)
     }
-    elabSetCallRows(elabCallIx[c], elabCallN[c], elabCallT[c], k, c)
+    elabSetCallRows(elabCallIx[c], elabCallN[c], elabCallT[c], k, c, row)
     c = c + 1
   }
   elabWalkRowKey = -1
@@ -5064,6 +5066,7 @@ function elabSetCallRows(
   tys: i32[],
   from: i32,
   r: i32,
+  row: i32,
 ) {
   if ix < 0 || ix >= P.nodes.length { return 0 }
   const direct = if r >= 0 { elabCallSource[r] < 0 } else { !elabCallByValue(ix) }
@@ -5133,16 +5136,10 @@ function elabSetCallRows(
       return 0
     }
   }
-  // A call through a value has no row of its own: each generic declaration it may hold is
-  // instanced at its types, a lambda keeping the instance its own context types.
-  const ms: i32[] = []
-  for m in all {
-    const mn = if m >= 0 && m < P.nodes.length { nodeAt(m) } else { cn }
-    if (all.length >= 2 || (mn is FuncDecl && !fnNameIsLambda(mn.fnName))) {
-      ms.push(m)
-    }
-  }
-  if ms.length < 1 { return 0 }
+  const key = if row >= 0 && elabFrameReal(row) && elabFrameReal(from) { row } else { -1 }
+  const target = if key >= 0 { ekDecl[key] } else { -1 }
+  const ms = instValueMembers(all, from, ix, key, target)
+  if ms.length == 0 { return 0 }
   const cf = tyAt(ct)
   if !(cf is TyFunc) { return 0 }
   const pts: i32[] = []
@@ -5471,7 +5468,7 @@ function elabClosedValueCallRows(c: i32) {
     if mn is FuncDecl && mn.fnName != "" {
       const none: string[] = []
       const noTys: i32[] = []
-      return elabSetCallRows(c, none, noTys, -1, -1)
+      return elabSetCallRows(c, none, noTys, -1, -1, -1)
     }
   }
   return 0
@@ -10517,7 +10514,7 @@ export function elabRun() {
     // call row precedes the row of the call it is handed to).
     instMakerKeyHook(ix, -1)
     const tys = elabSetArgBind(ix, callBindNamesAt(r), callBindKeyTysAt(r), -1)
-    elabSetCallRows(ix, callBindNamesAt(r), tys, -1, -1)
+    elabSetCallRows(ix, callBindNamesAt(r), tys, -1, -1, -1)
     if elabRowClosedOrSet(tys) {
       const d = elabCallDeclOf(ix)
       const rn: string[] = []
