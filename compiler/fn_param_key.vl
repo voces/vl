@@ -1,6 +1,5 @@
-// The instance key's function-value entries (`fn-param-key`): a parameter a root call hands a
-// tagged function set is keyed at the type the call's bind row solves, carrying the set. The key
-// carries no storage: FNREP decides it from the parameter's class.
+// The instance key's function-value entries (`fn-param-key`): a called-only parameter carries its
+// function set at the type the call's bind row solves. FNREP decides storage from the class.
 import {
   Call,
   FuncDecl,
@@ -17,6 +16,8 @@ import {
   nodeChildren,
   orderArgsByParamNames,
 } from "./ast"
+import { tySameSealed } from "./emit_ty_seal"
+import { testFault } from "./test_fault"
 import { identDeclOf } from "./symbols"
 import { parenPeelIx } from "./check_places"
 import { callBindHas, callBindNamesAt, callBindRowOf } from "./check_bind_rows"
@@ -98,24 +99,31 @@ export function elabParamTyVarName(f: FuncDecl, i: i32): string {
   return elabHoleRootName(nodeTyIxOf(f.fnParams[i]))
 }
 
-// The type whose tagged set argument `a` hands its parameter: a function named where the late
-// decision made it an id carries that set; else `at`, its type at the instance holding the call,
-// where tagged; else its checked type.
-export function elabArgSetTy(a: i32, at: i32): i32 {
-  const ax = parenPeelIx(a)
-  const ls = if fnTagTyIsTagged(nodeTyIxOf(ax)) { -1 } else { fnTagLeafSetOf(ax) }
-  if ls >= 0 && fnTagSetTy(ls) >= 0 { return fnTagSetTy(ls) }
-  return if fnTagTyIsTagged(at) { at } else { nodeTyIxOf(ax) }
+// Before the early storage decision a key needs only set membership.
+// The legacy binding still requires a set that stores member IDs.
+function fpkBindsSet(t: i32): boolean {
+  return if testFault("notag") != 0 { fnTagSetOfTy(t) >= 0 } else { fnTagTyIsTagged(t) }
 }
 
-// Binding `t`, a tagged function set's type, at the closed function type `rt` a call's row solved
-// for it, carrying the set; else `t`. A tagged set's storage is its tag, decided by the set alone;
-// an untagged one's is a closure at a signature its binding decides until FNREP R4.
+// While keying by set, prefer the argument in this frame. The legacy
+// binding gives a tagged leaf precedence over the instance.
+export function elabArgSetTy(a: i32, at: i32): i32 {
+  const ax = parenPeelIx(a)
+  const t = nodeTyIxOf(ax)
+  if testFault("notag") != 0 && fnTagSetOfTy(at) >= 0 { return at }
+  const ls = if fpkBindsSet(t) { -1 } else { fnTagLeafSetOf(ax) }
+  if ls >= 0 && fnTagSetTy(ls) >= 0 { return fnTagSetTy(ls) }
+  return if fpkBindsSet(at) { at } else { t }
+}
+
+// Carry the set of `t` on the closed signature `rt` the call already solved. Before the R4
+// decision the key needs the set regardless of storage. The legacy path still needs an
+// untagged binding's original type for its closure.
 function elabSetBindSolvedTy(rt: i32, t: i32): i32 {
   const ms = elabFnSetOf(t)
   if (
     ms.length == 0
-    || !fnTagTyIsTagged(t)
+    || !fpkBindsSet(t)
     || t == rt
     || rt < 0
     || rt >= T.tys.length
@@ -127,7 +135,7 @@ function elabSetBindSolvedTy(rt: i32, t: i32): i32 {
   return elabFnSetTyMint(rt, ms)
 }
 
-// Binding `names`/`tys` of call `call` to `d` under instance `from`, each tagged set at the closed
+// Binding `names`/`tys` of call `call` to `d` under instance `from`, each eligible set at the closed
 // type the call's bind row solves for that name (`elabSetBindSolvedTy`): the key's entry is that
 // type. Only a root row call: one inside an instance
 // hands on its caller's binding, as its row's types are relative to the template.
@@ -169,7 +177,7 @@ export function elabCallSetSolved(
 }
 
 // Binding `names`/`tys` of member `d` a value call reaches, written in place: each parameter whose
-// argument holds a tagged set (`argTys`, by position) at the closed type bound to it, carrying
+// argument holds an eligible set (`argTys`, by position) at the closed type bound to it, carrying
 // that set (`elabSetBindSolvedTy`).
 export function elabValCallSetSolvedIn(
   d: i32,
@@ -193,7 +201,7 @@ export function elabValCallSetSolvedIn(
 }
 
 // Whether instance binding `kn`/`kt` binds every name of `names`/`tys`: at the same type, or, where
-// `tys` holds a tagged set, at a type carrying that set (the solved type a key takes for it).
+// `tys` holds an eligible set, at a type carrying that set (the solved type a key takes for it).
 export function fsKeyServes(
   names: string[],
   tys: i32[],
@@ -206,9 +214,12 @@ export function fsKeyServes(
     if w < 0 || w >= kt.length { return false }
     const ms = elabFnSetOf(tys[j])
     const same = kt[w] == tys[j]
-      || fnTagTyIsTagged(tys[j])
+      || fpkBindsSet(tys[j])
       && ms.length > 0
       && i32ListEq(elabFnSetOf(kt[w]), ms)
+      && (testFault("notag") == 0
+      || !elabTyClosed(tys[j])
+      || tySameSealed(kt[w], tys[j]))
     if !same { return false }
     j = j + 1
   }
@@ -224,8 +235,9 @@ export function fpkReset() {
   return 0
 }
 
-// Whether `d`'s body reads the parameter bound by `name` only as a callee or a call's argument: a
-// value copied, stored or returned joins a place whose storage its binding decides.
+// A closed solve is local to a direct call. Forwarding the parameter also needs its
+// original binding, including return pins for the receiving call. Legacy tagged sets
+// can be forwarded at a solved type because the tag alone carries their identity.
 export function fpkParamCalledOnly(d: i32, name: string): boolean {
   const at = i32ToStr(d) + "|" + name
   const have = fpkCalledOnly.get(at)
@@ -237,6 +249,17 @@ export function fpkParamCalledOnly(d: i32, name: string): boolean {
     if elabParamTyVarName(f, i) == name { p = f.fnParams[i] }
     i = i + 1
   }
+  // One name can bind several parameters. A scan of just the first
+  // cannot prove the uses of its siblings.
+  if testFault("notag") != 0 {
+    while f is FuncDecl && i < f.fnParams.length {
+      if elabParamTyVarName(f, i) == name {
+        fpkCalledOnly[at] = false
+        return false
+      }
+      i = i + 1
+    }
+  }
   let reads = 0
   let calls = 0
   const stack: i32[] = if f is FuncDecl && p >= 0 { [f.fnBody] } else { [] }
@@ -247,14 +270,16 @@ export function fpkParamCalledOnly(d: i32, name: string): boolean {
       if n is Ident && identDeclOf(x) == p { reads = reads + 1 }
       if n is Call {
         if identDeclOf(parenPeelIx(n.callFn)) == p { calls = calls + 1 }
-        for a in n.callArgs {
-          if identDeclOf(parenPeelIx(a)) == p { calls = calls + 1 }
+        if testFault("notag") == 0 {
+          for a in n.callArgs {
+            if identDeclOf(parenPeelIx(a)) == p { calls = calls + 1 }
+          }
         }
       }
       for c in nodeChildren(x) { stack.push(c) }
     }
   }
-  const ok = p >= 0 && reads == calls
+  const ok = p >= 0 && reads == calls && (reads > 0 || testFault("notag") == 0)
   fpkCalledOnly[at] = ok
   return ok
 }
