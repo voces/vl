@@ -14,8 +14,29 @@ function tests(): string {
   return s.slice(0, s.length - 4) + "/tests"
 }
 
-// Directories under tests/ that hold data, not test roots.
-const NOT_ROOTS = ["cases", "fixtures", "support"]
+// Every `tests/<dir>/...` directory named in the first column of a README table (e.g. under
+// `## Fixtures and support`), returning the unique `<dir>` names.
+function fixtureDirs(): string[] {
+  const out: string[] = []
+  for line in split(readOrFail(tests() + "/README.md"), "\n") {
+    if !startsWith(line, "| `tests/") { continue }
+    const cells = split(line, "|")
+    if cells.length < 2 { continue }
+    const parts = split(cells[1], "`")
+    let i = 1
+    while i < parts.length - 1 {
+      const p = parts[i]
+      if startsWith(p, "tests/") {
+        const rest = p.slice(6, p.length)
+        const slash = indexOfFrom(rest, "/", 0)
+        const dir = if slash >= 0 { rest.slice(0, slash) } else { rest }
+        if dir != "" && !includes(out, dir) { out.push(dir) }
+      }
+      i = i + 2
+    }
+  }
+  return out
+}
 
 // The README's first-column patterns: each backticked token holding a `/` and ending in
 // `.test.vl` or `.ts`.
@@ -78,15 +99,19 @@ function walk(rel: string, out: string[]) {
   }
 }
 
-type Tree = { files: string[], roots: string[] }
+type Tree = { files: string[], roots: string[], otherDirs: string[] }
 
 function tree(): Tree {
   const files: string[] = []
   const roots: string[] = []
+  const otherDirs: string[] = []
+  const fixtures = fixtureDirs()
   const names = listDir(tests())
   if names is IoError { fail("could not list tests/: " + names.msg) }
   for n in sorted(names, (a, b) => a < b) {
-    if includes(NOT_ROOTS, n) || pathKind(tests() + "/" + n) != "dir" {
+    if pathKind(tests() + "/" + n) != "dir" { continue }
+    if includes(fixtures, n) {
+      otherDirs.push(n)
       continue
     }
     const before = files.length
@@ -97,9 +122,9 @@ function tree(): Tree {
       if endsWith(files[i], ".test.vl") { vl = true }
       i = i + 1
     }
-    if n == "node" || vl { roots.push(n) }
+    if n == "node" || vl { roots.push(n) } else { otherDirs.push(n) }
   }
-  return { files: files, roots: roots }
+  return { files: files, roots: roots, otherDirs: otherDirs }
 }
 
 it("every test root under tests/ has a family row in tests/README.md", () => {
@@ -140,6 +165,31 @@ it("every family pattern in tests/README.md matches a file", () => {
     fail(
       "want each README pattern to match a file, got none for: "
         + join(dead, ", "),
+    )
+  }
+})
+
+it("every non-root directory under tests/ is listed in tests/README.md", () => {
+  const listed = fixtureDirs()
+  const t = tree()
+  const orphans: string[] = []
+  for d in t.otherDirs {
+    if !includes(listed, d) { orphans.push(d) }
+  }
+  if orphans.length > 0 {
+    fail(
+      "want every non-root directory under tests/ listed in tests/README.md, got unreferenced:\n  "
+        + join(sorted(orphans, (a, b) => a < b), "\n  "),
+    )
+  }
+  const stale: string[] = []
+  for d in listed {
+    if !includes(t.otherDirs, d) && !includes(t.roots, d) { stale.push(d) }
+  }
+  if stale.length > 0 {
+    fail(
+      "want every tests/<dir>/ listed in tests/README.md to exist, got missing:\n  "
+        + join(sorted(stale, (a, b) => a < b), "\n  "),
     )
   }
 })
