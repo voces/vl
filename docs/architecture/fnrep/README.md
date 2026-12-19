@@ -420,6 +420,11 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     it gives no bytes; where legacy names a valtype too, `compiler/ir_lower.vl:unitParamDecl` (the
     writer `emitOneFuncType` calls) refuses one that differs as an internal error.
     `compiler/fnrep_param_kind.vl:fnOwnParamKind` reads `unitParamTyOf`, then its own fallbacks.
+  - `compiler/emit_sections.vl:fnOwnResultKind` reads `compiler/fnrep_param_kind.vl:fnUnitResultKind`
+    first. An explicit FNREP decision takes precedence.
+    Otherwise an inferred result whose kept unit returns an `RClosure` has kind `closure`.
+    The Wasm function type, the host ABI and the TypeScript declaration share that kind.
+    An annotated result keeps its declared contract.
   - `compiler/ir_lower.vl:unitResultDecl`: a kept unit's function type declares its result at its
     IR result rep's value valtype where legacy's columns named nothing for it (`fRetColsRead`, which
     `compiler/emit_collect.vl:criColsFromRecorded` writes when it reads them off the built result,
@@ -930,11 +935,9 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - A unit not built from its header that the rebuild declines after the decision is emitted by legacy at its nodes' storage, while
   its locals layout and its function type read the decided tables (`fnOwnLetKind`,
   `fnOwnParamKind`); nothing refuses that pairing yet.
-- A kept unit's result, value-eligible or not, is declared from its IR result rep only where
-  legacy's columns named nothing: where they did, the IR rep's valtype need not be the one its body
-  returns at, so legacy's header stands. `fnOwnResultKind` (the ABI and `.d.ts` kinds),
-  `repOfFnSlot`, `retResultVKind` and `cloRetValKind` read `fRetKind` unchecked against
-  `unitResultDecl`; a closure-returning unit's result is `closure`, not read from the unit. A
+- Outside inferred closure results, legacy's named result columns can disagree with the
+  kept unit's result valtype. The ABI and TypeScript kinds, `repOfFnSlot`, `retResultVKind`
+  and `cloRetValKind` can still read `fRetKind` unchecked against `unitResultDecl`. A
   value-eligible unit's table thunk converts its result to its `$fnsig`'s only where the decision
   stored it elsewhere (`thunkConvTy`), not where the IR rep and the key merely render apart.
   Removed when each reads the kept unit's result at the valtype its body returns.
