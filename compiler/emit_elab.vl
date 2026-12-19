@@ -133,6 +133,8 @@ import {
   instFrameCheckHook,
   instInPlaceCallOf,
   instInPlaceNote,
+  instLocalLambda,
+  instNamedMember,
   instNestDeclareHook,
   instRepRowReach,
 } from "./inst_call_reach_state"
@@ -4947,37 +4949,37 @@ export function elabBankCap(k: i32, decl: i32) {
     const ct0: i32[] = []
     elabCallRowInto(k, c, cn, ct0)
     // An instance's call binds a tagged set or a primed stub as a root call does.
-    const ct = elabSetArgBind(elabCallIx[c], cn, ct0, k)
+    const call = elabCallIx[c]
+    const target = elabCallD[c]
+    const ct = elabSetArgBind(call, cn, ct0, k)
+    let row = -1
     // A plain function's call binds nothing unless a storage entry keys it: the root's own.
-    const plainRoot = cn.length == 0
-      && elabCallD[c] >= 0
-      && elabBindsNothing(elabCallD[c])
-    if plainRoot { elabStorageEntries(elabCallIx[c], elabCallD[c], cn, ct, k) }
+    const plainRoot = cn.length == 0 && target >= 0 && elabBindsNothing(target)
+    if plainRoot { elabStorageEntries(call, target, cn, ct, k) }
     if tysClosed(ct) && !(plainRoot && cn.length == 0) {
-      elabRowEntries(elabCallIx[c], elabCallD[c], cn, ct)
-      if !plainRoot {
-        elabStorageEntries(elabCallIx[c], elabCallD[c], cn, ct, k)
-      }
-      elabCallOpenEntries(k, decl, elabCallIx[c], elabCallD[c], cn, ct)
-      instCalledEntriesHook(k, elabCallIx[c], elabCallD[c], cn, ct)
-      if elabParentFor(elabCallD[c], k) == 0 - 2 {
-        elabHandedNote(k, elabCallD[c], elabCallIx[c], cn, ct, k)
-        instOrphanNote(elabCallD[c], cn, ct, ct, elabCallIx[c], k)
+      elabRowEntries(call, target, cn, ct)
+      if !plainRoot { elabStorageEntries(call, target, cn, ct, k) }
+      elabCallOpenEntries(k, decl, call, target, cn, ct)
+      instCalledEntriesHook(k, call, target, cn, ct)
+      if elabParentFor(target, k) == 0 - 2 {
+        elabHandedNote(k, target, call, cn, ct, k)
+        instOrphanNote(target, cn, ct, ct, call, k)
       } else {
         // An arm is the member's direct call: keyed at its own arguments, as that call is.
-        const ck = elabEnqueueAt(
-          elabCallD[c],
-          cn,
-          ct,
-          k,
-          elabInstCallSetSrc(elabCallIx[c], elabCallD[c], cn, ct, k),
-          true,
-        )
-        elabReachNote(k, ck, elabCallIx[c])
+        const src = elabInstCallSetSrc(call, target, cn, ct, k)
+        row = elabEnqueueAt(target, cn, ct, k, src, true)
+        elabReachNote(k, row, call)
       }
-      elabArgRows(elabCallIx[c], elabCallD[c], cn, ct, k)
+      elabArgRows(call, target, cn, ct, k)
     }
-    elabSetCallRows(elabCallIx[c], elabCallN[c], elabCallT[c], k, c)
+    const lam = elabSetCallRows(call, elabCallN[c], elabCallT[c], k, c)
+    if lam >= 0 && row >= 0 && ekDecl[row] == lam {
+      if !elabFrameReal(k) {
+        instLocalLambda(k, call, row, elabGuessKeys, elabCandKeys)
+      } else if elabFrameReal(row) {
+        elabValCallNote(k, call, row)
+      }
+    }
     c = c + 1
   }
   elabWalkRowKey = -1
@@ -5058,29 +5060,29 @@ export function elabIsHoleFn(d: i32): boolean {
 
 // Enqueues each member of the callee's set under `from`, bound at the callee's
 // parameter types. Row `r` holds the frame's capture, -1 for a root call.
+// Returns the lone lambda whose key comes from the call row, or -1.
 function elabSetCallRows(
   ix: i32,
   names: string[],
   tys: i32[],
   from: i32,
   r: i32,
-) {
-  if ix < 0 || ix >= P.nodes.length { return 0 }
+): i32 {
+  if ix < 0 || ix >= P.nodes.length { return -1 }
   const direct = if r >= 0 { elabCallSource[r] < 0 } else { !elabCallByValue(ix) }
-  if direct { return 0 }
   const cn = nodeAt(ix)
-  if !(cn is Call) { return 0 }
+  if direct || !(cn is Call) { return -1 }
   // A call through an open parameter runs what each instance binds it to: the functions the
   // instance's own type of it names, when it names any, and nothing at the root.
   const openParam = elabOpenParamRead(cn.callFn)
-  if from < 0 && openParam { return 0 }
+  if from < 0 && openParam { return -1 }
   // A call through a record holder takes the record's member (`elabWriteBuiltAsHolderRecord`).
   const cfx = parenPeelIx(cn.callFn)
   const hd = if cfx >= 0 && cfx < P.nodes.length && nodeAt(cfx) is Ident { identDeclOf(cfx) } else { -1 }
-  if hd >= 0 && elabWriteBuiltAsHolderRecord(hd) { return 0 }
+  if hd >= 0 && elabWriteBuiltAsHolderRecord(hd) { return -1 }
   const t = if r >= 0 { elabCapTy[cn.callFn] ?? -1 } else { -1 }
   const ct = nonNullTy(if t >= 0 { t } else { nodeTyIxOf(cn.callFn) })
-  if ct < 0 || ct >= T.tys.length { return 0 }
+  if ct < 0 || ct >= T.tys.length { return -1 }
   // A call through a literal list's constant element that is a hole function runs that element
   // alone (D10893); a declared generic element is instanced at every call, as mono builds it.
   const el = constListFnElemDecl(cn.callFn)
@@ -5130,34 +5132,26 @@ function elabSetCallRows(
       && (elabRepRowCalls[from] ?? []).length == 0
       && elabTyClosed(ct)
     ) {
-      return 0
+      return -1
     }
   }
-  // A call through a value has no row of its own: each generic declaration it may hold is
-  // instanced at its types, a lambda keeping the instance its own context types.
-  const ms: i32[] = []
-  for m in all {
-    const mn = if m >= 0 && m < P.nodes.length { nodeAt(m) } else { cn }
-    if (all.length >= 2 || (mn is FuncDecl && !fnNameIsLambda(mn.fnName))) {
-      ms.push(m)
-    }
-  }
-  if ms.length < 1 { return 0 }
+  if all.length == 0 { return -1 }
+  if all.length == 1 && !instNamedMember(all[0]) { return all[0] }
   const cf = tyAt(ct)
-  if !(cf is TyFunc) { return 0 }
+  if !(cf is TyFunc) { return -1 }
   const pts: i32[] = []
   // Substituting names the callee's holes; a probe pins none of them, as `elabParamsClosed`'s.
   const held = holePinHeldSet(true)
   for pt in cf.fnParamTypes { pts.push(substTyDeep(pt, names, tys)) }
   holePinHeldSet(held)
   for st in pts {
-    if st < 0 || !elabTyClosed(st) && !elabSetBinding(st) { return 0 }
+    if st < 0 || !elabTyClosed(st) && !elabSetBinding(st) { return -1 }
   }
   // Inside an instance, each member of a set, or of what an open parameter holds, binds at the
   // arguments' own types, not at the set's one signature, which another call may have fixed.
   if from >= 0
     && !written
-    && (ms.length >= 2 || openParam)
+    && (all.length >= 2 || openParam)
     && cn.callArgs.length == pts.length {
     let i = 0
     while i < pts.length {
@@ -5170,7 +5164,7 @@ function elabSetCallRows(
   // A member instanced here is made where its value is stored, so that value holds the key too.
   let stored: i32[] = []
   let storedRead = from >= 0
-  for m in ms {
+  for m in all {
     const sig = if m >= 0 && m < P.nodes.length { nodeTyIxOf(m) } else { -1 }
     if sig < 0 || sig >= T.tys.length { continue }
     const sf = tyAt(sig)
@@ -5212,7 +5206,7 @@ function elabSetCallRows(
     }
     if from >= 0 && elabArmTakesSet(ix, m) { elabArmAt(ix, m, from, pts) }
   }
-  return 0
+  return -1
 }
 
 // Whether declared parameter types `pts` take call `ix`'s arguments as the instance being walked
@@ -5469,9 +5463,7 @@ function elabClosedValueCallRows(c: i32) {
   for m in elabFnSetOf(nonNullTy(nodeTyIxOf(elabCalleeSource(cn.callFn)))) {
     const mn = if m >= 0 && m < P.nodes.length { nodeAt(m) } else { cn }
     if mn is FuncDecl && mn.fnName != "" {
-      const none: string[] = []
-      const noTys: i32[] = []
-      return elabSetCallRows(c, none, noTys, -1, -1)
+      return elabSetCallRows(c, [], [], -1, -1)
     }
   }
   return 0
@@ -10517,7 +10509,7 @@ export function elabRun() {
     // call row precedes the row of the call it is handed to).
     instMakerKeyHook(ix, -1)
     const tys = elabSetArgBind(ix, callBindNamesAt(r), callBindKeyTysAt(r), -1)
-    elabSetCallRows(ix, callBindNamesAt(r), tys, -1, -1)
+    const lam = elabSetCallRows(ix, callBindNamesAt(r), tys, -1, -1)
     if elabRowClosedOrSet(tys) {
       const d = elabCallDeclOf(ix)
       const rn: string[] = []
@@ -10553,8 +10545,12 @@ export function elabRun() {
       instDemandVia = ix
       const k = elabEnqueue(d, rn, rt, -1, elabCallSetSrc(ix, d, rn, -1))
       elabSigAlting = false
-      if elabRowRepMoved(r) { ekRepKeyed[k] = true }
+      const moved = elabRowRepMoved(r)
+      if moved { ekRepKeyed[k] = true }
       elabReachNote(-1, k, ix)
+      if lam >= 0 && !moved && k >= 0 && ekDecl[k] == lam && elabFrameReal(k) {
+        elabValCallNote(-1, ix, k)
+      }
       elabArgRows(ix, d, rn, rt, -1)
       // A call through a set reaches the called member through the direct call built for it;
       // another member's call is checked here too, at its own arguments.
