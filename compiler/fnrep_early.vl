@@ -10,6 +10,7 @@ import {
   Call,
   FuncDecl,
   Ident,
+  IfStmt,
   Index,
   IsExpr,
   LetDecl,
@@ -943,6 +944,21 @@ function earlyJoinArms(v: i32): i32[] {
   return out
 }
 
+// Before capture rewriting, the local an assignment writes is also
+// the value it yields. Only an unannotated function binding of a closed
+// declaration has this one place without consulting an instance key.
+function earlyAssignedLocal(lhs: i32): string {
+  const x = parenPeelIx(lhs)
+  if x < 0 || !(nodeAt(x) is Ident) { return "" }
+  const d = identDeclOf(x)
+  const n = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  if !(n is LetDecl) || n.letKw != "let" || n.letType >= 0 { return "" }
+  const t = nodeTyIxOf(d)
+  if t < 0 || fnTagSetOfTy(t) < 0 { return "" }
+  if !(feClosedFrame[cwFrameOfDecl(d)] ?? false) { return "" }
+  return earlyLocal(-1, d)
+}
+
 // The places value `v` in frame `k` is: a call's reached results where each holds functions, a
 // join's arms', a function-holding parameter or local's, or a slot's; none for any other value.
 function earlyValuePlaces(v0: i32, k: i32): i32[] {
@@ -950,6 +966,11 @@ function earlyValuePlaces(v0: i32, k: i32): i32[] {
   const v = if v0 >= 0 { parenPeelIx(v0) } else { -1 }
   const vn = if v >= 0 && v < P.nodes.length { nodeAt(v) } else { null }
   if vn == null || vn is FuncDecl { return out }
+  if vn is BinExpr && vn.binOp == "=" {
+    const local = earlyAssignedLocal(vn.binLeft)
+    if local != "" { out.push(earlyP(local)) }
+    return out
+  }
   if earlyIsJoin(v) {
     for arm in earlyJoinArms(v) {
       for p in earlyValuePlaces(arm, k) {
@@ -1035,6 +1056,31 @@ function earlyKindOf(n: Node | null): string {
   return if n is LetDecl { "let" } else if n is RetStmt { "return" } else if n is Member { "member" } else if n is Index { "index" } else if n is Call { "call" } else if n is Ident { "local" } else if n is BinExpr { "binary" } else { "other" }
 }
 
+// A non-tail statement discards its value. An assignment at the end
+// of a function body is a statement too. For an assignment ending an
+// if arm, only the position of the whole if proves a discard, even
+// when it has no else (a value position can yield a nullable result).
+function earlyDiscarded(
+  x: i32,
+  body: i32,
+  parents: {[i32]: i32},
+  assignment: boolean,
+): boolean {
+  let at = x
+  while at >= 0 {
+    const b = parents[at] ?? -1
+    const block = if b >= 0 { nodeAt(b) } else { null }
+    if !(block is Block) || block.blkStmts.length == 0 { return false }
+    if block.blkStmts[block.blkStmts.length - 1] != at { return true }
+    if !assignment { return false }
+    if b == body { return true }
+    at = parents[b] ?? -1
+    const n = if at >= 0 { nodeAt(at) } else { null }
+    if !(n is IfStmt) || n.ifThen != b && n.ifElse != b { return false }
+  }
+  return false
+}
+
 // Walks frame `k`'s code from `body` (a nested function's body is its own frame): each call there
 // moves its arguments into the parameters of each instance it reaches.
 function earlyFrame(
@@ -1100,7 +1146,12 @@ function earlyFrame(
     // A write to a parameter or local holding a function moves the value into its place.
     if xn is BinExpr && xn.binOp == "=" {
       const l = parenPeelIx(xn.binLeft)
-      for lp in earlyPlacesOf(l, params, k) {
+      let targets = earlyPlacesOf(l, params, k)
+      if targets.length == 0 {
+        const local = earlyAssignedLocal(l)
+        if local != "" { targets = [local] }
+      }
+      for lp in targets {
         earlyMove(earlyP(lp), xn.binRight, params, k)
         feMoved[l] = true
       }
@@ -1133,6 +1184,12 @@ function earlyFrame(
       const held: i32[] = []
       if cps.length == 0 && cfv is Ident && earlyCaptured(identDeclOf(cfn)) {
         for q in feDeclPk[identDeclOf(cfn)] ?? [] { held.push(earlyP(q)) }
+      }
+      if cfv is BinExpr && cfv.binOp == "=" {
+        for p in earlyValuePlaces(cfn, k) {
+          held.push(p)
+          if gFnrepShadow == 1 { feWhy.push("fnrep early assignment callee") }
+        }
       }
       if cfv is Call {
         for k2 in earlyCallFrames(cfn, k) {
@@ -1189,9 +1246,21 @@ function earlyFrame(
         }
       }
     }
-    // A call's function value that no listed move consumes, a join's arm included, leaves for a
-    // place this decision does not choose.
-    if xn is Call && !(feMoved[x] ?? false) { earlyResultsEscape(x, k) }
+    // Keep a write distinct from the use of its result. An unconsumed
+    // function value, including a value escaping through a join, leaves
+    // for a place this decision does not choose.
+    if (xn is Call || xn is BinExpr && xn.binOp == "=")
+      && !(feMoved[x] ?? false)
+      && !earlyDiscarded(x, body, parOf, xn is BinExpr) {
+      if xn is Call {
+        earlyResultsEscape(x, k)
+      } else {
+        for p in earlyValuePlaces(x, k) {
+          feWhy.push("fnrep early external assignment-escape")
+          earlyExtAt(p, "assignment-escape")
+        }
+      }
+    }
     for c in nodeChildren(x) {
       parOf[c] = x
       xs.push(c)
