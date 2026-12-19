@@ -35,6 +35,7 @@ import {
   TyUnion,
   tyAt,
   tyElemOf,
+  tyHoldsObjDeep,
   tyKeyOf,
   tyMayHoldFn,
   tyValOf,
@@ -43,10 +44,24 @@ import { nodeTyIxOf } from "./check_node_tys"
 import { parenPeelIx } from "./check_places"
 import { elabFnSetOf } from "./check_elab_cap"
 import { substTyDeep } from "./check_relate_core"
-import { tyCanonSet } from "./emit_ty_seal"
+import { tyCanonSet, tySameSealed } from "./emit_ty_seal"
 import { nonNullTy, tyHasTyVar } from "./tyquery"
 import { cwEnclosingFnOf } from "./check_write_scan"
-import { ekDecl, ekNames, ekTys, eplSrcHolder } from "./emit_elab"
+import {
+  elabPinnedKeys,
+  elabReferenceRecord,
+  elabReturnReach,
+} from "./elab_reach_state"
+import { elabShapeDeadAt } from "./inst_live"
+import {
+  ekDecl,
+  ekNames,
+  ekTys,
+  elabFrameReal,
+  elabKeyCheckParamTys,
+  elabRetOf,
+  eplSrcHolder,
+} from "./emit_elab"
 import { fnrepSlotCensusNote, gFnrepShadow } from "./fnrep_state"
 import { identDeclOf } from "./symbols"
 import { instCallReachFull } from "./inst_call_reach"
@@ -82,6 +97,8 @@ let esRow: {[string]: i32} = Map()
 // The early decision over program `rootIx`, with this producer installed in its walk and no
 // rows yet: the driver's one call.
 export function fnrepEarlyDecideWithSlots(rootIx: i32): i32 {
+  // A written return can reach a unit even when no place needs a decision.
+  elabReturnReach = esPinnedReturn
   esRow = Map()
   fnrepEarlySlotWriteHook = esWrite
   fnrepEarlySlotReadHook = esRead
@@ -271,10 +288,50 @@ function esRead(v0: i32, k: i32): i32 {
   )
 }
 
+// The one instance of member d directly reached from frame k at the written slot's
+// signature. A guessed key, another frame's key or an ambiguous pin proves no reference.
+function esReturnKey(d: i32, k: i32, f: TyFunc): i32 {
+  let one = -1
+  for mk in elabPinnedKeys[k] ?? [] {
+    if ekDecl[mk] != d || !elabFrameReal(mk) { continue }
+    const ps = elabKeyCheckParamTys(mk)
+    if ps.length != f.fnParamTypes.length { continue }
+    let i = 0
+    while i < ps.length
+      && ps[i] >= 0
+      && tySameSealed(ps[i], f.fnParamTypes[i]) {
+      i = i + 1
+    }
+    if i != ps.length { continue }
+    const r = elabRetOf(mk)
+    if r < 0 || !tySameSealed(r, f.fnRet) { continue }
+    if one >= 0 && one != mk { return -1 }
+    one = mk
+  }
+  return one
+}
+
+// A written result exposes a shared cell's members at its closed signature. The
+// elaboration's pin rows reached their keys without a call site. The returned
+// binding is the reference to those units, even where the result erased the set.
+function esReturnReach(dst: i32, src: i32, site: i32, k: i32) {
+  if site < 0 || k < 0 || !elabFrameReal(k) { return 0 }
+  const f = tyAt(nonNullTy(dst))
+  if !(f is TyFunc) || f.fnRet < 0 { return 0 }
+  // A record result can take its built row from the calls reaching the key
+  // (instKeyBuiltRowOf). A new reference must not change the row it proves.
+  if tyHoldsObjDeep(f.fnRet) { return 0 }
+  for d in elabFnSetOf(nonNullTy(src)) {
+    const mk = esReturnKey(d, k, f)
+    if mk >= 0 { elabReferenceRecord(mk, site) }
+  }
+  return 0
+}
+
 // A list literal stores each nested container by reference. Its element view and the
 // original container may have different member sets, but a write through either reaches
 // the same cell. Unite just the corresponding cell along that observed alias.
-function esAliasCells(dst: i32, src: i32, seen: i32[]) {
+function esAliasCells(dst: i32, src: i32, seen: i32[], site: i32, k: i32) {
   if dst == src { return 0 }
   const step = esCellStep(dst)
   if step == "" || step != esCellStep(src) { return 0 }
@@ -284,11 +341,12 @@ function esAliasCells(dst: i32, src: i32, seen: i32[]) {
   const dt = esSlotTy(dst, step)
   const st = esSlotTy(src, step)
   if esIsFnTy(dt) && esIsFnTy(st) {
+    if site >= 0 { return esReturnReach(dt, st, site, k) }
     fnrepEarlyUnite(esFnSlot(dst, step), esFnSlot(src, step))
     return 0
   }
   seen.push(dst)
-  return esAliasCells(dt, st, seen)
+  return esAliasCells(dt, st, seen, site, k)
 }
 
 // A write copies a nested reference. Spreading contributes each source
@@ -297,7 +355,7 @@ function esStoredAlias(dst: i32, v: i32, k: i32) {
   if esCellStep(dst) == "" || v < 0 || v >= P.nodes.length { return 0 }
   const n = nodeAt(v)
   const src = if n is Spread { esSlotTy(esTyAt(n.spdArg, k), "e") } else { esTyAt(v, k) }
-  return esAliasCells(dst, src, [])
+  return esAliasCells(dst, src, [], -1, -1)
 }
 
 // A store moves a function into its slot or shares the nested value's cells.
@@ -307,10 +365,19 @@ function esStore(rt: i32, step: string, v: i32, k: i32) {
   return esStoredAlias(esSlotTy(rt, step), v, k)
 }
 
+// The fact walk skips dead statements and visits nested lambdas. Only this
+// frame's own return can expose a member pinned while checking that frame.
+function esPinnedReturn(x: i32, v: i32, k: i32): i32 {
+  if v < 0 || !elabPinnedKeys.has(k) || cwEnclosingFnOf(x) != ekDecl[k] {
+    return 0
+  }
+  return esWrittenReturn(x, v, k, true)
+}
+
 // A returned literal is fresh, but a list or map stored in it by reference
 // also has the result's written element type. Each arm that passes a binding
 // shares its cells with that destination, even if the branch type erased its set.
-function esWrittenReturn(x: i32, v: i32, k: i32) {
+function esWrittenReturn(x: i32, v: i32, k: i32, reach: boolean) {
   const d = cwEnclosingFnOf(x)
   const fn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
   if !(fn is FuncDecl) || fn.fnRet < 0 { return 0 }
@@ -332,7 +399,14 @@ function esWrittenReturn(x: i32, v: i32, k: i32) {
         if source < 0 { continue }
         // The frame cannot substitute a captured declaration's own parameters.
         const key = if cwEnclosingFnOf(source) == d { k } else { -1 }
-        esAliasCells(dst, esTyAt(source, key), [])
+        if reach && elabShapeDeadAt(a, k) { continue }
+        esAliasCells(
+          dst,
+          esTyAt(source, key),
+          [],
+          if reach { a } else { -1 },
+          k,
+        )
       }
     }
   }
@@ -344,7 +418,9 @@ function esWrittenReturn(x: i32, v: i32, k: i32) {
 // a callback method's receiver elements into its callback's parameter.
 function esWrite(x: i32, k: i32): i32 {
   const n = if x >= 0 && x < P.nodes.length { nodeAt(x) } else { null }
-  if n is RetStmt && n.retArg >= 0 { return esWrittenReturn(x, n.retArg, k) }
+  if n is RetStmt && n.retArg >= 0 {
+    return esWrittenReturn(x, n.retArg, k, false)
+  }
   if n is ArrayLit {
     const t = esTyAt(x, k)
     const p = esFnSlot(t, "e")
