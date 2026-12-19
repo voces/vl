@@ -70,7 +70,7 @@ which is the rewrite doing its job, measured rather than argued.
 
 ## What the census found
 
-**One new defect, and it is loud.** [D1901](inventory/D1901.md): `isStmtNode`
+**One new defect, and it is loud.** [D1901](inventory/archive.md): `isStmtNode`
 (`typecheck.vl`) had the same missing arm, so a body ending in a bare block was read as a VALUE
 position. `function a2(): i32 { { return 5 } }` was `expected i32, got void` while the
 un-annotated face and the `if true` twin both ran. Closed in the same change.

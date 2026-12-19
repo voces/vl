@@ -602,9 +602,9 @@ units that only direct calls reach, which the decision holds apart:
 | --- | --- |
 | `held-result` | a unit a value of which is called through a closure (a creation's class, or a value call, that does not dispatch by tag, R4-1a) where the result is not converted at the closure's entry and back at the call (R4-1b): the unit carries the env, a member of its class captures, or the call is a `.map`/`.filter` loop's or unseen |
 | `held-result-declined-caller` | a unit a declined (legacy-emitted) unit calls |
-| `held-result-return` (retired) | was: a unit returning anything but a name or a function literal. The header now reads the decision through `fnReturnsClosure` ([D18390](inventory/D18390.md)) |
-| `held-result-callee` (retired) | was: a unit with a direct call that is another call's callee. The one-member flip dispatch now drops its callee after the arm's value ([D18391](inventory/D18391.md)) |
-| `held-result-hole` | a class with a hole member that also holds a parameter its unit annotates, or an annotated result some `return` builds from an expression: a hole member has no closure core at the declared signature ([D18402](inventory/D18402.md)); released by building that core |
+| `held-result-return` (retired) | was: a unit returning anything but a name or a function literal. The header now reads the decision through `fnReturnsClosure` ([D18390](inventory/archive.md)) |
+| `held-result-callee` (retired) | was: a unit with a direct call that is another call's callee. The one-member flip dispatch now drops its callee after the arm's value ([D18391](inventory/archive.md)) |
+| `held-result-hole` | a class with a hole member that also holds a parameter its unit annotates, or an annotated result some `return` builds from an expression: a hole member has no closure core at the declared signature ([D18402](inventory/archive.md)); released by building that core |
 
 The planned R4a-1, which made each return-expression kind deliver at the result's rep, was
 dropped as a separate change; its hazard is `held-result-return` (coordinator rulings,
@@ -688,7 +688,7 @@ each named in that PR.
 R3 (delete the late decision) and R4 (delete the check's storage decision) follow R2d, as the
 review orders them. §2's last column names which deciders each deletes.
 
-R3's acceptance includes [D18160](inventory/D18160.md)'s witness, a compiler fault the late
+R3's acceptance includes [D18160](inventory/archive.md)'s witness, a compiler fault the late
 decision causes: an instance keyed under one storage decision for a set the program ends with
 another (coordinator ruling, 2026-12-01). It must run and print `11` once R3 deletes that decision.
 

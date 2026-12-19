@@ -564,7 +564,7 @@ the step named, with its own grade:
 
 | row | outcome | mechanism | closes at |
 |---|---|---|---|
-| [D16294](inventory/D16294.md) | emit, "this lambda is handed on at two different function types" | a maker twin shares the root's body nodes, so a returned lambda literal has no per-twin return slot to re-pin | **I9**: `irInstantiate` builds each instance's body, so each twin's literal is its own |
+| [D16294](inventory/archive.md) | emit, "this lambda is handed on at two different function types" | a maker twin shares the root's body nodes, so a returned lambda literal has no per-twin return slot to re-pin | **I9**: `irInstantiate` builds each instance's body, so each twin's literal is its own |
 
 ### 6.2 What deletes: the 850 emit refusal sites
 

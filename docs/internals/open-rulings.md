@@ -377,7 +377,7 @@ or refused: [spec L7.3a](../spec/lexical.md#l7-3a). Chartering stays open.
 
 <details><summary>verification</summary>
 
-Explicitly left open by the owner pass and unimplemented. docs/internals/error-handling-design.md:496-501 — '(b) user-defined casts — still open, and its framing SURVIVES … Open sub-questions are unchanged: resolution/overload rules, ambiguity with builtin numeric casts' — the two siblings in the same bullet are resolved ((a) `as!` CHARTERED, (c) `is?` dropped), so this one was passed over deliberately, not missed. `grep -rn "user-defined cast\|as(self" compiler/*.vl docs/ ROADMAP.md CHANGELOG.md` → three hits, all in error-handling-design.md (:399, :400, :496); zero compiler code. Live at HEAD: a file declaring `function as(self: string): i32 { 7 }` parses (it is reported only as an UNUSED function) and `"5" as i32` errors ``as` supports numeric conversions only` — so `as` is a closed compiler-defined set and a user `as` is inert. The prerequisite it composes with is also unbuilt: `const u: i32 | string = 5; const n = u as i32` gives the same 'numeric conversions only' error, so O5's ruled union-`as` propagation has no implementation yet. (Re-verified 2026-11-14: stale. O5 is built, and the module-scope spelling is the ruled no-caller refusal. The unbuilt residue is the propagating `as` over a nullable struct, list or map, [D16066](inventory/D16066.md), and the nullable closure cell, [D16067](inventory/D16067.md).)
+Explicitly left open by the owner pass and unimplemented. docs/internals/error-handling-design.md:496-501 — '(b) user-defined casts — still open, and its framing SURVIVES … Open sub-questions are unchanged: resolution/overload rules, ambiguity with builtin numeric casts' — the two siblings in the same bullet are resolved ((a) `as!` CHARTERED, (c) `is?` dropped), so this one was passed over deliberately, not missed. `grep -rn "user-defined cast\|as(self" compiler/*.vl docs/ ROADMAP.md CHANGELOG.md` → three hits, all in error-handling-design.md (:399, :400, :496); zero compiler code. Live at HEAD: a file declaring `function as(self: string): i32 { 7 }` parses (it is reported only as an UNUSED function) and `"5" as i32` errors ``as` supports numeric conversions only` — so `as` is a closed compiler-defined set and a user `as` is inert. The prerequisite it composes with is also unbuilt: `const u: i32 | string = 5; const n = u as i32` gives the same 'numeric conversions only' error, so O5's ruled union-`as` propagation has no implementation yet. (Re-verified 2026-11-14: stale. O5 is built, and the module-scope spelling is the ruled no-caller refusal. The unbuilt residue is the propagating `as` over a nullable struct, list or map, [D16066](inventory/archive.md), and the nullable closure cell, [D16067](inventory/archive.md).)
 
 </details>
 
@@ -560,7 +560,7 @@ Full entry: [open-rulings.md at `0136e6f99b47`, line 983](https://github.com/voc
 
 Parked by the coordinator (language surface, new semantics; features wait for spare bandwidth); a language decision the owner may take. The recommendation below stands.
 
-Raised by [D1902](inventory/D1902.md) and pinned by [D1903](inventory/D1903.md). **The tree
+Raised by [D1902](inventory/archive.md) and pinned by [D1903](inventory/archive.md). **The tree
 answers this question three ways at once today, and the disagreement is measured, not argued.**
 `isStmtNode` says a bare block is a STATEMENT (D1901) and inference agrees — `function k() { { 5 } }`
 is `void`. `drwBareBlock` lowers `{ … }` to an else-less `if true { … }`, whose value

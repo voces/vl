@@ -334,14 +334,14 @@ a seed built from this tree.
 
 | row | defect | outcome | clause |
 | --- | --- | --- | --- |
-| [D2060](inventory/D2060.md) | a mutable record field is accepted covariantly in depth; the callee writes a `string` into the caller's `i32` field | loads then traps (`cast failure`) | 1, soundness |
-| [D2061](inventory/D2061.md) | the contract counts loops, not calls; `a8` = 4^8 getter calls, accepted | runs; the acceptance is the defect | the contract's own promise |
-| [D2062](inventory/D2062.md) | string `is "lit"` in a getter is accepted and calls `__str_eq__`, while `==` is refused | runs; the acceptance is the defect | the contract's own promise |
-| [D2063](inventory/D2063.md) | f64 `%` in a getter is accepted as cost 0 and loops by exponent gap | runs; the acceptance is the defect | the contract's own promise |
-| [D2064](inventory/D2064.md) | `sqrt`, `abs`, `min`, `popcnt`, … refused in a getter as "not pure intrinsics" | loud check reject; closed #3048 | 2, capability |
-| [D2065](inventory/D2065.md) | a constant-range loop variable is `i32`, so the amendment's lane example fails | loud check reject | design gap in #3039 |
-| [D2066](inventory/D2066.md) | a getter satisfies no bound; the refusal offers the §G3 false fix; the guide's workaround is false | loud check reject; message and guide closed #3046 | message and guide |
-| [D2067](inventory/D2067.md) | one string `+` reports twice; a nullable result reports twice; no message names the method escape | loud check reject; closed #3046 | diagnostics |
+| [D2060](inventory/archive.md) | a mutable record field is accepted covariantly in depth; the callee writes a `string` into the caller's `i32` field | loads then traps (`cast failure`) | 1, soundness |
+| [D2061](inventory/archive.md) | the contract counts loops, not calls; `a8` = 4^8 getter calls, accepted | runs; the acceptance is the defect | the contract's own promise |
+| [D2062](inventory/archive.md) | string `is "lit"` in a getter is accepted and calls `__str_eq__`, while `==` is refused | runs; the acceptance is the defect | the contract's own promise |
+| [D2063](inventory/archive.md) | f64 `%` in a getter is accepted as cost 0 and loops by exponent gap | runs; the acceptance is the defect | the contract's own promise |
+| [D2064](inventory/archive.md) | `sqrt`, `abs`, `min`, `popcnt`, … refused in a getter as "not pure intrinsics" | loud check reject; closed #3048 | 2, capability |
+| [D2065](inventory/archive.md) | a constant-range loop variable is `i32`, so the amendment's lane example fails | loud check reject | design gap in #3039 |
+| [D2066](inventory/archive.md) | a getter satisfies no bound; the refusal offers the §G3 false fix; the guide's workaround is false | loud check reject; message and guide closed #3046 | message and guide |
+| [D2067](inventory/archive.md) | one string `+` reports twice; a nullable result reports twice; no message names the method escape | loud check reject; closed #3046 | diagnostics |
 
 The three "runs" rows use `runs today and must keep running` in the sense that the grader
 reports them as MOVED the day the contract closes. There is no outcome word for "accepted but

@@ -599,7 +599,7 @@ Seeds 901-908 x 800 (before/after) and a wider 911-916 x 1000:
 **A clean negative.** The mixed-width operator bodies compose correctly at every delivery
 position and both spellings. Every disagreement — and there is one on the SAME-WIDTH control
 too — carries `` `take` prints its type parameter here ``: the operator reached through an
-un-annotated parameter with a `std:` import in the graph, which is [D1893](inventory/D1893.md)
+un-annotated parameter with a `std:` import in the graph, which is [D1893](inventory/archive.md)
 (fixed in flight), width-independent by construction. The plainest witness confirms it: the
 mixed `Mw` and the same-width `Sw` refuse identically with the import and run identically
 without it. Overloaded-operator dispatch does not care that the body widens.

@@ -1,7 +1,7 @@
 # The elaboration's drain order: what it decides today, and the design to make it decide nothing
 
 Status: built, 2026-11-29, COV-CLOS-3; the coordinator ruled the design (C, below), CENSUS
-reviewed it. The row is [D17935](inventory/D17935.md).
+reviewed it. The row is [D17935](inventory/archive.md).
 
 ## The instrument
 
@@ -31,9 +31,9 @@ probing `fnTagRedecide`'s late rounds (each `ftTry`'s outcome, in sequence) unde
 
 - **R** is acceptable (coordinator ruling). It is order-sensitive only in index assignment, and byte
   identity is not a gate.
-- **M3** is its own row, [D17946](inventory/D17946.md), outside this design (coordinator ruling).
+- **M3** is its own row, [D17946](inventory/archive.md), outside this design (coordinator ruling).
 - One M1 program, `hole-fn-list-loop-in-hole-fn-at-two-value-types`, is its own row too,
-  [D17948](inventory/D17948.md): round 1's `ftScan` refuses its set under one order, below the tag
+  [D17948](inventory/archive.md): round 1's `ftScan` refuses its set under one order, below the tag
   decision (coordinator ruling).
 
 ## M1: the partial guard read an order-dependent fact
