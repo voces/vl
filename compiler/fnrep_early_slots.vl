@@ -374,43 +374,47 @@ function esPinnedReturn(x: i32, v: i32, k: i32): i32 {
   return esWrittenReturn(x, v, k, true)
 }
 
-// A returned literal is fresh, but a list or map stored in it by reference
-// also has the result's written element type. Each arm that passes a binding
-// shares its cells with that destination, even if the branch type erased its set.
+// A returned binding shares its cells with the written result. A list literal
+// is fresh, but its elements can pass bindings through at the element type.
 function esWrittenReturn(x: i32, v: i32, k: i32, reach: boolean) {
   const d = cwEnclosingFnOf(x)
   const fn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
   if !(fn is FuncDecl) || fn.fnRet < 0 { return 0 }
-  const dst = esSlotTy(esTyAt(fn.fnRet, k), "e")
+  const dst = esTyAt(fn.fnRet, k)
   if dst < 0 || esCellStep(dst) == "" || tyHasTyVar(dst) || !tyMayHoldFn(dst) {
     return 0
   }
   const tails: i32[] = []
   castTailLeaves(v, tails)
   for tail in tails {
+    if castSiteAt(tail) { continue }
     const lit = nodeAt(tail)
-    if !(lit is ArrayLit) || castSiteAt(tail) { continue }
+    if lit is Ident { esReturnBinding(tail, dst, d, k, reach) }
+    if !(lit is ArrayLit) { continue }
+    const elem = esSlotTy(dst, "e")
+    if esCellStep(elem) == "" { continue }
     for e in lit.arrElems {
       const arms: i32[] = []
       castTailLeaves(e, arms)
       for a in arms {
-        if !(nodeAt(a) is Ident) || castSiteAt(a) { continue }
-        const source = identDeclOf(a)
-        if source < 0 { continue }
-        // The frame cannot substitute a captured declaration's own parameters.
-        const key = if cwEnclosingFnOf(source) == d { k } else { -1 }
-        if reach && elabShapeDeadAt(a, k) { continue }
-        esAliasCells(
-          dst,
-          esTyAt(source, key),
-          [],
-          if reach { a } else { -1 },
-          k,
-        )
+        if nodeAt(a) is Ident && !castSiteAt(a) {
+          esReturnBinding(a, elem, d, k, reach)
+        }
       }
     }
   }
   return 0
+}
+
+// The binding passed by a return arm retains its own frame, even when the
+// arm erased the member set. A captured declaration's parameters belong to
+// its encloser, outside the substitution of the returning function.
+function esReturnBinding(a: i32, dst: i32, d: i32, k: i32, reach: boolean) {
+  const source = identDeclOf(a)
+  if source < 0 || reach && elabShapeDeadAt(a, k) { return 0 }
+  const key = if cwEnclosingFnOf(source) == d { k } else { -1 }
+  const src = esTyAt(source, key)
+  return esAliasCells(dst, src, [], if reach { a } else { -1 }, k)
 }
 
 // At node `x` of frame `k`, moves each value `x` writes into a container slot into that slot: a
