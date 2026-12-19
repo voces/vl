@@ -13,13 +13,13 @@ that used to sit around the rows is at the bottom of this file, verbatim, as it 
    `--reserve D<lo>-D<hi> <holder> [<note>]`, which writes `reserved/D<lo>-D<hi>.md`. Two agents running `--next` one second apart
    get the same answer, and that is how D976 and D978 were each minted twice in one day.
 2. `cp TEMPLATE.md D<id>.md` and fill it in. The heading id must equal the file's stem;
-   the deno test refuses two files claiming one id.
+   `vl test tests/vl-scripts/inventory_rows.test.vl` refuses two files claiming one id.
 3. The status line is the FIRST `**bold**` line and must name an outcome from the grader's
    vocabulary — `TEMPLATE.md` lists all twelve. It is what `ls.vl --status` reports, so a
    title reading `[CLOSED …]` over a live status line is a contradiction it will show.
 4. `Repro:` then a 4-space-indented program that is the row's OWN witness, never a
    paraphrase. `vl run scripts/check-filed-witnesses.vl -- --strict docs/internals/inventory`
-   runs every row's; `deno task test` checks the structure in ~15ms.
+   runs every row's; `vl test tests/vl-scripts/inventory_rows.test.vl` checks the structure.
 5. Closing a row EDITS ITS FILE — status line, and a `#### The close` under the mechanism.
    Nothing else in the directory changes, which is the point of the split: two PRs closing
    two rows now touch two files instead of colliding in one file's tail.

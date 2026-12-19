@@ -11,7 +11,7 @@ claude --dangerously-skip-permissions
 and let the agent execute commands, write files, and run the toolchain without
 approving every prompt — because even if it runs hostile code, the firewall lets
 it reach only the handful of hosts the project actually needs (Anthropic, GitHub,
-npm, deno, crates), and it can only touch this repo (the sole bind-mount). Nothing
+npm, crates), and it can only touch this repo (the sole bind-mount). Nothing
 else on your machine or network is in reach.
 
 ## What's in the box
@@ -19,7 +19,6 @@ else on your machine or network is in reach.
 | Tool | Version | For |
 |---|---|---|
 | node | 24.x | the LSP build (`npx esbuild`) |
-| deno | v2.x | the compiler/test tasks (`deno task …`) |
 | rust + cargo | stable | building `scripts/vl-host` |
 | gh, git, jq, zsh | — | git ops, `scripts/fetch-seed.sh` |
 | `@anthropic-ai/claude-code` | latest | the agent itself |
@@ -37,7 +36,7 @@ Files:
 ## Open it
 
 In VSCode: Command Palette → **Dev Containers: Reopen in Container**. First build
-takes a few minutes (apt + rust + deno + npm); rebuilds are cached. When it
+takes a few minutes (apt + rust + npm); rebuilds are cached. When it
 finishes you're at `/workspace` (this repo, bind-mounted) as the `node` user, and
 the firewall is already up.
 
@@ -54,7 +53,7 @@ devcontainer exec --workspace-folder . zsh
 Build the repo exactly as on the host (see [`docs/building.md`](../docs/building.md)):
 
 ```sh
-deno task install            # npm ci — vscode-languageclient/server for the LSP
+npm ci                       # vscode-languageclient/server for the LSP
 npm run lsp:build            # bundle the LSP extension
 cargo build --release --manifest-path scripts/vl-host/Cargo.toml   # the native host
 scripts/fetch-seed.sh        # pull a compiler seed from GitHub

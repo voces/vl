@@ -1,6 +1,6 @@
 # Dev Container image for the VL repo.
 #
-# Bakes the full toolchain (node, deno, rust) at BUILD time — image builds have
+# Bakes the full toolchain (node, rust) at BUILD time — image builds have
 # unrestricted network, so toolchain installs need no firewall allowlisting.
 # Only the RUNNING container is locked down (see init-firewall.sh), which is what
 # makes `claude --dangerously-skip-permissions` safe to run inside.
@@ -50,15 +50,6 @@ ENV DEVCONTAINER=true
 # lets `gh` write its persisted auth into the volume.
 RUN mkdir -p /workspace /home/node/.claude /home/node/.config/gh /usr/local/share/npm-global && \
   chown -R node:node /workspace /home/node/.claude /home/node/.config /usr/local/share/npm-global
-
-# --- Deno -------------------------------------------------------------------
-# Installed to a shared prefix so it's on PATH for the node user. The install
-# script needs a concrete release tag (not "v2.x"), so resolve the latest stable
-# tag first — currently v2.x, matching the repo's CI (denoland/setup-deno v2.x).
-ENV DENO_INSTALL=/usr/local
-RUN DENO_VERSION="$(curl -fsSL https://dl.deno.land/release-latest.txt)" \
-  && curl -fsSL https://deno.land/install.sh | DENO_INSTALL=/usr/local sh -s "$DENO_VERSION" \
-  && chmod -R a+rx /usr/local/bin/deno
 
 # --- Rust (for scripts/vl-host) ---------------------------------------------
 # Installed system-wide via rustup; CARGO_HOME/RUSTUP_HOME under /usr/local so
