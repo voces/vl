@@ -41,13 +41,16 @@ moves to or from, decided by the early decision like any other place.
   another container need not have a function slot itself. The reader follows prefix types at
   the requested frame and looks up only the final slot in its immediate holder's row. It
   creates no place. A missing class stays unseen. [R4-7](r4-7.md) reader 3 owns the switch.
-- **Nested aliases.** A list that stores another list or map keeps a reference to it.
+- **Nested aliases.** A list element or map value can reference another list or map.
   A spread copies the outer elements and preserves these references too. When the
   destination's element type widens the set of possible functions, the same cell can
   be visible under two different shape keys. `esAliasCells` follows matching list
   elements and map values and unites the terminal function slots. It stops when the
   types coincide, the container kinds disagree or a destination repeats. The edge
-  comes from the literal write, so a wider list elsewhere creates no alias by itself.
+  comes from an actual write. `esStoredAlias` uses the destination element or
+  value type for list literals, indexed assignments and storing methods. A
+  spread contributes its elements and a map's `set` contributes only the value.
+  A wider list elsewhere creates no alias by itself.
 - **The hooks.** `fnrepEarlySlotWriteHook` runs at each node the decision's walk visits and moves
   what the node writes into a slot (`fnrepEarlyMoveInto`): a list literal's elements, a record
   literal's fields, an element or field assignment, and a storing method's argument
@@ -71,9 +74,9 @@ moves to or from, decided by the early decision like any other place.
   slots are external unless the method is a `write_sites.vl` kind. A spread of an untracked list,
   a function slot whose set the elaboration does not know or that holds a union with a function
   member, and a slot no move writes (the decision's rule) are external.
-- **Remaining alias edges.** Matching keys share a row, and list literals and
-  spreads can connect different keys as described above. The reader step must
-  still account for narrower bindings, parameter handoffs and storing methods
+- **Remaining alias edges.** Matching keys share a row. The writes described above
+  can connect different keys. The reader step must still account for narrower
+  bindings and parameter handoffs
   that move a nested container to a wider set.
 - **Reader.** Nothing reads a slot's rep yet. The reader lands with R4-6 step 2, when the
   container's build reads the class's storage; until then this step changes which places are
