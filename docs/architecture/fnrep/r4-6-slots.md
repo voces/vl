@@ -41,12 +41,20 @@ moves to or from, decided by the early decision like any other place.
   another container need not have a function slot itself. The reader follows prefix types at
   the requested frame and looks up only the final slot in its immediate holder's row. It
   creates no place. A missing class stays unseen. [R4-7](r4-7.md) reader 3 owns the switch.
+- **Nested aliases.** A list that stores another list or map keeps a reference to it.
+  A spread copies the outer elements and preserves these references too. When the
+  destination's element type widens the set of possible functions, the same cell can
+  be visible under two different shape keys. `esAliasCells` follows matching list
+  elements and map values and unites the terminal function slots. It stops when the
+  types coincide, the container kinds disagree or a destination repeats. The edge
+  comes from the literal write, so a wider list elsewhere creates no alias by itself.
 - **The hooks.** `fnrepEarlySlotWriteHook` runs at each node the decision's walk visits and moves
   what the node writes into a slot (`fnrepEarlyMoveInto`): a list literal's elements, a record
   literal's fields, an element or field assignment, and a storing method's argument
   (`compiler/write_sites.vl:methodStores`). `fnrepEarlySlotReadHook` names the slot a moved value
   reads: an element or field read, a method returning one of its receiver's cells
-  (`methodReturnsCell`), or a list loop's variable. Deviation, chosen: the write hook dispatches on
+  (`methodReturnsCell`), a list loop's element or a map loop's value. A map key
+  does not read the value slot. Deviation, chosen: the write hook dispatches on
   these node kinds itself rather than reading `compiler/check_write_scan.vl:cwIxBuild`'s carrier
   index, because it is asked per node inside the decision's own walk, which already visits every
   node; a kind it does not name writes no slot, and a call is `esCallWrites`'.
@@ -63,10 +71,10 @@ moves to or from, decided by the early decision like any other place.
   slots are external unless the method is a `write_sites.vl` kind. A spread of an untracked list,
   a function slot whose set the elaboration does not know or that holds a union with a function
   member, and a slot no move writes (the decision's rule) are external.
-- **Gap, closed by the reader step.** Rows are joined only by sharing a key, so a container seen
-  at two set types would be decided as two rows. A list type is invariant in its element set, so
-  the check types one container at one set; the reader step adds the probe that holds this (a
-  literal at a narrower set than its binding, a container handed to a parameter at a wider set).
+- **Remaining alias edges.** Matching keys share a row, and list literals and
+  spreads can connect different keys as described above. The reader step must
+  still account for narrower bindings, parameter handoffs and storing methods
+  that move a nested container to a wider set.
 - **Reader.** Nothing reads a slot's rep yet. The reader lands with R4-6 step 2, when the
   container's build reads the class's storage; until then this step changes which places are
   composed, not which storage any container is built at. A module cell holding a container with a
