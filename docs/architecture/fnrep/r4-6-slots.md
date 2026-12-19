@@ -54,7 +54,14 @@ moves to or from, decided by the early decision like any other place.
   A returned list literal also exposes any list or map it holds by reference
   through the declared result. Each binding passed by a value arm shares
   its cells with that written element, even if the arm erased its member set.
-  A wider list elsewhere creates no alias by itself.
+  A wider list elsewhere creates no alias by itself. A written function slot
+  also exposes each member through that binding. A hole pin can already have
+  reached the member from the returning instance without a call site. For
+  the unique real key on that edge matching the slot's parameters and result,
+  `esReturnReach` records the binding as a reference. This lets `instSigDemands`
+  find the callable unit without creating a new key or inventing a call.
+  A signature returning a record, even within another type, stays outside
+  this rule because its built row can depend on those same references.
 - **The hooks.** `fnrepEarlySlotWriteHook` runs at each node the decision's walk visits and moves
   what the node writes into a slot (`fnrepEarlyMoveInto`): a list literal's elements, a record
   literal's fields, an element or field assignment, and a storing method's argument
