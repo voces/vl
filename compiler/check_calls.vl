@@ -84,6 +84,7 @@ import {
   arenaNoteRefWrite,
   callHasTyArgs,
   callIsRestPacked,
+  declExported,
   fillArgDefaults,
   fnRequiredArity,
   getDeclLabel,
@@ -641,6 +642,7 @@ import {
   wsSuppress,
 } from "./check_width"
 import {
+  CW_FR_MOD,
   cwBindingOf,
   cwBoundInitOf,
   cwBoundOnce,
@@ -648,6 +650,7 @@ import {
   cwFieldNameWritten,
   cwFnDeclAt,
   cwFnValueDeclOf,
+  cwFrameOfDecl,
   cwGetRecv,
   cwHeldFnOf,
   cwIxReadCovered,
@@ -659,6 +662,7 @@ import {
   cwSlotPath,
   cwSlotWrittenValues,
   cwSoleBinderAt,
+  cwSoleReadInit,
   fnDeclIx,
   fnInferKey,
   ikResultAlloc,
@@ -5749,7 +5753,9 @@ function constListElemResultNarrower(t: i32, lt: i32): boolean {
 
 // The module-scope declaration element `k` of `xs[k]` names, as `constListFnElemTy` reads it;
 // -1 otherwise, and for a list whose elements are written after its initialiser.
-export function constListFnElemDecl(calleeIx: i32): i32 {
+// For a sole read, require a private module constant whose literal is the
+// one the write index names.
+export function constListFnElemDecl(calleeIx: i32, sole: boolean = false): i32 {
   const c = nodeAt(parenPeelIx(calleeIx))
   if !(c is Index) { return -1 }
   const k = nodeAt(c.idxIndex)
@@ -5759,6 +5765,20 @@ export function constListFnElemDecl(calleeIx: i32): i32 {
   if init < 0 { return -1 }
   const lit = nodeAt(parenPeelIx(init))
   if !(lit is ArrayLit) { return -1 }
+  if sole {
+    const d = identDeclOf(c.idxArr)
+    const b = if d >= 0 { nodeAt(d) } else { null }
+    if !(b is LetDecl)
+      || b.letKw != "const"
+      || declExported(d)
+      || cwFrameOfDecl(d) != CW_FR_MOD
+      || !cwIxReadCovered(parenPeelIx(calleeIx))
+      || !cwIxReadCovered(c.idxArr)
+      || hasSpreadItem(lit.arrElems)
+      || cwSoleReadInit(c.idxArr) != parenPeelIx(init) {
+      return -1
+    }
+  }
   let j = 0
   while j < lit.arrElems.length {
     if i32ToStr(j) == k.numText {
