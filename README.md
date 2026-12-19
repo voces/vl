@@ -141,4 +141,4 @@ Every flag, exit code, cache and environment variable is in [`docs/cli.md`](docs
 - [`playground/`](playground/README.md) runs VL in the browser.
 - [`lsp/`](lsp/README.md) is the VS Code extension and language server.
 - [`docs/building.md`](docs/building.md) covers building from source, self-contained binaries and
-  the developer setup. Contributor rules are in [`CLAUDE.md`](CLAUDE.md) and [`docs/`](docs/README.md).
+  the developer setup. Contributor rules are in [`AGENTS.md`](AGENTS.md) and [`docs/`](docs/README.md).

@@ -63,7 +63,7 @@ command you ran and its output.
 6. **The page obeys its contract.** It cites no row ids, counts, owners, lane names or dates.
    Every `path:name` entry point exists. Every link resolves, and the page links its parent.
 
-   Run `node --test tests/node/meta/architecture_pages.ts` and quote the result. Then read the
+   Run `vl test tests/vl-scripts/architecture_pages.test.vl` and quote the result. Then read the
    page for the parts the test cannot check: an invariant that is not one sentence, or a
    prevents-by-construction line that names a row.
 7. **The acceptance set moved.** The rows the change claims are those with `Mechanism: <id>`
@@ -92,7 +92,7 @@ You are not a gate and not a style checker.
    - If you say an arm is per-spelling, write the neighbouring spelling it misses and run it.
    - `vl` is at `scripts/vl-host/target/release/vl`. From a worktree, set
      `VL_STD=<worktree>/std` and pass `--compiler <worktree>/build/vl-compiler.wasm`.
-4. Do not edit anything. You report; the author and the coordinator decide.
+4. Do not edit anything. You report; a `PER-ROW` verdict blocks landing until the author redesigns (the Integrator cannot waive `PER-ROW`; only the repository owner may grant an exception).
 
 ## Your output
 
@@ -120,8 +120,8 @@ End with exactly one verdict:
   page edit owed. A staged migration that only moves readers onto the producer, or deletes arms or
   producers and adds none, lands here when the page lists the co-producers it leaves and the step
   that removes each.
-- **PER-ROW**: item 2 or item 4 fails. The diff adds a producer, a per-spelling arm, or a whitelist
-  entry. Name the smallest change that would make the invariant hold.
+- **PER-ROW** *(BLOCKS MERGE)*: item 2 or item 4 fails. The diff adds a producer, a per-spelling arm, or a whitelist
+  entry. Name the smallest redesign that makes the invariant hold by construction.
 
 If you find nothing, say what you checked. A review that reports silence without coverage cannot
 be told apart from one that did not look.
