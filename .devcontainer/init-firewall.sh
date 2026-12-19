@@ -17,7 +17,6 @@ IFS=$'\n\t'
 # Hosts the container is permitted to reach. Everything the repo's tasks need:
 #   - api.anthropic.com + telemetry : Claude Code itself
 #   - registry.npmjs.org            : `npm ci`, `npx esbuild` (LSP build)
-#   - deno.land / jsr.io            : deno task deps (esbuild, std, jsr loader)
 #   - crates.io + sidecars          : `cargo build` for scripts/vl-host
 #   - GitHub ranges (added below)   : git, gh, scripts/fetch-seed.sh (the seed)
 #   - VS Code server + Marketplace  : the devcontainer installs the VS Code Server
@@ -31,9 +30,6 @@ ALLOWED_DOMAINS=(
   "sentry.io"
   "statsig.com"
   "registry.npmjs.org"
-  "deno.land"
-  "jsr.io"
-  "npm.jsr.io"
   "crates.io"
   "static.crates.io"
   "index.crates.io"
