@@ -43,6 +43,7 @@ import {
   instCallReachAt,
   instCallReachFull,
   instFullReachOf,
+  instRootLetCall,
 } from "./inst_call_reach"
 import { nodeIsValueJoin, valueJoinArmValues } from "./emit_ty_canon"
 import { instCallByNameDecl, instInPlaceCallOf } from "./inst_call_reach_state"
@@ -58,11 +59,11 @@ import {
   fnTagCallSetOf,
   fnTagSetOfTy,
 } from "./check_elab_cap"
-import { substTyDeep } from "./check_relate_core"
-import { T, TyFunc, tyAt, tyEq, tyIxIsFunc } from "./check_types"
+import { genericLetMembers, substTyDeep } from "./check_relate_core"
+import { tyEq, tyIxIsFunc } from "./check_types"
 import { nodeTyIxOf } from "./check_node_tys"
 import { fnStmts } from "./emit_state"
-import { nonNullTy, tyHasTyVar, tyHoldsHole } from "./tyquery"
+import { nonNullTy, tyHasTyVar, tyHoldsHole, tyStepRet } from "./tyquery"
 import {
   ekByDecl,
   ekDecl,
@@ -71,7 +72,9 @@ import {
   ekReach,
   ekTys,
   elabBindSetOf,
+  elabEnclosingFn,
   elabFrameReal,
+  elabGenTyOf,
   elabKeyAtPos,
   elabOwnBindsAlike,
   elabParentFor,
@@ -447,11 +450,32 @@ function earlyJoin(a: i32, b: i32) {
   return 0
 }
 
+// Check the original root calls after result settlement, before any
+// class lookup or shadow-only path. Open and keyed callers use their
+// instance records even if the checked arguments look closed.
+function earlyRootLetRows(calls: i32[]) {
+  for c in calls {
+    const cn = nodeAt(c)
+    if !(cn is Call) || cn.callFn < 0 { continue }
+    const ms = genericLetMembers(cn, elabGenTyOf(cn.callFn))
+    if ms.length == 0 { continue }
+    const owner = elabEnclosingFn(c)
+    if owner < -1
+      || owner >= 0
+        && (elabNestIsOpen(owner) || (ekByDecl[owner] ?? []).length > 0) {
+      continue
+    }
+    instRootLetCall(c, cn, ms)
+  }
+  return 0
+}
+
 // Decides every elaboration instance's function-typed parameters' classes over the elaboration's
 // own instances, in shadow: each call in an instance's body unites the places of the arguments it
 // hands on whole with the parameters of each instance it reaches (`instCallReachFull`).
-export function fnrepDecideEarly(rootIx: i32): i32 {
+export function fnrepDecideEarly(rootIx: i32, calls: i32[]): i32 {
   fnrepEarlyReset()
+  earlyRootLetRows(calls)
   for from in elabValCallFrames() {
     if from < 0 || !elabFrameReal(from) { continue }
     for row, i in elabValCallMembers(from) {
@@ -1424,9 +1448,8 @@ function earlyCallFrames(c: i32, k: i32): i32[] {
 // Gives closed declaration `d` a result place, keyed `-2 - d`, where its result holds functions.
 function earlyClosedResult(d: i32) {
   const ft = nodeTyIxOf(d)
-  const f = if ft >= 0 && ft < T.tys.length { tyAt(ft) } else { null }
   const key = -2 - d
-  earlyResultPlace(key, if f is TyFunc { f.fnRet } else { -1 })
+  earlyResultPlace(key, tyStepRet(ft))
   if feResult[key] ?? false { feClosedKey[d] = key }
   return 0
 }
