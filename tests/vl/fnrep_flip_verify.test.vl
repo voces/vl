@@ -504,3 +504,42 @@ it("fnrep: a returned lambda keeps its keys inside the representative too", () =
     fail(r.out + r.err)
   }
 })
+
+it("fnrep: a captured lambda needs a unique creator to refine its key", () => {
+  const dir = scratchDir("fnrep-lambda-creator")
+  const src = "function lap(f) { print(f(3)) }\nfunction gen<T>(x: T, k: i32) { lap((a) => a + k)\nprint(x) }\n"
+  const a = "gen(\"s\", 2)\n"
+  const b = "gen(7, 5)\n"
+  const outputs = ["5\ns\n", "5\ns\n8\n7\n", "8\n7\n5\ns\n"]
+  for calls, i in [a, a + b, b + a] {
+    const r = shadowRun(writeIn(dir, "calls-\{i}.vl", src + calls))
+    const kind = if i == 0 { "members-slotted" } else { "no-slot" }
+    if r.code != 0
+      || r.out != outputs[i]
+      || !r.err.includes(": 1\tfnrep early value record " + kind + "\n")
+      || r.err.includes("fnrep early value record ambiguous") {
+      fail(r.out + r.err)
+    }
+  }
+})
+
+it(
+  "fnrep: equal callback signatures do not prove equal lambda bindings",
+  () => {
+    const dir = scratchDir("fnrep-lambda-callbacks")
+    const fns = "function inc(x: i32): i32 { return x + 1 }\nfunction dec(x: i32): i32 { return x - 1 }\n"
+    const gen = "function gen<T>(x: T, k: i32) { lap((cb) => cb(k))\nprint(x) }\ngen(\"s\", 2)\n"
+    for first, i in ["inc", "dec"] {
+      const second = if i == 0 { "dec" } else { "inc" }
+      const lap = "function lap(f) { print(f(\{first}))\nprint(f(\{second})) }\n"
+      const r = shadowRun(writeIn(dir, "cb-\{i}.vl", fns + lap + gen))
+      const want = if i == 0 { "3\n1\ns\n" } else { "1\n3\ns\n" }
+      if r.code != 0
+        || r.out != want
+        || !r.err.includes(": 2\tfnrep early value record no-slot\n")
+        || r.err.includes("fnrep early value record members-slotted") {
+        fail(r.out + r.err)
+      }
+    }
+  },
+)
