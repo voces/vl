@@ -75,6 +75,7 @@ import {
   REFPUSH_FRAME,
   STRPUSH_FRAME,
   STR_FRAME,
+  SYNTH_EMPTY_BACKING,
   V128PUSH_FRAME,
   VKind,
   W,
@@ -98,7 +99,9 @@ import {
   envCacheTys,
   fa128Ty,
   fa32Ty,
+  fa32TypeIdx,
   fa64Ty,
+  fa64TypeIdx,
   fbEagerScratch,
   fbFrameLocals,
   fbFrameParams,
@@ -125,9 +128,23 @@ import {
   fl128Ty,
   fl32Ty,
   fl64Ty,
+  gHelpRvLen,
+  gHelpRvSync,
+  gHelpStrFromBytes,
   gOptimized,
+  helpStrBytesFn,
+  helpStrEqFn,
+  helpStrIndexOfFn,
+  helpUtf8CpLenFn,
+  helpUtf8EncFn,
   ia64Ty,
+  ia64TypeIdx,
   il64Ty,
+  isFl32Ty,
+  isFl64Ty,
+  isIl64Ty,
+  isLTy,
+  isMkListTy,
   isSBackTy,
   lTy,
   liBack,
@@ -160,19 +177,27 @@ import {
   mvValKindAt,
   mvValRep,
   mvValStructIdx,
+  nvDstIdx,
+  nvDsts,
+  nvPairs,
   pkBackTy,
   pkRowIn,
   pkRowOfBack,
+  pkRowOfWrap,
   pkWrapTy,
   rlBackIdx,
   rlElemHeap,
   rlElemNullable,
   rlWrapIdx,
+  rvViewTy,
   sBackTy,
   sHeapIdx,
   sTy,
   strCatSlotIx,
   strTrioMinted,
+  svPairOn,
+  svViewTy,
+  synthGlobalIdx,
   uBoxIdx,
   uBoxPIdx,
   uDeclared,
@@ -3811,4 +3836,371 @@ export function fbF64Neg() {
 export function fbF32Neg() {
   wU8(OP_F32_NEG)
   return 0
+}
+
+// Before the receiver's own length: an `if` on grow row `g`'s local still being null.
+export function listFitGrowLenOpen(g: i32) {
+  if g < 0 || g >= fitGrowLocal.length { return -1 }
+  fbLocalGet(fitGrowLocal[g])
+  fbRefIsNull()
+  fbIf(127) // i32
+  return 0
+}
+
+// After a list's backing: the length and capacity, both `n`, and `struct.new` of wrapper `wrap`.
+// The capacity of an empty list proven fixed (`listLitIsFixed`, D18178). A push grows any list
+// whose length reaches its capacity or passes it, so the mark costs a written list nothing.
+export const LIST_FIXED_CAP = -1
+
+// Whether the IR proved the access about to lower in bounds (`irBceOff`): set by the lowering of
+// its check, and taken by the one guard the access writes, or cleared once the access is written.
+let idxGuardOff = false
+
+// Arms or disarms the next list guard's skip.
+export function idxGuardOffArm(on: boolean) {
+  idxGuardOff = on
+  return 0
+}
+
+// Whether the guard being written is the proven one, disarming it either way.
+export function idxGuardTake(): boolean {
+  if !idxGuardOff { return false }
+  idxGuardOff = false
+  return true
+}
+
+// Lower the `len`-bounds guard of a list `xs[i]` read/write: stack holds [wrapper,
+// index] on entry, leaves [backing, i]. One unsigned compare covers negative and past-len, and
+// a failing one traps (`emitListIdxTrap`) instead of reading the zero-init slack `.push` leaves
+// past `len`. A list whose backing this module never typed keeps the older `select` to -1.
+export function emitListIdxGuard(wrapSlot: i32, lTy: i32) {
+  const back = listBackOfWrap(lTy)
+  const ix = listIdxStash(wrapSlot)
+  if back >= 0 && idxGuardTake() {
+    fbLocalSet(wrapSlot)
+    fbLocalGet(wrapSlot)
+    fbStructGet(lTy, 0) // field 0: backing
+    fbLocalGet(ix)
+    return 0
+  }
+  if back >= 0 {
+    fbLocalSet(wrapSlot)
+    fbLocalGet(ix)
+    fbLocalGet(wrapSlot)
+    fbStructGet(lTy, 1) // field 1: len
+    fbI32Bin(79) // 0x4f i32.ge_u
+    fbIf(64)
+    emitListIdxTrapOf(back, wrapSlot, lTy, -1)
+    fbEnd()
+    fbLocalGet(wrapSlot)
+    fbStructGet(lTy, 0) // field 0: backing
+    fbLocalGet(ix)
+    return 0
+  }
+  fbLocalSet(wrapSlot) // 0x21 local.set — stash the wrapper ref
+  fbLocalGet(wrapSlot)
+  fbStructGet(lTy, 0)  // field 0: backing
+  fbLocalGet(ix)
+  fbI32Const(-1)       // the out-of-range replacement index
+  fbLocalGet(ix)
+  fbLocalGet(wrapSlot)
+  fbStructGet(lTy, 1)  // field 1: len
+  fbI32Bin(73)         // 0x49 i32.lt_u
+  fbSelect()           // → i if in-bounds else -1
+  return 0
+}
+
+// The local an index guard reads the index from, taking it off the stack: the local an index
+// just read with `local.get` came from, since the guard writes no local but `writes` (-1 for
+// none), else the index stash.
+export function listIdxStash(writes: i32): i32 {
+  const x = fbTakeLocalGet()
+  if x >= 0 && x != writes { return x }
+  if x >= 0 { fbLocalGet(x) }
+  fbLocalSet(listIdxScratchBase) // 0x21 local.set — stash the index
+  return listIdxScratchBase
+}
+
+// The backing array type of list wrapper `w`, or -1 when no list this module built has it.
+export function listBackOfWrap(w: i32): i32 {
+  let k = 0
+  while k < rlWrapIdx.length && k < rlBackIdx.length {
+    if rlWrapIdx[k] == w { return rlBackIdx[k] }
+    k = k + 1
+  }
+  if pkRowOfWrap(w) >= 0 { return pkBackAt(pkRowOfWrap(w)) }
+  if isFl64Ty(w) { return fa64TypeIdx }
+  if isIl64Ty(w) { return ia64TypeIdx }
+  if isFl32Ty(w) { return fa32TypeIdx }
+  if isMkListTy(w) { return mkArrTy() }
+  if isLTy(w) { return aTy() }
+  return -1
+}
+
+// Whether `back` is a record list's backing, which `-O` may store flattened: its trap is a
+// copy, which the flattening rewrites as it does a list's growth, where a read it would box.
+function listBackIsRecord(back: i32): boolean {
+  let k = 0
+  while k < rlBackIdx.length {
+    if rlBackIdx[k] == back { return true }
+    k = k + 1
+  }
+  return false
+}
+
+// A guard's failing arm over backing `back` (local `backSlot`, else wrapper `wrapSlot`'s field 0).
+// A plain build reads index 0 of the module's one empty array of the backing's type, the same
+// bounds trap at the access without reloading the backing; `-O` keeps `emitListIdxTrap`, whose
+// trap binaryen shares between checks of one index.
+export function emitListIdxTrapOf(
+  back: i32,
+  wrapSlot: i32,
+  lTy: i32,
+  backSlot: i32,
+) {
+  const g = if gOptimized == 0 { synthGlobalIdx(SYNTH_EMPTY_BACKING, back) } else { -1 }
+  if g >= 0 {
+    fbGlobalGet(g)
+    fbI32Const(0)
+    fbArrayGet(back)
+    fbUnreachable()
+    return 0
+  }
+  emitListIdxBackRef(wrapSlot, lTy, backSlot)
+  if listBackIsRecord(back) {
+    emitListIdxBackRef(wrapSlot, lTy, backSlot)
+    fbArrayLen()
+    emitListIdxBackRef(wrapSlot, lTy, backSlot)
+  }
+  return emitListIdxTrap(back)
+}
+
+// The backing ref `emitListIdxTrapOf` names: local `backSlot`, or field 0 of the wrapper.
+function emitListIdxBackRef(wrapSlot: i32, lTy: i32, backSlot: i32) {
+  if backSlot >= 0 {
+    fbLocalGet(backSlot)
+    return 0
+  }
+  fbLocalGet(wrapSlot)
+  return fbStructGet(lTy, 0)
+}
+
+// Traps with the engine's own bounds trap from the guard's untaken branch: a read at -1 of the
+// backing, or for a record list (`listBackIsRecord`) a one-element copy to index `len` from
+// `[backing, len, backing]`. The closing `unreachable` lets `-O` drop a later check of the same
+// index and share one trap block, where a trap that fell through kept every check (D4782).
+function emitListIdxTrap(back: i32) {
+  if listBackIsRecord(back) {
+    fbI32Const(0)
+    fbI32Const(1)
+    fbArrayCopy(back, back)
+  } else {
+    fbI32Const(-1)
+    fbArrayGet(back)
+    fbDrop()
+  }
+  fbUnreachable()
+  return 0
+}
+
+// The indexed-store value stash slot for list kind `kind` (`slot` the ref-list table slot
+// for kind "ref", else 0) — a `liBack == 2` entry typed as the element value. The value
+// parks here across `emitListIdxGuard` so the backing and len resolve after its user code
+// runs; no user code runs between the stash and the `array.set`, so sharing is clobber-safe.
+export function listIdxValSlot(kind: ListKind, slot: i32) {
+  let k = 0
+  while k < liKinds.length {
+    if liKinds[k] == kind && liSlots[k] == slot && liBack[k] == 2 {
+      return listIdxScratchBase + 1 + k
+    }
+    k = k + 1
+  }
+  liKinds.push(kind)
+  liSlots.push(slot)
+  liBack.push(2)
+  return listIdxScratchBase + liKinds.length
+}
+
+// A held `.length`: the hoist row's cached `len`.
+export function emitArrLenHeld(hz: i32) {
+  fbLocalGet(lhLen[hz])
+  return 0
+}
+
+// The string value-equality core: expects the two string refs already on the stack
+// (left below right), leaves the 0/1 result. Shared by `emitStrEq` and the
+// struct-equality field compare (which pushes field chains as operands) — one `call`
+// into the shared `__str_eq__` helper, emitted once per module.
+export function emitStrEqCore() {
+  fbCall(helpStrEqFn())
+  return 0
+}
+
+// Writes form `f`'s code after its literal.
+export function strEqLitTail(f: i32) {
+  if f == 0 { return emitStrEqCore() }
+  if f != 3 { return 0 }
+  fbCall(helpStrEqFn())
+  fbElse()
+  fbI32Const(0)
+  return fbEnd()
+}
+
+// `s.indexOf(sub)` over the receiver and needle on the stack, leaving an i32: the first index of
+// `sub` in `s`, or -1 (empty `sub` yields 0); `includes` is `indexOf != -1`.
+export function strIndexOfTail(isIncludes: boolean): i32 {
+  fbCall(helpStrIndexOfFn())
+  if isIncludes {
+    fbI32Const(-1)
+    fbI32Bin(71) // 0x47 i32.ne
+  }
+  return 0
+}
+
+// `s.cpLen()` over its receiver on the stack: the shared UTF-8 code point count helper.
+export function strCpLenTail() {
+  fbCall(helpUtf8CpLenFn())
+  return 0
+}
+
+// `s.bytes()` over its receiver on the stack. Legacy and the IR share it.
+export function strBytesTail() {
+  fbCall(helpStrBytesFn())
+  return 0
+}
+
+// After `__str_from_bytes__`'s three operands: the call into its helper, which bounds-checks the
+// range against the source's length and copies it into an exact-fit string. Legacy and the IR
+// both write it.
+export function strFromBytesTail(): i32 {
+  if gHelpStrFromBytes < 0 {
+    return emitFail(
+      "emitProgram: __str_from_bytes__ but its helper was not reserved",
+    )
+  }
+  fbCall(gHelpStrFromBytes)
+  return 0
+}
+
+// After a code-point list: its backing, then the start index `__utf8_enc__` takes.
+export function fcpBackingTail() {
+  fbStructGet(lTy(), 0)
+  fbI32Const(0)
+  return 0
+}
+
+// After the code-point list's second read: its length, then the encoder call, which leaves
+// the string.
+export function fcpLenTail() {
+  fbStructGet(lTy(), 1)
+  fbCall(helpUtf8EncFn())
+  return 0
+}
+
+// After a code point: the one-element code-point array, encoded whole into its string.
+export function fromCpTail() {
+  fbArrayNewFixed(aTy(), 1)
+  fbI32Const(0)
+  fbI32Const(1)
+  fbCall(helpUtf8EncFn())
+  return 0
+}
+
+// Push whether the list in local `wL` is a view read as destination `d`: one `ref.test` per view
+// type of that destination, so a plain list pays a failed test and takes its own read.
+export function svTestView(wL: i32, d: i32) {
+  let n = 0
+  let p = 0
+  while p < svViewTy.length {
+    if svPairOn(p) && (p == 0) == (d == 0) {
+      fbLocalGet(wL)
+      fbRefTest(svViewTy[p])
+      if n > 0 {
+        fbI32Bin(114) // 0x72 i32.or
+      }
+      n = n + 1
+    }
+    p = p + 1
+  }
+  if n == 0 { fbI32Const(0) }
+  return 0
+}
+
+// The sync, element and length helpers of the views a list at ref-list row `slot` may be.
+export function refViewSyncFn(slot: i32): i32 {
+  const j = nvDstIdx(slot)
+  if j >= 0 { return nvDsts[j].ndSync }
+  return gHelpRvSync
+}
+
+export function refViewLenFn(slot: i32): i32 {
+  const j = nvDstIdx(slot)
+  if j >= 0 { return nvDsts[j].ndLen }
+  return gHelpRvLen
+}
+
+// Push whether the list in local `wL`, at ref-list row `slot`, is a view: one `ref.test` per view
+// type it may be.
+export function rvTestView(wL: i32, slot: i32) {
+  const j = nvDstIdx(slot)
+  let n = 0
+  let p = 0
+  while j >= 0 && p < nvPairs.length {
+    if nvDstIdx(nvPairs[p].npDst) == j {
+      fbLocalGet(wL)
+      fbRefTest(nvPairs[p].npVt)
+      if n > 0 {
+        fbI32Bin(114) // 0x72 i32.or
+      }
+      n = n + 1
+    }
+    p = p + 1
+  }
+  p = 0
+  while j < 0 && p < rvViewTy.length {
+    fbLocalGet(wL)
+    fbRefTest(rvViewTy[p])
+    if n > 0 {
+      fbI32Bin(114) // 0x72 i32.or
+    }
+    n = n + 1
+    p = p + 1
+  }
+  if n == 0 { fbI32Const(0) }
+  return 0
+}
+
+// `local.get L ; struct.get $lTy 1` — push the list's `len` field onto `body`.
+export function pushListLen(lIdx: i32, lTy: i32) {
+  fbLocalGet(lIdx)    // local.get
+  fbStructGet(lTy, 1) // 0xfb 0x02 <lTy> field 1: len
+  return 0
+}
+
+// `local.get L ; struct.get $lTy 2` — push the list's `cap` field onto `body`.
+export function pushListCap(lIdx: i32, lTy: i32) {
+  fbLocalGet(lIdx)    // local.get
+  fbStructGet(lTy, 2) // 0xfb 0x02 <lTy> field 2: cap
+  return 0
+}
+
+// `local.get L ; struct.get $lTy 0` — push the list's `backing` ref onto `body`.
+export function pushListBacking(lIdx: i32, lTy: i32) {
+  fbLocalGet(lIdx)    // local.get
+  fbStructGet(lTy, 0) // 0xfb 0x02 <lTy> field 0: backing
+  return 0
+}
+
+// The open build region whose counted pushes include `callIx`, or -1.
+export function listBuildRegionOf(callIx: i32): i32 {
+  let k = lbPush.length - 1
+  while k >= 0 {
+    if lbPush[k] == callIx {
+      const reg = lbPushOf[k]
+      if lbEnd[reg] >= 0 { return reg }
+      return -1
+    }
+    k = k - 1
+  }
+  return -1
 }
