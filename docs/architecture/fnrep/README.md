@@ -31,12 +31,12 @@ lowered:
    frame's when it is laid out, every module cell's when the global section counts the cells,
    by reading its slot as it does again after the decision (`compiler/ir_build.vl:irCellDeclared`),
    so the walk records the IR the claim builds.
-2. **Unify & Reach.** The shared union-find (`compiler/place_class.vl:pcJoin`) symmetrically
-   unifies the storage layout of both ends of every move, alias, and equality, merging container
-   slots and cell pointees so shared storage uses one Wasm representation. Value reachability is
-   computed separately and **directionally** (`compiler/ir_fnrep.vl:dirReach` over `eFrom -> eTo`):
-   `closeOverMembers` and `flipArmsOf` pair each value call only with creations that flow forward
-   to its callee place, never backward across one-way moves or across equality comparisons.
+2. **Unify & Reach.** `compiler/place_class.vl:pcJoin` symmetrically unifies storage layout across
+   moves, aliases, and equalities; equality (`RClosureEq`, `RIdentityEq`) defers storage-only
+   `pcJoin` (`applyEqJoins`) until after reachability closes so comparing values or containers
+   never emits value-flow or `PC_KID` edges. Value reachability is **directional** (`dirReach` /
+   `dirReachTc` over `eFrom -> eTo`): `closeOverMembers`, `flipArmsOf`, `irFnrepConvNote`, and
+   `convRefuse` pair calls and bundle entries only with forward-reaching creations/conversions.
 3. **Decide.** The rep is a pure function of the members and their reach: one member with no
    captures is `Direct`; a closed set with no captures is `Tag` (an `i32` member index); a class
    with a capturing member, or one that reaches an extern, is `Closure`. A class called at several
