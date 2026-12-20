@@ -78,7 +78,6 @@ import {
   instHeaderCallSlot,
   instHeaderMemberSlot,
   instHeaderOn,
-  instHeaderReadOpen,
   instHeaderValueSlot,
   instSlotAtSig,
   luAlikeMemberTyAt,
@@ -5277,7 +5276,17 @@ function placeHoldsRecord(p: HeldPlace): boolean {
     SpBinding => {
       const d = p.spBinding
       const n = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
-      if n is Param { return bundleSigsOfParam(d).length > 0 }
+      if n is Param {
+        if bundleSigsOfParam(d).length > 0 { return true }
+        const fn = if p.spFrame >= 0 && p.spFrame < P.nodes.length { nodeAt(p.spFrame) } else { null }
+        if !(fn is FuncDecl) { return false }
+        for fp in fn.fnParams {
+          if fp == d || declOrigOf(fp) == d || declOrigOf(d) == fp {
+            return bundleSigsOfParam(fp).length > 0
+          }
+        }
+        return false
+      }
       if !(n is LetDecl) { return false }
       holderRecordTy(d, p.spFrame) >= 0
     }
@@ -26819,38 +26828,20 @@ function fnValueSpelled(ix: i32): boolean {
 function cloValueFeOf(ix: i32): i32 {
   const n = nodeAt(ix)
   if !fnValueSpelled(ix) { return -1 }
-  if n is FuncDecl {
-    // A lambda instanced at several keys names its instance only by mono's copy of the literal.
-    if ibHeaderKey >= 0 && instDeclSlotsMany(ix) {
-      irBMiss("lambda at several instances")
-      return -1
-    }
-    return if headerValueOpen(ix) { -1 } else { fnStmtsPosOf(ix) }
-  }
-  if !(n is Ident) { return -1 }
-  const fe0 = fnValueFeOf(n, sidOfNode(ix), ix, ibFnIx)
+  const fe0 = if n is FuncDecl { fnStmtsPosOf(ix) } else if n is Ident { fnValueFeOf(n, sidOfNode(ix), ix, ibFnIx) } else { -1 }
   const fe = instHeaderValueSlot(fe0, ix)
   // A header's read that names no instance keeps the clone mono instanced by delivery.
   if fe0 >= 0 && fe < 0 {
     irBMiss("open function value")
     return -1
   }
-  if fe < 0 { return -1 }
+  if fe < 0 || n is FuncDecl { return fe }
   return match fnValueArmOf(fe, ix, -1) {
     "checked" | "inert" | "aliasCore" => fe
     // A value the checker coerced to return `void` closes over the function's void twin.
     "twin" => voidTwinForNode(ix, fe)
     "unfixed" => -1
   }
-}
-
-// Whether lambda `ix` is read in a header with a type its instance does not close, so it names no
-// instance; the header declines it, and the slot keeps the clone mono instanced by delivery.
-function headerValueOpen(ix: i32): boolean {
-  if ibHeaderKey < 0 { return false }
-  if !instHeaderReadOpen(ix) { return false }
-  irBMiss("open function value")
-  return true
 }
 
 // Whether closure value `ix` of function `fe` is written without the generic-value refusal: a name
