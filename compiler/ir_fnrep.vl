@@ -62,7 +62,6 @@ import {
   fnrepResultsClear,
   fnrepShadowFlagSet,
   fnrepWalkedNote,
-  gFnrepShadow,
   lvValueOf,
   nulFnIdBoxRegistered,
   unitParamRepOf,
@@ -480,8 +479,6 @@ let ccCallee: i32[] = []
 let ccCaller: i32[] = []
 // Each variable's place in the unit being walked, -2 not yet asked (`varPlace`).
 let vpMemo: i32[] = []
-let unitsWalked = 0
-let startsWalked = 0
 let holdsFnMemo: {[i32]: boolean} = Map()
 // The members of every set the checker stores as ids, built at the first ask (`isTaggedId`).
 let taggedMember: {[i32]: boolean} = Map()
@@ -491,8 +488,6 @@ let repPairDone: {[i64]: boolean} = Map()
 // (to check their arity against the callee's parameters), calls a binding devirtualized, and
 // places handed to the host.
 let crPlace: i32[] = []
-// The tag/closure conversions the walked units build.
-let walkConvs = 0
 // A creation into a slot (an immediate stored there): the container place and slot name, else -1.
 let crAxC: i32[] = []
 let crAxK: string[] = []
@@ -505,9 +500,6 @@ let vcUnit: i32[] = []
 let vcToday: string[] = []
 // Each value call's argument places (-1 where an argument is no place) and destination place.
 let vcArgs: i32[][] = []
-// Whether a value call's arguments are its own: a tag dispatch's are its arms' (walked as direct
-// calls) and a map filter's are the runtime's, so neither joins parameters or checks arity.
-let vcArgsKnown: boolean[] = []
 let vcDst: i32[] = []
 // Each value call's signature (plan §4.2): its id among `sigTys`, interned by `tySameSealed`.
 let vcSig: i32[] = []
@@ -545,7 +537,9 @@ let tagIdVars: {[i32]: boolean} = Map()
 let convVars: {[i32]: boolean} = Map()
 let cloneSlots: {[i32]: i32[]} = Map()
 let dcCallee: i32[] = []
-let unitArity: {[i32]: i32} = Map()
+// Deferred equality operand pairs unified in `PC` after `dirReach` closes (`applyEqJoins`).
+let eqJoinA: i32[] = []
+let eqJoinB: i32[] = []
 // Per walked unit, its parameters' types as built, in wasm order (captures first).
 let unitParTys: {[i32]: i32[]} = Map()
 // Each devirtualized call's binding place, its one callee slot and its source call node: `lost`
@@ -591,10 +585,6 @@ export function irFnrepReset() {
   fieldKidMemo = Map()
   ccCallee = []
   ccCaller = []
-  unitsWalked = 0
-  instAtWalk = -1
-  resolvedLate = 0
-  startsWalked = 0
   holdsFnMemo = Map()
   recordMintMemo = Map()
   retypedRecs = Map()
@@ -602,7 +592,6 @@ export function irFnrepReset() {
   taggedMemberBuilt = false
   repPairDone = Map()
   crPlace = []
-  walkConvs = 0
   convVars = Map()
   crAxC = []
   crAxK = []
@@ -611,6 +600,8 @@ export function irFnrepReset() {
   kindStrs = []
   placeNode = []
   eqPlaces = []
+  eqJoinA = []
+  eqJoinB = []
   noInstCall = []
   agreedRoots = Map()
   declinedUnit = Map()
@@ -632,7 +623,6 @@ export function irFnrepReset() {
   vcUnit = []
   vcToday = []
   vcArgs = []
-  vcArgsKnown = []
   vcDst = []
   vcSig = []
   vcAt = []
@@ -695,7 +685,6 @@ export function irFnrepReset() {
   vcField = Map()
   vcFieldK = Map()
   vcFieldSig = Map()
-  unitArity = Map()
   unitParTys = Map()
   exPlace = []
   return 0
@@ -755,6 +744,22 @@ function join(a: i32, b: i32) {
     edge(m[i + 2], m[i + 1])
     if kid { kidMerging = false }
     i = i + 3
+  }
+  return 0
+}
+
+// Unifies equality operands' storage classes symmetrically in `PC` after directional reachability
+// closes, without emitting value-flow or bidirectional `PC_KID` edges into `eFrom`/`eTo`.
+function applyEqJoins() {
+  const m: i32[] = []
+  let i = 0
+  while i < eqJoinA.length {
+    const a = eqJoinA[i]
+    const b = eqJoinB[i]
+    joinA.push(a)
+    joinB.push(b)
+    pcJoin(PC, a, b, m)
+    i = i + 1
   }
   return 0
 }
@@ -1807,7 +1812,6 @@ function callAt(
   vcUnit.push(fnPos)
   vcToday.push(today)
   vcArgs.push(ps)
-  vcArgsKnown.push(today == "value")
   vcDst.push(dP)
   vcSig.push(sg)
   vcAt.push(callNodeOf(f, id))
@@ -2213,12 +2217,14 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
       }
     }
     RMapFilter => mapFilterMoves(fnPos, f, id, dst, r, dRep, dP)
-    // Equality joins its operands (design §1.4).
+    // Equality unifies storage layout symmetrically after directional reachability closes,
+    // without creating value-flow or bidirectional `PC_KID` edges in `dirReach`.
     RClosureEq => {
       const a = opPlace(fnPos, f, r.cqL)
       const b = opPlace(fnPos, f, r.cqR)
       if a >= 0 && b >= 0 {
-        join(a, b)
+        eqJoinA.push(a)
+        eqJoinB.push(b)
         eqPlaces.push(a)
       }
     }
@@ -2226,7 +2232,8 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
       const a = opPlace(fnPos, f, r.ieL)
       const b = opPlace(fnPos, f, r.ieR)
       if a >= 0 && b >= 0 {
-        join(a, b)
+        eqJoinA.push(a)
+        eqJoinB.push(b)
         eqPlaces.push(a)
       }
     }
@@ -2814,8 +2821,6 @@ function parHoldRestore(u: i32, i: i32) {
 export function irFnrepUnit(fnPos: i32, f: IrFn, declVar: {[i32]: i32}) {
   // The decision is frozen once made: a unit built again after it adds nothing (ruling 1).
   if decFrozen { return 0 }
-  if instAtWalk < 0 { instAtWalk = monoInstFe.length }
-  unitsWalked = unitsWalked + 1
   // By source declaration: an instance's binding copies its template's.
   unitVarDecl = Map()
   for kd2, kv2 in declVar { unitVarDecl[kv2] = kd2 }
@@ -2832,9 +2837,6 @@ export function irFnrepUnit(fnPos: i32, f: IrFn, declVar: {[i32]: i32}) {
     }
     if n is SEffect && n.efRhs is RTagStash && n.efRhs.tgsV is OVar {
       tagIdVars[n.efRhs.tgsV.ov] = true
-    }
-    if n is SLet && (n.lRhs is RCloTag || n.lRhs is RTagClo) {
-      walkConvs = walkConvs + 1
     }
     if n is SLet && n.lRhs is RCloTag { convVars[n.lDst] = true }
     if n is SLet && n.lRhs is RTagClo && n.lRhs.tcV is OVar {
@@ -2871,7 +2873,6 @@ export function irFnrepUnit(fnPos: i32, f: IrFn, declVar: {[i32]: i32}) {
     }
     i = i + 1
   }
-  unitArity[fnPos] = ps.length
   const pts: i32[] = []
   for pv in ps { pts.push(varTy(f, pv)) }
   unitParTys[fnPos] = pts
@@ -2918,7 +2919,6 @@ function varSlot(f: IrFn, v: i32): i32 {
 
 // Walks start body `k` (-1 the single start, else init function `k`) at its position.
 export function irFnrepStart(f: IrFn, declVar: {[i32]: i32}, k: i32) {
-  startsWalked = startsWalked + 1
   return irFnrepUnit(startPosOf(k), f, declVar)
 }
 
@@ -3434,24 +3434,12 @@ function dirReachStep(adj: {[i32]: i32[]}, doneEdge: i32, work: i32[]): i32 {
 
 // The worklist: each value call pairs only with creations directionally reaching its callee place
 // along `eFrom -> eTo`, keeping value reachability separate from symmetric storage unification.
-function closeOverMembers(): i32[] {
+function closeOverMembers() {
   const done: {[string]: boolean} = Map()
   const adj: {[i32]: i32[]} = Map()
   const work: i32[] = []
   dirReachInit(work)
   let doneEdge = 0
-  let pairs = 0
-  let arityOff = 0
-  let missing = 0
-  let noSlot = 0
-  let stubs = 0
-  let openKey = 0
-  let atOpen = 0
-  let openSig = 0
-  let foreign = 0
-  let foreignAtSig = 0
-  let tagArm = 0
-  let notTaken = 0
   let grew = true
   while grew {
     grew = false
@@ -3466,40 +3454,16 @@ function closeOverMembers(): i32[] {
           const u0 = instOf(crDecl[c2], vcSig[v], crSlot[c2], -1)
           const u1 = if u0 == -6 { creationUnitAt(c2, vcSig[v]) } else { u0 }
           const u = if u1 >= 0 { armUnitAt(c2, v, u1) } else { u1 }
-          if u0 == -6 && u >= 0 { foreignAtSig = foreignAtSig + 1 }
           if u < 0 && u != IR_STUB_UNIT { noInstCall.push(vcPlace[v]) }
           // A tag call's units are its dispatch's arms, walked as direct calls; it joins nothing.
-          if vcToday[v] == "tag" && (u == -1 || u == -2 || u == -4) {
-            tagArm = tagArm + 1
-          } else if u == IR_STUB_UNIT {
-            notTaken = notTaken + 1
-          } else if u == -6 {
-            foreign = foreign + 1
-          } else if u == -5 {
-            openSig = openSig + 1
-          } else if u == -4 {
-            openKey = openKey + 1
-          } else if u == -3 {
-            stubs = stubs + 1
-          } else if u == -2 {
-            noSlot = noSlot + 1
-          } else if u < 0 {
-            missing = missing + 1
-          } else {
-            pairs = pairs + 1
+          if u >= 0 {
             const vs = vcByUnit[u] ?? []
             vs.push(v)
             vcByUnit[u] = vs
-            const ku = elabKeyAtPos(u)
-            if ku >= 0 && elabKeySig(ku) < 0 { atOpen = atOpen + 1 }
             const as = vcArgs[v]
             const vp = vcPlace[v]
             if vp >= 0 && vp < placeUnit.length && placeUnit[vp] != -2 {
               noteCaller(u, placeUnit[vp])
-            }
-            const want = unitArity[u] ?? -1
-            if vcArgsKnown[v] && want >= 0 && want != as.length {
-              arityOff = arityOff + 1
             }
             // A call through a closure reaches its member at the closure's signature: a parameter
             // that signature holds functions at is a boundary, as a direct call's written one is.
@@ -3519,22 +3483,7 @@ function closeOverMembers(): i32[] {
       v = v + 1
     }
   }
-  return [
-    pairs,
-    arityOff,
-    missing,
-    noSlot,
-    stubs,
-    openKey,
-    atOpen,
-    openSig,
-    foreign,
-    tagArm,
-    foreignAtSig,
-    resolvedLateAtDecide,
-    instGrewByDecide,
-    notTaken,
-  ]
+  return 0
 }
 
 // Whether creation `c` names a declared function that captures nothing: a value whose unit at
@@ -3554,13 +3503,6 @@ function creationUnitAt(c: i32, sg: i32): i32 {
   const at = instOf(crDecl[c], sg, -1, frameOf(crSlot[c]))
   if at < 0 { return -6 }
   if crCapturing[c] && !sharesEnv(at, crSlot[c]) { return -6 }
-  if gFnrepShadow == 1 {
-    let q = 0
-    while q < monoInstFe.length && monoInstFe[q] != at { q = q + 1 }
-    if q >= instAtWalk && q < monoInstFe.length {
-      resolvedLate = resolvedLate + 1
-    }
-  }
   return at
 }
 
@@ -3586,15 +3528,6 @@ function sharesEnv(u: i32, fe: i32): boolean {
     && fnParent[u] >= 0
     && fnParent[u] == fnParent[fe]
 }
-
-// Under the shadow: resolutions to an instance registered after the walk began, and, at the
-// decision, those and the instances registered since the walk began.
-let resolvedLate = 0
-let resolvedLateAtDecide = 0
-let instGrewByDecide = 0
-
-// The instance registry's size as the walk's first unit begins (`closeOverMembers`' shadow row).
-let instAtWalk = -1
 
 // Today's storage of place `p` (plan §5): `tag` where its type carries a tagged set or its rep is
 // a scalar of a function type, `closure` where its rep is a closure, else "".
@@ -3747,8 +3680,7 @@ export function irFnrepDecide(): i32 {
   decKind = []
   decMembers = []
   closeOverMembers()
-  resolvedLateAtDecide = resolvedLate
-  instGrewByDecide = monoInstFe.length - instAtWalk
+  applyEqJoins()
   const flip: {[i32]: boolean} = Map()
   let p = 0
   while p < pcCount(PC) {
@@ -6420,16 +6352,12 @@ function addAll(to: i32[], from: i32[]): boolean {
 // Reach with each container slot keyed by its allocation site (design §4): a site moves along the
 // directed edges as a member does, and an access reaches that slot of each site its container holds.
 // A site slot answers at the class slot that first reached it; a container holding no site falls
-// back to its class's slot, counted in `sitelessAccesses`.
-let sitelessAccesses = 0
-
 // `reachSites` with each creation's index into the sets given by `mix` (-1 for none).
 function reachSitesBy(
   sts: {[i32]: i32[]},
   slotIx: {[string]: i32},
   mix: i32[],
 ): {[i32]: i32[]} {
-  sitelessAccesses = 0
   const rel = relevantClasses()
   const n0 = pcCount(PC)
   const adj: {[i32]: i32[]} = Map()
@@ -6475,12 +6403,7 @@ function reachSitesBy(
   }
   reachRootsBuild()
   const escaped = sitesEscaping(inAdj)
-  sitesEscaped = 0
-  for _k, ev in escaped {
-    if ev { sitesEscaped = sitesEscaped + 1 }
-  }
   cloneBaseOf = Map()
-  siteClones = 0
   const cloneIx: {[string]: i32} = Map()
   let nextSite = sitePlace.length
   const axOf: {[i32]: i32[]} = Map()
@@ -6681,7 +6604,6 @@ function reachSitesBy(
             if t < 0 {
               t = nextSite
               nextSite = nextSite + 1
-              siteClones = siteClones + 1
               cloneIx[ck] = t
               cloneBaseOf[t] = base
             }
@@ -6709,7 +6631,6 @@ function reachSitesBy(
         if cc >= 0 && (sts[cc] ?? []).length == 0 && !(loose[cc] ?? false) {
           loose[cc] = true
           grew = true
-          sitelessAccesses = sitelessAccesses + 1
         }
       }
       x = x + 1
@@ -6944,9 +6865,6 @@ function reachRootsBuild() {
 
 // Each call's own copy of a site, by clone id: its base site (`reachSites`).
 let cloneBaseOf: {[i32]: i32} = Map()
-// The last site reach's clones and the sites it kept whole because they escape their maker.
-let siteClones = 0
-let sitesEscaped = 0
 
 // Whether each site, along every edge but a call's result edge, reaches a place other than a
 // variable, parameter, result or tag place: stored in a slot or a global, so a caller's copy may be
@@ -7223,9 +7141,9 @@ function layoutText(ks: string[], ts: i32[]): string {
   return lay
 }
 
-// A creation's entries at keys `ks` of sealed types `ts`: at each, its member's unit there as a
-// conversion entry (`fnrepConvSet`), else -1 for its own slot.
-// The unit each key's entry would take (`keyUnitIn`), or -1; registers nothing.
+// A creation's entries at keys `ks` of sealed types `ts`: at each key in `need` (directionally
+// reached from this creation), its member's unit there as a conversion entry (`fnrepConvSet`),
+// else -1 for its own slot.
 function bundleUnits(
   d: i32,
   capturing: boolean,
@@ -7233,11 +7151,17 @@ function bundleUnits(
   own: i32,
   ks: string[],
   ts: i32[],
+  need: i32[],
 ): i32[] {
   const sigOk = cloSigKeyExt(fe) != "" && !cloLifted(fe)
   const us: i32[] = []
   let i = 0
   while i < ks.length {
+    if !i32ListHas(need, i) {
+      us.push(-1)
+      i = i + 1
+      continue
+    }
     const ft = tyAt(ts[i])
     const at = cloSigTypeIdxAt(cloSigPosOfKey(ks[i]))
     const ownKey = at == cloSigTypeIdxAt(cloSigPosOfKey(cloSigKeyExt(fe)))
@@ -7255,8 +7179,9 @@ function bundleRow(
   own: i32,
   ks: string[],
   ts: i32[],
+  need: i32[],
 ): i32[] {
-  const us = bundleUnits(d, capturing, fe, own, ks, ts)
+  const us = bundleUnits(d, capturing, fe, own, ks, ts, need)
   const js: i32[] = []
   let i = 0
   while i < ks.length {
@@ -7269,15 +7194,57 @@ function bundleRow(
   return js
 }
 
+// Directional value-reachability for tag-to-closure conversions (`tcCrPlace`) over `eFrom -> eTo`.
+function dirReachTcBuild(): {[i32]: i32[]} {
+  const reach: {[i32]: i32[]} = Map()
+  if tcCrPlace.length == 0 { return reach }
+  const adj: {[i32]: i32[]} = Map()
+  let e = 0
+  while e < eFrom.length {
+    const s = eFrom[e]
+    const out = adj[s] ?? []
+    out.push(eTo[e])
+    adj[s] = out
+    e = e + 1
+  }
+  const work: i32[] = []
+  let tq = 0
+  while tq < tcCrPlace.length {
+    const p = tcCrPlace[tq]
+    if p >= 0 {
+      const at = reach[p] ?? []
+      if !i32ListHas(at, tq) {
+        at.push(tq)
+        reach[p] = at
+        work.push(p)
+      }
+    }
+    tq = tq + 1
+  }
+  while work.length > 0 {
+    const p = work.pop() ?? -1
+    if p < 0 { continue }
+    const from = reach[p] ?? []
+    for q in adj[p] ?? [] {
+      const to = reach[q] ?? []
+      if addAll(to, from) {
+        reach[q] = to
+        work.push(q)
+      }
+    }
+  }
+  return reach
+}
+
 // member-at-signature: a class stored as closures whose calls the walk all recorded, one type per
-// `$fnsig` key, none at another class's call node, gives each recorded
-// creation one entry per key (`fnrepBundleSet`): its slot's own at its own key, else a conversion
-// entry of the member's unit at the key (`keyUnitOf`), else its own.
+// `$fnsig` key, none at another class's call node, gives each recorded creation one entry per key
+// it directionally reaches (`dirReach` / `dirReachTc`, `fnrepBundleSet`), else its own slot.
 export function irFnrepConvNote() {
   fnrepBundlesReset()
   vcField = Map()
   vcFieldK = Map()
   vcFieldSig = Map()
+  const dirReachTc = dirReachTcBuild()
   const unseen = unseenCallClasses()
   // The decision ran before the walk's last joins: its outcomes by today's root, none where two
   // outcomes have since met.
@@ -7339,6 +7306,8 @@ export function irFnrepConvNote() {
   const miss: {[i64]: boolean} = Map()
   const keysOf: {[i32]: string[]} = Map()
   const tysOf: {[i32]: i32[]} = Map()
+  const crKeys: {[string]: i32[]} = Map()
+  const tcKeys: {[string]: i32[]} = Map()
   const bad: {[i32]: boolean} = Map()
   const callOf: {[i64]: i32} = Map()
   const keyAt: {[i32]: string} = Map()
@@ -7369,11 +7338,34 @@ export function irFnrepConvNote() {
       const at = if t >= 0 { keyIndexOf(ks, ts, key, t) } else { -1 }
       if key == "" || t < 0 || irTyOpen(t) {
         bad[r] = true
-      } else if at < 0 {
-        ks.push(key)
-        ts.push(t)
-        keysOf[r] = ks
-        tysOf[r] = ts
+      } else {
+        let ki = at
+        if ki < 0 {
+          ki = ks.length
+          ks.push(key)
+          ts.push(t)
+          keysOf[r] = ks
+          tysOf[r] = ts
+        }
+        // Union reached keys per emitted siteKey so one site lowered multiple times never drops a key.
+        for c2 in dirReach[q] ?? [] {
+          if crSlot[c2] >= 0 && crMcAt[c2] >= 0 {
+            const sk = siteKey(crSlot[c2], crMcAt[c2], crUnit[c2])
+            const ck2 = crKeys[sk] ?? []
+            if !i32ListHas(ck2, ki) {
+              ck2.push(ki)
+              crKeys[sk] = ck2
+            }
+          }
+        }
+        for tc2 in dirReachTc[q] ?? [] {
+          const sk = tcSiteOf(tc2)
+          const tk2 = tcKeys[sk] ?? []
+          if !i32ListHas(tk2, ki) {
+            tk2.push(ki)
+            tcKeys[sk] = tk2
+          }
+        }
       }
     }
     v = v + 1
@@ -7432,8 +7424,9 @@ export function irFnrepConvNote() {
     // A split crossing site keeps no bundle, so a class needing an entry there is not served.
     let ts1 = 0
     while !(bad[r] ?? false) && ts1 < tcCrPlace.length {
-      if find(tcCrPlace[ts1]) == r && (tcSplit[tcSiteOf(ts1)] ?? false) {
-        if tcNeeds(ts1, ks, ts) { bad[r] = true }
+      const site1 = tcSiteOf(ts1)
+      if find(tcCrPlace[ts1]) == r && (tcSplit[site1] ?? false) {
+        if tcNeeds(ts1, ks, ts, tcKeys[site1] ?? []) { bad[r] = true }
       }
       ts1 = ts1 + 1
     }
@@ -7449,6 +7442,7 @@ export function irFnrepConvNote() {
         memberOwnTy(c2, fe),
         ks,
         ts,
+        crKeys[siteKey(fe, crMcAt[c2], crUnit[c2])] ?? [],
       )
       let i = 0
       while i < js.length {
@@ -7460,9 +7454,9 @@ export function irFnrepConvNote() {
       }
       rows.push(js)
     }
-    // A call whose entry for a creation is its own unit, of an open type no check judged, has no
-    // unit to call there where that unit's built parameters are not the key's or the call's own
-    // (`unitBuiltAt`). A member known not to fit is never reached (`memberFitsAt`).
+    // A call whose entry for a reaching creation is its own unit, of an open type no check judged,
+    // has no unit to call there where that unit's built parameters are not the key's or the call's
+    // own (`unitBuiltAt`).
     let wm = 0
     while wm < vcPlace.length {
       const qm = vcPlace[wm]
@@ -7473,9 +7467,11 @@ export function irFnrepConvNote() {
           keyAt[vcFnsig[wm]] ?? "",
           sealedCallTy(wm),
         )
+        const reachM = dirReach[qm] ?? []
         let cm = 0
         for c4 in byClass[r] ?? [] {
           if im >= 0
+            && i32ListHas(reachM, c4)
             && rows[cm][im] < 0
             && ownFits(memberOwnTy(c4, crSlot[c4]), ts[im]) == -1
             && !(unitBuiltAt(crSlot[c4], ts[im])
@@ -7489,8 +7485,9 @@ export function irFnrepConvNote() {
     }
     let tw = 0
     while !any && tw < tcCrPlace.length {
-      if find(tcCrPlace[tw]) == r && !(tcSplit[tcSiteOf(tw)] ?? false) {
-        any = tcNeeds(tw, ks, ts)
+      const sitew = tcSiteOf(tw)
+      if find(tcCrPlace[tw]) == r && !(tcSplit[sitew] ?? false) {
+        any = tcNeeds(tw, ks, ts, tcKeys[sitew] ?? [])
       }
       tw = tw + 1
     }
@@ -7511,7 +7508,12 @@ export function irFnrepConvNote() {
       const fe = tcCrFe[tc]
       const site = tcSiteOf(tc)
       if find(tcCrPlace[tc]) == r && !(tcSplit[site] ?? false) {
-        fnrepBundleSet(fe, tcCrAt[tc], tcCrUnit[tc], tcRow(tc, ks, ts))
+        fnrepBundleSet(
+          fe,
+          tcCrAt[tc],
+          tcCrUnit[tc],
+          tcRow(tc, ks, ts, tcKeys[site] ?? []),
+        )
       }
       tc = tc + 1
     }
@@ -7532,19 +7534,17 @@ export function irFnrepConvNote() {
       w = w + 1
     }
   }
-  // A call of a class kept at today's storage reaches each creation's own unit; one built at closed
-  // parameters other than the call's, at the call's `$fnsig`, would read the arguments as another
-  // type (`i32` as `boolean`), so it has no unit there either.
+  // A call of a class kept at today's storage reaches each directionally-reaching creation's own
+  // unit; one built at closed parameters other than the call's, at the call's `$fnsig`, would
+  // read the arguments as another type (`i32` as `boolean`), so it has no unit there either.
   let wv = 0
   while wv < vcPlace.length {
     const qv = vcPlace[wv]
     const rv = if qv >= 0 { find(qv) } else { -1 }
     if rv >= 0 && (!keysOf.has(rv) || (bad[rv] ?? false)) {
-      let cv = 0
-      while cv < crPlace.length {
+      for cv in dirReach[qv] ?? [] {
         const fev = crSlot[cv]
         if crPlace[cv] >= 0
-          && find(crPlace[cv]) == rv
           && fev >= 0
           && cloSigKeyExt(fev) == (keyAt[vcFnsig[wv]] ?? "")
           && unitBuiltClosed(fev)
@@ -7552,7 +7552,6 @@ export function irFnrepConvNote() {
           && !unitBuiltAt(fev, ownSigTy(wv, -1)) {
           miss[convKey(cv, wv)] = true
         }
-        cv = cv + 1
       }
     }
     wv = wv + 1
@@ -7561,18 +7560,26 @@ export function irFnrepConvNote() {
   return 0
 }
 
-// The entries set-id conversion site `tc` stores at keys `ks` typed `ts`.
-function tcRow(tc: i32, ks: string[], ts: i32[]): i32[] {
+// The entries set-id conversion site `tc` stores at keys `ks` typed `ts`, for reached keys `need`.
+function tcRow(tc: i32, ks: string[], ts: i32[], need: i32[]): i32[] {
   const fe = tcCrFe[tc]
   const d = memberOfSlot(fe)
-  return bundleRow(d, false, fe, memberOwnTyIn(d, tcCrPlace[tc], fe), ks, ts)
+  return bundleRow(
+    d,
+    false,
+    fe,
+    memberOwnTyIn(d, tcCrPlace[tc], fe),
+    ks,
+    ts,
+    need,
+  )
 }
 
-// Whether crossing `tc` needs an entry at one of the keys `ks`/`ts`; registers nothing.
-function tcNeeds(tc: i32, ks: string[], ts: i32[]): boolean {
+// Whether crossing `tc` needs an entry at one of its reached keys `need`; registers nothing.
+function tcNeeds(tc: i32, ks: string[], ts: i32[], need: i32[]): boolean {
   const fe = tcCrFe[tc]
   const d = memberOfSlot(fe)
-  for u in bundleUnits(d, false, fe, memberOwnTyIn(d, tcCrPlace[tc], fe), ks, ts) {
+  for u in bundleUnits(d, false, fe, memberOwnTyIn(d, tcCrPlace[tc], fe), ks, ts, need) {
     if u >= 0 { return true }
   }
   return false
@@ -7683,19 +7690,6 @@ function convRefuse(
     }
     p = p + 1
   }
-  // A call keyed at its own signature is judged against every creation of its class, whatever its
-  // places or decision: no member's own signature is the key.
-  const allOf: {[i32]: i32[]} = Map()
-  let c0 = 0
-  while c0 < crPlace.length {
-    if crPlace[c0] >= 0 && crSlot[c0] >= 0 {
-      const r0 = find(crPlace[c0])
-      const cs = allOf[r0] ?? []
-      cs.push(c0)
-      allOf[r0] = cs
-    }
-    c0 = c0 + 1
-  }
   const cand: i32[] = []
   const candC: i32[] = []
   let v = 0
@@ -7713,7 +7707,10 @@ function convRefuse(
     // a call at the lambda's open type calls the creation's own closure.
     const adapted = vcCalleeTy[v] >= 0 && !irTyOpen(vcCalleeTy[v])
     if r >= 0 && fs >= 0 && (own || byClass.has(r)) {
-      for c in if own { allOf[r] ?? [] } else { byClass[r] ?? [] } {
+      for c in dirReach[q] ?? [] {
+        if crPlace[c] < 0 || crSlot[c] < 0 || (!own && crMcAt[c] < 0) {
+          continue
+        }
         const ms = cloSigTypeIdxAt(cloSigPosOfKey(cloSigKeyExt(crSlot[c])))
         const u = placeUnit[crPlace[c]]
         const listedDecl = (listed[r] ?? false)
