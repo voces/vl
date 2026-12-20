@@ -49,6 +49,36 @@ function str(v: Json | null): string {
   return ""
 }
 
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+let selfLintWasm = ""
+function ensureSelfLint(): string {
+  if selfLintWasm != "" { return selfLintWasm }
+  const out = scratchDir("lbw-self-lint") + "/self-lint.wasm"
+  const br = vlIn(
+    root(),
+    [
+      "build",
+      "scripts/self-lint.vl",
+      "-o",
+      out,
+      "--compiler",
+      env("VL_COMPILER_WASM"),
+    ],
+  )
+  if br.code != 0 {
+    fail(
+      "vl build scripts/self-lint.vl exited \{br.code}: "
+        + decodeUtf8Lossy(br.stderr),
+    )
+  }
+  selfLintWasm = out
+  return out
+}
+
 // The rule's findings for SRC written at `<dir>/<rel>` and checked as `arg` from `dir`.
 function findings(dir: string, rel: string, arg: string): Finding[] {
   const slash = rel.lastIndexOf("/")
@@ -56,17 +86,11 @@ function findings(dir: string, rel: string, arg: string): Finding[] {
     fail("could not make the dir of " + rel)
   }
   writeIn(dir, rel, SRC)
-  const r = vlIn(
-    dir,
-    ["check", arg, "--json", "--compiler", env("VL_COMPILER_WASM")],
-  )
+  const r = vlIn(dir, ["run", ensureSelfLint(), "--", arg])
   const j = parseJson(decodeUtf8Lossy(r.stdout))
   if !(j is Json[]) {
     fail(
-      "vl check --json "
-        + rel
-        + ": want an array, got "
-        + decodeUtf8Lossy(r.stdout),
+      "self-lint " + rel + ": want an array, got " + decodeUtf8Lossy(r.stdout),
     )
   }
   const out: Finding[] = []

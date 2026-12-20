@@ -580,19 +580,9 @@ import {
   lintColAt,
   lintCount,
   lintEndAt,
-  lintFnGlobalsOf,
-  lintHoleFieldsOf,
   lintLineAt,
-  lintMapGlobalsOf,
   lintMsgAt,
-  lintReaderScanOf,
-  lintReadersOf,
   lintReset,
-  lintScopeReadsGraph,
-  lintSetGraphHoles,
-  lintSetImportedFns,
-  lintSetImportedMaps,
-  lintSetImportedReaders,
   lintSetPath,
   lintSetPlusLinks,
   lintSetScalarReads,
@@ -1728,277 +1718,6 @@ function plusLinksFor(m: i32, src: string): i32 {
   return 0
 }
 
-// Per module of the resolved graph, the import locals that bind a map global of the module
-// they come from (what `sentinel-index-unguarded` reads as a key subscript) and those binding
-// a top-level function (what `kind-ladder-incomplete` reads as a delegation). Built once per
-// lint run, in one pass over the import entries; `only` >= 0 limits it to that importer.
-let ilMaps: {[string]: i32}[] = []
-let ilFns: {[string]: i32}[] = []
-// Each module's two global scans by key, kept with the source they read: both are pure
-// functions of it, so one check run walks a module shared by many roots once.
-const ilGlobSrc: {[string]: string} = Map()
-const ilGlobMaps: {[string]: {[string]: i32}} = Map()
-const ilGlobFns: {[string]: {[string]: i32}} = Map()
-
-// Fills module `to`'s map-global and top-level-function sets, from the per-source cache when
-// its source is unchanged.
-function ilScanMod(
-  to: i32,
-  globals: {[string]: i32}[],
-  fns: {[string]: i32}[],
-  scanned: boolean[],
-) {
-  if scanned[to] { return 0 }
-  const key = modKeys[to]
-  const keptMaps = ilGlobMaps[key]
-  const keptFns = ilGlobFns[key]
-  if (
-    keptMaps != null
-    && keptFns != null
-    && (ilGlobSrc[key] ?? "") == modSrcs[to]
-  ) {
-    globals[to] = keptMaps
-    fns[to] = keptFns
-  } else {
-    globals[to] = lintMapGlobalsOf(modSrcs[to])
-    fns[to] = lintFnGlobalsOf(modSrcs[to])
-    ilGlobSrc[key] = modSrcs[to]
-    ilGlobMaps[key] = globals[to]
-    ilGlobFns[key] = fns[to]
-  }
-  scanned[to] = true
-  return 0
-}
-
-// The import entry that records re-export `j`, or -1.
-function ilReExpImport(j: i32): i32 {
-  for m, k in impMod {
-    if (
-      m == reExpMod[j]
-      && k < impLocal.length
-      && j < reExpLocal.length
-      && impLocal[k] == reExpLocal[j]
-      && k < impName.length
-      && k < impKey.length
-    ) {
-      return k
-    }
-  }
-  return -1
-}
-
-// Adds to a re-exporting module's function set each public name of an `export { a as b } from`
-// whose source binds a top-level function, through chains. A grown set is a copy: the cached
-// one is a function of its own source, and this answer reads the target's too.
-function ilReExportFns(
-  globals: {[string]: i32}[],
-  fns: {[string]: i32}[],
-  scanned: boolean[],
-) {
-  let grew = true
-  while grew {
-    grew = false
-    for r, j in reExpMod {
-      const k = ilReExpImport(j)
-      const to = if k >= 0 { modKeyIx[impKey[k]] ?? -1 } else { -1 }
-      if (
-        to >= 0
-        && to < fns.length
-        && r >= 0
-        && r < fns.length
-        && j < reExpPublic.length
-      ) {
-        ilScanMod(to, globals, fns, scanned)
-        ilScanMod(r, globals, fns, scanned)
-        const pub = reExpPublic[j]
-        if (fns[to][impName[k]] ?? 0) == 1 && (fns[r][pub] ?? 0) != 1 {
-          const own: {[string]: i32} = Map()
-          for nm, v in fns[r] { own[nm] = v }
-          own[pub] = 1
-          fns[r] = own
-          grew = true
-        }
-      }
-    }
-  }
-  return 0
-}
-
-function importedNamesBuild(only: i32): i32 {
-  ilMaps = []
-  ilFns = []
-  // A graph with no module whose rules read these facts stages none, as `importedNamesFor`
-  // does for a module it has no row for.
-  if only < 0 && !graphLintReadsGraph() {
-    ilHoles = Map()
-    ilReaders = []
-    ilScanOf = []
-    return 0
-  }
-  const globals: {[string]: i32}[] = []
-  const fns: {[string]: i32}[] = []
-  const scanned: boolean[] = []
-  let m = 0
-  while m < modKeys.length && m < modSrcs.length {
-    globals.push(Map())
-    fns.push(Map())
-    scanned.push(false)
-    ilMaps.push(Map())
-    ilFns.push(Map())
-    m = m + 1
-  }
-  ilReExportFns(globals, fns, scanned)
-  let k = 0
-  while (
-    k < impMod.length
-    && k < impKey.length
-    && k < impName.length
-    && k < impLocal.length
-  ) {
-    const from = impMod[k]
-    const to = modKeyIx[impKey[k]] ?? -1
-    const wanted = only < 0 || from == only
-    if (
-      wanted
-      && from >= 0
-      && from < ilMaps.length
-      && to >= 0
-      && to < globals.length
-    ) {
-      ilScanMod(to, globals, fns, scanned)
-      if (globals[to][impName[k]] ?? 0) == 1 { ilMaps[from][impLocal[k]] = 1 }
-      if (fns[to][impName[k]] ?? 0) == 1 { ilFns[from][impLocal[k]] = 1 }
-    }
-    k = k + 1
-  }
-  graphHolesBuild()
-  return graphReadersBuild()
-}
-
-// Whether some module `lintGraphRun` lints is scoped to a rule that reads the graph facts.
-function graphLintReadsGraph(): boolean {
-  let m = 0
-  while m < modKeys.length && m < modFound.length {
-    const reads = lintScopeReadsGraph(lintScopeKeyOf(modKeys[m]))
-    if modFound[m] != 0 && lgWants(m) && reads { return true }
-    m = m + 1
-  }
-  return false
-}
-
-// Per module, the import locals naming a reader of the module they come from
-// (`lintSetImportedReaders`), closed over the graph: a module is re-closed only while one
-// of its imports gains a reader. Each source is walked once per change, into its lint
-// scan slot (`ilScanSlot`, by key), never once per round.
-let ilReaders: {[string]: i32}[] = []
-let ilScanOf: i32[] = []
-const ilScanSrc: {[string]: string} = Map()
-const ilScanSlot: {[string]: i32} = Map()
-
-function graphReadersBuild(): i32 {
-  ilReaders = []
-  ilScanOf = []
-  const own: {[string]: i32}[] = []
-  const stale: boolean[] = []
-  let m = 0
-  while m < modKeys.length && m < modSrcs.length && m < modFound.length {
-    const key = modKeys[m]
-    let slot = ilScanSlot[key] ?? -1
-    if modFound[m] != 0 && (slot < 0 || (ilScanSrc[key] ?? "") != modSrcs[m]) {
-      slot = lintReaderScanOf(modSrcs[m], slot)
-      ilScanSlot[key] = slot
-      ilScanSrc[key] = modSrcs[m]
-    }
-    ilScanOf.push(slot)
-    ilReaders.push(Map())
-    own.push(Map())
-    stale.push(modFound[m] != 0)
-    m = m + 1
-  }
-  let again = true
-  while again {
-    again = false
-    m = 0
-    while m < own.length {
-      if stale[m] { own[m] = lintReadersOf(ilScanOf[m], ilReaders[m]) }
-      stale[m] = false
-      m = m + 1
-    }
-    let k = 0
-    while (
-      k < impMod.length
-      && k < impKey.length
-      && k < impName.length
-      && k < impLocal.length
-    ) {
-      const from = impMod[k]
-      const to = modKeyIx[impKey[k]] ?? -1
-      const nm = impName[k]
-      if from >= 0 && from < own.length && to >= 0 && to < own.length {
-        const isReader = (own[to][nm] ?? 0) == 1
-          || (ilReaders[to][nm] ?? 0) == 1
-        if isReader && (ilReaders[from][impLocal[k]] ?? 0) != 1 {
-          ilReaders[from][impLocal[k]] = 1
-          stale[from] = modFound[from] != 0
-          again = true
-        }
-      }
-      k = k + 1
-    }
-  }
-  return 0
-}
-
-// The hole fields of every module the graph read (`lintSetGraphHoles`), and each module's
-// own set, kept by module key while its source is unchanged.
-let ilHoles: {[string]: i32} = Map()
-const ilHoleSrc: {[string]: string} = Map()
-const ilHoleSet: {[string]: {[string]: i32}} = Map()
-
-function graphHolesBuild(): i32 {
-  ilHoles = Map()
-  let m = 0
-  while m < modKeys.length && m < modSrcs.length && m < modFound.length {
-    if modFound[m] != 0 {
-      const key = modKeys[m]
-      let set = ilHoleSet[key] ?? Map()
-      if (ilHoleSrc[key] ?? "") != modSrcs[m] || ilHoleSet[key] == null {
-        set = lintHoleFieldsOf(modSrcs[m])
-        ilHoleSrc[key] = modSrcs[m]
-        ilHoleSet[key] = set
-      }
-      for f in set.keys() {
-        if (set[f] ?? 0) == 1 { ilHoles[f] = 1 }
-      }
-    }
-    m = m + 1
-  }
-  return 0
-}
-
-// Stage module `m`'s imported map globals and functions when the graph's source for `m` is
-// `src`, else none.
-function importedNamesFor(m: i32, src: string): i32 {
-  const ok = m >= 0
-    && m < ilMaps.length
-    && m < ilFns.length
-    && m < ilReaders.length
-    && m < ilScanOf.length
-    && m < modSrcs.length
-  if ok && modSrcs[m] == src {
-    lintSetImportedMaps(ilMaps[m])
-    lintSetImportedFns(ilFns[m])
-    lintSetGraphHoles(ilHoles)
-    lintSetImportedReaders(ilReaders[m], ilScanOf[m])
-  } else {
-    lintSetImportedMaps(Map())
-    lintSetImportedFns(Map())
-    lintSetGraphHoles(Map())
-    lintSetImportedReaders(Map(), -1)
-  }
-  return 0
-}
-
 // The current document's path, staged one code point at a time — the same protocol
 // `srcPush`/`srcReset` uses for source text, since a JS host cannot construct a VL
 // `string` argument directly (only another VL caller can, via `srcSetStr`). A
@@ -2148,8 +1867,6 @@ function lintSrcRun(): i32 {
     markNeverCallsByDecl()
     lintSetSource(vcSource())
     plusLinksFor(0, vcSource())
-    importedNamesBuild(0)
-    importedNamesFor(0, vcSource())
     lint(banked)
     return lintCount()
   }
@@ -2170,11 +1887,8 @@ function lintSrcRun(): i32 {
   }
   // No checker ran, so the never-returning calls are marked from the declarations alone.
   markNeverCallsByDecl()
-  // Comments never reach the arena; the comment-budget rules read the text.
   lintSetSource(vcSource())
   plusLinksFor(0, vcSource())
-  importedNamesBuild(0)
-  importedNamesFor(0, vcSource())
   lint(root)
   return lintCount()
 }
@@ -2271,7 +1985,6 @@ function lintGraphRun(): i32 {
     return lgCodes.length
   }
   symSetEnabled(0)
-  importedNamesBuild(-1)
   let m = 0
   while m < modKeys.length {
     if modFound[m] != 0 && lgWants(m) {
@@ -2288,7 +2001,6 @@ function lintGraphRun(): i32 {
         lintSetSource(modSrcs[m])
         lintSetPath(lintScopeKeyOf(modKeys[m]))
         plusLinksFor(m, modSrcs[m])
-        importedNamesFor(m, modSrcs[m])
         lint(root)
         lgCopySink(m)
       }

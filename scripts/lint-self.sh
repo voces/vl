@@ -64,6 +64,23 @@ esac
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
+# Build the repo-internal self-lint runner once for this run (all VL-repo-only rules
+# live in scripts/self-lint-rules.vl, outside user-facing `vl check`).
+"$VL" build scripts/self-lint.vl -o "$WORK/self-lint.wasm" >/dev/null
+
+join_reports() { # <out> <report>...
+  local out=$1 sep="" body
+  shift
+  {
+    printf '['
+    for f in "$@"; do
+      body=$(sed -e '1s/^[[:space:]]*\[//' -e '$s/\][[:space:]]*$//' "$f")
+      if [ -n "$body" ]; then printf '%s%s' "$sep" "$body"; sep=","; fi
+    done
+    printf ']\n'
+  } > "$out"
+}
+
 # THE RATCHET EXEMPTIONS. The four comment codes (`comment-block-too-long`,
 # `comment-measurement-uncited`, `comment-shouting`, `comment-history`),
 # `arena-scan-outside-pass`, `kind-ladder-incomplete` / `kind-ladder-split`,
@@ -87,10 +104,14 @@ trap 'rm -rf "$WORK"' EXIT
 # `vl check --budget scripts/interp-budget-baseline.json`: std/'s and scripts/' standing
 # `+` chains are baselined rather than rewritten, and a new one fails this script.
 lint_graded() { # <target> <json path>
-  local rc=0
-  "$VL" check "$1" --severity info --json > "$2" 2> "$2.err" || rc=$?
+  local rc=0 rrc=0
+  "$VL" check "$1" --severity info --json > "$2.lang" 2> "$2.err" || rc=$?
   cat "$2.err"
-  if [ "$rc" -gt 1 ]; then cat "$2"; return "$rc"; fi
+  if [ "$rc" -gt 1 ]; then cat "$2.lang"; return "$rc"; fi
+  "$VL" run "$WORK/self-lint.wasm" -- "$1" > "$2.repo" 2> "$2.repo.err" || rrc=$?
+  cat "$2.repo.err"
+  if [ "$rrc" -gt 1 ]; then cat "$2.repo"; return "$rrc"; fi
+  join_reports "$2" "$2.lang" "$2.repo"
   # shellcheck disable=SC2046  # the word split is the point: zero or more codes
   "$VL" run scripts/lint-filter.vl -- "$2" \
     $("$VL" check --budget scripts/comment-budget-baseline.json --exempt-codes) \
@@ -234,18 +255,6 @@ wait "$SCRIPTS_PID" || SCRIPTS_RC=$?
 # is every compiler/*.vl; arena-scan's and unused-state's add `std`, interp's `std` and `scripts`
 # (tests/vl-scripts/budget_targets.test.vl holds both facts). `--findings` takes one report, so the
 # runs' arrays are joined; a position two reports share counts once.
-join_reports() { # <out> <report>...
-  local out=$1 sep="" body
-  shift
-  {
-    printf '['
-    for f in "$@"; do
-      body=$(sed -e '1s/^[[:space:]]*\[//' -e '$s/\][[:space:]]*$//' "$f")
-      if [ -n "$body" ]; then printf '%s%s' "$sep" "$body"; sep=","; fi
-    done
-    printf ']\n'
-  } > "$out"
-}
 join_reports "$WORK/scan.json" "$WORK/graph.json" "$WORK/std.json"
 join_reports "$WORK/interp.json" "$WORK/graph.json" "$WORK/std.json" "$WORK/scripts.json"
 # The report is a temp file gone at exit, and a lint report names no source lines, so the

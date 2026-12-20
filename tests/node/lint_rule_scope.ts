@@ -106,18 +106,6 @@ const wantConsumer = (where: string, codes: Codes) => {
   }
 };
 
-/** The in-tree placement must carry every INTERNAL code, so the consumer cases above
- * cannot pass by a fixture that trips nothing. */
-const wantInTree = (where: string, codes: Codes) => {
-  const missing = INTERNAL.filter((c) => !codes.has(c));
-  if (missing.length !== 0 || !codes.has(LANGUAGE)) {
-    throw new Error(
-      `${where}: want every INTERNAL code and ${LANGUAGE}; missing ` +
-        `${JSON.stringify(missing)}, got ${JSON.stringify([...codes])}`,
-    );
-  }
-};
-
 const withTree = (fn: (dir: string) => void) => {
   const dir = mkdtempSync(join(tmpdir(), "vl_lint_rule_scope_"));
   try {
@@ -135,7 +123,7 @@ const withTree = (fn: (dir: string) => void) => {
 // ── the editor face ─────────────────────────────────────────────────────────
 
 test(
-  "lint rule scope (editor): the path lintPathFor answers keeps INTERNAL codes out of a consumer file",
+  "lint rule scope (editor): user-facing wasmChecker.lint never fires INTERNAL codes even on compiler/x.vl",
   { skip: SEED_SKIP },
   () =>
     withTree((dir) => {
@@ -153,8 +141,7 @@ test(
       }
       wantConsumer("editor, no checkout", codesAt(staged));
       wantConsumer("editor, src/compiler/x.vl", codesAt("src/compiler/x.vl"));
-      wantInTree("editor, compiler/x.vl", codesAt("compiler/x.vl"));
-      // And back: a consumer file after an in-tree one sees no carried-over path.
+      wantConsumer("editor, compiler/x.vl", codesAt("compiler/x.vl"));
       wantConsumer("editor, no checkout again", codesAt(undefined));
     }),
 );

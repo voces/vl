@@ -87,26 +87,45 @@ function fixtures(): Fixture[] {
 type Diag = { file: string, code: string, line: i32, message: string }
 
 // `vl check <rel> --severity info --json` from `dir`; every finding.
-function lintIn(dir: string, rel: string): Diag[] {
-  const r = runIn(
-    dir,
+function rootDir(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+let selfLintWasm = ""
+function ensureSelfLint(): string {
+  if selfLintWasm != "" { return selfLintWasm }
+  const out = scratchDir("cb-self-lint") + "/self-lint.wasm"
+  const br = runIn(
+    rootDir(),
     [
       env("VL_BIN"),
-      "check",
-      rel,
-      "--severity",
-      "info",
-      "--json",
+      "build",
+      "scripts/self-lint.vl",
+      "-o",
+      out,
       "--compiler",
       env("VL_COMPILER_WASM"),
     ],
   )
+  if br.code != 0 {
+    fail(
+      "vl build scripts/self-lint.vl exited \{br.code}: "
+        + decodeUtf8Lossy(br.stderr),
+    )
+  }
+  selfLintWasm = out
+  return out
+}
+
+function lintIn(dir: string, rel: string): Diag[] {
+  const r = runIn(dir, [env("VL_BIN"), "run", ensureSelfLint(), "--", rel])
   if r.code > 1 {
-    fail("vl check " + rel + " exited \{r.code}: " + decodeUtf8Lossy(r.stderr))
+    fail("self-lint " + rel + " exited \{r.code}: " + decodeUtf8Lossy(r.stderr))
   }
   const j = parseJson(decodeUtf8Lossy(r.stdout))
   if !(j is Json[]) {
-    fail("vl check --json: want an array, got " + decodeUtf8Lossy(r.stdout))
+    fail("self-lint --json: want an array, got " + decodeUtf8Lossy(r.stdout))
   }
   const out: Diag[] = []
   for x in j {

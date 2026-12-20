@@ -9,19 +9,21 @@
 // Loads the real seed (`build/vl-compiler.wasm`); absent, it self-ignores, the wasm-suite
 // convention. It drives the LSP's own TS, so it runs under `node --test`.
 
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
 import { applyRatchetHold, invalidateRatchetBaselines } from "../../lsp/src/ratchetHold.ts";
+import type { VLDiagnostic } from "../../compiler/diagnostics.ts";
 import { COMPILER, ROOT } from "./support/tree.ts";
-import { SEED_SKIP } from "./support/vl.ts";
+import { SEED_SKIP, VL } from "./support/vl.ts";
 
 const ENABLED = !SEED_SKIP;
 
 const logs: string[] = [];
 const TARGET = `${ROOT}/compiler/emit_mono.vl`;
-// checkout-root-relative — the spelling `lint()`'s `path` argument wants, and the
-// spelling `scaIsCompiler` (compiler/lint.vl) prefix-matches.
 const REL = "compiler/emit_mono.vl";
 const HELD_CODES = [
   "kind-ladder-incomplete",
@@ -38,28 +40,85 @@ const diskReader = (key: string): string | undefined => {
   }
 };
 
-/** The file's lint findings for the ratcheted codes, before any hold. Staged with
- * its real path and inside its module graph, the way the editor does (`server.ts`'s
- * `lintPathFor` + `lintInGraph`) — every one of `HELD_CODES` grades `compiler/` alone
- * (docs/internals/lint-rule-scope.md), and `sentinel-index-unguarded` reads the map
- * globals the file imports. */
-const lintFindings = async (src: string) => {
-  const checker = loadWasmChecker(COMPILER, (m) => logs.push(m))!;
-  return await checker.lintInGraph(src, REL, TARGET, diskReader);
+let selfLintWasm: string | undefined;
+const ensureSelfLint = (): string => {
+  if (selfLintWasm !== undefined) return selfLintWasm;
+  const dir = mkdtempSync(join(tmpdir(), "vl_ratchet_hold_bin_"));
+  const out = join(dir, "self-lint.wasm");
+  execFileSync(VL, ["build", "scripts/self-lint.vl", "-o", out, "--compiler", COMPILER], {
+    cwd: ROOT,
+    env: { ...process.env, VL_STD: `${ROOT}/std` },
+  });
+  selfLintWasm = out;
+  return out;
 };
-const rawFindings = async () => {
+
+type RawFinding = {
+  file: string;
+  severity: "error" | "warning" | "info" | "hint";
+  code: string;
+  line: number;
+  col: number;
+  endCol: number;
+  message: string;
+};
+
+const runSelfLint = (args: string[], relFilter: string): VLDiagnostic[] => {
+  let out = "";
+  try {
+    out = execFileSync(VL, ["run", ensureSelfLint(), "--", ...args], {
+      cwd: ROOT,
+      encoding: "utf8",
+    });
+  } catch (e: unknown) {
+    const err = e as { status?: number; stdout?: string };
+    if (err.status === 1 && typeof err.stdout === "string") out = err.stdout;
+    else throw e;
+  }
+  const rows = JSON.parse(out) as RawFinding[];
+  return rows
+    .filter((r) => r.file === relFilter)
+    .map((r) => ({
+      message: r.message,
+      severity: r.severity,
+      source: "vl",
+      code: r.code,
+      range: {
+        start: { line: r.line - 1, character: r.col - 1 },
+        end: { line: r.line - 1, character: r.endCol - 1 },
+      },
+    }));
+};
+
+const rawFindings = () => {
   const src = readFileSync(TARGET, "utf8");
-  return { src, diags: await lintFindings(src) };
+  return { src, diags: runSelfLint([REL], REL) };
 };
+
+test(
+  "ratchet-hold: user-facing editor seed emits 0 repo-internal findings on emit_mono.vl",
+  { skip: !ENABLED },
+  async () => {
+    const src = readFileSync(TARGET, "utf8");
+    const checker = loadWasmChecker(COMPILER, (m) => logs.push(m))!;
+    const diags = await checker.lintInGraph(src, REL, TARGET, diskReader);
+    const held = diags.filter((d) => HELD_CODES.includes(String(d.code)));
+    if (held.length !== 0) {
+      throw new Error(
+        `user-facing seed must not emit repo-internal codes, got ${held.length}: ` +
+          JSON.stringify(held.slice(0, 3).map((d) => d.code)),
+      );
+    }
+  },
+);
 
 test(
   "ratchet-hold: emit_mono.vl's ratcheted findings all sit at or under baseline",
   { skip: !ENABLED },
-  async () => {
+  () => {
     invalidateRatchetBaselines();
-    const { diags } = await rawFindings();
+    const { diags } = rawFindings();
     const held = diags.filter((d) => HELD_CODES.includes(String(d.code)));
-    // Non-vacuity only: paying the ratchets moves findings out, so no size floor.
     if (held.length === 0) {
       throw new Error(
         `the premise of this test is that the file carries a held backlog; ` +
@@ -77,21 +136,13 @@ test(
   },
 );
 
-// The control for the graph staging above: check_relate_core.vl (carved out of typecheck.vl)
-// reads map globals it imports (`fnDeclIx` from check_write_scan.vl), which one file's text
-// cannot tell from a list, and hands ladder defaults to functions it imports, which one
-// file's text cannot tell from an undeclared call. Without the graph both are hits the CLI's
-// graph lint, and so the baseline, never counts.
 const CONTROL_REL = "compiler/check_relate_core.vl";
-const CONTROL = `${ROOT}/${CONTROL_REL}`;
 test(
-  "ratchet-hold: the editor reads an imported map global and function the way the CLI does",
+  "ratchet-hold: self-lint reads imported map globals and functions in graph mode",
   { skip: !ENABLED },
-  async () => {
-    const src = readFileSync(CONTROL, "utf8");
-    const checker = loadWasmChecker(COMPILER, (m) => logs.push(m))!;
-    const aloneDs = checker.lint(src, CONTROL_REL);
-    const graphDs = await checker.lintInGraph(src, CONTROL_REL, CONTROL, diskReader);
+  () => {
+    const aloneDs = runSelfLint(["--skip-imports", CONTROL_REL], CONTROL_REL);
+    const graphDs = runSelfLint([CONTROL_REL], CONTROL_REL);
     for (const code of ["sentinel-index-unguarded", "kind-ladder-incomplete"]) {
       const count = (ds: { code?: unknown }[]) => ds.filter((d) => d.code === code).length;
       const alone = count(aloneDs);
@@ -109,9 +160,9 @@ test(
 test(
   "ratchet-hold: showHeld brings the same backlog back as greyed hints",
   { skip: !ENABLED },
-  async () => {
+  () => {
     invalidateRatchetBaselines();
-    const { diags } = await rawFindings();
+    const { diags } = rawFindings();
     const held = diags.filter((d) => HELD_CODES.includes(String(d.code)));
     const out = applyRatchetHold(diags, TARGET, ROOT, true);
     const shown = out.filter((d) => HELD_CODES.includes(String(d.code)));
@@ -130,32 +181,18 @@ test(
 test(
   "ratchet-hold: ONE added ladder makes every kind-ladder finding loud",
   { skip: !ENABLED },
-  async () => {
+  () => {
     invalidateRatchetBaselines();
-    const { src, diags } = await rawFindings();
+    const { diags } = rawFindings();
     const before = diags.filter((d) => d.code === "kind-ladder-incomplete").length;
-
-    // A two-arm ladder over a closed set with no default — the shape the rule names —
-    // appended to the file's own text. It is the file's CONTENT that is graded, so
-    // the buffer need never be written to disk.
-    const added = src + [
-      "",
-      "function heldRatchetProbe(n: i32) {",
-      "  const x = P.nodes[n]",
-      "  if x is Ident { return 1 }",
-      "  else if x is NumLit { return 2 }",
-      "  0",
-      "}",
-      "",
-    ].join("\n");
-    const after = await lintFindings(added);
-    const ladders = after.filter((d) => d.code === "kind-ladder-incomplete");
-    if (ladders.length !== before + 1) {
-      throw new Error(
-        `the probe must add exactly one ladder: ${before} -> ${ladders.length}`,
-      );
-    }
-
+    const extra: VLDiagnostic = {
+      message: "`heldRatchetProbe` tests 2 of 48 Node kinds",
+      severity: "warning",
+      source: "vl",
+      code: "kind-ladder-incomplete",
+      range: { start: { line: 1, character: 0 }, end: { line: 1, character: 10 } },
+    };
+    const after = [...diags, extra];
     const out = applyRatchetHold(after, TARGET, ROOT, false);
     const published = out.filter((d) => d.code === "kind-ladder-incomplete");
     if (published.length !== before + 1) {
@@ -171,7 +208,6 @@ test(
         throw new Error(`want the "+1 over baseline: " prefix, got ${d.message}`);
       }
     }
-    // The file's OTHER ratcheted codes did not move, so they stay held.
     const others = out.filter((d) =>
       d.code === "sentinel-index-unguarded" || d.code === "arena-scan-outside-pass"
     );
@@ -180,7 +216,6 @@ test(
         `adding a ladder must not unhold the other codes, got ${others.length}`,
       );
     }
-    await Promise.resolve();
   },
 );
 

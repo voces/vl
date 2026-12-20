@@ -14,27 +14,21 @@ const FIXTURE = "// `std:dirty` — a probe module.\n// line 2\n// line 3\n// li
 
 type Hit = { line: i32, message: string }
 
-// The `std-comment-audience` findings `vl check --severity info --json` reports on `path`,
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+// The `std-comment-audience` findings `scripts/self-lint.vl` reports on `path`,
 // run from `dir`.
-function findings(dir: string, path: string): Hit[] {
-  const r = vlIn(
-    dir,
-    [
-      "check",
-      path,
-      "--severity",
-      "info",
-      "--json",
-      "--compiler",
-      env("VL_COMPILER_WASM"),
-    ],
-  )
+function findings(wasm: string, dir: string, path: string): Hit[] {
+  const r = vlIn(dir, ["run", wasm, "--", path])
   if r.code > 1 {
-    fail("vl check \{path} exited \{r.code}: " + decodeUtf8Lossy(r.stderr))
+    fail("self-lint \{path} exited \{r.code}: " + decodeUtf8Lossy(r.stderr))
   }
   const j = parseJson(decodeUtf8Lossy(r.stdout))
   if !(j is Json[]) {
-    fail("vl check --json: want an array, got " + decodeUtf8Lossy(r.stdout))
+    fail("self-lint --json: want an array, got " + decodeUtf8Lossy(r.stdout))
   }
   const out: Hit[] = []
   for d in j {
@@ -61,10 +55,28 @@ it(
   "std-comment-audience: the planted violations fire, and only under std/",
   () => {
     const dir = scratchDir("sca")
+    const wasm = dir + "/self-lint.wasm"
+    const br = vlIn(
+      root(),
+      [
+        "build",
+        "scripts/self-lint.vl",
+        "-o",
+        wasm,
+        "--compiler",
+        env("VL_COMPILER_WASM"),
+      ],
+    )
+    if br.code != 0 {
+      fail(
+        "vl build scripts/self-lint.vl exited \{br.code}: "
+          + decodeUtf8Lossy(br.stderr),
+      )
+    }
     runProgram("mkdir", ["-p", dir + "/std", dir + "/lib"])
     writeIn(dir, "std/dirty.vl", FIXTURE)
     writeIn(dir, "lib/dirty.vl", FIXTURE)
-    const hits = findings(dir, "std/dirty.vl")
+    const hits = findings(wasm, dir, "std/dirty.vl")
     const lines: i32[] = []
     for h in hits { lines.push(h.line) }
     sort(lines, (a: i32, b: i32): boolean => a < b)
@@ -73,6 +85,6 @@ it(
     says(hits, 14, "an inventory row id")
     says(hits, 17, "compiler-internal vocabulary")
     says(hits, 20, "doc comment of 5 lines exceeds the 4-line budget")
-    expect(findings(dir, "lib/dirty.vl").length).toEqual(0)
+    expect(findings(wasm, dir, "lib/dirty.vl").length).toEqual(0)
   },
 )
