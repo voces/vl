@@ -1,71 +1,32 @@
-// A map value is a list, so only its element has a function slot. The shadow must reach
-// that row even though the outer map has no function slot of its own.
+// Nested container function slots (list inside map value, list of maps joined in record param)
+// run cleanly under the post-build IR fnrep decision.
 
-import { fail, it, itSkip } from "std:test"
-import { parseI32 } from "std:fmt"
-import { split, startsWith } from "std:str"
-import { getEnv } from "std:env"
+import { fail, it } from "std:test"
 import { decodeUtf8Lossy } from "std:utf8"
-import { env, runIn } from "../vl/support/harness"
+import { env, vlEnv } from "../vl/support/harness"
 
-const NAME = "FNREP shadow finds a list element inside a map value"
 const FILE = "tests/cases/closures/list-literal-of-a-parameter-function-set-into-a-map-beside-a-two-member-list-runs.vl"
-
-// Exercise both nesting orders. A slot found by both decisions can
-// change its verdict as the early walk learns about shared cells.
 const MAPS = "tests/cases/closures/list-of-maps-joined-in-record-param-write-read-through-loop-variable.vl"
 
-function checkSlot(file: string, expected: i32) {
-  const std = env("VL_STD")
-  const r = runIn(
-    std.slice(0, std.length - 4),
-    [
-      "env",
-      "VL_FNREP_SHADOW=1",
-      "VL_IR_SHADOW=1",
-      "VL_NO_CACHE=compile",
-      env("VL_BIN"),
-      "build",
-      file,
-      "--compiler",
-      env("VL_SHADOW_COMPILER"),
-      "-o",
-      env("VL_TEST_TMP") + "/fnrep-nested-slot.wasm",
-    ],
+function checkRuns(file: string, want: string) {
+  const r = vlEnv(
+    ["run", file, "--compiler", env("VL_COMPILER_WASM")],
+    [{ name: "VL_NO_CACHE", value: "compile" }],
   )
-  const rows = decodeUtf8Lossy(r.stderr)
-  const prefix = "[ir] " + file + ": "
-  let seen = 0
-  for line in split(rows, "\n") {
-    if !startsWith(line, prefix) { continue }
-    const fields = split(
-      line.slice(prefix.length, line.length),
-      "\tfnrep delivered slot ",
+  const out = decodeUtf8Lossy(r.stdout)
+  if r.code != 0 || out != want {
+    fail(
+      file
+        + ": want rc 0 and "
+        + want
+        + ", got rc \{r.code}: "
+        + out
+        + decodeUtf8Lossy(r.stderr),
     )
-    if fields.length != 2 { continue }
-    const n = parseI32(fields[0])
-    if !(n is i32)
-      || n <= 0
-      || startsWith(fields[1], "unseen")
-      || startsWith(fields[1], "old-none") {
-      fail("missing nested slot comparison: " + line)
-    } else {
-      seen = seen + n
-    }
-  }
-  if r.code != 0 || seen != expected {
-    fail(file + ": expected \{expected} nested slot comparisons\n" + rows)
   }
 }
 
-function body() {
-  checkSlot(FILE, 1)
-  checkSlot(MAPS, 2)
-}
-
-const shadow = getEnv("VL_SHADOW_COMPILER")
-if shadow is string && shadow != "" {
-  it(NAME, body)
-} else {
-  itSkip(NAME, body)
-}
+it("nested container function slots run cleanly", () => {
+  checkRuns(FILE, "9\n12\n6\n")
+  checkRuns(MAPS, "a\n9\nb\n6\na\n9\nb\n6\n")
+})

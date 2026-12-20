@@ -125,14 +125,13 @@ internal compiler error at the decision's end. A Tag class whose members' set is
 it; otherwise it takes the set its siblings (the same members, in the same units) share, minted
 tagged (`compiler/check_elab_cap.vl:fnSetDecidedTag`). The units are in the sibling key because a
 key of members alone would re-type together the classes of one member set in different generic
-instances, which are called at different signatures. A class with no re-typed container whose
-members' set has a type is held (`held-shared-set`, a gap below); a class that took a decided set
-is undone where a class of the same members is held, so the two never carry one member list at two
-storages. A class with a container in a keyed unit keeps the hold: an instance's literal builds at
-the rep stamped before the decision. A place of another decided class that carries the members'
-set needs no hold: the class takes a set minted for it, and the set that place carries keeps its
-storage. A place in no decided class that carries it is a flow the walk did not follow, and holds
-the class (`compiler/ir_fnrep.vl:setCarriedUndecided`).
+instances, which are called at different signatures. A class with no re-typed container (unless it
+carries a prebuild-only `RCloTag`), or with a keyed container, whose members' set has a type is held
+(`held-shared-set`, a gap below); a class that took a decided set is undone where a class of the
+same members is held, so the two never carry one member list at two storages. A place of another
+decided class that carries the members' set needs no hold: the class takes a set minted for it,
+and the set that place carries keeps its storage. A place in no decided class that carries it is a
+flow the walk did not follow, and holds the class (`compiler/ir_fnrep.vl:setCarriedUndecided`).
 
 **Module cells.** A global's place is its declaration's, minted with the place. A constant module
 cell's initializer is built outside the walked units, so each of its nodes down its parens is the
@@ -188,11 +187,6 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     `compiler/fnrep_param_kind.vl:fnDecidedParamKind`. A held or undecided parameter and a bundle
     parameter answer at the annotation's kind (`vtKindOfParam`), today's storage; a bundle
     parameter's readers (`bundleHeldTy`, `bundlePickOf`) are the bundle record's gap below.
-  - Staging until R4-6 step 3, run before any unit is built: `compiler/ir_fnrep.vl:irFnrepEarlyParamStore`. A keyed
-    instance's parameter whose checked type carries no tagged set, where its early class stores ids
-    (`compiler/fnrep_early.vl:fnrepEarlyParamStoresId`, which also reads each union place's checked
-    type), is stored at a tagged set of that class's members in `fnrepParamSet`, so the unit builds and the walk sees it. The decision overwrites it
-    where it decides the class; an undo restores it.
   - `compiler/fnrep_state.vl:fnrepLocalSet`: the decided storage of each node the re-type writes,
     for every decided class (one that passed every hold of `compiler/ir_fnrep.vl:irFnrepRetype`,
     an agreeing class included), in every frame (the module and start bodies at slot -1), by the node's source
@@ -531,18 +525,11 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
 
 ## How it is checked
 
-- `compiler/fnrep_early.vl:fnrepDecideEarly` and `fnrepEarlyCensus` (under `$VL_FNREP_SHADOW`,
-  rows under `$VL_IR_SHADOW`): FNREP R4-6's early decision in shadow. Beside the IR's decision
-  (`compiler/ir_build.vl:irFnrepDecideOnce`), from the elaboration's instance table and nothing the
-  IR built and before mono (`compiler/emit_sections.vl:elabPrepare`), it decides each instance's
-  function-typed parameter classes over the elaboration's own instances, uniting the places a call
-  hands on whole with each instance it reaches (`compiler/inst_call_reach.vl:instCallReachAt`). It
-  uses the IR decision's own rule (`compiler/fnrep_state.vl:fnrepRepOf`) and reads capture from the
-  declaration's body (`check_capture_widen.vl:crBodyReads`). After the IR decision it counts, per
-  decided parameter, whether the two agree on id or closure storage; each place it made external,
-  by reason; and, per instance slot, whether its rep agrees with the type mono pinned the
-  parameter at (R4-6). Removed when R4-6's switch makes
-  it the producer.
+- During prebuild (`!irPrebuildDone`), `compiler/ir_build.vl:tagCrossTakes` admits a speculative
+  empty-member `RCloTag` so `irFnrepUnit` sees closure-to-tag moves over complete IR;
+  `compiler/ir_fnrep.vl` records those units (`prebuildCloTagUnits`) and forces them into rebuild
+  once `irFnrepDecideOnce` disables it, with held switched headers declining cleanly via
+  `compiler/ir_build.vl:irRebuildDecline`.
 - `compiler/ir_verify.vl:irVerifyFlips` and `irVerifyCallPlans` (verifier rule 11): each dispatch
   over a decided Tag/Direct class tests every member but its final arm's, and each arm calls that
   member's unit at the call's signature, or is a trap stub (`RDeadNever`) where the decision
@@ -744,17 +731,12 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   signatures at raw argument types rather than the call's bind row are a second statement of the
   elaboration's key: removed when the decision is made before mono on check-time classes
   (R4-6/R3-3).
-- Before the decision, a function value's storage at a keyed parameter is the check's, or the
-  early class's (`irFnrepEarlyParamStore`) where the check's type carries no tagged set:
+- Before the decision, a function value's storage at a keyed parameter is the check's:
   `compiler/check_fn_tag.vl:fnTagDecide` writes it on the set the parameter's pinned type carries,
   and mono types the instance's parameter at that type (`compiler/emit_mono.vl:monoMakeInstanceParams`,
   `monoSynthPinRef`, and `monoPinRepTyOf` for an open pin). The decision writes a parameter's storage
   only for a class it decides, and rebuilds every unit that reads it, so a held class's parameter
-  keeps the check's storage and its callers deliver it. Removed by FNREP R4-6, which decides before
-  mono on the check-time classes: it deletes whole mono's pin storage half (`monoPinRepTyOf` and
-  `monoMakeInstanceParams`' tagged arms), the check's leaf as `fnrepLeafIdAt`'s fallback
-  (`fnTagLeafId`), mono's `fnTagTyIsTagged` reads, and the hold, whose position test is a second
-  statement of the early decision's move relation (`compiler/fnrep_early.vl:fnrepDecideEarly`).
+  keeps the check's storage and its callers deliver it. Removed when `check_fn_tag.vl` retires.
 - The composition's per-instance join (`compiler/arrow_compose.vl:acHeldJoin`) is a co-producer of
   the member sets place-sig computes (`compiler/check_place_sig.vl:psBuild`): its instances are
   keyed by the elaboration's routine (`elabCanon`), place-sig's by INST's
@@ -777,8 +759,8 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   (`compiler/emit_classify.vl:letBindTy`'s map rung, through `letMapHeldTyFn` and `letMapHeldTy`)
   to `scopeTyAt`, behind FNREP's decided type. Removed when legacy's cell layout reads the IR's
   local storage.
-- A class with no re-typed container, or one in a keyed unit, whose members' set has a type is held
-  (`held-shared-set`), as is one whose set a place in no decided class carries: instances of a unit handed two such classes are keyed by the storage of the
+- A class with no re-typed container (unless it carries a prebuild-only `RCloTag`), or one in a
+  keyed unit, whose members' set has a type is held (`held-shared-set`), as is one whose set a place in no decided class carries: instances of a unit handed two such classes are keyed by the storage of the
   type (`if-join-hole-fns-concrete-arg` dispatches over the first class's members when decided),
   and the builder's closure-to-id cross (`compiler/ir_build.vl:tagCrossTakes`, through `tagCloTy`)
   finds the members on a tagged type, not the class the decision decided at the node. A call through
@@ -1054,6 +1036,6 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   storage decisions until `check_fn_tag.vl` retires.
 
 ## R4 invariants
-- **Early decision (R4-6 & slots):** every frame's function-typed parameter and container slot (`compiler/fnrep_early.vl:fnrepDecideEarly`, `compiler/fnrep_early_slots.vl`) has one storage class decided before mono from the elaboration's instance table; mono, deliveries, and IR read that decision and the check writes no storage mark.
-- **Delivery reads the decision (R4-7):** after `fnrepDecideEarly`, every delivery of a function value reads source and destination rep and signature from the decision's record at the node and instance, converting by those two classes' reps and delivered types alone.
+- **Single post-build decision:** every function-typed parameter, local, result, and container slot has one storage class decided by `compiler/ir_fnrep.vl` over the prebuilt IR, with touched units rebuilt once at their decided storage.
+- **Delivery reads the decision:** every delivery of a function value reads source and destination rep and signature from the IR decision, converting by those two classes' reps and delivered types alone.
 - **Storage-free instance keys (R4-4):** an instance key binds a function value by the type its call solves (closed arrow or reachable declarations), never by its storage; storage belongs to the parameter's class.

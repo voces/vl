@@ -1,11 +1,4 @@
 import {
-  fnrepEarlyClassMembers,
-  fnrepEarlyClassOf,
-  fnrepEarlyDeclDecline,
-  fnrepEarlyParamDecline,
-  fnrepEarlyParamStoresId,
-} from "./fnrep_early"
-import {
   fnTagTyIsTagged,
   fnTagWrittenHoldsFn,
   fvaListDecidedAt,
@@ -276,7 +269,6 @@ import {
   fnSetDecidedTag,
   fnTagLeafId,
   fnTagMembers,
-  fnTagSetHolding,
   fnTagSetIsTagged,
   fnTagSetOfMembers,
   fnTagSetOfTy,
@@ -405,7 +397,7 @@ import {
   tysCarryingSet,
 } from "./emit_rep"
 
-// Arms or disarms the FNREP shadow flag (`fnrep_early.vl`'s census reads it).
+// Arms or disarms the FNREP shadow flag.
 export function setFnrepShadow(k: i32) {
   fnrepShadowFlagSet(if k == 1 { 1 } else { 0 })
   return 0
@@ -674,7 +666,7 @@ export function irFnrepReset() {
   cloneSlots = Map()
   dcCallee = []
   fnrepResultsClear()
-  parHolds = []
+  prebuildCloTagUnits = []
   fnrepParamsReset()
   fnrepLocalsReset()
   fnrepLeavesReset()
@@ -2723,97 +2715,21 @@ function stmt(fnPos: i32, f: IrFn, id: i32, n: IrNode) {
   return 0
 }
 
-// Before any unit is built: each keyed instance's parameter whose early class stores ids
-// (`fnrepEarlyParamStoresId`) is stored at a tagged set of the class's members. A parameter the
-// store cannot write first declines its union (`fnrepEarlyParamDecline`), so the decision and the
-// store agree. The re-type applies the stores again after it clears the table.
-let parHolds: i32[] = []
+// Units/starts that emitted a prebuild-only `RCloTag` (`ckFns.length == 0`) so they are always
+// rebuilt after `irFnrepDecide` resolves the class's storage.
+let prebuildCloTagUnits: i32[] = []
 
-export function irFnrepEarlyParamStore(): i32 {
-  parHolds = []
-  parStoreWalk(false)
-  parStoreWalk(true)
-  return parHoldsApply()
+export function irFnrepHadPrebuildCloTag(ci: i32): boolean {
+  return i32ListHas(prebuildCloTagUnits, ci)
 }
 
-// Walks each keyed unit's parameters the early decision stores as ids: declines the ones the
-// store cannot write, or, with `store`, records the rest.
-function parStoreWalk(store: boolean): i32 {
-  let pos = 0
-  while pos < fnStmts.length {
-    const fx = fnStmts[pos]
-    const k = elabKeyAtPos(pos)
-    // A keyed unit's only: an unkeyed parameter's storage is its node's re-type.
-    const d = if k >= 0 && k < ekDecl.length { ekDecl[k] } else { -1 }
-    const fd = if d >= 0 { nodeAt(d) } else { null }
-    const fn = nodeAt(fx)
-    // A unit whose key does not resolve, or that sits under another declaration's key (a nested
-    // function, a callback), stores none of its own declaration's places.
-    const sd = elabSrcDecl(fx)
-    if !store && sd >= 0 && (k <= -2 || (k >= 0 && sd != d)) {
-      fnrepEarlyDeclDecline(sd)
-    }
-    if fd is FuncDecl
-      && fn is FuncDecl
-      && sd == d
-      && fd.fnParams.length == fn.fnParams.length {
-      let i = 0
-      while i < fd.fnParams.length {
-        if fnrepEarlyParamStoresId(k, i) {
-          const t = scopeTyAt(fd.fnParams[i], fx)
-          if !paramStorable(t) {
-            fnrepEarlyParamDecline(k, i)
-          } else if store && !fnTagTyIsTagged(t) {
-            parHolds.push(pos)
-            parHolds.push(i)
-            parHolds.push(
-              slotLeafMint(t, earlyClassSet(fnrepEarlyClassOf(k, i))),
-            )
-          }
-        }
-        i = i + 1
-      }
-    }
-    pos = pos + 1
+function classHasPrebuildCloTag(ps: i32[]): boolean {
+  if prebuildCloTagUnits.length == 0 { return false }
+  for q in ps {
+    const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
+    if i32ListHas(prebuildCloTagUnits, u) { return true }
   }
-  return 0
-}
-
-function parHoldsApply(): i32 {
-  let j = 0
-  while j + 2 < parHolds.length {
-    fnrepParamSet(parHolds[j], parHolds[j + 1], parHolds[j + 2])
-    j = j + 3
-  }
-  return 0
-}
-
-// Whether type `t` is a closed function type, or one or null, the store can write at a set.
-function paramStorable(t: i32): boolean {
-  return t >= 0 && !irTyOpen(t) && tyAt(nonNullTy(t)) is TyFunc
-}
-
-// The tagged set of early class `c`'s members: the program's set of exactly them where it is
-// tagged, else one minted tagged at the decision.
-function earlyClassSet(c: i32): i32 {
-  const ms = sortedI32(fnrepEarlyClassMembers(c))
-  const s = fnTagSetHolding(ms)
-  return if s >= 0 && fnTagSetIsTagged(s) { s } else { fnSetDecidedTag(ms, "early|" + membersKey(ms)) }
-}
-
-// The hold of parameter `i` of unit `u` back in the table, or the entry cleared where it has none:
-// an undone class keeps the storage its prebuilt units read.
-function parHoldRestore(u: i32, i: i32) {
-  let j = 0
-  while j + 2 < parHolds.length {
-    if parHolds[j] == u && parHolds[j + 1] == i {
-      fnrepParamSet(u, i, parHolds[j + 2])
-      return 0
-    }
-    j = j + 3
-  }
-  fnrepParamSet(u, i, -1)
-  return 0
+  return false
 }
 
 // Walks unit `f`, kept at `fnStmts` slot `fnPos`, before its compaction drops the tables the
@@ -2838,7 +2754,13 @@ export function irFnrepUnit(fnPos: i32, f: IrFn, declVar: {[i32]: i32}) {
     if n is SEffect && n.efRhs is RTagStash && n.efRhs.tgsV is OVar {
       tagIdVars[n.efRhs.tgsV.ov] = true
     }
-    if n is SLet && n.lRhs is RCloTag { convVars[n.lDst] = true }
+    if n is SLet && n.lRhs is RCloTag {
+      convVars[n.lDst] = true
+      if n.lRhs.ckV is OVar { convVars[n.lRhs.ckV.ov] = true }
+      if n.lRhs.ckFns.length == 0 && !i32ListHas(prebuildCloTagUnits, fnPos) {
+        prebuildCloTagUnits.push(fnPos)
+      }
+    }
     if n is SLet && n.lRhs is RTagClo && n.lRhs.tcV is OVar {
       convVars[n.lRhs.tcV.ov] = true
     }
@@ -3835,8 +3757,6 @@ export function irFnrepRetype(): i32 {
   fnrepLeavesReset()
   vcStorage = Map()
   vcSet = Map()
-  // Today's storage, which the decision overwrites where it decides a class.
-  parHoldsApply()
   flipStarts = Map()
   flipStartsAll = false
   readsByDecl = Map()
@@ -4250,7 +4170,9 @@ export function irFnrepRetype(): i32 {
       if placeKind[q] != "p" { continue }
       const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
       const vd = if u >= 0 && u < fnStmts.length { srcDecl(memberOfSlot(u)) } else { -1 }
-      if vd >= 0 && (valueDecls[vd] ?? false) && !declDecided(vd) {
+      if vd >= 0
+        && (valueDecls[vd] ?? false)
+        && (!declDecided(vd) || i32ListHas(prebuildCloTagUnits, u)) {
         paramOfValue = true
       }
     }
@@ -4303,14 +4225,14 @@ export function irFnrepRetype(): i32 {
     // A set's storage is fixed when it is minted: a Tag class whose members' set is not tagged
     // takes the set its siblings share, tagged at its mint (`fnSetDecidedTag`).
     const s0 = if kind == "closure" { -1 } else { fnTagSetOfMembers(sorted) }
-    // A class with no re-typed container, or one held in a keyed container, whose members' set has
-    // a type keeps today's storage: its instances are keyed by that type's storage (R4-4). So does
-    // one whose set a place of no decided class carries: a flow the walk did not follow.
+    // A class with no re-typed container (unless it carries a prebuild-only `RCloTag`), or one
+    // held in a keyed container, whose members' set has a type keeps today's storage, as does one
+    // whose set a place of no decided class carries (a flow the walk did not follow).
     if (
       s0 >= 0
       && !fnTagSetIsTagged(s0)
       && fnTagSetTy(s0) >= 0
-      && (recN.length == 0
+      && ((recN.length == 0 && !classHasPrebuildCloTag(ps))
         || keyedContainer(recN)
         || setCarriedUndecided(s0, r, recN, tyPlaces))
     ) {
@@ -4765,6 +4687,9 @@ export function irFnrepRetype(): i32 {
       }
     }
     k3 = k3 + 1
+  }
+  for u in prebuildCloTagUnits {
+    if u >= 0 { units[u] = true } else { flipStarts[u] = true }
   }
   for u in units.keys() {
     if u >= 0 { flipUnits.push(u) }
@@ -5981,7 +5906,7 @@ function retypeNodeAt(n: i32, fx: i32, t: i32, s: i32) {
 function keyedTablesClear(qs: i32[]) {
   for q in qs {
     const u = placeUnit[q]
-    parHoldRestore(u, (placeParSlot[q] ?? -1) - envSlotShift(fnStmts[u]))
+    fnrepParamSet(u, (placeParSlot[q] ?? -1) - envSlotShift(fnStmts[u]), -1)
   }
   return 0
 }
