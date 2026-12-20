@@ -296,7 +296,7 @@ mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
   - The pending null-hole rows: a `?.` read (`opPend*`) or a `??` left operand (`chPend*`) typed
     against a null hole is re-derived at the hole's fill, and one nothing filled is judged always
     `null` at the program's end (`compiler/check_relate_core.vl:judgeOptHoleHints`), for the
-    findings [`narrow`](../proposals/narrow.md) names.
+    findings `narrow` names.
   - `compiler/check_relate_core.vl:genericFnAssignable`: a generic function value at a concrete
     function slot holds each bound its binding closes (`argCstrsHold`, `binCstrsHold`), deferring
     every bound that still carries a hole.
@@ -463,7 +463,7 @@ still answer part of a hole's type.
   pushed onto such a result's element, or in a callee a caller's frame key instances, takes
   `HD_LITW` over a hole that key leaves unbound, an open derived hole and not a default (INST I3). A literal
   binding (`let t = 0`) is the literal variable of
-  [the L2 design](../../internals/l2-inferred-interfaces-design.md) §3.3, not a derived hole.
+  L2 inferred interfaces, not a derived hole.
 - A valued `if` or `match` whose one non-literal value arm is typed an inference hole of the body
   and whose every other value is a numeric literal is one derivation of that hole, a hole reached
   through an arrowless member call's result included (`HD_LITJ`,

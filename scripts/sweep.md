@@ -221,8 +221,7 @@ Another job, `drain-order`, reports and gates nothing, so it runs nightly and on
 pull request. It builds the head compiler with
 `ELAB_SETTLE_REVERSED` (the elaboration walks each settle's keys last first) and diffs that
 compiler's recording of `cases` and `distilled` against the head's own. Any behaviour difference is
-a decision that depends on which of two unrelated keys was walked first
-([drain-order-design.md](../docs/internals/drain-order-design.md)). The known movers are rows D17946
+a decision that depends on which of two unrelated keys was walked first. The known movers are rows D17946
 and D17948.
 
 ### Trains

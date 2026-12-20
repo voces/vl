@@ -14,7 +14,6 @@ native `vl` CLI, and an in-browser playground.
   [`docs/spec/OPEN-QUESTIONS.md`](docs/spec/OPEN-QUESTIONS.md)).
 - **Open defects:** [`docs/internals/inventory/`](docs/internals/inventory/)
   (`vl run scripts/inventory/ls.vl -- --status open`).
-- **Owner rulings:** [`docs/internals/open-rulings.md`](docs/internals/open-rulings.md).
 
 ## Current priorities
 
@@ -22,9 +21,9 @@ native `vl` CLI, and an in-browser playground.
    - Finish legacy emitter/checker deletions (`emit_elab.vl`, `emit_mono.vl`, `wasmEmit.vl`,
      `check_fn_tag.vl`, `check_write_scan.vl`) and enforce single-producer invariants in
      [`docs/architecture/README.md`](docs/architecture/README.md).
-   - Complete L2 inferred module interfaces ([`l2-inferred-interfaces-design.md`](docs/internals/l2-inferred-interfaces-design.md))
+   - Complete L2 inferred module interfaces
      and incremental module checking (`std` check reuse across programs).
-   - Complete union unboxing with hidden variant IDs ([`union-unboxing-design-2026-11.md`](docs/internals/union-unboxing-design-2026-11.md))
+   - Complete union unboxing with hidden variant IDs
      and strict ANF + stackify lowering.
 2. **Type system & language features:**
    - **Flow narrowing:** index after `?.`, `?.` call over map reads, proof-carrying narrowing across
@@ -46,12 +45,11 @@ native `vl` CLI, and an in-browser playground.
      source-located plain-language emit messages, and `--notes` for declined IR/opt paths.
    - **Strings & memory:** linear module-global string building, UTF-8 source intake, faster
      non-ASCII printing, and narrow 8/16-bit stores (`std:buffer`).
-   - **Concurrency:** stack switching, `map(f, limit)`, and effect inference
-     ([`concurrency-design.md`](docs/internals/concurrency-design.md)).
+   - **Concurrency:** stack switching, `map(f, limit)`, and effect inference.
 4. **CLI, LSP, Playground & Distribution:**
-   - **CLI & `vl test`:** incremental `--watch` ([`incremental-compilation-design.md`](docs/internals/incremental-compilation-design.md)),
+   - **CLI & `vl test`:** incremental `--watch`,
      `vl check --only <name>`, `vl run` ignoring unused extern globals, optional JS-engine
-     executors ([`js-engine-executor-design.md`](docs/internals/js-engine-executor-design.md)),
+     executors,
      `vl test` timings/timeouts/diffs/reporters, and tagged GitHub releases + Homebrew install.
    - **LSP & formatter:** lossless parser recovery stage 2, bound-granted completion/hover,
      workspace-wide UFCS completion, AST type-syntax fidelity, and syntax-tree lints/quick-fixes.

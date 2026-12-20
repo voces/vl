@@ -23,7 +23,7 @@ run-time guard deciding by spelling what the checker resolved.
   those written (a mutation through a binding, `g.push(5)`, is a write). A row's sets join:
   - its own body's resolved reads and writes;
   - every callee row's sets, where a callee is any site→declaration reference recorded through
-    `compiler/symbols.vl:siteDeclRecord`, the one site table ([`lazy-check`](proposals/lazy-check.md)):
+    `compiler/symbols.vl:siteDeclRecord`, the one site table:
     calls, binary and unary operators, getter reads, member calls, a template hole's renderer;
   - the body of every lambda and nested function the row creates, and every function it names as
     a value, as edges of the same graph, so a cycle through one is one SCC. Touch edges join only

@@ -39,10 +39,8 @@ is a good deviation. Say so.
 
 1. Read the rubric, then the diff or module under review.
 2. Read the neighbouring std modules for the conventions.
-3. Check the rulings a std change can contradict — `docs/internals/error-handling-design.md` for the
-   error model, `docs/internals/std-design.md` D1/D2 for the intrinsic floor and the
-   admission principle, `docs/internals/modules-design.md` for what the import surface can
-   express.
+3. Check the spec rules a std change can contradict — `docs/spec/std.md`, `docs/spec/modules.md`,
+   and the error model in `docs/internals/std-api-review.md` (`T | null`, `T | E`, `__trap__`).
 4. Where a claim is checkable, **check it** rather than asserting it. If you say two
    functions are inconsistent, quote both signatures. If you say something does not
    compose, write the three-line program that fails and run it (`vl` is at

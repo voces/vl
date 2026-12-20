@@ -53,7 +53,7 @@ read of its name keeps it, a stem collision with an unmerged spelling included, 
 - `compiler/emit_reach_first.vl:reachFirstCompute`: the reach over the top level.
 - `compiler/global_reach.vl:rfDeclName`: the name a declaration joins the reach under, "" for a root;
   the lazy check's starting set also asks it before the check, where only a literal global is named
-  (`rfPreCheckSet`, [`lazy-check`](proposals/lazy-check.md)).
+  (`rfPreCheckSet`).
 - `compiler/emit_reach_first.vl:reachFirstLive`: the top level without the dead declarations.
 
 ## How it is checked
@@ -78,7 +78,7 @@ reached code reads it.
 Partial: built for functions and for pure globals at scalar and list-of-scalar types.
 
 - This page decides the top level only. Which of the final function slots, instances included,
-  are built and lowered is [`built-reach`](proposals/built-reach.md)'s (partial).
+  are built and lowered is `built-reach`'s (partial).
 
 - A global whose type is not a scalar or a list of scalars is a root, because a whole-program
   layout registry (the union-row registration, `registerReachRows` and `collectUnionAndHeldRows`;

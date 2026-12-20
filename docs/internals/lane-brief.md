@@ -81,5 +81,5 @@ After **every** edit to `compiler/*.vl`, run `scripts/refresh-compiler.sh --quic
    (And when touching `scripts/silent-sweep/distilled/` or checker/codegen soundness, verify `node scripts/oracle/oracle.ts cases` / `distilled` on affected slices.)
 4. **Submitting to the Integrator**:
    - Keep PR bodies `<= 25` lines (`Summary`, `Spec:`, `Architecture:`, `+A/-D` lines & files, required reviewer verdict, and 1 proof line).
-   - Push your branch, apply `full` (and `sweep` when touching codegen/checker coverage) on your final planned push if GitHub CI is active, verify `vl run scripts/land-check.vl -- <pr>` prints `LAND-OK <sha>`, and send `READY #<pr> <sha>` to the Integrator. (For [R4 batches](r4-batches.md) while active, push tested commits to the batch branch and hand off to the Integrator.)
+   - Push your branch, apply `full` (and `sweep` when touching codegen/checker coverage) on your final planned push if GitHub CI is active, verify `vl run scripts/land-check.vl -- <pr>` prints `LAND-OK <sha>`, and send `READY #<pr> <sha>` to the Integrator. (For R4 batches while active, push tested commits to the batch branch and hand off to the Integrator.)
    - Never push to a branch after sending `READY` unless the Integrator asks.

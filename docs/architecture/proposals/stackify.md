@@ -49,8 +49,7 @@ Operands evaluated in a different order from the source, or a lowering that cann
 
 ## How it would be built
 
-Strict ANF in the builder completes it: [`strict-anf`](strict-anf.md) (step S3) lists what it
-deletes. Extra locals are a fuel and seed-size cost, never a capability.
+Strict ANF in the builder completes it. Extra locals are a fuel and seed-size cost, never a capability.
 
 ## Status and gaps
 
@@ -73,18 +72,18 @@ makes, and names the step that deletes it.
 - **A list push stages its receiver at the stack top.** `compiler/ir_stackify.vl:skPushReads`
   restates that a push sets the receiver it takes from the stack into its stage slot at once
   (`compiler/wasmEmit.vl:stageListRecvTail`), so the valued statements' outs pending above a
-  staged receiver wait in their locals. Deleted by [strict ANF](strict-anf.md), where the receiver is a variable.
+  staged receiver wait in their locals. Deleted by strict ANF, where the receiver is a variable.
 - **The take-order rule.** `compiler/ir_stackify.vl:skTakeOrder` counts constants and local
   reads as writes above the stack, but not a variable's read, because a variable receiver is read
-  where its plan wants it, nor an at-use temp's own result. Deleted by [strict ANF](strict-anf.md).
+  where its plan wants it, nor an at-use temp's own result. Deleted by strict ANF.
 - **An after-effects value's effects sit above their own floor.** `compiler/ir_stackify.vl:skFloorReads`
   restates that `compiler/ir_lower.vl:rhs` writes each effect of an `RAfterEffects` above a fresh
   floor, so a value staged below one that the effect reads takes a local. A floor rule in the
   lowering is no substitute: it would need frame knowledge of the effect, since an inlined call
-  opens its body before it reads its argument. Deleted by [strict ANF](strict-anf.md), where each effect is its own
+  opens its body before it reads its argument. Deleted by strict ANF, where each effect is its own
   `let`.
 - **The helper `br_if` shape.** `compiler/ir_stackify.vl:skNode` copies the lowering's
-  `if c { br L }` peephole for helper bodies. Deleted by [strict ANF](strict-anf.md).
+  `if c { br L }` peephole for helper bodies. Deleted by strict ANF.
 - **A loop hoist is decided at emit time.** A live hoist row (`compiler/wasmEmit.vl:liveHoistRow`)
   decides whether a reader writes or skips its receiver, which the builder cannot see; every
   reader that skips asks `compiler/ir_lower.vl:irLHeldRow` first, so the hoist never contradicts a
@@ -93,7 +92,7 @@ makes, and names the step that deletes it.
   `compiler/ir_build.vl:ifBelowLead`). `irBStageLeads` places a variable lead after the last statement
   in its own operand's span that writes it (an assignment, or `compiler/ir.vl:irOutVarOf`), and
   otherwise at the span's start: staging at the span's end would put the lead above values the span
-  leaves staged. Each caller's `starts` are its operands' boundaries. Deleted by [strict ANF](strict-anf.md).
+  leaves staged. Each caller's `starts` are its operands' boundaries. Deleted by strict ANF.
 
 ## Open questions
 

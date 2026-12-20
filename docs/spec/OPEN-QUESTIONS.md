@@ -4,7 +4,7 @@ These are surface questions that the spec found unsettled. For each one, either 
 covers it, or two sources disagree. Each question names the chapter rule that raises it,
 gives what the compiler does today, and lists options with a code sample apiece. It ends
 with a recommendation. The spec states only today's behaviour until the question is ruled.
-The coordinator rules (CLAUDE.md §Rulings); the owner may overrule. Once a question is ruled, the
+The owner rules on language spec changes (`AGENTS.md`). Once a question is ruled, the
 chapter's `Open question:` line becomes the rule, with a `Why:` line where its reason is not
 evident (the PR body records who ruled), and the question's section here is deleted. This file holds only open questions, and the owner notes below.
 An owner note that is not put for a ruling may also be recorded here, under Notes, with no

@@ -47,7 +47,7 @@ into an instance.
 assumes the module allocated every GC value of its own types, so the constructors
 (`__vl_u8_new__`, `__vl_u8_set__`, `__vl_u8_from__`) must be in the program. With the readers
 exported beside them, no second module exists and the loader needs no type-section parser
-([js-engine-executor-design](../internals/js-engine-executor-design.md)).
+(JS engine executors).
 
 **Why the loader, not the emitter, defers the program body.** The body is the wasm start
 function, and start runs inside `instantiate`. A JS host can see neither `memory` nor a helper
@@ -59,7 +59,7 @@ entry, with no type parsing. It calls the export once the instance exists, and i
 code-offset delta to the trap renderer.
 
 The emitted module, and the raw ABI that a plain `instantiate` sees, do not change. `js_engine.rs`
-does no start rewrite of its own ([`thin-host`](proposals/thin-host.md)): the loader does it,
+does no start rewrite of its own: the loader does it,
 once, in JS.
 
 ## What is published, versioned, and how
@@ -83,7 +83,7 @@ once, in JS.
     kinds 0-9". Nothing is passed raw.
   - A module with no section, because it was built earlier or stripped, still loads. Print and
     externs work, and every export is raw, as the `.d.ts`'s `VlExports` describes.
-  - Neither side moves in lockstep with the other, as in [`thin-host`](proposals/thin-host.md): each side
+  - Neither side moves in lockstep with the other: each side
     names what it lacks.
 - **A tag stages, a maintainer publishes.** On a `runtime-v<version>` tag, `publish-runtime.yml`
   stages the release through npm trusted publishing, so no CI job holds a token; it goes live when

@@ -103,7 +103,7 @@ function being the declaration itself, so no entry sets one by hand.
   module globals: the body frame holds their saved values, not the values themselves. The
   declaration body and `adoptRetLitsAt` push the constraints' owner outside any frame. A child run
   that owns them is planned
-  ([phase products §2.2](../internals/refactor-notes/2026-11-14-phase-products-design.md)).
+ .
 - The declaration body saves `inRetArg`, `curFnEscName`, `curFnOwner` and `curFnBareRetVoid` in
   its own `FnBodyFrame`, outside the `CheckFrame`; an instance re-check and a deferred group leave
   them at the encloser's values. The same child run removes them.

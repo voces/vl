@@ -49,7 +49,7 @@ Grade each item PASS, FAIL or N/A, with evidence.
 
 **(a) Self-consistency.** Check whether the rule contradicts or duplicates another spec rule
 or an open ruling.
-- Grep `docs/spec/`, `docs/architecture/` and `docs/internals/open-rulings.md` for the construct's
+- Grep `docs/spec/` and `docs/architecture/` for the construct's
   other mentions: its keyword, its operator, and the type names it uses.
 - Find who set each existing rule the change touches (read-first step 4), whether or not the PR
   says. A rule the owner set changes only with the owner's sign-off on that PR; a coordinator

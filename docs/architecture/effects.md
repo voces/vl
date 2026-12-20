@@ -56,7 +56,7 @@ cost. The IR passes use a local per-op effect class
 write ([`ir-closed`](ir-closed/README.md)).
 
 This mechanism may merge with the planned reach-writes mechanism once that has a design
-([`reach-writes`](proposals/reach-writes.md)).
+(`reach-writes`).
 
 ## Interface
 
@@ -64,7 +64,7 @@ This mechanism may merge with the planned reach-writes mechanism once that has a
   `compiler/check_write_effects.vl:fnWriteFreePaths` (per-function summaries);
   `compiler/check_callee.vl:callFnValueDecls` (the functions a call through a value may run);
   `compiler/ir_effect.vl:irRhsEffect` (the IR's per-op class).
-- **Reads** the write sites of [`write-sites`](proposals/write-sites.md): an intrinsic's write is
+- **Reads** the write sites of `write-sites`: an intrinsic's write is
   `compiler/check_write_effects.vl:weIntrinsicShape`, over
   `compiler/check_intrinsics.vl:intrinsicWrittenArg`.
 - **Producer** of the capture loss: `compiler/check_narrow_flow.vl:crPathCaptureLost`; its
@@ -103,7 +103,7 @@ involved and the delivery check does not ask them at all.
 - A call through a function held in a list, field or call result is charged "writes anything"
   whenever the stored set is not known, which kills every live narrowing. The set comes from
   `compiler/check_callee.vl:callFnValueDecls`, a co-producer that
-  [`place-sig`](proposals/place-sig.md)'s `setOf` replaces in its reader switch.
+  `place-sig`'s `setOf` replaces in its reader switch.
 - A narrowed or widened delivery is refused for fear of a later write even when no write can
   reach it; there is no write-reachability fact to ask.
 - Three summaries answer "what may this call write" (the narrowing-kill summaries, the

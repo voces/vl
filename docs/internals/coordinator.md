@@ -65,7 +65,7 @@ Workers never merge; the Integrator merges.
    - Run `vl run scripts/land-check.vl -- <pr>` separately from the merge command and confirm `LAND-OK` by grep (never `tail -1`, and never chain `land-check` and merge in one shell command).
 3. Squash-merge `<sha>`. If the PR deleted a major file batch or compiler module (>500 files or >2,000 compiler LOC), ratchet the corresponding ceiling **downward** in `scripts/health-caps.json`.
 4. **Revert discipline**: if a squash merge turns `master` red, revert immediately rather than fixing forward (unless the fix is a verified 1-line typo). Do not force catch-up merges on `READY` PRs unless GitHub reports a merge conflict.
-5. For batch integrations while [R4 batches](r4-batches.md) remain active, grade the batch once on CI and merge on green `LAND-OK`.
+5. For batch integrations while R4 batches remain active, grade the batch once on CI and merge on green `LAND-OK`.
 
 ## Periodic Supervisor check-in (every ~6h or ~6–8 merges)
 

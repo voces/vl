@@ -8,9 +8,7 @@ VL, the [quick start](../README.md#quick-start) is enough.
 The compiler is written in VL ([`compiler/*.vl`](../compiler)). It is compiled to a WebAssembly
 seed, `build/vl-compiler.wasm`, which runs inside a thin Rust host
 ([`scripts/vl-host`](../scripts/vl-host)). The host is an OS and wasmtime shim that never parses
-or types VL itself; all CLI policy is VL. How the seed was bootstrapped is in
-[`internals/genesis-design.md`](internals/genesis-design.md), and the host design in
-[`internals/cli-design.md`](internals/cli-design.md).
+or types VL itself; all CLI policy is VL. See [`internals/dev-reference.md`](internals/dev-reference.md).
 
 For a sandboxed environment with node, deno, rust and Claude behind a network firewall (safe for
 `claude --dangerously-skip-permissions`), see the [Dev Container](../.devcontainer/README.md).
@@ -51,8 +49,7 @@ vl run scripts/native-fixpoint.vl      # prove stage3 == stage4 byte-identical
 
 `scripts/fetch-seed.sh` downloads the seed from a published release artifact. It is republished
 on every master push, and the immutable `seed-v0` release anchors the lineage. There is no
-TypeScript path to a seed; the project keeps no second compiler. The full design is
-[`internals/genesis-design.md`](internals/genesis-design.md).
+TypeScript path to a seed; the project keeps no second compiler. See [`architecture/README.md`](architecture/README.md) §6.
 
 ## Self-contained binaries
 

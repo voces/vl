@@ -6,7 +6,7 @@ anything that can go stale belongs where a gate re-runs it. The mechanical half 
 has its own consumer-facing rubric: `std-comment-audience`, `std-api-review.md` §4.)
 The two are DISJOINT and both halves enforce it: the lint grades the four codes under
 `compiler/` alone and the ratchet walks `compiler/` alone, so neither std's comments nor a
-consumer's own file is ever read against this page (D1601; `lint-rule-scope.md`).
+consumer's own file is ever read against this page (D1601).
 
 1. **Contract and the non-obvious why, nothing else.** What a caller may rely on —
    inputs, the sentinel it returns and when, the invariant it keeps — and what breaks

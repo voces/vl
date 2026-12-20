@@ -62,7 +62,7 @@ lowered:
    frame makes of it, `compiler/ir_build.vl:capturedCallRhs`), Closure a load of the table index and `call_indirect` at the call's
    signature (the closure struct is signature-free), Bundle the entry at the call's key, which the
    decision records per call: a Closure class called at several signatures stores one entry per
-   key in `$closure_k` ([`member-at-signature`](../proposals/member-at-signature.md)).
+   key in `$closure_k` (member-at-signature).
    A member's instance at each call key of its class is demanded once, from the class's composed
    calls, before the elaboration round that reads it; no instance is demanded from a binding's set
    or an argument's spelling. The check-time composition unites the parameter places whose
@@ -154,7 +154,7 @@ closure of (`thunkConvertedMembers`, read by `compiler/emit_sections.vl:collectC
 call's value is converted to its own
 class's storage where the builder lets it (`irBLetTempTy`). One producer owns each key's result
 conversion: the table thunk at the unit's own key, the conversion entry at any other key
-(`compiler/ir_build.vl:buildConvThunk`, [`member-at-signature`](../proposals/member-at-signature.md)).
+(`compiler/ir_build.vl:buildConvThunk`, member-at-signature).
 
 Functions stored in one place need not return one type: a call through the place dispatches on the
 member, and its result is the join of theirs; requiring one result type would be a guard for a
@@ -539,7 +539,7 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   declaration's body (`check_capture_widen.vl:crBodyReads`). After the IR decision it counts, per
   decided parameter, whether the two agree on id or closure storage; each place it made external,
   by reason; and, per instance slot, whether its rep agrees with the type mono pinned the
-  parameter at ([`r4-6`](r4-6.md)). Removed when R4-6's switch makes
+  parameter at (R4-6). Removed when R4-6's switch makes
   it the producer.
 - `compiler/ir_verify.vl:irVerifyFlips` (verifier rule 11): each dispatch over a decided Tag class
   tests every member but its final arm's, and each arm calls that member's unit at the call's
@@ -958,7 +958,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   did not record may reach the class, `unseenCallClasses`). A class is judged first against the
   classes decided before it, so one whose calls go through a Tag class decided later is held.
   Removed by FNREP R4-1b (rest): an entry that carries the frame its members capture in
-  ([`entry-env`](../proposals/entry-env.md)), and the loop's conversion. Entry-env's step 1 is
+  (`entry-env`), and the loop's conversion. Entry-env's step 1 is
   parked on branch `claude/r4b-entry-env` until R4-6: alone it fails three corpus cases (a unit
   with an env returning a member that carries an env, whose closure only that frame makes), and
   holding those classes leaves it no run gained. Next: re-take it once R4-6 makes FNREP the
@@ -1057,16 +1057,10 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   that field's reads, and the skip reads only an `Ident` receiver and a literal under a
   `let`. Removed when container places are per allocation site, as place-sig's Orientation states.
 - The checker's set judges refuse from check-time set facts that no class analysis feeds. The
-  check-time classes are [`place-sig`](../proposals/place-sig.md), built on the union-find this
+  check-time classes are `place-sig`, built on the union-find this
   analysis shares; storage stays this mechanism's decision.
 
-## Detail
-
-- [`r4-6`](r4-6.md): the plan for deciding storage before mono (R4-6), from the early census.
-- [`r4-7`](r4-7.md): the plan for delivering a function value at its place's decided storage, read after the decision (R4-7).
-- [`r4-4`](r4-4.md): the plan for keying an instance by signature, with storage in the class (R4-4).
-
-Planned level-2 topics (pages arrive when the matching docs/internals pages move here):
-- place-classes: from `docs/internals/fnrep-design-2026-11-30.md`, `docs/internals/fnrep-r1-plan-2026-11-30.md`, `docs/internals/fn-value-flow-design.md`, `docs/internals/fn-value-instance-set-design.md`
-- reps-and-calls (the closure struct, `call_indirect`, Tag dispatch): from `docs/internals/fnrep-design-2026-11-30.md`, `docs/internals/selfhost-lambdas-design.md`, `docs/internals/drain-order-design.md`
-- bundles: from `docs/internals/bundle-record-value-2026-11.md`, `docs/internals/bundle-map-union-2026-11.md`, `docs/internals/maker-bundle-record-2026-11.md`
+## R4 invariants
+- **Early decision (R4-6 & slots):** every frame's function-typed parameter and container slot (`compiler/fnrep_early.vl:fnrepDecideEarly`, `compiler/fnrep_early_slots.vl`) has one storage class decided before mono from the elaboration's instance table; mono, deliveries, and IR read that decision and the check writes no storage mark.
+- **Delivery reads the decision (R4-7):** after `fnrepDecideEarly`, every delivery of a function value reads source and destination rep and signature from the decision's record at the node and instance, converting by those two classes' reps and delivered types alone.
+- **Storage-free instance keys (R4-4):** an instance key binds a function value by the type its call solves (closed arrow or reachable declarations), never by its storage; storage belongs to the parameter's class.

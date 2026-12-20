@@ -466,7 +466,7 @@ diagnostics, reported under the gate its re-check's are.
 
 ### Union-member bank
 
-[lazy-check.md](../proposals/lazy-check.md#demand-by-union-instance) holds a std union-parameter
+`lazy-check` holds a std union-parameter
 function's references and releases, at the drain's end, only the sites live for some use's member.
 The dead set is `liveDeadOf` under `LIVE_AT_PIN` with the parameter pinned to the member, the cut
 rule a member copy's key uses. `unionInstNote` still decides at emit; a site never released keeps
@@ -1011,7 +1011,7 @@ Partial.
   carry lays record fields holding such values out as set reps. The emitter's read (`elabNodeTyAt`) answers from substitution, except where the
 template's type is not every instance's (legacy below), beside its co-producer
 `compiler/emit_elab.vl:elabEmitNodeTy` (above); its open work list is
-[`integ-subst-worklist-2026-12-08.md`](../../internals/integ-subst-worklist-2026-12-08.md).
+the substitution worklist.
 - Gap: ownership of a call's bindings covers the call's result (`callResultTyAt`, `holeRetTyOf`) and
   the own-parameter questions that pass their declaration to `tyMentionsTyVarNamed`
   (`elabParamsClosed`, `check_node_rules.vl`'s and `check_rtp_hold.vl`'s result gates). The result
@@ -1696,7 +1696,7 @@ template's type is not every instance's (legacy below), beside its co-producer
   (`compiler/check_assignable.vl:fvaCovRead`'s `recCovArgOf` arm). Removed when a storage alias is
   typed at `$E` as the parameter is.
 - Legacy: an untagged set and a call inside an instance key at the argument's own open type
-  ([`fn-param-key`](../proposals/fn-param-key.md)).
+ .
 - Legacy: a `let` whose instance's tag decision types it at a function set where its template has
   a variable it shares with its seed, there or under it through a nullable's inner type, an
   element, a map value or a field, four levels at most (an un-annotated copy of a parameter, a
@@ -1764,7 +1764,7 @@ template's type is not every instance's (legacy below), beside its co-producer
   when every reaching read is keyed by `instValueKeysAt`, after which a missing key is a closure call.
 - An `if` or `match` value under a declared union destination is typed at the fieldwise value join
   of its arms (`{f: i32 | T}` for `{f: i32} | {f: T}`), not at the destination: a join over runtime
-  values that records the fold rule; removed by [value-join](../proposals/value-join.md), which
+  values that records the fold rule; removed by `value-join`, which
   types such a value at its destination. The flow merge of a place's narrowings
   (`compiler/check_narrow_flow.vl:narJoinTys`) joins them as values the place holds: apart, each
   record a member.

@@ -40,8 +40,7 @@ Memory safety comes from the target, not from the compiler. Heap values are Wasm
 arrays, so the engine's collector manages memory and the wasm validator proves memory safety. There
 is no second, self-managed object model: a linear-memory heap would need a hand-written collector
 and a shadow stack, and would lose the validator as the memory-safety proof. Linear memory is an
-opt-in tier, and byte-level work uses the scoped `Buffer` tier
-([memory-gc-design](../internals/memory-gc-design.md)).
+opt-in tier, and byte-level work uses the scoped `Buffer` tier.
 
 ## 2. The pipeline
 
@@ -142,38 +141,12 @@ line says how much.
 | [`typeof`](typeof.md) | every `typeof x` in the standing check pass resolves to the binding type that pass gives `x`'s declaration | partial |
 | [`check-run`](check-run.md) | every table a quiet probe can leave behind is a column of one rollback family, marked, cut and checked by one walk | partial |
 | [`init-order`](init-order.md) | every binding a run point can touch is assigned in the start order, which one check-time move plan may change from source order | partial |
-| [`built-ty`](proposals/built-ty.md) | every delivery's conversion is a function of the built type and the place type | planned |
 | [`stackify`](proposals/stackify.md) | evaluation order is the order of `let`s; lowering proves no order | planned |
-| [`strict-anf`](proposals/strict-anf.md) | every operand a reader reads is an immediate, a temp bound in operand order, or a variable no later operand writes | planned |
-| [`eq-plan`](proposals/eq-plan.md) | `==` is decided by one plan per type that checker and emitter both read | planned |
-| [`list-elem-fact`](proposals/list-elem-fact.md) | an unannotated empty list is built open and its first write fixes its element representation; `is K[]` reads the allocation | planned |
-| [`op-admission`](proposals/op-admission.md) | an operation is admitted by one structural relation over a type's shape | planned |
-| [`place-sig`](proposals/place-sig.md) | each class of function-holding places, per instance, has one member set decided at check | planned |
 | [`views`](proposals/views.md) | a value stored at one row and read at another goes through a view, never a copy | planned |
-| [`place-solve`](proposals/place-solve.md) | every un-annotated place's type is solved from all its writes before any reader | planned |
-| [`reach-writes`](proposals/reach-writes.md) | a read of a re-pointed binding sees only the writes that reach it | planned |
-| [`assign`](proposals/assign.md) | whether a value may be delivered to a place is one check-time relation over the type pair and freshness | planned |
-| [`narrow`](proposals/narrow.md) | every read of a place reads the one narrowing fact a test or a write produced; coverage reads it too | planned |
-| [`arm-lead`](proposals/arm-lead.md) | a record's row leads with every arm it is delivered at, boxed or bare | planned |
-| [`lower`](proposals/lower.md) | no record the parser built changes after the parse; every later change is a fresh record in a working slot or a column keyed by node | partial |
-| [`is-width`](proposals/is-width.md) | record `is` holds of every arm assignable to the pattern, one set every reader asks | planned |
-| [`join-tail`](proposals/join-tail.md) | a join's tail is delivered through the join, once: one tail traversal, logs at one term per join | partial |
-| [`value-join`](proposals/value-join.md) | one join for every joining construct; one contextual rule for a literal against a union | planned |
-| [`scope`](proposals/scope.md) | every name use resolves to one binding from the scope chain, the ambient names outermost | planned |
-| [`fn-param-key`](proposals/fn-param-key.md) | a key entry a function value binds is its solved type; its member set is one separate entry | planned |
-| [`recv-lookup`](proposals/recv-lookup.md) | a method call and an operator use find their declaration by one lookup: the use's scope, then the receiver type's module's exports | planned |
-| [`call-bind`](proposals/call-bind.md) | a call's binding of arguments to parameters is decided once at check; an omitted parameter is filled by the function the call reaches | planned |
-| [`thin-host`](proposals/thin-host.md) | every decision of `vl` no seed-free path needs is made in the seed; the host answers each `CMD_*` and decides nothing | planned |
-| [`io`](proposals/io.md) | every byte a program writes to or reads from a host stream passes through its one window, whose output is empty whenever the host has control | partial |
-| [`built-reach`](proposals/built-reach.md) | a function slot is built and lowered only when a root or a built unit names it | partial |
-| [`wasm-embed`](proposals/wasm-embed.md) | a VL program reaches a wasm guest only through `std:wasm`; each handle names at most one guest for the run, and every guest failure is a `WasmError` value | partial |
-| [`js-embed`](js-embed.md) | every crossing kind a JS host needs is in the module's `vl-abi` section; one loader turns a user module into an instance | built |
+| [`mod-check`](proposals/mod-check.md) | a module's check is a function of its source and what it reads from its imports; a compile reads a kept check under the same key instead of checking the module again | planned |
 | [`phase-life`](proposals/phase-life.md) | every compiler table is released at the entry of the phase after its last reading phase, through the per-compile reset's registry; a read after release traps | planned |
-| [`write-sites`](proposals/write-sites.md) | every write to a place reaches every analysis that reads writes, through one enumeration of write sites and carriers | planned |
-| [`shape-walk`](proposals/shape-walk.md) | a shape function compiles to ordinary `inst` instances: its type match is decided at the key, an untaken arm is dead there, and a field walk is one sub-key per field | planned |
-| [`findings`](proposals/findings.md) | a finding is decided once, by the phase that decides the fact its condition reads, and its severity is a function of its code | planned |
+| [`js-embed`](js-embed.md) | every crossing kind a JS host needs is in the module's `vl-abi` section; one loader turns a user module into an instance | built |
 | [`home-methods`](home-methods.md) | a built-in head's home module is its STD1 module, so a list's, a string's or a number's method call nothing in scope takes finds its std export with no import | built |
-| [`field-defaults`](proposals/field-defaults.md) | a field's default is part of the record type's structure, read only by an object literal | deferred |
 | [`for-patterns`](for-patterns.md) | a pattern is a spelling of field reads of one value: each name bound as its plain spelling would be | partial |
 
 ## 6. Bootstrap and the seed
@@ -232,8 +205,7 @@ program compiled by the previous seed.
 - **Review.** A change that names a mechanism, or edits a page here, gets a pass from the
   `architecture-reviewer` agent (`.claude/agents/architecture-reviewer.md`): invariant stated,
   producers and readers named, the prevented class named, no per-spelling arms, the page edited
-  in place. Its calibration is measured in
-  [`docs/internals/review-calibration.md`](../internals/review-calibration.md).
+  in place.
 - **Spec coverage.** [`spec-coverage.md`](spec-coverage.md) maps every spec rule to the mechanism
   that implements it, and names the mechanism each unowned rule should belong to. It is an index
   page, not a mechanism page, so the list of what a page holds does not apply to it.

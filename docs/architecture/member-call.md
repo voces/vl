@@ -23,7 +23,7 @@ The checker (`lmCallAt`) and a hole's pin (`memberCallRetAt`) read all four, the
 re-check (`lmPinRead`) `get` and `has`, and the per-instance rewrite (`monoPinMemberCall`) `get`;
 each takes the read only where `selfFnAdmitsAt` finds no rung-2 function.
 
-**Admission.** Which candidates a call reaches is [`recv-lookup`](proposals/recv-lookup.md)'s
+**Admission.** Which candidates a call reaches is `recv-lookup`'s
 fact; this page adds the order among them and the built-in. `selfFnAdmitsAt` asks the candidates [expressions.md §E11.4](../spec/expressions.md#e11-4)
 steps 1 and 2 name, in order: an overload set's candidates at the site, the declaration the binder
 recorded for the spelling (`memberDeclOf`), and the receiver type's home module
@@ -45,7 +45,7 @@ At a concrete site the checker also banks `MC_RUNG_BUILTIN` or `MC_RUNG_SELF_FN`
 `MC_RUNG_PER_INSTANCE`.
 
 **Then the call is a call.** Once the rung picks a `self`-function, the call's arguments, receiver
-first, are delivered as the direct call's ([`call-bind`](proposals/call-bind.md)).
+first, are delivered as the direct call's.
 
 **Built-in facts are the built-in's.** A fact the language states about a built-in method (N3.5's
 first `pop`, a `push`'s or `clear`'s effect on narrowings, the string or list result of `slice`)

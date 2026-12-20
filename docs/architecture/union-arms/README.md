@@ -165,7 +165,7 @@ member, and the union then never holds a value.
   (`compiler/check_fn_decl.vl:lamParamsFromArm`, over `compiler/check_fit_rules.vl:fnArmsTaking`); where several fit and a
   parameter is left a hole it is refused (T8.3), at every delivery.
   For any other written value it is `compiler/check_relate_core.vl:writeMemberTy`, which the
-  [narrow](../proposals/narrow.md) write producer reads. An integer literal lands on the member
+  `narrow` write producer reads. An integer literal lands on the member
   holding it before any widening, a nested or literal union included (`memberHoldsTy`). The scalar
   store reads it (`compiler/emit_plan_union.vl:writtenNumMemberKind`), and so does the narrowing
   after a write (`compiler/check_narrow_flow.vl:writtenValueNarrowTy`). A join handed a union
@@ -373,7 +373,7 @@ the rep, and several conversions between disciplines are missing.
   type, one reader of `repTyOf`'s first-minter type (`ir-closed`); removed when the call
   key's parameter type is read there.
 - A record arm whose row holds its ruled arm's fields alike but does not begin with them is
-  refused at the delivery (proposal [`arm-lead`](../proposals/arm-lead.md) step 5), until the arm's
+  refused at the delivery, until the arm's
   row leads with that arm; where storage differs the box keeps today's path.
 - Arms whose value sets overlap need a payload membership test, which each rung must carry for
   itself.
