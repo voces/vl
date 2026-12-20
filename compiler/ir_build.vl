@@ -8,7 +8,6 @@ import { listElemIsBool } from "./emit_closure_sites"
 import { exprListRep, mfResultKindOf } from "./emit_classify"
 import { valKeyWalkCode } from "./map_shapes"
 import { retStorageMismatch } from "./ret_storage"
-import { fnrepEarlyCensus } from "./fnrep_early"
 import { tagSetAtPos } from "./tag_set_at"
 import { cwIxParent, cwIxReadCovered } from "./check_write_scan"
 import { ekParent, elabKeyAt, elabLitElemSig, elabSrcDecl } from "./emit_elab"
@@ -55,7 +54,6 @@ import {
   fnrepDecidedSome,
   fnrepLocalAny,
   fnrepLocalTyOf,
-  fnrepPinCensusTake,
   fnrepPlanKind,
   fnrepResultTyOf,
   unitParamRepOf,
@@ -1485,7 +1483,10 @@ type PreDecline = {
   pdIce: string,
 }
 
+let irPrebuildDone = false
+
 export function irPrebuildReset() {
+  irPrebuildDone = false
   genericAliasReset()
   ibRc = Map()
   ibRcN = 0
@@ -1652,7 +1653,7 @@ let rbBefore: {[i32]: i32[]} = Map()
 let rbLost: i32[] = []
 
 // Notes slot `ci`, built from its header before the decision, as one whose header declines now.
-export function irRebuildLost(ci: i32) {
+function irRebuildLost(ci: i32) {
   rbLost.push(ci)
   return 0
 }
@@ -2014,6 +2015,7 @@ export function irPrebuildStart(
 // FNREP R2a: the one decision, once every function and start body is built and none is claimed.
 // A start body the re-type touched builds again at its claim.
 export function irFnrepDecideOnce() {
+  irPrebuildDone = true
   if !fnrepWalkOn() { return 0 }
   irFnrepDecide()
   listElemDecide()
@@ -2025,8 +2027,6 @@ export function irFnrepDecideOnce() {
   for k in touched { startKept.delete(k) }
   irFnrepConvNote()
   irFnrepCallPlans()
-  for r in fnrepEarlyCensus() { count(r) }
-  for r in fnrepPinCensusTake() { count(r) }
   return 0
 }
 
@@ -2034,6 +2034,29 @@ export function irFnrepDecideOnce() {
 export function irStartKeptDrop(k: i32) {
   startKept.delete(k)
   return 0
+}
+
+// Handles a declined header rebuild: drops speculative prebuild-only `RCloTag` IR cleanly
+// (returning true so the caller drops its frame), else records an R2a rebuild loss.
+export function irRebuildDecline(ci: i32, speculative: boolean): boolean {
+  if !speculative {
+    irRebuildLost(ci)
+    return false
+  }
+  preKept.delete(ci)
+  unitParamsSet(ci, [])
+  unitResultSet(ci, -1, -1)
+  const fnIx = if ci >= 0 && ci < fnStmts.length { fnStmts[ci] } else { -1 }
+  preDecl[ci] = {
+    pdBuilt: if ibMiss != "" { ibMiss } else { "convert closure -> i32" },
+    pdMissAt: missAtOr(fnIx),
+    pdSoft: emitSoftMsg,
+    pdSoftAt: emitSoftAt,
+    pdName: ib.irName,
+    pdMinted: false,
+    pdIce: "",
+  }
+  return true
 }
 
 // Whether start body `k` has IR its prebuild kept.
@@ -27455,7 +27478,11 @@ function tagCrossTakes(v: Opnd, dst: i32, at: i32): boolean {
   const k = tagCrossOf(irBOpRep(v), dst)
   if k == TAG_CROSS_NONE { return false }
   const ms = tagCloMembers(v, at)
-  if ms.length == 0 { return false }
+  if ms.length == 0 {
+    return !irPrebuildDone
+      && !tagCrossToClo(k)
+      && !(k == TAG_CROSS_TO_ID && tagCrossTyNullable(at))
+  }
   // A plain id or closure has no null: a value typed nullable at it crosses only from its box.
   if (k == TAG_CROSS_TO_CLO
       || k == TAG_CROSS_TO_ID

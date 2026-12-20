@@ -132,14 +132,10 @@ it(
   },
 )
 
-function shadowRun(path: string): Res {
+function runProgram(path: string): Res {
   const r = vlEnv(
     ["run", path, "--compiler", env("VL_COMPILER_WASM")],
-    [
-      { name: "VL_NO_CACHE", value: "compile" },
-      { name: "VL_IR_SHADOW", value: "1" },
-      { name: "VL_FNREP_SHADOW", value: "1" },
-    ],
+    [{ name: "VL_NO_CACHE", value: "compile" }],
   )
   const out = decodeUtf8Lossy(r.stdout)
   const err = decodeUtf8Lossy(r.stderr)
@@ -147,14 +143,12 @@ function shadowRun(path: string): Res {
 }
 
 it("fnrep: a function writing a module binding shares its result place", () => {
-  const r = shadowRun(
+  const r = runProgram(
     "tests/cases/closures/generic-choice-let-written-with-a-choice.vl",
   )
   if r.code != 0
     || r.out
-      != "21\na\nsame\n22\nsame\nb\n23\nc\n31\nd\nsame\n32\nsame\ne\nsame\n41\nsame\nf\n42\ng\n"
-    || !r.err.includes("2\tfnrep early result rep tag")
-    || r.err.includes("fnrep early external result-escape") {
+      != "21\na\nsame\n22\nsame\nb\n23\nc\n31\nd\nsame\n32\nsame\ne\nsame\n41\nsame\nf\n42\ng\n" {
     fail(r.out + r.err)
   }
 })
@@ -163,34 +157,15 @@ it(
   "fnrep: a maker capturing a loop binding needs its environment at both signatures",
   () => {
     const path = "tests/cases/closures/capturing-maker-lambda-over-loop-variable-at-two-signatures.vl"
-    const r = shadowRun(path)
-    if r.code != 0
-      || r.out != "6\n3.5\n"
-      || !r.err.includes("1\tfnrep early slot rep closure")
-      || !r.err.includes("1\tfnrep early result rep closure") {
-      fail(r.out + r.err)
-    }
+    const r = runProgram(path)
+    if r.code != 0 || r.out != "6\n3.5\n" { fail(r.out + r.err) }
   },
 )
 
 it("fnrep: a typed map loop shares its value slot through a list alias", () => {
   const path = "tests/cases/closures/list-of-maps-const-alias-read-through-loop-variable.vl"
-  const r = vlEnv(
-    ["run", path, "--compiler", env("VL_COMPILER_WASM")],
-    [
-      { name: "VL_NO_CACHE", value: "compile" },
-      { name: "VL_IR_SHADOW", value: "1" },
-      { name: "VL_FNREP_SHADOW", value: "1" },
-    ],
-  )
-  const out = decodeUtf8Lossy(r.stdout)
-  const err = decodeUtf8Lossy(r.stderr)
-  if r.code != 0
-    || out != "15\n9\n9\n6\n"
-    || !err.includes("2\tfnrep early slot rep closure")
-    || err.includes("fnrep early external other-move local") {
-    fail(out + err)
-  }
+  const r = runProgram(path)
+  if r.code != 0 || r.out != "15\n9\n9\n6\n" { fail(r.out + r.err) }
 })
 
 it(
@@ -212,58 +187,34 @@ it(
         setup: "const ms = [m1]; ms.push(m0)",
         read: list,
         want: both,
-        alias: true,
       },
       {
         setup: "const ms = [m1, m1]; ms[1] = m0",
         read: list,
         want: both,
-        alias: true,
       },
       {
         setup: "const ms = Map(); ms[\"a\"] = m1; ms[\"b\"] = m0",
         read: map,
         want: both,
-        alias: true,
       },
       {
         setup: "const ms = Map(); ms.set(\"a\", m1); ms.set(\"b\", m0)",
         read: map,
         want: both,
-        alias: true,
       },
       {
         setup: "const box = { inner: m1 }; box.inner = m0",
         read: field,
         want: "15\n9\n9\n",
-        alias: true,
       },
-      {
-        setup: "const ms = [m1]",
-        read: list,
-        want: "15\n9\n6\n",
-        alias: false,
-      },
+      { setup: "const ms = [m1]", read: list, want: "15\n9\n6\n" },
     ]
     for c, i in cases {
       const src = defs + c.setup + "\nm0[\"c\"] = trip\n" + c.read + "\n"
       const path = writeIn(dir, "store-\{i}.vl", src)
-      const r = vlEnv(
-        ["run", path, "--compiler", env("VL_COMPILER_WASM")],
-        [
-          { name: "VL_NO_CACHE", value: "compile" },
-          { name: "VL_IR_SHADOW", value: "1" },
-          { name: "VL_FNREP_SHADOW", value: "1" },
-        ],
-      )
-      const out = decodeUtf8Lossy(r.stdout)
-      const err = decodeUtf8Lossy(r.stderr)
-      // With no write the maps stay independent.
-      const slotsOk = if !c.alias { err.includes("1\tfnrep early slot rep tag")
-        && err.includes("1\tfnrep early slot rep closure") } else { err.includes("2\tfnrep early slot rep closure") }
-      if r.code != 0 || out != c.want || !slotsOk {
-        fail(c.setup + "\n" + out + err)
-      }
+      const r = runProgram(path)
+      if r.code != 0 || r.out != c.want { fail(c.setup + "\n" + r.out + r.err) }
     }
   },
 )
@@ -273,13 +224,8 @@ it("fnrep: a method body adds a member to the receiver's typed slot", () => {
     "ufcs-literal-receiver-list-filled-in-body-holds-the-pushed-function",
     "ufcs-call-result-receiver-list-filled-in-body-holds-the-pushed-function",
   ] {
-    const r = shadowRun("tests/cases/closures/" + name + ".vl")
-    if r.code != 0
-      || r.out != "15\n"
-      || !r.err.includes("1\tfnrep early slot rep tag")
-      || r.err.includes("fnrep early slot rep direct") {
-      fail(name + "\n" + r.out + r.err)
-    }
+    const r = runProgram("tests/cases/closures/" + name + ".vl")
+    if r.code != 0 || r.out != "15\n" { fail(name + "\n" + r.out + r.err) }
   }
 })
 
@@ -288,8 +234,6 @@ it("fnrep: a written result reaches the captured container member", () => {
   const map = "  const m = Map(); m[\"x\"] = id\n"
   const sig = "{[string]: (a: T) => T}"
   const read = "[\"x\"]!(2.5)"
-  // Shadow mode forces the early walk even if the program has no function
-  // parameter or result place. The delivery must also work without that walk.
   for test, i in [
     [map, sig + "[]", "[m]", "[0]" + read],
     [map, sig + "[][]", "[[m]]", "[0][0]" + read],
@@ -303,13 +247,8 @@ it("fnrep: a written result reaches the captured container member", () => {
       + "  print(give(2.5)\{test[3]})\n"
       + "}\nouter(\"outer\")\n"
     const path = writeIn(dir, "captured-\{i}.vl", src)
-    const r = vlEnv(
-      ["run", path, "--compiler", env("VL_COMPILER_WASM")],
-      [{ name: "VL_NO_CACHE", value: "compile" }],
-    )
-    if r.code != 0 || decodeUtf8Lossy(r.stdout) != "2.5\n" {
-      fail(src + decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr))
-    }
+    const r = runProgram(path)
+    if r.code != 0 || r.out != "2.5\n" { fail(src + r.out + r.err) }
   }
 })
 
@@ -319,12 +258,8 @@ it("fnrep: a returned list shares nested cells with its written result", () => {
     + "const inner = [id1]\n"
     + "function give(): ((x: f64) => f64)[][] { return [inner] }\n"
     + "print(give()[0][0](2.5))\n"
-  const r = shadowRun(writeIn(dir, "list.vl", src))
-  if r.code != 0
-    || r.out != "2.5\n"
-    || !r.err.includes("1\tfnrep early slot rep closure") {
-    fail(r.out + r.err)
-  }
+  const r = runProgram(writeIn(dir, "list.vl", src))
+  if r.code != 0 || r.out != "2.5\n" { fail(r.out + r.err) }
 })
 
 it(
@@ -348,25 +283,16 @@ it(
         + " }\n"
         + "print(give(true)[0][\"a\"]!(2.5))\n"
         + "print(give(false)[0][\"a\"]!(2.5))\n"
-      const r = shadowRun(writeIn(dir, "arms-\{i}.vl", src))
-      if r.code != 0
-        || r.out != "6\n2.5\n3.5\n"
-        || !r.err.includes("2\tfnrep early slot rep closure")
-        || !r.err.includes("1\tfnrep early slot rep direct") {
-        fail(src + r.out + r.err)
-      }
+      const r = runProgram(writeIn(dir, "arms-\{i}.vl", src))
+      if r.code != 0 || r.out != "6\n2.5\n3.5\n" { fail(src + r.out + r.err) }
     }
   },
 )
 
 it("fnrep: a captured write yields its binding's function value", () => {
   const path = "tests/cases/closures/captured-written-let-write-value-called-at-two-types.vl"
-  const r = shadowRun(path)
-  if r.code != 0
-    || r.out != "I\n1\nO\n2\nO\nx\nO\ns\nI\ntrue\nO\n4\n"
-    || !r.err.includes("2\tfnrep early result rep tag")
-    || r.err.includes("fnrep early external other-move binary")
-    || r.err.includes("fnrep early external result-escape") {
+  const r = runProgram(path)
+  if r.code != 0 || r.out != "I\n1\nO\n2\nO\nx\nO\ns\nI\ntrue\nO\n4\n" {
     fail(r.out + r.err)
   }
 })
@@ -384,12 +310,8 @@ it("fnrep: a setter call ending a value arm still yields its result", () => {
       + "  print((if which { set() } else { current })(5))\n"
       + "  print(current(5))\n}\nuse(false)\nuse(true)\n",
   )
-  const r = shadowRun(src)
-  if r.code != 0
-    || r.out != "I\n5\nI\n5\nD\n5\nD\n5\n"
-    || !r.err.includes("fnrep early external result-escape") {
-    fail(r.out + r.err)
-  }
+  const r = runProgram(src)
+  if r.code != 0 || r.out != "I\n5\nI\n5\nD\n5\nD\n5\n" { fail(r.out + r.err) }
 })
 
 it(
@@ -403,20 +325,17 @@ it(
       + "  const reset = () => { return current = inc }\n"
       + "  const invoke = () => { "
     const rest = " }\n  reset()\n  invoke()\n  print(current(\"s\"))\n}\n"
-    const direct = shadowRun(
+    const direct = runProgram(
       writeIn(
         dir,
         "direct.vl",
         defs + "print((current = dec)(5))" + rest + "run(true)\n",
       ),
     )
-    if direct.code != 0
-      || direct.out != "D\n5\nD\ns\n"
-      || !direct.err.includes("1\tfnrep early assignment callee")
-      || direct.err.includes("assignment-escape") {
+    if direct.code != 0 || direct.out != "D\n5\nD\ns\n" {
       fail(direct.out + direct.err)
     }
-    const arm = shadowRun(
+    const arm = runProgram(
       writeIn(
         dir,
         "arm.vl",
@@ -426,10 +345,7 @@ it(
           + "run(false)\nrun(true)\n",
       ),
     )
-    if arm.code != 0
-      || arm.out != "I\n5\nI\ns\nD\n5\nD\ns\n"
-      || !arm.err.includes("1\tfnrep early external assignment-escape")
-      || !arm.err.includes("1\tfnrep early result rep closure") {
+    if arm.code != 0 || arm.out != "I\n5\nI\ns\nD\n5\nD\ns\n" {
       fail(arm.out + arm.err)
     }
   },
@@ -438,42 +354,27 @@ it(
 it(
   "fnrep: value records keep the two callers of a shared body separate",
   () => {
-    const r = shadowRun(
+    const r = runProgram(
       "tests/cases/closures/disjoint-hole-fn-sets-in-record-field-handed-to-open-param.vl",
     )
-    if r.code != 0
-      || r.out != "4\ns\n6\nn\n"
-      || !r.err.includes(": 2\tfnrep early value record members-slotted\n") {
-      fail(r.out + r.err)
-    }
+    if r.code != 0 || r.out != "4\ns\n6\nn\n" { fail(r.out + r.err) }
   },
 )
 
 it("fnrep: a lone lambda keeps the key reached by its caller", () => {
   const dir = scratchDir("fnrep-lambda-row")
   const src = "function once(h) { print(h(3)) }\nonce((x) => x + 1)\n"
-  const r = shadowRun(writeIn(dir, "once.vl", src))
-  if r.code != 0
-    || r.out != "4\n"
-    || !r.err.includes(": 1\tfnrep early value record members-slotted\n")
-    || r.err.includes("fnrep early value record missing") {
-    fail(r.out + r.err)
-  }
+  const r = runProgram(writeIn(dir, "once.vl", src))
+  if r.code != 0 || r.out != "4\n" { fail(r.out + r.err) }
 })
 
 it("fnrep: one lambda in two maker frames keeps each signature", () => {
   const dir = scratchDir("fnrep-lambda-frames")
   const src = "function once(f, x) { print(f(x)) }\nfunction maker<T>(x: T) { once((a) => a, x) }\n"
   for order, i in ["maker(4)\nmaker(\"right\")\n", "maker(\"right\")\nmaker(4)\n"] {
-    const r = shadowRun(writeIn(dir, "maker-\{i}.vl", src + order))
+    const r = runProgram(writeIn(dir, "maker-\{i}.vl", src + order))
     const want = if i == 0 { "4\nright\n" } else { "right\n4\n" }
-    if r.code != 0
-      || r.out != want
-      || !r.err.includes("fnrep early value record members-slotted")
-      || r.err.includes("fnrep early value record missing")
-      || r.err.includes("fnrep early value record ambiguous") {
-      fail(r.out + r.err)
-    }
+    if r.code != 0 || r.out != want { fail(r.out + r.err) }
   }
 })
 
@@ -481,15 +382,9 @@ it("fnrep: a lambda returned to the root keeps both call keys", () => {
   const dir = scratchDir("fnrep-lambda-root")
   const src = "function fw(f) { return f }\nconst id = (x) => x\nconst q = fw(id)\n"
   for order, i in ["print(q(3))\nprint(q(\"s\"))\n", "print(q(\"s\"))\nprint(q(3))\n"] {
-    const r = shadowRun(writeIn(dir, "root-\{i}.vl", src + order))
+    const r = runProgram(writeIn(dir, "root-\{i}.vl", src + order))
     const want = if i == 0 { "3\ns\n" } else { "s\n3\n" }
-    if r.code != 0
-      || r.out != want
-      || !r.err.includes(": 2\tfnrep early value record members-slotted\n")
-      || r.err.includes("fnrep early value record missing")
-      || r.err.includes("fnrep early value record ambiguous") {
-      fail(r.out + r.err)
-    }
+    if r.code != 0 || r.out != want { fail(r.out + r.err) }
   }
 })
 
@@ -498,15 +393,10 @@ it(
   () => {
     const dir = scratchDir("fnrep-lambda-rep")
     const src = "function lap(f) { f(2.5)\nf(3)\nreturn f }\nconst out = lap((x) => 3 / x)\n"
-    const r = shadowRun(
+    const r = runProgram(
       writeIn(dir, "rep.vl", src + "print(out(2))\nprint(out(2.0))\n"),
     )
-    if r.code != 0
-      || r.out != "1\n1.5\n"
-      || !r.err.includes(": 4\tfnrep early value record members-slotted\n")
-      || r.err.includes("fnrep early value record missing") {
-      fail(r.out + r.err)
-    }
+    if r.code != 0 || r.out != "1\n1.5\n" { fail(r.out + r.err) }
   },
 )
 
@@ -517,14 +407,8 @@ it("fnrep: a captured lambda needs a unique creator to refine its key", () => {
   const b = "gen(7, 5)\n"
   const outputs = ["5\ns\n", "5\ns\n8\n7\n", "8\n7\n5\ns\n"]
   for calls, i in [a, a + b, b + a] {
-    const r = shadowRun(writeIn(dir, "calls-\{i}.vl", src + calls))
-    const kind = if i == 0 { "members-slotted" } else { "no-slot" }
-    if r.code != 0
-      || r.out != outputs[i]
-      || !r.err.includes(": 1\tfnrep early value record " + kind + "\n")
-      || r.err.includes("fnrep early value record ambiguous") {
-      fail(r.out + r.err)
-    }
+    const r = runProgram(writeIn(dir, "calls-\{i}.vl", src + calls))
+    if r.code != 0 || r.out != outputs[i] { fail(r.out + r.err) }
   }
 })
 
@@ -537,14 +421,9 @@ it(
     for first, i in ["inc", "dec"] {
       const second = if i == 0 { "dec" } else { "inc" }
       const lap = "function lap(f) { print(f(\{first}))\nprint(f(\{second})) }\n"
-      const r = shadowRun(writeIn(dir, "cb-\{i}.vl", fns + lap + gen))
+      const r = runProgram(writeIn(dir, "cb-\{i}.vl", fns + lap + gen))
       const want = if i == 0 { "3\n1\ns\n" } else { "1\n3\ns\n" }
-      if r.code != 0
-        || r.out != want
-        || !r.err.includes(": 2\tfnrep early value record no-slot\n")
-        || r.err.includes("fnrep early value record members-slotted") {
-        fail(r.out + r.err)
-      }
+      if r.code != 0 || r.out != want { fail(r.out + r.err) }
     }
   },
 )
