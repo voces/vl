@@ -1,0 +1,83 @@
+// Preflight: yes
+// `checkSrc()` never falls back into `compileSrc()`: even when elaboration reports an
+// instance-level type error, `vl check` reports it without running emit.
+
+import { it } from "std:test"
+import { scratchDir, writeIn } from "./support/harness"
+import { has, vlRun, want } from "./support/fmtcli"
+
+const ELAB_ERR_SRC = "function __vl_test_emit_refusal__() {}\n"
+  + "function bad(s) {\n"
+  + "  s[0] = 1\n"
+  + "}\n"
+  + "__vl_test_emit_refusal__()\n"
+  + "bad(\"ab\")\n"
+
+const MOD_HELPER_SRC = "export function bad(s) {\n" + "  s[0] = 1\n" + "}\n"
+
+const MOD_MAIN_ERR_SRC = "import { bad } from \"./helper\"\n"
+  + "function __vl_test_emit_refusal__() {}\n"
+  + "__vl_test_emit_refusal__()\n"
+  + "bad(\"ab\")\n"
+
+const MOD_MAIN_OK_SRC = "import { bad } from \"./helper\"\n"
+  + "function __vl_test_emit_refusal__() {}\n"
+  + "__vl_test_emit_refusal__()\n"
+  + "const xs = [0]\n"
+  + "bad(xs)\n"
+
+it(
+  "checkSrc: single-file elab error reports type error without running emit",
+  () => {
+    const dir = scratchDir("check_no_compile_single")
+    const file = writeIn(dir, "main.vl", ELAB_ERR_SRC)
+    const r = vlRun(
+      ["check", file, "--concise", "--test-emit-refusal"],
+      null,
+      [],
+    )
+    want(
+      r.code != 0,
+      "expected non-zero exit on instance type error, got \{r.code}",
+    )
+    want(
+      has(r.err, "index assignment on a string"),
+      "expected instance type error, got:\n" + r.err,
+    )
+    want(!has(r.err, "emit error"), "check must not run emit:\n" + r.err)
+  },
+)
+
+it(
+  "checkSrc: module-mode elab error reports type error without running emit",
+  () => {
+    const dir = scratchDir("check_no_compile_mod_err")
+    writeIn(dir, "helper.vl", MOD_HELPER_SRC)
+    const file = writeIn(dir, "main.vl", MOD_MAIN_ERR_SRC)
+    const r = vlRun(
+      ["check", file, "--concise", "--test-emit-refusal"],
+      null,
+      [],
+    )
+    want(
+      r.code != 0,
+      "expected non-zero exit on module instance type error, got \{r.code}",
+    )
+    want(
+      has(r.err, "index assignment on a string"),
+      "expected module instance type error, got:\n" + r.err,
+    )
+    want(!has(r.err, "emit error"), "module check must not run emit:\n" + r.err)
+  },
+)
+
+it("checkSrc: module-mode clean check skips emit", () => {
+  const dir = scratchDir("check_no_compile_mod_ok")
+  writeIn(dir, "helper.vl", MOD_HELPER_SRC)
+  const file = writeIn(dir, "main.vl", MOD_MAIN_OK_SRC)
+  const r = vlRun(["check", file, "--concise", "--test-emit-refusal"], null, [])
+  want(
+    r.code == 0,
+    "expected exit 0 on clean module check, got \{r.code}:\n" + r.err,
+  )
+})
