@@ -72,7 +72,6 @@ import {
 import { isVarTyIxOf, luIsTyOf } from "./check_list_union"
 import {
   ArrayLit,
-  Call,
   FuncDecl,
   Ident,
   LetDecl,
@@ -616,15 +615,47 @@ export function instHeaderCallSlot(call: i32): i32 {
 }
 
 // Under a header, the slot of `fe`'s declaration a function read as a value at `ix` names: the
-// instance whose signature is the read's type at this instance, as mono's copy of the read names;
-// -1 where that type is open, or is no function type a declared generic has an instance at.
+// elaboration's unique value key under the header (matching `ix`'s closed signature when one is
+// known), else the instance at that signature; -1 where none matches or an open read has no key.
 export function instHeaderValueSlot(fe: i32, ix: i32): i32 {
-  if instHeaderKey < 0 || fe < 0 { return fe }
+  if instHeaderKey < 0 { return fe }
+  const u = unwrapParen(ix)
+  const decl = instValueDeclOf(fe, u)
   const sig = tyAt(ix, instHeaderKey)
+  const closedFn = !instTyOpen(sig) && tyArenaAt(sig) is TyFunc
+  if decl >= 0 {
+    const k0 = if u >= 0 { elabValueKeyFrom(u, instHeaderKey, decl) } else { -1 }
+    const k = if k0 >= 0 { k0 } else if u != ix { elabValueKeyFrom(ix, instHeaderKey, decl) } else { -1 }
+    if k >= 0 {
+      const ks = elabKeySig(k)
+      if !closedFn || ks < 0 || instSigSame(ks, sig) {
+        const at = instSlotOfKey.get(k) ?? -1
+        if at >= 0
+          && (fe < 0
+            || instParentOf(at) < 0
+            || instParentOf(at) == instParentOf(fe)) {
+          return at
+        }
+      }
+    }
+  }
+  if fe < 0 { return -1 }
   if instTyOpen(sig) { return -1 }
   const generic = fe < fnStmts.length && instTemplateOf(fnStmts[fe]) >= 0
   if generic && !(tyArenaAt(sig) is TyFunc) { return -1 }
   return instSlotAtSig(fe, sig, ix, instHeaderKey)
+}
+
+// The source function declaration `fe` or unwrapped value read `u` names, or -1.
+function instValueDeclOf(fe: i32, u: i32): i32 {
+  if fe >= 0 && fe < fnStmts.length {
+    const tpl = instTemplateOf(fnStmts[fe])
+    return if tpl >= 0 { tpl } else { fnStmts[fe] }
+  }
+  if u < 0 || u >= P.nodes.length { return -1 }
+  const n = nodeAt(u)
+  const d = if n is Ident { identDeclOf(u) } else if n is FuncDecl { u } else { -1 }
+  return if d >= 0 && d < P.nodes.length && nodeAt(d) is FuncDecl { d } else { -1 }
 }
 
 // Whether lambda `ix`, read under the open header, is open at its instance, so it names no instance
@@ -638,15 +669,9 @@ function instTyOpen(t: i32): boolean {
   return t < 0 || tyHasTyVar(t) || tyHasHole(t) || tyHasInferHole(t)
 }
 
-// Why the header of the slot at elaboration key `key` of template `t` declines, or "": a
-// keyless slot has no binding to substitute; one holding a function value (`fnFree` false) declines
-// where mono's per-copy choice decides which instance its body reaches.
-export function instHeaderDeclineWhy(
-  t: FuncDecl,
-  inst: FuncDecl,
-  key: i32,
-  fnFree: boolean,
-): string {
+// Why the header of the slot at elaboration key `key` declines, or "": a keyless slot has no
+// binding to substitute, and a parameter mono pinned at a bundle's record is mono's per-call choice.
+export function instHeaderDeclineWhy(inst: FuncDecl, key: i32): string {
   if key < 0 || key >= ekTys.length { return "keyless" }
   // A parameter mono pinned at a bundle's record (`bundleSigsOfParam`) is mono's per-call choice,
   // which the key does not carry: the clone builds.
@@ -655,34 +680,7 @@ export function instHeaderDeclineWhy(
       return "fallback: a parameter holds a bundle"
     }
   }
-  if fnFree { return "" }
-  if instBodyHandsSeveral(t.fnBody) {
-    return "fallback: hands on a function at several instances"
-  }
   return ""
-}
-
-// Whether body `body` hands a named function instanced at several keys to a call as an argument: which
-// instance each copy hands on is mono's per-copy choice, which a header does not read.
-function instBodyHandsSeveral(body: i32): boolean {
-  const todo: i32[] = [body]
-  while todo.length > 0 {
-    const ix = todo.pop()
-    const n = if ix >= 0 && ix < P.nodes.length { nodeAt(ix) } else { null }
-    if n is Call {
-      for a in n.callArgs {
-        const u = unwrapParen(a)
-        const d = if u >= 0 && u < P.nodes.length && nodeAt(u) is Ident { identDeclOf(u) } else { -1 }
-        if d >= 0 && nodeAt(d) is FuncDecl && instDeclSlotsMany(d) {
-          return true
-        }
-      }
-    }
-    if ix >= 0 && ix < P.nodes.length && !(n is FuncDecl && ix != body) {
-      for k in nodeChildren(ix) { todo.push(k) }
-    }
-  }
-  return false
 }
 
 // Whether declaration `d` has instance slots at more than one elaboration key, so a call of it names
