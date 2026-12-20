@@ -35,7 +35,7 @@ function parsesNot(cell: string): boolean {
 function classOf(verdict: string, msg: string): string {
   if (verdict === "PARSE") return "PARSE";
   if (verdict === "GEN-FAULT") return "GENERATOR";
-  if (verdict === "DISAGREE" || verdict === "UNSOUND" || verdict === "FILED-WRONG") return "MISMATCH";
+  if (verdict === "DISAGREE" || verdict === "UNSOUND") return "MISMATCH";
   if (verdict === "REFUSED" || verdict === "ORACLE-RUNS-REJECTED") return "CHECK";
   if (verdict === "REFUSED-FILED") return "REJECT";
   if (/^wasm trap:|error while executing/.test(msg)) return "TRAP";

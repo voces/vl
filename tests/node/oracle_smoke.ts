@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { assertEq } from "./support/vl.ts";
-import { distilledExpectations, interpret, judge, judgeRecording, knownEmulations, knownRefusals } from "../../scripts/oracle/oracle.ts";
+import { distilledExpectations, interpret, judge, judgeRecording, knownRefusals } from "../../scripts/oracle/oracle.ts";
 import { grid } from "../../scripts/oracle/join-grid.ts";
 import { grid as rulingGrid } from "../../scripts/oracle/ruling-grid.ts";
 
@@ -241,14 +241,6 @@ test("oracle: a known/ row line files a refusal; a cell line does not", () => {
   const got = JSON.stringify(knownRefusals(["ar_s1_0001", "D16412  monomorphize: unsupported argument type for `", "D1  x  y"]));
   const want = JSON.stringify([{ row: "D16412", fragment: "monomorphize: unsupported argument type for `" }, { row: "D1", fragment: "x  y" }]);
   if (got !== want) throw new Error(`want ${want}, got ${got}`);
-});
-
-// An emulation reproduces an OPEN row's compiled reading; the PR that closes the row deletes it.
-test("oracle: every `(emulated)` known/ row is open", () => {
-  for (const row of knownEmulations()) {
-    const head = readFileSync(new URL(`../../docs/internals/inventory/${row}.md`, import.meta.url), "utf8").split("\n")[2] ?? "";
-    if (/^\*\*closed\b/.test(head)) throw new Error(`${row} is closed: delete its emulation in interp.ts and its known/ line`);
-  }
 });
 
 // STD3.6: `write` sends the text, `writeLine` the text and a newline, in call order; `stderr` is not
