@@ -13,6 +13,7 @@ import {
 import { nodeStampTy } from "./check_core_state"
 import { fnrepAssignTargetOf } from "./fnrep_decided"
 import { ikOwnBindings } from "./check_write_scan"
+import { testFault } from "./test_fault"
 // FNREP R1's shadow: over every kept unit's IR, the places that hold a function value, joined by
 // the moves between them into classes, each class's members and the signatures it is called at,
 // and the rep a whole-program decision would give it, beside today's (fnrep-r1-plan). Report-only:
@@ -622,7 +623,6 @@ export function irFnrepReset() {
   valueDecls = Map()
   flipUnits = []
   flipArms = Map()
-  singletonCalls = 0
   crCapturing = []
   loopCrPlaces = []
   vcPlace = []
@@ -685,6 +685,7 @@ export function irFnrepReset() {
   fnrepLocalsReset()
   fnrepLeavesReset()
   fnrepCallsReset()
+  callPlansSealed = false
   vcStorage = Map()
   vcSet = Map()
   vcField = Map()
@@ -3691,11 +3692,7 @@ let decRoot: {[i32]: i32} = Map()
 // Each decided class's outcome by root: `retyped` (an agreeing class included), or
 // `held-<reason>` as the decide row counts it (R3a's census of the late-decided sets).
 let decWhy: {[i32]: string} = Map()
-// The decided classes, by root, whose decided storage equals today's at every place: a hold of
-// one keeps nothing from the decision, so the hold counts leave it out.
-let decHeldDeclined = 0
 let decFrozen = false
-let decHeldInst = 0
 // The member sets of the classes held ahead of any decision (`held-declined`, `held-inst`).
 let earlyHeldKeys: string[] = []
 let decKind: string[] = []
@@ -3749,19 +3746,15 @@ export function irFnrepDecide(): i32 {
     if u != -2 && (declinedUnit[u] ?? false) { byDeclined[find(q2)] = true }
     q2 = q2 + 1
   }
-  decHeldDeclined = 0
-  decHeldInst = 0
   earlyHeldKeys = []
   for r, ms in membersOf {
     if ms.length == 0 { continue }
     if byDeclined[r] ?? false {
-      decHeldDeclined = decHeldDeclined + 1
       decWhy[r] = "held-declined"
       earlyHeldKeys.push(membersKey(ms))
       continue
     }
     if noInst[r] ?? false {
-      decHeldInst = decHeldInst + 1
       decWhy[r] = "held-inst"
       earlyHeldKeys.push(membersKey(ms))
       continue
@@ -3772,51 +3765,8 @@ export function irFnrepDecide(): i32 {
     decKind.push(kind)
     decMembers.push(ms)
   }
-  singletonUnitsBuild()
   decFrozen = true
   return decKind.length
-}
-
-// Each value call through a `direct` class (one declared member, no capture, nothing external),
-// by `flipCallKey`: the one unit every creation in the class takes at the call's signature.
-let singletonCalls = 0
-
-function singletonUnitsBuild() {
-  const crs: {[i32]: i32[]} = Map()
-  let c = 0
-  while c < crPlace.length {
-    const r = find(crPlace[c])
-    const i = decRoot[r] ?? -1
-    if i >= 0 && decKind[i] == "direct" {
-      const l = crs[r] ?? []
-      l.push(c)
-      crs[r] = l
-    }
-    c = c + 1
-  }
-  let v = 0
-  while v < vcPlace.length {
-    const r = find(vcPlace[v])
-    const u = singleUnitAt(crs[r] ?? [], vcSig[v])
-    const want = if u >= 0 { unitArity[u] ?? -1 } else { -1 }
-    const arityOk = !vcArgsKnown[v] || want < 0 || want == vcArgs[v].length
-    if u >= 0 && vcAt[v] >= 0 && arityOk { singletonCalls = singletonCalls + 1 }
-    v = v + 1
-  }
-  return 0
-}
-
-// The unit creations `cs` all take at signature `sg`, or -1 when any names no declaration or two
-// take different units.
-function singleUnitAt(cs: i32[], sg: i32): i32 {
-  let u = -1
-  for c in cs {
-    if crDecl[c] < 0 || crCapturing[c] { return -1 }
-    const cu = creationUnitAt(c, sg)
-    if cu < 0 || (u >= 0 && cu != u) { return -1 }
-    u = cu
-  }
-  return u
 }
 
 // The test fault in force, 0 for none (`emit_state.vl:fnrepFaultNow`).
@@ -3838,41 +3788,11 @@ let flipUnits: i32[] = []
 // which reaches nodes no place names: such a start builds again at its claim.
 let flipStarts: {[i32]: boolean} = Map()
 let flipStartsAll = false
-let decHeldShape = 0
-let decHeldKeyed = 0
-let decServedField = 0
-let decHeldReader = 0
-let decHeldSharedSet = 0
-let decHeldResult = 0
-let decHeldValueFn = 0
-let decHeldSharedNode = 0
-let decHeldForeignCall = 0
-let decHeldNeverCall = 0
-let decHeldGenericAlias = 0
-let decHeldCallResult = 0
-let decHeldMapResult = 0
-let decHeldIdentity = 0
-let decHeldHigher = 0
-let decHeldArg = 0
-let decHeldRecordShape = 0
-let decHeldRecordRow = 0
-let decHeldOpenList = 0
-let decHeldAgreesMoved = 0
-let decHeldOpenRecord = 0
-let decHeldRecordSig = 0
-let decHeldRecordNested = 0
-let decHeldListConvert = 0
-let decHeldContainer = 0
-let decRetypedContainer = 0
 // The places an equality compares.
 let eqPlaces: i32[] = []
 // The source declarations some creation makes a value of.
 let valueDecls: {[i32]: boolean} = Map()
 let decRetyped = 0
-let decRetypedResult = 0
-let decHeldResultDeclinedCaller = 0
-let decHeldResultHole = 0
-let decHeldResultMaker = 0
 
 export function irFnrepRebuildUnits(): i32[] {
   if fnrepFault() == 4 && flipUnits.length > 0 {
@@ -3942,41 +3862,11 @@ export function irFnrepRetype(): i32 {
   vcSet = Map()
   // Today's storage, which the decision overwrites where it decides a class.
   parHoldsApply()
-  decRetypedResult = 0
-  decHeldResultDeclinedCaller = 0
-  decHeldResultHole = 0
-  decHeldResultMaker = 0
   flipStarts = Map()
   flipStartsAll = false
   readsByDecl = Map()
   joinUp = Map()
   readsBuilt = false
-  decHeldShape = 0
-  decHeldKeyed = 0
-  decServedField = 0
-  decHeldReader = 0
-  decHeldSharedSet = 0
-  decHeldResult = 0
-  decHeldValueFn = 0
-  decHeldSharedNode = 0
-  decHeldForeignCall = 0
-  decHeldNeverCall = 0
-  decHeldGenericAlias = 0
-  decHeldCallResult = 0
-  decHeldMapResult = 0
-  decHeldIdentity = 0
-  decHeldHigher = 0
-  decHeldArg = 0
-  decHeldRecordShape = 0
-  decHeldRecordRow = 0
-  decHeldOpenList = 0
-  decHeldAgreesMoved = 0
-  decHeldOpenRecord = 0
-  decHeldRecordSig = 0
-  decHeldRecordNested = 0
-  decHeldListConvert = 0
-  decHeldContainer = 0
-  decRetypedContainer = 0
   const argRoots: {[i32]: boolean} = Map()
   for ap in vcArgs {
     for a in ap {
@@ -4211,12 +4101,10 @@ export function irFnrepRetype(): i32 {
       }
     }
     if twin {
-      decHeldIdentity = decHeldIdentity + 1
       decWhy[r] = "held-identity"
       continue
     }
     if foreignCall && kind != "closure" {
-      decHeldForeignCall = decHeldForeignCall + 1
       decWhy[r] = "held-foreign-call"
       continue
     }
@@ -4249,7 +4137,6 @@ export function irFnrepRetype(): i32 {
       && tagFieldClass(ps)
       && (oneCallSig(calls) || armsTakeCalls(calls, callArms))
     ) {
-      decServedField = decServedField + 1
       decWhy[r] = "served-field"
       tagSoFar[r] = true
       let ci = 0
@@ -4265,7 +4152,6 @@ export function irFnrepRetype(): i32 {
       continue
     }
     if keyedLocal {
-      decHeldKeyed = decHeldKeyed + 1
       decWhy[r] = "held-keyed"
       continue
     }
@@ -4280,7 +4166,6 @@ export function irFnrepRetype(): i32 {
       }
     }
     if neverCall {
-      decHeldNeverCall = decHeldNeverCall + 1
       decWhy[r] = "held-never-call"
       continue
     }
@@ -4288,7 +4173,6 @@ export function irFnrepRetype(): i32 {
     // re-type of this class moves unless the decision tables that result; such a class keeps
     // today's storage.
     if inCallResult(ps, kidHome, allOf) {
-      decHeldCallResult = decHeldCallResult + 1
       decWhy[r] = "held-call-result"
       continue
     }
@@ -4300,7 +4184,6 @@ export function irFnrepRetype(): i32 {
       if gd >= 0 && genericAliasFeOf(gd) >= 0 { genericAlias = true }
     }
     if genericAlias {
-      decHeldGenericAlias = decHeldGenericAlias + 1
       decWhy[r] = "held-generic-alias"
       continue
     }
@@ -4320,12 +4203,10 @@ export function irFnrepRetype(): i32 {
       }
     }
     if mapResult {
-      decHeldMapResult = decHeldMapResult + 1
       decWhy[r] = "held-map-result"
       continue
     }
     if sharedNode[r] ?? false {
-      decHeldSharedNode = decHeldSharedNode + 1
       decWhy[r] = "held-shared-node"
       continue
     }
@@ -4356,7 +4237,6 @@ export function irFnrepRetype(): i32 {
       }
     }
     if makerLam {
-      decHeldResultMaker = decHeldResultMaker + 1
       decWhy[r] = "held-result-maker"
       continue
     }
@@ -4374,7 +4254,6 @@ export function irFnrepRetype(): i32 {
       }
     }
     if holeMember {
-      decHeldResultHole = decHeldResultHole + 1
       decWhy[r] = "held-result-hole"
       continue
     }
@@ -4386,7 +4265,6 @@ export function irFnrepRetype(): i32 {
       }
     }
     if declinedCaller {
-      decHeldResultDeclinedCaller = decHeldResultDeclinedCaller + 1
       decWhy[r] = "held-result-declined-caller"
       continue
     }
@@ -4402,7 +4280,6 @@ export function irFnrepRetype(): i32 {
       }
     }
     if paramOfValue {
-      decHeldValueFn = decHeldValueFn + 1
       decWhy[r] = "held-value-fn"
       continue
     }
@@ -4412,12 +4289,10 @@ export function irFnrepRetype(): i32 {
     // A place the re-type cannot name (`retypeNodes`' empty answer) would keep today's storage
     // beside a re-typed record; the class is held whole.
     if called || nodes.length == 0 && (recN.length == 0 || unnamedPlace(ps)) {
-      decHeldShape = decHeldShape + 1
       decWhy[r] = "held-shape"
       continue
     }
     if !recOk {
-      decHeldRecordShape = decHeldRecordShape + 1
       decWhy[r] = "held-record-shape"
       continue
     }
@@ -4434,21 +4309,18 @@ export function irFnrepRetype(): i32 {
         && sigTabled(sigQ)
         && sigCovered(cps, sigQ))
     ) {
-      decHeldRecordSig = decHeldRecordSig + 1
       decWhy[r] = "held-record-sig"
       continue
     }
     // A record a list holds is built at its binding's row, recorded before this decision, which no
     // re-type of the record moves: such a class keeps today's storage, a counted fallback.
     if recordInList(recNm) || nestedLiteral(recN, recNm) {
-      decHeldRecordNested = decHeldRecordNested + 1
       decWhy[r] = "held-record-nested"
       continue
     }
     // The re-type moves a list's function leaves only: lists of the class whose elements differ
     // elsewhere (a `| null`, a record's shape) need a converting copy no re-type builds.
     if !elemShapesAgree(recN, recNm, fnTagSetOfMembers(sortedI32(ms))) {
-      decHeldListConvert = decHeldListConvert + 1
       decWhy[r] = "held-list-convert"
       continue
     }
@@ -4467,14 +4339,12 @@ export function irFnrepRetype(): i32 {
         || keyedContainer(recN)
         || setCarriedUndecided(s0, r, recN, tyPlaces))
     ) {
-      decHeldSharedSet = decHeldSharedSet + 1
       decWhy[r] = "held-shared-set"
       continue
     }
     // A list's row is minted from its element type: a list of lists whose element type is still
     // open names no row its decided storage could take, so the class is held.
     if s0 >= 0 && !fnTagSetIsTagged(s0) && openContainer(recN) {
-      decHeldOpenList = decHeldOpenList + 1
       decWhy[r] = "held-open-list"
       continue
     }
@@ -4487,7 +4357,6 @@ export function irFnrepRetype(): i32 {
       || resU.length > 0 && (unseen[r] ?? false)
       || !valueResultsAgree(resU, r, s, tagSoFar, cloSoFar, crBySrc, capR, unconv)
     ) {
-      decHeldResult = decHeldResult + 1
       decWhy[r] = "held-result"
       continue
     }
@@ -4546,12 +4415,10 @@ export function irFnrepRetype(): i32 {
       r5 = r5 + 2
     }
     if ok && openRec {
-      decHeldOpenRecord = decHeldOpenRecord + 1
       decWhy[r] = "held-open-record"
       continue
     }
     if !ok {
-      decHeldShape = decHeldShape + 1
       decWhy[r] = "held-shape"
       continue
     }
@@ -4580,14 +4447,12 @@ export function irFnrepRetype(): i32 {
       i4 = i4 + 2
     }
     if paramFn && shared || other {
-      decHeldHigher = decHeldHigher + 1
       decWhy[r] = "held-higher"
       continue
     }
     // An argument of a value call is converted at the callee value's parameter type, which no
     // re-type of this class reaches.
     if argRoots[r] ?? false {
-      decHeldArg = decHeldArg + 1
       decWhy[r] = "held-arg"
       continue
     }
@@ -4723,7 +4588,6 @@ export function irFnrepRetype(): i32 {
       )
       keyedTablesClear(parQ)
       for u1 in resU { fnrepResultSet(u1, -1) }
-      decHeldAgreesMoved = decHeldAgreesMoved + 1
       undone = undone + 1
       decWhy[r] = "held-agrees-moved"
       continue
@@ -4755,19 +4619,14 @@ export function irFnrepRetype(): i32 {
       )
       undone = undone + 1
       if rowless {
-        decHeldRecordRow = decHeldRecordRow + 1
         decWhy[r] = "held-record-row"
       } else {
-        decHeldReader = decHeldReader + 1
         decWhy[r] = "held-reader"
       }
       continue
     }
     readersCheck(nodes, s)
     if moved { decRetyped = decRetyped + 1 }
-    if moved && recN.length > 0 {
-      decRetypedContainer = decRetypedContainer + 1
-    }
     decWhy[r] = "retyped"
     if !differs && s == s0 { agreedRoots[r] = true }
     if s >= 0 { tagSoFar[r] = true } else { cloSoFar[r] = true }
@@ -4786,7 +4645,6 @@ export function irFnrepRetype(): i32 {
     rtArms.push(callArms)
     rtResU.push(resU)
     rtParQ.push(parQ)
-    decRetypedResult = decRetypedResult + resU.length
   }
   // A container some of whose slot classes are held keeps today's type: every class with a
   // slot in it is held too, and so, in turn, every container such a class reaches.
@@ -4877,17 +4735,11 @@ export function irFnrepRetype(): i32 {
         rtTag0[k2],
       )
       if rtMoved[k2] { decRetyped = decRetyped - 1 }
-      if rtMoved[k2] && rtRecN[k2].length > 0 {
-        decRetypedContainer = decRetypedContainer - 1
-      }
       for u1 in rtResU[k2] { fnrepResultSet(u1, -1) }
       keyedTablesClear(rtParQ[k2])
-      decRetypedResult = decRetypedResult - rtResU[k2].length
       if byResult[k2] {
-        decHeldResult = decHeldResult + 1
         decWhy[rtRoot[k2]] = "held-result"
       } else {
-        decHeldContainer = decHeldContainer + 1
         decWhy[rtRoot[k2]] = "held-container"
       }
       undone = undone + 1
@@ -5174,26 +5026,68 @@ function callStorageNote(v: i32, tagged: i32, set: i32) {
   return 0
 }
 
+let callPlansSealed = false
+
+// Whether flipped dispatch arms `a` (member, unit pairs) name valid members and target units.
+function flipArmsValid(a: i32[]): boolean {
+  if a.length % 2 != 0 { return false }
+  let i = 0
+  while i < a.length {
+    if a[i] < 0 || (a[i + 1] < 0 && a[i + 1] != IR_STUB_UNIT) { return false }
+    i = i + 2
+  }
+  return true
+}
+
 // The one producer of call plans: each value call the decision kept, written once at its unit and
-// source, the key `flipCallKey` takes. A call its class's conversion note gave a field reads it.
+// source, then sealed immutable. Validates tag/bundle invariants before committing.
 export function irFnrepCallPlans() {
+  if callPlansSealed {
+    emitFail("internal compiler error: call plans already sealed")
+    return 0
+  }
   fnrepCallPlansClear()
+  const fault = testFault("callplan")
+  let injected = false
   let v = 0
   while v < vcUnit.length {
     const u = vcUnit[v]
     const tagged = vcStorage[v] ?? -1
     const f = vcField[v] ?? -1
-    const kind = if tagged == 1 { PLAN_TAG } else if f >= 0 { PLAN_BUNDLE } else { PLAN_CLOSURE }
+    let kind = if tagged == 1 { PLAN_TAG } else if f >= 0 { PLAN_BUNDLE } else { PLAN_CLOSURE }
+    const k = vcFieldK[v] ?? 0
+    let sig = vcFieldSig[v] ?? -1
     if u != -2 && (tagged >= 0 || f >= 0) {
+      if fault == 1 && !injected && kind == PLAN_CLOSURE {
+        kind = PLAN_TAG
+        injected = true
+      } else if fault == 2 && !injected && kind == PLAN_BUNDLE {
+        sig = sig + 1
+        injected = true
+      } else {
+        const badBundle = kind == PLAN_BUNDLE
+          && (k <= 0
+          || f < 0
+          || f >= k
+          || sig < 0
+          || fnrepBundleTy(k) < 0)
+        const badTag = kind == PLAN_TAG
+          && !flipArmsValid(flipArms[flipCallKey(v)] ?? [])
+        if badBundle || badTag {
+          emitFail(
+            "internal compiler error: invalid call plan produced by FNREP",
+          )
+        }
+      }
       // One plan per call: a tag beside a bundle field, or a second plan, is the decision's fault.
       if tagged == 1 && f >= 0
         || !fnrepCallPlanSet(
           u,
           idCanon(vcAt[v]),
           kind,
-          vcFieldK[v] ?? 0,
+          k,
           f,
-          vcFieldSig[v] ?? -1,
+          sig,
           if tagged == 1 { vcSet[v] ?? -1 } else { -1 },
         ) {
         emitFail("internal compiler error: a value call takes two call plans")
@@ -5201,6 +5095,8 @@ export function irFnrepCallPlans() {
     }
     v = v + 1
   }
+  callPlansSealed = true
+  if fault == 3 { irFnrepCallPlans() }
   return 0
 }
 

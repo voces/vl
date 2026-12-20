@@ -3,6 +3,16 @@ import { i32ListEq, i32ListHas } from "./listutil"
 import { irWritten } from "./ir_defuse"
 import { unionBankRetagOf } from "./ir_union"
 import { boxRecordTyAt } from "./emit_plan_coerce"
+import {
+  PLAN_BUNDLE,
+  PLAN_CLOSURE,
+  PLAN_TAG,
+  fnrepBundleTy,
+  fnrepPlanField,
+  fnrepPlanK,
+  fnrepPlanKind,
+  fnrepPlanSig,
+} from "./fnrep_state"
 // The IR verifier (ir-design-2026-11.md §2): one linear walk over an `IrFn` that checks rules
 // 1-7: closed reps, rep agreement, types against reps, definitions before uses, control, calls
 // and switch coverage. Rule 10 keeps raw reps and ops (`RRaw`, `RRawOp`, `SRawOp`) and valued
@@ -848,7 +858,7 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       if !(repNodeAt(opRep(r.crFn)) is RClosure) {
         return fail(2, at, "call_ref of a non-closure")
       }
-      0
+      callPlanCheck(r.crPlan, r.crSig, at)
     }
     RCallRefHead => {
       use(r.chFn, at)
@@ -1752,7 +1762,7 @@ function rhsCheck(r: Rhs, dst: i32, at: i32) {
       if r.hfEnv.length > 0 && !(r.hfC is OImm) {
         return fail(2, at, "a map callback built from captures is no value")
       }
-      0
+      callPlanCheck(r.hfPlan, r.hfSig, at)
     }
     RListSlice => {
       use(r.scV, at)
@@ -4596,7 +4606,76 @@ function flipArmOk(calls: i32[], want: i32, at: i32, what: string) {
   return 0
 }
 
+// Verifies a closure call's sealed FNREP CallPlan against its `$fnsig` type (rule 11).
+// A `PLAN_TAG` call must dispatch through tag/direct arms, never `RCallRef`/`RMapFilter`.
+function callPlanCheck(plan: i32, sig: i32, at: i32): i32 {
+  if plan < 0 { return 0 }
+  const pk = fnrepPlanKind(plan)
+  if pk < 0 { return 0 }
+  if pk == PLAN_TAG {
+    return fail(11, at, "closure call_ref carries a tag call plan")
+  }
+  if pk == PLAN_BUNDLE {
+    const k = fnrepPlanK(plan)
+    const fld = fnrepPlanField(plan)
+    const psig = fnrepPlanSig(plan)
+    if k <= 0 || fld < 0 || fld >= k || fnrepBundleTy(k) < 0 {
+      return fail(
+        11,
+        at,
+        "bundle call plan has invalid key index or bundle type",
+      )
+    }
+    if psig < 0 || psig != sig {
+      return fail(
+        11,
+        at,
+        "bundle call plan signature disagrees with call signature",
+      )
+    }
+    return 0
+  }
+  if pk == PLAN_CLOSURE {
+    if sig < 0 {
+      return fail(11, at, "closure call plan has no signature type")
+    }
+    return 0
+  }
+  return fail(11, at, "unknown call plan kind")
+}
+
+// Rule 11 on a unit's sealed call plans (`RCallRef` and `RMapFilter`), run before lowering
+// untouched prebuilt units whose `irVerify` ran before `irFnrepCallPlans`.
+export function irVerifyCallPlans(f: IrFn): IrVerdict {
+  vf = f
+  vfRule = 0
+  vfAt = -1
+  vfMsg = ""
+  let id = 0
+  while id < f.irNodes.length && vfRule == 0 {
+    const n = f.irNodes[id]
+    const at = f.irNodeAt[id]
+    if n is SLet {
+      if n.lRhs is RCallRef {
+        callPlanCheck(n.lRhs.crPlan, n.lRhs.crSig, at)
+      } else if n.lRhs is RMapFilter {
+        callPlanCheck(n.lRhs.hfPlan, n.lRhs.hfSig, at)
+      }
+    } else if n is SEffect {
+      if n.efRhs is RCallRef {
+        callPlanCheck(n.efRhs.crPlan, n.efRhs.crSig, at)
+      } else if n.efRhs is RMapFilter {
+        callPlanCheck(n.efRhs.hfPlan, n.efRhs.hfSig, at)
+      }
+    }
+    id = id + 1
+  }
+  const v: IrVerdict = { vfRule: vfRule, vfNode: vfAt, vfMsg: vfMsg }
+  return v
+}
+
 function flipChain(at: i32, ms: i32[], us: i32[]) {
+  if ms.length == 0 { return fail(11, at, "flip dispatch has no members") }
   const all: i32[] = []
   let id = 0
   while id < vf.irNodes.length {
@@ -4604,6 +4683,9 @@ function flipChain(at: i32, ms: i32[], us: i32[]) {
     id = id + 1
   }
   if ms.length == 1 {
+    if us[0] < 0 && us[0] != IR_STUB_UNIT {
+      return fail(11, at, "direct flip dispatch names no target unit")
+    }
     return flipArmOk(flipCallsIn(all, at), us[0], at, "of one member")
   }
   // The chain from its head: the one `if` at `at` testing an id that no other such `if` holds in

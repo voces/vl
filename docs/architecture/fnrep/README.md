@@ -472,12 +472,11 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     decided leaf first.
   - `compiler/ir_fnrep.vl:irFnrepCallPlans`: the one producer of call plans
     (`compiler/fnrep_state.vl:fnrepCallPlan`), written once per value call after the decision and
-    its conversion note, by (unit position, source), keyed as the dispatch arms are
-    (`compiler/ir_fnrep.vl:flipCallKey`): through a tag, a plain closure, or a `$closure_k` bundle's
-    field at a `$fnsig` type. A call takes its plan's id when it is built (`RCallRef.crPlan`,
-    `RMapFilter.hfPlan`), before the decision for a prebuilt unit, and lowering reads the plan by
-    that id. A bundle plan read at a `$fnsig` type not its key's, a second plan for one call, and a
-    tag beside a bundle field are internal errors.
+    its conversion note, then sealed immutable (`callPlansSealed`). Each plan is validated
+    before sealing (tag arms name valid members/units; bundle plans name a valid key index,
+    `$closure_k` type, and `$fnsig`). A call takes its plan id when built (`RCallRef.crPlan`,
+    `RMapFilter.hfPlan`); lowering reads the plan by that id. A second plan, re-entry after
+    sealing, or a tag beside a bundle field is an internal compiler error.
     `fnrepCallStorage` reads a plan as a tag (1) or a closure (0).
     Read through `compiler/tag_set_at.vl:callStorageAt`, at the frame's unit position (a start
     body's, `compiler/emit_state.vl:emitCurStartPos`): by `tagSetAt` first, where a call decided a
@@ -542,15 +541,16 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   by reason; and, per instance slot, whether its rep agrees with the type mono pinned the
   parameter at (R4-6). Removed when R4-6's switch makes
   it the producer.
-- `compiler/ir_verify.vl:irVerifyFlips` (verifier rule 11): each dispatch over a decided Tag class
-  tests every member but its final arm's, and each arm calls that member's unit at the call's
-  signature, or is a trap stub (`RDeadNever`) where the decision recorded one (`IR_STUB_UNIT`).
-  Why: a stub is sound only where the decision proved the pair unreached, so the rule checks the
-  built arm against the recorded unit rather than admitting any `unreachable` arm; every program
-  that builds one must run to its pinned output.
+- `compiler/ir_verify.vl:irVerifyFlips` and `irVerifyCallPlans` (verifier rule 11): each dispatch
+  over a decided Tag/Direct class tests every member but its final arm's, and each arm calls that
+  member's unit at the call's signature, or is a trap stub (`RDeadNever`) where the decision
+  recorded one (`IR_STUB_UNIT`). Every `RCallRef` and `RMapFilter` with a sealed `CallPlan` is
+  verified (in `irVerify` and before lowering untouched prebuilt units in `claimKept`): a closure
+  call never carries `PLAN_TAG`, a `PLAN_BUNDLE` names a valid key index, `$closure_k` type, and
+  matching `$fnsig`, and `PLAN_CLOSURE` carries a valid `$fnsig`.
 - After the rebuild, every call site's expected type must equal its callee's, or the build fails
-  as an internal compiler error. `tests/vl/fnrep_flip_verify.test.vl` injects faults that the rule
-  and this assert must refuse.
+  as an internal compiler error. `tests/vl/fnrep_flip_verify.test.vl` injects faults that rule 11,
+  call-plan sealing, and this assert must refuse.
 - `compiler/ir_fnrep.vl:convRefuse`: a call of a closure class at a signature its storage does not
   hold, list storage included (a declared member at its place's element type), with no conversion
   entry there, fails the build at the call.
