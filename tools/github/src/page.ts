@@ -204,14 +204,80 @@ const reactDiffPath = (table: Element): string => {
   return heading ? stripRename(heading) : "";
 };
 
+type Pill = { from: number; to: number };
+
+const xRanges = (cell: HTMLElement): Pill[] => {
+  if (!cell.querySelector(".x")) return [];
+  const pills: Pill[] = [];
+  const walk = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+  let pos = 0;
+  let open = false;
+  for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+    const len = n.nodeValue?.length ?? 0;
+    if (len === 0) continue;
+    const x = n.parentElement?.closest(".x");
+    if (x && cell.contains(x)) {
+      if (open && !x.classList.contains("x-first")) pills[pills.length - 1].to = pos + len;
+      else pills.push({ from: pos, to: pos + len });
+      open = !x.classList.contains("x-last");
+    } else {
+      open = false;
+    }
+    pos += len;
+  }
+  return pills;
+};
+
+const appendSlice = (wrap: HTMLSpanElement, text: string, cls: string) => {
+  if (!cls) {
+    wrap.append(text);
+    return;
+  }
+  const el = document.createElement("span");
+  el.className = cls;
+  el.textContent = text;
+  wrap.append(el);
+};
+
+const renderDiffLine = (spans: Span[], pills: Pill[], wrap: HTMLSpanElement): HTMLSpanElement => {
+  if (pills.length === 0) return render(spans, wrap);
+  let pos = 0;
+  let p = 0;
+  for (const s of spans) {
+    const sTo = pos + s.text.length;
+    let at = pos;
+    while (at < sTo) {
+      while (p < pills.length && pills[p].to <= at) p++;
+      const pill = pills[p];
+      if (!pill || pill.from >= sTo) {
+        appendSlice(wrap, s.text.slice(at - pos, sTo - pos), s.cls);
+        at = sTo;
+      } else if (at < pill.from) {
+        appendSlice(wrap, s.text.slice(at - pos, pill.from - pos), s.cls);
+        at = pill.from;
+      } else {
+        const end = Math.min(sTo, pill.to);
+        const cls = [s.cls, "x", at === pill.from ? "x-first" : "", end === pill.to ? "x-last" : ""]
+          .filter(Boolean)
+          .join(" ");
+        appendSlice(wrap, s.text.slice(at - pos, end - pos), cls);
+        at = end;
+      }
+    }
+    pos = sTo;
+  }
+  return wrap;
+};
+
 const paintDiffCells = (entry: Element, cellSel: string) => {
-  // A cell with intra-line change marks (`.x`) keeps GitHub's paint: those marks matter more.
-  // Empty cells are left untouched so `<br>` placeholders keep blank context lines at full height.
+  // Intra-line change marks (`.x`) are recorded before repainting and re-applied onto the VL
+  // tokens; empty cells are left untouched so `<br>` placeholders keep blank lines at full height.
   for (const cell of entry.querySelectorAll<HTMLElement>(cellSel)) {
-    if (painted(cell) || cell.querySelector(".x")) continue;
+    if (painted(cell)) continue;
     const text = cell.textContent ?? "";
     if (!text) continue;
-    cell.replaceChildren(render(highlightVl(text)[0] ?? [], marked()));
+    const pills = xRanges(cell);
+    cell.replaceChildren(renderDiffLine(highlightVl(text)[0] ?? [], pills, marked()));
   }
 };
 

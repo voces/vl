@@ -47,8 +47,8 @@ It fetches only from github.com, api.github.com, raw.githubusercontent.com and t
 host.
 
 **PR diffs** (both pieces highlight them; the extension adds the rest on the new side). Each diff
-line is highlighted on its own, and a line with GitHub's intra-line change marks keeps GitHub's
-paint. The extension reads the file at the PR's head commit (a fork's too), so hover, underlines,
+line is highlighted on its own while preserving GitHub's intra-line change marks. The extension
+reads the file at the PR's head commit (a fork's too), so hover, underlines,
 inlay hints and Ctrl+click work on added and unchanged lines. An open PR's head is checked as
 today's VL, since it merges into current master. Supports both github.com's classic diff view
 (`/files`) and its React diff view (`/changes` and commit pages).
