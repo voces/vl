@@ -524,8 +524,9 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
 - `compiler/ir_build.vl:irFnrepDecideOnce`: runs the decision once over the prebuild, then drops
   the start bodies it touched so they build again.
 - `compiler/ir_fnrep.vl:irFnrepUnit`: records one unit's places, moves and creations.
-- `compiler/ir_fnrep.vl:irFnrepDecide`: unifies places into classes and decides each class's rep.
-- `compiler/fnrep_shadow.vl:setFnrepShadow`: arms the report-only shadow rows (tooling builds).
+- `compiler/ir_fnrep.vl:irFnrepDecide`: unifies places into classes and decides each class's rep;
+  `irFnrepRetype` groups closed function-signature places by interned structural+branded type id
+  (`compiler/emit_ty_seal.vl:tyCanonBranded`), never user-facing type spellings.
 
 ## How it is checked
 
@@ -545,8 +546,8 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   tests every member but its final arm's, and each arm calls that member's unit at the call's
   signature, or is a trap stub (`RDeadNever`) where the decision recorded one (`IR_STUB_UNIT`).
   Why: a stub is sound only where the decision proved the pair unreached, so the rule checks the
-  built arm against the recorded unit rather than admitting any `unreachable` arm; the shadow's
-  `stub-arms=` counts them, and every program that builds one must run to its pinned output.
+  built arm against the recorded unit rather than admitting any `unreachable` arm; every program
+  that builds one must run to its pinned output.
 - After the rebuild, every call site's expected type must equal its callee's, or the build fails
   as an internal compiler error. `tests/vl/fnrep_flip_verify.test.vl` injects faults that the rule
   and this assert must refuse.
@@ -561,11 +562,8 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
 - `compiler/ir_fnrep.vl:readersCheck`: every node of a re-typed class must read the class's
   storage through `scopeTyAt`, and in an unkeyed frame in its column too, or the build fails as an
   internal compiler error.
-- `scripts/fnrep-holds-check.vl` ratchets held classes by reason against the change's base. A hold
-  is a class whose storage the hold keeps from the decision: an agreeing class (its decided storage
-  is today's at every place, `compiler/ir_fnrep.vl:decAgreeing`) keeps nothing, so it counts under
-  no reason but `held-agrees-moved` (`compiler/fnrep_shadow.vl:heldNet`). `scripts/late-demands.vl` ratchets late tag rows; and
-  `scripts/arch-ratchets.vl` holds the frozen files' function counts so they may only shrink.
+- `scripts/late-demands.vl` ratchets late tag rows; and `scripts/arch-ratchets.vl` holds the
+  frozen files' function counts so they may only shrink.
 
 ## Prevents by construction
 
@@ -788,11 +786,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   handing disjoint sets, so their join must be a class the check decides, every argument handed to
   one instance's parameter in one class. A binding at the union of the handed sets
   (`compiler/emit_elab.vl:elabKeySetsJoin`) is a set no decision decided, refused where its
-  members' results differ (regress.vl −5, corpus oracle −59). Over `tests/cases` (`scripts/fnrep-shadow.vl --holds`, 2026-12-16) the hold keeps
-  2640 classes: 2484 with no re-typed container and 123 in a keyed container, both held because an
-  instance is keyed by its set's storage, and 33 whose set a place of no decided class carries,
-  in 11 of 12 programs a class no creation reaches (generic and hole-function values, a flow
-  across an instance the walk does not follow).
+  members' results differ.
 - The tag decision's two-result rule re-derives each conversion row's instance result
   (`compiler/check_fn_tag.vl:ftConvAsIs`, a member re-instanced at the row's parameters) beside the
   conversion entry's own instancing in mono; the two must agree, and a row that cannot be judged
