@@ -277,10 +277,17 @@ const locate = (x: number, y: number): Hit | null => {
       const react = classic ? null : el.closest<HTMLElement>(REACT_DIFF_CELL);
       lineEl = classic ?? react;
       if (lineEl) {
-        const anchorId = classic
-          ? lineEl.parentElement?.previousElementSibling?.id
-          : lineEl.closest("td.diff-text-cell")?.getAttribute("data-line-anchor");
-        const n = /R(\d+)$/.exec(anchorId ?? "")?.[1];
+        let n: string | undefined;
+        if (classic) {
+          n = /R(\d+)$/.exec(lineEl.parentElement?.previousElementSibling?.id ?? "")?.[1];
+        } else {
+          const td = lineEl.closest("td");
+          if (td?.getAttribute("data-diff-cell") === "text") {
+            n = td.getAttribute("data-diff-side") === "right" ? (td.getAttribute("data-line-number") ?? undefined) : undefined;
+          } else {
+            n = /R(\d+)$/.exec(td?.getAttribute("data-line-anchor") ?? "")?.[1];
+          }
+        }
         for (const [entry, d] of diffs) if (d !== "pending" && entry.contains(el)) t = d;
         line = n ? Number(n) - 1 : -1;
         if (line < 0) t = undefined;

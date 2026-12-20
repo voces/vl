@@ -170,13 +170,14 @@ const addBlobLink = (b: Blob) => {
   group.before(a);
 };
 
-/** Selector for a code line inside GitHub's React diff table (`/pull/<n>/changes`, `/commit/<sha>`). */
-export const REACT_DIFF_CELL = "td.diff-text-cell code.diff-text > div.diff-text-inner";
+/** Selector for a code line inside GitHub's React diff tables (`/pull/<n>/changes` and `/commit/<sha>`). */
+export const REACT_DIFF_CELL =
+  'td[data-diff-cell="text"] code > div[data-diff-text-inner], td.diff-text-cell code.diff-text > div.diff-text-inner';
 
 const CLASSIC_DIFF_CELL = "td.blob-code > span.blob-code-inner";
 
 // The code cell beside a new-side line number: `td[id$=R<n>]` in classic diffs, or
-// `td.diff-text-cell[data-line-anchor$=R<n>]` in React diffs, in unified and split views alike.
+// `data-diff-side="right"` / `data-line-anchor$=R<n>` in React diffs, in unified and split views alike.
 const classicNewSideCell = (entry: Element, line: number): HTMLElement | null => {
   const num = entry.querySelector(`td[id$="R${line + 1}"]`);
   return num?.nextElementSibling?.querySelector<HTMLElement>("span.blob-code-inner") ?? null;
@@ -184,7 +185,8 @@ const classicNewSideCell = (entry: Element, line: number): HTMLElement | null =>
 
 const reactNewSideCell = (table: Element, line: number): HTMLElement | null =>
   table.querySelector<HTMLElement>(
-    `td.diff-text-cell[data-line-anchor$="R${line + 1}"] code.diff-text > div.diff-text-inner`,
+    `td[data-diff-cell="text"][data-diff-side="right"][data-line-number="${line + 1}"] code > div[data-diff-text-inner], ` +
+      `td.diff-text-cell[data-line-anchor$="R${line + 1}"] code.diff-text > div.diff-text-inner`,
   );
 
 const stripRename = (s: string): string => {
@@ -198,7 +200,7 @@ const reactDiffPath = (table: Element): string => {
   if (attr) return attr;
   const label = table.getAttribute("aria-label");
   if (label?.startsWith("Diff for:")) return stripRename(label.slice("Diff for:".length).trim());
-  const heading = region?.querySelector('h3 a[href^="#diff-"] code')?.textContent?.replace(/\u200e/g, "").trim();
+  const heading = region?.querySelector('h3 a[href*="#diff-"] code')?.textContent?.replace(/\u200e/g, "").trim();
   return heading ? stripRename(heading) : "";
 };
 
