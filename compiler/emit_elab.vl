@@ -459,21 +459,10 @@ import {
   fnTagTyParamFeeds,
   paramCopySeedOf,
 } from "./check_elab_cap"
-import {
-  callBindCount,
-  callBindIxAt,
-  callBindNamesAt,
-  callBindRepDeliveredAt,
-  callBindRepKeyedAt,
-  callBindRepMixedAt,
-  callBindRepTysAt,
-  callBindRowOf,
-} from "./check_bind_rows"
-import { solvedCallAt, solvedCallsAll } from "./check_calls"
+import { SolvedCall, solvedCallAt, solvedCallsAll } from "./check_calls"
 import {
   REC_REBUILT_DEPTH,
   callArgRepTy,
-  callBindKeyTysAt,
   recArgBuiltTyIn,
   recListRepWidens,
   recRebuiltLeafRow,
@@ -838,12 +827,11 @@ function elabKeyOf(decl: i32, names: string[], tys: i32[]): string {
 // row's own types: an instance keyed at a delivered rep.
 let ekRepKeyed: {[i32]: boolean} = Map()
 
-// Whether row `r` instances its call at rep types that differ from its own.
-function elabRowRepMoved(r: i32): boolean {
-  if !callBindRepKeyedAt(r) { return false }
-  const sc = solvedCallAt(callBindIxAt(r))
-  const own = if sc != null { sc.paramTys } else { [] }
-  const reps = callBindRepTysAt(r)
+// Whether solved call `sc` instances its call at rep types that differ from its own.
+function elabRowRepMoved(sc: SolvedCall): boolean {
+  if !sc.repKeyed { return false }
+  const own = sc.paramTys
+  const reps = sc.repTys
   let i = 0
   while i < own.length && i < reps.length {
     if !tySameSealed(own[i], reps[i]) { return true }
@@ -1016,7 +1004,7 @@ function elabStorageEntries(
 ) {
   const cn = if call >= 0 && call < P.nodes.length { nodeAt(call) } else { null }
   if !(cn is Call) { return 0 }
-  const r = callBindRowOf(call)
+  const sc0 = solvedCallAt(call)
   const dn = if decl >= 0 && decl < P.nodes.length { nodeAt(decl) } else { null }
   let ai = 0
   while ai < cn.callArgs.length {
@@ -1028,15 +1016,14 @@ function elabStorageEntries(
     // A mixed row's argument held at another row than its parameter's type at the key.
     let sr = sr0
     const pn = if sr < 0 && dn is FuncDecl && ai < dn.fnParams.length { nodeAt(dn.fnParams[ai]) } else { null }
-    const sc = if r >= 0 && callBindRepMixedAt(r) { solvedCallAt(call) } else { null }
-    if sc != null && pn is Param && pn.parType >= 0 {
+    if sc0 != null && sc0.repMixed && pn is Param && pn.parType >= 0 {
       const pt = nodeTyIxOf(pn.parType)
       const at = callArgRepTy(
         call,
         ai,
-        substTyDeep(pt, sc.paramNames, sc.paramTys),
+        substTyDeep(pt, sc0.paramNames, sc0.paramTys),
       )
-      const kt = substTyDeep(pt, sc.paramNames, callBindKeyTysAt(r))
+      const kt = substTyDeep(pt, sc0.paramNames, sc0.keyTys)
       if at >= 0 && elabTyClosed(at) && !tySameSealed(at, kt) { sr = at }
     }
     if sr >= 0 && !strListHas(names, nm) {
@@ -4013,49 +4000,38 @@ function elabParamsAnnotated(f: FuncDecl): boolean {
 // row) while the checker typed them apart are one instance at that rep, which mono pins and
 // neither checker instance answers alone; it is checked here, not demanded by the build.
 function elabRepRowInstances() {
-  const rows: i32[] = []
+  const rows: SolvedCall[] = []
   const cks: i32[] = []
-  const n = callBindCount()
-  let r = 0
-  while r < n {
-    const reps = callBindRepTysAt(r)
-    const ck = if reps.length > 0 && tysClosed(reps) { elabCallInstFrom(callBindIxAt(r), -1) } else { -1 }
-    if ck >= 0 && elabCkUsable(ekDecl[ck], callBindIxAt(r), -1) == ck {
-      rows.push(r)
+  for sc in solvedCallsAll() {
+    const reps = sc.repTys
+    const ck = if reps.length > 0 && tysClosed(reps) { elabCallInstFrom(sc.callNode, -1) } else { -1 }
+    if ck >= 0 && elabCkUsable(ekDecl[ck], sc.callNode, -1) == ck {
+      rows.push(sc)
       cks.push(ck)
     }
-    r = r + 1
   }
   let grew = false
   let i = 0
   while i < rows.length {
+    const row = rows[i]
+    const dk = ekDecl[cks[i]]
     // A list argument mono pins at its rep is that instance alone (D14733).
-    if elabListArgAtRep(callBindIxAt(rows[i]), ekDecl[cks[i]]) {
-      const k = elabEnqueue(
-        ekDecl[cks[i]],
-        callBindNamesAt(rows[i]),
-        callBindRepTysAt(rows[i]),
+    if elabListArgAtRep(row.callNode, dk) {
+      elabReachNote(
         -1,
-        callBindRepTysAt(rows[i]),
+        elabEnqueue(dk, row.paramNames, row.repTys, -1, row.repTys),
+        -1,
       )
-      elabReachNote(-1, k, -1)
       grew = true
     }
     let j = i + 1
     while j < rows.length {
-      if (
-        cks[i] != cks[j]
-        && ekDecl[cks[i]] == ekDecl[cks[j]]
-        && elabSameRow(rows[i], rows[j])
-      ) {
-        const k = elabEnqueue(
-          ekDecl[cks[i]],
-          callBindNamesAt(rows[i]),
-          callBindRepTysAt(rows[i]),
+      if cks[i] != cks[j] && dk == ekDecl[cks[j]] && elabSameRow(row, rows[j]) {
+        elabReachNote(
           -1,
-          callBindRepTysAt(rows[i]),
+          elabEnqueue(dk, row.paramNames, row.repTys, -1, row.repTys),
+          -1,
         )
-        elabReachNote(-1, k, -1)
         grew = true
         j = rows.length
       }
@@ -4088,12 +4064,12 @@ function elabListArgAtRep(ix: i32, decl: i32): boolean {
   return false
 }
 
-// Whether bind rows `a` and `b` bind the same names to the same rep types.
-function elabSameRow(a: i32, b: i32): boolean {
-  const an = callBindNamesAt(a)
-  const bn = callBindNamesAt(b)
-  const at = callBindRepTysAt(a)
-  const bt = callBindRepTysAt(b)
+// Whether solved calls `a` and `b` bind the same names to the same rep types.
+function elabSameRow(a: SolvedCall, b: SolvedCall): boolean {
+  const an = a.paramNames
+  const bn = b.paramNames
+  const at = a.repTys
+  const bt = b.repTys
   if (
     an.length != bn.length
     || at.length != bt.length
@@ -10475,22 +10451,20 @@ export function elabRun() {
       g = liveNodeNext(g + 1)
     }
   }
-  let r = 0
-  const n = callBindCount()
   const rowed: {[i32]: boolean} = Map()
-  while r < n {
-    const ix = callBindIxAt(r)
+  for sc in solvedCallsAll() {
+    const ix = sc.callNode
     rowed[ix] = true
     // A maker call's lambda an argument hands on is keyed before the row binds (an argument's own
     // call row precedes the row of the call it is handed to).
     instMakerKeyHook(ix, -1)
-    const tys = elabSetArgBind(ix, callBindNamesAt(r), callBindKeyTysAt(r), -1)
-    const lam = elabSetCallRows(ix, callBindNamesAt(r), tys, -1, -1)
+    const tys = elabSetArgBind(ix, sc.paramNames, sc.keyTys, -1)
+    const lam = elabSetCallRows(ix, sc.paramNames, tys, -1, -1)
     if elabRowClosedOrSet(tys) {
-      const d = elabCallDeclOf(ix)
+      const d = sc.calleeDecl
       const rn: string[] = []
       const rt: i32[] = []
-      elabRowComplete(ix, d, callBindNamesAt(r), tys, rn, rt)
+      elabRowComplete(ix, d, sc.paramNames, tys, rn, rt)
       elabRowEntries(ix, d, rn, rt)
       elabStorageEntries(ix, d, rn, rt, -1)
       openArgEntries(ix, d, rn, rt, [], [])
@@ -10512,7 +10486,6 @@ export function elabRun() {
             }
           }
         }
-        r = r + 1
         continue
       }
       // A row binding an untagged set's value at its rep is that rep's instance. The completed row
@@ -10521,7 +10494,7 @@ export function elabRun() {
       instDemandVia = ix
       const k = elabEnqueue(d, rn, rt, -1, elabCallSetSrc(ix, d, rn, -1))
       elabSigAlting = false
-      const moved = elabRowRepMoved(r)
+      const moved = elabRowRepMoved(sc)
       if moved { ekRepKeyed[k] = true }
       elabReachNote(-1, k, ix)
       if lam >= 0 && !moved && k >= 0 && ekDecl[k] == lam && elabFrameReal(k) {
@@ -10544,7 +10517,6 @@ export function elabRun() {
         }
       }
     }
-    r = r + 1
   }
   // An arm no row keyed reaches its un-annotated member at the arm's own arguments, as does a
   // call through a `const` naming one.
@@ -10962,10 +10934,8 @@ function elabArgBuiltOf(ix: i32, i: i32, a: i32): i32 {
   const own = nodeTyIxOf(a)
   // A value holding functions is built where the call's instance takes it (FNREP's storage).
   if own < 0 || own >= T.tys.length || tyMayHoldFn(own) { return -1 }
-  const row = callBindRowOf(ix)
-  if row < 0 || !(callBindRepKeyedAt(row) || callBindRepMixedAt(row)) {
-    return -1
-  }
+  const sc = solvedCallAt(ix)
+  if sc == null || !(sc.repKeyed || sc.repMixed) { return -1 }
   const r = callArgRepTy(ix, i, own)
   return if r < 0 || r >= T.tys.length || tySameSealed(r, own) || !(tyAt(r) is TyObj) { -1 } else { r }
 }
@@ -19524,15 +19494,16 @@ export function elabKeyUnboundOnly(k: i32): boolean {
 // Whether call `ix`'s one instance key is its rep row's delivered closure (`cbaRowDelivered`):
 // the decision every writer of the call's key reads.
 export function callInstKeyDelivered(ix: i32): boolean {
-  return ix >= 0 && callBindRepDeliveredAt(callBindRowOf(ix))
+  const sc = if ix >= 0 { solvedCallAt(ix) } else { null }
+  return sc != null && sc.repDelivered
 }
 
 // The type call `ix`'s one key binds `name` at where that key is delivered; -1 otherwise.
 function callInstKeyTyOf(ix: i32, name: string): i32 {
-  if !callInstKeyDelivered(ix) { return -1 }
-  const r = callBindRowOf(ix)
-  const rn = callBindNamesAt(r)
-  const rt = callBindRepTysAt(r)
+  const sc = if ix >= 0 { solvedCallAt(ix) } else { null }
+  if sc == null || !sc.repDelivered { return -1 }
+  const rn = sc.paramNames
+  const rt = sc.repTys
   let i = 0
   while i < rn.length && i < rt.length {
     if rn[i] == name { return rt[i] }
@@ -19551,9 +19522,9 @@ export function callInstKeyBind(
   outN: string[],
   outT: i32[],
 ) {
-  const r = if callInstKeyDelivered(ix) { callBindRowOf(ix) } else { -1 }
-  const rn = if r >= 0 { callBindNamesAt(r) } else { [] }
-  const rt = if r >= 0 { callBindRepTysAt(r) } else { [] }
+  const sc = if ix >= 0 { solvedCallAt(ix) } else { null }
+  const rn = if sc != null && sc.repDelivered { sc.paramNames } else { [] }
+  const rt = if sc != null && sc.repDelivered { sc.repTys } else { [] }
   let i = 0
   while i < rn.length && i < rt.length {
     // A delivered key's types are closures, which the set canonicalizer leaves as they are.
@@ -20879,9 +20850,9 @@ export function elabCallKeyBinding(
   }
   // An argument is built at the checker's rep row where it records one, a wider or nominal record
   // than the key's type; the instance reads it there (D15537).
-  const row = if call >= 0 { callBindRowOf(call) } else { -1 }
-  const repN = if row >= 0 { callBindNamesAt(row) } else { [] }
-  const repT = if row >= 0 { callBindRepTysAt(row) } else { [] }
+  const sc = if call >= 0 { solvedCallAt(call) } else { null }
+  const repN = if sc != null { sc.paramNames } else { [] }
+  const repT = if sc != null { sc.repTys } else { [] }
   const ftIx = if decl >= 0 && decl < P.nodes.length { nodeTyIxOf(decl) } else { -1 }
   const ft = if ftIx >= 0 && ftIx < T.tys.length { tyAt(ftIx) } else { tyAt(0) }
   let i = 0

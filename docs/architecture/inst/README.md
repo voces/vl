@@ -434,10 +434,10 @@ define an instance.
   is.
 - **An instance with no valid typing.** A stored default whose body does not check at its key
   (`compiler/emit_elab.vl:elabKeyBodyRefused`) is built as a trap naming the instance and key
-  (`compiler/trap_build.vl:refusedInstBody`), never as an empty body padded with `unreachable`,
-  and the header build declines it (`compiler/inst_ty.vl:instHeaderDeclineWhy`). A source call
-  at that key is a check error, so only a delivery keyed at the default reaches the trap (gap
-  below).
+  (`compiler/trap_build.vl:refusedInstBody`), never as an empty body padded with `unreachable`:
+  `instHeaderSwitch` (`compiler/emit_sections.vl`) admits it directly from the template header and
+  `emit_mono.vl` skips body cloning and rewriting. A source call at that key is a check error, so
+  only a delivery keyed at the default reaches the trap (gap below).
 - **A `match` over an un-annotated scrutinee.** A `match` with a `_` arm over an un-annotated
   operand is asked S7.2's scrutinee kinds at each instance, at the scrutinee's declared type there,
   so it agrees with its annotated twin; a declared `T` is its own (`compiler/check_match.vl:matchPinScrutCheck`). One with no `_`
@@ -892,7 +892,7 @@ its callee pruned, so a disagreement is a loud internal error, not a silent one.
 
 ## Entry points
 
-- `compiler/check_calls.vl:solvedCallAt` / `solvedCallsAll`: atomic check-time call projection over `callBind`, `elabCallDeclOf`, and `nodeTyOf`, read by `emit_elab.vl` (`elabRowRepMoved`, `elabStorageEntries`, `elabBodyCallsGeneric`, `elabSubtreeReads`, `elabRun` post-settle loops, `elabSoleRekey`, `elabHoleLamsGather`, `elabCallBindTy`) and `emit_mono.vl:monoHoleGenFnTy` (remaining rep-moved `callBindKeyTysAt`/`callBindRep*` readers retire with `emit_elab.vl`/`emit_mono.vl`).
+- `compiler/check_calls.vl:solvedCallAt` / `solvedCallsAll`: atomic check-time call projection over `callBind`, `callBindKeyTysAt`, `elabCallDeclOf`, and `nodeTyOf` (including `keyTys`, `repTys`, `repKeyed`, `repMixed`, `repDelivered`), read by all `emit_elab.vl` and `inst_key_bind.vl` call-row consumers and `emit_mono.vl` (`monoHoleGenFnTy`, mixed-row pin checks).
 - `compiler/inst_ty.vl:tyAt` / `tyAtIn`: a node's type at an instance (bare or in a mono frame).
 - `compiler/emit_elab.vl:elabKeyStrFor`: the elaboration's canonical instance key.
 

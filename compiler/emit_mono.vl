@@ -250,9 +250,7 @@ import {
 import { collectRetValues } from "./check_nj_join"
 import {
   callBindAgreedHoles,
-  callBindRepMixedAt,
   callBindRepTyOf,
-  callBindRowOf,
   callNumJoined,
   nodeArrayElemIsNullUnit,
 } from "./check_bind_rows"
@@ -10415,56 +10413,61 @@ function monoMakeInstanceGo(
     if !first {
       instName = monoMakeInstanceLaterName(fn, origFe, count, slotFree)
     }
-    // Substitute type-param annotations in the body's `LetDecl`s for this instance (a
-    // `const out: T[]` becomes `const out: f64[]`); shares the body wholesale when it has
-    // no such annotation.
-    monoMakeInstanceHoles(holeN)
-    // An instanced relay's instance builds its maker calls at the closed result its call
-    // delivers it at (D16780).
-    monoBuild.twinRet = if retWiden { req.retWidenTy } else { elabRelayResultAt(monoOrigNode[origFe], tplCall) }
-    const lamPinN: string[] = []
-    for pp0 in params {
-      const pp = nodeAt(pp0)
-      lamPinN.push(if pp is Param { pp.parName } else { "" })
+    // A stored default whose body does not check is expected to be reached by no call: skip body
+    // cloning and rewriting and build its trap directly (`docs/architecture/inst`).
+    let lamClones: i32[] = []
+    let builtBody = -1
+    if elabKeyBodyRefused(ek) {
+      builtBody = refusedInstBody(instName, ek, fn.pos)
+    } else {
+      // Substitute type-param annotations in the body's `LetDecl`s for this instance (a
+      // `const out: T[]` becomes `const out: f64[]`); shares the body wholesale when it has
+      // no such annotation.
+      monoMakeInstanceHoles(holeN)
+      // An instanced relay's instance builds its maker calls at the closed result its call
+      // delivers it at (D16780).
+      monoBuild.twinRet = if retWiden { req.retWidenTy } else { elabRelayResultAt(monoOrigNode[origFe], tplCall) }
+      const lamPinN: string[] = []
+      for pp0 in params {
+        const pp = nodeAt(pp0)
+        lamPinN.push(if pp is Param { pp.parName } else { "" })
+      }
+      monoLamPinN = lamPinN
+      monoLamPinT = pinnedTyIx
+      monoLamPinCtx = monoOrigNode[origFe]
+      const instBody0L = monoMakeInstanceBodyPinned(
+        fn,
+        origFe,
+        first,
+        nret,
+        k.tps,
+        tvN,
+        tvV,
+        letBN,
+        letBT,
+        holeN,
+        holeT,
+      )
+      monoLamPinN = []
+      monoLamPinT = []
+      monoLamPinCtx = -1
+      monoBuild.twinRet = -1
+      lamClones = monoLamCloneSlots
+      monoLamCloneSlots = []
+      builtBody = monoMakeInstanceBodyRewrite(
+        instBody0L,
+        origFe,
+        params,
+        pinTys,
+        pinnedTyIx,
+        cbFnNames,
+        k.tps,
+        tvN,
+        tvV,
+        k.exSubN,
+        k.exSubT,
+      )
     }
-    monoLamPinN = lamPinN
-    monoLamPinT = pinnedTyIx
-    monoLamPinCtx = monoOrigNode[origFe]
-    const instBody0L = monoMakeInstanceBodyPinned(
-      fn,
-      origFe,
-      first,
-      nret,
-      k.tps,
-      tvN,
-      tvV,
-      letBN,
-      letBT,
-      holeN,
-      holeT,
-    )
-    monoLamPinN = []
-    monoLamPinT = []
-    monoLamPinCtx = -1
-    monoBuild.twinRet = -1
-    const lamClones = monoLamCloneSlots
-    monoLamCloneSlots = []
-    const instBody = monoMakeInstanceBodyRewrite(
-      instBody0L,
-      origFe,
-      params,
-      pinTys,
-      pinnedTyIx,
-      cbFnNames,
-      k.tps,
-      tvN,
-      tvV,
-      k.exSubN,
-      k.exSubT,
-    )
-    // A stored default whose body does not check is expected to be reached by no call: built as a
-    // trap naming it, so a call that does reach it stops loudly (`docs/architecture/inst`).
-    const builtBody = if elabKeyBodyRefused(ek) { refusedInstBody(instName, ek, fn.pos) } else { instBody }
     const nfn = monoMakeInstanceFunc(
       fn,
       origFe,
@@ -22156,8 +22159,8 @@ function monoPinAnnotatedParam(
   // the elaboration's type for it as a composite annotation does, not through the instance's (D15210).
   if tp != "" && !tpBare {
     const tpl = monoCallTplOf(callIx)
-    const row = callBindRowOf(tpl)
-    if row >= 0 && callBindRepMixedAt(row) && cbaArgHoldsHeld(tpl, i) {
+    const sc = solvedCallAt(tpl)
+    if sc != null && sc.repMixed && cbaArgHoldsHeld(tpl, i) {
       const mpt = elabCallParamTy(tpl, i)
       const mpn = if mpt >= 0 && !tyHasTyVar(mpt) { monoClosedTyPin(mpt) } else { "" }
       if mpn != "" {
