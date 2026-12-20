@@ -1,5 +1,14 @@
+// The IR lowering (ir-design-2026-11.md §1.6): a claimed function's IR is lowered to a code
+// entry, beside its statement spans. A temp goes back onto the stack at its one use, which holds
+// only when the temps are consumed in their definition order; the lowering checks that, and any
+// shape it cannot lower is a named miss, never a guess. It writes through the plain byte writers
+// into its own buffer and leaves the emitter's state as found.
+
+import { catListKindOfBin, catSlotOfBin } from "./emit_fn_scans"
 import {
   VT_ANYREF,
+  catBackIdxOf,
+  catWrapIdxOf,
   emitFail,
   fbArrayCopy,
   fbArrayFill,
@@ -277,6 +286,7 @@ import {
   repPrim,
 } from "./ir"
 import {
+  ALD_STR,
   BOX_ARM_ANY,
   EQ_ROOT_EXPR,
   EmptyFitArmsPlan,
@@ -286,9 +296,9 @@ import {
   GlobalCtx,
   MapGetOrArm,
   MapUnionPlan,
-  MemAddrPlan,
   OptBoxLeafPlan,
   OptLeafArm,
+  PARTIAL_UNROLL_COPIES,
   PrintArm,
   armIndexWriteArmsOf,
   armIndexWriteDrop,
@@ -300,7 +310,6 @@ import {
   armSiteArmLeave,
   armSiteArmOpen,
   armSiteArmTest,
-  armSiteArmsOf,
   arrLitChunkClose,
   arrLitChunkOpen,
   arrLitChunkPlanOf,
@@ -382,7 +391,6 @@ import {
   coalBoxRuntimeKind,
   coalBoxRuntimeOpen,
   coalBoxSlot,
-  coalBoxStashOpen,
   coalFieldBoxOpen,
   coalFieldPlanOf,
   coalFieldPlanOfOpt,
@@ -390,8 +398,6 @@ import {
   coalFieldRecvStash,
   coalFieldUnbox,
   coalFieldValOpen,
-  coalNicheElse,
-  coalNicheOpen,
   coalNulAtomJoinPresent,
   coalNulBoolJoinPresent,
   coalNulRefBranch,
@@ -404,7 +410,6 @@ import {
   coalOptBoxLeafPlanAt,
   coalOptLeafOpen,
   coalOptLeafPlanOf,
-  coalOptLeafRead,
   coalOptRecLeafPlanAt,
   condFoldsTrue,
   elseLessUnionIfWhy,
@@ -443,7 +448,6 @@ import {
   emitRecordFitPlaced,
   emitStrLitAt,
   emitStructEqApart,
-  emitUnionNullToPair,
   emitUnionUnboxTail,
   emptyFitArmBody,
   emptyFitArmHead,
@@ -452,7 +456,8 @@ import {
   envCacheSlotOfFe,
   eqElemNullTestOk,
   eqHelpTail,
-  eqRouteOf,
+  eqStashL,
+  eqStashR,
   f64RemCallTail,
   f64RemOperandTail,
   fbRefIfOpenType,
@@ -466,9 +471,6 @@ import {
   forInBreakOpen,
   forInCopiesHead,
   forInCopiesOf,
-  forInCopiesTail,
-  forInCopyClose,
-  forInCopyCount,
   forInCopyOpen,
   forInHeaderHoist,
   forInListStore,
@@ -482,8 +484,6 @@ import {
   forLitHoistClose,
   forLitHoistTysOf,
   forLitHoistable,
-  forLitStrForm,
-  forLitStrPooled,
   hoistCandRow,
   hoistReadTail,
   hoistRowReads,
@@ -497,9 +497,9 @@ import {
   initBitOf,
   intSelTail,
   listBuildClose,
+  listCastForPush,
   listFitGrowFill,
   listFitGrowOf,
-  listFitGrowOpen,
   listFitIsPlanOf,
   listFitShadowHolds,
   listFitShadowLocalOf,
@@ -512,12 +512,8 @@ import {
   listIsAcrossPlanOf,
   listIsAcrossTail,
   listOpRecvHeld,
-  listOpStageBase,
   listReserveOpen,
-  litIsBoxLexes,
-  litMemberEqArmOf,
   loopHoistCands,
-  loopHoistClose,
   luForElemChain,
   luForLenChain,
   luForWalkPlanOf,
@@ -541,9 +537,7 @@ import {
   mapGetOrSentinelTail,
   mapGetOrUnionBoxOf,
   mapGetOrUnionBoxOpen,
-  mapGetOrUnionBoxTail,
   mapGetOrUnionHead,
-  mapGetOrUnionScalarOpen,
   mapGetOrUnionScalarPlanOf,
   mapGetOrUnionScalarTail,
   mapGetOrWidenHead,
@@ -563,11 +557,7 @@ import {
   mapUnionForArmPayload,
   mapUnionForArmTest,
   mapUnionUnboxTail,
-  memAccessPlanOf,
   memAccessTail,
-  memAddrPlanWith,
-  memOpIsVoid,
-  memOpPlanOf,
   memOpTail,
   memberOrTail,
   membershipClose,
@@ -575,7 +565,6 @@ import {
   membershipStepTail,
   narrowedMemTail,
   narrowedVariantTail,
-  nicheRawIsTail,
   njConvertArm,
   nulBoolBoxSlot,
   nulBoolBoxTail,
@@ -626,8 +615,6 @@ import {
   optLeafArmOf,
   optMapFieldHit,
   optMapFieldPlanOf,
-  optRecLeafRead,
-  optRecLeafTestClose,
   optRecvStashCast,
   optRecvStashGet,
   optRecvStashTee,
@@ -644,28 +631,21 @@ import {
   printStrTail,
   printUnionTail,
   promoSlotIn,
-  pushRecvCastOn,
   pushRecvCastSet,
   recBoxNew,
   recCopyPureEmit,
   recordFitPlanOf,
   refArrayUnionUnboxTail,
   sFieldStorageSlot,
-  scalarMapEqPlanOf,
   scalarMapEqReadTail,
   scalarMapEqTail,
   sharedArmHead,
   sharedArmModeOf,
-  sharedArmModeReads,
   sharedArmTail,
   sharedArmTestTail,
   sharedFieldArmCast,
-  sharedFieldArmTest,
   sharedFieldStorePlan,
   sharedFieldValSlot,
-  sharedReadPlainOf,
-  sharedReadPlanOf,
-  sharedReadStashes,
   sharedReadTail,
   sharedRecvSlotGet,
   simdCallRow,
@@ -681,7 +661,6 @@ import {
   stageListRecvTail,
   staticAtomId,
   strMemberEqTail,
-  strSiteArmMint,
   strToAtomIdTail,
   strToAtomSoleTail,
   strToAtomStagedTail,
@@ -689,10 +668,7 @@ import {
   strToAtomTexts,
   strToAtomWideTail,
   structEqApartNulOpen,
-  structEqApartRowOf,
-  structEqApartTakes,
   structEqEnter,
-  structEqLeave,
   structEqRoots,
   structEqStagesLeft,
   structEqStagesRight,
@@ -701,8 +677,6 @@ import {
   structUnionBoxTail,
   tagDispatchIfOf,
   tagIdBoxTail,
-  tagIsTail,
-  tagStashTail,
   truncSatTail,
   uBoxNewIsLast,
   uBoxSinkToPair,
@@ -715,13 +689,11 @@ import {
   unionEqNulEndTail,
   unionEqNulOpSlot,
   unionEqNulPlanOf,
-  unionEqNulStageOpen,
   unionEqNulTestTail,
-  unionEqNullTagTail,
   unionEqPayloadTail,
   unionEqStageClose,
+  unionEqStageDepth,
   unionEqStageOpen,
-  unionEqStageSetBox,
   unionEqStageSetOther,
   unionEqStagedPlanOf,
   unionEqStagedTail,
@@ -730,15 +702,10 @@ import {
   unionEqTagTail,
   unionEqVariantRowOf,
   unionLetSinkClose,
-  unionLitIsPlanOf,
   unionLitPayloadTail,
-  unionLitTagHead,
-  unionNumCrossBoxTail,
-  unionNumCrossHead,
   unionNumCrossKindsOf,
   unionNumCrossTail,
   unionUnionBoxesTail,
-  unionVariantEqHead,
   unionVariantEqTail,
   userGlobalIdx,
   userGlobalReadClass,
@@ -753,6 +720,44 @@ import {
   variantUnionBoxTail,
   voidTailCallee,
   widenLitAt,
+} from "./wasmEmit"
+
+export {
+  arrLenHoistOf,
+  catWidenTail,
+  coerceTail,
+  emitClosureValue,
+  emitEqNonNullCore,
+  emitStaleBoxRetag,
+  idxStoreHoistOf,
+  idxStoreTail,
+  listCatOperandTail,
+  listEqOperandTail,
+  listEqTail,
+  listEqXTail,
+  listFitGrowLenClose,
+  listOpRecvHeld,
+  mapFilterPlanOf,
+  popRefTail,
+  popScalarTail,
+  pushManyOpen,
+  rawStrGetTail,
+  rawStrHoistOf,
+  refListGetTail,
+  refListHoistOf,
+  saAccGet,
+  saAccSet,
+  scalarListGetTail,
+  scalarListHoistOf,
+  stageListRecvTail,
+  strCpAtTail,
+  strEqLitHead,
+  strIsCharBoundaryTail,
+  strListGetTail,
+  strListHoistOf,
+  strOrderTail,
+  strSliceTail,
+  svSyncRecv,
 } from "./wasmEmit"
 import { irInlFnOf } from "./ir_inline"
 import { instInlFrameSet } from "./inst_src"
@@ -781,11 +786,16 @@ import {
 import { SOFT_REFUSAL_MARK } from "./claim_text"
 import {
   armIdxSlot,
+  coalCallScr,
+  fnMvValStashLocal,
   irOnceRefSlot,
   irOnceRefSlotAt,
   irOnceSlot,
   irOnceSlotAt,
+  lcatScr,
+  leqIScr,
   sharedFieldRecvSlot,
+  unionAsBoxSlot,
 } from "./emit_union_casts"
 import { mapShapeOfTyPeeled } from "./emit_union_atoms"
 import { mapShapeAt } from "./emit_plan_map"
@@ -801,6 +811,7 @@ import {
   RpPrim,
   atomArmBuilt,
   nodeIsBoxShaped,
+  nullBoxTag,
   repNodeAt,
   repNodeOfTy,
   repOfTy,
@@ -815,19 +826,19 @@ import {
 import { atomListArmTag } from "./emit_map_twins"
 import { nulAtomWidenTexts, uFieldStorageSlot } from "./emit_lit_atoms"
 import {
+  fnTagIdSlot,
   identityArmSlot,
   isRecvStashHolds,
   isRecvStashSlot,
   nulNicheBoxSlot,
+  numCrossEqSlot,
   objOrderStashSlot,
+  unionEqArmSlot,
+  unionEqOperandSlot,
+  unionEqStashSlot,
   unionLitIsStashSlot,
   widenTmpSlot,
 } from "./emit_if_arm_values"
-// The IR lowering (ir-design-2026-11.md §1.6): a claimed function's IR is lowered to a code
-// entry, beside its statement spans. A temp goes back onto the stack at its one use, which holds
-// only when the temps are consumed in their definition order; the lowering checks that, and any
-// shape it cannot lower is a named miss, never a guess. It writes through the plain byte writers
-// into its own buffer and leaves the emitter's state as found.
 import { irEffectPure, irRhsEffect } from "./ir_effect"
 import {
   SK_NO_LET,
@@ -839,6 +850,8 @@ import {
 import { fnEnvIdxOf, readNarrowedBoxToNull } from "./emit_capture_frames"
 import { heapFits, recIsVariant, valtypeHeapIdx } from "./ir_verify"
 import {
+  MemAddrPlan,
+  armSiteArmsOf,
   armSiteRecv,
   capCellTargetOf,
   captureNamesOf,
@@ -853,7 +866,11 @@ import {
   letCellSlot,
   lmForUnionArms,
   localIndexOf,
+  memAccessPlanOf,
+  memAddrPlanWith,
   memObjVariantIndex,
+  memOpIsVoid,
+  memOpPlanOf,
   memberBoxReadEnter,
   memberBoxReadLeave,
   nulLitAtomTexts,
@@ -940,6 +957,7 @@ import {
   isRecvStagedIx,
   isRecvStagedNonNull,
   isRecvStagedSlot,
+  isTestsNull,
   quoteLex,
   unwrapParen,
 } from "./emit_base"
@@ -960,13 +978,18 @@ import {
   HoleBox,
   arrLitVariantSlot,
   atomEqPlanOf,
+  eqRouteOf,
   holeBoxLeads,
   isArmOf,
   isPreArmOf,
   isRecvStageRep,
   listIsArmTag,
+  listOpStageBase,
   litIsArmOf,
+  litIsBoxLexes,
   litIsMemberTexts,
+  litMemberEqArmOf,
+  loopHoistClose,
   memRecvOwesNonNull,
   memberBoxReadAt,
   narrowedBoxVariantPlain,
@@ -975,9 +998,17 @@ import {
   njMembersOfTy,
   nulVariantFieldPlain,
   numIsPlanOf,
+  scalarMapEqPlanOf,
+  sharedReadPlainOf,
+  sharedReadPlanOf,
+  sharedReadStashes,
+  strSiteArmMint,
+  structEqApartRowOf,
+  structEqApartTakes,
   structFieldAt,
   structFieldPlain,
   tagIsArmOf,
+  unionLitIsPlanOf,
   variantFieldPlain,
 } from "./emit_plan_union"
 import {
@@ -1035,6 +1066,7 @@ import {
   fbEagerScratch,
   fbFrameParams,
   fc,
+  fitGrowLocal,
   fnCtxFresh,
   fnIdx,
   fnStmts,
@@ -1045,9 +1077,11 @@ import {
   gConstExprEmit,
   gHelpF64Rem,
   gIrShadow,
+  gStrPoolIx,
   gTestClaimRefusal,
   globalStmts,
   helpListCopyFn,
+  lTy,
   liKinds,
   listIdxScratchBase,
   localIsRef,
@@ -1060,6 +1094,7 @@ import {
   uBoxIdx,
   uDeclared,
   uFieldCount,
+  uTags,
   uVarRow,
   uVarTyIx,
   unionSinkBase,
@@ -2713,7 +2748,9 @@ function rhs(r: Rhs, tail: boolean) {
     RIsStaged => isStaged(r)
     RTagIs => {
       leaf()
-      tagIsTail(r.tgiId)
+      fbLocalGet(fnTagIdSlot())
+      fbI32Const(r.tgiId)
+      fbI32Bin(70)
     }
     RCoalAtomStr => {
       const e = nodeAt(r.zaAt)
@@ -3099,7 +3136,14 @@ function rawEff(n: SRawOp, pending: i32[], at: i32) {
 // A union binding sink's pair write (`emitUnionIfBindingSink`): an arm's box into the pair, the
 // missing `else`'s null into it, or the binding's one box built from it into variable `srImm`.
 function sinkPairOp(n: SRawOp) {
-  if n.srOp == "sink.null" { return emitUnionNullToPair() }
+  if n.srOp == "sink.null" {
+    fc.uSinkPaired = true
+    fbI32Const(nullBoxTag())
+    fbLocalSet(unionSinkBase)
+    fbRefNullNone()
+    fbLocalSet(unionSinkBase + 1)
+    return 0
+  }
   const idx = varSlot(n.srImm)
   if idx < 0 { return irLMiss("unmapped slot") }
   if n.srOp == "sink.put" { return unionBoxToPairTail(idx) }
@@ -3684,7 +3728,9 @@ function listEmpty(r: RListEmpty) {
     if loc < 0 { return irLMiss("list fit shadow local") }
     lw.irVars[r.leFit].vSlot = loc
   }
-  if grow >= 0 { listFitGrowOpen(grow) }
+  if grow >= 0 && grow < fitGrowLocal.length {
+    fbLocalGet(fitGrowLocal[grow]); fbRefIsNull(); fbIf(127)
+  }
   irLOpnd(r.leV)
   // On the `never` rung the instance's type rules the list out, so only the open mark fits.
   if p.efOpen && isArmOf(r.leAt, lw.irAt, 0, false) == "never" {
@@ -3751,7 +3797,8 @@ function litArmsAt(r: RLitArms) {
   return match r.liArm {
     "nicheRaw" => {
       litRecv(r)
-      nicheRawIsTail(r.liAt)
+      fbRefIsNull()
+      if !isTestsNull(r.liAt) { fbI32Eqz() }
     }
     "atomNotNul" => {
       litRecv(r)
@@ -3836,7 +3883,13 @@ function unionLitIs(r: RLitArms, recvIx: i32, lex: string): i32 {
       let i = 0
       while i < p.ulLaks.length {
         if i == 0 || !p.ulOnce { litRecv(r) } else { fbLocalGet(s) }
-        unionLitTagHead(p, p.ulLaks[i])
+        const ulS = unionLitIsStashSlot()
+        if p.ulOnce { fbLocalTee(ulS) }
+        fbStructGet(uBoxIdx, 0)
+        fbI32Const(scalarTagOfKind(p.ulLaks[i]))
+        fbI32Bin(70)
+        fbIf(127)
+        if p.ulOnce { fbLocalGet(ulS) }
         if !p.ulOnce { litRecv(r) }
         if unionLitPayloadTail(p.ulLaks[i], lex, lw.irAt) < 0 { return -1 }
         memberOrTail(i)
@@ -4308,7 +4361,10 @@ function sharedFieldSet(r: RSharedFieldSet) {
   while i < vis.length {
     if i < vis.length - 1 {
       sharedFieldSetRecv(r, slot)
-      sharedFieldArmTest(vis, i)
+      fbStructGet(uBoxIdx, 0)
+      fbI32Const(uTags[vis[i]])
+      fbI32Bin(70)
+      fbIf(64)
     }
     sharedFieldSetRecv(r, slot)
     sharedFieldArmCast(vis, i)
@@ -4351,7 +4407,7 @@ function sharedReadArm(
   if vi < 0 || vi >= uVarRow.length { return irLMiss("shared read arm row") }
   const mode = sharedArmModeOf(code, vi, fi)
   if sharedArmHead(mode, code, vi, fi, r.srAt, lw.irAt) < 0 { return -1 }
-  if !sharedArmModeReads(mode) { return 0 }
+  if mode == "null" || mode == "litAtom" { return 0 }
   sharedReadRecv(r, slot)
   return sharedArmTail(mode, code, vi, fi, r.srAt, lw.irAt)
 }
@@ -5244,7 +5300,10 @@ function irForLitHoist(r: RMakeList, fnIx: i32, arm: ArrLitArm): i32 {
   while i < r.mlElems.length {
     const e = r.mlElems[i]
     const sx = if e is OVar && isTemp(e.ov) { forLitConstStrOf(a.arrElems[i], fnIx) } else { -1 }
-    if sx >= 0 && !forLitStrPooled(sx) { return -1 }
+    if sx >= 0 {
+      const sn = if sx < P.nodes.length { nodeAt(sx) } else { null }
+      if !(sn is StrLit) || (gStrPoolIx[sn.strText] ?? -1) < 0 { return -1 }
+    }
     i = i + 1
   }
   const init: u8[] = []
@@ -5272,9 +5331,7 @@ function irForLitHoist(r: RMakeList, fnIx: i32, arm: ArrLitArm): i32 {
 // does: an immediate, a variable's read, or a string global's read.
 function forLitElemWrites(e: Opnd, t: ForLitHoistTys): boolean {
   if !(e is OVar) || !isTemp(e.ov) { return true }
-  return tempRhs(e.ov) is RGlobalGet
-    && t.fhBack >= 0
-    && t.fhForm == forLitStrForm()
+  return tempRhs(e.ov) is RGlobalGet && t.fhBack >= 0 && t.fhForm == ALD_STR
 }
 
 // Writes `for` iterable element `e` (node `x`) alone: a module `const`'s string literal for a
@@ -5459,18 +5516,25 @@ function forIn(n: SForIn, pending: i32[]) {
     forInCopiesHead(c)
     const kh = walkFrames(n, d0)
     let k = 0
-    while k < forInCopyCount() {
+    while k < PARTIAL_UNROLL_COPIES {
       d0 = fc.ctrlDepth
       forInCopyOpen(s, c, k)
       const kc = walkFrames(n, d0)
       tempMarksRestore(marks)
       body(n.xfBody, false, -1, false)
       framesPop(kc)
-      forInCopyClose(c)
+      if c.hasCont { fbEnd(); fc.loopContDepth.pop(); fc.loopContLabel.pop() }
       k = k + 1
     }
     framesPop(kh)
-    forInCopiesTail(c)
+    fc.emitLetCursor = c.cur0
+    fbLocalGet(c.cursor)
+    fbI32Const(PARTIAL_UNROLL_COPIES)
+    fbI32Bin(106)
+    fbLocalSet(c.cursor)
+    fbBr(0)
+    fbEnd()
+    fbEnd()
   }
   d0 = fc.ctrlDepth
   const seq = forInRolledOpen(s, lp)
@@ -5839,7 +5903,11 @@ function mapGetOrInlineHead(
     mapGetOrNicheHead(sh)
   } else if form == 3 {
     mapGetOrUnionHead(sh)
-    mapGetOrUnionScalarOpen(sh, qp)
+    fbLocalGet(fnMvValStashLocal(sh))
+    fbStructGet(uBoxIdx, 0)
+    fbI32Const(nullBoxTag())
+    fbI32Bin(70)
+    fbIf(valBlockTypeOfKind(qp.muWide))
   } else if form == 2 {
     mapGetOrMvHead(sh)
   } else {
@@ -5862,7 +5930,14 @@ function mapGetOrFormArm(form: i32, arm: MapGetOrArm): MapGetOrArm {
 function mapGetOrInlineTail(form: i32, sh: i32, qp: MapUnionPlan) {
   if form == 6 { return mapGetOrSentinelTail() }
   if form == 9 { return mapGetOrI32Tail() }
-  if form == 5 { return mapGetOrUnionBoxTail(sh) }
+  if form == 5 {
+    const stashL = fnMvValStashLocal(sh)
+    fbLocalSet(stashL)
+    fbEnd()
+    fbLocalGet(stashL)
+    fbRefAsNonNull()
+    return 0
+  }
   if form == 4 { return mapGetOrNicheTail(sh) }
   if form == 3 { return mapGetOrUnionScalarTail(sh, qp) }
   return if form == 2 { mapGetOrMvTail(sh) } else { mapGetOrI32Tail() }
@@ -6153,7 +6228,9 @@ function unionNulEq(r: RUnionConcreteEq, boxIx: i32, otherIx: i32): i32 {
   if np.unBoxNul {
     parkedOr(boxSt, r.ucBox)
     first = false
-    unionEqNullTagTail()
+    fbStructGet(uBoxIdx, 0)
+    fbI32Const(nullBoxTag())
+    fbI32Bin(70)
   } else {
     fbI32Const(0)
   }
@@ -6221,7 +6298,8 @@ function unionVariantEq(r: RUnionVariantEq) {
   const vi = unionEqVariantRowOf(boxIx, otherIx, lw.irAt)
   if vi < 0 { return irLMiss("union variant compare row") }
   unionEqHead()
-  unionVariantEqHead(vi)
+  unionEqStashSlot()
+  unionEqArmSlot(vi + 1024)
   irLOpnd(r.uvBox)
   irLOpnd(r.uvOther)
   return unionVariantEqTail(vi, otherIx, r.uvNe, lw.irAt)
@@ -6237,9 +6315,10 @@ function unionNumCrossEq(r: RUnionNumCrossEq) {
   const kas = unionNumCrossKindsOf(boxIx, otherIx, lw.irAt)
   if kas.length == 0 { return irLMiss("union cross-width compare arms") }
   unionEqHead()
-  unionNumCrossHead(r.ncKind)
+  unionAsBoxSlot()
+  numCrossEqSlot(r.ncKind)
   irLOpnd(r.ncBox)
-  unionNumCrossBoxTail()
+  fbLocalSet(unionAsBoxSlot())
   irLOpnd(r.ncOther)
   return unionNumCrossTail(kas, r.ncKind, r.ncNe)
 }
@@ -6449,7 +6528,8 @@ function structEqWrite(r: RStructEq) {
     if structEqNulGuard(r, n, roots, row, plan, lG, rG) < 0 {
       return irLMiss("nullable record compare fields")
     }
-    structEqLeave(saved)
+    eqStashL = saved[0]
+    eqStashR = saved[1]
     structEqRowsBank(plan.erL.epRows, plan.erR.epRows)
     if n.binOp == "!=" { fbI32Eqz() }
     return 0
@@ -7427,7 +7507,7 @@ function tagStashEffect(r: RTagStash, pending: i32[]) {
   lwFloors.push(lwFloor)
   lwFloor = lwLive.length - liveCountIn(pending)
   irLOpnd(r.tgsV)
-  tagStashTail()
+  fbLocalSet(fnTagIdSlot())
   liveNeutral()
   irLSettle(pending)
   lwFloor = lwFloors.pop() ?? 0
@@ -7450,7 +7530,8 @@ function unionStageEffect(r: RUnionStage, pending: i32[]) {
   }
   if r.usOp == 4 {
     unionEqHead()
-    unionEqNulStageOpen(r.usKind == 1)
+    if r.usKind == 1 { unionEqOperandSlot(unionEqStageDepth * 100000 + 6) }
+    unionEqStageDepth = unionEqStageDepth + 1
     return 0
   }
   const roots = stageLeadOf(pending)
@@ -7460,7 +7541,9 @@ function unionStageEffect(r: RUnionStage, pending: i32[]) {
   irLOpnd(r.usV)
   if r.usOp == 5 { fbLocalSet(unionEqNulOpSlot(r.usKind)) }
   if r.usOp == 6 { fbLocalSet(unionEqNulBoxSlot()) }
-  if r.usOp == 1 { unionEqStageSetBox() }
+  if r.usOp == 1 {
+    fbLocalSet(unionEqOperandSlot((unionEqStageDepth - 1) * 100000 + 6))
+  }
   if r.usOp == 2 { unionEqStageSetOther(r.usKind) }
   liveNeutral()
   irLSettle(pending)
@@ -8281,7 +8364,7 @@ function tempRhsWriteAt(v: i32) {
     return irLowerListHook(r0, lw.irVars[v].vRep)
   }
   if !irPushRecvAt(lw, v) { return rhs(r0, false) }
-  const was = pushRecvCastOn()
+  const was = listCastForPush
   pushRecvCastSet(true)
   rhs(tempRhs(v), false)
   pushRecvCastSet(was)
@@ -8481,7 +8564,15 @@ function coalAsProp(n: SCoalBox, e: AsExpr, pending: i32[]): i32 {
 // the default writing the slotless out.
 function coalBoxStash(n: SCoalBox, _e: BinExpr, pending: i32[]): i32 {
   cond(n.cbL, pending)
-  coalBoxStashOpen(sharedFieldRecvSlot())
+  const csSlot = sharedFieldRecvSlot()
+  fbLocalSet(csSlot)
+  fbLocalGet(csSlot)
+  fbStructGet(uBoxIdx, 0)
+  fbI32Const(nullBoxTag())
+  fbI32Bin(71)
+  fbIfRefNul(uBoxIdx, false)
+  fbLocalGet(csSlot)
+  fbRefAsNonNull()
   fbElse()
   lwFrames.push(-1)
   body(n.cbNull, false, n.cbOut, false)
@@ -8591,7 +8682,9 @@ function coalOptLeaf(n: SCoalBox, e: BinExpr, pending: i32[]): i32 {
     return -1
   }
   lwFrames.pop()
-  return coalOptLeafRead(lp)
+  fbStructGet(lp.olHeap, lp.olFi)
+  fbEnd()
+  return 0
 }
 
 // `m[k]?.f ?? d` as `emitCoalesceOptMapField` writes it: the probe, the hit's field off the
@@ -8704,13 +8797,19 @@ function coalOptRecLeaf(n: SCoalBox, e: BinExpr, pending: i32[]): i32 {
   fbI32Const(1)
   fbElse()
   if opndAgain(n.cbL, m.omObj) < 0 { return -1 }
-  optRecLeafTestClose(p)
+  fbStructGet(p.orHeap, p.orFi)
+  fbRefIsNull()
+  fbEnd()
+  fbIfRefNul(p.orTgtHeap, p.orDefNul)
   lwFrames.push(-1)
   body(n.cbNull, false, n.cbOut, false)
   fbElse()
   if opndAgain(n.cbL, m.omObj) < 0 { return -1 }
   lwFrames.pop()
-  return optRecLeafRead(p)
+  fbStructGet(p.orHeap, p.orFi)
+  if !p.orDefNul { fbRefAsNonNull() }
+  fbEnd()
+  return 0
 }
 
 // A `boolean | null` niche joining a box, as `emitCoalesceNulBoolJoin` writes it: the slot taken,
@@ -8872,10 +8971,14 @@ function coalNicheCell(
 ): i32 {
   const reEval = !coalLhsStashes(unwrapParen(e.binLeft))
   cond(n.cbL, pending)
-  coalNicheOpen(sent, reEval)
+  if !reEval { fbLocalSet(coalCallScr() + 2); fbLocalGet(coalCallScr() + 2) }
+  fbI32Const(sent)
+  fbI32Bin(70)
+  fbIf(127)
   lwFrames.push(-1)
   body(n.cbNull, false, n.cbOut, false)
-  coalNicheElse(reEval)
+  fbElse()
+  if !reEval { fbLocalGet(coalCallScr() + 2) }
   if reEval && opndAgain(n.cbL, e.binLeft) < 0 { return -1 }
   lwFrames.pop()
   fbEnd()
@@ -10134,3 +10237,66 @@ function structEqApart(r: RStructEq, n: BinExpr) {
   if n.binOp == "!=" { fbI32Eqz() }
   return 0
 }
+
+// List `+` at `binIx` once both operands are on the stack: one backing allocation sized
+// `lenA + lenB`, two `array.copy`s, one wrapper, through the i32 list's LEQI frame or the rep's
+// own LCAT frame. Legacy and the IR share it.
+export function listCatTail(binIx: i32, fnIx: i32): i32 {
+  const kind = catListKindOfBin(binIx, fnIx)
+  if kind <= 0 { return listCatWrite(leqIScr(), lTy(), aTy()) }
+  const slot = catSlotOfBin(binIx, fnIx)
+  const bA = lcatBaseOfRep(kind, slot)
+  if bA < 0 {
+    // The scan and the emitter read ONE home (`catListKindOfBin`), so a missing frame is
+    // a desync rather than a program property — loud, never a write into a local the
+    // function never declared.
+    return emitFail(
+      "emitProgram: list concat frame was not reserved for this rep",
+    )
+  }
+  return listCatWrite(bA, catWrapIdxOf(kind, slot), catBackIdxOf(kind, slot))
+}
+
+// The concat over frame `bA` (A, B, out, n) of wrapper `wrap` and backing `back`.
+function listCatWrite(bA: i32, wrap: i32, back: i32): i32 {
+  fbLocalSet(bA + 1)   // B
+  fbLocalSet(bA + 0)   // A
+  fbLocalGet(bA + 0)
+  fbStructGet(wrap, 1) // lenA
+  fbLocalGet(bA + 1)
+  fbStructGet(wrap, 1) // lenB
+  fbI32Bin(106)        // i32.add
+  fbLocalSet(bA + 3)   // n = lenA + lenB
+  fbLocalGet(bA + 3)
+  fbArrayNewDefault(back)
+  fbLocalSet(bA + 2)   // out backing
+  // array.copy out 0 backingA 0 lenA
+  fbLocalGet(bA + 2)
+  fbI32Const(0)
+  fbLocalGet(bA + 0)
+  fbStructGet(wrap, 0)
+  fbI32Const(0)
+  fbLocalGet(bA + 0)
+  fbStructGet(wrap, 1)
+  fbArrayCopy(back, back)
+  // array.copy out lenA backingB 0 lenB
+  fbLocalGet(bA + 2)
+  fbLocalGet(bA + 0)
+  fbStructGet(wrap, 1)
+  fbLocalGet(bA + 1)
+  fbStructGet(wrap, 0)
+  fbI32Const(0)
+  fbLocalGet(bA + 1)
+  fbStructGet(wrap, 1)
+  fbArrayCopy(back, back)
+  // the result wrapper { out, n, n }
+  fbLocalGet(bA + 2)
+  fbLocalGet(bA + 3)
+  fbLocalGet(bA + 3)
+  fbStructNew(wrap)
+  return 0
+}
+
+// The reserved LCAT frame base for concat rep `(kind, slot)`, or -1, over the pair the
+// reservation scan pushed.
+function lcatBaseOfRep(kind: i32, slot: i32) { return lcatScr(kind, slot) }

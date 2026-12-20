@@ -1,4 +1,8 @@
 import {
+  emitArrLenHeld,
+  emitFail,
+  emitFailAt,
+  emitListIdxTrapOf,
   fbArrayCopy,
   fbArrayGet,
   fbArrayLen,
@@ -17,6 +21,7 @@ import {
   fbIf,
   fbLocalGet,
   fbLocalSet,
+  fbLocalTee,
   fbLoop,
   fbRefAsNonNull,
   fbRefNullNone,
@@ -29,8 +34,40 @@ import {
   fbStructGet,
   fbStructNew,
   fbStructSet,
+  fbUnreachable,
+  fcpBackingTail,
+  fcpLenTail,
+  fromCpTail,
+  idxGuardOffArm,
+  lbBack,
+  lbBackTy,
+  lbCap,
+  lbCnt,
+  lbList,
+  lbWrap,
+  listBuildRegionOf,
+  listFitGrowLenOpen,
+  pushListBacking,
+  pushListCap,
+  pushListLen,
+  refViewLenFn,
+  refViewSyncFn,
+  rvTestView,
+  strBytesTail,
+  strCpLenTail,
+  strEqLitTail,
+  strFromBytesTail,
+  strIndexOfTail,
+  svTestView,
 } from "./emit_bytes"
-import { mfCallbackLocal, mfScr, strScr } from "./emit_union_casts"
+import {
+  fcpSpillStashSlot,
+  listIdxKindOf,
+  listIdxWrapSlot,
+  mfCallbackLocal,
+  mfScr,
+  strScr,
+} from "./emit_union_casts"
 import {
   strCatTail,
   strPartCopy,
@@ -64,6 +101,7 @@ import {
   P,
   StrLit,
   WhileStmt,
+  memberCallRecvOf,
   nodeAt,
 } from "./ast"
 import { coerceKindAt, recCopyRowAt } from "./emit_plan_coerce"
@@ -104,7 +142,15 @@ import {
 } from "./ir_eq"
 import {
   LoopOpened,
+  arrLenHoistOf,
   callPlanFault,
+  catWidenTail,
+  coerceTail,
+  emitClosureValue,
+  emitEqNonNullCore,
+  emitStaleBoxRetag,
+  idxStoreHoistOf,
+  idxStoreTail,
   irGetIdxBegin,
   irGetIdxEnd,
   irLAt,
@@ -128,105 +174,100 @@ import {
   irLViewOf,
   irLViewWant,
   irLoopHoistOpen,
-  lwRowBuilt,
-  lwRowRecvHeap,
-  opRepOf,
-  stagedLive,
-  structHeapOf,
-  takeThenSpill,
-} from "./ir_lower"
-import {
-  MfPlan,
-  PushManyPlan,
-  SlicePlan,
-  arrLenHoistOf,
-  arrLenTail,
-  arrSlicePlanOf,
-  catWidenTail,
-  clearPlanOf,
-  coerceTail,
-  emitArrLenHeld,
-  emitClosureValue,
-  emitEqNonNullCore,
-  emitListGetViewSync,
-  emitListIdxTrapOf,
-  emitStaleBoxRetag,
-  eqRouteOf,
-  fcpBackingTail,
-  fcpLenTail,
-  fcpSpillTail,
-  fromCpTail,
-  idxArmOf,
-  idxCellReadIsNull,
-  idxGuardOffArm,
-  idxStoreHoistOf,
-  idxStoreTail,
   listCatOperandTail,
   listCatTail,
   listEqOperandTail,
   listEqTail,
   listEqXTail,
   listFitGrowLenClose,
-  listFitGrowLenOpen,
-  listFitGrowLenRowOf,
   listOpRecvHeld,
-  listOpStageBase,
-  loopHoistClose,
+  lwRowBuilt,
+  lwRowRecvHeap,
   mapFilterPlanOf,
-  nullReadDstOwnOf,
-  popAnyPlanOf,
+  opRepOf,
   popRefTail,
   popScalarTail,
-  pushAppendTail,
   pushManyOpen,
-  pushManyRecvOf,
-  pushPlainWhy,
-  pushValueTail,
   rawStrGetTail,
   rawStrHoistOf,
   refListGetTail,
   refListHoistOf,
-  refViewGetFn,
-  refViewRecvSlot,
   saAccGet,
   saAccSet,
   scalarListGetTail,
   scalarListHoistOf,
-  scalarListUsed,
   stageListRecvTail,
-  strAccGlobalOf,
-  strAccSlotOf,
-  strBytesTail,
+  stagedLive,
   strCpAtTail,
-  strCpLenTail,
-  strEqLitForm,
   strEqLitHead,
-  strEqLitTail,
-  strFromBytesTail,
-  strInPlaceMode,
-  strIndexOfTail,
   strIsCharBoundaryTail,
   strListGetTail,
   strListHoistOf,
-  strListReadsNonNull,
   strOrderTail,
-  strSiteIsGlobal,
   strSliceTail,
-  svDstOfKind,
+  structHeapOf,
   svSyncRecv,
-} from "./wasmEmit"
-import { eqOperandRecovers, nulRecvNeedsRecover } from "./emit_plan_union"
+  takeThenSpill,
+} from "./ir_lower"
+import {
+  MfPlan,
+  PushManyPlan,
+  SlicePlan,
+  arrLenWideKind,
+  arrSlicePlanOf,
+  clearPlanOf,
+  eqOperandRecovers,
+  eqRouteOf,
+  idxArmOf,
+  idxCellReadIsNull,
+  listFitGrowLenRowOf,
+  listOpStageBase,
+  loopHoistClose,
+  nulRecvNeedsRecover,
+  nullReadDstOwnOf,
+  popAnyPlanOf,
+  pushPlainWhy,
+  refViewGetFn,
+  refViewMay,
+  refViewRecvSlot,
+  scalarListUsed,
+  strAccGlobalOf,
+  strAccSlotOf,
+  strEqLitForm,
+  strInPlaceMode,
+  strSiteIsGlobal,
+  svDstOfKind,
+} from "./emit_plan_union"
 import {
   IdxStore,
   PushPlan,
   idxStorePlanOf,
   pushPlanOf,
+  scalarListWrap,
 } from "./emit_plan_list"
-import { scalarListElemKind } from "./emit_value_sites"
-import { exprNullableRefArray, refListSlotOfExpr } from "./emit_classify"
+import { nulNicheRecoverOwed, scalarListElemKind } from "./emit_value_sites"
 import {
+  exprArray,
+  exprNullableRefArray,
+  exprPackedRow,
+  exprRefArray,
+  exprString,
+  exprStringArray,
+  refListSlotOfExpr,
+  strListReadsNonNull,
+} from "./emit_classify"
+import {
+  LIST_OPEN_CAP,
+  LIST_OPEN_DEBUG,
+  VKind,
   cloStructIdx,
   gHelpSvGet,
+  gHelpSvLen,
+  gHelpSvSync,
+  gOptimized,
+  helpListGrowFn,
+  lTy,
+  mkListTy,
   nvDstIdx,
   rlRowsMinted,
   rlWrapIdx,
@@ -430,7 +471,7 @@ function lowerPush(r: RListPush, want: boolean): i32 {
 // stage, the run, then legacy's bulk append (`pushManyTail`). `want` leaves the new length.
 function lowerPushMany(r: RListPushMany, want: boolean): i32 {
   const fnIx = irLFn().irAt
-  const recv = pushManyRecvOf(r.pmAt)
+  const recv = memberCallRecvOf(r.pmAt)
   if recv < 0 { return irLMiss("push many node") }
   const p = pushManyOpen(r.pmAt, fnIx)
   if p == null { return -1 }
@@ -1426,5 +1467,249 @@ function pushManyRecvTail(p: PushManyPlan, recv: i32, fnIx: i32): i32 {
 // `!=` negates value-equality: `i32.eqz` after the 0/1 a string `==` left.
 function strEqNegTail(e: BinExpr): i32 {
   if e.binOp == "!=" { fbI32Eqz() }
+  return 0
+}
+
+// The half after the receiver: its `len` field, through the view helper where it may be a view.
+function arrLenTail(m: Member, fnIx: i32): i32 {
+  // A REF list's `.length` is its wrapper's `len` field (`struct.get $wrap 1`).
+  if exprRefArray(m.memObj, fnIx) {
+    const rslot = lwRowRefListSlot(m.memObj, fnIx, null)
+    if rslot < 0 || rslot >= rlWrapIdx.length {
+      return emitFailAt(
+        "emitProgram: `.length` receiver's ref-list element does not resolve",
+        m.memObj,
+      )
+    }
+    if refViewMay(rslot) {
+      const rwL = listIdxWrapSlot("reflist", rslot)
+      fbLocalSet(rwL)
+      rvTestView(rwL, rslot)
+      fbIf(127) // i32
+      fbLocalGet(rwL)
+      fbCall(refViewLenFn(rslot))
+      fbElse()
+      fbLocalGet(rwL)
+      fbStructGet(rlWrapIdx[rslot], 1)
+      fbEnd()
+      return 0
+    }
+    fbStructGet(rlWrapIdx[rslot], 1) // 0xfb 0x02 <ref-list wrapper> field 1: len
+    return 0
+  }
+  // A STRING list's `.length` is its wrapper's `len` field (`struct.get $mkListIdx 1`).
+  if exprStringArray(m.memObj, fnIx) {
+    fbStructGet(mkListTy(), 1) // 0xfb 0x02 <string-list wrapper> field 1: len
+    return 0
+  }
+  // A SCALAR list's `.length` is its wrapper's `len` field — an i32, the same shape for every
+  // element kind over that kind's wrapper.
+  const lek = arrLenWideKind(m, fnIx)
+  if lek != null {
+    const lenSv = svDstOfKind(lek)
+    if lenSv >= 0 {
+      const lwL = listIdxWrapSlot(
+        listIdxKindOf(lek),
+        exprPackedRow(m.memObj, fnIx),
+      )
+      fbLocalSet(lwL)
+      svTestView(lwL, lenSv)
+      fbIf(127) // i32
+      fbLocalGet(lwL)
+      fbCall(gHelpSvLen[lenSv])
+      fbElse()
+      fbLocalGet(lwL)
+      fbStructGet(scalarListWrap(lek, exprPackedRow(m.memObj, fnIx)), 1)
+      fbEnd()
+      return 0
+    }
+    fbStructGet(scalarListWrap(lek, exprPackedRow(m.memObj, fnIx)), 1) // field 1: len
+    return 0
+  }
+  if exprArray(m.memObj, fnIx) {
+    fbStructGet(lTy(), 1) // 0xfb 0x02 <list wrapper struct type index> field 1: len
+    return 0
+  }
+  // A raw string's `.length` is the header's `len` field (`fbStrLen()`), not `array.len`. The
+  // fallthrough fails loudly instead of defaulting, since a wrong one would be invalid wasm.
+  if !exprString(m.memObj, fnIx) {
+    return emitFail("emitProgram: .length receiver is not an array or string")
+  }
+  fbStrLen() // 0xfb 0x02 <string header> field 2: len
+  return 0
+}
+
+// After a code-point list read once: the spill slot, its backing, its second read off the slot,
+// and the length tail.
+function fcpSpillTail() {
+  fbLocalTee(fcpSpillStashSlot())
+  fcpBackingTail()
+  fbLocalGet(fcpSpillStashSlot())
+  return fcpLenTail()
+}
+
+// After a plain push's value is on the stack: its recover where owed, then its stage.
+function pushValueTail(pp: PushPlan, fnIx: i32) {
+  if nulNicheRecoverOwed(pp.ppSlot.destKind, pp.ppArg, fnIx) {
+    fbRefAsNonNull()
+  }
+  fbLocalSet(pp.ppSlot.base)
+  return 0
+}
+
+// The append of a plain push whose receiver is in local `lIdx` and value staged.
+function pushAppendTail(
+  callIx: i32,
+  pp: PushPlan,
+  lIdx: i32,
+  wantValue: boolean,
+) {
+  const ps = pp.ppSlot
+  emitPushAppend(callIx, lIdx, ps.lTy, ps.aTy, ps.base, wantValue)
+  return 0
+}
+
+// Appends the value staged in local `base` to the list in local `lIdx` (wrapper `lTy`,
+// backing `aTy`), growing the backing when full; a counted push of an open build region
+// appends through its locals. With `wantValue`, leaves the new length.
+function emitPushAppend(
+  callIx: i32,
+  lIdx: i32,
+  lTy: i32,
+  aTy: i32,
+  base: i32,
+  wantValue: boolean,
+) {
+  const valIdx = base
+  // A counted push of an open build region appends through its locals while under the
+  // reserve, and otherwise syncs `len` and takes the growing append below (D3623).
+  const reg = listBuildRegionOf(callIx)
+  let fast = false
+  if reg >= 0 {
+    fast = !wantValue
+      && lbList[reg] == lIdx
+      && lbWrap[reg] == lTy
+      && lbBackTy[reg] == aTy
+    if fast {
+      fbLocalGet(lbCnt[reg])
+      fbI32Const(lbCap[reg])
+      fbI32Bin(73) // 0x49 i32.lt_u
+      fbIf(64)
+      fbLocalGet(lbBack[reg])
+      fbLocalGet(lbCnt[reg])
+      fbLocalGet(valIdx)
+      fbArraySet(aTy)
+      fbElse()
+    }
+    fbLocalGet(lbList[reg])
+    fbLocalGet(lbCnt[reg])
+    fbStructSet(lbWrap[reg], 1) // len
+  }
+  // if len(L) >= cap(L): a fixed-marked list's capacity is below its length (`LIST_FIXED_CAP`)
+  pushListLen(lIdx, lTy)
+  pushListCap(lIdx, lTy)
+  fbI32Bin(78) // 0x4e i32.ge_s
+  fbIf(64)     // 0x04 if, 0x40 void blocktype
+  // The grow is the shape's one shared helper, except in an optimised build, which grows inline
+  // where binaryen can see the list does not escape and melt or drop the grow (as map sets do).
+  if gOptimized == 0 {
+    fbLocalGet(lIdx)
+    fbCall(helpListGrowFn(lTy, aTy))
+  } else {
+    pushGrowInline(lIdx, lTy, aTy, base + 1, base + 2)
+  }
+  fbEnd() // 0x0b end (if)
+  // backing(L)[len(L)] = V
+  pushListBacking(lIdx, lTy)
+  pushListLen(lIdx, lTy)
+  fbLocalGet(valIdx) // local.get V
+  fbArraySet(aTy)    // 0xfb 0x0e <aTy>
+  // L.len = len(L) + 1
+  fbLocalGet(lIdx)    // local.get L
+  pushListLen(lIdx, lTy)
+  fbI32Const(1)       // i32.const 1
+  fbI32Bin(106)       // 0x6a i32.add
+  fbStructSet(lTy, 1) // 0xfb 0x05 <lTy> field 1: len
+  if reg >= 0 {
+    if fast { fbEnd() }
+    fbLocalGet(lbCnt[reg])
+    fbI32Const(1)
+    fbI32Bin(106) // 0x6a i32.add
+    fbLocalSet(lbCnt[reg])
+  }
+  // D1592 — the new length, read back from the field the line above wrote. Emitted
+  // only in value position; a bare `.push` statement leaves the stack empty, and
+  // `memberCallYieldsValue` is the one predicate both sides consult.
+  if wantValue { pushListLen(lIdx, lTy) }
+}
+
+// A `.get` of a view reads its refreshed snapshot (D3028, D3041): sync the scalar view of
+// kind `popEk` or the ref view behind receiver `recvIx` whose wrapper is in local `lIdx`.
+function emitListGetViewSync(
+  lIdx: i32,
+  popEk: VKind | null,
+  recvIx: i32,
+  fnIx: i32,
+) {
+  if popEk != null {
+    const gsv = svDstOfKind(popEk)
+    if gsv >= 0 {
+      fbLocalGet(lIdx)
+      fbCall(gHelpSvSync[gsv])
+      fbDrop()
+    }
+  }
+  const rs = refViewRecvSlot(recvIx, fnIx)
+  if rs >= 0 {
+    fbLocalGet(lIdx)
+    fbCall(refViewSyncFn(rs))
+    fbDrop()
+  }
+}
+
+// The grow arm of a push into list local `lIdx`, inline: the new capacity (4 when it is under 2 or
+// a mark, else twice) into `capIdx`, a fresh backing into `backIdx`, the live prefix copied over,
+// both stored back. `__grow_<row>__` is the same block over its parameter.
+function pushGrowInline(
+  lIdx: i32,
+  lTy: i32,
+  aTy: i32,
+  capIdx: i32,
+  backIdx: i32,
+) {
+  if LIST_OPEN_DEBUG == 1 {
+    pushListCap(lIdx, lTy)
+    fbI32Const(LIST_OPEN_CAP)
+    fbI32Bin(70) // 0x46 i32.eq
+    fbIf(64)
+    fbUnreachable()
+    fbEnd()
+  }
+  pushListCap(lIdx, lTy)
+  fbI32Const(1)
+  fbI32Bin(76) // 0x4c i32.le_s
+  fbIf(127)
+  fbI32Const(4)
+  fbElse()
+  pushListCap(lIdx, lTy)
+  fbI32Const(2)
+  fbI32Bin(108) // 0x6c i32.mul
+  fbEnd()
+  fbLocalSet(capIdx)
+  fbLocalGet(capIdx)
+  fbArrayNewDefault(aTy)
+  fbLocalSet(backIdx)
+  fbLocalGet(backIdx)
+  fbI32Const(0)
+  pushListBacking(lIdx, lTy)
+  fbI32Const(0)
+  pushListLen(lIdx, lTy)
+  fbArrayCopy(aTy, aTy)
+  fbLocalGet(lIdx)
+  fbLocalGet(backIdx)
+  fbStructSet(lTy, 0)
+  fbLocalGet(lIdx)
+  fbLocalGet(capIdx)
+  fbStructSet(lTy, 2)
   return 0
 }
