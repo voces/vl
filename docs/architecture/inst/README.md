@@ -892,7 +892,7 @@ its callee pruned, so a disagreement is a loud internal error, not a silent one.
 
 ## Entry points
 
-- `compiler/check_calls.vl:solvedCallAt` / `solvedCallRepTyOf` / `solvedCallsAll` / `solvedCallAllocsInto` / `solvedCallAgreedHoles`: complete non-checker per-call type, rep, allocation, and agreed-hole binding boundary over `callBind`, `callBindKeyTysAt`, `elabCallDeclOf`, and `nodeTyOf`, read by all `emit_elab.vl`, `inst_key_bind.vl`, `inst_built_row.vl`, `fn_param_key.vl`, and `emit_mono.vl` consumers; `compiler/inst_ty.vl:instHeaderValueSlot` resolves value and builtin callback argument slots from `elabValueKeyFrom` under `instHeaderKey` (carried on `RMapFilter.hfFe`), so `compiler/inst_ty.vl:instHeaderDeclineWhy` declines only keyless slots and bundle-pinned parameters.
+- `compiler/check_calls.vl:solvedCallAt` / `solvedCallRepTyOf` / `solvedCallsAll` / `solvedCallAllocsInto` / `solvedCallAgreedHoles`: complete non-checker per-call type, rep, allocation, and agreed-hole binding boundary over `callBind`, `callBindKeyTysAt`, `elabCallDeclOf`, and `nodeTyOf`, read by all `emit_elab.vl`, `inst_key_bind.vl`, `inst_built_row.vl`, `fn_param_key.vl`, and `emit_mono.vl` consumers; `compiler/inst_ty.vl:instHeaderValueSlot` resolves function values, multi-instance lambdas, and builtin callback argument slots from `elabValueKeyFrom` under `instHeaderKey` (carried on `RMapFilter.hfFe`), and `compiler/inst_ty.vl:instHeaderParams` carries bundle-pinned parameters onto the header, so `compiler/emit_sections.vl:instHeaderSwitch` declines only keyless slots before building.
 - `compiler/inst_ty.vl:tyAt` / `tyAtIn`: a node's type at an instance (bare or in a mono frame).
 - `compiler/emit_elab.vl:elabKeyStrFor`: the elaboration's canonical instance key.
 
@@ -974,10 +974,9 @@ Partial.
 - Gap: `compiler/check_match.vl` calls `recPartFitBuild` for a `match` pattern outside the builder
   chain, so a `match` arm's fit at a key is not the chain's; removed by routing it through
   `isFitMint`. A map beside a non-null kind is is-width's own gap.
-- Gap: an instance mono's clone still builds (a keyless slot, a bundle-pinned parameter, or an
-  unkeyed value/lambda read) rebuilds the test's operand (`compiler/emit_mono.vl:monoReIsExpr`)
-  into a node no key reads, so the test is answered by types; removed when those fallbacks retire
-  and the clone no longer builds.
+- Gap: an instance mono's clone still builds (a keyless slot or an unkeyed value/lambda read)
+  rebuilds the test's operand (`compiler/emit_mono.vl:monoReIsExpr`) into a node no key reads, so
+  the test is answered by types; removed when those fallbacks retire and the clone no longer builds.
 - Gap: a test at its storage (a narrowed receiver read as its declared box) takes the storage
   rung's own arm, which reads the box's arm, never the check minted at the key; removed by giving
   the storage rung the key's check over the box read.
@@ -1018,11 +1017,6 @@ the substitution worklist.
   match by name, and ownership is defined for top-level generics only (`substSkipsForeignVar`); a
   generic member declared inside another generic is matched by name. Removed by substitution
   keyed on the variable's binder, which every reader then asks.
-- An instance a parameter of which mono pinned at a bundle's record
-  (`compiler/emit_bundle.vl:bundleSigsOfParam`) declines its header
-  (`compiler/inst_ty.vl:instHeaderDeclineWhy`) and builds mono's clone: the pin is mono's per-call
-  choice, which the key does not carry. Removed when the value carries its class's one
-  representation (`proposals/bundle-at-creation.md`, FNREP R2).
 - A returned literal's destination is also derived by enumerating its function's call sites
   (`compiler/emit_elab.vl:elabRetLitDstTy`, and a second copy inside `elabHeldValTy`), beside
   `ADOPT_CALL`'s term; the literal stamp pass (`elabHeldFnLitStamps`) reads it for list and record

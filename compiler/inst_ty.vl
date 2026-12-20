@@ -422,6 +422,7 @@ function instParamPinsOf(
     const ct = if cp is Param && cp.parType >= 0 { nodeTyFrameRead(cp.parType, -1) } else { -1 }
     const ht = instTyElabIn(t.fnParams[i], key)
     const recs = t.fnTyParams.length == 0
+      || bundleSigsOfParam(c.fnParams[i]).length > 0
       || ct >= 0
       && ht >= 0
       && tyArenaAt(ct) is TyObj
@@ -623,6 +624,7 @@ export function instHeaderValueSlot(fe: i32, ix: i32): i32 {
   const decl = instValueDeclOf(fe, u)
   const sig = tyAt(ix, instHeaderKey)
   const closedFn = !instTyOpen(sig) && tyArenaAt(sig) is TyFunc
+  const hdrSlot = instSlotOfKey.get(instHeaderKey) ?? -1
   if decl >= 0 {
     const k0 = if u >= 0 { elabValueKeyFrom(u, instHeaderKey, decl) } else { -1 }
     const k = if k0 >= 0 { k0 } else if u != ix { elabValueKeyFrom(ix, instHeaderKey, decl) } else { -1 }
@@ -633,7 +635,8 @@ export function instHeaderValueSlot(fe: i32, ix: i32): i32 {
         if at >= 0
           && (fe < 0
             || instParentOf(at) < 0
-            || instParentOf(at) == instParentOf(fe)) {
+            || instParentOf(at) == instParentOf(fe)
+            || hdrSlot >= 0 && instParentOf(at) == hdrSlot) {
           return at
         }
       }
@@ -641,6 +644,13 @@ export function instHeaderValueSlot(fe: i32, ix: i32): i32 {
   }
   if fe < 0 { return -1 }
   if instTyOpen(sig) { return -1 }
+  if u >= 0
+    && u < P.nodes.length
+    && nodeAt(u) is FuncDecl
+    && instDeclSlotsMany(u) {
+    const own = elabKeySig(elabKeyAtPos(fe))
+    return if own >= 0 && closedFn && instSigSame(own, sig) { fe } else { -1 }
+  }
   const generic = fe < fnStmts.length && instTemplateOf(fnStmts[fe]) >= 0
   if generic && !(tyArenaAt(sig) is TyFunc) { return -1 }
   return instSlotAtSig(fe, sig, ix, instHeaderKey)
@@ -648,20 +658,15 @@ export function instHeaderValueSlot(fe: i32, ix: i32): i32 {
 
 // The source function declaration `fe` or unwrapped value read `u` names, or -1.
 function instValueDeclOf(fe: i32, u: i32): i32 {
+  if u >= 0 && u < P.nodes.length && nodeAt(u) is FuncDecl { return u }
   if fe >= 0 && fe < fnStmts.length {
     const tpl = instTemplateOf(fnStmts[fe])
     return if tpl >= 0 { tpl } else { fnStmts[fe] }
   }
   if u < 0 || u >= P.nodes.length { return -1 }
   const n = nodeAt(u)
-  const d = if n is Ident { identDeclOf(u) } else if n is FuncDecl { u } else { -1 }
+  const d = if n is Ident { identDeclOf(u) } else { -1 }
   return if d >= 0 && d < P.nodes.length && nodeAt(d) is FuncDecl { d } else { -1 }
-}
-
-// Whether lambda `ix`, read under the open header, is open at its instance, so it names no instance
-// of its own.
-export function instHeaderReadOpen(ix: i32): boolean {
-  return instHeaderKey >= 0 && instTyOpen(tyAt(ix, instHeaderKey))
 }
 
 // Whether type `t` is left open: unread, a hole or a type variable.
@@ -669,18 +674,20 @@ function instTyOpen(t: i32): boolean {
   return t < 0 || tyHasTyVar(t) || tyHasHole(t) || tyHasInferHole(t)
 }
 
-// Why the header of the slot at elaboration key `key` declines, or "": a keyless slot has no
-// binding to substitute, and a parameter mono pinned at a bundle's record is mono's per-call choice.
-export function instHeaderDeclineWhy(inst: FuncDecl, key: i32): string {
-  if key < 0 || key >= ekTys.length { return "keyless" }
-  // A parameter mono pinned at a bundle's record (`bundleSigsOfParam`) is mono's per-call choice,
-  // which the key does not carry: the clone builds.
-  for p in inst.fnParams {
-    if bundleSigsOfParam(p).length > 0 {
-      return "fallback: a parameter holds a bundle"
-    }
+// The parameter list of header `t` for instance `inst`: template parameters, except any parameter
+// holding a bundle takes the instance's parameter so `bundleSigsOfParam` sees its bundle note.
+export function instHeaderParams(t: FuncDecl, inst: FuncDecl): i32[] {
+  const out: i32[] = []
+  let changed = false
+  let i = 0
+  while i < t.fnParams.length {
+    const ip = if i < inst.fnParams.length { inst.fnParams[i] } else { -1 }
+    const useInst = ip >= 0 && bundleSigsOfParam(ip).length > 0
+    if useInst { changed = true }
+    out.push(if useInst { ip } else { t.fnParams[i] })
+    i = i + 1
   }
-  return ""
+  return if changed { out } else { t.fnParams }
 }
 
 // Whether declaration `d` has instance slots at more than one elaboration key, so a call of it names
