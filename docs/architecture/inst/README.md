@@ -892,7 +892,7 @@ its callee pruned, so a disagreement is a loud internal error, not a silent one.
 
 ## Entry points
 
-- `compiler/check_calls.vl:solvedCallAt`: atomic check-time call projection over `callBind`, `elabCallDeclOf`, and `nodeTyOf`.
+- `compiler/check_calls.vl:solvedCallAt` / `solvedCallsAll`: atomic check-time call projection over `callBind`, `elabCallDeclOf`, and `nodeTyOf`, read by `emit_elab.vl` (`elabRowRepMoved`, `elabStorageEntries`, `elabBodyCallsGeneric`, `elabSubtreeReads`, `elabRun` post-settle loops, `elabSoleRekey`, `elabHoleLamsGather`, `elabCallBindTy`) and `emit_mono.vl:monoHoleGenFnTy` (remaining rep-moved `callBindKeyTysAt`/`callBindRep*` readers retire with `emit_elab.vl`/`emit_mono.vl`).
 - `compiler/inst_ty.vl:tyAt` / `tyAtIn`: a node's type at an instance (bare or in a mono frame).
 - `compiler/emit_elab.vl:elabKeyStrFor`: the elaboration's canonical instance key.
 
