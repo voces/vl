@@ -3,33 +3,378 @@
 // (`holeBoxPlanOf`), and how two union or atom operands compare.
 // It writes no bytes and imports nothing from `wasmEmit.vl` or `ir_*.vl`.
 
+import {
+  ArrayLit,
+  AsExpr,
+  BinExpr,
+  Block,
+  BoolLit,
+  BreakStmt,
+  Call,
+  CharLit,
+  ContinueStmt,
+  ErrExpr,
+  FieldDef,
+  FieldInit,
+  ForIn,
+  ForRange,
+  FuncDecl,
+  Ident,
+  IfStmt,
+  ImportDecl,
+  Index,
+  IsExpr,
+  LetDecl,
+  LoopVar,
+  MatchExpr,
+  Member,
+  NullLit,
+  NumLit,
+  OP_INDEX_GET,
+  ObjLit,
+  OptMember,
+  P,
+  Param,
+  Paren,
+  Program,
+  RetStmt,
+  ShapeForm,
+  Spread,
+  StrLit,
+  TypeDecl,
+  TypeRef,
+  Unary,
+  UnionDecl,
+  WhileStmt,
+  callIsNever,
+  elseIfLink,
+  i32ToStr,
+  isDefaultGlobalRef,
+  nodeAt,
+  nodeChildren,
+  nodeSpineChildren,
+} from "./ast"
+import {
+  fieldRowIsStr,
+  fieldRowIsUnionBox,
+  fieldRowNumKind,
+  fieldRowPackedRow,
+  fieldRowSlotTable,
+  fieldRowStorageKind,
+  sFieldRowTyAt,
+  sFieldTgtStructIdx,
+} from "./emit_atom_kinds"
+import {
+  armRowTysOfUnionTy,
+  armRowsOfUnionTy,
+  armSiteArmsOf,
+  armSiteFirstIsMap,
+  armSiteReads,
+  asgLitWidth,
+  asgReadNode,
+  boxedArmOfMember,
+  boxedFieldUnionTyOf,
+  captureNamesOf,
+  capturedKindOf,
+  catListKindOfExpr,
+  catWidenSideOfBin,
+  coalesceNulRefNicheOperand,
+  exactOperandTyOf,
+  exprArray,
+  exprF32Array,
+  exprF64Array,
+  exprI64Array,
+  exprIsClosure,
+  exprIsF32,
+  exprIsF64,
+  exprIsI64,
+  exprIsLitAtom,
+  exprIsNulNone,
+  exprIsStrConcat,
+  exprIsV128,
+  exprListRep,
+  exprMap,
+  exprNulBool,
+  exprNulClosure,
+  exprNulKind,
+  exprNulLitUnion,
+  exprNulScalarListKind,
+  exprNulStrArray,
+  exprNullableMap,
+  exprNullableRefNiche,
+  exprNullableString,
+  exprNullableStruct,
+  exprPackedRow,
+  exprRefArray,
+  exprScalarWidth,
+  exprStrOperand,
+  exprString,
+  exprStringArray,
+  exprU8Array,
+  exprUnion,
+  exprValueTyAt,
+  exprVariantIndex,
+  identCellVKind,
+  identReadAtomKindAt,
+  identReadContainerAt,
+  instanceReadTyOf,
+  listIsRecvTyOf,
+  localIndexOf,
+  memNarrowAtomKind,
+  memObjVariantIndex,
+  memReadBoxNarrowTy,
+  memReadNarrowOp,
+  memReadUnboxAtomKind,
+  memberUnionFieldNameRead,
+  nicheReadKindAt,
+  nulScalarBoxRowOf,
+  nulVariantIdxOfExpr,
+  objVariantName,
+  optChainStructIdxOf,
+  pathReadAtomKind,
+  placeNicheAtomKind,
+  placeReadContainerAt,
+  readOwesNonNullRecover,
+  refListSlotOfExpr,
+  sFieldIsUnionBox,
+  scalarAtomNullableTy,
+  sharedUnionFieldPlan,
+  structIndexOfExpr,
+  unionBoxStoreTyOf,
+  unionBoxTyIxOfExpr,
+  unionNameOfRead,
+  unionNameRowOfExpr,
+} from "./emit_classify"
+import {
+  exprBoolListCode,
+  exprIsBool,
+  exprIsBoolList,
+  refArrBoxTagOf,
+  unionEqAtomKindOf,
+} from "./emit_closure_sites"
+import {
+  eqKindIsRecord,
+  eqRowFieldKind,
+  eqRowTgtStructIdx,
+  eqScalarListKind,
+  eqVariantListKind,
+  fieldRowKind,
+  nulFieldInnerKind,
+} from "./emit_eq_rows"
+import {
+  binEqStructRow,
+  binEqVariantRow,
+  capturedIsUnionBox,
+  catListKindOfBin,
+  eqCmpKindOfOperand,
+  eqgListKindOfBin,
+  exprIsStrEq,
+  identSlotIsUnionBox,
+  identityBinIsMixed,
+  identityOperandIsFn,
+  listOpKindOfBin,
+  memberLenWidensAtom,
+  msSetHasPrimKind,
+  xrepEmitPair,
+} from "./emit_fn_scans"
+import { nulListBase, vkNonNullRefTwin } from "./emit_list_rep"
+import { nulAtomWidenTexts, uFieldStorageSlot } from "./emit_lit_atoms"
+import {
+  armRowSharedAtRecv,
+  exprReReadable,
+  isArmTagOfTy,
+  isTestedRowOf,
+  sharedFieldArmAtomKind,
+  sharedFieldPlanHasNull,
+} from "./emit_obj_lit_fits"
+import {
+  boxDstName,
+  boxOwedAt,
+  boxRecordTyAt,
+  boxRecordUnionTyOf,
+  boxTyName,
+  ifJoinsAtRecord,
+  listCopyArmAt,
+  unionBoxTyOfRead,
+} from "./emit_plan_coerce"
+import {
+  BinNulTest,
+  binNulNameTestOf,
+  binNulTestOf,
+  deadNullTestOperand,
+  isValueUnionOfSet,
+  nulCollWrapHeap,
+  nulNoneEqRoute,
+  nulStrReadRecovers,
+  nulTestArmOf,
+} from "./emit_plan_null"
+import {
+  RpPrim,
+  boxAtomKindOfMemberTy,
+  boxNarrowAtomFor,
+  boxTagOfPrim,
+  boxTagOfTy,
+  boxWidenAtomFor,
+  fieldElemTyIn,
+  msHasPlainValKind,
+  msIsValueUnion,
+  msMemberValKindsOf,
+  msSetCarriesLitUnionArm,
+  nodeIsBoxShaped,
+  nodeRepIs,
+  nodeRepIsRefKind,
+  nullValKind,
+  repNodeAt,
+  repNodeOfTy,
+  repOfNode,
+  repSigKindOfTy,
+  rlElemKindAt,
+  scalarTagOfKind,
+  tyDenotesFunc,
+  valueBoxOfTy,
+  vbHeapIdxOfKind,
+} from "./emit_rep"
+import {
+  repStructRowOfTy,
+  rlElemInnerSlot,
+  rlElemStructRow,
+  rlElemVariantRow,
+  rlSlotOfTyOrTwin,
+  sFieldRefSlot,
+  uFieldTgtStructIdx,
+} from "./emit_shape_rows"
+import {
+  FC_F32,
+  FC_F64,
+  FC_I32,
+  FC_I64,
+  FC_NUL_BOOL,
+  FC_NUL_LIT_UNION,
+  FC_NUL_STR,
+  FC_STR,
+  FC_STRUCT,
+  FC_UNION,
+  LBK_I32_LIST,
+  LBK_REF,
+  LBK_STR_LIST,
+  LBK_U8_LIST,
+  LBK_UNION,
+  PK_I16,
+  PK_I8,
+  PK_U16,
+  PK_U8,
+  RLK_F32_LIST,
+  RLK_F64_LIST,
+  RLK_I32_LIST,
+  RLK_I64_LIST,
+  RLK_REF_LIST,
+  RLK_STRUCT,
+  RLK_STR_LIST,
+  RLK_U8_LIST,
+  RLK_V128_LIST,
+  V128_LIST_KIND,
+  VKind,
+  armFieldElemSame,
+  armFieldElemTyIx,
+  armFieldStoreTy,
+  bl8Ty,
+  capCountTbl,
+  capNamesFlat,
+  capStartTbl,
+  emitPhaseReached,
+  fitGrowTy,
+  fl128Ty,
+  fl32Ty,
+  fl64Ty,
+  fnNestUsed,
+  fnStmts,
+  globalStmts,
+  il64Ty,
+  lTy,
+  mkListTy,
+  monoOrigNode,
+  mvValKindAt,
+  pkKindOfRow,
+  pkRowOfKind,
+  pkRowOfPrim,
+  pkTwinCodeOfRow,
+  rlElemNullable,
+  rlElemTyIx,
+  rlRowsMinted,
+  rlWrapIdx,
+  sDeclared,
+  sFieldCount,
+  sFieldElemTyIx,
+  sFieldNames,
+  sFieldStart,
+  sFieldStoreTy,
+  sHeapIdx,
+  sSuperAt,
+  sTyIx,
+  startStmts,
+  synthSitePairAvailable,
+  synthSitePairIdx,
+  uDeclared,
+  uFieldCount,
+  uFieldStart,
+  uTags,
+  uVarRow,
+  uVarTyIx,
+  uVariants,
+  unNames,
+  variantHeap,
+  variantRowOf,
+  vbAtomListUsed,
+  vbBoolListTop,
+  vbU8ArmUsed,
+} from "./emit_state"
+import {
+  fnInPinnedInstance,
+  holeOperandTyOf,
+  instancePinnedMaps,
+  mapNicheLacks,
+  mapNicheNeedsPin,
+  mapPinnedParamTyOf,
+  mapRecvScalarKindInst,
+  mapRecvTyIn,
+  mapSoftTwin,
+  mapTwinExact,
+  nodeTyInOf,
+  tySameSet,
+  tySameSpelled,
+} from "./emit_ty_canon"
+import {
+  memReadCheckerAtomKind,
+  unionHasAtomK,
+  unionHasAtomKindArm,
+  unionStoreAtomKindOfSet,
+  unionStoreNumKind,
+} from "./emit_union_casts"
+import {
+  asgRadixWidePrim,
+  exactUnionLacksMap,
+  exactUnionLacksTwin,
+  exprIsAtomList,
+  ifJoinAdaptsScalar,
+  litAtomWidenTexts,
+  mapExactHeldTyOf,
+  mapReadScalarBoxKind,
+  memReadBoxAmbiguous,
+  scalarListElemKind,
+} from "./emit_value_sites"
+import { declOrigOf, identDeclOf, listTestOpenAt, sidOfNode } from "./symbols"
+
 import { litTyOfExpr } from "./check_match_desugar"
-import { writeMemberTy } from "./check_relate_core"
+import {
+  assignable,
+  isArmSetKind,
+  tyFitKind,
+  writeMemberTy,
+} from "./check_relate_core"
 import { instFitReadsAt, instIsTestAt } from "./inst_is"
 import { mapShapeAt } from "./emit_plan_map"
 import { recArmMisarmedText, recArmOf } from "./check_union_arm"
 import { recordHeapOfTy } from "./emit_shape_intern"
-import {
-  ArrayLit,
-  BinExpr,
-  Call,
-  FuncDecl,
-  Ident,
-  IfStmt,
-  Index,
-  IsExpr,
-  Member,
-  NullLit,
-  NumLit,
-  ObjLit,
-  OptMember,
-  P,
-  StrLit,
-  Unary,
-  callIsNever,
-  isDefaultGlobalRef,
-  nodeAt,
-} from "./ast"
 import {
   fnSetIsAnswers,
   joinNumTaken,
@@ -50,7 +395,6 @@ import {
 } from "./check_node_tys"
 import { cexLitPeel, isFloatLitExpr, numUnionMembersOf } from "./check_num_lits"
 import { canonUnionMemberTysOf } from "./check_program"
-import { assignable, isArmSetKind, tyFitKind } from "./check_relate_core"
 import { testsNonNull } from "./nul_fn_test"
 import { tyIsTpJoinUnion } from "./check_tp_join"
 import {
@@ -100,14 +444,6 @@ import { recFieldsHeldAlike } from "./check_ty_relate"
 import { numUnionMinted } from "./check_union_mint"
 import { nodeHasWideStrLit, nodeWideStrLitText } from "./check_wide_lits"
 import {
-  fieldRowIsStr,
-  fieldRowIsUnionBox,
-  fieldRowNumKind,
-  fieldRowSlotTable,
-  fieldRowStorageKind,
-  sFieldTgtStructIdx,
-} from "./emit_atom_kinds"
-import {
   decodeStr,
   exprEffectFree,
   isTestedLitLex,
@@ -129,103 +465,16 @@ import {
   readNarrowedTyAt,
 } from "./emit_capture_frames"
 import {
-  armRowTysOfUnionTy,
-  armRowsOfUnionTy,
-  armSiteReads,
-  asgLitWidth,
-  asgReadNode,
-  boxedArmOfMember,
-  boxedFieldUnionTyOf,
-  captureNamesOf,
-  capturedKindOf,
-  coalesceNulRefNicheOperand,
-  exactOperandTyOf,
-  exprArray,
-  exprF32Array,
-  exprF64Array,
-  exprI64Array,
-  exprIsClosure,
-  exprIsF32,
-  exprIsF64,
-  exprIsI64,
-  exprIsLitAtom,
-  exprIsNulNone,
-  exprIsV128,
-  exprListRep,
-  exprMap,
-  exprNulBool,
-  exprNulClosure,
-  exprNulKind,
-  exprNulLitUnion,
-  exprNullableMap,
-  exprNullableRefNiche,
-  exprNullableString,
-  exprNullableStruct,
-  exprPackedRow,
-  exprRefArray,
-  exprScalarWidth,
-  exprString,
-  exprStringArray,
-  exprU8Array,
-  exprUnion,
-  exprValueTyAt,
-  exprVariantIndex,
-  identCellVKind,
-  identReadAtomKindAt,
-  identReadContainerAt,
-  instanceReadTyOf,
-  listIsRecvTyOf,
-  localIndexOf,
-  memObjVariantIndex,
-  memReadBoxNarrowTy,
-  memReadNarrowOp,
-  memReadUnboxAtomKind,
-  memberUnionFieldNameRead,
-  nicheReadKindAt,
-  nulScalarBoxRowOf,
-  nulVariantIdxOfExpr,
-  objVariantName,
-  optChainStructIdxOf,
-  placeNicheAtomKind,
-  readOwesNonNullRecover,
-  refListSlotOfExpr,
-  sFieldIsUnionBox,
-  structIndexOfExpr,
-  unionBoxStoreTyOf,
-  unionBoxTyIxOfExpr,
-  unionNameOfRead,
-  unionNameRowOfExpr,
-} from "./emit_classify"
-import {
-  exprBoolListCode,
-  exprIsBool,
-  exprIsBoolList,
-  refArrBoxTagOf,
-} from "./emit_closure_sites"
-import {
   elabFnSetIsPassing,
   elabFnSetIsSet,
   elabKeyAt,
   readNarrowedStoreAt,
 } from "./emit_elab"
 import {
-  eqKindIsRecord,
-  eqVariantListKind,
-  fieldRowKind,
-  nulFieldInnerKind,
-} from "./emit_eq_rows"
-import {
   globalIndexOfSid,
   readIsCallResult,
   twoListUseMsg,
 } from "./emit_fn_ret_kinds"
-import {
-  capturedIsUnionBox,
-  identSlotIsUnionBox,
-  memberLenWidensAtom,
-} from "./emit_fn_scans"
-import { vkNonNullRefTwin } from "./emit_list_rep"
-import { nulAtomWidenTexts } from "./emit_lit_atoms"
 import { memNarrowVariantIndex, narrowedStructArmVi } from "./emit_local_scope"
 import { exactArmRowOfTy } from "./emit_local_slots"
 import {
@@ -240,21 +489,6 @@ import {
 import { unMemRefArrArmSlot } from "./emit_map_value_slots"
 import { variantRowInRowOfTy } from "./emit_mv_slots"
 import {
-  armRowSharedAtRecv,
-  exprReReadable,
-  isArmTagOfTy,
-  isTestedRowOf,
-} from "./emit_obj_lit_fits"
-import {
-  boxDstName,
-  boxOwedAt,
-  boxRecordTyAt,
-  boxRecordUnionTyOf,
-  boxTyName,
-  listCopyArmAt,
-  unionBoxTyOfRead,
-} from "./emit_plan_coerce"
-import {
   allocLitChunk,
   arrLitBuild,
   arrLitTyAt,
@@ -263,127 +497,14 @@ import {
   listFitGrowRow,
   numListElemOf,
 } from "./emit_plan_list"
-import {
-  isValueUnionOfSet,
-  nulCollWrapHeap,
-  nulTestArmOf,
-} from "./emit_plan_null"
 import { paramPosOfRead } from "./emit_query"
-import {
-  RpPrim,
-  boxAtomKindOfMemberTy,
-  boxNarrowAtomFor,
-  boxTagOfPrim,
-  boxTagOfTy,
-  boxWidenAtomFor,
-  fieldElemTyIn,
-  msHasPlainValKind,
-  msIsValueUnion,
-  msMemberValKindsOf,
-  msSetCarriesLitUnionArm,
-  nodeIsBoxShaped,
-  nodeRepIs,
-  nodeRepIsRefKind,
-  nullValKind,
-  repNodeAt,
-  repNodeOfTy,
-  repOfNode,
-  rlElemKindAt,
-  scalarTagOfKind,
-  tyDenotesFunc,
-  vbHeapIdxOfKind,
-} from "./emit_rep"
-import {
-  rlElemInnerSlot,
-  rlElemVariantRow,
-  rlSlotOfTyOrTwin,
-  uFieldTgtStructIdx,
-} from "./emit_shape_rows"
 import {
   ListBuild,
   emptyArrUnionArmKind,
   emptyArrUnionArmSlot,
 } from "./emit_ref_list_kinds"
 import { RC_MAP, RC_REF_LIST, readAtomKindOfTy } from "./emit_start_block"
-import {
-  LBK_REF,
-  LBK_UNION,
-  PK_I16,
-  PK_I8,
-  PK_U16,
-  PK_U8,
-  RLK_F32_LIST,
-  RLK_F64_LIST,
-  RLK_I32_LIST,
-  RLK_I64_LIST,
-  RLK_REF_LIST,
-  RLK_STRUCT,
-  RLK_STR_LIST,
-  RLK_U8_LIST,
-  RLK_V128_LIST,
-  V128_LIST_KIND,
-  VKind,
-  bl8Ty,
-  capCountTbl,
-  capNamesFlat,
-  capStartTbl,
-  emitPhaseReached,
-  fitGrowTy,
-  fl128Ty,
-  fl32Ty,
-  fl64Ty,
-  fnNestUsed,
-  fnStmts,
-  il64Ty,
-  lTy,
-  mkListTy,
-  monoOrigNode,
-  mvValKindAt,
-  pkKindOfRow,
-  pkRowOfKind,
-  pkRowOfPrim,
-  pkTwinCodeOfRow,
-  rlElemNullable,
-  rlElemTyIx,
-  rlRowsMinted,
-  rlWrapIdx,
-  sDeclared,
-  sFieldElemTyIx,
-  sFieldNames,
-  sFieldStart,
-  sFieldStoreTy,
-  sHeapIdx,
-  sSuperAt,
-  sTyIx,
-  uDeclared,
-  uFieldCount,
-  uFieldStart,
-  uTags,
-  uVarRow,
-  uVarTyIx,
-  uVariants,
-  unNames,
-  variantHeap,
-  variantRowOf,
-  vbAtomListUsed,
-  vbBoolListTop,
-  vbU8ArmUsed,
-} from "./emit_state"
 import { sFieldIndex } from "./emit_struct_order"
-import {
-  fnInPinnedInstance,
-  holeOperandTyOf,
-  instancePinnedMaps,
-  mapNicheLacks,
-  mapNicheNeedsPin,
-  mapPinnedParamTyOf,
-  mapRecvTyIn,
-  mapSoftTwin,
-  mapTwinExact,
-  nodeTyInOf,
-  tySameSet,
-  tySameSpelled,
-} from "./emit_ty_canon"
 import {
   identChainTyBoxedUnion,
   isUnionOfTy,
@@ -395,12 +516,6 @@ import {
   unionRefArrayArmSlotForElem,
   unionRefArrayArmSlotForNestedElem,
 } from "./emit_union_atoms"
-import {
-  unionHasAtomK,
-  unionHasAtomKindArm,
-  unionStoreAtomKindOfSet,
-  unionStoreNumKind,
-} from "./emit_union_casts"
 import {
   msHasNull,
   msMemberTysOfSet,
@@ -418,23 +533,11 @@ import {
 } from "./emit_union_registry"
 import { unRowOfTyKey } from "./emit_union_tykey"
 import {
-  asgRadixWidePrim,
-  exactUnionLacksMap,
-  exactUnionLacksTwin,
-  exprIsAtomList,
-  ifJoinAdaptsScalar,
-  litAtomWidenTexts,
-  mapExactHeldTyOf,
-  mapReadScalarBoxKind,
-  memReadBoxAmbiguous,
-} from "./emit_value_sites"
-import {
   crossTagFitRows,
   isFitsAcrossTagRows,
   variantFieldIndex,
 } from "./emit_variant_sig"
 import { i32ListHas, strListIndexOf } from "./listutil"
-import { listTestOpenAt, sidOfNode } from "./symbols"
 import {
   flattenVariantsInto,
   isNullTy,
@@ -4613,4 +4716,1536 @@ export function litArmsReadsOf(
       + if union && p.ulArm == "tag" && !p.ulOnce { 2 * p.ulLaks.length } else { 1 }
   }
   return n
+}
+
+// The receiver and key of `emitInstMapReadIsNull`'s map read `refIx`, or `[]` when it is not that
+// shape: a scalar-pinned map, read by index or `.get`, whose value type bears no stored `null`.
+export function instMapIsNullReadOf(refIx: i32, fnIx: i32): i32[] {
+  const r = nodeAt(unwrapParen(refIx))
+  let recvIx = -1
+  let keyIx = -1
+  if r is Index {
+    recvIx = r.idxArr
+    keyIx = r.idxIndex
+  } else if r is Call {
+    if r.callFn < 0 || r.callArgs.length != 1 { return [] }
+    const callee = nodeAt(r.callFn)
+    if callee is Member {
+      if callee.memProp == "get" {
+        recvIx = callee.memObj
+        keyIx = r.callArgs[0]
+      }
+    }
+  }
+  if recvIx < 0 || !exprMap(recvIx, fnIx) { return [] }
+  if mapRecvScalarKindInst(recvIx, fnIx) < 0 { return [] }
+  // A stored `null` is a hit the probe cannot tell from a value.
+  if tyBearsNull(tyMapValOf(mapRecvTyIn(recvIx, fnIx))) { return [] }
+  return [recvIx, keyIx]
+}
+
+export type UnionUnionEqArm = "struct" | "staged"
+
+// Which compare a union `==` over `lIx`/`rIx` takes after its two boxes: `struct` when both are one
+// union of declared shapes whose arms the box compare serves (D973), its columns into
+// `arms`/`vis`/`aks`; else `staged`.
+export function unionUnionEqArmOf(
+  lIx: i32,
+  rIx: i32,
+  fnIx: i32,
+  arms: i32[],
+  vis: i32[],
+  aks: i32[],
+): UnionUnionEqArm {
+  const nm = unionEqNamesOf(lIx, rIx, fnIx)
+  if !unionEqStructFirst(nm) { return "staged" }
+  return if unionBoxEqColumns(nm.uenTy, arms, vis, aks) { "struct" } else { "staged" }
+}
+
+// True if a variant field code has an `if (result …)` blocktype the shared-field dispatch can
+// spell. The table's rationale is at the dispatch site in `emitMem`.
+export function sharedFieldCodeDispatchable(code: i32): boolean {
+  if code == FC_I32 {
+    return true // i32 / boolean — single valtype byte 0x7f
+  }
+  if code == FC_F64 {
+    return true // f64 — 0x7c
+  }
+  if code == FC_I64 {
+    return true // i64 — 0x7e
+  }
+  if code == FC_F32 {
+    return true // f32 — 0x7d
+  }
+  if code == FC_STR {
+    return true // string — the `(ref $sTypeIdx)` blocktype form
+  }
+  return false
+}
+
+// True when the shared-field dispatch can spell its `if` result for the plan `vis`/`fis`: a
+// scalar or string code, or a reference field every member stores at ONE storage type — the
+// same table `pushFieldStorage` writes into the type section, so the blocktype is that valtype.
+// A value-union field must also box against one atom set, the box's tags being positional.
+export function sharedFieldPlanDispatchable(
+  code: i32,
+  vis: i32[],
+  fis: i32[],
+): boolean {
+  if sharedFieldCodeDispatchable(code) { return true }
+  // A `boolean | null` read is the niche's one `i32` (`sharedFieldNulBoolPlan`).
+  if code == FC_NUL_BOOL { return true }
+  // A `string | null` read is the nullable string ref (`sharedFieldNulStrPlan`).
+  if code == FC_NUL_STR { return true }
+  // A record-or-`null` read is the record's nullable ref (`sharedFieldNulStructPlan`).
+  if code == FC_STRUCT && sharedFieldPlanHasNull(vis, fis) { return true }
+  // An atom-set read with `null` is one `i32`, whether members store `null`, the set or the set
+  // with `null` (`sharedFieldLitSetPlan`): atoms are interned program-wide, so every arm agrees.
+  if code == FC_NUL_LIT_UNION { return true }
+  if (
+    code == FC_STR
+    || code == FC_I32
+    || code == FC_NUL_LIT_UNION
+    || code == FC_NUL_BOOL
+  ) {
+    return false
+  }
+  if vis.length < 1 || fis.length != vis.length { return false }
+  if sharedFieldAnyArmBoxes(code, vis, fis) {
+    let b = 0
+    while b < vis.length {
+      if sharedFieldReadBoxes(code, vis[b], fis[b]) {
+        const bk = sharedFieldArmAtomKind(vis[b], fis[b])
+        if bk == 14 { return false }
+        if atomKindNeedsValueBox(bk) && vbHeapIdxOfKind(bk) < 0 { return false }
+      }
+      b = b + 1
+    }
+    return true
+  }
+  const slot0 = uFieldStorageSlot(vis[0], fis[0])
+  const elem0 = uFieldStart[vis[0]] + fis[0]
+  let i = 1
+  while i < vis.length {
+    if uFieldStorageSlot(vis[i], fis[i]) != slot0 { return false }
+    if (
+      code == FC_UNION
+      && !armFieldElemSame(elem0, uFieldStart[vis[i]] + fis[i])
+      && !armFieldsBoxAlike(elem0, uFieldStart[vis[i]] + fis[i])
+    ) {
+      return false
+    }
+    i = i + 1
+  }
+  return true
+}
+
+// Whether arm-field slots `a` and `b` both store a value-union box. Box tags are global per atom
+// kind and a literal rides its base scalar's tag, so either box is a box of the read's join.
+function armFieldsBoxAlike(a: i32, b: i32): boolean {
+  const tys = armFieldElemTyIx()
+  if a < 0 || b < 0 || a >= tys.length || b >= tys.length { return false }
+  const ta = fieldElemTyIn(tys, armFieldStoreTy(), a)
+  const tb = fieldElemTyIn(tys, armFieldStoreTy(), b)
+  return ta >= 0 && tb >= 0 && valueBoxOfTy(ta) && valueBoxOfTy(tb)
+}
+
+// Whether the plan `code` boxes member `vi0`'s field rather than reading it as stored: the
+// members store the field at different value atoms (`sharedFieldArmsBoxable`), or this member
+// stores a scalar where another stores the box (D4056).
+export function sharedFieldReadBoxes(code: i32, vi0: i32, fi0: i32): boolean {
+  return code == FC_UNION && !fieldRowIsUnionBox(uFieldStart[vi0] + fi0)
+}
+
+// Whether any member of the plan boxes its field (`sharedFieldReadBoxes`), so the read
+// delivers a box whose narrowed path, if any, unboxes.
+export function sharedFieldAnyArmBoxes(
+  code: i32,
+  vis: i32[],
+  fis: i32[],
+): boolean {
+  let i = 0
+  while i < vis.length && i < fis.length {
+    if sharedFieldReadBoxes(code, vis[i], fis[i]) { return true }
+    i = i + 1
+  }
+  return false
+}
+
+// Whether value atom `k` is boxed in its own scalar value struct, rather than riding the box's
+// `anyref` payload as the ref it already is.
+export function atomKindNeedsValueBox(k: i32): boolean {
+  return k == 0 || k == 1 || k == 3 || k == 4 || k == 5
+}
+
+// The plan `emitMemSharedRead` dispatches member read `memIx` on, its members into `vis` and their
+// fields into `fis`, or -1 where it reads the plain struct instead.
+export function sharedReadPlanOf(
+  memIx: i32,
+  fnIx: i32,
+  vis: i32[],
+  fis: i32[],
+): i32 {
+  const m = nodeAt(memIx)
+  if !(m is Member) { return -1 }
+  const code = sharedUnionFieldPlan(m.memObj, m.memProp, memIx, fnIx, vis, fis)
+  return if code >= 0 && sharedFieldPlanDispatchable(code, vis, fis) { code } else { -1 }
+}
+
+// The tail after read `memIx`'s dispatch of plan `code`: the atom kind it unboxes to (a read the
+// checker typed as one atom, of a plan that boxes or whose every arm stores the box), the narrow
+// unbox (`SRT_NARROW`), the `string | null` recover (`SRT_NULSTR`), or nothing (`SRT_NONE`).
+export function sharedReadTailOf(
+  code: i32,
+  vis: i32[],
+  fis: i32[],
+  memIx: i32,
+  fnIx: i32,
+): i32 {
+  if code == FC_UNION {
+    const k = pathReadAtomKind(memIx, fnIx)
+    if k >= 0 { return k }
+  }
+  if sharedFieldAnyArmBoxes(code, vis, fis) {
+    const ak = memReadCheckerAtomKind(memIx, fnIx)
+    if ak >= 0 { return ak }
+    return if unionFieldNarrowUnboxOf(memIx, fnIx) == "none" { SRT_NONE } else { SRT_NARROW }
+  }
+  if code == FC_NUL_STR && nulStrReadRecovers(memIx, fnIx) { return SRT_NULSTR }
+  return SRT_NONE
+}
+
+export const SRT_NONE = -1
+
+export const SRT_NULSTR = -2
+
+export const SRT_NARROW = -3
+
+// Whether `emitMemSharedRead` evaluates read `memIx`'s receiver once into its stash slot: anything
+// but an ident, whose `local.get` re-emits per arm for nothing.
+export function sharedReadStashes(memIx: i32): boolean {
+  const m = nodeAt(memIx)
+  if !(m is Member) { return false }
+  const r = unwrapParen(m.memObj)
+  return !(r >= 0 && r < P.nodes.length && nodeAt(r) is Ident)
+}
+
+// Whether `emitMemSharedRead` writes read `memIx` as the dispatch the IR writes: a plan over at
+// least one member, each arm in its form (`sharedArmModeOf`), then `sharedReadTail`.
+export function sharedReadPlainOf(memIx: i32, fnIx: i32): boolean {
+  if memReadArmOf(memIx, fnIx) != "shared" { return false }
+  const vis: i32[] = []
+  const fis: i32[] = []
+  const code = sharedReadPlanOf(memIx, fnIx, vis, fis)
+  return code >= 0 && vis.length >= 1 && fis.length == vis.length
+}
+
+// What `emitUnionFieldNarrowUnbox` writes for read `memIx`: a container narrow's cast,
+// the checker-typed atom's unbox (a litunion-alias narrow unboxes as the stored string ref), the
+// unbox to the atom an un-narrowed read is typed as (D209), or nothing (the box unchanged).
+export type NarrowUnboxArm = "container" | "atom" | "unbox" | "none"
+
+export function unionFieldNarrowUnboxOf(memIx: i32, fnIx: i32): NarrowUnboxArm {
+  const con = placeReadContainerAt(memIx, fnIx)
+  if con == RC_REF_LIST || con == RC_MAP { return "container" }
+  if memNarrowAtomKind(memIx, fnIx) >= 0 { return "atom" }
+  return if memReadUnboxAtomKind(memIx, fnIx) >= 0 { "unbox" } else { "none" }
+}
+
+// The value-atom kind union-box field read `memIx`'s unbox leaves, or -1 where it leaves the box or
+// a container (`unionFieldNarrowUnboxOf`).
+export function unionFieldUnboxKindOf(memIx: i32, fnIx: i32): i32 {
+  return match unionFieldNarrowUnboxOf(memIx, fnIx) {
+    "atom" => memNarrowAtomKind(memIx, fnIx)
+    "unbox" => memReadUnboxAtomKind(memIx, fnIx)
+    "container" | "none" => -1
+  }
+}
+
+// Whether `structUnionBoxTail` leaves member read `memIx`'s union box as it stands: no arm record,
+// no narrowed scalar and no narrowing unbox follows the field read.
+export function unionBoxTailLeavesBox(memIx: i32, fnIx: i32): boolean {
+  return boxedArmOfMember(memIx, fnIx) < 0
+    && !memReadBoxAmbiguous(memIx, fnIx)
+    && memReadBoxNarrowTy(memIx, fnIx) < 0
+    && unionFieldNarrowUnboxOf(memIx, fnIx) == "none"
+}
+
+// How `==`/`!=` node `e` compares a bare scalar-valued map read (D2466): both reads of one kind
+// (`pair`), the read against a plain scalar (`read`) or against a value-union box holding `null`
+// (`box`), or `none`. `smRead` is the read's side, `smKind` its kind. No operand is a `null` literal.
+export type ScalarMapEqArm = "none" | "pair" | "read" | "box"
+
+export type ScalarMapEqPlan = {
+  smArm: ScalarMapEqArm,
+  smKind: i32,
+  smRead: i32,
+  smOther: i32,
+}
+
+export function scalarMapEqPlanOf(e: BinExpr, fnIx: i32): ScalarMapEqPlan {
+  const none: ScalarMapEqPlan = {
+    smArm: "none",
+    smKind: -1,
+    smRead: -1,
+    smOther: -1,
+  }
+  const kl = mapReadScalarBoxKind(e.binLeft, fnIx)
+  const kr = mapReadScalarBoxKind(e.binRight, fnIx)
+  if kl < 0 && kr < 0 { return none }
+  if nodeAt(unwrapParen(e.binLeft)) is NullLit { return none }
+  if nodeAt(unwrapParen(e.binRight)) is NullLit { return none }
+  if kl >= 0 && kr >= 0 {
+    if kl != kr { return none }
+    const l = nodeAt(unwrapParen(e.binLeft))
+    const r = nodeAt(unwrapParen(e.binRight))
+    if !(l is Index) || !(r is Index) { return none }
+    return { smArm: "pair", smKind: kl, smRead: e.binLeft, smOther: e.binRight }
+  }
+  const readIx = if kl >= 0 { e.binLeft } else { e.binRight }
+  const otherIx = if kl >= 0 { e.binRight } else { e.binLeft }
+  const k = if kl >= 0 { kl } else { kr }
+  if !(nodeAt(unwrapParen(readIx)) is Index) { return none }
+  const plan: ScalarMapEqPlan = {
+    smArm: "read",
+    smKind: k,
+    smRead: readIx,
+    smOther: otherIx,
+  }
+  if exprUnion(otherIx, fnIx) && !eqAtomOperandOk(otherIx, fnIx) {
+    if !scalarMapBoxEqOk(otherIx, k, fnIx) { return none }
+    return { smArm: "box", smKind: k, smRead: readIx, smOther: otherIx }
+  }
+  // A numeric literal widens to a wide read's own width (`emitUnionEqOther`); any other
+  // operand must already have the read's atom kind.
+  const atom = scalarAtomNameOfKind(k)
+  const ok = unionEqAtomKindOf(otherIx, -1, scalarAtomNullableTy(atom), fnIx)
+    == k
+  if ok || k >= 3 && nodeAt(unwrapParen(otherIx)) is NumLit { return plan }
+  return none
+}
+
+// Whether value-union box `boxIx` meets a scalar map read of kind `k`: re-readable, no map read
+// of its own (its probe would overwrite this one's entry), and holding `null` and the kind.
+function scalarMapBoxEqOk(boxIx: i32, k: i32, fnIx: i32): boolean {
+  if !unionEqOperandOk(boxIx) { return false }
+  if nodeAt(unwrapParen(boxIx)) is Index { return false }
+  const bxs = msSetOfUnionBox(boxIx, fnIx)
+  if !exprUnion(boxIx, fnIx) || bxs < 0 || !msHasNull(bxs) { return false }
+  return scalarAtomNameOfKind(k) != "" && msSetHasPrimKind(bxs, k)
+}
+
+// Declaration `d` as the one it is minted from, so an instance body's copy and its reads agree.
+export function hoistDeclKey(d: i32): i32 {
+  if d < 0 { return d }
+  const o = declOrigOf(d)
+  if o >= 0 { return o }
+  return d
+}
+
+// The arm `emitIndex` lowers read `nd` by, from its receiver's rep, in the order the reps must be
+// asked: the nullable and string-element lists before the plain scalar list, which does not see
+// through either. A shared cell's null read is asked before this.
+export type IdxArm = "twolists"
+  | "nulscalar"
+  | "ref"
+  | "nulstr"
+  | "str"
+  | "scalar"
+  | "string"
+  | "none"
+
+export function idxArmOf(nd: Index, fnIx: i32): IdxArm {
+  if twoListUseMsg(nd.idxArr, OP_INDEX_GET, fnIx) != "" { return "twolists" }
+  if exprNulScalarListKind(nd.idxArr, fnIx) != null { return "nulscalar" }
+  if exprRefArray(nd.idxArr, fnIx) { return "ref" }
+  if exprNulStrArray(nd.idxArr, fnIx) { return "nulstr" }
+  if exprStringArray(nd.idxArr, fnIx) { return "str" }
+  if scalarListElemKind(nd.idxArr, fnIx) != null { return "scalar" }
+  if exprStrOperand(nd.idxArr, fnIx) { return "string" }
+  return "none"
+}
+
+// The parts of the maximal string `+` chain at `binIx`, left to right, in push order.
+export function strCatPartsOf(binIx: i32, fnIx: i32): i32[] {
+  const parts: i32[] = []
+  strCatParts(binIx, fnIx, parts)
+  // A chain of `""` alone is its last one.
+  const e = nodeAt(binIx)
+  if parts.length == 0 && e is BinExpr { parts.push(e.binRight) }
+  return parts
+}
+
+// Flatten the maximal string `+` chain rooted at `binIx` into its operand expressions,
+// left to right, into `parts`. A node is chain-interior exactly when `exprIsStrConcat`
+// claims it — the same predicate that routes `+` here — so the walk and the dispatch
+// cannot disagree about where the chain ends. A `Paren` sub-chain keeps its own lowering.
+function strCatParts(binIx: i32, fnIx: i32, parts: i32[]): i32 {
+  const e = nodeAt(binIx)
+  if e is BinExpr {
+    strCatSide(e.binLeft, fnIx, parts)
+    strCatSide(e.binRight, fnIx, parts)
+  }
+  return 0
+}
+
+// One side of a chain: its own parts, or itself unless it is `""`, concatenation's identity, so
+// a template's leading empty text leaves an accumulator the chain's first part.
+function strCatSide(ix: i32, fnIx: i32, parts: i32[]): i32 {
+  if exprIsStrConcat(ix, fnIx) { return strCatParts(ix, fnIx, parts) }
+  const n = nodeAt(ix)
+  if !(n is StrLit && n.strText == "\"\"") { parts.push(ix) }
+  return 0
+}
+
+// A row is one declaration, keyed by `hoistDeclKey` so a clone meets its original. `saDecls`
+// counts the `let`s noted against a row; a body holding two clones of one declaration is two.
+let saKeys: i32[] = []
+
+// Whether the accumulator rows are body `fnIx`'s (-1 the start), so a read of them during that
+// body's emit, as `strInPlaceMode`'s, answers for it without a rescan.
+export function strAccRowsAre(fnIx: i32): boolean { return saFnIx == fnIx }
+
+let saRowOf: Map<i32, i32> = Map()
+
+let saDecls: i32[] = []
+
+let saApps: i32[] = []
+
+let saBads: i32[] = []
+
+let saFnIx = 0 - 2
+
+// A mark may only reach a declaration the scan already knows. At MODULE scope the walk covers
+// every function body, where minting a row per identifier would grow the table with every
+// local in the program; the candidate declarations are all noted before the flag goes up.
+let saKnownOnly = false
+
+// The row for declaration key `k`, or -1.
+function saFind(k: i32): i32 { return saRowOf.get(k) ?? -1 }
+
+// Find (or start) the row for declaration key `k`.
+function saRow(k: i32): i32 {
+  const at = saFind(k)
+  if at >= 0 { return at }
+  saKeys.push(k)
+  saDecls.push(0)
+  saApps.push(0)
+  saBads.push(0)
+  saRowOf.set(k, saKeys.length - 1)
+  return saKeys.length - 1
+}
+
+function saMarkBad(k: i32): i32 {
+  if k < 0 { return 0 }
+  const at = saFind(k)
+  if at >= 0 {
+    saBads[at] = 1
+    return 0
+  }
+  if saKnownOnly { return 0 }
+  saBads[saRow(k)] = 1
+  return 0
+}
+
+// A fresh map every time: a kept start scan (`strAccStartKeep`) may share the current one.
+function saResetRows(): i32 {
+  saRowOf = Map()
+  saKeys = []
+  saDecls = []
+  saApps = []
+  saBads = []
+  saSites = []
+  saGlobal = Map()
+  return 0
+}
+
+// A declaration qualifies only at the one spelling whose value is exact-fit by
+// construction: a mutable `let` whose initialiser is a string literal, annotated
+// `string` or not at all. Anything else disqualifies the name, because the binding
+// could then be handed a buffer some other accumulator still owns.
+function saDeclShapeOk(letIx: i32): boolean {
+  const d = nodeAt(letIx)
+  if d is LetDecl {
+    if d.letKw != "let" { return false }
+    if d.letInit < 0 { return false }
+    const init = nodeAt(d.letInit)
+    if !(init is StrLit) { return false }
+    if d.letType >= 0 {
+      const ann = nodeAt(d.letType)
+      if ann is TypeRef {
+        return tyPrimNameOf(nodeTyIxOf(d.letType)) == "string"
+      }
+      return false
+    }
+    return true
+  }
+  return false
+}
+
+// Count the declaration at `letIx` against its own row, minting the row if needed.
+function saNoteDecl(letIx: i32): i32 {
+  const r = saRow(hoistDeclKey(letIx))
+  if r < 0 { return 0 }
+  saDecls[r] = saDecls[r] + 1
+  if !saDeclShapeOk(letIx) { saBads[r] = 1 }
+  return 0
+}
+
+// True if any identifier in the subtree at `ix` resolves to declaration key `k`.
+function exprMentionsDecl(ix: i32, k: i32): boolean {
+  if ix < 0 { return false }
+  const n = nodeAt(ix)
+  if n is Ident { return hoistDeclKey(identDeclOf(ix)) == k }
+  // An `else if` chain is walked along its spine, so its depth costs no stack (D1990).
+  let cur = ix
+  while cur >= 0 {
+    const kids = nodeSpineChildren(cur)
+    let i = 0
+    while i < kids.length {
+      if exprMentionsDecl(kids[i], k) { return true }
+      i = i + 1
+    }
+    cur = elseIfLink(cur)
+  }
+  return false
+}
+
+// True if `rhsIx` is `s + <parts>` for `s` the declaration keyed `k` — a maximal string
+// chain whose FIRST part reads the accumulator and none of whose remaining parts mentions
+// it. The second half is what keeps the lowering's evaluation order unobservable: the
+// parts run before `s` is read, which is only sound while they cannot see or change it.
+function saSelfAppendOk(rhsIx: i32, k: i32, fnIx: i32): boolean {
+  if k < 0 { return false }
+  if !exprIsStrConcat(rhsIx, fnIx) { return false }
+  const parts: i32[] = []
+  strCatParts(rhsIx, fnIx, parts)
+  if parts.length < 2 { return false }
+  if !(nodeAt(parts[0]) is Ident) { return false }
+  if hoistDeclKey(identDeclOf(parts[0])) != k { return false }
+  let i = 1
+  while i < parts.length {
+    if exprMentionsDecl(parts[i], k) { return false }
+    i = i + 1
+  }
+  return true
+}
+
+// The walk. `depth` counts enclosing LOOPS (an accumulator has to earn its buffer in
+// one); `inLambda` is set inside a nested `FuncDecl`, where every mentioned name is
+// disqualified — a captured local does not live in the slot this lowering writes.
+function strAccWalk(ix: i32, fnIx: i32, depth: i32, inLambda: boolean): i32 {
+  if ix < 0 { return 0 }
+  const n = nodeAt(ix)
+  if n is Ident {
+    if inLambda { saMarkBad(hoistDeclKey(identDeclOf(ix))) }
+    return 0
+  }
+  if n is FuncDecl {
+    strAccWalk(n.fnBody, fnIx, 0, true)
+    return 0
+  }
+  if n is LetDecl {
+    if inLambda || (saKnownOnly && !saDeclShapeOk(ix)) {
+      saMarkBad(hoistDeclKey(ix))
+    } else {
+      saNoteDecl(ix)
+    }
+    strAccWalk(n.letInit, fnIx, depth, inLambda)
+    return 0
+  }
+  if n is BinExpr {
+    if n.binOp == "=" {
+      const tIx = unwrapParen(n.binLeft)
+      if tIx >= 0 && nodeAt(tIx) is Ident {
+        const k = hoistDeclKey(identDeclOf(tIx))
+        if inLambda {
+          saMarkBad(k)
+        } else if saSelfAppendOk(n.binRight, k, fnIx) {
+          if depth > 0 && !(saKnownOnly && saFind(k) < 0) {
+            const r = saRow(k)
+            if r < 0 { return 0 }
+            saApps[r] = saApps[r] + 1
+          }
+        } else {
+          const rhs = nodeAt(n.binRight)
+          if !(rhs is StrLit) { saMarkBad(k) }
+        }
+      }
+    }
+  }
+  if n is WhileStmt {
+    strAccWalk(n.whileCond, fnIx, depth, inLambda)
+    strAccWalk(n.whileBody, fnIx, depth + 1, inLambda)
+    return 0
+  }
+  if n is ForRange {
+    strAccWalk(n.frFrom, fnIx, depth, inLambda)
+    strAccWalk(n.frTo, fnIx, depth, inLambda)
+    strAccWalk(n.frStep, fnIx, depth, inLambda)
+    strAccWalk(n.frBody, fnIx, depth + 1, inLambda)
+    return 0
+  }
+  if n is ForIn {
+    strAccWalk(n.fiIter, fnIx, depth, inLambda)
+    strAccWalk(n.fiBody, fnIx, depth + 1, inLambda)
+    return 0
+  }
+  // An `else if` chain is walked along its spine, so its depth costs no stack (D1990).
+  let cur = ix
+  while cur >= 0 {
+    const kids = nodeSpineChildren(cur)
+    let i = 0
+    while i < kids.length {
+      strAccWalk(kids[i], fnIx, depth, inLambda)
+      i = i + 1
+    }
+    cur = elseIfLink(cur)
+  }
+  return 0
+}
+
+// Prove this function's accumulators. Skipped outright where the function performs no
+// string op at all, which is most of them.
+function strAccScan(blockIx: i32, fnIx: i32): i32 {
+  saResetRows()
+  saFnIx = fnIx
+  saKnownOnly = false
+  strAccWalk(blockIx, fnIx, 0, false)
+  ssWalk(blockIx, fnIx, 0)
+  return 0
+}
+
+// ── the site-cached string append ─────────────────────────────────────────────
+// `p = p + parts` or `p = parts + p` in a loop, for a place the proof above does not cover. A
+// site's `SB` is the buffer it allocated last and `SE` that buffer's frontier; nothing else writes
+// `SB`, so a view ending at `SE` extends in place and any other copies.
+let saSites: i32[] = []
+
+// The sites among `saSites` outside any loop, whose buffer and frontier are module globals: a
+// function called from a caller's loop starts each call with a fresh frame (D2669).
+let saGlobal: {[i32]: boolean} = Map()
+
+// Whether site `binIx`'s buffer and frontier are module globals: a site outside a loop.
+export function strSiteIsGlobal(binIx: i32): boolean {
+  return saGlobal.has(binIx)
+}
+
+// True if `a` and `b` spell the same place: one node, or equal non-empty `strPlaceKey`s.
+function strSamePlace(a: i32, b: i32): boolean {
+  const x = unwrapParen(a)
+  const y = unwrapParen(b)
+  if x < 0 || y < 0 { return false }
+  if x == y { return true }
+  const k = strPlaceKey(x)
+  return k != "" && k == strPlaceKey(y)
+}
+
+// A canonical spelling of the place at `ix` — a name, or a field or index chain over one
+// keyed by names and literals — or "" when it is not such a place.
+function strPlaceKey(ix: i32): string {
+  const u = unwrapParen(ix)
+  if u < 0 { return "" }
+  const n = nodeAt(u)
+  match n {
+    Ident => {
+      return "i" + n.identName
+    }
+    NumLit => {
+      return "n" + n.numText
+    }
+    StrLit => {
+      return "s" + i32ToStr(n.strText.length) + ":" + n.strText
+    }
+    Member => {
+      const o = strPlaceKey(n.memObj)
+      if o == "" { return "" }
+      return o + "." + n.memProp
+    }
+    Index => {
+      const o = strPlaceKey(n.idxArr)
+      const k = strPlaceKey(n.idxIndex)
+      if o == "" || k == "" { return "" }
+      return o + "[" + k + "]"
+    }
+    CharLit | BoolLit | NullLit | Unary | BinExpr | Call | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {
+      // Not an access chain: two spellings of a call or an operator need not read one place.
+      return ""
+    }
+  }
+}
+
+// The place a chain part reads: the part itself, or the left side of a `??` over it.
+function strPartPlace(ix: i32): i32 {
+  const u = unwrapParen(ix)
+  if u < 0 { return -1 }
+  const n = nodeAt(u)
+  if n is BinExpr {
+    if n.binOp == "??" { return n.binLeft }
+  }
+  return u
+}
+
+// The site shape of the assignment at `binIx`: 1 an append (the chain's first part reads
+// the target), 2 a prepend (its last part does), 0 neither.
+function strSiteMode(binIx: i32, fnIx: i32): i32 {
+  const a = nodeAt(binIx)
+  if a is BinExpr {
+    if a.binOp != "=" { return 0 }
+    if !exprIsStrConcat(a.binRight, fnIx) { return 0 }
+    const parts: i32[] = []
+    strCatParts(a.binRight, fnIx, parts)
+    if parts.length < 2 { return 0 }
+    if strSamePlace(a.binLeft, strPartPlace(parts[0])) { return 1 }
+    if strSamePlace(a.binLeft, strPartPlace(parts[parts.length - 1])) {
+      return 2
+    }
+  }
+  return 0
+}
+
+// Whether the place at `ix` outlives a call of `fnIx`: a name that is no local or parameter of
+// it, or a field or element chain rooted at a parameter or such a name. A site outside a loop
+// whose place dies with the frame (a fresh local) misses on every call, so it keeps no globals.
+function strSiteOutlives(ix: i32, fnIx: i32): boolean {
+  let u = unwrapParen(ix)
+  let chained = false
+  while u >= 0 {
+    const n = nodeAt(u)
+    if n is Member {
+      u = unwrapParen(n.memObj)
+      chained = true
+    } else if n is Index {
+      u = unwrapParen(n.idxArr)
+      chained = true
+    } else {
+      if !(n is Ident) { return false }
+      if chained && paramPosOfRead(fnIx, u) >= 0 { return true }
+      return localIndexOf(fnIx, u) < 0
+    }
+  }
+  return false
+}
+
+// Note every site inside a loop of this body, and every site outside one whose place outlives
+// the call. A nested function is its own body.
+function ssWalk(ix: i32, fnIx: i32, depth: i32): i32 {
+  if ix < 0 { return 0 }
+  const n = nodeAt(ix)
+  if n is FuncDecl { return 0 }
+  if n is BinExpr {
+    if n.binOp == "=" && strSiteMode(ix, fnIx) > 0 {
+      if depth > 0 {
+        saSites.push(ix)
+      } else if strSiteOutlives(n.binLeft, fnIx) {
+        saSites.push(ix)
+        saGlobal[ix] = true
+      }
+    }
+  }
+  if n is WhileStmt {
+    ssWalk(n.whileCond, fnIx, depth)
+    ssWalk(n.whileBody, fnIx, depth + 1)
+    return 0
+  }
+  if n is ForRange {
+    ssWalk(n.frBody, fnIx, depth + 1)
+    return 0
+  }
+  if n is ForIn {
+    ssWalk(n.fiBody, fnIx, depth + 1)
+    return 0
+  }
+  // An `else if` chain is walked along its spine, so its depth costs no stack (D1990).
+  let cur = ix
+  while cur >= 0 {
+    const kids = nodeSpineChildren(cur)
+    let i = 0
+    while i < kids.length {
+      ssWalk(kids[i], fnIx, depth)
+      i = i + 1
+    }
+    cur = elseIfLink(cur)
+  }
+  return 0
+}
+
+// The site mode of the assignment at `binIx` when the scan noted it for this body, else 0.
+// Re-derived with the emit-time scope, like `strAccAppendOk`.
+function strSiteModeAt(binIx: i32, fnIx: i32): i32 {
+  if saFnIx != fnIx { return 0 }
+  let i = 0
+  while i < saSites.length {
+    if saSites[i] == binIx { return strSiteMode(binIx, fnIx) }
+    i = i + 1
+  }
+  return 0
+}
+
+// The site mode assignment `binIx` arms, or 0. Asked ahead of the site's writing (`ask`, the IR
+// builder), it mints no global pair; legacy's writing mints it.
+function strSiteArmsAt(binIx: i32, fnIx: i32, ask: boolean): i32 {
+  const mode = strSiteModeAt(binIx, fnIx)
+  if mode == 0 { return 0 }
+  if !saGlobal.has(binIx) { return mode }
+  const pair = if ask { synthSitePairAvailable(binIx) } else { synthSitePairIdx(binIx) >= 0 }
+  if !pair { return 0 }
+  return mode
+}
+
+// `strSiteArm`'s arm test for assignment `binIx` where the IR writes it, minting its global pair
+// at the point legacy's `emitAssignUnder` does.
+export function strSiteArmMint(binIx: i32, fnIx: i32): i32 {
+  saScanFor(fnIx)
+  strSiteArmsAt(binIx, fnIx, false)
+  return 0
+}
+
+// `strInPlaceMode` asked ahead of the site's writing, minting no global pair.
+export function strInPlaceModeAsked(binIx: i32, fnIx: i32): i32 {
+  return strInPlaceModeOf(binIx, fnIx, true)
+}
+
+// The armed site assignment whose right side is the chain at `rhsIx`, or -1, asked ahead of the
+// site's writing: it mints no global pair.
+export function strSiteOfRhsAsked(rhsIx: i32, fnIx: i32): i32 {
+  return strSiteOfRhsOf(rhsIx, fnIx, true)
+}
+
+// How assignment `binIx` writes its string right side in place: -1 as the loop accumulator, the
+// site mode its chain lowers under (`strSiteCatTail`), or 0 as a plain value.
+// A function legacy does not lower is scanned here, as its body lowering would scan it.
+export function strInPlaceMode(binIx: i32, fnIx: i32): i32 {
+  return strInPlaceModeOf(binIx, fnIx, false)
+}
+
+function strInPlaceModeOf(binIx: i32, fnIx: i32, ask: boolean): i32 {
+  // Both modes need a string chain on the right; any other assignment scans nothing.
+  const a = nodeAt(binIx)
+  if !(a is BinExpr) || !exprIsStrConcat(a.binRight, fnIx) { return 0 }
+  saScanFor(fnIx)
+  if strAccAppendOk(binIx, fnIx) { return -1 }
+  return strSiteArmsAt(binIx, fnIx, ask)
+}
+
+// Scans function `fnIx` unless the rows are already its own.
+function saScanFor(fnIx: i32): i32 {
+  if saFnIx == fnIx { return 0 }
+  // The start body (-1) is the whole top level, as legacy scans it before the start's code.
+  if fnIx < 0 { return strAccScanStart() }
+  const fn = nodeAt(fnIx)
+  if fn is FuncDecl { strAccScan(fn.fnBody, fnIx) }
+  return 0
+}
+
+// The armed site assignment whose right side is the chain at `rhsIx`, or -1; asked ahead of the
+// site's writing (`ask`), it mints no global pair.
+function strSiteOfRhsOf(rhsIx: i32, fnIx: i32, ask: boolean): i32 {
+  saScanFor(fnIx)
+  let i = 0
+  while i < saSites.length {
+    const a = nodeAt(saSites[i])
+    if (
+      a is BinExpr
+      && a.binRight == rhsIx
+      && strSiteArmsAt(saSites[i], fnIx, ask) > 0
+    ) {
+      return saSites[i]
+    }
+    i = i + 1
+  }
+  return -1
+}
+
+// The start scan's answer kept from the scan run before the claims (`strAccStartKeep`), taken
+// back by the start's claim in place of a second scan (`strAccStartTake`).
+let saKeptOn = false
+
+let saKeptKeys: i32[] = []
+
+let saKeptRowOf: Map<i32, i32> = Map()
+
+let saKeptDecls: i32[] = []
+
+let saKeptApps: i32[] = []
+
+let saKeptBads: i32[] = []
+
+let saKeptSites: i32[] = []
+
+let saKeptGlobal: {[i32]: boolean} = Map()
+
+let saKeptKnownOnly = false
+
+export function strAccStartKeep(): i32 {
+  saKeptOn = true
+  saKeptKeys = saKeys
+  saKeptRowOf = saRowOf
+  saKeptDecls = saDecls
+  saKeptApps = saApps
+  saKeptBads = saBads
+  saKeptSites = saSites
+  saKeptGlobal = saGlobal
+  saKeptKnownOnly = saKnownOnly
+  return 0
+}
+
+// Restores the kept start scan; answers false, changing nothing, when none is kept.
+export function strAccStartTake(): boolean {
+  if !saKeptOn { return false }
+  saKeptOn = false
+  saKeys = saKeptKeys
+  saRowOf = saKeptRowOf
+  saDecls = saKeptDecls
+  saApps = saKeptApps
+  saBads = saKeptBads
+  saSites = saKeptSites
+  saGlobal = saKeptGlobal
+  saKnownOnly = saKeptKnownOnly
+  saFnIx = -1
+  return true
+}
+
+// The same proof for the START function, whose accumulator is a module CELL rather than a
+// slot. `collectFns` partitions the top level into exactly these three lists and lifts every
+// nested function into `fnStmts`, so walking all three is the whole program: a mention inside
+// any of them disqualifies the name, which is what makes the cell's one home safe to append into.
+export function strAccScanStart(): i32 {
+  saResetRows()
+  saFnIx = -1
+  saKnownOnly = false
+  let si = 0
+  while si < startStmts.length {
+    ssWalk(startStmts[si], -1, 0)
+    si = si + 1
+  }
+  // Declarations first: a function is HOISTED, so a body assigning to a global can be walked
+  // before the global's own `let`, and a mark that arrived before the row would be lost. Only
+  // a CANDIDATE mints a row.
+  let i = 0
+  while i < globalStmts.length {
+    if saDeclShapeOk(globalStmts[i]) { saNoteDecl(globalStmts[i]) }
+    i = i + 1
+  }
+  if saKeys.length == 0 { return 0 }
+  saKnownOnly = true
+  i = 0
+  while i < globalStmts.length {
+    const g = nodeAt(globalStmts[i])
+    if g is LetDecl { strAccWalk(g.letInit, -1, 0, false) }
+    i = i + 1
+  }
+  i = 0
+  while i < startStmts.length {
+    strAccWalk(startStmts[i], -1, 0, false)
+    i = i + 1
+  }
+  // Every user function is foreign ground. Its CHILDREN are walked rather than the `FuncDecl`
+  // itself, so a parameter default mentioning the name disqualifies it like a body would.
+  i = 0
+  while i < fnStmts.length {
+    const kids = nodeChildren(fnStmts[i])
+    let k = 0
+    while k < kids.length {
+      strAccWalk(kids[k], -1, 0, true)
+      k = k + 1
+    }
+    i = i + 1
+  }
+  saKnownOnly = false
+  return 0
+}
+
+// The declaration keyed `k` has one noted `let`, no disqualifying use, and a self-append
+// inside a loop.
+function saDeclQualifies(k: i32): boolean {
+  const r = saFind(k)
+  if r < 0 { return false }
+  return saBads[r] == 0 && saDecls[r] == 1 && saApps[r] > 0
+}
+
+// Where a proven accumulator lives when it is not a slot: the `globalStmts` position of the
+// module cell declared at `k`, or -1. Only at module scope, where `emitStartFnCode` is the emitter.
+function saAccGlobalIdx(k: i32): i32 {
+  if saFnIx != -1 { return -1 }
+  return globalIndexOfSid(sidOfNode(k))
+}
+
+// Does the assignment at `binIx` append to a proven accumulator? Re-asked per site, with
+// the emit-time scope populated, so the scan's answer is a filter and never the whole
+// test. `saFnIx` pins the set to the body it is computed for.
+function strAccAppendOk(binIx: i32, fnIx: i32): boolean {
+  if saFnIx != fnIx { return false }
+  if saKeys.length == 0 { return false }
+  const a = nodeAt(binIx)
+  if a is BinExpr {
+    const tIx = unwrapParen(a.binLeft)
+    if tIx >= 0 && nodeAt(tIx) is Ident {
+      const k = hoistDeclKey(identDeclOf(tIx))
+      if !saDeclQualifies(k) { return false }
+      if localIndexOf(fnIx, tIx) < 0 {
+        if saAccGlobalIdx(k) < 0 { return false }
+      }
+      return saSelfAppendOk(a.binRight, k, fnIx)
+    }
+  }
+  return false
+}
+
+// The function local an accumulator append `binIx` writes, by slot, else -1.
+export function strAccSlotOf(binIx: i32, fnIx: i32): i32 {
+  const t = strAccIdentOf(binIx)
+  return if t >= 0 { localIndexOf(fnIx, t) } else { -1 }
+}
+
+// The `globalStmts` position of the module cell accumulator-append `binIx` writes, else -1.
+export function strAccGlobalOf(binIx: i32): i32 {
+  const t = strAccIdentOf(binIx)
+  return if t >= 0 { saAccGlobalIdx(hoistDeclKey(identDeclOf(t))) } else { -1 }
+}
+
+// The identifier an accumulator append assigns, else -1.
+function strAccIdentOf(binIx: i32): i32 {
+  const a = nodeAt(binIx)
+  if !(a is BinExpr) { return -1 }
+  const t = unwrapParen(a.binLeft)
+  return if t >= 0 && nodeAt(t) is Ident { t } else { -1 }
+}
+
+// How `+` node `e` at `ix` is a list concat: not one, one legacy refuses (its operands resolve to
+// no one list rep, or an element kind with no concat), one whose operands are at the concat's
+// rep, or one that widens an operand first (`catWidenSideOfBin`). Legacy and the IR ask it.
+export type ListCatRoute = "none" | "refused" | "plain" | "widen"
+
+export function listCatRouteOf(e: BinExpr, ix: i32, fnIx: i32): ListCatRoute {
+  if e.binOp != "+" || exprIsStrConcat(ix, fnIx) { return "none" }
+  if binConcatRepUnresolved(ix, fnIx) { return "refused" }
+  if catListKindOfBin(ix, fnIx) > 0 {
+    return if catWidenSideOfBin(ix, fnIx) == 0 { "plain" } else { "widen" }
+  }
+  return match listOpKindOfBin(ix, fnIx) {
+    "none" => "none"
+    "i32list" => "plain"
+    "strlist" | "reflist" | "glist" | "str" | "closure" => "refused"
+  }
+}
+
+// True for the `eqCmpKindOfTy` tokens that name a nullable ref niche — the ones whose
+// compare needs `emitNulNicheEq`'s guard. The box- and sentinel-repped nullables answer ""
+// from that function and are deliberately not here: they already compare tag-first correctly.
+function eqKindIsNulNiche(k: string): boolean {
+  return k == "nulstr"
+    || k == "nullist"
+    || k == "nulstrlist"
+    || k == "nulreflist"
+    || k == "nulglist"
+    || k == "nulstruct"
+    || k == "nulclosure"
+}
+
+// The nullable-niche token for this `==`/`!=`, or "" when neither operand is one. Reads
+// the checker's banked type, which makes a narrowed operand fall out for free (inside
+// `if a != null { a == b }` the banked type is already non-null); a bare `null` operand is
+// excluded (owned by `emitNulIsNullTest`). Inside a monomorphized instance the banked type is a shared type variable instead, so `exprNulNicheKind`'s `fnIx`-scoped resolution answers there (D42).
+export function binEqNulNiche(binIx: i32, fnIx: i32): string {
+  const e = nodeAt(binIx)
+  if e is BinExpr {
+    if e.binOp == "==" || e.binOp == "!=" {
+      if nodeAt(unwrapParen(e.binLeft)) is NullLit { return "" }
+      if nodeAt(unwrapParen(e.binRight)) is NullLit { return "" }
+      const lk = eqCmpKindOfOperand(e.binLeft, fnIx)
+      if eqKindIsNulNiche(lk) { return lk }
+      const rk = eqCmpKindOfOperand(e.binRight, fnIx)
+      if eqKindIsNulNiche(rk) { return rk }
+      // A nullable literal-union atom reads as a nullable string (`emitEqOperandRaw`), its null
+      // niche the null ref, so it compares as `string | null` does (D16822).
+      if (
+        (lk == "str" || rk == "str")
+        && (binOperandNulAtom(e.binLeft, fnIx)
+          || binOperandNulAtom(e.binRight, fnIx))
+      ) {
+        return "nulstr"
+      }
+    }
+  }
+  return ""
+}
+
+// Whether `==` operand `ix` is a literal-union atom whose type admits `null`.
+function binOperandNulAtom(ix: i32, fnIx: i32): boolean {
+  const t = nodeTyAt(ix, fnIx)
+  if t < 0 || t >= T.tys.length || !(tyAt(t) is TyNullable) { return false }
+  return nulAtomWidenTexts(ix, fnIx).length > 0 && exprIsLitAtom(ix, fnIx)
+}
+
+// The emitter's half of the ONE comparability answer: true when a `==`/`!=` operand's rep has
+// NO compare core. The checker rejects these (`unsupported-lowering`, off the same
+// `eqCmpKindOfTy`), so this is the FLOOR — unreachable from accepted source, and the difference
+// between a loud `emitProgram:` failure and the i32 tail emitting `i32.eq` over two refs.
+function binEqHasNoLowering(binIx: i32, fnIx: i32): boolean {
+  const e = nodeAt(binIx)
+  if e is BinExpr {
+    if nodeAt(unwrapParen(e.binLeft)) is NullLit { return false }
+    if nodeAt(unwrapParen(e.binRight)) is NullLit { return false }
+    return eqCmpKindOfOperand(e.binLeft, fnIx) == "none"
+      || eqCmpKindOfOperand(e.binRight, fnIx) == "none"
+  }
+  return false
+}
+
+// The generic list compare's floor: true when the checker accepted the program on the
+// generic core (`eqCmpKindOfTy` answered `glist`/`nulglist`) but the emitter cannot name
+// the rep — an unresolved ref-list slot, operands at different slots, or the rep tables
+// disagreeing with the arena about the element. Same shape and reason as `binConcatRepUnresolved` (D721): without it the fall-through is a silent `i32.eq` over two refs.
+function binEqGRepUnresolved(binIx: i32, fnIx: i32): boolean {
+  const e = nodeAt(binIx)
+  if e is BinExpr {
+    if e.binOp != "==" && e.binOp != "!=" { return false }
+    if nodeAt(unwrapParen(e.binLeft)) is NullLit { return false }
+    if nodeAt(unwrapParen(e.binRight)) is NullLit { return false }
+    // True only on the conjunction: the types say "two lists" and the rep side cannot name
+    // their pair. Reads the banked types, not `nodeEqCmpKind` (D42), because inside a
+    // monomorphized instance the operand nodes share the generic template — the banked
+    // type is `T[]` (still a `TyArray`) where the token question goes blind ("").
+    if (
+      !binBothListTys(nodeTyAt(e.binLeft, fnIx), nodeTyAt(e.binRight, fnIx))
+    ) {
+      const kl = eqCmpKindOfOperand(e.binLeft, fnIx)
+      const kr = eqCmpKindOfOperand(e.binRight, fnIx)
+      if kl != "glist"
+        && kl != "nulglist"
+        && kr != "glist"
+        && kr != "nulglist" {
+        return false
+      }
+    }
+    // A core's claim on the pair is trusted only when the rep-home classifier
+    // (`catListKindOfExpr`) agrees which rep this is: `listOpKindOf` picks among only the
+    // three old cores, so it can silently misclassify an unhandled rep (an `i64[]` falling
+    // through to the i32 core) — a claim it cannot corroborate is not a claim. Reads zero on today's tree (D755) but guards the next rep added to one ladder and not the other.
+    const lop = listOpKindOfBin(binIx, fnIx)
+    if lop != "none" {
+      const ck = catListKindOfExpr(e.binLeft, fnIx)
+      if ck >= 0 {
+        // the i32 list, the string list, and a ref list of i32 lists.
+        if lop == "i32list" && ck != LBK_I32_LIST { return true }
+        if lop == "strlist" && ck != LBK_STR_LIST { return true }
+        if lop == "reflist" && ck != LBK_REF { return true }
+      }
+      return false
+    }
+    if eqgListKindOfBin(binIx, fnIx, lop) >= 0 { return false }
+    // A nullable niche runs the rep's own core under a guard, so a niche the guard claims
+    // is a compare that already has one.
+    if binEqNulNiche(binIx, fnIx) != "" { return false }
+    return true
+  }
+  return false
+}
+
+// The `+` twin of `binEqHasNoLowering` (D721): true when the checker's banked types say
+// this `+` is a list concat and the emitter cannot resolve the pair to one (wrapper,
+// backing) rep — different ref-list slots, or no list rep at all. Reads the banked types
+// too, since `catListKindOfBin` answering -1 alone is not evidence of a list; only the conjunction is a failure, since an unguarded numeric tail would otherwise emit `i32.add` over two refs.
+function binConcatRepUnresolved(binIx: i32, fnIx: i32): boolean {
+  const e = nodeAt(binIx)
+  if e is BinExpr {
+    if e.binOp != "+" { return false }
+    if (
+      !binBothListTys(nodeTyAt(e.binLeft, fnIx), nodeTyAt(e.binRight, fnIx))
+    ) {
+      return false
+    }
+    return catListKindOfBin(binIx, fnIx) < 0
+  }
+  return false
+}
+
+// The struct row expression `x` of a record compare across rows is stored at, its type's
+// non-null part's; -1 where it has none.
+export function structEqApartRowOf(x: i32, fnIx: i32): i32 {
+  return repStructRowOfTy(nonNullTy(exprValueTyAt(x, fnIx)))
+}
+
+// Whether operands `l` and `r` are records stored at two struct rows `emitStructEqApart` compares.
+function eqRecordsApart(l: i32, r: i32, fnIx: i32): boolean {
+  const rl = structEqApartRowOf(l, fnIx)
+  const rr = structEqApartRowOf(r, fnIx)
+  return rl >= 0 && rr >= 0 && rl != rr && structEqApartTakes(rl, rr, 0)
+}
+
+// Whether `emitStructEqApart` compares rows `rowL` and `rowR`: one field set, and every field
+// pair numbers, booleans, strings, `null`s, or nested record rows it compares in turn.
+export function structEqApartTakes(rowL: i32, rowR: i32, _depth: i32): boolean {
+  return structEqApartWalk(rowL, rowR, [])
+}
+
+function structEqApartWalk(rowL: i32, rowR: i32, seen: i32[]): boolean {
+  if (
+    rowL < 0
+    || rowR < 0
+    || rowL >= sFieldCount.length
+    || rowR >= sFieldCount.length
+  ) {
+    return false
+  }
+  if sFieldCount[rowL] != sFieldCount[rowR] { return false }
+  const key = rowL * 65536 + rowR
+  if i32ListHas(seen, key) { return false }
+  seen.push(key)
+  let fi = 0
+  let ok = true
+  while fi < sFieldCount[rowL] {
+    const nm = sFieldNames[sFieldStart[rowL] + fi]
+    let fr = 0
+    while fr < sFieldCount[rowR] && sFieldNames[sFieldStart[rowR] + fr] != nm {
+      fr = fr + 1
+    }
+    if fr >= sFieldCount[rowR] {
+      ok = false
+      break
+    }
+    const kl = eqRowFieldKind(rowL, fi)
+    const kr = eqRowFieldKind(rowR, fr)
+    const num = apartIsNum(kl) && apartIsNum(kr)
+    const same = kl == kr && (kl == "nulnone" || kl == "nulbool" || kl == "str")
+      || apartListKind(rowL, fi, rowR, fr) >= 0
+      || apartElemRowsWalk(rowL, fi, rowR, fr, seen)
+      || apartWidenOf(rowL, fi, rowR, fr) != ""
+      || apartWidenOf(rowR, fr, rowL, fi) != ""
+    const rec = eqKindIsRecord(kl)
+      && eqKindIsRecord(kr)
+      && structEqApartWalk(
+      eqRowTgtStructIdx(rowL, fi),
+      eqRowTgtStructIdx(rowR, fr),
+      seen,
+    )
+    if !num && !same && !rec {
+      ok = false
+      break
+    }
+    fi = fi + 1
+  }
+  seen.pop()
+  return ok
+}
+
+// How field `fa` of row `rowN` compares against the wider field `fw` of row `rowW`, its type
+// widened: "atom" a literal union against a string, "box" a scalar against a value box holding
+// its arm, "nulstr" a string against `string | null`, "nulbool" a boolean against
+// `boolean | null`; "" for any other pair.
+export function apartWidenOf(rowN: i32, fa: i32, rowW: i32, fw: i32): string {
+  if rowN < 0 || rowW < 0 { return "" }
+  const kn = eqRowFieldKind(rowN, fa)
+  const kw = eqRowFieldKind(rowW, fw)
+  const tn = sFieldRowTyAt(rowN, fa)
+  if kn == "i32" && kw == "str" && tyLitMemberTexts(tn).length > 0 {
+    return "atom"
+  }
+  if kn == "str" && kw == "nulstr" { return "nulstr" }
+  if kn == "i32" && kw == "nulbool" && tyPrimNameOf(tn) == "boolean" {
+    return "nulbool"
+  }
+  if kw == "union" && apartBoxTakes(tn, sFieldRowTyAt(rowW, fw)) {
+    return "box"
+  }
+  return ""
+}
+
+// Whether a value of scalar type `tn` compares against value box type `tw`: a number, boolean or
+// string with no literal set, and `tw` holds an arm at its box tag.
+function apartBoxTakes(tn: i32, tw: i32): boolean {
+  if tn < 0 || tw < 0 || tyIsLitUnionOrLit(tn) || !valueBoxOfTy(tw) {
+    return false
+  }
+  const k = boxTagOfTy(tn)
+  if k < 0 || k > 5 { return false }
+  return apartTyHasTag(tw, k, [])
+}
+
+// Whether union type `t`, nullable or nested, has a member at box tag `k`; `path` holds the
+// types this walk is inside, where a revisit is a cycle.
+function apartTyHasTag(t: i32, k: i32, path: i32[]): boolean {
+  if t < 0 || i32ListHas(path, t) { return false }
+  const u = tyAt(t)
+  if u is TyNullable {
+    path.push(t)
+    const r = apartTyHasTag(u.nInner, k, path)
+    path.pop()
+    return r
+  }
+  if u is TyUnion {
+    path.push(t)
+    let r = false
+    for m in u.uMembers {
+      if !r && apartTyHasTag(m, k, path) { r = true }
+    }
+    path.pop()
+    return r
+  }
+  return boxTagOfTy(t) == k
+}
+
+// The list compare kind (`LBK_*`) a list field pair compares at across rows, nullable or not on
+// either side, or -1: both fields hold one list rep, a ref list at one element slot.
+export function apartListKind(rowL: i32, fl: i32, rowR: i32, fr: i32): i32 {
+  if rowL < 0 || rowR < 0 { return -1 }
+  const bl = apartListBase(eqRowFieldKind(rowL, fl))
+  const br = apartListBase(eqRowFieldKind(rowR, fr))
+  if bl == null || bl != br { return -1 }
+  const kind = if bl == "list" { LBK_I32_LIST } else if bl == "reflist" { LBK_REF } else { eqScalarListKind(bl) }
+  if kind < 0 { return -1 }
+  const sl = apartListSlot(rowL, fl, kind)
+  if sl < 0 || sl != apartListSlot(rowR, fr, kind) { return -1 }
+  return kind
+}
+
+// The list rep a field kind holds with its `null` set aside, or null for a field that is no list.
+function apartListBase(k: VKind | null): VKind | null {
+  const nb = nulListBase(k)
+  if nb != null { return nb }
+  if k == "list" || k == "reflist" || eqScalarListKind(k) >= 0 { return k }
+  return null
+}
+
+// The compare slot of list field `fl` of struct row `row` at kind `kind`: a ref list's element
+// slot, a packed list's row, else 0; -1 for a row out of the table.
+export function apartListSlot(row: i32, fl: i32, kind: i32): i32 {
+  if kind == LBK_REF { return sFieldRefSlot(row, fl) }
+  if kind != LBK_U8_LIST { return 0 }
+  if row < 0 || row >= sFieldStart.length { return -1 }
+  return fieldRowPackedRow(sFieldStart[row] + fl)
+}
+
+// Whether a ref-list field pair holds records at two element rows `emitStructEqApart` compares:
+// the pair `apartListKind` refuses because its element slots differ.
+export function apartElemRowsTake(
+  rowL: i32,
+  fl: i32,
+  rowR: i32,
+  fr: i32,
+  _depth: i32,
+): boolean {
+  return apartElemRowsWalk(rowL, fl, rowR, fr, [])
+}
+
+function apartElemRowsWalk(
+  rowL: i32,
+  fl: i32,
+  rowR: i32,
+  fr: i32,
+  seen: i32[],
+): boolean {
+  if rowL < 0 || rowR < 0 { return false }
+  if apartListBase(eqRowFieldKind(rowL, fl)) != "reflist" { return false }
+  if apartListBase(eqRowFieldKind(rowR, fr)) != "reflist" { return false }
+  const el = apartElemRowOf(sFieldRefSlot(rowL, fl))
+  const er = apartElemRowOf(sFieldRefSlot(rowR, fr))
+  return el >= 0 && er >= 0 && el != er && structEqApartWalk(el, er, seen)
+}
+
+// The struct row of ref-list slot `slot`'s record element, or -1 for any other element.
+export function apartElemRowOf(slot: i32): i32 {
+  if slot < 0 || slot >= rlWrapIdx.length || rlElemKindAt(slot) != RLK_STRUCT {
+    return -1
+  }
+  return rlElemStructRow(slot)
+}
+
+// True for the four number kinds `apartNumWidth` widens.
+export function apartIsNum(k: VKind | null): boolean {
+  return k == "i32" || k == "i64" || k == "f32" || k == "f64"
+}
+
+// Whether `m.length` at `memIx` reaches `emitMemberNode`'s map arm: a map receiver that no earlier
+// `length` arm takes (a record's own field, a list-fit grow row, an arm site, a list or string).
+export function mapLengthPlain(m: Member, memIx: i32, fnIx: i32): boolean {
+  if m.memProp != "length" || twoListUseMsg(m.memObj, m.memProp, fnIx) != "" {
+    return false
+  }
+  return memberLengthArmOf(m, memIx, fnIx) == "map"
+}
+
+// Whether arm-site read `idxIx` has a rep each arm delivers into: its union's box, or for an element
+// union that is no box a string (a literal union joined with `string`) or an atom (two literal
+// unions); a map arm's read of a nullable string is that string ref at every arm.
+export function armSiteRepHolds(idxIx: i32, fnIx: i32): boolean {
+  if armSiteUName(idxIx, fnIx) != "" { return true }
+  const k = repSigKindOfTy(nodeTyAt(idxIx, fnIx))
+  const arms = armSiteArmsOf(idxIx, fnIx)
+  const nulStr = k == "nulstr" && armSiteFirstIsMap(arms)
+  return k == "str" || k == "i32" || nulStr
+}
+
+// The box name arm-site read `idxIx`'s value is delivered into, "" for a scalar or string rep.
+export function armSiteUName(idxIx: i32, fnIx: i32): string {
+  const u = nodeTyAt(idxIx, fnIx)
+  // A read at a numeric literal set is at the set's scalar rep, never boxed (D17001).
+  return if numLitUnionBaseName(u) != "" { "" } else { boxTyName(u) }
+}
+
+// Whether identity compare `e` lowers to `ref.eq`: not when an operand is `null` or holds a
+// function, whose `==` lowering is already identity (declaration and environment).
+function emitIdentityIsRefEq(e: BinExpr, fnIx: i32): boolean {
+  if (nodeAt(unwrapParen(e.binLeft)) is NullLit)
+    || (nodeAt(unwrapParen(e.binRight)) is NullLit) {
+    return false
+  }
+  return !identityOperandIsFn(e.binLeft, fnIx)
+    && !identityOperandIsFn(e.binRight, fnIx)
+}
+
+// The arm legacy writes a `==`/`!=` by, in its dispatch order: identity, the numeric union, a dead
+// or static `null` test, the scalar map read, the union, atom and nul-none compares, the floors
+// with no lowering, the two-rep and niche compares, string, list, `null` test, struct and closure
+// compares, and the numeric tail. Every reader of the dispatch asks this one decision.
+export type EqRoute = "identMixed"
+  | "identRef"
+  | "numUnion"
+  | "deadNull"
+  | "nullNull"
+  | "scalarMap"
+  | "unionUnion"
+  | "unionLeft"
+  | "unionRight"
+  | "atomFold"
+  | "atomStatic"
+  | "atomIds"
+  | "nulName"
+  | "nulNone"
+  | "noLowering"
+  | "gRepUnresolved"
+  | "xrep"
+  | "nulNiche"
+  | "str"
+  | "list"
+  | "nulTest"
+  | "variantEq"
+  | "structEq"
+  | "recordRefused"
+  | "closure"
+  | "numeric"
+
+// The arm `==`/`!=` node `e` at `exprIx` takes (`EqRoute`), each by the predicate its writer reads.
+export function eqRouteOf(e: BinExpr, exprIx: i32, fnIx: i32): EqRoute {
+  const l = e.binLeft
+  const r = e.binRight
+  if e.binIdent != 0 && identityBinIsMixed(e, fnIx) { return "identMixed" }
+  if e.binIdent != 0 && emitIdentityIsRefEq(e, fnIx) { return "identRef" }
+  if numUnionMinted && njDispatches(e, fnIx) { return "numUnion" }
+  if deadNullTestOperand(e, fnIx) >= 0 { return "deadNull" }
+  const lNull = nodeAt(unwrapParen(l)) is NullLit
+  const rNull = nodeAt(unwrapParen(r)) is NullLit
+  if lNull && rNull { return "nullNull" }
+  const nn = binNulNameTestOf(e, fnIx)
+  if nn != null && nulTestArmClaims(nn, fnIx) { return "nulName" }
+  if scalarMapEqPlanOf(e, fnIx).smArm != "none" { return "scalarMap" }
+  // A literal-union operand is no union box here: `exprUnion` also claims a `K`-annotated binding.
+  if !lNull && !rNull {
+    // A value `if` joined at a record's row is written as that record (`ifJoinsAtRecord`, D17026),
+    // so it is a record operand, not a union box.
+    const uqL = exprUnion(l, fnIx)
+      && !eqAtomOperandOk(l, fnIx)
+      && !ifJoinsAtRecord(l, fnIx)
+    const uqR = exprUnion(r, fnIx)
+      && !eqAtomOperandOk(r, fnIx)
+      && !ifJoinsAtRecord(r, fnIx)
+    if uqL && uqR { return "unionUnion" }
+    if uqL { return "unionLeft" }
+    if uqR { return "unionRight" }
+  }
+  const aq = atomEqRouteOf(atomEqPlanOf(e, fnIx).aqArm)
+  if aq != null { return aq }
+  if nulNoneEqRoute(l, r, fnIx) { return "nulNone" }
+  if binEqHasNoLowering(exprIx, fnIx) { return "noLowering" }
+  const xrep = xrepEmitPair(e, fnIx)
+  // Two records at two rows the cross-row compare covers compare field by field (D18333).
+  if !xrep && eqRecordsApart(l, r, fnIx) { return "recordRefused" }
+  if !xrep && binEqGRepUnresolved(exprIx, fnIx) { return "gRepUnresolved" }
+  if xrep { return "xrep" }
+  if binEqNulNiche(exprIx, fnIx) != "" { return "nulNiche" }
+  if exprIsStrEq(exprIx, fnIx) { return "str" }
+  if listEqArmOf(e, exprIx, fnIx) != "" { return "list" }
+  if nulTestClaims(e, fnIx) { return "nulTest" }
+  if binEqVariantRow(exprIx, fnIx) >= 0 { return "variantEq" }
+  if binEqStructRow(exprIx, fnIx) >= 0 { return "structEq" }
+  if structIndexOfExpr(l, fnIx) >= 0 || structIndexOfExpr(r, fnIx) >= 0 {
+    return "recordRefused"
+  }
+  if exprVariantIndex(l, fnIx) >= 0 || exprVariantIndex(r, fnIx) >= 0 {
+    return "recordRefused"
+  }
+  if exprIsClosure(l, fnIx) || exprIsClosure(r, fnIx) { return "closure" }
+  return "numeric"
+}
+
+// The route an atom compare plan's arm takes, or null for `none`: the compare is a later arm's.
+function atomEqRouteOf(arm: AtomEqArm): EqRoute | null {
+  return match arm {
+    "fold" => "atomFold"
+    "static" => "atomStatic"
+    "ids" => "atomIds"
+    "none" => null
+  }
+}
+
+// Whether `x == null` / `x != null` node `e` takes its rep's own null test (`emitNulIsNullTest`
+// claims it).
+function nulTestClaims(e: BinExpr, fnIx: i32): boolean {
+  const bt = binNulTestOf(e)
+  if bt == null { return false }
+  return nulTestArmClaims(bt, fnIx)
+}
+
+// Whether the null test of `bt`'s operand has an arm that writes it (`emitNulIsNullTest`).
+function nulTestArmClaims(bt: BinNulTest, fnIx: i32): boolean {
+  return match nulTestArmOf(bt.bnRef, fnIx, bt.bnInvert, false) {
+    "none" => false
+    "instMap" => instMapIsNullReadOf(bt.bnRef, fnIx).length == 2
+    "nnfold" | "nulfold" | "nullty" | "bool" | "atom" | "optChain" | "mapHas" | "boxTag" | "nullRef" | "nulStr" => true
+  }
+}
+
+// Which list compare `emitBinRefOps` runs for `e` (its `listOpKindOfBin` is `lopK`): "any" for
+// a rep's generic core, "nonnull" for the non-null core, "" for none. Any operator but `+`
+// with a list operand takes the non-null core.
+export function listEqArmOf(e: BinExpr, exprIx: i32, fnIx: i32): string {
+  const lopK = listOpKindOfBin(exprIx, fnIx)
+  if (
+    (e.binOp == "==" || e.binOp == "!=")
+    && eqgListKindOfBin(exprIx, fnIx, lopK) >= 0
+  ) {
+    return "any"
+  }
+  return if lopK != "none" && e.binOp != "+" { "nonnull" } else { "" }
+}
+
+// Whether `==`/`!=` node `e` (at `exprIx`) takes the list compare (`eqRouteOf`'s `list`).
+export function listEqRouteOf(e: BinExpr, exprIx: i32, fnIx: i32): boolean {
+  if e.binOp != "==" && e.binOp != "!=" { return false }
+  return eqRouteOf(e, exprIx, fnIx) == "list"
+}
+
+function binBothListTys(lt: i32, rt: i32): boolean {
+  if lt < 0 || rt < 0 { return false }
+  return tyAt(lt) is TyArray && tyAt(rt) is TyArray
+}
+
+export function strAccStateReset(): void {
+  saResetRows()
+  saKnownOnly = false
+  saKeptOn = false
+  saKeptRowOf = Map()
+  saKeptGlobal = Map()
+  saFnIx = 0 - 2
+}
+
+export function armSiteOpndNode(site: i32): i32 {
+  if site < 0 || site >= P.nodes.length { return -1 }
+  const n = nodeAt(site)
+  return match n {
+    Index => n.idxIndex
+    Call => if n.callArgs.length == 1 { n.callArgs[0] } else { -1 }
+    Member | NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => -1
+  }
 }
