@@ -1,12 +1,12 @@
 // Grade one shard of every capability-matrix template (`scripts/capability-probes/matrix/`), split
 // by a stable hash of the template path, `--jobs` at a time, and hold its red cells (graded, not
-// RUNS or OWED) against `scripts/capability-probes/matrix-holdouts/<template>/<position>.<face>`:
-// one file per cell, holding its verdict and, for a clause-1 cell, a `row: D<id>` line naming its
-// filed row. Once that directory exists the shard fails on a red cell it does not hold, a held
-// cell no longer red, a holdout whose template or cell is gone, a template that did not grade, and
-// a clause-1 holdout naming no filed row; before then it reports and passes. Run from the
-// checkout root. `--also a,b` adds those template stems to the shard (a pull request's touched
-// templates), with their holdouts; a stem with no template still has its holdouts checked.
+// RUNS or OWED) against `scripts/capability-probes/matrix-holdouts.jsonl`: one JSONL row per
+// `<template>/<position>.<face>` cell, holding its verdict and, for a clause-1 cell, a `row`
+// field naming its filed `D<id>`. Once that manifest exists the shard fails on a red cell it does
+// not hold, a held cell no longer red, a holdout whose template or cell is gone, a template that
+// did not grade, and a clause-1 holdout naming no filed row; before then it reports and passes.
+// Run from the checkout root. `--also a,b` adds those template stems to the shard (a pull request's
+// touched templates), with their holdouts; a stem with no template still has its holdouts checked.
 // Kind: grader
 //
 //     vl run scripts/capability-matrix-shard.vl -- --shard 3/8 [--also a,b] [--jobs 4]
@@ -18,11 +18,20 @@ import { programArgs } from "std:args"
 import { Utf8Error } from "std:utf8"
 import { parseI32, toString } from "std:fmt"
 import { endsWith, join, split, startsWith, trim } from "std:str"
-import { die, fanOutArgv, isDir, mktempDirArgs, splitLines } from "./lib/common"
+import {
+  JsonMap,
+  die,
+  fanOutArgv,
+  isDir,
+  isFile,
+  mktempDirArgs,
+  splitLines,
+} from "./lib/common"
+import { loadCells, strField } from "./lib/corpus"
 import { spawn } from "./lib/probe-grade"
 
 const TEMPLATES = "scripts/capability-probes/matrix"
-const HOLDOUTS = "scripts/capability-probes/matrix-holdouts"
+const HOLDOUTS = "scripts/capability-probes/matrix-holdouts.jsonl"
 const SUFFIX = ".matrix.vl"
 
 const USAGE = "usage: vl run scripts/capability-matrix-shard.vl -- --shard K/N [--also A,B] [--jobs J]\n         [--compiler S] [--vl V] [--std D] [--work DIR] [--summary FILE] [--emit-holdouts DIR]"
@@ -106,15 +115,12 @@ function isClauseOne(verdict: string): boolean {
     || startsWith(verdict, "COMPILER")
 }
 
-// Whether holdout text `text` names a filed inventory row on a `row: D<id>` line.
-function namesFiledRow(text: string): boolean {
-  for l in splitLines(text) {
-    if startsWith(l, "row: D") {
-      const id = trim(l.slice(5, l.length))
-      if readOr("docs/internals/inventory/\{id}.md") != "" { return true }
-      if readOr("docs/internals/inventory-2/\{id}.md") != "" { return true }
-    }
-  }
+// Whether holdout record `rec` names a filed inventory row (`row: "D<id>"`).
+function namesFiledRow(rec: JsonMap): boolean {
+  const id = trim(strField(rec, "row"))
+  if !startsWith(id, "D") { return false }
+  if readOr("docs/internals/inventory/\{id}.md") != "" { return true }
+  if readOr("docs/internals/inventory-2/\{id}.md") != "" { return true }
   return false
 }
 
@@ -241,7 +247,8 @@ function main(args: string[]): i32 {
   }
   const stems = shardStems(o.shard, o.of, o.also)
   gradeAll(o, stems)
-  const gate = isDir(HOLDOUTS)
+  const gate = isFile(HOLDOUTS)
+  const holdMap = if gate { loadCells(HOLDOUTS) } else { Map() }
   const ungraded: string[] = []
   const fresh: string[] = []
   const nowRun: string[] = []
@@ -266,13 +273,12 @@ function main(args: string[]): i32 {
       const verdict = tab[1]
       seen[cell] = verdict
       cells = cells + 1
-      const hold = HOLDOUTS + "/" + cell
-      const holdText = readOr(hold)
-      const isHeld = holdText != ""
+      const holdRec = holdMap[cell]
+      const isHeld = holdRec != null
       if isRed(verdict) {
         red = red + 1
         if isHeld { held = held + 1 } else { fresh.push(cell + "  " + verdict) }
-        if isHeld && isClauseOne(verdict) && !namesFiledRow(holdText) {
+        if holdRec != null && isClauseOne(verdict) && !namesFiledRow(holdRec) {
           unowned.push(cell + "  " + verdict)
         }
         if o.emit != "" {
@@ -285,14 +291,14 @@ function main(args: string[]): i32 {
     }
   }
   // A holdout in this shard whose template or cell no longer exists.
-  for s in namesIn(HOLDOUTS, "") {
+  for cell in sorted(holdMap.keys()) {
+    const slash = cell.indexOf("/")
+    if slash < 0 { continue }
+    const s = cell.slice(0, slash)
     if !inShard(s, o.shard, o.of, o.also) { continue }
     const graded = isDir(TEMPLATES)
       && readOr(TEMPLATES + "/" + s + SUFFIX) != ""
-    for c in namesIn(HOLDOUTS + "/" + s, "") {
-      const cell = s + "/" + c
-      if !graded || seen[cell] == null { stale.push(cell) }
-    }
+    if !graded || seen[cell] == null { stale.push(cell) }
   }
   const k = toString(o.shard) + "/" + toString(o.of)
   print("== matrix shard \{k}")

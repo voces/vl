@@ -25,6 +25,11 @@ shards=$(printf '%s\n' "$(( (10#$day % 8) + 1 ))" ${MATRIX_RETRY:+${MATRIX_RETRY
 echo "shards=[$shards]"
 stems=$(git diff --name-only "$base" "$head" -- scripts/capability-probes/matrix scripts/capability-probes/matrix-holdouts \
   | sed -nE 's#^scripts/capability-probes/matrix/([^/]+)\.matrix\.vl$#\1#p; s#^scripts/capability-probes/matrix-holdouts/([^/]+)/.*#\1#p')
+holdout_stems=$(git diff -U0 "$base" "$head" -- scripts/capability-probes/matrix-holdouts.jsonl \
+  | sed -nE 's#^[+-]\{"cell": "([^/"]+)/.*#\1#p' || true)
+if [ -n "$holdout_stems" ]; then
+  stems=$(printf '%s\n%s' "$stems" "$holdout_stems")
+fi
 paths=$(git diff --name-only "$base" "$head")
 hunks=$(git diff -U0 "$base" "$head" -- 'compiler/*.vl' | grep -E '^[-+]' | grep -vE '^(\+\+\+|---) ' || true)
 while IFS=$'\t' read -r pre hre glob; do
