@@ -97,66 +97,66 @@ From N1's run 6 of #12790 (482d4417, run 49183578477), re-measured on the tip; p
 
 | row | test | refusal today |
 | --- | --- | --- |
-| [D5972](inventory/D5972.md) | `closures/annotated-local-binding-type-stays-with-its-binding` | internal: parameter `f` of `fw` is pinned at another type than the elaboration's |
-| [D6603](inventory/D6603.md) | `closures/list-of-hole-lambda-through-hole-param-at-two-types`<br>`closures/list-of-hole-lambda-passed-called-twice-through-one-element` | the compiler cannot yet lower this statement (convert closure -> closure) |
-| [D12212](inventory/D12212.md) | `generics/generic-value-slot-written-in-generic-body-at-two-instances` | the compiler cannot yet lower this statement (callee signature) |
-| [D15110](inventory/D15110.md) | distilled `d15110_returned_lam`<br>distilled `d15110_returned_lam_swap`<br>`closures/hole-lambda-in-generic-returned-from-two-instances` | the reassigned function binding `k` is called at more than one argument type — o |
-| [D15111](inventory/D15111.md) | distilled `d15110_returned_lam`<br>distilled `d15110_returned_lam_swap`<br>`closures/hole-lambda-in-generic-returned-from-two-instances` | the reassigned function binding `k` is called at more than one argument type — o |
-| [D15299](inventory/D15299.md) | `closures/hole-fn-in-unannotated-map` | the compiler cannot yet lower this statement (map read default rep) |
-| [D15338](inventory/D15338.md) | `closures/list-record-hole-fn-two-signatures-beside-lone-use-list`<br>distilled `dord013` | the compiler cannot yet lower this statement (method f) |
-| [D15407](inventory/D15407.md) | `functions/hole-fn-params-swapped-nested-generic-check-restart` | monomorphize: a function parameter handed on to `a` in a call to `mid` is called |
-| [D15484](inventory/D15484.md) | `functions/hole-and-closed-function-handed-to-one-slot-through-a-list-runs` | the compiler cannot yet lower this statement (convert closure -> i32) |
-| [D15532](inventory/D15532.md) | `closures/generic-in-record-in-direct-only-map-called-at-two-types` | the compiler cannot yet lower this statement (map store value type) |
-| [D15899](inventory/D15899.md) | `closures/list-record-hole-fn-two-signatures-beside-lone-use-list`<br>distilled `dord013` | the compiler cannot yet lower this statement (closure argument coercion) |
-| [D16236](inventory/D16236.md) | `generics/generic-maker-bound-list-of-generic-fn-records-walked` | the compiler cannot yet lower this statement (method f) |
-| [D16999](inventory/D16999.md) | `closures/annotated-lambda-pushed-into-hole-fn-list-dispatched` | the compiler cannot yet lower this statement (convert closure -> i32) |
-| [D17586](inventory/D17586.md) | `functions/list-of-records-set-field-through-map` | a .map/.filter callb |
-| [D17750](inventory/D17750.md) | `functions/list-of-records-set-field-two-call-sites-one-annotated`<br>`closures/record-list-of-hole-fn-returned-controls` | ref valtype with no interned shape |
-| [D17764](inventory/D17764.md) | `functions/returned-record-fn-value-converted-at-annotated-destination` | a function value is called here at two function types, `(f64) => f64` and `(_) = |
-| [D17776](inventory/D17776.md) | `functions/list-of-records-set-field-two-call-sites-one-annotated`<br>`functions/list-of-records-set-field-through-map` | a .map/.filter callb |
-| [D17777](inventory/D17777.md) | `functions/returned-record-several-fields-fn-value-converted` | a function value is called here at two function types, `(f64) => f64` and `(_) = |
-| [D17786](inventory/D17786.md) | `functions/record-set-fields-converted-at-two-signatures`<br>probe `fresh-record-set-two-field-signatures` | a function value is called here at two function types, `(f64) => f64` and `(_) = |
-| [D17794](inventory/D17794.md) | probe `map-callback-no-instance-at-element`<br>`functions/list-of-records-set-field-through-map` | a .map/.filter callb |
-| [D17801](inventory/D17801.md) | `functions/list-of-records-set-field-through-map`<br>`functions/list-of-records-set-field-two-call-sites-one-annotated`<br>probe `map-callback-no-instance-at-element` | a .map/.filter callb |
-| [D17864](inventory/D17864.md) | `functions/hole-fn-bound-choice-at-union-of-function-types-per-member-box` | cannot take the generic |
-| [D17906](inventory/D17906.md) | `generics/generic-maker-bound-list-of-generic-fn-records-walked` | the compiler cannot yet lower this statement (method f) |
+| [D5972](inventory/archive.md) | `closures/annotated-local-binding-type-stays-with-its-binding` | internal: parameter `f` of `fw` is pinned at another type than the elaboration's |
+| [D6603](inventory/archive.md) | `closures/list-of-hole-lambda-through-hole-param-at-two-types`<br>`closures/list-of-hole-lambda-passed-called-twice-through-one-element` | the compiler cannot yet lower this statement (convert closure -> closure) |
+| [D12212](inventory/archive.md) | `generics/generic-value-slot-written-in-generic-body-at-two-instances` | the compiler cannot yet lower this statement (callee signature) |
+| [D15110](inventory/archive.md) | distilled `d15110_returned_lam`<br>distilled `d15110_returned_lam_swap`<br>`closures/hole-lambda-in-generic-returned-from-two-instances` | the reassigned function binding `k` is called at more than one argument type — o |
+| [D15111](inventory/archive.md) | distilled `d15110_returned_lam`<br>distilled `d15110_returned_lam_swap`<br>`closures/hole-lambda-in-generic-returned-from-two-instances` | the reassigned function binding `k` is called at more than one argument type — o |
+| [D15299](inventory/archive.md) | `closures/hole-fn-in-unannotated-map` | the compiler cannot yet lower this statement (map read default rep) |
+| [D15338](inventory/archive.md) | `closures/list-record-hole-fn-two-signatures-beside-lone-use-list`<br>distilled `dord013` | the compiler cannot yet lower this statement (method f) |
+| [D15407](inventory/archive.md) | `functions/hole-fn-params-swapped-nested-generic-check-restart` | monomorphize: a function parameter handed on to `a` in a call to `mid` is called |
+| [D15484](inventory/archive.md) | `functions/hole-and-closed-function-handed-to-one-slot-through-a-list-runs` | the compiler cannot yet lower this statement (convert closure -> i32) |
+| [D15532](inventory/archive.md) | `closures/generic-in-record-in-direct-only-map-called-at-two-types` | the compiler cannot yet lower this statement (map store value type) |
+| [D15899](inventory/archive.md) | `closures/list-record-hole-fn-two-signatures-beside-lone-use-list`<br>distilled `dord013` | the compiler cannot yet lower this statement (closure argument coercion) |
+| [D16236](inventory/archive.md) | `generics/generic-maker-bound-list-of-generic-fn-records-walked` | the compiler cannot yet lower this statement (method f) |
+| [D16999](inventory/archive.md) | `closures/annotated-lambda-pushed-into-hole-fn-list-dispatched` | the compiler cannot yet lower this statement (convert closure -> i32) |
+| [D17586](inventory/archive.md) | `functions/list-of-records-set-field-through-map` | a .map/.filter callb |
+| [D17750](inventory/archive.md) | `functions/list-of-records-set-field-two-call-sites-one-annotated`<br>`closures/record-list-of-hole-fn-returned-controls` | ref valtype with no interned shape |
+| [D17764](inventory/archive.md) | `functions/returned-record-fn-value-converted-at-annotated-destination` | a function value is called here at two function types, `(f64) => f64` and `(_) = |
+| [D17776](inventory/archive.md) | `functions/list-of-records-set-field-two-call-sites-one-annotated`<br>`functions/list-of-records-set-field-through-map` | a .map/.filter callb |
+| [D17777](inventory/archive.md) | `functions/returned-record-several-fields-fn-value-converted` | a function value is called here at two function types, `(f64) => f64` and `(_) = |
+| [D17786](inventory/archive.md) | `functions/record-set-fields-converted-at-two-signatures`<br>probe `fresh-record-set-two-field-signatures` | a function value is called here at two function types, `(f64) => f64` and `(_) = |
+| [D17794](inventory/archive.md) | probe `map-callback-no-instance-at-element`<br>`functions/list-of-records-set-field-through-map` | a .map/.filter callb |
+| [D17801](inventory/archive.md) | `functions/list-of-records-set-field-through-map`<br>`functions/list-of-records-set-field-two-call-sites-one-annotated`<br>probe `map-callback-no-instance-at-element` | a .map/.filter callb |
+| [D17864](inventory/archive.md) | `functions/hole-fn-bound-choice-at-union-of-function-types-per-member-box` | cannot take the generic |
+| [D17906](inventory/archive.md) | `generics/generic-maker-bound-list-of-generic-fn-records-walked` | the compiler cannot yet lower this statement (method f) |
 
 ## CITED rows (their tests block landing)
 
 | row | test | refusal today |
 | --- | --- | --- |
-| [D3957](inventory/D3957.md) | `closures/written-let-seeded-from-parameter-written-with-generic` | the compiler cannot yet lower this statement (read of other) |
-| [D3958](inventory/D3958.md) | `closures/written-let-seeded-from-parameter-written-with-generic` | the compiler cannot yet lower this statement (read of other) |
-| [D3975](inventory/D3975.md) | `closures/captured-cell-alias-two-parameter-swapped-delivery`<br>`closures/captured-cell-hole-seed-alias-called-then-delivered`<br>`closures/captured-cell-alias-called-then-delivered-at-other-type` | the reassigned function binding `k` holds functions called at more than one argu |
-| [D4307](inventory/D4307.md) | `closures/written-let-if-expression-of-generic-and-lambda` | the compiler cannot yet lower this statement (convert closure -> i32) |
-| [D5400](inventory/D5400.md) | `closures/generic-fn-value-alias-return-and-forward-through-holes` | the compiler cannot yet lower this statement (read of k) |
-| [D6481](inventory/D6481.md) | `closures/lambda-through-hole-param-called-with-generic-at-two-types` | monomorphize: unsupported argument type for `k` in a call to `use` |
-| [D6706](inventory/D6706.md) | `functions/hole-param-given-two-lambdas-calling-generic-at-two-types` | monomorphize: unsupported argument type for `k` in a call to `use` |
-| [D9861](inventory/D9861.md) | `closures/hole-fn-list-unbound-and-returned` | the compiler cannot yet lower this statement (map callback element is an id wher |
-| [D14785](inventory/D14785.md) | `generics/generic-value-return-written-to-void-generic-let-delivered` | a function value is called here at two function types, `(i32) => void` and `(V)  |
-| [D15035](inventory/D15035.md) | `generics/call-through-generic-value-owns-only-its-constraints` | the compiler cannot yet lower this statement (callee signature) |
-| [D15130](inventory/D15130.md) | `closures/written-binding-of-generics-param-copy-stored-in-closed-holder` | the compiler cannot yet lower this statement (call of a non-declaration) |
-| [D15339](inventory/D15339.md) | `closures/two-generics-set-as-records-of-one-map-called-at-their-types` | the compiler cannot yet lower this statement (method f) |
-| [D15658](inventory/D15658.md) | `functions/list-or-record-join-of-generic-and-annotated-member-in-generic-fn` | ref valtype with no i |
-| [D17774](inventory/D17774.md) | `functions/list-of-records-set-field-through-map` | a .map/.filter callb |
-| [D17775](inventory/D17775.md) | `functions/list-of-records-set-field-through-map` | a .map/.filter callb |
-| [D17791](inventory/D17791.md) | `functions/list-of-records-set-field-through-map` | a .map/.filter callb |
-| [D17827](inventory/D17827.md) | `functions/map-identity-consumed-by-hole-callback-param` | ref valtype with no interned shape |
-| [D17999](inventory/D17999.md) | `closures/uncalled-hole-fn-param-written-in-closure`<br>probe `uncalled-hole-fn-param-written-in-closure` | a set's function con |
-| [D18094](inventory/D18094.md) | `closures/written-let-seeded-from-parameter-written-with-generic` | the compiler cannot yet lower this statement (read of other) |
+| [D3957](inventory/archive.md) | `closures/written-let-seeded-from-parameter-written-with-generic` | the compiler cannot yet lower this statement (read of other) |
+| [D3958](inventory/archive.md) | `closures/written-let-seeded-from-parameter-written-with-generic` | the compiler cannot yet lower this statement (read of other) |
+| [D3975](inventory/archive.md) | `closures/captured-cell-alias-two-parameter-swapped-delivery`<br>`closures/captured-cell-hole-seed-alias-called-then-delivered`<br>`closures/captured-cell-alias-called-then-delivered-at-other-type` | the reassigned function binding `k` holds functions called at more than one argu |
+| [D4307](inventory/archive.md) | `closures/written-let-if-expression-of-generic-and-lambda` | the compiler cannot yet lower this statement (convert closure -> i32) |
+| [D5400](inventory/archive.md) | `closures/generic-fn-value-alias-return-and-forward-through-holes` | the compiler cannot yet lower this statement (read of k) |
+| [D6481](inventory/archive.md) | `closures/lambda-through-hole-param-called-with-generic-at-two-types` | monomorphize: unsupported argument type for `k` in a call to `use` |
+| [D6706](inventory/archive.md) | `functions/hole-param-given-two-lambdas-calling-generic-at-two-types` | monomorphize: unsupported argument type for `k` in a call to `use` |
+| [D9861](inventory/archive.md) | `closures/hole-fn-list-unbound-and-returned` | the compiler cannot yet lower this statement (map callback element is an id wher |
+| [D14785](inventory/archive.md) | `generics/generic-value-return-written-to-void-generic-let-delivered` | a function value is called here at two function types, `(i32) => void` and `(V)  |
+| [D15035](inventory/archive.md) | `generics/call-through-generic-value-owns-only-its-constraints` | the compiler cannot yet lower this statement (callee signature) |
+| [D15130](inventory/archive.md) | `closures/written-binding-of-generics-param-copy-stored-in-closed-holder` | the compiler cannot yet lower this statement (call of a non-declaration) |
+| [D15339](inventory/archive.md) | `closures/two-generics-set-as-records-of-one-map-called-at-their-types` | the compiler cannot yet lower this statement (method f) |
+| [D15658](inventory/archive.md) | `functions/list-or-record-join-of-generic-and-annotated-member-in-generic-fn` | ref valtype with no i |
+| [D17774](inventory/archive.md) | `functions/list-of-records-set-field-through-map` | a .map/.filter callb |
+| [D17775](inventory/archive.md) | `functions/list-of-records-set-field-through-map` | a .map/.filter callb |
+| [D17791](inventory/archive.md) | `functions/list-of-records-set-field-through-map` | a .map/.filter callb |
+| [D17827](inventory/archive.md) | `functions/map-identity-consumed-by-hole-callback-param` | ref valtype with no interned shape |
+| [D17999](inventory/archive.md) | `closures/uncalled-hole-fn-param-written-in-closure`<br>probe `uncalled-hole-fn-param-written-in-closure` | a set's function con |
+| [D18094](inventory/archive.md) | `closures/written-let-seeded-from-parameter-written-with-generic` | the compiler cannot yet lower this statement (read of other) |
 
 ## UNPINNED rows (may stay lost; re-graded at landing)
 
 | row | test | refusal today |
 | --- | --- | --- |
-| [D14883](inventory/D14883.md) | - | monomorphize: parameter `a` of `take` is called at two function types that no pa |
-| [D15141](inventory/D15141.md) | - | the compiler cannot yet lower this statement (bundle argument member) |
-| [D16079](inventory/D16079.md) | - | monomorphize: unsupported argument type for `f` in a call to `run` |
-| [D17167](inventory/D17167.md) | - | the compiler cannot yet lower this statement (method f) |
-| [D18051](inventory/D18051.md) | - | indexed-assignme |
-| [D18944](inventory/D18944.md) | - | the compiler cannot yet lower this statement (captured call argument rep) |
-| [D19187](inventory/D19187.md) | - | the compiler cannot yet lower this statement (rep ?) |
-| [D19201](inventory/D19201.md) | - | a generic function taken as a value reaches no call that fixes its type — annota |
+| [D14883](inventory/archive.md) | - | monomorphize: parameter `a` of `take` is called at two function types that no pa |
+| [D15141](inventory/archive.md) | - | the compiler cannot yet lower this statement (bundle argument member) |
+| [D16079](inventory/archive.md) | - | monomorphize: unsupported argument type for `f` in a call to `run` |
+| [D17167](inventory/archive.md) | - | the compiler cannot yet lower this statement (method f) |
+| [D18051](inventory/archive.md) | - | indexed-assignme |
+| [D18944](inventory/archive.md) | - | the compiler cannot yet lower this statement (captured call argument rep) |
+| [D19187](inventory/archive.md) | - | the compiler cannot yet lower this statement (rep ?) |
+| [D19201](inventory/archive.md) | - | a generic function taken as a value reaches no call that fixes its type — annota |
 
 ## The landing re-grade (UNPINNED only, after the coordinator says "landing")
 

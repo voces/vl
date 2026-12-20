@@ -8,10 +8,12 @@ that used to sit around the rows is at the bottom of this file, verbatim, as it 
 
 ## How to file a row
 
-1. `vl run scripts/inventory/ls.vl -- --next` prints the lowest unclaimed id, skipping every
-   range held in [`reserved/`](reserved/README.md) — but CLAIM A BLOCK FIRST with
-   `--reserve D<lo>-D<hi> <holder> [<note>]`, which writes `reserved/D<lo>-D<hi>.md`. Two agents running `--next` one second apart
-   get the same answer, and that is how D976 and D978 were each minted twice in one day.
+1. `vl run scripts/inventory/ls.vl -- --next` prints the lowest unclaimed id, skipping archived
+   closed ids in [`archive.md`](archive.md) and any live range held in `reserved/` —
+   CLAIM A BLOCK FIRST with `--reserve D<lo>-D<hi> <holder> [<note>]`, which creates
+   `reserved/D<lo>-D<hi>.md` on demand and release it with `--release` when done. Two agents running
+   `--next` one second apart get the same answer, and that is how D976 and D978 were each minted
+   twice in one day.
 2. `cp TEMPLATE.md D<id>.md` and fill it in. The heading id must equal the file's stem;
    `vl test tests/vl-scripts/inventory_rows.test.vl` refuses two files claiming one id.
 3. The status line is the FIRST `**bold**` line and must name an outcome from the grader's
@@ -19,10 +21,9 @@ that used to sit around the rows is at the bottom of this file, verbatim, as it 
    title reading `[CLOSED …]` over a live status line is a contradiction it will show.
 4. `Repro:` then a 4-space-indented program that is the row's OWN witness, never a
    paraphrase. `vl run scripts/check-filed-witnesses.vl -- --strict docs/internals/inventory`
-   runs every row's; `vl test tests/vl-scripts/inventory_rows.test.vl` checks the structure.
-5. Closing a row EDITS ITS FILE — status line, and a `#### The close` under the mechanism.
-   Nothing else in the directory changes, which is the point of the split: two PRs closing
-   two rows now touch two files instead of colliding in one file's tail.
+   runs every open row's; `vl test tests/vl-scripts/inventory_rows.test.vl` checks the structure.
+5. Closing a row moves its one-line summary into [`archive.md`](archive.md) and
+   deletes `D<id>.md`, keeping regression coverage in `tests/cases/` or `tests/vl/`.
 
 ## Which rows are open
 
@@ -32,7 +33,7 @@ that used to sit around the rows is at the bottom of this file, verbatim, as it 
 
 ## D-number reservations
 
-Held in [`reserved/`](reserved/README.md), one file per range, created by `ls.vl --reserve`
+Held on demand in `reserved/`, one file per active range, created by `ls.vl --reserve`
 and deleted by `--release` — one home, not two, and no shared list for two lanes to conflict on. A reservation that lives in an agent's memory instead of a file is how two ids got
 minted twice on 2026-09-01. Check the id against MASTER, not your branch.
 

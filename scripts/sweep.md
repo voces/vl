@@ -166,7 +166,7 @@ A `shared-instance` job runs `scripts/shared-instance-diff.vl` on the head seed:
 case, compiled right after each of three predecessors on one instance (two that declare the most
 of its type and field names, one seeded random), must match its compile on a fresh instance in rc,
 every diagnostic and module bytes. The LSP, the playground and the case suite reuse one instance,
-so a checker global no per-compile reset reaches is a defect there ([D18108](../docs/internals/inventory/D18108.md)).
+so a checker global no per-compile reset reaches is a defect there ([D18108](../docs/internals/inventory/archive.md)).
 The gate runs every 80th case (`tests/vl-instruments/shared_instance_diff.test.vl`).
 
 A `row-fit-controls` job runs `scripts/row-fit-controls.vl` on the head: three throwaway compilers,
