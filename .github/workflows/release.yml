@@ -1,140 +1,230 @@
-# Release pipeline for the native `vl` binary (roadmap C5 / H-M1 / H-M2).
-#
-# DRAFT — committed but intentionally NOT wired to publish. It builds the native
-# Rust `vl` host with the compiler seed EMBEDDED (`--features embed-seed`, via
-# scripts/build-binary.sh) for every supported target and uploads each as a
-# workflow artifact. A shipped `vl` is a single self-contained file — no V8/node/
-# binaryen runtime (the brains are the embedded wasm seed). Promoting these to an
-# actual public release is left undone so nothing ships by accident; a Homebrew
-# formula is backlogged in ROADMAP.md until a release process exists.
-#
-# Unlike the retired `deno compile` path (which cross-built all targets from one
-# ubuntu runner), the Rust toolchain builds per-OS: ubuntu for both Linux arches,
-# macOS for both Darwin arches, Windows for win-x64. Both Linux arches link with
-# `cargo zigbuild` against glibc 2.17 (zig is also the aarch64 cross linker), so the
-# binary starts on old LTS distributions, not just the runner's own glibc (#11491).
-#
-# Versionless. When H5 introduces real
-# versioning, switch the trigger to `on: push: tags: ['v*']` and add a
-# release-publish job.
-
-name: release
+# Release publishing: rolling seed-latest + seed-lineage, npm @voces/vl-runtime, and cross-platform vl binaries.
+name: Release
 
 on:
-  # Manual-only for now: no tag/push trigger, so this never fires unattended.
+  push:
+    tags: ["runtime-v*"]
+  schedule:
+    - cron: "17 2 * * *"
   workflow_dispatch:
+    inputs:
+      target:
+        description: Release target to run
+        type: choice
+        options: [seed, binaries, all]
+        default: seed
+      sha:
+        description: Commit to publish seed from (default head)
+        required: false
+        default: ""
+      ci_run:
+        description: Optional green CI run id to reuse proven seed from
+        required: false
+        default: ""
 
 permissions:
-  contents: read
+  contents: write
+  actions: read
+  id-token: write
+
+env:
+  VL_SEED_REPO: ${{ vars.VL_SEED_REPO || 'voces/vl' }}
+  VL_SEED_TAG: ${{ vars.VL_SEED_TAG || 'seed-latest' }}
+  VL_ISA: x86-64-v3
+  VL_NO_CACHE: compile
+  PUBLISH_SHA: ${{ inputs.sha || github.sha }}
 
 jobs:
-  build:
+  publish-seed:
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (inputs.target == 'seed' || inputs.target == 'all'))
+    concurrency:
+      group: publish-seed
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    steps:
+      - id: fresh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          have=$(gh release download seed-latest -R "$REPO" -p seed-fingerprint.txt -O - 2>/dev/null | sed -n 's/^commit: *//p')
+          if [ "$EVENT" = schedule ] && [ "$have" = "$PUBLISH_SHA" ]; then echo "go=false" >> "$GITHUB_OUTPUT"; else echo "go=true" >> "$GITHUB_OUTPUT"; fi
+      - if: steps.fresh.outputs.go == 'true'
+        run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
+      - if: steps.fresh.outputs.go == 'true'
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ env.PUBLISH_SHA }}
+      - id: rustc
+        if: steps.fresh.outputs.go == 'true'
+        run: echo "v=$(rustc -V | tr ' ' '_')" >> "$GITHUB_OUTPUT"
+      - id: vlbin
+        if: steps.fresh.outputs.go == 'true'
+        uses: actions/cache@v5
+        with:
+          path: scripts/vl-host/target/release/vl
+          key: vl-bin-${{ runner.os }}-${{ steps.rustc.outputs.v }}-${{ hashFiles('scripts/vl-host/Cargo.lock', 'scripts/vl-host/Cargo.toml', 'scripts/vl-host/build.rs', 'scripts/vl-host/src/**', 'compiler/check_intrinsics.vl', 'runtime/loader.js') }}
+      - if: steps.fresh.outputs.go == 'true' && steps.vlbin.outputs.cache-hit != 'true'
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            scripts/vl-host/target
+          key: cargo-${{ runner.os }}-${{ steps.rustc.outputs.v }}-${{ hashFiles('scripts/vl-host/Cargo.lock', 'scripts/vl-host/Cargo.toml') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-${{ steps.rustc.outputs.v }}-
+            cargo-${{ runner.os }}-
+      - if: steps.fresh.outputs.go == 'true' && steps.vlbin.outputs.cache-hit != 'true'
+        run: cargo build --release
+        working-directory: scripts/vl-host
+      - id: reuse
+        if: steps.fresh.outputs.go == 'true'
+        env:
+          CI_RUN: ${{ inputs.ci_run }}
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH_DIR: ${{ runner.temp }}/publish
+        run: |
+          if [ -n "$CI_RUN" ] && [ -x scripts/ci-published-seed.sh ]; then
+            ./scripts/ci-published-seed.sh fetch "$CI_RUN" "published-seed-$PUBLISH_SHA"
+          else
+            echo "reused=false" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.fresh.outputs.go == 'true' && steps.reuse.outputs.reused != 'true'
+        uses: actions/cache@v5
+        with:
+          path: |
+            build/vl-compiler.wasm
+            build/vl-compiler.wasm.src
+            build/vl-compiler.wasm.optimized
+            build/vl-compiler.fixpoint.wasm
+            ${{ runner.temp }}/vl-seed-cache
+          key: vl-seed4-${{ runner.os }}-${{ hashFiles('compiler/*.vl') }}
+          restore-keys: |
+            vl-seed4-${{ runner.os }}-
+      - if: steps.fresh.outputs.go == 'true' && steps.reuse.outputs.reused != 'true'
+        run: ./scripts/fetch-seed.sh && ./scripts/refresh-compiler.sh --allow-refetch --prove-fixpoint
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - if: steps.fresh.outputs.go == 'true' && steps.reuse.outputs.reused != 'true'
+        run: scripts/vl-host/target/release/vl run scripts/native-fixpoint.vl --compiler build/vl-compiler.wasm
+      - if: steps.fresh.outputs.go == 'true'
+        uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - if: steps.fresh.outputs.go == 'true'
+        run: npm ci
+      - if: steps.fresh.outputs.go == 'true' && steps.reuse.outputs.reused != 'true'
+        run: scripts/vl-host/target/release/vl run scripts/optimize-seed.vl --compiler build/vl-compiler.wasm -- build/vl-compiler.wasm "$RUNNER_TEMP/publish/vl-compiler.wasm"
+      - if: steps.fresh.outputs.go == 'true'
+        run: scripts/vl-host/target/release/vl run scripts/optimize-seed.vl --compiler build/vl-compiler.wasm -- --native build/vl-compiler.wasm "$RUNNER_TEMP/publish/vl-compiler.native.wasm"
+      - name: Corpus oracle on published seed
+        if: steps.fresh.outputs.go == 'true' && steps.reuse.outputs.reused != 'true'
+        run: |
+          keep="$RUNNER_TEMP/fixpoint-build"; mkdir -p "$keep" && cp -a build/. "$keep/"
+          trap 'rm -rf build && mkdir build && cp -a "$keep/." build/' EXIT
+          cp "$RUNNER_TEMP/publish/vl-compiler.wasm" build/vl-compiler.wasm && rm -f build/vl-compiler.wasm.key
+          VL_WASM_TOOLS= bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm tests/vl-oracle
+      - name: Prove lineage, assemble, and upload seed-latest
+        if: steps.fresh.outputs.go == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          SEED="$RUNNER_TEMP/lineage-parent.wasm" ./scripts/fetch-seed.sh
+          if ! scripts/vl-host/target/release/vl run scripts/seed-lineage.vl --compiler build/vl-compiler.wasm -- --link "$RUNNER_TEMP/lineage-parent.wasm" build/vl-compiler.wasm 2> "$RUNNER_TEMP/lineage-link.err"; then
+            tail -1 "$RUNNER_TEMP/lineage-link.err" > "$RUNNER_TEMP/lineage-break.txt"
+          fi
+          [ "${{ steps.reuse.outputs.reused }}" = true ] || ./scripts/seed-cache-trim.sh
+          fix_hash="$(sha256sum build/vl-compiler.wasm | cut -d' ' -f1)"
+          src_hash="$(sha256sum compiler/*.vl | sha256sum | cut -d' ' -f1)"
+          pub="$RUNNER_TEMP/publish"
+          ( cd "$pub"
+            sha256sum vl-compiler.wasm > vl-compiler.wasm.sha256
+            sha256sum vl-compiler.native.wasm > vl-compiler.native.wasm.sha256
+            printf 'source-sha256:   %s\nfixpoint-sha256: %s\nnative-sha256:   %s\ncommit:          %s\n' "$src_hash" "$fix_hash" "$(cut -d' ' -f1 vl-compiler.native.wasm.sha256)" "$PUBLISH_SHA" > seed-fingerprint.txt
+            cp "$GITHUB_WORKSPACE/scripts/vl-host/target/release/vl" vl-host-linux-x86_64
+            printf 'src-sha256: %s\nbin-sha256: %s\ncommit:     %s\n' "$(cd "$GITHUB_WORKSPACE" && scripts/fetch-host.sh --hash)" "$(sha256sum vl-host-linux-x86_64 | cut -d' ' -f1)" "$PUBLISH_SHA" > vl-host-manifest.txt )
+          gh release view "$VL_SEED_TAG" >/dev/null 2>&1 || gh release create "$VL_SEED_TAG" --prerelease --title "Rolling seed (latest)" --notes ""
+          gh release upload "$VL_SEED_TAG" --clobber "$pub/vl-compiler.wasm" "$pub/vl-compiler.wasm.sha256" "$pub/seed-fingerprint.txt" "$pub/vl-compiler.native.wasm" "$pub/vl-compiler.native.wasm.sha256" "$pub/vl-host-linux-x86_64" "$pub/vl-host-manifest.txt"
+          [ "$VL_SEED_TAG" = seed-v0 ] || gh api -X PATCH "repos/$GH_REPO/git/refs/tags/$VL_SEED_TAG" -f sha="$PUBLISH_SHA" -F force=true || true
+          git config user.name "github-actions[bot]" && git config user.email "41898333+github-actions[bot]@users.noreply.github.com"
+          lin="$RUNNER_TEMP/lineage"
+          if git fetch -q origin seed-lineage; then git worktree add -q -B seed-lineage "$lin" FETCH_HEAD
+          else git worktree add -q --detach "$lin" && git -C "$lin" checkout -q --orphan seed-lineage && git -C "$lin" rm -rfq .; fi
+          rc=0; brk=()
+          [ -s "$RUNNER_TEMP/lineage-break.txt" ] && brk=(--break "link not proven: $(cat "$RUNNER_TEMP/lineage-break.txt")")
+          scripts/vl-host/target/release/vl run scripts/seed-lineage.vl --compiler build/vl-compiler.wasm -- --append "$lin/lineage.txt" "$pub/vl-compiler.wasm" build/vl-compiler.wasm "$RUNNER_TEMP/lineage-parent.wasm" "$PUBLISH_SHA" "${brk[@]}" || rc=$?
+          git -C "$lin" add lineage.txt && git -C "$lin" commit -q -m "seed lineage: $PUBLISH_SHA" && git -C "$lin" push -q origin seed-lineage
+          exit "$rc"
+
+  publish-runtime:
+    if: startsWith(github.ref, 'refs/tags/runtime-v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+      - run: npm install -g npm@latest && npm --version
+      - name: Verify tag matches runtime/package.json
+        run: |
+          want="${GITHUB_REF_NAME#runtime-v}"
+          have="$(node -p 'require("./runtime/package.json").version')"
+          [ "$want" = "$have" ] || { echo "tag $GITHUB_REF_NAME names $want, package.json says $have" >&2; exit 1; }
+      - run: npm ci --ignore-scripts
+      - working-directory: runtime
+        run: npm stage publish
+
+  build-binaries:
+    if: github.event_name == 'workflow_dispatch' && (inputs.target == 'binaries' || inputs.target == 'all')
     name: build ${{ matrix.target }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - target: x86_64-unknown-linux-gnu
-            os: ubuntu-latest
-            host_runnable: true
-          - target: aarch64-unknown-linux-gnu
-            os: ubuntu-latest
-            host_runnable: false # cross-built on x86 — can't run here
-          - target: x86_64-apple-darwin
-            os: macos-latest
-            host_runnable: false # cross-built on the arm64 runner
-          - target: aarch64-apple-darwin
-            os: macos-latest
-            host_runnable: true
-          - target: x86_64-pc-windows-msvc
-            os: windows-latest
-            host_runnable: true
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-latest, host_runnable: true }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-latest, host_runnable: false }
+          - { target: x86_64-apple-darwin, os: macos-latest, host_runnable: false }
+          - { target: aarch64-apple-darwin, os: macos-latest, host_runnable: true }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest, host_runnable: true }
     runs-on: ${{ matrix.os }}
     defaults:
       run:
-        # bash on every runner (incl. Windows via Git-Bash) so the shared scripts
-        # (fetch-seed.sh, build-binary.sh) run identically everywhere.
         shell: bash
     steps:
       - uses: actions/checkout@v5
-
-      # rustup ships on every GitHub runner; just add the target triple. The Linux
-      # targets link through zig against an old glibc (build-binary.sh).
-      - name: Install zig + cargo-zigbuild (linux)
-        if: contains(matrix.target, 'linux-gnu')
-        run: |
-          pip3 install ziglang==0.17.1
-          cargo install cargo-zigbuild --version 0.24.1 --locked
-
-      - name: Add Rust target
-        run: rustup target add ${{ matrix.target }}
-
-      # The binary embeds the native form (`-O3`, inlining on), published beside the seed; V8
-      # consumers take the published plain seed, never `vl seed` (docs/architecture/README.md §6).
-      - name: Fetch the native seed form
-        run: bash scripts/fetch-seed.sh
+      - if: contains(matrix.target, 'linux-gnu')
+        run: pip3 install ziglang==0.17.1 && cargo install cargo-zigbuild --version 0.24.1 --locked
+      - run: rustup target add ${{ matrix.target }}
+      - run: bash scripts/fetch-seed.sh
         env:
           GH_TOKEN: ${{ github.token }}
           VL_SEED_ASSET: vl-compiler.native.wasm
           SEED: build/vl-compiler.native.wasm
-
-      - name: Build ${{ matrix.target }} (embed-seed)
-        run: bash scripts/build-binary.sh --target ${{ matrix.target }}
+      - run: bash scripts/build-binary.sh --target ${{ matrix.target }}
         env:
           VL_EMBED_SEED: ${{ github.workspace }}/build/vl-compiler.native.wasm
-
-      # The glibc floor is the point of the zig link: no symbol version above 2.17.
-      # readelf, not objdump: it reads the aarch64 ELF on this x86 runner too.
-      - name: glibc floor (linux)
+      - name: glibc 2.17 floor (linux)
         if: contains(matrix.target, 'linux-gnu')
         run: |
-          bin="dist/vl-${{ matrix.target }}"
-          top="$(readelf -W --dyn-syms "$bin" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)"
-          echo "highest glibc symbol version: $top"
-          if [ "$(printf '%s\nGLIBC_2.17\n' "$top" | sort -V | tail -1)" != GLIBC_2.17 ]; then
-            echo "glibc floor broken: $bin needs $top (want <= GLIBC_2.17)"
-            exit 1
-          fi
-
-      # Prove the self-contained binary runs — but only for a target whose arch
-      # matches the runner (a cross-built artifact can't execute here). Run from a
-      # dir with no on-disk seed so the EMBEDDED seed is exercised, and from an empty cache so
-      # the first run must load the seed PRECOMPILED into the binary rather than compile it.
-      - name: Smoke (host-runnable target)
+          top="$(readelf -W --dyn-syms "dist/vl-${{ matrix.target }}" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)"
+          [ "$(printf '%s\nGLIBC_2.17\n' "$top" | sort -V | tail -1)" = GLIBC_2.17 ] || { echo "glibc floor broken: $top"; exit 1; }
+      - name: Smoke test
         if: matrix.host_runnable
         run: |
-          suffix=""
-          case "${{ matrix.target }}" in *windows*) suffix=".exe" ;; esac
-          bin="$PWD/dist/vl-${{ matrix.target }}$suffix"
-          export VL_CACHE_DIR="$(mktemp -d)" VL_CACHE_TRACE=1
-          err="$(mktemp)"
-          out="$(cd "$(mktemp -d)" && echo 'print(6 * 7)' | "$bin" run 2>"$err")"
-          cat "$err"
-          if [ "$out" != "42" ]; then
-            echo "smoke failed: expected 42 from the embedded binary, got: $out"
-            exit 1
-          fi
-          if ! grep -q 'seed cache precompiled: loaded' "$err"; then
-            echo "smoke failed: the first run compiled the seed instead of loading the precompiled one"
-            exit 1
-          fi
-          echo "embedded binary runs ($out) on its precompiled seed."
-
-      # Record the sha256 of each artifact in the step summary. `sha256sum`
-      # (Linux/Git-Bash) or `shasum` (macOS), whichever the runner has.
-      - name: Checksum
-        run: |
+          suffix=""; case "${{ matrix.target }}" in *windows*) suffix=".exe" ;; esac
+          bin="$PWD/dist/vl-${{ matrix.target }}$suffix"; export VL_CACHE_DIR="$(mktemp -d)" VL_CACHE_TRACE=1
+          err="$(mktemp)"; out="$(cd "$(mktemp -d)" && echo 'print(6 * 7)' | "$bin" run 2>"$err")"
+          [ "$out" = "42" ] && grep -q 'seed cache precompiled: loaded' "$err"
+      - run: |
           cd dist
-          for f in vl-*; do
-            if command -v sha256sum >/dev/null 2>&1; then
-              sha256sum "$f" | tee -a "$GITHUB_STEP_SUMMARY"
-            else
-              shasum -a 256 "$f" | tee -a "$GITHUB_STEP_SUMMARY"
-            fi
-          done
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v5
+          for f in vl-*; do (command -v sha256sum >/dev/null 2>&1 && sha256sum "$f" || shasum -a 256 "$f") | tee -a "$GITHUB_STEP_SUMMARY"; done
+      - uses: actions/upload-artifact@v5
         with:
           name: vl-${{ matrix.target }}
           path: dist/vl-${{ matrix.target }}*

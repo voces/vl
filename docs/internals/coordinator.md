@@ -3,7 +3,7 @@
 Under the 3-role model in [`AGENTS.md`](../../AGENTS.md), the orchestrator is a **Demoted Integrator — an executor, not a legislator**.
 - Workers follow [`lane-brief.md`](lane-brief.md).
 - Approved cleanup phases, spec refinements, and work orders live in [`cleanup-master-plan.md`](cleanup-master-plan.md) and issue `#11060`.
-- Every ~6 hours (or ~6–8 merges), a cold read-only **Supervisor** (`.claude/agents/supervisor-auditor.md`) audits recent merges and posts an Owner Scorecard.
+- Twice a day (~12 hours) with a minimum of 10 merges, a cold read-only **Supervisor** (`.claude/agents/supervisor-auditor.md`) audits recent merges and posts an Owner Scorecard.
 
 This procedure is platform-neutral and runs identically on Gemini sessions, Claude Cloud (`create_session`), or Codex.
 
@@ -67,9 +67,9 @@ Workers never merge; the Integrator merges.
 4. **Revert discipline**: if a squash merge turns `master` red, revert immediately rather than fixing forward (unless the fix is a verified 1-line typo). Do not force catch-up merges on `READY` PRs unless GitHub reports a merge conflict.
 5. For batch integrations while R4 batches remain active, grade the batch once on CI and merge on green `LAND-OK`.
 
-## Periodic Supervisor check-in (every ~6h or ~6–8 merges)
+## Periodic Supervisor check-in (twice a day / ~12h, min 10 merges)
 
-- Pause new dispatches every ~6–8 merges (or ~6 hours) and launch a **fresh, cold, read-only Supervisor session** using `.claude/agents/supervisor-auditor.md`.
+- Pause new dispatches twice a day (~12 hours) once at least 10 merges have landed since the previous audit, and launch a **fresh, cold, read-only Supervisor session** using `.claude/agents/supervisor-auditor.md`.
 - The Supervisor inspects `git log`, `scripts/check-health-caps.vl -- --json`, recent PR diffs/verdicts, and coarse wall-clock compile/test timings, then outputs the **15-line plain-English Owner Scorecard**.
 - If the Supervisor emits **`STOP-THE-LINE`**, halt all merges immediately, execute the Supervisor's revert/remediation order (or escalate an owner yes/no question), and do not resume normal dispatch until the flagged violation is cleared.
 

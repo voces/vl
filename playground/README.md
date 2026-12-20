@@ -6,7 +6,7 @@ click **Run**, and see the program's `print`/`log` output and the emitted WAT.
 There is no server-side compile and no language-server process.
 
 The deployed copy is built and published to GitHub Pages by
-[`.github/workflows/pages.yml`](../.github/workflows/pages.yml).
+[`.github/workflows/master.yml`](../.github/workflows/master.yml).
 
 ## What the page does
 
