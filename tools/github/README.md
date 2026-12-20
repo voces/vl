@@ -50,9 +50,8 @@ host.
 line is highlighted on its own, and a line with GitHub's intra-line change marks keeps GitHub's
 paint. The extension reads the file at the PR's head commit (a fork's too), so hover, underlines,
 inlay hints and Ctrl+click work on added and unchanged lines. An open PR's head is checked as
-today's VL, since it merges into current master. Verified only on github.com's classic diff view,
-which signed-out visitors get; the newer "Files changed" view that signed-in accounts may see has
-a different page structure and may get no highlighting.
+today's VL, since it merges into current master. Supports both github.com's classic diff view
+(`/files`) and its React diff view (`/changes` and commit pages).
 
 ## Files
 
@@ -60,7 +59,7 @@ a different page structure and may get no highlighting.
 | --- | --- |
 | `src/vl.ts` | Everything VL-specific: the grammar import, the scope-to-colour map, the seed's URL. |
 | `src/tmLite.ts` | The TextMate subset that grammar uses; throws on any rule key outside it. |
-| `src/page.ts` | The page hooks: `pre[lang="vl"] > code` fences and `.react-file-line` file lines. |
+| `src/page.ts` | The page hooks: `pre[lang="vl"] > code` fences, `.react-file-line` file lines, and classic/React diffs. |
 | `src/userscript.ts` | The userscript entry: `page.ts` alone. |
 | `extension/background.ts` | Owns the seed (`playground/src/wasmCheckerBrowser.ts`) and answers with `lsp/src/features.ts`. |
 | `extension/content.ts` | `page.ts` plus underlines, inlay hints, the hover card and Ctrl+click. |

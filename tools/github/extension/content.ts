@@ -8,7 +8,7 @@
 // overlay GitHub lays over a file view.
 
 import type { VLDiagnostic } from "../../../compiler/diagnostics.ts";
-import { blobLine, blobLink, type Blob, type Diff, type Fence, startPage } from "../src/page.ts";
+import { blobLine, blobLink, type Blob, type Diff, type Fence, REACT_DIFF_CELL, startPage } from "../src/page.ts";
 import { highlightVl } from "../src/vl.ts";
 import { ext } from "./browser.ts";
 import type { Analysis, Ctx, Definition, Hint, PullHead, Request, Resolved } from "./protocol.ts";
@@ -272,13 +272,19 @@ const locate = (x: number, y: number): Hit | null => {
       t = code ? snippets.get(code as HTMLElement) : undefined;
       line = Number(lineEl?.dataset.vlLine);
     }
-    if (!t && el instanceof HTMLElement && el.closest("td.blob-code > span.blob-code-inner")) {
-      lineEl = el.closest<HTMLElement>("td.blob-code > span.blob-code-inner");
-      const num = lineEl?.parentElement?.previousElementSibling;
-      const n = /R(\d+)$/.exec(num?.id ?? "")?.[1];
-      for (const [entry, d] of diffs) if (d !== "pending" && entry.contains(el)) t = d;
-      line = n ? Number(n) - 1 : -1;
-      if (line < 0) t = undefined;
+    if (!t && el instanceof HTMLElement) {
+      const classic = el.closest<HTMLElement>("td.blob-code > span.blob-code-inner");
+      const react = classic ? null : el.closest<HTMLElement>(REACT_DIFF_CELL);
+      lineEl = classic ?? react;
+      if (lineEl) {
+        const anchorId = classic
+          ? lineEl.parentElement?.previousElementSibling?.id
+          : lineEl.closest("td.diff-text-cell")?.getAttribute("data-line-anchor");
+        const n = /R(\d+)$/.exec(anchorId ?? "")?.[1];
+        for (const [entry, d] of diffs) if (d !== "pending" && entry.contains(el)) t = d;
+        line = n ? Number(n) - 1 : -1;
+        if (line < 0) t = undefined;
+      }
     }
     if (!t || !lineEl) continue;
     const character = charAt(lineEl, x, y);
