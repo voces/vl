@@ -92,7 +92,7 @@ miss allocates exact-fit because slack on a miss is retained memory, not garbage
 - **Producers** (write the fact): `compiler/emit_state.vl:sTy` and `compiler/emit_state.vl:sBackTy`
   mint the representation; `compiler/ir_build.vl:strChainPartAt` decides which chain parts are
   rendered in place (`RStrOp.soHoles`, by `compiler/tpl_hole.vl:tplIntHoleArg`); `compiler/emit_sections.vl:collectStrPool` builds literals;
-  `compiler/wasmEmit.vl:strAccScan` and `compiler/wasmEmit.vl:strAccScanStart` decide which
+  `compiler/emit_plan_union.vl:strAccScan` and `compiler/emit_plan_union.vl:strAccScanStart` decide which
   bindings accumulate in place; `compiler/ir_str_view.vl:irStrViewSplit` decides which views are
   held in locals, admitting a view any of whose reads `strViewReads` names.
 - **Readers** (consume it): `compiler/emit_str_parts.vl:strCatTail`,
@@ -118,8 +118,8 @@ miss allocates exact-fit because slack on a miss is retained memory, not garbage
 - `compiler/emit_str_parts.vl:strCatTail`: one allocation for an n-part chain.
 - `compiler/emit_str_parts.vl:strPartsPop`: a chain's parts popped, its integer parts rendered.
 - `compiler/tpl_hole.vl:tplIntHoleArg`: whether a part is an integer `toString` rendered in place.
-- `compiler/wasmEmit.vl:strAccScan`: the per-function accumulator proof.
-- `compiler/wasmEmit.vl:strAccScanStart`: the same proof for a module-level accumulator.
+- `compiler/emit_plan_union.vl:strAccScan`: the per-function accumulator proof.
+- `compiler/emit_plan_union.vl:strAccScanStart`: the same proof for a module-level accumulator.
 - `compiler/emit_str_parts.vl:strSiteCatTail`: the run-time-checked append for every other place.
 - `compiler/ir_str_view.vl:irStrViewSplit`: which string locals are held as a header in locals.
 - `compiler/ir_lower.vl:irLViewOf`: the one reader of a split or fused view.
