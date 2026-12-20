@@ -892,8 +892,8 @@ its callee pruned, so a disagreement is a loud internal error, not a silent one.
 
 ## Entry points
 
-- `compiler/inst_ty.vl:tyAt`: a node's type at an instance, with no frame.
-- `compiler/inst_ty.vl:tyAtIn`: a node's type in a mono frame of an instance.
+- `compiler/check_calls.vl:solvedCallAt`: atomic check-time call projection over `callBind`, `elabCallDeclOf`, and `nodeTyOf`.
+- `compiler/inst_ty.vl:tyAt` / `tyAtIn`: a node's type at an instance (bare or in a mono frame).
 - `compiler/emit_elab.vl:elabKeyStrFor`: the elaboration's canonical instance key.
 - `compiler/inst_shadow.vl:setInstShadow`: arms the substitution build's shadow (tooling builds).
 

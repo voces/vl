@@ -1,0 +1,96 @@
+// Preflight: yes
+// Verifies that SolvedCall projects check-time call bindings from the single
+// producer (`callBind` + `elabCallDeclOf` + `nodeTyOf`) across direct, explicit,
+// hole, UFCS, and deferred-settlement calls, and clears cleanly on reset.
+
+import { expect, it } from "std:test"
+import { FuncDecl, P, nodeAt, synReset, tsReset } from "../../compiler/ast"
+import { parseProgram } from "../../compiler/parser"
+import { sidReset } from "../../compiler/symbols"
+import { initChecker } from "../../compiler/check_core_state"
+import { checkStateReset } from "../../compiler/check_state_reset"
+import { checkProgram } from "../../compiler/check_pins"
+import { T, tyToStr } from "../../compiler/check_types"
+import {
+  SolvedCall,
+  solvedCallAt,
+  solvedCallsAll,
+} from "../../compiler/check_calls"
+import { vcLoadToks } from "../../compiler/tok_load"
+
+function checkSnippet(src: string): SolvedCall[] {
+  P.toks = []
+  P.pos = 0
+  P.nodes = []
+  P.diags = []
+  synReset()
+  tsReset()
+  sidReset()
+  checkStateReset()
+  initChecker()
+  vcLoadToks(src)
+  const root = parseProgram()
+  checkProgram(root)
+  return solvedCallsAll()
+}
+
+function declName(d: i32): string {
+  const n = if d >= 0 { nodeAt(d) } else { null }
+  return if n is FuncDecl { n.fnName } else { "" }
+}
+
+it(
+  "solvedCall: projects direct generic, explicit type-arg, hole, and UFCS calls",
+  () => {
+    const src = "function id<T>(x: T): T { return x }\n"
+      + "function wrap(x) { return [x] }\n"
+      + "function selfId<T>(self: T): T { return self }\n"
+      + "const _a = id(42)\n"
+      + "const _b = id<f64>(1)\n"
+      + "const _c = wrap(\"hi\")\n"
+      + "const n = 7\n"
+      + "const _d = n.selfId()\n"
+    const calls = checkSnippet(src)
+    expect(T.diags.length).toEqual(0)
+    expect(calls.length).toEqual(4)
+
+    expect(declName(calls[0].calleeDecl)).toEqual("id")
+    expect(calls[0].paramNames).toEqual(["T"])
+    expect(tyToStr(calls[0].paramTys[0])).toEqual("i32")
+    expect(tyToStr(calls[0].retTy)).toEqual("i32")
+
+    expect(declName(calls[1].calleeDecl)).toEqual("id")
+    expect(calls[1].paramNames).toEqual(["T"])
+    expect(tyToStr(calls[1].paramTys[0])).toEqual("f64")
+    expect(tyToStr(calls[1].retTy)).toEqual("f64")
+
+    expect(declName(calls[2].calleeDecl)).toEqual("wrap")
+    expect(calls[2].paramNames.length).toEqual(1)
+    expect(tyToStr(calls[2].paramTys[0])).toEqual("string")
+    expect(tyToStr(calls[2].retTy)).toEqual("string[]")
+
+    expect(declName(calls[3].calleeDecl)).toEqual("selfId")
+    expect(calls[3].paramNames).toEqual(["T"])
+    expect(tyToStr(calls[3].paramTys[0])).toEqual("i32")
+    expect(tyToStr(calls[3].retTy)).toEqual("i32")
+  },
+)
+
+it(
+  "solvedCall: sees post-call empty-array settlement and clears on reset",
+  () => {
+    const src = "function id<T>(x: T): T { return x }\n"
+      + "const a = id([])\n"
+      + "a.push(1)\n"
+    const calls = checkSnippet(src)
+    expect(T.diags.length).toEqual(0)
+    expect(calls.length).toEqual(1)
+    expect(declName(calls[0].calleeDecl)).toEqual("id")
+    expect(calls[0].paramNames).toEqual(["T"])
+    expect(tyToStr(calls[0].paramTys[0])).toEqual("i32[]")
+
+    initChecker()
+    expect(solvedCallsAll().length).toEqual(0)
+    expect(solvedCallAt(calls[0].callNode) == null).toEqual(true)
+  },
+)
