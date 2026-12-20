@@ -1,3 +1,8 @@
+// The union decisions both emitters read: which rung an `is` test takes, how a narrowed read
+// reaches its member's field or variant, which arm a value boxed into a union takes
+// (`holeBoxPlanOf`), and how two union or atom operands compare.
+// It writes no bytes and imports nothing from `wasmEmit.vl` or `ir_*.vl`.
+
 import {
   ArrayLit,
   AsExpr,
@@ -358,11 +363,6 @@ import {
   scalarListElemKind,
 } from "./emit_value_sites"
 import { declOrigOf, identDeclOf, listTestOpenAt, sidOfNode } from "./symbols"
-
-// The union decisions both emitters read: which rung an `is` test takes, how a narrowed read
-// reaches its member's field or variant, which arm a value boxed into a union takes
-// (`holeBoxPlanOf`), and how two union or atom operands compare.
-// It writes no bytes and imports nothing from `wasmEmit.vl` or `ir_*.vl`.
 
 import { litTyOfExpr } from "./check_match_desugar"
 import {
@@ -5036,7 +5036,7 @@ function scalarMapBoxEqOk(boxIx: i32, k: i32, fnIx: i32): boolean {
 }
 
 // Declaration `d` as the one it is minted from, so an instance body's copy and its reads agree.
-export function hoistDeclKey(d: i32) {
+export function hoistDeclKey(d: i32): i32 {
   if d < 0 { return d }
   const o = declOrigOf(d)
   if o >= 0 { return o }
@@ -5080,7 +5080,7 @@ export function strCatPartsOf(binIx: i32, fnIx: i32): i32[] {
 // left to right, into `parts`. A node is chain-interior exactly when `exprIsStrConcat`
 // claims it — the same predicate that routes `+` here — so the walk and the dispatch
 // cannot disagree about where the chain ends. A `Paren` sub-chain keeps its own lowering.
-function strCatParts(binIx: i32, fnIx: i32, parts: i32[]) {
+function strCatParts(binIx: i32, fnIx: i32, parts: i32[]): i32 {
   const e = nodeAt(binIx)
   if e is BinExpr {
     strCatSide(e.binLeft, fnIx, parts)
@@ -5091,7 +5091,7 @@ function strCatParts(binIx: i32, fnIx: i32, parts: i32[]) {
 
 // One side of a chain: its own parts, or itself unless it is `""`, concatenation's identity, so
 // a template's leading empty text leaves an accumulator the chain's first part.
-function strCatSide(ix: i32, fnIx: i32, parts: i32[]) {
+function strCatSide(ix: i32, fnIx: i32, parts: i32[]): i32 {
   if exprIsStrConcat(ix, fnIx) { return strCatParts(ix, fnIx, parts) }
   const n = nodeAt(ix)
   if !(n is StrLit && n.strText == "\"\"") { parts.push(ix) }
@@ -5122,10 +5122,10 @@ let saFnIx = 0 - 2
 let saKnownOnly = false
 
 // The row for declaration key `k`, or -1.
-function saFind(k: i32) { return saRowOf.get(k) ?? -1 }
+function saFind(k: i32): i32 { return saRowOf.get(k) ?? -1 }
 
 // Find (or start) the row for declaration key `k`.
-function saRow(k: i32) {
+function saRow(k: i32): i32 {
   const at = saFind(k)
   if at >= 0 { return at }
   saKeys.push(k)
@@ -5136,7 +5136,7 @@ function saRow(k: i32) {
   return saKeys.length - 1
 }
 
-function saMarkBad(k: i32) {
+function saMarkBad(k: i32): i32 {
   if k < 0 { return 0 }
   const at = saFind(k)
   if at >= 0 {
@@ -5149,7 +5149,7 @@ function saMarkBad(k: i32) {
 }
 
 // A fresh map every time: a kept start scan (`strAccStartKeep`) may share the current one.
-function saResetRows() {
+function saResetRows(): i32 {
   saRowOf = Map()
   saKeys = []
   saDecls = []
@@ -5164,7 +5164,7 @@ function saResetRows() {
 // construction: a mutable `let` whose initialiser is a string literal, annotated
 // `string` or not at all. Anything else disqualifies the name, because the binding
 // could then be handed a buffer some other accumulator still owns.
-function saDeclShapeOk(letIx: i32) {
+function saDeclShapeOk(letIx: i32): boolean {
   const d = nodeAt(letIx)
   if d is LetDecl {
     if d.letKw != "let" { return false }
@@ -5184,7 +5184,7 @@ function saDeclShapeOk(letIx: i32) {
 }
 
 // Count the declaration at `letIx` against its own row, minting the row if needed.
-function saNoteDecl(letIx: i32) {
+function saNoteDecl(letIx: i32): i32 {
   const r = saRow(hoistDeclKey(letIx))
   if r < 0 { return 0 }
   saDecls[r] = saDecls[r] + 1
@@ -5193,7 +5193,7 @@ function saNoteDecl(letIx: i32) {
 }
 
 // True if any identifier in the subtree at `ix` resolves to declaration key `k`.
-function exprMentionsDecl(ix: i32, k: i32) {
+function exprMentionsDecl(ix: i32, k: i32): boolean {
   if ix < 0 { return false }
   const n = nodeAt(ix)
   if n is Ident { return hoistDeclKey(identDeclOf(ix)) == k }
@@ -5215,7 +5215,7 @@ function exprMentionsDecl(ix: i32, k: i32) {
 // chain whose FIRST part reads the accumulator and none of whose remaining parts mentions
 // it. The second half is what keeps the lowering's evaluation order unobservable: the
 // parts run before `s` is read, which is only sound while they cannot see or change it.
-function saSelfAppendOk(rhsIx: i32, k: i32, fnIx: i32) {
+function saSelfAppendOk(rhsIx: i32, k: i32, fnIx: i32): boolean {
   if k < 0 { return false }
   if !exprIsStrConcat(rhsIx, fnIx) { return false }
   const parts: i32[] = []
@@ -5234,7 +5234,7 @@ function saSelfAppendOk(rhsIx: i32, k: i32, fnIx: i32) {
 // The walk. `depth` counts enclosing LOOPS (an accumulator has to earn its buffer in
 // one); `inLambda` is set inside a nested `FuncDecl`, where every mentioned name is
 // disqualified — a captured local does not live in the slot this lowering writes.
-function strAccWalk(ix: i32, fnIx: i32, depth: i32, inLambda: boolean) {
+function strAccWalk(ix: i32, fnIx: i32, depth: i32, inLambda: boolean): i32 {
   if ix < 0 { return 0 }
   const n = nodeAt(ix)
   if n is Ident {
@@ -5307,7 +5307,7 @@ function strAccWalk(ix: i32, fnIx: i32, depth: i32, inLambda: boolean) {
 
 // Prove this function's accumulators. Skipped outright where the function performs no
 // string op at all, which is most of them.
-function strAccScan(blockIx: i32, fnIx: i32) {
+function strAccScan(blockIx: i32, fnIx: i32): i32 {
   saResetRows()
   saFnIx = fnIx
   saKnownOnly = false
@@ -5429,7 +5429,7 @@ function strSiteOutlives(ix: i32, fnIx: i32): boolean {
 
 // Note every site inside a loop of this body, and every site outside one whose place outlives
 // the call. A nested function is its own body.
-function ssWalk(ix: i32, fnIx: i32, depth: i32) {
+function ssWalk(ix: i32, fnIx: i32, depth: i32): i32 {
   if ix < 0 { return 0 }
   const n = nodeAt(ix)
   if n is FuncDecl { return 0 }
@@ -5495,7 +5495,7 @@ function strSiteArmsAt(binIx: i32, fnIx: i32, ask: boolean): i32 {
 
 // `strSiteArm`'s arm test for assignment `binIx` where the IR writes it, minting its global pair
 // at the point legacy's `emitAssignUnder` does.
-export function strSiteArmMint(binIx: i32, fnIx: i32) {
+export function strSiteArmMint(binIx: i32, fnIx: i32): i32 {
   saScanFor(fnIx)
   strSiteArmsAt(binIx, fnIx, false)
   return 0
@@ -5529,7 +5529,7 @@ function strInPlaceModeOf(binIx: i32, fnIx: i32, ask: boolean): i32 {
 }
 
 // Scans function `fnIx` unless the rows are already its own.
-function saScanFor(fnIx: i32) {
+function saScanFor(fnIx: i32): i32 {
   if saFnIx == fnIx { return 0 }
   // The start body (-1) is the whole top level, as legacy scans it before the start's code.
   if fnIx < 0 { return strAccScanStart() }
@@ -5577,7 +5577,7 @@ let saKeptGlobal: {[i32]: boolean} = Map()
 
 let saKeptKnownOnly = false
 
-export function strAccStartKeep() {
+export function strAccStartKeep(): i32 {
   saKeptOn = true
   saKeptKeys = saKeys
   saKeptRowOf = saRowOf
@@ -5610,7 +5610,7 @@ export function strAccStartTake(): boolean {
 // slot. `collectFns` partitions the top level into exactly these three lists and lifts every
 // nested function into `fnStmts`, so walking all three is the whole program: a mention inside
 // any of them disqualifies the name, which is what makes the cell's one home safe to append into.
-export function strAccScanStart() {
+export function strAccScanStart(): i32 {
   saResetRows()
   saFnIx = -1
   saKnownOnly = false
@@ -5658,7 +5658,7 @@ export function strAccScanStart() {
 
 // The declaration keyed `k` has one noted `let`, no disqualifying use, and a self-append
 // inside a loop.
-function saDeclQualifies(k: i32) {
+function saDeclQualifies(k: i32): boolean {
   const r = saFind(k)
   if r < 0 { return false }
   return saBads[r] == 0 && saDecls[r] == 1 && saApps[r] > 0
@@ -5666,7 +5666,7 @@ function saDeclQualifies(k: i32) {
 
 // Where a proven accumulator lives when it is not a slot: the `globalStmts` position of the
 // module cell declared at `k`, or -1. Only at module scope, where `emitStartFnCode` is the emitter.
-function saAccGlobalIdx(k: i32) {
+function saAccGlobalIdx(k: i32): i32 {
   if saFnIx != -1 { return -1 }
   return globalIndexOfSid(sidOfNode(k))
 }
@@ -5674,7 +5674,7 @@ function saAccGlobalIdx(k: i32) {
 // Does the assignment at `binIx` append to a proven accumulator? Re-asked per site, with
 // the emit-time scope populated, so the scan's answer is a filter and never the whole
 // test. `saFnIx` pins the set to the body it is computed for.
-function strAccAppendOk(binIx: i32, fnIx: i32) {
+function strAccAppendOk(binIx: i32, fnIx: i32): boolean {
   if saFnIx != fnIx { return false }
   if saKeys.length == 0 { return false }
   const a = nodeAt(binIx)
@@ -5733,7 +5733,7 @@ export function listCatRouteOf(e: BinExpr, ix: i32, fnIx: i32): ListCatRoute {
 // True for the `eqCmpKindOfTy` tokens that name a nullable ref niche — the ones whose
 // compare needs `emitNulNicheEq`'s guard. The box- and sentinel-repped nullables answer ""
 // from that function and are deliberately not here: they already compare tag-first correctly.
-function eqKindIsNulNiche(k: string) {
+function eqKindIsNulNiche(k: string): boolean {
   return k == "nulstr"
     || k == "nullist"
     || k == "nulstrlist"
@@ -5747,7 +5747,7 @@ function eqKindIsNulNiche(k: string) {
 // the checker's banked type, which makes a narrowed operand fall out for free (inside
 // `if a != null { a == b }` the banked type is already non-null); a bare `null` operand is
 // excluded (owned by `emitNulIsNullTest`). Inside a monomorphized instance the banked type is a shared type variable instead, so `exprNulNicheKind`'s `fnIx`-scoped resolution answers there (D42).
-export function binEqNulNiche(binIx: i32, fnIx: i32) {
+export function binEqNulNiche(binIx: i32, fnIx: i32): string {
   const e = nodeAt(binIx)
   if e is BinExpr {
     if e.binOp == "==" || e.binOp == "!=" {
@@ -5782,7 +5782,7 @@ function binOperandNulAtom(ix: i32, fnIx: i32): boolean {
 // NO compare core. The checker rejects these (`unsupported-lowering`, off the same
 // `eqCmpKindOfTy`), so this is the FLOOR — unreachable from accepted source, and the difference
 // between a loud `emitProgram:` failure and the i32 tail emitting `i32.eq` over two refs.
-function binEqHasNoLowering(binIx: i32, fnIx: i32) {
+function binEqHasNoLowering(binIx: i32, fnIx: i32): boolean {
   const e = nodeAt(binIx)
   if e is BinExpr {
     if nodeAt(unwrapParen(e.binLeft)) is NullLit { return false }
@@ -5797,7 +5797,7 @@ function binEqHasNoLowering(binIx: i32, fnIx: i32) {
 // generic core (`eqCmpKindOfTy` answered `glist`/`nulglist`) but the emitter cannot name
 // the rep — an unresolved ref-list slot, operands at different slots, or the rep tables
 // disagreeing with the arena about the element. Same shape and reason as `binConcatRepUnresolved` (D721): without it the fall-through is a silent `i32.eq` over two refs.
-function binEqGRepUnresolved(binIx: i32, fnIx: i32) {
+function binEqGRepUnresolved(binIx: i32, fnIx: i32): boolean {
   const e = nodeAt(binIx)
   if e is BinExpr {
     if e.binOp != "==" && e.binOp != "!=" { return false }
@@ -5847,7 +5847,7 @@ function binEqGRepUnresolved(binIx: i32, fnIx: i32) {
 // this `+` is a list concat and the emitter cannot resolve the pair to one (wrapper,
 // backing) rep — different ref-list slots, or no list rep at all. Reads the banked types
 // too, since `catListKindOfBin` answering -1 alone is not evidence of a list; only the conjunction is a failure, since an unguarded numeric tail would otherwise emit `i32.add` over two refs.
-function binConcatRepUnresolved(binIx: i32, fnIx: i32) {
+function binConcatRepUnresolved(binIx: i32, fnIx: i32): boolean {
   const e = nodeAt(binIx)
   if e is BinExpr {
     if e.binOp != "+" { return false }
@@ -5891,7 +5891,7 @@ function structEqApartWalk(rowL: i32, rowR: i32, seen: i32[]): boolean {
   }
   if sFieldCount[rowL] != sFieldCount[rowR] { return false }
   const key = rowL * 65536 + rowR
-  if seen.includes(key) { return false }
+  if i32ListHas(seen, key) { return false }
   seen.push(key)
   let fi = 0
   let ok = true
@@ -6165,9 +6165,7 @@ export function eqRouteOf(e: BinExpr, exprIx: i32, fnIx: i32): EqRoute {
   if xrep { return "xrep" }
   if binEqNulNiche(exprIx, fnIx) != "" { return "nulNiche" }
   if exprIsStrEq(exprIx, fnIx) { return "str" }
-  if listEqArmOf(e, exprIx, fnIx, listOpKindOfBin(exprIx, fnIx)) != "" {
-    return "list"
-  }
+  if listEqArmOf(e, exprIx, fnIx) != "" { return "list" }
   if nulTestClaims(e, fnIx) { return "nulTest" }
   if binEqVariantRow(exprIx, fnIx) >= 0 { return "variantEq" }
   if binEqStructRow(exprIx, fnIx) >= 0 { return "structEq" }
@@ -6211,7 +6209,8 @@ function nulTestArmClaims(bt: BinNulTest, fnIx: i32): boolean {
 // Which list compare `emitBinRefOps` runs for `e` (its `listOpKindOfBin` is `lopK`): "any" for
 // a rep's generic core, "nonnull" for the non-null core, "" for none. Any operator but `+`
 // with a list operand takes the non-null core.
-export function listEqArmOf(e: BinExpr, exprIx: i32, fnIx: i32, lopK): string {
+export function listEqArmOf(e: BinExpr, exprIx: i32, fnIx: i32): string {
+  const lopK = listOpKindOfBin(exprIx, fnIx)
   if (
     (e.binOp == "==" || e.binOp == "!=")
     && eqgListKindOfBin(exprIx, fnIx, lopK) >= 0
@@ -6232,7 +6231,7 @@ function binBothListTys(lt: i32, rt: i32): boolean {
   return tyAt(lt) is TyArray && tyAt(rt) is TyArray
 }
 
-export function strAccStateReset() {
+export function strAccStateReset(): void {
   saResetRows()
   saKnownOnly = false
   saKeptOn = false
