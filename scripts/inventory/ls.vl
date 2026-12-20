@@ -65,6 +65,7 @@ import {
 
 const TARGETS = ["docs/internals/inventory"]
 const RESERVED_DIR = "docs/internals/inventory/reserved"
+const MIN_NEXT_ID: i64 = 20100
 const USAGE = "usage: vl run scripts/inventory/ls.vl -- [<doc-or-dir>...] [--status S] [--family F] [--mechanism M] [--by-mechanism] [--tail N]\n       vl run scripts/inventory/ls.vl -- --next\n       vl run scripts/inventory/ls.vl -- --reserve D<lo>-D<hi> <holder> [<note>]\n       vl run scripts/inventory/ls.vl -- --release D<lo>-D<hi>\n`--status` takes open, closed, silent, loud, or any canonical outcome by name.\n`--family` takes a family a row's `Family:` line names, or `none`.\n`--mechanism` takes a mechanism id a row's `Mechanism:` line names (docs/architecture/), or `none`, `n/a`, or `-` for rows with no line.\n`--by-mechanism` prints, instead of the rows, how many picked rows name each mechanism."
 
 // The mechanism families a row's `Family:` line may name (soundness-architecture-review-2026-11-30.md
@@ -246,41 +247,10 @@ function rowsOfDoc(doc: string, out: Listed[]) {
   }
 }
 
-// Archived closed rows in `path`, each a `### <id> — <outcome> | <title>` line.
-function rowsOfArchive(path: string, out: Listed[]) {
-  for ln in split(readText(path), "\n") {
-    const m = matchSec(ln)
-    if m.id == "" { continue }
-    let outcome = "runs"
-    let title = m.title
-    const sep = findFrom(m.title, " | ", 0)
-    if sep >= 0 {
-      outcome = stripWs(m.title.slice(0, sep))
-      title = stripWs(m.title.slice(sep + 3, m.title.length))
-    }
-    out.push(
-      {
-        id: m.id,
-        outcome: outcome,
-        settled: true,
-        family: "",
-        mechanism: "-",
-        title: title,
-        key: idKey(m.id, toString(out.length)),
-      },
-    )
-  }
-}
-
 // Every row of every target, in id order across all of them, stably.
 function allRows(targets: string[]): Listed[] {
   const raw: Listed[] = []
   for t in targets {
-    if isDir(t) {
-      const arch = t + "/archive.md"
-      const hasArch = pathExists(arch)
-      if hasArch is boolean && hasArch { rowsOfArchive(arch, raw) }
-    }
     for doc in resolve(t) { rowsOfDoc(doc, raw) }
   }
   const keys: IdKey[] = []
@@ -558,10 +528,6 @@ function baseRowIds(): i64[] {
       out.push(c[0])
     }
   }
-  for ln in gitLines(["show", base + ":" + TARGETS[0] + "/archive.md"]) {
-    const m = matchSec(ln)
-    if m.id != "" { out.push(idKey(m.id, "").num) }
-  }
   return out
 }
 
@@ -657,6 +623,12 @@ function cmdReserve(
   }
   const res = reservations()
   if !release {
+    if lo < MIN_NEXT_ID {
+      print(
+        "ls.vl: \{rangeText(want)} is below the archived floor D\{toString(MIN_NEXT_ID)}",
+      )
+      return 1
+    }
     const rows = allRows(TARGETS)
     const f = filedIn(rows, lo, hi)
     if f >= 0 {
@@ -771,13 +743,13 @@ function fetchOrigin(): boolean {
 // ── main ────────────────────────────────────────────────────────────────────────
 
 function nextId(rows: Listed[]): i32 {
-  let n: i64 = 1
+  let n: i64 = MIN_NEXT_ID
   if rows.length > 0 {
     let top: i64 = rows[0].key.num
     for r in rows {
       if r.key.num > top { top = r.key.num }
     }
-    n = top + 1
+    if top + 1 > n { n = top + 1 }
   }
   for b in baseRowIds() {
     if b >= n { n = b + 1 }

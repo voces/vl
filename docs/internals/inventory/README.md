@@ -8,9 +8,9 @@ that used to sit around the rows is at the bottom of this file, verbatim, as it 
 
 ## How to file a row
 
-1. `vl run scripts/inventory/ls.vl -- --next` prints the lowest unclaimed id, skipping archived
-   closed ids in [`archive.md`](archive.md) and any live range held in `reserved/` —
-   CLAIM A BLOCK FIRST with `--reserve D<lo>-D<hi> <holder> [<note>]`, which creates
+1. `vl run scripts/inventory/ls.vl -- --next` prints the lowest unclaimed id (starting at the
+   `D20100` floor so closed historical ids are never reused) and skips any live range held in
+   `reserved/` — CLAIM A BLOCK FIRST with `--reserve D<lo>-D<hi> <holder> [<note>]`, which creates
    `reserved/D<lo>-D<hi>.md` on demand and release it with `--release` when done. Two agents running
    `--next` one second apart get the same answer, and that is how D976 and D978 were each minted
    twice in one day.
@@ -22,8 +22,7 @@ that used to sit around the rows is at the bottom of this file, verbatim, as it 
 4. `Repro:` then a 4-space-indented program that is the row's OWN witness, never a
    paraphrase. `vl run scripts/check-filed-witnesses.vl -- --strict docs/internals/inventory`
    runs every open row's; `vl test tests/vl-scripts/inventory_rows.test.vl` checks the structure.
-5. Closing a row moves its one-line summary into [`archive.md`](archive.md) and
-   deletes `D<id>.md`, keeping regression coverage in `tests/cases/` or `tests/vl/`.
+5. Closing a row deletes `D<id>.md`, keeping regression coverage in `tests/cases/` or `tests/vl/`.
 
 ## Which rows are open
 

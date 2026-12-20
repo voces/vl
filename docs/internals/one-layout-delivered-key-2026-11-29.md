@@ -184,6 +184,6 @@ the build rule, never before it.
    - rep-fuzz, phase state and self-compile fuel.
 
 **Not addressed here:**
-- [D17903](inventory/archive.md), a closure field stored into a set binding, refuses on master and
+- D17903, a closure field stored into a set binding, refuses on master and
   under step 2 alike.
-- [D17773](inventory/archive.md) needs an earlier slot fact (census).
+- D17773 needs an earlier slot fact (census).

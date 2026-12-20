@@ -77,7 +77,7 @@ Every `tests/*_test.ts` is `Deno.test`. A file goes where its subject is:
 `gen-std` and `scripts/oracle/` are done (`scripts/gen-std.vl`; the oracle runs under Node's type
 stripping). A script is VL when it only reads files and spawns processes; it stays on Node when it
 must load a wasm module in-process and call its exports or read its globals, which std cannot
-([D19612](inventory/archive.md)); it is deleted when nothing runs it and no doc names it as a current
+(D19612); it is deleted when nothing runs it and no doc names it as a current
 tool. Node means Node 24, the one version CI pins (#12050).
 
 The two that remain both load the seed in-process and both are live; each has its VL port
@@ -162,7 +162,7 @@ glue, the editor's contract or the independent oracle.
 A brief for a later lane. A VL census in the style of `scripts/render-parse-census.vl`, run over
 all of `compiler/` comment-stripped, that keeps out the family of compiler keys built from
 rendered type spellings: such a key grows exponentially with type nesting
-([D19760](inventory/archive.md), [D9771](inventory/archive.md)). It finds three things:
+(D19760, D9771). It finds three things:
 
 1. **Key sinks.** Within one function, a listed renderer's result reaching `m[x]`,
    `.get`/`.set`/`.has(x)`, an operand of `==` or `!=`, or a local built with `+` that then reaches
@@ -176,7 +176,7 @@ rendered type spellings: such a key grows exponentially with type nesting
    `nInner`.
 3. **An allowlist** for sinks that are messages or emitted names, not keys.
 
-It measures the change's base, as the architecture ratchets do: no committed baseline, and a rise
-is named in an entry under `scripts/ratchet-ledger.d/`. It needs a kill-matrix note
+It measures the change's base, as the architecture ratchets do: no committed baseline (the old
+`scripts/ratchet-ledger.d/` override flow is retired). It needs a kill-matrix note
 (`scripts/kill-matrix/`), and its PR shows it flagging D19760's own site, `esRow[key]` with
 `key = esShape(...)` in `compiler/fnrep_early_slots.vl`.

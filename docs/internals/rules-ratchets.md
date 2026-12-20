@@ -48,9 +48,7 @@ each rule is in [`working-rules-evidence.md`](working-rules-evidence.md), under 
   delta filled in and the last three columns as placeholders. `legacy-emit-lines` (`wasmEmit.vl` and the `emit_*.vl` the IR
   does not own) accepts only an `ir wiring` or `transitional` entry (below): new semantics go in `ir_*.vl`. There is no committed baseline and
   no `--write-baseline`: the conflict source was one shared committed line every compiler PR
-  rewrote, and measuring the base removes it by construction (coordinator ruling, 2026-12-05;
-  `scripts/compiler-lines-ledger.txt` is the folded archive, `scripts/ratchet-ledger-fold.vl` the
-  orchestrator's fold).
+  rewrote, and measuring the base removes it by construction (coordinator ruling, 2026-12-05).
 * **The FNREP holds measure the base too** (`scripts/fnrep-holds-check.vl`, CI's fnrep-shadow job on
   a pull request touching the FNREP surface): a rise is named as row `fnrep-holds:<reason>` in the
   same ledger entry; each check reads only its own rows (coordinator ruling, 2026-12-05). The
@@ -138,7 +136,6 @@ non-blank, non-`//` lines of `compiler/*.vl`, in total and for `check_fn_tag.vl`
 `ir_lower.vl`, and prints each rise; a rise never fails and takes no ledger entry, and an entry
 naming a `compiler-lines` row is ignored. Why: a small compiler is wanted, but not at the cost of
 progress or a sound, performant architecture; a PR reports its +A/-D in its body instead.
-`scripts/compiler-lines-ledger.txt` keeps the folded archive of earlier entries.
 
 **`legacy-emit-lines` may only fall, except by IR wiring or a transitional step** (coordinator ruled, 2026-12-04; amended 2026-12-18): the code
 lines of `wasmEmit.vl` and every `emit_*.vl` but the ones the IR path owns (the `emit_plan_*`

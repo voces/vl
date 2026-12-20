@@ -837,7 +837,7 @@ exits 2 instead of quietly building the default layout. A unit that allocates fr
 starts at 1024, like every other such unit. With `--shared-memory` there is no warning: shared
 units with the same window allocate through one header (below).
 
-A unit owns only its heap window `[base, limit)`, so separately compiled units can share one
+A unit owns only its heap window `base, limit)`, so separately compiled units can share one
 memory. Under `--import-memory` the memory is not re-exported, because N units exporting `memory`
 conflict in `wasm-merge`, and the window is baked into each unit's own globals rather than
 imported, since under `wasm-merge` an import is per name, not per unit. The layout flags parse
@@ -995,7 +995,7 @@ ruling 2026-11-29). Both rungs shrink every module. On speed, `-O` is 0.96× and
 default build by geometric mean over the 47 benchmarks, but `-O` is more than 10% slower on seven:
 `arith/mixed-width` 2.25×, `recursion/treewalk` 2.02×, `collections/struct-array-scan` 1.40×,
 `strings/substr-search` 1.20×, `arith/bitcount` 1.19×, `arrays/struct-aos` 1.14× and
-`collections/map-i32` 1.12×. That family is [D17936](inventory/archive.md). Nine are more than 10%
+`collections/map-i32` 1.12×. That family is [D17936. Nine are more than 10%
 faster. The rungs are not sold as speed rungs until that row closes.
 
 `-O3` is a PROFILE, not a level passed through — its load-bearing member,

@@ -19,7 +19,7 @@ This procedure is platform-neutral and runs identically on Gemini sessions, Clau
 **Forbidden (requires explicit owner sign-off — see `.github/CODEOWNERS`):**
 - Inventing new process rules, lints, ratchets, or `.d/` sharded baseline directories.
 - Editing `docs/spec/` (outside owner-approved slices in [`cleanup-master-plan.md`](cleanup-master-plan.md)), `.github/workflows/`, `AGENTS.md`, `lane-brief.md`, `coordinator.md`, or `.claude/agents/`.
-- Raising any ceiling in `scripts/health-caps.json` or adding exemptions in `scripts/ratchet-ledger.d/`.
+- Raising any ceiling in `scripts/health-caps.json` or adding exemptions in the retired `scripts/ratchet-ledger.d/`.
 - Overruling a `PER-ROW` verdict from `architecture-reviewer` or an `UNSOUND` verdict from `spec-reviewer`.
 
 ## Where the state is
@@ -75,4 +75,4 @@ Workers never merge; the Integrator merges.
 
 ## Folds
 
-About every 20–25 merges, fold pending `changelog.d/` entries with `vl run scripts/changelog-fold.vl` in a single housekeeping PR. When touching corpus manifests that still use `.gitattributes` cell merging, configure `scripts/merge-cells.vl` once per clone as documented in [`lane-brief.md`](lane-brief.md).
+When touching corpus manifests that still use `.gitattributes` cell merging, configure `scripts/merge-cells.vl` once per clone as documented in [`lane-brief.md`](lane-brief.md).

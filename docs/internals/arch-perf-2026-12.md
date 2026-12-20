@@ -403,7 +403,7 @@ steps of one collection's live set when the policy shifts, depends on wasmtime's
 and the existing `collections` leg would sit at its +2 edge under option 1 (21 → 23 in the
 prototype). **Ruling (coordinator, 2026-12-06):** "bytes held past last reader" is accepted as a report-only
 line on the L2 row; no new gate. The collections leg stays as it is: 21 → 23 is at the +2 edge
-and passes. If `phase-life` reds it, that PR names the rise in `scripts/ratchet-ledger.d/` with
+and passes. If `phase-life` reds it, that PR previously used the retired `scripts/ratchet-ledger.d/` with
 the bytes-copied drop as its reason. No leg is widened or replaced ahead of a measured red, and
 bytes copied stays report-only because it depends on wasmtime's trace-log text.
 

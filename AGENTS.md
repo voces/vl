@@ -20,8 +20,8 @@ Agents (Workers and Integrator alike) **must wait for explicit owner approval** 
 
 ## The Deletion Gate & physical ceilings (`scripts/check-health-caps.vl`)
 
-* **Squeeze-bottle ceilings**: `vl run scripts/check-health-caps.vl` enforces downward-only ceilings on tracked git files, `compiler/` `.vl` files and LOC, `scripts/ratchet-ledger.d/` entries, `.d/` JSON shards, `.github/workflows/`, and `docs/architecture/` page lengths.
-* **No new self-exemptions or git-sharded micro-files**: adding new entries to `scripts/ratchet-ledger.d/` or new 1-line `.d/` shard families is blocked by `scripts/check-health-caps.vl`. To fit new mechanism code inside `compiler/`, delete the legacy code it supersedes.
+* **Squeeze-bottle ceilings**: `vl run scripts/check-health-caps.vl` enforces downward-only ceilings on tracked git files, `compiler/` `.vl` files and LOC, retired `scripts/ratchet-ledger.d/` entries, `.d/` JSON shards, `.github/workflows/`, and `docs/architecture/` page lengths.
+* **No new self-exemptions or git-sharded micro-files**: adding new entries to the retired `scripts/ratchet-ledger.d/` or new 1-line `.d/` shard families is blocked by `scripts/check-health-caps.vl`. To fit new mechanism code inside `compiler/`, delete the legacy code it supersedes.
 * **Families, not point fixes**: every compiler PR names the defect family and single mechanism invariant (`docs/architecture/README.md` §1) it makes sound by construction, plus `Spec:` and `Architecture:` in the PR body.
 * **No fixes on paths scheduled for deletion**: never add new holder-position, delivery-position, or per-reader fallback arms in `check_fn_tag.vl`, `emit_elab.vl`, `emit_mono.vl`, `wasmEmit.vl`, or `recFreshConvert*`.
 * **Target-agnostic mid-end boundary**: keep WasmGC physical choices (`rec`-group heap indices, `$uBox`, `funcref` tables, `stackify`) strictly below Logical IR so future native codegen lowers directly from Logical IR (`docs/internals/native-backend-design.md`).

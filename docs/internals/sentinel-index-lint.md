@@ -14,9 +14,9 @@ range.
 
 | row | the read | phase | where the index came from |
 | --- | --- | --- | --- |
-| [D1440](inventory/archive.md) | `T.tys[t.nInner]` | emit | a `-1` arena hole |
-| [D1462](inventory/archive.md) | `T.tys[lt]` | **check** | `checkNode`, laundering an unresolved element |
-| [D1500](inventory/archive.md) | `rlElemName[slot]` | emit | a slot CLAMPED to 0, into an EMPTY table |
+| D1440 | `T.tys[t.nInner]` | emit | a `-1` arena hole |
+| D1462 | `T.tys[lt]` | **check** | `checkNode`, laundering an unresolved element |
+| D1500 | `rlElemName[slot]` | emit | a slot CLAMPED to 0, into an EMPTY table |
 | #2498 | `T.tys[lt]` again | check | `__array_new_default__`'s open element |
 
 (The fourth is referenced by its PR because its row is not on master yet — a row id cited
@@ -28,7 +28,7 @@ that reader's strict twin… `emit_classify.vl` already spells the bound-test id
 for `rlElemName` alone; what is missing is anything that makes a new consumer adopt it."* This
 is that thing.
 
-**[D1513](inventory/archive.md) is NOT a member and the rule must not claim it** — a chain of
+**D1513 is NOT a member and the rule must not claim it** — a chain of
 module globals that re-entered its own ladder, with no sentinel and no table read. It is graded
 below as the negative control.
 

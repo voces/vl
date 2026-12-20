@@ -1,9 +1,9 @@
 # An instance's result, typed per instance
 
 Status: step 1 built (the key result writer `elabKeyResultsSettle` and its `elabRetOf` read),
-2026-11-29, COV-CLOS-3. Rows waiting on step 2: [D17902](inventory/archive.md)'s remainder and
-[D17907](inventory/archive.md)'s capture and field spellings. [D17886](inventory/archive.md) and
-[D17861](inventory/archive.md) are refused by mono on a held value, not by a result (coordinator
+2026-11-29, COV-CLOS-3. Rows waiting on step 2: D17902's remainder and
+D17907's capture and field spellings. D17886 and
+D17861 are refused by mono on a held value, not by a result (coordinator
 ruling).
 
 ## The gap, in one program
@@ -207,7 +207,7 @@ Status: built 2026-11-29, COV-CLOS-3 (`elabCallDemand`, emit_elab.vl; the hook `
 check_elab_cap.vl, asked at the end of `checkCallNode`). Built to the coordinator's conditions:
 order independence is measured by a debug switch reversing the settle's key order; the outer
 recording is asserted equal after each nested walk, with a failing control; the nesting bound is a
-stack guard that answers as master does ([D17934](inventory/archive.md)); the in-progress and bound
+stack guard that answers as master does (D17934); the in-progress and bound
 hits are counted. The walk order is not recorded until the IR's SCC order reads it.
 
 ### Why step 1 leaves a call open in its caller's frame

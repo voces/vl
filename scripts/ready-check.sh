@@ -88,11 +88,6 @@ fi
 if grep -q '^std/.*\.vl$' <<< "$CHANGED" && git diff "$BASE" HEAD -- 'std/*.vl' | grep -qE '^[-+]\s*export '; then
   LINES+=("std exports changed: attach the std-api-reviewer agent's verdict")
 fi
-# A changelog entry is optional (CLAUDE.md); its name is the branch's with each `/` as `-`, since
-# changelog-fold reads only the folder's top level.
-ENTRY="changelog.d/${BRANCH//\//-}.md"
-if grep -qx "$ENTRY" <<< "$CHANGED"; then LINES+=("$ENTRY: present")
-else LINES+=("$ENTRY: none (optional)"); fi
 
 echo
 echo "== paste into the READY message =="

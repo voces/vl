@@ -9,8 +9,8 @@ in wasmtime's differential fuzzing, and Miri.
 
 **Headline.** The prototype runs **96.0% of the distilled corpus (11,449 of 11,929 cells)**
 and **4,000 of 4,000 rep-fuzz programs**. It found **four compiler bugs**. Three are filed as
-[D16370](../inventory/archive.md), [D16371](../inventory/archive.md) and
-[D16373](../inventory/archive.md). The fourth, a postfix `x++` value on an i64 binding, is the
+D16370, D16371 and
+D16373. The fourth, a postfix `x++` value on an i64 binding, is the
 bug lane I's #8094 fixes, independently found there. Each has a witness of three lines or
 fewer, and D16373's is `const y: i64 = if c { 7 } else { 9 }`. Every other
 disagreement was the oracle's own bug, now fixed, or a spec gap, listed in (c) as an owner
