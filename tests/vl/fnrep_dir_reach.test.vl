@@ -1,0 +1,84 @@
+// Directional value-reachability vs symmetric storage unification in FNREP (`ir_fnrep.vl`):
+// one-way moves and equality comparisons unify storage layout symmetrically without leaking
+// function members backward into upstream call sites, while shared containers stay sound.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { trim } from "std:str"
+import { env, runIn, scratchDir, writeIn } from "./support/harness"
+
+let serial = 0
+
+function runBoth(name: string, src: string, want: string) {
+  for fault in ["", "1"] {
+    serial = serial + 1
+    const dir = scratchDir("fnrep-dir-reach-" + name + "-\{serial}")
+    const p = writeIn(dir, "t.vl", src)
+    const argv = if fault == "" { [
+      "env",
+      "VL_NO_CACHE=1",
+      env("VL_BIN"),
+      "run",
+      p,
+      "--compiler",
+      env("VL_COMPILER_WASM"),
+    ] } else { [
+      "env",
+      "VL_NO_CACHE=1",
+      "VL_TEST_FAULT=fnrep=" + fault,
+      env("VL_BIN"),
+      "run",
+      p,
+      "--compiler",
+      env("VL_COMPILER_WASM"),
+    ] }
+    const r = runIn(dir, argv)
+    const out = trim(decodeUtf8Lossy(r.stdout))
+    const err = decodeUtf8Lossy(r.stderr)
+    if r.code != 0 || out != want {
+      fail(
+        name
+          + " (fault="
+          + fault
+          + "): want rc 0 and `"
+          + want
+          + "`, got rc \{r.code}: out=`"
+          + out
+          + "` err=`"
+          + err
+          + "`",
+      )
+    }
+  }
+}
+
+it("one-way moves into a shared sink do not leak members backward", () => {
+  const src = "function inc(x: i32): i32 { return x + 1 }\nfunction dbl(x: i32): i32 { return x * 2 }\nfunction main() {\n  let a: (i32) => i32 = inc\n  let b: (i32) => i32 = dbl\n  let sink: (i32) => i32 = a\n  print(a(4))\n  print(sink(4))\n  sink = b\n  print(b(4))\n  print(sink(4))\n}\nmain()\n"
+  runBoth("one-way-sink", src, "5\n5\n8\n8")
+})
+
+it(
+  "sibling branches flowing to a shared helper keep local calls directional",
+  () => {
+    const src = "function inc(x: i32): i32 { return x + 1 }\nfunction dbl(x: i32): i32 { return x * 2 }\nfunction runSink(f: (i32) => i32, x: i32): i32 { return f(x) }\nfunction left(x: i32): i32 {\n  const f: (i32) => i32 = inc\n  return f(x) + runSink(f, x)\n}\nfunction right(x: i32): i32 {\n  const g: (i32) => i32 = dbl\n  return g(x) + runSink(g, x)\n}\nprint(left(10))\nprint(right(10))\n"
+    runBoth("sibling-branches", src, "22\n40")
+  },
+)
+
+it(
+  "function equality unifies storage without leaking members across operands",
+  () => {
+    const src = "function inc(x: i32): i32 { return x + 1 }\nfunction dbl(x: i32): i32 { return x * 2 }\nfunction main() {\n  const a: (i32) => i32 = inc\n  const b: (i32) => i32 = dbl\n  print(a === b)\n  print(a === inc)\n  print(a(3))\n  print(b(3))\n}\nmain()\n"
+    runBoth("fn-equality", src, "false\ntrue\n4\n6")
+  },
+)
+
+it("higher-order return flow stays directional across one-way moves", () => {
+  const src = "function inc(x: i32): i32 { return x + 1 }\nfunction dbl(x: i32): i32 { return x * 2 }\nfunction apply(f: (i32) => i32, x: i32): i32 { return f(x) }\nfunction main() {\n  const a: (i32) => i32 = inc\n  const b: (i32) => i32 = dbl\n  let joined: (i32) => i32 = a\n  print(apply(a, 5))\n  joined = b\n  print(apply(joined, 5))\n  print(a(5))\n  print(b(5))\n}\nmain()\n"
+  runBoth("ho-directional", src, "6\n10\n6\n10")
+})
+
+it("shared mutable container slots propagate members soundly", () => {
+  const src = "function inc(x: i32): i32 { return x + 1 }\nfunction dbl(x: i32): i32 { return x * 2 }\nfunction main() {\n  const box = { f: inc }\n  const alias = box\n  print(alias.f(4))\n  alias.f = dbl\n  print(box.f(4))\n}\nmain()\n"
+  runBoth("shared-container", src, "5\n8")
+})

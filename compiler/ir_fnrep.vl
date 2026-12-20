@@ -418,6 +418,9 @@ export function setFnrepShadow(k: i32) {
 // or both ways for an alias). `lost` reads what reaches a place along them (plan §5, stage (e)).
 let eFrom: i32[] = []
 let eTo: i32[] = []
+// Directional value-reachability: creation indices reaching each place along `eFrom -> eTo`,
+// kept separate from symmetric storage-layout union-find (`PC` / `find`).
+let dirReach: {[i32]: i32[]} = Map()
 // The edges two merged classes' slots, or a layout's field slots, meeting make
 // (`eKidMerge`), and the slot accesses (`axEdge`) with the container place and slot name at each
 // end (-1 and "" at a plain place), so reach can key a slot by the literal that made its container
@@ -649,6 +652,7 @@ export function irFnrepReset() {
   instOrigOf = Map()
   eFrom = []
   eTo = []
+  dirReach = Map()
   eKidMerge = []
   axEdge = []
   retEdge = []
@@ -3382,12 +3386,60 @@ function hasOpenKeyUnit(orig: i32): boolean {
   return false
 }
 
-// The worklist (plan §4.3): a value call on a class reaches each member's unit at the call's
-// signature, whose parameters join the call's arguments and whose result joins its destination;
-// re-swept until a sweep joins nothing new. Answers the pairs joined, those off in arity, each
-// class of pair with no unit (R2a builds those), and the joined pairs whose unit's key is open.
+// Seeds directional value-reachability with each creation at its defining place.
+function dirReachInit(work: i32[]) {
+  dirReach = Map()
+  let c = 0
+  while c < crPlace.length {
+    const p = crPlace[c]
+    if p >= 0 {
+      const at = dirReach[p] ?? []
+      if !i32ListHas(at, c) {
+        at.push(c)
+        dirReach[p] = at
+        work.push(p)
+      }
+    }
+    c = c + 1
+  }
+  return 0
+}
+
+// Propagates creations forward along directed edges added since `doneEdge` to fixpoint.
+function dirReachStep(adj: {[i32]: i32[]}, doneEdge: i32, work: i32[]): i32 {
+  let e = doneEdge
+  while e < eFrom.length {
+    const s = eFrom[e]
+    const d = eTo[e]
+    const out = adj[s] ?? []
+    out.push(d)
+    adj[s] = out
+    if (dirReach[s] ?? []).length > 0 { work.push(s) }
+    e = e + 1
+  }
+  while work.length > 0 {
+    const p = work.pop() ?? -1
+    if p < 0 { continue }
+    const from = dirReach[p] ?? []
+    for q in adj[p] ?? [] {
+      const to = dirReach[q] ?? []
+      if addAll(to, from) {
+        dirReach[q] = to
+        work.push(q)
+      }
+    }
+  }
+  return e
+}
+
+// The worklist: each value call pairs only with creations directionally reaching its callee place
+// along `eFrom -> eTo`, keeping value reachability separate from symmetric storage unification.
 function closeOverMembers(): i32[] {
   const done: {[string]: boolean} = Map()
+  const adj: {[i32]: i32[]} = Map()
+  const work: i32[] = []
+  dirReachInit(work)
+  let doneEdge = 0
   let pairs = 0
   let arityOff = 0
   let missing = 0
@@ -3403,19 +3455,10 @@ function closeOverMembers(): i32[] {
   let grew = true
   while grew {
     grew = false
-    // Each class root's creations, as the classes stand at the start of this sweep.
-    const byRoot: {[i32]: i32[]} = Map()
-    let c = 0
-    while c < crPlace.length {
-      const r = find(crPlace[c])
-      const cs = byRoot[r] ?? []
-      cs.push(c)
-      byRoot[r] = cs
-      c = c + 1
-    }
+    doneEdge = dirReachStep(adj, doneEdge, work)
     let v = 0
     while v < vcPlace.length {
-      for c2 in byRoot[find(vcPlace[v])] ?? [] {
+      for c2 in dirReach[vcPlace[v]] ?? [] {
         const k = skeyNN("w", v, crDecl[c2]) + " " + i32ToStr(crSlot[c2])
         if !(done[k] ?? false) {
           done[k] = true
@@ -4078,7 +4121,7 @@ export function irFnrepRetype(): i32 {
     let armless = false
     if kind != "closure" {
       for v2 in calls {
-        const a = flipArmsOf(v2, crOf[r] ?? [])
+        const a = flipArmsOf(v2, dirReach[vcPlace[v2]] ?? [])
         if a.length == 0 { armless = true }
         callArms.push(a)
       }
