@@ -4,46 +4,70 @@
 // shape it cannot lower is a named miss, never a guess. It writes through the plain byte writers
 // into its own buffer and leaves the emitter's state as found.
 
-import { catListKindOfBin, catSlotOfBin } from "./emit_fn_scans"
+import {
+  capturedNulListCellRead,
+  catListKindOfBin,
+  catSlotOfBin,
+} from "./emit_fn_scans"
 import {
   BOX_ARM_ANY,
-  CoalFieldPlan,
+  BundlePick,
+  EmptyFitArmsPlan,
+  GlobalCtx,
+  GlobalWriteClass,
+  MISC_MEMORY_COPY,
+  MISC_MEMORY_FILL,
   OptBoxLeafPlan,
   PARTIAL_UNROLL_COPIES,
+  PrintArm,
+  SPREAD_ORDINAL_CAP,
   UnionEqPlan,
   VT_ANYREF,
+  armIndexWriteNoWrapper,
+  armRecvPush,
+  armSelfAtHeap,
+  arrLitChunkStart,
   arrLitChunkStep,
   arrLitDataStoreAt,
+  arrLitWrap,
   arrNewDefaultTail,
   arrNewTail,
   boxHead,
   boxNew,
   boxNewDirect,
   boxPayload,
+  boxPayloadAs,
   boxTagIsTail,
   callRefEnvOpen,
   catBackIdxOf,
   catWrapIdxOf,
+  coalArmRecvCast,
   coalFieldRead,
   coalNulRefBranch,
   coalNulRefOpen,
   coalOptLeafOpen,
+  coalWidenUnboxed,
+  emitArmUnboxCast,
   emitEnvCacheClose,
   emitEnvCacheDrop,
   emitEnvCacheOpen,
   emitFail,
   emitFoldedConstRead,
+  emitForInMapResync,
   emitPrintNullWord,
   envCacheSlotOfFe,
   f64RemCallTail,
   f64RemOperandTail,
+  failMapValueType,
   fbArrayCopy,
   fbArrayFill,
   fbArrayGet,
   fbArrayInitData,
   fbArrayLen,
   fbArrayNewDefault,
+  fbArrayNewFixed,
   fbArraySet,
+  fbBacking,
   fbBeginFunc,
   fbBlock,
   fbBr,
@@ -69,6 +93,7 @@ import {
   fbI64Const,
   fbI64ReinterpretF64,
   fbIf,
+  fbIfForSharedField,
   fbIfRef,
   fbIfRefNul,
   fbLastForget,
@@ -79,6 +104,9 @@ import {
   fbLocalTee,
   fbLoop,
   fbMapTagOfI64,
+  fbMemBulk,
+  fbMemoryGrow,
+  fbMemorySize,
   fbNnElideClear,
   fbNnElideDone,
   fbNnElideNote,
@@ -91,6 +119,7 @@ import {
   fbRefIsNull,
   fbRefNull,
   fbRefNullEncoded,
+  fbRefNullForKind,
   fbRefNullNone,
   fbRefNullOfKind,
   fbRefNullStruct,
@@ -101,6 +130,9 @@ import {
   fbReturnOp,
   fbSelect,
   fbShapedSlot,
+  fbStrBack,
+  fbStrLen,
+  fbStrStart,
   fbStructGet,
   fbStructNew,
   fbStructNewHead,
@@ -113,31 +145,53 @@ import {
   forInBreakOpen,
   forInCopiesHead,
   forInCopyOpen,
+  globalCtxNow,
+  hoistRowIsStr,
   hoistRowReads,
+  initGuardNeeded,
+  lhBack,
+  lhLen,
   lhLive,
   lhOpen,
+  lhStart,
+  luForLenChain,
   mapEntryValTail,
   mapGetOrI32Tail,
   mapOpTail,
+  mapSetFnOf,
+  mapTypeIdxOf,
   memberOrTail,
   membershipClose,
   membershipOpen,
+  mvScalarValKind,
+  mvValsBackOf,
+  narrowedVariantTail,
+  njConvert,
   nulMapArmBoxHead,
   nulNoneBoxTail,
   nulTestAtomTail,
   nulTestBoolTail,
   nulTestRefTail,
+  numLitEqAt,
   numLitOnceMember,
   numLitOnceStash,
   numNarrowTail,
   objStructNewTail,
   optBoxLeafOpen,
+  optBoxLeafRead,
   printNulBoolOpen,
   printNulBoolTail,
   printNulRefNicheTail,
   printNulStrOpen,
+  printScalarTail,
+  promoSlotIn,
+  pushFieldStorage,
+  recBoxNew,
+  sharedFieldArmCast,
   sharedRecvSlotGet,
   sinkBoxNew,
+  strBackSlot,
+  strI32Slot,
   structEqApartNulOpen,
   truncSatTail,
   uBoxNewIsLast,
@@ -146,6 +200,8 @@ import {
   unionEqNulTestTail,
   unionEqTagTail,
   unionLetSinkClose,
+  userGlobalIdx,
+  userGlobalReadClass,
   variantStructNewTail,
   variantTagTail,
   vidBuiltAtBox,
@@ -162,7 +218,7 @@ import {
   wULEB,
 } from "./emit_bytes"
 import { constBoxInitHeap, isOneConstIns } from "./const_init"
-import { mapShapeSetToMap } from "./map_shapes"
+import { mapShapeOfSet, mapShapeSetToMap } from "./map_shapes"
 import { emitCurSrcIx } from "./src_cursor"
 import {
   IrFn,
@@ -350,24 +406,11 @@ import {
   repPrim,
 } from "./ir"
 import {
-  EmptyFitArmsPlan,
-  GlobalCtx,
-  PrintArm,
   armIndexWriteArmsOf,
   armIndexWriteDrop,
-  armIndexWritePayload,
-  armIndexWriteTest,
-  armSelfAtHeap,
-  armSiteArmCast,
-  armSiteArmOpen,
-  armSiteArmTest,
   arrLitChunkClose,
-  arrLitChunkOpen,
-  arrLitChunkPlanOf,
-  arrLitDataClose,
   arrLitDataOpen,
   arrLitDataSegLeaves,
-  arrLitDataStoreEnd,
   arrLitDataTry,
   arrLitElemIsConst,
   arrLitIsForIter,
@@ -377,9 +420,6 @@ import {
   arrLitPackedShortTail,
   arrLitRefShortTail,
   arrLitShortTail,
-  arrLitShortWhy,
-  arrLitUnionLongSlot,
-  arrLitVariantLongSlot,
   arrNewFillStep,
   arrNewLenStash,
   arrNewPlanOf,
@@ -387,14 +427,12 @@ import {
   asHitArms,
   asLitTail,
   asMapProbeTrapTail,
-  asPropNicheHeapOf,
   asgParkedElemTail,
   asgParkedFieldTail,
   asgParkedMapTail,
   atomArmBoxTail,
   atomHookArmOf,
   atomNulStrTail,
-  atomPayloadTail,
   atomStrTail,
   atomicPlanOf,
   atomicResultPrim,
@@ -402,58 +440,37 @@ import {
   boxLitPayloadIs,
   boxNullNew,
   boxRetagPairs,
-  bundleHandMemberAt,
-  bundleMemberPickOf,
   bundlePickOf,
   bundleResultPickOf,
   cloArmBoxHead,
-  cloCellReaches,
   cloDeclOf,
   closureEqTail,
-  coalArmRecvCast,
   coalAtomStrClose,
-  coalAtomStrOpen,
-  coalBoxElse,
-  coalBoxEnd,
-  coalBoxFieldScalarOpen,
-  coalBoxOpen,
-  coalBoxRuntimeOpen,
   coalFieldPlanOf,
   coalFieldPlanOfOpt,
-  coalFieldUnbox,
   coalNulAtomJoinPresent,
   coalNulRefJoinTag,
   coalNulRefPlanOf,
   coalOptBoxLeafPlanAt,
-  coalOptLeafPlanOf,
-  condFoldsTrue,
   elseLessUnionIfWhy,
-  emitArmUnboxAtCell,
   emitAsUnionTagged,
   emitCapturedRead,
   emitCloCellRef,
   emitClosureIds,
   emitClosureValueCore,
   emitEqRootIsNull,
-  emitForInCursorInit,
   emitFreshEmptyList,
   emitInitGuard,
   emitListEmptyLoop,
-  emitListOpenTest,
   emitMapGetScalarBoxTail,
   emitMapGetTail,
-  emitMapNew,
-  emitNarrowedArmUnboxTo,
   emitNarrowedMapReadTail,
   emitNicheReadTail,
-  emitNullOwn,
-  emitOmittedFieldNull,
   emitOptLeafHead,
   emitOptLeafTail,
   emitOptLinkNullClose,
   emitOptLinkNullOpen,
   emitOptLinkValueTail,
-  emitRecordArmsUnboxTo,
   emitRecordFitPlaced,
   emitStrLitAt,
   emitStructEqApart,
@@ -461,29 +478,18 @@ import {
   emptyFitArmBody,
   emptyFitArmsPlanOf,
   emptyFitPlanOf,
-  eqElemNullTestOk,
   eqHelpTail,
   eqStashL,
   eqStashR,
   fieldStoreArmOf,
-  fieldStoreNarrowedAt,
   fieldStoreParkTail,
-  fieldStoreStructAt,
   fieldStoreTail,
-  fieldStoreVariantAt,
   fitRecvReadHook,
   forInCopiesOf,
   forInHeaderHoist,
-  forInListSync,
-  forInLoopClose,
   forInMapStash,
-  forInPairInit,
   forInRolledOpen,
-  forLitHoistClose,
   hoistCandRow,
-  hoistReadTail,
-  holeOptBoxHead,
-  holeOptBoxTail,
   identListOverrideOf,
   identityMixedTail,
   identityOperandTail,
@@ -501,71 +507,43 @@ import {
   listReserveOpen,
   loopHoistCands,
   luForElemChain,
-  luForLenChain,
   luForWalkPlanOf,
   luOvLocalEnter,
   luOvLocalLeave,
-  mapBoxTagOf,
   mapGetArmOf,
   mapGetOrArmOf,
   mapGetOrI32Head,
   mapGetOrMvHead,
   mapGetOrMvPlain,
-  mapGetOrMvTail,
   mapGetOrNicheHead,
   mapGetOrNicheStash,
-  mapGetOrNicheTail,
   mapGetOrSentinel,
   mapGetOrSentinelHead,
   mapGetOrSentinelTail,
-  mapGetOrUnionBoxOf,
   mapGetOrUnionHead,
-  mapGetOrUnionScalarPlanOf,
-  mapGetOrUnionScalarTail,
   mapGetOrWidenHead,
   mapGetUnionBoxTail,
-  mapNewShapeOf,
   mapPrepProbeTail,
-  mapRecvIsSet,
-  mapRecvShapeOf,
   mapScalarJoinOpen,
-  mapSetTail,
-  mapSizeTail,
   mapUnionForArmEnter,
   mapUnionForArmLeave,
-  mapUnionForArmPayload,
   mapUnionUnboxTail,
-  memOpTail,
   membershipStepTail,
   narrowedMemTail,
-  narrowedVariantTail,
   njConvertArm,
   nulNicheBoxTagOf,
   nulNicheEqRightTail,
-  nulNicheEqWhy,
   nulStructEqFieldsAt,
   numCastExactSrc,
   numCastTail,
   numExactCastClose,
   numExactCastHead,
-  numLitEqTail,
   numUnionBinTail,
-  numUnionConvertTail,
-  numUnionIsUnionSide,
   numUnionNegTail,
-  numUnionSideLit,
   numUnionStashEnter,
   numUnionStashLeave,
   numWidenTail,
-  objLitDropStashRowAt,
-  objLitLayoutRowAt,
-  objLitLayoutRowOf,
-  objLitStashRowAt,
   objLitVariantDropStashAt,
-  objLitVariantLayoutAt,
-  objLitVariantLayoutOf,
-  objLitVariantStashAt,
-  optBoxLeafRead,
   optLeafArmOf,
   optMapFieldHit,
   optRecvStashCast,
@@ -574,23 +552,15 @@ import {
   printAtomTail,
   printNulStrTail,
   printScalarMapTail,
-  printScalarTail,
   printStrTail,
   printUnionTail,
-  promoSlotIn,
   pushRecvCastSet,
-  recBoxNew,
   recCopyPureEmit,
   recordFitPlanOf,
   refArrayUnionUnboxTail,
-  sFieldStorageSlot,
   scalarMapEqReadTail,
   scalarMapEqTail,
-  sharedArmHead,
   sharedArmTail,
-  sharedArmTestTail,
-  sharedFieldArmCast,
-  sharedFieldStorePlan,
   sharedReadTail,
   simdCallRow,
   simdMemBase,
@@ -600,8 +570,6 @@ import {
   spreadBoxedGroupTail,
   spreadGroupSlotAt,
   spreadGroupStash,
-  spreadJoinGroups,
-  stageListRecvTail,
   staticAtomId,
   strMemberEqTail,
   strToAtomSoleTail,
@@ -609,11 +577,10 @@ import {
   strToAtomTestTail,
   strToAtomTexts,
   strToAtomWideTail,
-  structEqStagesLeft,
-  structEqStagesRight,
   structEqTail,
   structFieldTail,
   structUnionBoxTail,
+  svSyncRecv,
   tagDispatchIfOf,
   unionConcreteEqPlanOf,
   unionEqAtomOperandTail,
@@ -623,15 +590,11 @@ import {
   unionEqStageDepth,
   unionEqStagedPlanOf,
   unionEqStashPlanOf,
-  unionEqVariantRowOf,
   unionLitPayloadTail,
   unionNumCrossKindsOf,
   unionNumCrossTail,
   unionUnionBoxesTail,
   unionVariantEqTail,
-  userGlobalIdx,
-  userGlobalReadClass,
-  userGlobalWriteClass,
   variantCopyEmit,
   variantCopyReReads,
   variantFieldTail,
@@ -639,7 +602,6 @@ import {
   variantUnionBoxTail,
   widenLitAt,
 } from "./wasmEmit"
-
 export {
   arrLenHoistOf,
   catWidenTail,
@@ -659,18 +621,13 @@ export {
   popRefTail,
   popScalarTail,
   pushManyOpen,
-  rawStrGetTail,
   rawStrHoistOf,
   refListGetTail,
   refListHoistOf,
   saAccGet,
-  saAccSet,
   scalarListGetTail,
   scalarListHoistOf,
-  stageListRecvTail,
-  strCpAtTail,
   strEqLitHead,
-  strIsCharBoundaryTail,
   strListGetTail,
   strListHoistOf,
   strOrderTail,
@@ -738,12 +695,14 @@ import {
   repNodeOfTy,
   repOfTy,
   repPackedRow,
+  repSigKindOfTy,
   repTyOf,
   scalarSelfBoxed,
   scalarTagOfKind,
   selfArmNonNull,
   slotRowTyOf,
   valBlockTypeOfKind,
+  vbHeapIdxOfKind,
 } from "./emit_rep"
 import { atomListArmTag } from "./emit_map_twins"
 import {
@@ -759,6 +718,9 @@ import {
   nulNicheBoxSlot,
   numCrossEqSlot,
   objOrderStashSlot,
+  spreadDstBackSlot,
+  spreadDstIdSlot,
+  spreadJoinTmpSlot,
   structEqStashSlot,
   unionEqArmSlot,
   unionEqOperandSlot,
@@ -774,28 +736,49 @@ import {
   STK_SPILL,
   stackifyMarks,
 } from "./ir_stackify"
-import { fnEnvIdxOf, readNarrowedBoxToNull } from "./emit_capture_frames"
+import {
+  fnEnvIdxOf,
+  nodeTyAt,
+  readNarrowedBoxToNull,
+} from "./emit_capture_frames"
 import { heapFits, recIsVariant, valtypeHeapIdx } from "./ir_verify"
 import {
   MemAddrPlan,
   armSiteArmsOf,
   armSiteRecv,
   armSiteTyOf,
+  asExprNumTgtKind,
   asgNameWiderRow,
+  bundleHandMemberAt,
   capCellTargetOf,
   captureNamesOf,
+  cloCellReaches,
   cloRetValSlot,
+  cmKeysBack,
   coalesceDefaultNullable,
   declaredIndexAt,
+  defExprNullable,
   exprMap,
   exprNullableMap,
   exprNullableRefNiche,
+  exprScalarWidth,
+  fieldStoreNarrowedAt,
+  fieldStoreStructAt,
+  fieldStoreVariantAt,
+  fieldTypedNullWrites,
   fnReturnsClosure,
   forInElemKind,
   globalCellKind,
+  holderRecordRow,
   letCellSlot,
   lmForUnionArms,
   localIndexOf,
+  mapBoxTagOf,
+  mapGetOrUnionBoxOf,
+  mapNewShapeOf,
+  mapRecvIsSet,
+  mapRecvShapeOf,
+  mapSetValStashLocal,
   memAccessPlanOf,
   memAddrPlanWith,
   memObjVariantIndex,
@@ -805,10 +788,24 @@ import {
   memberBoxReadLeave,
   nulLitAtomTexts,
   nulVariantIdxOfExpr,
+  numUnionSideLit,
   objLitBuildVariantRow,
+  objLitDropStashRowAt,
+  objLitLayoutRowAt,
+  objLitLayoutRowOf,
+  objLitStashRowAt,
+  objLitVariantLayoutAt,
+  objLitVariantLayoutOf,
+  objLitVariantStashAt,
   optChainStructIdxOf,
   readOwesNonNullRecover,
+  sFieldStorageSlot,
+  sharedArmAtomTexts,
+  sharedArmBoxTagOf,
   sharedUnionFieldPlan,
+  stmtAssignsName,
+  structEqStagesLeft,
+  structEqStagesRight,
   structIndexOfExpr,
   structIndexOfObjCtx,
 } from "./emit_classify"
@@ -880,6 +877,7 @@ import {
   UnionDecl,
   WhileStmt,
   externGlobalLinkOfNode,
+  i32ToStr,
   nodeAt,
   nodeChildren,
   spreadArgOf,
@@ -895,21 +893,26 @@ import {
   unwrapParen,
 } from "./emit_base"
 import {
+  fieldRowPackedRow,
   fieldRowStorageKind,
   optChainStagesRecv,
   sFieldFlatRow,
+  sFieldTgtStructIdx,
   sFieldTypeAt,
   structIndexOfTy,
   variantFieldStorageKind,
   variantFieldTypeAt,
 } from "./emit_atom_kinds"
-import { forInStringSrc, forInU8Src } from "./emit_value_sites"
+import {
+  forInStringSrc,
+  forInU8Src,
+  globalNulListCellRead,
+} from "./emit_value_sites"
 import { scopeBind, scopeUnbind } from "./emit_mv_slots"
 import { RC_MAP } from "./emit_start_block"
 import { declaredSlotOfDecl, sFieldIndex } from "./emit_struct_order"
 import {
   ALD_STR,
-  AtomEqPlan,
   EQ_ROOT_EXPR,
   EqRootPlace,
   EqRootPlan,
@@ -918,20 +921,50 @@ import {
   MapGetOrArm,
   MapUnionPlan,
   OptLeafArm,
+  SHARED_NULL_ATOM,
+  SHARED_NULL_BOOL,
+  SHARED_NULL_BOX,
+  SHARED_NULL_DEAD,
+  SHARED_NULL_REF,
+  SharedArmMode,
+  armHeapOf,
+  armRecordHeapAt,
+  armSiteUName,
+  armUnboxCastOwed,
+  armUnboxNullable,
+  armWrapLocal,
+  arrLitChunkPlanOf,
+  arrLitDataBackOf,
+  arrLitDataWrapOf,
   arrLitPrologue,
+  arrLitShortWhy,
+  arrLitUnionLongSlot,
+  arrLitVariantLongSlot,
   arrLitVariantSlot,
   asBoxToLitUnionKind,
   asBoxToLitUnionTexts,
+  asPropNicheHeapOf,
   atomEqPlanOf,
+  atomIsRefKind,
   boxPayloadRowOf,
+  chunkKindOf,
+  coalBoxAtomKind,
   coalBoxFieldScalarPlanOf,
   coalBoxRuntimeKind,
   coalBoxSlot,
+  coalBoxStashes,
+  coalBoxValueKind,
   coalOptArmOf,
+  coalOptLeafPlanOf,
   coalOptRecLeafPlanAt,
+  condFoldsTrue,
+  eqElemNullTestOk,
   eqRouteOf,
+  exprRecordArmsAt,
+  fieldNullOwnOf,
   forLitConstStrOf,
   forLitHoistTysOf,
+  hoistWrapTyOfRow,
   holeBoxLeads,
   idxRowsOn,
   idxSpanOn,
@@ -952,21 +985,31 @@ import {
   litIsMemberTexts,
   litMemberEqArmOf,
   loopHoistClose,
+  mapGetOrUnionScalarPlanOf,
   mapRecvKeyTail,
   memRecvOwesNonNull,
   memberBoxReadAt,
   narrowedBoxVariantPlain,
   narrowedFieldPlain,
   narrowedVariantRepIs,
+  njMembersOf,
   njMembersOfTy,
+  nulNicheEqWhy,
   nulRecvNeedsRecover,
   nulVariantFieldPlain,
   numIsPlanOf,
+  numUnionIsUnionSide,
   numUnionSideKindOf,
   numUnionStashSlot,
   optMapFieldPlanOf,
   scalarMapEqPlanOf,
   sharedArmModeOf,
+  sharedArmNullOf,
+  sharedArmRefTag,
+  sharedArmSetStr,
+  sharedFieldCodeDispatchable,
+  sharedFieldReadBoxes,
+  sharedFieldStorePlan,
   sharedReadPlainOf,
   sharedReadPlanOf,
   sharedReadStashes,
@@ -977,18 +1020,25 @@ import {
   structFieldAt,
   structFieldPlain,
   tagIsArmOf,
+  unionEqVariantRowOf,
   unionLitIsPlanOf,
   variantFieldPlain,
   variantMembershipSteps,
 } from "./emit_plan_union"
 import {
   CoalBoxArm,
+  NULL_OWN_ATOM,
+  NULL_OWN_BOOL,
+  NULL_OWN_BOX,
+  NULL_OWN_STR,
   NullRet,
   coalArmOf,
   coalNulRefArmOf,
   coalResultKindOf,
   coalValBoxArm,
   coalesceNulStrStaysNullable,
+  isListGetCall,
+  nulBoxScalarValtype,
   nulTestArmOf,
   nullRetPlanOf,
 } from "./emit_plan_null"
@@ -1003,7 +1053,12 @@ import {
   spreadPlanOf,
   spreadWrapIdx,
 } from "./emit_plan_list"
-import { coalLhsStashes, globalIsNonConst } from "./emit_query"
+import {
+  blockHasContinueFor,
+  coalLhsStashes,
+  globalCellIsImmutable,
+  globalIsNonConst,
+} from "./emit_query"
 import {
   RefJoin,
   ifJoinPlanOf,
@@ -1013,6 +1068,11 @@ import {
 import { ifLinkYieldsNull } from "./emit_plan_if_tail"
 import {
   FC_F32,
+  FC_I32,
+  FC_NUL_BOOL,
+  FC_NUL_LIT_UNION,
+  FC_NUL_STR,
+  LIST_OPEN_CAP,
   ListKind,
   MAP_OP_CLEAR,
   VKind,
@@ -1022,6 +1082,7 @@ import {
   callRefDepth,
   cloCellIdx,
   cloStructIdx,
+  cmSlot,
   dfeCallee,
   emitFnSpanEnd,
   emitFnSpanKind,
@@ -1047,12 +1108,16 @@ import {
   fnValUsed,
   gCellIdx,
   gConstExprEmit,
+  gHeapGlobalIdx,
   gHelpF64Rem,
   gIrShadow,
+  gMapDeletes,
+  gPromoOk,
   gStrPoolIx,
   gTestClaimRefusal,
   globalStmts,
   helpListCopyFn,
+  ia64Ty,
   lTy,
   liKinds,
   listIdxScratchBase,
@@ -1060,6 +1125,7 @@ import {
   localStructIdx,
   markFnAddrTaken,
   rlWrapIdx,
+  sFieldStart,
   sHeapIdx,
   sTy,
   synthConstRefIdx,
@@ -1077,6 +1143,18 @@ import { ListBuild } from "./emit_ref_list_kinds"
 import { identDeclOf, sidOfNode } from "./symbols"
 import { globalIndexOfSid } from "./emit_fn_ret_kinds"
 import { i32ListHas } from "./listutil"
+import { bundleParamOfRead } from "./emit_bundle"
+import { spreadSlotIdOf } from "./emit_collect"
+import { fieldRowKind } from "./emit_eq_rows"
+import {
+  sharedFieldArmLitTexts,
+  sharedFieldArmNullable,
+  sharedFieldArmSetTexts,
+  sharedFieldValueArm,
+} from "./emit_obj_lit_fits"
+import { sFieldMapShape, sFieldRefSlot } from "./emit_shape_rows"
+import { buildTimeValue, ioArmTail } from "./mem_layout"
+export { rawStrGetTail, strCpAtTail, strIsCharBoundaryTail } from "./emit_bytes"
 
 // The function being lowered.
 export function irLFn(): IrFn { return lw }
@@ -2729,7 +2807,10 @@ function rhs(r: Rhs, tail: boolean) {
       if !(e is BinExpr) { return irLMiss("atom coalesce node") }
       widenTmpSlot(4001)
       irLOpnd(r.zaL)
-      coalAtomStrOpen(e)
+      fbLocalTee(widenTmpSlot(4001))
+      fbI32Const(-1)
+      fbI32Bin(70)
+      fbIfRefNul(sTy(), defExprNullable(e.binRight))
       irLOpnd(r.zaD)
       coalAtomStrClose(e, lw.irAt)
     }
@@ -2798,9 +2879,10 @@ function rhs(r: Rhs, tail: boolean) {
     RHoleOptBox => {
       // Legacy writes the box's tag, then the operand's plain cast, then the two boxes.
       leaf()
-      holeOptBoxHead(r.hxAt)
+      const hk = asExprNumTgtKind(r.hxAt)
+      fbI32Const(scalarTagOfKind(hk))
       irLOpnd(r.hxV)
-      holeOptBoxTail(r.hxAt)
+      atomArmBoxTail(hk, false)
     }
     RAtomStr => {
       irLOpnd(r.sxV)
@@ -3933,7 +4015,8 @@ function numIs(r: RNumIs): i32 {
   while i < pl.nlTexts.length {
     if i == 0 { irLOpnd(r.niV) }
     else if opndAgain(r.niV, n.isObj) < 0 { return -1 }
-    numLitEqTail(n.isObj, pl.nlTexts[i], i, lw.irAt)
+    numLitEqAt(exprScalarWidth(n.isObj, lw.irAt), pl.nlTexts[i])
+    if i > 0 { fbI32Bin(114) }
     i = i + 1
   }
   return 1
@@ -4658,16 +4741,26 @@ function armWriteStmt(n: SArmWrite, pending: i32[]) {
   let k = 0
   while k < arms.length && lwMiss == "" {
     if armWriteRecv(bl, recv) < 0 { break }
-    if armIndexWriteTest(arms[k]) < 0 {
+    const wt = listIsArmTag(arms[k])
+    if wt < 0 {
+      armIndexWriteNoWrapper()
       irLMiss("arm write arm")
       break
     }
+    fbStructGet(uBoxIdx, 0)
+    fbI32Const(wt)
+    fbI32Bin(70)
+    fbIf(64)
     if armWriteRecv(bl, recv) < 0 { break }
-    const loc = armIndexWritePayload(arms[k])
-    if loc < 0 {
+    const wheap = armHeapOf(arms[k])
+    const loc = armWrapLocal(arms[k])
+    if wheap < 0 || loc < 0 {
+      armIndexWriteNoWrapper()
       irLMiss("arm write arm")
       break
     }
+    boxPayloadAs(wheap)
+    fbLocalSet(loc)
     lw.irVars[n.awVars[k]].vSlot = loc
     const mark = luOvEnter(recv, arms[k])
     const lmark = luOvLocalEnter(recv, loc)
@@ -4712,11 +4805,14 @@ function armWalkStmt(n: SArmWrite, pending: i32[]) {
       break
     }
     if armWriteRecv(bl, recv) < 0 { break }
-    const loc = mapUnionForArmPayload(arms[k])
-    if loc < 0 {
+    const mheap = armHeapOf(arms[k])
+    const loc = armWrapLocal(arms[k])
+    if mheap < 0 || loc < 0 {
       irLMiss("arm walk arm")
       break
     }
+    boxPayloadAs(mheap)
+    fbLocalSet(loc)
     lw.irVars[n.awVars[k]].vSlot = loc
     const marks = mapUnionForArmEnter(s, arms, k, loc)
     if marks.length == 0 {
@@ -4884,13 +4980,19 @@ function armUnbox(r: RArmUnbox) {
   return match armUnboxRoute(r) {
     "asg" => emitNarrowedArmUnboxTo(recHeapOf(r.uaDst), r.uaAt, lw.irAt)
     "recordArms" => {
-      if emitRecordArmsUnboxTo(recHeapOf(r.uaDst), r.uaAt, lw.irAt) < 0 {
+      const h = recHeapOf(r.uaDst)
+      if !exprRecordArmsAt(r.uaAt, lw.irAt, h)
+        || emitNarrowedArmUnboxTo(h, r.uaAt, lw.irAt) < 0 {
         return irLMiss("record arms unbox heap")
       }
       0
     }
     "arm" => {
-      if emitArmUnboxAtCell(r.uaAt, lw.irAt, r.uaCellNul) < 0 {
+      const h = armRecordHeapAt(r.uaAt, lw.irAt)
+      if h < 0
+        || h == uBoxIdx
+        || emitArmUnboxCast(h, r.uaCellNul || armUnboxNullable(r.uaAt, lw.irAt))
+          < 0 {
         return irLMiss("arm unbox heap")
       }
       0
@@ -4952,15 +5054,24 @@ function listNew(r: RListNew) {
   return arrNewTail(pl, slot)
 }
 
-// `RMemOp`: legacy's memory-management arm in `emitCallCoreMemOp`'s order, the operands then
-// `memOpTail`. Answers 1 for the bulk pair, which leaves nothing, else 0.
+// `RMemOp`: legacy's memory-management arm in `emitCallCoreMemOp`'s order.
+// Answers 1 for the bulk pair, which leaves nothing, else 0.
 function memOp(r: RMemOp): i32 {
   const c = nodeAt(r.moAt)
   if !(c is Call) { return irLMiss("memory op node") }
   const pl = memOpPlanOf(c)
   if pl.moFail != "" { return irLMiss("memory op plan") }
   for o in r.moArgs { irLOpnd(o) }
-  memOpTail(pl.moArm)
+  match pl.moArm {
+    "size" => fbMemorySize()
+    "grow" => fbMemoryGrow()
+    "fill" => fbMemBulk(MISC_MEMORY_FILL, 1)
+    "copy" => fbMemBulk(MISC_MEMORY_COPY, 2)
+    "heapBase" => fbGlobalGet(gHeapGlobalIdx)
+    "heapLimit" => fbGlobalGet(gHeapGlobalIdx + 1)
+    "shared" => fbI32Const(buildTimeValue(pl.moArm))
+    "ioWindowSet" | "ioWindow" | "ioWindowBytes" => ioArmTail(pl.moArm)
+  }
   return if memOpIsVoid(pl.moArm) { 1 } else { 0 }
 }
 
@@ -5202,18 +5313,26 @@ function makeListGo(r: RMakeList) {
       } else {
         arrLitDataStoreAt(dst, i)
         irLOpnd(r.mlElems[i])
-        arrLitDataStoreEnd(arm, lb.lbSlot)
+        fbArraySet(arrLitDataBackOf(arm, lb.lbSlot))
       }
       i = i + 1
     }
-    return arrLitDataClose(dst, r.mlElems.length, arm, lb.lbSlot)
+    fbLocalGet(dst)
+    fbRefAsNonNull()
+    return arrLitWrap(r.mlElems.length, arrLitDataWrapOf(arm, lb.lbSlot))
   }
   // A literal past its arm's chunk size builds in chunks, as the arm's legacy writer does
   // (`arrLitChunkPlanOf`): opened before its elements, each element then the chunk's flush.
   const rs = if arm == "ref" { lwRowRefLit(r, fnIx, lb) } else { -1 }
   const cp = if arm != "ref" { arrLitChunkPlanOf(arm, lb.lbSlot) } else if rs >= 0 { arrLitChunkPlanOf(arm, rs) } else { null }
   if cp != null && r.mlElems.length > cp.acMax {
-    const dst = arrLitChunkOpen(cp, arm, r.mlElems.length)
+    const dst = arrLitChunkStart(
+      chunkKindOf(arm),
+      cp.acSlot,
+      cp.acBack,
+      r.mlElems.length,
+      false,
+    )
     let coff = 0
     let i = 0
     for e in r.mlElems {
@@ -5465,7 +5584,7 @@ function forIn(n: SForIn, pending: i32[]) {
     forInMapStash(s.fiIter, fnIx, lp)
   } else {
     cond(n.xfList, pending)
-    if forInListSync(s.fiIter, fnIx) < 0 { return irLMiss("walk list") }
+    if svSyncRecv(s.fiIter, fnIx) < 0 { return irLMiss("walk list") }
     forInListStore(s.fiIter, fnIx, lp)
   }
   forInHeaderHoist(s, fnIx, lp)
@@ -5475,7 +5594,11 @@ function forIn(n: SForIn, pending: i32[]) {
   if pair && (n.xfVar2 < 0 || varSlot(n.xfVar2) != lp.pIdx) {
     return irLMiss("walk pair slot")
   }
-  forInPairInit(s, lp)
+  if lp.hasPair && !lp.pairIsVal {
+    if stmtAssignsName(s.fiBody, s.fiVar2) { lp.pCtr = strI32Slot() }
+    fbI32Const(0)
+    fbLocalSet(if lp.pCtr >= 0 { lp.pCtr } else { lp.pIdx })
+  }
   const h = irLoopHoistOpen(-1, s.fiBody, s.fiDecl1, s.fiDecl2)
   if h < 0 { return irLMiss("walk hoists") }
   scopeBind(s.fiVar, vSlot)
@@ -5519,7 +5642,20 @@ function forIn(n: SForIn, pending: i32[]) {
   body(n.xfBody, false, -1, false)
   framesPop(kr)
   framesPop(kb)
-  forInLoopClose(s, lp, seq)
+  if blockHasContinueFor(s.fiBody, s.fiLabel, false) {
+    fbEnd()
+    fc.loopContDepth.pop()
+    fc.loopContLabel.pop()
+  }
+  if seq >= 0 { emitForInMapResync(lp.fiMap, lp.iIdx, seq, lp.mwShape) }
+  emitForInStep(lp)
+  fbBr(0)
+  fbEnd()
+  fc.loopContDepth.pop()
+  fc.loopContLabel.pop()
+  fbEnd()
+  fc.loopBrkDepth.pop()
+  fc.loopBrkLabel.pop()
   loopHoistClose(h)
   if pair { scopeUnbind() }
   scopeUnbind()
@@ -5913,9 +6049,25 @@ function mapGetOrInlineTail(form: i32, sh: i32, qp: MapUnionPlan) {
     fbRefAsNonNull()
     return 0
   }
-  if form == 4 { return mapGetOrNicheTail(sh) }
-  if form == 3 { return mapGetOrUnionScalarTail(sh, qp) }
-  return if form == 2 { mapGetOrMvTail(sh) } else { mapGetOrI32Tail() }
+  if form == 4 || form == 2 {
+    cmSlot = sh
+    const stashL = fnMvValStashLocal(sh)
+    fbLocalSet(stashL)
+    fbEnd()
+    fbLocalGet(stashL)
+    if form == 4 || mvScalarValKind(sh) == null { fbRefAsNonNull() }
+    return 0
+  }
+  if form == 3 {
+    fbElse()
+    fbLocalGet(fnMvValStashLocal(sh))
+    boxPayloadAs(qp.muVb)
+    fbStructGet(qp.muVb, 0)
+    if coalWidenUnboxed(qp.muKind, qp.muWide) < 0 { return -1 }
+    fbEnd()
+    return 0
+  }
+  return mapGetOrI32Tail()
 }
 
 // The scalar union plan of `recvIx[k] ?? defIx` at result kind `rk` (`mapGetOrUnionScalarPlanOf`).
@@ -6008,7 +6160,8 @@ function mapOp(r: RMapOp) {
     return mapBuildFault("size node")
   }
   irLOpnd(r.mpArgs[0])
-  return mapSizeTail(m.memObj, lw.irAt)
+  fbStructGet(mapTypeIdxOf(mapRecvShapeOf(m.memObj, lw.irAt)), 5)
+  return 0
 }
 
 // `RMapEq`: a scalar map read against an operand as `emitScalarMapReadOtherEq` writes it: the
@@ -6091,7 +6244,18 @@ function mapSet(r: RMapSet) {
   irLOpnd(r.msKey)
   mapRecvKeyTail(sh)
   irLOpnd(r.msVal)
-  mapSetTail(sh, mapRecvIsSet(r.msRecv, fnIx), r.msPark)
+  if sh == -3 {
+    return emitFail("emitProgram: a map operation's operand has no map type")
+  }
+  cmSlot = sh
+  const setFn = mapSetFnOf(
+    if mapRecvIsSet(r.msRecv, fnIx) { mapShapeOfSet(sh) } else { sh },
+  )
+  if setFn < 0 {
+    return emitFail("internal: a map store's shape reserved no store helper")
+  }
+  if r.msPark { fbLocalTee(mapSetValStashLocal(sh)) }
+  fbCall(setFn)
   return 0
 }
 
@@ -6117,7 +6281,10 @@ function atomEq(r: RAtomEq) {
     fbDrop()
     staticSide(r.aeR, p.aqLexR)
     fbDrop()
-    return atomFoldTail(p, r.aeNe)
+    fbI32Const(
+      if strLexSameValue(p.aqLex, p.aqLexR) == !r.aeNe { 1 } else { 0 },
+    )
+    return 0
   }
   const want = if r.aeStatic == 0 { "ids" } else { "static" }
   if (
@@ -6855,8 +7022,34 @@ export function holeBoxTail(p: HoleBox, exprIx: i32, fnIx: i32): i32 {
     "atom" | "lit" => if boxPlanSelf(p, exprIx, fnIx) { selfArmNonNull() } else { atomArmBoxTail(p.hbKind, true) }
     "atomList" => atomArmBoxTail(p.hbKind, true)
     "atomStr" => atomNulStrTail(nulAtomWidenTexts(exprIx, fnIx))
-    "nulNiche" => nulNicheBoxTail(nulNicheBoxTagOf(p.hbKind, exprIx, fnIx))
-    "nulBool" => nulBoolBoxTail()
+    "nulNiche" => {
+      const nnTag = nulNicheBoxTagOf(p.hbKind, exprIx, fnIx)
+      const nnSlot = nulNicheBoxSlot()
+      fbLocalTee(nnSlot)
+      fbRefIsNull()
+      fbIfRef(uBoxIdx)
+      boxNullNew()
+      fbElse()
+      fbI32Const(nnTag)
+      fbLocalGet(nnSlot)
+      boxNew(false)
+      fbEnd()
+      1
+    }
+    "nulBool" => {
+      const bSlot = widenTmpSlot(4000)
+      fbLocalTee(bSlot)
+      fbI32Const(2)
+      fbI32Bin(70)
+      fbIfRef(uBoxIdx)
+      boxNullNew()
+      fbElse()
+      fbI32Const(scalarTagOfKind(1))
+      fbLocalGet(bSlot)
+      atomArmBoxTail(1, true)
+      fbEnd()
+      1
+    }
     "nulMap" => nulMapArmBoxTail()
     "pass" | "memberBox" | "mapScalar" | "mapBox" | "ladder" | "recRep" => 0
   }
@@ -8572,7 +8765,17 @@ function coalBoxRuntime(n: SCoalBox, pending: i32[]): i32 {
   const bk = coalBoxRuntimeKind(n.cbAt)
   if bk < 0 { return irLMiss("coalesce box runtime kind") }
   cond(n.cbL, pending)
-  coalBoxRuntimeOpen(sharedFieldRecvSlot(), bk)
+  const slot = sharedFieldRecvSlot()
+  const vb = vbHeapIdxOfKind(bk)
+  fbLocalSet(slot)
+  fbLocalGet(slot)
+  fbStructGet(uBoxIdx, 0)
+  fbI32Const(nullBoxTag())
+  fbI32Bin(71)
+  fbIf(nulBoxScalarValtype(bk))
+  fbLocalGet(slot)
+  boxPayloadAs(vb)
+  fbStructGet(vb, 0)
   fbElse()
   lwFrames.push(-1)
   body(n.cbNull, false, n.cbOut, false)
@@ -8614,14 +8817,14 @@ function coalUnionField(n: SCoalBox, e: BinExpr, pending: i32[]): i32 {
   if p.cfArm != (if boxed { "boxed" } else { "unbox" }) {
     return irLMiss("coalesce field plan")
   }
-  // A receiver legacy keeps in its stash is teed there and read back (`coalFieldRecvStash`).
   const recvIx = if m is Member { m.memObj } else if m is OptMember && osi >= 0 { m.omObj } else { -1 }
   if recvIx < 0 { return irLMiss("coalesce field node") }
-  const st = coalFieldRecvStash(recvIx, p)
+  const st = if unionEqOperandOk(recvIx) || p.cfHeap < 0 { -1 } else { coalFieldRecvSlot(p.cfHeap) }
   cond(n.cbL, pending)
   coalArmRecvCast(p.cfCast)
   if st >= 0 { fbLocalTee(st) }
-  coalFieldNullTest(p)
+  coalFieldRead(p)
+  coalTagIsNull()
   if boxed { fbIfRef(uBoxIdx) } else { fbIf(valBlockTypeOfKind(p.cfRk)) }
   lwFrames.push(-1)
   body(n.cbNull, false, n.cbOut, false)
@@ -8632,8 +8835,19 @@ function coalUnionField(n: SCoalBox, e: BinExpr, pending: i32[]): i32 {
     if opndAgain(n.cbL, recvIx) < 0 { return -1 }
     coalArmRecvCast(p.cfCast)
   }
-  if boxed { coalFieldRead(p) }
-  else if coalFieldUnbox(p) < 0 { return -1 }
+  if boxed {
+    coalFieldRead(p)
+  } else {
+    coalFieldRead(p)
+    boxPayload(BOX_ARM_ANY)
+    const mvb = vbHeapIdxOfKind(p.cfMak)
+    if mvb < 0 {
+      return emitFail("emitProgram: union field atom has no value box")
+    }
+    fbRefCast(mvb)
+    fbStructGet(mvb, 0)
+    if coalWidenUnboxed(p.cfMak, p.cfRk) < 0 { return -1 }
+  }
   lwFrames.pop()
   fbEnd()
   return 0
@@ -8809,7 +9023,12 @@ function coalNulBoolJoin(n: SCoalBox, pending: i32[]): i32 {
   lwFrames.push(-1)
   body(n.cbNull, false, n.cbOut, false)
   lwFrames.pop()
-  return coalNulBoolJoinPresent()
+  fbElse()
+  fbI32Const(scalarTagOfKind(1))
+  fbLocalGet(widenTmpSlot(4000))
+  atomArmBoxTail(1, true)
+  fbEnd()
+  return 0
 }
 
 // A shared `scalar | null` field's `??` along its plan: the box, the stash and tag test whose
@@ -8818,7 +9037,20 @@ function coalBoxFieldScalar(n: SCoalBox, e: BinExpr, pending: i32[]): i32 {
   const p = coalBoxFieldScalarPlanOf(e, n.cbAt, lw.irAt)
   if p.bfKind < 0 { return irLMiss("coalesce box field plan") }
   cond(n.cbL, pending)
-  if coalBoxFieldScalarOpen(p) < 0 { return -1 }
+  const slot = sharedFieldRecvSlot()
+  fbLocalSet(slot)
+  fbLocalGet(slot)
+  fbStructGet(uBoxIdx, 0)
+  fbI32Const(nullBoxTag())
+  fbI32Bin(71)
+  fbIf(nulBoxScalarValtype(p.bfRes))
+  fbLocalGet(slot)
+  boxPayload(BOX_ARM_ANY)
+  const vb = vbHeapIdxOfKind(p.bfKind)
+  fbRefCast(vb)
+  fbStructGet(vb, 0)
+  if coalWidenUnboxed(p.bfKind, p.bfRes) < 0 { return -1 }
+  fbElse()
   lwFrames.push(-1)
   body(n.cbNull, false, n.cbOut, false)
   lwFrames.pop()
@@ -8976,7 +9208,12 @@ function coalNulRefTail(n: SCoalBox, tag: i32): i32 {
   lwFrames.push(-1)
   body(n.cbNull, false, n.cbOut, false)
   lwFrames.pop()
-  if tag >= 0 { coalNulRefJoinPresent(tag) }
+  if tag >= 0 {
+    fbElse()
+    fbI32Const(tag)
+    fbLocalGet(optRecvScr())
+    boxNew(false)
+  }
   fbEnd()
   return 0
 }
@@ -10678,48 +10915,6 @@ function asgWiderRowTail(asgIx: i32, fnIx: i32): i32 {
   return 0
 }
 
-// After both folded sides: whether the two literals of plan `aq` are the same value, as 1 or 0
-// (`!=` when `ne`).
-function atomFoldTail(aq: AtomEqPlan, ne: boolean): i32 {
-  if strLexSameValue(aq.aqLex, aq.aqLexR) == !ne {
-    fbI32Const(1)
-  } else {
-    fbI32Const(0)
-  }
-  return 0
-}
-
-// After a `boolean | null` niche's value: the union's null box if it is 2, else its bool atom box.
-function nulBoolBoxTail(): i32 {
-  const bSlot = widenTmpSlot(4000)
-  fbLocalTee(bSlot)
-  fbI32Const(2)
-  fbI32Bin(70) // 0x46 i32.eq → null?
-  fbIfRef(uBoxIdx) // 0x04 if, (ref $uBox) blocktype
-  boxNullNew()
-  fbElse()
-  fbI32Const(scalarTagOfKind(1))
-  fbLocalGet(bSlot)
-  atomArmBoxTail(1, true)
-  fbEnd()
-  return 1
-}
-
-// After a ref niche's value: the union's null box if it is null, else the value under `nnTag`.
-function nulNicheBoxTail(nnTag: i32): i32 {
-  const nnSlot = nulNicheBoxSlot()
-  fbLocalTee(nnSlot)
-  fbRefIsNull()
-  fbIfRef(uBoxIdx) // 0x04 if, (ref $uBox) blocktype — the box is the result either way
-  boxNullNew()
-  fbElse()         // 0x05 else — present → the niche's own ref, under its arm's tag
-  fbI32Const(nnTag)
-  fbLocalGet(nnSlot)
-  boxNew(false)
-  fbEnd()          // 0x0b end
-  return 1
-}
-
 // The head of a joining `l ?? d` once the operand is on the stack: staged in the `?.` receiver
 // slot, which the box arm reads back (D1714), its null test, and the `if` at the box.
 function coalNulRefJoinOpen() {
@@ -10728,34 +10923,633 @@ function coalNulRefJoinOpen() {
   fbIfRef(uBoxIdx) // 0x04 if, (ref $uBox) blocktype — the result's rep
 }
 
-// The present arm of a joining `l ?? d`: the staged reference boxed under tag `tag`.
-function coalNulRefJoinPresent(tag: i32) {
-  fbElse() // 0x05 else — present → the staged ref, boxed under its own arm's tag
-  fbI32Const(tag)
-  fbLocalGet(optRecvScr())
-  boxNew(false) // { tag, the niche's own ref }
+// The null value of an omitted nullable field (`si`/`fi`) in a struct literal: `fieldNullOwnOf`'s
+// null, else `ref.null` of the field's own backing for the typed ref codes. -1 when not nullable.
+function emitOmittedFieldNull(si: i32, fi: i32) {
+  const own = fieldNullOwnOf(si, fi)
+  if own >= 0 {
+    emitNullOwn(own)
+    return 0
+  }
+  if si < 0 || si >= sFieldStart.length { return -1 }
+  const r = sFieldStart[si] + fi
+  const k = fieldRowKind(r)
+  if k == null { return -1 }
+  if !fieldTypedNullWrites(si, fi) { return -1 }
+  match k {
+    "nullist" | "nulu8list" | "nuli64list" | "nulf32list" | "nulv128list" | "nulf64list" | "nulstrlist" | "nulclosure" => {
+      fbRefNullForKind(
+        k,
+        if k == "nulu8list" { fieldRowPackedRow(r) } else { -1 },
+      )
+      return 0
+    }
+    "nulstruct" | "nulvariant" => {
+      const tgt = sFieldTgtStructIdx(si, fi)
+      if tgt < 0 { return -1 }
+      fbRefNull(sHeapIdx[tgt])
+      return 0
+    }
+    "nulreflist" => {
+      const rs = sFieldRefSlot(si, fi)
+      if rs >= 0 && rs < rlWrapIdx.length {
+        fbRefNull(rlWrapIdx[rs])
+        return 0
+      }
+      return -1
+    }
+    "nulmap" => {
+      fbRefNull(mapTypeIdxOf(sFieldMapShape(si, fi)))
+      return 0
+    }
+    // `fieldNullOwnOf` wrote these where they have a null; here they have none.
+    "nulstr" | "nulbool" | "i32" | "nulnone" | "union" | "i64" | "f64" | "f32" | "v128" | "struct" | "list" | "str" | "reflist" | "map" | "variant" | "closure" | "u8list" | "i64list" | "f32list" | "v128list" | "f64list" | "strlist" => {
+      return -1
+    }
+  }
 }
 
-// After the default: the present 0/1 boxed under the boolean arm's tag, and the end.
-function coalNulBoolJoinPresent(): i32 {
-  fbElse() // 0x05 else — present → the 0/1 under the boolean arm's tag
-  fbI32Const(scalarTagOfKind(1))
-  fbLocalGet(widenTmpSlot(4000))
-  atomArmBoxTail(1, true)
-  fbEnd()  // 0x0b end
+// Whether the list on the stack, of frame kind `kind` (ref-list row `slot`), holds the open mark,
+// leaving 1 or 0. An open list is never written, so its length is 0.
+function emitListOpenTest(kind: ListKind, slot: i32) {
+  fbStructGet(spreadWrapIdx(kind, slot), 2)
+  fbI32Const(LIST_OPEN_CAP)
+  fbI32Bin(70) // 0x46 i32.eq
   return 0
 }
 
-// The stash of a union-field `??`'s receiver `recv` along plan `p`: -1 for a re-readable place,
-// which each arm writes again, else the slot one evaluation is kept in (D17059).
-function coalFieldRecvStash(recv: i32, p: CoalFieldPlan): i32 {
-  if unionEqOperandOk(recv) || p.cfHeap < 0 { return -1 }
-  return coalFieldRecvSlot(p.cfHeap)
+// A value-atom payload of kind `cak` as the box's `anyref` holds it: a scalar wrapped in its value
+// box, a string or list as itself.
+function atomPayloadTail(cak: i32): i32 {
+  if atomIsRefKind(cak) { return 0 }
+  if scalarSelfBoxed(cak) {
+    return emitFail(
+      "emitProgram: internal: a self-boxed scalar's payload was built apart from its tag",
+    )
+  }
+  const vb = vbHeapIdxOfKind(cak)
+  if vb < 0 { return emitFail("emitProgram: union atom has no value box") }
+  fbStructNew(vb)
+  return 0
 }
 
-function coalFieldNullTest(p: CoalFieldPlan) {
-  coalFieldRead(p)        // the union box
+// The unbox itself: recover the box's `anyref` payload and cast it to `heapIdx`, nullably when
+// `exprIx` is narrowed to `X | null`. Emitted after the value, so the box is already on the
+// stack. A negative `heapIdx` emits nothing: a destination whose table slot never resolved has
+// no cast target, and `ref.cast -1` would put a garbage heap index in the module.
+function emitNarrowedArmUnboxTo(heapIdx: i32, exprIx: i32, fnIx: i32) {
+  if !armUnboxCastOwed(heapIdx, exprIx, fnIx) { return 0 }
+  return emitArmUnboxCast(heapIdx, armUnboxNullable(exprIx, fnIx))
+}
+
+// What arm `mode` of member `vi`, field `fi`, writes before its receiver push: a box's tag. The
+// constant arms write theirs whole here. Returns -1 on a failure.
+function sharedArmHead(
+  mode: SharedArmMode,
+  code: i32,
+  vi: i32,
+  fi: i32,
+  readIx: i32,
+  fnIx: i32,
+): i32 {
+  return match mode {
+    "null" => {
+      const nk = sharedArmNullOf(code, vi, fi)
+      if nk == SHARED_NULL_ATOM {
+        fbI32Const(0 - 1)
+      } else if nk == SHARED_NULL_BOOL {
+        fbI32Const(2)
+      } else if nk == SHARED_NULL_REF {
+        fbRefNullNone()
+      } else if nk == SHARED_NULL_DEAD {
+        fbUnreachable()
+      } else if nk == SHARED_NULL_BOX {
+        boxNullNew()
+      } else {
+        return emitFail(
+          "emitProgram: internal: a shared read's null arm names no constant",
+        )
+      }
+      0
+    }
+    "litAtom" => {
+      fbI32Const(internAtom(quoteLex(sharedFieldArmLitTexts(vi, fi)[0])))
+      0
+    }
+    "setToStr" => if sharedFieldArmSetTexts(vi, fi).length == 0 { emitFail(
+      "emitProgram: a shared field read widens a literal set with no members",
+    ) } else { 0 }
+    "nulSetBox" => if sharedFieldArmSetTexts(vi, fi).length == 0 { emitFail("emitProgram: a shared field read boxes a literal set with no members") } else { 0 }
+    "strToAtom" => if sharedArmAtomTexts(vi, fi, readIx).length == 0 { emitFail("emitProgram: literal-union atom narrowing with no members") } else { 0 }
+    "read" => {
+      if sharedArmRefTag(code, vi, fi, readIx, fnIx) >= 0 {
+        if !sharedFieldArmNullable(vi, fi) {
+          fbI32Const(sharedArmBoxTagOf(vi, fi, readIx, fnIx))
+        }
+      } else if sharedArmSetStr(code, vi, fi) {
+        fbI32Const(scalarTagOfKind(2))
+      } else if sharedFieldReadBoxes(code, vi, fi) {
+        fbI32Const(sharedArmBoxTagOf(vi, fi, readIx, fnIx))
+      }
+      0
+    }
+  }
+}
+
+// After the receiver box: arm `i`'s tag test of plan `code` over members `vis`, then the open of
+// the `if` whose result is the field's rep.
+function sharedArmTestTail(code: i32, vis: i32[], fis: i32[], i: i32) {
+  fbStructGet(uBoxIdx, 0)
+  fbI32Const(uTags[vis[i]])
+  fbI32Bin(70)
+  const a = sharedFieldValueArm(vis, fis)
+  const own = variantFieldTypeAt(vis[a], fis[a])
+  if code == FC_NUL_STR && (own == FC_NUL_LIT_UNION || own == FC_I32) {
+    return fbIfRefNul(sTy(), true)
+  }
+  if sharedFieldCodeDispatchable(code)
+    || code == FC_NUL_LIT_UNION
+    || code == FC_NUL_BOOL {
+    return fbIfForSharedField(code)
+  }
+  fbOpenIf()
+  return pushFieldStorage(code, uFieldStorageSlot(vis[a], fis[a]))
+}
+
+// Join a spread literal's item groups, each a list in its own frame slot, of (`kk`, `row`) or,
+// for a source whose element is a subtype of the row's, of that source's own row
+// (`groupRows`): allocate the destination once, then one `array.copy` per group in source order.
+function spreadJoinGroups(
+  arrIx: i32,
+  slots: i32[],
+  groupRows: i32[],
+  wrap: i32,
+  back: i32,
+  kk: ListKind,
+  row: i32,
+  seq: i32,
+) {
+  const sid = spreadSlotIdOf(arrIx)
+  if sid >= SPREAD_ORDINAL_CAP {
+    return emitFail(
+      "emitProgram: a spread literal's slot ordinal overflows its slot key",
+    )
+  }
+  const totL = if sid >= 0 { spreadJoinTmpSlot(2 * sid) } else { widenTmpSlot(2000 + 2 * seq) }
+  const offL = if sid >= 0 { spreadJoinTmpSlot(2 * sid + 1) } else { widenTmpSlot(2001 + 2 * seq) }
+  const dstL = if sid >= 0 { spreadDstIdSlot(kk, row, sid) } else { spreadDstBackSlot(kk, row, seq) }
+  fbI32Const(0)
+  fbLocalSet(totL)
+  let t = 0
+  while t < slots.length {
+    fbLocalGet(totL)
+    fbLocalGet(slots[t])
+    fbStructGet(spreadWrapIdx(kk, groupRows[t]), 1) // the group's logical length
+    fbI32Bin(106)                                   // 0x6a i32.add
+    fbLocalSet(totL)
+    t = t + 1
+  }
+  fbLocalGet(totL)
+  fbArrayNewDefault(back)
+  fbLocalSet(dstL)
+  // The result wrapper is built FIRST and left on the stack, so the `array.copy` runs below
+  // consume their own operands and nothing has to re-read it — `emitArrSlice`'s discipline.
+  // The backing rides a NULLABLE frame slot and the wrapper's field is not, so it recovers.
+  fbLocalGet(dstL)
+  fbRefAsNonNull()
+  fbLocalGet(totL)
+  fbLocalGet(totL)
+  fbStructNew(wrap)
+  fbI32Const(0)
+  fbLocalSet(offL)
+  let c = 0
+  while c < slots.length {
+    const gw = spreadWrapIdx(kk, groupRows[c])
+    fbLocalGet(dstL)   // dest backing
+    fbLocalGet(offL)   // dest offset
+    fbLocalGet(slots[c])
+    fbStructGet(gw, 0) // src backing
+    fbI32Const(0)      // src offset
+    fbLocalGet(slots[c])
+    fbStructGet(gw, 1) // count
+    fbArrayCopy(back, spreadBackIdx(kk, groupRows[c]))
+    if c + 1 < slots.length {
+      fbLocalGet(offL)
+      fbLocalGet(slots[c])
+      fbStructGet(gw, 1)
+      fbI32Bin(106) // i32.add
+      fbLocalSet(offL)
+    }
+    c = c + 1
+  }
+  return 0
+}
+
+// Construct an EMPTY map `Map()` onto `body`: every array the shared empty backing of its type.
+function emitMapNew(slot: i32) {
+  if slot == -3 { return failMapValueType() }
+  // The keys backing's type reads the op context, so pin it to the shape being constructed
+  // (a `Map()` is not reached through `emitMapRecvKey`).
+  const savedCm = cmSlot
+  cmSlot = slot
+  fbBacking(cmKeysBack(), 0) // MF_KEYS, in the key's own rep
+  cmSlot = savedCm
+  fbBacking(mvValsBackOf(slot), 0) // MF_VALS
+  // live: in a module that deletes it grows in lockstep with the keys backing.
+  fbBacking(aTy(), 0)
+  // index: empty, small mode. The append past `SMALL_MAP` entries builds it (`__map_resize__`);
+  // from then occupancy, dead markers included, stays under 1/2 by resizing at `count*2 >= cap`,
+  // so every probe reaches a free slot under any mix of inserts and deletes (D2280).
+  fbBacking(aTy(), 0)
+  // count = 0, size = 0.
+  fbI32Const(0)
+  fbI32Const(0)
+  // seqs (empty) and the next sequence (0), in a module that deletes (D2315).
+  if gMapDeletes {
+    fbBacking(ia64Ty(), 0)
+    fbI64Const(0, 0)
+  }
+  // map struct { keys, vals, live, index, count, size, hashes[, seqs, next] } — the mono
+  // struct, or the mv slot's (identical shape, vals field referencing the slot's wrapper).
+  fbStructNew(mapTypeIdxOf(slot))
+  return 0
+}
+
+// The module list of the `n` constants in `init`, at `t`'s backing and wrapper: its global, or
+// -1 where none is minted.
+function forLitHoistClose(init: u8[], n: i32, t: ForLitHoistTys): i32 {
+  const prev = wTarget(init)
+  fbArrayNewFixed(t.fhBack, n)
+  arrLitWrap(n, t.fhWrap)
+  wTarget(prev)
+  const g = synthConstRefIdx(t.fhWrap, init)
+  return if g < 0 { -1 } else { g }
+}
+
+// After read `k` of row `row`'s receiver `recvIx`: that header field into its local. A raw
+// string's header is `{backing, start, len}`, three reads; a list's `{backing, len}`, two.
+function hoistReadTail(row: i32, k: i32, recvIx: i32, fnIx: i32) {
+  if hoistRowIsStr(row) {
+    if k == 0 {
+      fbStrBack()
+      fbLocalSet(lhBack[row])
+    } else if k == 1 {
+      fbStrStart()
+      fbLocalSet(lhStart[row])
+    } else {
+      fbStrLen()
+      fbLocalSet(lhLen[row])
+    }
+    return 0
+  }
+  const wrapTy = hoistWrapTyOfRow(row)
+  if k == 0 {
+    svSyncRecv(recvIx, fnIx)
+    fbStructGet(wrapTy, 0) // field 0: backing
+    fbLocalSet(lhBack[row])
+  } else {
+    fbStructGet(wrapTy, 1) // field 1: len
+    fbLocalSet(lhLen[row])
+  }
+  return 0
+}
+
+// The write half of the pair above.
+export function saAccSet(slot: i32, gIx: i32) {
+  if slot >= 0 {
+    fbLocalSet(slot)
+    return 0
+  }
+  return emitUserGlobalSet(gIx)
+}
+
+// The heap and field of bundle read `arg`'s member `m` (`emitBundleMemberPick`'s pick); heap -2
+// where the record holds no such member, which legacy refuses.
+function bundleMemberPickOf(arg: i32, m: i32, fnIx: i32): BundlePick {
+  const rp = bundleParamOfRead(unwrapParen(arg), fnIx)
+  const ua = unwrapParen(arg)
+  const si = if rp >= 0 { paramStructIdxOf(rp) } else if ua >= 0 && nodeAt(ua) is Ident { holderRecordRow(identDeclOf(ua), fnIx) } else { -1 }
+  const fi = if m >= 0 { sFieldIndex(si, "c" + i32ToStr(m)) } else { -1 }
+  if fi < 0 || si < 0 || si >= sHeapIdx.length {
+    const bad: BundlePick = { bpHeap: -2, bpField: -1, bpTy: -1, bpKey: "" }
+    return bad
+  }
+  const pk: BundlePick = {
+    bpHeap: sHeapIdx[si],
+    bpField: fi,
+    bpTy: -1,
+    bpKey: "",
+  }
+  return pk
+}
+
+// The walk's cursor start into `lp.iIdx`: 0, or for a string source its start in backing
+// coordinates, with the backing, the exit bound and the decoder's packed width in slots of
+// their own (`lp.fiSBack`, `lp.fiSEnd`, `lp.fiSPk`), so the loop runs no `struct.get`.
+function emitForInCursorInit(lp: ForInLoop) {
+  if lp.strSrc {
+    lp.fiSBack = strBackSlot()
+    lp.fiSEnd = strI32Slot()
+    // the packed `(width << 24) | cp` `__utf8_dec__` returns: the loop variable is still a
+    // code point, but the stride is now data-dependent, so the width must survive the body
+    // to reach the increment. Its own slot per loop, so a nested `for cp in t` cannot clobber it.
+    lp.fiSPk = strI32Slot()
+    fbLocalGet(lp.lIdx)
+    fbStrBack()
+    fbLocalSet(lp.fiSBack)
+    fbLocalGet(lp.lIdx)
+    fbStrStart()
+    fbLocalGet(lp.lIdx)
+    fbStrLen()
+    fbI32Bin(106) // 0x6a i32.add — the one-past-the-end backing offset
+    fbLocalSet(lp.fiSEnd)
+    fbLocalGet(lp.lIdx)
+    fbStrStart()
+  } else {
+    fbI32Const(0)
+  }
+  fbLocalSet(lp.iIdx)
+}
+
+// `emitForInLoop`'s step: cursor += <stride>, one element for every source but a string, which
+// strides by the UTF-8 width of the sequence just decoded, parked in the high byte of `fiSPk`
+// (never 0). A key walk's pair index advances too, on the path the BODY ran, so a deleted
+// entry does not consume one.
+function emitForInStep(lp: ForInLoop) {
+  const iIdx = lp.iIdx
+  fbLocalGet(iIdx)
+  if lp.strSrc {
+    fbLocalGet(lp.fiSPk)
+    fbI32Const(24)
+    fbI32Bin(118) // 0x76 i32.shr_u
+  } else {
+    fbI32Const(1)
+  }
+  fbI32Bin(106) // 0x6a i32.add
+  fbLocalSet(iIdx)
+  if lp.hasPair && !lp.pairIsVal {
+    let pStep = lp.pIdx
+    if lp.pCtr >= 0 { pStep = lp.pCtr }
+    fbLocalGet(pStep)
+    fbI32Const(1)
+    fbI32Bin(106) // 0x6a i32.add
+    fbLocalSet(pStep)
+  }
+}
+
+function userGlobalWriteClass(gi: i32, c: GlobalCtx): GlobalWriteClass {
+  if gi >= 0 && gi < gPromoOk.length && gPromoOk[gi] == 1 { return "promo" }
+  if globalCellIsImmutable(gi) { return "immutable" }
+  // A write a function can make before the initializer ran would be overwritten by it (D2654);
+  // the start function's own writes are its initializers and the checker orders the rest.
+  if !c.gcInStart && initGuardNeeded(gi, true, c) { return "guard" }
+  return "plain"
+}
+
+// The write half of the chokepoint above — `local.set` into the start function's frame
+// for a promoted binding, else `global.set` of its cell.
+function emitUserGlobalSet(gi: i32) {
+  const c = globalCtxNow()
+  match userGlobalWriteClass(gi, c) {
+    "promo" => {
+      const ps = promoSlotIn(gi, c)
+      if ps < 0 {
+        return emitFail(
+          "emitProgram: promoted top-level binding written outside the top-level statement list",
+        )
+      }
+      fbLocalSet(ps)
+      return 0
+    }
+    // An immutable cell is written only by its constexpr; a store here would be invalid wasm.
+    "immutable" => {
+      return emitFail("emitProgram: a store to an immutable module const")
+    }
+    "guard" => {
+      if emitInitGuard(gi, "written") < 0 { return -1 }
+    }
+    "plain" => {}
+  }
+  fbGlobalSet(userGlobalIdx(gi))
+  const bit = initBitOf(gi)
+  if bit >= 0 {
+    fbI32Const(1)
+    fbGlobalSet(bit)
+  }
+  return 0
+}
+
+// Emits the null `own` names (`nullOwnAt`): the shared tail of every `null` value.
+function emitNullOwn(own: i32) {
+  if own == NULL_OWN_BOX { return boxNullNew() }
+  if own == NULL_OWN_BOOL { return fbI32Const(2) }
+  if own == NULL_OWN_ATOM { return fbI32Const(-1) }
+  if own == NULL_OWN_STR { return fbRefNull(sTy()) }
+  return fbRefNullNone()
+}
+
+// Opens arm `m` of arm-site read `idxIx`'s tag chain over the box in local `slot` (the name re-read
+// when -1): its tag test, the arm's `if` at the read's rep, the payload cast into the arm's wrapper
+// local, which it returns; -1 on failure.
+function armSiteArmOpen(idxIx: i32, slot: i32, m: i32, fnIx: i32): i32 {
+  const recv = armSiteRecv(idxIx)
+  const t = listIsArmTag(m)
+  if t < 0 || armSiteTyOf(idxIx, m, fnIx) < 0 {
+    return emitFail(
+      "emitProgram: a union-of-lists arm has no box tag or element to read",
+    )
+  }
+  const loc = armWrapLocal(m)
+  const heap = armHeapOf(m)
+  if loc < 0 || heap < 0 {
+    return emitFail(
+      "emitProgram: a union-of-lists arm has no wrapper to read through",
+    )
+  }
+  if armRecvPush(recv, slot, fnIx) < 0 { return -1 }
+  armSiteArmTest(idxIx, t, fnIx)
+  if armRecvPush(recv, slot, fnIx) < 0 { return -1 }
+  return armSiteArmCast(m)
+}
+
+// After arm-site read `idxIx`'s box: its tag tested against arm tag `t`, opening the arm's `if` at
+// the read's rep.
+function armSiteArmTest(idxIx: i32, t: i32, fnIx: i32) {
+  fbStructGet(uBoxIdx, 0)
+  fbI32Const(t)
+  fbI32Bin(70) // 0x46 i32.eq
+  if armSiteUName(idxIx, fnIx) != "" {
+    fbIfRef(uBoxIdx)
+  } else {
+    fbOpenIf()
+    fbValtype(repSigKindOfTy(nodeTyAt(idxIx, fnIx)) ?? "i32", -1)
+  }
+  return 0
+}
+
+// After the box again: arm `m`'s payload cast into its wrapper local, which it returns; -1 for an
+// arm with none.
+function armSiteArmCast(m: i32): i32 {
+  const loc = armWrapLocal(m)
+  const heap = armHeapOf(m)
+  if loc < 0 || heap < 0 {
+    return emitFail(
+      "emitProgram: a union-of-lists arm has no wrapper to read through",
+    )
+  }
+  boxPayloadAs(heap)
+  fbLocalSet(loc)
+  return loc
+}
+
+// After numeric union `ix`'s box is stashed in slot `bs`: its conversion to kind `to` at the
+// member it holds, the dispatch `emitNumUnionConvert` and the IR's conversion both write.
+function numUnionConvertTail(ix: i32, to: i32, fnIx: i32, bs: i32): i32 {
+  return njConvertArm(njMembersOf(ix, fnIx), 0, bs, to)
+}
+
+// The null test on the box on the stack: its tag is the null tag.
+function coalTagIsNull() {
   fbStructGet(uBoxIdx, 0) // field 0: tag
   fbI32Const(nullBoxTag())
-  fbI32Bin(70)            // 0x46 i32.eq → null?
+  fbI32Bin(70) // 0x46 i32.eq → null?
+}
+
+// The open of boxed `??` arm `arm` once its operand's box is on the stack: the stash into `slot`,
+// the tag test and the `if` at the result's block type. A list element tests presence and writes
+// its unboxed present arm first, then the `else`. Returns 0, or -1.
+function coalBoxOpen(
+  arm: CoalBoxArm,
+  slot: i32,
+  e: BinExpr,
+  lhsIx: i32,
+  exprIx: i32,
+  fnIx: i32,
+): i32 {
+  if arm == "elem" { return coalElemOpen(slot, e, lhsIx, exprIx, fnIx) }
+  if coalBoxStashes(arm) {
+    fbLocalSet(slot)
+    fbLocalGet(slot)
+  }
+  coalTagIsNull()
+  if arm == "valBox" || arm == "callBox" {
+    fbIfRef(uBoxIdx) // 0x04 if, (ref $uBoxIdx) blocktype
+    return 0
+  }
+  const k = coalBoxValueKind(arm, e, lhsIx, exprIx, fnIx)
+  if k < 0 {
+    return emitFail("coalBoxOpen: `??` arm " + arm + " has no result kind")
+  }
+  fbIf(valBlockTypeOfKind(k)) // 0x04 if, value blocktype
+  return 0
+}
+
+// A list element's open: stash the box, then present is a box there whose tag is not the null
+// tag. A `.get` miss yields no box at all, so its test short-circuits on `ref.is_null`; a
+// subscript traps out of range and keeps the one test. The present arm unboxes the element's
+// own atom and widens it to the result's, which a wider default makes wider (D3795).
+function coalElemOpen(
+  slot: i32,
+  e: BinExpr,
+  lhsIx: i32,
+  exprIx: i32,
+  fnIx: i32,
+): i32 {
+  fbLocalSet(slot)
+  if isListGetCall(e.binLeft, fnIx) {
+    fbLocalGet(slot)
+    fbRefIsNull()
+    fbIf(127)
+    fbI32Const(0)
+    fbElse()
+    fbLocalGet(slot)
+    fbStructGet(uBoxIdx, 0) // field 0: tag
+    fbI32Const(nullBoxTag())
+    fbI32Bin(71) // 0x47 i32.ne
+    fbEnd()
+  } else {
+    fbLocalGet(slot)
+    fbStructGet(uBoxIdx, 0) // field 0: tag
+    fbI32Const(nullBoxTag())
+    fbI32Bin(71) // 0x47 i32.ne — present?
+  }
+  // The result is read at the instance's pin, since a generic body records its `??` at the hole
+  // (D3744).
+  const k = coalBoxValueKind("elem", e, lhsIx, exprIx, fnIx)
+  const ak = coalBoxAtomKind("elem", e, lhsIx, fnIx)
+  const vb = vbHeapIdxOfKind(ak)
+  fbIf(nulBoxScalarValtype(k))
+  fbLocalGet(slot)
+  boxPayloadAs(vb) // field 1: the payload anyref
+  fbStructGet(vb, 0)
+  njConvert(ak, k)
+  fbElse()
+  return 0
+}
+
+// The `else` of boxed `??` arm `arm` after its default: the stashed box, or for a scalar result
+// the stash unboxed and widened. A binding re-reads its box after this; a list element's present
+// arm came first. Returns 0, or -1.
+function coalBoxElse(
+  arm: CoalBoxArm,
+  slot: i32,
+  e: BinExpr,
+  lhsIx: i32,
+  exprIx: i32,
+  fnIx: i32,
+): i32 {
+  if arm == "elem" { return 0 }
+  fbElse() // 0x05 else — present
+  if arm == "callBox" {
+    fbLocalGet(slot)
+    return 0
+  }
+  if arm != "callScalar" { return 0 }
+  fbLocalGet(slot)
+  boxPayload(BOX_ARM_ANY) // field 1: value (anyref)
+  const ak = coalBoxAtomKind(arm, e, lhsIx, fnIx)
+  const kvb = vbHeapIdxOfKind(ak)
+  if kvb < 0 {
+    return emitFail("emitProgram: union call atom has no value box")
+  }
+  fbRefCast(kvb)
+  fbStructGet(kvb, 0) // the scalar payload
+  return coalWidenUnboxed(ak, coalBoxValueKind(arm, e, lhsIx, exprIx, fnIx))
+}
+
+// The end of boxed `??` arm `arm`: a binding's re-read box unboxed at its residual atom and
+// widened to the result's kind when the result is a scalar, then the `if`'s end. Returns 0, or -1.
+function coalBoxEnd(
+  arm: CoalBoxArm,
+  e: BinExpr,
+  lhsIx: i32,
+  exprIx: i32,
+  fnIx: i32,
+): i32 {
+  if arm == "valScalar" {
+    const ak = coalBoxAtomKind(arm, e, lhsIx, fnIx)
+    if emitUnionUnboxTail(ak) < 0 { return -1 }
+    if coalWidenUnboxed(ak, coalBoxValueKind(arm, e, lhsIx, exprIx, fnIx)) < 0 {
+      return -1
+    }
+  }
+  fbEnd() // 0x0b end
+  return 0
+}
+
+// After a staged list-op receiver's read: its recover where owed, then the frame's `recvRef`.
+export function stageListRecvTail(objIx: i32, fnIx: i32, base: i32) {
+  const r = nodeAt(unwrapParen(objIx))
+  if r is Ident {
+    if globalNulListCellRead(fnIx, unwrapParen(objIx)) {
+      fbRefAsNonNull() // 0xd4
+    } else if capturedNulListCellRead(fnIx, r.identName) {
+      fbRefAsNonNull() // 0xd4
+    }
+  } else if nulRecvNeedsRecover(objIx, fnIx) {
+    // A narrowed nullable field/index/call receiver reads `(ref null $wrap)` (D2235).
+    fbRefAsNonNull() // 0xd4
+  }
+  fbLocalSet(base + 3) // local.set recvRef
+  return 0
 }

@@ -7,10 +7,14 @@ import {
   RRecord,
   RepDesc,
   boxNarrowAtomFor,
+  boxTagOfPrim,
   boxTagOfTy,
   boxWidenAtomFor,
   declTyIxOfName,
   fieldCodeIn,
+  fieldLitTyIn,
+  mapShapeKeyInt,
+  mapShapeKeyKind,
   nodeMapValTyIx,
   nodeRepIs,
   nodeRepIsAtom,
@@ -34,6 +38,7 @@ import {
   repVariantShapeRowOf,
   rlElemKindAt,
   sFieldElemTyIxAt,
+  scalarTagOfKind,
   tyClosedByTags,
   tyIsNulScalarBox,
   tyMapKeyKind,
@@ -74,10 +79,12 @@ import {
   ListKind,
   MVK_STRUCT,
   MVK_UNION,
+  PK_U8,
   RLK_CLOSURE,
   RLK_REF_LIST,
   RLK_STRUCT,
   RLK_UNION,
+  V128_LIST_KIND,
   VKind,
   armFieldNames,
   armFieldStoreTy,
@@ -87,6 +94,9 @@ import {
   capStartTbl,
   cboxReadsCell,
   cboxStoreCells,
+  cloCellTarget,
+  cloCellUsed,
+  cmSlot,
   coalLinkChainOf,
   emitPhaseReached,
   emitRootIx,
@@ -116,6 +126,7 @@ import {
   localLoopIter,
   localPairIter,
   localStructIdx,
+  mIntMonoArmUsed,
   monoFieldReadTyIn,
   mvClassIsScalar,
   mvValClassOf,
@@ -125,12 +136,17 @@ import {
   mvValName,
   mvValRep,
   nestedNameBySid,
+  pkRowOfKind,
   pkRowOfPrim,
   rlElemName,
   rlElemNullable,
   rlElemTyIx,
   rlListOfRowMint,
+  rlWrapIdx,
+  sDeclared,
   sFieldCount,
+  sFieldLitTyIx,
+  sFieldNames,
   sFieldStart,
   sFieldStoreTy,
   sHeapIdx,
@@ -147,6 +163,7 @@ import {
   uFieldCount,
   uFieldStart,
   uTags,
+  uVarRow,
   uVarTyIx,
   uVariants,
   unNames,
@@ -204,7 +221,9 @@ import {
   mapMonoShapeOfKey,
   mapSetShapeOfKey,
   mapShapeFoldSet,
+  mapShapeIsMono,
   mapShapeIsSet,
+  mapShapeSetToMap,
   valKeyWalkCode,
 } from "./map_shapes"
 import { instHeaderCalleeSlot } from "./inst_ty"
@@ -247,12 +266,14 @@ import {
   objNestedFieldCompat,
   paramNulRefArray,
   paramRefArrayName,
+  sharedFieldArmAtomKind,
   sharedFieldArmBoxKind,
   sharedFieldArmBoxesAtomSet,
   sharedFieldArmConverts,
   sharedFieldArmLitTexts,
   sharedFieldArmNulSet,
   sharedFieldArmNull,
+  sharedFieldArmTag,
   sharedFieldArmsBoxable,
   sharedFieldLitSetPlan,
   sharedFieldNulBoolPlan,
@@ -355,7 +376,12 @@ import {
   tyProvesNonNull,
   widenLitTy,
 } from "./check_relate_core"
-import { unionTyMemberTys } from "./emit_map_twins"
+import {
+  mapArmTagOfTy,
+  mapSlotTag,
+  mapTwinSame,
+  unionTyMemberTys,
+} from "./emit_map_twins"
 import { REC_STORE_DEPTH } from "./check_ty_relate"
 import {
   NICHE_NUL_MAP,
@@ -391,6 +417,7 @@ import {
   msSoleMemberTy,
   rlElemUnionName,
   rlElemUnionRow,
+  unMemIsMap,
   unMemIsRefElemArray,
   unRowOfCanonFolded,
   unionMemberSetOfRow,
@@ -399,7 +426,12 @@ import {
 } from "./emit_union_registry"
 import { valueTailLeaves } from "./check_num_adopt"
 import { callBuiltTy } from "./check_store_rep"
-import { emitFail } from "./emit_bytes"
+import {
+  emitFail,
+  emitFailAt,
+  envCacheSlotOf,
+  mapKeysBackTyOfKey,
+} from "./emit_bytes"
 import { unRowOfTyKey } from "./emit_union_tykey"
 import {
   constLitSetTy,
@@ -408,6 +440,7 @@ import {
 } from "./check_leaf_steps"
 import {
   bundleCallSig,
+  bundleHandMemberOf,
   bundleRetParamOf,
   bundleSigsOfParam,
 } from "./emit_bundle"
@@ -474,6 +507,7 @@ import {
   binderNameAt,
   blockLiveTail,
   callIsNever,
+  elseIfLink,
   externLinkOf,
   externRetIsVoid,
   fnNameIsLambda,
@@ -487,6 +521,7 @@ import {
   nodeAt,
   nodeChildren,
   nodeChildrenPush,
+  nodeSpineChildren,
   shapeTyTestAt,
   spreadArgOf,
   ufcsAliasAtSite,
@@ -592,6 +627,7 @@ import {
   fieldRowIsStr,
   fieldRowIsUnionBox,
   fieldRowNumKind,
+  fieldRowPackedRow,
   fieldRowSlotTable,
   fieldScalarKindOf,
   sFieldFlatRow,
@@ -610,6 +646,7 @@ import {
   tyIsRefShaped,
   uFieldElemTyIxAt,
   variantFieldIsLitUnion,
+  variantFieldIsLitUnionArray,
   variantFieldIsRecordRef,
   variantFieldIsUnionBox,
   variantFieldNumKind,
@@ -628,6 +665,8 @@ import {
   moduleLocalLetOfRead,
   nulCloFlag,
   objFieldVal,
+  objLitDropsField,
+  objLitNeedsOrderStash,
   parentLetOwnedBy,
   parentLetReadAt,
   parentLoopOfDecl,
@@ -637,6 +676,7 @@ import {
   setShapeOfTy,
   tyIsFuncType,
   tyNameOf,
+  unionEqOperandOk,
   unwrapParen,
 } from "./emit_base"
 import {
@@ -675,6 +715,7 @@ import {
   elabAliasStorageTy,
   elabArmFeOf,
   elabBundleRecordOf,
+  elabCallHandMemberAt,
   elabCallResultMember,
   elabCallResultTy,
   elabDeclFnOf,
@@ -835,6 +876,7 @@ import {
   mvUnionIsScalarNull,
   mvValInnerRlSlotAt,
   mvValTyIxAt,
+  mvValUnionHasNull,
   rlElemIsNulNiche,
   structIdxOfElemTy,
   tyRefArrElemOf,
@@ -1011,6 +1053,8 @@ import {
   instanceTyOf,
   mapArmShapeOfTy,
   mapRecvTyIn,
+  mapShapeTwinned,
+  mapTwinOneStruct,
   mapTyPeel,
   nodeIsValueJoin,
   nodeTyInOf,
@@ -1026,6 +1070,7 @@ import {
   annRowOfNode,
   isUnionOfTy,
   mapShapeOfTyPeeled,
+  mapValueTyOf,
   mvShapeOfMapHeldTy,
   nliNameOf,
   rlElemMapShape,
@@ -1038,6 +1083,7 @@ import {
   valueUnionNameOfTy,
 } from "./emit_union_atoms"
 import {
+  SCRATCH_BY_BOTH,
   asExprHoleNumOpt,
   asExprIsUnionCast,
   asExprNumCastDomain,
@@ -1045,10 +1091,15 @@ import {
   asExprNumTgtName,
   asExprOperandIsHole,
   asTrapStructRow,
+  fnMvValStashLocal,
+  mapScr,
   memReadCheckerAtomKind,
+  scratchSlot,
+  unionHasAtomK,
+  unionHasAtomKindArm,
   unionStoreAtomKind,
 } from "./emit_union_casts"
-import { variantFieldIndex } from "./emit_variant_sig"
+import { variantFieldIndex, variantRowFieldTysSame } from "./emit_variant_sig"
 import { i32ListHas, strListHas } from "./listutil"
 import {
   emitPassGen,
@@ -17580,3 +17631,515 @@ export function scalarAtomNullableTy(atom: string): i32 {
   }
   return mkNullableTy(-1)
 }
+
+// The `pushFieldStorage` slot argument for struct `si`'s field `fi` — the one place the three
+// tables a field code can name are chosen between (nested-struct row, map shape, ref-list
+// row). `emitTypeSection`, the supertype prefix test and the object-literal order stash
+// (D1510) all read it, so the declared slot and the stash local cannot disagree.
+export function sFieldStorageSlot(si: i32, fi: i32): i32 {
+  // Only a ref-list field reads a ref-list slot; asking for any other would mint an unused row.
+  return match fieldRowSlotTable(sFieldStart[si] + fi) {
+    "struct" => sFieldTgtStructIdx(si, fi)
+    "map" => sFieldMapShape(si, fi)
+    "reflist" => sFieldRefSlot(si, fi)
+    "packed" => fieldRowPackedRow(sFieldStart[si] + fi)
+    "none" => -1
+  }
+}
+
+// Whether field `fi` of struct row `si` has a typed reference's null whose heap is fixed when emit
+// starts, `ref.null` of it: a nullable list or closure, or a nullable record or ref list whose row is
+// interned. A map's null takes its map shape's heap, which a later mint may move.
+function fieldTypedNullHas(si: i32, fi: i32): boolean {
+  if si < 0 || si >= sFieldStart.length { return false }
+  const k = fieldRowKind(sFieldStart[si] + fi)
+  if k == null { return false }
+  return match k {
+    "nullist" | "nulu8list" | "nuli64list" | "nulf32list" | "nulv128list" | "nulf64list" | "nulstrlist" | "nulclosure" => true
+    "nulstruct" | "nulvariant" => sFieldTgtStructIdx(si, fi) >= 0
+    "nulreflist" => sFieldRefSlot(si, fi) >= 0 && sFieldRefSlot(si, fi) < rlWrapIdx.length
+    "nulmap" | "nulstr" | "nulbool" | "i32" | "nulnone" | "union" | "i64" | "f64" | "f32" | "v128" | "struct" | "list" | "str" | "reflist" | "map" | "variant" | "closure" | "u8list" | "i64list" | "f32list" | "v128list" | "f64list" | "strlist" => false
+  }
+}
+
+// Whether `emitOmittedFieldNull` writes field `fi` of row `si`'s null as its heap's `ref.null`: a
+// typed reference (`fieldTypedNullHas`) or a nullable map, whose map struct it nulls.
+export function fieldTypedNullWrites(si: i32, fi: i32): boolean {
+  if fieldTypedNullHas(si, fi) { return true }
+  if si < 0 || si >= sFieldStart.length { return false }
+  return fieldRowKind(sFieldStart[si] + fi) == "nulmap"
+}
+
+// Whether frame `fnIx` reaches `fe`'s cell: it declares `fe`, or its env carries the cell.
+export function cloCellReaches(fe: i32, fnIx: i32): boolean {
+  if (
+    !cloCellUsed
+    || fe < 0
+    || fe >= cloCellTarget.length
+    || cloCellTarget[fe] == 0
+  ) {
+    return false
+  }
+  if envCacheSlotOf(fe) >= 0 { return true }
+  const at = fnStmtsPosOf(fnIx)
+  return at >= 0 && strListHas(captureNamesOf(at), capCellName(fe))
+}
+
+// The variant row object literal `objIx` is built at by `emitVariantStruct`'s layout loop alone:
+// its span sound, every field written, none outside the row but a constant the loop skips (D5342),
+// no stash; -1 otherwise.
+export function objLitVariantLayoutOf(objIx: i32, fnIx: i32): i32 {
+  return objLitVariantLayoutAt(objIx, objLitBuildVariantRow(objIx, fnIx))
+}
+
+// `objLitVariantLayoutOf` at variant row `vi`, the row a coerce builds the literal at: `vi`, or -1.
+export function objLitVariantLayoutAt(objIx: i32, vi: i32): i32 {
+  if vi < 0 || vi >= uFieldStart.length || vi >= uFieldCount.length {
+    return -1
+  }
+  const start = uFieldStart[vi]
+  const cnt = uFieldCount[vi]
+  if start < 0 || cnt < 0 || start + cnt > sFieldNames.length { return -1 }
+  if objLitDropsField(objIx, sFieldNames, start, cnt) { return -1 }
+  if objLitNeedsOrderStash(objIx, sFieldNames, start, cnt) { return -1 }
+  let fj = 0
+  while fj < cnt {
+    if objFieldVal(objIx, sFieldNames[start + fj]) < 0 { return -1 }
+    fj = fj + 1
+  }
+  return vi
+}
+
+// `objLitVariantStashOf` at variant row `vi`: `vi`, or -1.
+export function objLitVariantStashAt(objIx: i32, vi: i32): i32 {
+  if vi < 0 || vi >= uFieldStart.length || vi >= uFieldCount.length {
+    return -1
+  }
+  const start = uFieldStart[vi]
+  const cnt = uFieldCount[vi]
+  if start < 0 || cnt < 0 || start + cnt > sFieldNames.length { return -1 }
+  if objLitDropsField(objIx, sFieldNames, start, cnt) { return -1 }
+  if !objLitNeedsOrderStash(objIx, sFieldNames, start, cnt) { return -1 }
+  let fj = 0
+  while fj < cnt {
+    if objFieldVal(objIx, sFieldNames[start + fj]) < 0 { return -1 }
+    fj = fj + 1
+  }
+  return vi
+}
+
+// The tag a map of shape `sh` is BOXED under. An integer-keyed mono map tags above the
+// value-atom band only in a module whose collect pass saw it as a union arm, so a box built
+// without that mark is refused here rather than tagged into the band below.
+function mapBoxTag(sh: i32): i32 {
+  const s = mapShapeFoldSet(sh)
+  if mapShapeIsMono(s) && mapShapeKeyInt(s) && !mIntMonoArmUsed {
+    return emitFail(
+      "emitProgram: an integer-keyed map union arm was not collected",
+    )
+  }
+  return mapSlotTag(s)
+}
+
+// The tag the map value `exprIx` of shape `sh` boxes under in `unionName`. Where two map types
+// of the module's unions share that struct (D2493), each owns a tag, so the member is chosen by
+// TYPE: the union's one arm of the shape, else the arm the value's static type is.
+export function mapBoxTagOf(
+  sh: i32,
+  unionTy: i32,
+  exprIx: i32,
+  fnIx: i32,
+): i32 {
+  const s = mapShapeFoldSet(sh)
+  if !mapShapeTwinned(s) { return mapBoxTag(s) }
+  const vt = mapValueTyOf(exprIx, fnIx)
+  let arm = -1
+  let only = -1
+  let n = 0
+  const mems: i32[] = []
+  if unionTyMemberTys(unionTy, mems) {
+    let i = 0
+    while i < mems.length {
+      const m = mems[i]
+      if (
+        unMemIsMap(m)
+        && mapTwinOneStruct(mapShapeFoldSet(mapArmShapeOfTy(m)), s)
+      ) {
+        // Members the same type count once: `A | B` over two equal maps is one member.
+        if only < 0 || !mapTwinSame(only, m) { n = n + 1 }
+        only = m
+        if vt >= 0 && mapTwinSame(m, vt) { arm = m }
+      }
+      i = i + 1
+    }
+  }
+  if arm < 0 && n == 1 { arm = only }
+  if arm < 0 && n == 0 { arm = vt }
+  const tag = mapArmTagOfTy(arm, s)
+  if tag < 0 {
+    return emitFailAt(
+      "emitProgram: a map value's union arm cannot be told from another map of its representation",
+      exprIx,
+    )
+  }
+  return tag
+}
+
+// The heap a narrowed arm of type `a` is cast to: its variant row's, else its record's; -1 for none.
+export function armHeapOfTy(a: i32): i32 {
+  const x = tyPeelNul(a)
+  const vi = variantRowOfShapeTy(x)
+  if vi >= 0 { return variantHeap(vi) }
+  const si = structIndexOfTy(x)
+  if si >= 0 && si < sHeapIdx.length { return sHeapIdx[si] }
+  return -1
+}
+
+// Does the union carry an arm at the other operand's rep? One question, two instruments, split
+// on whether the code has a spelling: the seven scalar codes take the banked `unionHasAtomK`
+// with its keyword fall-through, and a container code — which `valueAtomNameOfKind` cannot name,
+// 7 being `i32[]` and `boolean[]` and `K[]` — takes the member walk. Both readers ask here.
+export function unionEqArmPresent(usid: i32, atom: string, eak: i32): boolean {
+  if atom == "" { return unionHasAtomKindArm(usid, eak) }
+  return unionHasAtomK(usid, atom, eak)
+}
+
+// The bridge is heap identity, not shape matching: `sHeapIdx` and `variantHeap` are two index spaces
+// over one wasm type space, and two rows that interned to the same wasm struct type hold
+// interchangeable values. Where they interned separately this answers -1 and the caller keeps its
+// loud refusal. Exactly one match, or none: two arms sharing a heap type do not fix the tag.
+export function eqConcreteVariantRow(exprIx: i32, fnIx: i32) {
+  const vi = exprVariantIndex(exprIx, fnIx)
+  if vi >= 0 { return vi }
+  // The nullable-niche storage class. A code-15 field read whose target is a union arm binds
+  // `nulvariant` (D1112), which `exprVariantIndex` declines because that resolver is the non-null
+  // one, and which `structIndexOfExpr` declines because an arm has no `sNames` row — so a cell
+  // between the two kinds falls through both rungs to the caller's loud refusal.
+
+  // Asked ahead of the heap scan because it is the exact answer: the bridge below infers a row
+  // from heap identity and must decline an ambiguous match, while this reads the arm the
+  // checker's own type names. The value is the same nullable niche the `nulstruct` operand parks,
+  // and the field `struct.get` traps on null exactly as it does for that one.
+  const nvi = nulVariantIdxOfExpr(exprIx, fnIx)
+  if nvi >= 0 { return nvi }
+  const ssi = structIndexOfExpr(exprIx, fnIx)
+  if ssi < 0 { return -1 }
+  if ssi >= sHeapIdx.length { return -1 }
+  const h = sHeapIdx[ssi]
+  let found = -1
+  let i = 0
+  while i < uVarRow.length {
+    if variantHeap(i) == h {
+      if found >= 0 { return -1 }
+      found = i
+    }
+    i = i + 1
+  }
+  return found
+}
+
+// The members a string read at its atoms narrows through: its row's literals, else read `readIx`'s.
+export function sharedArmAtomTexts(vi: i32, fi: i32, readIx: i32): string[] {
+  const texts = sharedFieldArmLitTexts(vi, fi)
+  if texts.length > 0 { return texts }
+  return tyLitMemberTexts(nodeTyIxOf(readIx))
+}
+
+// The tag a boxing `read` arm of member `vi`'s field `fi` boxes under: a ref field's
+// own tag in read `readIx`'s union, else its scalar atom's.
+export function sharedArmBoxTagOf(
+  vi: i32,
+  fi: i32,
+  readIx: i32,
+  fnIx: i32,
+): i32 {
+  const bk = sharedFieldArmAtomKind(vi, fi)
+  const rt = if readIx >= 0 { nodeTyAt(readIx, fnIx) } else { -1 }
+  const refTag = if bk < 0 && !sharedFieldArmBoxesAtomSet(vi, fi) { sharedFieldArmTag(vi, fi, rt) } else { -1 }
+  return if refTag >= 0 { refTag } else { scalarTagOfKind(bk) }
+}
+
+// Whether some member stores the field as a literal union or a literal-union list.
+export function sharedFieldAnyArmLitUnion(vis: i32[], fis: i32[]): boolean {
+  let i = 0
+  while i < vis.length && i < fis.length {
+    if variantFieldIsLitUnion(vis[i], fis[i]) { return true }
+    if variantFieldIsLitUnionArray(vis[i], fis[i]) { return true }
+    i = i + 1
+  }
+  return false
+}
+
+// Whether every member declares the field at one type, with no literal set among them — the
+// only case a store through the union is the same store into each member.
+export function sharedFieldTysIdentical(vis: i32[], fis: i32[]): boolean {
+  if vis.length < 1 || fis.length != vis.length { return false }
+  const at0 = uFieldStart[vis[0]] + fis[0]
+  let i = 0
+  while i < vis.length {
+    const at = uFieldStart[vis[i]] + fis[i]
+    if at < 0 || at >= sFieldNames.length || at >= sFieldLitTyIx.length {
+      return false
+    }
+    if at0 < 0 || at0 >= sFieldNames.length { return false }
+    if (
+      !variantRowFieldTysSame(at, at0)
+      || fieldLitTyIn(sFieldLitTyIx, sFieldStoreTy, at, "wasmEmit:12695") >= 0
+    ) {
+      return false
+    }
+    if variantFieldIsLitUnion(vis[i], fis[i]) { return false }
+    if variantFieldIsLitUnionArray(vis[i], fis[i]) { return false }
+    i = i + 1
+  }
+  return true
+}
+
+// Asked by every accessor below that picks between the two keys lists, the two probe helpers and
+// the two key scratch slots. Everything else is key-blind by construction: it reads the value
+// side, which the slot answers on its own.
+export function cmKeyKind() { return mapShapeKeyKind(cmSlot) }
+
+// The current op's keys backing heap type: the string-ref array for the string-keyed rep, the
+// i32, i64 or f64 array for an integer-keyed one.
+export function cmKeysBack() { return mapKeysBackTyOfKey(cmKeyKind()) }
+
+// The map shape `Map()` call `exprIx` builds in `fnIx`: its stamp's shape (D14226), keyed as its
+// receivers key it (D14229), or for a call whose type still holds a hole its binding's receivers'.
+// -1/-4/-6 the mono map by key, an mv slot >= 0 that value type's map struct, -3 none.
+export function mapNewShapeOf(exprIx: i32, fnIx: i32): i32 {
+  const mt = litRepTyAt(exprIx, fnIx)
+  const slot = if mt >= 0 { mapCtorShapeOf(exprIx, mt) } else { mapShapeAt(exprIx, fnIx) }
+  return mapShapeSetToMap(slot)
+}
+
+// Map receiver `recvIx`'s shape with a set folded onto its key's mono machinery; -3 for a value
+// type no map op writes.
+export function mapRecvShapeOf(recvIx: i32, fnIx: i32): i32 {
+  const sh = mapShapeOfExpr(recvIx, fnIx)
+  if sh == -3 { return -3 }
+  return mapShapeFoldSet(sh)
+}
+
+// True when a `??` DEFAULT is itself nullable — a bare `null` literal or a nullable-typed
+// expression. `m[k] ?? null` (over a nullable-value map) stays `V | null`, so the ref recover
+// must be skipped; a non-null default makes the whole `??` non-null.
+export function defExprNullable(ix: i32) {
+  const u = nodeAt(unwrapParen(ix))
+  if u is NullLit { return true }
+  return nodeTyIsNullable(ix)
+}
+
+// Whether a `??` read of union map slot `mslot`, whose union has null, keeps the box: a value of
+// more than one non-null member, or a nullable default (`mapGetOrUnionBoxOpen`, `…Tail`).
+export function mapGetOrUnionBoxOf(mslot: i32, defIx: i32): boolean {
+  if mslot < 0 || mslot >= mvValName.length || mvValKindAt(mslot) != "union" {
+    return false
+  }
+  if !mvValUnionHasNull(mslot) { return false }
+  const mtys: i32[] = []
+  if !msMemberTysOfSet(msSetOfTy(mvValTyIxAt(mslot)), mtys) { return false }
+  return mtys.length != 2 || defExprNullable(defIx)
+}
+
+// Whether map receiver `recvIx` is a Set, whose store leaves its never-read `vals` alone on
+// helper rows of its own.
+export function mapRecvIsSet(recvIx: i32, fnIx: i32): boolean {
+  return mapShapeIsSet(mapShapeAt(recvIx, fnIx))
+}
+
+// The local a set's value stash is, outside a store helper: an mv slot's own, else the map
+// frame's slot 14.
+export function mapSetValStashLocal(mslot: i32): i32 {
+  if mslot >= 0 { return fnMvValStashLocal(mslot) }
+  return mapScr() + 14
+}
+
+// Whether a struct compare evaluates its right operand `rIx` once into a stash: it is no
+// re-readable place.
+export function structEqStagesRight(rIx: i32): boolean {
+  return !unionEqOperandOk(rIx)
+}
+
+// Whether a struct compare stashes its left operand `lIx`: no re-readable place, or the right is
+// stashed, which may write it.
+export function structEqStagesLeft(lIx: i32, rIx: i32): boolean {
+  return structEqStagesRight(rIx) || !unionEqOperandOk(lIx)
+}
+
+// The box tag of the numeric `as` target at `ix`, read off the node's type as
+// `asExprNumTgtName` reads its spelling.
+export function asExprNumTgtKind(ix: i32): i32 {
+  return boxTagOfPrim(primNameOf(tyPeelNul(nodeTyIxOf(ix))))
+}
+
+// The member argument `i` (`arg`) of direct call `callIx` in `fnIx` hands of its bundle: the one
+// noted, else the one the elaboration chose for the callee's annotation; -2 for neither.
+export function bundleHandMemberAt(
+  callIx: i32,
+  i: i32,
+  arg: i32,
+  fnIx: i32,
+): i32 {
+  const m = bundleHandMemberOf(arg)
+  if m != -2 { return m }
+  // A tagged set's arm is noted at itself, a source call at its source.
+  const own = elabCallHandMemberAt(callIx, i, elabKeyOfFn(fnIx))
+  const ehm = if own >= -1 { own } else { elabCallHandMemberAt(nodeSrcOr(callIx), i, elabKeyOfFn(fnIx)) }
+  return if ehm >= -1 { ehm } else { -2 }
+}
+
+// The struct row and field index `emitFieldStoreStruct` stores field target `lhsIx` at, or [] when
+// it is no struct field.
+export function fieldStoreStructAt(lhsIx: i32, fnIx: i32): i32[] {
+  const t = nodeAt(lhsIx)
+  if !(t is Member) || !sDeclared { return [] }
+  const si = structIndexOfExpr(t.memObj, fnIx)
+  if si < 0 { return [] }
+  const fi = sFieldIndex(si, t.memProp)
+  if fi < 0 { return [] }
+  return [si, fi]
+}
+
+// The variant and field `emitFieldStoreNarrowed` stores field target `lhsIx` at, through the box
+// its receiver is narrowed from, or [].
+export function fieldStoreNarrowedAt(lhsIx: i32, fnIx: i32): i32[] {
+  const t = nodeAt(lhsIx)
+  if !(t is Member) { return [] }
+  const vi = memNarrowVariantIndex(lhsIx, fnIx)
+  if vi < 0 { return [] }
+  const fi = variantFieldIndex(vi, t.memProp)
+  if fi < 0 { return [] }
+  return [vi, fi]
+}
+
+// The variant and field `emitFieldStoreVariant` stores field target `lhsIx` at, or [].
+export function fieldStoreVariantAt(lhsIx: i32, fnIx: i32): i32[] {
+  const t = nodeAt(lhsIx)
+  if !(t is Member) { return [] }
+  const vi = memObjVariantIndex(t.memObj, fnIx)
+  if vi < 0 { return [] }
+  const fi = variantFieldIndex(vi, t.memProp)
+  if fi < 0 { return [] }
+  return [vi, fi]
+}
+
+// Whether a value `if`'s condition is the literal `true`, which decides its block `else` dead.
+export function valueIfLitTrue(condIx: i32): boolean {
+  const c = if condIx >= 0 { nodeAt(unwrapParen(condIx)) } else { null }
+  return c is BoolLit && c.boolVal == 1
+}
+
+// Does the code under `ix` assign the bare name `nm`, outside any nested function?
+export function stmtAssignsName(ix: i32, nm: string): boolean {
+  let cur = ix
+  while cur >= 0 {
+    const n = nodeAt(cur)
+    if n is FuncDecl { return false }
+    if n is BinExpr {
+      if n.binOp == "=" {
+        const t = nodeAt(unwrapParen(n.binLeft))
+        if t is Ident {
+          if t.identName == nm { return true }
+        }
+      }
+    }
+    const kids = nodeSpineChildren(cur)
+    let i = 0
+    while i < kids.length {
+      if stmtAssignsName(kids[i], nm) { return true }
+      i = i + 1
+    }
+    cur = elseIfLink(cur)
+  }
+  return false
+}
+
+// The struct row object literal `objIx` is built at by `emitObj`'s layout loop alone: every
+// field present, none dropped and none needing the source-order stash; -1 otherwise.
+export function objLitLayoutRowOf(objIx: i32, fnIx: i32): i32 {
+  if !sDeclared { return -1 }
+  return objLitLayoutRowAt(objIx, structIndexOfObjCtx(objIx, fnIx))
+}
+
+// `objLitLayoutRowOf` at struct row `si`, the row a destination builds the literal at: `si`, or -1.
+export function objLitLayoutRowAt(objIx: i32, si: i32): i32 {
+  if !sDeclared || si < 0 || si >= sFieldCount.length { return -1 }
+  const cnt = sFieldCount[si]
+  if objLitStashes(objIx, sFieldStart[si], sFieldCount[si]) { return -1 }
+  let fi = 0
+  while fi < cnt {
+    if objFieldVal(objIx, sFieldNames[sFieldStart[si] + fi]) < 0 { return -1 }
+    fi = fi + 1
+  }
+  return si
+}
+
+// `objLitStashRowOf` at struct row `si`, the row a destination builds the literal at: `si`, or -1.
+export function objLitStashRowAt(objIx: i32, si: i32): i32 {
+  if !sDeclared || si < 0 || si >= sFieldCount.length { return -1 }
+  const start = sFieldStart[si]
+  const cnt = sFieldCount[si]
+  if objLitDropsField(objIx, sFieldNames, start, cnt) { return -1 }
+  if !objLitNeedsOrderStash(objIx, sFieldNames, start, cnt) { return -1 }
+  let fi = 0
+  while fi < cnt {
+    if objFieldVal(objIx, sFieldNames[start + fi]) < 0 { return -1 }
+    fi = fi + 1
+  }
+  return si
+}
+
+// The struct row literal `objIx` is written at through `emitObj`'s stash with a field dropped
+// (D1696): `si` when every row field is given, the stash fires and a given field is not in the
+// row; -1 otherwise. `objLitStashRowAt` is its no-drop twin.
+export function objLitDropStashRowAt(objIx: i32, si: i32): i32 {
+  if !sDeclared || si < 0 || si >= sFieldCount.length { return -1 }
+  const start = sFieldStart[si]
+  const cnt = sFieldCount[si]
+  if !objLitStashes(objIx, sFieldStart[si], sFieldCount[si]) { return -1 }
+  if !objLitDropsField(objIx, sFieldNames, start, cnt) { return -1 }
+  let fi = 0
+  while fi < cnt {
+    if objFieldVal(objIx, sFieldNames[start + fi]) < 0 { return -1 }
+    fi = fi + 1
+  }
+  return si
+}
+
+// Whether literal `objIx` at the row named by `sFieldNames[start, start + cnt)` runs in source order
+// through a stash: a dropped field runs for its effect (D1696), a permutation keeps order (D1510).
+export function objLitStashes(objIx: i32, start: i32, cnt: i32): boolean {
+  return objLitDropsField(objIx, sFieldNames, start, cnt)
+    || objLitNeedsOrderStash(objIx, sFieldNames, start, cnt)
+}
+
+// The scratch local an arm `m`'s unboxed list is held in, typed at its wrapper, or -1 for a
+// list kind with none.
+export function luArmWrapLocal(m: i32): i32 {
+  // The box tag first: a numeric literal-union list rides the `i32[]` wrapper (D4770).
+  const k = boxTagOfTy(m)
+  // A boolean list rides the i32 list's wrapper.
+  if k == 7 || k == 17 || k == 18 {
+    return scratchSlot(46, "list", 0, SCRATCH_BY_BOTH)
+  }
+  if k == 8 { return scratchSlot(46, "f64list", 0, SCRATCH_BY_BOTH) }
+  if k == 9 { return scratchSlot(46, "strlist", 0, SCRATCH_BY_BOTH) }
+  if k == 10 { return scratchSlot(46, "i64list", 0, SCRATCH_BY_BOTH) }
+  if k == 12 { return scratchSlot(46, "f32list", 0, SCRATCH_BY_BOTH) }
+  if k == V128_LIST_KIND {
+    return scratchSlot(46, "v128list", 0, SCRATCH_BY_BOTH)
+  }
+  // A packed byte list rides its own row's wrapper (`listWrapHeapOfKind`).
+  const pr = if k == 13 { PK_U8 } else { pkRowOfKind(k) }
+  if pr >= 0 { return scratchSlot(46, "u8list", pr, SCRATCH_BY_BOTH) }
+  if unMemIsRefElemArray(m) {
+    const rs = unMemRefArrArmSlot(m)
+    if rs < 0 { return -1 }
+    return scratchSlot(46, "reflist", rs, SCRATCH_BY_BOTH)
+  }
+  return -1
+}
+
+// Whether scalar side `ix` is a literal, which the arms write at each member's width.
+export function numUnionSideLit(ix: i32): boolean { return cexLitPeel(ix) >= 0 }

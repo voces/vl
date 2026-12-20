@@ -157,7 +157,7 @@ so a body may add one.
 - **Readers** (consume it): `compiler/ir_lower.vl:irLowerClaim` writes the code entry; the
   verifier; whole-program analyses over the kept units (call graph, def-use, function storage).
 - **Module constants:** producer `compiler/emit_state.vl:synthConstRefIdx`; readers
-  `compiler/ir_lower.vl:constBoxOp` and `compiler/wasmEmit.vl:forLitHoistClose`; the initializer
+  `compiler/ir_lower.vl:constBoxOp` and `compiler/ir_lower.vl:forLitHoistClose`; the initializer
   checks `compiler/const_init.vl:constBoxInitHeap` and `isOneConstIns`.
 
 ## Entry points
@@ -227,16 +227,16 @@ lowering is exhaustive over ops only.
   `compiler/emit_value_sites.vl:nulNicheRecoverOwed` of its row's store kind; a variant field asks
   nothing, its delivery recovering a narrowed nullable record; removed by the TOTAL ratchets.
 - Legacy: an object-literal struct field the literal omits, where its place answers
-  `PLACE_REP_UNDECIDED`, takes its null from `compiler/wasmEmit.vl:emitOmittedFieldNull` by row
+  `PLACE_REP_UNDECIDED`, takes its null from `compiler/ir_lower.vl:emitOmittedFieldNull` by row
   (`RFieldNull`), and an undecided variant field takes `compiler/ir_build.vl:nullOwnOfRep` or its
   check-minted `null` as written; removed by FNREP R4. A decided omitted field, struct or variant,
   holds its rep's null from `compiler/ir_build.vl:placeNullOwn`, the one rep-to-null table
   `nullOwnRepFits` and `deliver` read.
 - Legacy: the row an object literal is built at and the order its initialisers run in are picked
-  by legacy predicates over its spelling (`compiler/wasmEmit.vl:objLitLayoutRowOf`,
-  `compiler/wasmEmit.vl:objLitStashRowOf`, `compiler/wasmEmit.vl:objLitDropStashRowAt`,
-  `compiler/wasmEmit.vl:objLitStashes`, `compiler/wasmEmit.vl:objLitVariantLayoutOf`,
-  `compiler/wasmEmit.vl:objLitVariantStashAt`, `compiler/wasmEmit.vl:objLitVariantDropStashAt`,
+  by legacy predicates over its spelling (`compiler/emit_classify.vl:objLitLayoutRowOf`,
+  `compiler/wasmEmit.vl:objLitStashRowOf`, `compiler/emit_classify.vl:objLitDropStashRowAt`,
+  `compiler/emit_classify.vl:objLitStashes`, `compiler/emit_classify.vl:objLitVariantLayoutOf`,
+  `compiler/emit_classify.vl:objLitVariantStashAt`, `compiler/wasmEmit.vl:objLitVariantDropStashAt`,
   `compiler/wasmEmit.vl:objLitVariantOmitAt`) ahead of `compiler/ir_build.vl:objLitAt`'s step for a
   literal that omits fields (its row from `compiler/ir_build.vl:objLitOmitRow`; its order from
   `compiler/ir_build.vl:omittedLast`: source order, a dropped initialiser in place, then each

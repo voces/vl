@@ -71,7 +71,7 @@ makes, and names the step that deletes it.
   the receiver. Both are deleted when `lowerPush` reads `lpV` in every branch.
 - **A list push stages its receiver at the stack top.** `compiler/ir_stackify.vl:skPushReads`
   restates that a push sets the receiver it takes from the stack into its stage slot at once
-  (`compiler/wasmEmit.vl:stageListRecvTail`), so the valued statements' outs pending above a
+  (`compiler/ir_lower.vl:stageListRecvTail`), so the valued statements' outs pending above a
   staged receiver wait in their locals. Deleted by strict ANF, where the receiver is a variable.
 - **The take-order rule.** `compiler/ir_stackify.vl:skTakeOrder` counts constants and local
   reads as writes above the stack, but not a variable's read, because a variable receiver is read
