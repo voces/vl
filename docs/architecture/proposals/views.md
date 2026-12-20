@@ -15,7 +15,7 @@ A function-holding container is not this page's: its element places are one
 
 ## Interface
 
-- **Producer:** the delivery relation of [`built-ty`](built-ty.md), extended through
+- **Producer:** the delivery relation, extended through
   `compiler/ir_build.vl:irConvert`, chooses the view from (built rep, place rep) alone: an arrow
   adapter for a function at a wider arrow; an element or record view (read-only or write-back,
   converting on read) over a stored row; a per-site union-arm view where an arm's heap cannot

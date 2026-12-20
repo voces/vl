@@ -32,11 +32,13 @@ token, never of the column inside it, and an imported module's token at the same
 never consulted. The ladder answers with the first rung that renders a type a person could write:
 the binding (which prefers a flow narrowing in force there and shows a function with its parameter
 names), then the member access, then the record field declaration, then the user `type` name,
-then the builtin. Every rung renders
-through the
-user pathway (`tyToStrUser`), never the canonical spelling, and under the reader's rendering
-(`tyReaderBegin`), whose rule is [type-rendering](../internals/type-rendering.md). The seed
-exports it as `hoverTypeStrAt`; the language server's hover prints that export's answer as given,
+then the builtin. Every rung renders through the user pathway (`tyToStrUser`), never the canonical spelling, and
+under the reader's rendering (`tyReaderBegin`/`tyReaderEnd`, entered only by `symHoverAnswerAt`):
+- unfilled inference holes print as letters (`A`, `B`, …), consistent per hole within one answer (diagnostics/inlay/completion keep `_`);
+- functions include parameter names (declared, callback annotation, lambda-bound) and explicit `<T>` generics;
+- renderings longer than 100 characters break before the outermost `=>`;
+- un-annotated string `const`s render as `string` (exact value belongs to hover's constant line); no elision.
+The seed exports it as `hoverTypeStrAt`; the language server's hover prints that export's answer as given,
 with no rung or filter of its own. The answer carries the rung that gave it, and `vl type` reads
 that for the record's kind, so the label and the type come from one decision.
 
@@ -63,7 +65,7 @@ directly. On a miss the host records every module read while the seed checks the
 the listing, and the seed hands it back (`CMD_CACHE_PUT`) to be stored under those reads, then
 filters it. With the cache off every lookup misses, so a cached answer and a fresh one are the same
 rows through one path, and verify mode compares a hit with the listing a fresh check writes. The
-host serves the effect and decides nothing ([`thin-host`](proposals/thin-host.md)).
+host serves the effect and decides nothing.
 
 ## Gaps
 

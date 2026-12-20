@@ -20,7 +20,7 @@ This mechanism reads the binding-type fact; it does not produce it. Its co-produ
 scope's store column (a bound declaration's type), the literal-binding solve of
 [`num-lits`](num-lits.md) (a literal `let`'s width) and record adoption (a literal record's row),
 both of which write their choice back as the declaration's annotation for the re-check. When
-[`place-solve`](proposals/place-solve.md) gives every place one type before any reader, the pin
+`place-solve` gives every place one type before any reader, the pin
 phase below is deleted and `typeofTy` reads that solve.
 
 **The operand is a value read, bound where the annotation stands.** The parser reads

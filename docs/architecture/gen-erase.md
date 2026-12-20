@@ -16,7 +16,7 @@ whose output then changes is a clause-1 find.
 the checker infers from its uses, so the program exercises the inference instead of the annotation.
 Each class of place has a legality rule: the inference fact under which the erased place infers the
 intended type. It comes from [`hole-infer`](hole-infer/README.md),
-[`list-elem-fact`](proposals/list-elem-fact.md) or [`place-solve`](proposals/place-solve.md).
+`list-elem-fact` or `place-solve`.
 
 | class | place | erasable when | state |
 |---|---|---|---|

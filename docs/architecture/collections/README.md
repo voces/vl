@@ -82,7 +82,7 @@ map-only rule beside a list rule would be two producers of one fact.
    `eqPairPlan` claims for the self pair, and an emit-side decline at an admitted key is an
    `emitFail`, never a fallback; a check sweeps the two for agreement. A key's tag is its `$hash`, and the probe
    confirms a tag match with the key type's key-mode `$eq`. Both come from the equality plan
-   ([`eq-plan`](../proposals/eq-plan.md), "Key relation and hash"). The map stores the key as
+   (key relation and hash). The map stores the key as
    delivered, so a key mutated after insertion is lost and `keys()` yields the objects inserted;
    a bare float key is stored in its canonical spelling (eq-plan, "Key relation and hash").
    A `set` or an `add` has one producer at every optimisation level, the shape's store helper

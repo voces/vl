@@ -67,7 +67,7 @@ an index, never by a spelling.
 - `compiler/emit_ty_seal.vl:tyCanonBranded`: `tyCanonSet`'s id with a `new` type kept apart from
   its base as the type itself and inside a list, map, record or function (a branded union that is
   a member of a union is flattened); a shape function's instance key reads it
-  ([`shape-walk`](proposals/shape-walk.md)).
+ .
 - `compiler/check_program.vl:canonEmitTypeNames`: rewrites annotations into canonical spelling.
 - `compiler/check_canon_raw.vl:canonRestoreSpellings`: puts the author's spellings back.
 - `compiler/check_types.vl:tyToEmitName`: renders a type for output.

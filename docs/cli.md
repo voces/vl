@@ -2,8 +2,7 @@
 
 This page is the user reference for the `vl` command: its subcommands and flags, exit codes,
 where it finds std and its compiler seed, and its caches. `vl help <command>` prints the same
-flags for one command. How the CLI is built is in
-[`internals/cli-design.md`](internals/cli-design.md).
+flags for one command. See [`internals/dev-reference.md`](internals/dev-reference.md).
 
 ## Subcommands
 
@@ -36,9 +35,7 @@ with a note.
 `wasm-opt --closed-world -O3 --gufa -O3`. It removes per-tick scratch allocations: a union box
 built by a helper and narrowed in a loop keeps all 4 of its allocation sites under `-O` and has
 0 under `-O3`, because the lever is `--closed-world`, not the level. `-O` stays the fast
-edit-loop setting (on a 1.1 MB module `-O3` is 60% slower and slightly larger). The
-measurements, the flag-by-flag audit, and the two scratch shapes that do not go away:
-[`internals/opt-profile-design.md`](internals/opt-profile-design.md).
+edit-loop setting (on a 1.1 MB module `-O3` is 60% slower and slightly larger).
 
 ## `vl build` validates its output
 
@@ -104,8 +101,7 @@ prints one stderr line when `$VL_STD` or `$VL_COMPILER_WASM` overrides that. `vl
 which std this run will use.
 
 Why: a `vl` on `PATH` once paired a master seed with a checkout 37 commits behind (D1573), and
-one binary was two compilers depending on `cd` (D1574). The design is in
-[`internals/cli-design.md`](internals/cli-design.md#where-a-vl-binary-finds-std-and-its-seed).
+one binary was two compilers depending on `cd` (D1574).
 
 ### Pinning `vl` in another project
 
@@ -205,4 +201,4 @@ and does not change what the program computes: `auto` (default; tracing, collect
 `tracing`, `refcount` (shorter pauses, much lower throughput, cannot reclaim cycles), or `none`
 (never collects; traps when the heap fills, for short batch runs only). It applies to the `vl`
 host; a module you ship to a browser gets whatever that engine provides. Background and
-measurements: [`internals/memory-gc-design.md`](internals/memory-gc-design.md).
+details: [`architecture/README.md`](architecture/README.md).

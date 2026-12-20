@@ -2,8 +2,7 @@
 
 Design for the owner's long-term goals as stated to the coordinator on 2026-12-03: limit Rust and
 ultimately remove it, with VL compiling its own machine code for the architectures we care about,
-and drop JavaScript as far as possible. Deno is planned separately
-([deno-deprecation.md](deno-deprecation.md)); this document covers the Rust host, the runtime it
+and drop JavaScript as far as possible. Deno is already removed; this document covers the Rust host, the runtime it
 embeds, and the JS that ships to users. It is a design, not a ruling: §5 lists what the owner
 decides.
 
@@ -101,8 +100,8 @@ the table as ±10%.
 
 **What this says.** A runtime swap deletes the first row and rewrites the host floor's ABI, about
 4,400 lines. The other ~8,600 lines are tool logic written in Rust because the host was the only
-place that could do I/O. The `-O` port already moved one such block into VL rung by rung
-([optimizer-in-vl.md](optimizer-in-vl.md)), and the same method applies to the rest (§4.1, H).
+place that could do I/O. The `-O` port already moved one such block into VL rung by rung,
+and the same method applies to the rest (§4.1, H).
 
 ### 1.2 What we take from wasmtime
 
@@ -116,7 +115,7 @@ each call **[read]**.
 | **Traps** | `Trap::` (11 sites), `WasmBacktrace` → `vl-src` source lines | explicit checks branching to a trap stub that unwinds with our own frame table; no signal handlers in the first stages |
 | **Stack overflow** | `max_wasm_stack` with a dedicated large native stack thread (D2182: ~950 nested blocks at the default) | a stack-limit compare in every prologue, against a stack we `mmap` |
 | **Memory growth** | linear memory, `memory.grow`, exported memory | `mmap` reserve and commit, explicit bounds checks |
-| **Threads and atomics** | `wasm_threads(true)`, `shared_memory(true)` for a `--shared-memory` module. Nothing spawns a thread: CPU parallelism is deferred ([concurrency-design.md](concurrency-design.md)) | single-threaded lowering of atomics until threads are designed |
+| **Threads and atomics** | `wasm_threads(true)`, `shared_memory(true)` for a `--shared-memory` module. Nothing spawns a thread: CPU parallelism is deferred | single-threaded lowering of atomics until threads are designed |
 | **SIMD** | on by default; `std:simd` emits v128 (56 `SIMD_*` opcode constants in `wasmEmit.vl` **[ran]**). Relaxed SIMD deliberately off | SSE4.1/AVX2 and NEON lowering, a late stage |
 | **Tail calls** | the seed has 12,655 `return_call` and 21 `return_call_indirect` **[ran]** | required from the first stage the seed runs in |
 | **Fuel and epochs** | `consume_fuel` for `$VL_FUEL` and every fuel gate (self-compile L2, `plumb-shape-cost`, `vl_scaling_shape_test`); `epoch_interruption` for deadlines, SIGINT and the copying heap's growth clock | an instrumented build mode with its own counter (open question Q3) |
@@ -137,7 +136,7 @@ each call **[read]**.
   `ref.{cast,test,is_null,as_non_null,null,eq}` and `br_on_{null,cast}`. Floats are 20 `f64.const`
   and a handful of arithmetic ops; memory loads and stores are 9 sites in total.
 - **Absent from the seed and present in the emitter:** f32, SIMD,
-  atomics, the full load/store width matrix ([memory-gc-design.md](memory-gc-design.md)), and the
+  atomics, the full load/store width matrix, and the
   host-floor and `extern` imports.
 
 **The corpus.** Every `tests/cases/**/*.vl` built with the native `vl` at this commit
@@ -457,11 +456,11 @@ under every long-range answer, including "use an existing backend" (§2.7), and 
 | part | Rust lines | needs | portable now? |
 |---|--:|---|---|
 | help, usage, version, command suggestions; source maps, `vl-src` rows, `addr2line`, the trap-line mapping; the wasm-rewriting fault injection | ~3,000 | only the existing floor (`fs_read`, `fs_write`, `args`, `env`) | **yes**. The help and flag logic partly lives in `compiler/cli.vl` (5,109 lines) already |
-| the `vl test` runner and check pool, std and seed resolution, the rest of the CLI, the `-O` pipe, the opt and check caches | ~4,000 | host calls the floor lacks: `remove`, `rename`, `mkdir -p`, `canonicalize`, a clock, a SIGINT hook, and running work in parallel (the Rust uses 21 thread or `rayon` sites; VL has no threads, by [concurrency-design.md](concurrency-design.md)). Parallelism becomes processes: a non-blocking `__proc_spawn__` and a wait | **after about eight new floor rows**, each a small `FS_FLOOR` row, a Rust handler and a `std:fs` or `std:process` export (std review applies) |
+| the `vl test` runner and check pool, std and seed resolution, the rest of the CLI, the `-O` pipe, the opt and check caches | ~4,000 | host calls the floor lacks: `remove`, `rename`, `mkdir -p`, `canonicalize`, a clock, a SIGINT hook, and running work in parallel (the Rust uses 21 thread or `rayon` sites; VL has no threads). Parallelism becomes processes: a non-blocking `__proc_spawn__` and a wait | **after about eight new floor rows**, each a small `FS_FLOOR` row, a Rust handler and a `std:fs` or `std:process` export (std review applies) |
 | fuel and profiler knobs, the `.cwasm` caches | ~1,500 | the runtime itself | **no.** These belong to whichever runtime runs the program, so they are rewritten at N3, not ported |
 
 - **Size:** about 7,000 Rust lines out, about 7–9k VL lines in, in 8–12 PRs, each a rung graded
-  identical against the Rust it replaces, as the `-O` port was ([optimizer-in-vl.md](optimizer-in-vl.md)) **[est.]**.
+  identical against the Rust it replaces, as the `-O` port was **[est.]**.
 - **Depends on:** one structural decision first. The seed imports nothing today, and the LSP and
   playground load it in a browser. If the driver's I/O moves into VL, either the seed gains floor
   imports (and the browser hosts stub them), or the build produces two artifacts from one source:
@@ -593,7 +592,7 @@ build does. Proposal phases are from the WebAssembly
 [proposals README](https://github.com/WebAssembly/proposals) and
 [finished-proposals.md](https://github.com/WebAssembly/proposals/blob/main/finished-proposals.md),
 read on 2026-12-03 **[cited]**. "#n" refers to a WasmGC constraint in
-[memory-gc-design.md §2](memory-gc-design.md#2-what-wasmgc-structurally-cannot-do).
+WasmGC's structural limits.
 
 What native needs:
 - **(b)**: transparent to VL source. `vlc-aot` does it from the plain wasm VL emits today.
