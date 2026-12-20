@@ -54,7 +54,7 @@ After **every** edit to `compiler/*.vl`, run `scripts/refresh-compiler.sh --quic
 
 - **Strict whole-file ownership**: edit only the files or directories listed in your brief. Never split a single file by function name with another active worker. If your fix requires touching an unowned file, stop and ask the Integrator to reassign the whole file or sequence the edit.
 - **Respect Owner-Locked Surfaces (`.github/CODEOWNERS`)**: never edit `docs/spec/` (outside pre-approved [`cleanup-master-plan.md`](cleanup-master-plan.md) §2 items), `.github/workflows/`, `scripts/gate.sh`, `AGENTS.md`, `coordinator.md`, `lane-brief.md`, `.claude/agents/`, or raise `scripts/health-caps.json` without explicit owner approval.
-- **Honor the Squeeze-Bottle Cap**: run `vl run scripts/check-health-caps.vl` early. Because `compiler/` LOC and tracked file ceilings have minimal headroom and `scripts/ratchet-ledger.d/` is frozen, adding code without deleting superseded legacy code will fail preflight.
+- **Honor the Squeeze-Bottle Cap**: run `vl run scripts/check-health-caps.vl` early. Because `compiler/` LOC and tracked file ceilings have minimal headroom and `scripts/ratchet-ledger.d/` is retired, adding code without deleting superseded legacy code will fail preflight.
 - **Never patch condemned legacy paths**: do not add fallback arms to `check_fn_tag.vl`, `check_write_scan.vl`, `emit_elab.vl`, `emit_mono.vl`, or `wasmEmit.vl`. Route through the target mechanism and delete the legacy arm.
 - **No vacuous tests or silent-to-loud dodges**: every new `@run` test must assert `@log` or `@trap`. Converting a miscompile into `"not yet supported by codegen"` does not close a bug.
 

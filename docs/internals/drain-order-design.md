@@ -1,14 +1,14 @@
 # The elaboration's drain order: what it decides today, and the design to make it decide nothing
 
 Status: built, 2026-11-29, COV-CLOS-3; the coordinator ruled the design (C, below), CENSUS
-reviewed it. The row is [D17935](inventory/archive.md).
+reviewed it. The row is D17935.
 
 ## The instrument
 
 `ELAB_SETTLE_REVERSED` (emit_elab.vl, a build constant, off) walks each `elabSettle(k0)`'s keys
 last first.
 
-When `elabSettle(k0)` runs, every key in `[k0, len)` was enqueued by a walk that had already
+When `elabSettle(k0)` runs, every key in `k0, len)` was enqueued by a walk that had already
 finished, and none of them enqueued another. So reversing them permutes siblings and cousins only,
 never a creator and the key it created. A program whose output moves under the reversal has a
 decision that depends on which of two unrelated keys is walked first.
@@ -31,9 +31,9 @@ probing `fnTagRedecide`'s late rounds (each `ftTry`'s outcome, in sequence) unde
 
 - **R** is acceptable (coordinator ruling). It is order-sensitive only in index assignment, and byte
   identity is not a gate.
-- **M3** is its own row, [D17946](inventory/archive.md), outside this design (coordinator ruling).
+- **M3** is its own row, [D17946, outside this design (coordinator ruling).
 - One M1 program, `hole-fn-list-loop-in-hole-fn-at-two-value-types`, is its own row too,
-  [D17948](inventory/archive.md): round 1's `ftScan` refuses its set under one order, below the tag
+  D17948: round 1's `ftScan` refuses its set under one order, below the tag
   decision (coordinator ruling).
 
 ## M1: the partial guard read an order-dependent fact

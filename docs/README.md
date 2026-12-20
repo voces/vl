@@ -11,14 +11,13 @@ maps the rest.
   std and its compiler seed.
 - [`building.md`](building.md): building from source, self-contained binaries, binaryen and the
   developer setup.
-- [`webcraft-requirements.md`](webcraft-requirements.md): what one consumer of VL needs from it.
 
 ## Developing VL
 
 - [`architecture/`](architecture/README.md): one page per compiler mechanism and the invariant it
   keeps.
-- [`../ROADMAP.md`](../ROADMAP.md) is the plan and [`../CHANGELOG.md`](../CHANGELOG.md) what
-  shipped. Agent instructions are [`../AGENTS.md`](../AGENTS.md).
+- [`../ROADMAP.md`](../ROADMAP.md) is the roadmap. Agent instructions are
+  [`../AGENTS.md`](../AGENTS.md).
 - `internals/`: design records, compiler notes and contributor process, listed below.
 
 - [`internals/collections-design.md`](internals/collections-design.md) — the design record behind `T[]`, `Map` and `Set`.

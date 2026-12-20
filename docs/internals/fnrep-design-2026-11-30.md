@@ -340,9 +340,8 @@ corpus and the self-compile), not counting the `held-foreign-<callee kind>` line
 which split `held-foreign-call`. A step's arms are deleted only once the holds of the classes they
 serve are 0; R2a's serve every class the decision holds today, so none is deleted yet.
 `scripts/fnrep-holds-check.vl` ratchets the counts against the change's base: a fall passes with
-nothing written, a rise reds unless a `scripts/ratchet-ledger.d/` entry names row
-`fnrep-holds:<reason>` with its exact rise (coordinator ruling, 2026-12-05, replacing the committed
-baseline). `--holds --full` reads all of `tests/cases` (nightly).
+nothing written, a rise reds (the retired `scripts/ratchet-ledger.d/` override for row
+`fnrep-holds:<reason>` is no longer used). `--holds --full` reads all of `tests/cases` (nightly).
 
 **A relabel may name its rises** (coordinator ruling, 2026-12-03; ledger form 2026-12-05). When a
 PR narrows one hold, the classes it no longer holds may fall to a later hold, so other reasons rise.
@@ -602,9 +601,9 @@ units that only direct calls reach, which the decision holds apart:
 | --- | --- |
 | `held-result` | a unit a value of which is called through a closure (a creation's class, or a value call, that does not dispatch by tag, R4-1a) where the result is not converted at the closure's entry and back at the call (R4-1b): the unit carries the env, a member of its class captures, or the call is a `.map`/`.filter` loop's or unseen |
 | `held-result-declined-caller` | a unit a declined (legacy-emitted) unit calls |
-| `held-result-return` (retired) | was: a unit returning anything but a name or a function literal. The header now reads the decision through `fnReturnsClosure` ([D18390](inventory/archive.md)) |
-| `held-result-callee` (retired) | was: a unit with a direct call that is another call's callee. The one-member flip dispatch now drops its callee after the arm's value ([D18391](inventory/archive.md)) |
-| `held-result-hole` | a class with a hole member that also holds a parameter its unit annotates, or an annotated result some `return` builds from an expression: a hole member has no closure core at the declared signature ([D18402](inventory/archive.md)); released by building that core |
+| `held-result-return` (retired) | was: a unit returning anything but a name or a function literal. The header now reads the decision through `fnReturnsClosure` (D18390) |
+| `held-result-callee` (retired) | was: a unit with a direct call that is another call's callee. The one-member flip dispatch now drops its callee after the arm's value (D18391) |
+| `held-result-hole` | a class with a hole member that also holds a parameter its unit annotates, or an annotated result some `return` builds from an expression: a hole member has no closure core at the declared signature (D18402); released by building that core |
 
 The planned R4a-1, which made each return-expression kind deliver at the result's rep, was
 dropped as a separate change; its hazard is `held-result-return` (coordinator rulings,
@@ -688,7 +687,7 @@ each named in that PR.
 R3 (delete the late decision) and R4 (delete the check's storage decision) follow R2d, as the
 review orders them. §2's last column names which deciders each deletes.
 
-R3's acceptance includes [D18160](inventory/archive.md)'s witness, a compiler fault the late
+R3's acceptance includes D18160's witness, a compiler fault the late
 decision causes: an instance keyed under one storage decision for a set the program ends with
 another (coordinator ruling, 2026-12-01). It must run and print `11` once R3 deletes that decision.
 

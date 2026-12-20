@@ -24,9 +24,9 @@ same way, and the two agree on the count. An imported table read is not a call a
 (`tests/vl/kind_ladder.test.vl`'s `imported.vl`).
 
 Four defects in one week are the population it was built from: no `nulvariant` rung (#2400), no
-`IfStmt` arm ([D981](inventory/archive.md)), no unbounded-`TyVar` arm
-([D1004](inventory/archive.md)/[D1221](inventory/archive.md)), no module-block arm
-([D1370](inventory/archive.md)).
+`IfStmt` arm (D981), no unbounded-`TyVar` arm
+(D1004/D1221), no module-block arm
+(D1370).
 
 ## The `match` half, and why it exists
 
@@ -116,8 +116,8 @@ someone has a better answer than `_`.
 
 Two formatter costs make a bulk conversion worse than it looks, both filed and neither fixed:
 a comment written between two arms migrates into the following arm's body
-([D1646](inventory/archive.md)), and an empty arm body expands to three lines where `if c {}`
-stays on one ([D1647](inventory/archive.md)).
+(D1646), and an empty arm body expands to three lines where `if c {}`
+stays on one (D1647).
 
 ## The first conversion that earned its fall
 
@@ -203,7 +203,7 @@ Measured, one program per claim:
 | `K \| null` after `if k == null { return … }` | **runs** |
 
 So the constraint is the NULLABLE litunion, not the literal one, and the checker's exhaustiveness
-gate works over a litunion by name. The refusal is filed as [D1898](inventory/archive.md).
+gate works over a litunion by name. The refusal is filed as D1898.
 
 ### What the closed set is, and what a sub-domain may leave unnamed
 
@@ -224,7 +224,7 @@ decides it is whether the fall-through value is a real answer:
 * **It is not** — a bare `0`/`""`/`false` nobody chose — the site owes a NAMED default first,
   and that is a fix rather than a refactor.
 
-[D1898](inventory/archive.md) is CLOSED, so a `VKind | null` scrutinee matches too — with `null`
+D1898 is CLOSED, so a `VKind | null` scrutinee matches too — with `null`
 as one more member, named in the exhaustiveness sentence like any other. Both spellings were
 already the same interned i32 atom (`null` on the spare `-1`), so the emitter needed nothing:
 the whole gap was the scrutinee gate and the pattern vocabulary.
@@ -419,7 +419,7 @@ discovery only; nothing gates on it agreeing.
 
 **And ten fixtures is not the tree.** Comparing both walks over every compiler module, filtered
 to that module's own diagnostics, finds one site where they name different LINES for the same
-ladder while every total agrees ([D1899](inventory/archive.md)) — `emitNumExactTest` tests
+ladder while every total agrees (D1899) — `emitNumExactTest` tests
 `dom == "i32"` in two chains a dozen lines apart, and the two disagree about which is "first".
 The comparison is ten lines of script and is the thing to run when either walk changes; the
 suite cannot find a shape none of its fixtures has.

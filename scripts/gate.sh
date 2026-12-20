@@ -256,17 +256,10 @@ run "ci-native"                env VL_WASM_TOOLS= bash scripts/vl-test.sh "" "" 
 # tsc --noEmit over the root tree and lsp/. The suites run with types stripped and esbuild does
 # not check, so a type error is caught only here (testing-strategy.md, "deno lint removed").
 run "tsc"                      bash -c 'node_modules/.bin/tsc -p tsconfig.json && node_modules/.bin/tsc -p lsp/tsconfig.json'
-# THE SELF-COMPILE PAIR: the native fixpoint, the L2 fuel and heap tripwire, and the survey's
-# share rows, read off ONE pair of self-compiles — the seed's `--names` build, then that build
-# compiling the compiler under fuel, GC stats and the guest profiler. Each verdict is still its
-# own script's (`--pair`), and the summary names which of the three failed.
-#
-# THE SURVEY'S NUMBERS, re-read. `code-quality-survey-2026-09/` schedules work by share and
-# by count, and nothing re-ran one of them: row 8 said "campaign" for work #2607
-# had shipped, and row 7 named two functions #2567 merged away. survey-profile.vl runs each
-# row's own `Measure:` block, and REDS only on a number that cannot be re-read at all — a row
-# that moved is printed, since movement is the finding. `--require-profile` makes a missing
-# profile a failure: without one the share rows report `skipped`, which exits 0.
+# THE SELF-COMPILE PAIR: the native fixpoint and the L2 fuel and heap tripwire, read off ONE
+# pair of self-compiles — the seed's `--names` build, then that build compiling the compiler under
+# fuel, GC stats and the guest profiler. Each verdict is still its own script's (`--pair`), and the
+# summary names which failed.
 #
 # NOT SKIPPED UNDER GATE_FIXPOINT_PROVEN. The fuel and the profile need the pair's builds
 # anyway, and the fixpoint is a `cmp` of two files they leave, so re-proving it costs nothing.

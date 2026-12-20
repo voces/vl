@@ -36,12 +36,12 @@ header, and ruled:
 ## Findings
 
 **(b), a wrong pin: two, plus one clause-1 row found on the side.**
-- [D18064](inventory/archive.md): a join whose literal tail cannot take the runtime arm's type
+- D18064: a join whose literal tail cannot take the runtime arm's type
   widens that arm before a union destination delivers it, at every position except an annotated
   binding. Its two fixtures pin the widened reading. This is the (c) below, ruled.
 - `lists/push-receiver-holding-its-own-branch-positions.vl` pins the local receiver read after
   the pushed value, against E10.1 (found by lane GATES, filed by START-2).
-- [D18065](inventory/archive.md): a bare union `as` whose remainder propagates into a non-union
+- D18065: a bare union `as` whose remainder propagates into a non-union
   return builds invalid wasm. No pin hid it; it surfaced while writing the E8.6 example.
 
 **(c), the spec was silent: three questions, each ruled by the coordinator.**

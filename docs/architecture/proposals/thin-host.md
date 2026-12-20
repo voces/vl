@@ -162,8 +162,8 @@ handing it the raw frames, so trap text has one renderer and the success path pa
 
 ## How it is checked
 
-Port 0 adds the import-count and `std::env::var` rows to `scripts/arch-ratchets-check.vl` (with a
-`scripts/ratchet-ledger.d/` entry), not a new gate. Port 1 adds the refusal test with the
+Port 0 adds the import-count and `std::env::var` rows to `scripts/arch-ratchets-check.vl` (the
+retired `scripts/ratchet-ledger.d/` exemption flow is no longer used), not a new gate. Port 1 adds the refusal test with the
 advertisement. The transport check and the cache verify mode exist.
 
 - The seed's import count is zero, asserted on the built seed.

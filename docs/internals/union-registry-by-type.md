@@ -255,7 +255,7 @@ A step that changes bytes is graded on the corpus and the capability matrices in
 | --- | --- | --- | --- | --- |
 | 1 | **A type key column, shadowed.** `unTyKey`: the sorted multiset of literal-preserving member ids of the root's type, minted beside `unKey` at every row. Every untyped root (the five above, and sites 32, 33 and 37) logs the key it would find. Nothing reads it. | `ord.vl` (§7); the 4 `rsC` null-position calls; the 22 `monoPinMintedUnion` NE | identity | none |
 | 2 | **Type the mono pins.** `monoPinMintedUnion` from the substituted parameter type under the full binding; `rsC` from `retTy`; `tpSub` from `letBT`. Still minted by name: the type only feeds the shadow. | the 22 `monoPinMintedUnion` NE, which must read EQ by type key | identity; the shadow's NE count for the mono roots reaches 0 | none |
-| 3 | **Literal-union rows (§3, option b).** Canon keeps an inline string-literal member set whole under `null` and in a mixed union. `K \| L \| null` is a nullable atom at both spellings. This is the litunion ruling's canon change. | `generics/nullable-fold-nominal-lists-and-literal-box.vl`; `lit2.vl` (§7, both spellings must give one rep); [D6950](inventory/archive.md)'s repro and its four `named/d3140_r2_sb_*__F5a.vl` cells; `lists/union-element-array-litunion.vl` | corpus + capability matrices (bytes change on every inline string-literal union) | expected to close D6950. This is a prediction: it is graded by deleting `identListRep`'s and `globalListRep`'s read-site rungs and rerunning that row's A/B, which is L2's stage-3 step |
+| 3 | **Literal-union rows (§3, option b).** Canon keeps an inline string-literal member set whole under `null` and in a mixed union. `K \| L \| null` is a nullable atom at both spellings. This is the litunion ruling's canon change. | `generics/nullable-fold-nominal-lists-and-literal-box.vl`; `lit2.vl` (§7, both spellings must give one rep); D6950's repro and its four `named/d3140_r2_sb_*__F5a.vl` cells; `lists/union-element-array-litunion.vl` | corpus + capability matrices (bytes change on every inline string-literal union) | expected to close D6950. This is a prediction: it is graded by deleting `identListRep`'s and `globalListRep`'s read-site rungs and rerunning that row's A/B, which is L2's stage-3 step |
 | 4 | **Twin members get no row (§3, site 43).** A union whose members are one type under D3870 is that type. A position matrix over a same-shape `A \| B` template enumerates the spelling readers at every delivery: parameter, return, binding, field, element, `is`, nullable cell. Each reader moves to the type, then site 43 and the `TyObj` arm of `nodeTyIsUnionAlias` are deleted, and so is the `annUnionAtomsOf` bank once its last reader goes. | the 9 site-43 files; `t43.vl` / `t43d.vl` (§7), which must give one rep; `Rec2[] \| null \| Rec[]` in `nullable-fold-nominal-lists-and-literal-box.vl` | corpus + capability matrices + the new matrix in both faces | none filed. Ablation (a″) is the evidence that more readers exist than the two counted |
 | 5 | **Switch the identity.** `mintInlineUnion` finds and mints by `unTyKey`. A recursion passes member TYPES, not cut names. `unNames` becomes a display render, and `canonUnionKeyOfName` and `registerInlineUnionAt`'s name dispatch are deleted. | `ord.vl`, both orders on one row; every root's witnesses from steps 2–4 | identity on every module whose spellings were already one row. Each merged row is a listed, explained module diff | render-parse counts in `registerInlineUnionAt` / `registerInlineUnionAtoms` |
 | 6 | **Delete the name-keyed readers.** `isUName`, `unionMemberTysOf(name)`, `unionHasAtom(name)` and `unMemHasAtom` move to their type twins under the registry-by-key recipe (#2426, #2438, #2473). | the readers' own fixtures | identity | render-parse rows; B3's union half |
@@ -309,7 +309,7 @@ Then the descent (L6 log, 2026-10-19, step 5's third slice). `registerInlineUnio
 recurses through its name's parts. A list, a `| null`, a closure or a map registers the unions
 its subtypes hold by descending its arena type (`registerInlineUnionChildOf`), and a recursive
 type reaching itself again stops (`riuOpenTys`). No module changes. The record split the
-type-key guard works around is filed as [D7220](inventory/archive.md).
+type-key guard works around is filed as D7220.
 
 Then D7220's close (L6 log, 2026-10-19). A string-literal record field reps as its one-member
 set's interned atom whichever way it is spelled, so `{kind: "circle"}` and `{kind: KC}` have
@@ -332,7 +332,7 @@ asked by name now hand the type over:
 - the `as?` null arm and `registerSharedReadUnion` mint through `registerValueUnionNameAB`
   (sites 50 and 51).
 
-No module in `tests/cases` or the corpus changes, and [D4260](inventory/archive.md) closes.
+No module in `tests/cases` or the corpus changes, and D4260 closes.
 
 Left:
 
