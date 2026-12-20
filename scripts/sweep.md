@@ -172,7 +172,7 @@ The gate runs every 80th case (`tests/vl-instruments/shared_instance_diff.test.v
 A `row-fit-controls` job runs `scripts/row-fit-controls.vl` on the head: three throwaway compilers,
 each patched so one of the IR lowering's `row invalid` relations sees a row one heap type off, must
 each print that relation's row on their witness, and the witness must still run. A silent control
-means scripts/row-fit-check.vl checks nothing. About 300 CPU-s, so it runs here, not in the gate.
+means the relation checks nothing. About 300 CPU-s, so it runs here, not in the gate.
 
 `sweep-gate` requires all of these, and the other jobs it lists.
 

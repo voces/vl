@@ -34,6 +34,7 @@ import { now } from "std:time"
 import { getEnv } from "std:env"
 import { toIsoUtc } from "std:date"
 import { Utf8Error } from "std:utf8"
+import { isTagged } from "./lib/preflight-suites"
 
 // The closed vocabulary. A new kind is a reviewed edit of this list and of KIND_DOC.
 const KINDS = [
@@ -81,8 +82,9 @@ const ROOT_DIRS = [
   ".github/", ".claude/", "tests/", "lsp/", "playground/",
   "scripts/vl-host/src/",
 ]
-// Inputs under the root directories that name no tool: test programs and fixtures.
-const ROOT_SKIP = ["tests/cases/", "tests/fixtures/"]
+// Inputs under the root directories that name no tool: test programs, fixtures, and
+// script unit tests (a tool's own unit test cannot keep an otherwise unreached script alive).
+const ROOT_SKIP = ["tests/cases/", "tests/fixtures/", "tests/vl-scripts/"]
 
 type Tool = {
   path: string,
@@ -207,6 +209,126 @@ function addPath(n: Names, tok: string) {
   if dot > slash + 1 { n.paths[t.slice(0, dot)] = true }
 }
 
+function isSlashCode(p: string) {
+  return (endsWith(p, ".vl")
+    || endsWith(p, ".ts")
+    || endsWith(p, ".tsx")
+    || endsWith(p, ".js")
+    || endsWith(p, ".mjs")
+    || endsWith(p, ".cjs")
+    || endsWith(p, ".rs"))
+}
+
+function isHashCode(p: string) {
+  return endsWith(p, ".sh") || endsWith(p, ".awk") || endsWith(p, ".jq")
+}
+
+// Strip code comments from script/source files while leaving root docs, workflows, and
+// string literals intact, so comment-only mentions cannot mark dead tools as reached.
+function stripComments(text: string, path: string): string {
+  if isSlashCode(path) {
+    const sq = !endsWith(path, ".rs")
+    const parts: string[] = []
+    let seg = 0
+    let i = 0
+    while i < text.length {
+      const c = text[i]
+      if c == 34 || c == 96 || (sq && c == 39) {
+        i = i + 1
+        while i < text.length {
+          if text[i] == 92 {
+            i = i + 2
+            continue
+          }
+          if text[i] == c {
+            i = i + 1
+            break
+          }
+          i = i + 1
+        }
+        continue
+      }
+      if c == 47 && i + 1 < text.length && text[i + 1] == 47 {
+        if i > seg { parts.push(text.slice(seg, i)) }
+        i = i + 2
+        while i < text.length && text[i] != 10 { i = i + 1 }
+        seg = i
+        continue
+      }
+      if c == 47 && i + 1 < text.length && text[i + 1] == 42 {
+        if i > seg { parts.push(text.slice(seg, i)) }
+        parts.push(" ")
+        i = i + 2
+        while i + 1 < text.length && !(text[i] == 42 && text[i + 1] == 47) {
+          i = i + 1
+        }
+        if i + 1 < text.length { i = i + 2 } else { i = text.length }
+        seg = i
+        continue
+      }
+      i = i + 1
+    }
+    if seg == 0 { return text }
+    if seg < text.length { parts.push(text.slice(seg, text.length)) }
+    return join(parts, "")
+  }
+  if isHashCode(path) {
+    const parts: string[] = []
+    let seg = 0
+    let i = 0
+    while i < text.length {
+      const c = text[i]
+      if c == 39 {
+        i = i + 1
+        while i < text.length && text[i] != 39 { i = i + 1 }
+        if i < text.length { i = i + 1 }
+        continue
+      }
+      if c == 34 {
+        i = i + 1
+        while i < text.length {
+          if text[i] == 92 {
+            i = i + 2
+            continue
+          }
+          if text[i] == 34 {
+            i = i + 1
+            break
+          }
+          i = i + 1
+        }
+        continue
+      }
+      if c == 92 {
+        i = i + 2
+        continue
+      }
+      if c == 35 {
+        const p = if i == 0 { 10 } else { text[i - 1] }
+        if (
+          p == 10
+          || p == 32
+          || p == 9
+          || p == 59
+          || p == 40
+          || p == 124
+          || p == 38
+        ) {
+          if i > seg { parts.push(text.slice(seg, i)) }
+          while i < text.length && text[i] != 10 { i = i + 1 }
+          seg = i
+          continue
+        }
+      }
+      i = i + 1
+    }
+    if seg == 0 { return text }
+    if seg < text.length { parts.push(text.slice(seg, text.length)) }
+    return join(parts, "")
+  }
+  return text
+}
+
 function namesOf(text: string): Names {
   const n: Names = { paths: Map(), quoted: Map() }
   let i = 0
@@ -261,7 +383,9 @@ function reaches(n: Names, t: Tool, from: string) {
   const dot = lastIndexOf(base, ".")
   const stem = if dot > 0 { base.slice(0, dot) } else { base }
   if dir == "" {
-    return n.paths[base] != null || n.paths["scripts/" + stem] != null
+    return (n.paths[base] != null
+      || n.paths["scripts/" + stem] != null
+      || (n.paths["scripts"] != null && n.quoted[stem] != null))
   }
   if n.paths[dir + "/" + stem] != null { return true }
   if n.paths[dir] != null && n.quoted[stem] != null { return true }
@@ -285,10 +409,13 @@ function unreached(tools: Tool[]): Tool[] {
   for t in tools { hit.push(false) }
   const todo: i32[] = []
   for p in git(["ls-files"]) {
-    if !isRootFile(p) { continue }
+    const preflightCandidate = startsWith(p, "tests/vl-scripts/")
+      && endsWith(p, ".test.vl")
+    if !isRootFile(p) && !preflightCandidate { continue }
     const t = readTextFile(p)
     if t is IoError { continue }
-    const n = namesOf(t)
+    if preflightCandidate && !isTagged(t) { continue }
+    const n = namesOf(stripComments(t, p))
     let k = 0
     while k < tools.length {
       if !hit[k] && reaches(n, tools[k], "-") {
@@ -298,9 +425,17 @@ function unreached(tools: Tool[]): Tool[] {
       k = k + 1
     }
   }
+  let b = 0
+  while b < tools.length {
+    if tools[b].byHand && !hit[b] {
+      hit[b] = true
+      todo.push(b)
+    }
+    b = b + 1
+  }
   while todo.length > 0 {
     const from = tools[todo.pop()]
-    const n = namesOf(from.text)
+    const n = namesOf(stripComments(from.text, from.path))
     const fd = dirOf(from.path.slice(8, from.path.length))
     let k = 0
     while k < tools.length {
