@@ -1071,10 +1071,6 @@ let f32Fold = false
 // True while a cast's operand is evaluated, which E8.1 reads at the cast's width.
 let castOperand = false
 
-// Filed defects whose compiled reading the oracle reproduces when asked (`oracle.ts diff` asks,
-// to tell a disagreement a filed row explains from a new one). Empty for every other run.
-export const emulating = new Set<string>();
-
 // E9.1 / ruling 4.2: a radix constant is a bit pattern at its use's width under every operator.
 // The width is 64 at an i64 or f64 use, 32 at an i32 one, and with no use the tree's default
 // (T2.3). Ring operators commute with wrapping, so only these need the width before they run.
@@ -1560,6 +1556,7 @@ export class Interp {
     // A container's walk costs fuel, so a long chain re-checked at each delivery ends in the
     // step budget rather than hanging the run.
     if (typeof v === "object" && v !== null) this.tick();
+    if (exact && v instanceof Rec && t.k === "name" && this.nominalTy(t, env) && brandOf.get(v) !== t.name) return false;
     t = this.resolve(t, env);
     switch (t.k) {
       case "name":
@@ -1972,11 +1969,30 @@ export class Interp {
     // Over a box whose arm is a bound type parameter, a map or record answers by that arm's tag:
     // a structurally fitting type that is not the arm is not it (the instance's exact key).
     const rv = v instanceof VMap || v instanceof Rec;
-    const st = rv ? this.staticTy(opnd, env) : null;
+    const st = this.staticTy(opnd, env);
     const boxArm = rv ? this.boundParamArm(st, v, env) : null;
     if (boxArm) { try { return this.canonTy(boxArm, env) === this.canonTy(t, env); } catch { /* by value */ } }
+    let testTy = t;
+    if (mentionsParam(testTy, env)) {
+      const inst = this.instanceOfParams(testTy, env);
+      if (inst) testTy = inst;
+    }
+    if (st && !mentionsParam(st, env) && !mentionsParam(testTy, env)) {
+      const armsOf = (ty: Ty): Ty[] => {
+        if (this.nominalTy(ty, env)) return [ty];
+        const r = this.resolve(ty, env);
+        return r.k === "union" ? this.unionArms(r, env) : [ty];
+      };
+      const sArms = armsOf(st);
+      const tArms = armsOf(testTy);
+      if (sArms.some((a) => this.hasNominal(a, env)) || tArms.some((a) => this.hasNominal(a, env))) {
+        const keep = tArms.filter((r) => sArms.some((s) => this.fits(v, s, env) && this.brandCompat(s, r, env)));
+        if (keep.length === 0) return false;
+        testTy = keep.length === 1 ? keep[0] : { k: "union", arms: keep };
+      }
+    }
     let hit: boolean;
-    try { hit = this.isTest(v, t, env, true); } finally { this.litByValue = true; this.litOwnArms = new Set(); }
+    try { hit = this.isTest(v, testTy, env, true); } finally { this.litByValue = true; this.litOwnArms = new Set(); }
     if (hit) return true;
     if (!(v instanceof Rec) || this.resolve(t, env).k !== "rec") return false;
     const stv = st ?? this.staticTy(opnd, env);
@@ -1990,6 +2006,35 @@ export class Interp {
     if (arms.some((a) => this.isTest(v, a, env, true))) return false;
     const w = this.fallbackArm(v, arms, env, opnd);
     return w !== null && this.canonTy(w, env) === this.canonTy(t, env);
+  }
+
+  hasNominal(t: Ty, env: Env, depth = 0): boolean {
+    if (depth > 8) return false;
+    if (this.nominalTy(t, env)) return true;
+    const r = this.resolve(t, env);
+    if (r.k === "union") return r.arms.some((a) => this.hasNominal(a, env, depth + 1));
+    if (r.k === "list") return this.hasNominal(r.el, env, depth + 1);
+    if (r.k === "map") return this.hasNominal(r.key, env, depth + 1) || this.hasNominal(r.val, env, depth + 1);
+    return false;
+  }
+
+  brandCompat(s: Ty, t: Ty, env: Env, depth = 0): boolean {
+    if (depth > 8) return true;
+    const sn = this.nominalTy(s, env);
+    const tn = this.nominalTy(t, env);
+    if (sn || tn) {
+      if (sn && !tn) {
+        const rt = this.resolve(t, env);
+        if (rt.k === "lit") return true;
+      }
+      if (!sn || !tn) return false;
+      try { return this.canonTy(s, env) === this.canonTy(t, env); } catch { return false; }
+    }
+    const rs = this.resolve(s, env);
+    const rt = this.resolve(t, env);
+    if (rs.k === "list" && rt.k === "list") return this.brandCompat(rs.el, rt.el, env, depth + 1);
+    if (rs.k === "map" && rt.k === "map") return this.brandCompat(rs.key, rt.key, env, depth + 1) && this.brandCompat(rs.val, rt.val, env, depth + 1);
+    return true;
   }
 
   // The arm of `arms` a record that fits none exactly takes: the record type it was delivered at,
@@ -2028,9 +2073,15 @@ export class Interp {
 
   // Whether `t` names a type declared `new`.
   nominalTy(t: Ty, env: Env): boolean {
-    if (t.k !== "name") return false;
-    const d = env.lookupTy(t.name);
-    return !!d && d !== "param" && !!d.nominal;
+    let cur = t;
+    for (let i = 0; i < 8 && cur.k === "name"; i++) {
+      const d = env.lookupTy(cur.name);
+      if (!d || d === "param") return false;
+      if (d.nominal) return true;
+      if (d.bound) { cur = d.ty; continue; }
+      return false;
+    }
+    return false;
   }
 
   // The arm a record delivered from `src` (read in `srcEnv`) into a binding typed `ty` takes there:
@@ -2687,7 +2738,14 @@ export class Interp {
         if (Array.isArray(v) && s.e && s.e.k === "list" && undoneAdoptions.has(`${s.line}:${s.name}`)) for (const x of v) if (x instanceof Rec) held.add(x);
         if (Array.isArray(v)) boundList.add(v);
         const unset = !s.e && s.kind === "let";
-        env.vars.set(s.name, { v, ty: s.ty, mut: s.kind === "let", tree, init: s.ty || !s.e ? undefined : s.e, intSpelled, unset, modUnset: unset && this.depth === 0, arm: this.noteArm(v, this.entryArm(v, s.e, env, s.ty, env), s.ty, env) });
+        let letTy = s.ty;
+        if (!letTy && s.kind === "let" && s.e) {
+          try {
+            const st = this.staticTy(s.e, env);
+            if (st && !mentionsParam(st, env) && this.resolve(st, env).k === "union") letTy = st;
+          } catch { /* keep unannotated */ }
+        }
+        env.vars.set(s.name, { v, ty: letTy, mut: s.kind === "let", tree, init: s.ty || !s.e ? undefined : s.e, intSpelled, unset, modUnset: unset && this.depth === 0, arm: this.noteArm(v, this.entryArm(v, s.e, env, letTy, env), letTy, env) });
         return;
       }
       case "fn": env.pendingFns.delete(s.fn.name); return;
@@ -3165,6 +3223,18 @@ export class Interp {
         if (d.ret.k === "name" && d.ret.name === "never") throw new TypeFault(`never-returning ${d.name} returned`);
         if (!Array.isArray(d.body)) r = this.litSetAtFloat(r, d.body, d.ret, env);
         return this.deliver(r, d.ret, env, `return of ${d.name}`);
+      }
+      if (r instanceof Rec && Array.isArray(d.body)) {
+        const rets: Expr[] = [];
+        const walkRets = (ss: Stmt[]) => {
+          for (const st of ss) {
+            if (st.k === "return" && st.e) rets.push(st.e);
+            else if (st.k === "expr" && st.e.k === "if") { walkRets(st.e.t); if (st.e.f) walkRets(st.e.f); }
+            else if (st.k === "while" || st.k === "forRange" || st.k === "forIn") walkRets(st.body);
+          }
+        };
+        walkRets(d.body);
+        if (rets.length > 1) r = this.joinRecWith(r, rets, env);
       }
       return r instanceof Lit ? litDefault(r) : r;
     } finally {
@@ -5141,9 +5211,39 @@ export class Interp {
       try { lit = this.eval(ok.e, env, null) as Lit; } catch (x) { if (x instanceof Trap) return v; throw x; }
       if (!joinFits(lit, kv)) { const dk = numKind(litDefault(lit))!; if (WIDENS[kv]?.includes(dk)) return toKind(v, dk); }
     }
+    // T4.10: two records with the same field names join field-by-field; a narrower numeric field widens.
+    if (v instanceof Rec && (!exp || (exp.k === "name" && exp.name === "any")) && ok && ok.k === "expr") {
+      return this.joinRecWith(v, [ok.e], env);
+    }
     // Two runtime numbers of different types join as their union, each keeping its own type
     // (T3.6, D3345): no widening.
     return v;
+  }
+
+  joinRecWith(v: Rec, others: Expr[], env: Env): Rec {
+    let out = v;
+    for (const oe of others) {
+      if (oe.k !== "obj" || oe.fields.length !== out.f.size) continue;
+      if (!oe.fields.every((f) => out.f.has(f.name))) continue;
+      for (const f of oe.fields) {
+        const cur = out.f.get(f.name);
+        if (cur === undefined) continue;
+        const kv = cur instanceof Lit ? numKind(litDefault(cur)) : numKind(cur);
+        if (!kv) continue;
+        let ko = this.staticKind(f.e, env);
+        if (!ko && isConstTree(f.e)) {
+          try {
+            const ov = this.eval(f.e, env, null);
+            ko = ov instanceof Lit ? numKind(litDefault(ov)) : numKind(ov);
+          } catch { /* ignore */ }
+        }
+        if (ko && kv !== ko && WIDENS[kv]?.includes(ko)) {
+          if (out === v && held.has(v)) out = new Rec(new Map(v.f));
+          out.f.set(f.name, cur instanceof Lit ? litTo(cur, ko) : toKind(cur, ko));
+        }
+      }
+    }
+    return out;
   }
 
   match(e: Extract<Expr, { k: "match" }>, env: Env, exp: Ty | null): Val {

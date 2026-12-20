@@ -15,7 +15,7 @@
 
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import process from "node:process";
-import { emulating, instanceLog, Interp, KV, show, Trap, TypeFault, type Val, writeSig } from "./interp.ts";
+import { instanceLog, Interp, KV, show, Trap, TypeFault, type Val, writeSig } from "./interp.ts";
 import { parse, Unsupported } from "./syntax.ts";
 import { KNOWN_DIR, listLines } from "./lists.ts";
 import { cases } from "./cases.ts";
@@ -23,14 +23,11 @@ import { fileURLToPath } from "node:url";
 
 export type Outcome = { kind: "ok" | "trap" | "fault" | "unsupported"; out: string[]; msg: string };
 
-// `emulate` names filed rows whose compiled reading the run reproduces (`interp.ts` `emulating`).
 // The interpreter of the last run `interpret` finished cleanly (`instances` reads its table).
 let lastInterp = null as Interp | null;
-export function interpret(src: string, fuel = 2_000_000, emulate: string[] = [], dir: string | null = null): Outcome {
+export function interpret(src: string, fuel = 2_000_000, dir: string | null = null): Outcome {
   lastInterp = null;
   let it = new Interp(fuel);
-  emulating.clear();
-  for (const r of emulate) emulating.add(r);
   try {
     // An `is` over a list written after it answers, on a second run, by the first run's writes.
     // A site whose writes that answer takes away (a write in the arm it chose) stays open.
@@ -68,8 +65,6 @@ export function interpret(src: string, fuel = 2_000_000, emulate: string[] = [],
     if (e instanceof RangeError) return { kind: "unsupported", out: it.out, msg: "host stack: " + e.message };
     // Anything else is a defect in the oracle itself: say so, never a verdict about VL.
     return { kind: "unsupported", out: it.out, msg: "ORACLE BUG: " + (e instanceof Error ? e.stack ?? e.message : String(e)) };
-  } finally {
-    emulating.clear();
   }
 }
 
@@ -108,10 +103,8 @@ function rerun(it: Interp, prior: Map<object, Val[]> | null, sig: (xs: Val[] | u
 //                never agreement; fuzz.sh bounds a generator's share of these
 //   REFUSED-FILED the compile failed with a refusal a known/ row names (`diff` only): loud, filed,
 //                 counted per row, not a miscompile
-//   FILED-WRONG  a DISAGREE the oracle reproduces under exactly one `(emulated)` row's reading
-//                (`diff` only): a filed wrong value, counted per row, whatever the seed
 //   SKIP         outside the oracle subset
-export type Verdict = "AGREE" | "DISAGREE" | "UNSOUND" | "COMPILED-BAD" | "REFUSED-FILED" | "FILED-WRONG" | "REFUSED" | "ORACLE-RUNS-REJECTED" | "SKIP";
+export type Verdict = "AGREE" | "DISAGREE" | "UNSOUND" | "COMPILED-BAD" | "REFUSED-FILED" | "REFUSED" | "ORACLE-RUNS-REJECTED" | "SKIP";
 
 export type Compiled = { cls: "runs" | "rejected" | "trap" | "invalid" | "wrong"; out: string[] | null };
 
@@ -177,15 +170,7 @@ function known(): Set<string> {
 export function knownRefusals(lines = knownLines()): { row: string; fragment: string }[] {
   return lines.flatMap((l) => {
     const m = ROW_LINE.exec(l);
-    return m && m[2].trim() !== EMULATED ? [{ row: m[1], fragment: m[2].trim() }] : [];
-  });
-}
-// A filed wrong value the oracle can reproduce: `D<id>  (emulated)`, one line per row.
-const EMULATED = "(emulated)";
-export function knownEmulations(lines = knownLines()): string[] {
-  return lines.flatMap((l) => {
-    const m = ROW_LINE.exec(l);
-    return m && m[2].trim() === EMULATED ? [m[1]] : [];
+    return m ? [{ row: m[1], fragment: m[2].trim() }] : [];
   });
 }
 
@@ -203,7 +188,7 @@ function report(rows: Row[], jsonOut: string | null, elapsed: number, base: Set<
   }
   const perRow = new Map<string, number>();
   for (const r of rows) {
-    if (r.verdict === "REFUSED-FILED" || r.verdict === "FILED-WRONG") {
+    if (r.verdict === "REFUSED-FILED") {
       const key = r.verdict + " " + r.why.split(" ")[0];
       perRow.set(key, (perRow.get(key) ?? 0) + 1);
     }
@@ -271,7 +256,6 @@ function diff(args: string[]): number {
   const t0 = Date.now();
   const rows: Row[] = [];
   const refusals = knownRefusals();
-  const emulations = knownEmulations();
   for (const ent of [...readdirSync(cases, { withFileTypes: true })].map((e) => e.name).filter((n) => n.endsWith(".vl")).sort()) {
     const src = readFileSync(`${cases}/${ent}`, "utf8");
     const o = interpret(src);
@@ -293,14 +277,6 @@ function diff(args: string[]): number {
       else cls = "trap";
     }
     const j = judge(o, { cls, out }, null);
-    // A wrong value one filed row's emulated reading reproduces is that row's, whatever the seed.
-    if (j.v === "DISAGREE" && cls === "runs") {
-      const by = emulations.filter((row) => judge(interpret(src, undefined, [row]), { cls, out }, null).v === "AGREE");
-      if (by.length === 1) {
-        rows.push({ cell: ent.replace(/\.vl$/, ""), verdict: "FILED-WRONG", why: by[0] + " | " + j.why.slice(0, 160) });
-        continue;
-      }
-    }
     // A loud refusal a row files is not a miscompile; a trap or a wrong value never matches one.
     const filed = j.v === "COMPILED-BAD" && cls === "invalid" && /emit error/.test(err)
       ? refusals.find((r) => err.includes(r.fragment)) : undefined;

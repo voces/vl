@@ -74,7 +74,7 @@ export function caseVerdicts(shard?: { k: number; n: number }): CaseRow[] {
     install(name, 0);
     const abs = process.cwd() + "/" + ROOT + "/";
     moduleFacts.load = multi ? (p, off) => { if (p.startsWith(abs)) install(p.slice(abs.length), off); } : null;
-    const o = interpret(src, undefined, [], multi ? "file://" + process.cwd() + "/" + path.slice(0, path.lastIndexOf("/")) : null);
+    const o = interpret(src, undefined, multi ? "file://" + process.cwd() + "/" + path.slice(0, path.lastIndexOf("/")) : null);
     moduleFacts.load = null;
     undoneAdoptions.clear();
     keptAdoptions.clear();
