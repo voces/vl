@@ -31,10 +31,12 @@ lowered:
    frame's when it is laid out, every module cell's when the global section counts the cells,
    by reading its slot as it does again after the decision (`compiler/ir_build.vl:irCellDeclared`),
    so the walk records the IR the claim builds.
-2. **Unify.** The shared union-find (`compiler/place_class.vl:pcJoin`) joins the two ends of
-   every move, and merges the classes' container slots and cell pointees with them. A class's
-   **members** are the declarations whose values flow into it; its signature set `S` is the sealed
-   signatures of every call made through any of its places.
+2. **Unify & Reach.** The shared union-find (`compiler/place_class.vl:pcJoin`) symmetrically
+   unifies the storage layout of both ends of every move, alias, and equality, merging container
+   slots and cell pointees so shared storage uses one Wasm representation. Value reachability is
+   computed separately and **directionally** (`compiler/ir_fnrep.vl:dirReach` over `eFrom -> eTo`):
+   `closeOverMembers` and `flipArmsOf` pair each value call only with creations that flow forward
+   to its callee place, never backward across one-way moves or across equality comparisons.
 3. **Decide.** The rep is a pure function of the members and their reach: one member with no
    captures is `Direct`; a closed set with no captures is `Tag` (an `i32` member index); a class
    with a capturing member, or one that reaches an extern, is `Closure`. A class called at several
@@ -1048,11 +1050,8 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   when a whole assignment `b.f = v` re-points it (`compiler/emit_elab.vl:eplEdgeAt`, filed by
   `eplRepointsFile`), because a union edge would make the re-pointed field and the container it
   first held one place; a function value is still copied in. A container value's slots so miss
-  that field's reads, and the skip reads only an `Ident` receiver and a literal under a
-  `let`. Removed when container places are per allocation site, as place-sig's Orientation states.
-- The checker's set judges refuse from check-time set facts that no class analysis feeds. The
-  check-time classes are `place-sig`, built on the union-find this
-  analysis shares; storage stays this mechanism's decision.
+  that field's reads. The checker's set judges (`compiler/check_place_sig.vl`) remain separate from
+  storage decisions until `check_fn_tag.vl` retires.
 
 ## R4 invariants
 - **Early decision (R4-6 & slots):** every frame's function-typed parameter and container slot (`compiler/fnrep_early.vl:fnrepDecideEarly`, `compiler/fnrep_early_slots.vl`) has one storage class decided before mono from the elaboration's instance table; mono, deliveries, and IR read that decision and the check writes no storage mark.
