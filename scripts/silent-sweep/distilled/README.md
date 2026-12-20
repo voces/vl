@@ -150,8 +150,8 @@ work now has not regressed in the sense a gate should stop the world for. `-> si
 printed, and still matters — it is the class this whole project exists to remove — but outside
 a floor set it is a thing to read, not a thing to block on.
 
-A curated cell's expected stdout is `named/<cell>.out` beside `named/<cell>.vl`, one file per
-cell, so two lanes adding cells never edit one file; a landing that adds a cell writes both.
+A curated cell's expected stdout lives in `named/expect.jsonl` (`{"cell": ..., "expect": ...}`),
+sorted by cell and merged by key via `scripts/merge-cells.vl` (`.gitattributes`).
 `scripts/lib/corpus.vl`'s `cellExpect` is the one reader, of both halves.
 
 `cells/manifest.json` carries the GENERATOR's expectation for each cell, never a compiler's,
@@ -181,17 +181,13 @@ the risk was real, since the deciding axis was not in the population at all. Re-
 after each full sweep, and adding every named backward set to `named/`, is what keeps that risk
 falling instead of growing.
 
-## File format — one file per cell, and why it is not a storage question
+## File format — sorted `.jsonl` manifests, merged by cell key
 
-`baseline.d/` and `expected.d/` hold one `<cell>.json` per cell (the single line below), so two
-PRs that move different cells touch different files and never conflict. They were
-`baseline.d` and `expected.d`, rewritten by nearly every defect PR, so their
-serialisation is a REVIEW and MERGE concern rather than a disk one. Pretty-printed JSON spent
-four lines on each cell: a 207-cell change arrived as an 860-line diff, and a rebase resolved
-cell boundaries wrongly **without saying so** — twice in one day, once silently corrupting the
-baseline. One JSON object per line, sorted by cell, makes a changed cell exactly one changed
-line and keeps a conflict inside the cell it belongs to. `loadCells`/`dumpCells` in
-`scripts/lib/corpus.vl` are the only reader and writer; use them rather than a whole-file parse.
+`baseline.jsonl`, `expected.jsonl`, and `named/expect.jsonl` store one JSON object per line,
+sorted by `cell`, and merge by key via `scripts/merge-cells.vl` (`.gitattributes` `merge=vlcells`).
+One JSON object per line, sorted by cell, makes a changed cell exactly one changed line and keeps
+a conflict inside the cell it belongs to. `loadCells`/`dumpCells` in `scripts/lib/corpus.vl` are
+the only reader and writer; use them rather than a whole-file parse.
 
 The same rule applies to a named set's coordinate JSON under `census/`: one line per cell.
 Those seven files were 9,147 lines for 572 cells and are now 615.
@@ -202,19 +198,15 @@ copies that used to sit in `expected.json` and in both `manifest.json` files wer
 never read back, three times over. They are gone; the census manifests remain the one source.
 
 Provenance for a curated set lives once in `named/sources.d/<set>.txt`, keyed by set name, instead of
-being repeated verbatim on all 529 curated cells. A cell is curated exactly when its `block` is
+being repeated verbatim on all curated cells. A cell is curated exactly when its `block` is
 not one of the five census blocks `A`–`E`.
 
-## `expected.d` carries only what is READ, because a stale field reads as live
+## `expected.jsonl` carries only what is READ, because a stale field reads as live
 
 It holds `block` and `represents`, and **every graded cell has a row** — `regress.vl`
 refuses to grade a corpus it cannot describe, in either direction, before it pays for the
-grade. It used to DEFAULT a missing row to block `A`, `represents` 0, and 584 curated cells
-from eleven `named/` landings had no row at all: the split line read 2,061/5,504 for
-directories holding 1,477/6,088, and a movement in any of those 584 would have reported
-`0 of 255505 census cells`. `redistil.vl` owns the derived rows and carries the curated ones
-over untouched; `index.vl` owns the curated half, and a landing that adds a named set writes
-both files in one move:
+grade. `redistil.vl` owns the derived rows and carries the curated ones over untouched;
+`index.vl` owns the curated half, and a landing that adds a named set writes both files in one move:
 
 ```sh
 vl run scripts/silent-sweep/distilled/regress.vl -- <seed.wasm> --write-baseline --set <named-set>
@@ -224,16 +216,7 @@ vl run scripts/silent-sweep/distilled/index.vl -- --check   # every cell has a r
 A set name must already be a key in `named/sources.d/<set>.txt`. That is the same rule one level
 out: a set nobody described is another confident answer nobody computed.
 
-It used to hold `class` and `msg` too, written from the
-last graded snapshot — and nothing refreshed them when a landing moved the baseline. Measured
-2026-08-29: **1,593 of 3,671 cells (43%) disagreed with `baseline.d`**, and an agent
-grading D501 nearly took a verdict off the stale copy.
-
-This is the same failure as the `coords` blob removed in #1988 and it is worse in one respect.
-`coords` was obviously derived data nobody would grade against; `class` and `msg` read as
-authoritative. **A field nothing refreshes will rot, and a rotted field that looks like a
-measurement is more dangerous than no field at all.** Current behaviour lives in
-`baseline.d`, which `--write-baseline` keeps honest.
+Current behaviour lives in `baseline.jsonl`, which `--write-baseline` keeps honest.
 
 The general form is the same rule the `--price` guard and the do-nothing rule state at two
 other levels: an artefact must not be able to give a confident answer it did not compute.

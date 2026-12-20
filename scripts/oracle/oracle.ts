@@ -222,7 +222,7 @@ export function asExpectation(out: string[]): string[] {
 }
 function distilled(args: string[]): number {
   const root = "scripts/silent-sweep/distilled";
-  const gradesPath = flag(args, "--grades") ?? root + "/baseline.d";
+  const gradesPath = flag(args, "--grades") ?? root + "/baseline.jsonl";
   const budget = Number(flag(args, "--budget-ms") ?? "0");
   const only = flag(args, "--only");
   const grades = new Map<string, string>();
@@ -318,12 +318,17 @@ async function recording(args: string[]): Promise<number> {
 function sigOf(r: Row): string { return `${r.cell}\t${r.verdict}\t${r.sig ?? ""}`; }
 
 // Each cell's expected stdout in a distilled directory, as scripts/lib/corpus.vl's `cellExpect`
-// reads it: `manifest.json`'s `expect` map, and each `<cell>.out` with its one trailing newline dropped.
+// reads it: `manifest.json`'s `expect` map, `expect.jsonl`, and any legacy `<cell>.out`.
 function cellExpect(dir: string): Record<string, string> {
   const out: Record<string, string> = {};
   try {
     Object.assign(out, JSON.parse(readFileSync(`${dir}/manifest.json`, "utf8")).expect ?? {});
   } catch { /* no manifest */ }
+  try {
+    for (const r of loadJsonl(`${dir}/expect.jsonl`)) {
+      if (typeof r.cell === "string" && typeof r.expect === "string") out[r.cell] = r.expect;
+    }
+  } catch { /* no expect.jsonl */ }
   try {
     for (const e of readdirSync(dir, { withFileTypes: true })) {
       if (!e.isFile() || !e.name.endsWith(".out") || e.name.startsWith(".")) continue;
