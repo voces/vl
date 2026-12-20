@@ -1565,36 +1565,39 @@ test("wasm-checker: shadowed-function warns on a local hiding a function it call
   }
 });
 
-test("wasm-checker: a sentinel-index range covers the whole read", { skip: ignore }, () => {
+test("wasm-checker: a lint range covers the whole read (not widened to one identifier)", { skip: ignore }, () => {
   const checker = loadWasmChecker(SEED, log)!;
-  // The owner's case: `const n = P.nodes[ix]` highlighted `P`, one column, because the
-  // host widened to the identifier at `col`. The rule's own span is the read.
+  // The rule's own span is the whole index read `text[n.nKid]`, wider than the leading
+  // identifier `text` that `wordEndCol` used to guess. Repo-policy `sentinel-index-unguarded`
+  // lives in `scripts/self-lint.vl` and must not fire from user-facing `wasmChecker.lint`.
   const src = "type Node = { nKid: i32 }\n" +
     "let nodes: Node[] = []\n" +
+    "function glyphOf(cp: i32) { cp }\n" +
     "function holeOf(n: Node) {\n" +
     "  if n.nKid < 0 { return -1 }\n" +
     "  n.nKid\n" +
     "}\n" +
-    "function readIt(n: Node) {\n" +
+    "function readIt(text: string, n: Node) {\n" +
     "  const kid = nodes[n.nKid]\n" +
-    "  kid.nKid\n" +
+    "  glyphOf(text[n.nKid]) + kid.nKid\n" +
     "}\n" +
-    "print(holeOf({ nKid: 1 }) + readIt({ nKid: 0 }))\n";
-  // A repo-policy rule, so it grades `compiler/` alone (docs/internals/lint-rule-scope.md).
+    'print(holeOf({ nKid: 1 }) + readIt("ab", { nKid: 0 }))\n';
   const diags = checker.lint(src, "compiler/probe.vl");
-  const d = diags.find((x) => x.code === "sentinel-index-unguarded");
-  if (d === undefined) throw new Error("no sentinel-index-unguarded fired");
-  const named = /`([^`]*)`/.exec(d.message)?.[1] ?? "";
-  if (rangeText(src, d.range) !== named || named !== "nodes[n.nKid]") {
+  if (diags.some((x) => x.code === "sentinel-index-unguarded")) {
+    throw new Error("repo-internal sentinel-index-unguarded must not fire in user-facing lint");
+  }
+  const d = diags.find((x) => x.code === "byte-as-code-point");
+  if (d === undefined) throw new Error("no byte-as-code-point fired");
+  if (rangeText(src, d.range) !== "text[n.nKid]") {
     throw new Error(
-      `want the range over "nodes[n.nKid]", got ${
+      `want the range over "text[n.nKid]", got ${
         JSON.stringify(rangeText(src, d.range))
       }`,
     );
   }
   // The CONTROL for "the host is no longer guessing": the identifier `wordEndCol` would
-  // have widened to is `nodes`, five characters, and the range is longer than that.
-  if (d.range.end.character - d.range.start.character <= "nodes".length) {
+  // have widened to is `text`, four characters, and the range is longer than that.
+  if (d.range.end.character - d.range.start.character <= "text".length) {
     throw new Error(
       "the range is no wider than the host's old identifier guess",
     );
