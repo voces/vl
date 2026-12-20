@@ -892,7 +892,7 @@ its callee pruned, so a disagreement is a loud internal error, not a silent one.
 
 ## Entry points
 
-- `compiler/check_calls.vl:solvedCallAt` / `solvedCallsAll`: atomic check-time call projection over `callBind`, `callBindKeyTysAt`, `elabCallDeclOf`, and `nodeTyOf` (including `keyTys`, `repTys`, `repKeyed`, `repMixed`, `repDelivered`), read by all `emit_elab.vl` and `inst_key_bind.vl` call-row consumers and `emit_mono.vl` (`monoHoleGenFnTy`, mixed-row pin checks).
+- `compiler/check_calls.vl:solvedCallAt` / `solvedCallRepTyOf` / `solvedCallsAll`: non-checker per-call type/rep binding boundary over `callBind`, `callBindKeyTysAt`, `elabCallDeclOf`, and `nodeTyOf` (including `keyTys`, `repTys`, `repKeyed`, `repMixed`, `repDelivered`), read by all `emit_elab.vl`, `inst_key_bind.vl`, `fn_param_key.vl`, and `emit_mono.vl` per-call type/rep consumers (only `inst_built_row.vl:callBindAllocsInto` and `emit_mono.vl:callBindAgreedHoles` read `callBind` directly); `instHeaderDeclineWhy` (`compiler/inst_ty.vl`) no longer declines declarations whose keys bind dead types.
 - `compiler/inst_ty.vl:tyAt` / `tyAtIn`: a node's type at an instance (bare or in a mono frame).
 - `compiler/emit_elab.vl:elabKeyStrFor`: the elaboration's canonical instance key.
 
