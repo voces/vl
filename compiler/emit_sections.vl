@@ -233,7 +233,7 @@ import {
   nodeTyRecord,
 } from "./check_node_tys"
 import { scalarViewPairsSettled } from "./check_fit_rules"
-import { identDeclOf, nodeSrcCopiesList, nodeSrcOf } from "./symbols"
+import { nodeSrcCopiesList, nodeSrcOf } from "./symbols"
 import {
   ekTys,
   elabBuiltFieldTagged,
@@ -1111,7 +1111,6 @@ import {
   instParamPinsNote,
   instShadowReaders,
   instSlotTable,
-  instTyOpen,
   tyAt as instTyAt,
   tyAtInstall,
 } from "./inst_ty"
@@ -1141,7 +1140,6 @@ import { phaseProbeIsArmed } from "./phase_life"
 import {
   fnPosHeader,
   fnPosHeaderOn,
-  gInstShadow,
   instLamCopies,
   instParamPinSet,
 } from "./inst_src"
@@ -1441,7 +1439,7 @@ function envCacheOpen(fnPos: i32) {
 // A function's local registry as its prebuild leaves it (`collectLocals`, then its build), an empty
 // map held as null, the declared-locals count and predictions its frame layout made before the
 // build, and, for a unit the prebuild kept, the lazy frame its build left.
-export type LocalFrame = {
+type LocalFrame = {
   lfNLocals: i32,
   lfFold: i32,
   lfUnionSink: boolean,
@@ -1458,7 +1456,7 @@ let preFrames: {[i32]: LocalFrame} = Map()
 // function's index), which its claim reopens.
 let preStartFrames: {[i32]: LocalFrame} = Map()
 
-export function localFrameTake(
+function localFrameTake(
   nLocals: i32,
   kept: boolean,
   pr: FramePreds,
@@ -1517,7 +1515,7 @@ function fnFrameCursor(fnIx: i32, fnPos: i32) {
 
 // The first entry of the frame of the `FuncDecl` at `fnIx`: its literals minted, its parameters
 // validated and its locals collected. Answers the declared-locals count, or -1 when one does not lay out.
-export function fnFrameFirst(fnIx: i32, fnPos: i32): i32 {
+function fnFrameFirst(fnIx: i32, fnPos: i32): i32 {
   fc = fnCtxFresh(fnIx, fnPos)
   arrLitMintTrees([fnIx], true)
   fnFrameCursor(fnIx, fnPos)
@@ -1529,7 +1527,7 @@ export function fnFrameFirst(fnIx: i32, fnPos: i32): i32 {
 // and the two union-box sinks.
 type FramePreds = { fpFold: i32, fpUnionSink: boolean, fpUnionLetSink: boolean }
 
-export function framePredsNow(): FramePreds {
+function framePredsNow(): FramePreds {
   const pr: FramePreds = {
     fpFold: fc.memAddrFoldCount,
     fpUnionSink: fc.unionSink,
@@ -1540,7 +1538,7 @@ export function framePredsNow(): FramePreds {
 
 // Lays out the scratch frames of the `FuncDecl` `fn` at `fnIx` after its `nLocals` declared
 // locals, as its build and its lowering both see them, from predictions `pr`, or made now.
-export function fnFrameLayout(
+function fnFrameLayout(
   fn: FuncDecl,
   fnIx: i32,
   fnPos: i32,
@@ -1579,11 +1577,7 @@ export function fnFrameLayout(
 // Opens the frame of slot `fnPos` (`fnIx`) for its lowering: the registry its prebuild left
 // (`lf`), else one collected now. Answers its local count, or -1. Each frame builder lays it out
 // itself (`fnFrameLayout`), so the audit reads its register clears as the builder's.
-export function slotFrameOpen(
-  lf: LocalFrame | null,
-  fnIx: i32,
-  fnPos: i32,
-): i32 {
+function slotFrameOpen(lf: LocalFrame | null, fnIx: i32, fnPos: i32): i32 {
   if lf == null { return fnFrameFirst(fnIx, fnPos) }
   preFrames.delete(fnPos)
   fc = fnCtxFresh(fnIx, fnPos)
@@ -1593,7 +1587,7 @@ export function slotFrameOpen(
 }
 
 // The predictions a prebuilt registry carries into the layout, or null for one collected now.
-export function framePredsOf(lf: LocalFrame | null): FramePreds | null {
+function framePredsOf(lf: LocalFrame | null): FramePreds | null {
   if lf == null { return null }
   return {
     fpFold: lf.lfFold,
@@ -8071,13 +8065,6 @@ function prebuildFns(n: i32) {
   irFnrepEarlyParamStore()
   preFrames = Map()
   instHeaderReset()
-  if gInstShadow != 0 { instShadowResetHook() }
-  if gInstShadowAsked != 0 && gInstShadow == 0 {
-    emitSoftFail = false
-    emitFail(
-      "$VL_INST_SHADOW needs the tooling compiler: vl build compiler/entry_tooling.vl",
-    )
-  }
   instSlotTable(n)
   instShadowTables(n)
   let ci = 0
@@ -8113,9 +8100,8 @@ function refusedSlotBuild(ci: i32): boolean {
 // its clone where the header declines; any other function as it is.
 function prebuildSlot(fnIx: i32, ci: i32) {
   if !(nodeAt(fnIx) is FuncDecl) || fnIsDead(ci) { return 0 }
-  if gInstShadow == 0 && instHeaderSwitch(fnIx, ci) { return 0 }
+  if instHeaderSwitch(fnIx, ci) { return 0 }
   prebuildClone(fnIx, ci)
-  if gInstShadow != 0 { instShadowSlotHook(fnIx, ci) }
   return 0
 }
 
@@ -8412,51 +8398,9 @@ function instFnFree(t: FuncDecl, key: i32): boolean {
   return true
 }
 
-// Whether template `t`'s body applies no member read, method call, iteration, `??`, null test,
-// `is` or `as` to an operand its column leaves open (a hole or a type variable), and reads no
-// open capture: it only moves its own open values on.
-function instClosedMembers(t: FuncDecl): boolean {
-  const own: i32[] = []
-  for p in t.fnParams { own.push(p) }
-  const todo: i32[] = [t.fnBody]
-  const reads: i32[] = []
-  while todo.length > 0 {
-    const ix = todo.pop() ?? -1
-    if ix >= 0 && ix < P.nodes.length {
-      const n = nodeAt(ix)
-      if n is LetDecl { own.push(ix) }
-      if n is Ident { reads.push(ix) }
-      const recv = if n is Member { n.memObj } else if n is OptMember { n.omObj } else if n is ForIn { n.fiIter } else if n is IsExpr { n.isObj } else if n is AsExpr { n.asObj } else if n is BinExpr && (n.binOp == "??" || n.binOp == "==" || n.binOp == "!=") { n.binLeft } else { -1 }
-      if recv >= 0 && instTyOpen(nodeTyFrameRead(recv, -1)) { return false }
-      if (
-        n is BinExpr
-        && (n.binOp == "==" || n.binOp == "!=")
-        && instTyOpen(nodeTyFrameRead(n.binRight, -1))
-      ) {
-        return false
-      }
-      for k in nodeChildren(ix) { todo.push(k) }
-    }
-  }
-  for r in reads {
-    const d = identDeclOf(r)
-    if d >= 0 && !i32ListHas(own, d) && instTyOpen(nodeTyFrameRead(r, -1)) {
-      return false
-    }
-  }
-  return true
-}
-
-// The family B3-2 routes hole instance `key` of template `t` by: `fnvalued`, `fnfree` (members on an
-// open receiver) or `closed` (neither).
-export function instFamily(t: FuncDecl, key: i32): string {
-  if !instFnFree(t, key) { return "fnvalued" }
-  return if instClosedMembers(t) { "closed" } else { "fnfree" }
-}
-
 // Puts header `hdr` (elaboration key `key`, body `body`) in slot `ci` with INST's readers, its
 // lambda copies and its call keys, as it is built and as it is lowered.
-export function instHeaderOpen(ci: i32, hdr: i32, key: i32, body: i32) {
+function instHeaderOpen(ci: i32, hdr: i32, key: i32, body: i32) {
   const h = nodeAt(hdr)
   const c = nodeAt(fnStmts[ci])
   if h is FuncDecl && c is FuncDecl {
@@ -8480,7 +8424,7 @@ export function instHeaderOpen(ci: i32, hdr: i32, key: i32, body: i32) {
 }
 
 // Puts the clone `fnIx` back in slot `ci` and the program's readers back.
-export function instHeaderClose(ci: i32, fnIx: i32) {
+function instHeaderClose(ci: i32, fnIx: i32) {
   instShadowReaders(false)
   fnPosHeaderOn = false
   instHeaderLeave()
@@ -8490,9 +8434,9 @@ export function instHeaderClose(ci: i32, fnIx: i32) {
   return 0
 }
 
-// `emitFuncCode` for slot `ci`: in its header's context where the header is its IR (B3-2); under
-// INST's shadow, its header's lowering compared with it (`instBytesHook`).
+// `emitFuncCode` for slot `ci`: in its header's context where the header is its IR (B3-2).
 function emitSlotCode(out: u8[], ci: i32): i32 {
+  if ci < 0 || ci >= fnStmts.length { return -1 }
   const sw = instSwitched.get(ci) ?? []
   if sw.length == 3 {
     const fnIx = fnStmts[ci]
@@ -8501,28 +8445,11 @@ function emitSlotCode(out: u8[], ci: i32): i32 {
     instHeaderClose(ci, fnIx)
     return rs
   }
-  const at = out.length
-  const r = emitFuncCode(out, fnStmts[ci], ci)
-  if r >= 0 && gInstShadow != 0 { instBytesHook(out, at, ci) }
-  return r
+  return emitFuncCode(out, fnStmts[ci], ci)
 }
 
-// The bits `$VL_INST_SHADOW` asked for; the default seed carries no shadow, so a build that asks
-// fails naming the shadow entry, whose own `setInstShadow` arms the bits (`inst_shadow.vl`).
-let gInstShadowAsked = 0
-export function setInstShadow(k: i32) {
-  gInstShadowAsked = if k >= 1 && k <= 3 { k } else { 0 }
-  return 0
-}
-
-// INST's shadow hooks, which the shadow entry's `setInstShadow` installs (`inst_shadow.vl`): a
-// slot's shadow build after its prebuild, its lowering compare after its claim, and a reset.
-export let instShadowSlotHook: (fnIx: i32, ci: i32) => i32 = shadowSlotNone
-export let instBytesHook: (out: u8[], at: i32, ci: i32) => i32 = shadowBytesNone
-export let instShadowResetHook: () => i32 = shadowResetNone
-function shadowSlotNone(_fnIx: i32, _ci: i32): i32 { return 0 }
-function shadowBytesNone(_out: u8[], _at: i32, _ci: i32): i32 { return 0 }
-function shadowResetNone(): i32 { return 0 }
+// Retired host ABI slot for `$VL_INST_SHADOW` (no-op).
+export function setInstShadow(_k: i32) { return 0 }
 
 // The code section's payload: one size-prefixed body per function, in index order, then (if
 // any) the synthetic start function's body, the `__log__` decoder's, and the helper bodies last

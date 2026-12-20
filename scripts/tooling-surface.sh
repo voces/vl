@@ -39,7 +39,7 @@ case "$family" in
   # CLAUDE.md's function-storage freeze (D18226).
   fnrep)
     [ "${FNREP_SHADOW:-0}" = 1 ] && exit 0
-    files='compiler/ir_fnrep[^/]*\.vl|compiler/fnrep_[^/]*\.vl|compiler/inst_shadow\.vl|compiler/check_fn_tag(_[^/]*)?\.vl|compiler/place_class\.vl|compiler/emit_sections\.vl|compiler/emit_elab\.vl|compiler/emit_mono\.vl|compiler/ir_build\.vl|scripts/fnrep-shadow[^/]*|scripts/fnrep-holds-check\.vl|scripts/fnrep-shadow/.*|scripts/lib/(common|corpus)\.vl|scripts/vl-test\.sh|tests/vl-heavy/.*|tests/vl/support/harness\.vl'
+    files='compiler/ir_fnrep[^/]*\.vl|compiler/fnrep_[^/]*\.vl|compiler/check_fn_tag(_[^/]*)?\.vl|compiler/place_class\.vl|compiler/emit_sections\.vl|compiler/emit_elab\.vl|compiler/emit_mono\.vl|compiler/ir_build\.vl|scripts/fnrep-shadow[^/]*|scripts/fnrep-shadow/.*|scripts/lib/(common|corpus)\.vl|scripts/vl-test\.sh|tests/vl-heavy/.*|tests/vl/support/harness\.vl'
     # The nested-slot assertions also depend on the storage in these programs.
     files="$files"'|tests/cases/closures/(list-literal-of-a-parameter-function-set-into-a-map-beside-a-two-member-list-runs|list-of-maps-joined-in-record-param-write-read-through-loop-variable)\.vl' ;;
   # The parse: what writes the arenas a parse image prints, the driver's parse loop, and the image.

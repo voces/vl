@@ -895,7 +895,6 @@ its callee pruned, so a disagreement is a loud internal error, not a silent one.
 - `compiler/check_calls.vl:solvedCallAt`: atomic check-time call projection over `callBind`, `elabCallDeclOf`, and `nodeTyOf`.
 - `compiler/inst_ty.vl:tyAt` / `tyAtIn`: a node's type at an instance (bare or in a mono frame).
 - `compiler/emit_elab.vl:elabKeyStrFor`: the elaboration's canonical instance key.
-- `compiler/inst_shadow.vl:setInstShadow`: arms the substitution build's shadow (tooling builds).
 
 ## How it is checked
 
@@ -904,8 +903,7 @@ its callee pruned, so a disagreement is a loud internal error, not a silent one.
   may only fall.
 - `tests/vl/inst_keys.test.vl` and `tests/vl/instance_split_pin.test.vl` pin how instance keys
   split and merge; `tests/vl/inst_ty_census_frame.test.vl` pins that a frame read answers at its
-  own instance; `tests/vl-heavy/inst_shadow_batch.test.vl` pins the substitution shadow's
-  independence from the previous compile.
+  own instance.
 
 ## Prevents by construction
 
