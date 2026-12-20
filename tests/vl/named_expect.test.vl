@@ -1,51 +1,58 @@
-// A curated cell's expected stdout lives beside it, `named/<cell>.out`, so two lanes adding cells
-// never edit one file (scripts/lib/corpus.vl `cellExpect`). A `named/manifest.json` would be read
-// beside them and bring the shared file back.
+// Curated cells' expected stdout lives in `named/expect.jsonl` (sorted by cell, merged by key
+// via scripts/merge-cells.vl), with no `manifest.json` and no per-cell `<cell>.out` shards.
 
 import { fail, it } from "std:test"
-import { IoError, listDir } from "std:fs"
-import { endsWith, join } from "std:str"
+import { IoError, listDir, readTextFile } from "std:fs"
+import { Json, JsonError, parseJson } from "std:json"
+import { endsWith, join, split, trim } from "std:str"
 import { env } from "./support/harness"
 
 it(
-  "named cells: no manifest.json; each cell has its .out and each .out its cell",
+  "named cells: no manifest.json or .out shards; expect.jsonl matches named/*.vl 1-to-1",
   () => {
     const s = env("VL_STD")
     const dir = s.slice(0, s.length - 4)
       + "/scripts/silent-sweep/distilled/named"
     const names = listDir(dir)
     if names is IoError { fail("could not list " + dir) }
-    const have = Map()
-    for n in names { have.set(n, true) }
-    if have["manifest.json"] != null {
-      fail(
-        "named/manifest.json exists: each cell's expected stdout goes in named/<cell>.out",
-      )
-    }
+    const cells: Map<string, boolean> = Map()
     const bad: string[] = []
     for n in names {
-      if (
-        endsWith(n, ".vl")
-        && have[n.slice(0, n.length - 3) + ".out"] == null
-      ) {
-        bad.push(n + " has no .out")
+      if n == "manifest.json" {
+        bad.push("named/manifest.json exists")
+      } else if endsWith(n, ".out") {
+        bad.push(n + " is a per-cell .out shard (use named/expect.jsonl)")
+      } else if endsWith(n, ".vl") {
+        cells[n.slice(0, n.length - 3)] = true
       }
-      if (
-        endsWith(n, ".out")
-        && have[n.slice(0, n.length - 4) + ".vl"] == null
-      ) {
-        bad.push(n + " has no .vl")
+    }
+    const raw = readTextFile(dir + "/expect.jsonl")
+    if raw is IoError { fail("could not read " + dir + "/expect.jsonl") }
+    const expected: Map<string, boolean> = Map()
+    for line in split(raw, "\n") {
+      if trim(line) == "" { continue }
+      const j = parseJson(line)
+      if j is JsonError { fail("invalid JSON in named/expect.jsonl: " + j.msg) }
+      if j is { [string]: Json } {
+        const c = j["cell"]
+        const e = j["expect"]
+        if c is string && e is string {
+          expected[c] = true
+          if !cells.has(c) { bad.push(c + " in expect.jsonl has no .vl") }
+          continue
+        }
       }
+      fail("named/expect.jsonl row missing string cell/expect: " + line)
+    }
+    for c in cells.keys() {
+      if !expected.has(c) { bad.push(c + ".vl has no row in expect.jsonl") }
     }
     if bad.length > 0 {
       const shown: string[] = []
       for b in bad {
         if shown.length < 8 { shown.push(b) }
       }
-      fail(
-        "want every named cell paired with its .out, got:\n  "
-          + join(shown, "\n  "),
-      )
+      fail("named/expect.jsonl mismatch:\n  " + join(shown, "\n  "))
     }
   },
 )
