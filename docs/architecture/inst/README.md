@@ -892,7 +892,7 @@ its callee pruned, so a disagreement is a loud internal error, not a silent one.
 
 ## Entry points
 
-- `compiler/check_calls.vl:solvedCallAt` / `solvedCallRepTyOf` / `solvedCallsAll`: non-checker per-call type/rep binding boundary over `callBind`, `callBindKeyTysAt`, `elabCallDeclOf`, and `nodeTyOf` (including `keyTys`, `repTys`, `repKeyed`, `repMixed`, `repDelivered`), read by all `emit_elab.vl`, `inst_key_bind.vl`, `fn_param_key.vl`, and `emit_mono.vl` per-call type/rep consumers (only `inst_built_row.vl:callBindAllocsInto` and `emit_mono.vl:callBindAgreedHoles` read `callBind` directly); `instHeaderDeclineWhy` (`compiler/inst_ty.vl`) no longer declines declarations whose keys bind dead types.
+- `compiler/check_calls.vl:solvedCallAt` / `solvedCallRepTyOf` / `solvedCallsAll` / `solvedCallAllocsInto` / `solvedCallAgreedHoles`: complete non-checker per-call type, rep, allocation, and agreed-hole binding boundary over `callBind`, `callBindKeyTysAt`, `elabCallDeclOf`, and `nodeTyOf`, read by all `emit_elab.vl`, `inst_key_bind.vl`, `inst_built_row.vl`, `fn_param_key.vl`, and `emit_mono.vl` consumers; `compiler/inst_ty.vl:instHeaderValueSlot` resolves value and builtin callback argument slots from `elabValueKeyFrom` under `instHeaderKey` (carried on `RMapFilter.hfFe`), so `compiler/inst_ty.vl:instHeaderDeclineWhy` declines only keyless slots and bundle-pinned parameters.
 - `compiler/inst_ty.vl:tyAt` / `tyAtIn`: a node's type at an instance (bare or in a mono frame).
 - `compiler/emit_elab.vl:elabKeyStrFor`: the elaboration's canonical instance key.
 
@@ -974,10 +974,10 @@ Partial.
 - Gap: `compiler/check_match.vl` calls `recPartFitBuild` for a `match` pattern outside the builder
   chain, so a `match` arm's fit at a key is not the chain's; removed by routing it through
   `isFitMint`. A map beside a non-null kind is is-width's own gap.
-- Gap: an instance mono's clone builds (its body hands a generic function on at several
-  instances) rebuilds the test's operand (`compiler/emit_mono.vl:monoReIsExpr`) into a node no key
-  reads, so the test is answered by types; removed when the header carries the handed function by
-  key and the clone no longer builds.
+- Gap: an instance mono's clone still builds (a keyless slot, a bundle-pinned parameter, or an
+  unkeyed value/lambda read) rebuilds the test's operand (`compiler/emit_mono.vl:monoReIsExpr`)
+  into a node no key reads, so the test is answered by types; removed when those fallbacks retire
+  and the clone no longer builds.
 - Gap: a test at its storage (a narrowed receiver read as its declared box) takes the storage
   rung's own arm, which reads the box's arm, never the check minted at the key; removed by giving
   the storage rung the key's check over the box read.
@@ -1661,8 +1661,8 @@ the substitution worklist.
   `frozen-fns:emit_mono.vl`) to or below S4b's base. A call the key neither pins nor sends there fails as a compiler
   invariant (`monoKeyInvariant`).
 - Legacy: a function value whose read at its instance names no slot keeps mono's clone
-  (`compiler/inst_ty.vl:instHeaderValueSlot` answers -1, `compiler/ir_build.vl:cloValueFeOf`
-  declines); removed by INST I2.
+  (`compiler/inst_ty.vl:instHeaderValueSlot` answers -1, `compiler/ir_build.vl:cloValueFeOf` or
+  `compiler/ir_build.vl:mapFilterRhs` declines); removed by INST I2.
 - Legacy: which instance a column read answers depends on a frame its caller set in global state
   (`compiler/check_node_tys.vl:nodeTyInstEnter`); removed by INST I1. A read handed a frame takes
   its base type at that frame (`compiler/emit_capture_frames.vl:scopeTyAt`, the union pin

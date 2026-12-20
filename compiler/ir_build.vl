@@ -11469,9 +11469,26 @@ function mapFilterRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
   if !(repNodeAt(irBOpRep(v)) is RList) { return missRhs("map receiver rep") }
   const at = b.length
   const cb = unwrapParen(c.callArgs[0])
-  if cb < 0 || cb >= P.nodes.length { return missRhs("map callback") }
+  const cbn = if cb >= 0 && cb < P.nodes.length { nodeAt(cb) } else { null }
+  const cbDecl = if cbn is FuncDecl { cb } else if cbn is Ident { identDeclOf(cb) } else { -1 }
+  const cbNamesFn = cbn is FuncDecl
+    || cbIdentNamesFn(c.callArgs[0], ibFnIx)
+    || (cbDecl >= 0
+    && cbDecl < P.nodes.length
+    && nodeAt(cbDecl) is FuncDecl)
+  const cbFe = instHeaderValueSlot(
+    mfCallbackFe(c.callArgs[0], ibFnIx),
+    c.callArgs[0],
+  )
+  if (
+    cb < 0
+    || cb >= P.nodes.length
+    || (ibHeaderKey >= 0 && cbNamesFn && cbFe < 0)
+  ) {
+    return missRhs("map callback")
+  }
   let f: Opnd = oiOf(ibNoValue, 0)
-  if !(nodeAt(cb) is FuncDecl || cbIdentNamesFn(c.callArgs[0], ibFnIx)) {
+  if !cbNamesFn {
     f = irBExpr(b, cb)
     if ibMiss != "" { return missRhsKept() }
     // A tagged set's id is delivered to the loop as its member's closure (`irConvert`).
@@ -11491,16 +11508,15 @@ function mapFilterRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
   }
   // A capturing function literal: its captures, each read where legacy's closure writer reads it.
   let env: Opnd[] = []
-  if why == "map callback env" {
-    const fe = mfCallbackFe(c.callArgs[0], ibFnIx)
-    if fe < 0 || fnEnvIdxOf(fe) < 0 || closureValueWhy(fe) != "" {
+  const wantEnv = cbNamesFn && cbFe >= 0 && fnEnvIdxOf(cbFe) >= 0
+  if wantEnv || (why == "map callback env" && cbFe < 0) {
+    if !wantEnv || closureValueWhy(cbFe) != "" {
       return missRhs("map callback env")
     }
-    env = cloEnvOf(b, fe, cb)
+    env = cloEnvOf(b, cbFe, cb)
     if ibMiss != "" { return missRhs(ibMiss) }
     if b.length != at { return missRhs("map callback env read") }
   }
-  const cbFe = mfCallbackFe(c.callArgs[0], ibFnIx)
   const isMap = m.memProp == "map"
   // Each element's delivery to the callback, and a map's result's to the destination, by
   // `irConvert` at the callback's parameter and result reps (`mfCallbackReps`).
