@@ -909,7 +909,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   type. A twin union is one per origin union (`compiler/emit_collect.vl:twinUnionAt`, keyed apart
   by `compiler/emit_union_tykey_text.vl:utkOriginSuffix`), so a twin variant carries exactly its
   origin's tag; a twin record heap two origins share is a split heap, boxed per value
-  (`compiler/wasmEmit.vl:armSelfBoxed`), never self-boxed.
+  (`compiler/emit_bytes.vl:armSelfBoxed`), never self-boxed.
 - A unit not built from its header that the rebuild declines after the decision is emitted by legacy at its nodes' storage, while
   its locals layout and its function type read the decided tables (`fnOwnLetKind`,
   `fnOwnParamKind`); nothing refuses that pairing yet.

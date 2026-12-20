@@ -99,7 +99,7 @@ map-only rule beside a list rule would be two producers of one fact.
    reaches the same function. A helper with one reference in the linked program is inlined
    (`ir-closed`, "Optimise"); otherwise it stays one out-of-line function.
    The map writers read the key only through one key-side enumeration, reached from a shape only by
-   `mapShapeKeyKind`: `compiler/wasmEmit.vl:cmKeyKind` and its accessors, and the dispatch on the
+   `mapShapeKeyKind`: `compiler/emit_classify.vl:cmKeyKind` and its accessors, and the dispatch on the
    key code in the probe, the append's tag, the resize, the slot position,
    `mapKeyArmOf` and `mapGetHelperShape`,
    and a key walk's one producer `compiler/map_shapes.vl:valKeyWalkCode`, read by
@@ -263,7 +263,7 @@ and legacy writers still emit part of the map walk.
   value reaches only reads it, and anything unproven answers by the static type, because a wrong
   mark turns a correct `is` answer into a wrong value while a missing one only keeps the old answer.
 - Legacy: the map walk's skip and resync are written by legacy writers the IR lowering calls
-  (`compiler/wasmEmit.vl:emitForInTombstoneSkip`, `compiler/wasmEmit.vl:emitForInMapResync`);
+  (`compiler/wasmEmit.vl:emitForInTombstoneSkip`, `compiler/emit_bytes.vl:emitForInMapResync`);
   removed by the TOTAL ratchets.
 - Legacy: the string, `i32`, `i64` and `f64` kinds' operations are written by legacy writers the
   IR lowering calls (`compiler/wasmEmit.vl:emitMapGetTail` and
@@ -285,7 +285,7 @@ and legacy writers still emit part of the map walk.
   shape for the readers it still serves (function-valued maps held at a bundle or closure slot,
   and maps whose values are held at a built row); removed by FNREP R4 and the built-type step of
   TOTAL.
-- Legacy: a map is built at its built type (`compiler/wasmEmit.vl:mapNewShapeOf`) while
+- Legacy: a map is built at its built type (`compiler/emit_classify.vl:mapNewShapeOf`) while
   `mapShapeAt` finds the value slot by checked type, and a find that misses answers the
   string-keyed mono shape, so the two agree only where the built and checked value types share a
   slot; removed by the built-type step of TOTAL.

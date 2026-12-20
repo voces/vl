@@ -135,8 +135,8 @@ member, and the union then never holds a value.
   member's through `injectRecArm`, for a compare's `$eq`) and `unionRecArmsNamed` (whether a
   member names every record arm),
   `compiler/emit_bytes.vl:vidHeapStatic` (whether an arm's payload is read statically) and
-  `compiler/wasmEmit.vl:boxPayloadAs` (the payload read at an arm heap),
-  `compiler/wasmEmit.vl:armSelfBoxed` (the record-variant view of an id-carrying heap),
+  `compiler/emit_bytes.vl:boxPayloadAs` (the payload read at an arm heap),
+  `compiler/emit_bytes.vl:armSelfBoxed` (the record-variant view of an id-carrying heap),
   `compiler/const_init.vl:constBoxInitHeap` (whether a box's bytes are a box of constants: an
   `$uBoxP`, or a value box that carries its tag),
   `compiler/wasmEmit.vl:armElemRowOf` (the arm a per-arm read's element enters, through
@@ -212,7 +212,7 @@ member, and the union then never holds a value.
   `numBoxSrcTy`: a numeric union, or an integer-literal union over two bases, each member of which
   the destination holds exactly), building `compiler/ir.vl:RNumUnionConvert` at that type's members;
   a box read past its null test is typed past it (`compiler/ir_build.vl:readNonNull`). Writer:
-  `compiler/wasmEmit.vl:numUnionConvertTail`.
+  `compiler/ir_lower.vl:numUnionConvertTail`.
 
 ## Entry points
 
@@ -303,7 +303,7 @@ the rep, and several conversions between disciplines are missing.
   later `match` arm for another: `let x: 1 | 2 | f64 = 2.5; x = 2; match x { 1 => … }` is refused
   with "match pattern `1` is not a member of 2" (spec N4.1's Status). Removed when a `match` arm is judged against the
   declared type.
-- A record arm's payload read is decided twice: `compiler/wasmEmit.vl:boxPayloadAs` (with the
+- A record arm's payload read is decided twice: `compiler/emit_bytes.vl:boxPayloadAs` (with the
   `vidHeapStatic` fast path) and `compiler/ir_union.vl:unionArmOf`'s `uaRead`, both from
   `vidHeapIs`; they agree because the run-time payload test answers wherever a static read would.
   A scalar arm's read is the same pair, and `compiler/ir_helper.vl:eqArmPayload` reads a scalar
