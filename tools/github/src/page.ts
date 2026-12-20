@@ -170,30 +170,80 @@ const addBlobLink = (b: Blob) => {
   group.before(a);
 };
 
-// The code cell beside a new-side line number: `td[id$=R<n>]`, in unified and split views alike.
-const newSideCell = (entry: Element, line: number): HTMLElement | null => {
+/** Selector for a code line inside GitHub's React diff table (`/pull/<n>/changes`, `/commit/<sha>`). */
+export const REACT_DIFF_CELL = "td.diff-text-cell code.diff-text > div.diff-text-inner";
+
+const CLASSIC_DIFF_CELL = "td.blob-code > span.blob-code-inner";
+
+// The code cell beside a new-side line number: `td[id$=R<n>]` in classic diffs, or
+// `td.diff-text-cell[data-line-anchor$=R<n>]` in React diffs, in unified and split views alike.
+const classicNewSideCell = (entry: Element, line: number): HTMLElement | null => {
   const num = entry.querySelector(`td[id$="R${line + 1}"]`);
   return num?.nextElementSibling?.querySelector<HTMLElement>("span.blob-code-inner") ?? null;
 };
 
+const reactNewSideCell = (table: Element, line: number): HTMLElement | null =>
+  table.querySelector<HTMLElement>(
+    `td.diff-text-cell[data-line-anchor$="R${line + 1}"] code.diff-text > div.diff-text-inner`,
+  );
+
+const stripRename = (s: string): string => {
+  const i = s.lastIndexOf(" renamed to ");
+  return i >= 0 ? s.slice(i + " renamed to ".length) : s;
+};
+
+const reactDiffPath = (table: Element): string => {
+  const region = table.closest('[role="region"]');
+  const attr = region?.querySelector("[data-file-path]")?.getAttribute("data-file-path");
+  if (attr) return attr;
+  const label = table.getAttribute("aria-label");
+  if (label?.startsWith("Diff for:")) return stripRename(label.slice("Diff for:".length).trim());
+  const heading = region?.querySelector('h3 a[href^="#diff-"] code')?.textContent?.replace(/\u200e/g, "").trim();
+  return heading ? stripRename(heading) : "";
+};
+
+const paintDiffCells = (entry: Element, cellSel: string) => {
+  // A cell with intra-line change marks (`.x`) keeps GitHub's paint: those marks matter more.
+  // Empty cells are left untouched so `<br>` placeholders keep blank context lines at full height.
+  for (const cell of entry.querySelectorAll<HTMLElement>(cellSel)) {
+    if (painted(cell) || cell.querySelector(".x")) continue;
+    const text = cell.textContent ?? "";
+    if (!text) continue;
+    cell.replaceChildren(render(highlightVl(text)[0] ?? [], marked()));
+  }
+};
+
 const diffEntries = new WeakMap<Element, Diff>();
+
+const recordDiff = (
+  out: Diff[],
+  entry: Element,
+  path: string,
+  cellAt: (entry: Element, line: number) => HTMLElement | null,
+) => {
+  let d = diffEntries.get(entry);
+  if (!d) {
+    d = { entry, path, line: (n) => cellAt(entry, n) };
+    diffEntries.set(entry, d);
+  }
+  out.push(d);
+};
 
 const paintDiffs = (): Diff[] => {
   const out: Diff[] = [];
-  const sel = `copilot-diff-entry[data-file-path$="${VL_EXT}"], div.file[data-tagsearch-path$="${VL_EXT}"]`;
-  for (const entry of document.querySelectorAll(sel)) {
-    // A cell with intra-line change marks (`.x`) keeps GitHub's paint: those marks matter more.
-    for (const cell of entry.querySelectorAll<HTMLElement>("td.blob-code > span.blob-code-inner")) {
-      if (painted(cell) || cell.querySelector(".x")) continue;
-      cell.replaceChildren(render(highlightVl(cell.textContent ?? "")[0] ?? [], marked()));
-    }
-    let d = diffEntries.get(entry);
-    if (!d) {
-      const path = entry.getAttribute("data-file-path") ?? entry.getAttribute("data-tagsearch-path") ?? "";
-      d = { entry, path, line: (n) => newSideCell(entry, n) };
-      diffEntries.set(entry, d);
-    }
-    out.push(d);
+  const classicSel = `copilot-diff-entry[data-file-path$="${VL_EXT}"], div.file[data-tagsearch-path$="${VL_EXT}"]`;
+  for (const entry of document.querySelectorAll(classicSel)) {
+    if (entry.matches("div.file") && entry.closest("copilot-diff-entry")) continue;
+    paintDiffCells(entry, CLASSIC_DIFF_CELL);
+    const path = entry.getAttribute("data-file-path") ?? entry.getAttribute("data-tagsearch-path") ?? "";
+    recordDiff(out, entry, path, classicNewSideCell);
+  }
+  for (const table of document.querySelectorAll("table[data-diff-anchor]")) {
+    if (table.closest("copilot-diff-entry, div.file")) continue;
+    const path = reactDiffPath(table);
+    if (!path.endsWith(VL_EXT)) continue;
+    paintDiffCells(table, REACT_DIFF_CELL);
+    recordDiff(out, table, path, reactNewSideCell);
   }
   return out;
 };
