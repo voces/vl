@@ -278,6 +278,7 @@ import {
   boxWidenAtomFor,
   fieldElemTyIn,
   msHasPlainValKind,
+  msIsValueUnion,
   msMemberValKindsOf,
   msSetCarriesLitUnionArm,
   nodeIsBoxShaped,
@@ -395,6 +396,7 @@ import {
   unionRefArrayArmSlotForNestedElem,
 } from "./emit_union_atoms"
 import {
+  unionHasAtomK,
   unionHasAtomKindArm,
   unionStoreAtomKindOfSet,
   unionStoreNumKind,
@@ -4518,4 +4520,97 @@ export function variantRowArmOf(
   if !variantNeedsDiscrim(vi) { return "plainTag" }
   if unionEqOperandOk(nd.isObj) && variantDiscrimPlanOk(vi) { return "discrim" }
   return "chain"
+}
+
+// The shape a literal-member `is` arm compares receiver `recvIx` with member `lex` in.
+export type LitMemberEqArm = "union" | "nulStr" | "str" | "num"
+
+function litMemberRecvIsNulString(recvIx: i32, fnIx: i32) {
+  return exprNullableString(recvIx, fnIx)
+    && (nodeTyIsNullable(recvIx) || nodeTyHasTyVar(unwrapParen(recvIx)))
+}
+
+export function litMemberEqArmOf(
+  recvIx: i32,
+  lex: string,
+  fnIx: i32,
+): LitMemberEqArm {
+  if exprUnion(recvIx, fnIx) { return "union" }
+  if lex.length == 0 || lex[0] != '"' { return "num" }
+  return if litMemberRecvIsNulString(recvIx, fnIx) { "nulStr" } else { "str" }
+}
+
+export type UnionLitIsArm = "noSet" | "noArm" | "never" | "tag"
+export type UnionLitIsPlan = {
+  ulArm: UnionLitIsArm,
+  ulLaks: i32[],
+  ulOnce: boolean,
+}
+
+export function noUnionLitIsPlan(): UnionLitIsPlan {
+  const p: UnionLitIsPlan = { ulArm: "never", ulLaks: [], ulOnce: true }
+  return p
+}
+
+export function unionLitIsPlanOf(
+  isIx: i32,
+  objIx: i32,
+  lit: string,
+  fnIx: i32,
+): UnionLitIsPlan {
+  const isOnce = !unionEqOperandOk(objIx)
+  const usid = msSetOfUnionBox(objIx, fnIx)
+  const noSet: UnionLitIsPlan = { ulArm: "noSet", ulLaks: [], ulOnce: isOnce }
+  if usid < 0 { return noSet }
+  const want = if lit.length > 0 && lit[0] == '"' { [2] } else { litIsLaksAt(isIx, objIx, lit, fnIx) }
+  const laks: i32[] = []
+  for k in want {
+    const has = unionHasAtomK(usid, scalarAtomNameOfKind(k), k)
+      || k == 2 && msSetTakesAtomAsStr(usid)
+    if has { laks.push(k) }
+  }
+  const noArm: UnionLitIsPlan = { ulArm: "noArm", ulLaks: want, ulOnce: isOnce }
+  if (
+    msIsValueUnion(usid) != 1
+    && msSetCarriesLitUnionArm(usid) != 1
+    && laks.length == 0
+  ) {
+    return noArm
+  }
+  const arm: UnionLitIsArm = if laks.length > 0 { "tag" } else { "never" }
+  const plan: UnionLitIsPlan = { ulArm: arm, ulLaks: laks, ulOnce: isOnce }
+  return plan
+}
+
+export function litIsBoxLexes(isIx: i32, arm: LitIsArm, fnIx: i32): string[] {
+  const t = isTestedTyAt(isIx, fnIx)
+  if arm == "numBox" { return tyNumLitMemberTexts(t) }
+  const out: string[] = []
+  if arm != "boxLits" { return out }
+  for m in tyLitMemberTexts(t) { out.push(quoteLex(m)) }
+  return out
+}
+
+// How many times literal arm `arm` of `is` test `isIx` reads its receiver `recvIx`.
+export function litArmsReadsOf(
+  isIx: i32,
+  arm: LitIsArm,
+  recvIx: i32,
+  fnIx: i32,
+): i32 {
+  if arm == "nicheRaw" || arm == "atomNotNul" { return 1 }
+  if arm == "atomEq" { return litIsMemberTexts(isIx, fnIx).length }
+  const lexes: string[] = if arm == "memberEq" { [] } else { litIsBoxLexes(isIx, arm, fnIx) }
+  if arm == "memberEq" {
+    for m in litIsMemberTexts(isIx, fnIx) { lexes.push(quoteLex(m)) }
+  }
+  let n = 0
+  for lex in lexes {
+    const union = arm != "memberEq"
+      || litMemberEqArmOf(recvIx, lex, fnIx) == "union"
+    const p = if union { unionLitIsPlanOf(isIx, recvIx, lex, fnIx) } else { noUnionLitIsPlan() }
+    n = n
+      + if union && p.ulArm == "tag" && !p.ulOnce { 2 * p.ulLaks.length } else { 1 }
+  }
+  return n
 }

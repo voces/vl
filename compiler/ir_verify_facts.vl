@@ -28,8 +28,9 @@ import {
   irGlobalRepOf,
   irSigOf,
 } from "./ir"
-import { Call, IsExpr, nodeAt } from "./ast"
+import { Call, Index, IsExpr, Member, nodeAt, unwrapParen } from "./ast"
 import { tyLitMemberTexts } from "./check_types"
+import { tagSetMembersOfTy } from "./arrow_compose"
 import { irTyOpen, irUntypedClosure, u8sSame } from "./ir_verify"
 import {
   RClosure,
@@ -40,25 +41,30 @@ import {
   repOfTy,
   repTyOf,
 } from "./emit_rep"
-import { closureHeld, tyOpenHeldAsIds } from "./emit_classify"
+import {
+  AtomStrPlan,
+  atomFloorWhy,
+  atomRecordRaw,
+  atomRecordTexts,
+  closureHeld,
+  exprIsNulNone,
+  memOpIsVoid,
+  memOpPlanOf,
+  narrowedMapReadOf,
+  placeNicheAtomKind,
+  tyOpenHeldAsIds,
+} from "./emit_classify"
+import { sFieldRowTyAt, uFieldElemTyIxAt } from "./emit_atom_kinds"
 import { fbValtype, wTarget } from "./emit_bytes"
 import { rlWrapIdx } from "./emit_state"
 import { rlSlotOfTyOrTwin } from "./emit_shape_rows"
 import { tyRefArrElemOf } from "./emit_map_value_slots"
 import { nodeTyAt } from "./emit_capture_frames"
 import { NULL_OWN_BOX, NULL_OWN_NONE } from "./emit_plan_null"
-import {
-  AtomStrPlan,
-  atomStrPlanOf,
-  litArmsReadsOf,
-  memOpIsVoid,
-  memOpPlanOf,
-  narrowedMapReadOf,
-  nulUnitPlaceReadAt,
-  structFieldBoxTy,
-  tagSetMembersOfTy,
-  variantFieldBoxTy,
-} from "./wasmEmit"
+import { instTyOrSelf } from "./emit_plan_coerce"
+import { nulAtomWidenTexts } from "./emit_lit_atoms"
+import { litAtomWidenTexts } from "./emit_value_sites"
+import { litArmsReadsOf, readMayBeNulUnit } from "./emit_plan_union"
 
 // Notes each node's fact only legacy's planner knows; the valtypes of each rep pair the verifier
 // compares stored alike (an argument and its parameter, a global and its read or store, a record
@@ -169,7 +175,7 @@ function noteFact(f: IrFn, r: Rhs, i: i32, d: i32) {
     let fi = 0
     while r.mrBuiltRow >= 0 && fi < r.mrLayout.length {
       tys.push(
-        if r.mrVariant { variantFieldBoxTy(r.mrBuiltRow, fi) } else { structFieldBoxTy(r.mrBuiltRow, fi) },
+        if r.mrVariant { uFieldElemTyIxAt(r.mrBuiltRow, fi) } else { sFieldRowTyAt(r.mrBuiltRow, fi) },
       )
       fi = fi + 1
     }
@@ -297,4 +303,64 @@ export function atomStrPlanOfRhs(r: RAtomStr, fnIx: i32): AtomStrPlan {
   if r.sxTy < 0 { return atomStrPlanOf(r.sxAt, fnIx, false) }
   const ts = tyLitMemberTexts(r.sxTy)
   return { apTexts: ts, apNul: false, apWhy: "", apSite: ts, apSiteNul: false }
+}
+
+export function atomRecordAt(ix: i32, fnIx: i32): i32 {
+  return instTyOrSelf(atomRecordRaw(ix), fnIx)
+}
+
+export function atomStrPlanOf(
+  atomIx: i32,
+  fnIx: i32,
+  held: boolean,
+): AtomStrPlan {
+  const nulTexts = nulAtomWidenTexts(atomIx, fnIx)
+  const siteNul = nulTexts.length > 0
+  const site = if siteNul { nulTexts } else { litAtomWidenTexts(atomIx, fnIx) }
+  const r = atomRecordAt(atomIx, fnIx)
+  const why = atomFloorWhy(site, siteNul, r, held)
+  if why == "" {
+    const rec = atomRecordTexts(r)
+    return {
+      apTexts: rec.apTexts,
+      apNul: rec.apNul,
+      apWhy: "",
+      apSite: site,
+      apSiteNul: siteNul,
+    }
+  }
+  const texts = if !siteNul && site.length == 0 { tyLitMemberTexts(r) } else { site }
+  return {
+    apTexts: texts,
+    apNul: siteNul,
+    apWhy: why,
+    apSite: site,
+    apSiteNul: siteNul,
+  }
+}
+
+// Whether `ix` is a null-unit place read.
+export function nulUnitPlaceReadAt(ix: i32, fnIx: i32): boolean {
+  return ix >= 0 && placePrePathWhy(ix, fnIx) == "pre-path null unit read"
+}
+
+// Null-unit and niche reads of a place or method call `ix`, or "".
+export function placePrePathWhy(ix: i32, fnIx: i32): string {
+  const e = nodeAt(ix)
+  const place = e is Member || e is Index
+  if (
+    (place || callIsMethodAt(ix))
+    && readMayBeNulUnit(ix)
+    && exprIsNulNone(ix, fnIx)
+  ) {
+    return "pre-path null unit read"
+  }
+  if place && placeNicheAtomKind(ix, fnIx) >= 0 { return "pre-path niche read" }
+  return ""
+}
+
+function callIsMethodAt(ix: i32): boolean {
+  const c = nodeAt(ix)
+  if c is Call { return nodeAt(unwrapParen(c.callFn)) is Member }
+  return false
 }

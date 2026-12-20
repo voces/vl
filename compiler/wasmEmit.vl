@@ -1,5 +1,5 @@
 import { isOneConstIns } from "./const_init"
-import { buildTimeValue, ioArmOf, ioArmTail } from "./mem_layout"
+import { buildTimeValue, ioArmTail } from "./mem_layout"
 import { genericAliasFeOf } from "./generic_alias"
 import { recArmTagIn } from "./ir_union"
 import { fnDecidedParamKind } from "./fnrep_param_kind"
@@ -37,13 +37,47 @@ import { recArmDeliveredTy } from "./check_union_arm"
 import { cloLiftCalleeOf, rootStmtSet } from "./ir_lift_scan"
 import { cloLiftWriteCount, cloLifted, cloLiftedFes } from "./ir_lift"
 import {
+  AtomStrPlan,
+  MemAccessPlan,
+  MemOpArm,
   asgNameWiderRow,
   identLetOfRead,
   letOpenCallWidth,
+  memAddrConst,
   memObjVariantIndex,
+  memOffsetConstValue,
+  memOffsetNameConst,
+  memOpArmOf,
   nulTagIdRepTy,
   objLitBuildVariantRow,
 } from "./emit_classify"
+export {
+  MemAddrPlan,
+  NarrowedMapReadArm,
+  maFoldCandidateCount,
+  memAccessPlanOf,
+  memAddrPlanWith,
+  memConstFoldShapeK,
+  memConstFoldShapeRest,
+  memOpIsVoid,
+  memOpPlanOf,
+  mfShapeIsSum,
+  narrowedMapReadOf,
+} from "./emit_classify"
+import { UnionLitIsPlan } from "./emit_plan_union"
+export {
+  litArmsReadsOf,
+  litIsBoxLexes,
+  litMemberEqArmOf,
+  unionLitIsPlanOf,
+} from "./emit_plan_union"
+export { tagSetMembersOfTy } from "./arrow_compose"
+import { placePrePathWhy } from "./ir_verify_facts"
+export {
+  atomRecordAt,
+  atomStrPlanOf,
+  nulUnitPlaceReadAt,
+} from "./ir_verify_facts"
 import { AsTailPart, lexOpcode, primOpcode } from "./ir"
 import { bodyEndsInReturn, identityBinIsMixed } from "./emit_fn_scans"
 import { exprIsNullLit, ifLinkYieldsNull } from "./emit_plan_if_tail"
@@ -91,7 +125,6 @@ import {
   nodeEqCmpKind,
   nodeTyCarry,
   nodeTyExcludesNull,
-  nodeTyHasTyVar,
   nodeTyIntWidth,
   nodeTyIsLitUnionAlias,
   nodeTyIsMap,
@@ -383,16 +416,9 @@ import {
   ufcsAliasAtSite,
   ufcsModOfNode,
 } from "./ast"
-// `wasmEmit.vl` — the emitter's lowering core: the statement and expression lowerers
-// (`emitStmt` / `emitExpr` and the per-node `emit*` families — calls, assignment,
-// object/array/map construction, unions, closures, string and list ops, coalescing)
-// that turn arena nodes into WasmGC instruction bytes inside a function body.
-//
-// One layer of the emitter module stack: `emit_classify.vl` and the classifier modules
-// around it answer what type and rep a node lowers as, `emit_collect.vl` pre-fills the shared tables, `emit_rewrite.vl` and
-// `emit_mono.vl` mutate the arena first, `emit_bytes.vl` owns the byte encodings,
-// `emit_state.vl` the shared globals, and `emit_sections.vl` drives `emitProgram`'s pass
-// table and assembles the module sections around the bodies lowered here.
+// `wasmEmit.vl` — emitter lowering tails (calls, assignment, records, unions, closures, strings,
+// lists, coalescing). Classifiers live in `emit_classify.vl`, byte encodings in `emit_bytes.vl`,
+// shared state in `emit_state.vl`, and section assembly in `emit_sections.vl`.
 import {
   numLexFitsI32,
   numLexIs2Pow31,
@@ -422,7 +448,6 @@ import {
 } from "./emit_base"
 import {
   blockHasContinueFor,
-  constFoldOfLet,
   exprIsIfStmt,
   globalCellIsImmutable,
   ifArmValueExpr,
@@ -571,7 +596,6 @@ import {
   gInitReaders,
   gInitStartOrd,
   gLitSegAt,
-  gLowMemUnused,
   gMapDeletes,
   gMapSetFn,
   gMapSetFnBase,
@@ -622,7 +646,6 @@ import {
   listFitStoodIn,
   listFitStoodTy,
   listIdxScratchBase,
-  localDeclIx,
   localIsRef,
   mIntMonoArmUsed,
   markFnAddrTaken,
@@ -868,7 +891,6 @@ import {
   variantFieldTypeAt,
 } from "./emit_atom_kinds"
 import {
-  atomSrcTyAt,
   ctxTyAt,
   fnEnvIdxOf,
   fnStmtsPosOf,
@@ -982,8 +1004,6 @@ import {
   luForKTy,
   luForUnionIter,
   mapReadNarrowableSlot,
-  mapReadNarrowedAtomKind,
-  mapReadNarrowedContainer,
   mapShapeOfExpr,
   memNarrowAtomKind,
   memReadBoxNarrowTy,
@@ -1001,7 +1021,6 @@ import {
   optChainStructIdxOf,
   optLeafDecodesStr,
   pathReadAtomKind,
-  placeNicheAtomKind,
   placeReadContainerAt,
   placeRecordSigs,
   readCellHoldsNullRef,
@@ -1364,8 +1383,6 @@ import {
   fieldLitTyIn,
   mapShapeKeyInt,
   mapShapeKeyKind,
-  msIsValueUnion,
-  msSetCarriesLitUnionArm,
   nodeTyMapKeyIsLitUnion,
   nulAtomTyMemoReset,
   nullBoxTag,
@@ -1429,7 +1446,6 @@ import {
   tyMapValOf,
   tyMayBeList,
   tyMentionsVoid,
-  tyNulLitUnionMemberTexts,
   tyNumLitMemberTexts,
   tyPeelNul,
 } from "./tyquery"
@@ -1564,7 +1580,6 @@ import {
   LIST_ARM_OWN,
   LIST_ARM_RECS,
   LIST_ARM_WIDE,
-  LitIsArm,
   armsHoldHeap,
   arrLitVariantSlot,
   atomEqPlanOf,
@@ -1579,7 +1594,6 @@ import {
   isBoxGuardPlain,
   isRecvStageRep,
   isTestValuePrimName,
-  isTestedTyAt,
   isTestsStorage,
   isWholeOfOneListUnion,
   listArmHeapOf,
@@ -1587,8 +1601,6 @@ import {
   listIsArmTag,
   listLeafTyOf,
   listWrapHeapOfKind,
-  litIsLaksAt,
-  litIsMemberTexts,
   mapSoftTwinClashOf,
   memReadArmOf,
   memberLengthArmOf,
@@ -1604,7 +1616,6 @@ import {
   nodeIsNumUnion,
   nulRecvNeedsRecover,
   numPrimOfKind,
-  readMayBeNulUnit,
   ruledArmOfRow,
   sFieldElemTyIxOfRow,
   scalarAtomNameOfKind,
@@ -2276,11 +2287,6 @@ export function cloDeclConstTail(fe: i32) {
   const decl = cloDeclOf(fe)
   fbI32Const(fnTableSlot(decl))
   return 0
-}
-
-// The members, in id order, of the tagged function set type `t` carries; [] for none.
-export function tagSetMembersOfTy(t: i32): i32[] {
-  return fnTagMembers(fnTagSetOfTy(t))
 }
 
 // Type `t` past its null where it carries a tagged function set, or with `elem` its list element
@@ -3851,15 +3857,6 @@ function instMapIsNullReadOf(refIx: i32, fnIx: i32): i32[] {
   return [recvIx, keyIx]
 }
 
-// True when `recvIx`'s storage is the `string | null` niche and it is still nullable here:
-// `nodeTyIsNullable` disagreeing with the declaration-scoped `exprNullableString` is the
-// `!= null` narrowing signal. A read typed at a type parameter carries no such bank, so it
-// takes the guarded compare (D3332).
-function litMemberRecvIsNulString(recvIx: i32, fnIx: i32) {
-  return exprNullableString(recvIx, fnIx)
-    && (nodeTyIsNullable(recvIx) || nodeTyHasTyVar(unwrapParen(recvIx)))
-}
-
 // Before a `string | null` receiver compared with a member: the result block and the null's.
 export function nulStrMemberOpen() {
   fbBlock(127)
@@ -3887,20 +3884,6 @@ export function strMemberEqTail(lex: string, fnIx: i32) {
     if emitStrLitAt(lit, fnIx) < 0 { return -1 }
   }
   return strEqLitTail(f)
-}
-
-// The shape `emitLitMemberEq` compares receiver `recvIx` with member `lex` in: a value-union box's
-// tag-gated payload, a nullable string's guarded compare, a string's, or a number's.
-export type LitMemberEqArm = "union" | "nulStr" | "str" | "num"
-
-export function litMemberEqArmOf(
-  recvIx: i32,
-  lex: string,
-  fnIx: i32,
-): LitMemberEqArm {
-  if exprUnion(recvIx, fnIx) { return "union" }
-  if !nameIsQuotedLeaf(lex) { return "num" }
-  return if litMemberRecvIsNulString(recvIx, fnIx) { "nulStr" } else { "str" }
 }
 
 // shared refusal text: the membership ladder's own place bound and the box-tag compare's
@@ -6190,43 +6173,6 @@ function emitListIsAcrossRepsAt(
 }
 
 const LIST_ARM_STRS = 2
-
-// The literals the box arms of `is` test `isIx` compare in `fnIx`, of the type it tests there
-// (`isTestedTyAt`), in order: `boxLits`' quoted members, or `numBox`' number members; none at any
-// other arm.
-export function litIsBoxLexes(isIx: i32, arm: LitIsArm, fnIx: i32): string[] {
-  const t = isTestedTyAt(isIx, fnIx)
-  if arm == "numBox" { return tyNumLitMemberTexts(t) }
-  const out: string[] = []
-  if arm != "boxLits" { return out }
-  for m in tyLitMemberTexts(t) { out.push(quoteLex(m)) }
-  return out
-}
-
-// How many times literal arm `arm` of `is` test `isIx` reads its receiver `recvIx`, as
-// `emitIsTestLitArms` writes it: once per member compare, a tag-tested box twice unless stashed.
-export function litArmsReadsOf(
-  isIx: i32,
-  arm: LitIsArm,
-  recvIx: i32,
-  fnIx: i32,
-): i32 {
-  if arm == "nicheRaw" || arm == "atomNotNul" { return 1 }
-  if arm == "atomEq" { return litIsMemberTexts(isIx, fnIx).length }
-  const lexes: string[] = if arm == "memberEq" { [] } else { litIsBoxLexes(isIx, arm, fnIx) }
-  if arm == "memberEq" {
-    for m in litIsMemberTexts(isIx, fnIx) { lexes.push(quoteLex(m)) }
-  }
-  let n = 0
-  for lex in lexes {
-    const union = arm != "memberEq"
-      || litMemberEqArmOf(recvIx, lex, fnIx) == "union"
-    const p = if union { unionLitIsPlanOf(isIx, recvIx, lex, fnIx) } else { noUnionLitIsPlan() }
-    n = n
-      + if union && p.ulArm == "tag" && !p.ulOnce { 2 * p.ulLaks.length } else { 1 }
-  }
-  return n
-}
 
 // After a ref niche's operand: its null test, negated unless `is` test `isIx` tests `null`.
 export function nicheRawIsTail(isIx: i32): i32 {
@@ -9413,61 +9359,6 @@ function unionUnionEqTail(lIx: i32, rIx: i32, isNe: boolean, fnIx: i32) {
   return emitUnionBoxEqStagedX(arms, vis, aks, rKs, isNe, fnIx)
 }
 
-// How `emitUnionLitIs` tests a box against literal `lit`: no recorded members, no arm of the
-// literal's rep in a box that cannot hold it (both refused), no arm it compares at (statically
-// false), or each arm's tag test then its payload compare, or-ed; `ulLaks` the arms' ABI codes,
-// `ulOnce` a stash.
-export type UnionLitIsArm = "noSet" | "noArm" | "never" | "tag"
-export type UnionLitIsPlan = {
-  ulArm: UnionLitIsArm,
-  ulLaks: i32[],
-  ulOnce: boolean,
-}
-
-// The plan of no box test, for a member compared as a string or a number.
-export function noUnionLitIsPlan(): UnionLitIsPlan {
-  const p: UnionLitIsPlan = { ulArm: "never", ulLaks: [], ulOnce: true }
-  return p
-}
-
-// The plan of `is` test `isIx` comparing box `objIx` with literal `lit`: a quoted one's string arm,
-// else the arms `litIsLaksAt` names, that the box has.
-export function unionLitIsPlanOf(
-  isIx: i32,
-  objIx: i32,
-  lit: string,
-  fnIx: i32,
-): UnionLitIsPlan {
-  const isOnce = !unionEqOperandOk(objIx)
-  // D-VALUNION / D-SETONCE — see `emitUnionConcreteEq`.
-  const usid = msSetOfUnionBox(objIx, fnIx)
-  const noSet: UnionLitIsPlan = { ulArm: "noSet", ulLaks: [], ulOnce: isOnce }
-  if usid < 0 { return noSet }
-  const want = if nameIsQuotedLeaf(lit) { [2] } else { litIsLaksAt(isIx, objIx, lit, fnIx) }
-  // A quoted literal has a rep arm whenever the box can carry it as a string ref: a plain
-  // `string` arm or a literal-union arm (`msSetTakesAtomAsStr`).
-  const laks: i32[] = []
-  for k in want {
-    const has = unionHasAtomK(usid, scalarAtomNameOfKind(k), k)
-      || k == 2 && msSetTakesAtomAsStr(usid)
-    if has { laks.push(k) }
-  }
-  // A union carrying a literal-union alias arm (`K | string`, `K | f64`) is a box like any value
-  // union, though `isValueUnionName` declines it; a mixed union is testable against a scalar
-  // literal over the same tag-then-payload shape where the literal's rep has an arm (D1047).
-  const noArm: UnionLitIsPlan = { ulArm: "noArm", ulLaks: want, ulOnce: isOnce }
-  if (
-    msIsValueUnion(usid) != 1
-    && msSetCarriesLitUnionArm(usid) != 1
-    && laks.length == 0
-  ) {
-    return noArm
-  }
-  const arm: UnionLitIsArm = if laks.length > 0 { "tag" } else { "never" }
-  const plan: UnionLitIsPlan = { ulArm: arm, ulLaks: laks, ulOnce: isOnce }
-  return plan
-}
-
 // After a box whose literal's rep has no arm: the box dropped, the answer 0.
 export function unionLitNeverTail() {
   fbDrop()
@@ -11730,36 +11621,6 @@ export function emitNarrowedMapReadTail(idxIx: i32, fnIx: i32) {
   }
 }
 
-// What a bare map read `m[k]` at `idxIx` owes after its read, as `emitNarrowedMapReadTail` writes
-// it: nothing (`none`, the read not narrowed past `null`), a union value's unbox to atom kind
-// `nmAk`, a union value's container narrowing, or a ref value's non-null recovery.
-export type NarrowedMapReadArm = "none" | "unbox" | "container" | "nonNull"
-export type NarrowedMapRead = { nmArm: NarrowedMapReadArm, nmAk: i32 }
-
-export function narrowedMapReadOf(idxIx: i32, fnIx: i32): NarrowedMapRead {
-  const none: NarrowedMapRead = { nmArm: "none", nmAk: -1 }
-  const mrs = mapReadNarrowableSlot(idxIx, fnIx)
-  if mrs < 0 { return none }
-  const rt = nodeTyAt(unwrapParen(idxIx), fnIx)
-  if rt < 0 || tyAdmitsNull(rt) { return none }
-  if mvValKindAt(mrs) != "union" {
-    const nn: NarrowedMapRead = { nmArm: "nonNull", nmAk: -1 }
-    return nn
-  }
-  const ak = mapReadNarrowedAtomKind(idxIx, fnIx)
-  if ak >= 0 {
-    const u: NarrowedMapRead = { nmArm: "unbox", nmAk: ak }
-    return u
-  }
-  // The CONTAINER arms of the same narrowing (`if m[k] is {[string]: V}`, `… is K[]`), which
-  // the atom question above answers -1 for.
-  if mapReadNarrowedContainer(idxIx, fnIx) {
-    const c: NarrowedMapRead = { nmArm: "container", nmAk: -1 }
-    return c
-  }
-  return none
-}
-
 // How a bare map read `m[k]` at Index node `idxIx` reads its map: a union value through its
 // null-tagged box, a mono-valued map through the find helper and an entry read, or the probe inline.
 export type MapGetArm = "unionBox" | "helper" | "inline"
@@ -12164,7 +12025,6 @@ export function mapSetTail(mslot: i32, mset: boolean, park: boolean): i32 {
   }
   if park { fbLocalTee(mapSetValStashLocal(mslot)) }
   fbCall(setFn)
-  if park { mapSetParked(mslot) }
   return 0
 }
 
@@ -12199,14 +12059,6 @@ export function mapRecvIsSet(recvIx: i32, fnIx: i32): boolean {
 function mapSetValStashLocal(mslot: i32): i32 {
   if mslot >= 0 { return fnMvValStashLocal(mslot) }
   return mapScr() + 14
-}
-
-// Records the set's value stash as the parked value of the assignment that asked for it; an mv
-// slot's stash is a nullable reference unless its values are scalars.
-function mapSetParked(mslot: i32) {
-  asgParkedSlot = mapSetValStashLocal(mslot)
-  asgParkedRef = mslot >= 0 && mvScalarValKind(mslot) == null
-  return 0
 }
 
 // The function a set over map shape `sh` calls: its row's store helper, given the next functype
@@ -13026,7 +12878,7 @@ function arrLitDataElemEmit(ix: i32, fnIx: i32, form: i32): i32 {
     fbI32Const(tl)
     return 0
   }
-  return arrLitDataElemExpr(ix, fnIx, form)
+  return emitFail("emitProgram: internal: arrLitDataElem reached legacy expr")
 }
 
 // Whether data-literal element `ix` of form `form` writes as one constant leaf (a literal leaf, or a
@@ -13065,28 +12917,6 @@ export function arrLitDataSegLeaves(
     i = i + 1
   }
   return true
-}
-
-// Element `ix` through the expression lowering, widened to the form's number kind.
-function arrLitDataElemExpr(_ix: i32, _fnIx: i32, form: i32): i32 {
-  if form == ALD_I64 {
-    return emitFail(
-      "emitProgram: internal: arrLitDataElemExpr reached emitWidened, which the IR never takes",
-    )
-  }
-  if form == ALD_F32 {
-    return emitFail(
-      "emitProgram: internal: arrLitDataElemExpr reached emitWidened, which the IR never takes",
-    )
-  }
-  if form == ALD_F64 {
-    return emitFail(
-      "emitProgram: internal: arrLitDataElemExpr reached emitWidened, which the IR never takes",
-    )
-  }
-  return emitFail(
-    "emitProgram: internal: arrLitDataElemExpr reached emitExpr, which the IR never takes",
-  )
 }
 
 // A constant leaf `ix` (`arrLitElemIsConst`) written as `emitExpr` and `emitWidened` write it, read
@@ -14440,12 +14270,10 @@ function refListReadAt(
     // recover non-null before `struct.get` (the `if t != null` guard makes this safe).
     if exprNullableRefArray(nd.idxArr, fnIx) { fbRefAsNonNull() }
   }
-  if !elem {
-    if emitIdxIndex(nd, fnIx) < 0 { return -1 }
+  if !elem || place.epIdx == -2 {
+    return emitFail("emitProgram: internal: refListReadAt reached legacy index")
   } else if place.epIdx >= 0 {
     fbLocalGet(place.epIdx)
-  } else if place.epIdx == -2 {
-    if emitIdxIndex(nd, fnIx) < 0 { return -1 }
   } else if place.epIdx == -3 {
     wBytes(place.epIdxBytes)
   } else {
@@ -15604,7 +15432,7 @@ function emitStrLitValue(litIx: i32, fnIx: i32) {
   ) {
     return emitStrLitAt(litIx, fnIx)
   }
-  return emitStrValue(litIx, fnIx)
+  return emitFail("emitProgram: internal: emitStrLitValue reached non-literal")
 }
 
 // ── list value-equality + concat cores (collections-design §VL.4/§VL.6) ───────
@@ -17899,25 +17727,23 @@ function emitStructEqNestedField(
 // than this many fields: the smallest a doubling record reaches at depth 5.
 const EQ_HELP_PATHS = 32
 
-// Per struct row, the leaf fields its inline compare reads, or -1 when a field has no compare;
-// -2 marks a row being counted.
-let eqHelpPaths: i32[] = []
-
 // Reserve a compare helper functype for every struct row worth one: the program spells `==`
 // somewhere, and the row's compare is helper-safe and reads more than `EQ_HELP_PATHS` fields.
 export function eqHelpReserve() {
   gEqHelpTy = []
   gEqHelpFn = []
   gEqHelpTyN = 0
-  eqHelpPaths = []
+  // Per struct row, the leaf fields its inline compare reads, or -1 when a field has no compare;
+  // -2 marks a row being counted, -3 unvisited.
+  const paths: i32[] = []
   let r = 0
   while r < sFieldCount.length {
-    eqHelpPaths.push(-3)
+    paths.push(-3)
     r = r + 1
   }
   r = 0
   while r < sFieldCount.length {
-    if gSawEqOp && !sIsRefRow(r) && eqHelpPathsOf(r) > EQ_HELP_PATHS {
+    if gSawEqOp && !sIsRefRow(r) && eqHelpPathsOf(r, paths) > EQ_HELP_PATHS {
       gEqHelpTy.push(gEqHelpTyN)
       gEqHelpTyN = gEqHelpTyN + 1
     } else {
@@ -17933,29 +17759,31 @@ export function eqHelpReserve() {
 // has no field compare or is a nested struct that is not itself helper-safe. A row reached
 // again while it is counted recurses, so its inline compare never ends: it saturates, and the
 // helper it then gets calls itself (D15636).
-function eqHelpPathsOf(si: i32): i32 {
-  if si < 0 || si >= eqHelpPaths.length { return -1 }
-  const memo = eqHelpPaths[si]
+function eqHelpPathsOf(si: i32, paths: i32[]): i32 {
+  if si < 0 || si >= paths.length { return -1 }
+  const memo = paths[si]
   if memo == -2 { return 1048576 }
   if memo != -3 { return memo }
-  eqHelpPaths[si] = -2
+  paths[si] = -2
   let total = 0
   let fi = 0
   while fi < sFieldCount[si] && total >= 0 {
-    const n = eqHelpFieldPaths(si, fi)
+    const n = eqHelpFieldPaths(si, fi, paths)
     if n < 0 { total = -1 } else { total = total + n }
     if total > 1048576 { total = 1048576 }
     fi = fi + 1
   }
-  eqHelpPaths[si] = total
+  paths[si] = total
   return total
 }
 
 // The leaf fields field `fi` of struct row `si` contributes to its compare, or -1. A list,
 // union box or function field counts as one: the helper's frame holds what it stages (D9962).
-function eqHelpFieldPaths(si: i32, fi: i32): i32 {
+function eqHelpFieldPaths(si: i32, fi: i32, paths: i32[]): i32 {
   const code = eqRowFieldKind(si, fi)
-  if eqKindIsRecord(code) { return eqHelpPathsOf(sFieldTgtStructIdx(si, fi)) }
+  if eqKindIsRecord(code) {
+    return eqHelpPathsOf(sFieldTgtStructIdx(si, fi), paths)
+  }
   if code == "str" || code == "nulstr" { return 1 }
   if code == "nulnone" || code == "i32" || code == "nulbool" { return 1 }
   if code == "f64" || code == "i64" { return 1 }
@@ -18536,27 +18364,6 @@ export function exprPrePathPastCoerce(ix: i32, fnIx: i32): string {
   return placePrePathWhy(ix, fnIx)
 }
 
-// Whether `emitExpr` writes `ix` as a null-unit place read (`emitNulNoneRead`). Legacy and the IR
-// share it.
-export function nulUnitPlaceReadAt(ix: i32, fnIx: i32): boolean {
-  return ix >= 0 && placePrePathWhy(ix, fnIx) == "pre-path null unit read"
-}
-
-// `emitExpr`'s null-unit and niche reads of a place or method call `ix`, or "".
-function placePrePathWhy(ix: i32, fnIx: i32): string {
-  const e = nodeAt(ix)
-  const place = e is Member || e is Index
-  if (
-    (place || callIsMethodAt(ix))
-    && readMayBeNulUnit(ix)
-    && exprIsNulNone(ix, fnIx)
-  ) {
-    return "pre-path null unit read"
-  }
-  if place && placeNicheAtomKind(ix, fnIx) >= 0 { return "pre-path niche read" }
-  return ""
-}
-
 // The result blocktype of a ref join's `if`, after its opcode: `(ref null $ht)` when the join
 // can yield `null`, else `(ref $ht)`.
 export function fbRefIfOpenType(kind: VKind, slot: i32, nul: boolean) {
@@ -18570,13 +18377,6 @@ export function ifIntMatchWhy(ifIx: i32, fnIx: i32): string {
   if !intMatchHeadAt(ifIx) { return "" }
   const p = intSwitchPlanOf(ifIx, fnIx)
   return if p != null && p.ispElse >= 0 { "int match" } else { "" }
-}
-
-// Whether node `ix` is a method call `recv.m(…)`.
-function callIsMethodAt(ix: i32): boolean {
-  const c = nodeAt(ix)
-  if c is Call { return nodeAt(unwrapParen(c.callFn)) is Member }
-  return false
 }
 
 // ── if-expression arm prelude ─────────────────────────────────────────────────
@@ -20250,23 +20050,6 @@ export function numPlainCastTail(src: string, tgt: string): i32 {
   return 0
 }
 
-// ── linear-memory opcodes: the load-width matrix + memory.size/grow ──────────
-// The instruction bytes for `buffer-design.md` §C2's load matrix, beside their dispatch.
-const OP_I64_LOAD = 0x29
-const OP_F32_LOAD = 0x2a
-const OP_F64_LOAD = 0x2b
-const OP_I32_LOAD8_S = 0x2c
-const OP_I32_LOAD8_U = 0x2d
-const OP_I32_LOAD16_S = 0x2e
-const OP_I32_LOAD16_U = 0x2f
-const OP_I64_LOAD8_U = 0x31
-const OP_I64_LOAD16_U = 0x33
-const OP_I64_LOAD32_U = 0x35
-const OP_I64_STORE = 0x37
-const OP_F32_STORE = 0x38
-const OP_F64_STORE = 0x39
-const OP_I32_STORE8 = 0x3a
-const OP_I32_STORE16 = 0x3b
 const OP_MEMORY_SIZE = 0x3f
 const OP_MEMORY_GROW = 0x40
 
@@ -20278,40 +20061,6 @@ const OP_MISC_PREFIX = 0xfc
 const MISC_MEMORY_COPY = 10
 const MISC_MEMORY_FILL = 11
 
-// The opcode byte for load width `name`, or -1 for a name that is not one. Paired with
-// `memLoadAlignExp` below — the two are read together at the single call site.
-function memLoadOpcode(name: string) {
-  if name == "__load_i8__" { return OP_I32_LOAD8_S }
-  if name == "__load_u8__" { return OP_I32_LOAD8_U }
-  if name == "__load_i16__" { return OP_I32_LOAD16_S }
-  if name == "__load_u16__" { return OP_I32_LOAD16_U }
-  if name == "__load_i64__" { return OP_I64_LOAD }
-  if name == "__load_f32__" { return OP_F32_LOAD }
-  if name == "__load_f64__" { return OP_F64_LOAD }
-  if name == "__load_u8_i64__" { return OP_I64_LOAD8_U }
-  if name == "__load_u16_i64__" { return OP_I64_LOAD16_U }
-  if name == "__load_u32_i64__" { return OP_I64_LOAD32_U }
-  return -1
-}
-
-// The natural alignment exponent for load width `name`: log2 of the access width in
-// bytes. It is a hint the wasm spec never enforces — a mismatched access still runs,
-// just without the engine's fast path — and `__load_i32__`'s exponent 2 has always read
-// correctly at odd addresses, a property these widths inherit; the corpus pins it per width.
-function memLoadAlignExp(name: string) {
-  if name == "__load_i8__" { return 0 }
-  if name == "__load_u8__" { return 0 }
-  if name == "__load_i16__" { return 1 }
-  if name == "__load_u16__" { return 1 }
-  if name == "__load_i64__" { return 3 }
-  if name == "__load_f32__" { return 2 }
-  if name == "__load_f64__" { return 3 }
-  if name == "__load_u8_i64__" { return 0 }
-  if name == "__load_u16_i64__" { return 1 }
-  if name == "__load_u32_i64__" { return 2 }
-  return -1
-}
-
 // One memarg-carrying memory instruction: `<opcode> <align-exp> <offset>`, the offset a u32
 // LEB (`emitMemAddr` answers it, carried as its i32 bit pattern). Loads and stores share this
 // encoding exactly; they differ only in their stack effect, which the caller has arranged.
@@ -20320,44 +20069,6 @@ function fbMemAccess(op: i32, alignExp: i32, off: i64) {
   wU8(alignExp)
   wULEB(off as% i32)
   return 0
-}
-const OP_I32_LOAD = 0x28
-const OP_I32_STORE = 0x36
-
-// The opcode byte for store width `name`, or -1 otherwise. The wide trio duals
-// `memLoadOpcode`'s; the narrow pair collapses its four narrow loads — `i32.store8` is
-// the one instruction both `i32.load8_s` and `i32.load8_u` read back, since a store has
-// no signedness. All five share the memarg encoding a load uses.
-function memStoreOpcode(name: string) {
-  if name == "__store_i64__" { return OP_I64_STORE }
-  if name == "__store_f32__" { return OP_F32_STORE }
-  if name == "__store_f64__" { return OP_F64_STORE }
-  if name == "__store_i8__" { return OP_I32_STORE8 }
-  if name == "__store_i16__" { return OP_I32_STORE16 }
-  return -1
-}
-
-// The NATURAL alignment exponent for store width `name` — log2 of the access width in bytes,
-// the same hint-not-constraint immediate `memLoadAlignExp` documents. i64 and f64 write eight
-// bytes (exponent 3); f32 writes four (2), matching `__store_i32__`'s long-standing 2; the
-// narrow pair write one byte (0) and two (1), matching their load twins.
-function memStoreAlignExp(name: string) {
-  if name == "__store_i64__" { return 3 }
-  if name == "__store_f32__" { return 2 }
-  if name == "__store_f64__" { return 3 }
-  if name == "__store_i8__" { return 0 }
-  if name == "__store_i16__" { return 1 }
-  return -1
-}
-
-// The two narrow store widths, whose value operand is an i32 rather than the declared
-// wide scalar the other three take. Split out so the dispatch is a total two-way choice,
-// not an `else` that silently means f64 for a name added to `nameIsMemStoreIntrinsic`
-// and forgotten here — that shape builds an f64 operand under an i32 opcode.
-function memStoreValueIsI32(name: string) {
-  if name == "__store_i8__" { return true }
-  if name == "__store_i16__" { return true }
-  return false
 }
 
 // One bulk-memory instruction: the 0xfc prefix, the sub-opcode, then one memory index
@@ -20641,128 +20352,11 @@ export function intSelTail(op: IntSelOp, wide: boolean): i32 {
   return 0
 }
 
-// The value of an integer literal, of an unshadowed top-level `const` bound to one, or of an
-// exact sum of those, at `ix` when it is at most `MEM_OFFSET_MAX`; else -1. The checker's
-// `memOffsetCheckedValue` twin.
-function memOffsetConstValue(ix: i32, fnIx: i32): i64 {
-  const ox = unwrapParen(ix)
-  if ox < 0 || ox >= P.nodes.length { return -1 }
-  const e = nodeAt(ox)
-  if e is NumLit { return memOffsetLexValue(e.numText) }
-  if e is BinExpr { return memOffsetSumConst(e, fnIx) }
-  return memOffsetNameConst(ox, fnIx)
-}
-
-// The exact sum of a `+` of two constant offsets, or -1 for another operator or a term that is
-// not one.
-function memOffsetSumConst(e: BinExpr, fnIx: i32): i64 {
-  if e.binOp != "+" { return -1 }
-  const l = memOffsetConstValue(e.binLeft, fnIx)
-  const r = memOffsetConstValue(e.binRight, fnIx)
-  if l < 0 || r < 0 || l + r > MEM_OFFSET_MAX { return -1 }
-  return l + r
-}
-
-// The value of the top-level integer `const` the name at `ix` denotes from inside `fnIx`, when no
-// binding of that frame shadows it; -1 for anything else, which is every node that is not one.
-function memOffsetNameConst(ix: i32, fnIx: i32): i64 {
-  const e = nodeAt(ix)
-  if e is Ident {
-    const li = globalLetOfRead(fnIx, ix)
-    if li < 0 || li >= P.nodes.length { return -1 }
-    const d = nodeAt(li)
-    if d is LetDecl {
-      if d.letKw != "const" || d.letInit < 0 { return -1 }
-      const lit = nodeAt(unwrapParen(d.letInit))
-      if lit is NumLit { return memOffsetLexValue(lit.numText) }
-      const cf = constFoldOfLet(d)
-      if cf.cfOk && cf.cfV >= 0 { return cf.cfV }
-    }
-  }
-  return -1
-}
-
 // The call's operand at declared position `k` of a memory intrinsic with `base` operands:
 // position 0 is the address, and at the offset form every later one sits one further right.
 export function memCallArg(c: Call, base: i32, k: i32): i32 {
   if k >= 1 && c.callArgs.length == base + 1 { return c.callArgs[k + 1] }
   return c.callArgs[k]
-}
-
-// An i32 address operand's compile-time value when it is a constant `memOffsetConstValue`
-// reads and at most 2^31-1, so every term and the exact sum equal their i32 values; else -1.
-function memAddrConst(ix: i32, fnIx: i32): i64 {
-  const v = memOffsetConstValue(ix, fnIx)
-  if v > 0x7fffffff { return -1 }
-  return v
-}
-
-// An upper bound on the i32 address operand at `ix` read as unsigned, or -1 when none is
-// provable. Every rule is exact under i32 wrap: a masked, shifted-down or narrow-loaded value,
-// and products, shifts and sums of bounded values that stay below 2^32.
-function memAddrBound(ix: i32, fnIx: i32): i64 {
-  const x = unwrapParen(ix)
-  if x < 0 || x >= P.nodes.length { return -1 }
-  const k = memAddrConst(x, fnIx)
-  if k >= 0 { return k }
-  const e = nodeAt(x)
-  if e is BinExpr { return memAddrBinBound(e, fnIx) }
-  return memAddrLoadBound(x, fnIx)
-}
-
-// `memAddrBound` of a binary operator: a mask is at most its smaller bounded side, a logical
-// shift right by 1..31 is below 2^(32-k), and a product, left shift or sum of bounded operands
-// is bounded while it stays below 2^32. Any other operator has no bound (-1).
-function memAddrBinBound(e: BinExpr, fnIx: i32): i64 {
-  const op = e.binOp
-  if op == "&" {
-    const l = memAddrBound(e.binLeft, fnIx)
-    const r = memAddrBound(e.binRight, fnIx)
-    if l < 0 { return r }
-    if r < 0 || l < r { return l }
-    return r
-  }
-  if op == ">>>" || op == "<<" {
-    const sh = memAddrConst(e.binRight, fnIx)
-    if sh < 0 || sh > 31 { return -1 }
-    const l = memAddrBound(e.binLeft, fnIx)
-    if op == ">>>" {
-      if l >= 0 { return l >> sh }
-      if sh == 0 { return -1 }
-      return MEM_OFFSET_MAX >> sh
-    }
-    if l < 0 || (l << sh) > MEM_OFFSET_MAX { return -1 }
-    return l << sh
-  }
-  if op == "*" || op == "+" {
-    const l = memAddrBound(e.binLeft, fnIx)
-    const r = memAddrBound(e.binRight, fnIx)
-    if l < 0 || r < 0 { return -1 }
-    if op == "*" {
-      if l > 0 && r > MEM_OFFSET_MAX / l { return -1 }
-      return l * r
-    }
-    if l + r > MEM_OFFSET_MAX { return -1 }
-    return l + r
-  }
-  return -1
-}
-
-// `memAddrBound` of a narrow unsigned load, which zero-extends: 255 or 65535. Any other node,
-// a call of a user function of the same name included, has no bound (-1).
-function memAddrLoadBound(ix: i32, fnIx: i32): i64 {
-  const e = nodeAt(ix)
-  if e is Call {
-    if e.callFn < 0 { return -1 }
-    const f = nodeAt(e.callFn)
-    if f is Ident {
-      if e.callArgs.length >= 1 && !identNameIsUserBound(e.callFn, fnIx) {
-        if f.identName == "__load_u8__" { return 255 }
-        if f.identName == "__load_u16__" { return 65535 }
-      }
-    }
-  }
-  return -1
 }
 
 // The width in bits of the zero-extended value a load intrinsic `name` can stand for in an
@@ -20893,279 +20487,6 @@ export function zextLoadName(callIx: i32): string {
   if w == 8 { return "__load_u8_i64__" }
   if w == 16 { return "__load_u16_i64__" }
   return "__load_u32_i64__"
-}
-
-// The constant term of a `+` whose OTHER side `memAddrBound` can bound at all, or -1 for any
-// other shape. Bounding K+bound against `MEM_OFFSET_MAX` (plus a caller's own offset) is the
-// caller's job, since only the caller knows what else shares that budget. Shared by
-// `emitMemAddr`'s own split and the declaration-time fold below.
-function memConstFoldK(a: BinExpr, fnIx: i32): i64 {
-  if a.binOp != "+" { return -1 }
-  const lc = memAddrConst(a.binLeft, fnIx)
-  if lc >= 0 && memAddrConst(a.binRight, fnIx) < 0 {
-    if memAddrBound(a.binRight, fnIx) >= 0 { return lc }
-    return -1
-  }
-  const rc = memAddrConst(a.binRight, fnIx)
-  if rc >= 0 && memAddrConst(a.binLeft, fnIx) < 0 {
-    if memAddrBound(a.binLeft, fnIx) >= 0 { return rc }
-    return -1
-  }
-  return -1
-}
-
-// The non-constant side `memConstFoldK` paired its answer with, or -1 when it found none.
-function memConstFoldRest(a: BinExpr, fnIx: i32): i32 {
-  if a.binOp != "+" { return -1 }
-  if memAddrConst(a.binLeft, fnIx) >= 0 && memAddrConst(a.binRight, fnIx) < 0 {
-    return a.binRight
-  }
-  if memAddrConst(a.binRight, fnIx) >= 0 && memAddrConst(a.binLeft, fnIx) < 0 {
-    return a.binLeft
-  }
-  return -1
-}
-
-// `memConstFoldK` of a LOCAL `const`'s own initializer, checked against `MEM_OFFSET_MAX` alone,
-// or -1 when the whole initializer is already constant (nothing to preserve at runtime) or
-// matches neither shape. `emitLetDeclStmt` and `maFoldCandidateCount` share this one answer,
-// since a deviation between them is unsound.
-export function memConstFoldShapeK(initIx: i32, fnIx: i32): i64 {
-  const ix = unwrapParen(initIx)
-  if ix < 0 || ix >= P.nodes.length { return -1 }
-  if memAddrConst(ix, fnIx) >= 0 { return -1 }
-  const e = nodeAt(ix)
-  if !(e is BinExpr) { return -1 }
-  const kv = memConstFoldK(e, fnIx)
-  if kv < 0 { return -1 }
-  const rest = memConstFoldRest(e, fnIx)
-  const m = memAddrBound(rest, fnIx)
-  if m < 0 || m + kv > MEM_OFFSET_MAX { return -1 }
-  return kv
-}
-
-// The bounded operand `memConstFoldShapeK` found, or -1 when it found none — a second, cheap
-// re-derivation rather than a two-value return, since VL has no tuple type here.
-export function memConstFoldShapeRest(initIx: i32, fnIx: i32): i32 {
-  const ix = unwrapParen(initIx)
-  if ix < 0 || ix >= P.nodes.length { return -1 }
-  const e = nodeAt(ix)
-  if e is BinExpr { return memConstFoldRest(e, fnIx) }
-  return -1
-}
-
-// True when `initIx`'s top-level shape is a `+` at all — the one cheap, non-recursive check
-// every caller of `memConstFoldShapeK` runs first, so the real (`memAddrConst`/`memAddrBound`)
-// analysis is skipped for the vast majority of `const`s, which are never address sums.
-export function mfShapeIsSum(initIx: i32): boolean {
-  const ix = unwrapParen(initIx)
-  if ix < 0 || ix >= P.nodes.length { return false }
-  const e = nodeAt(ix)
-  if e is BinExpr { return e.binOp == "+" }
-  return false
-}
-
-// How many of this function's already-collected locals qualify for the declaration-time
-// address fold, sized before the body is walked (`fnDetectScratch`) so `fbBeginFunc` can
-// reserve them. Reads `localDeclIx` — one entry per local slot `collectLocals` already
-// allocated, however deeply nested — rather than re-walking the body a second time.
-export function maFoldCandidateCount(fnIx: i32): i32 {
-  let count = 0
-  let i = 0
-  while i < localDeclIx.length {
-    // `localIsRef[i]` is the slot kind `collectLocals` already classified — "i32" is the one a
-    // plain arithmetic sum ever takes, so this skips every i64/f32/f64/ref local (registers, in
-    // plumb-shaped code) before touching its declaration node at all.
-    if localIsRef[i] == "i32" {
-      const declIx = localDeclIx[i]
-      if declIx >= 0 && declIx < P.nodes.length {
-        const d = nodeAt(declIx)
-        if d is LetDecl {
-          if d.letKw == "const" && d.letInit >= 0 && mfShapeIsSum(d.letInit) {
-            if memConstFoldShapeK(d.letInit, fnIx) >= 0 { count = count + 1 }
-          }
-        }
-      }
-    }
-    i = i + 1
-  }
-  return count
-}
-
-// The row of fold declarations `decls` for the `Ident` read at `ix`, or -1 — through the slot the
-// read's own declaration names, so a shadowed name in a nested block can never match an outer
-// declaration's row.
-function maFoldRowIn(ix: i32, decls: i32[]): i32 {
-  const slot = declaredSlotOf(ix)
-  if slot < 0 || slot >= localDeclIx.length { return -1 }
-  const decl = localDeclIx[slot]
-  if decl < 0 { return -1 }
-  let i = 0
-  while i < decls.length {
-    if decls[i] == decl { return i }
-    i = i + 1
-  }
-  return -1
-}
-
-// How memory-intrinsic call `c` (`base` declared operands) writes its address: `bad` refused,
-// `const` a constant (`i32.const 0`), `fold` folded local
-// `maRest`, `wide` i64 node `maRest` wrapped, `rest` node `maRest`. A constant part moves into
-// offset `maOff` only where both forms name the same effective address.
-export type MemAddrArm = "bad" | "const" | "fold" | "wide" | "rest"
-export type MemAddrPlan = { maArm: MemAddrArm, maRest: i32, maOff: i64 }
-
-function memAddrAt(arm: MemAddrArm, rest: i32, off: i64): MemAddrPlan {
-  return { maArm: arm, maRest: rest, maOff: off }
-}
-
-// A function's declaration-time address-fold rows: each qualifying `const`'s node, the wasm local
-// its bounded part is kept in, and the constant it folds out.
-export type MaFoldRows = { mfDecl: i32[], mfSlot: i32[], mfK: i64[] }
-
-// `memAddrPlanOf` over fold rows `rows`: legacy's own table, or the rows the IR derives before
-// legacy has written the function.
-export function memAddrPlanWith(
-  c: Call,
-  base: i32,
-  fnIx: i32,
-  rows: MaFoldRows,
-): MemAddrPlan {
-  let off: i64 = 0
-  if c.callArgs.length == base + 1 {
-    off = memOffsetConstValue(c.callArgs[1], fnIx)
-  } else if c.callArgs.length != base {
-    off = -1
-  }
-  if off < 0 { return memAddrAt("bad", -1, -1) }
-  const addr = unwrapParen(c.callArgs[0])
-  if addr < 0 || addr >= P.nodes.length {
-    return memAddrAt("rest", c.callArgs[0], off)
-  }
-  const whole = memAddrConst(addr, fnIx)
-  if whole >= 0 && whole + off <= MEM_OFFSET_MAX {
-    return memAddrAt("const", -1, whole + off)
-  }
-  const a = nodeAt(addr)
-  if a is Ident {
-    const mf = maFoldRowIn(addr, rows.mfDecl)
-    if mf >= 0 {
-      const k = rows.mfK[mf]
-      if k + off <= MEM_OFFSET_MAX {
-        return memAddrAt("fold", rows.mfSlot[mf], k + off)
-      }
-    }
-  }
-  if a is BinExpr {
-    const kv = memConstFoldK(a, fnIx)
-    if kv >= 0 {
-      const rest = memConstFoldRest(a, fnIx)
-      const m = memAddrBound(rest, fnIx)
-      if m >= 0 && m + kv + off <= MEM_OFFSET_MAX {
-        return memAddrAt("rest", rest, kv + off)
-      }
-    }
-  }
-  if gLowMemUnused > 0 {
-    const lk = memLowFoldK(addr, fnIx)
-    if lk > 0 && lk + off < gLowMemUnused {
-      const wide = memLowWrapped(addr, fnIx)
-      const rest = memLowFoldRest(addr, fnIx)
-      if wide >= 0 { return memAddrAt("wide", rest, lk + off) }
-      return memAddrAt("rest", rest, lk + off)
-    }
-  }
-  return memAddrAt("rest", c.callArgs[0], off)
-}
-
-// The i64 operand of an address `x as% i32` when `x` is an i64, else -1. Under
-// `gLowMemUnused` its constant terms fold as an i32 address's do: `wrap(x + K)` is
-// `wrap(x) + K` modulo 2^32, the same wrap `memLowFoldK` argues about.
-export function memLowWrapped(addr: i32, fnIx: i32): i32 {
-  const e = nodeAt(addr)
-  if e is AsExpr {
-    if e.asMode != "wrap" { return -1 }
-    let tgt = asExprNumTgtName(addr)
-    if tgt == "" { tgt = e.asTy }
-    if tgt != "i32" || asExprNumCastDomain(addr) == "u8" { return -1 }
-    if asExprIsUnionCastIn(addr, fnIx) || !exprIsI64(e.asObj, fnIx) {
-      return -1
-    }
-    return e.asObj
-  }
-  return -1
-}
-
-// The non-constant side of a `+` at `ix` whose other side is a `memAddrConst`, or -1.
-function memLowStep(ix: i32, fnIx: i32): i32 {
-  const x = unwrapParen(ix)
-  if x < 0 || x >= P.nodes.length { return -1 }
-  const e = nodeAt(x)
-  if e is BinExpr {
-    if e.binOp != "+" { return -1 }
-    const lc = memAddrConst(e.binLeft, fnIx)
-    const rc = memAddrConst(e.binRight, fnIx)
-    if rc >= 0 && lc < 0 { return e.binLeft }
-    if lc >= 0 && rc < 0 { return e.binRight }
-  }
-  return -1
-}
-
-// Whether a memarg offset `k` folds under the low-memory promise: below the promised size and
-// within `MEM_OFFSET_MAX`; never with no promise, so `k` = 0 asks whether the build carries one.
-// The one reader the IR inliner and its address fold gate on.
-export function memLowFoldFits(k: i64): boolean {
-  return gLowMemUnused > 0 && k >= 0 && k < gLowMemUnused && k <= MEM_OFFSET_MAX
-}
-
-// The constant that `memLowStep` peeled from the `+` at `ix`; only called where it answered.
-function memLowStepK(ix: i32, fnIx: i32): i64 {
-  const e = nodeAt(unwrapParen(ix))
-  if e is BinExpr {
-    const rc = memAddrConst(e.binRight, fnIx)
-    if rc >= 0 { return rc }
-    return memAddrConst(e.binLeft, fnIx)
-  }
-  emitFail("emitProgram: a low-memory address fold lost its own `+`")
-  return -1
-}
-
-// The address operand `emitMemAddr` pushes for `addr` (the i64 operand under a wrap).
-function memLowBase(addr: i32, fnIx: i32): i32 {
-  const w = memLowWrapped(addr, fnIx)
-  if w >= 0 { return w }
-  return addr
-}
-
-// The sum of the constant terms `a + K1 + K2 ...` adds to address `addr`, or -1 when it adds
-// none or more than `MEM_OFFSET_MAX`. Moving them into the memarg changes the address only where
-// the sum wraps past 2^32, where the add's own address is below that sum, and so below
-// `gLowMemUnused` once the caller has checked it: an access the promise excludes.
-function memLowFoldK(addr: i32, fnIx: i32): i64 {
-  let x = memLowBase(addr, fnIx)
-  let k: i64 = 0
-  let next = memLowStep(x, fnIx)
-  while next >= 0 {
-    const sk = memLowStepK(x, fnIx)
-    if sk < 0 { return -1 }
-    k = k + sk
-    if k > MEM_OFFSET_MAX { return -1 }
-    x = next
-    next = memLowStep(x, fnIx)
-  }
-  if k == 0 { return -1 }
-  return k
-}
-
-// The operand left once `memLowFoldK`'s constant terms are peeled from `addr`.
-function memLowFoldRest(addr: i32, fnIx: i32): i32 {
-  let x = memLowBase(addr, fnIx)
-  let next = memLowStep(x, fnIx)
-  while next >= 0 {
-    x = next
-    next = memLowStep(x, fnIx)
-  }
-  return x
 }
 
 // The compile-time lane index at a SIMD lane argument, or -1 when it is not a literal in
@@ -21792,92 +21113,6 @@ export function printScalarTail(arm: PrintArm): i32 {
   return 0
 }
 
-// The access a linear-memory intrinsic writes: its opcode and alignment exponent, its declared
-// operands before an optional constant offset (`mxBase`, 1 for a load and 2 for a store, 0 for no
-// such intrinsic), the kind a store's value widens to (`mxWiden`, -1 when it goes in as it
-// stands), `mxI32` when the value stored or loaded is a plain i32, and that value's prim (`mxPrim`).
-export type MemAccessPlan = {
-  mxOp: i32,
-  mxAlign: i32,
-  mxBase: i32,
-  mxWiden: i32,
-  mxI32: boolean,
-  mxPrim: string,
-}
-
-export function memAccessPlanOf(name: string): MemAccessPlan {
-  if name == "__store_i32__" {
-    return {
-      mxOp: OP_I32_STORE,
-      mxAlign: 2,
-      mxBase: 2,
-      mxWiden: -1,
-      mxI32: true,
-      mxPrim: "i32",
-    }
-  }
-  if name == "__load_i32__" {
-    return {
-      mxOp: OP_I32_LOAD,
-      mxAlign: 2,
-      mxBase: 1,
-      mxWiden: -1,
-      mxI32: true,
-      mxPrim: "i32",
-    }
-  }
-  if nameIsMemStoreIntrinsic(name) {
-    const plain = memStoreValueIsI32(name)
-    const w = if plain { -1 } else if name == "__store_i64__" { 3 } else if name == "__store_f32__" { 5 } else { 4 }
-    return {
-      mxOp: memStoreOpcode(name),
-      mxAlign: memStoreAlignExp(name),
-      mxBase: 2,
-      mxWiden: w,
-      mxI32: plain,
-      mxPrim: if w == 3 { "i64" } else if w == 5 { "f32" } else if w == 4 { "f64" } else { "i32" },
-    }
-  }
-  if nameIsMemLoadIntrinsic(name) {
-    return {
-      mxOp: memLoadOpcode(name),
-      mxAlign: memLoadAlignExp(name),
-      mxBase: 1,
-      mxWiden: -1,
-      mxI32: name == "__load_i8__"
-        || name == "__load_u8__"
-        || name == "__load_i16__"
-        || name == "__load_u16__",
-      mxPrim: memLoadPrim(name),
-    }
-  }
-  return {
-    mxOp: -1,
-    mxAlign: -1,
-    mxBase: 0,
-    mxWiden: -1,
-    mxI32: false,
-    mxPrim: "",
-  }
-}
-
-// The prim load width `name` leaves: i64 for the i64 loads and their zero-extending forms, f32 or
-// f64 for the float loads, else i32.
-function memLoadPrim(name: string): string {
-  const op = memLoadOpcode(name)
-  if op == OP_F32_LOAD { return "f32" }
-  if op == OP_F64_LOAD { return "f64" }
-  if (
-    op == OP_I64_LOAD
-    || op == OP_I64_LOAD8_U
-    || op == OP_I64_LOAD16_U
-    || op == OP_I64_LOAD32_U
-  ) {
-    return "i64"
-  }
-  return "i32"
-}
-
 // Whether call `c` is a linear-memory load or store intrinsic: the spelling, with no binding
 // owning the name. Legacy's `emitCallCore` and the IR's builder route on it.
 export function memAccessCallNamed(c: Call, fnIx: i32): boolean {
@@ -21899,18 +21134,6 @@ export function memAccessTail(p: MemAccessPlan, off: i64): i32 {
   return 0
 }
 
-// How a memory-management intrinsic lowers (`memOpPlanOf`): its i32 operands as they stand, then
-// `memOpTail`'s one instruction, a heap-window global read or the shared flag's constant. A call
-// legacy cannot write carries its emit failure in `moFail`.
-export type MemOpArm = "size"
-  | "grow"
-  | "fill"
-  | "copy"
-  | "heapBase"
-  | "heapLimit"
-  | "shared" | "ioWindowSet" | "ioWindow" | "ioWindowBytes"
-export type MemOpPlan = { moArm: MemOpArm, moFail: string }
-
 // Whether call `c` is a memory-management intrinsic: the spelling, with no binding owning the
 // name. Legacy's `emitCallCore` and the IR's builder route on it.
 export function memOpCallNamed(c: Call, fnIx: i32): boolean {
@@ -21918,55 +21141,6 @@ export function memOpCallNamed(c: Call, fnIx: i32): boolean {
   const f = nodeAt(c.callFn)
   if !(f is Ident) || memOpArmOf(f.identName) == null { return false }
   return !identNameIsUserBound(c.callFn, fnIx)
-}
-
-function memOpArmOf(name: string): MemOpArm | null {
-  if name == "__memory_size__" { return "size" }
-  if name == "__memory_grow__" { return "grow" }
-  if name == "__memory_fill__" { return "fill" }
-  if name == "__memory_copy__" { return "copy" }
-  if name == "__heap_base__" { return "heapBase" }
-  if name == "__heap_limit__" { return "heapLimit" }
-  if name == "__memory_shared__" { return "shared" }
-  return ioArmOf(name)
-}
-
-// The plan of memory-management call `c` (`memOpCallNamed`): its arm, and legacy's failure for an
-// argument count the checker's arity rule refuses or a heap window the module lacks.
-export function memOpPlanOf(c: Call): MemOpPlan {
-  const ok = c.callFn >= 0 && c.callFn < P.nodes.length
-  const f = if ok { nodeAt(c.callFn) } else { null }
-  const nm = if f is Ident { f.identName } else { "" }
-  const arm = memOpArmOf(nm) ?? "size"
-  const n = c.callArgs.length
-  const want = match arm {
-    "size" | "heapBase" | "heapLimit" | "shared" | "ioWindow" | "ioWindowBytes" => 0
-    "grow" | "ioWindowSet" => 1
-    "fill" | "copy" => 3
-  }
-  let why = ""
-  if arm == "heapBase" || arm == "heapLimit" {
-    if n != 0 {
-      why = "emitProgram: internal: "
-        + nm
-        + " reached with arguments — the checker's arity rule refuses it"
-    } else if gHeapGlobalIdx < 0 {
-      why = "emitProgram: "
-        + nm
-        + " read, but the heap-window globals were not emitted"
-    }
-  } else if n != want || memOpArmOf(nm) == null {
-    why = "emitProgram: internal: "
-      + nm
-      + " reached with the wrong argument count — the checker's arity rule refuses it"
-  }
-  const pl: MemOpPlan = { moArm: arm, moFail: why }
-  return pl
-}
-
-// Whether memory-management arm `a` leaves nothing: the bulk pair and the IO window setter.
-export function memOpIsVoid(a: MemOpArm): boolean {
-  return a == "fill" || a == "copy" || a == "ioWindowSet"
 }
 
 // After a memory-management intrinsic's operands: its instruction. `memory.copy` names two memory
@@ -22967,12 +22141,7 @@ export function holderCallRefPlainKey(callIx: i32, fnIx: i32): string {
 // flow relies on explicit `return`s rather than block result types: an `if` is a void
 // structured block whose branches `return` on their own, so it never yields a value.
 
-// The local the last element or field store parked its value in, the stored cell's own rep, or
-// -1 for a store that parked none. A field store parks only while `asgParkWanted` is set; an
-// element store always parks.
-let asgParkedSlot = -1
-// Whether that local holds a reference, which a local declares nullable.
-let asgParkedRef = false
+// A field store parks its value only while `asgParkWanted` is set.
 let asgParkWanted = false
 
 // Whether element store `st` boxes value `rhs` at its site's union (`emitUnionBoxAtRecord`'s last
@@ -23217,8 +22386,6 @@ function asgParkField(k: VKind | null, _owner: i32) {
   fbLocalTee(slot)
   // A tee yields the local's nullable type; the string it holds is non-null.
   if k == "str" { fbRefAsNonNull() }
-  asgParkedSlot = slot
-  asgParkedRef = k == "str"
   return 0
 }
 
@@ -28434,15 +27601,12 @@ export function wasmEmitStateReset() {
   saKeptOn = false
   saKeptRowOf = Map()
   saKeptGlobal = Map()
-  coalChainPre = Map()
   luOvLocNodes = []
   knownArmDecl = []
   knownArmIdx = []
   forInPairBox = null
   luOvLocSlots = []
   coerceHeld = -1
-  asgParkedSlot = -1
-  asgParkedRef = false
   asgParkWanted = false
   rcElem = rcElemNone()
   rcLoopDepth = 0
@@ -28749,103 +27913,6 @@ function emitPrintStrFromScratch(flush: i32) {
   return 0
 }
 
-// How `atomIx` decodes to a string: the members and whether `-1` is `null`; `apWhy` "" where the
-// checker's record serves (the table decodes it, seated), else the floor that keeps the site's
-// own members (`apSite`, `apSiteNul`). `held` is whether the conversion is already being written.
-export type AtomStrPlan = {
-  apTexts: string[],
-  apNul: boolean,
-  apWhy: string,
-  apSite: string[],
-  apSiteNul: boolean,
-}
-
-// The plan for `atomIx` at instance `fnIx`, which legacy's widening and the IR's `RAtomStr` both
-// spend. `litAtomWidenTexts` is the site's ladder, shared with `print`'s atom arm.
-export function atomStrPlanOf(
-  atomIx: i32,
-  fnIx: i32,
-  held: boolean,
-): AtomStrPlan {
-  const nulTexts = nulAtomWidenTexts(atomIx, fnIx)
-  const siteNul = nulTexts.length > 0
-  const site = if siteNul { nulTexts } else { litAtomWidenTexts(atomIx, fnIx) }
-  const why = atomFloorWhy(site, siteNul, atomIx, fnIx, held)
-  if why == "" {
-    const rec = atomRecordTexts(atomIx, fnIx)
-    return {
-      apTexts: rec.apTexts,
-      apNul: rec.apNul,
-      apWhy: "",
-      apSite: site,
-      apSiteNul: siteNul,
-    }
-  }
-  // Where the node's own type names no member, the set its delivery recorded does (D4028).
-  const texts = if !siteNul && site.length == 0 { tyLitMemberTexts(atomRecordAt(atomIx, fnIx)) } else { site }
-  return {
-    apTexts: texts,
-    apNul: siteNul,
-    apWhy: why,
-    apSite: site,
-    apSiteNul: siteNul,
-  }
-}
-
-// The members the checker's record for `ix` holds, `apNul` where it holds `null`.
-function atomRecordTexts(ix: i32, fnIx: i32): AtomStrPlan {
-  const r = atomRecordAt(ix, fnIx)
-  const rn = tyNulLitUnionMemberTexts(r)
-  const nul = rn.length > 0
-  const texts = if nul { rn } else { tyLitMemberTexts(r) }
-  return {
-    apTexts: texts,
-    apNul: nul,
-    apWhy: "",
-    apSite: texts,
-    apSiteNul: nul,
-  }
-}
-
-// The literal set the checker recorded for the atom `ix` at instance `fnIx`, at the node, its
-// unparenthesised form or the node it stands in for; -1 for none.
-export function atomRecordAt(ix: i32, fnIx: i32): i32 {
-  let r = atomSrcTyAt(ix)
-  if r < 0 { r = atomSrcTyAt(unwrapParen(ix)) }
-  if r < 0 { r = atomSrcTyAt(nodeSrcOf(ix)) }
-  return instTyOrSelf(r, fnIx)
-}
-
-// Why the site decodes `ix` at its own members `texts` (`nul` mapping `-1` to null), or "" where
-// the record serves: it holds members, agrees on null, and names none outside the site's set.
-function atomFloorWhy(
-  texts: string[],
-  nul: boolean,
-  ix: i32,
-  fnIx: i32,
-  held: boolean,
-): string {
-  if held { return "floor: held" }
-  const r = atomRecordAt(ix, fnIx)
-  if r < 0 { return "floor: no record" }
-  const rn = tyNulLitUnionMemberTexts(r)
-  const rt = if rn.length > 0 { rn } else { tyLitMemberTexts(r) }
-  if rt.length == 0 { return "floor: record holds no member" }
-  if (rn.length > 0) != nul { return "floor: null differs" }
-  for x in rt {
-    if texts.length > 0 && !textsHave(texts, x) { return "floor: record wider" }
-  }
-  return ""
-}
-
-// Whether `xs` holds `x`.
-function textsHave(xs: string[], x: string): boolean {
-  for y in xs {
-    if y == x { return true }
-  }
-  return false
-}
-
 // The decode of the atom id stashed in str-op scratch slot 0: the member tower over `texts`,
 // behind a `-1` → `ref.null` test where `nul`. Returns 0, or -1 failed.
 function atomStrDecode(texts: string[], nul: boolean): i32 {
@@ -28888,22 +27955,6 @@ function emitAtomToStrChain(texts: string[], i: i32, idSlot: i32) {
   // select_t typed for a non-null string ref (0x64 $sTypeIdx): val1 if cond else val2
   fbSelectRef(sTy())
   return 0
-}
-
-// Emit `ix` as a string value: a literal-union atom widens to its member string; anything
-// else lowers normally (it is already a string). Used at every `string`-typed boundary that
-// can receive an atom — concat operands, a `string` arg position, a `string` return.
-function emitStrValue(ix: i32, fnIx: i32) {
-  if exprIsLitAtom(ix, fnIx) {
-    const rw = emitFail(
-      "emitProgram: internal: emitStrValue reached emitAtomToStr, which the IR never takes",
-    )
-    return rw
-  }
-  const re = emitFail(
-    "emitProgram: internal: emitStrValue reached emitExpr, which the IR never takes",
-  )
-  return re
 }
 
 // How `emitStrToAtom` narrows node `ix`: a re-readable place of one member is that member's id
@@ -29386,13 +28437,6 @@ export function armSiteOpndNode(site: i32): i32 {
     // A `.length` has no operand, and no other node is an arm-site read (`armSiteRecv`).
     Member | NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => -1
   }
-}
-
-// Writes list read `nd`'s index.
-function emitIdxIndex(_nd: Index, _fnIx: i32): i32 {
-  return emitFail(
-    "emitProgram: internal: emitIdxIndex reached emitExpr, which the IR never takes",
-  )
 }
 
 // The reads `emitArmSiteAt` overrides to an arm's unboxed payload, and the local each
@@ -31510,15 +30554,8 @@ function coalChainMint(e: BinExpr, exprIx: i32, fnIx: i32): i32 {
   return reOuter
 }
 
-// The links `coalChainsPrime` minted for each chain ahead of the bodies: chain node to
-// `[fnIx, outer link, ...]`.
-let coalChainPre: {[i32]: i32[]} = Map()
-
 // Forgets the links minted for an earlier module's bodies.
-export function coalChainsReset() {
-  coalChainPre = Map()
-  return 0
-}
+export function coalChainsReset() { return 0 }
 
 // Mints the `??` chains' links in emitted function `fx` before any body is lowered, in the order
 // lowering reaches them, so a reader at claim time finds them; the caller enters `fx`'s frame. A
@@ -31546,13 +30583,7 @@ function coalChainsWalk(ix: i32, fnIx: i32) {
     const l = nodeAt(unwrapParen(nd.binLeft))
     if l is BinExpr && l.binOp == "??" && coalArmOf(nd, ix, fnIx) == "chain" {
       const ro = coalChainMint(nd, ix, fnIx)
-      if ro >= 0 {
-        const rs = coalChainPre.get(ix) ?? []
-        rs.push(fnIx)
-        rs.push(ro)
-        coalChainPre[ix] = rs
-        return coalChainsWalk(ro, fnIx)
-      }
+      if ro >= 0 { return coalChainsWalk(ro, fnIx) }
     }
   }
   // An `else if` chain is walked along its spine, so its depth costs no stack (D1990).
@@ -32585,10 +31616,3 @@ function njNegArm(ms: i32[], i: i32, bs: i32) {
   }
   return 0
 }
-
-// phase-life:begin (generated by scripts/perf/phase-release.vl --write): each table here has no reader at or after
-// the phase it is released at, and no post-build query reads it.
-export function phaseRelease_wasmEmit(p: i32) {
-  if p == 6 { eqHelpPaths = [] }
-}
-// phase-life:end
