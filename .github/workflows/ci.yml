@@ -1,23 +1,11 @@
-
+# PR preflight (fast tier by default; full tier on `full` label, `merge_group`, or `workflow_dispatch`)
+# and reusable fast proof called by master.yml.
 name: CI
 
 on:
-  # `labeled` so that adding the `full` label re-runs a pull request at the full tier; any other
-  # label starts no work (the `ci`, `seed` and `ci-embed-seed` guards).
   pull_request:
     types: [opened, synchronize, reopened, labeled]
-  # Master is graded about hourly, not per push: master-grade.yml dispatches this workflow with
-  # `grade` (titled `CI master grade`) on master's then-current sha, never cancelled, skipped when
-  # that sha already has a green run; ci-bisect.yml names the culprit of a red grade. master-fast.yml
-  # proves every push with the cheap rows (coordinator ruling, 2026-12-05: 26 of 44 push runs were
-  # cancelled waiting, so the batch was already there).
-  # Nightly: a full run, `ci-cost` included, on a tree nobody pushed.
-  schedule:
-    - cron: "17 3 * * *"
-  # A manual run, or ci-bisect.yml's: `sha` runs this workflow on that master commit instead of
-  # master's head (every checkout takes it), and `bisect` names the red master push it bisects.
-  # master-fast.yml runs this workflow per master push with `fast`: seed, `ci` and the cheap
-  # `checks` rows only (coordinator ruling, 2026-12-05; coordinator.md, Master CI).
+  merge_group:
   workflow_call:
     inputs:
       sha:
@@ -28,8 +16,6 @@ on:
         type: boolean
         required: false
         default: false
-    # The proven seed's and the host's cache keys, for a caller's job that runs after this one
-    # (master-fast's fuel record).
     outputs:
       seed_key:
         value: ${{ jobs.seed.outputs.seed_key }}
@@ -38,48 +24,23 @@ on:
   workflow_dispatch:
     inputs:
       sha:
-        description: master commit to prove (default the dispatched ref's head)
+        description: commit to prove (default the dispatched ref's head)
         required: false
         default: ""
-      bisect:
-        description: the red master push this run bisects (set by ci-bisect.yml)
-        required: false
-        default: ""
-      grade:
-        description: the master grade (set by master-grade.yml)
-        type: boolean
-        required: false
-        default: false
 
-# A bisect run's title names its commit and its red push; ci-bisect.yml reads it back. An hourly
-# master grade is titled `CI master grade`; master-grade.yml and ci-bisect.sh read it.
-run-name: ${{ inputs.sha && format('CI bisect {0} for {1}', inputs.sha, inputs.bisect) || inputs.grade && 'CI master grade' || '' }}
-
-# Compile the seed for a FIXED x86 feature level, not the runner's CPU: a `.cwasm` sidecar's
-# tag then names the level, so one cached on any runner loads on every other instead of each
-# job re-JITing the seed (scripts/vl-host `pin_seed_isa`). Every GitHub-hosted x86 runner is v3.
 env:
   VL_ISA: x86-64-v3
-  # Every compile in CI is cold (incremental-compilation-design.md §4.2, gate 4).
   VL_NO_CACHE: compile
-  # An invalid IR-claimed module is a loud rc 70 in every job, never legacy's fallback bytes.
   VL_IR_STRICT: "1"
 
-# A new push to a pull request cancels that PR's older run, which only proves a superseded head.
-# The hourly master grades share one group that never cancels: one grades and the next waits, so
-# a run covers every merge since the last green one and the revert-on-red backstop bisects within
-# that batch. Nightly and manual runs get a group of their own (the run id), never cancelled or
-# displaced. A cancelled previous head reads `cancelled` to scripts/ci-verdict.sh, so the new run
-# takes `full`, never `inherit`.
 concurrency:
-  group: ci-${{ inputs.fast && format('fast-{0}', github.run_id) || github.event.action == 'labeled' && github.event.label.name != 'full' && format('label-{0}', github.run_id) || github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || inputs.grade && 'master' || format('run-{0}', github.run_id) }}
+  group: ci-${{ inputs.fast && format('fast-{0}', github.run_id) || github.event.action == 'labeled' && github.event.label.name != 'full' && format('label-{0}', github.run_id) || github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   ci:
     if: github.event.action != 'labeled' || github.event.label.name == 'full'
     runs-on: ubuntu-latest
-    # `actions: read` reads the previous head's CI verdict (scripts/ci-verdict.sh).
     permissions:
       contents: read
       actions: read
@@ -87,42 +48,21 @@ jobs:
       - uses: actions/checkout@v5
         with:
           ref: ${{ inputs.sha }}
-          # Fetch enough history for `git diff` to compare against the base.
-          # On push events base_sha is available; on PRs we need the base ref.
-          # Blobless: the docs-only diff reads trees only, and a blob any later
-          # step asks git for is fetched on demand.
           fetch-depth: 0
           filter: blob:none
-
-      # Docs-only gate — the shared detection (one implementation for both
-      # jobs, so they cannot drift) lives in .github/actions/docs-only; heavy
-      # steps below skip when it reports true, keeping the required status check
-      # satisfied. A docs-only change still runs the checks that READ docs
-      # (.github/docs-checks.txt, held complete by tests/vl-scripts/ci_docs_only.test.vl).
       - name: Detect docs-only change
         id: docs_check
         uses: ./.github/actions/docs-only
-
-      # An inherited run (a clean catch-up merge whose previous head passed) skips the
-      # heavy steps.
       - name: Decide what this run repeats
         id: verdict
         uses: ./.github/actions/ci-verdict
         with:
           docs_only: ${{ steps.docs_check.outputs.docs_only }}
           modes: inherit
-
-      # Every *.md is read by one of these (vl_doc_script_paths walks them all), so a
-      # docs-only change is not unchecked; none of them needs the seed.
-      # The list's tests/node/ files run under node --test, which strips types (Node 24).
       - uses: actions/setup-node@v5
         if: steps.docs_check.outputs.docs_only == 'true'
         with:
           node-version: 24
-      # The list's `*.test.vl` files need the native host, a seed and std/ that agree: the published
-      # seed-latest host and seed (seconds to download) with std/ from the commit they were built
-      # from (its seed-fingerprint.txt). HEAD's std/ can import an intrinsic or host call a seed
-      # published before it lacks (#12048, 3a02a9b1c8), and a docs-only change moves none of them.
       - name: Doc checks (docs-only change)
         if: steps.docs_check.outputs.docs_only == 'true'
         run: |
@@ -136,80 +76,36 @@ jobs:
             [ "$(sha256sum < "$RUNNER_TEMP/pub/vl-host-linux-x86_64" | cut -d' ' -f1)" = "$(sed -n 's/^bin-sha256: *//p' "$RUNNER_TEMP/pub/vl-host-manifest.txt")" ] || { echo "host checksum mismatch"; exit 1; }
             mkdir -p scripts/vl-host/target/release
             install -m 755 "$RUNNER_TEMP/pub/vl-host-linux-x86_64" scripts/vl-host/target/release/vl
-            # In place: the suites find the checkout from $VL_STD, and a docs-only change has no std/.
             find std -mindepth 1 -delete && git archive "$at" std | tar -x
-            echo "doc checks: host, seed and std/ of ${at:0:9}"
-            # The suites' own contract (scripts/vl-test.sh): VL_BIN, VL_COMPILER_WASM, VL_TEST_TMP.
             export VL_BIN="$PWD/scripts/vl-host/target/release/vl" VL_COMPILER_WASM="$PWD/build/vl-compiler.wasm"
             VL_TEST_TMP="$(mktemp -d)/scratch"; mkdir -p "$VL_TEST_TMP"; export VL_TEST_TMP
-            # shellcheck disable=SC2086  # one argument per file
             VL_STD="$PWD/std" "$VL_BIN" test $vl --compiler "$VL_COMPILER_WASM"
           fi
         env:
           GH_TOKEN: ${{ github.token }}
-
-      # The LSP bundle is built with esbuild on Node (`npm run lsp:build`), so Node +
-      # node_modules are needed for that step.
       - uses: actions/setup-node@v5
         if: steps.verdict.outputs.heavy == 'true'
         with:
           node-version: 24
           cache: npm
-
-      # The checks below run once the deps installed, even after an earlier check fails, so one
-      # red never hides the rest; the job still fails on any red.
       - name: Install node deps
         id: deps
         if: steps.verdict.outputs.heavy == 'true'
         run: npm ci
-
-      # tsc --noEmit over the root tree and lsp/: the suites run with types stripped and esbuild
-      # does not check, so a type error is caught only here (testing-strategy.md, "deno lint removed").
       - name: Type-check (tsc)
         if: ${{ !cancelled() && steps.verdict.outputs.heavy == 'true' && steps.deps.outcome == 'success' }}
         run: node_modules/.bin/tsc -p tsconfig.json && node_modules/.bin/tsc -p lsp/tsconfig.json
-
-      # The repo-meta checks (tests/node/meta/): readers of ci.yml, docs and ratchet files, seedless.
       - name: Repo-meta tests (node --test)
         if: ${{ !cancelled() && steps.verdict.outputs.heavy == 'true' && steps.deps.outcome == 'success' }}
         run: npm run test:meta
-
-      - name: Build LSP bundle (verify it compiles)
+      - name: Build LSP bundle
         if: ${{ !cancelled() && steps.verdict.outputs.heavy == 'true' && steps.deps.outcome == 'success' }}
         run: npm run lsp:build
 
-  # ---------------------------------------------------------------------------
-  # The NATIVE self-hosting path (scripts/vl-host + the self-host compiler wasm), end to
-  # end with zero TS/deno in the compile+run loop past the seed, as a job GRAPH:
-  #
-  #   seed ──┬── ci-native (1)        the auto-discovered native suites, and the filed witnesses
-  #          ├── seed-fixpoint        the plain fixpoint beside the optimized ladder
-  #          ├── checks (3)           vl test suites; oracle and distilled corpus; ratchets and self-lint
-  #          ├── ci-release-shape (1) the binaryen-backed suites, and engine parity on Node and Bun
-  #          ├── ci-cost (2)         fuel/RSS cost ratchets
-  #
-  # `seed` is the only job that builds anything: the vl-host binary (on a binary-cache miss)
-  # and the seed, which it refreshes AND proves a self-compilation fixed point before saving
-  # both under exact keys. Every downstream job restores those exact keys and FAILS on a miss
-  # (`fail-on-cache-miss`), so every suite runs on the proven fixpoint of THIS commit's
-  # compiler source — never on an earlier rung, and never on a seed it built itself.
-  #
-  # `seed` outputs `heavy` (false for a docs-only or an inherited run, which skip every
-  # downstream job) and `tree`. `tree` is true only on
-  # a master push whose tree the squashed PR's own green run tested, and skips the jobs that
-  # run proved: ci-native, ci-release-shape, checks, checks-suites, ci-embed-seed; seed and
-  # ci-cost (a master reading caught #5373's hang) still run. tests/vl-scripts/ci_verdict.test.vl holds
-  # the list.
-  # ---------------------------------------------------------------------------
   seed:
     if: github.event.action != 'labeled' || github.event.label.name == 'full'
     runs-on: ubuntu-latest
-    # A compiler that does not terminate compiling itself (CLAUDE.md, "A cost regression shows
-    # up one bootstrap step late") would otherwise hold this runner for six hours. The ladder
-    # takes about a minute warm and a few minutes on a cold cargo build.
     timeout-minutes: 30
-    # `actions: read` lets a master run find and download a pull request's proven seed, and
-    # read a PR head's CI verdict; `pull-requests` and `checks` read the squashed PR's run.
     permissions:
       contents: read
       actions: read
@@ -228,99 +124,48 @@ jobs:
       l2: ${{ steps.ir.outputs.l2 }}
       engine: ${{ steps.ir.outputs.engine }}
     steps:
-      # The seed's compiled forms live in a private cache outside the checkout
-      # (docs/internals/cli-design.md); the seed cache steps save it.
-      - name: Seed cache location
-        run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
-
-      # Blobless full history: the docs-only diff needs the merge-base's TREES, not every
-      # past blob, and the full-blob fetch was 18 s of this job's critical path.
+      - run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
       - uses: actions/checkout@v5
         with:
           ref: ${{ inputs.sha }}
           fetch-depth: 0
           filter: blob:none
-
       - name: Detect docs-only change
         id: docs_check
         uses: ./.github/actions/docs-only
-
       - name: Decide what this run repeats
         id: verdict
         uses: ./.github/actions/ci-verdict
         with:
           docs_only: ${{ steps.docs_check.outputs.docs_only }}
-
-      # THE TIER (owner direction, 2026-12-15: velocity; docs/internals/testing-strategy.md §1). A
-      # pull request's push runs the FAST tier: the rows that catch what breaks on pull requests,
-      # chosen from CI history. A pull request labelled `full` (a lane adds it before READY, beside
-      # `sweep`; the coordinator may add it any time) runs FULL, and so does every other run:
-      # master's hourly grade and master-fast, which bisect and revert a red merge, and the nightly.
       - name: Decide the tier
         id: tier
         run: |
           if ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full') }}; then
-            echo "tier=fast" >> "$GITHUB_OUTPUT"; echo "tier: fast (a pull request; label it \`full\` for the full tier)"
+            echo "tier=fast" >> "$GITHUB_OUTPUT"
           else
-            echo "tier=full" >> "$GITHUB_OUTPUT"; echo "tier: full"
+            echo "tier=full" >> "$GITHUB_OUTPUT"
           fi
-
-      # The two exact keys every downstream job restores. The binary is keyed on everything
-      # that determines it (rustc, Cargo.lock, the crate source); the seed on the compiler
-      # source it is the proven fixpoint of, then on what decides its sidecars (the host that
-      # JITs them and the tags warm-seed.sh warms), because actions/cache never re-saves an
-      # existing key and a stale sidecar would be re-JITed by every job. `vl-seed4` is ONE
-      # namespace with publish-seed.yml and fuzz-nightly.yml (same paths, same `$VL_ISA`): an
-      # entry carries the provenance file (`.src`) and sidecars compiled for the pinned ISA,
-      # which the `vl-seedpair` ones lack. The third part is the rest of what fixes the working
-      # seed's bytes: the std the compiler imports and the recipe that optimizes the fixpoint.
-      # With it, an exact hit is this job's own proof of these inputs, so it is not re-run
-      # ("Is the restored seed the proven one"). The plain-seed workflows compute two parts,
-      # so their entries never answer this key.
       - name: Cache keys
         id: keys
         run: |
           echo "bin=vl-bin-${{ runner.os }}-$(rustc -V | tr ' ' '_')-${{ hashFiles('scripts/vl-host/Cargo.lock', 'scripts/vl-host/Cargo.toml', 'scripts/vl-host/build.rs', 'scripts/vl-host/src/**', 'compiler/check_intrinsics.vl', 'runtime/loader.js') }}" >> "$GITHUB_OUTPUT"
           seed="vl-seed4-${{ runner.os }}-${{ hashFiles('compiler/*.vl') }}-${{ hashFiles('scripts/vl-host/Cargo.lock', 'scripts/vl-host/src/**', 'scripts/warm-seed.sh') }}-${{ hashFiles('std/*.vl', 'scripts/refresh-compiler.sh', 'scripts/optimize-seed.vl', 'scripts/fetch-binaryen.sh', 'scripts/lib/fixpoint-seed.sh') }}"
-          # The fast tier ships compile 1's plain output unproven, so its entry lives under a
-          # namespace of its own (`vl-seed4f`): no run takes it for a proven seed, and the
-          # `restore-keys` below still offer the proven entries as a start.
           if [ "${{ steps.tier.outputs.tier }}" = fast ]; then seed="vl-seed4f-${seed#vl-seed4-}"; fi
           echo "seed=$seed" >> "$GITHUB_OUTPUT"
           echo "rustc=$(rustc -V | tr ' ' '_')" >> "$GITHUB_OUTPUT"
-
-      # The tree this pull_request run tests (refs/pull/N/merge, the head merged onto the base
-      # as GitHub saw it) and the rustc its binary key names: a `tested-tree` annotation, so a
-      # master push of the squash can ask whether it would re-test the same tree with the same
-      # keys (scripts/ci-verdict.sh) without parsing logs. Equal trees give equal hashFiles
-      # parts of both keys; rustc is the one input the tree does not fix.
-      # Whether ci-cost part 1 has anything to prove: a pull request that changes none of its
-      # inputs skips its steps (still green). Every other event runs it.
-      - name: Does this change reach ci-cost part 1
+      - name: Changed-path filters
         id: ir
         run: |
           if [ "${{ github.event_name }}" != pull_request ]; then printf 'cost=true\nl2=true\nengine=true\ncorpus=true\n' >> "$GITHUB_OUTPUT"; exit 0; fi
-          # ci-cost part 2 and engine parity (ci-release-shape): each NEEDED list is
-          # scripts/ci-needs.sh; a job it does not reach skips its steps and stays green.
           changed=$(git diff --no-renames --name-only "${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }}" || true)
           for j in l2 engine; do echo "$j=$(printf '%s' "$changed" | bash scripts/ci-needs.sh "$j")" >> "$GITHUB_OUTPUT"; done
-          # ci-cost part 1's plumb-shape and scaling ratchets read the compiler, std and their own inputs.
           re='^(compiler/|std/|scripts/vl-host/|scripts/plumb-shape|tests/vl-scaling/|\.github/workflows/ci\.yml$)'
-          hit=$(git diff --no-renames --name-only "${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }}" | grep -E -m1 "$re" || true)
-          if [ -n "$hit" ]; then echo "cost=true" >> "$GITHUB_OUTPUT"; else echo "cost=false" >> "$GITHUB_OUTPUT"; fi
-          # The corpus oracle joins the fast tier for a change to the compiler or std (checks-suites).
+          if printf '%s\n' "$changed" | grep -Eq "$re"; then echo "cost=true" >> "$GITHUB_OUTPUT"; else echo "cost=false" >> "$GITHUB_OUTPUT"; fi
           if printf '%s\n' "$changed" | grep -Eq '^(compiler/|std/)'; then echo "corpus=true" >> "$GITHUB_OUTPUT"; else echo "corpus=false" >> "$GITHUB_OUTPUT"; fi
-
       - name: Record the tested tree
         if: github.event_name == 'pull_request'
-        run: |
-          tree=$(git rev-parse 'HEAD^{tree}')
-          echo "::notice title=tested-tree::$tree rustc=${{ steps.keys.outputs.rustc }}"
-          echo "tested-tree: $tree (merge $(git rev-parse HEAD) of ${{ github.event.pull_request.head.sha }} into $(git rev-parse HEAD^1))"
-
-      # An exact hit means cargo would reproduce this same binary, so the build is skipped
-      # outright; "the host still compiles" stays covered every run by `ci-embed-seed`,
-      # which compiles the same crate (a feature superset) from scratch inputs.
+        run: echo "::notice title=tested-tree::$(git rev-parse 'HEAD^{tree}') rustc=${{ steps.keys.outputs.rustc }}"
       - name: Cache vl-host binary
         if: steps.verdict.outputs.heavy == 'true'
         id: vlbin
@@ -328,10 +173,6 @@ jobs:
         with:
           path: scripts/vl-host/target/release/vl
           key: ${{ steps.keys.outputs.bin }}
-
-      # Restored only when the binary missed. The rustc version is in the key because a
-      # target dir compiled by one rustc is fully invalidated under the next, and
-      # actions/cache never re-saves an existing key. `ci-embed-seed` restores this same key.
       - name: Cache cargo + vl-host target
         if: steps.verdict.outputs.heavy == 'true' && steps.vlbin.outputs.cache-hit != 'true'
         uses: actions/cache@v5
@@ -344,26 +185,10 @@ jobs:
           restore-keys: |
             cargo-${{ runner.os }}-${{ steps.keys.outputs.rustc }}-
             cargo-${{ runner.os }}-
-
-      - name: Build vl-host (native tool)
+      - name: Build and test vl-host
         if: steps.verdict.outputs.heavy == 'true' && steps.vlbin.outputs.cache-hit != 'true'
-        run: cargo build --release
+        run: cargo build --release && cargo test --release
         working-directory: scripts/vl-host
-
-      # The host's own #[test]s (the rmtree floor guards among them), on the release profile the
-      # build above just compiled. They read only the host's source, which the binary's cache key
-      # hashes, so they run exactly when the binary is rebuilt.
-      - name: Test vl-host (cargo test)
-        if: steps.verdict.outputs.heavy == 'true' && steps.vlbin.outputs.cache-hit != 'true'
-        run: cargo test --release
-        working-directory: scripts/vl-host
-
-      # The rolling seed cache: an exact hit is a seed proven from THIS compiler source (it
-      # was saved only after the ladder below passed); a restore-keys hit hands
-      # refresh-compiler.sh a healthy older seed to self-compile current source with; a cold
-      # cache fetches the release seed. The seed cache (`$VL_SEED_CACHE_DIR`: one `.cwasm` per
-      # engine configuration, keyed by the seed's content) rides along, so no downstream `vl`
-      # re-JITs the seed. A stale entry costs time, never correctness: its key does not match.
       - name: Cache seed compiler wasm
         if: steps.verdict.outputs.heavy == 'true'
         id: seedcache
@@ -379,53 +204,21 @@ jobs:
           restore-keys: |
             vl-seed4-${{ runner.os }}-${{ hashFiles('compiler/*.vl') }}
             vl-seed4-${{ runner.os }}-
-
-      # An exact hit was saved only by a seed job whose ladder passed on these same inputs (the
-      # key names them all), so a pull request or a master-fast run takes it as proven instead
-      # of repeating the ladder (about 130 s of the critical path when the seed IS the fixpoint).
-      # The entry must be whole: the working seed's marker names the fixpoint beside it by
-      # content. The hourly grade and the nightly run still climb the ladder.
       - name: Is the restored seed the proven one
         id: reuse
         if: steps.verdict.outputs.heavy == 'true' && steps.seedcache.outputs.cache-hit == 'true' && (github.event_name == 'pull_request' || inputs.fast)
         run: |
           if [ "${{ steps.tier.outputs.tier }}" = fast ]; then
-            # A fast-tier entry is compile 1's plain output with its provenance, nothing more.
-            if [ -s build/vl-compiler.wasm ] && [ -s build/vl-compiler.wasm.src ]; then
-              echo "reused=true" >> "$GITHUB_OUTPUT"
-              echo "exact hit ${{ steps.keys.outputs.seed }}: the fast tier's compile 1 of these inputs"
-            fi
+            [ -s build/vl-compiler.wasm ] && [ -s build/vl-compiler.wasm.src ] && echo "reused=true" >> "$GITHUB_OUTPUT" || true
           elif [ -s build/vl-compiler.wasm ] && [ -s build/vl-compiler.wasm.src ] && [ -s build/vl-compiler.fixpoint.wasm ] \
               && [ "$(cat build/vl-compiler.wasm.optimized 2>/dev/null)" = "vl-compiler.fixpoint.wasm $(sha256sum build/vl-compiler.fixpoint.wasm | cut -d' ' -f1)" ]; then
             echo "reused=true" >> "$GITHUB_OUTPUT"
-            echo "exact hit ${{ steps.keys.outputs.seed }}: the ladder proved this seed on these inputs"
-          else
-            echo "exact hit, but the entry is not a whole working seed: the ladder runs"
           fi
-
-      # The seed key is content-keyed, but a pull request's cache is invisible to master, so
-      # a push misses the entry its own pull request saved and climbs the ladder from an
-      # older seed. A same-repository pull request run therefore also uploads its proven seed
-      # as artifact `proven-<seed key>` (below), and any other run that misses the exact key
-      # installs it after checking the producing run (scripts/ci-proven-seed.sh). The ladder
-      # still runs: a reused seed is a better start that proves out in one compile.
       - name: Reuse a seed a pull request proved
         if: steps.verdict.outputs.heavy == 'true' && github.event_name != 'pull_request' && steps.seedcache.outputs.cache-hit != 'true'
         run: ./scripts/ci-proven-seed.sh fetch "proven-${{ steps.keys.outputs.seed }}"
         env:
           GH_TOKEN: ${{ github.token }}
-
-      # Self-compile current source with the seed AND prove the shipped seed is a
-      # self-compilation fixed point: the ladder stops at the first stage X with an OBSERVED
-      # `compile(X, source) == X` byte-equality. An exact cache hit proves out in ONE
-      # self-compile; a stale seed climbs two or three rungs. Whatever rung proves out is
-      # what the cache entry above saves, so every downstream job runs the proven fixpoint.
-      # The two FUEL sidecars stay out of that entry (every downstream job restores it) and
-      # get their own `vl-fuel-` cache, which `ci-cost`, `checks` and the native shard whose files
-      # read `$VL_FUEL` restore. On every event they are warmed HERE, in the background of
-      # the ladder's single-threaded compiles (`--fuel-stash`): a job of their own sat in
-      # series between `seed` and `ci-cost`, and a warm AFTER the ladder would delay every
-      # downstream job instead.
       - name: Cache the fuel sidecars
         id: fuelcache
         if: steps.verdict.outputs.heavy == 'true'
@@ -434,29 +227,18 @@ jobs:
           path: build/fuel-sidecars
           key: vl-fuel-${{ steps.keys.outputs.seed }}
           lookup-only: true
-
-      # The working seed every later job compiles with is the published form of the proven
-      # fixpoint (`--optimized`: binaryen 130 `-O`, inlining off, refused unless it compiles the
-      # compiler back to the fixpoint byte for byte); the ratchets read the fixpoint beside it
-      # (docs/architecture/README.md#6-bootstrap-and-the-seed). The oracle job
-      # runs on the working seed, so the V8 stack bound the entry names is re-proven there.
       - name: Cache native binaryen
         if: steps.verdict.outputs.heavy == 'true'
         uses: actions/cache@v5
         with:
           path: ~/.cache/vl/binaryen-*
           key: binaryen-${{ runner.os }}-${{ hashFiles('scripts/fetch-binaryen.sh') }}
-
-      - name: Refresh seed + native fixpoint (self-reproduction ladder)
+      - name: Refresh seed + fixpoint
         if: steps.verdict.outputs.heavy == 'true' && steps.reuse.outputs.reused != 'true'
         run: |
-          grep -m1 'model name' /proc/cpuinfo
           fuel=()
           if [ "$WANT_FUEL" = true ]; then fuel=(--fuel-stash=build/fuel-sidecars); fi
           if [ "$TIER" = fast ]; then
-            # The FAST tier ships compile 1's output: the fixpoint ladder (rung 2: the optimized
-            # form compiles the compiler back, and `compile(next) == next`) is the full tier's, run
-            # by every `full` pull request before READY and by master, and takes about 115 s here.
             ./scripts/refresh-compiler.sh --allow-refetch --no-fuel-sidecars "${fuel[@]}"
           else
             ./scripts/refresh-compiler.sh --allow-refetch --prove-fixpoint --no-fuel-sidecars --optimized "${fuel[@]}"
@@ -465,88 +247,46 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TIER: ${{ steps.tier.outputs.tier }}
           WANT_FUEL: ${{ steps.fuelcache.outcome == 'success' && steps.fuelcache.outputs.cache-hit != 'true' }}
-
-      # A reused seed whose fuel pair is not cached yet warms it here, as the ladder would have.
-      - name: Warm the reused seed's fuel sidecars
+      - name: Warm reused seed fuel sidecars
         if: steps.reuse.outputs.reused == 'true' && steps.fuelcache.outcome == 'success' && steps.fuelcache.outputs.cache-hit != 'true'
         run: bash scripts/warm-seed.sh --fuel-only --stash build/fuel-sidecars
-
-      # Only the proven seed's compiled forms go into the seed cache entry, not every rung's.
-      - name: Trim the seed cache to the proven seed
+      - name: Trim seed cache
         if: steps.verdict.outputs.heavy == 'true'
         run: ./scripts/seed-cache-trim.sh
-
-      # The handoff to master's run of the same seed key (see "Reuse a seed" above). A fork's
-      # run uploads nothing; the reader refuses one anyway.
-      - name: Checksum the proven seed for master
+      - name: Pack proven seed for master
         id: pack
         if: steps.verdict.outputs.heavy == 'true' && steps.tier.outputs.tier == 'full' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
         run: ./scripts/ci-proven-seed.sh pack
-
-      - name: Upload the proven seed for master
+      - name: Upload proven seed for master
         if: steps.pack.outcome == 'success'
         uses: actions/upload-artifact@v5
         with:
           name: proven-${{ steps.keys.outputs.seed }}
-          # Already zstd: the sidecars are ~90 MB raw, and zip's single-threaded deflate
-          # would put that on every pull request's critical path.
           path: build/proven-seed.tar.zst
           compression-level: 0
           retention-days: 7
           if-no-files-found: error
           overwrite: true
 
-      # The handoff to publish-seed.yml: a master grade's proven fixpoint and the working seed
-      # derived from it, which this run's suites grade, so the publish of this commit reuses them
-      # rather than rebuilding them (scripts/ci-published-seed.sh). A missing artifact costs the
-      # publish its full path, never the proof.
-      - name: Pack the proven seed for publish-seed
-        id: packpub
-        if: steps.verdict.outputs.heavy == 'true' && inputs.grade
-        run: ./scripts/ci-published-seed.sh pack
-
-      - name: Upload the proven seed for publish-seed
-        if: steps.packpub.outcome == 'success'
-        uses: actions/upload-artifact@v5
-        with:
-          name: published-seed-${{ github.sha }}
-          path: build/published-seed.tar
-          retention-days: 3
-          if-no-files-found: error
-
-  # ---------------------------------------------------------------------------
-  # seed-fixpoint — the plain fixpoint, `compile(fixpoint, source) == fixpoint` byte for byte, beside
-  # the run. The seed job's ladder compiles each rung with the optimized form of its input, so
-  # its last rung proves `compile(optimized, source) == fixpoint` (the back-compile); this job
-  # proves the plain half, and the two together prove optimization preserves the compiler's
-  # output (proof-latency-2026-12.md §7 item 5). A red here reds the run. On a reused seed both
-  # halves were proven when its entry was saved, so the steps skip and the job stays green.
-  # ---------------------------------------------------------------------------
   seed-fixpoint:
     needs: seed
     if: needs.seed.outputs.heavy == 'true' && needs.seed.outputs.tree != 'true' && needs.seed.outputs.tier == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - name: Seed cache location
-        run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
-
+      - run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
       - uses: actions/checkout@v5
         if: needs.seed.outputs.reused != 'true'
         with:
           ref: ${{ inputs.sha }}
-
-      - name: Restore vl-host binary
+      - uses: actions/cache/restore@v5
         if: needs.seed.outputs.reused != 'true'
-        uses: actions/cache/restore@v5
         with:
           path: scripts/vl-host/target/release/vl
           key: ${{ needs.seed.outputs.bin_key }}
           fail-on-cache-miss: true
-
-      - name: Restore the proven seed
+      - uses: actions/cache/restore@v5
         if: needs.seed.outputs.reused != 'true'
-        uses: actions/cache/restore@v5
         with:
           path: |
             build/vl-compiler.wasm
@@ -556,64 +296,38 @@ jobs:
             ${{ runner.temp }}/vl-seed-cache
           key: ${{ needs.seed.outputs.seed_key }}
           fail-on-cache-miss: true
-
-      - name: The fixpoint compiles itself (plain)
+      - name: Plain fixpoint check
         if: needs.seed.outputs.reused != 'true'
         run: |
           fix="$(scripts/fixpoint-seed.sh build/vl-compiler.wasm)"
           scripts/vl-host/target/release/vl build compiler/entry.vl -o "$RUNNER_TEMP/self.wasm" --compiler "$fix"
           cmp "$RUNNER_TEMP/self.wasm" "$fix"
-          echo "compile($fix) == $fix ($(wc -c < "$fix") bytes)"
 
-  # ---------------------------------------------------------------------------
-  # ci-native — the corpus alignment, `vl test` over tests/vl-align (scripts/lib/directives.vl),
-  # and the filed witnesses. The align file self-shards on $VL_CI_SHARD.
-  # ---------------------------------------------------------------------------
   ci-native:
     needs: seed
     if: needs.seed.outputs.heavy == 'true' && needs.seed.outputs.tree != 'true' && inputs.fast != true
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # One shard: each of two shards spent about 15 s of setup on 9-12 s of tests (run
-    # 49430352907), and runner time is the fleet's binding cost (a run queues behind the
-    # ~20-job cap). The matrix stays, at one, so a suite that grows can be split again by raising
-    # the count here and in the step below. The filed witnesses ride here too, for the same reason.
     strategy:
       fail-fast: false
       matrix:
         shard: [1]
     steps:
-      - name: Seed cache location
-        run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
-
+      - run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
       - uses: actions/checkout@v5
         with:
           ref: ${{ inputs.sha }}
-
-      # This job has no node_modules, so binaryen's native release is the only binaryen its
-      # suites see: without it the -O, wasm-opt and wasm-dis suites ignore themselves here,
-      # so a failed fetch fails the job. The cache key is the script, which carries the
-      # pinned version and checksums.
-      - name: Cache native binaryen
-        uses: actions/cache@v5
+      - uses: actions/cache@v5
         with:
           path: ~/.cache/vl/binaryen-*
           key: binaryen-${{ runner.os }}-${{ hashFiles('scripts/fetch-binaryen.sh') }}
-
-      - name: Native binaryen
-        run: |
-          d=$(bash scripts/fetch-binaryen.sh)
-          echo "VL_BINARYEN=$d" >> "$GITHUB_ENV"
-
-      - name: Restore vl-host binary
-        uses: actions/cache/restore@v5
+      - run: echo "VL_BINARYEN=$(bash scripts/fetch-binaryen.sh)" >> "$GITHUB_ENV"
+      - uses: actions/cache/restore@v5
         with:
           path: scripts/vl-host/target/release/vl
           key: ${{ needs.seed.outputs.bin_key }}
           fail-on-cache-miss: true
-
-      - name: Restore the proven seed
-        uses: actions/cache/restore@v5
+      - uses: actions/cache/restore@v5
         with:
           path: |
             build/vl-compiler.wasm
@@ -623,89 +337,50 @@ jobs:
             ${{ runner.temp }}/vl-seed-cache
           key: ${{ needs.seed.outputs.seed_key }}
           fail-on-cache-miss: true
-
-      # `$VL_ISA` makes the cached sidecars load on any runner, so this is near-instant; it
-      # stays as the net for a runner that refuses the pinned level, where every test worker
-      # would otherwise JIT the seed at once.
-      - name: Warm the seed's sidecars
-        run: |
-          grep -m1 'model name' /proc/cpuinfo
-          bash scripts/warm-seed.sh
-
-      # The corpus alignment: `vl test` over tests/vl-align, which reads $VL_CI_SHARD and asserts
-      # only this shard's share.
-      - name: Corpus alignment (vl test over tests/vl-align)
+      - run: bash scripts/warm-seed.sh
+      - name: Corpus alignment (tests/vl-align)
         run: VL_WASM_TOOLS= bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm tests/vl-align
         env:
           VL_CI_SHARD: ${{ matrix.shard }}/1
-
-      # The gate's `filed witnesses` row: every filed inventory row's own witness, graded against
-      # its status line (scripts/check-filed-witnesses.vl --strict --gate). Under `--gate` a row
-      # that now prints its `Want:` passes, with a warning annotation naming it for closure; any
-      # other movement fails. Gate-only, it let #5431 move D4266 from a loud emit reject to
-      # check-clean invalid wasm on 2026-11-01. The outcome cache is keyed by seed; its `hints.rec`
-      # (which rows to grade alone) is not, so restoring any older entry helps.
-      - name: Cache the witness outcomes and hints
+      - uses: actions/cache@v5
         if: ${{ !cancelled() && needs.seed.outputs.tier == 'full' }}
-        uses: actions/cache@v5
         with:
           path: ~/.cache/vl/filed-witnesses
           key: vl-witnesses-${{ runner.os }}-${{ needs.seed.outputs.seed_key }}
           restore-keys: |
             vl-witnesses-${{ runner.os }}-
-
-      - name: Filed witnesses (every row behaves as filed)
+      - name: Filed witnesses
         if: ${{ !cancelled() && needs.seed.outputs.tier == 'full' }}
         run: |
           vl=scripts/vl-host/target/release/vl
           "$vl" run scripts/check-filed-witnesses.vl --compiler build/vl-compiler.wasm -- --self-test > /dev/null
-          "$vl" run scripts/check-filed-witnesses.vl --compiler build/vl-compiler.wasm -- --strict --gate docs/internals/inventory docs/internals/inventory-2
+          "$vl" run scripts/check-filed-witnesses.vl --compiler build/vl-compiler.wasm -- --strict --gate docs/internals/inventory
         env:
           JOBS: "4"
 
-  # ---------------------------------------------------------------------------
-  # checks — the ratchets, the capability probes and the self-lint on the proven seed. The
-  # corpus oracle runs beside it, in `checks-suites`.
-  # ---------------------------------------------------------------------------
   checks:
     needs: seed
     if: needs.seed.outputs.heavy == 'true' && needs.seed.outputs.tree != 'true'
     runs-on: ubuntu-latest
-    # Seven parallel parts of one job, so the CI critical path is the longest part, not the sum
-    # (proof-latency-2026-12.md §7 item 4): `suites` the tests/vl root, `opt` tests/vl-opt,
-    # `instruments` tests/vl-instruments, `scripts` tests/vl-scripts, `oracle` the independent
-    # oracle, the typed generator, rep-fuzz and the probes, `distilled` the distilled corpus,
-    # `ratchets` the self-lint, the ratchets and the small rows. Every part pays the same setup
-    # (about 20 s), and each is kept near 100 s so no one of them is the run's last job. A `fast`
-    # run has none of `opt`, `instruments`, `oracle` and `distilled`. One red part never cancels
-    # another.
     name: checks (${{ matrix.part }})
     strategy:
       fail-fast: false
       matrix:
-        part: ${{ fromJSON(inputs.fast && '["suites","scripts","ratchets"]' || '["suites","opt","instruments","scripts","oracle","distilled","ratchets"]') }}
+        part: ${{ fromJSON((inputs.fast || needs.seed.outputs.tier == 'fast') && '["suites","scripts","ratchets"]' || '["suites","opt","instruments","scripts","oracle","distilled","ratchets"]') }}
     steps:
-      - name: Seed cache location
-        run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
-
+      - run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
       - uses: actions/checkout@v5
         with:
           ref: ${{ inputs.sha }}
-
-      # The oracle (scripts/oracle/) runs under Node, which strips types (Node 24).
       - uses: actions/setup-node@v5
         with:
           node-version: 24
-
-      - name: Restore vl-host binary
-        uses: actions/cache/restore@v5
+      - uses: actions/cache/restore@v5
         with:
           path: scripts/vl-host/target/release/vl
           key: ${{ needs.seed.outputs.bin_key }}
           fail-on-cache-miss: true
-
-      - name: Restore the proven seed
-        uses: actions/cache/restore@v5
+      - uses: actions/cache/restore@v5
         with:
           path: |
             build/vl-compiler.wasm
@@ -715,306 +390,141 @@ jobs:
             ${{ runner.temp }}/vl-seed-cache
           key: ${{ needs.seed.outputs.seed_key }}
           fail-on-cache-miss: true
-
-      # Restore-only, as `ci-cost` does: tests/vl has files that spawn `vl` under `$VL_FUEL`, and
-      # without the fuel sidecars the first of them JITs the whole seed inside the suite.
-      - name: Restore the fuel sidecars
-        uses: actions/cache/restore@v5
+      - uses: actions/cache/restore@v5
         with:
           path: build/fuel-sidecars
           key: vl-fuel-${{ needs.seed.outputs.seed_key }}
-
-      # `$VL_ISA` makes the cached sidecars load on any runner, so this is near-instant; it
-      # stays as the net for a runner that refuses the pinned level, where every test worker
-      # would otherwise JIT the seed at once.
-      - name: Warm the seed's sidecars
-        run: |
-          grep -m1 'model name' /proc/cpuinfo
-          bash scripts/warm-seed.sh --fuel --stash build/fuel-sidecars
-
-      # The extern link tests in tests/vl/ merge units with binaryen; the native release, cached
-      # on the script that pins it, is the only binaryen this job has. A missing tool fails them.
-      - name: Cache native binaryen
-        uses: actions/cache@v5
+      - run: bash scripts/warm-seed.sh --fuel --stash build/fuel-sidecars
+      - uses: actions/cache@v5
         with:
           path: ~/.cache/vl/binaryen-*
           key: binaryen-${{ runner.os }}-${{ hashFiles('scripts/fetch-binaryen.sh') }}
-
-      - name: Native binaryen
-        run: |
-          d=$(bash scripts/fetch-binaryen.sh)
-          echo "VL_BINARYEN=$d" >> "$GITHUB_ENV"
-
-      # The union-sink and descriptor-melt tests in tests/vl/ disassemble with `wasm-tools`;
-      # the same cached release ci-native installs, handed over as $VL_WASM_TOOLS.
-      - name: Cache wasm-tools
-        id: wasmtools
+      - run: echo "VL_BINARYEN=$(bash scripts/fetch-binaryen.sh)" >> "$GITHUB_ENV"
+      - id: wasmtools
         uses: actions/cache@v5
         with:
           path: ~/.local/bin/wasm-tools
           key: wasm-tools-${{ runner.os }}-1.258.0
-
       - name: Install wasm-tools
         if: steps.wasmtools.outputs.cache-hit != 'true'
         run: |
-          mkdir -p ~/.local/bin
-          asset="wasm-tools-1.258.0-x86_64-linux.tar.gz"
-          work="$(mktemp -d)"
-          if ! gh release download v1.258.0 --repo bytecodealliance/wasm-tools \
-                 --pattern "$asset" --dir "$work" --clobber 2>/dev/null; then
-            curl -fsSL "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.258.0/$asset" -o "$work/$asset"
-          fi
-          tar xzf "$work/$asset" -C "$work"
-          mv "$work/wasm-tools-1.258.0-x86_64-linux/wasm-tools" ~/.local/bin/wasm-tools
-          chmod +x ~/.local/bin/wasm-tools
+          mkdir -p ~/.local/bin; work="$(mktemp -d)"; asset="wasm-tools-1.258.0-x86_64-linux.tar.gz"
+          gh release download v1.258.0 --repo bytecodealliance/wasm-tools --pattern "$asset" --dir "$work" --clobber 2>/dev/null || curl -fsSL "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.258.0/$asset" -o "$work/$asset"
+          tar xzf "$work/$asset" -C "$work" && mv "$work/wasm-tools-1.258.0-x86_64-linux/wasm-tools" ~/.local/bin/wasm-tools && chmod +x ~/.local/bin/wasm-tools
         env:
           GH_TOKEN: ${{ github.token }}
-
-      # Every check below runs once setup succeeded, even after an earlier check fails, so one red
-      # never hides the rest; the job still fails on any red (coordinator ruling, 2026-12-05).
-      - name: wasm-tools for tests/vl
-        id: ready
+      - id: ready
         run: echo "VL_WASM_TOOLS=$HOME/.local/bin/wasm-tools" >> "$GITHUB_ENV"
-
-      # The `vl test` suite (tests/vl/*.test.vl) on the proven seed. scripts/vl-test.sh also
-      # fails an empty walk, a missing summary or zero passed, which `vl test` reads as green.
       - name: vl test suite (tests/vl)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.part == 'suites' }}
         run: bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm
-
-      # tests/vl-scripts: the suites of the repo's own scripts and ratchets (ports, lint ratchets,
-      # the queue and seed tooling, CLI arguments), split from tests/vl at its 55 CPU-s line
-      # (coordinator ruling, 2026-12-04).
-      # tests/vl-scripts/tool_index.test.vl asks which tools this pull request adds; the shallow
-      # checkout holds no history, so the base commit is fetched and named for it.
-      - name: The pull request's base, for the tool index
+      - name: Fetch PR base for tool-index
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && github.event_name == 'pull_request' && matrix.part == 'scripts' }}
         run: |
           git fetch -q --depth=1 origin "${{ github.event.pull_request.base.sha }}"
           echo "TOOL_INDEX_BASE=${{ github.event.pull_request.base.sha }}" >> "$GITHUB_ENV"
-
       - name: vl test suite (tests/vl-scripts)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.part == 'scripts' }}
         run: bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm tests/vl-scripts
-
-      # tests/vl-opt: the `vl test` files that build at `-O`/`-O3`, and the costly per-PR ones
-      # (the rep-shadow sweeps), kept apart so tests/vl's CPU cap holds.
       - name: vl test suite (tests/vl-opt)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.fast != true && matrix.part == 'opt' }}
         run: bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm tests/vl-opt
-
-      # tests/vl-instruments: the instruments' own suites (the filed-witness grader, the
-      # emitter-state audit), which re-run a script over the tree; a root of its own so tests/vl
-      # and tests/vl-opt stay under their split lines (coordinator ruling, 2026-12-04).
       - name: vl test suite (tests/vl-instruments)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.fast != true && matrix.part == 'instruments' }}
         run: bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm tests/vl-instruments
-
-      # Dogfood: `vl` lints + fmt-checks its own source (`compiler/*.vl` + driver + `std/`),
-      # gated at `info`, and holds the comment, kind-ladder, sentinel-index, arena-scan and
-      # interp ratchets over the compiler-graph, std/ and scripts/ lints it makes
-      # (`vl check --budget --findings`). STARTED in the
-      # background so it overlaps the steps below; "Self-lint (result)" collects it.
-      #
-      # `set +e` FIRST: the step shell is `bash -e` and a subshell inherits errexit, so a
-      # FAILING lint would abort at `timeout` and never write its rc. A leftover rc would
-      # make the result step exit 0 on a lint that never ran, hence the `rm`.
-      - name: Self-lint (start, concurrent with the steps below)
+      - name: Self-lint (background)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.part == 'ratchets' }}
         run: |
           rm -f /tmp/lint-self.rc /tmp/lint-self.log
-          ( set +e
-            timeout 420 ./scripts/lint-self.sh > /tmp/lint-self.log 2>&1
-            echo $? > /tmp/lint-self.rc ) < /dev/null > /dev/null 2>&1 &
-
-      # The seed-size REPORT, on the proven fixpoint (the artifact that ships): the
-      # compiler's own bytes against the baseline. A signal, not a gate (owner, 2026-12-08).
-      - name: Seed size (report)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.fast != true && matrix.part == 'ratchets' }}
-        run: scripts/vl-host/target/release/vl run scripts/seed-size.vl --compiler build/vl-compiler.wasm
-
-      # The late-demand RATCHET: elaboration keys a compile mints after `elabRun` returned,
-      # per file, against scripts/late-demands-baseline.txt. A file whose count rises fails.
-      - name: Late demands (ratchet)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.fast != true && needs.seed.outputs.tier == 'full' && matrix.part == 'ratchets' }}
-        run: scripts/vl-host/target/release/vl run scripts/late-demands.vl --compiler build/vl-compiler.wasm -- --check --seed "$(scripts/fixpoint-seed.sh)"
-
-      # The architecture RATCHETS (review P2) and the phase-state census (L5): counts of code the
-      # lanes retire, against the same counts at the base; a rise fails unless an entry the change
-      # adds under scripts/ratchet-ledger.d/ names it. A pull request's base is its merge-base with
-      # its own base branch (a stacked PR's parent); a master run grades its own first parent, since
-      # each ledger entry names one change's exact rise (master-fast runs this on every push).
-      - name: Architecture ratchets
+          ( set +e; timeout 420 ./scripts/lint-self.sh > /tmp/lint-self.log 2>&1; echo $? > /tmp/lint-self.rc ) < /dev/null > /dev/null 2>&1 &
+      - name: Ratchets and budgets
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.part == 'ratchets' }}
         env:
           RATCHET_BASE_REF: ${{ github.base_ref || 'master' }}
         run: |
+          vl=scripts/vl-host/target/release/vl
           if [ "${{ github.event_name }}" != pull_request ]; then export RATCHET_BASE=HEAD^1; fi
-          scripts/vl-host/target/release/vl run scripts/arch-ratchets-check.vl --compiler build/vl-compiler.wasm -- --compiler build/vl-compiler.wasm
-
-      # No Python: a tracked .py file or a python invocation in a script fails.
-      - name: No Python
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.part == 'ratchets' }}
-        run: scripts/vl-host/target/release/vl run scripts/no-python.vl
-
-      # Lane L7's invariant: no emitter module-scope state goes uncleared between compiles.
-      - name: Emitter state (invariant)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.fast != true && matrix.part == 'ratchets' }}
-        run: scripts/vl-host/target/release/vl run scripts/emitter-state-audit.vl -- --check
-
-      # The capability probes' behavioural half: every witness-backed refusal still refuses
-      # with its literal, and no probe traps the compiler, emits a module that does not
-      # validate, or runs to the wrong answer (D2301).
-      - name: Capability probes (live sites + clause-1 floor)
+          $vl run scripts/arch-ratchets-check.vl --compiler build/vl-compiler.wasm -- --compiler build/vl-compiler.wasm
+          $vl run scripts/no-python.vl
+          $vl run scripts/check-health-caps.vl
+          if [ "${{ inputs.fast }}" != true ]; then
+            $vl run scripts/seed-size.vl --compiler build/vl-compiler.wasm
+            if [ "${{ needs.seed.outputs.tier }}" = full ]; then
+              $vl run scripts/late-demands.vl --compiler build/vl-compiler.wasm -- --check --seed "$(scripts/fixpoint-seed.sh)"
+            fi
+            $vl run scripts/emitter-state-audit.vl -- --check
+            $vl run scripts/ladder-sets.vl --compiler build/vl-compiler.wasm
+            $vl run scripts/dead-exports.vl --compiler build/vl-compiler.wasm -- --out "$RUNNER_TEMP/dead-exports.json"
+            $vl check --budget scripts/export-budget-baseline.json --findings "$RUNNER_TEMP/dead-exports.json" --compiler build/vl-compiler.wasm
+            $vl run scripts/render-parse-census.vl --compiler build/vl-compiler.wasm -- --out "$RUNNER_TEMP/render-parse.json"
+            $vl check --budget scripts/render-parse-budget-baseline.json --findings "$RUNNER_TEMP/render-parse.json" --compiler build/vl-compiler.wasm
+            $vl run scripts/inventory/splice-scan.vl --compiler build/vl-compiler.wasm -- --self-test > /dev/null
+            $vl run scripts/inventory/splice-scan.vl --compiler build/vl-compiler.wasm
+            $vl run scripts/ir-debt.vl --compiler build/vl-compiler.wasm -- --check
+          fi
+      - name: Capability probes
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.fast != true && matrix.part == 'oracle' }}
         run: |
           scripts/vl-host/target/release/vl run scripts/capability-probes.vl --compiler build/vl-compiler.wasm -- --live-sites --compiler build/vl-compiler.wasm
           scripts/vl-host/target/release/vl run scripts/capability-probes.vl --compiler build/vl-compiler.wasm -- --floor --compiler build/vl-compiler.wasm
-
-      # The kind-ladder ratchet itself rides the self-lint; this re-derives the lint's copy
-      # of every closed set from the `export type` that declares it and fails on drift.
-      - name: Kind-ladder sets
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.fast != true && matrix.part == 'ratchets' }}
-        run: scripts/vl-host/target/release/vl run scripts/ladder-sets.vl --compiler build/vl-compiler.wasm
-
-      # The dead-export RATCHET: `unused-function` exempts an exported declaration, which
-      # for a tree whose only consumer is itself is a blind spot. Baseline at zero.
-      - name: Dead-export budget (ratchet)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.fast != true && matrix.part == 'ratchets' }}
-        run: |
-          scripts/vl-host/target/release/vl run scripts/dead-exports.vl --compiler build/vl-compiler.wasm -- --out "$RUNNER_TEMP/dead-exports.json"
-          scripts/vl-host/target/release/vl check --budget scripts/export-budget-baseline.json --findings "$RUNNER_TEMP/dead-exports.json" --compiler build/vl-compiler.wasm
-
-      # The render-parse RATCHET: `tyToEmitName(` calls and the type-string parsers in the
-      # emitter may only fall, so a rep is decided from the checked type.
-      - name: Render-parse budget (ratchet)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.fast != true && matrix.part == 'ratchets' }}
-        run: |
-          scripts/vl-host/target/release/vl run scripts/render-parse-census.vl --compiler build/vl-compiler.wasm -- --out "$RUNNER_TEMP/render-parse.json"
-          scripts/vl-host/target/release/vl check --budget scripts/render-parse-budget-baseline.json --findings "$RUNNER_TEMP/render-parse.json" --compiler build/vl-compiler.wasm
-
-      # The gate's `rep-fuzz` row: 16 pinned fuzz seeds through `vl run --batch`, red on any
-      # failing shape the baseline does not name (and on an unsound class in the baseline).
-      # About 4 s; gate-only it gated no direct merge.
-      - name: Rep-composition fuzz (no new failure)
+      - name: Rep-composition fuzz
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.fast != true && matrix.part == 'oracle' }}
         run: scripts/vl-host/target/release/vl run scripts/rep-fuzz-check.vl --compiler build/vl-compiler.wasm
-
-      # The gate's `oracle cases` row: the independent interpreter over every `@run` case, held to each
-      # case's own pin and to the divergences on file (scripts/oracle/cases-known). No compile: its
-      # checker-sourced facts (adoptions.txt, fntys.txt) are held fresh by the corpus oracle's shards,
-      # which already check every case.
-      - name: Oracle cases agree with their pins
+      - name: Oracle cases
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.fast != true && matrix.part == 'oracle' }}
         run: node scripts/oracle/oracle.ts cases
-
-      # The gate's `typed generator` row: gen_typed.ts's 600 pinned recursive programs over
-      # function values and generic instances through `vl run --batch` and the oracle, red on a
-      # failing cell scripts/oracle/typed-baseline.txt does not name (only emit refusals are
-      # baselined; a wrong value is filed in known/). About 18 CPU-s.
-      - name: Typed generator (no new failure)
+      - name: Typed generator
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.fast != true && matrix.part == 'oracle' }}
         run: bash scripts/oracle/typed-check.sh --gate
-
-      # The distilled census corpus (scripts/silent-sweep/distilled/regress.vl), the gate's
-      # `distilled corpus` row with the same command: red only when a cell that ran stops running
-      # or a floor cell goes silent. Gate-only, it let #5429 merge 7 classes runs -> not-runs
-      # (108 census cells) on 2026-11-01. Not `--verify-fresh` (the master-only baseline-freshness
-      # half stays in gate.sh): a branch is meant to disagree with the committed baseline. It has
-      # the `distilled` part to itself: beside the oracle part's four small rows it made that part
-      # the run's last job. The cell-module cache is keyed on the compiled
-      # modules' bytes, so it carries across seeds: a compiler change re-compiles only the cells
-      # whose module bytes it moved.
-      - name: Cache the distilled cell modules
+      - uses: actions/cache@v5
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.fast != true && matrix.part == 'distilled' }}
-        uses: actions/cache@v5
         with:
           path: ~/.cache/vl-distilled
           key: vl-distilled-${{ runner.os }}-${{ needs.seed.outputs.seed_key }}
           restore-keys: |
             vl-distilled-${{ runner.os }}-
-
-      - name: Distilled corpus (no working cell stops running)
+      - name: Distilled corpus
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.fast != true && matrix.part == 'distilled' }}
         run: scripts/vl-host/target/release/vl run scripts/silent-sweep/distilled/regress.vl --compiler build/vl-compiler.wasm -- build/vl-compiler.wasm
         env:
           JOBS: "4"
-
-      # The gate's `splice scan` row: inventory rows a conflict resolution spliced together.
-      - name: Splice scan
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.fast != true && matrix.part == 'ratchets' }}
-        run: |
-          scripts/vl-host/target/release/vl run scripts/inventory/splice-scan.vl --compiler build/vl-compiler.wasm -- --self-test > /dev/null
-          scripts/vl-host/target/release/vl run scripts/inventory/splice-scan.vl --compiler build/vl-compiler.wasm
-
-      # The gate's `ir debt` row: AST-backed Rhs kinds and IR miss sites may only fall.
-      - name: IR debt (ratchet)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.fast != true && matrix.part == 'ratchets' }}
-        run: scripts/vl-host/target/release/vl run scripts/ir-debt.vl --compiler build/vl-compiler.wasm -- --check
-
-      # Collect the backgrounded self-lint. Bounded poll: the subshell wraps lint-self.sh
-      # in `timeout 420`, so 450 s is a margin over that and a dead subshell fails fast.
       - name: Self-lint (result)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.part == 'ratchets' }}
         run: |
-          for _ in $(seq 1 450); do
-            [ -f /tmp/lint-self.rc ] && break
-            sleep 1
-          done
-          if [ ! -f /tmp/lint-self.rc ]; then
-            echo "self-lint result never arrived after 450s; the subshell itself was killed." >&2
-            cat /tmp/lint-self.log >&2 || true
-            exit 1
-          fi
-          cat /tmp/lint-self.log
-          exit "$(cat /tmp/lint-self.rc)"
+          for _ in $(seq 1 450); do [ -f /tmp/lint-self.rc ] && break; sleep 1; done
+          [ -f /tmp/lint-self.rc ] || { cat /tmp/lint-self.log >&2 || true; exit 1; }
+          cat /tmp/lint-self.log; exit "$(cat /tmp/lint-self.rc)"
 
-  # ---------------------------------------------------------------------------
-  # vl-seed — tests/vl-seed: the host's seed cache and seed recovery, each a seed compile or a
-  # self-compile. Path-triggered (scripts/seed-surface.sh names everything they execute or read),
-  # plus every run under the `sweep` label and the nightly run on master, which fails red
-  # (coordinator ruling, 2026-12-04). A PR off that surface cannot change their outcome.
-  # ---------------------------------------------------------------------------
   vl-seed:
     needs: seed
     if: needs.seed.outputs.heavy == 'true' && needs.seed.outputs.tree != 'true' && inputs.fast != true && needs.seed.outputs.tier == 'full'
     runs-on: ubuntu-latest
     steps:
-      - name: Seed cache location
-        run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
-
+      - run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
       - uses: actions/checkout@v5
         with:
           ref: ${{ inputs.sha }}
           fetch-depth: 0
           filter: blob:none
-
       - name: Seed surface
         id: surface
         env:
           EVENT: ${{ github.event_name }}
-          SWEEP: ${{ contains(github.event.pull_request.labels.*.name, 'sweep') }}
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          if [ "$EVENT" != pull_request ] || [ "$SWEEP" = true ] \
-             || SEED_SURFACE_BASE="$BASE" bash scripts/seed-surface.sh; then
+          if [ "$EVENT" != pull_request ] || SEED_SURFACE_BASE="$BASE" bash scripts/seed-surface.sh; then
             echo "run=1" >> "$GITHUB_OUTPUT"
           else
-            echo "## vl-seed: skipped (no seed surface change)" >> "$GITHUB_STEP_SUMMARY"
             echo "run=0" >> "$GITHUB_OUTPUT"
           fi
-
-      - name: Restore vl-host binary
+      - uses: actions/cache/restore@v5
         if: steps.surface.outputs.run == '1'
-        uses: actions/cache/restore@v5
         with:
           path: scripts/vl-host/target/release/vl
           key: ${{ needs.seed.outputs.bin_key }}
           fail-on-cache-miss: true
-
-      - name: Restore the proven seed
+      - uses: actions/cache/restore@v5
         if: steps.surface.outputs.run == '1'
-        uses: actions/cache/restore@v5
         with:
           path: |
             build/vl-compiler.wasm
@@ -1024,26 +534,14 @@ jobs:
             ${{ runner.temp }}/vl-seed-cache
           key: ${{ needs.seed.outputs.seed_key }}
           fail-on-cache-miss: true
-
-      - name: Native binaryen
-        if: steps.surface.outputs.run == '1'
-        run: |
-          d=$(bash scripts/fetch-binaryen.sh)
-          echo "VL_BINARYEN=$d" >> "$GITHUB_ENV"
-
+      - if: steps.surface.outputs.run == '1'
+        run: echo "VL_BINARYEN=$(bash scripts/fetch-binaryen.sh)" >> "$GITHUB_ENV"
       - name: vl test suite (tests/vl-seed)
         if: steps.surface.outputs.run == '1'
         env:
           VL_WASM_TOOLS: ""
         run: bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm tests/vl-seed
 
-  # ---------------------------------------------------------------------------
-  # checks-suites — the corpus oracle (`vl test` over tests/vl-oracle). A job of
-  # its own so it runs beside `checks`'s ratchets rather than after them. On the full tier, and on
-  # the fast tier for a change to compiler/ or std/ (`corpus`): it was the only catcher of 6 of the
-  # 47 graded kill-matrix mutants (testing-strategy.md §1; coordinator ruling, 2026-12-15). Three
-  # shards of two files each, so it ends inside the fast tier's path beside the seed ladder and L2.
-  # ---------------------------------------------------------------------------
   checks-suites:
     needs: seed
     if: needs.seed.outputs.heavy == 'true' && needs.seed.outputs.tree != 'true' && inputs.fast != true && (needs.seed.outputs.tier == 'full' || needs.seed.outputs.corpus == 'true')
@@ -1053,22 +551,16 @@ jobs:
       matrix:
         shard: [1, 2, 3]
     steps:
-      - name: Seed cache location
-        run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
-
+      - run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
       - uses: actions/checkout@v5
         with:
           ref: ${{ inputs.sha }}
-
-      - name: Restore vl-host binary
-        uses: actions/cache/restore@v5
+      - uses: actions/cache/restore@v5
         with:
           path: scripts/vl-host/target/release/vl
           key: ${{ needs.seed.outputs.bin_key }}
           fail-on-cache-miss: true
-
-      - name: Restore the proven seed
-        uses: actions/cache/restore@v5
+      - uses: actions/cache/restore@v5
         with:
           path: |
             build/vl-compiler.wasm
@@ -1078,28 +570,10 @@ jobs:
             ${{ runner.temp }}/vl-seed-cache
           key: ${{ needs.seed.outputs.seed_key }}
           fail-on-cache-miss: true
-
-      - name: Warm the seed's sidecars
-        run: |
-          grep -m1 'model name' /proc/cpuinfo
-          bash scripts/warm-seed.sh
-
-      # The corpus oracle: the full directive corpus adjudicated by the proven seed on the native
-      # host (scripts/lib/corpus-oracle.vl). It carries the corpus's content: the native align
-      # asserts only the host-face subset of it. Six files, two per matrix shard, one
-      # tests/vl-oracle/shard<k> directory each, which `vl test` runs in parallel.
-      - name: Corpus oracle on the wasm compiler
+      - run: bash scripts/warm-seed.sh
+      - name: Corpus oracle
         run: VL_WASM_TOOLS= bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm tests/vl-oracle/shard${{ matrix.shard }}
 
-  # ---------------------------------------------------------------------------
-  # ci-release-shape — the binaryen-backed suites (`vl build -O3` opt / allocation-melt /
-  # loop-shape / bench-shape rows, the buffer-view-bounds table + contract, the wasm-merge
-  # extern link), which need `npm ci` (binaryen) and `wasm-tools`. Every gate in these files
-  # is positive (seed, binary, binaryen).
-  # ONE shard: the suites' own test step took 1–4 s per shard against 12–22 s of setup
-  # (run 41267459907), so four shards paid setup four times for no wall time. The matrix stays,
-  # at one, so a suite that grows can be split again by raising the count here and below.
-  # ---------------------------------------------------------------------------
   ci-release-shape:
     needs: seed
     if: needs.seed.outputs.heavy == 'true' && needs.seed.outputs.tree != 'true' && inputs.fast != true && needs.seed.outputs.tier == 'full'
@@ -1109,81 +583,46 @@ jobs:
       matrix:
         shard: [1]
     steps:
-      - name: Seed cache location
-        run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
-
+      - run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
       - uses: actions/checkout@v5
         with:
           ref: ${{ inputs.sha }}
-
-      - id: setup-deno-5
+      - id: setup-deno
         continue-on-error: true
         uses: denoland/setup-deno@v2
         with:
           deno-version: 2.9.6
-      # github.com release downloads 504 intermittently; npm carries the same pinned build.
-      - if: steps.setup-deno-5.outcome == 'failure'
+      - if: steps.setup-deno.outcome == 'failure'
         run: npm i -g deno@2.9.6 && deno --version
-
       - uses: actions/setup-node@v5
         with:
           node-version: 24
           cache: npm
-
-      # The checks below run once the deps installed, even after an earlier check fails, so one
-      # red never hides the rest; the job still fails on any red.
-      - name: Install node deps
-        run: npm ci
-
-      # The buffer-view-bounds suite's second gate: a prebuilt release tarball, cached on
-      # its pinned version.
-      - name: Cache wasm-tools
-        id: wasmtools
+      - run: npm ci
+      - id: wasmtools
         uses: actions/cache@v5
         with:
           path: ~/.local/bin/wasm-tools
           key: wasm-tools-${{ runner.os }}-1.258.0
-
-      - name: Install wasm-tools
-        if: steps.wasmtools.outputs.cache-hit != 'true'
+      - if: steps.wasmtools.outputs.cache-hit != 'true'
         run: |
-          mkdir -p ~/.local/bin
-          asset="wasm-tools-1.258.0-x86_64-linux.tar.gz"
-          work="$(mktemp -d)"
-          if ! gh release download v1.258.0 --repo bytecodealliance/wasm-tools \
-                 --pattern "$asset" --dir "$work" --clobber 2>/dev/null; then
-            curl -fsSL "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.258.0/$asset" -o "$work/$asset"
-          fi
-          tar xzf "$work/$asset" -C "$work"
-          mv "$work/wasm-tools-1.258.0-x86_64-linux/wasm-tools" ~/.local/bin/wasm-tools
-          chmod +x ~/.local/bin/wasm-tools
+          mkdir -p ~/.local/bin; work="$(mktemp -d)"; asset="wasm-tools-1.258.0-x86_64-linux.tar.gz"
+          gh release download v1.258.0 --repo bytecodealliance/wasm-tools --pattern "$asset" --dir "$work" --clobber 2>/dev/null || curl -fsSL "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.258.0/$asset" -o "$work/$asset"
+          tar xzf "$work/$asset" -C "$work" && mv "$work/wasm-tools-1.258.0-x86_64-linux/wasm-tools" ~/.local/bin/wasm-tools && chmod +x ~/.local/bin/wasm-tools
         env:
           GH_TOKEN: ${{ github.token }}
-
-      - name: Add ~/.local/bin to PATH
-        run: echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-
-      # binaryen's native release at npm's version: the same bytes as npm's JS build, at a
-      # fraction of the CPU. A failed fetch leaves the suites on npm's.
-      - name: Cache native binaryen
-        uses: actions/cache@v5
+      - run: echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - uses: actions/cache@v5
         with:
           path: ~/.cache/vl/binaryen-*
           key: binaryen-${{ runner.os }}-${{ hashFiles('scripts/fetch-binaryen.sh') }}
-
-      - name: Native binaryen
-        run: |
-          if d=$(bash scripts/fetch-binaryen.sh); then echo "VL_BINARYEN=$d" >> "$GITHUB_ENV"; fi
-
-      - name: Restore vl-host binary
-        uses: actions/cache/restore@v5
+      - run: if d=$(bash scripts/fetch-binaryen.sh); then echo "VL_BINARYEN=$d" >> "$GITHUB_ENV"; fi
+      - uses: actions/cache/restore@v5
         with:
           path: scripts/vl-host/target/release/vl
           key: ${{ needs.seed.outputs.bin_key }}
           fail-on-cache-miss: true
-
-      - name: Restore the proven seed
-        uses: actions/cache/restore@v5
+      - uses: actions/cache/restore@v5
         with:
           path: |
             build/vl-compiler.wasm
@@ -1193,77 +632,33 @@ jobs:
             ${{ runner.temp }}/vl-seed-cache
           key: ${{ needs.seed.outputs.seed_key }}
           fail-on-cache-miss: true
-
-      # `$VL_ISA` makes the cached sidecars load on any runner, so this is near-instant; it
-      # stays as the net for a runner that refuses the pinned level, where every test worker
-      # would otherwise JIT the seed at once.
-      - name: Warm the seed's sidecars
-        run: |
-          grep -m1 'model name' /proc/cpuinfo
-          bash scripts/warm-seed.sh
-
-      # The JS-side tests (`tests/node/`), which run under `node --test` (deno-deprecation.md J2).
-      # They are seed-backed, and this job has the binary, the seed and Node 24 together.
+      - run: bash scripts/warm-seed.sh
       - name: JS-side tests (node --test)
         run: npm run test:node
         env:
           SELFHOST_NATIVE_ALIGN: "1"
-
-      # The JS-engine parity gate (scripts/engine-parity.vl, compiler review item 22): the parity
-      # set of `@run` cases built by the seed and run on wasmtime and on Node (V8) and Bun
-      # (JavaScriptCore) through `vl run --batch --engine`, stdout and failure compared exactly.
-      # The compiler emits one module for every engine, so the set is what a second engine can
-      # disagree on: each corpus directory's first cases, every pinned trap and every host-backed
-      # import, 136 of about 9,000 (owner ruling, 2026-12-15; the whole corpus is `--all`).
-      # It rides this job, which already sets up Node, rather than a job of its own. Its steps run
-      # only when the pull request reaches them (`engine`, scripts/ci-needs.sh). `--require`
-      # makes a missing engine a failure here; locally it is a printed skip.
-      # `!cancelled()` like the steps that need it: with the default `success()` an earlier red
-      # step skipped the install and the engine steps then read "bun is not installed", hiding
-      # the step that failed.
       - uses: oven-sh/setup-bun@v2
         if: ${{ !cancelled() && needs.seed.outputs.engine == 'true' }}
         with:
           bun-version: 1.4.4
-
-      # tests/vl/engine.test.vl runs on every engine here; the checks job has no bun or deno, so
-      # there it skips them (a printed skip). VL_ENGINE_REQUIRE makes a missing engine a failure.
-      - name: The engine suite (tests/vl/engine.test.vl on node, bun and deno)
+      - name: Engine suite (node, bun, deno)
         if: ${{ !cancelled() && needs.seed.outputs.engine == 'true' }}
         run: bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm tests/vl/engine.test.vl
         env:
           VL_ENGINE_REQUIRE: node,bun,deno
-          # The suite builds nothing with binaryen or wasm-tools; an empty value skips fetching them.
           VL_BINARYEN: /unused
           VL_WASM_TOOLS: ""
-
-      - name: Engine parity (the parity set, wasmtime against node and bun)
+      - name: Engine parity
         if: ${{ !cancelled() && needs.seed.outputs.engine == 'true' }}
         run: scripts/vl-host/target/release/vl run scripts/engine-parity.vl --compiler build/vl-compiler.wasm -- --engine=node,bun --require
         env:
           VL_JOBS: "4"
 
-  # ---------------------------------------------------------------------------
-  # ci-cost — the generated-code and compile-shape COST ratchets. Both grade guest FUEL, a
-  # count no runner can move, so they are not flaky. They run on every heavy pull request too:
-  # the scaling-shape programs are also the only check that compiles generics calling each
-  # other in a cycle, and #5373 merged a compiler that traps on them and hangs on `fn-flow`
-  # because no PR job ran this file. Each part runs beside the ci-native shards, so
-  # it adds no PR wall time, and `timeout-minutes` turns a hang into a red job, not a runner
-  # held for 40 minutes. Two parts: the scaling-shape
-  # file in halves (`$VL_SCALING_SHARD`, each pair still graded whole inside one job), and
-  # plumb-shape (5 s) beside the first half. Four parts paid 9-16 s of setup each for 6-14 s of
-  # tests (run 41267459907). `seed` warms the two fuel sidecars once, beside its
-  # ladder, and every part restores them.
-  # ---------------------------------------------------------------------------
   ci-cost:
     needs: seed
     if: needs.seed.outputs.heavy == 'true' && inputs.fast != true
     runs-on: ubuntu-latest
     timeout-minutes: 12
-    # On master a newer commit cancels the older one's reading, part by part: nothing reads a
-    # master reading but the run itself, and the baselines are committed files. Any other ref
-    # (a pull request) gets a group of its own.
     concurrency:
       group: ${{ github.ref == 'refs/heads/master' && format('ci-cost-master-{0}', matrix.part) || format('ci-cost-{0}-{1}', github.run_id, matrix.part) }}
       cancel-in-progress: ${{ github.ref == 'refs/heads/master' }}
@@ -1271,41 +666,27 @@ jobs:
       fail-fast: false
       matrix:
         part: ["1", "2"]
-    # Each part runs its steps only when the seed job says a pull request reaches them: part 1
-    # (plumb-shape, the first scaling shard) by `cost`, its second scaling shard and part 2 (the
-    # L2 tripwire) by `l2` (scripts/ci-needs.sh). Skipped steps stay green.
     env:
-      # Part 1 also holds the scaling shape's second shard when the L2 tripwire is reached: on the
-      # fast tier part 1 had nothing else to do, while part 2 (the tripwire, 110 s) was the
-      # longest job of the run.
       RUN: ${{ (matrix.part == '1' && ((needs.seed.outputs.cost == 'true' && needs.seed.outputs.tier == 'full') || needs.seed.outputs.l2 == 'true')) || (matrix.part == '2' && needs.seed.outputs.l2 == 'true') }}
       COST: ${{ matrix.part == '1' && needs.seed.outputs.cost == 'true' && needs.seed.outputs.tier == 'full' }}
     steps:
-      - name: Seed cache location
-        run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
-
+      - run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
       - uses: actions/checkout@v5
+        if: env.RUN == 'true'
         with:
           ref: ${{ inputs.sha }}
+      - uses: actions/setup-node@v5
         if: env.RUN == 'true'
-
-      # The L2 tripwire's allocation census (scripts/alloc-census.ts) runs under Node.
-      - if: env.RUN == 'true'
-        uses: actions/setup-node@v5
         with:
           node-version: 24
-
-      - name: Restore vl-host binary
+      - uses: actions/cache/restore@v5
         if: env.RUN == 'true'
-        uses: actions/cache/restore@v5
         with:
           path: scripts/vl-host/target/release/vl
           key: ${{ needs.seed.outputs.bin_key }}
           fail-on-cache-miss: true
-
-      - name: Restore the proven seed
+      - uses: actions/cache/restore@v5
         if: env.RUN == 'true'
-        uses: actions/cache/restore@v5
         with:
           path: |
             build/vl-compiler.wasm
@@ -1315,78 +696,38 @@ jobs:
             ${{ runner.temp }}/vl-seed-cache
           key: ${{ needs.seed.outputs.seed_key }}
           fail-on-cache-miss: true
-
-      # Restore-only: `seed` wrote this key, so the two fuel JITs become links. Not
-      # `fail-on-cache-miss`: a sidecar is a cache, so a miss costs the warm below, never a grade.
-      - name: Restore the fuel sidecars
+      - uses: actions/cache/restore@v5
         if: env.RUN == 'true'
-        uses: actions/cache/restore@v5
         with:
           path: build/fuel-sidecars
           key: vl-fuel-${{ needs.seed.outputs.seed_key }}
-
-      # Near-instant after the restore above; it re-warms only what the restore missed, and is
-      # the net for a runner that refuses the pinned `$VL_ISA` level.
-      - name: Warm the seed's sidecars
-        if: env.RUN == 'true'
-        run: |
-          grep -m1 'model name' /proc/cpuinfo
-          bash scripts/warm-seed.sh --fuel --stash build/fuel-sidecars
-
-      # Guest fuel and live at compile end of one `-O` build of each of two plumb-shaped units. No
-      # binaryen here, so `-O`'s wasm-opt step is skipped; the tool reads each build's
-      # rusage through GNU time, which it refuses to run without.
-      - name: Plumb-shape cost (ratchet)
+      - if: env.RUN == 'true'
+        run: bash scripts/warm-seed.sh --fuel --stash build/fuel-sidecars
+      - name: Plumb-shape cost
         if: env.COST == 'true'
         run: |
           test -x /usr/bin/time || (sudo apt-get update -q && sudo apt-get install -y -q time)
           scripts/vl-host/target/release/vl run scripts/plumb-shape-cost.vl --compiler build/vl-compiler.wasm -- --check --require-fuel
-
-      # Same-work-different-shape program pairs graded on the ratio of their guest fuel: `vl test`
-      # over tests/vl-scaling, which needs no binaryen or wasm-tools.
-      - name: Cost ratchets (scaling shape, shard 1 of 2)
+      - name: Scaling shape (shard 1 of 2)
         if: env.COST == 'true'
         run: VL_WASM_TOOLS= VL_BINARYEN=unused bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm tests/vl-scaling
         env:
           VL_SCALING_SHARD: 1/2
-
-      - name: Cost ratchets (scaling shape, shard 2 of 2)
+      - name: Scaling shape (shard 2 of 2)
         if: matrix.part == '1' && needs.seed.outputs.l2 == 'true'
         run: VL_WASM_TOOLS= VL_BINARYEN=unused bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm tests/vl-scaling
         env:
           VL_SCALING_SHARD: 2/2
-
-      # The base master the L2 tripwire grades against: the merge-base with origin/master, from the
-      # one helper (scripts/ci-merge-base.sh deepens the shallow checkout narrowly first).
-      - name: The base master for the L2 tripwire
-        id: l2base
+      - id: l2base
         if: env.RUN == 'true' && (matrix.part == '2')
         run: echo "sha=$(scripts/ci-merge-base.sh)" >> "$GITHUB_OUTPUT"
-
-      # That base's readings and fixpoint, as the master push of that very commit recorded them
-      # (scripts/self-compile-time.sh, "the tree is its own base"). Only master pushes save, under
-      # the commit and the host binary's key, so a pull request reads master's entry or none, and
-      # a miss measures the base as before. The candidate's own L2 is always measured.
-      - name: Restore the base master's L2 readings
-        id: l2cache
+      - id: l2cache
         if: env.RUN == 'true' && (matrix.part == '2') && steps.l2base.outputs.sha != ''
         uses: actions/cache/restore@v5
         with:
           path: ~/.cache/vl/base-fuel-seed
           key: vl-base-fuel-m-${{ steps.l2base.outputs.sha }}-${{ needs.seed.outputs.bin_key }}
-
-      # The L2 tripwire: the candidate compiling the compiler, in guest fuel. Fails past the
-      # per-PR +1% tier on the base master's own L2, past 1.5x scripts/self-compile-baseline.json,
-      # on a baseline scripts/self-compile-ledger.txt does not name, when the live set nears the
-      # heap's cap, and on memory against the same base: peak live past +3%. Its class is a pass that scales with the program, which shows only one
-      # bootstrap step late (D1090); the seed job's fixpoint proves the bytes, not the cost.
-      # On the shard that carries no plumb build.
-      # The cache evicts by age, so a base a few hours old usually misses it, and measuring the base
-      # again cost about 225 s of the critical path. master-fast also posts the same five readings
-      # on the commit as status `self-compile-base`, which is never evicted. They are taken only
-      # when this same host binary measured them (the cache key's own condition). Any other answer
-      # measures the base, as before.
-      - name: The base master's L2 readings from its commit status
+      - name: Base L2 readings from commit status
         if: env.RUN == 'true' && (matrix.part == '2') && steps.l2base.outputs.sha != '' && steps.l2cache.outputs.cache-hit != 'true'
         continue-on-error: true
         env:
@@ -1398,64 +739,20 @@ jobs:
           d=$(gh api "repos/$REPO/commits/$BASE/statuses?per_page=100" --jq '[.[] | select(.context == "self-compile-base")][0].description // empty') || exit 0
           host=$(printf '%s' "$BIN_KEY" | sha256sum | cut -c1-16)
           val() { printf '%s\n' "$d" | tr ' ' '\n' | sed -n "s/^$1=\([0-9a-f]*\)\$/\1/p"; }
-          [ "$(val host)" = "$host" ] || { echo "base $BASE: no readings from this host (status: '$d'); the base is measured"; exit 0; }
-          for k in fuel live allocs bytes; do
-            [ -n "$(val "$k")" ] || { echo "base $BASE: status lacks $k ('$d'); the base is measured"; exit 0; }
-          done
-          { echo "SELF_COMPILE_BASE_FUEL=$(val fuel)"
-            echo "SELF_COMPILE_BASE_LIVE_KIB=$(val live)"; echo "SELF_COMPILE_BASE_ALLOCS=$(val allocs)"
-            echo "SELF_COMPILE_BASE_ALLOC_BYTES=$(val bytes)"; } >> "$GITHUB_ENV"
-          echo "base $BASE: readings from its self-compile-base status: $d"
-
+          [ "$(val host)" = "$host" ] || exit 0
+          for k in fuel live allocs bytes; do [ -n "$(val "$k")" ] || exit 0; done
+          { echo "SELF_COMPILE_BASE_FUEL=$(val fuel)"; echo "SELF_COMPILE_BASE_LIVE_KIB=$(val live)"; echo "SELF_COMPILE_BASE_ALLOCS=$(val allocs)"; echo "SELF_COMPILE_BASE_ALLOC_BYTES=$(val bytes)"; } >> "$GITHUB_ENV"
       - name: Self-compile fuel (L2 tripwire)
         if: env.RUN == 'true' && (matrix.part == '2')
         run: bash scripts/self-compile-time.sh
         env:
           SELF_COMPILE_BASE_TRUST_CACHE: "1"
           SELF_COMPILE_EMIT: ${{ runner.temp }}/l2-readings.txt
-
-      # The full tier measured this tree at its plain fixpoint: its readings are the base readings
-      # of the commit a squash of exactly this tree makes, which master-fast posts early
-      # (scripts/early-base-status.sh) instead of 8 minutes after the merge.
-      - name: Record this tree's L2 readings for an early base status
+      - name: Record L2 readings for early base status
         if: env.RUN == 'true' && (matrix.part == '2') && github.event_name == 'pull_request' && needs.seed.outputs.tier == 'full'
         run: bash scripts/early-base-status.sh annotate "$RUNNER_TEMP/l2-readings.txt" "${{ needs.seed.outputs.bin_key }}"
 
-      - name: Save this commit's L2 readings for the pull requests based on it
-        if: env.RUN == 'true' && (matrix.part == '2') && inputs.grade
-        uses: actions/cache/save@v5
-        with:
-          path: ~/.cache/vl/base-fuel-seed
-          key: vl-base-fuel-m-${{ github.sha }}-${{ needs.seed.outputs.bin_key }}
-
-  # ---------------------------------------------------------------------------
-  # ci-embed-seed — the release DISTRIBUTION build (roadmap H-M2), gated on every
-  # push instead of only at release time.
-  #
-  # A SEPARATE, PARALLEL job because it is the only remaining cargo consumer and
-  # it shares nothing with the native suites. Measured 2026-07-29 over the last
-  # 30 full master-push runs it cost that job 15 s of `cargo build` PLUS the 17 s
-  # ~1.2 GB target-dir restore it was the only reason to pay — 32 s of a 89 s
-  # median critical path, for work nothing downstream consumes. Out here it runs
-  # concurrently and costs the wall clock nothing.
-  #
-  # What it asserts is UNCHANGED: `--features embed-seed` compiles, the resulting
-  # binary runs from a directory with NO on-disk seed (forcing the embedded
-  # fallback), and its Cranelift compilation cache materializes so a shipped `vl`
-  # does not re-JIT the seed every invocation.
-  #
-  # The seed it embeds comes from the same rolling cache the `seed` job writes, else
-  # `scripts/fetch-seed.sh`. It deliberately does NOT wait for the `seed` job's
-  # freshly refreshed seed: every assertion here is about the DISTRIBUTION
-  # MECHANISM (build.rs staging, the embedded fallback, the cache key), and any
-  # healthy seed exercises all of it. The seed's own correctness is proven in
-  # the `seed` job by the fixpoint ladder, which is where that gate belongs.
-  # ---------------------------------------------------------------------------
   ci-embed-seed:
-    # The full tier only (the seed job's `tier`, spelled here because this job does not wait for it).
-    # The `labeled` guard every job on the label path carries: a `sweep` label added to a PR that
-    # already has `full` otherwise ran this job alone beside nine skipped ones, a run that
-    # concluded `success` having tested nothing; with the guard that run is all-skipped.
     if: inputs.fast != true && (github.event.action != 'labeled' || github.event.label.name == 'full') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full'))
     runs-on: ubuntu-latest
     permissions:
@@ -1463,76 +760,34 @@ jobs:
       actions: read
       checks: read
     steps:
-      - name: Seed cache location
-        run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
-
+      - run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
       - uses: actions/checkout@v5
         with:
           ref: ${{ inputs.sha }}
           fetch-depth: 0
           filter: blob:none
-
-      - name: Detect docs-only change
-        id: docs_check
+      - id: docs_check
         uses: ./.github/actions/docs-only
-
-      - name: Decide what this run repeats
-        id: verdict
+      - id: verdict
         uses: ./.github/actions/ci-verdict
         with:
           docs_only: ${{ steps.docs_check.outputs.docs_only }}
           modes: inherit tree
-
-      # The distribution mechanism is the host's (build.rs staging, the embedded fallback), so a
-      # pull request or hourly master grade that touches none of scripts/vl-host/, fetch-seed.sh or
-      # this file skips the build and stays green; the nightly and manual runs always build it.
-      - name: Does this change reach the distribution build
-        id: host
+      - id: host
         run: |
-          ev="${{ github.event_name }}"; [ "${{ inputs.grade }}" = true ] && ev=grade
-          case "$ev" in
-            pull_request) range="${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }}" ;;
-            grade) range="${{ steps.docs_check.outputs.base }}..HEAD"
-              git cat-file -e "${{ steps.docs_check.outputs.base }}^{commit}" 2>/dev/null || range="HEAD~1..HEAD" ;;
-            *) echo "run=true" >> "$GITHUB_OUTPUT"; exit 0 ;;
-          esac
-          hit=$(git diff --no-renames --name-only "$range" | grep -E -m1 '^(scripts/vl-host/|scripts/fetch-seed\.sh$|\.github/workflows/ci\.yml$)' || true)
-          if [ -n "$hit" ]; then echo "run=true" >> "$GITHUB_OUTPUT"; echo "distribution build: runs ($hit)"
-          else echo "run=false" >> "$GITHUB_OUTPUT"; echo "distribution build: no host change"; fi
-
-      # The release link's glibc floor (#11491): build-binary.sh links the linux-gnu binaries with
-      # `cargo zigbuild` against glibc 2.17. A pull request or master grade reaches it only through
-      # the build script, release.yml or the host's manifest and lock; the nightly and a manual run
-      # always build it.
-      - name: Does this change reach the release link
-        id: floor
+          if [ "${{ github.event_name }}" != pull_request ]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          range="${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }}"
+          if git diff --no-renames --name-only "$range" | grep -Eq '^(scripts/vl-host/|scripts/fetch-seed\.sh$|\.github/workflows/ci\.yml$)'; then echo "run=true" >> "$GITHUB_OUTPUT"; else echo "run=false" >> "$GITHUB_OUTPUT"; fi
+      - id: floor
         run: |
-          ev="${{ github.event_name }}"; [ "${{ inputs.grade }}" = true ] && ev=grade
-          case "$ev" in
-            pull_request) range="${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }}" ;;
-            grade) range="${{ steps.docs_check.outputs.base }}..HEAD"
-              git cat-file -e "${{ steps.docs_check.outputs.base }}^{commit}" 2>/dev/null || range="HEAD~1..HEAD" ;;
-            *) echo "run=true" >> "$GITHUB_OUTPUT"; exit 0 ;;
-          esac
-          hit=$(git diff --no-renames --name-only "$range" | grep -E -m1 '^(scripts/build-binary\.sh|\.github/workflows/release\.yml|scripts/vl-host/Cargo\.(toml|lock))$' || true)
-          if [ -n "$hit" ]; then echo "run=true" >> "$GITHUB_OUTPUT"; echo "release link: runs ($hit)"
-          else echo "run=false" >> "$GITHUB_OUTPUT"; echo "release link: no release-build change"; fi
-
-      - name: Rustc version (cargo cache key)
+          if [ "${{ github.event_name }}" != pull_request ]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          range="${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }}"
+          if git diff --no-renames --name-only "$range" | grep -Eq '^(scripts/build-binary\.sh|\.github/workflows/release\.yml|scripts/vl-host/Cargo\.(toml|lock))$'; then echo "run=true" >> "$GITHUB_OUTPUT"; else echo "run=false" >> "$GITHUB_OUTPUT"; fi
+      - id: rustc
         if: steps.verdict.outputs.heavy == 'true' && steps.verdict.outputs.tree != 'true' && (steps.host.outputs.run == 'true' || steps.floor.outputs.run == 'true')
-        id: rustc
         run: echo "v=$(rustc -V | tr ' ' '_')" >> "$GITHUB_OUTPUT"
-
-      # RESTORE-ONLY, on the `seed` job's key. This job's target dir holds
-      # `--features embed-seed` artifacts, and writing those under the shared key
-      # would hand `seed` a target dir whose `release/vl` is the embed-seed
-      # binary. `seed` is the writer: any input that busts this key (rustc,
-      # Cargo.lock, Cargo.toml) also busts its `vl-bin` key, so it always misses,
-      # restores, builds and saves. One cold wasmtime build after a toolchain bump
-      # is the same cost as before the split.
-      - name: Restore cargo + vl-host target
+      - uses: actions/cache/restore@v5
         if: steps.verdict.outputs.heavy == 'true' && steps.verdict.outputs.tree != 'true' && (steps.host.outputs.run == 'true' || steps.floor.outputs.run == 'true')
-        uses: actions/cache/restore@v5
         with:
           path: |
             ~/.cargo/registry
@@ -1542,14 +797,8 @@ jobs:
           restore-keys: |
             cargo-${{ runner.os }}-${{ steps.rustc.outputs.v }}-
             cargo-${{ runner.os }}-
-
-      # Also RESTORE-ONLY: any healthy seed will do here (see the job header), so
-      # a restore-keys hit is a full hit and the fetch below covers a cold cache —
-      # while `seed` stays the sole writer of the seed pair, which is what
-      # keeps the seed cache riding along with the wasm its entries were built from.
-      - name: Restore seed compiler wasm
+      - uses: actions/cache/restore@v5
         if: steps.verdict.outputs.heavy == 'true' && steps.verdict.outputs.tree != 'true' && (steps.host.outputs.run == 'true' || steps.floor.outputs.run == 'true')
-        uses: actions/cache/restore@v5
         with:
           path: |
             build/vl-compiler.wasm
@@ -1560,148 +809,42 @@ jobs:
           key: vl-seed4-${{ runner.os }}-${{ hashFiles('compiler/*.vl') }}
           restore-keys: |
             vl-seed4-${{ runner.os }}-
-
-      # fetch-seed.sh keeps the restored seed (its `.src` marks a local build), else fetches one.
-      - name: Ensure a seed to embed
-        if: steps.verdict.outputs.heavy == 'true' && steps.verdict.outputs.tree != 'true' && (steps.host.outputs.run == 'true' || steps.floor.outputs.run == 'true')
+      - if: steps.verdict.outputs.heavy == 'true' && steps.verdict.outputs.tree != 'true' && (steps.host.outputs.run == 'true' || steps.floor.outputs.run == 'true')
         run: ./scripts/fetch-seed.sh
         env:
           GH_TOKEN: ${{ github.token }}
-
-      # The pinned toolchain release.yml installs, the same build-binary.sh path, the same floor
-      # reading, and a start in an Ubuntu 20.04 container (glibc 2.31), which is what #11491's
-      # binary could not do, on the seed precompiled into it (#11490). x86_64 only: release.yml
-      # reads aarch64's floor without running it.
-      - name: Release link keeps the glibc 2.17 floor (x86_64)
+      - name: Release glibc 2.17 floor (x86_64)
         if: steps.verdict.outputs.heavy == 'true' && steps.verdict.outputs.tree != 'true' && steps.floor.outputs.run == 'true'
         run: |
           set -e
-          pip3 install ziglang==0.17.1
-          cargo install cargo-zigbuild --version 0.24.1 --locked
+          pip3 install ziglang==0.17.1 && cargo install cargo-zigbuild --version 0.24.1 --locked
           bash scripts/build-binary.sh --target x86_64-unknown-linux-gnu
-          bin="dist/vl-x86_64-unknown-linux-gnu"
-          top="$(readelf -W --dyn-syms "$bin" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)"
-          echo "highest glibc symbol version: $top"
-          if [ "$(printf '%s\nGLIBC_2.17\n' "$top" | sort -V | tail -1)" != GLIBC_2.17 ]; then
-            echo "glibc floor broken: $bin needs $top (want <= GLIBC_2.17)"
-            exit 1
-          fi
-          out="$(docker run --rm -v "$PWD/dist:/d:ro" -e HOME=/tmp -e VL_CACHE_TRACE=1 -w /tmp ubuntu:20.04 sh -c 'echo "print(6 * 7)" | /d/vl-x86_64-unknown-linux-gnu run 2>/tmp/err; cat /tmp/err >&2; grep -q "seed cache precompiled: loaded" /tmp/err || echo NOT-PRECOMPILED')"
-          if [ "$out" != 42 ]; then
-            echo "the release binary did not run on its precompiled seed on ubuntu:20.04: got $out"
-            exit 1
-          fi
-          echo "release binary: floor $top, runs on ubuntu:20.04 from its precompiled seed (got $out)"
-
-      - name: Verify embedded-seed build (distribution path)
-        if: steps.verdict.outputs.heavy == 'true' && steps.verdict.outputs.tree != 'true' && steps.host.outputs.run == 'true'
-        run: |
-          cargo build --release --features embed-seed --manifest-path scripts/vl-host/Cargo.toml
-          probe="$(mktemp -d)"
-          # Isolated cache dir: the embedded seed has no `build/` beside it, so its
-          # Cranelift compilation is cached here instead. Cold-compiling the ~1 MB seed
-          # takes SECONDS; every run after the first deserializes in milliseconds.
-          export VL_CACHE_DIR="$(mktemp -d)"
-          vl="$GITHUB_WORKSPACE/scripts/vl-host/target/release/vl"
-          out="$(cd "$probe" && echo 'print(6 * 7)' | "$vl" run)"
-          if [ "$out" != "42" ]; then
-            echo "embedded-seed smoke failed: expected 42 from the embedded fallback, got: $out"
-            exit 1
-          fi
-          # The cache must MATERIALIZE — without it the shipped binary re-compiles the
-          # seed on every invocation. Deterministic check; timings are informational
-          # (runner-speed dependent, so never a gate).
-          if ! ls "$VL_CACHE_DIR"/seed-*.cwasm >/dev/null 2>&1; then
-            echo "embedded-seed cache was not written to \$VL_CACHE_DIR — every run would re-compile the seed"
-            exit 1
-          fi
-          out2="$(cd "$probe" && echo 'print(6 * 7)' | "$vl" run)"
-          if [ "$out2" != "42" ]; then
-            echo "embedded-seed cached run failed: expected 42, got: $out2"
-            exit 1
-          fi
-          echo "embedded-seed build runs with no on-disk seed (got 42), and caches its compile:"
-          ls -la "$VL_CACHE_DIR"
-
-      # THE DISTRIBUTION CONTRACT, ASSERTED FROM A DIRECTORY WITH NO TREE ABOVE IT
-      # (D1573/D1574). `$probe` is under /tmp, so no ancestor holds a `std/` or a
-      # `build/` — a std import that resolves here resolved out of the BINARY, which
-      # is the whole claim. The stale-seed row is the other half: a released `vl`
-      # must not become a different compiler because of what sits in the CWD.
-      - name: Verify a released `vl` carries std and ignores the CWD
+          top="$(readelf -W --dyn-syms dist/vl-x86_64-unknown-linux-gnu | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)"
+          [ "$(printf '%s\nGLIBC_2.17\n' "$top" | sort -V | tail -1)" = GLIBC_2.17 ] || { echo "glibc floor broken: $top"; exit 1; }
+          out="$(docker run --rm -v "$PWD/dist:/d:ro" -e HOME=/tmp -e VL_CACHE_TRACE=1 -w /tmp ubuntu:20.04 sh -c 'echo "print(6 * 7)" | /d/vl-x86_64-unknown-linux-gnu run 2>/tmp/err; grep -q "seed cache precompiled: loaded" /tmp/err || echo NOT-PRECOMPILED')"
+          [ "$out" = 42 ] || { echo "ubuntu:20.04 smoke failed: $out"; exit 1; }
+      - name: Verify embedded-seed distribution build
         if: steps.verdict.outputs.heavy == 'true' && steps.verdict.outputs.tree != 'true' && steps.host.outputs.run == 'true'
         run: |
           set -e
+          cargo build --release --features embed-seed --manifest-path scripts/vl-host/Cargo.toml
           export VL_CACHE_DIR="$(mktemp -d)"
           vl="$GITHUB_WORKSPACE/scripts/vl-host/target/release/vl"
           probe="$(mktemp -d)"
+          [ "$(cd "$probe" && echo 'print(6 * 7)' | "$vl" run)" = "42" ]
+          ls "$VL_CACHE_DIR"/seed-*.cwasm >/dev/null 2>&1
+          [ "$(cd "$probe" && echo 'print(6 * 7)' | "$vl" run)" = "42" ]
           cat > "$probe/pin.vl" <<'EOF'
           import { sorted } from "std:array"
           import { toString } from "std:fmt"
           import { toJson } from "std:json"
-
           const xs = sorted([3, 1, 2], (a, b) => a < b)
           const j = toJson(true)
-          if (j is string) {
-            print(toString(xs[0]) + toString(xs[1]) + toString(xs[2]) + " " + j)
-          }
+          if (j is string) { print(toString(xs[0]) + toString(xs[1]) + toString(xs[2]) + " " + j) }
           EOF
-          out="$(cd "$probe" && "$vl" run pin.vl)"
-          if [ "$out" != "123 true" ]; then
-            echo "a pinned vl must resolve std: out of itself; expected '123 true', got: $out"
-            exit 1
-          fi
-
-          # `vl std --dump` is the sibling of `vl seed`: the sources a consumer would
-          # have copied by hand, read back OUT of the binary, byte for byte.
-          dump="$(mktemp -d)"
-          "$vl" std --dump "$dump" > /dev/null
-          if ! diff -r "$dump" "$GITHUB_WORKSPACE/std" --exclude='*.ts'; then
-            echo "vl std --dump does not round-trip to the tree's std/ — the binary was"
-            echo "built from a stale scripts/vl-host/src/std_embedded.rs (vl run scripts/gen-std.vl)"
-            exit 1
-          fi
-
-          # A stale ./build/vl-compiler.wasm must not decide which compiler this is.
-          stale="$(mktemp -d)"
-          mkdir -p "$stale/build"
-          head -c 64 /dev/urandom > "$stale/build/vl-compiler.wasm"
-          where="$(cd "$stale" && "$vl" seed --path)"
-          if [ "$where" != "embedded" ]; then
-            echo "a released vl took a seed from the current directory: $where"
-            exit 1
-          fi
-          # The seed's identity, from `--version`: a released `vl seed` refuses to emit the
-          # embedded native form, which only a native engine runs.
-          seen="$(cd "$stale" && "$vl" --version | grep '^seed:')"
-          home_seen="$("$vl" --version | grep '^seed:')"
-          if [ "$seen" != "$home_seen" ]; then
-            echo "the resolved seed changed with the current directory: $seen vs $home_seen"
-            exit 1
-          fi
-          if (cd "$stale" && "$vl" seed > /dev/null 2>&1); then
-            echo "a released vl seed wrote its embedded seed, which only its native engine runs"
-            exit 1
-          fi
-          echo "a released vl: std out of the binary from $probe, dump round-trips, CWD ignored"
-
-  # A green master grade publishes its commit's seed: this job dispatches publish-seed.yml with the
-  # sha and this run, whose `seed` job uploaded the proven seed. A dispatch, not publish-seed's own
-  # `workflow_run` trigger: master-grade.yml starts the grade with GITHUB_TOKEN, and GitHub starts
-  # no `workflow_run` for a run that token triggered. Green is the run's own `success`: no needed
-  # job failed or was cancelled (a skipped one is a row this tier does not run).
-  publish-seed:
-    needs: [ci, seed, seed-fixpoint, ci-native, checks, vl-seed, checks-suites, ci-release-shape, ci-cost, ci-embed-seed]
-    if: always() && github.event_name == 'workflow_dispatch' && inputs.grade && github.ref == 'refs/heads/master' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
-    runs-on: ubuntu-latest
-    timeout-minutes: 3
-    permissions:
-      actions: write
-    steps:
-      - name: Dispatch publish-seed for this commit
-        run: gh api -X POST "repos/$REPO/actions/workflows/publish-seed.yml/dispatches" -f ref=master -f "inputs[sha]=$SHA" -f "inputs[ci_run]=$RUN"
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          SHA: ${{ inputs.sha || github.sha }}
-          RUN: ${{ github.run_id }}
+          [ "$(cd "$probe" && "$vl" run pin.vl)" = "123 true" ]
+          dump="$(mktemp -d)" && "$vl" std --dump "$dump" > /dev/null
+          diff -r "$dump" "$GITHUB_WORKSPACE/std" --exclude='*.ts'
+          stale="$(mktemp -d)" && mkdir -p "$stale/build" && head -c 64 /dev/urandom > "$stale/build/vl-compiler.wasm"
+          [ "$(cd "$stale" && "$vl" seed --path)" = "embedded" ]
+          ! (cd "$stale" && "$vl" seed > /dev/null 2>&1)

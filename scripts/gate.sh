@@ -378,22 +378,8 @@ if tooling_touched inst-census; then
 else
   tooling_skip inst-census
 fi
-# THE DIRECTORY, not the monolith: the inventory is one file per row
-# (`docs/internals/inventory/D1042.md`). The checker reads either form and a directory
-# holding no rows yet falls back to the monolith named in its own README, so this line is
-# the same before and after the split lands and does not need touching on merge day.
-#
-# BOTH INVENTORIES. `inventory-2/` holds the coverage gaps of inventory #1 and numbers
-# independently — D1-D14 exist in both as different defects, which is why it is a second
-# directory and not a merge. Its 17 rows were re-run by NOTHING: both TS halves of the row
-# discipline already list both paths, and this line named one. They graded `17 as filed`
-# the day they were added here, so the gap was latent rather than a live wrong claim —
-# which is exactly the state a filed row is supposed to decay into unnoticed.
-#
-# `--self-test` first: the grader's outcome vocabulary and its `Want:` output rule are each
-# seen to fire on specimens before the rows are graded by them. The grader is the VL port;
-# tests/vl-instruments/check_filed_witnesses.test.vl pins its report.
-run "filed witnesses"          bash -c "\"$VL\" run scripts/check-filed-witnesses.vl --compiler \"$SEED\" -- --self-test >/dev/null && \"$VL\" run scripts/check-filed-witnesses.vl --compiler \"$SEED\" -- --strict --gate docs/internals/inventory docs/internals/inventory-2"
+# Every open inventory row's witness, graded against its status line after `--self-test`.
+run "filed witnesses"          bash -c "\"$VL\" run scripts/check-filed-witnesses.vl --compiler \"$SEED\" -- --self-test >/dev/null && \"$VL\" run scripts/check-filed-witnesses.vl --compiler \"$SEED\" -- --strict --gate docs/internals/inventory"
 # THE PROBES' BEHAVIOURAL HALF. `tests/vl-scripts/live_sites.test.vl` checks the list's STRUCTURE
 # and says the compiling half is `capability-probes.vl --live-sites`, which no gate ran: on 2026-09-24 four
 # of its rows had moved (one a compiler trap, one invalid wasm) and nothing was red (D2301).

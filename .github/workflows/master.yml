@@ -1,0 +1,176 @@
+# Master push fast proof, self-compile fuel ledger, and GitHub Pages playground deploy.
+name: Master
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: full 40-character master commit to prove (default head)
+        required: false
+        default: ""
+      deploy_pages:
+        description: force Playground Pages deploy
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+  actions: write
+  checks: read
+  pull-requests: read
+  statuses: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: master-${{ github.event_name == 'push' && 'master' || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  fast:
+    uses: ./.github/workflows/ci.yml
+    with:
+      sha: ${{ inputs.sha || '' }}
+      fast: true
+
+  early-base:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+      - name: Post early L2 base status
+        run: bash scripts/early-base-status.sh post "$SHA"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+
+  status:
+    needs: fast
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Post master-fast status
+        run: |
+          case "$RESULT" in success) state=success ;; failure) state=failure ;; *) state=error ;; esac
+          gh api -X POST "repos/$REPO/statuses/$SHA" -f state="$state" -f context=master-fast \
+            -f description="ci.yml fast: $RESULT" -f target_url="$URL" >/dev/null
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ inputs.sha || github.sha }}
+          RESULT: ${{ needs.fast.result }}
+          URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+  fuel-record:
+    needs: fast
+    if: ${{ !cancelled() && needs.fast.outputs.seed_key != '' && needs.fast.outputs.bin_key != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.sha || github.sha }}
+          fetch-depth: 50
+      - uses: actions/cache/restore@v5
+        with:
+          path: scripts/vl-host/target/release/vl
+          key: ${{ needs.fast.outputs.bin_key }}
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v5
+        with:
+          path: |
+            build/vl-compiler.wasm
+            build/vl-compiler.wasm.src
+            build/vl-compiler.wasm.optimized
+            build/vl-compiler.fixpoint.wasm
+            ${{ runner.temp }}/vl-seed-cache
+          key: ${{ needs.fast.outputs.seed_key }}
+          fail-on-cache-miss: true
+      - name: Record self-compile fuel
+        run: scripts/vl-host/target/release/vl run scripts/fuel-record.vl --compiler build/vl-compiler.wasm
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+      - run: bash scripts/warm-seed.sh --fuel
+      - name: Measure L2 base readings
+        continue-on-error: true
+        run: bash scripts/self-compile-time.sh
+        env:
+          SELF_COMPILE_BASE: ${{ inputs.sha || github.sha }}
+      - name: Post self-compile-base status
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ inputs.sha || github.sha }}
+          BIN_KEY: ${{ needs.fast.outputs.bin_key }}
+        run: |
+          set -- ~/.cache/vl/base-fuel-seed/*/fuel
+          [ "$#" = 1 ] && [ -s "$1" ] || exit 0
+          d=$(dirname "$1")
+          desc="fuel=$(cat "$d/fuel") live=$(cat "$d/live") allocs=$(cat "$d/allocs") bytes=$(cat "$d/alloc_bytes") host=$(printf '%s' "$BIN_KEY" | sha256sum | cut -c1-16)"
+          gh api -X POST "repos/$REPO/statuses/$SHA" -f state=success -f context=self-compile-base -f description="$desc" > /dev/null
+      - uses: actions/cache/save@v5
+        with:
+          path: ~/.cache/vl/base-fuel-seed
+          key: vl-base-fuel-m-${{ inputs.sha || github.sha }}-${{ needs.fast.outputs.bin_key }}
+
+  pages-build:
+    needs: fast
+    runs-on: ubuntu-latest
+    outputs:
+      deploy: ${{ steps.check.outputs.deploy }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+      - id: check
+        run: |
+          if [ "${{ inputs.deploy_pages }}" = true ] || git diff --name-only HEAD~1 HEAD | grep -Eq '^(playground/|compiler/|lsp/src/|lsp/syntaxes/|tools/github/|package(-lock)?\.json$)'; then
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.check.outputs.deploy == 'true'
+        uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - if: steps.check.outputs.deploy == 'true'
+        run: npm ci
+      - if: steps.check.outputs.deploy == 'true'
+        uses: actions/configure-pages@v5
+      - if: steps.check.outputs.deploy == 'true'
+        run: scripts/fetch-seed.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - if: steps.check.outputs.deploy == 'true'
+        run: |
+          npm run playground:build && npm run playground:verify && npm run github:build
+          mkdir -p _site
+          cp playground/dist/index.html playground/dist/*.js playground/dist/*.css playground/dist/*.wasm tools/github/dist/vl-github.user.js _site/
+          (cd tools/github/dist/extension && zip -q -r "$GITHUB_WORKSPACE/_site/vl-github-extension.zip" .)
+          touch _site/.nojekyll
+      - if: steps.check.outputs.deploy == 'true'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  pages-deploy:
+    needs: pages-build
+    if: needs.pages-build.outputs.deploy == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
