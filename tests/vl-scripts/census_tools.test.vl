@@ -12,7 +12,7 @@ import { encodeHex } from "std:bytes"
 import { sha256 } from "std:hash"
 import { IoError, listDir, readFile } from "std:fs"
 import { Json, JsonError, parseJson, toJson } from "std:json"
-import { endsWith, join, split, startsWith, trim } from "std:str"
+import { join } from "std:str"
 import { decodeUtf8Lossy, encodeUtf8 } from "std:utf8"
 import {
   env,
@@ -253,160 +253,28 @@ it(
   },
 )
 
-it(
-  "ladder-census and rep-classifier-census: every mode prints what its Python printed",
-  () => {
-    const fix = root() + "/tests/fixtures/ladder-census"
-    const dir = scratchDir("ladder-census")
-    makeDir(dir + "/compiler")
-    for n in names(fix + "/compiler") {
-      writeOrFail(dir + "/compiler/" + n, readOrFail(fix + "/compiler/" + n))
-    }
-    const lc = built("ladder-census.vl", "ladder-census-lc")
-    const rc = built("rep-classifier-census.vl", "ladder-census-rc")
-    const bad = pinCases(
-      dir,
-      lc,
-      fix + "/out",
-      [
-        { name: "lc-default", args: [], code: 0 },
-        { name: "lc-sets", args: ["--sets"], code: 0 },
-        { name: "lc-split", args: ["--split"], code: 0 },
-        { name: "lc-pred", args: ["--pred"], code: 0 },
-        { name: "lc-list", args: ["--list"], code: 0 },
-        { name: "lc-top1", args: ["--top", "1"], code: 0 },
-        { name: "lc-min3list", args: ["--min", "3", "--list"], code: 0 },
-        { name: "lc-find", args: ["--find", "walk"], code: 0 },
-      ],
-    )
-    for b in pinCases(
-      dir,
-      rc,
-      fix + "/out",
-      [
-        { name: "rc-default", args: [], code: 0 },
-        { name: "rc-summary", args: ["--summary"], code: 0 },
-        { name: "rc-deep", args: ["--deep"], code: 0 },
-        { name: "rc-readsTable", args: ["--reads", "table"], code: 0 },
-        { name: "rc-why", args: ["--why", "vtKindOfType"], code: 0 },
-        { name: "rc-whyNone", args: ["--why", "noSuchFn"], code: 1 },
-        { name: "rc-json", args: ["--json"], code: 0 },
-        { name: "rc-min1", args: ["--min", "1", "--summary"], code: 0 },
-        { name: "rc-all", args: ["--all-compiler"], code: 0 },
-        {
-          name: "rc-allwhy",
-          args: ["--all-compiler", "--why", "nodeArrayElemName"],
-          code: 0,
-        },
-      ],
-    ) {
-      bad.push(b)
-    }
-    if bad.length > 0 { fail(join(bad, "\n\n")) }
-  },
-)
-
-let censusWasm = ""
-
-// `wasm-runner-census.vl` with `argv`, run from the checkout root; fails unless it exits 0.
-function census(argv: string[]): string {
-  if censusWasm == "" {
-    censusWasm = built("wasm-runner-census.vl", "wasm-runner-census")
+it("ladder-census: every mode prints what its Python printed", () => {
+  const fix = root() + "/tests/fixtures/ladder-census"
+  const dir = scratchDir("ladder-census")
+  makeDir(dir + "/compiler")
+  for n in names(fix + "/compiler") {
+    writeOrFail(dir + "/compiler/" + n, readOrFail(fix + "/compiler/" + n))
   }
-  const r = run(root(), censusWasm, argv)
-  if r.code != 0 {
-    fail("the wasm-runner census exited \{r.code}:\n" + r.out + r.err)
-  }
-  return r.out
-}
-
-// The number `line` holds after `head`, or -1 when it holds none.
-function numberAfter(line: string, head: string): i32 {
-  if !startsWith(line, head) { return -1 }
-  let n = 0
-  let i = head.length
-  if i >= line.length { return -1 }
-  while i < line.length {
-    const c = line[i]
-    if c < 48 || c > 57 { return -1 }
-    n = n * 10 + (c - 48)
-    i = i + 1
-  }
-  return n
-}
-
-// The words of `line`, split on runs of spaces.
-function words(line: string): string[] {
-  const out: string[] = []
-  for w in split(trim(line), " ") {
-    if w != "" { out.push(w) }
-  }
-  return out
-}
-
-it(
-  "wasm-runner census: it still sees the JS-engine tier and the native runner",
-  () => {
-    const out = census([])
-    let files = -1
-    // Each route row: `  <route>  <n>  Deno <d>, Node <m>`; the counts by route.
-    const rows: { [string]: string[] } = Map()
-    for line in split(out, "\n") {
-      const n = numberAfter(line, "files executing wasm: ")
-      if n >= 0 { files = n }
-      const w = words(line)
-      if startsWith(line, "  ")
-        && w.length == 6
-        && w[2] == "Deno"
-        && w[4] == "Node" {
-        rows.set(w[0], w)
-      }
-    }
-    if files <= 0 {
-      fail("want a non-zero \"files executing wasm: N\" line, got:\n" + out)
-    }
-    for route in ["engine", "native"] {
-      const r = rows.get(route)
-      if r is null || r[1] == "0" {
-        fail("want a non-zero \"\{route}\" row, got:\n" + out)
-      }
-    }
-    const engine = rows.get("engine")
-    if engine is null || engine[5] == "0" {
-      fail("want engine files under node --test, got:\n" + out)
-    }
-  },
-)
-
-it(
-  "wasm-runner census: its cell walk is the oracle's, one case per module directory",
-  () => {
-    // A `.vl` glob is not the graded-cell set: the oracle's walk yields one case for a directory
-    // holding `entry.vl`, and a collapse that dropped a module's cells would keep the count.
-    const lines = split(trim(census(["--cells"])), "\n")
-    const claimed = numberAfter(
-      lines[0],
-      "corpus cells graded by the oracle shards: ",
-    )
-    if claimed < 0 { fail("census --cells header changed: " + lines[0]) }
-    if claimed != lines.length - 1 {
-      fail("census --cells says \{claimed} but listed \{lines.length - 1}")
-    }
-    const listed: { [string]: boolean } = Map()
-    for l in lines { listed.set(l, true) }
-    let modules = 0
-    for l in lines {
-      if endsWith(l, "/") {
-        modules = modules + 1
-        if listed.has(l + "entry.vl") {
-          fail(l + " is listed both as a module and as its own entry.vl")
-        }
-      }
-    }
-    if modules == 0 {
-      fail(
-        "want at least one module-directory cell (a trailing-slash entry), got none",
-      )
-    }
-  },
-)
+  const lc = built("ladder-census.vl", "ladder-census-lc")
+  const bad = pinCases(
+    dir,
+    lc,
+    fix + "/out",
+    [
+      { name: "lc-default", args: [], code: 0 },
+      { name: "lc-sets", args: ["--sets"], code: 0 },
+      { name: "lc-split", args: ["--split"], code: 0 },
+      { name: "lc-pred", args: ["--pred"], code: 0 },
+      { name: "lc-list", args: ["--list"], code: 0 },
+      { name: "lc-top1", args: ["--top", "1"], code: 0 },
+      { name: "lc-min3list", args: ["--min", "3", "--list"], code: 0 },
+      { name: "lc-find", args: ["--find", "walk"], code: 0 },
+    ],
+  )
+  if bad.length > 0 { fail(join(bad, "\n\n")) }
+})

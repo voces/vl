@@ -29,13 +29,12 @@ vl run scripts/profile-rank.vl -- /tmp/p.json 20   # rank by SELF time
 - **Report**: user + sys CPU, median, min/max (and each pair's sign for claims under 10%), and name the heap (`VL_COMPILE_GC_HEAP`).
 - **Fuel is not CPU**: guest fuel excludes GC and cache effects. Check `VL_GC_STATS=1` alongside fuel. Do not use a guest profile as a wall timer.
 
-## Function coverage (`scripts/fn-coverage.vl` / `.ts`)
+## Function coverage (`scripts/fn-coverage.vl`)
 
 Exact execution coverage over a `--names` seed instrumented with binaryen `--log-execution`:
 
 ```sh
 vl build compiler/entry.vl --names -o /tmp/names.wasm
-node scripts/fn-coverage.ts --names /tmp/names.wasm --jobs 4 --out /tmp/never.json
 vl run scripts/fn-coverage.vl -- --names /tmp/names.wasm --matrix --jobs 4
 ```
 
