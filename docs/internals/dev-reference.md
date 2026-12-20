@@ -46,7 +46,7 @@ Assert values with `print(x)` (`@run` tests must assert `@log` or `@trap`).
 ## Ratchets & cost guards
 
 - **Health caps**: `vl run scripts/check-health-caps.vl` enforces downward-only ceilings in `scripts/health-caps.json`.
-- **Architecture ratchets**: `vl run scripts/arch-ratchets-check.vl` compares `scripts/arch-ratchets.vl` and `scripts/phase-state-census.vl` against the merge-base (`scripts/ci-merge-base.sh`). `scripts/fnrep-holds-check.vl` checks FNREP holds against base.
+- **Architecture ratchets**: `vl run scripts/arch-ratchets-check.vl` compares `scripts/arch-ratchets.vl` and `scripts/phase-state-census.vl` against the merge-base (`scripts/ci-merge-base.sh`).
 - **Self-compile fuel**: `scripts/self-compile-time.sh` gates L2 fuel at `+1%` over base master's L2 (`scripts/self-compile-baseline.json`, `scripts/self-compile-ledger.txt`). Post-merge tracking uses `scripts/fuel-record.vl` and `scripts/fuel-series.sh`.
 - **Generated-code cost**: `vl run scripts/plumb-shape-cost.vl -- --check` gates guest fuel (`+5%`) and live memory at compile end (`+5%`).
 - **Wall-time vs fuel**: fuel is the deterministic tripwire; wall-time decisions use `scripts/perf/wall-ab.vl` (interleaved rounds, 95% CI below zero) or `scripts/perf/cache-reading.vl`.
