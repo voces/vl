@@ -1,6 +1,5 @@
 import {
   AtomStrPlan,
-  MemAccessPlan,
   MemOpArm,
   REF_READ_CONTAINER,
   armSiteReads,
@@ -83,7 +82,6 @@ import {
   forInPairValsSlot,
   globalCellKind,
   globalCellStructIdx,
-  globalLetOfRead,
   holderCallMember,
   holderRecordRow,
   holderRecordSigs,
@@ -118,7 +116,6 @@ import {
   memOpArmOf,
   memReadBoxNarrowTy,
   memReadBoxedAtomKind,
-  memberUnionFieldNameRead,
   mfCallbackCloKey,
   mfCallbackFe,
   mfRecvKindOf,
@@ -146,14 +143,20 @@ import {
   stmtIsTailValue,
   structIndexOfExpr,
   structIndexOfObjCtx,
-  structListPopGetElem,
   topLambdaRecordFe,
   unionBoxStoreTyOf,
   unionNameOfRead,
   unionNameRowOfExpr,
 } from "./emit_classify"
 import {
-  AtomEqPlan,
+  ALD_F64,
+  ALD_I32,
+  BoxFieldPlan,
+  EQ_ROOT_EXPR,
+  EqRootPlace,
+  EqRootPlan,
+  ForLitHoistTys,
+  GET_IDX_LEGACY,
   HoleBox,
   IsArm,
   LIST_ARM_NONNULL,
@@ -163,12 +166,24 @@ import {
   LIST_ARM_OWN,
   LIST_ARM_RECS,
   LIST_ARM_WIDE,
+  ListIsAcrossPlan,
+  MapGetOrArm,
+  MapUnionPlan,
+  MemberStep,
   MfDstTys,
   MfPlan,
   MfSrcTys,
+  OptLeafArm,
+  OptMapFieldPlan,
   PushManyPlan,
+  SHARED_NULL_ATOM,
+  SHARED_NULL_BOOL,
+  SHARED_NULL_BOX,
+  SHARED_NULL_DEAD,
+  SHARED_NULL_REF,
   SRT_NARROW,
   SRT_NULSTR,
+  SharedArmMode,
   apartElemRowOf,
   apartElemRowsTake,
   apartIsNum,
@@ -179,10 +194,14 @@ import {
   armsHoldHeap,
   arrLenWideKind,
   arrLitVariantSlot,
+  asBoxToLitUnionKind,
+  asBoxToLitUnionTexts,
   atomKindNeedsValueBox,
   binEqNulNiche,
   boxAtomRetagKind,
   captureSlotOf,
+  coalBoxFieldScalarKind,
+  coalWidens,
   eqOperandRecovers,
   eqRouteOf,
   fieldLitEqOk,
@@ -190,6 +209,8 @@ import {
   holeBoxPlanOf,
   idxArmOf,
   idxCellReadIsNull,
+  idxRowsOn,
+  initBitOf,
   instMapIsNullReadOf,
   isArmOf,
   isArmPatTy,
@@ -200,7 +221,9 @@ import {
   isWholeOfOneListUnion,
   listArmHeapOf,
   listEqArmOf,
+  listFitShadowLocalOf,
   listFitShadowRead,
+  listGetIdxLegacy,
   listIsAcrossRepsPlan,
   listIsArmTag,
   listLeafTyOf,
@@ -219,6 +242,9 @@ import {
   nulRecvNeedsRecover,
   nullReadDstOwnOf,
   numPrimOfKind,
+  numUnionSideKindOf,
+  optLeafKindOf,
+  rcRowOfTy,
   refViewGetFn,
   refViewMay,
   refViewRecvSlot,
@@ -227,6 +253,7 @@ import {
   scalarAtomNameOfKind,
   scalarListUsed,
   scalarWidenConvOp,
+  sharedArmNullOf,
   sharedFieldAnyArmBoxes,
   sharedFieldCodeDispatchable,
   sharedFieldPlanDispatchable,
@@ -234,7 +261,6 @@ import {
   sharedReadTailOf,
   strAccStateReset,
   strEqLitForm,
-  strLexSameValue,
   strLitLenOf,
   structEqApartTakes,
   svDstOfKind,
@@ -255,7 +281,7 @@ import {
   variantFieldSpanOk,
   variantFieldsComparable,
   variantHasCrossTagFits,
-  variantNeedsDiscrim,
+  variantMembershipSteps,
   variantNestedRow,
   variantRefListFieldSlot,
   widenPlanOf,
@@ -275,7 +301,7 @@ export {
   strAccStartTake,
   strCatPartsOf,
 } from "./emit_plan_union"
-import { isOneConstIns } from "./const_init"
+
 import { buildTimeValue, ioArmTail } from "./mem_layout"
 import { genericAliasFeOf } from "./generic_alias"
 import { recArmTagIn } from "./ir_union"
@@ -314,14 +340,10 @@ import {
   asExprNumTgtName,
   asGradualScalar,
   atomStageScr,
-  callRefNestSlot,
   cloEqScr,
-  coalCallScr,
-  coalFieldRecvSlot,
   fnMvMapRefLocal,
   fnMvValStashLocal,
   fnMvValsBkLocal,
-  intMinMaxStashSlot,
   irOnceRefSlotAt,
   irOnceSlotAt,
   leqgScr,
@@ -333,7 +355,6 @@ import {
   mfSrcLocalFor,
   nulRefNichePayloadTy,
   numCastStashSlot,
-  optRecvScr,
   reboxScr,
   scratchSlot,
   sharedFieldRecvSlot,
@@ -347,7 +368,7 @@ import { instHeaderCalleeSlot, instHeaderOn } from "./inst_ty"
 import { instFitReadsAt } from "./inst_is"
 import { recArmDeliveredTy } from "./check_union_arm"
 import { cloLiftCalleeOf, rootStmtSet } from "./ir_lift_scan"
-import { cloLiftWriteCount, cloLifted, cloLiftedFes } from "./ir_lift"
+import { cloLifted, cloLiftedFes } from "./ir_lift"
 export {
   MemAddrPlan,
   NarrowedMapReadArm,
@@ -402,7 +423,6 @@ import {
   identityArmSlot,
   listPayloadStashSlot,
   litAtomCastSlot,
-  nulNicheBoxSlot,
   numCrossEqSlot,
   numLitCastSlot,
   objOrderStashSlot,
@@ -415,7 +435,6 @@ import {
   spreadSrcNulMode,
   structEqStashSlot,
   unionEqArmSlot,
-  unionEqOperandSlot,
   unionEqStashSlot,
   unionEqStashSlot2,
   widenDstBackSlot,
@@ -437,8 +456,6 @@ import {
   sharedFieldArmBoxesAtomSet,
   sharedFieldArmConverts,
   sharedFieldArmLitTexts,
-  sharedFieldArmNulSet,
-  sharedFieldArmNull,
   sharedFieldArmNullable,
   sharedFieldArmSetTexts,
   sharedFieldArmTag,
@@ -457,7 +474,6 @@ import {
   FC_NUL_STR,
   FC_STR,
   FC_STRUCT,
-  FC_UNION,
   INIT_REACH_NEVER,
   LBK_F32_LIST,
   LBK_F64_LIST,
@@ -471,7 +487,6 @@ import {
   LIST_OPEN_CAP,
   ListKind,
   MAP_OP_FIND,
-  MAP_OP_ROWS,
   MF_COUNT,
   MF_INDEX,
   MF_KEYS,
@@ -499,9 +514,7 @@ import {
   VKind,
   aTy,
   armFieldNames,
-  arrLitMint,
   asFailFiles,
-  callRefDepth,
   capCountTbl,
   capNamesFlat,
   capStartTbl,
@@ -520,9 +533,7 @@ import {
   dfeOn,
   emitFailed,
   emitRootIx,
-  envCacheBase,
   envCacheFes,
-  envCacheTys,
   externIdxAt,
   fRecRetTy,
   fRetKind,
@@ -550,21 +561,14 @@ import {
   fnTableSlot,
   fsIdxAt,
   gCellIdx,
-  gConstExprEmit,
-  gEmitNames,
-  gEmitSrcMap,
   gEqHelpFn,
   gEqHelpTy,
   gEqHelpTyN,
   gF32PrintIdx,
   gF64PrintIdx,
-  gFoldAt,
-  gFoldLen,
   gFoldOk,
-  gFoldPool,
   gHeapGlobalIdx,
   gHelpAsFail,
-  gHelpF64Rem,
   gHelpInitFail,
   gHelpRvSync,
   gHelpSvGet,
@@ -576,8 +580,6 @@ import {
   gImports,
   gInitAny,
   gInitAt,
-  gInitBitBase,
-  gInitBitIdx,
   gInitFnReach,
   gInitGIdx,
   gInitGLocs,
@@ -612,8 +614,6 @@ import {
   globalStmts,
   helpBoxArmFn,
   helpBoxNewFn,
-  helpBoxPayloadFn,
-  helpMapOpFn,
   helpMapResyncFn,
   helpUtf8DecFn,
   ia64Ty,
@@ -676,7 +676,6 @@ import {
   synthGlobalIdx,
   synthNullBoxIdx,
   uBoxIdx,
-  uBoxPIdx,
   uDeclared,
   uFieldCount,
   uFieldStart,
@@ -686,7 +685,6 @@ import {
   uVariants,
   unVarCount,
   unVarStart,
-  unionSinkBase,
   variantHeap,
   variantRowOf,
 } from "./emit_state"
@@ -736,7 +734,6 @@ import {
   elabKeyAt,
   elabLetAssigned,
   elabNestedCopyOnChain,
-  elabSpreadNote,
   elabSpreadRunHolderOf,
   elabSpreadRunNote,
   elabSrcDecl,
@@ -1035,27 +1032,51 @@ import {
 } from "./emit_query"
 import { valKeyIsVal } from "./ir_val_key"
 import {
+  ArrChunkPlan,
+  ArrNewPlan,
+  BOX_ARM_ANY,
+  CoalFieldPlan,
+  CoalOptLeafPlan,
+  ForInCopies,
   LIST_FIXED_CAP,
+  OP_MISC_PREFIX,
+  OptBoxLeafPlan,
+  UnionEqPlan,
+  arrLitChunkFlushAt,
+  arrLitDataStoreAt,
+  boxHead,
+  boxNew,
+  boxNewDirect,
+  boxPayload,
+  boxTagIsTail,
   catBackIdxOf,
   catWrapIdxOf,
+  cmMapTy,
+  coalFieldRead,
+  emitEnvCacheClose,
+  emitEnvCacheOpen,
   emitFail,
   emitFailAt,
+  emitFoldedConstRead,
   emitListIdxGuard,
   emitListIdxTrapOf,
+  emitNumLitConstEq,
+  emitNumRepNarrow,
+  emitPrintNullWord,
   emitStrEqCore,
+  envCacheSlotOf,
+  f64RemCallTail,
+  f64RemOperandTail,
   fbArrayCopy,
   fbArrayGet,
   fbArrayLen,
-  fbArrayNew,
   fbArrayNewData,
   fbArrayNewDefault,
   fbArrayNewFixed,
   fbArraySet,
   fbBlock,
-  fbBlockRefNul,
   fbBr,
   fbBrIf,
-  fbBrOnNonNull,
   fbBrOnNull,
   fbCall,
   fbDrop,
@@ -1098,6 +1119,7 @@ import {
   fbI64TruncF32S,
   fbI64TruncF64S,
   fbIf,
+  fbIfForOptLeaf,
   fbIfRef,
   fbIfRefNul,
   fbLocalGet,
@@ -1132,7 +1154,7 @@ import {
   fbUnreachable,
   fbV128ConstZero,
   fbValtype,
-  fbValtypeNullable,
+  hoistRowIsStr,
   idxGuardTake,
   lbBack,
   lbBackTy,
@@ -1158,12 +1180,17 @@ import {
   lhStart,
   listBackOfWrap,
   listBuildRegionOf,
+  listElemStashSlot,
   listIdxStash,
   listIdxValSlot,
   mapKeysBackTyOfKey,
+  mapOpTail,
   mapTypeIdxOf,
+  membershipClose,
+  membershipOpen,
   mvValElemHeapOf,
   mvValsBackOf,
+  nulTestRefTail,
   pkBackAt,
   pkWrapAt,
   pushFieldStorage,
@@ -1172,9 +1199,13 @@ import {
   refViewLenFn,
   refViewSyncFn,
   rvTestView,
+  sharedRecvSlotGet,
   strEqLitTail,
+  strI32Slot,
+  structEqApartNulOpen,
   svTestView,
-  vidConstBoxSeen,
+  unionEqTagTail,
+  variantTagTail,
   vidHeapHasSub,
   vidHeapIdIs,
   vidHeapIs,
@@ -1182,10 +1213,8 @@ import {
   vidResvIs,
   vkIsNonNullRef,
   wBytes,
-  wDropBack,
   wLen,
   wNegateConstFrom,
-  wPeekBack,
   wPos,
   wTarget,
   wU8,
@@ -1215,9 +1244,7 @@ import {
   variantFieldIsLitUnionArray,
   variantFieldIsNulStr,
   variantFieldIsRecordRef,
-  variantFieldNumKind,
   variantFieldPackedRow,
-  variantFieldStorageKind,
   variantFieldTypeAt,
 } from "./emit_atom_kinds"
 import {
@@ -1301,7 +1328,6 @@ import {
   unionTyHasBoxKind,
   unionTyMemberTys,
   variantDiscrimFieldNeeded,
-  variantFieldLitLexes,
   variantHasDiscrimField,
 } from "./emit_map_twins"
 import {
@@ -1330,7 +1356,6 @@ import {
 import {
   mapCtorShapeOf,
   mvSlotNullable,
-  mvValStructIdxOf,
   mvValVariantOf,
   narrowedNulStructArm,
   rlElemInnerSlot,
@@ -1339,7 +1364,6 @@ import {
   sFieldMapShape,
   sFieldRefSlot,
   structRowFieldStoresAtom,
-  structRowOfAnnTy,
   structRowOfRecordTy,
   variantRowFieldStoresAtom,
 } from "./emit_shape_rows"
@@ -1593,14 +1617,12 @@ import {
   NULL_OWN_BOX,
   NULL_OWN_NONE,
   NULL_OWN_STR,
-  NullRet,
   coalArmOf,
   coalHoleMapReadValTy,
   coalNicheArmOf,
   coalNulRefArmOf,
   coalNullArmShaped,
   coalResultBoxName,
-  coalResultKindOf,
   coalRetypedDeadJoinTy,
   coalSoleStmt,
   coalStashResidualKind,
@@ -2136,46 +2158,6 @@ export function irEnvCached(fe: i32): boolean {
   return envCacheFes.length > 0 && envCacheSlotOf(fe) >= 0
 }
 
-// The frame slot caching nested function `fe`'s environment, or -1 when this frame caches none.
-export function envCacheSlotOfFe(fe: i32): i32 {
-  return if envCacheFes.length > 0 { envCacheSlotOf(fe) } else { -1 }
-}
-
-// Drops the environment of `fe` this frame caches, if any, where its declaration runs.
-export function emitEnvCacheDrop(fe: i32) {
-  const ck = envCacheSlotOfFe(fe)
-  if ck >= 0 {
-    fbRefNull(envCacheTys[ck - envCacheBase])
-    fbLocalSet(ck)
-  }
-  return 0
-}
-
-// Opens the build of a cached environment in slot `ck`: only when the slot is still empty.
-export function emitEnvCacheOpen(ck: i32) {
-  fbLocalGet(ck)
-  fbRefIsNull()
-  fbIf(64) // 0x40 void
-  return 0
-}
-
-// Closes it: the new environment into the slot, then the slot's environment.
-export function emitEnvCacheClose(ck: i32) {
-  fbLocalSet(ck)
-  fbEnd()
-  fbLocalGet(ck)
-  return 0
-}
-
-function envCacheSlotOf(fe: i32): i32 {
-  let k = 0
-  while k < envCacheFes.length {
-    if envCacheFes[k] == fe { return envCacheBase + k }
-    k = k + 1
-  }
-  return -1
-}
-
 // `emitClosureValueCore` for a function already checked to have a closure signature.
 function emitClosureValueOf(fe: i32, fnIx: i32) {
   const envIdx = fnEnvIdxOf(fe)
@@ -2228,15 +2210,6 @@ function emitClosureEnvOf(fe: i32, fnIx: i32, envIdx: i32) {
   return 0
 }
 
-// Member function `fe`'s closure identity (`cloDeclOf`) as an i32, for a compare against a
-// closure's field 2; `fe` is marked address-taken, as a closure of it would be.
-export function cloDeclConstTail(fe: i32) {
-  markFnAddrTaken(fe)
-  const decl = cloDeclOf(fe)
-  fbI32Const(fnTableSlot(decl))
-  return 0
-}
-
 // Type `t` past its null where it carries a tagged function set, or with `elem` its list element
 // or map value past theirs; -1 for none.
 export function tagSetTyPast(t: i32, elem: boolean): i32 {
@@ -2251,13 +2224,6 @@ export function tagSetTyPast(t: i32, elem: boolean): i32 {
 // Whether type `t` admits `null`.
 export function tyHasNull(t: i32): boolean {
   return t >= 0 && nonNullTy(t) != t
-}
-
-// A tagged id `id` in the `i32 | null` box a nullable id is stored as.
-export function tagIdBoxTail(id: i32) {
-  fbI32Const(scalarTagOfKind(0))
-  fbI32Const(id)
-  return atomBoxTail(0)
 }
 
 // Completes a closure of `fe` over the env on the stack: its id and declaration, then the struct.
@@ -2539,12 +2505,6 @@ export function objLitVariantDropStashAt(objIx: i32, vi: i32, fnIx: i32): i32 {
     fj = fj + 1
   }
   return vi
-}
-
-// After a variant literal's fields in layout order: `struct.new` of row `vi`'s heap type.
-export function variantStructNewTail(vi: i32): i32 {
-  fbStructNew(variantHeap(vi))
-  return 0
 }
 
 // Whether the literal at `objIx` writes a field outside `armFieldNames[start..start+cnt)`. Such
@@ -2840,15 +2800,6 @@ function emitRecCopyIntoMember(
   fbStructNew(variantHeap(vi))
   boxNew(self)
   return 0
-}
-
-// The struct row of the record `ty` or `ty | null`, or -1.
-function rcRowOfTy(ty: i32): i32 {
-  if ty < 0 { return -1 }
-  const inner = nullableInnerOrNone(ty)
-  const t = if inner >= 0 { inner } else { ty }
-  const r = structIndexOfTy(t)
-  return if r >= 0 { r } else { structRowOfAnnTy(t, t) }
 }
 
 // Whether any field of destination row `dRow` is copied at a nested row (`rcNestedRow`).
@@ -3686,52 +3637,6 @@ function numLitEqAt(w: string, lv: string) {
   return 0
 }
 
-// A fresh lazy-frame slot holding a receiver of base `base`, an integer or a float.
-function numLitOnceSlot(base: string): i32 {
-  if base == "i64" { return listElemStashSlot("i64list", 0) }
-  if base == "f64" { return listElemStashSlot("f64list", 0) }
-  if base == "f32" { return listElemStashSlot("f32list", 0) }
-  return strI32Slot()
-}
-
-// Compares the `base` value on the stack, an integer or a float, with the literal `lv`.
-function emitNumLitConstEq(base: string, lv: string) {
-  if base == "f64" {
-    fbF64Const(lv)
-    fbI32Bin(97) // 0x61 f64.eq
-    return 0
-  }
-  if base == "f32" {
-    fbF32Const(lv)
-    fbI32Bin(91) // 0x5b f32.eq
-    return 0
-  }
-  if base == "i64" {
-    const pr = parseI64Pair(lv)
-    fbI64Const(pr[0], pr[1])
-    fbI32Bin(81) // 0x51 i64.eq
-    return 0
-  }
-  fbI32Const(parseI32(lv))
-  fbI32Bin(70) // 0x46 i32.eq
-  return 0
-}
-
-// After a `boolean | null`'s i32: its null is the sentinel 2. Returns 1, the ladder's "claimed".
-export function nulTestBoolTail(invert: boolean): i32 {
-  fbI32Const(2)
-  if invert { fbI32Bin(71) } else { fbI32Bin(70) }
-  return 1
-}
-
-// After a `K | null` value: its compare with the sentinel below every atom id, `i32.ne` for
-// `invert`. Returns 1, the ladder's "claimed".
-export function nulTestAtomTail(invert: boolean): i32 {
-  fbI32Const(-1)
-  if invert { fbI32Bin(71) } else { fbI32Bin(70) }
-  return 1
-}
-
 // The null test for a nullable value — `x == null`/`x != null` and the `x is null`/`x is
 // <member>` guard ask the same question of the same rep. Leaves a 0/1 i32 (1 = null unless
 // `invert`); 0 means no arm claims the rep. `nicheOnly` restricts to single-non-null-member
@@ -3757,22 +3662,6 @@ function emitNulIsNullTest(
       + arm
       + "`, which the IR never takes",
   )
-}
-
-// After a union box: its tag compared with `null`'s, `i32.ne` for `invert`. Returns 1.
-export function nulTestBoxTagTail(invert: boolean): i32 {
-  fbStructGet(uBoxIdx, 0)
-  fbI32Const(nullBoxTag())
-  if invert { fbI32Bin(71) } else { fbI32Bin(70) }
-  return 1
-}
-
-// After a nullable ref's raw value: `ref.is_null`, then `i32.eqz` for `invert`. Returns 1, the
-// ladder's "claimed".
-export function nulTestRefTail(invert: boolean): i32 {
-  fbRefIsNull()
-  if invert { fbI32Eqz() }
-  return 1
 }
 
 // Compares the string on the stack with member literal `lex`, a quoted lexeme, leaving 0/1.
@@ -4603,21 +4492,6 @@ function emptyFitArmRowOf(
   return r
 }
 
-// After row `i`'s first receiver read: its arm test (the box tag, or non-null), then the `if`.
-export function emptyFitArmHead(p: EmptyFitArmsPlan, i: i32) {
-  if p.eaBoxed {
-    fbStructGet(uBoxIdx, 0)
-    fbI32Const(p.eaRows[i].erTag)
-    fbI32Bin(70) // 0x46 i32.eq
-  } else {
-    fbRefIsNull()
-    fbI32Eqz()
-  }
-  // <arm test> if (result i32) { <the arm's list is empty> } else { 0 }
-  fbIf(127)
-  return 0
-}
-
 // After row `i`'s second receiver read: the arm's list, its emptiness walk, the `else 0`, and
 // the `i32.or` onto the rows before it.
 export function emptyFitArmBody(p: EmptyFitArmsPlan, i: i32) {
@@ -4837,41 +4711,6 @@ export function listFitShadowReadsRow(rowTy: i32, ix: i32, fnIx: i32): boolean {
   return t >= 0 && !narListReadsDecl(ix) && tySameSealed(rowTy, t)
 }
 
-// Whether wasm local `loc` holds an `is` arm's empty `K[]` this frame's `listFitShadowSet` stored.
-export function listFitShadowHolds(loc: i32): boolean {
-  for l in fitShLocal {
-    if l == loc { return true }
-  }
-  return false
-}
-
-// The local `listFitShadowSet` stored `is` test `isIx`'s `K[]` in (its name, `K` and receiver
-// local's row), or -1 before it is stored.
-export function listFitShadowLocalOf(isIx: i32, fnIx: i32): i32 {
-  const nd = nodeAt(isIx)
-  if !(nd is IsExpr) { return -1 }
-  const key = listFitShadowKey(unwrapParen(nd.isObj))
-  if key == "" { return -1 }
-  const kTy = isVarTyIxOf(isIx)
-  const recvLoc = listFitShadowRecvOf(
-    fnIx,
-    listFitShadowRootOf(unwrapParen(nd.isObj)),
-  )
-  let loc = -1
-  let i = 0
-  while i < fitShName.length {
-    if (
-      fitShName[i] == key
-      && tySame(fitShTy[i], kTy)
-      && fitShRecv[i] == recvLoc
-    ) {
-      loc = fitShLocal[i]
-    }
-    i = i + 1
-  }
-  return loc
-}
-
 // Whether the list at `recv` reads an `is K[]` arm's empty `K[]` whose elements are refs, which no
 // push in the arm grows.
 function listFitShadowIsRef(recv: i32, fnIx: i32): boolean {
@@ -4887,15 +4726,6 @@ function listFitGrowHolds(loc: i32): boolean {
     if l == loc { return true }
   }
   return false
-}
-
-// The grow row of pushing `is K[]` test `isIx` over a named receiver (`listFitGrowRow`), or -1.
-export function listFitGrowOf(isIx: i32, fnIx: i32): i32 {
-  const nd = nodeAt(isIx)
-  if !(nd is IsExpr) { return -1 }
-  const r = unwrapParen(nd.isObj)
-  if r < 0 || r >= P.nodes.length || !(nodeAt(r) is Ident) { return -1 }
-  return listFitGrowRow(r, isVarTyIxOf(isIx), fnIx)
 }
 
 // With the test's answer on the stack inside the `if` `emitListEmptyFitIs` opened on a null
@@ -5548,61 +5378,6 @@ function emitVariantDiscrimTest(recvIx: i32, vi: i32, fnIx: i32) {
   return 0
 }
 
-// One compare of an arm's membership: field `msFi` against literal `msLex`, or'd onto the field's
-// earlier literals (`msOr`), then and'd onto the earlier fields (`msAnd`).
-export type MemberStep = {
-  msFi: i32,
-  msLex: string,
-  msOr: boolean,
-  msAnd: boolean,
-}
-
-// Arm `vi`'s membership compares, the one rule `is` and every cast answer (D1023): each needed
-// field's literals, or'd within the field and and'd across fields. Each caller writes them between
-// `membershipOpen` and `membershipClose`, its box pushed before each. Empty where the tag settles it.
-export function variantMembershipSteps(vi: i32): MemberStep[] {
-  const out: MemberStep[] = []
-  if vi < 0 || vi >= uFieldCount.length || !variantNeedsDiscrim(vi) {
-    return out
-  }
-  let first = true
-  let fi = 0
-  while fi < uFieldCount[vi] {
-    if variantDiscrimFieldNeeded(vi, fi) {
-      const lexes = variantFieldLitLexes(vi, fi)
-      // A needed field with no literals is refused at its step (`msLex` "").
-      if lexes.length == 0 { lexes.push("") }
-      let li = 0
-      while li < lexes.length {
-        const st: MemberStep = {
-          msFi: fi,
-          msLex: lexes[li],
-          msOr: li > 0,
-          msAnd: !first && li == lexes.length - 1,
-        }
-        out.push(st)
-        li = li + 1
-      }
-      first = false
-    }
-    fi = fi + 1
-  }
-  return out
-}
-
-// Opens the membership on the tag test's result: `if (result i32)`, its `else` 0 at the close.
-export function membershipOpen() {
-  fbIf(127) // 0x04 if, i32 result
-  return 0
-}
-
-export function membershipClose() {
-  fbElse()
-  fbI32Const(0)
-  fbEnd()
-  return 0
-}
-
 // Step `st` of arm `vi`'s membership, its box on the stack: the compare, then its joins.
 export function membershipStepTail(vi: i32, st: MemberStep, fnIx: i32): i32 {
   if guardVariantFieldSpan(vi, "membershipStepTail") < 0 { return -1 }
@@ -5801,30 +5576,6 @@ function isTagWhollyTested(
     i = i + 1
   }
   return true
-}
-
-// `listIsAcrossRepsPlan`'s answer for `is` test `isIx`: the tested list type, per tag how it is
-// tested and the slots its loop walks; `lpOk` false when the test is not that shape.
-export type ListIsAcrossPlan = {
-  lpChk: i32,
-  lpTags: i32[],
-  lpFits: i32[],
-  lpSlots: i32[][],
-  lpOk: boolean,
-}
-
-// The plan `emitListIsAcrossReps` and the IR's `RListIsAcross` write `nd` (at `isIx`) by.
-export function listIsAcrossPlanOf(
-  isIx: i32,
-  nd: IsExpr,
-  fnIx: i32,
-): ListIsAcrossPlan {
-  const chk = isVarTyIxOf(isIx)
-  const tags: i32[] = []
-  const fits: i32[] = []
-  const slotsAt: i32[][] = []
-  const ok = listIsAcrossRepsPlan(nd.isObj, chk, fnIx, tags, fits, slotsAt)
-  return { lpChk: chk, lpTags: tags, lpFits: fits, lpSlots: slotsAt, lpOk: ok }
 }
 
 // After `nd`'s receiver: its box into `slot`, then plan `p`'s test, false on a null box. 1 once
@@ -6033,38 +5784,9 @@ function emitListIsAcrossRepsAt(
 
 const LIST_ARM_STRS = 2
 
-// After the operand's `i`-th read: whether it is member `text`'s atom, or'd onto the reads before.
-export function atomEqIsTail(text: string, i: i32) {
-  fbI32Const(internAtom(quoteLex(text)))
-  fbI32Bin(70)
-  memberOrTail(i)
-}
-
-// After member `i`'s compare in a membership test: or-ed into the earlier members' answer.
-export function memberOrTail(i: i32) {
-  if i > 0 { fbI32Bin(114) }
-}
-
-// After a box: its tag compared with `tag`.
-export function boxTagIsTail(tag: i32) {
-  fbStructGet(uBoxIdx, 0)
-  fbI32Const(tag)
-  fbI32Bin(70)
-  return 1
-}
-
 // The tag box-tag `is` test `isIx` compares: its pattern's arm tag at the receiver, or -1.
 export function isArmTagOf(isIx: i32, nd: IsExpr, fnIx: i32): i32 {
   return isArmTagOfTy(isArmPatTy(isIx, nd, fnIx))
-}
-
-// After the non-null receiver of struct row `si`: field `prop`'s box and its tag compared with
-// `tag`, closing `optFieldIsOpen`'s `if`.
-export function optFieldIsTail(si: i32, prop: string, tag: i32) {
-  fbStructGet(sHeapIdx[si], sFieldIndex(si, prop))
-  boxTagIsTail(tag)
-  fbEnd()
-  return 0
 }
 
 // After a re-read receiver of `recvIx`: its compare with member `lv` at the receiver's width,
@@ -6072,30 +5794,6 @@ export function optFieldIsTail(si: i32, prop: string, tag: i32) {
 export function numLitEqTail(recvIx: i32, lv: string, i: i32, fnIx: i32) {
   numLitEqAt(exprScalarWidth(recvIx, fnIx), lv)
   if i > 0 { fbI32Bin(114) }
-  return 0
-}
-
-// After a once-read receiver of base `base`: kept in a fresh lazy-frame slot (`numLitOnceSlot`),
-// which it returns for the members to read.
-export function numLitOnceStash(base: string): i32 {
-  const slot = numLitOnceSlot(base)
-  fbLocalSet(slot)
-  return slot
-}
-
-// The once-read receiver in `slot`, compared with member `lv`, or-ed in from the second (`i`) on.
-export function numLitOnceMember(slot: i32, base: string, lv: string, i: i32) {
-  fbLocalGet(slot)
-  emitNumLitConstEq(base, lv)
-  if i > 0 { fbI32Bin(114) }
-  return 0
-}
-
-// After a box: whether its tag is variant `vi`'s.
-export function variantTagTail(vi: i32) {
-  fbStructGet(uBoxIdx, 0)
-  fbI32Const(uTags[vi])
-  fbI32Bin(70)
   return 0
 }
 
@@ -6652,20 +6350,6 @@ export function narrowedMemTail(vi: i32, idx: i32, memIx: i32, fnIx: i32) {
   return 0
 }
 
-// A staged `?.` receiver's value into its stash, kept on the stack.
-export function optRecvStashTee() {
-  fbLocalTee(optRecvScr())
-  return 0
-}
-
-// A staged `?.` receiver `exprIx` read back from its stash, cast (`asRef`) to its record's heap.
-// 0, or -1 for a receiver with no struct row.
-export function optRecvStashGet(exprIx: i32, fnIx: i32, asRef: boolean): i32 {
-  fbLocalGet(optRecvScr())
-  if !asRef { return 0 }
-  return optRecvStashCast(exprIx, fnIx)
-}
-
 // The cast of a staged `?.` receiver `exprIx`, just read, to its record's heap.
 export function optRecvStashCast(exprIx: i32, fnIx: i32): i32 {
   const sri = structIndexOfExpr(exprIx, fnIx)
@@ -6829,16 +6513,9 @@ function emitListGetIdx(idxIx: i32, fnIx: i32) {
 // fused `xs.get(i) ?? d` holds for it (`irListGetIdxRead`).
 export let listGetIdxHook: (idxIx: i32, fnIx: i32) => i32 = listGetIdxLegacy
 
-const GET_IDX_LEGACY = -2
-
 // How an un-staged `.get` receiver is read: its expression, or the operand the IR's lowering of a
 // fused `xs.get(i) ?? d` holds for it (`irListGetRecvRead`).
 export let listGetRecvHook: (objIx: i32, fnIx: i32) => i32 = listGetIdxLegacy
-
-// `listGetIdxHook` outside the IR: no operand, so the index is its expression.
-export function listGetIdxLegacy(_idxIx: i32, _fnIx: i32): i32 {
-  return GET_IDX_LEGACY
-}
 
 // Push a `.get` receiver through the IR's hook (`irListGetRecvRead`).
 function emitListGetRecv(objIx: i32, fnIx: i32, _heap: i32) {
@@ -6863,21 +6540,6 @@ function optReadRecoverNonNull(exprIx: i32, fnIx: i32): i32 {
   if t >= 0 && tyExcludesNull(t) { fbRefAsNonNull() }
   return 0
 }
-
-// How `emitOptMemberValueGo` writes a standalone `?.` leaf, by the leaf field's kind and the read's
-// own rep: a nullable reference's `if` (`record`, `ref`, `map`, `closure`, `nulstr`), the i32
-// sentinel's (`sentinel`), the union box's over a union field or a scalar (`boxUnion`,
-// `boxScalar`), a chain the instance pins non-null (`nonNull`), or `fail`.
-export type OptLeafArm = "record"
-  | "ref"
-  | "map"
-  | "closure"
-  | "sentinel"
-  | "boxUnion"
-  | "boxScalar"
-  | "nulstr"
-  | "nonNull"
-  | "fail"
 
 // The arm standalone `?.` at `exprIx` takes in `emitOptMemberValueGo`'s order, past its `null`
 // unit read; the IR builder asks it too.
@@ -7184,12 +6846,7 @@ export function refArrayUnionUnboxTail(exprIx: i32, fnIx: i32) {
 // Set while a `.push` receiver is emitted: an append into a stand-in empty list would be lost,
 // so a push keeps the plain cast and traps loudly instead (D4949).
 export let listCastForPush = false
-
-// Sets or clears `listCastForPush` around a `.push` receiver's write, as `pushRecvLocal` does.
-export function pushRecvCastSet(on: boolean) {
-  listCastForPush = on
-  return 0
-}
+export function pushRecvCastSet(on: boolean) { listCastForPush = on }
 
 // Whether reading receiver `recvIx` unboxes a list arm, the read `listPayloadCastTail` casts and
 // `listCastForPush` makes strict: a narrowed binding, field or element, at the receiver or inside
@@ -7410,56 +7067,6 @@ export function cloArmBoxHead(unionTy: i32, exprIx: i32, fnIx: i32): i32 {
   return fbI32Const(cloArmTagOfTy(arm))
 }
 
-// The head of map `exprIx` boxed into union `unionTy` under its map arm's tag: the tag, or -1
-// where the arm names none. The shape is member type `memTy`'s where a plan names one (else -1, the
-// node's). The value and the `struct.new` follow (`emitHoleBox`'s `map`).
-export function mapArmBoxHead(
-  unionTy: i32,
-  memTy: i32,
-  exprIx: i32,
-  fnIx: i32,
-): i32 {
-  const sh = if memTy >= 0 { mapShapeOfTyPeeled(memTy) } else { mapShapeAt(exprIx, fnIx) }
-  const tag = mapBoxTagOf(sh, unionTy, exprIx, fnIx)
-  if tag < 0 { return -1 }
-  return fbI32Const(tag)
-}
-
-// Ahead of a `M | null` value boxed under map arm tag `tag`: the box's block, and the tag's, which
-// the value's null branch carries out (`emitNulMapArmBox`).
-export function nulMapArmBoxHead(tag: i32): i32 {
-  if tag < 0 {
-    return emitFail("emitProgram: a nullable map's union names no map arm tag")
-  }
-  fbBlockRefNul(uBoxIdx, false) // (ref $uBox) blocktype
-  fbBlock(127) // i32: the tag, carried out when the value is null
-  fbI32Const(tag)
-  return 0
-}
-
-// After the value: on a map, its arm's box out of the outer block; on null, the tag dropped.
-function nulMapArmBoxPresent() {
-  fbBrOnNull(0)
-  boxNewDirect() // { tag, map struct ref }
-  fbBr(1)
-  fbEnd()
-  fbDrop()
-  return 0
-}
-
-function nulMapArmBoxNull() {
-  boxNullNew() // { null tag, unread }
-  return 0
-}
-
-// `emitNulMapArmBox`'s tail past its value, the null path the null box.
-export function nulMapArmBoxTail(): i32 {
-  nulMapArmBoxPresent()
-  nulMapArmBoxNull()
-  fbEnd()
-  return 0
-}
-
 // After a `K | null` atom's id: the null tag if the id is -1, else its member string among
 // `nlTexts` under the string tag, boxed.
 export function atomNulStrTail(nlTexts: string[]): i32 {
@@ -7481,10 +7088,6 @@ export function atomNulStrTail(nlTexts: string[]): i32 {
   boxNewDirect()
   return 0
 }
-
-// After a value-atom box's tag and payload of kind `cak`: a scalar wraps in its value box (a
-// string or list rides the anyref as itself), then the box.
-export function atomBoxTail(cak: i32): i32 { return atomArmBoxTail(cak, true) }
 
 // A value-atom payload of kind `cak` as the box's `anyref` holds it: a scalar wrapped in its value
 // box, a string or list as itself.
@@ -7545,18 +7148,6 @@ export function unionIfAtDstWhy(ixIn: i32, fnIx: i32, unionTy: i32): string {
 // the variant ref is the payload type, so no field copy. Box-typed positions only; exported for
 // `emit_sections.vl`'s module-global cells, which are box-typed too.
 
-// The head of a `null`-typed value's box: the null tag, ahead of its payload.
-export function nulNoneBoxHead() {
-  fbI32Const(nullBoxTag())
-  return 0
-}
-
-// The tail of a `null`-typed value's box, once its payload is written: the box itself.
-export function nulNoneBoxTail() {
-  boxNewDirect()
-  return 0
-}
-
 // Whether a store of `rhs` into the `null[]` at `arrIx` writes the unit with no sentinel of its
 // own: a `null` literal stamped with no niche, an assignment or call `boxOperandIsNulNone` names,
 // or a read of one whose destination names no null (D17300).
@@ -7605,8 +7196,6 @@ export function holeBoxTyAt(exprIx: i32, fnIx: i32): i32 {
 
 // A box site's arm: a variant index, or one of these for a payload that is no union record arm.
 export const BOX_ARM_NONREC = -1
-export const BOX_ARM_ANY = -2
-
 // Whether union arm `vi`'s record is its own box: its heap carries the arm's tag as the id and
 // no other tag. The one layout test; every other arm is boxed in `$uBoxP`.
 export function armSelfBoxed(vi: i32): boolean {
@@ -7620,49 +7209,6 @@ export function armSelfAtHeap(vi: i32, heap: i32): boolean {
   return armSelfBoxed(vi) && heap >= 0 && heap == variantHeap(vi)
 }
 
-// The struct row a record payload `exprIx` is built at: the expression's own, else its checked
-// type's. A record no prefix subtype of a union arm can be built (D17977), so the type names the
-// value's own row.
-export function boxPayloadRowOf(exprIx: i32, fnIx: i32): i32 {
-  const si = structIndexOfExpr(exprIx, fnIx)
-  if si >= 0 { return si }
-  // At module scope a node's type is the one it is delivered at, not the value's own.
-  if fnIx < 0 { return -1 }
-  return rcRowOfTy(nodeTyAt(exprIx, fnIx))
-}
-
-// Before a record arm's payload: arm `vi`'s tag, unless the box is the record itself (`self`).
-export function boxHead(vi: i32, self: boolean): i32 {
-  if vi < 0 || vi >= uTags.length {
-    return emitFail("a record box arm whose kind names no union tag")
-  }
-  if self { return 0 }
-  return fbI32Const(uTags[vi])
-}
-
-// After a box's tag and payload: the union value, unless the box is the record itself (`self`).
-// `__box_new__` returns a record whose id is the tag as it is, so no route boxes an arm's own
-// record and a read of an arm no heap subtypes needs no test (`vidHeapStatic`).
-export function boxNew(self: boolean): i32 {
-  if self { return 0 }
-  if gConstExprEmit {
-    vidConstBoxSeen()
-    return boxNewDirect()
-  }
-  fbCall(helpBoxNewFn())
-  fc.uBoxNewEnd = wPos()
-  fc.uBoxNewCanon = true
-  return 0
-}
-// After a box's tag and a payload no record is (a scalar's value box, a string, list, map,
-// closure or null): the payload box, built directly. That is `__box_new__`'s result only for such
-// a payload; a record here would stay boxed under its own tag, which a static read cannot see
-// (`scripts/box-direct-check.vl` checks a built module).
-export function boxNewDirect(): i32 {
-  fbStructNew(uBoxPIdx)
-  fc.uBoxNewCanon = false
-  return 0
-}
 // After a box's tag and a value-atom payload of kind `k`: a scalar's value box, its own box with
 // the tag as its id (`scalarSelfBoxed`); else the payload, a vector's value box included, boxed
 // directly when `direct`, through `__box_new__` otherwise.
@@ -7727,22 +7273,6 @@ export function recBoxNew(vi: i32, self: boolean): i32 {
   if dfeOn { dfeCallee.push(helpBoxNewFn()) }
   fc.uBoxNewCanon = true
   return 0
-}
-// A sink's one box from its pair, for every sink close: built directly unless a box it holds may
-// be a record (`fc.uSinkCanon`).
-export function sinkBoxNew(): i32 {
-  if fc.uSinkCanon { return boxNew(false) }
-  return boxNewDirect()
-}
-
-// A union value's payload as `anyref`. `BOX_ARM_ANY` tests at run time whether the value is a
-// payload box or a record that is its own box; `BOX_ARM_NONREC` names a payload no record is.
-export function boxPayload(arm: i32): i32 {
-  if arm != BOX_ARM_ANY {
-    fbRefCast(uBoxPIdx)
-    return fbStructGet(uBoxPIdx, 1)
-  }
-  return fbCall(helpBoxPayloadFn())
 }
 // `boxPayloadAs`: the payload cast to heap `h`, read without a test where `h` is no record that
 // can be its own box, or one no union value can hold boxed (`vidHeapStatic`).
@@ -8065,10 +7595,6 @@ function emitUnionAtomPayloadEq(k: i32, fnIx: i32) {
   return 0
 }
 
-// A union `==` against a concrete operand on its plain arm: the box's tag `uqTag`, and value-atom
-// kind `uqKind` the payload and operand compare at; -1 where a stash, null leg or other arm writes.
-export type UnionEqPlan = { uqKind: i32, uqTag: i32 }
-
 // The plan of box `boxIx` against `otherIx`: a re-readable box whose union carries the operand's
 // arm, with no null leg on the operand's side. `emitUnionConcreteEq` writes the rest itself.
 export function unionConcreteEqPlanOf(
@@ -8132,29 +7658,6 @@ export function unionEqStashPlanOf(
     ),
   }
   return p
-}
-
-// After the stashed arm's one box read: the stash, the tag tail, and the stash read back.
-export function unionEqStashTail(qp: UnionEqPlan): i32 {
-  fbLocalTee(unionEqStashSlot())
-  unionEqTagTail(qp)
-  fbLocalGet(unionEqStashSlot())
-  return 0
-}
-
-// What a union `==` takes before its first box read: its stash slot, which the frame holds.
-export function unionEqHead(): i32 {
-  unionEqStashSlot()
-  return 0
-}
-
-// After the box's first read: its tag against the plan's, opening the payload compare's `if`.
-export function unionEqTagTail(qp: UnionEqPlan): i32 {
-  fbStructGet(uBoxIdx, 0)
-  fbI32Const(qp.uqTag)
-  fbI32Bin(70)
-  fbIf(127)
-  return 0
 }
 
 // After the box's second read: its payload unboxed at the plan's kind.
@@ -8245,49 +7748,7 @@ function unionEqSideMoves(boxIx: i32, otherIx: i32, opLeft: boolean): boolean {
   return opLeft && !exprEffectFree(unwrapParen(boxIx))
 }
 
-// After a null-leg operand: its null test at leg `leg` (1 a `K | null` id, 2 the `boolean | null`
-// niche, 3 a nullable ref), opening the leg's `if`.
-export function unionEqNulTestTail(leg: i32): i32 {
-  if leg == 1 {
-    fbI32Const(-1)
-    fbI32Bin(70)
-  } else if leg == 2 {
-    fbI32Const(2)
-    fbI32Bin(70)
-  } else {
-    fbRefIsNull()
-  }
-  fbIf(127)
-  return 0
-}
-
-// After the plain arm's operand under a null leg: its non-null assertion where `nonNull`, the
-// compare, the leg's end, and `!=`'s negation.
-export function unionEqNulEndTail(
-  qp: UnionEqPlan,
-  nonNull: boolean,
-  isNe: boolean,
-  fnIx: i32,
-): i32 {
-  if nonNull { fbRefAsNonNull() }
-  if unionEqCmpTail(qp, false, fnIx) < 0 { return -1 }
-  fbEnd()
-  if isNe { fbI32Eqz() }
-  return 0
-}
-
 export let unionEqStageDepth = 0
-
-// The open null-leg level's operand slot for leg `leg` (3 a string ref, else an i32).
-export function unionEqNulOpSlot(leg: i32): i32 {
-  const key = if leg == 3 { 0 } else { 1 }
-  return unionEqOperandSlot((unionEqStageDepth - 1) * 100000 + key)
-}
-
-// The open null-leg level's box slot.
-export function unionEqNulBoxSlot(): i32 {
-  return unionEqOperandSlot((unionEqStageDepth - 1) * 100000 + 6)
-}
 
 // After a `K | null` operand's id read back: its decode to the member string (D17066).
 export function unionEqAtomOperandTail(otherIx: i32, fnIx: i32): i32 {
@@ -8309,69 +7770,6 @@ export function unionEqStagedPlanOf(
   if qp.uqKind >= 0 { return qp }
   return unionEqStashPlanOf(boxIx, otherIx, fnIx)
 }
-
-// Opens a staged compare at arm kind `k`: this level's operand and box slots, in that order, then
-// one level deeper for a compare nested in a side. -1 where the kind has no slot.
-export function unionEqStageOpen(k: i32): i32 {
-  const lvl = unionEqStageDepth * 100000
-  if unionEqStagedOperandSlot(k, lvl) < 0 { return -1 }
-  unionEqOperandSlot(lvl + 6)
-  unionEqStageDepth = unionEqStageDepth + 1
-  return 0
-}
-
-// After the staged compare's operand at kind `k`: parked in the open level's operand slot.
-export function unionEqStageSetOther(k: i32): i32 {
-  fbLocalSet(unionEqStagedOperandSlot(k, (unionEqStageDepth - 1) * 100000))
-  return 0
-}
-
-// Closes the staged compare's level.
-export function unionEqStageClose(): i32 {
-  unionEqStageDepth = unionEqStageDepth - 1
-  return 0
-}
-
-// After a staged compare's sides are parked: the plan's tails over this level's slots.
-export function unionEqStagedTail(
-  qp: UnionEqPlan,
-  isNe: boolean,
-  fnIx: i32,
-): i32 {
-  const lvl = unionEqStageDepth * 100000
-  const os = unionEqStagedOperandSlot(qp.uqKind, lvl)
-  if os < 0 { return -1 }
-  const bs = unionEqOperandSlot(lvl + 6)
-  fbLocalGet(bs)
-  unionEqTagTail(qp)
-  fbLocalGet(bs)
-  if unionEqPayloadTail(qp) < 0 { return -1 }
-  fbLocalGet(os)
-  // A ref kind's slot is nullable; the value read into it never is.
-  if qp.uqKind == 2 || qp.uqKind == 11 || listWrapHeapOfKind(qp.uqKind) >= 0 {
-    fbRefAsNonNull()
-  }
-  return unionEqCmpTail(qp, isNe, fnIx)
-}
-
-// The slot a staged operand at arm kind `k` is read into, at level `lvl`: the kinds
-// `emitUnionPayloadUnbox` unboxes, a string, a closure, a list wrapper and the five scalars.
-function unionEqStagedOperandSlot(k: i32, lvl: i32): i32 {
-  if k == 2 { return unionEqOperandSlot(lvl) }
-  if k == 0 || k == 1 { return unionEqOperandSlot(lvl + 1) }
-  if k == 3 { return unionEqOperandSlot(lvl + 2) }
-  if k == 4 { return unionEqOperandSlot(lvl + 3) }
-  if k == 5 { return unionEqOperandSlot(lvl + 4) }
-  if k == 11 { return unionEqOperandSlot(lvl + 5) }
-  const lw = listWrapHeapOfKind(k)
-  if lw >= 0 { return unionEqOperandSlot(lvl + 100 + lw) }
-  return emitFail("emitProgram: union `==` atom has no value box")
-}
-
-// D1098 — the box tag of one arm of a union `==`, which is `scalarTagOfKind` for every atom
-// except a bare closure. A closure arm's tag is keyed on its signature (`cloArmTagOfTy` through
-// `cloSigSlotTag`): the first signature a module interns keeps the flat kind-11 offset and each
-// further one claims the band above, so `scalarTagOfKind(11)` is right for only one of them.
 
 // The tag has one home — `cloArmTagOfTy`, whose box side is `emitUnionCoerce` and whose test
 // side is `isArmTagOfTy`. This routes the compare through it too, so all three derive an arm's
@@ -9147,40 +8545,6 @@ export function unionLitPayloadTail(lak: i32, lit: string, fnIx: i32) {
   return 0
 }
 
-// The kind a `?.` … `??` leaf carries through its `if`, from the field's numeric kind
-// (`fieldRowNumKind`) and whether it is a non-null string: a plain `i32`, `i64`, `f64`, `f32` or
-// `str`; null for a leaf with no `if` blocktype here. A string leaf is claimed earlier by
-// `emitCoalesce`'s string-niche arm (D802), and a box leaf by `emitOptCoalesceBoxLeaf`.
-function optLeafKindOf(numKind: i32, str: boolean): VKind | null {
-  if numKind == 0 { return "i32" }
-  if numKind == 3 { return "i64" }
-  if numKind == 4 { return "f64" }
-  if numKind == 5 { return "f32" }
-  if str { return "str" }
-  return null
-}
-
-// The `if` whose result is a `?.` … `??` leaf of kind `k` (an `optLeafKindOf` answer).
-function fbIfForOptLeaf(k: VKind) {
-  match k {
-    "f64" => {
-      return fbIf(124)
-    }
-    "i64" => {
-      return fbIf(126)
-    }
-    "f32" => {
-      return fbIf(125)
-    }
-    "str" => {
-      return fbIfRef(sTy()) // string header ref
-    }
-    "i32" | "v128" | "struct" | "list" | "union" | "reflist" | "map" | "variant" | "nulvariant" | "nulstruct" | "closure" | "nulstr" | "nulbool" | "nulclosure" | "nulmap" | "nulnone" | "u8list" | "i64list" | "f32list" | "v128list" | "f64list" | "strlist" | "nullist" | "nulu8list" | "nuli64list" | "nulf32list" | "nulv128list" | "nulf64list" | "nulstrlist" | "nulreflist" => {
-      return fbIf(127) // i32 / boolean
-    }
-  }
-}
-
 // Emit the `if` whose result is the shared field's rep. Only called for a code
 // `sharedFieldCodeDispatchable` admitted, so it has no failure arm of its own.
 function fbIfForSharedField(code: i32) {
@@ -9210,38 +8574,6 @@ function sharedFieldNulRefSlot(vi: i32, fi: i32): i32 {
     return objOrderStashSlot("nulstr", FC_NUL_STR, row)
   }
   return objOrderStashSlot(null, variantFieldTypeAt(vi, fi), row)
-}
-
-// The form member `vi`'s arm of shared plan `code` takes: a constant `null` arm or a lone
-// literal's atom, reading nothing; a literal set widened to the string, a string narrowed to its
-// atoms, a `null`-beside-set niche boxed; else the field's read (`read`), boxed where the plan boxes.
-export type SharedArmMode = "null"
-  | "litAtom"
-  | "setToStr"
-  | "strToAtom"
-  | "nulSetBox"
-  | "read"
-
-export function sharedArmModeOf(code: i32, vi: i32, fi: i32): SharedArmMode {
-  if sharedArmNullOf(code, vi, fi) != SHARED_NULL_NONE { return "null" }
-  const own = variantFieldTypeAt(vi, fi)
-  if (
-    (code == FC_NUL_STR && (own == FC_NUL_LIT_UNION || own == FC_I32))
-    || (code == FC_STR && own == FC_NUL_LIT_UNION)
-  ) {
-    return "setToStr"
-  }
-  if sharedFieldArmConverts(code, vi, fi) && code == FC_I32 {
-    return if sharedFieldArmLitTexts(vi, fi).length == 1 { "litAtom" } else { "strToAtom" }
-  }
-  if (
-    sharedFieldReadBoxes(code, vi, fi)
-    && sharedFieldArmAtomKind(vi, fi) < 0
-    && sharedFieldArmNulSet(vi, fi)
-  ) {
-    return "nulSetBox"
-  }
-  return "read"
 }
 
 // The members a string read at its atoms narrows through: its row's literals, else read `readIx`'s.
@@ -9443,32 +8775,6 @@ function sharedArmStrRecover(code: i32, vi: i32, fi: i32): i32 {
   return 0
 }
 
-// What `emitSharedFieldArm` writes for member `vi`'s `null` field `fi` under plan `code`, reading
-// nothing: the atom slot's `-1`, the `boolean | null` sentinel `2`, a record's null ref,
-// `unreachable` for a read the checker narrowed past `null`, or the null-tagged box of a boxing
-// read; `SHARED_NULL_NONE` for any other arm, a `string | null` read of a set included.
-const SHARED_NULL_NONE = 0
-const SHARED_NULL_ATOM = 1
-const SHARED_NULL_BOOL = 2
-const SHARED_NULL_REF = 3
-const SHARED_NULL_DEAD = 4
-const SHARED_NULL_BOX = 5
-function sharedArmNullOf(code: i32, vi: i32, fi: i32): i32 {
-  if vi < 0 || vi >= uVarRow.length || !sharedFieldArmNull(vi, fi) {
-    return SHARED_NULL_NONE
-  }
-  if code == FC_NUL_LIT_UNION { return SHARED_NULL_ATOM }
-  if code == FC_NUL_BOOL { return SHARED_NULL_BOOL }
-  if code == FC_STRUCT { return SHARED_NULL_REF }
-  if code == FC_I32 || code == FC_STR { return SHARED_NULL_DEAD }
-  const own = variantFieldTypeAt(vi, fi)
-  if code == FC_NUL_STR && (own == FC_NUL_LIT_UNION || own == FC_I32) {
-    return SHARED_NULL_NONE
-  }
-  if sharedFieldReadBoxes(code, vi, fi) { return SHARED_NULL_BOX }
-  return SHARED_NULL_NONE
-}
-
 // The constant `sharedArmNullOf`'s answer `nk` names. Returns 0.
 function sharedArmNullTail(nk: i32): i32 {
   if nk == SHARED_NULL_ATOM {
@@ -9594,24 +8900,6 @@ export function sharedFieldStorePlan(
   return sharedFieldAssignPlanOf(code, vis, fis)
 }
 
-// The one-value plan's staging slot for field store `memIx` (`sharedFieldStorePlan` 2), which its
-// arms read the value from.
-export function sharedFieldValSlot(
-  memIx: i32,
-  fnIx: i32,
-  vis: i32[],
-  fis: i32[],
-): i32 {
-  const m = nodeAt(memIx)
-  if !(m is Member) { return -1 }
-  const code = sharedUnionFieldPlan(m.memObj, m.memProp, memIx, fnIx, [], [])
-  return objOrderStashSlot(
-    variantFieldStorageKind(vis[0], fis[0]),
-    code,
-    uFieldStorageSlot(vis[0], fis[0]),
-  )
-}
-
 // After a shared field write's receiver box: its payload cast to arm `i`'s variant.
 export function sharedFieldArmCast(vis: i32[], i: i32) {
   boxPayloadAs(variantHeap(vis[i])) // field 1: value (anyref)
@@ -9699,19 +8987,6 @@ function fitRecvRead(recvIx: i32, fnIx: i32): i32 {
     "emitProgram: internal: fitRecvRead reached emitExpr, which the IR never takes",
   )
 }
-
-// The stashed receiver box out of `slot`. The lazy frame's ref slots are nullable (they must be
-// defaultable) and `struct.get` takes a non-null ref; the value stored is the receiver's own box,
-// and the checker refuses a shared read through a nullable receiver, so the recover cannot trap.
-export function sharedRecvSlotGet(slot: i32) {
-  fbLocalGet(slot)
-  return fbRefAsNonNull() // 0xd4
-}
-
-// The one home for "a code-16 value-union-box field read whose member path is narrowed to a
-// single scalar atom unboxes to that atom's rep". The receiver's own shape decides which
-// `struct.get` produced the box — the plain struct table, the arm's `variantHeap` row, or the
-// nullable form of the same — but the unbox after it is one sequence.
 
 function emitUnionFieldNarrowUnbox(memIx: i32, fnIx: i32) {
   return match unionFieldNarrowUnboxOf(memIx, fnIx) {
@@ -10225,17 +9500,6 @@ export function arrLitPackedShortTail(row: i32, n: i32): i32 {
   return arrLitLenCap(n, pkWrapAt(row))
 }
 
-// A long list literal's chunked build at arm `arm` (`slot` its packed row or ref-list slot): the
-// backing, wrapper and chunk size its legacy arm builds with. Elements are the caller's, written
-// between the open and each step, so any element writer builds on it. Null for an arm that has
-// no chunked build.
-export type ArrChunkPlan = {
-  acSlot: i32,
-  acBack: i32,
-  acWrap: i32,
-  acMax: i32,
-}
-
 export function arrLitChunkPlanOf(
   arm: ArrLitArm,
   slot: i32,
@@ -10292,19 +9556,6 @@ function strChunkPlan(): ArrChunkPlan {
 export function arrLitChunkOpen(p: ArrChunkPlan, arm: ArrLitArm, n: i32): i32 {
   if n <= p.acMax { return -1 }
   return arrLitChunkStart(chunkKindOf(arm), p.acSlot, p.acBack, n, false)
-}
-
-// After element `i` of `n` of plan `p`'s build at `dst` (`coff` the open chunk's first element):
-// the chunk flushed and the next opened where it is full. The new start; -1 `dst` writes nothing.
-export function arrLitChunkStep(
-  p: ArrChunkPlan,
-  dst: i32,
-  coff: i32,
-  i: i32,
-  n: i32,
-): i32 {
-  if dst < 0 { return coff }
-  return arrLitChunkFlushAt(dst, p.acBack, coff, i, n, p.acMax)
 }
 
 // Plan `p`'s chunk-built list at `dst` of `n` elements, wrapped.
@@ -10420,14 +9671,6 @@ function arrLitLenCap(n: i32, wrap: i32): i32 {
   return 0
 }
 
-// Before a list literal's elements, at build pair `lb`: its spread record noted and its types
-// minted, as `emitArr` does first.
-export function arrLitPrologue(arrIx: i32): i32 {
-  elabSpreadNote(arrIx)
-  arrLitMint(arrIx)
-  return 0
-}
-
 // Why list literal `arrIx` of `n` elements does not build at arm `arm` with `array.new_fixed` and
 // the short tail, or "": past the chunk cap (a string list's own), or a non-empty i32 list seeded
 // with a `null` sentinel. A literal-union list's atoms are its elements' own, and a hoisted `for`
@@ -10476,8 +9719,6 @@ export function arrLitIsForIter(arrIx: i32): boolean {
 // use (`mapI32KeyLocal`): the i32 key, the keys backing, the key-list builder's two backings and
 // the map struct. A value key's rep has the same five (`mapValKeyLocal`). `cmKeyKind` picks.
 
-// The current op's map struct heap type / vals backing.
-export function cmMapTy() { return mapTypeIdxOf(cmSlot) }
 function cmValsBack() { return mvValsBackOf(cmSlot) }
 
 // True when the current op runs on the i32-keyed rep. Two sources, because a map shape carries
@@ -10530,12 +9771,6 @@ function cmValsBkLocal() {
 // ready for the mapRef store. One home for evaluating a map receiver: the probe path
 // (`emitMapRecvKey`) and the tombstone-aware `for`-in walk both come through here, because the
 // two properties this owns are the two a second hand-written copy loses.
-
-// After map receiver `recvIx`'s value: a nullable receiver recovered to its map.
-export function mapRecvRefTail(recvIx: i32, fnIx: i32): i32 {
-  if exprNullableMap(recvIx, fnIx) { fbRefAsNonNull() }
-  return 0
-}
 
 // A fresh map struct of the current op's type over copies of the mapRef's keys, vals and live
 // arrays, `count` entries each, left on the stack. Index and seqs stay shared with the map, sound
@@ -10756,20 +9991,6 @@ export function mapRecvShapeOf(recvIx: i32, fnIx: i32): i32 {
   return mapShapeFoldSet(sh)
 }
 
-// After a mono-valued map's receiver ref of folded shape `mshape`: its `i32` vals backing.
-export function mapEntryValTail(mshape: i32): i32 {
-  cmSlot = mshape
-  fbStructGet(cmMapTy(), MF_VALS)
-  return 0
-}
-
-// After a map op's receiver and key: the op context pinned to the receiver's folded shape
-// `mshape`, since an inner map op in the key expression clobbers it.
-export function mapRecvKeyTail(mshape: i32): i32 {
-  cmSlot = mshape
-  return 0
-}
-
 // True when a `??` DEFAULT is itself nullable — a bare `null` literal or a nullable-typed
 // expression. `m[k] ?? null` (over a nullable-value map) stays `V | null`, so the ref recover
 // must be skipped; a non-null default makes the whole `??` non-null.
@@ -10810,17 +10031,6 @@ export function mapGetOrSentinelTail() {
   return 0
 }
 
-// How `recvIx[k] ?? defIx` (`rk` the `??`'s atom kind, -1 none) reads its map: through the
-// find helper and an entry read, widened to `rk`, at an mv slot's value, as a nullable value boxed or
-// held at its null sentinel, or as the plain `i32` read with the default in its miss arm, an
-// atom-valued map's (`atom`) written as a member literal.
-export type MapGetOrArm = "helper"
-  | "widen"
-  | "mv"
-  | "scalarBox"
-  | "sentinel"
-  | "atom"
-  | "i32"
 export function mapGetOrArmOf(
   recvIx: i32,
   defIx: i32,
@@ -10966,11 +10176,6 @@ export function mapGetOrWidenHead(wvk: i32, rk: i32): i32 {
   return 0
 }
 
-export function mapGetOrI32Tail() {
-  fbEnd()
-  return 0
-}
-
 // A map read's probe after its receiver and key: the key and the map ref into the frame, then the
 // shape's find helper, leaving `entry` (scratch slot 5), 0 for a miss.
 export function mapPrepProbeTail() {
@@ -10982,12 +10187,6 @@ export function mapPrepProbeTail() {
   setMapScr(5)
   return 0
 }
-
-// Lower `m[k] ?? d` over a boxed value-union map value that includes null: read the box
-// (miss → the null-tagged box), then coalesce on its null tag — `scalar | null` peels to the
-// raw scalar, widened to `rk` (the `??`'s atom kind, -1 none) when that is wider, and a
-// multi-member `… | null` peels to the non-null union box.
-export type MapUnionPlan = { muKind: i32, muWide: i32, muVb: i32 }
 
 // The scalar plan of `m[k] ?? d` over boxed union-valued mv slot `mslot`, a `scalar | null` value
 // with a non-nullable default: the scalar's kind, the result kind it widens to (`rk` where wider),
@@ -11062,17 +10261,6 @@ export function mapGetOrUnionBoxOf(mslot: i32, defIx: i32): boolean {
   const mtys: i32[] = []
   if !msMemberTysOfSet(msSetOfTy(mvValTyIxAt(mslot)), mtys) { return false }
   return mtys.length != 2 || defExprNullable(defIx)
-}
-
-// The box arm's test after `mapGetOrUnionHead`: on the stash's null tag, a void `if` whose body
-// boxes the default into the slot's union.
-export function mapGetOrUnionBoxOpen(mslot: i32) {
-  fbLocalGet(fnMvValStashLocal(mslot))
-  fbStructGet(uBoxIdx, 0) // field 0: tag
-  fbI32Const(nullBoxTag())
-  fbI32Bin(70)            // 0x46 i32.eq → null?
-  fbIf(64)
-  return 0
 }
 
 // The narrowed-read tail of a bare map get `m[1]` the checker typed without its miss's `null`
@@ -11372,17 +10560,6 @@ export function mapValuesAreKeys(recvIx: i32, fnIx: i32): boolean {
   return mapShapeIsSet(mapShapeAt(recvIx, fnIx))
 }
 
-// Map operation `op` (a `MAP_OP_*`) over map shape `shape`, after its operands: a call to its
-// flavor-blind row's helper.
-export function mapOpTail(op: i32, shape: i32): i32 {
-  const row = mapShapeRow(mapShapeFoldSet(shape), mvMapTypeIdx.length)
-  if row < 0 || row >= MAP_OP_ROWS {
-    return emitFail("internal: a map operation's shape has no helper row")
-  }
-  fbCall(helpMapOpFn(op, row))
-  return 0
-}
-
 // How a map set writes its value `valIx` into the vals of mv slot `mslot` (atom-valued `atomVal`,
 // `boolean | null`-valued `nulBoolVal`): coerced to a scalar element, boxed into a union, coerced
 // to a record arm, a `null` as its sentinel, an atom widened to its text, or `plain` as itself.
@@ -11552,34 +10729,8 @@ function arrLitChunkFlush(dst: i32, backTy: i32, coff: i32, i: i32, n: i32) {
   return arrLitChunkFlushAt(dst, backTy, coff, i, n, NEW_FIXED_MAX)
 }
 
-// `arrLitChunkFlush` closing a chunk at `max` elements rather than at the operand cap.
-function arrLitChunkFlushAt(
-  dst: i32,
-  backTy: i32,
-  coff: i32,
-  i: i32,
-  n: i32,
-  max: i32,
-) {
-  if i - coff < max && i < n { return coff }
-  fbArrayNewFixed(backTy, i - coff) // the chunk source array
-  fbI32Const(0)                     // source offset
-  fbI32Const(i - coff)              // element count
-  fbArrayCopy(backTy, backTy)       // 0xfb 0x11 — consumes [dst, off, src, 0, k]
-  if i < n {
-    fbLocalGet(dst)
-    fbI32Const(i)
-  }
-  return i
-}
-
-// The element forms of `arrLitDataBuild`: which emitter lowers an element, and so which one
-// constant instruction it must produce. `ALD_U8` and `ALD_U16` are the i32 lowering stored one
-// and two bytes wide, the packed rows' storage.
-const ALD_I32 = 0
 const ALD_I64 = 1
 const ALD_F32 = 2
-const ALD_F64 = 3
 const ALD_U8 = 4
 const ALD_U16 = 5
 
@@ -11769,13 +10920,6 @@ export function arrLitDataOpen(
     return -1
   }
   return arrLitDataHold(form)
-}
-
-// The head of the store of element `at` into the held backing `dst`; the element follows.
-export function arrLitDataStoreAt(dst: i32, at: i32): i32 {
-  fbLocalGet(dst)
-  fbI32Const(at)
-  return 0
 }
 
 // The store of an element at arm `arm` (row `row`) into its held backing.
@@ -12143,52 +11287,6 @@ function lwoListVariant(v: string): boolean {
 let forIterLits: {[i32]: boolean} = Map()
 let forIterScanned = 0
 
-// The module list a `for` iterable literal of constants at arm `arm` hoists into: element form
-// `fhForm` (an `ALD_*`), backing `fhBack` and wrapper `fhWrap`; `fhBack` -1 for an arm none is.
-export type ForLitHoistTys = { fhForm: i32, fhBack: i32, fhWrap: i32 }
-
-export function forLitHoistTysOf(arm: ArrLitArm): ForLitHoistTys {
-  return match arm {
-    "f64" => { fhForm: ALD_F64, fhBack: fa64Ty(), fhWrap: fl64Ty() }
-    "str" => { fhForm: ALD_STR, fhBack: mkArrTy(), fhWrap: mkListTy() }
-    "i32" => { fhForm: ALD_I32, fhBack: aTy(), fhWrap: lTy() }
-    "notLit" | "spread" | "clash" | "emptyHole" | "v128" | "u8" | "f32" | "i64" | "ref" => { fhForm: -1, fhBack: -1, fhWrap: -1 }
-  }
-}
-
-// Whether `for` iterable literal `arrIx` (elements `elems`) may hoist: a short, non-empty literal
-// whose every element may lower to one constant (`forLitElemIsConst`).
-export function forLitHoistable(arrIx: i32, elems: i32[]): boolean {
-  if (
-    !arrLitIsForIter(arrIx)
-    || elems.length == 0
-    || elems.length > NEW_FIXED_MAX
-  ) {
-    return false
-  }
-  for e in elems {
-    if !forLitElemIsConst(e) { return false }
-  }
-  return true
-}
-
-// The string literal `for` iterable element `ix` hoists as, written as a string (`emitStrValue`
-// of a literal that is no atom): the element's own, or a module `const`'s it reads; -1 otherwise.
-export function forLitConstStrOf(ix: i32, fnIx: i32): i32 {
-  const sx = constStrInitOf(ix, fnIx)
-  const u = unwrapParen(sx)
-  if u < 0 || u >= P.nodes.length || !(nodeAt(u) is StrLit) { return -1 }
-  return if exprIsLitAtom(sx, fnIx) { -1 } else { u }
-}
-
-// Appends element bytes `one` to the hoisted list's initializer `init`;
-// false, appending nothing, when `one` is not exactly one constant instruction.
-export function forLitHoistAdd(one: u8[], init: u8[]): boolean {
-  if !isOneConstIns(one) { return false }
-  for x in one { init.push(x) }
-  return true
-}
-
 // The module list of the `n` constants in `init`, at `t`'s backing and wrapper: its global, or
 // -1 where none is minted.
 export function forLitHoistClose(init: u8[], n: i32, t: ForLitHoistTys): i32 {
@@ -12198,37 +11296,6 @@ export function forLitHoistClose(init: u8[], n: i32, t: ForLitHoistTys): i32 {
   wTarget(prev)
   const g = synthConstRefIdx(t.fhWrap, init)
   return if g < 0 { -1 } else { g }
-}
-
-// The element form `forLitHoist` lowers through `emitStrValue`.
-export const ALD_STR = 5
-
-// Whether element `ix` may lower to one constant: a number or boolean literal, a string
-// literal, or a name (whose lowering `isOneConstIns` then decides).
-function forLitElemIsConst(ix: i32): boolean {
-  if arrLitElemIsConst(ix) { return true }
-  const x = unwrapParen(ix)
-  if x < 0 || x >= P.nodes.length { return false }
-  const e = nodeAt(x)
-  return e is StrLit || e is Ident
-}
-
-// The string literal a module `const` named by `ix` is initialized with, else `ix` itself.
-function constStrInitOf(ix: i32, fnIx: i32): i32 {
-  const x = unwrapParen(ix)
-  if x < 0 || x >= P.nodes.length || !(nodeAt(x) is Ident) { return ix }
-  const li = globalLetOfRead(fnIx, x)
-  if li < 0 || li >= P.nodes.length { return ix }
-  const d = nodeAt(li)
-  if d is LetDecl {
-    if d.letKw == "const" && d.letInit >= 0 {
-      const ini = unwrapParen(d.letInit)
-      if ini >= 0 && ini < P.nodes.length && nodeAt(ini) is StrLit {
-        return ini
-      }
-    }
-  }
-  return ix
 }
 
 // Wrap the `n`-element backing on the stack as a full list of wrapper type `wrapTy`.
@@ -12532,13 +11599,6 @@ function listHoistRow(d: i32, prop: string, kind: ListKind, slot: i32) {
   return lhRoot.length - 1
 }
 
-// A raw-string row is keyed (kind "list", slot -1) — distinct from the i32-LIST rows, which
-// are (kind "list", slot 0), so the two can never be confused by `liveHoistRow`'s rep check.
-// `hoistRowIsStr` reads the same pair.
-function hoistRowIsStr(row: i32) {
-  return lhKind[row] == "list" && lhSlot[row] < 0
-}
-
 // Find (or mint) the hoist row for raw string receiver (`d`, `prop`), minting three slots of
 // the lazy list frame (backing ref, `start`, `len`). Safe because the header is loop-invariant
 // by construction — strings are immutable and there is no string element store — so only a
@@ -12652,15 +11712,6 @@ function mapSeqSaveSlot() {
   return listIdxScratchBase + liKinds.length
 }
 
-// Mint a FRESH i32 lazy-frame slot (`liBack` 4, the same code a hoisted list `len` uses).
-// Fresh for the same reason `strBackSlot` is.
-function strI32Slot() {
-  liKinds.push("list")
-  liSlots.push(0)
-  liBack.push(4)
-  return listIdxScratchBase + liKinds.length
-}
-
 // The twin of `emitStrIdxGuard` over a header held in locals `hdr` (backing, start, len): a loop
 // hoist row's or a split view's. The receiver is never emitted and the stack holds only the
 // index; it leaves the same [backing, offset] pair, the bound the same `len`.
@@ -12676,17 +11727,6 @@ function emitStrIdxGuardIn(hdr: i32[]) {
   fbI32Bin(73)   // 0x49 i32.lt_u
   fbSelect()
   return 0
-}
-
-// A fresh element-value slot of the lazy list frame — `(ref null $rlElemHeap[slot])` for
-// the "ref" kind. The non-deduping twin of `listIdxValSlot` below: the struct-element
-// compare needs two live slots of one type at once (the left element and the right one),
-// so a shared slot would compare a value against itself.
-function listElemStashSlot(kind: ListKind, slot: i32) {
-  liKinds.push(kind)
-  liSlots.push(slot)
-  liBack.push(2)
-  return listIdxScratchBase + liKinds.length
 }
 
 // True when the call at `callIx` lowers to linear-memory instructions and nothing else:
@@ -13264,12 +12304,6 @@ export function hoistReadTail(row: i32, k: i32, recvIx: i32, fnIx: i32) {
     fbLocalSet(lhLen[row])
   }
   return 0
-}
-
-// How many times the prologue of header row `row` reads its receiver: a raw string's three
-// fields, a list's two.
-export function hoistRowReads(row: i32): i32 {
-  return if hoistRowIsStr(row) { 3 } else { 2 }
 }
 
 // Whether `ix` is a non-negative i32 integer literal.
@@ -14359,32 +13393,6 @@ export function catScalarWidenTail(opIx: i32, fnIx: i32, kind: i32) {
   return emitScalarListWidenTop(listKindElemKind(sk), dk)
 }
 
-// Where a struct compare's field chain reads each side's root: `expr` the operand node; `local`
-// local `epSlot`; `elem` a ref list element over receiver local `epSlot` (its expression at -1,
-// `epBytes` at -3) and index local `epIdx` (expression at -2, `epIdxBytes` at -3, `epImm` at -1),
-// its read row banked in `epRows`; `bytes` the read the IR wrote once (`epBytes`), appended again.
-export type EqRootKind = "expr" | "local" | "elem" | "bytes"
-export type EqRootPlace = {
-  epKind: EqRootKind,
-  epSlot: i32,
-  epIdx: i32,
-  epImm: i32,
-  epRows: i32[],
-  epBytes: u8[],
-  epIdxBytes: u8[],
-}
-export type EqRootPlan = { erL: EqRootPlace, erR: EqRootPlace }
-
-export const EQ_ROOT_EXPR: EqRootPlace = {
-  epKind: "expr",
-  epSlot: -1,
-  epIdx: -1,
-  epImm: 0,
-  epRows: [],
-  epBytes: [],
-  epIdxBytes: [],
-}
-
 export const EQ_ROOTS_EXPR: EqRootPlan = {
   erL: EQ_ROOT_EXPR,
   erR: EQ_ROOT_EXPR,
@@ -14630,9 +13638,6 @@ export function variantEqRowOf(binIx: i32, fnIx: i32): i32 {
   return eqRowOfVariant(binEqVariantRow(binIx, fnIx))
 }
 
-// The stash slots a struct compare saves before it stages, `[left, right]`, for `structEqTail`.
-export function structEqEnter(): i32[] { return [eqStashL, eqStashR] }
-
 // After the roots: the field-wise compare over `roots` (`[-1, -1]` fails), the stash slots
 // restored from `saved`, and `i32.eqz` for `!=`. Answers -1 on failure.
 export function structEqTail(
@@ -14665,44 +13670,6 @@ export function structEqStagesRight(rIx: i32): boolean {
 // stashed, which may write it.
 export function structEqStagesLeft(lIx: i32, rIx: i32): boolean {
   return structEqStagesRight(rIx) || !unionEqOperandOk(lIx)
-}
-
-// After the stashed operands' values (left below right): their slots set, right first, and the
-// roots. An unstaged side is read from local `lLocal`/`rLocal` where one is given, else from its
-// place `lIx`/`rIx`.
-export function structEqRoots(
-  row: i32,
-  lIx: i32,
-  rIx: i32,
-  lLocal: i32,
-  rLocal: i32,
-): i32[] {
-  let rRoot = rIx
-  if structEqStagesRight(rIx) {
-    eqStashR = structEqSlot(row, 1)
-    fbLocalSet(eqStashR)
-    rRoot = -3
-  } else if rLocal >= 0 {
-    eqStashR = rLocal
-    rRoot = -3
-  }
-  let lRoot = lIx
-  if structEqStagesLeft(lIx, rIx) {
-    eqStashL = structEqSlot(row, 0)
-    fbLocalSet(eqStashL)
-    lRoot = -2
-  } else if lLocal >= 0 {
-    eqStashL = lLocal
-    lRoot = -2
-  }
-  return [lRoot, rRoot]
-}
-
-// The stash slot of operand `side` (0 left, 1 right) of a compare at eq row `row`, keyed above
-// the band a nested-shape compare uses.
-function structEqSlot(row: i32, side: i32): i32 {
-  const key = 2048 + side * 1024
-  return if row >= 0 { structEqStashSlot(row + key) } else { unionEqArmSlot(-1 - row + key) }
 }
 
 // `emitEqIsNull` over a compare root: a stashed operand is tested off its slot, and an `elem`
@@ -15121,23 +14088,6 @@ function structEqApartList(
   if emitListEqAnyRep(kind, slot, fnIx) < 0 { return -1 }
   fbEnd()
   fbEnd()
-  return 0
-}
-
-// Opens the null guard over locals `ls` and `rs`: both null leaves 1, one null 0, and the
-// both-non-null branch is left open for the caller's compare, closed by two `end`s.
-export function structEqApartNulOpen(ls: i32, rs: i32) {
-  fbLocalGet(ls)
-  fbRefIsNull()
-  fbIf(127)
-  fbLocalGet(rs)
-  fbRefIsNull()
-  fbElse()
-  fbLocalGet(rs)
-  fbRefIsNull()
-  fbIf(127)
-  fbI32Const(0)
-  fbElse()
   return 0
 }
 
@@ -16148,13 +15098,6 @@ export function exprPrePathPastCoerce(ix: i32, fnIx: i32): string {
   return placePrePathWhy(ix, fnIx)
 }
 
-// The result blocktype of a ref join's `if`, after its opcode: `(ref null $ht)` when the join
-// can yield `null`, else `(ref $ht)`.
-export function fbRefIfOpenType(kind: VKind, slot: i32, nul: boolean) {
-  if nul { return fbValtypeNullable(kind, slot) }
-  return fbValtype(kind, slot)
-}
-
 // "int match" for a dense integer `match` whose `br_table` plan has an `else`, which the IR
 // writes as a table only at a scalar join; "" for any other `if`.
 export function ifIntMatchWhy(ifIx: i32, fnIx: i32): string {
@@ -16263,51 +15206,6 @@ function unionIfArmBoxes(valIx: i32, fnIx: i32) {
   const v = nodeAt(unwrapParen(valIx))
   if v is IfStmt { return ifJoinAdaptsScalar(unwrapParen(valIx), fnIx) }
   return true
-}
-
-// After a binding sink arm's box: the construction just written popped into the sink pair, else
-// the box parked in the binding's local `idx` and its tag and payload read into the pair.
-export function unionBoxToPairTail(idx: i32) {
-  // An arm that is its own box is kept whole, its tag read beside it for a pair the close may build.
-  if fc.vidBoxNewEnd == wLen() {
-    fbLocalTee(idx)
-    fbLocalSet(unionSinkBase + 1)
-    fbLocalGet(idx)
-    fbStructGet(uBoxIdx, 0)
-    fbLocalSet(unionSinkBase)
-    fc.uSinkCanon = true
-    return 0
-  }
-  fc.uSinkPaired = true
-  if uBoxNewIsLast() {
-    uBoxSinkToPair()
-    return 0
-  }
-  fc.uSinkCanon = true
-  fbLocalSet(idx)
-  fbLocalGet(idx)
-  fbStructGet(uBoxIdx, 0) // field 0: tag
-  fbLocalSet(unionSinkBase)
-  fbLocalGet(idx)
-  boxPayload(BOX_ARM_ANY) // field 1: payload (anyref)
-  fbLocalSet(unionSinkBase + 1)
-  return 0
-}
-
-// After a binding sink's `if`: the binding's one box built from the sink pair into local `idx`.
-export function unionLetSinkClose(idx: i32) {
-  const paired = fc.uSinkPaired
-  fc.uSinkPaired = false
-  // Every arm its own box: the box the arm built is the binding's.
-  if !paired {
-    fbLocalGet(unionSinkBase + 1)
-    fbRefCast(uBoxIdx)
-    return fbLocalSet(idx)
-  }
-  fbLocalGet(unionSinkBase)
-  fbLocalGet(unionSinkBase + 1)
-  sinkBoxNew() // the binding's ONE box
-  return fbLocalSet(idx)
 }
 
 // Builds the number literal at `exprIx` (parens and minuses peeled) as one `<w>.const`; -2 when
@@ -16905,27 +15803,6 @@ function emitAsUnionOpt(
   fbRefNull(sTy())
   fbEnd()
   return 0
-}
-
-// The member texts a box-to-literal-union cast to `tty` tests: its numeric literals, else its
-// string literals.
-export function asBoxToLitUnionTexts(tty: i32): string[] {
-  const nums = tyNumLitMemberTexts(tty)
-  return if nums.length > 0 { nums } else { tyLitMemberTexts(tty) }
-}
-
-// The box kind whose payload a box-to-literal-union cast to `tty` tests: its numeric base's, else
-// the string kind (2).
-export function asBoxToLitUnionKind(tty: i32): i32 {
-  if tyNumLitMemberTexts(tty).length > 0 {
-    return boxTagOfTy(numLitUnionBaseTy(tty))
-  }
-  return 2
-}
-
-// With a box on the stack, whether its tag is value kind `k`'s (an i32).
-export function boxKindTagIs(k: i32): i32 {
-  return boxTagIsTail(scalarTagOfKind(k))
 }
 
 // With a box of kind `k` on the stack, whether its payload is literal `text`: the unbox at that
@@ -17826,23 +16703,8 @@ export function numPlainCastTail(src: string, tgt: string): i32 {
 const OP_MEMORY_SIZE = 0x3f
 const OP_MEMORY_GROW = 0x40
 
-// The misc prefix (0xfc) and the two bulk-memory sub-opcodes behind it — every other
-// prefixed instruction here uses 0xfb, the GC prefix, instead. The sub-opcode is a u32
-// LEB immediate, not a byte; 10/11 happen to fit one byte today (below 128), which is
-// why plain `wU8` still works here.
-const OP_MISC_PREFIX = 0xfc
 const MISC_MEMORY_COPY = 10
 const MISC_MEMORY_FILL = 11
-
-// One memarg-carrying memory instruction: `<opcode> <align-exp> <offset>`, the offset a u32
-// LEB (`emitMemAddr` answers it, carried as its i32 bit pattern). Loads and stores share this
-// encoding exactly; they differ only in their stack effect, which the caller has arranged.
-function fbMemAccess(op: i32, alignExp: i32, off: i64) {
-  wU8(op)
-  wU8(alignExp)
-  wULEB(off as% i32)
-  return 0
-}
 
 // One bulk-memory instruction: the 0xfc prefix, the sub-opcode, then one memory index
 // per memory it names (`memory.fill` one, `memory.copy` two: destination then source) —
@@ -17923,9 +16785,6 @@ export type NumIntrArm = "bad"
   | "intMinMax"
   | "int"
 export type NumIntrPlan = { niArm: NumIntrArm, niKind: i32, niOp: i32 }
-// The integer intrinsics that lower to a `select` (`intSelTail`) rather than one instruction.
-export type IntSelOp = "abs" | "min" | "max"
-
 // The plan for a call of intrinsic `name` at `callIx` in `fnIx`. A float intrinsic's width is
 // the binary operators': f32 when an operand is f32 and neither side is a genuine
 // (non-literal) f64, so `min(x, 0.5)` over an f32 `x` computes in f32 as `x * 0.5` does. An
@@ -18086,40 +16945,6 @@ function intIntrOpI64(name: string) {
   if name == "leU" { return 0x58 }
   if name == "geU" { return 0x5a }
   return -1
-}
-
-// After an integer `abs`/`min`/`max`'s operands at i32 (i64 when `wide`): the `select` that
-// computes it, its operands staged in the min/max frame (i32 at +0/+1, i64 at +2/+3). `abs` is
-// `0 - x` when `x` is negative and wraps as the subtraction does, so `abs(i32.MIN)` is `i32.MIN`.
-export function intSelTail(op: IntSelOp, wide: boolean): i32 {
-  const w = if wide { 2 } else { 0 }
-  const s0 = intMinMaxStashSlot(w)
-  if op == "abs" {
-    fbLocalSet(s0)
-    if wide { fbI64Const(0, 0) } else { fbI32Const(0) }
-    fbLocalGet(s0)
-    // i32.sub 0x6b · i64.sub 0x7d
-    if wide { fbI32Bin(0x7d) } else { fbI32Bin(0x6b) }
-    fbLocalGet(s0)
-    fbLocalGet(s0)
-    if wide { fbI64Const(0, 0) } else { fbI32Const(0) }
-    // i32.lt_s 0x48 · i64.lt_s 0x53
-    if wide { fbI32Bin(0x53) } else { fbI32Bin(0x48) }
-    fbSelect() // → the negation when the operand is negative
-    return 0
-  }
-  const s1 = intMinMaxStashSlot(w + 1)
-  // i32.lt_s 0x48 · i32.gt_s 0x4a · i64.lt_s 0x53 · i64.gt_s 0x55
-  const cmp = (if wide { 0x53 } else { 0x48 })
-    + (if op == "max" { 2 } else { 0 })
-  fbLocalSet(s1)
-  fbLocalTee(s0)
-  fbLocalGet(s1)
-  fbLocalGet(s0)
-  fbLocalGet(s1)
-  fbI32Bin(cmp)
-  fbSelect() // → the first operand when the compare holds
-  return 0
 }
 
 // The call's operand at declared position `k` of a memory intrinsic with `base` operands:
@@ -18449,13 +17274,6 @@ export function truncSatPlanOf(c: Call): TruncSatPlan {
   const from = if truncSatFromF64(op) { "f64" } else { "f32" }
   const to = if (op & 4) != 0 { "i64" } else { "i32" }
   return { tpOp: op, tpFrom: from, tpTo: to }
-}
-
-// After the float operand: `0xFC <sub>`. Returns 0.
-export function truncSatTail(op: i32): i32 {
-  wU8(OP_MISC_PREFIX)
-  wULEB(op)
-  return 0
 }
 
 // ── atomics (0xFE prefix): the threads proposal over linear memory ───────────
@@ -18836,12 +17654,6 @@ export function memAccessCallNamed(c: Call, fnIx: i32): boolean {
     }
   }
   return !identNameIsUserBound(c.callFn, fnIx)
-}
-
-// After the address and a store's value: the access at memarg offset `off`. Returns 0.
-export function memAccessTail(p: MemAccessPlan, off: i64): i32 {
-  fbMemAccess(p.mxOp, p.mxAlign, off)
-  return 0
 }
 
 // Whether call `c` is a memory-management intrinsic: the spelling, with no binding owning the
@@ -19409,23 +18221,6 @@ function cloArgInstanceMisfits(
 
 function cloArgKindIsPlain(k: VKind): boolean {
   return k == "i32" || k == "i64" || k == "f64" || k == "f32" || k == "str"
-}
-
-// A closure call's head and tail, which legacy and the IR both write: the closure on the stack
-// into the stash of the current nesting depth, which `callRefStash` returns.
-export function callRefStash(): i32 {
-  const s = callRefNestSlot(callRefDepth)
-  fbLocalSet(s)
-  return s
-}
-
-// The stashed closure's env, the call's first operand; its arguments are written one nesting
-// depth below `depth`.
-export function callRefEnvOpen(crSlot: i32, depth: i32) {
-  fbLocalGet(crSlot)
-  fbStructGet(cloStructIdx, 0)
-  callRefDepth = depth + 1
-  return 0
 }
 
 // The `$fnsig` key of call `callIx` in function `fnIx` where legacy writes it as a plain call through
@@ -21988,54 +20783,6 @@ export function retRefusedWhy(retArg: i32, fnIx: i32): string {
   return ""
 }
 
-// The exact bytes `boxNew(false)` writes, produced BY that encoder into a scratch
-// buffer rather than re-derived — so the peephole's pattern cannot drift from the
-// instruction it matches if the encoding (or `uBoxIdx`'s ULEB width) ever changes.
-function unionBoxNewBytes() {
-  const probe: u8[] = []
-  const prev = wTarget(probe)
-  if fc.uBoxNewCanon { fbCall(helpBoxNewFn()) } else { fbStructNew(uBoxPIdx) }
-  wTarget(prev)
-  return probe
-}
-
-// Whether a void function's tail call to callee `pos` may take its tail form: the callee returns
-// nothing and hands no captures back. The IR lowering asks the same.
-export function voidTailCallee(pos: i32): boolean {
-  return pos >= 0
-    && pos < fRetVoid.length
-    && fRetVoid[pos] == 1
-    && cloLiftWriteCount(pos) == 0
-}
-
-// the union-box peephole's match, shared by both sink positions: is the last instruction
-// written the box's own `struct.new $uBox`, with its two operands still on the wasm stack
-// in field order? Both conditions are load-bearing: the cursor alone admits nothing-written-
-// since, the byte pattern alone admits a false match (an operand can spell any opcode).
-export function uBoxNewIsLast() {
-  if fc.uBoxNewEnd != wLen() { return false }
-  const pat = unionBoxNewBytes()
-  const np = pat.length
-  let ok = true
-  let i = 0
-  while i < np {
-    if wPeekBack(i) != pat[np - 1 - i] { ok = false }
-    i = i + 1
-  }
-  return ok
-}
-
-// Unwrite the matched `struct.new $uBox` and pop its two operands into the sink pair,
-// restoring the wasm stack to before the box's operands pushed. Valid only immediately
-// after `uBoxNewIsLast()` answers true.
-export function uBoxSinkToPair() {
-  if fc.uBoxNewCanon { fc.uSinkCanon = true }
-  wDropBack(unionBoxNewBytes().length)
-  fbLocalSet(unionSinkBase + 1) // the anyref payload — top of stack
-  fbLocalSet(unionSinkBase) // the i32 tag — beneath it
-  return 0
-}
-
 // Whether the `if` at `ifIx`, returned from a function taking the union sink, is one wider
 // number its arms do not each box: it adapts (`ifJoinAdaptsScalar`) and has a literal tail,
 // which is built at that number as its hoisted twin builds it (D3571; owner ruling, D3657).
@@ -22063,23 +20810,6 @@ export function fnFallThroughPadOf(fnIx: i32): string {
   if fnIx < 0 || fnIx >= P.nodes.length { return "" }
   const fd = nodeAt(fnIx)
   return if fd is FuncDecl { fallThroughPadOf(fd.fnBody, fnIx) } else { "" }
-}
-
-// Writes the null `p` names; a missing plan fails.
-export function emitNullRetTail(p: NullRet | null) {
-  if p == null {
-    return emitFail("emitNullForRet: unsupported nullable return rep")
-  }
-  if p.nrBox {
-    boxNullNew()
-    return 0
-  }
-  if p.nrHeap >= 0 {
-    fbRefNull(p.nrHeap)
-    return 0
-  }
-  emitNullOwn(p.nrOwn)
-  return 0
 }
 
 // Whether discarded statement `stmtIx` is not built at all: a bare function name, a capability
@@ -22795,9 +21525,6 @@ export function rangeMayWrap(s: ForRange, rt: RangeTest): boolean {
   return if k > 0 { last > intMax - k } else { last < intMin - k }
 }
 
-// The copies per trip of a partially unrolled range loop, and the most nodes its body may hold;
-// both are chosen in docs/architecture/ir-closed/README.md.
-export const PARTIAL_UNROLL_COPIES = 4
 const PARTIAL_UNROLL_MAX_NODES = 40
 
 // Whether a range loop that is not fully unrolled runs its body `PARTIAL_UNROLL_COPIES` times per
@@ -23041,16 +21768,6 @@ function stmtAssignsName(ix: i32, nm: string): boolean {
     cur = elseIfLink(cur)
   }
   return false
-}
-
-// After a walk's list value: a narrowed nullable list recovered, then stored in the list temp.
-export function forInListStore(iterIx: i32, fnIx: i32, lp: ForInLoop): i32 {
-  // A NARROWED nullable-list iterable keeps its nullable slot at EVERY element kind — the
-  // i32-list niche, a distinct-backing scalar list and a ref array alike; the `#l` temp is
-  // non-null, so recover first (checker-guarded). See `nulRecvNeedsRecover`.
-  if nulRecvNeedsRecover(iterIx, fnIx) { fbRefAsNonNull() }
-  fbLocalSet(lp.lIdx)
-  return 0
 }
 
 // After a list value pushed by a walk's iterable expression, the view sync its source owes.
@@ -23336,14 +22053,6 @@ function emitForInStep(lp: ForInLoop) {
   }
 }
 
-// A walk's break block, which every `break` out of it targets.
-export function forInBreakOpen(s: ForIn) {
-  fbBlock(64) // 0x02 block, void
-  fc.loopBrkDepth.push(fc.ctrlDepth)
-  fc.loopBrkLabel.push(s.fiLabel)
-  return 0
-}
-
 // A walk's rolled loop up to its body, after any unrolled copies (`forInLoopOpen`).
 export function forInRolledOpen(s: ForIn, lp: ForInLoop): i32 {
   const elemRecover = forInElemRecovers(lp.ek)
@@ -23583,18 +22292,6 @@ export function mapUnionForPairTy(arms: i32[]): i32 { return luElemTy(arms) }
 // The arm of the binding `iter` reads that an enclosing per-arm walk knows, or -1.
 export function mapUnionForKnownArm(iter: i32): i32 { return knownArmOf(iter) }
 
-// With the walk's box pushed, its tag tested against arm `m`'s, opening the arm's `if`, as
-// `emitMapUnionForArm` writes it; -1, writing nothing, when the arm has no tag.
-export function mapUnionForArmTest(m: i32): i32 {
-  const t = listIsArmTag(m)
-  if t < 0 { return -1 }
-  fbStructGet(uBoxIdx, 0)
-  fbI32Const(t)
-  fbI32Bin(70) // 0x46 i32.eq
-  fbIf(64)
-  return 0
-}
-
 // With the walk's box pushed again, its payload cast to arm `m`'s map into the arm's wrapper
 // local, which it returns; -1, writing nothing, when the arm has no map or local.
 export function mapUnionForArmPayload(m: i32): i32 {
@@ -23799,21 +22496,6 @@ function emitListUnionForRead(box: i32, cur: i32, heap: i32) {
   return 0
 }
 
-// The locals and types a `for`-in walk's unrolled copies read: the hoisted backing and `len`,
-// the cursor, the loop var, the backing's array type, whether an element is recovered non-null
-// (`ref.as_non_null`) as the rolled walk recovers it, whether a copy has a continue block, and
-// the `let` cursor each copy starts from (set by `forInCopiesHead`).
-export type ForInCopies = {
-  back: i32,
-  len: i32,
-  cursor: i32,
-  v: i32,
-  backTy: i32,
-  recover: boolean,
-  hasCont: boolean,
-  cur0: i32,
-}
-
 // The unrolled copies ahead of a hoisted list walk's rolled loop, or null for none.
 export function forInCopiesOf(
   s: ForIn,
@@ -23840,52 +22522,6 @@ export function forInCopiesOf(
   }
   return c
 }
-
-// The unrolled trips' loop up to the first copy: its exit while fewer than a trip's elements remain.
-export function forInCopiesHead(c: ForInCopies) {
-  const limSlot = strI32Slot()
-  fbLocalGet(c.len)
-  fbI32Const(PARTIAL_UNROLL_COPIES - 1)
-  fbI32Bin(107) // 0x6b i32.sub — `len` is never negative, so this cannot wrap
-  fbLocalSet(limSlot)
-  fbBlock(64)   // 0x02 block, void — the main loop's exit
-  fbLoop(64)    // 0x03 loop, void
-  fbLocalGet(c.cursor)
-  fbLocalGet(limSlot)
-  fbI32Bin(78)  // 0x4e i32.ge_s
-  fbBrIf(1)     // leave the main loop
-  c.cur0 = fc.emitLetCursor
-  return 0
-}
-
-// Copy `k` up to its body: the element at `cursor + k` bound, then its continue block if any.
-export function forInCopyOpen(s: ForIn, c: ForInCopies, k: i32) {
-  fc.emitLetCursor = c.cur0
-  fbLocalGet(c.back)
-  fbLocalGet(c.cursor)
-  if k > 0 {
-    fbI32Const(k)
-    fbI32Bin(106) // 0x6a i32.add
-  }
-  fbArrayGet(c.backTy)
-  if c.recover { fbRefAsNonNull() }
-  fbLocalSet(c.v)
-  if c.hasCont {
-    fbBlock(64) // this copy's continue block
-    fc.loopContDepth.push(fc.ctrlDepth)
-    fc.loopContLabel.push(s.fiLabel)
-  }
-  return 0
-}
-
-// Whether element reads bank their own `vl-src` row: only when the section is written at all.
-// Whether element reads bank their own rows: names and the source map are emitted.
-export function idxSpanOn(): boolean {
-  return gEmitNames != 0 && gEmitSrcMap != 0
-}
-
-// Whether element reads note their rows: for the `vl-src` section.
-export function idxRowsOn(): boolean { return idxSpanOn() }
 
 // Whether a tail `if` arm's last statement `stmtIx` (no `if`) is returned as the arm's value
 // rather than written as a statement: a tail value, or a member call that yields one (D1240;
@@ -23996,29 +22632,6 @@ export function emitUserGlobalGet(gi: i32) {
     "plain" => {}
   }
   fbGlobalGet(userGlobalIdx(gi))
-  return 0
-}
-
-// Writes the immediate `captureFoldedConsts` banked for folded const `gi`. A read before the
-// capture ran has no cell to fall back on, so it fails loudly.
-export function emitFoldedConstRead(gi: i32) {
-  if gi >= gFoldAt.length || gi >= gFoldLen.length || gFoldAt[gi] < 0 {
-    return emitFail(
-      "emitProgram: a folded module const read before its value was captured",
-    )
-  }
-  const at = gFoldAt[gi]
-  const end = at + gFoldLen[gi]
-  if end > gFoldPool.length {
-    return emitFail(
-      "emitProgram: a folded module const read past its banked bytes",
-    )
-  }
-  let k = at
-  while k < end {
-    wU8(gFoldPool[k])
-    k = k + 1
-  }
   return 0
 }
 
@@ -24192,14 +22805,6 @@ export function emitUserGlobalSet(gi: i32) {
   return 0
 }
 
-// The assigned bit of global `gi`, or -1 when it has none.
-export function initBitOf(gi: i32): i32 {
-  if gi < 0 || gi >= gInitBitIdx.length || gInitBitBase < 0 { return -1 }
-  const o = gInitBitIdx[gi]
-  if o < 0 { return -1 }
-  return gInitBitBase + o
-}
-
 // Puts this module's per-compile stashes, depths and memo cursors back to their declared
 // values: an earlier compile that stopped on a failure path may have left one set.
 export function wasmEmitStateReset() {
@@ -24260,29 +22865,6 @@ export function printStrTail(flush: i32): i32 {
   return emitPrintStrFromScratch(flush)
 }
 
-// The literal text `null`, streamed through the same `__print_char__`/`__print_str_flush__`
-// pair `print(<string>)` uses, through no scratch frame — a constant text needs neither a
-// string-ref slot nor loop counters. The null branch of the two nullable-niche prints below.
-export function emitPrintNullWord() {
-  fbI32Const(110) // 'n'
-  fbCall(2)       // __print_char__
-  fbI32Const(117) // 'u'
-  fbCall(2)
-  fbI32Const(108) // 'l'
-  fbCall(2)
-  fbI32Const(108) // 'l'
-  fbCall(2)
-  fbCall(3)       // __print_str_flush__
-  return 0
-}
-
-// Before a `print` of a `string | null`: the `$out` block, then the `$null` block.
-export function printNulStrOpen(): i32 {
-  fbBlock(64) // $out
-  fbBlock(64) // $null
-  return 0
-}
-
 // After a `print` argument's raw `string | null`: a null branches to the word `null`, a string
 // streams its code points, and both leave through `$out`.
 export function printNulStrTail(): i32 {
@@ -24290,50 +22872,6 @@ export function printNulStrTail(): i32 {
   fbLocalSet(strScr() + 0)
   if emitPrintStrFromScratch(3) < 0 { return -1 }
   fbBr(1) // → $out
-  fbEnd()
-  emitPrintNullWord()
-  fbEnd()
-  return 0
-}
-
-// After a `print` argument's nullable reference whose other arm has no printed form: the word
-// `null` where it is null, else `unreachable`.
-export function printNulRefNicheTail(): i32 {
-  fbRefIsNull()
-  fbIf(64)
-  emitPrintNullWord()
-  fbElse()
-  fbUnreachable()
-  fbEnd()
-  return 0
-}
-
-// Before a `print` of a `boolean | null`: the `$out`, `$null`, `$true` and `$false` blocks.
-export function printNulBoolOpen(): i32 {
-  fbBlock(64) // $out
-  fbBlock(64) // $null
-  fbBlock(64) // $true
-  fbBlock(64) // $false
-  return 0
-}
-
-// After a `print` argument's `boolean | null` niche: the `br_table` on it, then each arm's print,
-// all three leaving through `$out`.
-export function printNulBoolTail(): i32 {
-  wU8(14)   // 0x0e br_table
-  wULEB(3)  // three indexed targets, then the default
-  wULEB(0)  // 0 → $false (depth 0 from here)
-  wULEB(1)  // 1 → $true
-  wULEB(2)  // 2 → $null
-  wULEB(2)  // default → $null (unreachable: the niche is 0/1/2)
-  fbEnd()
-  fbI32Const(0)
-  fbCall(1) // __print_bool__ → "false"
-  fbBr(2)   // → $out
-  fbEnd()
-  fbI32Const(1)
-  fbCall(1) // __print_bool__ → "true"
-  fbBr(1)   // → $out
   fbEnd()
   emitPrintNullWord()
   fbEnd()
@@ -24619,17 +23157,6 @@ function emitStashedStrToAtomChain(
 // The members a `chain` narrowing of node `ix` towers over, in order; the last is the default.
 export function strToAtomTexts(ix: i32): string[] {
   return tyLitMemberTexts(nodeUnwidenedTyOf(ix))
-}
-
-// Member `i`'s interned id, one value of the tower. 0.
-export function strToAtomIdTail(texts: string[], i: i32): i32 {
-  if i < 0 || i >= texts.length {
-    return emitFail(
-      "emitProgram: internal: an atom tower member past its texts",
-    )
-  }
-  fbI32Const(internAtom(quoteLex(texts[i])))
-  return 0
 }
 
 // After the value's string read: whether it string-equals member `i`, then the `select` between
@@ -24964,12 +23491,6 @@ export function objLitStashes(objIx: i32, start: i32, cnt: i32): boolean {
     || objLitNeedsOrderStash(objIx, sFieldNames, start, cnt)
 }
 
-// After a struct literal's fields in layout order: `struct.new` of row `si`.
-export function objStructNewTail(si: i32): i32 {
-  fbStructNew(sHeapIdx[si])
-  return 0
-}
-
 // After map receiver `recvIx`'s value: its live entry count, field 5 (`size`) of its map struct.
 export function mapSizeTail(recvIx: i32, fnIx: i32): i32 {
   fbStructGet(mapTypeIdxOf(mapShapeFoldSet(mapShapeOfExpr(recvIx, fnIx))), 5)
@@ -25059,52 +23580,6 @@ function luArmWrapLocal(m: i32): i32 {
     return scratchSlot(46, "reflist", rs, SCRATCH_BY_BOTH)
   }
   return -1
-}
-
-// Converts the scalar on the stack from rep `from` to rep `to`, a member of a numeric literal set
-// read out of a list arm stored wider or apart, so the conversion is exact.
-function emitNumRepNarrow(from: VKind, to: VKind): i32 {
-  if from == to { return 0 }
-  if to == "i32" && from == "i64" {
-    fbI32WrapI64()
-    return 0
-  }
-  if to == "i32" && from == "f64" {
-    fbI32TruncF64S()
-    return 0
-  }
-  if to == "i32" && from == "f32" {
-    fbI32TruncF32S()
-    return 0
-  }
-  if to == "i64" && from == "f64" {
-    fbI64TruncF64S()
-    return 0
-  }
-  if to == "i64" && from == "f32" {
-    fbI64TruncF32S()
-    return 0
-  }
-  if to == "f64" && from == "i32" {
-    fbF64ConvertI32S()
-    return 0
-  }
-  if to == "f64" && from == "i64" {
-    fbF64ConvertI64S()
-    return 0
-  }
-  return emitFail(
-    "emitProgram: a list arm's element has no conversion to the literal set read",
-  )
-}
-
-// `emitNumRepNarrow` between number kinds (1 i32, 3 i64, 4 f64, 5 f32), as `widenPlanOf` names them.
-export function numNarrowTail(src: i32, dst: i32): i32 {
-  const ks: VKind[] = ["i32", "i32", "i32", "i64", "f64", "f32"]
-  if src < 1 || src > 5 || dst < 1 || dst > 5 || src == 2 || dst == 2 {
-    return emitFail("emitProgram: a numeric narrowing names no number kind")
-  }
-  return emitNumRepNarrow(ks[src], ks[dst])
 }
 
 // The list arms `emitArmIndexWrite` stores `target` through, or none: an identifier receiver whose
@@ -25212,27 +23687,6 @@ export function armSiteArmCast(m: i32): i32 {
   return loc
 }
 
-// The override marks `armSiteArmEnter` pushed, innermost last, two per arm.
-const armOvMarks: i32[] = []
-
-// Reads arm-site read `idxIx` at arm `m`: its receiver at `m` and in local `loc`, the read at the
-// arm's element. `armSiteArmLeave` drops it.
-export function armSiteArmEnter(idxIx: i32, m: i32, loc: i32, fnIx: i32) {
-  const recv = armSiteRecv(idxIx)
-  const e = armSiteTyOf(idxIx, m, fnIx)
-  const mark = luOvEnter(recv, m)
-  luOvEnter(idxIx, e)
-  armOvMarks.push(mark)
-  armOvMarks.push(luOvLocalEnter(recv, loc))
-  return 0
-}
-
-export function armSiteArmLeave() {
-  luOvLocalLeave(armOvMarks.pop() ?? 0)
-  luOvLeave(armOvMarks.pop() ?? 0)
-  return 0
-}
-
 // Whether arm-site read `idxIx` is at a numeric literal set, whose arms convert to its rep.
 export function armSiteAtLitSet(idxIx: i32, fnIx: i32): boolean {
   return numLitUnionBaseName(nodeTyAt(idxIx, fnIx)) != ""
@@ -25278,22 +23732,6 @@ function njPairSideTy(left: boolean, m: i32): i32 {
   return if lit && njKindOfTy(m) < 4 { numPrimTyOfKind(3) } else { m }
 }
 
-// A lazy-frame slot for dispatch depth and side `key`: code 26 a `(ref null $uBox)`, code 27 a
-// scalar of `kind`. Deduped on all three, so siblings at one depth share it.
-function njSlot(code: i32, kind: ListKind, key: i32): i32 {
-  let k = 0
-  while k < liKinds.length {
-    if liBack[k] == code && liSlots[k] == key && liKinds[k] == kind {
-      return listIdxScratchBase + 1 + k
-    }
-    k = k + 1
-  }
-  liKinds.push(kind)
-  liSlots.push(key)
-  liBack.push(code)
-  return listIdxScratchBase + liKinds.length
-}
-
 // Converts the numeric value on the stack from kind `from` to kind `to`: the exact widenings a
 // pair or a box read performs, the conversions an infallible `as` names, and `as%`'s wrap.
 function njConvert(from: i32, to: i32) {
@@ -25313,19 +23751,6 @@ function njConvert(from: i32, to: i32) {
   return emitFail(
     "emitProgram: a numeric union member has no conversion to this type",
   )
-}
-
-// After a side's value: its slot at stash `key`, a union side's box slot or a scalar side's slot
-// at kind `k`, set from the stack. Answers the slot.
-export function numUnionStashTail(isUnion: boolean, k: i32, key: i32): i32 {
-  const slot = numUnionStashSlot(isUnion, k, key)
-  fbLocalSet(slot)
-  return slot
-}
-
-// The slot `numUnionStashTail` sets a side into: its box, or its scalar at kind `k`.
-export function numUnionStashSlot(isUnion: boolean, k: i32, key: i32): i32 {
-  return if isUnion { njSlot(26, "list", key) } else { njSlot(27, listIdxKindOf(repOfTy(numPrimTyOfKind(k)).rdKind ?? "i32"), key) }
 }
 
 // Opens a numeric-union dispatch's stash, answering its key: an operand's own dispatch built
@@ -25359,11 +23784,6 @@ export function numUnionSidePrim(ix: i32): string {
   const k = numUnionSideKindOf(ix)
   if k < 0 { return "" }
   return numPrimOfKind(k) ?? ""
-}
-
-// The kind scalar side `ix` is stashed at, its recorded type's, or -1 when it has none.
-export function numUnionSideKindOf(ix: i32): i32 {
-  return njKindOfTy(nodeTyIxOf(ix))
 }
 
 // The kind of scalar operand `ix`, its recorded type's: the checker types every scalar operand
@@ -25585,30 +24005,6 @@ export function njConvertArm(ms: i32[], i: i32, bs: i32, to: i32) {
   fbEnd()
   return 0
 }
-
-// Float `%`'s writer halves, which legacy's two writers and the IR's lowering call around their
-// operands: an operand written at f32 is promoted, then the helper is called and demoted back.
-export function f64RemOperandTail(atF32: boolean) {
-  if atF32 { fbF64PromoteF32() }
-  return 0
-}
-
-// An unreserved helper would be a `call` to index -1, so a miss fails loudly here.
-export function f64RemCallTail(atF32: boolean) {
-  if gHelpF64Rem < 0 {
-    return emitFail(
-      "emitProgram: a float '%' reached the emitter with no __f64_rem__ helper reserved",
-    )
-  }
-  fbCall(gHelpF64Rem)
-  if atF32 { fbF32DemoteF64() }
-  return 0
-}
-
-// ── Shift/mask strength reduction (plumb PL-037 item 2) ──────────────────────────────────
-// `((x >>> k) & m) << j` is `(x >>> (k-j)) & (m << j)` (or `(x << (j-k)) & (m << j)` when j > k):
-// bit i of both is m[i-j] & x[i-j+k] for i >= j and 0 below, since a logical shift fills zeros.
-// Binaryen 130 folds neither this nor the i64 narrowing below at any level, so the emitter does.
 
 // Whether node `ix` is typed exactly `i64` (`wide`) or `i32` (a paren is its inner node).
 function srTyIs(ix: i32, wide: boolean, fnIx: i32): boolean {
@@ -25882,16 +24278,6 @@ export function asgParkedFieldTail(asgIx: i32, fnIx: i32): i32 {
   return 0
 }
 
-// After assignment `asgIx`'s re-read: the cast to the wider row its right side extends (D16105).
-export function asgWiderRowTail(asgIx: i32, fnIx: i32): i32 {
-  const si = asgNameWiderRow(asgIx, fnIx)
-  if si < 0 {
-    return emitFail("emitProgram: an assignment's wider row is not known")
-  }
-  fbRefCast(sHeapIdx[si])
-  return 0
-}
-
 // Which refusal closure call `callIx` (callee `calleeIx`) meets because its function set returns
 // different types and has no one signature: 0 none, 2 the set kept at one signature in the
 // instance. A split the set decision left untagged is keyed at the call's own signature instead.
@@ -25955,17 +24341,6 @@ export function identityMixedTail(e: BinExpr) {
   fbRefEq()
   fbEnd()
   if e.binOp == "!=" { fbI32Eqz() }
-  return 0
-}
-
-// After both folded sides: whether the two literals of plan `aq` are the same value, as 1 or 0
-// (`!=` when `ne`).
-export function atomFoldTail(aq: AtomEqPlan, ne: boolean): i32 {
-  if strLexSameValue(aq.aqLex, aq.aqLexR) == !ne {
-    fbI32Const(1)
-  } else {
-    fbI32Const(0)
-  }
   return 0
 }
 
@@ -26138,10 +24513,6 @@ function sigKeyRetVoid(key: string): boolean {
   return n >= 2 && key[n - 2] == '>' && key[n - 1] == 'v'
 }
 
-// The list an `__array_new__` site (fill `fill`) or `__array_new_default__` site (`fill` -1) at
-// `callIx` builds: its backing and wrapper heap types, or the refusal `anWhy` legacy records.
-export type ArrNewPlan = { anBack: i32, anWrap: i32, anWhy: string }
-
 function arrNewRefused(why: string): ArrNewPlan {
   return { anBack: -1, anWrap: -1, anWhy: why }
 }
@@ -26244,28 +24615,6 @@ export function arrNewLenStash(): i32 {
   if arrNewFillDepth > 0 { slot = widenTmpSlot(0 - 1000 - arrNewFillDepth) }
   fbLocalSet(slot)
   return slot
-}
-
-// After an `__array_new__` site's fill: the backing filled at the stashed length, then the
-// `{backing, len, cap}` wrapper. Returns 0.
-export function arrNewTail(pl: ArrNewPlan, slot: i32): i32 {
-  fbLocalGet(slot)
-  fbArrayNew(pl.anBack)
-  return arrNewWrap(pl, slot)
-}
-
-// After an `__array_new_default__` site's stash: the zeroed backing, then the wrapper. Returns 0.
-export function arrNewDefaultTail(pl: ArrNewPlan, slot: i32): i32 {
-  fbLocalGet(slot)
-  fbArrayNewDefault(pl.anBack)
-  return arrNewWrap(pl, slot)
-}
-
-function arrNewWrap(pl: ArrNewPlan, slot: i32): i32 {
-  fbLocalGet(slot)
-  fbLocalGet(slot)
-  fbStructNew(pl.anWrap)
-  return 0
 }
 
 // How many `__array_new__` fills enclose the site being lowered (D2333).
@@ -26428,25 +24777,6 @@ function nulNicheValueHeap(exprIx: i32, fnIx: i32): i32 {
   return -1
 }
 
-// The slot a `boolean | null` niche's value is parked in for its null test, taken ahead of it.
-export function nulBoolBoxSlot(): i32 { return widenTmpSlot(4000) }
-
-// After a `boolean | null` niche's value: the union's null box if it is 2, else its bool atom box.
-export function nulBoolBoxTail(): i32 {
-  const bSlot = nulBoolBoxSlot()
-  fbLocalTee(bSlot)
-  fbI32Const(2)
-  fbI32Bin(70) // 0x46 i32.eq → null?
-  fbIfRef(uBoxIdx) // 0x04 if, (ref $uBox) blocktype
-  boxNullNew()
-  fbElse()
-  fbI32Const(scalarTagOfKind(1))
-  fbLocalGet(bSlot)
-  atomArmBoxTail(1, true)
-  fbEnd()
-  return 1
-}
-
 // The box tag ref niche `exprIx` rides `unionTy` under (`coalNicheBoxTag`), or -1.
 export function nulNicheBoxTagOf(unionTy: i32, exprIx: i32, fnIx: i32): i32 {
   const nnIx = unwrapParen(exprIx)
@@ -26467,21 +24797,6 @@ export function nulNicheBoxTagOf(unionTy: i32, exprIx: i32, fnIx: i32): i32 {
   return if w >= 0 && w < uTags.length { uTags[w] } else { -1 }
 }
 
-// After a ref niche's value: the union's null box if it is null, else the value under `nnTag`.
-export function nulNicheBoxTail(nnTag: i32): i32 {
-  const nnSlot = nulNicheBoxSlot()
-  fbLocalTee(nnSlot)
-  fbRefIsNull()
-  fbIfRef(uBoxIdx) // 0x04 if, (ref $uBox) blocktype — the box is the result either way
-  boxNullNew()
-  fbElse()         // 0x05 else — present → the niche's own ref, under its arm's tag
-  fbI32Const(nnTag)
-  fbLocalGet(nnSlot)
-  boxNew(false)
-  fbEnd()          // 0x0b end
-  return 1
-}
-
 // The tag the present arm of a joining `l ?? d` boxes the operand of heap `heapIx` under.
 export function coalNulRefJoinTag(e: BinExpr, heapIx: i32, fnIx: i32): i32 {
   return coalNicheBoxTag(
@@ -26490,32 +24805,6 @@ export function coalNulRefJoinTag(e: BinExpr, heapIx: i32, fnIx: i32): i32 {
     heapIx,
     fnIx,
   )
-}
-
-// The head of a joining `l ?? d` once the operand is on the stack: staged in the `?.` receiver
-// slot, which the box arm reads back (D1714), its null test, and the `if` at the box.
-export function coalNulRefJoinOpen() {
-  fbLocalTee(optRecvScr())
-  fbRefIsNull()
-  fbIfRef(uBoxIdx) // 0x04 if, (ref $uBox) blocktype — the result's rep
-}
-
-// The present arm of a joining `l ?? d`: the staged reference boxed under tag `tag`.
-export function coalNulRefJoinPresent(tag: i32) {
-  fbElse() // 0x05 else — present → the staged ref, boxed under its own arm's tag
-  fbI32Const(tag)
-  fbLocalGet(optRecvScr())
-  boxNew(false) // { tag, the niche's own ref }
-}
-
-// After the default: the present 0/1 boxed under the boolean arm's tag, and the end.
-export function coalNulBoolJoinPresent(): i32 {
-  fbElse() // 0x05 else — present → the 0/1 under the boolean arm's tag
-  fbI32Const(scalarTagOfKind(1))
-  fbLocalGet(widenTmpSlot(4000))
-  atomArmBoxTail(1, true)
-  fbEnd()  // 0x0b end
-  return 0
 }
 
 // `l ?? d` over a `K | null`, after `l`'s id: keep it, and open the `null` branch the default
@@ -26547,20 +24836,6 @@ export function coalAtomStrClose(e: BinExpr, fnIx: i32): i32 {
 // block's null-ness spelled out by the caller. `heapIx` is the cell's own heap type,
 // `nulBlock` whether the result may still be null, `lhsCtx` the context the one lhs evaluation
 // runs under and `defCtx` the context the default arm emits under.
-
-// Before a nullable ref `??`'s operand: the block whose type is `(ref null $heapIx)` for
-// `nulBlock`, which keeps the result nullable, else `(ref $heapIx)`.
-export function coalNulRefOpen(heapIx: i32, nulBlock: boolean): i32 {
-  fbBlockRefNul(heapIx, nulBlock)
-  return 0
-}
-
-// After a nullable ref `??`'s operand: a non-null ref branches to the block's end, so the default
-// that follows runs only on `null`.
-export function coalNulRefBranch(): i32 {
-  fbBrOnNonNull(0)
-  return 0
-}
 
 // The heap the `br_on_non_null` core of `l ?? d` carries, -1 when `l` reaches none: a nullable
 // collection's wrapper or the closure struct at their niche arms, else, past every boxed and fused
@@ -26639,29 +24914,6 @@ function coalWidenUnboxed(from: i32, to: i32) {
   )
 }
 
-// True when `coalWidenUnboxed` converts atom kind `from` to a different kind `to`.
-function coalWidens(from: i32, to: i32): boolean {
-  if from == 0 { return to == 3 || to == 4 || to == 5 }
-  if from == 3 || from == 5 { return to == 4 }
-  return false
-}
-
-// How `emitOptCoalesceBoxLeaf` writes `r?.f ?? d` at field `obFi` of struct heap `obHeap`: the
-// result's union box `obBox` and type `obTy`, or, with `obBox` "", the scalar of box tag `obBk`
-// (valtype `obVt`) unboxed from the field's tag `obFk` (value-box heap `obFvb`) and widened.
-// `obFail` names a call legacy refuses.
-export type OptBoxLeafPlan = {
-  obBox: string,
-  obTy: i32,
-  obBk: i32,
-  obVt: i32,
-  obFk: i32,
-  obFvb: i32,
-  obHeap: i32,
-  obFi: i32,
-  obFail: string,
-}
-
 export function optBoxLeafPlanOf(
   e: BinExpr,
   heap: i32,
@@ -26693,12 +24945,6 @@ export function optBoxLeafPlanOf(
     obFail: fail,
   }
   return p
-}
-
-// After the chain's null test: the `if` of plan `p`'s result, a scalar's valtype or the box.
-export function optBoxLeafOpen(p: OptBoxLeafPlan) {
-  if p.obBox == "" { return fbIf(p.obVt) }
-  return fbIfRef(uBoxIdx)
 }
 
 // After the receiver again, in the present arm: the field's box, unboxed and widened for a scalar
@@ -26920,17 +25166,6 @@ function coalChainsWalk(ix: i32, fnIx: i32) {
   return 0
 }
 
-// The local boxed `??` arm `arm` stashes its operand's box in, taken before the box is written,
-// as legacy takes it: the shared field-receiver slot for a list element, the coalesce-call slot
-// for an operand that cannot be re-read, and -1 for a binding, re-read in place.
-export function coalBoxSlot(arm: CoalBoxArm): i32 {
-  if arm == "elem" { return sharedFieldRecvSlot() }
-  if arm == "callBox" || arm == "callScalar" { return coalCallScr() }
-  if arm == "valBox" || arm == "valScalar" { return -1 }
-  // `boolPop`, `valNoKind`, `callNoKind` and `next` are no boxed arm.
-  return emitFail("coalBoxSlot: `??` arm " + arm + " reads no box")
-}
-
 // Whether boxed `??` arm `arm` reads its operand once into `coalBoxSlot`.
 export function coalBoxStashes(arm: CoalBoxArm): boolean {
   return arm == "elem" || arm == "callBox" || arm == "callScalar"
@@ -27114,34 +25349,6 @@ function coalNarrowedBoxArm(memIx: i32, fnIx: i32): i32 {
   return vi
 }
 
-// The stash of a union-field `??`'s receiver `recv` along plan `p`: -1 for a re-readable place,
-// which each arm writes again, else the slot one evaluation is kept in (D17059).
-export function coalFieldRecvStash(recv: i32, p: CoalFieldPlan): i32 {
-  if unionEqOperandOk(recv) || p.cfHeap < 0 { return -1 }
-  return coalFieldRecvSlot(p.cfHeap)
-}
-
-// How `emitCoalesceUnionField` writes `o.v ?? d` over a value-union record field `lhsIx` (code 16,
-// a box with a null atom): `none` passes on; `ambiguous`, `narrowed` and `noKind` are refused;
-// `boxed` keeps the result a box and `unbox` the residual scalar, the field read off heap `cfHeap`
-// at kid `cfFi`, its receiver unwrapped by `cfCast` (`emitCoalArmRecv`).
-export type CoalFieldArm = "none"
-  | "ambiguous"
-  | "narrowed"
-  | "noKind"
-  | "boxed"
-  | "unbox"
-export type CoalFieldPlan = {
-  cfArm: CoalFieldArm,
-  cfHeap: i32,
-  cfFi: i32,
-  cfCast: i32,
-  cfCoerceN: string,
-  cfCoerceTy: i32,
-  cfRk: i32,
-  cfMak: i32,
-}
-
 export function coalFieldPlanOf(
   e: BinExpr,
   lhsIx: i32,
@@ -27290,32 +25497,6 @@ function coalFieldPlanAt(
   return at
 }
 
-// After the field's receiver: the field's box, and its tag tested against `null`, opening the
-// box-typed `if` plan `p`'s `boxed` arm writes the default in.
-export function coalFieldBoxOpen(p: CoalFieldPlan) {
-  coalFieldNullTest(p)
-  fbIfRef(uBoxIdx) // 0x04 if, (ref $uBoxIdx) blocktype
-}
-
-// After the field's receiver: the field's box, and its tag tested against `null`, opening the
-// value-typed `if` of plan `p`'s result kind.
-export function coalFieldValOpen(p: CoalFieldPlan) {
-  coalFieldNullTest(p)
-  fbIf(valBlockTypeOfKind(p.cfRk)) // 0x04 if, value blocktype
-}
-
-function coalFieldNullTest(p: CoalFieldPlan) {
-  coalFieldRead(p)        // the union box
-  fbStructGet(uBoxIdx, 0) // field 0: tag
-  fbI32Const(nullBoxTag())
-  fbI32Bin(70)            // 0x46 i32.eq → null?
-}
-
-// After the field's receiver: the field's own box.
-export function coalFieldRead(p: CoalFieldPlan) {
-  fbStructGet(p.cfHeap, p.cfFi)
-}
-
 // After the field's receiver again: its box's scalar payload unboxed and widened to the result
 // kind; -1 when the residual atom has no value box.
 export function coalFieldUnbox(p: CoalFieldPlan): i32 {
@@ -27328,58 +25509,6 @@ export function coalFieldUnbox(p: CoalFieldPlan): i32 {
   fbRefCast(mvb)
   fbStructGet(mvb, 0) // the scalar payload
   return coalWidenUnboxed(p.cfMak, p.cfRk)
-}
-
-// The scalar or string leaf `emitCoalesceOptNulRecord` reads `p?.f` at over nullable struct row
-// `nsi`: its heap, field and `if` kind (`optLeafKindOf`), or a null `olLeaf` for any other field
-// (a record, a box, a closure or a map, each its own core, or a field with no `if` blocktype).
-export type CoalOptLeafPlan = { olHeap: i32, olFi: i32, olLeaf: VKind | null }
-
-// How `emitCoalesceOptNulRecord` writes `p?.f ?? d` over a record field `orFi` of struct heap
-// `orHeap`: the field's own row's heap `orTgtHeap` (-1 for none) blocks the `if`, nullable when the
-// default is (`orDefNul`), else the field is recovered non-null.
-export type OptRecLeafPlan = {
-  orHeap: i32,
-  orFi: i32,
-  orTgtHeap: i32,
-  orDefNul: boolean,
-}
-
-export function optRecLeafPlanOf(
-  e: BinExpr,
-  nsi: i32,
-  nfi: i32,
-  fnIx: i32,
-): OptRecLeafPlan {
-  const ntg = sFieldTgtStructIdx(nsi, nfi)
-  const p: OptRecLeafPlan = {
-    orHeap: sHeapIdx[nsi],
-    orFi: nfi,
-    orTgtHeap: if ntg >= 0 && ntg < sHeapIdx.length { sHeapIdx[ntg] } else { -1 },
-    orDefNul: coalesceDefaultNullable(e.binRight, fnIx),
-  }
-  return p
-}
-
-// The record-field plan over nullable struct row `nsi`, or one whose `orTgtHeap` is -1 where the
-// field is no record.
-export function coalOptRecLeafPlanAt(
-  e: BinExpr,
-  lhs: OptMember,
-  nsi: i32,
-  fnIx: i32,
-): OptRecLeafPlan {
-  const nfi = if nsi >= 0 && nsi < sHeapIdx.length { sFieldIndex(nsi, lhs.omProp) } else { -1 }
-  if nfi < 0 || !eqKindIsRecord(fieldRowKind(sFieldFlatRow(nsi, nfi))) {
-    const no: OptRecLeafPlan = {
-      orHeap: -1,
-      orFi: -1,
-      orTgtHeap: -1,
-      orDefNul: false,
-    }
-    return no
-  }
-  return optRecLeafPlanOf(e, nsi, nfi, fnIx)
 }
 
 // The box-field plan `emitCoalesceOptNulRecord` writes `p?.f ?? d` at (`e`, node `exprIx`) over
@@ -27434,73 +25563,6 @@ export function coalOptLeafPlanOf(lhs: OptMember, nsi: i32): CoalOptLeafPlan {
   return p
 }
 
-// After the receiver: its null test, opening the `if` of plan `p`'s leaf rep.
-export function coalOptLeafOpen(p: CoalOptLeafPlan) {
-  fbRefIsNull()
-  if p.olLeaf != null {
-    fbIfForOptLeaf(p.olLeaf) // if (result <the field's own rep>)
-  }
-}
-
-// `m[k]?.f ?? d`'s read of field `prop` off map value row `omSl`: the value's heap and the
-// field's index, and the leaf kind its `if` carries; `ofFail` names why legacy refuses, else "".
-export type OptMapFieldPlan = {
-  ofHeap: i32,
-  ofFi: i32,
-  ofLeaf: VKind | null,
-  ofFail: string,
-}
-
-export function optMapFieldPlanOf(prop: string, omSl: i32): OptMapFieldPlan {
-  if !mvValIsRecord(omSl) {
-    return {
-      ofHeap: -1,
-      ofFi: -1,
-      ofLeaf: null,
-      ofFail: "emitProgram: `?.` needs a struct-valued map",
-    }
-  }
-  // An arm-valued map's row is its variant's (`mvValStructIdx` is -1 there), read through the
-  // layout identity the store and `??` default seeds take.
-  let omHeap = -1
-  let omFi = -1
-  let omNum = -1
-  const omVi = mvValVariantOf(omSl)
-  if omVi >= 0 {
-    omFi = variantFieldIndex(omVi, prop)
-    if omFi >= 0 {
-      omHeap = variantHeap(omVi)
-      omNum = variantFieldNumKind(omVi, omFi)
-    }
-  } else {
-    const omSi = mvValStructIdxOf(omSl)
-    const fi = sFieldIndex(omSi, prop)
-    if fi >= 0 && omSi >= 0 && omSi < sHeapIdx.length {
-      omFi = fi
-      omHeap = sHeapIdx[omSi]
-      omNum = fieldRowNumKind(sFieldStart[omSi] + fi)
-    }
-  }
-  if omFi < 0 {
-    return {
-      ofHeap: -1,
-      ofFi: -1,
-      ofLeaf: null,
-      ofFail: "emitProgram: `?.` field is not on the map's value struct",
-    }
-  }
-  const omLeaf = optLeafKindOf(omNum, false)
-  if omLeaf == null {
-    return {
-      ofHeap: -1,
-      ofFi: -1,
-      ofLeaf: null,
-      ofFail: "emitProgram: `?.` over a map read has no `if` blocktype for this field's rep",
-    }
-  }
-  return { ofHeap: omHeap, ofFi: omFi, ofLeaf: omLeaf, ofFail: "" }
-}
-
 // After the probe, `m[k]?.f ?? d`'s hit arm along plan `p` up to its `else`: the entry's `if` at
 // the leaf's blocktype, then the field off the entry's (non-null) value.
 export function optMapFieldHit(p: OptMapFieldPlan) {
@@ -27519,56 +25581,6 @@ export function optMapFieldHit(p: OptMapFieldPlan) {
   fbStructGet(p.ofHeap, p.ofFi)
   fbElse()
   return 0
-}
-
-// Which arm `emitCoalesceOptMember` writes `p?.f ?? d` (`lhsIx`) along, in its order: a struct-
-// valued map's fused field read, a nullable record's or union arm's field, a nested chain's
-// leaf, a ref list's fused `.get` field, a call with no callee (`badCall`), else the next rungs.
-export type CoalOptArm = "mapField"
-  | "nulRecord"
-  | "nulVariant"
-  | "deep"
-  | "badCall"
-  | "listGet"
-  | "next"
-
-export function coalOptArmOf(lhsIx: i32, fnIx: i32): CoalOptArm {
-  const lhs = nodeAt(lhsIx)
-  if !(lhs is OptMember) { return "next" }
-  const omInner = nodeAt(lhs.omObj)
-  if (
-    omInner is Index
-    && exprMap(omInner.idxArr, fnIx)
-    && mapShapeAt(omInner.idxArr, fnIx) >= 0
-  ) {
-    return "mapField"
-  }
-  if exprNullableStruct(lhs.omObj, fnIx) {
-    const nsi = structIndexOfExpr(lhs.omObj, fnIx)
-    if nsi >= 0 && nsi < sHeapIdx.length { return "nulRecord" }
-  }
-  if nulVariantIdxOfExpr(lhs.omObj, fnIx) >= 0 { return "nulVariant" }
-  if coalOptDeepOk(lhs, fnIx) { return "deep" }
-  return coalOptCallArmOf(lhs, fnIx)
-}
-
-// Whether `p?.f`'s receiver is itself a `?.` link whose chain names a struct holding `f`.
-function coalOptDeepOk(lhs: OptMember, fnIx: i32): boolean {
-  if !(nodeAt(unwrapParen(lhs.omObj)) is OptMember) { return false }
-  const dsi = optChainStructIdxOf(lhs.omObj, fnIx)
-  return dsi >= 0 && sFieldIndex(dsi, lhs.omProp) >= 0
-}
-
-// `p?.f ?? d`'s arm over a call receiver: no callee, a ref list's fused `.get`, else the next.
-function coalOptCallArmOf(lhs: OptMember, fnIx: i32): CoalOptArm {
-  const c = nodeAt(unwrapParen(lhs.omObj))
-  if !(c is Call) { return "next" }
-  if c.callFn < 0 { return "badCall" }
-  if c.callFn >= P.nodes.length { return "next" }
-  const gCallee = nodeAt(c.callFn)
-  if !(gCallee is Member) || gCallee.memProp != "get" { return "next" }
-  const gSi = structListPopGetElem(unwrapParen(lhs.omObj), fnIx)
-  return if gSi >= 0 && gSi < sHeapIdx.length && rlRowsMinted() { "listGet" } else { "next" }
 }
 
 // How `emitCoalesceNullableRefs` writes `l ?? d`, in its order: a nullable reference's core
@@ -27667,14 +25679,6 @@ export function coalNulAtomJoinPresent(texts: string[], slot: i32) {
   return 0
 }
 
-// The scalar box kind `??` node `exprIx` unboxes its operand's payload at, or -1 where its result
-// has no scalar rep and is the box itself.
-export function coalBoxRuntimeKind(exprIx: i32): i32 {
-  const bk = boxTagOfTy(nodeTyIxOf(exprIx))
-  if nulBoxScalarValtype(bk) < 0 || vbHeapIdxOfKind(bk) < 0 { return -1 }
-  return bk
-}
-
 // After `??`'s operand box: it into `slot`, its tag tested present opening the `if` of scalar box
 // kind `bk` (`coalBoxRuntimeKind`), and the payload unboxed as that arm's value.
 export function coalBoxRuntimeOpen(slot: i32, bk: i32) {
@@ -27689,52 +25693,6 @@ export function coalBoxRuntimeOpen(slot: i32, bk: i32) {
   fbLocalGet(slot)
   boxPayloadAs(vb) // field 1: the payload anyref
   fbStructGet(vb, 0)
-}
-
-// The scalar atom kind of the `scalar | null` box the field read `lhsIx` yields, read off the
-// box's own member set so a hole instance answers too; -1 for any other operand.
-function coalBoxFieldScalarKind(lhsIx: i32, fnIx: i32): i32 {
-  if lhsIx < 0 || !(nodeAt(lhsIx) is Member) || !exprUnion(lhsIx, fnIx) {
-    return -1
-  }
-  const un = memberUnionFieldNameRead(lhsIx, fnIx)
-  if un == "" && !sharedReadDeliversBox(lhsIx, fnIx) { return -1 }
-  const sid = msSetOfTy(nodeTyAt(lhsIx, fnIx))
-  if !setHasNullAtom(sid) { return -1 }
-  const k = unionResidualSoloKindOfSet(sid)
-  if nulBoxScalarValtype(k) < 0 || vbHeapIdxOfKind(k) < 0 { return -1 }
-  return k
-}
-
-// Whether member read `memIx` is a shared-field dispatch whose arms each deliver their stored
-// value-union box, so the read is a box although no one field row names its union.
-function sharedReadDeliversBox(memIx: i32, fnIx: i32): boolean {
-  const m = nodeAt(memIx)
-  if !(m is Member) { return false }
-  const vis: i32[] = []
-  const fis: i32[] = []
-  const code = sharedUnionFieldPlan(m.memObj, m.memProp, memIx, fnIx, vis, fis)
-  return code == FC_UNION
-    && !sharedFieldAnyArmBoxes(code, vis, fis)
-    && sharedFieldPlanDispatchable(code, vis, fis)
-}
-
-// The plan of `f ?? d` over a field read yielding a `scalar | null` box: the box's atom kind and
-// the `??`'s own scalar kind it widens to, both -1 where no conversion joins them.
-export type BoxFieldPlan = { bfKind: i32, bfRes: i32 }
-
-export function coalBoxFieldScalarPlanOf(
-  e: BinExpr,
-  exprIx: i32,
-  fnIx: i32,
-): BoxFieldPlan {
-  const fk = coalBoxFieldScalarKind(unwrapParen(e.binLeft), fnIx)
-  let rk = coalResultKindOf(exprIx, fnIx)
-  if rk < 0 { rk = fk }
-  if fk < 0 || rk != fk && !coalWidens(fk, rk) {
-    return { bfKind: -1, bfRes: -1 }
-  }
-  return { bfKind: fk, bfRes: rk }
 }
 
 // After the box is on the stack: stashed once, its tag tested in an `if` of the result's scalar,
