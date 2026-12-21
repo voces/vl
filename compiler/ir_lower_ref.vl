@@ -62,6 +62,7 @@ import {
 } from "./emit_bytes"
 import {
   fcpSpillStashSlot,
+  irOnceSlot,
   listIdxKindOf,
   listIdxWrapSlot,
   mfCallbackLocal,
@@ -151,8 +152,6 @@ import {
   emitStaleBoxRetag,
   idxStoreHoistOf,
   idxStoreTail,
-  irGetIdxBegin,
-  irGetIdxEnd,
   irLAt,
   irLBindLocal,
   irLBody,
@@ -575,9 +574,8 @@ function popDstBoxKind(dst: i32): i32 {
   }
 }
 
-// `RListPop` with an index, a `.get(i)`: the receiver as for a pop, the view sync, then legacy's
-// tail, which writes the index from the call; the index operand is consumed without being written.
-// The tail leaves `T | null` as at a value; a statement drops it.
+// `RListPop` with an index, a `.get(i)`: the receiver as for a pop, the view sync, the index in
+// its local, then legacy's tail. The tail leaves `T | null` as at a value; a statement drops it.
 function lowerListGetCall(r: RListPop, want: boolean, dst: i32): i32 {
   const fnIx = irLFn().irAt
   const pq = popAnyPlanOf(r.lqAt, fnIx)
@@ -605,10 +603,10 @@ function lowerListGetCall(r: RListPop, want: boolean, dst: i32): i32 {
     callee.memObj,
     fnIx,
   )
-  // Legacy's tail reads the index at each use: the builder's operand where it may be read again.
-  const hooked = irGetIdxBegin(r.lqIx[0])
-  if !hooked { irLSkip(r.lqIx[0]) }
-  const gi = c.callArgs[0]
+  // The index is written once to a local of its own, which the tail reads at each use.
+  irLOpnd(r.lqIx[0])
+  const gi = irOnceSlot([127])
+  fbLocalSet(gi)
   if want && !pq.pqElemRef && dst < 0 { return irLMiss("pop destination rep") }
   const got = if pq.pqElemRef { popRefTail(r.lqAt, lIdx, pq.pqWrap, pq.pqBack, gi, pq.pqRefSlot, fnIx) } else { popScalarTail(
     r.lqAt,
@@ -621,7 +619,6 @@ function lowerListGetCall(r: RListPop, want: boolean, dst: i32): i32 {
     popDstBoxKind(dst),
     fnIx,
   ) }
-  if hooked { irGetIdxEnd() }
   if got < 0 { return -1 }
   if !want && got == 0 { fbDrop() }
   return 0

@@ -470,9 +470,7 @@ import {
   listFitIsPlanOf,
   listFitShadowSet,
   listFitTail,
-  listGetIdxHook,
   listGetOrOpen,
-  listGetRecvHook,
   listIsAcrossTail,
   listOpRecvHeld,
   listReserveOpen,
@@ -918,7 +916,6 @@ import {
   listFitGrowOf,
   listFitShadowHolds,
   listFitShadowLocalOf,
-  listGetIdxLegacy,
   listIsAcrossPlanOf,
   listIsArmTag,
   listOpStageBase,
@@ -3954,18 +3951,8 @@ function numIs(r: RNumIs): i32 {
   return 1
 }
 
-// The `.get` index operands `listGetIdxHook` reads while legacy's `.get` head is written, innermost
-// last, and beside each the reads of it so far.
-const getIdxOs: Opnd[] = []
-const getIdxReads: i32[] = []
-let getIdxSlots: i32[] = []
-
-// The `.get` receiver operands `listGetRecvHook` reads while `coalListGetOr` writes legacy's head,
-// innermost last; each read is the operand read again (`opndAgain`).
-const getRecvOs: Opnd[] = []
-
-// Whether receiver operand `o` of node `ix` can be read again at each use: a variable, or a temp
-// whose read the builder recorded (`irHoistRecv`'s tables).
+// Whether receiver operand `o` of node `ix` can be read again: a variable, or a temp whose read the
+// builder recorded (`irHoistRecv`'s tables).
 function recvReadAgainOk(o: Opnd, ix: i32): boolean {
   if o is OImm { return true }
   if !(o is OVar) { return false }
@@ -3985,78 +3972,6 @@ function hoistedReadKnown(ix: i32): boolean {
   return irReadFieldHas(lw, ix)
     && m is Member
     && hoistedReadKnown(unwrapParen(m.memObj))
-}
-
-// Hands legacy's `.get` head receiver operand `o` of node `ix` (`listGetRecvHook`) where it can be
-// read again (`recvReadAgainOk`). Returns whether it did; `irGetRecvEnd` then undoes it.
-function irGetRecvBegin(o: Opnd, ix: i32): boolean {
-  if !recvReadAgainOk(o, ix) { return false }
-  getRecvOs.push(o)
-  listGetRecvHook = irListGetRecvRead
-  return true
-}
-
-// Undoes the innermost `irGetRecvBegin`.
-function irGetRecvEnd() {
-  getRecvOs.pop()
-  if getRecvOs.length == 0 { listGetRecvHook = listGetIdxLegacy }
-  return 0
-}
-
-// `listGetRecvHook` under `coalListGetOr`: the innermost receiver operand read again.
-function irListGetRecvRead(objIx: i32, _fnIx: i32): i32 {
-  const at = getRecvOs.length - 1
-  if at < 0 {
-    irLMiss("get receiver unset")
-    return -1
-  }
-  if opndAgain(getRecvOs[at], objIx) < 0 { return -1 }
-  return 0
-}
-
-// Hands legacy's `.get` head index operand `o` (`listGetIdxHook`) where it is read at each use: an
-// immediate or a variable, never a temp. Returns whether it did; `irGetIdxEnd` then undoes it.
-export function irGetIdxBegin(o: Opnd): boolean {
-  // A temp (a call, say) is written once to a fresh i32 local and read from it at each use.
-  const once = o is OVar && isTemp(o.ov) && repPrim(opRepOf(o)) == "i32"
-  if !(o is OImm || o is OVar && !isTemp(o.ov) || once) { return false }
-  const slot = if once { irOnceSlot([127]) } else { -1 }
-  if slot >= 0 {
-    irLOpnd(o)
-    fbLocalSet(slot)
-  }
-  getIdxOs.push(o)
-  getIdxReads.push(0)
-  getIdxSlots.push(slot)
-  listGetIdxHook = irListGetIdxRead
-  return true
-}
-
-// Undoes the innermost `irGetIdxBegin`.
-export function irGetIdxEnd() {
-  getIdxOs.pop()
-  getIdxReads.pop()
-  getIdxSlots.pop()
-  if getIdxOs.length == 0 { listGetIdxHook = listGetIdxLegacy }
-  return 0
-}
-
-// `listGetIdxHook` under `coalListGetOr`: the index operand the first time, then read again.
-function irListGetIdxRead(idxIx: i32, _fnIx: i32): i32 {
-  const at = getIdxOs.length - 1
-  if at < 0 || at >= getIdxReads.length {
-    irLMiss("get index unset")
-    return -1
-  }
-  const k = getIdxReads[at]
-  getIdxReads[at] = k + 1
-  const slot = getIdxSlots[at] ?? -1
-  if slot >= 0 { return fbLocalGet(slot) }
-  if k == 0 {
-    irLOpnd(getIdxOs[at])
-    return 0
-  }
-  return opndAgain(getIdxOs[at], idxIx)
 }
 
 // The operands legacy fit writers' tails re-read through `fitRecvReadHook` while `irFitTail`
@@ -8994,28 +8909,33 @@ function coalPopOr(n: SCoalBox, e: BinExpr, pending: i32[]): i32 {
   return 0
 }
 
-// The fused `xs.get(i) ?? d`: legacy's shared head re-reads the receiver and the index the
-// builder found re-readable, so the receiver operand is skipped, and the index is the builder's
-// operand where it holds one (`listGetIdxHook`); then the default and the end.
+// The fused `xs.get(i) ?? d`: the index in a local of its own (a temp's ahead of the pending
+// temps), the receiver read again where the builder found it re-readable, then legacy's head over
+// the two, the default and the end.
 function coalListGetOr(n: SCoalBox, e: BinExpr, pending: i32[]): i32 {
   lwSeq = []
   irLSkip(n.cbL)
   if lwMiss != "" { return -1 }
-  // An index temp is consumed into its local ahead of the head, before the pending temps settle.
   const ci = n.cbIdx
-  const tempIdx = ci != null && ci is OVar && isTemp(ci.ov)
-  const early = if tempIdx && ci != null { irGetIdxBegin(ci) } else { false }
-  irLSettle(pending)
-  const hooked = if early { true } else if ci != null { irGetIdxBegin(ci) } else { false }
-  // The receiver, skipped above, is read again at each of the head's reads where it can be.
   const call = nodeAt(unwrapParen(e.binLeft))
   const callee = if call is Call && call.callFn >= 0 { nodeAt(call.callFn) } else { null }
   const recvIx = if callee is Member { unwrapParen(callee.memObj) } else { -1 }
-  // A receiver legacy would stage is the builder's local (`heldInLocal`), read through the hook.
-  const recvHooked = recvIx >= 0 && irGetRecvBegin(n.cbL, recvIx)
-  const ek = listGetOrOpen(unwrapParen(e.binLeft), lw.irAt)
-  if recvHooked { irGetRecvEnd() }
-  if hooked { irGetIdxEnd() }
+  if ci == null || recvIx < 0 || !recvReadAgainOk(n.cbL, recvIx) {
+    return irLMiss("listGetOr operands")
+  }
+  const iS = irOnceSlot([127])
+  const early = ci is OVar && isTemp(ci.ov)
+  if early {
+    irLOpnd(ci)
+    fbLocalSet(iS)
+  }
+  irLSettle(pending)
+  if opndAgain(n.cbL, recvIx) < 0 { return -1 }
+  if !early {
+    irLOpnd(ci)
+    fbLocalSet(iS)
+  }
+  const ek = listGetOrOpen(unwrapParen(e.binLeft), lw.irAt, iS)
   if ek == null { return irLMiss("listGetOr head") }
   lwFrames.push(-1)
   body(n.cbNull, false, n.cbOut, false)
@@ -9592,7 +9512,6 @@ function lwReset(f: IrFn, ctx: GlobalCtx, buf: u8[]) {
   lwFloors = []
   lwVoidIfRoots = []
   lwStashAt = []
-  getIdxSlots = []
   lwOwnedSlots = []
   lwStashFi = []
   lwStashSlots = []
