@@ -11,7 +11,7 @@
 # `rep` is scripts/fuzzgen.vl's batch (the rep-composition programs fuzz-vl.vl runs); `both` is
 # arith and rep, `all` all three. Generics and function values are gen_typed.ts's, run by
 # scripts/oracle/typed-check.sh and gated by family in the nightly. Exit 1 on a new DISAGREE or UNSOUND verdict, a COMPILED-BAD
-# one (scripts/oracle/known/ lists the filed cells, and the filed refusals by row), or a
+# one (scripts/oracle/known.txt lists the filed cells, and the filed refusals by row), or a
 # generator whose share of cases `vl check` refuses passes its ceiling; 2 on setup failure.
 # Requires a fresh seed (scripts/refresh-compiler.sh) and node.
 set -uo pipefail
@@ -73,7 +73,7 @@ rc=$?
 prefix_of() { case "$1" in arith) echo ar ;; data) echo da ;; rep) echo rep ;; *) echo "$1" ;; esac; }
 quiet_re='^$'
 for g in $(echo "$REPORT_ONLY" | tr ',' ' '); do quiet_re="$quiet_re|^$(prefix_of "$g")_"; done
-known_cells=$(cat scripts/oracle/known/*.txt | awk '{ sub(/#.*/, ""); if ($1 != "") print $1 }')
+known_cells=$(awk '{ sub(/#.*/, ""); if ($1 != "") print $1 }' scripts/oracle/known.txt)
 new_of() {
   grep -E "\"verdict\":\"($1)\"" "$WORK/verdicts.jsonl" | sed -e 's/.*"cell":"\([^"]*\)".*/\1/' \
     | grep -vxF -e "$known_cells" -e '' || true

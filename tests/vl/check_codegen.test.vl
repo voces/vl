@@ -14,10 +14,11 @@ import { IoError, listDir, pathKind, readTextFile } from "std:fs"
 import { toString } from "std:fmt"
 import { Json, JsonError, parseJson } from "std:json"
 import { sort } from "std:array"
-import { endsWith, join, lastIndexOf, split, startsWith } from "std:str"
+import { endsWith, lastIndexOf, split, trim } from "std:str"
 import { scratchDir, writeIn } from "./support/harness"
 import { Ran, has, vlRun, want } from "./support/fmtcli"
 import { EXPECTED_DIVERGENCES } from "../../scripts/lib/corpus-oracle"
+import { CaseDirectives, parseCaseDirectives } from "../../scripts/lib/directives"
 
 // Type-checks cleanly, fails the emitter under `--test-emit-refusal`: a call to the harness's
 // hook, refused at emit by a flag no user build sets.
@@ -271,187 +272,16 @@ itWhen(
     )
   },
 )
+// --- the corpus tripwire ----------------------------------------------------
 
-// --- the corpus directives, as the JavaScript regexes read them -------------
-//
-// `Directives` carries only what `oracleSettlesValidity` reads. JavaScript `\s`, `\S`, `.` and
-// `trim` are matched on UTF-8 bytes: `wsLenAt` is the byte width of the `\s` character at an
-// index (ASCII plus U+00A0, U+1680, U+2000-200A, U+2028/9, U+202F, U+205F, U+3000, U+FEFF).
-
-type Directives = {
-  run: boolean,
-  errors: i32,
-  errorsAt: i32,
-  emitErrors: i32,
-  noInstantiate: i32,
-  unknown: i32,
-  skipped: boolean,
-}
-
-function byteAt(s: string, i: i32): i32 {
-  if i < 0 || i >= s.length { return -1 }
-  return s[i]
-}
-
-// Byte width of the JavaScript `\s` character starting at `i`, or 0 when it is not whitespace.
-function wsLenAt(s: string, i: i32): i32 {
-  const b = byteAt(s, i)
-  if b == 9 || b == 10 || b == 11 || b == 12 || b == 13 || b == 32 { return 1 }
-  const b1 = byteAt(s, i + 1)
-  const b2 = byteAt(s, i + 2)
-  if b == 0xC2 {
-    if b1 == 0xA0 { return 2 }
-    return 0
+// Whether the corpus oracle itself settles whether `name`'s module is valid: it instantiates it,
+// or asserts the compile fails before any module exists.
+function oracleSettlesValidity(name: string, d: CaseDirectives): boolean {
+  if d.skip != null || EXPECTED_DIVERGENCES.has(name) || d.unknown.length > 0 {
+    return false
   }
-  if b == 0xE1 {
-    if b1 == 0x9A && b2 == 0x80 { return 3 }
-    return 0
-  }
-  if b == 0xE2 {
-    if (
-      b1 == 0x80
-      && ((b2 >= 0x80 && b2 <= 0x8A) || b2 == 0xA8 || b2 == 0xA9 || b2 == 0xAF)
-    ) {
-      return 3
-    }
-    if b1 == 0x81 && b2 == 0x9F { return 3 }
-    return 0
-  }
-  if b == 0xE3 {
-    if b1 == 0x80 && b2 == 0x80 { return 3 }
-    return 0
-  }
-  if b == 0xEF {
-    if b1 == 0xBB && b2 == 0xBF { return 3 }
-    return 0
-  }
-  return 0
-}
-
-// Byte width of the `\s` character ending at `end`, or 0.
-function wsLenBefore(s: string, end: i32): i32 {
-  let n = 1
-  while n <= 3 {
-    const k = end - n
-    if k >= 0 && wsLenAt(s, k) == n { return n }
-    n = n + 1
-  }
-  return 0
-}
-
-// JavaScript `String.prototype.trim`.
-function jsTrim(s: string): string {
-  let a = 0
-  while a < s.length && wsLenAt(s, a) > 0 { a = a + wsLenAt(s, a) }
-  let b = s.length
-  while b > a && wsLenBefore(s, b) > 0 { b = b - wsLenBefore(s, b) }
-  return s.slice(a, b)
-}
-
-// Whether `s` holds a character `.` does not match: LF, CR, U+2028 or U+2029.
-function hasLineTerm(s: string): boolean {
-  let i = 0
-  while i < s.length {
-    const b = s[i]
-    if b == 10 || b == 13 { return true }
-    if b == 0xE2 && byteAt(s, i + 1) == 0x80 {
-      const b2 = byteAt(s, i + 2)
-      if b2 == 0xA8 || b2 == 0xA9 { return true }
-    }
-    i = i + 1
-  }
-  return false
-}
-
-function isDigitAt(s: string, i: i32): boolean {
-  const b = byteAt(s, i)
-  return b >= 48 && b <= 57
-}
-
-// The `[key, rest]` of `/^@(\S+)\s*(.*)$/` over `t`, or null when it does not match.
-function directiveKeyRest(t: string): string[] | null {
-  if !startsWith(t, "@") { return null }
-  let j = 1
-  while j < t.length && wsLenAt(t, j) == 0 { j = j + 1 }
-  if j == 1 { return null }
-  let m = j
-  while m < t.length && wsLenAt(t, m) > 0 { m = m + wsLenAt(t, m) }
-  const rest = t.slice(m, t.length)
-  if hasLineTerm(rest) { return null }
-  return [t.slice(1, j), rest]
-}
-
-// Whether `rest` matches `/^(\d+):(\d+)\s+(\S.*)$/`.
-function errorAtMatches(rest: string): boolean {
-  let i = 0
-  const d0 = i
-  while isDigitAt(rest, i) { i = i + 1 }
-  if i == d0 { return false }
-  if byteAt(rest, i) != 58 { return false }
-  i = i + 1
-  const d1 = i
-  while isDigitAt(rest, i) { i = i + 1 }
-  if i == d1 { return false }
-  const w0 = i
-  while i < rest.length && wsLenAt(rest, i) > 0 { i = i + wsLenAt(rest, i) }
-  if i == w0 { return false }
-  if i >= rest.length { return false }
-  return !hasLineTerm(rest.slice(i, rest.length))
-}
-
-// `parseDirectives` of tests/support/caseDirectives.ts, counting what the sweep reads.
-function parseDirectives(src: string): Directives {
-  const d: Directives = {
-    run: false,
-    errors: 0,
-    errorsAt: 0,
-    emitErrors: 0,
-    noInstantiate: 0,
-    unknown: 0,
-    skipped: false,
-  }
-  for raw in split(src, "\n") {
-    const line = jsTrim(raw)
-    if !startsWith(line, "//") { continue }
-    const kr = directiveKeyRest(jsTrim(line.slice(2, line.length)))
-    if kr is null { continue }
-    const key = kr[0]
-    const rest = kr[1]
-    if key == "run" {
-      d.run = true
-    } else if key == "check" {
-      d.run = false
-    } else if key == "error" {
-      d.errors = d.errors + 1
-    } else if key == "emit-error" {
-      d.emitErrors = d.emitErrors + 1
-    } else if (
-      key == "warning"
-      || key == "info"
-      || key == "hint"
-      || key == "log"
-    ) {
-    } else if key == "error-at" {
-      if !errorAtMatches(rest) {
-        fail(
-          "malformed @error-at: expected `<line>:<col> <text>` (both 0-based), got `@error-at "
-            + rest
-            + "`",
-        )
-      }
-      d.errorsAt = d.errorsAt + 1
-    } else if key == "trap" {
-      d.run = true
-    } else if key == "no-instantiate" {
-      d.run = true
-      d.noInstantiate = d.noInstantiate + 1
-    } else if key == "skip" {
-      d.skipped = true
-    } else {
-      d.unknown = d.unknown + 1
-    }
-  }
-  return d
+  if d.run { return d.noInstantiate.length == 0 }
+  return d.errors.length + d.errorsAt.length + d.emitErrors.length > 0
 }
 
 function contains(xs: string[], x: string): boolean {
@@ -460,149 +290,6 @@ function contains(xs: string[], x: string): boolean {
   }
   return false
 }
-
-// `oracleSettlesValidity`: true when the corpus oracle itself settles whether `name`'s module is
-// valid (it instantiates it, or asserts the compile fails before any module exists).
-function oracleSettlesValidity(name: string, d: Directives): boolean {
-  if d.skipped || EXPECTED_DIVERGENCES.has(name) || d.unknown > 0 {
-    return false
-  }
-  if d.run { return d.noInstantiate == 0 }
-  return d.errors + d.errorsAt + d.emitErrors > 0
-}
-
-// --- NEW controls: the hand-written predicates above, on accept and reject strings ----------
-
-it(
-  "vl-check-codegen predicates: jsTrim strips JavaScript whitespace only",
-  () => {
-    want(jsTrim("  a b \t\r\n") == "a b", "ASCII whitespace at both ends")
-    want(jsTrim(" x ") == "x", "U+00A0 and U+2003 are `\\s`")
-    want(jsTrim("﻿x　") == "x", "U+FEFF and U+3000 are `\\s`")
-    want(jsTrim("​x") == "​x", "U+200B is not `\\s`")
-    want(jsTrim("   ") == "", "all blank trims to empty")
-    want(jsTrim("") == "", "empty stays empty")
-    want(jsTrim("aé") == "aé", "a non-whitespace 0xC2..-led sequence is kept")
-  },
-)
-
-it("vl-check-codegen predicates: the `// @key rest` match", () => {
-  const ok = directiveKeyRest("@run")
-  want(ok is string[] && ok[0] == "run" && ok[1] == "", "bare key: no rest")
-  const withRest = directiveKeyRest("@error  \t some text here ")
-  want(
-    withRest is string[]
-      && withRest[0] == "error"
-      && withRest[1] == "some text here ",
-    "key, whitespace run dropped, rest kept to the end",
-  )
-  const inner = directiveKeyRest("@log a b")
-  want(
-    inner is string[] && inner[1] == "a b",
-    "interior U+00A0 stays in the rest",
-  )
-  want(directiveKeyRest("@") is null, "`@` alone has no key")
-  want(
-    directiveKeyRest("@ run") is null,
-    "whitespace right after `@` has no key",
-  )
-  want(directiveKeyRest("run") is null, "no leading `@`")
-  want(directiveKeyRest(" @run") is null, "the anchor is `^`: no leading space")
-  want(
-    directiveKeyRest("@log a\rb") is null,
-    "a CR in the rest: `.` does not match it",
-  )
-  want(
-    directiveKeyRest("@log a b") is null,
-    "U+2028 in the rest: `.` does not match it",
-  )
-  const lead = directiveKeyRest("@log \r x")
-  want(
-    lead is string[] && lead[1] == "x",
-    "a CR inside the `\\s*` run is consumed, not matched by `.`",
-  )
-})
-
-it("vl-check-codegen predicates: the `@error-at` match", () => {
-  want(errorAtMatches("3:7 expected x"), "line:col then text")
-  want(
-    errorAtMatches("12:0\t  y z"),
-    "multi-digit line, tab run before the text",
-  )
-  want(!errorAtMatches("3:7"), "no text")
-  want(!errorAtMatches("3:7 "), "only whitespace after the position")
-  want(!errorAtMatches("3: 7 text"), "a space inside the position")
-  want(!errorAtMatches(":7 text"), "no line digits")
-  want(!errorAtMatches("3: text"), "no column digits")
-  want(!errorAtMatches("3:7text"), "no whitespace after the column")
-  want(!errorAtMatches("-3:7 text"), "a sign is not a digit")
-  want(!errorAtMatches("3:7 a\rb"), "a CR in the text: `.` does not match it")
-})
-
-it(
-  "vl-check-codegen predicates: parseDirectives and oracleSettlesValidity",
-  () => {
-    const plain = parseDirectives("let x = 1\n")
-    want(
-      !plain.run && plain.errors == 0 && plain.unknown == 0,
-      "no directive: check mode",
-    )
-    want(
-      !oracleSettlesValidity("a/x.vl", plain),
-      "a check-mode accept is not settled",
-    )
-    const err = parseDirectives("// @error boom\nlet x = 1\n")
-    want(
-      err.errors == 1 && oracleSettlesValidity("a/x.vl", err),
-      "@error settles",
-    )
-    const at = parseDirectives("  //   @error-at 1:2 boom\r\n")
-    want(
-      at.errorsAt == 1 && oracleSettlesValidity("a/x.vl", at),
-      "@error-at settles",
-    )
-    const emit = parseDirectives("// @emit-error nope\n")
-    want(
-      emit.emitErrors == 1 && oracleSettlesValidity("a/x.vl", emit),
-      "@emit-error settles",
-    )
-    const run = parseDirectives("// @run\n// @log 1\n")
-    want(run.run && oracleSettlesValidity("a/x.vl", run), "@run settles")
-    const trap = parseDirectives("// @trap unreachable\n")
-    want(trap.run && oracleSettlesValidity("a/x.vl", trap), "@trap implies run")
-    const noInst = parseDirectives("// @no-instantiate x\n")
-    want(
-      noInst.run
-        && noInst.noInstantiate == 1
-        && !oracleSettlesValidity("a/x.vl", noInst),
-      "@no-instantiate does not settle",
-    )
-    const back = parseDirectives("// @run\n// @check\n")
-    want(!back.run, "a later @check returns to check mode")
-    const skip = parseDirectives("// @run\n// @skip\n")
-    want(
-      skip.skipped && !oracleSettlesValidity("a/x.vl", skip),
-      "@skip does not settle",
-    )
-    const odd = parseDirectives("// @frobnicate\n// @run\n")
-    want(
-      odd.unknown == 1 && !oracleSettlesValidity("a/x.vl", odd),
-      "unknown key does not settle",
-    )
-    want(
-      !oracleSettlesValidity("soundness/README.vl", run),
-      "a listed divergence does not settle",
-    )
-    const notDirective = parseDirectives(
-      "print(\"// @run\")\n/* // @run */\n//@run\n",
-    )
-    want(notDirective.run, "`//@run` with no space is a directive")
-    const prose = parseDirectives("// see @run later\n//\n// @\n")
-    want(!prose.run && prose.unknown == 0, "an `@` that is not first is prose")
-  },
-)
-
-// --- the corpus tripwire ----------------------------------------------------
 //
 // `@no-instantiate` marks a file that compiles clean and whose module does not load. The gate
 // must find all of them and nothing else; this re-derives the pair every run. It compiles only
@@ -621,7 +308,7 @@ function sweep(swept: string[], fault: string): string[] {
   const r = vlRun(args, null, [{ name: "VL_FAULT_INJECT", value: fault }])
   const records: string[] = []
   for l in split(r.out, "\n") {
-    if jsTrim(l).length > 0 { records.push(l) }
+    if trim(l).length > 0 { records.push(l) }
   }
   want(
     records.length == swept.length,
@@ -687,8 +374,8 @@ it(
         if pathKind(root + "/" + name) != "file" { continue }
         if !endsWith(name, ".vl") || name == "README.vl" { continue }
         scanned = scanned + 1
-        const d = parseDirectives(readCase(root + "/" + name))
-        if d.noInstantiate > 0 { marked.push(name) }
+        const d = parseCaseDirectives(readCase(root + "/" + name))
+        if d.noInstantiate.length > 0 { marked.push(name) }
         // Only what the corpus oracle does not already settle: skipped, divergent,
         // `@no-instantiate`, and check-mode accepts.
         if !oracleSettlesValidity(dir + "/" + name, d) {

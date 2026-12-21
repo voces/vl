@@ -38,7 +38,7 @@ compiled-bad (invalid module or wrong value), refused (check refused a program t
 or skip. A refusal never counts as agreement. A gate compares the set of failing cells, by class
 and axis tuple, with a committed baseline: a new line is a regression and fails; a stale line is
 a fix to graduate. Only a refusal may be baselined. A wrong value, trap or invalid module is never
-baselined: it is fixed, or filed and listed in `scripts/oracle/known/`, which the gate reads so a
+baselined: it is fixed, or filed and listed in `scripts/oracle/known.txt`, which the gate reads so a
 filed wrong value stays visible without hiding a new one. A failing typed cell is reduced by
 `minimise_typed.ts`.
 
@@ -74,7 +74,7 @@ filed wrong value stays visible without hiding a new one. A failing typed cell i
   leg, the arithmetic and data generators included, and fails on an unsound finding no open row
   files.
 - `node scripts/oracle/oracle.ts cases` grades the corpus's own pinned output against the
-  oracle and fails on a divergence `scripts/oracle/cases-known/` does not list, or on a listed one
+  oracle and fails on a divergence `scripts/oracle/cases-known.txt` does not list, or on a listed one
   that no longer diverges.
 
 ## Prevents by construction

@@ -1,12 +1,12 @@
-// The directive corpus (`tests/cases/**`, each file's `// @directive` lines) as runners grade it:
-// discovery, the directive scan, the batched native legs (`vl run --batch`, `vl check --batch
-// --json`, fanned out `jobs` at a time), CI sharding, and the native-align tier plan.
+// The directive corpus (`tests/cases/**`, each file's `// @directive` lines): the one directive
+// parser, the batched native legs (`vl run --batch`, fanned out `jobs` at a time), the CI shard,
+// and the cases the corpus oracle also grades through the CLI face.
 // Kind: lib
-// Siblings: scripts/lib/corpus.vl (cellmaps, not directives) and common.vl (whose fanOutArgv this calls)
+// Siblings: scripts/lib/corpus-oracle.vl (the grading), corpus.vl (cellmaps, not directives) and common.vl (whose fanOutArgv this calls)
 //
-//     import { alignPlan, checkLegs, runLeg } from "../../scripts/lib/directives"
+//     import { parseCaseDirectives, runWaves } from "../../scripts/lib/directives"
 //
-// A directive is a line whose comment body starts with `@name`: `^\s*//\s*@name\b`.
+// A directive is a line whose trimmed text is `// @name rest`.
 
 import { IoError, listDir, pathKind, readFile } from "std:fs"
 import { Json, parseJson } from "std:json"
@@ -22,11 +22,13 @@ import {
   trim,
 } from "std:str"
 import { parseI32, toString } from "std:fmt"
+import { includes } from "std:array"
 import { runProgramWith } from "std:process"
 import { JsonMap, fanOutArgv, lstripWs } from "./common"
-import { sortStrings, writeText } from "./corpus"
+import { writeText } from "./corpus"
 
 // ── files ─────────────────────────────────────────────────────────────────────────────
+
 
 // The text of `path` as bytes decode, line endings kept; "" when it cannot be read.
 export function rawText(path: string): string {
@@ -53,13 +55,6 @@ function walkInto(root: string, dir: string, out: string[]) {
   }
 }
 
-// A regex word character, with every non-ASCII byte read as punctuation.
-function isWordByte(b: i32): boolean {
-  return (b >= 48 && b <= 57)
-    || (b >= 65 && b <= 90)
-    || (b >= 97 && b <= 122)
-    || b == 95
-}
 
 // The entry of the known case for defect `id` under checkout `root` ("" for the working
 // directory): `tests/cases/known/<id>-<slug>.vl`, or `entry.vl` of a `<id>-<slug>/` directory;
@@ -78,64 +73,6 @@ export function knownCaseOf(root: string, id: string): string {
   return ""
 }
 
-// ── the directive scan ────────────────────────────────────────────────────────────────
-
-// The text after `@` of every directive-shaped line of `src`, a trailing `\r` dropped.
-export function directiveTails(src: string): string[] {
-  const out: string[] = []
-  for raw in split(src, "\n") {
-    let l = raw
-    if endsWith(l, "\r") { l = l.slice(0, l.length - 1) }
-    const t = lstripWs(l)
-    if !startsWith(t, "//") { continue }
-    const u = lstripWs(t.slice(2, t.length))
-    if startsWith(u, "@") { out.push(u.slice(1, u.length)) }
-  }
-  return out
-}
-
-// Whether `src` carries directive `name` followed by a word boundary (`@error` covers `@error-at`).
-export function hasDirective(src: string, name: string): boolean {
-  for t in directiveTails(src) {
-    if startsWith(t, name)
-      && (t.length == name.length || !isWordByte(t[name.length])) {
-      return true
-    }
-  }
-  return false
-}
-
-// The text after `@name ` (one space) on every such line, in file order.
-export function directiveArgs(src: string, name: string): string[] {
-  const out: string[] = []
-  const head = name + " "
-  for t in directiveTails(src) {
-    if startsWith(t, head) { out.push(t.slice(head.length, t.length)) }
-  }
-  return out
-}
-
-function isSpaceByte(b: i32): boolean { return b == 32 || (b >= 9 && b <= 13) }
-
-// The name of the first directive in `src`, whatever it is; "" when there is none.
-export function anyDirective(src: string): string {
-  for t in directiveTails(src) {
-    let i = 0
-    while i < t.length && !isSpaceByte(t[i]) { i = i + 1 }
-    if i > 0 { return t.slice(0, i) }
-  }
-  return ""
-}
-
-// `s` trimmed, its first `n` lines joined with ` / `: a failure message's excerpt.
-export function head(s: string, n: i32): string {
-  const lines = split(trim(s), "\n")
-  return join(
-    lines.slice(0, if n < lines.length { n } else { lines.length }),
-    " / ",
-  )
-}
-
 // A message folded for matching: the IR's `note: the IR declined` context lines dropped,
 // lower case, backticks as single quotes.
 export function foldMsg(s: string): string {
@@ -147,6 +84,173 @@ export function foldMsg(s: string): string {
   return replaceAll(low, "`", "'")
 }
 
+// ── directives ────────────────────────────────────────────────────────────────────────
+
+function isWs(c: i32): boolean {
+  return c == 32 || c == 9 || c == 13 || c == 10
+}
+
+function isDigitC(c: i32): boolean { return c >= 48 && c <= 57 }
+
+// An `@error-at <line>:<col> <text>`, both numbers 0-based.
+export type ErrorAt = { line: i32, col: i32, text: string }
+
+// What a case declares. `run` is the last of `@run`/`@check` (`@trap` and `@no-instantiate` imply
+// `@run`); `malformed` names a directive that does not parse ("" when none); `skip` is null unless
+// `@skip` is present.
+export type CaseDirectives = {
+  run: boolean,
+  check: boolean,
+  errors: string[],
+  errorsAt: ErrorAt[],
+  emitErrors: string[],
+  warnings: string[],
+  infos: string[],
+  hints: string[],
+  logs: string[],
+  trap: string[],
+  noInstantiate: string[],
+  known: string,
+  knownOutcome: string,
+  wants: string[],
+  unknown: string[],
+  skip: string | null,
+  malformed: string,
+}
+
+// The outcomes a `@known D<id> <outcome>` case files: what the compiler and host do with its
+// program today. `@want` lines hold the correct stdout, compared whenever the program runs.
+export const KNOWN_OUTCOMES = [
+  "check_reject", "emit_reject", "compiler_trap", "silent_invalid_wasm",
+  "trap_loads", "silent_wrong_value", "runs",
+]
+
+// The leading run of digits of `s` from `i`, as [value, end]; end == i when there is none.
+export function digitsAt(s: string, i: i32): i32[] {
+  let j = i
+  while j < s.length && isDigitC(s[j]) { j = j + 1 }
+  if j == i { return [0, i] }
+  const v = parseI32(s.slice(i, j))
+  if v == null { return [0, i] }
+  return [v, j]
+}
+
+// `<line>:<col>` whitespace then a non-blank text, or null.
+function errorAt(rest: string): ErrorAt | null {
+  const a = digitsAt(rest, 0)
+  if a[1] == 0 || a[1] >= rest.length || rest[a[1]] != 58 { return null }
+  const b = digitsAt(rest, a[1] + 1)
+  if b[1] == a[1] + 1 { return null }
+  let i = b[1]
+  if i >= rest.length || !isWs(rest[i]) { return null }
+  while i < rest.length && isWs(rest[i]) { i = i + 1 }
+  if i >= rest.length { return null }
+  return { line: a[0], col: b[0], text: rest.slice(i, rest.length) }
+}
+
+// Every `// @name rest` line of `src`.
+export function parseCaseDirectives(src: string): CaseDirectives {
+  const d: CaseDirectives = {
+    run: false,
+    check: false,
+    errors: [],
+    errorsAt: [],
+    emitErrors: [],
+    warnings: [],
+    infos: [],
+    hints: [],
+    logs: [],
+    trap: [],
+    noInstantiate: [],
+    known: "",
+    knownOutcome: "",
+    wants: [],
+    unknown: [],
+    skip: null,
+    malformed: "",
+  }
+  for raw in split(replaceAll(src, "\r\n", "\n"), "\n") {
+    const line = trim(raw)
+    if !startsWith(line, "//") { continue }
+    const body = trim(line.slice(2, line.length))
+    if body.length < 2 || body[0] != 64 || isWs(body[1]) { continue }
+    let i = 1
+    while i < body.length && !isWs(body[i]) { i = i + 1 }
+    const key = body.slice(1, i)
+    while i < body.length && isWs(body[i]) { i = i + 1 }
+    const rest = body.slice(i, body.length)
+    if key == "run" {
+      d.run = true
+    } else if key == "check" {
+      d.run = false
+      d.check = true
+    } else if key == "error" {
+      d.errors.push(rest)
+    } else if key == "emit-error" {
+      d.emitErrors.push(rest)
+    } else if key == "warning" {
+      d.warnings.push(rest)
+    } else if key == "info" {
+      d.infos.push(rest)
+    } else if key == "hint" {
+      d.hints.push(rest)
+    } else if key == "error-at" {
+      const at = errorAt(rest)
+      if at == null {
+        if d.malformed == "" {
+          d.malformed = "malformed @error-at: expected `<line>:<col> <text>` (both 0-based), got `@error-at "
+            + rest
+            + "`"
+        }
+      } else {
+        d.errorsAt.push(at)
+      }
+    } else if key == "log" {
+      d.logs.push(rest)
+    } else if key == "trap" {
+      d.run = true
+      d.trap.push(rest)
+    } else if key == "no-instantiate" {
+      d.run = true
+      d.noInstantiate.push(rest)
+    } else if key == "known" {
+      const ws = split(rest, " ")
+      if ws.length != 2
+        || !startsWith(ws[0], "D")
+        || !includes(KNOWN_OUTCOMES, ws[1]) {
+        if d.malformed == "" {
+          const outs = join(KNOWN_OUTCOMES, ", ")
+          d.malformed = "malformed @known: expected `D<id> <outcome>` with an outcome of \{outs}, got `@known \{rest}`"
+        }
+      } else {
+        d.known = ws[0]
+        d.knownOutcome = ws[1]
+      }
+    } else if key == "want" {
+      d.wants.push(rest)
+    } else if key == "skip" {
+      d.skip = if rest == "" { "no reason given" } else { rest }
+    } else {
+      d.unknown.push(key)
+    }
+  }
+  return d
+}
+
+// The tier a case's directives place it in: "known", "emit-reject", "reject", "trap", "run",
+// "accept" (a check-tier directive, `@no-instantiate` included), or "" for a file with none.
+export function tierOf(d: CaseDirectives): string {
+  if d.known != "" { return "known" }
+  if d.emitErrors.length > 0 { return "emit-reject" }
+  if d.errors.length > 0 || d.errorsAt.length > 0 { return "reject" }
+  if d.trap.length > 0 { return "trap" }
+  if d.noInstantiate.length > 0 { return "accept" }
+  if d.run || d.logs.length > 0 { return "run" }
+  if d.check || d.warnings.length > 0 || d.infos.length > 0 || d.hints.length > 0 {
+    return "accept"
+  }
+  return ""
+}
 // ── `vl check --batch --json` records ─────────────────────────────────────────────────
 
 // One diagnostic of a record: `stage` names the phase that produced it; `line`, `col` and
@@ -171,7 +275,6 @@ function strOf(m: JsonMap, k: string): string {
   if v is string { return v }
   return ""
 }
-
 function intOf(m: JsonMap, k: string): i32 {
   const v = m[k]
   if v is f64 { return v as! i32 }
@@ -209,25 +312,6 @@ function recordOf(j: JsonMap): CheckRecord {
   return { file: strOf(j, "file"), exit: intOf(j, "exit"), diagnostics: diags }
 }
 
-// The stage a refusal is graded at: the earliest stage among the error diagnostics (`import`
-// and `parse` are "parse"), "other" when there is no error.
-export function stageOf(diags: Diag[]): string {
-  let parse = false
-  let typed = false
-  let emit = false
-  for d in diags {
-    if d.severity != "error" { continue }
-    if d.stage == "import" || d.stage == "parse" { parse = true }
-    if d.stage == "type" { typed = true }
-    if d.stage == "emit" { emit = true }
-  }
-  if parse { return "parse" }
-  if typed { return "type" }
-  if emit { return "emit" }
-  return "other"
-}
-
-// ── the batched native legs ───────────────────────────────────────────────────────────
 
 // The waves a leg runs, `jobs` at a time: each wave's argv (command first), and where its
 // stdout, stderr and exit land, `<prefix>.stdout`, `.stderr`, `.rc`.
@@ -297,7 +381,6 @@ export function runWaves(dir: string, waves: Wave[], jobs: i32): string {
   }
   return ""
 }
-
 function waveRc(prefix: string): i32 {
   return parseI32(trim(rawText(prefix + ".rc"))) ?? -1
 }
@@ -369,81 +452,6 @@ export function readRunLeg(paths: string[], jobs: i32, dir: string): RunLeg {
   return { err: "", results: results }
 }
 
-// The records of one `vl check --batch --json` leg, or why it could not answer.
-export type CheckLeg = { err: string, records: Map<string, CheckRecord> }
-
-// The waves of a `vl check --batch --json [flags]` leg over `paths` under `dir`, named `tag`.
-export function checkLegWaves(
-  vl: string,
-  seed: string,
-  paths: string[],
-  flags: string[],
-  jobs: i32,
-  dir: string,
-  tag: string,
-): Wave[] {
-  const waves: Wave[] = []
-  let i = 0
-  for group in roundRobin(paths, jobs) {
-    const argv = [vl, "check", "--batch", "--json"]
-    for f in flags { argv.push(f) }
-    for p in group { argv.push(p) }
-    argv.push("--compiler")
-    argv.push(seed)
-    waves.push({ prefix: dir + "/" + tag + toString(i), argv: argv })
-    i = i + 1
-  }
-  return waves
-}
-
-// The records `checkLegWaves(…, paths, …, jobs, dir, tag)` left on disk, each held to its
-// argv position, so a verdict is never read against another file.
-export function readCheckLeg(
-  paths: string[],
-  jobs: i32,
-  dir: string,
-  tag: string,
-): CheckLeg {
-  const records: Map<string, CheckRecord> = Map()
-  let i = 0
-  for group in roundRobin(paths, jobs) {
-    const prefix = dir + "/" + tag + toString(i)
-    const lines: string[] = []
-    for l in split(rawText(prefix + ".stdout"), "\n") {
-      if trim(l) != "" { lines.push(l) }
-    }
-    if lines.length != group.length {
-      let e = trim(rawText(prefix + ".stderr"))
-      if e.length > 600 { e = e.slice(0, 600) }
-      return {
-        err: "vl check --batch wrote \{lines.length} records for \{group.length} files (exit \{waveRc(prefix)}): "
-          + e,
-        records: records,
-      }
-    }
-    let k = 0
-    for l in lines {
-      const rec = parseRecord(l)
-      if rec is string {
-        return { err: "vl check --batch record \{k}: " + rec, records: records }
-      }
-      if rec.file != group[k] {
-        return {
-          err: "vl check --batch record \{k} names "
-            + rec.file
-            + ", expected "
-            + group[k],
-          records: records,
-        }
-      }
-      records[group[k]] = rec
-      k = k + 1
-    }
-    i = i + 1
-  }
-  return { err: "", records: records }
-}
-
 // ── CI sharding ───────────────────────────────────────────────────────────────────────
 
 // `$VL_CI_SHARD`'s `<k>/<n>` as [k, n]; [1, 1] when `text` is empty; null when malformed.
@@ -458,58 +466,68 @@ export function parseShard(text: string): i32[] | null {
   return [k, n]
 }
 
-// The k-th of n round-robin shares of `xs`.
-export function share(xs: string[], k: i32, n: i32): string[] {
-  const out: string[] = []
-  let i = 0
-  for x in xs {
-    if i % n == k - 1 { out.push(x) }
-    i = i + 1
-  }
-  return out
-}
+// ── the CLI face ──────────────────────────────────────────────────────────────────────
+// The oracle grades every case off one shared `vl check` instance and the modules it kept. A
+// sample of the corpus is also graded the way a user meets it: `vl run <file>` compiling in a
+// fresh instance, and `vl check` over a multi-file case's whole import graph.
 
-// ── the native-align tier plan ────────────────────────────────────────────────────────
-
-// The tiers in the order they register: RUN and TRAP run the case, the rest check it.
 export const TIERS = ["run", "trap", "reject", "accept", "emit-reject"]
 
-// Every tier `src`'s directives claim; a well-formed case claims exactly one. `@log` selects
-// RUN; `@no-instantiate` is ACCEPT and is pushed unguarded, so with `@run` it is ambiguous;
-// ACCEPT is otherwise the residue of the check-tier directives.
-export function tiersOf(src: string): string[] {
-  const t: string[] = []
-  if hasDirective(src, "emit-error") { t.push("emit-reject") }
-  if hasDirective(src, "error") { t.push("reject") }
-  if hasDirective(src, "trap") { t.push("trap") }
-  if hasDirective(src, "no-instantiate") { t.push("accept") }
-  if hasDirective(src, "run") || directiveArgs(src, "log").length > 0 {
-    t.push("run")
-  }
-  if t.length == 0 {
-    for d in ["check", "warning", "hint", "info"] {
-      if hasDirective(src, d) {
-        t.push("accept")
-        break
-      }
-    }
-  }
-  return t
-}
+// A directory about a host or engine surface: every tier (no list), or only the named tiers.
+type HostDir = { dir: string, tiers: string[] }
 
-// A host directory's tiers: every tier, or only the named ones.
-export type HostDir = { dir: string, tiers: string[] }
+const HOST_DIRS: HostDir[] = [
+  { dir: "atomics", tiers: [] },
+  { dir: "extern", tiers: [] },
+  { dir: "intrinsics", tiers: [] },
+  { dir: "lexer", tiers: ["reject", "accept"] },
+  { dir: "memory", tiers: [] },
+  { dir: "parser", tiers: ["reject", "accept"] },
+  { dir: "simd", tiers: [] },
+  { dir: "std", tiers: ["trap", "reject", "accept"] },
+  { dir: "traps", tiers: [] },
+]
 
-function dirOf(rel: string): string { return split(rel, "/")[0] }
+// Named cases no rule selects: long literals' data segments and string pools, trig that must
+// agree across hosts, a compiler trap through the host, and the cases that collect at all
+// under the batch's first GC heap.
+const HOST_NAMED = [
+  "arrays/long-literal-u8-data-segment.vl",
+  "arrays/long-literal-widths-exact.vl",
+  "arrays/u8-nullable-list-literal-dest.vl",
+  "literals/long-literal-chunked.vl",
+  "strings/literal-chunked-bytes.vl",
+  "math/sin-cos.vl",
+  "math/sin-cos-f32.vl",
+  "math/sin-cos-special.vl",
+  "globals/global-reference-chain-cost.vl",
+  "maps/churn-random-against-reference.vl",
+  "maps/forin-walk-mutation-against-reference.vl",
+  "maps/pair-index-against-reference.vl",
+  "maps/pair-index-insert-only-against-reference.vl",
+  "maps/forin-body-writes-another-map.vl",
+  "std/array-sort-agrees.vl",
+  "strings/eq-unroll-grid.vl",
+  "maps/churn-sliding-window-every-rep.vl",
+  "strings/index-of-grid.vl",
+  "maps/i64-keyed-walk-mutation-against-reference.vl",
+  "maps/forin-nested-walks-and-map-fields.vl",
+  "arrays/allocating-literal-chunked-in-body.vl",
+  "maps/forin-walk-deletes-and-inserts.vl",
+  "unions/deep-is-json-shape-walk.vl",
+  "closures/capture-union-closure-write-member-grid.vl",
+  "arrays/push-reserve-known-size.vl",
+]
 
-function inHostDir(dirs: HostDir[], rel: string, tier: string): boolean {
-  const d = dirOf(rel)
-  for h in dirs {
-    if h.dir != d { continue }
-    if h.tiers.length == 0 { return true }
-    for t in h.tiers {
-      if t == tier { return true }
-    }
+// Cases per directory and tier the face always samples.
+const STRATUM = 2
+
+function dirOf(name: string): string { return split(name, "/")[0] }
+
+function inHostDir(name: string, tier: string): boolean {
+  const d = dirOf(name)
+  for h in HOST_DIRS {
+    if h.dir == d { return h.tiers.length == 0 || includes(h.tiers, tier) }
   }
   return false
 }
@@ -540,7 +558,7 @@ function hasHostIntrinsic(s: string): boolean {
 
 // Whether a source imports a host-backed module or a host intrinsic, or is `@skip`.
 export function isHostSource(src: string): boolean {
-  if hasDirective(src, "skip") { return true }
+  if parseCaseDirectives(src).skip != null { return true }
   for m in ["args", "env", "fs", "process", "test"] {
     if src.includes("\"std:" + m + "\"") { return true }
   }
@@ -567,181 +585,64 @@ export function stdNames(src: string): string[] {
   }
 }
 
-// What a runner says about one corpus: every case placed in exactly one bucket.
-export type AlignPlan = {
-  // The asserted cases of each tier, in `TIERS` order, after the subset and the shard.
-  tiers: string[][],
-  // Excluded cases, each with the tier it would be asserted in (after the shard).
-  excluded: string[],
-  excludedTier: string[],
-  // Every case the subset kept, before the shard; and every excluded case, before it.
-  tiered: string[],
-  allExcluded: string[],
-  // Files claiming more than one tier (`rel → a + b`), and files claiming none.
-  ambiguous: string[],
-  unclassified: string[],
-}
-
-// The policy a plan is made under: the named exclusions and host cases (each with its
-// reason), the host directories, the stratum, whether to assert the whole corpus, and
-// the shard.
-export type AlignPolicy = {
-  exclusions: Map<string, string>,
-  hostNamed: Map<string, string>,
-  hostDirs: HostDir[],
-  stratum: i32,
-  full: boolean,
-  shardK: i32,
-  shardN: i32,
-}
-
-// Every `.vl` a case's verdict reads under `cases`: the file, or a module case's directory.
-export function caseSources(cases: string, rel: string): string[] {
-  if !startsWith(rel, "modules/") { return [rel] }
-  const p = split(rel, "/")
-  return walkVl(cases, p[0] + "/" + p[1])
-}
-
-function stdImports(cases: string, rel: string): string[] {
+// Every `.vl` file a case reads: the file, or a multi-file case's (`<dir>/`) whole directory.
+function caseSources(cases: string, name: string): string[] {
+  if !endsWith(name, "/") { return [cases + "/" + name] }
   const out: string[] = []
-  for f in caseSources(cases, rel) {
-    for m in stdNames(rawText(cases + "/" + f)) { out.push(m) }
+  for rel in walkVl(cases, name.slice(0, name.length - 1)) {
+    out.push(cases + "/" + rel)
   }
   return out
 }
 
-// Why the default run asserts `rel` in `tier` at `rank` within its directory; "" when only
-// the full run does.
-export function hostFaceReason(
+// The cases of `names` (each with its tier, in corpus order) the CLI face grades: per tier, every
+// named, host-directory or host-source case, every emit refusal, the first `STRATUM` of each
+// directory, then one case for each `std:` module the tier imports that no kept case imports.
+export function cliFace(
   cases: string,
-  pol: AlignPolicy,
-  rel: string,
-  tier: string,
-  rank: i32,
-): string {
-  const named = pol.hostNamed[rel]
-  if named != null { return named }
-  if inHostDir(pol.hostDirs, rel, tier) { return "host directory" }
-  for f in caseSources(cases, rel) {
-    if isHostSource(rawText(cases + "/" + f)) { return "host source" }
-  }
-  if tier == "emit-reject" { return "emit-reject tier" }
-  if rank < pol.stratum { return "tier stratum" }
-  return ""
-}
-
-function tierIndex(t: string): i32 {
-  let i = 0
-  for x in TIERS {
-    if x == t { return i }
-    i = i + 1
-  }
-  return -1
-}
-
-// The default subset of one tier's sorted cases: what `hostFaceReason` names, then one case
-// per `std:` module the tier imports that no kept case imports.
-function subset(
-  cases: string,
-  pol: AlignPolicy,
-  tier: string,
-  all: string[],
-): string[] {
+  names: string[],
+  tiers: string[],
+): Map<string, boolean> {
   const keep: Map<string, boolean> = Map()
-  const rank: Map<string, i32> = Map()
-  for rel in all {
-    const d = dirOf(rel)
-    const r = rank[d] ?? 0
-    rank[d] = r + 1
-    if hostFaceReason(cases, pol, rel, tier, r) != "" { keep[rel] = true }
-  }
-  const held: Map<string, boolean> = Map()
-  for rel in all {
-    if keep[rel] == null { continue }
-    for m in stdImports(cases, rel) { held[m] = true }
-  }
-  for rel in all {
-    const fresh: string[] = []
-    for m in stdImports(cases, rel) {
-      if held[m] == null { fresh.push(m) }
-    }
-    if fresh.length == 0 { continue }
-    keep[rel] = true
-    for m in fresh { held[m] = true }
-  }
-  const out: string[] = []
-  for rel in all {
-    if keep[rel] != null { out.push(rel) }
-  }
-  return out
-}
-
-// The plan for the corpus under `cases` (an absolute directory).
-export function alignPlan(cases: string, pol: AlignPolicy): AlignPlan {
-  const tiers: string[][] = [[], [], [], [], []]
-  const excluded: string[] = []
-  const excludedTier: string[] = []
-  const ambiguous: string[] = []
-  const unclassified: string[] = []
-  for rel in sortStrings(walkVl(cases, "")) {
-    const src = rawText(cases + "/" + rel)
-    // A `@known` case files a defect's outcome; the corpus oracle grades it.
-    if hasDirective(src, "known") { continue }
-    const ts = tiersOf(src)
-    if ts.length > 1 {
-      ambiguous.push(rel + " → " + join(ts, " + "))
-    } else if ts.length == 0 {
-      unclassified.push(rel)
-    } else if pol.exclusions[rel] != null {
-      excluded.push(rel)
-      excludedTier.push(ts[0])
-    } else {
-      tiers[tierIndex(ts[0])].push(rel)
-    }
-  }
-  if !pol.full {
+  for t in TIERS {
+    const rank: Map<string, i32> = Map()
+    const held: Map<string, boolean> = Map()
+    const rest: string[] = []
+    const imports: Map<string, string[]> = Map()
     let i = 0
-    for t in TIERS {
-      tiers[i] = subset(cases, pol, t, tiers[i])
+    for name in names {
       i = i + 1
-    }
-  }
-  const tiered: string[] = []
-  for t in tiers {
-    for rel in t { tiered.push(rel) }
-  }
-  const allExcluded = excluded.slice(0, excluded.length)
-  let shardedEx = excluded
-  let shardedTier = excludedTier
-  if pol.shardN > 1 {
-    let i = 0
-    for t in TIERS {
-      tiers[i] = share(tiers[i], pol.shardK, pol.shardN)
-      i = i + 1
-    }
-    shardedEx = []
-    shardedTier = []
-    let j = 0
-    for rel in excluded {
-      if j % pol.shardN == pol.shardK - 1 {
-        shardedEx.push(rel)
-        shardedTier.push(excludedTier[j])
+      if tiers[i - 1] != t { continue }
+      const r = rank[dirOf(name)] ?? 0
+      rank[dirOf(name)] = r + 1
+      const ms: string[] = []
+      let host = false
+      for f in caseSources(cases, name) {
+        const src = rawText(f)
+        if isHostSource(src) { host = true }
+        for m in stdNames(src) { ms.push(m) }
       }
-      j = j + 1
+      imports[name] = ms
+      if host
+        || includes(HOST_NAMED, name)
+        || inHostDir(name, t)
+        || t == "emit-reject"
+        || r < STRATUM {
+        keep[name] = true
+        for m in ms { held[m] = true }
+      } else {
+        rest.push(name)
+      }
+    }
+    for name in rest {
+      const fresh: string[] = []
+      for m in imports[name] ?? [] {
+        if held[m] == null { fresh.push(m) }
+      }
+      if fresh.length == 0 { continue }
+      keep[name] = true
+      for m in fresh { held[m] = true }
     }
   }
-  return {
-    tiers: tiers,
-    excluded: shardedEx,
-    excludedTier: shardedTier,
-    tiered: tiered,
-    allExcluded: allExcluded,
-    ambiguous: ambiguous,
-    unclassified: unclassified,
-  }
-}
-
-// The cases of `tier` in `plan`.
-export function tierCases(plan: AlignPlan, tier: string): string[] {
-  return plan.tiers[tierIndex(tier)]
+  return keep
 }

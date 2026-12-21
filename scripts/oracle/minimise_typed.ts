@@ -10,7 +10,7 @@
 // `--report` minimises every failing gen_typed cell of a `oracle.ts diff` verdict file (cells named
 // `gt_s<S>_<K>`, regenerated from their seed) and groups them by family; only the clause-1 ones
 // (wrong value, trap, invalid module) unless `--all`. `--gate` then fails unless every family is a
-// filed open row's, by known/'s `typed` rules. NAMED_SEED names a compiler trap's site. Needs a
+// filed open row's, by known.txt's `typed` rules. NAMED_SEED names a compiler trap's site. Needs a
 // fresh seed.
 
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -20,7 +20,7 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { type Blk, type Ex, generate, type Node, renderProgram, type St } from "./gen_typed.ts";
 import { interpret } from "./oracle.ts";
-import { KNOWN_DIR, listLines } from "./lists.ts";
+import { KNOWN, listLines } from "./lists.ts";
 
 const VL = process.env.VL ?? "scripts/vl-host/target/release/vl";
 const SEED_WASM = process.env.SEED_WASM ?? "build/vl-compiler.wasm";
@@ -227,11 +227,11 @@ function renderWitness(w: Witness): string {
   ].join("\n");
 }
 
-// A filed family, as a known/ line `typed <row> <class-regex> <key-regex> [<witness-regex>]`: a
+// A filed family, as a known.txt line `typed <row> <class-regex> <key-regex> [<witness-regex>]`: a
 // reduced witness belongs to it when its class, its key (class, then the trap site or message) and,
 // where given, its minimised text match. A regex writes a space as `\s`.
 export type FamilyRule = { row: string; cls: RegExp; key: RegExp; src: RegExp | null };
-export function familyRules(lines = listLines(KNOWN_DIR)): FamilyRule[] {
+export function familyRules(lines = listLines(KNOWN)): FamilyRule[] {
   return lines.map((l) => l.split("#")[0].trim()).filter((l) => l.startsWith("typed ")).map((l) => {
     const [, row, cls, key, src] = l.split(/\s+/);
     return { row, cls: new RegExp(`^(${cls})$`), key: new RegExp(key ?? ""), src: src ? new RegExp(src) : null };
