@@ -31,7 +31,9 @@ folded constants, is evaluated in exact arithmetic (`const_exact.vl`): integers 
 precision limbs, floats as the exact fraction each double is, each float operation rounded as
 IEEE-754 rounds it. `cexTryFold` rewrites a foldable tree in place into the literal of its value,
 or reports the check error the value carries (overflow, division by zero, a non-whole value at
-an integer). An integer `/` or `%` whose divisor alone is a constant tree is judged once the
+an integer). A lexeme's exact value is `emit_bignum.vl:numLexParse`'s and every float rounding is
+`cxRoundFloat`'s; the fold (`cexOfLexeme`, `cexFrac`) and the literal encoder (`ieeeBytes`) both
+read them, so a literal's folded value and its emitted bits cannot differ. An integer `/` or `%` whose divisor alone is a constant tree is judged once the
 operator is typed (`cexZeroDivisorCheck`), with the same `cexDiv`/`cexRem` zero test, so the fold
 and the operator refuse one zero set between them: a constant dividend is the fold's, any other the
 operator's. A divisor written as a zero literal is the `divide-by-zero` warning instead where the
@@ -67,7 +69,9 @@ from the folded literal's text, so no second rounding happens in codegen.
 
 ## Interface
 
-- **Producers** (write the fact): `compiler/check_num_lit_state.vl:lbiSolveOne` and
+- **Producers** (write the fact): `compiler/emit_bignum.vl:numLexParse` (a lexeme's exact
+  value) and `compiler/emit_bignum.vl:cxRoundFloat` (the float nearest an exact value),
+  `compiler/check_num_lit_state.vl:lbiSolveOne` and
   `compiler/check_num_lit_state.vl:lbiApplyPins` (a binding's type),
   `compiler/check_num_lit_state.vl:lbiApplyHolePin` (a hole-pinned binding's kind, `lbiHolePinInt`),
   `compiler/check_num_adopt.vl:numLitWidthAtPin` (a literal's width at a pin, the rule the
@@ -163,6 +167,7 @@ from the folded literal's text, so no second rounding happens in codegen.
 
 A constant whose printed value depends on the order the compiler folded, rounded and widened it.
 A binding whose numeric kind depends on which stores or instance pins reach it.
+A literal whose constant-folded value and emitted IEEE bits differ.
 A zero divisor refused in one spelling of a constant and accepted in another: the refusal reads the
 same evaluator as the fold. The same holds for a range's direction and zero step, which
 `checkRangeNeverRuns` reads through `cexConstI32At`, and for a bound's width, which a named bound
@@ -185,6 +190,11 @@ width solve.
   drives unrolling, follows `const` declarations to literals on its own (`rvConstIs`), so
   `0 until N + 0` is not a constant range to it. The step is for `constRangeParts` to read
   `cexConstI32At` and for `rvConstIs` to be deleted.
+- Lexeme readers outside the kernel decide on their own: `check_literals.vl:lexValueCapped`,
+  `check_fit_rules.vl:cexZeroLexKind`, `check_statements.vl:litLeafWithin` (lowercase `0x`
+  only), `lint.vl:lintNumLexIsFloat`, and `numLexIsFloat` beside `numLexParse`'s own `float`.
+  The step is for each to read `numLexSmall` or `numLexParse`. `ieeeFastF64` is a second rounding
+  path on the host, exact by Clinger's bound.
 - An annotated literal `const` is no constant to `cexEvalName`, which resolves un-annotated ones
   only, so the readers of `cexEvalAt` (a zero divisor, a range's direction) see a run-time value.
 - A named constant's finite tree is folded as a double and rounded again at `f32`: the `f32`
