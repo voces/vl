@@ -1,7 +1,7 @@
 // The native host's `print` of an f64 against V8's `String(v)`: the shortest round-trip, the
 // closest candidate, and on an exact tie the even digit (ECMA-262 `Number::toString`). The JS
 // hosts sink through `String(v)` (playground/src/runtime.ts), so this is the agreement
-// that keeps a `@log` line the same under either host (D16472, D1011).
+// that keeps a `@log` line the same under either host.
 //
 // The sample: every power of two from 2^-1074 to 2^1023, where the gap below is half the gap
 // above, the subnormal and normal boundaries, an exact tie, and seeded random finite doubles
@@ -58,7 +58,7 @@ const sample = (): bigint[] => {
     0x3FEFFFFFFFFFFFFFn, // 1 - ulp/2
     0x3E70000000000001n, // 2^-24 + ulp
     0x3E6FFFFFFFFFFFFFn, // 2^-24 - ulp
-    4835952189745799117n, // an exact tie between two 17-digit candidates (D1011)
+    4835952189745799117n, // an exact tie between two 17-digit candidates
   );
   for (let i = 0; i < 3000; i++) {
     const b = next();
@@ -109,7 +109,7 @@ while i < xs.length {
     }
 });
 
-// An f32 renders at its own width (D18496): the native `print`, a template hole (std:fmt's
+// An f32 renders at its own width: the native `print`, a template hole (std:fmt's
 // `toString`) and the JS hosts' `renderF32` agree on every f32 power of two, the subnormal and
 // normal boundaries and a seeded random sample, each at both signs; and `renderF32`'s exact
 // test agrees with the oracle's independent one (`showF32`) on every one of them.

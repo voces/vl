@@ -5,7 +5,7 @@
 //
 //   node scripts/oracle/oracle.ts cases [--write-baseline] [--json OUT]
 //
-// The divergences on file are `cases-known/`, one `<case>\t<verdict>\t<family>` line each. A
+// The divergences on file are `cases-known.txt`, one `<case>\t<verdict>\t<family>` line each. A
 // divergence not on file fails, so does a line whose case no longer diverges that way (the list
 // only shrinks), and so does a line whose family is UNFILED.
 
@@ -16,9 +16,8 @@ import { join } from "node:path";
 import process from "node:process";
 import { interpret } from "./oracle.ts";
 import { fnTys, fnTysAsked, holeKindStats, keptAdoptions, moduleFacts, t25Stats, undoneAdoptions } from "./interp.ts";
-import { parseDirectives } from "../../tests/support/caseDirectives.ts";
 import { factsOf } from "./facts.ts";
-import { CASES_KNOWN_DIR, listFile, listLines } from "./lists.ts";
+import { CASES_KNOWN, listLines, writeList } from "./lists.ts";
 
 export type CaseRow = { name: string; v: "AGREE" | "DISAGREE" | "UNSOUND" | "SKIP"; why: string };
 // A fact key (`<line>:<name>` or `<line>:<col>:<lambda>`) with its line moved by `off`.
@@ -28,6 +27,30 @@ function shiftKey(k: string, off: number): string {
 }
 
 const ROOT = "tests/cases";
+
+// Each case's directives as the one parser reads them (`scripts/case-directives.vl`), by its path.
+type Directives = {
+  run: boolean; skip: string | null; logs: string[]; trap: string[];
+  errors: string[]; errorsAt: string[]; emitErrors: string[]; noInstantiate: string[];
+};
+let directives: Map<string, Directives> | null = null;
+function directivesOf(path: string): Directives {
+  if (!directives) {
+    const r = spawnSync("scripts/vl-host/target/release/vl", ["run", "scripts/case-directives.vl", "--compiler", "build/vl-compiler.wasm"], {
+      encoding: "utf8",
+      maxBuffer: 1 << 28,
+      env: { ...process.env, VL_STD: process.cwd() + "/std" },
+    });
+    if (r.status !== 0) throw new Error(`scripts/case-directives.vl exited ${r.status}: ${r.error ?? r.stderr}`);
+    directives = new Map(r.stdout.split("\n").filter((l) => l).map((l) => {
+      const d = JSON.parse(l) as Directives & { path: string };
+      return [`${ROOT}/${d.path}`, d];
+    }));
+  }
+  const d = directives.get(path);
+  if (!d) throw new Error(`scripts/case-directives.vl lists no ${path}`);
+  return d;
+}
 
 // Every case; a directory holding an `entry.vl` is one multi-file case, run from its entry,
 // whose relative imports load the sibling files (interp.ts `importFile`).
@@ -55,8 +78,8 @@ export function caseVerdicts(shard?: { k: number; n: number }): CaseRow[] {
     if (shard && at % shard.n !== shard.k) continue;
     const name = path.slice(ROOT.length + 1);
     const src = readFileSync(path, "utf8");
-    const d = parseDirectives(src);
-    if (d.mode !== "run" || d.skip || d.errors.length || d.errorsAt.length || d.emitErrors.length || d.noInstantiate.length) continue;
+    const d = directivesOf(path);
+    if (!d.run || d.skip || d.errors.length || d.errorsAt.length || d.emitErrors.length || d.noInstantiate.length) continue;
     undoneAdoptions.clear();
     keptAdoptions.clear();
     fnTys.clear();
@@ -157,12 +180,12 @@ function compilerFacts(): { adoptions: string[]; fnTys: string[] } {
   caseVerdicts();
   const paths = [...walk(ROOT)].filter(({ path, multi }) => {
     const src = readFileSync(path, "utf8");
-    if (multi) { const d = parseDirectives(src); return d.mode === "run" && !d.skip; }
+    if (multi) { const d = directivesOf(path); return d.run && !d.skip; }
     // Only a binding of an object or list literal reads the verdict (interp.ts `held`), and only a
     // case whose run looked a function's type up reads that (interp.ts `fnTys`).
     if (!/\b(const|let)\s+\w+\s*=\s*[{[]/.test(src) && !askedFnTys.has(path.slice(ROOT.length + 1))) return false;
-    const d = parseDirectives(src);
-    return d.mode === "run" && !d.skip && !d.errors.length && !d.errorsAt.length && !d.emitErrors.length && !d.noInstantiate.length;
+    const d = directivesOf(path);
+    return d.run && !d.skip && !d.errors.length && !d.errorsAt.length && !d.emitErrors.length && !d.noInstantiate.length;
   }).map(({ path }) => path);
   const out = mkdtempSync(join(tmpdir(), "oracle-adopt-"));
   try {
@@ -200,7 +223,7 @@ const ADOPT_HEADER = `# The checker's adoption verdict per literal binding (D299
 
 type Known = { name: string; v: string; family: string };
 export function loadKnown(): Known[] {
-  return listLines(CASES_KNOWN_DIR).filter((l) => !l.startsWith("#")).map((l) => {
+  return listLines(CASES_KNOWN).map((l) => {
     const [name, v, family] = l.split("\t");
     return { name, v, family: family ?? "" };
   });
@@ -214,7 +237,7 @@ export function checkCases(rows: CaseRow[], known: Known[]): string[] {
   for (const r of rows) {
     if (r.v !== "DISAGREE" && r.v !== "UNSOUND") continue;
     const k = filed.get(r.name);
-    if (!k) bad.push(`${r.v} ${r.name} is not in scripts/oracle/cases-known/: ${r.why}`);
+    if (!k) bad.push(`${r.v} ${r.name} is not in scripts/oracle/cases-known.txt: ${r.why}`);
     else if (k.v !== r.v) bad.push(`${r.name} is filed as ${k.v} but is now ${r.v}: ${r.why}`);
   }
   for (const k of known) {
@@ -279,17 +302,13 @@ export async function cases(args: string[]): Promise<number> {
   const known = loadKnown();
   if (args.includes("--write-baseline")) {
     const fam = new Map(known.map((k) => [k.name, k]));
-    const files = new Map<string, string[]>();
+    const lines: string[] = [];
     for (const r of rows.filter((r) => r.v === "DISAGREE" || r.v === "UNSOUND")) {
       const k = fam.get(r.name);
-      const family = k && k.v === r.v ? k.family : "UNFILED";
-      const f = listFile(family.split(" ")[0]);
-      files.set(f, [...files.get(f) ?? [], `${r.name}\t${r.v}\t${family}`]);
+      lines.push(`${r.name}\t${r.v}\t${k && k.v === r.v ? k.family : "UNFILED"}`);
     }
-    for (const e of readdirSync(CASES_KNOWN_DIR, { withFileTypes: true })) {
-      if (e.isFile() && e.name.endsWith(".txt")) rmSync(new URL(e.name, CASES_KNOWN_DIR), { recursive: true, force: true });
-    }
-    for (const [f, ls] of files) writeFileSync(new URL(f, CASES_KNOWN_DIR), ls.join("\n") + "\n");
+    const fam3 = (l: string) => l.split("\t")[2] + "\t" + l;
+    writeList(CASES_KNOWN, lines.sort((a, b) => fam3(a) < fam3(b) ? -1 : fam3(a) > fam3(b) ? 1 : 0));
   }
   const bad = checkCases(rows, args.includes("--write-baseline") ? loadKnown() : known);
   for (const b of bad) console.log(b);

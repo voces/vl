@@ -728,7 +728,7 @@ test("anchor: an unsaved buffer's MIRROR still counts as the target", () => {
   eq(at.isTarget, true, "the mirror is the target");
 });
 
-// D4525: `std:test` reports its column in UTF-8 BYTES, and the editor counts UTF-16.
+// `std:test` reports its column in UTF-8 BYTES, and the editor counts UTF-16.
 // The report below is `vl test c.test.vl`'s real output, captured 2026-10-13 (master
 // 1b5b2df86): the matcher `toEqual` sits after `"é€😀"` (2 + 3 + 4 bytes, 1 + 1 + 2
 // UTF-16 units), so the byte column is 5 past the UTF-16 one.

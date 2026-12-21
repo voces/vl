@@ -6,7 +6,7 @@
 // inside three graphs that discover it at different positions and holds its function names,
 // read off the `--names` build's name section, to one spelling. A fourth arm builds one graph from
 // two working directories and compiles it through the editor's checker, and wants one suffix from
-// all three: the id keys on the path from the module's own project root (D5760). A control
+// all three: the id keys on the path from the module's own project root. A control
 // requires the names to carry a suffix at all, so a merge that stopped renaming cannot pass.
 //
 // GATING: needs the built binary and the seed; reads the name section itself, no wasm-dis.
@@ -253,7 +253,7 @@ test("module-id-stable: one graph names lib.vl alike from two working directorie
   }
 });
 
-// D8780: with no project root marker the id hashes the module's ABSOLUTE path, and the
+// With no project root marker the id hashes the module's ABSOLUTE path, and the
 // canonical type order used to read the suffixed names as they are, so one source built in
 // two directories emitted its struct and list types at different indices. Eight sibling directories, so a
 // compiler whose bytes depend on the path cannot agree by luck.

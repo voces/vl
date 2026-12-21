@@ -15,7 +15,7 @@
 # (rules-ratchets.md). The heap-headroom cap below still fails, and allocations are graded.
 #
 # ALLOCATION, beside them: the count and the field bytes of every guest allocation the candidate
-# makes compiling the compiler (`scripts/alloc-census.ts --self`, counters the census rewrites into
+# makes compiling the compiler (`scripts/alloc-census.vl --self`, counters the census rewrites into
 # the seed, so no engine, heap or load moves them). Each fails past the per-PR tier (+1%) on the
 # base's own reading; accepted like fuel. They also catch a compiler that allocates more per byte
 # it keeps, which the heap's collection count reads only coarsely. Whether an allocation cut is KEPT is decided by paired
@@ -93,7 +93,7 @@ trap '[ -z "$BASE_BG" ] || wait "$BASE_BG" 2>/dev/null; rm -rf "$WORK"' EXIT
 # std/): "<count> <bytes>". The fuel run proves the output, so the census skips its reference run.
 # $ALLOC_CENSUS names the census command (a test's stand-in prints a canned row).
 ROOT=$(pwd)
-ALLOC_CENSUS="${ALLOC_CENSUS:-node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON $ROOT/scripts/alloc-census.ts}"
+ALLOC_CENSUS="${ALLOC_CENSUS:-$(realpath "$VL") run $ROOT/scripts/alloc-census.vl --}"
 alloc_of() {
   local seed="$1" dir="$2" err="${3:-$WORK/ac.err}" vl row n b
   vl=$(realpath "$VL")
@@ -280,7 +280,7 @@ read -r ALLOCS ALLOC_BYTES < "$WORK/ac.cand"
 
 if [ "$WRITE" = 1 ]; then
   COMMIT=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
-  printf '{\n"fuel": %s,\n"peak_live_kib": %s,\n"alloc_count": %s,\n"alloc_bytes": %s,\n"factor": %s,\n"tier": %s,\n"commit": "%s",\n"note": "candidate compiles the compiler, VL_FUEL=1 guest fuel: a count, so load cannot move it; the peak live set beside it, sampled by its own collections; the count and field bytes of its allocations (scripts/alloc-census.ts). A rise past the tier is accepted with scripts/self-compile-time.sh --write-baseline and a line in scripts/self-compile-ledger.txt; write it from a fixpoint seed"\n}\n' \
+  printf '{\n"fuel": %s,\n"peak_live_kib": %s,\n"alloc_count": %s,\n"alloc_bytes": %s,\n"factor": %s,\n"tier": %s,\n"commit": "%s",\n"note": "candidate compiles the compiler, VL_FUEL=1 guest fuel: a count, so load cannot move it; the peak live set beside it, sampled by its own collections; the count and field bytes of its allocations (scripts/alloc-census.vl). A rise past the tier is accepted with scripts/self-compile-time.sh --write-baseline and a line in scripts/self-compile-ledger.txt; write it from a fixpoint seed"\n}\n' \
     "$FUEL" "$LIVE_KIB" "$ALLOCS" "$ALLOC_BYTES" "$FACTOR" "$TIER" "$COMMIT" > "$BASELINE"
   echo "wrote $BASELINE: fuel $FUEL, peak live $LIVE_KIB KiB, allocations $ALLOCS ($ALLOC_BYTES bytes) (${CPU}s CPU, not recorded)"
   echo "now add its line to $LEDGER: $FUEL<TAB>$COMMIT<TAB><PR><TAB><delta and mechanism><TAB>$ALLOCS<TAB>$ALLOC_BYTES"
@@ -436,7 +436,7 @@ else
     echo "L2 self-compile $what per PR: ${pct}% ($now on $was, $PRFROM), per-PR tier +$(awk -v t="$ALLOC_TIER" 'BEGIN{printf "%g", 100 * t}')%"
     if awk -v c="$now" -v b="$was" -v t="$ALLOC_TIER" 'BEGIN{exit !(c > b * (1 + t))}'; then
       echo "SELF-COMPILE $what ROSE ${pct}%: $now against $was ($PRFROM). Find the sites"
-      echo "  (scripts/alloc-census.ts --self <seed> compiler/entry.vl --sites) and fix it, or accept it"
+      echo "  (vl run scripts/alloc-census.vl -- --self <seed> compiler/entry.vl --sites) and fix it, or accept it"
       echo "  here with --write-baseline from a fixpoint seed and a ledger line."
       ALLOCFAIL=1
     fi

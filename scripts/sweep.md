@@ -7,9 +7,8 @@ every program of a fixed population, then compares two recordings program by pro
 
 About 13,900 programs, all read from the working tree:
 
-* **`cases`**: every `tests/cases/**/*.vl` that claims a tier. The tiers are the ones
-  `tests/vl-align/native_align.test.vl` reads from a file's directives. `@run`, `@log`, `@trap`
-  or `@known` means the program is checked and then run. `@error`, `@emit-error`, `@no-instantiate`, `@check`,
+* **`cases`**: every `tests/cases/**/*.vl` that claims a tier (`scripts/lib/directives.vl:tierOf`).
+  `@run`, `@log`, `@trap` or `@known` means the program is checked and then run. `@error`, `@emit-error`, `@no-instantiate`, `@check`,
   `@warning`, `@hint` or `@info` means it is only checked, with `--codegen`. A file with no
   directive is a module part and is skipped.
 
@@ -129,5 +128,5 @@ warm, and about 100 s when it is cold. Each base seed costs about 70 s more.
 one instance (two that declare the most of its type and field names, one seeded random) and compares
 rc, every diagnostic and module bytes with its compile on a fresh instance. The LSP, the playground
 and the case suite reuse one instance, so a checker global no per-compile reset reaches is a defect
-there (D18108). The gate runs every 80th case (`tests/vl-instruments/shared_instance_diff.test.vl`);
+there. The gate runs every 80th case (`tests/vl-instruments/shared_instance_diff.test.vl`);
 run the whole corpus by hand with `vl run scripts/shared-instance-diff.vl -- --jobs 4`.

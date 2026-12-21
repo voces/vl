@@ -11,7 +11,7 @@
 // inside a vlLex string; and every vlLex numeric run is one seed number.
 //
 // `lexicalTokensAt` reports UTF-16 columns (the checker converts the seed's UTF-8
-// bytes at its boundary, D4490), the unit vlLex's offsets are in. A file
+// bytes at its boundary), the unit vlLex's offsets are in. A file
 // with an unterminated literal is skipped: the two recover from it differently
 // on purpose (vlLex stops a `"` at the newline so a mid-edit quote does not
 // swallow the document).

@@ -200,7 +200,7 @@ test("wasm-checker: a defaulted numeric literal names its declaration", { skip: 
     );
   }
   // No note: an annotated declaration, a non-literal initializer, and a list a non-literal write
-  // reaches. A scalar `let` a non-literal write reaches takes its type from its uses (D3246), and
+  // reaches. A scalar `let` a non-literal write reaches takes its type from its uses, and
   // one whose read and write disagree is refused naming both, below.
   const g =
     "function g(a: f32): f32 { return a }\nfunction src(): f64 { return 3.0 }\n";
@@ -286,7 +286,7 @@ test("wasm-checker: a store into a defaulted literal names its declaration", { s
     "function ld32(a: i64) { return (__load_i32__(a as% i32) as% i64) & 4294967295 }\n" +
     "function sum(p: i64, n: i64) { let s = 0; let i = 0; while i < n { s += ld32(p + i * 4); i += 1 }; return s }\n" +
     "print(sum(0, 0))\n";
-  // PL-054's witness now checks: `s` takes `i64` from its store (D3246).
+  // PL-054's witness now checks: `s` takes `i64` from its store.
   const clean = await msgs(witness);
   if (clean.length !== 0) {
     throw new Error(`want the witness clean, got ${JSON.stringify(clean)}`);
@@ -307,7 +307,7 @@ test("wasm-checker: a store into a defaulted literal names its declaration", { s
     }
   }
   // No note: an annotated declaration, an integer `let` an `i64` and a float are stored into, a
-  // float `let` an integer is stored into (each keeps its kind, D3246), and a store to a `const`.
+  // float `let` an integer is stored into (each keeps its kind), and a store to a `const`.
   const g =
     "function big(): i64 { return 5 }\nfunction fl(): f32 { return 1.5 }\n";
   const misses: [string, string[]][] = [
@@ -355,7 +355,7 @@ test("wasm-checker: a defaulted literal read inside a value names its declaratio
       .map((d) => d.message);
   const g =
     "function mul(a: f32, b: f32): f32 { return a * b }\nfunction gi(a: i32): i32 { return a }\n";
-  // A literal `const` is its literal at every read (D3246, owner ruling C): a first argument, an
+  // A literal `const` is its literal at every read (owner ruling C): a first argument, an
   // operand, a record field, a list element, and reads that want different types all check.
   const clean = [
     g +
@@ -390,8 +390,8 @@ test("wasm-checker: a defaulted literal read inside a value names its declaratio
   if (JSON.stringify(v) !== JSON.stringify(wantV)) {
     throw new Error(`want the bare mismatch, got ${JSON.stringify(v)}`);
   }
-  // D2981: a float literal stored into an integer `let` delivered to an `i32` is refused; the
-  // destination vetoes the float the store would join it to (D16293), so the `let` keeps its kind.
+  // A float literal stored into an integer `let` delivered to an `i32` is refused; the
+  // destination vetoes the float the store would join it to, so the `let` keeps its kind.
   const store = await msgs(
     g + "const b = 1.5\nlet w = 0\nw = b\nprint(gi(w))\n",
   );
@@ -417,7 +417,7 @@ test("wasm-checker: a function value's defaulted literal return names the functi
   const g =
     "function ap(f: (i64) => f32): f32 { return f(1) }\nfunction ai(f: (i64) => i64): i64 { return f(1) }\n" +
     "function a32(f: (i64) => i32): i32 { return f(1) }\n";
-  // The destination returns `f32`, which an `i32` result does not widen to (D15896).
+  // The destination returns `f32`, which an `i32` result does not widen to.
   const mis = "argument 1: expected (i64) => f32, got (i64) => i32";
   const hits: [string, string][] = [
     [
@@ -791,7 +791,7 @@ test("wasm-symbols: hoverTypeAt renders a non-empty type", { skip: ignore }, asy
   }
 });
 
-// A literal `const` is its literal at each read (D3246), so a read hovers as the type it takes
+// A literal `const` is its literal at each read, so a read hovers as the type it takes
 // there, and every read stays a reference — including when a `let` pin re-checks the program.
 test("wasm-symbols: a literal const read hovers per use and stays a reference", { skip: ignore }, async () => {
   const checker = loadWasmChecker(SEED, log)!;
@@ -919,7 +919,7 @@ test("wasm-symbols: an un-annotated param hovers as everything its body demands"
   }
 });
 
-// A covering test's dead arm reads its operand as `never` (D16006), and hover says so.
+// A covering test's dead arm reads its operand as `never`, and hover says so.
 const DEAD_ARM_SRC = "function take(p: i32) {\n" +
   "  if p is i32 {\n" +
   "    print(p + 1)\n" +
@@ -1083,7 +1083,7 @@ test("wasm-symbols: a nullable guard narrows hover, a function binding is untouc
 });
 
 // Flow facts reach hover too: a binding filled on the `null` arm of an `if` is its non-null type
-// below it (D3556), and the first `pop()` under a `.length` test is the element (D3558).
+// below it, and the first `pop()` under a `.length` test is the element.
 test("wasm-symbols: hover after a fill-on-null join and under a `.length` test", { skip: ignore }, async () => {
   const checker = loadWasmChecker(SEED, log)!;
   const src = "type S = { n: i32 }\n" +
@@ -1799,7 +1799,7 @@ test("wasm-symbols: scopeAt respects block scope (an inner binding does not leak
 // The user's live case: a std:test import whose return type is the dep-declared
 // `Expectation` (rendered `Expectation$m1` before the pathway).
 //
-// THE RETARGET IS PARTLY LIFTED (D949). std:test v2 made `Expectation` generic, and an
+// THE RETARGET IS PARTLY LIFTED. std:test v2 made `Expectation` generic, and an
 // INSTANTIATION briefly rendered structurally — a 7-field receipt dump in hover, inlay and
 // completion, which was a regression and not a contract. `Expectation<i32>` is pinned exactly
 // again at all three, and it is strictly better than the pre-v2 `Expectation`: the argument is
@@ -2151,7 +2151,7 @@ test("wasm-checker: the gate answers each file from its own staging, in either o
   }
 });
 
-// D3559: an export list with no `from` arms the loop (it is an `export {` line) and must
+// An export list with no `from` arms the loop (it is an `export {` line) and must
 // be refused for what it is, underlining the listed name, never as a re-export from "".
 test("wasm-checker: `export { x }` of an import names the re-export to write (D3559)", { skip: ignore }, async () => {
   const checker = loadWasmChecker(SEED, log)!;
@@ -2331,7 +2331,7 @@ test("wasm-checker: a dependency's built-in-named `type` shadows only in its own
   }
 });
 
-// D2355 — `__memory_shared__()` is std-internal, refused outside std by the module's
+// `__memory_shared__()` is std-internal, refused outside std by the module's
 // resolution ORIGIN, never a path. The editor opens a std file directly (no import), so
 // `entryKey` is a bare absolute path with no `std:` specifier anywhere — `resolveVlRoot`
 // (`vlRootFor`, #3122's checkout anchor) is what lets the checker still recognize it.
@@ -2366,7 +2366,7 @@ test("wasm-checker: a user file under its own std/ folder (outside any VL checko
   }
 });
 
-// D3069 — a keyword naming a binding is ONE editor diagnostic, spanning the keyword at the
+// A keyword naming a binding is ONE editor diagnostic, spanning the keyword at the
 // declaration; the uses of the name after it add nothing (they were a cascade of three).
 test("wasm-checker: a keyword parameter name is one diagnostic at the declaration", { skip: ignore }, async () => {
   const checker = loadWasmChecker(SEED, log)!;
@@ -2386,7 +2386,7 @@ test("wasm-checker: a keyword parameter name is one diagnostic at the declaratio
   }
 });
 
-// D3484 — a key given twice in an object literal is one editor
+// A key given twice in an object literal is one editor
 // error per repeat, spanning the repeated key and naming the first one's position.
 test("wasm-checker: a repeated object key is an error at the repeat", { skip: ignore }, async () => {
   const checker = loadWasmChecker(SEED, log)!;

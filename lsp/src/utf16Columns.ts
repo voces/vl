@@ -1,4 +1,4 @@
-// Column units at the seed boundary (D4490). The seed counts a column in UTF-8
+// Column units at the seed boundary. The seed counts a column in UTF-8
 // BYTES, since a VL string is bytes; the LSP counts it in UTF-16 code units, the
 // protocol's default `positionEncoding` and the only one every client speaks.
 // `wasmChecker.ts` converts every column through one of these maps, so nothing
