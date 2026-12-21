@@ -215,7 +215,8 @@ if r is JsonError { print(r.msg) } else { print(r.value.n) } // prints 3
 
 <a id="std2-5"></a>**STD2.5** A module whose fallible export carries an error type from another std module
 also exports that type, so one import is enough to narrow the result. `std:env`,
-`std:process` and `std:args` re-export the error types of their results this way.
+`std:process` and `std:args` re-export the error types of their results this way; the errno
+constants and `errnoName` are `std:fs`'s alone.
 
 ```vl
 import { IoError, getEnv } from "std:env"
@@ -231,8 +232,9 @@ if v is IoError {
 ```
 
 > Why: A caller narrows the result with `is`, which needs the error type's name; without the
-> re-export, handling one module's failure would take an import from a module the caller never
-> chose.
+> re-export, narrowing one module's failure would take an import from a module the caller never
+> chose. Comparing a `code` or rendering it with `errnoName` is `std:fs`'s vocabulary and takes
+> its import.
 
 <a id="std2-6"></a>**STD2.6** Findings that `vl check` reports inside std modules are hidden from a user's
 check, and errors are not ([diagnostics.md §D4.2](diagnostics.md#d4-2)).
@@ -274,8 +276,8 @@ marked *(type)* is a type; *(re)* means the module re-exports it from the module
 | `std:buffer` | byte buffers ([STD3.3](#std3-3)) | `Buf`, `F32View`, `I32View`, `U8View`, `U16View`, `F32Base`, `I32Base`, `U8Base`, `U16Base` *(types)*; `Buffer`, `bufferMark`, `bufferRelease`; `loadI8`, `loadU8`, `loadI16`, `loadU16`, `loadI32`, `loadI64`, `loadF32`, `loadF64`; `store8`, `store16`, `storeI32`, `storeI64`, `storeF32`, `storeF64`; `fill`, `copyFrom`, `storeBytes`, `loadBytes`, `window`; `f32view`, `i32view`, `u8view`, `u16view`, `getF32`, `setF32`, `getI32`, `setI32`, `getU8`, `setU8`, `getU16`, `setU16`, `byteAddrF32`, `byteAddrI32`, `byteAddrU8`, `byteAddrU16`, `f32base`, `i32base`, `u8base`, `u16base`, `getF32At`, `setF32At`, `getI32At`, `setI32At`, `getU8At`, `setU8At`, `getU16At`, `setU16At` |
 | `std:bytes` | a zeroed `u8[]`, integers read out of one, hex text, and bytes as text | `HexError` *(type)*; `zeroBytes`, `u16le`, `u16be`, `i16le`, `i16be`, `i32le`, `i32be`, `i64le`, `i64be`; `encodeHex`, `decodeHex`, `encodeHexI32`, `encodeHexI64`; `decodeUtf8Unchecked` |
 | `std:date` | instants, durations and civil dates, UTC conversion and ISO 8601 text | `Instant`, `Duration` *(i64 nanosecond brands)*, `PlainDate`, `PlainTime`, `PlainDateTime`, `DateError` *(types)*; `plus`, `minus`, `since`, `instantFromEpochMillis`, `epochMillis`, `durationFromMillis`, `totalMillis`, `toPlainDateTimeUtc`, `toInstantUtc`, `toIso`, `toIsoUtc`, `parsePlainDate`, `parseInstant` |
-| `std:env` | the environment the program started with | `getEnv`; `EILSEQ`, `EINVAL`, `IoError`, `errnoName` *(re, std:fs)* |
-| `std:fmt` | numbers as text, and parsing them back | `toString`, `toStringInto`, `padLeft`, `parseI64`, `parseI32`, `toFixed`, `parseF64`; `join`, `repeat`, `split` *(re, std:str)* |
+| `std:env` | the environment the program started with | `getEnv`; `IoError` *(re, std:fs)* |
+| `std:fmt` | numbers as text, and parsing them back | `toString`, `toStringInto`, `parseI64`, `parseI32`, `toFixed`, `parseF64` |
 | `std:fs` | files and directories | `IoError`, `IoResult`, `FileKind`, `FileStat` *(types)*; `EACCES`, `EEXIST`, `EILSEQ`, `EINVAL`, `EIO`, `EISDIR`, `ENOENT`, `ENOSPC`, `ENOTDIR`, `EPERM`; `errnoName`, `readFile`, `readTextFile`, `readFileRange`, `fileSize`, `readFileInto`, `readFileRangeInto`, `writeFile`, `writeFileRange`, `appendFile`, `writeTextFile`, `appendTextFile`, `listDir`, `ensureDir`, `removeTree`, `removeFile`, `pathKind`, `pathExists`, `stat`; `Buf` *(re, std:buffer)*, `Instant` *(re, std:date)* |
 | `std:hash` | SHA-256, HMAC-SHA-256, a fast non-cryptographic 64-bit hash, constant-time comparison | `Sha256` *(type and constructor)*, `update`, `digest`, `sha256`, `hmacSha256`, `constantTimeEquals`, `xxh64` |
 | `std:io` | this program's standard streams as values written to ([STD3.6](#std3-6)) and read from ([STD3.7](#std3-7)) | `Stream` *(type)*; `stdin`, `stdout`, `stderr`, `write`, `writeLine`, `flush`, `readAll`, `readLine` |
@@ -284,15 +286,15 @@ marked *(type)* is a type; *(re)* means the module re-exports it from the module
 | `std:math` | deterministic trig, length, exp, log and pow, equal on every host; the numeric intrinsics by their plain names (a NaN's bits from one are the engine's) | `PI`, `INFINITY`, `NAN`, each a constant at its use's width ([expressions.md §E9.1](expressions.md#e9-1)); `hypot`, `atan2`, `atan`, `asin`, `acos`, `sin`, `cos`, `sinPi`, `cosPi`, `exp`, `log`, `pow`, `clamp`, `mix`, `smoothstep`, each generic over `f64` and `f32`; the 24 numeric intrinsics of [modules.md §M5.3](modules.md#m5-3), each under its plain name *(re, vl:intrinsics, from `__name__`)* |
 | `std:options` | long command-line options read out of an argument list | `OptionSpec`, `ParsedOptions`, `OptionError` *(types)*; `parseOptions` |
 | `std:panic` | stopping this program on a bug | `panic`, `PanicSite` *(type)* |
-| `std:process` | running another program, and ending this one | `ProcessOutput`, `ProcessOptions`, `EnvOverride` *(types)*, `runProgram`, `runProgramWith`, `exit`; `EACCES`, `EINVAL`, `ENOENT`, `EPERM`, `IoError`, `errnoName` *(re, std:fs)* |
+| `std:process` | running another program, and ending this one | `ProcessOutput`, `ProcessOptions`, `EnvOverride` *(types)*, `runProgram`, `runProgramWith`, `exit`; `IoError` *(re, std:fs)* |
 | `std:random` | a seedable SplitMix64 generator, and bytes from the system's entropy source | `Rng` *(type and constructor)*, `nextI64`, `nextBelow`, `nextF64`, `randomBytes` |
 | `std:simd` | 128-bit vectors: four f32 lanes, or 16 u8, 8 u16, 8 i16 or 4 i32 lanes | `F32x4`, `U8x16`, `U16x8`, `I16x8`, `I32x4`, `Mask32x4`, `Mask8x16`, `Mask16x8`, `Lane4` *(types)*; shape-suffixed `splatF32`/`splatU8`/`splatU16`/`splatI16`/`splatI32`, `f32x4`, `load<Shape>`, `store<Shape>`; methods keyed on the receiver's shape (receiver overloading): `add`, `sub`, `min`, `max`, `lt`, `le`, `gt`, `ge`, `eq`, `ne`, `select(m, other)`, `and`, `or`, `xor`, `andNot`, plus `addSat`/`subSat` on the integer shapes, `mul`, `div`, `abs`, `sqrt`, `reduceAdd`, `lane`, `withLane`, `dot`, `cross`, `normalize` on `F32x4`, `widenLow`/`widenHigh`, `narrowSatToU8x16`/`narrowSatToI16x8`/`narrowSatToU16x8`, and `not`, `anyTrue`, `allTrue`, `bitmask` on the masks; getters `x`, `y`, `z`, `w` |
 | `std:stats` | order statistics of an `f64` list | `median`, `percentile` |
 | `std:str` | string operations the core does not have | `startsWith`, `endsWith`, `lastIndexOf`, `split`, `join`, `replace`, `replaceAll`, `trimStart`, `trimEnd`, `trim`, `repeat`, `padStart`, `padEnd`, `toUpperAscii`, `toLowerAscii`, `toUpperLatin1`, `backwards`, `codePoints`, `indexOfFrom`, `startsWithAt`, `isAsciiSpace`, `isAsciiDigit`, `isAsciiAlpha`, `isAsciiAlnum`, `isAsciiHexDigit` |
 | `std:test` | the in-language test surface, driven by `vl test` | `CallerLoc` *(type)*, `describe`, `it`, `itSkip`, `beforeEach`, `afterEach`, `expect`, `not`, `toEqual`, `toBeCloseTo`, `toBeTrue`, `toBeFalse`, `fail`, `done`; `vltCount`, `vltNameLen`, `vltNameAt`, `vltSkipped`, `vltRun`, `vltFailLen`, `vltFailAt` |
-| `std:time` | the host's wall clock and monotonic clock | `now`; `nowMillis`, `monotonicNanos` *(host imports)*; `Instant`, `Duration` *(re, std:date)* |
+| `std:time` | the host's wall clock and monotonic clock | `now`; `nowMillis`, `monotonicNanos` *(host imports)*; `Instant` *(re, std:date)* |
 | `std:utf16` | strings as UTF-16 code units, and back | `Utf16Error` *(type)*, `utf16Length`, `encodeUtf16`, `decodeUtf16`, `decodeUtf16Lossy` |
-| `std:utf8` | strings as UTF-8 bytes, and back | `Utf8Error` *(type)*, `utf8Length`, `encodeUtf8`, `decodeUtf8`, `decodeUtf8At`, `decodeUtf8Lossy` |
+| `std:utf8` | UTF-8 bytes as strings (a string's own bytes are `s.bytes()`) | `Utf8Error` *(type)*, `decodeUtf8`, `decodeUtf8At`, `decodeUtf8Lossy` |
 | `std:wasm` | a WebAssembly module loaded into this program ([STD3.8](#std3-8)) | `WasmModule`, `WasmInstance`, `WasmImportKind`, `WasmErrorKind`, `WasmError` *(types)*; `compileWasm`, `instantiateWasm`, `callWasm`, `callWasmVoid`, `pushWasmCodePoints`, `readWasmBytes`, `readWasmGlobal`, `wasmRecorded`, `wasmStdout`, `dropWasm` |
 
 <a id="std3-1"></a>**STD3.1** Two std modules may export functions of one name when their first parameters are
@@ -310,23 +312,27 @@ print([1, 2, 1].lastIndexOf(1)) // prints 2
 > ambiguous, and modules such as `std:str` and `std:array` keep the names their users expect
 > ([modules.md §M5.1](modules.md#m5-1)).
 
-<a id="std3-2"></a>**STD3.2** A re-export is the same function, not a copy. `split` imported from `std:fmt`
-is `std:str`'s `split` ([modules.md §M4.5](modules.md#m4-5)).
+<a id="std3-2"></a>**STD3.2** A re-export is the same function or type, not a copy ([modules.md §M4.5](modules.md#m4-5)).
+A std name has one home module by default. A module re-exports another std module's name where
+that serves its callers: a type its own signatures carry ([STD2.5](#std2-5)), or `std:array`'s
+`join`, which makes `std:str`'s `join` a method of every list of strings with no import
+([expressions.md §E11.4](expressions.md#e11-4)).
 
 ```vl
-import { split } from "std:fmt"
+import { join } from "std:array"
 
-print(split("a b", " ").length) // prints 2
+print(join(["a", "b"], " ").length) // prints 3
 ```
 
-A second name for one operation is not kept: `std:fmt`'s `padLeft`, the older spelling of
-`std:str`'s `padStart`, is retired, and an import of it is refused with a message naming
-`padStart` ([STD2.3](#std2-3)). A same-name re-export stays.
+A second name for one operation is not kept: `std:str`'s `padStart` has no other spelling, and a
+string's UTF-8 bytes and their count are its own `bytes()` and `length`.
 
-> Status: not yet retired; `padLeft` still imports and runs.
+> Status: an import of `padLeft`, `utf8Length` or `encodeUtf8` is refused as an unknown export;
+> the message does not name the replacement yet ([STD2.3](#std2-3)).
 
-> Why: A second name for one operation is duplication a reader must learn is the same thing; a
-> same-name re-export adds no second name, so it stays.
+> Why: A second name or a second home for one operation is duplication a reader must learn is the
+> same thing, so a re-export needs a caller it helps. A type re-export saves the import that
+> narrowing a result needs, and `join`'s puts a list operation where a list's methods are found.
 
 <a id="std3-3"></a>**STD3.3** A byte buffer (`std:buffer`'s `Buf`) is a run of bytes of a fixed length that a
 program reads and writes by byte offset, as integers and floats of stated widths. The host may
@@ -385,13 +391,13 @@ empty or holds `=`, or a NUL byte in any field is `EINVAL`; a `cwd` that is miss
 directory is `ENOENT` or `ENOTDIR`.
 
 ```vl
-import { IoError, errnoName, runProgramWith } from "std:process"
-import { encodeUtf8 } from "std:utf8"
+import { IoError, runProgramWith } from "std:process"
+import { errnoName } from "std:fs"
 
 const r = runProgramWith(
   "cat",
   [],
-  { cwd: null, stdin: encodeUtf8("hi"), env: null },
+  { cwd: null, stdin: "hi".bytes(), env: null },
 )
 if r is IoError { print("no cat") } else { print(r.stdout.length) } // prints 2
 

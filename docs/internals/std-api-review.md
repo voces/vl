@@ -33,7 +33,7 @@ taste.
 
 | convention | evidence |
 | --- | --- |
-| **`self` first, so exports read as UFCS methods** | `array.indexOf(self: T[], needle)`, `fmt.join(self: string[], sep)`, `buffer.loadI32(self: Buf, off)`, `utf8.encodeUtf8(self: string)` |
+| **`self` first, so exports read as UFCS methods** | `array.indexOf(self: T[], needle)`, `str.join(self: string[], sep)`, `buffer.loadI32(self: Buf, off)`, `utf16.encodeUtf16(self: string)` |
 | **lowerCamelCase**, except a constructor, whose name also names its type | `Buffer`/`Buf`, `Rng`, `Sha256` |
 | **generic in the element type** where it varies | all of `array.vl` |
 | **union returns are ALWAYS explicit; scalar returns are usually elided** | Union-returning exports annotate (`decodeUtf8`, `readFile`, `parseJson`, `toJson`, etc.); scalar returns may elide. |
@@ -42,7 +42,7 @@ taste.
 
 **The name must be self-sufficient in a flat namespace.** VL has **no namespace import**,
 so `fs.read(p)` is unspellable and a bare `read` collides with every other reader. That is why
-`encodeUtf8` repeats its module and why `readTextFile` is not `readText`. Redundancy that would
+`encodeUtf16` repeats its module and why `readTextFile` is not `readText`. Redundancy that would
 be noise under a namespace import is load-bearing here — do not "simplify" it away.
 
 **A getter is only for a named part of an opaque scalar or vector brand (a lane, a packed
