@@ -1,6 +1,6 @@
 // `vl build`: the module a compile emitted, turned into the files the command line asks for. The
-// CLI pump (`cli.vl`) parses the command line, arms the compile with `buildArm`, compiles the
-// entry through its module fetch loop, then hands the emitted module to `buildAfterCompile`.
+// CLI pump (`cli.vl`) parses the command line, the host arms the compile with its flags, the
+// pump compiles the entry through its module fetch loop and hands the module to `buildAfterCompile`.
 // That and each `buildResume` return the next request (`BUILD_*`) for the host to serve, until
 // `BUILD_DONE` leaves the exit code in `buildExit`. The host runs only what a guest cannot: a
 // tool (`wasm-opt`, `wasm-dis`), a file read or write, a real path, the engine's validator and
@@ -9,19 +9,8 @@
 
 import { argsGet, argsHex } from "./cli_args"
 import { cliSplitLines } from "./cli_util"
-import {
-  heapWindowRead,
-  setEmitNames,
-  setEmitSrcMap,
-  setHeapWindow,
-  setImportMemory,
-  setLowMemoryUnused,
-  setMemoryPages,
-  setOptimized,
-  setSharedMemory,
-} from "./emit_sections"
-import { W, setTestEmitRefusal } from "./emit_state"
-import { setOneShot } from "./driver"
+import { heapWindowRead } from "./emit_sections"
+import { W } from "./emit_state"
 import { dtsAt, dtsBuild, dtsLen } from "./emit_dts"
 import { hostArgPush, hostArgReset } from "./host_arg"
 import {
@@ -30,25 +19,22 @@ import {
   invalidOutLen,
   invalidReportOut,
 } from "./invalid_report"
+import { optMapUrlOf, optOutBytes, optStripOf } from "./opt_scan"
 import {
-  optArgSet,
-  optInSet,
-  optOutBytes,
-  optOutSet,
-  optSetMapUrl,
-  optStripCustom,
-  optStripSrc,
-} from "./opt_scan"
-import { optPipeArgv, optPipeResume, optPipeStart } from "./opt_pipe"
+  optPipeArgv,
+  optPipeResume,
+  optPipeResumeOf,
+  optPipeStartOf,
+} from "./opt_pipe"
+import { u8ListStoreStaged } from "./listutil"
 import { srcInSet, srcMapText, srcRowsMove, srcRowsRead } from "./src_rows"
 import { spFileName, spParent, spRelative } from "./src_paths"
 import { putText } from "./wasm_names"
 
-// The requests are the pump's command codes (`CMD_*` in `cli.vl`): print `buildData()` to stderr
-// as a line or to stdout as is; write `optOut` or `buildData()` to `buildPath()`; run tool
-// `buildPath()` with the `\n`-separated argv `buildData()`; read `buildPath()`'s bytes; a scratch
-// path; `buildPath()`'s real path; validate `optOut` by mode `buildData()`; look up or store the
-// `-O` chain's cache entry.
+// The requests are the pump's command codes (`CMD_*` in `cli.vl`), over `buildPath()`,
+// `buildData()` and `buildBytes`: SPAWN runs tool `buildPath()` with the `\n`-separated argv
+// `buildData()`; VALIDATE checks `buildBytes` by mode `buildData()`; CACHE_GET and CACHE_PUT
+// look up and store the `-O` chain's entry.
 const BUILD_DONE = 0
 const BUILD_WRITE_FILE = 3
 const BUILD_PRINT_OUT = 4
@@ -67,14 +53,10 @@ const EXIT_USAGE = 2
 const EXIT_COMPILER_BUG = 70
 type BuildExit = 0 | 1 | 2 | 70
 
-// The binaryen feature enables every `wasm-opt` and `wasm-dis` run takes. VL output is WasmGC,
-// so the GC and reference-type features are required for binaryen to validate it; `-all` would
-// enable post-3.0 features wasmtime refuses to load. Binaryen 130 refuses, with no output file,
-// a module using a feature not enabled, so each one the emitter can write is here:
-// `memory.copy`/`memory.fill` (bulk memory), `return_call` (tail calls), `0xFD` opcodes (SIMD;
-// relaxed SIMD stays off, its ops are non-deterministic), `0xFE` atomics and a shared memory
-// (threads), the saturating truncations, and the multi-value step's twins (multivalue). Each is
-// byte-neutral where the module uses none.
+// The binaryen features every `wasm-opt` and `wasm-dis` run enables: each one the emitter can
+// write, since binaryen refuses a module using one not enabled. `-all` would enable post-3.0
+// features wasmtime refuses to load, and relaxed SIMD stays off, its ops being
+// non-deterministic. Each is byte-neutral where the module uses none.
 const BINARYEN_FEATURES = [
   "--enable-reference-types", "--enable-gc", "--enable-bulk-memory",
   "--enable-tail-call", "--enable-simd", "--enable-threads",
@@ -133,6 +115,7 @@ let qHead = 0
 let bAwait = K_NONE
 let bPath = ""
 let bData = ""
+let bBytes: u8[] = []
 let bExitCode: BuildExit = 0
 
 // The module and what is made from it.
@@ -152,6 +135,11 @@ let bStageAt = 0
 let bStageThen = K_NONE
 
 export function buildPath(): string { return bPath }
+export function buildBytesLen(): i32 { return bBytes.length }
+export function buildBytesAt(i: i32): i32 { return bBytes[i] }
+export function buildBytesStore(off: i32, n: i32): i32 {
+  return u8ListStoreStaged(bBytes, off, n)
+}
 export function buildData(): string { return bData }
 export function buildExit(): BuildExit { return bExitCode }
 
@@ -168,6 +156,9 @@ export function buildBegin(hostFacts: string): string {
   bLow = bNum(argsGet("low-memory"), -1)
   bImportMemory = argsGet("import-memory") != ""
   bShared = bNum(argsGet("shared"), -1)
+  // A window past i32 is none, as the host reads it.
+  bHeap = bNum(argsGet("heap-base"), -1) >= 0
+    && bNum(argsGet("heap-limit"), -1) >= 0
   const f = cliSplitLines(hostFacts)
   while f.length < 8 { f.push("") }
   bFacts = f
@@ -176,44 +167,15 @@ export function buildBegin(hostFacts: string): string {
   bAwait = K_NONE
   bOptFresh = false
   bInputValid = -1
+  bDtsText = ""
+  bMapText = ""
+  bRealOut = ""
+  bRealIn = ""
+  bSink = ""
+  bMapScratch = ""
+  bWatScratch = ""
+  bStageThen = K_NONE
   return bInput
-}
-
-// Arms the compile with the build's flags; a setter's refusal, or `""`.
-export function buildArm(): string {
-  if bNames || bMap { setEmitNames(1) }
-  // An `-O` build strips `vl-src` before binaryen, so only a source map needs it built.
-  if bNames && bRung != 0 && !bMap { setEmitSrcMap(0) }
-  if bRung != 0 { setOptimized(1) }
-  if bImportMemory { setImportMemory(1) }
-  if bShared >= 0 && setSharedMemory(bShared) != 0 {
-    return "the compiler refused a shared memory of \{bShared} pages"
-  }
-  if argsGet("test-emit-refusal") != "" { setTestEmitRefusal(1) }
-  const initial = bNum(argsGet("initial"), -1)
-  const max = bNum(argsGet("max"), -1)
-  if initial >= 0 || max >= 0 {
-    const i = if initial >= 0 { initial } else { 1 }
-    const m = if max >= 0 { max } else { 0 }
-    if setMemoryPages(i, m) != 0 {
-      return "the compiler refused a memory of \{i} initial and \{m} max pages"
-    }
-  }
-  // A window past i32 is none, as the host reads it.
-  const base = bNum(argsGet("heap-base"), -1)
-  const limit = bNum(argsGet("heap-limit"), -1)
-  bHeap = base >= 0 && limit >= 0
-  if bHeap && setHeapWindow(base, limit) != 0 {
-    const window = "[\{argsHex(base as i64)}, \{argsHex(limit as i64)})"
-    return "the compiler refused the heap window \{window}"
-  }
-  if bLow >= 0 && setLowMemoryUnused(bLow) != 0 {
-    return "the compiler refused --low-memory-unused=\{bLow}"
-  }
-  // The compile runs once in this instance, so the compiler may release what it keeps for a
-  // later one.
-  setOneShot(1)
-  return ""
 }
 
 // The compile's refusal notes, a line each: the IR claims whose build met a refusal.
@@ -271,8 +233,8 @@ export function buildResume(
   bad: string,
 ): i32 {
   if qHead < queue.length { return bNext() }
+  // Every step ends in a new request, which sets what its answer awaits.
   const k = bAwait
-  bAwait = K_NONE
   if k == K_REAL_OUT {
     bRealOut = if found != 0 { text } else { "" }
     return bAsk(BUILD_REALPATH, bDirOf(bInput), "", [], K_REAL_IN)
@@ -294,17 +256,15 @@ export function buildResume(
   }
   if k == K_SINK {
     bSink = text
-    optInSet(bModule)
     const low = if bLow >= 0 { bLow } else { 0 }
-    return bServe(optPipeStart(bRung, low, bOptions(), bFault()))
+    return bServe(optPipeStartOf(bModule, bRung, low, bOptions(), bFault()))
   }
   if k == K_ANSWER0 { return bServe(optPipeResume(0)) }
   if k == K_VALIDATED {
     if bad == "" { return bServe(optPipeResume(1)) }
     const err: u8[] = []
     putText(err, bad)
-    optInSet(err)
-    return bServe(optPipeResume(0))
+    return bServe(optPipeResumeOf(0, err))
   }
   if k == K_INPUT_VALID {
     bInputValid = if bad == "" { 1 } else { 0 }
@@ -324,8 +284,7 @@ export function buildResume(
   }
   if k == K_STEP_READ {
     if found == 0 { return bReadBack(bSink) }
-    optInSet(bytes)
-    return bServe(optPipeResume(1))
+    return bServe(optPipeResumeOf(1, bytes))
   }
   if k == K_RUNG_READ {
     if found == 0 { return bReadBack(bOutLabel()) }
@@ -385,11 +344,11 @@ function bSections(): i32 {
   if bMap {
     srcRowsRead(bEmitted)
     bMapText = bMapJson()
-    // `vl-src`'s rows describe the emitter's bytes, which binaryen rewrites, so under `-O` it is
-    // dropped; the name section only when `--names` was not given. Both follow the code, so
-    // dropping them moves no byte the map names.
-    if bRung != 0 || !bNames { bModule = bStrip(bModule, "") }
-    if !bNames { bModule = bStrip(bModule, "name") }
+    // `vl-src`'s rows describe the emitter's bytes, which binaryen rewrites, so `-O` drops it;
+    // the name section goes unless `--names` asks for it. Both follow the code, so dropping them
+    // moves no byte the map names.
+    if bRung != 0 || !bNames { bModule = optStripOf(bModule, "vl-src") }
+    if !bNames { bModule = optStripOf(bModule, "name") }
   }
   if bRung == 0 { return bAfterOpt() }
   // The chain is a function of the emitted bytes, the options and, under a map, the paths it
@@ -477,14 +436,8 @@ function bAfterOpt(): i32 {
   if bMap {
     const mp = bOut + ".map"
     bPut(BUILD_WRITE_FILE, mp, bMapText, [])
-    optInSet(bModule)
-    let url = spFileName(mp)
-    if url == "" { url = mp }
-    const arg: u8[] = []
-    putText(arg, url)
-    optArgSet(arg)
-    optSetMapUrl()
-    bModule = optOutBytes()
+    const url = spFileName(mp)
+    bModule = optMapUrlOf(bModule, if url == "" { mp } else { url })
   }
   if bOut != "-" { bPut(BUILD_WRITE_BYTES, bOut, "", bModule) }
   // Stderr: stdout carries the module and nothing else.
@@ -563,14 +516,7 @@ function bNext(): i32 {
   qHead = qHead + 1
   bPath = q.path
   bData = q.data
-  // A request that carries bytes hands them over in `optOut`.
-  const r = q.req
-  if r == BUILD_VALIDATE
-    || r == BUILD_WRITE_BYTES
-    || r == BUILD_CACHE_GET
-    || r == BUILD_CACHE_PUT {
-    optOutSet(q.bytes)
-  }
+  bBytes = q.bytes
   return q.req
 }
 
@@ -590,21 +536,6 @@ function bMapJson(): string {
   let entry = spFileName(bInput)
   if entry == "" { entry = bInput }
   return srcMapText(root, entry)
-}
-
-// `b` without custom section `name` (`vl-src` for `""`), or `b` when it has none.
-function bStrip(b: u8[], name: string): u8[] {
-  optInSet(b)
-  let done = 0
-  if name == "" {
-    done = optStripSrc()
-  } else {
-    const arg: u8[] = []
-    putText(arg, name)
-    optArgSet(arg)
-    done = optStripCustom()
-  }
-  return if done == 1 { optOutBytes() } else { b }
 }
 
 // The rung's argv, split into its `--then`-separated stages.

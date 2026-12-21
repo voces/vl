@@ -353,13 +353,7 @@ fn parse_command_line(argv: &[String]) -> CommandLine {
         .collect();
     let out = String::from_utf8_lossy(&out);
     match out.strip_prefix("vl-args\n") {
-        Some(record) if code == 0 => CommandLine(
-            record
-                .split_terminator('\n')
-                .filter_map(|line| line.split_once(' '))
-                .map(|(k, v)| (k.to_string(), unescape_field(v)))
-                .collect(),
-        ),
+        Some(record) if code == 0 => command_line_of(record),
         _ => {
             let _ = play(&events, false);
             std::process::exit(code);
@@ -378,6 +372,17 @@ fn args_storable(sink: &PumpOut) -> bool {
         compile_cache::trace("args not stored (the parse asked the host)");
     }
     ok
+}
+
+/// The fields of a `vl-args` record, a `<key> <value>` line each.
+fn command_line_of(record: &str) -> CommandLine {
+    CommandLine(
+        record
+            .split_terminator('\n')
+            .filter_map(|line| line.split_once(' '))
+            .map(|(k, v)| (k.to_string(), unescape_field(v)))
+            .collect(),
+    )
 }
 
 /// A record value: `\\n` is a newline and `\\\\` a backslash.
@@ -3249,6 +3254,9 @@ struct LinkOpts {
     heap: Option<(i32, i32)>,
     /// `--low-memory-unused[=<bytes>]`: no access reaches below this address (`None`: no promise).
     low_memory: Option<i32>,
+    /// `-O` / `-O3`: the seed emits the shapes binaryen scalarises (an inline map store) rather
+    /// than the smaller out-of-line ones a plain build gets.
+    optimizing: bool,
     /// `--test-emit-refusal`: test harness only, the seed refuses a call to its test hooks.
     test_emit_refusal: bool,
     /// `$VL_NO_HOST_IMPORTS=1`: the module may import nothing (the compiler seed's own build), and
@@ -3267,6 +3275,7 @@ impl LinkOpts {
             max_pages: cl.num("max"),
             heap,
             low_memory: cl.num("low-memory"),
+            optimizing: cl.has("opt"),
             test_emit_refusal: cl.has("test-emit-refusal"),
             no_host_imports: std::env::var("VL_NO_HOST_IMPORTS").is_ok_and(|v| v == "1"),
         }
@@ -3287,6 +3296,9 @@ enum Names {
     Off,
     /// The name section and `vl-src`.
     Full,
+    /// The name section alone: an `-O`/`-O3` build strips `vl-src` before binaryen, so
+    /// the seed need not build it (D2311).
+    NoSrcMap,
 }
 
 /// Load the seed, stage `source`, call `entry`, and hand the emitted bytes back
@@ -4168,6 +4180,20 @@ fn arm_compile(
     if emit_names != Names::Off {
         if let Ok(set_names) = inst.get_typed_func::<i32, i32>(&mut store, "setEmitNames") {
             set_names.call(&mut store, 1)?;
+        }
+    }
+    // Dropping `vl-src` is an optimisation only: a seed without the export writes the
+    // section, and the `-O` path strips it before binaryen runs either way.
+    if emit_names == Names::NoSrcMap {
+        if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setEmitSrcMap") {
+            set.call(&mut store, 0)?;
+        }
+    }
+    // `-O` / `-O3` next: the seed keeps a map store inline, where binaryen can scalarise the map.
+    // Optional, like `setEmitNames`: an older seed has no out-of-line store to withhold.
+    if link.optimizing {
+        if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setOptimized") {
+            set.call(&mut store, 1)?;
         }
     }
     // `vl build --import-memory`. Unlike the name section this changes what the module
@@ -9559,7 +9585,7 @@ fn cli_pump(args: &[String]) -> Result<()> {
     std::process::exit(code);
 }
 
-/// `vl build <input> -o <out>` on a seed without the pump's `build` (`cliBuilds`): the module
+/// `vl build <input> -o <out>` on a seed without the pump's `build` (`buildBytes*`): the module
 /// the compile emits, written to `<out>` (default `<input>` with `.wasm` for `.vl`). Every other
 /// flag is ignored.
 fn seed_without_build(rest: &[String], engine: &Engine, compiler: &CompilerSource) -> Result<i32> {
@@ -9859,7 +9885,7 @@ fn pump_session(
     }
     // A seed that predates `vl build` on the pump still builds the compiler from source, so a
     // refresh can start from it: a plain compile of the entry, written where `-o` names.
-    if build && inst.get_export(&mut store, "cliBuilds").is_none() {
+    if build && inst.get_export(&mut store, "buildBytesLen").is_none() {
         sink.side_effect = true;
         return seed_without_build(&args[4..], &engine, compiler);
     }
@@ -9890,12 +9916,7 @@ fn pump_session(
     if codegen {
         let names = if reuse_file.is_some() { Names::Full } else { Names::Off };
         arm_compile(&mut store, &inst, names, LinkOpts::default())?;
-    } else if build {
-        // The environment's switches; the seed sets those of the build's own flags.
-        let no_host_imports = std::env::var("VL_NO_HOST_IMPORTS").is_ok_and(|v| v == "1");
-        let link = LinkOpts { no_host_imports, ..LinkOpts::default() };
-        rep_shadow = arm_compile(&mut store, &inst, Names::Off, link)?;
-    } else {
+    } else if !build {
         arm_check(&mut store, &inst)?;
     }
     // `vl test`'s compile pool. A seed without the export compiles every test file in
@@ -9989,13 +10010,12 @@ fn pump_session(
                 // unresolvable-import / cannot-read diagnostic).
                 RootIn::note(&root_in, &mut store, &path)?;
                 let data = read_module_key(&path);
+                // A build's entry read carries its parsed command line, which arms the compile.
                 if !entry_read {
                     entry_read = true;
                     note_compile_collector(data.as_ref().map_or(0, String::len));
-                }
-                if !entry_read {
-                    entry_read = true;
-                    note_compile_collector(data.as_ref().map_or(0, String::len));
+                    let record = cmd_data.read(&mut store)?;
+                    rep_shadow = arm_build(&mut store, &inst, &record)?;
                 }
                 match data {
                     Some(s) => {
@@ -10048,7 +10068,7 @@ fn pump_session(
                 }
                 let opt = kind == "opt";
                 let input = if opt {
-                    BytesOut::probe(&mut store, &inst, "optOut")?.read(&mut store)?
+                    BytesOut::probe(&mut store, &inst, "buildBytes")?.read(&mut store)?
                 } else {
                     Vec::new()
                 };
@@ -10082,7 +10102,7 @@ fn pump_session(
             }
             CMD_CACHE_PUT => {
                 let data = if cmd_path.read(&mut store)? == "opt" {
-                    BytesOut::probe(&mut store, &inst, "optOut")?.read(&mut store)?
+                    BytesOut::probe(&mut store, &inst, "buildBytes")?.read(&mut store)?
                 } else {
                     cmd_data.read(&mut store)?.into_bytes()
                 };
@@ -10394,7 +10414,7 @@ fn pump_session(
                 // as its `-O` chain checks a step (every feature on).
                 let mode = cmd_data.read(&mut store)?;
                 if mode == "engine" || mode == "parser" {
-                    let bytes = BytesOut::probe(&mut store, &inst, "optOut")?.read(&mut store)?;
+                    let bytes = BytesOut::probe(&mut store, &inst, "buildBytes")?.read(&mut store)?;
                     let verdict = if mode == "engine" {
                         engine_verdict(&engine, &bytes, &mut store, &inst)
                     } else {
@@ -10465,7 +10485,7 @@ fn pump_session(
             }
             CMD_WRITE_BYTES => {
                 let path = cmd_path.read(&mut store)?;
-                let bytes = BytesOut::probe(&mut store, &inst, "optOut")?.read(&mut store)?;
+                let bytes = BytesOut::probe(&mut store, &inst, "buildBytes")?.read(&mut store)?;
                 let keep = !scratch.0.contains(&path);
                 sink.write(path, bytes, keep)?;
             }
@@ -10565,6 +10585,22 @@ fn stage_bytes_in(store: &mut Store<()>, inst: &Instance, bytes: &[u8]) -> Resul
     let load = inst.get_typed_func::<i32, i32>(&mut *store, "cliBytesInLoad")?;
     reset.call(&mut *store, ())?;
     load_staged(store, inst, &load, bytes)
+}
+
+/// Arms a build's compile by its parsed command line (`record`, as `vl-args` prints it): the
+/// names it asks for, its link flags, and a compile that runs once in this instance.
+fn arm_build(store: &mut Store<()>, inst: &Instance, record: &str) -> Result<bool> {
+    let cl = command_line_of(record);
+    let names = match (cl.has("names"), cl.has("source-map")) {
+        (true, false) if cl.has("opt") => Names::NoSrcMap,
+        (false, false) => Names::Off,
+        _ => Names::Full,
+    };
+    let rep_shadow = arm_compile(&mut *store, inst, names, LinkOpts::of(&cl))?;
+    if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut *store, "setOneShot") {
+        set.call(&mut *store, 1)?;
+    }
+    Ok(rep_shadow)
 }
 
 /// One ULEB128 from `b` at `*i`, or `None` on a truncated or over-long encoding. Every
