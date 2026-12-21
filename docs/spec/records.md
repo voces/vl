@@ -148,8 +148,10 @@ const o = { a: 1, a: 2 } // refused: key `a` is given twice in this object liter
 one; an object literal nested in a fresh record is fresh too. A fresh record may be delivered to a
 record type whose fields are wider (an `i32` field into an `f64` field, a `T` field into
 `T | null`). What it becomes there depends on whether it is ever written: a field of it, or of a
-fresh record inside it, assigned or changed by a method, through any handle that holds it,
-including a parameter or a binding it was delivered to. An `===` on it counts as a write.
+fresh record inside it, assigned or changed by a method, through any handle that holds it, including
+a parameter or a binding it was delivered to, and in any function it is passed to. An `===` through
+any handle that holds it counts as a write too, since only a write or identity can tell a use's own
+record from the original.
 
 - **Never written**: each use takes the type it is used at. A use whose type stores a field
   differently receives its own record of that type, made from the fresh record's field values at
@@ -157,6 +159,12 @@ including a parameter or a binding it was delivered to. An `===` on it counts as
 - **Written**: it has one type, the one its deliveries share, and every read sees that type. A use
   at a type that stores a field differently from that one, its own type included, is refused.
   It is never copied.
+
+So `const lit = { x: 1 }` delivered to `const n: N` with `x: i32` and to `const w: W` with
+`x: f64` gives `n` and `w` records of their own types while `lit` is never written, and refuses
+the use at `N` once `lit` is written through `w` ("`lit` is written on line 5, so it has one type,
+the W it is delivered as; annotate it, or give this use its own literal"). The door is one-way:
+refusing that unwritten two-type use again would break programs that rely on it.
 
 An existing record is not widened this way, because the destination could then write a value the
 source's type forbids. A parameter is never fresh, whatever its calls hand it, and neither is a
@@ -171,16 +179,6 @@ print(r.f + 1) // prints 8
 ```
 
 ```vl
-type N = { x: i32 }
-type W = { x: f64 }
-const lit = { x: 1 }
-const n: N = lit
-const w: W = lit
-print(n.x) // prints 1
-print(w.x / 2) // prints 0.5
-```
-
-```vl
 type W = { x: f64 }
 const lit = { x: 1 }
 const w: W = lit
@@ -191,18 +189,12 @@ print(lit.x) // prints 0.5
 ```vl
 type N = { x: i32 }
 type W = { x: f64 }
-const lit = { x: 1 }
-const w: W = lit
-w.x = 0.5
-const n: N = lit // refused: `n`: expected N, got W — field `x`: expected i32, got f64 (`lit` is written on line 5, so it has one type, the W it is delivered as on line 4; annotate it, or give this use its own literal)
-```
-
-```vl
-type N = { x: i32 }
-type W = { x: f64 }
 const n: N = { x: 1 }
 const w: W = n // refused: N is not W: they store field `x` differently (`i32` into `f64`), and a record is shared, not copied, so only a fresh record widens
 ```
+
+Cost: a never-written fresh record used at a type that stores a field differently costs one
+record per such use, made at the delivery. No scaling-shape case holds it yet.
 
 > Status: a never-written fresh record used at two types that store a field differently is still
 > built as the wider and refused at the narrower, and a written one may still be built wider
@@ -507,8 +499,8 @@ function k(c: boolean, p: { f: i32 }, b: f64) {
 }
 ```
 
-> Why: A fresh record adopts the type it is delivered to, so a join whose arms fit one record
-> takes it, and a read of the joined field has one layout. Unlike two bare numbers, which
+> Why: A fresh record takes the type of the use it is delivered to ([T4.5](#t4-5)), so a join
+> whose arms fit one record takes it, and a read of the joined field has one layout. Unlike two bare numbers, which
 > [T3.6](types.md#t3-6) keeps as `i32 | f64`, two records take the wider one: a union field would
 > make every read of it test the stored type, while widening the fresh arm costs nothing, and an
 > arm that is not fresh is refused rather than joined so that a shared record is never re-typed.
@@ -950,7 +942,8 @@ existing list. This is Rust's camp: a literal's width comes from its uses, its k
 spelling.
 
 A fresh list binding adopts its destination's type when it has one destination, or destinations
-that differ only by wider record fields, where it is built as the wider ([T4.5](#t4-5)). Otherwise
+that differ only by wider record fields, where it is built as the wider: a list takes one type,
+unlike a never-written fresh record, which takes each use's ([T4.5](#t4-5)). Otherwise
 it keeps its literal's element type, and each delivery that would need a copy is refused, as an
 existing list's is.
 
