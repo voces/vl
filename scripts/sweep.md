@@ -5,14 +5,13 @@ every program of a fixed population, then compares two recordings program by pro
 
 ## The population
 
-About 23,600 programs, all read from the working tree:
+About 13,900 programs, all read from the working tree:
 
 * **`cases`**: every `tests/cases/**/*.vl` that claims a tier. The tiers are the ones
   `tests/vl-align/native_align.test.vl` reads from a file's directives. `@run`, `@log`, `@trap`
   or `@known` means the program is checked and then run. `@error`, `@emit-error`, `@no-instantiate`, `@check`,
   `@warning`, `@hint` or `@info` means it is only checked, with `--codegen`. A file with no
   directive is a module part and is skipped.
-* **`distilled`**: every cell of `scripts/silent-sweep/distilled/cells/` and `named/`. Each one is run.
 
 ## A recording
 
@@ -24,7 +23,7 @@ these fields:
 | `outcome` | one of `runs`, `check_clean` (a check-only program that compiled), `check_reject`, `emit_reject`, `invalid_wasm`, `trap`, `run_error`, `compiler_trap`, `timeout` |
 | `exit` | the exit code of the last stage that ran. A failed case in a batch run reads 1. |
 | `stdout` | the first 16 hex digits of the sha256 of what the program printed, or `""` when it did not run |
-| `msg` | the first error, normalised as `regress.vl` normalises one (offsets, function indices and source positions erased). For a failed run it is the line under `Caused by:`, so a backtrace's mangled names do not count. |
+| `msg` | the first error, normalised as `scripts/lib/census-grade.vl`'s `norm` normalises one (offsets, function indices and source positions erased). For a failed run it is the line under `Caused by:`, so a backtrace's mangled names do not count. |
 | `module` | the first 16 hex digits of the sha256 of the module `vl check --codegen` kept, or `""` |
 | `said` | on a `trap` line only: the last line the program printed, where a `__trap__` puts its sentence. Only the owed check reads it. |
 
@@ -38,7 +37,7 @@ alone, for example one that calls `exit`.
 Run every command from the checkout root:
 
 ```sh
-# one seed, the whole population (or --population cases|distilled)
+# one seed, the whole population (or --population cases)
 vl run scripts/sweep.vl -- record --compiler <seed.wasm> --out base.jsonl [--std <dir>] [--vl <bin>]
 
 # a deterministic shard: n shards cover the population exactly once
