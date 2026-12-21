@@ -764,9 +764,9 @@ if x is 2 {
 ```
 
 > Why: `==`, `is` and a map key read a number literal at one member, so the three agree wherever
-> the values are comparable. `==` does not compare by value, because a strict map key could not
-> agree with it: `i32` 2 and `f64` 2.0 are two keys. The door is one-way: by-value `is` would change
-> `g() is 2` to true.
+> the values are comparable. `==` does not compare across number types, because a strict map key
+> could not agree with it: `i32` 2 and `f64` 2.0 are two keys. The door is one-way: by-value `is`
+> would change `g() is 2` to true, and the narrowing to `f64` would be lost.
 
 ```vl
 const y: i32 | f64 = 2.0

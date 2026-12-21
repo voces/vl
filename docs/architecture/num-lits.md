@@ -178,8 +178,8 @@ same evaluator as the fold. The same holds for a range's direction and zero step
 and a folded one meet through the same admission.
 A literal whose member at a number union depends on the delivery position: a lone literal, a join
 tail and a `??` default each take the member `numLitDstTy` chooses for the value they hold.
-`==`, `is` and a map key answering differently for one literal over one union value: each reads
-the member `numLandMember` chooses.
+`==`, `is` and a map key answering differently for one literal over one union value with no
+integer member: each reads the member `numLandMember` chooses.
 A constant over one `if` or `match` join whose value or admission depends on the path the compiler
 typed: each path is the straight-line tree.
 A constant shift whose value depends on the radix of a count: `>>>` read as a value acts at its
