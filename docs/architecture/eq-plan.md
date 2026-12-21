@@ -44,9 +44,12 @@ only for one string.
 **The emitter's producer.** `ir_eq.vl:eqPairPlan` plans a compare over two reps with the same
 relation: 1 compares by `$eq`, 0 shares no value, -1 leaves the pair to the legacy lowering.
 Numbers meet at one number kind (`eqRepNumKind`); unions are planned member pair by member pair;
-records meet only at one concrete shape (`eqShapeSame`), each concrete record a side may hold
-(`eqRecCands`) meeting the other side's record of its shape. The null arms of two nullable records
-meet whatever their record arms share, at an operand, a list element or a field alike.
+records meet at one concrete shape (`eqShapeSame`), each concrete record a side may hold
+(`eqRecCands`) meeting the other side's record of its shape. Two records of one field-name set
+stored apart, neither with a sub heap, meet field pair by field pair (`eqDeclaredMeet`) at an
+operand, a list element or a field; as two union members (`eqMemberPlan`) they share no value.
+The null arms of two nullable records meet whatever their record arms share, at an operand, a list
+element or a field alike. Every `==` the IR lowers calls its pair's `$eq`.
 
 ## Key relation and hash
 
@@ -65,7 +68,7 @@ with its own model of the relation.
 - A declared-type record pair of two shapes whose fields overlap (`{f: i32}` beside
   `{f: i32 | null}`) compares field by field: `recEqFieldsAt`, `emit_mono.vl:recEqTypedChain`
   and `ir_build.vl:structEqApartOp` judge the declared types, not the concrete shapes.
-- `ir_build.vl:unionNumCrossEq` and `wasmEmit.vl:unionNumCrossTail` lower a union compare across
-  number widths that the relation no longer admits; they go with the legacy union lowering.
+- `ir_build.vl:unionNumCrossEq` builds a union compare across number widths that the relation no
+  longer admits; its lowering calls the union `$eq`.
 - The generic-instance pin (`check_relate_core.vl:binOpDefinedFor`) asks assignability instead of
   `eqApart`; a body's `==` is refused at the instance by re-checking the body.
