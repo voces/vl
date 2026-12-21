@@ -1,4 +1,4 @@
-# PR preflight (fast tier by default; full tier on `full` label, `merge_group`, or `workflow_dispatch`)
+# PR preflight (fast tier by default; full tier on `full` label unless comments-only, `merge_group`, or `workflow_dispatch`)
 # and reusable fast proof called by master.yml.
 name: CI
 
@@ -141,7 +141,7 @@ jobs:
       - name: Decide the tier
         id: tier
         run: |
-          if ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full') }}; then
+          if ${{ github.event_name == 'pull_request' && (!contains(github.event.pull_request.labels.*.name, 'full') || steps.docs_check.outputs.comments_only == 'true') }}; then
             echo "tier=fast" >> "$GITHUB_OUTPUT"
           else
             echo "tier=full" >> "$GITHUB_OUTPUT"
@@ -151,9 +151,13 @@ jobs:
         run: |
           echo "bin=vl-bin-${{ runner.os }}-$(rustc -V | tr ' ' '_')-${{ hashFiles('scripts/vl-host/Cargo.lock', 'scripts/vl-host/Cargo.toml', 'scripts/vl-host/build.rs', 'scripts/vl-host/src/**', 'compiler/check_intrinsics.vl', 'runtime/loader.js') }}" >> "$GITHUB_OUTPUT"
           seed="vl-seed4-${{ runner.os }}-${{ hashFiles('compiler/*.vl') }}-${{ hashFiles('scripts/vl-host/Cargo.lock', 'scripts/vl-host/src/**', 'scripts/warm-seed.sh') }}-${{ hashFiles('std/*.vl', 'scripts/refresh-compiler.sh', 'scripts/optimize-seed.vl', 'scripts/fetch-binaryen.sh', 'scripts/lib/fixpoint-seed.sh') }}"
-          if [ "${{ steps.tier.outputs.tier }}" = fast ]; then seed="vl-seed4f-${seed#vl-seed4-}"; fi
+          # The fast tier takes master's full-tier seed of these same inputs when master saved one.
+          if [ "${{ steps.tier.outputs.tier }}" = fast ] && ! gh api "repos/$GITHUB_REPOSITORY/actions/caches?ref=refs/heads/master&key=$seed" \
+              --jq '.actions_caches[].key' 2>/dev/null | grep -xF "$seed" > /dev/null; then seed="vl-seed4f-${seed#vl-seed4-}"; fi
           echo "seed=$seed" >> "$GITHUB_OUTPUT"
           echo "rustc=$(rustc -V | tr ' ' '_')" >> "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
       - name: Changed-path filters
         id: ir
         run: |

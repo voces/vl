@@ -7,7 +7,7 @@ Rule for adding, keeping, and deleting checks in `scripts/gate.sh` and `.github/
 **A check earns its place by catching a breakage nothing else catches.** A redundant check (every breakage it catches also breaks at least one surviving check) is deleted; any unique intent is folded into the survivor as a case or assertion.
 
 - **Fast tier**: runs on every PR push — lint, ratchets, health caps, `vl test` suites, oracle cases, rep-fuzz, probes, and L2 fuel/allocation tripwires.
-- **Full tier**: runs on master's scheduled grade, nightly, and PRs labelled `full` (applied before `READY`). A red master is bisected (`ci-bisect`) and reverted.
+- **Full tier**: runs on master's scheduled grade, nightly, and PRs labelled `full` (applied before `READY`), except a PR that changes only docs and comments outside compiler and test inputs, which stays on the fast tier (`.github/actions/docs-only`). A red master is bisected (`ci-bisect`) and reverted.
 - **Records are not just tests**: open inventory witnesses (`docs/internals/inventory/D*.md`, graded by `scripts/check-filed-witnesses.vl`) and corpus cells (`scripts/silent-sweep/`) record defects; deleting them requires measurement and owner sign-off.
 
 ## 2. Measuring redundancy: the kill matrix
