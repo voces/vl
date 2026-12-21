@@ -61,7 +61,7 @@ Assert values with `print(x)` (`@run` tests must assert `@log` or `@trap`).
 
 ## Corpus, census & capability matrices
 
-- **Distilled corpus**: `vl run scripts/silent-sweep/distilled/regress.vl -- <seed>` grades the distilled corpus (`redistil.vl` regenerates after a full census; read/write cell files via `loadCells`/`dumpCells` in `scripts/lib/corpus.vl`, summarize via `scripts/goal-scoreboard.vl`).
+- **Distilled cases**: `tests/cases/distilled/` holds one census cell per behavioural class, graded by the corpus oracle like any case; `scripts/goal-scoreboard.vl` summarizes them.
 - **Refusal criterion**: veto any `runs -> not-runs` regression, new compiler trap, or module build failure. Report `runs -> not-runs` and `-> silent` explicitly, never histogram deltas.
 - **Ablate before grouping**: delta-debug failing cells to minimal witnesses and ablate one ingredient at a time; never group silent cells by validator message alone. Write un-annotated spellings of witnesses before trusting a fix.
 - **Capability matrix**: build lowering, wire every delivery position, then narrow the gate. Grade templates with `vl run scripts/capability-matrix.vl -- <template>` (`--before`/`--after` for two seeds, `--keep` to inspect red cells).

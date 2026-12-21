@@ -87,7 +87,7 @@ This mechanism may merge with the planned reach-writes mechanism once that has a
 ## How it is checked
 
 Not checked mechanically as an invariant. Pinned case by case: the narrowing and write-effect
-cases under `tests/` and the distilled corpus (`scripts/silent-sweep/distilled/regress.vl`); a
+cases under `tests/cases/`, the distilled cases (`tests/cases/distilled/`) among them; a
 narrowing killed too late shows up as a wrong value there, one killed too early as a refusal in
 the capability probes (`scripts/capability-probes.vl`).
 
@@ -100,5 +100,5 @@ that cannot touch it (a refusal of a correct program).
 
 Partial. Summaries exist and the kill asks them; they are coarse where function values are
 involved, and the delivery check does not ask them.
-The open defects are the inventory rows that name this mechanism:
-`vl run scripts/inventory/ls.vl -- --mechanism effects`.
+The open defects are the known cases that name this mechanism:
+`grep -rl "^// Mechanism: effects$" tests/cases/known`.

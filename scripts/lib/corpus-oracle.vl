@@ -1,8 +1,9 @@
 // The corpus oracle's grading: each `tests/cases/**` case's directives, adjudicated against the
 // native `vl check --batch --json` record, the module a `--codegen` check kept, that module's
-// `vl run`, the editor's inlay probe and the `[check-cost]` facts. `tests/vl-oracle/` runs it.
+// `vl run`, the editor's inlay probe and the `[check-cost]` facts; a `@known` case (a filed defect,
+// `tests/cases/known/`) is held to its filed outcome instead. `tests/vl-oracle/` runs it.
 // Kind: lib
-// Siblings: scripts/lib/directives.vl (discovery and the batch legs this imports; it grades the native face) and corpus.vl (the distilled corpus, not directives)
+// Siblings: scripts/lib/directives.vl (discovery and the batch legs this imports; it grades the native face) and corpus.vl (cellmaps, not directives)
 //
 //     import { assertCase, assertLint, oracleCases, parseCaseDirectives } from "../../scripts/lib/corpus-oracle"
 //
@@ -149,10 +150,20 @@ export type CaseDirectives = {
   logs: string[],
   trap: string[],
   noInstantiate: string[],
+  known: string,
+  knownOutcome: string,
+  wants: string[],
   unknown: string[],
   skip: string | null,
   malformed: string,
 }
+
+// The outcomes a `@known D<id> <outcome>` case files: what the compiler and host do with its
+// program today. `@want` lines hold the correct stdout, compared whenever the program runs.
+export const KNOWN_OUTCOMES = [
+  "check_reject", "emit_reject", "compiler_trap", "silent_invalid_wasm",
+  "trap_loads", "silent_wrong_value", "runs",
+]
 
 // The leading run of digits of `s` from `i`, as [value, end]; end == i when there is none.
 function digitsAt(s: string, i: i32): i32[] {
@@ -190,6 +201,9 @@ export function parseCaseDirectives(src: string): CaseDirectives {
     logs: [],
     trap: [],
     noInstantiate: [],
+    known: "",
+    knownOutcome: "",
+    wants: [],
     unknown: [],
     skip: null,
     malformed: "",
@@ -237,6 +251,21 @@ export function parseCaseDirectives(src: string): CaseDirectives {
     } else if key == "no-instantiate" {
       d.run = true
       d.noInstantiate.push(rest)
+    } else if key == "known" {
+      const ws = split(rest, " ")
+      if ws.length != 2
+        || !startsWith(ws[0], "D")
+        || !includes(KNOWN_OUTCOMES, ws[1]) {
+        if d.malformed == "" {
+          const outs = join(KNOWN_OUTCOMES, ", ")
+          d.malformed = "malformed @known: expected `D<id> <outcome>` with an outcome of \{outs}, got `@known \{rest}`"
+        }
+      } else {
+        d.known = ws[0]
+        d.knownOutcome = ws[1]
+      }
+    } else if key == "want" {
+      d.wants.push(rest)
     } else if key == "skip" {
       d.skip = if rest == "" { "no reason given" } else { rest }
     } else {
@@ -322,6 +351,10 @@ export function assertCase(
   ran: () => Ran,
 ): string {
   if d.malformed != "" { return d.malformed }
+  if d.known != "" { return "a @known case is graded by assertKnown" }
+  if d.wants.length > 0 {
+    return "@want goes with @known; a passing case states its output with @log"
+  }
   if d.unknown.length > 0 {
     const ks: string[] = []
     for k in d.unknown { ks.push("@" + k) }
@@ -474,6 +507,36 @@ export function assertCase(
       + fmtStrs(x.logs)
   }
   return ""
+}
+
+// What a `@known` case's program does today, in `KNOWN_OUTCOMES` terms: `r` is its `--codegen`
+// check, `ran` runs the kept module. A run that matches every `@want` line is `runs`.
+export function knownOutcomeOf(
+  d: CaseDirectives,
+  r: Outcome,
+  ran: () => Ran,
+): string {
+  for e in r.diags {
+    if e.stage == "validate" { return "silent_invalid_wasm" }
+  }
+  if r.rc == 3 { return "emit_reject" }
+  if r.rc != 0 { return "check_reject" }
+  const x = ran()
+  if x.kind == "trap" { return "trap_loads" }
+  if x.kind == "refused" { return "silent_invalid_wasm" }
+  if d.wants.length > 0 {
+    return if fmtStrs(x.logs) == fmtStrs(d.wants) { "runs" } else { "silent_wrong_value" }
+  }
+  return if d.knownOutcome == "silent_wrong_value" { d.knownOutcome } else { "runs" }
+}
+
+// The verdict on a `@known` case whose program today does `got`: "" when that is the filed
+// outcome, else what moved and how to re-file the case.
+export function assertKnown(d: CaseDirectives, got: string): string {
+  if got == d.knownOutcome { return "" }
+  const fixed = got == "runs" && d.wants.length > 0
+  const how = if fixed { "it prints its @want lines: make it a regression case (drop @known, turn each @want into @log, add @run) and move it to its area" } else if includes(KNOWN_OUTCOMES, got) { "re-file it with `@known \{d.known} \{got}` if the change is intended, or fix the regression" } else { "grade it with the rest of the corpus by re-filing it with its outcome" }
+  return "known case \{d.known} files \{d.knownOutcome} but today it is \{got}; \{how}"
 }
 
 // `:?<digits>:<digits>` at the start: a source-map position, which the wasm pipeline has none of.

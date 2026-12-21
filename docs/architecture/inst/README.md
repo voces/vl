@@ -568,5 +568,5 @@ the ladder keeps).
 
 Partial. The emitter's readers keep the co-producer the invariant names (`elabEmitNodeTy`), and
 a test's check, a function value's instance and a callee's bundle parameter are decided in
-part outside the key at some sites. The open defects are the inventory rows that name this
-mechanism: `vl run scripts/inventory/ls.vl -- --mechanism inst`.
+part outside the key at some sites. The open defects are the known cases that name this
+mechanism: `grep -rl "^// Mechanism: inst$" tests/cases/known`.
