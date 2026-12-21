@@ -1,0 +1,84 @@
+# Worker procedure
+
+A worker owns one chapter: one work order from [`cleanup-master-plan.md`](cleanup-master-plan.md), on the whole files or modules its brief names, delivered as 1 to 3 PRs. Read [`AGENTS.md`](../../AGENTS.md) once for the repository rules, then this page, then the brief. The integrator's side is [`integrator.md`](integrator.md).
+
+## Chapter lifecycle
+
+1. **One chapter per session.** 2 to 3 PRs on frontier models, 1 to 2 on lighter ones. The session ends when the chapter's PRs are `READY` or merged.
+2. **Bounded context.** Stop at the chapter's end, or when the session nears its budget (about 120k to 150k tokens on frontier models, 80k to 100k on lighter ones), and write the handoff card. A fresh session reading a card works better than a long one compacting its history.
+3. **Keep noisy output out of context.**
+   - Send any command that prints more than about 40 lines (gates, corpus runs, large `git diff` or `git log`) to a file under `$TMPDIR`, then read its exit code and the lines that matter.
+   - Use `vl run scripts/fn.vl` (`--sig`, `--list`, `--calls`) and `vl type <file> <name>` instead of `grep -A` or ad-hoc probe files.
+   - Where the platform has subagents (Claude Code's `Explore`, for example), give broad read-only searches to one that returns at most 20 lines of `path:function` pointers.
+4. **Handoff card.** At the end of the session, put this block (at most 30 lines) in the last PR's description and in the final message:
+   ```markdown
+   ### Chapter handoff — <work order>
+   - **Base / head**: <base sha> -> <head sha or PR #>
+   - **Owned files**: <exact paths>
+   - **Ready or merged**: <PRs, +A/-D lines and files>
+   - **Health caps**: <summary of `vl run scripts/check-health-caps.vl`>
+   - **Key symbols and invariants**: <up to 5 `file:function` facts the next session needs>
+   - **Next step**: <what to delete or change next, and the exact verification command>
+   - **Owner questions**: <none, or one plain-English question>
+   ```
+
+## Setup
+
+Fresh clones fetch shallow history only. Deno is not used. On Claude Code the cloud environment's setup script runs this block before the session starts, so a worker there checks only that `vl` answers `42`.
+
+From a fresh main clone (Node 22+, npm, Git, `curl`, `jq`; Rust at the `rust-version` in `scripts/vl-host/Cargo.toml`, used only when the published host is stale):
+
+```sh
+git fetch origin master
+[ -d node_modules ] || npm ci
+scripts/fetch-host.sh
+scripts/fetch-seed.sh
+export PATH="$PWD/scripts/vl-host/target/release:$PWD/node_modules/.bin:$PATH"
+scripts/refresh-compiler.sh --quick
+git config merge.vlcells.driver 'scripts/vl-host/target/release/vl run scripts/merge-cells.vl -- %O %A %B %P'
+vl run -e 'print(6 * 7)' --compiler build/vl-compiler.wasm   # expect 42
+```
+
+In a secondary `git worktree` that shares a warm main checkout:
+
+```sh
+scripts/agent-setup.sh
+export PATH="$PWD/scripts/vl-host/target/release:$PWD/node_modules/.bin:$PATH"
+export VL_STD="$PWD/std"
+```
+
+After **every** edit to `compiler/*.vl`, run `scripts/refresh-compiler.sh --quick` before any test or witness check, so `build/vl-compiler.wasm` is current.
+
+## Ownership and the Deletion Gate
+
+- **Edit only the paths in the brief.** If the fix needs an unowned file, stop and ask the integrator to reassign that whole file or sequence the edit.
+- **Owner-locked surfaces** (`AGENTS.md`) stay untouched unless the brief carries the owner's approval.
+- **Check the caps early**: `vl run scripts/check-health-caps.vl`. Compiler lines and tracked files have little headroom, so new code lands only beside the deletion of the code it supersedes.
+- **Never patch paths scheduled for deletion** (the list is in `AGENTS.md`). Route through the target mechanism and delete the legacy arm.
+- **No vacuous tests or silent-to-loud dodges**: every new `@run` test asserts `@log` or `@trap`, and turning a miscompile into *"not yet supported by codegen"* does not close a bug.
+
+## Performance measurements
+
+- **Routine PRs**: deterministic counters (`VL_FUEL=1`, guest allocation counts, `tests/vl-scaling/scaling_shape.test.vl`). Wall-clock times from different cloud VMs are not compared.
+- **Performance PRs**: compare `master`'s seed and the candidate's in **one idle session** with 5 to 7 interleaved rounds ([`profiling-the-compiler.md`](profiling-the-compiler.md)).
+
+## Verification and READY
+
+1. **In the edit loop**, after each commit:
+   ```sh
+   vl run scripts/bookkeeping-preflight.vl
+   ```
+   It runs `scripts/lint-self.sh`, `scripts/check-health-caps.vl`, `scripts/arch-ratchets-check.vl`, the dead-export budget, `std` freshness, new-case lints, and the fast `// Preflight: yes` suites in about 2.5 minutes.
+2. **Second-pass reviewers**, before the PR is final (`AGENTS.md`, "Mandatory second-pass reviews"). On Claude Code each is a subagent of the same name; elsewhere, run its `.claude/agents/<name>.md` file as the prompt of a fresh session with the diff.
+   - New compiler producer, mechanism, or arm, or a `docs/architecture/proposals/` edit: `architecture-reviewer`. `PER-ROW` means redesign.
+   - `docs/spec/` semantics: `spec-reviewer`. `UNSOUND` blocks.
+   - `std/*.vl` exports: `std-api-reviewer`.
+3. **Once, on the head to submit**:
+   ```sh
+   vl run scripts/ready-check.vl
+   ```
+   When touching `scripts/silent-sweep/distilled/` or checker or codegen soundness, also run `node scripts/oracle/oracle.ts cases` and `distilled` on the affected slices.
+4. **Submit**:
+   - The PR body is at most 25 lines: summary, `Spec:`, `Architecture:`, net `+A/-D` lines and files, required verdicts, and one proof line. A split or move says so and is not called a deletion.
+   - On the final planned push, apply the `full` label (and `sweep` when touching codegen or checker coverage), confirm `vl run scripts/land-check.vl -- <pr>` prints `LAND-OK <sha>`, and send `READY #<pr> <sha>` to the integrator.
+   - Push nothing to the branch after `READY` unless the integrator asks.

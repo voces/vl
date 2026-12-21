@@ -124,7 +124,7 @@ open_revert() { # <sha> <subject> <message>
   fi
   git push -q origin "HEAD:refs/heads/$br" || { echo "::warning title=CI bisect::pushing $br failed"; return 0; }
   gh api "repos/$REPO/pulls" -f title="Revert \"$subj\"" -f head="$br" -f base=master \
-    -f body="Opened by ci-bisect: $msg. Run: https://github.com/$REPO/actions/runs/$run_id. The lane re-lands with the fix (coordinator.md, Master CI)." \
+    -f body="Opened by ci-bisect: $msg. Run: https://github.com/$REPO/actions/runs/$run_id. The lane re-lands with the fix (docs/internals/integrator.md, Merging)." \
     --jq '"opened revert pull request #\(.number)"' || echo "::warning title=CI bisect::opening the revert pull request for $br failed"
   gh api -X POST "repos/$REPO/actions/workflows/ci.yml/dispatches" -f ref="$br" > /dev/null \
     || echo "::warning title=CI bisect::dispatching CI on $br failed"
