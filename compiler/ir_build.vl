@@ -76,6 +76,7 @@ import {
   instCallSlotFrom,
   instDeclSlotsMany,
   instHeaderCallSlot,
+  instHeaderFnSlot,
   instHeaderMemberSlot,
   instHeaderOn,
   instHeaderValueSlot,
@@ -8151,7 +8152,7 @@ function liftCapVarAt(fe: i32, name: string, readRep: i32, atTy: i32): i32 {
 // A function name or literal `ix` read as a closure value: capture-free as a global's initializer
 // reads one, or over a fresh environment of its captures as this frame holds them; at type `ty`.
 function cloValue(b: i32[], ix: i32, rep: i32, ty: i32): Opnd {
-  const fe = cloValueUnitAt(ix, cloValueFeOf(ix))
+  const fe = cloValueUnitAt(ix, cloValueFeOf(ix, rep, ty))
   if fe < 0 {
     cloUnfixedRefuse(ix)
     return irBMiss(cloValueWhy(ix))
@@ -8203,7 +8204,10 @@ function retCloAt(b: i32[], retIx: i32): Opnd | null {
   if ix < 0 || !(repNodeAt(ib.irRetRep) is RClosure) { return null }
   const own = exprRepOf(ix)
   if own == ib.irRetRep || !(repNodeAt(own) is RClosure) { return null }
-  if exprPrePathWhy(ix, ibFnIx) != "" || cloValueFeOf(ix) < 0 { return null }
+  if exprPrePathWhy(ix, ibFnIx) != ""
+    || cloValueFeOf(ix, ib.irRetRep, ib.irRetTy) < 0 {
+    return null
+  }
   return cloValue(b, ix, ib.irRetRep, ib.irRetTy)
 }
 
@@ -9260,8 +9264,9 @@ function callRhs(b: i32[], c: Call, ix: i32): Rhs {
   // In a header's build, a template hole's render call reaches the renderer its instance picked.
   const tp = if ibHeaderKey >= 0 { tplPickSlot(c) } else { -1 }
   if tp >= 0 { return directCallAt(b, c, ix, tp, -1) }
-  // In a header's build (INST B0/B1), a call the elaboration keyed reaches the slot built for its key.
-  const hs = if lf < 0 && ibHeaderKey >= 0 { headerCallSlot(ix) } else { -1 }
+  // In a header's build (INST B0/B1), a call reaches the slot the value-read ladder names for it
+  // (`instHeaderFnSlot`): a non-generic nested slot on the frame's chain, else its key's slot.
+  const hs = if lf < 0 && ibHeaderKey >= 0 { instHeaderFnSlot(d, headerCallSlot(ix), -1, ibFnPos) } else { -1 }
   if hs >= 0 { return directCallAt(b, c, ix, hs, -1) }
   if lf < 0 && (d < 0 || !(nodeAt(d) is FuncDecl)) {
     callSplitRefuse(c, ix)
@@ -11488,6 +11493,8 @@ function mapFilterRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
   const cbFe = instHeaderValueSlot(
     mfCallbackFe(c.callArgs[0], ibFnIx),
     c.callArgs[0],
+    -1,
+    ibFnPos,
   )
   if (
     cb < 0
@@ -14207,7 +14214,7 @@ function deliverAt(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
     ibMiss == ""
     && dst >= 0
     && repNodeAt(dst) is RClosure
-    && untypedCloValue(ix)
+    && untypedCloValue(ix, dst, dstTy)
   ) {
     // A hole function's value is typed at the field's own rep where the row's site type, which
     // another instance may have set, is not it.
@@ -14233,7 +14240,7 @@ function deliverAt(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
     ibMiss == ""
     && dst >= 0
     && repNodeAt(dst) is RClosure
-    && taggedNameCloValue(ix)
+    && taggedNameCloValue(ix, dst, dstTy)
   ) {
     const ty = dstTyAt(dst, dstTy)
     return cloValue(b, unwrapParen(ix), dst, ty)
@@ -17699,7 +17706,9 @@ function inlineDefault(b: i32[], ix: i32, rep: i32): Opnd {
 
 // Whether default `di` is a function value whose own closure rep is not read rep `rep`.
 function defaultCloAtJoin(di: i32, rep: i32): boolean {
-  if di < 0 || exprPrePathWhy(di, ibFnIx) != "" || cloValueFeOf(di) < 0 {
+  if di < 0
+    || exprPrePathWhy(di, ibFnIx) != ""
+    || cloValueFeOf(di, rep, -1) < 0 {
     return false
   }
   const own = exprRepOf(di)
@@ -19044,7 +19053,7 @@ function tagSetCloKey(arms: i32[]): string {
   for a in arms {
     const lc = tagArmLambdaCallee(a)
     if !(nodeAt(a) is Call) { return "" }
-    const fe = if lc >= 0 { cloValueFeOf(lc) } else { namedArmFe(a) }
+    const fe = if lc >= 0 { cloValueFeOf(lc, -1, -1) } else { namedArmFe(a) }
     if fe < 0 { return "" }
     const k = cloSigKeyExt(fe)
     if key != "" && k != key { return "" }
@@ -19843,8 +19852,8 @@ function namedArmFe(a: i32): i32 {
   if !(ac is Call) || ac.callFn < 0 { return -1 }
   const cf = nodeAt(ac.callFn)
   if !(cf is Ident) { return -1 }
-  // In a header, as every named call: the slot its key names, else none for a generic member.
-  const hs = headerCallSlot(a)
+  // In a header, as every named call (`instHeaderFnSlot`), else none for a generic member.
+  const hs = if ibHeaderKey >= 0 { instHeaderFnSlot(identDeclOf(ac.callFn), headerCallSlot(a), -1, ibFnPos) } else { -1 }
   if hs >= 0 { return hs }
   if headerUnkeyed(identDeclOf(ac.callFn)) { return -1 }
   const t = userFnCallTarget(ac, cf, ibFnIx)
@@ -26137,7 +26146,7 @@ function thunkFellBack(why: string, owed: boolean): boolean {
 }
 
 // The compare helper `__eq_<si>__`: its two parameters, references to struct row `si`, compared
-// field-wise, as `eqHelpFnBody` writes it. "" or the miss.
+// field-wise (`REqHelp`). "" or the miss.
 function buildEqHelp(si: i32): string {
   ib = irFnNew(-1, "@eq")
   ib.irHelper = true
@@ -26176,7 +26185,7 @@ export function irClaimEqHelp(si: i32, out: u8[]): boolean {
 function claimEqHelp(si: i32, out: u8[]): boolean {
   const built = buildEqHelp(si)
   if softRefused("eq helper ") { return false }
-  if built != "" { return false }
+  if built != "" { return eqHelpFellBack(built) }
   claimIce = verifyIce("this compare helper")
   if claimIce != "" { return eqHelpFellBack("verifier") }
   const why = irLowerEqHelper(ib, out)
@@ -26185,6 +26194,7 @@ function claimEqHelp(si: i32, out: u8[]): boolean {
   return true
 }
 
+// Counts a compare helper's miss by its why; `eqHelpFnCode` raises the internal error.
 function eqHelpFellBack(why: string): boolean {
   count("claim fell back: eq helper " + why)
   return false
@@ -26416,7 +26426,8 @@ function globalAliasCore(b: i32[], gst: i32, rep: i32): Opnd {
   if !(repNodeAt(rep) is RClosure) {
     return irBMiss("global initializer alias rep")
   }
-  if closureValueCoreWhy(fe) != "" { return irBMiss("closure value refused") }
+  const why = closureValueCoreWhy(fe)
+  if why != "" { return irBMiss(why) }
   const empty: Opnd[] = []
   return repTemp(b, { mcFn: fe, mcEnv: empty, mcAt: gst }, gst, rep)
 }
@@ -26733,7 +26744,7 @@ function cloValueIsTwin(ix: i32): boolean {
 
 // Whether function value `ix` is an instance whose own closure rep is `rep` (`instanceClosureRep`).
 function instanceAt(ix: i32, rep: i32): boolean {
-  const fe = cloValueFeOf(ix)
+  const fe = cloValueFeOf(ix, rep, -1)
   return fe >= 0 && instanceClosureRep(fe) == rep
 }
 
@@ -26824,12 +26835,14 @@ function fnValueSpelled(ix: i32): boolean {
 
 // The function closure value `ix` names: a lifted function literal, or a bare name the read
 // ladder sends to `emitIdentNonLocalRead`'s checked arm; -1 for any other spelling. A global's
-// initializer is never the stubbed write's right side, so no `stubRhs` exempts it.
-function cloValueFeOf(ix: i32): i32 {
+// initializer is never the stubbed write's right side, so no `stubRhs` exempts it. Delivered to
+// rep `dst` (or -1) at type `dstTy` (`dstTyAt`), which an open read's signature defers to.
+function cloValueFeOf(ix: i32, dst: i32, dstTy: i32): i32 {
   const n = nodeAt(ix)
   if !fnValueSpelled(ix) { return -1 }
   const fe0 = if n is FuncDecl { fnStmtsPosOf(ix) } else if n is Ident { fnValueFeOf(n, sidOfNode(ix), ix, ibFnIx) } else { -1 }
-  const fe = instHeaderValueSlot(fe0, ix)
+  const ty = if dst >= 0 { dstTyAt(dst, dstTy) } else { dstTy }
+  const fe = instHeaderValueSlot(fe0, ix, ty, ibFnPos)
   // A header's read that names no instance keeps the clone mono instanced by delivery.
   if fe0 >= 0 && fe < 0 {
     irBMiss("open function value")
@@ -26864,18 +26877,18 @@ export function holeCloTy(t: i32): boolean {
 
 // Whether `ix` is a function literal or name read as a closure value that records no type, or a
 // hole function's (`holeCloTy`).
-function untypedCloValue(ix: i32): boolean {
+function untypedCloValue(ix: i32, dst: i32, dstTy: i32): boolean {
   const u = unwrapParen(ix)
   if u < 0 || u >= P.nodes.length { return false }
   const t = nodeTyAt(u, ibFnIx)
   if t >= 0 && !holeCloTy(t) { return false }
   if exprPrePathWhy(u, ibFnIx) != "" { return false }
-  return cloValueFeOf(u) >= 0
+  return cloValueFeOf(u, dst, dstTy) >= 0
 }
 
 // Whether `ix` is a function name whose type is a tagged set's id (`fnrepTyIsId`) at a read the
 // set does not write as a member's id (`fnTagLeafId`), and no coercion converts.
-function taggedNameCloValue(ix: i32): boolean {
+function taggedNameCloValue(ix: i32, dst: i32, dstTy: i32): boolean {
   const u = unwrapParen(ix)
   if u < 0 || u >= P.nodes.length || !(nodeAt(u) is Ident) { return false }
   if !exprTypedTagId(u, ibFnIx) || fnrepLeafIdAtPos(u, ibFnPos) >= 0 {
@@ -26884,7 +26897,7 @@ function taggedNameCloValue(ix: i32): boolean {
   if coerceKindAt(u, ibFnIx) != "none" || exprPrePathWhy(u, ibFnIx) != "" {
     return false
   }
-  return cloValueFeOf(u) >= 0
+  return cloValueFeOf(u, dst, dstTy) >= 0
 }
 
 // Why `cloValueFeOf` found no function for closure value `ix`.
@@ -27561,7 +27574,7 @@ function tagCloMemberFe(d: i32, at: i32, dst: i32, dstTy: i32): i32 {
   if id >= 0 { return fnStmtsPosOf(id) }
   // A record literal's field reading the member is its own closure: the instance its declaration
   // names, as the literal's writer builds it (D17665).
-  const rf = if recLitFieldConv && readOfMember(u, d) { cloValueFeOf(u) } else { -1 }
+  const rf = if recLitFieldConv && readOfMember(u, d) { cloValueFeOf(u, dst, dstTy) } else { -1 }
   if rf >= 0 { return rf }
   // A generic member's closure is its instance keyed at the closure's signature, else its own
   // slot where that is at the signature.

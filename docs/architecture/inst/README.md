@@ -892,7 +892,7 @@ its callee pruned, so a disagreement is a loud internal error, not a silent one.
 
 ## Entry points
 
-- `compiler/check_calls.vl:solvedCallAt` / `solvedCallRepTyOf` / `solvedCallsAll` / `solvedCallAllocsInto` / `solvedCallAgreedHoles`: complete non-checker per-call type, rep, allocation, and agreed-hole binding boundary over `callBind`, `callBindKeyTysAt`, `elabCallDeclOf`, and `nodeTyOf`, read by all `emit_elab.vl`, `inst_key_bind.vl`, `inst_built_row.vl`, `fn_param_key.vl`, and `emit_mono.vl` consumers; `compiler/inst_ty.vl:instHeaderValueSlot` resolves function values, multi-instance lambdas, and builtin callback argument slots from `elabValueKeyFrom` under `instHeaderKey` (carried on `RMapFilter.hfFe`), and `compiler/inst_ty.vl:instHeaderParams` carries bundle-pinned parameters onto the header, so `compiler/emit_sections.vl:instHeaderSwitch` declines only keyless slots before building.
+- `compiler/check_calls.vl:solvedCallAt` / `solvedCallRepTyOf` / `solvedCallsAll` / `solvedCallAllocsInto` / `solvedCallAgreedHoles`: complete non-checker per-call type, rep, allocation, and agreed-hole binding boundary over `callBind`, `callBindKeyTysAt`, `elabCallDeclOf`, and `nodeTyOf`, read by all `emit_elab.vl`, `inst_key_bind.vl`, `inst_built_row.vl`, `fn_param_key.vl`, and `emit_mono.vl` consumers; `compiler/inst_ty.vl:instHeaderValueSlot` resolves function values, multi-instance lambdas, and builtin callback argument slots from `elabValueKeyFrom`, destination signatures (`dstTy`), and unique nested-frame slots (`instHeaderDeclSlot`) under `instHeaderKey` (carried on `RMapFilter.hfFe`), `compiler/inst_ty.vl:instHeaderDeclSlot` resolves unique nested-declaration call targets on the header's parent chain, and `compiler/inst_ty.vl:instHeaderParams` carries bundle-pinned parameters onto the header, so `compiler/emit_sections.vl:instHeaderSwitch` declines only keyless slots before building.
 - `compiler/inst_ty.vl:tyAt` / `tyAtIn`: a node's type at an instance (bare or in a mono frame).
 - `compiler/emit_elab.vl:elabKeyStrFor`: the elaboration's canonical instance key.
 
@@ -1560,6 +1560,19 @@ the substitution worklist.
   test (`mfNulUnitToRef`) and the open-parameter refusal (`MF_CB_OPEN`) follow a binding to its
   initializer at the read node, and a value whose built type is open or names no interned key is
   keyed by that reader. Removed when the plan takes the builder's key.
+- Legacy: a non-generic nested declaration's slot under a header, called or read as a value, is
+  its frame-local clone on mono's parent chain (`compiler/inst_ty.vl:instHeaderFnSlot` /
+  `instHeaderDeclSlot`); removed by INST I2 when headers build nested slots. A function value's
+  read the elaboration leaves open at the header takes its destination's type (`dstTy`,
+  `compiler/ir_build.vl:dstTyAt`) as its signature in `compiler/inst_ty.vl:instHeaderValueSlot`;
+  removed by INST I2 when `elabValueKeyFrom` keys open reads at the header. `mapFilterRhs` and
+  `tagSetCloKey` pass no destination, so an open callback or arm there declines. A value read no
+  key names falls to the unique instance the header reaches among the declaration's kids
+  (`compiler/inst_ty.vl:instKidSigSlot`, over `elabKidsAt` and `elabReaches`); removed by INST I2
+  when `elabValueKeyFrom` keys every value read at the header. The IR's call and value builds
+  share `instHeaderFnSlot`, but `instHeaderCalleeSlot` and `instHeaderMemberSlot` (the legacy
+  emitter's return-rep and print-arm readers, and UFCS member calls) still read the key alone;
+  removed by INST I2.
 - Legacy: a pin's judge writes the template's null-leaf stamp at that pin's type
   (`compiler/check_fit_rules.vl:stampNullLeaves`); removed when an instance records its own null
   stamp.
