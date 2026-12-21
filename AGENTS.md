@@ -43,7 +43,7 @@ No agent changes these without explicit owner approval on the PR:
 * **No fixes on paths scheduled for deletion**: never add holder-position, delivery-position, or per-reader fallback arms to `check_fn_tag.vl`, `check_write_scan.vl`, `emit_elab.vl`, `emit_mono.vl`, `wasmEmit.vl`, `emit_classify.vl`, or `recFreshConvert*`. Route through the target mechanism and delete the legacy arm.
 * **Target-agnostic mid-end**: WasmGC physical choices (`rec`-group heap indices, `$uBox`, `funcref` tables, `stackify`) stay below Logical IR, so native codegen lowers directly from Logical IR (`docs/internals/native-backend-design.md`).
 * **All code that can be VL is VL**: scripts, harnesses, and tools are `.vl`. TypeScript is for Wasm, LSP, and playground host glue and the independent oracle (`scripts/oracle/`).
-* **Docs describe the present**: edit rules and architecture pages in place and delete superseded prose. History is git's job, so docs carry no "previously", "now", or "no longer", no dated notes, and no defense of rejected alternatives. Architecture pages stay at or under 350 lines and state invariants, not per-defect clauses.
+* **Docs describe the present**: edit rules and architecture pages in place and delete superseded prose. History is git's job, so docs carry no "previously", "now", or "no longer", no dated notes, and no defense of rejected alternatives. The PR description says what changed; the doc or comment says only what holds. To rewrite a section, draft it from the current code rather than by editing the old text, and drop any sentence that would puzzle a reader who never saw the old version. Architecture pages stay at or under 350 lines and state invariants, not per-defect clauses.
 
 ## Mandatory second-pass reviews
 
