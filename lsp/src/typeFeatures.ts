@@ -1,24 +1,11 @@
-// Pure, runtime-agnostic ASSEMBLY helpers behind the type-aware editor features
-// (semantic tokens, inlay hints, completion, hover-doc rendering). The analysis is
-// done by the self-hosted wasm checker (`wasmChecker.ts`), and the helpers here turn
-// its results into the LSP wire shapes — `semanticTokensDataFromWasm`,
-// `inlayHintsFromWasm`, `builtinCompletionsFromWasm`, `memberCompletionsFromWasm`,
-// `scopeCompletionsFromBindings`, the keyword/snippet completion lists, the
-// `docMarkdown`/`linkifyDocRefs` doc renderer, and the semantic-token legend +
-// delta encoder. So this module imports nothing executable from the compiler core
-// (only two TYPE aliases) — it's shared verbatim by the Node LSP (`server.ts`)
-// and the browser playground (`playground/src/lspAdapter.ts`).
+// Pure helpers that turn the wasm checker's answers (`wasmChecker.ts`) into LSP wire shapes:
+// semantic tokens and their legend, inlay hints, completions, document symbols, code lenses
+// and the hover-doc renderer. Nothing executable is imported from the compiler, so the Node
+// server (`server.ts`) and the browser playground (`playground/src/lspAdapter.ts`) share it,
+// and unit tests import it without `vscode-languageserver`.
 //
-// These live in their own module — rather than in `server.ts` — because
-// `server.ts` imports the Node-only `vscode-languageserver` package and calls
-// `createConnection().listen()` at module load, so it can't be imported by a plain
-// unit test or the browser bundle; this module can.
-//
-// Position convention: the wasm checker reports 1-based line / 0-based column; the
-// LSP wire format is 0-based line / 0-based character. To keep these helpers
-// independent of the LSP enums and easy to assert on, they emit *plain* 0-based
-// positions; the host wraps the results in the real `InlayHint` / `SemanticTokens`
-// shapes.
+// Positions: the checker reports 1-based line, 0-based column. These helpers emit plain
+// 0-based positions; the host wraps them in the real LSP shapes.
 
 import type { BindingKind, Position } from "../../compiler/coreTypes.ts";
 import type { WasmExactConst, WasmExactConstAt, WasmExtent } from "./wasmChecker.ts";
@@ -26,15 +13,9 @@ import { isStdKey } from "./editorText.ts";
 
 // ---- semantic tokens (D5) ---------------------------------------------------
 
-// The legend. Order is the contract: token/modifier *indices* in the encoded
-// stream refer back into these arrays, and the same legend is advertised to the
-// client in `onInitialize`. Adding entries is safe (append only); reordering
-// would silently mis-color every token.
-//
-// Most of these are the standard LSP semantic token types; `boolean` is a custom
-// addition (the spec has no boolean type, but the task wants `true`/`false`/
-// `null` literals coloured distinctly — clients fall back to a default colour for
-// types they don't recognise, so a custom name is safe).
+// The legend. Order is the contract: encoded token and modifier indices point into these
+// arrays, and `onInitialize` advertises the same legend, so entries are append-only.
+// `boolean` is a custom type for `true`/`false`/`null`; clients fall back to a default colour.
 export const SEMANTIC_TOKEN_TYPES = [
   "variable", // a local `let`/`const`
   "parameter", // a function parameter
@@ -60,11 +41,7 @@ export const SEMANTIC_TOKEN_LEGEND = {
   tokenModifiers: [...SEMANTIC_TOKEN_MODIFIERS],
 };
 
-/**
- * Token-type indices, derived from {@link SEMANTIC_TOKEN_TYPES} so the names and
- * their encoded indices can never drift apart. `classify*` helpers index in by
- * name (`TT.keyword`) rather than a magic number.
- */
+/** Token-type indices by name, derived from {@link SEMANTIC_TOKEN_TYPES}. */
 const TT = Object.fromEntries(
   SEMANTIC_TOKEN_TYPES.map((name, i) => [name, i]),
 ) as Record<(typeof SEMANTIC_TOKEN_TYPES)[number], number>;
@@ -72,11 +49,7 @@ const TT = Object.fromEntries(
 const DECLARATION_BIT = 1 << 0; // index 0 in SEMANTIC_TOKEN_MODIFIERS
 const READONLY_BIT = 1 << 1; // index 1 in SEMANTIC_TOKEN_MODIFIERS
 
-/**
- * One classified token span, in 0-based LSP coordinates. Spans are single-line
- * (the external-token helpers drop any whose `length <= 0`, since the encoding
- * below assumes one line per token).
- */
+/** One classified single-line token span, in 0-based LSP coordinates. */
 export type ClassifiedToken = {
   line: number; // 0-based
   char: number; // 0-based
@@ -86,15 +59,9 @@ export type ClassifiedToken = {
 };
 
 /**
- * Delta-encode classified tokens into the flat `data` array LSP semantic tokens
- * use: groups of five `[deltaLine, deltaChar, length, tokenType, tokenModifiers]`.
- *
- * `deltaLine` is relative to the previous token's line; `deltaChar` is relative
- * to the previous token's char *only when on the same line*, otherwise it's the
- * absolute char. Tokens must already be sorted by (line, char).
- *
- * Factored out and unit-tested because relative encoding is famously easy to get
- * subtly wrong (off-by-one on the same-line vs new-line char delta).
+ * Delta-encode tokens, sorted by (line, char), into LSP's flat `data` groups of five:
+ * `[deltaLine, deltaChar, length, tokenType, tokenModifiers]`. `deltaChar` is relative to
+ * the previous token only on the same line, otherwise absolute.
  */
 export const encodeSemanticTokens = (tokens: ClassifiedToken[]): number[] => {
   const data: number[] = [];
@@ -111,10 +78,9 @@ export const encodeSemanticTokens = (tokens: ClassifiedToken[]): number[] => {
 };
 
 /**
- * One pre-classified identifier from an EXTERNAL classifier (the wasm checker's
- * `tokensAt`). The `bindKind` (0=variable 1=parameter 2=function) indexes the
- * legend's first three entries directly — the same convention as the symbol-table
- * pass — and `isDecl` carries the declaration modifier. Position is 0-based.
+ * One identifier classified by the checker's `tokensAt`. `bindKind` (0=variable
+ * 1=parameter 2=function) indexes the legend's first three entries; `isDecl` sets the
+ * declaration modifier. Position is 0-based.
  */
 export type IdentToken = {
   line: number;
@@ -145,11 +111,7 @@ const identTokensByPos = (
   return byPos;
 };
 
-/**
- * One member-access property name from an EXTERNAL classifier (the wasm checker's
- * `memberTokensAt`), already classified `method` vs `property` from its resolved
- * type. Position is 0-based.
- */
+/** One member-access name from `memberTokensAt`, classified `method` or `property`. 0-based. */
 export type ExtMemberToken = {
   line: number;
   char: number;
@@ -178,10 +140,8 @@ const memberTokensFromExternal = (
 };
 
 /**
- * One classified lexical token from an external source (the wasm checker) — the
- * native counterpart of {@link classifyLexicalTokens} + {@link commentTokens}.
- * `tokenClass` is the wasm lexical enum (0=keyword 1=operator 2=number 3=boolean
- * 4=comment), mapped onto the legend by {@link semanticTokensDataFromWasm}.
+ * One lexical token from `lexicalTokensAt`. `tokenClass` is the checker's lexical enum
+ * (0=keyword 1=operator 2=number 3=boolean 4=comment 5=template), mapped by {@link LEX_CLASS_TOKEN_TYPE}.
  */
 export type ExtLexicalToken = {
   line: number; // 0-based
@@ -190,18 +150,16 @@ export type ExtLexicalToken = {
   tokenClass: number;
 };
 
-// The wasm lexical-token enum → its index in {@link SEMANTIC_TOKEN_TYPES}. Kept
-// in lockstep with `lexClassOf` (`compiler/driver.vl`), which is the source of
-// truth for these class numbers.
+// The checker's lexical class → legend index. The class numbers are `lexClassOf` in
+// `compiler/driver.vl`.
 const LEX_CLASS_TOKEN_TYPE: Record<number, number> = {
   0: TT.keyword,
   1: TT.operator,
   2: TT.number,
   3: TT.boolean,
   4: TT.comment,
-  // Template literals only — a `"` string still carries no class, so the
-  // TextMate grammar keeps its finer escape scopes there. See the driver's
-  // `lexClassOf` for why a template cannot be left to the grammar.
+  // Template literals only: a `"` string carries no class, so the TextMate grammar keeps its
+  // escape scopes there.
   5: TT.string,
 };
 
@@ -225,17 +183,8 @@ const lexicalTokensFromExternal = (
 };
 
 /**
- * Full-document semantic tokens from the wasm checker: identifiers from `tokensAt`,
- * the lexical layer (keywords/operators/literals/comments) from `lexicalTokensAt`, and
- * members from `memberTokensAt`. An identifier classification at a position wins over
- * a lexical/member one there.
- */
-/**
- * Fuse the lexer's two one-char operator tokens spelling `=>` into ONE
- * keyword-class token, when `source` is supplied to check the lexemes. The
- * arrow reads as a binder, not arithmetic — TS scopes it keyword-ish
- * (`storage.type.function.arrow`) and themes leave plain operators at default
- * foreground, which is why `=>` rendered white. One-line revert: drop the call.
+ * Fuse the two one-char operator tokens spelling `=>` into one keyword-class token when
+ * `source` confirms the lexemes, so the arrow colours as a binder like TypeScript's.
  */
 const fuseArrowTokens = (
   tokens: ClassifiedToken[],
@@ -285,11 +234,7 @@ export const semanticTokensDataFromWasm = (
 
 // ---- inlay hints (D6) -------------------------------------------------------
 
-/**
- * One inferred-type inlay hint, in 0-based LSP coordinates. `label` is the full
- * text to render (e.g. `": i32"`); the position is just after the declaring
- * identifier so it reads `name: i32`.
- */
+/** One inferred-type inlay hint in 0-based coordinates; `label` is the full text (`": i32"`). */
 export type TypeInlayHint = {
   line: number; // 0-based
   char: number; // 0-based, one past the identifier's last char
@@ -313,21 +258,12 @@ const posInRange = (line: number, char: number, range: LspRange): boolean => {
   return afterStart && beforeEnd;
 };
 
-/**
- * The source as a flat array of physical lines, for the by-character scanning the
- * annotation detection below needs. Computed once per call and threaded through the helpers. A VL `Position` is 1-based line /
- * 0-based column; `lines[pos.line - 1][pos.column]` is the char at that position.
- */
+/** The source split into lines; `lines[pos.line - 1][pos.column]` is the char at a VL position. */
 type SourceLines = string[];
 
 const splitLines = (source: string): SourceLines => source.split("\n");
 
-/**
- * Scan forward from a VL position over whitespace (including newlines) and
- * return the first non-whitespace character, plus its position — or `null` at
- * end of input. Used to peek at what immediately follows a span (e.g. is the
- * next token a `:` annotation marker?).
- */
+/** The first non-whitespace character at or after `from` (newlines included), or `null` at end of input. */
 const nextNonSpace = (
   lines: SourceLines,
   start: Position,
@@ -348,25 +284,16 @@ const nextNonSpace = (
 };
 
 /**
- * Whether the declaration whose identifier ends at `idEnd` carries an explicit
- * `: Type` annotation in the source. VL writes the annotation immediately after
- * the binding name — `let x: i32 = …`, `const y: T = …`, a parameter `(a: i32)`
- * — so the binding is annotated iff the first non-whitespace character after the
- * identifier is a colon. (An object literal's `{ x: 1 }` colons belong to the
- * literal, not the binding: the binding name there is followed by `=`/`)`/`,`,
- * never `:`.) This is what lets us honour the headline rule — only hint
- * *inferred* positions, never echo an annotation the user already wrote — without
- * a compiler-core change (the symbol table doesn't record an `annotated` flag).
+ * Whether the binding whose name ends at `idEnd` has an explicit `: Type`: VL writes the
+ * annotation right after the name, so it is annotated iff the next non-space char is `:`.
+ * Inlay hints skip annotated bindings.
  */
 const isAnnotated = (lines: SourceLines, idEnd: Position): boolean =>
   nextNonSpace(lines, idEnd)?.ch === ":";
 
 /**
- * The position of the matching `)` that closes the parameter list opened by the
- * first `(` at or after `from`, or `null` if unbalanced / absent. Used to place a
- * function's return-type hint (which sits just after the `)`), and to find the
- * gap in which an explicit return annotation (`): T`) would appear. Tracks paren
- * depth so nested parens (a default value, a parenthesised type) don't fool it.
+ * The `)` closing the parameter list opened by the first `(` at or after `from`, or `null`.
+ * Nested parens (defaults, parenthesised types) are depth-tracked. Places return-type hints.
  */
 const closingParen = (lines: SourceLines, from: Position): Position | null => {
   let line = from.line - 1;
@@ -397,79 +324,31 @@ const toLsp = (pos: Position): { line: number; char: number } => ({
   char: pos.column,
 });
 
-// ---- displayable types ------------------------------------------------------
-//
-// Every rendered type string the editor shows — inlay labels, hover bodies,
-// completion details — comes from ONE native producer, `tyToStr`
-// (compiler/typecheck.vl), whose own header calls it "type → string (for
-// diagnostics)". A diagnostic renderer may legitimately say "there is no type
-// here"; an EDITOR SURFACE may not, because both surfaces are annotation-shaped:
-// an inlay hint is literally formatted `: T` (a suggestion of the annotation to
-// write) and a hover body is fenced as a `vl` code block (a claim that the
-// text IS VL). So a rendering the user could not type must never reach them.
-//
-// `tyToStr` has FOUR give-up markers, and they split into two groups that must be
-// treated differently — measured over the 1,311-file `tests/cases` corpus
-// (7,733 rendered type strings), counting sightings on files with NO error-tier
-// diagnostic:
-//
-//   ABSENCE of a type — safe to suppress on:
-//     `<error>`  TyErr, the unresolved annotation   clean 0 · errored 23
-//     `<?>`      an arm `tyToStrGo` doesn't handle  clean 0 · errored  0
-//   PRESENCE of a type, elided or unknown — must NOT suppress on:
-//     `…`        the depth cap (`tyToStrDepth > 8`) clean 45 · errored 0
-//     `_`        no type was determined here
-//
-// The `…` row is why this list is a measurement and not a guess: it is the ONLY
-// bracket-free marker that fires at volume on healthy code (deep recursive types,
-// e.g. `generics/recursive-generic-alias-array.vl`). Suppressing on it would
-// delete 45 informative hints from correct programs — a worse defect than the one
-// this fixes. `<error>` and `<?>` carry no information the user can act on.
-//
-// `_` IS THE PRODUCER'S ONE BLANK and is deliberately absent from this list. It
-// covers an inference hole and an absent arena entry alike (`_[]` for an empty
-// literal's element, `{[_]: _}` for an empty `Map()`, `_ | null` for a lone
-// `null`) — a rendering that still says what SHAPE the type has, which is what the
-// `_`-bearing hints this file's suite pins are for. Nor COULD it join the list:
-// this is a SUBSTRING test and `_` occurs inside ordinary identifiers
-// (`{foo_bar: i32}`), so listing it would delete hints from healthy code.
-//
-// NOTE this is a SENTINEL test, not type-string parsing: these are fixed literals
-// `tyToStr` emits in place of a type, and no writable VL type rendering contains
-// `<` (a generic application renders structurally — `Box<i32>` prints as
-// `{v: i32}`). That bracket shape is the whole reason the list can stay a
-// substring test, and it is why `_` cannot be added to it. Nothing here inspects
-// a type's STRUCTURE.
+// Every type string the editor shows comes from `tyToStr` (compiler/typecheck.vl), a
+// diagnostic renderer. Inlay hints (`: T`) and hover bodies (a `vl` fence) claim to be VL, so
+// a rendering the user could not write must not reach them. `<error>` (unresolved annotation)
+// and `<?>` (an unhandled arm) mark the absence of a type and are suppressed. `…` (the depth
+// cap) and `_` (an inference hole) still describe the type's shape and stay. No writable
+// rendering contains `<`, so a substring test is exact; `_` cannot join it because it occurs
+// inside identifiers.
 const ABSENT_TYPE_MARKERS = ["<error>", "<?>"];
 
 /**
- * Whether a native rendered type is fit to show in an annotation-shaped editor
- * surface — i.e. it names a type the user could actually write. False for the
- * empty string and for any rendering carrying one of `tyToStr`'s
- * absence-of-a-type sentinels (see {@link ABSENT_TYPE_MARKERS}). A truncated but
- * real type (`…`) stays displayable.
+ * Whether a rendered type can show in an annotation-shaped surface: non-empty and free of
+ * the {@link ABSENT_TYPE_MARKERS}.
  */
 export const isDisplayableType = (rendered: string): boolean =>
   rendered.length > 0 && !ABSENT_TYPE_MARKERS.some((m) => rendered.includes(m));
 
-/**
- * {@link isDisplayableType} as a pass-through filter for the hover chain: a
- * rendering that isn't displayable becomes `undefined`, so the caller treats it
- * as "no answer" and falls through to the next resolver (member access → type
- * alias → builtin) instead of printing a non-VL type name.
- */
+/** {@link isDisplayableType} as a filter: `undefined` lets the hover chain fall through. */
 export const displayableType = (
   rendered: string | undefined,
 ): string | undefined =>
   rendered !== undefined && isDisplayableType(rendered) ? rendered : undefined;
 
 /**
- * One inlay-hint CANDIDATE from an external source (the wasm checker's
- * `inlayHintsAt`): an unannotated declaration with its inferred type. `kind` 0 = a
- * value binding (`let`/`const`/parameter) — the hint sits after the NAME; 1 = a
- * function — the hint is its RETURN type and sits after the param list's `)`.
- * `line`/`col` are the NAME end (1-based line, 0-based col — the native
- * convention).
+ * One inlay candidate from `inlayHintsAt`. `kind` 0 is a value binding (hint after the name);
+ * 1 is a function (return-type hint after its `)`). `line`/`col` are the name end, 1-based line.
  */
 export type ExtInlayCandidate = {
   kind: number; // 0=value 1=function-return
@@ -479,10 +358,8 @@ export type ExtInlayCandidate = {
 };
 
 /**
- * Type inlay hints from the wasm checker's candidates. The checker supplies the
- * inferred types + name-end positions; the source-scan filters (skip a declaration
- * the user already annotated, place a function's hint after its `)`, honor the
- * request `range`) are applied here.
+ * Type inlay hints from the checker's candidates, skipping annotated declarations, placing
+ * function hints after `)`, and keeping only those inside `range`.
  */
 export const inlayHintsFromWasm = (
   candidates: ExtInlayCandidate[],
@@ -515,15 +392,8 @@ export const inlayHintsFromWasm = (
   return hints;
 };
 
-// ---- document highlights ----------------------------------------------------
-//
-// `textDocument/documentHighlight`: every same-file occurrence of the symbol
-// under the cursor lights up on cursor rest. The occurrence set is
-// `referencesAt` verbatim; the only shaping is the per-occurrence KIND — the LSP distinguishes a Write
-// (the declaration) from a Read (a use). The checker's `referencesAt` returns
-// bare ranges without the decl flag, so the host pairs it with `definitionAt`
-// (one extra query at the same cursor) and marks the occurrence matching the
-// declaring span as the write.
+// Document highlights: `referencesAt` gives the occurrences and `definitionAt` the declaring
+// span, which becomes the one `write`; every other occurrence is a `read`.
 
 /** LSP-neutral highlight kind; `server.ts` maps to `DocumentHighlightKind`. */
 export type HighlightKind = "read" | "write";
@@ -536,11 +406,8 @@ const sameLspRange = (a: LspRange, b: LspRange): boolean =>
   a.end.line === b.end.line && a.end.character === b.end.character;
 
 /**
- * Shape a reference set into document highlights: the occurrence whose span
- * equals `decl` (the binding's declaring span, from `definitionAt`) is a
- * `write`, every other a `read`. With no known declaration (`decl` undefined)
- * every occurrence is a `read`: "all reads" renders correctly while a wrong write
- * would not.
+ * Shape references into highlights: the span equal to `decl` is a `write`, the rest `read`.
+ * With `decl` undefined every occurrence is a `read`.
  */
 export const documentHighlightsFromRefs = (
   refs: LspRange[],
@@ -551,19 +418,10 @@ export const documentHighlightsFromRefs = (
     kind: decl !== undefined && sameLspRange(range, decl) ? "write" : "read",
   }));
 
-// ---- document symbols: flat outline (D9.3) ----------------------------------
-//
-// `textDocument/documentSymbol` as a flat list, used when `declExtentsAt` returns no
-// extents (`features.ts:documentSymbolsAt`). Sources:
-//   - functions: every decl-flagged identifier of binding kind 2 (`tokensAt`);
-//   - module-level `let`/`const`: decl-flagged kind-0 identifiers whose line
-//     starts with the declaration itself (a fmt-indented local never does);
-//   - `type` aliases: a host-side line scan — type names are deliberately not
-//     in the token slice;
-//   - the exported flag: `moduleSurface().exports` names (types additionally
-//     read their own `export` prefix — the alias may not ride the surface).
-// Parameters and function-local bindings are excluded: an outline is a map of
-// the module, not a dump of every binding.
+// Flat document symbols, used when `declExtentsAt` returns no extents. Functions and
+// module-level `let`/`const` come from decl-flagged `tokensAt` identifiers, `type` aliases
+// from a line scan, and the exported flag from `moduleSurface().exports`. Parameters and
+// locals are left out.
 
 /** LSP-neutral outline kind; `server.ts` maps to `SymbolKind`. */
 export type OutlineSymbolKind = "function" | "variable" | "constant" | "type";
@@ -578,21 +436,16 @@ export type OutlineSymbol = {
   exported: boolean;
 };
 
-// A module-level value declaration: the text before the binding name on its
-// line is exactly the declaration prefix. Anchored at the LINE START — a local
-// inside a function body is indented (fmt guarantees it), a `for` loop
-// variable is preceded by `for `, and both rightly fail this.
+// A module-level value declaration: the line before the binding name is exactly this prefix.
+// Locals are indented (fmt guarantees it) and loop variables follow `for `, so both fail.
 const MODULE_DECL_PREFIX = /^(export\s+)?(let|const)\s+$/;
 
 // A `type` alias declaration line: `type Name = …`, optionally exported.
 const TYPE_DECL_LINE = /^(export\s+)?type\s+([A-Za-z_][A-Za-z0-9_]*)/;
 
 /**
- * The flat document-symbol outline for `source`: functions + module-level
- * variables from the checker's decl-flagged identifier tokens, `type` aliases
- * from a line scan, sorted by position. `exportedNames` (from `moduleSurface`)
- * marks the exported entries; a degraded surface (empty set) just leaves every
- * flag false rather than dropping symbols.
+ * The flat outline for `source`, sorted by position. An empty `exportedNames` leaves every
+ * exported flag false.
  */
 export const flatDocumentSymbols = (
   idents: IdentToken[],
@@ -644,20 +497,10 @@ export const flatDocumentSymbols = (
   return out;
 };
 
-// ---- document symbols: the NESTED outline ------------------------------------
-//
-// The same surface as `flatDocumentSymbols` above, built instead from the seed's
-// declaration extents (`WasmChecker.declExtentsAt`). Two things the flat form could
-// not have: `range` is the whole declaration rather than its name, which is what
-// makes VS Code's sticky scroll (`editor.stickyScroll.defaultModel` = `outlineModel`,
-// the default) pin a function header while you scroll its body; and a declaration
-// nested inside another is a CHILD, so breadcrumbs read `outer > inner`.
-//
-// Which extents are symbols: declarations only. A control-flow block is not one —
-// TypeScript's outline does not list `if` bodies either — and a lambda bound
-// straight to a `const`/`let` is not one either, because the binding already names
-// it. Every other lambda is, so a callback body long enough to scroll shows in the
-// breadcrumb trail. The blocks are still folded; see `folding.ts`.
+// Nested document symbols from `declExtentsAt`. `range` is the whole declaration, which lets
+// sticky scroll pin a function header, and nested declarations are children, so breadcrumbs
+// read `outer > inner`. Control-flow blocks and lambdas bound straight to a `const`/`let` are
+// not symbols; other lambdas are. Blocks still fold (`folding.ts`).
 
 /** One outline entry with its children — `server.ts` maps to `DocumentSymbol`. */
 export type OutlineNode = {
@@ -687,14 +530,9 @@ const OUTLINE_OF_EXTENT: Partial<
 };
 
 /**
- * The nested outline for `extents` (in the pre-order `declExtentsAt` returns, so
- * every parent precedes its children). `exportedNames` — `moduleSurface().exports`
- * — sets the exported flag; an empty set leaves every flag false rather than
- * dropping entries, exactly as the flat form degrades.
- *
- * An extent that is not a symbol contributes no node and its children re-parent to
- * the nearest ancestor that is one, so a function declared inside an `if` body
- * still lands under the enclosing function rather than at module level.
+ * The nested outline for `extents`, which arrive in pre-order. A non-symbol extent adds no
+ * node and its children attach to the nearest symbol ancestor. An empty `exportedNames`
+ * leaves every exported flag false.
  */
 export const nestedDocumentSymbols = (
   extents: readonly WasmExtent[],
@@ -736,14 +574,8 @@ export const nestedDocumentSymbols = (
   return roots;
 };
 
-// ---- code lens: export reference counts (D9.4) -------------------------------
-//
-// One lens per EXPORT declaration — "N refs", cross-module + same-file — read
-// from the use-map the unused-export workspace pass already computes on every
-// save (`lastUseMap` in server.ts). No new crawl: the lens layer only SHAPES
-// data the save pass maintains; the reference LOCATIONS (for the click-through
-// peek) are computed lazily in `codeLens/resolve`, so rendering lenses costs
-// one `moduleSurface` and a map lookup.
+// Code lens: one "N refs" lens per export, read from the workspace use-map the save pass keeps
+// (`lastUseMap` in server.ts). Reference locations are computed lazily in `codeLens/resolve`.
 
 /** One export decl to consider for a lens (native 1-based line, 0-based col). */
 export type ExportDeclForLens = {
@@ -762,13 +594,9 @@ export type ExportRefLens = {
 };
 
 /**
- * Shape the export-reference-count lenses for a file: each export named in
- * `counts` (the file's slice of the workspace use-map) gets one lens carrying
- * `cross + local`. `counts` undefined — no workspace pass has run yet — yields
- * no lenses rather than counts invented from nothing; an export missing from
- * the map (added since the last pass) is likewise skipped, so a lens never
- * shows a stale zero for a symbol the pass has not yet seen. First decl wins
- * on a duplicate name, mirroring `unusedExportHints`.
+ * One lens per export named in `counts` (this file's slice of the use-map), showing
+ * `cross + local`. Undefined `counts` yields no lenses, and an export missing from the map is
+ * skipped rather than shown as zero. The first declaration wins on a duplicate name.
  */
 export const exportRefLenses = (
   exports: ExportDeclForLens[],
@@ -800,13 +628,9 @@ export type ExportRefCountsForLens = { cross: number; local: number };
 export const refCountLensTitle = (count: number): string =>
   `${count} ref${count === 1 ? "" : "s"}`;
 
-// ---- status-bar seed indicator (D9.2) ---------------------------------------
-//
-// A missing or refused seed empties every feature, which renders like a clean file,
-// so the status bar names the rung that won. The server forwards `loadWasmChecker`'s origin callback
-// as a `vl/seedOrigin` notification; the extension renders it in one
-// status-bar item per window. This helper is the RENDERING — pure, so the
-// text/tooltip/degraded-state contract is testable without a VS Code host.
+// Status-bar seed indicator: a missing or refused seed empties every feature, so the server
+// forwards the seed origin as `vl/seedOrigin` and the extension shows it. This is the pure
+// rendering.
 
 /** The `vl/seedOrigin` payload: the winning rung, or null when NO seed loaded. */
 export type SeedOriginInfo = { label: string; detail: string; bytes: number };
@@ -820,12 +644,7 @@ const humanBytes = (bytes: number): string =>
     ? `${(bytes / (1024 * 1024)).toFixed(1)} MiB`
     : `${Math.max(1, Math.round(bytes / 1024))} KiB`;
 
-/**
- * Render a seed origin (or its absence) for the status bar. The degraded state
- * is the one this feature exists for: NO seed means diagnostics, hover,
- * completion and navigation are all silently empty, so it gets the `$(warning)`
- * icon and a warning background rather than blending in.
- */
+/** Render a seed origin for the status bar; no seed gets the warning icon and background. */
 export const seedStatusView = (origin: SeedOriginInfo | null): SeedStatusView =>
   origin === null
     ? {
@@ -847,12 +666,7 @@ export const seedStatusView = (origin: SeedOriginInfo | null): SeedStatusView =>
 // ---- completion (D3) --------------------------------------------------------
 
 /**
- * The semantic category of a completion candidate, in LSP-neutral terms (so this
- * module stays free of the `vscode-languageserver` enums — `server.ts` maps these
- * to `CompletionItemKind`). `"variable"` covers locals; `"parameter"` function
- * params; `"function"` callables; `"type"` `type` aliases and builtin types.
- * `"keyword"` covers reserved words and soft keywords. `"snippet"` covers
- * multi-token skeleton expansions.
+ * The completion category in LSP-neutral terms; `server.ts` maps it to `CompletionItemKind`.
  */
 export type CompletionKind = BindingKind | "keyword" | "snippet" | "property";
 
@@ -863,37 +677,15 @@ export type Completion = {
   kind: CompletionKind;
   /** A short type rendering for the detail column, when a type is known. */
   detail?: string;
-  /**
-   * The label-row text when it is not `: <detail>` — an exact constant shows its value
-   * (` = 192`), since it has no single type.
-   */
+  /** Label-row text when it is not `: <detail>`; an exact constant shows its value (` = 192`). */
   labelDetail?: string;
-  /**
-   * The declaration's authored `///` doc-comment (markdown), when it carries
-   * one. `server.ts` renders it above the type block in the item's
-   * `documentation` panel (see {@link docMarkdown}). Absent for builtins and
-   * members (no source binding to read a doc from).
-   */
+  /** The declaration's `///` doc-comment, rendered above the type block (see {@link docMarkdown}). */
   doc?: string;
-  /**
-   * For snippet completions: the LSP snippet insert text (tab-stop syntax,
-   * `${1:placeholder}`). When present, `server.ts` sets `insertText` to this
-   * and `insertTextFormat` to `InsertTextFormat.Snippet`. Absent for plain
-   * identifier/keyword items whose `name` is the insert text.
-   */
+  /** Snippet insert text in LSP tab-stop syntax; absent when `name` is the insert text. */
   insertText?: string;
-  /**
-   * Secondary label text (LSP `labelDetails.description`, rendered right-
-   * aligned on the suggestion row). Auto-import items carry the providing
-   * module key (`std:test`) here so the user sees where the name comes from.
-   */
+  /** `labelDetails.description`, right-aligned; auto-import items carry the module key. */
   description?: string;
-  /**
-   * Extra workspace edits applied alongside the insertion (LSP
-   * `additionalTextEdits`). Auto-import items carry the import-statement
-   * rewrite here; `server.ts` also deprioritizes such items (`sortText`) so
-   * in-scope names rank first.
-   */
+  /** LSP `additionalTextEdits`; auto-import items carry the import rewrite and rank after in-scope names. */
   extraEdits?: CompletionEdit[];
 };
 
@@ -901,73 +693,25 @@ export type Completion = {
 export type CompletionEdit = { range: LspRange; newText: string };
 
 /**
- * The compact inline type annotation shown on a completion's label row, via the
- * LSP 3.17 `CompletionItem.labelDetails.detail` field (e.g. label `foo`,
- * labelDetails `: i32`). It renders less prominently right after the label.
- *
- * This intentionally replaces the old top-level `detail`: VS Code echoes `detail`
- * both on the label row and in the expanded panel header, so pairing it with the
- * highlighted `documentation` markdown made the type appear twice. `labelDetails`
- * shows the inline type WITHOUT populating the panel body, so the type now shows
- * once inline (here) and once highlighted (in `documentation`), never duplicated.
+ * The inline type on a completion's label row (`labelDetails.detail`). The top-level
+ * `detail` would repeat the type in the panel header above the `documentation` block.
  */
 export const typeLabelDetail = (typeStr: string): string => `: ${typeStr}`;
 
-/**
- * Wrap a stringified type in a fenced `vl` code block so the LSP client
- * syntax-highlights it. This becomes a completion item's `documentation` (the
- * expanded detail panel), rendered highlighted via the same TextMate grammar the
- * hover uses — the panel is where the user wanted the type highlighted.
- *
- * Returns the markdown *string* only — kept LSP-enum-free like the rest of this
- * module; `server.ts` wraps it in a `MarkupContent` with `MarkupKind.Markdown`.
- * The fence info string is the language id `server.ts` passes in (`vl`, the
- * id the hover code blocks use), so the markup format stays in one place while
- * the language id lives next to the hover code it must match.
- */
+/** A type in a fenced code block tagged `languageId`, so the client highlights it. */
 export const typeMarkdown = (typeStr: string, languageId: string): string =>
   "```" + languageId + "\n" + typeStr + "\n```";
 
-// ---- D7: intra-doc cross-references ----------------------------------------
-//
-// A `[Name]` or `` [`Name`] `` span in a `///` doc-comment is a rustdoc-style
-// intra-doc link. When `Name` resolves to a known symbol we rewrite it into a
-// clickable markdown link to that symbol's definition location. A `[Name]` that
-// does NOT resolve is left UNTOUCHED — it may be a real markdown link-reference
-// or literal bracket text.
+// Intra-doc links: a `[Name]` or `` [`Name`] `` in a `///` doc-comment that resolves to a
+// known symbol becomes a link to its definition; anything else is left as written.
 
-/**
- * Given a symbol name, returns the markdown link URL (e.g. `file:///…#L5`) for
- * its definition location, or `undefined` when the name is unknown. Injected by
- * `server.ts` so this module stays runtime-agnostic and purely testable with a
- * simple stub.
- */
+/** The definition URL for a symbol name (e.g. `file:///…#L5`), or `undefined` when unknown. */
 export type DocRefResolver = (name: string) => string | undefined;
 
 /**
- * Rewrite rustdoc-style intra-doc links in a doc-comment markdown string (D7).
- *
- * Recognised forms:
- *   - `` [`Name`] `` — code-span shorthand reference
- *   - `[Name]`       — plain shorthand reference
- *
- * Where `Name` is an identifier (`[A-Za-z_][A-Za-z0-9_]*`). When `resolve(Name)`
- * returns a URL the span is rewritten into a standard markdown inline link:
- *   - `` [`Name`](url) `` (backtick preserved when the original had one)
- *   - `[Name](url)`
- *
- * Unresolved names and any other bracket syntax (full markdown links `[text](url)`,
- * `[ref][id]`, etc.) are left UNTOUCHED — we only rewrite the shorthand forms
- * where the bracket content is exactly an identifier (possibly backtick-wrapped)
- * and there is NO trailing `(…)` or `[…]` (which would mark an already-formed
- * link).
- *
- * Spans inside code fences (lines starting with ` ``` `) are left verbatim so
- * doc-comment examples don't have their identifiers linkified.
- *
- * @param doc     The doc-comment prose (already stripped of `/// ` prefixes).
- * @param resolve Called with each candidate name; return a URL string to linkify,
- *                or `undefined` to leave the span untouched.
+ * Rewrite `[Name]` and `` [`Name`] `` (an identifier, no `(…)`/`[…]` after it) into markdown
+ * links when `resolve` knows the name, keeping the backtick. Other bracket syntax, unknown
+ * names and code-fenced lines are untouched.
  */
 export const linkifyDocRefs = (
   doc: string,
@@ -988,15 +732,8 @@ export const linkifyDocRefs = (
       out.push(line);
       continue;
     }
-    // Prose line: rewrite [`Name`] and [Name] where Name is an identifier and
-    // there is no existing `(url)` or `[ref]` suffix — those mark full links.
-    //
-    // Regex:
-    //   \[(`?)                      opening `[`, capture optional backtick
-    //   ([A-Za-z_][A-Za-z0-9_]*)   identifier (the symbol name to resolve)
-    //   \1                          matching backtick (or empty if none)
-    //   \]                          closing `]`
-    //   (?![([\]])                  NOT followed by `(`, `[`, `]` (full link)
+    // `[` with an optional backtick, an identifier, the matching backtick, `]`, and no
+    // following `(`, `[` or `]` (those mark a full link).
     const processed = line.replace(
       /\[(`?)([A-Za-z_][A-Za-z0-9_]*)\1\](?![([\]])/g,
       (match, tick: string, name: string) => {
@@ -1011,22 +748,9 @@ export const linkifyDocRefs = (
 };
 
 /**
- * The markdown body shown in hover and in completion `documentation`: the
- * declaration's authored `///` doc-comment (rendered as markdown by the client),
- * then a blank line, then the fenced `vl` type block — so prose comes first
- * and the type reads beneath it. When `doc` is absent or blank, this is exactly
- * the bare type block ({@link typeMarkdown}), so undocumented declarations render
- * identically to before. When `typeStr` is empty (a documented binding with no
- * known type) the type fence is omitted and just the doc prose is returned.
- *
- * When `resolve` is provided (D7), any `` [`Name`] `` / `[Name]` spans in `doc`
- * that resolve to a known symbol are rewritten as clickable markdown links before
- * the prose is assembled. Unresolved spans and full markdown links are left alone.
- *
- * Returns the markdown *string* only — LSP-enum-free like the rest of this
- * module; `server.ts` wraps it in a `MarkupContent`. Factored out (and unit
- * tested) so the doc-above-type layout lives in one place shared by hover and
- * completion.
+ * The hover and completion `documentation` body: the `///` doc prose (links resolved when
+ * `resolve` is given), a blank line, then the fenced type. No doc gives the bare type block;
+ * an empty `typeStr` gives the prose alone.
  */
 export const docMarkdown = (
   typeStr: string,
@@ -1042,10 +766,8 @@ export const docMarkdown = (
 };
 
 /**
- * A hover body with a function's effects summary under it (function-effects-design §D):
- * the `docMarkdown` layout, then the one-line summary as prose — "writes: none · reads: none ·
- * allocates: no · cost: 3 steps · I/O: none". No summary leaves the body unchanged, so a
- * value binding hovers exactly as before.
+ * A hover body with a function's one-line effects summary under it ("writes: none · reads:
+ * none · …"). No summary leaves the body unchanged.
  */
 export const withEffects = (markdown: string, effects?: string): string => {
   const line = effects?.trim();
@@ -1053,12 +775,8 @@ export const withEffects = (markdown: string, effects?: string): string => {
   return markdown ? `${markdown}\n\n${line}` : line;
 };
 
-// ---- exact constants ---------------------------------------------------------
-//
-// An un-annotated literal `const` has no single type: it is an exact value, typed at each
-// use as the literal written there would be. Hover shows that value — `const SIZE = 192`
-// at the declaration, `SIZE: i64 = 192` at a use — the way gopls shows Go's untyped
-// constants.
+// Exact constants: an unannotated literal `const` has no single type; it is typed at each
+// use. Hover shows the value (`const SIZE = 192`, or `SIZE: i64 = 192` at a use).
 
 /** A float's exact decimal longer than this is shown at f64 precision instead. */
 const EXACT_FLOAT_SHOWN_MAX = 24;
@@ -1102,11 +820,8 @@ const floatText = (x: number): string => {
 };
 
 /**
- * The value an exact constant displays at a use typed `at` ("" for none): the exact value,
- * written short when a short spelling is exact. A float with no short exact spelling shows
- * by the shortest form that reads back as the same f64; at an `f32` or `f64` use, the value
- * at that width, which is what the program computes with. `rounded` says the text is not
- * the exact value.
+ * The value an exact constant shows at a use typed `at` ("" for none), short when a short
+ * spelling is exact. At `f32`/`f64` it is the value at that width. `rounded` marks inexact text.
  */
 export const exactConstValue = (
   c: WasmExactConst,
@@ -1121,9 +836,8 @@ export const exactConstValue = (
       return { text: (p.neg ? "-" : "") + v.toString(), rounded: false };
     }
   }
-  // A float constant folds in IEEE (E9.1): its value is the double its text names, shown by its
-  // shortest round-trip text. It is rounded when that text is not exactly the double (a literal
-  // with more digits than a double holds), or when it is read at `f32`.
+  // A float constant folds in IEEE (E9.1). It is rounded when its shortest round-trip text is
+  // not exactly the double, or when read at `f32`.
   const x = Number(c.shown);
   if (Number.isFinite(x)) {
     const v = at === "f32" ? Math.fround(x) : x;
@@ -1152,10 +866,7 @@ const patternAt = (mag: string, bits: number): bigint | undefined => {
   return v >= span >> 1n ? v - span : v;
 };
 
-/**
- * The prose under an exact constant's hover. A pattern names its reading at each integer
- * width — or only `at`'s, when a use took one; any other constant says what kind it is.
- */
+/** The prose under an exact constant's hover: a pattern's reading per integer width, or its kind. */
 export const exactConstNote = (c: WasmExactConst, at?: string): string => {
   if (c.kind === "pattern") {
     const widths = at === "i32" || at === "i64" ? [at] : ["i32", "i64"];
@@ -1176,10 +887,7 @@ export const exactConstNote = (c: WasmExactConst, at?: string): string => {
   return `${what}${rounded}; typed at each use`;
 };
 
-/**
- * An exact constant's hover: the code line (`const SIZE = 192`, or `SIZE: i64 = 192` at a
- * use) and the note beneath it.
- */
+/** An exact constant's hover: the code line and the note beneath it. */
 export const exactConstHover = (
   name: string,
   c: WasmExactConstAt,
@@ -1193,12 +901,8 @@ export const exactConstHover = (
 };
 
 /**
- * One in-scope binding from an EXTERNAL source (the wasm checker's `scopeAt`),
- * the native counterpart of a {@link SymbolTable} binding. `kind` is
- * 0=variable / 1=parameter / 2=function (the same convention as
- * {@link IdentToken}'s `bindKind`); `type` is the rendered type string, empty
- * when none. Local to this module — like {@link IdentToken} / {@link
- * ExtMemberToken} — so the helper stays decoupled from the compiler core.
+ * One in-scope binding from `scopeAt`. `kind` is 0=variable 1=parameter 2=function;
+ * `type` is the rendered type, empty when none.
  */
 export type ScopeBinding = {
   name: string;
@@ -1213,14 +917,8 @@ const scopeBindingKind = (kind: number): CompletionKind =>
   kind === 1 ? "parameter" : kind === 2 ? "function" : "variable";
 
 /**
- * Scope-aware identifier completions from the wasm checker's `scopeAt` bindings.
- * Each binding maps to a {@link Completion} tagged with its kind, carrying the
- * rendered `type` as `detail` (dropped to `undefined` when empty). De-duped by name
- * (last wins).
- *
- * `server.ts` merges these OVER the builtin-derived completions — the native
- * scope set covers only user var/param/fn bindings, not builtins/imports/types —
- * so a user binding shadows a same-named builtin.
+ * Completions for `scopeAt` bindings, de-duped by name (last wins). `server.ts` merges them
+ * over the builtin completions, so a user binding shadows a builtin of the same name.
  */
 export const scopeCompletionsFromBindings = (
   bindings: ScopeBinding[],
@@ -1243,13 +941,9 @@ export const scopeCompletionsFromBindings = (
     byName.set(b.name, {
       name: b.name,
       kind: scopeBindingKind(b.kind),
-      // The detail renders as `: T` on the label row and as a `vl` code block
-      // in the docs panel, so it takes the same displayable-type filter as the
-      // inlay label — an undisplayable rendering is dropped, not shown.
+      // Rendered as `: T` and as a `vl` fence, so it takes the inlay label's filter.
       detail: isDisplayableType(b.type) ? b.type : undefined,
-      // The declaration's `///` block (D9.11), rendered above the type block by
-      // `docMarkdown` — the same layout hover uses. NOT filtered by
-      // `isDisplayableType`, which grades a rendered TYPE; prose is prose.
+      // The `///` block, rendered above the type by `docMarkdown`; prose is not type-filtered.
       doc: b.doc,
     });
   }
@@ -1260,10 +954,8 @@ export const scopeCompletionsFromBindings = (
 export type ExtTypeName = { name: string; detail: string; doc?: string };
 
 /**
- * Completion items for the `type` NAMES in scope, de-duped by name (first wins). A type
- * shares the identifier namespace with values in the completion list, so `taken` drops any
- * name a value binding already offered: at a use site the value is what the author reaches
- * for, and two items under one label is the worse answer either way.
+ * Completions for the `type` names in scope, de-duped by name (first wins). Names in `taken`
+ * (already offered as values) are skipped, so one label never carries two items.
  */
 export const typeCompletionsFromWasm = (
   types: ExtTypeName[],
@@ -1300,11 +992,7 @@ export type ExtBuiltin = {
   detail: string;
 };
 
-/**
- * Builtin completions from the wasm checker's `builtinCompletions`. A function-kind
- * builtin maps to the `function` completion kind, a type-kind to `type`; the
- * rendered `detail` is dropped to `undefined` when empty.
- */
+/** Completions from `builtinCompletions`: function-kind builtins as `function`, type-kind as `type`. */
 export const builtinCompletionsFromWasm = (
   builtins: ExtBuiltin[],
 ): Completion[] =>
@@ -1315,12 +1003,8 @@ export const builtinCompletionsFromWasm = (
   }));
 
 /**
- * Member completions from an external member set (the wasm checker's
- * `memberCompletionsAt`) instead of the TS `receiverObjectType` +
- * {@link memberCompletions}. A function-typed member maps to the `function`
- * completion kind, any other to `variable`; the rendered `detail` is dropped to
- * `undefined` when empty. De-duped by name (first wins), matching
- * {@link memberCompletions}'s `seen` set.
+ * Completions from `memberCompletionsAt`: function-typed members as `function`, others as
+ * `variable`, de-duped by name (first wins).
  */
 export const memberCompletionsFromWasm = (
   members: ExtMemberCompletion[],
@@ -1332,43 +1016,18 @@ export const memberCompletionsFromWasm = (
       name: m.name,
       kind: m.isMethod ? "function" : m.isGetter ? "property" : "variable",
       detail: isDisplayableType(m.detail) ? m.detail : undefined,
-      // The field's `///` block (D9.11), rendered above the type block by `docMarkdown`
-      // — the same layout hover uses. NOT filtered by `isDisplayableType`, which grades
-      // a rendered TYPE; prose is prose.
+      // The field's `///` block, rendered above the type by `docMarkdown`; prose is not type-filtered.
       doc: m.doc,
     });
   }
   return [...byName.values()];
 };
 
-// VL keywords: hard keywords (reserved by the lexer) plus soft keywords
-// (contextual — lexed as `IDENT` but given syntactic meaning by the parser). We
-// enumerate them statically rather than reaching into the compiler so this module
-// stays free of runtime dependencies on it.
-//
-// The authority is `keywordKind` in `compiler/lexer.vl`; `invalidNewNameReason` reads
-// this list to refuse renames to a keyword. `tests/node/meta/keyword_vocabulary.ts`
-// derives both sets from the compiler's source and fails on any disagreement.
-//
-// Hard keywords — reserved by the lexer, never an identifier (19):
-//   function if else while for const let return is await break continue match
-//   import export type true false null
-// Soft keywords — contextual, recognized by TEXT at one parser position each (7):
-//   as from in step to new flat
-// `new` (`type Id = new i32`, the nominal newtype) and `flat` (`flat type R = {…}`,
-// the flat record) are contextual keywords the earlier list never had; both are
-// measurably NOT reserved (`const new = 1` and `const flat = 2` run and print),
-// which is why they belong here and not above. `then` is deliberately in NEITHER
-// list: it is not in the language (spec S4.1), and its
-// remaining parser site is a targeted refusal, not syntax.
-//
-// Exported (beyond the completion list below) for rename's new-name validation
-// (`rename.ts`): a hard keyword can never be an identifier, and a soft keyword
-// — while lexed as an IDENT — re-parses as syntax in positions a renamed name can
-// reach (`for x in xs`, `import { a as b }`, `type N = new T`), so rename refuses
-// both as a NEW name. The refusal is conservative for `new`/`flat`, whose windows
-// are narrower than `in`/`to`/`step`'s — a wrong rename there is silent, and the
-// cost of refusing is one rejected name.
+// Hard keywords are reserved by the lexer; soft keywords lex as identifiers and are syntax at
+// one parser position each. `keywordKind` in `compiler/lexer.vl` is the authority, and
+// `tests/node/meta/keyword_vocabulary.ts` checks both lists against it. Rename refuses both
+// as a new name (`invalidNewNameReason`), since a soft keyword re-parses as syntax in
+// positions a renamed name can reach (`for x in xs`, `type N = new T`).
 export const VL_HARD_KEYWORDS: readonly string[] = [
   "function",
   "if",
@@ -1410,15 +1069,8 @@ export const VL_SOFT_KEYWORDS: readonly string[] = [
 ];
 
 /**
- * Keyword completions for VL: all hard keywords (reserved by the lexer) plus
- * the contextual soft keywords (`as`, `from`, `in`, `step`, `to`, `until`).
- * Each item carries `kind: "keyword"` so `server.ts` maps it to
- * `CompletionItemKind.Keyword`. These are returned as plain text items (no
- * `insertText`); clients filter the list against the typed prefix, so the full
- * list is always returned and narrowing happens client-side.
- *
- * Returns an empty list when `afterDot` is `true` — keywords are never valid
- * as member names after a `.` receiver.
+ * Keyword completions: every hard and soft keyword as a plain `keyword` item. The client
+ * filters by prefix. Empty after a `.`.
  */
 export const keywordCompletions = (afterDot: boolean): Completion[] => {
   if (afterDot) return [];
@@ -1429,26 +1081,8 @@ export const keywordCompletions = (afterDot: boolean): Completion[] => {
 };
 
 /**
- * Common structural snippet completions for VL — skeleton expansions for the
- * most-typed declaration and control-flow forms. Each item uses LSP tab-stop
- * syntax (`${N:placeholder}`) in `insertText`. The label (`name`) is the
- * trigger keyword so the item appears alongside the regular keyword suggestion;
- * `kind: "snippet"` distinguishes it (maps to `CompletionItemKind.Snippet`).
- *
- * Returns an empty list when `afterDot` is `true` — snippets are never valid
- * after a `.` receiver.
- *
- * Snippet set (idiomatic VL syntax — braces on same line, no semicolons):
- *   function …  →  function ${1:name}(${2:params}): ${3:T} {\n\t${0}\n}
- *   if …        →  if ${1:cond} {\n\t${0}\n}
- *   else if …   →  else if ${1:cond} {\n\t${0}\n}
- *   else { }    →  else {\n\t${0}\n}
- *   while …     →  while ${1:cond} {\n\t${0}\n}
- *   for … in …  →  for ${1:item} in ${2:collection} {\n\t${0}\n}
- *   type …      →  type ${1:Name} = ${0}
- *   let …       →  let ${1:name} = ${0}
- *   const …     →  const ${1:name} = ${0}
- *   return …    →  return ${0}
+ * Skeleton snippets for common declaration and control-flow forms, in LSP tab-stop syntax.
+ * The label is the trigger keyword and `kind` is `snippet`. Empty after a `.`.
  */
 export const snippetCompletions = (afterDot: boolean): Completion[] => {
   if (afterDot) return [];
@@ -1506,16 +1140,9 @@ export const snippetCompletions = (afterDot: boolean): Completion[] => {
   ];
 };
 
-// ---- std auto-import completions ---------------------------------------------
-//
-// Completion items for std-module exports that are NOT in scope: accepting one
-// inserts the name AND rewrites the import statement (`extraEdits`), so the
-// program stays check-clean. The import rewrite must land where `vl fmt` keeps
-// it — fmt SORTS a statement's specifiers alphabetically (and preserves the
-// order of the statements themselves) — so the rewritten statement is spelled
-// by the real formatter when the caller supplies one (`formatImport`, wired to
-// the seed's `formatSrc` so the placement can't drift from fmt), with an
-// alphabetical hand-sort as the seedless fallback.
+// Std auto-import: completions for std exports not in scope also rewrite the import
+// statement (`extraEdits`). The rewrite is spelled by the seed's `formatSrc` when the caller
+// passes `formatImport`, else by an alphabetical sort, matching `vl fmt`'s placement.
 
 /** Convert a char offset in `source` to a 0-based LSP position. */
 export const offsetToPos = (
@@ -1536,26 +1163,14 @@ export const offsetToPos = (
 const escapeRegExp = (s: string): string =>
   s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/**
- * The compiler's resolver as the editor asks it (`WasmChecker.resolveSpecifier`): the module
- * key a specifier written in the module at `fromKey` names, or `""` for one it refuses.
- */
+/** The compiler's resolver (`WasmChecker.resolveSpecifier`): the module key `spec` names from `fromKey`, or `""`. */
 export type SpecResolver = (spec: string, fromKey: string) => string;
 
 /**
- * The edit that makes `name` (exported by the module at `moduleKey`) imported
- * in `source`:
- *   - an existing `import { … } from "<moduleKey>"` (single- or multi-line) is
- *     REPLACED by the same statement with `name` merged into its specifiers,
- *     spelled by `formatImport` (fmt-sorted) or an alphabetical fallback;
- *   - otherwise a new `import { name } from "<moduleKey>"` line lands after the
- *     LAST import statement (fmt preserves statement order), or at the very top
- *     when the file has none. fmt guarantees exactly one blank line between the
- *     import block and the first statement, so when the insertion lands directly
- *     above a non-import, non-blank line the inserted text carries that blank —
- *     the result is fmt-stable as inserted.
- * `undefined` when the statement already binds `name` (plain or as an alias
- * source) — nothing to do.
+ * The edit that imports `name` from `moduleKey` into `source`: an existing import of that
+ * module is replaced with `name` merged in (fmt-sorted); otherwise a new statement goes after
+ * the last import, or at the top, with the blank line fmt keeps below the import block.
+ * `undefined` when the statement already binds `name`.
  */
 export const importInsertionEdit = (
   source: string,
@@ -1586,18 +1201,15 @@ export const importInsertionEdit = (
       newText,
     };
   }
-  // No import of this module yet: a fresh statement after the last import (the
-  // statement-spanning regex keeps a multi-line import intact — a line scan for
-  // `^import` would split one).
+  // No import of this module yet: a fresh statement after the last import. The regex spans
+  // statements, so a multi-line import stays whole.
   const anyImport = /import\s*(\{[^}]*\}\s*from\s*)?"[^"]*"/g;
   let lastEnd = -1;
   for (let m = anyImport.exec(source); m !== null; m = anyImport.exec(source)) {
     lastEnd = m.index + m[0].length;
   }
-  // fmt keeps exactly one blank line between the import block and the first
-  // statement: an insertion landing directly above a non-blank line that is not
-  // itself part of the import block (an import, or a `export { … } from`
-  // re-export) must carry the blank, or the inserted result drifts under fmt.
+  // fmt keeps one blank line between the import block and the first statement, so an
+  // insertion above a non-blank, non-import line carries that blank.
   const needsBlankAbove = (lineIdx: number): boolean => {
     const line = (source.split("\n")[lineIdx] ?? "").trim();
     return line !== "" && !/^(import\b|export\s*\{)/.test(line);
@@ -1621,49 +1233,26 @@ export const importInsertionEdit = (
   };
 };
 
-// ---- UFCS method completion + auto-import ------------------------------------
-//
-// `x.f(a)` is `f(x, a)` over a free `function f(self: T, …)`, and VL resolves it
-// against names IN SCOPE — never by looking into the module that declares `T`
-// (spec E11.4). So the compiler is right to REFUSE `expect(1).toEqual(2)` — it says
-// so under `ufcs-not-imported` (D1230) — and the EDITOR owes the missing import. The
-// checker answers which functions dispatch (`ufcsCandidatesAt` — a receiver's fit
-// against a generic `self` is a question only it can answer); the two helpers
-// below are the host's half: reach the modules the file has not imported, and
-// turn a candidate into an item that writes its own import.
+// UFCS completion: `x.f(a)` is `f(x, a)` resolved against names in scope (spec E11.4), so
+// the compiler refuses a call whose `self`-function is not imported (`ufcs-not-imported`) and
+// the editor supplies the import. `ufcsCandidatesAt` answers which functions dispatch; these
+// helpers reach unimported modules and turn candidates into items that write their import.
 
 /** The property the probe appends after the author's `.` — see `ufcsProbeSource`. */
 export const UFCS_PROBE_PROP = "__vlUfcsProbe";
 
 /**
- * One module the UFCS probe may reach into: its key and ANY one of its exported
- * names. One named specifier is all it takes — importing a single name merges the
- * whole module into the checked program, so every `self`-function it declares
- * becomes visible to the scan (a bare `import "std:str"` merges nothing).
+ * A module the UFCS probe may reach into: its key and any one export. Importing one name
+ * merges the whole module, so all of its `self`-functions become visible.
  */
 export type UfcsProbeModule = { key: string; anyExport: string };
 
 /**
- * The source the UFCS candidate scan is asked about, and the line the cursor
- * moves to in it. Two rewrites, each for a reason the plain document cannot
- * serve:
- *
- *   - a probe PROPERTY at `insertPropAt` (the cursor, right after the `.` the
- *     author just typed). The native parser is not error-tolerant for a trailing
- *     `receiver.`, and the sibling field scan handles that by STRIPPING the dot —
- *     which only works for a bare-identifier receiver, because it then re-resolves
- *     the receiver as a binding. Appending a name instead keeps a real member
- *     ACCESS, so `expect(1 + 2).` — a CALL receiver, the case the papercut is
- *     actually about — resolves like any other. Pass `undefined` for a document
- *     that already has the member written (the quick-fix's).
- *   - one ALIASED import per probe module the file does not already import, so a
- *     `self`-function in a module nothing has imported yet is still offered. The
- *     alias is what keeps this safe: the local name never collides with the
- *     author's, and the DECLARATION's own name — which is what the scan reports —
- *     is untouched by it.
- *
- * `lineOffset` is how far down the cursor moved; the caller adds it to the query
- * line and leaves the character alone (the prepended block is whole lines).
+ * The source the UFCS candidate scan runs on, and how far the cursor line moved. Two
+ * rewrites: a probe property at `insertPropAt` keeps a trailing `receiver.` a real member
+ * access, including for a call receiver (`undefined` when the member is already written);
+ * and one aliased import per probe module not yet imported, so its `self`-functions are
+ * offered. The alias never collides with the author's names.
  */
 export const ufcsProbeSource = (
   source: string,
@@ -1694,22 +1283,10 @@ export const ufcsProbeSource = (
 };
 
 /**
- * How to SPELL `moduleKey` as an import specifier inside the module at
- * `entryKey`, or `""` when it cannot be spelled from here.
- *
- * A MODULE KEY IS NOT A SPECIFIER, and for a workspace module the two never
- * match: `import { Circle } from "./shapes"` resolves to `/proj/shapes.vl`, and
- * that key is what the checker reports a UFCS candidate's module as. Writing the
- * key into an import statement produces a specifier the compiler rejects (a bare
- * one), which is a wrong edit rather than a missing one — so this is the inverse
- * of the compiler's resolver (`resolve`), and it is asked BEFORE any import is written.
- *
- * The file's OWN spelling wins when it has one. If some statement already
- * resolves to this key, that statement's specifier is the answer — that is the
- * statement `importInsertionEdit` will merge into, and reusing the author's
- * spelling (`./shapes` over a re-derived `./shapes`, but also `../lib/shapes`
- * over anything this could invent) keeps the merge on the line they can see.
- * Otherwise the specifier is derived relative to the entry's directory.
+ * How to spell `moduleKey` as an import specifier inside `entryKey`, or `""` when it cannot
+ * be. A module key is not a specifier (`./shapes` resolves to `/proj/shapes.vl`). An existing
+ * statement that already resolves to the key keeps its spelling; otherwise the specifier is
+ * derived relative to the entry's directory.
  */
 export const importSpecifierForKey = (
   source: string,
@@ -1741,11 +1318,7 @@ export const importSpecifierForKey = (
   return `${"../".repeat(up === 0 ? 1 : up)}${to.slice(i).join("/")}`;
 };
 
-/**
- * One UFCS candidate the completion pass turns into an item. `doc` is the declaring
- * function's `///` block (D9.11), absent when it carries none — the same text hover
- * shows for that declaration.
- */
+/** A UFCS candidate; `doc` is the declaring function's `///` block. */
 export type UfcsCandidate = {
   name: string;
   detail: string;
@@ -1754,20 +1327,9 @@ export type UfcsCandidate = {
 };
 
 /**
- * Completion items for the UFCS methods `candidates` names, each carrying the
- * declaring module as `description` and — when the name is not already usable in
- * `source` — the import rewrite as `extraEdits`.
- *
- * `taken` is the set of names the FIELD scan already offered: a field of the same
- * name wins at a real call (field precedence), so offering the free function
- * under that label would advertise a call that resolves elsewhere. Two modules
- * exporting the same `self`-function each get their own item, because either
- * import is a different program and the author has to pick.
- *
- * A candidate whose `moduleKey` is the entry's (or empty — a single-file check has
- * no module table) is declared in this very file: in scope, no edit. So is one
- * whose name the file already imports from that module, which is exactly what
- * `importInsertionEdit` returning `undefined` means.
+ * Completion items for UFCS `candidates`, each with its module as `description` and, when
+ * not already usable, the import rewrite. Names in `taken` (offered as fields, which win at a
+ * call) are skipped. A candidate declared in this file or already imported needs no edit.
  */
 export const ufcsCompletions = (
   source: string,
@@ -1781,9 +1343,7 @@ export const ufcsCompletions = (
   const seen = new Set<string>();
   for (const c of candidates) {
     const local = c.moduleKey === "" || c.moduleKey === entryKey;
-    // The SPECIFIER, never the key — see `importSpecifierForKey`. A module that
-    // cannot be spelled from here is dropped rather than offered with an import
-    // statement the compiler would reject.
+    // A module that cannot be spelled from here is dropped (see `importSpecifierForKey`).
     const spec = local ? "" : importSpecifierForKey(source, entryKey, c.moduleKey, resolve);
     if (!local && spec === "") continue;
     const dedupe = `${c.name} ${spec}`;
@@ -1804,11 +1364,7 @@ export const ufcsCompletions = (
   return out;
 };
 
-/**
- * One std-module export the auto-import pass may offer. `origin` is set only
- * when the module RE-exports the name rather than declaring it (the resolved key
- * of the module it comes from), which is what `stdAutoImportCompletions` ranks on.
- */
+/** A std export the auto-import may offer; `origin` is set when the module re-exports it. */
 export type StdExportCandidate = {
   name: string;
   kind: CompletionKind;
@@ -1822,17 +1378,9 @@ const importsModule = (source: string, key: string): boolean =>
     .test(source);
 
 /**
- * Auto-import completion items over `stdExports` (module key → exports, from
- * the server's cached per-module surface scan): every export whose name is not
- * already in scope (`inScope`) yields ONE item, carrying the providing module
- * key as `description` and the import rewrite as `extraEdits`.
- *
- * A name several modules offer — `std:str` DECLARES `join`, `std:fmt`
- * RE-EXPORTS it — picks the provider in this order: a module the file ALREADY
- * imports from (the accepted item then extends that statement instead of adding
- * a second one), else the module that declares the name, else the sorted-first
- * re-exporter. Modules are visited in sorted-key order so every tie is
- * deterministic.
+ * One auto-import item per std export not in `inScope`. Among several providers it picks a
+ * module the file already imports from, else the declaring module, else the first
+ * re-exporter in sorted key order.
  */
 export const stdAutoImportCompletions = (
   source: string,
@@ -1870,19 +1418,9 @@ export const stdAutoImportCompletions = (
   return out;
 };
 
-// ---- organize imports (source.organizeImports) -------------------------------
-//
-// The per-statement rewrite behind the `source.organizeImports` code action.
-// Semantics follow `vl fmt`'s canon, NOT TS's statement-reordering: fmt SORTS a
-// statement's specifiers alphabetically and PRESERVES the order of the
-// statements themselves, so organize does too — each import statement is
-// rewritten in place (never merged with or moved past another), spelled by the
-// real formatter when one is supplied so the result is exactly what fmt keeps.
-//
-// The design invariant is IDEMPOTENCE: a statement whose canonical spelling it
-// already has, with no unused specifiers, yields NO edit — so on a clean file
-// organize produces no edits at all, and `editor.codeActionsOnSave` is
-// byte-stable (the server returns no action rather than an empty one).
+// Organize imports follows `vl fmt`: each statement's specifiers are sorted and unused ones
+// dropped in place, and statements keep their order. A clean file yields no edits, so
+// `editor.codeActionsOnSave` is byte-stable.
 
 /** Convert a 0-based LSP position to a char offset in `source` (clamped). */
 const posToOffset = (
@@ -1899,24 +1437,10 @@ const posToOffset = (
 };
 
 /**
- * The edits that organize the imports of `source`:
- *
- *   - a specifier covered by an `unusedRanges` entry (the `unused-import` lint
- *     diagnostics' ranges — each starts inside exactly one specifier, whether
- *     it flags a plain name or an `x as y` alias) is dropped whole;
- *   - a statement with NO surviving specifier is deleted line-wise, trailing
- *     newline included, so no blank residue remains (`removeImportFix`'s
- *     deletion behaviour);
- *   - a statement whose surviving specifiers spell differently from the
- *     canonical form — unused dropped, specifiers fmt-sorted, whitespace
- *     normalised, a multi-line statement collapsed — is REPLACED by that form,
- *     spelled by `formatImport` (the seed's `formatSrc`) or an alphabetical
- *     hand-sort fallback;
- *   - a statement already canonical with nothing unused yields no edit.
- *
- * One edit per statement, computed against `source`, so the edits are disjoint
- * by construction and applicable as a single `WorkspaceEdit`. An empty result
- * means the file is already organized (the caller offers no action).
+ * The organize-imports edits for `source`, one per statement: specifiers covered by an
+ * `unusedRanges` entry are dropped; an emptied statement is deleted with its newline; a
+ * statement not in canonical form is replaced by it (spelled by `formatImport` or a sort).
+ * The edits are disjoint. An empty result means already organized.
  */
 export const organizeImportEdits = (
   source: string,
@@ -1925,9 +1449,7 @@ export const organizeImportEdits = (
 ): CompletionEdit[] => {
   const unusedOffsets = unusedRanges.map((r) => posToOffset(source, r.start));
   const edits: CompletionEdit[] = [];
-  // Statement-spanning scan (`[^}]*` crosses newlines, keeping a multi-line
-  // import whole) — the same shape `importInsertionEdit` walks. A bare
-  // side-effect import (`import "…"`) has no specifiers and is never touched.
+  // Spans multi-line imports; a bare `import "…"` has no specifiers and is untouched.
   const stmtRe = /import\s*\{([^}]*)\}\s*from\s*"([^"]*)"/g;
   for (let m = stmtRe.exec(source); m !== null; m = stmtRe.exec(source)) {
     const stmtStart = m.index;
@@ -1935,9 +1457,7 @@ export const organizeImportEdits = (
     const list = m[1];
     const listStart = stmtStart + m[0].indexOf("{") + 1;
 
-    // Comma-split the specifier list into content spans (absolute offsets) —
-    // specifiers are flat (`name` / `name as local`), so a comma split is
-    // exact. An all-whitespace segment (trailing comma) yields no specifier.
+    // Specifiers are flat (`name` or `name as local`), so a comma split is exact.
     const specs: { start: number; end: number; text: string }[] = [];
     const pushSeg = (from: number, to: number): void => {
       let s = from;
@@ -1969,9 +1489,7 @@ export const organizeImportEdits = (
     );
 
     if (surviving.length === 0) {
-      // Nothing left to import: delete the statement's whole line span,
-      // trailing newline included (to column 0 of the next line, or to the end
-      // of the last line when the file ends on the statement).
+      // Delete the statement's whole line span, trailing newline included.
       const startLine = offsetToPos(source, stmtStart).line;
       const afterNl = source.indexOf("\n", stmtEnd);
       const end = afterNl >= 0
