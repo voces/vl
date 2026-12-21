@@ -2165,9 +2165,7 @@ fn seed_compile_lock(cache: &std::path::Path) -> Option<std::fs::File> {
 /// `CACHE_PRUNE_EVERY`, so a burst of misses can overshoot it until the next pass.
 fn cache_max_bytes() -> u64 {
     let mb = |k: &str| std::env::var(k).ok().and_then(|v| v.trim().parse::<u64>().ok());
-    mb("VL_CACHE_MAX_MB")
-        .or_else(|| mb("VL_COMPILE_CACHE_MAX_MB").inspect(|_| renamed_env("VL_COMPILE_CACHE_MAX_MB", "VL_CACHE_MAX_MB")))
-        .unwrap_or(2048)
+    mb("VL_CACHE_MAX_MB").unwrap_or(2048)
         .saturating_mul(1 << 20)
 }
 
@@ -2187,38 +2185,15 @@ const MODULE_CACHE_HEADER: usize = 8 + 32 + 16 + 32 + 8;
 /// Whether `$VL_NO_CACHE` turns off the cache `scope` names: `modules` (compiled user modules) or
 /// `compile` (whole-compile results). Its value is `1` or `all` for every cache, or a comma list
 /// of scopes; empty or `0` is none. The seed's own cache is never off: without it every `vl`
-/// invocation would recompile the compiler. `VL_NO_COMPILE_CACHE=1` and `VL_COMPILE_CACHE=0`
-/// still mean `compile`, with a warning.
+/// invocation would recompile the compiler.
 pub(crate) fn cache_off(scope: &str) -> bool {
-    let named = std::env::var("VL_NO_CACHE").is_ok_and(|v| no_cache_names(&v, scope));
-    if named || scope != "compile" {
-        return named;
-    }
-    if std::env::var_os("VL_NO_COMPILE_CACHE").is_some_and(|v| !v.is_empty() && v != "0") {
-        renamed_env("VL_NO_COMPILE_CACHE=1", "VL_NO_CACHE=compile");
-        return true;
-    }
-    if std::env::var_os("VL_COMPILE_CACHE").is_some_and(|v| v == "0") {
-        renamed_env("VL_COMPILE_CACHE=0", "VL_NO_CACHE=compile");
-        return true;
-    }
-    false
+    std::env::var("VL_NO_CACHE").is_ok_and(|v| no_cache_names(&v, scope))
 }
 
 /// Whether a `$VL_NO_CACHE` value names `scope` (`cache_off`).
 pub(crate) fn no_cache_names(v: &str, scope: &str) -> bool {
     let v = v.trim();
     !v.is_empty() && v != "0" && (v == "1" || v == "all" || v.split(',').any(|s| s.trim() == scope))
-}
-
-/// One stderr line per process for each renamed cache variable still in use.
-fn renamed_env(old: &str, new: &str) {
-    static SAID: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
-    if !said.iter().any(|s| s == old) {
-        said.push(old.to_string());
-        eprintln!("vl: `{old}` is renamed `{new}`; the old name will be removed");
-    }
 }
 
 /// `$VL_CACHE_TRACE=1`: one stderr line per user-module lookup — `hit`, `miss`,
@@ -4466,7 +4441,6 @@ fn arm_compile(
         }
     }
     arm_cls_census(inst, &mut store);
-    arm_opaque_snames(inst, &mut store);
     Ok(rep_shadow)
 }
 
@@ -4536,11 +4510,9 @@ fn knob_on(name: &str) -> bool {
 }
 
 /// The knobs that print a per-compile guest report (`report_compile`).
-const REPORT_KNOBS: [&str; 6] = [
+const REPORT_KNOBS: [&str; 4] = [
     "VL_LATE_DEMANDS",
     "VL_CHECK_COST",
-    "VL_INST_KEYS",
-    "VL_TY_CENSUS",
     "VL_TOUCH_SET",
     "VL_CLS_CENSUS",
 ];
@@ -4606,23 +4578,10 @@ fn report_rows(inst: &Instance, store: &mut Store<()>, path: &str, knob: &str, t
     }
 }
 
-/// A knob that reads a tool only the tooling compiler (`compiler/entry_tooling.vl`) carries, set on
-/// a compile whose seed lacks it: say so and exit, rather than print nothing.
-fn tooling_knob_missing(knob: &str) -> ! {
-    eprintln!(
-        "error: {knob} needs the tooling compiler: vl build compiler/entry_tooling.vl -o <tooling.wasm>, \
-         then pass --compiler <tooling.wasm>"
-    );
-    std::process::exit(EXIT_USAGE);
-}
-
 /// Print the per-compile guest reports the knobs ask for, to stderr, in this order:
 /// - `$VL_LATE_DEMANDS=1`: `[late] <path>: <n>`, then `demand <name>` per key the elaboration
 ///   minted after `elabRun` returned.
 /// - `$VL_CHECK_COST=1`: the checker's cost rows (full check passes by cause, type arena rows).
-/// - `$VL_INST_KEYS=1`: the instance-key shadow, a summary then each key only one side has.
-/// - `$VL_TY_CENSUS=1`: the substitution census per (node, instance). Only the tooling compiler
-///   carries it, so another seed is refused with `tooling_knob_missing`.
 /// - `$VL_TOUCH_SET=1`: per top-level function, the module globals it or its callees touch, with
 ///   a trailing `lambda` / `unknown` where the set may be short (init-order-design-2026-11.md §2.1).
 /// - `$VL_CLS_CENSUS=1`: the classifier phase census, `<fn>\t<site>\t<phase>\t<n>` per row.
@@ -4638,13 +4597,6 @@ fn report_compile(inst: &Instance, store: &mut Store<()>, path: &str) {
         }
     }
     report_rows(inst, store, path, "VL_CHECK_COST", "check-cost", ["checkStatsCount", "checkStatsLen", "checkStatsAt"]);
-    report_rows(inst, store, path, "VL_INST_KEYS", "inst", ["instKeysBuild", "instKeysLen", "instKeysAt"]);
-    if knob_on("VL_TY_CENSUS") {
-        match guest_rows(inst, store, ["tyCensusBuild", "tyCensusLen", "tyCensusAt"]) {
-            Some(rows) => print_rows("tyat", path, &rows),
-            None => tooling_knob_missing("$VL_TY_CENSUS"),
-        }
-    }
     if knob_on("VL_TOUCH_SET") {
         if let (Ok(build), Ok(at)) = (
             inst.get_typed_func::<(), i32>(&mut *store, "touchDumpBuild"),
@@ -4688,16 +4640,6 @@ fn arm_test_fault(inst: &Instance, store: &mut Store<()>) -> wasmtime::Result<()
         }
     }
     Ok(())
-}
-
-/// Arms the opaque shape-row labels ($VL_OPAQUE_SNAMES=1, a measuring instrument) for the
-/// compiles this instance runs. A seed without `setOpaqueSNames` ignores it.
-fn arm_opaque_snames(inst: &Instance, store: &mut Store<()>) {
-    if knob_on("VL_OPAQUE_SNAMES") {
-        if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut *store, "setOpaqueSNames") {
-            let _ = set.call(&mut *store, 1);
-        }
-    }
 }
 
 /// Under `$VL_CLS_CENSUS=1`, arm the guest's classifier census. A seed without
@@ -8421,7 +8363,6 @@ fn arm_check(store: &mut Store<()>, inst: &Instance) -> Result<()> {
             set.call(&mut store, 1)?;
         }
     }
-    arm_opaque_snames(inst, &mut store);
     // $VL_REP_SHADOW under the pump arms the shadow's check-time half; the disagreement report
     // stays a build's.
     if std::env::var_os("VL_REP_SHADOW").is_some() {
@@ -10363,11 +10304,7 @@ fn pump_session(
     // with the FILE COUNT; under the null collector the heap only ever grows and a walk
     // of a few dozen files dies with `wasm trap: allocation size too large`. Two copies
     // of this repo's own `compiler/` (54 files) were enough.
-    let engine = match std::env::var("VL_PUMP_GC").ok().as_deref() {
-        Some("null") => seed_engine(Collector::Null)?,
-        Some("refcount") => seed_engine(Collector::DeferredReferenceCounting)?,
-        _ => copying_seed_engine()?,
-    };
+    let engine = copying_seed_engine()?;
     // The seed reads the command line, so one that does not load ends the run with the remedy.
     let ((mut store, inst), compiler_module) = match load_compiler_keep(&engine, compiler) {
         Ok(loaded) => loaded,
