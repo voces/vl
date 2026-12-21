@@ -49,7 +49,7 @@
 // difference — the sentence D986 needed and did not get.
 //
 // THE MODULE-SCOPE STATE AUDIT — which emitter state is reset, and where — is
-// `docs/internals/emitter-module-state.md`. This file does NOT reset anything in the
+//  This file does NOT reset anything in the
 // compiler; it measures, and `OPEN_LEAKS` below is what it measured.
 //
 // Run with:  node --test tests/node/instance_state_leak.ts

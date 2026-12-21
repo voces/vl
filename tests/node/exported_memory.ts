@@ -12,7 +12,7 @@
 // and an indexed read of it yields `undefined` RATHER THAN THROWING. Exporting the
 // memory (P0.2) and reaching `memory.grow` (S4) are each harmless and together are
 // a silent-wrong-answer channel, so the behaviour is asserted here rather than
-// described in a comment somewhere. See `docs/internals/buffer-design.md` §B5.
+// described in a comment somewhere.
 //
 // It runs under `node --test` (the runner for JS-side tests, deno-deprecation.md J2),
 // not Deno: the embedder contract is a JS host's, and Node is the JS host the project

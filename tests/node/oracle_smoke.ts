@@ -203,7 +203,7 @@ test("oracle: pinned regressions", () => {
   }
 });
 
-// Spec T3.6 (ruling 4.3): the oracle gives every cell of the join grid the type the rule gives.
+// Spec T3.6: the oracle gives every cell of the join grid the type the rule gives.
 test("oracle: the T3.6 join grid", () => {
   for (const c of grid()) {
     const o = interpret(c.src);

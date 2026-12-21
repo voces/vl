@@ -1176,7 +1176,7 @@ function litArith(op: string, a: Lit, b: Lit, expK: string | null = null): Val {
         { const l = L(BigInt.asIntN(32, BigInt.asUintN(32, x) >> y)), r = BigInt.asUintN(64, x) >> y; if (r !== l.i) l.w64 = r; return l; }
     }
   } else {
-    // E9.1 (owner ruling 2026-11-15): a float constant folds in IEEE, as at run time; an integer
+    // E9.1: a float constant folds in IEEE, as at run time; an integer
     // operand converts to the nearest double first. JS numbers are IEEE doubles, `%` is `fmod`.
     // A tree used at `f32` folds in f32 arithmetic instead (`expK`, or `f32Fold` at a binding).
     const f32 = f32Fold || expK === "f32";
@@ -1420,7 +1420,7 @@ export class Interp {
           if (a) { try { return this.eval(a, env, null); } catch { return undefined; } }
           const n = w.names[i];
           // A join's arm reading an element of a list nothing has written puts no constraint on the
-          // join, so the written value is a remaining arm's (coordinator ruling, 2026-12-05).
+          // join, so the written value is a remaining arm's.
           const unwrittenRead = (x: Expr) => {
             if (x.k !== "index" || x.e.k !== "id") return false;
             const l = env.lookup(x.e.name)?.v;
@@ -2417,7 +2417,7 @@ export class Interp {
       const rf = rc0 && rc0.k === "fn" ? rc0 : r;
       let w: Fn = v;
       // A generic function delivered to a closed function type runs at the instance the
-      // destination binds (D16410, owner ruling 2026-11-15): its type parameters are unified
+      // destination binds (D16410): its type parameters are unified
       // against the destination's parameter and result types and substituted.
       if (v.decl.tparams.length && !mentionsParam(rf, env)) {
         const m = new Map<string, Ty>();
@@ -3605,7 +3605,7 @@ export class Interp {
         const armCtx = this.radixArmCtx(tk, ok, env, exp);
         try { v = taken ? this.blockValue(taken, armEnv, armCtx) : null; } finally { if (armEnv.places.size) activePlaces -= 1; }
         // An empty list arm the other arm's list typed is built at that type, as an annotation
-        // builds it: it is not an unwritten list (coordinator ruling 2026-12-04).
+        // builds it: it is not an unwritten list.
         if (armCtx !== exp && armCtx && Array.isArray(v) && v.length === 0 && tk?.k === "expr" && tk.e.k === "list") {
           try { const r = this.resolve(armCtx, env); if (r.k === "list") builtAt.set(v, { t: r, env }); } catch { /* unwritten */ }
         }
@@ -3616,8 +3616,8 @@ export class Interp {
           if (a && b && this.mapRepsDiffer(a, b, env)) { const c = this.canonTy(a, env), w = this.mapHandle(v, c, c); mapArm.set(w, c); v = w; }
         }
         // A join of a hole function with a function whose parameters are stated is typed by them, and
-        // an empty literal handed through the join takes that type (coordinator ruling 2026-12-04:
-        // an empty literal takes its destination's type).
+        // an empty literal handed through the join takes that type, as an empty literal takes its
+        // destination's type.
         if (v instanceof Fn && ok?.k === "expr" && v.decl.params.some((p) => !p.ty && !p.rest)) {
           let other: (Ty | null)[] | null = null;
           if (ok.e.k === "lambda") other = ok.e.fn.params.map((p) => p.ty ?? null);
@@ -3781,7 +3781,7 @@ export class Interp {
   settleLits(xs: Val[], spread = false): Val[] {
     if (!xs.some((x) => x instanceof Lit)) return xs;
     const kinds = new Set(xs.filter((x) => !(x instanceof Lit)).map(numKind).filter((k) => k));
-    // T3.6 (ruling 4.3): a literal element beside one typed member adopts it when it fits. With
+    // T3.6: a literal element beside one typed member adopts it when it fits. With
     // several members it keeps its default type, absorbed into a member that type widens into
     // (T2.6); the ruling names one typed value, so that half follows today's compiler.
     const fit = (l: Lit) => {
@@ -4111,7 +4111,7 @@ export class Interp {
       return this.callFn(f, [{ name: null, v: l, e: null }, { name: null, v: r, e: null }], env, 0);
     }
     switch (op) {
-      // A15 (owner ruling 2026-09-01, D15975): referential identity on reference values.
+      // A15 (D15975): referential identity on reference values.
       case "===": return sameRef(l, r);
       case "!==": return !sameRef(l, r);
       case "==": return equal(l, r);

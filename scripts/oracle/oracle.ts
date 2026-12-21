@@ -1,4 +1,4 @@
-// The independent oracle's command line (docs/internals/refactor-notes/2026-11-14-oracle-design.md).
+// The independent oracle's command line.
 // Kind: oracle
 //
 //   node scripts/oracle/oracle.ts run <file.vl>

@@ -1,7 +1,7 @@
 // A lint rule that enforces the VL tree's own policy fires only inside that tree, seen from the
 // editor: `wasmChecker.lint` fed the path `lintPathFor` answers (undefined outside a checkout,
 // so "" in the seed). The CLI face is tests/vl/lint_rule_scope.test.vl; the rule classes are in
-// docs/internals/lint-rule-scope.md. One fixture trips every INTERNAL code at `compiler/x.vl`,
+//  One fixture trips every INTERNAL code at `compiler/x.vl`,
 // with `prefer-const` as the LANGUAGE control.
 
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
