@@ -1565,11 +1565,12 @@ the substitution worklist.
   `instHeaderDeclSlot`); removed by INST I2 when headers build nested slots. A function value's
   read the elaboration leaves open at the header takes its destination's type (`dstTy`,
   `compiler/ir_build.vl:dstTyAt`) as its signature in `compiler/inst_ty.vl:instHeaderValueSlot`;
-  removed by INST I2 when `elabValueKeyFrom` keys open reads at the header. `mapFilterRhs` and
-  `tagSetCloKey` pass no destination, so an open callback or arm there declines. A value read no
+  removed by [`fn-family`](../proposals/fn-family.md), since a value called at several signatures
+  has no single key. `mapFilterRhs` and `tagSetCloKey` pass no destination, so an open callback
+  or arm there declines. A value read no
   key names falls to the unique instance the header reaches among the declaration's kids
-  (`compiler/inst_ty.vl:instKidSigSlot`, over `elabKidsAt` and `elabReaches`); removed by INST I2
-  when `elabValueKeyFrom` keys every value read at the header. The IR's call and value builds
+  (`compiler/inst_ty.vl:instKidSigSlot`, over `elabKidsAt` and `elabReaches`); removed by
+  [`fn-family`](../proposals/fn-family.md). The IR's call and value builds
   share `instHeaderFnSlot`, but `instHeaderCalleeSlot` and `instHeaderMemberSlot` (the legacy
   emitter's return-rep and print-arm readers, and UFCS member calls) still read the key alone;
   removed by INST I2.
@@ -1669,7 +1670,7 @@ the substitution worklist.
   invariant (`monoKeyInvariant`).
 - Legacy: a function value whose read at its instance names no slot keeps mono's clone
   (`compiler/inst_ty.vl:instHeaderValueSlot` answers -1, `compiler/ir_build.vl:cloValueFeOf` or
-  `compiler/ir_build.vl:mapFilterRhs` declines); removed by INST I2.
+  `compiler/ir_build.vl:mapFilterRhs` declines); removed by [`fn-family`](../proposals/fn-family.md).
 - Legacy: which instance a column read answers depends on a frame its caller set in global state
   (`compiler/check_node_tys.vl:nodeTyInstEnter`); removed by INST I1. A read handed a frame takes
   its base type at that frame (`compiler/emit_capture_frames.vl:scopeTyAt`, the union pin
