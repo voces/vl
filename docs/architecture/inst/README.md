@@ -1567,12 +1567,10 @@ the substitution worklist.
   `compiler/ir_build.vl:dstTyAt`) as its signature in `compiler/inst_ty.vl:instHeaderValueSlot`;
   removed by [`fn-family`](../proposals/fn-family.md), since a value called at several signatures
   has no single key. `mapFilterRhs` and `tagSetCloKey` pass no destination, so an open callback
-  or arm there declines. A value read no
-  key names is the family member the header keys at the read's signature
-  (`compiler/inst_ty.vl:instFamilySlot`, over `elabFamilyKids` and `elabReaches`), or for an open
-  read the one member the header reaches; both removed by [`fn-family`](../proposals/fn-family.md)
-  step 2. The IR's call and value builds
-  share `instHeaderFnSlot`, but `instHeaderCalleeSlot` and `instHeaderMemberSlot` (the legacy
+  or arm there declines. A value read no key names is the family member the header keys at the
+  read's signature (`compiler/inst_ty.vl:instFamilySlot`, over `elabFamilyKids` and `elabReaches`),
+  or for an open read the one member the header reaches; both removed by
+  [`fn-family`](../proposals/fn-family.md) step 2. The IR's call and value builds share `instHeaderFnSlot`, but `instHeaderCalleeSlot` and `instHeaderMemberSlot` (the legacy
   emitter's return-rep and print-arm readers, and UFCS member calls) still read the key alone;
   removed by INST I2.
 - Legacy: a pin's judge writes the template's null-leaf stamp at that pin's type
