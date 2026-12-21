@@ -44,7 +44,7 @@ const WANT: [number, number, string][] = [
   [2, 9, "(p: P) => i32"], // the function's name
   [3, 34, "P"], // a UFCS `self`
   [5, 6, "(p: P) => i32"], // the callee at a call that passes the wider row
-  [7, 11, "P"], // a lambda's parameter (D16400)
+  [7, 11, "P"], // a lambda's parameter
   [8, 0, "(p: P) => void"], // the lambda's binding at a call that passes the wider row
 ];
 

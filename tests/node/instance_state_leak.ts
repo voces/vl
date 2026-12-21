@@ -276,7 +276,7 @@ const PROGRAMS: Program[] = [
   },
   // ── one generic turns on the flow table and the mono walk, whose whole-program tables
   // (`monoProgTop`, `monoProgNames`, the flow slot sets and pin-key memo) are banked per
-  // compile (D4942). The pair has one shape and differs only in its writers' names, so a names
+  // compile. The pair has one shape and differs only in its writers' names, so a names
   // table carried over from the other says this program's writers are never called.
   {
     id: "field-writers-main",
@@ -314,7 +314,7 @@ const PROGRAMS: Program[] = [
     src: 'const s = "hi"\nprint(s)\nprint(s.length)\n',
   },
   // ── the check-time read of `collectGenAliasFieldAnns`' bank, which canon fills after the
-  // check: the first program's generics leave their annotations in it, keyed by node (D15602) ──
+  // check: the first program's generics leave their annotations in it, keyed by node ──
   {
     id: "generic-annotations-banked",
     family: "cgpFieldNodes (D15602)",

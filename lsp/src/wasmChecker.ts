@@ -689,7 +689,7 @@ export const createWasmChecker = (
     const root = resolveVlRoot?.(entryKey);
     if (root !== undefined) pushString(exp.vlRootPush, root);
     exp.vlRootCommit();
-    // `checkMemSharedOrigin` (D2355) needs the RAW entry path even when `source` has
+    // `checkMemSharedOrigin` needs the RAW entry path even when `source` has
     // no imports at all, in which case `modKeyPush`/`modCommit` below never run.
     pushString(exp.checkEntryPathPush, entryKey);
     exp.checkEntryPathCommit();
@@ -879,7 +879,7 @@ export const createWasmChecker = (
     },
   }];
 
-  // Columns (D4490): the seed's columns are UTF-8 byte offsets in the owning module's line,
+  // Columns: the seed's columns are UTF-8 byte offsets in the owning module's line,
   // the LSP's are UTF-16. Outgoing columns go through `columnMap(text).toUtf16`, incoming
   // through `seedCol`. Module 0 is the entry; a dependency's text is what `prepare` pushed.
   const moduleText = (exp: Exports, entry: string, m: number): string | undefined => {

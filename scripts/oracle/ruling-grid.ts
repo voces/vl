@@ -43,7 +43,7 @@ export function grid(): Case[] {
     store("loop", "let t = 3.0\nconst xs: f64[] = [0.25, 0.5]\nfor x in xs { t = t + x }\nprint(t)\nprint(kind(t))\n", "3.75\nf64"),
     store("i64_literal", "let t = 9000000000\nt = 0.5\nprint(t)\n", "refused"),
     store("param", "function f(x: f32) {\n  let t = 0.0\n  t = x\n  print(kind(t))\n}\nf(1.5)\n", "f32"),
-    // D16490: a float literal beside `t` adopts its `f32`, and a float-literal `let` stored only `f32` is `f32`
+    // A float literal beside `t` adopts its `f32`, and a float-literal `let` stored only `f32` is `f32`
     store("f32_then_literal", "const f: f32 = 1.5\nlet t = 0.0\nt = f\nt = t - 0.1\nprint(t)\nprint(kind(t))\n", "1.4\nf32"),
     store("f32_then_compound", "const f: f32 = 1.5\nlet t = 0.0\nt = f\nt -= 0.25\nprint(kind(t))\n", "f32"),
     store("float_init_f32", "const f: f32 = 1.5\nlet t = 0.0\nt = f\nprint(t - 0.1)\nprint(kind(t))\n", "1.4\nf32"),
@@ -57,7 +57,7 @@ export function grid(): Case[] {
     dest("hole_fn_const", SEL + "function hdbl(x) { return x + x }\nconst k: (x: f64) => f64 = sel(hdbl)\nprint(k(1.25))\n", "2.5"),
     dest("return_only", MK + "const xs: string[] = mk()\nprint(xs.length)\n", "0"),
     dest("nullable", "function z<T>(): T | null { return null }\nconst v: string | null = z()\nprint(v == null)\n", "true"),
-    // With no destination the list result is held open as `[]` is, and nothing decides it (D18168).
+    // With no destination the list result is held open as `[]` is, and nothing decides it.
     dest("none_binding", MK + "const xs = mk()\nprint(xs.length)\n", "0"),
     dest("none_operand", MK + "print(mk().length)\n", "0"),
   ];
