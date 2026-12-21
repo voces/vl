@@ -176,6 +176,9 @@ import {
   gMapSetTy,
   gMapSetTyN,
   gMapSetTyRows,
+  gNeedsF32Print,
+  gNeedsF64Print,
+  gNeedsI64Print,
   gOptimized,
   gPromoInStart,
   gPromoOk,
@@ -257,6 +260,7 @@ import {
   svPairOn,
   svViewTy,
   synthGlobalIdx,
+  synthNullBoxIdx,
   uBoxIdx,
   uBoxPIdx,
   uDeclared,
@@ -5380,6 +5384,52 @@ export function arrLitWrap(n: i32, wrapTy: i32): i32 {
   return 0
 }
 
+// After a short list literal's `n` elements for `arm`/`slot`: backing + length + cap (or `mark`
+// when empty) + wrapper.
+export function arrLitShortTail(
+  arm: string,
+  slot: i32,
+  n: i32,
+  mark: i32,
+): i32 {
+  let back = -1
+  let wrap = -1
+  if arm == "ref" {
+    back = rlBackIdx[slot]
+    wrap = rlWrapIdx[slot]
+  } else if arm == "u8" {
+    back = pkBackAt(slot)
+    wrap = pkWrapAt(slot)
+  } else if arm == "i32" {
+    back = aTy()
+    wrap = lTy()
+  } else if arm == "f64" {
+    back = fa64Ty()
+    wrap = fl64Ty()
+  } else if arm == "i64" {
+    back = ia64Ty()
+    wrap = il64Ty()
+  } else if arm == "f32" {
+    back = fa32Ty()
+    wrap = fl32Ty()
+  } else if arm == "str" {
+    back = mkArrTy()
+    wrap = mkListTy()
+  } else if arm == "v128" {
+    back = fa128Ty()
+    wrap = fl128Ty()
+  } else {
+    return emitFail(
+      "emitProgram: internal: a short list literal tail for an arm with its own builder",
+    )
+  }
+  fbBacking(back, n)
+  fbI32Const(n) // len
+  fbI32Const(if n == 0 && mark != 0 { mark } else { n }) // cap
+  fbStructNew(wrap)
+  return 0
+}
+
 // The string-header stash slot (`liBack == 6`, `(ref null $sTypeIdx)`), deduped per
 // function since every `s[i]` / `s.charCodeAt(i)` shares it safely — the receiver
 // stashes only after both it and the index are fully evaluated, so a nested string
@@ -5889,3 +5939,115 @@ export function coalArmRecvCast(cast: i32): i32 {
   if cast == -2 { fbRefAsNonNull() }
   return 0
 }
+
+// Print the scalar of value-atom kind `k` on the stack through its `__print_*__` import.
+export function emitPrintScalarSink(k: i32) {
+  if k == 0 {
+    fbCall(0)
+    return 0
+  }
+  if k == 1 {
+    fbCall(1)
+    return 0
+  }
+  if k == 3 {
+    if !gNeedsI64Print {
+      return emitFail(
+        "emitProgram: print of a union with an i64 arm but no __print_i64__ import",
+      )
+    }
+    fbCall(4)
+    return 0
+  }
+  if k == 4 {
+    if !gNeedsF64Print {
+      return emitFail(
+        "emitProgram: print of a union with an f64 arm but no __print_f64__ import",
+      )
+    }
+    fbCall(gF64PrintIdx)
+    return 0
+  }
+  if k == 5 {
+    if !gNeedsF32Print {
+      return emitFail(
+        "emitProgram: print of a union with an f32 arm but no __print_f32__ import",
+      )
+    }
+    fbCall(gF32PrintIdx)
+    return 0
+  }
+  return emitFail("emitProgram: print of a union arm with no scalar sink")
+}
+
+// Open a value-typed `if` at scalar list element kind `elemKind`.
+export function fbIfForScalarListElem(elemKind: VKind) {
+  if elemKind == "str" { return fbIfRef(sTy()) }
+  const bt = if elemKind == "f64" { 124 } else if elemKind == "i64" { 126 } else if elemKind == "f32" { 125 } else if elemKind == "v128" { 123 } else { 127 }
+  return fbIf(bt)
+}
+
+// Open `list.pop() ?? d` for scalar list local `lIdx` with element kind `ek`, wrapper `wrap`, and backing `back`.
+export function popOrOpen(ek: VKind, wrap: i32, back: i32, lIdx: i32) {
+  pushListLen(lIdx, wrap)
+  fbIfForScalarListElem(ek)
+  fbLocalGet(lIdx)
+  pushListLen(lIdx, wrap)
+  fbI32Const(1)
+  fbI32Bin(107)
+  fbStructSet(wrap, 1)
+  pushListBacking(lIdx, wrap)
+  pushListLen(lIdx, wrap)
+  fbArrayGet(back)
+  fbElse()
+  return 0
+}
+
+// Stream the string header already parked in `sb + 0` through `__print_char__`, then call `flush`.
+export function emitPrintStrFromScratch(sb: i32, flush: i32) {
+  fbLocalGet(sb)
+  fbStrBack()
+  fbLocalSet(sb + 7)
+  fbLocalGet(sb)
+  fbStrStart()
+  fbLocalSet(sb + 9)
+  fbI32Const(0)
+  fbLocalSet(sb + 3)
+  fbLocalGet(sb)
+  fbStrLen()
+  fbLocalSet(sb + 4)
+  fbBlock(64)
+  fbLoop(64)
+  fbLocalGet(sb + 3)
+  fbLocalGet(sb + 4)
+  fbI32Bin(78)
+  fbBrIf(1)
+  fbLocalGet(sb + 7)
+  fbLocalGet(sb + 9)
+  fbLocalGet(sb + 3)
+  fbI32Bin(106)
+  fbArrayGet(sBackTy())
+  fbCall(2)
+  fbLocalGet(sb + 3)
+  fbI32Const(1)
+  fbI32Bin(106)
+  fbLocalSet(sb + 3)
+  fbBr(0)
+  fbEnd()
+  fbEnd()
+  fbCall(flush)
+  return 0
+}
+
+// A null-tagged box with tag `tag`: the module's one shared box global where a body can read it.
+export function boxNullNewTag(tag: i32): i32 {
+  const g = synthNullBoxIdx()
+  if g >= 0 { return fbGlobalGet(g) }
+  fbI32Const(tag)
+  fbRefNullNone()
+  return boxNewDirect()
+}
+
+// Whether map key kind `kk` is the string-keyed or value-keyed rep.
+export function mapKeyIsStr(kk: i32): boolean { return kk == MAP_KEY_STR }
+export function mapKeyIsVal(kk: i32): boolean { return kk >= MAP_KEY_VAL }
